@@ -243,6 +243,7 @@ export const readWidgetLayout = (raw: unknown): IJsonModel | undefined => {
   const saved = widgetLayoutSchema.safeParse(raw).data;
   if (saved === undefined) return undefined;
   const frames = Object.values(saved.subLayouts ?? {}).map((sub) => sub.layout);
-  const ids = [saved.layout, ...frames].flatMap(nodeIds);
+  const borders = saved.borders ?? [];
+  const ids = [saved.layout, ...frames, ...borders].flatMap(nodeIds);
   return new Set(ids).size === ids.length ? saved : undefined;
 };

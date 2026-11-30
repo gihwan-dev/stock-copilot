@@ -17,6 +17,7 @@ import {
   decodeDockLayout,
   loadDockProfile,
   saveDockProfile,
+  startDockDrag,
   useAppearanceState,
   useInitialDock,
 } from "./detach";
@@ -26,7 +27,6 @@ import { createRoot } from "react-dom/client";
 
 export { detach, useDockPersistence, applyDockAction } from "./detach";
 export { useCoreEvent, useNavigationEvent } from "./useCoreEvent";
-
 export const mountApp = (app: Readonly<ReactElement>): void => {
   const container = document.getElementById("root");
   if (container !== null) {
@@ -220,7 +220,6 @@ export const useWidgetPreferences = (): ReturnType<typeof useAppearanceState> =>
     read: readLocalPreference,
     write: writeLocalPreference,
   });
-
 export const useDashboardDockPreferences = (): DockSources => {
   const profile = useWindowLayout();
   const initial = useInitialDock(profile, readDockLayout);
@@ -230,9 +229,9 @@ export const useDashboardDockPreferences = (): DockSources => {
     mode: typeof ResizeObserver === "function" ? "resizable" : "static",
     persist: writeDockLayout,
     onFocusTab: focusDockTab,
+    onStartDrag: startDockDrag,
   };
 };
-
 export const showDockMenu: NonNullable<ILayoutProps["onContextMenu"]> = (
   node,
   event,

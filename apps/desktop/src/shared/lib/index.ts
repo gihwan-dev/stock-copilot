@@ -87,6 +87,7 @@ export {
 
 export {
   useDockPreferences,
+  type DockDragRequest,
   type DockSources,
   dockPreferencesScope,
   useRevealDockWidget,

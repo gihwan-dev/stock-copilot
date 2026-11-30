@@ -9,6 +9,7 @@ import {
   queryKeys,
   emptyInputValue,
   parseInputValue,
+  type DockDragRequest,
   type InputValue,
   type AppQueryKey,
   type DockSnapshot,
@@ -226,4 +227,20 @@ export const decodeDockLayout = (
   return legacy === undefined || legacy.length > 65536
     ? undefined
     : restoreDock(defaultParseSearch(legacy));
+};
+
+export const startDockDrag = (request: DockDragRequest): void => {
+  request.layout.addTabWithDragAndDrop(
+    request.dragEvent,
+    {
+      type: "tab",
+      id: request.panel,
+      component: request.panel,
+      name: request.panel,
+    },
+    (node): void => {
+      if (node !== undefined) request.onDrop();
+    },
+  );
+  requestAnimationFrame(request.onStart);
 };

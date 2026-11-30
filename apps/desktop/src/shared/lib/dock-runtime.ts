@@ -1,20 +1,37 @@
-import { createContext, use, useMemo, useState } from "react";
+import {
+  createContext,
+  use,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import {
   Actions,
   DockLocation,
   Model,
   type Action,
+  type ILayoutApi,
   type ILayoutProps,
 } from "flexlayout-react";
 import { defaultDock } from "./dock";
 import { widgetLayout, type DockSnapshot } from "./widget-layout";
 import { dockPanels, type DockPanel, type DockProfile } from "./dock-panels";
 
+export type DockDragRequest = {
+  readonly layout: Readonly<ILayoutApi>;
+  readonly panel: DockPanel;
+  readonly dragEvent: Readonly<DragEvent>;
+  readonly onStart: () => void;
+  readonly onDrop: () => void;
+};
+
 export type DockSources = {
   readonly profile: DockProfile;
   readonly initial: DockSnapshot | undefined;
   readonly mode: "resizable" | "static";
   readonly onFocusTab: (panel?: DockPanel) => void;
+  readonly onStartDrag: (request: DockDragRequest) => void;
   readonly persist: (
     profile: DockProfile,
     model: Extract<DockSnapshot, { version: 2 }>,
@@ -22,10 +39,16 @@ export type DockSources = {
 };
 type Preferences = DockSources & {
   readonly model: Model | undefined;
+  readonly layoutRef: Readonly<RefObject<ILayoutApi | null>>;
   readonly menu: NonNullable<ILayoutProps["onContextMenu"]>;
   readonly save: () => void;
   readonly reset: () => void;
   readonly show: (panel: DockPanel) => void;
+  readonly drag: (
+    panel: DockPanel,
+    dragEvent: Readonly<DragEvent>,
+    onStart: () => void,
+  ) => void;
   readonly close: (panel: DockPanel) => void;
 };
 const PreferencesContext = createContext<Preferences | undefined>(undefined);
@@ -39,8 +62,9 @@ export function useDockPreferences(
   menu: Preferences["menu"],
   dispatch: (model: Readonly<Model>, action: Readonly<Action>) => void,
 ): Preferences {
-  const { profile, mode, initial, persist, onFocusTab } = options;
+  const { profile, mode, initial, persist, onFocusTab, onStartDrag } = options;
   const [edit, setEdit] = useState<DockSnapshot>();
+  const layoutRef = useRef<ILayoutApi | null>(null);
   const snapshot = edit ?? initial;
   const model = useMemo(
     () =>
@@ -52,6 +76,7 @@ export function useDockPreferences(
   return {
     ...options,
     model,
+    layoutRef,
     menu,
     save(): void {
       if (model === undefined) return;
@@ -88,6 +113,20 @@ export function useDockPreferences(
           );
       } else dispatch(model, Actions.selectTab(panel));
       onFocusTab(panel);
+    },
+    drag(panel, dragEvent, onStart): void {
+      const layout = layoutRef.current;
+      if (model === undefined || layout === null) return;
+      if (model.getNodeById(panel) !== undefined) return;
+      onStartDrag({
+        layout,
+        panel,
+        dragEvent,
+        onStart,
+        onDrop(): void {
+          onFocusTab(panel);
+        },
+      });
     },
     close(panel): void {
       if (model !== undefined) dispatch(model, Actions.deleteTab(panel));

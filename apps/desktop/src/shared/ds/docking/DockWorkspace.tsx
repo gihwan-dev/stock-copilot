@@ -96,6 +96,7 @@ export function DockWorkspace({
 }): ReactElement | null {
   const session = useDockSession();
   if (session?.model === undefined) return null;
+  const { layoutRef } = session;
   return (
     <div
       data-dock-workspace=""
@@ -107,6 +108,7 @@ export function DockWorkspace({
       ) : (
         <SectionContext value={sections}>
           <Layout
+            ref={layoutRef}
             model={session.model}
             factory={factory}
             realtimeResize={false}

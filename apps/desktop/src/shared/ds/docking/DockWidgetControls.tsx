@@ -19,28 +19,36 @@ function Catalog(): ReactElement | null {
   return (
     <>
       <ul data-dock-catalog="" className="flex flex-col">
-        {dockPanels.map((panel) => (
-          <li key={panel}>
-            <button
-              type="button"
-              className="flex items-center justify-between gap-space-5 w-full px-space-2 py-space-1 rounded-sm cursor-pointer hover:bg-surface-sunken disabled:cursor-not-allowed disabled:text-ink-muted focus-visible:outline-focus"
-              disabled={opened.includes(panel)}
-              onClick={(): void => {
-                close();
-                session.show(panel);
-              }}
-            >
-              <span>{dockTitle[panel]}</span>
-              {opened.includes(panel) ? (
-                <span className="text-caption text-ink-muted">
-                  {dockText.open}
-                </span>
-              ) : (
-                <Icon name="plus" />
-              )}
-            </button>
-          </li>
-        ))}
+        {dockPanels.map((panel) => {
+          const isOpen = opened.includes(panel);
+          return (
+            <li key={panel}>
+              <button
+                type="button"
+                draggable={!isOpen}
+                className="flex items-center justify-between gap-space-5 w-full px-space-2 py-space-1 rounded-sm cursor-pointer hover:bg-surface-sunken disabled:cursor-not-allowed disabled:text-ink-muted focus-visible:outline-focus"
+                disabled={isOpen}
+                onDragStart={(dragEvent): void => {
+                  if (isOpen) return;
+                  session.drag(panel, dragEvent.nativeEvent, close);
+                }}
+                onClick={(): void => {
+                  close();
+                  session.show(panel);
+                }}
+              >
+                <span>{dockTitle[panel]}</span>
+                {isOpen ? (
+                  <span className="text-caption text-ink-muted">
+                    {dockText.open}
+                  </span>
+                ) : (
+                  <Icon name="plus" />
+                )}
+              </button>
+            </li>
+          );
+        })}
       </ul>
       <button
         type="button"
