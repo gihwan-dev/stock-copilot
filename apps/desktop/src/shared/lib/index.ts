@@ -88,7 +88,7 @@ export {
 
 export {
   useDockPreferences,
-  floatGroup,
+  dockFloat,
   type DockSources,
   type FloatDrag,
   dockPreferencesScope,

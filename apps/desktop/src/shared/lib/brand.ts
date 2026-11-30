@@ -15,8 +15,8 @@ type Brand<N extends string> = Readonly<z.core.$brand<N>>;
 
 export type EntityId = string & Brand<"EntityId">;
 export type DockSelector = string & Brand<"DockSelector">;
-export const dockSelector = (path: string): DockSelector =>
-  `[data-layout-path="${path}"]` as DockSelector;
+export const dockSelector = (className: string): DockSelector =>
+  `.${className}` as DockSelector;
 export type ExcerptActivation = {
   readonly trigger: EntityId;
   readonly input: "keyboard" | "pointer";

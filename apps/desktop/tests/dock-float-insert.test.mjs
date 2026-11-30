@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { withAuditServer } from "../../../harness/screen-audit/run.mjs";
 
@@ -68,34 +69,69 @@ const floatingFrame = async (browser, url) => {
   return { context, page, frame, anchor };
 };
 
+const scenarios = [
+  ["frame-center", ".flexlayout__float_window_drag_handle", 260],
+  ["frame-edge", ".flexlayout__float_window_drag_handle", 6],
+  ["tab-center", ".flexlayout__tab_button", 260],
+  ["frame-self", ".flexlayout__float_window_drag_handle", "self"],
+  ["frame-insert", ".flexlayout__float_window_drag_handle", "insert"],
+];
+
+const center = async (locator) => {
+  const box = await locator.boundingBox();
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+};
+
+const run = async (browser, url, [, source, offset]) => {
+  const { context, page, frame, anchor } = await floatingFrame(browser, url);
+  try {
+    if (offset === "insert")
+      await drag(
+        page,
+        page
+          .locator(".flexlayout__tab_button", { hasText: "경제와 산업 동향" })
+          .first(),
+        await center(
+          frame
+            .locator(".flexlayout__tab_content, .flexlayout__tabset_content")
+            .first(),
+        ),
+      );
+    const before = await groups(page);
+    const target =
+      offset === "self"
+        ? await center(frame)
+        : {
+            x: anchor.x + (offset === "insert" ? 260 : offset),
+            y: anchor.y + 250,
+          };
+    await drag(page, frame.locator(source).first(), target);
+    return { before, after: await groups(page) };
+  } finally {
+    await context.close();
+  }
+};
+
+test("macOS 웹뷰가 HTML 드래그를 받도록 Tauri 파일 드롭 처리를 끈다", () => {
+  const conf = JSON.parse(
+    readFileSync(
+      new URL("../src-tauri/tauri.conf.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  assert.equal(conf.app.windows[0].dragDropEnabled, false);
+});
+
 test("독립 프레임을 다른 프레임 가운데에 놓으면 그 프레임의 탭으로 합쳐진다", async () => {
   const results = await withAuditServer(async ({ browser, url }) => {
     const rows = {};
-    for (const [mode, source, offset] of [
-      ["frame-center", ".flexlayout__float_window_drag_handle", 260],
-      ["frame-edge", ".flexlayout__float_window_drag_handle", 6],
-      ["tab-center", ".flexlayout__tab_button", 260],
-    ]) {
-      const { context, page, frame, anchor } = await floatingFrame(
-        browser,
-        url,
-      );
-      try {
-        rows[mode] = { before: await groups(page) };
-        await drag(page, frame.locator(source).first(), {
-          x: anchor.x + offset,
-          y: anchor.y + 250,
-        });
-        rows[mode].after = await groups(page);
-      } finally {
-        await context.close();
-      }
-    }
+    for (const scenario of scenarios)
+      rows[scenario[0]] = await run(browser, url, scenario);
     return rows;
   });
-  for (const row of Object.values(results)) {
-    assert.deepEqual(row.before.floating, [["새 종목 후보"]]);
-    assert.deepEqual(row.after.floating, []);
+  for (const mode of ["frame-center", "frame-edge", "tab-center"]) {
+    assert.deepEqual(results[mode].before.floating, [["새 종목 후보"]]);
+    assert.deepEqual(results[mode].after.floating, []);
   }
   assert.deepEqual(results["frame-center"].after.docked[0], [
     "총평가",
@@ -108,5 +144,15 @@ test("독립 프레임을 다른 프레임 가운데에 놓으면 그 프레임�
   assert.deepEqual(results["tab-center"].after.docked[0], [
     "총평가",
     "새 종목 후보",
+  ]);
+  assert.deepEqual(results["frame-self"].after, results["frame-self"].before);
+  assert.deepEqual(results["frame-insert"].before.floating, [
+    ["새 종목 후보", "경제와 산업 동향"],
+  ]);
+  assert.deepEqual(results["frame-insert"].after.floating, []);
+  assert.deepEqual(results["frame-insert"].after.docked[0], [
+    "총평가",
+    "새 종목 후보",
+    "경제와 산업 동향",
   ]);
 });

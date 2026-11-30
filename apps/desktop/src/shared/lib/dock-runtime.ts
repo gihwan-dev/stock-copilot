@@ -8,6 +8,7 @@ import {
 } from "react";
 import {
   Actions,
+  CLASSES,
   DockLocation,
   Model,
   TabSetNode,
@@ -16,7 +17,7 @@ import {
   type ILayoutProps,
   type Node,
 } from "flexlayout-react";
-import { dockSelector, type DockSelector } from "./brand";
+import { dockSelector } from "./brand";
 import { defaultDock } from "./dock";
 import { widgetLayout, type DockSnapshot } from "./widget-layout";
 import { dockPanels, type DockPanel, type DockProfile } from "./dock-panels";
@@ -60,35 +61,41 @@ export const dockPreferencesScope = {
   useSession: (): Preferences | undefined => use(PreferencesContext),
 } as const;
 
-type FloatGroup = { readonly path: DockSelector; readonly group: TabSetNode };
-const soleGroup = (
+const soleFloatGroup = (
   model: Readonly<Model>,
   node: Readonly<Node>,
-): readonly FloatGroup[] => {
+): readonly TabSetNode[] => {
+  if (node.getLayoutId() === Model.MAIN_LAYOUT_ID) return [];
   const groups = model.getRootRow(node.getLayoutId())?.getChildren() ?? [];
   const [group] = groups;
-  return groups.length === 1 && group instanceof TabSetNode
-    ? [{ path: dockSelector(node.getPath()), group }]
-    : [];
+  return groups.length === 1 && group instanceof TabSetNode ? [group] : [];
 };
-const floatGroups = (model: Readonly<Model>): readonly FloatGroup[] =>
-  dockPanels.flatMap((panel) => {
-    const node = model.getNodeById(panel);
-    return node === undefined || node.getLayoutId() === Model.MAIN_LAYOUT_ID
-      ? []
-      : soleGroup(model, node);
-  });
-
-export const floatGroup = (
+const floatGroups = (
   model: Readonly<Model> | undefined,
-  find: (
-    selector: DockSelector,
-  ) => ReturnType<ParentNode["querySelector"]> | undefined,
-): TabSetNode | undefined =>
+): readonly TabSetNode[] =>
   model === undefined
-    ? undefined
-    : floatGroups(model).find(({ path }) => (find(path) ?? null) !== null)
-        ?.group;
+    ? []
+    : [
+        ...new Set(
+          dockPanels.flatMap((panel) => {
+            const node = model.getNodeById(panel);
+            return node === undefined ? [] : soleFloatGroup(model, node);
+          }),
+        ),
+      ];
+export const dockFloat = {
+  handle: dockSelector(CLASSES.FLEXLAYOUT__FLOAT_WINDOW_DRAG_HANDLE),
+  frame: dockSelector(CLASSES.FLEXLAYOUT__FLOAT_WINDOW),
+  groups: floatGroups,
+} as const;
+const withoutSelfDrop = (model: Model): Model => {
+  model.setOnAllowDrop(
+    (dragNode, drop) =>
+      drop.node.getLayoutId() !== dragNode.getLayoutId() ||
+      !floatGroups(model).some((group) => group === dragNode),
+  );
+  return model;
+};
 
 const bindContext =
   <Context, Event>(
@@ -140,7 +147,7 @@ export function useDockPreferences(
     () =>
       snapshot === undefined
         ? undefined
-        : Model.fromJson(widgetLayout(snapshot)),
+        : withoutSelfDrop(Model.fromJson(widgetLayout(snapshot))),
     [snapshot],
   );
   return {

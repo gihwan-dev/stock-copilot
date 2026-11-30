@@ -4,7 +4,7 @@ import {
   type ILayoutProps,
 } from "flexlayout-react";
 import {
-  floatGroup,
+  dockFloat,
   parseInputValue,
   type FloatDrag,
   type DockSources,
@@ -106,9 +106,8 @@ export const focusResearchSection = (
       section.scrollIntoView({ block: "start" });
     } else revealNearest(section);
   };
-  if (reveal === undefined) {
-    focus();
-  } else {
+  if (reveal === undefined) focus();
+  else {
     reveal();
     requestAnimationFrame(focus);
   }
@@ -141,7 +140,7 @@ const readLayout = (): DockProfile =>
       "compact")
     : "compact";
 
-export const useDockProfile = (): DockProfile =>
+export const useWindowLayout = (): DockProfile =>
   useSyncExternalStore(
     subscribeLayout,
     readLayout,
@@ -212,7 +211,7 @@ export const useWidgetPreferences = (): ReturnType<typeof useAppearanceState> =>
   });
 
 export const useDashboardDockPreferences = (): DockSources => {
-  const profile = useDockProfile();
+  const profile = useWindowLayout();
   const initial = useInitialDock(profile, readDockLayout);
   return {
     profile,
@@ -241,8 +240,10 @@ export const showDockMenu: NonNullable<ILayoutProps["onContextMenu"]> = (
 
 export const dragFloatGroup: FloatDrag = ({ model, layoutHandle }, event) => {
   const node = event.target instanceof Element ? event.target : undefined;
-  const frame = node?.closest(".flexlayout__float_window_header")?.parentNode;
-  const group = floatGroup(model, (path) => frame?.querySelector(path));
+  const frame = node?.closest(dockFloat.handle)?.closest(dockFloat.frame);
+  const group = dockFloat
+    .groups(model)
+    .find((candidate) => frame?.contains(candidate.getLayoutRef()) === true);
   if (layoutHandle.current === null || group === undefined) return;
   event.stopPropagation();
   layoutHandle.current.moveTabWithDragAndDrop(event.nativeEvent, group);
