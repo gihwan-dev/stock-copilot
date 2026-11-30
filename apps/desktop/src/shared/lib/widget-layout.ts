@@ -1,4 +1,5 @@
 import type {
+  IJsonBorderNode,
   IJsonModel,
   IJsonRowNode,
   IJsonSubLayout,
@@ -9,6 +10,25 @@ import type { DockModel, DockPanel } from "./dock-panels";
 
 export type DockSnapshot =
   DockModel | { readonly version: 2; readonly layout: IJsonModel };
+
+const borderLocations = ["left", "right", "bottom"] as const;
+
+const ensureBorders = (
+  existing: readonly IJsonBorderNode[] | undefined,
+): IJsonBorderNode[] => {
+  const saved = existing ?? [];
+  const present = new Set(saved.map((item) => item.location));
+  return [
+    ...saved,
+    ...borderLocations
+      .filter((location) => !present.has(location))
+      .map((location): IJsonBorderNode => ({
+        type: "border",
+        location,
+        children: [],
+      })),
+  ];
+};
 
 const legacyGroup = (
   group: Readonly<TabsetNode<DockPanel>>,
@@ -81,8 +101,13 @@ export const widgetLayout = (snapshot: DockSnapshot): IJsonModel => {
   const layout = snapshot.version === 1 ? migrate(snapshot) : snapshot.layout;
   return {
     ...layout,
+    borders: ensureBorders(layout.borders),
     global: {
       ...layout.global,
+      borderEnableAutoHide: true,
+      borderEnableDrop: true,
+      borderAutoSelectTabWhenOpen: true,
+      borderAutoSelectTabWhenClosed: true,
       tabEnableFloat: true,
       tabEnableFloatIcon: true,
       tabEnablePopout: false,

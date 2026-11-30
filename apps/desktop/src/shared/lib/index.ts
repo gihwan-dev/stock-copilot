@@ -89,6 +89,7 @@ export {
 export {
   useDockPreferences,
   dockFloat,
+  type DockDragRequest,
   type DockSources,
   type FloatDrag,
   dockPreferencesScope,

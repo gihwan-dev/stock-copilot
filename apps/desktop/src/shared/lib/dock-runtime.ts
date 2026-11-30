@@ -3,7 +3,7 @@ import {
   use,
   useMemo,
   useState,
-  type DragEvent,
+  type DragEvent as ReactDragEvent,
   type RefObject,
 } from "react";
 import {
@@ -22,11 +22,20 @@ import { defaultDock } from "./dock";
 import { widgetLayout, type DockSnapshot } from "./widget-layout";
 import { dockPanels, type DockPanel, type DockProfile } from "./dock-panels";
 
+export type DockDragRequest = {
+  readonly layout: Readonly<ILayoutApi>;
+  readonly panel: DockPanel;
+  readonly dragEvent: Readonly<DragEvent>;
+  readonly onStart: () => void;
+  readonly onDrop: () => void;
+};
+
 export type DockSources = {
   readonly profile: DockProfile;
   readonly initial: DockSnapshot | undefined;
   readonly mode: "resizable" | "static";
   readonly onFocusTab: (panel?: DockPanel) => void;
+  readonly onStartDrag: (request: DockDragRequest) => void;
   readonly persist: (
     profile: DockProfile,
     model: Extract<DockSnapshot, { version: 2 }>,
@@ -34,7 +43,7 @@ export type DockSources = {
 };
 type LayoutRef = Readonly<RefObject<ILayoutApi | null>>;
 type Dispatch = (model: Readonly<Model>, action: Readonly<Action>) => void;
-type DockDragEvent = Readonly<DragEvent<HTMLElement>>;
+type DockDragEvent = Readonly<ReactDragEvent<HTMLElement>>;
 type DragContext = {
   readonly model: Model | undefined;
   readonly layoutHandle: LayoutRef;
@@ -53,6 +62,11 @@ type Preferences = DockSources & {
   readonly save: () => void;
   readonly reset: () => void;
   readonly show: (panel: DockPanel) => void;
+  readonly drag: (
+    panel: DockPanel,
+    dragEvent: Readonly<DragEvent>,
+    onStart: () => void,
+  ) => void;
   readonly close: (panel: DockPanel) => void;
 };
 const PreferencesContext = createContext<Preferences | undefined>(undefined);
@@ -135,11 +149,32 @@ const dockCommands = (
   },
 });
 
+const panelDrag = (
+  { model, layoutHandle }: DragContext,
+  onStartDrag: DockSources["onStartDrag"],
+  onFocusTab: DockSources["onFocusTab"],
+): Pick<Preferences, "drag"> => ({
+  drag(panel, dragEvent, onStart): void {
+    const layout = layoutHandle.current;
+    if (model === undefined || layout === null) return;
+    if (model.getNodeById(panel) !== undefined) return;
+    onStartDrag({
+      layout,
+      panel,
+      dragEvent,
+      onStart,
+      onDrop(): void {
+        onFocusTab(panel);
+      },
+    });
+  },
+});
+
 export function useDockPreferences(
   options: DockSources,
   platform: DockPlatform,
 ): Preferences {
-  const { profile, mode, initial, persist, onFocusTab } = options;
+  const { profile, mode, initial, persist, onFocusTab, onStartDrag } = options;
   const [edit, setEdit] = useState<DockSnapshot>();
   const [layoutHandle] = useState<LayoutRef>(() => ({ current: null }));
   const snapshot = edit ?? initial;
@@ -154,6 +189,7 @@ export function useDockPreferences(
     ...options,
     ...dockCommands(model, platform.dispatch, onFocusTab),
     model,
+    ...panelDrag({ model, layoutHandle }, onStartDrag, onFocusTab),
     menu: platform.menu,
     layoutHandle,
     floatDrag: bindContext(platform.floatDrag, { model, layoutHandle }),

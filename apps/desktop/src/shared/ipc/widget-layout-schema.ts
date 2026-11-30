@@ -52,11 +52,27 @@ const floating = z.object({
     height: dimension.positive(),
   }),
 });
+const borderLocation = z.enum(["top", "bottom", "left", "right"]);
+const border = z.object({
+  type: z.literal("border"),
+  location: borderLocation,
+  selected: z.number().int().min(-1).max(dockPanels.length).exactOptional(),
+  size: dimension.exactOptional(),
+  children: z.array(tab).max(dockPanels.length),
+});
 export const widgetLayoutSchema = z.object({
   global: z
     .object({ rootOrientationVertical: z.boolean().exactOptional() })
     .exactOptional(),
   layout: row,
+  borders: z
+    .array(border)
+    .max(4)
+    .refine(
+      (items) =>
+        new Set(items.map((item) => item.location)).size === items.length,
+    )
+    .exactOptional(),
   subLayouts: z
     .record(id, floating)
     .refine(
