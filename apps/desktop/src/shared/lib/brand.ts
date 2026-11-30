@@ -14,6 +14,13 @@ import { err, ok, type Result } from "./result";
 type Brand<N extends string> = Readonly<z.core.$brand<N>>;
 
 export type EntityId = string & Brand<"EntityId">;
+export type DockSelector = string & Brand<"DockSelector">;
+export const dockSelector = (path: string): DockSelector =>
+  `[data-layout-path="${path}"]` as DockSelector;
+export type ExcerptActivation = {
+  readonly trigger: EntityId;
+  readonly input: "keyboard" | "pointer";
+};
 export type Ticker = string & Brand<"Ticker">;
 export type Timestamp = string & Brand<"Timestamp">;
 export type Count = number & Brand<"Count">;

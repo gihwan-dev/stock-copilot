@@ -36,6 +36,7 @@ import {
   useDockPersistence,
   showDockMenu,
   applyDockAction,
+  dragFloatGroup,
 } from "../shared/platform";
 import {
   useNavigate,
@@ -121,7 +122,11 @@ const DashboardView = ({
   const open = useInstrumentSelection();
   const research = useDashboardResearch(open);
   const view = useAppVersion();
-  const dock = useDockPreferences(preferences, showDockMenu, applyDockAction);
+  const dock = useDockPreferences(preferences, {
+    menu: showDockMenu,
+    dispatch: applyDockAction,
+    floatDrag: dragFloatGroup,
+  });
   useDockPersistence(dock.model, dock.save);
   const queryClient = useQueryClient();
   const retry = (): void => {

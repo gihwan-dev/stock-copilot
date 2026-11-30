@@ -2,6 +2,7 @@ export type {
   BrandError,
   Count,
   EntityId,
+  ExcerptActivation,
   Ticker,
   Timestamp,
   UiText,
@@ -87,7 +88,9 @@ export {
 
 export {
   useDockPreferences,
+  floatGroup,
   type DockSources,
+  type FloatDrag,
   dockPreferencesScope,
   useRevealDockWidget,
 } from "./dock-runtime";

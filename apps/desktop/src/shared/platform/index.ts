@@ -4,13 +4,16 @@ import {
   type ILayoutProps,
 } from "flexlayout-react";
 import {
+  floatGroup,
   parseInputValue,
+  type FloatDrag,
   type DockSources,
   type InputValue,
   type DockSnapshot,
   type DockPanel,
   type DockProfile,
   type EntityId,
+  type ExcerptActivation,
 } from "../lib";
 import {
   dockKey,
@@ -29,9 +32,7 @@ export { useCoreEvent, useNavigationEvent } from "./useCoreEvent";
 
 export const mountApp = (app: Readonly<ReactElement>): void => {
   const container = document.getElementById("root");
-  if (container !== null) {
-    createRoot(container).render(app);
-  }
+  if (container !== null) createRoot(container).render(app);
 };
 export {
   readCanvasTheme,
@@ -91,14 +92,7 @@ const focusDockTab = (panel?: DockPanel): void => {
 };
 
 export const focusResearchSection = (
-  target:
-    | "holdings"
-    | "candidates"
-    | "economy"
-    | "positions"
-    | "daily-briefing"
-    | "signals"
-    | "allocation",
+  target: Exclude<DockPanel, "overview" | "briefing"> | "daily-briefing",
   source?: EntityId,
   reveal?: () => void,
 ): void => {
@@ -125,7 +119,6 @@ const layoutQueries = [
   ["two-columns", "(min-width: 100rem)"],
   ["summary-row", "(min-width: 80rem)"],
 ] as const;
-type WindowLayout = "three-columns" | "two-columns" | "summary-row" | "compact";
 
 const subscribeLayout = (change: () => void): (() => void) => {
   const queries =
@@ -142,17 +135,17 @@ const subscribeLayout = (change: () => void): (() => void) => {
   };
 };
 
-const readLayout = (): WindowLayout =>
+const readLayout = (): DockProfile =>
   typeof matchMedia === "function"
     ? (layoutQueries.find(([, query]) => matchMedia(query).matches)?.[0] ??
       "compact")
     : "compact";
 
-export const useWindowLayout = (): WindowLayout =>
+export const useDockProfile = (): DockProfile =>
   useSyncExternalStore(
     subscribeLayout,
     readLayout,
-    (): WindowLayout => "compact",
+    (): DockProfile => "compact",
   );
 
 const focusNewExcerpt = (item: Readonly<HTMLLIElement> | undefined): void => {
@@ -163,10 +156,7 @@ const focusNewExcerpt = (item: Readonly<HTMLLIElement> | undefined): void => {
 
 export const preserveExcerptPosition = (
   next: "open" | "closed",
-  activation: {
-    readonly trigger: EntityId;
-    readonly input: "keyboard" | "pointer";
-  },
+  activation: ExcerptActivation,
   change: (value: "open" | "closed") => void,
 ): void => {
   const trigger = document.getElementById(activation.trigger);
@@ -222,7 +212,7 @@ export const useWidgetPreferences = (): ReturnType<typeof useAppearanceState> =>
   });
 
 export const useDashboardDockPreferences = (): DockSources => {
-  const profile = useWindowLayout();
+  const profile = useDockProfile();
   const initial = useInitialDock(profile, readDockLayout);
   return {
     profile,
@@ -247,4 +237,13 @@ export const showDockMenu: NonNullable<ILayoutProps["onContextMenu"]> = (
     items: new ContextMenuBuilder(node).addStandard().build(),
     onClose: (): void => undefined,
   });
+};
+
+export const dragFloatGroup: FloatDrag = ({ model, layoutHandle }, event) => {
+  const node = event.target instanceof Element ? event.target : undefined;
+  const frame = node?.closest(".flexlayout__float_window_header")?.parentNode;
+  const group = floatGroup(model, (path) => frame?.querySelector(path));
+  if (layoutHandle.current === null || group === undefined) return;
+  event.stopPropagation();
+  layoutHandle.current.moveTabWithDragAndDrop(event.nativeEvent, group);
 };

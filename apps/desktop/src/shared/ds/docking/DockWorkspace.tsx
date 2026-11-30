@@ -96,17 +96,20 @@ export function DockWorkspace({
 }): ReactElement | null {
   const session = useDockSession();
   if (session?.model === undefined) return null;
+  const { layoutHandle } = session;
   return (
     <div
       data-dock-workspace=""
       aria-label={dockText.workspace}
       className="relative flex flex-1 h-full w-full scroll-flex bg-bg"
+      onDragStartCapture={session.floatDrag}
     >
       {session.mode === "static" ? (
         <StaticWorkspace sections={sections} />
       ) : (
         <SectionContext value={sections}>
           <Layout
+            ref={layoutHandle}
             model={session.model}
             factory={factory}
             realtimeResize={false}

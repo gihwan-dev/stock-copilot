@@ -14,7 +14,8 @@
         "visible": false,
         "title": "Stock Copilot",
         "minWidth": 960,
-        "minHeight": 640
+        "minHeight": 640,
+        "dragDropEnabled": false
       }
     ],
     "security": {
