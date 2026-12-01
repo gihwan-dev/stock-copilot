@@ -223,13 +223,20 @@ export const releasePlan = ({ version, notesFile, root = repoRoot }) => {
       "--strict",
       paths.app,
     ]),
-    command("업데이트 묶음", "tar", [
-      "-czf",
-      paths.archive,
-      "-C",
-      paths.bundleDir,
-      APP_NAME,
-    ]),
+    command(
+      "업데이트 묶음",
+      "tar",
+      [
+        "--no-mac-metadata",
+        "--no-xattrs",
+        "-czf",
+        paths.archive,
+        "-C",
+        paths.bundleDir,
+        APP_NAME,
+      ],
+      { env: { COPYFILE_DISABLE: "1" } },
+    ),
     command(
       "업데이트 서명",
       "pnpm",
