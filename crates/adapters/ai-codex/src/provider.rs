@@ -2,8 +2,8 @@ use crate::app_server::CodexAppServerDecoder;
 use crate::isolation::CodexIsolationExpectation;
 use application::{
     AiEvent, AiEventStream, AiProvider, AiRunId, AiUsage, ChatHistory, ChatRole, CollectionQuery,
-    InformationError, IsolationCheck, ModelName, ResetTime, ResponseMismatch, RunInput, RunKind,
-    RunSpec,
+    InformationError, IsolationCheck, ModelName, ModelSelection, ProcessId, ReasoningEffort,
+    ResetTime, ResponseMismatch, RunInput, RunKind, RunSpec, SecretValue,
 };
 use domain::UntrustedText;
 use serde_json::{Value, json};
@@ -20,11 +20,72 @@ use std::sync::mpsc;
 
 pub const CODEX_ALLOWED_ENV_KEYS: [&str; 3] = ["HOME", "PATH", "USER"];
 pub const CODEX_FORBIDDEN_ENV_KEYS: [&str; 2] = ["OPENAI_API_KEY", "CODEX_API_KEY"];
-const MAX_LINE_BYTES: usize = 65_536_usize;
+const MCP_TOKEN_ENV_KEY: &str = "STOCK_MCP_TOKEN";
+const CODEX_HOME_ENV_KEY: &str = "CODEX_HOME";
+const MAX_LINE_BYTES: usize = 1_048_576_usize;
 const STOP_GRACE_STEPS: u32 = 200_u32;
 const STREAM_IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 static WORKSPACE_SEQUENCE: AtomicU64 = AtomicU64::new(1_u64);
+
+type PidCallback = Box<dyn FnOnce(Option<ProcessId>) + Send>;
+
+pub struct CodexSpawnedPidNotice(PidCallback);
+
+impl fmt::Debug for CodexSpawnedPidNotice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CodexSpawnedPidNotice")
+    }
+}
+
+impl CodexSpawnedPidNotice {
+    #[must_use]
+    pub fn new<F>(callback: F) -> Self
+    where
+        F: FnOnce(Option<ProcessId>) + Send + 'static,
+    {
+        Self(Box::new(callback))
+    }
+
+    fn notify(self, pid: Option<ProcessId>) {
+        (self.0)(pid);
+    }
+}
+
+pub struct CodexMcpAttachment {
+    mcp_server_config: Value,
+    token: SecretValue,
+    notice: Option<CodexSpawnedPidNotice>,
+}
+
+impl fmt::Debug for CodexMcpAttachment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodexMcpAttachment")
+            .field("has_notice", &self.notice.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl CodexMcpAttachment {
+    #[must_use]
+    pub const fn new(mcp_server_config: Value, token: SecretValue) -> Self {
+        Self {
+            mcp_server_config,
+            token,
+            notice: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_spawned_notice(mut self, notice: CodexSpawnedPidNotice) -> Self {
+        self.notice = Some(notice);
+        self
+    }
+
+    fn take_notice(&mut self) -> Option<CodexSpawnedPidNotice> {
+        self.notice.take()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexActivation {
@@ -124,6 +185,8 @@ pub struct CodexProviderConfig {
     mcp_server_config: Value,
     model: ModelName,
     allowed_cli_versions: Option<BTreeSet<String>>,
+    codex_home: Option<PathBuf>,
+    initialize_handshake: bool,
 }
 
 impl fmt::Debug for CodexProviderConfig {
@@ -133,6 +196,7 @@ impl fmt::Debug for CodexProviderConfig {
             .field("activation", &self.activation)
             .field("analysis_tool_count", &self.analysis_tools.len())
             .field("model", &self.model)
+            .field("has_codex_home", &self.codex_home.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -156,6 +220,8 @@ impl CodexProviderConfig {
             mcp_server_config: analysis.mcp_server_config,
             model,
             allowed_cli_versions: None,
+            codex_home: None,
+            initialize_handshake: false,
         }
     }
 
@@ -168,6 +234,18 @@ impl CodexProviderConfig {
     #[must_use]
     pub fn with_allowed_cli_versions(mut self, versions: BTreeSet<String>) -> Self {
         self.allowed_cli_versions = Some(versions);
+        self
+    }
+
+    #[must_use]
+    pub fn with_codex_home(mut self, codex_home: PathBuf) -> Self {
+        self.codex_home = Some(codex_home);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_initialize_handshake(mut self) -> Self {
+        self.initialize_handshake = true;
         self
     }
 
@@ -227,14 +305,27 @@ impl CodexProviderConfig {
         .collect()
     }
 
-    fn thread_start_request(&self, kind: RunKind, work_dir: &Path) -> Value {
+    fn resolve_model(&self, selection: &ModelSelection) -> ModelName {
+        match selection {
+            ModelSelection::Named(model) => model.clone(),
+            ModelSelection::Default | ModelSelection::Highest | ModelSelection::Fast => {
+                self.model.clone()
+            }
+        }
+    }
+
+    fn thread_start_request(
+        &self,
+        kind: RunKind,
+        work_dir: &Path,
+        model: &ModelName,
+        mcp_override: Option<&Value>,
+    ) -> Value {
         let mcp_servers = match kind {
             RunKind::Analysis => {
                 let mut servers = serde_json::Map::new();
-                servers.insert(
-                    self.expected_mcp_server.clone(),
-                    self.mcp_server_config.clone(),
-                );
+                let server_config = mcp_override.unwrap_or(&self.mcp_server_config).clone();
+                servers.insert(self.expected_mcp_server.clone(), server_config);
                 Value::Object(servers)
             }
             RunKind::Collection => json!({}),
@@ -245,7 +336,7 @@ impl CodexProviderConfig {
             "method": "thread/start",
             "params": {
                 "cwd": work_dir.to_string_lossy(),
-                "model": self.model.as_str(),
+                "model": model.as_str(),
                 "ephemeral": true,
                 "config": {"mcp_servers": mcp_servers}
             }
@@ -256,6 +347,14 @@ impl CodexProviderConfig {
 #[derive(Debug)]
 pub struct CodexProvider {
     config: CodexProviderConfig,
+}
+
+struct StartRequest {
+    kind: RunKind,
+    model: ModelName,
+    effort: ReasoningEffort,
+    prompt: Option<String>,
+    attachment: Option<CodexMcpAttachment>,
 }
 
 impl CodexProvider {
@@ -269,8 +368,61 @@ impl CodexProvider {
         &self.config
     }
 
-    fn verify_now(&self, kind: RunKind) -> Result<IsolationCheck, InformationError> {
-        let mut stream = self.start(kind, None)?;
+    pub fn run_attached(
+        &self,
+        spec: &RunSpec,
+        attachment: CodexMcpAttachment,
+    ) -> impl Future<Output = Result<CodexEventStream, InformationError>> + Send {
+        let prompt = match spec.input() {
+            RunInput::Analysis(prompt) => String::from(prompt.as_str()),
+            RunInput::Collection(query) => collection_prompt(query),
+        };
+        let model = self.config.resolve_model(spec.model());
+        std::future::ready(self.start(StartRequest {
+            kind: spec.kind(),
+            model,
+            effort: spec.effort(),
+            prompt: Some(prompt),
+            attachment: Some(attachment),
+        }))
+    }
+
+    pub fn resume_attached(
+        &self,
+        spec: &RunSpec,
+        history: &ChatHistory,
+        message: &UntrustedText,
+        attachment: CodexMcpAttachment,
+    ) -> impl Future<Output = Result<CodexEventStream, InformationError>> + Send {
+        let model = self.config.resolve_model(spec.model());
+        std::future::ready(self.start(StartRequest {
+            kind: spec.kind(),
+            model,
+            effort: spec.effort(),
+            prompt: Some(resumed_prompt(history, message)),
+            attachment: Some(attachment),
+        }))
+    }
+
+    pub fn verify_isolation_attached(
+        &self,
+        attachment: CodexMcpAttachment,
+    ) -> impl Future<Output = Result<IsolationCheck, InformationError>> + Send {
+        std::future::ready(self.verify_now(RunKind::Analysis, Some(attachment)))
+    }
+
+    fn verify_now(
+        &self,
+        kind: RunKind,
+        attachment: Option<CodexMcpAttachment>,
+    ) -> Result<IsolationCheck, InformationError> {
+        let mut stream = self.start(StartRequest {
+            kind,
+            model: self.config.model.clone(),
+            effort: ReasoningEffort::Default,
+            prompt: None,
+            attachment,
+        })?;
         let first = stream.next_now()?;
         while stream.next_now()?.is_some() {}
         match first {
@@ -279,22 +431,16 @@ impl CodexProvider {
         }
     }
 
-    fn start(
+    fn build_command(
         &self,
         kind: RunKind,
-        prompt: Option<String>,
-    ) -> Result<CodexEventStream, InformationError> {
-        if self.config.activation == CodexActivation::LockedUntilS09
-            || self.config.host_env.api_key == CodexApiKeyEnv::Present
-        {
-            return Err(InformationError::Unavailable(ResetTime::NotProvided));
-        }
-        let work_dir = create_work_dir(&self.config.work_root)
-            .map_err(|_error| InformationError::Unavailable(ResetTime::NotProvided))?;
+        work_dir: &Path,
+        attachment: Option<&CodexMcpAttachment>,
+    ) -> Result<Command, InformationError> {
         let mut command = Command::new(&self.config.executable);
         command
             .args(CodexProviderConfig::app_server_args(kind))
-            .current_dir(&work_dir)
+            .current_dir(work_dir)
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -303,23 +449,63 @@ impl CodexProvider {
         for (key, value) in self.config.host_env.child_env() {
             command.env(key, value);
         }
-        let spawned = command.spawn();
-        let Ok(mut child) = spawned else {
+        if let Some(codex_home) = &self.config.codex_home {
+            command.env(CODEX_HOME_ENV_KEY, codex_home);
+        }
+        if let Some(attached) = attachment {
+            let Ok(token_text) = std::str::from_utf8(attached.token.as_exposed_secret()) else {
+                return Err(unavailable());
+            };
+            command.env(MCP_TOKEN_ENV_KEY, token_text);
+        }
+        Ok(command)
+    }
+
+    fn start(&self, mut request: StartRequest) -> Result<CodexEventStream, InformationError> {
+        if self.config.activation == CodexActivation::LockedUntilS09
+            || self.config.host_env.api_key == CodexApiKeyEnv::Present
+        {
+            return Err(unavailable());
+        }
+        let work_dir = create_work_dir(&self.config.work_root).map_err(|_error| unavailable())?;
+        let Ok(mut command) =
+            self.build_command(request.kind, &work_dir, request.attachment.as_ref())
+        else {
             remove_dir(&work_dir);
-            return Err(InformationError::Unavailable(ResetTime::NotProvided));
+            return Err(unavailable());
         };
+        let Ok(mut child) = command.spawn() else {
+            remove_dir(&work_dir);
+            return Err(unavailable());
+        };
+        let pgid = child.id();
+        if let Some(notice) = request
+            .attachment
+            .as_mut()
+            .and_then(CodexMcpAttachment::take_notice)
+        {
+            notice.notify(ProcessId::try_new(pgid).ok());
+        }
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             kill_group(&mut child);
             remove_dir(&work_dir);
-            return Err(InformationError::Unavailable(ResetTime::NotProvided));
+            return Err(unavailable());
         };
-        let pgid = child.id();
+        let mcp_override = request
+            .attachment
+            .as_ref()
+            .map(|item| &item.mcp_server_config);
+        let thread_start =
+            self.config
+                .thread_start_request(request.kind, &work_dir, &request.model, mcp_override);
         let (tx, rx) = mpsc::sync_channel(64_usize);
         let session = ReaderSession {
-            decoder: CodexAppServerDecoder::new(self.config.expectation_for(kind)),
-            thread_start: self.config.thread_start_request(kind, &work_dir),
-            prompt,
-            model: self.config.model.clone(),
+            decoder: CodexAppServerDecoder::new(self.config.expectation_for(request.kind)),
+            initialize_handshake: self.config.initialize_handshake,
+            thread_start,
+            prompt: request.prompt,
+            model: request.model,
+            effort: request.effort,
             tx,
         };
         let thread = std::thread::Builder::new()
@@ -327,7 +513,7 @@ impl CodexProvider {
             .spawn(move || finish_session(session, stdin, stdout, &mut child, &work_dir));
         if thread.is_err() {
             send_signal(pgid, "KILL");
-            return Err(InformationError::Unavailable(ResetTime::NotProvided));
+            return Err(unavailable());
         }
         Ok(CodexEventStream {
             rx,
@@ -348,7 +534,14 @@ impl AiProvider for CodexProvider {
             RunInput::Analysis(prompt) => String::from(prompt.as_str()),
             RunInput::Collection(query) => collection_prompt(query),
         };
-        std::future::ready(self.start(spec.kind(), Some(prompt)))
+        let model = self.config.resolve_model(spec.model());
+        std::future::ready(self.start(StartRequest {
+            kind: spec.kind(),
+            model,
+            effort: spec.effort(),
+            prompt: Some(prompt),
+            attachment: None,
+        }))
     }
 
     fn resume(
@@ -357,7 +550,14 @@ impl AiProvider for CodexProvider {
         history: ChatHistory,
         message: UntrustedText,
     ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
-        std::future::ready(self.start(spec.kind(), Some(resumed_prompt(&history, &message))))
+        let model = self.config.resolve_model(spec.model());
+        std::future::ready(self.start(StartRequest {
+            kind: spec.kind(),
+            model,
+            effort: spec.effort(),
+            prompt: Some(resumed_prompt(&history, &message)),
+            attachment: None,
+        }))
     }
 
     fn usage(&self) -> impl Future<Output = Result<AiUsage, InformationError>> + Send {
@@ -375,7 +575,7 @@ impl AiProvider for CodexProvider {
         &self,
         kind: RunKind,
     ) -> impl Future<Output = Result<IsolationCheck, InformationError>> + Send {
-        std::future::ready(self.verify_now(kind))
+        std::future::ready(self.verify_now(kind, None))
     }
 }
 
@@ -450,9 +650,11 @@ impl CodexEventStream {
 
 struct ReaderSession {
     decoder: CodexAppServerDecoder,
+    initialize_handshake: bool,
     thread_start: Value,
     prompt: Option<String>,
     model: ModelName,
+    effort: ReasoningEffort,
     tx: mpsc::SyncSender<ReaderMessage>,
 }
 
@@ -500,10 +702,20 @@ impl ReaderSession {
         stdout: std::process::ChildStdout,
     ) -> (mpsc::SyncSender<ReaderMessage>, Option<ReaderMessage>) {
         let mut held = Some(stdin);
-        let opening = [
-            self.thread_start.clone(),
+        let mut opening = Vec::new();
+        if self.initialize_handshake {
+            opening.push(json!({
+                "jsonrpc": "2.0",
+                "id": 0_i32,
+                "method": "initialize",
+                "params": {"clientInfo": {"name": "stock-copilot", "version": "0.5.22"}}
+            }));
+            opening.push(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+        }
+        opening.push(self.thread_start.clone());
+        opening.push(
             json!({"jsonrpc": "2.0", "id": 2_i32, "method": "mcpServerStatus/list", "params": {}}),
-        ];
+        );
         if opening
             .iter()
             .any(|request| write_request(held.as_mut(), request).is_err())
@@ -586,16 +798,38 @@ impl ReaderSession {
         let Some(prompt) = self.prompt.take() else {
             return false;
         };
+        let mut params = serde_json::Map::new();
+        params.insert(
+            String::from("input"),
+            json!([{"type": "text", "text": prompt}]),
+        );
+        params.insert(
+            String::from("model"),
+            Value::String(String::from(self.model.as_str())),
+        );
+        if let Some(effort_value) = effort_label(self.effort) {
+            params.insert(
+                String::from("effort"),
+                Value::String(String::from(effort_value)),
+            );
+        }
         let request = json!({
             "jsonrpc": "2.0",
             "id": 3_i32,
             "method": "turn/start",
-            "params": {
-                "input": [{"type": "text", "text": prompt}],
-                "model": self.model.as_str()
-            }
+            "params": Value::Object(params)
         });
         write_request(held.as_mut(), &request).is_ok()
+    }
+}
+
+const fn effort_label(effort: ReasoningEffort) -> Option<&'static str> {
+    match effort {
+        ReasoningEffort::Default => None,
+        ReasoningEffort::Low => Some("low"),
+        ReasoningEffort::Medium => Some("medium"),
+        ReasoningEffort::High => Some("high"),
+        ReasoningEffort::XHigh | ReasoningEffort::Max => Some("xhigh"),
     }
 }
 

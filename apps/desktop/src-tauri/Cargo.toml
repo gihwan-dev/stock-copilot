@@ -17,6 +17,7 @@ broker-toss = { path = "../../../crates/adapters/broker-toss" }
 scheduler = { path = "../../../crates/scheduler" }
 mcp-server = { path = "../../../crates/mcp-server" }
 ai-claude-code = { path = "../../../crates/adapters/ai-claude-code" }
+ai-codex = { path = "../../../crates/adapters/ai-codex" }
 sources = { path = "../../../crates/adapters/sources" }
 tauri = { workspace = true }
 tauri-specta = { workspace = true }

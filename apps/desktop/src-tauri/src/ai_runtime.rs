@@ -1,7 +1,8 @@
 use application::{
-    AiEvent, AiEventStream, AiProvider, AiRunId, AiUsage, ChatHistory, Clock, ExecutablePath,
-    InformationError, IsolationCheck, ModelSelection, PeerProcessInspector, ProcessId, ResetTime,
-    RunKind, RunSpec, SecretValue, ThesisRunMetadata, ToolCallLedger,
+    AiEvent, AiEventStream, AiPreferences, AiPreferencesRepository, AiProvider, AiProviderKind,
+    AiRunId, AiUsage, ChatHistory, Clock, ExecutablePath, InformationError, IsolationCheck,
+    ModelSelection, PeerProcessInspector, ProcessId, ResetTime, RunKind, RunSpec, SecretValue,
+    ThesisRunMetadata, ToolCallLedger,
 };
 use domain::UntrustedText;
 use mcp_server::{
@@ -512,6 +513,214 @@ impl<A: AiProvider> AiProvider for AiAvailability<A> {
             Self::Ready(inner) => inner.verify_isolation(kind).await,
             Self::Missing => Err(missing()),
         }
+    }
+}
+
+impl<A: AttachableAi> AttachableAi for AiAvailability<A> {
+    async fn run_with_mcp(
+        &self,
+        spec: RunSpec,
+        link: McpRunLink,
+    ) -> Result<Self::Stream, InformationError> {
+        match self {
+            Self::Ready(inner) => inner.run_with_mcp(spec, link).await,
+            Self::Missing => Err(missing()),
+        }
+    }
+
+    async fn resume_with_mcp(
+        &self,
+        spec: RunSpec,
+        history: ChatHistory,
+        message: UntrustedText,
+        link: McpRunLink,
+    ) -> Result<Self::Stream, InformationError> {
+        match self {
+            Self::Ready(inner) => inner.resume_with_mcp(spec, history, message, link).await,
+            Self::Missing => Err(missing()),
+        }
+    }
+
+    async fn verify_with_mcp(&self, link: McpRunLink) -> Result<IsolationCheck, InformationError> {
+        match self {
+            Self::Ready(inner) => inner.verify_with_mcp(link).await,
+            Self::Missing => Err(missing()),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum RoutedStream<C, G, A> {
+    Claude(C),
+    Codex(G),
+    Antigravity(A),
+}
+
+impl<C: AiEventStream, G: AiEventStream, A: AiEventStream> AiEventStream for RoutedStream<C, G, A> {
+    async fn next(&mut self) -> Result<Option<AiEvent>, InformationError> {
+        match self {
+            Self::Claude(stream) => stream.next().await,
+            Self::Codex(stream) => stream.next().await,
+            Self::Antigravity(stream) => stream.next().await,
+        }
+    }
+}
+
+pub struct RoutedAi<C, G, A, R> {
+    claude: Arc<C>,
+    codex: Arc<G>,
+    antigravity: Arc<A>,
+    preferences: Arc<R>,
+}
+
+impl<C, G, A, R> fmt::Debug for RoutedAi<C, G, A, R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RoutedAi")
+    }
+}
+
+impl<C, G, A, R> RoutedAi<C, G, A, R> {
+    #[must_use]
+    pub const fn new(
+        claude: Arc<C>,
+        codex: Arc<G>,
+        antigravity: Arc<A>,
+        preferences: Arc<R>,
+    ) -> Self {
+        Self {
+            claude,
+            codex,
+            antigravity,
+            preferences,
+        }
+    }
+}
+
+impl<C: Send + Sync, G: Send + Sync, A: Send + Sync, R: AiPreferencesRepository + Send + Sync>
+    RoutedAi<C, G, A, R>
+{
+    async fn resolve(&self, spec: &RunSpec) -> AiProviderKind {
+        match self.preferences.load_ai_preferences().await {
+            Ok(Some(stored)) => crate::task_models::provider_for(&stored, spec),
+            Ok(None) => crate::task_models::provider_for(&AiPreferences::initial(), spec),
+            Err(_unreadable) => AiProviderKind::Claude,
+        }
+    }
+}
+
+impl<C: AiProvider, G: AiProvider, A: AiProvider, R: AiPreferencesRepository + Send + Sync>
+    AiProvider for RoutedAi<C, G, A, R>
+{
+    type Stream = RoutedStream<C::Stream, G::Stream, A::Stream>;
+
+    async fn run(&self, spec: RunSpec) -> Result<Self::Stream, InformationError> {
+        match self.resolve(&spec).await {
+            AiProviderKind::Claude => self.claude.run(spec).await.map(RoutedStream::Claude),
+            AiProviderKind::Codex => self.codex.run(spec).await.map(RoutedStream::Codex),
+            AiProviderKind::Antigravity => self
+                .antigravity
+                .run(spec)
+                .await
+                .map(RoutedStream::Antigravity),
+        }
+    }
+
+    async fn resume(
+        &self,
+        spec: RunSpec,
+        history: ChatHistory,
+        message: UntrustedText,
+    ) -> Result<Self::Stream, InformationError> {
+        match self.resolve(&spec).await {
+            AiProviderKind::Claude => self
+                .claude
+                .resume(spec, history, message)
+                .await
+                .map(RoutedStream::Claude),
+            AiProviderKind::Codex => self
+                .codex
+                .resume(spec, history, message)
+                .await
+                .map(RoutedStream::Codex),
+            AiProviderKind::Antigravity => self
+                .antigravity
+                .resume(spec, history, message)
+                .await
+                .map(RoutedStream::Antigravity),
+        }
+    }
+
+    async fn usage(&self) -> Result<AiUsage, InformationError> {
+        self.claude.usage().await
+    }
+
+    async fn interrupt(&self, run: &AiRunId) -> Result<(), InformationError> {
+        let _claude = self.claude.interrupt(run).await;
+        let _codex = self.codex.interrupt(run).await;
+        let _antigravity = self.antigravity.interrupt(run).await;
+        Ok(())
+    }
+
+    async fn verify_isolation(&self, kind: RunKind) -> Result<IsolationCheck, InformationError> {
+        self.claude.verify_isolation(kind).await
+    }
+}
+
+impl<C: AttachableAi, G: AttachableAi, A: AttachableAi, R: AiPreferencesRepository + Send + Sync>
+    AttachableAi for RoutedAi<C, G, A, R>
+{
+    async fn run_with_mcp(
+        &self,
+        spec: RunSpec,
+        link: McpRunLink,
+    ) -> Result<Self::Stream, InformationError> {
+        match self.resolve(&spec).await {
+            AiProviderKind::Claude => self
+                .claude
+                .run_with_mcp(spec, link)
+                .await
+                .map(RoutedStream::Claude),
+            AiProviderKind::Codex => self
+                .codex
+                .run_with_mcp(spec, link)
+                .await
+                .map(RoutedStream::Codex),
+            AiProviderKind::Antigravity => self
+                .antigravity
+                .run_with_mcp(spec, link)
+                .await
+                .map(RoutedStream::Antigravity),
+        }
+    }
+
+    async fn resume_with_mcp(
+        &self,
+        spec: RunSpec,
+        history: ChatHistory,
+        message: UntrustedText,
+        link: McpRunLink,
+    ) -> Result<Self::Stream, InformationError> {
+        match self.resolve(&spec).await {
+            AiProviderKind::Claude => self
+                .claude
+                .resume_with_mcp(spec, history, message, link)
+                .await
+                .map(RoutedStream::Claude),
+            AiProviderKind::Codex => self
+                .codex
+                .resume_with_mcp(spec, history, message, link)
+                .await
+                .map(RoutedStream::Codex),
+            AiProviderKind::Antigravity => self
+                .antigravity
+                .resume_with_mcp(spec, history, message, link)
+                .await
+                .map(RoutedStream::Antigravity),
+        }
+    }
+
+    async fn verify_with_mcp(&self, link: McpRunLink) -> Result<IsolationCheck, InformationError> {
+        self.claude.verify_with_mcp(link).await
     }
 }
 

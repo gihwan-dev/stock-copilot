@@ -47,10 +47,40 @@ impl AiTask {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiProviderKind {
+    Claude,
+    Codex,
+    Antigravity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiModelChoice {
     Opus,
     Sonnet,
     Haiku,
+    GptSol,
+    GptLuna,
+    GeminiNeon,
+}
+
+impl AiModelChoice {
+    pub const ALL: [Self; 6] = [
+        Self::Opus,
+        Self::Sonnet,
+        Self::Haiku,
+        Self::GptSol,
+        Self::GptLuna,
+        Self::GeminiNeon,
+    ];
+
+    #[must_use]
+    pub const fn provider(self) -> AiProviderKind {
+        match self {
+            Self::Opus | Self::Sonnet | Self::Haiku => AiProviderKind::Claude,
+            Self::GptSol | Self::GptLuna => AiProviderKind::Codex,
+            Self::GeminiNeon => AiProviderKind::Antigravity,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

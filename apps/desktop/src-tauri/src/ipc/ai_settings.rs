@@ -101,6 +101,12 @@ pub enum UiAiModel {
     Sonnet,
     #[serde(rename = "haiku")]
     Haiku,
+    #[serde(rename = "gpt-sol")]
+    GptSol,
+    #[serde(rename = "gpt-luna")]
+    GptLuna,
+    #[serde(rename = "gemini-neon")]
+    GeminiNeon,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -216,6 +222,9 @@ const fn model(value: UiAiModel) -> AiModelChoice {
         UiAiModel::Opus => AiModelChoice::Opus,
         UiAiModel::Sonnet => AiModelChoice::Sonnet,
         UiAiModel::Haiku => AiModelChoice::Haiku,
+        UiAiModel::GptSol => AiModelChoice::GptSol,
+        UiAiModel::GptLuna => AiModelChoice::GptLuna,
+        UiAiModel::GeminiNeon => AiModelChoice::GeminiNeon,
     }
 }
 
@@ -224,6 +233,9 @@ const fn ui_model(value: AiModelChoice) -> UiAiModel {
         AiModelChoice::Opus => UiAiModel::Opus,
         AiModelChoice::Sonnet => UiAiModel::Sonnet,
         AiModelChoice::Haiku => UiAiModel::Haiku,
+        AiModelChoice::GptSol => UiAiModel::GptSol,
+        AiModelChoice::GptLuna => UiAiModel::GptLuna,
+        AiModelChoice::GeminiNeon => UiAiModel::GeminiNeon,
     }
 }
 

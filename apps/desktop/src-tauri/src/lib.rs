@@ -1,5 +1,6 @@
 pub mod ai_commands;
 pub mod ai_runtime;
+pub mod antigravity;
 pub mod audit_queue;
 pub mod bindings;
 pub mod broker_link;

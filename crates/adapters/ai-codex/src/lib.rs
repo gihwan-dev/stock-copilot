@@ -11,5 +11,6 @@ pub use exec_jsonl::{CodexExecDecoder, decode_exec_lines, decode_exec_text};
 pub use isolation::CodexIsolationExpectation;
 pub use provider::{
     CODEX_ALLOWED_ENV_KEYS, CODEX_FORBIDDEN_ENV_KEYS, CodexActivation, CodexAnalysisProfile,
-    CodexApiKeyEnv, CodexEventStream, CodexHostEnvironment, CodexProvider, CodexProviderConfig,
+    CodexApiKeyEnv, CodexEventStream, CodexHostEnvironment, CodexMcpAttachment, CodexProvider,
+    CodexProviderConfig, CodexSpawnedPidNotice,
 };

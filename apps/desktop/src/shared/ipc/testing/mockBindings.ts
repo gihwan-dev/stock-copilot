@@ -1182,7 +1182,8 @@ export type UiAccountSelection = {
 
 export type UiAiEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
-export type UiAiModel = "opus" | "sonnet" | "haiku";
+export type UiAiModel =
+  "opus" | "sonnet" | "haiku" | "gpt-sol" | "gpt-luna" | "gemini-neon";
 
 export type UiAiRuntime = "ready" | "missing";
 

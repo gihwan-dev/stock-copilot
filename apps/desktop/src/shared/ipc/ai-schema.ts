@@ -20,8 +20,16 @@ export type AiTask =
   | "briefing"
   | "news-summary"
   | "collection";
-export const aiModels = ["opus", "sonnet", "haiku"] as const;
-export type AiModel = "opus" | "sonnet" | "haiku";
+export const aiModels = [
+  "opus",
+  "sonnet",
+  "haiku",
+  "gpt-sol",
+  "gpt-luna",
+  "gemini-neon",
+] as const;
+export type AiModel =
+  "opus" | "sonnet" | "haiku" | "gpt-sol" | "gpt-luna" | "gemini-neon";
 export const aiEfforts = ["low", "medium", "high", "xhigh", "max"] as const;
 export type AiEffort = "low" | "medium" | "high" | "xhigh" | "max";
 export const budgetPercents = ["50", "60", "70", "80", "90"] as const;

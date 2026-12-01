@@ -4,8 +4,9 @@ use src_tauri::ai_commands::{
 };
 use src_tauri::ai_runtime::{
     AiAvailability, AttachableAi, BridgeLocation, ChatTurnBook, LateAi, McpAttachedAi, McpRunLink,
-    McpServerHost, McpServerHostParts, RunMetadataBook,
+    McpServerHost, McpServerHostParts, RoutedAi, RunMetadataBook,
 };
+use src_tauri::antigravity::{AntigravityConfig, AntigravityHostEnvironment, AntigravityProvider};
 use src_tauri::audit_queue::AuditEventQueue;
 use src_tauri::broker_link::{AccountSelector, BrokerMarketTools};
 use src_tauri::collected_links::{CollectedLinker, TitleLinker};
@@ -70,7 +71,7 @@ use src_tauri::{
     product_ports::ProductPorts,
     unavailable::Unavailable,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use store_sqlite::{SharedDatabase, SqliteRepositories};
@@ -719,13 +720,9 @@ fn product_self_check(
     ai: &ProductAiParts,
     repositories: &Arc<SqliteRepositories>,
 ) -> SelfCheckIpcState {
-    let install = match ai.ai.as_ref() {
-        AiAvailability::Ready(_) => ClaudeInstall::Installed,
-        AiAvailability::Missing => ClaudeInstall::Missing,
-    };
     SelfCheckIpcState::new(
         Arc::new(ProductAiStatus {
-            install,
+            install: ai.claude_installed,
             queue: Arc::clone(&ai.queue),
         }),
         Arc::clone(repositories),
@@ -1562,7 +1559,13 @@ fn spec_watch_inputs(clock: &Arc<platform_macos::SystemClock>) -> Option<SpecWat
 
 type ProductMcpHost =
     McpServerHost<platform_macos::SystemClock, PsPeerInspector, SqliteRepositories>;
-type ProductAi = AiAvailability<McpAttachedAi<ProductClaude, ProductMcpHost>>;
+type ProductRouter = RoutedAi<
+    AiAvailability<ProductClaude>,
+    AiAvailability<ProductCodex>,
+    AiAvailability<ProductAntigravity>,
+    SqliteRepositories,
+>;
+type ProductAi = AiAvailability<McpAttachedAi<ProductRouter, ProductMcpHost>>;
 type ProductQueue = ai_claude_code::AiRunnerQueue<ProductAi>;
 type AppPortTypes = ProductPorts<
     SqliteRepositories,
@@ -1582,6 +1585,12 @@ const ALLOWED_BUILTIN_PLUGINS: [&str; 4] = [
 ];
 const BRIDGE_SOCKET_FLAG: &str = "--socket";
 const BRIDGE_FILE_NAME: &str = "mcp-bridge";
+const CODEX_BINARY: &str = "codex";
+const ANTIGRAVITY_BINARY: &str = "agy";
+const DEFAULT_CODEX_MODEL: &str = "gpt-6.1-sol";
+const DEFAULT_ANTIGRAVITY_MODEL: &str = "gemini-4-neon";
+const CODEX_HOME_OVERRIDE_ENV: &str = "STOCK_COPILOT_CODEX_HOME";
+const GEMINI_API_KEY_ENV: &str = "GEMINI_API_KEY";
 
 struct ProductClaude {
     provider: Arc<ai_claude_code::ClaudeCodeProvider>,
@@ -1718,6 +1727,209 @@ impl AttachableAi for ProductClaude {
     }
 }
 
+struct ProductCodex {
+    provider: Arc<ai_codex::CodexProvider>,
+    bridge: BridgeLocation,
+    preferences: Arc<SqliteRepositories>,
+    enabled_tools: Vec<String>,
+}
+
+impl std::fmt::Debug for ProductCodex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProductCodex")
+    }
+}
+
+impl ProductCodex {
+    async fn prepare(&self, spec: RunSpec) -> RunSpec {
+        use application::AiPreferencesRepository as _;
+        match self.preferences.load_ai_preferences().await {
+            Ok(Some(stored)) => src_tauri::task_models::tuned(&stored, spec),
+            Ok(None) | Err(_) => spec,
+        }
+    }
+
+    fn attachment(
+        &self,
+        link: McpRunLink,
+    ) -> Result<ai_codex::CodexMcpAttachment, InformationError> {
+        let McpRunLink {
+            socket_path,
+            token,
+            binder,
+        } = link;
+        let location = self.bridge.get().ok_or(InformationError::Unavailable(
+            application::ResetTime::NotProvided,
+        ))?;
+        let mcp_server_config = serde_json::json!({
+            "command": location.to_string_lossy(),
+            "args": [BRIDGE_SOCKET_FLAG, socket_path.to_string_lossy()],
+            "env_vars": ["STOCK_MCP_TOKEN"],
+            "enabled_tools": self.enabled_tools,
+        });
+        Ok(
+            ai_codex::CodexMcpAttachment::new(mcp_server_config, token).with_spawned_notice(
+                ai_codex::CodexSpawnedPidNotice::new(move |pid| binder.bind(pid)),
+            ),
+        )
+    }
+}
+
+impl AiProvider for ProductCodex {
+    type Stream = ai_codex::CodexEventStream;
+
+    async fn run(&self, spec: RunSpec) -> Result<Self::Stream, InformationError> {
+        let tuned = self.prepare(spec).await;
+        self.provider.run(tuned).await
+    }
+
+    async fn resume(
+        &self,
+        spec: RunSpec,
+        history: ChatHistory,
+        message: domain::UntrustedText,
+    ) -> Result<Self::Stream, InformationError> {
+        let tuned = self.prepare(spec).await;
+        self.provider.resume(tuned, history, message).await
+    }
+
+    async fn usage(&self) -> Result<application::AiUsage, InformationError> {
+        self.provider.usage().await
+    }
+
+    async fn interrupt(&self, run: &AiRunId) -> Result<(), InformationError> {
+        self.provider.interrupt(run).await
+    }
+
+    async fn verify_isolation(
+        &self,
+        kind: application::RunKind,
+    ) -> Result<application::IsolationCheck, InformationError> {
+        self.provider.verify_isolation(kind).await
+    }
+}
+
+impl AttachableAi for ProductCodex {
+    async fn run_with_mcp(
+        &self,
+        spec: RunSpec,
+        link: McpRunLink,
+    ) -> Result<Self::Stream, InformationError> {
+        let tuned = self.prepare(spec).await;
+        self.provider
+            .run_attached(&tuned, self.attachment(link)?)
+            .await
+    }
+
+    async fn resume_with_mcp(
+        &self,
+        spec: RunSpec,
+        history: ChatHistory,
+        message: domain::UntrustedText,
+        link: McpRunLink,
+    ) -> Result<Self::Stream, InformationError> {
+        let tuned = self.prepare(spec).await;
+        self.provider
+            .resume_attached(&tuned, &history, &message, self.attachment(link)?)
+            .await
+    }
+
+    async fn verify_with_mcp(
+        &self,
+        link: McpRunLink,
+    ) -> Result<application::IsolationCheck, InformationError> {
+        self.provider
+            .verify_isolation_attached(self.attachment(link)?)
+            .await
+    }
+}
+
+struct ProductAntigravity {
+    provider: Arc<AntigravityProvider>,
+    preferences: Arc<SqliteRepositories>,
+}
+
+impl std::fmt::Debug for ProductAntigravity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProductAntigravity")
+    }
+}
+
+impl ProductAntigravity {
+    async fn prepare(&self, spec: RunSpec) -> RunSpec {
+        use application::AiPreferencesRepository as _;
+        match self.preferences.load_ai_preferences().await {
+            Ok(Some(stored)) => src_tauri::task_models::tuned(&stored, spec),
+            Ok(None) | Err(_) => spec,
+        }
+    }
+}
+
+impl AiProvider for ProductAntigravity {
+    type Stream = src_tauri::antigravity::AntigravityEventStream;
+
+    async fn run(&self, spec: RunSpec) -> Result<Self::Stream, InformationError> {
+        let tuned = self.prepare(spec).await;
+        self.provider.run(tuned).await
+    }
+
+    async fn resume(
+        &self,
+        spec: RunSpec,
+        history: ChatHistory,
+        message: domain::UntrustedText,
+    ) -> Result<Self::Stream, InformationError> {
+        let tuned = self.prepare(spec).await;
+        self.provider.resume(tuned, history, message).await
+    }
+
+    async fn usage(&self) -> Result<application::AiUsage, InformationError> {
+        self.provider.usage().await
+    }
+
+    async fn interrupt(&self, run: &AiRunId) -> Result<(), InformationError> {
+        self.provider.interrupt(run).await
+    }
+
+    async fn verify_isolation(
+        &self,
+        kind: application::RunKind,
+    ) -> Result<application::IsolationCheck, InformationError> {
+        self.provider.verify_isolation(kind).await
+    }
+}
+
+impl AttachableAi for ProductAntigravity {
+    async fn run_with_mcp(
+        &self,
+        spec: RunSpec,
+        link: McpRunLink,
+    ) -> Result<Self::Stream, InformationError> {
+        let tuned = self.prepare(spec).await;
+        self.provider.run_with_mcp(tuned, link).await
+    }
+
+    async fn resume_with_mcp(
+        &self,
+        spec: RunSpec,
+        history: ChatHistory,
+        message: domain::UntrustedText,
+        link: McpRunLink,
+    ) -> Result<Self::Stream, InformationError> {
+        let tuned = self.prepare(spec).await;
+        self.provider
+            .resume_with_mcp(tuned, history, message, link)
+            .await
+    }
+
+    async fn verify_with_mcp(
+        &self,
+        link: McpRunLink,
+    ) -> Result<application::IsolationCheck, InformationError> {
+        self.provider.verify_with_mcp(link).await
+    }
+}
+
 struct ProductAiJobs {
     queue: Arc<ProductQueue>,
     grants: tokio::sync::Mutex<BTreeMap<scheduler::ScheduledJobId, AiRunId>>,
@@ -1818,6 +2030,7 @@ struct ProductAiParts {
     ai: Arc<ProductAi>,
     queue: Arc<ProductQueue>,
     jobs: Arc<ProductAiJobs>,
+    claude_installed: ClaudeInstall,
 }
 
 fn assemble_ai(
@@ -1826,8 +2039,13 @@ fn assemble_ai(
     events: &Arc<application::EventBus>,
     repositories: &Arc<SqliteRepositories>,
 ) -> Result<ProductAiParts, ai_claude_code::QuotaConfigError> {
+    let claude_installed = if setup.executable.is_some() {
+        ClaudeInstall::Installed
+    } else {
+        ClaudeInstall::Missing
+    };
     let ai = Arc::new(
-        claude_ai(setup, clock, events, repositories)
+        routed_ai(setup, clock, events, repositories)
             .map_or(AiAvailability::Missing, AiAvailability::Ready),
     );
     let shared_clock: Arc<dyn application::Clock> =
@@ -1841,7 +2059,12 @@ fn assemble_ai(
         queue: Arc::clone(&queue),
         grants: tokio::sync::Mutex::new(BTreeMap::new()),
     });
-    Ok(ProductAiParts { ai, queue, jobs })
+    Ok(ProductAiParts {
+        ai,
+        queue,
+        jobs,
+        claude_installed,
+    })
 }
 
 #[derive(Debug)]
@@ -1999,7 +2222,7 @@ fn product_catalog(
     clock: &Arc<platform_macos::SystemClock>,
     events: &Arc<application::EventBus>,
     repositories: &Arc<SqliteRepositories>,
-    (runs, collector): (&RunMetadataBook, &LateAi<ProductClaude>),
+    (runs, collector): (&RunMetadataBook, &LateAi<ProductRouter>),
 ) -> Option<mcp_server::ToolRegistry> {
     let registry = analysis_catalog(
         clock,
@@ -2046,30 +2269,42 @@ fn with_app_commands(
     Some(registry)
 }
 
-fn claude_ai(
-    setup: AiSetup,
+fn find_executable_in_path(path_var: Option<&str>, binary: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
+    for dir in path_var?.split(':').filter(|entry| !entry.is_empty()) {
+        let candidate = Path::new(dir).join(binary);
+        if let Ok(meta) = std::fs::metadata(&candidate)
+            && meta.is_file()
+            && meta.permissions().mode() & 0o111_u32 != 0_u32
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn build_claude(
+    setup: &mut AiSetup,
     clock: &Arc<platform_macos::SystemClock>,
-    events: &Arc<application::EventBus>,
     repositories: &Arc<SqliteRepositories>,
-) -> Option<McpAttachedAi<ProductClaude, ProductMcpHost>> {
-    let runs = RunMetadataBook::new().with_hasher(Arc::new(store_sqlite::Sha256PromptHasher));
-    let collector = LateAi::<ProductClaude>::new();
+    registry: &mcp_server::ToolRegistry,
+) -> Option<ProductClaude> {
+    let executable = setup.executable.take()?;
     let config_dir = ai_claude_code::ConfigDirSlot::default();
-    let registry = product_catalog(&setup, clock, events, repositories, (&runs, &collector))?;
     let base = ai_claude_code::ClaudeCodeConfig::new(
-        setup.executable?,
-        setup.work_root,
+        executable,
+        setup.work_root.clone(),
         String::from(ANALYSIS_MCP_SERVER),
-        allowed_tool_names(ANALYSIS_MCP_SERVER, &registry),
+        allowed_tool_names(ANALYSIS_MCP_SERVER, registry),
         ALLOWED_BUILTIN_PLUGINS
             .into_iter()
             .map(String::from)
             .collect(),
     )?
-    .with_host_environment(setup.host_env)
+    .with_host_environment(setup.host_env.clone())
     .with_collection_json_schema(String::from(ai_claude_code::WEB_COLLECTION_JSON_SCHEMA))
     .with_config_dir_slot(config_dir.clone());
-    let config = match (setup.sandbox, setup.cli_projects_dir) {
+    let config = match (setup.sandbox.take(), setup.cli_projects_dir.take()) {
         (Some(layer), None) => base.with_sandbox(layer),
         (None, None) => base.without_sandbox(),
         (Some(layer), Some(dir)) => base.with_sandbox(layer).with_cli_projects_dir(dir),
@@ -2083,13 +2318,118 @@ fn claude_ai(
             ai_claude_code::QuotaPolicy::default_policy().ok()?,
         ),
     );
-    let product = Arc::new(ProductClaude {
+    Some(ProductClaude {
         provider,
         bridge: setup.bridge.clone(),
         preferences: Arc::clone(repositories),
         config_dir,
-    });
-    let _bound = collector.bind(Arc::clone(&product));
+    })
+}
+
+fn build_codex(
+    setup: &AiSetup,
+    repositories: &Arc<SqliteRepositories>,
+    registry: &mcp_server::ToolRegistry,
+) -> Option<ProductCodex> {
+    let executable = find_executable_in_path(setup.host_env.path(), CODEX_BINARY)?;
+    let home = setup.host_env.home()?;
+    let path = setup.host_env.path()?;
+    let user = setup.host_env.user()?;
+    let api_key = if ai_codex::CODEX_FORBIDDEN_ENV_KEYS
+        .iter()
+        .any(|key| std::env::var_os(key).is_some())
+    {
+        ai_codex::CodexApiKeyEnv::Present
+    } else {
+        ai_codex::CodexApiKeyEnv::Absent
+    };
+    let codex_env = ai_codex::CodexHostEnvironment::new(
+        String::from(home),
+        String::from(path),
+        String::from(user),
+        api_key,
+    );
+    let enabled_tools: Vec<String> = registry
+        .tool_names()
+        .iter()
+        .map(|name| String::from(name.as_str()))
+        .collect();
+    let analysis_tools: BTreeSet<String> = enabled_tools.iter().cloned().collect();
+    let default_model = application::ModelName::try_new(DEFAULT_CODEX_MODEL).ok()?;
+    let mut config = ai_codex::CodexProviderConfig::new(
+        executable,
+        setup.work_root.clone(),
+        codex_env,
+        ai_codex::CodexAnalysisProfile {
+            expected_mcp_server: String::from(ANALYSIS_MCP_SERVER),
+            analysis_tools,
+            mcp_server_config: serde_json::json!({}),
+        },
+        default_model,
+    )
+    .with_activation(ai_codex::CodexActivation::S09Passed)
+    .with_initialize_handshake();
+    if let Some(codex_home) =
+        std::env::var_os(CODEX_HOME_OVERRIDE_ENV).filter(|dir| !dir.is_empty())
+    {
+        config = config.with_codex_home(PathBuf::from(codex_home));
+    }
+    Some(ProductCodex {
+        provider: Arc::new(ai_codex::CodexProvider::new(config)),
+        bridge: setup.bridge.clone(),
+        preferences: Arc::clone(repositories),
+        enabled_tools,
+    })
+}
+
+fn build_antigravity(
+    setup: &AiSetup,
+    repositories: &Arc<SqliteRepositories>,
+) -> Option<ProductAntigravity> {
+    let executable = find_executable_in_path(setup.host_env.path(), ANTIGRAVITY_BINARY)?;
+    let raw_key = std::env::var(GEMINI_API_KEY_ENV).ok()?;
+    if raw_key.trim().is_empty() {
+        return None;
+    }
+    let home = setup.host_env.home()?;
+    let path = setup.host_env.path()?;
+    let user = setup.host_env.user()?;
+    let default_model = application::ModelName::try_new(DEFAULT_ANTIGRAVITY_MODEL).ok()?;
+    let config = AntigravityConfig::new(
+        executable,
+        setup.work_root.clone(),
+        AntigravityHostEnvironment::new(String::from(home), String::from(path), String::from(user)),
+        application::SecretValue::new(raw_key.into_bytes()),
+        default_model,
+    );
+    Some(ProductAntigravity {
+        provider: Arc::new(AntigravityProvider::new(config)),
+        preferences: Arc::clone(repositories),
+    })
+}
+
+fn routed_ai(
+    mut setup: AiSetup,
+    clock: &Arc<platform_macos::SystemClock>,
+    events: &Arc<application::EventBus>,
+    repositories: &Arc<SqliteRepositories>,
+) -> Option<McpAttachedAi<ProductRouter, ProductMcpHost>> {
+    let runs = RunMetadataBook::new().with_hasher(Arc::new(store_sqlite::Sha256PromptHasher));
+    let collector = LateAi::<ProductRouter>::new();
+    let registry = product_catalog(&setup, clock, events, repositories, (&runs, &collector))?;
+    let codex_provider = build_codex(&setup, repositories, &registry);
+    let antigravity_provider = build_antigravity(&setup, repositories);
+    let claude_provider = build_claude(&mut setup, clock, repositories, &registry);
+    if claude_provider.is_none() && codex_provider.is_none() && antigravity_provider.is_none() {
+        return None;
+    }
+    let router = Arc::new(RoutedAi::new(
+        Arc::new(claude_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
+        Arc::new(codex_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
+        Arc::new(antigravity_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
+        Arc::clone(repositories),
+    ));
+    let _bound = collector.bind(Arc::clone(&router));
     let host = McpServerHost::new(McpServerHostParts {
         clock: Arc::clone(clock),
         inspector: mcp_server::PeerInspectorMode::Configured(Arc::new(PsPeerInspector::default())),
@@ -2099,7 +2439,7 @@ fn claude_ai(
         base_dir: setup.mcp_base,
         bridge: setup.bridge,
     });
-    Some(McpAttachedAi::new(product, Arc::new(host)).with_runs(runs))
+    Some(McpAttachedAi::new(router, Arc::new(host)).with_runs(runs))
 }
 
 fn bundled_bridge() -> BridgeLocation {

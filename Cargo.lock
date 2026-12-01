@@ -4263,6 +4263,7 @@ name = "src-tauri"
 version = "0.5.22"
 dependencies = [
  "ai-claude-code",
+ "ai-codex",
  "application",
  "approval-command",
  "broker-toss",

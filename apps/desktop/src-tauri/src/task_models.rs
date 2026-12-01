@@ -1,6 +1,6 @@
 use application::{
-    AiEffortChoice, AiModelChoice, AiPreferences, AiTask, ModelName, ModelSelection,
-    ReasoningEffort, RunSpec,
+    AiEffortChoice, AiModelChoice, AiPreferences, AiProviderKind, AiTask, ModelName,
+    ModelSelection, ReasoningEffort, RunSpec,
 };
 
 #[cfg(test)]
@@ -9,14 +9,50 @@ mod tests;
 const OPUS: &str = "claude-opus-5-5";
 const SONNET: &str = "claude-sonnet-5-5";
 const HAIKU: &str = "claude-haiku-5-5";
+const GPT_SOL: &str = "gpt-6.1-sol";
+const GPT_LUNA: &str = "gpt-6-luna";
+const GEMINI_NEON: &str = "gemini-4-neon";
 
 fn model(choice: AiModelChoice) -> Option<ModelSelection> {
     let name = match choice {
         AiModelChoice::Opus => OPUS,
         AiModelChoice::Sonnet => SONNET,
         AiModelChoice::Haiku => HAIKU,
+        AiModelChoice::GptSol => GPT_SOL,
+        AiModelChoice::GptLuna => GPT_LUNA,
+        AiModelChoice::GeminiNeon => GEMINI_NEON,
     };
     ModelName::try_new(name).ok().map(ModelSelection::Named)
+}
+
+#[must_use]
+pub fn provider_for_model(selection: &ModelSelection) -> Option<AiProviderKind> {
+    match selection {
+        ModelSelection::Named(name) => {
+            let text = name.as_str();
+            if text.starts_with("gpt-") {
+                Some(AiProviderKind::Codex)
+            } else if text.starts_with("gemini-") {
+                Some(AiProviderKind::Antigravity)
+            } else {
+                Some(AiProviderKind::Claude)
+            }
+        }
+        ModelSelection::Default | ModelSelection::Highest | ModelSelection::Fast => None,
+    }
+}
+
+#[must_use]
+pub fn provider_for(preferences: &AiPreferences, spec: &RunSpec) -> AiProviderKind {
+    let task = AiTask::for_purpose(spec.purpose());
+    if task == AiTask::Chat
+        && let Some(explicit) = provider_for_model(spec.model())
+    {
+        return explicit;
+    }
+    preferences
+        .chosen(task)
+        .map_or(AiProviderKind::Claude, |chosen| chosen.model.provider())
 }
 
 const fn effort(choice: AiEffortChoice) -> ReasoningEffort {

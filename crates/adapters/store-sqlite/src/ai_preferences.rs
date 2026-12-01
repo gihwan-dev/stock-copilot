@@ -44,18 +44,17 @@ const fn model_name(model: AiModelChoice) -> &'static str {
         AiModelChoice::Opus => "opus",
         AiModelChoice::Sonnet => "sonnet",
         AiModelChoice::Haiku => "haiku",
+        AiModelChoice::GptSol => "gpt-sol",
+        AiModelChoice::GptLuna => "gpt-luna",
+        AiModelChoice::GeminiNeon => "gemini-neon",
     }
 }
 
 fn model(raw: &str) -> rusqlite::Result<AiModelChoice> {
-    [
-        AiModelChoice::Opus,
-        AiModelChoice::Sonnet,
-        AiModelChoice::Haiku,
-    ]
-    .into_iter()
-    .find(|candidate| model_name(*candidate) == raw)
-    .ok_or_else(|| invalid(()))
+    AiModelChoice::ALL
+        .into_iter()
+        .find(|candidate| model_name(*candidate) == raw)
+        .ok_or_else(|| invalid(()))
 }
 
 const fn effort_name(effort: AiEffortChoice) -> &'static str {
