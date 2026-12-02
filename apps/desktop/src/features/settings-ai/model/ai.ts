@@ -2,9 +2,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   openExternal,
   type AiSettings,
-  type AiTaskSetting,
-  type BudgetPercent,
-  type ConfigPathText,
   type IpcFailure,
   type OpenExternalResult,
   type ScheduledJobSetting,
@@ -17,11 +14,17 @@ import {
   parseExternalUrl,
   type Result,
 } from "../../../shared/lib";
+import {
+  aiNotice,
+  type AiChange,
+  type AiReply,
+  type AiSaveNotice,
+  type SaveState,
+} from "./notice";
 
 const aiKey = settingsKeys.ai;
 const jobsKey = settingsKeys.scheduledJobs;
 
-type AiReply = Result<AiSettings, IpcFailure>;
 type JobsReply = Result<ScheduledJobs, IpcFailure>;
 
 type Loaded<T> =
@@ -43,14 +46,7 @@ export const useScheduledJobs = (
 ): Loaded<ScheduledJobs> =>
   loaded(useQuery({ queryKey: jobsKey, queryFn: client.scheduledJobs }).data);
 
-export type AiChange =
-  | { readonly kind: "task"; readonly setting: AiTaskSetting }
-  | { readonly kind: "budget"; readonly percent: BudgetPercent }
-  | { readonly kind: "config"; readonly path: ConfigPathText | null };
-
-export type SaveState = "idle" | "pending" | "saved" | "failed";
-
-export type Saver<C> = {
+type Saver<C> = {
   readonly state: SaveState;
   readonly save: (change: C) => void;
 };
@@ -78,7 +74,9 @@ const applyAi = (
   }
 };
 
-export const useAiSaver = (client: SettingsClient): Saver<AiChange> => {
+export const useAiSaver = (
+  client: SettingsClient,
+): Saver<AiChange> & { readonly notice: AiSaveNotice } => {
   const queryClient = useQueryClient();
   const mutation = useMutation({
     mutationFn: (change: AiChange) => applyAi(client, change),
@@ -87,11 +85,13 @@ export const useAiSaver = (client: SettingsClient): Saver<AiChange> => {
         ? queryClient.setQueryData<AiReply>(aiKey, reply)
         : undefined,
   });
+  const state = saveState(
+    mutation.isPending ? "pending" : "settled",
+    mutation.data?.kind ?? "none",
+  );
   return {
-    state: saveState(
-      mutation.isPending ? "pending" : "settled",
-      mutation.data?.kind ?? "none",
-    ),
+    state,
+    notice: aiNotice(state, mutation.variables, mutation.data),
     save: (change): void => {
       mutation.mutate(change);
     },

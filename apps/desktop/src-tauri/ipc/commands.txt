@@ -3,6 +3,7 @@ app_version
 backup_now
 cancel_chat_turn
 cancel_data_job
+cancel_instrument_estimate
 check_toss_connection
 copy_text
 create_chat_session
@@ -15,6 +16,7 @@ get_briefings
 get_chat_history
 get_dashboard_research
 get_data_status
+get_estimate_activity
 get_instrument_detail
 get_instruments
 get_job_activity
@@ -40,6 +42,7 @@ request_order_approval
 restart_to_update
 resubscribe_chat_turn
 run_data_job
+run_instrument_estimate
 save_investor_profile
 save_order_settings
 search_instruments

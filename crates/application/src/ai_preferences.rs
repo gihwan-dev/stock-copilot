@@ -81,6 +81,28 @@ impl AiModelChoice {
             Self::GeminiNeon => AiProviderKind::Antigravity,
         }
     }
+
+    #[must_use]
+    pub const fn fit_for(self, task: AiTask) -> TaskModelFit {
+        match (self.provider(), task) {
+            (AiProviderKind::Claude | AiProviderKind::Codex, _)
+            | (AiProviderKind::Antigravity, AiTask::Collection) => TaskModelFit::Allowed,
+            (
+                AiProviderKind::Antigravity,
+                AiTask::Chat
+                | AiTask::Estimate
+                | AiTask::DeepResearch
+                | AiTask::Briefing
+                | AiTask::NewsSummary,
+            ) => TaskModelFit::Refused,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskModelFit {
+    Allowed,
+    Refused,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +128,20 @@ pub struct AiTaskPreference {
     pub task: AiTask,
     pub model: AiModelChoice,
     pub effort: AiEffortChoice,
+}
+
+impl AiTaskPreference {
+    #[must_use]
+    pub const fn fitted(self) -> Self {
+        match self.model.fit_for(self.task) {
+            TaskModelFit::Allowed => self,
+            TaskModelFit::Refused => Self {
+                task: self.task,
+                model: default_task(self.task).model,
+                effort: self.effort,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,12 +178,19 @@ impl ClaudeConfigDir {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredChoices {
+    Kept,
+    Moved,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiPreferences {
     tasks: Vec<AiTaskPreference>,
     chosen: BTreeSet<AiTask>,
     budget: ScheduledBudgetPercent,
     config_dir: Option<ClaudeConfigDir>,
+    stored: StoredChoices,
 }
 
 const fn default_task(task: AiTask) -> AiTaskPreference {
@@ -172,6 +215,7 @@ impl AiPreferences {
             chosen: BTreeSet::new(),
             budget: ScheduledBudgetPercent::Seventy,
             config_dir: None,
+            stored: StoredChoices::Kept,
         }
     }
 
@@ -186,11 +230,26 @@ impl AiPreferences {
             chosen: BTreeSet::new(),
             budget,
             config_dir,
+            stored: StoredChoices::Kept,
         };
         for preference in tasks {
+            if preference.fitted() != *preference {
+                restored.stored = StoredChoices::Moved;
+            }
             restored.set_task(*preference);
         }
         restored
+    }
+
+    #[must_use]
+    pub const fn stored_choices(&self) -> StoredChoices {
+        self.stored
+    }
+
+    #[must_use]
+    pub fn settled(mut self) -> Self {
+        self.stored = StoredChoices::Kept;
+        self
     }
 
     #[must_use]
@@ -225,10 +284,11 @@ impl AiPreferences {
     }
 
     pub fn set_task(&mut self, preference: AiTaskPreference) {
-        let _first = self.chosen.insert(preference.task);
+        let fitted = preference.fitted();
+        let _first = self.chosen.insert(fitted.task);
         for slot in &mut self.tasks {
-            if slot.task == preference.task {
-                *slot = preference;
+            if slot.task == fitted.task {
+                *slot = fitted;
             }
         }
     }

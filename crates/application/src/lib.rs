@@ -360,7 +360,8 @@ pub use cli_version_gate::{
 mod ai_preferences;
 pub use ai_preferences::{
     AiEffortChoice, AiModelChoice, AiPreferences, AiPreferencesRepository, AiProviderKind, AiTask,
-    AiTaskPreference, ClaudeConfigDir, ClaudeConfigDirError, ScheduledBudgetPercent,
+    AiTaskPreference, ClaudeConfigDir, ClaudeConfigDirError, ScheduledBudgetPercent, StoredChoices,
+    TaskModelFit,
 };
 mod ai_provider;
 pub use ai_provider::{
@@ -475,8 +476,9 @@ pub use analysis_tools::{
 
 mod estimate_cycle;
 pub use estimate_cycle::{
-    BackgroundBudget, CycleAdmission, CycleProgress, EstimateCycleReport, RunEstimateCycle,
-    SingleEstimateOutcome, SingleEstimateRunner,
+    BackgroundBudget, CycleAdmission, CycleProgress, EstimateCycleReport, EstimateProgress,
+    EstimateStep, NoEstimateProgress, RunEstimateCycle, SingleEstimateOutcome,
+    SingleEstimateRunner,
 };
 
 mod skip_signal;
@@ -731,6 +733,8 @@ pub use collect_feed::{
     feed_data_source,
 };
 
+mod briefing_change;
+pub use briefing_change::{ClosingChangeBriefingContext, ReceivedPortfolios};
 mod briefing_context;
 pub use briefing_context::HoldingsBriefingContext;
 mod briefing_market;

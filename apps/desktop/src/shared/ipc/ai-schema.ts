@@ -43,6 +43,7 @@ export const aiSettingsSchema = z
     budget_percent: z.enum(budgetPercents),
     usage_percent: usagePercentSchema.nullable(),
     claude_config_dir: configPathSchema.nullable(),
+    model_notice: z.enum(["moved", "refused"]).optional(),
   })
   .strict()
   .readonly();

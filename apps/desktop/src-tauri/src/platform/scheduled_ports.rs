@@ -345,9 +345,16 @@ impl<R: Runtime, P: PortTypes> BriefingPort for AppStoredJobs<R, P> {
                 |state| state.inner().clone(),
             );
         let filings = holdings.with_disclosures(&self.repositories);
-        let context = application::MarketBriefingContext {
+        let overview = application::MarketBriefingContext {
             inner: &filings,
             market: &market,
+        };
+        let context = application::ClosingChangeBriefingContext {
+            inner: &overview,
+            portfolios: ports.portfolios.as_ref(),
+            received: &self.repositories,
+            accounts: &accounts,
+            market: ports.market_info.as_ref(),
         };
         let report = RunBriefing {
             ai: ports.ai_provider.as_ref(),
@@ -496,6 +503,19 @@ impl<R: Runtime, P: PortTypes> EstimateResolutionPort for AppStoredJobs<R, P> {
             }
         }
         Ok(tally)
+    }
+}
+
+impl<R: Runtime, P: PortTypes> scheduler::InstrumentEstimatePort for AppStoredJobs<R, P> {
+    async fn estimate(
+        &self,
+        instruments: &[domain::InstrumentId],
+        _now: Timestamp,
+    ) -> Result<scheduler::EstimateCycleTally, JobError> {
+        let flow = self
+            .estimate_flow()
+            .ok_or_else(|| JobError::PortUnavailable(String::from("estimate-flow")))?;
+        flow.0.selected(instruments).await
     }
 }
 

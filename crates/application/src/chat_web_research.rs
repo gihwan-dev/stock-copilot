@@ -135,6 +135,12 @@ impl CollectionAccumulator {
     }
 }
 
+enum Started<Stream> {
+    Stream(Stream),
+    Failed(InformationError),
+    Stopped(ChatWebResearchFailure),
+}
+
 #[derive(Debug)]
 pub struct ChatWebResearch<'a, Provider, Repo, Ledger, Audit, Time> {
     provider: &'a Provider,
@@ -195,8 +201,8 @@ where
             RunPurpose::WebCollection,
         );
         let mut accumulator = CollectionAccumulator::new();
-        let result = match self.provider.run(spec).await {
-            Ok(mut stream) => {
+        let result = match self.start(spec, stop).await {
+            Started::Stream(mut stream) => {
                 self.drive(
                     &mut stream,
                     &mut accumulator,
@@ -205,7 +211,11 @@ where
                 )
                 .await
             }
-            Err(error) => Err(map_error(error, accumulator.isolation)),
+            Started::Failed(error) => Err(map_error(error, accumulator.isolation)),
+            Started::Stopped(failure) => {
+                let _interrupted = self.provider.interrupt(request.collection_run_id()).await;
+                Err(failure)
+            }
         };
         self.record(request, &accumulator, started_at, &result)
             .await;
@@ -237,6 +247,28 @@ where
                 StoredChatContent::User(_) | StoredChatContent::Assistant(_) => None,
             })
             .ok_or(ChatWebResearchFailure::UserMessageMissing)
+    }
+
+    async fn start<Stop: ChatStopSignal>(
+        &self,
+        spec: RunSpec,
+        stop: &Stop,
+    ) -> Started<Provider::Stream> {
+        let mut starting = std::pin::pin!(self.provider.run(spec));
+        std::future::poll_fn(|context| match starting.as_mut().poll(context) {
+            std::task::Poll::Ready(Ok(stream)) => std::task::Poll::Ready(Started::Stream(stream)),
+            std::task::Poll::Ready(Err(error)) => std::task::Poll::Ready(Started::Failed(error)),
+            std::task::Poll::Pending => match stop.state() {
+                ChatSignalState::Active => std::task::Poll::Pending,
+                ChatSignalState::Cancelled => {
+                    std::task::Poll::Ready(Started::Stopped(ChatWebResearchFailure::Cancelled))
+                }
+                ChatSignalState::Interrupted => {
+                    std::task::Poll::Ready(Started::Stopped(ChatWebResearchFailure::Interrupted))
+                }
+            },
+        })
+        .await
     }
 
     async fn drive<Stream: AiEventStream, Stop: ChatStopSignal>(
