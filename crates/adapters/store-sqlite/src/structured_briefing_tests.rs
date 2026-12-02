@@ -2,15 +2,15 @@ use crate::tests::{Fixture, clock, key, runtime};
 use crate::{BriefingStore, Database, DatabasePath};
 use application::{
     BriefingEntry, BriefingFailure, BriefingOutcome, BriefingRecord, BriefingRepository,
-    BriefingSource, EvidenceNumber, MarketNote, ReplyCause, ReplyConflict, StructuredBriefing,
-    StructuredBriefingRepository,
+    BriefingSource, EvidenceNumber, MarketFigures, MarketNote, ReplyCause, ReplyConflict,
+    StructuredBriefing, StructuredBriefingRepository,
 };
 use domain::{
     BriefingCauseKind, BriefingId, BriefingImportance, BriefingKind, BriefingRate, CalendarDate,
     CalendarYear, CauseCertainty, Currency, DayNumber, DisclosureSource, DisplayInstrumentName,
     FigureGap, HoldingFigures, ImportanceReason, InformationSource, Money, MonthNumber, Nanosecond,
     NewsSource, NormalizedUrl, NumericInput, OffsetSeconds, Ratio, RiskDisclosureKind, Symbol,
-    Timestamp, UnixSeconds, UntrustedText,
+    Timestamp, TotalScope, UnixSeconds, UntrustedText,
 };
 
 fn at(seconds: i64) -> Timestamp {
@@ -169,7 +169,20 @@ fn briefing(day: u8, total: Result<Money, FigureGap>) -> StructuredBriefing {
                 evidence: Vec::new(),
             },
         ],
+        market_figures: match day % 3 {
+            0 => MarketFigures::Unavailable,
+            1 => MarketFigures::Listed(vec![
+                text("시장: 코스피 2650.30 (+1.12%)"),
+                text("시장: 원/달러 1385.20원 (0.00%)"),
+            ]),
+            _ => MarketFigures::NotIncluded,
+        },
         total_daily: total,
+        scope: if day.is_multiple_of(2) {
+            TotalScope::Partial
+        } else {
+            TotalScope::Whole
+        },
         sources: vec![
             BriefingSource {
                 title: text("연합 기사"),

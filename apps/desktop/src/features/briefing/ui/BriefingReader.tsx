@@ -13,6 +13,7 @@ import type { BriefingSummary } from "../../../shared/ipc";
 import type { EntityId, ExternalUrl } from "../../../shared/lib";
 import { briefingText } from "../messages";
 import type { BriefingActivity } from "../model/activity";
+import type { BriefingRun } from "../model/runs";
 import { linkVerdict } from "../model/briefings";
 import { Digest, DigestGlance } from "./BriefingDigest";
 import { Sources } from "./BriefingSources";
@@ -22,6 +23,7 @@ type BodyProps = {
   readonly onOpenSource: (url: ExternalUrl) => void;
   readonly onOpenInstrument?: ((symbol: EntityId) => void) | undefined;
   readonly presentation: "dashboard" | "full";
+  readonly run?: BriefingRun | undefined;
 };
 
 const Narrative = (props: {
@@ -80,6 +82,7 @@ export const Body = (props: BodyProps): ReactElement => {
             source: props.onOpenSource,
             instrument: props.onOpenInstrument,
           }}
+          run={props.run}
         />
       );
     case "failed":

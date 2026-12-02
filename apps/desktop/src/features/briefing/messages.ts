@@ -80,6 +80,10 @@ const catalog = {
   },
   openInstrument: { ko: "종목 화면으로" as UiText },
   marketTitle: { ko: "시장 전체" as UiText },
+  marketFiguresMissing: { ko: "시장 지표를 받지 못했어요" as UiText },
+  partialTotal: {
+    ko: "평가액을 받은 종목만 더한 부분 합계 기준이에요" as UiText,
+  },
   noEntries: { ko: "보유 종목이 없어요" as UiText },
   digestNotice: {
     ko: "숫자와 중요도는 앱이 계산했고, 원인 문장은 AI가 자료에서 골랐어요. 매매 권유가 아니에요." as UiText,
@@ -95,6 +99,14 @@ const catalog = {
   },
   errorTitle: { ko: "브리핑을 불러오지 못했어요" as UiText },
   retry: { ko: "다시 시도" as UiText },
+  runNow: { ko: "지금 업데이트" as UiText },
+  cancelRun: { ko: "취소" as UiText },
+  "run.waiting-busy": { ko: "다른 AI 작업이 끝나면 시작해요" as UiText },
+  "run.waiting-limit": { ko: "AI 한도가 풀리면 시작해요" as UiText },
+  "run.waiting-unavailable": {
+    ko: "AI를 쓸 수 있게 되면 시작해요" as UiText,
+  },
+  "run.request-failed": { ko: "시작하지 못했어요" as UiText },
 } as const;
 
 export type BriefingMessageKey = keyof typeof catalog;

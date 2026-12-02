@@ -5577,6 +5577,83 @@ mod estimate_flow_assembly_tests {
         assert!(shared.install(database).await.is_none());
     }
 
+    struct NoDays;
+
+    impl src_tauri::estimate_flow::CalendarDays for NoDays {
+        fn calendar_on(
+            &self,
+            _market: domain::KnownMarket,
+            _date: domain::CalendarDate,
+        ) -> super::BoxFuture<'_, Result<MarketCalendar, application::PortError>> {
+            Box::pin(std::future::ready(Err(application::PortError::new(
+                application::ReadEndpoint::Calendar,
+                application::HttpStatus::NotReceived,
+                application::PortErrorKind::Unavailable {
+                    cause: application::UnavailableCause::Network,
+                    retry: application::RetryDelay::Unknown,
+                },
+            ))))
+        }
+    }
+
+    struct OpenQuota;
+
+    impl src_tauri::estimate_flow::BackgroundQuota for OpenQuota {
+        fn admission(&self) -> super::BoxFuture<'_, application::CycleAdmission> {
+            Box::pin(std::future::ready(application::CycleAdmission::Admitted))
+        }
+    }
+
+    #[test]
+    fn a_selected_run_reaches_an_instrument_outside_holdings_and_the_watchlist() {
+        use src_tauri::estimate_flow::{
+            EstimateFlow as _, EstimateFlowParts, ProductEstimateFlow, ProductMaterials,
+        };
+        let directory = std::path::PathBuf::from("../../../target/fin-flow")
+            .join(format!("selected-{}", std::process::id()));
+        let shared = SharedDatabase::new();
+        let repositories = Arc::new(SqliteRepositories::new(shared.clone()));
+        let clock = Arc::new(SteppedClock::new(sample_day(60).expect("시각")));
+        let master = testkit_ports::estimate_fixtures::sample_master().expect("마스터");
+        let outside = master.row().instrument_id.clone();
+        let listed = src_tauri::holdings_link::InstrumentDirectory::default();
+        listed.replace(&[master]);
+        let flow = ProductEstimateFlow::new(EstimateFlowParts {
+            materials: ProductMaterials {
+                broker: Arc::new(testkit_ports::scripted::ScriptedBrokerRead::default()),
+                settings: Arc::clone(&repositories),
+                directory: listed,
+                accounts: src_tauri::broker_link::AccountSlot::with(Vec::new()),
+                days: Arc::new(NoDays),
+            },
+            store: Arc::clone(&repositories),
+            portfolios: Arc::new(testkit_ports::memory::MemoryPortfolioRepository::default()),
+            ai: Arc::new(McpSubmittingAi {
+                registry: OnceLock::new(),
+                results: RwLock::new(Vec::new()),
+            }),
+            quota: Arc::new(OpenQuota),
+            clock: Arc::clone(&clock),
+            runs: EstimateRunBook::new(),
+            identity: super::estimate_identity().expect("식별"),
+        });
+        tauri::async_runtime::block_on(async {
+            open(&shared, &directory, &clock).await;
+            let tally = flow
+                .selected(std::slice::from_ref(&outside))
+                .await
+                .expect("선택 실행");
+            assert_eq!(tally.attempted, 1);
+            let stages = flow.runs().expect("진행판").board().snapshot().stages;
+            assert_eq!(stages.len(), 1);
+            let (reached, stage) = stages.first().expect("단계");
+            assert_eq!(reached, &outside);
+            assert!(!stage.is_in_flight());
+            let _closed = shared.close().await;
+        });
+        std::fs::remove_dir_all(directory).expect("정리");
+    }
+
     #[test]
     fn a_code_issued_task_is_estimated_through_the_product_catalog_and_stored() {
         let directory = std::path::PathBuf::from("../../../target/fin-flow")

@@ -4,16 +4,22 @@ import type { BriefingSummary } from "../../../shared/ipc";
 import type { EntityId, ExternalUrl } from "../../../shared/lib";
 import { briefingText } from "../messages";
 import type { BriefingActivity } from "../model/activity";
+import type { BriefingRun } from "../model/runs";
 import { Body, Stamp } from "./BriefingReader";
+import { RunControl, runVisibility } from "./BriefingRun";
 
 const CardStamp = (props: {
   readonly briefing: BriefingSummary;
   readonly history: (() => void) | undefined;
   readonly activity: BriefingActivity;
+  readonly run: BriefingRun | undefined;
 }): ReactElement => (
   <Inline gap="space-2" align="center" justify="between" wrap="wrap">
     {[
       <Stamp key="stamp" briefing={props.briefing} activity={props.activity} />,
+      ...(runVisibility(props.run) === "shown"
+        ? [<RunControl key="run" run={props.run} />]
+        : []),
       ...(props.history === undefined
         ? []
         : [
@@ -39,6 +45,7 @@ type BriefingViewProps = {
   readonly onOpenInstrument?: ((symbol: EntityId) => void) | undefined;
   readonly layout?: BriefingLayout;
   readonly activity?: BriefingActivity;
+  readonly run?: BriefingRun | undefined;
 };
 
 export const BriefingView = (props: BriefingViewProps): ReactElement => (
@@ -51,12 +58,14 @@ export const BriefingView = (props: BriefingViewProps): ReactElement => (
         briefing={props.briefing}
         history={props.onOpenHistory}
         activity={props.activity ?? "idle"}
+        run={props.run}
       />
       <Body
         briefing={props.briefing}
         onOpenSource={props.onOpenSource}
         onOpenInstrument={props.onOpenInstrument}
         presentation="full"
+        run={props.run}
       />
     </Stack>
   </Card>

@@ -46,7 +46,7 @@ type BriefingCauseKind =
 
 type BriefingCertainty = "confirmed" | "candidate";
 
-export type BriefingCauseView = {
+type BriefingCauseView = {
   readonly kind: BriefingCauseKind;
   readonly certainty: BriefingCertainty;
   readonly text: FreeText;
@@ -79,11 +79,18 @@ type BriefingMarketNote = {
   readonly cites: readonly EntityId[];
 };
 
+export type BriefingMarketFigures =
+  | { readonly kind: "listed"; readonly lines: readonly FreeText[] }
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "not-included" };
+
 export type BriefingDigest = {
   readonly warningCount: FreeText;
   readonly cautionCount: FreeText;
   readonly referenceCount: FreeText;
   readonly total: BriefingTotal;
+  readonly totalScope: "whole" | "partial";
   readonly entries: readonly BriefingEntryView[];
   readonly market: readonly BriefingMarketNote[];
+  readonly marketFigures: BriefingMarketFigures;
 };

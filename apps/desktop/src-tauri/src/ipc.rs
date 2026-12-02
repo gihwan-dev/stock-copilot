@@ -8,6 +8,7 @@ pub mod chat_hub;
 pub mod dashboard_research;
 pub mod data_status;
 pub mod error;
+pub mod estimate_activity;
 pub mod event;
 pub mod event_bridge;
 pub mod instrument_news;

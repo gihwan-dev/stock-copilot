@@ -425,6 +425,34 @@ fn risk_disclosure_titles_are_classified_by_the_keyword_table() {
 }
 
 #[test]
+fn rights_offering_titles_as_dart_writes_them_are_all_caught() {
+    let offering = Some(RiskDisclosureKind::RightsOffering);
+    let table = [
+        ("주요사항보고서(유상증자결정)", offering),
+        ("주요사항보고서(유무상증자결정)", offering),
+        ("[기재정정]주요사항보고서(유상증자결정)", offering),
+        ("[기재정정]주요사항보고서(유무상증자결정)", offering),
+        ("[첨부정정]주요사항보고서(유무상증자결정)", offering),
+        ("[첨부추가]주요사항보고서(유상증자결정)", offering),
+        ("유상증자결정", offering),
+        ("유무상증자결정", offering),
+        ("[정정]유상증자결정", offering),
+        ("유상증자결정(자회사의 주요경영사항)", offering),
+        ("유상증자1차발행가액결정", offering),
+        ("유상증자최종발행가액확정", offering),
+        ("유상증자또는주식관련사채등의발행결과(자율공시)", offering),
+        ("유상증자결정 철회", offering),
+        ("주요사항보고서(무상증자결정)", None),
+        ("[기재정정]주요사항보고서(무상증자결정)", None),
+        ("무상증자결정", None),
+        ("주요사항보고서(전환사채권발행결정)", None),
+    ];
+    for (raw, expected) in table {
+        assert_eq!(risk_disclosure_kind(&title(raw)), expected, "{raw}");
+    }
+}
+
+#[test]
 fn ex_rights_notice_is_found_in_titles() {
     let table = [
         ("삼성전자 오늘 배당락", ExRightsNotice::Present),

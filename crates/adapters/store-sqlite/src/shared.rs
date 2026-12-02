@@ -19,10 +19,11 @@ use domain::{
     AccountId, BriefingId, Calibration, CalibrationKey, Candle, CandlePeriod, DataSource,
     Disclosure, DisclosureKey, Draft, DraftRestoreEvidence, EstimateOutcome, FxPair, FxRate,
     FxRateKind, HistoricalSignal, HistoricalSignalOccurrence, InstrumentId, InvestorProfile,
-    IssuedEstimateTaskId, MasterInstrument, NewsItem, PriceAdjustment, Proposal, ProposalId, Quote,
-    ResolvedOrderInstrument, RiskSettings, SettledRowSet, SignalSubmission, SignalTaskKey,
-    SyncRecord, Thesis, TimeInterval, Timestamp, ValuationSnapshot,
+    IssuedEstimateTaskId, MasterInstrument, NewsItem, Portfolio, PriceAdjustment, Proposal,
+    ProposalId, Quote, ResolvedOrderInstrument, RiskSettings, SettledRowSet, SignalSubmission,
+    SignalTaskKey, SyncRecord, Thesis, TimeInterval, Timestamp, ValuationSnapshot,
 };
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::sync::{RwLock, RwLockReadGuard};
 
@@ -76,15 +77,42 @@ pub(crate) fn opened(
     guard.ok_or_else(|| not_opened(port))
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct ReceivedRecords(Arc<RwLock<BTreeMap<AccountId, SyncRecord<Portfolio>>>>);
+
+impl std::fmt::Debug for ReceivedRecords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReceivedRecords(<redacted>)")
+    }
+}
+
+impl ReceivedRecords {
+    pub(crate) async fn keep(&self, account: &AccountId, record: &SyncRecord<Portfolio>) {
+        let _previous = self.0.write().await.insert(account.clone(), record.clone());
+    }
+
+    pub(crate) async fn kept(&self, account: &AccountId) -> Option<SyncRecord<Portfolio>> {
+        self.0.read().await.get(account).cloned()
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SqliteRepositories {
     shared: SharedDatabase,
+    received: ReceivedRecords,
 }
 
 impl SqliteRepositories {
     #[must_use]
-    pub const fn new(shared: SharedDatabase) -> Self {
-        Self { shared }
+    pub fn new(shared: SharedDatabase) -> Self {
+        Self {
+            shared,
+            received: ReceivedRecords::default(),
+        }
+    }
+
+    pub(crate) const fn received(&self) -> &ReceivedRecords {
+        &self.received
     }
 
     #[must_use]

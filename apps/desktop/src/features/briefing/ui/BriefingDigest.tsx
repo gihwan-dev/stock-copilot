@@ -13,9 +13,10 @@ import type {
   BriefingEntryView,
   BriefingImportance,
 } from "../model/digest";
-import type { ExternalUrl } from "../../../shared/lib";
 import { briefingText } from "../messages";
-import { Cited, Details, type Open } from "./BriefingDetails";
+import type { BriefingRun } from "../model/runs";
+import { Details, type Open } from "./BriefingDetails";
+import { Market } from "./BriefingMarket";
 import { Figure, ImportanceBadge } from "./BriefingFigure";
 
 const Evidence = (props: {
@@ -87,7 +88,7 @@ const Tally = (props: {
   </Inline>
 );
 
-const DigestHeader = (props: {
+export const DigestHeader = (props: {
   readonly digest: BriefingDigest;
 }): ReactElement => {
   const total = props.digest.total;
@@ -117,35 +118,18 @@ const DigestHeader = (props: {
                   {briefingText(total.gap, "ko")}
                 </Text>,
               ]),
+          ...(props.digest.totalScope === "partial"
+            ? [
+                <Text key="partial" variant="caption" tone="ink-subtle">
+                  {briefingText("partialTotal", "ko")}
+                </Text>,
+              ]
+            : []),
         ]}
       </Inline>
     </Inline>
   );
 };
-
-const Market = (props: {
-  readonly digest: BriefingDigest;
-  readonly sources: readonly BriefingSourceView[];
-  readonly onOpenSource: (url: ExternalUrl) => void;
-}): ReactElement => (
-  <Stack gap="space-2">
-    {[
-      <Text key="title" variant="label">
-        {briefingText("marketTitle", "ko")}
-      </Text>,
-      ...props.digest.market.map((note): ReactElement => (
-        <Stack key={note.text} gap="space-1">
-          <DataText value={note.text} variant="body-sm" />
-          <Cited
-            cites={note.cites}
-            sources={props.sources}
-            onOpenSource={props.onOpenSource}
-          />
-        </Stack>
-      )),
-    ]}
-  </Stack>
-);
 
 export const DigestGlance = (props: {
   readonly digest: BriefingDigest;
@@ -166,6 +150,7 @@ export const Digest = (props: {
   readonly digest: BriefingDigest;
   readonly sources: readonly BriefingSourceView[];
   readonly open: Open;
+  readonly run?: BriefingRun | undefined;
 }): ReactElement => (
   <Stack gap="space-4">
     {[
@@ -184,11 +169,13 @@ export const Digest = (props: {
                   entry={entry}
                   sources={props.sources}
                   open={props.open}
+                  run={props.run}
                 />
               </Disclosure>
             </Stack>
           ))),
-      ...(props.digest.market.length === 0
+      ...(props.digest.market.length === 0 &&
+      props.digest.marketFigures.kind === "not-included"
         ? []
         : [
             <Market

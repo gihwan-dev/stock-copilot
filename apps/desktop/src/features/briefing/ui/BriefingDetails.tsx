@@ -15,7 +15,9 @@ import type {
 } from "../model/digest";
 import type { EntityId, ExternalUrl } from "../../../shared/lib";
 import { briefingText, type BriefingMessageKey } from "../messages";
+import type { BriefingRun } from "../model/runs";
 import { Figure } from "./BriefingFigure";
+import { RunControl, runVisibility } from "./BriefingRun";
 import { SourceRow } from "./BriefingSources";
 
 export type Open = {
@@ -148,12 +150,40 @@ const groups = (props: {
         ];
   });
 
+const actionsOf = (props: {
+  readonly entry: BriefingEntryView;
+  readonly open: Open;
+  readonly run?: BriefingRun | undefined;
+}): readonly ReactElement[] => {
+  const instrument = props.open.instrument;
+  return [
+    ...(instrument === undefined
+      ? []
+      : [
+          <Button
+            key="instrument"
+            variant="secondary"
+            size="control-height-sm"
+            onClick={(): void => {
+              instrument(props.entry.symbol);
+            }}
+          >
+            {briefingText("openInstrument", "ko")}
+          </Button>,
+        ]),
+    ...(runVisibility(props.run) === "shown"
+      ? [<RunControl key="run" run={props.run} />]
+      : []),
+  ];
+};
+
 export const Details = (props: {
   readonly entry: BriefingEntryView;
   readonly sources: readonly BriefingSourceView[];
   readonly open: Open;
+  readonly run?: BriefingRun | undefined;
 }): ReactElement => {
-  const instrument = props.open.instrument;
+  const actions = actionsOf(props);
   return (
     <Stack gap="space-3">
       {[
@@ -185,19 +215,11 @@ export const Details = (props: {
                 onOpenSource={props.open.source}
               />,
             ]),
-        ...(instrument === undefined
+        ...(actions.length === 0
           ? []
           : [
-              <Inline key="instrument" gap="space-2" align="center">
-                <Button
-                  variant="secondary"
-                  size="control-height-sm"
-                  onClick={(): void => {
-                    instrument(props.entry.symbol);
-                  }}
-                >
-                  {briefingText("openInstrument", "ko")}
-                </Button>
+              <Inline key="actions" gap="space-2" align="center" wrap="wrap">
+                {actions}
               </Inline>,
             ]),
       ]}

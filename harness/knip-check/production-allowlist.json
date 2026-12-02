@@ -384,6 +384,30 @@
     {
       "issue": "types src/shared/lib/money.ts Ratio",
       "reason": "후속 화면과 IPC 스키마에서 소비될 공유 타입·파서"
+    },
+    {
+      "issue": "exports src/features/briefing/model/runs.ts briefingRunState",
+      "reason": "테스트가 직접 검증하는 화면 조각·판정 함수(PR 13). 운영 코드는 같은 파일 안에서만 쓴다"
+    },
+    {
+      "issue": "exports src/features/briefing/ui/BriefingRun.tsx RunButton",
+      "reason": "테스트가 직접 검증하는 화면 조각·판정 함수(PR 13). 운영 코드는 같은 파일 안에서만 쓴다"
+    },
+    {
+      "issue": "exports src/features/briefing/ui/BriefingRun.tsx RunNote",
+      "reason": "테스트가 직접 검증하는 화면 조각·판정 함수(PR 13). 운영 코드는 같은 파일 안에서만 쓴다"
+    },
+    {
+      "issue": "exports src/features/instruments/model/estimate-runs.ts estimatePhase",
+      "reason": "테스트가 직접 검증하는 화면 조각·판정 함수(PR 13). 운영 코드는 같은 파일 안에서만 쓴다"
+    },
+    {
+      "issue": "exports src/features/instruments/ui/EstimateRun.tsx EstimateAction",
+      "reason": "테스트가 직접 검증하는 화면 조각·판정 함수(PR 13). 운영 코드는 같은 파일 안에서만 쓴다"
+    },
+    {
+      "issue": "exports src/features/instruments/ui/EstimateRun.tsx EstimateState",
+      "reason": "테스트가 직접 검증하는 화면 조각·판정 함수(PR 13). 운영 코드는 같은 파일 안에서만 쓴다"
     }
   ]
 }
