@@ -147,7 +147,7 @@ export type ChatHistoryEntry = {
 
 export type ChatActiveState = "running" | "finished";
 
-export type ChatActiveTurn = {
+type ChatActiveTurn = {
   readonly turn: EntityId;
   readonly state: ChatActiveState;
 };

@@ -15,9 +15,7 @@ import {
 } from "./risk-schema";
 import { wireOutcome, type IpcFailure } from "./schema";
 
-export const getRiskSettings = (): Promise<
-  Result<RiskSettingsView, IpcFailure>
-> =>
+const getRiskSettings = (): Promise<Result<RiskSettingsView, IpcFailure>> =>
   settleCall(commands.getRiskSettings({ scope: "current" }), (outcome) =>
     settleRiskSettings(wireOutcome(outcome)),
   );

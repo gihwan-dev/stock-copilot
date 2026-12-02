@@ -36,7 +36,7 @@ const dataJobs = [
 
 export type DataRunOutcome = "succeeded" | "skipped" | "waiting" | "failed";
 
-export type DataJobRun = {
+type DataJobRun = {
   readonly at: Timestamp;
   readonly outcome: DataRunOutcome;
 };

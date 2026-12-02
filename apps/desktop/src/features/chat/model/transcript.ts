@@ -23,7 +23,7 @@ import {
 } from "../../../shared/lib";
 import { withChange } from "./changes";
 
-export type ReplyPhase =
+type ReplyPhase =
   | "streaming"
   | "done"
   | "cancelled"
@@ -51,9 +51,6 @@ export type ChatExchange = {
 };
 
 export type Transcript = { readonly exchanges: readonly ChatExchange[] };
-
-export type PanelState =
-  "empty" | "looking-up" | "streaming" | "failed" | "idle";
 
 export const emptyTranscript: Transcript = { exchanges: [] };
 
