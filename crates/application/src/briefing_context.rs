@@ -57,7 +57,7 @@ impl<Portfolios: PortfolioRepository, News: NewsRepository> BriefingContextSourc
 {
     async fn context(
         &self,
-        kind: BriefingKind,
+        _kind: BriefingKind,
         now: Timestamp,
     ) -> Result<BriefingContext, SystemPortError> {
         let instruments = self.held_symbols().await?;
@@ -74,17 +74,10 @@ impl<Portfolios: PortfolioRepository, News: NewsRepository> BriefingContextSourc
                     .map(|item| source(item.collected(), now)),
             );
         }
-        let code_facts = match kind {
-            BriefingKind::ClosingReview => {
-                crate::briefing_change::closing_change_facts(self.portfolios, self.accounts, now)
-                    .await?
-            }
-            BriefingKind::Morning | BriefingKind::PreUsMarket => Vec::new(),
-        };
         Ok(BriefingContext {
             instruments,
             evidence,
-            code_facts,
+            code_facts: Vec::new(),
         })
     }
 }

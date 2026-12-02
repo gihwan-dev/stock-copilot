@@ -732,6 +732,7 @@ pub use collect_feed::{
 };
 
 mod briefing_change;
+pub use briefing_change::{ClosingChangeBriefingContext, ReceivedPortfolios};
 mod briefing_context;
 pub use briefing_context::HoldingsBriefingContext;
 mod briefing_market;
