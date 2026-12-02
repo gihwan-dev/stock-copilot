@@ -73,6 +73,35 @@ test("parseInputTicker trims and upper-cases what the user typed", () => {
   ).toStrictEqual(["AAPL", "BRK.B", "00104K", "005930"]);
 });
 
+test("parseInputTicker refuses letters that only become ASCII when upper-cased", () => {
+  expect(
+    [
+      "\u00DF",
+      "\u017F",
+      "\uFB01",
+      "\u0131",
+      "a\u00DF",
+      "brk.\u017F",
+      "0059K\u017F",
+      "\uFB01\uFB01",
+    ].map((text) => read(parseInputValue(text))),
+  ).toStrictEqual(Array.from({ length: 8 }, () => "err"));
+  expect(
+    ["ss", "s", "fi", "i"].map((text) => read(parseInputValue(text))),
+  ).toStrictEqual(["SS", "S", "FI", "I"]);
+});
+
+test("parseInputTicker caps the US ticker body at five letters", () => {
+  expect(
+    ["ABCDE", "ABCDE.B", "ABCDE-BB"].map((text) => read(parseInputValue(text))),
+  ).toStrictEqual(["ABCDE", "ABCDE.B", "ABCDE-BB"]);
+  expect(
+    ["ABCDEF.B", "ABCDEF-B", "ABCDEFG", "ABCDEFG.B"].map((text) =>
+      read(parseInputValue(text)),
+    ),
+  ).toStrictEqual(Array.from({ length: 4 }, () => "err"));
+});
+
 test("the alias field takes the same codes as the watchlist input", () => {
   expect(
     ["005930", "AAPL", "brk.b", "12"].map((text) =>
