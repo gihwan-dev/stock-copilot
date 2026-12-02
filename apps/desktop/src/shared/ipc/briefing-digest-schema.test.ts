@@ -45,6 +45,7 @@ const digest = {
   entries: [entry],
   market: [{ text: "index fell", cites: [] }],
   market_figures: { state: "listed", lines: ["index 2650.30"] },
+  account: "sync-failed",
 };
 
 const settle = (latest: Wire): ReturnType<typeof settleBriefings> =>
@@ -83,6 +84,7 @@ test("a briefing with a digest becomes a per-instrument outcome with code figure
     direction: "down",
   });
   expect(outcome.digest.warningCount).toBe("1");
+  expect(outcome.digest.account).toBe("sync-failed");
   expect(outcome.sources).toHaveLength(recorded.sources.length);
 });
 
@@ -207,6 +209,7 @@ test.each([
     { ...digest, total: { state: "unsure", amount: null, direction: "flat" } },
   ],
   ["a total scope outside the set", { ...digest, total_scope: "most" }],
+  ["an account state outside the set", { ...digest, account: "frozen" }],
   [
     "a market figure state outside the set",
     { ...digest, market_figures: { state: "guessed", lines: [] } },

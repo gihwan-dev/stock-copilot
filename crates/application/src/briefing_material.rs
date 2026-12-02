@@ -1,9 +1,9 @@
 use crate::{
-    BriefingEvidence, BriefingFiling, BriefingHolding, BriefingMaterial, BriefingMaterialSource,
-    BriefingSource, CollectedEntry, CollectedItemHandle, CollectedItemReads, CollectedKind,
-    EvidenceCoverage, FxRateQuery, MarketDataRepository, MarketFigures, MarketInfo,
-    MarketToolReads, ObservedCollectedItem, PortfolioRepository, PublicationTime,
-    ReceivedPortfolios, SystemPortError, market_briefing_facts,
+    AccountNotice, BriefingEvidence, BriefingFiling, BriefingHolding, BriefingMaterial,
+    BriefingMaterialSource, BriefingSource, CollectedEntry, CollectedItemHandle,
+    CollectedItemReads, CollectedKind, EvidenceCoverage, FxRateQuery, MarketDataRepository,
+    MarketFigures, MarketInfo, MarketToolReads, ObservedCollectedItem, PortfolioRepository,
+    PublicationTime, ReceivedPortfolios, SystemPortError, market_briefing_facts,
 };
 use domain::{
     AccountId, BriefingFigures, BriefingKind, BriefingPosition, BriefingWindow, CollectedItem,
@@ -166,6 +166,21 @@ fn linked<'a>(
     })
 }
 
+fn filings_of(
+    listed: &BTreeMap<Symbol, Listed>,
+    filed: &[ObservedCollectedItem],
+) -> Vec<BriefingFiling> {
+    listed
+        .keys()
+        .flat_map(|symbol| {
+            linked(filed, symbol).map(|item| BriefingFiling {
+                owner: symbol.clone(),
+                title: collected(&item.entry).title().clone(),
+            })
+        })
+        .collect()
+}
+
 #[derive(Default)]
 struct Used {
     receipts: BTreeSet<domain::DisclosureKey>,
@@ -217,15 +232,29 @@ where
     Overview: MarketToolReads,
     Calendars: MarketInfo,
 {
-    async fn held(&self, kind: BriefingKind) -> Result<Vec<Held>, SystemPortError> {
+    async fn held(
+        &self,
+        kind: BriefingKind,
+    ) -> Result<(Vec<Held>, AccountNotice), SystemPortError> {
         let mut held = Vec::new();
+        let mut notice = if self.accounts.is_empty() {
+            AccountNotice::NotConnected
+        } else {
+            AccountNotice::Ready
+        };
         for account in self.accounts {
             let Some(latest) = self.portfolios.latest(account).await? else {
+                notice = notice.max(AccountNotice::NotReceived);
                 continue;
             };
             let record = match latest.outcome() {
                 SyncOutcome::Complete(_) | SyncOutcome::Partial(_) => Some(latest),
-                SyncOutcome::Failed | SyncOutcome::AccessBlocked => {
+                SyncOutcome::Failed => {
+                    notice = notice.max(AccountNotice::SyncFailed);
+                    self.received.latest_received(account).await?
+                }
+                SyncOutcome::AccessBlocked => {
+                    notice = notice.max(AccountNotice::AccessBlocked);
                     self.received.latest_received(account).await?
                 }
             };
@@ -247,7 +276,7 @@ where
                 SyncOutcome::Failed | SyncOutcome::AccessBlocked => {}
             }
         }
-        Ok(held)
+        Ok((held, notice))
     }
 
     async fn sessions(&self) -> Sessions {
@@ -291,7 +320,7 @@ where
         window: BriefingWindow,
     ) -> Result<BriefingMaterial, SystemPortError> {
         let now = window.until();
-        let held = self.held(kind).await?;
+        let (held, account) = self.held(kind).await?;
         let rate = self
             .rates
             .fx_rate(FxPair::UsdKrw, FxRateKind::Mid, FxRateQuery::At(now))
@@ -320,16 +349,9 @@ where
             .iter()
             .flat_map(|symbol| evidence_for(symbol, &news, &filed, &mut used))
             .collect();
-        let filings = listed
-            .keys()
-            .flat_map(|symbol| {
-                linked(&filed, symbol).map(|item| BriefingFiling {
-                    owner: symbol.clone(),
-                    title: collected(&item.entry).title().clone(),
-                })
-            })
-            .collect();
+        let filings = filings_of(&listed, &filed);
         Ok(BriefingMaterial {
+            account,
             holdings: listed
                 .into_iter()
                 .map(|(symbol, found)| BriefingHolding {

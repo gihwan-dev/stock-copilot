@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use application::{
-    BriefingEntry, BriefingFailure, BriefingOutcome, BriefingRecord, BriefingSource,
+    AccountNotice, BriefingEntry, BriefingFailure, BriefingOutcome, BriefingRecord, BriefingSource,
     EvidenceNumber, MarketFigures, MarketNote, ReplyCause, ReplyConflict, StructuredBriefing,
     SystemFailure, SystemPort, SystemPortError,
 };
@@ -17,10 +17,10 @@ use super::super::error::IpcErrorKind;
 use super::super::portfolio::{UiCurrency, UiDirection};
 use super::super::state::BoxFuture;
 use super::{
-    BriefingHistory, BriefingIpcState, UiBriefingFailure, UiBriefingImportance, UiBriefingMarket,
-    UiBriefingStatus, UiCauseCertainty, UiCauseKind, UiEvidenceCoverage, UiFigureState,
-    UiImportanceReason, UiMarketFiguresState, UiTotalScope, load_briefings_view, map_entry,
-    to_combined_briefings_view,
+    BriefingHistory, BriefingIpcState, UiBriefingAccount, UiBriefingFailure, UiBriefingImportance,
+    UiBriefingMarket, UiBriefingStatus, UiCauseCertainty, UiCauseKind, UiEvidenceCoverage,
+    UiFigureState, UiImportanceReason, UiMarketFiguresState, UiTotalScope, load_briefings_view,
+    map_entry, to_combined_briefings_view,
 };
 
 fn date(day: u8) -> CalendarDate {
@@ -125,6 +125,7 @@ fn gaps(code: &str) -> HoldingFigures {
 
 fn structured(day: u8, seconds: i64, total: Result<Money, FigureGap>) -> StructuredBriefing {
     StructuredBriefing {
+        account: AccountNotice::Ready,
         id: BriefingId::new(BriefingKind::ClosingReview, date(day)),
         finished_at: at(seconds),
         entries: vec![
@@ -399,6 +400,28 @@ fn market_figures_and_total_scope_reach_the_screen_with_their_state() {
         assert_eq!(digest.market_figures.state, state);
         assert_eq!(digest.market_figures.lines, lines);
         assert_eq!(digest.total_scope, total_scope);
+    }
+}
+
+#[test]
+fn the_account_notice_reaches_the_screen() {
+    for (account, expected) in [
+        (AccountNotice::Ready, UiBriefingAccount::Ready),
+        (AccountNotice::NotReceived, UiBriefingAccount::NotReceived),
+        (AccountNotice::SyncFailed, UiBriefingAccount::SyncFailed),
+        (
+            AccountNotice::AccessBlocked,
+            UiBriefingAccount::AccessBlocked,
+        ),
+        (AccountNotice::NotConnected, UiBriefingAccount::NotConnected),
+    ] {
+        let stored = StructuredBriefing {
+            account,
+            ..structured(2, DEC_2_1600_KST, Ok(krw("-2200")))
+        };
+        let view = to_combined_briefings_view(&[], &[stored]);
+        let digest = view.latest.expect("latest").digest.expect("digest");
+        assert_eq!(digest.account, expected);
     }
 }
 

@@ -1,11 +1,11 @@
 #[cfg(test)]
 mod tests {
     use application::{
-        BriefingMaterialSource, CollectedEntry, CollectedItemHandle, CollectedItemReads,
-        CollectedKind, HoldingsBriefingMaterial, MarketFigures, MarketOverviewToolView,
-        ObservedCollectedItem, OverviewItem, OverviewToolLine, OverviewUnit, PortfolioRepository,
-        PublicationTime, SystemFailure, SystemPort, SystemPortError, ValueProvenance,
-        WriteCompleted,
+        AccountNotice, BriefingMaterialSource, CollectedEntry, CollectedItemHandle,
+        CollectedItemReads, CollectedKind, HoldingsBriefingMaterial, MarketFigures,
+        MarketOverviewToolView, ObservedCollectedItem, OverviewItem, OverviewToolLine,
+        OverviewUnit, PortfolioRepository, PublicationTime, SystemFailure, SystemPort,
+        SystemPortError, ValueProvenance, WriteCompleted,
     };
     use domain::{
         AccountId, BriefingKind, BriefingRate, BriefingWindow, BuyingPower, Currency, FigureGap,
@@ -1048,6 +1048,118 @@ mod tests {
                 .expect("자료")
                 .holdings,
             Vec::new()
+        );
+    }
+
+    struct Lost;
+
+    impl application::ReceivedPortfolios for Lost {
+        fn latest_received(
+            &self,
+            _account: &AccountId,
+        ) -> impl Future<Output = Result<Option<SyncRecord<Portfolio>>, SystemPortError>> + Send
+        {
+            std::future::ready(Err(SystemPortError::new(
+                SystemPort::Repository,
+                SystemFailure::InvalidData,
+            )))
+        }
+    }
+
+    fn gathered<Received: application::ReceivedPortfolios>(
+        portfolios: &Portfolios,
+        received: &Received,
+        accounts: &[AccountId],
+    ) -> Result<application::BriefingMaterial, SystemPortError> {
+        let source = HoldingsBriefingMaterial {
+            portfolios,
+            received,
+            collected: &collected(Vec::new()),
+            rates: &rates(Ok(Some(mid_rate()))),
+            overview: &FixedMarketToolReads::default(),
+            calendars: &open_sessions(),
+            accounts,
+        };
+        run(source.material(BriefingKind::ClosingReview, week(now())))
+    }
+
+    fn earlier() -> SyncRecord<Portfolio> {
+        SyncRecord::new(
+            kst(KR_OPEN.saturating_add(100)),
+            SyncOutcome::Complete(portfolio(vec![holding(&Held {
+                code: "005930",
+                name: Some("삼성전자"),
+                currency: Currency::Krw,
+                valuation: "600000",
+                daily: "-6000",
+                rate: "-0.01",
+            })])),
+        )
+    }
+
+    #[test]
+    fn a_blocked_account_keeps_its_last_received_holdings_and_says_it_is_blocked() {
+        let blocked = Portfolios::new(BTreeMap::from([(
+            AccountId::new(4),
+            SyncOutcome::AccessBlocked,
+        )]));
+        let only = [AccountId::new(4)];
+        let kept = gathered(&blocked, &Kept(Some(earlier())), &only).expect("자료");
+        assert_eq!(kept.holdings.len(), 1);
+        assert_eq!(kept.account, AccountNotice::AccessBlocked);
+        let bare = gathered(&blocked, &Kept(None), &only).expect("자료");
+        assert_eq!(bare.holdings, Vec::new());
+        assert_eq!(bare.account, AccountNotice::AccessBlocked);
+    }
+
+    #[test]
+    fn the_account_notice_tells_why_holdings_are_missing_or_old() {
+        let failed = Portfolios::new(BTreeMap::from([(AccountId::new(3), SyncOutcome::Failed)]));
+        let third = [AccountId::new(3)];
+        assert_eq!(
+            gathered(&failed, &Kept(Some(earlier())), &third)
+                .expect("자료")
+                .account,
+            AccountNotice::SyncFailed
+        );
+        let bare = gathered(&failed, &Kept(None), &third).expect("자료");
+        assert_eq!(bare.holdings, Vec::new());
+        assert_eq!(bare.account, AccountNotice::SyncFailed);
+        let unseen = gathered(&failed, &Kept(None), &[AccountId::new(5)]).expect("자료");
+        assert_eq!(unseen.account, AccountNotice::NotReceived);
+        assert_eq!(
+            gathered(&failed, &Kept(None), &[]).expect("자료").account,
+            AccountNotice::NotConnected
+        );
+        let healthy = [AccountId::new(1), AccountId::new(2)];
+        assert_eq!(
+            gathered(&accounts(), &Kept(None), &healthy)
+                .expect("자료")
+                .account,
+            AccountNotice::Ready
+        );
+        assert_eq!(
+            gathered(&accounts(), &Kept(None), &all())
+                .expect("자료")
+                .account,
+            AccountNotice::AccessBlocked
+        );
+    }
+
+    #[test]
+    fn a_failure_reading_the_last_received_holdings_stops_the_material() {
+        let failed = Portfolios::new(BTreeMap::from([(AccountId::new(3), SyncOutcome::Failed)]));
+        assert_eq!(
+            gathered(&failed, &Lost, &[AccountId::new(3)]),
+            Err(SystemPortError::new(
+                SystemPort::Repository,
+                SystemFailure::InvalidData
+            ))
+        );
+        let healthy = [AccountId::new(1), AccountId::new(2)];
+        assert_eq!(
+            gathered(&accounts(), &Lost, &healthy).map(|material| material.account),
+            Ok(AccountNotice::Ready)
         );
     }
 

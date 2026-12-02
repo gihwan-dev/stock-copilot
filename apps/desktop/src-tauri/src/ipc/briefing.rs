@@ -2,9 +2,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use application::{
-    BriefingEntry, BriefingFailure, BriefingOutcome, BriefingRecord, BriefingRepository,
-    BriefingSource, ClassifiedError, EvidenceCoverage, EvidenceNumber, MarketFigures, MarketNote,
-    ReplyCause, StructuredBriefing, StructuredBriefingRepository, SystemPortError,
+    AccountNotice, BriefingEntry, BriefingFailure, BriefingOutcome, BriefingRecord,
+    BriefingRepository, BriefingSource, ClassifiedError, EvidenceCoverage, EvidenceNumber,
+    MarketFigures, MarketNote, ReplyCause, StructuredBriefing, StructuredBriefingRepository,
+    SystemPortError,
 };
 use domain::{
     BriefingCauseKind, BriefingImportance, BriefingRate, CauseCertainty, FigureGap,
@@ -240,6 +241,20 @@ pub enum UiTotalScope {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiBriefingAccount {
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "not-received")]
+    NotReceived,
+    #[serde(rename = "sync-failed")]
+    SyncFailed,
+    #[serde(rename = "access-blocked")]
+    AccessBlocked,
+    #[serde(rename = "not-connected")]
+    NotConnected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 pub enum UiMarketFiguresState {
     #[serde(rename = "listed")]
     Listed,
@@ -265,6 +280,7 @@ pub struct UiBriefingDigest {
     pub entries: Vec<UiBriefingEntry>,
     pub market: Vec<UiMarketNote>,
     pub market_figures: UiMarketFigures,
+    pub account: UiBriefingAccount,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -628,6 +644,13 @@ fn map_structured(briefing: &StructuredBriefing) -> Option<UiBriefing> {
             entries: briefing.entries.iter().map(map_entry).collect(),
             market: briefing.market.iter().map(map_note).collect(),
             market_figures: map_market_figures(&briefing.market_figures),
+            account: match briefing.account {
+                AccountNotice::Ready => UiBriefingAccount::Ready,
+                AccountNotice::NotReceived => UiBriefingAccount::NotReceived,
+                AccountNotice::SyncFailed => UiBriefingAccount::SyncFailed,
+                AccountNotice::AccessBlocked => UiBriefingAccount::AccessBlocked,
+                AccountNotice::NotConnected => UiBriefingAccount::NotConnected,
+            },
         }),
     })
 }

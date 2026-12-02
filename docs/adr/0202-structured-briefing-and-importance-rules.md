@@ -88,7 +88,8 @@ AI는 닫힌 보기에서 고르고 문장만 쓴다. 숫자 필드는 없다.
 
 - 결과 표식에 `structured`를 더한다. 종목 항목(코드가 계산한 수치, 중요도, 사유 포함), 시장 전체 항목, 총 손익, 근거를 담는다.
 - 표식 `completed`는 그대로 읽는다. 마이그레이션은 없다.
-- 새로 만드는 브리핑은 `structured`만 쓴다. 실패한 실행은 지금처럼 `failed`로 남긴다.
+- 새로 만드는 브리핑은 `structured`만 쓴다. 실패한 실행은 지금처럼 `failed`로 남긴다. 다만 같은 날 같은 종류의 완료된 브리핑이 이미 있으면 실패를 저장하지 않는다. 다시 돌린 실행이 실패해도 그날 완료된 브리핑이 지워지지 않는다. 실행 결과는 그대로 실패로 알린다.
+- 계좌 사유(`AccountNotice`)를 저장 형식 끝에 붙인다. 이 칸이 없는 구조화 브리핑(이 브랜치들의 이전 커밋으로 저장한 것)은 읽지 못한다.
 - 자료는 종목마다 기간 안에서 최신순으로 뉴스 5건과 공시 5건을 붙인다. 자료를 모으는 종목은 \|손익 기여\|가 큰 순서로 20개다. 손익 기여가 없는 종목은 뒤로 가고, 같으면 종목 코드 순이다. 손익률로 고르지 않는다. 비중이 작은 종목이 손익률만 커서 자리를 차지하는 일을 막는다.
 - 20개에 들지 못한 종목도 수치와 중요도는 그대로 나온다. 항목에 `EvidenceCoverage::Skipped`를 남기고 화면은 "근거 수집 안 함"으로 보인다. 프롬프트의 종목 줄에도 같은 표시를 붙여 AI가 자료 없는 종목의 원인을 지어내지 않게 한다.
 - 항목에 시장(국내, 미국, 그 밖)을 함께 저장한다.
@@ -108,6 +109,9 @@ AI는 닫힌 보기에서 고르고 문장만 쓴다. 숫자 필드는 없다.
 - 맨 아래 시장 전체. 코드가 만든 시장 수치를 함께 보이고, 받지 못했으면 "수치 없음"과 사유를 보인다.
 - 합계가 부분 합계면 그 사실을 합계 옆에 적는다.
 - 펼친 내용에 "지금 업데이트" 버튼을 둔다.
+- 펼치기 버튼 이름에 종목명을 붙여 종목마다 구분되게 한다.
+- 계좌 사유가 있으면 집계 아래에 한 줄로 보인다. 홈 카드에도 보인다.
+- 화면 경계는 닫힌 보기 밖의 값과 모르는 칸을 거부한다. 기록 하나가 거부되면 그 기록만 빼지 않고 브리핑 목록 전체를 읽기 실패로 둔다. 조용히 빠진 브리핑을 없는 것으로 보이지 않게 한다.
 
 ### 들이는 순서
 
@@ -117,9 +121,12 @@ AI는 닫힌 보기에서 고르고 문장만 쓴다. 숫자 필드는 없다.
 2. 새 유스케이스 `RunStructuredBriefing`, 자료 원본 `HoldingsBriefingMaterial`, 저장, 화면으로 보내는 값. 예약 실행은 아직 옛 `RunBriefing`을 부른다.
 3. 화면.
 4. 예약 실행을 새 유스케이스로 바꾸고 옛 경로를 지운다.
-   - 지운 것: `RunBriefing`, `BriefingContext`, `BriefingContextSource`, `BriefingRunReport`, `HoldingsBriefingContext`, `MarketBriefingContext`, 스케줄러의 `RunBriefingRunner`.
+   - 지운 것: `RunBriefing`, `BriefingContext`, `BriefingContextSource`, `BriefingRunReport`, `HoldingsBriefingContext`, `MarketBriefingContext`, `ClosingChangeBriefingContext`, 스케줄러의 `RunBriefingRunner`. 파일로는 `crates/application/src/briefing_context.rs`와 `briefing_change.rs`다.
+   - 옮긴 것: `crates/application/src/briefing_market.rs`는 파일을 남기고 `MarketBriefingContext`만 뺐다. `ReceivedPortfolios` 포트는 `briefing_change.rs`에서 `received_portfolios.rs`로 옮겼고 새 경로가 쓴다.
    - 남긴 것: 저장된 마크다운 브리핑을 읽는 `BriefingRecord`, `BriefingOutcome`, `BriefingRepository`와 시장 수치 문장을 만드는 `market_briefing_facts`, `market_overview_line_fact`.
-   - 옛 경로만 지키던 테스트 파일 세 개(`crates/testkit-ports/tests/briefing.rs`, `briefing_context.rs`, `briefing_market.rs`)를 지우고, 조립 테스트 두 개를 구조화 응답에 맞춘다. 둘 다 기존 테스트 변경이라 사용자 서명 커밋으로 들어간다. 시장 수치 문장 테스트는 `crates/testkit-ports/tests/market_briefing_facts.rs`로 옮겼다.
+   - 옛 경로만 지키던 테스트 파일 세 개(`crates/testkit-ports/tests/briefing.rs`, `briefing_context.rs`, `briefing_change.rs`)를 지우고, 조립 테스트 두 개를 구조화 응답에 맞춘다. 둘 다 기존 테스트 변경이라 사용자 서명 커밋으로 들어간다. `crates/testkit-ports/tests/briefing_market.rs`는 `market_briefing_facts.rs`로 이름을 바꾸고 시장 수치 문장 테스트만 남겼다.
+   - 옛 마감 리뷰가 글로 적던 계좌 사유는 `AccountNotice`로 남긴다. 계좌 미연결, 계좌 정보를 아직 못 받음, 마지막 동기화 실패, 토스증권의 조회 거부를 나눠 `BriefingMaterial`과 저장된 브리핑에 담고, 화면은 집계 아래에 사유와 사용자가 할 일을 한 줄로 보인다. 계좌가 여럿이면 가장 무거운 사유 하나만 보인다(조회 거부, 동기화 실패, 못 받음 순). 이 값은 AI 프롬프트에 넣지 않는다.
+   - 마지막 동기화가 실패했거나 거부된 계좌는 그 전에 받아 둔 계좌 기록으로 종목을 보인다. 받아 둔 기록을 읽다가 저장소 오류가 나면 브리핑 종류와 상관없이 실행을 오류로 끝낸다. 종목이 빠진 브리핑을 정상처럼 저장하지 않기 위해서다.
 
 ## 버린 대안
 

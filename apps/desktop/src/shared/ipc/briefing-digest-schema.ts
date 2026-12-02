@@ -138,6 +138,13 @@ export const digestSchema = z
       z.strictObject({ text: freeTextSchema, cites: z.array(entityIdSchema) }),
     ),
     market_figures: marketFiguresSchema,
+    account: z.enum([
+      "ready",
+      "not-received",
+      "sync-failed",
+      "access-blocked",
+      "not-connected",
+    ]),
   })
   .transform((raw): BriefingDigest => ({
     warningCount: raw.warning_count,
@@ -148,4 +155,5 @@ export const digestSchema = z
     entries: raw.entries,
     market: raw.market,
     marketFigures: raw.market_figures,
+    account: raw.account,
   }));

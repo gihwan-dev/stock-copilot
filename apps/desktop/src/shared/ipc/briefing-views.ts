@@ -93,4 +93,10 @@ export type BriefingDigest = {
   readonly entries: readonly BriefingEntryView[];
   readonly market: readonly BriefingMarketNote[];
   readonly marketFigures: BriefingMarketFigures;
+  readonly account:
+    | "ready"
+    | "not-received"
+    | "sync-failed"
+    | "access-blocked"
+    | "not-connected";
 };
