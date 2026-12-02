@@ -6,12 +6,12 @@ use crate::wake::{put_information_source, take_information_source};
 use crate::{Database, sql::briefing as sql};
 use application::{
     BriefingEntry, BriefingFailure, BriefingOutcome, BriefingRecord, BriefingRepository,
-    BriefingSource, EvidenceNumber, MarketNote, ReplyCause, ReplyConflict, StructuredBriefing,
-    StructuredBriefingRepository, SystemPortError, WriteCompleted,
+    BriefingSource, EvidenceCoverage, EvidenceNumber, MarketNote, ReplyCause, ReplyConflict,
+    StructuredBriefing, StructuredBriefingRepository, SystemPortError, WriteCompleted,
 };
 use domain::{
     BriefingCauseKind, BriefingId, BriefingImportance, BriefingKind, BriefingRate, CauseCertainty,
-    DisplayInstrumentName, FigureGap, HoldingFigures, ImportanceReason, NormalizedUrl,
+    DisplayInstrumentName, FigureGap, HoldingFigures, ImportanceReason, KnownMarket, NormalizedUrl,
     RiskDisclosureKind, Symbol, UntrustedText,
 };
 use rusqlite::OptionalExtension;
@@ -121,6 +121,9 @@ const fn gap_tag(gap: FigureGap) -> &'static str {
         FigureGap::DailyChange => "daily_change",
         FigureGap::ExchangeRate => "exchange_rate",
         FigureGap::Valuation => "valuation",
+        FigureGap::StaleAccount => "stale_account",
+        FigureGap::MarketClosed => "market_closed",
+        FigureGap::SessionUnknown => "session_unknown",
     }
 }
 
@@ -129,6 +132,9 @@ fn take_gap(input: &mut Decoder<'_>) -> rusqlite::Result<FigureGap> {
         "daily_change" => Ok(FigureGap::DailyChange),
         "exchange_rate" => Ok(FigureGap::ExchangeRate),
         "valuation" => Ok(FigureGap::Valuation),
+        "stale_account" => Ok(FigureGap::StaleAccount),
+        "market_closed" => Ok(FigureGap::MarketClosed),
+        "session_unknown" => Ok(FigureGap::SessionUnknown),
         _ => Err(invalid(())),
     }
 }
@@ -281,6 +287,15 @@ fn put_entry(out: &mut Encoder, entry: &BriefingEntry) {
     put_rate(out, entry.figures.change());
     put_rate(out, entry.figures.contribution());
     put_rate(out, entry.figures.weight());
+    out.push(match entry.market {
+        Some(KnownMarket::Kr) => "kr",
+        Some(KnownMarket::Us) => "us",
+        None => "other",
+    });
+    out.push(match entry.coverage {
+        EvidenceCoverage::Collected => "collected",
+        EvidenceCoverage::Skipped => "skipped",
+    });
     out.push_usize(entry.causes.len());
     for cause in &entry.causes {
         out.push(cause_tag(cause.kind));
@@ -331,6 +346,17 @@ fn take_entry(input: &mut Decoder<'_>) -> rusqlite::Result<BriefingEntry> {
     let change = take_rate(input)?;
     let contribution = take_rate(input)?;
     let weight = take_rate(input)?;
+    let market = match input.next()? {
+        "kr" => Some(KnownMarket::Kr),
+        "us" => Some(KnownMarket::Us),
+        "other" => None,
+        _ => return Err(invalid(())),
+    };
+    let coverage = match input.next()? {
+        "collected" => EvidenceCoverage::Collected,
+        "skipped" => EvidenceCoverage::Skipped,
+        _ => return Err(invalid(())),
+    };
     let cause_count = input.next_usize()?;
     let mut causes = Vec::new();
     for _ in 0..cause_count {
@@ -353,6 +379,8 @@ fn take_entry(input: &mut Decoder<'_>) -> rusqlite::Result<BriefingEntry> {
         conflicts,
         importance,
         reason,
+        market,
+        coverage,
     })
 }
 

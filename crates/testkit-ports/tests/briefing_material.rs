@@ -15,6 +15,7 @@ mod tests {
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
     use testkit_ports::memory::{MemoryMarketDataRepository, MemoryReply};
+    use testkit_ports::scripted::ScriptedMarketInfo;
     use testkit_ports::tool_read_fakes::FixedMarketToolReads;
 
     fn run<F: Future>(future: F) -> F::Output {
@@ -289,6 +290,282 @@ mod tests {
         ]
     }
 
+    const DAY: i64 = 86_400;
+    const KR_OPEN: i64 = 1_795_910_400;
+    const US_OPEN: i64 = 1_795_962_600;
+
+    fn kst(seconds: i64) -> Timestamp {
+        Timestamp::from_parts(
+            UnixSeconds::new(seconds),
+            Nanosecond::new(0),
+            OffsetSeconds::new(32_400),
+        )
+        .expect("시각")
+    }
+
+    fn regular(open: i64) -> domain::SessionData {
+        domain::SessionData::try_new(
+            TimeInterval::try_new(kst(open), kst(open.saturating_add(23_400))).expect("구간"),
+            None,
+        )
+        .expect("세션")
+    }
+
+    fn row(
+        market: domain::KnownMarket,
+        open: i64,
+        session: Option<domain::SessionData>,
+    ) -> domain::MarketSession {
+        domain::MarketSession::try_new(
+            kst(open).offset_calendar_date(),
+            match market {
+                domain::KnownMarket::Kr => domain::SessionInformation::Kr {
+                    pre_market: None,
+                    regular_market: session,
+                    after_market: None,
+                },
+                domain::KnownMarket::Us => domain::SessionInformation::Us {
+                    day_market: None,
+                    pre_market: None,
+                    regular_market: session,
+                    after_market: None,
+                },
+            },
+        )
+        .expect("달력 행")
+    }
+
+    fn calendar(market: domain::KnownMarket, open: i64) -> domain::MarketCalendar {
+        domain::MarketCalendar::try_new(
+            row(market, open.saturating_sub(DAY), None),
+            row(market, open, Some(regular(open))),
+            row(market, open.saturating_add(DAY), None),
+        )
+        .expect("달력")
+    }
+
+    fn sessions(
+        kr: &Result<domain::MarketCalendar, application::PortError>,
+        us: &Result<domain::MarketCalendar, application::PortError>,
+    ) -> ScriptedMarketInfo {
+        let info = ScriptedMarketInfo::default();
+        for _ in 0_u8..4_u8 {
+            info.script_calendar().push(kr.clone());
+            info.script_calendar().push(us.clone());
+        }
+        info
+    }
+
+    fn open_sessions() -> ScriptedMarketInfo {
+        sessions(
+            &Ok(calendar(domain::KnownMarket::Kr, KR_OPEN)),
+            &Ok(calendar(domain::KnownMarket::Us, US_OPEN)),
+        )
+    }
+
+    fn material_with(
+        info: &ScriptedMarketInfo,
+        at_time: Timestamp,
+    ) -> application::BriefingMaterial {
+        let portfolios = accounts();
+        let market = rates(Ok(Some(mid_rate())));
+        let overview_reads = FixedMarketToolReads::default();
+        let source = HoldingsBriefingMaterial {
+            portfolios: &portfolios,
+            news: &News(None),
+            disclosures: &Filings(Ok(Vec::new())),
+            rates: &market,
+            overview: &overview_reads,
+            calendars: info,
+            accounts: &all(),
+        };
+        run(source.material(BriefingKind::ClosingReview, at_time)).expect("자료")
+    }
+
+    fn daily_gaps(
+        material: &application::BriefingMaterial,
+        code: &str,
+    ) -> Vec<Result<BriefingRate, FigureGap>> {
+        let found = material.figures.of(&symbol(code)).expect("종목");
+        vec![found.change(), found.contribution()]
+    }
+
+    #[test]
+    fn account_data_received_on_an_earlier_day_gives_no_daily_figures() {
+        let tomorrow = at(1_795_995_600_i64.saturating_add(DAY));
+        let material = material_with(&open_sessions(), tomorrow);
+        for code in ["005930", "AAPL"] {
+            assert_eq!(
+                daily_gaps(&material, code),
+                vec![Err(FigureGap::StaleAccount), Err(FigureGap::StaleAccount)],
+                "{code}"
+            );
+        }
+        assert_eq!(
+            material
+                .figures
+                .of(&symbol("005930"))
+                .expect("삼성전자")
+                .weight(),
+            Ok(known("0.6"))
+        );
+        assert_eq!(material.figures.total_daily(), Err(FigureGap::StaleAccount));
+    }
+
+    #[test]
+    fn a_market_whose_last_regular_session_is_older_than_a_day_gives_no_daily_figures() {
+        let weekend = sessions(
+            &Ok(calendar(
+                domain::KnownMarket::Kr,
+                KR_OPEN.saturating_sub(DAY),
+            )),
+            &Ok(calendar(domain::KnownMarket::Us, US_OPEN)),
+        );
+        let material = material_with(&weekend, now());
+        assert_eq!(
+            daily_gaps(&material, "005930"),
+            vec![Err(FigureGap::MarketClosed), Err(FigureGap::MarketClosed)]
+        );
+        assert_eq!(
+            daily_gaps(&material, "AAPL"),
+            vec![Ok(known("0.01")), Ok(known("0.004"))],
+            "장이 열렸던 미국 종목 수치는 그대로 남는다"
+        );
+        assert_eq!(material.figures.total_daily(), Err(FigureGap::MarketClosed));
+    }
+
+    #[test]
+    fn a_missing_calendar_gives_no_daily_figures_for_that_market_only() {
+        let failure = application::PortError::new(
+            application::ReadEndpoint::Instruments,
+            application::HttpStatus::NotReceived,
+            application::PortErrorKind::Unavailable {
+                cause: application::UnavailableCause::Network,
+                retry: application::RetryDelay::Unknown,
+            },
+        );
+        let blind = sessions(
+            &Ok(calendar(domain::KnownMarket::Kr, KR_OPEN)),
+            &Err(failure),
+        );
+        let material = material_with(&blind, now());
+        assert_eq!(
+            daily_gaps(&material, "AAPL"),
+            vec![
+                Err(FigureGap::SessionUnknown),
+                Err(FigureGap::SessionUnknown)
+            ]
+        );
+        assert_eq!(
+            material
+                .figures
+                .of(&symbol("005930"))
+                .expect("삼성전자")
+                .change(),
+            Ok(known("-0.01"))
+        );
+    }
+
+    #[test]
+    fn listed_holdings_carry_their_market_and_evidence_coverage() {
+        let material = material_with(&open_sessions(), now());
+        let listed: Vec<_> = material
+            .holdings
+            .iter()
+            .map(|holding| (holding.symbol.as_str(), holding.market, holding.coverage))
+            .collect();
+        assert_eq!(
+            listed,
+            vec![
+                (
+                    "005930",
+                    Some(domain::KnownMarket::Kr),
+                    application::EvidenceCoverage::Collected
+                ),
+                (
+                    "AAPL",
+                    Some(domain::KnownMarket::Us),
+                    application::EvidenceCoverage::Collected
+                ),
+            ]
+        );
+    }
+
+    fn ranked_holdings() -> Vec<domain::Holding> {
+        let mut items: Vec<domain::Holding> = (0_u8..20_u8)
+            .map(|index| {
+                holding(&Held {
+                    code: &format!("1000{index:02}"),
+                    name: None,
+                    currency: Currency::Krw,
+                    valuation: "1000",
+                    daily: "10",
+                    rate: "0.01",
+                })
+            })
+            .collect();
+        items.push(holding(&Held {
+            code: "900001",
+            name: None,
+            currency: Currency::Krw,
+            valuation: "1000000",
+            daily: "-50000",
+            rate: "-0.004",
+        }));
+        items.push(holding(&Held {
+            code: "900002",
+            name: None,
+            currency: Currency::Krw,
+            valuation: "1000",
+            daily: "1",
+            rate: "0.5",
+        }));
+        items
+    }
+
+    #[test]
+    fn evidence_goes_to_the_twenty_largest_contributions_and_the_rest_are_marked() {
+        let items = ranked_holdings();
+        let portfolios = Portfolios(BTreeMap::from([(
+            AccountId::new(1),
+            SyncOutcome::Complete(portfolio(items)),
+        )]));
+        let market = rates(Ok(Some(mid_rate())));
+        let overview_reads = FixedMarketToolReads::default();
+        let source = HoldingsBriefingMaterial {
+            portfolios: &portfolios,
+            news: &News(None),
+            disclosures: &Filings(Ok(Vec::new())),
+            rates: &market,
+            overview: &overview_reads,
+            calendars: &open_sessions(),
+            accounts: &[AccountId::new(1)],
+        };
+        let material = run(source.material(BriefingKind::ClosingReview, now())).expect("자료");
+        let skipped: Vec<&str> = material
+            .holdings
+            .iter()
+            .filter(|holding| holding.coverage == application::EvidenceCoverage::Skipped)
+            .map(|holding| holding.symbol.as_str())
+            .collect();
+        assert_eq!(skipped, vec!["100019", "900002"]);
+        assert_eq!(material.holdings.len(), 22);
+        assert!(
+            material
+                .evidence
+                .iter()
+                .any(|evidence| evidence.owner == Some(symbol("900001"))),
+            "손익 기여가 가장 큰 종목은 심볼 순서가 뒤여도 자료를 받는다"
+        );
+        assert!(
+            material
+                .evidence
+                .iter()
+                .all(|evidence| evidence.owner != Some(symbol("900002"))),
+            "손익률만 큰 종목은 자료 대상이 아니다"
+        );
+    }
+
     fn known(value: &str) -> BriefingRate {
         BriefingRate::from_ratio(ratio(value))
     }
@@ -306,6 +583,7 @@ mod tests {
             ])),
             rates: &market,
             overview: &overview_reads,
+            calendars: &open_sessions(),
             accounts: &all(),
         };
         run(source.material(BriefingKind::Morning, now())).expect("자료")
@@ -402,6 +680,7 @@ mod tests {
             disclosures: &Filings(Ok(Vec::new())),
             rates: &market,
             overview: &overview_reads,
+            calendars: &open_sessions(),
             accounts: &all(),
         };
         let material = run(source.material(BriefingKind::PreUsMarket, now())).expect("자료");
@@ -437,6 +716,7 @@ mod tests {
             disclosures: &Filings(Ok(Vec::new())),
             rates: &market,
             overview: &overview_reads,
+            calendars: &open_sessions(),
             accounts: &all(),
         };
         let material = run(source.material(BriefingKind::ClosingReview, now())).expect("자료");
@@ -472,6 +752,7 @@ mod tests {
                 disclosures,
                 rates: market,
                 overview: &overview_reads,
+                calendars: &open_sessions(),
                 accounts: &all(),
             };
             assert_eq!(
@@ -492,6 +773,7 @@ mod tests {
             disclosures: &Filings(Ok(Vec::new())),
             rates: &market,
             overview: &overview_reads,
+            calendars: &open_sessions(),
             accounts: &[],
         };
         assert_eq!(format!("{source:?}"), "HoldingsBriefingMaterial { .. }");

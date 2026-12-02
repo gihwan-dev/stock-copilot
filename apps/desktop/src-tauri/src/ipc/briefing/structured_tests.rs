@@ -17,9 +17,9 @@ use super::super::error::IpcErrorKind;
 use super::super::portfolio::{UiCurrency, UiDirection};
 use super::super::state::BoxFuture;
 use super::{
-    BriefingHistory, BriefingIpcState, UiBriefingFailure, UiBriefingImportance, UiBriefingStatus,
-    UiCauseCertainty, UiCauseKind, UiFigureState, UiImportanceReason, load_briefings_view,
-    to_combined_briefings_view,
+    BriefingHistory, BriefingIpcState, UiBriefingFailure, UiBriefingImportance, UiBriefingMarket,
+    UiBriefingStatus, UiCauseCertainty, UiCauseKind, UiEvidenceCoverage, UiFigureState,
+    UiImportanceReason, load_briefings_view, map_entry, to_combined_briefings_view,
 };
 
 fn date(day: u8) -> CalendarDate {
@@ -82,6 +82,8 @@ fn entry(
         figures,
         importance,
         reason,
+        market: Some(domain::KnownMarket::Kr),
+        coverage: application::EvidenceCoverage::Collected,
     }
 }
 
@@ -344,6 +346,9 @@ fn total_gaps_keep_their_reason() {
     for (gap, expected) in [
         (FigureGap::DailyChange, UiFigureState::NoDailyChange),
         (FigureGap::Valuation, UiFigureState::NoValuation),
+        (FigureGap::StaleAccount, UiFigureState::StaleAccount),
+        (FigureGap::MarketClosed, UiFigureState::MarketClosed),
+        (FigureGap::SessionUnknown, UiFigureState::SessionUnknown),
     ] {
         let digest = to_combined_briefings_view(&[], &[structured(2, DEC_2_1600_KST, Err(gap))])
             .latest
@@ -351,6 +356,39 @@ fn total_gaps_keep_their_reason() {
             .digest
             .expect("digest");
         assert_eq!(digest.total.state, expected);
+    }
+}
+
+#[test]
+fn entries_carry_their_market_and_evidence_coverage() {
+    for (market, coverage, expected) in [
+        (
+            Some(domain::KnownMarket::Kr),
+            application::EvidenceCoverage::Collected,
+            (UiBriefingMarket::Kr, UiEvidenceCoverage::Collected),
+        ),
+        (
+            Some(domain::KnownMarket::Us),
+            application::EvidenceCoverage::Skipped,
+            (UiBriefingMarket::Us, UiEvidenceCoverage::Skipped),
+        ),
+        (
+            None,
+            application::EvidenceCoverage::Collected,
+            (UiBriefingMarket::Other, UiEvidenceCoverage::Collected),
+        ),
+    ] {
+        let mapped = map_entry(&BriefingEntry {
+            market,
+            coverage,
+            ..entry(
+                "AAPL",
+                BriefingImportance::Reference,
+                ImportanceReason::Routine,
+                gaps("AAPL"),
+            )
+        });
+        assert_eq!((mapped.market, mapped.coverage), expected);
     }
 }
 

@@ -5,6 +5,8 @@ use application::{
 use domain::{BriefingCauseKind, CauseCertainty, Symbol, UntrustedText};
 use serde::Deserialize;
 
+pub const BRIEFING_REPLY_JSON_SCHEMA: &str = r#"{"type":"object","properties":{"instruments":{"type":"array","items":{"type":"object","properties":{"symbol":{"type":"string"},"summary":{"type":"string"},"causes":{"type":"array","items":{"type":"object","properties":{"kind":{"type":"string","enum":["disclosure","inquiry","ex_dividend","news","supply","market"]},"text":{"type":"string"},"certainty":{"type":"string","enum":["confirmed","candidate"]},"evidence":{"type":"array","items":{"type":"integer"}}},"required":["kind","text","certainty","evidence"],"additionalProperties":false}},"conflicts":{"type":"array","items":{"type":"object","properties":{"first":{"type":"integer"},"second":{"type":"integer"}},"required":["first","second"],"additionalProperties":false}}},"required":["symbol","summary","causes","conflicts"],"additionalProperties":false}},"market":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"evidence":{"type":"array","items":{"type":"integer"}}},"required":["text","evidence"],"additionalProperties":false}}},"required":["instruments","market"],"additionalProperties":false}"#;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReplyDto {

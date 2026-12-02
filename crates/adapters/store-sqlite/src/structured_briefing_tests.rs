@@ -107,6 +107,8 @@ fn full_entry() -> BriefingEntry {
         ),
         importance: BriefingImportance::Warning,
         reason: ImportanceReason::LargeContribution,
+        market: Some(domain::KnownMarket::Kr),
+        coverage: application::EvidenceCoverage::Collected,
     }
 }
 
@@ -120,9 +122,19 @@ fn bare_entry(code: &str, reason: ImportanceReason, gap: FigureGap) -> BriefingE
         figures: HoldingFigures::restore(symbol(code), Err(gap), Err(gap), Err(gap)),
         importance: match gap {
             FigureGap::DailyChange => BriefingImportance::Caution,
-            FigureGap::ExchangeRate | FigureGap::Valuation => BriefingImportance::Reference,
+            FigureGap::ExchangeRate
+            | FigureGap::Valuation
+            | FigureGap::StaleAccount
+            | FigureGap::MarketClosed
+            | FigureGap::SessionUnknown => BriefingImportance::Reference,
         },
         reason,
+        market: match gap {
+            FigureGap::ExchangeRate => Some(domain::KnownMarket::Us),
+            FigureGap::DailyChange | FigureGap::StaleAccount => Some(domain::KnownMarket::Kr),
+            FigureGap::Valuation | FigureGap::MarketClosed | FigureGap::SessionUnknown => None,
+        },
+        coverage: application::EvidenceCoverage::Skipped,
     }
 }
 
@@ -131,6 +143,9 @@ fn briefing(day: u8, total: Result<Money, FigureGap>) -> StructuredBriefing {
         FigureGap::DailyChange,
         FigureGap::ExchangeRate,
         FigureGap::Valuation,
+        FigureGap::StaleAccount,
+        FigureGap::MarketClosed,
+        FigureGap::SessionUnknown,
     ];
     let mut entries = vec![full_entry()];
     entries.extend(

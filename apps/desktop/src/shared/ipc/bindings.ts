@@ -1353,6 +1353,8 @@ export type UiBriefingEntry = {
   contribution: UiBriefingFigure;
   weight: UiBriefingFigure;
   summary: string;
+  market: UiBriefingMarket;
+  coverage: UiEvidenceCoverage;
   evidence_count: string;
   causes: UiBriefingCause[];
   conflicts: UiBriefingConflict[];
@@ -1375,6 +1377,8 @@ export type UiBriefingId = {
 export type UiBriefingImportance = "warning" | "caution" | "reference";
 
 export type UiBriefingKind = "Morning" | "ClosingReview" | "PreUsMarket";
+
+export type UiBriefingMarket = "kr" | "us" | "other";
 
 export type UiBriefingSource =
   UiBriefingSource_Serialize | UiBriefingSource_Deserialize;
@@ -2417,6 +2421,8 @@ export type UiEvent =
   | "ShowDataStatus"
   | "JobActivityChanged";
 
+export type UiEvidenceCoverage = "collected" | "skipped";
+
 export type UiExcludableType = "etf" | "etn" | "preferred" | "spac" | "reit";
 
 export type UiExportResult = {
@@ -2444,7 +2450,13 @@ export type UiFeedSource =
   | "Fred";
 
 export type UiFigureState =
-  "known" | "no-daily-change" | "no-exchange-rate" | "no-valuation";
+  | "known"
+  | "no-daily-change"
+  | "no-exchange-rate"
+  | "no-valuation"
+  | "stale-account"
+  | "market-closed"
+  | "session-unknown";
 
 export type UiFundKind =
   | "single-security"
