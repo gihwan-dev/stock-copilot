@@ -2,13 +2,77 @@ use std::collections::BTreeMap;
 
 use rust_decimal::Decimal;
 
-use crate::{Amount, BriefingRate, Currency, FxRate, Holding, Money, Symbol};
+use crate::{
+    Amount, BriefingRate, CalendarDate, Currency, FxRate, Holding, MarketCalendar, MarketState,
+    Money, Symbol, TimeSpan, Timestamp,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FigureGap {
     DailyChange,
     ExchangeRate,
     Valuation,
+    StaleAccount,
+    MarketClosed,
+    SessionUnknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DailyBasis {
+    Current,
+    StaleAccount,
+    MarketClosed,
+    SessionUnknown,
+}
+
+impl DailyBasis {
+    const fn gap(self) -> Option<FigureGap> {
+        match self {
+            Self::Current => None,
+            Self::StaleAccount => Some(FigureGap::StaleAccount),
+            Self::MarketClosed => Some(FigureGap::MarketClosed),
+            Self::SessionUnknown => Some(FigureGap::SessionUnknown),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BriefingPosition<'a> {
+    pub holding: &'a Holding,
+    pub basis: DailyBasis,
+}
+
+#[must_use]
+pub fn daily_basis(
+    received: CalendarDate,
+    today: CalendarDate,
+    calendar: Option<&MarketCalendar>,
+    now: Timestamp,
+) -> DailyBasis {
+    if received != today {
+        return DailyBasis::StaleAccount;
+    }
+    let Some(found) = calendar else {
+        return DailyBasis::SessionUnknown;
+    };
+    let latest = found
+        .sessions()
+        .iter()
+        .filter(|segment| segment.state() == MarketState::RegularMarket)
+        .map(|segment| segment.session().interval())
+        .filter(|interval| interval.start() <= now)
+        .max_by_key(|interval| interval.start());
+    let Some(interval) = latest else {
+        return DailyBasis::MarketClosed;
+    };
+    if now < interval.end() {
+        return DailyBasis::Current;
+    }
+    match interval.end().elapsed_until(now) {
+        Ok(elapsed) if elapsed <= TimeSpan::DAY => DailyBasis::Current,
+        Ok(_) => DailyBasis::MarketClosed,
+        Err(_) => DailyBasis::SessionUnknown,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,14 +178,22 @@ fn share(
         .map_err(|_error| FigureGap::Valuation)
 }
 
-fn tally(holding: &Holding, rate: Option<FxRate>) -> Tally {
-    let evaluated = holding.evaluate();
+fn tally(position: &BriefingPosition<'_>, rate: Option<FxRate>) -> Tally {
+    let evaluated = position.holding.evaluate();
     let daily = evaluated.daily_profit_loss();
+    let valuation = evaluated
+        .selected()
+        .map_err(|_error| FigureGap::Valuation)
+        .and_then(|money| to_krw(money, rate));
+    if let Some(gap) = position.basis.gap() {
+        return Tally {
+            valuation,
+            daily: Err(gap),
+            change: Err(gap),
+        };
+    }
     Tally {
-        valuation: evaluated
-            .selected()
-            .map_err(|_error| FigureGap::Valuation)
-            .and_then(|money| to_krw(money, rate)),
+        valuation,
         daily: daily
             .ok_or(FigureGap::DailyChange)
             .and_then(|value| to_krw(value.amount(), rate)),
@@ -136,10 +208,14 @@ fn zero() -> Money {
 }
 
 #[must_use]
-pub fn briefing_figures(holdings: &[&Holding], rate: Option<FxRate>) -> BriefingFigures {
+pub fn briefing_figures(
+    positions: &[BriefingPosition<'_>],
+    rate: Option<FxRate>,
+) -> BriefingFigures {
     let mut tallies: BTreeMap<Symbol, Tally> = BTreeMap::new();
-    for holding in holdings {
-        let next = tally(holding, rate);
+    for position in positions {
+        let holding = position.holding;
+        let next = tally(position, rate);
         let merged = tallies
             .get(holding.instrument().symbol())
             .map_or(next, |held| Tally {
