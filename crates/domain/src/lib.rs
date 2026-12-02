@@ -15,6 +15,14 @@ mod account_id;
 mod ai_job_id;
 mod briefing_id;
 pub use briefing_id::{BriefingId, BriefingKind};
+mod briefing_figures;
+pub use briefing_figures::{BriefingFigures, FigureGap, HoldingFigures, briefing_figures};
+mod briefing_importance;
+pub use briefing_importance::{
+    BriefingCauseKind, BriefingImportance, BriefingRate, CauseCertainty, ConfirmedCause,
+    ExRightsNotice, ImportanceInput, ImportanceReason, ImportanceThresholds, ImportanceVerdict,
+    ReportConflict, RiskDisclosureKind, ex_rights_notice, judge_importance, risk_disclosure_kind,
+};
 mod client_order_id;
 mod instrument_id;
 mod instrument_issuer;
