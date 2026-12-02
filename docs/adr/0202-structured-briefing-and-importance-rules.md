@@ -102,7 +102,10 @@ AI는 닫힌 보기에서 고르고 문장만 쓴다. 숫자 필드는 없다.
 1. 도메인 규칙과 수치.
 2. 새 유스케이스 `RunStructuredBriefing`, 자료 원본 `HoldingsBriefingMaterial`, 저장, 화면으로 보내는 값. 예약 실행은 아직 옛 `RunBriefing`을 부른다.
 3. 화면.
-4. 예약 실행을 새 유스케이스로 바꾼다. 조립 테스트 두 개가 마크다운 응답을 기대하므로 사용자 서명 커밋과 함께 들어간다. 그 뒤 옛 `RunBriefing`과 그 테스트를 지운다.
+4. 예약 실행을 새 유스케이스로 바꾸고 옛 경로를 지운다.
+   - 지운 것: `RunBriefing`, `BriefingContext`, `BriefingContextSource`, `BriefingRunReport`, `HoldingsBriefingContext`, `MarketBriefingContext`, 스케줄러의 `RunBriefingRunner`.
+   - 남긴 것: 저장된 마크다운 브리핑을 읽는 `BriefingRecord`, `BriefingOutcome`, `BriefingRepository`와 시장 수치 문장을 만드는 `market_briefing_facts`, `market_overview_line_fact`.
+   - 옛 경로만 지키던 테스트 파일 세 개(`crates/testkit-ports/tests/briefing.rs`, `briefing_context.rs`, `briefing_market.rs`)를 지우고, 조립 테스트 두 개를 구조화 응답에 맞춘다. 둘 다 기존 테스트 변경이라 사용자 서명 커밋으로 들어간다. 시장 수치 문장 테스트는 `crates/testkit-ports/tests/market_briefing_facts.rs`로 옮겼다.
 
 ## 버린 대안
 

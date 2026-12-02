@@ -345,6 +345,7 @@ impl<R: Runtime, P: PortTypes> BriefingPort for AppStoredJobs<R, P> {
             disclosures: &self.repositories,
             rates: &self.repositories,
             overview: &market,
+            calendars: ports.market_info.as_ref(),
             accounts: &accounts,
         };
         let report = RunStructuredBriefing {
