@@ -65,7 +65,7 @@ test("settleManualRun keeps the receipt and rejects unknown outcomes", () => {
   ).toBe("err");
 });
 
-test("activity is polled quickly only while a job is queued or running", () => {
+test("activity is polled only while a job is queued or running", () => {
   expect(
     activityRefreshMs(
       settleJobActivity({
@@ -81,11 +81,11 @@ test("activity is polled quickly only while a job is queued or running", () => {
         jobs: [{ job: "estimates", activity: "idle", manualRun: "available" }],
       },
     }),
-  ).toBe(60_000);
-  expect(activityRefreshMs(undefined)).toBe(60_000);
+  ).toBe(0);
+  expect(activityRefreshMs(undefined)).toBe(0);
   expect(
     activityRefreshMs({ kind: "err", error: { kind: "invalid-response" } }),
-  ).toBe(60_000);
+  ).toBe(0);
 });
 
 test("a job activity change refreshes the status screens", () => {

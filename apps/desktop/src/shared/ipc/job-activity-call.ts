@@ -79,7 +79,7 @@ export const runDataJob = (
   );
 
 const busyRefreshMs = 3000;
-const idleRefreshMs = 60_000;
+const idleRefreshMs = 0;
 
 export type ActivityRefreshMs = typeof busyRefreshMs | typeof idleRefreshMs;
 
