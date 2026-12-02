@@ -439,11 +439,11 @@ fn daily_figures_count_only_for_a_regular_session_within_a_day() {
             DailyBasis::StaleAccount,
         ),
         (
-            "휴장일, 마지막 장이 사흘 전",
+            "휴장일, 직전 거래일이 사흘 전",
             ten + 3_600,
             ten + CLOSE + 1_200,
             Some(&holiday),
-            DailyBasis::MarketClosed,
+            DailyBasis::Current,
         ),
         (
             "달력 없음",
@@ -505,13 +505,70 @@ fn account_data_counts_only_when_received_after_the_session_it_stands_for() {
 }
 
 #[test]
-fn a_session_that_ended_exactly_a_day_ago_still_counts_and_one_second_more_does_not() {
-    let long_break = calendar(trading_day(9), closed_day(10), trading_day(12));
-    let edge = 9_i64.saturating_mul(DAY) + CLOSE + DAY;
-    assert_eq!(basis_at(edge, edge, Some(&long_break)), DailyBasis::Current);
+fn the_previous_trading_day_counts_across_a_weekend_until_the_next_open() {
+    let friday = 9_i64.saturating_mul(DAY);
+    let monday = 12_i64.saturating_mul(DAY);
+    let weekend = calendar(trading_day(9), closed_day(11), trading_day(12));
+    let opening = calendar(trading_day(9), trading_day(12), trading_day(13));
+    let cases = [
+        (
+            "토요일에 받은 계좌로 일요일",
+            friday + CLOSE + 3_600,
+            11_i64.saturating_mul(DAY) + 3_600,
+            &weekend,
+            DailyBasis::Current,
+        ),
+        (
+            "금요일 마감 직후 받은 계좌로 월요일 장 시작 1초 전",
+            friday + CLOSE,
+            monday - 1,
+            &opening,
+            DailyBasis::Current,
+        ),
+        (
+            "월요일 아침에 받은 계좌로 월요일 아침",
+            monday - 3_600,
+            monday - 1_800,
+            &opening,
+            DailyBasis::Current,
+        ),
+        (
+            "금요일 장 중에 받은 계좌로 월요일 아침",
+            friday + 3_600,
+            monday - 1_800,
+            &opening,
+            DailyBasis::StaleAccount,
+        ),
+        (
+            "월요일 장 시작 뒤에는 금요일 값이 아니다",
+            monday - 1_800,
+            monday,
+            &opening,
+            DailyBasis::StaleAccount,
+        ),
+    ];
+    for (name, received, now, found, expected) in cases {
+        assert_eq!(basis_at(received, now, Some(found)), expected, "{name}");
+    }
+}
+
+#[test]
+fn the_previous_trading_day_counts_across_a_long_holiday() {
+    let before = 3_i64.saturating_mul(DAY);
+    let resumed = 10_i64.saturating_mul(DAY);
+    let holiday = calendar(trading_day(3), closed_day(7), trading_day(10));
+    let reopening = calendar(trading_day(3), trading_day(10), trading_day(11));
     assert_eq!(
-        basis_at(edge + 1, edge + 1, Some(&long_break)),
-        DailyBasis::MarketClosed
+        basis_at(before + CLOSE, 7_i64.saturating_mul(DAY), Some(&holiday)),
+        DailyBasis::Current
+    );
+    assert_eq!(
+        basis_at(resumed - 7_200, resumed - 600, Some(&reopening)),
+        DailyBasis::Current
+    );
+    assert_eq!(
+        basis_at(before + CLOSE - 1, resumed - 600, Some(&reopening)),
+        DailyBasis::StaleAccount
     );
 }
 
