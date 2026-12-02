@@ -2999,12 +2999,14 @@ export type UiStatusView_Deserialize = {
   ai_runtime: UiAiRuntime;
   ai_resumes_at?: string | null;
   sources: UiSourceStatus_Deserialize[];
+  web_model?: UiWebModel | null;
 };
 
 export type UiStatusView_Serialize = {
   ai_runtime: UiAiRuntime;
   ai_resumes_at: string | null;
   sources: UiSourceStatus_Serialize[];
+  web_model?: UiWebModel;
 };
 
 export type UiSwitch = "off" | "on";
@@ -3252,6 +3254,8 @@ export type UiWatchlistRejection =
   | "inactive-instrument"
   | "capacity-exceeded"
   | "not-in-watchlist";
+
+export type UiWebModel = "blocked";
 
 export type UiWeightLevel = "normal" | "warning" | "over-cap";
 

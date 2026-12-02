@@ -56,6 +56,12 @@ impl AiProvider for Verifier {
     }
 }
 
+impl application::CliVersionSource for Verifier {
+    fn observed_version(&self) -> impl Future<Output = Option<application::CliVersion>> + Send {
+        ready(None)
+    }
+}
+
 enum Stored {
     Nothing,
     Preferences(AiPreferences),

@@ -44,6 +44,18 @@ const LimitLine = (props: { readonly view: StatusView }): ReactElement =>
     </Inline>
   );
 
+const WebModelLine = (props: {
+  readonly view: StatusView;
+}): ReactElement | null =>
+  props.view.webModel === undefined ? null : (
+    <Stack gap="space-1">
+      <Text variant="caption" tone="ink-muted">
+        {statusText("webModelTitle", "ko")}
+      </Text>
+      <Text variant="body-sm">{statusText("webModelBlocked", "ko")}</Text>
+    </Stack>
+  );
+
 const AiCard = (props: { readonly view: StatusView }): ReactElement => (
   <Card title={statusText("aiSection", "ko")}>
     <Stack gap="space-3">
@@ -53,6 +65,7 @@ const AiCard = (props: { readonly view: StatusView }): ReactElement => (
         </Text>
         <RuntimeLine view={props.view} />
       </Stack>
+      <WebModelLine view={props.view} />
       <Stack gap="space-1">
         <Text variant="caption" tone="ink-muted">
           {statusText("limitTitle", "ko")}

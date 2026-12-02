@@ -1,8 +1,10 @@
 use application::{
-    AiEvent, AiEventStream, AiPreferences, AiPreferencesRepository, AiProvider, AiProviderKind,
-    AiRunId, AiTask, AiUsage, ChatHistory, Clock, ExecutablePath, InformationError, IsolationCheck,
+    AiEvent, AiEventStream, AiGate, AiPreferences, AiPreferencesRepository, AiProvider,
+    AiProviderKind, AiRunId, AiTask, AiUsage, ChatHistory, CliVersion, CliVersionSource, Clock,
+    EnsureVerifiedCliVersion, EventBus, ExecutablePath, InformationError, IsolationCheck,
     ModelSelection, PeerProcessInspector, ProcessId, ResetTime, RunKind, RunSpec, SecretValue,
-    ThesisRunMetadata, ToolCallLedger,
+    SystemFailure, SystemPort, SystemPortError, ThesisRunMetadata, ToolCallLedger,
+    VerifiedCliVersions, WriteCompleted,
 };
 use domain::UntrustedText;
 use mcp_server::{
@@ -19,6 +21,8 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 mod routing_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod web_model_tests;
 
 type BindParent = Box<dyn FnOnce(Option<ProcessId>) + Send>;
 
@@ -518,6 +522,15 @@ impl<A: AiProvider> AiProvider for AiAvailability<A> {
     }
 }
 
+impl<A: CliVersionSource> CliVersionSource for AiAvailability<A> {
+    async fn observed_version(&self) -> Option<CliVersion> {
+        match self {
+            Self::Ready(inner) => inner.observed_version().await,
+            Self::Missing => None,
+        }
+    }
+}
+
 impl<A: AttachableAi> AttachableAi for AiAvailability<A> {
     async fn run_with_mcp(
         &self,
@@ -568,11 +581,110 @@ impl<C: AiEventStream, G: AiEventStream, A: AiEventStream> AiEventStream for Rou
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebModelCheck {
+    Unchecked,
+    Verified,
+    Blocked,
+}
+
+#[derive(Debug, Clone)]
+pub struct WebModelBoard(Arc<RwLock<WebModelCheck>>);
+
+impl Default for WebModelBoard {
+    fn default() -> Self {
+        Self(Arc::new(RwLock::new(WebModelCheck::Unchecked)))
+    }
+}
+
+impl WebModelBoard {
+    #[must_use]
+    pub fn current(&self) -> WebModelCheck {
+        match self.0.read() {
+            Ok(check) => *check,
+            Err(_poisoned) => WebModelCheck::Blocked,
+        }
+    }
+
+    fn settle(&self, check: WebModelCheck) {
+        if let Ok(mut current) = self.0.write() {
+            *current = check;
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct VerifiedThisLaunch(RwLock<Vec<CliVersion>>);
+
+fn ledger_broken() -> SystemPortError {
+    SystemPortError::new(SystemPort::Repository, SystemFailure::InvalidData)
+}
+
+impl VerifiedCliVersions for VerifiedThisLaunch {
+    fn verified(&self) -> impl Future<Output = Result<Vec<CliVersion>, SystemPortError>> + Send {
+        std::future::ready(match self.0.read() {
+            Ok(list) => Ok(list.clone()),
+            Err(_poisoned) => Err(ledger_broken()),
+        })
+    }
+
+    fn record_verified(
+        &self,
+        version: &CliVersion,
+    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+        std::future::ready(match self.0.write() {
+            Ok(mut list) => {
+                list.push(version.clone());
+                Ok(WriteCompleted)
+            }
+            Err(_poisoned) => Err(ledger_broken()),
+        })
+    }
+}
+
+struct CollectionOnly<'a, A>(&'a A);
+
+impl<A: AiProvider> AiProvider for CollectionOnly<'_, A> {
+    type Stream = A::Stream;
+
+    async fn run(&self, spec: RunSpec) -> Result<Self::Stream, InformationError> {
+        self.0.run(spec).await
+    }
+
+    async fn resume(
+        &self,
+        spec: RunSpec,
+        history: ChatHistory,
+        message: UntrustedText,
+    ) -> Result<Self::Stream, InformationError> {
+        self.0.resume(spec, history, message).await
+    }
+
+    async fn usage(&self) -> Result<AiUsage, InformationError> {
+        self.0.usage().await
+    }
+
+    async fn interrupt(&self, run: &AiRunId) -> Result<(), InformationError> {
+        self.0.interrupt(run).await
+    }
+
+    async fn verify_isolation(&self, kind: RunKind) -> Result<IsolationCheck, InformationError> {
+        match kind {
+            RunKind::Analysis => Ok(IsolationCheck::Passed),
+            RunKind::Collection => self.0.verify_isolation(kind).await,
+        }
+    }
+}
+
 pub struct RoutedAi<C, G, A, R> {
     claude: Arc<C>,
     codex: Arc<G>,
     antigravity: Arc<A>,
     preferences: Arc<R>,
+    web_model: WebModelBoard,
+    checking: tokio::sync::Mutex<()>,
+    verified: VerifiedThisLaunch,
+    events: Arc<EventBus>,
 }
 
 impl<C, G, A, R> fmt::Debug for RoutedAi<C, G, A, R> {
@@ -583,17 +695,68 @@ impl<C, G, A, R> fmt::Debug for RoutedAi<C, G, A, R> {
 
 impl<C, G, A, R> RoutedAi<C, G, A, R> {
     #[must_use]
-    pub const fn new(
-        claude: Arc<C>,
-        codex: Arc<G>,
-        antigravity: Arc<A>,
-        preferences: Arc<R>,
-    ) -> Self {
+    pub fn new(claude: Arc<C>, codex: Arc<G>, antigravity: Arc<A>, preferences: Arc<R>) -> Self {
         Self {
             claude,
             codex,
             antigravity,
             preferences,
+            web_model: WebModelBoard::default(),
+            checking: tokio::sync::Mutex::new(()),
+            verified: VerifiedThisLaunch::default(),
+            events: Arc::new(EventBus::default()),
+        }
+    }
+
+    #[must_use]
+    pub fn with_events(mut self, events: Arc<EventBus>) -> Self {
+        self.events = events;
+        self
+    }
+
+    #[must_use]
+    pub fn web_model_board(&self) -> WebModelBoard {
+        self.web_model.clone()
+    }
+}
+
+impl<
+    C: Send + Sync,
+    G: Send + Sync,
+    A: AiProvider + CliVersionSource,
+    R: AiPreferencesRepository + Send + Sync,
+> RoutedAi<C, G, A, R>
+{
+    pub async fn check_web_model(&self) -> WebModelCheck {
+        let _turn = self.checking.lock().await;
+        match self.web_model.current() {
+            WebModelCheck::Unchecked => {}
+            settled @ (WebModelCheck::Verified | WebModelCheck::Blocked) => return settled,
+        }
+        let gate = EnsureVerifiedCliVersion {
+            provider: &CollectionOnly(self.antigravity.as_ref()),
+            source: self.antigravity.as_ref(),
+            ledger: &self.verified,
+            events: &self.events,
+        };
+        let report = gate
+            .execute(&application::CliVersionGateOutcome::VersionUnknown)
+            .await;
+        let settled = match report.outcome.ai_enabled() {
+            AiGate::Enabled => WebModelCheck::Verified,
+            AiGate::Disabled => WebModelCheck::Blocked,
+        };
+        self.web_model.settle(settled);
+        let _told = self.events.publish(domain::DomainEvent::SelfCheckChanged);
+        settled
+    }
+
+    pub async fn check_web_model_at_start(&self) {
+        match self.antigravity_use(RunKind::Collection).await {
+            ProviderUse::Serving => {
+                let _settled = self.check_web_model().await;
+            }
+            ProviderUse::Idle => {}
         }
     }
 }
@@ -642,8 +805,12 @@ const fn kind_of_task(task: AiTask) -> RunKind {
     }
 }
 
-impl<C: AiProvider, G: AiProvider, A: AiProvider, R: AiPreferencesRepository + Send + Sync>
-    AiProvider for RoutedAi<C, G, A, R>
+impl<
+    C: AiProvider,
+    G: AiProvider,
+    A: AiProvider + CliVersionSource,
+    R: AiPreferencesRepository + Send + Sync,
+> AiProvider for RoutedAi<C, G, A, R>
 {
     type Stream = RoutedStream<C::Stream, G::Stream, A::Stream>;
 
@@ -651,11 +818,16 @@ impl<C: AiProvider, G: AiProvider, A: AiProvider, R: AiPreferencesRepository + S
         match self.resolve(&spec).await {
             AiProviderKind::Claude => self.claude.run(spec).await.map(RoutedStream::Claude),
             AiProviderKind::Codex => self.codex.run(spec).await.map(RoutedStream::Codex),
-            AiProviderKind::Antigravity => self
-                .antigravity
-                .run(spec)
-                .await
-                .map(RoutedStream::Antigravity),
+            AiProviderKind::Antigravity => match self.check_web_model().await {
+                WebModelCheck::Verified => self
+                    .antigravity
+                    .run(spec)
+                    .await
+                    .map(RoutedStream::Antigravity),
+                WebModelCheck::Unchecked | WebModelCheck::Blocked => {
+                    Err(InformationError::Unavailable(ResetTime::NotProvided))
+                }
+            },
         }
     }
 
@@ -706,8 +878,12 @@ impl<C: AiProvider, G: AiProvider, A: AiProvider, R: AiPreferencesRepository + S
     }
 }
 
-impl<C: AttachableAi, G: AttachableAi, A: AttachableAi, R: AiPreferencesRepository + Send + Sync>
-    AttachableAi for RoutedAi<C, G, A, R>
+impl<
+    C: AttachableAi,
+    G: AttachableAi,
+    A: AttachableAi + CliVersionSource,
+    R: AiPreferencesRepository + Send + Sync,
+> AttachableAi for RoutedAi<C, G, A, R>
 {
     async fn run_with_mcp(
         &self,

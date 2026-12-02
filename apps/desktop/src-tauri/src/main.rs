@@ -4,7 +4,7 @@ use src_tauri::ai_commands::{
 };
 use src_tauri::ai_runtime::{
     AiAvailability, AttachableAi, BridgeLocation, ChatTurnBook, LateAi, McpAttachedAi, McpRunLink,
-    McpServerHost, McpServerHostParts, RoutedAi, RunMetadataBook,
+    McpServerHost, McpServerHostParts, RoutedAi, RunMetadataBook, WebModelBoard,
 };
 use src_tauri::antigravity::{AntigravityConfig, AntigravityHostEnvironment, AntigravityProvider};
 use src_tauri::audit_queue::AuditEventQueue;
@@ -727,6 +727,7 @@ fn product_self_check(
         }),
         Arc::clone(repositories),
     )
+    .with_web_model(ai.web_model.clone())
 }
 
 struct TossResolutionSource(Arc<ProductBroker>);
@@ -1866,6 +1867,12 @@ impl ProductAntigravity {
     }
 }
 
+impl application::CliVersionSource for ProductAntigravity {
+    async fn observed_version(&self) -> Option<application::CliVersion> {
+        application::CliVersionSource::observed_version(self.provider.as_ref()).await
+    }
+}
+
 impl AiProvider for ProductAntigravity {
     type Stream = src_tauri::antigravity::AntigravityEventStream;
 
@@ -2032,6 +2039,7 @@ struct ProductAiParts {
     queue: Arc<ProductQueue>,
     jobs: Arc<ProductAiJobs>,
     claude_installed: ClaudeInstall,
+    web_model: WebModelBoard,
 }
 
 fn assemble_ai(
@@ -2045,9 +2053,14 @@ fn assemble_ai(
     } else {
         ClaudeInstall::Missing
     };
+    let routed = routed_ai(setup, clock, events, repositories);
+    let web_model = routed
+        .as_ref()
+        .map_or_else(WebModelBoard::default, |(_attached, board)| board.clone());
     let ai = Arc::new(
-        routed_ai(setup, clock, events, repositories)
-            .map_or(AiAvailability::Missing, AiAvailability::Ready),
+        routed.map_or(AiAvailability::Missing, |(attached, _board)| {
+            AiAvailability::Ready(attached)
+        }),
     );
     let shared_clock: Arc<dyn application::Clock> =
         Arc::<platform_macos::SystemClock>::clone(clock);
@@ -2065,6 +2078,7 @@ fn assemble_ai(
         queue,
         jobs,
         claude_installed,
+        web_model,
     })
 }
 
@@ -2414,7 +2428,7 @@ fn routed_ai(
     clock: &Arc<platform_macos::SystemClock>,
     events: &Arc<application::EventBus>,
     repositories: &Arc<SqliteRepositories>,
-) -> Option<McpAttachedAi<ProductRouter, ProductMcpHost>> {
+) -> Option<(McpAttachedAi<ProductRouter, ProductMcpHost>, WebModelBoard)> {
     let runs = RunMetadataBook::new().with_hasher(Arc::new(store_sqlite::Sha256PromptHasher));
     let collector = LateAi::<ProductRouter>::new();
     let registry = product_catalog(&setup, clock, events, repositories, (&runs, &collector))?;
@@ -2424,12 +2438,17 @@ fn routed_ai(
     if claude_provider.is_none() && codex_provider.is_none() && antigravity_provider.is_none() {
         return None;
     }
-    let router = Arc::new(RoutedAi::new(
-        Arc::new(claude_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
-        Arc::new(codex_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
-        Arc::new(antigravity_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
-        Arc::clone(repositories),
-    ));
+    let router = Arc::new(
+        RoutedAi::new(
+            Arc::new(claude_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
+            Arc::new(codex_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
+            Arc::new(antigravity_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
+            Arc::clone(repositories),
+        )
+        .with_events(Arc::clone(events)),
+    );
+    let web_model = router.web_model_board();
+    start_web_model_check(&router);
     let _bound = collector.bind(Arc::clone(&router));
     let host = McpServerHost::new(McpServerHostParts {
         clock: Arc::clone(clock),
@@ -2440,7 +2459,17 @@ fn routed_ai(
         base_dir: setup.mcp_base,
         bridge: setup.bridge,
     });
-    Some(McpAttachedAi::new(router, Arc::new(host)).with_runs(runs))
+    Some((
+        McpAttachedAi::new(router, Arc::new(host)).with_runs(runs),
+        web_model,
+    ))
+}
+
+fn start_web_model_check(router: &Arc<ProductRouter>) {
+    let checked = Arc::clone(router);
+    let _started = std::thread::Builder::new()
+        .name(String::from("web-model-check"))
+        .spawn(move || tauri::async_runtime::block_on(checked.check_web_model_at_start()));
 }
 
 fn bundled_bridge() -> BridgeLocation {

@@ -31,7 +31,12 @@ ADR 0201의 Antigravity(`agy` CLI) 어댑터에는 세 가지 문제가 있었�
 6. **수집 실행은 stdin으로 프롬프트를 넘긴다.** 인자는 `--input-format stream-json --output-format stream-json --disable-slash-commands --model <모델> --settings <고정 JSON>`뿐이다.
 7. **수집 실행의 도구를 좁히고 스트림으로 확인한다.** 고정 설정은 `toolPermission: "request-review"`, `agentMode: ""`, 거부 규칙 `command(*)`, `write_file(*)`, `read_file(*)`, `mcp(*)`, `execute_url(*)`, `download_url(*)`이다. `init`의 `permission_mode`가 `request-review`가 아니거나 도구 목록이 없으면 거부한다. `search_web`, `read_url_content` 밖의 도구 단계가 `DONE`으로 끝나거나, 이름 없는 도구 단계나 하위 에이전트 단계가 보이면 `Rejected(Tools)`로 프로세스 그룹을 죽이고 답을 내보내지 않는다. 거부 규칙에 막혀 `ERROR`로 끝난 시도는 허용한다.
 8. **`verify_isolation(Collection)`은 입력 없이 CLI를 띄워 `init`만 확인한다.** 모델 호출이 없다. CLI가 30초 안에 출력을 닫지 않으면 프로세스 그룹을 죽이고 실패로 닫는다.
-9. **`RoutedAi`가 격리 검증을 Antigravity에도 묻는다.** Claude 검증이 통과했고 사용자가 고른 작업 가운데 그 실행 종류를 Antigravity가 맡는 것이 있으면 Antigravity의 `verify_isolation` 결과를 돌려준다. Claude가 거부하거나 실패하면 그 결과가 그대로 나간다. 분석 작업은 3번 때문에 Antigravity로 갈 수 없으므로 `verify_with_mcp`는 Claude에만 묻는다.
+9. **Antigravity CLI 전용 게이트를 제품에서 돌린다.** `RoutedAi`가 `EnsureVerifiedCliVersion`을 Antigravity에만 걸어 조립한다. 버전은 `agy --version` 출력에서 읽고(API 키를 넘기지 않는다), 수집 점검은 8번의 `init` 확인이다. 모델 호출이 없다. Antigravity는 분석 실행을 맡지 않으므로 게이트의 분석 점검은 묻지 않고 통과로 둔다. 확인한 버전 목록은 메모리에만 두어 앱을 켤 때마다 다시 확인한다.
+   - 수집 작업이 Antigravity로 지정돼 있으면 앱 시작 때 백그라운드 스레드에서 한 번 돌린다.
+   - Antigravity로 가는 실행은 점검이 끝나기를 기다린다. 점검 전이면 그 자리에서 점검하고, 통과했을 때만 CLI를 띄운다. 실패(CLI 없음, 버전 모름, `init` 거부, 시간 초과)면 그 실행 동안 Antigravity로 가는 수집만 `Unavailable`로 막는다.
+   - Claude와 Codex로 가는 실행은 이 게이트를 거치지 않는다. Antigravity가 없거나 점검에 실패해도 꺼지지 않는다.
+   - 막힌 사실은 고급 > 상태의 AI 카드에 한 줄로 보인다(상태 응답의 `web_model: "blocked"`, 값이 없으면 싣지 않는다). 점검이 끝나면 `SelfCheckChanged`를 낸다.
+   - `RoutedAi::verify_isolation`은 Claude 통과 뒤 Antigravity에도 묻는 동작을 그대로 두지만 제품에서 부르는 곳은 아직 없다. Claude까지 포함한 게이트(AI-16 제품 연결)는 Claude 사전 점검이 실제 모델 호출이고 확인한 버전 저장소와 AI를 끄는 경로가 없어 이 결정의 범위 밖이다.
 10. **`interrupt`는 실행 ID로 찾은 프로세스 그룹에 KILL을 보낸다.**
 
 ## 버린 대안
@@ -62,6 +67,8 @@ ADR 0201의 Antigravity(`agy` CLI) 어댑터에는 세 가지 문제가 있었�
 - 스트림 검사는 사후 탐지다. 허용 밖 도구는 단계가 끝난 뒤에야 실행을 죽인다. 수집 실행이 아는 것이 위 표로 한정되므로 받아들인다.
 - `read_url_content`가 수집 설정에서 실제로 불리는지는 호출로 확인하지 못했다. 불리지 않으면 수집은 `search_web`만으로 돈다.
 - `agy`는 대화를 `HOME` 아래에 저장하고 `HOME`의 스킬을 읽는다. 수집 프롬프트가 거기에 남고, 스킬 본문이 모델에 들어간다.
+- Antigravity 점검이 한 번 실패하면 앱을 다시 켤 때까지 다시 점검하지 않는다. 일시적인 실패(30초 시간 초과)도 같다.
+- 점검은 호출한 스레드를 최대 30초쯤 막는다. 시작 때는 전용 스레드지만, 점검 전에 온 수집 요청은 그 요청의 실행 스레드에서 기다린다.
 - 옮겼다는 알림은 설정 화면에만 뜬다. 옮긴 뒤 그 실행 동안 설정 화면을 열지 않으면 알림을 보지 못한다.
 - 대화 IPC에 Antigravity 모델 이름을 직접 넘기면 실행이 일반 "사용할 수 없음" 문구로 실패한다. 화면은 그 이름을 보내지 않는다.
 - 어댑터가 `modelProvider`를 지정하지 않으므로 `GEMINI_API_KEY`가 있어도 CLI에 저장된 로그인으로 요청이 나갈 수 있다. ADR 0201의 "API 키일 때만 켠다"는 의도와 다를 수 있어 따로 확인이 필요하다.

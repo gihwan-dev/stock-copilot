@@ -917,3 +917,53 @@ fn collection_probe_gives_up_on_a_cli_that_never_closes_its_output() {
     );
     assert_eq!(work_entries(dir.path()), 0_usize);
 }
+
+fn version_of(dir: &Path, body: &str) -> Option<String> {
+    let cli = script(dir, "version-agy", body);
+    let agy = AntigravityProvider::new(
+        AntigravityConfig::new(
+            cli,
+            dir.join("work"),
+            AntigravityHostEnvironment::new(
+                String::from("/tmp/fake-home"),
+                String::from("/usr/bin:/bin"),
+                String::from("testuser"),
+            ),
+            SecretValue::new(b"fake-gemini-key".to_vec()),
+            ModelName::try_new("gemini-4-neon").expect("model"),
+        )
+        .with_probe_limit(std::time::Duration::from_millis(300_u64)),
+    );
+    run(application::CliVersionSource::observed_version(&agy))
+        .map(|version| String::from(version.as_str()))
+}
+
+#[test]
+fn cli_version_is_read_from_the_version_flag_without_a_prompt_or_the_api_key() {
+    let dir = TempDirGuard::new("version");
+    let seen = dir.path().join("seen.txt");
+    let body = format!(
+        "/bin/echo \"$# $1 ${{GEMINI_API_KEY:-none}}\" > '{}'\n/bin/echo 1.5.21",
+        seen.display()
+    );
+    assert_eq!(version_of(dir.path(), &body).as_deref(), Some("1.5.21"));
+    assert_eq!(
+        fs::read_to_string(&seen).expect("seen").trim(),
+        "1 --version none"
+    );
+    assert_eq!(
+        version_of(dir.path(), "/bin/echo agy 2.0.0-beta+7").as_deref(),
+        Some("2.0.0-beta+7")
+    );
+}
+
+#[test]
+fn an_unreadable_or_stuck_version_output_is_unknown() {
+    let dir = TempDirGuard::new("version-bad");
+    assert_eq!(version_of(dir.path(), "exit 3"), None);
+    assert_eq!(version_of(dir.path(), "/bin/echo 'not a version!'"), None);
+    assert_eq!(
+        version_of(dir.path(), "/bin/sleep 5\n/bin/echo 1.5.21"),
+        None
+    );
+}

@@ -103,6 +103,7 @@ const statusSchema = z
         last_success: optionalTimestamp,
       }),
     ),
+    web_model: z.enum(["blocked"]).optional(),
   })
   .transform((raw, context): StatusView => {
     const sources = raw.sources.map((row) => {
@@ -135,6 +136,9 @@ const statusSchema = z
           : { kind: "waiting", resumesAt: raw.ai_resumes_at },
       sources: kept,
       aiUsage: [],
+      ...(raw.web_model === "blocked"
+        ? { webModel: { kind: "blocked" as const } }
+        : {}),
     };
   });
 

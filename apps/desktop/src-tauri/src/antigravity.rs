@@ -22,6 +22,7 @@ mod contract_tests;
 
 const GEMINI_API_KEY_ENV: &str = "GEMINI_API_KEY";
 const REQUIRED_PERMISSION_MODE: &str = "request-review";
+const VERSION_OUTPUT_LIMIT: u64 = 256;
 const COLLECTION_SETTINGS: &str = r#"{"toolPermission":"request-review","agentMode":"","permissions":{"deny":["command(*)","write_file(*)","read_file(*)","mcp(*)","execute_url(*)","download_url(*)"]}}"#;
 const COLLECTION_TOOLS: [&str; 2] = ["search_web", "read_url_content"];
 const MAX_OUTPUT_BYTES: u64 = 1_048_576_u64;
@@ -259,6 +260,43 @@ impl AntigravityProvider {
         })
     }
 
+    fn version(&self) -> Option<application::CliVersion> {
+        let mut command = Command::new(&self.config.executable);
+        command
+            .arg("--version")
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0_i32);
+        for (key, value) in self.config.host_env.child_env() {
+            command.env(key, value);
+        }
+        let mut child = command.spawn().ok()?;
+        let Some(stdout) = child.stdout.take() else {
+            kill_group(&mut child);
+            return None;
+        };
+        let (tx, rx) = mpsc::sync_channel(1_usize);
+        let reader = std::thread::Builder::new()
+            .name(String::from("antigravity-cli-version"))
+            .spawn(move || {
+                let mut printed = String::new();
+                let _read = stdout
+                    .take(VERSION_OUTPUT_LIMIT)
+                    .read_to_string(&mut printed);
+                let _sent = tx.send(printed);
+            });
+        let printed = match reader {
+            Ok(_handle) => rx.recv_timeout(self.config.probe_limit).ok(),
+            Err(_error) => None,
+        };
+        kill_group(&mut child);
+        let text = printed?;
+        let word = text.lines().next()?.split_whitespace().next_back()?;
+        application::CliVersion::try_new(word).ok()
+    }
+
     fn probe(&self) -> Result<IsolationCheck, InformationError> {
         let SpawnedCli {
             mut child,
@@ -301,6 +339,12 @@ impl AntigravityProvider {
         };
         remove_dir(&work_dir);
         checked
+    }
+}
+
+impl application::CliVersionSource for AntigravityProvider {
+    fn observed_version(&self) -> impl Future<Output = Option<application::CliVersion>> + Send {
+        std::future::ready(self.version())
     }
 }
 

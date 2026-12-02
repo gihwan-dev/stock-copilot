@@ -95,3 +95,29 @@ fn request_refuses_unknown_fields() {
     let _extra = serde_json::from_str::<GetSelfCheckRequest>(r#"{"scope":"current","x":1}"#)
         .expect_err("모르는 필드 거부");
 }
+
+#[test]
+fn only_a_blocked_web_model_check_reaches_the_status_view() {
+    use crate::ai_runtime::WebModelCheck;
+    assert_eq!(
+        super::web_model_view(WebModelCheck::Blocked),
+        Some(super::UiWebModel::Blocked)
+    );
+    assert_eq!(super::web_model_view(WebModelCheck::Unchecked), None);
+    assert_eq!(super::web_model_view(WebModelCheck::Verified), None);
+    let quiet = status_view(ClaudeInstall::Installed, AiLimit::Available, &[]);
+    assert!(
+        !serde_json::to_string(&quiet)
+            .expect("직렬화")
+            .contains("web_model")
+    );
+    let blocked = super::UiStatusView {
+        web_model: super::web_model_view(WebModelCheck::Blocked),
+        ..quiet
+    };
+    assert!(
+        serde_json::to_string(&blocked)
+            .expect("직렬화")
+            .contains(r#""web_model":"blocked""#)
+    );
+}
