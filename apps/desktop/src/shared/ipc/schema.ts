@@ -122,7 +122,6 @@ export type ConfigPathText = string & Brand<"ConfigPathText">;
 export type ContactText = string & Brand<"ContactText">;
 export type AliasText = string & Brand<"AliasText">;
 export type PrincipleText = string & Brand<"PrincipleText">;
-export type UsagePercent = string & Brand<"UsagePercent">;
 
 export type FieldError = { readonly kind: "invalid-field" };
 

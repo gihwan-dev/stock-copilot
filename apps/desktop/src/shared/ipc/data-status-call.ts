@@ -34,7 +34,7 @@ const dataJobs = [
   "backup",
 ] as const satisfies readonly DataJob[];
 
-export type DataRunOutcome = "succeeded" | "skipped" | "waiting" | "failed";
+type DataRunOutcome = "succeeded" | "skipped" | "waiting" | "failed";
 
 type DataJobRun = {
   readonly at: Timestamp;

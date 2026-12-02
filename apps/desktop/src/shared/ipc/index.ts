@@ -2,12 +2,7 @@ export { chatSessions, createChatSession } from "./chat-sessions";
 export type { IpcFailure } from "./call";
 export { coreUpdateClient, type UpdateClient } from "./update-client";
 export { getAllocation, getPortfolio } from "./portfolio-call";
-export type {
-  UpdateFailureKind,
-  UpdateState,
-  UpdateStatus,
-  UpdateStatusQuery,
-} from "./update-schema";
+export type { UpdateState, UpdateStatus } from "./update-schema";
 export {
   appVersion,
   getBriefings,
@@ -72,33 +67,25 @@ export type {
   SectorCap,
 } from "./risk-editor";
 export type {
-  BriefingFailure,
-  BriefingKind,
-  BriefingOutcome,
   BriefingSourceKind,
   BriefingSourceView,
   BriefingSummary,
   BriefingsView,
-  InstrumentCandle,
   InstrumentDetailView,
   InstrumentNewsLine,
   InstrumentListRow,
   InstrumentListView,
-  ScorecardBinRow,
   ScorecardCombination,
   ScorecardScreenView,
   SignalCardView,
-  SignalSizing,
   SignalSource,
   SignalSourceKind,
   SignalsView,
   OrderRequestOutcome,
-  ThesisClaim,
-  ThesisRevision,
   ThesisView,
   WatchlistChange,
 } from "./estimate-views";
-export type { ChatListener, ChatTurnHandle } from "./call";
+export type { ChatListener } from "./call";
 export {
   cancelChatTurn,
   chatHistory,
@@ -117,10 +104,7 @@ export type {
   ChatHistory,
   ChatHistoryEntry,
   ChatSessionItem,
-  ChatHorizon,
-  ChatMarket,
   ChatNumberCheck,
-  ChatRole,
   ChatScreenContext,
   ChatSource,
   ChatSourceKind,
@@ -134,15 +118,11 @@ export type {
 export { chatChangeTopics } from "./chat-types";
 export type {
   AccountRef,
-  AliasText,
   ClockTime,
   ConfigPathText,
   ContactText,
-  FieldError,
-  IpAddressText,
   PrincipleText,
   SecretText,
-  UsagePercent,
 } from "./schema";
 export {
   parseAlias,
@@ -167,23 +147,18 @@ export type {
   AiEffort,
   AiModel,
   AiSettings,
-  AiTask,
   AiTaskSetting,
   BudgetPercent,
-  ScheduledJob,
   ScheduledJobSetting,
   ScheduledJobs,
-  Toggle,
 } from "./ai-schema";
 export { aiEfforts, aiModels, budgetPercents } from "./ai-schema";
 export type {
   AliasRow,
-  BodyReading,
   DailyMovePercent,
   IntervalMinutes,
   NewsPerHour,
   NewsSettings,
-  NewsSource,
   OptionalKey,
   RouteState,
   SourceSetting,
@@ -212,14 +187,11 @@ export {
   getPerformance,
   type PerformanceLine,
   type PerformanceSpan,
-  type PerformanceView,
   type SignedRate,
 } from "./performance-call";
 export {
   getDataStatus,
-  type DataJob,
   type DataJobStatus,
-  type DataRunOutcome,
   type DataStatusView,
 } from "./data-status-call";
 export { getScorecard } from "./scorecard-call";
