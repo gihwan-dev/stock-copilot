@@ -67,6 +67,7 @@ export type {
   SectorCap,
 } from "./risk-editor";
 export type {
+  BriefingKind,
   BriefingSourceKind,
   BriefingSourceView,
   BriefingSummary,
@@ -191,7 +192,9 @@ export {
 } from "./performance-call";
 export {
   getDataStatus,
+  type DataJob,
   type DataJobStatus,
+  type DataRunOutcome,
   type DataStatusView,
 } from "./data-status-call";
 export {

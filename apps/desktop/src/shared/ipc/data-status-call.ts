@@ -9,7 +9,7 @@ import {
   type WireOutcome,
 } from "./schema";
 
-type DataJob =
+export type DataJob =
   | "holdings"
   | "transactions"
   | "daily-valuation"
@@ -34,7 +34,7 @@ export const dataJobs = [
   "backup",
 ] as const satisfies readonly DataJob[];
 
-type DataRunOutcome = "succeeded" | "skipped" | "waiting" | "failed";
+export type DataRunOutcome = "succeeded" | "skipped" | "waiting" | "failed";
 
 type DataJobRun = {
   readonly at: Timestamp;
