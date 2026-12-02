@@ -42,6 +42,14 @@ const catalog = {
   },
   errorTitle: { ko: "브리핑을 불러오지 못했어요" as UiText },
   retry: { ko: "다시 시도" as UiText },
+  runNow: { ko: "지금 업데이트" as UiText },
+  cancelRun: { ko: "취소" as UiText },
+  "run.waiting-busy": { ko: "다른 AI 작업이 끝나면 시작해요" as UiText },
+  "run.waiting-limit": { ko: "AI 한도가 풀리면 시작해요" as UiText },
+  "run.waiting-unavailable": {
+    ko: "AI를 쓸 수 있게 되면 시작해요" as UiText,
+  },
+  "run.request-failed": { ko: "시작하지 못했어요" as UiText },
 } as const;
 
 export type BriefingMessageKey = keyof typeof catalog;

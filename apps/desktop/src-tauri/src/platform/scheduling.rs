@@ -130,6 +130,9 @@ pub fn start_background<R: Runtime, P: PortTypes>(app: &App<R>) -> SchedulingSta
     let scheduler = Arc::new(built);
     bridge.bind(scheduler.event_subscriber().with_order_sync(demand));
     app.manage(scheduler.triggers());
+    if let Some(rearm) = app.try_state::<Arc<scheduler::EstimateRearm>>() {
+        rearm.bind(scheduler.triggers());
+    }
     bind_listeners(app, &scheduler, &ports, intraday, stored);
     let clock: Arc<dyn application::Clock> = Arc::<P::Clock>::clone(&ports.clock);
     let collector = collector_worker::<R, P>(app, clock);
@@ -149,6 +152,21 @@ fn activity_notice<R: Runtime>(app: AppHandle<R>) -> ActivityNotice {
     })
 }
 
+fn rearming_records<R: Runtime>(
+    app: &App<R>,
+    queued: Arc<dyn scheduler::JobRecordSink>,
+) -> Arc<dyn scheduler::JobRecordSink> {
+    let Some(runs) = crate::ipc::estimate_activity::estimate_runs(app.handle()) else {
+        return queued;
+    };
+    let rearm = Arc::new(scheduler::EstimateRearm::new(
+        queued,
+        Arc::clone(runs.board()),
+    ));
+    app.manage(Arc::clone(&rearm));
+    rearm
+}
+
 type PortScheduler<P> = Scheduler<<P as PortTypes>::Clock, <P as PortTypes>::AiJobQueue>;
 
 fn build_scheduler<R: Runtime, P: PortTypes>(
@@ -157,28 +175,32 @@ fn build_scheduler<R: Runtime, P: PortTypes>(
     registry: JobRegistry,
     stored: Option<&SqliteRepositories>,
 ) -> Result<PortScheduler<P>, scheduler::ScheduleTimeError> {
-    match stored {
+    Scheduler::with_options(
+        Arc::clone(&ports.clock),
+        Arc::clone(&ports.ai_jobs),
+        registry,
+        SchedulerOptions {
+            calendars: Arc::new(NoMarketCalendar),
+            records: job_records(app, stored),
+        },
+    )
+}
+
+fn job_records<R: Runtime>(
+    app: &App<R>,
+    stored: Option<&SqliteRepositories>,
+) -> Arc<dyn scheduler::JobRecordSink> {
+    let queued: Arc<dyn scheduler::JobRecordSink> = match stored {
         Some(repositories) => {
-            let (records, _writer) = job_record_queue_with_notice(
+            let (queued, _writer) = job_record_queue_with_notice(
                 Arc::new(repositories.clone()),
                 activity_notice(app.handle().clone()),
             );
-            Scheduler::with_options(
-                Arc::clone(&ports.clock),
-                Arc::clone(&ports.ai_jobs),
-                registry,
-                SchedulerOptions {
-                    calendars: Arc::new(NoMarketCalendar),
-                    records: Arc::new(records),
-                },
-            )
+            Arc::new(queued)
         }
-        None => Scheduler::new(
-            Arc::clone(&ports.clock),
-            Arc::clone(&ports.ai_jobs),
-            registry,
-        ),
-    }
+        None => Arc::new(scheduler::DiscardJobRecords),
+    };
+    rearming_records(app, queued)
 }
 
 fn bind_listeners<R: Runtime, P: PortTypes>(
@@ -281,6 +303,13 @@ pub fn register_stored_jobs<R: Runtime, P: PortTypes>(
         .is_some()
     {
         registry.register(scheduler::EstimateCycleJob::new(stored()))?;
+        if let Some(runs) = crate::ipc::estimate_activity::estimate_runs(app) {
+            runs.bind_notice(activity_notice(app.clone()));
+            registry.register(scheduler::InstrumentEstimateJob::new(
+                stored(),
+                Arc::clone(runs.board()),
+            ))?;
+        }
     }
     if let Some(inputs) = spec_watch {
         registry.register(TossSpecWatchJob::new(Arc::new(AppSpecWatch::new(
@@ -291,3 +320,6 @@ pub fn register_stored_jobs<R: Runtime, P: PortTypes>(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

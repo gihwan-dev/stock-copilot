@@ -2,9 +2,10 @@ use std::collections::BTreeMap;
 
 use rust_decimal::Decimal;
 
+use crate::closing_change::regular;
 use crate::{
-    Amount, BriefingRate, CalendarDate, Currency, FxRate, Holding, MarketCalendar, MarketState,
-    Money, Symbol, TimeSpan, Timestamp,
+    Amount, BriefingRate, ClosingChangeDay, Currency, FxRate, Holding, MarketCalendar, Money,
+    Symbol, TimeSpan, Timestamp, closing_change_day,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -42,36 +43,50 @@ pub struct BriefingPosition<'a> {
     pub basis: DailyBasis,
 }
 
-#[must_use]
-pub fn daily_basis(
-    received: CalendarDate,
-    today: CalendarDate,
-    calendar: Option<&MarketCalendar>,
-    now: Timestamp,
-) -> DailyBasis {
-    if received != today {
-        return DailyBasis::StaleAccount;
-    }
-    let Some(found) = calendar else {
-        return DailyBasis::SessionUnknown;
-    };
-    let latest = found
-        .sessions()
-        .iter()
-        .filter(|segment| segment.state() == MarketState::RegularMarket)
-        .map(|segment| segment.session().interval())
-        .filter(|interval| interval.start() <= now)
-        .max_by_key(|interval| interval.start());
-    let Some(interval) = latest else {
-        return DailyBasis::MarketClosed;
-    };
-    if now < interval.end() {
-        return DailyBasis::Current;
-    }
-    match interval.end().elapsed_until(now) {
+fn within_a_day(end: Timestamp, now: Timestamp) -> DailyBasis {
+    match end.elapsed_until(now) {
         Ok(elapsed) if elapsed <= TimeSpan::DAY => DailyBasis::Current,
         Ok(_) => DailyBasis::MarketClosed,
         Err(_) => DailyBasis::SessionUnknown,
+    }
+}
+
+#[must_use]
+pub fn daily_basis(
+    calendar: Option<&MarketCalendar>,
+    received: Timestamp,
+    now: Timestamp,
+) -> DailyBasis {
+    let Some(found) = calendar else {
+        return DailyBasis::SessionUnknown;
+    };
+    let seen = closing_change_day(found, received);
+    match closing_change_day(found, now) {
+        ClosingChangeDay::Settled(day) if seen == ClosingChangeDay::Settled(day) => {
+            DailyBasis::Current
+        }
+        ClosingChangeDay::InSession(day) if seen == ClosingChangeDay::InSession(day) => {
+            DailyBasis::Current
+        }
+        ClosingChangeDay::Settled(_) | ClosingChangeDay::InSession(_) => DailyBasis::StaleAccount,
+        ClosingChangeDay::BeforeOpen(None) | ClosingChangeDay::NoSession(None) => {
+            DailyBasis::MarketClosed
+        }
+        ClosingChangeDay::BeforeOpen(Some(day)) | ClosingChangeDay::NoSession(Some(day)) => {
+            let closed = regular(found.previous_business_day())
+                .map_or(DailyBasis::MarketClosed, |interval| {
+                    within_a_day(interval.end(), now)
+                });
+            match (closed, seen) {
+                (
+                    DailyBasis::Current,
+                    ClosingChangeDay::BeforeOpen(Some(held))
+                    | ClosingChangeDay::NoSession(Some(held)),
+                ) if held == day => DailyBasis::Current,
+                (DailyBasis::Current, _) => DailyBasis::StaleAccount,
+                (other, _) => other,
+            }
+        }
     }
 }
 
@@ -117,10 +132,17 @@ impl HoldingFigures {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TotalScope {
+    Whole,
+    Partial,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BriefingFigures {
     holdings: Vec<HoldingFigures>,
     total_daily: Result<Money, FigureGap>,
+    scope: TotalScope,
 }
 
 impl BriefingFigures {
@@ -138,6 +160,11 @@ impl BriefingFigures {
 
     pub const fn total_daily(&self) -> Result<Money, FigureGap> {
         self.total_daily
+    }
+
+    #[must_use]
+    pub const fn scope(&self) -> TotalScope {
+        self.scope
     }
 }
 
@@ -227,7 +254,13 @@ pub fn briefing_figures(
     }
     let total = tallies
         .values()
-        .try_fold(zero(), |acc, entry| sum(Ok(acc), entry.valuation));
+        .filter_map(|entry| entry.valuation.ok())
+        .try_fold(zero(), |acc, valuation| sum(Ok(acc), Ok(valuation)));
+    let scope = if tallies.values().all(|entry| entry.valuation.is_ok()) {
+        TotalScope::Whole
+    } else {
+        TotalScope::Partial
+    };
     let total_daily = tallies
         .values()
         .try_fold(zero(), |acc, entry| sum(Ok(acc), entry.daily));
@@ -236,13 +269,15 @@ pub fn briefing_figures(
         .map(|(symbol, entry)| HoldingFigures {
             symbol,
             change: entry.change,
-            contribution: share(entry.daily, total),
+            contribution: share(entry.daily, total)
+                .and_then(|portion| entry.valuation.map(|_valuation| portion)),
             weight: share(entry.valuation, total),
         })
         .collect();
     BriefingFigures {
         holdings: rows,
         total_daily,
+        scope,
     }
 }
 

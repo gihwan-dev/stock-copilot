@@ -1,10 +1,11 @@
-use super::{BriefingPosition, DailyBasis, FigureGap, briefing_figures, daily_basis};
+use super::{BriefingPosition, DailyBasis, FigureGap, TotalScope, briefing_figures, daily_basis};
 use crate::{
-    AcquisitionPrice, Amount, BriefingRate, Currency, DailyProfitLoss, FxPair, FxRate, FxRateKind,
-    FxSource, Holding, HoldingObservation, Market, MarketCalendar, MarketSession, Money,
-    Nanosecond, NumericInput, OffsetSeconds, Quantity, Ratio, ReportedHolding,
-    ResolvedOrderInstrument, SessionData, SessionInformation, Symbol, TimeInterval, Timestamp,
-    UnixSeconds,
+    AcquisitionPrice, Amount, BriefingRate, ConfirmedCause, Currency, DailyProfitLoss,
+    ExRightsNotice, FxPair, FxRate, FxRateKind, FxSource, Holding, HoldingObservation,
+    ImportanceInput, ImportanceReason, ImportanceThresholds, Market, MarketCalendar, MarketSession,
+    Money, Nanosecond, NumericInput, OffsetSeconds, Quantity, Ratio, ReportConflict,
+    ReportedHolding, ResolvedOrderInstrument, SessionData, SessionInformation, Symbol,
+    TimeInterval, Timestamp, UnixSeconds, judge_importance,
 };
 use rust_decimal::Decimal;
 
@@ -154,7 +155,7 @@ fn dollar_holdings_are_converted_at_the_mid_rate() {
 }
 
 #[test]
-fn missing_exchange_rate_leaves_shares_unknown_with_the_reason() {
+fn missing_exchange_rate_empties_only_the_dollar_holding_and_marks_a_partial_total() {
     let domestic = krw("005930", "900000", Some(("9000", "0.01")));
     let foreign = usd("AAPL", "100", Some(("-5", "-0.05")));
     for rate in [None, Some(fx(FxRateKind::Buy))] {
@@ -165,10 +166,78 @@ fn missing_exchange_rate_leaves_shares_unknown_with_the_reason() {
         assert_eq!(apple.weight(), Err(FigureGap::ExchangeRate));
         let samsung = figures.of(&symbol("005930")).expect("삼성전자");
         assert_eq!(samsung.change(), Ok(known("0.01")));
-        assert_eq!(samsung.contribution(), Err(FigureGap::ExchangeRate));
-        assert_eq!(samsung.weight(), Err(FigureGap::ExchangeRate));
+        assert_eq!(samsung.contribution(), Ok(known("0.01")));
+        assert_eq!(samsung.weight(), Ok(known("1")));
         assert_eq!(figures.total_daily(), Err(FigureGap::ExchangeRate));
+        assert_eq!(figures.scope(), TotalScope::Partial);
     }
+}
+
+#[test]
+fn a_complete_total_is_marked_whole() {
+    let domestic = krw("005930", "900000", Some(("9000", "0.01")));
+    let foreign = usd("AAPL", "100", Some(("-5", "-0.05")));
+    let figures = briefing_figures(&current(&[&domestic, &foreign]), Some(fx(FxRateKind::Mid)));
+    assert_eq!(figures.scope(), TotalScope::Whole);
+    assert_eq!(
+        briefing_figures(&current(&[]), None).scope(),
+        TotalScope::Whole
+    );
+}
+
+fn reason_of(
+    figures: &super::BriefingFigures,
+    code: &str,
+    confirmed: ConfirmedCause,
+) -> ImportanceReason {
+    let found = figures.of(&symbol(code)).expect("종목");
+    judge_importance(
+        &ImportanceInput {
+            risk_disclosure: None,
+            change: found.change().ok(),
+            contribution: found.contribution().ok(),
+            weight: found.weight().ok(),
+            confirmed_cause: confirmed,
+            ex_rights: ExRightsNotice::Absent,
+            conflict: ReportConflict::Absent,
+        },
+        &ImportanceThresholds::standard(),
+    )
+    .reason()
+}
+
+#[test]
+fn contribution_rules_still_fire_for_other_holdings_when_the_rate_is_missing() {
+    let fallen = krw("005930", "300000", Some(("-30000", "-0.1")));
+    let steady = krw("000660", "700000", Some(("2100", "0.003")));
+    let foreign = usd("AAPL", "100", Some(("-5", "-0.05")));
+    let figures = briefing_figures(&current(&[&fallen, &steady, &foreign]), None);
+    assert_eq!(
+        reason_of(&figures, "005930", ConfirmedCause::Present),
+        ImportanceReason::LargeContribution
+    );
+    assert_eq!(
+        reason_of(&figures, "000660", ConfirmedCause::Present),
+        ImportanceReason::NotableContribution
+    );
+    assert_eq!(
+        reason_of(&figures, "AAPL", ConfirmedCause::Absent),
+        ImportanceReason::UnconfirmedMove
+    );
+}
+
+#[test]
+fn the_move_and_weight_rule_still_fires_when_the_rate_is_missing() {
+    let heavy = krw("005930", "300000", Some(("-1200", "-0.08")));
+    let rest = krw("000660", "700000", None);
+    let foreign = usd("AAPL", "100", Some(("-5", "-0.05")));
+    let figures = briefing_figures(&current(&[&heavy, &rest, &foreign]), None);
+    let found = figures.of(&symbol("005930")).expect("삼성전자");
+    assert_eq!(found.weight(), Ok(known("0.3")));
+    assert_eq!(
+        reason_of(&figures, "005930", ConfirmedCause::Present),
+        ImportanceReason::LargeMoveAndWeight
+    );
 }
 
 #[test]
@@ -186,7 +255,7 @@ fn missing_daily_change_is_reported_as_its_own_gap() {
 }
 
 #[test]
-fn missing_valuation_leaves_every_share_unknown() {
+fn missing_valuation_empties_only_that_holding() {
     let valued = krw("005930", "500000", Some(("5000", "0.01")));
     let unvalued = holding(&Held {
         symbol: "000660",
@@ -197,11 +266,12 @@ fn missing_valuation_leaves_every_share_unknown() {
     let figures = briefing_figures(&current(&[&valued, &unvalued]), None);
     let samsung = figures.of(&symbol("005930")).expect("삼성전자");
     assert_eq!(samsung.change(), Ok(known("0.01")));
-    assert_eq!(samsung.contribution(), Err(FigureGap::Valuation));
-    assert_eq!(samsung.weight(), Err(FigureGap::Valuation));
+    assert_eq!(samsung.contribution(), Ok(known("0.01")));
+    assert_eq!(samsung.weight(), Ok(known("1")));
     let hynix = figures.of(&symbol("000660")).expect("하이닉스");
     assert_eq!(hynix.weight(), Err(FigureGap::Valuation));
     assert_eq!(hynix.contribution(), Err(FigureGap::DailyChange));
+    assert_eq!(figures.scope(), TotalScope::Partial);
 }
 
 #[test]
@@ -324,12 +394,7 @@ fn calendar(previous: MarketSession, today: MarketSession, next: MarketSession) 
 }
 
 fn basis_at(received: i64, now: i64, found: Option<&MarketCalendar>) -> DailyBasis {
-    daily_basis(
-        kst(received).offset_calendar_date(),
-        kst(now).offset_calendar_date(),
-        found,
-        kst(now),
-    )
+    daily_basis(found, kst(received), kst(now))
 }
 
 #[test]
@@ -386,6 +451,52 @@ fn daily_figures_count_only_for_a_regular_session_within_a_day() {
             ten + CLOSE + 1_200,
             None,
             DailyBasis::SessionUnknown,
+        ),
+    ];
+    for (name, received, now, found, expected) in cases {
+        assert_eq!(basis_at(received, now, found), expected, "{name}");
+    }
+}
+
+#[test]
+fn account_data_counts_only_when_received_after_the_session_it_stands_for() {
+    let weekday = calendar(trading_day(9), trading_day(10), trading_day(11));
+    let ten = 10_i64.saturating_mul(DAY);
+    let cases = [
+        (
+            "장 시작 전에 받은 계좌로 마감 뒤",
+            ten - 1_800,
+            ten + CLOSE + 1_200,
+            Some(&weekday),
+            DailyBasis::StaleAccount,
+        ),
+        (
+            "장 중에 받은 계좌로 마감 뒤",
+            ten + 3_600,
+            ten + CLOSE + 1_200,
+            Some(&weekday),
+            DailyBasis::StaleAccount,
+        ),
+        (
+            "마감 1초 전에 받은 계좌로 마감 뒤",
+            ten + CLOSE - 1,
+            ten + CLOSE,
+            Some(&weekday),
+            DailyBasis::StaleAccount,
+        ),
+        (
+            "장 시작 전에 받은 계좌로 장 중",
+            ten - 1,
+            ten + 7_200,
+            Some(&weekday),
+            DailyBasis::StaleAccount,
+        ),
+        (
+            "전날 장 중에 받은 계좌로 오늘 장 전",
+            ten - DAY + 3_600,
+            ten - 600,
+            Some(&weekday),
+            DailyBasis::StaleAccount,
         ),
     ];
     for (name, received, now, found, expected) in cases {

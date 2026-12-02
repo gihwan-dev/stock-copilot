@@ -4,6 +4,7 @@ mod briefing_jobs;
 mod code_jobs;
 mod engine;
 mod event_bridge;
+mod instrument_estimate;
 mod intraday_watch;
 mod market_hours;
 mod registry;
@@ -30,6 +31,10 @@ pub use engine::{
     SchedulerEventSubscriber, SchedulerOptions, SchedulerWakeSignal,
 };
 pub use event_bridge::{BridgeBinding, BridgedSchedulerEvents, SchedulerEventBridge};
+pub use instrument_estimate::{
+    EstimateBoard, EstimateBoardSnapshot, EstimateNotice, EstimateRearm, EstimateStage,
+    InstrumentEstimateJob, InstrumentEstimatePort,
+};
 pub use intraday_watch::{
     IntradayReviewPort, IntradayWatchInbox, IntradayWatchJob, IntradayWatchSubscriber, WatchCause,
 };
@@ -66,6 +71,8 @@ mod engine_tests;
 mod event_bridge_tests;
 #[cfg(test)]
 mod fixture_tests;
+#[cfg(test)]
+mod instrument_estimate_tests;
 #[cfg(test)]
 mod intraday_watch_tests;
 #[cfg(test)]
