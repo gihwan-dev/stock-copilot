@@ -45,9 +45,10 @@ fn week_before(now: Timestamp) -> Timestamp {
 #[must_use]
 pub fn briefing_window(previous: Option<Timestamp>, now: Timestamp) -> BriefingWindow {
     BriefingWindow {
-        since: previous
-            .filter(|finished| *finished < now)
-            .unwrap_or_else(|| week_before(now)),
+        since: previous.filter(|finished| *finished < now).map_or_else(
+            || week_before(now),
+            |finished| finished.max(week_before(now)),
+        ),
         until: now,
     }
 }

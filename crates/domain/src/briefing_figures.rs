@@ -2,10 +2,9 @@ use std::collections::BTreeMap;
 
 use rust_decimal::Decimal;
 
-use crate::closing_change::regular;
 use crate::{
     Amount, BriefingRate, ClosingChangeDay, Currency, FxRate, Holding, MarketCalendar, Money,
-    Symbol, TimeSpan, Timestamp, closing_change_day,
+    Symbol, Timestamp, closing_change_day,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -43,14 +42,6 @@ pub struct BriefingPosition<'a> {
     pub basis: DailyBasis,
 }
 
-fn within_a_day(end: Timestamp, now: Timestamp) -> DailyBasis {
-    match end.elapsed_until(now) {
-        Ok(elapsed) if elapsed <= TimeSpan::DAY => DailyBasis::Current,
-        Ok(_) => DailyBasis::MarketClosed,
-        Err(_) => DailyBasis::SessionUnknown,
-    }
-}
-
 #[must_use]
 pub fn daily_basis(
     calendar: Option<&MarketCalendar>,
@@ -73,18 +64,17 @@ pub fn daily_basis(
             DailyBasis::MarketClosed
         }
         ClosingChangeDay::BeforeOpen(Some(day)) | ClosingChangeDay::NoSession(Some(day)) => {
-            let closed = regular(found.previous_business_day())
-                .map_or(DailyBasis::MarketClosed, |interval| {
-                    within_a_day(interval.end(), now)
-                });
-            match (closed, seen) {
-                (
-                    DailyBasis::Current,
-                    ClosingChangeDay::BeforeOpen(Some(held))
-                    | ClosingChangeDay::NoSession(Some(held)),
-                ) if held == day => DailyBasis::Current,
-                (DailyBasis::Current, _) => DailyBasis::StaleAccount,
-                (other, _) => other,
+            match seen {
+                ClosingChangeDay::BeforeOpen(Some(held))
+                | ClosingChangeDay::NoSession(Some(held))
+                    if held == day =>
+                {
+                    DailyBasis::Current
+                }
+                ClosingChangeDay::Settled(_)
+                | ClosingChangeDay::InSession(_)
+                | ClosingChangeDay::BeforeOpen(_)
+                | ClosingChangeDay::NoSession(_) => DailyBasis::StaleAccount,
             }
         }
     }
