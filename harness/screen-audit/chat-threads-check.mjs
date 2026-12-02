@@ -69,8 +69,8 @@ await withAuditServer(async ({ browser, url }) => {
         await fresh.click();
         await page.waitForFunction(
           (expected) =>
-            document.querySelectorAll('nav[aria-label="채팅"] li').length ===
-            expected,
+            globalThis.document.querySelectorAll('nav[aria-label="채팅"] li')
+              .length === expected,
           count + 1,
         );
       }

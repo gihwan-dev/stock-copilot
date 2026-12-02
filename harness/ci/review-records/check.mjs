@@ -17,6 +17,10 @@ export const ROUND_DONE_STATE = /^완료 \(\d+회차까지\)$/u;
 
 export const OPEN_STATES = ["해결"];
 
+export const LIGHT_DONE_STATE = "완료 (경량 절차)";
+
+export const LIGHT_RECORD = /-bundle\.md$/u;
+
 export const WAIVER_DECIDERS = ["사용자"];
 
 export const ROUND_CELL = /^\d+(?: \(.+\))?$/u;
@@ -111,7 +115,7 @@ export const isDone = (state) =>
   DONE_STATES.includes(state) || ROUND_DONE_STATE.test(state);
 
 export const isKnownState = (state) =>
-  isDone(state) || OPEN_STATES.includes(state);
+  isDone(state) || OPEN_STATES.includes(state) || state === LIGHT_DONE_STATE;
 
 const sectionLines = (lines, heading) => {
   const start = lines.findIndex((line) => heading.test(line));
@@ -440,14 +444,17 @@ const progressRowProblems = (root, row) => {
   }
   if (!isKnownState(row.state)) {
     return [
-      `${where}: 상태 '${row.state}'는 정해진 값(${[...DONE_STATES, "완료 (N회차까지)", ...OPEN_STATES].join(", ")})이 아니다`,
+      `${where}: 상태 '${row.state}'는 정해진 값(${[...DONE_STATES, "완료 (N회차까지)", LIGHT_DONE_STATE, ...OPEN_STATES].join(", ")})이 아니다`,
     ];
   }
-  if (!isDone(row.state)) {
+  if (!isDone(row.state) && row.state !== LIGHT_DONE_STATE) {
     return [];
   }
   if (commitOf(root, row.target) === undefined) {
     return [`${where}: 대상 커밋이 저장소에 있는 커밋이 아니다: ${row.target}`];
+  }
+  if (row.state === LIGHT_DONE_STATE) {
+    return [];
   }
   const link = LINK.exec(row.record);
   if (link === null) {
@@ -488,7 +495,7 @@ export const reviewProblems = (root) => {
   const directory = join(root, REVIEWS_DIRECTORY);
   const unreferenced = existsSync(directory)
     ? readdirSync(directory)
-        .filter((name) => name.endsWith(".md"))
+        .filter((name) => name.endsWith(".md") && !LIGHT_RECORD.test(name))
         .filter((name) => !referenced.has(join(REVIEWS_DIRECTORY, name)))
         .flatMap((name) => {
           const text = readFileSync(join(directory, name), "utf8");

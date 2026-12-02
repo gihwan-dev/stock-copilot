@@ -2,12 +2,28 @@
   "until": "첫 사용처가 생길 때까지. 운영 코드(main.tsx에서 닿는 코드)가 처음 가져오면 knip이 더 보고하지 않으므로 항목이 남아 있으면 실패한다",
   "entries": [
     {
+      "issue": "exports src/app/App.tsx App",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/features/chat/index.ts ChatPanel",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/features/chat/model/transcript.ts emptyTranscript",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/features/research/model/report-markdown.ts reportMarkdown",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
       "issue": "exports src/shared/ds/AreaChart.tsx AreaChart",
       "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
     },
     {
-      "issue": "exports src/shared/ds/ChatInput.tsx ChatInput",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
+      "issue": "exports src/shared/ds/CandleChart.tsx candleCoordinates",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
     },
     {
       "issue": "exports src/shared/ds/ChatInput.tsx chatInputStressStories",
@@ -15,10 +31,6 @@
     },
     {
       "issue": "exports src/shared/ds/ChatInput.tsx chatInputStressWithDraft",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
-    },
-    {
-      "issue": "exports src/shared/ds/Checkbox.tsx Checkbox",
       "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
     },
     {
@@ -30,31 +42,11 @@
       "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
     },
     {
-      "issue": "exports src/shared/ds/LineChart.tsx LineChart",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
-    },
-    {
       "issue": "exports src/shared/ds/LineChart.tsx lineCoordinates",
       "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
     },
     {
-      "issue": "exports src/shared/ds/Markdown.tsx Markdown",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
-    },
-    {
       "issue": "exports src/shared/ds/Numbers.tsx DirectionBadge",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
-    },
-    {
-      "issue": "exports src/shared/ds/Numbers.tsx Probability",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
-    },
-    {
-      "issue": "exports src/shared/ds/SegmentedControl.tsx SegmentedControl",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
-    },
-    {
-      "issue": "exports src/shared/ds/Split.tsx Split",
       "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
     },
     {
@@ -74,19 +66,7 @@
       "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
     },
     {
-      "issue": "exports src/shared/ds/index.ts ChatInput",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
-    },
-    {
-      "issue": "exports src/shared/ds/index.ts Checkbox",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
-    },
-    {
       "issue": "exports src/shared/ds/index.ts DirectionBadge",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
-    },
-    {
-      "issue": "exports src/shared/ds/index.ts Divider",
       "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
     },
     {
@@ -102,30 +82,6 @@
       "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
     },
     {
-      "issue": "exports src/shared/ds/index.ts IconButton",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
-    },
-    {
-      "issue": "exports src/shared/ds/index.ts LineChart",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
-    },
-    {
-      "issue": "exports src/shared/ds/index.ts Markdown",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
-    },
-    {
-      "issue": "exports src/shared/ds/index.ts Probability",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
-    },
-    {
-      "issue": "exports src/shared/ds/index.ts SegmentedControl",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
-    },
-    {
-      "issue": "exports src/shared/ds/index.ts Split",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
-    },
-    {
       "issue": "exports src/shared/ds/index.ts Toolbar",
       "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
     },
@@ -134,27 +90,75 @@
       "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
     },
     {
-      "issue": "exports src/shared/ipc/call.ts openExternal",
-      "reason": "후속 화면(온보딩·뉴스·설정 등)에서 소비될 외부 링크 IPC 호출 어댑터"
+      "issue": "exports src/shared/ipc/autostart-call.ts settleAutoStart",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
     },
     {
-      "issue": "exports src/shared/ipc/index.ts openExternal",
-      "reason": "후속 화면(온보딩·뉴스·설정 등)에서 소비될 외부 링크 IPC 공개 내보내기"
+      "issue": "exports src/shared/ipc/data-status-call.ts settleDataStatus",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/shared/ipc/index.ts coreSetupClient",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/shared/ipc/performance-call.ts settlePerformance",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/shared/ipc/schedule-call.ts settleSchedules",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/shared/ipc/settings-client.ts coreSetupClient",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/shared/lib/brand.ts measureDockArea",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
     },
     {
       "issue": "exports src/shared/lib/brand.ts parseCount",
       "reason": "후속 화면과 IPC 스키마에서 소비될 공유 타입·파서"
     },
     {
-      "issue": "exports src/shared/lib/brand.ts parseTimestamp",
-      "reason": "후속 화면과 IPC 스키마에서 소비될 공유 타입·파서"
+      "issue": "exports src/shared/lib/dock-frames.ts addStaticPanel",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/shared/lib/dock-frames.ts groupsOf",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/shared/lib/dock-frames.ts removeStaticPanel",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/shared/lib/dock-geometry.ts preferredDockAfterEdit",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/shared/lib/dock-geometry.ts visibleDockModel",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/shared/lib/dock.ts dockTab",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/shared/lib/index.ts dockTab",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/shared/lib/index.ts groupsOf",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/shared/lib/index.ts measureDockArea",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
     },
     {
       "issue": "exports src/shared/lib/index.ts parseCount",
-      "reason": "후속 화면과 IPC 스키마에서 소비될 공유 타입·파서"
-    },
-    {
-      "issue": "exports src/shared/lib/index.ts parseMoney",
       "reason": "후속 화면과 IPC 스키마에서 소비될 공유 타입·파서"
     },
     {
@@ -166,20 +170,20 @@
       "reason": "후속 화면과 IPC 스키마에서 소비될 공유 타입·파서"
     },
     {
-      "issue": "exports src/shared/lib/index.ts parseQuantity",
-      "reason": "후속 화면과 IPC 스키마에서 소비될 공유 타입·파서"
-    },
-    {
       "issue": "exports src/shared/lib/index.ts parseRatio",
       "reason": "후속 화면과 IPC 스키마에서 소비될 공유 타입·파서"
     },
     {
-      "issue": "exports src/shared/lib/index.ts parseTimestamp",
-      "reason": "후속 화면과 IPC 스키마에서 소비될 공유 타입·파서"
+      "issue": "exports src/shared/lib/index.ts preferredDockAfterEdit",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
     },
     {
-      "issue": "exports src/shared/lib/money.ts parseMoney",
-      "reason": "후속 화면과 IPC 스키마에서 소비될 공유 타입·파서"
+      "issue": "exports src/shared/lib/index.ts removeStaticPanel",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/shared/lib/index.ts visibleDockModel",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
     },
     {
       "issue": "exports src/shared/lib/money.ts parsePrice",
@@ -190,12 +194,20 @@
       "reason": "후속 화면과 IPC 스키마에서 소비될 공유 타입·파서"
     },
     {
-      "issue": "exports src/shared/lib/money.ts parseQuantity",
+      "issue": "exports src/shared/lib/money.ts parseRatio",
       "reason": "후속 화면과 IPC 스키마에서 소비될 공유 타입·파서"
     },
     {
-      "issue": "exports src/shared/lib/money.ts parseRatio",
-      "reason": "후속 화면과 IPC 스키마에서 소비될 공유 타입·파서"
+      "issue": "exports src/shared/platform/canvasTheme.ts readCanvasTheme",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/shared/platform/index.ts readCanvasTheme",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/shared/platform/index.ts useWindowLayout",
+      "reason": "DS09가 shared/platform 공개 목록으로 고정한 내보내기. 지금은 같은 파일 안에서만 쓴다 (2026-12-02)"
     },
     {
       "issue": "files src/shared/ds/Base.stories.tsx src/shared/ds/Base.stories.tsx",
@@ -220,6 +232,10 @@
     {
       "issue": "files src/shared/ds/Content.stories.tsx src/shared/ds/Content.stories.tsx",
       "reason": "DS-18 컴포넌트의 첫 화면 C-03과 목록 화면 DS-07 사용 전 유예"
+    },
+    {
+      "issue": "files src/shared/ds/ConversationTreeExample.stories.tsx src/shared/ds/ConversationTreeExample.stories.tsx",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
     },
     {
       "issue": "files src/shared/ds/Disclosure.stories.tsx src/shared/ds/Disclosure.stories.tsx",
@@ -310,18 +326,6 @@
       "reason": "DS-20 부하 이야기와 실측 검사 전용 파일. 제품 코드에서는 가져오지 않고 DS-12와 화면 테스트가 사용한다"
     },
     {
-      "issue": "files src/shared/ds/CandleChart.tsx src/shared/ds/CandleChart.tsx",
-      "reason": "DS-17 Canvas 캔들 차트. U-13 종목 상세 화면 첫 사용 전 해당 파일만 유예"
-    },
-    {
-      "issue": "files src/shared/lib/canvas-chart.ts src/shared/lib/canvas-chart.ts",
-      "reason": "DS-17 Canvas 캔들 차트 공용 타입. U-13 첫 사용 전 해당 파일만 유예"
-    },
-    {
-      "issue": "files src/shared/platform/canvasTheme.ts src/shared/platform/canvasTheme.ts",
-      "reason": "DS-17 Canvas 테마 래퍼. U-13 첫 사용 전 해당 파일만 유예"
-    },
-    {
       "issue": "files src/shared/ipc/testing/fakes.ts src/shared/ipc/testing/fakes.ts",
       "reason": "테스트 전용 가짜 IPC 도우미. 운영 코드는 가져오지 않는다 (harness.md 5장)"
     },
@@ -334,28 +338,32 @@
       "reason": "테스트 전용 생성물(Rust가 기록한 대표 응답). 운영 코드는 가져오지 않는다 (harness.md 5장)"
     },
     {
-      "issue": "types src/shared/ds/AppShell.tsx PanelState",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
+      "issue": "types src/shared/ds/chart-types.ts CandleThemePalette",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
     },
     {
-      "issue": "types src/shared/ds/index.ts ChartPoint",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
+      "issue": "types src/shared/ds/index.ts CandleThemePalette",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
     },
     {
-      "issue": "types src/shared/ds/index.ts PanelState",
-      "reason": "후속 화면(U-09~U-27, C·E·O 묶음)에서 소비될 DS 공개 컴포넌트·보조 내보내기"
+      "issue": "types src/shared/ipc/data-status-call.ts DataRunOutcome",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
     },
     {
-      "issue": "types src/shared/ipc/index.ts OpenExternalResult",
-      "reason": "후속 화면(온보딩·뉴스·설정 등)에서 소비될 외부 링크 IPC 결과 타입"
+      "issue": "types src/shared/ipc/index.ts DataRunOutcome",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
     },
     {
-      "issue": "types src/shared/lib/index.ts Count",
-      "reason": "후속 화면과 IPC 스키마에서 소비될 공유 타입·파서"
+      "issue": "types src/shared/lib/dock-frames.ts DockGroup",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
     },
     {
       "issue": "types src/shared/lib/index.ts DecimalParseError",
       "reason": "후속 화면과 IPC 스키마에서 소비될 공유 타입·파서"
+    },
+    {
+      "issue": "types src/shared/lib/index.ts DockGroup",
+      "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
     },
     {
       "issue": "types src/shared/lib/index.ts Err",

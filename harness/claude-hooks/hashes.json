@@ -68,7 +68,7 @@
   "harness/codex-hooks/tests/dispatch.test.mjs": "3e925e38f858268b8caacf0e0a1e81888e19695999671bf1aa737b291d8fa6bf",
   "harness/codex-hooks/tests/failure-r1.test.mjs": "279cd33878332dad35ab0a5b1419d27d17d3dc376d5fd8155d2163091282821d",
   "harness/codex-hooks/tests/implementer-models.test.mjs": "ac8de2e8d8523a986bac42e5ee3d9d79507bfea824fd44bdaf902dbe13ad7ba8",
-  "harness/codex-hooks/tests/orchestration.test.mjs": "553b3f60a1132f743ebc82eb2d0e979bb7ae2e5e5006f59f27a0cb117e739964",
+  "harness/codex-hooks/tests/orchestration.test.mjs": "ffbd9073915881c5844daaeeb2e8abcb9a4805ca92c957a3a80175ad8798e1bf",
   "harness/codex-hooks/tests/parity.test.mjs": "4320227277d16299b7920e83399060d1454e291de2f77cc7d808b76d18ebd72e",
   "harness/codex-hooks/tests/pnpm.test.mjs": "70945bb18d1f59de46e3f8eab0dcdb283b9319af9fd06f74d26685f163fd285a",
   "harness/codex-hooks/tests/policy-r2.test.mjs": "c076d08e442c82f782f6ef33d3745539a1230519c2314f7a39f1a8f25b4a6816",
