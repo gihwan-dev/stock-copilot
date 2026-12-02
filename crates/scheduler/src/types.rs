@@ -20,6 +20,8 @@ pub enum ScheduledJobId {
     IntradayWatch,
     NewsRetention,
     InstrumentEstimate,
+    SignalJudgment,
+    UsSignalJudgment,
 }
 
 impl ScheduledJobId {
@@ -44,6 +46,8 @@ impl ScheduledJobId {
             Self::IntradayWatch => "intraday_watch",
             Self::NewsRetention => "news_retention",
             Self::InstrumentEstimate => "instrument_estimate",
+            Self::SignalJudgment => "signal_judgment",
+            Self::UsSignalJudgment => "us_signal_judgment",
         }
     }
 
@@ -68,6 +72,8 @@ impl ScheduledJobId {
             "intraday_watch" => Some(Self::IntradayWatch),
             "news_retention" => Some(Self::NewsRetention),
             "instrument_estimate" => Some(Self::InstrumentEstimate),
+            "signal_judgment" => Some(Self::SignalJudgment),
+            "us_signal_judgment" => Some(Self::UsSignalJudgment),
             _ => None,
         }
     }

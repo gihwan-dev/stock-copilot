@@ -29,6 +29,22 @@ const sourceKeys = {
   SignalMessageKey
 >;
 
+type SignalBasisView = NonNullable<SignalCardView["basis"]>;
+
+type BuyConditionKind = Extract<
+  SignalBasisView,
+  { readonly kind: "conditions" }
+>["conditions"][0];
+
+const conditionKeys = {
+  close_above_long_average: "conditionCloseAboveLongAverage",
+  short_average_above_long: "conditionShortAverageAboveLong",
+  near_year_high: "conditionNearYearHigh",
+  index_outperformance: "conditionIndexOutperformance",
+  squeeze_breakout: "conditionSqueezeBreakout",
+  no_risk_disclosure: "conditionNoRiskDisclosure",
+} as const satisfies Record<BuyConditionKind, SignalMessageKey>;
+
 const Fact = (props: {
   readonly label: UiText;
   readonly children: ReactElement;
@@ -67,19 +83,57 @@ const Sizing = (props: {
   }
 };
 
+const ProbabilityFacts = (props: {
+  readonly card: SignalCardView;
+}): ReactElement => (
+  <Inline gap="space-3" align="center" wrap="wrap">
+    <Fact label={signalText("trackedProbability", "ko")}>
+      <Probability value={props.card.trackedProbability} />
+    </Fact>
+    <Fact label={signalText("threshold", "ko")}>
+      <Probability value={props.card.threshold} />
+    </Fact>
+  </Inline>
+);
+
+const BasisFacts = (props: {
+  readonly card: SignalCardView;
+  readonly basis: SignalBasisView;
+}): ReactElement => {
+  switch (props.basis.kind) {
+    case "probability":
+      return <ProbabilityFacts card={props.card} />;
+    case "conditions":
+      return (
+        <Stack gap="space-1">
+          <Text variant="caption" tone="ink-muted">
+            {signalText("metConditions", "ko")}
+          </Text>
+          {props.basis.conditions.map((condition): ReactElement => (
+            <Text key={condition} variant="body-sm">
+              {signalText(conditionKeys[condition], "ko")}
+            </Text>
+          ))}
+        </Stack>
+      );
+    case "trailing-stop":
+      return (
+        <Fact label={signalText("trailingStopLine", "ko")}>
+          <Money value={props.basis.line} />
+        </Fact>
+      );
+  }
+};
+
 export const KeyFacts = (props: {
   readonly card: SignalCardView;
 }): ReactElement => (
   <Stack gap="space-2">
     <Sizing sizing={props.card.sizing} />
-    <Inline gap="space-3" align="center" wrap="wrap">
-      <Fact label={signalText("trackedProbability", "ko")}>
-        <Probability value={props.card.trackedProbability} />
-      </Fact>
-      <Fact label={signalText("threshold", "ko")}>
-        <Probability value={props.card.threshold} />
-      </Fact>
-    </Inline>
+    <BasisFacts
+      card={props.card}
+      basis={props.card.basis ?? { kind: "probability" }}
+    />
   </Stack>
 );
 

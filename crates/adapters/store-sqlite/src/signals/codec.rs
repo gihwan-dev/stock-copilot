@@ -617,6 +617,7 @@ fn put_stored_signal_evidence(out: &mut Encoder, value: &StoredSignalEvidence) {
     put_signal_restore_evidence(out, &value.evidence);
     put_signal_restore_evidence(out, &value.original);
     put_signal_display(out, &value.expected);
+    super::rule_codec::put_rule(out, &value.rule);
 }
 
 fn take_stored_signal_evidence(
@@ -626,10 +627,12 @@ fn take_stored_signal_evidence(
     let evidence = take_signal_restore_evidence(input, masters)?;
     let original = take_signal_restore_evidence(input, masters)?;
     let expected = take_signal_display(input)?;
+    let rule = super::rule_codec::take_rule(input)?;
     Ok(StoredSignalEvidence {
         evidence,
         original,
         expected,
+        rule,
     })
 }
 

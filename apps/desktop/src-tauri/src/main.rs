@@ -513,11 +513,12 @@ fn product_estimate_flow(
     ports: &Ports<AppPortTypes>,
     toss: &ProductToss,
     (directory, runs): (&InstrumentDirectory, EstimateRunBook),
-    signals: &SignalPipelineSlot,
+    signals: &Arc<SignalPipelineSlot>,
 ) -> (
     EstimateFlowSlot,
     Arc<ProductCalendars>,
     Option<OrderApprovalRuntime>,
+    Arc<SignalPipelineSlot>,
 ) {
     let calendars = product_calendars(toss);
     let Some(identity) = estimate_identity() else {
@@ -525,6 +526,7 @@ fn product_estimate_flow(
             EstimateFlowSlot(Arc::new(UnavailableEstimateFlow)),
             calendars,
             None,
+            Arc::clone(signals),
         );
     };
     let days: Arc<dyn CalendarDays> = Arc::<ProductCalendars>::clone(&calendars);
@@ -553,6 +555,10 @@ fn product_estimate_flow(
             directory: directory.clone(),
             accounts: toss.accounts.clone(),
             days,
+            rules: Arc::new(src_tauri::signal_flow::StoredRuleSources::new(
+                Arc::clone(&ports.settings),
+                Arc::clone(&ports.clock),
+            )),
         }),
         store: Arc::clone(&ports.settings),
         clock: Arc::clone(&ports.clock),
@@ -561,7 +567,12 @@ fn product_estimate_flow(
     });
     signals.bind(Arc::<ProductPipeline>::clone(&pipeline));
     let orders = order_approval_runtime(ports, toss, Some(pipeline));
-    (EstimateFlowSlot(flow), calendars, orders)
+    (
+        EstimateFlowSlot(flow),
+        calendars,
+        orders,
+        Arc::clone(signals),
+    )
 }
 
 type ProductPipeline = ProductSignalPipeline<
@@ -645,13 +656,17 @@ impl approval_command::service::ApprovalServiceTypes for ProductApprovalTypes {
 
 fn with_estimates(
     builder: tauri::Builder<tauri::Wry>,
-    (flow, calendars, runtime): (
+    (flow, calendars, runtime, signals): (
         EstimateFlowSlot,
         Arc<ProductCalendars>,
         Option<OrderApprovalRuntime>,
+        Arc<SignalPipelineSlot>,
     ),
 ) -> tauri::Builder<tauri::Wry> {
-    let managed = builder.manage(ResolutionDataSlot(calendars)).manage(flow);
+    let managed = builder
+        .manage(ResolutionDataSlot(calendars))
+        .manage(flow)
+        .manage(signals);
     match runtime {
         Some(approvals) => managed.manage(approvals),
         None => managed,

@@ -372,9 +372,10 @@ mod concentration_arithmetic;
 
 mod signal_decision;
 pub use signal_decision::{
-    BuySignal, NoSignalReason, RaisedSignal, SellSignal, SignalAssessmentFacts, SignalContext,
-    SignalDecision, SignalEstimate, SignalOperation, SignalPreparationError, SignalSourceLedger,
-    SignalTransition, SignalTransitionError, SignalUnavailable, signal_transition,
+    BuySignal, NoSignalReason, RaisedSignal, SellSignal, SignalAssessmentFacts, SignalBasis,
+    SignalContext, SignalDecision, SignalEstimate, SignalOperation, SignalPreparationError,
+    SignalSourceLedger, SignalTransition, SignalTransitionError, SignalUnavailable,
+    signal_transition,
 };
 mod daily_profit;
 mod daily_profit_account;
@@ -429,6 +430,13 @@ pub use signal_submission::{
 };
 mod signal_timing;
 pub use signal_timing::SignalTiming;
+mod rule_signal;
+pub use rule_signal::{
+    BuyConditionKind, BuyRuleInputs, BuyRuleReport, BuyRuleVerdict, ConditionCheck,
+    ConditionOutcome, HoldingEntry, RiskDisclosureFact, RuleJudgement, RuleShortfall, SignalRule,
+    StopJudgement, TrailingStopLine, TrailingStopOutcome, VolumeOutcome, assess_buy_rule,
+    assess_trailing_stop, holding_entry,
+};
 
 mod performance;
 mod performance_arithmetic;

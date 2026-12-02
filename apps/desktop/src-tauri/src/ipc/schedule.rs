@@ -142,7 +142,9 @@ const fn ui_job(id: ScheduledJobId) -> Option<UiScheduledJob> {
         | ScheduledJobId::TossSpecWatch
         | ScheduledJobId::DailyBackup
         | ScheduledJobId::UsEstimateResolution
-        | ScheduledJobId::InstrumentEstimate => None,
+        | ScheduledJobId::InstrumentEstimate
+        | ScheduledJobId::SignalJudgment
+        | ScheduledJobId::UsSignalJudgment => None,
     }
 }
 

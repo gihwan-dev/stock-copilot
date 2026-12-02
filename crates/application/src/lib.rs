@@ -768,6 +768,12 @@ pub use single_estimate::{
     EstimateTaskMaterials, EstimateTrigger, RunSingleEstimate, estimate_prompt_source,
 };
 
+mod signal_rule;
+pub use signal_rule::{
+    JudgmentRoute, PlanSignalJudgment, SignalJudgmentData, SignalJudgmentPlan, SignalRuleFacts,
+    judge_signal_rule, judgment_route,
+};
+
 mod job_schedule_store;
 pub use job_schedule_store::{
     JobClockError, JobClockTime, JobCode, JobCodeError, JobFailureKind, JobHour, JobItemCount,

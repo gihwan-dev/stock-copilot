@@ -440,7 +440,7 @@ where
         let reassessed = crate::evaluate_signals::assess(
             record,
             issued,
-            &inputs.evaluation,
+            (&inputs.evaluation, &current.signal.rule()),
             &sources,
             request.now,
         )

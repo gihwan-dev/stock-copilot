@@ -266,6 +266,71 @@ pub struct UiSignalCard {
     pub counterargument: String,
     pub sources: Vec<UiSignalSource>,
     pub proposal: Option<String>,
+    pub basis: UiSignalBasis,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiSignalBasisKind {
+    #[serde(rename = "probability")]
+    Probability,
+    #[serde(rename = "conditions")]
+    Conditions,
+    #[serde(rename = "trailing_stop")]
+    TrailingStop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiBuyCondition {
+    #[serde(rename = "close_above_long_average")]
+    CloseAboveLongAverage,
+    #[serde(rename = "short_average_above_long")]
+    ShortAverageAboveLong,
+    #[serde(rename = "near_year_high")]
+    NearYearHigh,
+    #[serde(rename = "index_outperformance")]
+    IndexOutperformance,
+    #[serde(rename = "squeeze_breakout")]
+    SqueezeBreakout,
+    #[serde(rename = "no_risk_disclosure")]
+    NoRiskDisclosure,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct UiSignalBasis {
+    pub kind: UiSignalBasisKind,
+    pub conditions: Vec<UiBuyCondition>,
+    pub stop_line: Option<UiMoney>,
+}
+
+const fn ui_condition(kind: domain::BuyConditionKind) -> UiBuyCondition {
+    match kind {
+        domain::BuyConditionKind::CloseAboveLongAverage => UiBuyCondition::CloseAboveLongAverage,
+        domain::BuyConditionKind::ShortAverageAboveLong => UiBuyCondition::ShortAverageAboveLong,
+        domain::BuyConditionKind::NearYearHigh => UiBuyCondition::NearYearHigh,
+        domain::BuyConditionKind::IndexOutperformance => UiBuyCondition::IndexOutperformance,
+        domain::BuyConditionKind::SqueezeBreakout => UiBuyCondition::SqueezeBreakout,
+        domain::BuyConditionKind::NoRiskDisclosure => UiBuyCondition::NoRiskDisclosure,
+    }
+}
+
+fn ui_basis(basis: &domain::SignalBasis) -> Option<UiSignalBasis> {
+    Some(match basis {
+        domain::SignalBasis::Probability => UiSignalBasis {
+            kind: UiSignalBasisKind::Probability,
+            conditions: Vec::new(),
+            stop_line: None,
+        },
+        domain::SignalBasis::Conditions(met) => UiSignalBasis {
+            kind: UiSignalBasisKind::Conditions,
+            conditions: met.iter().copied().map(ui_condition).collect(),
+            stop_line: None,
+        },
+        domain::SignalBasis::TrailingStop(line) => UiSignalBasis {
+            kind: UiSignalBasisKind::TrailingStop,
+            conditions: Vec::new(),
+            stop_line: Some(ui_money(&line.as_money())?),
+        },
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -467,6 +532,7 @@ fn card(
             .proposal
             .as_ref()
             .map(|id| id.as_client_order_id().as_str().to_owned()),
+        basis: ui_basis(stored.signal.basis())?,
     })
 }
 
