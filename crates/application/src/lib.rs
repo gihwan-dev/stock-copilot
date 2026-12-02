@@ -343,8 +343,8 @@ pub use macro_series::{
 mod ai_request;
 pub use ai_request::{
     AiRunId, AnalysisPrompt, ChatHistory, ChatMessage, ChatRole, CollectionQuery, CollectionTopic,
-    ModelName, ModelSelection, PromptError, ReasoningEffort, RunInput, RunKind, RunPurpose,
-    RunSpec, StoredUserMessage, UserMessageId, Utilization,
+    ModelName, ModelSelection, PromptError, ReasoningEffort, ReplyShape, RunInput, RunKind,
+    RunPurpose, RunSpec, StoredUserMessage, UserMessageId, Utilization,
 };
 
 mod ai_job_record;
