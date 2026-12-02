@@ -86,7 +86,7 @@ const Head = (props: Children): ReactElement => (
   <thead
     className={
       useScrollOwner() === "card"
-        ? "h-control-height-sm sticky top-border-hairline z-auto bg-surface-sunken outline-focus outline-surface-sunken"
+        ? "h-control-height-sm sticky top-border-hairline z-auto bg-surface-sunken outline-focus outline-surface"
         : "h-control-height-sm"
     }
   >

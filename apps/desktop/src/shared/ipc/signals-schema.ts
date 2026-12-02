@@ -3,7 +3,7 @@ import {
   freeTextSchema,
   parseChartDecimal,
   parseEntityId,
-  parseTicker,
+  parseCoreTicker,
   type ChartDecimal,
   type EntityId,
   type Result,
@@ -29,7 +29,7 @@ const symbolSchema = z
   .unknown()
   .transform((value, context): { id: EntityId; ticker: Ticker } => {
     const id = parseEntityId(value);
-    const ticker = parseTicker(value);
+    const ticker = parseCoreTicker(value);
     if (id.kind === "ok" && ticker.kind === "ok")
       return { id: id.value, ticker: ticker.value };
     context.addIssue({ code: "custom", message: "symbol" });

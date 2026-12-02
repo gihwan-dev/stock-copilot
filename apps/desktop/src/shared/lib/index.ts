@@ -11,6 +11,7 @@ export {
   parseCount,
   parseEntityId,
   parseTicker,
+  parseCoreTicker,
   parseTimestamp,
 } from "./brand";
 export type { Locale, MessageKey } from "./messages";

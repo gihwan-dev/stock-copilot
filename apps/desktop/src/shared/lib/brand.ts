@@ -29,10 +29,6 @@ export type UiText = string & Brand<"UiText">;
 export type BrandError = { readonly kind: "invalid-brand" };
 
 const entityIdSchema = z.string().min(1).brand<"EntityId">();
-const tickerSchema = z
-  .string()
-  .regex(/^[0-9A-Z]{6}$/u)
-  .brand<"Ticker">();
 const timestampSchema = z.iso.datetime({ offset: true }).brand<"Timestamp">();
 export const countSchema = z.number().int().nonnegative().brand<"Count">();
 
@@ -44,8 +40,13 @@ const fromParse = <T>(
 export const parseEntityId = (input: unknown): Result<EntityId, BrandError> =>
   fromParse(entityIdSchema.safeParse(input));
 
-export const parseTicker = (input: unknown): Result<Ticker, BrandError> =>
-  fromParse(tickerSchema.safeParse(input));
+type TickerParser = (input: unknown) => Result<Ticker, BrandError>;
+const tickerParser =
+  (pattern: Readonly<RegExp>): TickerParser =>
+  (input) =>
+    fromParse(z.string().regex(pattern).brand<"Ticker">().safeParse(input));
+export const parseTicker = tickerParser(/^[0-9A-Z]{6}$/u);
+export const parseCoreTicker = tickerParser(/^[\dA-Za-z][\dA-Za-z.-]{0,31}$/u);
 
 export const parseTimestamp = (input: unknown): Result<Timestamp, BrandError> =>
   fromParse(timestampSchema.safeParse(input));
