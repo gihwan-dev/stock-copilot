@@ -211,8 +211,17 @@ test("J-09 watchlist add validates the code, sends only the ticker and shows the
     const field = view.getByLabelText("관심 종목 추가 (종목 코드)");
     w.type(field, "12");
     w.click(view.getByRole("button", { name: "추가" }));
-    await w.waitText(view, "종목 코드 6자리를 넣어 주세요.");
+    await w.waitText(
+      view,
+      "종목 코드 6자리를 넣어 주세요. 미국 종목은 티커(예: AAPL)를 넣어 주세요.",
+    );
     assert.equal(w.calls.added.length, 0);
+    for (const refused of ["BRK/B", "AAPL MSFT", "ABCDEFG", "AAPL1"]) {
+      w.type(field, refused);
+      w.click(view.getByRole("button", { name: "추가" }));
+      await settle();
+      assert.equal(w.calls.added.length, 0);
+    }
 
     w.type(field, "000660");
     w.click(view.getByRole("button", { name: "추가" }));
@@ -220,6 +229,20 @@ test("J-09 watchlist add validates the code, sends only the ticker and shows the
     assert.equal(w.calls.added.length, 1);
     assert.equal(w.calls.added[0].length, 1);
     assert.equal(String(w.calls.added[0][0]), "000660");
+
+    for (const [typed, sent] of [
+      ["AAPL", "AAPL"],
+      [" brk.b ", "BRK.B"],
+      ["00104k", "00104K"],
+    ]) {
+      const before = w.calls.added.length;
+      w.type(field, typed);
+      w.click(view.getByRole("button", { name: "추가" }));
+      await settle();
+      assert.equal(w.calls.added.length, before + 1);
+      assert.equal(w.calls.added[before].length, 1);
+      assert.equal(String(w.calls.added[before][0]), sent);
+    }
 
     w.click(view.getAllByRole("button", { name: "상세 보기" })[0]);
     await w.waitText(view, "관심 종목에서 빼기");

@@ -211,16 +211,22 @@ test("N-14: the alias table adds, removes and refuses bad rows", async () => {
   w.fireEvent.change(inputs(w, "종목 코드")[1], { target: { value: "12" } });
   const save = () => buttonAfter(w, add(), "저장");
   w.fireEvent.click(save());
-  await until(w, "6자리 종목 코드");
+  await until(w, "약칭과 6자리 종목 코드나 미국 티커를 모두 적어 주세요.");
   assert.equal(calls(w, "setAliases").length, 0);
   w.fireEvent.change(inputs(w, "종목 코드")[1], {
-    target: { value: "000660" },
+    target: { value: "BRK/B" },
+  });
+  w.fireEvent.click(save());
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(calls(w, "setAliases").length, 0);
+  w.fireEvent.change(inputs(w, "종목 코드")[1], {
+    target: { value: " brk.b " },
   });
   w.fireEvent.click(save());
   await waitCalls(w, "setAliases", 1);
   assert.deepEqual(firstArg(w, "setAliases"), [
     { alias: "SAMSUNG", ticker: "005930" },
-    { alias: "HYNIX", ticker: "000660" },
+    { alias: "HYNIX", ticker: "BRK.B" },
   ]);
   const removes = Array.from(w.document.body.querySelectorAll("button")).filter(
     (node) => node.textContent === "삭제",
@@ -229,7 +235,7 @@ test("N-14: the alias table adds, removes and refuses bad rows", async () => {
   w.fireEvent.click(save());
   await waitCalls(w, "setAliases", 2);
   assert.deepEqual(firstArg(w, "setAliases", 1), [
-    { alias: "HYNIX", ticker: "000660" },
+    { alias: "HYNIX", ticker: "BRK.B" },
   ]);
   w.cleanup();
 });

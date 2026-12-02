@@ -110,7 +110,7 @@ const catalog = {
   "news.aliasRemove": { ko: "삭제" as UiText },
   "news.aliasAdd": { ko: "행 추가" as UiText },
   "news.aliasInvalid": {
-    ko: "약칭과 6자리 종목 코드를 모두 적어 주세요." as UiText,
+    ko: "약칭과 6자리 종목 코드나 미국 티커를 모두 적어 주세요." as UiText,
   },
 } as const;
 
