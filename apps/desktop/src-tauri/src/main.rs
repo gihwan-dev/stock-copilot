@@ -5318,23 +5318,22 @@ mod holdings_job_assembly_tests {
         }
     }
 
+    fn digest_reply() -> ScriptedAiEventStream {
+        ScriptedAiEventStream::from_events(vec![
+            AiEvent::IsolationChecked(IsolationCheck::Passed),
+            AiEvent::TextDelta(
+                UntrustedText::try_new(r#"{"instruments":[{"symbol":"005930","summary":"요약"}]}"#)
+                    .expect("요약"),
+            ),
+        ])
+    }
+
     #[test]
     fn briefing_and_daily_valuation_read_the_holdings_the_portfolio_sync_stored() {
         let now = at(1, 16);
         let assembly = assemble(now);
         for _ in 0_u8..2_u8 {
-            assembly
-                .provider
-                .script_run()
-                .push(Ok(ScriptedAiEventStream::from_events(vec![
-                    AiEvent::IsolationChecked(IsolationCheck::Passed),
-                    AiEvent::TextDelta(
-                        UntrustedText::try_new(
-                            r#"{"instruments":[{"symbol":"005930","summary":"요약"}]}"#,
-                        )
-                        .expect("요약"),
-                    ),
-                ])));
+            assembly.provider.script_run().push(Ok(digest_reply()));
         }
         let jobs = AppStoredJobs::<tauri::test::MockRuntime, HoldingJobPorts>::new(
             assembly.app.handle().clone(),
