@@ -16,7 +16,10 @@ mod ai_job_id;
 mod briefing_id;
 pub use briefing_id::{BriefingId, BriefingKind};
 mod briefing_figures;
-pub use briefing_figures::{BriefingFigures, FigureGap, HoldingFigures, briefing_figures};
+pub use briefing_figures::{
+    BriefingFigures, BriefingPosition, DailyBasis, FigureGap, HoldingFigures, briefing_figures,
+    daily_basis,
+};
 mod briefing_importance;
 pub use briefing_importance::{
     BriefingCauseKind, BriefingImportance, BriefingRate, CauseCertainty, ConfirmedCause,
