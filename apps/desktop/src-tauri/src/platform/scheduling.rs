@@ -175,29 +175,32 @@ fn build_scheduler<R: Runtime, P: PortTypes>(
     registry: JobRegistry,
     stored: Option<&SqliteRepositories>,
 ) -> Result<PortScheduler<P>, scheduler::ScheduleTimeError> {
-    match stored {
+    Scheduler::with_options(
+        Arc::clone(&ports.clock),
+        Arc::clone(&ports.ai_jobs),
+        registry,
+        SchedulerOptions {
+            calendars: Arc::new(NoMarketCalendar),
+            records: job_records(app, stored),
+        },
+    )
+}
+
+fn job_records<R: Runtime>(
+    app: &App<R>,
+    stored: Option<&SqliteRepositories>,
+) -> Arc<dyn scheduler::JobRecordSink> {
+    let queued: Arc<dyn scheduler::JobRecordSink> = match stored {
         Some(repositories) => {
             let (queued, _writer) = job_record_queue_with_notice(
                 Arc::new(repositories.clone()),
                 activity_notice(app.handle().clone()),
             );
-            let records = rearming_records(app, Arc::new(queued));
-            Scheduler::with_options(
-                Arc::clone(&ports.clock),
-                Arc::clone(&ports.ai_jobs),
-                registry,
-                SchedulerOptions {
-                    calendars: Arc::new(NoMarketCalendar),
-                    records,
-                },
-            )
+            Arc::new(queued)
         }
-        None => Scheduler::new(
-            Arc::clone(&ports.clock),
-            Arc::clone(&ports.ai_jobs),
-            registry,
-        ),
-    }
+        None => Arc::new(scheduler::DiscardJobRecords),
+    };
+    rearming_records(app, queued)
 }
 
 fn bind_listeners<R: Runtime, P: PortTypes>(
@@ -317,3 +320,6 @@ pub fn register_stored_jobs<R: Runtime, P: PortTypes>(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
