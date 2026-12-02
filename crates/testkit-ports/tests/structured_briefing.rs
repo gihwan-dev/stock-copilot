@@ -1,21 +1,21 @@
 #[cfg(test)]
 mod tests {
     use application::{
-        AiEvent, BriefingEvidence, BriefingFailure, BriefingHolding, BriefingMaterial,
-        BriefingMaterialSource, BriefingOutcome, BriefingRecord, BriefingReply,
+        AiEvent, BriefingEvidence, BriefingFailure, BriefingFiling, BriefingHolding,
+        BriefingMaterial, BriefingMaterialSource, BriefingOutcome, BriefingRecord, BriefingReply,
         BriefingReplyReader, BriefingRepository, BriefingSource, EventBus, EventBusBuilder,
         EventSubscriber, EvidenceCount, EvidenceNumber, InformationError, IsolationCheck,
-        MarketNote, ReplyCause, ReplyConflict, ReplyInstrument, ReplyRejection, ResetTime,
-        RunInput, RunKind, RunPurpose, RunStructuredBriefing, StructuredBriefing,
+        MarketFigures, MarketNote, ReplyCause, ReplyConflict, ReplyInstrument, ReplyRejection,
+        ResetTime, RunInput, RunKind, RunPurpose, RunStructuredBriefing, StructuredBriefing,
         StructuredBriefingOutcome, StructuredBriefingRepository, SubscriberFailure,
         SystemPortError, WriteCompleted, briefing_entries, check_reply,
     };
     use domain::{
-        BriefingCauseKind, BriefingId, BriefingImportance, BriefingKind, CauseCertainty, Currency,
-        DisclosureSource, DomainEvent, DomainEventKind, FigureGap, Holding, ImportanceReason,
-        ImportanceThresholds, InformationSource, InstrumentId, Money, Nanosecond, NewsSource,
-        NumericInput, OffsetSeconds, Ratio, RiskDisclosureKind, Symbol, Timestamp, UnixSeconds,
-        UntrustedText, briefing_figures,
+        BriefingCauseKind, BriefingId, BriefingImportance, BriefingKind, BriefingWindow,
+        CauseCertainty, Currency, DisclosureSource, DomainEvent, DomainEventKind, FigureGap,
+        Holding, ImportanceReason, ImportanceThresholds, InformationSource, InstrumentId, Money,
+        Nanosecond, NewsSource, NumericInput, OffsetSeconds, Ratio, RiskDisclosureKind, Symbol,
+        Timestamp, UnixSeconds, UntrustedText, briefing_figures,
     };
     use std::collections::BTreeSet;
     use std::future::Future;
@@ -35,13 +35,17 @@ mod tests {
         }
     }
 
-    fn kst_1600() -> Timestamp {
+    fn at(seconds: i64) -> Timestamp {
         Timestamp::from_parts(
-            UnixSeconds::new(1_795_995_600),
+            UnixSeconds::new(seconds),
             Nanosecond::new(0),
             OffsetSeconds::new(32_400),
         )
         .expect("시각")
+    }
+
+    fn kst_1600() -> Timestamp {
+        at(1_795_995_600)
     }
 
     fn text(value: &str) -> UntrustedText {
@@ -160,8 +164,16 @@ mod tests {
                     "035420",
                 ),
             ],
+            filings: vec![filing("주요사항보고서(유상증자결정)", "000660")],
             figures: figures(&[&samsung, &hynix, &naver]),
-            market_facts: vec![text("시장: 코스피 2650.30 (+1.12%)")],
+            market: MarketFigures::Listed(vec![text("시장: 코스피 2650.30 (+1.12%)")]),
+        }
+    }
+
+    fn filing(title: &str, owner: &str) -> BriefingFiling {
+        BriefingFiling {
+            owner: symbol(owner),
+            title: text(title),
         }
     }
 
@@ -188,7 +200,7 @@ mod tests {
             instruments: vec![samsung_reply()],
             market: vec![MarketNote {
                 text: text("코스피가 올랐다"),
-                evidence: Vec::new(),
+                evidence: vec![number(1)],
             }],
         }
     }
@@ -289,7 +301,10 @@ mod tests {
             Err(ReplyRejection::UnknownEvidence)
         );
         assert_eq!(checked(&market_only("시장", vec![number(3)])), Ok(()));
-        assert_eq!(checked(&market_only("시장", Vec::new())), Ok(()));
+        assert_eq!(
+            checked(&market_only("시장", Vec::new())),
+            Err(ReplyRejection::MissingEvidence)
+        );
     }
 
     #[test]
@@ -362,88 +377,98 @@ mod tests {
         );
     }
 
+    fn reason_of(given: &BriefingMaterial, code: &str) -> ImportanceReason {
+        briefing_entries(
+            given,
+            &BriefingReply::default(),
+            &ImportanceThresholds::standard(),
+        )
+        .iter()
+        .find(|entry| entry.symbol == symbol(code))
+        .expect("종목")
+        .reason
+    }
+
     #[test]
-    fn risk_titles_count_only_from_the_holding_own_disclosures() {
-        let mut news_only = material();
-        news_only.evidence[1] = owned(
-            "주요사항보고서(유상증자결정)",
-            InformationSource::News(NewsSource::Yonhap),
-            "000660",
-        );
-        let entries = briefing_entries(
-            &news_only,
-            &BriefingReply::default(),
-            &ImportanceThresholds::standard(),
-        );
-        let hynix = entries
-            .iter()
-            .find(|entry| entry.symbol == symbol("000660"))
-            .expect("하이닉스");
-        assert_eq!(hynix.importance, BriefingImportance::Reference);
+    fn risk_titles_count_only_from_the_holding_own_filings() {
+        let mut unfiled = material();
+        unfiled.filings = Vec::new();
+        assert_eq!(reason_of(&unfiled, "000660"), ImportanceReason::Routine);
         let mut other_owner = material();
-        other_owner.evidence[1] = owned(
-            "주요사항보고서(유상증자결정)",
-            InformationSource::Disclosure(DisclosureSource::Dart),
-            "035420",
-        );
-        let moved = briefing_entries(
-            &other_owner,
-            &BriefingReply::default(),
-            &ImportanceThresholds::standard(),
-        );
+        other_owner.filings = vec![filing("주요사항보고서(유상증자결정)", "035420")];
         assert_eq!(
-            moved
-                .iter()
-                .find(|entry| entry.symbol == symbol("035420"))
-                .expect("네이버")
-                .reason,
+            reason_of(&other_owner, "035420"),
+            ImportanceReason::RiskDisclosure(RiskDisclosureKind::RightsOffering)
+        );
+        assert_eq!(reason_of(&other_owner, "000660"), ImportanceReason::Routine);
+    }
+
+    #[test]
+    fn risk_filings_count_without_being_numbered_evidence() {
+        let mut uncollected = material();
+        uncollected
+            .evidence
+            .retain(|found| found.owner != Some(symbol("000660")));
+        uncollected.holdings[0].coverage = application::EvidenceCoverage::Skipped;
+        assert_eq!(
+            reason_of(&uncollected, "000660"),
             ImportanceReason::RiskDisclosure(RiskDisclosureKind::RightsOffering)
         );
     }
 
-    #[test]
-    fn ex_rights_and_conflicts_come_from_titles_and_checked_reply() {
+    fn calm() -> BriefingMaterial {
         let quiet = held("005930", "1000000", "100", "0.0001");
-        let mut calm = material();
-        calm.holdings = vec![holding("005930", "삼성전자")];
-        calm.figures = figures(&[&quiet]);
-        calm.evidence = vec![owned(
-            "삼성전자 오늘 배당락",
-            InformationSource::News(NewsSource::Yonhap),
-            "005930",
-        )];
-        let thresholds = ImportanceThresholds::standard();
-        let titled = briefing_entries(&calm, &BriefingReply::default(), &thresholds);
-        assert_eq!(titled[0].reason, ImportanceReason::ExRights);
-        calm.evidence = vec![
-            owned(
-                "기사 하나",
-                InformationSource::News(NewsSource::Yonhap),
-                "005930",
-            ),
-            owned(
-                "기사 둘",
-                InformationSource::News(NewsSource::Hankyung),
-                "005930",
-            ),
-        ];
-        let plain = briefing_entries(&calm, &BriefingReply::default(), &thresholds);
-        assert_eq!(plain[0].importance, BriefingImportance::Reference);
-        let chosen = |certainty| BriefingReply {
+        BriefingMaterial {
+            holdings: vec![holding("005930", "삼성전자")],
+            evidence: vec![
+                owned(
+                    "삼성전자 오늘 배당락",
+                    InformationSource::News(NewsSource::Yonhap),
+                    "005930",
+                ),
+                owned(
+                    "기사 둘",
+                    InformationSource::News(NewsSource::Hankyung),
+                    "005930",
+                ),
+            ],
+            filings: Vec::new(),
+            figures: figures(&[&quiet]),
+            market: MarketFigures::NotIncluded,
+        }
+    }
+
+    #[test]
+    fn ex_rights_comes_only_from_filed_data_never_from_articles_or_the_reply() {
+        let mut given = calm();
+        assert_eq!(reason_of(&given, "005930"), ImportanceReason::Routine);
+        let chosen = BriefingReply {
             instruments: vec![ReplyInstrument {
-                causes: vec![cause(BriefingCauseKind::ExDividend, certainty, 1)],
+                causes: vec![cause(
+                    BriefingCauseKind::ExDividend,
+                    CauseCertainty::Confirmed,
+                    1,
+                )],
                 ..samsung_reply()
             }],
             market: Vec::new(),
         };
+        let thresholds = ImportanceThresholds::standard();
         assert_eq!(
-            briefing_entries(&calm, &chosen(CauseCertainty::Confirmed), &thresholds)[0].reason,
-            ImportanceReason::ExRights
-        );
-        assert_eq!(
-            briefing_entries(&calm, &chosen(CauseCertainty::Candidate), &thresholds)[0].reason,
+            briefing_entries(&given, &chosen, &thresholds)[0].reason,
             ImportanceReason::Routine
         );
+        given.filings = vec![filing(
+            "현금ㆍ현물배당을위한주주명부폐쇄(기준일)결정",
+            "000660",
+        )];
+        assert_eq!(reason_of(&given, "005930"), ImportanceReason::Routine);
+        given.filings = vec![filing("배당락 기준가격 안내", "005930")];
+        assert_eq!(reason_of(&given, "005930"), ImportanceReason::ExRights);
+    }
+
+    #[test]
+    fn conflicts_come_from_the_checked_reply() {
         let conflicted = BriefingReply {
             instruments: vec![ReplyInstrument {
                 conflicts: vec![ReplyConflict {
@@ -455,7 +480,7 @@ mod tests {
             market: Vec::new(),
         };
         assert_eq!(
-            briefing_entries(&calm, &conflicted, &thresholds)[0].reason,
+            briefing_entries(&calm(), &conflicted, &ImportanceThresholds::standard())[0].reason,
             ImportanceReason::ConflictingReports
         );
     }
@@ -538,15 +563,28 @@ mod tests {
         }
     }
 
-    struct FixedMaterial(Result<BriefingMaterial, SystemPortError>);
+    struct FixedMaterial {
+        given: Result<BriefingMaterial, SystemPortError>,
+        asked: RwLock<Vec<BriefingWindow>>,
+    }
+
+    impl FixedMaterial {
+        fn new(given: Result<BriefingMaterial, SystemPortError>) -> Self {
+            Self {
+                given,
+                asked: RwLock::new(Vec::new()),
+            }
+        }
+    }
 
     impl BriefingMaterialSource for FixedMaterial {
         fn material(
             &self,
             _kind: BriefingKind,
-            _now: Timestamp,
+            window: BriefingWindow,
         ) -> impl Future<Output = Result<BriefingMaterial, SystemPortError>> + Send {
-            std::future::ready(self.0.clone())
+            self.asked.write().expect("기간").push(window);
+            std::future::ready(self.given.clone())
         }
     }
 
@@ -575,6 +613,10 @@ mod tests {
                     }],
                     market: Vec::new(),
                 }),
+            ),
+            (
+                "근거 없는 시장",
+                Ok(market_only("금리가 올랐다", Vec::new())),
             ),
         ])
     }
@@ -642,7 +684,7 @@ mod tests {
             run(RunStructuredBriefing {
                 ai: &self.provider,
                 repository: &self.repository,
-                material: &FixedMaterial(Ok(given)),
+                material: &FixedMaterial::new(Ok(given)),
                 reader: &reader(),
                 clock: &SteppedClock::new(kst_1600()),
                 events: &self.events,
@@ -692,6 +734,11 @@ mod tests {
         assert_eq!(briefing.entries[0].symbol, symbol("005930"));
         assert_eq!(briefing.market, good_reply().market);
         assert_eq!(briefing.total_daily, Ok(money("-2200")));
+        assert_eq!(briefing.scope, domain::TotalScope::Whole);
+        assert_eq!(
+            briefing.market_figures,
+            MarketFigures::Listed(vec![text("시장: 코스피 2650.30 (+1.12%)")])
+        );
         assert_eq!(briefing.sources.len(), 3);
         assert_eq!(
             *harness.repository.structured.read().expect("기록"),
@@ -774,6 +821,144 @@ mod tests {
             prompts[1]
                 .contains("직전 응답은 형식 검증에서 거절됐다: holdings에 없는 종목 코드가 있다.")
         );
+    }
+
+    #[test]
+    fn a_market_note_without_evidence_is_rejected_and_asked_again() {
+        let harness = Harness::new(vec![Ok(says("근거 없는 시장")), Ok(says("좋은 응답"))]);
+        let StructuredBriefingOutcome::Completed(briefing) =
+            harness.execute(BriefingKind::ClosingReview)
+        else {
+            panic!("완료가 아니다");
+        };
+        assert_eq!(briefing.market, good_reply().market);
+        let prompts = harness.prompts();
+        assert_eq!(prompts.len(), 2);
+        assert!(prompts[1].contains(
+            "직전 응답은 형식 검증에서 거절됐다: 자료 번호가 없는 원인이나 market 항목이 있다."
+        ));
+        let twice = Harness::new(vec![Ok(says("근거 없는 시장")), Ok(says("근거 없는 시장"))]);
+        assert_eq!(
+            twice.execute(BriefingKind::ClosingReview),
+            StructuredBriefingOutcome::Failed(BriefingFailure::FormatRejected)
+        );
+    }
+
+    #[test]
+    fn missing_market_figures_are_told_to_the_model_and_kept_for_the_screen() {
+        let harness = Harness::new(vec![Ok(says("좋은 응답"))]);
+        let mut given = material();
+        given.market = MarketFigures::Unavailable;
+        let StructuredBriefingOutcome::Completed(briefing) =
+            harness.execute_with(BriefingKind::ClosingReview, given)
+        else {
+            panic!("완료가 아니다");
+        };
+        assert_eq!(briefing.market_figures, MarketFigures::Unavailable);
+        let prompts = harness.prompts();
+        assert!(
+            prompts[0]
+                .contains("<code_facts>\n시장 수치 없음: 시장 지표를 받지 못했다\n</code_facts>"),
+            "{}",
+            prompts[0]
+        );
+    }
+
+    fn stored(kind: BriefingKind, finished_at: Timestamp) -> StructuredBriefing {
+        StructuredBriefing {
+            id: BriefingId::new(
+                kind,
+                finished_at
+                    .date_at_offset(OffsetSeconds::new(32_400))
+                    .expect("날짜"),
+            ),
+            finished_at,
+            entries: Vec::new(),
+            market: Vec::new(),
+            market_figures: MarketFigures::NotIncluded,
+            total_daily: Err(FigureGap::Valuation),
+            scope: domain::TotalScope::Whole,
+            sources: Vec::new(),
+        }
+    }
+
+    fn written(
+        kind: BriefingKind,
+        finished_at: Timestamp,
+        outcome: BriefingOutcome,
+    ) -> BriefingRecord {
+        BriefingRecord {
+            id: BriefingId::new(
+                kind,
+                finished_at
+                    .date_at_offset(OffsetSeconds::new(32_400))
+                    .expect("날짜"),
+            ),
+            finished_at,
+            outcome,
+        }
+    }
+
+    fn asked_window(repository: &MemoryBriefings) -> BriefingWindow {
+        let provider = ScriptedAiProvider::default();
+        provider.script_run().push(Ok(says("좋은 응답")));
+        let source = FixedMaterial::new(Ok(material()));
+        let _report = run(RunStructuredBriefing {
+            ai: &provider,
+            repository,
+            material: &source,
+            reader: &reader(),
+            clock: &SteppedClock::new(kst_1600()),
+            events: &EventBus::default(),
+        }
+        .execute(BriefingKind::ClosingReview))
+        .expect("실행");
+        let asked = source.asked.read().expect("기간").clone();
+        assert_eq!(asked.len(), 1);
+        asked[0]
+    }
+
+    #[test]
+    fn the_window_opens_seven_days_back_without_an_earlier_briefing_of_the_kind() {
+        let repository = MemoryBriefings::default();
+        repository
+            .structured
+            .write()
+            .expect("기록")
+            .push(stored(BriefingKind::Morning, at(1_795_990_000)));
+        repository.failed.write().expect("기록").push(written(
+            BriefingKind::ClosingReview,
+            at(1_795_980_000),
+            BriefingOutcome::Failed(BriefingFailure::FormatRejected),
+        ));
+        let window = asked_window(&repository);
+        assert_eq!(window.since(), at(1_795_995_600 - 604_800));
+        assert_eq!(window.until(), kst_1600());
+    }
+
+    #[test]
+    fn the_window_opens_at_the_latest_finished_briefing_of_the_same_kind() {
+        let repository = MemoryBriefings::default();
+        repository.structured.write().expect("기록").extend([
+            stored(BriefingKind::ClosingReview, at(1_795_800_000)),
+            stored(BriefingKind::ClosingReview, at(1_795_900_000)),
+        ]);
+        assert_eq!(asked_window(&repository).since(), at(1_795_900_000));
+        let mixed = MemoryBriefings::default();
+        mixed
+            .structured
+            .write()
+            .expect("기록")
+            .push(stored(BriefingKind::ClosingReview, at(1_795_900_000)));
+        mixed.failed.write().expect("기록").push(written(
+            BriefingKind::ClosingReview,
+            at(1_795_950_000),
+            BriefingOutcome::Completed {
+                body: text("옛 브리핑"),
+                sources: Vec::new(),
+            },
+        ));
+        assert_eq!(asked_window(&mixed).since(), at(1_795_950_000));
     }
 
     #[test]
@@ -876,7 +1061,7 @@ mod tests {
             run(RunStructuredBriefing {
                 ai: &provider,
                 repository: &broken,
-                material: &FixedMaterial(Ok(material())),
+                material: &FixedMaterial::new(Ok(material())),
                 reader: &reader(),
                 clock: &SteppedClock::new(kst_1600()),
                 events: &EventBus::default(),
@@ -889,7 +1074,7 @@ mod tests {
             run(RunStructuredBriefing {
                 ai: &provider,
                 repository: &MemoryBriefings::default(),
-                material: &FixedMaterial(Err(failure)),
+                material: &FixedMaterial::new(Err(failure)),
                 reader: &reader(),
                 clock: &SteppedClock::new(kst_1600()),
                 events: &EventBus::default(),

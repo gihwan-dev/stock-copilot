@@ -3,6 +3,7 @@ import { freeTextSchema, parseEntityId, type EntityId } from "../lib";
 import type {
   BriefingDigest,
   BriefingFigure,
+  BriefingMarketFigures,
   BriefingTotal,
 } from "./briefing-views";
 import { wireMoney, wirePercent } from "./wire-values";
@@ -114,22 +115,37 @@ const entrySchema = z
     evidenceCount,
   }));
 
+const marketFiguresSchema = z
+  .strictObject({
+    state: z.enum(["listed", "unavailable", "not-included"]),
+    lines: z.array(freeTextSchema),
+  })
+  .transform((raw): BriefingMarketFigures =>
+    raw.state === "listed"
+      ? { kind: "listed", lines: raw.lines }
+      : { kind: raw.state },
+  );
+
 export const digestSchema = z
   .strictObject({
     warning_count: freeTextSchema,
     caution_count: freeTextSchema,
     reference_count: freeTextSchema,
     total: totalSchema,
+    total_scope: z.enum(["whole", "partial"]),
     entries: z.array(entrySchema),
     market: z.array(
       z.strictObject({ text: freeTextSchema, cites: z.array(entityIdSchema) }),
     ),
+    market_figures: marketFiguresSchema,
   })
   .transform((raw): BriefingDigest => ({
     warningCount: raw.warning_count,
     cautionCount: raw.caution_count,
     referenceCount: raw.reference_count,
     total: raw.total,
+    totalScope: raw.total_scope,
     entries: raw.entries,
     market: raw.market,
+    marketFigures: raw.market_figures,
   }));

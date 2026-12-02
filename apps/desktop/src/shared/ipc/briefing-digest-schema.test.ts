@@ -41,8 +41,10 @@ const digest = {
     amount: { amount: "-2200", currency: "KRW" },
     direction: "down",
   },
+  total_scope: "whole",
   entries: [entry],
   market: [{ text: "index fell", cites: [] }],
+  market_figures: { state: "listed", lines: ["index 2650.30"] },
 };
 
 const settle = (latest: Wire): ReturnType<typeof settleBriefings> =>
@@ -82,6 +84,31 @@ test("a briefing with a digest becomes a per-instrument outcome with code figure
   });
   expect(outcome.digest.warningCount).toBe("1");
   expect(outcome.sources).toHaveLength(recorded.sources.length);
+});
+
+test("market figures and the total scope keep their state", () => {
+  const listed = outcomeOf(wire(digest));
+  if (listed.kind !== "digest") return expect.unreachable();
+  expect(listed.digest.totalScope).toBe("whole");
+  expect(listed.digest.marketFigures).toStrictEqual({
+    kind: "listed",
+    lines: ["index 2650.30"],
+  });
+  const missing = outcomeOf(
+    wire({
+      ...digest,
+      total_scope: "partial",
+      market_figures: { state: "unavailable", lines: [] },
+    }),
+  );
+  if (missing.kind !== "digest") return expect.unreachable();
+  expect(missing.digest.totalScope).toBe("partial");
+  expect(missing.digest.marketFigures).toStrictEqual({ kind: "unavailable" });
+  const left = outcomeOf(
+    wire({ ...digest, market_figures: { state: "not-included", lines: [] } }),
+  );
+  if (left.kind !== "digest") return expect.unreachable();
+  expect(left.digest.marketFigures).toStrictEqual({ kind: "not-included" });
 });
 
 test("a missing total keeps its reason instead of a number", () => {

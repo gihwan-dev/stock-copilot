@@ -475,8 +475,9 @@ pub use analysis_tools::{
 
 mod estimate_cycle;
 pub use estimate_cycle::{
-    BackgroundBudget, CycleAdmission, CycleProgress, EstimateCycleReport, RunEstimateCycle,
-    SingleEstimateOutcome, SingleEstimateRunner,
+    BackgroundBudget, CycleAdmission, CycleProgress, EstimateCycleReport, EstimateProgress,
+    EstimateStep, NoEstimateProgress, RunEstimateCycle, SingleEstimateOutcome,
+    SingleEstimateRunner,
 };
 
 mod skip_signal;
@@ -529,9 +530,10 @@ mod briefing_material;
 pub use briefing_material::HoldingsBriefingMaterial;
 mod structured_briefing;
 pub use structured_briefing::{
-    BriefingEntry, BriefingEvidence, BriefingHolding, BriefingMaterial, BriefingMaterialSource,
-    EvidenceCoverage, RunStructuredBriefing, StructuredBriefing, StructuredBriefingOutcome,
-    StructuredBriefingReport, StructuredBriefingRepository, briefing_entries,
+    BriefingEntry, BriefingEvidence, BriefingFiling, BriefingHolding, BriefingMaterial,
+    BriefingMaterialSource, EvidenceCoverage, MarketFigures, RunStructuredBriefing,
+    StructuredBriefing, StructuredBriefingOutcome, StructuredBriefingReport,
+    StructuredBriefingRepository, briefing_entries,
 };
 mod run_full_inspection;
 pub use briefing::{
@@ -746,6 +748,8 @@ pub use collect_feed::{
 
 mod briefing_market;
 pub use briefing_market::{market_briefing_facts, market_overview_line_fact};
+mod received_portfolios;
+pub use received_portfolios::ReceivedPortfolios;
 
 mod headline_grouping;
 pub use headline_grouping::{

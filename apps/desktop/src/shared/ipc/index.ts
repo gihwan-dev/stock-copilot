@@ -14,6 +14,13 @@ export {
   listenUiEvent,
   openExternal,
   setOrderPermission,
+  cancelChatTurn,
+  chatHistory,
+  newChatSessionId,
+  mainChatSession,
+  newChatTurn,
+  resubscribeChatTurn,
+  startChatTurn,
 } from "./call";
 export type {
   AppVersion,
@@ -69,19 +76,16 @@ export {
   profileHorizons,
   riskAppetites,
   sectorCaps,
+  type CardExpiry,
+  type ExcludableType,
+  type InstrumentCap,
+  type OrderCountLimit,
+  type OrderSettingsDraft,
+  type ProfileDraft,
+  type RiskSaveOutcome,
+  type SectorCap,
 } from "./risk-editor";
 export type {
-  CardExpiry,
-  ExcludableType,
-  InstrumentCap,
-  OrderCountLimit,
-  OrderSettingsDraft,
-  ProfileDraft,
-  RiskSaveOutcome,
-  SectorCap,
-} from "./risk-editor";
-export type {
-  BriefingCauseView,
   BriefingEntryView,
   BriefingFailure,
   BriefingKind,
@@ -110,15 +114,6 @@ export type {
   WatchlistChange,
 } from "./estimate-views";
 export type { ChatListener, ChatTurnHandle, IpcFailure } from "./call";
-export {
-  cancelChatTurn,
-  chatHistory,
-  newChatSessionId,
-  mainChatSession,
-  newChatTurn,
-  resubscribeChatTurn,
-  startChatTurn,
-} from "./call";
 export type {
   ChatCardKind,
   ChatCardRef,
@@ -231,6 +226,11 @@ export {
   type ManualRun,
   type ManualRunReceipt,
 } from "./job-activity-call";
+export { coreEstimateRuns, type EstimateRunClient } from "./estimate-runs";
+export type { EstimateActivity, EstimateActivityView } from "./estimate-runs";
+export { estimateRefreshMs } from "./estimate-runs";
+export { manualRunAction, manualRunPhase, runRequestState } from "./manual-run";
+export type { ManualRunPhase, RunRequestState } from "./manual-run";
 export { getScorecard } from "./scorecard-call";
 export { getTransactions } from "./transactions-call";
 export { getThesis } from "./thesis-call";

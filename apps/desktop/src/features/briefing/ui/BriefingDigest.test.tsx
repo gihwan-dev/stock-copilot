@@ -18,7 +18,7 @@ import type {
   BriefingImportance,
 } from "../model/digest";
 import { Details } from "./BriefingDetails";
-import { Digest, DigestGlance } from "./BriefingDigest";
+import { Digest, DigestGlance, DigestHeader } from "./BriefingDigest";
 import { Figure } from "./BriefingFigure";
 import { Body } from "./BriefingReader";
 
@@ -82,12 +82,14 @@ const digest = (): BriefingDigest => ({
   cautionCount: words("1"),
   referenceCount: words("1"),
   total: { kind: "missing", gap: "no-daily-change" },
+  totalScope: "whole",
   entries: [
     entry("005930", "warning"),
     entry("000660", "caution"),
     entry("AAPL", "reference"),
   ],
   market: [{ text: words("market"), cites: [] }],
+  marketFigures: { kind: "listed", lines: [words("market")] },
 });
 
 const briefing = (): BriefingSummary => {
@@ -170,7 +172,28 @@ test("details split confirmed and candidate causes and show the conflict box", (
   expect(details.props).toHaveProperty("children.1.props.causes.length", 1);
   expect(details.props).toHaveProperty("children.2.key", "candidate");
   expect(details.props).toHaveProperty("children.3.key", "conflicts");
-  expect(details.props).toHaveProperty("children.4.key", "instrument");
+  expect(details.props).toHaveProperty("children.4.key", "actions");
+  expect(details.props).toHaveProperty("children.4.props.children.length", 1);
+  expect(details.props).toHaveProperty(
+    "children.4.props.children.0.key",
+    "instrument",
+  );
+});
+
+test("a partial total is marked next to the total", () => {
+  const whole = DigestHeader({ digest: digest() });
+  expect(whole.props).toHaveProperty("children.3.props.children.length", 3);
+  const partial = DigestHeader({
+    digest: { ...digest(), totalScope: "partial" },
+  });
+  expect(partial.props).toHaveProperty(
+    "children.3.props.children.3.key",
+    "partial",
+  );
+  expect(partial.props).toHaveProperty(
+    "children.3.props.children.3.props.children",
+    briefingText("partialTotal", "ko"),
+  );
 });
 
 test("an instrument without causes says so and has no move button without a handler", () => {

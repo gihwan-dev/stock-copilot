@@ -1,10 +1,8 @@
-import type {
-  BriefingCauseView,
-  BriefingEntryView,
-  BriefingOutcome,
-} from "../../../shared/ipc";
+import type { BriefingEntryView, BriefingOutcome } from "../../../shared/ipc";
 
-export type { BriefingCauseView, BriefingEntryView };
+export type { BriefingEntryView };
+
+export type BriefingCauseView = BriefingEntryView["causes"][0];
 
 export type BriefingDigest = Extract<
   BriefingOutcome,

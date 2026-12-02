@@ -155,7 +155,7 @@ pub fn check_reply(
     }
     for note in &reply.market {
         written(&note.text)?;
-        known(&note.evidence, available)?;
+        cited(&note.evidence, available)?;
     }
     Ok(())
 }

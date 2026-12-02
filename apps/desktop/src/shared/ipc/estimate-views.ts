@@ -13,7 +13,7 @@ import type {
 } from "../lib";
 import type { BriefingDigest } from "./briefing-views";
 
-export type { BriefingCauseView, BriefingEntryView } from "./briefing-views";
+export type { BriefingEntryView } from "./briefing-views";
 import type { IpcFailure } from "./schema";
 
 export type SignalSourceKind = "tool" | "web" | "news" | "disclosure";

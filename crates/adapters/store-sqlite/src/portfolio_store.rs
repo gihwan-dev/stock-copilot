@@ -1,5 +1,7 @@
 use crate::{HoldingsSnapshot, HoldingsStore, SnapshotHolding, SqliteRepositories, not_opened};
-use application::{PortfolioRepository, SystemPort, SystemPortError, WriteCompleted};
+use application::{
+    PortfolioRepository, ReceivedPortfolios, SystemPort, SystemPortError, WriteCompleted,
+};
 use domain::{
     AccountId, BuyingPower, Currency, Holding, HoldingObservation, MasterInstrument, Money,
     Portfolio, SyncOutcome, SyncRecord, Timestamp,
@@ -32,29 +34,45 @@ impl SqlitePortfolioStore {
         &self,
         account: &AccountId,
     ) -> Result<Option<SyncRecord<Portfolio>>, SystemPortError> {
-        let stored = {
-            let guard = self.repositories.shared().read().await;
-            let Some(database) = guard.as_ref() else {
-                return Ok(None);
-            };
-            HoldingsStore::new(database)
-                .latest_holdings(account.clone())
-                .await?
-        };
-        let Some((snapshot, cash)) = stored else {
+        restore_received(&self.repositories, account).await
+    }
+}
+
+async fn restore_received(
+    repositories: &SqliteRepositories,
+    account: &AccountId,
+) -> Result<Option<SyncRecord<Portfolio>>, SystemPortError> {
+    let stored = {
+        let guard = repositories.shared().read().await;
+        let Some(database) = guard.as_ref() else {
             return Ok(None);
         };
-        let masters: Vec<MasterInstrument> = crate::MasterSnapshots(&self.repositories)
-            .stored()
+        HoldingsStore::new(database)
+            .latest_holdings(account.clone())
             .await?
-            .into_iter()
-            .flat_map(|market| market.instruments)
-            .collect();
-        Ok(
-            restored_portfolio(&snapshot, &cash, &masters).map(|portfolio| {
-                SyncRecord::new(snapshot.observed_at, SyncOutcome::Partial(portfolio))
-            }),
-        )
+    };
+    let Some((snapshot, cash)) = stored else {
+        return Ok(None);
+    };
+    let masters: Vec<MasterInstrument> = crate::MasterSnapshots(repositories)
+        .stored()
+        .await?
+        .into_iter()
+        .flat_map(|market| market.instruments)
+        .collect();
+    Ok(restored_portfolio(&snapshot, &cash, &masters)
+        .map(|portfolio| SyncRecord::new(snapshot.observed_at, SyncOutcome::Partial(portfolio))))
+}
+
+impl ReceivedPortfolios for SqliteRepositories {
+    async fn latest_received(
+        &self,
+        account: &AccountId,
+    ) -> Result<Option<SyncRecord<Portfolio>>, SystemPortError> {
+        if let Some(record) = self.received().kept(account).await {
+            return Ok(Some(record));
+        }
+        restore_received(self, account).await
     }
 }
 
@@ -149,6 +167,9 @@ impl PortfolioRepository for SqlitePortfolioStore {
             if let Some(holdings) = snapshot(account, record) {
                 record_snapshot(database, account, holdings, cash_rows(record)).await?;
             }
+        }
+        if let SyncOutcome::Complete(_) | SyncOutcome::Partial(_) = record.outcome() {
+            self.repositories.received().keep(account, record).await;
         }
         let _previous = self
             .latest

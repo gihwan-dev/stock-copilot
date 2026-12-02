@@ -1,15 +1,18 @@
 #[cfg(test)]
 mod tests {
     use application::{
-        BriefingMaterialSource, HoldingsBriefingMaterial, MarketOverviewToolView, NewsRepository,
-        OverviewItem, OverviewToolLine, OverviewUnit, PortfolioRepository, SystemFailure,
-        SystemPort, SystemPortError, ValueProvenance, WriteCompleted,
+        BriefingMaterialSource, CollectedEntry, CollectedItemHandle, CollectedItemReads,
+        CollectedKind, HoldingsBriefingMaterial, MarketFigures, MarketOverviewToolView,
+        ObservedCollectedItem, OverviewItem, OverviewToolLine, OverviewUnit, PortfolioRepository,
+        PublicationTime, SystemFailure, SystemPort, SystemPortError, ValueProvenance,
+        WriteCompleted,
     };
     use domain::{
-        AccountId, BriefingKind, BriefingRate, BuyingPower, Currency, FigureGap, FxPair, FxRate,
-        FxRateKind, FxSource, InformationSource, InstrumentId, Money, Nanosecond, NewsItem,
-        NewsSource, NormalizedUrl, NumericInput, OffsetSeconds, Portfolio, Ratio, Symbol,
+        AccountId, BriefingKind, BriefingRate, BriefingWindow, BuyingPower, Currency, FigureGap,
+        FxPair, FxRate, FxRateKind, FxSource, InformationSource, InstrumentId, Money, Nanosecond,
+        NewsItem, NewsSource, NormalizedUrl, NumericInput, OffsetSeconds, Portfolio, Ratio, Symbol,
         SyncOutcome, SyncRecord, TimeInterval, Timestamp, UnixSeconds, UntrustedText,
+        briefing_window,
     };
     use std::collections::BTreeMap;
     use std::future::Future;
@@ -123,8 +126,19 @@ mod tests {
         .expect("포트폴리오")
     }
 
-    #[derive(Default)]
-    struct Portfolios(BTreeMap<AccountId, SyncOutcome<Portfolio>>);
+    struct Portfolios {
+        outcomes: BTreeMap<AccountId, SyncOutcome<Portfolio>>,
+        received: Timestamp,
+    }
+
+    impl Portfolios {
+        fn new(outcomes: BTreeMap<AccountId, SyncOutcome<Portfolio>>) -> Self {
+            Self {
+                outcomes,
+                received: now(),
+            }
+        }
+    }
 
     impl PortfolioRepository for Portfolios {
         fn record(
@@ -140,72 +154,122 @@ mod tests {
         ) -> impl Future<Output = Result<Option<SyncRecord<Portfolio>>, SystemPortError>> + Send
         {
             std::future::ready(Ok(self
-                .0
+                .outcomes
                 .get(account)
-                .map(|outcome| SyncRecord::new(now(), outcome.clone()))))
+                .map(|outcome| SyncRecord::new(self.received, outcome.clone()))))
         }
     }
 
-    struct News(Option<SystemPortError>);
+    struct Kept(Option<SyncRecord<Portfolio>>);
 
-    impl NewsRepository for News {
-        fn store(
+    impl application::ReceivedPortfolios for Kept {
+        fn latest_received(
             &self,
-            _item: &NewsItem,
-        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
-            std::future::ready(Ok(WriteCompleted))
-        }
-        fn for_instrument(
-            &self,
-            instrument: &InstrumentId,
-        ) -> impl Future<Output = Result<Vec<NewsItem>, SystemPortError>> + Send {
-            let items = (0_u32..7_u32)
-                .map(|index| {
-                    let path = format!("{}-{index}", instrument.as_str());
-                    NewsItem::new(
-                        NewsSource::Yonhap,
-                        NormalizedUrl::try_new(&format!("https://example.com/{path}"))
-                            .expect("주소"),
-                        UntrustedText::try_new(&path).expect("제목"),
-                        None,
-                    )
-                })
-                .collect();
-            std::future::ready(self.0.map_or(Ok(items), Err))
+            _account: &AccountId,
+        ) -> impl Future<Output = Result<Option<SyncRecord<Portfolio>>, SystemPortError>> + Send
+        {
+            std::future::ready(Ok(self.0.clone()))
         }
     }
 
-    struct Filings(Result<Vec<domain::Disclosure>, SystemPortError>);
+    struct Collected {
+        news: Result<Vec<ObservedCollectedItem>, SystemPortError>,
+        filings: Result<Vec<ObservedCollectedItem>, SystemPortError>,
+    }
 
-    impl application::DisclosureRepository for Filings {
-        fn store_disclosure(
+    impl CollectedItemReads for Collected {
+        fn collected_since(
             &self,
-            _: &domain::Disclosure,
-        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
-            std::future::ready(Ok(WriteCompleted))
+            kind: CollectedKind,
+            _since: Timestamp,
+        ) -> impl Future<Output = Result<Vec<ObservedCollectedItem>, SystemPortError>> + Send
+        {
+            std::future::ready(match kind {
+                CollectedKind::News => self.news.clone(),
+                CollectedKind::Disclosure => self.filings.clone(),
+            })
         }
-        fn disclosure(
+
+        fn collected_item(
             &self,
-            _: &domain::DisclosureKey,
-        ) -> impl Future<Output = Result<Option<domain::Disclosure>, SystemPortError>> + Send
+            _handle: &CollectedItemHandle,
+        ) -> impl Future<Output = Result<Option<ObservedCollectedItem>, SystemPortError>> + Send
         {
             std::future::ready(Ok(None))
         }
-        fn disclosures_for_instrument(
-            &self,
-            _: &InstrumentId,
-        ) -> impl Future<Output = Result<Vec<domain::Disclosure>, SystemPortError>> + Send {
-            std::future::ready(self.0.clone())
+    }
+
+    fn linked(codes: &[&str]) -> Vec<InstrumentId> {
+        codes
+            .iter()
+            .map(|code| InstrumentId::try_new(code).expect("ID"))
+            .collect()
+    }
+
+    fn article(path: &str, code: &str, published_at: PublicationTime) -> ObservedCollectedItem {
+        ObservedCollectedItem {
+            handle: CollectedItemHandle::try_new(&format!("news-{}", path.to_lowercase()))
+                .expect("핸들"),
+            entry: CollectedEntry::News(NewsItem::new(
+                NewsSource::Yonhap,
+                NormalizedUrl::try_new(&format!("https://example.com/{path}")).expect("주소"),
+                UntrustedText::try_new(path).expect("제목"),
+                None,
+            )),
+            published_at,
+            collected_at: now(),
+            instruments: linked(&[code]),
         }
     }
 
-    fn filing(receipt: &str, title: &str) -> domain::Disclosure {
-        domain::Disclosure::new(
-            domain::ReceiptNo::Dart(domain::DartReceiptNo::try_new(receipt).expect("접수번호")),
-            NormalizedUrl::try_new(&format!("https://dart.example/{receipt}")).expect("주소"),
-            UntrustedText::try_new(title).expect("제목"),
-            None,
-        )
+    fn hours_ago(hours: i64) -> Timestamp {
+        at(1_795_995_600_i64.saturating_sub(hours.saturating_mul(3_600)))
+    }
+
+    fn articles(codes: &[&str]) -> Vec<ObservedCollectedItem> {
+        codes
+            .iter()
+            .flat_map(|code| {
+                (0_i64..7_i64).rev().map(move |index| {
+                    article(
+                        &format!("{code}-{index}"),
+                        code,
+                        PublicationTime::Known(hours_ago(index)),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    fn filing(
+        receipt: &str,
+        title: &str,
+        codes: &[&str],
+        published: Timestamp,
+    ) -> ObservedCollectedItem {
+        ObservedCollectedItem {
+            handle: CollectedItemHandle::try_new(&format!("filing-{receipt}")).expect("핸들"),
+            entry: CollectedEntry::Disclosure(domain::Disclosure::new(
+                domain::ReceiptNo::Dart(domain::DartReceiptNo::try_new(receipt).expect("접수번호")),
+                NormalizedUrl::try_new(&format!("https://dart.example/{receipt}")).expect("주소"),
+                UntrustedText::try_new(title).expect("제목"),
+                None,
+            )),
+            published_at: PublicationTime::Known(published),
+            collected_at: now(),
+            instruments: linked(codes),
+        }
+    }
+
+    fn collected(filings: Vec<ObservedCollectedItem>) -> Collected {
+        Collected {
+            news: Ok(articles(&["005930", "AAPL"])),
+            filings: Ok(filings),
+        }
+    }
+
+    fn week(until: Timestamp) -> BriefingWindow {
+        briefing_window(None, until)
     }
 
     fn mid_rate() -> FxRate {
@@ -242,7 +306,7 @@ mod tests {
     }
 
     fn accounts() -> Portfolios {
-        Portfolios(BTreeMap::from([
+        Portfolios::new(BTreeMap::from([
             (
                 AccountId::new(1),
                 SyncOutcome::Complete(portfolio(vec![
@@ -372,14 +436,14 @@ mod tests {
         let overview_reads = FixedMarketToolReads::default();
         let source = HoldingsBriefingMaterial {
             portfolios: &portfolios,
-            news: &News(None),
-            disclosures: &Filings(Ok(Vec::new())),
+            received: &Kept(None),
+            collected: &collected(Vec::new()),
             rates: &market,
             overview: &overview_reads,
             calendars: info,
             accounts: &all(),
         };
-        run(source.material(BriefingKind::ClosingReview, at_time)).expect("자료")
+        run(source.material(BriefingKind::ClosingReview, week(at_time))).expect("자료")
     }
 
     fn daily_gaps(
@@ -391,9 +455,24 @@ mod tests {
     }
 
     #[test]
-    fn account_data_received_on_an_earlier_day_gives_no_daily_figures() {
-        let tomorrow = at(1_795_995_600_i64.saturating_add(DAY));
-        let material = material_with(&open_sessions(), tomorrow);
+    fn account_data_received_before_the_close_gives_no_daily_figures() {
+        let portfolios = Portfolios {
+            received: kst(KR_OPEN.saturating_add(100)),
+            ..accounts()
+        };
+        let market = rates(Ok(Some(mid_rate())));
+        let overview_reads = FixedMarketToolReads::default();
+        let source = HoldingsBriefingMaterial {
+            portfolios: &portfolios,
+            received: &Kept(None),
+            collected: &collected(Vec::new()),
+            rates: &market,
+            overview: &overview_reads,
+            calendars: &open_sessions(),
+            accounts: &all(),
+        };
+        let material =
+            run(source.material(BriefingKind::ClosingReview, week(now()))).expect("자료");
         for code in ["005930", "AAPL"] {
             assert_eq!(
                 daily_gaps(&material, code),
@@ -523,25 +602,44 @@ mod tests {
         items
     }
 
+    fn ranked_collected() -> Collected {
+        let codes: Vec<String> = (0_u8..20_u8)
+            .map(|index| format!("1000{index:02}"))
+            .chain(["900001".to_owned(), "900002".to_owned()])
+            .collect();
+        let names: Vec<&str> = codes.iter().map(String::as_str).collect();
+        Collected {
+            news: Ok(articles(&names)),
+            filings: Ok(vec![filing(
+                "20261202000009",
+                "주요사항보고서(유무상증자결정)",
+                &["900002"],
+                hours_ago(3),
+            )]),
+        }
+    }
+
     #[test]
     fn evidence_goes_to_the_twenty_largest_contributions_and_the_rest_are_marked() {
         let items = ranked_holdings();
-        let portfolios = Portfolios(BTreeMap::from([(
+        let portfolios = Portfolios::new(BTreeMap::from([(
             AccountId::new(1),
             SyncOutcome::Complete(portfolio(items)),
         )]));
         let market = rates(Ok(Some(mid_rate())));
         let overview_reads = FixedMarketToolReads::default();
+        let found = ranked_collected();
         let source = HoldingsBriefingMaterial {
             portfolios: &portfolios,
-            news: &News(None),
-            disclosures: &Filings(Ok(Vec::new())),
+            received: &Kept(None),
+            collected: &found,
             rates: &market,
             overview: &overview_reads,
             calendars: &open_sessions(),
             accounts: &[AccountId::new(1)],
         };
-        let material = run(source.material(BriefingKind::ClosingReview, now())).expect("자료");
+        let material =
+            run(source.material(BriefingKind::ClosingReview, week(now()))).expect("자료");
         let skipped: Vec<&str> = material
             .holdings
             .iter()
@@ -564,6 +662,126 @@ mod tests {
                 .all(|evidence| evidence.owner != Some(symbol("900002"))),
             "손익률만 큰 종목은 자료 대상이 아니다"
         );
+        assert_eq!(
+            material
+                .filings
+                .iter()
+                .map(|risk| (risk.owner.as_str(), risk.title.as_untrusted_str()))
+                .collect::<Vec<_>>(),
+            vec![("900002", "주요사항보고서(유무상증자결정)")],
+            "자료 대상이 아닌 종목의 공시도 위험 공시 판정에는 들어간다"
+        );
+    }
+
+    fn filed_titles(
+        previous: Option<Timestamp>,
+        filings: Vec<ObservedCollectedItem>,
+    ) -> Vec<String> {
+        let portfolios = accounts();
+        let market = rates(Ok(Some(mid_rate())));
+        let overview_reads = FixedMarketToolReads::default();
+        let source = HoldingsBriefingMaterial {
+            portfolios: &portfolios,
+            received: &Kept(None),
+            collected: &collected(filings),
+            rates: &market,
+            overview: &overview_reads,
+            calendars: &open_sessions(),
+            accounts: &all(),
+        };
+        run(source.material(
+            BriefingKind::ClosingReview,
+            briefing_window(previous, now()),
+        ))
+        .expect("자료")
+        .filings
+        .iter()
+        .map(|found| found.title.as_untrusted_str().to_owned())
+        .collect()
+    }
+
+    fn edge_filings(since: i64) -> Vec<ObservedCollectedItem> {
+        [
+            ("20260801000001", "석 달 전 유상증자결정", 1_788_000_000_i64),
+            (
+                "20261201000002",
+                "기간 1초 전 유상증자결정",
+                since.saturating_sub(1),
+            ),
+            ("20261201000003", "기간 시작 유상증자결정", since),
+            ("20261202000004", "지금 유상증자결정", 1_795_995_600_i64),
+            ("20261202000005", "1초 뒤 유상증자결정", 1_795_995_601_i64),
+        ]
+        .into_iter()
+        .map(|(receipt, title, seconds)| filing(receipt, title, &["005930"], at(seconds)))
+        .collect()
+    }
+
+    #[test]
+    fn only_filings_received_since_the_previous_briefing_reach_the_risk_check() {
+        let previous = 1_795_909_200_i64;
+        assert_eq!(
+            filed_titles(Some(at(previous)), edge_filings(previous)),
+            vec!["지금 유상증자결정", "기간 시작 유상증자결정"]
+        );
+    }
+
+    #[test]
+    fn without_a_previous_briefing_filings_of_the_last_seven_days_reach_the_risk_check() {
+        let week_ago = 1_795_995_600_i64.saturating_sub(7_i64.saturating_mul(DAY));
+        assert_eq!(
+            filed_titles(None, edge_filings(week_ago)),
+            vec!["지금 유상증자결정", "기간 시작 유상증자결정"]
+        );
+    }
+
+    #[test]
+    fn news_is_the_newest_five_inside_the_window_dated_by_publication_or_collection() {
+        let portfolios = accounts();
+        let market = rates(Ok(Some(mid_rate())));
+        let overview_reads = FixedMarketToolReads::default();
+        let mut news = articles(&["005930"]);
+        news.push(article(
+            "old",
+            "005930",
+            PublicationTime::Known(hours_ago(200)),
+        ));
+        news.push(article("undated", "005930", PublicationTime::NotProvided));
+        news.push(article(
+            "ex-dividend",
+            "AAPL",
+            PublicationTime::Known(hours_ago(1)),
+        ));
+        let items = Collected {
+            news: Ok(news),
+            filings: Ok(Vec::new()),
+        };
+        let source = HoldingsBriefingMaterial {
+            portfolios: &portfolios,
+            received: &Kept(None),
+            collected: &items,
+            rates: &market,
+            overview: &overview_reads,
+            calendars: &open_sessions(),
+            accounts: &all(),
+        };
+        let material =
+            run(source.material(BriefingKind::ClosingReview, week(now()))).expect("자료");
+        let titles: Vec<&str> = material
+            .evidence
+            .iter()
+            .filter(|evidence| evidence.owner == Some(symbol("005930")))
+            .map(|evidence| evidence.source.title.as_untrusted_str())
+            .collect();
+        assert_eq!(
+            titles,
+            vec!["005930-0", "undated", "005930-1", "005930-2", "005930-3"]
+        );
+        assert_eq!(
+            material.filings,
+            Vec::new(),
+            "기사는 판정용 공시에 들지 않는다"
+        );
     }
 
     fn known(value: &str) -> BriefingRate {
@@ -576,17 +794,27 @@ mod tests {
         let overview_reads = FixedMarketToolReads::default().with_overview(Ok(Some(overview())));
         let source = HoldingsBriefingMaterial {
             portfolios: &portfolios,
-            news: &News(None),
-            disclosures: &Filings(Ok(vec![
-                filing("20261201000001", "분기보고서"),
-                filing("20261202000002", "주요사항보고서(유상증자결정)"),
-            ])),
+            received: &Kept(None),
+            collected: &collected(vec![
+                filing(
+                    "20261201000001",
+                    "분기보고서",
+                    &["005930", "AAPL"],
+                    hours_ago(30),
+                ),
+                filing(
+                    "20261202000002",
+                    "주요사항보고서(유상증자결정)",
+                    &["005930", "AAPL"],
+                    hours_ago(6),
+                ),
+            ]),
             rates: &market,
             overview: &overview_reads,
             calendars: &open_sessions(),
             accounts: &all(),
         };
-        run(source.material(BriefingKind::Morning, now())).expect("자료")
+        run(source.material(BriefingKind::Morning, week(now()))).expect("자료")
     }
 
     #[test]
@@ -651,14 +879,17 @@ mod tests {
             InformationSource::Disclosure(domain::DisclosureSource::Dart)
         );
         assert_eq!(
-            material
-                .market_facts
-                .iter()
-                .map(UntrustedText::as_untrusted_str)
-                .collect::<Vec<_>>(),
-            vec!["시장: 원/달러 1385.20원 (0.00%)"]
+            material.market,
+            MarketFigures::Listed(vec![
+                UntrustedText::try_new("시장: 원/달러 1385.20원 (0.00%)").expect("문장")
+            ])
         );
         assert_eq!(material.evidence[0].source.observed_at, now());
+        assert_eq!(
+            material.filings.len(),
+            4,
+            "판정용 공시는 종목마다 모두 남는다"
+        );
         assert_eq!(
             material.evidence[0]
                 .source
@@ -676,14 +907,14 @@ mod tests {
         let overview_reads = FixedMarketToolReads::default();
         let source = HoldingsBriefingMaterial {
             portfolios: &portfolios,
-            news: &News(None),
-            disclosures: &Filings(Ok(Vec::new())),
+            received: &Kept(None),
+            collected: &collected(Vec::new()),
             rates: &market,
             overview: &overview_reads,
             calendars: &open_sessions(),
             accounts: &all(),
         };
-        let material = run(source.material(BriefingKind::PreUsMarket, now())).expect("자료");
+        let material = run(source.material(BriefingKind::PreUsMarket, week(now()))).expect("자료");
         assert_eq!(
             material
                 .holdings
@@ -702,34 +933,34 @@ mod tests {
                 .iter()
                 .all(|evidence| evidence.owner == Some(symbol("AAPL")))
         );
-        assert_eq!(material.market_facts, Vec::new());
+        assert_eq!(material.market, MarketFigures::Unavailable);
     }
 
     #[test]
-    fn closing_review_has_no_market_lines_and_missing_rate_becomes_a_gap() {
+    fn closing_review_has_no_market_lines_and_a_missing_rate_empties_only_usd_holdings() {
         let portfolios = accounts();
         let market = rates(Ok(None));
         let overview_reads = FixedMarketToolReads::default().with_overview(Ok(Some(overview())));
         let source = HoldingsBriefingMaterial {
             portfolios: &portfolios,
-            news: &News(None),
-            disclosures: &Filings(Ok(Vec::new())),
+            received: &Kept(None),
+            collected: &collected(Vec::new()),
             rates: &market,
             overview: &overview_reads,
             calendars: &open_sessions(),
             accounts: &all(),
         };
-        let material = run(source.material(BriefingKind::ClosingReview, now())).expect("자료");
-        assert_eq!(material.market_facts, Vec::new());
+        let material =
+            run(source.material(BriefingKind::ClosingReview, week(now()))).expect("자료");
+        assert_eq!(material.market, MarketFigures::NotIncluded);
         assert_eq!(material.holdings.len(), 2);
-        assert_eq!(
-            material
-                .figures
-                .of(&symbol("005930"))
-                .expect("삼성전자")
-                .contribution(),
-            Err(FigureGap::ExchangeRate)
-        );
+        let samsung = material.figures.of(&symbol("005930")).expect("삼성전자");
+        assert_eq!(samsung.contribution(), Ok(known("-0.01")));
+        assert_eq!(samsung.weight(), Ok(known("1")));
+        let apple = material.figures.of(&symbol("AAPL")).expect("애플");
+        assert_eq!(apple.contribution(), Err(FigureGap::ExchangeRate));
+        assert_eq!(apple.weight(), Err(FigureGap::ExchangeRate));
+        assert_eq!(material.figures.scope(), domain::TotalScope::Partial);
         assert_eq!(material.figures.total_daily(), Err(FigureGap::ExchangeRate));
     }
 
@@ -740,44 +971,97 @@ mod tests {
         let overview_reads = FixedMarketToolReads::default();
         let healthy = rates(Ok(Some(mid_rate())));
         let broken_rates = rates(Err(failure));
-        let cases: [(&News, &Filings, &MemoryMarketDataRepository); 3] = [
-            (&News(Some(failure)), &Filings(Ok(Vec::new())), &healthy),
-            (&News(None), &Filings(Err(failure)), &healthy),
-            (&News(None), &Filings(Ok(Vec::new())), &broken_rates),
+        let broken = |news: bool| Collected {
+            news: if news { Err(failure) } else { Ok(Vec::new()) },
+            filings: if news { Ok(Vec::new()) } else { Err(failure) },
+        };
+        let cases = [
+            (broken(true), &healthy),
+            (broken(false), &healthy),
+            (collected(Vec::new()), &broken_rates),
         ];
-        for (news, disclosures, market) in cases {
+        for (items, market) in &cases {
             let source = HoldingsBriefingMaterial {
                 portfolios: &portfolios,
-                news,
-                disclosures,
-                rates: market,
+                received: &Kept(None),
+                collected: items,
+                rates: *market,
                 overview: &overview_reads,
                 calendars: &open_sessions(),
                 accounts: &all(),
             };
             assert_eq!(
-                run(source.material(BriefingKind::Morning, now())).expect_err("실패"),
+                run(source.material(BriefingKind::Morning, week(now()))).expect_err("실패"),
                 failure
             );
         }
     }
 
     #[test]
+    fn an_account_whose_last_sync_failed_keeps_its_last_received_holdings() {
+        let portfolios =
+            Portfolios::new(BTreeMap::from([(AccountId::new(3), SyncOutcome::Failed)]));
+        let earlier = SyncRecord::new(
+            kst(KR_OPEN.saturating_add(100)),
+            SyncOutcome::Complete(portfolio(vec![holding(&Held {
+                code: "005930",
+                name: Some("삼성전자"),
+                currency: Currency::Krw,
+                valuation: "600000",
+                daily: "-6000",
+                rate: "-0.01",
+            })])),
+        );
+        let market = rates(Ok(Some(mid_rate())));
+        let overview_reads = FixedMarketToolReads::default();
+        let source = HoldingsBriefingMaterial {
+            portfolios: &portfolios,
+            received: &Kept(Some(earlier)),
+            collected: &collected(Vec::new()),
+            rates: &market,
+            overview: &overview_reads,
+            calendars: &open_sessions(),
+            accounts: &all(),
+        };
+        let material =
+            run(source.material(BriefingKind::ClosingReview, week(now()))).expect("자료");
+        assert_eq!(material.holdings.len(), 1);
+        let samsung = material.figures.of(&symbol("005930")).expect("삼성전자");
+        assert_eq!(samsung.weight(), Ok(known("1")));
+        assert_eq!(samsung.change(), Err(FigureGap::StaleAccount));
+        let none = HoldingsBriefingMaterial {
+            portfolios: &portfolios,
+            received: &Kept(None),
+            collected: &collected(Vec::new()),
+            rates: &rates(Ok(Some(mid_rate()))),
+            overview: &overview_reads,
+            calendars: &open_sessions(),
+            accounts: &all(),
+        };
+        assert_eq!(
+            run(none.material(BriefingKind::ClosingReview, week(now())))
+                .expect("자료")
+                .holdings,
+            Vec::new()
+        );
+    }
+
+    #[test]
     fn debug_output_hides_the_ports() {
-        let portfolios = Portfolios::default();
+        let portfolios = Portfolios::new(BTreeMap::new());
         let market = rates(Ok(None));
         let overview_reads = FixedMarketToolReads::default();
         let source = HoldingsBriefingMaterial {
             portfolios: &portfolios,
-            news: &News(None),
-            disclosures: &Filings(Ok(Vec::new())),
+            received: &Kept(None),
+            collected: &collected(Vec::new()),
             rates: &market,
             overview: &overview_reads,
             calendars: &open_sessions(),
             accounts: &[],
         };
         assert_eq!(format!("{source:?}"), "HoldingsBriefingMaterial { .. }");
-        let empty = run(source.material(BriefingKind::Morning, now())).expect("빈 자료");
+        let empty = run(source.material(BriefingKind::Morning, week(now()))).expect("빈 자료");
         assert_eq!(empty.holdings, Vec::new());
         assert_eq!(empty.evidence, Vec::new());
     }

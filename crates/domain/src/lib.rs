@@ -1,6 +1,11 @@
 mod money;
 mod volatility;
 pub use money::{Amount, AmountError, AmountInput, Currency, Money, MoneyError};
+mod closing_change;
+pub use closing_change::{
+    ClosingChangeBreakdown, ClosingChangeDay, ClosingChangeHours, ClosingChangeLine,
+    closing_change_breakdown, closing_change_day, closing_change_hours,
+};
 mod daily_change;
 pub use daily_change::{DailyChange, DailyChangeError, daily_change, previous_session_close};
 mod money_display;
@@ -17,9 +22,11 @@ mod briefing_id;
 pub use briefing_id::{BriefingId, BriefingKind};
 mod briefing_figures;
 pub use briefing_figures::{
-    BriefingFigures, BriefingPosition, DailyBasis, FigureGap, HoldingFigures, briefing_figures,
-    daily_basis,
+    BriefingFigures, BriefingPosition, DailyBasis, FigureGap, HoldingFigures, TotalScope,
+    briefing_figures, daily_basis,
 };
+mod briefing_window;
+pub use briefing_window::{BriefingWindow, WindowCover, briefing_window};
 mod briefing_importance;
 pub use briefing_importance::{
     BriefingCauseKind, BriefingImportance, BriefingRate, CauseCertainty, ConfirmedCause,
