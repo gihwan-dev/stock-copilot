@@ -4,6 +4,7 @@ use std::sync::Arc;
 use application::{
     AiEffortChoice, AiModelChoice, AiPreferences, AiPreferencesRepository, AiTask,
     AiTaskPreference, AiUsage, ClaudeConfigDir, EventBus, ScheduledBudgetPercent, SystemPortError,
+    TaskModelFit,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -357,14 +358,17 @@ pub async fn choose_task_model(
     state: &AiSettingsIpcState,
     setting: UiTaskSettingInput,
 ) -> Result<UiAiSettings, IpcError> {
-    change(state, |preferences| {
-        preferences.set_task(AiTaskPreference {
-            task: task(setting.task),
-            model: model(setting.model),
-            effort: effort(setting.effort),
-        });
-    })
-    .await
+    let preference = AiTaskPreference {
+        task: task(setting.task),
+        model: model(setting.model),
+        effort: effort(setting.effort),
+    };
+    match preference.model.fit_for(preference.task) {
+        TaskModelFit::Allowed => {
+            change(state, |preferences| preferences.set_task(preference)).await
+        }
+        TaskModelFit::Refused => Err(error(IpcErrorKind::UserFixable)),
+    }
 }
 
 pub async fn choose_budget(

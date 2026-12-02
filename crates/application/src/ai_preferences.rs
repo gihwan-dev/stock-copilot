@@ -81,6 +81,28 @@ impl AiModelChoice {
             Self::GeminiNeon => AiProviderKind::Antigravity,
         }
     }
+
+    #[must_use]
+    pub const fn fit_for(self, task: AiTask) -> TaskModelFit {
+        match (self.provider(), task) {
+            (AiProviderKind::Claude | AiProviderKind::Codex, _)
+            | (AiProviderKind::Antigravity, AiTask::Collection) => TaskModelFit::Allowed,
+            (
+                AiProviderKind::Antigravity,
+                AiTask::Chat
+                | AiTask::Estimate
+                | AiTask::DeepResearch
+                | AiTask::Briefing
+                | AiTask::NewsSummary,
+            ) => TaskModelFit::Refused,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskModelFit {
+    Allowed,
+    Refused,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

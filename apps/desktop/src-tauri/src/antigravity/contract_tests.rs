@@ -1,0 +1,577 @@
+use super::{
+    AntigravityConfig, AntigravityEventStream, AntigravityHostEnvironment, AntigravityProvider,
+};
+use crate::ai_runtime::{AttachableAi, McpRunLink, ParentPidBinder};
+use application::{
+    AiEvent, AiEventStream, AiProvider, AiRunId, AnalysisPrompt, ChatHistory, CollectionQuery,
+    CollectionTopic, InformationError, IsolationCheck, IsolationFailure, ModelName, ModelSelection,
+    ReasoningEffort, ResetTime, ResponseMismatch, RunInput, RunKind, RunPurpose, RunSpec,
+    SecretValue,
+};
+use domain::{Symbol, UntrustedText};
+use serde_json::{Value, json};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use testkit::fake_ai_cli::{
+    EnvPresence, FakeAiMode, FakeAiScenario, PreparedFakeAiCli, ReplayScenario, ReplayTurn,
+    TurnStop,
+};
+
+static COUNTER: AtomicU64 = AtomicU64::new(1_u64);
+
+const COLLECTION_PROMPT: &str = "Search public web sources for symbols [005930] covering topics [CompanyNews]. Return structured JSON.";
+const HOLDINGS_PROMPT: &str = "holdings 005930 qty 17";
+const UNAVAILABLE: InformationError = InformationError::Unavailable(ResetTime::NotProvided);
+
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(label: &str) -> Self {
+        let seq = COUNTER.fetch_add(1_u64, Ordering::Relaxed);
+        let path =
+            PathBuf::from("/tmp").join(format!("sc-agy-{}-{seq}-{label}", std::process::id()));
+        fs::create_dir_all(&path).expect("create dir");
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        match fs::remove_dir_all(&self.0) {
+            Ok(()) | Err(_) => {}
+        }
+    }
+}
+
+fn run<F: Future>(future: F) -> F::Output {
+    let mut pinned = std::pin::pin!(future);
+    match pinned
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    {
+        std::task::Poll::Ready(value) => value,
+        std::task::Poll::Pending => panic!("expected ready"),
+    }
+}
+
+fn init_line(permission_mode: &str) -> String {
+    json!({
+        "event": "init",
+        "conversation_id": "c-1",
+        "init": {
+            "cwd": "/work",
+            "tools": ["search_web", "run_command", "call_mcp_tool"],
+            "permission_mode": permission_mode,
+        },
+    })
+    .to_string()
+}
+
+fn tool_line(tool: &str, state: &str) -> String {
+    json!({
+        "event": "step_update",
+        "step_update": {
+            "conversation_id": "c-1",
+            "step_index": 2_i32,
+            "state": state,
+            "step_type": "tool",
+            "tool_name": tool,
+            "tool_info": {"name": tool, "parameters": {}},
+        },
+    })
+    .to_string()
+}
+
+fn result_line(status: &str, response: &str) -> String {
+    json!({
+        "event": "result",
+        "result": {
+            "conversation_id": "c-1",
+            "status": status,
+            "response": response,
+            "num_turns": 1_i32,
+        },
+    })
+    .to_string()
+}
+
+fn scenario(permission_mode: &str, turn_lines: Vec<String>) -> FakeAiScenario {
+    FakeAiScenario {
+        mode: FakeAiMode::Replay(ReplayScenario {
+            immediate_lines: vec![init_line(permission_mode)],
+            turns: vec![ReplayTurn {
+                stdout_lines: turn_lines,
+                stderr_lines: Vec::new(),
+                stop_after: TurnStop::Continue,
+            }],
+            final_stderr_lines: Vec::new(),
+            trailing_without_newline: None,
+            exit_code: 0_u8,
+        }),
+        capture_path: None,
+    }
+}
+
+fn prepare(dir: &Path, permission_mode: &str, turn_lines: Vec<String>) -> PreparedFakeAiCli {
+    PreparedFakeAiCli::prepare(dir, "fake-agy", &scenario(permission_mode, turn_lines))
+        .expect("prepare")
+}
+
+fn provider(executable: &Path, root: &Path) -> AntigravityProvider {
+    AntigravityProvider::new(AntigravityConfig::new(
+        executable.to_path_buf(),
+        root.join("work"),
+        AntigravityHostEnvironment::new(
+            String::from("/tmp/fake-home"),
+            String::from("/usr/bin:/bin"),
+            String::from("testuser"),
+        ),
+        SecretValue::new(b"fake-gemini-key".to_vec()),
+        ModelName::try_new("gemini-4-neon").expect("model"),
+    ))
+}
+
+fn collection_spec(id: &str) -> RunSpec {
+    RunSpec::new(
+        AiRunId::try_new(id).expect("id"),
+        RunInput::Collection(CollectionQuery::CodeTopics {
+            instruments: vec![Symbol::try_new("005930").expect("symbol")],
+            topics: vec![CollectionTopic::CompanyNews],
+        }),
+        ModelSelection::Default,
+        ReasoningEffort::Low,
+        RunPurpose::WebCollection,
+    )
+}
+
+fn analysis_spec() -> RunSpec {
+    RunSpec::new(
+        AiRunId::try_new("agy-analysis").expect("id"),
+        RunInput::Analysis(AnalysisPrompt::try_new(HOLDINGS_PROMPT).expect("prompt")),
+        ModelSelection::Default,
+        ReasoningEffort::Medium,
+        RunPurpose::Chat,
+    )
+}
+
+fn link() -> McpRunLink {
+    McpRunLink {
+        socket_path: PathBuf::from("/tmp/sc-agy-unused.sock"),
+        token: SecretValue::new(b"run-token".to_vec()),
+        binder: ParentPidBinder::new(|_pid| {}),
+    }
+}
+
+fn text(value: &str) -> UntrustedText {
+    UntrustedText::try_new(value).expect("text")
+}
+
+fn drain(stream: &mut AntigravityEventStream) -> (Vec<AiEvent>, Option<InformationError>) {
+    let mut events = Vec::new();
+    loop {
+        match run(stream.next()) {
+            Ok(Some(event)) => events.push(event),
+            Ok(None) => return (events, None),
+            Err(error) => return (events, Some(error)),
+        }
+    }
+}
+
+fn work_entries(root: &Path) -> usize {
+    fs::read_dir(root.join("work")).map_or(0_usize, Iterator::count)
+}
+
+fn assert_prompt_free_argv(argv: &[String]) {
+    assert!(
+        argv.iter()
+            .all(|arg| !arg.contains("005930") && !arg.contains("Search public web")),
+        "프롬프트가 명령 인자에 없다: {argv:?}"
+    );
+    for forbidden in ["-p", "--print", "--prompt", "--agent"] {
+        assert!(argv.iter().all(|arg| arg != forbidden), "{forbidden}");
+    }
+    for flag in [
+        "--input-format",
+        "--output-format",
+        "stream-json",
+        "--disable-slash-commands",
+        "--settings",
+    ] {
+        assert!(argv.iter().any(|arg| arg == flag), "{flag}");
+    }
+}
+
+#[test]
+fn collection_prompt_travels_on_stdin_and_never_in_argv() {
+    let dir = TempDirGuard::new("stdin");
+    let prepared = prepare(
+        dir.path(),
+        "request-review",
+        vec![
+            tool_line("search_web", "DONE"),
+            result_line("SUCCESS", "수집 결과"),
+        ],
+    );
+    let agy = provider(prepared.executable_path(), dir.path());
+    let mut stream = run(agy.run(collection_spec("agy-collect"))).expect("run");
+    assert_eq!(
+        drain(&mut stream),
+        (
+            vec![
+                AiEvent::IsolationChecked(IsolationCheck::Passed),
+                AiEvent::TextDelta(text("수집 결과")),
+            ],
+            None
+        )
+    );
+    let records = prepared.read_invocations().expect("invocations");
+    let record = records.first().expect("one invocation");
+    assert_prompt_free_argv(&record.argv);
+    let sent: Vec<Value> = record
+        .stdin_lines
+        .iter()
+        .map(|line| serde_json::from_str(line).expect("json"))
+        .collect();
+    assert_eq!(
+        sent,
+        vec![json!({"event": "user", "message": {"content": COLLECTION_PROMPT}})]
+    );
+    assert_eq!(record.env_observation.mcp_token, EnvPresence::Absent);
+    assert_eq!(
+        record.env_observation.anthropic_api_key,
+        EnvPresence::Absent
+    );
+    assert_eq!(record.env_observation.openai_api_key, EnvPresence::Absent);
+    assert_eq!(record.env_observation.user, EnvPresence::Present);
+    assert_eq!(work_entries(dir.path()), 0_usize, "작업 폴더 삭제");
+}
+
+#[test]
+fn collection_settings_deny_local_and_mcp_tools() {
+    let dir = TempDirGuard::new("settings");
+    let prepared = prepare(
+        dir.path(),
+        "request-review",
+        vec![result_line("SUCCESS", "ok")],
+    );
+    let agy = provider(prepared.executable_path(), dir.path());
+    let mut stream = run(agy.run(collection_spec("agy-settings"))).expect("run");
+    assert_eq!(drain(&mut stream).1, None);
+    let records = prepared.read_invocations().expect("invocations");
+    let argv = &records.first().expect("one invocation").argv;
+    let position = argv
+        .iter()
+        .position(|arg| arg == "--settings")
+        .expect("settings flag");
+    let settings: Value = serde_json::from_str(
+        argv.iter()
+            .skip(position)
+            .nth(1_usize)
+            .expect("settings value"),
+    )
+    .expect("settings json");
+    assert_eq!(settings["toolPermission"], json!("request-review"));
+    assert_eq!(settings["agentMode"], json!(""));
+    assert_eq!(
+        settings["permissions"]["deny"],
+        json!([
+            "command(*)",
+            "write_file(*)",
+            "read_file(*)",
+            "mcp(*)",
+            "execute_url(*)",
+            "download_url(*)"
+        ])
+    );
+    assert_eq!(settings["permissions"].get("allow"), None);
+}
+
+#[test]
+fn analysis_is_refused_without_spawning() {
+    let dir = TempDirGuard::new("analysis");
+    let prepared = prepare(
+        dir.path(),
+        "request-review",
+        vec![result_line("SUCCESS", "must not run")],
+    );
+    let agy = provider(prepared.executable_path(), dir.path());
+    assert_eq!(
+        run(agy.run(analysis_spec())).map(|_stream| ()),
+        Err(UNAVAILABLE)
+    );
+    assert_eq!(
+        run(agy.resume(analysis_spec(), ChatHistory::new(Vec::new()), text("hi")))
+            .map(|_stream| ()),
+        Err(UNAVAILABLE)
+    );
+    assert_eq!(
+        run(agy.run_with_mcp(analysis_spec(), link())).map(|_stream| ()),
+        Err(UNAVAILABLE)
+    );
+    assert_eq!(
+        run(agy.resume_with_mcp(
+            analysis_spec(),
+            ChatHistory::new(Vec::new()),
+            text("hi"),
+            link()
+        ))
+        .map(|_stream| ()),
+        Err(UNAVAILABLE)
+    );
+    assert_eq!(
+        run(agy.run_with_mcp(collection_spec("agy-attached"), link())).map(|_stream| ()),
+        Err(UNAVAILABLE)
+    );
+    assert_eq!(
+        run(agy.verify_isolation(RunKind::Analysis)),
+        Ok(IsolationCheck::Rejected(IsolationFailure::Tools))
+    );
+    assert_eq!(
+        run(agy.verify_with_mcp(link())),
+        Ok(IsolationCheck::Rejected(IsolationFailure::Tools))
+    );
+    assert_eq!(prepared.read_invocations().expect("none").len(), 0_usize);
+    assert_eq!(work_entries(dir.path()), 0_usize);
+}
+
+#[test]
+fn completed_forbidden_tool_rejects_run_and_withholds_text() {
+    let dir = TempDirGuard::new("tool");
+    let prepared = prepare(
+        dir.path(),
+        "request-review",
+        vec![
+            tool_line("run_command", "DONE"),
+            result_line("SUCCESS", "leaked"),
+        ],
+    );
+    let agy = provider(prepared.executable_path(), dir.path());
+    let mut stream = run(agy.run(collection_spec("agy-tool"))).expect("run");
+    assert_eq!(
+        drain(&mut stream),
+        (
+            vec![AiEvent::IsolationChecked(IsolationCheck::Rejected(
+                IsolationFailure::Tools
+            ))],
+            Some(UNAVAILABLE)
+        )
+    );
+    assert_eq!(work_entries(dir.path()), 0_usize);
+}
+
+#[test]
+fn subagent_step_rejects_run() {
+    let dir = TempDirGuard::new("subagent");
+    let subagent = json!({
+        "event": "step_update",
+        "step_update": {"state": "DONE", "step_type": "subagent", "subagent_info": {"subagents": []}},
+    })
+    .to_string();
+    let prepared = prepare(
+        dir.path(),
+        "request-review",
+        vec![subagent, result_line("SUCCESS", "leaked")],
+    );
+    let agy = provider(prepared.executable_path(), dir.path());
+    let mut stream = run(agy.run(collection_spec("agy-subagent"))).expect("run");
+    assert_eq!(
+        drain(&mut stream),
+        (
+            vec![AiEvent::IsolationChecked(IsolationCheck::Rejected(
+                IsolationFailure::Tools
+            ))],
+            Some(UNAVAILABLE)
+        )
+    );
+}
+
+#[test]
+fn denied_tool_attempt_keeps_run_usable() {
+    let dir = TempDirGuard::new("denied");
+    let prepared = prepare(
+        dir.path(),
+        "request-review",
+        vec![
+            tool_line("run_command", "ACTIVE"),
+            tool_line("run_command", "ERROR"),
+            tool_line("search_web", "DONE"),
+            result_line("SUCCESS", "웹 결과"),
+        ],
+    );
+    let agy = provider(prepared.executable_path(), dir.path());
+    let mut stream = run(agy.run(collection_spec("agy-denied"))).expect("run");
+    assert_eq!(
+        drain(&mut stream),
+        (
+            vec![
+                AiEvent::IsolationChecked(IsolationCheck::Passed),
+                AiEvent::TextDelta(text("웹 결과")),
+            ],
+            None
+        )
+    );
+}
+
+#[test]
+fn permissive_permission_mode_rejects_before_any_text() {
+    let dir = TempDirGuard::new("mode");
+    let prepared = prepare(
+        dir.path(),
+        "always-proceed",
+        vec![result_line("SUCCESS", "leaked")],
+    );
+    let agy = provider(prepared.executable_path(), dir.path());
+    let mut stream = run(agy.run(collection_spec("agy-mode"))).expect("run");
+    assert_eq!(
+        drain(&mut stream),
+        (
+            vec![AiEvent::IsolationChecked(IsolationCheck::Rejected(
+                IsolationFailure::PermissionMode
+            ))],
+            Some(UNAVAILABLE)
+        )
+    );
+}
+
+#[test]
+fn failed_or_empty_result_is_not_an_answer() {
+    for (label, lines, expected) in [
+        (
+            "error",
+            vec![result_line("ERROR", "boom")],
+            Some(UNAVAILABLE),
+        ),
+        (
+            "empty",
+            vec![result_line("SUCCESS", "  ")],
+            Some(UNAVAILABLE),
+        ),
+        (
+            "none",
+            Vec::new(),
+            Some(InformationError::InvalidResponse(
+                ResponseMismatch::Validation,
+            )),
+        ),
+    ] {
+        let dir = TempDirGuard::new(label);
+        let prepared = prepare(dir.path(), "request-review", lines);
+        let agy = provider(prepared.executable_path(), dir.path());
+        let mut stream = run(agy.run(collection_spec("agy-result"))).expect("run");
+        assert_eq!(drain(&mut stream), (Vec::new(), expected), "{label}");
+    }
+}
+
+#[test]
+fn collection_probe_reads_init_without_sending_a_prompt() {
+    let dir = TempDirGuard::new("probe");
+    let prepared = prepare(
+        dir.path(),
+        "request-review",
+        vec![result_line("SUCCESS", "must not run")],
+    );
+    let agy = provider(prepared.executable_path(), dir.path());
+    assert_eq!(
+        run(agy.verify_isolation(RunKind::Collection)),
+        Ok(IsolationCheck::Passed)
+    );
+    let records = prepared.read_invocations().expect("invocations");
+    assert_eq!(
+        records.first().expect("one invocation").stdin_lines,
+        Vec::<String>::new()
+    );
+    assert_eq!(work_entries(dir.path()), 0_usize);
+
+    let loose_dir = TempDirGuard::new("probe-loose");
+    let loose = prepare(loose_dir.path(), "always-proceed", Vec::new());
+    assert_eq!(
+        run(provider(loose.executable_path(), loose_dir.path())
+            .verify_isolation(RunKind::Collection)),
+        Ok(IsolationCheck::Rejected(IsolationFailure::PermissionMode))
+    );
+}
+
+#[test]
+fn missing_api_key_spawns_nothing() {
+    let dir = TempDirGuard::new("nokey");
+    let prepared = prepare(dir.path(), "request-review", Vec::new());
+    let agy = AntigravityProvider::new(AntigravityConfig::new(
+        prepared.executable_path().to_path_buf(),
+        dir.path().join("work"),
+        AntigravityHostEnvironment::new(
+            String::from("/tmp/fake-home"),
+            String::from("/usr/bin:/bin"),
+            String::from("testuser"),
+        ),
+        SecretValue::new(b"  ".to_vec()),
+        ModelName::try_new("gemini-4-neon").expect("model"),
+    ));
+    assert_eq!(
+        run(agy.run(collection_spec("agy-nokey"))).map(|_stream| ()),
+        Err(UNAVAILABLE)
+    );
+    assert_eq!(
+        run(agy.verify_isolation(RunKind::Collection)),
+        Err(UNAVAILABLE)
+    );
+    assert_eq!(prepared.read_invocations().expect("none").len(), 0_usize);
+}
+
+fn slow_cli(dir: &Path) -> PathBuf {
+    let answer = dir.join("slow-answer.jsonl");
+    fs::write(
+        &answer,
+        format!(
+            "{}\n{}\n",
+            init_line("request-review"),
+            result_line("SUCCESS", "끝까지 실행됨")
+        ),
+    )
+    .expect("answer");
+    let script = dir.join("slow-agy");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\n/bin/sleep 3\n/bin/cat '{}'\n", answer.display()),
+    )
+    .expect("script");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700_u32)).expect("mode");
+    script
+}
+
+#[test]
+fn uninterrupted_slow_run_finishes_with_its_answer() {
+    let dir = TempDirGuard::new("slow");
+    let agy = provider(&slow_cli(dir.path()), dir.path());
+    let mut stream = run(agy.run(collection_spec("agy-slow"))).expect("run");
+    let other = AiRunId::try_new("agy-other").expect("id");
+    run(agy.interrupt(&other)).expect("interrupt other");
+    assert_eq!(
+        drain(&mut stream),
+        (
+            vec![
+                AiEvent::IsolationChecked(IsolationCheck::Passed),
+                AiEvent::TextDelta(text("끝까지 실행됨")),
+            ],
+            None
+        )
+    );
+}
+
+#[test]
+fn interrupt_kills_the_running_process_before_it_answers() {
+    let dir = TempDirGuard::new("interrupt");
+    let agy = provider(&slow_cli(dir.path()), dir.path());
+    let spec = collection_spec("agy-interrupt");
+    let run_id = spec.id().clone();
+    let mut stream = run(agy.run(spec)).expect("run");
+    run(agy.interrupt(&run_id)).expect("interrupt");
+    assert_eq!(drain(&mut stream), (Vec::new(), Some(UNAVAILABLE)));
+    assert_eq!(work_entries(dir.path()), 0_usize, "작업 폴더 삭제");
+    run(agy.interrupt(&run_id)).expect("interrupt after exit");
+}

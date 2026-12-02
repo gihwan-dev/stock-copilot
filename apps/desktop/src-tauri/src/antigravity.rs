@@ -1,22 +1,29 @@
 use crate::ai_runtime::{AttachableAi, McpRunLink};
 use application::{
     AiEvent, AiEventStream, AiProvider, AiRunId, AiUsage, ChatHistory, ChatRole, CollectionQuery,
-    InformationError, IsolationCheck, ModelName, ModelSelection, ResetTime, ResponseMismatch,
-    RunInput, RunKind, RunSpec, SecretValue,
+    InformationError, IsolationCheck, IsolationFailure, ModelName, ModelSelection, ResetTime,
+    ResponseMismatch, RunInput, RunKind, RunSpec, SecretValue,
 };
 use domain::UntrustedText;
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, DirBuilder};
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, RwLock, mpsc};
+
+#[cfg(test)]
+mod contract_tests;
 
 const GEMINI_API_KEY_ENV: &str = "GEMINI_API_KEY";
+const REQUIRED_PERMISSION_MODE: &str = "request-review";
+const COLLECTION_SETTINGS: &str = r#"{"toolPermission":"request-review","agentMode":"","permissions":{"deny":["command(*)","write_file(*)","read_file(*)","mcp(*)","execute_url(*)","download_url(*)"]}}"#;
+const COLLECTION_TOOLS: [&str; 3] = ["search_web", "read_url_content", "read_url"];
 const MAX_OUTPUT_BYTES: u64 = 1_048_576_u64;
 const STOP_GRACE_STEPS: u32 = 200_u32;
 const STREAM_IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
@@ -96,22 +103,71 @@ impl AntigravityConfig {
     }
 }
 
+#[derive(Clone, Default)]
+struct ActiveRuns(Arc<RwLock<BTreeMap<String, u32>>>);
+
+impl fmt::Debug for ActiveRuns {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ActiveRuns")
+    }
+}
+
+impl ActiveRuns {
+    fn track(&self, run: &str, pgid: u32) -> Result<(), InformationError> {
+        self.0
+            .write()
+            .map(|mut runs| {
+                let _previous = runs.insert(String::from(run), pgid);
+            })
+            .map_err(|_poisoned| unavailable())
+    }
+
+    fn forget(&self, run: &str, pgid: u32) {
+        if let Ok(mut runs) = self.0.write()
+            && runs.get(run) == Some(&pgid)
+        {
+            let _removed = runs.remove(run);
+        }
+    }
+
+    fn stop(&self, run: &str) {
+        let target = self.0.read().ok().and_then(|runs| runs.get(run).copied());
+        if let Some(pgid) = target {
+            send_signal(pgid, "KILL");
+        }
+    }
+}
+
+struct SpawnedCli {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: ChildStdout,
+    work_dir: PathBuf,
+}
+
+struct RunningCli {
+    spawned: SpawnedCli,
+    prompt: String,
+    run: String,
+    active: ActiveRuns,
+}
+
 #[derive(Debug)]
 pub struct AntigravityProvider {
     config: AntigravityConfig,
+    active: ActiveRuns,
 }
 
 impl AntigravityProvider {
     #[must_use]
-    pub const fn new(config: AntigravityConfig) -> Self {
-        Self { config }
+    pub fn new(config: AntigravityConfig) -> Self {
+        Self {
+            config,
+            active: ActiveRuns::default(),
+        }
     }
 
-    fn start(
-        &self,
-        model: &ModelName,
-        prompt: &str,
-    ) -> Result<AntigravityEventStream, InformationError> {
+    fn spawn(&self, model: &ModelName) -> Result<SpawnedCli, InformationError> {
         let Ok(api_key) = std::str::from_utf8(self.config.api_key.as_exposed_secret()) else {
             return Err(unavailable());
         };
@@ -122,16 +178,19 @@ impl AntigravityProvider {
         let mut command = Command::new(&self.config.executable);
         command
             .args([
-                "-p",
-                prompt,
+                "--input-format",
+                "stream-json",
                 "--output-format",
-                "json",
+                "stream-json",
+                "--disable-slash-commands",
                 "--model",
                 model.as_str(),
+                "--settings",
+                COLLECTION_SETTINGS,
             ])
             .current_dir(&work_dir)
             .env_clear()
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .process_group(0_i32);
@@ -143,18 +202,45 @@ impl AntigravityProvider {
             remove_dir(&work_dir);
             return Err(unavailable());
         };
-        let Some(stdout) = child.stdout.take() else {
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             kill_group(&mut child);
             remove_dir(&work_dir);
             return Err(unavailable());
         };
-        let pgid = child.id();
+        Ok(SpawnedCli {
+            child,
+            stdin,
+            stdout,
+            work_dir,
+        })
+    }
+
+    fn start(
+        &self,
+        run: &AiRunId,
+        model: &ModelName,
+        prompt: String,
+    ) -> Result<AntigravityEventStream, InformationError> {
+        let mut spawned = self.spawn(model)?;
+        let pgid = spawned.child.id();
+        if let Err(error) = self.active.track(run.as_str(), pgid) {
+            kill_group(&mut spawned.child);
+            remove_dir(&spawned.work_dir);
+            return Err(error);
+        }
+        let running = RunningCli {
+            spawned,
+            prompt,
+            run: String::from(run.as_str()),
+            active: self.active.clone(),
+        };
         let (tx, rx) = mpsc::sync_channel(8_usize);
         let thread = std::thread::Builder::new()
             .name(String::from("antigravity-cli-reader"))
-            .spawn(move || finish_process(stdout, &mut child, &work_dir, &tx));
+            .spawn(move || finish_process(running, &tx));
         if thread.is_err() {
             send_signal(pgid, "KILL");
+            self.active.forget(run.as_str(), pgid);
             return Err(unavailable());
         }
         Ok(AntigravityEventStream {
@@ -162,6 +248,32 @@ impl AntigravityProvider {
             pgid,
             closed: StreamClosed::No,
         })
+    }
+
+    fn probe(&self) -> Result<IsolationCheck, InformationError> {
+        let SpawnedCli {
+            mut child,
+            stdin,
+            stdout,
+            work_dir,
+        } = self.spawn(&self.config.default_model)?;
+        {
+            let _closed = stdin;
+        }
+        let verdict = read_stream(stdout);
+        let exit_ok = match verdict {
+            StreamVerdict::Clean(_) => wait_and_stop(&mut child),
+            StreamVerdict::Rejected(_) | StreamVerdict::Broken => {
+                kill_group(&mut child);
+                false
+            }
+        };
+        remove_dir(&work_dir);
+        match verdict {
+            StreamVerdict::Rejected(failure) => Ok(IsolationCheck::Rejected(failure)),
+            StreamVerdict::Clean(_) if exit_ok => Ok(IsolationCheck::Passed),
+            StreamVerdict::Clean(_) | StreamVerdict::Broken => Err(unavailable()),
+        }
     }
 }
 
@@ -172,9 +284,15 @@ impl AiProvider for AntigravityProvider {
         &self,
         spec: RunSpec,
     ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
-        let prompt = format_run_input(spec.input());
-        let model = self.config.resolve_model(spec.model());
-        std::future::ready(self.start(&model, &prompt))
+        let started = match spec.input() {
+            RunInput::Analysis(_prompt) => Err(unavailable()),
+            RunInput::Collection(query) => self.start(
+                spec.id(),
+                &self.config.resolve_model(spec.model()),
+                format_collection_query(query),
+            ),
+        };
+        std::future::ready(started)
     }
 
     fn resume(
@@ -183,9 +301,15 @@ impl AiProvider for AntigravityProvider {
         history: ChatHistory,
         message: UntrustedText,
     ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
-        let prompt = format_resumed_prompt(&history, &message);
-        let model = self.config.resolve_model(spec.model());
-        std::future::ready(self.start(&model, &prompt))
+        let started = match spec.kind() {
+            RunKind::Analysis => Err(unavailable()),
+            RunKind::Collection => self.start(
+                spec.id(),
+                &self.config.resolve_model(spec.model()),
+                format_resumed_prompt(&history, &message),
+            ),
+        };
+        std::future::ready(started)
     }
 
     fn usage(&self) -> impl Future<Output = Result<AiUsage, InformationError>> + Send {
@@ -194,45 +318,52 @@ impl AiProvider for AntigravityProvider {
 
     fn interrupt(
         &self,
-        _run: &AiRunId,
+        run: &AiRunId,
     ) -> impl Future<Output = Result<(), InformationError>> + Send {
+        self.active.stop(run.as_str());
         std::future::ready(Ok(()))
     }
 
     fn verify_isolation(
         &self,
-        _kind: RunKind,
+        kind: RunKind,
     ) -> impl Future<Output = Result<IsolationCheck, InformationError>> + Send {
-        std::future::ready(Ok(IsolationCheck::Passed))
+        let checked = match kind {
+            RunKind::Analysis => Ok(ANALYSIS_REFUSED),
+            RunKind::Collection => self.probe(),
+        };
+        std::future::ready(checked)
     }
 }
 
 impl AttachableAi for AntigravityProvider {
     fn run_with_mcp(
         &self,
-        spec: RunSpec,
+        _spec: RunSpec,
         _link: McpRunLink,
     ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
-        self.run(spec)
+        std::future::ready(Err(unavailable()))
     }
 
     fn resume_with_mcp(
         &self,
-        spec: RunSpec,
-        history: ChatHistory,
-        message: UntrustedText,
+        _spec: RunSpec,
+        _history: ChatHistory,
+        _message: UntrustedText,
         _link: McpRunLink,
     ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
-        self.resume(spec, history, message)
+        std::future::ready(Err(unavailable()))
     }
 
     fn verify_with_mcp(
         &self,
         _link: McpRunLink,
     ) -> impl Future<Output = Result<IsolationCheck, InformationError>> + Send {
-        self.verify_isolation(RunKind::Analysis)
+        std::future::ready(Ok(ANALYSIS_REFUSED))
     }
 }
+
+const ANALYSIS_REFUSED: IsolationCheck = IsolationCheck::Rejected(IsolationFailure::Tools);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StreamClosed {
@@ -311,27 +442,76 @@ const fn invalid() -> InformationError {
     InformationError::InvalidResponse(ResponseMismatch::Validation)
 }
 
-fn finish_process(
-    stdout: std::process::ChildStdout,
-    child: &mut Child,
-    work_dir: &Path,
-    tx: &mpsc::SyncSender<ReaderMessage>,
-) {
-    let mut raw = Vec::new();
-    let read_result = stdout.take(MAX_OUTPUT_BYTES).read_to_end(&mut raw);
-    let exit_ok = wait_and_stop(child);
-    remove_dir(work_dir);
-    if read_result.is_err() || !exit_ok {
-        let _sent = tx.send(ReaderMessage::Failed(unavailable()));
-        return;
-    }
-    let Ok(text_raw) = String::from_utf8(raw) else {
-        let _sent = tx.send(ReaderMessage::Failed(invalid()));
-        return;
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StreamVerdict {
+    Clean(Option<String>),
+    Rejected(IsolationFailure),
+    Broken,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InitSeen {
+    No,
+    Yes,
+}
+
+fn finish_process(running: RunningCli, tx: &mpsc::SyncSender<ReaderMessage>) {
+    let RunningCli {
+        spawned:
+            SpawnedCli {
+                mut child,
+                stdin,
+                stdout,
+                work_dir,
+            },
+        prompt,
+        run,
+        active,
+    } = running;
+    let verdict = match send_prompt(stdin, &prompt) {
+        Ok(()) => read_stream(stdout),
+        Err(_error) => StreamVerdict::Broken,
     };
-    let Some(body) = extract_response_text(&text_raw) else {
-        let _sent = tx.send(ReaderMessage::Failed(invalid()));
-        return;
+    active.forget(&run, child.id());
+    let settled = match verdict {
+        StreamVerdict::Clean(body) => {
+            if wait_and_stop(&mut child) {
+                StreamVerdict::Clean(body)
+            } else {
+                StreamVerdict::Broken
+            }
+        }
+        StreamVerdict::Rejected(failure) => {
+            kill_group(&mut child);
+            StreamVerdict::Rejected(failure)
+        }
+        StreamVerdict::Broken => {
+            kill_group(&mut child);
+            StreamVerdict::Broken
+        }
+    };
+    remove_dir(&work_dir);
+    report(settled, tx);
+}
+
+fn report(settled: StreamVerdict, tx: &mpsc::SyncSender<ReaderMessage>) {
+    let body = match settled {
+        StreamVerdict::Rejected(failure) => {
+            let _checked = tx.send(ReaderMessage::Event(AiEvent::IsolationChecked(
+                IsolationCheck::Rejected(failure),
+            )));
+            let _sent = tx.send(ReaderMessage::Failed(unavailable()));
+            return;
+        }
+        StreamVerdict::Broken => {
+            let _sent = tx.send(ReaderMessage::Failed(unavailable()));
+            return;
+        }
+        StreamVerdict::Clean(None) => {
+            let _sent = tx.send(ReaderMessage::Failed(invalid()));
+            return;
+        }
+        StreamVerdict::Clean(Some(body)) => body,
     };
     let Ok(delta) = UntrustedText::try_new(&body) else {
         let _sent = tx.send(ReaderMessage::Failed(invalid()));
@@ -352,6 +532,102 @@ fn finish_process(
         return;
     }
     let _sent = tx.send(ReaderMessage::End);
+}
+
+fn send_prompt(mut stdin: ChildStdin, prompt: &str) -> std::io::Result<()> {
+    let message = json!({"event": "user", "message": {"content": prompt}});
+    writeln!(stdin, "{message}")?;
+    stdin.flush()
+}
+
+fn read_stream(stdout: ChildStdout) -> StreamVerdict {
+    let mut init = InitSeen::No;
+    let mut body = None;
+    for line in BufReader::new(stdout.take(MAX_OUTPUT_BYTES)).lines() {
+        let Ok(text) = line else {
+            return StreamVerdict::Broken;
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(&text) else {
+            return StreamVerdict::Broken;
+        };
+        match event.get("event").and_then(Value::as_str) {
+            Some("init") => match check_init(&event) {
+                IsolationCheck::Passed => init = InitSeen::Yes,
+                IsolationCheck::Rejected(failure) => return StreamVerdict::Rejected(failure),
+            },
+            Some("step_update") => {
+                if init == InitSeen::No {
+                    return StreamVerdict::Rejected(IsolationFailure::PermissionMode);
+                }
+                if step_breaks_isolation(&event) {
+                    return StreamVerdict::Rejected(IsolationFailure::Tools);
+                }
+            }
+            Some("result") => {
+                if init == InitSeen::No {
+                    return StreamVerdict::Rejected(IsolationFailure::PermissionMode);
+                }
+                let Some(answer) = result_text(&event) else {
+                    return StreamVerdict::Broken;
+                };
+                body = Some(answer);
+            }
+            Some(_) | None => {}
+        }
+    }
+    match init {
+        InitSeen::Yes => StreamVerdict::Clean(body),
+        InitSeen::No => StreamVerdict::Broken,
+    }
+}
+
+fn check_init(event: &Value) -> IsolationCheck {
+    let Some(init) = event.get("init") else {
+        return IsolationCheck::Rejected(IsolationFailure::PermissionMode);
+    };
+    if init.get("permission_mode").and_then(Value::as_str) != Some(REQUIRED_PERMISSION_MODE) {
+        return IsolationCheck::Rejected(IsolationFailure::PermissionMode);
+    }
+    if init.get("tools").and_then(Value::as_array).is_none() {
+        return IsolationCheck::Rejected(IsolationFailure::Tools);
+    }
+    IsolationCheck::Passed
+}
+
+fn step_breaks_isolation(event: &Value) -> bool {
+    let Some(step) = event.get("step_update") else {
+        return true;
+    };
+    if step.get("subagent_info").is_some() {
+        return true;
+    }
+    if step.get("step_type").and_then(Value::as_str) != Some("tool") {
+        return false;
+    }
+    if step.get("state").and_then(Value::as_str) != Some("DONE") {
+        return false;
+    }
+    step.get("tool_name")
+        .and_then(Value::as_str)
+        .is_none_or(|tool| !COLLECTION_TOOLS.contains(&tool))
+}
+
+fn result_text(event: &Value) -> Option<String> {
+    let result = event.get("result")?;
+    if result.get("status").and_then(Value::as_str) != Some("SUCCESS") {
+        return None;
+    }
+    let answered = result
+        .get("response")
+        .and_then(Value::as_str)
+        .is_some_and(|text| !text.trim().is_empty());
+    if !answered {
+        return None;
+    }
+    extract_response_text(&result.to_string())
 }
 
 fn extract_response_text(raw: &str) -> Option<String> {
@@ -457,13 +733,6 @@ fn send_signal(pgid: u32, signal: &str) {
         .status();
     match outcome {
         Ok(_) | Err(_) => {}
-    }
-}
-
-fn format_run_input(input: &RunInput) -> String {
-    match input {
-        RunInput::Analysis(prompt) => String::from(prompt.as_str()),
-        RunInput::Collection(query) => format_collection_query(query),
     }
 }
 

@@ -77,3 +77,35 @@ fn only_tasks_the_user_chose_override_runs_and_purposes_map_to_tasks() {
         assert_eq!(AiTask::for_purpose(purpose), task, "{purpose:?}");
     }
 }
+
+#[test]
+fn antigravity_models_fit_only_the_collection_task() {
+    for task in AiTask::ALL {
+        let expected = match task {
+            AiTask::Collection => super::TaskModelFit::Allowed,
+            AiTask::Chat
+            | AiTask::Estimate
+            | AiTask::DeepResearch
+            | AiTask::Briefing
+            | AiTask::NewsSummary => super::TaskModelFit::Refused,
+        };
+        assert_eq!(
+            AiModelChoice::GeminiNeon.fit_for(task),
+            expected,
+            "{task:?}"
+        );
+        for model in [
+            AiModelChoice::Opus,
+            AiModelChoice::Sonnet,
+            AiModelChoice::Haiku,
+            AiModelChoice::GptSol,
+            AiModelChoice::GptLuna,
+        ] {
+            assert_eq!(
+                model.fit_for(task),
+                super::TaskModelFit::Allowed,
+                "{model:?} {task:?}"
+            );
+        }
+    }
+}

@@ -143,3 +143,52 @@ fn task_budget_and_config_changes_are_saved_applied_and_validated() {
     let cleared = tauri::async_runtime::block_on(choose_config_dir(&ai, None)).expect("기본 위치");
     assert_eq!(cleared.claude_config_dir, None);
 }
+
+#[test]
+fn antigravity_model_is_saved_only_for_the_collection_task() {
+    let ai = state(Arc::new(FakeControls::default()));
+    for refused in [
+        UiAiTask::Chat,
+        UiAiTask::Estimate,
+        UiAiTask::DeepResearch,
+        UiAiTask::Briefing,
+        UiAiTask::NewsSummary,
+    ] {
+        let outcome = tauri::async_runtime::block_on(choose_task_model(
+            &ai,
+            UiTaskSettingInput {
+                task: refused,
+                model: UiAiModel::GeminiNeon,
+                effort: UiAiEffort::Low,
+            },
+        ));
+        assert_eq!(
+            outcome.map(|_view| ()).map_err(|failure| failure.kind),
+            Err(IpcErrorKind::UserFixable),
+            "{refused:?}"
+        );
+    }
+    let untouched = tauri::async_runtime::block_on(super::load_ai_settings(&ai)).expect("불러오기");
+    assert!(
+        untouched
+            .tasks
+            .iter()
+            .all(|row| row.model != UiAiModel::GeminiNeon),
+        "거부한 선택은 저장하지 않는다"
+    );
+    let collected = tauri::async_runtime::block_on(choose_task_model(
+        &ai,
+        UiTaskSettingInput {
+            task: UiAiTask::Collection,
+            model: UiAiModel::GeminiNeon,
+            effort: UiAiEffort::Low,
+        },
+    ))
+    .expect("수집");
+    let row = collected
+        .tasks
+        .iter()
+        .find(|row| row.task == UiAiTask::Collection)
+        .expect("수집 행");
+    assert_eq!(row.model, UiAiModel::GeminiNeon);
+}

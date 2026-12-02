@@ -6,7 +6,7 @@ import type { AiChange } from "../model";
 import {
   effortChoices,
   inputOf,
-  modelChoices,
+  modelChoicesFor,
   pickEffort,
   pickModel,
 } from "./choices";
@@ -24,7 +24,7 @@ const TaskRow = (props: {
       <Inline gap="space-3" wrap="wrap">
         <Select
           label={aiText("ai.modelHeader", "ko")}
-          options={modelChoices}
+          options={modelChoicesFor(props.row.task, props.row.model)}
           value={model}
           onChange={(value): void => {
             const picked = pickModel(value);
