@@ -731,6 +731,7 @@ pub use collect_feed::{
     feed_data_source,
 };
 
+mod briefing_change;
 mod briefing_context;
 pub use briefing_context::HoldingsBriefingContext;
 mod briefing_market;
