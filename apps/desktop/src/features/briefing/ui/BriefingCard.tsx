@@ -1,17 +1,19 @@
 import type { ReactElement } from "react";
 import { Card, EmptyState, Page, Skeleton, Stack } from "../../../shared/ds";
 import type {
+  BriefingKind,
   BriefingSummary,
   JobRunClient,
   ScreenSources,
 } from "../../../shared/ipc";
 import { briefingText } from "../messages";
-import type { BriefingActivity } from "../model/activity";
+import type { ActivityScope, BriefingActivity } from "../model/activity";
 import {
   useBriefingActivity,
   useBriefings,
   useOpenSource,
 } from "../model/briefings";
+import { useBriefingRuns, type BriefingRun } from "../model/runs";
 import { Empty, Summary } from "./BriefingSummary";
 import { BriefingView, type BriefingLayout } from "./BriefingView";
 
@@ -54,11 +56,13 @@ const SessionCards = ({
   past,
   layout,
   activity,
+  runOf,
   openSource,
   openHistory,
 }: {
   readonly latest: BriefingSummary;
-  readonly activity: BriefingActivity;
+  readonly activity: (scope: ActivityScope) => BriefingActivity;
+  readonly runOf: (kind: BriefingKind) => BriefingRun;
   readonly past: readonly BriefingSummary[];
   readonly layout: BriefingLayout;
   readonly openSource: ReturnType<typeof useOpenSource>;
@@ -69,7 +73,8 @@ const SessionCards = ({
       <BriefingView
         layout={layout}
         briefing={latest}
-        activity={activity}
+        activity={activity(latest.kind)}
+        run={runOf(latest.kind)}
         onOpenSource={openSource}
         onOpenHistory={past.length === 0 ? undefined : openHistory}
       />
@@ -77,6 +82,8 @@ const SessionCards = ({
         <BriefingView
           key={briefing.id}
           briefing={briefing}
+          activity={activity(briefing.kind)}
+          run={runOf(briefing.kind)}
           onOpenSource={openSource}
           onOpenHistory={undefined}
         />
@@ -87,31 +94,38 @@ const SessionCards = ({
 
 export const BriefingCard = (props: {
   readonly load: Load;
-  readonly activity: JobRunClient["load"];
+  readonly jobs: JobRunClient;
   readonly presentation?: "summary" | "full";
   readonly onOpenHistory: () => void;
   readonly layout?: BriefingLayout;
 }): ReactElement => {
   const briefings = useBriefings(props.load, "latest");
-  const activity = useBriefingActivity(props.activity);
+  const activity = useBriefingActivity(props.jobs.load);
+  const runOf = useBriefingRuns(props.jobs);
+  const emptyRun = runOf("morning");
   const openSource = useOpenSource();
   const layout = props.layout ?? "flow";
   switch (briefings.view.status) {
     case "loading":
       return <Loading layout={layout} />;
     case "empty":
-      return <Empty layout={layout} activity={activity("any")} />;
+      return (
+        <Empty layout={layout} activity={activity("any")} run={emptyRun} />
+      );
     case "error":
       return <Failed retry={briefings.retry} layout={layout} />;
     case "ready": {
       const latest = briefings.view.data.latest;
       if (latest === undefined)
-        return <Empty layout={layout} activity={activity("any")} />;
+        return (
+          <Empty layout={layout} activity={activity("any")} run={emptyRun} />
+        );
       if (props.presentation === "summary")
         return (
           <Summary
             latest={latest}
             activity={activity(latest.kind)}
+            run={runOf(latest.kind)}
             layout={layout}
             openSource={openSource}
             open={props.onOpenHistory}
@@ -122,7 +136,8 @@ export const BriefingCard = (props: {
           latest={latest}
           past={briefings.view.data.past}
           layout={layout}
-          activity={activity(latest.kind)}
+          activity={activity}
+          runOf={runOf}
           openSource={openSource}
           openHistory={props.onOpenHistory}
         />
