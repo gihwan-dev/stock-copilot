@@ -1,0 +1,24 @@
+{
+  "jobs": [
+    {
+      "job": "holdings",
+      "activity": "idle",
+      "manual_run": "unavailable"
+    },
+    {
+      "job": "estimates",
+      "activity": "running",
+      "manual_run": "available"
+    },
+    {
+      "job": "morning-briefing",
+      "activity": "queued",
+      "manual_run": "available"
+    },
+    {
+      "job": "pre-us-market-check",
+      "activity": "idle",
+      "manual_run": "available"
+    }
+  ]
+}

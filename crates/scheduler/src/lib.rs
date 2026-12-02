@@ -1,3 +1,4 @@
+mod activity;
 mod ai_queue;
 mod briefing_jobs;
 mod code_jobs;
@@ -11,6 +12,7 @@ mod schedule_time;
 mod sync_jobs;
 mod types;
 
+pub use activity::{JobActivity, JobActivityBoard, ManualRunRequest};
 pub use ai_queue::{AiJobQueue, AiQueueAdmission, AiQueueError, DisabledAiJobQueue};
 pub use briefing_jobs::{
     BriefingJob, BriefingPort, BriefingRunResult, EstimateCycleJob, EstimateCyclePort,
@@ -52,6 +54,8 @@ pub use types::{
     MissedPolicy, ScheduleRule, ScheduledJobId, StartupPolicy, TickReport,
 };
 
+#[cfg(test)]
+mod activity_tests;
 #[cfg(test)]
 mod briefing_jobs_tests;
 #[cfg(test)]

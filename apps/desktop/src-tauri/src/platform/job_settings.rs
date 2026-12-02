@@ -4,9 +4,10 @@ use application::{
     JobRunResult, JobScheduleStore, JobSummary, JobSwitch, SavedJobSchedule, SystemPortError,
 };
 use scheduler::{
-    AiJobQueue, JobEnablement, JobError, JobExecutionRecord, JobRecordSink, JobRunOutcome,
-    JobScheduleChange, JobScheduleSettingsRepository, JobStatusSnapshot, KstTimeOfDay,
-    ScheduleRestoreReport, ScheduleSettings, ScheduleSettingsError, ScheduledJobId,
+    AiJobQueue, JobActivity, JobEnablement, JobError, JobExecutionRecord, JobRecordSink,
+    JobRunOutcome, JobScheduleChange, JobScheduleSettingsRepository, JobStatusSnapshot,
+    KstTimeOfDay, ManualRunRequest, ScheduleRestoreReport, ScheduleSettings, ScheduleSettingsError,
+    ScheduledJobId,
 };
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
@@ -124,15 +125,30 @@ impl<S: JobScheduleStore> JobScheduleSettingsRepository for AppJobSchedules<S> {
     }
 }
 
-#[derive(Debug, Clone)]
+pub type ActivityNotice = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Clone)]
 pub struct QueuedJobRecords {
     sender: mpsc::UnboundedSender<JobExecutionRecord>,
+    notice: ActivityNotice,
+}
+
+impl Debug for QueuedJobRecords {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueuedJobRecords").finish_non_exhaustive()
+    }
 }
 
 impl JobRecordSink for QueuedJobRecords {
     fn record(&self, record: &JobExecutionRecord) {
         crate::diagnostics_log::record(&application::DiagnosticEvent::Job(job_diagnosis(record)));
-        let _queued = self.sender.send(record.clone());
+        if self.sender.send(record.clone()).is_err() {
+            (self.notice)();
+        }
+    }
+
+    fn started(&self, _id: ScheduledJobId) {
+        (self.notice)();
     }
 }
 
@@ -164,15 +180,25 @@ pub fn job_diagnosis(record: &JobExecutionRecord) -> application::JobDiagnosis {
 pub fn job_record_queue<S: JobScheduleStore + 'static>(
     store: Arc<S>,
 ) -> (QueuedJobRecords, tauri::async_runtime::JoinHandle<()>) {
+    job_record_queue_with_notice(store, Arc::new(|| {}))
+}
+
+#[must_use]
+pub fn job_record_queue_with_notice<S: JobScheduleStore + 'static>(
+    store: Arc<S>,
+    notice: ActivityNotice,
+) -> (QueuedJobRecords, tauri::async_runtime::JoinHandle<()>) {
     let (sender, mut receiver) = mpsc::unbounded_channel::<JobExecutionRecord>();
+    let written = Arc::clone(&notice);
     let writer = tauri::async_runtime::spawn(async move {
         while let Some(record) = receiver.recv().await {
             if let Ok(entry) = to_run_entry(&record) {
                 let _written = store.append_run(&entry).await;
             }
+            written();
         }
     });
-    (QueuedJobRecords { sender }, writer)
+    (QueuedJobRecords { sender, notice }, writer)
 }
 
 pub trait ScheduleControl: Send + Sync {
@@ -188,6 +214,12 @@ pub trait ScheduleControl: Send + Sync {
         &self,
         job: ScheduledJobId,
     ) -> BoxFuture<'_, Result<Vec<JobRunEntry>, SystemPortError>>;
+    fn job_activity(&self) -> Vec<(ScheduledJobId, JobActivity)> {
+        Vec::new()
+    }
+    fn request_run(&self, _job: ScheduledJobId) -> ManualRunRequest {
+        ManualRunRequest::UnknownJob
+    }
 }
 
 pub struct SettingsControl<C: Clock, Q: AiJobQueue, S> {
@@ -238,6 +270,14 @@ where
         job: ScheduledJobId,
     ) -> BoxFuture<'_, Result<Vec<JobRunEntry>, SystemPortError>> {
         Box::pin(async move { self.store.recent_runs(&job_code(job)?).await })
+    }
+
+    fn job_activity(&self) -> Vec<(ScheduledJobId, JobActivity)> {
+        self.settings.job_activity()
+    }
+
+    fn request_run(&self, job: ScheduledJobId) -> ManualRunRequest {
+        self.settings.request_run(job)
     }
 }
 

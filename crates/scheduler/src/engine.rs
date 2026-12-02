@@ -1,3 +1,4 @@
+use crate::activity::{JobActivity, JobActivityBoard, ManualRunRequest};
 use crate::ai_queue::{AiJobQueue, AiQueueAdmission};
 use crate::market_hours::{DueBound, MarketCalendarSource, NoMarketCalendar, market_due};
 use crate::registry::{JobRegistry, ScheduledJob};
@@ -44,9 +45,19 @@ impl SchedulerWakeSignal {
 pub struct JobTriggers {
     sender: mpsc::UnboundedSender<ScheduledJobId>,
     wake: Arc<SchedulerWakeSignal>,
+    activity: Arc<JobActivityBoard>,
 }
 
 impl JobTriggers {
+    #[must_use]
+    pub fn request(&self, id: ScheduledJobId) -> ManualRunRequest {
+        let outcome = self.activity.request(id);
+        if outcome == ManualRunRequest::Accepted {
+            self.wake.wake();
+        }
+        outcome
+    }
+
     pub fn trigger(&self, id: ScheduledJobId) {
         if let Err(_closed) = self.sender.send(id) {
             return;
@@ -196,6 +207,7 @@ pub struct Scheduler<C: Clock, Q: AiJobQueue> {
     trigger_inbox: Mutex<mpsc::UnboundedReceiver<ScheduledJobId>>,
     calendars: Arc<dyn MarketCalendarSource>,
     records: Arc<dyn JobRecordSink>,
+    activity: Arc<JobActivityBoard>,
     startup: Timestamp,
 }
 
@@ -264,6 +276,7 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
             );
         }
         let wake = Arc::new(SchedulerWakeSignal::new());
+        let activity = Arc::new(JobActivityBoard::new(entries.keys().copied()));
         let (sender, receiver) = mpsc::unbounded_channel();
         Ok(Self {
             clock,
@@ -273,11 +286,13 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
             triggers: Arc::new(JobTriggers {
                 sender,
                 wake: Arc::clone(&wake),
+                activity: Arc::clone(&activity),
             }),
             trigger_inbox: Mutex::new(receiver),
             wake,
             calendars,
             records,
+            activity,
             startup: started_at,
         })
     }
@@ -311,6 +326,16 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
     #[must_use]
     pub fn triggers(&self) -> Arc<JobTriggers> {
         Arc::clone(&self.triggers)
+    }
+
+    #[must_use]
+    pub fn job_activity(&self) -> Vec<(ScheduledJobId, JobActivity)> {
+        self.activity.snapshot()
+    }
+
+    #[must_use]
+    pub fn request_run(&self, id: ScheduledJobId) -> ManualRunRequest {
+        self.triggers.request(id)
     }
 
     #[must_use]
@@ -402,6 +427,10 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
         let states = self.states.lock().await;
         let mut due = Vec::new();
         for (id, state) in &*states {
+            if self.activity.activity_of(*id) == Some(JobActivity::Queued) {
+                due.push((*id, state.config, now));
+                continue;
+            }
             if state.config.enabled == JobEnablement::Disabled {
                 continue;
             }
@@ -440,6 +469,8 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
         {
             return deferred;
         }
+        self.activity.set(id, JobActivity::Running);
+        self.records.started(id);
         let outcome = self.execute_registered_job(id, now).await;
         if config.kind == JobKind::AiBackground {
             let released = self.ai_queue.release_background_slot(id, now).await;
@@ -478,6 +509,7 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
             outcome: JobRunOutcome::DeferredByAiQueue { resumes_at },
         };
         self.record_deferred(id, resumes_at, record.clone()).await;
+        self.activity.set(id, JobActivity::Idle);
         self.records.record(&record);
         Some(record)
     }
@@ -489,6 +521,7 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
     ) -> JobExecutionRecord {
         self.finish_job_cycle(record.id, config, record.evaluated_at, record.clone())
             .await;
+        self.activity.set(record.id, JobActivity::Idle);
         self.records.record(&record);
         record
     }
@@ -539,6 +572,7 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
 
 pub trait JobRecordSink: Send + Sync {
     fn record(&self, record: &JobExecutionRecord);
+    fn started(&self, _id: ScheduledJobId) {}
 }
 
 #[derive(Debug, Default, Clone, Copy)]

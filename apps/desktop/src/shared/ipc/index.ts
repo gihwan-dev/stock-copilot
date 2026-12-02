@@ -222,6 +222,15 @@ export {
   type DataRunOutcome,
   type DataStatusView,
 } from "./data-status-call";
+export {
+  activityRefreshMs,
+  coreJobRuns,
+  type ActivityRefreshMs,
+  type JobActivityView,
+  type JobRunClient,
+  type ManualRun,
+  type ManualRunReceipt,
+} from "./job-activity-call";
 export { getScorecard } from "./scorecard-call";
 export { getTransactions } from "./transactions-call";
 export { getThesis } from "./thesis-call";

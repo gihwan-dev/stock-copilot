@@ -22,7 +22,7 @@ pub enum DataStatusScope {
     Current,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
 pub enum UiDataJob {
     #[serde(rename = "holdings")]
     Holdings,
@@ -79,6 +79,22 @@ pub const fn data_job(id: ScheduledJobId) -> Option<UiDataJob> {
         | ScheduledJobId::NewsRetention
         | ScheduledJobId::TossSpecWatch
         | ScheduledJobId::IntradayWatch => None,
+    }
+}
+
+#[must_use]
+pub const fn scheduled_job(job: UiDataJob) -> ScheduledJobId {
+    match job {
+        UiDataJob::Holdings => ScheduledJobId::PortfolioSync,
+        UiDataJob::Transactions => ScheduledJobId::TransactionsSync,
+        UiDataJob::DailyValuation => ScheduledJobId::DailyValuationSnapshot,
+        UiDataJob::Estimates => ScheduledJobId::EstimateCycle,
+        UiDataJob::KrScoring => ScheduledJobId::EstimateResolution,
+        UiDataJob::UsScoring => ScheduledJobId::UsEstimateResolution,
+        UiDataJob::MorningBriefing => ScheduledJobId::MorningBriefing,
+        UiDataJob::ClosingReview => ScheduledJobId::ClosingReview,
+        UiDataJob::PreUsMarketCheck => ScheduledJobId::PreUsMarketCheck,
+        UiDataJob::Backup => ScheduledJobId::DailyBackup,
     }
 }
 

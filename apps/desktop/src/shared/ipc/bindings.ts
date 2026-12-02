@@ -139,6 +139,14 @@ export const commands = {
     typedError<UiDataStatusView_Serialize, IpcError>(
       __TAURI_INVOKE("get_data_status", { request }),
     ),
+  getJobActivity: (request: GetJobActivityRequest) =>
+    typedError<UiJobActivityView, IpcError>(
+      __TAURI_INVOKE("get_job_activity", { request }),
+    ),
+  runDataJob: (request: RunDataJobRequest) =>
+    typedError<UiManualRunReceipt, IpcError>(
+      __TAURI_INVOKE("run_data_job", { request }),
+    ),
   getPerformance: (request: GetPerformanceRequest) =>
     typedError<UiPerformanceView_Serialize, IpcError>(
       __TAURI_INVOKE("get_performance", { request }),
@@ -744,6 +752,10 @@ export type GetInstrumentsRequest = {
   scope: InstrumentsScope;
 };
 
+export type GetJobActivityRequest = {
+  scope: JobActivityScope;
+};
+
 export type GetJobSchedulesRequest = {
   scope: JobSchedulesScope;
 };
@@ -824,6 +836,8 @@ export type IpcSyncError_Serialize = {
   kind: IpcErrorKind;
   reason: IpcFailureReason | null;
 };
+
+export type JobActivityScope = "current";
 
 export type JobSchedulesScope = "ai";
 
@@ -949,6 +963,10 @@ export type ResubscribeChatTurnResponse = {
 };
 
 export type RiskSettingsScope = "current";
+
+export type RunDataJobRequest = {
+  job: UiDataJob;
+};
 
 export type SaveInvestorProfileRequest = {
   draft: UiProfileDraft;
@@ -2311,7 +2329,8 @@ export type UiEvent =
       SourceStatusChanged?: never;
       ThesisUpdated?: never;
     })
-  | "ShowDataStatus";
+  | "ShowDataStatus"
+  | "JobActivityChanged";
 
 export type UiExcludableType = "etf" | "etn" | "preferred" | "spac" | "reit";
 
@@ -2465,6 +2484,18 @@ export type UiInterval = "1" | "2" | "5" | "10" | "15" | "30" | "60";
 export type UiIssueKind =
   "over-limit" | "holdings-below-minimum" | "cash-below-floor";
 
+export type UiJobActivity = "idle" | "queued" | "running";
+
+export type UiJobActivityRow = {
+  job: UiDataJob;
+  activity: UiJobActivity;
+  manual_run: UiManualRun;
+};
+
+export type UiJobActivityView = {
+  jobs: UiJobActivityRow[];
+};
+
 export type UiJobRun = {
   at: string;
   outcome: UiJobRunOutcome;
@@ -2518,6 +2549,15 @@ export type UiKstTime = {
 };
 
 export type UiLimitSource = "user-setting" | "app-default";
+
+export type UiManualRun = "available" | "unavailable";
+
+export type UiManualRunOutcome = "started" | "already-active";
+
+export type UiManualRunReceipt = {
+  job: UiDataJob;
+  outcome: UiManualRunOutcome;
+};
 
 export type UiMarket = "Kr" | "Us";
 

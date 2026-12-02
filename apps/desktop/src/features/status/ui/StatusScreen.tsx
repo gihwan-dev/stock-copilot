@@ -13,6 +13,7 @@ import {
 import type {
   DataStatusView,
   IpcFailure,
+  JobRunClient,
   ScreenSources,
   StatusView,
 } from "../../../shared/ipc";
@@ -66,12 +67,13 @@ const AiCard = (props: { readonly view: StatusView }): ReactElement => (
 const StatusReady = (props: {
   readonly view: StatusView;
   readonly loadData: LoadData;
+  readonly jobs: JobRunClient;
 }): ReactElement => (
   <Stack gap="space-4">
     <Text variant="body-sm" tone="ink-muted">
       {statusText("intro", "ko")}
     </Text>
-    <DataStatusCard load={props.loadData} />
+    <DataStatusCard load={props.loadData} jobs={props.jobs} />
     <AiCard view={props.view} />
     <UsageCard usage={props.view.aiUsage} />
     <SourcesCard sources={props.view.sources} />
@@ -82,6 +84,7 @@ const StatusReady = (props: {
 const StatusBody = (props: {
   readonly load: ScreenSources["status"];
   readonly loadData: LoadData;
+  readonly jobs: JobRunClient;
 }): ReactElement => {
   const status = useStatus(props.load);
   switch (status.view.status) {
@@ -105,13 +108,20 @@ const StatusBody = (props: {
         />
       );
     case "ready":
-      return <StatusReady view={status.view.data} loadData={props.loadData} />;
+      return (
+        <StatusReady
+          view={status.view.data}
+          loadData={props.loadData}
+          jobs={props.jobs}
+        />
+      );
   }
 };
 
 export const StatusScreen = (props: {
   readonly load: ScreenSources["status"];
   readonly loadData: LoadData;
+  readonly jobs: JobRunClient;
   readonly onBack: () => void;
 }): ReactElement => (
   <Page
@@ -121,6 +131,6 @@ export const StatusScreen = (props: {
       onPress: props.onBack,
     }}
   >
-    <StatusBody load={props.load} loadData={props.loadData} />
+    <StatusBody load={props.load} loadData={props.loadData} jobs={props.jobs} />
   </Page>
 );

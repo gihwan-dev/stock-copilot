@@ -1,3 +1,4 @@
+use crate::activity::{JobActivity, ManualRunRequest};
 use crate::ai_queue::AiJobQueue;
 use crate::engine::Scheduler;
 use crate::types::{
@@ -85,6 +86,16 @@ impl<C: Clock, Q: AiJobQueue, R: JobScheduleSettingsRepository> ScheduleSettings
 
     pub async fn job_status(&self) -> Vec<JobStatusSnapshot> {
         self.scheduler.status_snapshots().await
+    }
+
+    #[must_use]
+    pub fn job_activity(&self) -> Vec<(ScheduledJobId, JobActivity)> {
+        self.scheduler.job_activity()
+    }
+
+    #[must_use]
+    pub fn request_run(&self, id: ScheduledJobId) -> ManualRunRequest {
+        self.scheduler.request_run(id)
     }
 
     pub async fn configurable_jobs(&self) -> Vec<JobStatusSnapshot> {

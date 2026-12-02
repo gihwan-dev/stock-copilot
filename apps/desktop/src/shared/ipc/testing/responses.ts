@@ -221,6 +221,14 @@ export const responses = {
       },
     ],
   },
+  getJobActivity: {
+    jobs: [
+      { activity: "idle", job: "holdings", manual_run: "unavailable" },
+      { activity: "running", job: "estimates", manual_run: "available" },
+      { activity: "queued", job: "morning-briefing", manual_run: "available" },
+      { activity: "idle", job: "pre-us-market-check", manual_run: "available" },
+    ],
+  },
   getJobSchedules: {
     jobs: [
       {
@@ -563,6 +571,7 @@ export const responses = {
     state: "Finished",
     turn_id: "turn-1",
   },
+  runDataJob: { job: "estimates", outcome: "started" },
   saveInvestorProfile: { kind: "declined", rejection: "none" },
   saveOrderSettings: { kind: "unavailable", rejection: "none" },
   searchInstruments: {

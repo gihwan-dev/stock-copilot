@@ -28,7 +28,8 @@ type StatusEventKind =
   | "SelfCheckChanged"
   | "BrokerConnectionChanged"
   | "AiBudgetChanged"
-  | "CollectionFinished";
+  | "CollectionFinished"
+  | "JobActivityChanged";
 type ActivityEventKind =
   | "DisclosureArrived"
   | "DisclosureTriggerRecorded"
@@ -114,6 +115,7 @@ const unitEvents: ReadonlyMap<string, CoreUiEvent> = new Map<
   unitEntry({ category: "status", kind: "SelfCheckChanged" }),
   unitEntry({ category: "status", kind: "BrokerConnectionChanged" }),
   unitEntry({ category: "status", kind: "AiBudgetChanged" }),
+  unitEntry({ category: "status", kind: "JobActivityChanged" }),
   unitEntry({ category: "navigation", kind: "ShowDataStatus" }),
 ]);
 
