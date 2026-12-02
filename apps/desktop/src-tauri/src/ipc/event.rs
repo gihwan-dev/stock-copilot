@@ -242,6 +242,7 @@ pub enum UiEvent {
     AiCommandApplied(String),
     AiApprovalRequested(String),
     ShowDataStatus,
+    JobActivityChanged,
 }
 
 fn proposal_key(id: &domain::ProposalId) -> String {

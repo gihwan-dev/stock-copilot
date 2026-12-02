@@ -10,7 +10,9 @@ const catalog = {
   open: { ko: "상세 보기" as UiText },
   addLabel: { ko: "관심 종목 추가 (종목 코드)" as UiText },
   addAction: { ko: "추가" as UiText },
-  addInvalid: { ko: "종목 코드 6자리를 넣어 주세요." as UiText },
+  addInvalid: {
+    ko: "종목 코드 6자리를 넣어 주세요. 미국 종목은 티커(예: AAPL)를 넣어 주세요." as UiText,
+  },
   addFailed: { ko: "지금은 추가하지 못했어요. 다시 시도해 주세요." as UiText },
   removeAction: { ko: "관심 종목에서 빼기" as UiText },
   detailLoading: { ko: "종목 정보를 불러오는 중이에요" as UiText },

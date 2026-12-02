@@ -26,6 +26,7 @@ const plans = {
     scope: "keys",
     keys: [queryKeys.selfCheck, queryKeys.status, queryKeys.settings],
   },
+  jobs: { scope: "keys", keys: [queryKeys.status] },
   activity: { scope: "keys", keys: [] },
   briefing: { scope: "keys", keys: [queryKeys.briefings] },
   navigation: { scope: "keys", keys: [] },

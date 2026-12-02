@@ -3,6 +3,7 @@ export const responses = {
   appVersion: { version: "0.1.0" },
   backupNow: { status: "backed-up" },
   cancelChatTurn: { outcome: "NotRunning", turn_id: "turn-1" },
+  cancelDataJob: { job: "estimates", outcome: "cancelled" },
   checkTossConnection: { state: "connected" },
   copyText: { status: "copied" },
   createChatSession: { session_id: "session-new", title: null },
@@ -219,6 +220,14 @@ export const responses = {
         symbol: "000660",
         today: null,
       },
+    ],
+  },
+  getJobActivity: {
+    jobs: [
+      { activity: "idle", job: "holdings", manual_run: "unavailable" },
+      { activity: "running", job: "estimates", manual_run: "available" },
+      { activity: "queued", job: "morning-briefing", manual_run: "available" },
+      { activity: "idle", job: "pre-us-market-check", manual_run: "available" },
     ],
   },
   getJobSchedules: {
@@ -563,6 +572,7 @@ export const responses = {
     state: "Finished",
     turn_id: "turn-1",
   },
+  runDataJob: { job: "estimates", outcome: "accepted" },
   saveInvestorProfile: { kind: "declined", rejection: "none" },
   saveOrderSettings: { kind: "unavailable", rejection: "none" },
   searchInstruments: {

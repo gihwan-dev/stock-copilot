@@ -2,7 +2,8 @@ use crate::platform::background::{BackgroundRuntime, CollectorWorker, IdleCollec
 use crate::platform::collector::{CollectorFeeds, app_collector};
 use crate::platform::intraday::IntradayWatchSlot;
 use crate::platform::job_settings::{
-    AppJobSchedules, ScheduleIpcState, SettingsControl, job_record_queue,
+    ActivityNotice, AppJobSchedules, ScheduleIpcState, SettingsControl,
+    job_record_queue_with_notice,
 };
 use crate::platform::scheduled_ports::{AppSpecWatch, AppStoredJobs};
 use crate::ports::{PortTypes, Ports};
@@ -123,7 +124,7 @@ pub fn start_background<R: Runtime, P: PortTypes>(app: &App<R>) -> SchedulingSta
     let stored = app
         .try_state::<Arc<SqliteRepositories>>()
         .map(|state| state.as_ref().clone());
-    let Ok(built) = build_scheduler(&ports, registry, stored.as_ref()) else {
+    let Ok(built) = build_scheduler(app, &ports, registry, stored.as_ref()) else {
         return SchedulingStart::InvalidSchedule;
     };
     let scheduler = Arc::new(built);
@@ -141,16 +142,27 @@ pub fn start_background<R: Runtime, P: PortTypes>(app: &App<R>) -> SchedulingSta
     SchedulingStart::Started
 }
 
+fn activity_notice<R: Runtime>(app: AppHandle<R>) -> ActivityNotice {
+    Arc::new(move || {
+        let _sent = crate::ipc::event_bridge::UiEventBridge::new(app.clone())
+            .emit_ui_event(&crate::ipc::event::UiEvent::JobActivityChanged);
+    })
+}
+
 type PortScheduler<P> = Scheduler<<P as PortTypes>::Clock, <P as PortTypes>::AiJobQueue>;
 
-fn build_scheduler<P: PortTypes>(
+fn build_scheduler<R: Runtime, P: PortTypes>(
+    app: &App<R>,
     ports: &Ports<P>,
     registry: JobRegistry,
     stored: Option<&SqliteRepositories>,
 ) -> Result<PortScheduler<P>, scheduler::ScheduleTimeError> {
     match stored {
         Some(repositories) => {
-            let (records, _writer) = job_record_queue(Arc::new(repositories.clone()));
+            let (records, _writer) = job_record_queue_with_notice(
+                Arc::new(repositories.clone()),
+                activity_notice(app.handle().clone()),
+            );
             Scheduler::with_options(
                 Arc::clone(&ports.clock),
                 Arc::clone(&ports.ai_jobs),

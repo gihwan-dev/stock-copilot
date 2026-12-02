@@ -2,6 +2,7 @@ add_watchlist
 app_version
 backup_now
 cancel_chat_turn
+cancel_data_job
 check_toss_connection
 copy_text
 create_chat_session
@@ -16,6 +17,7 @@ get_dashboard_research
 get_data_status
 get_instrument_detail
 get_instruments
+get_job_activity
 get_job_schedules
 get_news_settings
 get_performance
@@ -37,6 +39,7 @@ remove_watchlist
 request_order_approval
 restart_to_update
 resubscribe_chat_turn
+run_data_job
 save_investor_profile
 save_order_settings
 search_instruments

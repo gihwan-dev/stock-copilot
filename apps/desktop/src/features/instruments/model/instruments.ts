@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   openExternal,
+  parseInputTicker,
   toScreenState,
   type InstrumentDetailView,
   type InstrumentListView,
@@ -10,7 +11,6 @@ import {
   type WatchlistChange,
 } from "../../../shared/ipc";
 import {
-  parseTicker,
   queryKeys,
   screenKeys,
   type EntityId,
@@ -120,7 +120,7 @@ export const useWatchlistActions = (
   const refresh = useRefresh();
   const add = useMutation({
     mutationFn: async (input: InputValue) => {
-      const ticker = parseTicker(input);
+      const ticker = parseInputTicker(input);
       if (ticker.kind === "err") return "invalid" as const;
       const result = await sources.addWatchlist(ticker.value);
       return result.kind === "ok" ? result.value : ("failed" as const);

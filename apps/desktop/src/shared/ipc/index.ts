@@ -194,6 +194,16 @@ export {
   type DataJobStatus,
   type DataStatusView,
 } from "./data-status-call";
+export {
+  activityRefreshMs,
+  coreJobRuns,
+  type ActivityRefreshMs,
+  type JobActivityView,
+  type JobRunClient,
+  type JobActivity,
+  type ManualRun,
+  type ManualRunReceipt,
+} from "./job-activity-call";
 export { getScorecard } from "./scorecard-call";
 export { getTransactions } from "./transactions-call";
 export { getThesis } from "./thesis-call";
@@ -209,5 +219,5 @@ export {
   type ResearchSection,
   type ResearchSource,
 } from "./dashboard-research";
-
 export { readWidgetLayout } from "./settings-schema";
+export { parseInputTicker } from "./input-ticker";

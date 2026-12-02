@@ -22,7 +22,7 @@ import {
   Skeleton,
   Stack,
 } from "../shared/ds";
-import { coreUpdateClient, getDataStatus } from "../shared/ipc";
+import { coreJobRuns, coreUpdateClient, getDataStatus } from "../shared/ipc";
 import {
   dockPreferencesScope,
   type DockSources,
@@ -72,6 +72,7 @@ export const LatestBriefingView = (): ReactElement => {
     <Page title={text("nav.briefing", "ko")}>
       <BriefingCard
         load={sources.briefings}
+        activity={coreJobRuns.load}
         onOpenHistory={(): void => {
           go("/briefings");
         }}
@@ -87,6 +88,7 @@ const HomeBriefing = (): ReactElement => {
     <BriefingCard
       presentation="summary"
       load={sources.briefings}
+      activity={coreJobRuns.load}
       onOpenHistory={(): void => {
         go("/briefing");
       }}
@@ -237,6 +239,7 @@ export const StatusView = (): ReactElement => {
     <StatusScreen
       load={sources.status}
       loadData={getDataStatus}
+      jobs={coreJobRuns}
       onBack={(): void => {
         go("/settings");
       }}
