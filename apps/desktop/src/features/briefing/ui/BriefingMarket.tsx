@@ -14,9 +14,13 @@ export const MarketFigures = (props: {
     case "listed":
       return (
         <Stack gap="space-1">
-          {figures.lines.map((line): ReactElement => (
-            <DataText key={line} value={line} variant="body-sm" />
-          ))}
+          {figures.lines.flatMap((line, index): readonly ReactElement[] => [
+            <DataText
+              key={`line-${index.toString()}`}
+              value={line}
+              variant="body-sm"
+            />,
+          ])}
         </Stack>
       );
     case "unavailable":
@@ -53,16 +57,16 @@ export const Market = (props: {
               figures={props.digest.marketFigures}
             />,
           ]),
-      ...props.digest.market.map((note): ReactElement => (
-        <Stack key={note.text} gap="space-1">
+      ...props.digest.market.flatMap((note, index): readonly ReactElement[] => [
+        <Stack key={`note-${index.toString()}`} gap="space-1">
           <DataText value={note.text} variant="body-sm" />
           <Cited
             cites={note.cites}
             sources={props.sources}
             onOpenSource={props.onOpenSource}
           />
-        </Stack>
-      )),
+        </Stack>,
+      ]),
     ]}
   </Stack>
 );

@@ -17,12 +17,14 @@ import { MarketFigures } from "./BriefingMarket";
 import { Body } from "./BriefingReader";
 import { RunControl } from "./BriefingRun";
 
-const id = (raw: "000660" | "b"): EntityId => {
+const id = (raw: "000660" | "005930" | "b"): EntityId => {
   const parsed = parseEntityId(raw);
   return parsed.kind === "ok" ? parsed.value : expect.unreachable();
 };
 
-const words = (raw: "summary" | "market" | "1"): FreeText => {
+const words = (
+  raw: "summary" | "market" | "1" | "Samsung" | "Hynix",
+): FreeText => {
   const parsed = parseFreeText(raw);
   return parsed.kind === "ok" ? parsed.value : expect.unreachable();
 };
@@ -170,4 +172,30 @@ test("the market section stays for missing figures and goes away when nothing ap
   });
   expect(none.props).toHaveProperty("children.length", 3);
   expect(none.props).toHaveProperty("children.2.key", "notice");
+});
+
+test("each expand button carries its instrument name so the buttons differ", () => {
+  const list = Digest({
+    digest: {
+      ...digest(),
+      entries: [
+        { ...entry("warning"), symbol: id("005930"), name: words("Samsung") },
+        { ...entry("reference"), name: words("Hynix") },
+      ],
+    },
+    sources: [],
+    open: {
+      source: vi.fn<(url: ExternalUrl) => void>(),
+      instrument: undefined,
+    },
+  });
+  const title = briefingText("details", "ko");
+  expect(list.props).toHaveProperty(
+    "children.1.props.children.1.props",
+    expect.objectContaining({ title, detail: words("Samsung") }),
+  );
+  expect(list.props).toHaveProperty(
+    "children.2.props.children.1.props",
+    expect.objectContaining({ title, detail: words("Hynix") }),
+  );
 });
