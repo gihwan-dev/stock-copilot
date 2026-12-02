@@ -12,6 +12,7 @@ import {
 
 export {
   dockPanels,
+  dockProfileQueries,
   dockTab,
   type DockProfile,
   type DockModel,

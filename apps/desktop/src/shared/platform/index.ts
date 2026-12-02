@@ -5,8 +5,10 @@ import {
 } from "flexlayout-react";
 import {
   dockFloat,
+  dockProfileQueries,
   parseInputValue,
   type FloatDrag,
+  type PanelDrag,
   type DockSources,
   type InputValue,
   type DockSnapshot,
@@ -20,7 +22,6 @@ import {
   decodeDockLayout,
   loadDockProfile,
   saveDockProfile,
-  startDockDrag,
   useAppearanceState,
   useInitialDock,
 } from "./detach";
@@ -113,16 +114,10 @@ export const focusResearchSection = (
   }
 };
 
-const layoutQueries = [
-  ["three-columns", "(min-width: 140rem)"],
-  ["two-columns", "(min-width: 100rem)"],
-  ["summary-row", "(min-width: 80rem)"],
-] as const;
-
 const subscribeLayout = (change: () => void): (() => void) => {
   const queries =
     typeof matchMedia === "function"
-      ? layoutQueries.map(([, query]) => matchMedia(query))
+      ? dockProfileQueries.map(([, query]) => matchMedia(query))
       : [];
   queries.forEach((query) => {
     query.addEventListener("change", change);
@@ -136,7 +131,7 @@ const subscribeLayout = (change: () => void): (() => void) => {
 
 const readLayout = (): DockProfile =>
   typeof matchMedia === "function"
-    ? (layoutQueries.find(([, query]) => matchMedia(query).matches)?.[0] ??
+    ? (dockProfileQueries.find(([, query]) => matchMedia(query).matches)?.[0] ??
       "compact")
     : "compact";
 
@@ -218,7 +213,6 @@ export const useDashboardDockPreferences = (): DockSources => {
     mode: typeof ResizeObserver === "function" ? "resizable" : "static",
     persist: writeDockLayout,
     onFocusTab: focusDockTab,
-    onStartDrag: startDockDrag,
   };
 };
 export const showDockMenu: NonNullable<ILayoutProps["onContextMenu"]> = (
@@ -237,13 +231,20 @@ export const showDockMenu: NonNullable<ILayoutProps["onContextMenu"]> = (
   });
 };
 
-export const dragFloatGroup: FloatDrag = ({ model, layoutHandle }, event) => {
+export const dragFloatGroup: FloatDrag = (drag, event) => {
   const node = event.target instanceof Element ? event.target : undefined;
   const frame = node?.closest(dockFloat.handle)?.closest(dockFloat.frame);
   const group = dockFloat
-    .groups(model)
+    .groups(drag.model)
     .find((candidate) => frame?.contains(candidate.getLayoutRef()) === true);
-  if (layoutHandle.current === null || group === undefined) return;
+  document.addEventListener("dragend", drag.begin(group), { once: true });
+  if (drag.layoutHandle.current === null || group === undefined) return;
   event.stopPropagation();
-  layoutHandle.current.moveTabWithDragAndDrop(event.nativeEvent, group);
+  drag.layoutHandle.current.moveTabWithDragAndDrop(event.nativeEvent, group);
+};
+export const dragDockPanel: PanelDrag = (drag, event) => {
+  const layout = drag.layoutHandle.current;
+  if (layout === null || drag.tab === undefined) return;
+  layout.addTabWithDragAndDrop(event.nativeEvent, drag.tab, drag.onDrop);
+  requestAnimationFrame(drag.onStart);
 };

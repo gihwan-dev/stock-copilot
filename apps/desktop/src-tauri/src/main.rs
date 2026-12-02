@@ -1047,6 +1047,7 @@ fn run_primary(app: tauri::App<tauri::Wry>) -> Result<(), Box<dyn std::error::Er
     match single_instance {
         InstanceAcquisition::Primary(guard) => {
             let _managed = tauri::Manager::manage(&app, InstanceSlot::holding(guard));
+            let _reload = src_tauri::platform::app_menu::install(&app);
             let tray = src_tauri::platform::menu_bar::install(&app);
             src_tauri::platform::residency::settle_menu_bar(app.handle(), tray);
             prepare_login_start(&app);

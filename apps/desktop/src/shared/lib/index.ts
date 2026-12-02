@@ -78,6 +78,7 @@ export {
 export {
   defaultDock,
   dockPanels,
+  dockProfileQueries,
   dockTab,
   parseDockPanel,
   restoreDock,
@@ -89,9 +90,9 @@ export {
 export {
   useDockPreferences,
   dockFloat,
-  type DockDragRequest,
   type DockSources,
   type FloatDrag,
+  type PanelDrag,
   dockPreferencesScope,
   useRevealDockWidget,
 } from "./dock-runtime";

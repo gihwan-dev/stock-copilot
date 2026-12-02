@@ -28,10 +28,7 @@ function Catalog(): ReactElement | null {
                 draggable={!isOpen}
                 className="flex items-center justify-between gap-space-5 w-full px-space-2 py-space-1 rounded-sm cursor-pointer hover:bg-surface-sunken disabled:cursor-not-allowed disabled:text-ink-muted focus-visible:outline-focus"
                 disabled={isOpen}
-                onDragStart={(dragEvent): void => {
-                  if (isOpen) return;
-                  session.drag(panel, dragEvent.nativeEvent, close);
-                }}
+                onDragStart={isOpen ? undefined : session.drag(panel, close)}
                 onClick={(): void => {
                   close();
                   session.show(panel);

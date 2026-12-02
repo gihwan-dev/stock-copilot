@@ -11,9 +11,10 @@ import {
   CLASSES,
   DockLocation,
   Model,
-  TabSetNode,
+  type TabSetNode,
   type Action,
   type ILayoutApi,
+  type IJsonTabNode,
   type ILayoutProps,
   type Node,
 } from "flexlayout-react";
@@ -21,21 +22,18 @@ import { dockSelector } from "./brand";
 import { defaultDock } from "./dock";
 import { widgetLayout, type DockSnapshot } from "./widget-layout";
 import { dockPanels, type DockPanel, type DockProfile } from "./dock-panels";
-
-export type DockDragRequest = {
-  readonly layout: Readonly<ILayoutApi>;
-  readonly panel: DockPanel;
-  readonly dragEvent: Readonly<DragEvent>;
-  readonly onStart: () => void;
-  readonly onDrop: () => void;
-};
+import {
+  dropsIntoItself,
+  frameFollow,
+  frameLead,
+  frameProxy,
+} from "./dock-frame";
 
 export type DockSources = {
   readonly profile: DockProfile;
   readonly initial: DockSnapshot | undefined;
   readonly mode: "resizable" | "static";
   readonly onFocusTab: (panel?: DockPanel) => void;
-  readonly onStartDrag: (request: DockDragRequest) => void;
   readonly persist: (
     profile: DockProfile,
     model: Extract<DockSnapshot, { version: 2 }>,
@@ -47,13 +45,26 @@ type DockDragEvent = Readonly<ReactDragEvent<HTMLElement>>;
 type DragContext = {
   readonly model: Model | undefined;
   readonly layoutHandle: LayoutRef;
+  readonly begin: (group: Readonly<TabSetNode> | undefined) => () => void;
+};
+type PanelDragContext = {
+  readonly layoutHandle: LayoutRef;
+  readonly tab: IJsonTabNode | undefined;
+  readonly onStart: () => void;
+  readonly onDrop: (node?: Readonly<Node>) => void;
+};
+type DragSources = {
+  readonly platform: DockPlatform;
+  readonly onFocusTab: DockSources["onFocusTab"];
 };
 type DockPlatform = {
   readonly menu: NonNullable<ILayoutProps["onContextMenu"]>;
   readonly dispatch: Dispatch;
   readonly floatDrag: (context: DragContext, event: DockDragEvent) => void;
+  readonly panelDrag: (context: PanelDragContext, event: DockDragEvent) => void;
 };
 export type FloatDrag = DockPlatform["floatDrag"];
+export type PanelDrag = DockPlatform["panelDrag"];
 type Preferences = DockSources & {
   readonly model: Model | undefined;
   readonly menu: NonNullable<ILayoutProps["onContextMenu"]>;
@@ -64,9 +75,8 @@ type Preferences = DockSources & {
   readonly show: (panel: DockPanel) => void;
   readonly drag: (
     panel: DockPanel,
-    dragEvent: Readonly<DragEvent>,
     onStart: () => void,
-  ) => void;
+  ) => (event: DockDragEvent) => void;
   readonly close: (panel: DockPanel) => void;
 };
 const PreferencesContext = createContext<Preferences | undefined>(undefined);
@@ -75,15 +85,6 @@ export const dockPreferencesScope = {
   useSession: (): Preferences | undefined => use(PreferencesContext),
 } as const;
 
-const soleFloatGroup = (
-  model: Readonly<Model>,
-  node: Readonly<Node>,
-): readonly TabSetNode[] => {
-  if (node.getLayoutId() === Model.MAIN_LAYOUT_ID) return [];
-  const groups = model.getRootRow(node.getLayoutId())?.getChildren() ?? [];
-  const [group] = groups;
-  return groups.length === 1 && group instanceof TabSetNode ? [group] : [];
-};
 const floatGroups = (
   model: Readonly<Model> | undefined,
 ): readonly TabSetNode[] =>
@@ -93,7 +94,7 @@ const floatGroups = (
         ...new Set(
           dockPanels.flatMap((panel) => {
             const node = model.getNodeById(panel);
-            return node === undefined ? [] : soleFloatGroup(model, node);
+            return node === undefined ? [] : frameLead(model, node);
           }),
         ),
       ];
@@ -102,13 +103,15 @@ export const dockFloat = {
   frame: dockSelector(CLASSES.FLEXLAYOUT__FLOAT_WINDOW),
   groups: floatGroups,
 } as const;
-const withoutSelfDrop = (model: Model): Model => {
+const withoutSelfDrop = (
+  model: Model,
+  proxy: Readonly<TabSetNode> | undefined,
+): void => {
   model.setOnAllowDrop(
     (dragNode, drop) =>
       drop.node.getLayoutId() !== dragNode.getLayoutId() ||
-      !floatGroups(model).some((group) => group === dragNode),
+      dropsIntoItself(model, proxy, dragNode) === "other",
   );
-  return model;
 };
 
 const bindContext =
@@ -149,50 +152,67 @@ const dockCommands = (
   },
 });
 
-const panelDrag = (
-  { model, layoutHandle }: DragContext,
-  onStartDrag: DockSources["onStartDrag"],
-  onFocusTab: DockSources["onFocusTab"],
-): Pick<Preferences, "drag"> => ({
-  drag(panel, dragEvent, onStart): void {
-    const layout = layoutHandle.current;
-    if (model === undefined || layout === null) return;
-    if (model.getNodeById(panel) !== undefined) return;
-    onStartDrag({
-      layout,
-      panel,
-      dragEvent,
+const dockDrags = (
+  { model, layoutHandle }: Omit<DragContext, "begin">,
+  setProxy: (lead: Readonly<TabSetNode> | undefined) => void,
+  { platform, onFocusTab }: DragSources,
+): Pick<Preferences, "drag" | "floatDrag"> => ({
+  drag: (panel, onStart) =>
+    bindContext(platform.panelDrag, {
+      layoutHandle,
+      tab:
+        model === undefined || model.getNodeById(panel) !== undefined
+          ? undefined
+          : { type: "tab", id: panel, component: panel, name: panel },
       onStart,
-      onDrop(): void {
-        onFocusTab(panel);
+      onDrop(node): void {
+        if (node !== undefined) onFocusTab(panel);
       },
-    });
-  },
+    }),
+  floatDrag: bindContext(platform.floatDrag, {
+    model,
+    layoutHandle,
+    begin(group): () => void {
+      const lead = frameProxy(model, group);
+      const follow =
+        model === undefined || lead === undefined
+          ? undefined
+          : frameFollow(model, lead);
+      setProxy(lead);
+      return (): void => {
+        setProxy(undefined);
+        const action = follow?.();
+        if (model !== undefined && action !== undefined)
+          platform.dispatch(model, action);
+      };
+    },
+  }),
 });
 
 export function useDockPreferences(
   options: DockSources,
   platform: DockPlatform,
 ): Preferences {
-  const { profile, mode, initial, persist, onFocusTab, onStartDrag } = options;
+  const { profile, mode, initial, persist, onFocusTab } = options;
   const [edit, setEdit] = useState<DockSnapshot>();
   const [layoutHandle] = useState<LayoutRef>(() => ({ current: null }));
+  const [proxy, setProxy] = useState<Readonly<TabSetNode>>();
   const snapshot = edit ?? initial;
   const model = useMemo(
     () =>
       snapshot === undefined
         ? undefined
-        : withoutSelfDrop(Model.fromJson(widgetLayout(snapshot))),
+        : Model.fromJson(widgetLayout(snapshot)),
     [snapshot],
   );
+  if (model !== undefined) withoutSelfDrop(model, proxy);
   return {
     ...options,
     ...dockCommands(model, platform.dispatch, onFocusTab),
     model,
-    ...panelDrag({ model, layoutHandle }, onStartDrag, onFocusTab),
+    ...dockDrags({ model, layoutHandle }, setProxy, { platform, onFocusTab }),
     menu: platform.menu,
     layoutHandle,
-    floatDrag: bindContext(platform.floatDrag, { model, layoutHandle }),
     save(): void {
       if (model === undefined) return;
       const next = { version: 2, layout: model.toJson() } as const;

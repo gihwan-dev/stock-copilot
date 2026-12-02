@@ -1,3 +1,4 @@
+pub mod app_menu;
 pub mod autostart;
 pub mod background;
 pub mod collector;

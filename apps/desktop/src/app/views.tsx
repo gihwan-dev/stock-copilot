@@ -37,6 +37,7 @@ import {
   showDockMenu,
   applyDockAction,
   dragFloatGroup,
+  dragDockPanel,
 } from "../shared/platform";
 import {
   useNavigate,
@@ -126,6 +127,7 @@ const DashboardView = ({
     menu: showDockMenu,
     dispatch: applyDockAction,
     floatDrag: dragFloatGroup,
+    panelDrag: dragDockPanel,
   });
   useDockPersistence(dock.model, dock.save);
   const queryClient = useQueryClient();

@@ -1,6 +1,7 @@
 use tauri::test::{mock_builder, mock_context, noop_assets};
 
 use crate::build_app;
+mod app_menu;
 mod autostart;
 mod collector;
 mod collector_plan;

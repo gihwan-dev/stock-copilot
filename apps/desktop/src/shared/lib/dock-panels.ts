@@ -15,6 +15,11 @@ export type DockPanel = NonNullable<ReturnType<typeof dockPanels.at>>;
 export type DockProfile =
   "compact" | "summary-row" | "two-columns" | "three-columns";
 export type DockModel = Readonly<WorkspaceModel<DockPanel>>;
+export const dockProfileQueries = [
+  ["three-columns", "(min-width: 140rem)"],
+  ["two-columns", "(min-width: 100rem)"],
+  ["summary-row", "(min-width: 80rem)"],
+] as const;
 
 export const dockTab = (panel: DockPanel): TabNode<DockPanel> => ({
   id: panel,
