@@ -53,6 +53,8 @@ const entry = (
   contribution: known(),
   weight: { kind: "missing", gap: "no-exchange-rate" },
   summary: words("summary"),
+  market: symbol === "AAPL" ? "us" : "kr",
+  coverage: symbol === "AAPL" ? "skipped" : "collected",
   evidenceCount: words("2"),
   causes:
     importance === "warning"
@@ -173,7 +175,7 @@ test("details split confirmed and candidate causes and show the conflict box", (
 
 test("an instrument without causes says so and has no move button without a handler", () => {
   const plain = Details({
-    entry: entry("AAPL", "reference"),
+    entry: entry("000660", "reference"),
     sources: [],
     open: { source: openSource, instrument: undefined },
   });
@@ -181,6 +183,18 @@ test("an instrument without causes says so and has no move button without a hand
   expect(plain.props).toHaveProperty(
     "children.1.props.children",
     briefingText("noCauses", "ko"),
+  );
+});
+
+test("an instrument left out of evidence collection says that instead of blaming the AI", () => {
+  const skipped = Details({
+    entry: entry("AAPL", "reference"),
+    sources: [],
+    open: { source: openSource, instrument: undefined },
+  });
+  expect(skipped.props).toHaveProperty(
+    "children.1.props.children",
+    briefingText("evidenceSkipped", "ko"),
   );
 });
 

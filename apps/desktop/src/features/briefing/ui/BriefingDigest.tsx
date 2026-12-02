@@ -18,17 +18,42 @@ import { briefingText } from "../messages";
 import { Cited, Details, type Open } from "./BriefingDetails";
 import { Figure, ImportanceBadge } from "./BriefingFigure";
 
+const Evidence = (props: {
+  readonly entry: BriefingEntryView;
+}): ReactElement =>
+  props.entry.coverage === "skipped" ? (
+    <Text variant="caption" tone="ink-subtle">
+      {briefingText("evidenceSkipped", "ko")}
+    </Text>
+  ) : (
+    <Inline gap="space-1" align="center">
+      <Text variant="caption" tone="ink-muted">
+        {briefingText("evidenceCount", "ko")}
+      </Text>
+      <DataText value={props.entry.evidenceCount} variant="caption" />
+    </Inline>
+  );
+
 const Headline = (props: {
   readonly entry: BriefingEntryView;
 }): ReactElement => (
   <Stack gap="space-1">
     {[
       <Inline key="title" gap="space-2" align="center" wrap="wrap">
-        <ImportanceBadge importance={props.entry.importance} />
-        <DataText value={props.entry.name} variant="emphasis" />
-        <Text variant="caption" tone="ink-muted">
-          {briefingText(props.entry.reason, "ko")}
-        </Text>
+        {[
+          <ImportanceBadge key="badge" importance={props.entry.importance} />,
+          <DataText key="name" value={props.entry.name} variant="emphasis" />,
+          <Text key="reason" variant="caption" tone="ink-muted">
+            {briefingText(props.entry.reason, "ko")}
+          </Text>,
+          ...(props.entry.market === "us"
+            ? [
+                <Text key="session" variant="caption" tone="ink-subtle">
+                  {briefingText("usSession", "ko")}
+                </Text>,
+              ]
+            : []),
+        ]}
       </Inline>,
       <Inline key="figures" gap="space-4" align="center" wrap="wrap">
         <Figure field="change" figure={props.entry.change} signed="signed" />
@@ -37,12 +62,7 @@ const Headline = (props: {
           figure={props.entry.contribution}
           signed="signed"
         />
-        <Inline gap="space-1" align="center">
-          <Text variant="caption" tone="ink-muted">
-            {briefingText("evidenceCount", "ko")}
-          </Text>
-          <DataText value={props.entry.evidenceCount} variant="caption" />
-        </Inline>
+        <Evidence entry={props.entry} />
       </Inline>,
       ...(props.entry.summary === ""
         ? []
