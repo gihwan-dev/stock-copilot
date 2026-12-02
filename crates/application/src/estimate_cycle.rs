@@ -43,6 +43,12 @@ pub enum EstimateStep {
 
 pub trait EstimateProgress: Send + Sync {
     fn mark(&self, instrument: &InstrumentId, step: EstimateStep);
+
+    fn mark_each(&self, instruments: &[&InstrumentId], step: EstimateStep) {
+        for instrument in instruments {
+            self.mark(instrument, step);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -126,8 +132,8 @@ where
         universe: &TrackedUniverse,
         selected: &[InstrumentId],
     ) -> Result<EstimateCycleReport, SystemPortError> {
-        let targets = universe.monitoring_targets();
-        let chosen: Vec<&TrackingTarget> = targets
+        let chosen: Vec<&TrackingTarget> = universe
+            .estimate_targets()
             .iter()
             .filter(|target| selected.contains(target.instrument()))
             .collect();
@@ -139,16 +145,12 @@ where
         queue: &[&TrackingTarget],
         resumed_from: Option<InstrumentId>,
     ) -> Result<EstimateCycleReport, SystemPortError> {
-        for target in queue {
-            self.progress
-                .mark(target.instrument(), EstimateStep::Queued);
-        }
+        let queued: Vec<&InstrumentId> = queue.iter().map(|target| target.instrument()).collect();
+        self.progress.mark_each(&queued, EstimateStep::Queued);
         let mut attempted = Vec::new();
         let outcome = self.drain_queue(queue, resumed_from, &mut attempted).await;
-        for target in queue.iter().skip(attempted.len()) {
-            self.progress
-                .mark(target.instrument(), EstimateStep::Released);
-        }
+        let released: Vec<&InstrumentId> = queued.iter().skip(attempted.len()).copied().collect();
+        self.progress.mark_each(&released, EstimateStep::Released);
         outcome.map(|progress| EstimateCycleReport {
             attempted,
             progress,

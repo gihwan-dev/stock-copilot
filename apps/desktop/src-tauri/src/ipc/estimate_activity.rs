@@ -117,6 +117,20 @@ fn stage_activity(stage: EstimateStage, jobs: EstimateJobs) -> Option<UiEstimate
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StageKind {
+    InFlight,
+    Settled,
+}
+
+const fn stage_kind(stage: EstimateStage) -> StageKind {
+    if stage.is_in_flight() {
+        StageKind::InFlight
+    } else {
+        StageKind::Settled
+    }
+}
+
 const fn requested_activity(single: Option<JobActivity>) -> Option<UiEstimateActivity> {
     match single {
         Some(JobActivity::Queued | JobActivity::Running) => Some(UiEstimateActivity::Queued),
@@ -134,16 +148,20 @@ pub fn estimate_view<F: Fn(&InstrumentId) -> Option<Symbol>>(
     jobs: EstimateJobs,
     symbol_of: F,
 ) -> UiEstimateActivityView {
-    let staged = snapshot
-        .stages
-        .iter()
-        .filter_map(|(instrument, stage)| Some((instrument, stage_activity(*stage, jobs)?)));
+    let staged = |wanted: StageKind| {
+        snapshot
+            .stages
+            .iter()
+            .filter(move |(_, stage)| stage_kind(*stage) == wanted)
+            .filter_map(|(instrument, stage)| Some((instrument, stage_activity(*stage, jobs)?)))
+    };
     let requested = snapshot
         .requested
         .iter()
         .filter_map(|instrument| Some((instrument, requested_activity(jobs.single)?)));
-    let rows: BTreeMap<String, UiEstimateActivity> = staged
+    let rows: BTreeMap<String, UiEstimateActivity> = staged(StageKind::Settled)
         .chain(requested)
+        .chain(staged(StageKind::InFlight))
         .filter_map(|(instrument, activity)| {
             Some((symbol_of(instrument)?.as_str().to_owned(), activity))
         })
@@ -164,10 +182,7 @@ const fn error(kind: IpcErrorKind) -> IpcError {
     IpcError { kind }
 }
 
-fn tracked_instrument(
-    directory: &InstrumentDirectory,
-    raw: &str,
-) -> Result<InstrumentId, IpcError> {
+fn listed_instrument(directory: &InstrumentDirectory, raw: &str) -> Result<InstrumentId, IpcError> {
     let symbol = Symbol::try_new(raw).map_err(|_invalid| error(IpcErrorKind::UserFixable))?;
     directory
         .entry(&symbol)
@@ -205,7 +220,7 @@ pub fn request_instrument_estimate(
     parts: &EstimateRunParts<'_>,
     request: RunInstrumentEstimateRequest,
 ) -> Result<UiInstrumentRunReceipt, IpcError> {
-    let instrument = tracked_instrument(parts.directory, &request.symbol)?;
+    let instrument = listed_instrument(parts.directory, &request.symbol)?;
     let outcome = match parts.runs.board().request(parts.triggers, instrument) {
         ManualRunRequest::Accepted => UiManualRunOutcome::Accepted,
         ManualRunRequest::AlreadyActive => UiManualRunOutcome::AlreadyActive,
@@ -221,7 +236,7 @@ pub fn cancel_instrument_estimate_request(
     parts: &EstimateRunParts<'_>,
     request: CancelInstrumentEstimateRequest,
 ) -> Result<UiInstrumentCancelReceipt, IpcError> {
-    let instrument = tracked_instrument(parts.directory, &request.symbol)?;
+    let instrument = listed_instrument(parts.directory, &request.symbol)?;
     let outcome = match parts.runs.board().cancel(parts.triggers, &instrument) {
         ManualRunCancel::Cancelled => UiManualCancelOutcome::Cancelled,
         ManualRunCancel::NotWaiting => UiManualCancelOutcome::NotWaiting,

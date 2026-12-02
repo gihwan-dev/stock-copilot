@@ -159,6 +159,50 @@ fn a_requested_instrument_shows_why_it_waits_over_its_last_result() {
     }
 }
 
+#[test]
+fn a_requested_instrument_the_cycle_is_working_on_shows_the_cycle_progress() {
+    let snapshot = EstimateBoardSnapshot {
+        requested: vec![id("kr-a"), id("us-a"), id("us-b")],
+        stages: vec![
+            (id("kr-a"), EstimateStage::Running),
+            (id("us-a"), EstimateStage::Queued),
+            (id("us-b"), EstimateStage::Updated),
+        ],
+    };
+    let view = estimate_view(
+        &snapshot,
+        EstimateJobs {
+            cycle: Some(JobActivity::Running),
+            single: Some(JobActivity::Waiting(ManualWait::Busy)),
+        },
+        symbol_of,
+    );
+    assert_eq!(
+        rows(&view),
+        vec![
+            ("005930", UiEstimateActivity::Running),
+            ("AAPL", UiEstimateActivity::Queued),
+            ("MSFT", UiEstimateActivity::WaitingBusy),
+        ]
+    );
+    let stale = estimate_view(
+        &snapshot,
+        EstimateJobs {
+            cycle: Some(JobActivity::Idle),
+            single: Some(JobActivity::Waiting(ManualWait::Busy)),
+        },
+        symbol_of,
+    );
+    assert_eq!(
+        rows(&stale),
+        vec![
+            ("005930", UiEstimateActivity::WaitingBusy),
+            ("AAPL", UiEstimateActivity::WaitingBusy),
+            ("MSFT", UiEstimateActivity::WaitingBusy),
+        ]
+    );
+}
+
 struct IdlePort;
 
 impl InstrumentEstimatePort for IdlePort {

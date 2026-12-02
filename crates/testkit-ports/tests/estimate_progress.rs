@@ -249,7 +249,7 @@ mod tests {
     }
 
     #[test]
-    fn a_selected_run_estimates_only_the_chosen_tracked_instruments() {
+    fn a_selected_run_estimates_the_chosen_instruments_candidates_included() {
         let runner = Runner::default();
         let budget = Budget::new(Vec::new());
         let clock = SteppedClock::new(at(100));
@@ -261,18 +261,78 @@ mod tests {
                 &[id("watch-b"), id("candidate-c"), id("unknown")],
             ))
         .expect("선택 실행");
-        assert_eq!(*runner.calls.read().expect("잠금"), vec![id("watch-b")]);
+        assert_eq!(
+            *runner.calls.read().expect("잠금"),
+            vec![id("watch-b"), id("candidate-c")]
+        );
         assert_eq!(
             report.attempted,
-            vec![(id("watch-b"), SingleEstimateOutcome::Submitted)]
+            vec![
+                (id("watch-b"), SingleEstimateOutcome::Submitted),
+                (id("candidate-c"), SingleEstimateOutcome::Submitted),
+            ]
         );
         assert_eq!(report.progress, CycleProgress::Finished);
         assert_eq!(
             recorder.steps(),
             vec![
                 (id("watch-b"), EstimateStep::Queued),
+                (id("candidate-c"), EstimateStep::Queued),
                 (id("watch-b"), EstimateStep::Running),
                 (id("watch-b"), SUBMITTED),
+                (id("candidate-c"), EstimateStep::Running),
+                (id("candidate-c"), SUBMITTED),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_whole_cycle_still_leaves_candidates_out() {
+        let runner = Runner::default();
+        let budget = Budget::new(Vec::new());
+        let clock = SteppedClock::new(at(100));
+        let _report =
+            run(RunEstimateCycle::new(&runner, &budget, &clock).execute(&universe(), None))
+                .expect("순환");
+        assert_eq!(
+            *runner.calls.read().expect("잠금"),
+            vec![id("held-a"), id("both"), id("watch-b")]
+        );
+    }
+
+    #[derive(Debug, Default)]
+    struct Batches(RwLock<Vec<(Vec<InstrumentId>, EstimateStep)>>);
+    impl EstimateProgress for Batches {
+        fn mark(&self, _instrument: &InstrumentId, _step: EstimateStep) {}
+        fn mark_each(&self, instruments: &[&InstrumentId], step: EstimateStep) {
+            self.0.write().expect("잠금").push((
+                instruments.iter().map(|found| (*found).clone()).collect(),
+                step,
+            ));
+        }
+    }
+
+    #[test]
+    fn queued_and_released_targets_are_reported_as_one_batch_each() {
+        let runner = Runner::default();
+        let budget = Budget::new(vec![
+            Ok(CycleAdmission::Admitted),
+            Ok(CycleAdmission::Paused { resumes_at: None }),
+        ]);
+        let clock = SteppedClock::new(at(100));
+        let batches = Batches::default();
+        let _report = run(RunEstimateCycle::new(&runner, &budget, &clock)
+            .observed(&batches)
+            .execute(&universe(), None))
+        .expect("순환");
+        assert_eq!(
+            *batches.0.read().expect("잠금"),
+            vec![
+                (
+                    vec![id("held-a"), id("both"), id("watch-b")],
+                    EstimateStep::Queued
+                ),
+                (vec![id("both"), id("watch-b")], EstimateStep::Released),
             ]
         );
     }

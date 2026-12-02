@@ -618,7 +618,9 @@ where
         &self,
         instruments: &[InstrumentId],
     ) -> Result<EstimateCycleTally, JobError> {
-        let universe = self.universe().await?;
+        let holdings = self.holdings().await?;
+        let watchlist = self.parts.store.load().await.map_err(storage)?;
+        let universe = TrackedUniverse::compose(&holdings, &watchlist, instruments);
         let runner = self.runner();
         let budget = QueueBudget(self.parts.quota.as_ref());
         let report = RunEstimateCycle::new(&runner, &budget, self.parts.clock.as_ref())

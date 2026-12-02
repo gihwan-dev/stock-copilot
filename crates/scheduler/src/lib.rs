@@ -32,8 +32,8 @@ pub use engine::{
 };
 pub use event_bridge::{BridgeBinding, BridgedSchedulerEvents, SchedulerEventBridge};
 pub use instrument_estimate::{
-    EstimateBoard, EstimateBoardSnapshot, EstimateNotice, EstimateStage, InstrumentEstimateJob,
-    InstrumentEstimatePort,
+    EstimateBoard, EstimateBoardSnapshot, EstimateNotice, EstimateRearm, EstimateStage,
+    InstrumentEstimateJob, InstrumentEstimatePort,
 };
 pub use intraday_watch::{
     IntradayReviewPort, IntradayWatchInbox, IntradayWatchJob, IntradayWatchSubscriber, WatchCause,

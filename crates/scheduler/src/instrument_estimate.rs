@@ -1,17 +1,17 @@
 use crate::activity::{JobActivity, ManualRunCancel, ManualRunRequest};
 use crate::briefing_jobs::EstimateCycleTally;
-use crate::engine::JobTriggers;
+use crate::engine::{JobRecordSink, JobTriggers};
 use crate::registry::{JobFuture, ScheduledJob};
 use crate::types::{
-    JobConfig, JobEnablement, JobError, JobKind, JobRunDetail, MissedPolicy, ScheduleRule,
-    ScheduledJobId,
+    JobConfig, JobEnablement, JobError, JobExecutionRecord, JobKind, JobRunDetail, MissedPolicy,
+    ScheduleRule, ScheduledJobId,
 };
 use application::{EstimateProgress, EstimateStep, SingleEstimateOutcome};
 use domain::{InstrumentId, Timestamp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Formatter};
 use std::future::Future;
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 const SINGLE: ScheduledJobId = ScheduledJobId::InstrumentEstimate;
 const CYCLE: ScheduledJobId = ScheduledJobId::EstimateCycle;
@@ -44,17 +44,24 @@ pub struct EstimateBoardSnapshot {
 pub type EstimateNotice = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Intake {
-    Open,
+enum BatchFlow {
     #[default]
-    Closed,
+    Steady,
+    Paused,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatchResult {
+    Completed,
+    Broken,
 }
 
 #[derive(Debug, Default)]
 struct BoardState {
     requested: BTreeSet<InstrumentId>,
     stages: BTreeMap<InstrumentId, EstimateStage>,
-    intake: Intake,
+    batch: BTreeSet<InstrumentId>,
+    flow: BatchFlow,
 }
 
 impl BoardState {
@@ -64,28 +71,56 @@ impl BoardState {
             .is_some_and(|stage| stage.is_in_flight())
     }
 
-    fn apply(&mut self, instrument: &InstrumentId, next: Option<EstimateStage>) {
-        match next {
+    fn apply(&mut self, instrument: &InstrumentId, step: EstimateStep) {
+        match stage_after(step) {
             Some(reached) => {
                 self.stages.insert(instrument.clone(), reached);
+                if !reached.is_in_flight() {
+                    self.requested.remove(instrument);
+                }
             }
             None if self.in_flight(instrument) => {
                 self.stages.remove(instrument);
+                if self.batch.contains(instrument) {
+                    self.requested.insert(instrument.clone());
+                    self.flow = BatchFlow::Paused;
+                }
             }
             None => {}
         }
     }
 
-    fn fail_unfinished(&mut self, batch: &[InstrumentId]) {
-        for instrument in batch {
-            let finished = self
-                .stages
-                .get(instrument)
-                .is_some_and(|reached| !reached.is_in_flight());
-            if !finished {
+    fn open_batch(&mut self) -> Vec<InstrumentId> {
+        let batch = self.requested.clone();
+        self.requested.clear();
+        for instrument in &batch {
+            self.stages
+                .insert(instrument.clone(), EstimateStage::Queued);
+        }
+        self.flow = BatchFlow::Steady;
+        self.batch.clone_from(&batch);
+        batch.into_iter().collect()
+    }
+
+    fn close_batch(&mut self, result: BatchResult) -> BatchFlow {
+        let batch = self.batch.clone();
+        self.batch.clear();
+        for instrument in &batch {
+            if result == BatchResult::Broken {
+                self.requested.remove(instrument);
+            }
+            if self.in_flight(instrument)
+                || !(self.stages.contains_key(instrument) || self.requested.contains(instrument))
+            {
                 self.stages
                     .insert(instrument.clone(), EstimateStage::Failed);
             }
+        }
+        let flow = self.flow;
+        self.flow = BatchFlow::Steady;
+        match result {
+            BatchResult::Completed => flow,
+            BatchResult::Broken => BatchFlow::Steady,
         }
     }
 }
@@ -173,25 +208,26 @@ impl EstimateBoard {
         }
         match single {
             None => ManualRunRequest::UnknownJob,
-            Some(JobActivity::Idle) => {
-                let outcome = triggers.request(SINGLE);
-                if outcome == ManualRunRequest::Accepted {
-                    state.intake = Intake::Open;
-                    state.requested.insert(instrument);
-                }
-                outcome
-            }
-            Some(JobActivity::Running) if state.intake == Intake::Closed => {
-                ManualRunRequest::AlreadyActive
-            }
-            Some(JobActivity::Queued | JobActivity::Waiting(_) | JobActivity::Running) => {
-                if state.requested.insert(instrument) {
+            Some(activity) => {
+                let joined = if state.requested.insert(instrument) {
                     ManualRunRequest::Accepted
                 } else {
                     ManualRunRequest::AlreadyActive
+                };
+                if activity == JobActivity::Idle {
+                    let _queued = triggers.request(SINGLE);
                 }
+                joined
             }
         }
+    }
+
+    #[must_use]
+    pub fn rearm(&self, triggers: &JobTriggers) -> ManualRunRequest {
+        if self.read().requested.is_empty() {
+            return ManualRunRequest::AlreadyActive;
+        }
+        triggers.request(SINGLE)
     }
 
     #[must_use]
@@ -226,29 +262,17 @@ impl EstimateBoard {
     }
 
     fn take_requested(&self) -> Vec<InstrumentId> {
-        let batch: Vec<InstrumentId> = {
-            let mut state = self.write();
-            let batch: Vec<InstrumentId> = state.requested.iter().cloned().collect();
-            state.requested.clear();
-            for instrument in &batch {
-                state
-                    .stages
-                    .insert(instrument.clone(), EstimateStage::Queued);
-            }
-            if batch.is_empty() {
-                state.intake = Intake::Closed;
-            }
-            batch
-        };
+        let batch = self.write().open_batch();
         if !batch.is_empty() {
             (self.notice)();
         }
         batch
     }
 
-    fn settle(&self, batch: &[InstrumentId]) {
-        self.write().fail_unfinished(batch);
+    fn settle(&self, result: BatchResult) -> BatchFlow {
+        let flow = self.write().close_batch(result);
         (self.notice)();
+        flow
     }
 }
 
@@ -267,8 +291,72 @@ const fn stage_after(step: EstimateStep) -> Option<EstimateStage> {
 
 impl EstimateProgress for EstimateBoard {
     fn mark(&self, instrument: &InstrumentId, step: EstimateStep) {
-        self.write().apply(instrument, stage_after(step));
+        self.write().apply(instrument, step);
+        match step {
+            EstimateStep::Finished(_) => {}
+            EstimateStep::Queued | EstimateStep::Running | EstimateStep::Released => {
+                (self.notice)();
+            }
+        }
+    }
+
+    fn mark_each(&self, instruments: &[&InstrumentId], step: EstimateStep) {
+        if instruments.is_empty() {
+            return;
+        }
+        {
+            let mut state = self.write();
+            for instrument in instruments {
+                state.apply(instrument, step);
+            }
+        }
         (self.notice)();
+    }
+}
+
+pub struct EstimateRearm {
+    inner: Arc<dyn JobRecordSink>,
+    board: Arc<EstimateBoard>,
+    triggers: OnceLock<Arc<JobTriggers>>,
+}
+
+impl Debug for EstimateRearm {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EstimateRearm").finish_non_exhaustive()
+    }
+}
+
+impl EstimateRearm {
+    #[must_use]
+    pub const fn new(inner: Arc<dyn JobRecordSink>, board: Arc<EstimateBoard>) -> Self {
+        Self {
+            inner,
+            board,
+            triggers: OnceLock::new(),
+        }
+    }
+
+    pub fn bind(&self, triggers: Arc<JobTriggers>) {
+        let _bound = self.triggers.set(triggers);
+    }
+}
+
+impl JobRecordSink for EstimateRearm {
+    fn record(&self, record: &JobExecutionRecord) {
+        self.inner.record(record);
+        if record.id == SINGLE
+            && let Some(triggers) = self.triggers.get()
+        {
+            let _queued = self.board.rearm(triggers);
+        }
+    }
+
+    fn started(&self, id: ScheduledJobId) {
+        self.inner.started(id);
+    }
+
+    fn held(&self, id: ScheduledJobId) {
+        self.inner.held(id);
     }
 }
 
@@ -300,11 +388,18 @@ impl<P: InstrumentEstimatePort> InstrumentEstimateJob<P> {
             if batch.is_empty() {
                 break;
             }
-            let result = self.port.estimate(&batch, now).await;
-            self.board.settle(&batch);
-            match result {
-                Ok(tally) => submitted = submitted.saturating_add(tally.submitted),
-                Err(error) => first_failure = first_failure.or(Some(error)),
+            let flow = match self.port.estimate(&batch, now).await {
+                Ok(tally) => {
+                    submitted = submitted.saturating_add(tally.submitted);
+                    self.board.settle(BatchResult::Completed)
+                }
+                Err(error) => {
+                    first_failure = first_failure.or(Some(error));
+                    self.board.settle(BatchResult::Broken)
+                }
+            };
+            if flow == BatchFlow::Paused {
+                break;
             }
         }
         match first_failure {
