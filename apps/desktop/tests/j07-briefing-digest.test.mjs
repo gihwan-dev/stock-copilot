@@ -127,8 +127,9 @@ test("J-07 a structured briefing shows a collapsed per-instrument list with code
       "매매 권유가 아니에요",
     ])
       assert.ok(page.includes(needle), needle);
-    const toggles = full.getAllByRole("button", { name: "원인과 근거 보기" });
-    assert.equal(toggles.length, 2);
+    const toggles = ["삼성전자", "애플"].map((name) =>
+      full.getByRole("button", { name: `원인과 근거 보기${name}` }),
+    );
     for (const toggle of toggles)
       assert.equal(toggle.getAttribute("aria-expanded"), "false");
     w.click(toggles[0]);
@@ -144,8 +145,11 @@ test("J-07 a structured briefing shows a collapsed per-instrument list with code
     assert.ok(card.includes("경고"));
     assert.equal(card.includes("애플"), false);
     assert.equal(
-      home.queryByRole("button", { name: "원인과 근거 보기" }),
-      null,
+      home
+        .queryAllByRole("button")
+        .filter((button) => button.textContent.includes("원인과 근거 보기"))
+        .length,
+      0,
     );
     w.cleanup();
   } finally {
