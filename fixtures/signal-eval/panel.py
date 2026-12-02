@@ -153,7 +153,30 @@ def features(market):
         "ma60_gap": close / ma60 - 1,
         "ret1": returns,
         "history": close.notna().cumsum(),
+        "clean": clean_window(market),
     }
+
+
+BREAK_LIMIT = {"KR": 0.31, "US": 0.6}
+LIQUIDATION_DAYS = 10
+BACK_WINDOW = 252
+FORWARD_WINDOW = 45
+
+
+def price_breaks(market):
+    returns = market.close.pct_change(fill_method=None).abs()
+    breaks = returns > BREAK_LIMIT[market.name]
+    delisted = market.listing["status"].reindex(market.close.columns).eq("delisted")
+    remaining = market.close.notna()[::-1].cumsum()[::-1]
+    in_liquidation = (remaining <= LIQUIDATION_DAYS) & delisted.to_numpy()[None, :]
+    return breaks & ~in_liquidation
+
+
+def clean_window(market):
+    counts = price_breaks(market).astype(int)
+    back = counts.rolling(BACK_WINDOW + 1, min_periods=1).sum()
+    forward = counts[::-1].rolling(FORWARD_WINDOW + 1, min_periods=1).sum()[::-1]
+    return (back + forward - counts) == 0
 
 
 def size_rank(market, value60):

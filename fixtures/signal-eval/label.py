@@ -42,6 +42,7 @@ def grid_days(market):
 def eligible_mask(market, found):
     return (
         market.traded
+        & found["clean"]
         & (found["history"] >= 252)
         & (found["value60"] >= MIN_VALUE[market.name])
         & ((market.close >= 1000) if market.name == "KR" else True)

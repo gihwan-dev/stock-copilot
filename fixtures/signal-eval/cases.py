@@ -28,6 +28,7 @@ class Pool:
         self.market = market
         found = panel.features(market)
         self.history = found["history"]
+        self.clean = found["clean"]
         self.ret1 = found["ret1"]
         self.rank = panel.size_rank(market, found["value60"])
         self.regime = panel.regime(market)
@@ -38,7 +39,7 @@ class Pool:
     def eligible(self, code, day):
         if not self.market.traded.at[day, code]:
             return False
-        if self.history.at[day, code] < MIN_HISTORY:
+        if self.history.at[day, code] < MIN_HISTORY or not self.clean.at[day, code]:
             return False
         if self.market.name == "KR" and self.market.close.at[day, code] < 1000:
             return False
