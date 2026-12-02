@@ -1,5 +1,13 @@
 import { z } from "zod";
-import { err, ok, parseTicker, type Result, type Ticker } from "../lib";
+import {
+  err,
+  ok,
+  parseCoreTicker,
+  type InputValue,
+  type Result,
+  type Ticker,
+} from "../lib";
+import { parseInputTicker } from "./input-ticker";
 
 export { parseUiEvent, type CoreUiEvent } from "./event-schema";
 
@@ -164,7 +172,7 @@ export const usagePercentSchema = z
   .regex(/^(?:100|[1-9]?[0-9])(?:\.[0-9]{1,2})?$/u)
   .brand<"UsagePercent">();
 export const tickerSchema = z.string().transform((input, context): Ticker => {
-  const parsed = parseTicker(input);
+  const parsed = parseCoreTicker(input);
   if (parsed.kind === "ok") return parsed.value;
   context.addIssue({ code: "custom", message: "ticker" });
   return z.NEVER;
@@ -192,5 +200,11 @@ export const parsePrinciple = (
   input: unknown,
 ): Result<PrincipleText, FieldError> =>
   fromField(principleSchema.safeParse(input));
-export const parseTickerField = (input: unknown): Result<Ticker, FieldError> =>
-  fromField(tickerSchema.safeParse(input));
+export const parseTickerField = (
+  input: InputValue,
+): Result<Ticker, FieldError> => {
+  const parsed = parseInputTicker(input);
+  return parsed.kind === "ok"
+    ? ok(parsed.value)
+    : err({ kind: "invalid-field" });
+};

@@ -239,3 +239,4 @@ export {
 } from "./dashboard-research";
 
 export { readWidgetLayout } from "./settings-schema";
+export { parseInputTicker } from "./input-ticker";

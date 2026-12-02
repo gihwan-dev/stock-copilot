@@ -24,6 +24,8 @@ use super::state::{BoxFuture, ScreenState};
 use crate::holdings_link::{DirectoryEntry, InstrumentDirectory};
 
 #[cfg(test)]
+mod overseas_tests;
+#[cfg(test)]
 mod tests;
 
 const DAY_SECONDS: u64 = 86_400;
