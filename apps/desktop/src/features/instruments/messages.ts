@@ -46,6 +46,31 @@ const catalog = {
   thesisTimeUnknown: { ko: "시각 기록 전" as UiText },
   confirmed: { ko: "확인됨" as UiText },
   needsReview: { ko: "확인 필요" as UiText },
+  estimateTitle: { ko: "AI 확률 추정" as UiText },
+  estimateRun: { ko: "지금 업데이트" as UiText },
+  estimateCancel: { ko: "취소" as UiText },
+  "estimate.idle": {
+    ko: "이 종목만 지금 다시 추정할 수 있어요" as UiText,
+  },
+  "estimate.requesting": { ko: "곧 시작해요" as UiText },
+  "estimate.queued": { ko: "곧 시작해요" as UiText },
+  "estimate.running": { ko: "업데이트 중" as UiText },
+  "estimate.waiting-busy": {
+    ko: "다른 AI 작업이 끝나면 시작해요" as UiText,
+  },
+  "estimate.waiting-limit": { ko: "AI 한도가 풀리면 시작해요" as UiText },
+  "estimate.waiting-unavailable": {
+    ko: "AI를 쓸 수 있게 되면 시작해요" as UiText,
+  },
+  "estimate.updated": { ko: "방금 업데이트했어요" as UiText },
+  "estimate.skipped": {
+    ko: "시세나 자료가 부족해 이번에는 건너뛰었어요" as UiText,
+  },
+  "estimate.failed": { ko: "업데이트하지 못했어요" as UiText },
+  "estimate.request-failed": { ko: "시작하지 못했어요" as UiText },
+  "row.running": { ko: "업데이트 중" as UiText },
+  "row.waiting": { ko: "업데이트 대기" as UiText },
+  "row.failed": { ko: "업데이트 실패" as UiText },
 } as const;
 
 export type InstrumentsMessageKey = keyof typeof catalog;

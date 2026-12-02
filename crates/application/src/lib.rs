@@ -475,8 +475,9 @@ pub use analysis_tools::{
 
 mod estimate_cycle;
 pub use estimate_cycle::{
-    BackgroundBudget, CycleAdmission, CycleProgress, EstimateCycleReport, RunEstimateCycle,
-    SingleEstimateOutcome, SingleEstimateRunner,
+    BackgroundBudget, CycleAdmission, CycleProgress, EstimateCycleReport, EstimateProgress,
+    EstimateStep, NoEstimateProgress, RunEstimateCycle, SingleEstimateOutcome,
+    SingleEstimateRunner,
 };
 
 mod skip_signal;

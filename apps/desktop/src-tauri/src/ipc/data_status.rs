@@ -78,7 +78,8 @@ pub const fn data_job(id: ScheduledJobId) -> Option<UiDataJob> {
         | ScheduledJobId::IntradayCompaction
         | ScheduledJobId::NewsRetention
         | ScheduledJobId::TossSpecWatch
-        | ScheduledJobId::IntradayWatch => None,
+        | ScheduledJobId::IntradayWatch
+        | ScheduledJobId::InstrumentEstimate => None,
     }
 }
 
