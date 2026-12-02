@@ -10,7 +10,22 @@ import {
   type WireOutcome,
 } from "./schema";
 
-type JobActivity = "idle" | "queued" | "running";
+export type JobActivity =
+  | "idle"
+  | "queued"
+  | "waiting-busy"
+  | "waiting-limit"
+  | "waiting-unavailable"
+  | "running";
+
+const jobActivities = [
+  "idle",
+  "queued",
+  "waiting-busy",
+  "waiting-limit",
+  "waiting-unavailable",
+  "running",
+] as const satisfies readonly JobActivity[];
 
 export type ManualRun = "available" | "unavailable";
 
@@ -24,7 +39,7 @@ export type JobActivityView = {
   readonly jobs: readonly JobActivityRow[];
 };
 
-type ManualRunOutcome = "started" | "already-active";
+type ManualRunOutcome = "accepted" | "already-active";
 
 export type ManualRunReceipt = {
   readonly job: DataJob;
@@ -36,7 +51,7 @@ const jobActivitySchema = z
     jobs: z.array(
       z.strictObject({
         job: z.enum(dataJobs),
-        activity: z.enum(["idle", "queued", "running"]),
+        activity: z.enum(jobActivities),
         manual_run: z.enum(["available", "unavailable"]),
       }),
     ),
@@ -51,7 +66,7 @@ const jobActivitySchema = z
 
 const manualRunSchema = z.strictObject({
   job: z.enum(dataJobs),
-  outcome: z.enum(["started", "already-active"]),
+  outcome: z.enum(["accepted", "already-active"]),
 });
 
 const settleJobActivity = (
@@ -85,7 +100,9 @@ export const activityRefreshMs = (
   reply: Result<JobActivityView, IpcFailure> | undefined,
 ): ActivityRefreshMs =>
   reply?.kind === "ok" &&
-  reply.value.jobs.some((row) => row.activity !== "idle")
+  reply.value.jobs.some(
+    (row) => row.activity === "queued" || row.activity === "running",
+  )
     ? busyRefreshMs
     : idleRefreshMs;
 

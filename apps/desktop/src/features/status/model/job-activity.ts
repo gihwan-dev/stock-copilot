@@ -2,16 +2,24 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   activityRefreshMs,
   type ActivityRefreshMs,
-  type DataJob,
+  type DataJobStatus,
+  type IpcFailure,
   type JobRunClient,
+  type ManualRunReceipt,
 } from "../../../shared/ipc";
-import { queryKeys } from "../../../shared/lib";
+import { queryKeys, type Result } from "../../../shared/lib";
 import { detach } from "../../../shared/platform";
-import { requestOf, rowState, type JobRowState } from "./job-rows";
+import {
+  attemptOf,
+  requestOf,
+  rowState,
+  type JobRowState,
+  type RunAttempt,
+} from "./job-rows";
 
 export type JobRunControl = {
-  readonly stateOf: (job: DataJob) => JobRowState;
-  readonly run: (job: DataJob) => void;
+  readonly stateOf: (row: DataJobStatus) => JobRowState;
+  readonly run: (row: DataJobStatus) => void;
 };
 
 export const useJobRuns = (client: JobRunClient): JobRunControl => {
@@ -23,7 +31,9 @@ export const useJobRuns = (client: JobRunClient): JobRunControl => {
       activityRefreshMs(current.state.data),
   });
   const mutation = useMutation({
-    mutationFn: client.run,
+    mutationFn: (
+      attempt: RunAttempt,
+    ): Promise<Result<ManualRunReceipt, IpcFailure>> => client.run(attempt.job),
     onSettled: (): void => {
       detach({
         kind: "invalidate-queries",
@@ -35,9 +45,9 @@ export const useJobRuns = (client: JobRunClient): JobRunControl => {
   const request = requestOf(mutation);
   const view = query.data?.kind === "ok" ? query.data.value : undefined;
   return {
-    stateOf: (job): JobRowState => rowState(job, view, request),
-    run: (job): void => {
-      mutation.mutate(job);
+    stateOf: (row): JobRowState => rowState(row, view, request),
+    run: (row): void => {
+      mutation.mutate(attemptOf(row));
     },
   };
 };

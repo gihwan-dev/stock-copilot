@@ -228,6 +228,7 @@ export {
   type ActivityRefreshMs,
   type JobActivityView,
   type JobRunClient,
+  type JobActivity,
   type ManualRun,
   type ManualRunReceipt,
 } from "./job-activity-call";
@@ -246,5 +247,4 @@ export {
   type ResearchSection,
   type ResearchSource,
 } from "./dashboard-research";
-
 export { readWidgetLayout } from "./settings-schema";

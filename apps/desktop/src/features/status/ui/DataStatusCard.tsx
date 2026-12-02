@@ -84,9 +84,9 @@ const JobTable = (props: {
           <JobRow
             key={row.job}
             row={row}
-            state={props.runs.stateOf(row.job)}
+            state={props.runs.stateOf(row)}
             onRun={(): void => {
-              props.runs.run(row.job);
+              props.runs.run(row);
             }}
           />
         ))}

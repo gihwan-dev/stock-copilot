@@ -1,4 +1,6 @@
-use scheduler::{JobActivity, JobKind, JobStatusSnapshot, ManualRunRequest, ScheduledJobId};
+use scheduler::{
+    JobActivity, JobKind, JobStatusSnapshot, ManualRunRequest, ManualWait, ScheduledJobId,
+};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager, Runtime};
@@ -28,6 +30,12 @@ pub enum UiJobActivity {
     Idle,
     #[serde(rename = "queued")]
     Queued,
+    #[serde(rename = "waiting-busy")]
+    WaitingBusy,
+    #[serde(rename = "waiting-limit")]
+    WaitingLimit,
+    #[serde(rename = "waiting-unavailable")]
+    WaitingUnavailable,
     #[serde(rename = "running")]
     Running,
 }
@@ -61,8 +69,8 @@ pub struct RunDataJobRequest {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 pub enum UiManualRunOutcome {
-    #[serde(rename = "started")]
-    Started,
+    #[serde(rename = "accepted")]
+    Accepted,
     #[serde(rename = "already-active")]
     AlreadyActive,
 }
@@ -84,6 +92,9 @@ const fn ui_activity(activity: JobActivity) -> UiJobActivity {
     match activity {
         JobActivity::Idle => UiJobActivity::Idle,
         JobActivity::Queued => UiJobActivity::Queued,
+        JobActivity::Waiting(ManualWait::Busy) => UiJobActivity::WaitingBusy,
+        JobActivity::Waiting(ManualWait::Limit) => UiJobActivity::WaitingLimit,
+        JobActivity::Waiting(ManualWait::Unavailable) => UiJobActivity::WaitingUnavailable,
         JobActivity::Running => UiJobActivity::Running,
     }
 }
@@ -133,7 +144,7 @@ pub async fn request_data_job(
         });
     }
     let outcome = match control.request_run(id) {
-        ManualRunRequest::Accepted => UiManualRunOutcome::Started,
+        ManualRunRequest::Accepted => UiManualRunOutcome::Accepted,
         ManualRunRequest::AlreadyActive => UiManualRunOutcome::AlreadyActive,
         ManualRunRequest::UnknownJob => {
             return Err(IpcError {
@@ -176,7 +187,7 @@ pub async fn run_data_job<R: Runtime>(
 ) -> Result<UiManualRunReceipt, IpcError> {
     let control = managed(&app)?;
     let receipt = request_data_job(control.0.as_ref(), request).await?;
-    if receipt.outcome == UiManualRunOutcome::Started {
+    if receipt.outcome == UiManualRunOutcome::Accepted {
         let _sent = UiEventBridge::new(app).emit_ui_event(&UiEvent::JobActivityChanged);
     }
     Ok(receipt)

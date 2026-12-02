@@ -3,10 +3,28 @@ use std::collections::BTreeMap;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManualWait {
+    Busy,
+    Limit,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobActivity {
     Idle,
     Queued,
+    Waiting(ManualWait),
     Running,
+}
+
+impl JobActivity {
+    #[must_use]
+    pub const fn is_requested(self) -> bool {
+        match self {
+            Self::Queued | Self::Waiting(_) => true,
+            Self::Idle | Self::Running => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +86,9 @@ impl JobActivityBoard {
                     *activity = JobActivity::Queued;
                     ManualRunRequest::Accepted
                 }
-                JobActivity::Queued | JobActivity::Running => ManualRunRequest::AlreadyActive,
+                JobActivity::Queued | JobActivity::Waiting(_) | JobActivity::Running => {
+                    ManualRunRequest::AlreadyActive
+                }
             },
         }
     }

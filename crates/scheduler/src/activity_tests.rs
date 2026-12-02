@@ -1,13 +1,11 @@
 use crate::fixture_tests::{RecordingJob, code_config, kst, runtime};
 use crate::{
-    AiJobQueue, AiQueueAdmission, AiQueueError, DisabledAiJobQueue, JobActivity, JobConfig,
-    JobEnablement, JobError, JobExecutionRecord, JobFuture, JobKind, JobRecordSink, JobRegistry,
-    JobRunDetail, JobRunOutcome, JobScheduleOverride, JobTriggers, KstTimeOfDay, ManualRunRequest,
-    MissedPolicy, ScheduleRule, ScheduledJob, ScheduledJobId, Scheduler, SchedulerOptions,
-    StartupPolicy,
+    AiJobQueue, DisabledAiJobQueue, JobActivity, JobConfig, JobEnablement, JobError,
+    JobExecutionRecord, JobFuture, JobRecordSink, JobRegistry, JobRunDetail, JobRunOutcome,
+    JobScheduleOverride, JobTriggers, KstTimeOfDay, ManualRunRequest, MissedPolicy, ScheduleRule,
+    ScheduledJob, ScheduledJobId, Scheduler, SchedulerOptions, StartupPolicy,
 };
 use domain::Timestamp;
-use std::future::Future;
 use std::sync::{Arc, OnceLock, RwLock};
 use testkit_ports::SteppedClock;
 
@@ -259,60 +257,5 @@ fn failed_run_returns_to_idle_so_the_user_can_try_again() {
         );
         scheduler.tick_once().await;
         assert_eq!(probed.read().expect("기록").len(), 2);
-    });
-}
-
-struct PausedQueue;
-
-impl AiJobQueue for PausedQueue {
-    fn request_background_slot(
-        &self,
-        _job: ScheduledJobId,
-        _now: Timestamp,
-    ) -> impl Future<Output = Result<AiQueueAdmission, AiQueueError>> + Send {
-        std::future::ready(Ok(AiQueueAdmission::PausedForChat))
-    }
-
-    fn release_background_slot(
-        &self,
-        _job: ScheduledJobId,
-        _now: Timestamp,
-    ) -> impl Future<Output = Result<(), AiQueueError>> + Send {
-        std::future::ready(Ok(()))
-    }
-}
-
-#[test]
-fn manual_ai_run_held_by_the_ai_queue_is_recorded_as_waiting_and_never_starts() {
-    runtime().block_on(async {
-        let (job, runs) = RecordingJob::new(
-            ScheduledJobId::MorningBriefing,
-            JobConfig {
-                kind: JobKind::AiBackground,
-                ..code_config(daily(4, 0), MissedPolicy::Skip)
-            },
-            StartupPolicy::WaitForSchedule,
-        );
-        let mut registry = JobRegistry::new();
-        registry.register(job).expect("등록");
-        let (scheduler, sink) = with_sink(PausedQueue, registry);
-        assert_eq!(
-            scheduler.request_run(ScheduledJobId::MorningBriefing),
-            ManualRunRequest::Accepted
-        );
-        scheduler.tick_once().await;
-        assert_eq!(runs.read().await.len(), 0);
-        assert_eq!(
-            sink.seen(),
-            vec![Seen::Recorded(
-                ScheduledJobId::MorningBriefing,
-                JobRunOutcome::DeferredByAiQueue { resumes_at: None }
-            )]
-        );
-        assert_eq!(
-            activity_of(&scheduler, ScheduledJobId::MorningBriefing),
-            Some(JobActivity::Idle)
-        );
-        assert_eq!(scheduler.tick_once().await.records.len(), 0);
     });
 }

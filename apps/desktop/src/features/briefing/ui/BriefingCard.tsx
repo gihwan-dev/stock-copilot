@@ -100,18 +100,18 @@ export const BriefingCard = (props: {
     case "loading":
       return <Loading layout={layout} />;
     case "empty":
-      return <Empty layout={layout} activity={activity} />;
+      return <Empty layout={layout} activity={activity("any")} />;
     case "error":
       return <Failed retry={briefings.retry} layout={layout} />;
     case "ready": {
       const latest = briefings.view.data.latest;
       if (latest === undefined)
-        return <Empty layout={layout} activity={activity} />;
+        return <Empty layout={layout} activity={activity("any")} />;
       if (props.presentation === "summary")
         return (
           <Summary
             latest={latest}
-            activity={activity}
+            activity={activity(latest.kind)}
             layout={layout}
             openSource={openSource}
             open={props.onOpenHistory}
@@ -122,7 +122,7 @@ export const BriefingCard = (props: {
           latest={latest}
           past={briefings.view.data.past}
           layout={layout}
-          activity={activity}
+          activity={activity(latest.kind)}
           openSource={openSource}
           openHistory={props.onOpenHistory}
         />

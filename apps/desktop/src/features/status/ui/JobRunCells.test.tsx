@@ -41,6 +41,24 @@ test.each(["queued" as const, "requesting" as const])(
   },
 );
 
+test.each([
+  "waiting-busy" as const,
+  "waiting-limit" as const,
+  "waiting-unavailable" as const,
+])("a %s job says what it is waiting for", (activity) => {
+  const cell = RunState({
+    row: row("succeeded"),
+    state: { activity, manualRun: "available" },
+  });
+  expect(cell.type).toBe(Badge);
+  expect(cell.props).toStrictEqual({
+    children: statusText(`activity.${activity}`, "ko"),
+  });
+  expect(statusText(`activity.${activity}`, "ko")).not.toBe(
+    statusText("activity.queued", "ko"),
+  );
+});
+
 test("a refused request is shown as an alert on its row", () => {
   const cell = RunState({
     row: row("succeeded"),
@@ -93,13 +111,15 @@ test("the run button is offered only for jobs that can be run by hand", () => {
   });
 });
 
-test.each(["queued" as const, "running" as const, "requesting" as const])(
-  "the run button is disabled while the job is %s",
-  (activity) => {
-    const button = RunAction({
-      state: { activity, manualRun: "available" },
-      onRun: vi.fn<() => void>(),
-    });
-    expect(button?.props).toHaveProperty("disabled", "disabled");
-  },
-);
+test.each([
+  "queued" as const,
+  "running" as const,
+  "requesting" as const,
+  "waiting-busy" as const,
+])("the run button is disabled while the job is %s", (activity) => {
+  const button = RunAction({
+    state: { activity, manualRun: "available" },
+    onRun: vi.fn<() => void>(),
+  });
+  expect(button?.props).toHaveProperty("disabled", "disabled");
+});

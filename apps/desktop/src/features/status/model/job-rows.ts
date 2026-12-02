@@ -1,39 +1,57 @@
 import type {
   DataJob,
+  DataJobStatus,
   IpcFailure,
+  JobActivity,
   JobActivityView,
   ManualRun,
   ManualRunReceipt,
 } from "../../../shared/ipc";
-import type { Result } from "../../../shared/lib";
+import type { Result, Timestamp } from "../../../shared/lib";
+
+export type RunAttempt = {
+  readonly job: DataJob;
+  readonly seenRun: Timestamp | undefined;
+};
 
 export type RunRequest =
   | { readonly kind: "none" }
   | { readonly kind: "pending"; readonly job: DataJob }
-  | { readonly kind: "failed"; readonly job: DataJob };
+  | ({ readonly kind: "failed" } & RunAttempt);
 
-type JobRowActivity =
-  "idle" | "queued" | "running" | "requesting" | "request-failed";
+type JobRowActivity = JobActivity | "requesting" | "request-failed";
 
 export type JobRowState = {
   readonly activity: JobRowActivity;
   readonly manualRun: ManualRun;
 };
 
+export const attemptOf = (row: DataJobStatus): RunAttempt => ({
+  job: row.job,
+  seenRun: row.lastRun?.at,
+});
+
+const ownRequest = (
+  row: DataJobStatus,
+  request: RunRequest,
+): "idle" | "requesting" | "request-failed" => {
+  if (request.kind === "none" || request.job !== row.job) return "idle";
+  if (request.kind === "pending") return "requesting";
+  return request.seenRun === row.lastRun?.at ? "request-failed" : "idle";
+};
+
 export const rowState = (
-  job: DataJob,
+  row: DataJobStatus,
   view: JobActivityView | undefined,
   request: RunRequest,
 ): JobRowState => {
-  const row = view?.jobs.find((entry) => entry.job === job);
-  if (row === undefined) return { activity: "idle", manualRun: "unavailable" };
-  if (row.activity !== "idle")
-    return { activity: row.activity, manualRun: row.manualRun };
-  if (request.kind === "none" || request.job !== job)
-    return { activity: "idle", manualRun: row.manualRun };
+  const found = view?.jobs.find((entry) => entry.job === row.job);
+  if (found === undefined)
+    return { activity: "idle", manualRun: "unavailable" };
   return {
-    activity: request.kind === "pending" ? "requesting" : "request-failed",
-    manualRun: row.manualRun,
+    activity:
+      found.activity === "idle" ? ownRequest(row, request) : found.activity,
+    manualRun: found.manualRun,
   };
 };
 
@@ -44,13 +62,13 @@ export const runAvailability = (state: JobRowState): "enabled" | "disabled" =>
 
 export const requestOf = (mutation: {
   readonly status: "idle" | "pending" | "success" | "error";
-  readonly variables: DataJob | undefined;
+  readonly variables: RunAttempt | undefined;
   readonly data: Result<ManualRunReceipt, IpcFailure> | undefined;
 }): RunRequest => {
   if (mutation.variables === undefined) return { kind: "none" };
   if (mutation.status === "pending")
-    return { kind: "pending", job: mutation.variables };
+    return { kind: "pending", job: mutation.variables.job };
   return mutation.status === "error" || mutation.data?.kind === "err"
-    ? { kind: "failed", job: mutation.variables }
+    ? { kind: "failed", ...mutation.variables }
     : { kind: "none" };
 };

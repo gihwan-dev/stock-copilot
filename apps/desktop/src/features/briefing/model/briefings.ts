@@ -12,7 +12,11 @@ import {
 } from "../../../shared/ipc";
 import { queryKeys, screenKeys, type ExternalUrl } from "../../../shared/lib";
 import { detach } from "../../../shared/platform";
-import { briefingActivity, type BriefingActivity } from "./activity";
+import {
+  briefingActivity,
+  type BriefingActivity,
+  type ActivityScope,
+} from "./activity";
 
 export type LinkVerdict = "allow" | "deny";
 
@@ -59,16 +63,15 @@ export const useBriefings = (
 
 export const useBriefingActivity = (
   load: JobRunClient["load"],
-): BriefingActivity => {
+): ((scope: ActivityScope) => BriefingActivity) => {
   const query = useQuery({
     queryKey: [...queryKeys.status, "activity"],
     queryFn: load,
     refetchInterval: (current): ActivityRefreshMs =>
       activityRefreshMs(current.state.data),
   });
-  return briefingActivity(
-    query.data?.kind === "ok" ? query.data.value : undefined,
-  );
+  const view = query.data?.kind === "ok" ? query.data.value : undefined;
+  return (scope): BriefingActivity => briefingActivity(view, scope);
 };
 
 export const useOpenSource = (): ((url: ExternalUrl) => void) => {

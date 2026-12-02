@@ -4,6 +4,7 @@ import { activityRefreshMs, coreJobRuns } from "./job-activity-call";
 import {
   answerJobCommandsFromRecords,
   answerJobCommandsMalformed,
+  answerJobCommandsWaiting,
   installCommandWindow,
   refuseJobCommands,
   resetCommands,
@@ -48,7 +49,7 @@ test("a manual run returns its receipt and refuses unknown outcomes", async () =
   answerJobCommandsFromRecords();
   await expect(coreJobRuns.run("estimates")).resolves.toStrictEqual({
     kind: "ok",
-    value: { job: "estimates", outcome: "started" },
+    value: { job: "estimates", outcome: "accepted" },
   });
   answerJobCommandsMalformed("unknown-outcome");
   await expect(coreJobRuns.run("estimates")).resolves.toStrictEqual({
@@ -87,6 +88,20 @@ test("activity is polled only while a job is queued or running", () => {
   ).toBe(0);
   expect(activityRefreshMs(undefined)).toBe(0);
   expect(
+    activityRefreshMs({
+      kind: "ok",
+      value: {
+        jobs: [
+          {
+            job: "estimates",
+            activity: "waiting-limit",
+            manualRun: "available",
+          },
+        ],
+      },
+    }),
+  ).toBe(0);
+  expect(
     activityRefreshMs({ kind: "err", error: { kind: "invalid-response" } }),
   ).toBe(0);
 });
@@ -97,4 +112,18 @@ test("a job activity change is its own event category", () => {
     value: { category: "jobs", kind: "JobActivityChanged" },
   });
   expect(parseUiEvent({ JobActivityChanged: "x" }).kind).toBe("err");
+});
+
+test.each([
+  "waiting-busy" as const,
+  "waiting-limit" as const,
+  "waiting-unavailable" as const,
+])("a held manual run arrives as %s", async (activity) => {
+  answerJobCommandsWaiting(activity);
+  await expect(coreJobRuns.load()).resolves.toStrictEqual({
+    kind: "ok",
+    value: {
+      jobs: [{ job: "estimates", activity, manualRun: "available" }],
+    },
+  });
 });

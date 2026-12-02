@@ -571,7 +571,7 @@ export const responses = {
     state: "Finished",
     turn_id: "turn-1",
   },
-  runDataJob: { job: "estimates", outcome: "started" },
+  runDataJob: { job: "estimates", outcome: "accepted" },
   saveInvestorProfile: { kind: "declined", rejection: "none" },
   saveOrderSettings: { kind: "unavailable", rejection: "none" },
   searchInstruments: {

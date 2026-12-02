@@ -12,7 +12,7 @@ mod schedule_time;
 mod sync_jobs;
 mod types;
 
-pub use activity::{JobActivity, JobActivityBoard, ManualRunRequest};
+pub use activity::{JobActivity, JobActivityBoard, ManualRunRequest, ManualWait};
 pub use ai_queue::{AiJobQueue, AiQueueAdmission, AiQueueError, DisabledAiJobQueue};
 pub use briefing_jobs::{
     BriefingJob, BriefingPort, BriefingRunResult, EstimateCycleJob, EstimateCyclePort,
@@ -68,6 +68,8 @@ mod event_bridge_tests;
 mod fixture_tests;
 #[cfg(test)]
 mod intraday_watch_tests;
+#[cfg(test)]
+mod manual_run_tests;
 #[cfg(test)]
 mod schedule_settings_tests;
 #[cfg(test)]

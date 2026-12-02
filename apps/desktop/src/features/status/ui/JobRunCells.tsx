@@ -19,25 +19,15 @@ export const RunState = (props: {
   readonly row: DataJobStatus;
   readonly state: JobRowState;
 }): ReactElement => {
-  switch (props.state.activity) {
-    case "idle":
-      return lastRun(props.row);
-    case "running":
-      return (
-        <Badge tone="primary">{statusText("activity.running", "ko")}</Badge>
-      );
-    case "queued":
-    case "requesting":
-      return (
-        <Badge>{statusText(`activity.${props.state.activity}`, "ko")}</Badge>
-      );
-    case "request-failed":
-      return (
-        <Badge tone="alert">
-          {statusText("activity.request-failed", "ko")}
-        </Badge>
-      );
-  }
+  const activity = props.state.activity;
+  if (activity === "idle") return lastRun(props.row);
+  if (activity === "running")
+    return <Badge tone="primary">{statusText("activity.running", "ko")}</Badge>;
+  if (activity === "request-failed")
+    return (
+      <Badge tone="alert">{statusText("activity.request-failed", "ko")}</Badge>
+    );
+  return <Badge>{statusText(`activity.${activity}`, "ko")}</Badge>;
 };
 
 export const RunAction = (props: {

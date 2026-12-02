@@ -57,6 +57,11 @@ const catalog = {
   "activity.running": { ko: "업데이트 중" as UiText },
   "activity.queued": { ko: "곧 시작해요" as UiText },
   "activity.requesting": { ko: "곧 시작해요" as UiText },
+  "activity.waiting-busy": { ko: "다른 AI 작업이 끝나면 시작해요" as UiText },
+  "activity.waiting-limit": { ko: "AI 한도가 풀리면 시작해요" as UiText },
+  "activity.waiting-unavailable": {
+    ko: "AI를 쓸 수 있게 되면 시작해요" as UiText,
+  },
   "activity.request-failed": { ko: "시작하지 못했어요" as UiText },
   "run.succeeded": { ko: "성공" as UiText },
   "run.skipped": { ko: "놓쳐서 건너뜀" as UiText },

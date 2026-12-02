@@ -9,7 +9,8 @@ use crate::platform::job_settings::ScheduleControl;
 use application::{JobRunEntry, SystemPortError};
 use scheduler::{
     JobActivity, JobConfig, JobEnablement, JobKind, JobScheduleChange, JobStatusSnapshot,
-    ManualRunRequest, MissedPolicy, ScheduleRule, ScheduleSettingsError, ScheduledJobId,
+    ManualRunRequest, ManualWait, MissedPolicy, ScheduleRule, ScheduleSettingsError,
+    ScheduledJobId,
 };
 use std::sync::RwLock;
 
@@ -155,7 +156,7 @@ fn running_an_idle_ai_job_asks_the_scheduler_once() {
     .expect("요청");
     crate::ipc::tests::assert_response_snapshot("run_data_job", &receipt);
     assert_eq!(receipt.job, UiDataJob::Estimates);
-    assert_eq!(receipt.outcome, UiManualRunOutcome::Started);
+    assert_eq!(receipt.outcome, UiManualRunOutcome::Accepted);
     assert_eq!(board.requested(), vec![ScheduledJobId::EstimateCycle]);
 }
 
@@ -207,4 +208,45 @@ fn run_request_accepts_only_known_job_names() {
         .expect_err("화면에 없는 작업");
     let _extra = serde_json::from_str::<RunDataJobRequest>(r#"{"job":"estimates","force":"yes"}"#)
         .expect_err("모르는 필드");
+}
+
+#[test]
+fn waiting_manual_run_shows_why_it_waits_and_cannot_be_requested_again() {
+    let board = Board::new(vec![
+        (
+            ScheduledJobId::EstimateCycle,
+            JobActivity::Waiting(ManualWait::Busy),
+        ),
+        (
+            ScheduledJobId::MorningBriefing,
+            JobActivity::Waiting(ManualWait::Limit),
+        ),
+        (
+            ScheduledJobId::PreUsMarketCheck,
+            JobActivity::Waiting(ManualWait::Unavailable),
+        ),
+    ]);
+    let shown: Vec<UiJobActivity> = run(load_job_activity(&board))
+        .jobs
+        .iter()
+        .map(|row| row.activity)
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            UiJobActivity::Idle,
+            UiJobActivity::WaitingBusy,
+            UiJobActivity::WaitingLimit,
+            UiJobActivity::WaitingUnavailable,
+        ]
+    );
+    let receipt = run(request_data_job(
+        &board,
+        RunDataJobRequest {
+            job: UiDataJob::Estimates,
+        },
+    ))
+    .expect("요청");
+    assert_eq!(receipt.outcome, UiManualRunOutcome::AlreadyActive);
+    assert_eq!(board.requested().len(), 0);
 }

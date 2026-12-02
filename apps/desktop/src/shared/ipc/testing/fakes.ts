@@ -51,6 +51,16 @@ export const answerJobCommandsFromRecords = (): void => {
   });
 };
 
+export const answerJobCommandsWaiting = (
+  activity: "waiting-busy" | "waiting-limit" | "waiting-unavailable",
+): void => {
+  mockCommands({
+    getJobActivity: () => ({
+      jobs: [{ job: "estimates", activity, manual_run: "available" }],
+    }),
+  });
+};
+
 const malformedJobReplies = {
   "unknown-job": {
     jobs: [{ job: "x", activity: "idle", manual_run: "available" }],

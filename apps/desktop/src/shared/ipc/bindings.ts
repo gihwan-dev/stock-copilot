@@ -2484,7 +2484,13 @@ export type UiInterval = "1" | "2" | "5" | "10" | "15" | "30" | "60";
 export type UiIssueKind =
   "over-limit" | "holdings-below-minimum" | "cash-below-floor";
 
-export type UiJobActivity = "idle" | "queued" | "running";
+export type UiJobActivity =
+  | "idle"
+  | "queued"
+  | "waiting-busy"
+  | "waiting-limit"
+  | "waiting-unavailable"
+  | "running";
 
 export type UiJobActivityRow = {
   job: UiDataJob;
@@ -2552,7 +2558,7 @@ export type UiLimitSource = "user-setting" | "app-default";
 
 export type UiManualRun = "available" | "unavailable";
 
-export type UiManualRunOutcome = "started" | "already-active";
+export type UiManualRunOutcome = "accepted" | "already-active";
 
 export type UiManualRunReceipt = {
   job: UiDataJob;
