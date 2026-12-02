@@ -6,8 +6,8 @@ mod tests {
     };
     use application::{
         AiEvent, AiEventStream, AiProvider, AiRunId, AnalysisPrompt, InformationError,
-        IsolationCheck, ModelName, ModelSelection, ReasoningEffort, ResponseMismatch, RunInput,
-        RunPurpose, RunSpec,
+        IsolationCheck, ModelName, ModelSelection, ReasoningEffort, ResetTime, ResponseMismatch,
+        RunInput, RunPurpose, RunSpec,
     };
     use serde_json::json;
     use std::collections::BTreeSet;
@@ -118,22 +118,55 @@ mod tests {
 
     fn write_script(dir: &Path, name: &str, after: AfterOutput) -> PathBuf {
         let script = dir.join(name);
-        let mut body = String::from("#!/bin/sh\n");
-        for line in fixture_lines().iter().take(3_usize) {
-            assert!(!line.contains('\''), "fixture line is shell-safe");
-            body.push_str("printf '%s\\n' '");
-            body.push_str(line);
-            body.push_str("'\n");
+        let lines = fixture_lines();
+        let mut body = String::from("#!/bin/sh\nread _thread_start\nread _mcp_list\n");
+        for line in lines.iter().take(2_usize) {
+            push_print(&mut body, line);
         }
+        body.push_str("read _turn_start\n");
+        push_print(&mut body, lines.get(2_usize).expect("tool call line"));
         match after {
             AfterOutput::HangWithChild => body.push_str(
                 "/bin/sleep 30 &\necho \"$$ $!\" > \"$0.pids.tmp\"\n/bin/mv \"$0.pids.tmp\" \"$0.pids\"\nwait\n",
             ),
             AfterOutput::Exit => body.push_str("exit 0\n"),
         }
-        fs::write(&script, body).expect("write script");
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o700_u32)).expect("chmod");
+        install_script(&script, &body);
         script
+    }
+
+    fn install_script(script: &Path, body: &str) {
+        fs::write(script, body).expect("write script");
+        fs::set_permissions(script, fs::Permissions::from_mode(0o700_u32)).expect("chmod");
+    }
+
+    fn write_rejected_script(dir: &Path, name: &str, after_rejection: &str) -> PathBuf {
+        let script = dir.join(name);
+        let lines = fixture_lines();
+        let rejected = json!({"id": 2_i32, "result": {"data": [{"name": "app", "runtimeStatus": "failed", "tools": []}]}})
+            .to_string();
+        let mut body = String::from("#!/bin/sh\nread _thread_start\nread _mcp_list\n");
+        push_print(&mut body, lines.first().expect("thread/start line"));
+        push_print(&mut body, &rejected);
+        body.push_str(after_rejection);
+        install_script(&script, &body);
+        script
+    }
+
+    fn start_until_rejected(provider: &CodexProvider, id: &str) -> CodexEventStream {
+        let mut stream = run(provider.run(spec(id))).expect("run");
+        match run(stream.next()).expect("isolation") {
+            Some(AiEvent::IsolationChecked(IsolationCheck::Rejected(_))) => {}
+            other => panic!("격리 검증이 거절돼야 한다: {other:?}"),
+        }
+        stream
+    }
+
+    fn push_print(body: &mut String, line: &str) {
+        assert!(!line.contains('\''), "line is shell-safe");
+        body.push_str("printf '%s\\n' '");
+        body.push_str(line);
+        body.push_str("'\n");
     }
 
     fn provider(executable: &Path, root: &Path) -> CodexProvider {
@@ -361,5 +394,68 @@ mod tests {
         assert_eq!(next_within_limit(live), ENDED_CLEANLY);
         assert_eq!(run(provider_live.interrupt(&run_id("run-a"))), Ok(()));
         assert_eq!(bystander.liveness(), Liveness::Alive);
+    }
+
+    #[test]
+    fn a_cli_that_stops_reading_before_the_turn_is_reported_as_a_failure() {
+        let dir = TempDirGuard::new("deaf");
+        let script = dir.path().join("codex-deaf");
+        let lines = fixture_lines();
+        let mut body = String::from("#!/bin/sh\nread _thread_start\nread _mcp_list\nexec 0<&-\n");
+        for line in lines.iter().take(2_usize) {
+            push_print(&mut body, line);
+        }
+        body.push_str("exec /bin/sleep 30\n");
+        install_script(&script, &body);
+        let provider = provider(&script, dir.path());
+        let mut stream = run(provider.run(spec("run-a"))).expect("run");
+        assert_eq!(
+            run(stream.next()).expect("isolation"),
+            Some(AiEvent::IsolationChecked(IsolationCheck::Passed))
+        );
+        assert_eq!(
+            next_within_limit(stream),
+            Some(Err(InformationError::Unavailable(ResetTime::NotProvided))),
+            "질문을 넘기지 못한 실행은 정상 종료가 아니라 실패다"
+        );
+    }
+
+    #[test]
+    fn a_stopped_cli_gets_time_to_exit_on_its_own() {
+        let dir = TempDirGuard::new("grace");
+        let script = write_rejected_script(
+            dir.path(),
+            "codex-polite",
+            "read _closed\necho done > \"$0.marker\"\nexit 0\n",
+        );
+        let provider = provider(&script, dir.path());
+        let stream = start_until_rejected(&provider, "run-a");
+        assert_eq!(next_within_limit(stream), ENDED_CLEANLY);
+        assert!(
+            PathBuf::from(format!("{}.marker", script.display())).exists(),
+            "stdin이 닫힌 뒤 스스로 끝낼 시간을 받았다"
+        );
+    }
+
+    #[test]
+    fn a_stopped_cli_that_never_exits_is_killed_after_the_grace_period() {
+        let dir = TempDirGuard::new("stubborn");
+        let script = write_rejected_script(
+            dir.path(),
+            "codex-stubborn",
+            "/bin/sleep 30 &\necho \"$$ $!\" > \"$0.pids.tmp\"\n/bin/mv \"$0.pids.tmp\" \"$0.pids\"\nwait\n",
+        );
+        let provider = provider(&script, dir.path());
+        let stream = start_until_rejected(&provider, "run-a");
+        let (leader, child) = pids_of(&script);
+        assert_eq!(liveness(&leader), Liveness::Alive);
+        assert_eq!(next_within_limit(stream), ENDED_CLEANLY);
+        assert_eq!(wait_until_gone(&leader), Liveness::Gone, "CLI 종료");
+        assert_eq!(wait_until_gone(&child), Liveness::Gone, "자식 종료");
+        assert_eq!(
+            fs::read_dir(dir.path().join("work")).expect("root").count(),
+            0,
+            "작업 폴더 삭제"
+        );
     }
 }

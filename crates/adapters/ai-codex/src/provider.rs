@@ -356,7 +356,7 @@ enum StopRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lifecycle {
     Running(StopRequest),
-    Reaped,
+    Closed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -392,7 +392,7 @@ impl RunProcess {
                 send_signal(self.pgid, "KILL");
                 SignalOutcome::Sent
             }
-            Lifecycle::Reaped => SignalOutcome::NotSent,
+            Lifecycle::Closed => SignalOutcome::NotSent,
         }
     }
 
@@ -404,26 +404,31 @@ impl RunProcess {
                 send_signal(self.pgid, "KILL");
                 SignalOutcome::Sent
             }
-            Lifecycle::Reaped => SignalOutcome::NotSent,
+            Lifecycle::Closed => SignalOutcome::NotSent,
         }
     }
 
-    fn reap(&self, child: &mut Child) -> StopRequest {
+    fn close(&self) -> StopRequest {
         let mut lifecycle = self.lifecycle();
         match *lifecycle {
             Lifecycle::Running(stop) => {
                 send_signal(self.pgid, "KILL");
-                match child.kill() {
-                    Ok(()) | Err(_) => {}
-                }
-                match child.wait() {
-                    Ok(_) | Err(_) => {}
-                }
-                *lifecycle = Lifecycle::Reaped;
+                *lifecycle = Lifecycle::Closed;
                 stop
             }
-            Lifecycle::Reaped => StopRequest::NotRequested,
+            Lifecycle::Closed => StopRequest::NotRequested,
         }
+    }
+
+    fn reap(&self, child: &mut Child) -> StopRequest {
+        let stop = self.close();
+        match child.kill() {
+            Ok(()) | Err(_) => {}
+        }
+        match child.wait() {
+            Ok(_) | Err(_) => {}
+        }
+        stop
     }
 }
 
@@ -867,7 +872,34 @@ enum Phase {
 enum LineStep {
     Continue,
     Stop(Option<InformationError>),
+    OutputEnded(Option<InformationError>),
     ReceiverGone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CliOutput {
+    Open,
+    Ended,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnRequest {
+    Written,
+    NothingToAsk,
+    WriteFailed,
+}
+
+struct SessionEnd {
+    sender: mpsc::SyncSender<ReaderMessage>,
+    last: Option<ReaderMessage>,
+    output: CliOutput,
+}
+
+const fn last_message(failure: Option<InformationError>) -> ReaderMessage {
+    match failure {
+        Some(error) => ReaderMessage::Failed(error),
+        None => ReaderMessage::End,
+    }
 }
 
 const fn isolation_of(event: &AiEvent) -> Option<IsolationCheck> {
@@ -895,11 +927,7 @@ const fn unavailable() -> InformationError {
 }
 
 impl ReaderSession {
-    fn run(
-        mut self,
-        stdin: ChildStdin,
-        reader: &mut BufReader<ChildStdout>,
-    ) -> (mpsc::SyncSender<ReaderMessage>, Option<ReaderMessage>) {
+    fn run(mut self, stdin: ChildStdin, reader: &mut BufReader<ChildStdout>) -> SessionEnd {
         let mut held = Some(stdin);
         let mut opening = Vec::new();
         if self.initialize_handshake {
@@ -919,7 +947,11 @@ impl ReaderSession {
             .iter()
             .any(|request| write_request(held.as_mut(), request).is_err())
         {
-            return (self.tx, Some(ReaderMessage::Failed(unavailable())));
+            return SessionEnd {
+                sender: self.tx,
+                last: Some(ReaderMessage::Failed(unavailable())),
+                output: CliOutput::Open,
+            };
         }
         let mut phase = Phase::AwaitingIsolation;
         loop {
@@ -927,13 +959,26 @@ impl ReaderSession {
             match step {
                 LineStep::Continue => {}
                 LineStep::Stop(failure) => {
-                    let message = match failure {
-                        Some(error) => ReaderMessage::Failed(error),
-                        None => ReaderMessage::End,
+                    return SessionEnd {
+                        sender: self.tx,
+                        last: Some(last_message(failure)),
+                        output: CliOutput::Open,
                     };
-                    return (self.tx, Some(message));
                 }
-                LineStep::ReceiverGone => return (self.tx, None),
+                LineStep::OutputEnded(failure) => {
+                    return SessionEnd {
+                        sender: self.tx,
+                        last: Some(last_message(failure)),
+                        output: CliOutput::Ended,
+                    };
+                }
+                LineStep::ReceiverGone => {
+                    return SessionEnd {
+                        sender: self.tx,
+                        last: None,
+                        output: CliOutput::Open,
+                    };
+                }
             }
         }
     }
@@ -947,11 +992,13 @@ impl ReaderSession {
         let mut line = String::new();
         match reader.read_line(&mut line) {
             Ok(0_usize) => {
-                return LineStep::Stop(self.decoder.clone().finish().err().map(|_e| invalid()));
+                return LineStep::OutputEnded(
+                    self.decoder.clone().finish().err().map(|_e| invalid()),
+                );
             }
             Ok(_) if line.len() > MAX_LINE_BYTES => return LineStep::Stop(Some(invalid())),
             Ok(_) => {}
-            Err(_error) => return LineStep::Stop(Some(unavailable())),
+            Err(_error) => return LineStep::OutputEnded(Some(unavailable())),
         }
         let Ok(events) = self.decoder.decode_line(&line) else {
             return LineStep::Stop(Some(invalid()));
@@ -981,10 +1028,10 @@ impl ReaderSession {
         match (*phase, isolation) {
             (Phase::AwaitingIsolation, Some(IsolationCheck::Passed)) => {
                 *phase = Phase::Streaming;
-                if self.send_turn(held) {
-                    LineStep::Continue
-                } else {
-                    LineStep::Stop(None)
+                match self.send_turn(held) {
+                    TurnRequest::Written => LineStep::Continue,
+                    TurnRequest::NothingToAsk => LineStep::Stop(None),
+                    TurnRequest::WriteFailed => LineStep::Stop(Some(unavailable())),
                 }
             }
             (_, Some(IsolationCheck::Rejected(_))) => LineStep::Stop(None),
@@ -992,9 +1039,9 @@ impl ReaderSession {
         }
     }
 
-    fn send_turn(&mut self, held: &mut Option<ChildStdin>) -> bool {
+    fn send_turn(&mut self, held: &mut Option<ChildStdin>) -> TurnRequest {
         let Some(prompt) = self.prompt.take() else {
-            return false;
+            return TurnRequest::NothingToAsk;
         };
         let mut params = serde_json::Map::new();
         params.insert(
@@ -1017,7 +1064,10 @@ impl ReaderSession {
             "method": "turn/start",
             "params": Value::Object(params)
         });
-        write_request(held.as_mut(), &request).is_ok()
+        match write_request(held.as_mut(), &request) {
+            Ok(()) => TurnRequest::Written,
+            Err(_error) => TurnRequest::WriteFailed,
+        }
     }
 }
 
@@ -1089,11 +1139,14 @@ fn finish_session(
     mut guard: RunGuard,
 ) {
     let mut reader = BufReader::new(stdout);
-    let (sender, last) = session.run(stdin, &mut reader);
-    await_exit(reader);
+    let ended = session.run(stdin, &mut reader);
+    match ended.output {
+        CliOutput::Open => await_exit(reader),
+        CliOutput::Ended => {}
+    }
     let stop = guard.finish();
-    if let Some(message) = closing_message(stop, last) {
-        match sender.send(message) {
+    if let Some(message) = closing_message(stop, ended.last) {
+        match ended.sender.send(message) {
             Ok(()) | Err(_) => {}
         }
     }
