@@ -6,8 +6,8 @@ mod tests {
     };
     use application::{
         AiEvent, AiEventStream, AiProvider, AiRunId, AnalysisPrompt, InformationError,
-        IsolationCheck, ModelName, ModelSelection, ReasoningEffort, ResetTime, ResponseMismatch,
-        RunInput, RunPurpose, RunSpec,
+        IsolationCheck, ModelName, ModelSelection, ReasoningEffort, ResponseMismatch, RunInput,
+        RunPurpose, RunSpec,
     };
     use serde_json::json;
     use std::collections::BTreeSet;
@@ -415,8 +415,10 @@ mod tests {
         );
         assert_eq!(
             next_within_limit(stream),
-            Some(Err(InformationError::Unavailable(ResetTime::NotProvided))),
-            "질문을 넘기지 못한 실행은 정상 종료가 아니라 실패다"
+            Some(Err(InformationError::InvalidResponse(
+                ResponseMismatch::Validation
+            ))),
+            "질문을 넘기지 못한 실행은 정상 종료도 중단도 아닌 실패다"
         );
     }
 
@@ -456,6 +458,42 @@ mod tests {
             fs::read_dir(dir.path().join("work")).expect("root").count(),
             0,
             "작업 폴더 삭제"
+        );
+    }
+
+    #[test]
+    fn output_that_ends_before_the_turn_completes_is_a_failure_not_a_clean_end() {
+        let dir = TempDirGuard::new("cut-off");
+        let script = dir.path().join("codex-cut-off");
+        let lines = fixture_lines();
+        let delta = lines
+            .iter()
+            .find(|line| line.contains("item/agentMessage/delta"))
+            .expect("delta line");
+        let mut body = String::from("#!/bin/sh\nread _thread_start\nread _mcp_list\n");
+        for line in lines.iter().take(2_usize) {
+            push_print(&mut body, line);
+        }
+        body.push_str("read _turn_start\n");
+        push_print(&mut body, delta);
+        body.push_str("exit 0\n");
+        install_script(&script, &body);
+        let provider = provider(&script, dir.path());
+        let mut stream = run(provider.run(spec("run-a"))).expect("run");
+        assert_eq!(
+            run(stream.next()).expect("isolation"),
+            Some(AiEvent::IsolationChecked(IsolationCheck::Passed))
+        );
+        match run(stream.next()).expect("delta") {
+            Some(AiEvent::TextDelta(_)) => {}
+            other => panic!("답의 앞부분이 와야 한다: {other:?}"),
+        }
+        assert_eq!(
+            next_within_limit(stream),
+            Some(Err(InformationError::InvalidResponse(
+                ResponseMismatch::Validation
+            ))),
+            "열린 도구 호출이 없어도 turn/completed 없이 끝나면 실패다"
         );
     }
 }

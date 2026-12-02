@@ -657,6 +657,7 @@ impl CodexProvider {
             prompt: request.prompt,
             model: request.model,
             effort: request.effort,
+            turn: TurnProgress::NotAsked,
             tx,
         }
     }
@@ -859,7 +860,15 @@ struct ReaderSession {
     prompt: Option<String>,
     model: ModelName,
     effort: ReasoningEffort,
+    turn: TurnProgress,
     tx: mpsc::SyncSender<ReaderMessage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnProgress {
+    NotAsked,
+    Asked,
+    Completed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -992,9 +1001,7 @@ impl ReaderSession {
         let mut line = String::new();
         match reader.read_line(&mut line) {
             Ok(0_usize) => {
-                return LineStep::OutputEnded(
-                    self.decoder.clone().finish().err().map(|_e| invalid()),
-                );
+                return LineStep::OutputEnded(self.failure_at_end_of_output());
             }
             Ok(_) if line.len() > MAX_LINE_BYTES => return LineStep::Stop(Some(invalid())),
             Ok(_) => {}
@@ -1010,9 +1017,17 @@ impl ReaderSession {
             }
         }
         if is_turn_completed(&line) {
+            self.turn = TurnProgress::Completed;
             *held = None;
         }
         LineStep::Continue
+    }
+
+    fn failure_at_end_of_output(&self) -> Option<InformationError> {
+        match (self.decoder.clone().finish(), self.turn) {
+            (Err(_), _) | (Ok(()), TurnProgress::Asked) => Some(invalid()),
+            (Ok(()), TurnProgress::NotAsked | TurnProgress::Completed) => None,
+        }
     }
 
     fn forward(
@@ -1029,9 +1044,12 @@ impl ReaderSession {
             (Phase::AwaitingIsolation, Some(IsolationCheck::Passed)) => {
                 *phase = Phase::Streaming;
                 match self.send_turn(held) {
-                    TurnRequest::Written => LineStep::Continue,
+                    TurnRequest::Written => {
+                        self.turn = TurnProgress::Asked;
+                        LineStep::Continue
+                    }
                     TurnRequest::NothingToAsk => LineStep::Stop(None),
-                    TurnRequest::WriteFailed => LineStep::Stop(Some(unavailable())),
+                    TurnRequest::WriteFailed => LineStep::Stop(Some(invalid())),
                 }
             }
             (_, Some(IsolationCheck::Rejected(_))) => LineStep::Stop(None),
