@@ -60,7 +60,7 @@ reason = "T-11 implements the sellable-quantity read, so the capability moves fr
 assertion_change = true
 
 [[approval]]
-task = "news-boost"
+task = "NEWS-1"
 path = "crates/adapters/store-sqlite/src/migration_tests.rs"
 before_sha256 = "602044d95ff807fb1ae784ce0066274975c454ce6d8cbb9b3f3ce944408fffd5"
 after_sha256 = "8401ae0d1b7957d8428b8709edb5253b1a4d1186301b7ddf0200f4485f0901eb"
@@ -70,7 +70,7 @@ reason = "migration 0026 (segye_finance source status) raises the fixed ledger c
 assertion_change = true
 
 [[approval]]
-task = "data-health"
+task = "DATA-1"
 path = "crates/adapters/broker-toss/tests/quotes_candles.rs"
 before_sha256 = "3a7b35bcf18b10d97a18768459b451a4f596e806cb3cb3c5f00cb4d3a631d0e0"
 after_sha256 = "b4b70cbcf57232f42b456be75cbabc0ffa5a09a84cba7754f02f6d647fefd3a8"
@@ -80,7 +80,7 @@ reason = "real Toss daily candles are stamped at session time (KST 14:00); a non
 assertion_change = true
 
 [[approval]]
-task = "CI-GREEN"
+task = "CI-1"
 path = "crates/mcp-server/tests/server_security.rs"
 before_sha256 = "27125540e7fc66dc550c762203881d88422705a863604a1330eaf51ea6b6f970"
 after_sha256 = "11805e22146ac2e6b4e961d6dd80ff3639d7b326b52676266fa1ccf616fdb9fa"
@@ -89,7 +89,7 @@ decision = "approved"
 reason = "the macOS temp root is 57 bytes, so the symlink folder name made the socket path exceed the 103-byte limit before the symlink check ran; only the folder name is shortened; user-approved protected change"
 
 [[approval]]
-task = "CI-GREEN"
+task = "CI-1"
 path = "crates/mcp-server/tests/tool_framework.rs"
 before_sha256 = "11840e8264262b0084dfb04452afc3fa565f474bdac591c93df655fb003aca83"
 after_sha256 = "8dd9cff4d45d900dc1e7e88c654482bd7cecc45a90ff0b24748672013bcb6e73"
@@ -98,7 +98,7 @@ decision = "approved"
 reason = "the macOS temp root is 57 bytes, so the base folder tag made the socket path exceed the 103-byte limit; only the tag is shortened; user-approved protected change"
 
 [[approval]]
-task = "CI-GREEN"
+task = "CI-1"
 path = "crates/mcp-server/tests/tool_framework.rs"
 before_sha256 = "11840e8264262b0084dfb04452afc3fa565f474bdac591c93df655fb003aca83"
 after_sha256 = "8dd9cff4d45d900dc1e7e88c654482bd7cecc45a90ff0b24748672013bcb6e73"
