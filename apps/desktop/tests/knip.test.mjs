@@ -201,6 +201,12 @@ const expectedProductionAllowlist = [
   "types src/shared/lib/index.ts Ratio",
   "types src/shared/lib/money.ts Probability",
   "types src/shared/lib/money.ts Ratio",
+  "exports src/features/briefing/model/runs.ts briefingRunState",
+  "exports src/features/briefing/ui/BriefingRun.tsx RunButton",
+  "exports src/features/briefing/ui/BriefingRun.tsx RunNote",
+  "exports src/features/instruments/model/estimate-runs.ts estimatePhase",
+  "exports src/features/instruments/ui/EstimateRun.tsx EstimateAction",
+  "exports src/features/instruments/ui/EstimateRun.tsx EstimateState",
 ];
 
 test("the production allowlist holds exactly the documented skeleton entries, each with a reason", () => {
