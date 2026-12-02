@@ -3,6 +3,7 @@ export const PLATFORM_FILE_ALLOWLIST = [
   "src/shared/platform/input.ts",
   "src/shared/platform/canvasTheme.ts",
   "src/shared/platform/detach.ts",
+  "src/shared/platform/quote.ts",
   "src/shared/platform/useCoreEvent.ts",
   "src/shared/platform/useDocumentTitle.ts",
 ];

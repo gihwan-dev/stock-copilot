@@ -1,4 +1,11 @@
-import type { Count, EntityId, ExternalUrl, FreeText, Ticker } from "../lib";
+import type {
+  Count,
+  EntityId,
+  ExternalUrl,
+  FreeText,
+  Quote,
+  Ticker,
+} from "../lib";
 
 export type ChatSessionItem = {
   readonly session: EntityId;
@@ -143,6 +150,7 @@ export type ChatHistoryEntry = {
   readonly status: ChatTurnStatus | undefined;
   readonly cards: readonly ChatCardRef[];
   readonly sources: readonly ChatSource[];
+  readonly quotes?: readonly Quote[] | undefined;
 };
 
 export type ChatActiveState = "running" | "finished";
@@ -180,4 +188,5 @@ export type ChatTurnStart = {
   readonly turn: EntityId;
   readonly message: FreeText;
   readonly context: ChatScreenContext | undefined;
+  readonly quotes?: readonly Quote[] | undefined;
 };

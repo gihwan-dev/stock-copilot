@@ -26,6 +26,8 @@ const catalog = {
   "chat.assistant": { ko: "AI" as UiText },
   "chat.writing": { ko: "답을 쓰는 중이에요" as UiText },
   "chat.stop": { ko: "멈추기" as UiText },
+  "chat.quote": { ko: "인용" as UiText },
+  "chat.removeQuote": { ko: "인용 지우기" as UiText },
   "chat.cancelled": { ko: "답을 멈췄어요." as UiText },
   "chat.interrupted": {
     ko: "답이 중간에 끊겼어요. 다시 물어봐 주세요." as UiText,

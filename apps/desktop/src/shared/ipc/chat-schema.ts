@@ -23,6 +23,7 @@ import {
   turnStatuses,
   turnStatusesCodes,
 } from "./chat-codes";
+import { quoteListSchema } from "./chat-context";
 import type {
   ChatActiveState,
   ChatCancelOutcome,
@@ -179,6 +180,7 @@ const entrySchema = z
     status: turnStatusSchema.nullish(),
     cards: z.array(cardSchema),
     sources: z.array(sourceSchema),
+    quotes: quoteListSchema,
   })
   .transform((value): ChatHistoryEntry => ({
     turn: value.turn_id,
@@ -187,6 +189,7 @@ const entrySchema = z
     status: value.status ?? undefined,
     cards: value.cards,
     sources: value.sources,
+    quotes: value.quotes,
   }));
 
 const historySchema = z

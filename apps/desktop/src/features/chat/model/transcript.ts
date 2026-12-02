@@ -20,6 +20,7 @@ import {
   type Count,
   type EntityId,
   type FreeText,
+  type Quote,
 } from "../../../shared/lib";
 import { withChange } from "./changes";
 
@@ -48,6 +49,7 @@ export type ChatExchange = {
   readonly turn: EntityId;
   readonly question: FreeText;
   readonly reply: AssistantReply;
+  readonly quotes?: readonly Quote[] | undefined;
 };
 
 export type Transcript = { readonly exchanges: readonly ChatExchange[] };
