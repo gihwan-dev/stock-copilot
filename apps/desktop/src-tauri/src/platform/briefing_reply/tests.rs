@@ -181,3 +181,40 @@ fn text_longer_than_the_untrusted_limit_is_unreadable() {
         Err(_too_long) => {}
     }
 }
+
+fn listed(schema: &serde_json::Value, pointer: &str) -> Vec<String> {
+    schema
+        .pointer(pointer)
+        .and_then(serde_json::Value::as_array)
+        .expect("list")
+        .iter()
+        .map(|value| String::from(value.as_str().expect("word")))
+        .collect()
+}
+
+#[test]
+fn reply_schema_names_only_values_the_reader_accepts() {
+    let schema: serde_json::Value =
+        serde_json::from_str(super::BRIEFING_REPLY_JSON_SCHEMA).expect("schema");
+    let cause = "/properties/instruments/items/properties/causes/items";
+    let kinds = listed(&schema, &format!("{cause}/properties/kind/enum"));
+    let certainties = listed(&schema, &format!("{cause}/properties/certainty/enum"));
+    assert_eq!(kinds.len(), 6);
+    assert_eq!(certainties.len(), 2);
+    for kind in &kinds {
+        for certainty in &certainties {
+            let raw = format!(
+                r#"{{"instruments":[{{"symbol":"005930","summary":"요약","causes":[{{"kind":"{kind}","text":"원인","certainty":"{certainty}","evidence":[1]}}],"conflicts":[]}}],"market":[]}}"#
+            );
+            assert!(read(&raw).is_ok(), "{kind} {certainty}");
+        }
+    }
+    assert_eq!(
+        listed(&schema, "/required"),
+        vec![String::from("instruments"), String::from("market")]
+    );
+    assert_eq!(
+        schema.pointer("/additionalProperties"),
+        Some(&serde_json::Value::Bool(false))
+    );
+}

@@ -166,7 +166,12 @@ export const Details = (props: {
         ...(props.entry.causes.length === 0
           ? [
               <Text key="none" variant="body-sm" tone="ink-muted">
-                {briefingText("noCauses", "ko")}
+                {briefingText(
+                  props.entry.coverage === "skipped"
+                    ? "evidenceSkipped"
+                    : "noCauses",
+                  "ko",
+                )}
               </Text>,
             ]
           : groups(props)),

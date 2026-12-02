@@ -20,6 +20,9 @@ const gapSchema = z.enum([
   "no-daily-change",
   "no-exchange-rate",
   "no-valuation",
+  "stale-account",
+  "market-closed",
+  "session-unknown",
 ]);
 
 const figureSchema = z
@@ -98,6 +101,8 @@ const entrySchema = z
     contribution: figureSchema,
     weight: figureSchema,
     summary: freeTextSchema,
+    market: z.enum(["kr", "us", "other"]),
+    coverage: z.enum(["collected", "skipped"]),
     evidence_count: freeTextSchema,
     causes: z.array(causeSchema),
     conflicts: z.array(

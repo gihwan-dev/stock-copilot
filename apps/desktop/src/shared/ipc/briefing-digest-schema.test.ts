@@ -17,6 +17,8 @@ const entry = {
   contribution: { state: "known", percent: "-0.60", direction: "down" },
   weight: { state: "no-exchange-rate", percent: "", direction: "flat" },
   summary: "fell on the offering",
+  market: "kr",
+  coverage: "collected",
   evidence_count: "2",
   causes: [
     {
@@ -65,6 +67,8 @@ test("a briefing with a digest becomes a per-instrument outcome with code figure
     reason: "large-contribution",
     change: { kind: "known", direction: "down" },
     weight: { kind: "missing", gap: "no-exchange-rate" },
+    market: "kr",
+    coverage: "collected",
     evidenceCount: "2",
     conflicts: [{ first: "1", second: "2" }],
   });
@@ -94,6 +98,31 @@ test("a missing total keeps its reason instead of a number", () => {
   });
 });
 
+test.each(["stale-account", "market-closed", "session-unknown"])(
+  "a figure withheld for %s keeps that reason",
+  (gap) => {
+    const outcome = outcomeOf(
+      wire({
+        ...digest,
+        entries: [
+          {
+            ...entry,
+            market: "us",
+            coverage: "skipped",
+            change: { state: gap, percent: "", direction: "flat" },
+          },
+        ],
+      }),
+    );
+    if (outcome.kind !== "digest") return expect.unreachable();
+    expect(outcome.digest.entries[0]).toMatchObject({
+      market: "us",
+      coverage: "skipped",
+      change: { kind: "missing", gap },
+    });
+  },
+);
+
 test("a stored narrative briefing without a digest keeps the old reader outcome", () => {
   const result = settle(wire(recorded));
   if (result.kind === "err") return expect.unreachable();
@@ -115,6 +144,8 @@ test.each([
     { ...entry, change: { ...known, percent: "lots" } },
   ],
   ["an extra field", { ...entry, score: "9" }],
+  ["a market outside the set", { ...entry, market: "jp" }],
+  ["a coverage outside the set", { ...entry, coverage: "partial" }],
 ])("%s is rejected at the boundary", (name, broken) => {
   const result = settle(
     wire({ ...recorded, digest: { ...digest, entries: [broken] } }),

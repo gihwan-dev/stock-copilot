@@ -18,7 +18,12 @@ type BriefingReason =
   | "routine";
 
 type BriefingFigureGap =
-  "no-daily-change" | "no-exchange-rate" | "no-valuation";
+  | "no-daily-change"
+  | "no-exchange-rate"
+  | "no-valuation"
+  | "stale-account"
+  | "market-closed"
+  | "session-unknown";
 
 export type BriefingFigure =
   | {
@@ -62,6 +67,8 @@ export type BriefingEntryView = {
   readonly contribution: BriefingFigure;
   readonly weight: BriefingFigure;
   readonly summary: FreeText;
+  readonly market: "kr" | "us" | "other";
+  readonly coverage: "collected" | "skipped";
   readonly evidenceCount: FreeText;
   readonly causes: readonly BriefingCauseView[];
   readonly conflicts: readonly BriefingConflictView[];
