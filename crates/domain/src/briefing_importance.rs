@@ -219,18 +219,25 @@ pub fn judge_importance(
 
 #[must_use]
 pub fn risk_disclosure_kind(title: &UntrustedText) -> Option<RiskDisclosureKind> {
-    let text = title.as_untrusted_str();
+    let text: String = title
+        .as_untrusted_str()
+        .chars()
+        .filter(|letter| !letter.is_whitespace())
+        .collect();
+    let lifted = text.contains("해제");
     if text.contains("유상증자") || text.contains("유무상증자") {
         Some(RiskDisclosureKind::RightsOffering)
     } else if text.contains("감자") {
         Some(RiskDisclosureKind::CapitalReduction)
-    } else if text.contains("조회공시") {
+    } else if text.contains("조회공시") || text.contains("풍문또는보도") {
         Some(RiskDisclosureKind::Inquiry)
-    } else if text.contains("거래정지") {
+    } else if (text.contains("거래정지") || text.contains("매매정지")) && !lifted {
         Some(RiskDisclosureKind::TradingHalt)
-    } else if text.contains("관리종목") {
+    } else if text.contains("관리종목") && !lifted {
         Some(RiskDisclosureKind::Administrative)
-    } else if text.contains("정정") && text.contains("투자판단") {
+    } else if text.contains("정정")
+        && (text.contains("투자판단") || text.contains("주요사항보고서"))
+    {
         Some(RiskDisclosureKind::MaterialCorrection)
     } else {
         None

@@ -425,6 +425,31 @@ fn risk_disclosure_titles_are_classified_by_the_keyword_table() {
 }
 
 #[test]
+fn corrections_denials_and_lifted_measures_follow_the_keyword_table() {
+    let correction = Some(RiskDisclosureKind::MaterialCorrection);
+    let inquiry = Some(RiskDisclosureKind::Inquiry);
+    let table = [
+        ("[기재정정]주요사항보고서(전환사채권발행결정)", correction),
+        ("[첨부정정]주요사항보고서(회사합병결정)", correction),
+        ("주요사항보고서(전환사채권발행결정)", None),
+        ("풍문또는보도에대한해명(미확정)", inquiry),
+        ("풍문 또는 보도에 대한 해명", inquiry),
+        ("조회공시요구(풍문또는보도)에대한답변(부인)", inquiry),
+        ("주권매매거래정지", Some(RiskDisclosureKind::TradingHalt)),
+        ("매매정지 안내", Some(RiskDisclosureKind::TradingHalt)),
+        ("주권 매매거래 정지", Some(RiskDisclosureKind::TradingHalt)),
+        ("주권매매거래정지해제", None),
+        ("매매정지 해제", None),
+        ("관리종목지정해제", None),
+        ("관리종목 지정 해제", None),
+        ("Form 8-K Unregistered Sales of Equity Securities", None),
+    ];
+    for (raw, expected) in table {
+        assert_eq!(risk_disclosure_kind(&title(raw)), expected, "{raw}");
+    }
+}
+
+#[test]
 fn rights_offering_titles_as_dart_writes_them_are_all_caught() {
     let offering = Some(RiskDisclosureKind::RightsOffering);
     let table = [
@@ -443,7 +468,10 @@ fn rights_offering_titles_as_dart_writes_them_are_all_caught() {
         ("유상증자또는주식관련사채등의발행결과(자율공시)", offering),
         ("유상증자결정 철회", offering),
         ("주요사항보고서(무상증자결정)", None),
-        ("[기재정정]주요사항보고서(무상증자결정)", None),
+        (
+            "[기재정정]주요사항보고서(무상증자결정)",
+            Some(RiskDisclosureKind::MaterialCorrection),
+        ),
         ("무상증자결정", None),
         ("주요사항보고서(전환사채권발행결정)", None),
     ];

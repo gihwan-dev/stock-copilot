@@ -75,18 +75,17 @@ pub fn daily_basis(
             DailyBasis::MarketClosed
         }
         ClosingChangeDay::BeforeOpen(Some(day)) | ClosingChangeDay::NoSession(Some(day)) => {
-            let closed = regular(found.previous_business_day())
-                .map_or(DailyBasis::MarketClosed, |interval| {
-                    within_a_day(interval.end(), now)
-                });
-            match (closed, seen) {
-                (
-                    DailyBasis::Current,
-                    ClosingChangeDay::BeforeOpen(Some(held))
-                    | ClosingChangeDay::NoSession(Some(held)),
-                ) if held == day => DailyBasis::Current,
-                (DailyBasis::Current, _) => DailyBasis::StaleAccount,
-                (other, _) => other,
+            match seen {
+                ClosingChangeDay::BeforeOpen(Some(held))
+                | ClosingChangeDay::NoSession(Some(held))
+                    if held == day =>
+                {
+                    DailyBasis::Current
+                }
+                ClosingChangeDay::Settled(_)
+                | ClosingChangeDay::InSession(_)
+                | ClosingChangeDay::BeforeOpen(_)
+                | ClosingChangeDay::NoSession(_) => DailyBasis::StaleAccount,
             }
         }
     }
