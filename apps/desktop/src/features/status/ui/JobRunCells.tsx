@@ -2,7 +2,11 @@ import type { ReactElement } from "react";
 import { Badge, Button, Text } from "../../../shared/ds";
 import type { DataJobStatus } from "../../../shared/ipc";
 import { statusText } from "../messages";
-import { runAvailability, type JobRowState } from "../model/job-rows";
+import {
+  rowAction,
+  runAvailability,
+  type JobRowState,
+} from "../model/job-rows";
 
 const lastRun = (row: DataJobStatus): ReactElement => {
   if (row.lastRun === undefined)
@@ -33,8 +37,18 @@ export const RunState = (props: {
 export const RunAction = (props: {
   readonly state: JobRowState;
   readonly onRun: () => void;
-}): ReactElement | null =>
-  props.state.manualRun === "available" ? (
+  readonly onCancel: () => void;
+}): ReactElement | null => {
+  if (props.state.manualRun === "unavailable") return null;
+  return rowAction(props.state) === "cancel" ? (
+    <Button
+      variant="secondary"
+      size="control-height-sm"
+      onClick={props.onCancel}
+    >
+      {statusText("cancelRun", "ko")}
+    </Button>
+  ) : (
     <Button
       variant="secondary"
       size="control-height-sm"
@@ -43,4 +57,5 @@ export const RunAction = (props: {
     >
       {statusText("runNow", "ko")}
     </Button>
-  ) : null;
+  );
+};

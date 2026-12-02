@@ -151,6 +151,10 @@ export const commands = {
     typedError<UiPerformanceView_Serialize, IpcError>(
       __TAURI_INVOKE("get_performance", { request }),
     ),
+  cancelDataJob: (request: CancelDataJobRequest) =>
+    typedError<UiManualCancelReceipt, IpcError>(
+      __TAURI_INVOKE("cancel_data_job", { request }),
+    ),
   getScorecard: (request: GetScorecardRequest) =>
     typedError<UiScorecardView_Serialize, IpcError>(
       __TAURI_INVOKE("get_scorecard", { request }),
@@ -296,6 +300,10 @@ export type CancelChatTurnRequest = {
 export type CancelChatTurnResponse = {
   turn_id: string;
   outcome: CancelOutcomeDto;
+};
+
+export type CancelDataJobRequest = {
+  job: UiDataJob;
 };
 
 export type CancelOutcomeDto = "Signaled" | "NotRunning";
@@ -2555,6 +2563,13 @@ export type UiKstTime = {
 };
 
 export type UiLimitSource = "user-setting" | "app-default";
+
+export type UiManualCancelOutcome = "cancelled" | "not-waiting";
+
+export type UiManualCancelReceipt = {
+  job: UiDataJob;
+  outcome: UiManualCancelOutcome;
+};
 
 export type UiManualRun = "available" | "unavailable";
 

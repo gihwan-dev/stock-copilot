@@ -12,7 +12,7 @@ mod schedule_time;
 mod sync_jobs;
 mod types;
 
-pub use activity::{JobActivity, JobActivityBoard, ManualRunRequest, ManualWait};
+pub use activity::{JobActivity, JobActivityBoard, ManualRunCancel, ManualRunRequest, ManualWait};
 pub use ai_queue::{AiJobQueue, AiQueueAdmission, AiQueueError, DisabledAiJobQueue};
 pub use briefing_jobs::{
     BriefingJob, BriefingPort, BriefingRunResult, EstimateCycleJob, EstimateCyclePort,

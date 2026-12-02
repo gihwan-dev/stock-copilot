@@ -152,6 +152,10 @@ export const commands = {
     typedError<UiPerformanceView_Serialize, IpcError>(
       __TAURI_INVOKE("get_performance", { request }),
     ),
+  cancelDataJob: (request: CancelDataJobRequest) =>
+    typedError<UiManualCancelReceipt, IpcError>(
+      __TAURI_INVOKE("cancel_data_job", { request }),
+    ),
   getScorecard: (request: GetScorecardRequest) =>
     typedError<UiScorecardView_Serialize, IpcError>(
       __TAURI_INVOKE("get_scorecard", { request }),
@@ -297,6 +301,10 @@ export type CancelChatTurnRequest = {
 export type CancelChatTurnResponse = {
   turn_id: string;
   outcome: CancelOutcomeDto;
+};
+
+export type CancelDataJobRequest = {
+  job: UiDataJob;
 };
 
 export type CancelOutcomeDto = "Signaled" | "NotRunning";
@@ -2557,6 +2565,13 @@ export type UiKstTime = {
 
 export type UiLimitSource = "user-setting" | "app-default";
 
+export type UiManualCancelOutcome = "cancelled" | "not-waiting";
+
+export type UiManualCancelReceipt = {
+  job: UiDataJob;
+  outcome: UiManualCancelOutcome;
+};
+
 export type UiManualRun = "available" | "unavailable";
 
 export type UiManualRunOutcome = "accepted" | "already-active";
@@ -3498,6 +3513,9 @@ export type MockCommandHandlers = {
   getPerformance: (args: {
     request: GetPerformanceRequest;
   }) => UiPerformanceView_Serialize | Promise<UiPerformanceView_Serialize>;
+  cancelDataJob: (args: {
+    request: CancelDataJobRequest;
+  }) => UiManualCancelReceipt | Promise<UiManualCancelReceipt>;
   getScorecard: (args: {
     request: GetScorecardRequest;
   }) => UiScorecardView_Serialize | Promise<UiScorecardView_Serialize>;
@@ -3805,6 +3823,12 @@ export function mockCommands(
           return mockCommandHandler(
             mockHandlers.getPerformance,
             "get_performance",
+            args,
+          );
+        case "cancel_data_job":
+          return mockCommandHandler(
+            mockHandlers.cancelDataJob,
+            "cancel_data_job",
             args,
           );
         case "get_scorecard":

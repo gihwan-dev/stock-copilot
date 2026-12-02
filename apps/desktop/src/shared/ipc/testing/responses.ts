@@ -3,6 +3,7 @@ export const responses = {
   appVersion: { version: "0.1.0" },
   backupNow: { status: "backed-up" },
   cancelChatTurn: { outcome: "NotRunning", turn_id: "turn-1" },
+  cancelDataJob: { job: "estimates", outcome: "cancelled" },
   checkTossConnection: { state: "connected" },
   copyText: { status: "copied" },
   createChatSession: { session_id: "session-new", title: null },

@@ -69,6 +69,16 @@ const manualRunSchema = z.strictObject({
   outcome: z.enum(["accepted", "already-active"]),
 });
 
+type ManualCancelReceipt = {
+  readonly job: DataJob;
+  readonly outcome: "cancelled" | "not-waiting";
+};
+
+const manualCancelSchema = z.strictObject({
+  job: z.enum(dataJobs),
+  outcome: z.enum(["cancelled", "not-waiting"]),
+});
+
 const settleJobActivity = (
   outcome: WireOutcome,
 ): Result<JobActivityView, IpcFailure> =>
@@ -91,6 +101,13 @@ const runDataJob = (
     settleManualRun(wireOutcome(outcome)),
   );
 
+const cancelDataJob = (
+  job: DataJob,
+): Promise<Result<ManualCancelReceipt, IpcFailure>> =>
+  settleCall(commands.cancelDataJob({ job }), (outcome) =>
+    settleWithSchema(wireOutcome(outcome), manualCancelSchema),
+  );
+
 const busyRefreshMs = 3000;
 const idleRefreshMs = 0;
 
@@ -109,9 +126,13 @@ export const activityRefreshMs = (
 export type JobRunClient = {
   readonly load: () => Promise<Result<JobActivityView, IpcFailure>>;
   readonly run: (job: DataJob) => Promise<Result<ManualRunReceipt, IpcFailure>>;
+  readonly cancel: (
+    job: DataJob,
+  ) => Promise<Result<ManualCancelReceipt, IpcFailure>>;
 };
 
 export const coreJobRuns: JobRunClient = {
   load: getJobActivity,
   run: runDataJob,
+  cancel: cancelDataJob,
 };

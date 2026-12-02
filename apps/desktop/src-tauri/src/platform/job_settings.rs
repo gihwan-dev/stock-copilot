@@ -6,8 +6,8 @@ use application::{
 use scheduler::{
     AiJobQueue, JobActivity, JobEnablement, JobError, JobExecutionRecord, JobRecordSink,
     JobRunOutcome, JobScheduleChange, JobScheduleSettingsRepository, JobStatusSnapshot,
-    KstTimeOfDay, ManualRunRequest, ScheduleRestoreReport, ScheduleSettings, ScheduleSettingsError,
-    ScheduledJobId,
+    KstTimeOfDay, ManualRunCancel, ManualRunRequest, ScheduleRestoreReport, ScheduleSettings,
+    ScheduleSettingsError, ScheduledJobId,
 };
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
@@ -150,6 +150,10 @@ impl JobRecordSink for QueuedJobRecords {
     fn started(&self, _id: ScheduledJobId) {
         (self.notice)();
     }
+
+    fn held(&self, _id: ScheduledJobId) {
+        (self.notice)();
+    }
 }
 
 #[must_use]
@@ -220,6 +224,9 @@ pub trait ScheduleControl: Send + Sync {
     fn request_run(&self, _job: ScheduledJobId) -> ManualRunRequest {
         ManualRunRequest::UnknownJob
     }
+    fn cancel_run(&self, _job: ScheduledJobId) -> ManualRunCancel {
+        ManualRunCancel::UnknownJob
+    }
 }
 
 pub struct SettingsControl<C: Clock, Q: AiJobQueue, S> {
@@ -278,6 +285,10 @@ where
 
     fn request_run(&self, job: ScheduledJobId) -> ManualRunRequest {
         self.settings.request_run(job)
+    }
+
+    fn cancel_run(&self, job: ScheduledJobId) -> ManualRunCancel {
+        self.settings.cancel_run(job)
     }
 }
 

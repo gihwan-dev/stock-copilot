@@ -60,6 +60,15 @@ export const runAvailability = (state: JobRowState): "enabled" | "disabled" =>
     ? "enabled"
     : "disabled";
 
+const waitingActivities: readonly JobRowActivity[] = [
+  "waiting-busy",
+  "waiting-limit",
+  "waiting-unavailable",
+];
+
+export const rowAction = (state: JobRowState): "run" | "cancel" =>
+  waitingActivities.includes(state.activity) ? "cancel" : "run";
+
 export const requestOf = (mutation: {
   readonly status: "idle" | "pending" | "success" | "error";
   readonly variables: RunAttempt | undefined;

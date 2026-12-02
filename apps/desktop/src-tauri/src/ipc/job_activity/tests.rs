@@ -1,6 +1,6 @@
 use super::{
-    RunDataJobRequest, UiJobActivity, UiManualRun, UiManualRunOutcome, load_job_activity,
-    request_data_job,
+    CancelDataJobRequest, RunDataJobRequest, UiJobActivity, UiManualCancelOutcome, UiManualRun,
+    UiManualRunOutcome, cancel_data_job_request, load_job_activity, request_data_job,
 };
 use crate::ipc::data_status::UiDataJob;
 use crate::ipc::error::IpcErrorKind;
@@ -9,8 +9,8 @@ use crate::platform::job_settings::ScheduleControl;
 use application::{JobRunEntry, SystemPortError};
 use scheduler::{
     JobActivity, JobConfig, JobEnablement, JobKind, JobScheduleChange, JobStatusSnapshot,
-    ManualRunRequest, ManualWait, MissedPolicy, ScheduleRule, ScheduleSettingsError,
-    ScheduledJobId,
+    ManualRunCancel, ManualRunRequest, ManualWait, MissedPolicy, ScheduleRule,
+    ScheduleSettingsError, ScheduledJobId,
 };
 use std::sync::RwLock;
 
@@ -35,6 +35,7 @@ struct Board {
     jobs: Vec<JobStatusSnapshot>,
     activity: Vec<(ScheduledJobId, JobActivity)>,
     requested: RwLock<Vec<ScheduledJobId>>,
+    cancelled: RwLock<Vec<ScheduledJobId>>,
 }
 
 impl Board {
@@ -49,6 +50,7 @@ impl Board {
             ],
             activity,
             requested: RwLock::new(Vec::new()),
+            cancelled: RwLock::new(Vec::new()),
         }
     }
 
@@ -84,6 +86,20 @@ impl ScheduleControl for Board {
 
     fn job_activity(&self) -> Vec<(ScheduledJobId, JobActivity)> {
         self.activity.clone()
+    }
+
+    fn cancel_run(&self, job: ScheduledJobId) -> ManualRunCancel {
+        let found = self.activity.iter().find(|(id, _)| *id == job);
+        match found {
+            None => ManualRunCancel::UnknownJob,
+            Some((_, JobActivity::Waiting(_))) => {
+                self.cancelled.write().expect("취소 기록").push(job);
+                ManualRunCancel::Cancelled
+            }
+            Some((_, JobActivity::Idle | JobActivity::Queued | JobActivity::Running)) => {
+                ManualRunCancel::NotWaiting
+            }
+        }
     }
 
     fn request_run(&self, job: ScheduledJobId) -> ManualRunRequest {
@@ -249,4 +265,44 @@ fn waiting_manual_run_shows_why_it_waits_and_cannot_be_requested_again() {
     .expect("요청");
     assert_eq!(receipt.outcome, UiManualRunOutcome::AlreadyActive);
     assert_eq!(board.requested().len(), 0);
+}
+
+#[test]
+fn cancelling_takes_back_only_a_waiting_manual_run() {
+    let board = Board::new(vec![
+        (
+            ScheduledJobId::EstimateCycle,
+            JobActivity::Waiting(ManualWait::Limit),
+        ),
+        (ScheduledJobId::MorningBriefing, JobActivity::Running),
+    ]);
+    let receipt = cancel_data_job_request(
+        &board,
+        &CancelDataJobRequest {
+            job: UiDataJob::Estimates,
+        },
+    )
+    .expect("취소");
+    crate::ipc::tests::assert_response_snapshot("cancel_data_job", &receipt);
+    assert_eq!(receipt.outcome, UiManualCancelOutcome::Cancelled);
+    let running = cancel_data_job_request(
+        &board,
+        &CancelDataJobRequest {
+            job: UiDataJob::MorningBriefing,
+        },
+    )
+    .expect("실행 중");
+    assert_eq!(running.outcome, UiManualCancelOutcome::NotWaiting);
+    let missing = cancel_data_job_request(
+        &board,
+        &CancelDataJobRequest {
+            job: UiDataJob::Backup,
+        },
+    )
+    .expect_err("등록되지 않은 작업");
+    assert_eq!(missing.kind, IpcErrorKind::NoData);
+    assert_eq!(
+        *board.cancelled.read().expect("취소 기록"),
+        vec![ScheduledJobId::EstimateCycle]
+    );
 }

@@ -127,3 +127,16 @@ test.each([
     },
   });
 });
+
+test("cancelling a waiting run returns its receipt and refuses unknown outcomes", async () => {
+  answerJobCommandsFromRecords();
+  await expect(coreJobRuns.cancel("estimates")).resolves.toStrictEqual({
+    kind: "ok",
+    value: { job: "estimates", outcome: "cancelled" },
+  });
+  answerJobCommandsMalformed("unknown-cancel-outcome");
+  await expect(coreJobRuns.cancel("estimates")).resolves.toStrictEqual({
+    kind: "err",
+    error: { kind: "invalid-response" },
+  });
+});

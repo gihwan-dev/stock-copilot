@@ -1,5 +1,6 @@
 use scheduler::{
-    JobActivity, JobKind, JobStatusSnapshot, ManualRunRequest, ManualWait, ScheduledJobId,
+    JobActivity, JobKind, JobStatusSnapshot, ManualRunCancel, ManualRunRequest, ManualWait,
+    ScheduledJobId,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -81,6 +82,27 @@ pub struct UiManualRunReceipt {
     pub outcome: UiManualRunOutcome,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+#[specta(skip_attr = "serde")]
+pub struct CancelDataJobRequest {
+    pub job: UiDataJob,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiManualCancelOutcome {
+    #[serde(rename = "cancelled")]
+    Cancelled,
+    #[serde(rename = "not-waiting")]
+    NotWaiting,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct UiManualCancelReceipt {
+    pub job: UiDataJob,
+    pub outcome: UiManualCancelOutcome,
+}
+
 const fn manual_run(kind: JobKind) -> UiManualRun {
     match kind {
         JobKind::AiBackground => UiManualRun::Available,
@@ -158,6 +180,25 @@ pub async fn request_data_job(
     })
 }
 
+pub fn cancel_data_job_request(
+    control: &dyn ScheduleControl,
+    request: &CancelDataJobRequest,
+) -> Result<UiManualCancelReceipt, IpcError> {
+    let outcome = match control.cancel_run(scheduled_job(request.job)) {
+        ManualRunCancel::Cancelled => UiManualCancelOutcome::Cancelled,
+        ManualRunCancel::NotWaiting => UiManualCancelOutcome::NotWaiting,
+        ManualRunCancel::UnknownJob => {
+            return Err(IpcError {
+                kind: IpcErrorKind::NoData,
+            });
+        }
+    };
+    Ok(UiManualCancelReceipt {
+        job: request.job,
+        outcome,
+    })
+}
+
 fn managed<R: Runtime>(app: &AppHandle<R>) -> Result<ScheduleIpcState, IpcError> {
     app.try_state::<ScheduleIpcState>()
         .map(|state| state.inner().clone())
@@ -188,6 +229,20 @@ pub async fn run_data_job<R: Runtime>(
     let control = managed(&app)?;
     let receipt = request_data_job(control.0.as_ref(), request).await?;
     if receipt.outcome == UiManualRunOutcome::Accepted {
+        let _sent = UiEventBridge::new(app).emit_ui_event(&UiEvent::JobActivityChanged);
+    }
+    Ok(receipt)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_data_job<R: Runtime>(
+    app: AppHandle<R>,
+    request: CancelDataJobRequest,
+) -> Result<UiManualCancelReceipt, IpcError> {
+    let control = managed(&app)?;
+    let receipt = cancel_data_job_request(control.0.as_ref(), &request)?;
+    if receipt.outcome == UiManualCancelOutcome::Cancelled {
         let _sent = UiEventBridge::new(app).emit_ui_event(&UiEvent::JobActivityChanged);
     }
     Ok(receipt)

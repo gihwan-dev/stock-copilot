@@ -1,8 +1,9 @@
 use crate::fixture_tests::{RecordingJob, code_config, kst, runtime};
 use crate::{
     AiJobQueue, AiQueueAdmission, AiQueueError, DisabledAiJobQueue, JobActivity, JobConfig,
-    JobFuture, JobKind, JobRegistry, JobRunDetail, JobRunOutcome, KstTimeOfDay, ManualRunRequest,
-    ManualWait, MissedPolicy, ScheduleRule, ScheduledJob, ScheduledJobId, Scheduler, StartupPolicy,
+    JobError, JobFuture, JobKind, JobRegistry, JobRunDetail, JobRunOutcome, KstTimeOfDay,
+    ManualRunCancel, ManualRunRequest, ManualWait, MissedPolicy, ScheduleRule, ScheduledJob,
+    ScheduledJobId, Scheduler, StartupPolicy,
 };
 use domain::Timestamp;
 use std::future::Future;
@@ -104,12 +105,9 @@ fn manual_ai_run_held_by_chat_keeps_waiting_and_runs_once_the_queue_admits_it() 
     runtime().block_on(async {
         let (scheduler, gate, runs) = gated();
         assert_eq!(scheduler.request_run(JOB), ManualRunRequest::Accepted);
-        let held = scheduler.tick_once().await;
-        assert_eq!(
-            held.records[0].outcome,
-            JobRunOutcome::DeferredByAiQueue { resumes_at: None }
-        );
+        assert_eq!(scheduler.tick_once().await.records.len(), 0);
         assert_eq!(activity(&scheduler), JobActivity::Waiting(ManualWait::Busy));
+        assert_eq!(last_outcome(&scheduler).await, None);
         assert_eq!(scheduler.tick_once().await.records.len(), 0);
         assert_eq!(scheduler.request_run(JOB), ManualRunRequest::AlreadyActive);
         assert_eq!(runs.read().await.len(), 0);
@@ -149,10 +147,10 @@ fn waiting_manual_run_reports_why_it_waits_and_leaves_the_schedule_alone() {
         ];
         for (admission, wait) in steps {
             set(&gate, admission);
-            assert_eq!(scheduler.tick_once().await.records.len(), 1);
-            assert_eq!(activity(&scheduler), JobActivity::Waiting(wait));
             assert_eq!(scheduler.tick_once().await.records.len(), 0);
+            assert_eq!(activity(&scheduler), JobActivity::Waiting(wait));
             assert_eq!(next_due(&scheduler).await, planned);
+            assert_eq!(last_outcome(&scheduler).await, None);
         }
         assert_eq!(runs.read().await.len(), 0);
     });
@@ -162,6 +160,7 @@ struct SlowJob {
     clock: Arc<SteppedClock>,
     policy: MissedPolicy,
     finishes_at: RwLock<Option<Timestamp>>,
+    fails: RwLock<Option<JobError>>,
     runs: Arc<RwLock<Vec<Timestamp>>>,
 }
 
@@ -181,7 +180,11 @@ impl ScheduledJob for SlowJob {
             if let Some(end) = finish {
                 self.clock.advance_to(end).expect("시계");
             }
-            Ok(JobRunDetail::new("ok", 1))
+            let failure = self.fails.write().expect("실패").take();
+            match failure {
+                Some(error) => Err(error),
+                None => Ok(JobRunDetail::new("ok", 1)),
+            }
         })
     }
 }
@@ -193,6 +196,14 @@ type Slow = (
 );
 
 fn slow(policy: MissedPolicy, finishes_at: Option<Timestamp>) -> Slow {
+    slow_with(policy, finishes_at, None)
+}
+
+fn slow_with(
+    policy: MissedPolicy,
+    finishes_at: Option<Timestamp>,
+    fails: Option<JobError>,
+) -> Slow {
     let clock = Arc::new(SteppedClock::new(kst(2026, 11, 25, 7, 58)));
     let runs = Arc::new(RwLock::new(Vec::new()));
     let mut registry = JobRegistry::new();
@@ -201,6 +212,7 @@ fn slow(policy: MissedPolicy, finishes_at: Option<Timestamp>) -> Slow {
             clock: Arc::clone(&clock),
             policy,
             finishes_at: RwLock::new(finishes_at),
+            fails: RwLock::new(fails),
             runs: Arc::clone(&runs),
         })
         .expect("등록");
@@ -263,5 +275,65 @@ fn manual_run_requested_after_a_missed_window_runs_instead_of_being_skipped() {
         assert_eq!(scheduler.tick_once().await.records.len(), 0);
         assert_eq!(runs.read().expect("기록").len(), 1);
         assert_eq!(next_due(&scheduler).await, Some(kst(2026, 11, 26, 8, 0)));
+    });
+}
+
+#[test]
+fn failed_manual_run_across_the_scheduled_time_leaves_the_scheduled_run_to_happen() {
+    runtime().block_on(async {
+        for policy in [MissedPolicy::Skip, MissedPolicy::CatchUpOnce] {
+            let boom = JobError::ExecutionFailed(String::from("boom"));
+            let (scheduler, _clock, runs) =
+                slow_with(policy, Some(kst(2026, 11, 25, 8, 3)), Some(boom.clone()));
+            assert_eq!(scheduler.request_run(JOB), ManualRunRequest::Accepted);
+            let failed = scheduler.tick_once().await;
+            assert_eq!(failed.records[0].outcome, JobRunOutcome::Failed(boom));
+            let retried = scheduler.tick_once().await;
+            assert_eq!(
+                retried.records[0].outcome,
+                JobRunOutcome::Executed(JobRunDetail::new("ok", 1))
+            );
+            assert_eq!(runs.read().expect("기록").len(), 2);
+            assert_eq!(next_due(&scheduler).await, Some(kst(2026, 11, 26, 8, 0)));
+            assert_eq!(scheduler.tick_once().await.records.len(), 0);
+        }
+    });
+}
+
+#[test]
+fn failed_manual_run_before_the_scheduled_time_keeps_the_schedule() {
+    runtime().block_on(async {
+        let boom = JobError::ExecutionFailed(String::from("boom"));
+        let (scheduler, _clock, runs) = slow_with(MissedPolicy::Skip, None, Some(boom));
+        assert_eq!(scheduler.request_run(JOB), ManualRunRequest::Accepted);
+        assert_eq!(scheduler.tick_once().await.records.len(), 1);
+        assert_eq!(next_due(&scheduler).await, Some(kst(2026, 11, 25, 8, 0)));
+        assert_eq!(scheduler.tick_once().await.records.len(), 0);
+        assert_eq!(runs.read().expect("기록").len(), 1);
+    });
+}
+
+#[test]
+fn waiting_manual_run_can_be_cancelled_and_then_never_runs() {
+    runtime().block_on(async {
+        let (scheduler, gate, runs) = gated();
+        assert_eq!(scheduler.cancel_run(JOB), ManualRunCancel::NotWaiting);
+        assert_eq!(scheduler.request_run(JOB), ManualRunRequest::Accepted);
+        assert_eq!(scheduler.cancel_run(JOB), ManualRunCancel::NotWaiting);
+        assert_eq!(scheduler.tick_once().await.records.len(), 0);
+        assert_eq!(scheduler.cancel_run(JOB), ManualRunCancel::Cancelled);
+        assert_eq!(activity(&scheduler), JobActivity::Idle);
+        assert_eq!(scheduler.cancel_run(JOB), ManualRunCancel::NotWaiting);
+        set(&gate, Ok(AiQueueAdmission::Admitted));
+        assert_eq!(scheduler.tick_once().await.records.len(), 0);
+        assert_eq!(runs.read().await.len(), 0);
+        assert_eq!(last_outcome(&scheduler).await, None);
+        assert_eq!(scheduler.request_run(JOB), ManualRunRequest::Accepted);
+        assert_eq!(scheduler.tick_once().await.records.len(), 1);
+        assert_eq!(runs.read().await.len(), 1);
+        assert_eq!(
+            scheduler.cancel_run(ScheduledJobId::DailyBackup),
+            ManualRunCancel::UnknownJob
+        );
     });
 }

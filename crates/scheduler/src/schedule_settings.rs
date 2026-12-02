@@ -1,4 +1,4 @@
-use crate::activity::{JobActivity, ManualRunRequest};
+use crate::activity::{JobActivity, ManualRunCancel, ManualRunRequest};
 use crate::ai_queue::AiJobQueue;
 use crate::engine::Scheduler;
 use crate::types::{
@@ -96,6 +96,11 @@ impl<C: Clock, Q: AiJobQueue, R: JobScheduleSettingsRepository> ScheduleSettings
     #[must_use]
     pub fn request_run(&self, id: ScheduledJobId) -> ManualRunRequest {
         self.scheduler.request_run(id)
+    }
+
+    #[must_use]
+    pub fn cancel_run(&self, id: ScheduledJobId) -> ManualRunCancel {
+        self.scheduler.cancel_run(id)
     }
 
     pub async fn configurable_jobs(&self) -> Vec<JobStatusSnapshot> {

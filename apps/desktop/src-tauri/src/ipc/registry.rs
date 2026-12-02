@@ -46,7 +46,7 @@ fn product_commands<R: Runtime>() -> Commands<R> {
         self_check::get_status::<tauri::Wry>,
         data_status::get_data_status::<tauri::Wry>, job_activity::get_job_activity::<tauri::Wry>,
         job_activity::run_data_job::<tauri::Wry>, performance::get_performance::<tauri::Wry>,
-        scorecard::get_scorecard::<tauri::Wry>,
+        job_activity::cancel_data_job::<tauri::Wry>, scorecard::get_scorecard::<tauri::Wry>,
         transactions::get_transactions::<tauri::Wry>,
         instruments::get_instruments::<tauri::Wry>,
         instruments::get_instrument_detail::<tauri::Wry>,

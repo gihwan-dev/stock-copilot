@@ -1,4 +1,6 @@
-use crate::activity::{JobActivity, JobActivityBoard, ManualRunRequest, ManualWait};
+use crate::activity::{
+    JobActivity, JobActivityBoard, ManualRunCancel, ManualRunRequest, ManualStep, ManualWait,
+};
 use crate::ai_queue::{AiJobQueue, AiQueueAdmission};
 use crate::market_hours::{DueBound, MarketCalendarSource, NoMarketCalendar, market_due};
 use crate::registry::{JobRegistry, ScheduledJob};
@@ -56,6 +58,11 @@ impl JobTriggers {
             self.wake.wake();
         }
         outcome
+    }
+
+    #[must_use]
+    pub fn cancel(&self, id: ScheduledJobId) -> ManualRunCancel {
+        self.activity.cancel(id)
     }
 
     pub fn trigger(&self, id: ScheduledJobId) {
@@ -339,6 +346,11 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
     }
 
     #[must_use]
+    pub fn cancel_run(&self, id: ScheduledJobId) -> ManualRunCancel {
+        self.triggers.cancel(id)
+    }
+
+    #[must_use]
     pub fn wake_signal(&self) -> Arc<SchedulerWakeSignal> {
         Arc::clone(&self.wake)
     }
@@ -472,7 +484,9 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
         {
             return held;
         }
-        self.activity.set(id, JobActivity::Running);
+        if self.begin_run(due, now).await == ManualStep::Withdrawn {
+            return None;
+        }
         self.records.started(id);
         let outcome = self.execute_registered_job(id, now).await;
         if config.kind == JobKind::AiBackground {
@@ -503,7 +517,10 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
             outcome: JobRunOutcome::DeferredByAiQueue { resumes_at },
         };
         match due.cause {
-            RunCause::Manual => Err(self.hold_manual_run(wait, record).await),
+            RunCause::Manual => {
+                self.hold_manual_run(due.id, wait);
+                Err(None)
+            }
             RunCause::Scheduled => {
                 self.record_deferred(due.id, resumes_at, record.clone())
                     .await;
@@ -514,19 +531,31 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
         }
     }
 
-    async fn hold_manual_run(
-        &self,
-        wait: ManualWait,
-        record: JobExecutionRecord,
-    ) -> Option<JobExecutionRecord> {
+    fn hold_manual_run(&self, id: ScheduledJobId, wait: ManualWait) {
         let waiting = JobActivity::Waiting(wait);
-        if self.activity.activity_of(record.id) == Some(waiting) {
-            return None;
+        if self.activity.activity_of(id) == Some(waiting) {
+            return;
         }
-        self.record_deferred(record.id, None, record.clone()).await;
-        self.activity.set(record.id, waiting);
-        self.records.record(&record);
-        Some(record)
+        if self.activity.advance_requested(id, waiting) == ManualStep::Taken {
+            self.records.held(id);
+        }
+    }
+
+    async fn begin_run(&self, due: DueJob, now: Timestamp) -> ManualStep {
+        let step = match due.cause {
+            RunCause::Scheduled => {
+                self.activity.set(due.id, JobActivity::Running);
+                ManualStep::Taken
+            }
+            RunCause::Manual => self
+                .activity
+                .advance_requested(due.id, JobActivity::Running),
+        };
+        if step == ManualStep::Withdrawn && due.config.kind == JobKind::AiBackground {
+            let released = self.ai_queue.release_background_slot(due.id, now).await;
+            if let Err(_error) = released {}
+        }
+        step
     }
 
     async fn complete_cycle(
@@ -579,11 +608,27 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
             return;
         };
         if state.next_due.is_some_and(|due| due <= finished_at) {
-            state.next_due = following_due(self.calendars.as_ref(), finished_at, config.schedule)
-                .ok()
-                .flatten();
+            state.next_due = self.due_after_manual_run(config, &record.outcome, finished_at);
         }
         state.record_execution(record);
+    }
+
+    fn due_after_manual_run(
+        &self,
+        config: JobConfig,
+        outcome: &JobRunOutcome,
+        finished_at: Timestamp,
+    ) -> Option<Timestamp> {
+        match outcome {
+            JobRunOutcome::Executed(_) => {
+                following_due(self.calendars.as_ref(), finished_at, config.schedule)
+                    .ok()
+                    .flatten()
+            }
+            JobRunOutcome::Failed(_)
+            | JobRunOutcome::SkippedMissedWindow
+            | JobRunOutcome::DeferredByAiQueue { .. } => Some(finished_at),
+        }
     }
 
     async fn finish_job_cycle(
@@ -642,6 +687,7 @@ impl DueJob {
 pub trait JobRecordSink: Send + Sync {
     fn record(&self, record: &JobExecutionRecord);
     fn started(&self, _id: ScheduledJobId) {}
+    fn held(&self, _id: ScheduledJobId) {}
 }
 
 #[derive(Debug, Default, Clone, Copy)]

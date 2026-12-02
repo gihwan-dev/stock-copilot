@@ -54,6 +54,7 @@ const catalog = {
   "job.backup": { ko: "자동 백업" as UiText },
   dataRunColumn: { ko: "직접 실행" as UiText },
   runNow: { ko: "지금 업데이트" as UiText },
+  cancelRun: { ko: "취소" as UiText },
   "activity.running": { ko: "업데이트 중" as UiText },
   "activity.queued": { ko: "곧 시작해요" as UiText },
   "activity.requesting": { ko: "곧 시작해요" as UiText },

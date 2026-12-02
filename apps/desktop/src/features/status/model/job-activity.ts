@@ -20,6 +20,7 @@ import {
 export type JobRunControl = {
   readonly stateOf: (row: DataJobStatus) => JobRowState;
   readonly run: (row: DataJobStatus) => void;
+  readonly cancel: (row: DataJobStatus) => void;
 };
 
 export const useJobRuns = (client: JobRunClient): JobRunControl => {
@@ -30,17 +31,22 @@ export const useJobRuns = (client: JobRunClient): JobRunControl => {
     refetchInterval: (current): ActivityRefreshMs =>
       activityRefreshMs(current.state.data),
   });
+  const refresh = (): void => {
+    detach({
+      kind: "invalidate-queries",
+      client: queryClient,
+      keys: [queryKeys.status],
+    });
+  };
+  const cancellation = useMutation({
+    mutationFn: client.cancel,
+    onSettled: refresh,
+  });
   const mutation = useMutation({
     mutationFn: (
       attempt: RunAttempt,
     ): Promise<Result<ManualRunReceipt, IpcFailure>> => client.run(attempt.job),
-    onSettled: (): void => {
-      detach({
-        kind: "invalidate-queries",
-        client: queryClient,
-        keys: [queryKeys.status],
-      });
-    },
+    onSettled: refresh,
   });
   const request = requestOf(mutation);
   const view = query.data?.kind === "ok" ? query.data.value : undefined;
@@ -48,6 +54,9 @@ export const useJobRuns = (client: JobRunClient): JobRunControl => {
     stateOf: (row): JobRowState => rowState(row, view, request),
     run: (row): void => {
       mutation.mutate(attemptOf(row));
+    },
+    cancel: (row): void => {
+      cancellation.mutate(row.job);
     },
   };
 };

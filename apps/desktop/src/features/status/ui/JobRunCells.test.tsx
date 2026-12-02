@@ -95,11 +95,13 @@ test("the run button is offered only for jobs that can be run by hand", () => {
     RunAction({
       state: { activity: "idle", manualRun: "unavailable" },
       onRun,
+      onCancel: vi.fn<() => void>(),
     }),
   ).toBeNull();
   const button = RunAction({
     state: { activity: "idle", manualRun: "available" },
     onRun,
+    onCancel: vi.fn<() => void>(),
   });
   expect(button).toMatchObject({
     type: Button,
@@ -112,14 +114,31 @@ test("the run button is offered only for jobs that can be run by hand", () => {
 });
 
 test.each([
-  "queued" as const,
-  "running" as const,
-  "requesting" as const,
   "waiting-busy" as const,
-])("the run button is disabled while the job is %s", (activity) => {
+  "waiting-limit" as const,
+  "waiting-unavailable" as const,
+])("a %s row offers to cancel the request instead", (activity) => {
+  const onCancel = vi.fn<() => void>();
   const button = RunAction({
     state: { activity, manualRun: "available" },
     onRun: vi.fn<() => void>(),
+    onCancel,
   });
-  expect(button?.props).toHaveProperty("disabled", "disabled");
+  expect(button).toMatchObject({
+    type: Button,
+    props: { children: statusText("cancelRun", "ko"), onClick: onCancel },
+  });
+  expect(button?.props).not.toHaveProperty("disabled");
 });
+
+test.each(["queued" as const, "running" as const, "requesting" as const])(
+  "the run button is disabled while the job is %s",
+  (activity) => {
+    const button = RunAction({
+      state: { activity, manualRun: "available" },
+      onRun: vi.fn<() => void>(),
+      onCancel: vi.fn<() => void>(),
+    });
+    expect(button?.props).toHaveProperty("disabled", "disabled");
+  },
+);

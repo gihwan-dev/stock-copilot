@@ -2,6 +2,7 @@ add_watchlist
 app_version
 backup_now
 cancel_chat_turn
+cancel_data_job
 check_toss_connection
 copy_text
 create_chat_session

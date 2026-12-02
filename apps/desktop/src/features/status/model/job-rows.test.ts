@@ -5,7 +5,13 @@ import type {
   JobActivityView,
 } from "../../../shared/ipc";
 import { parseTimestamp, type Timestamp } from "../../../shared/lib";
-import { attemptOf, requestOf, rowState, runAvailability } from "./job-rows";
+import {
+  attemptOf,
+  requestOf,
+  rowAction,
+  rowState,
+  runAvailability,
+} from "./job-rows";
 
 const view: JobActivityView = {
   jobs: [
@@ -168,4 +174,17 @@ test("a request is pending while sent and failed when the core refuses it", () =
       },
     }),
   ).toStrictEqual({ kind: "none" });
+});
+
+test.each([
+  ["idle" as const, "run"],
+  ["queued" as const, "run"],
+  ["running" as const, "run"],
+  ["requesting" as const, "run"],
+  ["request-failed" as const, "run"],
+  ["waiting-busy" as const, "cancel"],
+  ["waiting-limit" as const, "cancel"],
+  ["waiting-unavailable" as const, "cancel"],
+])("a %s row offers to %s", (activity, expected) => {
+  expect(rowAction({ activity, manualRun: "available" })).toBe(expected);
 });

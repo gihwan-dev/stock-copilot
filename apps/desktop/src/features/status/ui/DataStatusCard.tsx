@@ -44,6 +44,7 @@ const JobRow = (props: {
   readonly row: DataJobStatus;
   readonly state: JobRowState;
   readonly onRun: () => void;
+  readonly onCancel: () => void;
 }): ReactElement => (
   <TableRow>
     <TableRowHeader>{statusText(`job.${props.row.job}`, "ko")}</TableRowHeader>
@@ -57,7 +58,11 @@ const JobRow = (props: {
       <RunState row={props.row} state={props.state} />
     </TableCell>
     <TableCell>
-      <RunAction state={props.state} onRun={props.onRun} />
+      <RunAction
+        state={props.state}
+        onRun={props.onRun}
+        onCancel={props.onCancel}
+      />
     </TableCell>
   </TableRow>
 );
@@ -87,6 +92,9 @@ const JobTable = (props: {
             state={props.runs.stateOf(row)}
             onRun={(): void => {
               props.runs.run(row);
+            }}
+            onCancel={(): void => {
+              props.runs.cancel(row);
             }}
           />
         ))}

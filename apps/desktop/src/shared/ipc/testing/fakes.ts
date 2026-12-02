@@ -48,6 +48,7 @@ export const answerJobCommandsFromRecords = (): void => {
   mockCommands({
     getJobActivity: () => ({ jobs: [...responses.getJobActivity.jobs] }),
     runDataJob: () => responses.runDataJob,
+    cancelDataJob: () => responses.cancelDataJob,
   });
 };
 
@@ -73,6 +74,7 @@ const malformedJobReplies = {
   },
   "missing-manual-run": { jobs: [{ job: "estimates", activity: "idle" }] },
   "unknown-outcome": { job: "estimates", outcome: "done" },
+  "unknown-cancel-outcome": { job: "estimates", outcome: "stopped" },
 } as const;
 
 export const answerJobCommandsMalformed = (

@@ -34,6 +34,19 @@ pub enum ManualRunRequest {
     UnknownJob,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManualRunCancel {
+    Cancelled,
+    NotWaiting,
+    UnknownJob,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManualStep {
+    Taken,
+    Withdrawn,
+}
+
 type Board = BTreeMap<ScheduledJobId, JobActivity>;
 
 #[derive(Debug, Default)]
@@ -90,6 +103,34 @@ impl JobActivityBoard {
                     ManualRunRequest::AlreadyActive
                 }
             },
+        }
+    }
+
+    #[must_use]
+    pub fn cancel(&self, id: ScheduledJobId) -> ManualRunCancel {
+        let mut jobs = self.write();
+        match jobs.get_mut(&id) {
+            None => ManualRunCancel::UnknownJob,
+            Some(activity) => match *activity {
+                JobActivity::Waiting(_) => {
+                    *activity = JobActivity::Idle;
+                    ManualRunCancel::Cancelled
+                }
+                JobActivity::Idle | JobActivity::Queued | JobActivity::Running => {
+                    ManualRunCancel::NotWaiting
+                }
+            },
+        }
+    }
+
+    pub(crate) fn advance_requested(&self, id: ScheduledJobId, next: JobActivity) -> ManualStep {
+        let mut jobs = self.write();
+        match jobs.get_mut(&id) {
+            Some(activity) if activity.is_requested() => {
+                *activity = next;
+                ManualStep::Taken
+            }
+            Some(_) | None => ManualStep::Withdrawn,
         }
     }
 
