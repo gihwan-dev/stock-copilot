@@ -65,7 +65,10 @@ def load_market(name):
         daily["close"] = daily["adj_close"]
         listing = common.load_table("us_listing").set_index("code")
         columns = ("open", "high", "low", "close", "volume", "dividends")
-    daily = daily[daily["date"].isin(calendar)]
+    daily = daily[daily["date"].isin(calendar)].copy()
+    prices = daily[["open", "high", "low", "close"]]
+    daily["high"] = prices.max(axis=1)
+    daily["low"] = prices.min(axis=1)
     frames = {column: _wide(daily, calendar, column) for column in columns}
     frames = _fill_halts(frames)
     return Market(name, calendar, frames, listing, index)
