@@ -28,6 +28,7 @@ BLOCK_BOOTSTRAP = 500
 SEED = 20261202
 SELL_RULES = ("S1", "S2", "S3", "S4")
 SELL_SAMPLE = 4000
+CURVE_START = 50
 
 
 def period_of(dates):
@@ -276,8 +277,9 @@ def risk_coverage(frame, scores):
                 "utility_per_signal": data["util"].cumsum().to_numpy() / count,
             }
         )
-        step = max(1, len(curve) // 200)
-        curves[name] = curve.iloc[::step].to_dict(orient="list")
+        start = min(CURVE_START, len(curve)) - 1
+        picks = np.unique(np.geomspace(start + 1, len(curve), 200).astype(int) - 1)
+        curves[name] = curve.iloc[picks].to_dict(orient="list")
     return curves
 
 
@@ -301,7 +303,10 @@ def plot_curves(curves, base, path, title):
     axes[1].set_xlabel("커버리지")
     axes[1].set_ylabel("제안당 효용(20일 비용 후 수익 − MAE 벌점)")
     axes[1].axhline(0, color="#888888", linewidth=0.8)
+    from matplotlib.ticker import FuncFormatter
+
     for axis in axes:
+        axis.xaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value * 100:g}%"))
         axis.grid(alpha=0.3)
         axis.legend(fontsize=8)
     figure.suptitle(title)
@@ -431,14 +436,31 @@ def guard_test(open_test):
     return ["dev", "test", "clean"]
 
 
+def replot(out):
+    curves = json.loads((out / "curves.json").read_text())
+    report = json.loads((out / "results.json").read_text())
+    for period, named in curves.items():
+        trimmed = {}
+        for name, curve in named.items():
+            frame = pd.DataFrame(curve)
+            total = 1 / frame["coverage"].iloc[0]
+            trimmed[name] = frame[frame["coverage"] * total >= CURVE_START].to_dict(orient="list")
+        base = report["universe"][period]["B1"]["base_hit"]
+        plot_curves(trimmed, base, out / f"risk-coverage-universe-{period}.png", f"유니버스 walk-forward ({period}, H=40)")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--open-test", action="store_true", help="test·clean 분할을 연다. 한 번만 쓴다")
     parser.add_argument("--rebuild", action="store_true")
+    parser.add_argument("--replot", action="store_true", help="저장된 곡선으로 그림만 다시 그린다")
     parser.add_argument("--out", default=str(common.WORK_DIR / "results"))
     arguments = parser.parse_args()
     out = common.Path(arguments.out)
     out.mkdir(parents=True, exist_ok=True)
+    if arguments.replot:
+        replot(out)
+        return
     random = np.random.default_rng(SEED)
     periods = guard_test(arguments.open_test)
     table = build_table(arguments.rebuild)
