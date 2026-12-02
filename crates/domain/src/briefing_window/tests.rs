@@ -47,11 +47,16 @@ fn the_window_starts_at_the_previous_briefing_of_the_same_kind() {
 }
 
 #[test]
-fn a_previous_briefing_older_than_a_week_still_starts_the_window() {
-    let previous = NOW - WEEK * 3;
-    let window = briefing_window(Some(at(previous)), at(NOW));
-    assert_eq!(window.since(), at(previous));
-    assert_eq!(window.cover(at(previous + 1)), WindowCover::Inside);
+fn a_previous_briefing_older_than_a_week_is_capped_at_seven_days() {
+    for previous in [NOW - WEEK - 1, NOW - WEEK * 9] {
+        let window = briefing_window(Some(at(previous)), at(NOW));
+        assert_eq!(window.since(), at(NOW - WEEK), "{previous}");
+        assert_eq!(window.cover(at(NOW - WEEK - 1)), WindowCover::Outside);
+    }
+    let edge = briefing_window(Some(at(NOW - WEEK)), at(NOW));
+    assert_eq!(edge.since(), at(NOW - WEEK));
+    let inside = briefing_window(Some(at(NOW - WEEK + 1)), at(NOW));
+    assert_eq!(inside.since(), at(NOW - WEEK + 1));
 }
 
 #[test]
