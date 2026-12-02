@@ -476,3 +476,33 @@ fn the_shuffle_seed_changes_only_with_the_utc_day() {
     assert_ne!(pool::seed(at(NOW)), pool::seed(at(NOW + 86_400)));
     assert_eq!(pool::seed(at(-1)), DiscoverySeed::new(0));
 }
+
+#[test]
+fn leading_sectors_are_the_first_three_ranked_ones_that_have_a_stored_composition() {
+    let id = |raw: &str| domain::SectorId::try_new(raw).expect("업종");
+    let composition = |raw: &str| {
+        domain::SectorComposition::from_stocks_response(
+            id(raw),
+            KnownMarket::Kr,
+            vec![domain::SectorStockRow {
+                symbol: symbol("000001"),
+                currency: Currency::Krw,
+                market_capitalization: None,
+                trading_amount: None,
+            }],
+            at(NOW),
+        )
+        .expect("업종 구성")
+    };
+    let stored = ["bio", "chips", "ships", "banks", "autos"].map(composition);
+    let ranked = ["minor-only", "ships", "bio", "unknown", "autos", "banks"].map(id);
+    assert_eq!(
+        pool::members_of_leading(&ranked, &stored)
+            .iter()
+            .map(|found| found.sector().clone())
+            .collect::<Vec<_>>(),
+        vec![id("ships"), id("bio"), id("autos")]
+    );
+    assert_eq!(pool::members_of_leading(&[], &stored), Vec::new());
+    assert_eq!(pool::members_of_leading(&ranked, &[]), Vec::new());
+}

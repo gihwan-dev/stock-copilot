@@ -78,6 +78,22 @@ fn settled<T>(found: Vec<T>, failure: Option<PortError>) -> Result<Vec<T>, PortE
     }
 }
 
+pub(super) fn members_of_leading(
+    ranked: &[SectorId],
+    compositions: &[SectorComposition],
+) -> Vec<SectorComposition> {
+    ranked
+        .iter()
+        .filter_map(|sector| {
+            compositions
+                .iter()
+                .find(|composition| composition.sector() == sector)
+        })
+        .take(LEADING_SECTORS)
+        .cloned()
+        .collect()
+}
+
 impl Lists<'_> {
     async fn leading(
         &self,
@@ -90,7 +106,6 @@ impl Lists<'_> {
         Ok(ranking
             .items()
             .iter()
-            .take(LEADING_SECTORS)
             .map(|item| item.sector().clone())
             .collect())
     }
@@ -151,11 +166,7 @@ impl DiscoveryLists for Lists<'_> {
                 }
             };
             match classes.compositions(market).await {
-                Some(compositions) => found.extend(
-                    compositions
-                        .into_iter()
-                        .filter(|composition| leading.contains(composition.sector())),
-                ),
+                Some(compositions) => found.extend(members_of_leading(&leading, &compositions)),
                 None => failure = Some(offline(endpoint)),
             }
         }
