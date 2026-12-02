@@ -10,11 +10,11 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, DirBuilder};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockWriteGuard, mpsc};
 
@@ -23,8 +23,11 @@ pub const CODEX_FORBIDDEN_ENV_KEYS: [&str; 2] = ["OPENAI_API_KEY", "CODEX_API_KE
 const MCP_TOKEN_ENV_KEY: &str = "STOCK_MCP_TOKEN";
 const CODEX_HOME_ENV_KEY: &str = "CODEX_HOME";
 const MAX_LINE_BYTES: usize = 1_048_576_usize;
-const STOP_GRACE_STEPS: u32 = 200_u32;
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 const STREAM_IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
+
+#[cfg(test)]
+mod lifecycle_tests;
 
 static WORKSPACE_SEQUENCE: AtomicU64 = AtomicU64::new(1_u64);
 
@@ -350,14 +353,82 @@ enum StopRequest {
     Interrupted,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ActiveRun {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lifecycle {
+    Running(StopRequest),
+    Reaped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SignalOutcome {
+    Sent,
+    NotSent,
+}
+
+struct RunProcess {
     pgid: u32,
-    stop: StopRequest,
+    lifecycle: RwLock<Lifecycle>,
+}
+
+impl RunProcess {
+    fn new(pgid: u32) -> Arc<Self> {
+        Arc::new(Self {
+            pgid,
+            lifecycle: RwLock::new(Lifecycle::Running(StopRequest::NotRequested)),
+        })
+    }
+
+    fn lifecycle(&self) -> RwLockWriteGuard<'_, Lifecycle> {
+        match self.lifecycle.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn kill(&self) -> SignalOutcome {
+        let lifecycle = self.lifecycle();
+        match *lifecycle {
+            Lifecycle::Running(_) => {
+                send_signal(self.pgid, "KILL");
+                SignalOutcome::Sent
+            }
+            Lifecycle::Reaped => SignalOutcome::NotSent,
+        }
+    }
+
+    fn interrupt(&self) -> SignalOutcome {
+        let mut lifecycle = self.lifecycle();
+        match *lifecycle {
+            Lifecycle::Running(_) => {
+                *lifecycle = Lifecycle::Running(StopRequest::Interrupted);
+                send_signal(self.pgid, "KILL");
+                SignalOutcome::Sent
+            }
+            Lifecycle::Reaped => SignalOutcome::NotSent,
+        }
+    }
+
+    fn reap(&self, child: &mut Child) -> StopRequest {
+        let mut lifecycle = self.lifecycle();
+        match *lifecycle {
+            Lifecycle::Running(stop) => {
+                send_signal(self.pgid, "KILL");
+                match child.kill() {
+                    Ok(()) | Err(_) => {}
+                }
+                match child.wait() {
+                    Ok(_) | Err(_) => {}
+                }
+                *lifecycle = Lifecycle::Reaped;
+                stop
+            }
+            Lifecycle::Reaped => StopRequest::NotRequested,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
-struct ActiveRuns(Arc<RwLock<BTreeMap<String, ActiveRun>>>);
+struct ActiveRuns(Arc<RwLock<BTreeMap<String, Arc<RunProcess>>>>);
 
 impl fmt::Debug for ActiveRuns {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -366,52 +437,73 @@ impl fmt::Debug for ActiveRuns {
 }
 
 impl ActiveRuns {
-    fn runs(&self) -> RwLockWriteGuard<'_, BTreeMap<String, ActiveRun>> {
+    fn runs(&self) -> RwLockWriteGuard<'_, BTreeMap<String, Arc<RunProcess>>> {
         match self.0.write() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         }
     }
 
-    fn track(&self, run: &AiRunId, pgid: u32) -> TrackedRun {
-        let _previous = self.runs().insert(
-            String::from(run.as_str()),
-            ActiveRun {
-                pgid,
-                stop: StopRequest::NotRequested,
-            },
-        );
-        TrackedRun {
+    fn register(&self, run: &AiRunId, process: &Arc<RunProcess>) -> Registration {
+        let _previous = self
+            .runs()
+            .insert(String::from(run.as_str()), Arc::clone(process));
+        Registration {
             runs: self.clone(),
             run: String::from(run.as_str()),
-            pgid,
         }
     }
 
-    fn interrupt(&self, run: &AiRunId) {
-        let mut runs = self.runs();
-        if let Some(active) = runs.get_mut(run.as_str()) {
-            active.stop = StopRequest::Interrupted;
-            send_signal(active.pgid, "KILL");
+    fn find(&self, run: &AiRunId) -> Option<Arc<RunProcess>> {
+        self.runs().get(run.as_str()).cloned()
+    }
+
+    fn interrupt(&self, run: &AiRunId) -> SignalOutcome {
+        match self.find(run) {
+            Some(process) => process.interrupt(),
+            None => SignalOutcome::NotSent,
         }
     }
 }
 
-struct TrackedRun {
+struct Registration {
     runs: ActiveRuns,
     run: String,
-    pgid: u32,
 }
 
-impl TrackedRun {
-    fn release(&self) -> StopRequest {
+impl Registration {
+    fn release(&self, process: &Arc<RunProcess>) {
         let mut runs = self.runs.runs();
-        match runs.get(&self.run) {
-            Some(active) if active.pgid == self.pgid => runs
-                .remove(&self.run)
-                .map_or(StopRequest::NotRequested, |released| released.stop),
-            Some(_) | None => StopRequest::NotRequested,
+        if runs
+            .get(&self.run)
+            .is_some_and(|current| Arc::ptr_eq(current, process))
+        {
+            let _released = runs.remove(&self.run);
         }
+    }
+}
+
+struct RunGuard {
+    child: Child,
+    process: Arc<RunProcess>,
+    registration: Option<Registration>,
+    work_dir: PathBuf,
+}
+
+impl RunGuard {
+    fn finish(&mut self) -> StopRequest {
+        if let Some(registration) = &self.registration {
+            registration.release(&self.process);
+        }
+        let stop = self.process.reap(&mut self.child);
+        remove_dir(&self.work_dir);
+        stop
+    }
+}
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        let _stop = self.finish();
     }
 }
 
@@ -577,43 +669,44 @@ impl CodexProvider {
             remove_dir(&work_dir);
             return Err(unavailable());
         };
-        let Ok(mut child) = command.spawn() else {
+        let Ok(child) = command.spawn() else {
             remove_dir(&work_dir);
             return Err(unavailable());
         };
-        let pgid = child.id();
+        let pid = child.id();
+        let process = RunProcess::new(pid);
+        let mut guard = RunGuard {
+            child,
+            process: Arc::clone(&process),
+            registration: None,
+            work_dir,
+        };
         if let Some(notice) = request
             .attachment
             .as_mut()
             .and_then(CodexMcpAttachment::take_notice)
         {
-            notice.notify(ProcessId::try_new(pgid).ok());
+            notice.notify(ProcessId::try_new(pid).ok());
         }
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            kill_group(&mut child);
-            remove_dir(&work_dir);
+        let (Some(stdin), Some(stdout)) = (guard.child.stdin.take(), guard.child.stdout.take())
+        else {
             return Err(unavailable());
         };
-        let tracked = request.run.as_ref().map(|run| self.active.track(run, pgid));
+        guard.registration = request
+            .run
+            .as_ref()
+            .map(|run| self.active.register(run, &process));
         let (tx, rx) = mpsc::sync_channel(64_usize);
-        let session = self.reader_session(request, &work_dir, tx);
-        let cli = RunningCli {
-            stdin,
-            stdout,
-            child,
-            work_dir,
-            tracked,
-        };
+        let session = self.reader_session(request, &guard.work_dir, tx);
         let thread = std::thread::Builder::new()
             .name(String::from("codex-app-server-reader"))
-            .spawn(move || finish_session(session, cli));
+            .spawn(move || finish_session(session, stdin, stdout, guard));
         if thread.is_err() {
-            send_signal(pgid, "KILL");
             return Err(unavailable());
         }
         Ok(CodexEventStream {
             rx,
-            pgid,
+            process,
             closed: StreamClosed::No,
         })
     }
@@ -666,7 +759,7 @@ impl AiProvider for CodexProvider {
         &self,
         run: &AiRunId,
     ) -> impl Future<Output = Result<(), InformationError>> + Send {
-        self.active.interrupt(run);
+        let _outcome = self.active.interrupt(run);
         std::future::ready(Ok(()))
     }
 
@@ -693,7 +786,7 @@ enum ReaderMessage {
 
 pub struct CodexEventStream {
     rx: mpsc::Receiver<ReaderMessage>,
-    pgid: u32,
+    process: Arc<RunProcess>,
     closed: StreamClosed,
 }
 
@@ -707,9 +800,7 @@ impl fmt::Debug for CodexEventStream {
 
 impl Drop for CodexEventStream {
     fn drop(&mut self) {
-        if self.closed == StreamClosed::No {
-            send_signal(self.pgid, "KILL");
-        }
+        let _outcome = self.stop_if_open();
     }
 }
 
@@ -720,6 +811,16 @@ impl AiEventStream for CodexEventStream {
 }
 
 impl CodexEventStream {
+    fn stop_if_open(&mut self) -> SignalOutcome {
+        match self.closed {
+            StreamClosed::No => {
+                self.closed = StreamClosed::Yes;
+                self.process.kill()
+            }
+            StreamClosed::Yes => SignalOutcome::NotSent,
+        }
+    }
+
     fn next_now(&mut self) -> Result<Option<AiEvent>, InformationError> {
         if self.closed == StreamClosed::Yes {
             return Ok(None);
@@ -735,8 +836,7 @@ impl CodexEventStream {
                 Err(error)
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.closed = StreamClosed::Yes;
-                send_signal(self.pgid, "KILL");
+                let _outcome = self.stop_if_open();
                 Err(InformationError::Unavailable(ResetTime::NotProvided))
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -798,7 +898,7 @@ impl ReaderSession {
     fn run(
         mut self,
         stdin: ChildStdin,
-        stdout: std::process::ChildStdout,
+        reader: &mut BufReader<ChildStdout>,
     ) -> (mpsc::SyncSender<ReaderMessage>, Option<ReaderMessage>) {
         let mut held = Some(stdin);
         let mut opening = Vec::new();
@@ -822,9 +922,8 @@ impl ReaderSession {
             return (self.tx, Some(ReaderMessage::Failed(unavailable())));
         }
         let mut phase = Phase::AwaitingIsolation;
-        let mut reader = BufReader::new(stdout);
         loop {
-            let step = self.read_one(&mut reader, &mut phase, &mut held);
+            let step = self.read_one(reader, &mut phase, &mut held);
             match step {
                 LineStep::Continue => {}
                 LineStep::Stop(failure) => {
@@ -841,7 +940,7 @@ impl ReaderSession {
 
     fn read_one(
         &mut self,
-        reader: &mut BufReader<std::process::ChildStdout>,
+        reader: &mut BufReader<ChildStdout>,
         phase: &mut Phase,
         held: &mut Option<ChildStdin>,
     ) -> LineStep {
@@ -983,28 +1082,16 @@ fn closing_message(stop: StopRequest, last: Option<ReaderMessage>) -> Option<Rea
     }
 }
 
-struct RunningCli {
+fn finish_session(
+    session: ReaderSession,
     stdin: ChildStdin,
-    stdout: std::process::ChildStdout,
-    child: Child,
-    work_dir: PathBuf,
-    tracked: Option<TrackedRun>,
-}
-
-fn finish_session(session: ReaderSession, cli: RunningCli) {
-    let RunningCli {
-        stdin,
-        stdout,
-        mut child,
-        work_dir,
-        tracked,
-    } = cli;
-    let (sender, last) = session.run(stdin, stdout);
-    let stop = tracked
-        .as_ref()
-        .map_or(StopRequest::NotRequested, TrackedRun::release);
-    stop_child(&mut child);
-    remove_dir(&work_dir);
+    stdout: ChildStdout,
+    mut guard: RunGuard,
+) {
+    let mut reader = BufReader::new(stdout);
+    let (sender, last) = session.run(stdin, &mut reader);
+    await_exit(reader);
+    let stop = guard.finish();
     if let Some(message) = closing_message(stop, last) {
         match sender.send(message) {
             Ok(()) | Err(_) => {}
@@ -1012,30 +1099,26 @@ fn finish_session(session: ReaderSession, cli: RunningCli) {
     }
 }
 
-fn stop_child(child: &mut Child) {
-    let (_keep, pause) = mpsc::channel::<()>();
-    for _attempt in 0_u32..STOP_GRACE_STEPS {
-        match child.try_wait() {
-            Ok(Some(_status)) => {
-                send_signal(child.id(), "KILL");
-                return;
+fn await_exit(mut reader: BufReader<ChildStdout>) {
+    let (done, finished) = mpsc::channel::<()>();
+    let drain = std::thread::Builder::new()
+        .name(String::from("codex-app-server-drain"))
+        .spawn(move || {
+            let mut sink = [0_u8; 4096];
+            loop {
+                match reader.read(&mut sink) {
+                    Ok(0_usize) | Err(_) => break,
+                    Ok(_) => {}
+                }
             }
-            Ok(None) => match pause.recv_timeout(std::time::Duration::from_millis(10)) {
+            match done.send(()) {
                 Ok(()) | Err(_) => {}
-            },
-            Err(_error) => break,
+            }
+        });
+    if drain.is_ok() {
+        match finished.recv_timeout(STOP_GRACE) {
+            Ok(()) | Err(_) => {}
         }
-    }
-    kill_group(child);
-}
-
-fn kill_group(child: &mut Child) {
-    send_signal(child.id(), "KILL");
-    match child.kill() {
-        Ok(()) | Err(_) => {}
-    }
-    match child.wait() {
-        Ok(_) | Err(_) => {}
     }
 }
 
