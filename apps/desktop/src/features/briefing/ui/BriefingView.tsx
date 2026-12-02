@@ -3,15 +3,17 @@ import { Button, Card, Inline, Stack } from "../../../shared/ds";
 import type { BriefingSummary } from "../../../shared/ipc";
 import type { ExternalUrl } from "../../../shared/lib";
 import { briefingText } from "../messages";
+import type { BriefingActivity } from "../model/activity";
 import { Body, Stamp } from "./BriefingReader";
 
 const CardStamp = (props: {
   readonly briefing: BriefingSummary;
   readonly history: (() => void) | undefined;
+  readonly activity: BriefingActivity;
 }): ReactElement => (
   <Inline gap="space-2" align="center" justify="between" wrap="wrap">
     {[
-      <Stamp key="stamp" briefing={props.briefing} />,
+      <Stamp key="stamp" briefing={props.briefing} activity={props.activity} />,
       ...(props.history === undefined
         ? []
         : [
@@ -35,6 +37,7 @@ type BriefingViewProps = {
   readonly onOpenSource: (url: ExternalUrl) => void;
   readonly onOpenHistory: (() => void) | undefined;
   readonly layout?: BriefingLayout;
+  readonly activity?: BriefingActivity;
 };
 
 export const BriefingView = (props: BriefingViewProps): ReactElement => (
@@ -43,7 +46,11 @@ export const BriefingView = (props: BriefingViewProps): ReactElement => (
     layout={props.layout ?? "flow"}
   >
     <Stack gap="space-3">
-      <CardStamp briefing={props.briefing} history={props.onOpenHistory} />
+      <CardStamp
+        briefing={props.briefing}
+        history={props.onOpenHistory}
+        activity={props.activity ?? "idle"}
+      />
       <Body
         briefing={props.briefing}
         onOpenSource={props.onOpenSource}

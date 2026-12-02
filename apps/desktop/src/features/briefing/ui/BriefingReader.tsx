@@ -1,5 +1,6 @@
 import type { ReactElement } from "react";
 import {
+  Badge,
   Disclosure,
   Inline,
   Markdown,
@@ -11,6 +12,7 @@ import { briefingCitations } from "../model/citations";
 import type { BriefingSummary } from "../../../shared/ipc";
 import type { ExternalUrl } from "../../../shared/lib";
 import { briefingText } from "../messages";
+import type { BriefingActivity } from "../model/activity";
 import { linkVerdict } from "../model/briefings";
 import { Sources } from "./BriefingSources";
 
@@ -71,13 +73,21 @@ export const Body = (props: {
   }
 };
 
+export const Updating = (): ReactElement => (
+  <Badge tone="primary">{briefingText("updating", "ko")}</Badge>
+);
+
 export const Stamp = (props: {
   readonly briefing: BriefingSummary;
+  readonly activity?: BriefingActivity;
 }): ReactElement => (
   <Inline gap="space-2" align="center" wrap="wrap">
-    <Text variant="caption" tone="ink-muted">
-      {briefingText("finishedAt", "ko")}
-    </Text>
-    <TimestampText value={props.briefing.finishedAt} />
+    {[
+      <Text key="label" variant="caption" tone="ink-muted">
+        {briefingText("finishedAt", "ko")}
+      </Text>,
+      <TimestampText key="at" value={props.briefing.finishedAt} />,
+      ...(props.activity === "updating" ? [<Updating key="updating" />] : []),
+    ]}
   </Inline>
 );

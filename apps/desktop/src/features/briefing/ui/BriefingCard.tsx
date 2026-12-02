@@ -1,16 +1,18 @@
 import type { ReactElement } from "react";
-import {
-  Card,
-  EmptyState,
-  Page,
-  Skeleton,
-  Stack,
-  Text,
-} from "../../../shared/ds";
-import type { BriefingSummary, ScreenSources } from "../../../shared/ipc";
+import { Card, EmptyState, Page, Skeleton, Stack } from "../../../shared/ds";
+import type {
+  BriefingSummary,
+  JobRunClient,
+  ScreenSources,
+} from "../../../shared/ipc";
 import { briefingText } from "../messages";
-import { useBriefings, useOpenSource } from "../model/briefings";
-import { Body, Stamp } from "./BriefingReader";
+import type { BriefingActivity } from "../model/activity";
+import {
+  useBriefingActivity,
+  useBriefings,
+  useOpenSource,
+} from "../model/briefings";
+import { Empty, Summary } from "./BriefingSummary";
 import { BriefingView, type BriefingLayout } from "./BriefingView";
 
 type Load = ScreenSources["briefings"];
@@ -37,41 +39,6 @@ const Failed = (props: {
   </Card>
 );
 
-const Empty = (props: { readonly layout: BriefingLayout }): ReactElement => (
-  <Card title={briefingText("emptyTitle", "ko")} layout={props.layout}>
-    <Text variant="body-sm" tone="ink-muted">
-      {briefingText("emptyBody", "ko")}
-    </Text>
-  </Card>
-);
-
-const Summary = (props: {
-  readonly latest: BriefingSummary;
-  readonly layout: BriefingLayout;
-  readonly openSource: ReturnType<typeof useOpenSource>;
-  readonly open: () => void;
-}): ReactElement => (
-  <Card
-    title={briefingText(props.latest.kind, "ko")}
-    meta={<Stamp briefing={props.latest} />}
-    layout={props.layout}
-    actions={{
-      label: briefingText("openBriefing", "ko"),
-      onPress: props.open,
-    }}
-  >
-    {props.latest.outcome.kind === "completed" ? (
-      <Body
-        briefing={props.latest}
-        onOpenSource={props.openSource}
-        presentation="dashboard"
-      />
-    ) : (
-      <Text>{briefingText(props.latest.outcome.reason, "ko")}</Text>
-    )}
-  </Card>
-);
-
 const otherSessions = (
   latest: BriefingSummary,
   past: readonly BriefingSummary[],
@@ -86,10 +53,12 @@ const SessionCards = ({
   latest,
   past,
   layout,
+  activity,
   openSource,
   openHistory,
 }: {
   readonly latest: BriefingSummary;
+  readonly activity: BriefingActivity;
   readonly past: readonly BriefingSummary[];
   readonly layout: BriefingLayout;
   readonly openSource: ReturnType<typeof useOpenSource>;
@@ -100,6 +69,7 @@ const SessionCards = ({
       <BriefingView
         layout={layout}
         briefing={latest}
+        activity={activity}
         onOpenSource={openSource}
         onOpenHistory={past.length === 0 ? undefined : openHistory}
       />
@@ -117,27 +87,31 @@ const SessionCards = ({
 
 export const BriefingCard = (props: {
   readonly load: Load;
+  readonly activity: JobRunClient["load"];
   readonly presentation?: "summary" | "full";
   readonly onOpenHistory: () => void;
   readonly layout?: BriefingLayout;
 }): ReactElement => {
   const briefings = useBriefings(props.load, "latest");
+  const activity = useBriefingActivity(props.activity);
   const openSource = useOpenSource();
   const layout = props.layout ?? "flow";
   switch (briefings.view.status) {
     case "loading":
       return <Loading layout={layout} />;
     case "empty":
-      return <Empty layout={layout} />;
+      return <Empty layout={layout} activity={activity("any")} />;
     case "error":
       return <Failed retry={briefings.retry} layout={layout} />;
     case "ready": {
       const latest = briefings.view.data.latest;
-      if (latest === undefined) return <Empty layout={layout} />;
+      if (latest === undefined)
+        return <Empty layout={layout} activity={activity("any")} />;
       if (props.presentation === "summary")
         return (
           <Summary
             latest={latest}
+            activity={activity(latest.kind)}
             layout={layout}
             openSource={openSource}
             open={props.onOpenHistory}
@@ -148,6 +122,7 @@ export const BriefingCard = (props: {
           latest={latest}
           past={briefings.view.data.past}
           layout={layout}
+          activity={activity(latest.kind)}
           openSource={openSource}
           openHistory={props.onOpenHistory}
         />

@@ -21,7 +21,7 @@ export type DataJob =
   | "pre-us-market-check"
   | "backup";
 
-const dataJobs = [
+export const dataJobs = [
   "holdings",
   "transactions",
   "daily-valuation",
