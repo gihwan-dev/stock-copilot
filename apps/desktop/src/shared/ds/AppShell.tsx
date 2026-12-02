@@ -1,6 +1,6 @@
 import { useId, useState, type ReactElement } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
-import { text } from "../lib";
+import { quoteTargetScope, text } from "../lib";
 import {
   chatPanelLimits,
   clearChatShare,
@@ -13,15 +13,20 @@ import {
   useShellResize,
 } from "../platform/input";
 import { Divider } from "./Divider";
-import { ScrollArea } from "./ScrollArea";
 import {
+  AssistantSlot,
+  assistantFrame,
+  ChatScroll,
+  ShellMain,
+  useShellPanels,
+} from "./ShellFloat";
+import {
+  ChatDivider,
   ChatFooter,
   ShellNavigation,
   ChatHead,
-  ListHead,
+  ListBody,
   RailContent,
-  ShellChatBar,
-  usePanelState,
   type AppShellProps,
   type ChatProps,
   type PanelState,
@@ -61,18 +66,13 @@ const ShellSidebar = (props: {
           aria-label={text("shell.stockList", "ko")}
           className="absolute w-full top-space-1 bottom-space-1 z-panel flex flex-col bg-surface scroll-flex shadow-popover rounded-md window-md:static window-md:z-auto window-md:shadow-none"
         >
-          {props.state === "open" ? (
-            <ListHead
-              onClose={(): void => {
-                props.onChange("closed");
-              }}
-            />
-          ) : null}
-          <ScrollArea direction="vertical">
-            <div className="p-space-3 flex flex-col gap-space-2">
-              {props.list}
-            </div>
-          </ScrollArea>
+          <ListBody
+            list={props.list}
+            state={props.state}
+            onClose={(): void => {
+              props.onChange("closed");
+            }}
+          />
         </aside>
       </div>
     </>
@@ -87,11 +87,7 @@ export const ChatBody = (props: {
   return (
     <>
       <div id={followId} className="flex flex-col flex-1 scroll-flex">
-        <ScrollArea direction="vertical">
-          <div className="p-space-4 flex flex-col gap-space-3">
-            {props.chat}
-          </div>
-        </ScrollArea>
+        <ChatScroll chat={props.chat} />
       </div>
       <ChatFooter composer={props.composer} />
     </>
@@ -164,9 +160,7 @@ const ShellChat = (
   return (
     <>
       {props.main}
-      <div className="hidden window-lg:flex flex-none self-stretch">
-        <Divider direction="vertical" />
-      </div>
+      <ChatDivider />
       <aside
         aria-label={text("shell.chat", "ko")}
         className={chatPanelClasses[props.state]}
@@ -176,27 +170,35 @@ const ShellChat = (
     </>
   );
 };
+const assistantClasses = {
+  closed: "absolute bottom-space-6 right-space-6 z-panel flex",
+  regular:
+    "absolute top-space-2 bottom-space-1 right-space-2 z-panel flex flex-col w-chat-width max-w-full bg-surface shadow-popover rounded-md border-hairline border-solid border-line scroll-flex",
+  wide: "absolute top-space-2 bottom-space-1 right-space-2 z-panel flex flex-col w-full max-w-chat-width-max bg-surface shadow-popover rounded-md border-hairline border-solid border-line scroll-flex",
+} as const;
+const ShellAssistant = (props: {
+  readonly shell: AppShellProps;
+  readonly frame: "closed" | "regular" | "wide";
+}): ReactElement | null => {
+  const target = quoteTargetScope.useTarget();
+  return props.shell.assistantOpen === undefined ? null : (
+    <aside
+      aria-label={text("shell.chat", "ko")}
+      className={assistantClasses[props.frame]}
+      onDragOver={target?.over}
+      onDrop={target?.drop}
+    >
+      <AssistantSlot shell={props.shell} />
+    </aside>
+  );
+};
 export const AppShell = (props: AppShellProps): ReactElement => {
-  const [chatState, updateChat] = usePanelState(
-    props.chatOpen,
-    props.defaultChatOpen,
-    props.onChatOpenChange,
-  );
-  const [listState, updateList] = usePanelState(
-    props.listOpen,
-    props.defaultListOpen,
-    props.onListOpenChange,
-  );
+  const panels = useShellPanels(props);
+  const [chatState, updateChat] = panels.chat;
+  const [listState, updateList] = panels.list;
   const chatSlot = props.chat ?? null;
   const main = (
-    <main className="relative flex-1 flex flex-col scroll-flex">
-      <ShellChatBar chat={chatSlot} state={chatState} onChange={updateChat} />
-      {props.main === "fill" ? (
-        <div className="flex-1 flex flex-col scroll-flex">{props.children}</div>
-      ) : (
-        <ScrollArea direction="vertical">{props.children}</ScrollArea>
-      )}
-    </main>
+    <ShellMain shell={props} state={chatState} onChange={updateChat} />
   );
   return (
     <div
@@ -225,6 +227,7 @@ export const AppShell = (props: AppShellProps): ReactElement => {
               onChange={updateChat}
             />
           )}
+          <ShellAssistant shell={props} frame={assistantFrame(props)} />
         </div>
         <ShellSidebar
           list={props.list}

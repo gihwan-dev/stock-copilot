@@ -8,6 +8,8 @@ import { Text } from "./Text";
 
 export type PanelState = "open" | "closed";
 
+export type AssistantExtent = "regular" | "wide";
+
 export type AppShellProps = {
   readonly navigation?: ReactElement;
   readonly list?: ReactElement | null;
@@ -24,6 +26,10 @@ export type AppShellProps = {
   readonly listOpen?: PanelState;
   readonly defaultListOpen?: PanelState;
   readonly onListOpenChange?: (next: PanelState) => void;
+  readonly assistant?: ReactElement | null;
+  readonly assistantOpen?: PanelState;
+  readonly assistantExtent?: AssistantExtent;
+  readonly onAssistantOpenChange?: (next: PanelState) => void;
 };
 
 export const ShellNavigation = (props: {
@@ -65,9 +71,7 @@ export const usePanelState = (
   return [state, update];
 };
 
-export const ListHead = (props: {
-  readonly onClose: () => void;
-}): ReactElement => (
+const ListHead = (props: { readonly onClose: () => void }): ReactElement => (
   <div className="flex items-center justify-between gap-space-2 px-space-3 py-space-2 border-b-hairline border-solid border-line flex-none window-md:hidden">
     <Text variant="label">{text("shell.stockList", "ko")}</Text>
     <IconButton
@@ -76,6 +80,25 @@ export const ListHead = (props: {
       size="control-height-sm"
       onClick={props.onClose}
     />
+  </div>
+);
+
+export const ListBody = (props: {
+  readonly list: ReactElement;
+  readonly state: PanelState;
+  readonly onClose: () => void;
+}): ReactElement => (
+  <>
+    {props.state === "open" ? <ListHead onClose={props.onClose} /> : null}
+    <ScrollArea direction="vertical">
+      <div className="p-space-3 flex flex-col gap-space-2">{props.list}</div>
+    </ScrollArea>
+  </>
+);
+
+export const ChatDivider = (): ReactElement => (
+  <div className="hidden window-lg:flex flex-none self-stretch">
+    <Divider direction="vertical" />
   </div>
 );
 

@@ -473,7 +473,7 @@ where
                 input.session,
                 input.prepared.spec,
                 input.prepared.prior_history,
-                input.request.message().clone(),
+                input.prepared.message,
             )
             .await;
         let context = StreamExecutionContext {
@@ -505,11 +505,7 @@ where
             ChatExecutionMode::ResumedFromHistory | ChatExecutionMode::WarmPreverified => {
                 self.sender
                     .provider()
-                    .resume(
-                        prepared.spec,
-                        prepared.prior_history,
-                        request.message().clone(),
-                    )
+                    .resume(prepared.spec, prepared.prior_history, prepared.message)
                     .await
             }
         };

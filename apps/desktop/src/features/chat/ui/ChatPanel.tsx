@@ -1,7 +1,6 @@
 import { memo, type ReactElement } from "react";
 import {
   Button,
-  ChatInput,
   EmptyState,
   Inline,
   Skeleton,
@@ -20,7 +19,6 @@ import {
 } from "../../../shared/lib";
 import { chatText, type ChatMessageKey } from "../messages";
 import {
-  useCancelChat,
   useConversation,
   type ConversationState,
   useChatHistory,
@@ -34,8 +32,11 @@ import {
   settleExchange,
   type Transcript,
 } from "../model/transcript";
+import { withQuotes } from "../model/quotes";
 import { panelState, streamingTurn } from "../model/view";
+import { ChatComposer } from "./ChatComposer";
 import { ChatExchangeView } from "./ChatExchangeView";
+import { useQuoteDraft } from "./QuoteChips";
 
 export type ChatParts = {
   readonly messages: ReactElement;
@@ -128,21 +129,6 @@ const Exchanges = (props: {
     <ExchangeList transcript={props.transcript} />
   );
 
-const StopButton = (props: { readonly live: EntityId }): ReactElement => {
-  const stopTurn = useCancelChat();
-  return (
-    <Button
-      variant="secondary"
-      size="control-height-sm"
-      onClick={(): void => {
-        stopTurn(props.live);
-      }}
-    >
-      {chatText("chat.stop", "ko")}
-    </Button>
-  );
-};
-
 const Conversation = (props: {
   readonly conversation: ConversationState;
   readonly context: ChatScreenContext | undefined;
@@ -150,13 +136,17 @@ const Conversation = (props: {
 }): ReactElement => {
   const { transcript, resume } = props.conversation;
   const { draft, update, setDraft } = useConversation(props.conversation);
+  const quotes = useQuoteDraft();
   const send = useSendChat(
     props.conversation.session,
     {
-      begin: (turn, message): void => {
-        update((current) => beginExchange(current, turn, message));
+      begin: (turn, message, quotes): void => {
+        update((current) =>
+          withQuotes(beginExchange(current, turn, message), turn, quotes),
+        );
       },
       listener: listenerFor(update),
+      accept: quotes.accept,
       settle: (turn, status): void => {
         update((current) => settleExchange(current, turn, status));
       },
@@ -167,14 +157,10 @@ const Conversation = (props: {
   const parts = props.render({
     messages: <Exchanges transcript={transcript} onPick={setDraft} />,
     composer: (
-      <ChatInput
-        secondaryAction={
-          live === undefined ? undefined : <StopButton live={live} />
-        }
-        layout="compact"
+      <ChatComposer
+        live={live}
         draft={draft}
         onDraftChange={setDraft}
-        status={live === undefined ? "ready" : "sending"}
         onSend={send}
       />
     ),

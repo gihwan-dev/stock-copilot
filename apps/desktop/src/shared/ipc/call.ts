@@ -2,6 +2,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { err, ok, type EntityId, type ExternalUrl, type Result } from "../lib";
 import { commands, events } from "./bindings";
 import { settleBriefings } from "./briefing-schema";
+import { chatWireContext } from "./chat-context";
 import {
   parseChatId,
   parseChatStreamEvent,
@@ -132,15 +133,6 @@ export type ChatTurnHandle = {
   readonly settled: Promise<Result<ChatTurnSettled, IpcFailure>>;
 };
 
-const horizons = {
-  "few-days": "FewDays",
-  "weeks-to-months": "WeeksToMonths",
-  "half-year": "HalfYearOrMore",
-  hours: "Hours",
-} as const;
-
-const markets = { kr: "Kr", us: "Us" } as const;
-
 const freshId = (
   prefix: "session" | "turn" | "run" | "message",
 ): Result<EntityId, IpcFailure> =>
@@ -174,20 +166,7 @@ export const startChatTurn = (
         run_id: run.value,
         user_message_id: message.value,
         message: start.message,
-        context:
-          start.context === undefined
-            ? null
-            : {
-                symbol: start.context.symbol ?? null,
-                market:
-                  start.context.market === undefined
-                    ? null
-                    : markets[start.context.market],
-                horizon:
-                  start.context.horizon === undefined
-                    ? null
-                    : horizons[start.context.horizon],
-              },
+        context: chatWireContext(start),
         model: "Default",
         effort: "Default",
       },

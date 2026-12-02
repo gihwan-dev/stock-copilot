@@ -2,7 +2,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { AboutSection } from "../features/about";
 import { BriefingCard, BriefingHistoryScreen } from "../features/briefing";
-import { ChatWorkspace } from "../features/chat";
 import { useDashboardResearch } from "../features/research";
 import { PortfolioOverview } from "../features/portfolio";
 import { useKeyEntry } from "../features/onboarding";
@@ -13,15 +12,7 @@ import { SignalCards } from "../features/signal";
 import { StatusScreen } from "../features/status";
 import { TransactionsScreen } from "../features/transactions";
 import { UpdateCard } from "../features/updates";
-import {
-  Card,
-  Disclosure,
-  Text,
-  EmptyState,
-  Page,
-  Skeleton,
-  Stack,
-} from "../shared/ds";
+import { Card, EmptyState, Page, Skeleton, Stack } from "../shared/ds";
 import { coreJobRuns, coreUpdateClient, getDataStatus } from "../shared/ipc";
 import {
   dockPreferencesScope,
@@ -48,22 +39,6 @@ import {
 } from "./context";
 import { SettingsSections } from "./settings";
 import { describeIpcFailure, useAppVersion } from "./query";
-
-export const ChatRouteView = (): ReactElement => (
-  <ChatWorkspace>
-    {(conversation): ReactElement => (
-      <Page
-        title={text("shell.chat", "ko")}
-        layout="fill"
-        conversation={conversation}
-      >
-        <Disclosure title={text("notice.chatDataShort", "ko")}>
-          <Text>{text("notice.chatData", "ko")}</Text>
-        </Disclosure>
-      </Page>
-    )}
-  </ChatWorkspace>
-);
 
 export const LatestBriefingView = (): ReactElement => {
   const sources = useSources();

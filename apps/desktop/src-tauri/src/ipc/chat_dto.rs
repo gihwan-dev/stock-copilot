@@ -1,9 +1,10 @@
 use application::{
     AiRunId, ChatCard, ChatCardKind, ChatChunk, ChatExecutionMode, ChatFailureReason,
-    ChatModelConfig, ChatNumberCheck, ChatScreenContext, ChatSessionId, ChatSessionRecord,
-    ChatSource, ChatSourceKind, ChatTurnId, ChatTurnIdentity, ChatTurnStatus, ChatTurnSummary,
-    ModelName, ModelSelection, ReasoningEffort, ResetTime, SendChatOutcome, SendChatRequest,
-    StoredChatContent, StoredChatEntry, ToolStatus, UserMessageId,
+    ChatModelConfig, ChatNumberCheck, ChatQuote, ChatQuoteSource, ChatQuoteText, ChatQuotes,
+    ChatScreenContext, ChatSessionId, ChatSessionRecord, ChatSource, ChatSourceKind, ChatTurnId,
+    ChatTurnIdentity, ChatTurnStatus, ChatTurnSummary, ModelName, ModelSelection, ReasoningEffort,
+    ResetTime, SendChatOutcome, SendChatRequest, StoredChatContent, StoredChatEntry, ToolStatus,
+    UserMessageId,
 };
 use domain::{HorizonSelection, KnownMarket, Symbol, TimeSpan, UntrustedText};
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,14 @@ pub enum ChatHorizonDto {
     Hours,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+#[specta(skip_attr = "serde")]
+pub struct ChatQuoteDto {
+    pub source: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 #[specta(skip_attr = "serde")]
@@ -58,6 +67,8 @@ pub struct ChatScreenContextDto {
     pub symbol: Option<String>,
     pub market: Option<ChatMarketDto>,
     pub horizon: Option<ChatHorizonDto>,
+    #[serde(default)]
+    pub quotes: Option<Vec<ChatQuoteDto>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
@@ -266,6 +277,9 @@ pub struct StoredChatEntryDto {
     pub status: Option<ChatTurnStatusDto>,
     pub cards: Vec<ChatCardDto>,
     pub sources: Vec<ChatSourceDto>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub quotes: Vec<ChatQuoteDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -356,6 +370,7 @@ pub fn into_domain_request(request: SendChatMessageRequest) -> Result<SendChatRe
     let message = UntrustedText::try_new(&request.message).map_err(|_error| IpcError {
         kind: IpcErrorKind::UserFixable,
     })?;
+    let quotes = convert_quotes(request.context.as_ref())?;
     let context = convert_context(request.context)?;
     let model = convert_model(request.model)?;
     let effort = convert_effort(request.effort);
@@ -365,7 +380,38 @@ pub fn into_domain_request(request: SendChatMessageRequest) -> Result<SendChatRe
         message,
         context,
         ChatModelConfig { model, effort },
-    ))
+    )
+    .with_quotes(quotes))
+}
+
+fn convert_quotes(context: Option<&ChatScreenContextDto>) -> Result<ChatQuotes, IpcError> {
+    let Some(dto) = context else {
+        return Ok(ChatQuotes::empty());
+    };
+    let mut quotes = Vec::new();
+    for quote in dto.quotes.iter().flatten() {
+        let source = ChatQuoteSource::try_new(&quote.source).map_err(|_error| IpcError {
+            kind: IpcErrorKind::UserFixable,
+        })?;
+        let text = ChatQuoteText::try_new(&quote.text).map_err(|_error| IpcError {
+            kind: IpcErrorKind::UserFixable,
+        })?;
+        quotes.push(ChatQuote::new(source, text));
+    }
+    ChatQuotes::try_new(quotes).map_err(|_error| IpcError {
+        kind: IpcErrorKind::UserFixable,
+    })
+}
+
+fn quotes_to_dto(quotes: &ChatQuotes) -> Vec<ChatQuoteDto> {
+    quotes
+        .items()
+        .iter()
+        .map(|quote| ChatQuoteDto {
+            source: quote.source().as_untrusted_str().to_owned(),
+            text: quote.text().as_untrusted_str().to_owned(),
+        })
+        .collect()
 }
 
 fn convert_context(
@@ -541,6 +587,7 @@ fn stored_entry_to_dto(entry: &StoredChatEntry) -> StoredChatEntryDto {
             status: None,
             cards: Vec::new(),
             sources: Vec::new(),
+            quotes: quotes_to_dto(entry.quotes()),
         },
         StoredChatContent::Assistant(reply) => StoredChatEntryDto {
             sequence,
@@ -551,6 +598,7 @@ fn stored_entry_to_dto(entry: &StoredChatEntry) -> StoredChatEntryDto {
             status: Some(turn_status_to_dto(reply.status())),
             cards: reply.cards().iter().map(card_to_dto).collect(),
             sources: reply.sources().iter().map(source_to_dto).collect(),
+            quotes: Vec::new(),
         },
     }
 }
@@ -628,5 +676,120 @@ pub const fn failure_reason_to_dto(reason: ChatFailureReason) -> ChatFailureReas
         ChatFailureReason::PromptTooLong => ChatFailureReasonDto::PromptTooLong,
         ChatFailureReason::StorageError(_) => ChatFailureReasonDto::StorageError,
         ChatFailureReason::QueueBusy => ChatFailureReasonDto::QueueBusy,
+    }
+}
+
+#[cfg(test)]
+mod quote_tests {
+    use super::{
+        ChatModelSelectionDto, ChatQuoteDto, ChatReasoningEffortDto, ChatScreenContextDto,
+        SendChatMessageRequest, into_domain_request, session_entries_to_dto,
+    };
+    use crate::ipc::error::IpcErrorKind;
+    use application::{
+        ChatQuote, ChatQuoteSource, ChatQuoteText, ChatQuotes, ChatSequence, ChatSessionId,
+        ChatSessionRecord, ChatSessionSummary, ChatTurnId, StoredChatContent, StoredChatEntry,
+        StoredUserMessage, UserMessageId,
+    };
+    use domain::{Nanosecond, OffsetSeconds, Timestamp, UnixSeconds, UntrustedText};
+
+    fn quote(source: &str, text: &str) -> ChatQuoteDto {
+        ChatQuoteDto {
+            source: String::from(source),
+            text: String::from(text),
+        }
+    }
+
+    fn request(quotes: Vec<ChatQuoteDto>) -> SendChatMessageRequest {
+        SendChatMessageRequest {
+            session_id: String::from("s1"),
+            turn_id: String::from("t1"),
+            run_id: String::from("r1"),
+            user_message_id: String::from("m1"),
+            message: String::from("이 종목 어때?"),
+            context: Some(ChatScreenContextDto {
+                symbol: None,
+                market: None,
+                horizon: None,
+                quotes: Some(quotes),
+            }),
+            model: ChatModelSelectionDto::Default,
+            effort: ChatReasoningEffortDto::Medium,
+        }
+    }
+
+    #[test]
+    fn quotes_arrive_inside_the_screen_context_and_stay_apart_from_the_message() {
+        let wire = r#"{"session_id":"s1","turn_id":"t1","run_id":"r1","user_message_id":"m1","message":"이 종목 어때?","context":{"symbol":null,"market":null,"horizon":null,"quotes":[{"source":"내 현황 › 보유 종목","text":"005930 삼성전자"}]},"model":"Default","effort":"Medium"}"#;
+        let parsed = serde_json::from_str::<SendChatMessageRequest>(wire).expect("요청");
+        let domain = into_domain_request(parsed).expect("변환");
+        assert_eq!(domain.message().as_untrusted_str(), "이 종목 어때?");
+        let items = domain.quotes().items();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].source().as_untrusted_str(), "내 현황 › 보유 종목");
+        assert_eq!(items[0].text().as_untrusted_str(), "005930 삼성전자");
+        let without = r#"{"session_id":"s1","turn_id":"t1","run_id":"r1","user_message_id":"m1","message":"안녕","context":{"symbol":null,"market":null,"horizon":null},"model":"Default","effort":"Medium"}"#;
+        let plain = into_domain_request(
+            serde_json::from_str::<SendChatMessageRequest>(without).expect("요청"),
+        )
+        .expect("변환");
+        assert!(plain.quotes().items().is_empty());
+        let extra = r#"{"session_id":"s1","turn_id":"t1","run_id":"r1","user_message_id":"m1","message":"안녕","context":{"symbol":null,"market":null,"horizon":null,"quotes":[{"source":"a","text":"b","order":true}]},"model":"Default","effort":"Medium"}"#;
+        assert!(serde_json::from_str::<SendChatMessageRequest>(extra).is_err());
+    }
+
+    #[test]
+    fn oversized_empty_or_too_many_quotes_are_refused_as_user_fixable() {
+        let long = "가".repeat(2_001);
+        for quotes in [
+            vec![quote("화면", &long)],
+            vec![quote("화면", "  ")],
+            vec![quote(" ", "본문")],
+            vec![quote(&"가".repeat(81), "본문")],
+            vec![quote("화면", "본문"); 6],
+        ] {
+            let error = into_domain_request(request(quotes)).expect_err("거부");
+            assert_eq!(error.kind, IpcErrorKind::UserFixable);
+        }
+        assert!(into_domain_request(request(vec![quote("화면", "본문"); 5])).is_ok());
+    }
+
+    #[test]
+    fn history_returns_each_user_entry_with_its_quotes() {
+        let at = Timestamp::from_parts(
+            UnixSeconds::new(100),
+            Nanosecond::new(0),
+            OffsetSeconds::new(0),
+        )
+        .expect("시각");
+        let entry = StoredChatEntry::new(
+            ChatSequence::new(1),
+            at,
+            ChatTurnId::try_new("t1").expect("턴"),
+            StoredChatContent::User(StoredUserMessage::from_store_result(
+                UserMessageId::try_new("m1").expect("메시지"),
+                UntrustedText::try_new("이 종목 어때?").expect("글"),
+            )),
+        )
+        .with_quotes(
+            ChatQuotes::try_new(vec![ChatQuote::new(
+                ChatQuoteSource::try_new("브리핑").expect("인용 출처"),
+                ChatQuoteText::try_new("b-7").expect("인용 본문"),
+            )])
+            .expect("묶음"),
+        );
+        let record = ChatSessionRecord::new(
+            ChatSessionSummary::new(
+                ChatSessionId::try_new("s1").expect("세션"),
+                at,
+                at,
+                ChatSequence::new(1),
+            ),
+            vec![entry],
+        );
+        let entries = session_entries_to_dto(Some(&record));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].text, "이 종목 어때?");
+        assert_eq!(entries[0].quotes, vec![quote("브리핑", "b-7")]);
     }
 }
