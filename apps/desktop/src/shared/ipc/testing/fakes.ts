@@ -44,6 +44,41 @@ export const failTossCommands = (): void => {
   });
 };
 
+export const answerJobCommandsFromRecords = (): void => {
+  mockCommands({
+    getJobActivity: () => ({ jobs: [...responses.getJobActivity.jobs] }),
+    runDataJob: () => responses.runDataJob,
+  });
+};
+
+const malformedJobReplies = {
+  "unknown-job": {
+    jobs: [{ job: "x", activity: "idle", manual_run: "available" }],
+  },
+  "unknown-activity": {
+    jobs: [{ job: "estimates", activity: "paused", manual_run: "available" }],
+  },
+  "unknown-manual-run": {
+    jobs: [{ job: "estimates", activity: "idle", manual_run: "yes" }],
+  },
+  "missing-manual-run": { jobs: [{ job: "estimates", activity: "idle" }] },
+  "unknown-outcome": { job: "estimates", outcome: "done" },
+} as const;
+
+export const answerJobCommandsMalformed = (
+  kind: keyof typeof malformedJobReplies,
+): void => {
+  mockIPC(() => malformedJobReplies[kind], { shouldMockEvents: true });
+};
+
+export const refuseJobCommands = (): void => {
+  mockCommands({
+    runDataJob: () => {
+      throw { kind: "user-fixable" };
+    },
+  });
+};
+
 export const answerWithMalformedResponse = (): void => {
   mockCommands({ appVersion: () => ({ version: "not a version" }) });
 };

@@ -10,11 +10,11 @@ import {
   type WireOutcome,
 } from "./schema";
 
-export type JobActivity = "idle" | "queued" | "running";
+type JobActivity = "idle" | "queued" | "running";
 
 export type ManualRun = "available" | "unavailable";
 
-export type JobActivityRow = {
+type JobActivityRow = {
   readonly job: DataJob;
   readonly activity: JobActivity;
   readonly manualRun: ManualRun;
@@ -24,7 +24,7 @@ export type JobActivityView = {
   readonly jobs: readonly JobActivityRow[];
 };
 
-export type ManualRunOutcome = "started" | "already-active";
+type ManualRunOutcome = "started" | "already-active";
 
 export type ManualRunReceipt = {
   readonly job: DataJob;
@@ -54,24 +54,22 @@ const manualRunSchema = z.strictObject({
   outcome: z.enum(["started", "already-active"]),
 });
 
-export const settleJobActivity = (
+const settleJobActivity = (
   outcome: WireOutcome,
 ): Result<JobActivityView, IpcFailure> =>
   settleWithSchema(outcome, jobActivitySchema);
 
-export const settleManualRun = (
+const settleManualRun = (
   outcome: WireOutcome,
 ): Result<ManualRunReceipt, IpcFailure> =>
   settleWithSchema(outcome, manualRunSchema);
 
-export const getJobActivity = (): Promise<
-  Result<JobActivityView, IpcFailure>
-> =>
+const getJobActivity = (): Promise<Result<JobActivityView, IpcFailure>> =>
   settleCall(commands.getJobActivity({ scope: "current" }), (outcome) =>
     settleJobActivity(wireOutcome(outcome)),
   );
 
-export const runDataJob = (
+const runDataJob = (
   job: DataJob,
 ): Promise<Result<ManualRunReceipt, IpcFailure>> =>
   settleCall(commands.runDataJob({ job }), (outcome) =>

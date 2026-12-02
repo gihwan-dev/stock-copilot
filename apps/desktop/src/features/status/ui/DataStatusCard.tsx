@@ -1,7 +1,5 @@
 import type { ReactElement } from "react";
 import {
-  Badge,
-  Button,
   Card,
   Skeleton,
   Stack,
@@ -18,12 +16,9 @@ import type {
 import type { Result, Timestamp } from "../../../shared/lib";
 import { statusText } from "../messages";
 import { useDataStatus } from "../model/data-status";
-import {
-  runAvailability,
-  useJobRuns,
-  type JobRowState,
-  type JobRunControl,
-} from "../model/job-activity";
+import { useJobRuns, type JobRunControl } from "../model/job-activity";
+import type { JobRowState } from "../model/job-rows";
+import { RunAction, RunState } from "./JobRunCells";
 
 const TableRoot = Table.Root;
 const TableHead = Table.Head;
@@ -44,59 +39,6 @@ const When = (props: {
   ) : (
     <TimestampText value={props.at} variant="body-sm" />
   );
-
-export const LastRun = (props: {
-  readonly row: DataJobStatus;
-}): ReactElement => {
-  if (props.row.lastRun === undefined)
-    return <Text variant="body-sm">{statusText("dataNever", "ko")}</Text>;
-  const label = statusText(`run.${props.row.lastRun.outcome}`, "ko");
-  return props.row.lastRun.outcome === "failed" ? (
-    <Badge tone="alert">{label}</Badge>
-  ) : (
-    <Text variant="body-sm">{label}</Text>
-  );
-};
-
-export const RunState = (props: {
-  readonly row: DataJobStatus;
-  readonly state: JobRowState;
-}): ReactElement => {
-  switch (props.state.activity) {
-    case "idle":
-      return <LastRun row={props.row} />;
-    case "running":
-      return (
-        <Badge tone="primary">{statusText("activity.running", "ko")}</Badge>
-      );
-    case "queued":
-    case "requesting":
-      return (
-        <Badge>{statusText(`activity.${props.state.activity}`, "ko")}</Badge>
-      );
-    case "request-failed":
-      return (
-        <Badge tone="alert">
-          {statusText("activity.request-failed", "ko")}
-        </Badge>
-      );
-  }
-};
-
-export const RunAction = (props: {
-  readonly state: JobRowState;
-  readonly onRun: () => void;
-}): ReactElement | null =>
-  props.state.manualRun === "available" ? (
-    <Button
-      variant="secondary"
-      size="control-height-sm"
-      disabled={runAvailability(props.state)}
-      onClick={props.onRun}
-    >
-      {statusText("runNow", "ko")}
-    </Button>
-  ) : null;
 
 const JobRow = (props: {
   readonly row: DataJobStatus;

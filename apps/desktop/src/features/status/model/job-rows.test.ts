@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { JobActivityView } from "../../../shared/ipc";
-import { requestOf, rowState, runAvailability } from "./job-activity";
+import { requestOf, rowState, runAvailability } from "./job-rows";
 
 const view: JobActivityView = {
   jobs: [

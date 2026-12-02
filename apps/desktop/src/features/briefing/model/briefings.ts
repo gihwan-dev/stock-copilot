@@ -1,14 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  activityRefreshMs,
   openExternal,
   toScreenState,
+  type ActivityRefreshMs,
   type BriefingSummary,
   type BriefingsView,
+  type JobRunClient,
   type ScreenSources,
   type ScreenState,
 } from "../../../shared/ipc";
 import { queryKeys, screenKeys, type ExternalUrl } from "../../../shared/lib";
 import { detach } from "../../../shared/platform";
+import { briefingActivity, type BriefingActivity } from "./activity";
 
 export type LinkVerdict = "allow" | "deny";
 
@@ -51,6 +55,20 @@ export const useBriefings = (
       });
     },
   };
+};
+
+export const useBriefingActivity = (
+  load: JobRunClient["load"],
+): BriefingActivity => {
+  const query = useQuery({
+    queryKey: [...queryKeys.status, "activity"],
+    queryFn: load,
+    refetchInterval: (current): ActivityRefreshMs =>
+      activityRefreshMs(current.state.data),
+  });
+  return briefingActivity(
+    query.data?.kind === "ok" ? query.data.value : undefined,
+  );
 };
 
 export const useOpenSource = (): ((url: ExternalUrl) => void) => {

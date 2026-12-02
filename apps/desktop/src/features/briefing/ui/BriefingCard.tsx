@@ -1,21 +1,18 @@
 import type { ReactElement } from "react";
-import {
-  Card,
-  EmptyState,
-  Page,
-  Skeleton,
-  Stack,
-  Text,
-} from "../../../shared/ds";
+import { Card, EmptyState, Page, Skeleton, Stack } from "../../../shared/ds";
 import type {
   BriefingSummary,
   JobRunClient,
   ScreenSources,
 } from "../../../shared/ipc";
 import { briefingText } from "../messages";
-import { useBriefingActivity, type BriefingActivity } from "../model/activity";
-import { useBriefings, useOpenSource } from "../model/briefings";
-import { Body, Stamp, Updating } from "./BriefingReader";
+import type { BriefingActivity } from "../model/activity";
+import {
+  useBriefingActivity,
+  useBriefings,
+  useOpenSource,
+} from "../model/briefings";
+import { Empty, Summary } from "./BriefingSummary";
 import { BriefingView, type BriefingLayout } from "./BriefingView";
 
 type Load = ScreenSources["briefings"];
@@ -39,49 +36,6 @@ const Failed = (props: {
     actions={{ label: briefingText("retry", "ko"), onPress: props.retry }}
   >
     <Stack gap="space-1">{[]}</Stack>
-  </Card>
-);
-
-export const Empty = (props: {
-  readonly layout: BriefingLayout;
-  readonly activity: BriefingActivity;
-}): ReactElement => (
-  <Card
-    title={briefingText("emptyTitle", "ko")}
-    layout={props.layout}
-    meta={props.activity === "updating" ? <Updating /> : undefined}
-  >
-    <Text variant="body-sm" tone="ink-muted">
-      {briefingText("emptyBody", "ko")}
-    </Text>
-  </Card>
-);
-
-export const Summary = (props: {
-  readonly latest: BriefingSummary;
-  readonly activity: BriefingActivity;
-  readonly layout: BriefingLayout;
-  readonly openSource: ReturnType<typeof useOpenSource>;
-  readonly open: () => void;
-}): ReactElement => (
-  <Card
-    title={briefingText(props.latest.kind, "ko")}
-    meta={<Stamp briefing={props.latest} activity={props.activity} />}
-    layout={props.layout}
-    actions={{
-      label: briefingText("openBriefing", "ko"),
-      onPress: props.open,
-    }}
-  >
-    {props.latest.outcome.kind === "completed" ? (
-      <Body
-        briefing={props.latest}
-        onOpenSource={props.openSource}
-        presentation="dashboard"
-      />
-    ) : (
-      <Text>{briefingText(props.latest.outcome.reason, "ko")}</Text>
-    )}
   </Card>
 );
 

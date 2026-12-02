@@ -7,7 +7,7 @@ import {
   parseTimestamp,
 } from "../../../shared/lib";
 import { briefingText } from "../messages";
-import { Empty, Summary } from "./BriefingCard";
+import { Empty, Summary } from "./BriefingSummary";
 import { Stamp, Updating } from "./BriefingReader";
 
 const briefing = (): BriefingSummary => {

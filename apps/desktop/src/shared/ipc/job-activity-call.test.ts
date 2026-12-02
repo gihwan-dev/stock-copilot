@@ -1,19 +1,20 @@
-import { expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test } from "vitest";
 import { parseUiEvent } from "./event-schema";
+import { activityRefreshMs, coreJobRuns } from "./job-activity-call";
 import {
-  activityRefreshMs,
-  settleJobActivity,
-  settleManualRun,
-} from "./job-activity-call";
-import { wire } from "./schema";
-import { responses } from "./testing/responses";
+  answerJobCommandsFromRecords,
+  answerJobCommandsMalformed,
+  installCommandWindow,
+  refuseJobCommands,
+  resetCommands,
+} from "./testing/fakes";
 
-test("settleJobActivity keeps the activity and manual run marker per job", () => {
-  const result = settleJobActivity({
-    status: "ok",
-    data: wire(responses.getJobActivity),
-  });
-  expect(result).toStrictEqual({
+beforeEach(installCommandWindow);
+afterEach(resetCommands);
+
+test("the recorded activity keeps the state and manual run marker per job", async () => {
+  answerJobCommandsFromRecords();
+  await expect(coreJobRuns.load()).resolves.toStrictEqual({
     kind: "ok",
     value: {
       jobs: [
@@ -31,48 +32,50 @@ test("settleJobActivity keeps the activity and manual run marker per job", () =>
 });
 
 test.each([
-  { job: "x", activity: "idle", manual_run: "available" },
-  { job: "estimates", activity: "paused", manual_run: "available" },
-  { job: "estimates", activity: "idle", manual_run: "yes" },
-  { job: "estimates", activity: "idle" },
-])("settleJobActivity rejects an unknown row %o", (row) => {
-  expect(
-    settleJobActivity({ status: "ok", data: wire({ jobs: [row] }) }).kind,
-  ).toBe("err");
+  "unknown-job" as const,
+  "unknown-activity" as const,
+  "unknown-manual-run" as const,
+  "missing-manual-run" as const,
+])("an activity reply with %s is refused", async (kind) => {
+  answerJobCommandsMalformed(kind);
+  await expect(coreJobRuns.load()).resolves.toStrictEqual({
+    kind: "err",
+    error: { kind: "invalid-response" },
+  });
 });
 
-test("settleManualRun keeps the receipt and rejects unknown outcomes", () => {
-  expect(
-    settleManualRun({ status: "ok", data: wire(responses.runDataJob) }),
-  ).toStrictEqual({
+test("a manual run returns its receipt and refuses unknown outcomes", async () => {
+  answerJobCommandsFromRecords();
+  await expect(coreJobRuns.run("estimates")).resolves.toStrictEqual({
     kind: "ok",
     value: { job: "estimates", outcome: "started" },
   });
-  expect(
-    settleManualRun({
-      status: "ok",
-      data: wire({ job: "estimates", outcome: "already-active" }),
-    }),
-  ).toStrictEqual({
-    kind: "ok",
-    value: { job: "estimates", outcome: "already-active" },
+  answerJobCommandsMalformed("unknown-outcome");
+  await expect(coreJobRuns.run("estimates")).resolves.toStrictEqual({
+    kind: "err",
+    error: { kind: "invalid-response" },
   });
-  expect(
-    settleManualRun({
-      status: "ok",
-      data: wire({ job: "estimates", outcome: "done" }),
-    }).kind,
-  ).toBe("err");
+});
+
+test("a manual run the core refuses becomes a typed command failure", async () => {
+  refuseJobCommands();
+  await expect(coreJobRuns.run("holdings")).resolves.toStrictEqual({
+    kind: "err",
+    error: { kind: "command", error: { kind: "user-fixable" } },
+  });
 });
 
 test("activity is polled only while a job is queued or running", () => {
   expect(
-    activityRefreshMs(
-      settleJobActivity({
-        status: "ok",
-        data: wire(responses.getJobActivity),
-      }),
-    ),
+    activityRefreshMs({
+      kind: "ok",
+      value: {
+        jobs: [
+          { job: "holdings", activity: "idle", manualRun: "unavailable" },
+          { job: "estimates", activity: "queued", manualRun: "available" },
+        ],
+      },
+    }),
   ).toBe(3000);
   expect(
     activityRefreshMs({

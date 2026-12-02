@@ -3,7 +3,7 @@ import { Badge, Button, Text } from "../../../shared/ds";
 import type { DataJobStatus, DataRunOutcome } from "../../../shared/ipc";
 import { parseTimestamp } from "../../../shared/lib";
 import { statusText } from "../messages";
-import { LastRun, RunAction, RunState } from "./DataStatusCard";
+import { RunAction, RunState } from "./JobRunCells";
 
 const row = (outcome: DataRunOutcome | undefined): DataJobStatus => {
   const at = parseTimestamp("2026-11-25T08:20:00+09:00");
@@ -58,18 +58,14 @@ test("a refused request is shown as an alert on its row", () => {
 test("an idle job shows its last result and marks a failure as an alert", () => {
   const idle = { activity: "idle", manualRun: "available" } as const;
   expect(RunState({ row: row("failed"), state: idle })).toMatchObject({
-    type: LastRun,
-    props: { row: row("failed") },
-  });
-  expect(LastRun({ row: row("failed") })).toMatchObject({
     type: Badge,
     props: { tone: "alert", children: statusText("run.failed", "ko") },
   });
-  expect(LastRun({ row: row("succeeded") })).toMatchObject({
+  expect(RunState({ row: row("succeeded"), state: idle })).toMatchObject({
     type: Text,
     props: { children: statusText("run.succeeded", "ko") },
   });
-  expect(LastRun({ row: row(undefined) })).toMatchObject({
+  expect(RunState({ row: row(undefined), state: idle })).toMatchObject({
     type: Text,
     props: { children: statusText("dataNever", "ko") },
   });
