@@ -35,6 +35,37 @@ pub fn closing_change_day(calendar: &MarketCalendar, at: Timestamp) -> ClosingCh
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosingChangeHours {
+    RegularOnly,
+    ExtendedPossible,
+}
+
+#[must_use]
+pub fn closing_change_hours(calendar: &MarketCalendar, at: Timestamp) -> ClosingChangeHours {
+    if calendar.state_at(at) == MarketState::RegularMarket {
+        return ClosingChangeHours::RegularOnly;
+    }
+    let close = calendar
+        .sessions()
+        .iter()
+        .filter(|segment| segment.state() == MarketState::RegularMarket)
+        .map(|segment| segment.session().interval().end())
+        .filter(|end| *end <= at)
+        .max();
+    let extended = calendar.sessions().iter().any(|segment| {
+        let start = segment.session().interval().start();
+        segment.state() != MarketState::RegularMarket
+            && start <= at
+            && close.is_none_or(|end| start >= end)
+    });
+    if extended {
+        ClosingChangeHours::ExtendedPossible
+    } else {
+        ClosingChangeHours::RegularOnly
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosingChangeLine {
     symbol: Symbol,

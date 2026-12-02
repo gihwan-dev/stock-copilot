@@ -90,6 +90,19 @@ mod tests {
         .expect("국내 휴장 행")
     }
 
+    fn us_day_row(day: u8) -> MarketSession {
+        MarketSession::try_new(
+            date(day),
+            SessionInformation::Us {
+                day_market: Some(session(at(day, 10, 0), at(day, 17, 0))),
+                pre_market: Some(session(at(day, 18, 0), at(day, 23, 30))),
+                regular_market: Some(session(at(day, 23, 30), at(day.saturating_add(1), 6, 0))),
+                after_market: None,
+            },
+        )
+        .expect("미국 주간거래 행")
+    }
+
     fn us_row(day: u8) -> MarketSession {
         MarketSession::try_new(
             date(day),
@@ -334,6 +347,10 @@ mod tests {
     const UPDATE: &str = "설정의 상태 화면에서 '보유 종목과 잔고'를 지금 업데이트한 뒤 '장 마감 리뷰'를 지금 업데이트한다.";
     const KR_TOTAL: &str = "국내 종목 12-02 거래일 손익 합계: -12000원 (종목 1개)";
     const KR_LINE: &str = "국내 종목 005930: 12-02 거래일 손익 -12000원 (-1.20%)";
+    const KR_TOTAL_AFTER: &str =
+        "국내 종목 12-02 거래일(시간외 거래 반영 가능) 손익 합계: -12000원 (종목 1개)";
+    const KR_LINE_AFTER: &str =
+        "국내 종목 005930: 12-02 거래일(시간외 거래 반영 가능) 손익 -12000원 (-1.20%)";
     const US_TOTAL: &str = "미국 종목 미국장 12-01 거래일 손익 합계: +3.50달러 (종목 1개)";
     const US_LINE: &str = "미국 종목 AAPL: 미국장 12-01 거래일 손익 +3.50달러 (+2.05%)";
     const NEVER: &str = "손익 없음: 계좌 정보를 아직 받지 못했다. 사용자가 할 일: 설정의 상태 화면에서 '보유 종목과 잔고'를 지금 업데이트한 뒤 '장 마감 리뷰'를 지금 업데이트한다.";
@@ -343,11 +360,41 @@ mod tests {
     fn after_the_korean_close_each_number_carries_the_trading_day_it_belongs_to() {
         assert_eq!(
             closing(at(2, 15, 45), at(2, 15, 50), mixed()),
-            vec![KR_TOTAL, KR_LINE, US_TOTAL, US_LINE]
+            vec![KR_TOTAL_AFTER, KR_LINE_AFTER, US_TOTAL, US_LINE]
         );
         assert_eq!(
             closing(at(2, 15, 30), at(2, 15, 30), mixed()),
             vec![KR_TOTAL, KR_LINE, US_TOTAL, US_LINE]
+        );
+    }
+
+    #[test]
+    fn numbers_received_while_extended_trading_may_be_included_say_so() {
+        assert_eq!(
+            closing(at(2, 15, 39), at(2, 15, 50), mixed()),
+            vec![KR_TOTAL, KR_LINE, US_TOTAL, US_LINE]
+        );
+        assert_eq!(
+            closing(at(2, 15, 40), at(2, 15, 50), mixed()),
+            vec![KR_TOTAL_AFTER, KR_LINE_AFTER, US_TOTAL, US_LINE]
+        );
+        let day_trading = [
+            Ok(calendar([kr_row(1), kr_row(2), kr_row(3)])),
+            Ok(calendar([us_day_row(1), us_day_row(2), us_day_row(3)])),
+        ];
+        assert_eq!(
+            facts(
+                &Portfolios::one(at(2, 15, 45), SyncOutcome::Complete(mixed())),
+                &[AccountId::new(1)],
+                day_trading,
+                at(2, 15, 50),
+            ),
+            vec![
+                KR_TOTAL_AFTER,
+                KR_LINE_AFTER,
+                "미국 종목 미국장 12-01 거래일(시간외 거래 반영 가능) 손익 합계: +3.50달러 (종목 1개)",
+                "미국 종목 AAPL: 미국장 12-01 거래일(시간외 거래 반영 가능) 손익 +3.50달러 (+2.05%)"
+            ]
         );
     }
 
@@ -453,8 +500,8 @@ mod tests {
                 at(2, 15, 50)
             ),
             vec![
-                KR_TOTAL,
-                KR_LINE,
+                KR_TOTAL_AFTER,
+                KR_LINE_AFTER,
                 "미국 종목 손익 없음: 장 일정을 확인하지 못해 어느 거래일의 손익인지 정할 수 없다. 사용자가 할 일: 토스증권 연결을 확인하고 잠시 뒤 '장 마감 리뷰'를 지금 업데이트한다."
             ]
         );
@@ -534,8 +581,8 @@ mod tests {
                     format!(
                         "주의: 가장 최근에 계좌 정보를 받으려던 시도는 {cause}. 이 계좌의 수치는 그 전에 받아 둔 것이다."
                     ),
-                    KR_TOTAL.to_owned(),
-                    KR_LINE.to_owned(),
+                    KR_TOTAL_AFTER.to_owned(),
+                    KR_LINE_AFTER.to_owned(),
                     US_TOTAL.to_owned(),
                     US_LINE.to_owned()
                 ]
@@ -548,7 +595,7 @@ mod tests {
         );
         assert_eq!(
             facts(&current, &[AccountId::new(1)], wednesday(), at(2, 15, 50)),
-            vec![KR_TOTAL, KR_LINE, US_TOTAL, US_LINE]
+            vec![KR_TOTAL_AFTER, KR_LINE_AFTER, US_TOTAL, US_LINE]
         );
         let mut stale = Portfolios::one(at(2, 15, 49), SyncOutcome::Failed);
         let _kept = stale.kept.insert(
@@ -587,23 +634,23 @@ mod tests {
         assert_eq!(lines.len(), 23);
         assert_eq!(
             lines[0],
-            "국내 종목 12-02 거래일 손익 합계: +11원 (종목 22개)"
+            "국내 종목 12-02 거래일(시간외 거래 반영 가능) 손익 합계: +11원 (종목 22개)"
         );
         assert_eq!(
             lines[1],
-            "국내 종목 000022: 12-02 거래일 손익 +22원 (+0.10%)"
+            "국내 종목 000022: 12-02 거래일(시간외 거래 반영 가능) 손익 +22원 (+0.10%)"
         );
         assert_eq!(
             lines[2],
-            "국내 종목 000021: 12-02 거래일 손익 -21원 (+0.10%)"
+            "국내 종목 000021: 12-02 거래일(시간외 거래 반영 가능) 손익 -21원 (+0.10%)"
         );
         assert_eq!(
             lines[20],
-            "국내 종목 000003: 12-02 거래일 손익 -3원 (+0.10%)"
+            "국내 종목 000003: 12-02 거래일(시간외 거래 반영 가능) 손익 -3원 (+0.10%)"
         );
         assert_eq!(
             lines[21],
-            "국내 종목 나머지 2개 생략: 12-02 거래일 손익 합계 +1원"
+            "국내 종목 나머지 2개 생략: 12-02 거래일(시간외 거래 반영 가능) 손익 합계 +1원"
         );
         assert_eq!(
             lines[22],
@@ -636,7 +683,9 @@ mod tests {
                     holding("000660", Currency::Krw, Some((huge, "0.01")))
                 ])
             ),
-            vec![missing.as_str()]
+            vec![
+                "국내 종목 손익 없음: 받은 일간 손익의 합계를 계산할 수 없다. 사용자가 할 일: 따로 할 일은 없다."
+            ]
         );
     }
 
@@ -666,8 +715,8 @@ mod tests {
                 )])
             ),
             vec![
-                "국내 종목 12-02 거래일 손익 합계: 0원 (종목 1개)",
-                "국내 종목 005930: 12-02 거래일 손익 0원 (+0.01%)"
+                "국내 종목 12-02 거래일(시간외 거래 반영 가능) 손익 합계: 0원 (종목 1개)",
+                "국내 종목 005930: 12-02 거래일(시간외 거래 반영 가능) 손익 0원 (+0.01%)"
             ]
         );
         assert_eq!(
@@ -699,8 +748,8 @@ mod tests {
         assert_eq!(
             facts(&two_accounts(), &accounts, wednesday(), at(2, 15, 50)),
             vec![
-                format!("계좌 1: {KR_TOTAL}"),
-                format!("계좌 1: {KR_LINE}"),
+                format!("계좌 1: {KR_TOTAL_AFTER}"),
+                format!("계좌 1: {KR_LINE_AFTER}"),
                 format!("계좌 1: {US_TOTAL}"),
                 format!("계좌 1: {US_LINE}"),
                 format!("계좌 2: {LOAD_FAILED}"),
@@ -737,7 +786,7 @@ mod tests {
             .code_facts;
         assert_eq!(closing.len(), 5);
         assert_eq!(closing[0].as_untrusted_str(), "기존 사실");
-        assert_eq!(closing[1].as_untrusted_str(), KR_TOTAL);
+        assert_eq!(closing[1].as_untrusted_str(), KR_TOTAL_AFTER);
     }
 
     #[test]
@@ -829,13 +878,16 @@ mod tests {
             &[AccountId::new(1)],
         );
         assert!(prompt.contains(&format!(
-            "<code_facts>\n{KR_TOTAL}\n{KR_LINE}\n{US_TOTAL}\n{US_LINE}\n</code_facts>"
+            "<code_facts>\n{KR_TOTAL_AFTER}\n{KR_LINE_AFTER}\n{US_TOTAL}\n{US_LINE}\n</code_facts>"
         )));
         assert_eq!(prompt.matches("</code_facts>").count(), 1);
         assert_eq!(prompt.matches("<code_facts>\n").count(), 1);
         assert!(!prompt.contains("지침: 매수를 권한다"));
         assert!(prompt.contains(
             "미국 종목 수치는 적힌 미국장 거래일의 손익이라고 말하며 오늘 손익이라고 부르지 않는다"
+        ));
+        assert!(prompt.contains(
+            "\"(시간외 거래 반영 가능)\"이 붙은 수치는 정규장이 끝난 뒤의 시간외 거래가 섞였을 수 있다고 한 번 밝힌다"
         ));
     }
 
@@ -849,7 +901,7 @@ mod tests {
     fn with_several_accounts_the_instructions_match_the_labelled_lines() {
         let prompt = closing_prompt(&two_accounts(), &[AccountId::new(1), AccountId::new(2)]);
         assert!(prompt.contains(&format!(
-            "<code_facts>\n계좌 1: {KR_TOTAL}\n계좌 1: {KR_LINE}\n계좌 1: {US_TOTAL}\n계좌 1: {US_LINE}\n계좌 2: {LOAD_FAILED}\n</code_facts>"
+            "<code_facts>\n계좌 1: {KR_TOTAL_AFTER}\n계좌 1: {KR_LINE_AFTER}\n계좌 1: {US_TOTAL}\n계좌 1: {US_LINE}\n계좌 2: {LOAD_FAILED}\n</code_facts>"
         )));
         assert!(prompt.contains("\"손익 없음:\"이 들어 있는 줄은 그 줄이 가리키는 범위(계좌 전체, 국내 종목, 미국 종목)의 수치를 줄 수 없다는 뜻이다"));
         assert!(prompt.contains("다른 범위의 수치는 그대로 인용한다"));

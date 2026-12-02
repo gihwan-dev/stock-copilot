@@ -3,8 +3,8 @@ mod volatility;
 pub use money::{Amount, AmountError, AmountInput, Currency, Money, MoneyError};
 mod closing_change;
 pub use closing_change::{
-    ClosingChangeBreakdown, ClosingChangeDay, ClosingChangeLine, closing_change_breakdown,
-    closing_change_day,
+    ClosingChangeBreakdown, ClosingChangeDay, ClosingChangeHours, ClosingChangeLine,
+    closing_change_breakdown, closing_change_day, closing_change_hours,
 };
 mod daily_change;
 pub use daily_change::{DailyChange, DailyChangeError, daily_change, previous_session_close};

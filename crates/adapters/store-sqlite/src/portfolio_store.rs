@@ -69,6 +69,9 @@ impl ReceivedPortfolios for SqliteRepositories {
         &self,
         account: &AccountId,
     ) -> Result<Option<SyncRecord<Portfolio>>, SystemPortError> {
+        if let Some(record) = self.received().kept(account).await {
+            return Ok(Some(record));
+        }
         restore_received(self, account).await
     }
 }
@@ -164,6 +167,9 @@ impl PortfolioRepository for SqlitePortfolioStore {
             if let Some(holdings) = snapshot(account, record) {
                 record_snapshot(database, account, holdings, cash_rows(record)).await?;
             }
+        }
+        if let SyncOutcome::Complete(_) | SyncOutcome::Partial(_) = record.outcome() {
+            self.repositories.received().keep(account, record).await;
         }
         let _previous = self
             .latest

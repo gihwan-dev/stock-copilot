@@ -4,9 +4,10 @@ use crate::{
 };
 use domain::{
     AccountId, BriefingKind, CalendarDate, ClosingChangeBreakdown, ClosingChangeDay,
-    ClosingChangeLine, Currency, DisplayDigits, DisplayPrecision, KnownMarket, MarketCalendar,
-    Money, Portfolio, Ratio, SyncOutcome, SyncRecord, Timestamp, UntrustedText,
-    closing_change_breakdown, closing_change_day, display_money, display_percent,
+    ClosingChangeHours, ClosingChangeLine, Currency, DisplayDigits, DisplayPrecision, KnownMarket,
+    MarketCalendar, Money, Portfolio, Ratio, SyncOutcome, SyncRecord, Timestamp, UntrustedText,
+    closing_change_breakdown, closing_change_day, closing_change_hours, display_money,
+    display_percent,
 };
 use std::fmt::{self, Debug, Formatter};
 use std::future::Future;
@@ -55,12 +56,13 @@ enum Gap {
     KrNotRefreshed,
     UsStale,
     NotReceived,
+    NotComputable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Day {
-    Kr(CalendarDate),
-    UsClosed(CalendarDate),
+    Kr(CalendarDate, ClosingChangeHours),
+    UsClosed(CalendarDate, ClosingChangeHours),
     UsOpen(CalendarDate),
 }
 
@@ -107,6 +109,10 @@ fn gap_fact(scope: Scope, gap: Gap) -> Option<UntrustedText> {
             update,
         ),
         Gap::NotReceived => ("일간 손익을 아직 받지 못했다.", update),
+        Gap::NotComputable => (
+            "받은 일간 손익의 합계를 계산할 수 없다.",
+            "따로 할 일은 없다.",
+        ),
     };
     UntrustedText::try_new(&format!(
         "{group}손익 없음: {reason} 사용자가 할 일: {lead}"
@@ -169,8 +175,14 @@ fn rate_text(rate: &Ratio) -> Option<UntrustedText> {
 
 fn day_text(day: Day) -> Option<UntrustedText> {
     let (lead, date, tail) = match day {
-        Day::Kr(date) => ("", date, ""),
-        Day::UsClosed(date) => ("미국장 ", date, ""),
+        Day::Kr(date, ClosingChangeHours::RegularOnly) => ("", date, ""),
+        Day::Kr(date, ClosingChangeHours::ExtendedPossible) => {
+            ("", date, "(시간외 거래 반영 가능)")
+        }
+        Day::UsClosed(date, ClosingChangeHours::RegularOnly) => ("미국장 ", date, ""),
+        Day::UsClosed(date, ClosingChangeHours::ExtendedPossible) => {
+            ("미국장 ", date, "(시간외 거래 반영 가능)")
+        }
         Day::UsOpen(date) => ("미국장 ", date, " 장중(정규장이 끝나지 않음)"),
     };
     UntrustedText::try_new(&format!(
@@ -183,8 +195,8 @@ fn day_text(day: Day) -> Option<UntrustedText> {
 
 const fn group(scope: Day) -> Scope {
     match scope {
-        Day::Kr(_) => Scope::Kr,
-        Day::UsClosed(_) | Day::UsOpen(_) => Scope::Us,
+        Day::Kr(..) => Scope::Kr,
+        Day::UsClosed(..) | Day::UsOpen(_) => Scope::Us,
     }
 }
 
@@ -259,13 +271,16 @@ fn judge(
 ) -> Result<Day, Gap> {
     let known = calendar.map_err(|_error| Gap::CalendarUnavailable)?;
     let received = closing_change_day(known, recorded_at);
+    let hours = closing_change_hours(known, recorded_at);
     match market {
         KnownMarket::Kr => match (closing_change_day(known, now), received) {
             (ClosingChangeDay::NoSession(_), _) => Err(Gap::KrNoSession),
             (ClosingChangeDay::BeforeOpen(_) | ClosingChangeDay::InSession(_), _) => {
                 Err(Gap::KrNotClosed)
             }
-            (ClosingChangeDay::Settled(date), ClosingChangeDay::Settled(_)) => Ok(Day::Kr(date)),
+            (ClosingChangeDay::Settled(date), ClosingChangeDay::Settled(_)) => {
+                Ok(Day::Kr(date, hours))
+            }
             (
                 ClosingChangeDay::Settled(_),
                 ClosingChangeDay::InSession(_)
@@ -276,7 +291,7 @@ fn judge(
         KnownMarket::Us => match received {
             ClosingChangeDay::Settled(date)
             | ClosingChangeDay::BeforeOpen(Some(date))
-            | ClosingChangeDay::NoSession(Some(date)) => Ok(Day::UsClosed(date)),
+            | ClosingChangeDay::NoSession(Some(date)) => Ok(Day::UsClosed(date, hours)),
             ClosingChangeDay::InSession(date) => Ok(Day::UsOpen(date)),
             ClosingChangeDay::BeforeOpen(None) | ClosingChangeDay::NoSession(None) => {
                 Err(Gap::UsStale)
@@ -304,7 +319,7 @@ fn market_facts(
     let breakdown = match closing_change_breakdown(portfolio.holdings(), currency) {
         Ok(None) => return Vec::new(),
         Ok(Some(value)) => value,
-        Err(_error) => return gap_fact(scope, Gap::NotReceived).into_iter().collect(),
+        Err(_error) => return gap_fact(scope, Gap::NotComputable).into_iter().collect(),
     };
     match judge(market, calendar, record.recorded_at(), now) {
         Err(gap) => gap_fact(scope, gap).into_iter().collect(),

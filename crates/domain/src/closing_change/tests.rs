@@ -1,4 +1,7 @@
-use super::{ClosingChangeDay, closing_change_breakdown, closing_change_day};
+use super::{
+    ClosingChangeDay, ClosingChangeHours, closing_change_breakdown, closing_change_day,
+    closing_change_hours,
+};
 use crate::{
     AcquisitionPrice, CalendarDate, CalendarYear, CommonShare, Currency, DailyProfitLoss,
     DayNumber, DisplayInstrumentName, Holding, HoldingObservation, InstrumentId,
@@ -335,4 +338,69 @@ fn a_sum_that_cannot_be_represented_is_an_error() {
         closing_change_breakdown(&held, Currency::Krw),
         Err(MoneyError::Overflow)
     );
+}
+
+fn us_day_row(day: u8) -> MarketSession {
+    MarketSession::try_new(
+        date(day),
+        SessionInformation::Us {
+            day_market: Some(session(at(day, 10, 0, 0), at(day, 17, 0, 0))),
+            pre_market: Some(session(at(day, 18, 0, 0), at(day, 23, 30, 0))),
+            regular_market: Some(session(
+                at(day, 23, 30, 0),
+                at(day.saturating_add(1), 6, 0, 0),
+            )),
+            after_market: Some(session(
+                at(day.saturating_add(1), 6, 0, 0),
+                at(day.saturating_add(1), 9, 0, 0),
+            )),
+        },
+    )
+    .expect("미국 주간거래 행")
+}
+
+#[test]
+fn korean_hours_are_extended_only_once_trading_after_the_close_has_started() {
+    let week = calendar(kr_row(1), kr_row(2), kr_row(3));
+    for (time, hours) in [
+        (at(2, 9, 0, 0), ClosingChangeHours::RegularOnly),
+        (at(2, 15, 29, 59), ClosingChangeHours::RegularOnly),
+        (at(2, 15, 30, 0), ClosingChangeHours::RegularOnly),
+        (at(2, 15, 39, 59), ClosingChangeHours::RegularOnly),
+        (at(2, 15, 40, 0), ClosingChangeHours::ExtendedPossible),
+        (at(2, 19, 0, 0), ClosingChangeHours::ExtendedPossible),
+        (at(2, 21, 0, 0), ClosingChangeHours::ExtendedPossible),
+        (at(3, 8, 30, 0), ClosingChangeHours::ExtendedPossible),
+    ] {
+        assert_eq!(closing_change_hours(&week, time), hours, "{time:?}");
+    }
+    let plain = calendar(kr_closed(1, None), kr_closed(2, None), kr_closed(3, None));
+    assert_eq!(
+        closing_change_hours(&plain, at(2, 15, 50, 0)),
+        ClosingChangeHours::RegularOnly
+    );
+}
+
+#[test]
+fn us_hours_are_extended_once_after_hours_or_day_trading_follows_the_close() {
+    let regular = calendar(us_row(1), us_row(2), us_row(3));
+    assert_eq!(
+        closing_change_hours(&regular, at(2, 15, 50, 0)),
+        ClosingChangeHours::RegularOnly
+    );
+    assert_eq!(
+        closing_change_hours(&regular, at(2, 19, 0, 0)),
+        ClosingChangeHours::ExtendedPossible
+    );
+    let traded = calendar(us_day_row(1), us_day_row(2), us_day_row(3));
+    for (time, hours) in [
+        (at(2, 5, 59, 59), ClosingChangeHours::RegularOnly),
+        (at(2, 6, 0, 0), ClosingChangeHours::ExtendedPossible),
+        (at(2, 9, 30, 0), ClosingChangeHours::ExtendedPossible),
+        (at(2, 15, 50, 0), ClosingChangeHours::ExtendedPossible),
+        (at(2, 23, 0, 0), ClosingChangeHours::ExtendedPossible),
+        (at(2, 23, 30, 0), ClosingChangeHours::RegularOnly),
+    ] {
+        assert_eq!(closing_change_hours(&traded, time), hours, "{time:?}");
+    }
 }
