@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
-import { Card, Stack, Text } from "../../../shared/ds";
-import type { BriefingSummary } from "../../../shared/ipc";
+import { Card, Inline, Stack, Text } from "../../../shared/ds";
+import type { BriefingKind, BriefingSummary } from "../../../shared/ipc";
 import type { ExternalUrl } from "../../../shared/lib";
 import { briefingText } from "../messages";
 import type { BriefingActivity } from "../model/activity";
@@ -26,23 +26,49 @@ const WithRun = (props: {
     props.children
   );
 
+export type KindRun = {
+  readonly kind: BriefingKind;
+  readonly run: BriefingRun;
+};
+
+const KindRow = (props: { readonly offered: KindRun }): ReactElement => (
+  <Inline gap="space-2" align="center" justify="between" wrap="wrap">
+    {[
+      <Text key="kind" variant="body-sm">
+        {briefingText(props.offered.kind, "ko")}
+      </Text>,
+      <RunControl key="run" run={props.offered.run} />,
+    ]}
+  </Inline>
+);
+
 export const Empty = (props: {
   readonly layout: BriefingLayout;
   readonly activity: BriefingActivity;
-  readonly run?: BriefingRun | undefined;
-}): ReactElement => (
-  <Card
-    title={briefingText("emptyTitle", "ko")}
-    layout={props.layout}
-    meta={props.activity === "updating" ? <Updating /> : undefined}
-  >
-    <WithRun run={props.run}>
-      <Text variant="body-sm" tone="ink-muted">
-        {briefingText("emptyBody", "ko")}
-      </Text>
-    </WithRun>
-  </Card>
-);
+  readonly runs?: readonly KindRun[];
+}): ReactElement => {
+  const offered = (props.runs ?? []).filter(
+    ({ run }) => runVisibility(run) === "shown",
+  );
+  return (
+    <Card
+      title={briefingText("emptyTitle", "ko")}
+      layout={props.layout}
+      meta={props.activity === "updating" ? <Updating /> : undefined}
+    >
+      <Stack gap="space-3">
+        {[
+          <Text key="body" variant="body-sm" tone="ink-muted">
+            {briefingText("emptyBody", "ko")}
+          </Text>,
+          ...offered.map((row): ReactElement => (
+            <KindRow key={row.kind} offered={row} />
+          )),
+        ]}
+      </Stack>
+    </Card>
+  );
+};
 
 export const Summary = (props: {
   readonly latest: BriefingSummary;

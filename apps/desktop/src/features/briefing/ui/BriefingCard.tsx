@@ -14,7 +14,7 @@ import {
   useOpenSource,
 } from "../model/briefings";
 import { useBriefingRuns, type BriefingRun } from "../model/runs";
-import { Empty, Summary } from "./BriefingSummary";
+import { Empty, Summary, type KindRun } from "./BriefingSummary";
 import { BriefingView, type BriefingLayout } from "./BriefingView";
 
 type Load = ScreenSources["briefings"];
@@ -41,11 +41,13 @@ const Failed = (props: {
   </Card>
 );
 
+const sessionKinds = ["morning", "pre-us-market"] as const;
+
 const otherSessions = (
   latest: BriefingSummary,
   past: readonly BriefingSummary[],
 ): readonly BriefingSummary[] => {
-  return (["morning", "pre-us-market"] as const)
+  return sessionKinds
     .filter((kind) => kind !== latest.kind)
     .map((kind) => past.find((briefing) => briefing.kind === kind))
     .filter((briefing) => briefing !== undefined);
@@ -102,7 +104,10 @@ export const BriefingCard = (props: {
   const briefings = useBriefings(props.load, "latest");
   const activity = useBriefingActivity(props.jobs.load);
   const runOf = useBriefingRuns(props.jobs);
-  const emptyRun = runOf("morning");
+  const emptyRuns = sessionKinds.map((kind): KindRun => ({
+    kind,
+    run: runOf(kind),
+  }));
   const openSource = useOpenSource();
   const layout = props.layout ?? "flow";
   switch (briefings.view.status) {
@@ -110,7 +115,7 @@ export const BriefingCard = (props: {
       return <Loading layout={layout} />;
     case "empty":
       return (
-        <Empty layout={layout} activity={activity("any")} run={emptyRun} />
+        <Empty layout={layout} activity={activity("any")} runs={emptyRuns} />
       );
     case "error":
       return <Failed retry={briefings.retry} layout={layout} />;
@@ -118,7 +123,7 @@ export const BriefingCard = (props: {
       const latest = briefings.view.data.latest;
       if (latest === undefined)
         return (
-          <Empty layout={layout} activity={activity("any")} run={emptyRun} />
+          <Empty layout={layout} activity={activity("any")} runs={emptyRuns} />
         );
       if (props.presentation === "summary")
         return (

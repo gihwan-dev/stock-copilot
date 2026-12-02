@@ -119,8 +119,38 @@ test("the control adds the note beside the button only when there is one", () =>
   expect(waiting?.props).toHaveProperty("children.0.type", RunNote);
 });
 
-test("an empty briefing card passes its run to the body", () => {
-  const offered = run("idle", "available");
-  const card = Empty({ layout: "flow", activity: "idle", run: offered });
-  expect(card.props).toHaveProperty("children.props.run", offered);
+test("an empty briefing card offers each session kind its own run", () => {
+  const morning = run("idle", "available");
+  const preMarket = run("waiting-limit", "available");
+  const card = Empty({
+    layout: "flow",
+    activity: "idle",
+    runs: [
+      { kind: "morning", run: morning },
+      { kind: "pre-us-market", run: preMarket },
+      { kind: "closing-review", run: run("idle", "unavailable") },
+    ],
+  });
+  expect(card.props).toHaveProperty("children.props.children.length", 3);
+  expect(card.props).toHaveProperty("children.props.children.1.props.offered", {
+    kind: "morning",
+    run: morning,
+  });
+  expect(card.props).toHaveProperty("children.props.children.2.props.offered", {
+    kind: "pre-us-market",
+    run: preMarket,
+  });
+});
+
+test("an empty briefing card shows no run when none can be asked", () => {
+  const card = Empty({
+    layout: "flow",
+    activity: "idle",
+    runs: [{ kind: "morning", run: run("idle", "unavailable") }],
+  });
+  expect(card.props).toHaveProperty("children.props.children.length", 1);
+  expect(Empty({ layout: "flow", activity: "idle" }).props).toHaveProperty(
+    "children.props.children.length",
+    1,
+  );
 });
