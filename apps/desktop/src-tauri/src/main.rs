@@ -3923,7 +3923,7 @@ mod collector_store_tests {
 
 #[cfg(test)]
 mod briefing_assembly_tests {
-    use application::{AiEvent, BriefingOutcome, BriefingRepository, IsolationCheck, SecretValue};
+    use application::{AiEvent, BriefingRepository, IsolationCheck, SecretValue};
     use domain::UntrustedText;
     use scheduler::{
         AiJobQueue, AiQueueAdmission, AiQueueError, JobRegistry, JobRunOutcome, ScheduledJobId,
@@ -4086,7 +4086,9 @@ mod briefing_assembly_tests {
             .script_run()
             .push(Ok(ScriptedAiEventStream::from_events(vec![
                 AiEvent::IsolationChecked(IsolationCheck::Passed),
-                AiEvent::TextDelta(UntrustedText::try_new("오늘 시장 요약").expect("text")),
+                AiEvent::TextDelta(
+                    UntrustedText::try_new(r#"{"instruments":[]}"#).expect("text"),
+                ),
             ])));
         let clock = Arc::new(testkit_ports::SteppedClock::new(utc(
             "2026-11-24T23:19:30Z",
@@ -4123,18 +4125,14 @@ mod briefing_assembly_tests {
                 .expect("08:20 KST");
             let report = scheduler.tick_once().await;
             assert_morning_executed(&report);
-            let saved = repositories.recent().await.expect("조회");
+            let saved =
+                application::StructuredBriefingRepository::recent_structured(&repositories)
+                    .await
+                    .expect("조회");
             let latest = saved.first().expect("기록");
             assert_eq!(latest.id.kind(), domain::BriefingKind::Morning);
-            match &latest.outcome {
-                BriefingOutcome::Completed { body, .. } => {
-                    assert_eq!(
-                        body,
-                        &UntrustedText::try_new("오늘 시장 요약").expect("text")
-                    );
-                }
-                BriefingOutcome::Failed(failure) => panic!("실패 기록: {failure:?}"),
-            }
+            assert_eq!(latest.entries, Vec::new());
+            assert_eq!(repositories.recent().await.expect("실패 기록"), Vec::new());
             let _closed = shared.close().await;
         });
         std::fs::remove_dir_all(directory).expect("정리");
@@ -5044,8 +5042,7 @@ mod chart_candle_assembly_tests {
 #[cfg(test)]
 mod holdings_job_assembly_tests {
     use application::{
-        AiEvent, BriefingOutcome, BriefingRepository, IsolationCheck, PortfolioRepository,
-        SecretValue, ValuationRepository,
+        AiEvent, IsolationCheck, PortfolioRepository, SecretValue, ValuationRepository,
     };
     use domain::{
         AccountId, AcquisitionPrice, BuyingPower, CommonShare, Currency, DisplayInstrumentName,
@@ -5270,12 +5267,14 @@ mod holdings_job_assembly_tests {
         account: AccountId,
     ) -> Ports<HoldingJobPorts> {
         let market_info = Arc::new(testkit_ports::scripted::ScriptedMarketInfo::default());
-        market_info
-            .script_calendar()
-            .push(Ok(calendar(&Market::Kr)));
-        market_info
-            .script_calendar()
-            .push(Ok(calendar(&Market::Us)));
+        for _ in 0_u8..2_u8 {
+            market_info
+                .script_calendar()
+                .push(Ok(calendar(&Market::Kr)));
+            market_info
+                .script_calendar()
+                .push(Ok(calendar(&Market::Us)));
+        }
         let shared_repositories = Arc::new(repositories.clone());
         Ports {
             broker_read: Arc::new(testkit_ports::scripted::ScriptedBrokerRead::default()),
@@ -5332,7 +5331,12 @@ mod holdings_job_assembly_tests {
                 .script_run()
                 .push(Ok(ScriptedAiEventStream::from_events(vec![
                     AiEvent::IsolationChecked(IsolationCheck::Passed),
-                    AiEvent::TextDelta(UntrustedText::try_new("보유 종목 요약").expect("요약")),
+                    AiEvent::TextDelta(
+                        UntrustedText::try_new(
+                            r#"{"instruments":[{"symbol":"005930","summary":"요약"}]}"#,
+                        )
+                        .expect("요약"),
+                    ),
                 ])));
         }
         let jobs = AppStoredJobs::<tauri::test::MockRuntime, HoldingJobPorts>::new(
@@ -5359,11 +5363,19 @@ mod holdings_job_assembly_tests {
                 inputs.iter().any(|input| input.contains("005930")),
                 "브리핑 맥락에 실제 보유 종목: {inputs:?}"
             );
-            let saved = assembly.repositories.recent().await.expect("브리핑 기록");
-            match saved.first().map(|record| &record.outcome) {
-                Some(BriefingOutcome::Completed { .. }) => {}
-                other => panic!("완료된 브리핑이어야 함: {other:?}"),
-            }
+            let saved = application::StructuredBriefingRepository::recent_structured(
+                &assembly.repositories,
+            )
+            .await
+            .expect("브리핑 기록");
+            let listed: Vec<&str> = saved
+                .first()
+                .expect("완료된 브리핑")
+                .entries
+                .iter()
+                .map(|entry| entry.symbol.as_str())
+                .collect();
+            assert_eq!(listed, vec!["005930"]);
             jobs.record_today(now).await.expect("일별 평가");
             let window = TimeInterval::try_new(at(0, 0), at(2, 0)).expect("구간");
             let history = assembly
