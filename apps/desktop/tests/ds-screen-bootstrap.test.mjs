@@ -119,6 +119,8 @@ test("DS09 review main cannot calculate DOM values and platform exports cannot r
       checker.getExportsOfModule(symbol).map((s) => s.name),
       [
         "detach",
+        "useDockPersistence",
+        "applyDockAction",
         "useCoreEvent",
         "useNavigationEvent",
         "mountApp",
@@ -128,6 +130,11 @@ test("DS09 review main cannot calculate DOM values and platform exports cannot r
         "focusResearchSection",
         "useWindowLayout",
         "preserveExcerptPosition",
+        "useWidgetPreferences",
+        "useDashboardDockPreferences",
+        "showDockMenu",
+        "dragFloatGroup",
+        "dragDockPanel",
       ],
     );
     const platformFunctions = checker.getExportsOfModule(symbol);
@@ -141,6 +148,8 @@ test("DS09 review main cannot calculate DOM values and platform exports cannot r
       ]),
       [
         ["detach", ["void"]],
+        ["useDockPersistence", ["void"]],
+        ["applyDockAction", ["void"]],
         ["useCoreEvent", ["void"]],
         ["useNavigationEvent", ["void"]],
         ["mountApp", ["void"]],
@@ -148,8 +157,13 @@ test("DS09 review main cannot calculate DOM values and platform exports cannot r
         ["useCanvasChartTheme", ["CandleThemePalette | undefined"]],
         ["useColorScheme", ['"light" | "dark"']],
         ["focusResearchSection", ["void"]],
-        ["useWindowLayout", ["WindowLayout"]],
+        ["useWindowLayout", ["DockProfile"]],
         ["preserveExcerptPosition", ["void"]],
+        ["useWidgetPreferences", ["AppearanceSettings"]],
+        ["useDashboardDockPreferences", ["DockSources"]],
+        ["showDockMenu", ["void"]],
+        ["dragFloatGroup", ["void"]],
+        ["dragDockPanel", ["void"]],
       ],
     );
     assert.deepEqual(DOM_ACCESS_FILES, [
@@ -209,10 +223,6 @@ test("DS09 review main cannot calculate DOM values and platform exports cannot r
       ["void"],
       ["void"],
     ]);
-    writeFileSync(
-      join(folder, "src/shared/lib/index.ts"),
-      'export * from "./brand"; export * from "./money"; export * from "./result"; export * from "./query-keys"; export * from "./canvas-chart"; export { text, type MessageKey } from "./messages";',
-    );
     const ds = join(folder, "src/shared/ds/Probe.tsx");
     writeFileSync(
       ds,

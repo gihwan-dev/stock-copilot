@@ -684,7 +684,7 @@ mod tests {
     #[test]
     fn ledger_failure_fails_closed_with_ledger_unavailable() {
         runtime().block_on(async {
-            let base = TempBaseDir::new("ledger-fail");
+            let base = TempBaseDir::new("lfail");
             let clock = Arc::new(SteppedClock::new(timestamp_at(1_700_000_000_i64)));
             let mut registry = ToolRegistry::new();
             registry
@@ -734,7 +734,7 @@ mod tests {
     #[test]
     fn unconfigured_ledger_fails_closed_with_ledger_unavailable() {
         runtime().block_on(async {
-            let base = TempBaseDir::new("ledger-none");
+            let base = TempBaseDir::new("lnone");
             let clock = Arc::new(SteppedClock::new(timestamp_at(1_700_000_000_i64)));
             let mut registry = ToolRegistry::new();
             registry
