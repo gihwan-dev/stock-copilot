@@ -14,6 +14,7 @@ const digest = {
     amount: { amount: "-2200", currency: "KRW" },
     direction: "down",
   },
+  total_scope: "partial",
   entries: [
     {
       symbol: "005930",
@@ -56,14 +57,15 @@ const digest = {
       },
       weight: { state: "no-exchange-rate", percent: "", direction: "flat" },
       summary: "",
-      market: "kr",
+      market: "us",
       coverage: "collected",
       evidence_count: "0",
       causes: [],
       conflicts: [],
     },
   ],
-  market: [{ text: "코스피가 약세로 마감했다", cites: [] }],
+  market: [{ text: "코스피가 약세로 마감했다", cites: ["1"] }],
+  market_figures: { state: "unavailable", lines: [] },
 };
 
 test("J-07 a structured briefing shows a collapsed per-instrument list with code figures", async () => {
@@ -117,7 +119,10 @@ test("J-07 a structured briefing shows a collapsed per-instrument list with code
       "일간 손익 합계",
       "수치 없음",
       "환율을 받지 못했어요",
+      "부분 합계 기준이에요",
+      "직전 미국장 기준",
       "시장 전체",
+      "시장 지표를 받지 못했어요",
       "코스피가 약세로 마감했다",
       "매매 권유가 아니에요",
     ])
