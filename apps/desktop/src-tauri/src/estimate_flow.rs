@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use application::{
     AiProvider, AiRunId, BackgroundBudget, BrokerRead, Clock, CycleAdmission, CycleProgress,
@@ -16,7 +16,7 @@ use domain::{
     KnownMarket, Market, MarketCalendar, NumericInput, OutcomeUnavailable, Ratio, SyncOutcome,
     Timestamp, TradeTaxFact, Volatility, VolatilityError, estimate_maturity,
 };
-use scheduler::{EstimateCycleTally, JobError};
+use scheduler::{EstimateBoard, EstimateCycleTally, EstimateNotice, JobError};
 
 use crate::broker_link::AccountSlot;
 use crate::holdings_link::InstrumentDirectory;
@@ -386,12 +386,66 @@ impl BackgroundBudget for QueueBudget<'_> {
     }
 }
 
+#[derive(Clone)]
+pub struct EstimateRuns {
+    board: Arc<EstimateBoard>,
+    notice: Arc<OnceLock<EstimateNotice>>,
+}
+
+impl std::fmt::Debug for EstimateRuns {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EstimateRuns")
+    }
+}
+
+impl Default for EstimateRuns {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EstimateRuns {
+    #[must_use]
+    pub fn new() -> Self {
+        let notice: Arc<OnceLock<EstimateNotice>> = Arc::new(OnceLock::new());
+        let bound = Arc::clone(&notice);
+        Self {
+            board: Arc::new(EstimateBoard::with_notice(Arc::new(move || {
+                if let Some(notify) = bound.get() {
+                    notify();
+                }
+            }))),
+            notice,
+        }
+    }
+
+    #[must_use]
+    pub const fn board(&self) -> &Arc<EstimateBoard> {
+        &self.board
+    }
+
+    pub fn bind_notice(&self, notice: EstimateNotice) {
+        let _bound = self.notice.set(notice);
+    }
+}
+
 pub trait EstimateFlow: Send + Sync {
+    fn runs(&self) -> Option<EstimateRuns> {
+        None
+    }
     fn cycle(&self) -> BoxFuture<'_, Result<EstimateCycleTally, JobError>>;
     fn intraday<'a>(
         &'a self,
         subject: &'a IntradayReviewSubject,
     ) -> BoxFuture<'a, Result<SingleEstimateOutcome, JobError>>;
+    fn selected<'a>(
+        &'a self,
+        _instruments: &'a [InstrumentId],
+    ) -> BoxFuture<'a, Result<EstimateCycleTally, JobError>> {
+        Box::pin(ready(Err(JobError::PortUnavailable(String::from(
+            "estimate-flow",
+        )))))
+    }
 }
 
 #[derive(Clone)]
@@ -441,6 +495,7 @@ impl<B, S, F, A, C> std::fmt::Debug for EstimateFlowParts<B, S, F, A, C> {
 pub struct ProductEstimateFlow<B, S, F, A, C> {
     parts: EstimateFlowParts<B, S, F, A, C>,
     resume: tokio::sync::Mutex<Option<InstrumentId>>,
+    runs: EstimateRuns,
 }
 
 impl<B, S, F, A, C> std::fmt::Debug for ProductEstimateFlow<B, S, F, A, C> {
@@ -466,6 +521,7 @@ where
         Self {
             parts,
             resume: tokio::sync::Mutex::new(None),
+            runs: EstimateRuns::new(),
         }
     }
 
@@ -527,6 +583,7 @@ where
         let runner = self.runner();
         let budget = QueueBudget(self.parts.quota.as_ref());
         let report = RunEstimateCycle::new(&runner, &budget, self.parts.clock.as_ref())
+            .observed(self.runs.board.as_ref())
             .execute(&universe, resume.as_ref())
             .await
             .map_err(storage)?;
@@ -553,6 +610,40 @@ where
             attempted: u32::try_from(report.attempted.len())
                 .ok()
                 .unwrap_or(u32::MAX),
+            submitted: u32::try_from(submitted).ok().unwrap_or(u32::MAX),
+        })
+    }
+
+    async fn run_selected(
+        &self,
+        instruments: &[InstrumentId],
+    ) -> Result<EstimateCycleTally, JobError> {
+        let universe = self.universe().await?;
+        let runner = self.runner();
+        let budget = QueueBudget(self.parts.quota.as_ref());
+        let report = RunEstimateCycle::new(&runner, &budget, self.parts.clock.as_ref())
+            .observed(self.runs.board.as_ref())
+            .execute_selected(&universe, instruments)
+            .await
+            .map_err(storage)?;
+        let attempted = u32::try_from(report.attempted.len())
+            .ok()
+            .unwrap_or(u32::MAX);
+        let submitted = report
+            .attempted
+            .iter()
+            .filter(|(_, outcome)| *outcome == SingleEstimateOutcome::Submitted)
+            .count();
+        record_estimate_note(
+            "instrument_estimate_attempts",
+            match &report.progress {
+                CycleProgress::Finished => "finished",
+                CycleProgress::Paused { .. } => "paused",
+            },
+            attempted,
+        );
+        Ok(EstimateCycleTally {
+            attempted,
             submitted: u32::try_from(submitted).ok().unwrap_or(u32::MAX),
         })
     }
@@ -598,5 +689,16 @@ where
         subject: &'a IntradayReviewSubject,
     ) -> BoxFuture<'a, Result<SingleEstimateOutcome, JobError>> {
         Box::pin(self.run_intraday(subject))
+    }
+
+    fn selected<'a>(
+        &'a self,
+        instruments: &'a [InstrumentId],
+    ) -> BoxFuture<'a, Result<EstimateCycleTally, JobError>> {
+        Box::pin(self.run_selected(instruments))
+    }
+
+    fn runs(&self) -> Option<EstimateRuns> {
+        Some(self.runs.clone())
     }
 }

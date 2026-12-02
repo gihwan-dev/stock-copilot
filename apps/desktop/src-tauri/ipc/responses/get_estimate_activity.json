@@ -1,0 +1,25 @@
+{
+  "instruments": [
+    {
+      "symbol": "000660",
+      "activity": "running"
+    },
+    {
+      "symbol": "005930",
+      "activity": "updated"
+    },
+    {
+      "symbol": "AAPL",
+      "activity": "queued"
+    },
+    {
+      "symbol": "MSFT",
+      "activity": "failed"
+    },
+    {
+      "symbol": "NVDA",
+      "activity": "skipped"
+    }
+  ],
+  "manual_run": "available"
+}

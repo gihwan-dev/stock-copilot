@@ -499,6 +499,19 @@ impl<R: Runtime, P: PortTypes> EstimateResolutionPort for AppStoredJobs<R, P> {
     }
 }
 
+impl<R: Runtime, P: PortTypes> scheduler::InstrumentEstimatePort for AppStoredJobs<R, P> {
+    async fn estimate(
+        &self,
+        instruments: &[domain::InstrumentId],
+        _now: Timestamp,
+    ) -> Result<scheduler::EstimateCycleTally, JobError> {
+        let flow = self
+            .estimate_flow()
+            .ok_or_else(|| JobError::PortUnavailable(String::from("estimate-flow")))?;
+        flow.0.selected(instruments).await
+    }
+}
+
 impl<R: Runtime, P: PortTypes> scheduler::EstimateCyclePort for AppStoredJobs<R, P> {
     async fn run_cycle(&self, _now: Timestamp) -> Result<scheduler::EstimateCycleTally, JobError> {
         let flow = self
