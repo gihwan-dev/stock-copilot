@@ -33,11 +33,11 @@ fn gap_fact(gap: ChangeGap) -> Option<UntrustedText> {
         ChangeGap::NoAccount => ("연결된 계좌가 없다.", "설정에서 토스증권 계좌를 연결한다."),
         ChangeGap::NeverLoaded => (
             "계좌 정보를 아직 한 번도 받지 못했다.",
-            "현황 화면에서 계좌 정보를 불러온 뒤 마감 리뷰를 다시 실행한다.",
+            "설정의 상태 화면에서 '보유 종목과 잔고'를 지금 업데이트한 뒤 '장 마감 리뷰'를 지금 업데이트한다.",
         ),
         ChangeGap::LoadFailed => (
             "마지막으로 계좌 정보를 받으려던 시도가 실패했다.",
-            "네트워크를 확인하고 현황 화면에서 다시 시도한 뒤 마감 리뷰를 다시 실행한다.",
+            "네트워크를 확인하고 설정의 상태 화면에서 '보유 종목과 잔고'를 지금 업데이트한 뒤 '장 마감 리뷰'를 지금 업데이트한다.",
         ),
         ChangeGap::AccessBlocked => (
             "토스증권이 계좌 조회를 거절했다.",
@@ -45,7 +45,7 @@ fn gap_fact(gap: ChangeGap) -> Option<UntrustedText> {
         ),
         ChangeGap::NotToday => (
             "오늘 받은 계좌 정보가 없다. 마지막으로 받은 것은 오늘 이전이다.",
-            "현황 화면에서 계좌 정보를 새로 불러온 뒤 마감 리뷰를 다시 실행한다.",
+            "설정의 상태 화면에서 '보유 종목과 잔고'를 지금 업데이트한 뒤 '장 마감 리뷰'를 지금 업데이트한다.",
         ),
         ChangeGap::NoHoldings => (
             "보유 종목이 없다.",
@@ -53,7 +53,7 @@ fn gap_fact(gap: ChangeGap) -> Option<UntrustedText> {
         ),
         ChangeGap::NotReported => (
             "토스증권이 오늘 손익 수치를 주지 않았다.",
-            "잠시 뒤 현황 화면에서 계좌 정보를 새로 불러온 뒤 마감 리뷰를 다시 실행한다.",
+            "잠시 뒤 설정의 상태 화면에서 '보유 종목과 잔고'를 지금 업데이트한 뒤 '장 마감 리뷰'를 지금 업데이트한다.",
         ),
     };
     UntrustedText::try_new(&format!(
