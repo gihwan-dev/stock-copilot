@@ -1,0 +1,19 @@
+task = "CI-1"
+base_commit = "3bb8fc3f62de255d86d83b4e3986a182e2b67169"
+merge_head = "6e2e833a7eb312c1e8a3be0968318f05d517e956"
+reason = "mcp-server 테스트가 임시 폴더 경로 길이(소켓 경로 103바이트 제한)와 장부 미설정 동작 변경으로 실패해 기대값을 현재 동작에 맞춘다. 주인 승인 2026-12-02 CI 초록 계획 4단계."
+findings = [
+  "test-diff:modified:mcp-server::server_security tests::socket_refuses_symlink_base_and_oversized_paths",
+  "test-diff:modified:mcp-server::tool_framework tests::ledger_failure_fails_closed_with_ledger_unavailable",
+  "test-diff:modified:mcp-server::tool_framework tests::unconfigured_ledger_fails_closed_with_ledger_unavailable",
+]
+
+[[file]]
+path = "crates/mcp-server/tests/server_security.rs"
+before_sha256 = "27125540e7fc66dc550c762203881d88422705a863604a1330eaf51ea6b6f970"
+after_sha256 = "11805e22146ac2e6b4e961d6dd80ff3639d7b326b52676266fa1ccf616fdb9fa"
+
+[[file]]
+path = "crates/mcp-server/tests/tool_framework.rs"
+before_sha256 = "11840e8264262b0084dfb04452afc3fa565f474bdac591c93df655fb003aca83"
+after_sha256 = "8dd9cff4d45d900dc1e7e88c654482bd7cecc45a90ff0b24748672013bcb6e73"

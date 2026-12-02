@@ -59,3 +59,21 @@ fn a_damaged_payload_is_refused_instead_of_defaulting() {
         initial
     );
 }
+
+#[test]
+fn a_row_saved_with_a_web_only_model_on_an_analysis_task_is_read_as_the_task_default() {
+    let stored = "budget:70\ndir:\ntask:chat:gemini-neon:high\ntask:collection:gemini-neon:low";
+    let read = super::decode(stored).expect("이전 판이 저장한 행");
+    let default_model = AiPreferences::initial()
+        .tasks()
+        .iter()
+        .find(|slot| slot.task == AiTask::Chat)
+        .map(|slot| slot.model);
+    let chat = read.chosen(AiTask::Chat).expect("대화 행");
+    assert_eq!(Some(chat.model), default_model);
+    assert_eq!(chat.effort, AiEffortChoice::High);
+    let collection = read.chosen(AiTask::Collection).expect("수집 행");
+    assert_eq!(collection.model, AiModelChoice::GeminiNeon);
+    assert_eq!(collection.effort, AiEffortChoice::Low);
+    assert!(!super::encode(&read).contains("task:chat:gemini"));
+}

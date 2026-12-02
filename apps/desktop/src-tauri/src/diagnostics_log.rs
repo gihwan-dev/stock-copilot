@@ -244,6 +244,9 @@ fn describe(event: &DiagnosticEvent) -> String {
         ),
         DiagnosticEvent::Job(diagnosis) => describe_job(diagnosis),
         DiagnosticEvent::ToolRead(diagnosis) => describe_tool_read(diagnosis),
+        DiagnosticEvent::SettingsRewriteFailed(failure) => {
+            format!("ai-settings-rewrite failed={failure:?}")
+        }
     }
 }
 

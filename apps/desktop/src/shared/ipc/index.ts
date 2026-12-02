@@ -15,6 +15,13 @@ export {
   listenUiEvent,
   openExternal,
   setOrderPermission,
+  cancelChatTurn,
+  chatHistory,
+  newChatSessionId,
+  mainChatSession,
+  newChatTurn,
+  resubscribeChatTurn,
+  startChatTurn,
 } from "./call";
 export type {
   AppVersion,
@@ -22,6 +29,16 @@ export type {
   CommandFailureReason,
   CoreUiEvent,
   OpenExternalResult,
+  AccountRef,
+  AliasText,
+  ClockTime,
+  ConfigPathText,
+  ContactText,
+  FieldError,
+  IpAddressText,
+  PrincipleText,
+  SecretText,
+  UsagePercent,
 } from "./schema";
 export type {
   HorizonOption,
@@ -60,16 +77,14 @@ export {
   profileHorizons,
   riskAppetites,
   sectorCaps,
-} from "./risk-editor";
-export type {
-  CardExpiry,
-  ExcludableType,
-  InstrumentCap,
-  OrderCountLimit,
-  OrderSettingsDraft,
-  ProfileDraft,
-  RiskSaveOutcome,
-  SectorCap,
+  type CardExpiry,
+  type ExcludableType,
+  type InstrumentCap,
+  type OrderCountLimit,
+  type OrderSettingsDraft,
+  type ProfileDraft,
+  type RiskSaveOutcome,
+  type SectorCap,
 } from "./risk-editor";
 export type {
   BriefingFailure,
@@ -99,15 +114,6 @@ export type {
   WatchlistChange,
 } from "./estimate-views";
 export type { ChatListener, ChatTurnHandle } from "./call";
-export {
-  cancelChatTurn,
-  chatHistory,
-  newChatSessionId,
-  mainChatSession,
-  newChatTurn,
-  resubscribeChatTurn,
-  startChatTurn,
-} from "./call";
 export type {
   ChatCardKind,
   ChatCardRef,
@@ -132,18 +138,6 @@ export type {
   ChatTurnStatus,
 } from "./chat-types";
 export { chatChangeTopics } from "./chat-types";
-export type {
-  AccountRef,
-  AliasText,
-  ClockTime,
-  ConfigPathText,
-  ContactText,
-  FieldError,
-  IpAddressText,
-  PrincipleText,
-  SecretText,
-  UsagePercent,
-} from "./schema";
 export {
   parseAlias,
   parseClockTime,
@@ -232,6 +226,11 @@ export {
   type ManualRun,
   type ManualRunReceipt,
 } from "./job-activity-call";
+export { coreEstimateRuns, type EstimateRunClient } from "./estimate-runs";
+export type { EstimateActivity, EstimateActivityView } from "./estimate-runs";
+export { estimateRefreshMs } from "./estimate-runs";
+export { manualRunAction, manualRunPhase, runRequestState } from "./manual-run";
+export type { ManualRunPhase, RunRequestState } from "./manual-run";
 export { getScorecard } from "./scorecard-call";
 export { getTransactions } from "./transactions-call";
 export { getThesis } from "./thesis-call";

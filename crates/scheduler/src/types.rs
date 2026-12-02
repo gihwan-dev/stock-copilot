@@ -19,6 +19,7 @@ pub enum ScheduledJobId {
     UsEstimateResolution,
     IntradayWatch,
     NewsRetention,
+    InstrumentEstimate,
 }
 
 impl ScheduledJobId {
@@ -42,6 +43,7 @@ impl ScheduledJobId {
             Self::UsEstimateResolution => "us_estimate_resolution",
             Self::IntradayWatch => "intraday_watch",
             Self::NewsRetention => "news_retention",
+            Self::InstrumentEstimate => "instrument_estimate",
         }
     }
 
@@ -65,6 +67,7 @@ impl ScheduledJobId {
             "us_estimate_resolution" => Some(Self::UsEstimateResolution),
             "intraday_watch" => Some(Self::IntradayWatch),
             "news_retention" => Some(Self::NewsRetention),
+            "instrument_estimate" => Some(Self::InstrumentEstimate),
             _ => None,
         }
     }

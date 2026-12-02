@@ -267,3 +267,84 @@ fn without_a_stored_master_the_snapshot_is_not_restored() {
         );
     });
 }
+
+#[test]
+fn the_last_received_record_survives_a_later_failure() {
+    use application::ReceivedPortfolios;
+    let fixture = Fixture::new();
+    let shared = SharedDatabase::new();
+    let repositories = SqliteRepositories::new(shared.clone());
+    let account = AccountId::new(7);
+    runtime().block_on(async {
+        assert_eq!(repositories.latest_received(&account).await, Ok(None));
+        let database =
+            Database::open(&DatabasePath::new(fixture.path()), &key(), &clock()).expect("열기");
+        assert!(shared.install(database).await.is_none());
+        crate::MasterSnapshots(&repositories)
+            .save(KnownMarket::Us, at(1_790_000_005), vec![apple_master()])
+            .await
+            .expect("미국 마스터");
+        let store = SqlitePortfolioStore::new(repositories.clone());
+        assert_eq!(repositories.latest_received(&account).await, Ok(None));
+        let complete = record(1_790_000_010, SyncOutcome::Complete(portfolio()));
+        store.record(&account, &complete).await.expect("저장");
+        for outcome in [SyncOutcome::Failed, SyncOutcome::AccessBlocked] {
+            let failed = record(1_790_000_020, outcome);
+            store.record(&account, &failed).await.expect("실패 기록");
+            assert_eq!(store.latest(&account).await, Ok(Some(failed)));
+            let kept = repositories
+                .latest_received(&account)
+                .await
+                .expect("읽기")
+                .expect("받아 둔 기록");
+            assert_eq!(kept, complete);
+            let restored = SqliteRepositories::new(shared.clone())
+                .latest_received(&account)
+                .await
+                .expect("읽기")
+                .expect("복원한 기록");
+            assert_eq!(restored.recorded_at(), at(1_790_000_010));
+            let SyncOutcome::Partial(value) = restored.outcome() else {
+                panic!("복원은 부분 기록: {:?}", restored.outcome());
+            };
+            assert_eq!(value.holdings(), portfolio().holdings());
+        }
+        let other = AccountId::new(8);
+        store
+            .record(&other, &record(1_790_000_030, SyncOutcome::Failed))
+            .await
+            .expect("실패 기록");
+        assert_eq!(repositories.latest_received(&other).await, Ok(None));
+    });
+}
+
+#[test]
+fn the_record_received_in_this_run_is_used_when_the_snapshot_cannot_be_restored() {
+    use application::ReceivedPortfolios;
+    let fixture = Fixture::new();
+    let shared = SharedDatabase::new();
+    let repositories = SqliteRepositories::new(shared.clone());
+    let account = AccountId::new(7);
+    runtime().block_on(async {
+        let database =
+            Database::open(&DatabasePath::new(fixture.path()), &key(), &clock()).expect("열기");
+        assert!(shared.install(database).await.is_none());
+        let store = SqlitePortfolioStore::new(repositories.clone());
+        let partial = record(1_790_000_010, SyncOutcome::Partial(portfolio()));
+        store.record(&account, &partial).await.expect("저장");
+        store
+            .record(&account, &record(1_790_000_020, SyncOutcome::Failed))
+            .await
+            .expect("실패 기록");
+        assert_eq!(
+            repositories.latest_received(&account).await,
+            Ok(Some(partial))
+        );
+        assert_eq!(
+            SqliteRepositories::new(shared.clone())
+                .latest_received(&account)
+                .await,
+            Ok(None)
+        );
+    });
+}

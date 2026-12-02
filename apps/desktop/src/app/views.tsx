@@ -72,7 +72,7 @@ export const LatestBriefingView = (): ReactElement => {
     <Page title={text("nav.briefing", "ko")}>
       <BriefingCard
         load={sources.briefings}
-        activity={coreJobRuns.load}
+        jobs={coreJobRuns}
         onOpenHistory={(): void => {
           go("/briefings");
         }}
@@ -88,7 +88,7 @@ const HomeBriefing = (): ReactElement => {
     <BriefingCard
       presentation="summary"
       load={sources.briefings}
-      activity={coreJobRuns.load}
+      jobs={coreJobRuns}
       onOpenHistory={(): void => {
         go("/briefing");
       }}

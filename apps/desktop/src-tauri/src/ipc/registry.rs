@@ -2,10 +2,10 @@ use tauri::Runtime;
 use tauri_specta::{Builder, Commands, ErrorHandlingMode, collect_commands, collect_events};
 
 use super::{
-    ai_settings, app_version, autostart, briefing, chat, data_status, instrument_search,
-    instruments, job_activity, news_settings, open_external, order_approval, performance,
-    portfolio, public_ip, risk_editor, schedule, scorecard, self_check, settings, signals,
-    simulation, system_data, thesis, toss, transactions, updates,
+    ai_settings, app_version, autostart, briefing, chat, data_status, estimate_activity,
+    instrument_search, instruments, job_activity, news_settings, open_external, order_approval,
+    performance, portfolio, public_ip, risk_editor, schedule, scorecard, self_check, settings,
+    signals, simulation, system_data, thesis, toss, transactions, updates,
 };
 
 #[expect(
@@ -48,10 +48,10 @@ fn product_commands<R: Runtime>() -> Commands<R> {
         job_activity::run_data_job::<tauri::Wry>, performance::get_performance::<tauri::Wry>,
         job_activity::cancel_data_job::<tauri::Wry>, scorecard::get_scorecard::<tauri::Wry>,
         transactions::get_transactions::<tauri::Wry>,
-        instruments::get_instruments::<tauri::Wry>,
+        instruments::get_instruments::<tauri::Wry>, estimate_activity::get_estimate_activity::<tauri::Wry>,
         instruments::get_instrument_detail::<tauri::Wry>,
-        instruments::add_watchlist::<tauri::Wry>,
-        instruments::remove_watchlist::<tauri::Wry>,
+        instruments::add_watchlist::<tauri::Wry>, estimate_activity::run_instrument_estimate::<tauri::Wry>,
+        instruments::remove_watchlist::<tauri::Wry>, estimate_activity::cancel_instrument_estimate::<tauri::Wry>,
         thesis::get_thesis::<tauri::Wry>,
         signals::get_signals::<tauri::Wry>,
         signals::skip_signal::<tauri::Wry>,

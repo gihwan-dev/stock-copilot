@@ -40,7 +40,7 @@ const fn never(ipc: &'static str) -> CommandPolicy {
     }
 }
 
-pub const COMMAND_POLICIES: [CommandPolicy; 62] = [
+pub const COMMAND_POLICIES: [CommandPolicy; 65] = [
     read("app_version"),
     read("simulate_trades"),
     read("search_instruments"),
@@ -103,6 +103,9 @@ pub const COMMAND_POLICIES: [CommandPolicy; 62] = [
     never("get_job_activity"),
     never("run_data_job"),
     never("cancel_data_job"),
+    never("get_estimate_activity"),
+    never("run_instrument_estimate"),
+    never("cancel_instrument_estimate"),
 ];
 
 #[must_use]
