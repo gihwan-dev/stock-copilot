@@ -3,13 +3,13 @@ use std::sync::Arc;
 
 use application::{
     BriefingEntry, BriefingFailure, BriefingOutcome, BriefingRecord, BriefingRepository,
-    BriefingSource, ClassifiedError, EvidenceNumber, MarketNote, ReplyCause, StructuredBriefing,
-    StructuredBriefingRepository, SystemPortError,
+    BriefingSource, ClassifiedError, EvidenceCoverage, EvidenceNumber, MarketNote, ReplyCause,
+    StructuredBriefing, StructuredBriefingRepository, SystemPortError,
 };
 use domain::{
     BriefingCauseKind, BriefingImportance, BriefingRate, CauseCertainty, FigureGap,
-    ImportanceReason, InformationSource, Money, OffsetSeconds, RatioQuotient, RiskDisclosureKind,
-    Timestamp,
+    ImportanceReason, InformationSource, KnownMarket, Money, OffsetSeconds, RatioQuotient,
+    RiskDisclosureKind, Timestamp,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -130,6 +130,30 @@ pub enum UiFigureState {
     NoExchangeRate,
     #[serde(rename = "no-valuation")]
     NoValuation,
+    #[serde(rename = "stale-account")]
+    StaleAccount,
+    #[serde(rename = "market-closed")]
+    MarketClosed,
+    #[serde(rename = "session-unknown")]
+    SessionUnknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiBriefingMarket {
+    #[serde(rename = "kr")]
+    Kr,
+    #[serde(rename = "us")]
+    Us,
+    #[serde(rename = "other")]
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiEvidenceCoverage {
+    #[serde(rename = "collected")]
+    Collected,
+    #[serde(rename = "skipped")]
+    Skipped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -194,6 +218,8 @@ pub struct UiBriefingEntry {
     pub contribution: UiBriefingFigure,
     pub weight: UiBriefingFigure,
     pub summary: String,
+    pub market: UiBriefingMarket,
+    pub coverage: UiEvidenceCoverage,
     pub evidence_count: String,
     pub causes: Vec<UiBriefingCause>,
     pub conflicts: Vec<UiBriefingConflict>,
@@ -370,6 +396,9 @@ const fn figure_state(gap: FigureGap) -> UiFigureState {
         FigureGap::DailyChange => UiFigureState::NoDailyChange,
         FigureGap::ExchangeRate => UiFigureState::NoExchangeRate,
         FigureGap::Valuation => UiFigureState::NoValuation,
+        FigureGap::StaleAccount => UiFigureState::StaleAccount,
+        FigureGap::MarketClosed => UiFigureState::MarketClosed,
+        FigureGap::SessionUnknown => UiFigureState::SessionUnknown,
     }
 }
 
@@ -511,6 +540,15 @@ fn map_entry(entry: &BriefingEntry) -> UiBriefingEntry {
             .summary
             .as_ref()
             .map_or_else(String::new, |summary| summary.as_untrusted_str().to_owned()),
+        market: match entry.market {
+            Some(KnownMarket::Kr) => UiBriefingMarket::Kr,
+            Some(KnownMarket::Us) => UiBriefingMarket::Us,
+            None => UiBriefingMarket::Other,
+        },
+        coverage: match entry.coverage {
+            EvidenceCoverage::Collected => UiEvidenceCoverage::Collected,
+            EvidenceCoverage::Skipped => UiEvidenceCoverage::Skipped,
+        },
         evidence_count: cited.len().to_string(),
         causes: entry.causes.iter().map(map_cause).collect(),
         conflicts: entry

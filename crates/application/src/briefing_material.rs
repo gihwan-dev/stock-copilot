@@ -1,26 +1,119 @@
 use crate::{
     BriefingEvidence, BriefingHolding, BriefingMaterial, BriefingMaterialSource, BriefingSource,
-    DisclosureRepository, FxRateQuery, MarketDataRepository, MarketToolReads, NewsRepository,
-    PortfolioRepository, SystemPortError, market_briefing_facts,
+    DisclosureRepository, EvidenceCoverage, FxRateQuery, MarketDataRepository, MarketInfo,
+    MarketToolReads, NewsRepository, PortfolioRepository, SystemPortError, market_briefing_facts,
 };
 use domain::{
-    AccountId, BriefingKind, CollectedItem, FxPair, FxRateKind, Holding, InstrumentId, Market,
-    Symbol, SyncOutcome, Timestamp, briefing_figures,
+    AccountId, BriefingFigures, BriefingKind, BriefingPosition, CalendarDate, CollectedItem,
+    DailyBasis, DisplayInstrumentName, FxPair, FxRateKind, Holding, InstrumentId, KnownMarket,
+    Market, MarketCalendar, OffsetSeconds, Symbol, SyncOutcome, Timestamp, briefing_figures,
+    daily_basis,
 };
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug, Formatter};
 
-pub struct HoldingsBriefingMaterial<'a, Portfolios, News, Filings, Rates, Overview> {
+pub struct HoldingsBriefingMaterial<'a, Portfolios, News, Filings, Rates, Overview, Calendars> {
     pub portfolios: &'a Portfolios,
     pub news: &'a News,
     pub disclosures: &'a Filings,
     pub rates: &'a Rates,
     pub overview: &'a Overview,
+    pub calendars: &'a Calendars,
     pub accounts: &'a [AccountId],
 }
 
-impl<Portfolios, News, Filings, Rates, Overview> Debug
-    for HoldingsBriefingMaterial<'_, Portfolios, News, Filings, Rates, Overview>
+struct Held {
+    holding: Holding,
+    received: Option<CalendarDate>,
+}
+
+struct Sessions {
+    kr: Option<MarketCalendar>,
+    us: Option<MarketCalendar>,
+}
+
+fn known(market: &Market) -> Option<KnownMarket> {
+    match market {
+        Market::Kr => Some(KnownMarket::Kr),
+        Market::Us => Some(KnownMarket::Us),
+        Market::Unknown(_) => None,
+    }
+}
+
+fn basis(
+    held: &Held,
+    today: Option<CalendarDate>,
+    calendars: &Sessions,
+    now: Timestamp,
+) -> DailyBasis {
+    let calendar = match known(&held.holding.instrument().market()) {
+        Some(KnownMarket::Kr) => calendars.kr.as_ref(),
+        Some(KnownMarket::Us) => calendars.us.as_ref(),
+        None => None,
+    };
+    match (held.received, today) {
+        (Some(received), Some(day)) => daily_basis(received, day, calendar, now),
+        (None, _) | (_, None) => DailyBasis::SessionUnknown,
+    }
+}
+
+fn by_contribution(figures: &BriefingFigures, left: &Symbol, right: &Symbol) -> Ordering {
+    let size = |symbol: &Symbol| figures.of(symbol)?.contribution().ok();
+    match (size(left), size(right)) {
+        (Some(first), Some(second)) => second.cmp_magnitude(&first),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+    .then_with(|| left.cmp(right))
+}
+
+struct Listed {
+    name: Option<DisplayInstrumentName>,
+    market: Option<KnownMarket>,
+}
+
+fn listed_holdings(kind: BriefingKind, held: &[Held]) -> BTreeMap<Symbol, Listed> {
+    let mut listed = BTreeMap::new();
+    for entry in held {
+        let instrument = entry.holding.instrument();
+        if listing(kind, &instrument.market()) == Listing::Listed {
+            let name = listed
+                .remove(instrument.symbol())
+                .and_then(|found: Listed| found.name)
+                .or_else(|| entry.holding.reported_name().cloned());
+            let _previous = listed.insert(
+                instrument.symbol().clone(),
+                Listed {
+                    name,
+                    market: known(&instrument.market()),
+                },
+            );
+        }
+    }
+    listed
+}
+
+fn figures_at(
+    held: &[Held],
+    sessions: &Sessions,
+    rate: Option<domain::FxRate>,
+    now: Timestamp,
+) -> BriefingFigures {
+    let today = now.date_at_offset(OffsetSeconds::new(32_400)).ok();
+    let positions: Vec<BriefingPosition<'_>> = held
+        .iter()
+        .map(|entry| BriefingPosition {
+            holding: &entry.holding,
+            basis: basis(entry, today, sessions, now),
+        })
+        .collect();
+    briefing_figures(&positions, rate)
+}
+
+impl<Portfolios, News, Filings, Rates, Overview, Calendars> Debug
+    for HoldingsBriefingMaterial<'_, Portfolios, News, Filings, Rates, Overview, Calendars>
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("HoldingsBriefingMaterial")
@@ -51,29 +144,47 @@ fn source(item: &CollectedItem, now: Timestamp) -> BriefingSource {
     }
 }
 
-impl<Portfolios, News, Filings, Rates, Overview>
-    HoldingsBriefingMaterial<'_, Portfolios, News, Filings, Rates, Overview>
+impl<Portfolios, News, Filings, Rates, Overview, Calendars>
+    HoldingsBriefingMaterial<'_, Portfolios, News, Filings, Rates, Overview, Calendars>
 where
     Portfolios: PortfolioRepository,
     News: NewsRepository,
     Filings: DisclosureRepository,
     Rates: MarketDataRepository,
     Overview: MarketToolReads,
+    Calendars: MarketInfo,
 {
-    async fn held(&self) -> Result<Vec<Holding>, SystemPortError> {
+    async fn held(&self) -> Result<Vec<Held>, SystemPortError> {
         let mut held = Vec::new();
         for account in self.accounts {
             let Some(record) = self.portfolios.latest(account).await? else {
                 continue;
             };
+            let received = record
+                .recorded_at()
+                .date_at_offset(OffsetSeconds::new(32_400))
+                .ok();
             match record.outcome() {
                 SyncOutcome::Complete(value) | SyncOutcome::Partial(value) => {
-                    held.extend(value.holdings().iter().cloned());
+                    held.extend(
+                        value
+                            .holdings()
+                            .iter()
+                            .cloned()
+                            .map(|holding| Held { holding, received }),
+                    );
                 }
                 SyncOutcome::Failed | SyncOutcome::AccessBlocked => {}
             }
         }
         Ok(held)
+    }
+
+    async fn sessions(&self) -> Sessions {
+        Sessions {
+            kr: self.calendars.calendar(KnownMarket::Kr).await.ok(),
+            us: self.calendars.calendar(KnownMarket::Us).await.ok(),
+        }
     }
 
     async fn evidence_for(
@@ -109,14 +220,15 @@ where
     }
 }
 
-impl<Portfolios, News, Filings, Rates, Overview> BriefingMaterialSource
-    for HoldingsBriefingMaterial<'_, Portfolios, News, Filings, Rates, Overview>
+impl<Portfolios, News, Filings, Rates, Overview, Calendars> BriefingMaterialSource
+    for HoldingsBriefingMaterial<'_, Portfolios, News, Filings, Rates, Overview, Calendars>
 where
     Portfolios: PortfolioRepository,
     News: NewsRepository,
     Filings: DisclosureRepository,
     Rates: MarketDataRepository,
     Overview: MarketToolReads,
+    Calendars: MarketInfo,
 {
     async fn material(
         &self,
@@ -128,20 +240,14 @@ where
             .rates
             .fx_rate(FxPair::UsdKrw, FxRateKind::Mid, FxRateQuery::At(now))
             .await?;
-        let figures = briefing_figures(&held.iter().collect::<Vec<_>>(), rate);
-        let mut listed = BTreeMap::new();
-        for holding in &held {
-            if listing(kind, &holding.instrument().market()) == Listing::Listed {
-                let name = listed
-                    .remove(holding.instrument().symbol())
-                    .flatten()
-                    .or_else(|| holding.reported_name().cloned());
-                let _previous = listed.insert(holding.instrument().symbol().clone(), name);
-            }
-        }
+        let figures = figures_at(&held, &self.sessions().await, rate, now);
+        let listed = listed_holdings(kind, &held);
+        let mut ranked: Vec<&Symbol> = listed.keys().collect();
+        ranked.sort_by(|left, right| by_contribution(&figures, left, right));
+        let covered: BTreeSet<Symbol> = ranked.into_iter().take(20).cloned().collect();
         let mut evidence = Vec::new();
         let mut receipts = BTreeSet::new();
-        for symbol in listed.keys().take(20) {
+        for symbol in &covered {
             evidence.extend(self.evidence_for(symbol, now, &mut receipts).await?);
         }
         let market_facts = match (kind, self.overview.market_overview().await) {
@@ -154,7 +260,16 @@ where
         Ok(BriefingMaterial {
             holdings: listed
                 .into_iter()
-                .map(|(symbol, name)| BriefingHolding { symbol, name })
+                .map(|(symbol, found)| BriefingHolding {
+                    coverage: if covered.contains(&symbol) {
+                        EvidenceCoverage::Collected
+                    } else {
+                        EvidenceCoverage::Skipped
+                    },
+                    symbol,
+                    name: found.name,
+                    market: found.market,
+                })
                 .collect(),
             evidence,
             figures,

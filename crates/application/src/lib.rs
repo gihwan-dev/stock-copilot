@@ -530,8 +530,8 @@ pub use briefing_material::HoldingsBriefingMaterial;
 mod structured_briefing;
 pub use structured_briefing::{
     BriefingEntry, BriefingEvidence, BriefingHolding, BriefingMaterial, BriefingMaterialSource,
-    RunStructuredBriefing, StructuredBriefing, StructuredBriefingOutcome, StructuredBriefingReport,
-    StructuredBriefingRepository, briefing_entries,
+    EvidenceCoverage, RunStructuredBriefing, StructuredBriefing, StructuredBriefingOutcome,
+    StructuredBriefingReport, StructuredBriefingRepository, briefing_entries,
 };
 mod run_full_inspection;
 pub use briefing::{
