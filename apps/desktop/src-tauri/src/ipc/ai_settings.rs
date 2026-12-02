@@ -13,6 +13,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use super::error::{IpcError, IpcErrorKind};
 use super::portfolio::precision;
 use super::state::BoxFuture;
+use crate::ai_runtime::WebModelBoard;
 
 #[cfg(test)]
 mod tests;
@@ -57,6 +58,15 @@ pub struct AiSettingsIpcState {
     book: Arc<dyn AiPreferencesBook>,
     controls: Arc<dyn AiControls>,
     stored: Arc<RwLock<StoredChoices>>,
+    rewrite: Arc<RwLock<Rewrite>>,
+    web_model: Option<WebModelBoard>,
+    events: Arc<EventBus>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rewrite {
+    Due,
+    FailedThisLaunch,
 }
 
 impl fmt::Debug for AiSettingsIpcState {
@@ -73,9 +83,43 @@ impl AiSettingsIpcState {
         controls: Arc<dyn AiControls>,
     ) -> Self {
         Self {
-            book: Arc::new(StoredPreferences { repository, events }),
+            book: Arc::new(StoredPreferences {
+                repository,
+                events: Arc::clone(&events),
+            }),
             controls,
             stored: Arc::new(RwLock::new(StoredChoices::Kept)),
+            rewrite: Arc::new(RwLock::new(Rewrite::Due)),
+            web_model: None,
+            events,
+        }
+    }
+
+    #[must_use]
+    pub fn with_web_model(mut self, web_model: WebModelBoard) -> Self {
+        self.web_model = Some(web_model);
+        self
+    }
+
+    fn rewrite_due(&self) -> bool {
+        self.rewrite
+            .read()
+            .is_ok_and(|rewrite| *rewrite == Rewrite::Due)
+    }
+
+    fn rewrite_failed(&self, failure: &SystemPortError) {
+        if let Ok(mut rewrite) = self.rewrite.write() {
+            *rewrite = Rewrite::FailedThisLaunch;
+        }
+        crate::diagnostics_log::record(&application::DiagnosticEvent::SettingsRewriteFailed(
+            failure.failure(),
+        ));
+    }
+
+    fn recheck_web_model(&self) {
+        if let Some(web_model) = &self.web_model {
+            web_model.reset();
+            let _told = self.events.publish(domain::DomainEvent::SelfCheckChanged);
         }
     }
 
@@ -360,7 +404,11 @@ async fn current(state: &AiSettingsIpcState) -> Result<AiPreferences, IpcError> 
         StoredChoices::Moved => {
             state.mark(StoredChoices::Moved);
             let settled = loaded.settled();
-            let _rewritten = state.book.save(settled.clone()).await;
+            if state.rewrite_due()
+                && let Err(failure) = state.book.save(settled.clone()).await
+            {
+                state.rewrite_failed(&failure);
+            }
             Ok(settled)
         }
     }
@@ -412,6 +460,9 @@ pub async fn choose_task_model(
         TaskModelFit::Allowed => {
             let saved = change(state, |preferences| preferences.set_task(preference)).await?;
             state.mark(StoredChoices::Kept);
+            if preference.task == AiTask::Collection {
+                state.recheck_web_model();
+            }
             Ok(UiAiSettings {
                 model_notice: None,
                 ..saved

@@ -179,12 +179,15 @@ pub struct UiStatusView {
 pub enum UiWebModel {
     #[serde(rename = "blocked")]
     Blocked,
+    #[serde(rename = "retrying")]
+    Retrying,
 }
 
 const fn web_model_view(check: WebModelCheck) -> Option<UiWebModel> {
     match check {
         WebModelCheck::Blocked => Some(UiWebModel::Blocked),
-        WebModelCheck::Unchecked | WebModelCheck::Verified => None,
+        WebModelCheck::Retrying(_) => Some(UiWebModel::Retrying),
+        WebModelCheck::Unchecked | WebModelCheck::Checking | WebModelCheck::Verified => None,
     }
 }
 

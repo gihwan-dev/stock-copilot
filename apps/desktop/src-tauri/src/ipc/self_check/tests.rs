@@ -103,8 +103,29 @@ fn only_a_blocked_web_model_check_reaches_the_status_view() {
         super::web_model_view(WebModelCheck::Blocked),
         Some(super::UiWebModel::Blocked)
     );
-    assert_eq!(super::web_model_view(WebModelCheck::Unchecked), None);
-    assert_eq!(super::web_model_view(WebModelCheck::Verified), None);
+    for retrying in [
+        crate::ai_runtime::RetryFrom::NextRequest,
+        crate::ai_runtime::RetryFrom::FailedAt(
+            domain::Timestamp::from_parts(
+                domain::UnixSeconds::new(0),
+                domain::Nanosecond::new(0),
+                domain::OffsetSeconds::new(0),
+            )
+            .expect("시각"),
+        ),
+    ] {
+        assert_eq!(
+            super::web_model_view(WebModelCheck::Retrying(retrying)),
+            Some(super::UiWebModel::Retrying)
+        );
+    }
+    for quiet in [
+        WebModelCheck::Unchecked,
+        WebModelCheck::Checking,
+        WebModelCheck::Verified,
+    ] {
+        assert_eq!(super::web_model_view(quiet), None, "{quiet:?}");
+    }
     let quiet = status_view(ClaudeInstall::Installed, AiLimit::Available, &[]);
     assert!(
         !serde_json::to_string(&quiet)
@@ -119,5 +140,14 @@ fn only_a_blocked_web_model_check_reaches_the_status_view() {
         serde_json::to_string(&blocked)
             .expect("직렬화")
             .contains(r#""web_model":"blocked""#)
+    );
+    let retrying = super::UiStatusView {
+        web_model: Some(super::UiWebModel::Retrying),
+        ..blocked
+    };
+    assert!(
+        serde_json::to_string(&retrying)
+            .expect("직렬화")
+            .contains(r#""web_model":"retrying""#)
     );
 }

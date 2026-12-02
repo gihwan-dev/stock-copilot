@@ -29,6 +29,11 @@ const MAX_OUTPUT_BYTES: u64 = 1_048_576_u64;
 const STOP_GRACE_STEPS: u32 = 200_u32;
 const STREAM_IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+const VERSION_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+pub const CHECK_LIMIT: std::time::Duration = std::time::Duration::from_secs(
+    VERSION_LIMIT.as_secs() * 2 + PROBE_LIMIT.as_secs() + STOP_GRACE.as_secs(),
+);
 
 static WORKSPACE_SEQUENCE: AtomicU64 = AtomicU64::new(1_u64);
 
@@ -67,6 +72,7 @@ pub struct AntigravityConfig {
     api_key: SecretValue,
     default_model: ModelName,
     probe_limit: std::time::Duration,
+    version_limit: std::time::Duration,
 }
 
 impl fmt::Debug for AntigravityConfig {
@@ -94,7 +100,14 @@ impl AntigravityConfig {
             api_key,
             default_model,
             probe_limit: PROBE_LIMIT,
+            version_limit: VERSION_LIMIT,
         }
+    }
+
+    #[must_use]
+    pub const fn with_version_limit(mut self, limit: std::time::Duration) -> Self {
+        self.version_limit = limit;
+        self
     }
 
     #[must_use]
@@ -288,7 +301,7 @@ impl AntigravityProvider {
                 let _sent = tx.send(printed);
             });
         let printed = match reader {
-            Ok(_handle) => rx.recv_timeout(self.config.probe_limit).ok(),
+            Ok(_handle) => rx.recv_timeout(self.config.version_limit).ok(),
             Err(_error) => None,
         };
         kill_group(&mut child);

@@ -130,7 +130,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &repositories,
     )
     .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
-    let self_check = product_self_check(&ai, &repositories);
+    let (self_check, web_model) = (product_self_check(&ai, &repositories), ai.web_model.clone());
     let ports = product_ports(&repositories, (notifier, &toss), &shared_clock, events, ai);
     let holdings = holdings_listener(&ports, &toss, &repositories, &directory, &shared_clock);
     let estimates = product_estimate_flow(&ports, &toss, (&directory, estimate_runs), &signals);
@@ -149,7 +149,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .manage(toss_link_state(&toss, holdings.clone(), &shared_clock))
         .manage(holdings)
         .manage(self_check)
-        .manage_screens(&toss, &repositories, &shared_clock, &ports),
+        .manage_screens(&toss, &repositories, &shared_clock, (&ports, &web_model)),
         ports,
         context,
     )?;
@@ -186,7 +186,7 @@ trait ManageScreens {
         toss: &ProductToss,
         repositories: &Arc<SqliteRepositories>,
         clock: &Arc<platform_macos::SystemClock>,
-        ports: &Ports<AppPortTypes>,
+        screens: (&Ports<AppPortTypes>, &WebModelBoard),
     ) -> Self;
 }
 
@@ -196,14 +196,18 @@ impl ManageScreens for tauri::Builder<tauri::Wry> {
         toss: &ProductToss,
         repositories: &Arc<SqliteRepositories>,
         clock: &Arc<platform_macos::SystemClock>,
-        ports: &Ports<AppPortTypes>,
+        screens: (&Ports<AppPortTypes>, &WebModelBoard),
     ) -> Self {
+        let (ports, web_model) = screens;
         let events = &ports.events;
-        self.manage(AiSettingsIpcState::new(
-            Arc::clone(repositories),
-            Arc::clone(events),
-            Arc::new(QueueControls(Arc::clone(&ports.chat_queue))),
-        ))
+        self.manage(
+            AiSettingsIpcState::new(
+                Arc::clone(repositories),
+                Arc::clone(events),
+                Arc::new(QueueControls(Arc::clone(&ports.chat_queue))),
+            )
+            .with_web_model(web_model.clone()),
+        )
         .manage(InstrumentsIpcState::new(
             Arc::<ProductBroker>::clone(&toss.broker),
             Arc::clone(repositories),
@@ -2445,7 +2449,8 @@ fn routed_ai(
             Arc::new(antigravity_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
             Arc::clone(repositories),
         )
-        .with_events(Arc::clone(events)),
+        .with_events(Arc::clone(events))
+        .with_clock(Arc::<platform_macos::SystemClock>::clone(clock)),
     );
     let web_model = router.web_model_board();
     start_web_model_check(&router);

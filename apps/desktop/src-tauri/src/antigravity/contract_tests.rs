@@ -918,7 +918,7 @@ fn collection_probe_gives_up_on_a_cli_that_never_closes_its_output() {
     assert_eq!(work_entries(dir.path()), 0_usize);
 }
 
-fn version_of(dir: &Path, body: &str) -> Option<String> {
+fn version_within(dir: &Path, body: &str, limit: std::time::Duration) -> Option<String> {
     let cli = script(dir, "version-agy", body);
     let agy = AntigravityProvider::new(
         AntigravityConfig::new(
@@ -932,10 +932,14 @@ fn version_of(dir: &Path, body: &str) -> Option<String> {
             SecretValue::new(b"fake-gemini-key".to_vec()),
             ModelName::try_new("gemini-4-neon").expect("model"),
         )
-        .with_probe_limit(std::time::Duration::from_millis(300_u64)),
+        .with_version_limit(limit),
     );
     run(application::CliVersionSource::observed_version(&agy))
         .map(|version| String::from(version.as_str()))
+}
+
+fn version_of(dir: &Path, body: &str) -> Option<String> {
+    version_within(dir, body, super::VERSION_LIMIT)
 }
 
 #[test]
@@ -963,7 +967,11 @@ fn an_unreadable_or_stuck_version_output_is_unknown() {
     assert_eq!(version_of(dir.path(), "exit 3"), None);
     assert_eq!(version_of(dir.path(), "/bin/echo 'not a version!'"), None);
     assert_eq!(
-        version_of(dir.path(), "/bin/sleep 5\n/bin/echo 1.5.21"),
+        version_within(
+            dir.path(),
+            "/bin/sleep 5\n/bin/echo 1.5.21",
+            std::time::Duration::from_millis(300_u64)
+        ),
         None
     );
 }

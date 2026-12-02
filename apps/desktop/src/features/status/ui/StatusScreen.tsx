@@ -52,7 +52,14 @@ const WebModelLine = (props: {
       <Text variant="caption" tone="ink-muted">
         {statusText("webModelTitle", "ko")}
       </Text>
-      <Text variant="body-sm">{statusText("webModelBlocked", "ko")}</Text>
+      <Text variant="body-sm">
+        {statusText(
+          props.view.webModel.kind === "blocked"
+            ? "webModelBlocked"
+            : "webModelRetrying",
+          "ko",
+        )}
+      </Text>
     </Stack>
   );
 

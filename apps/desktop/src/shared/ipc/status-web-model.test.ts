@@ -21,6 +21,15 @@ test("a blocked web model check reaches the status view and nothing else does", 
     expect(blocked.value.webModel).toStrictEqual({ kind: "blocked" });
     expect(blocked.value.aiRuntime).toStrictEqual({ kind: "ready" });
   }
+  const retrying = settleStatus({
+    status: "ok",
+    data: wire({ ...responses.getStatus, web_model: "retrying" }),
+  });
+  expect(retrying.kind).toBe("ok");
+  if (retrying.kind === "ok") {
+    expect(retrying.value.webModel).toStrictEqual({ kind: "retrying" });
+    expect(retrying.value.aiRuntime).toStrictEqual({ kind: "ready" });
+  }
   expect(
     settleStatus({
       status: "ok",

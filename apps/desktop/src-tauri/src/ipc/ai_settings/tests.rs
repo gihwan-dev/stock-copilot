@@ -324,3 +324,139 @@ fn a_storage_permission_failure_is_an_error_and_not_a_model_refusal() {
         Ok(Some(super::UiModelNotice::Refused))
     );
 }
+
+struct Heard(std::sync::mpsc::Sender<domain::DomainEvent>);
+
+impl application::EventSubscriber for Heard {
+    fn on_event(&self, event: &domain::DomainEvent) -> Result<(), application::SubscriberFailure> {
+        self.0
+            .send(event.clone())
+            .map_err(|_error| application::SubscriberFailure::Unavailable)
+    }
+}
+
+fn pick(task: UiAiTask, model: UiAiModel) -> UiTaskSettingInput {
+    UiTaskSettingInput {
+        task,
+        model,
+        effort: UiAiEffort::Low,
+    }
+}
+
+#[test]
+fn saving_the_collection_model_clears_a_blocked_web_model_check_and_reloads_status() {
+    use crate::ai_runtime::{WebModelBoard, WebModelCheck};
+    let (heard_tx, heard) = std::sync::mpsc::channel();
+    let mut builder = application::EventBusBuilder::default();
+    let _subscription = builder.subscribe(
+        std::collections::BTreeSet::from([domain::DomainEventKind::SelfCheckChanged]),
+        Heard(heard_tx),
+    );
+    let board = WebModelBoard::from(WebModelCheck::Blocked);
+    let ai = AiSettingsIpcState::new(
+        Arc::new(MemoryPreferences::default()),
+        Arc::new(builder.build()),
+        Arc::new(FakeControls::default()),
+    )
+    .with_web_model(board.clone());
+    let _chat = tauri::async_runtime::block_on(choose_task_model(
+        &ai,
+        pick(UiAiTask::Chat, UiAiModel::Sonnet),
+    ))
+    .expect("대화");
+    let _refused = tauri::async_runtime::block_on(choose_task_model(
+        &ai,
+        pick(UiAiTask::Chat, UiAiModel::GeminiNeon),
+    ))
+    .expect("거부");
+    assert_eq!(
+        board.current(),
+        WebModelCheck::Blocked,
+        "수집이 아닌 선택은 점검 결과를 건드리지 않는다"
+    );
+    assert_eq!(heard.try_iter().count(), 0_usize);
+    let _collection = tauri::async_runtime::block_on(choose_task_model(
+        &ai,
+        pick(UiAiTask::Collection, UiAiModel::Haiku),
+    ))
+    .expect("수집");
+    assert_eq!(board.current(), WebModelCheck::Unchecked);
+    assert_eq!(
+        heard.try_iter().collect::<Vec<_>>(),
+        vec![domain::DomainEvent::SelfCheckChanged]
+    );
+}
+
+#[test]
+fn a_failed_collection_model_save_keeps_the_blocked_web_model_check() {
+    use crate::ai_runtime::{WebModelBoard, WebModelCheck};
+    let board = WebModelBoard::from(WebModelCheck::Blocked);
+    let ai = AiSettingsIpcState::new(
+        Arc::new(LockedPreferences),
+        Arc::new(EventBus::default()),
+        Arc::new(FakeControls::default()),
+    )
+    .with_web_model(board.clone());
+    let outcome = tauri::async_runtime::block_on(choose_task_model(
+        &ai,
+        pick(UiAiTask::Collection, UiAiModel::Haiku),
+    ));
+    assert_eq!(
+        outcome.map_err(|failure| failure.kind).err(),
+        Some(IpcErrorKind::UserFixable)
+    );
+    assert_eq!(board.current(), WebModelCheck::Blocked);
+}
+
+struct MovedButLocked(std::sync::atomic::AtomicUsize);
+
+impl AiPreferencesRepository for MovedButLocked {
+    fn load_ai_preferences(
+        &self,
+    ) -> impl Future<Output = Result<Option<AiPreferences>, SystemPortError>> + Send {
+        std::future::ready(Ok(Some(stored_with_a_web_only_model_on_chat())))
+    }
+
+    fn store_ai_preferences(
+        &self,
+        _preferences: &AiPreferences,
+    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+        let _before = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::future::ready(Err(SystemPortError::new(
+            application::SystemPort::Repository,
+            application::SystemFailure::PermissionDenied,
+        )))
+    }
+}
+
+#[test]
+fn a_failed_rewrite_of_a_moved_choice_is_tried_once_per_launch_and_again_on_the_next() {
+    let repository = Arc::new(MovedButLocked(std::sync::atomic::AtomicUsize::new(0)));
+    let launch = || {
+        AiSettingsIpcState::new(
+            Arc::clone(&repository),
+            Arc::new(EventBus::default()),
+            Arc::new(FakeControls::default()),
+        )
+    };
+    let attempts = || repository.0.load(std::sync::atomic::Ordering::SeqCst);
+    let first = launch();
+    for _read in 0_u8..3_u8 {
+        let view = tauri::async_runtime::block_on(super::load_ai_settings(&first)).expect("읽기");
+        assert_eq!(view.model_notice, Some(super::UiModelNotice::Moved));
+        let chat = view
+            .tasks
+            .iter()
+            .find(|row| row.task == UiAiTask::Chat)
+            .expect("대화 행");
+        assert_eq!(
+            chat.model,
+            UiAiModel::Opus,
+            "저장이 실패해도 옮긴 값으로 보인다"
+        );
+    }
+    assert_eq!(attempts(), 1_usize, "같은 실행에서는 한 번만 다시 쓴다");
+    let second = launch();
+    let _view = tauri::async_runtime::block_on(super::load_ai_settings(&second)).expect("읽기");
+    assert_eq!(attempts(), 2_usize, "다음 시작 때 다시 시도한다");
+}
