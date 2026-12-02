@@ -1,11 +1,11 @@
 use super::{
-    AppHandle, DashboardCacheKey, PortTypes, Ports, ResearchEntry, ResearchSection, ResearchSource,
-    ResearchStatus, Runtime, inputs, kst_iso,
+    AppHandle, DashboardCacheKey, PortTypes, Ports, ResearchEntry, ResearchNotice, ResearchSection,
+    ResearchSource, ResearchStatus, Runtime, inputs, kst_iso,
 };
 use application::{
     BriefingOutcome, BriefingSource, Clock, DashboardSubject, research_dashboard_subject,
 };
-use domain::Timestamp;
+use domain::{KnownMarket, Timestamp};
 
 pub(super) async fn generate<R: Runtime, P: PortTypes>(
     handle: &AppHandle<R>,
@@ -14,14 +14,33 @@ pub(super) async fn generate<R: Runtime, P: PortTypes>(
     book: Option<&inputs::Book>,
     now: Timestamp,
 ) -> (ResearchSection, Vec<inputs::Route>) {
-    match inputs::collect(handle, ports, key, book, now).await {
-        Ok(Some(gathered)) => (
+    let found = match key {
+        DashboardCacheKey::Candidates => inputs::candidates(handle, ports, book, now).await,
+        DashboardCacheKey::Holdings | DashboardCacheKey::Economy => {
+            inputs::collect(handle, ports, key, book, now)
+                .await
+                .map(inputs::Collected::plain)
+        }
+    };
+    let Ok(collected) = found else {
+        return (ResearchSection::status(ResearchStatus::Failed), Vec::new());
+    };
+    let (mut section, routes) = match collected.gathered {
+        Some(gathered) => (
             compose(ports, &gathered.subject, &gathered.evidence, now).await,
             gathered.routes,
         ),
-        Ok(None) => (ResearchSection::status(ResearchStatus::Empty), Vec::new()),
-        Err(()) => (ResearchSection::status(ResearchStatus::Failed), Vec::new()),
-    }
+        None => (ResearchSection::status(ResearchStatus::Empty), Vec::new()),
+    };
+    section.notices = collected
+        .unread
+        .into_iter()
+        .map(|market| match market {
+            KnownMarket::Kr => ResearchNotice::KrWarningsUnread,
+            KnownMarket::Us => ResearchNotice::UsWarningsUnread,
+        })
+        .collect();
+    (section, routes)
 }
 
 async fn compose<P: PortTypes>(
@@ -57,6 +76,7 @@ async fn compose<P: PortTypes>(
                     observed_at: kst_iso(source.observed_at),
                 })
                 .collect(),
+            notices: Vec::new(),
         },
         BriefingOutcome::Failed(_) => ResearchSection::status(ResearchStatus::Failed),
     }

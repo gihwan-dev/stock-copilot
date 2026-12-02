@@ -1,4 +1,4 @@
-use super::{Cautions, Desk, Naming, Standing, first_grounded, headlines, pool};
+use super::{Cautions, Collected, Desk, Naming, Standing, first_grounded, headlines, pool};
 use crate::{
     collected_links::TitleLinker, holdings_link::InstrumentDirectory, news_tracking::MatchName,
 };
@@ -143,10 +143,17 @@ impl TargetedHeadlines for NoFeed {
     }
 }
 
-struct Flagged(&'static [&'static str]);
-impl Cautions for Flagged {
+#[derive(Default)]
+struct Watch {
+    flagged: &'static [&'static str],
+    unread: &'static [&'static str],
+}
+impl Cautions for Watch {
     fn standing(&self, target: &TrackedInstrument) -> impl Future<Output = Standing> + Send {
-        std::future::ready(if self.0.contains(&target.symbol.as_str()) {
+        let ticker = target.symbol.as_str();
+        std::future::ready(if self.unread.contains(&ticker) {
+            Standing::Unread
+        } else if self.flagged.contains(&ticker) {
             Standing::Flagged
         } else {
             Standing::Clear
@@ -159,15 +166,15 @@ fn passed(
     records: &headlines::Archive,
     market: &FixedMarketToolReads,
 ) -> Option<super::Gathered> {
-    watched(entrants, records, market, &Flagged(&[]))
+    watched(entrants, records, market, &Watch::default()).gathered
 }
 
 fn watched(
     entrants: Vec<pool::Entrant>,
     records: &headlines::Archive,
     market: &FixedMarketToolReads,
-    cautions: &Flagged,
-) -> Option<super::Gathered> {
+    cautions: &Watch,
+) -> Collected {
     let clock = SteppedClock::new(at(NOW));
     let directory = InstrumentDirectory::default();
     let desk = Desk {
@@ -295,6 +302,12 @@ fn an_entrant_with_an_urgent_filing_is_passed_over_even_with_other_evidence() {
     }
 }
 
+fn listed(ticker: &str, market: KnownMarket) -> pool::Entrant {
+    let mut entrant = entrant(ticker, pool::Route::News);
+    entrant.target.market = market;
+    entrant
+}
+
 #[test]
 fn an_entrant_the_broker_flags_is_passed_over_before_any_price_is_read() {
     let records = archive(vec![
@@ -308,9 +321,16 @@ fn an_entrant_the_broker_flags_is_passed_over_before_any_price_is_read() {
             entrant("BBB", pool::Route::Supply),
         ]
     };
-    let gathered =
-        watched(entrants(), &records, &market, &Flagged(&["AAA"])).expect("표지 없는 후보");
-    assert_eq!(gathered.routes, vec![pool::Route::Supply]);
+    let only_first = Watch {
+        flagged: &["AAA"],
+        unread: &[],
+    };
+    let picked = watched(entrants(), &records, &market, &only_first);
+    assert_eq!(picked.unread, Vec::new());
+    assert_eq!(
+        picked.gathered.expect("표지 없는 후보").routes,
+        vec![pool::Route::Supply]
+    );
     assert_eq!(
         market.calls(),
         vec![MarketReadCall::Candles(
@@ -319,8 +339,75 @@ fn an_entrant_the_broker_flags_is_passed_over_before_any_price_is_read() {
             CandleWindow::try_new(5).expect("기간")
         )]
     );
+    let both = Watch {
+        flagged: &["AAA", "BBB"],
+        unread: &[],
+    };
     assert_eq!(
-        watched(entrants(), &records, &market, &Flagged(&["AAA", "BBB"])),
-        None
+        watched(entrants(), &records, &market, &both),
+        Collected {
+            gathered: None,
+            unread: Vec::new()
+        }
+    );
+}
+
+#[test]
+fn a_market_is_reported_only_when_every_warning_lookup_for_it_failed() {
+    let records = archive(vec![
+        article("AAA", "AAA 수주 소식"),
+        article("BBB", "BBB 신규 설비 가동"),
+        article("000001", "000001 증설"),
+    ]);
+    let market = FixedMarketToolReads::default();
+    let entrants = || {
+        vec![
+            listed("AAA", KnownMarket::Us),
+            listed("NONE", KnownMarket::Us),
+            listed("BBB", KnownMarket::Us),
+            listed("000001", KnownMarket::Kr),
+        ]
+    };
+    let all_us = Watch {
+        flagged: &["000001"],
+        unread: &["AAA", "BBB", "NONE"],
+    };
+    assert_eq!(
+        watched(entrants(), &records, &market, &all_us),
+        Collected {
+            gathered: None,
+            unread: vec![KnownMarket::Us]
+        }
+    );
+    let some_us = Watch {
+        flagged: &["BBB", "000001"],
+        unread: &["AAA"],
+    };
+    assert_eq!(
+        watched(entrants(), &records, &market, &some_us).unread,
+        Vec::new()
+    );
+    let everything = Watch {
+        flagged: &[],
+        unread: &["AAA", "BBB", "000001"],
+    };
+    assert_eq!(
+        watched(entrants(), &records, &market, &everything).unread,
+        vec![KnownMarket::Kr, KnownMarket::Us]
+    );
+    assert_eq!(market.calls(), Vec::new());
+    let unread_then_clear = Watch {
+        flagged: &[],
+        unread: &["AAA", "BBB"],
+    };
+    let priced = FixedMarketToolReads::default();
+    let picked = watched(entrants(), &records, &priced, &unread_then_clear);
+    assert_eq!(picked.unread, vec![KnownMarket::Us]);
+    assert_eq!(
+        picked.gathered.expect("국내 후보").subject,
+        DashboardSubject::Candidate(
+            symbol("000001"),
+            DisplayInstrumentName::try_new("000001").expect("종목명")
+        )
     );
 }

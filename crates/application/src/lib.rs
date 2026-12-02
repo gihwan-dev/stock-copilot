@@ -139,6 +139,12 @@ pub trait BrokerRead: Send + Sync {
         &self,
         instrument: &ResolvedOrderInstrument,
     ) -> impl Future<Output = Result<StockWarnings, PortError>> + Send;
+    fn candidate_stock_warnings(
+        &self,
+        instrument: &ResolvedOrderInstrument,
+    ) -> impl Future<Output = Result<StockWarnings, PortError>> + Send {
+        self.stock_warnings(instrument)
+    }
     fn instruments(
         &self,
         market: KnownMarket,

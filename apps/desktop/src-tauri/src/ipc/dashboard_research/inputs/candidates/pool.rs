@@ -283,9 +283,6 @@ pub(super) fn entrants(
         .iter()
         .filter_map(|candidate| {
             let entry = directory.entry(candidate.symbol())?;
-            if discovery_exclusion(&entry.master).is_some() {
-                return None;
-            }
             let routes = candidate
                 .sources()
                 .iter()

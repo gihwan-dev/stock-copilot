@@ -38,13 +38,28 @@ pub(in crate::ipc::dashboard_research) struct Gathered {
     pub(in crate::ipc::dashboard_research) routes: Vec<Route>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::ipc::dashboard_research) struct Collected {
+    pub(in crate::ipc::dashboard_research) gathered: Option<Gathered>,
+    pub(in crate::ipc::dashboard_research) unread: Vec<KnownMarket>,
+}
+
+impl Collected {
+    pub(in crate::ipc::dashboard_research) const fn plain(gathered: Option<Gathered>) -> Self {
+        Self {
+            gathered,
+            unread: Vec::new(),
+        }
+    }
+}
+
 pub(super) async fn collect<R: Runtime, P: PortTypes>(
     app: &AppHandle<R>,
     ports: &Ports<P>,
     market: &BrokerMarketTools,
     held: &BTreeSet<Symbol>,
     now: Timestamp,
-) -> Result<Option<Gathered>, ()> {
+) -> Result<Collected, ()> {
     let store = app.try_state::<Arc<SqliteRepositories>>();
     let client = app.try_state::<Arc<sources::SourceHttpClient>>();
     let directory = app
@@ -79,13 +94,50 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
         directory: &directory,
         linker: linker.as_deref().map(|value| value.0.as_ref()),
     };
-    Ok(first_grounded(entrants, &desk, &naming).await)
+    let collected = first_grounded(entrants, &desk, &naming).await;
+    note_unread(&collected.unread);
+    Ok(collected)
+}
+
+fn note_unread(unread: &[KnownMarket]) {
+    if unread.is_empty() {
+        return;
+    }
+    let summary = unread
+        .iter()
+        .map(|listing| match listing {
+            KnownMarket::Kr => "stock warnings unread for every KR candidate",
+            KnownMarket::Us => "stock warnings unread for every US candidate",
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    crate::diagnostics_log::record(&application::DiagnosticEvent::Job(
+        application::JobDiagnosis {
+            job: application::DiagnosticText::new("candidate_pool"),
+            note: application::JobRunNote::Failed(application::DiagnosticText::new(&summary)),
+        },
+    ));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Standing {
     Clear,
     Flagged,
+    Unread,
+}
+
+fn unread_markets(checks: &[(KnownMarket, Standing)]) -> Vec<KnownMarket> {
+    [KnownMarket::Kr, KnownMarket::Us]
+        .into_iter()
+        .filter(|market| {
+            let mut seen = checks
+                .iter()
+                .filter(|(checked, _)| checked == market)
+                .map(|(_, standing)| *standing)
+                .peekable();
+            seen.peek().is_some() && seen.all(|standing| standing == Standing::Unread)
+        })
+        .collect()
 }
 
 trait Cautions: Sync {
@@ -101,9 +153,10 @@ impl<Broker: BrokerRead> Cautions for BrokerCautions<'_, Broker> {
         else {
             return Standing::Flagged;
         };
-        match self.0.stock_warnings(&instrument).await {
+        match self.0.candidate_stock_warnings(&instrument).await {
             Ok(warnings) if warning_exclusion(&warnings).is_none() => Standing::Clear,
-            Ok(_) | Err(_) => Standing::Flagged,
+            Ok(_) => Standing::Flagged,
+            Err(_) => Standing::Unread,
         }
     }
 }
@@ -126,7 +179,7 @@ async fn first_grounded<Market, Store, Reader, Time, Watch>(
     entrants: Vec<pool::Entrant>,
     desk: &Desk<'_, Market, Store, Reader, Time, Watch>,
     naming: &Naming<'_>,
-) -> Option<Gathered>
+) -> Collected
 where
     Watch: Cautions,
     Market: MarketToolReads,
@@ -134,6 +187,7 @@ where
     Reader: TargetedHeadlines,
     Time: Clock,
 {
+    let mut checks = Vec::new();
     for entrant in entrants {
         let target = &entrant.target;
         let id = naming
@@ -154,21 +208,34 @@ where
         let reported = articles.into_iter().map(published).collect::<Vec<_>>();
         if candidate_grounds(&reported) != EvidenceGrounds::Substantive
             || reported.iter().any(|row| filed(row) == Standing::Flagged)
-            || desk.cautions.standing(target).await == Standing::Flagged
         {
+            continue;
+        }
+        let standing = desk.cautions.standing(target).await;
+        checks.push((target.market, standing));
+        if standing != Standing::Clear {
             continue;
         }
         let (mut rows, _unread) = market_evidence(desk.market, target, desk.clock).await;
         rows.extend(reported);
         if let Some(evidence) = grounded(&rows) {
-            return Some(Gathered {
-                subject: DashboardSubject::Candidate(target.symbol.clone(), target.name.clone()),
-                evidence,
-                routes: entrant.routes,
-            });
+            return Collected {
+                gathered: Some(Gathered {
+                    subject: DashboardSubject::Candidate(
+                        target.symbol.clone(),
+                        target.name.clone(),
+                    ),
+                    evidence,
+                    routes: entrant.routes,
+                }),
+                unread: unread_markets(&checks),
+            };
         }
     }
-    None
+    Collected {
+        gathered: None,
+        unread: unread_markets(&checks),
+    }
 }
 
 fn filed(row: &CandidateEvidence) -> Standing {

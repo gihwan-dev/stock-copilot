@@ -57,6 +57,14 @@ pub struct ResearchSource {
     pub observed_at: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum ResearchNotice {
+    #[serde(rename = "krWarningsUnread")]
+    KrWarningsUnread,
+    #[serde(rename = "usWarningsUnread")]
+    UsWarningsUnread,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct ResearchSection {
     pub status: ResearchStatus,
@@ -64,6 +72,8 @@ pub struct ResearchSection {
     pub as_of: Option<String>,
     pub entries: Vec<ResearchEntry>,
     pub sources: Vec<ResearchSource>,
+    #[serde(default)]
+    pub notices: Vec<ResearchNotice>,
 }
 
 impl ResearchSection {
@@ -73,6 +83,7 @@ impl ResearchSection {
             as_of: None,
             entries: Vec::new(),
             sources: Vec::new(),
+            notices: Vec::new(),
         }
     }
 }
