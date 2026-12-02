@@ -104,21 +104,22 @@ fn only_a_blocked_web_model_check_reaches_the_status_view() {
         Some(super::UiWebModel::Blocked)
     );
     for retrying in [
-        crate::ai_runtime::RetryFrom::NextRequest,
-        crate::ai_runtime::RetryFrom::FailedAt(
-            domain::Timestamp::from_parts(
-                domain::UnixSeconds::new(0),
-                domain::Nanosecond::new(0),
-                domain::OffsetSeconds::new(0),
-            )
-            .expect("시각"),
-        ),
+        crate::ai_runtime::RetryWhen::Later,
+        crate::ai_runtime::RetryWhen::NextRequest,
     ] {
         assert_eq!(
             super::web_model_view(WebModelCheck::Retrying(retrying)),
             Some(super::UiWebModel::Retrying)
         );
     }
+    assert_eq!(
+        super::web_model_view(WebModelCheck::NeedsKey),
+        Some(super::UiWebModel::NeedsKey)
+    );
+    assert_eq!(
+        serde_json::to_string(&super::UiWebModel::NeedsKey).expect("직렬화"),
+        r#""needs-key""#
+    );
     for quiet in [
         WebModelCheck::Unchecked,
         WebModelCheck::Checking,

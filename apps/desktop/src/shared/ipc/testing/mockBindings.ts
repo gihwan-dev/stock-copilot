@@ -3255,7 +3255,7 @@ export type UiWatchlistRejection =
   | "capacity-exceeded"
   | "not-in-watchlist";
 
-export type UiWebModel = "blocked" | "retrying";
+export type UiWebModel = "blocked" | "retrying" | "needs-key";
 
 export type UiWeightLevel = "normal" | "warning" | "over-cap";
 

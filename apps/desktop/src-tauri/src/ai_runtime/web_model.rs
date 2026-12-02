@@ -1,23 +1,29 @@
 use application::{
     AiProvider, AiRunId, AiUsage, ChatHistory, CliVersion, CliVersionGateOutcome, CliVersionSource,
-    Clock, EnsureVerifiedCliVersion, EventBus, InformationError, IsolationCheck, RunKind, RunSpec,
-    SystemFailure, SystemPort, SystemPortError, VerifiedCliVersions, WriteCompleted,
+    EnsureVerifiedCliVersion, EventBus, InformationError, IsolationCheck, IsolationFailure,
+    RunKind, RunSpec, SystemFailure, SystemPort, SystemPortError, VerifiedCliVersions,
+    WriteCompleted, isolation_check_observation,
 };
-use domain::{Timestamp, UntrustedText};
+use domain::UntrustedText;
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, mpsc};
+use std::thread::JoinHandle;
 use std::time::Duration;
 use tokio::sync::watch;
 
-pub(super) const WEB_MODEL_RETRY_SECONDS: i64 = 300;
-pub(super) const WEB_MODEL_WAIT_LIMIT: Duration = Duration::from_secs(45);
+pub(super) const WEB_MODEL_RETRY_DELAY: Duration = Duration::from_secs(300);
+pub(super) const WEB_MODEL_WAIT_MARGIN: Duration = Duration::from_secs(4);
+pub(super) const WEB_MODEL_WAIT_LIMIT: Duration =
+    crate::antigravity::CHECK_LIMIT.saturating_add(WEB_MODEL_WAIT_MARGIN);
 const WAIT_TICK: Duration = Duration::from_millis(200);
+const EXIT_JOIN_STEP: Duration = Duration::from_millis(10);
+const EXIT_JOIN_STEPS: u32 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RetryFrom {
+pub enum RetryWhen {
+    Later,
     NextRequest,
-    FailedAt(Timestamp),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,13 +32,34 @@ pub enum WebModelCheck {
     Checking,
     Verified,
     Blocked,
-    Retrying(RetryFrom),
+    NeedsKey,
+    Retrying(RetryWhen),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GateAnswer {
+    Known(WebModelCheck),
+    Superseded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Worker {
+    Idle,
+    Busy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Door {
+    Open,
+    Closed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Standing {
     check: WebModelCheck,
     round: u64,
+    worker: Worker,
+    door: Door,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +67,38 @@ enum Begin {
     Start(u64),
     Wait,
     Settled(WebModelCheck),
+    Superseded,
+}
+
+impl Standing {
+    const fn next(&self, round: u64) -> Begin {
+        match self.door {
+            Door::Closed => Begin::Settled(WebModelCheck::Unchecked),
+            Door::Open if self.round != round => Begin::Superseded,
+            Door::Open => self.next_in_round(round),
+        }
+    }
+
+    const fn next_in_round(&self, round: u64) -> Begin {
+        match (self.check, self.worker) {
+            (
+                WebModelCheck::Unchecked | WebModelCheck::Retrying(RetryWhen::NextRequest),
+                Worker::Idle,
+            ) => Begin::Start(round),
+            (
+                WebModelCheck::Unchecked | WebModelCheck::Retrying(RetryWhen::NextRequest),
+                Worker::Busy,
+            )
+            | (WebModelCheck::Checking, _) => Begin::Wait,
+            (
+                WebModelCheck::Verified
+                | WebModelCheck::Blocked
+                | WebModelCheck::NeedsKey
+                | WebModelCheck::Retrying(RetryWhen::Later),
+                _,
+            ) => Begin::Settled(self.check),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -51,23 +110,15 @@ impl Default for WebModelBoard {
     }
 }
 
-const fn due(from: RetryFrom, now: Option<Timestamp>) -> bool {
-    match (from, now) {
-        (RetryFrom::NextRequest, _) | (RetryFrom::FailedAt(_), None) => true,
-        (RetryFrom::FailedAt(failed), Some(current)) => {
-            current
-                .utc_seconds()
-                .as_i64()
-                .saturating_sub(*failed.utc_seconds().as_i64())
-                >= WEB_MODEL_RETRY_SECONDS
-        }
-    }
-}
-
 impl From<WebModelCheck> for WebModelBoard {
     fn from(check: WebModelCheck) -> Self {
-        let (slot, _unused) = watch::channel(Standing { check, round: 0 });
-        Self(Arc::new(slot))
+        let (standing, _unused) = watch::channel(Standing {
+            check,
+            round: 0,
+            worker: Worker::Idle,
+            door: Door::Open,
+        });
+        Self(Arc::new(standing))
     }
 }
 
@@ -78,44 +129,55 @@ impl WebModelBoard {
     }
 
     pub fn reset(&self) {
-        self.0.send_modify(|slot| {
-            slot.round = slot.round.wrapping_add(1);
-            slot.check = WebModelCheck::Unchecked;
+        self.0.send_modify(|standing| {
+            standing.round = standing.round.wrapping_add(1);
+            standing.check = WebModelCheck::Unchecked;
         });
     }
 
-    fn poke(&self) {
-        self.0.send_modify(|_slot| {});
+    fn turn(&self) -> u64 {
+        self.0.borrow().round
     }
 
-    fn begin(&self, now: Option<Timestamp>) -> Begin {
+    fn poke(&self) {
+        self.0.send_modify(|_standing| {});
+    }
+
+    fn close(&self) {
+        self.0.send_modify(|standing| standing.door = Door::Closed);
+    }
+
+    fn begin(&self, round: u64) -> Begin {
         let mut begun = Begin::Wait;
-        let _changed = self.0.send_if_modified(|slot| {
-            let start = match slot.check {
-                WebModelCheck::Unchecked => true,
-                WebModelCheck::Retrying(from) => due(from, now),
-                WebModelCheck::Checking => {
-                    begun = Begin::Wait;
-                    return false;
+        let _changed = self.0.send_if_modified(|standing| {
+            begun = standing.next(round);
+            match begun {
+                Begin::Start(_) => {
+                    standing.check = WebModelCheck::Checking;
+                    standing.worker = Worker::Busy;
+                    true
                 }
-                WebModelCheck::Verified | WebModelCheck::Blocked => false,
-            };
-            if start {
-                slot.check = WebModelCheck::Checking;
-                begun = Begin::Start(slot.round);
-            } else {
-                begun = Begin::Settled(slot.check);
+                Begin::Wait | Begin::Settled(_) | Begin::Superseded => false,
             }
-            start
         });
         begun
     }
 
-    fn settle(&self, round: u64, check: WebModelCheck) {
-        let _changed = self.0.send_if_modified(|slot| {
-            let ours = slot.round == round && slot.check == WebModelCheck::Checking;
+    fn finish(&self, round: u64, verdict: WebModelCheck) {
+        self.0.send_modify(|standing| {
+            standing.worker = Worker::Idle;
+            if standing.round == round && standing.check == WebModelCheck::Checking {
+                standing.check = verdict;
+            }
+        });
+    }
+
+    fn ripen(&self, round: u64) {
+        let _changed = self.0.send_if_modified(|standing| {
+            let ours = standing.round == round
+                && standing.check == WebModelCheck::Retrying(RetryWhen::Later);
             if ours {
-                slot.check = check;
+                standing.check = WebModelCheck::Retrying(RetryWhen::NextRequest);
             }
             ours
         });
@@ -224,12 +286,12 @@ impl Drop for Waiting<'_> {
 struct Unfinished {
     board: WebModelBoard,
     round: u64,
-    fallback: WebModelCheck,
+    verdict: WebModelCheck,
 }
 
 impl Drop for Unfinished {
     fn drop(&mut self) {
-        self.board.settle(self.round, self.fallback);
+        self.board.finish(self.round, self.verdict);
     }
 }
 
@@ -238,8 +300,9 @@ pub(super) struct WebModelGate<A> {
     board: WebModelBoard,
     verified: Arc<VerifiedThisLaunch>,
     events: Arc<EventBus>,
-    clock: Option<Arc<dyn Clock>>,
+    retry_delay: Duration,
     waiters: Arc<RwLock<Waiters>>,
+    worker: Arc<RwLock<Option<JoinHandle<()>>>>,
 }
 
 impl<A> Clone for WebModelGate<A> {
@@ -249,8 +312,9 @@ impl<A> Clone for WebModelGate<A> {
             board: self.board.clone(),
             verified: Arc::clone(&self.verified),
             events: Arc::clone(&self.events),
-            clock: self.clock.clone(),
+            retry_delay: self.retry_delay,
             waiters: Arc::clone(&self.waiters),
+            worker: Arc::clone(&self.worker),
         }
     }
 }
@@ -262,8 +326,9 @@ impl<A> WebModelGate<A> {
             board: WebModelBoard::default(),
             verified: Arc::new(VerifiedThisLaunch::default()),
             events: Arc::new(EventBus::default()),
-            clock: None,
+            retry_delay: WEB_MODEL_RETRY_DELAY,
             waiters: Arc::new(RwLock::new(Waiters::default())),
+            worker: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -272,13 +337,17 @@ impl<A> WebModelGate<A> {
         self
     }
 
-    pub(super) fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
-        self.clock = Some(clock);
+    pub(super) const fn with_retry_delay(mut self, delay: Duration) -> Self {
+        self.retry_delay = delay;
         self
     }
 
     pub(super) fn board(&self) -> WebModelBoard {
         self.board.clone()
+    }
+
+    pub(super) fn turn(&self) -> u64 {
+        self.board.turn()
     }
 
     pub(super) fn stop(&self, run: &AiRunId) {
@@ -294,39 +363,61 @@ impl<A> WebModelGate<A> {
         }
     }
 
-    fn now(&self) -> Option<Timestamp> {
-        self.clock.as_ref().map(|clock| clock.now())
+    pub(super) fn close(&self) {
+        self.board.close();
     }
 
-    fn retry(&self) -> WebModelCheck {
-        WebModelCheck::Retrying(
-            self.now()
-                .map_or(RetryFrom::NextRequest, RetryFrom::FailedAt),
-        )
+    pub(super) fn join(&self) {
+        let Some(handle) = self.worker.write().ok().and_then(|mut slot| slot.take()) else {
+            return;
+        };
+        let (_keep, pause) = mpsc::channel::<()>();
+        for _step in 0..EXIT_JOIN_STEPS {
+            if handle.is_finished() {
+                break;
+            }
+            match pause.recv_timeout(EXIT_JOIN_STEP) {
+                Ok(()) | Err(_) => {}
+            }
+        }
+        if handle.is_finished() {
+            match handle.join() {
+                Ok(()) | Err(_) => {}
+            }
+        }
+    }
+
+    fn retry_later(&self, round: u64) {
+        let (board, delay) = (self.board.clone(), self.retry_delay);
+        let _timer = tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(delay).await;
+            board.ripen(round);
+        });
     }
 }
 
 impl<A: AiProvider + CliVersionSource + 'static> WebModelGate<A> {
-    pub(super) async fn checked(&self, run: Option<&AiRunId>) -> WebModelCheck {
+    pub(super) async fn checked(&self, run: Option<&AiRunId>, round: u64) -> GateAnswer {
         let waiting = Waiting::enter(&self.waiters, run);
-        match tokio::time::timeout(WEB_MODEL_WAIT_LIMIT, self.settled(&waiting)).await {
-            Ok(check) => check,
-            Err(_elapsed) => WebModelCheck::Checking,
+        match tokio::time::timeout(WEB_MODEL_WAIT_LIMIT, self.settled(&waiting, round)).await {
+            Ok(answer) => answer,
+            Err(_elapsed) => GateAnswer::Known(WebModelCheck::Checking),
         }
     }
 
-    async fn settled(&self, waiting: &Waiting<'_>) -> WebModelCheck {
+    async fn settled(&self, waiting: &Waiting<'_>, round: u64) -> GateAnswer {
         let mut changes = self.board.0.subscribe();
         loop {
             if waiting.stopped() {
-                return WebModelCheck::Checking;
+                return GateAnswer::Known(WebModelCheck::Checking);
             }
-            match self.board.begin(self.now()) {
-                Begin::Start(round) => self.start(round),
+            match self.board.begin(round) {
+                Begin::Start(started) => self.start(started),
                 Begin::Wait => {
                     let _woken = tokio::time::timeout(WAIT_TICK, changes.changed()).await;
                 }
-                Begin::Settled(check) => return check,
+                Begin::Settled(check) => return GateAnswer::Known(check),
+                Begin::Superseded => return GateAnswer::Superseded,
             }
         }
     }
@@ -335,19 +426,32 @@ impl<A: AiProvider + CliVersionSource + 'static> WebModelGate<A> {
         let gate = self.clone();
         let spawned = std::thread::Builder::new()
             .name(String::from("web-model-check"))
-            .spawn(move || {
-                let _unfinished = Unfinished {
-                    board: gate.board.clone(),
-                    round,
-                    fallback: gate.retry(),
-                };
-                let settled = tauri::async_runtime::block_on(gate.judge());
-                gate.board.settle(round, settled);
-                let _told = gate.events.publish(domain::DomainEvent::SelfCheckChanged);
-            });
-        if spawned.is_err() {
-            self.board.settle(round, self.retry());
+            .spawn(move || gate.work(round));
+        match (spawned, self.worker.write()) {
+            (Ok(handle), Ok(mut slot)) => {
+                let _previous = slot.replace(handle);
+            }
+            (Ok(_detached), Err(_poisoned)) => {}
+            (Err(_error), _) => self
+                .board
+                .finish(round, WebModelCheck::Retrying(RetryWhen::NextRequest)),
         }
+    }
+
+    fn work(&self, round: u64) {
+        let verdict = {
+            let mut unfinished = Unfinished {
+                board: self.board.clone(),
+                round,
+                verdict: WebModelCheck::Retrying(RetryWhen::NextRequest),
+            };
+            unfinished.verdict = tauri::async_runtime::block_on(self.judge());
+            unfinished.verdict
+        };
+        if verdict == WebModelCheck::Retrying(RetryWhen::Later) {
+            self.retry_later(round);
+        }
+        let _told = self.events.publish(domain::DomainEvent::SelfCheckChanged);
     }
 
     async fn judge(&self) -> WebModelCheck {
@@ -363,11 +467,16 @@ impl<A: AiProvider + CliVersionSource + 'static> WebModelGate<A> {
             CliVersionGateOutcome::AlreadyVerified(_) | CliVersionGateOutcome::NewlyVerified(_) => {
                 WebModelCheck::Verified
             }
+            CliVersionGateOutcome::Disabled(cause)
+                if cause == isolation_check_observation(IsolationFailure::ApiKeySource) =>
+            {
+                WebModelCheck::NeedsKey
+            }
             CliVersionGateOutcome::Disabled(_) | CliVersionGateOutcome::Storage(_) => {
                 WebModelCheck::Blocked
             }
             CliVersionGateOutcome::ProbeFailed | CliVersionGateOutcome::VersionUnknown => {
-                self.retry()
+                WebModelCheck::Retrying(RetryWhen::Later)
             }
         }
     }

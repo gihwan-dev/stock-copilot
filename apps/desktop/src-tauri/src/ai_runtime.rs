@@ -18,8 +18,8 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 #[cfg(test)]
 mod routing_tests;
 mod web_model;
-use web_model::WebModelGate;
-pub use web_model::{RetryFrom, WebModelBoard, WebModelCheck};
+use web_model::{GateAnswer, WebModelGate};
+pub use web_model::{RetryWhen, WebModelBoard, WebModelCheck};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -615,9 +615,15 @@ impl<C, G, A, R> RoutedAi<C, G, A, R> {
     }
 
     #[must_use]
-    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
-        self.gate = self.gate.with_clock(clock);
+    pub fn with_web_model_retry_delay(mut self, delay: std::time::Duration) -> Self {
+        self.gate = self.gate.with_retry_delay(delay);
         self
+    }
+
+    pub fn stop_web_model_checks<Stop: FnOnce()>(&self, stop_cli: Stop) {
+        self.gate.close();
+        stop_cli();
+        self.gate.join();
     }
 
     #[must_use]
@@ -634,13 +640,17 @@ impl<
 > RoutedAi<C, G, A, R>
 {
     pub async fn check_web_model(&self) -> WebModelCheck {
-        self.gate.checked(None).await
+        match self.gate.checked(None, self.gate.turn()).await {
+            GateAnswer::Known(check) => check,
+            GateAnswer::Superseded => self.gate.board().current(),
+        }
     }
 
     pub async fn check_web_model_at_start(&self) {
+        let round = self.gate.turn();
         match self.antigravity_use(RunKind::Collection).await {
             ProviderUse::Serving => {
-                let _settled = self.check_web_model().await;
+                let _settled = self.gate.checked(None, round).await;
             }
             ProviderUse::Idle => {}
         }
@@ -674,6 +684,8 @@ impl<C: Send + Sync, G: Send + Sync, A: Send + Sync, R: AiPreferencesRepository 
     }
 }
 
+const ROUTE_ATTEMPTS: u8 = 3;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProviderUse {
     Serving,
@@ -701,23 +713,41 @@ impl<
     type Stream = RoutedStream<C::Stream, G::Stream, A::Stream>;
 
     async fn run(&self, spec: RunSpec) -> Result<Self::Stream, InformationError> {
-        match self.resolve(&spec).await {
-            AiProviderKind::Claude => self.claude.run(spec).await.map(RoutedStream::Claude),
-            AiProviderKind::Codex => self.codex.run(spec).await.map(RoutedStream::Codex),
-            AiProviderKind::Antigravity => match self.gate.checked(Some(spec.id())).await {
-                WebModelCheck::Verified => self
-                    .antigravity
-                    .run(spec)
-                    .await
-                    .map(RoutedStream::Antigravity),
-                WebModelCheck::Unchecked
-                | WebModelCheck::Checking
-                | WebModelCheck::Blocked
-                | WebModelCheck::Retrying(_) => {
-                    Err(InformationError::Unavailable(ResetTime::NotProvided))
+        for _route in 0..ROUTE_ATTEMPTS {
+            let round = self.gate.turn();
+            let answer = match (self.resolve(&spec).await, spec.kind()) {
+                (AiProviderKind::Claude, _) => {
+                    return self.claude.run(spec).await.map(RoutedStream::Claude);
                 }
-            },
+                (AiProviderKind::Codex, _) => {
+                    return self.codex.run(spec).await.map(RoutedStream::Codex);
+                }
+                (AiProviderKind::Antigravity, RunKind::Analysis) => {
+                    GateAnswer::Known(WebModelCheck::Verified)
+                }
+                (AiProviderKind::Antigravity, RunKind::Collection) => {
+                    self.gate.checked(Some(spec.id()), round).await
+                }
+            };
+            match answer {
+                GateAnswer::Known(WebModelCheck::Verified) => {
+                    return self
+                        .antigravity
+                        .run(spec)
+                        .await
+                        .map(RoutedStream::Antigravity);
+                }
+                GateAnswer::Known(
+                    WebModelCheck::Unchecked
+                    | WebModelCheck::Checking
+                    | WebModelCheck::Blocked
+                    | WebModelCheck::NeedsKey
+                    | WebModelCheck::Retrying(_),
+                ) => return Err(missing()),
+                GateAnswer::Superseded => {}
+            }
         }
+        Err(missing())
     }
 
     async fn resume(

@@ -44,6 +44,12 @@ const LimitLine = (props: { readonly view: StatusView }): ReactElement =>
     </Inline>
   );
 
+const webModelLines = {
+  blocked: "webModelBlocked",
+  retrying: "webModelRetrying",
+  "needs-key": "webModelNeedsKey",
+} as const;
+
 const WebModelLine = (props: {
   readonly view: StatusView;
 }): ReactElement | null =>
@@ -53,12 +59,7 @@ const WebModelLine = (props: {
         {statusText("webModelTitle", "ko")}
       </Text>
       <Text variant="body-sm">
-        {statusText(
-          props.view.webModel.kind === "blocked"
-            ? "webModelBlocked"
-            : "webModelRetrying",
-          "ko",
-        )}
+        {statusText(webModelLines[props.view.webModel.kind], "ko")}
       </Text>
     </Stack>
   );

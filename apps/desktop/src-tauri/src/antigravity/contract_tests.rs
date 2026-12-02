@@ -518,7 +518,8 @@ fn missing_api_key_spawns_nothing() {
     );
     assert_eq!(
         run(agy.verify_isolation(RunKind::Collection)),
-        Err(UNAVAILABLE)
+        Ok(IsolationCheck::Rejected(IsolationFailure::ApiKeySource)),
+        "키가 없으면 다시 해도 같으므로 실행 실패가 아니라 거부로 답한다"
     );
     assert_eq!(prepared.read_invocations().expect("none").len(), 0_usize);
 }
@@ -574,6 +575,44 @@ fn interrupt_kills_the_running_process_before_it_answers() {
     assert_eq!(drain(&mut stream), (Vec::new(), Some(UNAVAILABLE)));
     assert_eq!(work_entries(dir.path()), 0_usize, "작업 폴더 삭제");
     run(agy.interrupt(&run_id)).expect("interrupt after exit");
+}
+
+#[test]
+fn shutdown_kills_every_running_group_and_refuses_to_start_another() {
+    let dir = TempDirGuard::new("shutdown");
+    let agy = std::sync::Arc::new(provider(&slow_cli(dir.path()), dir.path()));
+    let mut stream = run(agy.run(collection_spec("agy-shutdown"))).expect("run");
+    let (probed_tx, probed) = std::sync::mpsc::channel();
+    let probing = std::sync::Arc::clone(&agy);
+    let _probe = std::thread::spawn(move || {
+        let _sent = probed_tx.send(run(probing.verify_isolation(RunKind::Collection)));
+    });
+    let (_keep, wait) = std::sync::mpsc::channel::<()>();
+    match wait.recv_timeout(std::time::Duration::from_millis(500_u64)) {
+        Ok(()) | Err(_) => {}
+    }
+    agy.shutdown();
+    assert_eq!(
+        probed.recv_timeout(std::time::Duration::from_secs(2_u64)),
+        Ok(Err(UNAVAILABLE)),
+        "돌던 점검은 CLI가 답하기 전에 끝난다"
+    );
+    assert_eq!(drain(&mut stream), (Vec::new(), Some(UNAVAILABLE)));
+    assert_eq!(
+        run(agy.run(collection_spec("agy-after-shutdown"))).map(|_stream| ()),
+        Err(UNAVAILABLE)
+    );
+    assert_eq!(
+        run(agy.verify_isolation(RunKind::Collection)),
+        Err(UNAVAILABLE)
+    );
+    assert_eq!(
+        run(application::CliVersionSource::observed_version(
+            agy.as_ref()
+        )),
+        None
+    );
+    assert_eq!(work_entries(dir.path()), 0_usize, "작업 폴더 삭제");
 }
 
 fn paced_cli(dir: &Path) -> PathBuf {

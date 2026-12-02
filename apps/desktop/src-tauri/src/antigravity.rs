@@ -31,9 +31,11 @@ const STREAM_IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30
 const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 const VERSION_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
-pub const CHECK_LIMIT: std::time::Duration = std::time::Duration::from_secs(
-    VERSION_LIMIT.as_secs() * 2 + PROBE_LIMIT.as_secs() + STOP_GRACE.as_secs(),
-);
+const VERSION_STEP: std::time::Duration = VERSION_LIMIT.saturating_add(STOP_GRACE);
+pub const CHECK_LIMIT: std::time::Duration = VERSION_STEP
+    .saturating_add(VERSION_STEP)
+    .saturating_add(PROBE_LIMIT)
+    .saturating_add(STOP_GRACE);
 
 static WORKSPACE_SEQUENCE: AtomicU64 = AtomicU64::new(1_u64);
 
@@ -161,7 +163,83 @@ impl ActiveRuns {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spawning {
+    Open,
+    Closed,
+}
+
+#[derive(Debug)]
+struct Groups {
+    spawning: Spawning,
+    alive: std::collections::BTreeSet<u32>,
+}
+
+#[derive(Clone)]
+struct LiveGroups(Arc<RwLock<Groups>>);
+
+impl Default for LiveGroups {
+    fn default() -> Self {
+        Self(Arc::new(RwLock::new(Groups {
+            spawning: Spawning::Open,
+            alive: std::collections::BTreeSet::new(),
+        })))
+    }
+}
+
+impl fmt::Debug for LiveGroups {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LiveGroups")
+    }
+}
+
+impl LiveGroups {
+    fn open(&self) -> bool {
+        self.0
+            .read()
+            .is_ok_and(|groups| groups.spawning == Spawning::Open)
+    }
+
+    fn enter(&self, pgid: u32) -> Option<LiveGroup> {
+        let mut groups = self.0.write().ok()?;
+        match groups.spawning {
+            Spawning::Open => {
+                let _new = groups.alive.insert(pgid);
+                Some(LiveGroup {
+                    groups: self.clone(),
+                    pgid,
+                })
+            }
+            Spawning::Closed => None,
+        }
+    }
+
+    fn close(&self) -> Vec<u32> {
+        match self.0.write() {
+            Ok(mut groups) => {
+                groups.spawning = Spawning::Closed;
+                groups.alive.iter().copied().collect()
+            }
+            Err(_poisoned) => Vec::new(),
+        }
+    }
+}
+
+struct LiveGroup {
+    groups: LiveGroups,
+    pgid: u32,
+}
+
+impl Drop for LiveGroup {
+    fn drop(&mut self) {
+        if let Ok(mut groups) = self.groups.0.write() {
+            let _gone = groups.alive.remove(&self.pgid);
+        }
+    }
+}
+
 struct SpawnedCli {
+    live: LiveGroup,
     child: Child,
     stdin: ChildStdin,
     stdout: ChildStdout,
@@ -179,6 +257,7 @@ struct RunningCli {
 pub struct AntigravityProvider {
     config: AntigravityConfig,
     active: ActiveRuns,
+    live: LiveGroups,
 }
 
 impl AntigravityProvider {
@@ -187,14 +266,25 @@ impl AntigravityProvider {
         Self {
             config,
             active: ActiveRuns::default(),
+            live: LiveGroups::default(),
         }
     }
 
+    pub fn shutdown(&self) {
+        for pgid in self.live.close() {
+            send_signal(pgid, "KILL");
+        }
+    }
+
+    fn api_key(&self) -> Option<&str> {
+        std::str::from_utf8(self.config.api_key.as_exposed_secret())
+            .ok()
+            .filter(|key| !key.trim().is_empty())
+    }
+
     fn spawn(&self, model: &ModelName) -> Result<SpawnedCli, InformationError> {
-        let Ok(api_key) = std::str::from_utf8(self.config.api_key.as_exposed_secret()) else {
-            return Err(unavailable());
-        };
-        if api_key.trim().is_empty() {
+        let api_key = self.api_key().ok_or_else(unavailable)?;
+        if !self.live.open() {
             return Err(unavailable());
         }
         let work_dir = create_work_dir(&self.config.work_root).map_err(|_error| unavailable())?;
@@ -225,12 +315,18 @@ impl AntigravityProvider {
             remove_dir(&work_dir);
             return Err(unavailable());
         };
+        let Some(live) = self.live.enter(child.id()) else {
+            kill_group(&mut child);
+            remove_dir(&work_dir);
+            return Err(unavailable());
+        };
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             kill_group(&mut child);
             remove_dir(&work_dir);
             return Err(unavailable());
         };
         Ok(SpawnedCli {
+            live,
             child,
             stdin,
             stdout,
@@ -285,7 +381,14 @@ impl AntigravityProvider {
         for (key, value) in self.config.host_env.child_env() {
             command.env(key, value);
         }
+        if !self.live.open() {
+            return None;
+        }
         let mut child = command.spawn().ok()?;
+        let Some(_live) = self.live.enter(child.id()) else {
+            kill_group(&mut child);
+            return None;
+        };
         let Some(stdout) = child.stdout.take() else {
             kill_group(&mut child);
             return None;
@@ -311,7 +414,11 @@ impl AntigravityProvider {
     }
 
     fn probe(&self) -> Result<IsolationCheck, InformationError> {
+        if self.api_key().is_none() {
+            return Ok(IsolationCheck::Rejected(IsolationFailure::ApiKeySource));
+        }
         let SpawnedCli {
+            live: _live,
             mut child,
             stdin,
             stdout,
@@ -535,6 +642,7 @@ fn finish_process(running: RunningCli, tx: &mpsc::SyncSender<ReaderMessage>) {
     let RunningCli {
         spawned:
             SpawnedCli {
+                live: _live,
                 mut child,
                 stdin,
                 stdout,

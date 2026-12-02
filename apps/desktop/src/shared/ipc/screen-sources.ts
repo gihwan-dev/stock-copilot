@@ -178,7 +178,9 @@ export type StatusView = {
   readonly aiLimit: AiLimitState;
   readonly sources: readonly SourceStatus[];
   readonly aiUsage: readonly AiUsageRow[];
-  readonly webModel?: { readonly kind: "blocked" | "retrying" };
+  readonly webModel?: {
+    readonly kind: "blocked" | "retrying" | "needs-key";
+  };
 };
 
 type Load<T> = () => Promise<Result<T, IpcFailure>>;

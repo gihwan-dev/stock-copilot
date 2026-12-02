@@ -1,4 +1,4 @@
-use super::{RetryFrom, RoutedAi, WebModelCheck};
+use super::{RetryWhen, RoutedAi, WebModelCheck};
 use application::{
     AiEffortChoice, AiModelChoice, AiPreferences, AiPreferencesRepository, AiProvider, AiRunId,
     AiTask, AiTaskPreference, AiUsage, AnalysisPrompt, ChatHistory, CliVersion, CliVersionSource,
@@ -6,14 +6,11 @@ use application::{
     ReasoningEffort, ResetTime, RunInput, RunKind, RunPurpose, RunSpec, SystemPortError,
     WriteCompleted,
 };
-use domain::{
-    Nanosecond, OffsetSeconds, SpanSeconds, TimeSpan, Timestamp, UnixSeconds, UntrustedText,
-};
+use domain::UntrustedText;
 use std::future::{Future, ready};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, RwLock, mpsc};
 use std::time::Duration;
-use testkit_ports::SteppedClock;
 use testkit_ports::chat_fakes::ScriptedAiEventStream;
 
 const UNAVAILABLE: InformationError = InformationError::Unavailable(ResetTime::NotProvided);
@@ -37,6 +34,8 @@ struct Health {
 struct Cli {
     health: RwLock<Health>,
     hold: AtomicU8,
+    inside: AtomicU8,
+    most_inside: AtomicU8,
     seen: mpsc::Sender<Seen>,
 }
 
@@ -45,6 +44,8 @@ impl Cli {
         Self {
             health: RwLock::new(health),
             hold: AtomicU8::new(FREE),
+            inside: AtomicU8::new(0),
+            most_inside: AtomicU8::new(0),
             seen,
         }
     }
@@ -99,7 +100,10 @@ impl AiProvider for Cli {
         kind: RunKind,
     ) -> impl Future<Output = Result<IsolationCheck, InformationError>> + Send {
         let _sent = self.seen.send(Seen::Verify(kind));
+        let now_inside = self.inside.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+        let _most = self.most_inside.fetch_max(now_inside, Ordering::SeqCst);
         self.wait_while_held();
+        let _left = self.inside.fetch_sub(1, Ordering::SeqCst);
         ready(self.health().check)
     }
 }
@@ -115,7 +119,13 @@ impl CliVersionSource for Cli {
     }
 }
 
-struct Chosen(AiModelChoice);
+struct Chosen(RwLock<AiModelChoice>);
+
+impl Chosen {
+    fn new(model: AiModelChoice) -> Self {
+        Self(RwLock::new(model))
+    }
+}
 
 impl AiPreferencesRepository for Chosen {
     fn load_ai_preferences(
@@ -124,7 +134,7 @@ impl AiPreferencesRepository for Chosen {
         let mut preferences = AiPreferences::initial();
         preferences.set_task(AiTaskPreference {
             task: AiTask::Collection,
-            model: self.0,
+            model: *self.0.read().expect("선택"),
             effort: AiEffortChoice::Low,
         });
         ready(Ok(Some(preferences)))
@@ -142,17 +152,34 @@ fn run<F: Future>(future: F) -> F::Output {
     tauri::async_runtime::block_on(future)
 }
 
-fn at(seconds: i64) -> Timestamp {
-    Timestamp::from_parts(
-        UnixSeconds::new(seconds),
-        Nanosecond::new(0),
-        OffsetSeconds::new(0),
-    )
-    .expect("시각")
+const RETRY_DELAY: Duration = Duration::from_millis(600);
+
+fn pause(span: Duration) {
+    let (_keep, wait) = mpsc::channel::<()>();
+    match wait.recv_timeout(span) {
+        Ok(()) | Err(_) => {}
+    }
 }
 
-fn span(seconds: u64) -> TimeSpan {
-    TimeSpan::try_new(SpanSeconds::new(seconds), Nanosecond::new(0)).expect("간격")
+fn settles_to(bench: &Bench, wanted: WebModelCheck) -> WebModelCheck {
+    let board = bench.router.web_model_board();
+    for _step in 0_u16..1000_u16 {
+        if board.current() == wanted {
+            break;
+        }
+        pause(Duration::from_millis(10));
+    }
+    board.current()
+}
+
+fn entered_check(bench: &Bench) -> Option<RunKind> {
+    loop {
+        match bench.antigravity.recv_timeout(Duration::from_secs(10)) {
+            Ok(Seen::Verify(kind)) => break Some(kind),
+            Ok(Seen::Run | Seen::Version) => {}
+            Err(_timeout) => break None,
+        }
+    }
 }
 
 type Router = RoutedAi<Cli, Cli, Cli, Chosen>;
@@ -160,7 +187,7 @@ type Router = RoutedAi<Cli, Cli, Cli, Chosen>;
 struct Bench {
     router: Arc<Router>,
     agy: Arc<Cli>,
-    clock: Arc<SteppedClock>,
+    chosen: Arc<Chosen>,
     claude: mpsc::Receiver<Seen>,
     antigravity: mpsc::Receiver<Seen>,
 }
@@ -174,18 +201,18 @@ fn bench(collection: AiModelChoice, health: Health) -> Bench {
         version: Some("9.9.9"),
     };
     let agy = Arc::new(Cli::new(health, antigravity_tx));
-    let clock = Arc::new(SteppedClock::new(at(10_000)));
+    let chosen = Arc::new(Chosen::new(collection));
     let router = RoutedAi::new(
         Arc::new(Cli::new(passing, claude_tx)),
         Arc::new(Cli::new(passing, codex_tx)),
         Arc::clone(&agy),
-        Arc::new(Chosen(collection)),
+        Arc::clone(&chosen),
     )
-    .with_clock(Arc::<SteppedClock>::clone(&clock));
+    .with_web_model_retry_delay(RETRY_DELAY);
     Bench {
         router: Arc::new(router),
         agy,
-        clock,
+        chosen,
         claude,
         antigravity,
     }
@@ -276,7 +303,7 @@ fn a_rejected_init_stays_blocked_until_the_collection_model_is_set_again() {
     assert_eq!(board.current(), WebModelCheck::Blocked);
     let _asked = seen(&bench.antigravity);
     *bench.agy.health.write().expect("상태") = HEALTHY;
-    let _later = bench.clock.advance_by(span(86_400)).expect("시계");
+    pause(RETRY_DELAY.saturating_add(RETRY_DELAY));
     assert_eq!(started(&bench, collection("collect-2")), Err(UNAVAILABLE));
     assert_eq!(
         seen(&bench.antigravity),
@@ -290,6 +317,30 @@ fn a_rejected_init_stays_blocked_until_the_collection_model_is_set_again() {
 }
 
 #[test]
+fn a_missing_api_key_is_a_settled_cause_with_its_own_state() {
+    let bench = bench(
+        AiModelChoice::GeminiNeon,
+        Health {
+            check: Ok(IsolationCheck::Rejected(IsolationFailure::ApiKeySource)),
+            version: Some("1.5.21"),
+        },
+    );
+    assert_eq!(started(&bench, collection("collect-1")), Err(UNAVAILABLE));
+    let board = bench.router.web_model_board();
+    assert_eq!(board.current(), WebModelCheck::NeedsKey);
+    let _asked = seen(&bench.antigravity);
+    pause(RETRY_DELAY.saturating_add(RETRY_DELAY));
+    assert_eq!(started(&bench, collection("collect-2")), Err(UNAVAILABLE));
+    assert_eq!(board.current(), WebModelCheck::NeedsKey);
+    assert_eq!(
+        seen(&bench.antigravity),
+        Vec::new(),
+        "키가 없는 동안에는 다시 점검하지 않는다"
+    );
+    assert_eq!(started(&bench, analysis("chat-1")), Ok(()));
+}
+
+#[test]
 fn a_transient_failure_is_checked_again_on_a_request_after_the_retry_delay() {
     for (label, check, version) in [
         ("시간 초과·실행 실패", Err(UNAVAILABLE), Some("1.5.21")),
@@ -297,14 +348,9 @@ fn a_transient_failure_is_checked_again_on_a_request_after_the_retry_delay() {
     ] {
         let bench = bench(AiModelChoice::GeminiNeon, Health { check, version });
         assert_eq!(started(&bench, collection("collect-1")), Err(UNAVAILABLE));
-        assert_eq!(
-            bench.router.web_model_board().current(),
-            WebModelCheck::Retrying(RetryFrom::FailedAt(at(10_000))),
-            "{label}"
-        );
         let _asked = seen(&bench.antigravity);
         *bench.agy.health.write().expect("상태") = HEALTHY;
-        let _soon = bench.clock.advance_by(span(299)).expect("시계");
+        pause(Duration::from_millis(150));
         assert_eq!(
             started(&bench, collection("collect-2")),
             Err(UNAVAILABLE),
@@ -315,7 +361,16 @@ fn a_transient_failure_is_checked_again_on_a_request_after_the_retry_delay() {
             Vec::new(),
             "{label}: 기다리는 동안에는 다시 묻지 않는다"
         );
-        let _due = bench.clock.advance_by(span(1)).expect("시계");
+        assert_eq!(
+            settles_to(&bench, WebModelCheck::Retrying(RetryWhen::NextRequest)),
+            WebModelCheck::Retrying(RetryWhen::NextRequest),
+            "{label}: 기다린 뒤에는 다음 요청이 다시 점검한다"
+        );
+        assert_eq!(
+            seen(&bench.antigravity),
+            Vec::new(),
+            "{label}: 요청 없이 혼자 다시 점검하지 않는다"
+        );
         assert_eq!(started(&bench, collection("collect-3")), Ok(()), "{label}");
         assert_eq!(seen(&bench.antigravity).last(), Some(&Seen::Run), "{label}");
         assert_eq!(
@@ -323,6 +378,163 @@ fn a_transient_failure_is_checked_again_on_a_request_after_the_retry_delay() {
             WebModelCheck::Verified
         );
     }
+}
+
+#[test]
+fn a_failure_right_after_the_check_waits_before_it_is_retried() {
+    let bench = bench(
+        AiModelChoice::GeminiNeon,
+        Health {
+            check: Err(UNAVAILABLE),
+            version: Some("1.5.21"),
+        },
+    );
+    assert_eq!(started(&bench, collection("collect-1")), Err(UNAVAILABLE));
+    assert_eq!(
+        bench.router.web_model_board().current(),
+        WebModelCheck::Retrying(RetryWhen::Later)
+    );
+}
+
+#[test]
+fn an_analysis_run_named_for_antigravity_never_starts_the_collection_check() {
+    let bench = bench(
+        AiModelChoice::Haiku,
+        Health {
+            check: Err(UNAVAILABLE),
+            version: None,
+        },
+    );
+    let named = RunSpec::new(
+        AiRunId::try_new("chat-named").expect("실행 ID"),
+        RunInput::Analysis(AnalysisPrompt::try_new("질문").expect("프롬프트")),
+        ModelSelection::Named(application::ModelName::try_new("gemini-4-neon").expect("모델")),
+        ReasoningEffort::Default,
+        RunPurpose::Chat,
+    );
+    assert_eq!(started(&bench, named), Ok(()));
+    assert_eq!(
+        seen(&bench.antigravity),
+        vec![Seen::Run],
+        "분석 입력은 점검 없이 어댑터로 가고 어댑터가 거부한다"
+    );
+    assert_eq!(
+        bench.router.web_model_board().current(),
+        WebModelCheck::Unchecked
+    );
+}
+
+fn waiting_run(bench: &Bench, id: &'static str) -> mpsc::Receiver<Result<(), InformationError>> {
+    let (done_tx, done) = mpsc::channel();
+    let router = Arc::clone(&bench.router);
+    let _waiter = std::thread::spawn(move || {
+        let outcome = run(router.run(collection(id))).map(|_stream| ());
+        let _sent = done_tx.send(outcome);
+    });
+    done
+}
+
+#[test]
+fn a_request_waiting_on_a_check_follows_a_model_change_instead_of_starting_a_new_check() {
+    let bench = bench(
+        AiModelChoice::GeminiNeon,
+        Health {
+            check: Ok(REJECTED),
+            version: Some("1.5.21"),
+        },
+    );
+    bench.agy.hold.store(HELD, Ordering::SeqCst);
+    let done = waiting_run(&bench, "collect-1");
+    assert_eq!(entered_check(&bench), Some(RunKind::Collection));
+    *bench.chosen.0.write().expect("선택") = AiModelChoice::Haiku;
+    let board = bench.router.web_model_board();
+    board.reset();
+    assert_eq!(
+        done.recv_timeout(Duration::from_secs(10)),
+        Ok(Ok(())),
+        "기다리던 요청은 바뀐 모델로 간다"
+    );
+    assert_eq!(seen(&bench.claude), vec![Seen::Run]);
+    assert_eq!(board.current(), WebModelCheck::Unchecked);
+    bench.agy.hold.store(FREE, Ordering::SeqCst);
+    pause(Duration::from_millis(300));
+    assert_eq!(
+        board.current(),
+        WebModelCheck::Unchecked,
+        "이전 회차의 실패는 바뀐 선택에 남지 않는다"
+    );
+    assert_eq!(
+        seen(&bench.antigravity),
+        Vec::new(),
+        "바뀐 뒤에는 새 점검을 띄우지 않는다"
+    );
+    assert_eq!(started(&bench, collection("collect-2")), Ok(()));
+    assert_eq!(seen(&bench.antigravity), Vec::new());
+}
+
+#[test]
+fn a_new_round_waits_for_the_running_check_so_only_one_check_runs_at_a_time() {
+    let bench = bench(AiModelChoice::GeminiNeon, HEALTHY);
+    bench.agy.hold.store(HELD, Ordering::SeqCst);
+    let done = waiting_run(&bench, "collect-1");
+    assert_eq!(entered_check(&bench), Some(RunKind::Collection));
+    bench.router.web_model_board().reset();
+    *bench.agy.health.write().expect("상태") = Health {
+        check: Ok(IsolationCheck::Passed),
+        version: Some("1.5.22"),
+    };
+    let late = waiting_run(&bench, "collect-2");
+    pause(Duration::from_millis(600));
+    assert_eq!(
+        seen(&bench.antigravity),
+        Vec::new(),
+        "이전 점검이 도는 동안에는 새 점검을 시작하지 않는다"
+    );
+    bench.agy.hold.store(FREE, Ordering::SeqCst);
+    assert_eq!(done.recv_timeout(Duration::from_secs(10)), Ok(Ok(())));
+    assert_eq!(late.recv_timeout(Duration::from_secs(10)), Ok(Ok(())));
+    assert_eq!(bench.agy.most_inside.load(Ordering::SeqCst), 1_u8);
+    let after = seen(&bench.antigravity);
+    assert_eq!(
+        after
+            .iter()
+            .filter(|step| **step == Seen::Verify(RunKind::Collection))
+            .count(),
+        1_usize,
+        "새 회차는 이전 점검이 끝난 뒤 한 번 점검한다: {after:?}"
+    );
+    assert_eq!(
+        bench.router.web_model_board().current(),
+        WebModelCheck::Verified
+    );
+}
+
+#[test]
+fn stopping_at_exit_ends_the_running_check_and_starts_no_new_one() {
+    let bench = bench(AiModelChoice::GeminiNeon, HEALTHY);
+    bench.agy.hold.store(HELD, Ordering::SeqCst);
+    let done = waiting_run(&bench, "collect-1");
+    assert_eq!(entered_check(&bench), Some(RunKind::Collection));
+    bench
+        .router
+        .stop_web_model_checks(|| bench.agy.hold.store(FREE, Ordering::SeqCst));
+    assert_eq!(
+        bench.agy.inside.load(Ordering::SeqCst),
+        0_u8,
+        "정리가 끝났을 때 점검 스레드도 끝나 있다"
+    );
+    assert_eq!(
+        done.recv_timeout(Duration::from_secs(10)),
+        Ok(Err(UNAVAILABLE))
+    );
+    let _before = seen(&bench.antigravity);
+    bench.router.web_model_board().reset();
+    assert_eq!(started(&bench, collection("collect-2")), Err(UNAVAILABLE));
+    assert_eq!(
+        seen(&bench.antigravity),
+        Vec::new(),
+        "종료를 시작한 뒤에는 점검도 실행도 하지 않는다"
+    );
 }
 
 #[test]
@@ -362,13 +574,7 @@ fn a_waiting_request_ends_when_it_is_interrupted_while_the_check_still_runs() {
         let outcome = run(router.run(collection("collect-1"))).map(|_stream| ());
         let _sent = done_tx.send(outcome);
     });
-    let entered = loop {
-        match bench.antigravity.recv_timeout(Duration::from_secs(10)) {
-            Ok(Seen::Verify(kind)) => break Some(kind),
-            Ok(Seen::Run | Seen::Version) => {}
-            Err(_timeout) => break None,
-        }
-    };
+    let entered = entered_check(&bench);
     assert_eq!(entered, Some(RunKind::Collection), "점검이 시작돼야 한다");
     assert_eq!(
         started(&bench, analysis("chat-1")),
@@ -427,12 +633,19 @@ fn the_start_check_runs_only_when_collection_is_routed_to_antigravity() {
 
 #[test]
 fn the_whole_check_fits_inside_the_wait_limit_a_request_is_given() {
-    assert_eq!(crate::antigravity::CHECK_LIMIT, Duration::from_secs(42));
+    assert_eq!(crate::antigravity::CHECK_LIMIT, Duration::from_secs(46));
     assert_eq!(
         super::web_model::WEB_MODEL_WAIT_LIMIT,
-        Duration::from_secs(45)
+        Duration::from_secs(50)
     );
-    assert_eq!(super::web_model::WEB_MODEL_RETRY_SECONDS, 300_i64);
+    assert_eq!(
+        super::web_model::WEB_MODEL_WAIT_LIMIT,
+        crate::antigravity::CHECK_LIMIT.saturating_add(super::web_model::WEB_MODEL_WAIT_MARGIN)
+    );
+    assert_eq!(
+        super::web_model::WEB_MODEL_RETRY_DELAY,
+        Duration::from_secs(300)
+    );
 }
 
 struct Heard(mpsc::Sender<domain::DomainEvent>);
@@ -462,7 +675,7 @@ fn a_settled_check_tells_the_status_screen_to_reload() {
             check: Ok(REJECTED),
             version: Some("1.5.21"),
         }),
-        Arc::new(Chosen(AiModelChoice::GeminiNeon)),
+        Arc::new(Chosen::new(AiModelChoice::GeminiNeon)),
     )
     .with_events(Arc::new(builder.build()));
     assert_eq!(run(router.check_web_model()), WebModelCheck::Blocked);
