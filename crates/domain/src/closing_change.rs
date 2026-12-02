@@ -12,7 +12,7 @@ pub enum ClosingChangeDay {
     NoSession(Option<CalendarDate>),
 }
 
-fn regular(session: &MarketSession) -> Option<TimeInterval> {
+pub(crate) fn regular(session: &MarketSession) -> Option<TimeInterval> {
     session
         .sessions()
         .iter()

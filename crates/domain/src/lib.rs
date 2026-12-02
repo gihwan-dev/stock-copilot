@@ -22,9 +22,11 @@ mod briefing_id;
 pub use briefing_id::{BriefingId, BriefingKind};
 mod briefing_figures;
 pub use briefing_figures::{
-    BriefingFigures, BriefingPosition, DailyBasis, FigureGap, HoldingFigures, briefing_figures,
-    daily_basis,
+    BriefingFigures, BriefingPosition, DailyBasis, FigureGap, HoldingFigures, TotalScope,
+    briefing_figures, daily_basis,
 };
+mod briefing_window;
+pub use briefing_window::{BriefingWindow, WindowCover, briefing_window};
 mod briefing_importance;
 pub use briefing_importance::{
     BriefingCauseKind, BriefingImportance, BriefingRate, CauseCertainty, ConfirmedCause,

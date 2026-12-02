@@ -220,7 +220,7 @@ pub fn judge_importance(
 #[must_use]
 pub fn risk_disclosure_kind(title: &UntrustedText) -> Option<RiskDisclosureKind> {
     let text = title.as_untrusted_str();
-    if text.contains("유상증자") {
+    if text.contains("유상증자") || text.contains("유무상증자") {
         Some(RiskDisclosureKind::RightsOffering)
     } else if text.contains("감자") {
         Some(RiskDisclosureKind::CapitalReduction)
