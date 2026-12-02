@@ -1,9 +1,9 @@
 use crate::ports::{PortTypes, Ports};
 use application::MarketInfo as _;
 use application::{
-    BriefingOutcome, CheckTossSpec, FullInspectionRun, HoldingsBriefingContext,
-    IntradayReviewOutcome, IntradayReviewSubject, RunBriefing, RunFullInspection,
-    RunIntradayReview, SecretKey, SecretStore, SpecDriftStatus, TakeValuationSnapshot,
+    CheckTossSpec, FullInspectionRun, HoldingsBriefingMaterial, IntradayReviewOutcome,
+    IntradayReviewSubject, RunFullInspection, RunIntradayReview, RunStructuredBriefing, SecretKey,
+    SecretStore, SpecDriftStatus, StructuredBriefingOutcome, TakeValuationSnapshot,
     TossSpecBaseline, TossSpecSource, TransactionSchedule,
 };
 use domain::{
@@ -332,11 +332,6 @@ impl<R: Runtime, P: PortTypes> BriefingPort for AppStoredJobs<R, P> {
     ) -> Result<BriefingRunResult, JobError> {
         let ports = self.ports()?;
         let accounts = ports.saved_accounts.current();
-        let holdings = HoldingsBriefingContext {
-            portfolios: ports.portfolios.as_ref(),
-            news: ports.news.as_ref(),
-            accounts: &accounts,
-        };
         let market = self
             .app
             .try_state::<crate::broker_link::BrokerMarketTools>()
@@ -344,24 +339,28 @@ impl<R: Runtime, P: PortTypes> BriefingPort for AppStoredJobs<R, P> {
                 crate::broker_link::BrokerMarketTools::unconnected,
                 |state| state.inner().clone(),
             );
-        let filings = holdings.with_disclosures(&self.repositories);
-        let context = application::MarketBriefingContext {
-            inner: &filings,
-            market: &market,
+        let material = HoldingsBriefingMaterial {
+            portfolios: ports.portfolios.as_ref(),
+            news: ports.news.as_ref(),
+            disclosures: &self.repositories,
+            rates: &self.repositories,
+            overview: &market,
+            accounts: &accounts,
         };
-        let report = RunBriefing {
+        let report = RunStructuredBriefing {
             ai: ports.ai_provider.as_ref(),
             repository: &self.repositories,
-            context: &context,
+            material: &material,
+            reader: &crate::platform::briefing_reply::JsonBriefingReplyReader,
             clock: ports.clock.as_ref(),
             events: &ports.events,
         }
         .execute(kind)
         .await
         .map_err(storage)?;
-        match report.record.outcome {
-            BriefingOutcome::Completed { .. } => Ok(BriefingRunResult::Completed),
-            BriefingOutcome::Failed(_) => Ok(BriefingRunResult::Failed),
+        match report.outcome {
+            StructuredBriefingOutcome::Completed(_) => Ok(BriefingRunResult::Completed),
+            StructuredBriefingOutcome::Failed(_) => Ok(BriefingRunResult::Failed),
         }
     }
 }
