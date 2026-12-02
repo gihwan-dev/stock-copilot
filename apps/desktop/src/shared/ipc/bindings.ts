@@ -1245,6 +1245,7 @@ export type UiAiSettings_Deserialize = {
   budget_percent: UiBudgetPercent;
   usage_percent?: string | null;
   claude_config_dir?: string | null;
+  model_notice?: UiModelNotice | null;
 };
 
 export type UiAiSettings_Serialize = {
@@ -1252,6 +1253,7 @@ export type UiAiSettings_Serialize = {
   budget_percent: UiBudgetPercent;
   usage_percent: string | null;
   claude_config_dir: string | null;
+  model_notice?: UiModelNotice;
 };
 
 export type UiAiTask =
@@ -2640,6 +2642,8 @@ export type UiMarket = "Kr" | "Us";
 
 export type UiMarketState = "open" | "closed";
 
+export type UiModelNotice = "moved" | "refused";
+
 export type UiMoney = {
   amount: string;
   currency: UiCurrency;
@@ -3111,12 +3115,14 @@ export type UiStatusView_Deserialize = {
   ai_runtime: UiAiRuntime;
   ai_resumes_at?: string | null;
   sources: UiSourceStatus_Deserialize[];
+  web_model?: UiWebModel | null;
 };
 
 export type UiStatusView_Serialize = {
   ai_runtime: UiAiRuntime;
   ai_resumes_at: string | null;
   sources: UiSourceStatus_Serialize[];
+  web_model?: UiWebModel;
 };
 
 export type UiSwitch = "off" | "on";
@@ -3364,6 +3370,8 @@ export type UiWatchlistRejection =
   | "inactive-instrument"
   | "capacity-exceeded"
   | "not-in-watchlist";
+
+export type UiWebModel = "blocked" | "retrying" | "needs-key";
 
 export type UiWeightLevel = "normal" | "warning" | "over-cap";
 

@@ -9,6 +9,15 @@ const catalog = {
   "ai.saveFailed": {
     ko: "저장하지 못했어요. 다시 시도해 주세요." as UiText,
   },
+  "ai.modelRefused": {
+    ko: "이 작업에는 이 모델을 쓸 수 없어요. 웹 수집에서만 쓸 수 있는 모델이에요. 다른 모델을 골라 주세요." as UiText,
+  },
+  "ai.saveBlocked": {
+    ko: "저장할 권한이 없어요. 이 Mac에서 앱이 자기 데이터를 쓸 수 있는지 확인해 주세요." as UiText,
+  },
+  "ai.modelMoved": {
+    ko: "웹 수집에서만 쓸 수 있는 모델이 다른 작업에 지정돼 있어서, 그 작업을 기본 모델로 바꿨어요. 아래에서 확인해 주세요." as UiText,
+  },
   "ai.saved": { ko: "저장했어요" as UiText },
   "ai.modelsTitle": { ko: "작업별 모델" as UiText },
   "ai.modelsBody": {

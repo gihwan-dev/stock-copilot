@@ -14,6 +14,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use super::briefing::kst_iso;
 use super::error::{IpcError, IpcErrorKind};
 use super::state::BoxFuture;
+use crate::ai_runtime::{WebModelBoard, WebModelCheck};
 use crate::toss_link::{TossConnectionState, TossLinkState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +63,7 @@ impl<R: SourceStatusRepository + 'static> SourceStatusList for RepositorySources
 pub struct SelfCheckIpcState {
     ai: Arc<dyn AiStatusProbe>,
     statuses: Arc<dyn SourceStatusList>,
+    web_model: WebModelBoard,
 }
 
 impl fmt::Debug for SelfCheckIpcState {
@@ -79,12 +81,23 @@ impl SelfCheckIpcState {
         Self {
             ai,
             statuses: Arc::new(RepositorySources(repository)),
+            web_model: WebModelBoard::default(),
         }
     }
 
     #[must_use]
+    pub fn with_web_model(mut self, web_model: WebModelBoard) -> Self {
+        self.web_model = web_model;
+        self
+    }
+
+    #[must_use]
     pub fn with_statuses(ai: Arc<dyn AiStatusProbe>, statuses: Arc<dyn SourceStatusList>) -> Self {
-        Self { ai, statuses }
+        Self {
+            ai,
+            statuses,
+            web_model: WebModelBoard::default(),
+        }
     }
 }
 
@@ -158,6 +171,27 @@ pub struct UiStatusView {
     pub ai_runtime: UiAiRuntime,
     pub ai_resumes_at: Option<String>,
     pub sources: Vec<UiSourceStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_model: Option<UiWebModel>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiWebModel {
+    #[serde(rename = "blocked")]
+    Blocked,
+    #[serde(rename = "retrying")]
+    Retrying,
+    #[serde(rename = "needs-key")]
+    NeedsKey,
+}
+
+const fn web_model_view(check: WebModelCheck) -> Option<UiWebModel> {
+    match check {
+        WebModelCheck::Blocked => Some(UiWebModel::Blocked),
+        WebModelCheck::Retrying(_) => Some(UiWebModel::Retrying),
+        WebModelCheck::NeedsKey => Some(UiWebModel::NeedsKey),
+        WebModelCheck::Unchecked | WebModelCheck::Checking | WebModelCheck::Verified => None,
+    }
 }
 
 const fn toss_records(
@@ -299,6 +333,7 @@ pub fn status_view(
             AiLimit::Waiting(at) => kst_iso(at),
         },
         sources: rows,
+        web_model: None,
     }
 }
 
@@ -346,7 +381,10 @@ pub async fn get_status<R: Runtime>(
         .await
         .map_err(|error| IpcError::from(error.class()))?;
     let limit = state.ai.limit().await;
-    Ok(status_view(state.ai.install(), limit, &statuses))
+    Ok(UiStatusView {
+        web_model: web_model_view(state.web_model.current()),
+        ..status_view(state.ai.install(), limit, &statuses)
+    })
 }
 
 #[cfg(test)]

@@ -1,9 +1,10 @@
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use application::{
     AiEffortChoice, AiModelChoice, AiPreferences, AiPreferencesRepository, AiTask,
-    AiTaskPreference, AiUsage, ClaudeConfigDir, EventBus, ScheduledBudgetPercent, SystemPortError,
+    AiTaskPreference, AiUsage, ClaudeConfigDir, EventBus, ScheduledBudgetPercent, StoredChoices,
+    SystemPortError, TaskModelFit,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -12,6 +13,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use super::error::{IpcError, IpcErrorKind};
 use super::portfolio::precision;
 use super::state::BoxFuture;
+use crate::ai_runtime::WebModelBoard;
 
 #[cfg(test)]
 mod tests;
@@ -55,6 +57,16 @@ impl<R: AiPreferencesRepository + 'static> AiPreferencesBook for StoredPreferenc
 pub struct AiSettingsIpcState {
     book: Arc<dyn AiPreferencesBook>,
     controls: Arc<dyn AiControls>,
+    stored: Arc<RwLock<StoredChoices>>,
+    rewrite: Arc<RwLock<Rewrite>>,
+    web_model: Option<WebModelBoard>,
+    events: Arc<EventBus>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rewrite {
+    Due,
+    FailedThisLaunch,
 }
 
 impl fmt::Debug for AiSettingsIpcState {
@@ -71,8 +83,56 @@ impl AiSettingsIpcState {
         controls: Arc<dyn AiControls>,
     ) -> Self {
         Self {
-            book: Arc::new(StoredPreferences { repository, events }),
+            book: Arc::new(StoredPreferences {
+                repository,
+                events: Arc::clone(&events),
+            }),
             controls,
+            stored: Arc::new(RwLock::new(StoredChoices::Kept)),
+            rewrite: Arc::new(RwLock::new(Rewrite::Due)),
+            web_model: None,
+            events,
+        }
+    }
+
+    #[must_use]
+    pub fn with_web_model(mut self, web_model: WebModelBoard) -> Self {
+        self.web_model = Some(web_model);
+        self
+    }
+
+    fn rewrite_due(&self) -> bool {
+        self.rewrite
+            .read()
+            .is_ok_and(|rewrite| *rewrite == Rewrite::Due)
+    }
+
+    fn rewrite_failed(&self, failure: &SystemPortError) {
+        if let Ok(mut rewrite) = self.rewrite.write() {
+            *rewrite = Rewrite::FailedThisLaunch;
+        }
+        crate::diagnostics_log::record(&application::DiagnosticEvent::SettingsRewriteFailed(
+            failure.failure(),
+        ));
+    }
+
+    fn recheck_web_model(&self) {
+        if let Some(web_model) = &self.web_model {
+            web_model.reset();
+            let _told = self.events.publish(domain::DomainEvent::SelfCheckChanged);
+        }
+    }
+
+    fn mark(&self, choices: StoredChoices) {
+        if let Ok(mut stored) = self.stored.write() {
+            *stored = choices;
+        }
+    }
+
+    fn notice(&self) -> Option<UiModelNotice> {
+        match self.stored.read().map(|stored| *stored) {
+            Ok(StoredChoices::Moved) => Some(UiModelNotice::Moved),
+            Ok(StoredChoices::Kept) | Err(_) => None,
         }
     }
 }
@@ -153,12 +213,22 @@ pub struct UiTaskSettingInput {
     pub effort: UiAiEffort,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiModelNotice {
+    #[serde(rename = "moved")]
+    Moved,
+    #[serde(rename = "refused")]
+    Refused,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiAiSettings {
     pub tasks: Vec<UiTaskSetting>,
     pub budget_percent: UiBudgetPercent,
     pub usage_percent: Option<String>,
     pub claude_config_dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_notice: Option<UiModelNotice>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
@@ -290,7 +360,11 @@ fn usage_text(usage: &AiUsage) -> Option<String> {
     }
 }
 
-fn to_view(preferences: &AiPreferences, usage: &AiUsage) -> UiAiSettings {
+fn to_view(
+    preferences: &AiPreferences,
+    usage: &AiUsage,
+    model_notice: Option<UiModelNotice>,
+) -> UiAiSettings {
     UiAiSettings {
         tasks: preferences
             .tasks()
@@ -304,6 +378,7 @@ fn to_view(preferences: &AiPreferences, usage: &AiUsage) -> UiAiSettings {
         budget_percent: ui_budget(preferences.budget()),
         usage_percent: usage_text(usage),
         claude_config_dir: preferences.config_dir().map(|dir| dir.as_str().to_owned()),
+        model_notice,
     }
 }
 
@@ -316,12 +391,27 @@ fn storage(failure: &SystemPortError) -> IpcError {
 }
 
 async fn current(state: &AiSettingsIpcState) -> Result<AiPreferences, IpcError> {
-    Ok(state
+    let Some(loaded) = state
         .book
         .load()
         .await
         .map_err(|failure| storage(&failure))?
-        .unwrap_or_else(AiPreferences::initial))
+    else {
+        return Ok(AiPreferences::initial());
+    };
+    match loaded.stored_choices() {
+        StoredChoices::Kept => Ok(loaded),
+        StoredChoices::Moved => {
+            state.mark(StoredChoices::Moved);
+            let settled = loaded.settled();
+            if state.rewrite_due()
+                && let Err(failure) = state.book.save(settled.clone()).await
+            {
+                state.rewrite_failed(&failure);
+            }
+            Ok(settled)
+        }
+    }
 }
 
 async fn answer(
@@ -329,7 +419,11 @@ async fn answer(
     preferences: &AiPreferences,
 ) -> Result<UiAiSettings, IpcError> {
     match state.controls.apply_budget(preferences.budget()).await {
-        BudgetApplied::Applied => Ok(to_view(preferences, &state.controls.usage().await)),
+        BudgetApplied::Applied => Ok(to_view(
+            preferences,
+            &state.controls.usage().await,
+            state.notice(),
+        )),
         BudgetApplied::Refused => Err(error(IpcErrorKind::Bug)),
     }
 }
@@ -357,14 +451,31 @@ pub async fn choose_task_model(
     state: &AiSettingsIpcState,
     setting: UiTaskSettingInput,
 ) -> Result<UiAiSettings, IpcError> {
-    change(state, |preferences| {
-        preferences.set_task(AiTaskPreference {
-            task: task(setting.task),
-            model: model(setting.model),
-            effort: effort(setting.effort),
-        });
-    })
-    .await
+    let preference = AiTaskPreference {
+        task: task(setting.task),
+        model: model(setting.model),
+        effort: effort(setting.effort),
+    };
+    match preference.model.fit_for(preference.task) {
+        TaskModelFit::Allowed => {
+            let saved = change(state, |preferences| preferences.set_task(preference)).await?;
+            state.mark(StoredChoices::Kept);
+            if preference.task == AiTask::Collection {
+                state.recheck_web_model();
+            }
+            Ok(UiAiSettings {
+                model_notice: None,
+                ..saved
+            })
+        }
+        TaskModelFit::Refused => {
+            let unchanged = load_ai_settings(state).await?;
+            Ok(UiAiSettings {
+                model_notice: Some(UiModelNotice::Refused),
+                ..unchanged
+            })
+        }
+    }
 }
 
 pub async fn choose_budget(
