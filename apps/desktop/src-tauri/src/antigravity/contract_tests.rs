@@ -575,3 +575,88 @@ fn interrupt_kills_the_running_process_before_it_answers() {
     assert_eq!(work_entries(dir.path()), 0_usize, "작업 폴더 삭제");
     run(agy.interrupt(&run_id)).expect("interrupt after exit");
 }
+
+fn paced_cli(dir: &Path) -> PathBuf {
+    let answer = dir.join("paced-answer.jsonl");
+    fs::write(
+        &answer,
+        format!(
+            "{}\n{}\n",
+            init_line("request-review"),
+            result_line("SUCCESS", "먼저 끝남")
+        ),
+    )
+    .expect("answer");
+    let script = dir.join("paced-agy");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n*brief-model*) /bin/sleep 1 ;;\n*) /bin/sleep 4 ;;\nesac\n/bin/cat '{}'\n",
+            answer.display()
+        ),
+    )
+    .expect("script");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700_u32)).expect("mode");
+    script
+}
+
+fn named_spec(id: &str, model: &str) -> RunSpec {
+    RunSpec::new(
+        AiRunId::try_new(id).expect("id"),
+        RunInput::Collection(CollectionQuery::CodeTopics {
+            instruments: vec![Symbol::try_new("005930").expect("symbol")],
+            topics: vec![CollectionTopic::CompanyNews],
+        }),
+        ModelSelection::Named(ModelName::try_new(model).expect("model")),
+        ReasoningEffort::Low,
+        RunPurpose::WebCollection,
+    )
+}
+
+#[test]
+fn finished_run_does_not_unregister_a_newer_run_with_the_same_id() {
+    let dir = TempDirGuard::new("reuse");
+    let agy = provider(&paced_cli(dir.path()), dir.path());
+    let mut first = run(agy.run(named_spec("agy-reused", "brief-model"))).expect("first");
+    let mut second = run(agy.run(named_spec("agy-reused", "long-model"))).expect("second");
+    assert_eq!(
+        drain(&mut first),
+        (
+            vec![
+                AiEvent::IsolationChecked(IsolationCheck::Passed),
+                AiEvent::TextDelta(text("먼저 끝남")),
+            ],
+            None
+        )
+    );
+    run(agy.interrupt(&AiRunId::try_new("agy-reused").expect("id"))).expect("interrupt");
+    assert_eq!(drain(&mut second), (Vec::new(), Some(UNAVAILABLE)));
+}
+
+#[test]
+fn output_without_init_is_never_trusted() {
+    for (label, line) in [
+        ("result", result_line("SUCCESS", "leaked")),
+        ("step", tool_line("search_web", "DONE")),
+    ] {
+        let dir = TempDirGuard::new(label);
+        let mut headless = scenario("request-review", vec![line]);
+        if let FakeAiMode::Replay(replay) = &mut headless.mode {
+            replay.immediate_lines.clear();
+        }
+        let prepared =
+            PreparedFakeAiCli::prepare(dir.path(), "fake-agy", &headless).expect("prepare");
+        let agy = provider(prepared.executable_path(), dir.path());
+        let mut stream = run(agy.run(collection_spec("agy-headless"))).expect("run");
+        assert_eq!(
+            drain(&mut stream),
+            (
+                vec![AiEvent::IsolationChecked(IsolationCheck::Rejected(
+                    IsolationFailure::PermissionMode
+                ))],
+                Some(UNAVAILABLE)
+            ),
+            "{label}"
+        );
+    }
+}
