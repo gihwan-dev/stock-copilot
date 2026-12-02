@@ -50,6 +50,10 @@ impl Archive {
         }
     }
 
+    pub(super) fn items(&self) -> &[ObservedCollectedItem] {
+        &self.items
+    }
+
     pub(super) async fn for_candidate(
         &self,
         company: &Company<'_>,

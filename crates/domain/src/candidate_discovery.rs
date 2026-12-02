@@ -1,4 +1,7 @@
-use crate::{Currency, Money, RankingKind, SectorId, Symbol};
+use crate::{
+    CommonShare, Currency, EvidenceKind, ExcludedSecurityType, LiquidationTrading,
+    MasterInstrument, MasterTradingState, Money, RankingKind, SectorId, Symbol,
+};
 use rust_decimal::Decimal;
 use std::collections::BTreeSet;
 
@@ -7,6 +10,74 @@ pub enum DiscoverySource {
     Ranking(RankingKind),
     Sector(SectorId),
     Supply,
+    Disclosure,
+    News,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvidenceGrounds {
+    Substantive,
+    MarketOnly,
+    Absent,
+}
+
+impl EvidenceGrounds {
+    #[must_use]
+    pub fn of<Kinds: IntoIterator<Item = EvidenceKind>>(kinds: Kinds) -> Self {
+        let mut grounds = Self::Absent;
+        for kind in kinds {
+            match kind {
+                EvidenceKind::Disclosure | EvidenceKind::Financials | EvidenceKind::News => {
+                    return Self::Substantive;
+                }
+                EvidenceKind::Quote | EvidenceKind::Supply => grounds = Self::MarketOnly,
+                EvidenceKind::Thesis | EvidenceKind::InvestorProfile | EvidenceKind::Web => {}
+            }
+        }
+        grounds
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscoveryExclusion {
+    NotStock,
+    NotCommonShare,
+    Liquidation,
+    NotTrading,
+}
+
+#[must_use]
+pub fn discovery_exclusion(master: &MasterInstrument) -> Option<DiscoveryExclusion> {
+    let row = master.row();
+    match row.security_type.known() {
+        Some(
+            ExcludedSecurityType::Stock
+            | ExcludedSecurityType::ForeignStock
+            | ExcludedSecurityType::DepositaryReceipt,
+        ) => {}
+        Some(
+            ExcludedSecurityType::InfrastructureFund
+            | ExcludedSecurityType::Reit
+            | ExcludedSecurityType::Etf
+            | ExcludedSecurityType::ForeignEtf
+            | ExcludedSecurityType::Etn
+            | ExcludedSecurityType::StockWarrants,
+        )
+        | None => return Some(DiscoveryExclusion::NotStock),
+    }
+    if row.common_share == CommonShare::Other {
+        return Some(DiscoveryExclusion::NotCommonShare);
+    }
+    if row
+        .korean_detail
+        .is_some_and(|detail| detail.liquidation == LiquidationTrading::Liquidation)
+    {
+        return Some(DiscoveryExclusion::Liquidation);
+    }
+    match master.trading_state() {
+        MasterTradingState::Trading => None,
+        MasterTradingState::Suspended => Some(DiscoveryExclusion::NotTrading),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -301,6 +372,109 @@ mod tests {
             let mut expected: Vec<_> = inputs.iter().map(|item| item.symbol.clone()).collect();
             expected.sort();
             prop_assert_eq!(names, expected);
+        }
+    }
+}
+
+#[cfg(test)]
+mod pool_rule_tests {
+    use super::{DiscoveryExclusion, EvidenceGrounds, discovery_exclusion};
+    use crate::{
+        CommonShare, Currency, DisplayInstrumentName, EvidenceKind, InstrumentId,
+        KoreanMasterDetail, LiquidationTrading, ListingStatus, MasterCode, MasterInstrument,
+        MasterInstrumentRow, MasterSecurityType, Nanosecond, NxtTrading, OffsetSeconds, Symbol,
+        Timestamp, TradingSuspension, UnixSeconds,
+    };
+
+    fn row(security: &str) -> MasterInstrumentRow {
+        MasterInstrumentRow {
+            listing_market: MasterCode::try_new("KOSPI").expect("시장"),
+            symbol: Symbol::try_new("000001").expect("심볼"),
+            instrument_id: InstrumentId::try_new("KR0000000001").expect("식별자"),
+            name: DisplayInstrumentName::try_new("합성 종목").expect("이름"),
+            security_type: MasterSecurityType::from_code(
+                MasterCode::try_new(security).expect("유형"),
+            ),
+            currency: Currency::Krw,
+            listing_status: ListingStatus::Active,
+            common_share: CommonShare::Common,
+            korean_detail: Some(KoreanMasterDetail {
+                liquidation: LiquidationTrading::Regular,
+                krx: TradingSuspension::Clear,
+                nxt: NxtTrading::Unsupported,
+            }),
+            observed_at: Timestamp::from_parts(
+                UnixSeconds::new(1_800_000_000),
+                Nanosecond::new(0),
+                OffsetSeconds::new(0),
+            )
+            .expect("시각"),
+        }
+    }
+    fn verdict(row: MasterInstrumentRow) -> Option<DiscoveryExclusion> {
+        discovery_exclusion(&MasterInstrument::try_new(row).expect("마스터"))
+    }
+
+    #[test]
+    fn only_tradable_common_stocks_stay_in_the_pool() {
+        for security in ["STOCK", "FOREIGN_STOCK", "DEPOSITARY_RECEIPT"] {
+            assert_eq!(verdict(row(security)), None);
+        }
+        for security in [
+            "ETF",
+            "FOREIGN_ETF",
+            "ETN",
+            "REIT",
+            "INFRASTRUCTURE_FUND",
+            "STOCK_WARRANTS",
+            "SOMETHING_NEW",
+        ] {
+            assert_eq!(verdict(row(security)), Some(DiscoveryExclusion::NotStock));
+        }
+        let mut preferred = row("STOCK");
+        preferred.common_share = CommonShare::Other;
+        assert_eq!(verdict(preferred), Some(DiscoveryExclusion::NotCommonShare));
+        let mut liquidation = row("STOCK");
+        liquidation.korean_detail = Some(KoreanMasterDetail {
+            liquidation: LiquidationTrading::Liquidation,
+            krx: TradingSuspension::Clear,
+            nxt: NxtTrading::Unsupported,
+        });
+        assert_eq!(verdict(liquidation), Some(DiscoveryExclusion::Liquidation));
+        let mut halted = row("STOCK");
+        halted.korean_detail = Some(KoreanMasterDetail {
+            liquidation: LiquidationTrading::Regular,
+            krx: TradingSuspension::Suspended,
+            nxt: NxtTrading::Unsupported,
+        });
+        assert_eq!(verdict(halted), Some(DiscoveryExclusion::NotTrading));
+        for status in [ListingStatus::Scheduled, ListingStatus::Delisted] {
+            let mut unlisted = row("STOCK");
+            unlisted.listing_status = status;
+            assert_eq!(verdict(unlisted), Some(DiscoveryExclusion::NotTrading));
+        }
+    }
+
+    #[test]
+    fn price_and_supply_alone_never_ground_an_analysis() {
+        assert_eq!(EvidenceGrounds::of([]), EvidenceGrounds::Absent);
+        assert_eq!(
+            EvidenceGrounds::of([EvidenceKind::Web, EvidenceKind::Thesis]),
+            EvidenceGrounds::Absent
+        );
+        assert_eq!(
+            EvidenceGrounds::of([EvidenceKind::Quote, EvidenceKind::Supply, EvidenceKind::Web]),
+            EvidenceGrounds::MarketOnly
+        );
+        for kind in [
+            EvidenceKind::Disclosure,
+            EvidenceKind::Financials,
+            EvidenceKind::News,
+        ] {
+            assert_eq!(
+                EvidenceGrounds::of([EvidenceKind::Quote, kind, EvidenceKind::Supply]),
+                EvidenceGrounds::Substantive
+            );
         }
     }
 }

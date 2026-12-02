@@ -1,4 +1,5 @@
 mod generate;
+mod history;
 mod inputs;
 use super::{
     briefing::kst_iso,
@@ -8,6 +9,7 @@ use super::{
 use crate::ports::{PortTypes, Ports};
 use application::{Clock, DashboardCacheKey};
 use application::{DashboardCache, DashboardCacheDocument};
+use history::shown_recently;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::sync::Arc;
@@ -221,11 +223,10 @@ async fn section<R: Runtime, P: PortTypes>(
     let Ok(payload) = rows.dashboard_section(key).await else {
         return ResearchSection::status(ResearchStatus::Failed);
     };
-    if let Some(section) = current_section(
-        payload.as_ref().map(DashboardCacheDocument::as_str),
-        &scope,
-        now,
-    ) {
+    let document = payload.as_ref().map(DashboardCacheDocument::as_str);
+    if let Some(section) = current_section(document, &scope, now)
+        .or_else(|| history::rested(key, document, &scope, now))
+    {
         return section;
     }
     let handle = app.clone();
@@ -249,21 +250,37 @@ async fn refresh<R: Runtime, P: PortTypes>(
     let Some(rows) = handle.try_state::<Arc<SqliteRepositories>>() else {
         return;
     };
-    let result = match tokio::time::timeout(
+    let kept = match key {
+        DashboardCacheKey::Candidates => history::trail(
+            rows.dashboard_section(key)
+                .await
+                .ok()
+                .flatten()
+                .as_ref()
+                .map(DashboardCacheDocument::as_str),
+            ports.clock.now(),
+        ),
+        DashboardCacheKey::Holdings | DashboardCacheKey::Economy => Vec::new(),
+    };
+    let (result, routes) = match tokio::time::timeout(
         std::time::Duration::from_secs(180),
         generate::generate(&handle, &ports, key, book.as_deref(), ports.clock.now()),
     )
     .await
     {
-        Ok(section) => section,
-        Err(_elapsed) => ResearchSection::status(ResearchStatus::Failed),
+        Ok(generated) => generated,
+        Err(_elapsed) => (ResearchSection::status(ResearchStatus::Failed), Vec::new()),
     };
     let cached = Cached {
         scope,
         at: *ports.clock.now().utc_seconds().as_i64(),
         section: result,
     };
-    let saved = match serde_json::to_string(&cached) {
+    let stored = history::Stored {
+        shown: history::extended(kept, &cached.section, &routes, cached.at),
+        cached: &cached,
+    };
+    let saved = match serde_json::to_string(&stored) {
         Ok(encoded) => rows
             .save_dashboard_section(key, DashboardCacheDocument::new(encoded))
             .await

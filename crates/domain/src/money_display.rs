@@ -34,6 +34,10 @@ impl DisplayDigits {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub(crate) fn from_decimal(value: Decimal) -> Self {
+        Self(value.to_string())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,6 +161,16 @@ pub fn display_quotient_percent(
     (
         display_digits(percent_of(Amount::new(decimal)), precision),
         direction,
+    )
+}
+
+pub(crate) fn shifted_to_one_decimal(value: Decimal, places: u32) -> Option<Decimal> {
+    let mut shifted = value;
+    shifted.set_scale(value.scale().checked_add(places)?).ok()?;
+    Some(
+        shifted
+            .round_dp_with_strategy(1, RoundingStrategy::MidpointAwayFromZero)
+            .normalize(),
     )
 }
 

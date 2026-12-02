@@ -6,6 +6,7 @@ use crate::{
 };
 use application::DashboardCacheKey;
 use application::{BriefingSource, DashboardSubject, MarketToolReads, market_overview_line_fact};
+pub(super) use candidates::{Gathered, Route};
 use domain::{
     DisplayPrecision, InformationSource, KnownMarket, Symbol, SyncOutcome, Timestamp,
     UntrustedText, display_percent,
@@ -146,7 +147,7 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
     key: DashboardCacheKey,
     book: Option<&Book>,
     now: Timestamp,
-) -> Result<Input, ()> {
+) -> Result<Option<Gathered>, ()> {
     if key == DashboardCacheKey::Holdings {
         let Some(value) = book.filter(|current| !current.evidence.is_empty()) else {
             return Ok(None);
@@ -169,7 +170,11 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
                 evidence.extend(holdings_news::recent(store.inner().as_ref(), &ids, now).await);
             }
         }
-        return Ok(Some((DashboardSubject::Holdings, evidence)));
+        return Ok(Some(Gathered {
+            subject: DashboardSubject::Holdings,
+            evidence,
+            routes: Vec::new(),
+        }));
     }
     let Some(market) = app
         .try_state::<BrokerMarketTools>()
@@ -178,7 +183,13 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
         return Ok(None);
     };
     match key {
-        DashboardCacheKey::Economy => economy(&market).await,
+        DashboardCacheKey::Economy => {
+            Ok(economy(&market).await?.map(|(subject, evidence)| Gathered {
+                subject,
+                evidence,
+                routes: Vec::new(),
+            }))
+        }
         DashboardCacheKey::Candidates => {
             let Some(value) = book else { return Ok(None) };
             candidates::collect(app, ports, &market, &value.held, now).await
