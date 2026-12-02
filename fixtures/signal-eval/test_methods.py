@@ -5,6 +5,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
+import evaluate
 import methods
 import panel
 
@@ -100,11 +101,28 @@ class NoLookAhead(unittest.TestCase):
         market.close.iloc[-2:, 1] = np.nan
         market.listing.loc[CODES[1], "status"] = "delisted"
         clean = panel.clean_window(market)
-        self.assertTrue(clean.iloc[100 - panel.FORWARD_WINDOW - 1, 0])
-        self.assertFalse(clean.iloc[100 - panel.FORWARD_WINDOW, 0])
+        self.assertTrue(clean.iloc[99, 0])
+        self.assertFalse(clean.iloc[100, 0])
         self.assertFalse(clean.iloc[100 + panel.BACK_WINDOW, 0])
         self.assertTrue(clean.iloc[100 + panel.BACK_WINDOW + 1, 0])
         self.assertTrue(clean.iloc[-10, 1])
+        selection = panel.clean_window(market, panel.FORWARD_WINDOW)
+        self.assertTrue(selection.iloc[100 - panel.FORWARD_WINDOW - 1, 0])
+        self.assertFalse(selection.iloc[100 - panel.FORWARD_WINDOW, 0])
+
+    def test_clean_window_ignores_later_breaks(self):
+        before = synthetic()
+        day = before.calendar[300]
+        after = synthetic()
+        after.close.iloc[310:, 0] = after.close.iloc[310:, 0] * 5
+        pd.testing.assert_frame_equal(panel.clean_window(before)[:day], panel.clean_window(after)[:day])
+
+    def test_moving_blocks_keep_neighbouring_days_together(self):
+        random = np.random.default_rng(1)
+        picks = evaluate.moving_blocks(100, random, 8)
+        self.assertEqual(len(picks), 100)
+        self.assertTrue((np.diff(picks[:96].reshape(-1, 8), axis=1) == 1).all())
+        self.assertTrue((picks >= 0).all() and (picks < 100).all())
 
     def test_dev_model_uses_dev_rows_only(self):
         self.assertLess(methods.DEV_END, pd.Timestamp("2023-01-02") - pd.Timedelta(days=60))

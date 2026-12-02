@@ -25,6 +25,7 @@ HIT_MARGIN = 0.10
 MAE_WEIGHT = 0.5
 BOOTSTRAP = 2000
 BLOCK_BOOTSTRAP = 500
+BLOCK_LENGTH = 8
 SEED = 20261202
 SELL_RULES = ("S1", "S2", "S3", "S4")
 SELL_SAMPLE = 4000
@@ -125,25 +126,40 @@ def date_aggregates(frame, signal):
             "resolved": np.where(signal, frame["success"].notna().to_numpy(), 0),
             "ret": np.where(signal, frame["ret20"].fillna(0).to_numpy(), 0),
             "util": utility(frame, signal),
+            "base_hits": frame["success"].fillna(0).to_numpy(),
+            "base_resolved": frame["success"].notna().to_numpy().astype(int),
         }
     )
     return data.groupby("date").sum()
+
+
+def moving_blocks(days, random, length=None):
+    length = min(length or BLOCK_LENGTH, days)
+    starts = random.integers(0, days - length + 1, -(-days // length))
+    return (starts[:, None] + np.arange(length)[None, :]).ravel()[:days]
 
 
 def block_bootstrap(aggregates, random):
     values = aggregates.to_numpy()
     columns = {name: index for index, name in enumerate(aggregates.columns)}
     days = len(values)
-    hits, rets, coverage, utils = [], [], [], []
+    hits, rets, coverage, utils, excess = [], [], [], [], []
     for _ in range(BLOCK_BOOTSTRAP):
-        total = values[random.integers(0, days, days)].sum(axis=0)
+        total = values[moving_blocks(days, random)].sum(axis=0)
         if total[columns["k"]] > 0:
             hits.append(total[columns["hits"]] / max(total[columns["resolved"]], 1))
             rets.append(total[columns["ret"]] / total[columns["k"]])
+            excess.append(hits[-1] - total[columns["base_hits"]] / max(total[columns["base_resolved"]], 1))
         coverage.append(total[columns["k"]] / total[columns["n"]])
         utils.append(total[columns["util"]] / total[columns["n"]])
     interval = lambda values: [float(np.percentile(values, 2.5)), float(np.percentile(values, 97.5))] if values else [math.nan, math.nan]
-    return {"hit_ci": interval(hits), "ret_ci": interval(rets), "coverage_ci": interval(coverage), "utility_per_point_ci": interval(utils)}
+    return {
+        "hit_ci": interval(hits),
+        "hit_minus_base_ci": interval(excess),
+        "ret_ci": interval(rets),
+        "coverage_ci": interval(coverage),
+        "utility_per_point_ci": interval(utils),
+    }
 
 
 def holm(p_values):
@@ -206,7 +222,7 @@ def paired_universe_comparisons(frame, signals, random):
     names = list(signals)
     per_date = {name: date_aggregates(frame, signals[name])["util"] for name in names}
     days = len(next(iter(per_date.values())))
-    samples = [random.integers(0, days, days) for _ in range(BLOCK_BOOTSTRAP)]
+    samples = [moving_blocks(days, random) for _ in range(BLOCK_BOOTSTRAP)]
     rows = []
     for left_index, left in enumerate(names):
         for right in names[left_index + 1 :]:
@@ -373,9 +389,11 @@ def sell_walk_forward(table, signal, trades, random):
                     "days": result["days"],
                     "reason": result["reason"],
                     "stop": row.stop,
+                    "date": row.date,
+                    "entry": row.Index,
                 }
             )
-        rows.append({"period": row.period, "rule": "HOLD20", "net": row.ret20, "mae": row.mae20, "days": 20, "reason": "time", "stop": row.stop})
+        rows.append({"period": row.period, "rule": "HOLD20", "net": row.ret20, "mae": row.mae20, "days": 20, "reason": "time", "stop": row.stop, "date": row.date, "entry": row.Index})
     frame = pd.DataFrame(rows)
     frame["utility"] = frame["net"] - MAE_WEIGHT * np.maximum(0.0, frame["mae"] - frame["stop"])
     summary = frame.groupby(["period", "rule"]).agg(
@@ -386,7 +404,43 @@ def sell_walk_forward(table, signal, trades, random):
         mean_days=("days", "mean"),
         utility_per_trade=("utility", "mean"),
     )
-    return summary.reset_index().to_dict(orient="records")
+    return summary.reset_index().to_dict(orient="records"), sell_comparisons(frame, random)
+
+
+SELL_COMPARED = ("HOLD20", "S1", "S2", "S3")
+
+
+def sell_comparisons(frame, random):
+    result = {}
+    for period, group in frame.groupby("period"):
+        wide = group.pivot_table(index=["entry", "date"], columns="rule", values="utility").dropna(subset=list(SELL_COMPARED))
+        per_date = wide.groupby(level="date")[list(SELL_COMPARED)].sum()
+        counts = wide.groupby(level="date").size().to_numpy()
+        values = per_date.to_numpy()
+        days = len(values)
+        samples = [moving_blocks(days, random) for _ in range(BLOCK_BOOTSTRAP)]
+        means = np.array([values[sample].sum(axis=0) / counts[sample].sum() for sample in samples])
+        point = values.sum(axis=0) / counts.sum()
+        rows = []
+        for left_index, left in enumerate(SELL_COMPARED):
+            for right_index in range(left_index + 1, len(SELL_COMPARED)):
+                diff = means[:, left_index] - means[:, right_index]
+                rows.append(
+                    {
+                        "pair": f"{left} vs {SELL_COMPARED[right_index]}",
+                        "diff_per_trade": float(point[left_index] - point[right_index]),
+                        "diff_ci": [float(np.percentile(diff, 2.5)), float(np.percentile(diff, 97.5))],
+                        "p_bootstrap": float(min(1.0, 2 * min((diff <= 0).mean(), (diff >= 0).mean()))),
+                    }
+                )
+        for row, value in zip(rows, holm([row["p_bootstrap"] for row in rows])):
+            row["p_bootstrap_holm"] = value
+        result[period] = {
+            "trades": int(counts.sum()),
+            "utility_ci": {rule: [float(np.percentile(means[:, index], 2.5)), float(np.percentile(means[:, index], 97.5))] for index, rule in enumerate(SELL_COMPARED)},
+            "pairs": rows,
+        }
+    return result
 
 
 def llm_section(buy_cases):
@@ -424,12 +478,12 @@ def git_head():
         return None
 
 
-def guard_test(open_test):
+def guard_test(open_test, by="evaluate"):
     marker = common.WORK_DIR / "test-opened.json"
     if not open_test:
         return ["dev"]
     history = json.loads(marker.read_text()) if marker.exists() else []
-    history.append({"at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "head": git_head()})
+    history.append({"at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "head": git_head(), "by": by})
     marker.write_text(json.dumps(history, indent=1))
     if len(history) > 1:
         print(f"경고: test 분할을 {len(history)}번째로 열었다. 보고서에 적는다")
@@ -529,7 +583,7 @@ def main():
     report["sell_cases"] = {split: sell_summary(group, SELL_RULES) for split, group in holding.groupby("split")}
     b1_signal = methods.b1(table, chosen["B1"]["k"], chosen["B1"]["volume_filter"])
     b1_signal &= table["period"].isin(periods) & table["grid"]
-    report["sell_walk_forward"] = sell_walk_forward(table, b1_signal, trades, random)
+    report["sell_walk_forward"], report["sell_comparisons"] = sell_walk_forward(table, b1_signal, trades, random)
     report["counts"] = {
         "universe_points": {period: int((table["grid"] & (table["period"] == period)).sum()) for period in periods},
         "instruments": {name: int(table[table["market"] == name]["code"].nunique()) for name in ("KR", "US")},

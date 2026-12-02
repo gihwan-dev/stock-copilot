@@ -407,6 +407,7 @@ fn estimate_task(
     calendar: &Calendar,
     request: &Query,
     position: usize,
+    reference: Price,
 ) -> Result<EstimateTask, Skip> {
     let first = position
         .checked_add(1)
@@ -420,7 +421,6 @@ fn estimate_task(
     let observed_at = calendar
         .last_minute_of(request.date)
         .ok_or(Skip::Calendar)?;
-    let reference = history.last().ok_or(Skip::History)?.values().close();
     EstimateTask::create(
         EstimateContext::new(
             instrument
@@ -567,12 +567,23 @@ fn resolve(
     ))
 }
 
+fn entry_price(instrument: &Instrument, position: usize) -> Option<Price> {
+    let next = position
+        .checked_add(1)
+        .and_then(|after| instrument.candles.get(after));
+    match next {
+        Some(candle) => Some(candle.values().open()),
+        None => Some(instrument.candles.get(position)?.values().close()),
+    }
+}
+
 fn label(instrument: &Instrument, calendar: &Calendar, request: &Query) -> Result<Labeled, Skip> {
     let position = *instrument
         .index
         .get(&request.date)
         .ok_or(Skip::UnknownDate)?;
-    let task = estimate_task(instrument, calendar, request, position)?;
+    let entry = entry_price(instrument, position).ok_or(Skip::History)?;
+    let task = estimate_task(instrument, calendar, request, position, entry)?;
     let calendars = calendar
         .window(request.date, request.span)
         .ok_or(Skip::Calendar)?;
@@ -823,6 +834,19 @@ mod tests {
         assert_eq!(both.get(3).map(String::as_str), Some("ambiguous"));
         let neither = label(&[FLAT; 9], "Q\t20250302\t5\t-\n");
         assert_eq!(neither.get(3).map(String::as_str), Some("expired"));
+    }
+
+    #[test]
+    fn overnight_gap_is_not_counted_because_the_entry_is_the_next_open() {
+        const GAP: (&str, &str, &str, &str) = ("1100", "1110", "1095", "1100");
+        const HELD: (&str, &str, &str, &str) = ("1100", "1100", "1100", "1100");
+        let gapped = label(
+            &[GAP, HELD, HELD, HELD, HELD, HELD, HELD, HELD, HELD],
+            "Q\t20250302\t5\t-\n",
+        );
+        assert_eq!(gapped.get(3).map(String::as_str), Some("expired"));
+        let calm = label(&[FLAT; 9], "Q\t20250302\t5\t-\n");
+        assert_eq!(gapped.get(4..11), calm.get(4..11));
     }
 
     #[test]

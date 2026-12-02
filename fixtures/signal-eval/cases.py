@@ -28,7 +28,7 @@ class Pool:
         self.market = market
         found = panel.features(market)
         self.history = found["history"]
-        self.clean = found["clean"]
+        self.clean = panel.clean_window(market, panel.FORWARD_WINDOW)
         self.ret1 = found["ret1"]
         self.rank = panel.size_rank(market, found["value60"])
         self.regime = panel.regime(market)

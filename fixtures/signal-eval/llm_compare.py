@@ -168,6 +168,7 @@ def main():
     arguments = parser.parse_args()
     out = common.Path(arguments.out)
     random = np.random.default_rng(SEED)
+    evaluate.guard_test(True, by="llm_compare")
     chosen = json.loads((out / "results.json").read_text())["parameters"]
     table = evaluate.build_table(False)
     grid = table[table["grid"]]

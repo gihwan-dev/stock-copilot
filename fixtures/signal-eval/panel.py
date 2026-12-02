@@ -172,10 +172,12 @@ def price_breaks(market):
     return breaks & ~in_liquidation
 
 
-def clean_window(market):
+def clean_window(market, forward_window=0):
     counts = price_breaks(market).astype(int)
     back = counts.rolling(BACK_WINDOW + 1, min_periods=1).sum()
-    forward = counts[::-1].rolling(FORWARD_WINDOW + 1, min_periods=1).sum()[::-1]
+    if not forward_window:
+        return back == 0
+    forward = counts[::-1].rolling(forward_window + 1, min_periods=1).sum()[::-1]
     return (back + forward - counts) == 0
 
 
