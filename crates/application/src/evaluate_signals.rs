@@ -205,14 +205,11 @@ impl<
                     .await;
             }
         };
-        let rule = match self.data.rule(record, now).await {
-            Ok(value) => value,
-            Err(error) => {
-                return self
-                    .invalidate(instrument, snapshot, EvaluateSignalError::Inputs(error))
-                    .await;
-            }
-        };
+        let rule = self
+            .data
+            .rule(record, now)
+            .await
+            .map_err(EvaluateSignalError::Inputs)?;
         let sources = match self.repository.sources(record.task_id()).await {
             Ok(value) => value,
             Err(error) => {

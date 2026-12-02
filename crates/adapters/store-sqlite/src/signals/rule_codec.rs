@@ -125,4 +125,19 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn untagged_rows_written_before_rules_decode_as_probability_and_keep_the_next_field() {
+        for following in ["some", "none", "task-1"] {
+            let mut out = Encoder::new();
+            out.push(following);
+            let raw = out.finish();
+            let mut input = Decoder::new(&raw);
+            assert_eq!(
+                take_rule(&mut input).expect("규칙"),
+                SignalRule::Probability
+            );
+            assert_eq!(input.next().expect("다음 값"), following);
+        }
+    }
 }

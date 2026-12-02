@@ -544,6 +544,13 @@ impl<R: Runtime, P: PortTypes> scheduler::SignalJudgmentPort for AppStoredJobs<R
             now,
         )
         .await;
-        pipeline.judge(market).await
+        let run = pipeline.judge(market).await?;
+        for instrument in run.raised {
+            let follow = Arc::clone(&pipeline);
+            let _spawned = tauri::async_runtime::spawn(async move {
+                follow.on_submitted(instrument).await;
+            });
+        }
+        run.failure.map_or(Ok(run.tally), Err)
     }
 }

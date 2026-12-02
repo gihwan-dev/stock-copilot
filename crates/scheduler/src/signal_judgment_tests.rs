@@ -1,9 +1,13 @@
-use crate::fixture_tests::{kst, runtime, span_secs};
+use crate::fixture_tests::{FixedCalendar, date, kst, runtime, span_secs};
 use crate::{
     DisabledAiJobQueue, JobError, JobRegistry, KstTimeOfDay, ScheduleRule, ScheduledJob,
-    ScheduledJobId, Scheduler, SignalJudgmentJob, SignalJudgmentPort, SignalJudgmentTally,
+    ScheduledJobId, Scheduler, SchedulerOptions, SignalJudgmentJob, SignalJudgmentPort,
+    SignalJudgmentTally,
 };
-use domain::{KnownMarket, Timestamp};
+use domain::{
+    KnownMarket, MarketCalendar, MarketSession, SessionData, SessionInformation, TimeInterval,
+    Timestamp,
+};
 use std::sync::Arc;
 use testkit_ports::SteppedClock;
 use tokio::sync::RwLock;
@@ -74,4 +78,60 @@ fn signal_job_codes_round_trip() {
     ] {
         assert_eq!(ScheduledJobId::from_code(id.as_code()), Some(id));
     }
+}
+
+fn kr_session(day: u8, regular: Option<(u8, u8)>) -> MarketSession {
+    let regular_market = regular.map(|(hour, minute)| {
+        SessionData::try_new(
+            TimeInterval::try_new(kst(2026, 11, day, 9, 0), kst(2026, 11, day, hour, minute))
+                .expect("정규장"),
+            None,
+        )
+        .expect("세션")
+    });
+    MarketSession::try_new(
+        date(2026, 11, day),
+        SessionInformation::Kr {
+            pre_market: None,
+            regular_market,
+            after_market: None,
+        },
+    )
+    .expect("국내 장")
+}
+
+#[test]
+fn signal_judgment_skips_a_holiday_and_runs_once_per_close() {
+    runtime().block_on(async {
+        let port = Arc::new(RecordingJudgment(RwLock::new(Vec::new())));
+        let mut registry = JobRegistry::new();
+        registry
+            .register(SignalJudgmentJob::domestic(Arc::clone(&port)))
+            .expect("등록");
+        let calendar = MarketCalendar::try_new(
+            kr_session(24, Some((15, 30))),
+            kr_session(25, None),
+            kr_session(26, Some((15, 30))),
+        )
+        .expect("달력");
+        let clock = Arc::new(SteppedClock::new(kst(2026, 11, 25, 12, 0)));
+        let scheduler = Scheduler::with_options(
+            Arc::clone(&clock),
+            Arc::new(DisabledAiJobQueue),
+            registry,
+            SchedulerOptions {
+                calendars: Arc::new(FixedCalendar(calendar)),
+                ..SchedulerOptions::default()
+            },
+        )
+        .expect("스케줄러");
+        let due = scheduler.status_snapshots().await;
+        assert_eq!(due[0].next_due, Some(kst(2026, 11, 26, 16, 15)));
+        clock.advance_by(span_secs(6 * 3_600)).expect("시계");
+        assert_eq!(scheduler.tick_once().await.records.len(), 0);
+        clock.advance_by(span_secs(22 * 3_600 + 900)).expect("시계");
+        assert_eq!(scheduler.tick_once().await.records.len(), 1);
+        assert_eq!(scheduler.tick_once().await.records.len(), 0);
+        assert_eq!(port.0.read().await.len(), 1);
+    });
 }

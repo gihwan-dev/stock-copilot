@@ -29,6 +29,11 @@ const catalog = {
   binHitRateNone: { ko: "아직 판정된 기록이 없어요" as UiText },
   binCount: { ko: "판정 건수" as UiText },
   metConditions: { ko: "충족한 조건" as UiText },
+  allConditionsMet: { ko: "매수 조건 6개를 모두 충족했어요" as UiText },
+  ruleReasonsTitle: { ko: "AI 참고 의견" as UiText },
+  ruleReasonsNotice: {
+    ko: "신호는 위 조건으로 정했어요. 아래는 AI가 참고로 남긴 의견이라 신호와 다를 수 있어요." as UiText,
+  },
   conditionCloseAboveLongAverage: {
     ko: "종가가 60일 평균보다 높아요" as UiText,
   },

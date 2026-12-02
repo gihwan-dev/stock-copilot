@@ -1,3 +1,4 @@
+use super::{BenchmarkFreshness, benchmark_freshness, estimated_entry, latest_settled_date};
 use super::{
     BuyConditionKind, BuyRuleInputs, BuyRuleVerdict, ConditionOutcome, HoldingEntry,
     RiskDisclosureFact, RuleShortfall, TrailingStopOutcome, VolumeOutcome, assess_buy_rule,
@@ -33,6 +34,10 @@ fn quantity(text: &str) -> Quantity {
 }
 
 fn candle(day: usize, bar: Bar) -> Candle {
+    candle_with(day, bar, CandleStatus::Finalized)
+}
+
+fn candle_with(day: usize, bar: Bar, status: CandleStatus) -> Candle {
     let index = i64::try_from(day).expect("일");
     Candle::try_new(
         InstrumentId::try_new("sample").expect("종목"),
@@ -46,7 +51,7 @@ fn candle(day: usize, bar: Bar) -> Candle {
             quantity(bar.volume),
         )
         .expect("OHLC"),
-        CandleObservation::new(at(900), CandleStatus::Finalized),
+        CandleObservation::new(at(900), status),
     )
     .expect("봉")
 }
@@ -417,4 +422,205 @@ fn entry_date_restarts_after_position_is_closed() {
         ),
         None
     );
+}
+
+fn index_check(bars: &[Candle], benchmark: &[Candle]) -> ConditionOutcome {
+    assess_buy_rule(&BuyRuleInputs {
+        bars,
+        benchmark,
+        disclosures: &[],
+        judged_at: at(900),
+    })
+    .checks()
+    .iter()
+    .find(|check| check.kind() == BuyConditionKind::IndexOutperformance)
+    .expect("조건")
+    .outcome()
+}
+
+#[test]
+fn index_series_cached_before_the_close_is_refetched_after_the_close_settles() {
+    let mut closed = vec![flat("100"); 20];
+    closed.push(flat("111"));
+    let stock = series(&closed);
+    let mut index_rows = vec![flat("100"); 21];
+    index_rows.push(flat("110"));
+    let before_close: Vec<Candle> = series(&index_rows[..21]);
+    let fetched_for = latest_settled_date(&before_close).expect("지수 마지막 봉");
+    assert_eq!(
+        benchmark_freshness(fetched_for, &stock),
+        BenchmarkFreshness::Current
+    );
+    let mut today = closed.clone();
+    today.push(flat("111"));
+    let stock_after_close = series(&today);
+    assert_eq!(
+        benchmark_freshness(fetched_for, &stock_after_close),
+        BenchmarkFreshness::Outdated
+    );
+    assert_eq!(
+        index_check(&stock_after_close, &before_close),
+        ConditionOutcome::Undetermined(RuleShortfall::StaleBenchmark)
+    );
+    let after_close = series(&index_rows);
+    let refetched_for = latest_settled_date(&after_close).expect("지수 마지막 봉");
+    assert_eq!(
+        benchmark_freshness(refetched_for, &stock_after_close),
+        BenchmarkFreshness::Current
+    );
+    assert_ne!(
+        index_check(&stock_after_close, &after_close),
+        ConditionOutcome::Undetermined(RuleShortfall::StaleBenchmark)
+    );
+}
+
+#[test]
+fn index_window_counts_index_trading_days_across_a_stock_halt() {
+    let mut index_rows = vec![flat("100"); 20];
+    index_rows.push(flat("110"));
+    let index_bars = series(&index_rows);
+    let halted: Vec<Candle> = (0_usize..21_usize)
+        .filter(|day| !(5_usize..10_usize).contains(day))
+        .map(|day| {
+            if day == 20_usize {
+                candle(day, flat("111"))
+            } else {
+                candle(day, flat("100"))
+            }
+        })
+        .collect();
+    assert_eq!(index_check(&halted, &index_bars), ConditionOutcome::Met);
+}
+
+#[test]
+fn in_progress_bar_is_left_out_of_every_condition() {
+    let mut bars = year_then("89.99");
+    bars.push(candle_with(200, flat("200"), CandleStatus::InProgress));
+    assert_eq!(
+        outcome(&bars, BuyConditionKind::NearYearHigh),
+        ConditionOutcome::Unmet
+    );
+    let mut held = vec![flat("100"); 15];
+    held.push(flat("100"));
+    let mut candles = series(&held);
+    candles.push(candle_with(16, flat("1"), CandleStatus::InProgress));
+    let entry = HoldingEntry {
+        date: candles.first().expect("첫 봉").time().date(),
+        price: price("100", Currency::Krw),
+    };
+    let TrailingStopOutcome::Holding(_) = assess_trailing_stop(&candles, &entry) else {
+        panic!("진행 중 봉으로 매도했다");
+    };
+}
+
+#[test]
+fn disclosure_filed_after_the_judgment_is_ignored() {
+    let bars = series(&vec![flat("100"); 60]);
+    let report = assess_buy_rule(&BuyRuleInputs {
+        bars: &bars,
+        benchmark: &bars,
+        disclosures: &[disclosure("투자경고 지정", 901)],
+        judged_at: at(900),
+    });
+    let found = report
+        .checks()
+        .iter()
+        .find(|check| check.kind() == BuyConditionKind::NoRiskDisclosure)
+        .expect("조건")
+        .outcome();
+    assert_eq!(found, ConditionOutcome::Met);
+}
+
+#[test]
+fn estimated_entry_is_the_last_day_trading_through_the_average_price() {
+    let mut bars = vec![flat("90"); 5];
+    bars.push(Bar {
+        high: "101",
+        low: "99",
+        close: "100",
+        volume: "1",
+    });
+    bars.extend(vec![flat("130"); 5]);
+    let candles = series(&bars);
+    let found = estimated_entry(&candles, price("100", Currency::Krw)).expect("추정 진입");
+    assert_eq!(
+        found.date,
+        candles.get(5).expect("가로지른 봉").time().date()
+    );
+    let above = series(&vec![flat("130"); 5]);
+    let earliest = estimated_entry(&above, price("100", Currency::Krw)).expect("추정 진입");
+    assert_eq!(earliest.date, above.first().expect("첫 봉").time().date());
+}
+
+fn local_bar(day: i64, offset: i32) -> Candle {
+    let midnight = at(day);
+    let local = crate::Timestamp::from_parts(
+        crate::UnixSeconds::new(
+            midnight
+                .utc_seconds()
+                .as_i64()
+                .checked_sub(i64::from(offset))
+                .expect("시각"),
+        ),
+        crate::Nanosecond::new(0),
+        crate::OffsetSeconds::new(offset),
+    )
+    .expect("현지 자정");
+    Candle::try_new(
+        InstrumentId::try_new("sample").expect("종목"),
+        CandleTime::try_new(local, CandlePeriod::Daily).expect("시각"),
+        PriceAdjustment::Adjusted(AdjustmentBasis::new(at(900))),
+        Ohlcv::try_new(
+            price("100", Currency::Krw),
+            price("100", Currency::Krw),
+            price("100", Currency::Krw),
+            price("100", Currency::Krw),
+            quantity("1"),
+        )
+        .expect("OHLC"),
+        CandleObservation::new(at(900), CandleStatus::Finalized),
+    )
+    .expect("봉")
+}
+
+fn utc_at(day: i64, seconds: i64) -> crate::Timestamp {
+    crate::Timestamp::from_parts(
+        crate::UnixSeconds::new(
+            at(day)
+                .utc_seconds()
+                .as_i64()
+                .checked_add(seconds)
+                .expect("시각"),
+        ),
+        crate::Nanosecond::new(0),
+        crate::OffsetSeconds::new(0),
+    )
+    .expect("시각")
+}
+
+#[test]
+fn after_close_judgments_see_the_local_trading_day_bar_that_a_utc_key_would_hide() {
+    let kr = 32_400_i32;
+    let us = -18_000_i32;
+    let cases = [
+        (kr, utc_at(10, 3_600), utc_at(10, 26_100)),
+        (us, utc_at(9, 57_600), utc_at(9, 77_700)),
+    ];
+    for (offset, filled_at, judged_at) in cases {
+        assert_eq!(
+            filled_at.offset_calendar_date(),
+            judged_at.offset_calendar_date()
+        );
+        let cached: Vec<Candle> = (0_i64..10_i64).map(|day| local_bar(day, offset)).collect();
+        let fetched_for = latest_settled_date(&cached).expect("채울 때 마지막 봉");
+        let stock: Vec<Candle> = (0_i64..11_i64).map(|day| local_bar(day, offset)).collect();
+        assert_eq!(
+            benchmark_freshness(fetched_for, &stock),
+            BenchmarkFreshness::Outdated
+        );
+        assert_eq!(
+            index_check(&stock, &cached),
+            ConditionOutcome::Undetermined(RuleShortfall::StaleBenchmark)
+        );
+    }
 }

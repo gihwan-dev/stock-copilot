@@ -56,6 +56,7 @@ impl BuyConditionKind {
 pub enum RuleShortfall {
     InsufficientBars,
     MissingBenchmark,
+    StaleBenchmark,
     UnorderedBars,
     CurrencyMismatch,
     Arithmetic,
@@ -296,19 +297,50 @@ fn close_on_or_before(bars: &[&Candle], date: CalendarDate) -> Option<Amount> {
 }
 
 fn index_outperformance(bars: &[&Candle], benchmark: &[&Candle]) -> Result<Holds, RuleShortfall> {
-    let lagged = tail(bars, Window(MOMENTUM_LAG.0.saturating_add(1)))?;
+    let stock_last = last(bars)?.time().date();
+    let anchor = last(benchmark).map_err(|_shortfall| RuleShortfall::MissingBenchmark)?;
+    if anchor.time().date() < stock_last {
+        return Err(RuleShortfall::StaleBenchmark);
+    }
+    let lagged = tail(benchmark, Window(MOMENTUM_LAG.0.saturating_add(1)))
+        .map_err(|_shortfall| RuleShortfall::MissingBenchmark)?;
     let then = lagged
         .first()
         .copied()
-        .ok_or(RuleShortfall::InsufficientBars)?;
-    let now = last(bars)?;
-    let index_now =
-        close_on_or_before(benchmark, now.time().date()).ok_or(RuleShortfall::MissingBenchmark)?;
-    let index_then =
-        close_on_or_before(benchmark, then.time().date()).ok_or(RuleShortfall::MissingBenchmark)?;
-    let stock = times(close(now), index_then)?;
-    let index = times(index_now, close(then))?;
+        .ok_or(RuleShortfall::MissingBenchmark)?;
+    let stock_now =
+        close_on_or_before(bars, anchor.time().date()).ok_or(RuleShortfall::InsufficientBars)?;
+    let stock_then =
+        close_on_or_before(bars, then.time().date()).ok_or(RuleShortfall::InsufficientBars)?;
+    let stock = times(stock_now, close(then))?;
+    let index = times(close(anchor), stock_then)?;
     Ok(above(stock, index))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BenchmarkFreshness {
+    Current,
+    Outdated,
+}
+
+#[must_use]
+pub fn latest_settled_date(candles: &[Candle]) -> Option<CalendarDate> {
+    candles
+        .iter()
+        .filter(|candle| {
+            candle.time().period() == CandlePeriod::Daily
+                && candle.status() == CandleStatus::Finalized
+        })
+        .map(|candle| candle.time().date())
+        .max()
+}
+
+#[must_use]
+pub fn benchmark_freshness(fetched_for: CalendarDate, bars: &[Candle]) -> BenchmarkFreshness {
+    match latest_settled_date(bars) {
+        Some(latest) if latest > fetched_for => BenchmarkFreshness::Outdated,
+        Some(_) | None => BenchmarkFreshness::Current,
+    }
 }
 
 fn owned(bars: &[&Candle]) -> Vec<Candle> {
@@ -618,6 +650,20 @@ pub fn holding_entry<'rows, Rows: Iterator<Item = &'rows Transaction>>(
         Position::Open(date, _held) => Some(HoldingEntry { date, price }),
         Position::Flat => None,
     }
+}
+
+#[must_use]
+pub fn estimated_entry(candles: &[Candle], price: Price) -> Option<HoldingEntry> {
+    let bars = settled(candles).ok()?;
+    let paid = level(price).as_decimal();
+    let crossed = bars
+        .iter()
+        .rev()
+        .find(|bar| low(bar).as_decimal() <= paid && paid <= high(bar).as_decimal());
+    crossed.or_else(|| bars.first()).map(|bar| HoldingEntry {
+        date: bar.time().date(),
+        price,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

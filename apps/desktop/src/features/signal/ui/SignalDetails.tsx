@@ -109,6 +109,7 @@ const BasisFacts = (props: {
           <Text variant="caption" tone="ink-muted">
             {signalText("metConditions", "ko")}
           </Text>
+          <Text variant="body-sm">{signalText("allConditionsMet", "ko")}</Text>
           {props.basis.conditions.map((condition): ReactElement => (
             <Text key={condition} variant="body-sm">
               {signalText(conditionKeys[condition], "ko")}
@@ -217,11 +218,25 @@ const Sources = (props: {
   );
 };
 
+const ReasonsHeading = (props: {
+  readonly card: SignalCardView;
+}): ReactElement =>
+  (props.card.basis?.kind ?? "probability") === "probability" ? (
+    <Text variant="label">{signalText("reasonsTitle", "ko")}</Text>
+  ) : (
+    <Stack gap="space-1">
+      <Text variant="label">{signalText("ruleReasonsTitle", "ko")}</Text>
+      <Text variant="caption" tone="ink-muted">
+        {signalText("ruleReasonsNotice", "ko")}
+      </Text>
+    </Stack>
+  );
+
 export const Reasons = (props: {
   readonly card: SignalCardView;
 }): ReactElement => (
   <Stack gap="space-2">
-    <Text variant="label">{signalText("reasonsTitle", "ko")}</Text>
+    <ReasonsHeading card={props.card} />
     <Fact label={signalText("rationale", "ko")}>
       <DataText value={props.card.rationale} variant="body-sm" />
     </Fact>

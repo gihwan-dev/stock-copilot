@@ -2370,4 +2370,71 @@ mod tests {
         );
         assert_eq!(*observed.read().expect("이벤트"), Vec::new());
     }
+
+    struct FailingRule {
+        input: EvaluateSignalInputs,
+        error: SystemPortError,
+    }
+    impl SignalEvaluationData for FailingRule {
+        fn inputs(
+            &self,
+            record: &EstimateSubmissionRecord<application::AiRunId, application::ReasoningEffort>,
+            _now: Timestamp,
+        ) -> impl Future<Output = Result<EvaluateSignalInputs, SystemPortError>> + Send {
+            std::future::ready(Ok(prepare_restore(self.input.clone(), record)))
+        }
+        fn rule(
+            &self,
+            _record: &EstimateSubmissionRecord<application::AiRunId, application::ReasoningEffort>,
+            _now: Timestamp,
+        ) -> impl Future<Output = Result<domain::SignalRule, SystemPortError>> + Send {
+            std::future::ready(Err(self.error))
+        }
+    }
+
+    #[test]
+    fn failed_rule_data_read_keeps_the_current_signal_and_reports_the_error() {
+        let source = fixtures::master();
+        let repository = repository();
+        submit(&repository, "task-old", "99", &source);
+        let (bus, observed) = events();
+        run(
+            EvaluateSignals::new(&repository, &Inputs(setup(&source)), &bus).execute(
+                &source.row().instrument_id,
+                fixtures::day(60),
+                occurrence("before"),
+            ),
+        )
+        .expect("이전 신호");
+        let error = SystemPortError::new(
+            application::SystemPort::Repository,
+            application::SystemFailure::InvalidData,
+        );
+        let failed = run(EvaluateSignals::new(
+            &repository,
+            &FailingRule {
+                input: setup(&source),
+                error,
+            },
+            &bus,
+        )
+        .execute(
+            &source.row().instrument_id,
+            fixtures::day(60),
+            occurrence("failed"),
+        ));
+        assert_eq!(failed, Err(application::EvaluateSignalError::Inputs(error)));
+        assert_eq!(
+            run(repository.current(&source.row().instrument_id))
+                .expect("신호")
+                .len(),
+            1
+        );
+        assert_eq!(
+            *observed.read().expect("이벤트"),
+            vec![DomainEvent::SignalRaised(
+                source.row().instrument_id.clone()
+            )]
+        );
+    }
 }

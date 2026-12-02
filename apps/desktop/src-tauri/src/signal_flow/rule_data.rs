@@ -10,11 +10,12 @@ use application::{
     SystemPortError, TrackedUniverse, TransactionRepository, Watchlist, WatchlistRepository,
 };
 use domain::{
-    AdjustmentBasis, CalendarDate, Candle, CandlePeriod, DiscoveryQuota, DiscoverySeed,
-    HoldingEntry, InstrumentId, KnownMarket, Price, PriceAdjustment, QuoteInstrument,
-    RankingCautionFilter, RankingDuration, RankingKind, RankingLimit, RiskDisclosureFact,
-    SectorComposition, SpanSeconds, StockRanking, Symbol, SyncOutcome, TimeInterval, TimeSpan,
-    Timestamp, Transaction, holding_entry,
+    AdjustmentBasis, BenchmarkFreshness, CalendarDate, Candle, CandlePeriod, DiscoveryQuota,
+    DiscoverySeed, HoldingEntry, InstrumentId, KnownMarket, Price, PriceAdjustment,
+    QuoteInstrument, RankingCautionFilter, RankingDuration, RankingKind, RankingLimit,
+    RiskDisclosureFact, SectorComposition, SpanSeconds, StockRanking, Symbol, SyncOutcome,
+    TimeInterval, TimeSpan, Timestamp, Transaction, benchmark_freshness, estimated_entry,
+    holding_entry, latest_settled_date,
 };
 
 use super::{DAY_SECONDS, ProductSignalData, SubmissionLookup, port_unavailable, unavailable};
@@ -113,7 +114,7 @@ where
 
 #[derive(Debug, Clone)]
 pub(super) struct BenchmarkSeries {
-    on: CalendarDate,
+    fetched_for: CalendarDate,
     candles: Arc<[Candle]>,
 }
 
@@ -165,11 +166,13 @@ where
     async fn benchmark(
         &self,
         market: KnownMarket,
+        bars: &[Candle],
         now: Timestamp,
     ) -> Result<Arc<[Candle]>, SystemPortError> {
-        let today = now.offset_calendar_date();
         let mut cache = self.data.benchmarks.lock().await;
-        if let Some(found) = cache.get(&market).filter(|found| found.on == today) {
+        if let Some(found) = cache.get(&market).filter(|found| {
+            benchmark_freshness(found.fetched_for, bars) == BenchmarkFreshness::Current
+        }) {
             return Ok(Arc::clone(&found.candles));
         }
         let symbol = Symbol::try_new(benchmark_symbol(market)).map_err(port_unavailable)?;
@@ -183,10 +186,18 @@ where
             .quote_instrument()
             .map_err(port_unavailable)?;
         let candles: Arc<[Candle]> = Arc::from(self.rule_candles(&quote, now).await?);
+        let latest = [latest_settled_date(bars), latest_settled_date(&candles)]
+            .into_iter()
+            .flatten()
+            .max();
+        let fetched_for = match latest {
+            Some(day) => day,
+            None => now.offset_calendar_date(),
+        };
         let _previous = cache.insert(
             market,
             BenchmarkSeries {
-                on: today,
+                fetched_for,
                 candles: Arc::clone(&candles),
             },
         );
@@ -217,12 +228,11 @@ where
         let rows = self.data.parts.rules.transactions(account).await?;
         let market = held.instrument().market();
         let found = holding_entry(rows.iter(), (&market, quote.symbol()), price);
-        Ok(found.or_else(|| {
-            bars.last().map(|bar| HoldingEntry {
-                date: bar.time().date(),
-                price,
-            })
-        }))
+        if found.is_some() {
+            return Ok(found);
+        }
+        crate::estimate_flow::record_estimate_note("signal_rule_entry", "estimated", 1);
+        Ok(estimated_entry(bars, price))
     }
 
     pub(super) async fn rule_facts(
@@ -238,7 +248,7 @@ where
             .ok_or_else(unavailable)?;
         let quote = master.quote_instrument().map_err(port_unavailable)?;
         let bars = self.rule_candles(&quote, now).await?;
-        let benchmark = match self.benchmark(*quote.market(), now).await {
+        let benchmark = match self.benchmark(*quote.market(), &bars, now).await {
             Ok(found) => found.to_vec(),
             Err(_error) => Vec::new(),
         };

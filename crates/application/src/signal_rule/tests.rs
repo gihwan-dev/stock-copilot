@@ -45,7 +45,7 @@ fn instrument(text: &str) -> InstrumentId {
 }
 
 #[test]
-fn breached_stop_or_met_buy_routes_to_estimate() {
+fn breached_stop_routes_to_stop_and_met_buy_to_estimate() {
     let breached = RuleJudgement::from_parts(
         BuyRuleVerdict::Unmet,
         Vec::new(),
@@ -61,7 +61,7 @@ fn breached_stop_or_met_buy_routes_to_estimate() {
         Vec::new(),
         StopJudgement::Holding(line()),
     );
-    assert_eq!(judgment_route(&breached), JudgmentRoute::Estimate);
+    assert_eq!(judgment_route(&breached), JudgmentRoute::Stop);
     assert_eq!(judgment_route(&bought), JudgmentRoute::Estimate);
     assert_eq!(judgment_route(&quiet), JudgmentRoute::Reevaluate);
 }
@@ -114,14 +114,16 @@ impl SignalJudgmentData for Fixed {
 }
 
 #[test]
-fn targets_without_a_trigger_or_with_missing_facts_are_reevaluated() {
+fn targets_without_a_trigger_are_reevaluated_and_missing_facts_stay_unjudged() {
     let plan = block_on(PlanSignalJudgment { data: &Fixed }.execute(KnownMarket::Kr, now()))
         .expect("계획");
     assert_eq!(
         plan,
         SignalJudgmentPlan {
+            stops: Vec::new(),
             estimate: Vec::new(),
-            reevaluate: vec![instrument("quiet"), instrument("broken")],
+            reevaluate: vec![instrument("quiet")],
+            unjudged: vec![instrument("broken")],
         }
     );
 }

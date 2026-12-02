@@ -432,10 +432,11 @@ mod signal_timing;
 pub use signal_timing::SignalTiming;
 mod rule_signal;
 pub use rule_signal::{
-    BuyConditionKind, BuyRuleInputs, BuyRuleReport, BuyRuleVerdict, ConditionCheck,
-    ConditionOutcome, HoldingEntry, RiskDisclosureFact, RuleJudgement, RuleShortfall, SignalRule,
-    StopJudgement, TrailingStopLine, TrailingStopOutcome, VolumeOutcome, assess_buy_rule,
-    assess_trailing_stop, holding_entry,
+    BenchmarkFreshness, BuyConditionKind, BuyRuleInputs, BuyRuleReport, BuyRuleVerdict,
+    ConditionCheck, ConditionOutcome, HoldingEntry, RiskDisclosureFact, RuleJudgement,
+    RuleShortfall, SignalRule, StopJudgement, TrailingStopLine, TrailingStopOutcome, VolumeOutcome,
+    assess_buy_rule, assess_trailing_stop, benchmark_freshness, estimated_entry, holding_entry,
+    latest_settled_date,
 };
 
 mod performance;
