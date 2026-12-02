@@ -14,6 +14,8 @@ const jobOfKind = {
 
 const briefingJobs: readonly DataJob[] = Object.values(jobOfKind);
 
+export const briefingJob = (kind: BriefingKind): DataJob => jobOfKind[kind];
+
 export type ActivityScope = BriefingKind | "any";
 
 export const briefingActivity = (

@@ -167,6 +167,10 @@ export const commands = {
     typedError<UiInstrumentsView_Serialize, IpcError>(
       __TAURI_INVOKE("get_instruments", { request }),
     ),
+  getEstimateActivity: (request: GetEstimateActivityRequest) =>
+    typedError<UiEstimateActivityView, IpcError>(
+      __TAURI_INVOKE("get_estimate_activity", { request }),
+    ),
   getInstrumentDetail: (request: InstrumentRequest) =>
     typedError<UiInstrumentDetail_Serialize, IpcError>(
       __TAURI_INVOKE("get_instrument_detail", { request }),
@@ -175,9 +179,17 @@ export const commands = {
     typedError<UiWatchlistChange_Serialize, IpcError>(
       __TAURI_INVOKE("add_watchlist", { request }),
     ),
+  runInstrumentEstimate: (request: RunInstrumentEstimateRequest) =>
+    typedError<UiInstrumentRunReceipt, IpcError>(
+      __TAURI_INVOKE("run_instrument_estimate", { request }),
+    ),
   removeWatchlist: (request: InstrumentRequest) =>
     typedError<UiWatchlistChange_Serialize, IpcError>(
       __TAURI_INVOKE("remove_watchlist", { request }),
+    ),
+  cancelInstrumentEstimate: (request: CancelInstrumentEstimateRequest) =>
+    typedError<UiInstrumentCancelReceipt, IpcError>(
+      __TAURI_INVOKE("cancel_instrument_estimate", { request }),
     ),
   getThesis: (request: GetThesisRequest) =>
     typedError<UiThesisView_Serialize, IpcError>(
@@ -304,6 +316,10 @@ export type CancelChatTurnResponse = {
 
 export type CancelDataJobRequest = {
   job: UiDataJob;
+};
+
+export type CancelInstrumentEstimateRequest = {
+  symbol: string;
 };
 
 export type CancelOutcomeDto = "Signaled" | "NotRunning";
@@ -736,6 +752,8 @@ export type DashboardResearch_Serialize = {
 
 export type DataStatusScope = "current";
 
+export type EstimateActivityScope = "current";
+
 export type GetBriefingsRequest = {
   scope: BriefingsScope;
 };
@@ -761,6 +779,10 @@ export type GetChatHistoryResponse_Serialize = {
 
 export type GetDataStatusRequest = {
   scope: DataStatusScope;
+};
+
+export type GetEstimateActivityRequest = {
+  scope: EstimateActivityScope;
 };
 
 export type GetInstrumentsRequest = {
@@ -981,6 +1003,10 @@ export type RiskSettingsScope = "current";
 
 export type RunDataJobRequest = {
   job: UiDataJob;
+};
+
+export type RunInstrumentEstimateRequest = {
+  symbol: string;
 };
 
 export type SaveInvestorProfileRequest = {
@@ -1228,6 +1254,7 @@ export type UiAiSettings_Deserialize = {
   budget_percent: UiBudgetPercent;
   usage_percent?: string | null;
   claude_config_dir?: string | null;
+  model_notice?: UiModelNotice | null;
 };
 
 export type UiAiSettings_Serialize = {
@@ -1235,6 +1262,7 @@ export type UiAiSettings_Serialize = {
   budget_percent: UiBudgetPercent;
   usage_percent: string | null;
   claude_config_dir: string | null;
+  model_notice?: UiModelNotice;
 };
 
 export type UiAiTask =
@@ -1517,6 +1545,26 @@ export type UiDisclosureRoutes = {
 };
 
 export type UiDisclosureSource = "Kind" | "Dart" | "SecEdgar";
+
+export type UiEstimateActivity =
+  | "queued"
+  | "waiting-busy"
+  | "waiting-limit"
+  | "waiting-unavailable"
+  | "running"
+  | "updated"
+  | "skipped"
+  | "failed";
+
+export type UiEstimateActivityRow = {
+  symbol: string;
+  activity: UiEstimateActivity;
+};
+
+export type UiEstimateActivityView = {
+  instruments: UiEstimateActivityRow[];
+  manual_run: UiManualRun;
+};
 
 export type UiEvent =
   | "PortfolioSyncRecorded"
@@ -2406,6 +2454,11 @@ export type UiInformationSource =
   | ({ News: UiNewsSource } & { Disclosure?: never })
   | ({ Disclosure: UiDisclosureSource } & { News?: never });
 
+export type UiInstrumentCancelReceipt = {
+  symbol: string;
+  outcome: UiManualCancelOutcome;
+};
+
 export type UiInstrumentCandle = {
   date: string;
   open: string;
@@ -2479,6 +2532,11 @@ export type UiInstrumentRow_Serialize = {
   name: string;
   origin: UiInstrumentOrigin;
   today: UiDailyChange | null;
+};
+
+export type UiInstrumentRunReceipt = {
+  symbol: string;
+  outcome: UiManualRunOutcome;
 };
 
 export type UiInstrumentSearch = {
@@ -2592,6 +2650,8 @@ export type UiManualRunReceipt = {
 export type UiMarket = "Kr" | "Us";
 
 export type UiMarketState = "open" | "closed";
+
+export type UiModelNotice = "moved" | "refused";
 
 export type UiMoney = {
   amount: string;
@@ -3064,12 +3124,14 @@ export type UiStatusView_Deserialize = {
   ai_runtime: UiAiRuntime;
   ai_resumes_at?: string | null;
   sources: UiSourceStatus_Deserialize[];
+  web_model?: UiWebModel | null;
 };
 
 export type UiStatusView_Serialize = {
   ai_runtime: UiAiRuntime;
   ai_resumes_at: string | null;
   sources: UiSourceStatus_Serialize[];
+  web_model?: UiWebModel;
 };
 
 export type UiSwitch = "off" | "on";
@@ -3317,6 +3379,8 @@ export type UiWatchlistRejection =
   | "inactive-instrument"
   | "capacity-exceeded"
   | "not-in-watchlist";
+
+export type UiWebModel = "blocked" | "retrying" | "needs-key";
 
 export type UiWeightLevel = "normal" | "warning" | "over-cap";
 

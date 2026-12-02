@@ -1,13 +1,15 @@
 import type { ReactElement } from "react";
 import { Card, Section, Skeleton, Stack, Text } from "../../../shared/ds";
+import type { AiSettings } from "../../../shared/ipc";
 import type { UiText } from "../../../shared/lib";
 import { aiText } from "../messages";
 import {
   useAiSaver,
   useAiSettings,
   useJobSaver,
+  storedModelNotice,
   useScheduledJobs,
-  type SaveState,
+  type AiSaveNotice,
 } from "../model";
 import { BudgetCard } from "./BudgetCard";
 import { useAiClient } from "./client";
@@ -16,7 +18,7 @@ import { JobsCard } from "./JobsCard";
 import { ModelsCard } from "./ModelsCard";
 import { PrivacyCard } from "./PrivacyCard";
 
-const saveText = (state: SaveState): UiText | undefined => {
+const saveText = (state: AiSaveNotice): UiText | undefined => {
   switch (state) {
     case "idle":
     case "pending":
@@ -25,18 +27,31 @@ const saveText = (state: SaveState): UiText | undefined => {
       return aiText("ai.saved", "ko");
     case "failed":
       return aiText("ai.saveFailed", "ko");
+    case "model-refused":
+      return aiText("ai.modelRefused", "ko");
+    case "save-blocked":
+      return aiText("ai.saveBlocked", "ko");
   }
 };
 
-const Notice = (props: { readonly state: SaveState }): ReactElement | null => {
+const Notice = (props: {
+  readonly state: AiSaveNotice;
+}): ReactElement | null => {
   const sentence = saveText(props.state);
   if (sentence === undefined) return null;
   return (
-    <Text tone={props.state === "failed" ? "alert" : "ink-muted"}>
+    <Text tone={props.state === "saved" ? "ink-muted" : "alert"}>
       {sentence}
     </Text>
   );
 };
+
+const MovedNotice = (props: {
+  readonly settings: AiSettings;
+}): ReactElement | null =>
+  storedModelNotice(props.settings) === "moved" ? (
+    <Text tone="alert">{aiText("ai.modelMoved", "ko")}</Text>
+  ) : null;
 
 const Loading = (): ReactElement => (
   <Card title={aiText("ai.loading", "ko")}>
@@ -60,7 +75,8 @@ const AiCards = (): ReactElement => {
     case "ready":
       return (
         <Stack gap="space-6">
-          <Notice state={saver.state} />
+          <Notice state={saver.notice} />
+          <MovedNotice settings={view.data} />
           <ModelsCard settings={view.data} save={saver.save} />
           <BudgetCard settings={view.data} save={saver.save} />
           <ConfigCard settings={view.data} save={saver.save} />

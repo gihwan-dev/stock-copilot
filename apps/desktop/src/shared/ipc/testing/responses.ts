@@ -4,6 +4,7 @@ export const responses = {
   backupNow: { status: "backed-up" },
   cancelChatTurn: { outcome: "NotRunning", turn_id: "turn-1" },
   cancelDataJob: { job: "estimates", outcome: "cancelled" },
+  cancelInstrumentEstimate: { outcome: "cancelled", symbol: "005930" },
   checkTossConnection: { state: "connected" },
   copyText: { status: "copied" },
   createChatSession: { session_id: "session-new", title: null },
@@ -175,6 +176,16 @@ export const responses = {
       },
       { job: "backup", last_run: null, last_success: null, next_run: null },
     ],
+  },
+  getEstimateActivity: {
+    instruments: [
+      { activity: "running", symbol: "000660" },
+      { activity: "updated", symbol: "005930" },
+      { activity: "queued", symbol: "AAPL" },
+      { activity: "failed", symbol: "MSFT" },
+      { activity: "skipped", symbol: "NVDA" },
+    ],
+    manual_run: "available",
   },
   getInstrumentDetail: {
     candles: [
@@ -573,6 +584,7 @@ export const responses = {
     turn_id: "turn-1",
   },
   runDataJob: { job: "estimates", outcome: "accepted" },
+  runInstrumentEstimate: { outcome: "accepted", symbol: "005930" },
   saveInvestorProfile: { kind: "declined", rejection: "none" },
   saveOrderSettings: { kind: "unavailable", rejection: "none" },
   searchInstruments: {
