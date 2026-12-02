@@ -63,8 +63,7 @@ mod tests {
             getrandom::fill(&mut raw).expect("임시 폴더 난수");
             let hex = format!("{:08x}", u32::from_be_bytes(raw));
             let canonical_tmp = testkit::canonical_temp_dir().expect("임시 루트 정규화");
-            let initial: String = tag.chars().take(1).collect();
-            let path = canonical_tmp.join(format!("{initial}{hex}"));
+            let path = canonical_tmp.join(format!("{tag}{hex}"));
             DirBuilder::new()
                 .mode(0o700_u32)
                 .create(&path)
