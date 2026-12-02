@@ -78,3 +78,30 @@ finding = "test-diff:modified:broker-toss quotes_candles::review2_outside_rows_k
 decision = "approved"
 reason = "real Toss daily candles are stamped at session time (KST 14:00); a non-midnight daily timestamp is now normalized to its local day, so the unreadable-time case uses a malformed timestamp instead; user-approved protected change, reviewed by the main agent"
 assertion_change = true
+
+[[approval]]
+task = "CI-GREEN"
+path = "crates/mcp-server/tests/server_security.rs"
+before_sha256 = "27125540e7fc66dc550c762203881d88422705a863604a1330eaf51ea6b6f970"
+after_sha256 = "11805e22146ac2e6b4e961d6dd80ff3639d7b326b52676266fa1ccf616fdb9fa"
+finding = "test-diff:modified:mcp-server::server_security tests::socket_refuses_symlink_base_and_oversized_paths"
+decision = "approved"
+reason = "the macOS temp root is 57 bytes, so the symlink folder name made the socket path exceed the 103-byte limit before the symlink check ran; only the folder name is shortened; user-approved protected change"
+
+[[approval]]
+task = "CI-GREEN"
+path = "crates/mcp-server/tests/tool_framework.rs"
+before_sha256 = "11840e8264262b0084dfb04452afc3fa565f474bdac591c93df655fb003aca83"
+after_sha256 = "8dd9cff4d45d900dc1e7e88c654482bd7cecc45a90ff0b24748672013bcb6e73"
+finding = "test-diff:modified:mcp-server::tool_framework tests::ledger_failure_fails_closed_with_ledger_unavailable"
+decision = "approved"
+reason = "the macOS temp root is 57 bytes, so the base folder tag made the socket path exceed the 103-byte limit; only the tag is shortened; user-approved protected change"
+
+[[approval]]
+task = "CI-GREEN"
+path = "crates/mcp-server/tests/tool_framework.rs"
+before_sha256 = "11840e8264262b0084dfb04452afc3fa565f474bdac591c93df655fb003aca83"
+after_sha256 = "8dd9cff4d45d900dc1e7e88c654482bd7cecc45a90ff0b24748672013bcb6e73"
+finding = "test-diff:modified:mcp-server::tool_framework tests::unconfigured_ledger_fails_closed_with_ledger_unavailable"
+decision = "approved"
+reason = "the macOS temp root is 57 bytes, so the base folder tag made the socket path exceed the 103-byte limit; only the tag is shortened; user-approved protected change"

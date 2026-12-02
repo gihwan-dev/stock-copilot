@@ -7,24 +7,27 @@ use application::{
 };
 use domain::UntrustedText;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, DirBuilder};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, RwLock, RwLockWriteGuard, mpsc};
 
 pub const CODEX_ALLOWED_ENV_KEYS: [&str; 3] = ["HOME", "PATH", "USER"];
 pub const CODEX_FORBIDDEN_ENV_KEYS: [&str; 2] = ["OPENAI_API_KEY", "CODEX_API_KEY"];
 const MCP_TOKEN_ENV_KEY: &str = "STOCK_MCP_TOKEN";
 const CODEX_HOME_ENV_KEY: &str = "CODEX_HOME";
 const MAX_LINE_BYTES: usize = 1_048_576_usize;
-const STOP_GRACE_STEPS: u32 = 200_u32;
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 const STREAM_IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
+
+#[cfg(test)]
+mod lifecycle_tests;
 
 static WORKSPACE_SEQUENCE: AtomicU64 = AtomicU64::new(1_u64);
 
@@ -344,12 +347,179 @@ impl CodexProviderConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopRequest {
+    NotRequested,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lifecycle {
+    Running(StopRequest),
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SignalOutcome {
+    Sent,
+    NotSent,
+}
+
+struct RunProcess {
+    pgid: u32,
+    lifecycle: RwLock<Lifecycle>,
+}
+
+impl RunProcess {
+    fn new(pgid: u32) -> Arc<Self> {
+        Arc::new(Self {
+            pgid,
+            lifecycle: RwLock::new(Lifecycle::Running(StopRequest::NotRequested)),
+        })
+    }
+
+    fn lifecycle(&self) -> RwLockWriteGuard<'_, Lifecycle> {
+        match self.lifecycle.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn kill(&self) -> SignalOutcome {
+        let lifecycle = self.lifecycle();
+        match *lifecycle {
+            Lifecycle::Running(_) => {
+                send_signal(self.pgid, "KILL");
+                SignalOutcome::Sent
+            }
+            Lifecycle::Closed => SignalOutcome::NotSent,
+        }
+    }
+
+    fn interrupt(&self) -> SignalOutcome {
+        let mut lifecycle = self.lifecycle();
+        match *lifecycle {
+            Lifecycle::Running(_) => {
+                *lifecycle = Lifecycle::Running(StopRequest::Interrupted);
+                send_signal(self.pgid, "KILL");
+                SignalOutcome::Sent
+            }
+            Lifecycle::Closed => SignalOutcome::NotSent,
+        }
+    }
+
+    fn close(&self) -> StopRequest {
+        let mut lifecycle = self.lifecycle();
+        match *lifecycle {
+            Lifecycle::Running(stop) => {
+                send_signal(self.pgid, "KILL");
+                *lifecycle = Lifecycle::Closed;
+                stop
+            }
+            Lifecycle::Closed => StopRequest::NotRequested,
+        }
+    }
+
+    fn reap(&self, child: &mut Child) -> StopRequest {
+        let stop = self.close();
+        match child.kill() {
+            Ok(()) | Err(_) => {}
+        }
+        match child.wait() {
+            Ok(_) | Err(_) => {}
+        }
+        stop
+    }
+}
+
+#[derive(Clone, Default)]
+struct ActiveRuns(Arc<RwLock<BTreeMap<String, Arc<RunProcess>>>>);
+
+impl fmt::Debug for ActiveRuns {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ActiveRuns")
+    }
+}
+
+impl ActiveRuns {
+    fn runs(&self) -> RwLockWriteGuard<'_, BTreeMap<String, Arc<RunProcess>>> {
+        match self.0.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn register(&self, run: &AiRunId, process: &Arc<RunProcess>) -> Registration {
+        let _previous = self
+            .runs()
+            .insert(String::from(run.as_str()), Arc::clone(process));
+        Registration {
+            runs: self.clone(),
+            run: String::from(run.as_str()),
+        }
+    }
+
+    fn find(&self, run: &AiRunId) -> Option<Arc<RunProcess>> {
+        self.runs().get(run.as_str()).cloned()
+    }
+
+    fn interrupt(&self, run: &AiRunId) -> SignalOutcome {
+        match self.find(run) {
+            Some(process) => process.interrupt(),
+            None => SignalOutcome::NotSent,
+        }
+    }
+}
+
+struct Registration {
+    runs: ActiveRuns,
+    run: String,
+}
+
+impl Registration {
+    fn release(&self, process: &Arc<RunProcess>) {
+        let mut runs = self.runs.runs();
+        if runs
+            .get(&self.run)
+            .is_some_and(|current| Arc::ptr_eq(current, process))
+        {
+            let _released = runs.remove(&self.run);
+        }
+    }
+}
+
+struct RunGuard {
+    child: Child,
+    process: Arc<RunProcess>,
+    registration: Option<Registration>,
+    work_dir: PathBuf,
+}
+
+impl RunGuard {
+    fn finish(&mut self) -> StopRequest {
+        if let Some(registration) = &self.registration {
+            registration.release(&self.process);
+        }
+        let stop = self.process.reap(&mut self.child);
+        remove_dir(&self.work_dir);
+        stop
+    }
+}
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        let _stop = self.finish();
+    }
+}
+
 #[derive(Debug)]
 pub struct CodexProvider {
     config: CodexProviderConfig,
+    active: ActiveRuns,
 }
 
 struct StartRequest {
+    run: Option<AiRunId>,
     kind: RunKind,
     model: ModelName,
     effort: ReasoningEffort,
@@ -359,8 +529,11 @@ struct StartRequest {
 
 impl CodexProvider {
     #[must_use]
-    pub const fn new(config: CodexProviderConfig) -> Self {
-        Self { config }
+    pub fn new(config: CodexProviderConfig) -> Self {
+        Self {
+            config,
+            active: ActiveRuns::default(),
+        }
     }
 
     #[must_use]
@@ -379,6 +552,7 @@ impl CodexProvider {
         };
         let model = self.config.resolve_model(spec.model());
         std::future::ready(self.start(StartRequest {
+            run: Some(spec.id().clone()),
             kind: spec.kind(),
             model,
             effort: spec.effort(),
@@ -396,6 +570,7 @@ impl CodexProvider {
     ) -> impl Future<Output = Result<CodexEventStream, InformationError>> + Send {
         let model = self.config.resolve_model(spec.model());
         std::future::ready(self.start(StartRequest {
+            run: Some(spec.id().clone()),
             kind: spec.kind(),
             model,
             effort: spec.effort(),
@@ -417,6 +592,7 @@ impl CodexProvider {
         attachment: Option<CodexMcpAttachment>,
     ) -> Result<IsolationCheck, InformationError> {
         let mut stream = self.start(StartRequest {
+            run: None,
             kind,
             model: self.config.model.clone(),
             effort: ReasoningEffort::Default,
@@ -461,6 +637,31 @@ impl CodexProvider {
         Ok(command)
     }
 
+    fn reader_session(
+        &self,
+        request: StartRequest,
+        work_dir: &Path,
+        tx: mpsc::SyncSender<ReaderMessage>,
+    ) -> ReaderSession {
+        let mcp_override = request
+            .attachment
+            .as_ref()
+            .map(|item| &item.mcp_server_config);
+        let thread_start =
+            self.config
+                .thread_start_request(request.kind, work_dir, &request.model, mcp_override);
+        ReaderSession {
+            decoder: CodexAppServerDecoder::new(self.config.expectation_for(request.kind)),
+            initialize_handshake: self.config.initialize_handshake,
+            thread_start,
+            prompt: request.prompt,
+            model: request.model,
+            effort: request.effort,
+            turn: TurnProgress::NotAsked,
+            tx,
+        }
+    }
+
     fn start(&self, mut request: StartRequest) -> Result<CodexEventStream, InformationError> {
         if self.config.activation == CodexActivation::LockedUntilS09
             || self.config.host_env.api_key == CodexApiKeyEnv::Present
@@ -474,50 +675,44 @@ impl CodexProvider {
             remove_dir(&work_dir);
             return Err(unavailable());
         };
-        let Ok(mut child) = command.spawn() else {
+        let Ok(child) = command.spawn() else {
             remove_dir(&work_dir);
             return Err(unavailable());
         };
-        let pgid = child.id();
+        let pid = child.id();
+        let process = RunProcess::new(pid);
+        let mut guard = RunGuard {
+            child,
+            process: Arc::clone(&process),
+            registration: None,
+            work_dir,
+        };
         if let Some(notice) = request
             .attachment
             .as_mut()
             .and_then(CodexMcpAttachment::take_notice)
         {
-            notice.notify(ProcessId::try_new(pgid).ok());
+            notice.notify(ProcessId::try_new(pid).ok());
         }
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            kill_group(&mut child);
-            remove_dir(&work_dir);
+        let (Some(stdin), Some(stdout)) = (guard.child.stdin.take(), guard.child.stdout.take())
+        else {
             return Err(unavailable());
         };
-        let mcp_override = request
-            .attachment
+        guard.registration = request
+            .run
             .as_ref()
-            .map(|item| &item.mcp_server_config);
-        let thread_start =
-            self.config
-                .thread_start_request(request.kind, &work_dir, &request.model, mcp_override);
+            .map(|run| self.active.register(run, &process));
         let (tx, rx) = mpsc::sync_channel(64_usize);
-        let session = ReaderSession {
-            decoder: CodexAppServerDecoder::new(self.config.expectation_for(request.kind)),
-            initialize_handshake: self.config.initialize_handshake,
-            thread_start,
-            prompt: request.prompt,
-            model: request.model,
-            effort: request.effort,
-            tx,
-        };
+        let session = self.reader_session(request, &guard.work_dir, tx);
         let thread = std::thread::Builder::new()
             .name(String::from("codex-app-server-reader"))
-            .spawn(move || finish_session(session, stdin, stdout, &mut child, &work_dir));
+            .spawn(move || finish_session(session, stdin, stdout, guard));
         if thread.is_err() {
-            send_signal(pgid, "KILL");
             return Err(unavailable());
         }
         Ok(CodexEventStream {
             rx,
-            pgid,
+            process,
             closed: StreamClosed::No,
         })
     }
@@ -536,6 +731,7 @@ impl AiProvider for CodexProvider {
         };
         let model = self.config.resolve_model(spec.model());
         std::future::ready(self.start(StartRequest {
+            run: Some(spec.id().clone()),
             kind: spec.kind(),
             model,
             effort: spec.effort(),
@@ -552,6 +748,7 @@ impl AiProvider for CodexProvider {
     ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
         let model = self.config.resolve_model(spec.model());
         std::future::ready(self.start(StartRequest {
+            run: Some(spec.id().clone()),
             kind: spec.kind(),
             model,
             effort: spec.effort(),
@@ -566,8 +763,9 @@ impl AiProvider for CodexProvider {
 
     fn interrupt(
         &self,
-        _run: &AiRunId,
+        run: &AiRunId,
     ) -> impl Future<Output = Result<(), InformationError>> + Send {
+        let _outcome = self.active.interrupt(run);
         std::future::ready(Ok(()))
     }
 
@@ -594,7 +792,7 @@ enum ReaderMessage {
 
 pub struct CodexEventStream {
     rx: mpsc::Receiver<ReaderMessage>,
-    pgid: u32,
+    process: Arc<RunProcess>,
     closed: StreamClosed,
 }
 
@@ -608,9 +806,7 @@ impl fmt::Debug for CodexEventStream {
 
 impl Drop for CodexEventStream {
     fn drop(&mut self) {
-        if self.closed == StreamClosed::No {
-            send_signal(self.pgid, "KILL");
-        }
+        let _outcome = self.stop_if_open();
     }
 }
 
@@ -621,6 +817,16 @@ impl AiEventStream for CodexEventStream {
 }
 
 impl CodexEventStream {
+    fn stop_if_open(&mut self) -> SignalOutcome {
+        match self.closed {
+            StreamClosed::No => {
+                self.closed = StreamClosed::Yes;
+                self.process.kill()
+            }
+            StreamClosed::Yes => SignalOutcome::NotSent,
+        }
+    }
+
     fn next_now(&mut self) -> Result<Option<AiEvent>, InformationError> {
         if self.closed == StreamClosed::Yes {
             return Ok(None);
@@ -636,8 +842,7 @@ impl CodexEventStream {
                 Err(error)
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.closed = StreamClosed::Yes;
-                send_signal(self.pgid, "KILL");
+                let _outcome = self.stop_if_open();
                 Err(InformationError::Unavailable(ResetTime::NotProvided))
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -655,7 +860,15 @@ struct ReaderSession {
     prompt: Option<String>,
     model: ModelName,
     effort: ReasoningEffort,
+    turn: TurnProgress,
     tx: mpsc::SyncSender<ReaderMessage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnProgress {
+    NotAsked,
+    Asked,
+    Completed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -668,7 +881,34 @@ enum Phase {
 enum LineStep {
     Continue,
     Stop(Option<InformationError>),
+    OutputEnded(Option<InformationError>),
     ReceiverGone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CliOutput {
+    Open,
+    Ended,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnRequest {
+    Written,
+    NothingToAsk,
+    WriteFailed,
+}
+
+struct SessionEnd {
+    sender: mpsc::SyncSender<ReaderMessage>,
+    last: Option<ReaderMessage>,
+    output: CliOutput,
+}
+
+const fn last_message(failure: Option<InformationError>) -> ReaderMessage {
+    match failure {
+        Some(error) => ReaderMessage::Failed(error),
+        None => ReaderMessage::End,
+    }
 }
 
 const fn isolation_of(event: &AiEvent) -> Option<IsolationCheck> {
@@ -696,11 +936,7 @@ const fn unavailable() -> InformationError {
 }
 
 impl ReaderSession {
-    fn run(
-        mut self,
-        stdin: ChildStdin,
-        stdout: std::process::ChildStdout,
-    ) -> (mpsc::SyncSender<ReaderMessage>, Option<ReaderMessage>) {
+    fn run(mut self, stdin: ChildStdin, reader: &mut BufReader<ChildStdout>) -> SessionEnd {
         let mut held = Some(stdin);
         let mut opening = Vec::new();
         if self.initialize_handshake {
@@ -720,40 +956,56 @@ impl ReaderSession {
             .iter()
             .any(|request| write_request(held.as_mut(), request).is_err())
         {
-            return (self.tx, Some(ReaderMessage::Failed(unavailable())));
+            return SessionEnd {
+                sender: self.tx,
+                last: Some(ReaderMessage::Failed(unavailable())),
+                output: CliOutput::Open,
+            };
         }
         let mut phase = Phase::AwaitingIsolation;
-        let mut reader = BufReader::new(stdout);
         loop {
-            let step = self.read_one(&mut reader, &mut phase, &mut held);
+            let step = self.read_one(reader, &mut phase, &mut held);
             match step {
                 LineStep::Continue => {}
                 LineStep::Stop(failure) => {
-                    let message = match failure {
-                        Some(error) => ReaderMessage::Failed(error),
-                        None => ReaderMessage::End,
+                    return SessionEnd {
+                        sender: self.tx,
+                        last: Some(last_message(failure)),
+                        output: CliOutput::Open,
                     };
-                    return (self.tx, Some(message));
                 }
-                LineStep::ReceiverGone => return (self.tx, None),
+                LineStep::OutputEnded(failure) => {
+                    return SessionEnd {
+                        sender: self.tx,
+                        last: Some(last_message(failure)),
+                        output: CliOutput::Ended,
+                    };
+                }
+                LineStep::ReceiverGone => {
+                    return SessionEnd {
+                        sender: self.tx,
+                        last: None,
+                        output: CliOutput::Open,
+                    };
+                }
             }
         }
     }
 
     fn read_one(
         &mut self,
-        reader: &mut BufReader<std::process::ChildStdout>,
+        reader: &mut BufReader<ChildStdout>,
         phase: &mut Phase,
         held: &mut Option<ChildStdin>,
     ) -> LineStep {
         let mut line = String::new();
         match reader.read_line(&mut line) {
             Ok(0_usize) => {
-                return LineStep::Stop(self.decoder.clone().finish().err().map(|_e| invalid()));
+                return LineStep::OutputEnded(self.failure_at_end_of_output());
             }
             Ok(_) if line.len() > MAX_LINE_BYTES => return LineStep::Stop(Some(invalid())),
             Ok(_) => {}
-            Err(_error) => return LineStep::Stop(Some(unavailable())),
+            Err(_error) => return LineStep::OutputEnded(Some(unavailable())),
         }
         let Ok(events) = self.decoder.decode_line(&line) else {
             return LineStep::Stop(Some(invalid()));
@@ -765,9 +1017,17 @@ impl ReaderSession {
             }
         }
         if is_turn_completed(&line) {
+            self.turn = TurnProgress::Completed;
             *held = None;
         }
         LineStep::Continue
+    }
+
+    fn failure_at_end_of_output(&self) -> Option<InformationError> {
+        match (self.decoder.clone().finish(), self.turn) {
+            (Err(_), _) | (Ok(()), TurnProgress::Asked) => Some(invalid()),
+            (Ok(()), TurnProgress::NotAsked | TurnProgress::Completed) => None,
+        }
     }
 
     fn forward(
@@ -783,10 +1043,13 @@ impl ReaderSession {
         match (*phase, isolation) {
             (Phase::AwaitingIsolation, Some(IsolationCheck::Passed)) => {
                 *phase = Phase::Streaming;
-                if self.send_turn(held) {
-                    LineStep::Continue
-                } else {
-                    LineStep::Stop(None)
+                match self.send_turn(held) {
+                    TurnRequest::Written => {
+                        self.turn = TurnProgress::Asked;
+                        LineStep::Continue
+                    }
+                    TurnRequest::NothingToAsk => LineStep::Stop(None),
+                    TurnRequest::WriteFailed => LineStep::Stop(Some(invalid())),
                 }
             }
             (_, Some(IsolationCheck::Rejected(_))) => LineStep::Stop(None),
@@ -794,9 +1057,9 @@ impl ReaderSession {
         }
     }
 
-    fn send_turn(&mut self, held: &mut Option<ChildStdin>) -> bool {
+    fn send_turn(&mut self, held: &mut Option<ChildStdin>) -> TurnRequest {
         let Some(prompt) = self.prompt.take() else {
-            return false;
+            return TurnRequest::NothingToAsk;
         };
         let mut params = serde_json::Map::new();
         params.insert(
@@ -819,7 +1082,10 @@ impl ReaderSession {
             "method": "turn/start",
             "params": Value::Object(params)
         });
-        write_request(held.as_mut(), &request).is_ok()
+        match write_request(held.as_mut(), &request) {
+            Ok(()) => TurnRequest::Written,
+            Err(_error) => TurnRequest::WriteFailed,
+        }
     }
 }
 
@@ -877,47 +1143,53 @@ fn remove_dir(dir: &Path) {
     }
 }
 
+fn closing_message(stop: StopRequest, last: Option<ReaderMessage>) -> Option<ReaderMessage> {
+    match stop {
+        StopRequest::NotRequested => last,
+        StopRequest::Interrupted => last.map(|_ended| ReaderMessage::End),
+    }
+}
+
 fn finish_session(
     session: ReaderSession,
     stdin: ChildStdin,
-    stdout: std::process::ChildStdout,
-    child: &mut Child,
-    work_dir: &Path,
+    stdout: ChildStdout,
+    mut guard: RunGuard,
 ) {
-    let (sender, last) = session.run(stdin, stdout);
-    stop_child(child);
-    remove_dir(work_dir);
-    if let Some(message) = last {
-        match sender.send(message) {
+    let mut reader = BufReader::new(stdout);
+    let ended = session.run(stdin, &mut reader);
+    match ended.output {
+        CliOutput::Open => await_exit(reader),
+        CliOutput::Ended => {}
+    }
+    let stop = guard.finish();
+    if let Some(message) = closing_message(stop, ended.last) {
+        match ended.sender.send(message) {
             Ok(()) | Err(_) => {}
         }
     }
 }
 
-fn stop_child(child: &mut Child) {
-    let (_keep, pause) = mpsc::channel::<()>();
-    for _attempt in 0_u32..STOP_GRACE_STEPS {
-        match child.try_wait() {
-            Ok(Some(_status)) => {
-                send_signal(child.id(), "KILL");
-                return;
+fn await_exit(mut reader: BufReader<ChildStdout>) {
+    let (done, finished) = mpsc::channel::<()>();
+    let drain = std::thread::Builder::new()
+        .name(String::from("codex-app-server-drain"))
+        .spawn(move || {
+            let mut sink = [0_u8; 4096];
+            loop {
+                match reader.read(&mut sink) {
+                    Ok(0_usize) | Err(_) => break,
+                    Ok(_) => {}
+                }
             }
-            Ok(None) => match pause.recv_timeout(std::time::Duration::from_millis(10)) {
+            match done.send(()) {
                 Ok(()) | Err(_) => {}
-            },
-            Err(_error) => break,
+            }
+        });
+    if drain.is_ok() {
+        match finished.recv_timeout(STOP_GRACE) {
+            Ok(()) | Err(_) => {}
         }
-    }
-    kill_group(child);
-}
-
-fn kill_group(child: &mut Child) {
-    send_signal(child.id(), "KILL");
-    match child.kill() {
-        Ok(()) | Err(_) => {}
-    }
-    match child.wait() {
-        Ok(_) | Err(_) => {}
     }
 }
 
