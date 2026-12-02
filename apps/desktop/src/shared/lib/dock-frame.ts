@@ -69,10 +69,10 @@ export const frameFollow = (
   lead: Readonly<TabSetNode>,
 ): (() => Action | undefined) => {
   const layoutId = lead.getLayoutId();
-  const carried = tabsIn(lead);
+  const carried = [...lead.getChildren()];
   const rest = frameGroups(model, lead)
     .filter((group) => group !== lead)
-    .flatMap(tabsIn);
+    .flatMap((group) => group.getChildren());
   const beside =
     lead.getParent()?.getOrientation() === Orientation.VERT
       ? DockLocation.BOTTOM
@@ -84,11 +84,11 @@ export const frameFollow = (
       return undefined;
     if (home === lead)
       return Actions.dockFloatToLayout(layoutId, lead.getId(), beside, -1);
-    const after = home.getChildren().findIndex((tab) => tab === last);
+    const after = home.getChildren().findIndex((child) => child === last);
     return Actions.group(
-      rest.map((tab, order) =>
+      rest.map((child, order) =>
         Actions.moveNode(
-          tab.getId(),
+          child.getId(),
           home.getId(),
           DockLocation.CENTER,
           after + 1 + order,

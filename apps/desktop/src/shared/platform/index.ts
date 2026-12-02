@@ -237,8 +237,8 @@ export const dragFloatGroup: FloatDrag = (drag, event) => {
   const group = dockFloat
     .groups(drag.model)
     .find((candidate) => frame?.contains(candidate.getLayoutRef()) === true);
-  document.addEventListener("dragend", drag.begin(group), { once: true });
   if (drag.layoutHandle.current === null || group === undefined) return;
+  document.addEventListener("dragend", drag.begin(group), { once: true });
   event.stopPropagation();
   drag.layoutHandle.current.moveTabWithDragAndDrop(event.nativeEvent, group);
 };

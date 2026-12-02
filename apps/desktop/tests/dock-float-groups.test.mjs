@@ -87,10 +87,32 @@ const splitFrame = async (page, frame) => {
   );
 };
 
-const run = async (browser, url, offset) => {
+const groupTab = async (page, frame, name) => {
+  await frame
+    .locator(".flexlayout__tab_button", { hasText: name })
+    .first()
+    .click({ button: "right" });
+  await page.getByText("새 그룹에 추가", { exact: true }).first().click();
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(200);
+};
+
+const pills = (page) =>
+  page.evaluate(
+    () =>
+      [...globalThis.document.querySelectorAll(".flexlayout__group_pill")]
+        .length,
+  );
+
+const run = async (browser, url, offset, grouped = "plain") => {
   const { context, page, frame, anchor } = await floatingFrame(browser, url);
   try {
     await splitFrame(page, frame);
+    if (grouped === "grouped") {
+      await groupTab(page, frame, "새 종목 후보");
+      await groupTab(page, frame, "경제와 산업 동향");
+    }
+    const pillsBefore = await pills(page);
     const before = await groups(page);
     const sets = await frame.locator(".flexlayout__tabset").count();
     const target =
@@ -102,7 +124,12 @@ const run = async (browser, url, offset) => {
       frame.locator(".flexlayout__float_window_drag_handle").first(),
       target,
     );
-    return { before, sets, after: await groups(page) };
+    return {
+      before,
+      sets,
+      pills: [pillsBefore, await pills(page)],
+      after: await groups(page),
+    };
   } finally {
     await context.close();
   }
@@ -113,8 +140,9 @@ test("여러 그룹이 있는 독립 프레임도 손잡이로 다른 프레임 
     center: await run(browser, url, 260),
     edge: await run(browser, url, 6),
     self: await run(browser, url, "self"),
+    grouped: await run(browser, url, 260, "grouped"),
   }));
-  for (const mode of ["center", "edge", "self"]) {
+  for (const mode of ["center", "edge", "self", "grouped"]) {
     assert.equal(results[mode].sets, 2);
     assert.deepEqual(results[mode].before.floating, [
       ["새 종목 후보", "경제와 산업 동향"],
@@ -133,4 +161,11 @@ test("여러 그룹이 있는 독립 프레임도 손잡이로 다른 프레임 
     ["총평가"],
   ]);
   assert.deepEqual(results.self.after, results.self.before);
+  assert.deepEqual(results.grouped.pills, [2, 2]);
+  assert.deepEqual(results.grouped.after.floating, []);
+  assert.deepEqual(results.grouped.after.docked[0], [
+    "총평가",
+    "새 종목 후보",
+    "경제와 산업 동향",
+  ]);
 });
