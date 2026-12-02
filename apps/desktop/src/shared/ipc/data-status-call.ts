@@ -9,7 +9,7 @@ import {
   type WireOutcome,
 } from "./schema";
 
-export type DataJob =
+type DataJob =
   | "holdings"
   | "transactions"
   | "daily-valuation"
