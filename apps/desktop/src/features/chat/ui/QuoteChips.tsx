@@ -4,7 +4,11 @@ import { quotePreview, type Quote } from "../../../shared/lib";
 import { chatText } from "../messages";
 import type { QuoteDraft } from "../model/quotes";
 
-const noDraft: QuoteDraft = { items: [], change: (): void => undefined };
+const noDraft: QuoteDraft = {
+  items: [],
+  change: (): void => undefined,
+  accept: (): void => undefined,
+};
 
 const QuoteDraftContext = createContext<QuoteDraft>(noDraft);
 

@@ -39,7 +39,6 @@ export const ChatComposer = (props: {
       status={props.live === undefined ? "ready" : "sending"}
       onSend={(message): void => {
         props.onSend(message, quotes.items);
-        quotes.change([]);
       }}
     />
   );

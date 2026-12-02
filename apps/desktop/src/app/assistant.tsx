@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useMatchRoute } from "@tanstack/react-router";
 import { useCallback, useState, type ReactElement } from "react";
-import { ChatWorkspace, type QuoteDraft } from "../features/chat";
+import { ChatWorkspace, withoutSent, type QuoteDraft } from "../features/chat";
 import {
   Disclosure,
   IconButton,
@@ -24,6 +24,7 @@ import {
   showFrameMenu,
   useQuoteRequests,
 } from "../shared/platform";
+import { settledChoice } from "./assistant-state";
 import { useSources } from "./context";
 import { frameQuote } from "./frame-quote";
 
@@ -96,9 +97,7 @@ const AssistantPanel = (props: {
   </ChatWorkspace>
 );
 
-const useQuoteInbox = (
-  open: () => void,
-): readonly [readonly Quote[], (next: readonly Quote[]) => void] => {
+const useQuoteInbox = (open: () => void): QuoteDraft => {
   const sources = useSources();
   const [quotes, setQuotes] = useState<readonly Quote[]>([]);
   const receive = useCallback(
@@ -119,32 +118,37 @@ const useQuoteInbox = (
     },
     [askFrame],
   );
+  const accept = useCallback((sent: readonly Quote[]): void => {
+    setQuotes((current) => withoutSent(current, sent));
+  }, []);
   useQuoteRequests({ onQuote: receive, onFrame });
-  return [quotes, setQuotes];
+  return { items: quotes, change: setQuotes, accept };
 };
 
 export const useAssistant = (): Assistant => {
   const routed = useMatchRoute()({ to: "/chat" }) !== false;
-  const [choice, setChoice] = useState<PanelState | undefined>(undefined);
+  const [chosen, setChosen] = useState<PanelState | undefined>(undefined);
+  const choice = settledChoice(chosen, routed ? "chat-route" : "elsewhere");
+  if (choice !== chosen) setChosen(choice);
   const [extent, setExtent] = useState<Extent>("wide");
   const open = useCallback((): void => {
-    setChoice("open");
+    setChosen("open");
   }, []);
-  const [quotes, setQuotes] = useQuoteInbox(open);
+  const quotes = useQuoteInbox(open);
   return {
-    state: choice ?? (routed ? "open" : "closed"),
+    state: choice ?? "closed",
     extent,
-    change: setChoice,
+    change: setChosen,
     panel:
-      choice === undefined && !routed ? null : (
+      choice === undefined ? null : (
         <AssistantPanel
-          quotes={{ items: quotes, change: setQuotes }}
+          quotes={quotes}
           controls={
             <PanelControls
               extent={extent}
               onExtent={setExtent}
               onMinimize={(): void => {
-                setChoice("closed");
+                setChosen("closed");
               }}
             />
           }

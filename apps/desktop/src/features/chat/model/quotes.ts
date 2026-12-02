@@ -5,7 +5,16 @@ import type { Transcript } from "./transcript";
 export type QuoteDraft = {
   readonly items: readonly Quote[];
   readonly change: (next: readonly Quote[]) => void;
+  readonly accept: (sent: readonly Quote[]) => void;
 };
+
+export const withoutSent = (
+  quotes: readonly Quote[],
+  sent: readonly Quote[],
+): readonly Quote[] =>
+  quotes.some((quote) => sent.includes(quote))
+    ? quotes.filter((quote) => !sent.includes(quote))
+    : quotes;
 
 export const withoutQuote = (
   quotes: readonly Quote[],

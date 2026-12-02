@@ -173,6 +173,7 @@ export type TurnHooks = {
     quotes: readonly Quote[],
   ) => void;
   readonly listener: ChatListener;
+  readonly accept: (quotes: readonly Quote[]) => void;
   readonly settle: (
     turn: EntityId,
     status: ChatTurnStatus | "unreachable",
@@ -201,7 +202,10 @@ export const useSendChat = (
           context,
           quotes: input.quotes,
         },
-        hooks.listener,
+        (event): void => {
+          if (event.kind === "ok") hooks.accept(input.quotes);
+          hooks.listener(event);
+        },
       );
       return handle.kind === "err"
         ? Promise.resolve(err(handle.error))
@@ -213,6 +217,7 @@ export const useSendChat = (
         client,
         keys: [queryKeys.chatSessions],
       });
+      if (result.kind === "ok") hooks.accept(input.quotes);
       hooks.settle(
         input.turn,
         result.kind === "ok" ? result.value.status : "unreachable",

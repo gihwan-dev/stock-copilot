@@ -36,6 +36,7 @@ import { withQuotes } from "../model/quotes";
 import { panelState, streamingTurn } from "../model/view";
 import { ChatComposer } from "./ChatComposer";
 import { ChatExchangeView } from "./ChatExchangeView";
+import { useQuoteDraft } from "./QuoteChips";
 
 export type ChatParts = {
   readonly messages: ReactElement;
@@ -135,6 +136,7 @@ const Conversation = (props: {
 }): ReactElement => {
   const { transcript, resume } = props.conversation;
   const { draft, update, setDraft } = useConversation(props.conversation);
+  const quotes = useQuoteDraft();
   const send = useSendChat(
     props.conversation.session,
     {
@@ -144,6 +146,7 @@ const Conversation = (props: {
         );
       },
       listener: listenerFor(update),
+      accept: quotes.accept,
       settle: (turn, status): void => {
         update((current) => settleExchange(current, turn, status));
       },

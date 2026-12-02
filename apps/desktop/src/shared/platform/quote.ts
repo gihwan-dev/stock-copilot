@@ -96,25 +96,40 @@ const announceFrame = (panel: DockPanel): void => {
   document.dispatchEvent(event);
 };
 
+const draggedType = "text/plain";
+const dockDrag = "--flexlayout--";
+
+const intoField = (
+  event: Readonly<ReactDragEvent<HTMLElement>>,
+): Element | null =>
+  event.target instanceof Element
+    ? event.target.closest("textarea, input")
+    : null;
+
 export const allowQuoteDrop = (
   event: Readonly<ReactDragEvent<HTMLElement>>,
 ): void => {
-  if (selected() === undefined) return;
+  if (!event.dataTransfer.types.includes(draggedType)) return;
+  if (intoField(event) !== null) return;
   event.preventDefault();
+};
+
+const draggedFrom = (dragged: FreeText): Element | undefined => {
+  const selection = selected();
+  return selection?.toString().trim() === dragged.trim()
+    ? elementOf(selection.anchorNode)
+    : undefined;
 };
 
 export const receiveQuoteDrop = (
   event: Readonly<ReactDragEvent<HTMLElement>>,
 ): void => {
-  const selection = selected();
-  if (selection === undefined) return;
+  if (intoField(event) !== null) return;
+  const body = parseFreeText(event.dataTransfer.getData(draggedType));
+  if (body.kind !== "ok" || body.value.trim() === "") return;
+  if (body.value === dockDrag) return;
   event.preventDefault();
-  const body = parseFreeText(selection.toString());
-  if (body.kind !== "ok") return;
-  const quote = makeQuote(
-    originOf(elementOf(selection.anchorNode)),
-    body.value,
-  );
+  const quote = makeQuote(originOf(draggedFrom(body.value)), body.value);
   if (quote !== undefined) announceQuote(quote);
 };
 
