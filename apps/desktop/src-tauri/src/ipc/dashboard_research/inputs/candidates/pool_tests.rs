@@ -506,3 +506,81 @@ fn leading_sectors_are_the_first_three_ranked_ones_that_have_a_stored_compositio
     assert_eq!(pool::members_of_leading(&[], &stored), Vec::new());
     assert_eq!(pool::members_of_leading(&ranked, &[]), Vec::new());
 }
+
+fn dart(receipt: &str, title: &str, ids: &[&str]) -> ObservedCollectedItem {
+    ObservedCollectedItem {
+        handle: CollectedItemHandle::try_new("handle").expect("핸들"),
+        entry: CollectedEntry::Disclosure(domain::Disclosure::new(
+            domain::ReceiptNo::Dart(domain::DartReceiptNo::try_new(receipt).expect("접수")),
+            NormalizedUrl::try_new(&format!(
+                "https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}"
+            ))
+            .expect("주소"),
+            UntrustedText::try_new(title).expect("제목"),
+            None,
+        )),
+        published_at: PublicationTime::Known(at(NOW - 60)),
+        collected_at: at(NOW),
+        instruments: ids
+            .iter()
+            .map(|id| InstrumentId::try_new(id).expect("식별자"))
+            .collect(),
+    }
+}
+
+#[test]
+fn listings_with_an_urgent_filing_are_kept_out_whatever_list_they_came_from() {
+    let directory = directory();
+    let news = ObservedCollectedItem {
+        entry: CollectedEntry::News(NewsItem::new(
+            NewsSource::Yonhap,
+            NormalizedUrl::try_new("https://www.yna.co.kr/view/ABC").expect("주소"),
+            UntrustedText::try_new("관리종목 지정 우려 기사").expect("제목"),
+            None,
+        )),
+        ..dart("20261125000009", "기사 자리", &["inst-000006"])
+    };
+    let flagged = pool::cautioned(
+        &[
+            dart("20261125000001", "관리종목 지정", &["inst-000001"]),
+            dart(
+                "20261125000002",
+                "투자주의종목 지정",
+                &["000005", "inst-unknown"],
+            ),
+            dart("20261125000003", "단일판매ㆍ공급계약체결", &["inst-000004"]),
+            news,
+        ],
+        &directory,
+    );
+    assert_eq!(flagged, [symbol("000001"), symbol("000005")].into());
+    for title in [
+        "투자경고종목 지정예고",
+        "투자위험종목 지정",
+        "주권매매거래정지",
+    ] {
+        assert_eq!(
+            pool::cautioned(
+                &[dart("20261125000004", title, &["inst-000006"])],
+                &directory
+            ),
+            [symbol("000006")].into()
+        );
+    }
+    assert_eq!(pool::cautioned(&[], &directory), BTreeSet::new());
+}
+
+#[test]
+fn the_listed_set_is_every_symbol_of_the_instrument_directory() {
+    assert_eq!(
+        pool::listed(&directory()),
+        ["000001", "000002", "000003", "000004", "000005", "000006"]
+            .into_iter()
+            .map(symbol)
+            .collect()
+    );
+    assert_eq!(
+        pool::listed(&InstrumentDirectory::default()),
+        BTreeSet::new()
+    );
+}

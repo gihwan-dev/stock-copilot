@@ -91,32 +91,41 @@ pub(super) fn rested(
     .then_some(cached.section)
 }
 
-pub(super) async fn shown_recently(
-    database: Option<&SqliteRepositories>,
+pub(super) async fn kept<Rows: DashboardCache>(
+    rows: &Rows,
     now: Timestamp,
-) -> BTreeSet<Symbol> {
-    let Some(rows) = database else {
-        return BTreeSet::new();
-    };
+) -> Result<Vec<Shown>, ()> {
     let payload = rows
         .dashboard_section(DashboardCacheKey::Candidates)
         .await
-        .ok()
-        .flatten();
-    symbols(&trail(
+        .map_err(|_error| ())?;
+    Ok(trail(
         payload.as_ref().map(DashboardCacheDocument::as_str),
         now,
     ))
 }
 
+pub(super) async fn shown_recently(
+    database: Option<&SqliteRepositories>,
+    now: Timestamp,
+) -> Result<BTreeSet<Symbol>, ()> {
+    match database {
+        Some(rows) => Ok(symbols(&kept(rows, now).await?)),
+        None => Ok(BTreeSet::new()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Shown, Stored, extended, rested, symbols, trail};
+    use super::{Shown, Stored, extended, kept, rested, symbols, trail};
     use crate::ipc::dashboard_research::{
         Cached, ResearchDetail, ResearchEntry, ResearchSection, ResearchStatus, current_section,
         inputs::Route,
     };
-    use application::DashboardCacheKey;
+    use application::{
+        DashboardCache, DashboardCacheDocument, DashboardCacheKey, SystemFailure, SystemPort,
+        SystemPortError, WriteCompleted,
+    };
     use domain::{Nanosecond, OffsetSeconds, Symbol, Timestamp, UnixSeconds};
 
     fn at(seconds: i64) -> Timestamp {
@@ -190,6 +199,45 @@ mod tests {
             Vec::new(),
         );
         assert!(!plain.contains("shown"));
+    }
+
+    struct Rows(Result<Option<String>, SystemPortError>);
+    impl DashboardCache for Rows {
+        fn dashboard_section(
+            &self,
+            key: DashboardCacheKey,
+        ) -> impl Future<Output = Result<Option<DashboardCacheDocument>, SystemPortError>> + Send
+        {
+            assert_eq!(key, DashboardCacheKey::Candidates);
+            std::future::ready(
+                self.0
+                    .clone()
+                    .map(|found| found.map(DashboardCacheDocument::new)),
+            )
+        }
+        fn save_dashboard_section(
+            &self,
+            _key: DashboardCacheKey,
+            _payload: DashboardCacheDocument,
+        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+            std::future::ready(Ok(WriteCompleted))
+        }
+    }
+
+    #[test]
+    fn a_trail_that_cannot_be_read_is_an_error_and_never_an_empty_history() {
+        let first = extended(Vec::new(), &ready("000001"), &[Route::News], 1_000);
+        let document = saved(ready("000001"), 1_000, first.clone());
+        let read = |rows: Rows| tauri::async_runtime::block_on(kept(&rows, at(1_001)));
+        assert_eq!(read(Rows(Ok(Some(document)))), Ok(first));
+        assert_eq!(read(Rows(Ok(None))), Ok(Vec::new()));
+        assert_eq!(
+            read(Rows(Err(SystemPortError::new(
+                SystemPort::Repository,
+                SystemFailure::InvalidData
+            )))),
+            Err(())
+        );
     }
 
     #[test]

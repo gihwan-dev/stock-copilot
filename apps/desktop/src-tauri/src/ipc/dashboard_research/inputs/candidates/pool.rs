@@ -7,9 +7,10 @@ use application::{
     UnavailableCause,
 };
 use domain::{
-    DiscoveryCandidate, DiscoverySeed, DiscoverySource, InstrumentId, KnownMarket,
-    RankingCautionFilter, RankingDuration, RankingKind, RankingLimit, SectorComposition, SectorId,
-    StockRanking, Symbol, Timestamp, discovery_exclusion,
+    DisclosureGrade, DisclosureRevision, DiscoveryCandidate, DiscoverySeed, DiscoverySource,
+    InstrumentId, KnownMarket, RankingCautionFilter, RankingDuration, RankingKind, RankingLimit,
+    SectorComposition, SectorId, StockRanking, Symbol, Timestamp, UntrustedText,
+    discovery_exclusion, grade_disclosure,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, sync::Arc};
@@ -210,6 +211,34 @@ pub(super) fn skipped(
             .map(|entry| entry.master.row().symbol.clone()),
     );
     skip
+}
+
+pub(super) fn listed(directory: &InstrumentDirectory) -> BTreeSet<Symbol> {
+    directory
+        .entries()
+        .into_iter()
+        .map(|entry| entry.master.row().symbol.clone())
+        .collect()
+}
+
+pub(super) fn alarming(title: &UntrustedText) -> Option<DisclosureGrade> {
+    let grade = grade_disclosure(title, DisclosureRevision::Original);
+    (grade == DisclosureGrade::Urgent).then_some(grade)
+}
+
+pub(super) fn cautioned(
+    items: &[ObservedCollectedItem],
+    directory: &InstrumentDirectory,
+) -> BTreeSet<Symbol> {
+    items
+        .iter()
+        .filter(|item| match &item.entry {
+            CollectedEntry::Disclosure(filing) => alarming(filing.collected().title()).is_some(),
+            CollectedEntry::News(_) => false,
+        })
+        .flat_map(|item| item.instruments.iter())
+        .filter_map(|id| symbol_of(id, directory))
+        .collect()
 }
 
 fn symbol_of(id: &InstrumentId, directory: &InstrumentDirectory) -> Option<Symbol> {

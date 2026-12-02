@@ -765,7 +765,7 @@ mod candidate_discovery;
 pub use candidate_discovery::{
     CapBand, DiscoveryCandidate, DiscoveryExclusion, DiscoveryInput, DiscoveryQuota, DiscoverySeed,
     DiscoverySlots, DiscoverySource, EvidenceGrounds, discovery_exclusion,
-    select_discovery_candidates,
+    select_discovery_candidates, warning_exclusion,
 };
 
 mod weekly_review;

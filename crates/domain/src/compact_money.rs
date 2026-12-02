@@ -9,17 +9,6 @@ pub enum AmountScale {
     Trillion,
 }
 
-impl AmountScale {
-    const fn places(self) -> u32 {
-        match self {
-            Self::One => 0,
-            Self::TenThousand => 4,
-            Self::HundredMillion => 8,
-            Self::Trillion => 12,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompactMoney {
     digits: DisplayDigits,
@@ -46,7 +35,7 @@ impl CompactMoney {
 
 #[must_use]
 pub fn display_compact_money(money: &Money) -> CompactMoney {
-    let value = money.amount().as_decimal();
+    let value = money.amount();
     let mut digits = value;
     let mut scale = AmountScale::One;
     for larger in [
@@ -54,18 +43,17 @@ pub fn display_compact_money(money: &Money) -> CompactMoney {
         AmountScale::HundredMillion,
         AmountScale::Trillion,
     ] {
-        if digits.abs() < Decimal::from(10_000_i64) {
+        if digits.as_decimal().abs() < Decimal::from(10_000_i64) {
             break;
         }
-        let Some(shifted) = crate::money_display::shifted_to_one_decimal(value, larger.places())
-        else {
+        let Some(shifted) = crate::money_display::shifted_to_one_decimal(value, larger) else {
             break;
         };
         digits = shifted;
         scale = larger;
     }
     CompactMoney {
-        digits: DisplayDigits::from_decimal(digits),
+        digits: DisplayDigits::from_amount(digits),
         scale,
         currency: money.currency(),
     }

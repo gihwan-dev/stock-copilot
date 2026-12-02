@@ -35,6 +35,7 @@ pub enum DiscoveryError {
 pub struct DiscoveryExtras {
     pub linked: Vec<(Symbol, DiscoverySource)>,
     pub cap_references: Vec<SectorComposition>,
+    pub listed: Option<BTreeSet<Symbol>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,20 +45,17 @@ pub struct CandidateEvidence {
 }
 
 impl CandidateEvidence {
-    const fn label(&self) -> Option<&'static str> {
-        match self.kind {
+    #[must_use]
+    pub fn labeled(&self) -> BriefingSource {
+        let named = match self.kind {
             EvidenceKind::Disclosure => Some("공시"),
             EvidenceKind::Financials => Some("재무"),
             EvidenceKind::Quote => Some("시세"),
             EvidenceKind::Supply => Some("수급"),
             EvidenceKind::News => Some("기사"),
             EvidenceKind::Thesis | EvidenceKind::InvestorProfile | EvidenceKind::Web => None,
-        }
-    }
-
-    #[must_use]
-    pub fn labeled(&self) -> BriefingSource {
-        let title = self.label().and_then(|label| {
+        };
+        let title = named.and_then(|label| {
             UntrustedText::try_new(&format!(
                 "{label} · {}",
                 self.source.title.as_untrusted_str()
@@ -73,7 +71,8 @@ impl CandidateEvidence {
 
 #[must_use]
 pub fn candidate_grounds(evidence: &[CandidateEvidence]) -> EvidenceGrounds {
-    EvidenceGrounds::of(evidence.iter().map(|item| item.kind))
+    let kinds = evidence.iter().map(|item| item.kind).collect::<Vec<_>>();
+    EvidenceGrounds::of(&kinds)
 }
 
 #[derive(Debug)]
@@ -181,10 +180,12 @@ fn discovery_inputs(
     let flows = supply
         .into_iter()
         .map(|symbol| (symbol, DiscoverySource::Supply));
+    let listed = extras.listed;
     ranked
         .chain(grouped)
         .chain(flows)
         .chain(extras.linked)
+        .filter(|(symbol, _)| listed.as_ref().is_none_or(|known| known.contains(symbol)))
         .map(|(symbol, source)| input(symbol, source))
         .collect()
 }

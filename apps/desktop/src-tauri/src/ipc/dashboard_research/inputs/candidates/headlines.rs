@@ -14,9 +14,9 @@ use std::collections::BTreeSet;
 use store_sqlite::SqliteRepositories;
 
 pub(super) struct Archive {
-    items: Vec<ObservedCollectedItem>,
-    settings: Option<NewsDataSettings>,
-    failed: bool,
+    pub(super) items: Vec<ObservedCollectedItem>,
+    pub(super) settings: Option<NewsDataSettings>,
+    pub(super) failed: bool,
 }
 
 impl Archive {

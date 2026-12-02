@@ -1,5 +1,7 @@
 mod evidence;
 mod headlines;
+#[cfg(test)]
+mod pass_tests;
 mod pool;
 #[cfg(test)]
 mod pool_tests;
@@ -7,6 +9,7 @@ mod pool_tests;
 mod tests;
 
 use super::fact;
+use crate::collected_links::TitleLinker;
 use crate::{
     broker_link::BrokerMarketTools,
     holdings_link::InstrumentDirectory,
@@ -14,14 +17,16 @@ use crate::{
     sector_classes::SectorClasses,
 };
 use application::{
-    BriefingSource, CandidateEvidence, CandleWindow, Clock, DashboardSubject, DiscoverCandidates,
-    DiscoveryExtras, MarketToolReads, TrackedInstrument, candidate_grounds,
+    BriefingSource, BrokerRead, CandidateEvidence, CandidateNewsRepository, CandleWindow, Clock,
+    DashboardSubject, DiscoverCandidates, DiscoveryExtras, MarketToolReads, TrackedInstrument,
+    candidate_grounds,
 };
 use domain::{
-    DiscoveryQuota, EvidenceGrounds, EvidenceKind, InformationSource, KnownMarket, Symbol,
-    Timestamp,
+    DiscoveryQuota, EvidenceGrounds, EvidenceKind, InformationSource, KnownMarket,
+    ResolvedOrderInstrument, Symbol, Timestamp, warning_exclusion,
 };
 pub(in crate::ipc::dashboard_research) use pool::Route;
+use sources::TargetedHeadlines;
 use std::{collections::BTreeSet, sync::Arc};
 use store_sqlite::SqliteRepositories;
 use tauri::{AppHandle, Manager, Runtime};
@@ -40,7 +45,6 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
     held: &BTreeSet<Symbol>,
     now: Timestamp,
 ) -> Result<Option<Gathered>, ()> {
-    let clock = ports.clock.as_ref();
     let store = app.try_state::<Arc<SqliteRepositories>>();
     let client = app.try_state::<Arc<sources::SourceHttpClient>>();
     let directory = app
@@ -50,40 +54,128 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
     let linker = app.try_state::<crate::collected_links::CollectedLinker>();
     let database = store.as_deref().map(Arc::as_ref);
     let records = headlines::Archive::load(database, now).await;
-    let shown = crate::ipc::dashboard_research::shown_recently(database, now).await;
-    let skip = pool::skipped(held, shown, &directory);
+    if records.failed {
+        return Err(());
+    }
+    let shown = crate::ipc::dashboard_research::shown_recently(database, now).await?;
+    let mut skip = pool::skipped(held, shown, &directory);
+    skip.extend(pool::cautioned(records.items(), &directory));
     let classes = app.try_state::<Arc<SectorClasses>>();
     let lists = pool::Lists {
         source: market.market_source(),
         sectors: classes.as_deref().map(Arc::as_ref),
     };
-    let (entrants, mut failed) = drawn(&lists, &records, &directory, &skip, now).await?;
+    let entrants = drawn(&lists, &records, &directory, &skip, now).await?;
+    let cautions = BrokerCautions(ports.broker_read.as_ref());
+    let desk = Desk {
+        market,
+        cautions: &cautions,
+        records: &records,
+        database,
+        reader: client.as_deref(),
+        clock: ports.clock.as_ref(),
+    };
+    let naming = Naming {
+        directory: &directory,
+        linker: linker.as_deref().map(|value| value.0.as_ref()),
+    };
+    Ok(first_grounded(entrants, &desk, &naming).await)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    Clear,
+    Flagged,
+}
+
+trait Cautions: Sync {
+    fn standing(&self, target: &TrackedInstrument) -> impl Future<Output = Standing> + Send;
+}
+
+struct BrokerCautions<'a, Broker>(&'a Broker);
+
+impl<Broker: BrokerRead> Cautions for BrokerCautions<'_, Broker> {
+    async fn standing(&self, target: &TrackedInstrument) -> Standing {
+        let Ok(instrument) =
+            ResolvedOrderInstrument::reported_by_broker(target.symbol.clone(), target.market)
+        else {
+            return Standing::Flagged;
+        };
+        match self.0.stock_warnings(&instrument).await {
+            Ok(warnings) if warning_exclusion(&warnings).is_none() => Standing::Clear,
+            Ok(_) | Err(_) => Standing::Flagged,
+        }
+    }
+}
+
+struct Desk<'a, Market, Store, Reader, Time, Watch> {
+    market: &'a Market,
+    cautions: &'a Watch,
+    records: &'a headlines::Archive,
+    database: Option<&'a Store>,
+    reader: Option<&'a Reader>,
+    clock: &'a Time,
+}
+
+struct Naming<'a> {
+    directory: &'a InstrumentDirectory,
+    linker: Option<&'a dyn TitleLinker>,
+}
+
+async fn first_grounded<Market, Store, Reader, Time, Watch>(
+    entrants: Vec<pool::Entrant>,
+    desk: &Desk<'_, Market, Store, Reader, Time, Watch>,
+    naming: &Naming<'_>,
+) -> Option<Gathered>
+where
+    Watch: Cautions,
+    Market: MarketToolReads,
+    Store: CandidateNewsRepository,
+    Reader: TargetedHeadlines,
+    Time: Clock,
+{
     for entrant in entrants {
         let target = &entrant.target;
-        let id = directory.instrument_of(target.market, &target.symbol);
+        let id = naming
+            .directory
+            .instrument_of(target.market, &target.symbol);
         let names =
-            crate::news_tracking::match_names(std::slice::from_ref(target), &[], &directory);
+            crate::news_tracking::match_names(std::slice::from_ref(target), &[], naming.directory);
         let company = headlines::Company {
             target,
             canonical: id.as_ref(),
-            linker: linker.as_deref().map(|value| value.0.as_ref()),
+            linker: naming.linker,
             names: &names,
         };
-        let (mut rows, bad_market) = market_evidence(market, target, clock).await;
-        let (articles, bad_news) = records
-            .for_candidate(&company, database, client.as_deref(), clock)
+        let (articles, _incomplete) = desk
+            .records
+            .for_candidate(&company, desk.database, desk.reader, desk.clock)
             .await;
-        failed |= bad_market || bad_news;
-        rows.extend(articles.into_iter().map(published));
+        let reported = articles.into_iter().map(published).collect::<Vec<_>>();
+        if candidate_grounds(&reported) != EvidenceGrounds::Substantive
+            || reported.iter().any(|row| filed(row) == Standing::Flagged)
+            || desk.cautions.standing(target).await == Standing::Flagged
+        {
+            continue;
+        }
+        let (mut rows, _unread) = market_evidence(desk.market, target, desk.clock).await;
+        rows.extend(reported);
         if let Some(evidence) = grounded(&rows) {
-            return Ok(Some(Gathered {
+            return Some(Gathered {
                 subject: DashboardSubject::Candidate(target.symbol.clone(), target.name.clone()),
                 evidence,
                 routes: entrant.routes,
-            }));
+            });
         }
     }
-    if failed { Err(()) } else { Ok(None) }
+    None
+}
+
+fn filed(row: &CandidateEvidence) -> Standing {
+    match (row.kind, pool::alarming(&row.source.title)) {
+        (EvidenceKind::Disclosure, Some(_)) => Standing::Flagged,
+        (_, _) => Standing::Clear,
+    }
 }
 
 async fn drawn(
@@ -92,10 +184,15 @@ async fn drawn(
     directory: &InstrumentDirectory,
     skip: &BTreeSet<Symbol>,
     now: Timestamp,
-) -> Result<(Vec<pool::Entrant>, bool), ()> {
+) -> Result<Vec<pool::Entrant>, ()> {
+    let listed = pool::listed(directory);
+    if listed.is_empty() {
+        return Err(());
+    }
     let extras = DiscoveryExtras {
         linked: pool::linked(records.items(), directory),
         cap_references: lists.cap_references().await,
+        listed: Some(listed),
     };
     let report = DiscoverCandidates {
         lists,
@@ -104,10 +201,7 @@ async fn drawn(
     .execute_with(skip, pool::seed(now), extras)
     .await
     .map_err(|_error| ())?;
-    let entrants = pool::entrants(&report.candidates, directory);
-    let failed =
-        !report.unavailable.is_empty() || (entrants.is_empty() && !report.candidates.is_empty());
-    Ok((entrants, failed))
+    Ok(pool::entrants(&report.candidates, directory))
 }
 
 fn grounded(rows: &[CandidateEvidence]) -> Option<Vec<BriefingSource>> {

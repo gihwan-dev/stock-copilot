@@ -11,10 +11,10 @@ mod tests {
         UnavailableCause, candidate_grounds, research_dashboard_subject,
     };
     use domain::{
-        CapBand, Currency, DiscoveryQuota, DiscoverySeed, DiscoverySource, EvidenceGrounds,
-        EvidenceKind, InformationSource, KnownMarket, Nanosecond, NumericInput, OffsetSeconds,
-        SectorComposition, SectorId, SectorStockRow, StockRanking, Symbol, Timestamp, UnixSeconds,
-        UntrustedText,
+        CapBand, Currency, DiscoveryQuota, DiscoverySeed, DiscoverySlots, DiscoverySource,
+        EvidenceGrounds, EvidenceKind, InformationSource, KnownMarket, Nanosecond, NumericInput,
+        OffsetSeconds, SectorComposition, SectorId, SectorStockRow, StockRanking, Symbol,
+        Timestamp, UnixSeconds, UntrustedText,
     };
     use testkit_ports::Script;
     use testkit_ports::chat_fakes::{AiProviderCall, ScriptedAiEventStream, ScriptedAiProvider};
@@ -107,6 +107,7 @@ mod tests {
                     ("000007", "30000000000000"),
                 ],
             )],
+            listed: None,
         };
         let report = run(DiscoverCandidates {
             lists: &lists,
@@ -149,6 +150,52 @@ mod tests {
     }
 
     #[test]
+    fn symbols_outside_the_listed_set_are_dropped_before_they_can_take_a_slot() {
+        let quota = DiscoveryQuota {
+            large: DiscoverySlots::new(0),
+            mid: DiscoverySlots::new(0),
+            small: DiscoverySlots::new(2),
+        };
+        let chosen = |listed: Option<BTreeSet<Symbol>>| {
+            let lists = Lists::default();
+            lists.rankings.push(Ok(Vec::new()));
+            lists.sectors.push(Ok(Vec::new()));
+            lists.supply.push(Ok(vec![
+                symbol("999991"),
+                symbol("999992"),
+                symbol("000001"),
+                symbol("000002"),
+            ]));
+            let extras = DiscoveryExtras {
+                linked: vec![
+                    (symbol("999991"), DiscoverySource::News),
+                    (symbol("999992"), DiscoverySource::News),
+                ],
+                cap_references: Vec::new(),
+                listed,
+            };
+            let mut symbols = run(DiscoverCandidates {
+                lists: &lists,
+                quota,
+            }
+            .execute_with(&BTreeSet::new(), DiscoverySeed::new(1), extras))
+            .expect("목록")
+            .candidates
+            .iter()
+            .map(|candidate| candidate.symbol().clone())
+            .collect::<Vec<_>>();
+            symbols.sort();
+            symbols
+        };
+        assert_eq!(chosen(None), vec![symbol("999991"), symbol("999992")]);
+        assert_eq!(
+            chosen(Some([symbol("000001"), symbol("000002")].into())),
+            vec![symbol("000001"), symbol("000002")]
+        );
+        assert_eq!(chosen(Some(BTreeSet::new())), Vec::new());
+    }
+
+    #[test]
     fn linked_listings_cannot_stand_in_for_broker_lists_that_all_failed() {
         let lists = Lists::default();
         lists
@@ -163,6 +210,7 @@ mod tests {
         let extras = DiscoveryExtras {
             linked: vec![(symbol("000001"), DiscoverySource::News)],
             cap_references: Vec::new(),
+            listed: None,
         };
         let outcome = run(DiscoverCandidates {
             lists: &lists,

@@ -250,17 +250,19 @@ async fn refresh<R: Runtime, P: PortTypes>(
     let Some(rows) = handle.try_state::<Arc<SqliteRepositories>>() else {
         return;
     };
-    let kept = match key {
-        DashboardCacheKey::Candidates => history::trail(
-            rows.dashboard_section(key)
-                .await
-                .ok()
-                .flatten()
-                .as_ref()
-                .map(DashboardCacheDocument::as_str),
-            ports.clock.now(),
-        ),
-        DashboardCacheKey::Holdings | DashboardCacheKey::Economy => Vec::new(),
+    let trail = match key {
+        DashboardCacheKey::Candidates => {
+            history::kept(rows.inner().as_ref(), ports.clock.now()).await
+        }
+        DashboardCacheKey::Holdings | DashboardCacheKey::Economy => Ok(Vec::new()),
+    };
+    let Ok(kept) = trail else {
+        *slot = Some(Cached {
+            scope,
+            at: *ports.clock.now().utc_seconds().as_i64(),
+            section: ResearchSection::status(ResearchStatus::Failed),
+        });
+        return;
     };
     let (result, routes) = match tokio::time::timeout(
         std::time::Duration::from_secs(180),

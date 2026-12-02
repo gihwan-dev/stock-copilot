@@ -1,6 +1,7 @@
 use crate::{
     CommonShare, Currency, EvidenceKind, ExcludedSecurityType, LiquidationTrading,
-    MasterInstrument, MasterTradingState, Money, RankingKind, SectorId, Symbol,
+    MasterInstrument, MasterTradingState, Money, RankingKind, SectorId, StockWarning,
+    StockWarnings, Symbol,
 };
 use rust_decimal::Decimal;
 use std::collections::BTreeSet;
@@ -23,10 +24,10 @@ pub enum EvidenceGrounds {
 
 impl EvidenceGrounds {
     #[must_use]
-    pub fn of<Kinds: IntoIterator<Item = EvidenceKind>>(kinds: Kinds) -> Self {
+    pub fn of(kinds: &[EvidenceKind]) -> Self {
         let mut grounds = Self::Absent;
         for kind in kinds {
-            match kind {
+            match *kind {
                 EvidenceKind::Disclosure | EvidenceKind::Financials | EvidenceKind::News => {
                     return Self::Substantive;
                 }
@@ -44,6 +45,25 @@ pub enum DiscoveryExclusion {
     NotCommonShare,
     Liquidation,
     NotTrading,
+    Cautioned,
+}
+
+#[must_use]
+pub fn warning_exclusion(warnings: &StockWarnings) -> Option<DiscoveryExclusion> {
+    warnings
+        .warnings()
+        .iter()
+        .find_map(|warning| match warning {
+            StockWarning::LiquidationTrading => Some(DiscoveryExclusion::Liquidation),
+            StockWarning::Overheated
+            | StockWarning::InvestmentWarning
+            | StockWarning::InvestmentRisk
+            | StockWarning::StockWarrants
+            | StockWarning::Unknown(_) => Some(DiscoveryExclusion::Cautioned),
+            StockWarning::ViStaticAndDynamic | StockWarning::ViStatic | StockWarning::ViDynamic => {
+                None
+            }
+        })
 }
 
 #[must_use]
@@ -386,6 +406,54 @@ mod pool_rule_tests {
         Timestamp, TradingSuspension, UnixSeconds,
     };
 
+    #[test]
+    fn broker_warnings_keep_a_listing_out_except_for_volatility_halts() {
+        let instrument = crate::ResolvedOrderInstrument::reported_by_broker(
+            Symbol::try_new("000001").expect("심볼"),
+            crate::KnownMarket::Kr,
+        )
+        .expect("종목");
+        let now = Timestamp::from_parts(
+            UnixSeconds::new(1_800_000_000),
+            Nanosecond::new(0),
+            OffsetSeconds::new(0),
+        )
+        .expect("시각");
+        let judged = |codes: &[&str]| {
+            super::warning_exclusion(&crate::StockWarnings::from_lookup_result(
+                instrument.clone(),
+                codes
+                    .iter()
+                    .map(|code| {
+                        crate::StockWarning::from_code(MasterCode::try_new(code).expect("코드"))
+                    })
+                    .collect(),
+                now,
+            ))
+        };
+        assert_eq!(judged(&[]), None);
+        assert_eq!(
+            judged(&["VI_STATIC", "VI_DYNAMIC", "VI_STATIC_AND_DYNAMIC"]),
+            None
+        );
+        for code in [
+            "OVERHEATED",
+            "INVESTMENT_WARNING",
+            "INVESTMENT_RISK",
+            "STOCK_WARRANTS",
+            "SOMETHING_NEW",
+        ] {
+            assert_eq!(
+                judged(&["VI_STATIC", code]),
+                Some(DiscoveryExclusion::Cautioned)
+            );
+        }
+        assert_eq!(
+            judged(&["LIQUIDATION_TRADING"]),
+            Some(DiscoveryExclusion::Liquidation)
+        );
+    }
+
     fn row(security: &str) -> MasterInstrumentRow {
         MasterInstrumentRow {
             listing_market: MasterCode::try_new("KOSPI").expect("시장"),
@@ -457,13 +525,13 @@ mod pool_rule_tests {
 
     #[test]
     fn price_and_supply_alone_never_ground_an_analysis() {
-        assert_eq!(EvidenceGrounds::of([]), EvidenceGrounds::Absent);
+        assert_eq!(EvidenceGrounds::of(&[]), EvidenceGrounds::Absent);
         assert_eq!(
-            EvidenceGrounds::of([EvidenceKind::Web, EvidenceKind::Thesis]),
+            EvidenceGrounds::of(&[EvidenceKind::Web, EvidenceKind::Thesis]),
             EvidenceGrounds::Absent
         );
         assert_eq!(
-            EvidenceGrounds::of([EvidenceKind::Quote, EvidenceKind::Supply, EvidenceKind::Web]),
+            EvidenceGrounds::of(&[EvidenceKind::Quote, EvidenceKind::Supply, EvidenceKind::Web]),
             EvidenceGrounds::MarketOnly
         );
         for kind in [
@@ -472,7 +540,7 @@ mod pool_rule_tests {
             EvidenceKind::News,
         ] {
             assert_eq!(
-                EvidenceGrounds::of([EvidenceKind::Quote, kind, EvidenceKind::Supply]),
+                EvidenceGrounds::of(&[EvidenceKind::Quote, kind, EvidenceKind::Supply]),
                 EvidenceGrounds::Substantive
             );
         }
