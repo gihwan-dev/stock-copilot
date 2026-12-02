@@ -83,6 +83,7 @@ test("DS09 review main cannot calculate DOM values and platform exports cannot r
       "shared/platform/detach.ts",
       "shared/platform/useCoreEvent.ts",
       "shared/platform/canvasTheme.ts",
+      "shared/platform/quote.ts",
     ])
       writeFileSync(
         join(folder, "src", path),
@@ -156,6 +157,7 @@ test("DS09 review main cannot calculate DOM values and platform exports cannot r
       "src/shared/platform/index.ts",
       "src/shared/platform/input.ts",
       "src/shared/platform/canvasTheme.ts",
+      "src/shared/platform/quote.ts",
       "src/shared/ipc/timer.ts",
       "src/shared/ds/testing/overflow.ts",
       "src/shared/ds/testing/overflow-geometry.ts",
