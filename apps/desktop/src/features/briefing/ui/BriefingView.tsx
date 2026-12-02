@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 import { Button, Card, Inline, Stack } from "../../../shared/ds";
 import type { BriefingSummary } from "../../../shared/ipc";
-import type { ExternalUrl } from "../../../shared/lib";
+import type { EntityId, ExternalUrl } from "../../../shared/lib";
 import { briefingText } from "../messages";
 import type { BriefingActivity } from "../model/activity";
 import { Body, Stamp } from "./BriefingReader";
@@ -36,6 +36,7 @@ type BriefingViewProps = {
   readonly briefing: BriefingSummary;
   readonly onOpenSource: (url: ExternalUrl) => void;
   readonly onOpenHistory: (() => void) | undefined;
+  readonly onOpenInstrument?: ((symbol: EntityId) => void) | undefined;
   readonly layout?: BriefingLayout;
   readonly activity?: BriefingActivity;
 };
@@ -54,6 +55,7 @@ export const BriefingView = (props: BriefingViewProps): ReactElement => (
       <Body
         briefing={props.briefing}
         onOpenSource={props.onOpenSource}
+        onOpenInstrument={props.onOpenInstrument}
         presentation="full"
       />
     </Stack>

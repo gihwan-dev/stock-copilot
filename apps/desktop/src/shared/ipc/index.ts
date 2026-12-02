@@ -1,5 +1,4 @@
 export { chatSessions, createChatSession } from "./chat-sessions";
-export type { IpcFailure } from "./call";
 export { coreUpdateClient, type UpdateClient } from "./update-client";
 export { getAllocation, getPortfolio } from "./portfolio-call";
 export type {
@@ -22,6 +21,16 @@ export type {
   CommandFailureReason,
   CoreUiEvent,
   OpenExternalResult,
+  AccountRef,
+  AliasText,
+  ClockTime,
+  ConfigPathText,
+  ContactText,
+  FieldError,
+  IpAddressText,
+  PrincipleText,
+  SecretText,
+  UsagePercent,
 } from "./schema";
 export type {
   HorizonOption,
@@ -72,6 +81,8 @@ export type {
   SectorCap,
 } from "./risk-editor";
 export type {
+  BriefingCauseView,
+  BriefingEntryView,
   BriefingFailure,
   BriefingKind,
   BriefingOutcome,
@@ -98,7 +109,7 @@ export type {
   ThesisView,
   WatchlistChange,
 } from "./estimate-views";
-export type { ChatListener, ChatTurnHandle } from "./call";
+export type { ChatListener, ChatTurnHandle, IpcFailure } from "./call";
 export {
   cancelChatTurn,
   chatHistory,
@@ -132,18 +143,6 @@ export type {
   ChatTurnStatus,
 } from "./chat-types";
 export { chatChangeTopics } from "./chat-types";
-export type {
-  AccountRef,
-  AliasText,
-  ClockTime,
-  ConfigPathText,
-  ContactText,
-  FieldError,
-  IpAddressText,
-  PrincipleText,
-  SecretText,
-  UsagePercent,
-} from "./schema";
 export {
   parseAlias,
   parseClockTime,

@@ -68,6 +68,7 @@ export const ChatRouteView = (): ReactElement => (
 export const LatestBriefingView = (): ReactElement => {
   const sources = useSources();
   const go = useNavigate();
+  const open = useInstrumentSelection();
   return (
     <Page title={text("nav.briefing", "ko")}>
       <BriefingCard
@@ -76,6 +77,7 @@ export const LatestBriefingView = (): ReactElement => {
         onOpenHistory={(): void => {
           go("/briefings");
         }}
+        onOpenInstrument={open}
       />
     </Page>
   );

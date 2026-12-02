@@ -10,57 +10,78 @@ import {
 } from "../../../shared/ds";
 import { briefingCitations } from "../model/citations";
 import type { BriefingSummary } from "../../../shared/ipc";
-import type { ExternalUrl } from "../../../shared/lib";
+import type { EntityId, ExternalUrl } from "../../../shared/lib";
 import { briefingText } from "../messages";
 import type { BriefingActivity } from "../model/activity";
 import { linkVerdict } from "../model/briefings";
+import { Digest, DigestGlance } from "./BriefingDigest";
 import { Sources } from "./BriefingSources";
 
-export const Body = (props: {
+type BodyProps = {
   readonly briefing: BriefingSummary;
   readonly onOpenSource: (url: ExternalUrl) => void;
+  readonly onOpenInstrument?: ((symbol: EntityId) => void) | undefined;
   readonly presentation: "dashboard" | "full";
+};
+
+const Narrative = (props: {
+  readonly config: BodyProps;
+  readonly outcome: Extract<BriefingSummary["outcome"], { kind: "completed" }>;
 }): ReactElement => {
-  const outcome = props.briefing.outcome;
-  switch (outcome.kind) {
-    case "completed": {
-      const markdown = (
-        <Markdown
-          appearance="briefing"
-          content={outcome.body}
-          citations={briefingCitations(outcome.sources)}
-          linkAllowed={(url) => linkVerdict(props.briefing, url)}
-          onOpenLink={props.onOpenSource}
-          scale={props.presentation === "dashboard" ? "body" : "reading"}
-        />
-      );
-      if (props.presentation === "dashboard")
-        return outcome.sources.length === 0 ? (
-          markdown
-        ) : (
-          <Stack gap="space-3">
-            {markdown}
-            <Disclosure title={briefingText("sourceDetails", "ko")}>
-              <Sources
-                sources={outcome.sources}
-                onOpenSource={props.onOpenSource}
-              />
-            </Disclosure>
-          </Stack>
-        );
-      return (
-        <Stack gap="space-3">
-          {markdown}
+  const { config, outcome } = props;
+  const markdown = (
+    <Markdown
+      appearance="briefing"
+      content={outcome.body}
+      citations={briefingCitations(outcome.sources)}
+      linkAllowed={(url) => linkVerdict(config.briefing, url)}
+      onOpenLink={config.onOpenSource}
+      scale={config.presentation === "dashboard" ? "body" : "reading"}
+    />
+  );
+  if (config.presentation === "dashboard")
+    return outcome.sources.length === 0 ? (
+      markdown
+    ) : (
+      <Stack gap="space-3">
+        {markdown}
+        <Disclosure title={briefingText("sourceDetails", "ko")}>
           <Sources
             sources={outcome.sources}
-            onOpenSource={props.onOpenSource}
+            onOpenSource={config.onOpenSource}
           />
-          <Text variant="caption" tone="ink-subtle">
-            {briefingText("aiNotice", "ko")}
-          </Text>
-        </Stack>
+        </Disclosure>
+      </Stack>
+    );
+  return (
+    <Stack gap="space-3">
+      {markdown}
+      <Sources sources={outcome.sources} onOpenSource={config.onOpenSource} />
+      <Text variant="caption" tone="ink-subtle">
+        {briefingText("aiNotice", "ko")}
+      </Text>
+    </Stack>
+  );
+};
+
+export const Body = (props: BodyProps): ReactElement => {
+  const outcome = props.briefing.outcome;
+  switch (outcome.kind) {
+    case "completed":
+      return Narrative({ config: props, outcome });
+    case "digest":
+      return props.presentation === "dashboard" ? (
+        <DigestGlance digest={outcome.digest} />
+      ) : (
+        <Digest
+          digest={outcome.digest}
+          sources={outcome.sources}
+          open={{
+            source: props.onOpenSource,
+            instrument: props.onOpenInstrument,
+          }}
+        />
       );
-    }
     case "failed":
       return (
         <Stack gap="space-1">

@@ -38,14 +38,14 @@ export const Summary = (props: {
       onPress: props.open,
     }}
   >
-    {props.latest.outcome.kind === "completed" ? (
+    {props.latest.outcome.kind === "failed" ? (
+      <Text>{briefingText(props.latest.outcome.reason, "ko")}</Text>
+    ) : (
       <Body
         briefing={props.latest}
         onOpenSource={props.openSource}
         presentation="dashboard"
       />
-    ) : (
-      <Text>{briefingText(props.latest.outcome.reason, "ko")}</Text>
     )}
   </Card>
 );

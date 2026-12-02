@@ -53,7 +53,7 @@ const SourceTitle = (props: {
   );
 };
 
-const SourceRow = (props: {
+export const SourceRow = (props: {
   readonly source: BriefingSourceView;
   readonly onOpenSource: (url: ExternalUrl) => void;
 }): ReactElement => (
