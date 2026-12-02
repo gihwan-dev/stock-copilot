@@ -216,6 +216,9 @@ impl HoldingCount {
     pub const fn as_usize(&self) -> usize {
         self.0
     }
+    pub(crate) const fn new(value: usize) -> Self {
+        Self(value)
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortfolioValuation {

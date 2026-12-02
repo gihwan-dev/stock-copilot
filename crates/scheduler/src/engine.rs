@@ -65,6 +65,11 @@ impl JobTriggers {
         self.activity.cancel(id)
     }
 
+    #[must_use]
+    pub fn activity_of(&self, id: ScheduledJobId) -> Option<JobActivity> {
+        self.activity.activity_of(id)
+    }
+
     pub fn trigger(&self, id: ScheduledJobId) {
         if let Err(_closed) = self.sender.send(id) {
             return;

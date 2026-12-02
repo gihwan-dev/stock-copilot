@@ -15,11 +15,17 @@ import {
   TimestampText,
   type CandlePoint,
 } from "../../../shared/ds";
-import type { InstrumentDetailView, ScreenSources } from "../../../shared/ipc";
+import type {
+  EstimateRunClient,
+  InstrumentDetailView,
+  ScreenSources,
+} from "../../../shared/ipc";
 import type { EntityId, UiText } from "../../../shared/lib";
 import { useCanvasChartTheme, useColorScheme } from "../../../shared/platform";
 import { instrumentsText } from "../messages";
+import { useEstimateRuns } from "../model/estimate-runs";
 import { useInstrumentDetail, useWatchlistActions } from "../model/instruments";
+import { EstimateRun } from "./EstimateRun";
 import { RecentNews } from "./RecentNews";
 import { ThesisNotes } from "./ThesisNotes";
 
@@ -93,9 +99,29 @@ const Holding = (props: {
   </Card>
 );
 
+const Estimate = (props: {
+  readonly instrument: EntityId;
+  readonly estimates: EstimateRunClient;
+}): ReactElement => {
+  const runs = useEstimateRuns(props.estimates);
+  return (
+    <EstimateRun
+      phase={runs.phaseOf(props.instrument)}
+      manualRun={runs.manualRun}
+      onRun={(): void => {
+        runs.run(props.instrument);
+      }}
+      onCancel={(): void => {
+        runs.cancel(props.instrument);
+      }}
+    />
+  );
+};
+
 const Ready = (props: {
   readonly view: InstrumentDetailView;
   readonly sources: DetailSources;
+  readonly estimates: EstimateRunClient;
   readonly onClose: () => void;
 }): ReactElement => {
   const actions = useWatchlistActions(props.sources);
@@ -133,6 +159,7 @@ const Ready = (props: {
           </Line>
         </Stack>
       </Card>
+      <Estimate instrument={props.view.id} estimates={props.estimates} />
       <Chart view={props.view} />
       <Holding view={props.view} />
       <RecentNews news={props.view.news ?? []} />
@@ -151,6 +178,7 @@ const Ready = (props: {
 
 export const InstrumentDetail = (props: {
   readonly sources: DetailSources;
+  readonly estimates: EstimateRunClient;
   readonly instrument: EntityId;
   readonly onClose: () => void;
 }): ReactElement => {
@@ -191,6 +219,7 @@ export const InstrumentDetail = (props: {
         <Ready
           view={detail.view.data}
           sources={props.sources}
+          estimates={props.estimates}
           onClose={props.onClose}
         />
       );

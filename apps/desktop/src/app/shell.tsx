@@ -4,7 +4,7 @@ import { InstrumentDetail, InstrumentList } from "../features/instruments";
 import { SelfCheckBar } from "../features/self-check";
 import { UpdateBar } from "../features/updates";
 import { AppShell, IconButton, type PanelState } from "../shared/ds";
-import { coreUpdateClient } from "../shared/ipc";
+import { coreEstimateRuns, coreUpdateClient } from "../shared/ipc";
 import { text, type EntityId } from "../shared/lib";
 import {
   InstrumentSelection,
@@ -64,6 +64,28 @@ const mainLayout = (
     ? "fill"
     : "scroll";
 
+const TrackedList = (props: {
+  readonly onSelect: (id: EntityId) => void;
+}): ReactElement => (
+  <InstrumentList
+    sources={useSources()}
+    estimates={coreEstimateRuns}
+    onSelect={props.onSelect}
+  />
+);
+
+const ShownInstrument = (props: {
+  readonly instrument: EntityId;
+  readonly onClose: () => void;
+}): ReactElement => (
+  <InstrumentDetail
+    sources={useSources()}
+    estimates={coreEstimateRuns}
+    instrument={props.instrument}
+    onClose={props.onClose}
+  />
+);
+
 export const ShellLayout = (): ReactElement => {
   const go = useNavigate();
   const sources = useSources();
@@ -89,9 +111,8 @@ export const ShellLayout = (): ReactElement => {
         <Outlet />
       </InstrumentSelection>
     ) : (
-      <InstrumentDetail
+      <ShownInstrument
         key={shown}
-        sources={sources}
         instrument={shown}
         onClose={(): void => {
           setShown(undefined);
@@ -113,11 +134,7 @@ export const ShellLayout = (): ReactElement => {
       main={mainLayout(matchRoute, shown)}
       listOpen={listState}
       onListOpenChange={setListState}
-      list={
-        settings ? null : (
-          <InstrumentList sources={sources} onSelect={setShown} />
-        )
-      }
+      list={settings ? null : <TrackedList onSelect={setShown} />}
       status={settings ? null : status}
     >
       {page}
