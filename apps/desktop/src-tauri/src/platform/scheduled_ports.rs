@@ -345,9 +345,16 @@ impl<R: Runtime, P: PortTypes> BriefingPort for AppStoredJobs<R, P> {
                 |state| state.inner().clone(),
             );
         let filings = holdings.with_disclosures(&self.repositories);
-        let context = application::MarketBriefingContext {
+        let overview = application::MarketBriefingContext {
             inner: &filings,
             market: &market,
+        };
+        let context = application::ClosingChangeBriefingContext {
+            inner: &overview,
+            portfolios: ports.portfolios.as_ref(),
+            received: &self.repositories,
+            accounts: &accounts,
+            market: ports.market_info.as_ref(),
         };
         let report = RunBriefing {
             ai: ports.ai_provider.as_ref(),
