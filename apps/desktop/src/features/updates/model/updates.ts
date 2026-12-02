@@ -17,7 +17,7 @@ export type UpdateView =
   | { readonly status: "unavailable" }
   | { readonly status: "ready"; readonly data: UpdateStatus };
 
-export const viewOf = (reply: StatusReply): UpdateView => {
+const viewOf = (reply: StatusReply): UpdateView => {
   if (reply === undefined) return { status: "loading" };
   if (reply.kind === "err") return { status: "unavailable" };
   return { status: "ready", data: reply.value };
@@ -35,7 +35,7 @@ const paces = {
   failed: "settled",
 } as const satisfies Record<UpdateStatus["state"]["kind"], Pace>;
 
-export const paceOf = (reply: StatusReply): Pace =>
+const paceOf = (reply: StatusReply): Pace =>
   reply?.kind === "ok" ? paces[reply.value.state.kind] : "settled";
 
 export const useUpdateStatus = (client: UpdateClient): UpdateView => {

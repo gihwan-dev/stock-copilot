@@ -56,7 +56,7 @@ test("only T3 worktree delegation is allowed and native reviews are denied", () 
     assert.equal(orchestrationFindings(input, rules, facts).length, 1);
   }
   for (const input of [
-    { ...call, agent_id: "nested" },
+    { ...call, agent_id: "nested", agent_type: "adversarial-reviewer" },
     { ...call, tool_input: { ...call.tool_input, isolation: "shared" } },
     { tool_name: "Agent", tool_input: { subagent_type: "implementer" } },
     { tool_name: "Agent", tool_input: { subagent_type: "review-critic" } },
