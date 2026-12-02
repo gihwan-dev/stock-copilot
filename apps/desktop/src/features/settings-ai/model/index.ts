@@ -1,4 +1,4 @@
-export type { AiChange, SaveState } from "./ai";
+export type { AiChange, AiSaveNotice } from "./notice";
 export {
   useAiSaver,
   useAiSettings,

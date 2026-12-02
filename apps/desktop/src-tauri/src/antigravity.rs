@@ -1,6 +1,6 @@
 use crate::ai_runtime::{AttachableAi, McpRunLink};
 use application::{
-    AiEvent, AiEventStream, AiProvider, AiRunId, AiUsage, ChatHistory, ChatRole, CollectionQuery,
+    AiEvent, AiEventStream, AiProvider, AiRunId, AiUsage, ChatHistory, CollectionQuery,
     InformationError, IsolationCheck, IsolationFailure, ModelName, ModelSelection, ResetTime,
     ResponseMismatch, RunInput, RunKind, RunSpec, SecretValue,
 };
@@ -23,10 +23,11 @@ mod contract_tests;
 const GEMINI_API_KEY_ENV: &str = "GEMINI_API_KEY";
 const REQUIRED_PERMISSION_MODE: &str = "request-review";
 const COLLECTION_SETTINGS: &str = r#"{"toolPermission":"request-review","agentMode":"","permissions":{"deny":["command(*)","write_file(*)","read_file(*)","mcp(*)","execute_url(*)","download_url(*)"]}}"#;
-const COLLECTION_TOOLS: [&str; 3] = ["search_web", "read_url_content", "read_url"];
+const COLLECTION_TOOLS: [&str; 2] = ["search_web", "read_url_content"];
 const MAX_OUTPUT_BYTES: u64 = 1_048_576_u64;
 const STOP_GRACE_STEPS: u32 = 200_u32;
 const STREAM_IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
+const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 static WORKSPACE_SEQUENCE: AtomicU64 = AtomicU64::new(1_u64);
 
@@ -64,6 +65,7 @@ pub struct AntigravityConfig {
     host_env: AntigravityHostEnvironment,
     api_key: SecretValue,
     default_model: ModelName,
+    probe_limit: std::time::Duration,
 }
 
 impl fmt::Debug for AntigravityConfig {
@@ -90,7 +92,14 @@ impl AntigravityConfig {
             host_env,
             api_key,
             default_model,
+            probe_limit: PROBE_LIMIT,
         }
+    }
+
+    #[must_use]
+    pub const fn with_probe_limit(mut self, limit: std::time::Duration) -> Self {
+        self.probe_limit = limit;
+        self
     }
 
     fn resolve_model(&self, selection: &ModelSelection) -> ModelName {
@@ -260,20 +269,38 @@ impl AntigravityProvider {
         {
             let _closed = stdin;
         }
-        let verdict = read_stream(stdout);
-        let exit_ok = match verdict {
-            StreamVerdict::Clean(_) => wait_and_stop(&mut child),
-            StreamVerdict::Rejected(_) | StreamVerdict::Broken => {
+        let (tx, rx) = mpsc::sync_channel(1_usize);
+        let reader = std::thread::Builder::new()
+            .name(String::from("antigravity-cli-probe"))
+            .spawn(move || {
+                let _sent = tx.send(read_stream(stdout));
+            });
+        let verdict = match reader {
+            Ok(_handle) => match rx.recv_timeout(self.config.probe_limit) {
+                Ok(read) => read,
+                Err(_late) => StreamVerdict::Broken,
+            },
+            Err(_error) => StreamVerdict::Broken,
+        };
+        let checked = match verdict {
+            StreamVerdict::Clean(_) => {
+                if wait_and_stop(&mut child) {
+                    Ok(IsolationCheck::Passed)
+                } else {
+                    Err(unavailable())
+                }
+            }
+            StreamVerdict::Rejected(failure) => {
                 kill_group(&mut child);
-                false
+                Ok(IsolationCheck::Rejected(failure))
+            }
+            StreamVerdict::Broken => {
+                kill_group(&mut child);
+                Err(unavailable())
             }
         };
         remove_dir(&work_dir);
-        match verdict {
-            StreamVerdict::Rejected(failure) => Ok(IsolationCheck::Rejected(failure)),
-            StreamVerdict::Clean(_) if exit_ok => Ok(IsolationCheck::Passed),
-            StreamVerdict::Clean(_) | StreamVerdict::Broken => Err(unavailable()),
-        }
+        checked
     }
 }
 
@@ -297,19 +324,11 @@ impl AiProvider for AntigravityProvider {
 
     fn resume(
         &self,
-        spec: RunSpec,
-        history: ChatHistory,
-        message: UntrustedText,
+        _spec: RunSpec,
+        _history: ChatHistory,
+        _message: UntrustedText,
     ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
-        let started = match spec.kind() {
-            RunKind::Analysis => Err(unavailable()),
-            RunKind::Collection => self.start(
-                spec.id(),
-                &self.config.resolve_model(spec.model()),
-                format_resumed_prompt(&history, &message),
-            ),
-        };
-        std::future::ready(started)
+        std::future::ready(Err(unavailable()))
     }
 
     fn usage(&self) -> impl Future<Output = Result<AiUsage, InformationError>> + Send {
@@ -756,24 +775,6 @@ fn format_collection_query(query: &CollectionQuery) -> String {
         ),
         CollectionQuery::UserMessage(stored) => String::from(stored.text().as_untrusted_str()),
     }
-}
-
-fn format_resumed_prompt(history: &ChatHistory, message: &UntrustedText) -> String {
-    if history.messages().is_empty() {
-        return String::from(message.as_untrusted_str());
-    }
-    let mut combined = String::from("<conversation_history>\n");
-    for entry in history.messages() {
-        combined.push_str(match entry.role() {
-            ChatRole::User => "user: ",
-            ChatRole::Assistant => "assistant: ",
-        });
-        combined.push_str(entry.text().as_untrusted_str());
-        combined.push('\n');
-    }
-    combined.push_str("</conversation_history>\n");
-    combined.push_str(message.as_untrusted_str());
-    combined
 }
 
 #[cfg(test)]

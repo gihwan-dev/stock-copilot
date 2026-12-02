@@ -660,3 +660,260 @@ fn output_without_init_is_never_trusted() {
         );
     }
 }
+
+fn drained(lines: Vec<String>, label: &str) -> (Vec<AiEvent>, Option<InformationError>) {
+    let dir = TempDirGuard::new(label);
+    let mut custom = scenario("request-review", Vec::new());
+    if let FakeAiMode::Replay(replay) = &mut custom.mode {
+        replay.immediate_lines.clear();
+        replay.turns = vec![ReplayTurn {
+            stdout_lines: lines,
+            stderr_lines: Vec::new(),
+            stop_after: TurnStop::Continue,
+        }];
+    }
+    let prepared = PreparedFakeAiCli::prepare(dir.path(), "fake-agy", &custom).expect("prepare");
+    let agy = provider(prepared.executable_path(), dir.path());
+    let mut stream = run(agy.run(collection_spec("agy-custom"))).expect("run");
+    drain(&mut stream)
+}
+
+fn rejected(failure: IsolationFailure) -> (Vec<AiEvent>, Option<InformationError>) {
+    (
+        vec![AiEvent::IsolationChecked(IsolationCheck::Rejected(failure))],
+        Some(UNAVAILABLE),
+    )
+}
+
+#[test]
+fn only_the_two_web_tools_may_complete() {
+    assert_eq!(
+        drained(
+            vec![
+                init_line("request-review"),
+                tool_line("read_url_content", "DONE"),
+                tool_line("search_web", "DONE"),
+                result_line("SUCCESS", "읽은 결과"),
+            ],
+            "web-tools"
+        ),
+        (
+            vec![
+                AiEvent::IsolationChecked(IsolationCheck::Passed),
+                AiEvent::TextDelta(text("읽은 결과")),
+            ],
+            None
+        )
+    );
+    for tool in ["read_url", "open_browser_url", "call_mcp_tool", "read_file"] {
+        assert_eq!(
+            drained(
+                vec![
+                    init_line("request-review"),
+                    tool_line(tool, "DONE"),
+                    result_line("SUCCESS", "leaked"),
+                ],
+                "other-tool"
+            ),
+            rejected(IsolationFailure::Tools),
+            "{tool}"
+        );
+    }
+}
+
+#[test]
+fn init_without_a_tool_list_and_unnamed_tool_steps_are_rejected() {
+    let init_without_tools = json!({
+        "event": "init",
+        "init": {"cwd": "/work", "permission_mode": "request-review"},
+    })
+    .to_string();
+    assert_eq!(
+        drained(
+            vec![init_without_tools, result_line("SUCCESS", "leaked")],
+            "no-tools"
+        ),
+        rejected(IsolationFailure::Tools)
+    );
+    let init_without_body = json!({"event": "init"}).to_string();
+    assert_eq!(
+        drained(
+            vec![init_without_body, result_line("SUCCESS", "leaked")],
+            "no-init-body"
+        ),
+        rejected(IsolationFailure::PermissionMode)
+    );
+    let unnamed_tool = json!({
+        "event": "step_update",
+        "step_update": {"state": "DONE", "step_type": "tool"},
+    })
+    .to_string();
+    assert_eq!(
+        drained(
+            vec![
+                init_line("request-review"),
+                unnamed_tool,
+                result_line("SUCCESS", "leaked"),
+            ],
+            "unnamed"
+        ),
+        rejected(IsolationFailure::Tools)
+    );
+    let step_without_body = json!({"event": "step_update"}).to_string();
+    assert_eq!(
+        drained(
+            vec![
+                init_line("request-review"),
+                step_without_body,
+                result_line("SUCCESS", "leaked"),
+            ],
+            "no-step-body"
+        ),
+        rejected(IsolationFailure::Tools)
+    );
+}
+
+#[test]
+fn resume_is_refused_for_collection_too_without_spawning() {
+    let dir = TempDirGuard::new("resume");
+    let prepared = prepare(
+        dir.path(),
+        "request-review",
+        vec![result_line("SUCCESS", "must not run")],
+    );
+    let agy = provider(prepared.executable_path(), dir.path());
+    let history = ChatHistory::new(vec![application::ChatMessage::new(
+        application::ChatRole::Assistant,
+        text(HOLDINGS_PROMPT),
+    )]);
+    assert_eq!(
+        run(agy.resume(collection_spec("agy-resume"), history, text("이어서"))).map(|_stream| ()),
+        Err(UNAVAILABLE)
+    );
+    assert_eq!(prepared.read_invocations().expect("none").len(), 0_usize);
+    assert_eq!(work_entries(dir.path()), 0_usize);
+}
+
+fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("script");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700_u32)).expect("mode");
+    path
+}
+
+fn lines_file(dir: &Path, name: &str, lines: &[String]) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, format!("{}\n", lines.join("\n"))).expect("lines");
+    path
+}
+
+fn process_exists(pid: &str) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", pid])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("kill -0")
+        .success()
+}
+
+#[test]
+fn a_rejected_run_leaves_no_cli_process_behind() {
+    let dir = TempDirGuard::new("reaped");
+    let pid_file = dir.path().join("cli.pid");
+    let output = lines_file(
+        dir.path(),
+        "forbidden.jsonl",
+        &[
+            init_line("request-review"),
+            tool_line("run_command", "DONE"),
+        ],
+    );
+    let cli = script(
+        dir.path(),
+        "lingering-agy",
+        &format!(
+            "echo $$ > '{}'\n/bin/cat '{}'\nexec /bin/sleep 600",
+            pid_file.display(),
+            output.display()
+        ),
+    );
+    let agy = provider(&cli, dir.path());
+    let mut stream = run(agy.run(collection_spec("agy-reaped"))).expect("run");
+    assert_eq!(drain(&mut stream), rejected(IsolationFailure::Tools));
+    let pid = fs::read_to_string(&pid_file).expect("pid");
+    assert!(
+        !process_exists(pid.trim()),
+        "거부한 실행의 프로세스가 남아 있다"
+    );
+}
+
+#[test]
+fn interrupt_kills_the_whole_process_group_not_only_the_cli() {
+    let dir = TempDirGuard::new("group");
+    let ready = dir.path().join("ready.fifo");
+    assert!(
+        std::process::Command::new("/usr/bin/mkfifo")
+            .arg(&ready)
+            .status()
+            .expect("mkfifo")
+            .success()
+    );
+    let late_answer = lines_file(
+        dir.path(),
+        "late.jsonl",
+        &[
+            init_line("request-review"),
+            result_line("SUCCESS", "자식이 살아남아 답함"),
+        ],
+    );
+    let cli = script(
+        dir.path(),
+        "forking-agy",
+        &format!(
+            "( /bin/sleep 2; /bin/cat '{}' ) &\necho started > '{}'\nwait",
+            late_answer.display(),
+            ready.display()
+        ),
+    );
+    let agy = provider(&cli, dir.path());
+    let spec = collection_spec("agy-group");
+    let run_id = spec.id().clone();
+    let mut stream = run(agy.run(spec)).expect("run");
+    assert_eq!(
+        fs::read_to_string(&ready).expect("handshake").trim(),
+        "started"
+    );
+    run(agy.interrupt(&run_id)).expect("interrupt");
+    assert_eq!(drain(&mut stream), (Vec::new(), Some(UNAVAILABLE)));
+}
+
+#[test]
+fn collection_probe_gives_up_on_a_cli_that_never_closes_its_output() {
+    let dir = TempDirGuard::new("probe-hang");
+    let output = lines_file(dir.path(), "init.jsonl", &[init_line("request-review")]);
+    let cli = script(
+        dir.path(),
+        "stuck-agy",
+        &format!("/bin/cat '{}'\n/bin/sleep 5", output.display()),
+    );
+    let agy = AntigravityProvider::new(
+        AntigravityConfig::new(
+            cli,
+            dir.path().join("work"),
+            AntigravityHostEnvironment::new(
+                String::from("/tmp/fake-home"),
+                String::from("/usr/bin:/bin"),
+                String::from("testuser"),
+            ),
+            SecretValue::new(b"fake-gemini-key".to_vec()),
+            ModelName::try_new("gemini-4-neon").expect("model"),
+        )
+        .with_probe_limit(std::time::Duration::from_millis(300_u64)),
+    );
+    assert_eq!(
+        run(agy.verify_isolation(RunKind::Collection)),
+        Err(UNAVAILABLE)
+    );
+    assert_eq!(work_entries(dir.path()), 0_usize);
+}

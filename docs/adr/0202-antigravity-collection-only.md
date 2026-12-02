@@ -18,15 +18,20 @@ ADR 0201의 Antigravity(`agy` CLI) 어댑터에는 세 가지 문제가 있었�
 | 권한 거부 규칙 | `--settings`의 `permissions.deny`에 `command(*)`, `write_file(*)`, `read_file(*)`를 넣으면 해당 도구 호출이 `ERROR` 단계로 끝난다 |
 | 웹 검색 차단 | 못 한다. `search_web`에는 대응하는 권한 동작이 없어 `toolPermission: "strict"`와 모든 거부 규칙을 함께 줘도 그대로 실행됐다 |
 | 입력 없이 닫기 | stdin을 바로 닫으면 `init` 이벤트만 내고 모델 호출 없이 종료 코드 0으로 끝난다 |
+| 수집 설정에서 남는 도구 | 수집 설정으로 띄운 모델에게 물으니 `open_browser_url`, `read_url_content`, `generate_image`는 제공되지 않는다고 답했고 호출 단계도 없었다. 모델의 말이지 호출로 확인한 것은 아니다. 이미지 생성은 하위 에이전트(`invoke_subagent`)로만 닿는다고 답했다 |
+| `HOME`의 스킬 | 수집 설정으로 띄워도 `HOME` 아래 스킬 목록을 읽어 들인다 |
 
 ## 결정
 
-1. **분석 실행은 Antigravity에서 실패로 닫는다.** `search_web`을 끌 방법이 없으므로 보유 내역을 아는 실행을 맡기지 않는다. `run`·`resume`의 분석 입력과 `run_with_mcp`·`resume_with_mcp`는 프로세스를 띄우지 않고 `Unavailable`을 돌려주고, `verify_isolation(Analysis)`·`verify_with_mcp`는 `Rejected(Tools)`를 돌려준다.
-2. **고를 수 없게 한다.** `AiModelChoice::fit_for(task)`가 Antigravity 모델을 수집 작업에만 허용한다. `set_task_model`은 그 밖의 작업에 대한 선택을 저장하지 않고 `user-fixable`로 거부하고, 설정 화면은 해당 행에서 선택지를 숨긴다. 이전에 저장된 선택은 그대로 보이되 실행은 1번에 따라 실패한다. Claude로 조용히 바꿔 돌리지 않는다.
-3. **수집 실행은 stdin으로 프롬프트를 넘긴다.** 인자는 `--input-format stream-json --output-format stream-json --disable-slash-commands --model <모델> --settings <고정 JSON>`뿐이다.
-4. **수집 실행의 도구를 좁히고 스트림으로 확인한다.** 고정 설정은 `toolPermission: "request-review"`, `agentMode: ""`, 거부 규칙 `command(*)`, `write_file(*)`, `read_file(*)`, `mcp(*)`, `execute_url(*)`, `download_url(*)`이다. `init`의 `permission_mode`가 `request-review`가 아니면 `Rejected(PermissionMode)`, 웹 검색·웹 읽기 밖의 도구 단계가 `DONE`으로 끝나거나 하위 에이전트 단계가 보이면 `Rejected(Tools)`로 프로세스 그룹을 죽이고 답을 내보내지 않는다. 거부 규칙에 막혀 `ERROR`로 끝난 시도는 허용한다.
-5. **`verify_isolation(Collection)`은 입력 없이 CLI를 띄워 `init`만 확인한다.** 모델 호출이 없다.
-6. **`interrupt`는 실행 ID로 찾은 프로세스 그룹에 KILL을 보낸다.**
+1. **분석 실행은 Antigravity에서 실패로 닫는다.** `search_web`을 끌 방법이 없으므로 보유 내역을 아는 실행을 맡기지 않는다. `run`의 분석 입력과 `run_with_mcp`·`resume_with_mcp`는 프로세스를 띄우지 않고 `Unavailable`을 돌려주고, `verify_isolation(Analysis)`·`verify_with_mcp`는 `Rejected(Tools)`를 돌려준다.
+2. **`resume`은 수집 입력도 거부한다.** 이어 하기는 대화 기록 전체를 프롬프트로 보내는데, 수집 실행에는 이어 하기를 부르는 곳이 없다. 쓰이지 않는 경로로 대화 기록이 나갈 수 있어 닫았다.
+3. **허용 규칙은 `AiModelChoice::fit_for(task)` 하나다.** Antigravity 모델은 수집 작업에만 맞는다. `AiPreferences::set_task`가 이 규칙으로 맞지 않는 모델을 그 작업의 기본 모델로 바꾸고 강도는 그대로 둔다. 저장소에서 읽을 때도 `restore`가 `set_task`를 거치므로, v0.5.23~0.5.26에서 분석 작업에 Antigravity 모델을 저장한 행은 읽는 순간 기본 모델로 옮겨지고 다음 저장 때 그 값으로 덮인다. 옮겨진 뒤에는 강도만 바꿔도 거부되지 않는다.
+4. **직접 고른 선택은 이유와 함께 거부한다.** `set_task_model`은 같은 규칙으로 맞지 않는 선택을 `user-fixable`로 거부하고, 설정 화면은 "웹 수집에서만 쓸 수 있는 모델"이라는 문구를 띄운다. 화면은 모델 목록을 따로 거르지 않는다. 규칙을 화면에 한 번 더 적지 않기 위해서다.
+5. **수집 실행은 stdin으로 프롬프트를 넘긴다.** 인자는 `--input-format stream-json --output-format stream-json --disable-slash-commands --model <모델> --settings <고정 JSON>`뿐이다.
+6. **수집 실행의 도구를 좁히고 스트림으로 확인한다.** 고정 설정은 `toolPermission: "request-review"`, `agentMode: ""`, 거부 규칙 `command(*)`, `write_file(*)`, `read_file(*)`, `mcp(*)`, `execute_url(*)`, `download_url(*)`이다. `init`의 `permission_mode`가 `request-review`가 아니거나 도구 목록이 없으면 거부한다. `search_web`, `read_url_content` 밖의 도구 단계가 `DONE`으로 끝나거나, 이름 없는 도구 단계나 하위 에이전트 단계가 보이면 `Rejected(Tools)`로 프로세스 그룹을 죽이고 답을 내보내지 않는다. 거부 규칙에 막혀 `ERROR`로 끝난 시도는 허용한다.
+7. **`verify_isolation(Collection)`은 입력 없이 CLI를 띄워 `init`만 확인한다.** 모델 호출이 없다. CLI가 30초 안에 출력을 닫지 않으면 프로세스 그룹을 죽이고 실패로 닫는다.
+8. **`RoutedAi`가 격리 검증을 Antigravity에도 묻는다.** Claude 검증이 통과했고 사용자가 고른 작업 가운데 그 실행 종류를 Antigravity가 맡는 것이 있으면 Antigravity의 `verify_isolation` 결과를 돌려준다. Claude가 거부하거나 실패하면 그 결과가 그대로 나간다. 분석 작업은 3번 때문에 Antigravity로 갈 수 없으므로 `verify_with_mcp`는 Claude에만 묻는다.
+9. **`interrupt`는 실행 ID로 찾은 프로세스 그룹에 KILL을 보낸다.**
 
 ## 버린 대안
 
@@ -36,11 +41,26 @@ ADR 0201의 Antigravity(`agy` CLI) 어댑터에는 세 가지 문제가 있었�
 | `--agent`로 도구를 줄인 전용 에이전트 사용 | ADR 0201이 할당량 4배 소모로 금지했다 |
 | 프롬프트를 0600 임시 파일로 전달 | CLI가 stdin을 지원하므로 필요 없다 |
 | 분석 실행을 Claude로 대신 실행 | 사용자가 고른 모델과 다른 모델이 답한 것을 알 수 없다 |
+| 이전에 저장된 선택을 그대로 두고 실행만 실패 | 화면에는 이유가 안 보이고 강도만 바꿔도 저장이 거부됐다 |
+| 설정 응답에 작업별 허용 모델 목록을 실어 화면이 그것으로 거르기 | IPC 응답 형태와 기존 테스트 고정값을 바꿔야 한다. 기존 테스트를 바꾸지 않는 범위에서는 거부와 안내로 같은 결과를 낸다 |
+
+## 수집 실행이 아는 것
+
+수집 프롬프트는 `CollectionQuery`에서만 만들어진다.
+
+| 종류 | 프롬프트에 들어가는 것 |
+|---|---|
+| `CodeTopics` | 종목 코드 목록과 코드가 정한 주제 이름. 브리핑은 앱이 아는 종목의 코드를, 분석 실행의 웹 조사는 분석 실행이 고른 코드를 넣는다 |
+| `MarketOutlook` | 사용자가 승인한 조사 문구 |
+| `UserMessage` | 사용자가 대화창에 쓴 글 전문 |
+
+앱이 가진 보유 수량·평단·계좌 금액은 어느 종류에도 넣지 않는다. 어떤 종목을 아는지는 종목 코드로 드러난다(`docs/open-issues.md` 3장이 받아들인 낮은 대역 통로). 그리고 `UserMessage`는 사용자가 쓴 글을 그대로 보내므로 사용자가 직접 적은 보유 내역은 검색어로 나갈 수 있다. 이는 Claude 수집 실행과 같은 조건이고 `docs/open-issues.md` 3장의 결정이다.
 
 ## 남은 위험
 
-- 스트림 검사는 사후 탐지다. 권한 동작이 없는 도구(예: 이미지 생성)는 단계가 끝난 뒤에야 실행을 죽인다. 수집 실행은 종목명과 코드만 알기 때문에 받아들인다.
-- 웹 읽기 도구의 스트림 이름은 실측하지 못했다(`read_url_content`, `read_url`로 가정). 이름이 다르면 그 실행은 실패로 닫힌다.
-- `agy`는 대화를 `HOME` 아래에 저장한다. 수집 프롬프트가 거기에 남는다.
+- 스트림 검사는 사후 탐지다. 허용 밖 도구는 단계가 끝난 뒤에야 실행을 죽인다. 수집 실행이 아는 것이 위 표로 한정되므로 받아들인다.
+- `read_url_content`가 수집 설정에서 실제로 불리는지는 호출로 확인하지 못했다. 불리지 않으면 수집은 `search_web`만으로 돈다.
+- `agy`는 대화를 `HOME` 아래에 저장하고 `HOME`의 스킬을 읽는다. 수집 프롬프트가 거기에 남고, 스킬 본문이 모델에 들어간다.
+- 대화 IPC에 Antigravity 모델 이름을 직접 넘기면 실행이 일반 "사용할 수 없음" 문구로 실패한다. 화면은 그 이름을 보내지 않는다.
 - 어댑터가 `modelProvider`를 지정하지 않으므로 `GEMINI_API_KEY`가 있어도 CLI에 저장된 로그인으로 요청이 나갈 수 있다. ADR 0201의 "API 키일 때만 켠다"는 의도와 다를 수 있어 따로 확인이 필요하다.
 - Codex 어댑터의 `interrupt`도 아무 일을 하지 않는다. 이 결정의 범위 밖이다.

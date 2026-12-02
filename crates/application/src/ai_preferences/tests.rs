@@ -109,3 +109,75 @@ fn antigravity_models_fit_only_the_collection_task() {
         }
     }
 }
+
+#[test]
+fn a_stored_choice_the_task_refuses_is_read_back_as_the_task_default_keeping_its_effort() {
+    let stored = [
+        AiTaskPreference {
+            task: AiTask::Chat,
+            model: AiModelChoice::GeminiNeon,
+            effort: AiEffortChoice::Max,
+        },
+        AiTaskPreference {
+            task: AiTask::Briefing,
+            model: AiModelChoice::GeminiNeon,
+            effort: AiEffortChoice::Low,
+        },
+        AiTaskPreference {
+            task: AiTask::Collection,
+            model: AiModelChoice::GeminiNeon,
+            effort: AiEffortChoice::Low,
+        },
+        AiTaskPreference {
+            task: AiTask::Estimate,
+            model: AiModelChoice::GptSol,
+            effort: AiEffortChoice::High,
+        },
+    ];
+    let restored = AiPreferences::restore(&stored, ScheduledBudgetPercent::Seventy, None);
+    assert_eq!(
+        restored.chosen(AiTask::Chat),
+        Some(AiTaskPreference {
+            task: AiTask::Chat,
+            model: AiModelChoice::Opus,
+            effort: AiEffortChoice::Max,
+        })
+    );
+    assert_eq!(
+        restored.chosen(AiTask::Briefing),
+        Some(AiTaskPreference {
+            task: AiTask::Briefing,
+            model: AiModelChoice::Sonnet,
+            effort: AiEffortChoice::Low,
+        })
+    );
+    assert_eq!(
+        restored.chosen(AiTask::Collection),
+        stored.get(2_usize).copied()
+    );
+    assert_eq!(
+        restored.chosen(AiTask::Estimate),
+        stored.get(3_usize).copied()
+    );
+    for kept in restored.tasks() {
+        assert_eq!(
+            kept.model.fit_for(kept.task),
+            super::TaskModelFit::Allowed,
+            "{kept:?}"
+        );
+    }
+}
+
+#[test]
+fn setting_a_choice_the_task_refuses_keeps_the_task_default_model() {
+    let mut edited = AiPreferences::initial();
+    edited.set_task(AiTaskPreference {
+        task: AiTask::DeepResearch,
+        model: AiModelChoice::GeminiNeon,
+        effort: AiEffortChoice::Medium,
+    });
+    assert_eq!(
+        edited.chosen(AiTask::DeepResearch).map(|kept| kept.model),
+        Some(AiModelChoice::Opus)
+    );
+}

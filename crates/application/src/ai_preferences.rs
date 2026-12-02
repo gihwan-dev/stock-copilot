@@ -130,6 +130,20 @@ pub struct AiTaskPreference {
     pub effort: AiEffortChoice,
 }
 
+impl AiTaskPreference {
+    #[must_use]
+    pub const fn fitted(self) -> Self {
+        match self.model.fit_for(self.task) {
+            TaskModelFit::Allowed => self,
+            TaskModelFit::Refused => Self {
+                task: self.task,
+                model: default_task(self.task).model,
+                effort: self.effort,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaudeConfigDirError {
     NotAbsolute,
@@ -247,10 +261,11 @@ impl AiPreferences {
     }
 
     pub fn set_task(&mut self, preference: AiTaskPreference) {
-        let _first = self.chosen.insert(preference.task);
+        let fitted = preference.fitted();
+        let _first = self.chosen.insert(fitted.task);
         for slot in &mut self.tasks {
-            if slot.task == preference.task {
-                *slot = preference;
+            if slot.task == fitted.task {
+                *slot = fitted;
             }
         }
     }

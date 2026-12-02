@@ -4,7 +4,6 @@ import {
   budgetPercents,
   type AiEffort,
   type AiModel,
-  type AiTask,
   type BudgetPercent,
 } from "../../../shared/ipc";
 import {
@@ -23,15 +22,9 @@ const choice = (raw: Literal, label: UiText): readonly Choice[] => {
   return value.kind === "ok" ? [{ value: value.value, label }] : [];
 };
 
-export const modelChoicesFor = (
-  task: AiTask,
-  current: AiModel,
-): readonly Choice[] =>
-  aiModels.flatMap((model) =>
-    model === "gemini-neon" && task !== "collection" && model !== current
-      ? []
-      : choice(model, aiText(`ai.model.${model}`, "ko")),
-  );
+export const modelChoices: readonly Choice[] = aiModels.flatMap((model) =>
+  choice(model, aiText(`ai.model.${model}`, "ko")),
+);
 
 export const effortChoices: readonly Choice[] = aiEfforts.flatMap((effort) =>
   choice(effort, aiText(`ai.effort.${effort}`, "ko")),

@@ -1,6 +1,6 @@
 use application::{
     AiEvent, AiEventStream, AiPreferences, AiPreferencesRepository, AiProvider, AiProviderKind,
-    AiRunId, AiUsage, ChatHistory, Clock, ExecutablePath, InformationError, IsolationCheck,
+    AiRunId, AiTask, AiUsage, ChatHistory, Clock, ExecutablePath, InformationError, IsolationCheck,
     ModelSelection, PeerProcessInspector, ProcessId, ResetTime, RunKind, RunSpec, SecretValue,
     ThesisRunMetadata, ToolCallLedger,
 };
@@ -15,6 +15,8 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 
+#[cfg(test)]
+mod routing_tests;
 #[cfg(test)]
 mod tests;
 
@@ -606,6 +608,38 @@ impl<C: Send + Sync, G: Send + Sync, A: Send + Sync, R: AiPreferencesRepository 
             Err(_unreadable) => AiProviderKind::Claude,
         }
     }
+
+    async fn antigravity_use(&self, kind: RunKind) -> ProviderUse {
+        let Ok(Some(stored)) = self.preferences.load_ai_preferences().await else {
+            return ProviderUse::Idle;
+        };
+        let serves = stored.chosen_tasks().into_iter().any(|chosen| {
+            chosen.model.provider() == AiProviderKind::Antigravity
+                && kind_of_task(chosen.task) == kind
+        });
+        if serves {
+            ProviderUse::Serving
+        } else {
+            ProviderUse::Idle
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderUse {
+    Serving,
+    Idle,
+}
+
+const fn kind_of_task(task: AiTask) -> RunKind {
+    match task {
+        AiTask::Collection => RunKind::Collection,
+        AiTask::Chat
+        | AiTask::Estimate
+        | AiTask::DeepResearch
+        | AiTask::Briefing
+        | AiTask::NewsSummary => RunKind::Analysis,
+    }
 }
 
 impl<C: AiProvider, G: AiProvider, A: AiProvider, R: AiPreferencesRepository + Send + Sync>
@@ -662,7 +696,13 @@ impl<C: AiProvider, G: AiProvider, A: AiProvider, R: AiPreferencesRepository + S
     }
 
     async fn verify_isolation(&self, kind: RunKind) -> Result<IsolationCheck, InformationError> {
-        self.claude.verify_isolation(kind).await
+        match self.claude.verify_isolation(kind).await? {
+            IsolationCheck::Passed => match self.antigravity_use(kind).await {
+                ProviderUse::Serving => self.antigravity.verify_isolation(kind).await,
+                ProviderUse::Idle => Ok(IsolationCheck::Passed),
+            },
+            IsolationCheck::Rejected(failure) => Ok(IsolationCheck::Rejected(failure)),
+        }
     }
 }
 

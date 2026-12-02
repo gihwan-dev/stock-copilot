@@ -7,7 +7,7 @@ import {
   useAiSettings,
   useJobSaver,
   useScheduledJobs,
-  type SaveState,
+  type AiSaveNotice,
 } from "../model";
 import { BudgetCard } from "./BudgetCard";
 import { useAiClient } from "./client";
@@ -16,7 +16,7 @@ import { JobsCard } from "./JobsCard";
 import { ModelsCard } from "./ModelsCard";
 import { PrivacyCard } from "./PrivacyCard";
 
-const saveText = (state: SaveState): UiText | undefined => {
+const saveText = (state: AiSaveNotice): UiText | undefined => {
   switch (state) {
     case "idle":
     case "pending":
@@ -25,14 +25,18 @@ const saveText = (state: SaveState): UiText | undefined => {
       return aiText("ai.saved", "ko");
     case "failed":
       return aiText("ai.saveFailed", "ko");
+    case "model-refused":
+      return aiText("ai.modelRefused", "ko");
   }
 };
 
-const Notice = (props: { readonly state: SaveState }): ReactElement | null => {
+const Notice = (props: {
+  readonly state: AiSaveNotice;
+}): ReactElement | null => {
   const sentence = saveText(props.state);
   if (sentence === undefined) return null;
   return (
-    <Text tone={props.state === "failed" ? "alert" : "ink-muted"}>
+    <Text tone={props.state === "saved" ? "ink-muted" : "alert"}>
       {sentence}
     </Text>
   );
@@ -60,7 +64,7 @@ const AiCards = (): ReactElement => {
     case "ready":
       return (
         <Stack gap="space-6">
-          <Notice state={saver.state} />
+          <Notice state={saver.notice} />
           <ModelsCard settings={view.data} save={saver.save} />
           <BudgetCard settings={view.data} save={saver.save} />
           <ConfigCard settings={view.data} save={saver.save} />
