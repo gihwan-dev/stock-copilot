@@ -1,9 +1,4 @@
 import {
-  ContextMenuBuilder,
-  showPopupMenu,
-  type ILayoutProps,
-} from "flexlayout-react";
-import {
   dockFloat,
   dockProfileQueries,
   parseInputValue,
@@ -31,6 +26,13 @@ import { createRoot } from "react-dom/client";
 
 export { detach, useDockPersistence, applyDockAction } from "./detach";
 export { useCoreEvent, useNavigationEvent } from "./useCoreEvent";
+export {
+  allowQuoteDrop,
+  receiveQuoteDrop,
+  showDockMenu,
+  showFrameMenu,
+  useQuoteRequests,
+} from "./quote";
 export const mountApp = (app: Readonly<ReactElement>): void => {
   const container = document.getElementById("root");
   if (container !== null) createRoot(container).render(app);
@@ -215,22 +217,6 @@ export const useDashboardDockPreferences = (): DockSources => {
     onFocusTab: focusDockTab,
   };
 };
-export const showDockMenu: NonNullable<ILayoutProps["onContextMenu"]> = (
-  node,
-  event,
-) => {
-  event.preventDefault();
-  event.stopPropagation();
-  const container = node.getLayoutRef();
-  if (container === null) return;
-  showPopupMenu({
-    container,
-    anchor: { x: event.clientX, y: event.clientY },
-    items: new ContextMenuBuilder(node).addStandard().build(),
-    onClose: (): void => undefined,
-  });
-};
-
 export const dragFloatGroup: FloatDrag = (drag, event) => {
   const node = event.target instanceof Element ? event.target : undefined;
   const frame = node?.closest(dockFloat.handle)?.closest(dockFloat.frame);

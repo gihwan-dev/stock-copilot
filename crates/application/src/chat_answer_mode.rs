@@ -30,7 +30,9 @@ impl ChatAnswerMode {
 pub fn chat_answer_mode(message: &UntrustedText) -> ChatAnswerMode {
     let compact: String = message
         .as_untrusted_str()
-        .chars()
+        .lines()
+        .filter(|line| !line.starts_with('>'))
+        .flat_map(str::chars)
         .filter(|ch| !ch.is_whitespace())
         .collect();
     if [

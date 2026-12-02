@@ -1,0 +1,78 @@
+--- a/apps/desktop/eslint/allowlists.mjs
++++ b/apps/desktop/eslint/allowlists.mjs
+@@ -3,6 +3,7 @@
+   "src/shared/platform/input.ts",
+   "src/shared/platform/canvasTheme.ts",
+   "src/shared/platform/detach.ts",
++  "src/shared/platform/quote.ts",
+   "src/shared/platform/useCoreEvent.ts",
+   "src/shared/platform/useDocumentTitle.ts",
+ ];
+--- a/apps/desktop/eslint/ds-allowlists.mjs
++++ b/apps/desktop/eslint/ds-allowlists.mjs
+@@ -5,6 +5,7 @@
+   "src/shared/platform/index.ts",
+   "src/shared/platform/input.ts",
+   "src/shared/platform/canvasTheme.ts",
++  "src/shared/platform/quote.ts",
+   "src/shared/ipc/timer.ts",
+   "src/shared/ds/testing/overflow.ts",
+   "src/shared/ds/testing/overflow-geometry.ts",
+--- a/apps/desktop/tests/local-allowlists.test.mjs
++++ b/apps/desktop/tests/local-allowlists.test.mjs
+@@ -21,6 +21,7 @@
+     "src/shared/platform/input.ts",
+     "src/shared/platform/canvasTheme.ts",
+     "src/shared/platform/detach.ts",
++    "src/shared/platform/quote.ts",
+     "src/shared/platform/useCoreEvent.ts",
+     "src/shared/platform/useDocumentTitle.ts",
+   ],
+--- a/apps/desktop/tests/ds-internal-review.test.mjs
++++ b/apps/desktop/tests/ds-internal-review.test.mjs
+@@ -140,6 +140,7 @@
+         "src/shared/platform/index.ts",
+         "src/shared/platform/input.ts",
+         "src/shared/platform/canvasTheme.ts",
++        "src/shared/platform/quote.ts",
+         "src/shared/ipc/timer.ts",
+         "src/shared/ds/testing/overflow.ts",
+         "src/shared/ds/testing/overflow-geometry.ts",
+--- a/apps/desktop/tests/ds-screen-bootstrap.test.mjs
++++ b/apps/desktop/tests/ds-screen-bootstrap.test.mjs
+@@ -83,6 +83,7 @@
+       "shared/platform/detach.ts",
+       "shared/platform/useCoreEvent.ts",
+       "shared/platform/canvasTheme.ts",
++      "shared/platform/quote.ts",
+     ])
+       writeFileSync(
+         join(folder, "src", path),
+@@ -156,6 +157,7 @@
+       "src/shared/platform/index.ts",
+       "src/shared/platform/input.ts",
+       "src/shared/platform/canvasTheme.ts",
++      "src/shared/platform/quote.ts",
+       "src/shared/ipc/timer.ts",
+       "src/shared/ds/testing/overflow.ts",
+       "src/shared/ds/testing/overflow-geometry.ts",
+--- a/harness/eslint-violations/cases.json
++++ b/harness/eslint-violations/cases.json
+@@ -3830,6 +3830,10 @@
+       ]
+     },
+     "src/shared/platform/useDocumentTitle.ts": {
++      "row": "허용 목록",
++      "expect": []
++    },
++    "src/shared/platform/quote.ts": {
+       "row": "허용 목록",
+       "expect": []
+     },
+--- /dev/null
++++ b/harness/eslint-violations/src/shared/platform/quote.ts
+@@ -0,0 +1,4 @@
++import { useEffect } from "react";
++export const useQuoteRequests = (): void => {
++  useEffect((): void => undefined, []);
++};
