@@ -164,7 +164,10 @@ export const Digest = (props: {
         : props.digest.entries.map((entry): ReactElement => (
             <Stack key={entry.symbol} gap="space-1">
               <Headline entry={entry} />
-              <Disclosure title={briefingText("details", "ko")}>
+              <Disclosure
+                title={briefingText("details", "ko")}
+                detail={entry.name}
+              >
                 <Details
                   entry={entry}
                   sources={props.sources}

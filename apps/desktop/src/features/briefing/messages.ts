@@ -45,8 +45,10 @@ const catalog = {
   "no-daily-change": { ko: "일간 손익을 받지 못했어요" as UiText },
   "no-exchange-rate": { ko: "환율을 받지 못했어요" as UiText },
   "no-valuation": { ko: "평가액을 받지 못했어요" as UiText },
-  "stale-account": { ko: "오늘 받은 계좌 정보가 아니에요" as UiText },
-  "market-closed": { ko: "최근 하루 안에 열린 장이 없어요" as UiText },
+  "stale-account": {
+    ko: "최근 장이 반영되기 전에 받은 계좌 정보예요" as UiText,
+  },
+  "market-closed": { ko: "기준이 될 최근 정규장이 없어요" as UiText },
   "session-unknown": { ko: "장 일정을 확인하지 못했어요" as UiText },
   usSession: { ko: "직전 미국장 기준" as UiText },
   evidenceSkipped: { ko: "근거 수집 안 함" as UiText },

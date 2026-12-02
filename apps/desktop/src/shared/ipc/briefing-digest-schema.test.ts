@@ -180,6 +180,60 @@ test.each([
   expect(result.kind, name).toBe("err");
 });
 
+test.each([
+  ["a figure state outside the set", { change: { ...known, state: "guess" } }],
+  [
+    "a missing figure with a reason outside the set",
+    { change: { state: "ai-could-not", percent: "", direction: "flat" } },
+  ],
+])("%s is rejected at the boundary", (name, broken) => {
+  const result = settle(
+    wire({
+      ...recorded,
+      digest: { ...digest, entries: [{ ...entry, ...broken }] },
+    }),
+  );
+  expect(result.kind, name).toBe("err");
+});
+
+test.each([
+  ["an extra field on the digest", { ...digest, verdict: "buy" }],
+  [
+    "a known total without an amount",
+    { ...digest, total: { state: "known", amount: null, direction: "down" } },
+  ],
+  [
+    "a total reason outside the set",
+    { ...digest, total: { state: "unsure", amount: null, direction: "flat" } },
+  ],
+  ["a total scope outside the set", { ...digest, total_scope: "most" }],
+  [
+    "a market figure state outside the set",
+    { ...digest, market_figures: { state: "guessed", lines: [] } },
+  ],
+  [
+    "an extra field on a market note",
+    { ...digest, market: [{ text: "index fell", cites: [], weight: "1" }] },
+  ],
+])("%s is rejected at the boundary", (name, broken) => {
+  const result = settle(wire({ ...recorded, digest: broken }));
+  expect(result.kind, name).toBe("err");
+});
+
+test("one broken past digest fails the whole list instead of dropping that briefing", () => {
+  const result = settleBriefings({
+    status: "ok",
+    data: wire({
+      ...responses.getBriefings,
+      latest: { ...recorded, body: "", digest },
+      past: [
+        { ...recorded, body: "", digest: { ...digest, total_scope: "most" } },
+      ],
+    }),
+  });
+  expect(result.kind).toBe("err");
+});
+
 test("the format failure is a known failure reason", () => {
   const result = settle(
     wire({ ...recorded, status: "failed", failure: "format", sources: [] }),

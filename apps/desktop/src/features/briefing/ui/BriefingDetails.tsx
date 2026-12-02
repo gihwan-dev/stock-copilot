@@ -84,14 +84,14 @@ const CauseGroup = (props: {
       <Text key="title" variant="label">
         {briefingText(props.group, "ko")}
       </Text>,
-      ...props.causes.map((cause): ReactElement => (
+      ...props.causes.flatMap((cause, index): readonly ReactElement[] => [
         <Cause
-          key={cause.text}
+          key={`${props.group}-${index.toString()}`}
           cause={cause}
           sources={props.sources}
           onOpenSource={props.onOpenSource}
-        />
-      )),
+        />,
+      ]),
     ]}
   </Stack>
 );
@@ -111,14 +111,16 @@ const Conflicts = (props: {
           {briefingText("conflictBody", "ko")}
         </Text>
       </Inline>,
-      ...props.entry.conflicts.map((conflict): ReactElement => (
-        <Cited
-          key={conflict.first + conflict.second}
-          cites={[conflict.first, conflict.second]}
-          sources={props.sources}
-          onOpenSource={props.onOpenSource}
-        />
-      )),
+      ...props.entry.conflicts.flatMap(
+        (conflict, index): readonly ReactElement[] => [
+          <Cited
+            key={`conflict-${index.toString()}`}
+            cites={[conflict.first, conflict.second]}
+            sources={props.sources}
+            onOpenSource={props.onOpenSource}
+          />,
+        ],
+      ),
     ]}
   </Stack>
 );
