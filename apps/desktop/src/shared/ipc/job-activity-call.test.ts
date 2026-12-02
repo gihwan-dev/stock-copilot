@@ -91,10 +91,10 @@ test("activity is polled only while a job is queued or running", () => {
   ).toBe(0);
 });
 
-test("a job activity change refreshes the status screens", () => {
+test("a job activity change is its own event category", () => {
   expect(parseUiEvent("JobActivityChanged")).toStrictEqual({
     kind: "ok",
-    value: { category: "status", kind: "JobActivityChanged" },
+    value: { category: "jobs", kind: "JobActivityChanged" },
   });
   expect(parseUiEvent({ JobActivityChanged: "x" }).kind).toBe("err");
 });

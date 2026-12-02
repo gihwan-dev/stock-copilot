@@ -28,8 +28,7 @@ type StatusEventKind =
   | "SelfCheckChanged"
   | "BrokerConnectionChanged"
   | "AiBudgetChanged"
-  | "CollectionFinished"
-  | "JobActivityChanged";
+  | "CollectionFinished";
 type ActivityEventKind =
   | "DisclosureArrived"
   | "DisclosureTriggerRecorded"
@@ -58,6 +57,7 @@ export type CoreUiEvent =
   | { readonly category: "status"; readonly kind: StatusEventKind }
   | { readonly category: "activity"; readonly kind: ActivityEventKind }
   | { readonly category: "briefing"; readonly kind: "BriefingFinished" }
+  | { readonly category: "jobs"; readonly kind: "JobActivityChanged" }
   | { readonly category: "navigation"; readonly kind: "ShowDataStatus" };
 
 const nonEmptyId = z.string().min(1);
@@ -115,7 +115,7 @@ const unitEvents: ReadonlyMap<string, CoreUiEvent> = new Map<
   unitEntry({ category: "status", kind: "SelfCheckChanged" }),
   unitEntry({ category: "status", kind: "BrokerConnectionChanged" }),
   unitEntry({ category: "status", kind: "AiBudgetChanged" }),
-  unitEntry({ category: "status", kind: "JobActivityChanged" }),
+  unitEntry({ category: "jobs", kind: "JobActivityChanged" }),
   unitEntry({ category: "navigation", kind: "ShowDataStatus" }),
 ]);
 
