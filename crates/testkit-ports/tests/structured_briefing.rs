@@ -4,9 +4,9 @@ mod tests {
         AiEvent, BriefingEvidence, BriefingFailure, BriefingFiling, BriefingHolding,
         BriefingMaterial, BriefingMaterialSource, BriefingOutcome, BriefingRecord, BriefingReply,
         BriefingReplyReader, BriefingRepository, BriefingSource, EventBus, EventBusBuilder,
-        EventSubscriber, EvidenceCount, EvidenceNumber, InformationError, IsolationCheck,
-        MarketFigures, MarketNote, ReplyCause, ReplyConflict, ReplyInstrument, ReplyRejection,
-        ResetTime, RunInput, RunKind, RunPurpose, RunStructuredBriefing, StructuredBriefing,
+        EventSubscriber, EvidenceNumber, InformationError, IsolationCheck, MarketFigures,
+        MarketNote, ReplyCause, ReplyConflict, ReplyInstrument, ReplyRejection, ResetTime,
+        RunInput, RunKind, RunPurpose, RunStructuredBriefing, StructuredBriefing,
         StructuredBriefingOutcome, StructuredBriefingRepository, SubscriberFailure,
         SystemPortError, WriteCompleted, briefing_entries, check_reply,
     };
@@ -218,7 +218,7 @@ mod tests {
         check_reply(
             reply,
             &[symbol("005930"), symbol("000660")],
-            &EvidenceCount::new(3),
+            &[Some(symbol("005930")), Some(symbol("000660")), None],
         )
     }
 
@@ -305,6 +305,32 @@ mod tests {
             checked(&market_only("시장", Vec::new())),
             Err(ReplyRejection::MissingEvidence)
         );
+    }
+
+    #[test]
+    fn instrument_causes_and_conflicts_cite_only_their_own_or_unowned_evidence() {
+        assert_eq!(
+            checked(&with(|item| item.causes[0].evidence = vec![number(2)])),
+            Err(ReplyRejection::ForeignEvidence)
+        );
+        assert_eq!(
+            checked(&with(
+                |item| item.causes[0].evidence = vec![number(1), number(2)]
+            )),
+            Err(ReplyRejection::ForeignEvidence)
+        );
+        assert_eq!(
+            checked(&with(|item| item.conflicts = conflict(1, 2))),
+            Err(ReplyRejection::ForeignEvidence)
+        );
+        assert_eq!(
+            checked(&with(|item| {
+                item.symbol = symbol("000660");
+                item.causes[0].evidence = vec![number(2), number(3)];
+            })),
+            Ok(())
+        );
+        assert_eq!(checked(&market_only("시장", vec![number(2)])), Ok(()));
     }
 
     #[test]
@@ -617,6 +643,17 @@ mod tests {
             (
                 "근거 없는 시장",
                 Ok(market_only("금리가 올랐다", Vec::new())),
+            ),
+            ("빈 응답", Ok(BriefingReply::default())),
+            (
+                "남의 자료",
+                Ok(BriefingReply {
+                    instruments: vec![ReplyInstrument {
+                        causes: vec![cause(BriefingCauseKind::News, CauseCertainty::Confirmed, 2)],
+                        ..samsung_reply()
+                    }],
+                    market: Vec::new(),
+                }),
             ),
         ])
     }
@@ -959,6 +996,101 @@ mod tests {
             },
         ));
         assert_eq!(asked_window(&mixed).since(), at(1_795_950_000));
+    }
+
+    #[test]
+    fn a_cause_citing_another_instrument_is_rejected_and_asked_again() {
+        let harness = Harness::new(vec![Ok(says("남의 자료")), Ok(says("좋은 응답"))]);
+        let StructuredBriefingOutcome::Completed(_briefing) =
+            harness.execute(BriefingKind::ClosingReview)
+        else {
+            panic!("완료가 아니다");
+        };
+        assert!(harness.prompts()[1].contains(
+            "직전 응답은 형식 검증에서 거절됐다: 종목 원인이나 conflicts에 다른 종목의 자료 번호가 있다."
+        ));
+    }
+
+    #[test]
+    fn a_rerun_on_the_same_day_keeps_the_window_of_the_first_run() {
+        let repository = MemoryBriefings::default();
+        repository.structured.write().expect("기록").extend([
+            stored(BriefingKind::ClosingReview, at(1_795_900_000)),
+            stored(BriefingKind::ClosingReview, at(1_795_995_600 - 1_800)),
+        ]);
+        repository.failed.write().expect("기록").push(written(
+            BriefingKind::ClosingReview,
+            at(1_795_995_600 - 600),
+            BriefingOutcome::Completed {
+                body: text("같은 날 옛 브리핑"),
+                sources: Vec::new(),
+            },
+        ));
+        assert_eq!(asked_window(&repository).since(), at(1_795_900_000));
+    }
+
+    fn crowded() -> BriefingMaterial {
+        let codes: Vec<String> = (0_u8..20_u8)
+            .map(|index| format!("1000{index:02}"))
+            .collect();
+        BriefingMaterial {
+            holdings: codes
+                .iter()
+                .map(|code| holding(code, "보유 종목"))
+                .collect(),
+            evidence: codes
+                .iter()
+                .flat_map(|code| {
+                    (0_u8..10_u8).map(move |index| {
+                        owned(
+                            &format!("{code}-{index} {}", "가".repeat(110)),
+                            InformationSource::News(NewsSource::Yonhap),
+                            code,
+                        )
+                    })
+                })
+                .collect(),
+            filings: Vec::new(),
+            figures: figures(&[]),
+            market: MarketFigures::Unavailable,
+        }
+    }
+
+    #[test]
+    fn a_crowded_prompt_is_cut_from_the_lowest_ranked_evidence_to_fit_the_limit() {
+        let harness = Harness::new(vec![
+            Ok(says(&"나".repeat(20_000))),
+            Ok(says("남의 자료")),
+            Ok(says("빈 응답")),
+        ]);
+        let StructuredBriefingOutcome::Completed(briefing) =
+            harness.execute_with(BriefingKind::Morning, crowded())
+        else {
+            panic!("완료가 아니다");
+        };
+        let prompts = harness.prompts();
+        assert_eq!(prompts.len(), 2);
+        assert!(prompts[0].len() < prompts[1].len());
+        assert!(prompts[1].len() <= 65_536, "{}", prompts[1].len());
+        assert!(prompts[0].len() > 60_000, "{}", prompts[0].len());
+        assert!(prompts[0].contains("[1] (news) 100000 | 100000-0"));
+        assert!(!prompts[0].contains("100019-9"));
+        let web = briefing.sources.last().expect("수집 글");
+        assert_eq!(web.origin, InformationSource::Web);
+        assert_eq!(web.title.as_untrusted_str().chars().count(), 8_000);
+        assert!(briefing.sources.len() < 201);
+        assert!(prompts[0].contains(&format!("[{}] (web)", briefing.sources.len())));
+        let coverage = |code: &str| {
+            briefing
+                .entries
+                .iter()
+                .find(|entry| entry.symbol == symbol(code))
+                .expect("종목")
+                .coverage
+        };
+        assert_eq!(coverage("100000"), application::EvidenceCoverage::Collected);
+        assert_eq!(coverage("100019"), application::EvidenceCoverage::Skipped);
+        assert!(prompts[0].contains("100019 | 국내 | 자료 수집 안 함"));
     }
 
     #[test]

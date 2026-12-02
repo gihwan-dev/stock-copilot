@@ -81,6 +81,7 @@ pub enum ReplyRejection {
     EmptyText,
     MissingEvidence,
     UnknownEvidence,
+    ForeignEvidence,
     SelfConflict,
 }
 
@@ -88,14 +89,35 @@ pub trait BriefingReplyReader: Send + Sync {
     fn read(&self, reply: &UntrustedText) -> Result<BriefingReply, ReplyRejection>;
 }
 
-fn known(numbers: &[EvidenceNumber], available: &EvidenceCount) -> Result<(), ReplyRejection> {
+fn known(numbers: &[EvidenceNumber], owners: &[Option<Symbol>]) -> Result<(), ReplyRejection> {
     if numbers
         .iter()
-        .all(|number| number.as_usize() <= available.as_usize())
+        .all(|number| number.as_usize() <= owners.len())
     {
         Ok(())
     } else {
         Err(ReplyRejection::UnknownEvidence)
+    }
+}
+
+fn own(
+    numbers: &[EvidenceNumber],
+    owners: &[Option<Symbol>],
+    symbol: &Symbol,
+) -> Result<(), ReplyRejection> {
+    known(numbers, owners)?;
+    let foreign = numbers.iter().any(|number| {
+        number
+            .as_usize()
+            .checked_sub(1)
+            .and_then(|index| owners.get(index))
+            .and_then(Option::as_ref)
+            .is_some_and(|owner| owner != symbol)
+    });
+    if foreign {
+        Err(ReplyRejection::ForeignEvidence)
+    } else {
+        Ok(())
     }
 }
 
@@ -107,16 +129,17 @@ fn written(text: &UntrustedText) -> Result<(), ReplyRejection> {
     }
 }
 
-fn cited(numbers: &[EvidenceNumber], available: &EvidenceCount) -> Result<(), ReplyRejection> {
+fn cited(numbers: &[EvidenceNumber]) -> Result<(), ReplyRejection> {
     if numbers.is_empty() {
-        return Err(ReplyRejection::MissingEvidence);
+        Err(ReplyRejection::MissingEvidence)
+    } else {
+        Ok(())
     }
-    known(numbers, available)
 }
 
 fn check_instrument(
     item: &ReplyInstrument,
-    available: &EvidenceCount,
+    owners: &[Option<Symbol>],
 ) -> Result<(), ReplyRejection> {
     if item.summary.as_untrusted_str().chars().count() > 40 {
         return Err(ReplyRejection::SummaryTooLong);
@@ -124,15 +147,17 @@ fn check_instrument(
     written(&item.summary)?;
     for cause in &item.causes {
         written(&cause.text)?;
-        cited(&cause.evidence, available)?;
+        cited(&cause.evidence)?;
+        own(&cause.evidence, owners, &item.symbol)?;
     }
     for conflict in &item.conflicts {
         if conflict.first == conflict.second {
             return Err(ReplyRejection::SelfConflict);
         }
-        known(
+        own(
             &[conflict.first.clone(), conflict.second.clone()],
-            available,
+            owners,
+            &item.symbol,
         )?;
     }
     Ok(())
@@ -141,7 +166,7 @@ fn check_instrument(
 pub fn check_reply(
     reply: &BriefingReply,
     held: &[Symbol],
-    available: &EvidenceCount,
+    owners: &[Option<Symbol>],
 ) -> Result<(), ReplyRejection> {
     let mut seen = BTreeSet::new();
     for item in &reply.instruments {
@@ -151,11 +176,12 @@ pub fn check_reply(
         if !seen.insert(&item.symbol) {
             return Err(ReplyRejection::DuplicateInstrument);
         }
-        check_instrument(item, available)?;
+        check_instrument(item, owners)?;
     }
     for note in &reply.market {
         written(&note.text)?;
-        cited(&note.evidence, available)?;
+        cited(&note.evidence)?;
+        known(&note.evidence, owners)?;
     }
     Ok(())
 }

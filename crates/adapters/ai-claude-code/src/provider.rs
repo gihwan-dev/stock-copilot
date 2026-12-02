@@ -200,29 +200,11 @@ impl ClaudeCodeConfig {
     }
 
     fn briefing_schema_for(&self, spec: &RunSpec) -> Option<&str> {
-        match (spec.kind(), spec.purpose()) {
-            (
-                RunKind::Analysis,
-                application::RunPurpose::MorningBriefing
-                | application::RunPurpose::ClosingReview
-                | application::RunPurpose::UsMarketCheck,
-            ) => self.briefing_json_schema.as_deref(),
-            (
-                RunKind::Analysis,
-                application::RunPurpose::Chat
-                | application::RunPurpose::IntradayMonitoring
-                | application::RunPurpose::Estimate
-                | application::RunPurpose::DeepResearch
-                | application::RunPurpose::CandidateDiscovery
-                | application::RunPurpose::WeeklyReview
-                | application::RunPurpose::NewsClassification
-                | application::RunPurpose::NewsSummary
-                | application::RunPurpose::WebCollection
-                | application::RunPurpose::ThesisReview
-                | application::RunPurpose::ClaimVerification
-                | application::RunPurpose::PairedComparison,
-            )
-            | (RunKind::Collection, _) => None,
+        match (spec.kind(), spec.reply_shape()) {
+            (RunKind::Analysis, application::ReplyShape::BriefingDigest) => {
+                self.briefing_json_schema.as_deref()
+            }
+            (RunKind::Analysis, application::ReplyShape::Free) | (RunKind::Collection, _) => None,
         }
     }
 

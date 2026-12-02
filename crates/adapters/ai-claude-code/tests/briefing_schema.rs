@@ -3,7 +3,7 @@ mod tests {
     use ai_claude_code::{ClaudeCodeConfig, ClaudeCodeProvider, HostEnvironment, McpBridgeConfig};
     use application::{
         AiEvent, AiEventStream, AiProvider, AiRunId, AnalysisPrompt, InformationError,
-        ModelSelection, ReasoningEffort, RunInput, RunPurpose, RunSpec, SecretValue,
+        ModelSelection, ReasoningEffort, ReplyShape, RunInput, RunPurpose, RunSpec, SecretValue,
     };
     use serde_json::{Value, json};
     use std::collections::BTreeSet;
@@ -143,7 +143,7 @@ mod tests {
         ClaudeCodeProvider::new(config)
     }
 
-    fn spec(id: &str, purpose: RunPurpose) -> RunSpec {
+    fn spec(id: &str, purpose: RunPurpose, shape: ReplyShape) -> RunSpec {
         RunSpec::new(
             AiRunId::try_new(id).expect("run id"),
             RunInput::Analysis(AnalysisPrompt::try_new("check portfolio").expect("prompt")),
@@ -151,6 +151,7 @@ mod tests {
             ReasoningEffort::Medium,
             purpose,
         )
+        .with_reply_shape(shape)
     }
 
     async fn drain<S: AiEventStream>(stream: &mut S) -> Result<Vec<AiEvent>, InformationError> {
@@ -185,7 +186,12 @@ mod tests {
         argv: Vec<String>,
     }
 
-    async fn replay(label: &str, purpose: RunPurpose, answer: Vec<String>) -> Replayed {
+    async fn replay(
+        label: &str,
+        purpose: RunPurpose,
+        shape: ReplyShape,
+        answer: Vec<String>,
+    ) -> Replayed {
         let dir = TempDirGuard::new(label);
         let prepared = PreparedFakeAiCli::prepare(
             dir.path(),
@@ -194,7 +200,10 @@ mod tests {
         )
         .expect("prepare");
         let provider = provider(prepared.executable_path().to_path_buf(), dir.path());
-        let mut stream = provider.run(spec(label, purpose)).await.expect("run");
+        let mut stream = provider
+            .run(spec(label, purpose, shape))
+            .await
+            .expect("run");
         let events = tokio::time::timeout(RUN_TIMEOUT, drain(&mut stream))
             .await
             .expect("끝난다")
@@ -230,6 +239,7 @@ mod tests {
                 let replayed = replay(
                     label,
                     purpose,
+                    ReplyShape::BriefingDigest,
                     vec![
                         text_line("설명을 덧붙인 글"),
                         result_line(Some(output.clone())),
@@ -248,6 +258,7 @@ mod tests {
             let replayed = replay(
                 "schema-fallback",
                 RunPurpose::ClosingReview,
+                ReplyShape::BriefingDigest,
                 vec![
                     text_line("{\"instruments\":[]"),
                     text_line("}"),
@@ -260,19 +271,27 @@ mod tests {
     }
 
     #[test]
-    fn other_analysis_runs_get_no_schema_and_stream_text_as_before() {
+    fn free_text_runs_get_no_schema_even_for_briefing_purposes() {
         run_async(async {
-            let replayed = replay(
-                "schema-chat",
-                RunPurpose::Chat,
-                vec![
-                    text_line("첫 글"),
-                    result_line(Some(json!({"instruments": []}))),
-                ],
-            )
-            .await;
-            assert_eq!(schema_arg(&replayed.argv), None);
-            assert_eq!(replayed.texts, vec![String::from("첫 글")]);
+            for (label, purpose) in [
+                ("schema-chat", RunPurpose::Chat),
+                ("schema-old-morning", RunPurpose::MorningBriefing),
+                ("schema-old-closing", RunPurpose::ClosingReview),
+                ("schema-old-us", RunPurpose::UsMarketCheck),
+            ] {
+                let replayed = replay(
+                    label,
+                    purpose,
+                    ReplyShape::Free,
+                    vec![
+                        text_line("첫 글"),
+                        result_line(Some(json!({"instruments": []}))),
+                    ],
+                )
+                .await;
+                assert_eq!(schema_arg(&replayed.argv), None, "{label}");
+                assert_eq!(replayed.texts, vec![String::from("첫 글")], "{label}");
+            }
         });
     }
 }
