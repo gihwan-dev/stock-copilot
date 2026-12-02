@@ -1,5 +1,4 @@
 export { chatSessions, createChatSession } from "./chat-sessions";
-export type { IpcFailure } from "./call";
 export { coreUpdateClient, type UpdateClient } from "./update-client";
 export { getAllocation, getPortfolio } from "./portfolio-call";
 export type {
@@ -87,6 +86,7 @@ export {
   type SectorCap,
 } from "./risk-editor";
 export type {
+  BriefingEntryView,
   BriefingFailure,
   BriefingKind,
   BriefingOutcome,
@@ -113,7 +113,7 @@ export type {
   ThesisView,
   WatchlistChange,
 } from "./estimate-views";
-export type { ChatListener, ChatTurnHandle } from "./call";
+export type { ChatListener, ChatTurnHandle, IpcFailure } from "./call";
 export type {
   ChatCardKind,
   ChatCardRef,

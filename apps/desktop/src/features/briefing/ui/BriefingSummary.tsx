@@ -88,14 +88,14 @@ export const Summary = (props: {
     }}
   >
     <WithRun run={props.run}>
-      {props.latest.outcome.kind === "completed" ? (
+      {props.latest.outcome.kind === "failed" ? (
+        <Text>{briefingText(props.latest.outcome.reason, "ko")}</Text>
+      ) : (
         <Body
           briefing={props.latest}
           onOpenSource={props.openSource}
           presentation="dashboard"
         />
-      ) : (
-        <Text>{briefingText(props.latest.outcome.reason, "ko")}</Text>
       )}
     </WithRun>
   </Card>

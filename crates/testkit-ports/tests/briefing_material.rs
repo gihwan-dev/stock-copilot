@@ -883,7 +883,7 @@ mod tests {
     }
 
     #[test]
-    fn pre_us_check_lists_only_us_holdings_but_weighs_them_against_everything() {
+    fn pre_us_check_lists_and_weighs_only_us_holdings() {
         let portfolios = accounts();
         let market = rates(Ok(Some(mid_rate())));
         let overview_reads = FixedMarketToolReads::default();
@@ -904,10 +904,15 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["AAPL"]
         );
+        let apple = material.figures.of(&symbol("AAPL")).expect("애플");
+        assert_eq!(apple.weight(), Ok(known("1")));
+        assert_eq!(apple.contribution(), Ok(known("0.01")));
+        assert_eq!(material.figures.of(&symbol("005930")), None);
         assert_eq!(
-            material.figures.of(&symbol("AAPL")).expect("애플").weight(),
-            Ok(known("0.4"))
+            material.figures.total_daily(),
+            Ok(money("4000", Currency::Krw))
         );
+        assert_eq!(material.figures.scope(), domain::TotalScope::Whole);
         assert!(
             material
                 .evidence
@@ -974,6 +979,31 @@ mod tests {
                 failure
             );
         }
+    }
+
+    #[test]
+    fn an_article_linked_to_two_holdings_is_numbered_once_for_the_higher_ranked_one() {
+        let portfolios = accounts();
+        let market = rates(Ok(Some(mid_rate())));
+        let overview_reads = FixedMarketToolReads::default();
+        let mut shared = article("shared", "005930", PublicationTime::Known(hours_ago(1)));
+        shared.instruments = linked(&["AAPL", "005930"]);
+        let items = Collected {
+            news: Ok(vec![shared]),
+            filings: Ok(Vec::new()),
+        };
+        let source = HoldingsBriefingMaterial {
+            portfolios: &portfolios,
+            collected: &items,
+            rates: &market,
+            overview: &overview_reads,
+            calendars: &open_sessions(),
+            accounts: &all(),
+        };
+        let material =
+            run(source.material(BriefingKind::ClosingReview, week(now()))).expect("자료");
+        assert_eq!(material.evidence.len(), 1);
+        assert_eq!(material.evidence[0].owner, Some(symbol("005930")));
     }
 
     #[test]
