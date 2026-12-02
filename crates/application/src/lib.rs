@@ -520,6 +520,19 @@ pub use dashboard_research::{
     DashboardCache, DashboardCacheDocument, DashboardCacheKey, DashboardSubject,
     research_dashboard_subject,
 };
+mod briefing_reply;
+pub use briefing_reply::{
+    BriefingReply, BriefingReplyReader, EvidenceCount, EvidenceNumber, EvidenceNumberError,
+    MarketNote, ReplyCause, ReplyConflict, ReplyInstrument, ReplyRejection, check_reply,
+};
+mod briefing_material;
+pub use briefing_material::HoldingsBriefingMaterial;
+mod structured_briefing;
+pub use structured_briefing::{
+    BriefingEntry, BriefingEvidence, BriefingHolding, BriefingMaterial, BriefingMaterialSource,
+    RunStructuredBriefing, StructuredBriefing, StructuredBriefingOutcome, StructuredBriefingReport,
+    StructuredBriefingRepository, briefing_entries,
+};
 mod run_full_inspection;
 pub use briefing::{
     BriefingContext, BriefingContextSource, BriefingFailure, BriefingOutcome, BriefingRecord,
