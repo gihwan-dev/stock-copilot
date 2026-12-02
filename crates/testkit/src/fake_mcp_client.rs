@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -142,7 +142,7 @@ pub(crate) fn run_stdio_unix_bridge(
     let shutdown_handle = writer.try_clone()?;
     let up_handle = thread::spawn(move || {
         let mut stdin = io::stdin().lock();
-        let copy_res = io::copy(&mut stdin, &mut writer);
+        let copy_res = relay_plain(&mut stdin, &mut writer);
         match writer.shutdown(std::net::Shutdown::Write) {
             Ok(()) | Err(_) => {}
         }
@@ -150,9 +150,7 @@ pub(crate) fn run_stdio_unix_bridge(
     });
     let down_result: io::Result<u64> = {
         let mut stdout = io::stdout().lock();
-        let copied = io::copy(&mut reader, &mut stdout)?;
-        stdout.flush()?;
-        Ok(copied)
+        relay_plain(&mut reader, &mut stdout)
     };
     match shutdown_handle.shutdown(std::net::Shutdown::Both) {
         Ok(()) | Err(_) => {}
@@ -179,6 +177,27 @@ pub(crate) fn run_stdio_unix_bridge(
         ));
     }
     Ok(())
+}
+
+fn relay_plain<R: Read, W: Write>(source: &mut R, sink: &mut W) -> io::Result<u64> {
+    let mut chunk = [0_u8; 8192];
+    let mut total = 0_u64;
+    loop {
+        let count = match source.read(&mut chunk) {
+            Ok(0_usize) => return Ok(total),
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let filled = chunk
+            .get(..count)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "relay read past buffer"))?;
+        sink.write_all(filled)?;
+        sink.flush()?;
+        let moved = u64::try_from(count)
+            .map_err(|_overflow| io::Error::new(io::ErrorKind::InvalidData, "relay chunk size"))?;
+        total = total.saturating_add(moved);
+    }
 }
 
 enum McpConnection {
