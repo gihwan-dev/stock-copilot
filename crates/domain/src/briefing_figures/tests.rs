@@ -516,6 +516,17 @@ fn a_session_that_ended_exactly_a_day_ago_still_counts_and_one_second_more_does_
 }
 
 #[test]
+fn a_calendar_left_from_an_earlier_day_does_not_pass_its_close_as_current() {
+    let kept = calendar(trading_day(9), trading_day(10), trading_day(11));
+    let edge = 10_i64.saturating_mul(DAY) + CLOSE + DAY;
+    assert_eq!(basis_at(edge, edge, Some(&kept)), DailyBasis::Current);
+    assert_eq!(
+        basis_at(edge + 1, edge + 1, Some(&kept)),
+        DailyBasis::MarketClosed
+    );
+}
+
+#[test]
 fn a_calendar_without_any_started_regular_session_is_closed() {
     let future = calendar(closed_day(8), closed_day(10), trading_day(12));
     let now = 10_i64.saturating_mul(DAY) + 3_600;

@@ -1,22 +1,23 @@
 use crate::{
-    BriefingEvidence, BriefingHolding, BriefingMaterial, BriefingMaterialSource, BriefingSource,
-    DisclosureRepository, EvidenceCoverage, FxRateQuery, MarketDataRepository, MarketInfo,
-    MarketToolReads, NewsRepository, PortfolioRepository, SystemPortError, market_briefing_facts,
+    BriefingEvidence, BriefingFiling, BriefingHolding, BriefingMaterial, BriefingMaterialSource,
+    BriefingSource, CollectedEntry, CollectedItemReads, CollectedKind, EvidenceCoverage,
+    FxRateQuery, MarketDataRepository, MarketFigures, MarketInfo, MarketToolReads,
+    ObservedCollectedItem, PortfolioRepository, PublicationTime, SystemPortError,
+    market_briefing_facts,
 };
 use domain::{
-    AccountId, BriefingFigures, BriefingKind, BriefingPosition, CalendarDate, CollectedItem,
+    AccountId, BriefingFigures, BriefingKind, BriefingPosition, BriefingWindow, CollectedItem,
     DailyBasis, DisplayInstrumentName, FxPair, FxRateKind, Holding, InstrumentId, KnownMarket,
-    Market, MarketCalendar, OffsetSeconds, Symbol, SyncOutcome, Timestamp, briefing_figures,
+    Market, MarketCalendar, Symbol, SyncOutcome, Timestamp, WindowCover, briefing_figures,
     daily_basis,
 };
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug, Formatter};
 
-pub struct HoldingsBriefingMaterial<'a, Portfolios, News, Filings, Rates, Overview, Calendars> {
+pub struct HoldingsBriefingMaterial<'a, Portfolios, Collected, Rates, Overview, Calendars> {
     pub portfolios: &'a Portfolios,
-    pub news: &'a News,
-    pub disclosures: &'a Filings,
+    pub collected: &'a Collected,
     pub rates: &'a Rates,
     pub overview: &'a Overview,
     pub calendars: &'a Calendars,
@@ -25,7 +26,7 @@ pub struct HoldingsBriefingMaterial<'a, Portfolios, News, Filings, Rates, Overvi
 
 struct Held {
     holding: Holding,
-    received: Option<CalendarDate>,
+    received: Timestamp,
 }
 
 struct Sessions {
@@ -41,21 +42,13 @@ fn known(market: &Market) -> Option<KnownMarket> {
     }
 }
 
-fn basis(
-    held: &Held,
-    today: Option<CalendarDate>,
-    calendars: &Sessions,
-    now: Timestamp,
-) -> DailyBasis {
+fn basis(held: &Held, calendars: &Sessions, now: Timestamp) -> DailyBasis {
     let calendar = match known(&held.holding.instrument().market()) {
         Some(KnownMarket::Kr) => calendars.kr.as_ref(),
         Some(KnownMarket::Us) => calendars.us.as_ref(),
         None => None,
     };
-    match (held.received, today) {
-        (Some(received), Some(day)) => daily_basis(received, day, calendar, now),
-        (None, _) | (_, None) => DailyBasis::SessionUnknown,
-    }
+    daily_basis(calendar, held.received, now)
 }
 
 fn by_contribution(figures: &BriefingFigures, left: &Symbol, right: &Symbol) -> Ordering {
@@ -101,19 +94,18 @@ fn figures_at(
     rate: Option<domain::FxRate>,
     now: Timestamp,
 ) -> BriefingFigures {
-    let today = now.date_at_offset(OffsetSeconds::new(32_400)).ok();
     let positions: Vec<BriefingPosition<'_>> = held
         .iter()
         .map(|entry| BriefingPosition {
             holding: &entry.holding,
-            basis: basis(entry, today, sessions, now),
+            basis: basis(entry, sessions, now),
         })
         .collect();
     briefing_figures(&positions, rate)
 }
 
-impl<Portfolios, News, Filings, Rates, Overview, Calendars> Debug
-    for HoldingsBriefingMaterial<'_, Portfolios, News, Filings, Rates, Overview, Calendars>
+impl<Portfolios, Collected, Rates, Overview, Calendars> Debug
+    for HoldingsBriefingMaterial<'_, Portfolios, Collected, Rates, Overview, Calendars>
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("HoldingsBriefingMaterial")
@@ -135,21 +127,77 @@ fn listing(kind: BriefingKind, market: &Market) -> Listing {
     }
 }
 
-fn source(item: &CollectedItem, now: Timestamp) -> BriefingSource {
-    BriefingSource {
-        title: item.title().clone(),
-        url: Some(item.url().clone()),
-        origin: item.source().clone(),
-        observed_at: now,
+fn dated(item: &ObservedCollectedItem) -> Timestamp {
+    match item.published_at {
+        PublicationTime::Known(published) => published,
+        PublicationTime::NotProvided => item.collected_at,
     }
 }
 
-impl<Portfolios, News, Filings, Rates, Overview, Calendars>
-    HoldingsBriefingMaterial<'_, Portfolios, News, Filings, Rates, Overview, Calendars>
+fn recent(
+    mut items: Vec<ObservedCollectedItem>,
+    window: BriefingWindow,
+) -> Vec<ObservedCollectedItem> {
+    items.retain(|item| window.cover(dated(item)) == WindowCover::Inside);
+    items.sort_by_key(|item| Reverse(dated(item)));
+    items
+}
+
+fn collected(entry: &CollectedEntry) -> &CollectedItem {
+    match entry {
+        CollectedEntry::News(item) => item.collected(),
+        CollectedEntry::Disclosure(item) => item.collected(),
+    }
+}
+
+fn linked<'a>(
+    items: &'a [ObservedCollectedItem],
+    symbol: &Symbol,
+) -> impl Iterator<Item = &'a ObservedCollectedItem> {
+    let instrument = InstrumentId::try_new(symbol.as_str()).ok();
+    items.iter().filter(move |item| {
+        instrument
+            .as_ref()
+            .is_some_and(|wanted| item.instruments.contains(wanted))
+    })
+}
+
+fn evidence_for(
+    symbol: &Symbol,
+    news: &[ObservedCollectedItem],
+    filings: &[ObservedCollectedItem],
+    receipts: &mut BTreeSet<domain::DisclosureKey>,
+) -> Vec<BriefingEvidence> {
+    let fresh = linked(filings, symbol)
+        .filter(|item| match &item.entry {
+            CollectedEntry::Disclosure(filing) => receipts.insert(filing.key().clone()),
+            CollectedEntry::News(_) => false,
+        })
+        .take(5)
+        .collect::<Vec<_>>();
+    linked(news, symbol)
+        .take(5)
+        .chain(fresh)
+        .map(|item| {
+            let entry = collected(&item.entry);
+            BriefingEvidence {
+                source: BriefingSource {
+                    title: entry.title().clone(),
+                    url: Some(entry.url().clone()),
+                    origin: entry.source().clone(),
+                    observed_at: dated(item),
+                },
+                owner: Some(symbol.clone()),
+            }
+        })
+        .collect()
+}
+
+impl<Portfolios, Collected, Rates, Overview, Calendars>
+    HoldingsBriefingMaterial<'_, Portfolios, Collected, Rates, Overview, Calendars>
 where
     Portfolios: PortfolioRepository,
-    News: NewsRepository,
-    Filings: DisclosureRepository,
+    Collected: CollectedItemReads,
     Rates: MarketDataRepository,
     Overview: MarketToolReads,
     Calendars: MarketInfo,
@@ -160,10 +208,7 @@ where
             let Some(record) = self.portfolios.latest(account).await? else {
                 continue;
             };
-            let received = record
-                .recorded_at()
-                .date_at_offset(OffsetSeconds::new(32_400))
-                .ok();
+            let received = record.recorded_at();
             match record.outcome() {
                 SyncOutcome::Complete(value) | SyncOutcome::Partial(value) => {
                     held.extend(
@@ -187,45 +232,29 @@ where
         }
     }
 
-    async fn evidence_for(
-        &self,
-        symbol: &Symbol,
-        now: Timestamp,
-        receipts: &mut BTreeSet<domain::DisclosureKey>,
-    ) -> Result<Vec<BriefingEvidence>, SystemPortError> {
-        let Ok(instrument) = InstrumentId::try_new(symbol.as_str()) else {
-            return Ok(Vec::new());
-        };
-        let news = self.news.for_instrument(&instrument).await?;
-        let filings = self
-            .disclosures
-            .disclosures_for_instrument(&instrument)
-            .await?;
-        let filed = filings
-            .iter()
-            .rev()
-            .take(5)
-            .filter(|item| receipts.insert(item.key().clone()))
-            .map(domain::Disclosure::collected);
-        Ok(news
-            .iter()
-            .take(5)
-            .map(domain::NewsItem::collected)
-            .chain(filed)
-            .map(|item| BriefingEvidence {
-                source: source(item, now),
-                owner: Some(symbol.clone()),
-            })
-            .collect())
+    async fn market(&self, kind: BriefingKind) -> MarketFigures {
+        match kind {
+            BriefingKind::ClosingReview => MarketFigures::NotIncluded,
+            BriefingKind::Morning | BriefingKind::PreUsMarket => {
+                let facts = match self.overview.market_overview().await {
+                    Ok(Some(view)) => market_briefing_facts(kind, &view),
+                    Ok(None) | Err(_) => Vec::new(),
+                };
+                if facts.is_empty() {
+                    MarketFigures::Unavailable
+                } else {
+                    MarketFigures::Listed(facts)
+                }
+            }
+        }
     }
 }
 
-impl<Portfolios, News, Filings, Rates, Overview, Calendars> BriefingMaterialSource
-    for HoldingsBriefingMaterial<'_, Portfolios, News, Filings, Rates, Overview, Calendars>
+impl<Portfolios, Collected, Rates, Overview, Calendars> BriefingMaterialSource
+    for HoldingsBriefingMaterial<'_, Portfolios, Collected, Rates, Overview, Calendars>
 where
     Portfolios: PortfolioRepository,
-    News: NewsRepository,
-    Filings: DisclosureRepository,
+    Collected: CollectedItemReads,
     Rates: MarketDataRepository,
     Overview: MarketToolReads,
     Calendars: MarketInfo,
@@ -233,8 +262,9 @@ where
     async fn material(
         &self,
         kind: BriefingKind,
-        now: Timestamp,
+        window: BriefingWindow,
     ) -> Result<BriefingMaterial, SystemPortError> {
+        let now = window.until();
         let held = self.held().await?;
         let rate = self
             .rates
@@ -245,18 +275,33 @@ where
         let mut ranked: Vec<&Symbol> = listed.keys().collect();
         ranked.sort_by(|left, right| by_contribution(&figures, left, right));
         let covered: BTreeSet<Symbol> = ranked.into_iter().take(20).cloned().collect();
-        let mut evidence = Vec::new();
+        let since = window.since();
+        let news = recent(
+            self.collected
+                .collected_since(CollectedKind::News, since)
+                .await?,
+            window,
+        );
+        let filed = recent(
+            self.collected
+                .collected_since(CollectedKind::Disclosure, since)
+                .await?,
+            window,
+        );
         let mut receipts = BTreeSet::new();
-        for symbol in &covered {
-            evidence.extend(self.evidence_for(symbol, now, &mut receipts).await?);
-        }
-        let market_facts = match (kind, self.overview.market_overview().await) {
-            (BriefingKind::Morning | BriefingKind::PreUsMarket, Ok(Some(view))) => {
-                market_briefing_facts(kind, &view)
-            }
-            (BriefingKind::Morning | BriefingKind::PreUsMarket, Ok(None) | Err(_))
-            | (BriefingKind::ClosingReview, _) => Vec::new(),
-        };
+        let evidence = covered
+            .iter()
+            .flat_map(|symbol| evidence_for(symbol, &news, &filed, &mut receipts))
+            .collect();
+        let filings = listed
+            .keys()
+            .flat_map(|symbol| {
+                linked(&filed, symbol).map(|item| BriefingFiling {
+                    owner: symbol.clone(),
+                    title: collected(&item.entry).title().clone(),
+                })
+            })
+            .collect();
         Ok(BriefingMaterial {
             holdings: listed
                 .into_iter()
@@ -272,8 +317,9 @@ where
                 })
                 .collect(),
             evidence,
+            filings,
             figures,
-            market_facts,
+            market: self.market(kind).await,
         })
     }
 }

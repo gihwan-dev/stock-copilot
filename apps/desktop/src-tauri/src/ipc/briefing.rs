@@ -3,13 +3,13 @@ use std::sync::Arc;
 
 use application::{
     BriefingEntry, BriefingFailure, BriefingOutcome, BriefingRecord, BriefingRepository,
-    BriefingSource, ClassifiedError, EvidenceCoverage, EvidenceNumber, MarketNote, ReplyCause,
-    StructuredBriefing, StructuredBriefingRepository, SystemPortError,
+    BriefingSource, ClassifiedError, EvidenceCoverage, EvidenceNumber, MarketFigures, MarketNote,
+    ReplyCause, StructuredBriefing, StructuredBriefingRepository, SystemPortError,
 };
 use domain::{
     BriefingCauseKind, BriefingImportance, BriefingRate, CauseCertainty, FigureGap,
     ImportanceReason, InformationSource, KnownMarket, Money, OffsetSeconds, RatioQuotient,
-    RiskDisclosureKind, Timestamp,
+    RiskDisclosureKind, Timestamp, TotalScope,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -231,14 +231,40 @@ pub struct UiMarketNote {
     pub cites: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiTotalScope {
+    #[serde(rename = "whole")]
+    Whole,
+    #[serde(rename = "partial")]
+    Partial,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiMarketFiguresState {
+    #[serde(rename = "listed")]
+    Listed,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(rename = "not-included")]
+    NotIncluded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct UiMarketFigures {
+    pub state: UiMarketFiguresState,
+    pub lines: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiBriefingDigest {
     pub warning_count: String,
     pub caution_count: String,
     pub reference_count: String,
     pub total: UiBriefingTotal,
+    pub total_scope: UiTotalScope,
     pub entries: Vec<UiBriefingEntry>,
     pub market: Vec<UiMarketNote>,
+    pub market_figures: UiMarketFigures,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -595,10 +621,35 @@ fn map_structured(briefing: &StructuredBriefing) -> Option<UiBriefing> {
             caution_count: count(&briefing.entries, BriefingImportance::Caution),
             reference_count: count(&briefing.entries, BriefingImportance::Reference),
             total: map_total(briefing.total_daily),
+            total_scope: match briefing.scope {
+                TotalScope::Whole => UiTotalScope::Whole,
+                TotalScope::Partial => UiTotalScope::Partial,
+            },
             entries: briefing.entries.iter().map(map_entry).collect(),
             market: briefing.market.iter().map(map_note).collect(),
+            market_figures: map_market_figures(&briefing.market_figures),
         }),
     })
+}
+
+fn map_market_figures(figures: &MarketFigures) -> UiMarketFigures {
+    match figures {
+        MarketFigures::Listed(lines) => UiMarketFigures {
+            state: UiMarketFiguresState::Listed,
+            lines: lines
+                .iter()
+                .map(|line| line.as_untrusted_str().to_owned())
+                .collect(),
+        },
+        MarketFigures::Unavailable => UiMarketFigures {
+            state: UiMarketFiguresState::Unavailable,
+            lines: Vec::new(),
+        },
+        MarketFigures::NotIncluded => UiMarketFigures {
+            state: UiMarketFiguresState::NotIncluded,
+            lines: Vec::new(),
+        },
+    }
 }
 
 #[must_use]

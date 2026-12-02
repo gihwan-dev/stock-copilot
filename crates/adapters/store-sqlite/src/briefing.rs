@@ -6,13 +6,14 @@ use crate::wake::{put_information_source, take_information_source};
 use crate::{Database, sql::briefing as sql};
 use application::{
     BriefingEntry, BriefingFailure, BriefingOutcome, BriefingRecord, BriefingRepository,
-    BriefingSource, EvidenceCoverage, EvidenceNumber, MarketNote, ReplyCause, ReplyConflict,
-    StructuredBriefing, StructuredBriefingRepository, SystemPortError, WriteCompleted,
+    BriefingSource, EvidenceCoverage, EvidenceNumber, MarketFigures, MarketNote, ReplyCause,
+    ReplyConflict, StructuredBriefing, StructuredBriefingRepository, SystemPortError,
+    WriteCompleted,
 };
 use domain::{
     BriefingCauseKind, BriefingId, BriefingImportance, BriefingKind, BriefingRate, CauseCertainty,
     DisplayInstrumentName, FigureGap, HoldingFigures, ImportanceReason, KnownMarket, NormalizedUrl,
-    RiskDisclosureKind, Symbol, UntrustedText,
+    RiskDisclosureKind, Symbol, TotalScope, UntrustedText,
 };
 use rusqlite::OptionalExtension;
 use std::future::Future;
@@ -419,7 +420,38 @@ fn encode_structured(briefing: &StructuredBriefing) -> String {
         }
     }
     put_sources(&mut out, &briefing.sources);
+    out.push(match briefing.scope {
+        TotalScope::Whole => "whole",
+        TotalScope::Partial => "partial",
+    });
+    match &briefing.market_figures {
+        MarketFigures::Listed(lines) => {
+            out.push("listed");
+            out.push_usize(lines.len());
+            for line in lines {
+                out.push(line.as_untrusted_str());
+            }
+        }
+        MarketFigures::Unavailable => out.push("unavailable"),
+        MarketFigures::NotIncluded => out.push("not_included"),
+    }
     out.finish()
+}
+
+fn take_market_figures(input: &mut Decoder<'_>) -> rusqlite::Result<MarketFigures> {
+    match input.next()? {
+        "listed" => {
+            let count = input.next_usize()?;
+            let mut lines = Vec::new();
+            for _ in 0..count {
+                lines.push(text(input.next()?)?);
+            }
+            Ok(MarketFigures::Listed(lines))
+        }
+        "unavailable" => Ok(MarketFigures::Unavailable),
+        "not_included" => Ok(MarketFigures::NotIncluded),
+        _ => Err(invalid(())),
+    }
 }
 
 fn take_structured(
@@ -450,12 +482,19 @@ fn take_structured(
     for _ in 0..source_count {
         sources.push(take_source(input)?);
     }
+    let scope = match input.next()? {
+        "whole" => TotalScope::Whole,
+        "partial" => TotalScope::Partial,
+        _ => return Err(invalid(())),
+    };
     Ok(StructuredBriefing {
         id,
         finished_at,
         entries,
         market,
+        market_figures: take_market_figures(input)?,
         total_daily,
+        scope,
         sources,
     })
 }

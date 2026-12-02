@@ -1358,8 +1358,10 @@ export type UiBriefingDigest_Deserialize = {
   caution_count: string;
   reference_count: string;
   total: UiBriefingTotal_Deserialize;
+  total_scope: UiTotalScope;
   entries: UiBriefingEntry[];
   market: UiMarketNote[];
+  market_figures: UiMarketFigures;
 };
 
 export type UiBriefingDigest_Serialize = {
@@ -1367,8 +1369,10 @@ export type UiBriefingDigest_Serialize = {
   caution_count: string;
   reference_count: string;
   total: UiBriefingTotal_Serialize;
+  total_scope: UiTotalScope;
   entries: UiBriefingEntry[];
   market: UiMarketNote[];
+  market_figures: UiMarketFigures;
 };
 
 export type UiBriefingEntry = {
@@ -2746,6 +2750,13 @@ export type UiManualRunReceipt = {
 
 export type UiMarket = "Kr" | "Us";
 
+export type UiMarketFigures = {
+  state: UiMarketFiguresState;
+  lines: string[];
+};
+
+export type UiMarketFiguresState = "listed" | "unavailable" | "not-included";
+
 export type UiMarketNote = {
   text: string;
   cites: string[];
@@ -3311,6 +3322,8 @@ export type UiTossConnectionState =
   | "key-in-use";
 
 export type UiTotalCoverage = "complete" | "partial";
+
+export type UiTotalScope = "whole" | "partial";
 
 export type UiTradeInput = UiTradeInput_Serialize | UiTradeInput_Deserialize;
 

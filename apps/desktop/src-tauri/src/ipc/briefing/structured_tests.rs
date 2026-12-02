@@ -2,15 +2,15 @@ use std::sync::Arc;
 
 use application::{
     BriefingEntry, BriefingFailure, BriefingOutcome, BriefingRecord, BriefingSource,
-    EvidenceNumber, MarketNote, ReplyCause, ReplyConflict, StructuredBriefing, SystemFailure,
-    SystemPort, SystemPortError,
+    EvidenceNumber, MarketFigures, MarketNote, ReplyCause, ReplyConflict, StructuredBriefing,
+    SystemFailure, SystemPort, SystemPortError,
 };
 use domain::{
     BriefingCauseKind, BriefingId, BriefingImportance, BriefingKind, BriefingRate, CalendarDate,
     CalendarYear, CauseCertainty, Currency, DayNumber, DisplayInstrumentName, FigureGap,
     HoldingFigures, ImportanceReason, InformationSource, Money, MonthNumber, Nanosecond,
-    NumericInput, OffsetSeconds, Ratio, RiskDisclosureKind, Symbol, Timestamp, UnixSeconds,
-    UntrustedText,
+    NumericInput, OffsetSeconds, Ratio, RiskDisclosureKind, Symbol, Timestamp, TotalScope,
+    UnixSeconds, UntrustedText,
 };
 
 use super::super::error::IpcErrorKind;
@@ -19,7 +19,8 @@ use super::super::state::BoxFuture;
 use super::{
     BriefingHistory, BriefingIpcState, UiBriefingFailure, UiBriefingImportance, UiBriefingMarket,
     UiBriefingStatus, UiCauseCertainty, UiCauseKind, UiEvidenceCoverage, UiFigureState,
-    UiImportanceReason, load_briefings_view, map_entry, to_combined_briefings_view,
+    UiImportanceReason, UiMarketFiguresState, UiTotalScope, load_briefings_view, map_entry,
+    to_combined_briefings_view,
 };
 
 fn date(day: u8) -> CalendarDate {
@@ -156,7 +157,9 @@ fn structured(day: u8, seconds: i64, total: Result<Money, FigureGap>) -> Structu
             text: text("코스피가 올랐다"),
             evidence: vec![number(3)],
         }],
+        market_figures: MarketFigures::Listed(vec![text("시장: 코스피 2650.30 (+1.12%)")]),
         total_daily: total,
+        scope: TotalScope::Whole,
         sources: vec![
             BriefingSource {
                 title: text("기사 하나"),
@@ -356,6 +359,45 @@ fn total_gaps_keep_their_reason() {
             .digest
             .expect("digest");
         assert_eq!(digest.total.state, expected);
+    }
+}
+
+#[test]
+fn market_figures_and_total_scope_reach_the_screen_with_their_state() {
+    let table = [
+        (
+            MarketFigures::Listed(vec![text("시장: 코스피 2650.30 (+1.12%)")]),
+            TotalScope::Whole,
+            UiMarketFiguresState::Listed,
+            UiTotalScope::Whole,
+            vec!["시장: 코스피 2650.30 (+1.12%)"],
+        ),
+        (
+            MarketFigures::Unavailable,
+            TotalScope::Partial,
+            UiMarketFiguresState::Unavailable,
+            UiTotalScope::Partial,
+            Vec::new(),
+        ),
+        (
+            MarketFigures::NotIncluded,
+            TotalScope::Whole,
+            UiMarketFiguresState::NotIncluded,
+            UiTotalScope::Whole,
+            Vec::new(),
+        ),
+    ];
+    for (market_figures, scope, state, total_scope, lines) in table {
+        let stored = StructuredBriefing {
+            market_figures,
+            scope,
+            ..structured(2, DEC_2_1600_KST, Ok(krw("-2200")))
+        };
+        let view = to_combined_briefings_view(&[], &[stored]);
+        let digest = view.latest.expect("latest").digest.expect("digest");
+        assert_eq!(digest.market_figures.state, state);
+        assert_eq!(digest.market_figures.lines, lines);
+        assert_eq!(digest.total_scope, total_scope);
     }
 }
 

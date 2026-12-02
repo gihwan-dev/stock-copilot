@@ -63,7 +63,9 @@ pub fn daily_basis(
     let seen = closing_change_day(found, received);
     match closing_change_day(found, now) {
         ClosingChangeDay::Settled(day) if seen == ClosingChangeDay::Settled(day) => {
-            DailyBasis::Current
+            regular(found.today()).map_or(DailyBasis::MarketClosed, |interval| {
+                within_a_day(interval.end(), now)
+            })
         }
         ClosingChangeDay::InSession(day) if seen == ClosingChangeDay::InSession(day) => {
             DailyBasis::Current
