@@ -236,16 +236,16 @@
     {
       "component": "AppFrame",
       "theme": "light",
-      "bytes": 21953,
-      "first": "3d473fbff78aad5740e537f12fe037a8bcadcf13bac5193dac33ea8d19891b55",
-      "second": "3d473fbff78aad5740e537f12fe037a8bcadcf13bac5193dac33ea8d19891b55"
+      "bytes": 21955,
+      "first": "9c6987b6acf56351765d4bba5cace200bbbaac5ec900373fa5667cc73e986659",
+      "second": "9c6987b6acf56351765d4bba5cace200bbbaac5ec900373fa5667cc73e986659"
     },
     {
       "component": "AppFrame",
       "theme": "dark",
-      "bytes": 22515,
-      "first": "fd8a5e75769f47abd2285d21808d963e1898f21036f4e9be72752b0319353aa4",
-      "second": "fd8a5e75769f47abd2285d21808d963e1898f21036f4e9be72752b0319353aa4"
+      "bytes": 22519,
+      "first": "a9e22e9b2b960f22d44035ad4a009562d4ceb388f0e4e799f4741e053a28a85d",
+      "second": "a9e22e9b2b960f22d44035ad4a009562d4ceb388f0e4e799f4741e053a28a85d"
     },
     {
       "component": "AppShell",
