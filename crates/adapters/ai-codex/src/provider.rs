@@ -7,7 +7,7 @@ use application::{
 };
 use domain::UntrustedText;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, DirBuilder};
 use std::io::{BufRead, BufReader, Write};
@@ -16,7 +16,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, RwLock, RwLockWriteGuard, mpsc};
 
 pub const CODEX_ALLOWED_ENV_KEYS: [&str; 3] = ["HOME", "PATH", "USER"];
 pub const CODEX_FORBIDDEN_ENV_KEYS: [&str; 2] = ["OPENAI_API_KEY", "CODEX_API_KEY"];
@@ -344,12 +344,85 @@ impl CodexProviderConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopRequest {
+    NotRequested,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ActiveRun {
+    pgid: u32,
+    stop: StopRequest,
+}
+
+#[derive(Clone, Default)]
+struct ActiveRuns(Arc<RwLock<BTreeMap<String, ActiveRun>>>);
+
+impl fmt::Debug for ActiveRuns {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ActiveRuns")
+    }
+}
+
+impl ActiveRuns {
+    fn runs(&self) -> RwLockWriteGuard<'_, BTreeMap<String, ActiveRun>> {
+        match self.0.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn track(&self, run: &AiRunId, pgid: u32) -> TrackedRun {
+        let _previous = self.runs().insert(
+            String::from(run.as_str()),
+            ActiveRun {
+                pgid,
+                stop: StopRequest::NotRequested,
+            },
+        );
+        TrackedRun {
+            runs: self.clone(),
+            run: String::from(run.as_str()),
+            pgid,
+        }
+    }
+
+    fn interrupt(&self, run: &AiRunId) {
+        let mut runs = self.runs();
+        if let Some(active) = runs.get_mut(run.as_str()) {
+            active.stop = StopRequest::Interrupted;
+            send_signal(active.pgid, "KILL");
+        }
+    }
+}
+
+struct TrackedRun {
+    runs: ActiveRuns,
+    run: String,
+    pgid: u32,
+}
+
+impl TrackedRun {
+    fn release(&self) -> StopRequest {
+        let mut runs = self.runs.runs();
+        match runs.get(&self.run) {
+            Some(active) if active.pgid == self.pgid => runs
+                .remove(&self.run)
+                .map_or(StopRequest::NotRequested, |released| released.stop),
+            Some(_) | None => StopRequest::NotRequested,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct CodexProvider {
     config: CodexProviderConfig,
+    active: ActiveRuns,
 }
 
 struct StartRequest {
+    run: Option<AiRunId>,
     kind: RunKind,
     model: ModelName,
     effort: ReasoningEffort,
@@ -359,8 +432,11 @@ struct StartRequest {
 
 impl CodexProvider {
     #[must_use]
-    pub const fn new(config: CodexProviderConfig) -> Self {
-        Self { config }
+    pub fn new(config: CodexProviderConfig) -> Self {
+        Self {
+            config,
+            active: ActiveRuns::default(),
+        }
     }
 
     #[must_use]
@@ -379,6 +455,7 @@ impl CodexProvider {
         };
         let model = self.config.resolve_model(spec.model());
         std::future::ready(self.start(StartRequest {
+            run: Some(spec.id().clone()),
             kind: spec.kind(),
             model,
             effort: spec.effort(),
@@ -396,6 +473,7 @@ impl CodexProvider {
     ) -> impl Future<Output = Result<CodexEventStream, InformationError>> + Send {
         let model = self.config.resolve_model(spec.model());
         std::future::ready(self.start(StartRequest {
+            run: Some(spec.id().clone()),
             kind: spec.kind(),
             model,
             effort: spec.effort(),
@@ -417,6 +495,7 @@ impl CodexProvider {
         attachment: Option<CodexMcpAttachment>,
     ) -> Result<IsolationCheck, InformationError> {
         let mut stream = self.start(StartRequest {
+            run: None,
             kind,
             model: self.config.model.clone(),
             effort: ReasoningEffort::Default,
@@ -461,6 +540,30 @@ impl CodexProvider {
         Ok(command)
     }
 
+    fn reader_session(
+        &self,
+        request: StartRequest,
+        work_dir: &Path,
+        tx: mpsc::SyncSender<ReaderMessage>,
+    ) -> ReaderSession {
+        let mcp_override = request
+            .attachment
+            .as_ref()
+            .map(|item| &item.mcp_server_config);
+        let thread_start =
+            self.config
+                .thread_start_request(request.kind, work_dir, &request.model, mcp_override);
+        ReaderSession {
+            decoder: CodexAppServerDecoder::new(self.config.expectation_for(request.kind)),
+            initialize_handshake: self.config.initialize_handshake,
+            thread_start,
+            prompt: request.prompt,
+            model: request.model,
+            effort: request.effort,
+            tx,
+        }
+    }
+
     fn start(&self, mut request: StartRequest) -> Result<CodexEventStream, InformationError> {
         if self.config.activation == CodexActivation::LockedUntilS09
             || self.config.host_env.api_key == CodexApiKeyEnv::Present
@@ -491,26 +594,19 @@ impl CodexProvider {
             remove_dir(&work_dir);
             return Err(unavailable());
         };
-        let mcp_override = request
-            .attachment
-            .as_ref()
-            .map(|item| &item.mcp_server_config);
-        let thread_start =
-            self.config
-                .thread_start_request(request.kind, &work_dir, &request.model, mcp_override);
+        let tracked = request.run.as_ref().map(|run| self.active.track(run, pgid));
         let (tx, rx) = mpsc::sync_channel(64_usize);
-        let session = ReaderSession {
-            decoder: CodexAppServerDecoder::new(self.config.expectation_for(request.kind)),
-            initialize_handshake: self.config.initialize_handshake,
-            thread_start,
-            prompt: request.prompt,
-            model: request.model,
-            effort: request.effort,
-            tx,
+        let session = self.reader_session(request, &work_dir, tx);
+        let cli = RunningCli {
+            stdin,
+            stdout,
+            child,
+            work_dir,
+            tracked,
         };
         let thread = std::thread::Builder::new()
             .name(String::from("codex-app-server-reader"))
-            .spawn(move || finish_session(session, stdin, stdout, &mut child, &work_dir));
+            .spawn(move || finish_session(session, cli));
         if thread.is_err() {
             send_signal(pgid, "KILL");
             return Err(unavailable());
@@ -536,6 +632,7 @@ impl AiProvider for CodexProvider {
         };
         let model = self.config.resolve_model(spec.model());
         std::future::ready(self.start(StartRequest {
+            run: Some(spec.id().clone()),
             kind: spec.kind(),
             model,
             effort: spec.effort(),
@@ -552,6 +649,7 @@ impl AiProvider for CodexProvider {
     ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
         let model = self.config.resolve_model(spec.model());
         std::future::ready(self.start(StartRequest {
+            run: Some(spec.id().clone()),
             kind: spec.kind(),
             model,
             effort: spec.effort(),
@@ -566,8 +664,9 @@ impl AiProvider for CodexProvider {
 
     fn interrupt(
         &self,
-        _run: &AiRunId,
+        run: &AiRunId,
     ) -> impl Future<Output = Result<(), InformationError>> + Send {
+        self.active.interrupt(run);
         std::future::ready(Ok(()))
     }
 
@@ -877,17 +976,36 @@ fn remove_dir(dir: &Path) {
     }
 }
 
-fn finish_session(
-    session: ReaderSession,
+fn closing_message(stop: StopRequest, last: Option<ReaderMessage>) -> Option<ReaderMessage> {
+    match stop {
+        StopRequest::NotRequested => last,
+        StopRequest::Interrupted => last.map(|_ended| ReaderMessage::End),
+    }
+}
+
+struct RunningCli {
     stdin: ChildStdin,
     stdout: std::process::ChildStdout,
-    child: &mut Child,
-    work_dir: &Path,
-) {
+    child: Child,
+    work_dir: PathBuf,
+    tracked: Option<TrackedRun>,
+}
+
+fn finish_session(session: ReaderSession, cli: RunningCli) {
+    let RunningCli {
+        stdin,
+        stdout,
+        mut child,
+        work_dir,
+        tracked,
+    } = cli;
     let (sender, last) = session.run(stdin, stdout);
-    stop_child(child);
-    remove_dir(work_dir);
-    if let Some(message) = last {
+    let stop = tracked
+        .as_ref()
+        .map_or(StopRequest::NotRequested, TrackedRun::release);
+    stop_child(&mut child);
+    remove_dir(&work_dir);
+    if let Some(message) = closing_message(stop, last) {
         match sender.send(message) {
             Ok(()) | Err(_) => {}
         }
