@@ -163,8 +163,10 @@ fn antigravity_model_is_saved_only_for_the_collection_task() {
             },
         ));
         assert_eq!(
-            outcome.map(|_view| ()).map_err(|failure| failure.kind),
-            Err(IpcErrorKind::UserFixable),
+            outcome
+                .map(|view| view.model_notice)
+                .map_err(|failure| failure.kind),
+            Ok(Some(super::UiModelNotice::Refused)),
             "{refused:?}"
         );
     }
@@ -191,4 +193,134 @@ fn antigravity_model_is_saved_only_for_the_collection_task() {
         .find(|row| row.task == UiAiTask::Collection)
         .expect("수집 행");
     assert_eq!(row.model, UiAiModel::GeminiNeon);
+}
+
+fn stored_with_a_web_only_model_on_chat() -> AiPreferences {
+    AiPreferences::restore(
+        &[application::AiTaskPreference {
+            task: application::AiTask::Chat,
+            model: application::AiModelChoice::GeminiNeon,
+            effort: application::AiEffortChoice::High,
+        }],
+        ScheduledBudgetPercent::Seventy,
+        None,
+    )
+}
+
+#[test]
+fn a_moved_stored_choice_is_told_until_the_user_picks_a_model_and_is_rewritten_once() {
+    let repository = Arc::new(MemoryPreferences::default());
+    *repository.0.write().expect("잠금") = Some(stored_with_a_web_only_model_on_chat());
+    let ai = AiSettingsIpcState::new(
+        Arc::clone(&repository),
+        Arc::new(EventBus::default()),
+        Arc::new(FakeControls::default()),
+    );
+    let first = tauri::async_runtime::block_on(super::load_ai_settings(&ai)).expect("첫 읽기");
+    assert_eq!(first.model_notice, Some(super::UiModelNotice::Moved));
+    let chat = first
+        .tasks
+        .iter()
+        .find(|row| row.task == UiAiTask::Chat)
+        .expect("대화 행");
+    assert_eq!(
+        (chat.model, chat.effort),
+        (UiAiModel::Opus, UiAiEffort::High)
+    );
+    assert_eq!(
+        repository
+            .0
+            .read()
+            .expect("잠금")
+            .as_ref()
+            .map(AiPreferences::stored_choices),
+        Some(application::StoredChoices::Kept),
+        "옮긴 값으로 한 번 다시 쓴다"
+    );
+    let effort_only = tauri::async_runtime::block_on(choose_task_model(
+        &ai,
+        UiTaskSettingInput {
+            task: UiAiTask::Chat,
+            model: UiAiModel::Opus,
+            effort: UiAiEffort::Low,
+        },
+    ))
+    .expect("강도만 바꾸기");
+    assert_eq!(effort_only.model_notice, None);
+    let later = tauri::async_runtime::block_on(super::load_ai_settings(&ai)).expect("다시 읽기");
+    assert_eq!(later.model_notice, None);
+    let restarted = AiSettingsIpcState::new(
+        repository,
+        Arc::new(EventBus::default()),
+        Arc::new(FakeControls::default()),
+    );
+    let next_launch =
+        tauri::async_runtime::block_on(super::load_ai_settings(&restarted)).expect("다음 실행");
+    assert_eq!(next_launch.model_notice, None);
+}
+
+#[test]
+fn settings_without_a_moved_choice_carry_no_notice_field() {
+    let ai = state(Arc::new(FakeControls::default()));
+    let view = tauri::async_runtime::block_on(super::load_ai_settings(&ai)).expect("읽기");
+    assert_eq!(view.model_notice, None);
+    let text = serde_json::to_string(&view).expect("직렬화");
+    assert!(!text.contains("model_notice"), "{text}");
+}
+
+struct LockedPreferences;
+
+impl AiPreferencesRepository for LockedPreferences {
+    fn load_ai_preferences(
+        &self,
+    ) -> impl Future<Output = Result<Option<AiPreferences>, SystemPortError>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    fn store_ai_preferences(
+        &self,
+        _preferences: &AiPreferences,
+    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+        std::future::ready(Err(SystemPortError::new(
+            application::SystemPort::Repository,
+            application::SystemFailure::PermissionDenied,
+        )))
+    }
+}
+
+#[test]
+fn a_storage_permission_failure_is_an_error_and_not_a_model_refusal() {
+    let ai = AiSettingsIpcState::new(
+        Arc::new(LockedPreferences),
+        Arc::new(EventBus::default()),
+        Arc::new(FakeControls::default()),
+    );
+    let allowed = tauri::async_runtime::block_on(choose_task_model(
+        &ai,
+        UiTaskSettingInput {
+            task: UiAiTask::Chat,
+            model: UiAiModel::Sonnet,
+            effort: UiAiEffort::Medium,
+        },
+    ));
+    assert_eq!(
+        allowed
+            .map(|view| view.model_notice)
+            .map_err(|failure| failure.kind),
+        Err(IpcErrorKind::UserFixable)
+    );
+    let refused = tauri::async_runtime::block_on(choose_task_model(
+        &ai,
+        UiTaskSettingInput {
+            task: UiAiTask::Chat,
+            model: UiAiModel::GeminiNeon,
+            effort: UiAiEffort::Medium,
+        },
+    ));
+    assert_eq!(
+        refused
+            .map(|view| view.model_notice)
+            .map_err(|failure| failure.kind),
+        Ok(Some(super::UiModelNotice::Refused))
+    );
 }

@@ -360,7 +360,8 @@ pub use cli_version_gate::{
 mod ai_preferences;
 pub use ai_preferences::{
     AiEffortChoice, AiModelChoice, AiPreferences, AiPreferencesRepository, AiProviderKind, AiTask,
-    AiTaskPreference, ClaudeConfigDir, ClaudeConfigDirError, ScheduledBudgetPercent, TaskModelFit,
+    AiTaskPreference, ClaudeConfigDir, ClaudeConfigDirError, ScheduledBudgetPercent, StoredChoices,
+    TaskModelFit,
 };
 mod ai_provider;
 pub use ai_provider::{

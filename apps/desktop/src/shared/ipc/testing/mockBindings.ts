@@ -1194,6 +1194,7 @@ export type UiAiSettings_Deserialize = {
   budget_percent: UiBudgetPercent;
   usage_percent?: string | null;
   claude_config_dir?: string | null;
+  model_notice?: UiModelNotice | null;
 };
 
 export type UiAiSettings_Serialize = {
@@ -1201,6 +1202,7 @@ export type UiAiSettings_Serialize = {
   budget_percent: UiBudgetPercent;
   usage_percent: string | null;
   claude_config_dir: string | null;
+  model_notice?: UiModelNotice;
 };
 
 export type UiAiTask =
@@ -2523,6 +2525,8 @@ export type UiLimitSource = "user-setting" | "app-default";
 export type UiMarket = "Kr" | "Us";
 
 export type UiMarketState = "open" | "closed";
+
+export type UiModelNotice = "moved" | "refused";
 
 export type UiMoney = {
   amount: string;

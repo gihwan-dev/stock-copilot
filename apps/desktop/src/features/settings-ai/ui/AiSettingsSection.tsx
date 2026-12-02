@@ -1,11 +1,13 @@
 import type { ReactElement } from "react";
 import { Card, Section, Skeleton, Stack, Text } from "../../../shared/ds";
+import type { AiSettings } from "../../../shared/ipc";
 import type { UiText } from "../../../shared/lib";
 import { aiText } from "../messages";
 import {
   useAiSaver,
   useAiSettings,
   useJobSaver,
+  storedModelNotice,
   useScheduledJobs,
   type AiSaveNotice,
 } from "../model";
@@ -27,6 +29,8 @@ const saveText = (state: AiSaveNotice): UiText | undefined => {
       return aiText("ai.saveFailed", "ko");
     case "model-refused":
       return aiText("ai.modelRefused", "ko");
+    case "save-blocked":
+      return aiText("ai.saveBlocked", "ko");
   }
 };
 
@@ -41,6 +45,13 @@ const Notice = (props: {
     </Text>
   );
 };
+
+const MovedNotice = (props: {
+  readonly settings: AiSettings;
+}): ReactElement | null =>
+  storedModelNotice(props.settings) === "moved" ? (
+    <Text tone="alert">{aiText("ai.modelMoved", "ko")}</Text>
+  ) : null;
 
 const Loading = (): ReactElement => (
   <Card title={aiText("ai.loading", "ko")}>
@@ -65,6 +76,7 @@ const AiCards = (): ReactElement => {
       return (
         <Stack gap="space-6">
           <Notice state={saver.notice} />
+          <MovedNotice settings={view.data} />
           <ModelsCard settings={view.data} save={saver.save} />
           <BudgetCard settings={view.data} save={saver.save} />
           <ConfigCard settings={view.data} save={saver.save} />

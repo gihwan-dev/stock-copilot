@@ -1,4 +1,5 @@
 export type { AiChange, AiSaveNotice } from "./notice";
+export { storedModelNotice } from "./notice";
 export {
   useAiSaver,
   useAiSettings,

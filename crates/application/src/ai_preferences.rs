@@ -178,12 +178,19 @@ impl ClaudeConfigDir {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredChoices {
+    Kept,
+    Moved,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiPreferences {
     tasks: Vec<AiTaskPreference>,
     chosen: BTreeSet<AiTask>,
     budget: ScheduledBudgetPercent,
     config_dir: Option<ClaudeConfigDir>,
+    stored: StoredChoices,
 }
 
 const fn default_task(task: AiTask) -> AiTaskPreference {
@@ -208,6 +215,7 @@ impl AiPreferences {
             chosen: BTreeSet::new(),
             budget: ScheduledBudgetPercent::Seventy,
             config_dir: None,
+            stored: StoredChoices::Kept,
         }
     }
 
@@ -222,11 +230,26 @@ impl AiPreferences {
             chosen: BTreeSet::new(),
             budget,
             config_dir,
+            stored: StoredChoices::Kept,
         };
         for preference in tasks {
+            if preference.fitted() != *preference {
+                restored.stored = StoredChoices::Moved;
+            }
             restored.set_task(*preference);
         }
         restored
+    }
+
+    #[must_use]
+    pub const fn stored_choices(&self) -> StoredChoices {
+        self.stored
+    }
+
+    #[must_use]
+    pub fn settled(mut self) -> Self {
+        self.stored = StoredChoices::Kept;
+        self
     }
 
     #[must_use]
