@@ -21,7 +21,8 @@ const UNTESTED_EXAMPLE: &str = "harness/coverage/untested-workspace";
 
 const RULES: [Rule; 2] = [Rule::UncoveredLine, Rule::UntestedFile];
 
-const DOCUMENTED_PACKAGES: [&str; 3] = ["domain", "order-execution", "application"];
+const DOCUMENTED_PACKAGES: [&str; 4] =
+    ["domain", "order-execution", "application", "testkit-ports"];
 
 const DOCUMENTED_THRESHOLDS: [(&str, u32); 10] = [
     ("crates/domain/src", 100),
