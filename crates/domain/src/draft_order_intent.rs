@@ -206,6 +206,10 @@ impl DraftOrderIntent {
         self.0.market()
     }
     #[must_use]
+    pub const fn known_market(&self) -> crate::KnownMarket {
+        self.0.known_market()
+    }
+    #[must_use]
     pub fn side(&self) -> OrderSide {
         self.0.side()
     }
