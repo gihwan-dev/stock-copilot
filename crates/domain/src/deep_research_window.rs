@@ -10,19 +10,18 @@ pub fn deep_research_window(now: Timestamp) -> Result<DeepResearchWindow, TimeEr
     let local = now
         .utc_seconds()
         .as_i64()
-        .checked_add(32_400_i64)
-        .ok_or(TimeError::Overflow)?
+        .saturating_add(32_400_i64)
         .rem_euclid(86_400_i64);
     if !(21_600_i64..79_200_i64).contains(&local) {
         return Ok(DeepResearchWindow::Open);
     }
-    let wait =
-        u64::try_from(79_200_i64.saturating_sub(local)).map_err(|_negative| TimeError::Overflow)?;
-    let span = TimeSpan::try_new(SpanSeconds::new(wait), Nanosecond::new(0))?;
-    let start = Timestamp::from_parts(now.utc_seconds(), Nanosecond::new(0), now.offset_seconds())?;
-    Ok(DeepResearchWindow::Closed {
-        opens_at: start.checked_add(span)?,
-    })
+    let start = Timestamp::from_parts(now.utc_seconds(), Nanosecond::new(0), now.offset_seconds());
+    let opens_at = u64::try_from(79_200_i64.saturating_sub(local))
+        .or(Err(TimeError::Overflow))
+        .and_then(|wait| TimeSpan::try_new(SpanSeconds::new(wait), Nanosecond::new(0)))
+        .and_then(|span| start.map(|origin| (origin, span)))
+        .and_then(|(origin, span)| origin.checked_add(span))?;
+    Ok(DeepResearchWindow::Closed { opens_at })
 }
 
 #[cfg(test)]

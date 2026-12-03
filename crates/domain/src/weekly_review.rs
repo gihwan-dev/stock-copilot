@@ -11,8 +11,7 @@ pub fn weekly_review_slot(now: Timestamp) -> Result<WeeklyReviewSlot, TimeError>
     let local = now
         .utc_seconds()
         .as_i64()
-        .checked_add(32_400_i64)
-        .ok_or(TimeError::Overflow)?
+        .saturating_add(32_400_i64)
         .rem_euclid(86_400_i64);
     let saturday = *crate::domain_time::performance_weekday(date).as_u8() == 6;
     if saturday && (21_600_i64..43_200_i64).contains(&local) {

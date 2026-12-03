@@ -212,6 +212,31 @@ impl CalendarDays {
     }
 }
 
+fn eastern_offset(value: OffsetDateTime) -> Option<OffsetSeconds> {
+    let utc = value
+        .checked_to_offset(UtcOffset::UTC)
+        .filter(|instant| instant.year() >= 2_007_i32);
+    let year = utc.map(OffsetDateTime::year);
+    let begins = year
+        .and_then(|number| Date::from_calendar_date(number, Month::March, 1).ok())
+        .and_then(Date::previous_day)
+        .map(|day| day.nth_next_occurrence(time::Weekday::Sunday, 2))
+        .and_then(|day| day.with_hms(7, 0, 0).ok())
+        .map(time::PrimitiveDateTime::assume_utc);
+    let ends = year
+        .and_then(|number| Date::from_calendar_date(number, Month::October, 31).ok())
+        .map(|day| day.next_occurrence(time::Weekday::Sunday))
+        .and_then(|day| day.with_hms(6, 0, 0).ok())
+        .map(time::PrimitiveDateTime::assume_utc);
+    utc.zip(begins).zip(ends).map(|((instant, start), end)| {
+        if (start..end).contains(&instant) {
+            OffsetSeconds::new(-14_400)
+        } else {
+            OffsetSeconds::new(-18_000)
+        }
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Timestamp(OffsetDateTime);
 impl Timestamp {
@@ -239,37 +264,7 @@ impl Timestamp {
     pub fn in_exchange_zone(self, market: crate::KnownMarket) -> Result<Self, TimeError> {
         let offset = match market {
             crate::KnownMarket::Kr => OffsetSeconds::new(32_400),
-            crate::KnownMarket::Us => {
-                let utc = self
-                    .0
-                    .checked_to_offset(UtcOffset::UTC)
-                    .ok_or(TimeError::OutOfRange)?;
-                let year = utc.year();
-                if year < 2_007_i32 {
-                    return Err(TimeError::OutOfRange);
-                }
-                let second_sunday = Date::from_calendar_date(year, Month::March, 1)
-                    .map_err(|_error| TimeError::OutOfRange)?
-                    .previous_day()
-                    .ok_or(TimeError::OutOfRange)?
-                    .nth_next_occurrence(time::Weekday::Sunday, 2);
-                let first_sunday = Date::from_calendar_date(year, Month::October, 31)
-                    .map_err(|_error| TimeError::OutOfRange)?
-                    .next_occurrence(time::Weekday::Sunday);
-                let begins = second_sunday
-                    .with_hms(7, 0, 0)
-                    .map_err(|_error| TimeError::OutOfRange)?
-                    .assume_utc();
-                let ends = first_sunday
-                    .with_hms(6, 0, 0)
-                    .map_err(|_error| TimeError::OutOfRange)?
-                    .assume_utc();
-                if (begins..ends).contains(&utc) {
-                    OffsetSeconds::new(-14_400)
-                } else {
-                    OffsetSeconds::new(-18_000)
-                }
-            }
+            crate::KnownMarket::Us => eastern_offset(self.0).ok_or(TimeError::OutOfRange)?,
         };
         Self::from_parts(self.utc_seconds(), self.nanosecond(), offset)
     }
@@ -343,6 +338,7 @@ impl TimeSpan {
     }
     pub const DAY: Self = Self(SignedDuration::seconds(86400));
     pub(crate) const MINUTE: Self = Self(SignedDuration::seconds(60));
+    pub(crate) const HOUR: Self = Self(SignedDuration::seconds(3_600));
     pub const NANOSECOND: Self = Self(SignedDuration::nanoseconds(1));
     pub fn try_new(seconds: SpanSeconds, nanosecond: Nanosecond) -> Result<Self, TimeError> {
         if nanosecond.0 >= 1_000_000_000 {
