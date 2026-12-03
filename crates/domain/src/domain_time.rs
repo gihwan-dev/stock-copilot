@@ -212,8 +212,9 @@ impl CalendarDays {
     }
 }
 
-fn eastern_offset(value: OffsetDateTime) -> Option<OffsetSeconds> {
+fn eastern_offset(value: Timestamp) -> Option<OffsetSeconds> {
     let utc = value
+        .0
         .checked_to_offset(UtcOffset::UTC)
         .filter(|instant| instant.year() >= 2_007_i32);
     let year = utc.map(OffsetDateTime::year);
@@ -264,7 +265,7 @@ impl Timestamp {
     pub fn in_exchange_zone(self, market: crate::KnownMarket) -> Result<Self, TimeError> {
         let offset = match market {
             crate::KnownMarket::Kr => OffsetSeconds::new(32_400),
-            crate::KnownMarket::Us => eastern_offset(self.0).ok_or(TimeError::OutOfRange)?,
+            crate::KnownMarket::Us => eastern_offset(self).ok_or(TimeError::OutOfRange)?,
         };
         Self::from_parts(self.utc_seconds(), self.nanosecond(), offset)
     }
