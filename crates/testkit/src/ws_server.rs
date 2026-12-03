@@ -1,12 +1,12 @@
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 const WAIT_SLICE: Duration = Duration::from_millis(5);
+const PEEK_WINDOW: usize = 65536;
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -46,6 +46,22 @@ pub struct FakeWsSessionPlan {
 enum PriorState {
     Closed,
     Open,
+}
+
+impl PriorState {
+    const fn code(self) -> u8 {
+        match self {
+            Self::Open => 0,
+            Self::Closed => 1,
+        }
+    }
+
+    const fn from_code(code: u8) -> Self {
+        match code {
+            0 => Self::Open,
+            _ => Self::Closed,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,27 +250,107 @@ enum Pull {
     Idle,
 }
 
-type ProbeReply = Sender<PriorState>;
+impl WirePhase {
+    const fn code(self) -> u8 {
+        match self {
+            Self::Handshake => 0,
+            Self::Frames => 1,
+        }
+    }
+
+    const fn from_code(code: u8) -> Self {
+        match code {
+            0 => Self::Handshake,
+            _ => Self::Frames,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Alignment {
+    Aligned,
+    Split,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Generation(usize);
+
+impl Generation {
+    const fn alignment(self) -> Alignment {
+        match self.0 & 1 {
+            0 => Alignment::Aligned,
+            _ => Alignment::Split,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct WireSignals {
+    closure: AtomicU8,
+    phase: AtomicU8,
+    generation: AtomicUsize,
+}
+
+impl WireSignals {
+    const fn new() -> Self {
+        Self {
+            closure: AtomicU8::new(PriorState::Open.code()),
+            phase: AtomicU8::new(WirePhase::Handshake.code()),
+            generation: AtomicUsize::new(0),
+        }
+    }
+
+    fn publish_closed(&self) {
+        self.closure
+            .store(PriorState::Closed.code(), Ordering::SeqCst);
+    }
+
+    fn closure(&self) -> PriorState {
+        PriorState::from_code(self.closure.load(Ordering::SeqCst))
+    }
+
+    fn enter_frames(&self) {
+        self.phase.store(WirePhase::Frames.code(), Ordering::SeqCst);
+    }
+
+    fn phase(&self) -> WirePhase {
+        WirePhase::from_code(self.phase.load(Ordering::SeqCst))
+    }
+
+    fn bump_generation(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn generation(&self) -> Generation {
+        Generation(self.generation.load(Ordering::SeqCst))
+    }
+}
+
+#[derive(Debug)]
+struct PriorWatch {
+    stream: Weak<TcpStream>,
+    signals: Arc<WireSignals>,
+}
 
 #[derive(Debug)]
 struct Wire {
-    stream: TcpStream,
+    stream: Arc<TcpStream>,
+    signals: Arc<WireSignals>,
     inbox: Vec<u8>,
     phase: WirePhase,
     peer_end: PeerEnd,
-    closure: PriorState,
-    probes: Receiver<ProbeReply>,
+    alignment: Alignment,
 }
 
 impl Wire {
-    const fn new(stream: TcpStream, probes: Receiver<ProbeReply>) -> Self {
+    const fn new(stream: Arc<TcpStream>, signals: Arc<WireSignals>) -> Self {
         Self {
             stream,
+            signals,
             inbox: Vec::new(),
             phase: WirePhase::Handshake,
             peer_end: PeerEnd::Pending,
-            closure: PriorState::Open,
-            probes,
+            alignment: Alignment::Aligned,
         }
     }
 
@@ -274,79 +370,177 @@ impl Wire {
     }
 }
 
-fn pull_once(wire: &mut Wire) -> io::Result<Pull> {
-    let mut chunk = [0_u8; 4096];
-    match wire.stream.read(&mut chunk) {
-        Ok(0) => {
-            wire.peer_end = PeerEnd::Reached;
-            Ok(Pull::Idle)
-        }
+#[derive(Debug)]
+enum Peeked {
+    Bytes(Vec<u8>),
+    Ended,
+    Quiet,
+}
+
+fn peek_kernel(stream: &TcpStream) -> io::Result<Peeked> {
+    let mut window = vec![0_u8; PEEK_WINDOW];
+    match stream.peek(&mut window) {
+        Ok(0) => Ok(Peeked::Ended),
         Ok(count) => {
-            wire.inbox
-                .extend_from_slice(chunk.get(..count).ok_or(io::ErrorKind::InvalidData)?);
-            Ok(Pull::Progressed)
+            window.truncate(count);
+            Ok(Peeked::Bytes(window))
         }
         Err(error)
             if error.kind() == io::ErrorKind::WouldBlock
                 || error.kind() == io::ErrorKind::TimedOut
                 || error.kind() == io::ErrorKind::Interrupted =>
         {
-            Ok(Pull::Idle)
+            Ok(Peeked::Quiet)
         }
-        Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {
+        Err(error) if error.kind() == io::ErrorKind::ConnectionReset => Ok(Peeked::Ended),
+        Err(error) => Err(error),
+    }
+}
+
+fn peek_kernel_now(stream: &TcpStream) -> io::Result<Peeked> {
+    stream.set_nonblocking(true)?;
+    let peeked = peek_kernel(stream);
+    stream.set_nonblocking(false)?;
+    peeked
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FrameScan {
+    span: usize,
+    closure: PriorState,
+}
+
+fn scan_frames(bytes: &[u8]) -> FrameScan {
+    let mut scan = FrameScan {
+        span: 0,
+        closure: PriorState::Open,
+    };
+    while let Some(rest) = bytes.get(scan.span..) {
+        match decode_client_frame(rest) {
+            Ok(Some((frame, consumed))) => {
+                match frame {
+                    ClientFrame::Close => scan.closure = PriorState::Closed,
+                    ClientFrame::Text(_) | ClientFrame::Pong(_) | ClientFrame::Eof => {}
+                }
+                scan.span = scan.span.saturating_add(consumed);
+            }
+            Ok(None) => break,
+            Err(_) => {
+                scan.span = bytes.len();
+                break;
+            }
+        }
+    }
+    scan
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Intake {
+    take: usize,
+    closure: PriorState,
+    alignment: Alignment,
+}
+
+fn plan_intake(wire: &Wire, peeked: &[u8]) -> Intake {
+    let held = wire.inbox.len();
+    let mut combined = wire.inbox.clone();
+    combined.extend_from_slice(peeked);
+    match wire.phase {
+        WirePhase::Handshake => Intake {
+            take: head_end(&combined).map_or(peeked.len(), |end| end.saturating_sub(held)),
+            closure: PriorState::Open,
+            alignment: Alignment::Aligned,
+        },
+        WirePhase::Frames => {
+            let scan = scan_frames(&combined);
+            if scan.span > held {
+                Intake {
+                    take: scan.span.saturating_sub(held),
+                    closure: scan.closure,
+                    alignment: Alignment::Aligned,
+                }
+            } else {
+                Intake {
+                    take: peeked.len(),
+                    closure: scan.closure,
+                    alignment: Alignment::Split,
+                }
+            }
+        }
+    }
+}
+
+fn take_from_kernel(wire: &mut Wire, count: usize) -> io::Result<()> {
+    let mut chunk = vec![0_u8; count];
+    let mut reader: &TcpStream = &wire.stream;
+    match reader.read_exact(&mut chunk) {
+        Ok(()) => {
+            wire.inbox.extend_from_slice(&chunk);
+            Ok(())
+        }
+        Err(error)
+            if error.kind() == io::ErrorKind::ConnectionReset
+                || error.kind() == io::ErrorKind::UnexpectedEof =>
+        {
             wire.peer_end = PeerEnd::Reached;
-            Ok(Pull::Idle)
+            Ok(())
         }
         Err(error) => Err(error),
     }
 }
 
-fn pull_available(wire: &mut Wire) -> io::Result<()> {
-    while wire.peer_end == PeerEnd::Pending {
-        if pull_once(wire)? == Pull::Idle {
-            break;
+fn pull_kernel(wire: &mut Wire) -> io::Result<Pull> {
+    let peeked = match peek_kernel(&wire.stream)? {
+        Peeked::Quiet => return Ok(Pull::Idle),
+        Peeked::Ended => {
+            wire.peer_end = PeerEnd::Reached;
+            return Ok(Pull::Progressed);
         }
+        Peeked::Bytes(bytes) => bytes,
+    };
+    let intake = plan_intake(wire, &peeked);
+    if intake.closure == PriorState::Closed {
+        wire.signals.publish_closed();
     }
-    Ok(())
+    if intake.alignment == Alignment::Split && wire.alignment == Alignment::Aligned {
+        wire.signals.bump_generation();
+    }
+    take_from_kernel(wire, intake.take)?;
+    if intake.alignment == Alignment::Aligned && wire.alignment == Alignment::Split {
+        wire.signals.bump_generation();
+    }
+    wire.alignment = intake.alignment;
+    match intake.take {
+        0 => Ok(Pull::Idle),
+        _ => Ok(Pull::Progressed),
+    }
 }
 
-fn inbox_holds_close(inbox: &[u8]) -> PriorState {
-    let mut rest = inbox;
-    loop {
-        match decode_client_frame(rest) {
-            Ok(Some((ClientFrame::Close, _consumed))) => return PriorState::Closed,
-            Ok(Some((_frame, consumed))) => match rest.get(consumed..) {
-                Some(next) => rest = next,
-                None => return PriorState::Open,
-            },
-            Ok(None) | Err(_) => return PriorState::Open,
+fn judge_prior(watch: &PriorWatch) -> PriorState {
+    if watch.signals.closure() == PriorState::Closed {
+        return PriorState::Closed;
+    }
+    let Some(stream) = watch.stream.upgrade() else {
+        return PriorState::Closed;
+    };
+    let phase = watch.signals.phase();
+    let before = watch.signals.generation();
+    let peeked = peek_kernel_now(&stream);
+    let after = watch.signals.generation();
+    if watch.signals.closure() == PriorState::Closed {
+        return PriorState::Closed;
+    }
+    match peeked {
+        Ok(Peeked::Ended) => PriorState::Closed,
+        Ok(Peeked::Bytes(bytes))
+            if phase == WirePhase::Frames
+                && before == after
+                && before.alignment() == Alignment::Aligned =>
+        {
+            scan_frames(&bytes).closure
         }
+        Ok(Peeked::Bytes(_) | Peeked::Quiet) | Err(_) => PriorState::Open,
     }
-}
-
-fn judge_prior(wire: &mut Wire) -> io::Result<PriorState> {
-    if wire.closure == PriorState::Closed {
-        return Ok(PriorState::Closed);
-    }
-    wire.stream.set_nonblocking(true)?;
-    let pulled = pull_available(wire);
-    wire.stream.set_nonblocking(false)?;
-    pulled?;
-    if wire.peer_end == PeerEnd::Reached {
-        return Ok(PriorState::Closed);
-    }
-    match wire.phase {
-        WirePhase::Handshake => Ok(PriorState::Open),
-        WirePhase::Frames => Ok(inbox_holds_close(&wire.inbox)),
-    }
-}
-
-fn answer_probes(wire: &mut Wire) -> io::Result<()> {
-    while let Ok(reply) = wire.probes.try_recv() {
-        let verdict = judge_prior(wire)?;
-        let _delivered = reply.send(verdict);
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -355,6 +549,10 @@ struct IdleBudget(usize);
 impl IdleBudget {
     const fn full() -> Self {
         Self(2000)
+    }
+
+    const fn stalls() -> Self {
+        Self(2)
     }
 
     fn spend(&mut self) -> io::Result<()> {
@@ -369,8 +567,7 @@ impl IdleBudget {
 }
 
 fn await_input(wire: &mut Wire, budget: &mut IdleBudget) -> io::Result<()> {
-    answer_probes(wire)?;
-    match pull_once(wire)? {
+    match pull_kernel(wire)? {
         Pull::Progressed => Ok(()),
         Pull::Idle => budget.spend(),
     }
@@ -416,6 +613,7 @@ fn read_upgrade_head(wire: &mut Wire) -> io::Result<ParsedUpgrade> {
         if let Some(end) = head_end(&wire.inbox) {
             let head = wire.consume(end)?;
             wire.phase = WirePhase::Frames;
+            wire.signals.enter_frames();
             return Ok(parse_upgrade_head(&head));
         }
         if wire.peer_end == PeerEnd::Reached {
@@ -444,12 +642,23 @@ fn encode_server_frame(opcode: u8, payload: &[u8]) -> io::Result<Vec<u8>> {
     Ok(frame)
 }
 
-fn write_raw(wire: &mut Wire, bytes: &[u8]) -> io::Result<()> {
-    wire.stream.write_all(bytes)?;
-    wire.stream.flush()
+fn write_raw(wire: &Wire, bytes: &[u8]) -> io::Result<()> {
+    let mut writer: &TcpStream = &wire.stream;
+    let mut rest = bytes;
+    let mut stalls = IdleBudget::stalls();
+    while !rest.is_empty() {
+        match writer.write(rest) {
+            Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+            Ok(count) => rest = rest.get(count..).ok_or(io::ErrorKind::InvalidData)?,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => stalls.spend()?,
+            Err(error) => return Err(error),
+        }
+    }
+    writer.flush()
 }
 
-fn write_server_frame(wire: &mut Wire, opcode: u8, payload: &[u8]) -> io::Result<()> {
+fn write_server_frame(wire: &Wire, opcode: u8, payload: &[u8]) -> io::Result<()> {
     let frame = encode_server_frame(opcode, payload)?;
     write_raw(wire, &frame)
 }
@@ -520,13 +729,13 @@ fn take_client_frame(wire: &mut Wire) -> io::Result<Option<ClientFrame>> {
     if let Some((frame, consumed)) = decode_client_frame(&wire.inbox)? {
         let _frame_bytes = wire.consume(consumed)?;
         match frame {
-            ClientFrame::Close => wire.closure = PriorState::Closed,
+            ClientFrame::Close => wire.signals.publish_closed(),
             ClientFrame::Text(_) | ClientFrame::Pong(_) | ClientFrame::Eof => {}
         }
         return Ok(Some(frame));
     }
     if wire.peer_end == PeerEnd::Reached {
-        wire.closure = PriorState::Closed;
+        wire.signals.publish_closed();
         if wire.inbox.len() < 2 {
             return Ok(Some(ClientFrame::Eof));
         }
@@ -545,8 +754,8 @@ fn read_client_frame(wire: &mut Wire) -> io::Result<ClientFrame> {
     }
 }
 
-fn close_by_server(wire: &mut Wire, final_bytes: &[u8]) -> io::Result<()> {
-    wire.closure = PriorState::Closed;
+fn close_by_server(wire: &Wire, final_bytes: &[u8]) -> io::Result<()> {
+    wire.signals.publish_closed();
     write_raw(wire, final_bytes)
 }
 
@@ -568,7 +777,7 @@ enum PushState {
 }
 
 fn send_ack_and_pushes(
-    wire: &mut Wire,
+    wire: &Wire,
     ack_json: Option<&str>,
     push_frames: &[String],
     push_state: &mut PushState,
@@ -684,7 +893,7 @@ fn execute_steps(
                 break;
             }
             FakeWsStep::AbruptClose => {
-                wire.closure = PriorState::Closed;
+                wire.signals.publish_closed();
                 let _shutdown = wire.stream.shutdown(std::net::Shutdown::Both);
                 break;
             }
@@ -759,6 +968,7 @@ fn run_session(
     let now_active = active.fetch_add(1, Ordering::SeqCst).saturating_add(1);
     bump_max(max_concurrent, now_active);
     let outcome = serve_session(&mut wire, plan, prior);
+    wire.signals.publish_closed();
     active.fetch_sub(1, Ordering::SeqCst);
     outcome
 }
@@ -773,18 +983,15 @@ fn spawn_session(
     thread::spawn(move || run_session(wire, plan, &active, &max_concurrent, prior))
 }
 
-fn prior_state(probes: &[Sender<ProbeReply>]) -> PriorState {
-    for probe in probes {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        if probe.send(reply_tx).is_err() {
-            continue;
-        }
-        match reply_rx.recv_timeout(Duration::from_secs(30)) {
-            Ok(PriorState::Closed) | Err(RecvTimeoutError::Disconnected) => {}
-            Ok(PriorState::Open) | Err(RecvTimeoutError::Timeout) => return PriorState::Open,
-        }
+fn prior_state(watches: &[PriorWatch]) -> PriorState {
+    if watches
+        .iter()
+        .any(|watch| judge_prior(watch) == PriorState::Open)
+    {
+        PriorState::Open
+    } else {
+        PriorState::Closed
     }
-    PriorState::Closed
 }
 
 fn run_accept_loop(
@@ -795,15 +1002,19 @@ fn run_accept_loop(
     accepted: &Arc<AtomicUsize>,
 ) -> io::Result<Vec<WsRecordedConnection>> {
     let mut workers = Vec::with_capacity(plans.len());
-    let mut probes = Vec::with_capacity(plans.len());
+    let mut watches = Vec::with_capacity(plans.len());
     for plan in plans {
-        let (stream, _) = listener.accept()?;
+        let (accepted_stream, _) = listener.accept()?;
         accepted.fetch_add(1, Ordering::SeqCst);
-        let prior = prior_state(&probes);
-        let (probe_tx, probe_rx) = mpsc::channel();
-        probes.push(probe_tx);
+        let prior = prior_state(&watches);
+        let stream = Arc::new(accepted_stream);
+        let signals = Arc::new(WireSignals::new());
+        watches.push(PriorWatch {
+            stream: Arc::downgrade(&stream),
+            signals: Arc::clone(&signals),
+        });
         workers.push(spawn_session(
-            Wire::new(stream, probe_rx),
+            Wire::new(stream, signals),
             plan,
             Arc::clone(active),
             Arc::clone(max_concurrent),
