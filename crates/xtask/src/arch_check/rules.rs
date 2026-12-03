@@ -93,7 +93,7 @@ pub(crate) struct FeatureAllowlist {
     pub(crate) features: BTreeSet<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SourceRules {
     pub(crate) schema_surface_crates: BTreeSet<CrateName>,
     pub(crate) reexport_crates: BTreeSet<CrateName>,
@@ -116,14 +116,14 @@ pub(crate) struct SourceRules {
     pub(crate) order_collector: OrderCollectorRules,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OrderCollectorRules {
     pub(crate) collector_types: BTreeSet<String>,
     pub(crate) allowed_crates: BTreeSet<CrateName>,
     pub(crate) allowed_files: BTreeSet<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IdentityConfirmationRules {
     pub(crate) confirmation_type: String,
     pub(crate) seal_type: String,
@@ -139,7 +139,7 @@ pub(crate) struct IdentityConfirmationRules {
     pub(crate) prompt_impl_files: BTreeSet<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HttpWrite {
     pub(crate) dependent: CrateName,
     pub(crate) allowed_files: BTreeSet<String>,
