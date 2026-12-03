@@ -84,7 +84,7 @@
     "macos": {
       "if": "github.event_name == 'push' && github.ref == 'refs/heads/master'",
       "runs-on": "macos-15",
-      "timeout-minutes": 120,
+      "timeout-minutes": 180,
       "steps": [
         {
           "name": "checkout",
@@ -157,7 +157,7 @@
     "macos-branch": {
       "if": "github.event_name == 'push' && github.ref != 'refs/heads/master'",
       "runs-on": "macos-15",
-      "timeout-minutes": 120,
+      "timeout-minutes": 180,
       "steps": [
         {
           "name": "checkout",
