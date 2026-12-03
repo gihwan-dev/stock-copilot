@@ -4,6 +4,8 @@ mod regions;
 mod source_role;
 
 #[cfg(test)]
+mod guard_tests;
+#[cfg(test)]
 mod role_tests;
 #[cfg(test)]
 mod scope_tests;
