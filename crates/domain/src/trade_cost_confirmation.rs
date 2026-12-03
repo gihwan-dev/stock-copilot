@@ -195,6 +195,19 @@ mod tests {
         }
     }
 
+    fn confirmed_parts(
+        display: &TradeCostDisplay,
+    ) -> Option<(crate::Money, crate::Money, Option<crate::Money>)> {
+        match display {
+            TradeCostDisplay::Confirmed(confirmed) => Some((
+                confirmed.commission(),
+                confirmed.tax(),
+                confirmed.net_amount(),
+            )),
+            TradeCostDisplay::Estimated(_) => None,
+        }
+    }
+
     #[test]
     fn settled_fills_replace_the_estimate() {
         let display = trade_cost_display(
@@ -202,12 +215,18 @@ mod tests {
             estimate(),
             &[tx(fill(10, "11", "3", 160)), tx(fill(7, "8", "2", 170))],
         );
-        let TradeCostDisplay::Confirmed(confirmed) = display else {
-            panic!("확정이어야 함");
-        };
-        assert_eq!(confirmed.commission(), money("19", Currency::Krw));
-        assert_eq!(confirmed.tax(), money("5", Currency::Krw));
-        assert_eq!(confirmed.net_amount(), Some(money("2000", Currency::Krw)));
+        assert_eq!(
+            confirmed_parts(&TradeCostDisplay::Estimated(estimate())),
+            None
+        );
+        assert_eq!(
+            confirmed_parts(&display),
+            Some((
+                money("19", Currency::Krw),
+                money("5", Currency::Krw),
+                Some(money("2000", Currency::Krw))
+            ))
+        );
     }
 
     #[test]

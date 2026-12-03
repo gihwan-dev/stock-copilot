@@ -32,7 +32,8 @@ mod tests {
     fn kst(hour: i64, minute: i64) -> Timestamp {
         let seconds = hour
             .checked_mul(3_600)
-            .and_then(|value| value.checked_add(minute.checked_mul(60)?))
+            .zip(minute.checked_mul(60))
+            .and_then(|(value, span)| value.checked_add(span))
             .and_then(|value| value.checked_sub(32_400))
             .and_then(|value| value.checked_add(1_800_000_000 - 1_800_000_000 % 86_400))
             .expect("시각");

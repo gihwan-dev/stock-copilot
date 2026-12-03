@@ -395,14 +395,13 @@ pub trait BrokerTrade: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::{
-        ApprovalSignatureSlot, ApprovedOrder, BrokerTrade, OrderOutcome, OrderRejectionReason,
+        ApprovalSignatureSlot, ApprovedOrder, OrderOutcome, OrderRejectionReason,
         OrderUnknownCause, RetryEligibility, UserApproval,
     };
 
     #[test]
     fn types_expose_sealed_surface_and_trait_bounds() {
         fn assert_send_sync<T: Send + Sync>() {}
-        fn assert_broker<B: BrokerTrade>(_broker: &B) {}
 
         assert_send_sync::<UserApproval>();
         assert_send_sync::<ApprovedOrder>();
@@ -427,14 +426,5 @@ mod tests {
             OrderUnknownCause::Transport,
             "점검 원인은 전송 오류와 구분된다"
         );
-        let _ = assert_broker::<NoopBroker>;
-    }
-
-    struct NoopBroker;
-
-    impl BrokerTrade for NoopBroker {
-        fn submit(&self, order: ApprovedOrder) -> impl Future<Output = OrderOutcome> + Send {
-            std::future::ready(order.into_unknown(OrderUnknownCause::Maintenance))
-        }
     }
 }

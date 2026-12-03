@@ -46,8 +46,10 @@ mod tests {
             UnixSeconds::new(
                 midnight_utc
                     .checked_add(days.checked_mul(86_400).expect("일"))
-                    .and_then(|value| value.checked_add(hour.checked_mul(3_600)?))
-                    .and_then(|value| value.checked_add(minute.checked_mul(60)?))
+                    .zip(hour.checked_mul(3_600))
+                    .and_then(|(value, span)| value.checked_add(span))
+                    .zip(minute.checked_mul(60))
+                    .and_then(|(value, span)| value.checked_add(span))
                     .and_then(|value| value.checked_sub(32_400))
                     .expect("시각"),
             ),

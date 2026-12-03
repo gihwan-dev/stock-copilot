@@ -381,10 +381,10 @@ mod tests {
     #[test]
     fn selling_and_buying_moves_cash_and_weights_like_the_screen() {
         let before = valuation();
-        match weight_units(&before, "AAA") {
-            Some(3333 | 3334) => {}
-            other => panic!("셋으로 나눈 비중 {other:?}"),
-        }
+        assert!(
+            [Some(3333), Some(3334)].contains(&weight_units(&before, "AAA")),
+            "셋으로 나눈 비중"
+        );
         let result = simulate_trades(
             &before,
             &[

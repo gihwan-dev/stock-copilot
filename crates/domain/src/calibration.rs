@@ -1363,6 +1363,23 @@ mod e91_tests {
     use proptest::test_runner::{Config, TestRunner};
     use rust_decimal::Decimal;
 
+    #[derive(Debug, PartialEq, Eq)]
+    enum Readiness {
+        Conservative,
+        Eligible,
+    }
+
+    fn readiness(value: &CalibratedProbability) -> (Readiness, &super::CalibrationEvidence) {
+        match value {
+            CalibratedProbability::InsufficientSamples(inner) => {
+                (Readiness::Conservative, inner.evidence())
+            }
+            CalibratedProbability::EligibleBeforeE91(inner) => {
+                (Readiness::Eligible, inner.evidence())
+            }
+        }
+    }
+
     fn at(seconds: i64) -> Timestamp {
         Timestamp::from_parts(
             UnixSeconds::new(seconds),
@@ -1484,33 +1501,24 @@ mod e91_tests {
             .expect("표")
             .calibrate(&key(), ai(70), base(30))
             .expect("조합");
-        match &conservative {
-            CalibratedProbability::InsufficientSamples(value) => {
-                assert_eq!(value.evidence().probability(), ai(70).into_probability());
-                assert_eq!(
-                    value.evidence().original_probability(),
-                    ai(70).into_probability()
-                );
-            }
-            CalibratedProbability::EligibleBeforeE91(_) => panic!("29건은 보수 운용"),
-        }
+        let (shape, evidence) = readiness(&conservative);
+        assert_eq!(shape, Readiness::Conservative, "29건은 보수 운용");
+        assert_eq!(evidence.probability(), ai(70).into_probability());
+        assert_eq!(evidence.original_probability(), ai(70).into_probability());
         let eligible = Calibration::try_new(key(), &identity_facts(10))
             .expect("표")
             .calibrate(&key(), ai(70), base(30))
             .expect("조합");
-        match &eligible {
-            CalibratedProbability::EligibleBeforeE91(value) => {
-                assert_eq!(
-                    value.evidence().original_probability(),
-                    ai(70).into_probability()
-                );
-                assert_ne!(
-                    value.evidence().probability(),
-                    value.evidence().original_probability()
-                );
-            }
-            CalibratedProbability::InsufficientSamples(_) => panic!("99건은 보정 대상"),
-        }
+        let (eligible_shape, eligible_evidence) = readiness(&eligible);
+        assert_eq!(eligible_shape, Readiness::Eligible, "99건은 보정 대상");
+        assert_eq!(
+            eligible_evidence.original_probability(),
+            ai(70).into_probability()
+        );
+        assert_ne!(
+            eligible_evidence.probability(),
+            eligible_evidence.original_probability()
+        );
     }
 
     #[test]
@@ -1521,11 +1529,9 @@ mod e91_tests {
             .expect("조합");
         let hit = brier_comparison(&eligible, CalibrationOutcome::Hit).expect("Brier");
         assert_eq!(hit.before.as_ratio().as_decimal(), Decimal::new(1, 2));
-        let calibrated = match &eligible {
-            CalibratedProbability::EligibleBeforeE91(value) => value.evidence().probability(),
-            CalibratedProbability::InsufficientSamples(_) => panic!("보정 대상"),
-        }
-        .as_decimal();
+        let (shape, evidence) = readiness(&eligible);
+        assert_eq!(shape, Readiness::Eligible, "보정 대상");
+        let calibrated = evidence.probability().as_decimal();
         assert_eq!(
             hit.after.as_ratio().as_decimal(),
             (Decimal::ONE - calibrated) * (Decimal::ONE - calibrated)
