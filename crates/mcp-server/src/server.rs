@@ -1,5 +1,6 @@
 use std::fmt;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
+use std::net::Shutdown;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,6 +39,7 @@ const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50_u64);
 const CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_millis(200_u64);
 const CLOSE_DRAIN_BYTE_BUDGET: usize = 65_536_usize;
 const CLOSE_DRAIN_CHUNK: usize = 4_096_usize;
+const CLOSE_DRAIN_CONCURRENCY: usize = 8_usize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpServerError {
@@ -328,6 +330,7 @@ impl<C: Clock + 'static> McpServerHandle<C> {
             inspector: request.deps.peer_inspector,
             config: request.deps.config,
             semaphore,
+            drain_slots: Arc::new(Semaphore::new(CLOSE_DRAIN_CONCURRENCY)),
             events: Arc::clone(&events),
             tools: request.deps.tools,
         };
@@ -455,6 +458,7 @@ struct AcceptLoopState<C: Clock + 'static, P, L> {
     inspector: PeerInspectorMode<P>,
     config: McpServerConfig,
     semaphore: Arc<Semaphore>,
+    drain_slots: Arc<Semaphore>,
     events: Arc<ConnectionEventLog>,
     tools: Option<ToolRuntime<L>>,
 }
@@ -517,7 +521,9 @@ async fn accept_until_shutdown<
         match race(wait_for_shutdown(shutdown_rx), listener.accept()).await {
             RaceOutcome::First(()) => break,
             RaceOutcome::Second(Ok((stream, _addr))) => {
-                active_tasks.push(dispatch_connection(stream, state, shutdown_rx));
+                if let Some(task) = dispatch_connection(stream, state, shutdown_rx) {
+                    active_tasks.push(task);
+                }
             }
             RaceOutcome::Second(Err(error)) => {
                 state.events.push(ConnectionEvent::AcceptFailed {
@@ -540,13 +546,17 @@ fn dispatch_connection<
     stream: UnixStream,
     state: &AcceptLoopState<C, P, L>,
     shutdown_rx: &watch::Receiver<ShutdownSignal>,
-) -> JoinHandle<()> {
+) -> Option<JoinHandle<()>> {
+    let closing = CloseContext {
+        drain_slots: Arc::clone(&state.drain_slots),
+        shutdown_rx: shutdown_rx.clone(),
+    };
     let Ok(permit) = Arc::clone(&state.semaphore).try_acquire_owned() else {
         state.events.push(ConnectionEvent::Rejected {
             run_id: state.auth.run_id().clone(),
             reason: ConnectionRejection::ConnectionLimitReached,
         });
-        return tokio::spawn(close_gracefully(stream));
+        return close_connection(stream, closing);
     };
     let context = ConnectionContext {
         auth: Arc::clone(&state.auth),
@@ -557,9 +567,9 @@ fn dispatch_connection<
         events: Arc::clone(&state.events),
         tools: state.tools.clone(),
     };
-    tokio::spawn(async move {
-        handle_unix_connection(stream, permit, context).await;
-    })
+    Some(tokio::spawn(async move {
+        handle_unix_connection(stream, permit, context, closing).await;
+    }))
 }
 
 struct ConnectionContext<C: Clock + 'static, P, L> {
@@ -599,19 +609,96 @@ async fn close_gracefully(mut stream: UnixStream) {
     }
 }
 
+fn shutdown_signalled(shutdown_rx: &watch::Receiver<ShutdownSignal>) -> ShutdownSignal {
+    *shutdown_rx.borrow()
+}
+
+struct CloseContext {
+    drain_slots: Arc<Semaphore>,
+    shutdown_rx: watch::Receiver<ShutdownSignal>,
+}
+
+fn close_connection(stream: UnixStream, closing: CloseContext) -> Option<JoinHandle<()>> {
+    let CloseContext {
+        drain_slots,
+        mut shutdown_rx,
+    } = closing;
+    match shutdown_signalled(&shutdown_rx) {
+        ShutdownSignal::Stopped => {
+            close_without_waiting(stream);
+            return None;
+        }
+        ShutdownSignal::Running => {}
+    }
+    match drain_slots.try_acquire_owned() {
+        Ok(drain_slot) => Some(tokio::spawn(async move {
+            let _drain_slot = drain_slot;
+            match race(
+                close_gracefully(stream),
+                wait_for_shutdown(&mut shutdown_rx),
+            )
+            .await
+            {
+                RaceOutcome::First(()) | RaceOutcome::Second(()) => {}
+            }
+        })),
+        Err(_exhausted) => {
+            close_without_waiting(stream);
+            None
+        }
+    }
+}
+
+fn discard_queued_input(mut stream: &std::os::unix::net::UnixStream) {
+    let mut scratch = [0_u8; CLOSE_DRAIN_CHUNK];
+    let mut remaining = CLOSE_DRAIN_BYTE_BUDGET;
+    while remaining > 0_usize {
+        match stream.read(&mut scratch) {
+            Ok(0_usize) | Err(_) => return,
+            Ok(count) => remaining = remaining.saturating_sub(count),
+        }
+    }
+}
+
+fn close_without_waiting(stream: UnixStream) {
+    let Ok(std_stream) = stream.into_std() else {
+        return;
+    };
+    match std_stream.shutdown(Shutdown::Write) {
+        Ok(()) => {}
+        Err(_error) => {}
+    }
+    match std_stream.set_nonblocking(true) {
+        Ok(()) => discard_queued_input(&std_stream),
+        Err(_error) => {}
+    }
+}
+
 async fn handle_unix_connection<
     C: Clock + 'static,
     P: PeerProcessInspector,
     L: ToolCallLedger + 'static,
 >(
     stream: UnixStream,
-    _permit: OwnedSemaphorePermit,
+    permit: OwnedSemaphorePermit,
     context: ConnectionContext<C, P, L>,
+    closing: CloseContext,
 ) {
-    let close_handle = duplicate_for_close(&stream);
-    serve_unix_connection(stream, context).await;
-    if let Some(closer) = close_handle {
-        close_gracefully(closer).await;
+    let close_handle = {
+        let _permit = permit;
+        let close_handle = duplicate_for_close(&stream);
+        serve_unix_connection(stream, context).await;
+        close_handle
+    };
+    let Some(closer) = close_handle else {
+        return;
+    };
+    let Some(task) = close_connection(closer, closing) else {
+        return;
+    };
+    match task.await {
+        Ok(()) => {}
+        Err(_error) => {}
     }
 }
 
@@ -856,6 +943,140 @@ mod close_tests {
                 .await
                 .expect("상대 EOF에서 닫기가 끝난다")
                 .expect("닫기 작업");
+        });
+    }
+}
+
+#[cfg(test)]
+mod drain_limit_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixStream;
+    use tokio::sync::{Semaphore, watch};
+
+    use super::{CloseContext, ShutdownSignal, close_connection};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum TaskState {
+        Spawned,
+        Inline,
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("테스트 런타임")
+    }
+
+    async fn pair_with_unread_input() -> (UnixStream, UnixStream) {
+        let (server, mut client) = UnixStream::pair().expect("소켓 쌍");
+        client
+            .write_all(b"unread request\n")
+            .await
+            .expect("요청 쓰기");
+        (server, client)
+    }
+
+    async fn expect_clean_eof(client: &mut UnixStream) {
+        let mut buffer = [0_u8; 64];
+        let Ok(read) =
+            tokio::time::timeout(Duration::from_secs(2_u64), client.read(&mut buffer)).await
+        else {
+            panic!("EOF 대기 시간 초과");
+        };
+        match read {
+            Ok(count) => assert_eq!(count, 0_usize, "응답 없이 EOF로 닫힌다"),
+            Err(error) => panic!("연결 재설정 없이 닫혀야 한다: {error}"),
+        }
+    }
+
+    async fn yield_until_finished(task: &tokio::task::JoinHandle<()>) {
+        for _turn in 0_usize..16_usize {
+            if task.is_finished() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn task_state(task: Option<&tokio::task::JoinHandle<()>>) -> TaskState {
+        match task {
+            Some(_handle) => TaskState::Spawned,
+            None => TaskState::Inline,
+        }
+    }
+
+    #[test]
+    fn exhausted_drain_slots_close_immediately_with_eof() {
+        runtime().block_on(async {
+            let (server, mut client) = pair_with_unread_input().await;
+            let (_shutdown_tx, shutdown_rx) = watch::channel(ShutdownSignal::Running);
+            let closing = CloseContext {
+                drain_slots: Arc::new(Semaphore::new(0_usize)),
+                shutdown_rx,
+            };
+            let task = close_connection(server, closing);
+            assert_eq!(
+                task_state(task.as_ref()),
+                TaskState::Inline,
+                "비우기 상한을 넘으면 태스크 없이 바로 닫는다"
+            );
+            expect_clean_eof(&mut client).await;
+        });
+    }
+
+    #[test]
+    fn stopped_server_closes_without_drain_task() {
+        runtime().block_on(async {
+            let (server, mut client) = pair_with_unread_input().await;
+            let (_shutdown_tx, shutdown_rx) = watch::channel(ShutdownSignal::Stopped);
+            let slots = Arc::new(Semaphore::new(1_usize));
+            let closing = CloseContext {
+                drain_slots: Arc::clone(&slots),
+                shutdown_rx,
+            };
+            let task = close_connection(server, closing);
+            assert_eq!(
+                task_state(task.as_ref()),
+                TaskState::Inline,
+                "종료 뒤에는 비우기를 기다리지 않는다"
+            );
+            assert_eq!(
+                slots.available_permits(),
+                1_usize,
+                "비우기 슬롯을 쓰지 않는다"
+            );
+            expect_clean_eof(&mut client).await;
+        });
+    }
+
+    #[test]
+    fn shutdown_signal_ends_drain_before_its_timeout() {
+        runtime().block_on(async {
+            let (server, mut client) = pair_with_unread_input().await;
+            let (shutdown_tx, shutdown_rx) = watch::channel(ShutdownSignal::Running);
+            let slots = Arc::new(Semaphore::new(1_usize));
+            let closing = CloseContext {
+                drain_slots: Arc::clone(&slots),
+                shutdown_rx,
+            };
+            let task = close_connection(server, closing).expect("비우기 태스크");
+            expect_clean_eof(&mut client).await;
+            assert_eq!(slots.available_permits(), 0_usize, "비우기 슬롯을 쥔다");
+            shutdown_tx
+                .send(ShutdownSignal::Stopped)
+                .expect("종료 신호");
+            yield_until_finished(&task).await;
+            assert!(
+                task.is_finished(),
+                "종료 신호가 오면 비우기 제한 시간을 기다리지 않는다"
+            );
+            task.await.expect("비우기 태스크");
+            assert_eq!(slots.available_permits(), 1_usize, "비우기 슬롯을 돌려준다");
+            let _client = client;
         });
     }
 }
