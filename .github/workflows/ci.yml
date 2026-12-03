@@ -78,6 +78,10 @@
         {
           "name": "linux tests without network",
           "run": "node harness/ci/linux/offline.mjs just linux-test"
+        },
+        {
+          "name": "linux coverage without network",
+          "run": "node harness/ci/linux/offline.mjs just coverage-check"
         }
       ]
     },

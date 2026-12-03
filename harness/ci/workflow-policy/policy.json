@@ -91,6 +91,7 @@
     "node harness/ci/ci-range.mjs base",
     "node harness/ci/ci-range.mjs changed",
     "node harness/ci/linux/offline.mjs just linux-test",
+    "node harness/ci/linux/offline.mjs just coverage-check",
     "node harness/ci/tools.mjs cargo-install",
     "node harness/ci/tools.mjs fetch",
     "node harness/ci/tools.mjs lefthook",
@@ -293,6 +294,10 @@
             {
               "name": "linux tests without network",
               "run": "node harness/ci/linux/offline.mjs just linux-test"
+            },
+            {
+              "name": "linux coverage without network",
+              "run": "node harness/ci/linux/offline.mjs just coverage-check"
             }
           ]
         },
