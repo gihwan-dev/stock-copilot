@@ -4,6 +4,8 @@ mod regions;
 mod source_role;
 
 #[cfg(test)]
+mod role_tests;
+#[cfg(test)]
 mod scope_tests;
 #[cfg(test)]
 mod tests;
@@ -248,6 +250,24 @@ pub(crate) fn evaluate_regions(
     findings
 }
 
+pub(crate) fn region_findings(
+    workspace: &Path,
+    policy: &Policy,
+    counts: &BTreeMap<String, LineCounts>,
+    regions: &Regions,
+    excepted: &BTreeMap<String, BTreeSet<usize>>,
+) -> Result<BTreeSet<Finding<Rule>>, String> {
+    let mut known = counts.clone();
+    for path in regions.keys() {
+        if !known.contains_key(path)
+            && source_role(workspace, &workspace.join(path))? == SourceRole::Product
+        {
+            known.insert(path.clone(), LineCounts::new());
+        }
+    }
+    Ok(evaluate_regions(policy, &known, regions, excepted))
+}
+
 fn meets(covered: usize, total: usize, percent: u32) -> bool {
     let scaled_covered = u128::try_from(covered)
         .ok()
@@ -428,7 +448,9 @@ pub(crate) fn check_workspace(
     let regions = parse_regions(&region_report, workspace)
         .ok_or_else(|| String::from("cargo llvm-cov JSON 보고서를 읽지 못했다"))?;
     let mut findings = evaluate(policy, &counts, &excepted);
-    findings.extend(evaluate_regions(policy, &counts, &regions, &excepted));
+    findings.extend(region_findings(
+        workspace, policy, &counts, &regions, &excepted,
+    )?);
     findings.extend(unmeasured_findings(workspace, policy, &counts)?);
     Ok(findings)
 }
