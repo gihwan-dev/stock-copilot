@@ -121,7 +121,7 @@ impl Book {
             .or_else(|| held.as_ref().and_then(Holding::current_price))
             .ok_or_else(|| TradeSimulationError::MissingPrice(trade.instrument.clone()))?;
         let currency = price.as_money().currency();
-        if market_currency(&trade.instrument) != Some(currency) {
+        if trade.instrument.market() != currency_market(currency) {
             return Err(TradeSimulationError::PriceCurrencyMismatch(
                 trade.instrument.clone(),
             ));
@@ -129,23 +129,21 @@ impl Book {
         let amount = price
             .checked_mul(&trade.quantity.quantity())
             .map_err(|_overflow| TradeSimulationError::Arithmetic)?;
-        let held_quantity = match held.as_ref() {
-            Some(holding) => holding.quantity(),
-            None => Quantity::try_new(rust_decimal::Decimal::ZERO)
-                .map_err(|_negative| TradeSimulationError::Arithmetic)?,
-        };
+        let held_quantity = held
+            .as_ref()
+            .map_or(rust_decimal::Decimal::ZERO, |holding| {
+                holding.quantity().as_decimal()
+            });
         let next_decimal = match trade.side {
-            TradeSide::Buy => held_quantity
-                .as_decimal()
-                .checked_add(trade.quantity.quantity().as_decimal()),
-            TradeSide::Sell => held_quantity
-                .as_decimal()
-                .checked_sub(trade.quantity.quantity().as_decimal()),
+            TradeSide::Buy => held_quantity.checked_add(trade.quantity.quantity().as_decimal()),
+            TradeSide::Sell => held_quantity.checked_sub(trade.quantity.quantity().as_decimal()),
         }
         .ok_or(TradeSimulationError::Arithmetic)?;
-        let next_quantity = Quantity::try_new(next_decimal).map_err(|_negative| {
-            TradeSimulationError::SellExceedsHolding(trade.instrument.clone())
-        })?;
+        let replacement = Quantity::try_new(next_decimal)
+            .map_err(|_negative| TradeSimulationError::SellExceedsHolding(trade.instrument.clone()))
+            .and_then(|quantity| {
+                rebuilt(held.as_ref(), trade, price, quantity, self.observed_at)
+            })?;
         let cash = self.cash_mut(currency);
         let next_cash = match trade.side {
             TradeSide::Buy => cash.checked_sub(&amount),
@@ -158,7 +156,9 @@ impl Book {
         *cash = next_cash;
         self.holdings
             .retain(|holding| holding.instrument() != &trade.instrument);
-        self.replace(held.as_ref(), trade, price, next_quantity)?;
+        if let Some(holding) = replacement {
+            self.holdings.push(holding);
+        }
         Ok(SimulatedFill {
             instrument: trade.instrument.clone(),
             side: trade.side,
@@ -167,46 +167,51 @@ impl Book {
             amount,
         })
     }
-
-    fn replace(
-        &mut self,
-        held: Option<&Holding>,
-        trade: &SimulatedTrade,
-        price: Price,
-        quantity: Quantity,
-    ) -> Result<(), TradeSimulationError> {
-        if quantity.as_decimal().is_zero() {
-            return Ok(());
-        }
-        let acquisition = match held {
-            Some(holding) => holding.acquisition_price(),
-            None => AcquisitionPrice::try_new(price.as_money())
-                .map_err(|_invalid| TradeSimulationError::Arithmetic)?,
-        };
-        let observed_at = held.map_or(self.observed_at, Holding::observed_at);
-        let rebuilt = Holding::new(
-            trade.instrument.clone(),
-            quantity,
-            acquisition,
-            HoldingObservation::new(Some(price), None, observed_at),
-        )
-        .map_err(|_mismatch| {
-            TradeSimulationError::PriceCurrencyMismatch(trade.instrument.clone())
-        })?;
-        let named = match held.and_then(Holding::reported_name) {
-            Some(name) => rebuilt.with_reported_name(name.clone()),
-            None => rebuilt,
-        };
-        self.holdings.push(named);
-        Ok(())
-    }
 }
 
-fn market_currency(instrument: &ResolvedOrderInstrument) -> Option<Currency> {
-    match instrument.market() {
-        crate::Market::Kr => Some(Currency::Krw),
-        crate::Market::Us => Some(Currency::Usd),
-        crate::Market::Unknown(_) => None,
+fn rebuilt(
+    held: Option<&Holding>,
+    trade: &SimulatedTrade,
+    price: Price,
+    quantity: Quantity,
+    observed_at: crate::Timestamp,
+) -> Result<Option<Holding>, TradeSimulationError> {
+    if quantity.as_decimal().is_zero() {
+        return Ok(None);
+    }
+    let acquisition = match held {
+        Some(holding) => Ok(holding.acquisition_price()),
+        None => {
+            AcquisitionPrice::try_new(price.as_money()).or(Err(TradeSimulationError::Arithmetic))
+        }
+    };
+    let mismatch = TradeSimulationError::PriceCurrencyMismatch(trade.instrument.clone());
+    acquisition
+        .and_then(|acquired| {
+            Holding::new(
+                trade.instrument.clone(),
+                quantity,
+                acquired,
+                HoldingObservation::new(
+                    Some(price),
+                    None,
+                    held.map_or(observed_at, Holding::observed_at),
+                ),
+            )
+            .or(Err(mismatch))
+        })
+        .map(|holding| {
+            Some(match held.and_then(Holding::reported_name) {
+                Some(name) => holding.with_reported_name(name.clone()),
+                None => holding,
+            })
+        })
+}
+
+const fn currency_market(currency: Currency) -> crate::Market {
+    match currency {
+        Currency::Krw => crate::Market::Kr,
+        Currency::Usd => crate::Market::Us,
     }
 }
 

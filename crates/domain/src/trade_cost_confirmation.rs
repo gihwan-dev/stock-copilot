@@ -92,13 +92,11 @@ fn accumulate(totals: Option<Totals>, transaction: &Transaction) -> Option<Total
         (None, _) | (_, None) => None,
     };
     Some(Totals {
-        quantity: Quantity::try_new(
-            previous
-                .quantity
-                .as_decimal()
-                .checked_add(quantity.as_decimal())?,
-        )
-        .ok()?,
+        quantity: previous
+            .quantity
+            .as_decimal()
+            .checked_add(quantity.as_decimal())
+            .and_then(|total| Quantity::try_new(total).ok())?,
         commission: previous.commission.checked_add(&data.commission).ok()?,
         tax: previous.tax.checked_add(&data.tax).ok()?,
         net_amount,

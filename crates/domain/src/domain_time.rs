@@ -340,6 +340,7 @@ impl TimeSpan {
     pub const DAY: Self = Self(SignedDuration::seconds(86400));
     pub(crate) const MINUTE: Self = Self(SignedDuration::seconds(60));
     pub(crate) const HOUR: Self = Self(SignedDuration::seconds(3_600));
+    pub(crate) const TEN_MINUTES: Self = Self(SignedDuration::seconds(600));
     pub const NANOSECOND: Self = Self(SignedDuration::nanoseconds(1));
     pub fn try_new(seconds: SpanSeconds, nanosecond: Nanosecond) -> Result<Self, TimeError> {
         if nanosecond.0 >= 1_000_000_000 {
