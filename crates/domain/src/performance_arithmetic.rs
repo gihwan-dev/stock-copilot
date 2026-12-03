@@ -1300,15 +1300,13 @@ pub(crate) enum ShareSize {
 }
 
 pub(crate) fn converted_share(foreign: Number, rate: Number, whole: Number) -> ShareSize {
-    if whole.0 <= Decimal::ZERO {
-        return ShareSize::Material;
-    }
     let tiny = Decimal::new(1, 3);
     foreign
         .0
         .abs()
         .checked_mul(rate.0)
         .and_then(|converted| converted.checked_div(whole.0))
+        .filter(|_share| whole.0 > Decimal::ZERO)
         .map_or(ShareSize::Material, |share| {
             if share < tiny {
                 ShareSize::Tiny

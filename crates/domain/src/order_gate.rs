@@ -1,15 +1,14 @@
 use crate::{
     BrokerAccountKeySelection, BrokerAccountRows, BrokerOrderSet, BuyingPower, CheckResult,
     CommissionRateFact, Currency, Draft, Market, MarketCalendar, MarketOrderPolicy, MarketState,
-    MarketTradingStatus, MasterInstrument, Money, Nanosecond, OppositeOpenOrder,
-    OrderExpectedAmount, OrderFxRates, OrderIntent, OrderKrwEstimate, OrderSide, OrderTerms,
-    PolicyBuyDecision, PolicyCandidate, PolicySecurityFacts, PortfolioValuation, PriceLimitCheck,
-    PriceLimits, PriceObservation, Proposal, SavedMarketOrderSetting, SectorAssignments,
-    SellOrderQuantity, SellableQuantityDecision, SellableQuantityFact, SpanSeconds,
-    StockWarningDecision, StockWarnings, TickAlignment, TickTable, TimeSpan, Timestamp,
-    TradeCostError, Validated, ValidationReport, ValidationReportResults, check_sellable_quantity,
-    check_stock_warnings, market_state_at, opposite_open_order, select_brokerage_account_by_id,
-    tick_alignment,
+    MarketTradingStatus, MasterInstrument, Money, OppositeOpenOrder, OrderExpectedAmount,
+    OrderFxRates, OrderIntent, OrderKrwEstimate, OrderSide, OrderTerms, PolicyBuyDecision,
+    PolicyCandidate, PolicySecurityFacts, PortfolioValuation, Price, PriceLimitCheck, PriceLimits,
+    PriceObservation, Proposal, SavedMarketOrderSetting, SectorAssignments, SellOrderQuantity,
+    SellableQuantityDecision, SellableQuantityFact, StockWarningDecision, StockWarnings,
+    TickAlignment, TickTable, TimeSpan, Timestamp, UsdOrderAmount, Validated, ValidationReport,
+    ValidationReportResults, WholeOrderQuantity, check_sellable_quantity, check_stock_warnings,
+    market_state_at, opposite_open_order, select_brokerage_account_by_id, tick_alignment,
 };
 
 #[derive(Debug)]
@@ -190,9 +189,6 @@ fn order_execution_kind(terms: &OrderTerms) -> OrderExecutionKind {
 }
 
 fn check_us_regular_cutoff(calendars: &[MarketCalendar], now: Timestamp) -> CheckResult {
-    let Ok(one_hour) = TimeSpan::try_new(SpanSeconds::new(3600), Nanosecond::new(0)) else {
-        return CheckResult::Failed;
-    };
     let mut found_cutoff = None;
     for calendar in calendars {
         if calendar.today().market() != Market::Us {
@@ -206,7 +202,7 @@ fn check_us_regular_cutoff(calendars: &[MarketCalendar], now: Timestamp) -> Chec
             if now < interval.start() || now >= interval.end() {
                 continue;
             }
-            let Ok(cutoff) = interval.end().checked_sub(one_hour) else {
+            let Ok(cutoff) = interval.end().checked_sub(TimeSpan::HOUR) else {
                 return CheckResult::Failed;
             };
             if found_cutoff.is_some_and(|existing| existing != cutoff) {
@@ -247,57 +243,98 @@ fn check_market_hours(
     }
 }
 
-fn order_currency(intent: &OrderIntent) -> Option<Currency> {
-    match intent.market() {
-        Market::Kr => Some(Currency::Krw),
-        Market::Us => Some(Currency::Usd),
-        Market::Unknown(_) => None,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BuyCost {
+    Priced(Price, WholeOrderQuantity),
+    AtCurrent(WholeOrderQuantity),
+    Amount(UsdOrderAmount),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GateTerms {
+    Buy(BuyCost),
+    Sell(SellOrderQuantity),
+}
+
+fn gate_terms(terms: &OrderTerms) -> GateTerms {
+    match *terms {
+        OrderTerms::KrLimit {
+            side: OrderSide::Buy,
+            quantity,
+            price,
+        } => GateTerms::Buy(BuyCost::Priced(price.price(), quantity)),
+        OrderTerms::UsLimit {
+            side: OrderSide::Buy,
+            quantity,
+            price,
+        } => GateTerms::Buy(BuyCost::Priced(price.price(), quantity)),
+        OrderTerms::KrMarket {
+            side: OrderSide::Buy,
+            quantity,
+        }
+        | OrderTerms::UsMarketBuy { quantity } => GateTerms::Buy(BuyCost::AtCurrent(quantity)),
+        OrderTerms::UsMarketAmountBuy { amount } => GateTerms::Buy(BuyCost::Amount(amount)),
+        OrderTerms::KrLimit {
+            side: OrderSide::Sell,
+            quantity,
+            ..
+        }
+        | OrderTerms::KrMarket {
+            side: OrderSide::Sell,
+            quantity,
+        }
+        | OrderTerms::UsLimit {
+            side: OrderSide::Sell,
+            quantity,
+            ..
+        } => GateTerms::Sell(SellOrderQuantity::from_whole(quantity)),
+        OrderTerms::UsMarketSell { quantity } => GateTerms::Sell(quantity),
     }
 }
 
-fn order_notional(intent: &OrderIntent, current: &PriceObservation) -> Option<Money> {
-    let expected_currency = order_currency(intent)?;
-    let money = match *intent.terms() {
-        OrderTerms::KrLimit {
-            quantity, price, ..
-        } => price.price().checked_mul(&quantity.quantity()).ok()?,
-        OrderTerms::UsLimit {
-            quantity, price, ..
-        } => price.price().checked_mul(&quantity.quantity()).ok()?,
-        OrderTerms::KrMarket { quantity, .. } | OrderTerms::UsMarketBuy { quantity } => {
-            current.price().checked_mul(&quantity.quantity()).ok()?
-        }
-        OrderTerms::UsMarketSell { quantity } => {
-            current.price().checked_mul(&quantity.quantity()).ok()?
-        }
-        OrderTerms::UsMarketAmountBuy { amount } => amount.money(),
+fn order_currency(intent: &OrderIntent) -> Currency {
+    match intent.terms() {
+        OrderTerms::KrLimit { .. } | OrderTerms::KrMarket { .. } => Currency::Krw,
+        OrderTerms::UsLimit { .. }
+        | OrderTerms::UsMarketBuy { .. }
+        | OrderTerms::UsMarketSell { .. }
+        | OrderTerms::UsMarketAmountBuy { .. } => Currency::Usd,
+    }
+}
+
+fn order_notional(
+    intent: &OrderIntent,
+    cost: BuyCost,
+    current: &PriceObservation,
+) -> Option<Money> {
+    let money = match cost {
+        BuyCost::Priced(price, quantity) => price.checked_mul(&quantity.quantity()).ok()?,
+        BuyCost::AtCurrent(quantity) => current.price().checked_mul(&quantity.quantity()).ok()?,
+        BuyCost::Amount(amount) => amount.money(),
     };
-    (money.currency() == expected_currency).then_some(money)
+    (money.currency() == order_currency(intent)).then_some(money)
 }
 
 fn check_buy_funds(
     intent: &OrderIntent,
+    cost: BuyCost,
     current: &PriceObservation,
     now: Timestamp,
-    buying_power: Option<BuyingPower>,
-    commission: Option<&CommissionRateFact>,
+    facts: &OrderGateFacts<'_>,
 ) -> CheckResult {
-    let Some(cash) = buying_power else {
+    let Some(cash) = facts.buying_power else {
         return CheckResult::Unknown;
     };
-    let Some(expected_currency) = order_currency(intent) else {
-        return CheckResult::Failed;
-    };
-    if cash.currency() != expected_currency {
+    if cash.currency() != order_currency(intent) {
         return CheckResult::Failed;
     }
     let Ok(available) = cash.money() else {
         return CheckResult::Failed;
     };
-    let Some(notional) = order_notional(intent, current) else {
+    let Some(notional) = order_notional(intent, cost, current) else {
         return CheckResult::Failed;
     };
-    let Ok(required) = required_buy_total(intent, notional, now, commission) else {
+    let Ok(required) = required_buy_total(intent, notional, now, facts.commission_rate) else {
         return CheckResult::Failed;
     };
     if available.amount().as_decimal() >= required.amount().as_decimal() {
@@ -321,59 +358,22 @@ fn required_buy_total(
     {
         return Ok(notional);
     }
-    match rate_fact.estimate_amount(intent.client_order_id().clone(), notional) {
-        Ok(confirmed) => notional
-            .checked_add(&confirmed.money())
-            .map_err(|_err| BuyTotalOverflow),
-        Err(TradeCostError::Arithmetic(_)) => Err(BuyTotalOverflow),
-        Err(_) => Ok(notional),
-    }
-}
-
-fn requested_sell_quantity(intent: &OrderIntent) -> Option<SellOrderQuantity> {
-    match *intent.terms() {
-        OrderTerms::KrLimit {
-            side: OrderSide::Sell,
-            quantity,
-            ..
-        }
-        | OrderTerms::KrMarket {
-            side: OrderSide::Sell,
-            quantity,
-        }
-        | OrderTerms::UsLimit {
-            side: OrderSide::Sell,
-            quantity,
-            ..
-        } => SellOrderQuantity::try_new(quantity.quantity()).ok(),
-        OrderTerms::UsMarketSell { quantity } => Some(quantity),
-        OrderTerms::KrLimit {
-            side: OrderSide::Buy,
-            ..
-        }
-        | OrderTerms::KrMarket {
-            side: OrderSide::Buy,
-            ..
-        }
-        | OrderTerms::UsLimit {
-            side: OrderSide::Buy,
-            ..
-        }
-        | OrderTerms::UsMarketBuy { .. }
-        | OrderTerms::UsMarketAmountBuy { .. } => None,
-    }
+    let fee = rate_fact
+        .estimate_amount(intent.client_order_id().clone(), notional)
+        .map_err(|_err| BuyTotalOverflow)?;
+    notional
+        .checked_add(&fee.money())
+        .map_err(|_err| BuyTotalOverflow)
 }
 
 fn check_sell_quantity(
     intent: &OrderIntent,
+    requested: SellOrderQuantity,
     sellable: Option<&SellableQuantityFact>,
     valuation: &PortfolioValuation,
 ) -> CheckResult {
     let Some(fact) = sellable else {
         return CheckResult::Unknown;
-    };
-    let Some(requested) = requested_sell_quantity(intent) else {
-        return CheckResult::Failed;
     };
     if check_sellable_quantity(fact, intent.account_id(), intent.instrument(), requested)
         != SellableQuantityDecision::Allowed
@@ -400,15 +400,11 @@ fn check_available_funds_or_quantity(
     now: Timestamp,
     facts: &OrderGateFacts<'_>,
 ) -> CheckResult {
-    match intent.side() {
-        OrderSide::Buy => check_buy_funds(
-            intent,
-            current,
-            now,
-            facts.buying_power,
-            facts.commission_rate,
-        ),
-        OrderSide::Sell => check_sell_quantity(intent, facts.sellable_quantity, facts.valuation),
+    match gate_terms(intent.terms()) {
+        GateTerms::Buy(cost) => check_buy_funds(intent, cost, current, now, facts),
+        GateTerms::Sell(requested) => {
+            check_sell_quantity(intent, requested, facts.sellable_quantity, facts.valuation)
+        }
     }
 }
 
@@ -455,12 +451,15 @@ fn check_principles(
     now: Timestamp,
     facts: &OrderGateFacts<'_>,
 ) -> CheckResult {
-    if intent.side() == OrderSide::Sell {
-        return match crate::Policy::check_sell() {
-            crate::PolicySellDecision::Allowed => CheckResult::Passed,
-        };
-    }
-    let Some(notional) = order_notional(intent, current) else {
+    let cost = match gate_terms(intent.terms()) {
+        GateTerms::Sell(_) => {
+            return match crate::Policy::check_sell() {
+                crate::PolicySellDecision::Allowed => CheckResult::Passed,
+            };
+        }
+        GateTerms::Buy(cost) => cost,
+    };
+    let Some(notional) = order_notional(intent, cost, current) else {
         return CheckResult::Failed;
     };
     let expected = OrderExpectedAmount::from_order(
@@ -474,17 +473,19 @@ fn check_principles(
         OrderKrwEstimate::Converted(converted) => converted.into_parts().0,
         OrderKrwEstimate::Unavailable(_) => return CheckResult::Unknown,
     };
-    let Ok(candidate) = PolicyCandidate::new(intent.instrument(), requested_krw) else {
-        return CheckResult::Failed;
-    };
-    match facts.market_order_policy.policy().check_buy(
-        facts.valuation,
-        facts.assignments,
-        facts.security_facts,
-        &candidate,
-    ) {
-        PolicyBuyDecision::Pass => CheckResult::Passed,
-        PolicyBuyDecision::Reduce(_) | PolicyBuyDecision::Block(_) => CheckResult::Failed,
+    let decision = PolicyCandidate::new(intent.instrument(), requested_krw).map(|candidate| {
+        facts.market_order_policy.policy().check_buy(
+            facts.valuation,
+            facts.assignments,
+            facts.security_facts,
+            &candidate,
+        )
+    });
+    match decision {
+        Ok(PolicyBuyDecision::Pass) => CheckResult::Passed,
+        Ok(PolicyBuyDecision::Reduce(_) | PolicyBuyDecision::Block(_)) | Err(_) => {
+            CheckResult::Failed
+        }
     }
 }
 

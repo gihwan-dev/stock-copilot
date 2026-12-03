@@ -49,9 +49,6 @@ pub fn daily_change(
     if base.currency() != latest.currency() {
         return Err(DailyChangeError::CurrencyMismatch);
     }
-    if base.amount().as_decimal() <= Decimal::ZERO {
-        return Err(DailyChangeError::NonPositiveBase);
-    }
     let (moved, rate) = latest
         .checked_sub(&base)
         .and_then(|moved| divide(moved.amount(), base.amount()).map(|rate| (moved, rate)))
