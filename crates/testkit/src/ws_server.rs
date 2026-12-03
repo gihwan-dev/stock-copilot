@@ -2,9 +2,11 @@ use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+const WAIT_SLICE: Duration = Duration::from_millis(5);
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -214,20 +216,175 @@ struct ParsedUpgrade {
     ws_key: Option<String>,
 }
 
-fn read_upgrade_head(stream: &mut TcpStream) -> io::Result<ParsedUpgrade> {
-    let mut raw = Vec::new();
-    let mut chunk = [0_u8; 1024];
-    loop {
-        let count = stream.read(&mut chunk)?;
-        if count == 0 {
-            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WirePhase {
+    Handshake,
+    Frames,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PeerEnd {
+    Pending,
+    Reached,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pull {
+    Progressed,
+    Idle,
+}
+
+type ProbeReply = Sender<PriorState>;
+
+#[derive(Debug)]
+struct Wire {
+    stream: TcpStream,
+    inbox: Vec<u8>,
+    phase: WirePhase,
+    peer_end: PeerEnd,
+    closure: PriorState,
+    probes: Receiver<ProbeReply>,
+}
+
+impl Wire {
+    const fn new(stream: TcpStream, probes: Receiver<ProbeReply>) -> Self {
+        Self {
+            stream,
+            inbox: Vec::new(),
+            phase: WirePhase::Handshake,
+            peer_end: PeerEnd::Pending,
+            closure: PriorState::Open,
+            probes,
         }
-        raw.extend_from_slice(chunk.get(..count).ok_or(io::ErrorKind::InvalidData)?);
-        if String::from_utf8_lossy(&raw).contains("\r\n\r\n") {
+    }
+
+    fn consume(&mut self, count: usize) -> io::Result<Vec<u8>> {
+        let taken = self
+            .inbox
+            .get(..count)
+            .ok_or(io::ErrorKind::InvalidData)?
+            .to_vec();
+        let rest = self
+            .inbox
+            .get(count..)
+            .ok_or(io::ErrorKind::InvalidData)?
+            .to_vec();
+        self.inbox = rest;
+        Ok(taken)
+    }
+}
+
+fn pull_once(wire: &mut Wire) -> io::Result<Pull> {
+    let mut chunk = [0_u8; 4096];
+    match wire.stream.read(&mut chunk) {
+        Ok(0) => {
+            wire.peer_end = PeerEnd::Reached;
+            Ok(Pull::Idle)
+        }
+        Ok(count) => {
+            wire.inbox
+                .extend_from_slice(chunk.get(..count).ok_or(io::ErrorKind::InvalidData)?);
+            Ok(Pull::Progressed)
+        }
+        Err(error)
+            if error.kind() == io::ErrorKind::WouldBlock
+                || error.kind() == io::ErrorKind::TimedOut
+                || error.kind() == io::ErrorKind::Interrupted =>
+        {
+            Ok(Pull::Idle)
+        }
+        Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {
+            wire.peer_end = PeerEnd::Reached;
+            Ok(Pull::Idle)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn pull_available(wire: &mut Wire) -> io::Result<()> {
+    while wire.peer_end == PeerEnd::Pending {
+        if pull_once(wire)? == Pull::Idle {
             break;
         }
     }
-    let text = String::from_utf8_lossy(&raw);
+    Ok(())
+}
+
+fn inbox_holds_close(inbox: &[u8]) -> PriorState {
+    let mut rest = inbox;
+    loop {
+        match decode_client_frame(rest) {
+            Ok(Some((ClientFrame::Close, _consumed))) => return PriorState::Closed,
+            Ok(Some((_frame, consumed))) => match rest.get(consumed..) {
+                Some(next) => rest = next,
+                None => return PriorState::Open,
+            },
+            Ok(None) | Err(_) => return PriorState::Open,
+        }
+    }
+}
+
+fn judge_prior(wire: &mut Wire) -> io::Result<PriorState> {
+    if wire.closure == PriorState::Closed {
+        return Ok(PriorState::Closed);
+    }
+    wire.stream.set_nonblocking(true)?;
+    let pulled = pull_available(wire);
+    wire.stream.set_nonblocking(false)?;
+    pulled?;
+    if wire.peer_end == PeerEnd::Reached {
+        return Ok(PriorState::Closed);
+    }
+    match wire.phase {
+        WirePhase::Handshake => Ok(PriorState::Open),
+        WirePhase::Frames => Ok(inbox_holds_close(&wire.inbox)),
+    }
+}
+
+fn answer_probes(wire: &mut Wire) -> io::Result<()> {
+    while let Ok(reply) = wire.probes.try_recv() {
+        let verdict = judge_prior(wire)?;
+        let _delivered = reply.send(verdict);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IdleBudget(usize);
+
+impl IdleBudget {
+    const fn full() -> Self {
+        Self(2000)
+    }
+
+    fn spend(&mut self) -> io::Result<()> {
+        match self.0.checked_sub(1) {
+            Some(left) => {
+                self.0 = left;
+                Ok(())
+            }
+            None => Err(io::Error::from(io::ErrorKind::TimedOut)),
+        }
+    }
+}
+
+fn await_input(wire: &mut Wire, budget: &mut IdleBudget) -> io::Result<()> {
+    answer_probes(wire)?;
+    match pull_once(wire)? {
+        Pull::Progressed => Ok(()),
+        Pull::Idle => budget.spend(),
+    }
+}
+
+fn head_end(inbox: &[u8]) -> Option<usize> {
+    let marker: &[u8] = b"\r\n\r\n";
+    (0..inbox.len())
+        .find(|start| inbox.get(*start..start.saturating_add(marker.len())) == Some(marker))
+        .map(|start| start.saturating_add(marker.len()))
+}
+
+fn parse_upgrade_head(raw: &[u8]) -> ParsedUpgrade {
+    let text = String::from_utf8_lossy(raw);
     let mut lines = text.lines();
     let start_line = lines.next().unwrap_or("");
     let path = start_line
@@ -246,14 +403,29 @@ fn read_upgrade_head(stream: &mut TcpStream) -> io::Result<ParsedUpgrade> {
             }
         }
     }
-    Ok(ParsedUpgrade {
+    ParsedUpgrade {
         path,
         authorization,
         ws_key,
-    })
+    }
 }
 
-fn write_server_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Result<()> {
+fn read_upgrade_head(wire: &mut Wire) -> io::Result<ParsedUpgrade> {
+    let mut budget = IdleBudget::full();
+    loop {
+        if let Some(end) = head_end(&wire.inbox) {
+            let head = wire.consume(end)?;
+            wire.phase = WirePhase::Frames;
+            return Ok(parse_upgrade_head(&head));
+        }
+        if wire.peer_end == PeerEnd::Reached {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        await_input(wire, &mut budget)?;
+    }
+}
+
+fn encode_server_frame(opcode: u8, payload: &[u8]) -> io::Result<Vec<u8>> {
     let mut frame = Vec::with_capacity(payload.len().saturating_add(10));
     frame.push(0x80_u8 | (opcode & 0x0F_u8));
     if let Ok(short_len) = u8::try_from(payload.len())
@@ -269,8 +441,17 @@ fn write_server_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io:
         frame.extend_from_slice(&wide_len.to_be_bytes());
     }
     frame.extend_from_slice(payload);
-    stream.write_all(&frame)?;
-    stream.flush()
+    Ok(frame)
+}
+
+fn write_raw(wire: &mut Wire, bytes: &[u8]) -> io::Result<()> {
+    wire.stream.write_all(bytes)?;
+    wire.stream.flush()
+}
+
+fn write_server_frame(wire: &mut Wire, opcode: u8, payload: &[u8]) -> io::Result<()> {
+    let frame = encode_server_frame(opcode, payload)?;
+    write_raw(wire, &frame)
 }
 
 enum ClientFrame {
@@ -280,59 +461,93 @@ enum ClientFrame {
     Eof,
 }
 
-fn read_client_frame(stream: &mut TcpStream) -> io::Result<ClientFrame> {
-    let mut header = [0_u8; 2];
-    match stream.read_exact(&mut header) {
-        Ok(()) => {}
-        Err(error)
-            if error.kind() == io::ErrorKind::UnexpectedEof
-                || error.kind() == io::ErrorKind::ConnectionReset =>
-        {
-            return Ok(ClientFrame::Eof);
-        }
-        Err(error) => return Err(error),
+fn frame_length(len_tag: u8, rest: &[u8]) -> io::Result<Option<(usize, &[u8])>> {
+    match len_tag {
+        0..=125 => Ok(Some((usize::from(len_tag), rest))),
+        126 => Ok(rest
+            .split_first_chunk::<2>()
+            .map(|(ext, tail)| (usize::from(u16::from_be_bytes(*ext)), tail))),
+        127 => match rest.split_first_chunk::<8>() {
+            Some((ext, tail)) => {
+                let wide = usize::try_from(u64::from_be_bytes(*ext))
+                    .map_err(|_error| io::Error::from(io::ErrorKind::InvalidData))?;
+                Ok(Some((wide, tail)))
+            }
+            None => Ok(None),
+        },
+        _ => Err(io::Error::from(io::ErrorKind::InvalidData)),
     }
-    let [first_byte, second_byte] = header;
+}
+
+fn decode_client_frame(buf: &[u8]) -> io::Result<Option<(ClientFrame, usize)>> {
+    let Some((header, after_header)) = buf.split_first_chunk::<2>() else {
+        return Ok(None);
+    };
+    let [first_byte, second_byte] = *header;
     let opcode = first_byte & 0x0F_u8;
     if (second_byte & 0x80_u8) == 0_u8 {
         return Err(io::Error::from(io::ErrorKind::InvalidData));
     }
-    let len_tag = second_byte & 0x7F_u8;
-    let length = match len_tag {
-        0..=125 => usize::from(len_tag),
-        126 => {
-            let mut ext = [0_u8; 2];
-            stream.read_exact(&mut ext)?;
-            usize::from(u16::from_be_bytes(ext))
-        }
-        127 => {
-            let mut ext = [0_u8; 8];
-            stream.read_exact(&mut ext)?;
-            usize::try_from(u64::from_be_bytes(ext))
-                .map_err(|_error| io::Error::from(io::ErrorKind::InvalidData))?
-        }
-        _ => return Err(io::Error::from(io::ErrorKind::InvalidData)),
+    let Some((length, after_length)) = frame_length(second_byte & 0x7F_u8, after_header)? else {
+        return Ok(None);
     };
-    let mut mask = [0_u8; 4];
-    stream.read_exact(&mut mask)?;
-    let mut payload = vec![0_u8; length];
-    if length > 0 {
-        stream.read_exact(&mut payload)?;
-    }
+    let Some((mask, body)) = after_length.split_first_chunk::<4>() else {
+        return Ok(None);
+    };
+    let Some(masked) = body.get(..length) else {
+        return Ok(None);
+    };
+    let consumed = buf.len().saturating_sub(body.len()).saturating_add(length);
+    let mut payload = masked.to_vec();
     for (index, byte) in payload.iter_mut().enumerate() {
         let mask_byte = mask.get(index & 3_usize).copied().unwrap_or(0);
         *byte ^= mask_byte;
     }
-    match opcode {
+    let frame = match opcode {
         0x1 => {
             let text = String::from_utf8(payload)
                 .map_err(|_error| io::Error::from(io::ErrorKind::InvalidData))?;
-            Ok(ClientFrame::Text(text))
+            ClientFrame::Text(text)
         }
-        0x8 => Ok(ClientFrame::Close),
-        0xA => Ok(ClientFrame::Pong(payload)),
-        _ => Err(io::Error::from(io::ErrorKind::InvalidData)),
+        0x8 => ClientFrame::Close,
+        0xA => ClientFrame::Pong(payload),
+        _ => return Err(io::Error::from(io::ErrorKind::InvalidData)),
+    };
+    Ok(Some((frame, consumed)))
+}
+
+fn take_client_frame(wire: &mut Wire) -> io::Result<Option<ClientFrame>> {
+    if let Some((frame, consumed)) = decode_client_frame(&wire.inbox)? {
+        let _frame_bytes = wire.consume(consumed)?;
+        match frame {
+            ClientFrame::Close => wire.closure = PriorState::Closed,
+            ClientFrame::Text(_) | ClientFrame::Pong(_) | ClientFrame::Eof => {}
+        }
+        return Ok(Some(frame));
     }
+    if wire.peer_end == PeerEnd::Reached {
+        wire.closure = PriorState::Closed;
+        if wire.inbox.len() < 2 {
+            return Ok(Some(ClientFrame::Eof));
+        }
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+    }
+    Ok(None)
+}
+
+fn read_client_frame(wire: &mut Wire) -> io::Result<ClientFrame> {
+    let mut budget = IdleBudget::full();
+    loop {
+        if let Some(frame) = take_client_frame(wire)? {
+            return Ok(frame);
+        }
+        await_input(wire, &mut budget)?;
+    }
+}
+
+fn close_by_server(wire: &mut Wire, final_bytes: &[u8]) -> io::Result<()> {
+    wire.closure = PriorState::Closed;
+    write_raw(wire, final_bytes)
 }
 
 fn bump_max(max_concurrent: &AtomicUsize, current: usize) {
@@ -353,25 +568,25 @@ enum PushState {
 }
 
 fn send_ack_and_pushes(
-    stream: &mut TcpStream,
+    wire: &mut Wire,
     ack_json: Option<&str>,
     push_frames: &[String],
     push_state: &mut PushState,
 ) -> io::Result<()> {
     if let Some(ack) = ack_json {
-        write_server_frame(stream, 0x1, ack.as_bytes())?;
+        write_server_frame(wire, 0x1, ack.as_bytes())?;
     }
     if *push_state == PushState::Pending {
         *push_state = PushState::Sent;
         for frame in push_frames {
-            write_server_frame(stream, 0x1, frame.as_bytes())?;
+            write_server_frame(wire, 0x1, frame.as_bytes())?;
         }
     }
     Ok(())
 }
 
 fn run_serve_loop(
-    stream: &mut TcpStream,
+    wire: &mut Wire,
     ack_json: Option<&str>,
     push_frames: &[String],
     expected_pings: usize,
@@ -380,14 +595,14 @@ fn run_serve_loop(
     let mut push_state = PushState::Pending;
     let mut ping_count = 0_usize;
     loop {
-        match read_client_frame(stream)? {
+        match read_client_frame(wire)? {
             ClientFrame::Text(text) => {
                 record.received_texts.push(text.clone());
                 if text == "PING" {
                     ping_count = ping_count.saturating_add(1);
-                    write_server_frame(stream, 0x1, br#"{"type":"pong"}"#)?;
+                    write_server_frame(wire, 0x1, br#"{"type":"pong"}"#)?;
                 } else {
-                    send_ack_and_pushes(stream, ack_json, push_frames, &mut push_state)?;
+                    send_ack_and_pushes(wire, ack_json, push_frames, &mut push_state)?;
                 }
                 if expected_pings > 0 && ping_count >= expected_pings {
                     return Ok(());
@@ -403,12 +618,12 @@ fn run_serve_loop(
 }
 
 fn expect_pong_step(
-    stream: &mut TcpStream,
+    wire: &mut Wire,
     expected: &[u8],
     record: &mut WsRecordedConnection,
 ) -> io::Result<()> {
     loop {
-        match read_client_frame(stream)? {
+        match read_client_frame(wire)? {
             ClientFrame::Pong(payload) => {
                 let matched = payload == expected;
                 record.received_pongs.push(payload);
@@ -426,12 +641,9 @@ fn expect_pong_step(
     }
 }
 
-fn wait_client_close_step(
-    stream: &mut TcpStream,
-    record: &mut WsRecordedConnection,
-) -> io::Result<()> {
+fn wait_client_close_step(wire: &mut Wire, record: &mut WsRecordedConnection) -> io::Result<()> {
     loop {
-        match read_client_frame(stream)? {
+        match read_client_frame(wire)? {
             ClientFrame::Close | ClientFrame::Eof => {
                 record.client_closed = true;
                 return Ok(());
@@ -440,7 +652,7 @@ fn wait_client_close_step(
                 let is_ping = text == "PING";
                 record.received_texts.push(text);
                 if is_ping {
-                    let _pong = write_server_frame(stream, 0x1, br#"{"type":"pong"}"#);
+                    let _pong = write_server_frame(wire, 0x1, br#"{"type":"pong"}"#);
                 }
             }
             ClientFrame::Pong(payload) => record.received_pongs.push(payload),
@@ -449,13 +661,13 @@ fn wait_client_close_step(
 }
 
 fn execute_steps(
-    stream: &mut TcpStream,
+    wire: &mut Wire,
     steps: &[FakeWsStep],
     record: &mut WsRecordedConnection,
 ) -> io::Result<()> {
     for step in steps {
         match step {
-            FakeWsStep::ExpectText => match read_client_frame(stream)? {
+            FakeWsStep::ExpectText => match read_client_frame(wire)? {
                 ClientFrame::Text(text) => record.received_texts.push(text),
                 ClientFrame::Close | ClientFrame::Eof => {
                     record.client_closed = true;
@@ -463,25 +675,26 @@ fn execute_steps(
                 }
                 ClientFrame::Pong(payload) => record.received_pongs.push(payload),
             },
-            FakeWsStep::SendText(text) => write_server_frame(stream, 0x1, text.as_bytes())?,
-            FakeWsStep::SendPing(payload) => write_server_frame(stream, 0x9, payload)?,
-            FakeWsStep::ExpectPong(expected) => expect_pong_step(stream, expected, record)?,
+            FakeWsStep::SendText(text) => write_server_frame(wire, 0x1, text.as_bytes())?,
+            FakeWsStep::SendPing(payload) => write_server_frame(wire, 0x9, payload)?,
+            FakeWsStep::ExpectPong(expected) => expect_pong_step(wire, expected, record)?,
             FakeWsStep::SendClose(code) => {
                 let payload = code.map_or_else(Vec::new, |val| val.to_be_bytes().to_vec());
-                write_server_frame(stream, 0x8, &payload)?;
+                close_by_server(wire, &encode_server_frame(0x8, &payload)?)?;
                 break;
             }
             FakeWsStep::AbruptClose => {
-                let _shutdown = stream.shutdown(std::net::Shutdown::Both);
+                wire.closure = PriorState::Closed;
+                let _shutdown = wire.stream.shutdown(std::net::Shutdown::Both);
                 break;
             }
-            FakeWsStep::WaitClientClose => wait_client_close_step(stream, record)?,
+            FakeWsStep::WaitClientClose => wait_client_close_step(wire, record)?,
             FakeWsStep::ServeUntilClientClose {
                 ack_json,
                 push_frames,
                 expected_pings,
             } => run_serve_loop(
-                stream,
+                wire,
                 ack_json.as_deref(),
                 push_frames,
                 *expected_pings,
@@ -492,8 +705,52 @@ fn execute_steps(
     Ok(())
 }
 
+fn serve_session(
+    wire: &mut Wire,
+    plan: FakeWsSessionPlan,
+    prior: PriorState,
+) -> io::Result<WsRecordedConnection> {
+    wire.stream.set_read_timeout(Some(WAIT_SLICE))?;
+    wire.stream
+        .set_write_timeout(Some(Duration::from_secs(5)))?;
+    let parsed = read_upgrade_head(wire)?;
+    let mut record = WsRecordedConnection {
+        path: parsed.path,
+        authorization: parsed.authorization,
+        prior_closed_at_accept: prior == PriorState::Closed,
+        received_texts: Vec::new(),
+        received_pongs: Vec::new(),
+        client_closed: false,
+    };
+    match plan.upgrade {
+        WsUpgradeReply::Accept => {
+            let ws_key = parsed
+                .ws_key
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+            let reply = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+                accept_key(&ws_key)
+            );
+            write_raw(wire, reply.as_bytes())?;
+            execute_steps(wire, &plan.steps, &mut record)?;
+        }
+        WsUpgradeReply::Reject {
+            status,
+            reason,
+            body,
+        } => {
+            let reply = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            close_by_server(wire, reply.as_bytes())?;
+        }
+    }
+    Ok(record)
+}
+
 fn run_session(
-    mut stream: TcpStream,
+    mut wire: Wire,
     plan: FakeWsSessionPlan,
     active: &AtomicUsize,
     max_concurrent: &AtomicUsize,
@@ -501,66 +758,33 @@ fn run_session(
 ) -> io::Result<WsRecordedConnection> {
     let now_active = active.fetch_add(1, Ordering::SeqCst).saturating_add(1);
     bump_max(max_concurrent, now_active);
-    let outcome = (|| -> io::Result<WsRecordedConnection> {
-        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-        let parsed = read_upgrade_head(&mut stream)?;
-        let mut record = WsRecordedConnection {
-            path: parsed.path,
-            authorization: parsed.authorization,
-            prior_closed_at_accept: prior == PriorState::Closed,
-            received_texts: Vec::new(),
-            received_pongs: Vec::new(),
-            client_closed: false,
-        };
-        match plan.upgrade {
-            WsUpgradeReply::Accept => {
-                let ws_key = parsed
-                    .ws_key
-                    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-                let reply = format!(
-                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
-                    accept_key(&ws_key)
-                );
-                stream.write_all(reply.as_bytes())?;
-                stream.flush()?;
-                execute_steps(&mut stream, &plan.steps, &mut record)?;
-            }
-            WsUpgradeReply::Reject {
-                status,
-                reason,
-                body,
-            } => {
-                let reply = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                stream.write_all(reply.as_bytes())?;
-                stream.flush()?;
-            }
-        }
-        Ok(record)
-    })();
+    let outcome = serve_session(&mut wire, plan, prior);
     active.fetch_sub(1, Ordering::SeqCst);
     outcome
 }
 
 fn spawn_session(
-    stream: TcpStream,
+    wire: Wire,
     plan: FakeWsSessionPlan,
     active: Arc<AtomicUsize>,
     max_concurrent: Arc<AtomicUsize>,
     prior: PriorState,
 ) -> JoinHandle<io::Result<WsRecordedConnection>> {
-    thread::spawn(move || run_session(stream, plan, &active, &max_concurrent, prior))
+    thread::spawn(move || run_session(wire, plan, &active, &max_concurrent, prior))
 }
 
-fn prior_state(active: &AtomicUsize) -> PriorState {
-    if active.load(Ordering::SeqCst) == 0 {
-        PriorState::Closed
-    } else {
-        PriorState::Open
+fn prior_state(probes: &[Sender<ProbeReply>]) -> PriorState {
+    for probe in probes {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if probe.send(reply_tx).is_err() {
+            continue;
+        }
+        match reply_rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(PriorState::Closed) | Err(RecvTimeoutError::Disconnected) => {}
+            Ok(PriorState::Open) | Err(RecvTimeoutError::Timeout) => return PriorState::Open,
+        }
     }
+    PriorState::Closed
 }
 
 fn run_accept_loop(
@@ -571,12 +795,15 @@ fn run_accept_loop(
     accepted: &Arc<AtomicUsize>,
 ) -> io::Result<Vec<WsRecordedConnection>> {
     let mut workers = Vec::with_capacity(plans.len());
+    let mut probes = Vec::with_capacity(plans.len());
     for plan in plans {
         let (stream, _) = listener.accept()?;
         accepted.fetch_add(1, Ordering::SeqCst);
-        let prior = prior_state(active);
+        let prior = prior_state(&probes);
+        let (probe_tx, probe_rx) = mpsc::channel();
+        probes.push(probe_tx);
         workers.push(spawn_session(
-            stream,
+            Wire::new(stream, probe_rx),
             plan,
             Arc::clone(active),
             Arc::clone(max_concurrent),
