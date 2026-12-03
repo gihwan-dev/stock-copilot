@@ -1,5 +1,6 @@
 use std::fmt;
 use std::io::ErrorKind;
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,6 +9,7 @@ use application::{
     AiRunId, Clock, ExecutablePath, PeerProcessInspector, ProcessId, RunKind, ToolCallLedger,
 };
 use domain::Timestamp;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinHandle;
@@ -33,6 +35,9 @@ pub const DEFAULT_MAX_CONCURRENT_CONNECTIONS: usize = 4_usize;
 pub const MAX_CONCURRENT_CONNECTIONS_CAP: usize = 16_usize;
 
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50_u64);
+const CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_millis(200_u64);
+const CLOSE_DRAIN_BYTE_BUDGET: usize = 65_536_usize;
+const CLOSE_DRAIN_CHUNK: usize = 4_096_usize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpServerError {
@@ -512,9 +517,7 @@ async fn accept_until_shutdown<
         match race(wait_for_shutdown(shutdown_rx), listener.accept()).await {
             RaceOutcome::First(()) => break,
             RaceOutcome::Second(Ok((stream, _addr))) => {
-                if let Some(task) = dispatch_connection(stream, state, shutdown_rx) {
-                    active_tasks.push(task);
-                }
+                active_tasks.push(dispatch_connection(stream, state, shutdown_rx));
             }
             RaceOutcome::Second(Err(error)) => {
                 state.events.push(ConnectionEvent::AcceptFailed {
@@ -537,13 +540,13 @@ fn dispatch_connection<
     stream: UnixStream,
     state: &AcceptLoopState<C, P, L>,
     shutdown_rx: &watch::Receiver<ShutdownSignal>,
-) -> Option<JoinHandle<()>> {
+) -> JoinHandle<()> {
     let Ok(permit) = Arc::clone(&state.semaphore).try_acquire_owned() else {
         state.events.push(ConnectionEvent::Rejected {
             run_id: state.auth.run_id().clone(),
             reason: ConnectionRejection::ConnectionLimitReached,
         });
-        return None;
+        return tokio::spawn(close_gracefully(stream));
     };
     let context = ConnectionContext {
         auth: Arc::clone(&state.auth),
@@ -554,9 +557,9 @@ fn dispatch_connection<
         events: Arc::clone(&state.events),
         tools: state.tools.clone(),
     };
-    Some(tokio::spawn(async move {
+    tokio::spawn(async move {
         handle_unix_connection(stream, permit, context).await;
-    }))
+    })
 }
 
 struct ConnectionContext<C: Clock + 'static, P, L> {
@@ -569,6 +572,33 @@ struct ConnectionContext<C: Clock + 'static, P, L> {
     tools: Option<ToolRuntime<L>>,
 }
 
+fn duplicate_for_close(stream: &UnixStream) -> Option<UnixStream> {
+    let owned = stream.as_fd().try_clone_to_owned().ok()?;
+    UnixStream::from_std(std::os::unix::net::UnixStream::from(owned)).ok()
+}
+
+async fn discard_pending_input(stream: &mut UnixStream) {
+    let mut scratch = [0_u8; CLOSE_DRAIN_CHUNK];
+    let mut remaining = CLOSE_DRAIN_BYTE_BUDGET;
+    while remaining > 0_usize {
+        match stream.read(&mut scratch).await {
+            Ok(0_usize) | Err(_) => return,
+            Ok(count) => remaining = remaining.saturating_sub(count),
+        }
+    }
+}
+
+async fn close_gracefully(mut stream: UnixStream) {
+    match stream.shutdown().await {
+        Ok(()) => {}
+        Err(_error) => {}
+    }
+    match tokio::time::timeout(CLOSE_DRAIN_TIMEOUT, discard_pending_input(&mut stream)).await {
+        Ok(()) => {}
+        Err(_elapsed) => {}
+    }
+}
+
 async fn handle_unix_connection<
     C: Clock + 'static,
     P: PeerProcessInspector,
@@ -576,6 +606,21 @@ async fn handle_unix_connection<
 >(
     stream: UnixStream,
     _permit: OwnedSemaphorePermit,
+    context: ConnectionContext<C, P, L>,
+) {
+    let close_handle = duplicate_for_close(&stream);
+    serve_unix_connection(stream, context).await;
+    if let Some(closer) = close_handle {
+        close_gracefully(closer).await;
+    }
+}
+
+async fn serve_unix_connection<
+    C: Clock + 'static,
+    P: PeerProcessInspector,
+    L: ToolCallLedger + 'static,
+>(
+    stream: UnixStream,
     mut context: ConnectionContext<C, P, L>,
 ) {
     let run_id = context.auth.run_id().clone();
@@ -733,5 +778,84 @@ mod tests {
             Err(McpServerError::InvalidPeerInspectionTimeout),
             "상한 초과 조회 제한 시간 거부"
         );
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use std::time::Duration;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixStream;
+
+    use super::{
+        CLOSE_DRAIN_BYTE_BUDGET, CLOSE_DRAIN_TIMEOUT, close_gracefully, discard_pending_input,
+        duplicate_for_close,
+    };
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("테스트 런타임")
+    }
+
+    async fn write_and_hold_open(mut client: UnixStream, payload: Vec<u8>) -> UnixStream {
+        match client.write_all(&payload).await {
+            Ok(()) => {}
+            Err(_error) => {}
+        }
+        client
+    }
+
+    async fn drain_within_limit(mut server: UnixStream) {
+        tokio::time::timeout(
+            CLOSE_DRAIN_TIMEOUT.saturating_mul(10_u32),
+            discard_pending_input(&mut server),
+        )
+        .await
+        .expect("예산을 다 쓰면 상대가 닫지 않아도 비우기를 멈춘다");
+    }
+
+    #[test]
+    fn drain_stops_at_byte_budget_without_peer_eof() {
+        runtime().block_on(async {
+            let (server, client) = UnixStream::pair().expect("소켓 쌍");
+            let flood = vec![7_u8; CLOSE_DRAIN_BYTE_BUDGET.saturating_mul(2_usize)];
+            let writer = tokio::spawn(write_and_hold_open(client, flood));
+            drain_within_limit(server).await;
+            let _held_client = writer.await.expect("쓰기 작업");
+        });
+    }
+
+    #[test]
+    fn graceful_close_signals_eof_before_draining_unread_input() {
+        runtime().block_on(async {
+            let (server, mut client) = UnixStream::pair().expect("소켓 쌍");
+            client
+                .write_all(b"unread request\n")
+                .await
+                .expect("요청 쓰기");
+            let closer = {
+                let owned = server;
+                duplicate_for_close(&owned).expect("닫기용 복제")
+            };
+            let closing = tokio::spawn(close_gracefully(closer));
+            let mut buffer = [0_u8; 64];
+            let first = tokio::time::timeout(Duration::from_secs(2_u64), client.read(&mut buffer))
+                .await
+                .expect("EOF 대기 시간 초과")
+                .expect("읽지 않은 입력이 있어도 연결 재설정 없이 닫혀야 한다");
+            assert_eq!(first, 0_usize, "서버는 쓰기 쪽을 먼저 닫는다");
+            client
+                .write_all(b"late bytes\n")
+                .await
+                .expect("비우는 동안에는 상대 쓰기가 받아들여진다");
+            client.shutdown().await.expect("클라이언트 쓰기 닫기");
+            tokio::time::timeout(Duration::from_secs(2_u64), closing)
+                .await
+                .expect("상대 EOF에서 닫기가 끝난다")
+                .expect("닫기 작업");
+        });
     }
 }
