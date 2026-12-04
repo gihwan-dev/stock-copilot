@@ -733,9 +733,9 @@ mod quote_tests {
             serde_json::from_str::<SendChatMessageRequest>(without).expect("요청"),
         )
         .expect("변환");
-        assert!(plain.quotes().items().is_empty());
+        assert_eq!(plain.quotes().items().len(), 0);
         let extra = r#"{"session_id":"s1","turn_id":"t1","run_id":"r1","user_message_id":"m1","message":"안녕","context":{"symbol":null,"market":null,"horizon":null,"quotes":[{"source":"a","text":"b","order":true}]},"model":"Default","effort":"Medium"}"#;
-        assert!(serde_json::from_str::<SendChatMessageRequest>(extra).is_err());
+        serde_json::from_str::<SendChatMessageRequest>(extra).expect_err("모르는 필드");
     }
 
     #[test]
@@ -751,7 +751,7 @@ mod quote_tests {
             let error = into_domain_request(request(quotes)).expect_err("거부");
             assert_eq!(error.kind, IpcErrorKind::UserFixable);
         }
-        assert!(into_domain_request(request(vec![quote("화면", "본문"); 5])).is_ok());
+        into_domain_request(request(vec![quote("화면", "본문"); 5])).expect("인용 5개");
     }
 
     #[test]

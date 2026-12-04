@@ -4,9 +4,7 @@ import type { ChatCardRef } from "../../../shared/ipc";
 import { chatText } from "../messages";
 import { cardLabel } from "./labels";
 
-export const SignalCard = (props: {
-  readonly card: ChatCardRef;
-}): ReactElement => (
+const SignalCard = (props: { readonly card: ChatCardRef }): ReactElement => (
   <Card title={cardLabel(props.card.kind)}>
     <Stack gap="space-2">
       <Text variant="body-sm">{chatText("chat.signalBody", "ko")}</Text>

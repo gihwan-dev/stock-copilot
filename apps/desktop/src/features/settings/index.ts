@@ -1,2 +1,2 @@
-export { SettingsScreen, type TossEntry } from "./ui/SettingsScreen";
+export { SettingsScreen } from "./ui/SettingsScreen";
 export { AppearanceSettingsProvider } from "./model/appearance";

@@ -23,7 +23,7 @@
   "jobs": {
     "linux": {
       "runs-on": "ubuntu-24.04-arm",
-      "timeout-minutes": 60,
+      "timeout-minutes": 120,
       "steps": [
         {
           "name": "checkout",
@@ -78,13 +78,17 @@
         {
           "name": "linux tests without network",
           "run": "node harness/ci/linux/offline.mjs just linux-test"
+        },
+        {
+          "name": "linux coverage without network",
+          "run": "node harness/ci/linux/offline.mjs just coverage-check"
         }
       ]
     },
     "macos": {
       "if": "github.event_name == 'push' && github.ref == 'refs/heads/master'",
       "runs-on": "macos-15",
-      "timeout-minutes": 120,
+      "timeout-minutes": 180,
       "steps": [
         {
           "name": "checkout",
@@ -157,7 +161,7 @@
     "macos-branch": {
       "if": "github.event_name == 'push' && github.ref != 'refs/heads/master'",
       "runs-on": "macos-15",
-      "timeout-minutes": 120,
+      "timeout-minutes": 180,
       "steps": [
         {
           "name": "checkout",

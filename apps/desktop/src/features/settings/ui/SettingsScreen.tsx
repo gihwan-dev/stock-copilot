@@ -23,8 +23,6 @@ import {
   type TossEntry,
 } from "./BasicRows";
 
-export type { TossEntry } from "./BasicRows";
-
 type Props = {
   readonly tossEntry: TossEntry;
   readonly backTarget?: "home" | "previous";

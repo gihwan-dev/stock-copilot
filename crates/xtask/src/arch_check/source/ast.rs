@@ -66,7 +66,7 @@ enum ImplContext {
     Trait,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Hits {
     pub(super) write: Vec<String>,
     pub(super) socket: Vec<String>,

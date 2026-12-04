@@ -29,7 +29,7 @@ import { OutcomeNotice } from "./OutcomeNotice";
 import { cardAction, useSignals } from "../model/signals";
 import { Facts, KeyFacts, Reasons } from "./SignalDetails";
 
-export type SignalHandlers = {
+type SignalHandlers = {
   readonly outcomeOf: (card: EntityId) => OrderRequestOutcome | undefined;
   readonly onRequestApproval: (card: EntityId, proposal: EntityId) => void;
   readonly onSkip: (card: EntityId, reason: InputValue) => void;

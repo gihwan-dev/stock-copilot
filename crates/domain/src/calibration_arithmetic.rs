@@ -20,14 +20,13 @@ pub(crate) struct CalibrationSample {
 }
 
 fn mean(
-    values: impl Iterator<Item = CalibrationNumber>,
+    mut values: impl Iterator<Item = CalibrationNumber>,
     count: CalibrationNumber,
 ) -> Option<CalibrationNumber> {
-    let mut total = CalibrationNumber::ZERO;
-    for value in values {
-        total = sum(total, value)?;
-    }
-    total.0.checked_div(count.0).map(CalibrationNumber)
+    values
+        .try_fold(CalibrationNumber::ZERO, sum)
+        .and_then(|total| total.0.checked_div(count.0))
+        .map(CalibrationNumber)
 }
 
 fn clamp_unit(value: CalibrationNumber) -> CalibrationNumber {
@@ -35,11 +34,96 @@ fn clamp_unit(value: CalibrationNumber) -> CalibrationNumber {
 }
 
 fn count_of(samples: &[CalibrationSample]) -> Option<CalibrationNumber> {
-    let mut count = CalibrationNumber::ZERO;
-    for _sample in samples {
-        count = sum(count, CalibrationNumber::ONE)?;
+    samples
+        .iter()
+        .try_fold(CalibrationNumber::ZERO, |count, _sample| {
+            sum(count, CalibrationNumber::ONE)
+        })
+}
+
+fn accumulate(
+    (spread, covariance, dx, dy): (
+        CalibrationNumber,
+        CalibrationNumber,
+        CalibrationNumber,
+        CalibrationNumber,
+    ),
+) -> Option<(CalibrationNumber, CalibrationNumber)> {
+    let square =
+        dx.0.checked_mul(dx.0)
+            .and_then(|value| spread.0.checked_add(value));
+    let product =
+        dx.0.checked_mul(dy.0)
+            .and_then(|value| covariance.0.checked_add(value));
+    square.zip(product).map(|(next_spread, next_covariance)| {
+        (
+            CalibrationNumber(next_spread),
+            CalibrationNumber(next_covariance),
+        )
+    })
+}
+
+fn deviations(
+    samples: &[CalibrationSample],
+    mean_predicted: CalibrationNumber,
+    mean_observed: CalibrationNumber,
+) -> Option<(CalibrationNumber, CalibrationNumber)> {
+    samples.iter().try_fold(
+        (CalibrationNumber::ZERO, CalibrationNumber::ZERO),
+        |(spread, covariance), sample| {
+            sample
+                .predicted
+                .0
+                .checked_sub(mean_predicted.0)
+                .zip(sample.observed.0.checked_sub(mean_observed.0))
+                .map(|(dx, dy)| {
+                    (
+                        spread,
+                        covariance,
+                        CalibrationNumber(dx),
+                        CalibrationNumber(dy),
+                    )
+                })
+                .and_then(accumulate)
+        },
+    )
+}
+
+fn slope(spread: CalibrationNumber, covariance: CalibrationNumber) -> Option<CalibrationNumber> {
+    if spread.0.is_zero() {
+        Some(CalibrationNumber::ZERO)
+    } else {
+        average(covariance, spread)
     }
-    Some(count)
+}
+
+fn fitted(
+    slope: CalibrationNumber,
+    predicted: CalibrationNumber,
+    mean_predicted: CalibrationNumber,
+    mean_observed: CalibrationNumber,
+) -> Option<CalibrationNumber> {
+    predicted
+        .0
+        .checked_sub(mean_predicted.0)
+        .and_then(|gap| slope.0.checked_mul(gap))
+        .and_then(|lift| mean_observed.0.checked_add(lift))
+        .map(|value| clamp_unit(CalibrationNumber(value)))
+}
+
+fn shrunk(
+    count: CalibrationNumber,
+    fitted: CalibrationNumber,
+    strength: CalibrationNumber,
+    base: CalibrationNumber,
+) -> Option<CalibrationNumber> {
+    let weighted = count
+        .0
+        .checked_mul(fitted.0)
+        .zip(strength.0.checked_mul(base.0))
+        .and_then(|(observed, prior)| observed.checked_add(prior))
+        .map(CalibrationNumber);
+    weighted.zip(sum(count, strength)).and_then(average_pair)
 }
 
 pub(crate) fn recalibrated(
@@ -51,48 +135,58 @@ pub(crate) fn recalibrated(
     if samples.is_empty() {
         return Some(base);
     }
-    let count = count_of(samples)?;
-    let mean_predicted = mean(samples.iter().map(|sample| sample.predicted), count)?.0;
-    let mean_observed = mean(samples.iter().map(|sample| sample.observed), count)?.0;
-    let mut spread = Decimal::ZERO;
-    let mut covariance = Decimal::ZERO;
-    for sample in samples {
-        let dx = sample.predicted.0.checked_sub(mean_predicted)?;
-        let dy = sample.observed.0.checked_sub(mean_observed)?;
-        spread = spread.checked_add(dx.checked_mul(dx)?)?;
-        covariance = covariance.checked_add(dx.checked_mul(dy)?)?;
-    }
-    let slope = if spread.is_zero() {
-        Decimal::ZERO
-    } else {
-        covariance.checked_div(spread)?
-    };
-    let fitted = clamp_unit(CalibrationNumber(
-        mean_observed.checked_add(slope.checked_mul(predicted.0.checked_sub(mean_predicted)?)?)?,
-    ))
-    .0;
-    let weighted = count
-        .0
-        .checked_mul(fitted)?
-        .checked_add(strength.0.checked_mul(base.0)?)?;
-    let shrunk = weighted.checked_div(count.0.checked_add(strength.0)?)?;
-    Some(CalibrationNumber(
-        clamp_unit(CalibrationNumber(shrunk))
-            .0
-            .round_dp_with_strategy(6, RoundingStrategy::MidpointNearestEven),
-    ))
+    let count = count_of(samples);
+    let means = count.and_then(|total| {
+        mean(samples.iter().map(|sample| sample.predicted), total)
+            .zip(mean(samples.iter().map(|sample| sample.observed), total))
+    });
+    let line = means
+        .and_then(|(mean_predicted, mean_observed)| {
+            deviations(samples, mean_predicted, mean_observed)
+        })
+        .and_then(|(spread, covariance)| slope(spread, covariance));
+    let fit = means
+        .zip(line)
+        .and_then(|((mean_predicted, mean_observed), value)| {
+            fitted(value, predicted, mean_predicted, mean_observed)
+        });
+    count
+        .zip(fit)
+        .and_then(|(total, value)| shrunk(total, value, strength, base))
+        .map(|value| {
+            CalibrationNumber(
+                clamp_unit(value)
+                    .0
+                    .round_dp_with_strategy(6, RoundingStrategy::MidpointNearestEven),
+            )
+        })
 }
 
 pub(crate) fn squared_error(
     probability: CalibrationNumber,
     observed: CalibrationNumber,
 ) -> Option<CalibrationNumber> {
-    let gap = probability.0.checked_sub(observed.0)?;
-    gap.checked_mul(gap).map(CalibrationNumber)
+    probability
+        .0
+        .checked_sub(observed.0)
+        .and_then(|gap| gap.checked_mul(gap))
+        .map(CalibrationNumber)
 }
 
 pub(crate) fn sum(left: CalibrationNumber, right: CalibrationNumber) -> Option<CalibrationNumber> {
     left.0.checked_add(right.0).map(CalibrationNumber)
+}
+
+pub(crate) fn sum_pair(
+    (left, right): (CalibrationNumber, CalibrationNumber),
+) -> Option<CalibrationNumber> {
+    sum(left, right)
+}
+
+pub(crate) fn average_pair(
+    (total, count): (CalibrationNumber, CalibrationNumber),
+) -> Option<CalibrationNumber> {
+    average(total, count)
 }
 
 pub(crate) fn average(

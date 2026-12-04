@@ -39,12 +39,17 @@ pub enum OrderTerms {
 impl OrderTerms {
     #[must_use]
     pub fn market(&self) -> Market {
+        Market::from(self.known_market())
+    }
+
+    #[must_use]
+    pub const fn known_market(&self) -> crate::KnownMarket {
         match self {
-            Self::KrLimit { .. } | Self::KrMarket { .. } => Market::Kr,
+            Self::KrLimit { .. } | Self::KrMarket { .. } => crate::KnownMarket::Kr,
             Self::UsLimit { .. }
             | Self::UsMarketBuy { .. }
             | Self::UsMarketSell { .. }
-            | Self::UsMarketAmountBuy { .. } => Market::Us,
+            | Self::UsMarketAmountBuy { .. } => crate::KnownMarket::Us,
         }
     }
 
@@ -163,6 +168,11 @@ impl OrderIntent {
     #[must_use]
     pub fn market(&self) -> Market {
         self.terms.market()
+    }
+
+    #[must_use]
+    pub const fn known_market(&self) -> crate::KnownMarket {
+        self.terms.known_market()
     }
 
     #[must_use]

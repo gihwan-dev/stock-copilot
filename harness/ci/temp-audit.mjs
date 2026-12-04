@@ -51,7 +51,7 @@ const defaultWait = (ms) => new Promise((done) => setTimeout(done, ms));
 export const runTempAudit = (command, args, options = {}) => {
   if (command === undefined) throw new Error("실행할 검사 명령이 필요하다");
   const {
-    baseTempDir = tmpdir(),
+    baseTempDir = process.platform === "darwin" ? "/tmp" : tmpdir(),
     env = process.env,
     stdio = "inherit",
     stdout = process.stdout,

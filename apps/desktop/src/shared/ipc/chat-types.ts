@@ -155,7 +155,7 @@ export type ChatHistoryEntry = {
 
 export type ChatActiveState = "running" | "finished";
 
-export type ChatActiveTurn = {
+type ChatActiveTurn = {
   readonly turn: EntityId;
   readonly state: ChatActiveState;
 };
@@ -173,10 +173,9 @@ export type ChatCancelOutcome = {
 
 export type ChatResubscribed = { readonly state: ChatActiveState };
 
-export type ChatHorizon =
-  "few-days" | "weeks-to-months" | "half-year" | "hours";
+type ChatHorizon = "few-days" | "weeks-to-months" | "half-year" | "hours";
 
-export type ChatMarket = "kr" | "us";
+type ChatMarket = "kr" | "us";
 
 export type ChatScreenContext = {
   readonly symbol: Ticker | undefined;
