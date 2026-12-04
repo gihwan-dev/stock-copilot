@@ -331,12 +331,9 @@ impl application::Clock for FixedClock {
 #[test]
 fn a_failed_portfolio_carries_the_last_sync_failure_reason() {
     use application::DiagnosticsSink;
-    let directory = testkit::canonical_temp_dir()
-        .expect("임시 폴더")
-        .join(format!("sc-diag-portfolio-{}", std::process::id()));
+    let directory = Path::new("/dev/null").join("sc-diag-portfolio");
     {
-        let log =
-            crate::diagnostics_log::DiagnosticsLog::start(directory.clone(), Arc::new(FixedClock));
+        let log = crate::diagnostics_log::DiagnosticsLog::start(directory, Arc::new(FixedClock));
         log.record(&application::DiagnosticEvent::Sync(
             application::SyncDiagnosis {
                 job: application::SyncJob::Portfolio,
@@ -372,7 +369,6 @@ fn a_failed_portfolio_carries_the_last_sync_failure_reason() {
             assert_eq!((error.kind, error.reason), (kind, reason));
         }
     }
-    let _removed = fs::remove_dir_all(&directory);
     let app = app_with(backend(Some(&SyncOutcome::Failed)));
     let error = tauri::async_runtime::block_on(get_portfolio(app.handle().clone(), request()))
         .expect_err("기록 없음");
