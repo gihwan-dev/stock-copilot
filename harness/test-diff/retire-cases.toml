@@ -296,7 +296,7 @@ name = "test-did-not-reference-symbol"
 expect = "rejected"
 findings = []
 unlisted = []
-contains = ["테스트 본문이 crates/sample/src/lib.rs::legacy_total를 참조하지 않았다"]
+contains = ["테스트 코드가 crates/sample/src/lib.rs::legacy_total를 참조하지 않았다"]
 [case.base]
 "crates/sample/src/lib.rs" = '''
 pub fn legacy_total(left: u32, right: u32) -> u32 {
@@ -1401,3 +1401,517 @@ reason = "옛 합계 경로를 제품에서 지우면서 그 경로만 검사하
 finding = "test-diff:removed:sample::legacy legacy_total_zero"
 symbols = ["crates/sample/src/lib.rs::legacy_total"]
 reason = "옛 합계 경로를 제품에서 지우면서 그 경로만 검사하던 테스트를 은퇴시킨다"
+
+[[case]]
+name = "retire-support-in-living-module"
+expect = "approved"
+findings = []
+unlisted = []
+contains = []
+[case.base]
+"crates/sample/src/lib.rs" = '''
+pub trait LegacySource {
+    fn total(&self) -> u32;
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+pub fn legacy_sum(source: &dyn LegacySource) -> u32 {
+    source.total()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LegacySource, kept, legacy_sum};
+
+    struct Inner;
+
+    impl LegacySource for Inner {
+        fn total(&self) -> u32 {
+            4
+        }
+    }
+
+    #[test]
+    fn legacy_sum_reads_the_source() {
+        assert_eq!(legacy_sum(&Inner), 4, "sum");
+    }
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[case.current]
+"crates/sample/src/lib.rs" = '''
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kept;
+
+    struct Inner;
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[[case.retire]]
+finding = "test-diff:removed:sample tests::legacy_sum_reads_the_source"
+symbols = ["crates/sample/src/lib.rs::legacy_sum"]
+reason = "옛 합계 경로를 제품에서 지우면서 그 경로만 검사하던 테스트를 은퇴시킨다"
+[[case.retire_support]]
+finding = "test-diff:support-removed:sample tests::impl impl LegacySource for Inner"
+symbols = ["crates/sample/src/lib.rs::LegacySource"]
+reason = "옛 합계 원천 트레이트를 제품에서 지우면서 그 트레이트에 기대던 준비 코드를 함께 은퇴시킨다"
+[[case.retire_support]]
+finding = "test-diff:support-removed:sample tests::use super :: { LegacySource , kept , legacy_sum }"
+symbols = ["crates/sample/src/lib.rs::LegacySource", "crates/sample/src/lib.rs::legacy_sum"]
+reason = "옛 합계 원천 트레이트를 제품에서 지우면서 그 트레이트에 기대던 준비 코드를 함께 은퇴시킨다"
+
+[[case]]
+name = "support-symbol-still-defined"
+expect = "rejected"
+findings = []
+unlisted = []
+contains = ["은퇴 거부(crates/sample/src/lib.rs::LegacySource): 병합 머리의 제품 코드에 심볼이 남아 있다"]
+[case.base]
+"crates/sample/src/lib.rs" = '''
+pub trait LegacySource {
+    fn total(&self) -> u32;
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+pub fn legacy_sum(source: &dyn LegacySource) -> u32 {
+    source.total()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LegacySource, kept, legacy_sum};
+
+    struct Inner;
+
+    impl LegacySource for Inner {
+        fn total(&self) -> u32 {
+            4
+        }
+    }
+
+    #[test]
+    fn legacy_sum_reads_the_source() {
+        assert_eq!(legacy_sum(&Inner), 4, "sum");
+    }
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[case.current]
+"crates/sample/src/lib.rs" = '''
+pub trait LegacySource {
+    fn total(&self) -> u32;
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kept;
+
+    struct Inner;
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[[case.retire]]
+finding = "test-diff:removed:sample tests::legacy_sum_reads_the_source"
+symbols = ["crates/sample/src/lib.rs::legacy_sum"]
+reason = "옛 합계 경로를 제품에서 지우면서 그 경로만 검사하던 테스트를 은퇴시킨다"
+[[case.retire_support]]
+finding = "test-diff:support-removed:sample tests::impl impl LegacySource for Inner"
+symbols = ["crates/sample/src/lib.rs::LegacySource"]
+reason = "옛 합계 원천 트레이트를 제품에서 지우면서 그 트레이트에 기대던 준비 코드를 함께 은퇴시킨다"
+[[case.retire_support]]
+finding = "test-diff:support-removed:sample tests::use super :: { LegacySource , kept , legacy_sum }"
+symbols = ["crates/sample/src/lib.rs::LegacySource", "crates/sample/src/lib.rs::legacy_sum"]
+reason = "옛 합계 원천 트레이트를 제품에서 지우면서 그 트레이트에 기대던 준비 코드를 함께 은퇴시킨다"
+
+[[case]]
+name = "support-symbol-not-referenced-by-item"
+expect = "rejected"
+findings = []
+unlisted = []
+contains = ["은퇴 거부(test-diff:support-removed:sample tests::impl impl LegacySource for Inner): 기준 커밋의 테스트 코드가 crates/sample/src/lib.rs::legacy_sum를 참조하지 않았다"]
+[case.base]
+"crates/sample/src/lib.rs" = '''
+pub trait LegacySource {
+    fn total(&self) -> u32;
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+pub fn legacy_sum(source: &dyn LegacySource) -> u32 {
+    source.total()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LegacySource, kept, legacy_sum};
+
+    struct Inner;
+
+    impl LegacySource for Inner {
+        fn total(&self) -> u32 {
+            4
+        }
+    }
+
+    #[test]
+    fn legacy_sum_reads_the_source() {
+        assert_eq!(legacy_sum(&Inner), 4, "sum");
+    }
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[case.current]
+"crates/sample/src/lib.rs" = '''
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kept;
+
+    struct Inner;
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[[case.retire]]
+finding = "test-diff:removed:sample tests::legacy_sum_reads_the_source"
+symbols = ["crates/sample/src/lib.rs::legacy_sum"]
+reason = "옛 합계 경로를 제품에서 지우면서 그 경로만 검사하던 테스트를 은퇴시킨다"
+[[case.retire_support]]
+finding = "test-diff:support-removed:sample tests::impl impl LegacySource for Inner"
+symbols = ["crates/sample/src/lib.rs::LegacySource", "crates/sample/src/lib.rs::legacy_sum"]
+reason = "옛 합계 원천 트레이트를 제품에서 지우면서 그 트레이트에 기대던 준비 코드를 함께 은퇴시킨다"
+[[case.retire_support]]
+finding = "test-diff:support-removed:sample tests::use super :: { LegacySource , kept , legacy_sum }"
+symbols = ["crates/sample/src/lib.rs::LegacySource", "crates/sample/src/lib.rs::legacy_sum"]
+reason = "옛 합계 원천 트레이트를 제품에서 지우면서 그 트레이트에 기대던 준비 코드를 함께 은퇴시킨다"
+
+[[case]]
+name = "use-line-drops-a-name-that-is-not-a-retired-symbol"
+expect = "rejected"
+findings = []
+unlisted = []
+contains = ["use 줄에서 지운 제품 심볼이 아닌 이름이 빠지거나 바뀌었다: super::legacy_sum as legacy_sum"]
+[case.base]
+"crates/sample/src/lib.rs" = '''
+pub trait LegacySource {
+    fn total(&self) -> u32;
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+pub fn legacy_sum(source: &dyn LegacySource) -> u32 {
+    source.total()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LegacySource, kept, legacy_sum};
+
+    struct Inner;
+
+    impl LegacySource for Inner {
+        fn total(&self) -> u32 {
+            4
+        }
+    }
+
+    #[test]
+    fn legacy_sum_reads_the_source() {
+        assert_eq!(legacy_sum(&Inner), 4, "sum");
+    }
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[case.current]
+"crates/sample/src/lib.rs" = '''
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kept;
+
+    struct Inner;
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[[case.retire]]
+finding = "test-diff:removed:sample tests::legacy_sum_reads_the_source"
+symbols = ["crates/sample/src/lib.rs::legacy_sum"]
+reason = "옛 합계 경로를 제품에서 지우면서 그 경로만 검사하던 테스트를 은퇴시킨다"
+[[case.retire_support]]
+finding = "test-diff:support-removed:sample tests::impl impl LegacySource for Inner"
+symbols = ["crates/sample/src/lib.rs::LegacySource"]
+reason = "옛 합계 원천 트레이트를 제품에서 지우면서 그 트레이트에 기대던 준비 코드를 함께 은퇴시킨다"
+[[case.retire_support]]
+finding = "test-diff:support-removed:sample tests::use super :: { LegacySource , kept , legacy_sum }"
+symbols = ["crates/sample/src/lib.rs::LegacySource"]
+reason = "옛 합계 원천 트레이트를 제품에서 지우면서 그 트레이트에 기대던 준비 코드를 함께 은퇴시킨다"
+
+[[case]]
+name = "use-line-changes-the-path-of-a-kept-name"
+expect = "rejected"
+findings = []
+unlisted = []
+contains = ["super::kept as kept", "승인 불가 지적 종류: test-diff:shadowing:sample tests::use crate :: kept"]
+[case.base]
+"crates/sample/src/lib.rs" = '''
+pub trait LegacySource {
+    fn total(&self) -> u32;
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+pub fn legacy_sum(source: &dyn LegacySource) -> u32 {
+    source.total()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LegacySource, kept, legacy_sum};
+
+    struct Inner;
+
+    impl LegacySource for Inner {
+        fn total(&self) -> u32 {
+            4
+        }
+    }
+
+    #[test]
+    fn legacy_sum_reads_the_source() {
+        assert_eq!(legacy_sum(&Inner), 4, "sum");
+    }
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[case.current]
+"crates/sample/src/lib.rs" = '''
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::kept;
+
+    struct Inner;
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[[case.retire]]
+finding = "test-diff:removed:sample tests::legacy_sum_reads_the_source"
+symbols = ["crates/sample/src/lib.rs::legacy_sum"]
+reason = "옛 합계 경로를 제품에서 지우면서 그 경로만 검사하던 테스트를 은퇴시킨다"
+[[case.retire_support]]
+finding = "test-diff:support-removed:sample tests::impl impl LegacySource for Inner"
+symbols = ["crates/sample/src/lib.rs::LegacySource"]
+reason = "옛 합계 원천 트레이트를 제품에서 지우면서 그 트레이트에 기대던 준비 코드를 함께 은퇴시킨다"
+[[case.retire_support]]
+finding = "test-diff:support-removed:sample tests::use super :: { LegacySource , kept , legacy_sum }"
+symbols = ["crates/sample/src/lib.rs::LegacySource", "crates/sample/src/lib.rs::legacy_sum"]
+reason = "옛 합계 원천 트레이트를 제품에서 지우면서 그 트레이트에 기대던 준비 코드를 함께 은퇴시킨다"
+
+[[case]]
+name = "replacement-use-hides-another-item"
+expect = "rejected"
+findings = []
+unlisted = []
+contains = ["승인 불가 지적 종류: test-diff:shadowing:sample tests::use super :: { Inner , kept }"]
+[case.base]
+"crates/sample/src/lib.rs" = '''
+pub trait LegacySource {
+    fn total(&self) -> u32;
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+pub fn legacy_sum(source: &dyn LegacySource) -> u32 {
+    source.total()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LegacySource, kept, legacy_sum};
+
+    struct Inner;
+
+    impl LegacySource for Inner {
+        fn total(&self) -> u32 {
+            4
+        }
+    }
+
+    #[test]
+    fn legacy_sum_reads_the_source() {
+        assert_eq!(legacy_sum(&Inner), 4, "sum");
+    }
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[case.current]
+"crates/sample/src/lib.rs" = '''
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Inner, kept};
+
+    struct Inner;
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[[case.retire]]
+finding = "test-diff:removed:sample tests::legacy_sum_reads_the_source"
+symbols = ["crates/sample/src/lib.rs::legacy_sum"]
+reason = "옛 합계 경로를 제품에서 지우면서 그 경로만 검사하던 테스트를 은퇴시킨다"
+[[case.retire_support]]
+finding = "test-diff:support-removed:sample tests::impl impl LegacySource for Inner"
+symbols = ["crates/sample/src/lib.rs::LegacySource"]
+reason = "옛 합계 원천 트레이트를 제품에서 지우면서 그 트레이트에 기대던 준비 코드를 함께 은퇴시킨다"
+[[case.retire_support]]
+finding = "test-diff:support-removed:sample tests::use super :: { LegacySource , kept , legacy_sum }"
+symbols = ["crates/sample/src/lib.rs::LegacySource", "crates/sample/src/lib.rs::legacy_sum"]
+reason = "옛 합계 원천 트레이트를 제품에서 지우면서 그 트레이트에 기대던 준비 코드를 함께 은퇴시킨다"
+
+[[case]]
+name = "support-retire-finding-of-other-kind"
+expect = "parse-error"
+findings = []
+unlisted = []
+contains = ["retire_support finding은"]
+[case.base]
+"crates/sample/src/lib.rs" = '''
+pub trait LegacySource {
+    fn total(&self) -> u32;
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+pub fn legacy_sum(source: &dyn LegacySource) -> u32 {
+    source.total()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LegacySource, kept, legacy_sum};
+
+    struct Inner;
+
+    impl LegacySource for Inner {
+        fn total(&self) -> u32 {
+            4
+        }
+    }
+
+    #[test]
+    fn legacy_sum_reads_the_source() {
+        assert_eq!(legacy_sum(&Inner), 4, "sum");
+    }
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[case.current]
+"crates/sample/src/lib.rs" = '''
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kept;
+
+    struct Inner;
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[[case.retire_support]]
+finding = "test-diff:shadowing:sample tests::use super :: kept"
+symbols = ["crates/sample/src/lib.rs::LegacySource"]
+reason = "옛 합계 원천 트레이트를 제품에서 지우면서 그 트레이트에 기대던 준비 코드를 함께 은퇴시킨다"

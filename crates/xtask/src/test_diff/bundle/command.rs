@@ -240,19 +240,45 @@ pub(crate) fn draft_bundle(
     draft_bundle_with(root, task, base, target, (mode, RetireDraft::Excluded))
 }
 
+fn placeholder_entry(finding: String, subject: &str) -> (String, RetireEntry) {
+    (
+        finding.clone(),
+        RetireEntry {
+            finding,
+            subject: String::from(subject),
+            symbols: vec![SymbolEntry::Placeholder],
+            reason: String::from(RETIRE_DRAFT_REASON),
+        },
+    )
+}
+
+fn support_candidates(
+    findings: &Findings,
+    implicit: &BTreeSet<String>,
+) -> BTreeMap<String, RetireEntry> {
+    findings
+        .iter()
+        .filter_map(|item| match &item.rule {
+            Rule::SupportRemoved(subject) if !implicit.contains(&item.rule.to_string()) => {
+                Some(placeholder_entry(item.rule.to_string(), subject))
+            }
+            Rule::SupportRemoved(_)
+            | Rule::Removed(_)
+            | Rule::Modified(_)
+            | Rule::NotListed(_)
+            | Rule::CountDecreased { .. }
+            | Rule::Unreachable(_)
+            | Rule::SupportModified(_)
+            | Rule::Shadowing(_) => None,
+        })
+        .collect()
+}
+
 fn retire_candidates(findings: &Findings) -> BTreeMap<String, RetireEntry> {
     findings
         .iter()
         .filter_map(|item| match &item.rule {
-            Rule::Removed(test) => Some((
-                item.rule.to_string(),
-                RetireEntry {
-                    finding: item.rule.to_string(),
-                    test: test.clone(),
-                    symbols: vec![SymbolEntry::Placeholder],
-                    reason: String::from(RETIRE_DRAFT_REASON),
-                },
-            )),
+            Rule::Removed(test) => Some(placeholder_entry(item.rule.to_string(), test)),
             Rule::Modified(_)
             | Rule::NotListed(_)
             | Rule::CountDecreased { .. }
@@ -262,6 +288,41 @@ fn retire_candidates(findings: &Findings) -> BTreeMap<String, RetireEntry> {
             | Rule::Shadowing(_) => None,
         })
         .collect()
+}
+
+fn draft_allowances(
+    bundle: &mut Bundle,
+    before: &Files,
+    findings: &Findings,
+    retire_draft: RetireDraft,
+) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+    if retire_draft == RetireDraft::Included {
+        let collateral = implicit_allowances(bundle, before, findings);
+        bundle.retire_support = support_candidates(findings, &collateral);
+    }
+    let implicit = implicit_allowances(bundle, before, findings);
+    let explicit = bundle.approved_findings();
+    let disallowed: Vec<String> = findings
+        .iter()
+        .map(|item| item.rule.to_string())
+        .filter(|name| !implicit.contains(name) && !explicit.contains(name))
+        .filter(|name| {
+            findings
+                .iter()
+                .any(|item| item.rule.to_string() == *name && !approvable_rule(&item.rule))
+        })
+        .collect();
+    if !disallowed.is_empty() {
+        let hint = match retire_draft {
+            RetireDraft::Excluded => " (기존 테스트 은퇴는 --retire로 초안을 만든다)",
+            RetireDraft::Included => "",
+        };
+        return Err(format!(
+            "승인 묶음으로 승인할 수 없는 지적이 있다: {}{hint}",
+            disallowed.join(", ")
+        ));
+    }
+    Ok((implicit, explicit))
 }
 
 pub(crate) fn draft_bundle_with(
@@ -300,34 +361,15 @@ pub(crate) fn draft_bundle_with(
         findings: BTreeSet::new(),
         files: BTreeMap::new(),
         retire,
+        retire_support: BTreeMap::new(),
     };
-    let implicit = implicit_allowances(&bundle, &before, &findings);
-    let disallowed: Vec<String> = findings
-        .iter()
-        .map(|item| item.rule.to_string())
-        .filter(|name| !implicit.contains(name) && !bundle.retire.contains_key(name))
-        .filter(|name| {
-            findings
-                .iter()
-                .any(|item| item.rule.to_string() == *name && !approvable_rule(&item.rule))
-        })
-        .collect();
-    if !disallowed.is_empty() {
-        let hint = match retire_draft {
-            RetireDraft::Excluded => " (기존 테스트 은퇴는 --retire로 초안을 만든다)",
-            RetireDraft::Included => "",
-        };
-        return Err(format!(
-            "승인 묶음으로 승인할 수 없는 지적이 있다: {}{hint}",
-            disallowed.join(", ")
-        ));
-    }
+    let (implicit, explicit) = draft_allowances(&mut bundle, &before, &findings, retire_draft)?;
     bundle.files = minimal_changed_files(&before, &after, &findings)?;
     bundle.target = select_target(root, base, target, mode)?;
     bundle.findings = findings
         .iter()
         .map(|item| item.rule.to_string())
-        .filter(|name| !implicit.contains(name) && !bundle.retire.contains_key(name))
+        .filter(|name| !implicit.contains(name) && !explicit.contains(name))
         .collect();
     render(&bundle)
 }

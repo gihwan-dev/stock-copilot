@@ -145,8 +145,10 @@ fn case_bundle_text(
         })
         .collect();
     table.insert(String::from("file"), toml::Value::Array(rows));
-    if let Some(retire) = case.get("retire") {
-        table.insert(String::from("retire"), retire.clone());
+    for key in ["retire", "retire_support"] {
+        if let Some(section) = case.get(key) {
+            table.insert(String::from(key), section.clone());
+        }
     }
     table.to_string()
 }
@@ -254,6 +256,7 @@ fn existing_bundles_parse_without_retire_and_keep_their_counts() {
         );
         let bundle = parse(&label, &fs::read_to_string(&path).expect("read")).expect("parse");
         assert!(bundle.retire.is_empty(), "{label}");
+        assert!(bundle.retire_support.is_empty(), "{label}");
         assert_eq!(bundle.approved_count(), bundle.findings.len(), "{label}");
         for file in bundle.files.values() {
             match &file.after {

@@ -473,23 +473,14 @@ fn head_problems(symbol: &Symbol, head: &CodeIndex) -> Vec<String> {
     problems
 }
 
-fn entry_problems(
+fn symbol_problems(
     entry: &RetireEntry,
+    referenced: Option<&BTreeSet<String>>,
     base_scan: &Scan,
     indexes: (&CodeIndex, &CodeIndex),
 ) -> Vec<String> {
     let (base, head) = indexes;
     let mut problems = Vec::new();
-    let Some(referenced) = base_scan
-        .tests
-        .contains_key(&entry.test)
-        .then(|| base_scan.test_identifiers.get(&entry.test))
-    else {
-        return vec![format!(
-            "은퇴 거부({}): 기준 커밋에 그 테스트가 없다",
-            entry.finding
-        )];
-    };
     for listed in &entry.symbols {
         let SymbolEntry::Exact(symbol) = listed else {
             problems.push(format!(
@@ -500,7 +491,7 @@ fn entry_problems(
         };
         if !referenced.is_some_and(|names| names.contains(&symbol.name)) {
             problems.push(format!(
-                "은퇴 거부({}): 기준 커밋의 테스트 본문이 {}를 참조하지 않았다",
+                "은퇴 거부({}): 기준 커밋의 테스트 코드가 {}를 참조하지 않았다",
                 entry.finding,
                 symbol.label()
             ));
@@ -511,18 +502,242 @@ fn entry_problems(
     problems
 }
 
+fn test_entry_problems(
+    entry: &RetireEntry,
+    base_scan: &Scan,
+    indexes: (&CodeIndex, &CodeIndex),
+) -> Vec<String> {
+    if !base_scan.tests.contains_key(&entry.subject) {
+        return vec![format!(
+            "은퇴 거부({}): 기준 커밋에 그 테스트가 없다",
+            entry.finding
+        )];
+    }
+    symbol_problems(
+        entry,
+        base_scan.test_identifiers.get(&entry.subject),
+        base_scan,
+        indexes,
+    )
+}
+
+type Bindings = BTreeSet<(String, String)>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UseShape {
+    Exact(Bindings),
+    Ambiguous,
+}
+
+fn bind(prefix: &[String], ident: &syn::Ident, bound: Option<&syn::Ident>, found: &mut Bindings) {
+    let name = crate::rust_names::ident(ident);
+    let (path, implicit) = if name == "self" {
+        (
+            prefix.join("::"),
+            prefix.last().cloned().unwrap_or_else(String::new),
+        )
+    } else {
+        (
+            [prefix, std::slice::from_ref(&name)].concat().join("::"),
+            name,
+        )
+    };
+    let binding = bound.map_or(implicit, crate::rust_names::ident);
+    if binding != "_" {
+        found.insert((path, binding));
+    }
+}
+
+fn collect_bindings(
+    tree: &syn::UseTree,
+    prefix: &mut Vec<String>,
+    found: &mut Bindings,
+) -> UseShape {
+    match tree {
+        syn::UseTree::Path(step) => {
+            prefix.push(crate::rust_names::ident(&step.ident));
+            let shape = collect_bindings(&step.tree, prefix, found);
+            prefix.pop();
+            shape
+        }
+        syn::UseTree::Name(leaf) => {
+            bind(prefix, &leaf.ident, None, found);
+            UseShape::Exact(Bindings::new())
+        }
+        syn::UseTree::Rename(leaf) => {
+            bind(prefix, &leaf.ident, Some(&leaf.rename), found);
+            UseShape::Exact(Bindings::new())
+        }
+        syn::UseTree::Glob(_) => UseShape::Ambiguous,
+        syn::UseTree::Group(group) => {
+            for item in &group.items {
+                if collect_bindings(item, prefix, found) == UseShape::Ambiguous {
+                    return UseShape::Ambiguous;
+                }
+            }
+            UseShape::Exact(Bindings::new())
+        }
+    }
+}
+
+fn use_bindings(tree_text: &str) -> UseShape {
+    let Ok(tree) = syn::parse_str::<syn::UseTree>(tree_text) else {
+        return UseShape::Ambiguous;
+    };
+    let mut found = Bindings::new();
+    match collect_bindings(&tree, &mut Vec::new(), &mut found) {
+        UseShape::Exact(_) => UseShape::Exact(found),
+        UseShape::Ambiguous => UseShape::Ambiguous,
+    }
+}
+
+fn support_location(base_scan: &Scan, subject: &str) -> Option<(String, String, String)> {
+    base_scan.modules.iter().find_map(|(module, record)| {
+        record
+            .support
+            .keys()
+            .find(|(kind, name)| format!("{module}::{kind} {name}") == subject)
+            .map(|(kind, name)| (module.clone(), kind.clone(), name.clone()))
+    })
+}
+
+fn module_use_bindings(scan_of: &Scan, module: &str) -> UseShape {
+    let mut found = Bindings::new();
+    let Some(record) = scan_of.modules.get(module) else {
+        return UseShape::Exact(found);
+    };
+    for (kind, name) in record.support.keys() {
+        if kind != "use" {
+            continue;
+        }
+        match use_bindings(name) {
+            UseShape::Exact(bindings) => found.extend(bindings),
+            UseShape::Ambiguous => return UseShape::Ambiguous,
+        }
+    }
+    UseShape::Exact(found)
+}
+
+fn symbol_names(entry: &RetireEntry) -> BTreeSet<&str> {
+    entry
+        .symbols
+        .iter()
+        .filter_map(|listed| match listed {
+            SymbolEntry::Exact(symbol) => Some(symbol.name.as_str()),
+            SymbolEntry::Placeholder => None,
+        })
+        .collect()
+}
+
+fn use_line_problems(
+    entry: &RetireEntry,
+    tree: &str,
+    module: &str,
+    head_scan: &Scan,
+) -> Vec<String> {
+    let (UseShape::Exact(old), UseShape::Exact(now)) =
+        (use_bindings(tree), module_use_bindings(head_scan, module))
+    else {
+        return vec![format!(
+            "은퇴 거부({}): 글롭이거나 구문 분석할 수 없는 use 줄이라 판정이 애매하다",
+            entry.finding
+        )];
+    };
+    let deleted = symbol_names(entry);
+    let changed: Vec<String> = old
+        .difference(&now)
+        .filter(|(_, name)| !deleted.contains(name.as_str()))
+        .map(|(path, name)| format!("{path} as {name}"))
+        .collect();
+    if changed.is_empty() {
+        Vec::new()
+    } else {
+        vec![format!(
+            "은퇴 거부({}): use 줄에서 지운 제품 심볼이 아닌 이름이 빠지거나 바뀌었다: {}",
+            entry.finding,
+            changed.join(", ")
+        )]
+    }
+}
+
+fn support_entry_problems(
+    entry: &RetireEntry,
+    scans: (&Scan, &Scan),
+    indexes: (&CodeIndex, &CodeIndex),
+) -> Vec<String> {
+    let (base_scan, head_scan) = scans;
+    let Some((module, kind, name)) = support_location(base_scan, &entry.subject) else {
+        return vec![format!(
+            "은퇴 거부({}): 기준 커밋에 그 지원 코드가 없다",
+            entry.finding
+        )];
+    };
+    let mut problems = symbol_problems(
+        entry,
+        base_scan.support_identifiers.get(&entry.subject),
+        base_scan,
+        indexes,
+    );
+    if kind == "use" {
+        problems.extend(use_line_problems(entry, &name, &module, head_scan));
+    }
+    problems
+}
+
 pub(super) fn verify(bundle: &Bundle, before: &Files, current: &Files) -> Vec<String> {
-    if bundle.retire.is_empty() {
+    if bundle.retire.is_empty() && bundle.retire_support.is_empty() {
         return Vec::new();
     }
     let base_scan = scan(before);
+    let head_scan = scan(current);
     let base = CodeIndex::new(before);
     let head = CodeIndex::new(current);
-    bundle
+    let tests = bundle
         .retire
         .values()
-        .flat_map(|entry| entry_problems(entry, &base_scan, (&base, &head)))
-        .collect()
+        .flat_map(|entry| test_entry_problems(entry, &base_scan, (&base, &head)));
+    let support = bundle
+        .retire_support
+        .values()
+        .flat_map(|entry| support_entry_problems(entry, (&base_scan, &head_scan), (&base, &head)));
+    tests.chain(support).collect()
+}
+
+fn replacement_use_allowed(bundle: &Bundle, module: &str, shadow: &str, base_scan: &Scan) -> bool {
+    let prefix = format!("{module}::use ");
+    let Some(UseShape::Exact(introduced)) = shadow.strip_prefix(prefix.as_str()).map(use_bindings)
+    else {
+        return false;
+    };
+    let replaced: Vec<&RetireEntry> = bundle
+        .retire_support
+        .values()
+        .filter(|entry| entry.subject.starts_with(&prefix))
+        .collect();
+    let mut old = Bindings::new();
+    let mut deleted = BTreeSet::new();
+    for entry in &replaced {
+        let Some(UseShape::Exact(bindings)) = entry.subject.strip_prefix(&prefix).map(use_bindings)
+        else {
+            return false;
+        };
+        old.extend(bindings);
+        deleted.extend(symbol_names(entry));
+    }
+    let old_names: BTreeSet<&str> = old.iter().map(|(_, name)| name.as_str()).collect();
+    let existing = base_scan
+        .modules
+        .get(module)
+        .map(|record| &record.identifiers);
+    !replaced.is_empty()
+        && introduced.iter().all(|(path, name)| {
+            name.is_ascii()
+                && if old_names.contains(name.as_str()) {
+                    old.contains(&(path.clone(), name.clone())) && !deleted.contains(name.as_str())
+                } else {
+                    !existing.is_some_and(|names| names.contains(name))
+                }
+        })
 }
 
 fn integration_binaries(files: &Files) -> BTreeSet<String> {
@@ -592,7 +807,7 @@ fn collateral_support_modules(
     let retired: BTreeSet<&str> = bundle
         .retire
         .values()
-        .map(|entry| entry.test.as_str())
+        .map(|entry| entry.subject.as_str())
         .collect();
     let integration = integration_binaries(before);
     removed_modules
@@ -607,13 +822,14 @@ pub(super) fn implicit_allowances(
     before: &Files,
     findings: &Findings,
 ) -> BTreeSet<String> {
-    if bundle.retire.is_empty() {
+    if bundle.retire.is_empty() && bundle.retire_support.is_empty() {
         return BTreeSet::new();
     }
+    let base_scan = scan(before);
     let retired: BTreeSet<&str> = bundle
         .retire
         .values()
-        .map(|entry| entry.test.as_str())
+        .map(|entry| entry.subject.as_str())
         .collect();
     let collateral = collateral_support_modules(bundle, before, findings);
     findings
@@ -625,11 +841,13 @@ pub(super) fn implicit_allowances(
                 current: listed,
             } => expected.saturating_sub(*listed) <= bundle.retire.len(),
             Rule::SupportRemoved(_) => collateral.contains(&finding.path),
+            Rule::Shadowing(shadow) => {
+                replacement_use_allowed(bundle, &finding.path, shadow, &base_scan)
+            }
             Rule::Removed(_)
             | Rule::Modified(_)
             | Rule::Unreachable(_)
-            | Rule::SupportModified(_)
-            | Rule::Shadowing(_) => false,
+            | Rule::SupportModified(_) => false,
         })
         .map(|finding| finding.rule.to_string())
         .collect()

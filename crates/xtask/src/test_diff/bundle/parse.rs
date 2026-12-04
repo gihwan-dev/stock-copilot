@@ -10,8 +10,10 @@ pub(super) const DRAFT_REASON: &str = "승인 사유를 적는다";
 pub(super) const RETIRE_DRAFT_REASON: &str = "은퇴 사유를 적는다";
 pub(super) const RETIRE_DRAFT_SYMBOL: &str = "제품 심볼을 적는다";
 pub(super) const RETIRED_PREFIX: &str = "test-diff:removed:";
+pub(super) const RETIRED_SUPPORT_PREFIX: &str = "test-diff:support-removed:";
 pub(super) const DELETED_AFTER: &str = "deleted";
 const RETIRE_KEY: &str = "retire";
+const RETIRE_SUPPORT_KEY: &str = "retire_support";
 const RETIRE_KEYS: [&str; 3] = ["finding", "symbols", "reason"];
 const PLACEHOLDER_REASONS: [&str; 9] = [
     DRAFT_REASON,
@@ -72,7 +74,7 @@ pub(super) enum SymbolEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RetireEntry {
     pub(super) finding: String,
-    pub(super) test: String,
+    pub(super) subject: String,
     pub(super) symbols: Vec<SymbolEntry>,
     pub(super) reason: String,
 }
@@ -86,19 +88,43 @@ pub(super) struct Bundle {
     pub(super) findings: BTreeSet<String>,
     pub(super) files: BTreeMap<String, FileEntry>,
     pub(super) retire: BTreeMap<String, RetireEntry>,
+    pub(super) retire_support: BTreeMap<String, RetireEntry>,
 }
+
+#[derive(Debug, Clone, Copy)]
+struct RetireSection {
+    key: &'static str,
+    prefix: &'static str,
+    subject: &'static str,
+}
+
+const TEST_SECTION: RetireSection = RetireSection {
+    key: RETIRE_KEY,
+    prefix: RETIRED_PREFIX,
+    subject: "테스트 ID",
+};
+
+const SUPPORT_SECTION: RetireSection = RetireSection {
+    key: RETIRE_SUPPORT_KEY,
+    prefix: RETIRED_SUPPORT_PREFIX,
+    subject: "지원 코드 ID",
+};
 
 impl Bundle {
     pub(super) fn approved_findings(&self) -> BTreeSet<String> {
         self.findings
             .iter()
             .chain(self.retire.keys())
+            .chain(self.retire_support.keys())
             .cloned()
             .collect()
     }
 
     pub(super) fn approved_count(&self) -> usize {
-        self.findings.len().saturating_add(self.retire.len())
+        self.findings
+            .len()
+            .saturating_add(self.retire.len())
+            .saturating_add(self.retire_support.len())
     }
 }
 
@@ -274,38 +300,46 @@ fn parse_symbol(label: &str, text: &str) -> Result<SymbolEntry, String> {
     }))
 }
 
-fn parse_retire_row(label: &str, row: &toml::Table) -> Result<RetireEntry, String> {
-    if RETIRE_KEYS.iter().any(|key| !row.contains_key(*key))
-        || row.keys().any(|key| !RETIRE_KEYS.contains(&key.as_str()))
+fn parse_retire_row(
+    label: &str,
+    row: &toml::Table,
+    section: RetireSection,
+) -> Result<RetireEntry, String> {
+    let key = section.key;
+    if RETIRE_KEYS.iter().any(|field| !row.contains_key(*field))
+        || row
+            .keys()
+            .any(|field| !RETIRE_KEYS.contains(&field.as_str()))
     {
-        return Err(format!("{label}: retire 필드가 다르다"));
+        return Err(format!("{label}: {key} 필드가 다르다"));
     }
     let finding = require_text(row, label, "finding")?;
-    let retired_test = finding
-        .strip_prefix(RETIRED_PREFIX)
+    let subject = finding
+        .strip_prefix(section.prefix)
         .filter(|rest| !rest.trim().is_empty() && rest.trim() == *rest)
         .filter(|_| !finding.contains('*') && !finding.contains('\n') && !finding.contains('\r'))
         .ok_or_else(|| {
             format!(
-                "{label}: retire finding은 {RETIRED_PREFIX}<테스트 ID> 한 건이어야 한다: {finding}"
+                "{label}: {key} finding은 {}<{}> 한 건이어야 한다: {finding}",
+                section.prefix, section.subject
             )
         })?;
     let reason = require_text(row, label, "reason")?;
     if placeholder_reason(reason) {
         return Err(format!(
-            "{label}: retire 사유가 자리표시이거나 너무 짧다: {finding}"
+            "{label}: {key} 사유가 자리표시이거나 너무 짧다: {finding}"
         ));
     }
     let entries = row
         .get("symbols")
         .and_then(toml::Value::as_array)
         .filter(|entries| !entries.is_empty())
-        .ok_or_else(|| format!("{label}: retire symbols가 비어 있다: {finding}"))?;
+        .ok_or_else(|| format!("{label}: {key} symbols가 비어 있다: {finding}"))?;
     let mut symbols = Vec::new();
     for entry in entries {
         let text = entry
             .as_str()
-            .ok_or_else(|| format!("{label}: retire symbols 항목은 문자열이어야 한다"))?;
+            .ok_or_else(|| format!("{label}: {key} symbols 항목은 문자열이어야 한다"))?;
         let symbol = parse_symbol(label, text)?;
         if symbols.contains(&symbol) {
             return Err(format!("{label}: 중복 심볼이다: {text}"));
@@ -314,28 +348,33 @@ fn parse_retire_row(label: &str, row: &toml::Table) -> Result<RetireEntry, Strin
     }
     Ok(RetireEntry {
         finding: String::from(finding),
-        test: String::from(retired_test),
+        subject: String::from(subject),
         symbols,
         reason: String::from(reason),
     })
 }
 
-fn parse_retire(table: &toml::Table, label: &str) -> Result<BTreeMap<String, RetireEntry>, String> {
-    let Some(value) = table.get(RETIRE_KEY) else {
+fn parse_retire(
+    table: &toml::Table,
+    label: &str,
+    section: RetireSection,
+) -> Result<BTreeMap<String, RetireEntry>, String> {
+    let key = section.key;
+    let Some(value) = table.get(key) else {
         return Ok(BTreeMap::new());
     };
     let entries = value
         .as_array()
         .filter(|entries| !entries.is_empty())
-        .ok_or_else(|| format!("{label}: retire 목록이 비어 있거나 표 배열이 아니다"))?;
+        .ok_or_else(|| format!("{label}: {key} 목록이 비어 있거나 표 배열이 아니다"))?;
     let mut result = BTreeMap::new();
     for entry in entries {
         let row = entry
             .as_table()
-            .ok_or_else(|| format!("{label}: retire 항목이 표가 아니다"))?;
-        let parsed = parse_retire_row(label, row)?;
+            .ok_or_else(|| format!("{label}: {key} 항목이 표가 아니다"))?;
+        let parsed = parse_retire_row(label, row, section)?;
         if result.contains_key(&parsed.finding) {
-            return Err(format!("{label}: 중복 retire 항목이다: {}", parsed.finding));
+            return Err(format!("{label}: 중복 {key} 항목이다: {}", parsed.finding));
         }
         result.insert(parsed.finding.clone(), parsed);
     }
@@ -356,6 +395,31 @@ fn expected_task_from_path(path: &str) -> Option<&str> {
         .filter(|stem| valid_task(stem))
 }
 
+type Approvals = (
+    BTreeMap<String, RetireEntry>,
+    BTreeMap<String, RetireEntry>,
+    BTreeSet<String>,
+);
+
+fn parse_approvals(table: &toml::Table, label: &str) -> Result<Approvals, String> {
+    let retire = parse_retire(table, label, TEST_SECTION)?;
+    let retire_support = parse_retire(table, label, SUPPORT_SECTION)?;
+    let findings = parse_findings(
+        table,
+        label,
+        retire.len().saturating_add(retire_support.len()),
+    )?;
+    if let Some(overlap) = findings
+        .iter()
+        .find(|finding| retire.contains_key(*finding) || retire_support.contains_key(*finding))
+    {
+        return Err(format!(
+            "{label}: findings와 retire에 같은 지적이 있다: {overlap}"
+        ));
+    }
+    Ok((retire, retire_support, findings))
+}
+
 pub(super) fn parse(label: &str, contents: &str) -> Result<Bundle, String> {
     let table: toml::Table = contents
         .parse()
@@ -365,6 +429,7 @@ pub(super) fn parse(label: &str, contents: &str) -> Result<Bundle, String> {
             !BASE_KEYS.contains(&key.as_str())
                 && !TARGET_KEYS.contains(&key.as_str())
                 && key != RETIRE_KEY
+                && key != RETIRE_SUPPORT_KEY
         })
     {
         return Err(format!("{label}: 묶음 필드가 다르다"));
@@ -393,16 +458,7 @@ pub(super) fn parse(label: &str, contents: &str) -> Result<Bundle, String> {
             "{label}: 초안 기본 reason(\"{DRAFT_REASON}\")을 실제 승인 사유로 바꿔야 한다"
         ));
     }
-    let retire = parse_retire(&table, label)?;
-    let findings = parse_findings(&table, label, retire.len())?;
-    if let Some(overlap) = findings
-        .iter()
-        .find(|finding| retire.contains_key(*finding))
-    {
-        return Err(format!(
-            "{label}: findings와 retire에 같은 지적이 있다: {overlap}"
-        ));
-    }
+    let (retire, retire_support, findings) = parse_approvals(&table, label)?;
     let files = parse_files(&table, label)?;
     Ok(Bundle {
         task: String::from(task),
@@ -412,11 +468,27 @@ pub(super) fn parse(label: &str, contents: &str) -> Result<Bundle, String> {
         findings,
         files,
         retire,
+        retire_support,
     })
 }
 
 fn quote_toml(value: &str) -> String {
     toml::Value::String(String::from(value)).to_string()
+}
+
+fn render_retire(output: &mut String, key: &str, entry: &RetireEntry) -> std::fmt::Result {
+    writeln!(output, "\n[[{key}]]")?;
+    writeln!(output, "finding = {}", quote_toml(&entry.finding))?;
+    writeln!(output, "symbols = [")?;
+    for symbol in &entry.symbols {
+        let text = match symbol {
+            SymbolEntry::Exact(exact) => exact.label(),
+            SymbolEntry::Placeholder => String::from(RETIRE_DRAFT_SYMBOL),
+        };
+        writeln!(output, "  {},", quote_toml(&text))?;
+    }
+    writeln!(output, "]")?;
+    writeln!(output, "reason = {}", quote_toml(&entry.reason))
 }
 
 pub(super) fn render(bundle: &Bundle) -> Result<String, String> {
@@ -451,21 +523,13 @@ pub(super) fn render(bundle: &Bundle) -> Result<String, String> {
         writeln!(output, "after_sha256 = {}", quote_toml(after))
             .map_err(|error| error.to_string())?;
     }
-    for entry in bundle.retire.values() {
-        writeln!(output, "\n[[retire]]").map_err(|error| error.to_string())?;
-        writeln!(output, "finding = {}", quote_toml(&entry.finding))
-            .map_err(|error| error.to_string())?;
-        writeln!(output, "symbols = [").map_err(|error| error.to_string())?;
-        for symbol in &entry.symbols {
-            let text = match symbol {
-                SymbolEntry::Exact(exact) => exact.label(),
-                SymbolEntry::Placeholder => String::from(RETIRE_DRAFT_SYMBOL),
-            };
-            writeln!(output, "  {},", quote_toml(&text)).map_err(|error| error.to_string())?;
+    for (key, entries) in [
+        (RETIRE_KEY, &bundle.retire),
+        (RETIRE_SUPPORT_KEY, &bundle.retire_support),
+    ] {
+        for entry in entries.values() {
+            render_retire(&mut output, key, entry).map_err(|error| error.to_string())?;
         }
-        writeln!(output, "]").map_err(|error| error.to_string())?;
-        writeln!(output, "reason = {}", quote_toml(&entry.reason))
-            .map_err(|error| error.to_string())?;
     }
     Ok(output)
 }

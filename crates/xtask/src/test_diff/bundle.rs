@@ -607,7 +607,10 @@ fn disallowed_findings(
         .iter()
         .map(|finding| (finding.rule.to_string(), approvable_rule(&finding.rule)))
         .filter(|(name, approvable)| {
-            !approvable && !implicit.contains(name) && !bundle.retire.contains_key(name)
+            !approvable
+                && !implicit.contains(name)
+                && !bundle.retire.contains_key(name)
+                && !bundle.retire_support.contains_key(name)
         })
         .map(|(name, _)| name)
         .collect()

@@ -221,6 +221,11 @@ fn extend_scan(target: &mut Scan, part: &Scan) {
             .iter()
             .map(|(key, value)| (key.clone(), value.clone())),
     );
+    target.support_identifiers.extend(
+        part.support_identifiers
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
     target.test_identifiers.extend(
         part.test_identifiers
             .iter()
