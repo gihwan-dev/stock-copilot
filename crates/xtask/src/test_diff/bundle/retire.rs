@@ -378,12 +378,6 @@ impl CodeIndex {
     }
 }
 
-fn module_of_test(test: &str) -> Option<String> {
-    let (binary, path) = test.split_once(' ')?;
-    let module = path.rsplit_once("::").map_or("", |(module, _)| module);
-    Some(format!("{binary} {module}"))
-}
-
 fn defines(code: &FileCode, name: &str) -> bool {
     match code {
         FileCode::Parsed { definitions, .. } => definitions.contains(name),
@@ -531,55 +525,86 @@ pub(super) fn verify(bundle: &Bundle, before: &Files, current: &Files) -> Vec<St
         .collect()
 }
 
+fn integration_binaries(files: &Files) -> BTreeSet<String> {
+    crate_roots(files)
+        .into_iter()
+        .filter(|root| integration_file(files, &root.file))
+        .map(|root| root.binary)
+        .collect()
+}
+
+fn test_under(test: &str, binary: &str, prefix: &str) -> bool {
+    test.split_once(' ').is_some_and(|(owner, path)| {
+        owner == binary && (prefix.is_empty() || path.starts_with(&format!("{prefix}::")))
+    })
+}
+
+fn support_scope_retired(
+    module: &str,
+    base_tests: &BTreeSet<&str>,
+    retired: &BTreeSet<&str>,
+    integration: &BTreeSet<String>,
+) -> bool {
+    let Some((binary, path)) = module.split_once(' ') else {
+        return false;
+    };
+    let segments: Vec<&str> = path.split("::").filter(|part| !part.is_empty()).collect();
+    let lowest = usize::from(!integration.contains(binary));
+    for depth in (lowest..=segments.len()).rev() {
+        let prefix = segments
+            .get(..depth)
+            .map_or_else(String::new, |parts| parts.join("::"));
+        let scoped: Vec<&&str> = base_tests
+            .iter()
+            .filter(|test| test_under(test, binary, &prefix))
+            .collect();
+        if !scoped.is_empty() {
+            return scoped.iter().all(|test| retired.contains(**test));
+        }
+    }
+    false
+}
+
 fn collateral_support_modules(
     bundle: &Bundle,
     before: &Files,
-    current: &Files,
     findings: &Findings,
 ) -> BTreeSet<String> {
-    if !findings.iter().any(|finding| match finding.rule {
-        Rule::SupportRemoved(_) => true,
-        Rule::Removed(_)
-        | Rule::Modified(_)
-        | Rule::NotListed(_)
-        | Rule::CountDecreased { .. }
-        | Rule::Unreachable(_)
-        | Rule::SupportModified(_)
-        | Rule::Shadowing(_) => false,
-    }) {
+    let removed_modules: BTreeSet<&str> = findings
+        .iter()
+        .filter(|finding| match finding.rule {
+            Rule::SupportRemoved(_) => true,
+            Rule::Removed(_)
+            | Rule::Modified(_)
+            | Rule::NotListed(_)
+            | Rule::CountDecreased { .. }
+            | Rule::Unreachable(_)
+            | Rule::SupportModified(_)
+            | Rule::Shadowing(_) => false,
+        })
+        .map(|finding| finding.path.as_str())
+        .collect();
+    if removed_modules.is_empty() {
         return BTreeSet::new();
     }
     let base_scan = scan(before);
-    let head_scan = scan(current);
+    let base_tests: BTreeSet<&str> = base_scan.tests.keys().map(String::as_str).collect();
     let retired: BTreeSet<&str> = bundle
         .retire
         .values()
         .map(|entry| entry.test.as_str())
         .collect();
-    let mut tests_by_module: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    for test in base_scan.tests.keys() {
-        if let Some(module) = module_of_test(test) {
-            tests_by_module
-                .entry(module)
-                .or_default()
-                .push(test.as_str());
-        }
-    }
-    tests_by_module
+    let integration = integration_binaries(before);
+    removed_modules
         .into_iter()
-        .filter(|(module, tests)| {
-            !head_scan.modules.contains_key(module)
-                && !tests.is_empty()
-                && tests.iter().all(|test| retired.contains(test))
-        })
-        .map(|(module, _)| module)
+        .filter(|module| support_scope_retired(module, &base_tests, &retired, &integration))
+        .map(String::from)
         .collect()
 }
 
 pub(super) fn implicit_allowances(
     bundle: &Bundle,
     before: &Files,
-    current: &Files,
     findings: &Findings,
 ) -> BTreeSet<String> {
     if bundle.retire.is_empty() {
@@ -590,7 +615,7 @@ pub(super) fn implicit_allowances(
         .values()
         .map(|entry| entry.test.as_str())
         .collect();
-    let collateral = collateral_support_modules(bundle, before, current, findings);
+    let collateral = collateral_support_modules(bundle, before, findings);
     findings
         .iter()
         .filter(|finding| match &finding.rule {

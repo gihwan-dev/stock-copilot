@@ -636,7 +636,7 @@ fn compare_findings_and_files(
 ) -> Vec<String> {
     let (before, current) = files;
     let mut problems = Vec::new();
-    let implicit = retire::implicit_allowances(bundle, before, current, actual_findings);
+    let implicit = retire::implicit_allowances(bundle, before, actual_findings);
     let disallowed = disallowed_findings(bundle, actual_findings, &implicit);
     if !disallowed.is_empty() {
         problems.push(format!("승인 불가 지적 종류: {}", disallowed.join(", ")));

@@ -301,7 +301,7 @@ pub(crate) fn draft_bundle_with(
         files: BTreeMap::new(),
         retire,
     };
-    let implicit = implicit_allowances(&bundle, &before, &after, &findings);
+    let implicit = implicit_allowances(&bundle, &before, &findings);
     let disallowed: Vec<String> = findings
         .iter()
         .map(|item| item.rule.to_string())
