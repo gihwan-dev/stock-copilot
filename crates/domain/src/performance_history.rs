@@ -143,6 +143,25 @@ fn window_ledger(
     }
 }
 
+fn anchored_balances(
+    now: Money,
+    total: Money,
+    through_end: Money,
+    before_start: Money,
+) -> Result<(Money, Money), crate::MoneyError> {
+    let ending = total
+        .checked_sub(&through_end)
+        .and_then(|later| now.checked_sub(&later));
+    let inside = through_end.checked_sub(&before_start);
+    ending
+        .and_then(|value| inside.map(|flows| (value, flows)))
+        .and_then(opening_balance)
+}
+
+fn opening_balance((ending, flows): (Money, Money)) -> Result<(Money, Money), crate::MoneyError> {
+    ending.checked_sub(&flows).map(|opening| (opening, ending))
+}
+
 pub fn anchored_window_ledger(
     rows: &SettledRowSet,
     window: SettlementWindow,
@@ -157,16 +176,12 @@ pub fn anchored_window_ledger(
         return Err(CashUnavailable::CurrencyMismatch);
     }
     let total = settled_cash_total(rows, currency)?;
-    let through_end = settled_cash_through(rows, currency, window.to())?;
-    let before_start =
-        settled_cash_through(rows, currency, window.from().inspection_predecessor())?;
-    let arithmetic = CashUnavailable::Arithmetic;
-    let ending = now
-        .checked_sub(&total.checked_sub(&through_end).map_err(arithmetic)?)
-        .map_err(arithmetic)?;
-    let opening = ending
-        .checked_sub(&through_end.checked_sub(&before_start).map_err(arithmetic)?)
-        .map_err(arithmetic)?;
+    let before_start = settled_cash_through(rows, currency, window.from().inspection_predecessor());
+    let (opening, ending) = settled_cash_through(rows, currency, window.to())
+        .and_then(|through_end| before_start.map(|start| (through_end, start)))
+        .and_then(|(through_end, start)| {
+            anchored_balances(now, total, through_end, start).map_err(CashUnavailable::Arithmetic)
+        })?;
     let anchor = if total == now {
         CashAnchor::ReportedMatches
     } else {
@@ -266,17 +281,20 @@ pub fn recompute_window_day(
         ValuationSnapshot::recalculate(&day.calendar, rows, histories, Some(pair), observation)?;
     let mut evidence = Vec::new();
     for position in first.positions() {
-        if position.value()?.amount().as_decimal().is_zero() {
-            continue;
+        let priced = position.value().and_then(|value| {
+            if value.amount().as_decimal().is_zero() {
+                return Ok(None);
+            }
+            histories
+                .iter()
+                .find(|history| history.identity().instrument() == position.instrument())
+                .ok_or(SnapshotError::MissingHistory)
+                .and_then(|history| day_price_evidence(day.calendar, history, at))
+                .map(Some)
+        })?;
+        if let Some(found) = priced {
+            evidence.push((position.instrument().clone(), found));
         }
-        let history = histories
-            .iter()
-            .find(|history| history.identity().instrument() == position.instrument())
-            .ok_or(SnapshotError::MissingHistory)?;
-        evidence.push((
-            position.instrument().clone(),
-            day_price_evidence(day.calendar, history, at)?,
-        ));
     }
     let input = ValuationRecomputeInput::new(
         &day.calendar,
@@ -298,19 +316,23 @@ fn dollar_share(
     snapshot: &ValuationSnapshot,
     rate: FxRate,
 ) -> Result<crate::performance_arithmetic::ShareSize, SnapshotError> {
-    let dollars = snapshot.account_value(Currency::Usd)?.amount().as_decimal();
     let total = snapshot
-        .account_krw_value()?
-        .clone()
-        .into_parts()
-        .0
-        .amount()
-        .as_decimal();
-    Ok(crate::performance_arithmetic::converted_share(
-        Number::new(dollars),
-        Number::new(rate.quote_per_base().as_money().amount().as_decimal()),
-        Number::new(total),
-    ))
+        .account_krw_value()
+        .map(|value| value.clone().into_parts().0.amount().as_decimal());
+    snapshot
+        .account_value(Currency::Usd)
+        .and_then(|dollars| total.map(|krw| (dollars.amount().as_decimal(), krw)))
+        .map(|(dollars, krw)| {
+            crate::performance_arithmetic::converted_share(
+                Number::new(dollars),
+                Number::new(rate.quote_per_base().as_money().amount().as_decimal()),
+                Number::new(krw),
+            )
+        })
+}
+
+fn carry((rate, interval): (FxRate, crate::TimeInterval)) -> Option<FxRate> {
+    rate.carried_to(interval)
 }
 
 pub fn recompute_window_day_with_fallback(
@@ -326,19 +348,21 @@ pub fn recompute_window_day_with_fallback(
         Err(other) => return Err(other),
     };
     let at = valuation_time(day.calendar.dates().date(Currency::Krw));
-    let carried = fallback.and_then(|rate| {
-        let until = at.checked_add(crate::TimeSpan::DAY).ok()?;
-        rate.carried_to(crate::TimeInterval::try_new(at, until).ok()?)
-    });
-    let Some(rate) = carried else {
+    let next_day = at
+        .checked_add(crate::TimeSpan::DAY)
+        .ok()
+        .and_then(|until| crate::TimeInterval::try_new(at, until).ok());
+    let Some(rate) = fallback.zip(next_day).and_then(carry) else {
         return Err(original);
     };
     let retried = WindowDay {
         calendar: day.calendar,
         fx: Some(rate),
     };
-    let snapshot = recompute_window_day(&retried, rows, histories, ledgers, recorded_at)?;
-    match dollar_share(&snapshot, rate)? {
+    let (snapshot, share) =
+        recompute_window_day(&retried, rows, histories, ledgers, recorded_at)
+            .and_then(|snapshot| dollar_share(&snapshot, rate).map(|share| (snapshot, share)))?;
+    match share {
         crate::performance_arithmetic::ShareSize::Tiny => {
             Ok((snapshot, DayFx::StaleWithSmallDollarShare))
         }
@@ -348,31 +372,55 @@ pub fn recompute_window_day_with_fallback(
 
 #[must_use]
 pub fn performance_max_drawdown(performance: &Performance) -> RiskMetric {
-    if performance.returns.is_empty() {
-        return RiskMetric::InsufficientSamples;
-    }
-    match drawdown(&performance.returns) {
-        Ok(value) => RiskMetric::Value(value),
-        Err(cause) => RiskMetric::Unavailable(cause),
-    }
+    (!performance.returns.is_empty())
+        .then(|| drawdown(&performance.returns))
+        .map_or(RiskMetric::InsufficientSamples, |measured| {
+            measured.map_or_else(RiskMetric::Unavailable, RiskMetric::Value)
+        })
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Drawdown {
+    wealth: Number,
+    peak: Number,
+    worst: Number,
+}
+
+fn deepen(state: Drawdown, value: &PerformanceValue) -> Result<Drawdown, PerformanceError> {
+    let one = Number::new(Decimal::ONE);
+    one.add(value.number())
+        .and_then(|growth| state.wealth.mul(growth))
+        .and_then(|wealth| {
+            let peak = if wealth > state.peak {
+                wealth
+            } else {
+                state.peak
+            };
+            wealth.div(peak).map(|ratio| (wealth, peak, ratio))
+        })
+        .and_then(|(wealth, peak, ratio)| ratio.sub(one).map(|current| (wealth, peak, current)))
+        .map(|(wealth, peak, current)| Drawdown {
+            wealth,
+            peak,
+            worst: if current < state.worst {
+                current
+            } else {
+                state.worst
+            },
+        })
 }
 
 fn drawdown(returns: &[PerformanceValue]) -> Result<PerformanceValue, PerformanceError> {
     let one = Number::new(Decimal::ONE);
-    let mut wealth = one;
-    let mut peak = one;
-    let mut worst = Number::new(Decimal::ZERO);
-    for value in returns {
-        wealth = wealth.mul(one.add(value.number())?)?;
-        if wealth > peak {
-            peak = wealth;
-        }
-        let current = wealth.div(peak)?.sub(one)?;
-        if current < worst {
-            worst = current;
-        }
-    }
-    Ok(PerformanceValue::from_number(worst))
+    let start = Drawdown {
+        wealth: one,
+        peak: one,
+        worst: Number::new(Decimal::ZERO),
+    };
+    returns
+        .iter()
+        .try_fold(start, deepen)
+        .map(|state| PerformanceValue::from_number(state.worst))
 }
 
 #[cfg(test)]

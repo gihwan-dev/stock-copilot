@@ -520,7 +520,7 @@ mod quote_tests {
         assert!(!payload.contains("6:quotes1:"), "{payload}");
         assert!(payload.ends_with("27:이 종목 어때? 6:quotes"), "{payload}");
         let decoded = decode_entry(&payload).expect("decode");
-        assert!(decoded.quotes().items().is_empty());
+        assert_eq!(decoded.quotes().items().len(), 0);
         assert_eq!(decoded, entry);
     }
 

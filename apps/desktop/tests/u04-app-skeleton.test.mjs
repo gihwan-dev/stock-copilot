@@ -59,21 +59,42 @@ test("U04 App boots with mockCommands, renders ready and error states without re
     await w.waitFor(() =>
       assert.ok(first.view.getByRole("heading", { name: "브리핑" })),
     );
-    destination("채팅").focus();
+    assert.equal(navigation.queryByRole("button", { name: "채팅" }), null);
+    const assistant = () =>
+      w.within(first.view.getByRole("complementary", { name: "AI 채팅" }));
+    const launcher = () =>
+      first.view.container.querySelector("[data-chat-launcher]");
+    const named = assistant().getAllByRole("button", {
+      name: "채팅",
+      exact: true,
+    });
+    assert.equal(named.length, 1);
+    assert.ok(named[0] === launcher());
+    launcher().focus();
     await w.user.keyboard("{Enter}");
     await w.waitFor(() =>
-      assert.ok(first.view.getByText("무엇이든 물어보세요")),
+      assert.ok(assistant().getByText("무엇이든 물어보세요")),
     );
+    assert.equal(first.view.container.querySelectorAll("textarea").length, 1);
+    assert.ok(assistant().getByRole("textbox", { name: "메시지" }));
     assert.equal(
       first.view.container.querySelectorAll("main textarea").length,
-      1,
+      0,
     );
-    assert.equal(destination("채팅").getAttribute("aria-pressed"), "true");
+    assert.equal(launcher(), null);
+    assert.equal(destination("브리핑").getAttribute("aria-pressed"), "true");
     w.click(destination("대시보드"));
     await w.waitFor(() =>
       assert.ok(first.view.getByRole("heading", { name: "내 현황" })),
     );
-    assert.equal(first.view.container.querySelector("textarea"), null);
+    assert.equal(first.view.container.querySelectorAll("textarea").length, 1);
+    assert.ok(assistant().getByRole("textbox", { name: "메시지" }));
+    assert.equal(
+      first.view.container.querySelectorAll("main textarea").length,
+      0,
+    );
+    w.click(assistant().getByRole("button", { name: "채팅 작게 접기" }));
+    await w.waitFor(() => assert.ok(launcher()));
     const queryState = first.client.getQueryState(["app-version"]);
     assert.equal(queryState.status, "success");
     assert.equal(queryState.data.kind, "ok");

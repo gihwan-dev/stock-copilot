@@ -623,19 +623,20 @@ impl Calibration {
                 ConservativeCalibration(evidence(original)),
             ),
             CalibrationReadiness::MinimumReached => {
-                match shrunk_toward_base(
+                let conservative = CalibratedProbability::InsufficientSamples(
+                    ConservativeCalibration(evidence(original)),
+                );
+                shrunk_toward_base(
                     table.selected_facts(),
                     original,
                     base,
                     CalibrationPriorStrength::DEFAULT,
-                ) {
-                    Some(calibrated) => CalibratedProbability::EligibleBeforeE91(
-                        EligibleCalibration(evidence(calibrated)),
-                    ),
-                    None => CalibratedProbability::InsufficientSamples(ConservativeCalibration(
-                        evidence(original),
-                    )),
-                }
+                )
+                .map_or(conservative, |calibrated| {
+                    CalibratedProbability::EligibleBeforeE91(EligibleCalibration(evidence(
+                        calibrated,
+                    )))
+                })
             }
         }
     }
@@ -666,6 +667,10 @@ fn number(probability: Probability) -> CalibrationNumber {
     CalibrationNumber::new(probability.as_decimal())
 }
 
+fn probability_of(value: CalibrationNumber) -> Option<Probability> {
+    Probability::try_new(value.as_decimal()).ok()
+}
+
 #[must_use]
 pub fn shrunk_toward_base(
     facts: &[CalibrationFact],
@@ -680,13 +685,13 @@ pub fn shrunk_toward_base(
             observed: observed(fact.outcome),
         })
         .collect();
-    let value = recalibrated(
+    recalibrated(
         &samples,
         number(probability),
         CalibrationNumber::new(base.as_decimal()),
         CalibrationNumber::new(Decimal::from(strength.0)),
-    )?;
-    Probability::try_new(value.as_decimal()).ok()
+    )
+    .and_then(probability_of)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -714,10 +719,12 @@ pub fn brier_comparison(
         CalibratedProbability::EligibleBeforeE91(value) => value.evidence(),
     };
     let hit = observed(outcome);
-    Some(BrierComparison {
-        before: BrierScore(squared_error(number(evidence.original), hit)?),
-        after: BrierScore(squared_error(number(evidence.probability), hit)?),
-    })
+    squared_error(number(evidence.original), hit)
+        .zip(squared_error(number(evidence.probability), hit))
+        .map(|(before, after)| BrierComparison {
+            before: BrierScore(before),
+            after: BrierScore(after),
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -730,12 +737,16 @@ pub struct BrierTally {
 impl BrierTally {
     #[must_use]
     pub fn with(self, comparison: BrierComparison) -> Option<Self> {
-        Some(Self {
-            count: sum(self.count, CalibrationNumber::ONE)?,
-            before: sum(self.before, comparison.before.0)?,
-            after: sum(self.after, comparison.after.0)?,
-            judged: CalibrationCount(self.judged.0.checked_add(1)?),
-        })
+        sum(self.count, CalibrationNumber::ONE)
+            .zip(sum(self.before, comparison.before.0))
+            .zip(sum(self.after, comparison.after.0))
+            .zip(self.judged.0.checked_add(1))
+            .map(|(((count, before), after), judged)| Self {
+                count,
+                before,
+                after,
+                judged: CalibrationCount(judged),
+            })
     }
     #[must_use]
     pub const fn judgment_count(&self) -> &CalibrationCount {
@@ -746,10 +757,12 @@ impl BrierTally {
         if self.judged.0 == 0 {
             return None;
         }
-        Some(BrierComparison {
-            before: BrierScore(average(self.before, self.count)?),
-            after: BrierScore(average(self.after, self.count)?),
-        })
+        average(self.before, self.count)
+            .zip(average(self.after, self.count))
+            .map(|(before, after)| BrierComparison {
+                before: BrierScore(before),
+                after: BrierScore(after),
+            })
     }
 }
 fn selection_order(left: &CalibrationFact, right: &CalibrationFact) -> std::cmp::Ordering {
@@ -1350,6 +1363,23 @@ mod e91_tests {
     use proptest::test_runner::{Config, TestRunner};
     use rust_decimal::Decimal;
 
+    #[derive(Debug, PartialEq, Eq)]
+    enum Readiness {
+        Conservative,
+        Eligible,
+    }
+
+    fn readiness(value: &CalibratedProbability) -> (Readiness, &super::CalibrationEvidence) {
+        match value {
+            CalibratedProbability::InsufficientSamples(inner) => {
+                (Readiness::Conservative, inner.evidence())
+            }
+            CalibratedProbability::EligibleBeforeE91(inner) => {
+                (Readiness::Eligible, inner.evidence())
+            }
+        }
+    }
+
     fn at(seconds: i64) -> Timestamp {
         Timestamp::from_parts(
             UnixSeconds::new(seconds),
@@ -1471,33 +1501,24 @@ mod e91_tests {
             .expect("표")
             .calibrate(&key(), ai(70), base(30))
             .expect("조합");
-        match &conservative {
-            CalibratedProbability::InsufficientSamples(value) => {
-                assert_eq!(value.evidence().probability(), ai(70).into_probability());
-                assert_eq!(
-                    value.evidence().original_probability(),
-                    ai(70).into_probability()
-                );
-            }
-            CalibratedProbability::EligibleBeforeE91(_) => panic!("29건은 보수 운용"),
-        }
+        let (shape, evidence) = readiness(&conservative);
+        assert_eq!(shape, Readiness::Conservative, "29건은 보수 운용");
+        assert_eq!(evidence.probability(), ai(70).into_probability());
+        assert_eq!(evidence.original_probability(), ai(70).into_probability());
         let eligible = Calibration::try_new(key(), &identity_facts(10))
             .expect("표")
             .calibrate(&key(), ai(70), base(30))
             .expect("조합");
-        match &eligible {
-            CalibratedProbability::EligibleBeforeE91(value) => {
-                assert_eq!(
-                    value.evidence().original_probability(),
-                    ai(70).into_probability()
-                );
-                assert_ne!(
-                    value.evidence().probability(),
-                    value.evidence().original_probability()
-                );
-            }
-            CalibratedProbability::InsufficientSamples(_) => panic!("99건은 보정 대상"),
-        }
+        let (eligible_shape, eligible_evidence) = readiness(&eligible);
+        assert_eq!(eligible_shape, Readiness::Eligible, "99건은 보정 대상");
+        assert_eq!(
+            eligible_evidence.original_probability(),
+            ai(70).into_probability()
+        );
+        assert_ne!(
+            eligible_evidence.probability(),
+            eligible_evidence.original_probability()
+        );
     }
 
     #[test]
@@ -1508,11 +1529,9 @@ mod e91_tests {
             .expect("조합");
         let hit = brier_comparison(&eligible, CalibrationOutcome::Hit).expect("Brier");
         assert_eq!(hit.before.as_ratio().as_decimal(), Decimal::new(1, 2));
-        let calibrated = match &eligible {
-            CalibratedProbability::EligibleBeforeE91(value) => value.evidence().probability(),
-            CalibratedProbability::InsufficientSamples(_) => panic!("보정 대상"),
-        }
-        .as_decimal();
+        let (shape, evidence) = readiness(&eligible);
+        assert_eq!(shape, Readiness::Eligible, "보정 대상");
+        let calibrated = evidence.probability().as_decimal();
         assert_eq!(
             hit.after.as_ratio().as_decimal(),
             (Decimal::ONE - calibrated) * (Decimal::ONE - calibrated)

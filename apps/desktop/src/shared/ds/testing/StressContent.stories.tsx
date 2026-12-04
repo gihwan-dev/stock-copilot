@@ -27,6 +27,7 @@ import {
 import { Markdown } from "../Markdown";
 import { Text } from "../Text";
 import { chatInputStressWithDraft } from "../ChatInput";
+import { ConversationTreeExample } from "../ConversationTreeExample.stories";
 import { stressFixtures } from "./stress";
 
 type ContentStory = {
@@ -46,7 +47,8 @@ type ContentStory = {
     | "TimestampText"
     | "ChartNumber"
     | "Markdown"
-    | "ChatInput";
+    | "ChatInput"
+    | "ConversationTree";
   readonly render: (theme?: "light" | "dark") => ReactElement | null;
 };
 
@@ -90,6 +92,15 @@ const chatStress = chatInputStressWithDraft(
 const onSend = (): void => undefined;
 
 export const contentStressStories: readonly ContentStory[] = [
+  {
+    component: "ConversationTree",
+    render: (): ReactElement => (
+      <ConversationTreeExample
+        titles={stressFixtures.paragraphs}
+        suffix={stressFixtures.english}
+      />
+    ),
+  },
   ...(["LineChart", "AreaChart", "DonutChart", "Treemap"] as const).map(
     (component): ContentStory => {
       const Chart = { LineChart, AreaChart, DonutChart, Treemap }[component];

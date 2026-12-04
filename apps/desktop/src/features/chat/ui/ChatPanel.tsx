@@ -188,7 +188,7 @@ const Loading = (): ReactElement => (
   </Stack>
 );
 
-export const ChatSession = (props: Props): ReactElement => {
+const ChatSession = (props: Props): ReactElement => {
   const main = mainChatSession();
   const session =
     props.session ?? (main.kind === "ok" ? main.value : undefined);

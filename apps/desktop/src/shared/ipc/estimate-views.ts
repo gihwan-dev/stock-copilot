@@ -21,7 +21,7 @@ export type SignalSource = {
   readonly label: FreeText;
 };
 
-export type SignalSizing =
+type SignalSizing =
   | {
       readonly kind: "sized";
       readonly quantity: Quantity;
@@ -165,7 +165,7 @@ export type BriefingSourceView = {
   readonly observedAt?: Timestamp | undefined;
 };
 
-export type BriefingOutcome =
+type BriefingOutcome =
   | {
       readonly kind: "completed";
       readonly body: FreeText;
