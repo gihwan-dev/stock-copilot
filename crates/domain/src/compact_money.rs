@@ -1,4 +1,4 @@
-use crate::{Currency, DisplayDigits, Money};
+use crate::{Amount, Currency, DisplayDigits, Money};
 use rust_decimal::Decimal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -43,10 +43,7 @@ pub fn display_compact_money(money: &Money) -> CompactMoney {
         AmountScale::HundredMillion,
         AmountScale::Trillion,
     ] {
-        if digits.as_decimal().abs() < Decimal::from(10_000_i64) {
-            break;
-        }
-        let Some(shifted) = crate::money_display::shifted_to_one_decimal(value, larger) else {
+        let Some(shifted) = in_larger_unit(digits, value, larger) else {
             break;
         };
         digits = shifted;
@@ -59,10 +56,19 @@ pub fn display_compact_money(money: &Money) -> CompactMoney {
     }
 }
 
+fn in_larger_unit(digits: Amount, value: Amount, larger: AmountScale) -> Option<Amount> {
+    if digits.as_decimal().abs() < Decimal::from(10_000_i64) {
+        return None;
+    }
+    crate::money_display::shifted_to_one_decimal(value, larger)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{AmountScale, display_compact_money};
-    use crate::{Currency, Money, NumericInput};
+    use crate::money_display::shifted_to_one_decimal;
+    use crate::{Amount, Currency, Money, NumericInput};
+    use rust_decimal::Decimal;
 
     fn shown(raw: &str, currency: Currency) -> (String, AmountScale) {
         let money =
@@ -100,6 +106,18 @@ mod tests {
         assert_eq!(
             shown("9999.96", Currency::Usd),
             ("9999.96".to_owned(), AmountScale::One)
+        );
+    }
+
+    #[test]
+    fn shifting_keeps_the_unit_for_one_and_refuses_more_decimals_than_fit() {
+        assert_eq!(
+            shifted_to_one_decimal(Amount::new(Decimal::new(1234, 2)), AmountScale::One),
+            Some(Amount::new(Decimal::new(123, 1)))
+        );
+        assert_eq!(
+            shifted_to_one_decimal(Amount::new(Decimal::new(1, 28)), AmountScale::TenThousand),
+            None
         );
     }
 }

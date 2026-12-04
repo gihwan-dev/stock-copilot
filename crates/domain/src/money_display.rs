@@ -174,7 +174,7 @@ pub(crate) fn shifted_to_one_decimal(value: Amount, scale: AmountScale) -> Optio
     };
     let mut shifted = value.as_decimal();
     shifted
-        .set_scale(shifted.scale().checked_add(places)?)
+        .set_scale(shifted.scale().saturating_add(places))
         .ok()?;
     Some(Amount::new(
         shifted
