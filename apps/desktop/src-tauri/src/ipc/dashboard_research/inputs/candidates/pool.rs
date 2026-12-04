@@ -18,7 +18,7 @@ use std::{collections::BTreeSet, sync::Arc};
 const LIST_DEPTH: usize = 30;
 const LEADING_SECTORS: usize = 3;
 const DAY_SECONDS: i64 = 86_400;
-const MARKETS: [KnownMarket; 2] = [KnownMarket::Kr, KnownMarket::Us];
+pub(super) const MARKETS: [KnownMarket; 2] = [KnownMarket::Kr, KnownMarket::Us];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum Route {

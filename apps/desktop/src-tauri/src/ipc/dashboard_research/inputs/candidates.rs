@@ -127,7 +127,7 @@ enum Standing {
 }
 
 const fn both_markets() -> [KnownMarket; 2] {
-    [KnownMarket::Kr, KnownMarket::Us]
+    pool::MARKETS
 }
 
 fn unread_markets(checks: &[(KnownMarket, Standing)]) -> Vec<KnownMarket> {

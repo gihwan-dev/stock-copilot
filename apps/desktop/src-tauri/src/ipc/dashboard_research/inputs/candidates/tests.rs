@@ -301,3 +301,227 @@ fn disclosure_uses_its_filing_time_and_public_receipt_and_flows_ignore_future_se
     assert!(supply.title.as_untrusted_str().contains("125 원"));
     assert!(!supply.title.as_untrusted_str().contains("999"));
 }
+
+struct Board {
+    ranked: Vec<Symbol>,
+    supply: Vec<Symbol>,
+}
+
+fn board_down() -> application::PortError {
+    application::PortError::new(
+        application::ReadEndpoint::Rankings,
+        application::HttpStatus::NotReceived,
+        application::PortErrorKind::Unavailable {
+            cause: application::UnavailableCause::ServerError,
+            retry: application::RetryDelay::Unknown,
+        },
+    )
+}
+
+fn board_ranking(
+    kind: RankingKind,
+    market: KnownMarket,
+    symbols: &[Symbol],
+) -> domain::StockRanking {
+    let code = match kind {
+        RankingKind::TopGainers => "TOP_GAINERS",
+        RankingKind::MarketTradingAmount
+        | RankingKind::MarketTradingVolume
+        | RankingKind::TossTradingAmount
+        | RankingKind::TossTradingVolume
+        | RankingKind::TopLosers
+        | RankingKind::Unknown => "MARKET_TRADING_AMOUNT",
+    };
+    domain::StockRanking::from_response(domain::RankingResponseInput {
+        kind: domain::MasterCode::try_new(code).expect("종류"),
+        market,
+        duration: domain::MasterCode::try_new("1d").expect("기간"),
+        limit: domain::RankingLimit::try_new(30).expect("개수"),
+        rows: symbols
+            .iter()
+            .enumerate()
+            .map(|(index, value)| domain::RankingRow {
+                rank: domain::RankingOrdinal::new(index.saturating_add(1)),
+                symbol: value.clone(),
+                currency: Currency::Krw,
+                volume: NumericInput::try_new("10").expect("수량"),
+                amount: NumericInput::try_new(&format!("{}", 1000_usize.saturating_sub(index)))
+                    .expect("금액"),
+                change_rate: Some(NumericInput::try_new("0.05").expect("등락률")),
+            })
+            .collect(),
+        ranked_at: None,
+        collected: at(NOW),
+        caution_filter: domain::RankingCautionFilter::Excluded,
+    })
+    .expect("순위")
+}
+
+impl crate::mcp_market::ToolMarketSource for Board {
+    fn indicator_quotes(
+        &self,
+        _codes: Vec<domain::IndicatorCode>,
+    ) -> crate::ipc::state::BoxFuture<
+        '_,
+        Result<Vec<domain::MarketIndicatorQuote>, application::PortError>,
+    > {
+        Box::pin(async { Err(board_down()) })
+    }
+    fn usd_krw(
+        &self,
+    ) -> crate::ipc::state::BoxFuture<'_, Result<domain::FxRate, application::PortError>> {
+        Box::pin(async { Err(board_down()) })
+    }
+    fn calendar(
+        &self,
+        _market: KnownMarket,
+    ) -> crate::ipc::state::BoxFuture<'_, Result<domain::MarketCalendar, application::PortError>>
+    {
+        Box::pin(async { Err(board_down()) })
+    }
+    fn rankings(
+        &self,
+        query: application::RankingQuery,
+    ) -> crate::ipc::state::BoxFuture<'_, Result<domain::StockRanking, application::PortError>>
+    {
+        Box::pin(async move {
+            let symbols = match query.market() {
+                KnownMarket::Kr => self.ranked.as_slice(),
+                KnownMarket::Us => &[],
+            };
+            Ok(board_ranking(query.kind(), query.market(), symbols))
+        })
+    }
+    fn investor_rankings(
+        &self,
+        limit: domain::RankingLimit,
+    ) -> crate::ipc::state::BoxFuture<
+        '_,
+        Result<domain::InvestorTradingRankings, application::PortError>,
+    > {
+        Box::pin(async move {
+            let group = |buy: &[Symbol]| domain::InvestorGroupRow {
+                ranked_at: None,
+                net_buy: buy
+                    .iter()
+                    .enumerate()
+                    .map(|(index, value)| domain::NetTradingRow {
+                        rank: domain::RankingOrdinal::new(index.saturating_add(1)),
+                        symbol: value.clone(),
+                        currency: Currency::Krw,
+                        amount: NumericInput::try_new("1000").expect("금액"),
+                    })
+                    .collect(),
+                net_sell: Vec::new(),
+            };
+            domain::InvestorTradingRankings::from_response(
+                group(&self.supply),
+                group(&self.supply),
+                group(&[]),
+                limit,
+                at(NOW),
+            )
+            .map_err(|_error| board_down())
+        })
+    }
+    fn sector_rankings(
+        &self,
+        _query: application::SectorRankingQuery,
+    ) -> crate::ipc::state::BoxFuture<'_, Result<domain::SectorRanking, application::PortError>>
+    {
+        Box::pin(async { Err(board_down()) })
+    }
+    fn stock_investor_flow(
+        &self,
+        _instrument: domain::QuoteInstrument,
+        _from: domain::CalendarDate,
+        _through: domain::CalendarDate,
+    ) -> crate::ipc::state::BoxFuture<'_, Result<Vec<domain::InvestorFlow>, application::PortError>>
+    {
+        Box::pin(async { Err(board_down()) })
+    }
+}
+
+fn board_directory(codes: &[&str]) -> InstrumentDirectory {
+    let directory = InstrumentDirectory::default();
+    let masters = codes
+        .iter()
+        .map(|code| {
+            domain::MasterInstrument::try_new(domain::MasterInstrumentRow {
+                listing_market: domain::MasterCode::try_new("KOSPI").expect("시장"),
+                symbol: symbol(code),
+                instrument_id: domain::InstrumentId::try_new(&format!("inst-{code}"))
+                    .expect("식별자"),
+                name: DisplayInstrumentName::try_new(&format!("합성 {code}")).expect("이름"),
+                security_type: domain::MasterSecurityType::from_code(
+                    domain::MasterCode::try_new("STOCK").expect("유형"),
+                ),
+                currency: Currency::Krw,
+                listing_status: domain::ListingStatus::Active,
+                common_share: domain::CommonShare::Common,
+                korean_detail: Some(domain::KoreanMasterDetail {
+                    liquidation: domain::LiquidationTrading::Regular,
+                    krx: domain::TradingSuspension::Clear,
+                    nxt: domain::NxtTrading::Unsupported,
+                }),
+                observed_at: at(NOW),
+            })
+            .expect("마스터")
+        })
+        .collect::<Vec<_>>();
+    directory.replace(&masters);
+    directory
+}
+
+fn on_board(
+    ranked: &[&str],
+    supply: &[&str],
+    held: &[&str],
+) -> Result<BTreeSet<(Symbol, KnownMarket)>, ()> {
+    let lists = pool::Lists {
+        source: Some(Arc::new(Board {
+            ranked: ranked.iter().map(|code| symbol(code)).collect(),
+            supply: supply.iter().map(|code| symbol(code)).collect(),
+        })),
+        sectors: None,
+    };
+    let directory = board_directory(&["000011", "000012", "000013", "000014", "000015"]);
+    let owned = held
+        .iter()
+        .map(|code| symbol(code))
+        .collect::<BTreeSet<_>>();
+    let skip = pool::skipped(&owned, BTreeSet::new(), &directory);
+    pooled(&lists, &directory, &skip)
+}
+
+#[test]
+fn held_and_repeated_symbols_leave_the_full_draw_and_empty_lists_give_no_candidate() {
+    let kr = |codes: &[&str]| {
+        codes
+            .iter()
+            .map(|code| (symbol(code), KnownMarket::Kr))
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(
+        on_board(
+            &["000011", "000012", "000013", "000014"],
+            &["000011", "000012"],
+            &["000011"],
+        ),
+        Ok(kr(&["000012", "000013", "000014"]))
+    );
+    let capped = on_board(
+        &["000011", "000012", "000013", "000014", "000015"],
+        &["000011", "000013"],
+        &["000011"],
+    )
+    .expect("후보 풀");
+    assert_eq!(capped.len(), 3);
+    assert!(capped.contains(&(symbol("000013"), KnownMarket::Kr)));
+    assert!(!capped.contains(&(symbol("000011"), KnownMarket::Kr)));
+    assert_eq!(
+        on_board(&["000011"], &["000011"], &["000011"]),
+        Ok(BTreeSet::new())
+    );
+    assert_eq!(on_board(&[], &[], &[]), Ok(BTreeSet::new()));
+}
