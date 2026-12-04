@@ -295,18 +295,24 @@ fn bar_of(candle: &Candle) -> Bar {
     }
 }
 
-fn plausible(bars: &[Bar]) -> Holds {
+fn bounded(bars: &[Bar]) -> Holds {
     let ceiling = whole(PRICE_CEILING);
     let volume_ceiling = whole(VOLUME_CEILING);
-    let jump = whole(DAILY_JUMP);
-    let bounded = bars.iter().all(|bar| {
+    if bars.iter().all(|bar| {
         above(bar.high, ceiling) == Holds::No && above(bar.volume, volume_ceiling) == Holds::No
-    });
-    let steady = bars.array_windows::<2>().all(|[earlier, later]| {
+    }) {
+        Holds::Yes
+    } else {
+        Holds::No
+    }
+}
+
+fn steady(bars: &[Bar]) -> Holds {
+    let jump = whole(DAILY_JUMP);
+    if bars.array_windows::<2>().all(|[earlier, later]| {
         above(later.close, times(earlier.close, jump)) == Holds::No
             && above(earlier.close, times(later.close, jump)) == Holds::No
-    });
-    if bounded && steady {
+    }) {
         Holds::Yes
     } else {
         Holds::No
@@ -335,7 +341,7 @@ fn settled(candles: &[Candle]) -> Result<Series, RuleShortfall> {
         return Err(RuleShortfall::CurrencyMismatch);
     }
     let bars: Vec<Bar> = picked.iter().map(|candle| bar_of(candle)).collect();
-    match plausible(&bars) {
+    match bounded(&bars) {
         Holds::Yes => Ok(Series { bars, currency }),
         Holds::No => Err(RuleShortfall::ImplausibleBars),
     }
@@ -397,32 +403,31 @@ fn index_outperformance(bars: &[Bar], benchmark: &[Bar]) -> Result<Holds, RuleSh
     ))
 }
 
-fn dispersion(bars: &[Bar]) -> (Amount, Amount) {
-    let returns: Vec<Amount> = bars
-        .array_windows::<2>()
-        .map(|[previous, current]| {
-            let one = Amount::new(Decimal::ONE);
-            minus(quotient_or(current.close, previous.close, one), one)
-        })
-        .collect();
-    let count = Amount::new(Decimal::from(returns.len()));
-    let total = returns.iter().copied().fold(zero(), plus);
-    let squares = returns
+fn daily_returns(bars: &[Bar]) -> Vec<Amount> {
+    let one = Amount::new(Decimal::ONE);
+    bars.array_windows::<2>()
+        .map(|[previous, current]| minus(quotient_or(current.close, previous.close, one), one))
+        .collect()
+}
+
+fn sample_variance(values: &[Amount]) -> Amount {
+    let count = Amount::new(Decimal::from(values.len()));
+    let mean = quotient_or(values.iter().copied().fold(zero(), plus), count, zero());
+    let squares = values
         .iter()
-        .map(|value| times(*value, *value))
+        .map(|value| {
+            let deviation = minus(*value, mean);
+            times(deviation, deviation)
+        })
         .fold(zero(), plus);
-    let spread = minus(times(count, squares), times(total, total));
-    let degrees = times(count, minus(count, Amount::new(Decimal::ONE)));
-    (spread, degrees)
+    quotient_or(squares, minus(count, Amount::new(Decimal::ONE)), zero())
 }
 
 fn squeezed_at(bars: &[Bar]) -> Holds {
-    let (long_spread, long_degrees) = dispersion(last_n(bars, SQUEEZE_LONG_SPAN));
-    let (short_spread, short_degrees) = dispersion(last_n(bars, SQUEEZE_SHORT_SPAN));
-    let factor = Amount::new(Decimal::new(64, 2));
-    let short_side = times(short_spread, long_degrees);
-    let long_side = times(times(long_spread, short_degrees), factor);
-    if long_spread.as_decimal() > Decimal::ZERO && above(long_side, short_side) == Holds::Yes {
+    let long = sample_variance(&daily_returns(last_n(bars, SQUEEZE_LONG_SPAN)));
+    let short = sample_variance(&daily_returns(last_n(bars, SQUEEZE_SHORT_SPAN)));
+    let scaled_long = times(long, Amount::new(Decimal::new(64, 2)));
+    if long.as_decimal() > Decimal::ZERO && above(scaled_long, short) == Holds::Yes {
         Holds::Yes
     } else {
         Holds::No
@@ -431,6 +436,9 @@ fn squeezed_at(bars: &[Bar]) -> Holds {
 
 fn squeeze_breakout(bars: &[Bar]) -> Result<Holds, RuleShortfall> {
     let window = span(bars, SQUEEZE_SPAN)?;
+    if steady(window.all) == Holds::No {
+        return Err(RuleShortfall::ImplausibleBars);
+    }
     let squeezed = (0..SQUEEZE_DAYS.0).any(|offset| {
         let upto = window
             .all

@@ -683,14 +683,6 @@ fn unusable_bars_leave_every_condition_undetermined() {
         RuleShortfall::CurrencyMismatch,
     );
     every_condition(
-        &series(&[flat("1"), flat("101")]),
-        RuleShortfall::ImplausibleBars,
-    );
-    every_condition(
-        &series(&[flat("101"), flat("1")]),
-        RuleShortfall::ImplausibleBars,
-    );
-    every_condition(
         &series(&[flat("100"), flat("2000000000000")]),
         RuleShortfall::ImplausibleBars,
     );
@@ -704,10 +696,22 @@ fn unusable_bars_leave_every_condition_undetermined() {
         ]),
         RuleShortfall::ImplausibleBars,
     );
-    let steady = series(&[flat("1"), flat("100")]);
-    assert_ne!(
-        report_of(&steady, &steady).volume(),
-        VolumeOutcome::Undetermined(RuleShortfall::ImplausibleBars)
+    let split = series(&[flat("1"), flat("150")]);
+    assert_eq!(
+        report_of(&split, &split).volume(),
+        VolumeOutcome::Undetermined(RuleShortfall::InsufficientBars)
+    );
+    let at_ceiling = series(&[
+        flat("100"),
+        Bar {
+            high: "1000000000000",
+            volume: "1000000000000000",
+            ..flat("100")
+        },
+    ]);
+    assert_eq!(
+        report_of(&at_ceiling, &at_ceiling).volume(),
+        VolumeOutcome::Undetermined(RuleShortfall::InsufficientBars)
     );
     assert_eq!(
         report_of(&[], &[]).volume(),
@@ -872,5 +876,99 @@ fn unordered_bars_give_no_estimated_entry() {
             price("100", Currency::Krw)
         ),
         None
+    );
+}
+
+fn split_series(before: &'static str, after: &'static str) -> Vec<Candle> {
+    let mut bars = vec![flat(before); 30];
+    bars.extend(vec![flat(after); 36]);
+    series(&bars)
+}
+
+#[test]
+fn a_reverse_split_leaves_only_the_squeeze_condition_undetermined() {
+    for (before, after) in [("1", "150"), ("150", "1")] {
+        let bars = split_series(before, after);
+        let report = report_of(&bars, &bars);
+        let outcomes: Vec<(BuyConditionKind, ConditionOutcome)> = report
+            .checks()
+            .iter()
+            .map(|check| (check.kind(), check.outcome()))
+            .filter(|(kind, _outcome)| *kind == BuyConditionKind::SqueezeBreakout)
+            .collect();
+        assert_eq!(
+            outcomes,
+            vec![(
+                BuyConditionKind::SqueezeBreakout,
+                ConditionOutcome::Undetermined(RuleShortfall::ImplausibleBars)
+            )]
+        );
+        assert!(
+            report
+                .checks()
+                .iter()
+                .filter(|check| check.kind() != BuyConditionKind::SqueezeBreakout)
+                .all(|check| check.outcome()
+                    != ConditionOutcome::Undetermined(RuleShortfall::ImplausibleBars))
+        );
+        assert_eq!(report.volume(), VolumeOutcome::Normal);
+    }
+    let up = split_series("1", "150");
+    let report = report_of(&up, &up);
+    assert_eq!(
+        report.met_conditions(),
+        vec![
+            BuyConditionKind::CloseAboveLongAverage,
+            BuyConditionKind::ShortAverageAboveLong,
+            BuyConditionKind::NoRiskDisclosure,
+        ]
+    );
+}
+
+#[test]
+fn a_reverse_split_keeps_the_stop_line() {
+    let bars = split_series("1", "150");
+    let entry = HoldingEntry {
+        date: bars.first().expect("첫 봉").time().date(),
+        price: price("1", Currency::Krw),
+    };
+    assert_eq!(
+        assess_trailing_stop(&bars, &entry),
+        TrailingStopOutcome::Holding(line("150"))
+    );
+    let mut fallen = vec![flat("1"); 30];
+    fallen.extend(vec![flat("150"); 20]);
+    fallen.push(flat("136"));
+    let found = assess_trailing_stop(&series(&fallen), &entry);
+    assert_eq!(found, TrailingStopOutcome::Breached(line("147")));
+}
+
+#[test]
+fn constant_returns_have_exactly_zero_sample_variance() {
+    let third = crate::volatility_arithmetic::quotient_or(
+        crate::Amount::new(rust_decimal::Decimal::ONE),
+        crate::Amount::new(rust_decimal::Decimal::new(3, 0)),
+        crate::Amount::new(rust_decimal::Decimal::ZERO),
+    );
+    for count in [10_usize, 60_usize] {
+        assert_eq!(
+            super::sample_variance(&vec![third; count]),
+            crate::Amount::new(rust_decimal::Decimal::ZERO)
+        );
+    }
+    let mut near_flat: Vec<Bar> = (0_usize..55_usize)
+        .map(|day| {
+            if day % 2_usize == 0_usize {
+                flat("100")
+            } else {
+                flat("100.0001")
+            }
+        })
+        .collect();
+    near_flat.extend(vec![flat("100"); 10]);
+    near_flat.push(flat("111"));
+    assert_eq!(
+        outcome(&series(&near_flat), BuyConditionKind::SqueezeBreakout),
+        ConditionOutcome::Met
     );
 }
