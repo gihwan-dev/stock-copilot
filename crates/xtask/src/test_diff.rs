@@ -221,6 +221,16 @@ fn extend_scan(target: &mut Scan, part: &Scan) {
             .iter()
             .map(|(key, value)| (key.clone(), value.clone())),
     );
+    target.support_identifiers.extend(
+        part.support_identifiers
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
+    target.test_identifiers.extend(
+        part.test_identifiers
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
     target.modules.extend(
         part.modules
             .iter()
@@ -279,8 +289,12 @@ impl RootScans {
         }
     }
 
-    pub(crate) fn compare_substituting(&self, substituted: &Files) -> BTreeSet<Finding<Rule>> {
-        if substituted.is_empty() {
+    pub(crate) fn compare_changes(
+        &self,
+        substituted: &Files,
+        deleted: &BTreeSet<String>,
+    ) -> BTreeSet<Finding<Rule>> {
+        if substituted.is_empty() && deleted.is_empty() {
             return BTreeSet::new();
         }
         let mut texts = self.base_texts.clone();
@@ -289,13 +303,13 @@ impl RootScans {
                 texts.insert(path.clone(), String::from_utf8_lossy(bytes).into_owned());
             }
         }
+        for path in deleted {
+            texts.remove(path);
+        }
+        let changed = |path: &String| substituted.contains_key(path) || deleted.contains(path);
         let mut now = Scan::default();
         for (root, base_part) in &self.roots {
-            let touched = substituted.contains_key(&root.file)
-                || base_part
-                    .reached
-                    .iter()
-                    .any(|path| substituted.contains_key(path));
+            let touched = changed(&root.file) || base_part.reached.iter().any(changed);
             if touched {
                 let mut part = Scan::default();
                 Walker {

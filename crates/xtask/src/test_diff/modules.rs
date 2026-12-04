@@ -41,6 +41,8 @@ pub(crate) struct ModuleRecord {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Scan {
     pub(crate) tests: BTreeMap<String, String>,
+    pub(crate) test_identifiers: BTreeMap<String, BTreeSet<String>>,
+    pub(crate) support_identifiers: BTreeMap<String, BTreeSet<String>>,
     pub(crate) modules: BTreeMap<String, ModuleRecord>,
     pub(crate) reached: BTreeSet<String>,
 }
@@ -262,10 +264,18 @@ impl Walker<'_> {
         fingerprint: &str,
         body: &[TokenTree],
     ) {
-        let record = self.record(location);
+        let mut referenced = BTreeSet::new();
         for token in body {
-            identifiers(TokenStream::from(token.clone()), &mut record.identifiers);
+            identifiers(TokenStream::from(token.clone()), &mut referenced);
         }
+        let support_id = format!("{}::{} {}", self.module_id(location), key.0, key.1);
+        let named = self.scan.support_identifiers.entry(support_id).or_default();
+        named.extend(referenced.iter().cloned());
+        if let Ok(stream) = key.1.parse::<TokenStream>() {
+            identifiers(stream, named);
+        }
+        let record = self.record(location);
+        record.identifiers.extend(referenced);
         let slot = record.support.entry(key).or_default();
         slot.push_str(fingerprint);
     }
@@ -274,7 +284,15 @@ impl Walker<'_> {
         let mut path = location.module.clone();
         path.push(String::from(name));
         let id = format!("{} {}", self.binary, path.join("::"));
-        self.scan.tests.entry(id).or_default().push_str(fingerprint);
+        self.scan
+            .tests
+            .entry(id.clone())
+            .or_default()
+            .push_str(fingerprint);
+        let referenced = self.scan.test_identifiers.entry(id).or_default();
+        for token in body {
+            identifiers(TokenStream::from(token.clone()), referenced);
+        }
         let record = self.record(location);
         record.testing = true;
         for token in body {
