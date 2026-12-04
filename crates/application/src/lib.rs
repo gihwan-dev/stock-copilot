@@ -139,6 +139,12 @@ pub trait BrokerRead: Send + Sync {
         &self,
         instrument: &ResolvedOrderInstrument,
     ) -> impl Future<Output = Result<StockWarnings, PortError>> + Send;
+    fn candidate_stock_warnings(
+        &self,
+        instrument: &ResolvedOrderInstrument,
+    ) -> impl Future<Output = Result<StockWarnings, PortError>> + Send {
+        self.stock_warnings(instrument)
+    }
     fn instruments(
         &self,
         market: KnownMarket,
@@ -625,7 +631,8 @@ pub use news_data_settings::{
 
 mod candidate_discovery;
 pub use candidate_discovery::{
-    DiscoverCandidates, DiscoveryError, DiscoveryList, DiscoveryLists, DiscoveryReport,
+    CandidateEvidence, DiscoverCandidates, DiscoveryError, DiscoveryExtras, DiscoveryList,
+    DiscoveryLists, DiscoveryReport, candidate_grounds,
 };
 mod weekly_review;
 pub use weekly_review::{

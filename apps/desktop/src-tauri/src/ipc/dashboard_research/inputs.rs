@@ -6,6 +6,7 @@ use crate::{
 };
 use application::DashboardCacheKey;
 use application::{BriefingSource, DashboardSubject, MarketToolReads, market_overview_line_fact};
+pub(super) use candidates::{Collected, Gathered, Route};
 use domain::{
     DisplayPrecision, InformationSource, KnownMarket, Symbol, SyncOutcome, Timestamp,
     UntrustedText, display_percent,
@@ -146,45 +147,70 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
     key: DashboardCacheKey,
     book: Option<&Book>,
     now: Timestamp,
-) -> Result<Input, ()> {
-    if key == DashboardCacheKey::Holdings {
-        let Some(value) = book.filter(|current| !current.evidence.is_empty()) else {
-            return Ok(None);
-        };
-        let mut evidence = value.evidence.clone();
-        if let (Some(store), Some(directory)) = (
-            app.try_state::<Arc<store_sqlite::SqliteRepositories>>(),
-            app.try_state::<crate::holdings_link::InstrumentDirectory>(),
-        ) {
-            let ids = value
-                .held
-                .iter()
-                .filter_map(|symbol| {
-                    directory
-                        .entry(symbol)
-                        .map(|entry| entry.master.row().instrument_id.clone())
-                })
-                .collect::<BTreeSet<_>>();
-            if !ids.is_empty() {
-                evidence.extend(holdings_news::recent(store.inner().as_ref(), &ids, now).await);
-            }
-        }
-        return Ok(Some((DashboardSubject::Holdings, evidence)));
-    }
-    let Some(market) = app
-        .try_state::<BrokerMarketTools>()
-        .map(|market| market.inner().clone())
-    else {
-        return Ok(None);
-    };
+) -> Result<Option<Gathered>, ()> {
     match key {
-        DashboardCacheKey::Economy => economy(&market).await,
-        DashboardCacheKey::Candidates => {
-            let Some(value) = book else { return Ok(None) };
-            candidates::collect(app, ports, &market, &value.held, now).await
+        DashboardCacheKey::Holdings => Ok(holdings_report(app, book, now).await),
+        DashboardCacheKey::Economy => {
+            let Some(market) = app.try_state::<BrokerMarketTools>() else {
+                return Ok(None);
+            };
+            Ok(economy(market.inner())
+                .await?
+                .map(|(subject, evidence)| Gathered {
+                    subject,
+                    evidence,
+                    routes: Vec::new(),
+                }))
         }
-        DashboardCacheKey::Holdings => Ok(None),
+        DashboardCacheKey::Candidates => Ok(candidates(app, ports, book, now).await?.gathered),
     }
+}
+
+pub(super) async fn candidates<R: Runtime, P: PortTypes>(
+    app: &AppHandle<R>,
+    ports: &Ports<P>,
+    book: Option<&Book>,
+    now: Timestamp,
+) -> Result<Collected, ()> {
+    let (Some(market), Some(value)) = (
+        app.try_state::<BrokerMarketTools>()
+            .map(|market| market.inner().clone()),
+        book,
+    ) else {
+        return Ok(Collected::plain(None));
+    };
+    candidates::collect(app, ports, &market, &value.held, now).await
+}
+
+async fn holdings_report<R: Runtime>(
+    app: &AppHandle<R>,
+    book: Option<&Book>,
+    now: Timestamp,
+) -> Option<Gathered> {
+    let value = book.filter(|current| !current.evidence.is_empty())?;
+    let mut evidence = value.evidence.clone();
+    if let (Some(store), Some(directory)) = (
+        app.try_state::<Arc<store_sqlite::SqliteRepositories>>(),
+        app.try_state::<crate::holdings_link::InstrumentDirectory>(),
+    ) {
+        let ids = value
+            .held
+            .iter()
+            .filter_map(|symbol| {
+                directory
+                    .entry(symbol)
+                    .map(|entry| entry.master.row().instrument_id.clone())
+            })
+            .collect::<BTreeSet<_>>();
+        if !ids.is_empty() {
+            evidence.extend(holdings_news::recent(store.inner().as_ref(), &ids, now).await);
+        }
+    }
+    Some(Gathered {
+        subject: DashboardSubject::Holdings,
+        evidence,
+        routes: Vec::new(),
+    })
 }
 
 pub(super) async fn economy(market: &impl MarketToolReads) -> Result<Input, ()> {

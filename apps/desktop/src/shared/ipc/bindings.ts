@@ -948,6 +948,8 @@ export type ResearchEntry_Serialize = {
   detail: ResearchDetail;
 };
 
+export type ResearchNotice = "krWarningsUnread" | "usWarningsUnread";
+
 export type ResearchSection =
   ResearchSection_Serialize | ResearchSection_Deserialize;
 
@@ -956,6 +958,7 @@ export type ResearchSection_Deserialize = {
   asOf?: string | null;
   entries: ResearchEntry_Deserialize[];
   sources: ResearchSource_Deserialize[];
+  notices?: ResearchNotice[];
 };
 
 export type ResearchSection_Serialize = {
@@ -963,6 +966,7 @@ export type ResearchSection_Serialize = {
   asOf: string | null;
   entries: ResearchEntry_Serialize[];
   sources: ResearchSource_Serialize[];
+  notices: ResearchNotice[];
 };
 
 export type ResearchSource =
