@@ -35,6 +35,7 @@ pub struct DiagnosticsLog {
     lines: Sender<String>,
     portfolio: RwLock<Option<SyncFailureReason>>,
     calls: RwLock<CallTally>,
+    writer: Option<std::thread::JoinHandle<()>>,
 }
 
 pub const CALL_TALLY_SECONDS: i64 = 1_800;
@@ -126,14 +127,16 @@ impl DiagnosticsLog {
     #[must_use]
     pub fn start(directory: PathBuf, clock: Arc<dyn Clock>) -> Arc<Self> {
         let (lines, received) = channel();
-        let _writer = std::thread::Builder::new()
+        let writer = std::thread::Builder::new()
             .name(String::from("diagnostics-log"))
-            .spawn(move || write_lines(&directory, &received));
+            .spawn(move || write_lines(&directory, &received))
+            .ok();
         Arc::new(Self {
             clock,
             lines,
             portfolio: RwLock::new(None),
             calls: RwLock::new(CallTally::default()),
+            writer,
         })
     }
 
@@ -164,6 +167,16 @@ impl DiagnosticsLog {
         match self.portfolio.write() {
             Ok(mut guard) => *guard = reason,
             Err(poisoned) => *poisoned.into_inner() = reason,
+        }
+    }
+}
+
+impl Drop for DiagnosticsLog {
+    fn drop(&mut self) {
+        let (closed, _never_read) = channel();
+        drop(std::mem::replace(&mut self.lines, closed));
+        if let Some(writer) = self.writer.take() {
+            let _joined = writer.join();
         }
     }
 }
