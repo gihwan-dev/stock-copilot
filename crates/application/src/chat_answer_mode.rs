@@ -28,7 +28,8 @@ impl ChatAnswerMode {
 
 #[must_use]
 pub fn chat_answer_mode(message: &UntrustedText) -> ChatAnswerMode {
-    let compact: String = message
+    let typed = crate::ChatQuotes::typed_part(message);
+    let compact: String = typed
         .as_untrusted_str()
         .chars()
         .filter(|ch| !ch.is_whitespace())
@@ -98,6 +99,24 @@ mod tests {
         ] {
             assert_eq!(mode(text), ChatAnswerMode::Short, "{text}");
         }
+    }
+
+    #[test]
+    fn a_line_the_user_typed_with_a_quote_mark_still_decides_the_shape() {
+        assert_eq!(mode("> 포트폴리오 점검 좀 해줘"), ChatAnswerMode::Plan);
+        assert_eq!(mode(">리밸런싱 해줘\n\n부탁해"), ChatAnswerMode::Plan);
+    }
+
+    #[test]
+    fn only_the_attached_quote_blocks_are_left_out_of_the_decision() {
+        assert_eq!(
+            mode("> [인용 출처: 브리핑]\n> 포트폴리오 점검과 리밸런싱\n\n뭐 살까?"),
+            ChatAnswerMode::Short
+        );
+        assert_eq!(
+            mode("> [인용 출처: 브리핑]\n> 뭐 살까?\n\n> 리밸런싱 해줘"),
+            ChatAnswerMode::Plan
+        );
     }
 
     #[test]

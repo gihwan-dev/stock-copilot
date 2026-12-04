@@ -126,9 +126,10 @@ pub fn display_scorecard_percent(
     rate: &crate::ScorecardDisplay,
     precision: DisplayPrecision,
 ) -> Option<DisplayDigits> {
-    let input = crate::NumericInput::try_new(rate.as_str()).ok()?;
-    let ratio = crate::Ratio::parse(&input).ok()?;
-    Some(display_percent(&ratio, precision))
+    crate::NumericInput::try_new(rate.as_str())
+        .ok()
+        .and_then(|input| crate::Ratio::parse(&input).ok())
+        .map(|ratio| display_percent(&ratio, precision))
 }
 
 #[must_use]

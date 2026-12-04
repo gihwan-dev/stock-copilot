@@ -6,6 +6,7 @@ import { UpdateBar } from "../features/updates";
 import { AppShell, IconButton, type PanelState } from "../shared/ds";
 import { coreEstimateRuns, coreUpdateClient } from "../shared/ipc";
 import { text, type EntityId } from "../shared/lib";
+import { QuoteTargets, useAssistant } from "./assistant";
 import {
   InstrumentSelection,
   useNavigate,
@@ -14,10 +15,19 @@ import {
 } from "./context";
 
 const destinations = [
-  { path: "/", label: "nav.dashboard", icon: "chart-pie" },
-  { path: "/briefing", label: "nav.briefing", icon: "newspaper" },
-  { path: "/chat", label: "nav.chat", icon: "message-square" },
-  { path: "/settings", label: "app.openSettings", icon: "settings" },
+  { path: "/", also: "/chat", label: "nav.dashboard", icon: "chart-pie" },
+  {
+    path: "/briefing",
+    also: "/briefings",
+    label: "nav.briefing",
+    icon: "newspaper",
+  },
+  {
+    path: "/settings",
+    also: "/settings/status",
+    label: "app.openSettings",
+    icon: "settings",
+  },
 ] as const;
 
 const Destinations = (props: {
@@ -37,10 +47,7 @@ const Destinations = (props: {
           pressed={
             props.shown === undefined &&
             (matchRoute({ to: item.path }) !== false ||
-              (item.path === "/briefing" &&
-                matchRoute({ to: "/briefings" }) !== false) ||
-              (item.path === "/settings" &&
-                matchRoute({ to: "/settings/status" }) !== false))
+              matchRoute({ to: item.also }) !== false)
               ? "pressed"
               : "released"
           }
@@ -86,25 +93,32 @@ const ShownInstrument = (props: {
   />
 );
 
-export const ShellLayout = (): ReactElement => {
-  const go = useNavigate();
+const StatusBars = (props: {
+  readonly onOpenSettings: () => void;
+}): ReactElement => {
   const sources = useSources();
-  const [shown, setShown] = useState<EntityId | undefined>(undefined);
-  const [listState, setListState] = useState<PanelState>("closed");
-  const matchRoute = useMatchRoute();
-  const settings = matchRoute({ to: "/settings", fuzzy: true }) !== false;
-  const status = (
+  return (
     <>
       <UpdateBar client={coreUpdateClient} />
       <SelfCheckBar
         load={sources.selfCheck}
-        onOpenSettings={(): void => {
-          setShown(undefined);
-          go("/settings");
-        }}
+        onOpenSettings={props.onOpenSettings}
       />
     </>
   );
+};
+
+const Shell = (): ReactElement => {
+  const go = useNavigate();
+  const [shown, setShown] = useState<EntityId | undefined>(undefined);
+  const [listState, setListState] = useState<PanelState>("closed");
+  const assistant = useAssistant();
+  const matchRoute = useMatchRoute();
+  const settings = matchRoute({ to: "/settings", fuzzy: true }) !== false;
+  const openSettings = (): void => {
+    setShown(undefined);
+    go("/settings");
+  };
   const page =
     shown === undefined || settings ? (
       <InstrumentSelection value={setShown}>
@@ -121,6 +135,10 @@ export const ShellLayout = (): ReactElement => {
     );
   return (
     <AppShell
+      assistant={assistant.panel}
+      assistantOpen={assistant.state}
+      assistantExtent={assistant.extent}
+      onAssistantOpenChange={assistant.change}
       navigation={
         <Destinations
           shown={settings ? undefined : shown}
@@ -135,9 +153,15 @@ export const ShellLayout = (): ReactElement => {
       listOpen={listState}
       onListOpenChange={setListState}
       list={settings ? null : <TrackedList onSelect={setShown} />}
-      status={settings ? null : status}
+      status={settings ? null : <StatusBars onOpenSettings={openSettings} />}
     >
       {page}
     </AppShell>
   );
 };
+
+export const ShellLayout = (): ReactElement => (
+  <QuoteTargets>
+    <Shell />
+  </QuoteTargets>
+);

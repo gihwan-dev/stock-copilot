@@ -5,7 +5,7 @@ use crate::{
 use domain::{
     AccountDisplayFact, AccountId, BrokerAccountKeySelection, BrokerAccountRows, BrokerOrderSet,
     BuyingPower, CommissionRateFact, Currency, Draft, DraftOrderIntent, GateCheckDecision,
-    InstrumentNameFact, KnownMarket, Market, MarketCalendar, MarketOrderPolicy, MasterInstrument,
+    InstrumentNameFact, KnownMarket, MarketCalendar, MarketOrderPolicy, MasterInstrument,
     MasterInstrumentError, OrderFxRates, OrderGateFacts, OrderIntent, OrderSide,
     PolicySecurityFacts, PortfolioValuation, PriceLimits, PriceObservation, Proposal, ProposalId,
     QuoteInstrument, ResolvedOrderInstrument, SectorAssignments, SellableQuantityFact,
@@ -69,13 +69,14 @@ struct LiveDataTarget<'a> {
     account_id: &'a AccountId,
     instrument: &'a ResolvedOrderInstrument,
     side: OrderSide,
-    market: Market,
+    market: KnownMarket,
 }
 
 struct LiveOrderGateData {
     accounts: BrokerAccountRows,
     calendar: MarketCalendar,
     observation: PriceObservation,
+    instrument_name: InstrumentNameFact,
     price_limits: PriceLimits,
     open_orders: Option<BrokerOrderSet>,
     buying_power: Option<BuyingPower>,
@@ -139,7 +140,7 @@ where
             account_id: draft_intent.account_id(),
             instrument: draft_intent.instrument(),
             side: draft_intent.side(),
-            market: draft_intent.market(),
+            market: draft_intent.known_market(),
         };
         let live = self.collect_live_data(&target, &context.master).await?;
         let now = self.clock.now();
@@ -163,19 +164,19 @@ where
         let report = proposal.evaluate_gate(now, &live.observation, &facts);
         let outcome = proposal.validate_with_facts(now, live.observation.clone(), &facts);
         self.record_validation(&proposal_id, &report, now).await?;
-        build_outcome(
+        Ok(build_outcome(
             outcome,
             report,
             FinalizeMeta {
                 draft_intent: &draft_intent,
-                context,
                 accounts: live.accounts,
                 commission_rate: live.commission_rate,
                 order_fx_rates: live.order_fx_rates,
+                instrument_name: live.instrument_name,
                 validated_at: now,
                 observation: live.observation,
             },
-        )
+        ))
     }
 
     pub async fn recheck_intent(
@@ -187,7 +188,7 @@ where
             account_id: intent.account_id(),
             instrument: intent.instrument(),
             side: intent.side(),
-            market: intent.market(),
+            market: intent.known_market(),
         };
         let live = self.collect_live_data(&target, &context.master).await?;
         let now = self.clock.now();
@@ -223,8 +224,7 @@ where
         target: &LiveDataTarget<'_>,
         master: &MasterInstrument,
     ) -> Result<LiveOrderGateData, OrderGateError> {
-        let known_market = KnownMarket::try_from_market(&target.market)
-            .map_err(|_error| OrderGateError::UnknownMarket)?;
+        let known_market = target.market;
         let quote_instrument = master.quote_instrument().map_err(OrderGateError::Master)?;
         let accounts = self
             .broker
@@ -236,7 +236,7 @@ where
             .calendar(known_market)
             .await
             .map_err(OrderGateError::Broker)?;
-        let observation = self
+        let (observation, instrument_name) = self
             .fetch_observation(target.side, master, &quote_instrument)
             .await?;
         let price_limits = self
@@ -258,6 +258,7 @@ where
             accounts,
             calendar,
             observation,
+            instrument_name,
             price_limits,
             open_orders,
             buying_power: side.buying_power,
@@ -295,7 +296,7 @@ where
         side: OrderSide,
         master: &MasterInstrument,
         quote_instrument: &QuoteInstrument,
-    ) -> Result<PriceObservation, OrderGateError> {
+    ) -> Result<(PriceObservation, InstrumentNameFact), OrderGateError> {
         let quotes = self
             .broker
             .quotes(std::slice::from_ref(quote_instrument))
@@ -309,7 +310,7 @@ where
         let price = quote.last_price().ok_or(OrderGateError::MissingQuote)?;
         let observed_at = quote.timestamp().unwrap_or_else(|| quote.collected_at());
         master
-            .price_observation_for(side, price, observed_at)
+            .named_price_observation_for(side, price, observed_at)
             .map_err(|_error| OrderGateError::InvalidObservation)
     }
 
@@ -374,10 +375,10 @@ where
 
 struct FinalizeMeta<'a> {
     draft_intent: &'a DraftOrderIntent,
-    context: &'a OrderGatePolicyContext,
     accounts: BrokerAccountRows,
     commission_rate: Option<CommissionRateFact>,
     order_fx_rates: OrderFxRates,
+    instrument_name: InstrumentNameFact,
     validated_at: Timestamp,
     observation: PriceObservation,
 }
@@ -386,40 +387,27 @@ fn build_outcome(
     outcome: Result<Proposal<Validated>, ValidationReport>,
     report: ValidationReport,
     meta: FinalizeMeta<'_>,
-) -> Result<OrderGateOutcome, OrderGateError> {
-    match outcome {
-        Ok(validated) => {
-            let account_display = match select_brokerage_account_by_id(
-                &meta.accounts,
-                meta.draft_intent.account_id(),
-            ) {
-                BrokerAccountKeySelection::Selected(row) => row.display_fact(),
-                BrokerAccountKeySelection::Empty
-                | BrokerAccountKeySelection::NotFound
-                | BrokerAccountKeySelection::NotBrokerage => {
-                    return Ok(OrderGateOutcome::Rejected { report });
-                }
-            };
-            let instrument_name = meta
-                .context
-                .master
-                .name_fact_for(meta.draft_intent.side())
-                .map_err(OrderGateError::Master)?;
-            Ok(OrderGateOutcome::Passed {
-                validated: Box::new(validated),
-                report,
-                collected: Box::new(OrderGateCollectedFacts {
-                    account_display,
-                    instrument_name,
-                    commission_rate: meta.commission_rate,
-                    order_fx_rates: meta.order_fx_rates,
-                    validated_at: meta.validated_at,
-                    observation: meta.observation,
-                }),
-            })
-        }
-        Err(failed_report) => Ok(OrderGateOutcome::Rejected {
-            report: failed_report,
-        }),
+) -> OrderGateOutcome {
+    let selection = select_brokerage_account_by_id(&meta.accounts, meta.draft_intent.account_id());
+    match (outcome, selection) {
+        (Ok(validated), BrokerAccountKeySelection::Selected(row)) => OrderGateOutcome::Passed {
+            validated: Box::new(validated),
+            report,
+            collected: Box::new(OrderGateCollectedFacts {
+                account_display: row.display_fact(),
+                instrument_name: meta.instrument_name,
+                commission_rate: meta.commission_rate,
+                order_fx_rates: meta.order_fx_rates,
+                validated_at: meta.validated_at,
+                observation: meta.observation,
+            }),
+        },
+        (
+            Ok(_),
+            BrokerAccountKeySelection::Empty
+            | BrokerAccountKeySelection::NotFound
+            | BrokerAccountKeySelection::NotBrokerage,
+        )
+        | (Err(_), _) => OrderGateOutcome::Rejected { report },
     }
 }

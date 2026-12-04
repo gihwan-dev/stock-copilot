@@ -1300,15 +1300,13 @@ pub(crate) enum ShareSize {
 }
 
 pub(crate) fn converted_share(foreign: Number, rate: Number, whole: Number) -> ShareSize {
-    if whole.0 <= Decimal::ZERO {
-        return ShareSize::Material;
-    }
     let tiny = Decimal::new(1, 3);
     foreign
         .0
         .abs()
         .checked_mul(rate.0)
         .and_then(|converted| converted.checked_div(whole.0))
+        .filter(|_share| whole.0.is_sign_positive())
         .map_or(ShareSize::Material, |share| {
             if share < tiny {
                 ShareSize::Tiny
@@ -1316,4 +1314,46 @@ pub(crate) fn converted_share(foreign: Number, rate: Number, whole: Number) -> S
                 ShareSize::Material
             }
         })
+}
+
+#[cfg(test)]
+mod converted_share_tests {
+    use super::{Number, ShareSize, converted_share};
+    use rust_decimal::Decimal;
+
+    fn number(units: i64, scale: u32) -> Number {
+        Number::new(Decimal::new(units, scale))
+    }
+
+    #[test]
+    fn share_below_tiny_is_tiny_and_exact_tiny_is_material() {
+        assert_eq!(
+            converted_share(number(9, 0), number(1, 0), number(10_000, 0)),
+            ShareSize::Tiny
+        );
+        assert_eq!(
+            converted_share(number(10, 0), number(1, 0), number(10_000, 0)),
+            ShareSize::Material
+        );
+        assert_eq!(
+            converted_share(number(-9, 0), number(1, 0), number(10_000, 0)),
+            ShareSize::Tiny
+        );
+    }
+
+    #[test]
+    fn zero_or_negative_whole_is_material() {
+        assert_eq!(
+            converted_share(number(1, 0), number(1, 0), number(0, 0)),
+            ShareSize::Material
+        );
+        assert_eq!(
+            converted_share(number(1, 0), number(1, 0), number(-10_000, 0)),
+            ShareSize::Material
+        );
+        assert_eq!(
+            converted_share(number(0, 0), number(1, 0), number(-1, 0)),
+            ShareSize::Material
+        );
+    }
 }

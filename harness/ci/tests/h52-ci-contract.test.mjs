@@ -20,8 +20,8 @@ test("master와 merge/** 푸시는 macOS 전체 검사와 변경분 변이를 �
     "github.event_name == 'push' && github.ref != 'refs/heads/master'",
   );
   assert.equal(macos["runs-on"], "macos-15");
-  assert.equal(macos["timeout-minutes"], 120);
-  assert.equal(ci.jobs.macos["timeout-minutes"], 120);
+  assert.equal(macos["timeout-minutes"], 180);
+  assert.equal(ci.jobs.macos["timeout-minutes"], 180);
   assert.ok(macos.steps.some((step) => step.run === 'just base="$BASE" check'));
   assert.ok(
     macos.steps.findIndex((step) => step.name === "branch checkout") <

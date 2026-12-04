@@ -663,6 +663,11 @@ export type ChatModelSelectionDto =
 export type ChatNumberCheckDto =
   "NoNumbers" | "Verified" | "Computed" | "Unverified";
 
+export type ChatQuoteDto = {
+  source: string;
+  text: string;
+};
+
 export type ChatReasoningEffortDto =
   "Default" | "Low" | "Medium" | "High" | "XHigh" | "Max";
 
@@ -673,12 +678,14 @@ export type ChatScreenContextDto_Deserialize = {
   symbol?: string | null;
   market?: ChatMarketDto | null;
   horizon?: ChatHorizonDto | null;
+  quotes?: ChatQuoteDto[] | null;
 };
 
 export type ChatScreenContextDto_Serialize = {
   symbol: string | null;
   market: ChatMarketDto | null;
   horizon: ChatHorizonDto | null;
+  quotes: ChatQuoteDto[] | null;
 };
 
 export type ChatSessionItemDto =
@@ -1195,6 +1202,7 @@ export type StoredChatEntryDto_Deserialize = {
   status?: ChatTurnStatusDto | null;
   cards: ChatCardDto[];
   sources: ChatSourceDto_Deserialize[];
+  quotes?: ChatQuoteDto[];
 };
 
 export type StoredChatEntryDto_Serialize = {
@@ -1206,6 +1214,7 @@ export type StoredChatEntryDto_Serialize = {
   status: ChatTurnStatusDto | null;
   cards: ChatCardDto[];
   sources: ChatSourceDto_Serialize[];
+  quotes?: ChatQuoteDto[];
 };
 
 export type StoredChatEntryRoleDto = "User" | "Assistant";

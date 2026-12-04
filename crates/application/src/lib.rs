@@ -694,6 +694,9 @@ pub use chat_number_check::{
     check_chat_numbers,
 };
 
+mod chat_quote;
+pub use chat_quote::{ChatQuote, ChatQuoteError, ChatQuoteSource, ChatQuoteText, ChatQuotes};
+
 mod send_chat_message;
 pub use send_chat_message::{
     AnalysisToolAllowance, ChatModelConfig, SendChatMessage, SendChatOutcome, SendChatRequest,

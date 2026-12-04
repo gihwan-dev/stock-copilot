@@ -89,9 +89,9 @@ impl<'ast> Visit<'ast> for Bindings {
     }
 }
 
-fn tainted(files: &[syn::File], roots: &BTreeSet<String>) -> BTreeSet<String> {
+fn tainted(files: &[(String, &syn::File)], roots: &BTreeSet<String>) -> BTreeSet<String> {
     let mut bindings = Bindings::default();
-    for file in files {
+    for (_, file) in files {
         bindings.visit_file(file);
     }
     let mut marked = roots.clone();
@@ -235,9 +235,8 @@ impl<'ast> Visit<'ast> for Surface<'_> {
     }
 }
 
-pub(super) fn check(files: &[(String, syn::File)], roots: &BTreeSet<String>) -> Vec<String> {
-    let parsed: Vec<syn::File> = files.iter().map(|(_, file)| file.clone()).collect();
-    let marked = tainted(&parsed, roots);
+pub(super) fn check(files: &[(String, &syn::File)], roots: &BTreeSet<String>) -> Vec<String> {
+    let marked = tainted(files, roots);
     files
         .iter()
         .filter_map(|(path, file)| {

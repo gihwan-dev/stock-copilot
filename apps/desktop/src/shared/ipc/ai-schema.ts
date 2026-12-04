@@ -13,13 +13,6 @@ const aiTasks = [
   "news-summary",
   "collection",
 ] as const;
-export type AiTask =
-  | "chat"
-  | "estimate"
-  | "deep-research"
-  | "briefing"
-  | "news-summary"
-  | "collection";
 export const aiModels = [
   "opus",
   "sonnet",
@@ -73,7 +66,6 @@ export type ScheduledJob =
   | "estimate-rotation"
   | "discovery"
   | "weekly-review";
-export type Toggle = "on" | "off";
 export const toggleSchema = z.enum(["on", "off"]);
 const jobSchema = z
   .object({
