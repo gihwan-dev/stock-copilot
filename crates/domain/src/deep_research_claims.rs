@@ -199,6 +199,14 @@ mod tests {
         )
         .expect("주장")
     }
+    fn cited_ids(evidence: &CitedEvidence) -> Option<Vec<&str>> {
+        match evidence {
+            CitedEvidence::Found(items) => {
+                Some(items.iter().map(|item| item.id().as_str()).collect())
+            }
+            CitedEvidence::Missing => None,
+        }
+    }
     fn bundle() -> EvidenceBundle {
         let at = Timestamp::from_parts(
             UnixSeconds::new(1),
@@ -270,20 +278,11 @@ mod tests {
     #[test]
     fn citations_are_resolved_against_the_ledger_only() {
         let ledger = bundle();
-        let CitedEvidence::Found(items) = claim(&["web-1", "q1"]).cited_in(&ledger) else {
-            panic!("찾음");
-        };
         assert_eq!(
-            items
-                .iter()
-                .map(|item| item.id().as_str())
-                .collect::<Vec<_>>(),
-            vec!["web-1", "q1"]
+            cited_ids(&claim(&["web-1", "q1"]).cited_in(&ledger)),
+            Some(vec!["web-1", "q1"])
         );
-        assert_eq!(
-            claim(&["q1", "x9"]).cited_in(&ledger),
-            CitedEvidence::Missing
-        );
+        assert_eq!(cited_ids(&claim(&["q1", "x9"]).cited_in(&ledger)), None);
         let missing = VerifiedClaim::missing_evidence(ResearchStance::Bull, claim(&["x9"]));
         assert_eq!(missing.support(), ClaimSupport::Unsupported);
         assert_eq!(missing.basis(), ClaimCheckBasis::MissingEvidence);

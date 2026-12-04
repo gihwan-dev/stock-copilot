@@ -1,9 +1,9 @@
 use crate::{
-    AiRunId, BugDiagnostic, ChatHistory, ChatMessage, ChatRole, ClassifiedError, CredentialSource,
-    ErrorClass, IdentifierError, IsolationFailure, ModelName, ModelSelection, PromptError,
-    ReasoningEffort, RequestRejection, ResetTime, ResponseMismatch, RetryDelay, RunKind,
-    RunPurpose, StoredUserMessage, SystemDiagnostic, SystemFailure, TokenUsage, ToolStatus,
-    UserAction, UserMessageId,
+    AiRunId, BugDiagnostic, ChatHistory, ChatMessage, ChatQuotes, ChatRole, ClassifiedError,
+    CredentialSource, ErrorClass, IdentifierError, IsolationFailure, ModelName, ModelSelection,
+    PromptError, ReasoningEffort, RequestRejection, ResetTime, ResponseMismatch, RetryDelay,
+    RunKind, RunPurpose, StoredUserMessage, SystemDiagnostic, SystemFailure, TokenUsage,
+    ToolStatus, UserAction, UserMessageId,
 };
 use domain::{
     HorizonSelection, KnownMarket, NormalizedUrl, Symbol, TimeSpan, Timestamp, UntrustedText,
@@ -504,6 +504,7 @@ pub struct StoredChatEntry {
     at: Timestamp,
     turn_id: ChatTurnId,
     content: StoredChatContent,
+    quotes: ChatQuotes,
 }
 
 impl StoredChatEntry {
@@ -519,7 +520,19 @@ impl StoredChatEntry {
             at,
             turn_id,
             content,
+            quotes: ChatQuotes::empty(),
         }
+    }
+
+    #[must_use]
+    pub fn with_quotes(mut self, quotes: ChatQuotes) -> Self {
+        self.quotes = quotes;
+        self
+    }
+
+    #[must_use]
+    pub const fn quotes(&self) -> &ChatQuotes {
+        &self.quotes
     }
 
     #[must_use]
@@ -654,7 +667,11 @@ impl ChatSessionRecord {
             .iter()
             .map(|entry| match entry.content() {
                 StoredChatContent::User(user) => {
-                    ChatMessage::new(ChatRole::User, user.text().clone())
+                    let text = match entry.quotes().compose(user.text()) {
+                        Ok(composed) => composed,
+                        Err(PromptError::Empty | PromptError::TooLong) => user.text().clone(),
+                    };
+                    ChatMessage::new(ChatRole::User, text)
                 }
                 StoredChatContent::Assistant(assistant) => {
                     ChatMessage::new(ChatRole::Assistant, assistant.text().clone())

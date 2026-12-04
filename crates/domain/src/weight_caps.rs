@@ -113,12 +113,10 @@ impl WeightCaps {
                 (self.instrument_warning, self.instrument_warning)
             }
         };
-        match Self::try_new(cap, warning, self.sector_cap) {
-            Ok(limits) => limits,
-            Err(
-                WeightCapsError::WarningExceedsInstrument
-                | WeightCapsError::InstrumentExceedsSector,
-            ) => self,
+        Self {
+            instrument_cap: cap,
+            instrument_warning: warning,
+            sector_cap: self.sector_cap,
         }
     }
 }

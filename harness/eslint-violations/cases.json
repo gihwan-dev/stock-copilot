@@ -3833,6 +3833,10 @@
       "row": "허용 목록",
       "expect": []
     },
+    "src/shared/platform/quote.ts": {
+      "row": "허용 목록",
+      "expect": []
+    },
     "src/shared/stray.ts": {
       "row": "경계",
       "expect": [

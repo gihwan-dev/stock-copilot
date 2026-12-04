@@ -54,6 +54,10 @@ impl SellOrderQuantity {
             .map_err(OrderValueError::NumericValue)
     }
 
+    pub(crate) const fn from_whole(value: WholeOrderQuantity) -> Self {
+        Self(value.0)
+    }
+
     #[must_use]
     pub fn quantity(self) -> Quantity {
         self.0

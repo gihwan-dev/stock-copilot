@@ -249,10 +249,7 @@ const repositoryFindings = (relative, role, project) => {
   if (guarded.length > 0) {
     return guarded;
   }
-  if (
-    role === ROLE.main &&
-    rules.paths.mainPatterns.length === 0
-  ) {
+  if (role === ROLE.main && rules.paths.mainPatterns.length === 0) {
     return [
       finding(
         "main-docs-only",

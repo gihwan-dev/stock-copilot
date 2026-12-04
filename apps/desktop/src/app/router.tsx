@@ -19,7 +19,6 @@ import {
 import { ShellLayout } from "./shell";
 import {
   BriefingsRouteView,
-  ChatRouteView,
   LatestBriefingView,
   HomeView,
   SettingsRouteView,
@@ -64,7 +63,7 @@ const latestBriefingRoute = createRoute({
 const chatRoute = createRoute({
   getParentRoute: () => shellLayoutRoute,
   path: "/chat",
-  component: ChatRouteView,
+  component: HomeView,
 });
 
 const settingsRoute = createRoute({

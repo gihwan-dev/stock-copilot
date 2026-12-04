@@ -44,6 +44,16 @@ pub enum InformationSource {
     Disclosure(DisclosureSource),
 }
 
+impl InformationSource {
+    #[must_use]
+    pub const fn news_source(&self) -> Option<&NewsSource> {
+        match self {
+            Self::News(source) => Some(source),
+            Self::Web | Self::Disclosure(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollectedItem {
     source: InformationSource,

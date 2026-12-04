@@ -1,6 +1,1 @@
-export {
-  FirstRunGate,
-  OnboardingClientProvider,
-  useKeyEntry,
-  type KeyEntry,
-} from "./ui";
+export { FirstRunGate, OnboardingClientProvider, useKeyEntry } from "./ui";

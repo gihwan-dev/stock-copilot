@@ -32,9 +32,10 @@ pub fn record(event: &DiagnosticEvent) {
 
 pub struct DiagnosticsLog {
     clock: Arc<dyn Clock>,
-    lines: Sender<String>,
+    lines: Option<Sender<String>>,
     portfolio: RwLock<Option<SyncFailureReason>>,
     calls: RwLock<CallTally>,
+    writer: Option<std::thread::JoinHandle<()>>,
 }
 
 pub const CALL_TALLY_SECONDS: i64 = 1_800;
@@ -126,14 +127,16 @@ impl DiagnosticsLog {
     #[must_use]
     pub fn start(directory: PathBuf, clock: Arc<dyn Clock>) -> Arc<Self> {
         let (lines, received) = channel();
-        let _writer = std::thread::Builder::new()
+        let writer = std::thread::Builder::new()
             .name(String::from("diagnostics-log"))
-            .spawn(move || write_lines(&directory, &received));
+            .spawn(move || write_lines(&directory, &received))
+            .ok();
         Arc::new(Self {
             clock,
-            lines,
+            lines: Some(lines),
             portfolio: RwLock::new(None),
             calls: RwLock::new(CallTally::default()),
+            writer,
         })
     }
 
@@ -168,6 +171,15 @@ impl DiagnosticsLog {
     }
 }
 
+impl Drop for DiagnosticsLog {
+    fn drop(&mut self) {
+        self.lines = None;
+        if let Some(writer) = self.writer.take() {
+            let _joined = writer.join();
+        }
+    }
+}
+
 impl DiagnosticsSink for DiagnosticsLog {
     fn record(&self, event: &DiagnosticEvent) {
         if let DiagnosticEvent::Sync(diagnosis) = event {
@@ -178,11 +190,14 @@ impl DiagnosticsSink for DiagnosticsLog {
             Ok(mut tally) => tally.observe(now, event),
             Err(poisoned) => poisoned.into_inner().observe(now, event),
         };
+        let Some(lines) = &self.lines else {
+            return;
+        };
         if let Some(line) = summary {
-            let _queued = self.lines.send(line);
+            let _queued = lines.send(line);
         }
         if routing == CallRouting::WriteNow {
-            let _queued = self.lines.send(format_line(now, event));
+            let _queued = lines.send(format_line(now, event));
         }
     }
 }
@@ -244,6 +259,9 @@ fn describe(event: &DiagnosticEvent) -> String {
         ),
         DiagnosticEvent::Job(diagnosis) => describe_job(diagnosis),
         DiagnosticEvent::ToolRead(diagnosis) => describe_tool_read(diagnosis),
+        DiagnosticEvent::SettingsRewriteFailed(failure) => {
+            format!("ai-settings-rewrite failed={failure:?}")
+        }
     }
 }
 

@@ -85,7 +85,6 @@ export {
   restoreDock,
   type DockPanel,
   type DockProfile,
-  type DockModel,
 } from "./dock";
 
 export {
@@ -101,6 +100,8 @@ export {
 export { groupsOf, removeStaticPanel, type DockGroup } from "./dock-frames";
 
 export { preferredDockAfterEdit, visibleDockModel } from "./dock-geometry";
-export { measureDockArea, type DockArea } from "./brand";
+export { measureDockArea } from "./brand";
 
 export type { DockSnapshot } from "./widget-layout";
+export { addQuote, makeQuote, quotePreview, type Quote } from "./quote";
+export { quoteTargetScope, type QuoteTarget } from "./quote-target";
