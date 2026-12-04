@@ -24,6 +24,8 @@ const SYNTHESIS_IMPORTS: [&str; 2] = ["paste", "concat_idents"];
 const PATH_ATTRIBUTE: &str = "path";
 const CFG_ATTR: &str = "cfg_attr";
 const MODULE_KEYWORD: &str = "mod";
+const RULES_MACRO: &str = "macro_rules";
+const QUOTING_MACROS: [&str; 3] = ["parse_quote", "quote", "quote_spanned"];
 const CONFIRM_SHARED: &str = "공용 정의";
 const CONFIRM_TESTKIT: &str = "testkit 계열 정의";
 const RENAMED_PLACEHOLDER: &str = "__retired_definition__";
@@ -67,6 +69,8 @@ enum FileCode {
         definitions: DefinitionShapes,
         synthesis: Synthesis,
         macro_modules: Redirection,
+        quoted: BTreeSet<String>,
+        rules: BTreeSet<String>,
     },
     Unparsed,
 }
@@ -401,11 +405,7 @@ fn declares_module(stream: TokenStream) -> bool {
     tokens.iter().enumerate().any(|(index, token)| {
         let next = tokens.get(index.saturating_add(1));
         match token {
-            TokenTree::Ident(ident) if ident == MODULE_KEYWORD => match next {
-                Some(TokenTree::Ident(_)) => true,
-                Some(TokenTree::Punct(punct)) => punct.as_char() == '$',
-                Some(TokenTree::Group(_) | TokenTree::Literal(_)) | None => false,
-            },
+            TokenTree::Ident(ident) if ident == MODULE_KEYWORD => true,
             TokenTree::Punct(hash) if hash.as_char() == '#' => match next {
                 Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket => {
                     path_attribute_tokens(group.stream())
@@ -424,14 +424,80 @@ fn declares_module(stream: TokenStream) -> bool {
     })
 }
 
+fn metavariable_attribute(stream: TokenStream) -> bool {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    tokens.iter().enumerate().any(|(index, token)| match token {
+        TokenTree::Punct(hash) if hash.as_char() == '#' => {
+            let after = match tokens.get(index.saturating_add(1)) {
+                Some(TokenTree::Punct(bang)) if bang.as_char() == '!' => {
+                    tokens.get(index.saturating_add(2))
+                }
+                other => other,
+            };
+            match after {
+                Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket => {
+                    attribute_takes_metavariable(group.stream())
+                }
+                Some(
+                    TokenTree::Group(_)
+                    | TokenTree::Ident(_)
+                    | TokenTree::Punct(_)
+                    | TokenTree::Literal(_),
+                )
+                | None => false,
+            }
+        }
+        TokenTree::Group(group) => metavariable_attribute(group.stream()),
+        TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => false,
+    })
+}
+
+fn attribute_takes_metavariable(stream: TokenStream) -> bool {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    match tokens.first() {
+        Some(TokenTree::Punct(dollar)) if dollar.as_char() == '$' => true,
+        Some(TokenTree::Ident(name)) if name == CFG_ATTR => {
+            mentions_metavariable(tokens.into_iter().collect())
+        }
+        Some(
+            TokenTree::Ident(_) | TokenTree::Group(_) | TokenTree::Punct(_) | TokenTree::Literal(_),
+        )
+        | None => false,
+    }
+}
+
+fn mentions_metavariable(stream: TokenStream) -> bool {
+    stream.into_iter().any(|token| match token {
+        TokenTree::Punct(punct) => punct.as_char() == '$',
+        TokenTree::Group(group) => mentions_metavariable(group.stream()),
+        TokenTree::Ident(_) | TokenTree::Literal(_) => false,
+    })
+}
+
+fn last_segment(path: &syn::Path) -> Option<String> {
+    path.segments
+        .last()
+        .map(|segment| crate::rust_names::ident(&segment.ident))
+}
+
 struct MacroModules {
     found: Redirection,
+    quoted: BTreeSet<String>,
+    rules: BTreeSet<String>,
 }
 
 impl<'ast> Visit<'ast> for MacroModules {
     fn visit_item_macro(&mut self, i: &'ast syn::ItemMacro) {
         if declares_module(i.mac.tokens.clone()) {
             self.found = Redirection::Present;
+        }
+        if i.mac.path.is_ident(RULES_MACRO) {
+            if let Some(name) = &i.ident {
+                self.rules.insert(crate::rust_names::ident(name));
+            }
+            if metavariable_attribute(i.mac.tokens.clone()) {
+                self.found = Redirection::Present;
+            }
         }
         syn::visit::visit_item_macro(self, i);
     }
@@ -442,6 +508,18 @@ impl<'ast> Visit<'ast> for MacroModules {
         }
         syn::visit::visit_stmt_macro(self, i);
     }
+
+    fn visit_expr_macro(&mut self, i: &'ast syn::ExprMacro) {
+        if declares_module(i.mac.tokens.clone()) {
+            match last_segment(&i.mac.path) {
+                Some(name) if QUOTING_MACROS.contains(&name.as_str()) => {
+                    self.quoted.insert(name);
+                }
+                Some(_) | None => self.found = Redirection::Present,
+            }
+        }
+        syn::visit::visit_expr_macro(self, i);
+    }
 }
 
 fn file_code(source: &str) -> FileCode {
@@ -451,6 +529,8 @@ fn file_code(source: &str) -> FileCode {
     StripTests.visit_file_mut(&mut file);
     let mut macro_modules = MacroModules {
         found: Redirection::Absent,
+        quoted: BTreeSet::new(),
+        rules: BTreeSet::new(),
     };
     macro_modules.visit_file(&file);
     let mut definitions = Definitions::default();
@@ -467,6 +547,8 @@ fn file_code(source: &str) -> FileCode {
         definitions: definitions.names,
         synthesis,
         macro_modules: macro_modules.found,
+        quoted: macro_modules.quoted,
+        rules: macro_modules.rules,
     }
 }
 
@@ -745,10 +827,25 @@ impl CodeIndex {
     }
 
     fn macro_module_files(&self) -> Vec<&str> {
+        let rules: BTreeSet<&String> = self
+            .product
+            .values()
+            .flat_map(|code| match code {
+                FileCode::Parsed { rules, .. } => rules.iter().collect::<Vec<_>>(),
+                FileCode::Unparsed => Vec::new(),
+            })
+            .collect();
         self.product
             .iter()
             .filter(|(_, code)| match code {
-                FileCode::Parsed { macro_modules, .. } => *macro_modules == Redirection::Present,
+                FileCode::Parsed {
+                    macro_modules,
+                    quoted,
+                    ..
+                } => {
+                    *macro_modules == Redirection::Present
+                        || quoted.iter().any(|name| rules.contains(name))
+                }
                 FileCode::Unparsed => false,
             })
             .map(|(path, _)| path.as_str())
