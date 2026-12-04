@@ -15,6 +15,7 @@ pub(super) const DELETED_AFTER: &str = "deleted";
 const RETIRE_KEY: &str = "retire";
 const RETIRE_SUPPORT_KEY: &str = "retire_support";
 const RETIRE_KEYS: [&str; 3] = ["finding", "symbols", "reason"];
+pub(super) const CONFIRM_KEY: &str = "confirm";
 const PLACEHOLDER_REASONS: [&str; 9] = [
     DRAFT_REASON,
     RETIRE_DRAFT_REASON,
@@ -78,6 +79,13 @@ pub(super) struct RetireEntry {
     pub(super) subject: String,
     pub(super) symbols: Vec<SymbolEntry>,
     pub(super) reason: String,
+    pub(super) confirm: Confirmation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Confirmation {
+    Absent,
+    Listed(BTreeSet<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,18 +105,21 @@ struct RetireSection {
     key: &'static str,
     prefix: &'static str,
     subject: &'static str,
+    optional: &'static [&'static str],
 }
 
 const TEST_SECTION: RetireSection = RetireSection {
     key: RETIRE_KEY,
     prefix: RETIRED_PREFIX,
     subject: "테스트 ID",
+    optional: &[CONFIRM_KEY],
 };
 
 const SUPPORT_SECTION: RetireSection = RetireSection {
     key: RETIRE_SUPPORT_KEY,
     prefix: RETIRED_SUPPORT_PREFIX,
     subject: "지원 코드 ID",
+    optional: &[],
 };
 
 impl Bundle {
@@ -275,7 +286,7 @@ fn starts_with_word(text: &str, word: &str) -> bool {
         && text
             .get(word.len()..)
             .and_then(|rest| rest.chars().next())
-            .is_none_or(|next| !next.is_alphanumeric() && next != '_')
+            .is_none_or(|next| !next.is_ascii_alphanumeric() && next != '_')
 }
 
 fn valid_identifier(name: &str) -> bool {
@@ -313,6 +324,25 @@ fn parse_symbol(label: &str, text: &str) -> Result<SymbolEntry, String> {
     }))
 }
 
+fn parse_confirm(label: &str, row: &toml::Table, key: &str) -> Result<Confirmation, String> {
+    let Some(value) = row.get(CONFIRM_KEY) else {
+        return Ok(Confirmation::Absent);
+    };
+    let lines = value
+        .as_array()
+        .ok_or_else(|| format!("{label}: {key} {CONFIRM_KEY}는 문자열 배열이어야 한다"))?;
+    let mut listed = BTreeSet::new();
+    for line in lines {
+        let text = line
+            .as_str()
+            .ok_or_else(|| format!("{label}: {key} {CONFIRM_KEY} 항목은 문자열이어야 한다"))?;
+        if !listed.insert(String::from(text)) {
+            return Err(format!("{label}: 중복 {CONFIRM_KEY} 항목이다: {text}"));
+        }
+    }
+    Ok(Confirmation::Listed(listed))
+}
+
 fn parse_retire_row(
     label: &str,
     row: &toml::Table,
@@ -320,9 +350,9 @@ fn parse_retire_row(
 ) -> Result<RetireEntry, String> {
     let key = section.key;
     if RETIRE_KEYS.iter().any(|field| !row.contains_key(*field))
-        || row
-            .keys()
-            .any(|field| !RETIRE_KEYS.contains(&field.as_str()))
+        || row.keys().any(|field| {
+            !RETIRE_KEYS.contains(&field.as_str()) && !section.optional.contains(&field.as_str())
+        })
     {
         return Err(format!("{label}: {key} 필드가 다르다"));
     }
@@ -359,11 +389,13 @@ fn parse_retire_row(
         }
         symbols.push(symbol);
     }
+    let confirm = parse_confirm(label, row, key)?;
     Ok(RetireEntry {
         finding: String::from(finding),
         subject: String::from(subject),
         symbols,
         reason: String::from(reason),
+        confirm,
     })
 }
 
@@ -501,7 +533,15 @@ fn render_retire(output: &mut String, key: &str, entry: &RetireEntry) -> std::fm
         writeln!(output, "  {},", quote_toml(&text))?;
     }
     writeln!(output, "]")?;
-    writeln!(output, "reason = {}", quote_toml(&entry.reason))
+    writeln!(output, "reason = {}", quote_toml(&entry.reason))?;
+    if let Confirmation::Listed(lines) = &entry.confirm {
+        writeln!(output, "{CONFIRM_KEY} = [")?;
+        for line in lines {
+            writeln!(output, "  {},", quote_toml(line))?;
+        }
+        writeln!(output, "]")?;
+    }
+    Ok(())
 }
 
 pub(super) fn render(bundle: &Bundle) -> Result<String, String> {

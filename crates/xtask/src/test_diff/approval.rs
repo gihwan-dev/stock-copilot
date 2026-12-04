@@ -1796,7 +1796,10 @@ pub(super) fn apply_for_base_to(
     }
     let mut bundle_notes = Vec::new();
     match super::bundle::apply_to(root, base, files, &raw_findings, &mut bundle_notes)? {
-        super::bundle::Outcome::Approved => Ok(BTreeSet::new()),
+        super::bundle::Outcome::Approved => {
+            let _ignored = output.write_all(&bundle_notes);
+            Ok(BTreeSet::new())
+        }
         super::bundle::Outcome::Rejected => {
             if output.write_all(&approval_notes).is_ok() && output.write_all(&bundle_notes).is_err()
             {

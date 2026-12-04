@@ -637,6 +637,14 @@ fn compare_findings_and_files(
     files: (&Files, &Files),
     actual_findings: &Findings,
 ) -> Vec<String> {
+    compare_with_notes(bundle, files, actual_findings).problems
+}
+
+fn compare_with_notes(
+    bundle: &Bundle,
+    files: (&Files, &Files),
+    actual_findings: &Findings,
+) -> retire::Review {
     let (before, current) = files;
     let mut problems = Vec::new();
     let implicit = retire::implicit_allowances(bundle, before, actual_findings);
@@ -681,8 +689,12 @@ fn compare_findings_and_files(
             &source_finding_names(actual_findings),
         ));
     }
-    problems.extend(retire::verify(bundle, before, current));
-    problems
+    let review = retire::review(bundle, before, current);
+    problems.extend(review.problems);
+    retire::Review {
+        problems,
+        notes: review.notes,
+    }
 }
 
 pub(super) fn trailer_problems(
@@ -794,6 +806,7 @@ struct EvaluationSummary {
     matched_paths: Vec<String>,
     approved_paths: Vec<String>,
     diagnostics: Vec<(String, Vec<String>)>,
+    notes: Vec<String>,
 }
 
 struct BundleInputs<'a> {
@@ -827,8 +840,14 @@ fn evaluate_loaded_bundle(
     match interval_match {
         IntervalMatch::Matched => {
             summary.matched_paths.push(loaded.path.clone());
-            let mut problems =
-                compare_findings_and_files(&loaded.bundle, inputs.files, inputs.raw_findings);
+            let review = compare_with_notes(&loaded.bundle, inputs.files, inputs.raw_findings);
+            let mut problems = review.problems;
+            summary.notes.extend(
+                review
+                    .notes
+                    .into_iter()
+                    .map(|note| format!("승인 묶음 ({}): {note}", loaded.path)),
+            );
             if context.pending == MergePending::Committed {
                 let policy = match loaded.bundle.target {
                     Target::MergeHead(_) => TrailerPolicy::Required,
@@ -870,6 +889,9 @@ fn finish_evaluation(
     summary: EvaluationSummary,
     output: &mut impl Write,
 ) -> Outcome {
+    for note in &summary.notes {
+        write_line(output, note);
+    }
     if summary.matched_paths.len() > 1 {
         write_line(
             output,

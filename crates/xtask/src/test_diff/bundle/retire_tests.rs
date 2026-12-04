@@ -540,3 +540,115 @@ fn surviving_shared_and_testkit_definitions_are_shown_to_the_approver() {
     );
     assert_eq!(case_notes("retire-approved"), Vec::<String>::new());
 }
+
+fn case_files(name: &str) -> (Files, Files) {
+    let case = named_case(name);
+    let before = sample_files(
+        case.get("base")
+            .and_then(toml::Value::as_table)
+            .expect("base"),
+    );
+    let current = sample_files(
+        case.get("current")
+            .and_then(toml::Value::as_table)
+            .expect("current"),
+    );
+    (before, current)
+}
+
+fn setup_case_merge(label: &str, name: &str) -> (RetireRepo, String) {
+    let root = fresh_directory(&repository_root(), label);
+    let (before, after) = case_files(name);
+    git(&root, &["init", "--quiet", "-b", "master"]);
+    write_files(&root, &before);
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "--quiet", "-m", "base"]);
+    let base = git(&root, &["rev-parse", "HEAD"]);
+    git(&root, &["checkout", "--quiet", "-b", "feature"]);
+    for path in before.keys().filter(|path| !after.contains_key(*path)) {
+        fs::remove_file(root.join(path)).expect("remove");
+    }
+    write_files(&root, &after);
+    git(&root, &["add", "-A", "."]);
+    git(&root, &["commit", "--quiet", "-m", "retire legacy total"]);
+    let feature = git(&root, &["rev-parse", "HEAD"]);
+    git(&root, &["checkout", "--quiet", "master"]);
+    let drafted = filled_draft(&root, &base, &feature);
+    let bundle_path = format!("{BUNDLES_DIR}/H-99.toml");
+    let full = root.join(&bundle_path);
+    fs::create_dir_all(full.parent().expect("parent")).expect("mkdir");
+    fs::write(&full, &drafted).expect("write bundle");
+    git(&root, &["add", &bundle_path]);
+    git(&root, &["commit", "--quiet", "-m", "main bundle"]);
+    let bundle_commit = git(&root, &["rev-parse", "HEAD"]);
+    git(
+        &root,
+        &["update-ref", "refs/remotes/origin/master", &bundle_commit],
+    );
+    git(&root, &["checkout", "--quiet", "-b", "merge-check"]);
+    let trailers = message_trailers(&root, Path::new(&bundle_path)).expect("trailers");
+    let message = format!("Merge H-99: retire legacy total\n\n{trailers}");
+    git(
+        &root,
+        &["merge", "--quiet", "--no-ff", "-m", &message, "feature"],
+    );
+    let merge = git(&root, &["rev-parse", "HEAD"]);
+    (
+        RetireRepo {
+            root,
+            bundle_commit,
+            merge,
+            bundle_path,
+            before,
+            after,
+        },
+        drafted,
+    )
+}
+
+#[test]
+fn renamed_shared_definition_is_shown_to_the_approver() {
+    let notes = case_notes("shared-definition-renamed-may-survive-with-confirmation");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes.iter().any(|note| note.contains("공용 정의")
+            && note.contains("Widget(이름만 바꾼 같은 본문: crates/sample/src/widget.rs::Gadget)")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn draft_records_the_confirmation_list_and_the_merge_check_prints_it() {
+    let (repo, drafted) = setup_case_merge(
+        "retire-live-confirmation",
+        "shared-product-type-used-by-another-file-may-survive",
+    );
+    assert!(
+        drafted.contains("\n  \"공용 정의: Widget(crates/sample/src/widget.rs)\",\n"),
+        "{drafted}"
+    );
+    let problems = check_bundle_file(
+        &repo.root,
+        Path::new(&repo.bundle_path),
+        &repo.bundle_commit,
+        &repo.merge,
+    )
+    .expect("check");
+    assert!(problems.is_empty(), "{problems:?}");
+    let (remaining, diagnostics) = evaluate_with_lists(&repo, &repo.bundle_commit, 0);
+    assert_eq!(remaining, 0, "{diagnostics}");
+    assert!(
+        diagnostics.contains("은퇴 확인(test-diff:removed:sample tests::legacy_total_adds)")
+            && diagnostics.contains("Widget(crates/sample/src/widget.rs)"),
+        "{diagnostics}"
+    );
+}
+
+#[test]
+fn draft_without_leftovers_records_an_empty_confirmation_list() {
+    let (repo, drafted) = setup_case_merge("retire-live-empty-confirmation", "retire-approved");
+    assert!(drafted.contains("confirm = [\n]"), "{drafted}");
+    let (remaining, diagnostics) = evaluate_with_lists(&repo, &repo.bundle_commit, 0);
+    assert_eq!(remaining, 0, "{diagnostics}");
+    assert!(!diagnostics.contains("은퇴 확인"), "{diagnostics}");
+}

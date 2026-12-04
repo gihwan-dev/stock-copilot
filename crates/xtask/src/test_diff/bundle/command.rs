@@ -11,10 +11,10 @@ use crate::test_diff::{
 };
 
 use super::parse::{
-    AfterState, BUNDLES_DIR, Bundle, DRAFT_REASON, FileEntry, RETIRE_DRAFT_REASON, RetireEntry,
-    SymbolEntry, Target, parse, render,
+    AfterState, BUNDLES_DIR, Bundle, Confirmation, DRAFT_REASON, FileEntry, RETIRE_DRAFT_REASON,
+    RetireEntry, SymbolEntry, Target, parse, render,
 };
-use super::retire::{implicit_allowances, leftover_notes};
+use super::retire::{confirmations, implicit_allowances, leftover_notes};
 use super::{
     TrailerPolicy, check_intro_isolation_path, commit_parents, compare_findings_and_files,
     current_worktree_tree, trailer_problems, tree_of,
@@ -248,6 +248,7 @@ fn placeholder_entry(finding: String, subject: &str) -> (String, RetireEntry) {
             subject: String::from(subject),
             symbols: vec![SymbolEntry::Placeholder],
             reason: String::from(RETIRE_DRAFT_REASON),
+            confirm: Confirmation::Absent,
         },
     )
 }
@@ -366,6 +367,15 @@ pub(crate) fn draft_bundle_with(
     let (implicit, explicit) = draft_allowances(&mut bundle, &before, &findings, retire_draft)?;
     bundle.files = minimal_changed_files(&before, &after, &findings)?;
     bundle.target = select_target(root, base, target, mode)?;
+    let confirmed = confirmations(&bundle, &before, &after);
+    for (finding, lines) in confirmed.lines {
+        if let Some(entry) = bundle.retire.get_mut(&finding) {
+            entry.confirm = Confirmation::Listed(lines);
+        }
+    }
+    for note in &confirmed.notes {
+        write_stderr(note);
+    }
     bundle.findings = findings
         .iter()
         .map(|item| item.rule.to_string())

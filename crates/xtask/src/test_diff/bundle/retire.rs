@@ -10,7 +10,7 @@ use crate::test_diff::crates::crate_roots;
 use crate::test_diff::modules::Scan;
 use crate::test_diff::{Files, Rule, in_scope, scan};
 
-use super::parse::{Bundle, RetireEntry, Symbol, SymbolEntry};
+use super::parse::{Bundle, CONFIRM_KEY, Confirmation, RetireEntry, Symbol, SymbolEntry};
 
 type Findings = BTreeSet<Finding<Rule>>;
 
@@ -22,6 +22,10 @@ const SYNTHESIS_MACROS: [&str; 2] = ["include", "concat_idents"];
 const SYNTHESIS_SUFFIX: &str = "paste";
 const SYNTHESIS_IMPORTS: [&str; 2] = ["paste", "concat_idents"];
 const PATH_ATTRIBUTE: &str = "path";
+const CFG_ATTR: &str = "cfg_attr";
+const MODULE_KEYWORD: &str = "mod";
+const CONFIRM_SHARED: &str = "공용 정의";
+const CONFIRM_TESTKIT: &str = "testkit 계열 정의";
 const RENAMED_PLACEHOLDER: &str = "__retired_definition__";
 const DEFINITION_KINDS: [&str; 10] = [
     "fn",
@@ -62,6 +66,7 @@ enum FileCode {
         identifiers: BTreeSet<String>,
         definitions: DefinitionShapes,
         synthesis: Synthesis,
+        macro_modules: Redirection,
     },
     Unparsed,
 }
@@ -69,6 +74,7 @@ enum FileCode {
 struct CodeIndex {
     product: BTreeMap<String, FileCode>,
     redirected: BTreeSet<String>,
+    shapes: BTreeMap<Shape, BTreeSet<String>>,
 }
 
 fn attribute_streams(tokens: TokenStream) -> Vec<TokenStream> {
@@ -183,8 +189,38 @@ fn renamed_tokens(stream: TokenStream, name: &str) -> TokenStream {
         .collect()
 }
 
+fn without_attributes_and_visibility(stream: TokenStream) -> TokenStream {
+    let list: Vec<TokenTree> = stream.into_iter().collect();
+    let mut index = 0_usize;
+    while let (Some(TokenTree::Punct(hash)), Some(TokenTree::Group(group))) =
+        (list.get(index), list.get(index.saturating_add(1)))
+    {
+        if hash.as_char() != '#' || group.delimiter() != Delimiter::Bracket {
+            break;
+        }
+        index = index.saturating_add(2);
+    }
+    if let Some(TokenTree::Ident(keyword)) = list.get(index)
+        && keyword == "pub"
+    {
+        index = index.saturating_add(1);
+        if let Some(TokenTree::Group(group)) = list.get(index)
+            && group.delimiter() == Delimiter::Parenthesis
+        {
+            index = index.saturating_add(1);
+        }
+    }
+    list.into_iter().skip(index).collect()
+}
+
 fn body_shape<T: ToTokens>(item: &T, name: &str) -> Shape {
-    Shape::Body(renamed_tokens(item.to_token_stream(), name).to_string())
+    Shape::Body(
+        renamed_tokens(
+            without_attributes_and_visibility(item.to_token_stream()),
+            name,
+        )
+        .to_string(),
+    )
 }
 
 #[derive(Default)]
@@ -346,11 +382,77 @@ fn collect_identifiers(
     }
 }
 
+fn path_attribute_tokens(stream: TokenStream) -> bool {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    match tokens.first() {
+        Some(TokenTree::Ident(name)) if name == PATH_ATTRIBUTE => true,
+        Some(TokenTree::Ident(name)) if name == CFG_ATTR => {
+            mentions_path(tokens.into_iter().collect())
+        }
+        Some(
+            TokenTree::Ident(_) | TokenTree::Group(_) | TokenTree::Punct(_) | TokenTree::Literal(_),
+        )
+        | None => false,
+    }
+}
+
+fn declares_module(stream: TokenStream) -> bool {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    tokens.iter().enumerate().any(|(index, token)| {
+        let next = tokens.get(index.saturating_add(1));
+        match token {
+            TokenTree::Ident(ident) if ident == MODULE_KEYWORD => match next {
+                Some(TokenTree::Ident(_)) => true,
+                Some(TokenTree::Punct(punct)) => punct.as_char() == '$',
+                Some(TokenTree::Group(_) | TokenTree::Literal(_)) | None => false,
+            },
+            TokenTree::Punct(hash) if hash.as_char() == '#' => match next {
+                Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket => {
+                    path_attribute_tokens(group.stream())
+                }
+                Some(
+                    TokenTree::Group(_)
+                    | TokenTree::Ident(_)
+                    | TokenTree::Punct(_)
+                    | TokenTree::Literal(_),
+                )
+                | None => false,
+            },
+            TokenTree::Group(group) => declares_module(group.stream()),
+            TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => false,
+        }
+    })
+}
+
+struct MacroModules {
+    found: Redirection,
+}
+
+impl<'ast> Visit<'ast> for MacroModules {
+    fn visit_item_macro(&mut self, i: &'ast syn::ItemMacro) {
+        if declares_module(i.mac.tokens.clone()) {
+            self.found = Redirection::Present;
+        }
+        syn::visit::visit_item_macro(self, i);
+    }
+
+    fn visit_stmt_macro(&mut self, i: &'ast syn::StmtMacro) {
+        if declares_module(i.mac.tokens.clone()) {
+            self.found = Redirection::Present;
+        }
+        syn::visit::visit_stmt_macro(self, i);
+    }
+}
+
 fn file_code(source: &str) -> FileCode {
     let Ok(mut file) = syn::parse_file(source) else {
         return FileCode::Unparsed;
     };
     StripTests.visit_file_mut(&mut file);
+    let mut macro_modules = MacroModules {
+        found: Redirection::Absent,
+    };
+    macro_modules.visit_file(&file);
     let mut definitions = Definitions::default();
     definitions.visit_file(&file);
     let mut identifiers = BTreeSet::new();
@@ -364,6 +466,7 @@ fn file_code(source: &str) -> FileCode {
         identifiers,
         definitions: definitions.names,
         synthesis,
+        macro_modules: macro_modules.found,
     }
 }
 
@@ -400,35 +503,74 @@ enum Redirection {
     Present,
 }
 
-struct ModuleDeclarations {
-    found: Vec<(String, Region)>,
-    redirection: Redirection,
+fn item_attributes(item: &syn::Item) -> &[syn::Attribute] {
+    match item {
+        syn::Item::Const(value) => &value.attrs,
+        syn::Item::Enum(value) => &value.attrs,
+        syn::Item::ExternCrate(value) => &value.attrs,
+        syn::Item::Fn(value) => &value.attrs,
+        syn::Item::ForeignMod(value) => &value.attrs,
+        syn::Item::Impl(value) => &value.attrs,
+        syn::Item::Macro(value) => &value.attrs,
+        syn::Item::Mod(value) => &value.attrs,
+        syn::Item::Static(value) => &value.attrs,
+        syn::Item::Struct(value) => &value.attrs,
+        syn::Item::Trait(value) => &value.attrs,
+        syn::Item::TraitAlias(value) => &value.attrs,
+        syn::Item::Type(value) => &value.attrs,
+        syn::Item::Union(value) => &value.attrs,
+        syn::Item::Use(value) => &value.attrs,
+        syn::Item::Verbatim(_) | _ => &[],
+    }
 }
 
-impl ModuleDeclarations {
-    fn walk(&mut self, items: &[syn::Item], directory: &str, region: Region) {
-        for item in items {
-            let syn::Item::Mod(module) = item else {
-                continue;
-            };
-            if module
-                .attrs
-                .iter()
-                .any(|attribute| mentions_path(attribute.to_token_stream()))
-            {
-                self.redirection = Redirection::Present;
-            }
-            let name = crate::rust_names::ident(&module.ident);
-            let inner = if region == Region::Testing {
-                Region::Testing
-            } else {
-                region_of(module.to_token_stream())
-            };
-            match &module.content {
-                Some((_, nested)) => self.walk(nested, &format!("{directory}/{name}"), inner),
-                None => self.found.push((format!("{directory}/{name}"), inner)),
-            }
+struct ModuleDeclarations {
+    found: Vec<(String, Region)>,
+    directory: String,
+    region: Region,
+}
+
+impl<'ast> Visit<'ast> for ModuleDeclarations {
+    fn visit_item(&mut self, i: &'ast syn::Item) {
+        let saved_region = self.region;
+        if self.region == Region::Product
+            && item_attributes(i).iter().any(|attribute| {
+                test_attribute(&attribute.meta.to_token_stream()) == Region::Testing
+            })
+        {
+            self.region = Region::Testing;
         }
+        if let syn::Item::Mod(module) = i {
+            let declared = format!(
+                "{}/{}",
+                self.directory,
+                crate::rust_names::ident(&module.ident)
+            );
+            if module.content.is_some() {
+                let saved_directory = self.directory.clone();
+                self.directory = declared;
+                syn::visit::visit_item(self, i);
+                self.directory = saved_directory;
+            } else {
+                self.found.push((declared, self.region));
+            }
+        } else {
+            syn::visit::visit_item(self, i);
+        }
+        self.region = saved_region;
+    }
+}
+
+struct PathAttributes {
+    found: Redirection,
+}
+
+impl<'ast> Visit<'ast> for PathAttributes {
+    fn visit_attribute(&mut self, i: &'ast syn::Attribute) {
+        if path_attribute_tokens(i.meta.to_token_stream()) {
+            self.found = Redirection::Present;
+        }
+        syn::visit::visit_attribute(self, i);
     }
 }
 
@@ -439,14 +581,27 @@ struct FileRoles {
 
 type Declared = BTreeMap<String, BTreeSet<Region>>;
 
+fn redirected_files(sources: &BTreeMap<&String, syn::File>) -> BTreeSet<String> {
+    sources
+        .iter()
+        .filter(|(_, parsed)| {
+            let mut attributes = PathAttributes {
+                found: Redirection::Absent,
+            };
+            attributes.visit_file(parsed);
+            attributes.found == Redirection::Present
+        })
+        .map(|(path, _)| (*path).clone())
+        .collect()
+}
+
 fn declarations_of(
     sources: &BTreeMap<&String, syn::File>,
     files: &Files,
     testing: &BTreeSet<String>,
     roots: &BTreeSet<String>,
-) -> (Declared, BTreeSet<String>) {
+) -> Declared {
     let mut declared = Declared::new();
-    let mut redirected = BTreeSet::new();
     for (path, parsed) in sources {
         let region = if testing.contains(*path) {
             Region::Testing
@@ -455,11 +610,11 @@ fn declarations_of(
         };
         let mut declarations = ModuleDeclarations {
             found: Vec::new(),
-            redirection: Redirection::Absent,
+            directory: child_directory(path, roots),
+            region,
         };
-        declarations.walk(&parsed.items, &child_directory(path, roots), region);
-        if declarations.redirection == Redirection::Present {
-            redirected.insert((*path).clone());
+        for item in &parsed.items {
+            declarations.visit_item(item);
         }
         let candidates = declarations
             .found
@@ -474,7 +629,7 @@ fn declarations_of(
             declared.entry(candidate).or_default().insert(found_region);
         }
     }
-    (declared, redirected)
+    declared
 }
 
 fn file_roles(files: &Files) -> FileRoles {
@@ -497,8 +652,9 @@ fn file_roles(files: &Files) -> FileRoles {
         .filter(|path| path.starts_with(TESTKIT_PREFIX) || integration_file(files, path))
         .cloned()
         .collect();
+    let redirected = redirected_files(&sources);
     loop {
-        let (declared, redirected) = declarations_of(&sources, files, &testing, &roots);
+        let declared = declarations_of(&sources, files, &testing, &roots);
         let added: Vec<String> = declared
             .into_iter()
             .filter(|(candidate, regions)| {
@@ -516,6 +672,28 @@ fn file_roles(files: &Files) -> FileRoles {
     }
 }
 
+fn shape_index(product: &BTreeMap<String, FileCode>) -> BTreeMap<Shape, BTreeSet<String>> {
+    let mut shapes: BTreeMap<Shape, BTreeSet<String>> = BTreeMap::new();
+    for (path, code) in product {
+        let FileCode::Parsed { definitions, .. } = code else {
+            continue;
+        };
+        let bodies = definitions.iter().flat_map(|(name, found)| {
+            found.iter().filter_map(move |shape| match shape {
+                Shape::Body(_) => Some((shape, name)),
+                Shape::Opaque => None,
+            })
+        });
+        for (shape, name) in bodies {
+            shapes
+                .entry(shape.clone())
+                .or_default()
+                .insert(format!("{path}::{name}"));
+        }
+    }
+    shapes
+}
+
 impl CodeIndex {
     fn new(files: &Files) -> Self {
         let roles = file_roles(files);
@@ -523,11 +701,58 @@ impl CodeIndex {
             .iter()
             .filter(|(path, _)| in_scope(path) && !roles.testing.contains(*path))
             .map(|(path, bytes)| (path.clone(), file_code(&String::from_utf8_lossy(bytes))))
-            .collect();
+            .collect::<BTreeMap<String, FileCode>>();
+        let shapes = shape_index(&product);
         Self {
             product,
             redirected: roles.redirected,
+            shapes,
         }
+    }
+
+    fn body_shapes(&self, name: &str, file: Option<&str>) -> BTreeSet<&Shape> {
+        self.product
+            .iter()
+            .filter(|(path, _)| file.is_none_or(|wanted| wanted == path.as_str()))
+            .flat_map(|(_, code)| match code {
+                FileCode::Parsed { definitions, .. } => {
+                    definitions.get(name).map_or(&[][..], Vec::as_slice)
+                }
+                FileCode::Unparsed => &[][..],
+            })
+            .filter(|shape| match shape {
+                Shape::Body(_) => true,
+                Shape::Opaque => false,
+            })
+            .collect()
+    }
+
+    fn new_copies(&self, shapes: &BTreeSet<&Shape>, base: &Self) -> BTreeSet<&str> {
+        shapes
+            .iter()
+            .filter_map(|shape| {
+                self.shapes
+                    .get(*shape)
+                    .map(|labels| (labels, base.shapes.get(*shape)))
+            })
+            .flat_map(|(labels, existing)| {
+                labels
+                    .iter()
+                    .filter(move |label| !existing.is_some_and(|known| known.contains(*label)))
+            })
+            .map(String::as_str)
+            .collect()
+    }
+
+    fn macro_module_files(&self) -> Vec<&str> {
+        self.product
+            .iter()
+            .filter(|(_, code)| match code {
+                FileCode::Parsed { macro_modules, .. } => *macro_modules == Redirection::Present,
+                FileCode::Unparsed => false,
+            })
+            .map(|(path, _)| path.as_str())
+            .collect()
     }
 
     fn definition_count(&self, name: &str) -> usize {
@@ -659,34 +884,8 @@ fn head_problems(symbol: &Symbol, head: &CodeIndex) -> Vec<String> {
 }
 
 fn renamed_problems(symbol: &Symbol, base: &CodeIndex, head: &CodeIndex) -> Vec<String> {
-    let Some(FileCode::Parsed {
-        definitions: original,
-        ..
-    }) = base.product.get(&symbol.path)
-    else {
-        return Vec::new();
-    };
-    let shapes: BTreeSet<&Shape> = original
-        .get(&symbol.name)
-        .into_iter()
-        .flatten()
-        .filter(|shape| match shape {
-            Shape::Body(_) => true,
-            Shape::Opaque => false,
-        })
-        .collect();
-    let copies: Vec<String> = head
-        .product
-        .iter()
-        .flat_map(|(path, code)| match code {
-            FileCode::Parsed { definitions, .. } => definitions
-                .iter()
-                .filter(|(_, found)| found.iter().any(|shape| shapes.contains(shape)))
-                .map(|(name, _)| format!("{path}::{name}"))
-                .collect(),
-            FileCode::Unparsed => Vec::new(),
-        })
-        .collect();
+    let shapes = base.body_shapes(&symbol.name, Some(&symbol.path));
+    let copies: Vec<&str> = head.new_copies(&shapes, base).into_iter().collect();
     if copies.is_empty() {
         Vec::new()
     } else {
@@ -706,15 +905,27 @@ fn redirect_problems(entry: &RetireEntry, indexes: (&CodeIndex, &CodeIndex)) -> 
         .chain(&head.redirected)
         .map(String::as_str)
         .collect();
-    if files.is_empty() {
-        Vec::new()
-    } else {
-        vec![format!(
+    let mut problems = Vec::new();
+    if !files.is_empty() {
+        problems.push(format!(
             "은퇴 거부({}): #[path]가 붙은 mod 선언이 있어 테스트·제품 파일 구분이 애매하다: {}",
             entry.finding,
             files.into_iter().collect::<Vec<_>>().join(", ")
-        )]
+        ));
     }
+    let hidden: BTreeSet<&str> = base
+        .macro_module_files()
+        .into_iter()
+        .chain(head.macro_module_files())
+        .collect();
+    if !hidden.is_empty() {
+        problems.push(format!(
+            "은퇴 거부({}): 제품 코드의 매크로 안에 mod 선언이나 #[path]가 있어 모듈 선언을 다 볼 수 없다: {}",
+            entry.finding,
+            hidden.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    problems
 }
 
 #[derive(Default)]
@@ -740,10 +951,18 @@ fn leftovers(
         .filter(|name| base.definition_count(name) == 1 && !defined_in_tests(base_scan, name));
     for name in candidates {
         let files = head.defining_files(name);
-        if files.is_empty() {
-            continue;
-        }
-        let label = format!("{name}({})", files.join(", "));
+        let label = if files.is_empty() {
+            let copies: Vec<&str> = head
+                .new_copies(&base.body_shapes(name, None), base)
+                .into_iter()
+                .collect();
+            if copies.is_empty() {
+                continue;
+            }
+            format!("{name}(이름만 바꾼 같은 본문: {})", copies.join(", "))
+        } else {
+            format!("{name}({})", files.join(", "))
+        };
         if base
             .defining_files(name)
             .iter()
@@ -759,55 +978,110 @@ fn leftovers(
     found
 }
 
-fn leftover_problems(
-    entry: &RetireEntry,
-    referenced: Option<&BTreeSet<String>>,
-    base_scan: &Scan,
-    indexes: (&CodeIndex, &CodeIndex),
-) -> Vec<String> {
-    let rejected = leftovers(entry, referenced, base_scan, indexes).rejected;
-    if rejected.is_empty() {
-        Vec::new()
-    } else {
-        vec![format!(
+fn leftover_problems(entry: &RetireEntry, found: &Leftovers) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !found.rejected.is_empty() {
+        problems.push(format!(
             "은퇴 거부({}): 기준 테스트가 참조한, 정의 파일에서만 쓰이던 고유 제품 정의가 병합 머리에 남아 있다: {}",
             entry.finding,
-            rejected.join(", ")
-        )]
+            found.rejected.join(", ")
+        ));
     }
+    if let Confirmation::Listed(recorded) = &entry.confirm {
+        let actual = confirm_lines(found);
+        if *recorded != actual {
+            problems.push(format!(
+                "은퇴 거부({}): {CONFIRM_KEY} 목록이 실제 은퇴 확인 대상과 다르다(초안을 다시 만들어 확인한다): {}",
+                entry.finding,
+                actual.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    problems
 }
 
-pub(super) fn leftover_notes(bundle: &Bundle, before: &Files, current: &Files) -> Vec<String> {
+fn confirm_lines(found: &Leftovers) -> BTreeSet<String> {
+    found
+        .shared
+        .iter()
+        .map(|label| format!("{CONFIRM_SHARED}: {label}"))
+        .chain(
+            found
+                .testkit
+                .iter()
+                .map(|label| format!("{CONFIRM_TESTKIT}: {label}")),
+        )
+        .collect()
+}
+
+fn entry_notes(entry: &RetireEntry, found: &Leftovers) -> Vec<String> {
+    let mut notes = Vec::new();
+    if !found.shared.is_empty() {
+        notes.push(format!(
+            "은퇴 확인({}): 다른 제품 파일도 쓰는 공용 정의라 남은 것을 거부하지 않았다(승인하는 사람이 본다): {}",
+            entry.finding,
+            found.shared.join(", ")
+        ));
+    }
+    if !found.testkit.is_empty() {
+        notes.push(format!(
+            "은퇴 확인({}): testkit 계열 crate의 정의라 남은 것을 거부하지 않았다(승인하는 사람이 본다): {}",
+            entry.finding,
+            found.testkit.join(", ")
+        ));
+    }
+    notes
+}
+
+fn entry_leftovers<'a>(
+    bundle: &'a Bundle,
+    before: &Files,
+    current: &Files,
+) -> Vec<(&'a RetireEntry, Leftovers)> {
     if bundle.retire.is_empty() {
         return Vec::new();
     }
     let base_scan = scan(before);
     let base = CodeIndex::new(before);
     let head = CodeIndex::new(current);
-    let mut notes = Vec::new();
-    for entry in bundle.retire.values() {
-        let found = leftovers(
-            entry,
-            base_scan.test_identifiers.get(&entry.subject),
-            &base_scan,
-            (&base, &head),
-        );
-        if !found.shared.is_empty() {
-            notes.push(format!(
-                "은퇴 확인({}): 다른 제품 파일도 쓰는 공용 정의라 남은 것을 거부하지 않았다(승인하는 사람이 본다): {}",
-                entry.finding,
-                found.shared.join(", ")
-            ));
-        }
-        if !found.testkit.is_empty() {
-            notes.push(format!(
-                "은퇴 확인({}): testkit 계열 crate의 정의라 남은 것을 거부하지 않았다(승인하는 사람이 본다): {}",
-                entry.finding,
-                found.testkit.join(", ")
-            ));
-        }
+    bundle
+        .retire
+        .values()
+        .map(|entry| {
+            (
+                entry,
+                leftovers(
+                    entry,
+                    base_scan.test_identifiers.get(&entry.subject),
+                    &base_scan,
+                    (&base, &head),
+                ),
+            )
+        })
+        .collect()
+}
+
+pub(super) struct Confirmations {
+    pub(super) lines: BTreeMap<String, BTreeSet<String>>,
+    pub(super) notes: Vec<String>,
+}
+
+pub(super) fn confirmations(bundle: &Bundle, before: &Files, current: &Files) -> Confirmations {
+    let mut found = Confirmations {
+        lines: BTreeMap::new(),
+        notes: Vec::new(),
+    };
+    for (entry, leftover) in entry_leftovers(bundle, before, current) {
+        found.notes.extend(entry_notes(entry, &leftover));
+        found
+            .lines
+            .insert(entry.finding.clone(), confirm_lines(&leftover));
     }
-    notes
+    found
+}
+
+pub(super) fn leftover_notes(bundle: &Bundle, before: &Files, current: &Files) -> Vec<String> {
+    confirmations(bundle, before, current).notes
 }
 
 fn symbol_problems(
@@ -841,21 +1115,26 @@ fn symbol_problems(
     problems
 }
 
-fn test_entry_problems(
+fn test_entry_review(
     entry: &RetireEntry,
     base_scan: &Scan,
     indexes: (&CodeIndex, &CodeIndex),
-) -> Vec<String> {
+    review: &mut Review,
+) {
     if !base_scan.tests.contains_key(&entry.subject) {
-        return vec![format!(
+        review.problems.push(format!(
             "은퇴 거부({}): 기준 커밋에 그 테스트가 없다",
             entry.finding
-        )];
+        ));
+        return;
     }
     let referenced = base_scan.test_identifiers.get(&entry.subject);
-    let mut problems = symbol_problems(entry, referenced, base_scan, indexes);
-    problems.extend(leftover_problems(entry, referenced, base_scan, indexes));
-    problems
+    review
+        .problems
+        .extend(symbol_problems(entry, referenced, base_scan, indexes));
+    let found = leftovers(entry, referenced, base_scan, indexes);
+    review.problems.extend(leftover_problems(entry, &found));
+    review.notes.extend(entry_notes(entry, &found));
 }
 
 type Bindings = BTreeSet<(String, String)>;
@@ -1021,23 +1300,32 @@ fn support_entry_problems(
     problems
 }
 
-pub(super) fn verify(bundle: &Bundle, before: &Files, current: &Files) -> Vec<String> {
+#[derive(Default)]
+pub(super) struct Review {
+    pub(super) problems: Vec<String>,
+    pub(super) notes: Vec<String>,
+}
+
+pub(super) fn review(bundle: &Bundle, before: &Files, current: &Files) -> Review {
+    let mut review = Review::default();
     if bundle.retire.is_empty() && bundle.retire_support.is_empty() {
-        return Vec::new();
+        return review;
     }
     let base_scan = scan(before);
     let head_scan = scan(current);
     let base = CodeIndex::new(before);
     let head = CodeIndex::new(current);
-    let tests = bundle
-        .retire
-        .values()
-        .flat_map(|entry| test_entry_problems(entry, &base_scan, (&base, &head)));
-    let support = bundle
-        .retire_support
-        .values()
-        .flat_map(|entry| support_entry_problems(entry, (&base_scan, &head_scan), (&base, &head)));
-    tests.chain(support).collect()
+    for entry in bundle.retire.values() {
+        test_entry_review(entry, &base_scan, (&base, &head), &mut review);
+    }
+    for entry in bundle.retire_support.values() {
+        review.problems.extend(support_entry_problems(
+            entry,
+            (&base_scan, &head_scan),
+            (&base, &head),
+        ));
+    }
+    review
 }
 
 fn replacement_use_allowed(bundle: &Bundle, module: &str, shadow: &str, base_scan: &Scan) -> bool {

@@ -3009,3 +3009,549 @@ impl FakeSource {
 finding = "test-diff:removed:sample tests::legacy_total_adds"
 symbols = ["crates/sample/src/lib.rs::legacy_total"]
 reason = "옛 합계 경로를 제품에서 지우면서 그 경로만 검사하던 테스트를 은퇴시킨다"
+
+[[case]]
+name = "path-attribute-inside-a-function-body"
+expect = "rejected"
+findings = []
+unlisted = []
+contains = ["#[path]가 붙은 mod 선언이 있어 테스트·제품 파일 구분이 애매하다: crates/sample/src/lib.rs"]
+[case.base]
+"crates/sample/src/lib.rs" = '''
+pub fn legacy_total(left: u32, right: u32) -> u32 {
+    left.saturating_add(right)
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_total_adds() {
+        assert_eq!(legacy_total(1, 2), 3, "sum");
+    }
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[case.current]
+"crates/sample/src/lib.rs" = '''
+pub fn total(left: u32, right: u32) -> u32 {
+    #[path = "../tests/support/hidden.rs"]
+    mod hidden;
+    hidden::run(left, right)
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+"crates/sample/tests/support/hidden.rs" = '''
+pub fn run(left: u32, right: u32) -> u32 {
+    legacy_total(left, right)
+}
+
+fn legacy_total(left: u32, right: u32) -> u32 {
+    left.saturating_add(right)
+}
+'''
+[[case.retire]]
+finding = "test-diff:removed:sample tests::legacy_total_adds"
+symbols = ["crates/sample/src/lib.rs::legacy_total"]
+reason = "옛 합계 경로를 제품에서 지우면서 그 경로만 검사하던 테스트를 은퇴시킨다"
+
+[[case]]
+name = "product-module-declared-by-a-macro"
+expect = "rejected"
+findings = []
+unlisted = []
+contains = ["제품 코드의 매크로 안에 mod 선언이나 #[path]가 있어 모듈 선언을 다 볼 수 없다: crates/sample/src/lib.rs"]
+[case.base]
+"crates/sample/src/lib.rs" = '''
+pub fn legacy_total(left: u32, right: u32) -> u32 {
+    left.saturating_add(right)
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_total_adds() {
+        assert_eq!(legacy_total(1, 2), 3, "sum");
+    }
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[case.current]
+"crates/sample/src/lib.rs" = '''
+#[cfg(test)]
+mod hidden;
+
+macro_rules! declare {
+    () => {
+        #[cfg(not(test))]
+        pub mod hidden;
+    };
+}
+
+declare!();
+
+pub use hidden::run;
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+"crates/sample/src/hidden.rs" = '''
+pub fn run(left: u32, right: u32) -> u32 {
+    legacy_total(left, right)
+}
+
+fn legacy_total(left: u32, right: u32) -> u32 {
+    left.saturating_add(right)
+}
+'''
+[[case.retire]]
+finding = "test-diff:removed:sample tests::legacy_total_adds"
+symbols = ["crates/sample/src/lib.rs::legacy_total"]
+reason = "옛 합계 경로를 제품에서 지우면서 그 경로만 검사하던 테스트를 은퇴시킨다"
+
+[[case]]
+name = "unlisted-unique-symbol-renamed-with-the-same-body"
+expect = "rejected"
+findings = []
+unlisted = []
+contains = ["정의 파일에서만 쓰이던 고유 제품 정의가 병합 머리에 남아 있다: legacy_total(이름만 바꾼 같은 본문: crates/sample/src/lib.rs::modern_total)"]
+[case.base]
+"crates/sample/src/lib.rs" = '''
+pub const LEGACY_LABEL: &str = "legacy";
+
+pub fn legacy_total(left: u32, right: u32) -> u32 {
+    left.saturating_add(right)
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_total_adds() {
+        assert_eq!(legacy_total(1, 2), 3, LEGACY_LABEL);
+    }
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[case.current]
+"crates/sample/src/lib.rs" = '''
+pub fn modern_total(left: u32, right: u32) -> u32 {
+    left.saturating_add(right)
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[[case.retire]]
+finding = "test-diff:removed:sample tests::legacy_total_adds"
+symbols = ["crates/sample/src/lib.rs::LEGACY_LABEL"]
+reason = "옛 합계 경로를 제품에서 지우면서 그 경로만 검사하던 테스트를 은퇴시킨다"
+
+[[case]]
+name = "renamed-definition-with-only-attributes-and-visibility-changed"
+expect = "rejected"
+findings = []
+unlisted = []
+contains = ["이름만 바꾼 같은 본문의 정의가 있다: crates/sample/src/lib.rs::modern_total"]
+[case.base]
+"crates/sample/src/lib.rs" = '''
+pub fn legacy_total(left: u32, right: u32) -> u32 {
+    left.saturating_add(right)
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_total_adds() {
+        assert_eq!(legacy_total(1, 2), 3, "sum");
+    }
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[case.current]
+"crates/sample/src/lib.rs" = '''
+/// 두 값을 더한다
+#[inline]
+pub(crate) fn modern_total(left: u32, right: u32) -> u32 {
+    left.saturating_add(right)
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[[case.retire]]
+finding = "test-diff:removed:sample tests::legacy_total_adds"
+symbols = ["crates/sample/src/lib.rs::legacy_total"]
+reason = "옛 합계 경로를 제품에서 지우면서 그 경로만 검사하던 테스트를 은퇴시킨다"
+
+[[case]]
+name = "existing-twin-definition-is-not-a-rename"
+expect = "approved"
+findings = []
+unlisted = []
+contains = []
+[case.base]
+"crates/sample/src/lib.rs" = '''
+pub struct LegacyMarker;
+
+pub struct OtherMarker;
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_total_adds() {
+        assert_eq!(std::mem::size_of::<LegacyMarker>(), 0, "unit");
+    }
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[case.current]
+"crates/sample/src/lib.rs" = '''
+pub struct OtherMarker;
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[[case.retire]]
+finding = "test-diff:removed:sample tests::legacy_total_adds"
+symbols = ["crates/sample/src/lib.rs::LegacyMarker"]
+reason = "옛 합계 경로를 제품에서 지우면서 그 경로만 검사하던 테스트를 은퇴시킨다"
+
+[[case]]
+name = "shared-definition-renamed-may-survive-with-confirmation"
+expect = "approved"
+findings = []
+unlisted = []
+contains = []
+[case.base]
+"crates/sample/src/lib.rs" = '''
+pub mod widget;
+pub mod user;
+
+pub fn legacy_total(left: u32, right: u32) -> u32 {
+    left.saturating_add(right)
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_total_adds() {
+        assert_eq!(legacy_total(Widget::one(), 2), 3, "sum");
+    }
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+"crates/sample/src/widget.rs" = '''
+pub struct Widget;
+
+impl Widget {
+    pub fn one() -> u32 {
+        1
+    }
+}
+'''
+"crates/sample/src/user.rs" = '''
+use crate::widget::Widget;
+
+pub fn widget_count() -> u32 {
+    Widget::one()
+}
+'''
+[case.current]
+"crates/sample/src/lib.rs" = '''
+pub mod widget;
+pub mod user;
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+"crates/sample/src/widget.rs" = '''
+pub struct Gadget;
+
+impl Gadget {
+    pub fn one() -> u32 {
+        1
+    }
+}
+'''
+"crates/sample/src/user.rs" = '''
+use crate::widget::Gadget;
+
+pub fn widget_count() -> u32 {
+    Gadget::one()
+}
+'''
+[[case.retire]]
+finding = "test-diff:removed:sample tests::legacy_total_adds"
+symbols = ["crates/sample/src/lib.rs::legacy_total"]
+reason = "옛 합계 경로를 제품에서 지우면서 그 경로만 검사하던 테스트를 은퇴시킨다"
+confirm = ["공용 정의: Widget(이름만 바꾼 같은 본문: crates/sample/src/widget.rs::Gadget)", "공용 정의: one(crates/sample/src/widget.rs)"]
+
+[[case]]
+name = "confirmation-list-differs-from-the-actual-leftovers"
+expect = "rejected"
+findings = []
+unlisted = []
+contains = ["confirm 목록이 실제 은퇴 확인 대상과 다르다(초안을 다시 만들어 확인한다): 공용 정의: Widget(crates/sample/src/widget.rs), 공용 정의: one(crates/sample/src/widget.rs)"]
+[case.base]
+"crates/sample/src/lib.rs" = '''
+pub mod widget;
+pub mod user;
+
+pub fn legacy_total(left: u32, right: u32) -> u32 {
+    left.saturating_add(right)
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_total_adds() {
+        assert_eq!(legacy_total(Widget::one(), 2), 3, "sum");
+    }
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+"crates/sample/src/widget.rs" = '''
+pub struct Widget;
+
+impl Widget {
+    pub fn one() -> u32 {
+        1
+    }
+}
+'''
+"crates/sample/src/user.rs" = '''
+use crate::widget::Widget;
+
+pub fn widget_count() -> u32 {
+    Widget::one()
+}
+'''
+[case.current]
+"crates/sample/src/lib.rs" = '''
+pub mod widget;
+pub mod user;
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+"crates/sample/src/widget.rs" = '''
+pub struct Widget;
+
+impl Widget {
+    pub fn one() -> u32 {
+        1
+    }
+}
+'''
+"crates/sample/src/user.rs" = '''
+use crate::widget::Widget;
+
+pub fn widget_count() -> u32 {
+    Widget::one()
+}
+'''
+[[case.retire]]
+finding = "test-diff:removed:sample tests::legacy_total_adds"
+symbols = ["crates/sample/src/lib.rs::legacy_total"]
+reason = "옛 합계 경로를 제품에서 지우면서 그 경로만 검사하던 테스트를 은퇴시킨다"
+confirm = []
+
+[[case]]
+name = "placeholder-word-followed-by-hangul-reason"
+expect = "parse-error"
+findings = []
+unlisted = []
+contains = ["사유가 자리표시이거나 너무 짧다"]
+[case.base]
+"crates/sample/src/lib.rs" = '''
+pub fn legacy_total(left: u32, right: u32) -> u32 {
+    left.saturating_add(right)
+}
+
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_total_adds() {
+        assert_eq!(legacy_total(1, 2), 3, "sum");
+    }
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[case.current]
+"crates/sample/src/lib.rs" = '''
+pub fn kept(value: u32) -> u32 {
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kept_returns() {
+        assert_eq!(kept(4), 4, "same");
+    }
+}
+'''
+[[case.retire]]
+finding = "test-diff:removed:sample tests::legacy_total_adds"
+symbols = ["crates/sample/src/lib.rs::legacy_total"]
+reason = "TODO나중에 은퇴 사유를 자세히 적는다"
