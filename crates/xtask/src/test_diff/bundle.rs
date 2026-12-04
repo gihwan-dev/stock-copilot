@@ -1,5 +1,9 @@
 pub(crate) mod command;
 mod parse;
+mod retire;
+
+#[cfg(test)]
+mod retire_tests;
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -13,7 +17,9 @@ use crate::test_diff::approval::{
 };
 use crate::test_diff::{Files, RootScans, Rule, base_files, in_scope};
 
-use parse::{BUNDLES_DIR, Bundle, Target, parse as parse_bundle, valid_bundle_relative_path};
+use parse::{
+    AfterState, BUNDLES_DIR, Bundle, Target, parse as parse_bundle, valid_bundle_relative_path,
+};
 
 type Findings = BTreeSet<Finding<Rule>>;
 
@@ -504,6 +510,23 @@ fn evaluate_interval(
 fn check_file_hashes(bundle: &Bundle, before: &Files, current: &Files) -> Vec<String> {
     let mut problems = Vec::new();
     for (path, entry) in &bundle.files {
+        let AfterState::Present(expected_after) = &entry.after else {
+            let Some(old) = before.get(path) else {
+                problems.push(format!("기준 파일 누락: {path}"));
+                continue;
+            };
+            let actual_before = digest(old);
+            if actual_before != entry.before {
+                problems.push(format!(
+                    "파일 해시 불일치({path}): before 실제 {actual_before}, 묶음 {}",
+                    entry.before
+                ));
+            }
+            if current.contains_key(path) {
+                problems.push(format!("삭제 항목인데 대상 파일이 남아 있다: {path}"));
+            }
+            continue;
+        };
         match (before.get(path), current.get(path)) {
             (Some(old), Some(new)) => {
                 let actual_before = digest(old);
@@ -514,10 +537,9 @@ fn check_file_hashes(bundle: &Bundle, before: &Files, current: &Files) -> Vec<St
                         entry.before
                     ));
                 }
-                if actual_after != entry.after {
+                if &actual_after != expected_after {
                     problems.push(format!(
-                        "파일 해시 불일치({path}): after 실제 {actual_after}, 묶음 {}",
-                        entry.after
+                        "파일 해시 불일치({path}): after 실제 {actual_after}, 묶음 {expected_after}"
                     ));
                 }
             }
@@ -536,13 +558,20 @@ fn check_finding_coverage(
 ) -> Vec<String> {
     let scans = RootScans::new(before);
     let mut only_listed = Files::new();
-    for path in bundle.files.keys() {
-        if let Some(bytes) = current.get(path) {
-            only_listed.insert(path.clone(), bytes.clone());
+    let mut deleted = BTreeSet::new();
+    for (path, entry) in &bundle.files {
+        match (&entry.after, current.get(path)) {
+            (AfterState::Present(_), Some(bytes)) => {
+                only_listed.insert(path.clone(), bytes.clone());
+            }
+            (AfterState::Deleted, None) => {
+                deleted.insert(path.clone());
+            }
+            (AfterState::Present(_) | AfterState::Deleted, _) => {}
         }
     }
     let listed_names: BTreeSet<String> = scans
-        .compare_substituting(&only_listed)
+        .compare_changes(&only_listed, &deleted)
         .into_iter()
         .map(|finding| finding.rule.to_string())
         .collect();
@@ -555,8 +584,10 @@ fn check_finding_coverage(
     for path in bundle.files.keys() {
         let mut reduced = only_listed.clone();
         reduced.remove(path);
+        let mut reduced_deleted = deleted.clone();
+        reduced_deleted.remove(path);
         let reduced_names: BTreeSet<String> = scans
-            .compare_substituting(&reduced)
+            .compare_changes(&reduced, &reduced_deleted)
             .into_iter()
             .map(|finding| finding.rule.to_string())
             .collect();
@@ -567,6 +598,37 @@ fn check_finding_coverage(
     problems
 }
 
+fn disallowed_findings(
+    bundle: &Bundle,
+    actual_findings: &Findings,
+    implicit: &BTreeSet<String>,
+) -> Vec<String> {
+    actual_findings
+        .iter()
+        .map(|finding| (finding.rule.to_string(), approvable_rule(&finding.rule)))
+        .filter(|(name, approvable)| {
+            !approvable && !implicit.contains(name) && !bundle.retire.contains_key(name)
+        })
+        .map(|(name, _)| name)
+        .collect()
+}
+
+fn source_finding_names(actual_findings: &Findings) -> BTreeSet<String> {
+    actual_findings
+        .iter()
+        .filter(|finding| match finding.rule {
+            Rule::NotListed(_) | Rule::CountDecreased { .. } => false,
+            Rule::Removed(_)
+            | Rule::Modified(_)
+            | Rule::Unreachable(_)
+            | Rule::SupportRemoved(_)
+            | Rule::SupportModified(_)
+            | Rule::Shadowing(_) => true,
+        })
+        .map(|finding| finding.rule.to_string())
+        .collect()
+}
+
 fn compare_findings_and_files(
     bundle: &Bundle,
     files: (&Files, &Files),
@@ -574,11 +636,8 @@ fn compare_findings_and_files(
 ) -> Vec<String> {
     let (before, current) = files;
     let mut problems = Vec::new();
-    let disallowed: Vec<String> = actual_findings
-        .iter()
-        .filter(|finding| !approvable_rule(&finding.rule))
-        .map(|finding| finding.rule.to_string())
-        .collect();
+    let implicit = retire::implicit_allowances(bundle, before, current, actual_findings);
+    let disallowed = disallowed_findings(bundle, actual_findings, &implicit);
     if !disallowed.is_empty() {
         problems.push(format!("승인 불가 지적 종류: {}", disallowed.join(", ")));
     }
@@ -586,13 +645,14 @@ fn compare_findings_and_files(
     let actual_names: BTreeSet<String> = actual_findings
         .iter()
         .map(|finding| finding.rule.to_string())
+        .filter(|name| !implicit.contains(name))
         .collect();
+    let approved = bundle.approved_findings();
     let unexpected: Vec<&str> = actual_names
-        .difference(&bundle.findings)
+        .difference(&approved)
         .map(String::as_str)
         .collect();
-    let missing: Vec<&str> = bundle
-        .findings
+    let missing: Vec<&str> = approved
         .difference(&actual_names)
         .map(String::as_str)
         .collect();
@@ -615,9 +675,10 @@ fn compare_findings_and_files(
             bundle,
             before,
             current,
-            &actual_names,
+            &source_finding_names(actual_findings),
         ));
     }
+    problems.extend(retire::verify(bundle, before, current));
     problems
 }
 
@@ -712,7 +773,7 @@ fn report_untrusted_bundles(
             continue;
         };
         let relevant = match parse_bundle(&path, &text) {
-            Ok(bundle) => !bundle.findings.is_disjoint(actual_names),
+            Ok(bundle) => !bundle.approved_findings().is_disjoint(actual_names),
             Err(_) => true,
         };
         if relevant {
@@ -745,7 +806,10 @@ fn evaluate_loaded_bundle(
     inputs: &BundleInputs<'_>,
     summary: &mut EvaluationSummary,
 ) {
-    let overlaps = !loaded.bundle.findings.is_disjoint(inputs.actual_names);
+    let overlaps = !loaded
+        .bundle
+        .approved_findings()
+        .is_disjoint(inputs.actual_names);
     let Some(intro) = trusted_bundle_intro(root, context.authority, context.head, loaded) else {
         if overlaps {
             summary.diagnostics.push((
@@ -771,7 +835,7 @@ fn evaluate_loaded_bundle(
                     root,
                     context.head,
                     &loaded.path,
-                    loaded.bundle.findings.len(),
+                    loaded.bundle.approved_count(),
                     policy,
                 ));
             }
@@ -846,7 +910,7 @@ fn report_unrelated_authority_bundles(
         "병합 커밋이 아닌 커밋에는 묶음을 적용할 수 없다"
     };
     for loaded in bundles {
-        if !loaded.bundle.findings.is_disjoint(actual_names) {
+        if !loaded.bundle.approved_findings().is_disjoint(actual_names) {
             write_line(
                 output,
                 &format!("승인 묶음 거부 ({}): {reason}", loaded.path),

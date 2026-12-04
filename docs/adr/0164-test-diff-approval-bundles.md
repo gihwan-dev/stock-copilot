@@ -27,7 +27,8 @@ H-55·H-56(ADR 0153)은 `harness/test-diff/approvals.toml`의 승인 행으로 �
 | `match`·`if let`·`matches!`·`let … else` 안 타입·변형 이름 변경, 단언 안 튜플 변형 생성자 변경 | `harness/test-diff/bundles/<작업 ID>.toml` 승인 묶음 | 판정기를 넓히지 않고 병합 구간 정확 일치로 해소 |
 | 보호 단언 문장에 `for`·`?`·클로저 등 제어 흐름이 있어 `approvals.toml`이 거부하는 경우(S-21) | `harness/test-diff/bundles/<작업 ID>.toml` 승인 묶음 | `approval.rs` 구조 보존 규칙은 그대로 유지(S-21 재현 테스트로 고정) |
 | 포트 서명·반환 타입·준비 함수 인자 변경으로 다수 테스트가 함께 바뀌는 경우(D-55·D-56·D-57) | `harness/test-diff/bundles/<작업 ID>.toml` 승인 묶음 | 지적 문자열 전체 목록을 묶음에 고정해 누락·추가를 차단 |
-| 기존 `#[test]` 삭제(`removed`), 목록 누락(`not-listed`), 테스트 수 감소(`count-decreased`), 도달 불가(`unreachable`), 가림(`shadowing`) | **허용 불가** | 승인 행·승인 묶음 모두 거부(닫힌 실패) |
+| 제품 기능과 함께 지우는 기존 `#[test]`(`removed`)와 그에 딸린 목록 누락(`not-listed`)·테스트 수 감소(`count-decreased`) | `harness/test-diff/bundles/<작업 ID>.toml` 승인 묶음의 `[[retire]]` 항목 | 테스트가 기대던 제품 심볼이 같은 병합 구간에서 제품 코드에서 사라졌음을 도구가 확인할 때만 허용(ADR 0204). 승인 행으로는 여전히 거부 |
+| 은퇴 대상이 아닌 `#[test]` 삭제, 도달 불가(`unreachable`), 가림(`shadowing`), 단언 삭제 | **허용 불가** | 승인 행·승인 묶음 모두 거부(닫힌 실패) |
 
 ## 실측
 

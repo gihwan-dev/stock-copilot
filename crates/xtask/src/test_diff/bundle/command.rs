@@ -10,13 +10,27 @@ use crate::test_diff::{
     Files, RootScans, Rule, base_files, compare_files, current_files, in_scope,
 };
 
-use super::parse::{BUNDLES_DIR, Bundle, DRAFT_REASON, FileEntry, Target, parse, render};
+use super::parse::{
+    AfterState, BUNDLES_DIR, Bundle, DRAFT_REASON, FileEntry, RETIRE_DRAFT_REASON, RetireEntry,
+    SymbolEntry, Target, parse, render,
+};
+use super::retire::implicit_allowances;
 use super::{
     TrailerPolicy, check_intro_isolation_path, commit_parents, compare_findings_and_files,
     current_worktree_tree, trailer_problems, tree_of,
 };
 
 const WORKTREE_TARGET: &str = "WORKTREE";
+const RETIRE_FLAG: &str = "--retire";
+const MODE_FLAG: &str = "--mode";
+
+type Findings = BTreeSet<Finding<Rule>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RetireDraft {
+    Excluded,
+    Included,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DraftMode {
@@ -97,66 +111,62 @@ fn resolve_target_files(
     }
 }
 
+fn compare_paths(scans: &RootScans, after: &Files, paths: &BTreeSet<String>) -> Findings {
+    let mut present = Files::new();
+    let mut deleted = BTreeSet::new();
+    for path in paths {
+        match after.get(path) {
+            Some(bytes) => {
+                present.insert(path.clone(), bytes.clone());
+            }
+            None => {
+                deleted.insert(path.clone());
+            }
+        }
+    }
+    scans.compare_changes(&present, &deleted)
+}
+
 fn prune_unneeded_files(
     scans: &RootScans,
     after: &Files,
     changed: &[String],
-    expected: &BTreeSet<Finding<Rule>>,
-    selected: &mut BTreeSet<String>,
-) -> Files {
-    let mut subset = Files::new();
+    expected: &Findings,
+) -> BTreeSet<String> {
+    let mut selected: BTreeSet<String> = changed.iter().cloned().collect();
     for path in changed {
-        selected.insert(path.clone());
-        if let Some(bytes) = after.get(path) {
-            subset.insert(path.clone(), bytes.clone());
-        }
-    }
-    for path in changed {
-        if !selected.contains(path) {
-            continue;
-        }
-        let mut candidate = subset.clone();
+        let mut candidate = selected.clone();
         candidate.remove(path);
-        if &scans.compare_substituting(&candidate) == expected {
-            selected.remove(path);
-            subset = candidate;
+        if &compare_paths(scans, after, &candidate) == expected {
+            selected = candidate;
         }
     }
-    subset
+    selected
 }
 
-fn minimal_changed_files(
+pub(super) fn minimal_changed_files(
     before: &Files,
     after: &Files,
-    expected: &BTreeSet<Finding<Rule>>,
+    expected: &Findings,
 ) -> Result<BTreeMap<String, FileEntry>, String> {
     let scans = RootScans::new(before);
     let changed: Vec<String> = before
         .iter()
-        .filter(|(path, old)| in_scope(path) && after.get(*path).is_some_and(|new| new != *old))
+        .filter(|(path, old)| in_scope(path) && after.get(*path) != Some(*old))
         .map(|(path, _)| path.clone())
         .collect();
     let mut selected: BTreeSet<String> = changed
         .iter()
-        .filter(|path| {
-            let mut single = Files::new();
-            if let Some(bytes) = after.get(*path) {
-                single.insert((*path).clone(), bytes.clone());
-            }
-            !scans.compare_substituting(&single).is_empty()
-        })
+        .filter(|path| !compare_paths(&scans, after, &BTreeSet::from([(*path).clone()])).is_empty())
         .cloned()
         .collect();
-    let mut subset = Files::new();
-    for path in &selected {
-        if let Some(bytes) = after.get(path) {
-            subset.insert(path.clone(), bytes.clone());
-        }
-    }
-    if &scans.compare_substituting(&subset) != expected {
-        subset = prune_unneeded_files(&scans, after, &changed, expected, &mut selected);
-    }
-    if &scans.compare_substituting(&subset) != expected {
+    let candidates: Vec<String> = if &compare_paths(&scans, after, &selected) == expected {
+        selected.iter().cloned().collect()
+    } else {
+        changed
+    };
+    selected = prune_unneeded_files(&scans, after, &candidates, expected);
+    if &compare_paths(&scans, after, &selected) != expected {
         return Err(String::from(
             "변경된 기존 .rs 파일 해시만으로 지적 집합을 재현하지 못했다",
         ));
@@ -166,15 +176,15 @@ fn minimal_changed_files(
         let old = before
             .get(&path)
             .ok_or_else(|| format!("기준 파일이 없다: {path}"))?;
-        let new = after
+        let after_state = after
             .get(&path)
-            .ok_or_else(|| format!("대상 파일이 없다: {path}"))?;
+            .map_or(AfterState::Deleted, |new| AfterState::Present(digest(new)));
         entries.insert(
             path.clone(),
             FileEntry {
                 path,
                 before: digest(old),
-                after: digest(new),
+                after: after_state,
             },
         );
     }
@@ -227,6 +237,41 @@ pub(crate) fn draft_bundle(
     target: &str,
     mode: DraftMode,
 ) -> Result<String, String> {
+    draft_bundle_with(root, task, base, target, (mode, RetireDraft::Excluded))
+}
+
+fn retire_candidates(findings: &Findings) -> BTreeMap<String, RetireEntry> {
+    findings
+        .iter()
+        .filter_map(|item| match &item.rule {
+            Rule::Removed(test) => Some((
+                item.rule.to_string(),
+                RetireEntry {
+                    finding: item.rule.to_string(),
+                    test: test.clone(),
+                    symbols: vec![SymbolEntry::Placeholder],
+                    reason: String::from(RETIRE_DRAFT_REASON),
+                },
+            )),
+            Rule::Modified(_)
+            | Rule::NotListed(_)
+            | Rule::CountDecreased { .. }
+            | Rule::Unreachable(_)
+            | Rule::SupportRemoved(_)
+            | Rule::SupportModified(_)
+            | Rule::Shadowing(_) => None,
+        })
+        .collect()
+}
+
+pub(crate) fn draft_bundle_with(
+    root: &Path,
+    task: &str,
+    base: &str,
+    target: &str,
+    options: (DraftMode, RetireDraft),
+) -> Result<String, String> {
+    let (mode, retire_draft) = options;
     if !valid_task(task) {
         return Err(format!("작업 ID 형식이 잘못됐다: {task}"));
     }
@@ -243,27 +288,47 @@ pub(crate) fn draft_bundle(
     if findings.is_empty() {
         return Err(String::from("해당 구간에 test-diff 지적이 없다"));
     }
+    let retire = match retire_draft {
+        RetireDraft::Included => retire_candidates(&findings),
+        RetireDraft::Excluded => BTreeMap::new(),
+    };
+    let mut bundle = Bundle {
+        task: String::from(task),
+        base_commit: String::from(base),
+        target: Target::Tree(String::from(base)),
+        reason: String::from(DRAFT_REASON),
+        findings: BTreeSet::new(),
+        files: BTreeMap::new(),
+        retire,
+    };
+    let implicit = implicit_allowances(&bundle, &before, &after, &findings);
     let disallowed: Vec<String> = findings
         .iter()
-        .filter(|item| !approvable_rule(&item.rule))
         .map(|item| item.rule.to_string())
+        .filter(|name| !implicit.contains(name) && !bundle.retire.contains_key(name))
+        .filter(|name| {
+            findings
+                .iter()
+                .any(|item| item.rule.to_string() == *name && !approvable_rule(&item.rule))
+        })
         .collect();
     if !disallowed.is_empty() {
+        let hint = match retire_draft {
+            RetireDraft::Excluded => " (기존 테스트 은퇴는 --retire로 초안을 만든다)",
+            RetireDraft::Included => "",
+        };
         return Err(format!(
-            "승인 묶음으로 승인할 수 없는 지적이 있다: {}",
+            "승인 묶음으로 승인할 수 없는 지적이 있다: {}{hint}",
             disallowed.join(", ")
         ));
     }
-    let files = minimal_changed_files(&before, &after, &findings)?;
-    let selected_target = select_target(root, base, target, mode)?;
-    let bundle = Bundle {
-        task: String::from(task),
-        base_commit: String::from(base),
-        target: selected_target,
-        reason: String::from(DRAFT_REASON),
-        findings: findings.iter().map(|item| item.rule.to_string()).collect(),
-        files,
-    };
+    bundle.files = minimal_changed_files(&before, &after, &findings)?;
+    bundle.target = select_target(root, base, target, mode)?;
+    bundle.findings = findings
+        .iter()
+        .map(|item| item.rule.to_string())
+        .filter(|name| !implicit.contains(name) && !bundle.retire.contains_key(name))
+        .collect();
     render(&bundle)
 }
 
@@ -420,7 +485,7 @@ pub(crate) fn check_bundle_file(
                 root,
                 target,
                 &canonical_bundle_path,
-                bundle.findings.len(),
+                bundle.approved_count(),
                 policy,
             ));
         }
@@ -439,32 +504,42 @@ pub(crate) fn message_trailers(root: &Path, bundle_path: &Path) -> Result<String
     Ok(format!(
         "Test-Diff-Bundle: {BUNDLES_DIR}/{}.toml\nTest-Diff-Findings: {}\n",
         bundle.task,
-        bundle.findings.len()
+        bundle.approved_count()
     ))
 }
 
-fn run_draft(arguments: &[String]) -> Result<String, String> {
-    let (task, base, target, mode) = match arguments {
-        [task, base, target] => (
-            task.as_str(),
-            base.as_str(),
-            target.as_str(),
-            DraftMode::Auto,
-        ),
-        [task, base, target, flag, mode_value] if flag == "--mode" => (
-            task.as_str(),
-            base.as_str(),
-            target.as_str(),
-            parse_mode(mode_value)?,
-        ),
-        _ => {
-            return Err(String::from(
-                "사용법: xtask test-diff-bundle draft <작업 ID> <기준 커밋> <대상 커밋|WORKTREE> [--mode merge-head|target-commit|target-tree]",
-            ));
+fn draft_options(flags: &[String]) -> Result<(DraftMode, RetireDraft), String> {
+    let mut mode = DraftMode::Auto;
+    let mut retire = RetireDraft::Excluded;
+    let mut rest = flags;
+    loop {
+        match rest {
+            [] => return Ok((mode, retire)),
+            [flag, value, tail @ ..] if flag == MODE_FLAG && mode == DraftMode::Auto => {
+                mode = parse_mode(value)?;
+                rest = tail;
+            }
+            [flag, tail @ ..] if flag == RETIRE_FLAG && retire == RetireDraft::Excluded => {
+                retire = RetireDraft::Included;
+                rest = tail;
+            }
+            _ => return Err(String::from(DRAFT_USAGE)),
         }
+    }
+}
+
+const DRAFT_USAGE: &str = "사용법: xtask test-diff-bundle draft <작업 ID> <기준 커밋> <대상 커밋|WORKTREE> [--mode merge-head|target-commit|target-tree] [--retire]";
+
+fn run_draft(arguments: &[String]) -> Result<String, String> {
+    let [task, base, target, flags @ ..] = arguments else {
+        return Err(String::from(DRAFT_USAGE));
     };
+    let (mode, retire) = draft_options(flags)?;
     let root = workspace_root()?;
-    draft_bundle(&root, task, base, target, mode)
+    match retire {
+        RetireDraft::Excluded => draft_bundle(&root, task, base, target, mode),
+        RetireDraft::Included => draft_bundle_with(&root, task, base, target, (mode, retire)),
+    }
 }
 
 fn run_check(arguments: &[String]) -> Result<Vec<String>, String> {
