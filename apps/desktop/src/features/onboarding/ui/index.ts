@@ -1,3 +1,3 @@
 export { FirstRunGate } from "./FirstRunGate";
 export { OnboardingClientProvider } from "./client";
-export { useKeyEntry, type KeyEntry } from "./entry";
+export { useKeyEntry } from "./entry";

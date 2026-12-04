@@ -5,7 +5,8 @@
       "eslint/**/*.mjs",
       "tests/*.test.mjs",
       "tests/ds06-geometry-fixture.ts",
-      "tests/ds20-overflow.browser.ts"
+      "tests/ds20-overflow.browser.ts",
+      "tests/string-import-fixture.ts"
     ],
     "project": ["src/**/*.{ts,tsx}!", "src/**/*.css"],
     "include": [
@@ -47,7 +48,7 @@
       "cycles": "error"
     },
     "ignoreDependencies": ["@tauri-apps/cli", "@typescript/native"],
-    "ignoreBinaries": ["just"],
+    "ignoreBinaries": ["just", "swift"],
     "ignoreIssues": {
       "src/shared/ipc/bindings.ts": ["exports", "types"],
       "src/shared/ipc/testing/mockBindings.ts": ["exports", "types"],

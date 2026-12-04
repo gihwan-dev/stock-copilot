@@ -1105,17 +1105,19 @@ mod tests {
             assert!(verify_persisted_mapping_ledger(&duplicated, history).is_err());
 
             let mut flipped = records.to_vec();
-            if let Some(terminal) = flipped.iter_mut().find(|entry| match entry.status() {
-                InstrumentMappingStatus::Active | InstrumentMappingStatus::Retired => true,
-                InstrumentMappingStatus::Superseded => false,
-            }) {
-                *terminal = InstrumentMappingRecord::new(
-                    terminal.source().clone(),
-                    terminal.id().clone(),
-                    InstrumentMappingStatus::Superseded,
-                );
-                assert!(verify_persisted_mapping_ledger(&flipped, history).is_err());
-            }
+            let terminal = flipped
+                .iter_mut()
+                .find(|entry| match entry.status() {
+                    InstrumentMappingStatus::Active | InstrumentMappingStatus::Retired => true,
+                    InstrumentMappingStatus::Superseded => false,
+                })
+                .expect("종결 상태 기록");
+            *terminal = InstrumentMappingRecord::new(
+                terminal.source().clone(),
+                terminal.id().clone(),
+                InstrumentMappingStatus::Superseded,
+            );
+            assert!(verify_persisted_mapping_ledger(&flipped, history).is_err());
         }
         if !history.is_empty()
             && let Some(pos) = records.iter().position(|entry| {

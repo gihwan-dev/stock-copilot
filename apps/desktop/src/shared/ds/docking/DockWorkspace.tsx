@@ -1,6 +1,6 @@
 import { createContext, use, type ReactElement } from "react";
 import { Layout, type ILayoutProps, type TabNode } from "flexlayout-react";
-import { dockPanels, parseDockPanel } from "../../lib";
+import { dockPanels, parseDockPanel, quoteTargetScope } from "../../lib";
 import { WidgetFrame } from "../WidgetFrame";
 import { ScrollArea } from "../ScrollArea";
 import { useDockSession } from "./controller";
@@ -95,6 +95,7 @@ export function DockWorkspace({
   readonly sections: Sections;
 }): ReactElement | null {
   const session = useDockSession();
+  const target = quoteTargetScope.useTarget();
   if (session?.model === undefined) return null;
   const { layoutHandle } = session;
   return (
@@ -103,6 +104,7 @@ export function DockWorkspace({
       aria-label={dockText.workspace}
       className="relative flex flex-1 h-full w-full scroll-flex bg-bg"
       onDragStartCapture={session.floatDrag}
+      onContextMenu={target?.frameMenu}
     >
       {session.mode === "static" ? (
         <StaticWorkspace sections={sections} />

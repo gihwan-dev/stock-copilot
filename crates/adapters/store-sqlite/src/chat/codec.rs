@@ -1,11 +1,11 @@
 use crate::estimates::codec::{Decoder, Encoder, invalid, put_timestamp, take_timestamp};
 use application::{
-    AiRunId, ChatCard, ChatCardId, ChatCardKind, ChatFailureReason, ChatRunLedgerEntry,
-    ChatSequence, ChatSource, ChatSourceKind, ChatTurnId, ChatTurnStatus, CredentialSource,
-    IsolationFailure, ModelName, ModelSelection, ReasoningEffort, ResetTime, ResponseMismatch,
-    RetryDelay, RunKind, RunPurpose, StoredAssistantAttachments, StoredAssistantReply,
-    StoredChatContent, StoredChatEntry, StoredUserMessage, SystemFailure, TokenUsage,
-    UserMessageId,
+    AiRunId, ChatCard, ChatCardId, ChatCardKind, ChatFailureReason, ChatQuote, ChatQuoteSource,
+    ChatQuoteText, ChatQuotes, ChatRunLedgerEntry, ChatSequence, ChatSource, ChatSourceKind,
+    ChatTurnId, ChatTurnStatus, CredentialSource, IsolationFailure, ModelName, ModelSelection,
+    ReasoningEffort, ResetTime, ResponseMismatch, RetryDelay, RunKind, RunPurpose,
+    StoredAssistantAttachments, StoredAssistantReply, StoredChatContent, StoredChatEntry,
+    StoredUserMessage, SystemFailure, TokenUsage, UserMessageId,
 };
 use domain::{Nanosecond, NormalizedUrl, SpanSeconds, TimeSpan, UntrustedText};
 
@@ -356,6 +356,7 @@ pub(crate) fn encode_entry(entry: &StoredChatEntry) -> rusqlite::Result<String> 
             out.push("user");
             out.push(message.id().as_str());
             out.push(message.text().as_untrusted_str());
+            put_quotes(&mut out, entry.quotes());
         }
         StoredChatContent::Assistant(reply) => {
             out.push("assistant");
@@ -379,8 +380,37 @@ pub(crate) fn decode_entry(payload: &str) -> rusqlite::Result<StoredChatEntry> {
         "assistant" => StoredChatContent::Assistant(take_assistant(&mut input)?),
         _ => return Err(invalid(())),
     };
+    let quotes = take_quotes(&mut input)?;
     input.finish()?;
-    Ok(StoredChatEntry::new(sequence, at, turn, content))
+    Ok(StoredChatEntry::new(sequence, at, turn, content).with_quotes(quotes))
+}
+
+const QUOTES_TAG: &str = "quotes";
+
+fn put_quotes(out: &mut Encoder, quotes: &ChatQuotes) {
+    if quotes.items().is_empty() {
+        return;
+    }
+    out.push(QUOTES_TAG);
+    out.push_usize(quotes.items().len());
+    for quote in quotes.items() {
+        out.push(quote.source().as_untrusted_str());
+        out.push(quote.text().as_untrusted_str());
+    }
+}
+
+fn take_quotes(input: &mut Decoder<'_>) -> rusqlite::Result<ChatQuotes> {
+    if input.is_finished() || !input.take_tag(QUOTES_TAG)? {
+        return Ok(ChatQuotes::empty());
+    }
+    let count = input.next_usize()?;
+    let mut quotes = Vec::new();
+    for _ in 0..count {
+        let source = ChatQuoteSource::try_new(input.next()?).map_err(invalid)?;
+        let text = ChatQuoteText::try_new(input.next()?).map_err(invalid)?;
+        quotes.push(ChatQuote::new(source, text));
+    }
+    ChatQuotes::try_new(quotes).map_err(invalid)
 }
 
 pub(crate) fn user_message_id(entry: &StoredChatEntry) -> Option<&str> {
@@ -429,4 +459,83 @@ pub(crate) fn encode_run(entry: &ChatRunLedgerEntry) -> rusqlite::Result<String>
     put_status(&mut out, entry.status())?;
     put_optional(&mut out, entry.first_token_latency(), put_span);
     Ok(out.finish())
+}
+
+#[cfg(test)]
+mod quote_tests {
+    use super::{decode_entry, encode_entry};
+    use application::{
+        ChatQuote, ChatQuoteSource, ChatQuoteText, ChatQuotes, ChatSequence, ChatTurnId,
+        StoredChatContent, StoredChatEntry, StoredUserMessage, UserMessageId,
+    };
+    use domain::{Nanosecond, OffsetSeconds, Timestamp, UnixSeconds, UntrustedText};
+
+    fn quote(source: &str, body: &str) -> ChatQuote {
+        ChatQuote::new(
+            ChatQuoteSource::try_new(source).expect("source"),
+            ChatQuoteText::try_new(body).expect("text"),
+        )
+    }
+
+    fn user_entry() -> StoredChatEntry {
+        StoredChatEntry::new(
+            ChatSequence::new(1),
+            Timestamp::from_parts(
+                UnixSeconds::new(100),
+                Nanosecond::new(7),
+                OffsetSeconds::new(32_400),
+            )
+            .expect("time"),
+            ChatTurnId::try_new("turn-1").expect("turn"),
+            StoredChatContent::User(StoredUserMessage::from_store_result(
+                UserMessageId::try_new("m-1").expect("message"),
+                UntrustedText::try_new("이 종목 어때? 6:quotes").expect("text"),
+            )),
+        )
+    }
+
+    #[test]
+    fn quotes_round_trip_beside_the_typed_message() {
+        let quotes = ChatQuotes::try_new(vec![
+            quote("내 현황 › 보유 종목", "005930 삼성전자\n1:2 비율"),
+            quote("브리핑", "b-1"),
+        ])
+        .expect("quotes");
+        let entry = user_entry().with_quotes(quotes.clone());
+        let decoded = decode_entry(&encode_entry(&entry).expect("encode")).expect("decode");
+        assert_eq!(decoded, entry);
+        assert_eq!(decoded.quotes(), &quotes);
+        match decoded.content() {
+            StoredChatContent::User(message) => {
+                assert_eq!(message.text().as_untrusted_str(), "이 종목 어때? 6:quotes");
+            }
+            StoredChatContent::Assistant(_) => panic!("user entry expected"),
+        }
+    }
+
+    #[test]
+    fn an_entry_without_quotes_keeps_the_earlier_payload_shape() {
+        let entry = user_entry();
+        let payload = encode_entry(&entry).expect("encode");
+        assert!(!payload.contains("6:quotes1:"), "{payload}");
+        assert!(payload.ends_with("27:이 종목 어때? 6:quotes"), "{payload}");
+        let decoded = decode_entry(&payload).expect("decode");
+        assert_eq!(decoded.quotes().items().len(), 0);
+        assert_eq!(decoded, entry);
+    }
+
+    #[test]
+    fn a_damaged_quote_section_is_rejected() {
+        let payload = encode_entry(&user_entry()).expect("encode");
+        for tail in [
+            "6:quotes",
+            "6:quotes1:1",
+            "6:quotes1:12:화0:",
+            "6:quotes1:62:ab1:c2:ab1:c2:ab1:c2:ab1:c2:ab1:c2:ab1:c",
+            "5:other",
+        ] {
+            let damaged = [payload.as_str(), tail].concat();
+            assert!(decode_entry(&damaged).is_err(), "{tail}");
+        }
+    }
 }

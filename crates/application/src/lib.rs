@@ -360,7 +360,8 @@ pub use cli_version_gate::{
 mod ai_preferences;
 pub use ai_preferences::{
     AiEffortChoice, AiModelChoice, AiPreferences, AiPreferencesRepository, AiProviderKind, AiTask,
-    AiTaskPreference, ClaudeConfigDir, ClaudeConfigDirError, ScheduledBudgetPercent,
+    AiTaskPreference, ClaudeConfigDir, ClaudeConfigDirError, ScheduledBudgetPercent, StoredChoices,
+    TaskModelFit,
 };
 mod ai_provider;
 pub use ai_provider::{
@@ -699,6 +700,9 @@ pub use chat_number_check::{
     ChatNumberCheck, ChatNumberEvidence, ChatNumberEvidenceSet, NoNumberEvidence,
     check_chat_numbers,
 };
+
+mod chat_quote;
+pub use chat_quote::{ChatQuote, ChatQuoteError, ChatQuoteSource, ChatQuoteText, ChatQuotes};
 
 mod send_chat_message;
 pub use send_chat_message::{

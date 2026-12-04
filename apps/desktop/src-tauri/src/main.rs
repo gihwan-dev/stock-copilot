@@ -4,7 +4,7 @@ use src_tauri::ai_commands::{
 };
 use src_tauri::ai_runtime::{
     AiAvailability, AttachableAi, BridgeLocation, ChatTurnBook, LateAi, McpAttachedAi, McpRunLink,
-    McpServerHost, McpServerHostParts, RoutedAi, RunMetadataBook,
+    McpServerHost, McpServerHostParts, RoutedAi, RunMetadataBook, WebModelBoard,
 };
 use src_tauri::antigravity::{AntigravityConfig, AntigravityHostEnvironment, AntigravityProvider};
 use src_tauri::audit_queue::AuditEventQueue;
@@ -130,7 +130,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &repositories,
     )
     .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
-    let self_check = product_self_check(&ai, &repositories);
+    let (self_check, web_model) = (product_self_check(&ai, &repositories), ai.web_model.clone());
     let ports = product_ports(&repositories, (notifier, &toss), &shared_clock, events, ai);
     let holdings = holdings_listener(&ports, &toss, &repositories, &directory, &shared_clock);
     let estimates = product_estimate_flow(&ports, &toss, (&directory, estimate_runs), &signals);
@@ -149,7 +149,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .manage(toss_link_state(&toss, holdings.clone(), &shared_clock))
         .manage(holdings)
         .manage(self_check)
-        .manage_screens(&toss, &repositories, &shared_clock, &ports),
+        .manage_screens(&toss, &repositories, &shared_clock, (&ports, &web_model)),
         ports,
         context,
     )?;
@@ -186,7 +186,7 @@ trait ManageScreens {
         toss: &ProductToss,
         repositories: &Arc<SqliteRepositories>,
         clock: &Arc<platform_macos::SystemClock>,
-        ports: &Ports<AppPortTypes>,
+        screens: (&Ports<AppPortTypes>, &WebModelParts),
     ) -> Self;
 }
 
@@ -196,14 +196,19 @@ impl ManageScreens for tauri::Builder<tauri::Wry> {
         toss: &ProductToss,
         repositories: &Arc<SqliteRepositories>,
         clock: &Arc<platform_macos::SystemClock>,
-        ports: &Ports<AppPortTypes>,
+        screens: (&Ports<AppPortTypes>, &WebModelParts),
     ) -> Self {
+        let (ports, web_model) = screens;
         let events = &ports.events;
-        self.manage(AiSettingsIpcState::new(
-            Arc::clone(repositories),
-            Arc::clone(events),
-            Arc::new(QueueControls(Arc::clone(&ports.chat_queue))),
-        ))
+        self.manage(
+            AiSettingsIpcState::new(
+                Arc::clone(repositories),
+                Arc::clone(events),
+                Arc::new(QueueControls(Arc::clone(&ports.chat_queue))),
+            )
+            .with_web_model(web_model.board.clone()),
+        )
+        .manage(web_model.clone())
         .manage(InstrumentsIpcState::new(
             Arc::<ProductBroker>::clone(&toss.broker),
             Arc::clone(repositories),
@@ -727,6 +732,7 @@ fn product_self_check(
         }),
         Arc::clone(repositories),
     )
+    .with_web_model(ai.web_model.board.clone())
 }
 
 struct TossResolutionSource(Arc<ProductBroker>);
@@ -1053,7 +1059,10 @@ fn run_primary(app: tauri::App<tauri::Wry>) -> Result<(), Box<dyn std::error::Er
             prepare_login_start(&app);
             start_updates(app.handle());
             start_toss_check(app.handle());
-            run_app(app, |handle, code| handle.exit(code.as_i32()));
+            run_app(app, |handle, code| {
+                stop_web_model(handle);
+                handle.exit(code.as_i32());
+            });
             Ok(())
         }
         InstanceAcquisition::SecondaryNotified => Ok(()),
@@ -1845,9 +1854,16 @@ impl AttachableAi for ProductCodex {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApiKey {
+    Present,
+    Absent,
+}
+
 struct ProductAntigravity {
     provider: Arc<AntigravityProvider>,
     preferences: Arc<SqliteRepositories>,
+    key: ApiKey,
 }
 
 impl std::fmt::Debug for ProductAntigravity {
@@ -1863,6 +1879,12 @@ impl ProductAntigravity {
             Ok(Some(stored)) => src_tauri::task_models::tuned(&stored, spec),
             Ok(None) | Err(_) => spec,
         }
+    }
+}
+
+impl application::CliVersionSource for ProductAntigravity {
+    async fn observed_version(&self) -> Option<application::CliVersion> {
+        application::CliVersionSource::observed_version(self.provider.as_ref()).await
     }
 }
 
@@ -2032,6 +2054,28 @@ struct ProductAiParts {
     queue: Arc<ProductQueue>,
     jobs: Arc<ProductAiJobs>,
     claude_installed: ClaudeInstall,
+    web_model: WebModelParts,
+}
+
+#[derive(Clone)]
+struct WebModelParts {
+    board: WebModelBoard,
+    stop: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl Default for WebModelParts {
+    fn default() -> Self {
+        Self {
+            board: WebModelBoard::default(),
+            stop: Arc::new(|| {}),
+        }
+    }
+}
+
+fn stop_web_model(handle: &tauri::AppHandle<tauri::Wry>) {
+    if let Some(web_model) = tauri::Manager::try_state::<WebModelParts>(handle) {
+        (web_model.stop)();
+    }
 }
 
 fn assemble_ai(
@@ -2045,9 +2089,14 @@ fn assemble_ai(
     } else {
         ClaudeInstall::Missing
     };
+    let routed = routed_ai(setup, clock, events, repositories);
+    let web_model = routed
+        .as_ref()
+        .map_or_else(WebModelParts::default, |(_attached, parts)| parts.clone());
     let ai = Arc::new(
-        routed_ai(setup, clock, events, repositories)
-            .map_or(AiAvailability::Missing, AiAvailability::Ready),
+        routed.map_or(AiAvailability::Missing, |(attached, _board)| {
+            AiAvailability::Ready(attached)
+        }),
     );
     let shared_clock: Arc<dyn application::Clock> =
         Arc::<platform_macos::SystemClock>::clone(clock);
@@ -2065,6 +2114,7 @@ fn assemble_ai(
         queue,
         jobs,
         claude_installed,
+        web_model,
     })
 }
 
@@ -2399,10 +2449,10 @@ fn build_antigravity(
     repositories: &Arc<SqliteRepositories>,
 ) -> Option<ProductAntigravity> {
     let executable = find_executable_in_path(setup.host_env.path(), ANTIGRAVITY_BINARY)?;
-    let raw_key = std::env::var(GEMINI_API_KEY_ENV).ok()?;
-    if raw_key.trim().is_empty() {
-        return None;
-    }
+    let (raw_key, key) = match std::env::var(GEMINI_API_KEY_ENV) {
+        Ok(value) if !value.trim().is_empty() => (value, ApiKey::Present),
+        Ok(_) | Err(_) => (String::new(), ApiKey::Absent),
+    };
     let home = setup.host_env.home()?;
     let path = setup.host_env.path()?;
     let user = setup.host_env.user()?;
@@ -2417,6 +2467,7 @@ fn build_antigravity(
     Some(ProductAntigravity {
         provider: Arc::new(AntigravityProvider::new(config)),
         preferences: Arc::clone(repositories),
+        key,
     })
 }
 
@@ -2425,22 +2476,33 @@ fn routed_ai(
     clock: &Arc<platform_macos::SystemClock>,
     events: &Arc<application::EventBus>,
     repositories: &Arc<SqliteRepositories>,
-) -> Option<McpAttachedAi<ProductRouter, ProductMcpHost>> {
+) -> Option<(McpAttachedAi<ProductRouter, ProductMcpHost>, WebModelParts)> {
     let runs = RunMetadataBook::new().with_hasher(Arc::new(store_sqlite::Sha256PromptHasher));
     let collector = LateAi::<ProductRouter>::new();
     let registry = product_catalog(&setup, clock, events, repositories, (&runs, &collector))?;
     let codex_provider = build_codex(&setup, repositories, &registry);
     let antigravity_provider = build_antigravity(&setup, repositories);
     let claude_provider = build_claude(&mut setup, clock, repositories, &registry);
-    if claude_provider.is_none() && codex_provider.is_none() && antigravity_provider.is_none() {
+    let antigravity_ready = antigravity_provider
+        .as_ref()
+        .is_some_and(|antigravity| antigravity.key == ApiKey::Present);
+    if claude_provider.is_none() && codex_provider.is_none() && !antigravity_ready {
         return None;
     }
-    let router = Arc::new(RoutedAi::new(
-        Arc::new(claude_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
-        Arc::new(codex_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
-        Arc::new(antigravity_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
-        Arc::clone(repositories),
-    ));
+    let antigravity_cli = antigravity_provider
+        .as_ref()
+        .map(|antigravity| Arc::clone(&antigravity.provider));
+    let router = Arc::new(
+        RoutedAi::new(
+            Arc::new(claude_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
+            Arc::new(codex_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
+            Arc::new(antigravity_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
+            Arc::clone(repositories),
+        )
+        .with_events(Arc::clone(events)),
+    );
+    let web_model = web_model_parts(&router, antigravity_cli);
+    start_web_model_check(&router);
     let _bound = collector.bind(Arc::clone(&router));
     let host = McpServerHost::new(McpServerHostParts {
         clock: Arc::clone(clock),
@@ -2451,7 +2513,34 @@ fn routed_ai(
         base_dir: setup.mcp_base,
         bridge: setup.bridge,
     });
-    Some(McpAttachedAi::new(router, Arc::new(host)).with_runs(runs))
+    Some((
+        McpAttachedAi::new(router, Arc::new(host)).with_runs(runs),
+        web_model,
+    ))
+}
+
+fn web_model_parts(
+    router: &Arc<ProductRouter>,
+    cli: Option<Arc<AntigravityProvider>>,
+) -> WebModelParts {
+    let stopping = Arc::clone(router);
+    WebModelParts {
+        board: router.web_model_board(),
+        stop: Arc::new(move || {
+            stopping.stop_web_model_checks(|| {
+                if let Some(running) = &cli {
+                    running.shutdown();
+                }
+            });
+        }),
+    }
+}
+
+fn start_web_model_check(router: &Arc<ProductRouter>) {
+    let checked = Arc::clone(router);
+    let _started = std::thread::Builder::new()
+        .name(String::from("web-model-check"))
+        .spawn(move || tauri::async_runtime::block_on(checked.check_web_model_at_start()));
 }
 
 fn bundled_bridge() -> BridgeLocation {
