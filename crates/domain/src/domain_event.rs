@@ -592,9 +592,7 @@ mod tests {
             _why,
         ] in rows
         {
-            if state == "아니오" {
-                payloads.extend([(name.clone(), payload.clone())]);
-            }
+            payloads.extend((state == "아니오").then_some((name.clone(), payload.clone())));
         }
         payloads
     }
@@ -635,7 +633,6 @@ mod tests {
             }
             match state.as_str() {
                 "아니오" if owner == "-" && why == "-" => {}
-                "정의 대기" if owner != "-" && !why.is_empty() && why != "-" => {}
                 _ => return Err(ContractMismatch::Owner),
             }
         }

@@ -1,8 +1,8 @@
 use application::{
     AiEvent, AiEventStream, AiPreferences, AiPreferencesRepository, AiProvider, AiProviderKind,
-    AiRunId, AiUsage, ChatHistory, Clock, ExecutablePath, InformationError, IsolationCheck,
-    ModelSelection, PeerProcessInspector, ProcessId, ResetTime, RunKind, RunSpec, SecretValue,
-    ThesisRunMetadata, ToolCallLedger,
+    AiRunId, AiTask, AiUsage, ChatHistory, CliVersion, CliVersionSource, Clock, EventBus,
+    ExecutablePath, InformationError, IsolationCheck, ModelSelection, PeerProcessInspector,
+    ProcessId, ResetTime, RunKind, RunSpec, SecretValue, ThesisRunMetadata, ToolCallLedger,
 };
 use domain::UntrustedText;
 use mcp_server::{
@@ -16,7 +16,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 #[cfg(test)]
+mod routing_tests;
+mod web_model;
+use web_model::{GateAnswer, WebModelGate};
+pub use web_model::{RetryWhen, WebModelBoard, WebModelCheck};
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod web_model_tests;
 
 type BindParent = Box<dyn FnOnce(Option<ProcessId>) + Send>;
 
@@ -516,6 +523,15 @@ impl<A: AiProvider> AiProvider for AiAvailability<A> {
     }
 }
 
+impl<A: CliVersionSource> CliVersionSource for AiAvailability<A> {
+    async fn observed_version(&self) -> Option<CliVersion> {
+        match self {
+            Self::Ready(inner) => inner.observed_version().await,
+            Self::Missing => None,
+        }
+    }
+}
+
 impl<A: AttachableAi> AttachableAi for AiAvailability<A> {
     async fn run_with_mcp(
         &self,
@@ -571,6 +587,7 @@ pub struct RoutedAi<C, G, A, R> {
     codex: Arc<G>,
     antigravity: Arc<A>,
     preferences: Arc<R>,
+    gate: WebModelGate<A>,
 }
 
 impl<C, G, A, R> fmt::Debug for RoutedAi<C, G, A, R> {
@@ -581,17 +598,61 @@ impl<C, G, A, R> fmt::Debug for RoutedAi<C, G, A, R> {
 
 impl<C, G, A, R> RoutedAi<C, G, A, R> {
     #[must_use]
-    pub const fn new(
-        claude: Arc<C>,
-        codex: Arc<G>,
-        antigravity: Arc<A>,
-        preferences: Arc<R>,
-    ) -> Self {
+    pub fn new(claude: Arc<C>, codex: Arc<G>, antigravity: Arc<A>, preferences: Arc<R>) -> Self {
         Self {
             claude,
             codex,
+            gate: WebModelGate::new(Arc::clone(&antigravity)),
             antigravity,
             preferences,
+        }
+    }
+
+    #[must_use]
+    pub fn with_events(mut self, events: Arc<EventBus>) -> Self {
+        self.gate = self.gate.with_events(events);
+        self
+    }
+
+    #[must_use]
+    pub fn with_web_model_retry_delay(mut self, delay: std::time::Duration) -> Self {
+        self.gate = self.gate.with_retry_delay(delay);
+        self
+    }
+
+    pub fn stop_web_model_checks<Stop: FnOnce()>(&self, stop_cli: Stop) {
+        self.gate.close();
+        stop_cli();
+        self.gate.join();
+    }
+
+    #[must_use]
+    pub fn web_model_board(&self) -> WebModelBoard {
+        self.gate.board()
+    }
+}
+
+impl<
+    C: Send + Sync,
+    G: Send + Sync,
+    A: AiProvider + CliVersionSource + 'static,
+    R: AiPreferencesRepository + Send + Sync,
+> RoutedAi<C, G, A, R>
+{
+    pub async fn check_web_model(&self) -> WebModelCheck {
+        match self.gate.checked(None, self.gate.turn()).await {
+            GateAnswer::Known(check) => check,
+            GateAnswer::Superseded => self.gate.board().current(),
+        }
+    }
+
+    pub async fn check_web_model_at_start(&self) {
+        let round = self.gate.turn();
+        match self.antigravity_use(RunKind::Collection).await {
+            ProviderUse::Serving => {
+                let _settled = self.gate.checked(None, round).await;
+            }
+            ProviderUse::Idle => {}
         }
     }
 }
@@ -606,23 +667,87 @@ impl<C: Send + Sync, G: Send + Sync, A: Send + Sync, R: AiPreferencesRepository 
             Err(_unreadable) => AiProviderKind::Claude,
         }
     }
+
+    async fn antigravity_use(&self, kind: RunKind) -> ProviderUse {
+        let Ok(Some(stored)) = self.preferences.load_ai_preferences().await else {
+            return ProviderUse::Idle;
+        };
+        let serves = stored.chosen_tasks().into_iter().any(|chosen| {
+            chosen.model.provider() == AiProviderKind::Antigravity
+                && kind_of_task(chosen.task) == kind
+        });
+        if serves {
+            ProviderUse::Serving
+        } else {
+            ProviderUse::Idle
+        }
+    }
 }
 
-impl<C: AiProvider, G: AiProvider, A: AiProvider, R: AiPreferencesRepository + Send + Sync>
-    AiProvider for RoutedAi<C, G, A, R>
+const ROUTE_ATTEMPTS: u8 = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderUse {
+    Serving,
+    Idle,
+}
+
+const fn kind_of_task(task: AiTask) -> RunKind {
+    match task {
+        AiTask::Collection => RunKind::Collection,
+        AiTask::Chat
+        | AiTask::Estimate
+        | AiTask::DeepResearch
+        | AiTask::Briefing
+        | AiTask::NewsSummary => RunKind::Analysis,
+    }
+}
+
+impl<
+    C: AiProvider,
+    G: AiProvider,
+    A: AiProvider + CliVersionSource + 'static,
+    R: AiPreferencesRepository + Send + Sync,
+> AiProvider for RoutedAi<C, G, A, R>
 {
     type Stream = RoutedStream<C::Stream, G::Stream, A::Stream>;
 
     async fn run(&self, spec: RunSpec) -> Result<Self::Stream, InformationError> {
-        match self.resolve(&spec).await {
-            AiProviderKind::Claude => self.claude.run(spec).await.map(RoutedStream::Claude),
-            AiProviderKind::Codex => self.codex.run(spec).await.map(RoutedStream::Codex),
-            AiProviderKind::Antigravity => self
-                .antigravity
-                .run(spec)
-                .await
-                .map(RoutedStream::Antigravity),
+        for _route in 0..ROUTE_ATTEMPTS {
+            let round = self.gate.turn();
+            let answer = match (self.resolve(&spec).await, spec.kind()) {
+                (AiProviderKind::Claude, _) => {
+                    return self.claude.run(spec).await.map(RoutedStream::Claude);
+                }
+                (AiProviderKind::Codex, _) => {
+                    return self.codex.run(spec).await.map(RoutedStream::Codex);
+                }
+                (AiProviderKind::Antigravity, RunKind::Analysis) => {
+                    GateAnswer::Known(WebModelCheck::Verified)
+                }
+                (AiProviderKind::Antigravity, RunKind::Collection) => {
+                    self.gate.checked(Some(spec.id()), round).await
+                }
+            };
+            match answer {
+                GateAnswer::Known(WebModelCheck::Verified) => {
+                    return self
+                        .antigravity
+                        .run(spec)
+                        .await
+                        .map(RoutedStream::Antigravity);
+                }
+                GateAnswer::Known(
+                    WebModelCheck::Unchecked
+                    | WebModelCheck::Checking
+                    | WebModelCheck::Blocked
+                    | WebModelCheck::NeedsKey
+                    | WebModelCheck::Retrying(_),
+                ) => return Err(missing()),
+                GateAnswer::Superseded => {}
+            }
         }
+        Err(missing())
     }
 
     async fn resume(
@@ -655,6 +780,7 @@ impl<C: AiProvider, G: AiProvider, A: AiProvider, R: AiPreferencesRepository + S
     }
 
     async fn interrupt(&self, run: &AiRunId) -> Result<(), InformationError> {
+        self.gate.stop(run);
         let _claude = self.claude.interrupt(run).await;
         let _codex = self.codex.interrupt(run).await;
         let _antigravity = self.antigravity.interrupt(run).await;
@@ -662,12 +788,22 @@ impl<C: AiProvider, G: AiProvider, A: AiProvider, R: AiPreferencesRepository + S
     }
 
     async fn verify_isolation(&self, kind: RunKind) -> Result<IsolationCheck, InformationError> {
-        self.claude.verify_isolation(kind).await
+        match self.claude.verify_isolation(kind).await? {
+            IsolationCheck::Passed => match self.antigravity_use(kind).await {
+                ProviderUse::Serving => self.antigravity.verify_isolation(kind).await,
+                ProviderUse::Idle => Ok(IsolationCheck::Passed),
+            },
+            IsolationCheck::Rejected(failure) => Ok(IsolationCheck::Rejected(failure)),
+        }
     }
 }
 
-impl<C: AttachableAi, G: AttachableAi, A: AttachableAi, R: AiPreferencesRepository + Send + Sync>
-    AttachableAi for RoutedAi<C, G, A, R>
+impl<
+    C: AttachableAi,
+    G: AttachableAi,
+    A: AttachableAi + CliVersionSource + 'static,
+    R: AiPreferencesRepository + Send + Sync,
+> AttachableAi for RoutedAi<C, G, A, R>
 {
     async fn run_with_mcp(
         &self,

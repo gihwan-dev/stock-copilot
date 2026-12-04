@@ -15,6 +15,7 @@ import type { AssistantReply, ChatExchange } from "../model/transcript";
 import { linkVerdict, replyFold } from "../model/view";
 import { ChatCardView } from "./ChatCardView";
 import { ChatSources } from "./ChatSources";
+import { QuoteChips } from "./QuoteChips";
 import { changeLabel, failureLabel, toolLabel } from "./labels";
 
 const denyLinks = (): "deny" => "deny";
@@ -165,6 +166,7 @@ const Exchange = (props: { readonly exchange: ChatExchange }): ReactElement => {
   const openLink = useOpenLink();
   return (
     <Stack gap="space-3">
+      <QuoteChips quotes={props.exchange.quotes ?? []} />
       <Inline justify="end">
         <Markdown
           appearance="question"

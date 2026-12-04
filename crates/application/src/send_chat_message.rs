@@ -2,13 +2,13 @@ use crate::chat_number_check::NO_NUMBER_EVIDENCE;
 use crate::{
     AiEvent, AiEventStream, AiProvider, AiRunId, AiUsage, AnalysisPrompt, ChatCard, ChatChunk,
     ChatChunkSink, ChatExecutionMode, ChatFailureReason, ChatHistory, ChatNumberCheck,
-    ChatNumberEvidence, ChatNumberEvidenceSet, ChatQueueAcquisition, ChatQueuePort, ChatRepository,
-    ChatRunLedger, ChatRunLedgerEntry, ChatRunModelSpec, ChatRunProfile, ChatRunTiming,
-    ChatScreenContext, ChatSequence, ChatSessionId, ChatSignalState, ChatSource, ChatSourceKind,
-    ChatStopSignal, ChatTurnId, ChatTurnIdentity, ChatTurnMetrics, ChatTurnStatus, ChatTurnSummary,
-    Clock, InformationError, IsolationCheck, ModelName, ModelSelection, NoNumberEvidence,
-    PromptError, ReasoningEffort, ResetTime, RunInput, RunKind, RunPurpose, RunSpec,
-    StoredAssistantAttachments, StoredAssistantReply, StoredChatContent, StoredChatEntry,
+    ChatNumberEvidence, ChatNumberEvidenceSet, ChatQueueAcquisition, ChatQueuePort, ChatQuotes,
+    ChatRepository, ChatRunLedger, ChatRunLedgerEntry, ChatRunModelSpec, ChatRunProfile,
+    ChatRunTiming, ChatScreenContext, ChatSequence, ChatSessionId, ChatSignalState, ChatSource,
+    ChatSourceKind, ChatStopSignal, ChatTurnId, ChatTurnIdentity, ChatTurnMetrics, ChatTurnStatus,
+    ChatTurnSummary, Clock, InformationError, IsolationCheck, ModelName, ModelSelection,
+    NoNumberEvidence, PromptError, ReasoningEffort, ResetTime, RunInput, RunKind, RunPurpose,
+    RunSpec, StoredAssistantAttachments, StoredAssistantReply, StoredChatContent, StoredChatEntry,
     StoredUserMessage, SystemFailure, TokenUsage, ToolStatus, UserMessageId, check_chat_numbers,
 };
 use domain::{HorizonSelection, KnownMarket, TimeSpan, Timestamp, UntrustedText};
@@ -110,6 +110,7 @@ pub struct SendChatRequest {
     user_message_id: UserMessageId,
     message: UntrustedText,
     context: Option<ChatScreenContext>,
+    quotes: ChatQuotes,
     model: ModelSelection,
     effort: ReasoningEffort,
 }
@@ -130,9 +131,21 @@ impl SendChatRequest {
             user_message_id,
             message,
             context,
+            quotes: ChatQuotes::empty(),
             model: model.model,
             effort: model.effort,
         }
+    }
+
+    #[must_use]
+    pub fn with_quotes(mut self, quotes: ChatQuotes) -> Self {
+        self.quotes = quotes;
+        self
+    }
+
+    #[must_use]
+    pub const fn quotes(&self) -> &ChatQuotes {
+        &self.quotes
     }
 
     #[must_use]
@@ -305,6 +318,7 @@ pub fn build_chat_prompt(
 }
 
 pub(crate) struct PreparedChatTurn {
+    pub(crate) message: UntrustedText,
     pub(crate) started_at: Timestamp,
     pub(crate) assistant_seq: ChatSequence,
     pub(crate) prior_history: ChatHistory,
@@ -426,11 +440,7 @@ where
             ChatExecutionMode::FreshAnalysis => self.provider.run(prepared.spec).await,
             ChatExecutionMode::ResumedFromHistory | ChatExecutionMode::WarmPreverified => {
                 self.provider
-                    .resume(
-                        prepared.spec,
-                        prepared.prior_history,
-                        request.message().clone(),
-                    )
+                    .resume(prepared.spec, prepared.prior_history, prepared.message)
                     .await
             }
         };
@@ -453,8 +463,15 @@ where
         request: &SendChatRequest,
         started_at: Timestamp,
     ) -> Result<PreparedChatTurn, ChatFailureReason> {
-        let prompt = build_chat_prompt(request.message(), request.context())
+        if request.message().as_untrusted_str().trim().is_empty() {
+            return Err(ChatFailureReason::EmptyMessage);
+        }
+        let message = request
+            .quotes()
+            .compose(request.message())
             .map_err(ChatFailureReason::from)?;
+        let prompt =
+            build_chat_prompt(&message, request.context()).map_err(ChatFailureReason::from)?;
         let session = self
             .repository
             .ensure_session(request.session_id(), started_at)
@@ -477,7 +494,8 @@ where
                 request.user_message_id().clone(),
                 request.message().clone(),
             )),
-        );
+        )
+        .with_quotes(request.quotes().clone());
         self.repository
             .append_entry(request.session_id(), &user_entry)
             .await
@@ -495,6 +513,7 @@ where
             RunPurpose::Chat,
         );
         Ok(PreparedChatTurn {
+            message,
             started_at,
             assistant_seq,
             prior_history,

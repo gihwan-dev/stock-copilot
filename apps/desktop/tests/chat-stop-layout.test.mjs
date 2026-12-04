@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import test from "node:test";
-import { chromium } from "@playwright/test";
+import { launchBrowser } from "../../../harness/screen-audit/run.mjs";
 import { build } from "vite";
 import { desktopRoot } from "./paths.mjs";
 
@@ -58,7 +58,7 @@ test("compact chat keeps its bounds through IME, send and cancellation", async (
     },
   });
   const output = [bundle].flat()[0].output;
-  const browser = await chromium.launch();
+  const browser = await launchBrowser();
   try {
     for (const width of [240, 320, 640]) {
       const page = await browser.newPage({ viewport: { width, height: 600 } });
@@ -89,7 +89,7 @@ test("compact chat keeps its bounds through IME, send and cancellation", async (
       await input.press("Enter");
       await input.press("Shift+Enter");
       assert.match(await input.inputValue(), /\n/);
-      assert.deepEqual(await page.evaluate(() => window.sent), []);
+      assert.deepEqual(await page.evaluate(() => globalThis.sent), []);
       await input.press("Enter");
       const stop = page.getByRole("button", { name: "멈추기" });
       await stop.waitFor();
@@ -109,8 +109,8 @@ test("compact chat keeps its bounds through IME, send and cancellation", async (
       await input.press("Enter");
       await stop.click();
       const { sent, cancelled } = await page.evaluate(() => ({
-        sent: window.sent,
-        cancelled: window.cancelled,
+        sent: globalThis.sent,
+        cancelled: globalThis.cancelled,
       }));
       assert.equal(new Set(sent).size, 2);
       assert.deepEqual(cancelled, sent);

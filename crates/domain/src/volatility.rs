@@ -397,3 +397,28 @@ mod tests {
         assert_eq!(extreme.annualized(), Err(VolatilityError::Arithmetic));
     }
 }
+#[cfg(test)]
+mod saved_state_tests {
+    use super::{SavedVolatility, Volatility, VolatilityError, VolatilitySamples};
+    use crate::candle::tests::series;
+    fn saved() -> SavedVolatility {
+        let texts = (0_i32..61_i32)
+            .map(|index| if index % 2_i32 == 0_i32 { "100" } else { "102" })
+            .collect::<Vec<_>>();
+        Volatility::calculate(&series(&texts))
+            .expect("변동성")
+            .saved_state()
+    }
+    #[test]
+    fn corrupt_saved_sample_count_is_rejected() {
+        for count in [0_usize, 1_usize, 10_001_usize] {
+            assert_eq!(
+                Volatility::restore_from_saved_state(SavedVolatility {
+                    samples: VolatilitySamples(count),
+                    ..saved()
+                }),
+                Err(VolatilityError::SampleCount)
+            );
+        }
+    }
+}

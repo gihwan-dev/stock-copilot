@@ -1,0 +1,141 @@
+task = "CI-3"
+base_commit = "ca8083be2dee369489c646bc1a560b29794b60e6"
+merge_head = "a08b3a221467a78e7ea930c37eb5e0265a09d5fd"
+reason = "mcp-server 테스트 4곳의 임시 폴더 이름을 줄여 macOS·Linux 러너에서 소켓 경로 103바이트 한도 안에 들게 한다. 채팅 패널 PR(#17)이 남긴 테스트 3곳의 assert!(is_ok/is_err/is_empty)를 clippy가 허용하는 expect/expect_err/assert_eq로 바꾼다. knip 기준 목록 테스트에 PR 13이 허용 목록에 더한 테스트 전용 export 6개를 맞추고, U04와 최소 창 화면 시나리오를 채팅 플로팅 패널(#17)에 맞춘다. testkit 가짜 MCP 브리지의 중계를 Linux에서 교착하지 않는 read/write 루프로 바꾼다. testkit 가짜 웹소켓 서버가 앞 연결 종료를 accept 시점의 수신 버퍼로 판정하게 해 Linux 타이밍 경쟁을 없앤다. MCP 서버가 거부·만료 연결을 닫을 때 쓰기 쪽을 먼저 닫고 남은 입력을 한도 안에서 비워 Linux에서 상대가 연결 재설정을 받지 않게 하고, 그 정리 단계에 상한을 둔다(새 테스트 server_close.rs). CI 계약 테스트(h52)의 macOS 시간 제한 기대값을 120에서 180분으로 맞춘다(arch-check 변이 테스트가 macOS 러너에서 50분 넘게 걸림). 커버리지 측정 대상에 testkit-ports를 넣고(주인 결정 2026-12-04), 그에 맞춰 xtask 커버리지 테스트의 문서화된 패키지 목록과 고정 예제 워크스페이스에 최소 testkit-ports crate를 더한다. 기존 인라인 테스트의 닿지 않는 갈래 16건을 없애 커버리지 측정이 테스트 코드 자체의 빈 갈래를 위반으로 세지 않게 한다. 커버리지 검사를 Linux CI 병합 게이트에도 넣는다(주인 결정 2026-12-04). 테스트 지원 코드는 원래 use 줄과 NoopBroker를 보존하고 새 이름은 별도 줄로 더한다. 진단 로그 기존 테스트 두 곳이 자기 임시 폴더를 스코프 끝에서 지우게 해 macOS 전체 검사의 임시 폴더 감사(temp-audit)를 통과시킨다. CI-2 묶음은 병합 뒤 후속 수정을 담지 못해 이 묶음으로 대신한다. 단언 의미는 약하게 하지 않는다. 주인 승인 2026-12-02 CI 초록 계획 4단계."
+findings = [
+  "test-diff:modified:application chat_quote::tests::limits_reject_oversized_or_empty_quotes",
+  "test-diff:modified:domain calibration::e91_tests::brier_scores_before_and_after_are_recorded_and_averaged",
+  "test-diff:modified:domain calibration::e91_tests::conservative_combinations_keep_the_original_and_eligible_ones_record_both",
+  "test-diff:modified:domain deep_research_claims::tests::citations_are_resolved_against_the_ledger_only",
+  "test-diff:modified:domain trade_cost_confirmation::tests::settled_fills_replace_the_estimate",
+  "test-diff:modified:domain trade_simulation::tests::selling_and_buying_moves_cash_and_weights_like_the_screen",
+  "test-diff:modified:mcp-server::server_security tests::socket_refuses_symlink_base_and_oversized_paths",
+  "test-diff:modified:mcp-server::tool_framework tests::ledger_failure_fails_closed_with_ledger_unavailable",
+  "test-diff:modified:mcp-server::tool_framework tests::unconfigured_ledger_fails_closed_with_ledger_unavailable",
+  "test-diff:modified:order-execution types::tests::types_expose_sealed_surface_and_trait_bounds",
+  "test-diff:modified:src-tauri diagnostics_log::tests::the_last_portfolio_sync_decides_the_failure_reason",
+  "test-diff:modified:src-tauri ipc::chat_dto::quote_tests::oversized_empty_or_too_many_quotes_are_refused_as_user_fixable",
+  "test-diff:modified:src-tauri ipc::chat_dto::quote_tests::quotes_arrive_inside_the_screen_context_and_stay_apart_from_the_message",
+  "test-diff:modified:src-tauri ipc::portfolio::tests::a_failed_portfolio_carries_the_last_sync_failure_reason",
+  "test-diff:modified:store-sqlite chat::codec::quote_tests::an_entry_without_quotes_keeps_the_earlier_payload_shape",
+  "test-diff:support-modified:domain deep_research_window::tests::fn kst",
+  "test-diff:support-modified:domain domain_event::tests::fn documented_schema",
+  "test-diff:support-modified:domain domain_event::tests::fn pending_contract",
+  "test-diff:support-modified:domain instrument_mapping_change::tests::fn assert_corrupted_state_rejected",
+  "test-diff:support-modified:domain weekly_review::tests::fn kst",
+  "test-diff:support-modified:mcp-server::fake_cli_end_to_end tests::impl impl TempBaseDir",
+  "test-diff:support-modified:testkit fake_mcp_client::fn run_stdio_unix_bridge",
+  "test-diff:support-modified:testkit ws_server::fn execute_steps",
+  "test-diff:support-modified:testkit ws_server::fn expect_pong_step",
+  "test-diff:support-modified:testkit ws_server::fn prior_state",
+  "test-diff:support-modified:testkit ws_server::fn read_client_frame",
+  "test-diff:support-modified:testkit ws_server::fn read_upgrade_head",
+  "test-diff:support-modified:testkit ws_server::fn run_accept_loop",
+  "test-diff:support-modified:testkit ws_server::fn run_serve_loop",
+  "test-diff:support-modified:testkit ws_server::fn run_session",
+  "test-diff:support-modified:testkit ws_server::fn send_ack_and_pushes",
+  "test-diff:support-modified:testkit ws_server::fn spawn_session",
+  "test-diff:support-modified:testkit ws_server::fn wait_client_close_step",
+  "test-diff:support-modified:testkit ws_server::fn write_server_frame",
+  "test-diff:support-modified:xtask::bin/xtask coverage_check::tests::const DOCUMENTED_PACKAGES",
+]
+
+[[file]]
+path = "apps/desktop/src-tauri/src/diagnostics_log/tests.rs"
+before_sha256 = "9a8b72e72adb98c36b4a8c19eb9ce0a987ac19d9484812e4bd9fc158c035efd3"
+after_sha256 = "6326491332c4c9fae697733317b049f769205e9188cff1fe394d975e9b4e1e9a"
+
+[[file]]
+path = "apps/desktop/src-tauri/src/ipc/chat_dto.rs"
+before_sha256 = "0039a086d534837a73c28ff4375c4685daa7caf28b840c2bc493d374183848a5"
+after_sha256 = "2018df4d3d459dde32d9280531af5ba2e1229bdc6267dbc9e98d848ab8c0d3df"
+
+[[file]]
+path = "apps/desktop/src-tauri/src/ipc/portfolio/tests.rs"
+before_sha256 = "71644654119565c440c84f51fbc06d564bfe12448b53151a8efe4e0054ecf918"
+after_sha256 = "2d037402d93b1e457d5f6d81c3a2e30fcdf66a6c35112dd5834ed4f81b93cd59"
+
+[[file]]
+path = "crates/adapters/store-sqlite/src/chat/codec.rs"
+before_sha256 = "08a045507964f98a69738b8aa14680c3619b0acc0da0f0fb3f06cd117140d206"
+after_sha256 = "8616778a51a5e0d9d02ef276a332295ffbf851e88849384badbcff478fd4e2a2"
+
+[[file]]
+path = "crates/application/src/chat_quote.rs"
+before_sha256 = "9fe3412ae2b855e9107b9b3de51840de3244afe4f5ebb3121e17f47a734ccb45"
+after_sha256 = "c57ec1e5a1b0fc33f1fda38fde482d10703786a240b1b6ceb2d7c0cd2934d834"
+
+[[file]]
+path = "crates/domain/src/calibration.rs"
+before_sha256 = "6742f9d08613d686bc377564de9536f91055c82ad7576e87ca34c858dbd26c82"
+after_sha256 = "78aae6077e6ce9d557469c7d1ce3e2a3bde14db2691c90cc86a71397d4ba700b"
+
+[[file]]
+path = "crates/domain/src/deep_research_claims.rs"
+before_sha256 = "c2a05574b9db36ea3542b73606fba37d6c898d20a4d82067cadc866672e3aec1"
+after_sha256 = "83ab8d1faffe47d29a4141ff17c8f2a3dc8a60bf6b156d7d739ef86fae88411f"
+
+[[file]]
+path = "crates/domain/src/deep_research_window.rs"
+before_sha256 = "2981edd79f9ac9037730b9e85fb713e0740bba396efc276ec76378cc0117b434"
+after_sha256 = "85f78112bf9cc73145b1d8f1ae6087401c0263ddb11ac25ac2c65f207caf99aa"
+
+[[file]]
+path = "crates/domain/src/domain_event.rs"
+before_sha256 = "ac8b420d9cc9a5738b3e80ba952349b9dd8605ccacc8eaa3fc9ed1b9de4150fb"
+after_sha256 = "1784c86fa371db0c77a7fd5499ec15c05ca73cf12983910b02981994095f6153"
+
+[[file]]
+path = "crates/domain/src/instrument_mapping_change.rs"
+before_sha256 = "3b1d7cce6466d8c36608b2b627a7877b8bb19cd46e3fd68fef27b7107d00cf4b"
+after_sha256 = "16c38c6e8f6cbf372845e66fe280d905967385c46a463b5a537fb4ac46678ec2"
+
+[[file]]
+path = "crates/domain/src/trade_cost_confirmation.rs"
+before_sha256 = "4383c66bd8b615ce0a64b111a1d945534e19aa7e59892c6cfcd7ab95fd0976ea"
+after_sha256 = "5efe4fc8e8e854370e1a779bf31ec4ccc33d7c158466eb556ced014b1ae30dd2"
+
+[[file]]
+path = "crates/domain/src/trade_simulation.rs"
+before_sha256 = "5069e0405770fdb4fad64ed5eb775d2f5c5e0707db16957d9372f2b4e8a55b11"
+after_sha256 = "454808d895488d339ffc57e12f46093e32807999427da37e410f32d55e068976"
+
+[[file]]
+path = "crates/domain/src/weekly_review.rs"
+before_sha256 = "915c8a39d1a0dd367a4b737e45015f9d96bbd1274fdba349312c9818b08ad11d"
+after_sha256 = "6e9f8d1dc3b2e073582f3b6aae0c7411df3270af4536b037a379b45452492aee"
+
+[[file]]
+path = "crates/mcp-server/tests/fake_cli_end_to_end.rs"
+before_sha256 = "7db84d1814e06d49f0ccb52270a871b11f6e5706a60b1b6468a2c8984aba7f51"
+after_sha256 = "f8f4bdc122350551edcbc3ca991d91aa746f29be88b66d41cf4297eb33965d2a"
+
+[[file]]
+path = "crates/mcp-server/tests/server_security.rs"
+before_sha256 = "27125540e7fc66dc550c762203881d88422705a863604a1330eaf51ea6b6f970"
+after_sha256 = "11805e22146ac2e6b4e961d6dd80ff3639d7b326b52676266fa1ccf616fdb9fa"
+
+[[file]]
+path = "crates/mcp-server/tests/tool_framework.rs"
+before_sha256 = "11840e8264262b0084dfb04452afc3fa565f474bdac591c93df655fb003aca83"
+after_sha256 = "8dd9cff4d45d900dc1e7e88c654482bd7cecc45a90ff0b24748672013bcb6e73"
+
+[[file]]
+path = "crates/order-execution/src/types.rs"
+before_sha256 = "b2d935c8100640996cef3190a05e51350a441381a680b5b1248091cb52892601"
+after_sha256 = "ca22e420be93a1966997a03c639e8cbae0fa23ece59fc57be28c8d6c7a12a15e"
+
+[[file]]
+path = "crates/testkit/src/fake_mcp_client.rs"
+before_sha256 = "7f9b44b0818878cd59e4e18f2f6bad39d5b6ee40ae61eb8bd2093739adffb61f"
+after_sha256 = "93e9bc78f87db73e4ad51581b1c8153644a7aefa92f0421b5eea0cbc085a4d47"
+
+[[file]]
+path = "crates/testkit/src/ws_server.rs"
+before_sha256 = "afb040d6a6387e05f133f2268288d949fb60e336ee7b392651d251f79637fac2"
+after_sha256 = "2ad8673052256b03303fd55291b69b65ce8877b839a90c3d7e6c55347b9e73a8"
+
+[[file]]
+path = "crates/xtask/src/coverage_check/tests.rs"
+before_sha256 = "37251eb64a7537ed62013caceaa8d4519bfb0f1779ff73307fba9d6172c1d456"
+after_sha256 = "1ce3111d280e6f2debae838f84b7d9399484a9b2d3fe3f7cdfab70610e7af123"

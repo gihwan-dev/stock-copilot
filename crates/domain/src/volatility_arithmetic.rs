@@ -365,3 +365,26 @@ mod tests {
             .expect("쌍별 차이 분산과 결정성");
     }
 }
+#[cfg(test)]
+mod saved_state_tests {
+    use super::DailyVolatility;
+    use crate::candle::tests::series;
+    use crate::{SavedVolatility, Volatility, VolatilityError};
+    use rust_decimal::Decimal;
+    #[test]
+    fn corrupt_negative_saved_daily_volatility_is_rejected() {
+        let texts = (0_i32..61_i32)
+            .map(|index| if index % 2_i32 == 0_i32 { "100" } else { "102" })
+            .collect::<Vec<_>>();
+        let saved = Volatility::calculate(&series(&texts))
+            .expect("변동성")
+            .saved_state();
+        assert_eq!(
+            Volatility::restore_from_saved_state(SavedVolatility {
+                daily: DailyVolatility(Decimal::NEGATIVE_ONE),
+                ..saved
+            }),
+            Err(VolatilityError::Arithmetic)
+        );
+    }
+}

@@ -1,8 +1,7 @@
 use rust_decimal::Decimal;
 
 use crate::{
-    Amount, DisclosureKey, DomainEvent, InstrumentId, Nanosecond, Price, SpanSeconds, TimeSpan,
-    Timestamp, UntrustedText,
+    Amount, DisclosureKey, DomainEvent, InstrumentId, Price, TimeSpan, Timestamp, UntrustedText,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -162,9 +161,6 @@ pub fn daily_move_trigger_with(
     }
     let base = previous.amount().as_decimal();
     let now = latest.amount().as_decimal();
-    if base <= Decimal::ZERO {
-        return TriggerJudgement::Undetermined;
-    }
     let scaled_change = now
         .checked_sub(base)
         .map(|change| Amount::new(change.abs()))
@@ -197,10 +193,7 @@ pub fn news_burst_trigger_with(
     thresholds: WakeThresholds,
 ) -> TriggerJudgement {
     let needed = usize::from(thresholds.news_per_hour.0);
-    let Ok(window) = TimeSpan::try_new(SpanSeconds::new(3_600), Nanosecond::new(0)) else {
-        return TriggerJudgement::Undetermined;
-    };
-    let Ok(start) = now.checked_sub(window) else {
+    let Ok(start) = now.checked_sub(TimeSpan::HOUR) else {
         return TriggerJudgement::Undetermined;
     };
     let recent = published

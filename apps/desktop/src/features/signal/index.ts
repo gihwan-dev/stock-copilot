@@ -1,1 +1,1 @@
-export { SignalCards, type SignalHandlers } from "./ui/SignalCards";
+export { SignalCards } from "./ui/SignalCards";
