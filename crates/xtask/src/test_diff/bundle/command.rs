@@ -14,7 +14,7 @@ use super::parse::{
     AfterState, BUNDLES_DIR, Bundle, DRAFT_REASON, FileEntry, RETIRE_DRAFT_REASON, RetireEntry,
     SymbolEntry, Target, parse, render,
 };
-use super::retire::implicit_allowances;
+use super::retire::{implicit_allowances, leftover_notes};
 use super::{
     TrailerPolicy, check_intro_isolation_path, commit_parents, compare_findings_and_files,
     current_worktree_tree, trailer_problems, tree_of,
@@ -515,6 +515,9 @@ pub(crate) fn check_bundle_file(
         (&before, &after),
         &findings,
     ));
+    for note in leftover_notes(&bundle, &before, &after) {
+        write_stderr(&note);
+    }
     if target != WORKTREE_TARGET {
         let trailer_policy = match &bundle.target {
             Target::MergeHead(merge_head) if target == merge_head => None,

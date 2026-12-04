@@ -489,3 +489,54 @@ fn draft_lists_retire_candidates_only_on_request_and_with_placeholders_that_fail
     );
     let _ignored = fs::remove_dir_all(&root);
 }
+
+fn named_case(name: &str) -> toml::Table {
+    let text = fs::read_to_string(repository_root().join(CASES_FILE)).expect("cases");
+    let parsed: toml::Table = text.parse().expect("cases toml");
+    parsed
+        .get("case")
+        .and_then(toml::Value::as_array)
+        .expect("case list")
+        .iter()
+        .filter_map(toml::Value::as_table)
+        .find(|table| table.get("name").and_then(toml::Value::as_str) == Some(name))
+        .cloned()
+        .expect("named case")
+}
+
+fn case_notes(name: &str) -> Vec<String> {
+    let case = named_case(name);
+    let before = sample_files(
+        case.get("base")
+            .and_then(toml::Value::as_table)
+            .expect("base"),
+    );
+    let current = sample_files(
+        case.get("current")
+            .and_then(toml::Value::as_table)
+            .expect("current"),
+    );
+    let (source, _) = compare_files(&before, &current);
+    let text = case_bundle_text(&case, &before, &current, &source);
+    let bundle = parse(&format!("{BUNDLES_DIR}/H-99.toml"), &text).expect("parse");
+    super::retire::leftover_notes(&bundle, &before, &current)
+}
+
+#[test]
+fn surviving_shared_and_testkit_definitions_are_shown_to_the_approver() {
+    let shared = case_notes("shared-product-type-used-by-another-file-may-survive");
+    assert_eq!(shared.len(), 1, "{shared:?}");
+    assert!(
+        shared.iter().any(|note| note.contains("공용 정의")
+            && note.contains("Widget(crates/sample/src/widget.rs)")),
+        "{shared:?}"
+    );
+    let testkit = case_notes("testkit-crate-definition-may-survive");
+    assert_eq!(testkit.len(), 1, "{testkit:?}");
+    assert!(
+        testkit.iter().any(|note| note.contains("testkit 계열")
+            && note.contains("FakeSource(crates/testkit-fakes/src/lib.rs)")),
+        "{testkit:?}"
+    );
+    assert_eq!(case_notes("retire-approved"), Vec::<String>::new());
+}

@@ -27,6 +27,7 @@ const PLACEHOLDER_REASONS: [&str; 9] = [
     "삭제",
 ];
 const MINIMUM_REASON_CHARACTERS: usize = 10;
+const PLACEHOLDER_WORDS: [&str; 4] = ["todo", "tbd", "fixme", "xxx"];
 
 const BASE_KEYS: [&str; 5] = ["task", "base_commit", "reason", "findings", "file"];
 const TARGET_KEYS: [&str; 3] = ["merge_head", "target_commit", "target_tree"];
@@ -262,7 +263,19 @@ pub(super) fn placeholder_reason(reason: &str) -> bool {
     PLACEHOLDER_REASONS
         .iter()
         .any(|placeholder| trimmed.eq_ignore_ascii_case(placeholder))
+        || PLACEHOLDER_WORDS
+            .iter()
+            .any(|word| starts_with_word(trimmed, word))
         || trimmed.chars().count() < MINIMUM_REASON_CHARACTERS
+}
+
+fn starts_with_word(text: &str, word: &str) -> bool {
+    text.get(..word.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(word))
+        && text
+            .get(word.len()..)
+            .and_then(|rest| rest.chars().next())
+            .is_none_or(|next| !next.is_alphanumeric() && next != '_')
 }
 
 fn valid_identifier(name: &str) -> bool {
