@@ -303,6 +303,8 @@ pub fn register_stored_jobs<R: Runtime, P: PortTypes>(
         .is_some()
     {
         registry.register(scheduler::EstimateCycleJob::new(stored()))?;
+        registry.register(scheduler::SignalJudgmentJob::domestic(stored()))?;
+        registry.register(scheduler::SignalJudgmentJob::us(stored()))?;
         if let Some(runs) = crate::ipc::estimate_activity::estimate_runs(app) {
             runs.bind_notice(activity_notice(app.clone()));
             registry.register(scheduler::InstrumentEstimateJob::new(

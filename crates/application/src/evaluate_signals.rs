@@ -12,7 +12,7 @@ use domain::{
     PolicySecurityFacts, Portfolio, PortfolioValuation, PriceObservation, SectorAssignments,
     SignalAssessmentFacts, SignalContext, SignalDecision, SignalEstimate,
     SignalOccurrenceRestoreError, SignalPreparationError, SignalRestoreError,
-    SignalRestoreEvidence, SignalTiming, SignalTransition, SignalTransitionError,
+    SignalRestoreEvidence, SignalRule, SignalTiming, SignalTransition, SignalTransitionError,
     SignalUnavailable, StoredEstimateEvidence, StoredPriceObservation, StoredSignalOccurrence,
     Timestamp, TradeTaxFact, calculate_buy_quantity_with_history, calibrate_signal_submission,
     signal_transition_from_history,
@@ -57,6 +57,13 @@ pub trait SignalEvaluationData: Send + Sync {
         record: &EstimateSubmissionRecord<AiRunId, ReasoningEffort>,
         now: Timestamp,
     ) -> impl Future<Output = Result<EvaluateSignalInputs, SystemPortError>> + Send;
+    fn rule(
+        &self,
+        _record: &EstimateSubmissionRecord<AiRunId, ReasoningEffort>,
+        _now: Timestamp,
+    ) -> impl Future<Output = Result<SignalRule, SystemPortError>> + Send {
+        async { Ok(SignalRule::Probability) }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,6 +205,11 @@ impl<
                     .await;
             }
         };
+        let rule = self
+            .data
+            .rule(record, now)
+            .await
+            .map_err(EvaluateSignalError::Inputs)?;
         let sources = match self.repository.sources(record.task_id()).await {
             Ok(value) => value,
             Err(error) => {
@@ -208,7 +220,7 @@ impl<
         };
         self.evaluate_prepared(
             (instrument, snapshot, record),
-            (issued.task(), &inputs, &sources),
+            (issued.task(), (&inputs, &rule), &sources),
             timing,
         )
         .await
@@ -223,15 +235,15 @@ impl<
         ),
         prepared: (
             &domain::CostEligibleTask,
-            &EvaluateSignalInputs,
+            (&EvaluateSignalInputs, &SignalRule),
             &crate::SignalSourceFacts,
         ),
         timing: (Timestamp, &BuySignalOccurrenceId),
     ) -> Result<Option<EvaluateSignalOutcome>, EvaluateSignalError> {
         let (instrument, snapshot, record) = target;
-        let (task, inputs, sources) = prepared;
+        let (task, (inputs, rule), sources) = prepared;
         let (now, occurrence_id) = timing;
-        let initial = match assess(record, task, inputs, sources, now) {
+        let initial = match assess(record, task, (inputs, rule), sources, now) {
             Ok(value) => value,
             Err(error) => return self.invalidate(instrument, snapshot, error).await,
         };
@@ -248,7 +260,7 @@ impl<
             record,
             &decision,
             occurrence.as_ref(),
-            (inputs, sources, now),
+            (inputs, rule, sources, now),
         ) {
             Ok(value) => value,
             Err(error) => return self.invalidate(instrument, snapshot, error).await,
@@ -419,10 +431,11 @@ fn prepare_transition(
 pub(crate) fn assess(
     record: &EstimateSubmissionRecord<AiRunId, ReasoningEffort>,
     task: &domain::CostEligibleTask,
-    inputs: &EvaluateSignalInputs,
+    evaluated: (&EvaluateSignalInputs, &SignalRule),
     sources: &crate::SignalSourceFacts,
     now: Timestamp,
 ) -> Result<SignalDecision, EvaluateSignalError> {
+    let (inputs, rule) = evaluated;
     let Some(head) = inputs.calibration_head.as_ref() else {
         return Ok(SignalDecision::None(NoSignalReason::Unavailable(
             SignalUnavailable::MissingCalibration,
@@ -462,7 +475,8 @@ pub(crate) fn assess(
         SignalTiming::new(now, &inputs.calendars),
         inputs.target_price.clone(),
         Some(head.clone()),
-    );
+    )
+    .with_rule(rule.clone());
     let context = SignalContext::new(
         inputs.valuation.as_ref(),
         &inputs.policy,
@@ -477,9 +491,14 @@ fn restoration_evidence(
     record: &EstimateSubmissionRecord<AiRunId, ReasoningEffort>,
     decision: &SignalDecision,
     occurrence: Option<&BuySignalRecord>,
-    context: (&EvaluateSignalInputs, &crate::SignalSourceFacts, Timestamp),
+    context: (
+        &EvaluateSignalInputs,
+        &SignalRule,
+        &crate::SignalSourceFacts,
+        Timestamp,
+    ),
 ) -> Result<Option<SignalCommitEvidence>, EvaluateSignalError> {
-    let (inputs, sources, now) = context;
+    let (inputs, rule, sources, now) = context;
     let Some(signal) = decision.clone().into_signal() else {
         return Ok(None);
     };
@@ -514,7 +533,7 @@ fn restoration_evidence(
         margin: Margin::for_appetite(inputs.policy.profile().risk_appetite()),
         assessment: historical_context(basis, combined.instruments(), inputs, sources, now)?,
     }
-    .capture(&signal, &basis.master)
+    .capture_ruled(rule, &signal, &basis.master)
     .map_err(EvaluateSignalError::Restoration)?;
     let stored_occurrence = occurrence
         .map(|value| StoredSignalOccurrence::capture(value, evidence.clone(), &basis.master))

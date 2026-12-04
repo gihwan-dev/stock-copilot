@@ -527,3 +527,30 @@ impl<R: Runtime, P: PortTypes> scheduler::EstimateCyclePort for AppStoredJobs<R,
         flow.0.cycle().await
     }
 }
+
+impl<R: Runtime, P: PortTypes> scheduler::SignalJudgmentPort for AppStoredJobs<R, P> {
+    async fn judge(
+        &self,
+        market: KnownMarket,
+        now: Timestamp,
+    ) -> Result<scheduler::SignalJudgmentTally, JobError> {
+        let pipeline = self
+            .app
+            .try_state::<Arc<crate::signal_flow::SignalPipelineSlot>>()
+            .and_then(|slot| slot.bound())
+            .ok_or_else(|| JobError::PortUnavailable(String::from("signal-pipeline")))?;
+        let _synced = scheduler::PortfolioSyncPort::sync_all(
+            &crate::platform::scheduling::AppPortfolioSync::<R, P>::new(self.app.clone()),
+            now,
+        )
+        .await;
+        let run = pipeline.judge(market).await?;
+        for instrument in run.raised {
+            let follow = Arc::clone(&pipeline);
+            let _spawned = tauri::async_runtime::spawn(async move {
+                follow.on_submitted(instrument).await;
+            });
+        }
+        run.failure.map_or(Ok(run.tally), Err)
+    }
+}

@@ -50,8 +50,16 @@ pub struct SignalEstimate {
     submitted: SubmittedCalibration,
     buy: SignalCondition,
     sell: SignalCondition,
+    basis: SignalBasis,
 }
 impl SignalEstimate {
+    #[must_use]
+    pub const fn basis(&self) -> &SignalBasis {
+        &self.basis
+    }
+    fn with_basis(self, basis: SignalBasis) -> Self {
+        Self { basis, ..self }
+    }
     pub fn create(
         eligible: &CostEligibleTask,
         submitted: &SubmittedCalibration,
@@ -117,6 +125,7 @@ fn prepare(
         submitted: submitted.clone(),
         buy,
         sell,
+        basis: SignalBasis::Probability,
     })
 }
 #[derive(Debug)]
@@ -175,6 +184,7 @@ pub struct SignalAssessmentFacts<'facts> {
     timing: SignalTiming<'facts>,
     target_price: Option<crate::PriceObservation>,
     calibration_head: Option<crate::CalibrationLedgerHead>,
+    rule: crate::SignalRule,
 }
 impl<'facts> SignalAssessmentFacts<'facts> {
     #[must_use]
@@ -187,7 +197,12 @@ impl<'facts> SignalAssessmentFacts<'facts> {
             timing,
             target_price,
             calibration_head,
+            rule: crate::SignalRule::Probability,
         }
+    }
+    #[must_use]
+    pub fn with_rule(self, rule: crate::SignalRule) -> Self {
+        Self { rule, ..self }
     }
 }
 pub struct SignalContext<'facts> {
@@ -226,6 +241,34 @@ impl std::fmt::Debug for SignalContext<'_> {
 pub struct BuySignal {
     facts: SignalEstimate,
     limit: PolicyBuyLimit,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignalBasis {
+    Probability,
+    Conditions(Vec<crate::BuyConditionKind>),
+    TrailingStop(crate::TrailingStopLine),
+}
+impl SignalBasis {
+    #[must_use]
+    pub fn rule(&self) -> crate::SignalRule {
+        match self {
+            Self::Probability => crate::SignalRule::Probability,
+            Self::Conditions(met) => {
+                crate::SignalRule::Conditions(crate::RuleJudgement::from_parts(
+                    crate::BuyRuleVerdict::Met,
+                    met.clone(),
+                    crate::StopJudgement::Unavailable,
+                ))
+            }
+            Self::TrailingStop(line) => {
+                crate::SignalRule::Conditions(crate::RuleJudgement::from_parts(
+                    crate::BuyRuleVerdict::Unmet,
+                    Vec::new(),
+                    crate::StopJudgement::Breached(*line),
+                ))
+            }
+        }
+    }
 }
 impl BuySignal {
     #[must_use]
@@ -369,6 +412,93 @@ fn assess(
     estimate: &SignalEstimate,
     context: &SignalContext<'_>,
 ) -> Result<RaisedSignal, NoSignalReason> {
+    match &context.facts.rule {
+        crate::SignalRule::Probability => assess_probability(estimate, context),
+        crate::SignalRule::Conditions(judgement) => assess_conditions(estimate, context, judgement),
+    }
+}
+fn assess_conditions(
+    estimate: &SignalEstimate,
+    context: &SignalContext<'_>,
+    judgement: &crate::RuleJudgement,
+) -> Result<RaisedSignal, NoSignalReason> {
+    context
+        .facts
+        .timing
+        .check(estimate.task(), estimate.submission().submitted_at())?;
+    if let crate::StopJudgement::Breached(line) = judgement.stop() {
+        let (quantity, observed_at) = held(estimate, context)?;
+        context.facts.timing.check_holding_current(
+            &estimate.task().reference().instrument().market(),
+            observed_at,
+        )?;
+        return Ok(RaisedSignal::Sell(SellSignal {
+            facts: estimate
+                .clone()
+                .with_basis(SignalBasis::TrailingStop(*line)),
+            held_quantity: quantity,
+            observed_at,
+        }));
+    }
+    let limit = buy_limit(estimate, context)?;
+    if judgement.buy() == crate::BuyRuleVerdict::Met {
+        return raise_buy(
+            estimate
+                .clone()
+                .with_basis(SignalBasis::Conditions(judgement.met().to_vec())),
+            limit,
+            context,
+        );
+    }
+    Err(NoSignalReason::ConditionsUnmet)
+}
+fn raise_buy(
+    facts: SignalEstimate,
+    limit: PolicyBuyLimit,
+    context: &SignalContext<'_>,
+) -> Result<RaisedSignal, NoSignalReason> {
+    check_target_price(&facts, context)?;
+    Ok(RaisedSignal::Buy(BuySignal { facts, limit }))
+}
+fn buy_limit(
+    estimate: &SignalEstimate,
+    context: &SignalContext<'_>,
+) -> Result<PolicyBuyLimit, NoSignalReason> {
+    let valuation = context.valuation.ok_or(NoSignalReason::Unavailable(
+        SignalUnavailable::HoldingsQueryFailed,
+    ))?;
+    crate::policy::signal_buy_limit(
+        context.policy,
+        valuation,
+        context.assignments,
+        context.security,
+        &crate::AllocationInstrument::new(estimate.task().reference().instrument()),
+    )
+    .map_err(|violation| policy_reason(&violation))
+}
+fn held(
+    estimate: &SignalEstimate,
+    context: &SignalContext<'_>,
+) -> Result<(Quantity, Timestamp), NoSignalReason> {
+    let valuation = context.valuation.ok_or(NoSignalReason::Unavailable(
+        SignalUnavailable::HoldingsQueryFailed,
+    ))?;
+    let holding = valuation
+        .holdings()
+        .iter()
+        .find(|row| row.instrument() == estimate.task().reference().instrument())
+        .ok_or(NoSignalReason::UnheldLowProbability)?
+        .holding();
+    let quantity = holding.quantity();
+    if quantity.as_decimal() <= rust_decimal::Decimal::ZERO {
+        return Err(NoSignalReason::UnheldLowProbability);
+    }
+    Ok((quantity, holding.observed_at()))
+}
+fn assess_probability(
+    estimate: &SignalEstimate,
+    context: &SignalContext<'_>,
+) -> Result<RaisedSignal, NoSignalReason> {
     let head = context
         .facts
         .calibration_head
@@ -394,23 +524,9 @@ fn assess(
     if estimate.sell == SignalCondition::Met {
         return sell_signal(estimate, context);
     }
-    let valuation = context.valuation.ok_or(NoSignalReason::Unavailable(
-        SignalUnavailable::HoldingsQueryFailed,
-    ))?;
-    let limit = crate::policy::signal_buy_limit(
-        context.policy,
-        valuation,
-        context.assignments,
-        context.security,
-        &crate::AllocationInstrument::new(estimate.task().reference().instrument()),
-    )
-    .map_err(|violation| policy_reason(&violation))?;
+    let limit = buy_limit(estimate, context)?;
     if estimate.buy == SignalCondition::Met {
-        check_target_price(estimate, context)?;
-        return Ok(RaisedSignal::Buy(BuySignal {
-            facts: estimate.clone(),
-            limit,
-        }));
+        return raise_buy(estimate.clone(), limit, context);
     }
     Err(NoSignalReason::ConditionsUnmet)
 }
@@ -432,27 +548,15 @@ fn sell_signal(
     estimate: &SignalEstimate,
     context: &SignalContext<'_>,
 ) -> Result<RaisedSignal, NoSignalReason> {
-    let valuation = context.valuation.ok_or(NoSignalReason::Unavailable(
-        SignalUnavailable::HoldingsQueryFailed,
-    ))?;
-    let holding = valuation
-        .holdings()
-        .iter()
-        .find(|row| row.instrument() == estimate.task().reference().instrument())
-        .ok_or(NoSignalReason::UnheldLowProbability)?
-        .holding();
-    let quantity = holding.quantity();
-    if quantity.as_decimal() <= rust_decimal::Decimal::ZERO {
-        return Err(NoSignalReason::UnheldLowProbability);
-    }
+    let (quantity, observed_at) = held(estimate, context)?;
     context
         .facts
         .timing
-        .check_holding(estimate.task(), holding.observed_at())?;
+        .check_holding(estimate.task(), observed_at)?;
     Ok(RaisedSignal::Sell(SellSignal {
         facts: estimate.clone(),
         held_quantity: quantity,
-        observed_at: holding.observed_at(),
+        observed_at,
     }))
 }
 fn policy_reason(violation: &PolicyViolation) -> NoSignalReason {
@@ -2457,6 +2561,189 @@ mod tests {
             Ok(crate::SignalTransition::Updated(
                 facts_changed.clone().into_signal().expect("사실 변경 매도")
             ))
+        );
+    }
+
+    fn rule_line() -> crate::TrailingStopLine {
+        crate::TrailingStopLine::new(money("95"))
+    }
+
+    fn decide_by_rule(
+        rule: crate::SignalRule,
+        holdings: Vec<Holding>,
+        now: Timestamp,
+    ) -> SignalDecision {
+        let values = portfolio(holdings);
+        decide_with_valuation(rule, Some(&values), now)
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum RaisedBasis {
+        Buy(crate::SignalBasis),
+        Sell(crate::SignalBasis),
+    }
+
+    fn raised_basis(decision: &SignalDecision) -> Option<RaisedBasis> {
+        match decision {
+            SignalDecision::Buy(signal) => Some(RaisedBasis::Buy(signal.facts().basis().clone())),
+            SignalDecision::Sell(signal) => Some(RaisedBasis::Sell(signal.facts().basis().clone())),
+            SignalDecision::None(_) => None,
+        }
+    }
+
+    fn decide_with_valuation(
+        rule: crate::SignalRule,
+        values: Option<&PortfolioValuation>,
+        now: Timestamp,
+    ) -> SignalDecision {
+        let eligible = eligible();
+        let calendar = calendars();
+        let estimate = estimate(&eligible, 1, 0, 10, 0);
+        let ledger = SignalSourceLedger::new(&[], &[], &[]);
+        let mapping = assignments();
+        let types = facts();
+        let policy = policy(0);
+        let context = SignalContext::new(
+            values,
+            &policy,
+            (&mapping, &types),
+            &ledger,
+            assessment_facts(now, &calendar).with_rule(rule),
+        );
+        SignalDecision::assess(&estimate, &context)
+    }
+
+    fn met_basis_rule() -> crate::SignalRule {
+        crate::SignalBasis::Conditions(crate::BuyConditionKind::ALL.to_vec()).rule()
+    }
+
+    #[test]
+    fn each_basis_restores_the_rule_that_raised_it() {
+        assert_eq!(
+            crate::SignalBasis::Probability.rule(),
+            crate::SignalRule::Probability
+        );
+        assert_eq!(
+            met_basis_rule(),
+            crate::SignalRule::Conditions(crate::RuleJudgement::from_parts(
+                crate::BuyRuleVerdict::Met,
+                crate::BuyConditionKind::ALL.to_vec(),
+                crate::StopJudgement::Unavailable,
+            ))
+        );
+        assert_eq!(
+            crate::SignalBasis::TrailingStop(rule_line()).rule(),
+            crate::SignalRule::Conditions(crate::RuleJudgement::from_parts(
+                crate::BuyRuleVerdict::Unmet,
+                Vec::new(),
+                crate::StopJudgement::Breached(rule_line()),
+            ))
+        );
+    }
+
+    #[test]
+    fn met_conditions_raise_a_buy_without_probability_or_sources() {
+        let now = later(at(61), 1);
+        let met = crate::RuleJudgement::from_parts(
+            crate::BuyRuleVerdict::Met,
+            crate::BuyConditionKind::ALL.to_vec(),
+            crate::StopJudgement::Unavailable,
+        );
+        let decision = decide_by_rule(met_basis_rule(), vec![], now);
+        assert_eq!(
+            raised_basis(&decision),
+            Some(RaisedBasis::Buy(crate::SignalBasis::Conditions(
+                crate::BuyConditionKind::ALL.to_vec()
+            )))
+        );
+        let unread = decide_with_valuation(crate::SignalRule::Conditions(met.clone()), None, now);
+        assert_eq!(raised_basis(&unread), None);
+        assert_eq!(
+            unread,
+            SignalDecision::None(NoSignalReason::Unavailable(
+                SignalUnavailable::HoldingsQueryFailed
+            ))
+        );
+        assert_eq!(
+            decide_by_rule(
+                crate::SignalRule::Conditions(met),
+                vec![],
+                later(at(66), 3600)
+            ),
+            SignalDecision::None(NoSignalReason::Expired)
+        );
+        let unmet = crate::RuleJudgement::from_parts(
+            crate::BuyRuleVerdict::Unmet,
+            vec![crate::BuyConditionKind::NearYearHigh],
+            crate::StopJudgement::Unavailable,
+        );
+        assert_eq!(
+            decide_by_rule(crate::SignalRule::Conditions(unmet), vec![], now),
+            SignalDecision::None(NoSignalReason::ConditionsUnmet)
+        );
+    }
+
+    #[test]
+    fn breached_stop_sells_with_holding_synced_after_the_latest_session_edge() {
+        let breached = || {
+            crate::SignalRule::Conditions(crate::RuleJudgement::from_parts(
+                crate::BuyRuleVerdict::Unmet,
+                vec![],
+                crate::StopJudgement::Breached(rule_line()),
+            ))
+        };
+        let close = later(at(61), 3600);
+        let now = later(at(61), 7200);
+        let synced = decide_by_rule(
+            breached(),
+            vec![holding(Market::Kr, "ABC", "1", close)],
+            now,
+        );
+        assert_eq!(
+            raised_basis(&synced),
+            Some(RaisedBasis::Sell(crate::SignalBasis::TrailingStop(
+                rule_line()
+            )))
+        );
+        let calendar = calendars();
+        assert_eq!(
+            SignalTiming::new(now, &calendar).check_holding_current(&Market::Us, close),
+            Err(NoSignalReason::Unavailable(SignalUnavailable::Calendar))
+        );
+        assert_eq!(
+            SignalTiming::new(at(50), &calendar).check_holding_current(&Market::Kr, at(50)),
+            Err(NoSignalReason::Unavailable(SignalUnavailable::Calendar))
+        );
+        let before_close = close.checked_sub(TimeSpan::NANOSECOND).expect("직전");
+        assert_eq!(
+            decide_by_rule(
+                breached(),
+                vec![holding(Market::Kr, "ABC", "1", before_close)],
+                now,
+            ),
+            SignalDecision::None(NoSignalReason::Unavailable(SignalUnavailable::StaleHolding))
+        );
+        assert_eq!(
+            decide_by_rule(breached(), vec![], now),
+            SignalDecision::None(NoSignalReason::UnheldLowProbability)
+        );
+    }
+
+    #[test]
+    fn holding_stop_line_does_not_sell() {
+        let holding_line = crate::SignalRule::Conditions(crate::RuleJudgement::from_parts(
+            crate::BuyRuleVerdict::Unmet,
+            vec![],
+            crate::StopJudgement::Holding(rule_line()),
+        ));
+        let close = later(at(61), 3600);
+        assert_eq!(
+            decide_by_rule(
+                holding_line,
+                vec![holding(Market::Kr, "ABC", "1", close)],
+                later(at(61), 7200),
+            ),
+            SignalDecision::None(NoSignalReason::ConditionsUnmet)
         );
     }
 }
