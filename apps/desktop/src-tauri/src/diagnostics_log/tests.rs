@@ -102,40 +102,42 @@ fn every_event_is_one_line_with_a_kst_timestamp() {
 
 #[test]
 fn the_last_portfolio_sync_decides_the_failure_reason() {
-    let log = DiagnosticsLog::start(
-        testkit::canonical_temp_dir()
-            .expect("temp")
-            .join(format!("sc-diag-reason-{}", std::process::id())),
-        Arc::new(Fixed),
-    );
-    assert_eq!(log.portfolio_failure(), None);
-    let network = PortError::new(
-        ReadEndpoint::Accounts,
-        HttpStatus::NotReceived,
-        PortErrorKind::Unavailable {
-            cause: UnavailableCause::Network,
-            retry: RetryDelay::Unknown,
-        },
-    );
-    log.record(&sync(SyncJob::Portfolio, SyncResult::Failed, vec![network]));
-    assert_eq!(log.portfolio_failure(), Some(SyncFailureReason::Network));
-    log.record(&sync(
-        SyncJob::Transactions,
-        SyncResult::Complete,
-        Vec::new(),
-    ));
-    assert_eq!(log.portfolio_failure(), Some(SyncFailureReason::Network));
-    log.record(&sync(
-        SyncJob::Portfolio,
-        SyncResult::AccessBlocked,
-        Vec::new(),
-    ));
-    assert_eq!(
-        log.portfolio_failure(),
-        Some(SyncFailureReason::AccessDenied)
-    );
-    log.record(&sync(SyncJob::Portfolio, SyncResult::Partial, Vec::new()));
-    assert_eq!(log.portfolio_failure(), None);
+    let directory = testkit::canonical_temp_dir()
+        .expect("temp")
+        .join(format!("sc-diag-reason-{}", std::process::id()));
+    let last = {
+        let log = DiagnosticsLog::start(directory.clone(), Arc::new(Fixed));
+        assert_eq!(log.portfolio_failure(), None);
+        let network = PortError::new(
+            ReadEndpoint::Accounts,
+            HttpStatus::NotReceived,
+            PortErrorKind::Unavailable {
+                cause: UnavailableCause::Network,
+                retry: RetryDelay::Unknown,
+            },
+        );
+        log.record(&sync(SyncJob::Portfolio, SyncResult::Failed, vec![network]));
+        assert_eq!(log.portfolio_failure(), Some(SyncFailureReason::Network));
+        log.record(&sync(
+            SyncJob::Transactions,
+            SyncResult::Complete,
+            Vec::new(),
+        ));
+        assert_eq!(log.portfolio_failure(), Some(SyncFailureReason::Network));
+        log.record(&sync(
+            SyncJob::Portfolio,
+            SyncResult::AccessBlocked,
+            Vec::new(),
+        ));
+        assert_eq!(
+            log.portfolio_failure(),
+            Some(SyncFailureReason::AccessDenied)
+        );
+        log.record(&sync(SyncJob::Portfolio, SyncResult::Partial, Vec::new()));
+        log.portfolio_failure()
+    };
+    let _removed = std::fs::remove_dir_all(&directory);
+    assert_eq!(last, None);
 }
 
 #[test]
