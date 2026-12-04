@@ -5,10 +5,10 @@ use crate::estimates::codec::{
 use crate::wake::{put_information_source, take_information_source};
 use crate::{Database, sql::briefing as sql};
 use application::{
-    BriefingEntry, BriefingFailure, BriefingOutcome, BriefingRecord, BriefingRepository,
-    BriefingSource, EvidenceCoverage, EvidenceNumber, MarketFigures, MarketNote, ReplyCause,
-    ReplyConflict, StructuredBriefing, StructuredBriefingRepository, SystemPortError,
-    WriteCompleted,
+    AccountNotice, BriefingEntry, BriefingFailure, BriefingOutcome, BriefingRecord,
+    BriefingRepository, BriefingSource, EvidenceCoverage, EvidenceNumber, MarketFigures,
+    MarketNote, ReplyCause, ReplyConflict, StructuredBriefing, StructuredBriefingRepository,
+    SystemPortError, WriteCompleted,
 };
 use domain::{
     BriefingCauseKind, BriefingId, BriefingImportance, BriefingKind, BriefingRate, CauseCertainty,
@@ -435,6 +435,13 @@ fn encode_structured(briefing: &StructuredBriefing) -> String {
         MarketFigures::Unavailable => out.push("unavailable"),
         MarketFigures::NotIncluded => out.push("not_included"),
     }
+    out.push(match briefing.account {
+        AccountNotice::Ready => "ready",
+        AccountNotice::NotReceived => "not_received",
+        AccountNotice::SyncFailed => "sync_failed",
+        AccountNotice::AccessBlocked => "access_blocked",
+        AccountNotice::NotConnected => "not_connected",
+    });
     out.finish()
 }
 
@@ -487,12 +494,22 @@ fn take_structured(
         "partial" => TotalScope::Partial,
         _ => return Err(invalid(())),
     };
+    let market_figures = take_market_figures(input)?;
+    let account = match input.next()? {
+        "ready" => AccountNotice::Ready,
+        "not_received" => AccountNotice::NotReceived,
+        "sync_failed" => AccountNotice::SyncFailed,
+        "access_blocked" => AccountNotice::AccessBlocked,
+        "not_connected" => AccountNotice::NotConnected,
+        _ => return Err(invalid(())),
+    };
     Ok(StructuredBriefing {
         id,
         finished_at,
+        account,
         entries,
         market,
-        market_figures: take_market_figures(input)?,
+        market_figures,
         total_daily,
         scope,
         sources,

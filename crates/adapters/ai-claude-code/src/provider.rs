@@ -199,6 +199,11 @@ impl ClaudeCodeConfig {
         self
     }
 
+    #[must_use]
+    pub fn briefing_json_schema(&self) -> Option<&str> {
+        self.briefing_json_schema.as_deref()
+    }
+
     fn briefing_schema_for(&self, spec: &RunSpec) -> Option<&str> {
         match (spec.kind(), spec.reply_shape()) {
             (RunKind::Analysis, application::ReplyShape::BriefingDigest) => {

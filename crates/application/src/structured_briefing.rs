@@ -51,8 +51,18 @@ pub enum MarketFigures {
     NotIncluded,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AccountNotice {
+    Ready,
+    NotReceived,
+    SyncFailed,
+    AccessBlocked,
+    NotConnected,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BriefingMaterial {
+    pub account: AccountNotice,
     pub holdings: Vec<BriefingHolding>,
     pub evidence: Vec<BriefingEvidence>,
     pub filings: Vec<BriefingFiling>,
@@ -86,6 +96,7 @@ pub struct BriefingEntry {
 pub struct StructuredBriefing {
     pub id: BriefingId,
     pub finished_at: Timestamp,
+    pub account: AccountNotice,
     pub entries: Vec<BriefingEntry>,
     pub market: Vec<MarketNote>,
     pub market_figures: MarketFigures,
@@ -467,6 +478,12 @@ pub struct RunStructuredBriefing<'a, Ai, Repository, Material, Reader, Time> {
     pub events: &'a EventBus,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    Finished,
+    Nothing,
+}
+
 #[derive(Debug)]
 enum Answer {
     Accepted(BriefingReply),
@@ -516,6 +533,7 @@ where
                 let briefing = StructuredBriefing {
                     id,
                     finished_at: self.clock.now(),
+                    account: material.account,
                     entries: briefing_entries(&material, &reply, &ImportanceThresholds::standard()),
                     market: reply.market,
                     market_figures: material.market,
@@ -545,17 +563,34 @@ where
         id: BriefingId,
         failure: BriefingFailure,
     ) -> Result<StructuredBriefingReport, BriefingRunError> {
-        self.repository
-            .save(&BriefingRecord {
-                id,
-                finished_at: self.clock.now(),
-                outcome: BriefingOutcome::Failed(failure),
-            })
-            .await
-            .map_err(BriefingRunError::Storage)?;
+        if self.kept(id).await.map_err(BriefingRunError::Storage)? == Kept::Nothing {
+            self.repository
+                .save(&BriefingRecord {
+                    id,
+                    finished_at: self.clock.now(),
+                    outcome: BriefingOutcome::Failed(failure),
+                })
+                .await
+                .map_err(BriefingRunError::Storage)?;
+        }
         Ok(StructuredBriefingReport {
             outcome: StructuredBriefingOutcome::Failed(failure),
             delivery: None,
+        })
+    }
+
+    async fn kept(&self, id: BriefingId) -> Result<Kept, SystemPortError> {
+        let structured = self.repository.recent_structured().await?;
+        let written = self.repository.recent().await?;
+        let finished = structured.iter().any(|briefing| briefing.id == id)
+            || written.iter().any(|record| match record.outcome {
+                BriefingOutcome::Completed { .. } => record.id == id,
+                BriefingOutcome::Failed(_) => false,
+            });
+        Ok(if finished {
+            Kept::Finished
+        } else {
+            Kept::Nothing
         })
     }
 

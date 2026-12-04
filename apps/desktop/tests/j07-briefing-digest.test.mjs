@@ -66,6 +66,7 @@ const digest = {
   ],
   market: [{ text: "코스피가 약세로 마감했다", cites: ["1"] }],
   market_figures: { state: "unavailable", lines: [] },
+  account: "access-blocked",
 };
 
 test("J-07 a structured briefing shows a collapsed per-instrument list with code figures", async () => {
@@ -125,6 +126,7 @@ test("J-07 a structured briefing shows a collapsed per-instrument list with code
       "시장 지표를 받지 못했어요",
       "코스피가 약세로 마감했다",
       "매매 권유가 아니에요",
+      "토스증권이 계좌 조회를 허용하지 않았어요",
     ])
       assert.ok(page.includes(needle), needle);
     const toggles = ["삼성전자", "애플"].map((name) =>

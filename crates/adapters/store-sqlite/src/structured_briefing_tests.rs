@@ -1,9 +1,9 @@
 use crate::tests::{Fixture, clock, key, runtime};
 use crate::{BriefingStore, Database, DatabasePath};
 use application::{
-    BriefingEntry, BriefingFailure, BriefingOutcome, BriefingRecord, BriefingRepository,
-    BriefingSource, EvidenceNumber, MarketFigures, MarketNote, ReplyCause, ReplyConflict,
-    StructuredBriefing, StructuredBriefingRepository,
+    AccountNotice, BriefingEntry, BriefingFailure, BriefingOutcome, BriefingRecord,
+    BriefingRepository, BriefingSource, EvidenceNumber, MarketFigures, MarketNote, ReplyCause,
+    ReplyConflict, StructuredBriefing, StructuredBriefingRepository,
 };
 use domain::{
     BriefingCauseKind, BriefingId, BriefingImportance, BriefingKind, BriefingRate, CalendarDate,
@@ -138,6 +138,16 @@ fn bare_entry(code: &str, reason: ImportanceReason, gap: FigureGap) -> BriefingE
     }
 }
 
+fn account_of(day: u8) -> AccountNotice {
+    match day % 5 {
+        0 => AccountNotice::NotConnected,
+        1 => AccountNotice::Ready,
+        2 => AccountNotice::NotReceived,
+        3 => AccountNotice::SyncFailed,
+        _ => AccountNotice::AccessBlocked,
+    }
+}
+
 fn briefing(day: u8, total: Result<Money, FigureGap>) -> StructuredBriefing {
     let gaps = [
         FigureGap::DailyChange,
@@ -156,6 +166,7 @@ fn briefing(day: u8, total: Result<Money, FigureGap>) -> StructuredBriefing {
             .map(|(index, (reason, gap))| bare_entry(&format!("A{index}"), *reason, *gap)),
     );
     StructuredBriefing {
+        account: account_of(day),
         id: BriefingId::new(BriefingKind::ClosingReview, date(day)),
         finished_at: at(i64::from(day)),
         entries,
@@ -220,6 +231,7 @@ fn structured_briefings_survive_a_reopen_with_every_tag() {
         briefing(2, Err(FigureGap::DailyChange)),
         briefing(3, Err(FigureGap::ExchangeRate)),
         briefing(4, Err(FigureGap::Valuation)),
+        briefing(5, Ok(krw("0"))),
     ];
     rt.block_on(store.save_structured(&known)).expect("save");
     for item in &gaps {

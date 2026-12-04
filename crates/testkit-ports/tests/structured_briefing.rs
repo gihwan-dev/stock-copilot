@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use application::{
-        AiEvent, BriefingEvidence, BriefingFailure, BriefingFiling, BriefingHolding,
+        AccountNotice, AiEvent, BriefingEvidence, BriefingFailure, BriefingFiling, BriefingHolding,
         BriefingMaterial, BriefingMaterialSource, BriefingOutcome, BriefingRecord, BriefingReply,
         BriefingReplyReader, BriefingRepository, BriefingSource, EventBus, EventBusBuilder,
         EventSubscriber, EvidenceNumber, InformationError, IsolationCheck, MarketFigures,
@@ -142,6 +142,7 @@ mod tests {
         let hynix = held("000660", "300000", "300", "0.001");
         let naver = held("035420", "100000", "3500", "0.035");
         BriefingMaterial {
+            account: AccountNotice::Ready,
             holdings: vec![
                 holding("000660", "SK하이닉스"),
                 holding("005930", "삼성전자"),
@@ -445,6 +446,7 @@ mod tests {
     fn calm() -> BriefingMaterial {
         let quiet = held("005930", "1000000", "100", "0.0001");
         BriefingMaterial {
+            account: AccountNotice::Ready,
             holdings: vec![holding("005930", "삼성전자")],
             evidence: vec![
                 owned(
@@ -903,6 +905,7 @@ mod tests {
 
     fn stored(kind: BriefingKind, finished_at: Timestamp) -> StructuredBriefing {
         StructuredBriefing {
+            account: AccountNotice::Ready,
             id: BriefingId::new(
                 kind,
                 finished_at
@@ -1034,6 +1037,7 @@ mod tests {
             .map(|index| format!("1000{index:02}"))
             .collect();
         BriefingMaterial {
+            account: AccountNotice::Ready,
             holdings: codes
                 .iter()
                 .map(|code| holding(code, "보유 종목"))
@@ -1114,6 +1118,83 @@ mod tests {
             BriefingOutcome::Failed(BriefingFailure::FormatRejected)
         );
         assert_eq!(*harness.received.read().expect("이벤트"), Vec::new());
+    }
+
+    fn failed_rerun() -> Harness {
+        Harness::new(vec![Ok(says("# 마크다운 브리핑")), Ok(says("모르는 종목"))])
+    }
+
+    #[test]
+    fn a_failed_rerun_does_not_replace_the_briefing_finished_earlier_that_day() {
+        let earlier = stored(BriefingKind::ClosingReview, at(1_795_995_600 - 1_800));
+        let harness = failed_rerun();
+        harness
+            .repository
+            .structured
+            .write()
+            .expect("기록")
+            .push(earlier.clone());
+        assert_eq!(
+            harness.execute(BriefingKind::ClosingReview),
+            StructuredBriefingOutcome::Failed(BriefingFailure::FormatRejected)
+        );
+        assert_eq!(*harness.repository.failed.read().expect("기록"), Vec::new());
+        assert_eq!(
+            *harness.repository.structured.read().expect("기록"),
+            vec![earlier]
+        );
+        let old = written(
+            BriefingKind::ClosingReview,
+            at(1_795_995_600 - 600),
+            BriefingOutcome::Completed {
+                body: text("같은 날 옛 브리핑"),
+                sources: Vec::new(),
+            },
+        );
+        let narrative = failed_rerun();
+        narrative
+            .repository
+            .failed
+            .write()
+            .expect("기록")
+            .push(old.clone());
+        let _outcome = narrative.execute(BriefingKind::ClosingReview);
+        assert_eq!(
+            *narrative.repository.failed.read().expect("기록"),
+            vec![old]
+        );
+    }
+
+    #[test]
+    fn a_failure_is_still_recorded_over_other_days_kinds_and_earlier_failures() {
+        let harness = failed_rerun();
+        harness
+            .repository
+            .structured
+            .write()
+            .expect("기록")
+            .extend([
+                stored(BriefingKind::ClosingReview, at(1_795_900_000)),
+                stored(BriefingKind::Morning, at(1_795_995_600 - 1_800)),
+            ]);
+        harness
+            .repository
+            .failed
+            .write()
+            .expect("기록")
+            .push(written(
+                BriefingKind::ClosingReview,
+                at(1_795_995_600 - 600),
+                BriefingOutcome::Failed(BriefingFailure::EmptyResult),
+            ));
+        let _outcome = harness.execute(BriefingKind::ClosingReview);
+        let failed = harness.repository.failed.read().expect("기록").clone();
+        assert_eq!(failed.len(), 2);
+        assert_eq!(failed[1].id, closing_id());
+        assert_eq!(
+            failed[1].outcome,
+            BriefingOutcome::Failed(BriefingFailure::FormatRejected)
+        );
     }
 
     #[test]

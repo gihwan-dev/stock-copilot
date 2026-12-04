@@ -131,12 +131,24 @@ export const DigestHeader = (props: {
   );
 };
 
+const accountNotice = (
+  account: BriefingDigest["account"],
+): readonly ReactElement[] =>
+  account === "ready"
+    ? []
+    : [
+        <Text key="account" variant="body-sm" tone="ink-muted">
+          {briefingText(`account.${account}`, "ko")}
+        </Text>,
+      ];
+
 export const DigestGlance = (props: {
   readonly digest: BriefingDigest;
 }): ReactElement => (
   <Stack gap="space-3">
     {[
       <DigestHeader key="header" digest={props.digest} />,
+      ...accountNotice(props.digest.account),
       ...props.digest.entries
         .filter((entry) => entry.importance !== "reference")
         .map((entry): ReactElement => (
@@ -155,6 +167,7 @@ export const Digest = (props: {
   <Stack gap="space-4">
     {[
       <DigestHeader key="header" digest={props.digest} />,
+      ...accountNotice(props.digest.account),
       ...(props.digest.entries.length === 0
         ? [
             <Text key="empty" variant="body-sm" tone="ink-muted">

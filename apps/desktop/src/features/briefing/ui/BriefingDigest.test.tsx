@@ -90,6 +90,7 @@ const digest = (): BriefingDigest => ({
   ],
   market: [{ text: words("market"), cites: [] }],
   marketFigures: { kind: "listed", lines: [words("market")] },
+  account: "ready",
 });
 
 const briefing = (): BriefingSummary => {

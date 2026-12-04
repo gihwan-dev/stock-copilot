@@ -531,15 +531,15 @@ mod briefing_material;
 pub use briefing_material::HoldingsBriefingMaterial;
 mod structured_briefing;
 pub use structured_briefing::{
-    BriefingEntry, BriefingEvidence, BriefingFiling, BriefingHolding, BriefingMaterial,
-    BriefingMaterialSource, EvidenceCoverage, MarketFigures, RunStructuredBriefing,
-    StructuredBriefing, StructuredBriefingOutcome, StructuredBriefingReport,
+    AccountNotice, BriefingEntry, BriefingEvidence, BriefingFiling, BriefingHolding,
+    BriefingMaterial, BriefingMaterialSource, EvidenceCoverage, MarketFigures,
+    RunStructuredBriefing, StructuredBriefing, StructuredBriefingOutcome, StructuredBriefingReport,
     StructuredBriefingRepository, briefing_entries,
 };
 mod run_full_inspection;
 pub use briefing::{
-    BriefingContext, BriefingContextSource, BriefingFailure, BriefingOutcome, BriefingRecord,
-    BriefingRepository, BriefingRunError, BriefingRunReport, BriefingSource, RunBriefing,
+    BriefingFailure, BriefingOutcome, BriefingRecord, BriefingRepository, BriefingRunError,
+    BriefingSource,
 };
 pub use run_full_inspection::{
     FullInspectionReport, FullInspectionRun, FullInspectionRunError, RunFullInspection,
@@ -750,14 +750,10 @@ pub use collect_feed::{
     feed_data_source,
 };
 
-mod briefing_change;
-pub use briefing_change::{ClosingChangeBriefingContext, ReceivedPortfolios};
-mod briefing_context;
-pub use briefing_context::HoldingsBriefingContext;
 mod briefing_market;
-pub use briefing_market::{
-    MarketBriefingContext, market_briefing_facts, market_overview_line_fact,
-};
+pub use briefing_market::{market_briefing_facts, market_overview_line_fact};
+mod received_portfolios;
+pub use received_portfolios::ReceivedPortfolios;
 
 mod headline_grouping;
 pub use headline_grouping::{

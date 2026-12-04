@@ -12,7 +12,7 @@ import { briefingText } from "../messages";
 import type { BriefingDigest, BriefingEntryView } from "../model/digest";
 import type { BriefingRun } from "../model/runs";
 import { Details } from "./BriefingDetails";
-import { Digest } from "./BriefingDigest";
+import { Digest, DigestGlance } from "./BriefingDigest";
 import { MarketFigures } from "./BriefingMarket";
 import { Body } from "./BriefingReader";
 import { RunControl } from "./BriefingRun";
@@ -56,6 +56,7 @@ const digest = (): BriefingDigest => ({
   entries: [entry("reference")],
   market: [{ text: words("market"), cites: [] }],
   marketFigures: { kind: "listed", lines: [words("market")] },
+  account: "ready",
 });
 
 const briefing = (): BriefingSummary => {
@@ -198,4 +199,31 @@ test("each expand button carries its instrument name so the buttons differ", () 
     "children.2.props.children.1.props",
     expect.objectContaining({ title, detail: words("Hynix") }),
   );
+});
+
+test("an account that is not ready is explained under the tally on both screens", () => {
+  (
+    ["not-connected", "not-received", "sync-failed", "access-blocked"] as const
+  ).forEach((account) => {
+    const given = { ...digest(), account };
+    const text = briefingText(`account.${account}`, "ko");
+    const list = Digest({
+      digest: given,
+      sources: [],
+      open: {
+        source: vi.fn<(url: ExternalUrl) => void>(),
+        instrument: undefined,
+      },
+    });
+    expect(list.props).toHaveProperty("children.1.key", "account");
+    expect(list.props).toHaveProperty("children.1.props.children", text);
+    const glance = DigestGlance({ digest: given });
+    expect(glance.props).toHaveProperty("children.1.key", "account");
+    expect(glance.props).toHaveProperty("children.1.props.children", text);
+  });
+});
+
+test("a ready account adds no line", () => {
+  const glance = DigestGlance({ digest: digest() });
+  expect(glance.props).toHaveProperty("children.length", 1);
 });

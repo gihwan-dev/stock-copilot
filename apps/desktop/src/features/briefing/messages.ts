@@ -50,6 +50,18 @@ const catalog = {
   },
   "market-closed": { ko: "기준이 될 최근 정규장이 없어요" as UiText },
   "session-unknown": { ko: "장 일정을 확인하지 못했어요" as UiText },
+  "account.not-connected": {
+    ko: "연결된 계좌가 없어요. 설정에서 토스증권을 연결해 주세요." as UiText,
+  },
+  "account.not-received": {
+    ko: "계좌 정보를 아직 받지 못했어요. 설정의 상태 화면에서 '보유 종목과 잔고'를 지금 업데이트해 주세요." as UiText,
+  },
+  "account.sync-failed": {
+    ko: "최근에 계좌 정보를 받지 못했어요. 그 전에 받아 둔 정보가 있으면 그것으로 보여 드려요. 설정의 상태 화면에서 '보유 종목과 잔고'를 지금 업데이트해 주세요." as UiText,
+  },
+  "account.access-blocked": {
+    ko: "토스증권이 계좌 조회를 허용하지 않았어요. 설정에서 토스 연결과 계좌를 확인해 주세요." as UiText,
+  },
   usSession: { ko: "직전 미국장 기준" as UiText },
   evidenceSkipped: { ko: "근거 수집 안 함" as UiText },
   "rights-offering": { ko: "유상증자 공시" as UiText },

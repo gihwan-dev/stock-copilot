@@ -1348,6 +1348,9 @@ export type UiBodyReading = "on" | "off" | "locked";
 
 export type UiBriefing = UiBriefing_Serialize | UiBriefing_Deserialize;
 
+export type UiBriefingAccount =
+  "ready" | "not-received" | "sync-failed" | "access-blocked" | "not-connected";
+
 export type UiBriefingCause = {
   kind: UiCauseKind;
   certainty: UiCauseCertainty;
@@ -1372,6 +1375,7 @@ export type UiBriefingDigest_Deserialize = {
   entries: UiBriefingEntry[];
   market: UiMarketNote[];
   market_figures: UiMarketFigures;
+  account: UiBriefingAccount;
 };
 
 export type UiBriefingDigest_Serialize = {
@@ -1383,6 +1387,7 @@ export type UiBriefingDigest_Serialize = {
   entries: UiBriefingEntry[];
   market: UiMarketNote[];
   market_figures: UiMarketFigures;
+  account: UiBriefingAccount;
 };
 
 export type UiBriefingEntry = {
