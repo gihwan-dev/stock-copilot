@@ -32,7 +32,7 @@ pub fn record(event: &DiagnosticEvent) {
 
 pub struct DiagnosticsLog {
     clock: Arc<dyn Clock>,
-    lines: Sender<String>,
+    lines: Option<Sender<String>>,
     portfolio: RwLock<Option<SyncFailureReason>>,
     calls: RwLock<CallTally>,
     writer: Option<std::thread::JoinHandle<()>>,
@@ -133,7 +133,7 @@ impl DiagnosticsLog {
             .ok();
         Arc::new(Self {
             clock,
-            lines,
+            lines: Some(lines),
             portfolio: RwLock::new(None),
             calls: RwLock::new(CallTally::default()),
             writer,
@@ -173,8 +173,7 @@ impl DiagnosticsLog {
 
 impl Drop for DiagnosticsLog {
     fn drop(&mut self) {
-        let (closed, _never_read) = channel();
-        drop(std::mem::replace(&mut self.lines, closed));
+        self.lines = None;
         if let Some(writer) = self.writer.take() {
             let _joined = writer.join();
         }
@@ -191,11 +190,14 @@ impl DiagnosticsSink for DiagnosticsLog {
             Ok(mut tally) => tally.observe(now, event),
             Err(poisoned) => poisoned.into_inner().observe(now, event),
         };
+        let Some(lines) = &self.lines else {
+            return;
+        };
         if let Some(line) = summary {
-            let _queued = self.lines.send(line);
+            let _queued = lines.send(line);
         }
         if routing == CallRouting::WriteNow {
-            let _queued = self.lines.send(format_line(now, event));
+            let _queued = lines.send(format_line(now, event));
         }
     }
 }

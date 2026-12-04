@@ -268,11 +268,12 @@ fn dropping_the_log_writes_every_queued_line_before_returning() {
         .expect("temp")
         .join(format!("sc-diag-drop-{}", std::process::id()));
     let _cleared = std::fs::remove_dir_all(&directory);
-    let log = DiagnosticsLog::start(directory.clone(), Arc::new(Fixed));
-    for _ in 0_u16..200_u16 {
-        log.record(&sync(SyncJob::Portfolio, SyncResult::Partial, Vec::new()));
+    {
+        let log = DiagnosticsLog::start(directory.clone(), Arc::new(Fixed));
+        for _ in 0_u16..200_u16 {
+            log.record(&sync(SyncJob::Portfolio, SyncResult::Partial, Vec::new()));
+        }
     }
-    drop(log);
     let written = std::fs::read_to_string(directory.join(LOG_FILE)).expect("log");
     let _removed = std::fs::remove_dir_all(&directory);
     assert_eq!(written.lines().count(), 200);
