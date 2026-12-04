@@ -2,12 +2,10 @@
 mod tests {
     use application::{
         BriefingMaterialSource, CollectedItemHandle, CollectedItemReads, CollectedKind,
-        HoldingsBriefingMaterial, MarketFigures, MarketToolError, ObservedCollectedItem,
-        PortfolioRepository, ReceivedPortfolios, SystemPortError, WriteCompleted,
-    };
-    use application::{
-        MarketOverviewToolView, OverviewItem, OverviewToolLine, OverviewUnit, SessionStatus,
-        SessionToolLine, ValueProvenance, market_briefing_facts,
+        HoldingsBriefingMaterial, MarketFigures, MarketOverviewToolView, MarketToolError,
+        ObservedCollectedItem, OverviewItem, OverviewToolLine, OverviewUnit, PortfolioRepository,
+        ReceivedPortfolios, SessionStatus, SessionToolLine, SystemPortError, ValueProvenance,
+        WriteCompleted, market_briefing_facts,
     };
     use domain::{
         BriefingKind, KnownMarket, Nanosecond, NumericInput, OffsetSeconds, Ratio, Timestamp,
