@@ -1,7 +1,14 @@
 mod functions;
 mod lcov;
 mod regions;
+mod source_role;
 
+#[cfg(test)]
+mod guard_tests;
+#[cfg(test)]
+mod role_tests;
+#[cfg(test)]
+mod scope_tests;
 #[cfg(test)]
 mod tests;
 
@@ -17,6 +24,7 @@ use crate::workspace_sources::relative_text;
 use functions::{function_lines, functions};
 use lcov::{LineCounts, parse_lcov};
 use regions::{Regions, missed_region_lines, parse_regions};
+use source_role::{SourceRole, source_role};
 
 pub(crate) const POLICY_FILE: &str = "harness/coverage/policy.toml";
 pub(crate) const EXCEPTIONS_FILE: &str = "harness/coverage/exceptions.toml";
@@ -230,16 +238,36 @@ pub(crate) fn evaluate_regions(
         if threshold_for(policy, path) != Some(FULL_PERCENT) {
             continue;
         }
+        let Some(lines) = counts.get(path) else {
+            continue;
+        };
         let allowed = excepted.get(path).unwrap_or(&empty);
-        let lines = counts.get(path);
         for line in missed_region_lines(file_regions) {
-            let line_missed = lines.and_then(|known| known.get(&line)) == Some(&0);
+            let line_missed = lines.get(&line) == Some(&0);
             if !line_missed && !allowed.contains(&line) {
                 findings.insert(Finding::at_line(path, line, Rule::UncoveredRegion));
             }
         }
     }
     findings
+}
+
+pub(crate) fn region_findings(
+    workspace: &Path,
+    policy: &Policy,
+    counts: &BTreeMap<String, LineCounts>,
+    regions: &Regions,
+    excepted: &BTreeMap<String, BTreeSet<usize>>,
+) -> Result<BTreeSet<Finding<Rule>>, String> {
+    let mut known = counts.clone();
+    for path in regions.keys() {
+        if !known.contains_key(path)
+            && source_role(workspace, &workspace.join(path))? == SourceRole::Product
+        {
+            known.insert(path.clone(), LineCounts::new());
+        }
+    }
+    Ok(evaluate_regions(policy, &known, regions, excepted))
 }
 
 fn meets(covered: usize, total: usize, percent: u32) -> bool {
@@ -379,7 +407,9 @@ fn policy_files(workspace: &Path, policy: &Policy) -> Result<Vec<PathBuf>, Strin
     candidates.dedup();
     let mut with_functions = Vec::new();
     for path in candidates {
-        if !functions(&read_text(&path)?).is_empty() {
+        if source_role(workspace, &path)? == SourceRole::Product
+            && !functions(&read_text(&path)?).is_empty()
+        {
             with_functions.push(path);
         }
     }
@@ -420,7 +450,9 @@ pub(crate) fn check_workspace(
     let regions = parse_regions(&region_report, workspace)
         .ok_or_else(|| String::from("cargo llvm-cov JSON 보고서를 읽지 못했다"))?;
     let mut findings = evaluate(policy, &counts, &excepted);
-    findings.extend(evaluate_regions(policy, &counts, &regions, &excepted));
+    findings.extend(region_findings(
+        workspace, policy, &counts, &regions, &excepted,
+    )?);
     findings.extend(unmeasured_findings(workspace, policy, &counts)?);
     Ok(findings)
 }

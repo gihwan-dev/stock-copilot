@@ -97,6 +97,9 @@ impl<'input> Decoder<'input> {
     pub(crate) fn next_u8(&mut self) -> rusqlite::Result<u8> {
         self.next()?.parse::<u8>().map_err(invalid)
     }
+    pub(crate) const fn is_finished(&self) -> bool {
+        self.0.is_empty()
+    }
     pub(crate) fn finish(self) -> rusqlite::Result<()> {
         if self.0.is_empty() {
             Ok(())

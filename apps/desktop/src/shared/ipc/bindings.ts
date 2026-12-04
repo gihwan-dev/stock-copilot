@@ -663,6 +663,11 @@ export type ChatModelSelectionDto =
 export type ChatNumberCheckDto =
   "NoNumbers" | "Verified" | "Computed" | "Unverified";
 
+export type ChatQuoteDto = {
+  source: string;
+  text: string;
+};
+
 export type ChatReasoningEffortDto =
   "Default" | "Low" | "Medium" | "High" | "XHigh" | "Max";
 
@@ -673,12 +678,14 @@ export type ChatScreenContextDto_Deserialize = {
   symbol?: string | null;
   market?: ChatMarketDto | null;
   horizon?: ChatHorizonDto | null;
+  quotes?: ChatQuoteDto[] | null;
 };
 
 export type ChatScreenContextDto_Serialize = {
   symbol: string | null;
   market: ChatMarketDto | null;
   horizon: ChatHorizonDto | null;
+  quotes: ChatQuoteDto[] | null;
 };
 
 export type ChatSessionItemDto =
@@ -1191,6 +1198,7 @@ export type StoredChatEntryDto_Deserialize = {
   status?: ChatTurnStatusDto | null;
   cards: ChatCardDto[];
   sources: ChatSourceDto_Deserialize[];
+  quotes?: ChatQuoteDto[];
 };
 
 export type StoredChatEntryDto_Serialize = {
@@ -1202,6 +1210,7 @@ export type StoredChatEntryDto_Serialize = {
   status: ChatTurnStatusDto | null;
   cards: ChatCardDto[];
   sources: ChatSourceDto_Serialize[];
+  quotes?: ChatQuoteDto[];
 };
 
 export type StoredChatEntryRoleDto = "User" | "Assistant";
@@ -1245,6 +1254,7 @@ export type UiAiSettings_Deserialize = {
   budget_percent: UiBudgetPercent;
   usage_percent?: string | null;
   claude_config_dir?: string | null;
+  model_notice?: UiModelNotice | null;
 };
 
 export type UiAiSettings_Serialize = {
@@ -1252,6 +1262,7 @@ export type UiAiSettings_Serialize = {
   budget_percent: UiBudgetPercent;
   usage_percent: string | null;
   claude_config_dir: string | null;
+  model_notice?: UiModelNotice;
 };
 
 export type UiAiTask =
@@ -2763,6 +2774,8 @@ export type UiMarketNote = {
 
 export type UiMarketState = "open" | "closed";
 
+export type UiModelNotice = "moved" | "refused";
+
 export type UiMoney = {
   amount: string;
   currency: UiCurrency;
@@ -3234,12 +3247,14 @@ export type UiStatusView_Deserialize = {
   ai_runtime: UiAiRuntime;
   ai_resumes_at?: string | null;
   sources: UiSourceStatus_Deserialize[];
+  web_model?: UiWebModel | null;
 };
 
 export type UiStatusView_Serialize = {
   ai_runtime: UiAiRuntime;
   ai_resumes_at: string | null;
   sources: UiSourceStatus_Serialize[];
+  web_model?: UiWebModel;
 };
 
 export type UiSwitch = "off" | "on";
@@ -3489,6 +3504,8 @@ export type UiWatchlistRejection =
   | "inactive-instrument"
   | "capacity-exceeded"
   | "not-in-watchlist";
+
+export type UiWebModel = "blocked" | "retrying" | "needs-key";
 
 export type UiWeightLevel = "normal" | "warning" | "over-cap";
 

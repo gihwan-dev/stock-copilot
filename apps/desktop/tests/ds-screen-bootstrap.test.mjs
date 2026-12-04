@@ -83,6 +83,7 @@ test("DS09 review main cannot calculate DOM values and platform exports cannot r
       "shared/platform/detach.ts",
       "shared/platform/useCoreEvent.ts",
       "shared/platform/canvasTheme.ts",
+      "shared/platform/quote.ts",
     ])
       writeFileSync(
         join(folder, "src", path),
@@ -119,8 +120,15 @@ test("DS09 review main cannot calculate DOM values and platform exports cannot r
       checker.getExportsOfModule(symbol).map((s) => s.name),
       [
         "detach",
+        "useDockPersistence",
+        "applyDockAction",
         "useCoreEvent",
         "useNavigationEvent",
+        "allowQuoteDrop",
+        "receiveQuoteDrop",
+        "showDockMenu",
+        "showFrameMenu",
+        "useQuoteRequests",
         "mountApp",
         "readCanvasTheme",
         "useCanvasChartTheme",
@@ -128,6 +136,10 @@ test("DS09 review main cannot calculate DOM values and platform exports cannot r
         "focusResearchSection",
         "useWindowLayout",
         "preserveExcerptPosition",
+        "useWidgetPreferences",
+        "useDashboardDockPreferences",
+        "dragFloatGroup",
+        "dragDockPanel",
       ],
     );
     const platformFunctions = checker.getExportsOfModule(symbol);
@@ -141,21 +153,33 @@ test("DS09 review main cannot calculate DOM values and platform exports cannot r
       ]),
       [
         ["detach", ["void"]],
+        ["useDockPersistence", ["void"]],
+        ["applyDockAction", ["void"]],
         ["useCoreEvent", ["void"]],
         ["useNavigationEvent", ["void"]],
+        ["allowQuoteDrop", ["void"]],
+        ["receiveQuoteDrop", ["void"]],
+        ["showDockMenu", ["void"]],
+        ["showFrameMenu", ["void"]],
+        ["useQuoteRequests", ["void"]],
         ["mountApp", ["void"]],
         ["readCanvasTheme", ["CandleThemePalette | undefined"]],
         ["useCanvasChartTheme", ["CandleThemePalette | undefined"]],
         ["useColorScheme", ['"light" | "dark"']],
         ["focusResearchSection", ["void"]],
-        ["useWindowLayout", ["WindowLayout"]],
+        ["useWindowLayout", ["DockProfile"]],
         ["preserveExcerptPosition", ["void"]],
+        ["useWidgetPreferences", ["AppearanceSettings"]],
+        ["useDashboardDockPreferences", ["DockSources"]],
+        ["dragFloatGroup", ["void"]],
+        ["dragDockPanel", ["void"]],
       ],
     );
     assert.deepEqual(DOM_ACCESS_FILES, [
       "src/shared/platform/index.ts",
       "src/shared/platform/input.ts",
       "src/shared/platform/canvasTheme.ts",
+      "src/shared/platform/quote.ts",
       "src/shared/ipc/timer.ts",
       "src/shared/ds/testing/overflow.ts",
       "src/shared/ds/testing/overflow-geometry.ts",
@@ -209,10 +233,6 @@ test("DS09 review main cannot calculate DOM values and platform exports cannot r
       ["void"],
       ["void"],
     ]);
-    writeFileSync(
-      join(folder, "src/shared/lib/index.ts"),
-      'export * from "./brand"; export * from "./money"; export * from "./result"; export * from "./query-keys"; export * from "./canvas-chart"; export { text, type MessageKey } from "./messages";',
-    );
     const ds = join(folder, "src/shared/ds/Probe.tsx");
     writeFileSync(
       ds,

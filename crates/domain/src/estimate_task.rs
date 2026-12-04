@@ -791,3 +791,121 @@ mod tests {
             .expect("결정성");
     }
 }
+#[cfg(test)]
+mod saved_state_tests {
+    use super::{EstimateContext, EstimateTask, NoEstimateTask, SavedEstimateTask};
+    use crate::candle::tests::{at, price, series};
+    use crate::{
+        Currency, Horizon, HorizonSelection, HoursPermission, HoursPermissionState, Market,
+        OffsetSeconds, PriceObservation, Ratio, ResolvedOrderInstrument, RiskAppetite, Symbol,
+        Timestamp, Volatility,
+    };
+    fn us_at(day: i64) -> Timestamp {
+        Timestamp::from_parts(
+            at(day).utc_seconds(),
+            at(day).nanosecond(),
+            OffsetSeconds::new(-18_000),
+        )
+        .expect("현지 시각")
+    }
+    fn task(selection: HorizonSelection, appetite: RiskAppetite) -> EstimateTask {
+        let texts = (0_i32..61_i32)
+            .map(|index| if index % 2_i32 == 0_i32 { "100" } else { "102" })
+            .collect::<Vec<_>>();
+        let volatility = Volatility::calculate(&series(&texts)).expect("변동성");
+        let order = ResolvedOrderInstrument::from_master_lookup_result(
+            Symbol::try_new("ABC").expect("심볼"),
+            Market::Us,
+        )
+        .expect("종목");
+        let reference = PriceObservation::from_identified_quote_parts(
+            volatility.instrument().clone(),
+            order,
+            price("100", Currency::Usd),
+            us_at(61),
+        )
+        .expect("관측");
+        EstimateTask::create(
+            EstimateContext::new(reference, us_at(61)),
+            volatility,
+            Horizon::new(selection),
+            HoursPermission::restore_from_saved_state(HoursPermissionState::Enabled),
+            appetite,
+        )
+        .expect("과제")
+    }
+    fn restore(saved: SavedEstimateTask) -> Result<EstimateTask, NoEstimateTask> {
+        EstimateTask::restore_from_saved_state(saved)
+    }
+    #[test]
+    fn every_horizon_round_trips_through_saved_state() {
+        for (selection, appetite) in [
+            (HorizonSelection::Hours, RiskAppetite::Neutral),
+            (HorizonSelection::FewDays, RiskAppetite::Conservative),
+            (HorizonSelection::WeeksToMonths, RiskAppetite::Aggressive),
+            (HorizonSelection::HalfYearOrMore, RiskAppetite::Neutral),
+        ] {
+            let original = task(selection, appetite);
+            let saved = original.saved_state();
+            assert_eq!(saved.horizon.selection(), selection);
+            assert_eq!(saved.appetite, appetite);
+            assert_eq!(saved.market, crate::KnownMarket::Us);
+            let restored = restore(saved.clone()).expect("복원");
+            assert_eq!(restored, original);
+            assert_eq!(restored.saved_state(), saved);
+        }
+    }
+    #[test]
+    fn earlier_close_is_kept_and_later_close_is_rejected() {
+        let saved = task(HorizonSelection::FewDays, RiskAppetite::Neutral).saved_state();
+        let closed = restore(SavedEstimateTask {
+            close_at: Some(us_at(60)),
+            ..saved.clone()
+        })
+        .expect("이전 마감");
+        assert_eq!(closed.close_at(), Some(us_at(60)));
+        assert_eq!(closed.saved_state().close_at, Some(us_at(60)));
+        assert_eq!(
+            restore(SavedEstimateTask {
+                close_at: Some(us_at(62)),
+                ..saved
+            }),
+            Err(NoEstimateTask::InvalidReference)
+        );
+    }
+    #[test]
+    fn saved_task_rejects_bad_reference_offset_and_each_changed_coefficient() {
+        let saved = task(HorizonSelection::FewDays, RiskAppetite::Neutral).saved_state();
+        assert_eq!(
+            restore(SavedEstimateTask {
+                reference_at: at(61),
+                ..saved.clone()
+            }),
+            Err(NoEstimateTask::InvalidReference)
+        );
+        let changed = Ratio::new(rust_decimal::Decimal::new(123, 3));
+        for broken in [
+            SavedEstimateTask {
+                target: changed,
+                ..saved.clone()
+            },
+            SavedEstimateTask {
+                stop: changed,
+                ..saved.clone()
+            },
+            SavedEstimateTask {
+                base_probability: changed,
+                ..saved.clone()
+            },
+        ] {
+            assert_eq!(restore(broken), Err(NoEstimateTask::CoefficientRegression));
+        }
+        assert_eq!(
+            restore(SavedEstimateTask {
+                horizon: Horizon::new(HorizonSelection::Hours),
+                ..saved
+            }),
+            Err(NoEstimateTask::CoefficientRegression)
+        );
+    }
+}

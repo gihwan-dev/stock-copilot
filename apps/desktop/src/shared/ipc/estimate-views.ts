@@ -24,7 +24,7 @@ export type SignalSource = {
   readonly label: FreeText;
 };
 
-export type SignalSizing =
+type SignalSizing =
   | {
       readonly kind: "sized";
       readonly quantity: Quantity;

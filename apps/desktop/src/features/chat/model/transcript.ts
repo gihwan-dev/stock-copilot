@@ -20,10 +20,11 @@ import {
   type Count,
   type EntityId,
   type FreeText,
+  type Quote,
 } from "../../../shared/lib";
 import { withChange } from "./changes";
 
-export type ReplyPhase =
+type ReplyPhase =
   | "streaming"
   | "done"
   | "cancelled"
@@ -48,12 +49,10 @@ export type ChatExchange = {
   readonly turn: EntityId;
   readonly question: FreeText;
   readonly reply: AssistantReply;
+  readonly quotes?: readonly Quote[] | undefined;
 };
 
 export type Transcript = { readonly exchanges: readonly ChatExchange[] };
-
-export type PanelState =
-  "empty" | "looking-up" | "streaming" | "failed" | "idle";
 
 export const emptyTranscript: Transcript = { exchanges: [] };
 

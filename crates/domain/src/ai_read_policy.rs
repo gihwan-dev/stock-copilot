@@ -1,4 +1,4 @@
-use crate::{InformationSource, NewsItem, NewsSource, NormalizedUrl, UntrustedText};
+use crate::{NewsItem, NewsSource, NormalizedUrl, UntrustedText};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiBodyReadToggle {
@@ -147,10 +147,11 @@ pub fn prepare_news_for_ai(
     settings: &SourceAiBodyReadSettings,
 ) -> AiNewsInput {
     let collected = item.collected();
-    let source = match collected.source() {
-        InformationSource::News(news_source) => news_source.clone(),
-        InformationSource::Web | InformationSource::Disclosure(_) => NewsSource::GoogleNews,
-    };
+    let source = collected
+        .source()
+        .news_source()
+        .cloned()
+        .unwrap_or(NewsSource::GoogleNews);
     let policy = settings.policy_for(&source);
     let (summary, body) = match policy {
         AiBodyReadPolicy::TitleOnly => (None, None),

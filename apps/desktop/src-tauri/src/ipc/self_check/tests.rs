@@ -95,3 +95,60 @@ fn request_refuses_unknown_fields() {
     let _extra = serde_json::from_str::<GetSelfCheckRequest>(r#"{"scope":"current","x":1}"#)
         .expect_err("모르는 필드 거부");
 }
+
+#[test]
+fn only_a_blocked_web_model_check_reaches_the_status_view() {
+    use crate::ai_runtime::WebModelCheck;
+    assert_eq!(
+        super::web_model_view(WebModelCheck::Blocked),
+        Some(super::UiWebModel::Blocked)
+    );
+    for retrying in [
+        crate::ai_runtime::RetryWhen::Later,
+        crate::ai_runtime::RetryWhen::NextRequest,
+    ] {
+        assert_eq!(
+            super::web_model_view(WebModelCheck::Retrying(retrying)),
+            Some(super::UiWebModel::Retrying)
+        );
+    }
+    assert_eq!(
+        super::web_model_view(WebModelCheck::NeedsKey),
+        Some(super::UiWebModel::NeedsKey)
+    );
+    assert_eq!(
+        serde_json::to_string(&super::UiWebModel::NeedsKey).expect("직렬화"),
+        r#""needs-key""#
+    );
+    for quiet in [
+        WebModelCheck::Unchecked,
+        WebModelCheck::Checking,
+        WebModelCheck::Verified,
+    ] {
+        assert_eq!(super::web_model_view(quiet), None, "{quiet:?}");
+    }
+    let quiet = status_view(ClaudeInstall::Installed, AiLimit::Available, &[]);
+    assert!(
+        !serde_json::to_string(&quiet)
+            .expect("직렬화")
+            .contains("web_model")
+    );
+    let blocked = super::UiStatusView {
+        web_model: super::web_model_view(WebModelCheck::Blocked),
+        ..quiet
+    };
+    assert!(
+        serde_json::to_string(&blocked)
+            .expect("직렬화")
+            .contains(r#""web_model":"blocked""#)
+    );
+    let retrying = super::UiStatusView {
+        web_model: Some(super::UiWebModel::Retrying),
+        ..blocked
+    };
+    assert!(
+        serde_json::to_string(&retrying)
+            .expect("직렬화")
+            .contains(r#""web_model":"retrying""#)
+    );
+}

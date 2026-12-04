@@ -1,4 +1,4 @@
-packages = ["domain", "order-execution", "application"]
+packages = ["domain", "order-execution", "application", "testkit-ports"]
 relaxed = []
 
 [[threshold]]

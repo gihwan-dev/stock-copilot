@@ -1,4 +1,6 @@
-use crate::calibration_arithmetic::{CalibrationNumber, average, squared_error, sum};
+use crate::calibration_arithmetic::{
+    CalibrationNumber, average, average_pair, squared_error, sum, sum_pair,
+};
 use crate::estimate_outcome::{Touch, touch};
 use crate::estimate_outcome_arithmetic::OutcomeBoundaries;
 use crate::{
@@ -149,27 +151,39 @@ impl BaseProbabilityBacktest {
         horizon: BacktestHorizon,
         appetite: RiskAppetite,
     ) -> Result<Self, BacktestError> {
-        Volatility::validate_series(candles).map_err(BacktestError::Series)?;
         let trading_days = TradingDayHorizon::from_estimate_policy(horizon.selection()).as_ratio();
-        let days =
-            usize::try_from(trading_days.as_decimal()).map_err(|_err| BacktestError::Arithmetic)?;
-        let mut remaining = candles;
+        let days = Volatility::validate_series(candles)
+            .map_err(BacktestError::Series)
+            .and_then(|_series| {
+                usize::try_from(trading_days.as_decimal()).or(Err(BacktestError::Arithmetic))
+            })?;
         let mut attempts = Vec::new();
-        while let Some((history, rest)) = remaining.split_at_checked(VOLATILITY_CANDLES.0) {
-            let Some(future) = rest.get(..days) else {
-                break;
-            };
-            let current = history.last().ok_or(BacktestError::Arithmetic)?;
-            attempts.push(attempt(history, current, future, trading_days, appetite)?);
-            remaining = remaining.get(days..).ok_or(BacktestError::Arithmetic)?;
+        let mut remaining = candles;
+        while let Some((history, rest)) = remaining.split_at_checked(VOLATILITY_CANDLES.0)
+            && let Some((current, _earlier)) = history.split_last()
+            && let Some(future) = rest.get(..days)
+            && let Some(next) = remaining.get(days..)
+        {
+            attempts.push(attempt(history, current, future, trading_days, appetite));
+            remaining = next;
         }
-        Self::from_attempts(CandleCount(days), appetite, &attempts)
+        attempts
+            .into_iter()
+            .collect::<Result<Vec<Attempt>, BacktestError>>()
+            .and_then(|list| Tally::of(&list))
+            .map(|tally| tally.into_backtest(CandleCount(days), appetite))
     }
-    fn from_attempts(
-        days: CandleCount,
-        appetite: RiskAppetite,
-        attempts: &[Attempt],
-    ) -> Result<Self, BacktestError> {
+}
+
+#[derive(Debug)]
+struct Tally {
+    evaluations: Vec<Evaluation>,
+    skipped: BacktestCount,
+    summary: Option<BacktestSummary>,
+    bins: Vec<ReliabilityBin>,
+}
+impl Tally {
+    fn of(attempts: &[Attempt]) -> Result<Self, BacktestError> {
         let evaluations: Vec<Evaluation> = attempts
             .iter()
             .filter_map(|attempt| match attempt {
@@ -177,31 +191,42 @@ impl BaseProbabilityBacktest {
                 Attempt::Skipped => None,
             })
             .collect();
-        let tally = |outcome: Outcome| {
-            BacktestCount(
-                evaluations
-                    .iter()
-                    .filter(|evaluation| evaluation.outcome == outcome)
-                    .count(),
-            )
-        };
-        Ok(Self {
+        let skipped = BacktestCount(
+            attempts
+                .iter()
+                .filter(|attempt| **attempt == Attempt::Skipped)
+                .count(),
+        );
+        summarize(&evaluations)
+            .and_then(|summary| reliability(&evaluations).map(|bins| (summary, bins)))
+            .map(|(summary, bins)| Self {
+                evaluations,
+                skipped,
+                summary,
+                bins,
+            })
+    }
+    fn count(&self, outcome: Outcome) -> BacktestCount {
+        BacktestCount(
+            self.evaluations
+                .iter()
+                .filter(|evaluation| evaluation.outcome == outcome)
+                .count(),
+        )
+    }
+    fn into_backtest(self, days: CandleCount, appetite: RiskAppetite) -> BaseProbabilityBacktest {
+        BaseProbabilityBacktest {
             days,
             appetite,
-            evaluated: BacktestCount(evaluations.len()),
-            skipped: BacktestCount(
-                attempts
-                    .iter()
-                    .filter(|attempt| **attempt == Attempt::Skipped)
-                    .count(),
-            ),
-            hits: tally(Outcome::Hit),
-            stops: tally(Outcome::Stop),
-            ambiguous: tally(Outcome::Ambiguous),
-            expired: tally(Outcome::Expired),
-            summary: summarize(&evaluations)?,
-            bins: reliability(&evaluations)?,
-        })
+            evaluated: BacktestCount(self.evaluations.len()),
+            skipped: self.skipped,
+            hits: self.count(Outcome::Hit),
+            stops: self.count(Outcome::Stop),
+            ambiguous: self.count(Outcome::Ambiguous),
+            expired: self.count(Outcome::Expired),
+            summary: self.summary,
+            bins: self.bins,
+        }
     }
 }
 impl std::fmt::Display for BaseProbabilityBacktest {
@@ -259,150 +284,203 @@ fn attempt(
     days: crate::Ratio,
     appetite: RiskAppetite,
 ) -> Result<Attempt, BacktestError> {
-    let volatility = Volatility::calculate(history).map_err(BacktestError::Series)?;
-    let Ok((target, stop, probability)) =
-        crate::base_probability::distances(appetite, volatility.daily(), days)
-    else {
-        return Ok(Attempt::Skipped);
-    };
-    let boundaries = OutcomeBoundaries::new(current.values().close(), target, stop, &[]);
-    let outcome = future
+    Volatility::calculate(history)
+        .map_err(BacktestError::Series)
+        .map(|volatility| {
+            crate::base_probability::distances(appetite, volatility.daily(), days).map_or(
+                Attempt::Skipped,
+                |(target, stop, probability)| {
+                    let boundaries =
+                        OutcomeBoundaries::new(current.values().close(), target, stop, &[]);
+                    Attempt::Evaluated(Evaluation {
+                        probability,
+                        outcome: first_touch(future, &boundaries),
+                    })
+                },
+            )
+        })
+}
+
+fn first_touch(future: &[Candle], boundaries: &OutcomeBoundaries) -> Outcome {
+    future
         .iter()
-        .find_map(|candle| match touch(candle, &boundaries) {
+        .find_map(|candle| match touch(candle, boundaries) {
             Touch::Neither => None,
             Touch::Target => Some(Outcome::Hit),
             Touch::Stop => Some(Outcome::Stop),
             Touch::Both => Some(Outcome::Ambiguous),
         })
-        .unwrap_or(Outcome::Expired);
-    Ok(Attempt::Evaluated(Evaluation {
-        probability,
-        outcome,
-    }))
+        .unwrap_or(Outcome::Expired)
 }
 
-fn total(
-    mut values: impl Iterator<Item = CalibrationNumber>,
-) -> Result<CalibrationNumber, BacktestError> {
-    values.try_fold(CalibrationNumber::ZERO, |left, right| {
-        sum(left, right).ok_or(BacktestError::Arithmetic)
-    })
+fn total(mut values: impl Iterator<Item = CalibrationNumber>) -> Option<CalibrationNumber> {
+    values.try_fold(CalibrationNumber::ZERO, sum)
 }
 
 fn mean(
     values: impl Iterator<Item = CalibrationNumber>,
     count: CalibrationNumber,
-) -> Result<CalibrationNumber, BacktestError> {
-    average(total(values)?, count).ok_or(BacktestError::Arithmetic)
+) -> Option<CalibrationNumber> {
+    total(values).zip(Some(count)).and_then(average_pair)
 }
 
 fn statistic(value: CalibrationNumber) -> BacktestStatistic {
     BacktestStatistic(value.as_decimal())
 }
 
+fn bin_rates(evaluations: &[&Evaluation]) -> Option<BinRates> {
+    let count = CalibrationNumber::new(Decimal::from(evaluations.len()));
+    let predicted = mean(
+        evaluations.iter().map(|evaluation| evaluation.predicted()),
+        count,
+    );
+    let observed = mean(
+        evaluations
+            .iter()
+            .map(|evaluation| evaluation.outcome.observed()),
+        count,
+    );
+    predicted
+        .zip(observed)
+        .map(|(mean_probability, hit_rate)| BinRates {
+            mean_probability: statistic(mean_probability),
+            hit_rate: statistic(hit_rate),
+        })
+}
+
 fn rates(evaluations: &[&Evaluation]) -> Result<Option<BinRates>, BacktestError> {
     if evaluations.is_empty() {
         return Ok(None);
     }
-    let count = CalibrationNumber::new(Decimal::from(evaluations.len()));
-    Ok(Some(BinRates {
-        mean_probability: statistic(mean(
-            evaluations.iter().map(|evaluation| evaluation.predicted()),
-            count,
-        )?),
-        hit_rate: statistic(mean(
-            evaluations
-                .iter()
-                .map(|evaluation| evaluation.outcome.observed()),
-            count,
-        )?),
-    }))
+    bin_rates(evaluations)
+        .map(Some)
+        .ok_or(BacktestError::Arithmetic)
 }
 
 fn brier(
     evaluations: &[Evaluation],
     forecast: impl Fn(Evaluation) -> CalibrationNumber,
-) -> Result<BacktestStatistic, BacktestError> {
+) -> Option<BacktestStatistic> {
     let count = CalibrationNumber::new(Decimal::from(evaluations.len()));
-    let total = evaluations
+    evaluations
         .iter()
         .try_fold(CalibrationNumber::ZERO, |acc, value| {
-            let error = squared_error(forecast(*value), value.outcome.observed())?;
-            sum(acc, error)
+            squared_error(forecast(*value), value.outcome.observed())
+                .map(|error| (acc, error))
+                .and_then(sum_pair)
         })
-        .ok_or(BacktestError::Arithmetic)?;
-    average(total, count)
+        .zip(Some(count))
+        .and_then(average_pair)
         .map(statistic)
-        .ok_or(BacktestError::Arithmetic)
 }
 
-fn one_third() -> Result<CalibrationNumber, BacktestError> {
+fn one_third() -> Option<CalibrationNumber> {
     average(
         CalibrationNumber::ONE,
         CalibrationNumber::new(Decimal::from(3_u8)),
     )
-    .ok_or(BacktestError::Arithmetic)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ExpandingTally {
+    count: CalibrationNumber,
+    hits: CalibrationNumber,
+    squared_errors: CalibrationNumber,
+}
+impl ExpandingTally {
+    const EMPTY: Self = Self {
+        count: CalibrationNumber::ZERO,
+        hits: CalibrationNumber::ZERO,
+        squared_errors: CalibrationNumber::ZERO,
+    };
+    fn forecast(self, initial: CalibrationNumber) -> Option<CalibrationNumber> {
+        if self.count == CalibrationNumber::ZERO {
+            Some(initial)
+        } else {
+            average(self.hits, self.count)
+        }
+    }
+    fn scored(self, initial: CalibrationNumber, outcome: Outcome) -> Option<Self> {
+        let observed = outcome.observed();
+        let errors = self
+            .forecast(initial)
+            .and_then(|predicted| squared_error(predicted, observed))
+            .and_then(|error| sum(self.squared_errors, error));
+        let hit_total = sum(self.hits, observed);
+        let seen = sum(self.count, CalibrationNumber::ONE);
+        errors
+            .zip(hit_total)
+            .zip(seen)
+            .map(|((squared_errors, hits), count)| Self {
+                count,
+                hits,
+                squared_errors,
+            })
+    }
+    const fn totals(self) -> (CalibrationNumber, CalibrationNumber) {
+        (self.squared_errors, self.count)
+    }
 }
 
 fn historical_brier(
-    outcomes: impl Iterator<Item = Outcome>,
+    mut outcomes: impl Iterator<Item = Outcome>,
     initial: CalibrationNumber,
-) -> Result<BacktestStatistic, BacktestError> {
-    let mut count = CalibrationNumber::ZERO;
-    let mut hits = CalibrationNumber::ZERO;
-    let mut squared_errors = CalibrationNumber::ZERO;
-    for outcome in outcomes {
-        let predicted = if count == CalibrationNumber::ZERO {
-            initial
-        } else {
-            average(hits, count).ok_or(BacktestError::Arithmetic)?
-        };
-        let observed = outcome.observed();
-        let error = squared_error(predicted, observed).ok_or(BacktestError::Arithmetic)?;
-        squared_errors = sum(squared_errors, error).ok_or(BacktestError::Arithmetic)?;
-        hits = sum(hits, observed).ok_or(BacktestError::Arithmetic)?;
-        count = sum(count, CalibrationNumber::ONE).ok_or(BacktestError::Arithmetic)?;
-    }
-    average(squared_errors, count)
+) -> Option<BacktestStatistic> {
+    outcomes
+        .try_fold(ExpandingTally::EMPTY, |tally, outcome| {
+            tally.scored(initial, outcome)
+        })
+        .map(ExpandingTally::totals)
+        .and_then(average_pair)
         .map(statistic)
-        .ok_or(BacktestError::Arithmetic)
 }
 
 fn summarize(evaluations: &[Evaluation]) -> Result<Option<BacktestSummary>, BacktestError> {
-    let references: Vec<&Evaluation> = evaluations.iter().collect();
-    let Some(rates) = rates(&references)? else {
+    if evaluations.is_empty() {
         return Ok(None);
-    };
-    let third = one_third()?;
-    Ok(Some(BacktestSummary {
-        mean_probability: rates.mean_probability,
-        hit_rate: rates.hit_rate,
-        brier: brier(evaluations, Evaluation::predicted)?,
-        reference_brier: brier(evaluations, |_| third)?,
-        expanding_brier: historical_brier(evaluations.iter().map(|item| item.outcome), third)?,
-    }))
+    }
+    let references: Vec<&Evaluation> = evaluations.iter().collect();
+    let third = one_third();
+    let predicted = brier(evaluations, Evaluation::predicted);
+    let reference = third.and_then(|value| brier(evaluations, |_| value));
+    let expanding = third
+        .and_then(|value| historical_brier(evaluations.iter().map(|item| item.outcome), value));
+    bin_rates(&references)
+        .zip(predicted)
+        .zip(reference)
+        .zip(expanding)
+        .map(|(((rates, brier), reference_brier), expanding_brier)| {
+            Some(BacktestSummary {
+                mean_probability: rates.mean_probability,
+                hit_rate: rates.hit_rate,
+                brier,
+                reference_brier,
+                expanding_brier,
+            })
+        })
+        .ok_or(BacktestError::Arithmetic)
 }
 
 fn reliability(evaluations: &[Evaluation]) -> Result<Vec<ReliabilityBin>, BacktestError> {
     bins()
         .map(|(lower, upper, edge)| {
+            let admitted: &[std::cmp::Ordering] = match edge {
+                UpperEdge::Open => &[std::cmp::Ordering::Less],
+                UpperEdge::Closed => &[std::cmp::Ordering::Less, std::cmp::Ordering::Equal],
+            };
             let members: Vec<&Evaluation> = evaluations
                 .iter()
                 .filter(|evaluation| {
                     let value = evaluation.probability.as_decimal();
-                    value >= lower.0
-                        && match edge {
-                            UpperEdge::Open => value < upper.0,
-                            UpperEdge::Closed => value <= upper.0,
-                        }
+                    value >= lower.0 && admitted.contains(&value.cmp(&upper.0))
                 })
                 .collect();
-            Ok(ReliabilityBin {
+            rates(&members).map(|rates| ReliabilityBin {
                 lower,
                 upper,
                 edge,
                 count: BacktestCount(members.len()),
-                rates: rates(&members)?,
+                rates,
             })
         })
         .collect()

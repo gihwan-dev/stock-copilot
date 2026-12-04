@@ -7,7 +7,9 @@ import {
 } from "../../../shared/lib";
 import { chatText } from "../messages";
 import { useSessionDirectory, type Directory } from "../model/sessions";
+import type { QuoteDraft } from "../model/quotes";
 import { ChatPanel, type ChatParts } from "./ChatPanel";
+import { QuoteDraftProvider } from "./QuoteChips";
 
 const feedbackFor = (directory: Directory): ReactElement | null => {
   if (directory.state === "failed")
@@ -49,6 +51,15 @@ const untitledPositions = (
 };
 
 export const ChatWorkspace = (props: {
+  readonly quotes?: QuoteDraft | undefined;
+  readonly children: (parts: ChatParts) => ReactElement;
+}): ReactElement => (
+  <QuoteDraftProvider value={props.quotes}>
+    <Workspace>{props.children}</Workspace>
+  </QuoteDraftProvider>
+);
+
+const Workspace = (props: {
   readonly children: (parts: ChatParts) => ReactElement;
 }): ReactElement => {
   const directory = useSessionDirectory();

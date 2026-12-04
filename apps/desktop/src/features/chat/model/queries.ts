@@ -27,9 +27,11 @@ import {
   type EntityId,
   type ExternalUrl,
   type FreeText,
+  type Quote,
   type Result,
 } from "../../../shared/lib";
 import { detach } from "../../../shared/platform";
+import { withHistoryQuotes } from "./quotes";
 import { fromHistory, resumableTurn, type Transcript } from "./transcript";
 
 export type ConversationState = {
@@ -59,7 +61,7 @@ const loadHistory = async (
   return ok({
     session: session.value,
     loadId: loadId.value,
-    transcript: fromHistory(result.value),
+    transcript: withHistoryQuotes(fromHistory(result.value), result.value),
     resume: resumableTurn(result.value),
     draft: emptyFreeText,
   });
@@ -165,21 +167,30 @@ export const useChatResume = (
 };
 
 export type TurnHooks = {
-  readonly begin: (turn: EntityId, message: FreeText) => void;
+  readonly begin: (
+    turn: EntityId,
+    message: FreeText,
+    quotes: readonly Quote[],
+  ) => void;
   readonly listener: ChatListener;
+  readonly accept: (quotes: readonly Quote[]) => void;
   readonly settle: (
     turn: EntityId,
     status: ChatTurnStatus | "unreachable",
   ) => void;
 };
 
-type SendInput = { readonly turn: EntityId; readonly message: FreeText };
+type SendInput = {
+  readonly turn: EntityId;
+  readonly message: FreeText;
+  readonly quotes: readonly Quote[];
+};
 
 export const useSendChat = (
   session: EntityId,
   hooks: TurnHooks,
   context: ChatScreenContext | undefined,
-): ((message: FreeText) => void) => {
+): ((message: FreeText, quotes?: readonly Quote[]) => void) => {
   const client = useQueryClient();
   const mutation = useMutation({
     mutationFn: (input: SendInput) => {
@@ -189,8 +200,12 @@ export const useSendChat = (
           turn: input.turn,
           message: input.message,
           context,
+          quotes: input.quotes,
         },
-        hooks.listener,
+        (event): void => {
+          if (event.kind === "ok") hooks.accept(input.quotes);
+          hooks.listener(event);
+        },
       );
       return handle.kind === "err"
         ? Promise.resolve(err(handle.error))
@@ -202,17 +217,18 @@ export const useSendChat = (
         client,
         keys: [queryKeys.chatSessions],
       });
+      if (result.kind === "ok") hooks.accept(input.quotes);
       hooks.settle(
         input.turn,
         result.kind === "ok" ? result.value.status : "unreachable",
       );
     },
   });
-  return (message): void => {
+  return (message, quotes = []): void => {
     const turn = newChatTurn();
     if (turn.kind === "err") return;
-    hooks.begin(turn.value, message);
-    mutation.mutate({ turn: turn.value, message });
+    hooks.begin(turn.value, message, quotes);
+    mutation.mutate({ turn: turn.value, message, quotes });
   };
 };
 

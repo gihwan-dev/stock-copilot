@@ -49,13 +49,10 @@ pub fn daily_change(
     if base.currency() != latest.currency() {
         return Err(DailyChangeError::CurrencyMismatch);
     }
-    if base.amount().as_decimal() <= Decimal::ZERO {
-        return Err(DailyChangeError::NonPositiveBase);
-    }
-    let moved = latest
+    let (moved, rate) = latest
         .checked_sub(&base)
+        .and_then(|moved| divide(moved.amount(), base.amount()).map(|rate| (moved, rate)))
         .map_err(DailyChangeError::Arithmetic)?;
-    let rate = divide(moved.amount(), base.amount()).map_err(DailyChangeError::Arithmetic)?;
     let direction = match moved.amount().as_decimal().cmp(&Decimal::ZERO) {
         std::cmp::Ordering::Greater => DisplayDirection::Up,
         std::cmp::Ordering::Less => DisplayDirection::Down,

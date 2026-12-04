@@ -20,26 +20,8 @@ const newsSources = [
   "UsTreasury",
   "Fred",
 ] as const;
-export type NewsSource =
-  | "KindDisclosure"
-  | "DartDisclosureApi"
-  | "DartDisclosureRss"
-  | "DartFundamentals"
-  | "Hankyung"
-  | "Maekyung"
-  | "Yonhap"
-  | "Edaily"
-  | "SegyeFinance"
-  | "GoogleNews"
-  | "YahooFinance"
-  | "SecEdgar"
-  | "BankOfKorea"
-  | "FederalReserve"
-  | "UsTreasury"
-  | "Fred";
 export const intervalMinutes = ["1", "2", "5", "10", "15", "30", "60"] as const;
 export type IntervalMinutes = "1" | "2" | "5" | "10" | "15" | "30" | "60";
-export type BodyReading = "on" | "off" | "locked";
 export const dailyMovePercents = ["3", "5", "7", "10"] as const;
 export type DailyMovePercent = "3" | "5" | "7" | "10";
 export const newsPerHourCounts = ["3", "5", "10", "20"] as const;

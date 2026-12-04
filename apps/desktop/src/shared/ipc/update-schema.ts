@@ -5,7 +5,7 @@ import { settleWithSchema, type IpcFailure, type WireOutcome } from "./schema";
 export type UpdateStatusQuery = "current" | "check-now";
 export type UpdateRequest = UpdateStatusQuery | "restart";
 
-export type UpdateFailureKind = "check" | "download" | "install";
+type UpdateFailureKind = "check" | "download" | "install";
 
 export type UpdateState =
   | { readonly kind: "off" }

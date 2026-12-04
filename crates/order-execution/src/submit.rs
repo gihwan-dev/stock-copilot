@@ -97,10 +97,9 @@ where
     if now < first_sent_at {
         return RetryUnknownOutcome::ClockRollback;
     }
-    let Ok(window) = TimeSpan::try_new(SpanSeconds::new(600), Nanosecond::new(0)) else {
-        return RetryUnknownOutcome::WindowExpired;
-    };
-    let Ok(deadline) = first_sent_at.checked_add(window) else {
+    let Ok(deadline) = TimeSpan::try_new(SpanSeconds::new(600), Nanosecond::new(0))
+        .and_then(|window| first_sent_at.checked_add(window))
+    else {
         return RetryUnknownOutcome::WindowExpired;
     };
     if now >= deadline {
