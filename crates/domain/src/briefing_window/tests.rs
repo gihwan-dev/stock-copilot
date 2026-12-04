@@ -66,3 +66,17 @@ fn a_previous_briefing_that_is_not_earlier_than_now_falls_back_to_seven_days() {
         assert_eq!(window.since(), at(NOW - WEEK), "{previous}");
     }
 }
+
+#[test]
+fn a_time_too_early_to_step_back_a_week_keeps_an_empty_window_at_that_time() {
+    let now = Timestamp::from_parts(
+        UnixSeconds::new(-62_135_596_800),
+        Nanosecond::new(0),
+        OffsetSeconds::new(0),
+    )
+    .expect("1년 1월 1일");
+    let window = briefing_window(None, now);
+    assert_eq!(window.since(), now);
+    assert_eq!(window.until(), now);
+    assert_eq!(window.cover(now), WindowCover::Inside);
+}
