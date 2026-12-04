@@ -1,4 +1,4 @@
-use super::{evidence, grounded, pool, published};
+use super::{choice, evidence, pool, published};
 use crate::{
     holdings_link::InstrumentDirectory, ipc::state::BoxFuture, mcp_market::ToolMarketSource,
 };
@@ -92,7 +92,7 @@ fn master(listing: &Listing<'_>) -> MasterInstrument {
     .expect("마스터")
 }
 
-fn directory() -> InstrumentDirectory {
+pub(super) fn directory() -> InstrumentDirectory {
     let directory = InstrumentDirectory::default();
     directory.replace(&[
         master(&stock("000001")),
@@ -161,8 +161,8 @@ fn net(symbols: &[&str]) -> Vec<NetTradingRow> {
         .collect()
 }
 
-struct Feed {
-    asked: mpsc::Sender<RankingQuery>,
+pub(super) struct Feed {
+    pub(super) asked: mpsc::Sender<RankingQuery>,
 }
 
 impl ToolMarketSource for Feed {
@@ -402,8 +402,8 @@ fn price_and_supply_alone_stop_before_the_ai_and_every_passed_row_names_its_kind
         row(EvidenceKind::Quote, InformationSource::Web, "합성 일봉"),
         row(EvidenceKind::Supply, InformationSource::Web, "합성 수급"),
     ];
-    assert_eq!(grounded(&market), None);
-    assert_eq!(grounded(&[]), None);
+    assert_eq!(choice(&market), None);
+    assert_eq!(choice(&[]), None);
     let article = published(
         row(
             EvidenceKind::Web,
@@ -425,7 +425,7 @@ fn price_and_supply_alone_stop_before_the_ai_and_every_passed_row_names_its_kind
     let mut rows = market.to_vec();
     rows.push(article);
     rows.push(filing);
-    let titles = grounded(&rows)
+    let titles = choice(&rows)
         .expect("공시와 기사가 있는 후보")
         .into_iter()
         .map(|source| source.title.as_untrusted_str().to_owned())

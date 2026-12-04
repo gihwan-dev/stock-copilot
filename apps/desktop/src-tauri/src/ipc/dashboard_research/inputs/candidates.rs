@@ -80,7 +80,7 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
         source: market.market_source(),
         sectors: classes.as_deref().map(Arc::as_ref),
     };
-    let entrants = drawn(&lists, &records, &directory, &skip, now).await?;
+    let entrants = ranked(&lists, &records, &directory, &skip, now).await?;
     let cautions = BrokerCautions(ports.broker_read.as_ref());
     let desk = Desk {
         market,
@@ -126,8 +126,12 @@ enum Standing {
     Unread,
 }
 
-fn unread_markets(checks: &[(KnownMarket, Standing)]) -> Vec<KnownMarket> {
+const fn both_markets() -> [KnownMarket; 2] {
     [KnownMarket::Kr, KnownMarket::Us]
+}
+
+fn unread_markets(checks: &[(KnownMarket, Standing)]) -> Vec<KnownMarket> {
+    both_markets()
         .into_iter()
         .filter(|market| {
             let mut seen = checks
@@ -216,9 +220,9 @@ where
         if standing != Standing::Clear {
             continue;
         }
-        let (mut rows, _unread) = market_evidence(desk.market, target, desk.clock).await;
+        let (mut rows, _unread) = readings(desk.market, target, desk.clock).await;
         rows.extend(reported);
-        if let Some(evidence) = grounded(&rows) {
+        if let Some(evidence) = choice(&rows) {
             return Collected {
                 gathered: Some(Gathered {
                     subject: DashboardSubject::Candidate(
@@ -245,7 +249,7 @@ fn filed(row: &CandidateEvidence) -> Standing {
     }
 }
 
-async fn drawn(
+async fn ranked(
     lists: &pool::Lists<'_>,
     records: &headlines::Archive,
     directory: &InstrumentDirectory,
@@ -271,7 +275,7 @@ async fn drawn(
     Ok(pool::entrants(&report.candidates, directory))
 }
 
-fn grounded(rows: &[CandidateEvidence]) -> Option<Vec<BriefingSource>> {
+fn choice(rows: &[CandidateEvidence]) -> Option<Vec<BriefingSource>> {
     match candidate_grounds(rows) {
         EvidenceGrounds::Substantive => Some(rows.iter().map(CandidateEvidence::labeled).collect()),
         EvidenceGrounds::MarketOnly | EvidenceGrounds::Absent => None,
@@ -287,7 +291,7 @@ fn published(source: BriefingSource) -> CandidateEvidence {
     CandidateEvidence { kind, source }
 }
 
-async fn market_evidence(
+async fn readings(
     market: &impl MarketToolReads,
     target: &TrackedInstrument,
     clock: &impl Clock,
