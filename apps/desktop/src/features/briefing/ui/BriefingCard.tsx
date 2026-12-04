@@ -6,6 +6,7 @@ import type {
   JobRunClient,
   ScreenSources,
 } from "../../../shared/ipc";
+import type { EntityId } from "../../../shared/lib";
 import { briefingText } from "../messages";
 import type { ActivityScope, BriefingActivity } from "../model/activity";
 import {
@@ -61,6 +62,7 @@ const SessionCards = ({
   runOf,
   openSource,
   openHistory,
+  openInstrument,
 }: {
   readonly latest: BriefingSummary;
   readonly activity: (scope: ActivityScope) => BriefingActivity;
@@ -69,6 +71,7 @@ const SessionCards = ({
   readonly layout: BriefingLayout;
   readonly openSource: ReturnType<typeof useOpenSource>;
   readonly openHistory: () => void;
+  readonly openInstrument: ((symbol: EntityId) => void) | undefined;
 }): ReactElement => {
   return (
     <Stack gap="space-4">
@@ -79,6 +82,7 @@ const SessionCards = ({
         run={runOf(latest.kind)}
         onOpenSource={openSource}
         onOpenHistory={past.length === 0 ? undefined : openHistory}
+        onOpenInstrument={openInstrument}
       />
       {otherSessions(latest, past).map((briefing) => (
         <BriefingView
@@ -88,6 +92,7 @@ const SessionCards = ({
           run={runOf(briefing.kind)}
           onOpenSource={openSource}
           onOpenHistory={undefined}
+          onOpenInstrument={openInstrument}
         />
       ))}
     </Stack>
@@ -99,6 +104,7 @@ export const BriefingCard = (props: {
   readonly jobs: JobRunClient;
   readonly presentation?: "summary" | "full";
   readonly onOpenHistory: () => void;
+  readonly onOpenInstrument?: (symbol: EntityId) => void;
   readonly layout?: BriefingLayout;
 }): ReactElement => {
   const briefings = useBriefings(props.load, "latest");
@@ -145,13 +151,17 @@ export const BriefingCard = (props: {
           runOf={runOf}
           openSource={openSource}
           openHistory={props.onOpenHistory}
+          openInstrument={props.onOpenInstrument}
         />
       );
     }
   }
 };
 
-const HistoryBody = (props: { readonly load: Load }): ReactElement => {
+const HistoryBody = (props: {
+  readonly load: Load;
+  readonly onOpenInstrument: ((symbol: EntityId) => void) | undefined;
+}): ReactElement => {
   const briefings = useBriefings(props.load, "past");
   const openSource = useOpenSource();
   switch (briefings.view.status) {
@@ -174,6 +184,7 @@ const HistoryBody = (props: { readonly load: Load }): ReactElement => {
               briefing={briefing}
               onOpenSource={openSource}
               onOpenHistory={undefined}
+              onOpenInstrument={props.onOpenInstrument}
             />
           ))}
         </Stack>
@@ -184,6 +195,7 @@ const HistoryBody = (props: { readonly load: Load }): ReactElement => {
 export const BriefingHistoryScreen = (props: {
   readonly load: Load;
   readonly onBack: () => void;
+  readonly onOpenInstrument?: (symbol: EntityId) => void;
 }): ReactElement => (
   <Page
     title={briefingText("historyTitle", "ko")}
@@ -192,6 +204,6 @@ export const BriefingHistoryScreen = (props: {
       onPress: props.onBack,
     }}
   >
-    <HistoryBody load={props.load} />
+    <HistoryBody load={props.load} onOpenInstrument={props.onOpenInstrument} />
   </Page>
 );

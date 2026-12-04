@@ -185,8 +185,9 @@ fn structured_briefing_maps_counts_figures_and_reasons_for_display() {
     assert_eq!(latest.status, UiBriefingStatus::Completed);
     assert_eq!(latest.failure, UiBriefingFailure::None);
     assert_eq!(latest.body, "");
-    assert_eq!(latest.sources.len(), 3);
-    assert_eq!(latest.sources[2].cite, "3");
+    let cited = &latest.sources;
+    assert_eq!(cited.len(), 3);
+    assert_eq!(cited[2].cite, "3");
     let digest = latest.digest.expect("digest");
     assert_eq!(digest.warning_count, "1");
     assert_eq!(digest.caution_count, "1");
