@@ -124,7 +124,7 @@ AI는 닫힌 보기에서 고르고 문장만 쓴다. 숫자 필드는 없다.
    - 지운 것: `RunBriefing`, `BriefingContext`, `BriefingContextSource`, `BriefingRunReport`, `HoldingsBriefingContext`, `MarketBriefingContext`, `ClosingChangeBriefingContext`, 스케줄러의 `RunBriefingRunner`. 파일로는 `crates/application/src/briefing_context.rs`와 `briefing_change.rs`다.
    - 옮긴 것: `crates/application/src/briefing_market.rs`는 파일을 남기고 `MarketBriefingContext`만 뺐다. `ReceivedPortfolios` 포트는 `briefing_change.rs`에서 `received_portfolios.rs`로 옮겼고 새 경로가 쓴다.
    - 남긴 것: 저장된 마크다운 브리핑을 읽는 `BriefingRecord`, `BriefingOutcome`, `BriefingRepository`와 시장 수치 문장을 만드는 `market_briefing_facts`, `market_overview_line_fact`.
-   - 옛 경로만 지키던 테스트 파일 세 개(`crates/testkit-ports/tests/briefing.rs`, `briefing_context.rs`, `briefing_change.rs`)를 지우고, 조립 테스트 두 개를 구조화 응답에 맞춘다. 둘 다 기존 테스트 변경이라 사용자 서명 커밋으로 들어간다. `crates/testkit-ports/tests/briefing_market.rs`는 `market_briefing_facts.rs`로 이름을 바꾸고 시장 수치 문장 테스트만 남겼다.
+   - 옛 경로만 지키던 테스트 파일 세 개(`crates/testkit-ports/tests/briefing.rs`, `briefing_context.rs`, `briefing_change.rs`)를 지우고, 조립 테스트 두 개를 구조화 응답에 맞춘다. 둘 다 기존 테스트 변경이라 사용자 서명 커밋으로 들어간다. `crates/testkit-ports/tests/briefing_market.rs`는 파일 이름과 테스트 이름을 그대로 두고, 시장 수치를 덧붙이던 래퍼 테스트 두 개의 본문만 `HoldingsBriefingMaterial`의 시장 수치로 옮겼다.
    - 옛 마감 리뷰가 글로 적던 계좌 사유는 `AccountNotice`로 남긴다. 계좌 미연결, 계좌 정보를 아직 못 받음, 마지막 동기화 실패, 토스증권의 조회 거부를 나눠 `BriefingMaterial`과 저장된 브리핑에 담고, 화면은 집계 아래에 사유와 사용자가 할 일을 한 줄로 보인다. 계좌가 여럿이면 가장 무거운 사유 하나만 보인다(조회 거부, 동기화 실패, 못 받음 순). 이 값은 AI 프롬프트에 넣지 않는다.
    - 마지막 동기화가 실패했거나 거부된 계좌는 그 전에 받아 둔 계좌 기록으로 종목을 보인다. 받아 둔 기록을 읽다가 저장소 오류가 나면 브리핑 종류와 상관없이 실행을 오류로 끝낸다. 종목이 빠진 브리핑을 정상처럼 저장하지 않기 위해서다.
 

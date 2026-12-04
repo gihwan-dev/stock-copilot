@@ -4020,7 +4020,7 @@ mod collector_store_tests {
 
 #[cfg(test)]
 mod briefing_assembly_tests {
-    use application::{AiEvent, BriefingRepository, IsolationCheck, SecretValue};
+    use application::{AiEvent, BriefingOutcome, BriefingRepository, IsolationCheck, SecretValue};
     use domain::UntrustedText;
     use scheduler::{
         AiJobQueue, AiQueueAdmission, AiQueueError, JobRegistry, JobRunOutcome, ScheduledJobId,
@@ -4326,7 +4326,7 @@ mod briefing_assembly_tests {
         assert_eq!(run.written[0].id.kind(), domain::BriefingKind::Morning);
         assert_eq!(
             run.written[0].outcome,
-            application::BriefingOutcome::Failed(application::BriefingFailure::FormatRejected)
+            BriefingOutcome::Failed(application::BriefingFailure::FormatRejected)
         );
         assert_eq!(
             reply_shapes(&run.calls),
@@ -5272,7 +5272,8 @@ mod chart_candle_assembly_tests {
 #[cfg(test)]
 mod holdings_job_assembly_tests {
     use application::{
-        AiEvent, IsolationCheck, PortfolioRepository, SecretValue, ValuationRepository,
+        AiEvent, BriefingOutcome, BriefingRepository, IsolationCheck, PortfolioRepository,
+        SecretValue, ValuationRepository,
     };
     use domain::{
         AccountId, AcquisitionPrice, BuyingPower, CommonShare, Currency, DisplayInstrumentName,
@@ -5497,14 +5498,12 @@ mod holdings_job_assembly_tests {
         account: AccountId,
     ) -> Ports<HoldingJobPorts> {
         let market_info = Arc::new(testkit_ports::scripted::ScriptedMarketInfo::default());
-        for _ in 0_u8..2_u8 {
-            market_info
-                .script_calendar()
-                .push(Ok(calendar(&Market::Kr)));
-            market_info
-                .script_calendar()
-                .push(Ok(calendar(&Market::Us)));
-        }
+        market_info
+            .script_calendar()
+            .push(Ok(calendar(&Market::Kr)));
+        market_info
+            .script_calendar()
+            .push(Ok(calendar(&Market::Us)));
         let shared_repositories = Arc::new(repositories.clone());
         Ports {
             broker_read: Arc::new(testkit_ports::scripted::ScriptedBrokerRead::default()),
@@ -5561,13 +5560,27 @@ mod holdings_job_assembly_tests {
         ])
     }
 
+    fn script_replies_and_second_calendar_read(assembly: &Assembly) {
+        use tauri::Manager;
+        for _ in 0_u8..2_u8 {
+            assembly.provider.script_run().push(Ok(digest_reply()));
+        }
+        let ports = assembly.app.state::<Ports<HoldingJobPorts>>();
+        ports
+            .market_info
+            .script_calendar()
+            .push(Ok(calendar(&Market::Kr)));
+        ports
+            .market_info
+            .script_calendar()
+            .push(Ok(calendar(&Market::Us)));
+    }
+
     #[test]
     fn briefing_and_daily_valuation_read_the_holdings_the_portfolio_sync_stored() {
         let now = at(1, 16);
         let assembly = assemble(now);
-        for _ in 0_u8..2_u8 {
-            assembly.provider.script_run().push(Ok(digest_reply()));
-        }
+        script_replies_and_second_calendar_read(&assembly);
         let jobs = AppStoredJobs::<tauri::test::MockRuntime, HoldingJobPorts>::new(
             assembly.app.handle().clone(),
             assembly.repositories.clone(),
@@ -5605,6 +5618,15 @@ mod holdings_job_assembly_tests {
                 .map(|entry| entry.symbol.as_str())
                 .collect();
             assert_eq!(listed, vec!["005930"]);
+            let failed: Vec<BriefingOutcome> = assembly
+                .repositories
+                .recent()
+                .await
+                .expect("실패 기록")
+                .into_iter()
+                .map(|record| record.outcome)
+                .collect();
+            assert_eq!(failed, Vec::new());
             jobs.record_today(now).await.expect("일별 평가");
             let window = TimeInterval::try_new(at(0, 0), at(2, 0)).expect("구간");
             let history = assembly
