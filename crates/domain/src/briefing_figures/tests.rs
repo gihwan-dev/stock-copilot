@@ -1,4 +1,7 @@
-use super::{BriefingPosition, DailyBasis, FigureGap, TotalScope, briefing_figures, daily_basis};
+use super::{
+    BriefingPosition, DailyBasis, FigureGap, TotalScope, briefing_figures, daily_basis,
+    within_a_day,
+};
 use crate::{
     AcquisitionPrice, Amount, BriefingRate, ConfirmedCause, Currency, DailyProfitLoss,
     ExRightsNotice, FxPair, FxRate, FxRateKind, FxSource, Holding, HoldingObservation,
@@ -621,4 +624,21 @@ fn stale_or_closed_positions_keep_weight_but_lose_daily_figures() {
         assert_eq!(samsung.contribution(), Ok(known("-0.006")));
         assert_eq!(figures.total_daily(), Err(gap));
     }
+}
+
+#[test]
+fn a_session_end_later_than_now_is_not_read_as_a_finished_session() {
+    assert_eq!(
+        within_a_day(time(100), time(99)),
+        DailyBasis::SessionUnknown
+    );
+    assert_eq!(within_a_day(time(100), time(100)), DailyBasis::Current);
+    assert_eq!(
+        within_a_day(time(100), time(100 + 86_400)),
+        DailyBasis::Current
+    );
+    assert_eq!(
+        within_a_day(time(100), time(101 + 86_400)),
+        DailyBasis::MarketClosed
+    );
 }
