@@ -1,5 +1,6 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { staticServer } from "../visual/server.mjs";
@@ -18,13 +19,43 @@ export const sizes = Object.freeze({
 export const checkedSizes = Object.freeze(["wide", "medium", "minimum"]);
 export const themes = Object.freeze(["light", "dark"]);
 
+let launching = Promise.resolve();
+
+const launchWithin = (chromium, folder, options) => {
+  const turn = launching.then(async () => {
+    const outer = process.env.TMPDIR;
+    process.env.TMPDIR = folder;
+    try {
+      return await chromium.launch(options);
+    } finally {
+      if (outer === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = outer;
+    }
+  });
+  launching = turn.catch(() => undefined);
+  return turn;
+};
+
+const browserFolders = new Set();
+
+const discardBrowserFolders = () => {
+  for (const folder of browserFolders)
+    rmSync(folder, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 100,
+    });
+};
+
 export const launchBrowser = async () => {
   const { chromium } = require("@playwright/test");
-  try {
-    return await chromium.launch({ headless: true });
-  } catch {
-    return chromium.launch({ headless: true, channel: "chrome" });
-  }
+  const folder = mkdtempSync(join(tmpdir(), "sc-browser-"));
+  if (browserFolders.size === 0) process.once("exit", discardBrowserFolders);
+  browserFolders.add(folder);
+  return launchWithin(chromium, folder, { headless: true }).catch(() =>
+    launchWithin(chromium, folder, { headless: true, channel: "chrome" }),
+  );
 };
 
 const settle = async (page) => {

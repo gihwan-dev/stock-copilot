@@ -115,7 +115,10 @@ impl ChatQuotes {
             };
             rest = after;
         }
-        UntrustedText::try_new(rest).unwrap_or_else(|_error| composed.clone())
+        match UntrustedText::try_new(rest) {
+            Ok(typed) => typed,
+            Err(_error) => composed.clone(),
+        }
     }
 
     pub fn compose(&self, message: &UntrustedText) -> Result<UntrustedText, PromptError> {
@@ -256,14 +259,14 @@ mod tests {
             quote(&"가".repeat(81), "본문"),
             Err(ChatQuoteError::SourceTooLong)
         );
-        assert!(quote(&"가".repeat(80), "본문").is_ok());
+        quote(&"가".repeat(80), "본문").expect("80자 출처");
         assert_eq!(
             quote("화면", &"가".repeat(2_001)),
             Err(ChatQuoteError::TextTooLong)
         );
-        assert!(quote("화면", &"가".repeat(2_000)).is_ok());
+        quote("화면", &"가".repeat(2_000)).expect("2000자 본문");
         let one = quote("화면", "본문").expect("인용");
-        assert!(ChatQuotes::try_new(vec![one.clone(); 5]).is_ok());
+        ChatQuotes::try_new(vec![one.clone(); 5]).expect("인용 5개");
         assert_eq!(
             ChatQuotes::try_new(vec![one; 6]),
             Err(ChatQuoteError::TooMany)

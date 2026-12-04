@@ -1,16 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 mod ast;
+mod cache;
 mod composition;
 mod endpoint;
 pub(super) mod identity_confirmation;
 mod order_collector;
 mod schema_surface;
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::TokenTree;
 use syn::visit::Visit;
 
 use super::metadata::{MemberPackage, Workspace};
@@ -18,8 +18,9 @@ use super::rules::SourceRules;
 use super::tokens::{ConstMarkers, Markers, Words, collect_consts};
 use super::{CheckFailure, CrateName, Finding, Rule};
 use ast::{AstRules, Hits};
+use cache::{Parsed, ParsedCache, Scan, ScanKey, SourceCache, SurfaceKey};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct SourceFile {
     relative: String,
     markers: Markers,
@@ -76,16 +77,16 @@ fn scan_rust(
     rules: &SourceRules,
     package: &MemberPackage,
     relative: &str,
-    text: &str,
+    (text, parsed): (&str, &Parsed),
     findings: &mut BTreeSet<Finding>,
 ) -> Option<SourceFile> {
     let crate_name = &package.name;
-    let (Ok(file), Ok(stream)) = (syn::parse_file(text), TokenStream::from_str(text)) else {
+    let (Some(file), Some(stream)) = (&parsed.file, &parsed.stream) else {
         findings.insert(Finding::new(Rule::SourceParse, String::from(relative)));
         return None;
     };
     findings.extend(
-        endpoint::check(relative, &file, &stream, &rules.host_needle)
+        endpoint::check(relative, file, stream, &rules.host_needle)
             .into_iter()
             .map(|rule| Finding::new(rule, String::from(relative))),
     );
@@ -97,21 +98,21 @@ fn scan_rust(
                 source_aliases: &package.source_aliases,
                 relative,
                 text,
-                file: &file,
-                tokens: &stream,
+                file,
+                tokens: stream,
             },
         )
         .into_iter()
         .map(|rule| Finding::new(rule, String::from(relative))),
     );
-    if order_collector::mentions_collector(&rules.order_collector, crate_name, relative, &stream) {
+    if order_collector::mentions_collector(&rules.order_collector, crate_name, relative, stream) {
         findings.insert(Finding::new(
             Rule::OrderCollectorStart,
             String::from(relative),
         ));
     }
-    let mut ast = AstRules::new(rules, crate_name, relative, &file);
-    ast.visit_file(&file);
+    let mut ast = AstRules::new(rules, crate_name, relative, file);
+    ast.visit_file(file);
     findings.extend(
         ast.found
             .iter()
@@ -121,7 +122,7 @@ fn scan_rust(
         write_means: &rules.write_means,
         order_words: &rules.order_words,
     };
-    let trees: Vec<TokenTree> = stream.into_iter().collect();
+    let trees: Vec<TokenTree> = stream.clone().into_iter().collect();
     let mut markers = Markers::default();
     markers.absorb(words, &trees);
     let mut consts = Vec::new();
@@ -134,15 +135,15 @@ fn scan_rust(
     })
 }
 
-fn scan_file(
-    rules: &SourceRules,
+fn scan_bytes(
+    (rules, cache): (&SourceRules, &mut ParsedCache),
     root: &Path,
     package: &MemberPackage,
     path: &Path,
-    findings: &mut BTreeSet<Finding>,
-) -> Result<Option<SourceFile>, CheckFailure> {
+    bytes: Vec<u8>,
+) -> Scan {
+    let mut findings = BTreeSet::new();
     let relative = relative_text(root, path);
-    let bytes = fs::read(path).map_err(|error| io_failure(path, error))?;
     let lowered = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
     if lowered.contains(&rules.host_needle.to_ascii_lowercase())
         && host_allowed(rules, &package.name, &relative).is_none()
@@ -150,13 +151,58 @@ fn scan_file(
         findings.insert(Finding::new(Rule::TossHost, relative.clone()));
     }
     if path.extension().is_none_or(|extension| extension != "rs") {
-        return Ok(None);
+        return Scan {
+            findings,
+            file: None,
+        };
     }
     if let Ok(text) = String::from_utf8(bytes) {
-        return Ok(scan_rust(rules, package, &relative, &text, findings));
+        let uncached;
+        let parsed = if let Some(parsed) = cache.remember(path, &text) {
+            parsed
+        } else {
+            uncached = Parsed::new(&text);
+            &uncached
+        };
+        let file = scan_rust(rules, package, &relative, (&text, parsed), &mut findings);
+        return Scan { findings, file };
     }
     findings.insert(Finding::new(Rule::SourceParse, relative));
-    Ok(None)
+    Scan {
+        findings,
+        file: None,
+    }
+}
+
+fn scan_file(
+    (rules, cache): (&SourceRules, &mut SourceCache),
+    root: &Path,
+    package: &MemberPackage,
+    path: &Path,
+    findings: &mut BTreeSet<Finding>,
+) -> Result<Option<SourceFile>, CheckFailure> {
+    let bytes = fs::read(path).map_err(|error| io_failure(path, error))?;
+    let key = ScanKey {
+        root: root.to_path_buf(),
+        crate_name: package.name.clone(),
+        source_aliases: package.source_aliases.clone(),
+        bytes,
+    };
+    let scan = if let Some(scan) = cache.scans.lookup(path, &key) {
+        scan
+    } else {
+        let scan = scan_bytes(
+            (rules, &mut cache.parsed),
+            root,
+            package,
+            path,
+            key.bytes.clone(),
+        );
+        cache.scans.store(path, key, scan.clone());
+        scan
+    };
+    findings.extend(scan.findings);
+    Ok(scan.file)
 }
 
 fn marked_consts(files: &[SourceFile], pick: fn(&Markers) -> &Vec<String>) -> BTreeSet<String> {
@@ -233,10 +279,87 @@ fn http_write_means(
     }
 }
 
+fn surface_findings(
+    root: &Path,
+    package: &MemberPackage,
+    texts: &[(PathBuf, String)],
+    cache: &mut ParsedCache,
+) -> BTreeSet<Finding> {
+    let uncached: Vec<Option<Parsed>> = texts
+        .iter()
+        .map(|(path, text)| {
+            cache
+                .remember(path, text)
+                .is_none()
+                .then(|| Parsed::new(text))
+        })
+        .collect();
+    let parsed: Vec<(String, &syn::File)> = texts
+        .iter()
+        .zip(&uncached)
+        .filter_map(|((path, text), owned)| {
+            owned
+                .as_ref()
+                .or_else(|| cache.cached(path, text))
+                .and_then(|source| source.file.as_ref())
+                .map(|file| (relative_text(root, path), file))
+        })
+        .collect();
+    schema_surface::check(&parsed, &package.schema_names)
+        .into_iter()
+        .map(|path| Finding::new(Rule::SchemaSurface, path))
+        .chain(
+            composition::check(&parsed, &package.source_aliases)
+                .into_iter()
+                .map(|path| Finding::new(Rule::AdapterConstruction, path)),
+        )
+        .collect()
+}
+
+fn package_surface(
+    workspace: &Workspace,
+    package: &MemberPackage,
+    (skipped, cache): (&BTreeSet<PathBuf>, &mut SourceCache),
+    findings: &mut BTreeSet<Finding>,
+) -> Result<(), CheckFailure> {
+    let mut texts = Vec::new();
+    for path in package_files(&package.directory, skipped)?
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+    {
+        let text = fs::read_to_string(&path).map_err(|error| io_failure(&path, error))?;
+        texts.push((path, text));
+    }
+    let key = SurfaceKey {
+        root: workspace.root.clone(),
+        schema_names: package.schema_names.clone(),
+        source_aliases: package.source_aliases.clone(),
+        texts,
+    };
+    let surface = if let Some(surface) = cache::surface_lookup(&package.directory, &key) {
+        surface
+    } else {
+        let surface = surface_findings(&workspace.root, package, &key.texts, &mut cache.parsed);
+        cache::surface_store(&package.directory, key, surface.clone());
+        surface
+    };
+    findings.extend(surface);
+    Ok(())
+}
+
 pub(crate) fn check_sources(
     rules: &SourceRules,
     workspace: &Workspace,
 ) -> Result<BTreeSet<Finding>, CheckFailure> {
+    cache::with_cache(|cache| check_sources_cached(rules, workspace, cache))
+}
+
+fn check_sources_cached(
+    rules: &SourceRules,
+    workspace: &Workspace,
+    cache: &mut SourceCache,
+) -> Result<BTreeSet<Finding>, CheckFailure> {
+    cache.scans.select(rules);
     let mut findings = BTreeSet::new();
     let mut by_crate: BTreeMap<&CrateName, Vec<SourceFile>> = BTreeMap::new();
     let mut skipped: BTreeSet<PathBuf> = workspace
@@ -247,7 +370,13 @@ pub(crate) fn check_sources(
     skipped.insert(workspace.target_directory.clone());
     for package in &workspace.packages {
         for path in package_files(&package.directory, &skipped)? {
-            if let Some(file) = scan_file(rules, &workspace.root, package, &path, &mut findings)? {
+            if let Some(file) = scan_file(
+                (rules, &mut *cache),
+                &workspace.root,
+                package,
+                &path,
+                &mut findings,
+            )? {
                 by_crate.entry(&package.name).or_default().push(file);
             }
         }
@@ -261,26 +390,7 @@ pub(crate) fn check_sources(
         rules.schema_surface_crates.contains(&package.name)
             || package.name == CrateName::new("src-tauri")
     }) {
-        let mut parsed = Vec::new();
-        for path in package_files(&package.directory, &skipped)?
-            .into_iter()
-            .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
-        {
-            let text = fs::read_to_string(&path).map_err(|error| io_failure(&path, error))?;
-            if let Ok(file) = syn::parse_file(&text) {
-                parsed.push((relative_text(&workspace.root, &path), file));
-            }
-        }
-        findings.extend(
-            schema_surface::check(&parsed, &package.schema_names)
-                .into_iter()
-                .map(|path| Finding::new(Rule::SchemaSurface, path)),
-        );
-        findings.extend(
-            composition::check(&parsed, &package.source_aliases)
-                .into_iter()
-                .map(|path| Finding::new(Rule::AdapterConstruction, path)),
-        );
+        package_surface(workspace, package, (&skipped, &mut *cache), &mut findings)?;
     }
     http_write_means(rules, &by_crate, &mut findings);
     Ok(findings)

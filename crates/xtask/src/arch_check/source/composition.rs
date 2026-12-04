@@ -142,7 +142,7 @@ fn with_bindings(relative: &str, file: &File, bindings: Bindings) -> bool {
 }
 
 pub(super) fn check(
-    files: &[(String, File)],
+    files: &[(String, &File)],
     aliases: &std::collections::BTreeMap<String, Vec<String>>,
 ) -> Vec<String> {
     let mut shared = Bindings::default();

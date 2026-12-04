@@ -57,11 +57,15 @@ test("number widths: every number in the built app is tabular in Chromium and in
     const checker = join(folder, "checker.js");
     writeFileSync(checker, inspectNumberWidths.toString());
     const run = await new Promise((done) => {
-      const child = spawn("swift", [
-        join(repoRoot, "harness/screen-audit/wk-numbers.swift"),
-        checker,
-        ...scenarios.map((scenario) => `${url}?s=${scenario}`),
-      ]);
+      const child = spawn(
+        "swift",
+        [
+          join(repoRoot, "harness/screen-audit/wk-numbers.swift"),
+          checker,
+          ...scenarios.map((scenario) => `${url}?s=${scenario}`),
+        ],
+        { env: { ...process.env, TMPDIR: folder } },
+      );
       const out = { stdout: "", stderr: "" };
       child.stdout.on("data", (chunk) => {
         out.stdout += chunk;

@@ -1,6 +1,6 @@
 use crate::{
-    BrokerOrder, BrokerOrderId, ClientOrderId, Nanosecond, OrderTerms, Quantity,
-    ResolvedOrderInstrument, SpanSeconds, TimeSpan, Timestamp,
+    BrokerOrder, BrokerOrderId, ClientOrderId, OrderTerms, Quantity, ResolvedOrderInstrument,
+    TimeSpan, Timestamp,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,16 +117,10 @@ fn content_matches(local: &LocalSubmission, order: &BrokerOrder) -> Fit {
     }
 }
 
-fn span(seconds: SpanSeconds) -> Option<TimeSpan> {
-    TimeSpan::try_new(seconds, Nanosecond::new(0)).ok()
-}
-
 fn within_unknown_window(local: &LocalSubmission, order: &BrokerOrder) -> Fit {
     fit(|| {
-        let before = span(SpanSeconds::new(60))?;
-        let after = span(SpanSeconds::new(600))?;
-        let start = local.prepared_at.checked_sub(before).ok()?;
-        let end = local.prepared_at.checked_add(after).ok()?;
+        let start = local.prepared_at.checked_sub(TimeSpan::MINUTE).ok()?;
+        let end = local.prepared_at.checked_add(TimeSpan::TEN_MINUTES).ok()?;
         Some(
             if order.ordered_at() >= start && order.ordered_at() <= end {
                 Fit::Matches

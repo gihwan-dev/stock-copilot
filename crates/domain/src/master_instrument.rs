@@ -402,6 +402,19 @@ impl MasterInstrument {
         )
         .or(Err(MasterInstrumentError::InvalidPriceObservation))
     }
+    pub fn named_price_observation_for(
+        &self,
+        side: crate::OrderSide,
+        price: crate::Price,
+        observed_at: Timestamp,
+    ) -> Result<(crate::PriceObservation, InstrumentNameFact), MasterInstrumentError> {
+        let observation = self.price_observation_for(side, price, observed_at)?;
+        let name = InstrumentNameFact::from_master_lookup_result(
+            observation.instrument().clone(),
+            self.row.name.clone(),
+        );
+        Ok((observation, name))
+    }
     pub fn name_fact(&self) -> Result<InstrumentNameFact, MasterInstrumentError> {
         self.name_fact_for(crate::OrderSide::Buy)
     }

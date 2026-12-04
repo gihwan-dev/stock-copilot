@@ -170,14 +170,35 @@ test("minimum window supports keyboard travel between dashboard, briefing reader
       );
       await tab.getByRole("button", { name: "현황으로" }).click();
       await morning.waitFor();
-      await nav.getByRole("button", { name: "채팅" }).click();
-      await tab
+      const assistant = tab.getByRole("complementary", { name: "AI 채팅" });
+      const launcher = assistant.locator("[data-chat-launcher]");
+      const composer = assistant.getByRole("textbox", { name: "메시지" });
+      assert.equal(await nav.getByRole("button", { name: "채팅" }).count(), 0);
+      assert.equal(
+        await assistant
+          .getByRole("button", { name: "채팅", exact: true })
+          .count(),
+        1,
+      );
+      await launcher.focus();
+      await tab.keyboard.press("Enter");
+      await assistant
         .getByText("보유 종목을 확인했습니다.", { exact: true })
         .waitFor();
-      assert.equal(await tab.locator("main textarea").count(), 1);
+      assert.equal(await tab.locator("textarea").count(), 1);
+      assert.equal(await composer.count(), 1);
+      assert.equal(await tab.locator("main textarea").count(), 0);
+      assert.equal(await launcher.count(), 0);
       await nav.getByRole("button", { name: "설정", exact: true }).click();
-      await tab.getByRole("button", { name: "이전 화면으로" }).click();
-      await tab.getByRole("heading", { name: "AI 채팅" }).waitFor();
+      await tab.getByRole("button", { name: "현황으로", exact: true }).focus();
+      await tab.keyboard.press("Enter");
+      await tab.getByRole("heading", { name: "내 현황" }).waitFor();
+      await assistant.getByRole("heading", { name: "AI 채팅" }).waitFor();
+      await composer.waitFor();
+      await assistant.getByRole("button", { name: "채팅 작게 접기" }).focus();
+      await tab.keyboard.press("Enter");
+      await launcher.waitFor();
+      assert.equal(await composer.count(), 0);
       await dashboard.click();
       await tab.getByRole("heading", { name: "내 현황" }).waitFor();
       assert.equal(await tab.locator("main textarea").count(), 0);
@@ -185,14 +206,17 @@ test("minimum window supports keyboard travel between dashboard, briefing reader
       await tab.goto(`${url}?s=chat-long`);
       await tab.waitForFunction(() => globalThis.auditState === "ready");
       const messages = tab
-        .locator("main [data-scroll-viewport]")
+        .getByRole("complementary", { name: "AI 채팅" })
+        .locator("[data-scroll-viewport]")
         .filter({ hasText: "대화 36 — 보유 종목을 확인했습니다." })
         .first();
       const atLastMessage = (scroller) =>
         scroller.scrollHeight > scroller.clientHeight &&
         scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 3;
       await tab.waitForFunction(atLastMessage, await messages.elementHandle());
-      const input = tab.getByRole("textbox", { name: "메시지" });
+      const input = tab
+        .getByRole("complementary", { name: "AI 채팅" })
+        .getByRole("textbox", { name: "메시지" });
       await input.fill("새 응답 위치를 확인해 줘");
       await input.press("Enter");
       await tab.getByText("스크롤 확인용 새 응답입니다.").waitFor();
@@ -204,11 +228,13 @@ test("minimum window supports keyboard travel between dashboard, briefing reader
       await messages.evaluate((el) => el.scrollTo({ top: 0 }));
       assert.deepEqual(await input.boundingBox(), before);
       await tab.setViewportSize(sizes.wide);
-      for (const name of ["대시보드", "브리핑", "채팅", "설정"]) {
+      for (const name of ["대시보드", "브리핑", "설정"]) {
         await nav
           .getByText(name, { exact: true })
           .waitFor({ state: "visible" });
       }
+      assert.equal(await nav.getByText("채팅", { exact: true }).count(), 0);
+      await input.waitFor({ state: "visible" });
     } finally {
       await context.close();
     }
@@ -241,9 +267,15 @@ test("stock list stays right of main and leaves the composer accessible when ope
         .first()
         .click();
       await main.getByRole("heading", { name: "내 현황" }).waitFor();
-      await nav.getByRole("button", { name: "채팅" }).click();
-      const input = main.getByRole("textbox", { name: "메시지" });
+      const assistant = tab.getByRole("complementary", { name: "AI 채팅" });
+      assert.equal(await nav.getByRole("button", { name: "채팅" }).count(), 0);
+      await assistant.locator("[data-chat-launcher]").click();
+      const input = assistant.getByRole("textbox", { name: "메시지" });
       await input.waitFor();
+      assert.equal(
+        await tab.getByRole("textbox", { name: "메시지" }).count(),
+        1,
+      );
       await tab.setViewportSize(sizes.minimum);
       const toggle = tab.getByRole("button", { name: "종목 목록 펼치기" });
       await toggle.waitFor();

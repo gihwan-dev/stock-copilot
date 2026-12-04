@@ -11,8 +11,7 @@ pub fn weekly_review_slot(now: Timestamp) -> Result<WeeklyReviewSlot, TimeError>
     let local = now
         .utc_seconds()
         .as_i64()
-        .checked_add(32_400_i64)
-        .ok_or(TimeError::Overflow)?
+        .saturating_add(32_400_i64)
         .rem_euclid(86_400_i64);
     let saturday = *crate::domain_time::performance_weekday(date).as_u8() == 6;
     if saturday && (21_600_i64..43_200_i64).contains(&local) {
@@ -47,8 +46,10 @@ mod tests {
             UnixSeconds::new(
                 midnight_utc
                     .checked_add(days.checked_mul(86_400).expect("일"))
-                    .and_then(|value| value.checked_add(hour.checked_mul(3_600)?))
-                    .and_then(|value| value.checked_add(minute.checked_mul(60)?))
+                    .zip(hour.checked_mul(3_600))
+                    .and_then(|(value, span)| value.checked_add(span))
+                    .zip(minute.checked_mul(60))
+                    .and_then(|(value, span)| value.checked_add(span))
                     .and_then(|value| value.checked_sub(32_400))
                     .expect("시각"),
             ),

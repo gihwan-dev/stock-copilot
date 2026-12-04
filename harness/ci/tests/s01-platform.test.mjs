@@ -18,7 +18,10 @@ test("S01 mutation jobs execute the complete CommonCrypto catalog on macOS", () 
   }
   const settings = readFileSync(".cargo/mutants.toml", "utf8");
   assert.match(settings, /test_tool = "nextest"/u);
-  assert.match(settings, /crates\/adapters\/store-sqlite\/src\/\*\*\/\*\.rs/u);
+  assert.match(
+    settings,
+    /crates\/adapters\/store-sqlite\/src\/connection\.rs/u,
+  );
   const nextest = readFileSync(".config/nextest.toml", "utf8");
   assert.match(nextest, /platform = "cfg\(target_os = \\"macos\\"\)"/u);
   assert.match(nextest, /run-wrapper = "network-sandbox"/u);

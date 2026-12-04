@@ -398,11 +398,28 @@ mod tests {
         ApprovalSignatureSlot, ApprovedOrder, BrokerTrade, OrderOutcome, OrderRejectionReason,
         OrderUnknownCause, RetryEligibility, UserApproval,
     };
+    use domain::{
+        AccountDisplayFact, AccountId, AdjustmentBasis, BrokerAccountNumberInput, BrokerAccountRow,
+        BrokerAccountRows, BrokerAccountTypeCode, BrokerOrderSet, BuyingPower, CalendarDate,
+        CalendarYear, Candle, CandleObservation, CandlePeriod, CandleStatus, CandleTime,
+        ClientOrderId, CommonShare, Currency, DayNumber, DisplayInstrumentName, EstimateContext,
+        EstimateTask, EstimatedOrderFee, Horizon, HoursPermission, InstrumentId, InvestorProfile,
+        KoreanMasterDetail, KrOrderPrice, LiquidationTrading, ListingStatus, MarketCalendar,
+        MarketOrderPolicy, MarketSession, MasterCode, MasterInstrument, MasterInstrumentFacts,
+        MasterInstrumentRow, MasterSecurityType, Money, MonthNumber, Nanosecond, NumericInput,
+        NxtTrading, OffsetSeconds, Ohlcv, OpenOrderCoverage, OrderFxRates, OrderGateFacts,
+        OrderIntent, OrderSide, OrderTerms, PendingOrderConfirmation, Policy, PolicySecurityFacts,
+        Portfolio, PortfolioValuation, Price, PriceAdjustment, PriceLimits, PriceLimitsInput,
+        Proposal, ProposalId, ProposalLifetime, ProposalPriceRange, Quantity, RiskAppetite,
+        SectorAssignments, SectorCatalog, SessionData, SessionInformation, StockWarnings, Symbol,
+        TimeInterval, Timestamp, TradingSuspension, UnixSeconds, Volatility, WholeOrderQuantity,
+        default_market_order_policy, sector_assignment_from_compositions, validate_proposal,
+    };
+    use std::task::{Context, Poll, Waker};
 
     #[test]
     fn types_expose_sealed_surface_and_trait_bounds() {
         fn assert_send_sync<T: Send + Sync>() {}
-        fn assert_broker<B: BrokerTrade>(_broker: &B) {}
 
         assert_send_sync::<UserApproval>();
         assert_send_sync::<ApprovedOrder>();
@@ -427,7 +444,291 @@ mod tests {
             OrderUnknownCause::Transport,
             "점검 원인은 전송 오류와 구분된다"
         );
-        let _ = assert_broker::<NoopBroker>;
+    }
+
+    fn at_kst(seconds: i64) -> Timestamp {
+        Timestamp::from_parts(
+            UnixSeconds::new(seconds),
+            Nanosecond::new(0),
+            OffsetSeconds::new(32_400),
+        )
+        .expect("시각")
+    }
+
+    fn money(text: &str, currency: Currency) -> Money {
+        Money::parse(&NumericInput::try_new(text).expect("입력"), currency).expect("금액")
+    }
+
+    fn price(text: &str, currency: Currency) -> Price {
+        Price::try_new(money(text, currency)).expect("가격")
+    }
+
+    fn date(day: u8) -> CalendarDate {
+        CalendarDate::from_parts(
+            CalendarYear::new(2026),
+            MonthNumber::new(4),
+            DayNumber::new(day),
+        )
+        .expect("날짜")
+    }
+
+    fn kr_etf_master(now: Timestamp) -> MasterInstrument {
+        MasterInstrument::try_new(MasterInstrumentRow {
+            listing_market: MasterCode::try_new("KOSPI").expect("시장"),
+            symbol: Symbol::try_new("069500").expect("심볼"),
+            instrument_id: InstrumentId::try_new("kr-069500").expect("ID"),
+            name: DisplayInstrumentName::try_new("테스트 ETF").expect("이름"),
+            security_type: MasterSecurityType::from_code(MasterCode::try_new("ETF").expect("유형")),
+            currency: Currency::Krw,
+            listing_status: ListingStatus::Active,
+            common_share: CommonShare::Common,
+            korean_detail: Some(KoreanMasterDetail {
+                liquidation: LiquidationTrading::Regular,
+                krx: TradingSuspension::Clear,
+                nxt: NxtTrading::Unsupported,
+            }),
+            observed_at: now,
+        })
+        .expect("마스터")
+    }
+
+    fn kr_calendar() -> MarketCalendar {
+        let day = |number: u8, start: i64, end: i64| {
+            MarketSession::try_new(
+                date(number),
+                SessionInformation::Kr {
+                    pre_market: None,
+                    regular_market: Some(
+                        SessionData::try_new(
+                            TimeInterval::try_new(at_kst(start), at_kst(end)).expect("구간"),
+                            None,
+                        )
+                        .expect("세션"),
+                    ),
+                    after_market: None,
+                },
+            )
+            .expect("일별")
+        };
+        MarketCalendar::try_new(
+            day(1, 1_775_001_600, 1_775_025_000),
+            day(2, 1_775_088_000, 1_775_111_400),
+            day(3, 1_775_174_400, 1_775_197_800),
+        )
+        .expect("달력")
+    }
+
+    fn build_volatility(master: &MasterInstrument, now: Timestamp) -> Volatility {
+        let midnight_kst = 1_775_055_600_i64;
+        let adjustment = PriceAdjustment::Adjusted(AdjustmentBasis::new(now));
+        let volume =
+            Quantity::parse(&NumericInput::try_new("1000").expect("입력")).expect("거래량");
+        let candles: Vec<Candle> = (0_i64..=60_i64)
+            .map(|index| {
+                let offset_days = 60_i64.saturating_sub(index);
+                let stamp = at_kst(midnight_kst.saturating_sub(offset_days.saturating_mul(86_400)));
+                let close = if index.rem_euclid(2) == 0 {
+                    price("34500", Currency::Krw)
+                } else {
+                    price("35500", Currency::Krw)
+                };
+                let values = Ohlcv::try_new(close, close, close, close, volume).expect("봉");
+                Candle::try_new(
+                    master.row().instrument_id.clone(),
+                    CandleTime::try_new(stamp, CandlePeriod::Daily).expect("일봉 시각"),
+                    adjustment,
+                    values,
+                    CandleObservation::new(now, CandleStatus::Finalized),
+                )
+                .expect("일봉")
+            })
+            .collect();
+        Volatility::calculate(&candles).expect("변동성")
+    }
+
+    fn build_draft(
+        master: &MasterInstrument,
+        account: AccountId,
+        now: Timestamp,
+    ) -> (Proposal<domain::Draft>, domain::PriceObservation) {
+        let resolved = master.order_instrument().expect("종목");
+        let obs = master
+            .price_observation(price("35000", Currency::Krw), now)
+            .expect("관측");
+        let task = EstimateTask::create(
+            EstimateContext::new(obs.clone(), now),
+            build_volatility(master, now),
+            Horizon::default(),
+            HoursPermission::default(),
+            RiskAppetite::Neutral,
+        )
+        .expect("과제");
+        let id = ProposalId::new(ClientOrderId::try_new("noop-broker-order").expect("키"));
+        let intent = OrderIntent::new(
+            account,
+            resolved,
+            id.as_client_order_id().clone(),
+            OrderTerms::KrLimit {
+                side: OrderSide::Buy,
+                quantity: WholeOrderQuantity::try_new(
+                    Quantity::parse(&NumericInput::try_new("10").expect("입력")).expect("수량"),
+                )
+                .expect("정수"),
+                price: KrOrderPrice::try_new(price("35000", Currency::Krw)).expect("지정가"),
+            },
+        )
+        .expect("의도");
+        let range =
+            ProposalPriceRange::from_estimate_task(task.range_facts(), obs.clone()).expect("범위");
+        let draft =
+            Proposal::new(id, intent, now, range, ProposalLifetime::default()).expect("초안");
+        (draft, obs)
+    }
+
+    struct GateEnv {
+        display_fact: AccountDisplayFact,
+        accounts: BrokerAccountRows,
+        calendars: Vec<MarketCalendar>,
+        policy: MarketOrderPolicy,
+        valuation: PortfolioValuation,
+        assignments: SectorAssignments,
+        security_facts: PolicySecurityFacts,
+        open_orders: BrokerOrderSet,
+        warnings: StockWarnings,
+        limits: PriceLimits,
+    }
+
+    impl GateEnv {
+        fn new(master: &MasterInstrument, account: &AccountId, now: Timestamp) -> Self {
+            let resolved = master.order_instrument().expect("종목");
+            let row = BrokerAccountRow::from_broker_account_result(
+                account.clone(),
+                BrokerAccountTypeCode::new("BROKERAGE"),
+                BrokerAccountNumberInput::new("123456789012".to_owned()),
+                now,
+            )
+            .expect("계좌");
+            let display_fact = row.display_fact();
+            let accounts = BrokerAccountRows::try_new(vec![row]).expect("계좌 목록");
+            let valuation = Portfolio::new(
+                Vec::new(),
+                BuyingPower::new(money("10000000", Currency::Krw), now),
+                BuyingPower::new(money("0", Currency::Usd), now),
+            )
+            .expect("포트폴리오")
+            .evaluate(None);
+            let facts_list = MasterInstrumentFacts::try_new(vec![master.clone()]).expect("목록");
+            let catalog = SectorCatalog::from_response(Vec::new(), now).expect("카탈로그");
+            let assignment =
+                sector_assignment_from_compositions(master, &catalog, &[]).expect("섹터");
+            let assignments = SectorAssignments::try_new(vec![assignment]).expect("섹터 목록");
+            let open_orders = BrokerOrderSet::from_open_lookup_result(
+                account.clone(),
+                Vec::new(),
+                OpenOrderCoverage::Complete,
+                now,
+            )
+            .expect("미체결");
+            let limits = PriceLimits::try_new(PriceLimitsInput {
+                instrument: master.quote_instrument().expect("시세 종목"),
+                currency: Currency::Krw,
+                lower: Some(price("25000", Currency::Krw)),
+                upper: Some(price("45000", Currency::Krw)),
+                timestamp: now,
+                collected_at: now,
+            })
+            .expect("제한");
+            Self {
+                display_fact,
+                accounts,
+                calendars: vec![kr_calendar()],
+                policy: default_market_order_policy(Policy::new(InvestorProfile::default())),
+                valuation,
+                assignments,
+                security_facts: facts_list.policy_security_facts(),
+                open_orders,
+                warnings: StockWarnings::from_lookup_result(resolved, Vec::new(), now),
+                limits,
+            }
+        }
+    }
+
+    fn build_pending(now: Timestamp) -> PendingOrderConfirmation {
+        let master = kr_etf_master(now);
+        let account = AccountId::new(1001);
+        let (draft, obs) = build_draft(&master, account.clone(), now);
+        let env = GateEnv::new(&master, &account, now);
+        let gate_facts = OrderGateFacts {
+            master: &master,
+            accounts: &env.accounts,
+            calendars: &env.calendars,
+            market_order_policy: &env.policy,
+            valuation: &env.valuation,
+            assignments: &env.assignments,
+            security_facts: &env.security_facts,
+            buying_power: Some(BuyingPower::new(money("10000000", Currency::Krw), now)),
+            sellable_quantity: None,
+            open_orders: Some(&env.open_orders),
+            stock_warnings: Some(&env.warnings),
+            price_limits: Some(&env.limits),
+            commission_rate: None,
+            order_fx_rates: OrderFxRates::missing(),
+        };
+        let token = validate_proposal(draft, now, obs.clone(), &gate_facts)
+            .expect("검증 통과")
+            .into_execution(now, obs)
+            .expect("토큰");
+        PendingOrderConfirmation::from_execution(
+            token,
+            master.name_fact().expect("이름 사실"),
+            env.display_fact,
+            EstimatedOrderFee::Unknown,
+            OrderFxRates::missing(),
+        )
+        .expect("요약")
+    }
+
+    fn unknown_parts(
+        outcome: OrderOutcome,
+    ) -> Option<(ClientOrderId, OrderUnknownCause, RetryEligibility)> {
+        match outcome {
+            OrderOutcome::Unknown(unknown) => Some((
+                unknown.client_order_id().clone(),
+                unknown.cause(),
+                unknown.retry_eligibility(),
+            )),
+            OrderOutcome::Accepted(_) | OrderOutcome::Rejected(_) => None,
+        }
+    }
+
+    #[test]
+    fn noop_broker_answers_maintenance_unknown_without_retry() {
+        let now = at_kst(1_775_090_000);
+        let order = ApprovedOrder {
+            confirmation: build_pending(now),
+            signature: ApprovalSignatureSlot::PendingSecureEnclave,
+        };
+        let rejected = ApprovedOrder {
+            confirmation: build_pending(now),
+            signature: ApprovalSignatureSlot::PendingSecureEnclave,
+        };
+        assert_eq!(
+            unknown_parts(rejected.into_rejected(OrderRejectionReason::OtherRejected)),
+            None,
+            "거절은 알 수 없음이 아니다"
+        );
+        let expected_id = order.client_order_id().clone();
+        let mut context = Context::from_waker(Waker::noop());
+        let mut pending = std::pin::pin!(NoopBroker.submit(order));
+        assert_eq!(
+            pending.as_mut().poll(&mut context).map(unknown_parts),
+            Poll::Ready(Some((
+                expected_id,
+                OrderUnknownCause::Maintenance,
+                RetryEligibility::Forbidden
+            ))),
+            "점검 응답은 같은 주문 키로 재시도할 수 없는 알 수 없음이다"
+        );
     }
 
     struct NoopBroker;

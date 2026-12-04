@@ -197,6 +197,13 @@ test("H47 successful empty slices have an explicit empty result without baseline
 });
 
 test("H47 cargo-mutants partitions cover the exact full set without overlap", () => {
+  const examined = [
+    ...readFileSync(".cargo/mutants.toml", "utf8")
+      .split("examine_globs = [")[1]
+      .split("]")[0]
+      .matchAll(/"([^"]+)"/gu),
+  ].map((match) => match[1]);
+  assert.ok(examined.length > 0, "examine_globs must list mutation targets");
   const list = (shard) => {
     const args =
       shard === undefined
@@ -209,16 +216,7 @@ test("H47 cargo-mutants partitions cover the exact full set without overlap", ()
             "--list",
             "--json",
             "--no-shuffle",
-            "--file",
-            "crates/domain/src/**/*.rs",
-            "--file",
-            "crates/order-execution/src/**/*.rs",
-            "--file",
-            "crates/application/src/**/*.rs",
-            "--file",
-            "crates/adapters/store-sqlite/src/**/*.rs",
-            "--file",
-            "crates/mcp-server/src/**/*.rs",
+            ...examined.flatMap((file) => ["--file", file]),
           ];
     if (shard !== undefined) args.push("--shard", shard);
     const result = spawnSync("cargo", args, {

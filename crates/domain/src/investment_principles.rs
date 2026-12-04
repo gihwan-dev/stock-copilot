@@ -1,6 +1,6 @@
 use crate::{
     Concentration, ConcentrationThreshold, NumericInput, Policy, PolicyText, ProfileWeight,
-    concentration_for_policy,
+    ProfileWeightError, concentration_for_policy,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,8 +52,10 @@ impl CashFloor {
             Self::TwentyPercent => "20",
             Self::ThirtyPercent => "30",
         };
-        let input = NumericInput::try_new(percent).ok()?;
-        ProfileWeight::parse_percent(&input).ok()
+        NumericInput::try_new(percent)
+            .map_err(ProfileWeightError::Numeric)
+            .and_then(|input| ProfileWeight::parse_percent(&input))
+            .ok()
     }
 }
 

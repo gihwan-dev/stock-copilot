@@ -383,7 +383,7 @@ mod tests {
         runtime().block_on(async {
             let base = TempBaseDir::new("link");
             let clock = Arc::new(SteppedClock::new(timestamp_at(1_700_000_000_i64)));
-            let symlink_base = base.path().join("link-base");
+            let symlink_base = base.path().join("l");
             symlink(base.path(), &symlink_base).expect("심볼릭 링크 생성");
             let symlink_spec =
                 RunSocketSpec::generate_under(&symlink_base).expect("링크 아래 경로");

@@ -1,4 +1,4 @@
-use crate::{Nanosecond, SpanSeconds, TimeSpan, Timestamp};
+use crate::{TimeSpan, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct OrderCount(u32);
@@ -63,15 +63,10 @@ pub fn evaluate_hourly_order_limit(
     now: Timestamp,
     submitted_at: &[Timestamp],
 ) -> OrderRateDecision {
-    let Ok(window) = TimeSpan::try_new(SpanSeconds::new(3600), Nanosecond::new(0)) else {
-        return OrderRateDecision::ClockRollback;
-    };
+    let window = TimeSpan::HOUR;
     let mut recent_count = 0_u32;
     let mut earliest_in_window: Option<Timestamp> = None;
     for &stamp in submitted_at {
-        if stamp > now {
-            return OrderRateDecision::ClockRollback;
-        }
         let Ok(elapsed) = stamp.elapsed_until(now) else {
             return OrderRateDecision::ClockRollback;
         };
@@ -85,10 +80,9 @@ pub fn evaluate_hourly_order_limit(
     }
     let cap = *limit.limit().as_u32();
     if recent_count >= cap {
-        let Some(earliest) = earliest_in_window else {
-            return OrderRateDecision::ClockRollback;
-        };
-        let Ok(retry_at) = earliest.checked_add(window) else {
+        let Some(retry_at) =
+            earliest_in_window.and_then(|earliest| earliest.checked_add(window).ok())
+        else {
             return OrderRateDecision::ClockRollback;
         };
         return OrderRateDecision::Exceeded {
