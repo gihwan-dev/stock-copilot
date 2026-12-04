@@ -1,11 +1,12 @@
 use rust_decimal::Decimal;
 
-use crate::exact_arithmetic::{RatioQuotient, add, divide, multiply, subtract};
-use crate::volatility_arithmetic::{VarianceOrder, compare_return_variances};
+use crate::volatility_arithmetic::{
+    quotient_or, saturating_difference, saturating_product, saturating_sum,
+};
 use crate::{
-    Amount, CalendarDate, Candle, CandlePeriod, CandleStatus, DisclosureGrade, DisclosureRevision,
-    Market, Money, OffsetSeconds, Price, Ratio, Symbol, TimeSpan, Timestamp, Transaction,
-    TransactionKind, UntrustedText, grade_disclosure,
+    Amount, CalendarDate, Candle, CandlePeriod, CandleStatus, Currency, DisclosureGrade,
+    DisclosureRevision, Market, Money, Nanosecond, OffsetSeconds, Price, SpanSeconds, Symbol,
+    TimeSpan, Timestamp, Transaction, TransactionKind, UntrustedText, grade_disclosure,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,15 +16,11 @@ const TREND: Window = Window(60);
 const SHORT_TREND: Window = Window(20);
 const YEAR: Window = Window(252);
 const YEAR_MINIMUM: Window = Window(200);
-const MOMENTUM_LAG: Window = Window(20);
-const SQUEEZE_SHORT: Window = Window(10);
-const SQUEEZE_LONG: Window = Window(60);
 const SQUEEZE_DAYS: Window = Window(5);
 const BREAKOUT: Window = Window(20);
 const VOLUME_SHORT: Window = Window(5);
 const VOLUME_LONG: Window = Window(60);
 const ATR: Window = Window(14);
-const RISK_DAYS: Window = Window(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Offset(i32);
@@ -59,7 +56,7 @@ pub enum RuleShortfall {
     StaleBenchmark,
     UnorderedBars,
     CurrencyMismatch,
-    Arithmetic,
+    ImplausibleBars,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,10 +156,49 @@ enum Holds {
     No,
 }
 
-fn count(window: Window) -> Result<Amount, RuleShortfall> {
-    u64::try_from(window.0)
-        .map(|value| Amount::new(Decimal::from(value)))
-        .map_err(|_overflow| RuleShortfall::Arithmetic)
+const BAR_SPAN: Window = Window(1);
+const SQUEEZE_SPAN: Window = Window(65);
+const SQUEEZE_LONG_SPAN: Window = Window(61);
+const SQUEEZE_SHORT_SPAN: Window = Window(11);
+const MOMENTUM_SPAN: Window = Window(21);
+const ATR_SPAN: Window = Window(15);
+
+#[derive(Debug, Clone, Copy)]
+struct Seconds(u64);
+
+const RISK_SECONDS: Seconds = Seconds(2_592_000);
+
+#[derive(Debug, Clone, Copy)]
+struct Whole(i64);
+
+const PRICE_CEILING: Whole = Whole(1_000_000_000_000);
+const VOLUME_CEILING: Whole = Whole(1_000_000_000_000_000);
+const DAILY_JUMP: Whole = Whole(100);
+
+#[derive(Debug, Clone, Copy)]
+struct Bar {
+    date: CalendarDate,
+    high: Amount,
+    low: Amount,
+    close: Amount,
+    volume: Amount,
+}
+
+#[derive(Debug, Clone)]
+struct Series {
+    bars: Vec<Bar>,
+    currency: Option<Currency>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Span<'bars> {
+    all: &'bars [Bar],
+    first: Bar,
+    last: Bar,
+}
+
+fn zero() -> Amount {
+    Amount::new(Decimal::ZERO)
 }
 
 fn nine_tenths() -> Amount {
@@ -177,38 +213,36 @@ fn level(price: Price) -> Amount {
     price.as_money().amount()
 }
 
-fn close(candle: &Candle) -> Amount {
-    level(candle.values().close())
+fn whole(value: Whole) -> Amount {
+    Amount::new(Decimal::new(value.0, 0))
 }
 
-fn high(candle: &Candle) -> Amount {
-    level(candle.values().high())
+fn count(window: Window) -> Amount {
+    Amount::new(Decimal::from(window.0))
 }
 
-fn low(candle: &Candle) -> Amount {
-    level(candle.values().low())
+fn plus(left: Amount, right: Amount) -> Amount {
+    saturating_sum(left, right)
 }
 
-fn plus(left: Amount, right: Amount) -> Result<Amount, RuleShortfall> {
-    add(left, right).map_err(|_error| RuleShortfall::Arithmetic)
+fn minus(left: Amount, right: Amount) -> Amount {
+    saturating_difference(left, right)
 }
 
-fn minus(left: Amount, right: Amount) -> Result<Amount, RuleShortfall> {
-    subtract(left, right).map_err(|_error| RuleShortfall::Arithmetic)
+fn times(left: Amount, right: Amount) -> Amount {
+    saturating_product(left, right)
 }
 
-fn times(left: Amount, right: Amount) -> Result<Amount, RuleShortfall> {
-    multiply(left, right).map_err(|_error| RuleShortfall::Arithmetic)
+fn scaled(value: Amount, window: Window) -> Amount {
+    times(value, count(window))
 }
 
-fn total(mut values: impl Iterator<Item = Amount>) -> Result<Amount, RuleShortfall> {
-    values.try_fold(Amount::new(Decimal::ZERO), plus)
-}
-
-fn maximum(values: impl Iterator<Item = Amount>) -> Result<Amount, RuleShortfall> {
-    values
-        .max_by(|left, right| left.as_decimal().cmp(&right.as_decimal()))
-        .ok_or(RuleShortfall::InsufficientBars)
+fn larger(left: Amount, right: Amount) -> Amount {
+    if left.as_decimal() >= right.as_decimal() {
+        left
+    } else {
+        right
+    }
 }
 
 fn above(left: Amount, right: Amount) -> Holds {
@@ -219,211 +253,232 @@ fn above(left: Amount, right: Amount) -> Holds {
     }
 }
 
-fn settled(candles: &[Candle]) -> Result<Vec<&Candle>, RuleShortfall> {
-    let bars: Vec<&Candle> = candles
+fn sum(bars: &[Bar], pick: fn(&Bar) -> Amount) -> Amount {
+    bars.iter().map(pick).fold(zero(), plus)
+}
+
+fn close_of(bar: &Bar) -> Amount {
+    bar.close
+}
+
+fn volume_of(bar: &Bar) -> Amount {
+    bar.volume
+}
+
+fn last_n(bars: &[Bar], window: Window) -> &[Bar] {
+    bars.get(bars.len().saturating_sub(window.0)..)
+        .unwrap_or(&[])
+}
+
+fn span(bars: &[Bar], window: Window) -> Result<Span<'_>, RuleShortfall> {
+    bars.len()
+        .checked_sub(window.0)
+        .and_then(|start| bars.get(start..))
+        .and_then(|all| {
+            all.first().zip(all.last()).map(|(first, last)| Span {
+                all,
+                first: *first,
+                last: *last,
+            })
+        })
+        .ok_or(RuleShortfall::InsufficientBars)
+}
+
+fn bar_of(candle: &Candle) -> Bar {
+    let values = candle.values();
+    Bar {
+        date: candle.time().date(),
+        high: level(values.high()),
+        low: level(values.low()),
+        close: level(values.close()),
+        volume: Amount::new(values.volume().as_decimal()),
+    }
+}
+
+fn plausible(bars: &[Bar]) -> Holds {
+    let ceiling = whole(PRICE_CEILING);
+    let volume_ceiling = whole(VOLUME_CEILING);
+    let jump = whole(DAILY_JUMP);
+    let bounded = bars.iter().all(|bar| {
+        above(bar.high, ceiling) == Holds::No && above(bar.volume, volume_ceiling) == Holds::No
+    });
+    let steady = bars.array_windows::<2>().all(|[earlier, later]| {
+        above(later.close, times(earlier.close, jump)) == Holds::No
+            && above(earlier.close, times(later.close, jump)) == Holds::No
+    });
+    if bounded && steady {
+        Holds::Yes
+    } else {
+        Holds::No
+    }
+}
+
+fn settled(candles: &[Candle]) -> Result<Series, RuleShortfall> {
+    let picked: Vec<&Candle> = candles
         .iter()
         .filter(|candle| {
             candle.time().period() == CandlePeriod::Daily
                 && candle.status() == CandleStatus::Finalized
         })
         .collect();
-    if bars
+    if picked
         .array_windows::<2>()
         .any(|[earlier, later]| earlier.time().date() >= later.time().date())
     {
         return Err(RuleShortfall::UnorderedBars);
     }
-    if bars.first().is_some_and(|first| {
-        bars.iter()
-            .any(|bar| bar.values().currency() != first.values().currency())
-    }) {
+    let currency = picked.first().map(|candle| candle.values().currency());
+    if picked
+        .iter()
+        .any(|candle| Some(candle.values().currency()) != currency)
+    {
         return Err(RuleShortfall::CurrencyMismatch);
     }
-    Ok(bars)
+    let bars: Vec<Bar> = picked.iter().map(|candle| bar_of(candle)).collect();
+    match plausible(&bars) {
+        Holds::Yes => Ok(Series { bars, currency }),
+        Holds::No => Err(RuleShortfall::ImplausibleBars),
+    }
 }
 
-fn tail<'bars>(
-    bars: &'bars [&'bars Candle],
-    window: Window,
-) -> Result<&'bars [&'bars Candle], RuleShortfall> {
-    bars.len()
-        .checked_sub(window.0)
-        .and_then(|start| bars.get(start..))
-        .ok_or(RuleShortfall::InsufficientBars)
-}
-
-fn last<'bars>(bars: &[&'bars Candle]) -> Result<&'bars Candle, RuleShortfall> {
-    bars.last().copied().ok_or(RuleShortfall::InsufficientBars)
-}
-
-fn closes(bars: &[&Candle], window: Window) -> Result<Amount, RuleShortfall> {
-    total(tail(bars, window)?.iter().map(|bar| close(bar)))
-}
-
-fn close_above_long_average(bars: &[&Candle]) -> Result<Holds, RuleShortfall> {
-    let long = closes(bars, TREND)?;
-    let scaled = times(close(last(bars)?), count(TREND)?)?;
-    Ok(above(scaled, long))
-}
-
-fn short_average_above_long(bars: &[&Candle]) -> Result<Holds, RuleShortfall> {
-    let long = closes(bars, TREND)?;
-    let short = closes(bars, SHORT_TREND)?;
+fn close_above_long_average(bars: &[Bar]) -> Result<Holds, RuleShortfall> {
+    let window = span(bars, TREND)?;
     Ok(above(
-        times(short, count(TREND)?)?,
-        times(long, count(SHORT_TREND)?)?,
+        scaled(window.last.close, TREND),
+        sum(window.all, close_of),
     ))
 }
 
-fn near_year_high(bars: &[&Candle]) -> Result<Holds, RuleShortfall> {
-    if bars.len() < YEAR_MINIMUM.0 {
-        return Err(RuleShortfall::InsufficientBars);
-    }
-    let window = tail(bars, Window(YEAR.0.min(bars.len())))?;
-    let peak = maximum(window.iter().map(|bar| high(bar)))?;
-    let floor = times(peak, nine_tenths())?;
-    if close(last(bars)?).as_decimal() >= floor.as_decimal() {
+fn short_average_above_long(bars: &[Bar]) -> Result<Holds, RuleShortfall> {
+    let window = span(bars, TREND)?;
+    let short = sum(last_n(window.all, SHORT_TREND), close_of);
+    Ok(above(
+        scaled(short, TREND),
+        scaled(sum(window.all, close_of), SHORT_TREND),
+    ))
+}
+
+fn near_year_high(bars: &[Bar]) -> Result<Holds, RuleShortfall> {
+    let latest = span(bars, YEAR_MINIMUM)?.last;
+    let peak = last_n(bars, YEAR)
+        .iter()
+        .map(|bar| bar.high)
+        .fold(latest.high, larger);
+    let floor = times(peak, nine_tenths());
+    if latest.close.as_decimal() >= floor.as_decimal() {
         Ok(Holds::Yes)
     } else {
         Ok(Holds::No)
     }
 }
 
-fn close_on_or_before(bars: &[&Candle], date: CalendarDate) -> Option<Amount> {
+fn close_on_or_before(bars: &[Bar], date: CalendarDate) -> Option<Amount> {
     bars.iter()
-        .take_while(|bar| bar.time().date() <= date)
+        .take_while(|bar| bar.date <= date)
         .last()
-        .map(|bar| close(bar))
+        .map(|bar| bar.close)
 }
 
-fn index_outperformance(bars: &[&Candle], benchmark: &[&Candle]) -> Result<Holds, RuleShortfall> {
-    let stock_last = last(bars)?.time().date();
-    let anchor = last(benchmark).map_err(|_shortfall| RuleShortfall::MissingBenchmark)?;
-    if anchor.time().date() < stock_last {
+fn index_outperformance(bars: &[Bar], benchmark: &[Bar]) -> Result<Holds, RuleShortfall> {
+    let stock = span(bars, BAR_SPAN)?.last;
+    let anchor = span(benchmark, BAR_SPAN)
+        .map_err(|_shortfall| RuleShortfall::MissingBenchmark)?
+        .last;
+    if anchor.date < stock.date {
         return Err(RuleShortfall::StaleBenchmark);
     }
-    let lagged = tail(benchmark, Window(MOMENTUM_LAG.0.saturating_add(1)))
-        .map_err(|_shortfall| RuleShortfall::MissingBenchmark)?;
-    let then = lagged
-        .first()
-        .copied()
-        .ok_or(RuleShortfall::MissingBenchmark)?;
-    let stock_now =
-        close_on_or_before(bars, anchor.time().date()).ok_or(RuleShortfall::InsufficientBars)?;
+    let index =
+        span(benchmark, MOMENTUM_SPAN).map_err(|_shortfall| RuleShortfall::MissingBenchmark)?;
     let stock_then =
-        close_on_or_before(bars, then.time().date()).ok_or(RuleShortfall::InsufficientBars)?;
-    let stock = times(stock_now, close(then))?;
-    let index = times(close(anchor), stock_then)?;
-    Ok(above(stock, index))
+        close_on_or_before(bars, index.first.date).ok_or(RuleShortfall::InsufficientBars)?;
+    Ok(above(
+        times(stock.close, index.first.close),
+        times(index.last.close, stock_then),
+    ))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BenchmarkFreshness {
-    Current,
-    Outdated,
-}
-
-#[must_use]
-pub fn latest_settled_date(candles: &[Candle]) -> Option<CalendarDate> {
-    candles
-        .iter()
-        .filter(|candle| {
-            candle.time().period() == CandlePeriod::Daily
-                && candle.status() == CandleStatus::Finalized
+fn dispersion(bars: &[Bar]) -> (Amount, Amount) {
+    let returns: Vec<Amount> = bars
+        .array_windows::<2>()
+        .map(|[previous, current]| {
+            let one = Amount::new(Decimal::ONE);
+            minus(quotient_or(current.close, previous.close, one), one)
         })
-        .map(|candle| candle.time().date())
-        .max()
+        .collect();
+    let count = Amount::new(Decimal::from(returns.len()));
+    let total = returns.iter().copied().fold(zero(), plus);
+    let squares = returns
+        .iter()
+        .map(|value| times(*value, *value))
+        .fold(zero(), plus);
+    let spread = minus(times(count, squares), times(total, total));
+    let degrees = times(count, minus(count, Amount::new(Decimal::ONE)));
+    (spread, degrees)
 }
 
-#[must_use]
-pub fn benchmark_freshness(fetched_for: CalendarDate, bars: &[Candle]) -> BenchmarkFreshness {
-    match latest_settled_date(bars) {
-        Some(latest) if latest > fetched_for => BenchmarkFreshness::Outdated,
-        Some(_) | None => BenchmarkFreshness::Current,
+fn squeezed_at(bars: &[Bar]) -> Holds {
+    let (long_spread, long_degrees) = dispersion(last_n(bars, SQUEEZE_LONG_SPAN));
+    let (short_spread, short_degrees) = dispersion(last_n(bars, SQUEEZE_SHORT_SPAN));
+    let factor = Amount::new(Decimal::new(64, 2));
+    let short_side = times(short_spread, long_degrees);
+    let long_side = times(times(long_spread, short_degrees), factor);
+    if long_spread.as_decimal() > Decimal::ZERO && above(long_side, short_side) == Holds::Yes {
+        Holds::Yes
+    } else {
+        Holds::No
     }
 }
 
-fn owned(bars: &[&Candle]) -> Vec<Candle> {
-    bars.iter().map(|bar| (*bar).clone()).collect()
-}
-
-fn squeezed_before(bars: &[&Candle], offset: Window) -> Result<Holds, RuleShortfall> {
-    let end = bars
-        .len()
-        .checked_sub(offset.0)
-        .ok_or(RuleShortfall::InsufficientBars)?;
-    let upto = bars.get(..end).ok_or(RuleShortfall::InsufficientBars)?;
-    let long = tail(upto, Window(SQUEEZE_LONG.0.saturating_add(1)))?;
-    let short = tail(upto, Window(SQUEEZE_SHORT.0.saturating_add(1)))?;
-    match compare_return_variances(&owned(short), &owned(long), Ratio::new(Decimal::new(64, 2))) {
-        Ok(VarianceOrder::ShortBelowScaledLong) => Ok(Holds::Yes),
-        Ok(VarianceOrder::NotBelow) => Ok(Holds::No),
-        Err(_error) => Err(RuleShortfall::Arithmetic),
+fn squeeze_breakout(bars: &[Bar]) -> Result<Holds, RuleShortfall> {
+    let window = span(bars, SQUEEZE_SPAN)?;
+    let squeezed = (0..SQUEEZE_DAYS.0).any(|offset| {
+        let upto = window
+            .all
+            .get(..window.all.len().saturating_sub(offset))
+            .unwrap_or(&[]);
+        squeezed_at(upto) == Holds::Yes
+    });
+    let prior_high = window
+        .all
+        .iter()
+        .rev()
+        .skip(1)
+        .take(BREAKOUT.0)
+        .map(|bar| bar.high)
+        .fold(zero(), larger);
+    if squeezed && above(window.last.close, prior_high) == Holds::Yes {
+        Ok(Holds::Yes)
+    } else {
+        Ok(Holds::No)
     }
 }
 
-fn squeeze_breakout(bars: &[&Candle]) -> Result<Holds, RuleShortfall> {
-    let needed = SQUEEZE_LONG.0.saturating_add(SQUEEZE_DAYS.0);
-    tail(bars, Window(needed))?;
-    let mut squeezed = Holds::No;
-    for offset in 0..SQUEEZE_DAYS.0 {
-        if squeezed_before(bars, Window(offset))? == Holds::Yes {
-            squeezed = Holds::Yes;
-        }
-    }
-    let recent = tail(bars, Window(BREAKOUT.0.saturating_add(1)))?;
-    let prior = recent
-        .get(..BREAKOUT.0)
-        .ok_or(RuleShortfall::InsufficientBars)?;
-    let prior_high = maximum(prior.iter().map(|bar| high(bar)))?;
-    let broke = above(close(last(bars)?), prior_high);
-    Ok(match (squeezed, broke) {
-        (Holds::Yes, Holds::Yes) => Holds::Yes,
-        (Holds::Yes | Holds::No, Holds::No) | (Holds::No, Holds::Yes) => Holds::No,
-    })
-}
-
-fn risk_window_start(judged_at: Timestamp) -> Result<Timestamp, RuleShortfall> {
-    let mut start = judged_at;
-    for _ in 0..RISK_DAYS.0 {
-        start = start
-            .checked_sub(TimeSpan::DAY)
-            .map_err(|_error| RuleShortfall::Arithmetic)?;
-    }
-    Ok(start)
-}
-
-fn no_risk_disclosure(
-    disclosures: &[RiskDisclosureFact],
-    judged_at: Timestamp,
-) -> Result<Holds, RuleShortfall> {
-    let start = risk_window_start(judged_at)?;
+fn no_risk_disclosure(disclosures: &[RiskDisclosureFact], judged_at: Timestamp) -> Holds {
+    let start = TimeSpan::try_new(SpanSeconds::new(RISK_SECONDS.0), Nanosecond::new(0))
+        .ok()
+        .and_then(|span| judged_at.checked_sub(span).ok());
     let risky = disclosures.iter().any(|fact| {
-        start <= fact.filed_at
+        start.is_none_or(|from| from <= fact.filed_at)
             && fact.filed_at <= judged_at
             && grade_disclosure(&fact.title, DisclosureRevision::Original)
                 == DisclosureGrade::Urgent
     });
-    if risky { Ok(Holds::No) } else { Ok(Holds::Yes) }
+    if risky { Holds::No } else { Holds::Yes }
 }
 
-fn volume_outcome(bars: &[&Candle]) -> VolumeOutcome {
-    let volumes = |window| -> Result<Amount, RuleShortfall> {
-        let recent = tail(bars, window)?;
-        total(
-            recent
-                .iter()
-                .map(|bar| Amount::new(bar.values().volume().as_decimal())),
-        )
-    };
-    let compared = (|| -> Result<Holds, RuleShortfall> {
-        let short = times(volumes(VOLUME_SHORT)?, count(VOLUME_LONG)?)?;
-        let long = times(times(volumes(VOLUME_LONG)?, count(VOLUME_SHORT)?)?, three())?;
-        Ok(above(short, long))
-    })();
-    match compared {
-        Ok(Holds::Yes) => VolumeOutcome::Spike,
-        Ok(Holds::No) => VolumeOutcome::Normal,
+fn volume_outcome(bars: &[Bar]) -> VolumeOutcome {
+    match span(bars, VOLUME_LONG) {
+        Ok(window) => {
+            let short = scaled(
+                sum(last_n(window.all, VOLUME_SHORT), volume_of),
+                VOLUME_LONG,
+            );
+            let long = times(scaled(sum(window.all, volume_of), VOLUME_SHORT), three());
+            match above(short, long) {
+                Holds::Yes => VolumeOutcome::Spike,
+                Holds::No => VolumeOutcome::Normal,
+            }
+        }
         Err(shortfall) => VolumeOutcome::Undetermined(shortfall),
     }
 }
@@ -451,25 +506,26 @@ fn undetermined_report(shortfall: RuleShortfall) -> BuyRuleReport {
 
 #[must_use]
 pub fn assess_buy_rule(inputs: &BuyRuleInputs<'_>) -> BuyRuleReport {
-    let bars = match settled(inputs.bars) {
+    let series = match settled(inputs.bars) {
         Ok(found) => found,
         Err(shortfall) => return undetermined_report(shortfall),
     };
+    let bars = &series.bars;
     let benchmark = settled(inputs.benchmark);
     let checks = BuyConditionKind::ALL
         .iter()
         .map(|kind| {
             let result = match kind {
-                BuyConditionKind::CloseAboveLongAverage => close_above_long_average(&bars),
-                BuyConditionKind::ShortAverageAboveLong => short_average_above_long(&bars),
-                BuyConditionKind::NearYearHigh => near_year_high(&bars),
+                BuyConditionKind::CloseAboveLongAverage => close_above_long_average(bars),
+                BuyConditionKind::ShortAverageAboveLong => short_average_above_long(bars),
+                BuyConditionKind::NearYearHigh => near_year_high(bars),
                 BuyConditionKind::IndexOutperformance => match &benchmark {
-                    Ok(index) => index_outperformance(&bars, index),
+                    Ok(index) => index_outperformance(bars, &index.bars),
                     Err(_shortfall) => Err(RuleShortfall::MissingBenchmark),
                 },
-                BuyConditionKind::SqueezeBreakout => squeeze_breakout(&bars),
+                BuyConditionKind::SqueezeBreakout => squeeze_breakout(bars),
                 BuyConditionKind::NoRiskDisclosure => {
-                    no_risk_disclosure(inputs.disclosures, inputs.judged_at)
+                    Ok(no_risk_disclosure(inputs.disclosures, inputs.judged_at))
                 }
             };
             ConditionCheck {
@@ -480,7 +536,33 @@ pub fn assess_buy_rule(inputs: &BuyRuleInputs<'_>) -> BuyRuleReport {
         .collect();
     BuyRuleReport {
         checks,
-        volume: volume_outcome(&bars),
+        volume: volume_outcome(bars),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BenchmarkFreshness {
+    Current,
+    Outdated,
+}
+
+#[must_use]
+pub fn latest_settled_date(candles: &[Candle]) -> Option<CalendarDate> {
+    candles
+        .iter()
+        .filter(|candle| {
+            candle.time().period() == CandlePeriod::Daily
+                && candle.status() == CandleStatus::Finalized
+        })
+        .map(|candle| candle.time().date())
+        .max()
+}
+
+#[must_use]
+pub fn benchmark_freshness(fetched_for: CalendarDate, bars: &[Candle]) -> BenchmarkFreshness {
+    match latest_settled_date(bars) {
+        Some(latest) if latest > fetched_for => BenchmarkFreshness::Outdated,
+        Some(_) | None => BenchmarkFreshness::Current,
     }
 }
 
@@ -511,53 +593,43 @@ pub struct HoldingEntry {
     pub price: Price,
 }
 
-fn distance(left: Amount, right: Amount) -> Result<Amount, RuleShortfall> {
-    minus(left, right).map(|value| Amount::new(value.as_decimal().abs()))
+fn distance(left: Amount, right: Amount) -> Amount {
+    Amount::new(minus(left, right).as_decimal().abs())
 }
 
-fn true_range(previous: &Candle, current: &Candle) -> Result<Amount, RuleShortfall> {
-    let span = minus(high(current), low(current))?;
-    let up = distance(high(current), close(previous))?;
-    let down = distance(low(current), close(previous))?;
-    maximum([span, up, down].into_iter())
+fn true_range(previous: &Bar, current: &Bar) -> Amount {
+    larger(
+        minus(current.high, current.low),
+        larger(
+            distance(current.high, previous.close),
+            distance(current.low, previous.close),
+        ),
+    )
 }
 
-fn range_total(bars: &[&Candle]) -> Result<Amount, RuleShortfall> {
-    let window = tail(bars, Window(ATR.0.saturating_add(1)))?;
-    let ranges = window
-        .array_windows::<2>()
-        .map(|[previous, current]| true_range(previous, current))
-        .collect::<Result<Vec<Amount>, RuleShortfall>>()?;
-    total(ranges.into_iter())
-}
-
-fn stop_line(peak: Amount, ranges: Amount) -> Result<Amount, RuleShortfall> {
-    let width = times(ranges, three())?;
-    let scaled = minus(times(peak, count(ATR)?)?, width)?;
-    match divide(scaled, count(ATR)?) {
-        Ok(RatioQuotient::Exact(value)) => Ok(Amount::new(value.as_decimal())),
-        Ok(RatioQuotient::Approximate(value)) => Ok(Amount::new(value.as_decimal())),
-        Err(_error) => Err(RuleShortfall::Arithmetic),
-    }
-}
-
-fn trailing(bars: &[&Candle], entry: &HoldingEntry) -> Result<TrailingStopOutcome, RuleShortfall> {
+fn trailing(series: &Series, entry: &HoldingEntry) -> Result<TrailingStopOutcome, RuleShortfall> {
     let currency = entry.price.as_money().currency();
-    if bars.iter().any(|bar| bar.values().currency() != currency) {
+    if series.currency.is_some_and(|found| found != currency) {
         return Err(RuleShortfall::CurrencyMismatch);
     }
-    let latest = last(bars)?;
-    let ranges = range_total(bars)?;
-    let peak = maximum(
-        bars.iter()
-            .filter(|bar| bar.time().date() >= entry.date)
-            .map(|bar| close(bar))
-            .chain(std::iter::once(level(entry.price))),
-    )?;
-    let scaled_close = times(close(latest), count(ATR)?)?;
-    let scaled_line = minus(times(peak, count(ATR)?)?, times(ranges, three())?)?;
-    let line = TrailingStopLine(Money::new(stop_line(peak, ranges)?, currency));
-    match above(scaled_line, scaled_close) {
+    let window = span(&series.bars, ATR_SPAN)?;
+    let ranges = window
+        .all
+        .array_windows::<2>()
+        .map(|[previous, current]| true_range(previous, current))
+        .fold(zero(), plus);
+    let peak = series
+        .bars
+        .iter()
+        .filter(|bar| bar.date >= entry.date)
+        .map(|bar| bar.close)
+        .fold(level(entry.price), larger);
+    let scaled_line = minus(scaled(peak, ATR), times(ranges, three()));
+    let line = TrailingStopLine(Money::new(
+        quotient_or(scaled_line, count(ATR), zero()),
+        currency,
+    ));
+    match above(scaled_line, scaled(window.last.close, ATR)) {
         Holds::Yes => Ok(TrailingStopOutcome::Breached(line)),
         Holds::No => Ok(TrailingStopOutcome::Holding(line)),
     }
@@ -565,7 +637,7 @@ fn trailing(bars: &[&Candle], entry: &HoldingEntry) -> Result<TrailingStopOutcom
 
 #[must_use]
 pub fn assess_trailing_stop(candles: &[Candle], entry: &HoldingEntry) -> TrailingStopOutcome {
-    match settled(candles).and_then(|bars| trailing(&bars, entry)) {
+    match settled(candles).and_then(|series| trailing(&series, entry)) {
         Ok(outcome) => outcome,
         Err(shortfall) => TrailingStopOutcome::Undetermined(shortfall),
     }
@@ -588,32 +660,29 @@ enum Position {
     Open(CalendarDate, Amount),
 }
 
-fn step(position: Position, row: &Transaction) -> Option<Position> {
+fn step(position: Position, row: &Transaction) -> Position {
     let data = row.data();
     let quantity = Amount::new(
         data.quantity
             .map_or(Decimal::ZERO, |value| value.as_decimal()),
     );
-    let zero = Amount::new(Decimal::ZERO);
     match (&data.kind, position) {
         (TransactionKind::Buy | TransactionKind::SecuritiesTransferIn, Position::Flat) => {
-            Some(Position::Open(trade_date(row), quantity))
+            Position::Open(trade_date(row), quantity)
         }
         (
             TransactionKind::Buy | TransactionKind::SecuritiesTransferIn,
             Position::Open(opened, held),
-        ) => add(held, quantity)
-            .ok()
-            .map(|sum| Position::Open(opened, sum)),
+        ) => Position::Open(opened, plus(held, quantity)),
         (
             TransactionKind::Sell | TransactionKind::SecuritiesTransferOut,
             Position::Open(opened, held),
         ) => {
-            let left = subtract(held, quantity).ok()?;
-            if left.as_decimal() <= zero.as_decimal() {
-                Some(Position::Flat)
+            let left = minus(held, quantity);
+            if left.as_decimal() <= Decimal::ZERO {
+                Position::Flat
             } else {
-                Some(Position::Open(opened, left))
+                Position::Open(opened, left)
             }
         }
         (TransactionKind::Sell | TransactionKind::SecuritiesTransferOut, Position::Flat)
@@ -627,7 +696,7 @@ fn step(position: Position, row: &Transaction) -> Option<Position> {
             | TransactionKind::Fee
             | TransactionKind::Unknown(_),
             Position::Flat | Position::Open(..),
-        ) => Some(position),
+        ) => position,
     }
 }
 
@@ -645,8 +714,7 @@ pub fn holding_entry<'rows, Rows: Iterator<Item = &'rows Transaction>>(
         })
         .collect();
     rows.sort_by_key(|row| trade_date(row));
-    let position = rows.into_iter().try_fold(Position::Flat, step)?;
-    match position {
+    match rows.into_iter().fold(Position::Flat, step) {
         Position::Open(date, _held) => Some(HoldingEntry { date, price }),
         Position::Flat => None,
     }
@@ -654,16 +722,18 @@ pub fn holding_entry<'rows, Rows: Iterator<Item = &'rows Transaction>>(
 
 #[must_use]
 pub fn estimated_entry(candles: &[Candle], price: Price) -> Option<HoldingEntry> {
-    let bars = settled(candles).ok()?;
     let paid = level(price).as_decimal();
-    let crossed = bars
+    let series = settled(candles).ok()?;
+    series
+        .bars
         .iter()
         .rev()
-        .find(|bar| low(bar).as_decimal() <= paid && paid <= high(bar).as_decimal());
-    crossed.or_else(|| bars.first()).map(|bar| HoldingEntry {
-        date: bar.time().date(),
-        price,
-    })
+        .find(|bar| bar.low.as_decimal() <= paid && paid <= bar.high.as_decimal())
+        .or_else(|| series.bars.first())
+        .map(|bar| HoldingEntry {
+            date: bar.date,
+            price,
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

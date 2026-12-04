@@ -624,3 +624,253 @@ fn after_close_judgments_see_the_local_trading_day_bar_that_a_utc_key_would_hide
         );
     }
 }
+
+fn candle_in(day: usize, close: &str, currency: Currency) -> Candle {
+    let index = i64::try_from(day).expect("일");
+    Candle::try_new(
+        InstrumentId::try_new("sample").expect("종목"),
+        CandleTime::try_new(at(index), CandlePeriod::Daily).expect("시각"),
+        PriceAdjustment::Adjusted(AdjustmentBasis::new(at(900))),
+        Ohlcv::try_new(
+            price(close, currency),
+            price(close, currency),
+            price(close, currency),
+            price(close, currency),
+            quantity("1"),
+        )
+        .expect("OHLC"),
+        CandleObservation::new(at(900), CandleStatus::Finalized),
+    )
+    .expect("봉")
+}
+
+fn report_of(bars: &[Candle], benchmark: &[Candle]) -> super::BuyRuleReport {
+    assess_buy_rule(&BuyRuleInputs {
+        bars,
+        benchmark,
+        disclosures: &[],
+        judged_at: at(900),
+    })
+}
+
+fn every_condition(bars: &[Candle], shortfall: RuleShortfall) {
+    let report = report_of(bars, bars);
+    assert!(
+        report
+            .checks()
+            .iter()
+            .all(|check| check.outcome() == ConditionOutcome::Undetermined(shortfall))
+    );
+    assert_eq!(report.volume(), VolumeOutcome::Undetermined(shortfall));
+    assert_eq!(report.verdict(), BuyRuleVerdict::Unmet);
+}
+
+#[test]
+fn unusable_bars_leave_every_condition_undetermined() {
+    every_condition(
+        &[candle(1, flat("100")), candle(0, flat("100"))],
+        RuleShortfall::UnorderedBars,
+    );
+    every_condition(
+        &[candle(0, flat("100")), candle(0, flat("100"))],
+        RuleShortfall::UnorderedBars,
+    );
+    every_condition(
+        &[
+            candle_in(0, "100", Currency::Krw),
+            candle_in(1, "100", Currency::Usd),
+        ],
+        RuleShortfall::CurrencyMismatch,
+    );
+    every_condition(
+        &series(&[flat("1"), flat("101")]),
+        RuleShortfall::ImplausibleBars,
+    );
+    every_condition(
+        &series(&[flat("101"), flat("1")]),
+        RuleShortfall::ImplausibleBars,
+    );
+    every_condition(
+        &series(&[flat("100"), flat("2000000000000")]),
+        RuleShortfall::ImplausibleBars,
+    );
+    every_condition(
+        &series(&[
+            flat("100"),
+            Bar {
+                volume: "2000000000000000",
+                ..flat("100")
+            },
+        ]),
+        RuleShortfall::ImplausibleBars,
+    );
+    let steady = series(&[flat("1"), flat("100")]);
+    assert_ne!(
+        report_of(&steady, &steady).volume(),
+        VolumeOutcome::Undetermined(RuleShortfall::ImplausibleBars)
+    );
+    assert_eq!(
+        report_of(&[], &[]).volume(),
+        VolumeOutcome::Undetermined(RuleShortfall::InsufficientBars)
+    );
+}
+
+#[test]
+fn unusable_index_series_leaves_only_the_index_condition_undetermined() {
+    let stock = series(&vec![flat("100"); 21]);
+    let unordered = [candle(1, flat("100")), candle(0, flat("100"))];
+    assert_eq!(
+        index_check(&stock, &unordered),
+        ConditionOutcome::Undetermined(RuleShortfall::MissingBenchmark)
+    );
+    assert_eq!(
+        index_check(&stock, &[]),
+        ConditionOutcome::Undetermined(RuleShortfall::MissingBenchmark)
+    );
+    let short_index: Vec<Candle> = (1_usize..21_usize)
+        .map(|day| candle(day, flat("100")))
+        .collect();
+    assert_eq!(
+        index_check(&stock, &short_index),
+        ConditionOutcome::Undetermined(RuleShortfall::MissingBenchmark)
+    );
+    let late_stock: Vec<Candle> = (5_usize..21_usize)
+        .map(|day| candle(day, flat("100")))
+        .collect();
+    assert_eq!(
+        index_check(&late_stock, &stock),
+        ConditionOutcome::Undetermined(RuleShortfall::InsufficientBars)
+    );
+    assert_eq!(
+        report_of(&stock, &unordered)
+            .checks()
+            .iter()
+            .find(|check| check.kind() == BuyConditionKind::CloseAboveLongAverage)
+            .expect("조건")
+            .outcome(),
+        ConditionOutcome::Undetermined(RuleShortfall::InsufficientBars)
+    );
+}
+
+#[test]
+fn every_met_condition_without_a_volume_spike_is_met() {
+    let checks = |outcome: ConditionOutcome| {
+        BuyConditionKind::ALL
+            .iter()
+            .map(|kind| super::ConditionCheck {
+                kind: *kind,
+                outcome,
+            })
+            .collect::<Vec<_>>()
+    };
+    let met = super::BuyRuleReport {
+        checks: checks(ConditionOutcome::Met),
+        volume: VolumeOutcome::Normal,
+    };
+    assert_eq!(met.verdict(), BuyRuleVerdict::Met);
+    assert_eq!(met.met_conditions(), BuyConditionKind::ALL.to_vec());
+    let spiked = super::BuyRuleReport {
+        checks: checks(ConditionOutcome::Met),
+        volume: VolumeOutcome::Spike,
+    };
+    assert_eq!(spiked.verdict(), BuyRuleVerdict::Unmet);
+    let unmet = super::BuyRuleReport {
+        checks: checks(ConditionOutcome::Unmet),
+        volume: VolumeOutcome::Normal,
+    };
+    assert_eq!(unmet.verdict(), BuyRuleVerdict::Unmet);
+    assert_eq!(unmet.met_conditions(), Vec::<BuyConditionKind>::new());
+}
+
+#[test]
+fn stop_judgement_follows_each_trailing_outcome() {
+    let report = super::BuyRuleReport {
+        checks: vec![],
+        volume: VolumeOutcome::Normal,
+    };
+    let cases = [
+        (
+            Some(TrailingStopOutcome::Breached(line("90"))),
+            super::StopJudgement::Breached(line("90")),
+        ),
+        (
+            Some(TrailingStopOutcome::Holding(line("95"))),
+            super::StopJudgement::Holding(line("95")),
+        ),
+        (
+            Some(TrailingStopOutcome::Undetermined(
+                RuleShortfall::InsufficientBars,
+            )),
+            super::StopJudgement::Unavailable,
+        ),
+        (None, super::StopJudgement::Unavailable),
+    ];
+    for (stop, expected) in cases {
+        assert_eq!(
+            super::RuleJudgement::from_reports(&report, stop).stop(),
+            &expected
+        );
+    }
+}
+
+#[test]
+fn stop_line_in_another_currency_is_undetermined() {
+    let candles = series(&vec![flat("100"); 15]);
+    let entry = HoldingEntry {
+        date: candles.first().expect("첫 봉").time().date(),
+        price: price("100", Currency::Usd),
+    };
+    assert_eq!(
+        assess_trailing_stop(&candles, &entry),
+        TrailingStopOutcome::Undetermined(RuleShortfall::CurrencyMismatch)
+    );
+    assert_eq!(
+        assess_trailing_stop(&[candle(1, flat("100")), candle(0, flat("100"))], &entry),
+        TrailingStopOutcome::Undetermined(RuleShortfall::UnorderedBars)
+    );
+}
+
+fn us_row(kind: TransactionKind, day: u8, traded_at: Option<crate::Timestamp>) -> Transaction {
+    let mut data = row(kind, day, "1").data().clone();
+    data.market = Market::Us;
+    data.transaction_time = traded_at;
+    Transaction::try_new(data).expect("거래")
+}
+
+#[test]
+fn us_entry_date_uses_the_new_york_trading_day_of_the_fill() {
+    let symbol = Symbol::try_new("005930").expect("종목");
+    let filled_at = utc_at(400, 3_600);
+    let rows = [
+        us_row(TransactionKind::Dividend, 1, None),
+        us_row(TransactionKind::Sell, 1, None),
+        us_row(TransactionKind::Buy, 20, Some(filled_at)),
+    ];
+    let entry = holding_entry(
+        rows.iter(),
+        (&Market::Us, &symbol),
+        price("100", Currency::Usd),
+    )
+    .expect("보유");
+    assert_eq!(entry.date, utc_at(399, 0).offset_calendar_date());
+    assert_ne!(entry.date, filled_at.offset_calendar_date());
+    assert_eq!(
+        holding_entry(
+            rows.iter(),
+            (&Market::Kr, &symbol),
+            price("100", Currency::Usd)
+        ),
+        None
+    );
+}
+
+#[test]
+fn unordered_bars_give_no_estimated_entry() {
+    assert_eq!(
+        estimated_entry(
+            &[candle(1, flat("100")), candle(0, flat("100"))],
+            price("100", Currency::Krw)
+        ),
+        None
+    );
+}

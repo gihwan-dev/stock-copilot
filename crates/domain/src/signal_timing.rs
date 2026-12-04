@@ -34,26 +34,27 @@ impl<'facts> SignalTiming<'facts> {
         observed_at: Timestamp,
     ) -> Result<(), NoSignalReason> {
         let stale = NoSignalReason::Unavailable(SignalUnavailable::StaleHolding);
-        let calendar = self
+        let boundary = self
             .calendars
             .iter()
             .find(|calendar| &calendar.today().market() == market)
+            .and_then(|calendar| {
+                [
+                    calendar.previous_business_day(),
+                    calendar.today(),
+                    calendar.next_business_day(),
+                ]
+                .into_iter()
+                .flat_map(|row| row.sessions().iter())
+                .filter(|segment| segment.state() == crate::MarketState::RegularMarket)
+                .flat_map(|segment| {
+                    let interval = segment.session().interval();
+                    [interval.start(), interval.end()]
+                })
+                .filter(|edge| *edge <= self.now)
+                .max()
+            })
             .ok_or(NoSignalReason::Unavailable(SignalUnavailable::Calendar))?;
-        let boundary = [
-            calendar.previous_business_day(),
-            calendar.today(),
-            calendar.next_business_day(),
-        ]
-        .into_iter()
-        .flat_map(|row| row.sessions().iter())
-        .filter(|segment| segment.state() == crate::MarketState::RegularMarket)
-        .flat_map(|segment| {
-            let interval = segment.session().interval();
-            [interval.start(), interval.end()]
-        })
-        .filter(|edge| *edge <= self.now)
-        .max()
-        .ok_or(NoSignalReason::Unavailable(SignalUnavailable::Calendar))?;
         if observed_at < boundary || observed_at > self.now {
             return Err(stale);
         }

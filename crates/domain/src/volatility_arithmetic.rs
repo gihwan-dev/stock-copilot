@@ -41,51 +41,27 @@ struct Statistic(Decimal);
 #[derive(Debug, Clone, Copy)]
 struct IterationLimit(u16);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum VarianceOrder {
-    ShortBelowScaledLong,
-    NotBelow,
+pub(crate) fn saturating_sum(left: crate::Amount, right: crate::Amount) -> crate::Amount {
+    crate::Amount::new(left.as_decimal().saturating_add(right.as_decimal()))
 }
 
-pub(crate) fn compare_return_variances(
-    short: &[Candle],
-    long: &[Candle],
-    factor: crate::Ratio,
-) -> Result<VarianceOrder, VolatilityError> {
-    let short_variance = return_variance(short)?;
-    let long_variance = return_variance(long)?;
-    if long_variance.0 <= Decimal::ZERO {
-        return Ok(VarianceOrder::NotBelow);
-    }
-    let scaled = long_variance
-        .0
-        .checked_mul(factor.as_decimal())
-        .ok_or(VolatilityError::Arithmetic)?;
-    if short_variance.0 < scaled {
-        Ok(VarianceOrder::ShortBelowScaledLong)
-    } else {
-        Ok(VarianceOrder::NotBelow)
-    }
+pub(crate) fn saturating_difference(left: crate::Amount, right: crate::Amount) -> crate::Amount {
+    crate::Amount::new(left.as_decimal().saturating_sub(right.as_decimal()))
 }
 
-fn return_variance(candles: &[Candle]) -> Result<Statistic, VolatilityError> {
-    candles
-        .iter()
-        .zip(candles.iter().skip(1))
-        .map(|(previous, current)| {
-            current
-                .values()
-                .close()
-                .as_money()
-                .amount()
-                .as_decimal()
-                .checked_div(previous.values().close().as_money().amount().as_decimal())
-                .and_then(|quotient| quotient.checked_sub(Decimal::ONE))
-                .map(Statistic)
-        })
-        .collect::<Option<Vec<_>>>()
-        .and_then(|values| sample_variance(&values))
-        .ok_or(VolatilityError::Arithmetic)
+pub(crate) fn saturating_product(left: crate::Amount, right: crate::Amount) -> crate::Amount {
+    crate::Amount::new(left.as_decimal().saturating_mul(right.as_decimal()))
+}
+
+pub(crate) fn quotient_or(
+    numerator: crate::Amount,
+    denominator: crate::Amount,
+    fallback: crate::Amount,
+) -> crate::Amount {
+    numerator
+        .as_decimal()
+        .checked_div(denominator.as_decimal())
+        .map_or(fallback, crate::Amount::new)
 }
 
 pub(crate) fn calculate(candles: &[Candle]) -> Result<DailyVolatility, VolatilityError> {

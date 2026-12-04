@@ -303,23 +303,7 @@ impl HistoricalSignal {
     }
     #[must_use]
     pub fn rule(&self) -> crate::SignalRule {
-        match self.basis().clone() {
-            crate::SignalBasis::Probability => crate::SignalRule::Probability,
-            crate::SignalBasis::Conditions(met) => {
-                crate::SignalRule::Conditions(crate::RuleJudgement::from_parts(
-                    crate::BuyRuleVerdict::Met,
-                    met,
-                    crate::StopJudgement::Unavailable,
-                ))
-            }
-            crate::SignalBasis::TrailingStop(line) => {
-                crate::SignalRule::Conditions(crate::RuleJudgement::from_parts(
-                    crate::BuyRuleVerdict::Unmet,
-                    Vec::new(),
-                    crate::StopJudgement::Breached(line),
-                ))
-            }
-        }
+        self.basis().rule()
     }
 }
 
@@ -498,10 +482,8 @@ impl StoredSignalEvidence {
     pub fn verify_same_as(&self, other: &Self) -> Result<(), SignalRestoreError> {
         check_signal_evidence_match(&self.evidence, &other.evidence)?;
         check_signal_evidence_match(&self.original, &other.original)?;
-        if self.rule != other.rule {
-            return Err(SignalRestoreError::ChangedSignal);
-        }
-        if self.expected != other.expected
+        if self.rule != other.rule
+            || self.expected != other.expected
             || display_offset(&self.expected) != display_offset(&other.expected)
         {
             return Err(SignalRestoreError::ChangedSignal);
