@@ -25,6 +25,7 @@ pub enum BriefingFailure {
     RateLimited,
     EmptyResult,
     PromptRejected,
+    FormatRejected,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,19 +85,19 @@ pub struct BriefingRunReport {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CollectionStep {
+pub(crate) enum CollectionStep {
     Collect,
     AnalysisOnly,
 }
 
-const fn collection_step(kind: BriefingKind) -> CollectionStep {
+pub(crate) const fn collection_step(kind: BriefingKind) -> CollectionStep {
     match kind {
         BriefingKind::Morning | BriefingKind::PreUsMarket => CollectionStep::Collect,
         BriefingKind::ClosingReview => CollectionStep::AnalysisOnly,
     }
 }
 
-const fn purpose(kind: BriefingKind) -> RunPurpose {
+pub(crate) const fn purpose(kind: BriefingKind) -> RunPurpose {
     match kind {
         BriefingKind::Morning => RunPurpose::MorningBriefing,
         BriefingKind::ClosingReview => RunPurpose::ClosingReview,
@@ -105,16 +106,18 @@ const fn purpose(kind: BriefingKind) -> RunPurpose {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RunPhase {
+pub(crate) enum RunPhase {
     Collect,
     Analysis,
+    Retry,
 }
 
-fn run_id(kind: BriefingKind, now: Timestamp, run_phase: RunPhase) -> Option<AiRunId> {
+pub(crate) fn run_id(kind: BriefingKind, now: Timestamp, run_phase: RunPhase) -> Option<AiRunId> {
     let seconds = *now.utc_seconds().as_i64();
     let phase = match run_phase {
         RunPhase::Collect => "collect",
         RunPhase::Analysis => "analysis",
+        RunPhase::Retry => "retry",
     };
     let code = match kind {
         BriefingKind::Morning => "morning",

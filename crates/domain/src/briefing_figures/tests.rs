@@ -1,4 +1,7 @@
-use super::{BriefingPosition, DailyBasis, FigureGap, TotalScope, briefing_figures, daily_basis};
+use super::{
+    BriefingPosition, DailyBasis, FigureGap, TotalScope, briefing_figures, daily_basis,
+    within_a_day,
+};
 use crate::{
     AcquisitionPrice, Amount, BriefingRate, ConfirmedCause, Currency, DailyProfitLoss,
     ExRightsNotice, FxPair, FxRate, FxRateKind, FxSource, Holding, HoldingObservation,
@@ -573,6 +576,17 @@ fn the_previous_trading_day_counts_across_a_long_holiday() {
 }
 
 #[test]
+fn a_calendar_left_from_an_earlier_day_does_not_pass_its_close_as_current() {
+    let kept = calendar(trading_day(9), trading_day(10), trading_day(11));
+    let edge = 10_i64.saturating_mul(DAY) + CLOSE + DAY;
+    assert_eq!(basis_at(edge, edge, Some(&kept)), DailyBasis::Current);
+    assert_eq!(
+        basis_at(edge + 1, edge + 1, Some(&kept)),
+        DailyBasis::MarketClosed
+    );
+}
+
+#[test]
 fn a_calendar_without_any_started_regular_session_is_closed() {
     let future = calendar(closed_day(8), closed_day(10), trading_day(12));
     let now = 10_i64.saturating_mul(DAY) + 3_600;
@@ -610,4 +624,21 @@ fn stale_or_closed_positions_keep_weight_but_lose_daily_figures() {
         assert_eq!(samsung.contribution(), Ok(known("-0.006")));
         assert_eq!(figures.total_daily(), Err(gap));
     }
+}
+
+#[test]
+fn a_session_end_later_than_now_is_not_read_as_a_finished_session() {
+    assert_eq!(
+        within_a_day(time(100), time(99)),
+        DailyBasis::SessionUnknown
+    );
+    assert_eq!(within_a_day(time(100), time(100)), DailyBasis::Current);
+    assert_eq!(
+        within_a_day(time(100), time(100 + 86_400)),
+        DailyBasis::Current
+    );
+    assert_eq!(
+        within_a_day(time(100), time(101 + 86_400)),
+        DailyBasis::MarketClosed
+    );
 }

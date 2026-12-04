@@ -2354,6 +2354,9 @@ fn build_claude(
     )?
     .with_host_environment(setup.host_env.clone())
     .with_collection_json_schema(String::from(ai_claude_code::WEB_COLLECTION_JSON_SCHEMA))
+    .with_briefing_json_schema(String::from(
+        src_tauri::platform::briefing_reply::BRIEFING_REPLY_JSON_SCHEMA,
+    ))
     .with_config_dir_slot(config_dir.clone());
     let config = match (setup.sandbox.take(), setup.cli_projects_dir.take()) {
         (Some(layer), None) => base.with_sandbox(layer),

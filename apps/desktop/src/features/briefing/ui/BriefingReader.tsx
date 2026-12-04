@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 import {
   Badge,
+  DataText,
   Disclosure,
   Inline,
   Markdown,
@@ -15,6 +16,24 @@ import { briefingText } from "../messages";
 import type { BriefingActivity } from "../model/activity";
 import { linkVerdict } from "../model/briefings";
 import { Sources } from "./BriefingSources";
+
+type DigestOutcome = Extract<
+  BriefingSummary["outcome"],
+  { readonly kind: "digest" }
+>;
+
+const Glance = (props: {
+  readonly digest: DigestOutcome["digest"];
+}): ReactElement => (
+  <Stack gap="space-2">
+    {props.digest.entries.map((entry): ReactElement => (
+      <Inline key={entry.symbol} gap="space-2" align="center" wrap="wrap">
+        <DataText value={entry.name} variant="emphasis" />
+        <DataText value={entry.summary} variant="body-sm" />
+      </Inline>
+    ))}
+  </Stack>
+);
 
 export const Body = (props: {
   readonly briefing: BriefingSummary;
@@ -61,6 +80,8 @@ export const Body = (props: {
         </Stack>
       );
     }
+    case "digest":
+      return <Glance digest={outcome.digest} />;
     case "failed":
       return (
         <Stack gap="space-1">

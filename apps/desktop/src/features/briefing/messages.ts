@@ -31,6 +31,9 @@ const catalog = {
   },
   empty: { ko: "AI가 빈 답을 돌려줘 건너뛰었어요." as UiText },
   rejected: { ko: "브리핑 요청을 만들지 못해 건너뛰었어요." as UiText },
+  format: {
+    ko: "AI 답이 정해진 형식과 달라 건너뛰었어요. 다음 예약 시각에 다시 만들어요." as UiText,
+  },
   loadingTitle: { ko: "브리핑을 불러오는 중이에요" as UiText },
   emptyTitle: { ko: "아직 브리핑이 없어요" as UiText },
   emptyBody: {

@@ -59,6 +59,7 @@ pub struct ClaudeCodeConfig {
     mcp_config_path: Option<PathBuf>,
     mcp_token: Option<SecretValue>,
     collection_json_schema: Option<String>,
+    briefing_json_schema: Option<String>,
     model_defaults: ModelDefaults,
     cli_projects_dir: Option<PathBuf>,
     sandbox: Option<crate::sandbox::SandboxLayer>,
@@ -112,6 +113,7 @@ impl ClaudeCodeConfig {
             mcp_config_path: None,
             mcp_token: None,
             collection_json_schema: None,
+            briefing_json_schema: None,
             model_defaults: ModelDefaults::new(highest, fast),
             cli_projects_dir: None,
             sandbox: None,
@@ -192,6 +194,21 @@ impl ClaudeCodeConfig {
     }
 
     #[must_use]
+    pub fn with_briefing_json_schema(mut self, schema: String) -> Self {
+        self.briefing_json_schema = Some(schema);
+        self
+    }
+
+    fn briefing_schema_for(&self, spec: &RunSpec) -> Option<&str> {
+        match (spec.kind(), spec.reply_shape()) {
+            (RunKind::Analysis, application::ReplyShape::BriefingDigest) => {
+                self.briefing_json_schema.as_deref()
+            }
+            (RunKind::Analysis, application::ReplyShape::Free) | (RunKind::Collection, _) => None,
+        }
+    }
+
+    #[must_use]
     pub fn with_model_defaults(mut self, defaults: ModelDefaults) -> Self {
         self.model_defaults = defaults;
         self
@@ -261,7 +278,10 @@ impl ClaudeCodeConfig {
             host_env: self.host_env.as_ref(),
             mcp_token,
         };
-        let built = build_command_plan(&input)?;
+        let built = match self.briefing_schema_for(spec) {
+            Some(schema) => build_command_plan(&input)?.with_json_schema(schema)?,
+            None => build_command_plan(&input)?,
+        };
         let plan = match self.config_dir.get() {
             Some(dir) => built.with_config_dir(&dir),
             None => built,
@@ -466,6 +486,10 @@ impl ClaudeCodeProvider {
         Ok(ClaudeEventStream {
             rx,
             finished: StreamState::Open,
+            reply: match self.config.briefing_schema_for(spec) {
+                Some(_) => ReplyShape::Schema(String::new()),
+                None => ReplyShape::Streamed,
+            },
             structured_output: None,
             observations: Vec::new(),
             _cancel_guard: cancel_guard,
@@ -599,9 +623,17 @@ enum StreamState {
     Closed,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReplyShape {
+    Streamed,
+    Schema(String),
+    Delivered,
+}
+
 pub struct ClaudeEventStream {
     rx: mpsc::Receiver<ChannelMessage>,
     finished: StreamState,
+    reply: ReplyShape,
     structured_output: Option<serde_json::Value>,
     observations: Vec<application::SearchObservation>,
     _cancel_guard: ChildCancelGuard,
@@ -621,6 +653,26 @@ impl ClaudeEventStream {
     pub const fn structured_output(&self) -> Option<&serde_json::Value> {
         self.structured_output.as_ref()
     }
+
+    fn schema_reply(&mut self) -> Result<Option<AiEvent>, InformationError> {
+        let written = match &self.reply {
+            ReplyShape::Schema(written) => written.clone(),
+            ReplyShape::Streamed | ReplyShape::Delivered => return Ok(None),
+        };
+        self.reply = ReplyShape::Delivered;
+        let reply = match self.structured_output.as_ref() {
+            Some(value) => serde_json::to_string(value).map_err(|_error| {
+                InformationError::InvalidResponse(ResponseMismatch::Validation)
+            })?,
+            None => written,
+        };
+        if reply.is_empty() {
+            return Ok(None);
+        }
+        UntrustedText::try_new(&reply)
+            .map(|text| Some(AiEvent::TextDelta(text)))
+            .map_err(|_error| InformationError::InvalidResponse(ResponseMismatch::Validation))
+    }
 }
 
 impl AiEventStream for ClaudeEventStream {
@@ -633,6 +685,12 @@ impl AiEventStream for ClaudeEventStream {
                 return Ok(None);
             }
             match self.rx.recv().await {
+                Some(ChannelMessage::Event(AiEvent::TextDelta(text))) => match &mut self.reply {
+                    ReplyShape::Schema(written) => written.push_str(text.as_untrusted_str()),
+                    ReplyShape::Streamed | ReplyShape::Delivered => {
+                        return Ok(Some(AiEvent::TextDelta(text)));
+                    }
+                },
                 Some(ChannelMessage::Event(event)) => return Ok(Some(event)),
                 Some(ChannelMessage::Observations(items)) => {
                     self.observations.extend(
@@ -646,7 +704,7 @@ impl AiEventStream for ClaudeEventStream {
                 }
                 Some(ChannelMessage::Control(StreamItem::End)) | None => {
                     self.finished = StreamState::Closed;
-                    return Ok(None);
+                    return self.schema_reply();
                 }
                 Some(ChannelMessage::Control(StreamItem::Error(error))) => {
                     self.finished = StreamState::Closed;

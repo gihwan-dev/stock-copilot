@@ -343,8 +343,8 @@ pub use macro_series::{
 mod ai_request;
 pub use ai_request::{
     AiRunId, AnalysisPrompt, ChatHistory, ChatMessage, ChatRole, CollectionQuery, CollectionTopic,
-    ModelName, ModelSelection, PromptError, ReasoningEffort, RunInput, RunKind, RunPurpose,
-    RunSpec, StoredUserMessage, UserMessageId, Utilization,
+    ModelName, ModelSelection, PromptError, ReasoningEffort, ReplyShape, RunInput, RunKind,
+    RunPurpose, RunSpec, StoredUserMessage, UserMessageId, Utilization,
 };
 
 mod ai_job_record;
@@ -521,6 +521,20 @@ mod dashboard_research;
 pub use dashboard_research::{
     DashboardCache, DashboardCacheDocument, DashboardCacheKey, DashboardSubject,
     research_dashboard_subject,
+};
+mod briefing_reply;
+pub use briefing_reply::{
+    BriefingReply, BriefingReplyReader, EvidenceCount, EvidenceNumber, EvidenceNumberError,
+    MarketNote, ReplyCause, ReplyConflict, ReplyInstrument, ReplyRejection, check_reply,
+};
+mod briefing_material;
+pub use briefing_material::HoldingsBriefingMaterial;
+mod structured_briefing;
+pub use structured_briefing::{
+    BriefingEntry, BriefingEvidence, BriefingFiling, BriefingHolding, BriefingMaterial,
+    BriefingMaterialSource, EvidenceCoverage, MarketFigures, RunStructuredBriefing,
+    StructuredBriefing, StructuredBriefingOutcome, StructuredBriefingReport,
+    StructuredBriefingRepository, briefing_entries,
 };
 mod run_full_inspection;
 pub use briefing::{
