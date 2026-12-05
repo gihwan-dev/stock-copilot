@@ -46,12 +46,12 @@
         },
         {
           "name": "pnpm",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/tools.mjs pnpm"
         },
         {
           "name": "tools",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
           "with": {
             "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
@@ -59,33 +59,33 @@
         },
         {
           "name": "cargo-mutants",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/tools.mjs cargo-install"
         },
         {
           "name": "lefthook",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/tools.mjs lefthook"
         },
         {
           "name": "fetch",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/tools.mjs fetch"
         },
         {
           "name": "advisory db",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "just advisory-db-fetch"
         },
         {
           "name": "hooks",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "lefthook install"
         },
         {
           "name": "range",
           "id": "range",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/ci-range.mjs base",
           "env": {
             "EVENT_NAME": "${{ github.event_name }}",
@@ -98,12 +98,12 @@
         },
         {
           "name": "branch checkout",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/branch-checkout.mjs"
         },
         {
           "name": "just check",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "just base=\"$BASE\" check",
           "env": {
             "BASE": "${{ steps.range.outputs.base }}"

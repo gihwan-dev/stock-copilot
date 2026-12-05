@@ -131,7 +131,7 @@ const pushBranchFindings = (path, on, jobs, policy) => {
   }
   const applies =
     path === ".github/workflows/ci.yml"
-      ? "linux" in jobs || "macos" in jobs || "macos-branch" in jobs
+      ? "linux" in jobs || "macos" in jobs
       : path === MERGE_GATE_PATH
         ? "merge-gate" in jobs
         : "signatures" in jobs;
@@ -364,7 +364,7 @@ export const workflowFindings = (path, text, policy, toolSpec) => {
   const requiredConcurrency =
     (path === ".github/workflows/ci.yml" &&
       "macos" in jobs &&
-      ("macos-branch" in jobs || "linux" in jobs)) ||
+      "linux" in jobs) ||
     (path === MERGE_GATE_PATH && "merge-gate" in jobs);
   const found = [
     ...keyFindings(parsed, allowedKeys, policy.topKeys, "top"),

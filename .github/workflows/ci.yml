@@ -52,7 +52,7 @@
         },
         {
           "name": "pnpm",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/tools.mjs pnpm"
         },
         {
@@ -64,22 +64,22 @@
         },
         {
           "name": "cargo-mutants",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/tools.mjs cargo-install"
         },
         {
           "name": "lefthook",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/tools.mjs lefthook"
         },
         {
           "name": "fetch",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/tools.mjs fetch"
         },
         {
           "name": "advisory db",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "just advisory-db-fetch"
         },
         {
@@ -88,22 +88,22 @@
         },
         {
           "name": "container visual regression",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/visual.mjs"
         },
         {
           "name": "linux check",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "just linux-check"
         },
         {
           "name": "linux tests without network",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/linux/offline.mjs just linux-test"
         },
         {
           "name": "linux coverage without network",
-          "if": "steps.scope.outputs.heavy == 'yes'",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/linux/offline.mjs just coverage-check"
         }
       ]

@@ -159,7 +159,7 @@ if (
   );
   process.stdout.write(`${scope.note}\n`);
   process.stdout.write(`heavy=${scope.heavy}\n`);
-  if (process.env.GITHUB_OUTPUT !== undefined) {
+  if (scope.heavy === "no" && process.env.GITHUB_OUTPUT !== undefined) {
     appendFileSync(process.env.GITHUB_OUTPUT, `heavy=${scope.heavy}\n`);
   }
 }

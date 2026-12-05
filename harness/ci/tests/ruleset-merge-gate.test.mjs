@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -28,7 +28,7 @@ import { childEnvironment, gitIn, repoRoot, write } from "./signature-repo.mjs";
 
 const CI_PATH = ".github/workflows/ci.yml";
 const GATE_PATH = ".github/workflows/merge-gate.yml";
-const HEAVY = "steps.scope.outputs.heavy == 'yes'";
+const HEAVY = "steps.scope.outputs.heavy != 'no'";
 const SCOPE_STEP = {
   name: "scope",
   id: "scope",
@@ -369,24 +369,21 @@ test("실제 저장소에서 승인 기록 전용 커밋만 heavy=no를 출력�
   const fast = runScope(directory, approval);
   assert.equal(fast.output, "heavy=no\n");
   assert.match(fast.stdout, /승인 기록 전용 커밋/u);
-  assert.equal(
-    runScope(directory, approval, "refs/heads/master").output,
-    "heavy=yes\n",
-  );
+  assert.equal(runScope(directory, approval, "refs/heads/master").output, "");
 
   write(directory, "crates/domain/src/lib.rs", "pub fn two() {}\n");
   gitIn(directory, ["add", "-A"]);
   gitIn(directory, ["commit", "--quiet", "--amend", "-m", "mixed"]);
   const mixed = gitIn(directory, ["rev-parse", "HEAD"]);
   const full = runScope(directory, mixed);
-  assert.equal(full.output, "heavy=yes\n");
+  assert.equal(full.output, "");
   assert.match(full.stdout, /crates\/domain\/src\/lib\.rs/u);
 
   gitIn(directory, ["reset", "--quiet", "--hard", approval]);
   write(directory, APPROVALS_FILE, "approvals = [2]\n");
   gitIn(directory, ["commit", "--quiet", "-am", "second"]);
   const stacked = gitIn(directory, ["rev-parse", "HEAD"]);
-  assert.equal(runScope(directory, stacked).output, "heavy=yes\n");
+  assert.equal(runScope(directory, stacked).output, "");
 
   gitIn(directory, ["reset", "--quiet", "--hard", base]);
   gitIn(directory, ["checkout", "--quiet", "-b", "side"]);
@@ -397,8 +394,8 @@ test("실제 저장소에서 승인 기록 전용 커밋만 heavy=no를 출력�
   gitIn(directory, ["reset", "--quiet", "--hard", approval]);
   gitIn(directory, ["merge", "--quiet", "--no-ff", "-m", "merge", "side"]);
   const merge = gitIn(directory, ["rev-parse", "HEAD"]);
-  assert.equal(runScope(directory, merge).output, "heavy=yes\n");
-  assert.equal(runScope(directory, approval).output, "heavy=yes\n");
+  assert.equal(runScope(directory, merge).output, "");
+  assert.equal(runScope(directory, approval).output, "");
 });
 
 const sha = "d".repeat(40);
@@ -529,4 +526,95 @@ test("원격 판정은 merge/** 실행의 ci.yml에 macos-branch를 요구하지
     workflow_runs: [{ ...gateRun, event: "pull_request" }],
   };
   await assert.rejects(remoteCheckFrom(sha, read), /merge-gate\.yml/u);
+});
+
+const heavyStepRuns = (outputs) => {
+  const match = /^steps\.scope\.outputs\.heavy != '([a-z]+)'$/u.exec(HEAVY);
+  assert.ok(match, HEAVY);
+  const value = outputs.heavy ?? "";
+  return value.toLowerCase() !== match[1].toLowerCase();
+};
+
+test("판정 출력이 없거나 no가 아니면 무거운 단계가 돈다", () => {
+  assert.equal(HEAVY, "steps.scope.outputs.heavy != 'no'");
+  assert.equal(heavyStepRuns({}), true);
+  for (const value of ["", "yes", "true", "1", "No "]) {
+    assert.equal(heavyStepRuns({ heavy: value }), true, value);
+  }
+  assert.equal(heavyStepRuns({ heavy: "no" }), false);
+  for (const step of [
+    ...gate.jobs["merge-gate"].steps.slice(3),
+    ...ci.jobs.linux.steps.filter((step) => !LINUX_ALWAYS.includes(step.name)),
+  ]) {
+    assert.equal(step.if, HEAVY, step.name);
+  }
+  assert.equal(
+    policy.conditions.includes("steps.scope.outputs.heavy == 'yes'"),
+    false,
+  );
+});
+
+test("판정 스크립트는 전체 검사일 때 출력을 쓰지 않아 무거운 단계가 돈다", () => {
+  const { directory, base } = makeRepository();
+  write(directory, "crates/domain/src/lib.rs", "pub fn two() {}\n");
+  gitIn(directory, ["add", "-A"]);
+  gitIn(directory, ["commit", "--quiet", "-m", "code"]);
+  const code = gitIn(directory, ["rev-parse", "HEAD"]);
+  const outputs = (text) =>
+    Object.fromEntries(
+      text
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => line.split("=")),
+    );
+  const full = runScope(directory, code);
+  assert.match(full.stdout, /heavy=yes/u);
+  assert.deepEqual(outputs(full.output), {});
+  assert.equal(heavyStepRuns(outputs(full.output)), true);
+  assert.equal(
+    heavyStepRuns(outputs(runScope(directory, base, "refs/heads/x").output)),
+    true,
+  );
+
+  gitIn(directory, ["reset", "--quiet", "--hard", base]);
+  write(directory, APPROVALS_FILE, "approvals = [1]\n");
+  gitIn(directory, ["commit", "--quiet", "-am", "approve"]);
+  const approval = gitIn(directory, ["rev-parse", "HEAD"]);
+  const fast = outputs(runScope(directory, approval).output);
+  assert.deepEqual(fast, { heavy: "no" });
+  assert.equal(heavyStepRuns(fast), false);
+});
+
+const repositoryFindingsWith = (workflow) => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "workflow-policy-"));
+  cpSync(join(repoRoot, ".github"), join(root, ".github"), {
+    recursive: true,
+  });
+  writeFileSync(
+    join(root, CI_PATH),
+    `${JSON.stringify(workflow, undefined, 2)}\n`,
+  );
+  return repositoryFindings(root, policy, toolSpec).filter(
+    (item) => item.path === CI_PATH,
+  );
+};
+
+test("macos-branch 작업이 ci.yml에 다시 생기면 워크플로 정책이 거부한다", () => {
+  assert.deepEqual(repositoryFindingsWith(ci), []);
+  const renamed = structuredClone(ci);
+  renamed.jobs = Object.fromEntries(
+    Object.entries(ci.jobs).map(([name, job]) => [
+      name === "linux" ? "macos-branch" : name,
+      job,
+    ]),
+  );
+  const added = structuredClone(ci);
+  added.jobs["macos-branch"] = structuredClone(gate.jobs["merge-gate"]);
+  const onlyBranch = structuredClone(renamed);
+  delete onlyBranch.jobs.macos;
+  delete onlyBranch.concurrency;
+  onlyBranch.on.push.branches = ["**"];
+  for (const workflow of [renamed, added, onlyBranch]) {
+    assert.notDeepEqual(repositoryFindingsWith(workflow), []);
+  }
 });

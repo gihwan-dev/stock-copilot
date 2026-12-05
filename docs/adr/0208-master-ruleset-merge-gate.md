@@ -32,17 +32,17 @@ GitHub ruleset의 필수 검사는 직접 푸시에도 적용된다. 푸시하�
 
 | 워크플로 | 작업 | 이벤트 | 전 | 후 |
 |---|---|---|---|---|
-| `ci.yml` | `linux` | `master`·`merge/**` 푸시, `master` 대상 PR | 모든 단계 | `scope` 뒤의 무거운 단계는 `heavy == 'yes'`에서만 |
+| `ci.yml` | `linux` | `master`·`merge/**` 푸시, `master` 대상 PR | 모든 단계 | `scope` 뒤의 무거운 단계는 `heavy != 'no'`에서만 |
 | `ci.yml` | `macos` | `master` 푸시 | 전체 `just check` | 그대로 |
 | `ci.yml` | `macos-branch` | `merge/**` 푸시(PR에서는 `skipped`) | 전체 `just check` | 없앰 |
-| `merge-gate.yml` | `merge-gate` | `merge/**` 푸시만 | (없음) | 옛 `macos-branch`의 단계 + `scope`, 무거운 단계는 `heavy == 'yes'`에서만 |
+| `merge-gate.yml` | `merge-gate` | `merge/**` 푸시만 | (없음) | 옛 `macos-branch`의 단계 + `scope`, 무거운 단계는 `heavy != 'no'`에서만 |
 | `ci.yml` | `diff-mutants-plan`·`-linux`·`-macos`·`-verdict` | 푸시 | 그대로 | 그대로 |
 | `ci.yml` | `notify` | `master` 푸시 실패 | `linux`·`macos`·`diff-mutants-verdict` | 그대로 |
 | `signatures.yml` | `signatures` | 모든 푸시, PR | 그대로 | 그대로 |
 
 ### 건너뛰기 판정
 
-`harness/ci/approval-scope.mjs`의 `scopeFor`가 아래를 모두 만족할 때만 `heavy=no`를 낸다. 하나라도 어긋나거나 Git 확인이 실패하면 `heavy=yes`(전체 검사)다.
+`harness/ci/approval-scope.mjs`의 `scopeFor`가 아래를 모두 만족할 때만 `heavy=no`를 낸다. 하나라도 어긋나거나 Git 확인이 실패하면 `heavy=yes`(전체 검사)다. `GITHUB_OUTPUT`에는 `heavy=no`일 때만 쓴다. 무거운 단계의 조건은 `steps.scope.outputs.heavy != 'no'`라서 출력이 없거나 `no`가 아닌 값이면 전체 검사를 돈다(닫힌 실패). 판정 스크립트가 출력 쓰기를 잃어도 빈 성공이 되지 않는다.
 
 1. 이벤트가 `push`다(PR·예약·수동 실행은 전체 검사).
 2. 참조가 `refs/heads/merge/approve-`로 시작한다.
@@ -87,8 +87,9 @@ GitHub ruleset의 필수 검사는 직접 푸시에도 적용된다. 푸시하�
 ## 알려진 빈틈
 
 - 워크플로와 `approval-scope.mjs`는 푸시된 커밋의 것이 돈다. 이 둘을 바꾸면서 판정을 거짓으로 만드는 커밋은 그 실행에서 빠른 경로를 흉내 낼 수 있다. 막는 것은 `just check`의 워크플로 정책(전체가 보호된 `policy.json`의 `expected`와 같아야 한다)과 보호 경로 서명 검사, 리뷰다(ADR 0020과 같은 한계).
-- 필수 검사는 이름(`linux`, `merge-gate`, `diff-mutants-verdict`, `signatures`)과 GitHub Actions 앱으로만 고정된다. 같은 이름의 작업을 다른 워크플로에 만드는 커밋도 위와 같은 겹이 막는다.
+- 필수 검사는 이름(`linux`, `merge-gate`, `diff-mutants-verdict`, `signatures`)과 GitHub Actions 앱으로만 고정된다. `merge/**`가 아닌 브랜치(예: `feature/x`)에 `signatures.yml` 같은 워크플로 정의를 바꿔 `linux`·`merge-gate`·`diff-mutants-verdict` 이름의 빈 작업을 더한 커밋을 푸시하면, 그 브랜치에서는 `ci.yml`·`merge-gate.yml`이 돌지 않아 `just check`의 워크플로 정책도 돌지 않는다. 필수 검사 네 개가 모두 초록이 되어 ruleset은 이 커밋으로 `master`를 fast-forward하는 푸시를 받는다. 보호 경로 서명 검사는 `harness/ci/signatures/lock-point.txt`가 비어 있어 지금은 비활성이다. 지금 이를 막는 것은 로컬 편집 훅(`.github/` 보호 경로)과, 들어온 뒤의 `master` 푸시 사후 검사·알림뿐이다. 근본 대책은 하네스 강화 ③(보호 경로 서명, `lock-point.txt` 활성화)이다. 개인 저장소라 ruleset의 "필수 워크플로"(특정 워크플로 파일을 강제하는 규칙)는 쓸 수 없다. ruleset을 켠 뒤의 실측 시험에 워크플로 정의를 바꾼 커밋을 넣는다.
 - `diff-mutants-verdict`는 PR에서 `skipped`라 PR 커밋에서 통과로 보인다. PR 커밋은 `merge-gate`가 없어서 막힌다. `merge-gate`를 필수 검사에서 빼면 이 구멍이 다시 열린다.
+- `nightly.yml`의 `linux` 작업은 `if: github.event.schedule == '0 18 * * *'`라서, 아무 ref에서 `workflow_dispatch`로 실행하면 그 ref 머리 커밋에 `skipped` `linux` 검사가 생기고 건너뜀은 통과로 친다. 따라서 `merge/**`가 아닌 커밋을 실제로 막는 필수 검사는 `merge-gate` 하나다. 필수 검사 목록이나 `nightly.yml` 작업 이름을 고칠 때 이 점을 다시 본다.
 - 빠른 경로는 승인 기록의 내용이 올바른지 보지 않는다. 내용은 `M`의 `test-diff`가 판정하고, 틀린 기록은 예외를 주지 않으므로 `M`이 실패한다.
 - 건너뛴 작업을 통과로 치는 동작과 직접 푸시에 필수 검사가 적용되는 동작은 GitHub 문서 기준이다. ruleset을 켠 직후 주인이 실제 푸시로 확인한다.
 
