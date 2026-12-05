@@ -1,0 +1,26 @@
+task = "BATCH-3"
+base_commit = "b3f8dfeaeb7ce4fc63ace26aa83190955e9a5505"
+merge_head = "abb09f140d0f3f4058417344eb6cfce5c263bf8a"
+reason = "통합 병합 2차(PR 29·30·31). PR 31이 check 본문의 nextest 줄을 느린 테스트 선택(slow-tests.mjs nextest)으로 바꿨고, PR 30 리뷰 지적 1에 따라 check-rust가 복제하던 check-audited 본문을 공통 레시피 check-rust-body로 옮겼다. 다섯 테스트는 읽는 레시피 이름만 check-audited에서 check-rust-body로 바꾸고, check-audited 선행 작업 기대 줄에 check-rust-body를 더하고 속성 줄이 없어져 첫 줄을 읽는다. 단언 수·종류·기대 단계(nextest·coverage-check·test-diff 순서, deny 오프라인, 끝 세 줄, 4096 속성)는 그대로다"
+findings = [
+  "test-diff:modified:xtask::bin/xtask git_hooks::tests::check_ends_with_the_new_disables_and_the_hook_installation",
+  "test-diff:modified:xtask::bin/xtask test_runner_tests::check_refuses_to_run_without_an_explicit_base",
+  "test-diff:modified:xtask::bin/xtask test_runner_tests::check_runs_nextest_coverage_and_test_diff",
+  "test-diff:modified:xtask::bin/xtask test_runner_tests::full_check_forces_property_cases_and_fast_keeps_static_guards",
+  "test-diff:modified:xtask::bin/xtask third_party_tests::check_recipe_runs_offline_cargo_deny",
+]
+
+[[file]]
+path = "crates/xtask/src/git_hooks/tests.rs"
+before_sha256 = "b89feab150b5126e0772f7c7f51618324c8a70e5f79ee898ee3c962453ef8825"
+after_sha256 = "471b09443dcbb0d6f7a4e0787eac3bcd0ab2d16bcf45e89a0d488569188918e5"
+
+[[file]]
+path = "crates/xtask/src/test_runner_tests.rs"
+before_sha256 = "caf8544f7b732c545c527f309163d2ab96def59ce7b32e94217f5636f5d4f1f3"
+after_sha256 = "fc6a768b577d08ae10a968d93752d39a3c6cc9768d5ba583e1b706a4a9ec3ea1"
+
+[[file]]
+path = "crates/xtask/src/third_party_tests.rs"
+before_sha256 = "91f3f4a92ad608ff2d154e4142f6a817a0f6524bf3342aae0a1a4144339b677e"
+after_sha256 = "b596050dccbed801645586573f63cb3aa83ce44a1c325547312b372673d6eb40"
