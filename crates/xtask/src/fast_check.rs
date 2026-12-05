@@ -181,6 +181,7 @@ fn run(root: &Path, requested_base: &str, base_use: BaseUse, just: &str) -> Resu
     just_step("check-fast-static")?;
     if frontend == Frontend::Changed {
         just_step("check-ts")?;
+        just_step("check-node-tests")?;
     }
     if let Some(recipe) = generated_stage(&crates, &frontend) {
         just_step(recipe)?;
@@ -367,10 +368,11 @@ mod execution_tests {
         "disable-report-fast",
         "hooks-installed",
     ];
-    const FRONTEND_TRACE: [&str; 8] = [
+    const FRONTEND_TRACE: [&str; 9] = [
         "commit-guard",
         "check-fast-static",
         "check-ts",
+        "check-node-tests",
         "check-fast-generated",
         "test-diff-fast",
         "disable-report",

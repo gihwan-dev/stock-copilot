@@ -49,8 +49,7 @@ fn no_recipe_runs_rust_tests_outside_nextest() {
 fn check_runs_nextest_coverage_and_test_diff() {
     let check = recipe("check-audited");
     for expected in [
-        "cargo nextest run --workspace --locked",
-        "\"{{ just_executable() }}\" coverage-check",
+        "\"{{ just_executable() }}\" check-lanes",
         "\"{{ just_executable() }}\" test-diff {{ quote(base) }}",
     ] {
         assert!(
@@ -58,9 +57,22 @@ fn check_runs_nextest_coverage_and_test_diff() {
             "{expected}: {check:?}"
         );
     }
+    let lanes = recipe("check-lanes");
+    assert!(
+        lanes
+            .iter()
+            .any(|line| line == "check-lanes: check-node-tests check-rust coverage-check"),
+        "{lanes:?}"
+    );
+    let rust = recipe("check-rust");
+    assert!(
+        rust.iter()
+            .any(|line| line == "cargo nextest run --workspace --locked"),
+        "{rust:?}"
+    );
     let position = |needle: &str| check.iter().position(|line| line.contains(needle));
     assert!(
-        position("cargo nextest run") < position("test-diff"),
+        position("check-lanes") < position("test-diff"),
         "test-diff lists tests after they are built: {check:?}"
     );
 }
