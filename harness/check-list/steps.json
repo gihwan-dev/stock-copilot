@@ -231,7 +231,7 @@
       }
     },
     {
-      "recipe": "check-ts",
+      "recipe": "check-app-tests",
       "command": "node --test 'apps/desktop/tests/*.test.mjs'",
       "kind": "runner",
       "cases": "apps/desktop/tests/check-list.test.mjs",
@@ -241,7 +241,7 @@
       }
     },
     {
-      "recipe": "check-ts",
+      "recipe": "check-harness-tests",
       "command": "node --test 'harness/claude-hooks/tests/*.test.mjs'",
       "kind": "runner",
       "cases": "apps/desktop/tests/check-list.test.mjs",
@@ -281,7 +281,7 @@
       }
     },
     {
-      "recipe": "check-ts",
+      "recipe": "check-harness-tests",
       "command": "node --test 'harness/ci/tests/*.test.mjs'",
       "kind": "runner",
       "cases": "apps/desktop/tests/check-list.test.mjs",
@@ -412,7 +412,17 @@
     },
     {
       "recipe": "check",
-      "command": "\"{{just_executable()}}\" coverage-check",
+      "command": "\"{{just_executable()}}\" check-lanes",
+      "kind": "runner",
+      "cases": "apps/desktop/tests/check-lanes.test.mjs",
+      "test": {
+        "file": "apps/desktop/tests/check-lanes.test.mjs",
+        "name": "just check runs its four lanes at once and a failing lane fails the check after every lane finishes"
+      }
+    },
+    {
+      "recipe": "coverage-check",
+      "command": "cargo run --locked --quiet --package xtask -- coverage-check",
       "kind": "check",
       "cases": "harness/coverage/cases.toml",
       "test": {
@@ -471,7 +481,7 @@
       }
     },
     {
-      "recipe": "check-ts",
+      "recipe": "check-harness-tests",
       "command": "node --test 'harness/codex-hooks/tests/*.test.mjs'",
       "kind": "runner",
       "cases": "harness/codex-hooks/tests/adapter.test.mjs",
@@ -491,7 +501,7 @@
       }
     },
     {
-      "recipe": "check-ts",
+      "recipe": "check-harness-tests",
       "command": "node --test 'harness/antigravity-hooks/tests/*.test.mjs'",
       "kind": "runner",
       "cases": "harness/antigravity-hooks/tests/adapter.test.mjs",
