@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { ESLint, mkdtempSync } from "./ds-runtime-environment.mjs";
-import { desktopRoot, repoRoot } from "./paths.mjs";
+import { desktopRoot, repoRoot, incrementalBuild } from "./paths.mjs";
 
 const cases = JSON.parse(
   readFileSync(join(repoRoot, "harness/ds-style/screen-cases.json"), "utf8"),
@@ -60,7 +60,7 @@ test("DS09 bypasses compile then fail the effective application lint", async () 
       writeFileSync(source, spec.code);
       const run = spawnSync(
         join(desktopRoot, "node_modules/.bin/tsc"),
-        ["-p", config],
+        ["-p", config, ...incrementalBuild(config)],
         { encoding: "utf8" },
       );
       assert.equal(run.status, 0, name + run.stdout + run.stderr);
@@ -82,7 +82,7 @@ test("DS09 bypasses compile then fail the effective application lint", async () 
     );
     const validRun = spawnSync(
       join(desktopRoot, "node_modules/.bin/tsc"),
-      ["-p", config],
+      ["-p", config, ...incrementalBuild(config)],
       { encoding: "utf8" },
     );
     assert.equal(validRun.status, 0, validRun.stdout + validRun.stderr);
@@ -93,7 +93,7 @@ test("DS09 bypasses compile then fail the effective application lint", async () 
     );
     const modeRun = spawnSync(
       join(desktopRoot, "node_modules/.bin/tsc"),
-      ["-p", config],
+      ["-p", config, ...incrementalBuild(config)],
       { encoding: "utf8" },
     );
     assert.equal(modeRun.status, 0, modeRun.stdout + modeRun.stderr);
@@ -109,7 +109,7 @@ test("DS09 bypasses compile then fail the effective application lint", async () 
     );
     const gapRun = spawnSync(
       join(desktopRoot, "node_modules/.bin/tsc"),
-      ["-p", config],
+      ["-p", config, ...incrementalBuild(config)],
       { encoding: "utf8" },
     );
     assert.equal(gapRun.status, 0, gapRun.stdout + gapRun.stderr);

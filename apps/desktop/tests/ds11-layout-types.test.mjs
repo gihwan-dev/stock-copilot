@@ -4,7 +4,7 @@ import { cpSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "./ds-runtime-environment.mjs";
-import { desktopRoot } from "./paths.mjs";
+import { desktopRoot, incrementalBuild } from "./paths.mjs";
 
 const validExpressions = [
   "<Page title={label}><Text>{label}</Text></Page>",
@@ -227,7 +227,7 @@ test("DS11 layout component types enforce architecture 5.1 contracts in both tsc
     const compile = (binary) =>
       spawnSync(
         join(desktopRoot, "node_modules/.bin", binary),
-        ["-p", project],
+        ["-p", project, ...incrementalBuild(project, binary)],
         {
           encoding: "utf8",
         },

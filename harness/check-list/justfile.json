@@ -149,42 +149,8 @@
       "shebang": false
     },
     "check-audited": {
-      "attributes": [
-        {
-          "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
-        }
-      ],
-      "body": [
-        ["cargo fmt --all --check"],
-        ["\"", [["call", "just_executable"]], "\" clippy Cargo.toml"],
-        ["\"", [["call", "just_executable"]], "\" deny"],
-        ["\"", [["call", "just_executable"]], "\" arch-check"],
-        ["\"", [["call", "just_executable"]], "\" source-check"],
-        ["\"", [["call", "just_executable"]], "\" sql-check"],
-        ["node harness/sqlcipher/check.mjs"],
-        ["\"", [["call", "just_executable"]], "\" migration-check"],
-        ["\"", [["call", "just_executable"]], "\" capability-check"],
-        ["node harness/generated-files/check.mjs"],
-        ["cargo run --locked --quiet --package xtask -- gen-schema --check"],
-        ["\"", [["call", "just_executable"]], "\" raw-types"],
-        ["\"", [["call", "just_executable"]], "\" disable-check"],
-        ["cargo nextest run --workspace --locked"],
-        ["\"", [["call", "just_executable"]], "\" coverage-check"],
-        [
-          "\"",
-          [["call", "just_executable"]],
-          "\" test-diff ",
-          [["call", "quote", ["variable", "base"]]]
-        ],
-        ["\"", [["call", "just_executable"]], "\" disable-report"],
-        [
-          "\"",
-          [["call", "just_executable"]],
-          "\" disable-report-since ",
-          [["call", "quote", ["variable", "base"]]]
-        ],
-        ["\"", [["call", "just_executable"]], "\" hooks-installed"]
-      ],
+      "attributes": [],
+      "body": [],
       "dependencies": [
         {
           "arguments": [],
@@ -200,12 +166,17 @@
           "arguments": [],
           "recipe": "check-ts",
           "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "check-rust-body",
+          "star": null
         }
       ],
       "doc": null,
       "name": "check-audited",
       "parameters": [],
-      "priors": 3,
+      "priors": 4,
       "private": false,
       "quiet": false,
       "namepath": "check-audited",
@@ -466,6 +437,40 @@
       "shebang": false
     },
     "check-rust": {
+      "attributes": [],
+      "body": [],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "require-base",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "check-rust-setup",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "check-rust-body",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "check-rust",
+      "parameters": [],
+      "priors": 4,
+      "private": false,
+      "quiet": false,
+      "namepath": "check-rust",
+      "shebang": false
+    },
+    "check-rust-body": {
       "attributes": [
         {
           "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
@@ -485,7 +490,11 @@
         ["cargo run --locked --quiet --package xtask -- gen-schema --check"],
         ["\"", [["call", "just_executable"]], "\" raw-types"],
         ["\"", [["call", "just_executable"]], "\" disable-check"],
-        ["cargo nextest run --workspace --locked"],
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " nextest"
+        ],
         ["\"", [["call", "just_executable"]], "\" coverage-check"],
         [
           "\"",
@@ -512,20 +521,15 @@
           "arguments": [],
           "recipe": "require-base",
           "star": null
-        },
-        {
-          "arguments": [],
-          "recipe": "check-rust-setup",
-          "star": null
         }
       ],
       "doc": null,
-      "name": "check-rust",
+      "name": "check-rust-body",
       "parameters": [],
-      "priors": 3,
+      "priors": 2,
       "private": false,
       "quiet": false,
-      "namepath": "check-rust",
+      "namepath": "check-rust-body",
       "shebang": false
     },
     "check-rust-setup": {
@@ -586,8 +590,16 @@
         ["node harness/tsc-violations/check.mjs"],
         ["node harness/knip-check/check.mjs"],
         ["node harness/vitest-check/check.mjs"],
-        ["node --test 'apps/desktop/tests/*.test.mjs'"],
-        ["node --test 'harness/claude-hooks/tests/*.test.mjs'"],
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " node 'apps/desktop/tests/*.test.mjs'"
+        ],
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " node 'harness/claude-hooks/tests/*.test.mjs'"
+        ],
         ["node --test 'harness/codex-hooks/tests/*.test.mjs'"],
         ["node harness/codex-hooks/config.mjs"],
         ["node --test 'harness/antigravity-hooks/tests/*.test.mjs'"],
@@ -595,7 +607,11 @@
         ["node harness/ci/workflow-policy/check.mjs"],
         ["node harness/ci/review-records/check.mjs"],
         ["node harness/ci/linux/exclusions.mjs verify"],
-        ["node --test 'harness/ci/tests/*.test.mjs'"]
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " node 'harness/ci/tests/*.test.mjs'"
+        ]
       ],
       "dependencies": [
         {
@@ -1678,6 +1694,69 @@
       "private": false,
       "quiet": false,
       "namepath": "require-base",
+      "shebang": false
+    },
+    "slow-tests": {
+      "attributes": [],
+      "body": [
+        [
+          "[ \"$(node -e 'process.stdout.write(\"audit-ready\")')\" = audit-ready ]"
+        ],
+        [
+          "node harness/ci/temp-audit.mjs \"",
+          [["call", "just_executable"]],
+          "\" slow-tests-audited"
+        ]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "slow-tests",
+      "parameters": [],
+      "priors": 1,
+      "private": false,
+      "quiet": false,
+      "namepath": "slow-tests",
+      "shebang": false
+    },
+    "slow-tests-audited": {
+      "attributes": [
+        {
+          "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
+        }
+      ],
+      "body": [
+        ["pnpm install --frozen-lockfile --ignore-scripts"],
+        [
+          "node harness/ci/slow-tests.mjs --only-slow node 'apps/desktop/tests/*.test.mjs'"
+        ],
+        [
+          "node harness/ci/slow-tests.mjs --only-slow node 'harness/claude-hooks/tests/*.test.mjs'"
+        ],
+        [
+          "node harness/ci/slow-tests.mjs --only-slow node 'harness/ci/tests/*.test.mjs'"
+        ],
+        ["node harness/ci/slow-tests.mjs --only-slow nextest"]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-pnpm",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "slow-tests-audited",
+      "parameters": [],
+      "priors": 1,
+      "private": false,
+      "quiet": false,
+      "namepath": "slow-tests-audited",
       "shebang": false
     },
     "source-check": {

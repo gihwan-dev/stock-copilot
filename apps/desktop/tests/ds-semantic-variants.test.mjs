@@ -11,7 +11,7 @@ import {
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { ESLint, mkdtempSync } from "./ds-runtime-environment.mjs";
-import { desktopRoot } from "./paths.mjs";
+import { desktopRoot, incrementalBuild } from "./paths.mjs";
 const cases = JSON.parse(
   readFileSync(
     new URL(
@@ -166,7 +166,7 @@ test("DS04 semantic unions require complete, local, consumed static token mappin
       ) {
         const compiled = spawnSync(
           join(desktopRoot, "node_modules/.bin/tsc"),
-          ["-p", project],
+          ["-p", project, ...incrementalBuild(project)],
           { encoding: "utf8" },
         );
         assert.equal(

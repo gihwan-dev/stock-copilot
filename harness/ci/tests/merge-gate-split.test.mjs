@@ -29,14 +29,28 @@ const names = (recipe) =>
 test("나눈 두 검사는 합쳐서 전체 검사와 같은 단계를 돈다", () => {
   const audited = recipes["check-audited"];
   const rust = recipes["check-rust"];
-  assert.deepEqual(names(audited), ["check-node", "require-base", "check-ts"]);
-  assert.deepEqual(rust.body, audited.body);
-  assert.deepEqual(rust.attributes, audited.attributes);
+  const body = recipes["check-rust-body"];
+  assert.deepEqual(names(audited), [
+    "check-node",
+    "require-base",
+    "check-ts",
+    "check-rust-body",
+  ]);
   assert.deepEqual(names(rust), [
     "check-node",
     "require-base",
     "check-rust-setup",
+    "check-rust-body",
   ]);
+  for (const recipe of [audited, rust]) {
+    assert.deepEqual(recipe.body, []);
+    assert.deepEqual(recipe.attributes, []);
+  }
+  assert.deepEqual(names(body), ["check-node", "require-base"]);
+  assert.deepEqual(body.attributes, [
+    { env: ["STOCK_COPILOT_PROPTEST_CASES", "4096"] },
+  ]);
+  assert.ok(body.body.length > 0);
   assert.deepEqual(names(recipes["check-rust-setup"]), [
     "check-node",
     "check-pnpm",

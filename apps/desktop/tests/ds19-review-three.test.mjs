@@ -10,7 +10,7 @@ import {
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { ESLint, mkdtempSync } from "./ds-runtime-environment.mjs";
-import { desktopRoot } from "./paths.mjs";
+import { desktopRoot, incrementalBuild } from "./paths.mjs";
 import { PRIMITIVE_OWNERS } from "../eslint/ds-overflow-primitives.mjs";
 test("DS19 public Base UI entries with position or scroll implementations have an explicit policy", () => {
   const root = join(desktopRoot, "node_modules/@base-ui/react");
@@ -83,7 +83,7 @@ test("DS19 full app compilation witnesses cannot launder primitives or forward p
     const compile = () => {
       const r = spawnSync(
         join(desktopRoot, "node_modules/.bin/tsc"),
-        ["-p", project],
+        ["-p", project, ...incrementalBuild(project)],
         { encoding: "utf8" },
       );
       assert.equal(r.status, 0, r.stdout + r.stderr);

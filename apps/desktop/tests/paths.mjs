@@ -6,3 +6,8 @@ export const desktopRoot = resolve(
   "..",
 );
 export const repoRoot = resolve(desktopRoot, "..", "..");
+export const incrementalBuild = (project, compiler = "tsc") => [
+  "--incremental",
+  "--tsBuildInfoFile",
+  `${project}.${compiler}.tsbuildinfo`,
+];

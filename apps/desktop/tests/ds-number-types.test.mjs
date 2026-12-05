@@ -4,7 +4,7 @@ import { cpSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "./ds-runtime-environment.mjs";
-import { desktopRoot } from "./paths.mjs";
+import { desktopRoot, incrementalBuild } from "./paths.mjs";
 test("DS05 display percentages reject domain ratios probabilities and interchange", () => {
   const folder = mkdtempSync("ds05-display-types-");
   try {
@@ -38,7 +38,13 @@ test("DS05 display percentages reject domain ratios probabilities and interchang
       );
       const result = spawnSync(
         join(desktopRoot, "node_modules/.bin/tsc"),
-        ["-p", project, "--noUnusedLocals", "false"],
+        [
+          "-p",
+          project,
+          "--noUnusedLocals",
+          "false",
+          ...incrementalBuild(project),
+        ],
         { encoding: "utf8" },
       );
       assert.equal(result.status === 0, passes, result.stdout + result.stderr);

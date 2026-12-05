@@ -4,7 +4,7 @@ import { cpSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { ESLint, mkdtempSync } from "./ds-runtime-environment.mjs";
-import { desktopRoot } from "./paths.mjs";
+import { desktopRoot, incrementalBuild } from "./paths.mjs";
 import { dsConfigs, DS_RULES } from "../eslint/ds-config.mjs";
 import {
   PRIMITIVE_EXCEPTIONS,
@@ -192,7 +192,7 @@ test("DS19 compilable primitive aliases reexports and IconButton privilege escap
         writeFileSync(target, header + code);
         const compiled = spawnSync(
           join(desktopRoot, "node_modules/.bin/tsc"),
-          ["-p", project],
+          ["-p", project, ...incrementalBuild(project)],
           { encoding: "utf8" },
         );
         assert.equal(
