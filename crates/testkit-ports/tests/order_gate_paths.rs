@@ -9,19 +9,20 @@ mod tests {
         AccountId, AdjustmentBasis, BrokerAccountNumberInput, BrokerAccountRow, BrokerAccountRows,
         BrokerAccountTypeCode, BuyingPower, CalendarDate, CalendarYear, Candle, CandleObservation,
         CandlePeriod, CandleStatus, CandleTime, CheckResult, ClientOrderId, CommonShare, Currency,
-        DayNumber, DisplayInstrumentName, EstimateContext, EstimateTask, FxPair, FxRate,
-        FxRateKind, FxSource, Horizon, HoursPermission, InstrumentId, InvestorProfile, KnownMarket,
-        KoreanMasterDetail, KrOrderPrice, LiquidationTrading, ListingStatus, MarketCalendar,
-        MarketSession, MasterCode, MasterInstrument, MasterInstrumentError, MasterInstrumentFacts,
-        MasterInstrumentRow, MasterSecurityType, Money, MonthNumber, Nanosecond, NumericInput,
-        NxtTrading, OffsetSeconds, Ohlcv, OpenOrderCoverage, OrderFxRates, OrderIntent, OrderSide,
-        OrderTerms, Policy, Portfolio, Price, PriceAdjustment, PriceLimits, PriceLimitsInput,
-        Proposal, ProposalId, ProposalLifetime, ProposalPriceRange, Quantity, Quote, RiskAppetite,
+        DayNumber, DisplayInstrumentName, EstimateContext, EstimateTask, Horizon, HoursPermission,
+        InstrumentId, InvestorProfile, KnownMarket, KoreanMasterDetail, KrOrderPrice,
+        LiquidationTrading, ListingStatus, MarketCalendar, MarketSession, MasterCode,
+        MasterInstrument, MasterInstrumentError, MasterInstrumentFacts, MasterInstrumentRow,
+        MasterSecurityType, Money, MonthNumber, Nanosecond, NumericInput, NxtTrading,
+        OffsetSeconds, Ohlcv, OpenOrderCoverage, OrderFxRates, OrderIntent, OrderSide, OrderTerms,
+        Policy, Portfolio, Price, PriceAdjustment, PriceLimits, PriceLimitsInput, Proposal,
+        ProposalId, ProposalLifetime, ProposalPriceRange, Quantity, Quote, RiskAppetite,
         SectorAssignments, SectorCatalog, SellableQuantityFact, SessionData, SessionInformation,
         StockWarning, StockWarnings, Symbol, TimeInterval, Timestamp, TradingSuspension,
         UnixSeconds, UsOrderPrice, ValidationCheck, Volatility, WholeOrderQuantity,
         default_market_order_policy, sector_assignment_from_compositions,
     };
+    use domain::{FxPair, FxRate, FxRateKind, FxSource};
     use std::future::Future;
     use std::pin::Pin;
     use std::task::{Context, Poll, Waker};
@@ -137,7 +138,27 @@ mod tests {
         currency: Currency,
         krx: TradingSuspension,
     ) -> MasterInstrument {
-        named_master(listing, symbol, currency, krx, "테스트 ETF")
+        let korean_detail = match currency {
+            Currency::Krw => Some(KoreanMasterDetail {
+                liquidation: LiquidationTrading::Regular,
+                krx,
+                nxt: NxtTrading::Unsupported,
+            }),
+            Currency::Usd => None,
+        };
+        MasterInstrument::try_new(MasterInstrumentRow {
+            listing_market: MasterCode::try_new(listing).expect("시장"),
+            symbol: Symbol::try_new(symbol).expect("심볼"),
+            instrument_id: InstrumentId::try_new(&format!("id-{symbol}")).expect("ID"),
+            name: DisplayInstrumentName::try_new("테스트 ETF").expect("이름"),
+            security_type: MasterSecurityType::from_code(MasterCode::try_new("ETF").expect("유형")),
+            currency,
+            listing_status: ListingStatus::Active,
+            common_share: CommonShare::Common,
+            korean_detail,
+            observed_at: now(),
+        })
+        .expect("마스터")
     }
 
     fn named_master(
@@ -265,7 +286,26 @@ mod tests {
     }
 
     fn context(gate_master: &MasterInstrument) -> OrderGatePolicyContext {
-        context_with(gate_master, kr_master())
+        let sector_master = kr_master();
+        let catalog = SectorCatalog::from_response(Vec::new(), now()).expect("카탈로그");
+        let assignment =
+            sector_assignment_from_compositions(&sector_master, &catalog, &[]).expect("ETF 섹터");
+        let facts = MasterInstrumentFacts::try_new(vec![sector_master]).expect("목록");
+        OrderGatePolicyContext {
+            master: gate_master.clone(),
+            market_order_policy: default_market_order_policy(Policy::new(
+                InvestorProfile::default(),
+            )),
+            valuation: Portfolio::new(
+                Vec::new(),
+                BuyingPower::new(money("10000000", Currency::Krw), now()),
+                BuyingPower::new(money("0", Currency::Usd), now()),
+            )
+            .expect("포트폴리오")
+            .evaluate(None),
+            assignments: SectorAssignments::try_new(vec![assignment]).expect("섹터"),
+            security_facts: facts.policy_security_facts(),
+        }
     }
 
     fn context_with(
@@ -472,13 +512,34 @@ mod tests {
     }
 
     fn ports(gate_master: &MasterInstrument, fault: Fault, time: QuoteTime) -> Ports {
-        ports_with(
-            gate_master,
+        let broker = ScriptedBrokerRead::default();
+        let market = ScriptedMarketInfo::default();
+        script_account_reads(&broker, gate_master.row().currency, fault);
+        script_market_reads(&broker, gate_master, fault, time);
+        script_instrument_reads(&broker, gate_master, fault);
+        market.script_calendar().push(reply(
             fault,
-            time,
+            Fault::Calendar,
+            ReadEndpoint::Calendar,
             kr_calendar(),
+        ));
+        market.script_order_fx_rates().push(reply(
+            fault,
+            Fault::OrderFxRates,
+            ReadEndpoint::OrderFxRates,
             OrderFxRates::missing(),
-        )
+        ));
+        let reports = MemoryValidationReportRepository::default();
+        reports.script_append().push(MemoryReply::Memory);
+        let audit = MemoryAuditLog::default();
+        audit.script_append().push(MemoryReply::Memory);
+        Ports {
+            broker,
+            market,
+            reports,
+            audit,
+            clock: SteppedClock::new(now()),
+        }
     }
 
     fn ports_with(
