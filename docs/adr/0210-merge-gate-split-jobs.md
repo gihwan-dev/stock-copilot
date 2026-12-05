@@ -28,11 +28,11 @@ GitHub의 `macos-15` 러너는 arm64 3코어·7GB다. 처음에는 한 러너 �
 | 워크플로 정책은 `merge-gate.yml`의 `merge-gate` 작업에만 `always()`를 허용하고, 그 작업의 `needs`가 다른 모든 작업과 같아야 한다(`needs:merge-gate-verdict`) | 작업이 더해지거나 `needs`에서 빠지면 집계를 건너뛰고 통과하는 길이 생긴다 | `always()`를 조건 목록에 일반 허용 | |
 | `remote-check`는 `merge-gate.yml`에서 세 작업을 모두 요구한다. 필수 단계는 `merge-gate-ts`의 `branch checkout`·`just check-gate-ts`·`checked`, `merge-gate-rust`의 `branch checkout`·`just check-gate-rust`·`checked`, `merge-gate`의 `verdict`다 | 원격 증거의 범위가 나누기 전과 같다 | | |
 | 화면 감사는 실행마다 `mkdtemp` 빌드 폴더와 0번 포트를 쓰고, `index-clone`은 원본 색인을 임시 폴더에 복사해 그 사본을 `GIT_INDEX_FILE`로 쓴다 | 러너 안 동시 실행은 버렸지만 같은 저장소에서 검사와 다른 git 명령이 겹치는 일은 로컬에서도 생긴다. 격리로 고치며 검사를 빼지 않는다 | 순서 실행으로만 막기 | |
-| `master` 푸시의 `ci.yml` `macos`는 나누지 않고 한 작업으로 둔다 | `master` 푸시는 이미 `merge/**`에서 같은 SHA를 검사한 뒤의 사후 검사라 기다리는 사람이 없다. 나누면 푸시마다 macOS 준비(약 4분)와 러너 하나를 더 쓰고, 같은 시각 `merge/**` 검사와 macOS 동시 실행 한도를 나눠 쓴다 | 같은 분할 적용 | |
+| `master` 푸시의 `ci.yml` `macos`는 나누지 않고 한 작업으로 둔다 | `master` 푸시는 이미 `merge/**`에서 같은 SHA를 검사한 뒤의 사후 검사라 기다리는 사람이 없다. 나누면 푸시마다 macOS 준비(약 2분)와 러너 하나를 더 쓰고, 같은 시각 `merge/**` 검사와 macOS 동시 실행 한도를 나눠 쓴다 | 같은 분할 적용 | |
 
 ## 결과
 
-- 병합 게이트의 macOS 벽시계 시간이 `max(check-ts 몫, check-rust 몫) + 준비`로 준다. 측정은 `docs/measurements/parallel-check.md`에 있다.
-- macOS 러너 시간의 합은 준비 한 번만큼 늘어난다.
-- 기존 CI 계약 테스트(`clean-workflows`, `h52-ci-contract`, `h52-remote-check`, `h52-review3`, `h63-diff-mutants`, `ruleset-merge-gate`)는 작업 이름이 바뀌어 고쳐야 한다. 기존 테스트라 사용자 서명 커밋으로 넣을 patch로 남겼다(`docs/measurements/parallel-check.md`).
+- 병합 게이트의 macOS 벽시계 시간이 `max(check-ts 몫, check-rust 몫) + 준비`로 준다. 같은 시각 측정에서 86.1분이 47.8분이 됐다(`docs/measurements/parallel-check.md`).
+- macOS 러너 시간의 합은 준비 한 번만큼(측정 2.8분) 늘어난다.
+- 기존 CI 계약 테스트(`clean-workflows`, `h52-ci-contract`, `h52-remote-check`, `h52-review3`, `h63-diff-mutants`, `ruleset-merge-gate`)는 작업 이름이 바뀌어 고쳐야 한다. 기존 테스트라 사용자 서명 커밋으로 넣을 patch `docs/measurements/parallel-check-tests.patch`로 남겼다.
 - `harness/claude-hooks/hashes.json`과 Codex 허용 목록은 사용자가 다시 만든다.

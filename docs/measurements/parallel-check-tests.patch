@@ -1,0 +1,404 @@
+diff --git a/harness/ci/tests/clean-workflows.test.mjs b/harness/ci/tests/clean-workflows.test.mjs
+index 2c073e074..ccb4428c3 100644
+--- a/harness/ci/tests/clean-workflows.test.mjs
++++ b/harness/ci/tests/clean-workflows.test.mjs
+@@ -29,7 +29,8 @@ const toolSpec = installActionSpec(readTools(repoRoot));
+ const workflows = [
+   [".github/workflows/ci.yml", "linux", "ubuntu-24.04-arm"],
+   [".github/workflows/ci.yml", "macos", "macos-15"],
+-  [".github/workflows/merge-gate.yml", "merge-gate", "macos-15"],
++  [".github/workflows/merge-gate.yml", "merge-gate-ts", "macos-15"],
++  [".github/workflows/merge-gate.yml", "merge-gate-rust", "macos-15"],
+   [".github/workflows/nightly.yml", "linux", "ubuntu-24.04-arm"],
+   [".github/workflows/nightly.yml", "macos", "macos-15"],
+ ];
+@@ -56,7 +57,9 @@ test("remote checks run on hosted runners without restoring a compiled target",
+     );
+     assert.ok(
+       job.steps.some((step) =>
+-        /^just (?:base=.* )?(?:check|linux-check)$/u.test(step.run ?? ""),
++        /^just (?:base=.* )?(?:check|check-gate-ts|check-gate-rust|linux-check)$/u.test(
++          step.run ?? "",
++        ),
+       ),
+     );
+     assert.doesNotMatch(
+diff --git a/harness/ci/tests/h52-ci-contract.test.mjs b/harness/ci/tests/h52-ci-contract.test.mjs
+index 9b56827cf..8d5d88237 100644
+--- a/harness/ci/tests/h52-ci-contract.test.mjs
++++ b/harness/ci/tests/h52-ci-contract.test.mjs
+@@ -13,21 +13,33 @@ const signatures = JSON.parse(
+ const gate = JSON.parse(
+   readFileSync(join(repoRoot, ".github/workflows/merge-gate.yml"), "utf8"),
+ );
+-const macos = gate.jobs["merge-gate"];
+ 
+ test("master와 merge/** 푸시는 macOS 전체 검사와 변경분 변이를 실행하고 서명 검사는 모든 푸시에서 실행한다", () => {
+   assert.deepEqual(ci.on.push.branches, ["master", "merge/**"]);
+   assert.deepEqual(signatures.on.push.branches, ["**"]);
+   assert.deepEqual(gate.on, { push: { branches: ["merge/**"] } });
+-  assert.equal(macos.if, undefined);
+-  assert.equal(macos["runs-on"], "macos-15");
+-  assert.equal(macos["timeout-minutes"], 180);
+   assert.equal(ci.jobs.macos["timeout-minutes"], 180);
+-  assert.ok(macos.steps.some((step) => step.run === 'just base="$BASE" check'));
+-  assert.ok(
+-    macos.steps.findIndex((step) => step.name === "branch checkout") <
+-      macos.steps.findIndex((step) => step.name === "just check"),
+-  );
++  for (const [name, recipe] of [
++    ["merge-gate-ts", "check-gate-ts"],
++    ["merge-gate-rust", "check-gate-rust"],
++  ]) {
++    const macos = gate.jobs[name];
++    assert.equal(macos.if, undefined);
++    assert.equal(macos["runs-on"], "macos-15");
++    assert.equal(macos["timeout-minutes"], 180);
++    assert.ok(
++      macos.steps.some((step) => step.run === `just base="$BASE" ${recipe}`),
++    );
++    assert.ok(
++      macos.steps.findIndex((step) => step.name === "branch checkout") <
++        macos.steps.findIndex((step) => step.name === `just ${recipe}`),
++    );
++  }
++  assert.deepEqual(gate.jobs["merge-gate"].needs, [
++    "merge-gate-ts",
++    "merge-gate-rust",
++  ]);
++  assert.equal(gate.jobs["merge-gate"].if, "always()");
+   assert.equal(ci.jobs["diff-mutants-plan"].if, "github.event_name == 'push'");
+   assert.ok(
+     ci.jobs["diff-mutants-plan"].steps.some(
+diff --git a/harness/ci/tests/h52-remote-check.test.mjs b/harness/ci/tests/h52-remote-check.test.mjs
+index a1e956752..96d1cb1b5 100644
+--- a/harness/ci/tests/h52-remote-check.test.mjs
++++ b/harness/ci/tests/h52-remote-check.test.mjs
+@@ -36,7 +36,9 @@ const stepMap = {
+     "linux check",
+     "linux tests without network",
+   ],
+-  "merge-gate": ["branch checkout", "just check"],
++  "merge-gate-ts": ["branch checkout", "just check-gate-ts", "checked"],
++  "merge-gate-rust": ["branch checkout", "just check-gate-rust", "checked"],
++  "merge-gate": ["verdict"],
+   macos: ["just check"],
+   "diff-mutants-plan": ["range", "diff mutants plan"],
+   "diff-mutants-verdict": ["diff mutants aggregate"],
+@@ -100,7 +102,7 @@ test("같은 SHA의 push 실행에서 모든 필수 작업이 성공한 경우
+ });
+ 
+ test("필수 단계가 빠지거나 실패한 과거 실행은 성공 작업이어도 거부한다", () => {
+-  const gateJob = makeJob("merge-gate");
++  const gateJob = makeJob("merge-gate-ts");
+   assert.equal(
+     checkRun(
+       sha,
+@@ -109,8 +111,15 @@ test("필수 단계가 빠지거나 실패한 과거 실행은 성공 작업이
+         head_branch: "merge/x",
+         path: ".github/workflows/merge-gate.yml",
+       },
+-      [{ ...gateJob, steps: gateJob.steps.slice(0, 1) }],
+-      { file: "merge-gate.yml", jobs: ["merge-gate"] },
++      [
++        { ...gateJob, steps: gateJob.steps.slice(0, 1) },
++        makeJob("merge-gate-rust"),
++        makeJob("merge-gate"),
++      ],
++      {
++        file: "merge-gate.yml",
++        jobs: ["merge-gate-ts", "merge-gate-rust", "merge-gate"],
++      },
+     ),
+     false,
+   );
+@@ -222,7 +231,10 @@ test("원격 조회는 같은 SHA의 최신 실행과 모든 필수 워크플로
+     gate: { total_count: 1, workflow_runs: [gateRun] },
+     ciJobs: { total_count: jobs.length, jobs },
+     signatureJobs: { total_count: 1, jobs: [signatureJob] },
+-    gateJobs: { total_count: 1, jobs: [gateJob] },
++    gateJobs: {
++      total_count: 3,
++      jobs: [makeJob("merge-gate-ts"), makeJob("merge-gate-rust"), gateJob],
++    },
+   };
+   const read = async (path) => {
+     if (path.includes("workflows/ci.yml/")) return answers.ci;
+diff --git a/harness/ci/tests/h52-review3.test.mjs b/harness/ci/tests/h52-review3.test.mjs
+index 253ffe738..e5cea5b9d 100644
+--- a/harness/ci/tests/h52-review3.test.mjs
++++ b/harness/ci/tests/h52-review3.test.mjs
+@@ -30,8 +30,20 @@ const job = (name, steps) => ({
+     conclusion: "success",
+   })),
+ });
+-const macos = job("merge-gate", ["just check"]);
+-const gate = { file: "merge-gate.yml", jobs: ["merge-gate"] };
++const macos = job("merge-gate-ts", ["just check-gate-ts", "checked"]);
++const gate = {
++  file: "merge-gate.yml",
++  jobs: ["merge-gate-ts", "merge-gate-rust", "merge-gate"],
++};
++const gateJobs = [
++  macos,
++  job("merge-gate-rust", [
++    "branch checkout",
++    "just check-gate-rust",
++    "checked",
++  ]),
++  job("merge-gate", ["verdict"]),
++];
+ const ciRun = { ...run, id: 30, path: ".github/workflows/ci.yml" };
+ const signatureRun = {
+   ...run,
+@@ -52,7 +64,7 @@ const signatureJobs = [
+ ];
+ 
+ test("성공 작업의 필수 단계 누락을 단계 이름과 함께 거부한다", async () => {
+-  const jobs = [macos];
++  const jobs = gateJobs;
+   assert.equal(failureCode(sha, run, jobs, gate), "MISSING_REQUIRED_STEPS");
+   const read = async (path) => {
+     if (path.includes("workflows/ci.yml/"))
+@@ -71,7 +83,7 @@ test("성공 작업의 필수 단계 누락을 단계 이름과 함께 거부한
+     remoteCheckFrom(sha, read),
+     (error) =>
+       error.code === "MISSING_REQUIRED_STEPS" &&
+-      /merge-gate.*branch checkout/u.test(error.message),
++      /merge-gate-ts.*branch checkout/u.test(error.message),
+   );
+   assert.equal(
+     failureCode(sha, { ...run, head_sha: "b".repeat(40) }, jobs, gate),
+@@ -81,7 +93,7 @@ test("성공 작업의 필수 단계 누락을 단계 이름과 함께 거부한
+     failureCode(
+       sha,
+       { ...run, conclusion: "failure" },
+-      [{ ...macos, conclusion: "failure" }],
++      [{ ...macos, conclusion: "failure" }, ...gateJobs.slice(1)],
+       gate,
+     ),
+     "CHECK_FAILED",
+diff --git a/harness/ci/tests/h63-diff-mutants.test.mjs b/harness/ci/tests/h63-diff-mutants.test.mjs
+index 0ed139f8a..98bc05c09 100644
+--- a/harness/ci/tests/h63-diff-mutants.test.mjs
++++ b/harness/ci/tests/h63-diff-mutants.test.mjs
+@@ -1152,7 +1152,19 @@ test("H-63 정책은 ci.yml 푸시 트리거를 master·merge/**로 고정하고
+     path: ".github/workflows/merge-gate.yml",
+   };
+   const gateJobs = [
+-    makeJob("merge-gate", ["scope", "branch checkout", "just check"]),
++    makeJob("merge-gate-ts", [
++      "scope",
++      "branch checkout",
++      "just check-gate-ts",
++      "checked",
++    ]),
++    makeJob("merge-gate-rust", [
++      "scope",
++      "branch checkout",
++      "just check-gate-rust",
++      "checked",
++    ]),
++    makeJob("merge-gate", ["verdict"]),
+   ];
+   const mergeJobs = [
+     makeJob("linux", [
+diff --git a/harness/ci/tests/ruleset-merge-gate.test.mjs b/harness/ci/tests/ruleset-merge-gate.test.mjs
+index 5db35362a..c132869f6 100644
+--- a/harness/ci/tests/ruleset-merge-gate.test.mjs
++++ b/harness/ci/tests/ruleset-merge-gate.test.mjs
+@@ -63,20 +63,35 @@ const findings = (path, workflow) =>
+ 
+ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크플로에 있고 PR 이벤트가 없다", () => {
+   assert.deepEqual(gate.on, { push: { branches: ["merge/**"] } });
+-  assert.deepEqual(Object.keys(gate.jobs), ["merge-gate"]);
+-  const job = gate.jobs["merge-gate"];
+-  assert.equal(job.if, undefined);
+-  assert.equal(job["runs-on"], "macos-15");
+-  assert.equal(job["timeout-minutes"], 180);
+-  const names = job.steps.map((step) => step.name);
+-  assert.ok(names.indexOf("branch checkout") < names.indexOf("just check"));
+-  assert.ok(names.indexOf("range") < names.indexOf("just check"));
+-  assert.ok(
+-    job.steps.some(
+-      (step) =>
+-        step.name === "just check" && step.run === 'just base="$BASE" check',
+-    ),
+-  );
++  assert.deepEqual(Object.keys(gate.jobs), [
++    "merge-gate-ts",
++    "merge-gate-rust",
++    "merge-gate",
++  ]);
++  for (const [name, recipe] of [
++    ["merge-gate-ts", "check-gate-ts"],
++    ["merge-gate-rust", "check-gate-rust"],
++  ]) {
++    const job = gate.jobs[name];
++    assert.equal(job.if, undefined);
++    assert.equal(job["runs-on"], "macos-15");
++    assert.equal(job["timeout-minutes"], 180);
++    const step = `just ${recipe}`;
++    const names = job.steps.map((entry) => entry.name);
++    assert.ok(names.indexOf("branch checkout") < names.indexOf(step));
++    assert.ok(names.indexOf("range") < names.indexOf(step));
++    assert.ok(
++      job.steps.some(
++        (entry) =>
++          entry.name === step && entry.run === `just base="$BASE" ${recipe}`,
++      ),
++    );
++  }
++  assert.deepEqual(gate.jobs["merge-gate"].needs, [
++    "merge-gate-ts",
++    "merge-gate-rust",
++  ]);
++  assert.equal(gate.jobs["merge-gate"].if, "always()");
+   assert.deepEqual(gate.concurrency, {
+     group: "${{ github.workflow }}-${{ github.ref }}",
+     "cancel-in-progress": true,
+@@ -97,17 +112,23 @@ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크
+ });
+ 
+ test("linux와 merge-gate는 판정 단계 뒤의 무거운 단계를 판정 결과로만 건너뛴다", () => {
+-  const gateSteps = gate.jobs["merge-gate"].steps;
+-  assert.deepEqual(gateSteps[2], SCOPE_STEP);
+-  assert.deepEqual(
+-    gateSteps.slice(0, 2).map((step) => [step.name, step.if]),
+-    [
+-      ["checkout", undefined],
+-      ["node", undefined],
+-    ],
+-  );
+-  for (const step of gateSteps.slice(3))
+-    assert.equal(step.if, HEAVY, step.name);
++  for (const name of ["merge-gate-ts", "merge-gate-rust"]) {
++    const gateSteps = gate.jobs[name].steps;
++    assert.deepEqual(gateSteps[2], SCOPE_STEP);
++    assert.deepEqual(
++      gateSteps.slice(0, 2).map((step) => [step.name, step.if]),
++      [
++        ["checkout", undefined],
++        ["node", undefined],
++      ],
++    );
++    assert.deepEqual(
++      [gateSteps.at(-1).name, gateSteps.at(-1).if],
++      ["checked", undefined],
++    );
++    for (const step of gateSteps.slice(3, -1))
++      assert.equal(step.if, HEAVY, step.name);
++  }
+   const linuxSteps = ci.jobs.linux.steps;
+   assert.deepEqual(linuxSteps[2], SCOPE_STEP);
+   for (const step of linuxSteps) {
+@@ -444,20 +465,37 @@ const gateRun = {
+   head_branch: "merge/H-99",
+   path: ".github/workflows/merge-gate.yml",
+ };
+-const gateJob = job("merge-gate", ["scope", "branch checkout", "just check"]);
++const gateJob = job("merge-gate-ts", [
++  "scope",
++  "branch checkout",
++  "just check-gate-ts",
++  "checked",
++]);
++const gateJobs = [
++  gateJob,
++  job("merge-gate-rust", [
++    "scope",
++    "branch checkout",
++    "just check-gate-rust",
++    "checked",
++  ]),
++  job("merge-gate", ["verdict"]),
++];
+ const skippedGateJob = {
+   ...gateJob,
+   steps: [
+     { name: "scope", status: "completed", conclusion: "success" },
+     { name: "branch checkout", status: "completed", conclusion: "skipped" },
+-    { name: "just check", status: "completed", conclusion: "skipped" },
++    { name: "just check-gate-ts", status: "completed", conclusion: "skipped" },
++    { name: "checked", status: "completed", conclusion: "success" },
+   ],
+ };
++const skippedGateJobs = [skippedGateJob, ...gateJobs.slice(1)];
+ 
+ test("원격 판정은 merge/** 실행의 ci.yml에 macos-branch를 요구하지 않고 merge-gate.yml의 전체 검사를 요구한다", async () => {
+   assert.deepEqual(gateWorkflow, {
+     file: "merge-gate.yml",
+-    jobs: ["merge-gate"],
++    jobs: ["merge-gate-ts", "merge-gate-rust", "merge-gate"],
+   });
+   assert.deepEqual(
+     WORKFLOWS.map((workflow) => workflow.file),
+@@ -468,22 +506,32 @@ test("원격 판정은 merge/** 실행의 ci.yml에 macos-branch를 요구하지
+     checkRun(sha, { ...ciRun, head_branch: "master" }, ciJobs),
+     false,
+   );
+-  assert.equal(checkRun(sha, gateRun, [gateJob], gateWorkflow), true);
++  assert.equal(checkRun(sha, gateRun, gateJobs, gateWorkflow), true);
+   assert.equal(checkRun(sha, gateRun, [], gateWorkflow), false);
++  for (const index of [0, 1, 2])
++    assert.equal(
++      checkRun(
++        sha,
++        gateRun,
++        gateJobs.filter((_, position) => position !== index),
++        gateWorkflow,
++      ),
++      false,
++    );
+   assert.equal(
+-    checkRun(sha, { ...gateRun, path: CI_PATH }, [gateJob], gateWorkflow),
++    checkRun(sha, { ...gateRun, path: CI_PATH }, gateJobs, gateWorkflow),
+     false,
+   );
+-  assert.equal(checkRun(sha, gateRun, [skippedGateJob], gateWorkflow), false);
++  assert.equal(checkRun(sha, gateRun, skippedGateJobs, gateWorkflow), false);
+   assert.equal(
+-    failureCode(sha, gateRun, [skippedGateJob], gateWorkflow),
++    failureCode(sha, gateRun, skippedGateJobs, gateWorkflow),
+     "INVALID_EVIDENCE",
+   );
+   assert.equal(
+     failureCode(
+       sha,
+       gateRun,
+-      [job("merge-gate", ["branch checkout"])],
++      [job("merge-gate-ts", ["branch checkout"]), ...gateJobs.slice(1)],
+       gateWorkflow,
+     ),
+     "MISSING_REQUIRED_STEPS",
+@@ -497,7 +545,7 @@ test("원격 판정은 merge/** 실행의 ci.yml에 macos-branch를 요구하지
+   };
+   const answers = {
+     gateRuns: { total_count: 1, workflow_runs: [gateRun] },
+-    gateJobs: { total_count: 1, jobs: [gateJob] },
++    gateJobs: { total_count: 3, jobs: gateJobs },
+   };
+   const read = async (path) => {
+     if (path.includes("workflows/ci.yml/"))
+@@ -516,9 +564,9 @@ test("원격 판정은 merge/** 실행의 ci.yml에 macos-branch를 요구하지
+     throw new Error("unexpected request");
+   };
+   assert.equal(await remoteCheckFrom(sha, read), true);
+-  answers.gateJobs = { total_count: 1, jobs: [skippedGateJob] };
++  answers.gateJobs = { total_count: 3, jobs: skippedGateJobs };
+   await assert.rejects(remoteCheckFrom(sha, read), /merge-gate\.yml/u);
+-  answers.gateJobs = { total_count: 1, jobs: [gateJob] };
++  answers.gateJobs = { total_count: 3, jobs: gateJobs };
+   answers.gateRuns = { total_count: 0, workflow_runs: [] };
+   await assert.rejects(remoteCheckFrom(sha, read), /merge-gate\.yml/u);
+   answers.gateRuns = {
+@@ -543,7 +591,8 @@ test("판정 출력이 없거나 no가 아니면 무거운 단계가 돈다", ()
+   }
+   assert.equal(heavyStepRuns({ heavy: "no" }), false);
+   for (const step of [
+-    ...gate.jobs["merge-gate"].steps.slice(3),
++    ...gate.jobs["merge-gate-ts"].steps.slice(3, -1),
++    ...gate.jobs["merge-gate-rust"].steps.slice(3, -1),
+     ...ci.jobs.linux.steps.filter((step) => !LINUX_ALWAYS.includes(step.name)),
+   ]) {
+     assert.equal(step.if, HEAVY, step.name);
