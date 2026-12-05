@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { ESLint } from "./ds-runtime-environment.mjs";
 import ts from "typescript";
-import { desktopRoot } from "./paths.mjs";
+import { desktopRoot, incrementalBuild } from "./paths.mjs";
 import { SCREEN_DOM_BOOTSTRAP } from "../eslint/ds-screen-allowlists.mjs";
 import { DOM_ACCESS_FILES } from "../eslint/ds-allowlists.mjs";
 import { SCREEN_EXTERNAL_PACKAGES } from "../eslint/boundaries.mjs";
@@ -59,7 +59,7 @@ test("DS09 review main cannot calculate DOM values and platform exports cannot r
   const compile = () => {
     const run = spawnSync(
       join(desktopRoot, "node_modules/.bin/tsc"),
-      ["-p", config],
+      ["-p", config, ...incrementalBuild(config)],
       { encoding: "utf8" },
     );
     assert.equal(run.status, 0, run.stdout + run.stderr);

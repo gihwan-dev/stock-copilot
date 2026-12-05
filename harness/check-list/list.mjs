@@ -131,7 +131,11 @@ const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
 export const runnerGlobs = (dump) =>
   checkSteps(dump)
-    .map((step) => /^node --test '([^']+)'$/u.exec(step.command ?? ""))
+    .map((step) =>
+      /^node (?:--test|harness\/ci\/slow-tests\.mjs \{\{quote\(base\)\}\} node) '([^']+)'$/u.exec(
+        step.command ?? "",
+      ),
+    )
     .filter((match) => match !== null)
     .map((match) => match[1]);
 

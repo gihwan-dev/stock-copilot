@@ -10,7 +10,7 @@ import {
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { ESLint, mkdtempSync } from "./ds-runtime-environment.mjs";
-import { desktopRoot } from "./paths.mjs";
+import { desktopRoot, incrementalBuild } from "./paths.mjs";
 test("DS19 actual type-aware app rejects templates helpers aliases and imported semantic mappings", async () => {
   const folder = mkdtempSync("ds19-bypass-");
   try {
@@ -126,7 +126,7 @@ test("DS19 actual type-aware app rejects templates helpers aliases and imported 
       if (compile) {
         const compiled = spawnSync(
           join(desktopRoot, "node_modules/.bin/tsc"),
-          ["-p", project],
+          ["-p", project, ...incrementalBuild(project)],
           { encoding: "utf8" },
         );
         assert.equal(
@@ -154,7 +154,7 @@ test("DS19 actual type-aware app rejects templates helpers aliases and imported 
     );
     const built = spawnSync(
       join(desktopRoot, "node_modules/.bin/tsc"),
-      ["-p", project],
+      ["-p", project, ...incrementalBuild(project)],
       { encoding: "utf8" },
     );
     assert.equal(built.status, 0, built.stdout + built.stderr);
@@ -173,7 +173,7 @@ test("DS19 actual type-aware app rejects templates helpers aliases and imported 
       );
       const compiled = spawnSync(
         join(desktopRoot, "node_modules/.bin/tsc"),
-        ["-p", project],
+        ["-p", project, ...incrementalBuild(project)],
         { encoding: "utf8" },
       );
       assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
@@ -201,7 +201,7 @@ test("DS19 actual type-aware app rejects templates helpers aliases and imported 
         );
         const compiled = spawnSync(
           join(desktopRoot, "node_modules/.bin/tsc"),
-          ["-p", project],
+          ["-p", project, ...incrementalBuild(project)],
           { encoding: "utf8" },
         );
         assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
@@ -248,7 +248,7 @@ test("DS19 actual type-aware app rejects templates helpers aliases and imported 
       );
       const compiled = spawnSync(
         join(desktopRoot, "node_modules/.bin/tsc"),
-        ["-p", project],
+        ["-p", project, ...incrementalBuild(project)],
         { encoding: "utf8" },
       );
       assert.equal(

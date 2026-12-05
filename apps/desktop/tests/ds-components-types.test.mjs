@@ -4,7 +4,7 @@ import { cpSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "./ds-runtime-environment.mjs";
-import { desktopRoot } from "./paths.mjs";
+import { desktopRoot, incrementalBuild } from "./paths.mjs";
 const cases = [
   [
     "Button",
@@ -135,9 +135,13 @@ for (const [name, valid, invalid] of cases) {
       const header =
         'import type {ReactElement,MouseEvent,ChangeEvent} from "react"; import {Button,IconButton,Text,Heading,TextField,Select,Checkbox,Switch,Disclosure,SegmentedControl} from "./index"; import {text,emptyInputValue} from "../lib";import type {InputValue}from "../lib"; const label=text("app.title","ko"); const options=[{value:emptyInputValue,label},{value:emptyInputValue,label}] as const; const consume=(value:unknown):void=>{JSON.stringify(value);};';
       const compile = () =>
-        spawnSync(join(desktopRoot, "node_modules/.bin/tsc"), ["-p", project], {
-          encoding: "utf8",
-        });
+        spawnSync(
+          join(desktopRoot, "node_modules/.bin/tsc"),
+          ["-p", project, ...incrementalBuild(project)],
+          {
+            encoding: "utf8",
+          },
+        );
       writeFileSync(
         probe,
         header + "export const Probe=():ReactElement=><>" + valid + "</>;",

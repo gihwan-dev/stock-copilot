@@ -64,7 +64,7 @@
       ],
       "if": "github.event.schedule == '0 18 * * *' && needs.changes.outputs.changed == 'yes'",
       "runs-on": "macos-15",
-      "timeout-minutes": 90,
+      "timeout-minutes": 150,
       "steps": [
         {
           "name": "checkout",
@@ -115,6 +115,10 @@
         {
           "name": "just check",
           "run": "just base=HEAD check"
+        },
+        {
+          "name": "slow tests",
+          "run": "just slow-tests"
         }
       ]
     },

@@ -10,7 +10,7 @@ import {
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { ESLint, mkdtempSync } from "./ds-runtime-environment.mjs";
-import { desktopRoot } from "./paths.mjs";
+import { desktopRoot, incrementalBuild } from "./paths.mjs";
 
 test("DS03 Base UI callbacks stay internal while public event and DOM forwarding is rejected", async () => {
   const folder = mkdtempSync("ds03-public-events-");
@@ -177,7 +177,7 @@ test("DS03 Base UI callbacks stay internal while public event and DOM forwarding
       writeFileSync(project, JSON.stringify(config));
       const compiled = spawnSync(
         join(desktopRoot, "node_modules/.bin/tsc"),
-        ["-p", project],
+        ["-p", project, ...incrementalBuild(project)],
         { encoding: "utf8" },
       );
       assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
@@ -251,7 +251,7 @@ test("DS03 DOM boundary export validation terminates for value promises and reje
       writeFileSync(source, code);
       const compile = spawnSync(
         join(desktopRoot, "node_modules/.bin/tsc"),
-        ["-p", project],
+        ["-p", project, ...incrementalBuild(project)],
         { encoding: "utf8" },
       );
       assert.equal(compile.status, 0, compile.stdout + compile.stderr);

@@ -86,6 +86,7 @@
     "just base=HEAD check",
     "just hook-config-check",
     "just linux-check",
+    "just slow-tests",
     "lefthook install",
     "node base-tools/harness/ci/notify.mjs",
     "node base-tools/harness/ci/signatures/from-base.mjs \"$GITHUB_WORKSPACE\" \"$HEAD\" --range-start \"$RANGE_START\" --base-kind \"$BASE_KIND\"",
@@ -849,7 +850,7 @@
           "needs": ["changes"],
           "if": "github.event.schedule == '0 18 * * *' && needs.changes.outputs.changed == 'yes'",
           "runs-on": "macos-15",
-          "timeout-minutes": 90,
+          "timeout-minutes": 150,
           "steps": [
             {
               "name": "checkout",
@@ -900,6 +901,10 @@
             {
               "name": "just check",
               "run": "just base=HEAD check"
+            },
+            {
+              "name": "slow tests",
+              "run": "just slow-tests"
             }
           ]
         },

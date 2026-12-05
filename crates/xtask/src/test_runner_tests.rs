@@ -49,7 +49,7 @@ fn no_recipe_runs_rust_tests_outside_nextest() {
 fn check_runs_nextest_coverage_and_test_diff() {
     let check = recipe("check-audited");
     for expected in [
-        "cargo nextest run --workspace --locked",
+        "node harness/ci/slow-tests.mjs {{ quote(base) }} nextest",
         "\"{{ just_executable() }}\" coverage-check",
         "\"{{ just_executable() }}\" test-diff {{ quote(base) }}",
     ] {
@@ -60,7 +60,7 @@ fn check_runs_nextest_coverage_and_test_diff() {
     }
     let position = |needle: &str| check.iter().position(|line| line.contains(needle));
     assert!(
-        position("cargo nextest run") < position("test-diff"),
+        position("slow-tests.mjs {{ quote(base) }} nextest") < position("test-diff"),
         "test-diff lists tests after they are built: {check:?}"
     );
 }

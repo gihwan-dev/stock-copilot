@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { ESLint, mkdtempSync } from "./ds-runtime-environment.mjs";
-import { desktopRoot } from "./paths.mjs";
+import { desktopRoot, incrementalBuild } from "./paths.mjs";
 
 import "@base-ui/react/button";
 const witnesses = JSON.parse(
@@ -38,7 +38,7 @@ for (const { name, imports, jsx, rule, forbidden, forwarding } of witnesses) {
       );
       const typed = spawnSync(
         join(desktopRoot, "node_modules/.bin/tsc"),
-        ["-p", project],
+        ["-p", project, ...incrementalBuild(project)],
         { encoding: "utf8" },
       );
       assert.equal(typed.status, 0, typed.stdout + typed.stderr);
@@ -70,7 +70,7 @@ for (const { name, imports, jsx, rule, forbidden, forwarding } of witnesses) {
         );
         const compiled = spawnSync(
           join(desktopRoot, "node_modules/.bin/tsc"),
-          ["-p", project],
+          ["-p", project, ...incrementalBuild(project)],
           { encoding: "utf8" },
         );
         assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
