@@ -11,6 +11,9 @@ import type {
   Ticker,
   Timestamp,
 } from "../lib";
+import type { BriefingDigest } from "./briefing-views";
+
+export type { BriefingEntryView } from "./briefing-views";
 import type { IpcFailure } from "./schema";
 
 export type SignalSourceKind = "tool" | "web" | "news" | "disclosure";
@@ -153,7 +156,7 @@ export type BriefingKind = "morning" | "closing-review" | "pre-us-market";
 export type BriefingSourceKind = "web" | "news" | "disclosure";
 
 export type BriefingFailure =
-  "ai-unavailable" | "rate-limited" | "empty" | "rejected";
+  "ai-unavailable" | "rate-limited" | "empty" | "rejected" | "format";
 
 export type BriefingSourceView = {
   readonly id: EntityId;
@@ -165,10 +168,15 @@ export type BriefingSourceView = {
   readonly observedAt?: Timestamp | undefined;
 };
 
-type BriefingOutcome =
+export type BriefingOutcome =
   | {
       readonly kind: "completed";
       readonly body: FreeText;
+      readonly sources: readonly BriefingSourceView[];
+    }
+  | {
+      readonly kind: "digest";
+      readonly digest: BriefingDigest;
       readonly sources: readonly BriefingSourceView[];
     }
   | { readonly kind: "failed"; readonly reason: BriefingFailure };

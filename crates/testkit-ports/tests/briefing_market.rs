@@ -1,9 +1,11 @@
 #[cfg(test)]
 mod tests {
     use application::{
-        BriefingContext, BriefingContextSource, MarketBriefingContext, MarketOverviewToolView,
-        MarketToolError, OverviewItem, OverviewToolLine, OverviewUnit, SessionStatus,
-        SessionToolLine, SystemPortError, ValueProvenance, market_briefing_facts,
+        BriefingMaterialSource, CollectedItemHandle, CollectedItemReads, CollectedKind,
+        HoldingsBriefingMaterial, MarketFigures, MarketOverviewToolView, MarketToolError,
+        ObservedCollectedItem, OverviewItem, OverviewToolLine, OverviewUnit, PortfolioRepository,
+        ReceivedPortfolios, SessionStatus, SessionToolLine, SystemPortError, ValueProvenance,
+        WriteCompleted, market_briefing_facts,
     };
     use domain::{
         BriefingKind, KnownMarket, Nanosecond, NumericInput, OffsetSeconds, Ratio, Timestamp,
@@ -137,51 +139,114 @@ mod tests {
 
     struct Inner;
 
-    impl BriefingContextSource for Inner {
-        fn context(
+    impl PortfolioRepository for Inner {
+        fn record(
             &self,
-            _kind: BriefingKind,
-            _now: Timestamp,
-        ) -> impl Future<Output = Result<BriefingContext, SystemPortError>> + Send {
-            std::future::ready(Ok(BriefingContext {
-                instruments: Vec::new(),
-                evidence: Vec::new(),
-                code_facts: vec![UntrustedText::try_new("기존 사실").expect("글")],
-            }))
+            _account: &domain::AccountId,
+            _record: &domain::SyncRecord<domain::Portfolio>,
+        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+            std::future::ready(Ok(WriteCompleted))
         }
+
+        fn latest(
+            &self,
+            _account: &domain::AccountId,
+        ) -> impl Future<
+            Output = Result<Option<domain::SyncRecord<domain::Portfolio>>, SystemPortError>,
+        > + Send {
+            std::future::ready(Ok(None))
+        }
+    }
+
+    impl ReceivedPortfolios for Inner {
+        fn latest_received(
+            &self,
+            _account: &domain::AccountId,
+        ) -> impl Future<
+            Output = Result<Option<domain::SyncRecord<domain::Portfolio>>, SystemPortError>,
+        > + Send {
+            std::future::ready(Ok(None))
+        }
+    }
+
+    impl CollectedItemReads for Inner {
+        fn collected_since(
+            &self,
+            _kind: CollectedKind,
+            _since: Timestamp,
+        ) -> impl Future<Output = Result<Vec<ObservedCollectedItem>, SystemPortError>> + Send
+        {
+            std::future::ready(Ok(Vec::new()))
+        }
+
+        fn collected_item(
+            &self,
+            _handle: &CollectedItemHandle,
+        ) -> impl Future<Output = Result<Option<ObservedCollectedItem>, SystemPortError>> + Send
+        {
+            std::future::ready(Ok(None))
+        }
+    }
+
+    fn market_figures(kind: BriefingKind, market: &FixedMarketToolReads) -> MarketFigures {
+        let rates = testkit_ports::memory::MemoryMarketDataRepository::default();
+        for _ in 0_u8..3_u8 {
+            rates
+                .script_fx_rate()
+                .push(testkit_ports::memory::MemoryReply::Return(Ok(None)));
+        }
+        let calendars = testkit_ports::scripted::ScriptedMarketInfo::default();
+        for _ in 0_u8..2_u8 {
+            calendars
+                .script_calendar()
+                .push(Err(application::PortError::new(
+                    application::ReadEndpoint::Instruments,
+                    application::HttpStatus::NotReceived,
+                    application::PortErrorKind::Unavailable {
+                        cause: application::UnavailableCause::Network,
+                        retry: application::RetryDelay::Unknown,
+                    },
+                )));
+        }
+        let source = HoldingsBriefingMaterial {
+            portfolios: &Inner,
+            received: &Inner,
+            collected: &Inner,
+            rates: &rates,
+            overview: market,
+            calendars: &calendars,
+            accounts: &[],
+        };
+        run(source.material(kind, domain::briefing_window(None, at())))
+            .expect("자료")
+            .market
     }
 
     #[test]
     fn closing_review_keeps_the_holdings_context_without_fetching_market_data() {
         let market = FixedMarketToolReads::default().with_overview(Ok(Some(overview())));
-        let context = run(MarketBriefingContext {
-            inner: &Inner,
-            market: &market,
-        }
-        .context(BriefingKind::ClosingReview, at()))
-        .expect("문맥");
-        assert_eq!(texts(&context.code_facts), vec!["기존 사실"]);
+        assert_eq!(
+            market_figures(BriefingKind::ClosingReview, &market),
+            MarketFigures::NotIncluded
+        );
         assert_eq!(market.calls(), []);
     }
 
     #[test]
     fn the_wrapper_appends_market_facts_and_stays_silent_when_reads_fail() {
         let connected = FixedMarketToolReads::default().with_overview(Ok(Some(overview())));
-        let context = run(MarketBriefingContext {
-            inner: &Inner,
-            market: &connected,
-        }
-        .context(BriefingKind::Morning, at()))
-        .expect("문맥");
-        assert_eq!(context.code_facts.len(), 7);
-        assert_eq!(context.code_facts[0].as_untrusted_str(), "기존 사실");
+        assert_eq!(
+            market_figures(BriefingKind::Morning, &connected),
+            MarketFigures::Listed(market_briefing_facts(BriefingKind::Morning, &overview()))
+        );
+        assert_eq!(
+            market_briefing_facts(BriefingKind::Morning, &overview()).len(),
+            6
+        );
         let failing = FixedMarketToolReads::default().failing_with(MarketToolError::NotConnected);
-        let silent = run(MarketBriefingContext {
-            inner: &Inner,
-            market: &failing,
-        }
-        .context(BriefingKind::Morning, at()))
-        .expect("문맥");
-        assert_eq!(texts(&silent.code_facts), vec!["기존 사실"]);
+        assert_eq!(
+            market_figures(BriefingKind::Morning, &failing),
+            MarketFigures::Unavailable
+        );
     }
 }

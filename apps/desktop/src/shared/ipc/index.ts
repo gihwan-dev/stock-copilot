@@ -78,7 +78,9 @@ export {
   type SectorCap,
 } from "./risk-editor";
 export type {
+  BriefingEntryView,
   BriefingKind,
+  BriefingOutcome,
   BriefingSourceKind,
   BriefingSourceView,
   BriefingSummary,

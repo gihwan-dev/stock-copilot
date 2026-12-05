@@ -534,6 +534,15 @@ impl fmt::Debug for CommandPlan {
 }
 
 impl CommandPlan {
+    pub(crate) fn with_json_schema(mut self, schema: &str) -> Result<Self, CommandBuildError> {
+        if schema.trim().is_empty() || serde_json::from_str::<serde_json::Value>(schema).is_err() {
+            return Err(CommandBuildError::InvalidJsonSchema);
+        }
+        self.args.push(String::from("--json-schema"));
+        self.args.push(String::from(schema));
+        Ok(self)
+    }
+
     #[must_use]
     pub(crate) fn with_config_dir(mut self, dir: &Path) -> Self {
         self.env

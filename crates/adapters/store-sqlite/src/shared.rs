@@ -702,6 +702,29 @@ impl BriefingRepository for SqliteRepositories {
     }
 }
 
+impl application::StructuredBriefingRepository for SqliteRepositories {
+    async fn save_structured(
+        &self,
+        briefing: &application::StructuredBriefing,
+    ) -> Result<WriteCompleted, SystemPortError> {
+        let guard = self.shared.read().await;
+        let database = opened(guard.as_ref(), REPOSITORY)?;
+        application::StructuredBriefingRepository::save_structured(
+            &BriefingStore::new(database),
+            briefing,
+        )
+        .await
+    }
+    async fn recent_structured(
+        &self,
+    ) -> Result<Vec<application::StructuredBriefing>, SystemPortError> {
+        let guard = self.shared.read().await;
+        let database = opened(guard.as_ref(), REPOSITORY)?;
+        application::StructuredBriefingRepository::recent_structured(&BriefingStore::new(database))
+            .await
+    }
+}
+
 impl DisclosureRepository for SqliteRepositories {
     async fn store_disclosure(&self, item: &Disclosure) -> Result<WriteCompleted, SystemPortError> {
         let guard = self.shared.read().await;

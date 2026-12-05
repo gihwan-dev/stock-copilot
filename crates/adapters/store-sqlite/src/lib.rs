@@ -259,6 +259,8 @@ mod briefing_tests;
 mod portfolio_store_tests;
 #[cfg(test)]
 mod shared_tests;
+#[cfg(test)]
+mod structured_briefing_tests;
 
 #[cfg(test)]
 mod jobs_tests;

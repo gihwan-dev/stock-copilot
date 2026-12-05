@@ -2349,6 +2349,16 @@ fn find_executable_in_path(path_var: Option<&str>, binary: &str) -> Option<PathB
     None
 }
 
+fn with_reply_schemas(
+    config: ai_claude_code::ClaudeCodeConfig,
+) -> ai_claude_code::ClaudeCodeConfig {
+    config
+        .with_collection_json_schema(String::from(ai_claude_code::WEB_COLLECTION_JSON_SCHEMA))
+        .with_briefing_json_schema(String::from(
+            src_tauri::platform::briefing_reply::BRIEFING_REPLY_JSON_SCHEMA,
+        ))
+}
+
 fn build_claude(
     setup: &mut AiSetup,
     clock: &Arc<platform_macos::SystemClock>,
@@ -2357,19 +2367,20 @@ fn build_claude(
 ) -> Option<ProductClaude> {
     let executable = setup.executable.take()?;
     let config_dir = ai_claude_code::ConfigDirSlot::default();
-    let base = ai_claude_code::ClaudeCodeConfig::new(
-        executable,
-        setup.work_root.clone(),
-        String::from(ANALYSIS_MCP_SERVER),
-        allowed_tool_names(ANALYSIS_MCP_SERVER, registry),
-        ALLOWED_BUILTIN_PLUGINS
-            .into_iter()
-            .map(String::from)
-            .collect(),
-    )?
-    .with_host_environment(setup.host_env.clone())
-    .with_collection_json_schema(String::from(ai_claude_code::WEB_COLLECTION_JSON_SCHEMA))
-    .with_config_dir_slot(config_dir.clone());
+    let base = with_reply_schemas(
+        ai_claude_code::ClaudeCodeConfig::new(
+            executable,
+            setup.work_root.clone(),
+            String::from(ANALYSIS_MCP_SERVER),
+            allowed_tool_names(ANALYSIS_MCP_SERVER, registry),
+            ALLOWED_BUILTIN_PLUGINS
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        )?
+        .with_host_environment(setup.host_env.clone())
+        .with_config_dir_slot(config_dir.clone()),
+    );
     let config = match (setup.sandbox.take(), setup.cli_projects_dir.take()) {
         (Some(layer), None) => base.with_sandbox(layer),
         (None, None) => base.without_sandbox(),
@@ -4187,7 +4198,7 @@ mod briefing_assembly_tests {
             .script_run()
             .push(Ok(ScriptedAiEventStream::from_events(vec![
                 AiEvent::IsolationChecked(IsolationCheck::Passed),
-                AiEvent::TextDelta(UntrustedText::try_new("오늘 시장 요약").expect("text")),
+                AiEvent::TextDelta(UntrustedText::try_new(r#"{"instruments":[]}"#).expect("text")),
             ])));
         let clock = Arc::new(testkit_ports::SteppedClock::new(utc(
             "2026-11-24T23:19:30Z",
@@ -4224,21 +4235,152 @@ mod briefing_assembly_tests {
                 .expect("08:20 KST");
             let report = scheduler.tick_once().await;
             assert_morning_executed(&report);
-            let saved = repositories.recent().await.expect("조회");
+            let saved = application::StructuredBriefingRepository::recent_structured(&repositories)
+                .await
+                .expect("조회");
             let latest = saved.first().expect("기록");
             assert_eq!(latest.id.kind(), domain::BriefingKind::Morning);
-            match &latest.outcome {
-                BriefingOutcome::Completed { body, .. } => {
-                    assert_eq!(
-                        body,
-                        &UntrustedText::try_new("오늘 시장 요약").expect("text")
-                    );
-                }
-                BriefingOutcome::Failed(failure) => panic!("실패 기록: {failure:?}"),
-            }
+            assert_eq!(latest.entries, Vec::new());
+            assert_eq!(repositories.recent().await.expect("실패 기록"), Vec::new());
             let _closed = shared.close().await;
         });
         std::fs::remove_dir_all(directory).expect("정리");
+    }
+
+    struct MorningRun {
+        report: scheduler::TickReport,
+        structured: Vec<application::StructuredBriefing>,
+        written: Vec<application::BriefingRecord>,
+        calls: Vec<testkit_ports::chat_fakes::AiProviderCall>,
+    }
+
+    fn morning_run(tag: &str, replies: &[&str]) -> MorningRun {
+        let provider = Arc::new(ScriptedAiProvider::default());
+        for reply in replies {
+            provider
+                .script_run()
+                .push(Ok(ScriptedAiEventStream::from_events(vec![
+                    AiEvent::IsolationChecked(IsolationCheck::Passed),
+                    AiEvent::TextDelta(UntrustedText::try_new(reply).expect("text")),
+                ])));
+        }
+        let clock = Arc::new(testkit_ports::SteppedClock::new(utc(
+            "2026-11-24T23:19:30Z",
+        )));
+        let shared = SharedDatabase::new();
+        let repositories = SqliteRepositories::new(shared.clone());
+        let bus = application::EventBusBuilder::default().build();
+        let app = mock_app(&provider, &clock, bus);
+        let inbox = Arc::new(scheduler::IntradayWatchInbox::new());
+        let jobs = registry(&app, &repositories, inbox);
+        let scheduler =
+            Scheduler::new(Arc::clone(&clock), Arc::new(AdmittingQueue), jobs).expect("일정");
+        let directory = std::path::PathBuf::from("../../../target/fin-e")
+            .join(format!("briefing-assembly-{tag}-{}", std::process::id()));
+        let run = tauri::async_runtime::block_on(async {
+            let path = store_sqlite::DatabasePath::new(directory.join("store.db"));
+            src_tauri::database::prepare_directory(&path).expect("폴더");
+            let key = SecretValue::new(vec![83; 32]);
+            let database = store_sqlite::Database::open(&path, &key, clock.as_ref()).expect("열기");
+            assert!(shared.install(database).await.is_none());
+            let _startup = scheduler.tick_once().await;
+            clock
+                .advance_to(utc("2026-11-24T23:20:05Z"))
+                .expect("08:20 KST");
+            let report = scheduler.tick_once().await;
+            let structured =
+                application::StructuredBriefingRepository::recent_structured(&repositories)
+                    .await
+                    .expect("조회");
+            let written = repositories.recent().await.expect("실패 기록");
+            let _closed = shared.close().await;
+            MorningRun {
+                report,
+                structured,
+                written,
+                calls: provider.calls(),
+            }
+        });
+        std::fs::remove_dir_all(directory).expect("정리");
+        run
+    }
+
+    fn reply_shapes(
+        calls: &[testkit_ports::chat_fakes::AiProviderCall],
+    ) -> Vec<application::ReplyShape> {
+        use testkit_ports::chat_fakes::AiProviderCall;
+        calls
+            .iter()
+            .filter_map(|call| match call {
+                AiProviderCall::Run(spec) => Some(spec.reply_shape()),
+                AiProviderCall::Resume { .. }
+                | AiProviderCall::Usage
+                | AiProviderCall::Interrupt(_)
+                | AiProviderCall::VerifyIsolation(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_reply_off_the_format_is_asked_again_then_stored_as_failed_and_fails_the_job() {
+        let run = morning_run("format", &["오늘 시장은 조용했다", "# 아침 브리핑"]);
+        let morning = run
+            .report
+            .records
+            .iter()
+            .find(|record| record.id == ScheduledJobId::MorningBriefing)
+            .expect("아침 브리핑 실행");
+        assert_eq!(
+            morning.outcome,
+            JobRunOutcome::Failed(scheduler::JobError::ExecutionFailed(String::from(
+                "briefing_failed"
+            )))
+        );
+        assert_eq!(run.structured, Vec::new());
+        assert_eq!(run.written.len(), 1);
+        assert_eq!(run.written[0].id.kind(), domain::BriefingKind::Morning);
+        assert_eq!(
+            run.written[0].outcome,
+            BriefingOutcome::Failed(application::BriefingFailure::FormatRejected)
+        );
+        assert_eq!(
+            reply_shapes(&run.calls),
+            vec![application::ReplyShape::BriefingDigest; 2]
+        );
+    }
+
+    #[test]
+    fn a_reply_fixed_on_the_second_ask_is_stored_with_the_account_notice() {
+        let run = morning_run("retry", &["형식이 아닌 글", r#"{"instruments":[]}"#]);
+        assert_morning_executed(&run.report);
+        assert_eq!(run.written, Vec::new());
+        assert_eq!(run.structured.len(), 1);
+        assert_eq!(
+            run.structured[0].account,
+            application::AccountNotice::NotConnected
+        );
+        assert_eq!(
+            run.structured[0].market_figures,
+            application::MarketFigures::Unavailable
+        );
+        assert_eq!(reply_shapes(&run.calls).len(), 2);
+    }
+
+    #[test]
+    fn the_product_claude_config_carries_the_briefing_reply_schema() {
+        let config = ai_claude_code::ClaudeCodeConfig::new(
+            std::path::PathBuf::from("/nonexistent/claude"),
+            std::path::PathBuf::from("/nonexistent/work"),
+            String::from(crate::ANALYSIS_MCP_SERVER),
+            std::collections::BTreeSet::new(),
+            std::collections::BTreeSet::new(),
+        )
+        .expect("설정");
+        assert_eq!(config.briefing_json_schema(), None);
+        assert_eq!(
+            crate::with_reply_schemas(config).briefing_json_schema(),
+            Some(src_tauri::platform::briefing_reply::BRIEFING_REPLY_JSON_SCHEMA)
+        );
     }
 
     #[test]
@@ -5423,19 +5565,37 @@ mod holdings_job_assembly_tests {
         }
     }
 
+    fn digest_reply() -> ScriptedAiEventStream {
+        ScriptedAiEventStream::from_events(vec![
+            AiEvent::IsolationChecked(IsolationCheck::Passed),
+            AiEvent::TextDelta(
+                UntrustedText::try_new(r#"{"instruments":[{"symbol":"005930","summary":"요약"}]}"#)
+                    .expect("요약"),
+            ),
+        ])
+    }
+
+    fn script_replies_and_second_calendar_read(assembly: &Assembly) {
+        use tauri::Manager;
+        for _ in 0_u8..2_u8 {
+            assembly.provider.script_run().push(Ok(digest_reply()));
+        }
+        let ports = assembly.app.state::<Ports<HoldingJobPorts>>();
+        ports
+            .market_info
+            .script_calendar()
+            .push(Ok(calendar(&Market::Kr)));
+        ports
+            .market_info
+            .script_calendar()
+            .push(Ok(calendar(&Market::Us)));
+    }
+
     #[test]
     fn briefing_and_daily_valuation_read_the_holdings_the_portfolio_sync_stored() {
         let now = at(1, 16);
         let assembly = assemble(now);
-        for _ in 0_u8..2_u8 {
-            assembly
-                .provider
-                .script_run()
-                .push(Ok(ScriptedAiEventStream::from_events(vec![
-                    AiEvent::IsolationChecked(IsolationCheck::Passed),
-                    AiEvent::TextDelta(UntrustedText::try_new("보유 종목 요약").expect("요약")),
-                ])));
-        }
+        script_replies_and_second_calendar_read(&assembly);
         let jobs = AppStoredJobs::<tauri::test::MockRuntime, HoldingJobPorts>::new(
             assembly.app.handle().clone(),
             assembly.repositories.clone(),
@@ -5460,11 +5620,28 @@ mod holdings_job_assembly_tests {
                 inputs.iter().any(|input| input.contains("005930")),
                 "브리핑 맥락에 실제 보유 종목: {inputs:?}"
             );
-            let saved = assembly.repositories.recent().await.expect("브리핑 기록");
-            match saved.first().map(|record| &record.outcome) {
-                Some(BriefingOutcome::Completed { .. }) => {}
-                other => panic!("완료된 브리핑이어야 함: {other:?}"),
-            }
+            let saved = application::StructuredBriefingRepository::recent_structured(
+                &assembly.repositories,
+            )
+            .await
+            .expect("브리핑 기록");
+            let listed: Vec<&str> = saved
+                .first()
+                .expect("완료된 브리핑")
+                .entries
+                .iter()
+                .map(|entry| entry.symbol.as_str())
+                .collect();
+            assert_eq!(listed, vec!["005930"]);
+            let failed: Vec<BriefingOutcome> = assembly
+                .repositories
+                .recent()
+                .await
+                .expect("실패 기록")
+                .into_iter()
+                .map(|record| record.outcome)
+                .collect();
+            assert_eq!(failed, Vec::new());
             jobs.record_today(now).await.expect("일별 평가");
             let window = TimeInterval::try_new(at(0, 0), at(2, 0)).expect("구간");
             let history = assembly

@@ -1349,15 +1349,83 @@ export type UiBodyReading = "on" | "off" | "locked";
 
 export type UiBriefing = UiBriefing_Serialize | UiBriefing_Deserialize;
 
+export type UiBriefingAccount =
+  "ready" | "not-received" | "sync-failed" | "access-blocked" | "not-connected";
+
+export type UiBriefingCause = {
+  kind: UiCauseKind;
+  certainty: UiCauseCertainty;
+  text: string;
+  cites: string[];
+};
+
+export type UiBriefingConflict = {
+  first: string;
+  second: string;
+};
+
+export type UiBriefingDigest =
+  UiBriefingDigest_Serialize | UiBriefingDigest_Deserialize;
+
+export type UiBriefingDigest_Deserialize = {
+  warning_count: string;
+  caution_count: string;
+  reference_count: string;
+  total: UiBriefingTotal_Deserialize;
+  total_scope: UiTotalScope;
+  entries: UiBriefingEntry[];
+  market: UiMarketNote[];
+  market_figures: UiMarketFigures;
+  account: UiBriefingAccount;
+};
+
+export type UiBriefingDigest_Serialize = {
+  warning_count: string;
+  caution_count: string;
+  reference_count: string;
+  total: UiBriefingTotal_Serialize;
+  total_scope: UiTotalScope;
+  entries: UiBriefingEntry[];
+  market: UiMarketNote[];
+  market_figures: UiMarketFigures;
+  account: UiBriefingAccount;
+};
+
+export type UiBriefingEntry = {
+  symbol: string;
+  name: string;
+  importance: UiBriefingImportance;
+  reason: UiImportanceReason;
+  change: UiBriefingFigure;
+  contribution: UiBriefingFigure;
+  weight: UiBriefingFigure;
+  summary: string;
+  market: UiBriefingMarket;
+  coverage: UiEvidenceCoverage;
+  evidence_count: string;
+  causes: UiBriefingCause[];
+  conflicts: UiBriefingConflict[];
+};
+
 export type UiBriefingFailure =
-  "none" | "ai-unavailable" | "rate-limited" | "empty" | "rejected";
+  "none" | "ai-unavailable" | "rate-limited" | "empty" | "rejected" | "format";
+
+export type UiBriefingFigure = {
+  state: UiFigureState;
+  percent: string;
+  direction: UiDirection;
+};
 
 export type UiBriefingId = {
   kind: UiBriefingKind;
   date: string;
 };
 
+export type UiBriefingImportance = "warning" | "caution" | "reference";
+
 export type UiBriefingKind = "Morning" | "ClosingReview" | "PreUsMarket";
+
+export type UiBriefingMarket = "kr" | "us" | "other";
 
 export type UiBriefingSource =
   UiBriefingSource_Serialize | UiBriefingSource_Deserialize;
@@ -1384,6 +1452,21 @@ export type UiBriefingSource_Serialize = {
 
 export type UiBriefingStatus = "completed" | "failed";
 
+export type UiBriefingTotal =
+  UiBriefingTotal_Serialize | UiBriefingTotal_Deserialize;
+
+export type UiBriefingTotal_Deserialize = {
+  state: UiFigureState;
+  amount?: UiMoney | null;
+  direction: UiDirection;
+};
+
+export type UiBriefingTotal_Serialize = {
+  state: UiFigureState;
+  amount: UiMoney | null;
+  direction: UiDirection;
+};
+
 export type UiBriefing_Deserialize = {
   id: UiBriefingId;
   finished_at: string;
@@ -1391,6 +1474,7 @@ export type UiBriefing_Deserialize = {
   failure: UiBriefingFailure;
   body: string;
   sources: UiBriefingSource_Deserialize[];
+  digest?: UiBriefingDigest_Deserialize | null;
 };
 
 export type UiBriefing_Serialize = {
@@ -1400,6 +1484,7 @@ export type UiBriefing_Serialize = {
   failure: UiBriefingFailure;
   body: string;
   sources: UiBriefingSource_Serialize[];
+  digest?: UiBriefingDigest_Serialize;
 };
 
 export type UiBriefingsView =
@@ -1434,6 +1519,11 @@ export type UiCashAfter = {
 };
 
 export type UiCashMinPercent = "0" | "5" | "10" | "20" | "30";
+
+export type UiCauseCertainty = "confirmed" | "candidate";
+
+export type UiCauseKind =
+  "disclosure" | "inquiry" | "ex-dividend" | "news" | "supply" | "market";
 
 export type UiClaimStatus = "confirmed" | "needs-review";
 
@@ -2406,6 +2496,8 @@ export type UiEvent =
   | "ShowDataStatus"
   | "JobActivityChanged";
 
+export type UiEvidenceCoverage = "collected" | "skipped";
+
 export type UiExcludableType = "etf" | "etn" | "preferred" | "spac" | "reit";
 
 export type UiExportResult = {
@@ -2432,6 +2524,15 @@ export type UiFeedSource =
   | "UsTreasury"
   | "Fred";
 
+export type UiFigureState =
+  | "known"
+  | "no-daily-change"
+  | "no-exchange-rate"
+  | "no-valuation"
+  | "stale-account"
+  | "market-closed"
+  | "session-unknown";
+
 export type UiFundKind =
   | "single-security"
   | "broad-index-fund"
@@ -2457,6 +2558,21 @@ export type UiHolding = {
 
 export type UiHorizon =
   "hours" | "few-days" | "weeks-to-months" | "half-year-or-more";
+
+export type UiImportanceReason =
+  | "rights-offering"
+  | "capital-reduction"
+  | "inquiry"
+  | "trading-halt"
+  | "administrative"
+  | "material-correction"
+  | "large-contribution"
+  | "large-move"
+  | "unconfirmed-move"
+  | "ex-rights"
+  | "conflicting-reports"
+  | "notable-contribution"
+  | "routine";
 
 export type UiInformationSource =
   | "Web"
@@ -2657,6 +2773,18 @@ export type UiManualRunReceipt = {
 };
 
 export type UiMarket = "Kr" | "Us";
+
+export type UiMarketFigures = {
+  state: UiMarketFiguresState;
+  lines: string[];
+};
+
+export type UiMarketFiguresState = "listed" | "unavailable" | "not-included";
+
+export type UiMarketNote = {
+  text: string;
+  cites: string[];
+};
 
 export type UiMarketState = "open" | "closed";
 
@@ -3240,6 +3368,8 @@ export type UiTossConnectionState =
   | "key-in-use";
 
 export type UiTotalCoverage = "complete" | "partial";
+
+export type UiTotalScope = "whole" | "partial";
 
 export type UiTradeInput = UiTradeInput_Serialize | UiTradeInput_Deserialize;
 
