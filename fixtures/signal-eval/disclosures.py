@@ -12,6 +12,8 @@ AMENDMENT_PREFIXES = ("[기재정정]", "[첨부정정]", "[첨부추가]", "[�
 RISK_DAYS = 30
 STRICT = "next_day"
 SAME_DAY = "same_day"
+FIRST_OPEN = 0
+NEXT_JUDGMENT = 1
 
 
 def collapse(text):
@@ -66,6 +68,8 @@ def known_position(calendar, dates, timing):
 def events(classified, kind):
     if kind == "risk":
         chosen = classified[classified["urgent"] & ~classified["superseding_amendment"]]
+    elif kind == "risk_app":
+        chosen = classified[classified["urgent"]]
     elif kind == "earnings":
         chosen = classified[classified["earnings"]]
     else:
@@ -95,13 +99,32 @@ def risky_flags(points, risk_events, calendar, timing):
     return result
 
 
-def first_known_between(code, start, end, chosen_events, calendar, timing):
+def exit_position(code, start, end, chosen_events, calendar, lag):
     group = chosen_events[chosen_events["eval_code"] == code]
     if group.empty:
         return None
-    known = known_position(calendar, group["date"], timing)
-    inside = known[(known >= start) & (known < end)]
-    return int(inside.min()) if len(inside) else None
+    known = known_position(calendar, group["date"], STRICT)
+    after_entry = known[known >= start]
+    if not len(after_entry):
+        return None
+    position = max(int(after_entry.min()) + lag, start + 1)
+    return position if position < end else None
+
+
+def recompute_flags(points, risk_events, timing):
+    result = np.zeros(len(points), dtype=bool)
+    side = "left" if timing == STRICT else "right"
+    grouped = {code: np.sort(group["date"].to_numpy(dtype="datetime64[ns]")) for code, group in risk_events.groupby("eval_code")}
+    for code, rows in points.groupby("code").groups.items():
+        filed = grouped.get(code)
+        if filed is None:
+            continue
+        indices = points.index.get_indexer(rows)
+        days = points.loc[rows, "date"].to_numpy(dtype="datetime64[ns]")
+        lower = np.searchsorted(filed, days - np.timedelta64(RISK_DAYS, "D"), side="left")
+        upper = np.searchsorted(filed, days, side=side)
+        result[indices] = upper > lower
+    return result
 
 
 def leak_audit(points, risk_events, calendar, timing, flags, cutoffs):
@@ -110,7 +133,10 @@ def leak_audit(points, risk_events, calendar, timing, flags, cutoffs):
     flagged = points[flags]
     by_code = {code: group for code, group in risk_events.groupby("eval_code")}
     for row in flagged.itertuples():
-        group = by_code[row.code]
+        group = by_code.get(row.code)
+        if group is None:
+            report["violations"] += 1
+            continue
         known = known_position(calendar, group["date"], timing)
         ok = (known <= position[row.date]) & ((row.date - group["date"]).dt.days <= RISK_DAYS)
         if timing == STRICT:
@@ -127,4 +153,5 @@ def leak_audit(points, risk_events, calendar, timing, flags, cutoffs):
         report["cutoffs"].append(
             {"cutoff": str(cutoff.date()), "points": int(before.sum()), "mismatch": int((truncated[before] != flags[before]).sum())}
         )
+    report["recompute_mismatch"] = int((recompute_flags(points, risk_events, timing) != np.asarray(flags, dtype=bool)).sum())
     return report

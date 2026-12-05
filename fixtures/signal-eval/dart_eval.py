@@ -19,6 +19,8 @@ import panel
 PERIODS = ("dev", "test", "clean")
 PRICE = ("trend_close", "trend_ma", "near_high", "breakout")
 LEAK_CUTOFFS = ("2019-06-28", "2021-03-31", "2022-10-31", "2024-05-31", "2026-08-31")
+AMENDED = "amended"
+SELL_RULES = ("S2", "S4", "S2E", "S4A", "S4L", "S2EL")
 DART_DIR = Path(os.environ.get("SIGNAL_EVAL_DART_CACHE", common.CACHE_DIR / "dart"))
 
 
@@ -38,6 +40,12 @@ def attach_flags(table, classified, calendar):
         column[kr] = flag
         table[f"risky_{timing}"] = column
         flags[timing] = flag
+    risk_app = disclosures.events(classified, "risk_app")
+    flag = disclosures.risky_flags(points, risk_app, calendar, disclosures.STRICT)
+    column = np.zeros(len(table), dtype=bool)
+    column[kr] = flag
+    table[f"risky_{AMENDED}"] = column
+    flags[AMENDED] = flag
     return points, risk, flags
 
 
@@ -62,6 +70,7 @@ def signal_set(frame):
         "B1앱·가격만": buy_signal(frame, "app"),
         "B1앱·공시": buy_signal(frame, "app", disclosures.STRICT),
         "B1앱·공시(당일)": buy_signal(frame, "app", disclosures.SAME_DAY),
+        "B1앱·공시(정정 포함)": buy_signal(frame, "app", AMENDED),
         "B3앱·가격만": buy_signal(frame, "app", regime=True),
         "B3앱·공시": buy_signal(frame, "app", disclosures.STRICT, regime=True),
     }
@@ -134,7 +143,7 @@ def simulate_s2(trades, code, day, cost, forced):
     return trades.result(entry, last_close, worst, end - start, cost, "time")
 
 
-def sell_rows(table, signal, trades, risk, earnings, calendar):
+def sell_rows(table, signal, trades, risk, risk_app, earnings, calendar):
     entries = table[signal & table["ret20"].notna()]
     rows = []
     for row in entries.itertuples():
@@ -155,20 +164,27 @@ def sell_rows(table, signal, trades, risk, earnings, calendar):
             "earnings_recent": False,
         }
         if row.market == "KR":
-            inside = disclosures.first_known_between(row.code, start + 1, exit_index, earnings, calendar, disclosures.STRICT)
+            inside = disclosures.exit_position(row.code, start, exit_index, earnings, calendar, disclosures.FIRST_OPEN)
             record["earnings_inside"] = inside is not None
             recent = earnings[(earnings["eval_code"] == row.code) & (earnings["date"] < row.date) & ((row.date - earnings["date"]).dt.days <= 7)]
             record["earnings_recent"] = not recent.empty
-            for name, chosen in (("S4", risk), ("S2E", earnings)):
-                forced = disclosures.first_known_between(row.code, start + 1, start + methods.SELL_HORIZON, chosen, calendar, disclosures.STRICT)
+            variants = (
+                ("S4", risk, disclosures.FIRST_OPEN),
+                ("S2E", earnings, disclosures.FIRST_OPEN),
+                ("S4A", risk_app, disclosures.FIRST_OPEN),
+                ("S4L", risk, disclosures.NEXT_JUDGMENT),
+                ("S2EL", earnings, disclosures.NEXT_JUDGMENT),
+            )
+            for name, chosen, lag in variants:
+                forced = disclosures.exit_position(row.code, start, start + methods.SELL_HORIZON, chosen, calendar, lag)
                 record[name] = simulate_s2(market, row.code, row.date, row.cost, forced)
         else:
-            record["S4"] = base
-            record["S2E"] = base
+            for name in SELL_RULES[1:]:
+                record[name] = base
         rows.append(record)
     flat = []
     for record in rows:
-        for rule in ("S2", "S4", "S2E"):
+        for rule in SELL_RULES:
             result = record[rule]
             if result is None:
                 continue
@@ -257,8 +273,7 @@ def sell_section(rows, random):
             "rules": summary.to_dict(orient="records"),
             "earnings_inside_kr": group_diff(kr, "earnings_inside", random) if len(kr) else None,
             "earnings_recent_kr": group_diff(kr, "earnings_recent", random) if len(kr) else None,
-            "S4_vs_S2": rule_diff(group, "S4", "S2", random),
-            "S2E_vs_S2": rule_diff(group, "S2E", "S2", random),
+            **{f"{rule}_vs_S2": rule_diff(group, rule, "S2", random) for rule in SELL_RULES[1:]},
         }
     return result
 
@@ -267,6 +282,7 @@ def disclosure_stats(classified):
     risk = disclosures.events(classified, "risk")
     earnings = disclosures.events(classified, "earnings")
     urgent_all = classified[classified["urgent"]]
+    by_report = urgent_all["report_clean"].map(disclosures.urgent)
     words = {}
     for word in disclosures.URGENT_WORDS.split("|"):
         words[word] = int(risk["report_clean"].str.contains(word, regex=False).sum())
@@ -278,6 +294,9 @@ def disclosure_stats(classified):
         "amended_rows": int(classified["amended"].sum()),
         "urgent_rows": int(len(urgent_all)),
         "urgent_dropped_as_amendment": int(urgent_all["superseding_amendment"].sum()),
+        "urgent_by_corp_name_only": int((~by_report).sum()),
+        "urgent_by_corp_name_only_names": sorted(urgent_all.loc[~by_report, "corp_name"].unique().tolist()),
+        "risk_app_events": int(len(disclosures.events(classified, "risk_app"))),
         "risk_events": int(len(risk)),
         "risk_codes": int(risk["eval_code"].nunique()),
         "risk_by_word": words,
@@ -302,7 +321,9 @@ def main():
     classified = load_disclosures()
     points, risk, flags = attach_flags(table, classified, calendar)
     earnings = disclosures.events(classified, "earnings")
-    audit = {timing: disclosures.leak_audit(points, risk, calendar, timing, flags[timing], LEAK_CUTOFFS) for timing in flags}
+    risk_app = disclosures.events(classified, "risk_app")
+    audit = {timing: disclosures.leak_audit(points, risk, calendar, timing, flags[timing], LEAK_CUTOFFS) for timing in (disclosures.STRICT, disclosures.SAME_DAY)}
+    audit[AMENDED] = disclosures.leak_audit(points, risk_app, calendar, disclosures.STRICT, flags[AMENDED], LEAK_CUTOFFS)
     report = {
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "head": evaluate.git_head(),
@@ -317,6 +338,8 @@ def main():
         ("B1앱·공시", "B1앱·가격만"),
         ("B1순위·공시", "B1순위·가격만"),
         ("B1앱·공시(당일)", "B1앱·가격만"),
+        ("B1앱·공시(정정 포함)", "B1앱·가격만"),
+        ("B1앱·공시(정정 포함)", "B1앱·공시"),
         ("B3앱·공시", "B1앱·공시"),
         ("B3앱·공시", "B3앱·가격만"),
     )
@@ -334,18 +357,19 @@ def main():
                 report["removed"][period] = {
                     "앱": removed_summary(frame, signals["B1앱·공시"], signals["B1앱·가격만"]),
                     "앱(당일)": removed_summary(frame, signals["B1앱·공시(당일)"], signals["B1앱·가격만"]),
+                    "앱(정정 포함)": removed_summary(frame, signals["B1앱·공시(정정 포함)"], signals["B1앱·가격만"]),
                     "순위": removed_summary(frame, signals["B1순위·공시"], signals["B1순위·가격만"]),
                 }
     in_scope = table["grid"] & table["period"].isin(PERIODS)
     trades = {name: methods.Trades(panel.load_market(name) if name == "US" else kr_market) for name in ("KR", "US")}
     sells = {}
     for name, signal in (("B1앱·공시", buy_signal(table, "app", disclosures.STRICT)), ("B1앱·가격만", buy_signal(table, "app"))):
-        rows = sell_rows(table, signal & in_scope.to_numpy(), trades, risk, earnings, calendar)
+        rows = sell_rows(table, signal & in_scope.to_numpy(), trades, risk, risk_app, earnings, calendar)
         sells[name] = sell_section(rows, random)
         rows.to_parquet(out / f"sell-{'disc' if '공시' in name else 'price'}.parquet", index=False)
     report["sell"] = sells
     (out / "results.json").write_text(json.dumps(report, ensure_ascii=False, indent=1, default=float))
-    print(json.dumps({"leak": {key: value["violations"] for key, value in audit.items()}, "out": str(out)}, ensure_ascii=False))
+    print(json.dumps({"leak": {key: [value["violations"], value["recompute_mismatch"]] for key, value in audit.items()}, "out": str(out)}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

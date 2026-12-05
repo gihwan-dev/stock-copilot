@@ -10,6 +10,7 @@ import common
 import dart_eval
 import disclosures
 import methods
+import panel
 import test_methods
 
 CALENDAR = pd.bdate_range("2021-01-04", periods=80)
@@ -144,6 +145,98 @@ class BuySignal(unittest.TestCase):
         self.assertTrue((dart_eval.buy_signal(table, "rank") == expected).all())
         with_disclosure = dart_eval.buy_signal(table, "rank", disclosures.STRICT)
         self.assertTrue((with_disclosure == (expected & ~table["risky_next_day"].to_numpy())).all())
+
+
+def rising_market():
+    calendar = pd.bdate_range("2020-01-01", periods=test_methods.DAYS)
+    steps = np.arange(test_methods.DAYS, dtype=float)[:, None] + np.zeros((1, len(test_methods.CODES)))
+    close = pd.DataFrame(1000 * 1.01**steps, index=calendar, columns=test_methods.CODES)
+    open_ = close.shift(1).fillna(close.iloc[0]) * 1.001
+    frames = {
+        "open": open_,
+        "high": close * 1.002,
+        "low": open_ * 0.999,
+        "close": close,
+        "volume": close * 0 + 5000.0,
+        "foreign_rate": close * 0 + 10.0,
+        "traded": close.notna(),
+    }
+    index = pd.DataFrame({"close": close.mean(axis=1)}, index=calendar)
+    listing = pd.DataFrame({"market": "KOSPI", "status": "active", "name": test_methods.CODES}, index=test_methods.CODES)
+    return panel.Market("KR", calendar, frames, listing, index)
+
+
+class ReviewFollowUp(unittest.TestCase):
+    def exit_for(self, report, filed, judged, lag):
+        classified = disclosures.classify(raw([("가", report, filed)]))
+        start = CALENDAR.get_loc(pd.Timestamp(judged)) + 1
+        return start, disclosures.exit_position("000010", start, start + 20, disclosures.events(classified, "risk"), CALENDAR, lag)
+
+    def test_filing_on_judgment_day_forces_exit_on_day_after_entry(self):
+        start, position = self.exit_for("관리종목지정", "20210112", "2021-01-12", disclosures.FIRST_OPEN)
+        self.assertEqual(position, start + 1)
+
+    def test_weekend_filing_after_friday_judgment_forces_exit_on_day_after_entry(self):
+        start, position = self.exit_for("관리종목지정", "20210109", "2021-01-08", disclosures.FIRST_OPEN)
+        self.assertEqual(position, start + 1)
+
+    def test_filing_on_entry_day_sells_at_next_open_or_one_day_later(self):
+        start, first = self.exit_for("관리종목지정", "20210113", "2021-01-12", disclosures.FIRST_OPEN)
+        _, later = self.exit_for("관리종목지정", "20210113", "2021-01-12", disclosures.NEXT_JUDGMENT)
+        self.assertEqual((first, later), (start + 1, start + 2))
+
+    def test_filing_known_before_judgment_is_not_an_exit(self):
+        _, position = self.exit_for("관리종목지정", "20210111", "2021-01-12", disclosures.FIRST_OPEN)
+        self.assertIsNone(position)
+
+    def test_exit_beyond_window_is_ignored(self):
+        classified = disclosures.classify(raw([("가", "관리종목지정", "20210112")]))
+        start = CALENDAR.get_loc(pd.Timestamp("2021-01-12")) + 1
+        self.assertIsNone(disclosures.exit_position("000010", start, start + 1, disclosures.events(classified, "risk"), CALENDAR, disclosures.FIRST_OPEN))
+
+    def test_app_variant_counts_amendment_as_new_event(self):
+        classified = disclosures.classify(
+            raw([("가", "관리종목지정", "20210105"), ("가", "[기재정정] 관리종목지정", "20210201")])
+        )
+        points = pd.DataFrame({"code": ["000010"] * 2, "date": pd.to_datetime(["2021-02-05", "2021-02-08"])})
+        flags = disclosures.risky_flags(points, disclosures.events(classified, "risk_app"), CALENDAR, disclosures.STRICT)
+        self.assertEqual(flags.tolist(), [True, True])
+
+    def test_leak_audit_counts_injected_violations(self):
+        classified = disclosures.classify(raw([("가", "관리종목지정", "20210111")]))
+        risk = disclosures.events(classified, "risk")
+        points = pd.DataFrame({"code": ["000010", "000010", "000020"], "date": pd.to_datetime(["2021-01-08", "2021-01-11", "2021-01-12"])})
+        flags = np.array([True, True, True])
+        audit = disclosures.leak_audit(points, risk, CALENDAR, disclosures.STRICT, flags, [])
+        self.assertEqual(audit["violations"], 3)
+        self.assertEqual(audit["recompute_mismatch"], 3)
+
+    def test_recompute_matches_vectorized_flags(self):
+        classified = disclosures.classify(
+            raw([("가", "관리종목지정", "20210105"), ("가", "감사의견거절", "20210301"), ("가", "횡령ㆍ배임혐의발생", "20210109")])
+        )
+        risk = disclosures.events(classified, "risk")
+        points = pd.DataFrame({"code": ["000010"] * len(CALENDAR), "date": CALENDAR})
+        for timing in (disclosures.STRICT, disclosures.SAME_DAY):
+            flags = disclosures.risky_flags(points, risk, CALENDAR, timing)
+            self.assertTrue(flags.any())
+            self.assertEqual(disclosures.recompute_flags(points, risk, timing).tolist(), flags.tolist())
+
+    def test_risk_days_match_domain_seconds(self):
+        source = (common.ROOT / "crates" / "domain" / "src" / "rule_signal.rs").read_text()
+        found = re.search(r"const RISK_SECONDS: Seconds = Seconds\(([0-9_]+)\);", source)
+        self.assertIsNotNone(found)
+        self.assertEqual(int(found.group(1).replace("_", "")), disclosures.RISK_DAYS * 86_400)
+
+    def test_forced_exit_sells_at_that_open_when_trail_cannot_fire(self):
+        market = rising_market()
+        trades = methods.Trades(market)
+        day = market.calendar[300]
+        result = dart_eval.simulate_s2(trades, test_methods.CODES[0], day, 0.0, 303)
+        self.assertEqual(result["reason"], "disclosure")
+        self.assertEqual(result["days"], 3)
+        self.assertAlmostEqual(result["net"], market.open.iloc[303, 0] / market.open.iloc[301, 0] - 1)
+        self.assertEqual(dart_eval.simulate_s2(trades, test_methods.CODES[0], day, 0.0, None)["reason"], "time")
 
 
 if __name__ == "__main__":
