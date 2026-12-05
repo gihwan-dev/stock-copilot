@@ -11,10 +11,10 @@ const run = {
   run_attempt: 2,
   head_sha: sha,
   event: "push",
-  head_branch: "feature",
+  head_branch: "merge/x",
   status: "completed",
   conclusion: "success",
-  path: ".github/workflows/ci.yml",
+  path: ".github/workflows/merge-gate.yml",
   repository: { full_name: "gihwan-dev/stock-copilot" },
   head_repository: { full_name: "gihwan-dev/stock-copilot" },
 };
@@ -30,39 +30,60 @@ const job = (name, steps) => ({
     conclusion: "success",
   })),
 });
-const linux = job("linux", [
-  "container visual regression",
-  "linux check",
-  "linux tests without network",
-]);
-const macos = job("macos-branch", ["just check"]);
-const plan = job("diff-mutants-plan", ["range", "diff mutants plan"]);
-const verdict = job("diff-mutants-verdict", ["diff mutants aggregate"]);
+const macos = job("merge-gate", ["just check"]);
+const gate = { file: "merge-gate.yml", jobs: ["merge-gate"] };
+const ciRun = { ...run, id: 30, path: ".github/workflows/ci.yml" };
+const signatureRun = {
+  ...run,
+  id: 29,
+  path: ".github/workflows/signatures.yml",
+};
+const ciJobs = [
+  job("linux", [
+    "container visual regression",
+    "linux check",
+    "linux tests without network",
+  ]),
+  job("diff-mutants-plan", ["range", "diff mutants plan"]),
+  job("diff-mutants-verdict", ["diff mutants aggregate"]),
+];
+const signatureJobs = [
+  job("signatures", ["signatures from the base checkout"]),
+];
 
 test("성공 작업의 필수 단계 누락을 단계 이름과 함께 거부한다", async () => {
-  const jobs = [linux, macos, plan, verdict];
-  assert.equal(failureCode(sha, run, jobs), "MISSING_REQUIRED_STEPS");
-  const read = async (path) =>
-    path.includes("workflows/ci.yml/")
-      ? { total_count: 1, workflow_runs: [run] }
-      : { total_count: jobs.length, jobs };
+  const jobs = [macos];
+  assert.equal(failureCode(sha, run, jobs, gate), "MISSING_REQUIRED_STEPS");
+  const read = async (path) => {
+    if (path.includes("workflows/ci.yml/"))
+      return { total_count: 1, workflow_runs: [ciRun] };
+    if (path.includes("workflows/signatures.yml/"))
+      return { total_count: 1, workflow_runs: [signatureRun] };
+    if (path.includes("workflows/merge-gate.yml/"))
+      return { total_count: 1, workflow_runs: [run] };
+    if (path.includes("runs/30/"))
+      return { total_count: ciJobs.length, jobs: ciJobs };
+    if (path.includes("runs/29/"))
+      return { total_count: signatureJobs.length, jobs: signatureJobs };
+    return { total_count: jobs.length, jobs };
+  };
   await assert.rejects(
     remoteCheckFrom(sha, read),
     (error) =>
       error.code === "MISSING_REQUIRED_STEPS" &&
-      /macos-branch.*branch checkout/u.test(error.message),
+      /merge-gate.*branch checkout/u.test(error.message),
   );
   assert.equal(
-    failureCode(sha, { ...run, head_sha: "b".repeat(40) }, jobs),
+    failureCode(sha, { ...run, head_sha: "b".repeat(40) }, jobs, gate),
     "INVALID_EVIDENCE",
   );
   assert.equal(
-    failureCode(sha, { ...run, conclusion: "failure" }, [
-      linux,
-      { ...macos, conclusion: "failure" },
-      plan,
-      verdict,
-    ]),
+    failureCode(
+      sha,
+      { ...run, conclusion: "failure" },
+      [{ ...macos, conclusion: "failure" }],
+      gate,
+    ),
     "CHECK_FAILED",
   );
 });

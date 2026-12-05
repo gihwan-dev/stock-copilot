@@ -1060,7 +1060,7 @@ test("H-63 정책은 ci.yml 푸시 트리거를 master·merge/**로 고정하고
     ),
   );
 
-  for (const singleJob of ["linux", "macos", "macos-branch"]) {
+  for (const singleJob of ["linux", "macos"]) {
     const partialCi = structuredClone(ci);
     partialCi.on.push.branches = ["**"];
     partialCi.jobs = { [singleJob]: ci.jobs[singleJob] };
@@ -1146,13 +1146,20 @@ test("H-63 정책은 ci.yml 푸시 트리거를 master·merge/**로 고정하고
     id: 102,
     path: signaturesPath,
   };
+  const gateRun = {
+    ...mergeRun,
+    id: 103,
+    path: ".github/workflows/merge-gate.yml",
+  };
+  const gateJobs = [
+    makeJob("merge-gate", ["scope", "branch checkout", "just check"]),
+  ];
   const mergeJobs = [
     makeJob("linux", [
       "container visual regression",
       "linux check",
       "linux tests without network",
     ]),
-    makeJob("macos-branch", ["branch checkout", "just check"]),
     makeJob("diff-mutants-plan", ["range", "diff mutants plan"]),
     makeJob("diff-mutants-linux (0/1)", [
       "diff mutants shard",
@@ -1184,6 +1191,12 @@ test("H-63 정책은 ci.yml 푸시 트리거를 master·merge/**로 고정하고
     }
     if (apiPath.includes("runs/102/attempts/1/jobs")) {
       return { total_count: sigJobs.length, jobs: sigJobs };
+    }
+    if (apiPath.includes("workflows/merge-gate.yml/runs")) {
+      return { total_count: 1, workflow_runs: [gateRun] };
+    }
+    if (apiPath.includes("runs/103/attempts/1/jobs")) {
+      return { total_count: gateJobs.length, jobs: gateJobs };
     }
     throw new Error(`unexpected ${apiPath}`);
   });
