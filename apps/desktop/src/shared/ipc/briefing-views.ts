@@ -1,4 +1,11 @@
-import type { EntityId, FreeText, Money, PercentDisplay } from "../lib";
+import type {
+  EntityId,
+  ExternalUrl,
+  FreeText,
+  Money,
+  PercentDisplay,
+  Timestamp,
+} from "../lib";
 
 type BriefingImportance = "warning" | "caution" | "reference";
 
@@ -99,4 +106,46 @@ export type BriefingDigest = {
     | "sync-failed"
     | "access-blocked"
     | "not-connected";
+};
+
+export type BriefingKind = "morning" | "closing-review" | "pre-us-market";
+
+export type BriefingSourceKind = "web" | "news" | "disclosure";
+
+export type BriefingFailure =
+  "ai-unavailable" | "rate-limited" | "empty" | "rejected" | "format";
+
+export type BriefingSourceView = {
+  readonly id: EntityId;
+  readonly title: FreeText;
+  readonly url: ExternalUrl | undefined;
+  readonly kind: BriefingSourceKind;
+  readonly cite?: EntityId | undefined;
+  readonly publisher?: FreeText | undefined;
+  readonly observedAt?: Timestamp | undefined;
+};
+
+export type BriefingOutcome =
+  | {
+      readonly kind: "completed";
+      readonly body: FreeText;
+      readonly sources: readonly BriefingSourceView[];
+    }
+  | {
+      readonly kind: "digest";
+      readonly digest: BriefingDigest;
+      readonly sources: readonly BriefingSourceView[];
+    }
+  | { readonly kind: "failed"; readonly reason: BriefingFailure };
+
+export type BriefingSummary = {
+  readonly id: EntityId;
+  readonly kind: BriefingKind;
+  readonly finishedAt: Timestamp;
+  readonly outcome: BriefingOutcome;
+};
+
+export type BriefingsView = {
+  readonly latest: BriefingSummary | undefined;
+  readonly past: readonly BriefingSummary[];
 };
