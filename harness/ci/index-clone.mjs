@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { mkdtempSync } from "./managed-temp.mjs";
@@ -54,27 +54,44 @@ const applyPatch = (source, clone, sourceEnvironment, environment) => {
   }
 };
 
+const sourceIndex = (source, indexFile, environment) =>
+  indexFile === undefined
+    ? resolve(
+        source,
+        execFileSync("git", ["rev-parse", "--git-path", "index"], {
+          cwd: source,
+          env: environment,
+          encoding: "utf8",
+        }).trim(),
+      )
+    : resolve(source, indexFile);
+
 export const applyIndexToClone = (source, clone, indexFile) => {
   const environment = cleanEnvironment();
-  const sourceEnvironment =
-    indexFile === undefined
-      ? environment
-      : { ...environment, GIT_INDEX_FILE: resolve(source, indexFile) };
-  const sourceTree = execFileSync("git", ["write-tree"], {
-    cwd: source,
-    env: sourceEnvironment,
-    encoding: "utf8",
-  }).trim();
-  const changed = applyPatch(source, clone, sourceEnvironment, environment);
-  const cloneTree = execFileSync("git", ["write-tree"], {
-    cwd: clone,
-    env: environment,
-    encoding: "utf8",
-  }).trim();
-  if (cloneTree !== sourceTree) {
-    throw new Error("복제본의 색인 트리가 원본과 다르다");
+  const snapshot = mkdtempSync(join(tmpdir(), "index-clone-"));
+  try {
+    const index = join(snapshot, "index");
+    const original = sourceIndex(source, indexFile, environment);
+    if (existsSync(original)) copyFileSync(original, index);
+    const sourceEnvironment = { ...environment, GIT_INDEX_FILE: index };
+    const sourceTree = execFileSync("git", ["write-tree"], {
+      cwd: source,
+      env: sourceEnvironment,
+      encoding: "utf8",
+    }).trim();
+    const changed = applyPatch(source, clone, sourceEnvironment, environment);
+    const cloneTree = execFileSync("git", ["write-tree"], {
+      cwd: clone,
+      env: environment,
+      encoding: "utf8",
+    }).trim();
+    if (cloneTree !== sourceTree) {
+      throw new Error("복제본의 색인 트리가 원본과 다르다");
+    }
+    return changed;
+  } finally {
+    rmSync(snapshot, { recursive: true, force: true });
   }
-  return changed;
 };
 
 export const commitIndexSnapshot = (source, clone, indexFile) => {

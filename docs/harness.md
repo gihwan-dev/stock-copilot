@@ -55,6 +55,7 @@
 | Rust 테스트는 `cargo-nextest`로만 돈다 | 네트워크 차단과 테스트 필터를 한곳에서 건다 (R-09 Q9) |
 | ESLint에 `--cache`를 쓰지 않는다 | 파일 단위 캐시는 다른 파일의 타입 변경을 반영하지 못한다 (R-08 2.3) |
 | 경고는 오류다: ESLint `--max-warnings 0`, Rust `-D warnings` | 경고를 쌓아 두는 길을 없앤다 |
+| 순서: `check-ts`(설치·TS 정적 검사·vite build) → `cargo fmt`·`deny` → 네 묶음 동시 실행(`check-lanes`: 앱 Node 테스트, 하네스 Node 테스트, `check-rust`의 Rust 정적 검사와 nextest, `coverage-check`) → `test-diff`·끄기 보고·훅 확인. 묶음 하나가 실패해도 나머지 묶음은 끝까지 돌고 `just check`는 실패한다. `check-fast`의 프런트 경로는 `check-ts` 뒤에 `check-node-tests`(앞의 두 Node 묶음 동시 실행)를 돈다 | 검사 범위를 그대로 두고 서로 기다릴 필요가 없는 묶음을 겹쳐 macOS 러너의 빈 코어를 쓴다 (ADR 0208) |
 
 ### 1.2 언제 무엇을 돌리는가
 

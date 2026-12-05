@@ -115,8 +115,13 @@ export const checkSteps = (dump, top = "check") => {
           'node harness/ci/temp-audit.mjs "{{just_executable()}}" base={{quote(base)}} check-audited'
       )
         visit("check-audited");
+      if (
+        name === "check-audited" &&
+        command === '"{{just_executable()}}" check-lanes'
+      )
+        visit("check-lanes");
       steps.push({
-        recipe: name === "check-audited" ? "check" : name,
+        recipe: ["check-audited", "check-rust"].includes(name) ? "check" : name,
         command,
       });
     });
