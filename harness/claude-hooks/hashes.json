@@ -47,7 +47,7 @@
   "harness/antigravity-hooks/dispatch.mjs": "f36565b56096a8c91b9eb2c854f0d598b6874b46e75a630516cf4c51c69f158a",
   "harness/antigravity-hooks/policy.mjs": "753c678eec1671c898695cd37d9d6a255b2e9b0fe8cb0753472e845578ae2c20",
   "harness/antigravity-hooks/staged-sync.mjs": "5d6e2a620587a7760736bc54129de76dd327d69e28c8838929d99968d80ec2de",
-  "harness/antigravity-hooks/tests/adapter.test.mjs": "fe3d3f4da20b4a87e85f737f65fe5d8e205860d4b68e281ca1ee262733edd350",
+  "harness/antigravity-hooks/tests/adapter.test.mjs": "367c17e2d5834f05b4e560a3e43a318d3baaee0c9759b01774809ecf6acbaf97",
   "harness/antigravity-hooks/tests/config.test.mjs": "1c61fd5355cbfddcfc0f00b366edba2d84e8ec8260fba4cca99b29af5f25d7d1",
   "harness/antigravity-hooks/tests/dispatch.test.mjs": "62cc960b797032108a126df4c8eee24d713005052e9051a414a7eb308ed193ed",
   "harness/antigravity-hooks/tests/orca-workspace.test.mjs": "03be1976b0450c722a2cbf7469df217d1c6b473d6cb24e9d5fb3ca468161e4e1",

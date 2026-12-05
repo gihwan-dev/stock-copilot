@@ -1587,7 +1587,11 @@ test("Implementer role allows narrow own-branch git push, origin/master merge, a
     ],
     [pushWorktree, "git update-ref refs/remotes/origin/master HEAD", {}],
     [pushWorktree, "git branch -D -r origin/master", {}],
-    [pushWorktree, "git push origin h-61", { modelName: "gemini-4-neon-medium" }],
+    [
+      pushWorktree,
+      "git push origin h-61",
+      { modelName: "gemini-4-neon-medium" },
+    ],
     [
       pushWorktree,
       "git push origin h-61",
