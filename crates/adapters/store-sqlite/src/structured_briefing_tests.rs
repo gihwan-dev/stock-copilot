@@ -158,13 +158,9 @@ fn briefing(day: u8, total: Result<Money, FigureGap>) -> StructuredBriefing {
         FigureGap::SessionUnknown,
     ];
     let mut entries = vec![full_entry()];
-    entries.extend(
-        REASONS
-            .iter()
-            .zip(gaps.iter().cycle())
-            .enumerate()
-            .map(|(index, (reason, gap))| bare_entry(&format!("A{index}"), *reason, *gap)),
-    );
+    entries.extend(REASONS.iter().zip(gaps.iter().cycle()).enumerate().map(
+        |(index, (reason, gap))| bare_entry(&["A", &index.to_string()].join(""), *reason, *gap),
+    ));
     StructuredBriefing {
         account: account_of(day),
         id: BriefingId::new(BriefingKind::ClosingReview, date(day)),
