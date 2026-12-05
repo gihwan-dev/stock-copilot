@@ -152,6 +152,20 @@ const grammarProblems = (file, lines) =>
         `${file}: line ${line.index + 1} is not in the accepted line grammar: ${JSON.stringify(line.text)}`,
     );
 
+const allowedWorkspaceMappings = [
+  { parent: undefined, depth: 0, key: "packages", value: undefined },
+  { parent: undefined, depth: 0, key: "allowBuilds", value: undefined },
+  { parent: "allowBuilds", depth: 1, key: "esbuild", value: "false" },
+];
+
+const workspaceParent = (lines, line) =>
+  line.depth === 0
+    ? undefined
+    : lines
+        .slice(0, line.index)
+        .filter((other) => other.kind === "mapping" && other.depth === 0)
+        .at(-1)?.key;
+
 export const workspaceProblems = (workspaceYaml) => {
   const lines = yamlLines(workspaceYaml);
   return [
@@ -162,9 +176,14 @@ export const workspaceProblems = (workspaceYaml) => {
         (line) =>
           !(
             line.kind === "mapping" &&
-            line.depth === 0 &&
-            line.key === "packages" &&
-            line.value === undefined
+            line.raw === line.value &&
+            allowedWorkspaceMappings.some(
+              (allowed) =>
+                allowed.depth === line.depth &&
+                allowed.key === line.key &&
+                allowed.value === line.value &&
+                allowed.parent === workspaceParent(lines, line),
+            )
           ),
       )
       .map(

@@ -25,7 +25,7 @@ ERR_PNPM_IGNORED_BUILDS
 
 ## 판단
 
-빌드 스크립트를 명시적으로 거부한다: `pnpm-workspace.yaml`에 `allowBuilds:` / `  esbuild: false`. 근거와 버린 대안은 아래 patch 안의 ADR 0206 초안에 있다.
+빌드 스크립트를 명시적으로 거부한다: `pnpm-workspace.yaml`에 `allowBuilds:` / `  esbuild: false`. 근거와 버린 대안은 아래 patch 안의 ADR 0207 초안에 있다.
 
 ## 실측 (깨끗한 복제본)
 
@@ -41,13 +41,13 @@ ERR_PNPM_IGNORED_BUILDS
 | 변이 | `rules.mjs`만 되돌림 | `ts-deps` 2건 실패, 새 테스트 1건 실패 |
 | 관련 테스트 | `node --test` 새 테스트 + `node-fixture.test.mjs` | 5개 통과 |
 | codex 훅 테스트 | `node --test 'harness/codex-hooks/tests/*.test.mjs'` | 209개 통과 |
-| 설정 생성물 | `node harness/codex-hooks/config.mjs` | 통과 (`--write`로 ADR 0206 한 줄 추가) |
+| 설정 생성물 | `node harness/codex-hooks/config.mjs` | 통과 (`--write`로 ADR 0207 한 줄 추가) |
 | 알려진 빈틈 | `node harness/known-gaps/list.mjs` | 82건 그대로 |
 | 형식·린트 | `prettier --check`, `eslint -c apps/desktop/eslint.scripts.config.mjs` | 통과 |
 
 ## 적용 방법 (사용자 서명 커밋)
 
-바꾸는 파일은 `pnpm-workspace.yaml`, `harness/ts-deps/allowlist.json`, `harness/ts-deps/rules.mjs`, 새 테스트 `harness/claude-hooks/tests/ts-deps-workspace.test.mjs`, 새 ADR 0206과 그에 따른 `.codex/config.toml` 한 줄이다. 모두 보호 경로이므로 에이전트가 커밋하지 않았다. `harness/claude-hooks/hashes.mjs --write`는 하네스가 사람에게만 허용하므로 patch에 없다.
+바꾸는 파일은 `pnpm-workspace.yaml`, `harness/ts-deps/allowlist.json`, `harness/ts-deps/rules.mjs`, 새 테스트 `harness/claude-hooks/tests/ts-deps-workspace.test.mjs`, 새 ADR 0207과 그에 따른 `.codex/config.toml` 한 줄이다. 모두 보호 경로이므로 에이전트가 커밋하지 않았다. `harness/claude-hooks/hashes.mjs --write`는 하네스가 사람에게만 허용하므로 patch에 없다.
 
 1. 이 문서의 아래 patch를 파일로 저장하고 `git apply`한다.
 2. `node harness/claude-hooks/hashes.mjs --write`로 `.codex/config.toml` 해시를 갱신한다.
@@ -63,17 +63,17 @@ index 56e493142..9af3874c4 100644
  "docs/adr/0202-antigravity-collection-only.md" = "read"
  "docs/adr/0204-condition-buy-trailing-stop-sell.md" = "read"
  "docs/adr/0205-test-retirement-bundles.md" = "read"
-+"docs/adr/0206-pnpm-esbuild-build-script.md" = "read"
++"docs/adr/0207-pnpm-esbuild-build-script.md" = "read"
  "docs/adr/ai-bundle-decisions.md" = "read"
  "docs/adr/c-11-decisions.md" = "read"
  "docs/adr/chat-bundle-decisions.md" = "read"
-diff --git a/docs/adr/0206-pnpm-esbuild-build-script.md b/docs/adr/0206-pnpm-esbuild-build-script.md
+diff --git a/docs/adr/0207-pnpm-esbuild-build-script.md b/docs/adr/0207-pnpm-esbuild-build-script.md
 new file mode 100644
 index 000000000..fd4543017
 --- /dev/null
-+++ b/docs/adr/0206-pnpm-esbuild-build-script.md
++++ b/docs/adr/0207-pnpm-esbuild-build-script.md
 @@ -0,0 +1,43 @@
-+# ADR 0206: esbuild 설치 스크립트는 명시적으로 돌리지 않는다
++# ADR 0207: esbuild 설치 스크립트는 명시적으로 돌리지 않는다
 +
 +- 상태: 제안
 +- 날짜: 2026-12-05
