@@ -28,6 +28,29 @@ const catalog = {
   binHitRate: { ko: "이 확률 구간의 과거 적중률" as UiText },
   binHitRateNone: { ko: "아직 판정된 기록이 없어요" as UiText },
   binCount: { ko: "판정 건수" as UiText },
+  metConditions: { ko: "충족한 조건" as UiText },
+  allConditionsMet: { ko: "매수 조건 6개를 모두 충족했어요" as UiText },
+  ruleReasonsTitle: { ko: "AI 참고 의견" as UiText },
+  ruleReasonsNotice: {
+    ko: "신호는 위 조건으로 정했어요. 아래는 AI가 참고로 남긴 의견이라 신호와 다를 수 있어요." as UiText,
+  },
+  conditionCloseAboveLongAverage: {
+    ko: "종가가 60일 평균보다 높아요" as UiText,
+  },
+  conditionShortAverageAboveLong: {
+    ko: "20일 평균이 60일 평균보다 높아요" as UiText,
+  },
+  conditionNearYearHigh: { ko: "52주 최고가의 90% 이상이에요" as UiText },
+  conditionIndexOutperformance: {
+    ko: "20일 수익률이 지수보다 높아요" as UiText,
+  },
+  conditionSqueezeBreakout: {
+    ko: "변동성이 줄어든 뒤 20일 최고가를 넘었어요" as UiText,
+  },
+  conditionNoRiskDisclosure: {
+    ko: "최근 30일 동안 위험 공시가 없어요" as UiText,
+  },
+  trailingStopLine: { ko: "매도: 추적 손절선" as UiText },
   rationale: { ko: "근거" as UiText },
   counterargument: { ko: "반대 논거" as UiText },
   sources: { ko: "출처" as UiText },

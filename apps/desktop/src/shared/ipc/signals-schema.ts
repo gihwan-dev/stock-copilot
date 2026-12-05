@@ -11,6 +11,7 @@ import {
 } from "../lib";
 import type {
   OrderRequestOutcome,
+  SignalBasisView,
   SignalCardView,
   SignalSource,
   SignalsView,
@@ -48,6 +49,36 @@ const sourceSchema = z.strictObject({
   label: freeTextSchema,
 });
 
+const basisSchema = z
+  .strictObject({
+    kind: z.enum(["probability", "conditions", "trailing_stop"]),
+    conditions: z.array(
+      z.enum([
+        "close_above_long_average",
+        "short_average_above_long",
+        "near_year_high",
+        "index_outperformance",
+        "squeeze_breakout",
+        "no_risk_disclosure",
+      ]),
+    ),
+    stop_line: z.union([wireMoney, z.null()]),
+  })
+  .transform((raw, context): SignalBasisView => {
+    switch (raw.kind) {
+      case "probability":
+        return { kind: "probability" };
+      case "conditions":
+        return { kind: "conditions", conditions: raw.conditions };
+      case "trailing_stop":
+        if (raw.stop_line === null) {
+          context.addIssue({ code: "custom", message: "stop_line" });
+          return z.NEVER;
+        }
+        return { kind: "trailing-stop", line: raw.stop_line };
+    }
+  });
+
 const cardSchema = z
   .strictObject({
     symbol: symbolSchema,
@@ -65,6 +96,7 @@ const cardSchema = z
     counterargument: freeTextSchema,
     sources: z.array(sourceSchema),
     proposal: z.union([proposalSchema, z.null()]),
+    basis: basisSchema.optional(),
   })
   .transform((raw, context): SignalCardView => {
     const cited = raw.sources.flatMap(
@@ -97,6 +129,7 @@ const cardSchema = z
       rationale: raw.rationale,
       counterargument: raw.counterargument,
       sources: cited,
+      ...(raw.basis === undefined ? {} : { basis: raw.basis }),
     };
   });
 

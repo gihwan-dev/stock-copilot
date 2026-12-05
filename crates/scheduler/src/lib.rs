@@ -10,6 +10,7 @@ mod market_hours;
 mod registry;
 mod schedule_settings;
 mod schedule_time;
+mod signal_judgment;
 mod sync_jobs;
 mod types;
 
@@ -47,6 +48,7 @@ pub use schedule_settings::{
 pub use schedule_time::{
     KST_OFFSET_SECONDS, ScheduleTimeError, is_within_skip_grace, kst_time_of_day, next_due_after,
 };
+pub use signal_judgment::{SignalJudgmentJob, SignalJudgmentPort, SignalJudgmentTally};
 pub use sync_jobs::{
     PORTFOLIO_SYNC_INTERVAL_MINUTES, PortfolioSyncJob, PortfolioSyncPort, SyncDemand,
     SyncPortfolioRunner, SyncTransactionsParts, SyncTransactionsRunner,
@@ -79,6 +81,8 @@ mod intraday_watch_tests;
 mod manual_run_tests;
 #[cfg(test)]
 mod schedule_settings_tests;
+#[cfg(test)]
+mod signal_judgment_tests;
 #[cfg(test)]
 mod sync_jobs_tests;
 #[cfg(test)]

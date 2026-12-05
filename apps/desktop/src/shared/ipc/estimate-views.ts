@@ -35,6 +35,22 @@ type SignalSizing =
   | { readonly kind: "zero"; readonly reason: FreeText }
   | { readonly kind: "pending" };
 
+type BuyConditionKind =
+  | "close_above_long_average"
+  | "short_average_above_long"
+  | "near_year_high"
+  | "index_outperformance"
+  | "squeeze_breakout"
+  | "no_risk_disclosure";
+
+export type SignalBasisView =
+  | { readonly kind: "probability" }
+  | {
+      readonly kind: "conditions";
+      readonly conditions: readonly BuyConditionKind[];
+    }
+  | { readonly kind: "trailing-stop"; readonly line: Money };
+
 export type SignalCardView = {
   readonly id: EntityId;
   readonly name: FreeText;
@@ -53,6 +69,7 @@ export type SignalCardView = {
   readonly rationale: FreeText;
   readonly counterargument: FreeText;
   readonly sources: readonly SignalSource[];
+  readonly basis?: SignalBasisView;
 };
 
 export type SignalsView = { readonly cards: readonly SignalCardView[] };

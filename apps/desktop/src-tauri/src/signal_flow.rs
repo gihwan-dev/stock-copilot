@@ -25,6 +25,9 @@ use crate::broker_link::AccountSlot;
 use crate::estimate_flow::{CalendarDays, task_calendars, trade_tax};
 use crate::holdings_link::InstrumentDirectory;
 
+mod rule_data;
+pub use rule_data::{RuleSources, StoredRuleSources};
+
 #[cfg(test)]
 mod tests;
 
@@ -117,6 +120,7 @@ pub struct SignalDataParts<B, S, F> {
     pub directory: InstrumentDirectory,
     pub accounts: AccountSlot,
     pub days: Arc<dyn CalendarDays>,
+    pub rules: Arc<dyn RuleSources>,
 }
 
 impl<B, S, F> std::fmt::Debug for SignalDataParts<B, S, F> {
@@ -128,6 +132,7 @@ impl<B, S, F> std::fmt::Debug for SignalDataParts<B, S, F> {
 pub struct ProductSignalData<B, S, F> {
     parts: SignalDataParts<B, S, F>,
     sectors: tokio::sync::Mutex<BTreeMap<KnownMarket, Arc<SectorSnapshot>>>,
+    benchmarks: tokio::sync::Mutex<BTreeMap<KnownMarket, rule_data::BenchmarkSeries>>,
 }
 
 impl<B, S, F> std::fmt::Debug for ProductSignalData<B, S, F> {
@@ -161,6 +166,7 @@ where
         Self {
             parts,
             sectors: tokio::sync::Mutex::new(BTreeMap::new()),
+            benchmarks: tokio::sync::Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -672,6 +678,25 @@ where
             .await
             .map(|(inputs, _master)| inputs)
     }
+
+    async fn rule(
+        &self,
+        record: &EstimateSubmissionRecord<AiRunId, ReasoningEffort>,
+        now: Timestamp,
+    ) -> Result<domain::SignalRule, SystemPortError> {
+        let instrument = record
+            .submission()
+            .task_key()
+            .task()
+            .volatility()
+            .instrument();
+        let facts = rule_data::MarketJudgment { data: self.data }
+            .rule_facts(instrument, now)
+            .await?;
+        Ok(domain::SignalRule::Conditions(
+            application::judge_signal_rule(&facts, now),
+        ))
+    }
 }
 
 impl<B, S, F> DraftProposalData for ProductSignalData<B, S, F>
@@ -701,6 +726,14 @@ const SHORT_ID_CHARS: usize = 8;
 
 pub trait SignalPipelineRun: Send + Sync {
     fn on_submitted(&self, instrument: InstrumentId) -> crate::ipc::state::BoxFuture<'_, ()>;
+    fn judge(
+        &self,
+        _market: KnownMarket,
+    ) -> crate::ipc::state::BoxFuture<'_, Result<SignalJudgmentRun, scheduler::JobError>> {
+        Box::pin(std::future::ready(Err(
+            scheduler::JobError::PortUnavailable(String::from("signal-pipeline")),
+        )))
+    }
 }
 
 #[derive(Default)]
@@ -800,6 +833,60 @@ impl application::ReestimateScheduler for FlowReestimate {
             let _outcome = flow.intraday(&subject).await;
         });
         std::future::ready(Ok(application::WriteCompleted))
+    }
+}
+
+const STOP_ATTEMPTS: u8 = 3;
+const STOP_RETRY_SECONDS: u64 = 60;
+
+#[derive(Debug, Default)]
+pub struct SignalJudgmentRun {
+    pub tally: scheduler::SignalJudgmentTally,
+    pub raised: Vec<InstrumentId>,
+    pub failure: Option<scheduler::JobError>,
+}
+
+fn counted(count: usize) -> u32 {
+    u32::try_from(count).ok().unwrap_or(u32::MAX)
+}
+
+fn judgment_run(
+    plan: &application::SignalJudgmentPlan,
+    raised: Vec<InstrumentId>,
+    pending: usize,
+    estimated: Result<u32, scheduler::JobError>,
+) -> SignalJudgmentRun {
+    let judged = counted(
+        plan.stops
+            .len()
+            .saturating_add(plan.estimate.len())
+            .saturating_add(plan.reevaluate.len()),
+    );
+    let note = crate::estimate_flow::record_estimate_note;
+    note("signal_judgment", "planned", judged);
+    note("signal_judgment", "unjudged", counted(plan.unjudged.len()));
+    note("signal_judgment", "stop_pending", counted(pending));
+    let (submitted, estimate_failure) = match estimated {
+        Ok(submitted) => (submitted, None),
+        Err(error) => {
+            note("signal_judgment", "estimate_failed", 1);
+            (0, Some(error))
+        }
+    };
+    let failure = if pending > 0 {
+        Some(scheduler::JobError::ExecutionFailed(format!(
+            "stop_sell_pending:{pending}"
+        )))
+    } else {
+        estimate_failure
+    };
+    SignalJudgmentRun {
+        tally: scheduler::SignalJudgmentTally {
+            judged,
+            estimated: submitted,
+        },
+        raised,
+        failure,
     }
 }
 
@@ -953,6 +1040,65 @@ where
         Some(())
     }
 
+    async fn settle_stop(&self, instrument: &InstrumentId) -> Option<()> {
+        for attempt in 1..=STOP_ATTEMPTS {
+            if self.evaluate(instrument).await.is_some() {
+                return Some(());
+            }
+            if attempt < STOP_ATTEMPTS {
+                tokio::time::sleep(std::time::Duration::from_secs(STOP_RETRY_SECONDS)).await;
+            }
+        }
+        None
+    }
+
+    async fn reevaluate_current(&self, instruments: &[InstrumentId]) -> Vec<InstrumentId> {
+        let mut raised = Vec::new();
+        for instrument in instruments {
+            let current =
+                application::SignalRepository::current(self.store.as_ref(), instrument).await;
+            if current.is_ok_and(|signals| !signals.is_empty())
+                && self.evaluate(instrument).await.is_some()
+            {
+                raised.push(instrument.clone());
+            }
+        }
+        raised
+    }
+
+    pub async fn judge_market(
+        &self,
+        market: KnownMarket,
+    ) -> Result<SignalJudgmentRun, scheduler::JobError> {
+        let now = self.clock.now();
+        let plan = application::PlanSignalJudgment {
+            data: &rule_data::MarketJudgment { data: &self.data },
+        }
+        .execute(market, now)
+        .await
+        .map_err(|error| scheduler::JobError::StorageFailure(format!("{error:?}")))?;
+        let mut raised = Vec::new();
+        let mut pending = Vec::new();
+        for instrument in &plan.stops {
+            match self.settle_stop(instrument).await {
+                Some(()) => raised.push(instrument.clone()),
+                None => pending.push(instrument.clone()),
+            }
+        }
+        let asked: Vec<InstrumentId> = plan.estimate.iter().chain(&pending).cloned().collect();
+        let estimated = if asked.is_empty() {
+            Ok(0)
+        } else {
+            self.reestimate
+                .0
+                .selected(&asked)
+                .await
+                .map(|tally| tally.submitted)
+        };
+        raised.extend(self.reevaluate_current(&plan.reevaluate).await);
+        Ok(judgment_run(&plan, raised, pending.len(), estimated))
+    }
+
     pub async fn run(&self, instrument: InstrumentId) {
         if self.evaluate(&instrument).await.is_none() {
             return;
@@ -992,6 +1138,13 @@ where
 {
     fn on_submitted(&self, instrument: InstrumentId) -> crate::ipc::state::BoxFuture<'_, ()> {
         Box::pin(self.run(instrument))
+    }
+
+    fn judge(
+        &self,
+        market: KnownMarket,
+    ) -> crate::ipc::state::BoxFuture<'_, Result<SignalJudgmentRun, scheduler::JobError>> {
+        Box::pin(self.judge_market(market))
     }
 }
 

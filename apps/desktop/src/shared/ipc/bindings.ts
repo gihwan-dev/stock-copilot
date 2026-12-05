@@ -1501,6 +1501,14 @@ export type UiBriefingsView_Serialize = {
 
 export type UiBudgetPercent = "50" | "60" | "70" | "80" | "90";
 
+export type UiBuyCondition =
+  | "close_above_long_average"
+  | "short_average_above_long"
+  | "near_year_high"
+  | "index_outperformance"
+  | "squeeze_breakout"
+  | "no_risk_disclosure";
+
 export type UiCardExpiry = "5" | "10" | "15" | "30";
 
 export type UiCashAfter = {
@@ -3089,6 +3097,22 @@ export type UiSettingsView = {
   account_count: number;
 };
 
+export type UiSignalBasis = UiSignalBasis_Serialize | UiSignalBasis_Deserialize;
+
+export type UiSignalBasisKind = "probability" | "conditions" | "trailing_stop";
+
+export type UiSignalBasis_Deserialize = {
+  kind: UiSignalBasisKind;
+  conditions: UiBuyCondition[];
+  stop_line?: UiMoney | null;
+};
+
+export type UiSignalBasis_Serialize = {
+  kind: UiSignalBasisKind;
+  conditions: UiBuyCondition[];
+  stop_line: UiMoney | null;
+};
+
 export type UiSignalCard = UiSignalCard_Serialize | UiSignalCard_Deserialize;
 
 export type UiSignalCard_Deserialize = {
@@ -3107,6 +3131,7 @@ export type UiSignalCard_Deserialize = {
   counterargument: string;
   sources: UiSignalSource[];
   proposal?: string | null;
+  basis: UiSignalBasis_Deserialize;
 };
 
 export type UiSignalCard_Serialize = {
@@ -3125,6 +3150,7 @@ export type UiSignalCard_Serialize = {
   counterargument: string;
   sources: UiSignalSource[];
   proposal: string | null;
+  basis: UiSignalBasis_Serialize;
 };
 
 export type UiSignalDirection = "buy" | "sell";

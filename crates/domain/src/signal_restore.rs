@@ -162,6 +162,7 @@ pub struct StoredSignalEvidence {
     pub evidence: SignalRestoreEvidence,
     pub original: SignalRestoreEvidence,
     pub expected: SignalDisplayFacts,
+    pub rule: crate::SignalRule,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,6 +297,14 @@ impl HistoricalSignal {
     pub fn display_facts(&self) -> SignalDisplayFacts {
         SignalDisplayFacts::from_signal(&self.to_internal_signal())
     }
+    #[must_use]
+    pub fn basis(&self) -> &crate::SignalBasis {
+        self.estimate().basis()
+    }
+    #[must_use]
+    pub fn rule(&self) -> crate::SignalRule {
+        self.basis().rule()
+    }
 }
 
 pub fn signal_transition_from_history(
@@ -350,6 +359,7 @@ impl SignalRestoreEvidence {
         &self,
         current: &MasterInstrument,
         mode: crate::estimate_restore::MasterReplayMode,
+        rule: &crate::SignalRule,
     ) -> Result<RaisedSignal, SignalRestoreError> {
         let (estimate, quote) = self.estimate_for(current, &self.calibration, mode)?;
         let input = &self.assessment;
@@ -378,7 +388,8 @@ impl SignalRestoreEvidence {
             SignalTiming::new(input.evaluated_at, &input.calendars),
             target,
             input.calibration_head.clone(),
-        );
+        )
+        .with_rule(rule.clone());
         let context = SignalContext::new(
             valuation.as_ref(),
             &input.policy,
@@ -398,9 +409,19 @@ impl SignalRestoreEvidence {
         original: &RaisedSignal,
         current: &MasterInstrument,
     ) -> Result<StoredSignalEvidence, SignalRestoreError> {
+        self.capture_ruled(&crate::SignalRule::Probability, original, current)
+    }
+
+    pub fn capture_ruled(
+        &self,
+        rule: &crate::SignalRule,
+        original: &RaisedSignal,
+        current: &MasterInstrument,
+    ) -> Result<StoredSignalEvidence, SignalRestoreError> {
         let rebuilt = self.replay(
             current,
             crate::estimate_restore::MasterReplayMode::LiveOrderGate,
+            rule,
         )?;
         let actual = SignalDisplayFacts::from_signal(&rebuilt);
         let expected = SignalDisplayFacts::from_signal(original);
@@ -428,6 +449,7 @@ impl SignalRestoreEvidence {
             evidence: self.clone(),
             original: self.clone(),
             expected: SignalDisplayFacts::from_signal(original),
+            rule: rule.clone(),
         })
     }
 }
@@ -447,6 +469,7 @@ impl StoredSignalEvidence {
         let signal = self.evidence.replay(
             current,
             crate::estimate_restore::MasterReplayMode::HistoricalIdentity,
+            &self.rule,
         )?;
         check_signal_evidence_match(&self.evidence, &self.original)?;
         let actual = SignalDisplayFacts::from_signal(&signal);
@@ -459,7 +482,8 @@ impl StoredSignalEvidence {
     pub fn verify_same_as(&self, other: &Self) -> Result<(), SignalRestoreError> {
         check_signal_evidence_match(&self.evidence, &other.evidence)?;
         check_signal_evidence_match(&self.original, &other.original)?;
-        if self.expected != other.expected
+        if self.rule != other.rule
+            || self.expected != other.expected
             || display_offset(&self.expected) != display_offset(&other.expected)
         {
             return Err(SignalRestoreError::ChangedSignal);

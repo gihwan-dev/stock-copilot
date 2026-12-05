@@ -41,6 +41,29 @@ struct Statistic(Decimal);
 #[derive(Debug, Clone, Copy)]
 struct IterationLimit(u16);
 
+pub(crate) fn saturating_sum(left: crate::Amount, right: crate::Amount) -> crate::Amount {
+    crate::Amount::new(left.as_decimal().saturating_add(right.as_decimal()))
+}
+
+pub(crate) fn saturating_difference(left: crate::Amount, right: crate::Amount) -> crate::Amount {
+    crate::Amount::new(left.as_decimal().saturating_sub(right.as_decimal()))
+}
+
+pub(crate) fn saturating_product(left: crate::Amount, right: crate::Amount) -> crate::Amount {
+    crate::Amount::new(left.as_decimal().saturating_mul(right.as_decimal()))
+}
+
+pub(crate) fn quotient_or(
+    numerator: crate::Amount,
+    denominator: crate::Amount,
+    fallback: crate::Amount,
+) -> crate::Amount {
+    numerator
+        .as_decimal()
+        .checked_div(denominator.as_decimal())
+        .map_or(fallback, crate::Amount::new)
+}
+
 pub(crate) fn calculate(candles: &[Candle]) -> Result<DailyVolatility, VolatilityError> {
     let returns = candles
         .iter()

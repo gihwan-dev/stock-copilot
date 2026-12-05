@@ -1,6 +1,7 @@
 mod codec;
 pub(crate) mod context_codec;
 mod draft_ops;
+mod rule_codec;
 mod signal_ops;
 
 use crate::{Database, sql::signals as sql};
