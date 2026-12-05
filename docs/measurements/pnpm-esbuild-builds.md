@@ -29,19 +29,18 @@ ERR_PNPM_IGNORED_BUILDS
 
 ## 실측 (깨끗한 복제본)
 
-| 항목 | 명령 | 결과 |
-|---|---|---|
-| 현재 | `pnpm install` | exit 1 |
-| 거부 선언 뒤, `node_modules` 지움 | `pnpm install` | exit 0, `pnpm-lock.yaml` 변경 없음, 작업 사본 변경 없음 |
-| 잠금 고정 | `pnpm install --frozen-lockfile` | exit 0 |
-| 타입 검사 | `pnpm -C apps/desktop exec tsc -p .` | exit 0 |
-| 프런트 빌드 | `pnpm -C apps/desktop exec vite build` | exit 0 |
-| vitest 일부 | `pnpm -C apps/desktop exec vitest run src/shared/ipc` | 32개 파일, 108개 테스트 통과 |
-| 공급망 하네스 | `node harness/ts-deps/check.mjs` | 0 problem(s) |
-| 변이 | `rules.mjs`만 되돌림 | `ts-deps` 2건 실패, 새 테스트 1건 실패 |
-| 관련 테스트 | `node --test` 새 테스트 + `node-fixture.test.mjs` | 5개 통과 |
-| codex 훅 테스트 | `node --test 'harness/codex-hooks/tests/*.test.mjs'` | 209개 통과 |
-| 설정 생성물 | `node harness/codex-hooks/config.mjs` | 통과 (`--write`로 ADR 0207 한 줄 추가) |
-| 알려진 빈틈 | `node harness/known-gaps/list.mjs` | 82건 그대로 |
-| 형식·린트 | `prettier --check`, `eslint -c apps/desktop/eslint.scripts.config.mjs` | 통과 |
-
+| 항목                              | 명령                                                                   | 결과                                                    |
+| --------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------- |
+| 현재                              | `pnpm install`                                                         | exit 1                                                  |
+| 거부 선언 뒤, `node_modules` 지움 | `pnpm install`                                                         | exit 0, `pnpm-lock.yaml` 변경 없음, 작업 사본 변경 없음 |
+| 잠금 고정                         | `pnpm install --frozen-lockfile`                                       | exit 0                                                  |
+| 타입 검사                         | `pnpm -C apps/desktop exec tsc -p .`                                   | exit 0                                                  |
+| 프런트 빌드                       | `pnpm -C apps/desktop exec vite build`                                 | exit 0                                                  |
+| vitest 일부                       | `pnpm -C apps/desktop exec vitest run src/shared/ipc`                  | 32개 파일, 108개 테스트 통과                            |
+| 공급망 하네스                     | `node harness/ts-deps/check.mjs`                                       | 0 problem(s)                                            |
+| 변이                              | `rules.mjs`만 되돌림                                                   | `ts-deps` 2건 실패, 새 테스트 1건 실패                  |
+| 관련 테스트                       | `node --test` 새 테스트 + `node-fixture.test.mjs`                      | 5개 통과                                                |
+| codex 훅 테스트                   | `node --test 'harness/codex-hooks/tests/*.test.mjs'`                   | 209개 통과                                              |
+| 설정 생성물                       | `node harness/codex-hooks/config.mjs`                                  | 통과 (`--write`로 ADR 0207 한 줄 추가)                  |
+| 알려진 빈틈                       | `node harness/known-gaps/list.mjs`                                     | 82건 그대로                                             |
+| 형식·린트                         | `prettier --check`, `eslint -c apps/desktop/eslint.scripts.config.mjs` | 통과                                                    |
