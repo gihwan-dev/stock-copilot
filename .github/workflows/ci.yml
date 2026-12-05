@@ -41,7 +41,18 @@
           }
         },
         {
+          "name": "scope",
+          "id": "scope",
+          "run": "node harness/ci/approval-scope.mjs",
+          "env": {
+            "EVENT_NAME": "${{ github.event_name }}",
+            "REF": "${{ github.ref }}",
+            "SHA": "${{ github.sha }}"
+          }
+        },
+        {
           "name": "pnpm",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/tools.mjs pnpm"
         },
         {
@@ -53,18 +64,22 @@
         },
         {
           "name": "cargo-mutants",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/tools.mjs cargo-install"
         },
         {
           "name": "lefthook",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/tools.mjs lefthook"
         },
         {
           "name": "fetch",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/tools.mjs fetch"
         },
         {
           "name": "advisory db",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "just advisory-db-fetch"
         },
         {
@@ -73,18 +88,22 @@
         },
         {
           "name": "container visual regression",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/visual.mjs"
         },
         {
           "name": "linux check",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "just linux-check"
         },
         {
           "name": "linux tests without network",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/linux/offline.mjs just linux-test"
         },
         {
           "name": "linux coverage without network",
+          "if": "steps.scope.outputs.heavy != 'no'",
           "run": "node harness/ci/linux/offline.mjs just coverage-check"
         }
       ]
@@ -152,83 +171,6 @@
             "PR_BASE": "${{ github.event.pull_request.base.sha }}",
             "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
           }
-        },
-        {
-          "name": "just check",
-          "run": "just base=\"$BASE\" check",
-          "env": {
-            "BASE": "${{ steps.range.outputs.base }}"
-          }
-        }
-      ]
-    },
-    "macos-branch": {
-      "if": "github.event_name == 'push' && github.ref != 'refs/heads/master'",
-      "runs-on": "macos-15",
-      "timeout-minutes": 180,
-      "steps": [
-        {
-          "name": "checkout",
-          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-          "with": {
-            "fetch-depth": 0,
-            "persist-credentials": false
-          }
-        },
-        {
-          "name": "node",
-          "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
-          "with": {
-            "node-version-file": ".node-version"
-          }
-        },
-        {
-          "name": "pnpm",
-          "run": "node harness/ci/tools.mjs pnpm"
-        },
-        {
-          "name": "tools",
-          "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
-          "with": {
-            "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
-          }
-        },
-        {
-          "name": "cargo-mutants",
-          "run": "node harness/ci/tools.mjs cargo-install"
-        },
-        {
-          "name": "lefthook",
-          "run": "node harness/ci/tools.mjs lefthook"
-        },
-        {
-          "name": "fetch",
-          "run": "node harness/ci/tools.mjs fetch"
-        },
-        {
-          "name": "advisory db",
-          "run": "just advisory-db-fetch"
-        },
-        {
-          "name": "hooks",
-          "run": "lefthook install"
-        },
-        {
-          "name": "range",
-          "id": "range",
-          "run": "node harness/ci/ci-range.mjs base",
-          "env": {
-            "EVENT_NAME": "${{ github.event_name }}",
-            "REF": "${{ github.ref }}",
-            "BEFORE": "${{ github.event.before }}",
-            "SHA": "${{ github.sha }}",
-            "PR_BASE": "${{ github.event.pull_request.base.sha }}",
-            "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
-          }
-        },
-        {
-          "name": "branch checkout",
-          "run": "node harness/ci/branch-checkout.mjs"
         },
         {
           "name": "just check",

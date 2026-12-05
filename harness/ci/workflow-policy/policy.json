@@ -61,7 +61,6 @@
   "conditions": [
     "failure()",
     "github.event_name == 'push' && github.ref == 'refs/heads/master'",
-    "github.event_name == 'push' && github.ref != 'refs/heads/master'",
     "failure() && github.event_name == 'push' && github.ref == 'refs/heads/master'",
     "hashFiles('base-tools/harness/ci/notify.mjs') != ''",
     "hashFiles('base-tools/harness/ci/notify.mjs') == ''",
@@ -76,7 +75,8 @@
     "github.event_name == 'push'",
     "github.event_name == 'push' && needs.diff-mutants-plan.outputs.run_linux == 'yes'",
     "github.event_name == 'push' && needs.diff-mutants-plan.outputs.run_macos == 'yes'",
-    "always() && github.event_name == 'push'"
+    "always() && github.event_name == 'push'",
+    "steps.scope.outputs.heavy != 'no'"
   ],
   "commands": [
     "echo '서명 검사 비활성: 기준 checkout에 harness/ci/signatures/from-base.mjs가 없다'",
@@ -109,7 +109,8 @@
     "node harness/ci/linux/offline.mjs just mutants-diff-platform-shard \"$MUTATION_BASE\" linux \"$MUTATION_SHARD\"",
     "just mutants-diff-platform-shard \"$MUTATION_BASE\" macos \"$MUTATION_SHARD\"",
     "node harness/ci/diff-mutants-shard.mjs summary",
-    "node harness/ci/diff-mutants-aggregate.mjs"
+    "node harness/ci/diff-mutants-aggregate.mjs",
+    "node harness/ci/approval-scope.mjs"
   ],
   "expressions": [
     "${{ github.event.before }}",
@@ -258,7 +259,18 @@
               }
             },
             {
+              "name": "scope",
+              "id": "scope",
+              "run": "node harness/ci/approval-scope.mjs",
+              "env": {
+                "EVENT_NAME": "${{ github.event_name }}",
+                "REF": "${{ github.ref }}",
+                "SHA": "${{ github.sha }}"
+              }
+            },
+            {
               "name": "pnpm",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/tools.mjs pnpm"
             },
             {
@@ -270,18 +282,22 @@
             },
             {
               "name": "cargo-mutants",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/tools.mjs cargo-install"
             },
             {
               "name": "lefthook",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/tools.mjs lefthook"
             },
             {
               "name": "fetch",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/tools.mjs fetch"
             },
             {
               "name": "advisory db",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "just advisory-db-fetch"
             },
             {
@@ -290,18 +306,22 @@
             },
             {
               "name": "container visual regression",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/visual.mjs"
             },
             {
               "name": "linux check",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "just linux-check"
             },
             {
               "name": "linux tests without network",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/linux/offline.mjs just linux-test"
             },
             {
               "name": "linux coverage without network",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/linux/offline.mjs just coverage-check"
             }
           ]
@@ -369,83 +389,6 @@
                 "PR_BASE": "${{ github.event.pull_request.base.sha }}",
                 "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
               }
-            },
-            {
-              "name": "just check",
-              "run": "just base=\"$BASE\" check",
-              "env": {
-                "BASE": "${{ steps.range.outputs.base }}"
-              }
-            }
-          ]
-        },
-        "macos-branch": {
-          "if": "github.event_name == 'push' && github.ref != 'refs/heads/master'",
-          "runs-on": "macos-15",
-          "timeout-minutes": 180,
-          "steps": [
-            {
-              "name": "checkout",
-              "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-              "with": {
-                "fetch-depth": 0,
-                "persist-credentials": false
-              }
-            },
-            {
-              "name": "node",
-              "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
-              "with": {
-                "node-version-file": ".node-version"
-              }
-            },
-            {
-              "name": "pnpm",
-              "run": "node harness/ci/tools.mjs pnpm"
-            },
-            {
-              "name": "tools",
-              "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
-              "with": {
-                "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
-              }
-            },
-            {
-              "name": "cargo-mutants",
-              "run": "node harness/ci/tools.mjs cargo-install"
-            },
-            {
-              "name": "lefthook",
-              "run": "node harness/ci/tools.mjs lefthook"
-            },
-            {
-              "name": "fetch",
-              "run": "node harness/ci/tools.mjs fetch"
-            },
-            {
-              "name": "advisory db",
-              "run": "just advisory-db-fetch"
-            },
-            {
-              "name": "hooks",
-              "run": "lefthook install"
-            },
-            {
-              "name": "range",
-              "id": "range",
-              "run": "node harness/ci/ci-range.mjs base",
-              "env": {
-                "EVENT_NAME": "${{ github.event_name }}",
-                "REF": "${{ github.ref }}",
-                "BEFORE": "${{ github.event.before }}",
-                "SHA": "${{ github.sha }}",
-                "PR_BASE": "${{ github.event.pull_request.base.sha }}",
-                "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
-              }
-            },
-            {
-              "name": "branch checkout",
-              "run": "node harness/ci/branch-checkout.mjs"
             },
             {
               "name": "just check",
@@ -783,6 +726,119 @@
               "name": "no notifier",
               "if": "hashFiles('base-tools/harness/ci/notify.mjs') == ''",
               "run": "echo '알림 없음: 기준 checkout에 harness/ci/notify.mjs가 없다'"
+            }
+          ]
+        }
+      }
+    },
+    ".github/workflows/merge-gate.yml": {
+      "name": "merge-gate",
+      "on": {
+        "push": {
+          "branches": ["merge/**"]
+        }
+      },
+      "permissions": {
+        "contents": "read"
+      },
+      "concurrency": {
+        "group": "${{ github.workflow }}-${{ github.ref }}",
+        "cancel-in-progress": true
+      },
+      "jobs": {
+        "merge-gate": {
+          "runs-on": "macos-15",
+          "timeout-minutes": 180,
+          "steps": [
+            {
+              "name": "checkout",
+              "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+              "with": {
+                "fetch-depth": 0,
+                "persist-credentials": false
+              }
+            },
+            {
+              "name": "node",
+              "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+              "with": {
+                "node-version-file": ".node-version"
+              }
+            },
+            {
+              "name": "scope",
+              "id": "scope",
+              "run": "node harness/ci/approval-scope.mjs",
+              "env": {
+                "EVENT_NAME": "${{ github.event_name }}",
+                "REF": "${{ github.ref }}",
+                "SHA": "${{ github.sha }}"
+              }
+            },
+            {
+              "name": "pnpm",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/tools.mjs pnpm"
+            },
+            {
+              "name": "tools",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+              "with": {
+                "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
+              }
+            },
+            {
+              "name": "cargo-mutants",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/tools.mjs cargo-install"
+            },
+            {
+              "name": "lefthook",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/tools.mjs lefthook"
+            },
+            {
+              "name": "fetch",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/tools.mjs fetch"
+            },
+            {
+              "name": "advisory db",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "just advisory-db-fetch"
+            },
+            {
+              "name": "hooks",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "lefthook install"
+            },
+            {
+              "name": "range",
+              "id": "range",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/ci-range.mjs base",
+              "env": {
+                "EVENT_NAME": "${{ github.event_name }}",
+                "REF": "${{ github.ref }}",
+                "BEFORE": "${{ github.event.before }}",
+                "SHA": "${{ github.sha }}",
+                "PR_BASE": "${{ github.event.pull_request.base.sha }}",
+                "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
+              }
+            },
+            {
+              "name": "branch checkout",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/branch-checkout.mjs"
+            },
+            {
+              "name": "just check",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "just base=\"$BASE\" check",
+              "env": {
+                "BASE": "${{ steps.range.outputs.base }}"
+              }
             }
           ]
         }
@@ -1742,5 +1798,6 @@
     "max-parallel": 2
   },
   "ciPushBranches": ["master", "merge/**"],
-  "signaturesPushBranches": ["**"]
+  "signaturesPushBranches": ["**"],
+  "mergeGatePushBranches": ["merge/**"]
 }
