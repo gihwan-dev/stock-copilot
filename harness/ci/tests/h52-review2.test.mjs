@@ -260,7 +260,7 @@ test("미배정 정황에 단계가 null이면 원인을 확정하지 않는다"
     run_attempt: 1,
     head_sha: sha,
     event: "push",
-    head_branch: "feature",
+    head_branch: "master",
     status: "completed",
     conclusion: "failure",
     path: ".github/workflows/ci.yml",
@@ -276,7 +276,7 @@ test("미배정 정황에 단계가 null이면 원인을 확정하지 않는다"
     steps: [],
   };
   const unknown = {
-    name: "macos-branch",
+    name: "macos",
     status: "completed",
     conclusion: "failure",
     head_sha: sha,

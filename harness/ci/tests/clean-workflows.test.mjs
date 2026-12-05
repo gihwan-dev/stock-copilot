@@ -29,7 +29,8 @@ const toolSpec = installActionSpec(readTools(repoRoot));
 const workflows = [
   [".github/workflows/ci.yml", "linux", "ubuntu-24.04-arm"],
   [".github/workflows/ci.yml", "macos", "macos-15"],
-  [".github/workflows/ci.yml", "macos-branch", "macos-15"],
+  [".github/workflows/merge-gate.yml", "merge-gate-ts", "macos-15"],
+  [".github/workflows/merge-gate.yml", "merge-gate-rust", "macos-15"],
   [".github/workflows/nightly.yml", "linux", "ubuntu-24.04-arm"],
   [".github/workflows/nightly.yml", "macos", "macos-15"],
 ];
@@ -56,7 +57,9 @@ test("remote checks run on hosted runners without restoring a compiled target", 
     );
     assert.ok(
       job.steps.some((step) =>
-        /^just (?:base=.* )?(?:check|linux-check)$/u.test(step.run ?? ""),
+        /^just (?:base=.* )?(?:check|check-gate-ts|check-gate-rust|linux-check)$/u.test(
+          step.run ?? "",
+        ),
       ),
     );
     assert.doesNotMatch(
