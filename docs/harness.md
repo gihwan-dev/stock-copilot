@@ -45,6 +45,7 @@
 | `just check` | 환경 고정, 형식, 린트, 타입, xtask 구조 검사, 테스트(경로 고정 포함), 커버리지, 생성물 차이, 기존 테스트 변경 검사 | Codex Stop, master 커밋 훅(승인된 병합 예외는 workflow 2.8), `master`·`merge/**` 푸시와 밤의 macOS CI. `master`·`merge/**` 푸시와 `master` 대상 PR의 Linux CI는 `just hook-config-check`(Codex 허용 목록 `harness/codex-hooks/config.mjs`와 보호 파일 해시 `harness/claude-hooks/hashes.mjs`)·`just linux-check`·`just linux-test`와 네트워크를 막은 `just coverage-check`(병합 게이트의 원격 증거인 Linux 작업 성공에 커버리지가 들어간다) |
 | `just check-fast` | 기준 대비 변경 crate와 역의존 crate의 clippy·nextest, 빠른 정적 검사, test-diff·끄기 보고·commit-guard·hooks-installed. 프런트 변경 때 TS 검사. 하네스·설정·미지 경로는 전체 승격. 커버리지는 전체 검사에서 유지 | 작업 브랜치 커밋, 구현 중 |
 | `just check-full` | `just check` + 변이 테스트(기준 브랜치 대비 변경분) + 컨테이너 시각 회귀 + 순환 의존 검사 | 푸시 훅, CI |
+| `just slow-tests` | `harness/ci/slow-tests.json`에 적은 느린 하네스 자기 검사만 임시 폴더 감사(`temp-audit.mjs`) 아래에서 모두 돈다 (ADR 0209) | 밤 macOS CI의 `slow-tests` 작업 |
 
 `just check`의 공통 규칙:
 
@@ -55,6 +56,7 @@
 | Rust 테스트는 `cargo-nextest`로만 돈다 | 네트워크 차단과 테스트 필터를 한곳에서 건다 (R-09 Q9) |
 | ESLint에 `--cache`를 쓰지 않는다 | 파일 단위 캐시는 다른 파일의 타입 변경을 반영하지 못한다 (R-08 2.3) |
 | 경고는 오류다: ESLint `--max-warnings 0`, Rust `-D warnings` | 경고를 쌓아 두는 길을 없앤다 |
+| Node 테스트 묶음과 nextest는 `harness/ci/slow-tests.mjs <base>`를 거친다. `slow-tests.json`의 느린 하네스 자기 검사는 그 테스트 파일, 적은 경로, 테스트 파일과 적은 경로 안의 모듈이 따라가는 로컬 import, 목록·실행기 자신이 `base` 대비 바뀌었을 때만 게이트에서 돈다. `base`가 비거나 `git diff`가 실패하거나 import를 읽지 못하면 그 테스트를 돈다. 나머지 테스트는 모두 돈다 | 제품 코드만 바뀐 병합에서 하네스 규칙의 최소성 검사로 시간을 쓰지 않는다. 빠진 테스트는 밤 `just slow-tests`가 돈다 (ADR 0209) |
 
 ### 1.2 언제 무엇을 돌리는가
 
@@ -67,7 +69,7 @@
 | 푸시 훅 | 로컬 macOS | `just check-full` |
 | CI 모든 브랜치 푸시 | Linux arm64 | 보호 경로 서명 검사 (`signatures.yml`, 7.6) |
 | CI `master`·`merge/**` 푸시 | Linux arm64 | 리뷰 기록 검사, 작업 흐름 정책, 플랫폼 중립 crate 묶음의 형식·린트·deny·xtask 검사·테스트(네트워크 이름공간 안), 컨테이너 시각 회귀, 플랫폼 중립 변경분 변이 조각(최대 8조각, 동시 4)과 최종 합산 판정 (`ci.yml`, ADR 0020·H-63) |
-| CI `master`·`merge/**` 푸시와 밤 | macOS | `lefthook install` 뒤 전체 `just check` (`macos`·`macos-branch`, 작업 제한 120분). `master`·`merge/**` 푸시는 macOS 전용 crate(`store-sqlite`) 변경분 변이 조각도 야간 변이와 공유하는 2슬롯 대기열(`macos-mutants-slot-{0,1}`)에서 실행한다. `src-tauri` 경로 고정 테스트, 앱 빌드, E2E 연기 테스트, WKWebView 스크린샷 보관(비교하지 않음)은 해당 작업(U-03 등)에서 더한다 |
+| CI `master`·`merge/**` 푸시와 밤 | macOS | `lefthook install` 뒤 전체 `just check` (`macos`·`macos-branch`, 작업 제한 120분, 밤 `macos`는 90분). 밤에는 따로 떨어진 `slow-tests` 작업(작업 제한 120분)이 `just slow-tests`를 돌아, `just check`가 실패한 밤에도 느린 하네스 자기 검사 결과가 나온다. `master`·`merge/**` 푸시는 macOS 전용 crate(`store-sqlite`) 변경분 변이 조각도 야간 변이와 공유하는 2슬롯 대기열(`macos-mutants-slot-{0,1}`)에서 실행한다. `src-tauri` 경로 고정 테스트, 앱 빌드, E2E 연기 테스트, WKWebView 스크린샷 보관(비교하지 않음)은 해당 작업(U-03 등)에서 더한다 |
 | CI 밤 | Linux | Linux 전체 묶음, 매일 최근24시간 변경분 변이·일요일 밤128분할 전체 변이, 권고 DB를 받은 뒤 `deny`. 오래 걸리는 속성 테스트와 AI 고정 자료의 CLI 버전 점검은 해당 작업에서 더한다 |
 
 밤 macOS 작업은 그날 `main`에 변경이 있을 때만 돈다.
@@ -549,7 +551,7 @@ E2E는 밤 macOS의 연기 테스트 3~5개뿐이다. WebdriverIO `@wdio/tauri-s
 
 ### 6.8 하네스 자체 테스트
 
-규칙마다 "위반 예제"를 두고, 검사가 그 예제에서 실패하는지 `just check`에서 확인한다. 하네스 자체 테스트가 없는 규칙은 없는 것으로 본다.
+규칙마다 "위반 예제"를 두고, 검사가 그 예제에서 실패하는지 확인한다. 위반 예제 검사는 `just check`에서 돈다. 규칙·목록 원소를 하나씩 빼며 모든 사례를 다시 도는 최소성 검사 같은 느린 자기 검사(`harness/ci/slow-tests.json`)는 그 규칙·하네스 파일이 바뀐 병합에서만 `just check`에서 돌고, 그 밖에는 밤 `just slow-tests`에서 돈다(ADR 0209). 하네스 자체 테스트가 없는 규칙은 없는 것으로 본다.
 
 | 대상 | 방법 |
 |---|---|

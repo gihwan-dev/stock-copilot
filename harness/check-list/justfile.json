@@ -1547,6 +1547,34 @@
       "shebang": false
     },
     "slow-tests": {
+      "attributes": [],
+      "body": [
+        [
+          "[ \"$(node -e 'process.stdout.write(\"audit-ready\")')\" = audit-ready ]"
+        ],
+        [
+          "node harness/ci/temp-audit.mjs \"",
+          [["call", "just_executable"]],
+          "\" slow-tests-audited"
+        ]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "slow-tests",
+      "parameters": [],
+      "priors": 1,
+      "private": false,
+      "quiet": false,
+      "namepath": "slow-tests",
+      "shebang": false
+    },
+    "slow-tests-audited": {
       "attributes": [
         {
           "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
@@ -1573,12 +1601,12 @@
         }
       ],
       "doc": null,
-      "name": "slow-tests",
+      "name": "slow-tests-audited",
       "parameters": [],
       "priors": 1,
       "private": false,
       "quiet": false,
-      "namepath": "slow-tests",
+      "namepath": "slow-tests-audited",
       "shebang": false
     },
     "source-check": {

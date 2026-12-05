@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const MANIFEST_FILE = "harness/ci/slow-tests.json";
@@ -125,15 +125,179 @@ export const expandTriggers = (manifest, entry) => [
   ),
 ];
 
-export const triggered = (manifest, entry, changed) => {
-  const triggers = expandTriggers(manifest, entry);
+export const triggered = (manifest, entry, changed, imports) => {
+  if (imports?.problem !== undefined) return true;
+  const triggers = [
+    ...expandTriggers(manifest, entry),
+    ...(imports?.files ?? []),
+  ];
   return changed.some((path) =>
     triggers.some((trigger) => path.startsWith(trigger)),
   );
 };
 
+const PARSED_MODULE = /\.m?js$/u;
+
+const REQUESTS_SCRIPT = [
+  'const { SourceTextModule } = require("node:vm");',
+  'const { readFileSync } = require("node:fs");',
+  "const found = {};",
+  "for (const file of process.argv.slice(1)) {",
+  "  try {",
+  '    const parsed = new SourceTextModule(readFileSync(file, "utf8"), { identifier: file });',
+  "    found[file] = (parsed.moduleRequests ?? parsed.dependencySpecifiers.map((specifier) => ({ specifier }))).map((request) => request.specifier);",
+  "  } catch (error) {",
+  "    found[file] = { problem: String(error) };",
+  "  }",
+  "}",
+  "process.stdout.write(JSON.stringify(found));",
+].join("\n");
+
+export const moduleRequests = (root, files) => {
+  const run = spawnSync(
+    process.execPath,
+    [
+      "--experimental-vm-modules",
+      "--no-warnings",
+      "-e",
+      REQUESTS_SCRIPT,
+      ...files,
+    ],
+    { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (run.status !== 0)
+    return Object.fromEntries(
+      files.map((file) => [
+        file,
+        { problem: `import를 읽지 못했다: ${run.stderr.trim()}` },
+      ]),
+    );
+  return JSON.parse(run.stdout);
+};
+
+const localTarget = (root, from, specifier) => {
+  if (specifier.startsWith("node:")) return { skip: true };
+  if (!specifier.startsWith("./") && !specifier.startsWith("../"))
+    return /^[a-z@]/iu.test(specifier)
+      ? { skip: true }
+      : { problem: `${from}: 따라갈 수 없는 import ${specifier}` };
+  const target = normalize(join(dirname(from), specifier))
+    .split(sep)
+    .join("/");
+  if (target.startsWith("../") || !existsSync(join(root, target)))
+    return { problem: `${from}: import ${specifier}를 저장소에서 찾지 못했다` };
+  return { file: target };
+};
+
+export const importClosures = (root, files, requests = moduleRequests) => {
+  const seen = new Map();
+  let pending = [...new Set(files)];
+  while (pending.length > 0) {
+    const parsed = requests(
+      root,
+      pending.filter((file) => PARSED_MODULE.test(file)),
+    );
+    const next = [];
+    for (const file of pending) {
+      const specifiers = PARSED_MODULE.test(file) ? parsed[file] : [];
+      if (!Array.isArray(specifiers)) {
+        seen.set(file, {
+          problem: specifiers?.problem ?? `${file}: import를 읽지 못했다`,
+        });
+        continue;
+      }
+      const targets = specifiers.map((specifier) =>
+        localTarget(root, file, specifier),
+      );
+      seen.set(file, { targets });
+      for (const target of targets)
+        if (target.file !== undefined && !seen.has(target.file))
+          next.push(target.file);
+    }
+    pending = [...new Set(next)].filter((file) => !seen.has(file));
+  }
+  const closure = (file) => {
+    const files = new Set();
+    const problems = [];
+    const queue = [file];
+    while (queue.length > 0) {
+      const current = queue.shift();
+      const known = seen.get(current);
+      if (known.problem !== undefined) problems.push(known.problem);
+      for (const target of known.targets ?? []) {
+        if (target.problem !== undefined) problems.push(target.problem);
+        if (target.file !== undefined && !files.has(target.file)) {
+          files.add(target.file);
+          queue.push(target.file);
+        }
+      }
+    }
+    return problems.length > 0
+      ? { problem: problems.join("; ") }
+      : { files: [...files].sort() };
+  };
+  return Object.fromEntries(
+    [...new Set(files)].map((file) => [file, closure(file)]),
+  );
+};
+
+const modulesUnder = (root, path) => {
+  const full = join(root, path);
+  if (!existsSync(full)) return [];
+  if (!statSync(full).isDirectory())
+    return PARSED_MODULE.test(path) ? [path] : [];
+  return readdirSync(full, { withFileTypes: true })
+    .filter((entry) => entry.name !== "node_modules")
+    .flatMap((entry) =>
+      modulesUnder(
+        root,
+        `${path.replace(/\/$/u, "")}/${entry.name}${entry.isDirectory() ? "/" : ""}`,
+      ),
+    );
+};
+
+export const closureRoots = (root, manifest, entry) =>
+  [
+    ...new Set([
+      entry.file,
+      ...expandTriggers(manifest, entry)
+        .filter((path) => path !== MANIFEST_FILE && path !== RUNNER_FILE)
+        .flatMap((path) => modulesUnder(root, path)),
+    ]),
+  ].sort();
+
+export const entryImports = (
+  root,
+  manifest,
+  entries,
+  requests = moduleRequests,
+) => {
+  const roots = new Map(
+    entries.map((entry) => [entry.name, closureRoots(root, manifest, entry)]),
+  );
+  const closures = importClosures(root, [...roots.values()].flat(), requests);
+  return Object.fromEntries(
+    [...roots].map(([name, files]) => {
+      const found = files.map((file) => closures[file]);
+      const problems = found.flatMap((closure) =>
+        closure.problem === undefined ? [] : [closure.problem],
+      );
+      return [
+        name,
+        problems.length > 0
+          ? { problem: problems.join("; ") }
+          : {
+              files: [
+                ...new Set(found.flatMap((closure) => closure.files)),
+              ].sort(),
+            },
+      ];
+    }),
+  );
+};
+
 const gitLines = (root, args) => {
-  const run = spawnSync("git", args, {
+  const run = spawnSync("git", ["--no-replace-objects", ...args], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
@@ -167,11 +331,11 @@ export const selection = (manifest, kind, mode) => {
   const entries = manifest[kind];
   if (mode.kind === "only-slow") return { run: entries, deferred: [] };
   if (mode.kind === "everything") return { run: entries, deferred: [] };
+  const chosen = (entry) =>
+    triggered(manifest, entry, mode.changed, mode.imports?.[entry.name]);
   return {
-    run: entries.filter((entry) => triggered(manifest, entry, mode.changed)),
-    deferred: entries.filter(
-      (entry) => !triggered(manifest, entry, mode.changed),
-    ),
+    run: entries.filter(chosen),
+    deferred: entries.filter((entry) => !chosen(entry)),
   };
 };
 
@@ -296,7 +460,14 @@ const main = (root, argv) => {
     process.stderr.write(`${problems.join("\n")}\n`);
     return 1;
   }
-  const mode = modeFor(root, selector);
+  const found = modeFor(root, selector);
+  const mode =
+    kind === "node" && found.kind === "gate"
+      ? {
+          ...found,
+          imports: entryImports(root, manifest, manifest.node),
+        }
+      : found;
   const planned =
     kind === "node"
       ? nodeArguments(manifest, mode, glob)

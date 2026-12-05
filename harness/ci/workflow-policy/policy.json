@@ -850,7 +850,7 @@
           "needs": ["changes"],
           "if": "github.event.schedule == '0 18 * * *' && needs.changes.outputs.changed == 'yes'",
           "runs-on": "macos-15",
-          "timeout-minutes": 150,
+          "timeout-minutes": 90,
           "steps": [
             {
               "name": "checkout",
@@ -901,6 +901,60 @@
             {
               "name": "just check",
               "run": "just base=HEAD check"
+            }
+          ]
+        },
+        "slow-tests": {
+          "needs": ["changes"],
+          "if": "github.event.schedule == '0 18 * * *' && needs.changes.outputs.changed == 'yes'",
+          "runs-on": "macos-15",
+          "timeout-minutes": 120,
+          "steps": [
+            {
+              "name": "checkout",
+              "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+              "with": {
+                "fetch-depth": 0,
+                "persist-credentials": false
+              }
+            },
+            {
+              "name": "node",
+              "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+              "with": {
+                "node-version-file": ".node-version"
+              }
+            },
+            {
+              "name": "pnpm",
+              "run": "node harness/ci/tools.mjs pnpm"
+            },
+            {
+              "name": "tools",
+              "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+              "with": {
+                "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
+              }
+            },
+            {
+              "name": "cargo-mutants",
+              "run": "node harness/ci/tools.mjs cargo-install"
+            },
+            {
+              "name": "lefthook",
+              "run": "node harness/ci/tools.mjs lefthook"
+            },
+            {
+              "name": "fetch",
+              "run": "node harness/ci/tools.mjs fetch"
+            },
+            {
+              "name": "advisory db",
+              "run": "just advisory-db-fetch"
+            },
+            {
+              "name": "hooks",
+              "run": "lefthook install"
             },
             {
               "name": "slow tests",
@@ -966,7 +1020,7 @@
           "if": "github.event.schedule == '0 18 * * *'"
         },
         "notify": {
-          "needs": ["changes", "macos", "linux"],
+          "needs": ["changes", "macos", "slow-tests", "linux"],
           "if": "failure() && github.event.schedule == '0 18 * * *'",
           "runs-on": "ubuntu-24.04",
           "timeout-minutes": 10,

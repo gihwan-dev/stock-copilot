@@ -77,7 +77,10 @@
         "@ds",
         "apps/desktop/.storybook/",
         "apps/desktop/package.json",
-        "pnpm-lock.yaml"
+        "design/fonts/",
+        "package.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml"
       ],
       "reason": "카탈로그 검사기 자기 검사. 저장소 사본에서 Storybook 색인을 변이마다 다시 만든다"
     },

@@ -72,8 +72,12 @@ check-audited: check-node require-base check-ts
     "{{just_executable()}}" disable-report-since {{quote(base)}}
     "{{just_executable()}}" hooks-installed
 
+slow-tests: check-node
+    [ "$(node -e 'process.stdout.write("audit-ready")')" = audit-ready ]
+    node harness/ci/temp-audit.mjs "{{just_executable()}}" slow-tests-audited
+
 [env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
-slow-tests: check-pnpm
+slow-tests-audited: check-pnpm
     pnpm install --frozen-lockfile --ignore-scripts
     node harness/ci/slow-tests.mjs --only-slow node 'apps/desktop/tests/*.test.mjs'
     node harness/ci/slow-tests.mjs --only-slow node 'harness/claude-hooks/tests/*.test.mjs'

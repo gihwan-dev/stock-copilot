@@ -6,8 +6,10 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { mkdtempSync } from "../test-temp.mjs";
 import {
+  checkSteps,
   dumpJustfile,
   globMatches,
+  renderLine,
   runnerGlobs,
 } from "../../check-list/list.mjs";
 import {
@@ -15,11 +17,14 @@ import {
   ONLY_SLOW,
   RUNNER_FILE,
   changedFiles,
+  entryImports,
+  importClosures,
   manifestProblems,
   modeFor,
   nextestArguments,
   nodeArguments,
   readManifest,
+  selection,
   triggered,
 } from "../slow-tests.mjs";
 
@@ -272,4 +277,181 @@ test("node skip and name patterns built by the runner skip or select exactly the
     "*.test.mjs",
   ).args;
   assert.deepEqual(ran(nameFlag), ["slow (a) / b"]);
+});
+
+const chosenNames = (subject, kind, changed, imports) =>
+  selection(subject, kind, { kind: "gate", changed, imports }).run.map(
+    (entry) => entry.name,
+  );
+
+const nodeNamed = (prefix) =>
+  manifest.node
+    .filter((entry) => entry.name.startsWith(prefix))
+    .map((entry) => entry.name);
+
+test("a helper module imported by a slow test selects that test although no listed trigger names it", () => {
+  const imports = entryImports(root, manifest, manifest.node);
+  assert.deepEqual(
+    Object.values(imports).filter((closure) => closure.problem !== undefined),
+    [],
+  );
+  for (const helper of [
+    "apps/desktop/tests/paths.mjs",
+    "apps/desktop/tests/ds-runtime-environment.mjs",
+    "harness/ci/workflow-policy/check.mjs",
+  ])
+    assert.deepEqual(chosenNames(manifest, "node", [helper]), [], helper);
+  assert.deepEqual(
+    chosenNames(manifest, "node", ["apps/desktop/tests/paths.mjs"], imports),
+    manifest.node
+      .filter((entry) =>
+        imports[entry.name].files.includes("apps/desktop/tests/paths.mjs"),
+      )
+      .map((entry) => entry.name),
+  );
+  assert.ok(
+    chosenNames(manifest, "node", ["apps/desktop/tests/paths.mjs"], imports)
+      .length >= 7,
+  );
+  assert.deepEqual(
+    chosenNames(
+      manifest,
+      "node",
+      ["apps/desktop/tests/ds-runtime-environment.mjs"],
+      imports,
+    ),
+    [
+      ...nodeNamed("DS04"),
+      ...nodeNamed("DS10"),
+      ...nodeNamed("DS02"),
+      ...nodeNamed("DS19"),
+    ],
+  );
+  assert.deepEqual(
+    chosenNames(
+      manifest,
+      "node",
+      ["harness/ci/workflow-policy/check.mjs"],
+      imports,
+    ),
+    nodeNamed("H47"),
+  );
+  assert.ok(
+    chosenNames(
+      manifest,
+      "node",
+      ["harness/ci/managed-temp.mjs"],
+      imports,
+    ).includes(nodeNamed("DS07")[0]),
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "node", ["crates/domain/src/lib.rs"], imports),
+    [],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
+      "crates/domain/src/lib.rs",
+      "apps/desktop/src-tauri/src/main.rs",
+    ]),
+    [],
+  );
+});
+
+test("imports are followed through helpers and modules under trigger folders, and an unreadable import selects the test", () => {
+  const folder = mkdtempSync(join(tmpdir(), "slow-tests-imports-"));
+  const put = (path, text) => {
+    mkdirSync(join(folder, path, ".."), { recursive: true });
+    writeFileSync(join(folder, path), text);
+  };
+  put(
+    "t/fine.test.mjs",
+    [
+      'import { a } from "./helper.mjs";',
+      'import { readFileSync } from "node:fs";',
+      'import assert from "node:assert/strict";',
+      "const text = 'import { gone } from \"./gone.mjs\";';",
+      "export { a, readFileSync, assert, text };",
+    ].join("\n"),
+  );
+  put("t/helper.mjs", 'export { b as a } from "../h/deep.mjs";');
+  put("h/deep.mjs", "export const b = 1;");
+  put("tool/run.mjs", 'import "../h/tool-helper.mjs";');
+  put("h/tool-helper.mjs", "export {};");
+  put("t/missing.test.mjs", 'import "./gone.mjs";');
+  put("t/broken.test.mjs", "import { from;");
+  put("t/outside.test.mjs", 'import "../../outside.mjs";');
+  put("t/absolute.test.mjs", 'import "/etc/hosts.mjs";');
+  const entry = (file, triggers = ["unrelated/"]) => ({
+    file,
+    name: file,
+    triggers,
+    reason: "r",
+  });
+  const local = {
+    groups: {},
+    node: [
+      entry("t/fine.test.mjs", ["tool/"]),
+      entry("t/missing.test.mjs"),
+      entry("t/broken.test.mjs"),
+      entry("t/outside.test.mjs"),
+      entry("t/absolute.test.mjs"),
+    ],
+    nextest: [],
+  };
+  const imports = entryImports(folder, local, local.node);
+  assert.deepEqual(imports["t/fine.test.mjs"], {
+    files: ["h/deep.mjs", "h/tool-helper.mjs", "t/helper.mjs"],
+  });
+  for (const name of [
+    "t/missing.test.mjs",
+    "t/broken.test.mjs",
+    "t/outside.test.mjs",
+    "t/absolute.test.mjs",
+  ])
+    assert.notEqual(imports[name].problem, undefined, name);
+  assert.deepEqual(chosenNames(local, "node", ["elsewhere.txt"], imports), [
+    "t/missing.test.mjs",
+    "t/broken.test.mjs",
+    "t/outside.test.mjs",
+    "t/absolute.test.mjs",
+  ]);
+  for (const changed of ["h/deep.mjs", "h/tool-helper.mjs", "t/helper.mjs"])
+    assert.ok(
+      chosenNames(local, "node", [changed], imports).includes(
+        "t/fine.test.mjs",
+      ),
+      changed,
+    );
+  assert.notEqual(
+    importClosures(folder, ["t/fine.test.mjs"], () => ({}))["t/fine.test.mjs"]
+      .problem,
+    undefined,
+  );
+});
+
+test("the scheduled recipe runs under the temp audit and covers exactly the runners the gate selects from", () => {
+  const dump = dumpJustfile(join(root, "justfile"));
+  const lines = (recipe) => dump.recipes[recipe].body.map(renderLine);
+  assert.deepEqual(lines("slow-tests").slice(-1), [
+    'node harness/ci/temp-audit.mjs "{{just_executable()}}" slow-tests-audited',
+  ]);
+  const gated = checkSteps(dump)
+    .map((step) =>
+      /^node harness\/ci\/slow-tests\.mjs \{\{quote\(base\)\}\} (.+)$/u.exec(
+        step.command ?? "",
+      ),
+    )
+    .filter((match) => match !== null)
+    .map((match) => match[1])
+    .sort();
+  const scheduled = lines("slow-tests-audited")
+    .map((line) =>
+      new RegExp(`^node ${RUNNER_FILE} ${ONLY_SLOW} (.+)$`, "u").exec(line),
+    )
+    .filter((match) => match !== null)
+    .map((match) => match[1])
+    .sort();
+  assert.ok(gated.includes("nextest"));
+  assert.ok(gated.length >= 4);
+  assert.deepEqual(scheduled, gated);
 });
