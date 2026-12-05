@@ -278,6 +278,18 @@ const mutationStrategyMatches = (path, name, strategy, policy) => {
   );
 };
 
+const mergeGateVerdictFindings = (job, jobs) => {
+  const others = Object.keys(jobs)
+    .filter((other) => other !== "merge-gate")
+    .sort();
+  return job.if === "always()" &&
+    Array.isArray(job.needs) &&
+    others.length > 0 &&
+    isDeepStrictEqual([...job.needs].sort(), others)
+    ? []
+    : [finding("needs", "merge-gate-verdict")];
+};
+
 const jobFindings = (path, name, job, jobs, policy, toolSpec) => {
   if (!isObject(job)) {
     return [finding("missing-key", `jobs.${name}`)];
@@ -330,9 +342,14 @@ const jobFindings = (path, name, job, jobs, policy, toolSpec) => {
       job.needs.every((other) => other !== name && other in jobs))
       ? []
       : [finding("needs", name)]),
-    ...(job.if === undefined || policy.conditions.includes(job.if)
+    ...(job.if === undefined ||
+    policy.conditions.includes(job.if) ||
+    (job.if === "always()" && path === MERGE_GATE_PATH && name === "merge-gate")
       ? []
       : [finding("condition", name)]),
+    ...(path === MERGE_GATE_PATH && name === "merge-gate"
+      ? mergeGateVerdictFindings(job, jobs)
+      : []),
     ...valueFindings(job.outputs, policy, name),
     ...(Array.isArray(job.steps) ? job.steps : []).flatMap((step) =>
       stepFindings(name, step, policy, toolSpec),

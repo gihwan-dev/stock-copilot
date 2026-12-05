@@ -17,7 +17,10 @@ export const WORKFLOWS = [
     jobs: ["linux", "diff-mutants-plan", "diff-mutants-verdict"],
   },
   { file: "signatures.yml", jobs: ["signatures"] },
-  { file: "merge-gate.yml", jobs: ["merge-gate"] },
+  {
+    file: "merge-gate.yml",
+    jobs: ["merge-gate-ts", "merge-gate-rust", "merge-gate"],
+  },
 ];
 
 const REDIRECTING = new Set([
@@ -118,7 +121,9 @@ const REQUIRED_STEPS = {
     "linux tests without network",
   ],
   macos: ["just check"],
-  "merge-gate": ["branch checkout", "just check"],
+  "merge-gate-ts": ["branch checkout", "just check-gate-ts", "checked"],
+  "merge-gate-rust": ["branch checkout", "just check-gate-rust", "checked"],
+  "merge-gate": ["verdict"],
   "diff-mutants-plan": ["range", "diff mutants plan"],
   "diff-mutants-verdict": ["diff mutants aggregate"],
   signatures: ["signatures from the base checkout"],

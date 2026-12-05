@@ -72,6 +72,40 @@ check-audited: check-node require-base check-ts
     "{{just_executable()}}" disable-report-since {{quote(base)}}
     "{{just_executable()}}" hooks-installed
 
+check-gate-ts: check-node
+    [ "$(node -e 'process.stdout.write("audit-ready")')" = audit-ready ]
+    node harness/ci/temp-audit.mjs "{{just_executable()}}" base={{quote(base)}} check-ts
+
+check-gate-rust: check-node
+    [ "$(node -e 'process.stdout.write("audit-ready")')" = audit-ready ]
+    node harness/ci/temp-audit.mjs "{{just_executable()}}" base={{quote(base)}} check-rust
+
+[env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
+check-rust: check-node require-base check-rust-setup
+    cargo fmt --all --check
+    "{{just_executable()}}" clippy Cargo.toml
+    "{{just_executable()}}" deny
+    "{{just_executable()}}" arch-check
+    "{{just_executable()}}" source-check
+    "{{just_executable()}}" sql-check
+    node harness/sqlcipher/check.mjs
+    "{{just_executable()}}" migration-check
+    "{{just_executable()}}" capability-check
+    node harness/generated-files/check.mjs
+    cargo run --locked --quiet --package xtask -- gen-schema --check
+    "{{just_executable()}}" raw-types
+    "{{just_executable()}}" disable-check
+    cargo nextest run --workspace --locked
+    "{{just_executable()}}" coverage-check
+    "{{just_executable()}}" test-diff {{quote(base)}}
+    "{{just_executable()}}" disable-report
+    "{{just_executable()}}" disable-report-since {{quote(base)}}
+    "{{just_executable()}}" hooks-installed
+
+check-rust-setup: check-node check-pnpm
+    pnpm install --frozen-lockfile --ignore-scripts
+    pnpm -C apps/desktop exec vite build
+
 check-full: advisory-db-fetch check
     "{{just_executable()}}" visual-check
     node harness/ds-overflow/examples.mjs
