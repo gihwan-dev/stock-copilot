@@ -53,31 +53,8 @@ check: check-node
 [env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
 check-audited: check-node require-base check-ts
     cargo fmt --all --check
-    "{{just_executable()}}" deny
-    "{{just_executable()}}" check-lanes
-    "{{just_executable()}}" test-diff {{quote(base)}}
-    "{{just_executable()}}" disable-report
-    "{{just_executable()}}" disable-report-since {{quote(base)}}
-    "{{just_executable()}}" hooks-installed
-
-[parallel]
-check-lanes: check-node-tests check-rust coverage-check
-
-[parallel]
-check-node-tests: check-app-tests check-harness-tests
-
-check-app-tests: check-node
-    node --test 'apps/desktop/tests/*.test.mjs'
-
-check-harness-tests: check-node
-    node --test 'harness/claude-hooks/tests/*.test.mjs'
-    node --test 'harness/codex-hooks/tests/*.test.mjs'
-    node --test 'harness/antigravity-hooks/tests/*.test.mjs'
-    node --test 'harness/ci/tests/*.test.mjs'
-
-[env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
-check-rust:
     "{{just_executable()}}" clippy Cargo.toml
+    "{{just_executable()}}" deny
     "{{just_executable()}}" arch-check
     "{{just_executable()}}" source-check
     "{{just_executable()}}" sql-check
@@ -89,6 +66,11 @@ check-rust:
     "{{just_executable()}}" raw-types
     "{{just_executable()}}" disable-check
     cargo nextest run --workspace --locked
+    "{{just_executable()}}" coverage-check
+    "{{just_executable()}}" test-diff {{quote(base)}}
+    "{{just_executable()}}" disable-report
+    "{{just_executable()}}" disable-report-since {{quote(base)}}
+    "{{just_executable()}}" hooks-installed
 
 check-full: advisory-db-fetch check
     "{{just_executable()}}" visual-check
@@ -135,11 +117,16 @@ check-ts: check-node check-pnpm
     node harness/tsc-violations/check.mjs
     node harness/knip-check/check.mjs
     node harness/vitest-check/check.mjs
+    node --test 'apps/desktop/tests/*.test.mjs'
+    node --test 'harness/claude-hooks/tests/*.test.mjs'
+    node --test 'harness/codex-hooks/tests/*.test.mjs'
     node harness/codex-hooks/config.mjs
+    node --test 'harness/antigravity-hooks/tests/*.test.mjs'
     node harness/antigravity-hooks/config.mjs
     node harness/ci/workflow-policy/check.mjs
     node harness/ci/review-records/check.mjs
     node harness/ci/linux/exclusions.mjs verify
+    node --test 'harness/ci/tests/*.test.mjs'
 
 clippy manifest *flags:
     cargo clippy --manifest-path "$1" --workspace --all-targets --locked "${@:2}" -- -D warnings

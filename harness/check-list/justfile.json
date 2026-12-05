@@ -89,35 +89,6 @@
       "namepath": "capability-check",
       "shebang": false
     },
-    "chat-eval": {
-      "attributes": [],
-      "body": [["node fixtures/chat-eval/run.mjs ", [["variable", "args"]]]],
-      "dependencies": [],
-      "doc": null,
-      "name": "chat-eval",
-      "parameters": [
-        {
-          "default": null,
-          "export": false,
-          "flag": false,
-          "help": null,
-          "kind": "star",
-          "long": null,
-          "max": null,
-          "min": null,
-          "multiple": false,
-          "name": "args",
-          "pattern": null,
-          "short": null,
-          "value": null
-        }
-      ],
-      "priors": 0,
-      "private": false,
-      "quiet": false,
-      "namepath": "chat-eval",
-      "shebang": false
-    },
     "check": {
       "attributes": [],
       "body": [
@@ -148,25 +119,6 @@
       "namepath": "check",
       "shebang": false
     },
-    "check-app-tests": {
-      "attributes": [],
-      "body": [["node --test 'apps/desktop/tests/*.test.mjs'"]],
-      "dependencies": [
-        {
-          "arguments": [],
-          "recipe": "check-node",
-          "star": null
-        }
-      ],
-      "doc": null,
-      "name": "check-app-tests",
-      "parameters": [],
-      "priors": 1,
-      "private": false,
-      "quiet": false,
-      "namepath": "check-app-tests",
-      "shebang": false
-    },
     "check-audited": {
       "attributes": [
         {
@@ -175,8 +127,20 @@
       ],
       "body": [
         ["cargo fmt --all --check"],
+        ["\"", [["call", "just_executable"]], "\" clippy Cargo.toml"],
         ["\"", [["call", "just_executable"]], "\" deny"],
-        ["\"", [["call", "just_executable"]], "\" check-lanes"],
+        ["\"", [["call", "just_executable"]], "\" arch-check"],
+        ["\"", [["call", "just_executable"]], "\" source-check"],
+        ["\"", [["call", "just_executable"]], "\" sql-check"],
+        ["node harness/sqlcipher/check.mjs"],
+        ["\"", [["call", "just_executable"]], "\" migration-check"],
+        ["\"", [["call", "just_executable"]], "\" capability-check"],
+        ["node harness/generated-files/check.mjs"],
+        ["cargo run --locked --quiet --package xtask -- gen-schema --check"],
+        ["\"", [["call", "just_executable"]], "\" raw-types"],
+        ["\"", [["call", "just_executable"]], "\" disable-check"],
+        ["cargo nextest run --workspace --locked"],
+        ["\"", [["call", "just_executable"]], "\" coverage-check"],
         [
           "\"",
           [["call", "just_executable"]],
@@ -334,59 +298,6 @@
       "namepath": "check-full",
       "shebang": false
     },
-    "check-harness-tests": {
-      "attributes": [],
-      "body": [
-        ["node --test 'harness/claude-hooks/tests/*.test.mjs'"],
-        ["node --test 'harness/codex-hooks/tests/*.test.mjs'"],
-        ["node --test 'harness/antigravity-hooks/tests/*.test.mjs'"],
-        ["node --test 'harness/ci/tests/*.test.mjs'"]
-      ],
-      "dependencies": [
-        {
-          "arguments": [],
-          "recipe": "check-node",
-          "star": null
-        }
-      ],
-      "doc": null,
-      "name": "check-harness-tests",
-      "parameters": [],
-      "priors": 1,
-      "private": false,
-      "quiet": false,
-      "namepath": "check-harness-tests",
-      "shebang": false
-    },
-    "check-lanes": {
-      "attributes": ["parallel"],
-      "body": [],
-      "dependencies": [
-        {
-          "arguments": [],
-          "recipe": "check-node-tests",
-          "star": null
-        },
-        {
-          "arguments": [],
-          "recipe": "check-rust",
-          "star": null
-        },
-        {
-          "arguments": [],
-          "recipe": "coverage-check",
-          "star": null
-        }
-      ],
-      "doc": null,
-      "name": "check-lanes",
-      "parameters": [],
-      "priors": 3,
-      "private": false,
-      "quiet": false,
-      "namepath": "check-lanes",
-      "shebang": false
-    },
     "check-lite": {
       "attributes": [],
       "body": [
@@ -446,30 +357,6 @@
       "namepath": "check-node",
       "shebang": false
     },
-    "check-node-tests": {
-      "attributes": ["parallel"],
-      "body": [],
-      "dependencies": [
-        {
-          "arguments": [],
-          "recipe": "check-app-tests",
-          "star": null
-        },
-        {
-          "arguments": [],
-          "recipe": "check-harness-tests",
-          "star": null
-        }
-      ],
-      "doc": null,
-      "name": "check-node-tests",
-      "parameters": [],
-      "priors": 2,
-      "private": false,
-      "quiet": false,
-      "namepath": "check-node-tests",
-      "shebang": false
-    },
     "check-pnpm": {
       "attributes": [],
       "body": [["node harness/toolchain/pnpm.mjs"]],
@@ -487,36 +374,6 @@
       "private": false,
       "quiet": false,
       "namepath": "check-pnpm",
-      "shebang": false
-    },
-    "check-rust": {
-      "attributes": [
-        {
-          "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
-        }
-      ],
-      "body": [
-        ["\"", [["call", "just_executable"]], "\" clippy Cargo.toml"],
-        ["\"", [["call", "just_executable"]], "\" arch-check"],
-        ["\"", [["call", "just_executable"]], "\" source-check"],
-        ["\"", [["call", "just_executable"]], "\" sql-check"],
-        ["node harness/sqlcipher/check.mjs"],
-        ["\"", [["call", "just_executable"]], "\" migration-check"],
-        ["\"", [["call", "just_executable"]], "\" capability-check"],
-        ["node harness/generated-files/check.mjs"],
-        ["cargo run --locked --quiet --package xtask -- gen-schema --check"],
-        ["\"", [["call", "just_executable"]], "\" raw-types"],
-        ["\"", [["call", "just_executable"]], "\" disable-check"],
-        ["cargo nextest run --workspace --locked"]
-      ],
-      "dependencies": [],
-      "doc": null,
-      "name": "check-rust",
-      "parameters": [],
-      "priors": 0,
-      "private": false,
-      "quiet": false,
-      "namepath": "check-rust",
       "shebang": false
     },
     "check-ts": {
@@ -550,11 +407,16 @@
         ["node harness/tsc-violations/check.mjs"],
         ["node harness/knip-check/check.mjs"],
         ["node harness/vitest-check/check.mjs"],
+        ["node --test 'apps/desktop/tests/*.test.mjs'"],
+        ["node --test 'harness/claude-hooks/tests/*.test.mjs'"],
+        ["node --test 'harness/codex-hooks/tests/*.test.mjs'"],
         ["node harness/codex-hooks/config.mjs"],
+        ["node --test 'harness/antigravity-hooks/tests/*.test.mjs'"],
         ["node harness/antigravity-hooks/config.mjs"],
         ["node harness/ci/workflow-policy/check.mjs"],
         ["node harness/ci/review-records/check.mjs"],
-        ["node harness/ci/linux/exclusions.mjs verify"]
+        ["node harness/ci/linux/exclusions.mjs verify"],
+        ["node --test 'harness/ci/tests/*.test.mjs'"]
       ],
       "dependencies": [
         {
@@ -1955,6 +1817,35 @@
       "private": false,
       "quiet": false,
       "namepath": "visual-update",
+      "shebang": false
+    },
+    "chat-eval": {
+      "attributes": [],
+      "body": [["node fixtures/chat-eval/run.mjs ", [["variable", "args"]]]],
+      "dependencies": [],
+      "doc": null,
+      "name": "chat-eval",
+      "parameters": [
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "star",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "args",
+          "pattern": null,
+          "short": null,
+          "value": null
+        }
+      ],
+      "priors": 0,
+      "private": false,
+      "quiet": false,
+      "namepath": "chat-eval",
       "shebang": false
     }
   },
