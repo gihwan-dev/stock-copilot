@@ -38,6 +38,12 @@ pub(crate) enum Expansion {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Locals {
+    pub(crate) functions: BTreeSet<String>,
+    pub(crate) uses: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ModuleRecord {
     pub(crate) testing: bool,
     pub(crate) support: BTreeMap<SupportKey, String>,
@@ -51,6 +57,8 @@ pub(crate) struct Scan {
     pub(crate) support_identifiers: BTreeMap<String, BTreeSet<String>>,
     pub(crate) test_calls: BTreeMap<String, BTreeSet<String>>,
     pub(crate) support_calls: BTreeMap<String, BTreeSet<String>>,
+    pub(crate) test_locals: BTreeMap<String, Locals>,
+    pub(crate) support_locals: BTreeMap<String, Locals>,
     pub(crate) support_sites: BTreeMap<String, Vec<Expansion>>,
     pub(crate) module_files: BTreeMap<String, String>,
     pub(crate) modules: BTreeMap<String, ModuleRecord>,
@@ -188,6 +196,32 @@ fn calls(stream: TokenStream, found: &mut BTreeSet<String>) {
                 }
             }
             TokenTree::Group(group) => calls(group.stream(), found),
+            TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+        }
+        index = index.saturating_add(1);
+    }
+}
+
+fn locals(stream: TokenStream, found: &mut Locals) {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let mut index = 0_usize;
+    while let Some(token) = tokens.get(index) {
+        match token {
+            TokenTree::Ident(ident) if ident == "fn" => {
+                if let Some(name) = ident_of(tokens.get(index.saturating_add(1))) {
+                    found.functions.insert(name);
+                }
+            }
+            TokenTree::Ident(ident) if ident == "use" => {
+                let end = semicolon_after(&tokens, index).unwrap_or(tokens.len());
+                found.uses.push(
+                    tokens
+                        .get(index.saturating_add(1)..end)
+                        .map_or_else(String::new, joined),
+                );
+                index = end;
+            }
+            TokenTree::Group(group) => locals(group.stream(), found),
             TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
         index = index.saturating_add(1);
@@ -338,6 +372,12 @@ impl Walker<'_> {
                 .entry(support_id.clone())
                 .or_default();
             calls(body.iter().cloned().collect(), called);
+            let found = self
+                .scan
+                .support_locals
+                .entry(support_id.clone())
+                .or_default();
+            locals(body.iter().cloned().collect(), found);
         }
         let named = self.scan.support_identifiers.entry(support_id).or_default();
         named.extend(referenced.iter().cloned());
@@ -362,6 +402,10 @@ impl Walker<'_> {
         calls(
             body.iter().cloned().collect(),
             self.scan.test_calls.entry(id.clone()).or_default(),
+        );
+        locals(
+            body.iter().cloned().collect(),
+            self.scan.test_locals.entry(id.clone()).or_default(),
         );
         let referenced = self.scan.test_identifiers.entry(id).or_default();
         for token in body {

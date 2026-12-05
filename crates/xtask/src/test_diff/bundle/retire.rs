@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
@@ -10,7 +11,9 @@ use crate::test_diff::crates::crate_roots;
 use crate::test_diff::modules::Scan;
 use crate::test_diff::{Files, Rule, in_scope, scan};
 
-use super::helpers::{self, Reach, chain_label, remaining, scope_prefix, test_under};
+use super::helpers::{
+    self, Helper, Reach, chains_label, involved, remaining, scope_prefix, test_under,
+};
 use super::parse::{Bundle, CONFIRM_KEY, Confirmation, RetireEntry, Symbol, SymbolEntry};
 
 type Findings = BTreeSet<Finding<Rule>>;
@@ -1052,9 +1055,8 @@ fn helped_labels(
                 && head.defining_files(name).is_empty()
         })
         .filter_map(|name| {
-            reach
-                .chain_for(base_scan, &name)
-                .map(|chain| format!("{name}(도우미 {})", chain_label(chain)))
+            let chains = reach.chains_for(base_scan, &name);
+            (!chains.is_empty()).then(|| format!("{name}(도우미 {})", chains_label(&chains)))
         })
         .collect()
 }
@@ -1228,46 +1230,153 @@ pub(super) fn leftover_notes(bundle: &Bundle, before: &Files, current: &Files) -
     confirmations(bundle, before, current).notes
 }
 
+#[derive(Default)]
+struct HelperShapes {
+    by_label: BTreeMap<String, Vec<Shape>>,
+    by_shape: BTreeMap<Shape, BTreeSet<String>>,
+}
+
+impl HelperShapes {
+    fn new(files: &Files) -> Self {
+        let mut found = Self::default();
+        for (path, bytes) in files.iter().filter(|(path, _)| in_scope(path)) {
+            let Ok(file) = syn::parse_file(&String::from_utf8_lossy(bytes)) else {
+                continue;
+            };
+            let mut definitions = Definitions::default();
+            definitions.visit_file(&file);
+            for (name, shapes) in definitions.names {
+                found.add(format!("{path}::{name}"), shapes);
+            }
+        }
+        found
+    }
+
+    fn new_copies<'head>(&self, head: &'head Self, shape: &Shape) -> Vec<&'head String> {
+        let known = self.by_shape.get(shape);
+        match shape {
+            Shape::Body(_) => head
+                .by_shape
+                .get(shape)
+                .into_iter()
+                .flatten()
+                .filter(|candidate| !known.is_some_and(|labels| labels.contains(*candidate)))
+                .collect(),
+            Shape::Opaque => Vec::new(),
+        }
+    }
+
+    fn add(&mut self, label: String, shapes: Vec<Shape>) {
+        for shape in &shapes {
+            self.by_shape
+                .entry(shape.clone())
+                .or_default()
+                .insert(label.clone());
+        }
+        self.by_label.entry(label).or_default().extend(shapes);
+    }
+}
+
+struct HelperIndex<'files> {
+    before: &'files Files,
+    current: &'files Files,
+    shapes: OnceCell<(HelperShapes, HelperShapes)>,
+}
+
+impl<'files> HelperIndex<'files> {
+    fn new(before: &'files Files, current: &'files Files) -> Self {
+        Self {
+            before,
+            current,
+            shapes: OnceCell::new(),
+        }
+    }
+
+    fn copies(&self, base_scan: &Scan, found: &[&Helper]) -> Vec<String> {
+        let (base, head) = self.shapes.get_or_init(|| {
+            (
+                HelperShapes::new(self.before),
+                HelperShapes::new(self.current),
+            )
+        });
+        let mut copies = BTreeSet::new();
+        for helper in found {
+            let Some(file) = base_scan.module_files.get(helper.module()) else {
+                continue;
+            };
+            let label = format!("{file}::{}", helper.name());
+            for shape in base.by_label.get(&label).into_iter().flatten() {
+                copies.extend(base.new_copies(head, shape).into_iter().cloned());
+            }
+        }
+        copies.into_iter().collect()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Helped<'review> {
+    reach: &'review Reach,
+    head_scan: &'review Scan,
+    index: &'review HelperIndex<'review>,
+}
+
 fn reference_problems(
     entry: &RetireEntry,
     symbol: &Symbol,
     referenced: Option<&BTreeSet<String>>,
     base_scan: &Scan,
-    helped: Option<(&Reach, &Scan)>,
+    helped: Option<Helped<'_>>,
 ) -> Vec<String> {
     if referenced.is_some_and(|names| names.contains(&symbol.name)) {
         return Vec::new();
     }
-    let Some((chain, head_scan)) = helped.and_then(|(reach, head_scan)| {
-        reach
-            .chain_for(base_scan, &symbol.name)
-            .map(|chain| (chain, head_scan))
-    }) else {
+    let chains = helped.map_or_else(Vec::new, |found| {
+        found.reach.chains_for(base_scan, &symbol.name)
+    });
+    let Some(found) = helped.filter(|_| !chains.is_empty()) else {
         return vec![format!(
             "은퇴 거부({}): 기준 커밋의 테스트 코드가 {}를 참조하지 않았다",
             entry.finding,
             symbol.label()
         )];
     };
-    let left = remaining(head_scan, chain);
-    if left.is_empty() {
-        Vec::new()
-    } else {
-        vec![format!(
+    let through = involved(&chains);
+    let left = remaining(found.head_scan, &through);
+    if !left.is_empty() {
+        return vec![format!(
             "은퇴 거부({}): 기준 테스트가 {}를 테스트 도우미({})를 거쳐서만 참조했는데 그 도우미가 병합 머리에 남아 있다: {}",
             entry.finding,
             symbol.label(),
-            chain_label(chain),
+            chains_label(&chains),
             left.join(", ")
-        )]
+        )];
     }
+    let copies = found.index.copies(base_scan, &through);
+    if !copies.is_empty() {
+        return vec![format!(
+            "은퇴 거부({}): 기준 테스트가 {}를 거쳐 참조한 테스트 도우미({})와 이름만 바꾼 같은 본문의 정의가 병합 머리에 있다: {}",
+            entry.finding,
+            symbol.label(),
+            chains_label(&chains),
+            copies.join(", ")
+        )];
+    }
+    if entry.confirm == Confirmation::Absent {
+        return vec![format!(
+            "은퇴 거부({}): {}를 테스트 도우미({})를 거쳐 인정하려면 {CONFIRM_KEY} 목록이 있어야 한다(초안을 다시 만들어 적는다)",
+            entry.finding,
+            symbol.label(),
+            chains_label(&chains)
+        )];
+    }
+    Vec::new()
 }
 
 fn symbol_problems(
     entry: &RetireEntry,
     referenced: Option<&BTreeSet<String>>,
     base_scan: &Scan,
-    helped: Option<(&Reach, &Scan)>,
+    helped: Option<Helped<'_>>,
     indexes: (&CodeIndex, &CodeIndex),
 ) -> Vec<String> {
     let (base, head) = indexes;
@@ -1294,10 +1403,11 @@ fn symbol_problems(
 fn test_entry_review(
     entry: &RetireEntry,
     scans: (&Scan, &Scan),
-    integration: &BTreeSet<String>,
+    context: (&BTreeSet<String>, &HelperIndex<'_>),
     indexes: (&CodeIndex, &CodeIndex),
     review: &mut Review,
 ) {
+    let (integration, helper_index) = context;
     let (base_scan, head_scan) = scans;
     if !base_scan.tests.contains_key(&entry.subject) {
         review.problems.push(format!(
@@ -1312,7 +1422,11 @@ fn test_entry_review(
         entry,
         referenced,
         base_scan,
-        Some((&reach, head_scan)),
+        Some(Helped {
+            reach: &reach,
+            head_scan,
+            index: helper_index,
+        }),
         indexes,
     ));
     let found = leftovers(entry, referenced, base_scan, &reach, indexes);
@@ -1388,6 +1502,39 @@ pub(super) fn use_bindings(tree_text: &str) -> UseShape {
         UseShape::Exact(_) => UseShape::Exact(found),
         UseShape::Ambiguous => UseShape::Ambiguous,
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Imports {
+    Named(BTreeSet<String>),
+    Unknown,
+}
+
+fn collect_names(tree: &syn::UseTree, prefix: &mut Vec<String>, found: &mut Bindings) {
+    match tree {
+        syn::UseTree::Path(step) => {
+            prefix.push(crate::rust_names::ident(&step.ident));
+            collect_names(&step.tree, prefix, found);
+            prefix.pop();
+        }
+        syn::UseTree::Name(leaf) => bind(prefix, &leaf.ident, None, found),
+        syn::UseTree::Rename(leaf) => bind(prefix, &leaf.ident, Some(&leaf.rename), found),
+        syn::UseTree::Glob(_) => {}
+        syn::UseTree::Group(group) => {
+            for item in &group.items {
+                collect_names(item, prefix, found);
+            }
+        }
+    }
+}
+
+pub(super) fn named_bindings(tree_text: &str) -> Imports {
+    let Ok(tree) = syn::parse_str::<syn::UseTree>(tree_text) else {
+        return Imports::Unknown;
+    };
+    let mut found = Bindings::new();
+    collect_names(&tree, &mut Vec::new(), &mut found);
+    Imports::Named(found.into_iter().map(|(_, bound)| bound).collect())
 }
 
 fn support_location(base_scan: &Scan, subject: &str) -> Option<(String, String, String)> {
@@ -1500,11 +1647,12 @@ pub(super) fn review(bundle: &Bundle, before: &Files, current: &Files) -> Review
     let base = CodeIndex::new(before);
     let head = CodeIndex::new(current);
     let integration = integration_binaries(before);
+    let helper_index = HelperIndex::new(before, current);
     for entry in bundle.retire.values() {
         test_entry_review(
             entry,
             (&base_scan, &head_scan),
-            &integration,
+            (&integration, &helper_index),
             (&base, &head),
             &mut review,
         );

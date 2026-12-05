@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::test_diff::modules::{Expansion, Scan};
+use crate::test_diff::modules::{Expansion, Locals, Scan};
 
-use super::retire::{UseShape, use_bindings};
+use super::retire::{Imports, UseShape, named_bindings, use_bindings};
 
 const FUNCTION_KIND: &str = "fn";
 const USE_KIND: &str = "use";
 const CHAIN_ARROW: &str = " → ";
+const CHAIN_SEPARATOR: &str = ", ";
 const PATH_SEPARATOR: &str = "::";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +17,14 @@ pub(super) struct Helper {
 }
 
 impl Helper {
+    pub(super) fn module(&self) -> &str {
+        &self.module
+    }
+
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
     fn support_id(&self) -> String {
         format!(
             "{}{PATH_SEPARATOR}{FUNCTION_KIND} {}",
@@ -26,7 +35,9 @@ impl Helper {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Reach {
-    chains: Vec<Vec<Helper>>,
+    helpers: BTreeMap<String, Helper>,
+    roots: BTreeSet<String>,
+    edges: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,9 +129,38 @@ fn other_names(kind: &str, name: &str) -> Vec<String> {
     if kind != USE_KIND {
         return vec![String::from(name)];
     }
-    match use_bindings(name) {
-        UseShape::Exact(bindings) => bindings.into_iter().map(|(_, bound)| bound).collect(),
-        UseShape::Ambiguous => Vec::new(),
+    match named_bindings(name) {
+        Imports::Named(names) => names.into_iter().collect(),
+        Imports::Unknown => Vec::new(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Hidden {
+    Names(BTreeSet<String>),
+    Everything,
+}
+
+impl Hidden {
+    fn of(locals: Option<&Locals>) -> Self {
+        let Some(found) = locals else {
+            return Self::Names(BTreeSet::new());
+        };
+        let mut names = found.functions.clone();
+        for tree in &found.uses {
+            match use_bindings(tree) {
+                UseShape::Exact(bound) => names.extend(bound.into_iter().map(|(_, name)| name)),
+                UseShape::Ambiguous => return Self::Everything,
+            }
+        }
+        Self::Names(names)
+    }
+
+    fn hides(&self, name: &str) -> bool {
+        match self {
+            Self::Names(names) => names.contains(name),
+            Self::Everything => true,
+        }
     }
 }
 
@@ -167,71 +207,155 @@ fn followable(scan: &Scan, test: &str, integration: &BTreeSet<String>) -> BTreeM
         .collect()
 }
 
-pub(super) fn reach(scan: &Scan, test: &str, integration: &BTreeSet<String>) -> Reach {
-    let table = followable(scan, test, integration);
-    let mut queue: VecDeque<Vec<Helper>> = VecDeque::new();
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut found = Reach::default();
-    for name in scan.test_calls.get(test).into_iter().flatten() {
-        if let Some(helper) = table.get(name)
-            && seen.insert(name.clone())
+impl Reach {
+    fn add(&mut self, helper: &Helper, queue: &mut VecDeque<String>) {
+        if self
+            .helpers
+            .insert(helper.name.clone(), helper.clone())
+            .is_none()
         {
-            queue.push_back(vec![helper.clone()]);
+            queue.push_back(helper.name.clone());
         }
     }
-    while let Some(chain) = queue.pop_front() {
-        let called = chain
-            .last()
-            .and_then(|last| scan.support_calls.get(&last.support_id()));
-        for name in called.into_iter().flatten() {
-            if let Some(helper) = table.get(name)
-                && seen.insert(name.clone())
-            {
-                let mut longer = chain.clone();
-                longer.push(helper.clone());
-                queue.push_back(longer);
+
+    fn targets<'reach>(&'reach self, scan: &Scan, symbol: &str) -> BTreeSet<&'reach str> {
+        self.helpers
+            .iter()
+            .filter(|(_, helper)| {
+                scan.support_identifiers
+                    .get(&helper.support_id())
+                    .is_some_and(|names| names.contains(symbol))
+            })
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+
+    fn leading<'reach>(&'reach self, targets: &BTreeSet<&'reach str>) -> BTreeSet<&'reach str> {
+        let mut leads: BTreeSet<&'reach str> = targets.clone();
+        loop {
+            let added: Vec<&'reach str> = self
+                .edges
+                .iter()
+                .filter(|(from, callees)| {
+                    !leads.contains(from.as_str())
+                        && callees.iter().any(|callee| leads.contains(callee.as_str()))
+                })
+                .map(|(from, _)| from.as_str())
+                .collect();
+            if added.is_empty() {
+                return leads;
+            }
+            leads.extend(added);
+        }
+    }
+
+    fn walk<'reach>(
+        &'reach self,
+        path: &mut Vec<&'reach str>,
+        targets: &BTreeSet<&str>,
+        leads: &BTreeSet<&str>,
+        chains: &mut Vec<Vec<&'reach Helper>>,
+    ) {
+        let Some(last) = path.last().copied() else {
+            return;
+        };
+        if targets.contains(last) {
+            chains.push(
+                path.iter()
+                    .filter_map(|name| self.helpers.get(*name))
+                    .collect(),
+            );
+        }
+        for callee in self.edges.get(last).into_iter().flatten() {
+            if leads.contains(callee.as_str()) && !path.contains(&callee.as_str()) {
+                path.push(callee.as_str());
+                self.walk(path, targets, leads, chains);
+                path.pop();
             }
         }
-        found.chains.push(chain);
     }
-    found
-}
 
-impl Reach {
-    pub(super) fn chain_for(&self, scan: &Scan, name: &str) -> Option<&[Helper]> {
-        self.chains
-            .iter()
-            .find(|chain| {
-                chain.last().is_some_and(|last| {
-                    scan.support_identifiers
-                        .get(&last.support_id())
-                        .is_some_and(|names| names.contains(name))
-                })
-            })
-            .map(Vec::as_slice)
+    pub(super) fn chains_for(&self, scan: &Scan, symbol: &str) -> Vec<Vec<&Helper>> {
+        let targets = self.targets(scan, symbol);
+        let leads = self.leading(&targets);
+        let mut chains = Vec::new();
+        for root in &self.roots {
+            if leads.contains(root.as_str()) {
+                let mut path = vec![root.as_str()];
+                self.walk(&mut path, &targets, &leads, &mut chains);
+            }
+        }
+        chains
     }
 
     pub(super) fn names(&self, scan: &Scan) -> BTreeSet<String> {
-        self.chains
-            .iter()
-            .filter_map(|chain| chain.last())
-            .filter_map(|last| scan.support_identifiers.get(&last.support_id()))
+        self.helpers
+            .values()
+            .filter_map(|helper| scan.support_identifiers.get(&helper.support_id()))
             .flatten()
             .cloned()
             .collect()
     }
 }
 
-pub(super) fn chain_label(chain: &[Helper]) -> String {
-    chain
-        .iter()
-        .map(|helper| helper.name.as_str())
-        .collect::<Vec<_>>()
-        .join(CHAIN_ARROW)
+pub(super) fn reach(scan: &Scan, test: &str, integration: &BTreeSet<String>) -> Reach {
+    let table = followable(scan, test, integration);
+    let mut found = Reach::default();
+    let mut queue: VecDeque<String> = VecDeque::new();
+    let in_test = Hidden::of(scan.test_locals.get(test));
+    let direct = scan.test_calls.get(test).into_iter().flatten();
+    for helper in direct
+        .filter(|name| !in_test.hides(name))
+        .filter_map(|name| table.get(name))
+    {
+        found.roots.insert(helper.name.clone());
+        found.add(helper, &mut queue);
+    }
+    while let Some(name) = queue.pop_front() {
+        let Some(id) = found.helpers.get(&name).map(Helper::support_id) else {
+            continue;
+        };
+        let in_helper = Hidden::of(scan.support_locals.get(&id));
+        let called = scan.support_calls.get(&id).into_iter().flatten();
+        for helper in called
+            .filter(|callee| !in_helper.hides(callee))
+            .filter_map(|callee| table.get(callee))
+        {
+            found
+                .edges
+                .entry(name.clone())
+                .or_default()
+                .insert(helper.name.clone());
+            found.add(helper, &mut queue);
+        }
+    }
+    found
 }
 
-pub(super) fn remaining<'chain>(head: &Scan, chain: &'chain [Helper]) -> Vec<&'chain str> {
-    chain
+pub(super) fn chains_label(chains: &[Vec<&Helper>]) -> String {
+    chains
+        .iter()
+        .map(|chain| {
+            chain
+                .iter()
+                .map(|helper| helper.name.as_str())
+                .collect::<Vec<_>>()
+                .join(CHAIN_ARROW)
+        })
+        .collect::<Vec<_>>()
+        .join(CHAIN_SEPARATOR)
+}
+
+pub(super) fn involved<'reach>(chains: &[Vec<&'reach Helper>]) -> Vec<&'reach Helper> {
+    let mut found: BTreeMap<&str, &Helper> = BTreeMap::new();
+    for helper in chains.iter().flatten() {
+        found.insert(helper.name.as_str(), helper);
+    }
+    found.into_values().collect()
+}
+
+pub(super) fn remaining<'reach>(head: &Scan, helpers: &[&'reach Helper]) -> Vec<&'reach str> {
+    helpers
         .iter()
         .filter(|helper| {
             head.modules.get(&helper.module).is_some_and(|record| {
