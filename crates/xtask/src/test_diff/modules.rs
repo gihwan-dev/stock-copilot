@@ -31,6 +31,18 @@ const FUNCTION_QUALIFIERS: [&str; 4] = ["fn", "unsafe", "async", "extern"];
 
 pub(crate) type SupportKey = (String, String);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Expansion {
+    Direct,
+    Macro,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Locals {
+    pub(crate) functions: BTreeSet<String>,
+    pub(crate) uses: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ModuleRecord {
     pub(crate) testing: bool,
@@ -43,6 +55,12 @@ pub(crate) struct Scan {
     pub(crate) tests: BTreeMap<String, String>,
     pub(crate) test_identifiers: BTreeMap<String, BTreeSet<String>>,
     pub(crate) support_identifiers: BTreeMap<String, BTreeSet<String>>,
+    pub(crate) test_calls: BTreeMap<String, BTreeSet<String>>,
+    pub(crate) support_calls: BTreeMap<String, BTreeSet<String>>,
+    pub(crate) test_locals: BTreeMap<String, Locals>,
+    pub(crate) support_locals: BTreeMap<String, Locals>,
+    pub(crate) support_sites: BTreeMap<String, Vec<Expansion>>,
+    pub(crate) module_files: BTreeMap<String, String>,
     pub(crate) modules: BTreeMap<String, ModuleRecord>,
     pub(crate) reached: BTreeSet<String>,
 }
@@ -52,7 +70,9 @@ struct Location {
     module: Vec<String>,
     enclosing: String,
     directory: String,
+    file: String,
     testing: bool,
+    expansion: Expansion,
 }
 
 #[derive(Debug, Default)]
@@ -138,6 +158,73 @@ fn identifiers(stream: TokenStream, found: &mut BTreeSet<String>) {
             TokenTree::Group(group) => identifiers(group.stream(), found),
             TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
+    }
+}
+
+fn standard_macro_calls(
+    ident: &proc_macro2::Ident,
+    body: Option<&TokenTree>,
+    found: &mut BTreeSet<String>,
+) -> usize {
+    let Some(TokenTree::Group(group)) = body else {
+        return 0;
+    };
+    if STANDARD_MACROS.contains(&crate::rust_names::ident(ident).as_str()) {
+        calls(group.stream(), found);
+    }
+    2
+}
+
+fn calls(stream: TokenStream, found: &mut BTreeSet<String>) {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let mut index = 0_usize;
+    while let Some(token) = tokens.get(index) {
+        let next = tokens.get(index.saturating_add(1));
+        match token {
+            TokenTree::Ident(ident) if punct_is(next, '!') => {
+                let skipped =
+                    standard_macro_calls(ident, tokens.get(index.saturating_add(2)), found);
+                index = index.saturating_add(skipped);
+            }
+            TokenTree::Ident(ident) if group_of(next, Delimiter::Parenthesis).is_some() => {
+                let previous = index.checked_sub(1).and_then(|before| tokens.get(before));
+                let qualified = punct_is(previous, '.')
+                    || punct_is(previous, ':')
+                    || keyword_of(previous).as_deref() == Some("fn");
+                if !qualified {
+                    found.insert(crate::rust_names::ident(ident));
+                }
+            }
+            TokenTree::Group(group) => calls(group.stream(), found),
+            TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+        }
+        index = index.saturating_add(1);
+    }
+}
+
+fn locals(stream: TokenStream, found: &mut Locals) {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let mut index = 0_usize;
+    while let Some(token) = tokens.get(index) {
+        match token {
+            TokenTree::Ident(ident) if ident == "fn" => {
+                if let Some(name) = ident_of(tokens.get(index.saturating_add(1))) {
+                    found.functions.insert(name);
+                }
+            }
+            TokenTree::Ident(ident) if ident == "use" => {
+                let end = semicolon_after(&tokens, index).unwrap_or(tokens.len());
+                found.uses.push(
+                    tokens
+                        .get(index.saturating_add(1)..end)
+                        .map_or_else(String::new, joined),
+                );
+                index = end;
+            }
+            TokenTree::Group(group) => locals(group.stream(), found),
+            TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+        }
+        index = index.saturating_add(1);
     }
 }
 
@@ -252,6 +339,10 @@ impl Walker<'_> {
 
     fn record(&mut self, location: &Location) -> &mut ModuleRecord {
         let id = self.module_id(location);
+        self.scan
+            .module_files
+            .entry(id.clone())
+            .or_insert_with(|| location.file.clone());
         let record = self.scan.modules.entry(id).or_default();
         record.testing = record.testing || location.testing;
         record
@@ -269,6 +360,25 @@ impl Walker<'_> {
             identifiers(TokenStream::from(token.clone()), &mut referenced);
         }
         let support_id = format!("{}::{} {}", self.module_id(location), key.0, key.1);
+        self.scan
+            .support_sites
+            .entry(support_id.clone())
+            .or_default()
+            .push(location.expansion);
+        if key.0 == "fn" {
+            let called = self
+                .scan
+                .support_calls
+                .entry(support_id.clone())
+                .or_default();
+            calls(body.iter().cloned().collect(), called);
+            let found = self
+                .scan
+                .support_locals
+                .entry(support_id.clone())
+                .or_default();
+            locals(body.iter().cloned().collect(), found);
+        }
         let named = self.scan.support_identifiers.entry(support_id).or_default();
         named.extend(referenced.iter().cloned());
         if let Ok(stream) = key.1.parse::<TokenStream>() {
@@ -289,6 +399,14 @@ impl Walker<'_> {
             .entry(id.clone())
             .or_default()
             .push_str(fingerprint);
+        calls(
+            body.iter().cloned().collect(),
+            self.scan.test_calls.entry(id.clone()).or_default(),
+        );
+        locals(
+            body.iter().cloned().collect(),
+            self.scan.test_locals.entry(id.clone()).or_default(),
+        );
         let referenced = self.scan.test_identifiers.entry(id).or_default();
         for token in body {
             identifiers(TokenStream::from(token.clone()), referenced);
@@ -305,7 +423,9 @@ impl Walker<'_> {
             module: Vec::new(),
             enclosing: String::new(),
             directory: parent_directory(file),
+            file: String::from(file),
             testing: file == "crates/testkit/src/lib.rs",
+            expansion: Expansion::Direct,
         };
         self.walk_file(file, &location);
     }
@@ -337,7 +457,9 @@ impl Walker<'_> {
             module: [location.module.clone(), vec![String::from(name)]].concat(),
             enclosing: format!("{}{attributes} mod {name} ", location.enclosing),
             directory: format!("{}/{name}", location.directory),
+            file: file.clone(),
             testing: location.testing || attributes.contains(TEST_CONFIGURATION),
+            expansion: location.expansion,
         };
         self.walk_file(&file, &inner);
     }
@@ -347,7 +469,9 @@ impl Walker<'_> {
             module: [location.module.clone(), vec![String::from(name)]].concat(),
             enclosing: format!("{}{attributes} mod {name} ", location.enclosing),
             directory: format!("{}/{name}", location.directory),
+            file: location.file.clone(),
             testing: location.testing || attributes.contains(TEST_CONFIGURATION),
+            expansion: location.expansion,
         };
         self.record(&inner);
         self.walk(body.stream(), &inner);
@@ -434,6 +558,7 @@ impl Walker<'_> {
         let marker = format!("{} {token}! ", item.attributes.join(""));
         let inner = Location {
             enclosing: format!("{}{marker}", location.enclosing),
+            expansion: Expansion::Macro,
             ..location.clone()
         };
         self.walk(body.stream(), &inner);
