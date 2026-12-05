@@ -47,9 +47,9 @@ fn no_recipe_runs_rust_tests_outside_nextest() {
 
 #[test]
 fn check_runs_nextest_coverage_and_test_diff() {
-    let check = recipe("check-audited");
+    let check = recipe("check-rust-body");
     for expected in [
-        "cargo nextest run --workspace --locked",
+        "node harness/ci/slow-tests.mjs {{ quote(base) }} nextest",
         "\"{{ just_executable() }}\" coverage-check",
         "\"{{ just_executable() }}\" test-diff {{ quote(base) }}",
     ] {
@@ -60,7 +60,7 @@ fn check_runs_nextest_coverage_and_test_diff() {
     }
     let position = |needle: &str| check.iter().position(|line| line.contains(needle));
     assert!(
-        position("cargo nextest run") < position("test-diff"),
+        position("slow-tests.mjs {{ quote(base) }} nextest") < position("test-diff"),
         "test-diff lists tests after they are built: {check:?}"
     );
 }
@@ -101,8 +101,8 @@ fn check_refuses_to_run_without_an_explicit_base() {
     }
     let check = recipe("check-audited");
     assert_eq!(
-        check.get(1).map(String::as_str),
-        Some("check-audited: check-node require-base check-ts"),
+        check.first().map(String::as_str),
+        Some("check-audited: check-node require-base check-ts check-rust-body"),
         "{check:?}"
     );
 }
@@ -120,7 +120,7 @@ fn check_full_does_not_repeat_nightly_mutation_testing() {
 
 #[test]
 fn full_check_forces_property_cases_and_fast_keeps_static_guards() {
-    let full = recipe("check-audited");
+    let full = recipe("check-rust-body");
     assert_eq!(
         full.first().map(String::as_str),
         Some("[env(\"STOCK_COPILOT_PROPTEST_CASES\", \"4096\")]")

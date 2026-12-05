@@ -66,12 +66,33 @@ const expectedLists = {
 
 const withList = (name, value) => ({ ...appAllowlists, [name]: value });
 
-const failingWith = async (lists) => {
-  const linted = await lintCases(allFiles, undefined, allowlistLinter(lists));
-  return allFiles.filter(
+const failingWith = async (lists, files = allFiles) => {
+  const linted = await lintCases(files, undefined, allowlistLinter(lists));
+  return files.filter(
     (file) =>
       caseProblems(cases[file].expect, linted.get(file)?.keys ?? []).length > 0,
   );
+};
+
+const nearbyCases = (entry) => {
+  const name = entry.slice(entry.lastIndexOf("/") + 1);
+  const folder = entry.includes("*")
+    ? undefined
+    : entry.slice(0, entry.lastIndexOf("/") + 1);
+  return allFiles.filter(
+    (file) =>
+      file === entry ||
+      file.endsWith(`/${name}`) ||
+      (folder !== undefined && folder !== "" && file.startsWith(folder)) ||
+      JSON.stringify(cases[file].expect).includes(name),
+  );
+};
+
+const someCaseFails = async (lists, entry) => {
+  const nearby = nearbyCases(entry);
+  if (nearby.length > 0 && (await failingWith(lists, nearby)).length > 0)
+    return "fails";
+  return (await failingWith(lists)).length > 0 ? "fails" : "survives";
 };
 
 test("the file allowlists of harness 4.2 hold exactly the documented entries", () => {
@@ -87,6 +108,7 @@ test("removing any single allowlist entry makes some case fail", async () => {
     .filter(([, value]) => Array.isArray(value))
     .flatMap(([name, entries]) =>
       entries.map((entry) => ({
+        entry,
         label: `${name} - ${entry}`,
         lists: withList(
           name,
@@ -95,8 +117,9 @@ test("removing any single allowlist entry makes some case fail", async () => {
       })),
     );
   const survivors = [];
-  for (const { label, lists } of variants) {
-    if ((await failingWith(lists)).length === 0) survivors.push(label);
+  for (const { entry, label, lists } of variants) {
+    if ((await someCaseFails(lists, entry)) === "survives")
+      survivors.push(label);
   }
   assert.deepEqual(survivors, []);
 });
@@ -115,7 +138,7 @@ test("adding a file to any allowlist makes some case fail", async () => {
   const survivors = [];
   for (const [name, file] of additions) {
     const lists = withList(name, [...appAllowlists[name], file]);
-    if ((await failingWith(lists)).length === 0)
+    if ((await someCaseFails(lists, file)) === "survives")
       survivors.push(`${name} + ${file}`);
   }
   assert.deepEqual(survivors, []);

@@ -232,7 +232,7 @@
     },
     {
       "recipe": "check-ts",
-      "command": "node --test 'apps/desktop/tests/*.test.mjs'",
+      "command": "node harness/ci/slow-tests.mjs {{quote(base)}} node 'apps/desktop/tests/*.test.mjs'",
       "kind": "runner",
       "cases": "apps/desktop/tests/check-list.test.mjs",
       "test": {
@@ -242,7 +242,7 @@
     },
     {
       "recipe": "check-ts",
-      "command": "node --test 'harness/claude-hooks/tests/*.test.mjs'",
+      "command": "node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/claude-hooks/tests/*.test.mjs'",
       "kind": "runner",
       "cases": "apps/desktop/tests/check-list.test.mjs",
       "test": {
@@ -282,7 +282,7 @@
     },
     {
       "recipe": "check-ts",
-      "command": "node --test 'harness/ci/tests/*.test.mjs'",
+      "command": "node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/ci/tests/*.test.mjs'",
       "kind": "runner",
       "cases": "apps/desktop/tests/check-list.test.mjs",
       "test": {
@@ -402,7 +402,7 @@
     },
     {
       "recipe": "check",
-      "command": "cargo nextest run --workspace --locked",
+      "command": "node harness/ci/slow-tests.mjs {{quote(base)}} nextest",
       "kind": "runner",
       "cases": "crates/xtask/src/test_runner_tests.rs",
       "test": {

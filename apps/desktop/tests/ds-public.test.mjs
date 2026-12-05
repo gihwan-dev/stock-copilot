@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { ESLint, mkdtempSync } from "./ds-runtime-environment.mjs";
-import { desktopRoot } from "./paths.mjs";
+import { desktopRoot, incrementalBuild } from "./paths.mjs";
 
 const prefix =
   'import type {RefObject,Ref,MouseEvent,ComponentProps} from "react"; import type {SpacingToken,ColorToken,FontToken} from "./tokens"; type Text=string & {readonly text:unique symbol}; type Id=string & {readonly id:unique symbol}; ';
@@ -71,7 +71,7 @@ test("DS10 public contracts reject bypasses with actual app types and cannot be 
       writeFileSync(source, prefix + code);
       const compile = spawnSync(
         join(desktopRoot, "node_modules/.bin/tsc6"),
-        ["-p", project],
+        ["-p", project, ...incrementalBuild(project, "tsc6")],
         { encoding: "utf8" },
       );
       assert.equal(compile.status, 0, name + compile.stdout + compile.stderr);

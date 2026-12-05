@@ -79,17 +79,22 @@ export const inspectPage = (page) =>
   page.evaluate(`(${inspectWindowFill.toString()})(globalThis.document)`);
 
 export const withAuditServer = async (work) => {
-  const output = join(root, "target/screen-audit/dist");
-  const html = await buildAudit(output);
-  const server = staticServer(output);
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  const browser = await launchBrowser();
+  mkdirSync(join(root, "target"), { recursive: true });
+  const output = mkdtempSync(join(root, "target/screen-audit-dist-"));
   try {
-    return await work({ browser, url: `${origin}${html}` });
+    const html = await buildAudit(output);
+    const server = staticServer(output);
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const browser = await launchBrowser();
+    try {
+      return await work({ browser, url: `${origin}${html}` });
+    } finally {
+      await browser.close();
+      await new Promise((done) => server.close(done));
+    }
   } finally {
-    await browser.close();
-    await new Promise((done) => server.close(done));
+    rmSync(output, { recursive: true, force: true });
   }
 };
 

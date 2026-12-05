@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { ESLint, mkdtempSync } from "./ds-runtime-environment.mjs";
 import { dsConfigs, DS_RULES } from "../eslint/ds-config.mjs";
 import * as lists from "../eslint/ds-allowlists.mjs";
-import { desktopRoot } from "./paths.mjs";
+import { desktopRoot, incrementalBuild } from "./paths.mjs";
 const render = (jsx) =>
   'import type {ReactElement} from "react";\nexport const Probe = (): ReactElement => ' +
   jsx +
@@ -88,9 +88,13 @@ test("DS02 final DOM routes fail real lint after native typecheck and approved i
       ],
     });
   const compile = () =>
-    spawnSync(join(desktopRoot, "node_modules/.bin/tsc"), ["-p", configPath], {
-      encoding: "utf8",
-    });
+    spawnSync(
+      join(desktopRoot, "node_modules/.bin/tsc"),
+      ["-p", configPath, ...incrementalBuild(configPath)],
+      {
+        encoding: "utf8",
+      },
+    );
   try {
     const lint = make();
     for (const code of cases) {

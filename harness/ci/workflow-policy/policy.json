@@ -61,7 +61,6 @@
   "conditions": [
     "failure()",
     "github.event_name == 'push' && github.ref == 'refs/heads/master'",
-    "github.event_name == 'push' && github.ref != 'refs/heads/master'",
     "failure() && github.event_name == 'push' && github.ref == 'refs/heads/master'",
     "hashFiles('base-tools/harness/ci/notify.mjs') != ''",
     "hashFiles('base-tools/harness/ci/notify.mjs') == ''",
@@ -76,7 +75,8 @@
     "github.event_name == 'push'",
     "github.event_name == 'push' && needs.diff-mutants-plan.outputs.run_linux == 'yes'",
     "github.event_name == 'push' && needs.diff-mutants-plan.outputs.run_macos == 'yes'",
-    "always() && github.event_name == 'push'"
+    "always() && github.event_name == 'push'",
+    "steps.scope.outputs.heavy != 'no'"
   ],
   "commands": [
     "echo '서명 검사 비활성: 기준 checkout에 harness/ci/signatures/from-base.mjs가 없다'",
@@ -86,6 +86,7 @@
     "just base=HEAD check",
     "just hook-config-check",
     "just linux-check",
+    "just slow-tests",
     "lefthook install",
     "node base-tools/harness/ci/notify.mjs",
     "node base-tools/harness/ci/signatures/from-base.mjs \"$GITHUB_WORKSPACE\" \"$HEAD\" --range-start \"$RANGE_START\" --base-kind \"$BASE_KIND\"",
@@ -109,7 +110,12 @@
     "node harness/ci/linux/offline.mjs just mutants-diff-platform-shard \"$MUTATION_BASE\" linux \"$MUTATION_SHARD\"",
     "just mutants-diff-platform-shard \"$MUTATION_BASE\" macos \"$MUTATION_SHARD\"",
     "node harness/ci/diff-mutants-shard.mjs summary",
-    "node harness/ci/diff-mutants-aggregate.mjs"
+    "node harness/ci/diff-mutants-aggregate.mjs",
+    "node harness/ci/approval-scope.mjs",
+    "just base=\"$BASE\" check-gate-ts",
+    "just base=\"$BASE\" check-gate-rust",
+    "node harness/ci/merge-gate-verdict.mjs checked",
+    "node harness/ci/merge-gate-verdict.mjs verdict"
   ],
   "expressions": [
     "${{ github.event.before }}",
@@ -154,7 +160,15 @@
     "${{ needs.diff-mutants-macos.result }}",
     "${{ github.run_id }}",
     "${{ github.run_attempt }}",
-    "${{ github.repository }}"
+    "${{ github.repository }}",
+    "${{ steps.scope.outputs.heavy }}",
+    "${{ steps.checked.outputs.checked }}",
+    "${{ needs.merge-gate-ts.result }}",
+    "${{ needs.merge-gate-rust.result }}",
+    "${{ needs.merge-gate-ts.outputs.checked }}",
+    "${{ needs.merge-gate-rust.outputs.checked }}",
+    "${{ needs.merge-gate-ts.outputs.heavy }}",
+    "${{ needs.merge-gate-rust.outputs.heavy }}"
   ],
   "envNames": [
     "BASE",
@@ -188,7 +202,13 @@
     "LINUX_SHARDS",
     "MACOS_SHARDS",
     "RUN_LINUX",
-    "RUN_MACOS"
+    "RUN_MACOS",
+    "TS_RESULT",
+    "RUST_RESULT",
+    "TS_CHECKED",
+    "RUST_CHECKED",
+    "TS_HEAVY",
+    "RUST_HEAVY"
   ],
   "inputValues": {
     "fetch-depth": [0, 1],
@@ -258,7 +278,18 @@
               }
             },
             {
+              "name": "scope",
+              "id": "scope",
+              "run": "node harness/ci/approval-scope.mjs",
+              "env": {
+                "EVENT_NAME": "${{ github.event_name }}",
+                "REF": "${{ github.ref }}",
+                "SHA": "${{ github.sha }}"
+              }
+            },
+            {
               "name": "pnpm",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/tools.mjs pnpm"
             },
             {
@@ -270,18 +301,22 @@
             },
             {
               "name": "cargo-mutants",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/tools.mjs cargo-install"
             },
             {
               "name": "lefthook",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/tools.mjs lefthook"
             },
             {
               "name": "fetch",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/tools.mjs fetch"
             },
             {
               "name": "advisory db",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "just advisory-db-fetch"
             },
             {
@@ -290,18 +325,22 @@
             },
             {
               "name": "container visual regression",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/visual.mjs"
             },
             {
               "name": "linux check",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "just linux-check"
             },
             {
               "name": "linux tests without network",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/linux/offline.mjs just linux-test"
             },
             {
               "name": "linux coverage without network",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/linux/offline.mjs just coverage-check"
             }
           ]
@@ -369,83 +408,6 @@
                 "PR_BASE": "${{ github.event.pull_request.base.sha }}",
                 "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
               }
-            },
-            {
-              "name": "just check",
-              "run": "just base=\"$BASE\" check",
-              "env": {
-                "BASE": "${{ steps.range.outputs.base }}"
-              }
-            }
-          ]
-        },
-        "macos-branch": {
-          "if": "github.event_name == 'push' && github.ref != 'refs/heads/master'",
-          "runs-on": "macos-15",
-          "timeout-minutes": 180,
-          "steps": [
-            {
-              "name": "checkout",
-              "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-              "with": {
-                "fetch-depth": 0,
-                "persist-credentials": false
-              }
-            },
-            {
-              "name": "node",
-              "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
-              "with": {
-                "node-version-file": ".node-version"
-              }
-            },
-            {
-              "name": "pnpm",
-              "run": "node harness/ci/tools.mjs pnpm"
-            },
-            {
-              "name": "tools",
-              "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
-              "with": {
-                "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
-              }
-            },
-            {
-              "name": "cargo-mutants",
-              "run": "node harness/ci/tools.mjs cargo-install"
-            },
-            {
-              "name": "lefthook",
-              "run": "node harness/ci/tools.mjs lefthook"
-            },
-            {
-              "name": "fetch",
-              "run": "node harness/ci/tools.mjs fetch"
-            },
-            {
-              "name": "advisory db",
-              "run": "just advisory-db-fetch"
-            },
-            {
-              "name": "hooks",
-              "run": "lefthook install"
-            },
-            {
-              "name": "range",
-              "id": "range",
-              "run": "node harness/ci/ci-range.mjs base",
-              "env": {
-                "EVENT_NAME": "${{ github.event_name }}",
-                "REF": "${{ github.ref }}",
-                "BEFORE": "${{ github.event.before }}",
-                "SHA": "${{ github.sha }}",
-                "PR_BASE": "${{ github.event.pull_request.base.sha }}",
-                "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
-              }
-            },
-            {
-              "name": "branch checkout",
-              "run": "node harness/ci/branch-checkout.mjs"
             },
             {
               "name": "just check",
@@ -788,6 +750,268 @@
         }
       }
     },
+    ".github/workflows/merge-gate.yml": {
+      "name": "merge-gate",
+      "on": {
+        "push": {
+          "branches": ["merge/**"]
+        }
+      },
+      "permissions": {
+        "contents": "read"
+      },
+      "concurrency": {
+        "group": "${{ github.workflow }}-${{ github.ref }}",
+        "cancel-in-progress": true
+      },
+      "jobs": {
+        "merge-gate-ts": {
+          "runs-on": "macos-15",
+          "timeout-minutes": 180,
+          "outputs": {
+            "heavy": "${{ steps.scope.outputs.heavy }}",
+            "checked": "${{ steps.checked.outputs.checked }}"
+          },
+          "steps": [
+            {
+              "name": "checkout",
+              "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+              "with": {
+                "fetch-depth": 0,
+                "persist-credentials": false
+              }
+            },
+            {
+              "name": "node",
+              "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+              "with": {
+                "node-version-file": ".node-version"
+              }
+            },
+            {
+              "name": "scope",
+              "id": "scope",
+              "run": "node harness/ci/approval-scope.mjs",
+              "env": {
+                "EVENT_NAME": "${{ github.event_name }}",
+                "REF": "${{ github.ref }}",
+                "SHA": "${{ github.sha }}"
+              }
+            },
+            {
+              "name": "pnpm",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/tools.mjs pnpm"
+            },
+            {
+              "name": "tools",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+              "with": {
+                "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
+              }
+            },
+            {
+              "name": "cargo-mutants",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/tools.mjs cargo-install"
+            },
+            {
+              "name": "lefthook",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/tools.mjs lefthook"
+            },
+            {
+              "name": "fetch",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/tools.mjs fetch"
+            },
+            {
+              "name": "advisory db",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "just advisory-db-fetch"
+            },
+            {
+              "name": "hooks",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "lefthook install"
+            },
+            {
+              "name": "range",
+              "id": "range",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/ci-range.mjs base",
+              "env": {
+                "EVENT_NAME": "${{ github.event_name }}",
+                "REF": "${{ github.ref }}",
+                "BEFORE": "${{ github.event.before }}",
+                "SHA": "${{ github.sha }}",
+                "PR_BASE": "${{ github.event.pull_request.base.sha }}",
+                "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
+              }
+            },
+            {
+              "name": "branch checkout",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/branch-checkout.mjs"
+            },
+            {
+              "name": "just check-gate-ts",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "just base=\"$BASE\" check-gate-ts",
+              "env": {
+                "BASE": "${{ steps.range.outputs.base }}"
+              }
+            },
+            {
+              "name": "checked",
+              "id": "checked",
+              "run": "node harness/ci/merge-gate-verdict.mjs checked"
+            }
+          ]
+        },
+        "merge-gate-rust": {
+          "runs-on": "macos-15",
+          "timeout-minutes": 180,
+          "outputs": {
+            "heavy": "${{ steps.scope.outputs.heavy }}",
+            "checked": "${{ steps.checked.outputs.checked }}"
+          },
+          "steps": [
+            {
+              "name": "checkout",
+              "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+              "with": {
+                "fetch-depth": 0,
+                "persist-credentials": false
+              }
+            },
+            {
+              "name": "node",
+              "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+              "with": {
+                "node-version-file": ".node-version"
+              }
+            },
+            {
+              "name": "scope",
+              "id": "scope",
+              "run": "node harness/ci/approval-scope.mjs",
+              "env": {
+                "EVENT_NAME": "${{ github.event_name }}",
+                "REF": "${{ github.ref }}",
+                "SHA": "${{ github.sha }}"
+              }
+            },
+            {
+              "name": "pnpm",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/tools.mjs pnpm"
+            },
+            {
+              "name": "tools",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+              "with": {
+                "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
+              }
+            },
+            {
+              "name": "cargo-mutants",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/tools.mjs cargo-install"
+            },
+            {
+              "name": "lefthook",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/tools.mjs lefthook"
+            },
+            {
+              "name": "fetch",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/tools.mjs fetch"
+            },
+            {
+              "name": "advisory db",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "just advisory-db-fetch"
+            },
+            {
+              "name": "hooks",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "lefthook install"
+            },
+            {
+              "name": "range",
+              "id": "range",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/ci-range.mjs base",
+              "env": {
+                "EVENT_NAME": "${{ github.event_name }}",
+                "REF": "${{ github.ref }}",
+                "BEFORE": "${{ github.event.before }}",
+                "SHA": "${{ github.sha }}",
+                "PR_BASE": "${{ github.event.pull_request.base.sha }}",
+                "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
+              }
+            },
+            {
+              "name": "branch checkout",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/branch-checkout.mjs"
+            },
+            {
+              "name": "just check-gate-rust",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "just base=\"$BASE\" check-gate-rust",
+              "env": {
+                "BASE": "${{ steps.range.outputs.base }}"
+              }
+            },
+            {
+              "name": "checked",
+              "id": "checked",
+              "run": "node harness/ci/merge-gate-verdict.mjs checked"
+            }
+          ]
+        },
+        "merge-gate": {
+          "needs": ["merge-gate-ts", "merge-gate-rust"],
+          "if": "always()",
+          "runs-on": "ubuntu-24.04",
+          "timeout-minutes": 10,
+          "steps": [
+            {
+              "name": "checkout",
+              "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+              "with": {
+                "fetch-depth": 1,
+                "persist-credentials": false
+              }
+            },
+            {
+              "name": "node",
+              "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+              "with": {
+                "node-version-file": ".node-version"
+              }
+            },
+            {
+              "name": "verdict",
+              "run": "node harness/ci/merge-gate-verdict.mjs verdict",
+              "env": {
+                "TS_RESULT": "${{ needs.merge-gate-ts.result }}",
+                "RUST_RESULT": "${{ needs.merge-gate-rust.result }}",
+                "TS_CHECKED": "${{ needs.merge-gate-ts.outputs.checked }}",
+                "RUST_CHECKED": "${{ needs.merge-gate-rust.outputs.checked }}",
+                "TS_HEAVY": "${{ needs.merge-gate-ts.outputs.heavy }}",
+                "RUST_HEAVY": "${{ needs.merge-gate-rust.outputs.heavy }}"
+              }
+            }
+          ]
+        }
+      }
+    },
     ".github/workflows/nightly.yml": {
       "name": "nightly",
       "on": {
@@ -903,6 +1127,64 @@
             }
           ]
         },
+        "slow-tests": {
+          "needs": ["changes"],
+          "if": "github.event.schedule == '0 18 * * *' && needs.changes.outputs.changed == 'yes'",
+          "runs-on": "macos-15",
+          "timeout-minutes": 120,
+          "steps": [
+            {
+              "name": "checkout",
+              "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+              "with": {
+                "fetch-depth": 0,
+                "persist-credentials": false
+              }
+            },
+            {
+              "name": "node",
+              "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+              "with": {
+                "node-version-file": ".node-version"
+              }
+            },
+            {
+              "name": "pnpm",
+              "run": "node harness/ci/tools.mjs pnpm"
+            },
+            {
+              "name": "tools",
+              "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+              "with": {
+                "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
+              }
+            },
+            {
+              "name": "cargo-mutants",
+              "run": "node harness/ci/tools.mjs cargo-install"
+            },
+            {
+              "name": "lefthook",
+              "run": "node harness/ci/tools.mjs lefthook"
+            },
+            {
+              "name": "fetch",
+              "run": "node harness/ci/tools.mjs fetch"
+            },
+            {
+              "name": "advisory db",
+              "run": "just advisory-db-fetch"
+            },
+            {
+              "name": "hooks",
+              "run": "lefthook install"
+            },
+            {
+              "name": "slow tests",
+              "run": "just slow-tests"
+            }
+          ]
+        },
         "linux": {
           "runs-on": "ubuntu-24.04-arm",
           "timeout-minutes": 180,
@@ -961,7 +1243,7 @@
           "if": "github.event.schedule == '0 18 * * *'"
         },
         "notify": {
-          "needs": ["changes", "macos", "linux"],
+          "needs": ["changes", "macos", "slow-tests", "linux"],
           "if": "failure() && github.event.schedule == '0 18 * * *'",
           "runs-on": "ubuntu-24.04",
           "timeout-minutes": 10,
@@ -1742,5 +2024,6 @@
     "max-parallel": 2
   },
   "ciPushBranches": ["master", "merge/**"],
-  "signaturesPushBranches": ["**"]
+  "signaturesPushBranches": ["**"],
+  "mergeGatePushBranches": ["merge/**"]
 }

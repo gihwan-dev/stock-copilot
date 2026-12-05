@@ -1,0 +1,484 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, normalize, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const MANIFEST_FILE = "harness/ci/slow-tests.json";
+
+export const RUNNER_FILE = "harness/ci/slow-tests.mjs";
+
+export const ONLY_SLOW = "--only-slow";
+
+const KINDS = ["node", "nextest"];
+
+const NODE_FIELDS = ["file", "name", "triggers", "reason"];
+
+const NEXTEST_FIELDS = ["binary", "name", "triggers", "reason"];
+
+const RUST_SOURCE = "crates/xtask/src";
+
+export const readManifest = (root) =>
+  JSON.parse(readFileSync(join(root, MANIFEST_FILE), "utf8"));
+
+const filledText = (value) => typeof value === "string" && value.trim() !== "";
+
+const exactFields = (entry, fields) =>
+  typeof entry === "object" &&
+  entry !== null &&
+  Object.keys(entry).length === fields.length &&
+  fields.every((field) => field in entry);
+
+const rustFiles = (folder) =>
+  readdirSync(folder, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory()
+      ? rustFiles(join(folder, entry.name))
+      : entry.name.endsWith(".rs")
+        ? [join(folder, entry.name)]
+        : [],
+  );
+
+const rustTestExists = (root, name) => {
+  const folder = join(root, RUST_SOURCE);
+  if (!existsSync(folder)) return false;
+  const last = name.split("::").at(-1);
+  const pattern = new RegExp(`#\\[test\\]\\s*fn ${last}\\(\\)`, "u");
+  return rustFiles(folder).some((file) =>
+    pattern.test(readFileSync(file, "utf8")),
+  );
+};
+
+const nodeTestExists = (root, entry) =>
+  existsSync(join(root, entry.file)) &&
+  readFileSync(join(root, entry.file), "utf8").includes(
+    `test(${JSON.stringify(entry.name)}`,
+  );
+
+export const manifestProblems = (manifest, root) => {
+  if (
+    !exactFields(manifest, ["groups", "node", "nextest"]) ||
+    typeof manifest.groups !== "object" ||
+    manifest.groups === null ||
+    !Array.isArray(manifest.node) ||
+    !Array.isArray(manifest.nextest)
+  )
+    return [`${MANIFEST_FILE}: groups, node, nextest 세 칸만 있어야 한다`];
+  const groups = Object.entries(manifest.groups).flatMap(([name, paths]) =>
+    Array.isArray(paths) && paths.length > 0 && paths.every(filledText)
+      ? []
+      : [
+          `${MANIFEST_FILE}: 묶음 ${name}은 비어 있지 않은 경로 목록이어야 한다`,
+        ],
+  );
+  const triggerProblems = (label, triggers) =>
+    Array.isArray(triggers) && triggers.length > 0 && triggers.every(filledText)
+      ? triggers
+          .filter(
+            (trigger) =>
+              trigger.startsWith("@") && !(trigger.slice(1) in manifest.groups),
+          )
+          .map((trigger) => `${label}: 없는 묶음 ${trigger}`)
+      : [`${label}: triggers는 비어 있지 않은 경로 목록이어야 한다`];
+  const node = manifest.node.flatMap((entry, index) => {
+    const label = `${MANIFEST_FILE} node[${index}]`;
+    if (
+      !exactFields(entry, NODE_FIELDS) ||
+      ![entry.file, entry.name, entry.reason].every(filledText)
+    )
+      return [`${label}: ${NODE_FIELDS.join(", ")} 칸이 채워져 있어야 한다`];
+    return [
+      ...triggerProblems(label, entry.triggers),
+      ...(nodeTestExists(root, entry)
+        ? []
+        : [`${label}: ${entry.file}에 테스트 "${entry.name}"가 없다`]),
+    ];
+  });
+  const nextest = manifest.nextest.flatMap((entry, index) => {
+    const label = `${MANIFEST_FILE} nextest[${index}]`;
+    if (
+      !exactFields(entry, NEXTEST_FIELDS) ||
+      ![entry.binary, entry.name, entry.reason].every(filledText)
+    )
+      return [`${label}: ${NEXTEST_FIELDS.join(", ")} 칸이 채워져 있어야 한다`];
+    return [
+      ...triggerProblems(label, entry.triggers),
+      ...(rustTestExists(root, entry.name)
+        ? []
+        : [`${label}: ${RUST_SOURCE}에 테스트 ${entry.name}가 없다`]),
+    ];
+  });
+  const keys = [
+    ...manifest.node.map((entry) => `node ${entry.name}`),
+    ...manifest.nextest.map((entry) => `nextest ${entry.name}`),
+  ];
+  const duplicates = keys
+    .filter((key, index) => keys.indexOf(key) !== index)
+    .map((key) => `${MANIFEST_FILE}: 두 번 있다: ${key}`);
+  return [...groups, ...node, ...nextest, ...duplicates];
+};
+
+export const expandTriggers = (manifest, entry) => [
+  MANIFEST_FILE,
+  RUNNER_FILE,
+  ...(entry.file === undefined ? [] : [entry.file]),
+  ...entry.triggers.flatMap((trigger) =>
+    trigger.startsWith("@") ? manifest.groups[trigger.slice(1)] : [trigger],
+  ),
+];
+
+export const triggered = (manifest, entry, changed, imports) => {
+  if (imports?.problem !== undefined) return true;
+  const triggers = [
+    ...expandTriggers(manifest, entry),
+    ...(imports?.files ?? []),
+  ];
+  return changed.some((path) =>
+    triggers.some((trigger) => path.startsWith(trigger)),
+  );
+};
+
+const PARSED_MODULE = /\.m?js$/u;
+
+const REQUESTS_SCRIPT = [
+  'const { SourceTextModule } = require("node:vm");',
+  'const { readFileSync } = require("node:fs");',
+  "const found = {};",
+  "for (const file of process.argv.slice(1)) {",
+  "  try {",
+  '    const parsed = new SourceTextModule(readFileSync(file, "utf8"), { identifier: file });',
+  "    found[file] = (parsed.moduleRequests ?? parsed.dependencySpecifiers.map((specifier) => ({ specifier }))).map((request) => request.specifier);",
+  "  } catch (error) {",
+  "    found[file] = { problem: String(error) };",
+  "  }",
+  "}",
+  "process.stdout.write(JSON.stringify(found));",
+].join("\n");
+
+export const moduleRequests = (root, files) => {
+  const run = spawnSync(
+    process.execPath,
+    [
+      "--experimental-vm-modules",
+      "--no-warnings",
+      "-e",
+      REQUESTS_SCRIPT,
+      ...files,
+    ],
+    { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (run.status !== 0)
+    return Object.fromEntries(
+      files.map((file) => [
+        file,
+        { problem: `import를 읽지 못했다: ${run.stderr.trim()}` },
+      ]),
+    );
+  return JSON.parse(run.stdout);
+};
+
+const localTarget = (root, from, specifier) => {
+  if (specifier.startsWith("node:")) return { skip: true };
+  if (!specifier.startsWith("./") && !specifier.startsWith("../"))
+    return /^[a-z@]/iu.test(specifier)
+      ? { skip: true }
+      : { problem: `${from}: 따라갈 수 없는 import ${specifier}` };
+  const target = normalize(join(dirname(from), specifier))
+    .split(sep)
+    .join("/");
+  if (target.startsWith("../") || !existsSync(join(root, target)))
+    return { problem: `${from}: import ${specifier}를 저장소에서 찾지 못했다` };
+  return { file: target };
+};
+
+export const importClosures = (root, files, requests = moduleRequests) => {
+  const seen = new Map();
+  let pending = [...new Set(files)];
+  while (pending.length > 0) {
+    const parsed = requests(
+      root,
+      pending.filter((file) => PARSED_MODULE.test(file)),
+    );
+    const next = [];
+    for (const file of pending) {
+      const specifiers = PARSED_MODULE.test(file) ? parsed[file] : [];
+      if (!Array.isArray(specifiers)) {
+        seen.set(file, {
+          problem: specifiers?.problem ?? `${file}: import를 읽지 못했다`,
+        });
+        continue;
+      }
+      const targets = specifiers.map((specifier) =>
+        localTarget(root, file, specifier),
+      );
+      seen.set(file, { targets });
+      for (const target of targets)
+        if (target.file !== undefined && !seen.has(target.file))
+          next.push(target.file);
+    }
+    pending = [...new Set(next)].filter((file) => !seen.has(file));
+  }
+  const closure = (file) => {
+    const files = new Set();
+    const problems = [];
+    const queue = [file];
+    while (queue.length > 0) {
+      const current = queue.shift();
+      const known = seen.get(current);
+      if (known.problem !== undefined) problems.push(known.problem);
+      for (const target of known.targets ?? []) {
+        if (target.problem !== undefined) problems.push(target.problem);
+        if (target.file !== undefined && !files.has(target.file)) {
+          files.add(target.file);
+          queue.push(target.file);
+        }
+      }
+    }
+    return problems.length > 0
+      ? { problem: problems.join("; ") }
+      : { files: [...files].sort() };
+  };
+  return Object.fromEntries(
+    [...new Set(files)].map((file) => [file, closure(file)]),
+  );
+};
+
+const modulesUnder = (root, path) => {
+  const full = join(root, path);
+  if (!existsSync(full)) return [];
+  if (!statSync(full).isDirectory())
+    return PARSED_MODULE.test(path) ? [path] : [];
+  return readdirSync(full, { withFileTypes: true })
+    .filter((entry) => entry.name !== "node_modules")
+    .flatMap((entry) =>
+      modulesUnder(
+        root,
+        `${path.replace(/\/$/u, "")}/${entry.name}${entry.isDirectory() ? "/" : ""}`,
+      ),
+    );
+};
+
+export const closureRoots = (root, manifest, entry) =>
+  [
+    ...new Set([
+      entry.file,
+      ...expandTriggers(manifest, entry)
+        .filter((path) => path !== MANIFEST_FILE && path !== RUNNER_FILE)
+        .flatMap((path) => modulesUnder(root, path)),
+    ]),
+  ].sort();
+
+export const entryImports = (
+  root,
+  manifest,
+  entries,
+  requests = moduleRequests,
+) => {
+  const roots = new Map(
+    entries.map((entry) => [entry.name, closureRoots(root, manifest, entry)]),
+  );
+  const closures = importClosures(root, [...roots.values()].flat(), requests);
+  return Object.fromEntries(
+    [...roots].map(([name, files]) => {
+      const found = files.map((file) => closures[file]);
+      const problems = found.flatMap((closure) =>
+        closure.problem === undefined ? [] : [closure.problem],
+      );
+      return [
+        name,
+        problems.length > 0
+          ? { problem: problems.join("; ") }
+          : {
+              files: [
+                ...new Set(found.flatMap((closure) => closure.files)),
+              ].sort(),
+            },
+      ];
+    }),
+  );
+};
+
+const gitLines = (root, args) => {
+  const run = spawnSync("git", ["--no-replace-objects", ...args], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return run.status === 0
+    ? { lines: run.stdout.split("\0").filter((line) => line !== "") }
+    : { problem: run.stderr.trim() };
+};
+
+export const changedFiles = (root, base) => {
+  const diff = gitLines(root, [
+    "diff",
+    "--name-only",
+    "--no-renames",
+    "-z",
+    base,
+    "--",
+  ]);
+  if (diff.problem !== undefined) return diff;
+  const untracked = gitLines(root, [
+    "ls-files",
+    "--others",
+    "--exclude-standard",
+    "-z",
+  ]);
+  if (untracked.problem !== undefined) return untracked;
+  return { lines: [...new Set([...diff.lines, ...untracked.lines])].sort() };
+};
+
+export const selection = (manifest, kind, mode) => {
+  const entries = manifest[kind];
+  if (mode.kind === "only-slow") return { run: entries, deferred: [] };
+  if (mode.kind === "everything") return { run: entries, deferred: [] };
+  const chosen = (entry) =>
+    triggered(manifest, entry, mode.changed, mode.imports?.[entry.name]);
+  return {
+    run: entries.filter(chosen),
+    deferred: entries.filter((entry) => !chosen(entry)),
+  };
+};
+
+const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&");
+
+const exactName = (name) => `/^${escaped(name)}$/`;
+
+const globMatches = (glob, path) =>
+  new RegExp(
+    `^${glob
+      .split("*")
+      .map((part) => part.replace(/[.+?^${}()|[\]\\]/gu, "\\$&"))
+      .join("[^/]*")}$`,
+    "u",
+  ).test(path);
+
+export const nodeArguments = (manifest, mode, glob) => {
+  const inGlob = (entry) => globMatches(glob, entry.file);
+  const { run, deferred } = selection(manifest, "node", mode);
+  if (mode.kind === "only-slow") {
+    const chosen = run.filter(inGlob);
+    return chosen.length === 0
+      ? { run: [], deferred: [], args: undefined }
+      : {
+          run: chosen,
+          deferred: [],
+          args: [
+            "--test",
+            ...chosen.map(
+              (entry) => `--test-name-pattern=${exactName(entry.name)}`,
+            ),
+            ...[...new Set(chosen.map((entry) => entry.file))].sort(),
+          ],
+        };
+  }
+  const later = deferred.filter(inGlob);
+  return {
+    run: run.filter(inGlob),
+    deferred: later,
+    args: [
+      "--test",
+      ...later.map((entry) => `--test-skip-pattern=${exactName(entry.name)}`),
+      glob,
+    ],
+  };
+};
+
+const nextestTest = (entry) =>
+  `(binary_id(${entry.binary}) & test(=${entry.name}))`;
+
+export const nextestArguments = (manifest, mode) => {
+  const { run, deferred } = selection(manifest, "nextest", mode);
+  const base = ["nextest", "run", "--workspace", "--locked"];
+  if (mode.kind === "only-slow")
+    return {
+      run,
+      deferred: [],
+      args:
+        run.length === 0
+          ? undefined
+          : [...base, "-E", run.map(nextestTest).join(" | ")],
+    };
+  return {
+    run,
+    deferred,
+    args:
+      deferred.length === 0
+        ? base
+        : [...base, "-E", `not (${deferred.map(nextestTest).join(" | ")})`],
+  };
+};
+
+export const modeFor = (root, selector) => {
+  if (selector === ONLY_SLOW) return { kind: "only-slow" };
+  if (selector === "") return { kind: "everything", reason: "base가 없다" };
+  const changed = changedFiles(root, selector);
+  return changed.problem === undefined
+    ? { kind: "gate", changed: changed.lines }
+    : { kind: "everything", reason: `git diff 실패: ${changed.problem}` };
+};
+
+const report = (mode, planned) => {
+  const lines = [];
+  if (mode.kind === "everything")
+    lines.push(`slow-tests: ${mode.reason}. 느린 테스트를 모두 돈다`);
+  if (mode.kind === "only-slow")
+    lines.push(`slow-tests: 느린 테스트 ${planned.run.length}개만 돈다`);
+  if (mode.kind === "gate") {
+    if (planned.run.length > 0)
+      lines.push(
+        `slow-tests: 바뀐 경로에 걸려 게이트에서 도는 느린 테스트 ${planned.run.length}개`,
+        ...planned.run.map((entry) => `  + ${entry.name}`),
+      );
+    if (planned.deferred.length > 0)
+      lines.push(
+        `slow-tests: 예약 실행(just slow-tests)으로 미룬 느린 테스트 ${planned.deferred.length}개`,
+        ...planned.deferred.map((entry) => `  - ${entry.name}`),
+      );
+  }
+  if (lines.length > 0) process.stderr.write(`${lines.join("\n")}\n`);
+};
+
+const run = (command, args, root) =>
+  spawnSync(command, args, { cwd: root, stdio: "inherit" }).status ?? 1;
+
+const main = (root, argv) => {
+  const [selector, kind, glob] = argv;
+  if (
+    selector === undefined ||
+    !KINDS.includes(kind) ||
+    (kind === "node") !== (glob !== undefined) ||
+    argv.length > 3
+  ) {
+    process.stderr.write(
+      `사용법: node ${RUNNER_FILE} <기준 커밋|''|${ONLY_SLOW}> node '<글롭>' | node ${RUNNER_FILE} <기준 커밋|''|${ONLY_SLOW}> nextest\n`,
+    );
+    return 2;
+  }
+  const manifest = readManifest(root);
+  const problems = manifestProblems(manifest, root);
+  if (problems.length > 0) {
+    process.stderr.write(`${problems.join("\n")}\n`);
+    return 1;
+  }
+  const found = modeFor(root, selector);
+  const mode =
+    kind === "node" && found.kind === "gate"
+      ? {
+          ...found,
+          imports: entryImports(root, manifest, manifest.node),
+        }
+      : found;
+  const planned =
+    kind === "node"
+      ? nodeArguments(manifest, mode, glob)
+      : nextestArguments(manifest, mode);
+  report(mode, planned);
+  if (planned.args === undefined) return 0;
+  return kind === "node"
+    ? run(process.execPath, planned.args, root)
+    : run("cargo", planned.args, root);
+};
+
+if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
+  process.exitCode = main(process.cwd(), process.argv.slice(2));
+}

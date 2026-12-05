@@ -204,7 +204,7 @@ fn recipe_lines(recipe: &str) -> Vec<String> {
 
 #[test]
 fn check_recipe_runs_offline_cargo_deny() {
-    let check = recipe_lines("check-audited");
+    let check = recipe_lines("check-rust-body");
     assert!(
         check
             .iter()

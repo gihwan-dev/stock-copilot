@@ -50,8 +50,24 @@ check: check-node
     [ "$(node -e 'process.stdout.write("audit-ready")')" = audit-ready ]
     node harness/ci/temp-audit.mjs "{{just_executable()}}" base={{quote(base)}} check-audited
 
+check-audited: check-node require-base check-ts check-rust-body
+
+check-gate-ts: check-node
+    [ "$(node -e 'process.stdout.write("audit-ready")')" = audit-ready ]
+    node harness/ci/temp-audit.mjs "{{just_executable()}}" base={{quote(base)}} check-ts
+
+check-gate-rust: check-node
+    [ "$(node -e 'process.stdout.write("audit-ready")')" = audit-ready ]
+    node harness/ci/temp-audit.mjs "{{just_executable()}}" base={{quote(base)}} check-rust
+
+check-rust: check-node require-base check-rust-setup check-rust-body
+
+check-rust-setup: check-node check-pnpm
+    pnpm install --frozen-lockfile --ignore-scripts
+    pnpm -C apps/desktop exec vite build
+
 [env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
-check-audited: check-node require-base check-ts
+check-rust-body: check-node require-base
     cargo fmt --all --check
     "{{just_executable()}}" clippy Cargo.toml
     "{{just_executable()}}" deny
@@ -65,12 +81,24 @@ check-audited: check-node require-base check-ts
     cargo run --locked --quiet --package xtask -- gen-schema --check
     "{{just_executable()}}" raw-types
     "{{just_executable()}}" disable-check
-    cargo nextest run --workspace --locked
+    node harness/ci/slow-tests.mjs {{quote(base)}} nextest
     "{{just_executable()}}" coverage-check
     "{{just_executable()}}" test-diff {{quote(base)}}
     "{{just_executable()}}" disable-report
     "{{just_executable()}}" disable-report-since {{quote(base)}}
     "{{just_executable()}}" hooks-installed
+
+slow-tests: check-node
+    [ "$(node -e 'process.stdout.write("audit-ready")')" = audit-ready ]
+    node harness/ci/temp-audit.mjs "{{just_executable()}}" slow-tests-audited
+
+[env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
+slow-tests-audited: check-pnpm
+    pnpm install --frozen-lockfile --ignore-scripts
+    node harness/ci/slow-tests.mjs --only-slow node 'apps/desktop/tests/*.test.mjs'
+    node harness/ci/slow-tests.mjs --only-slow node 'harness/claude-hooks/tests/*.test.mjs'
+    node harness/ci/slow-tests.mjs --only-slow node 'harness/ci/tests/*.test.mjs'
+    node harness/ci/slow-tests.mjs --only-slow nextest
 
 check-full: advisory-db-fetch check
     "{{just_executable()}}" visual-check
@@ -117,8 +145,8 @@ check-ts: check-node check-pnpm
     node harness/tsc-violations/check.mjs
     node harness/knip-check/check.mjs
     node harness/vitest-check/check.mjs
-    node --test 'apps/desktop/tests/*.test.mjs'
-    node --test 'harness/claude-hooks/tests/*.test.mjs'
+    node harness/ci/slow-tests.mjs {{quote(base)}} node 'apps/desktop/tests/*.test.mjs'
+    node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/claude-hooks/tests/*.test.mjs'
     node --test 'harness/codex-hooks/tests/*.test.mjs'
     node harness/codex-hooks/config.mjs
     node --test 'harness/antigravity-hooks/tests/*.test.mjs'
@@ -126,7 +154,7 @@ check-ts: check-node check-pnpm
     node harness/ci/workflow-policy/check.mjs
     node harness/ci/review-records/check.mjs
     node harness/ci/linux/exclusions.mjs verify
-    node --test 'harness/ci/tests/*.test.mjs'
+    node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/ci/tests/*.test.mjs'
 
 clippy manifest *flags:
     cargo clippy --manifest-path "$1" --workspace --all-targets --locked "${@:2}" -- -D warnings

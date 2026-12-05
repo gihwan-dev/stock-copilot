@@ -95,6 +95,8 @@ const eventFindings = (on, policy) => {
 
 const EXPECTED_CI_PUSH_BRANCHES = ["master", "merge/**"];
 const EXPECTED_SIGNATURES_PUSH_BRANCHES = ["**"];
+const EXPECTED_MERGE_GATE_PUSH_BRANCHES = ["merge/**"];
+const MERGE_GATE_PATH = ".github/workflows/merge-gate.yml";
 
 const pushBranchSpec = (path, policy) => {
   if (path === ".github/workflows/ci.yml") {
@@ -107,6 +109,12 @@ const pushBranchSpec = (path, policy) => {
     return {
       literal: EXPECTED_SIGNATURES_PUSH_BRANCHES,
       configured: policy.signaturesPushBranches,
+    };
+  }
+  if (path === MERGE_GATE_PATH) {
+    return {
+      literal: EXPECTED_MERGE_GATE_PUSH_BRANCHES,
+      configured: policy.mergeGatePushBranches,
     };
   }
   return undefined;
@@ -123,21 +131,32 @@ const pushBranchFindings = (path, on, jobs, policy) => {
   }
   const applies =
     path === ".github/workflows/ci.yml"
-      ? "linux" in jobs || "macos" in jobs || "macos-branch" in jobs
-      : "signatures" in jobs;
+      ? "linux" in jobs || "macos" in jobs
+      : path === MERGE_GATE_PATH
+        ? "merge-gate" in jobs
+        : "signatures" in jobs;
   return applies && !pushBranchMatches(on, spec)
     ? [finding("event", "push.branches")]
     : [];
 };
+
+const mergeGateEventFindings = (path, on) =>
+  path === MERGE_GATE_PATH &&
+  !(isObject(on) && isDeepStrictEqual(Object.keys(on), ["push"]))
+    ? [finding("event", "merge-gate-push-only")]
+    : [];
 
 const repositoryPushBranchIssues = (path, workflow, policy) => {
   const spec = pushBranchSpec(path, policy);
   if (spec === undefined || !isObject(workflow)) {
     return [];
   }
-  return pushBranchMatches(workflow.on, spec)
-    ? []
-    : [finding("event", "push.branches")];
+  return [
+    ...(pushBranchMatches(workflow.on, spec)
+      ? []
+      : [finding("event", "push.branches")]),
+    ...mergeGateEventFindings(path, workflow.on),
+  ];
 };
 
 const stepFindings = (job, step, policy, toolSpec) => {
@@ -259,6 +278,18 @@ const mutationStrategyMatches = (path, name, strategy, policy) => {
   );
 };
 
+const mergeGateVerdictFindings = (job, jobs) => {
+  const others = Object.keys(jobs)
+    .filter((other) => other !== "merge-gate")
+    .sort();
+  return job.if === "always()" &&
+    Array.isArray(job.needs) &&
+    others.length > 0 &&
+    isDeepStrictEqual([...job.needs].sort(), others)
+    ? []
+    : [finding("needs", "merge-gate-verdict")];
+};
+
 const jobFindings = (path, name, job, jobs, policy, toolSpec) => {
   if (!isObject(job)) {
     return [finding("missing-key", `jobs.${name}`)];
@@ -311,9 +342,14 @@ const jobFindings = (path, name, job, jobs, policy, toolSpec) => {
       job.needs.every((other) => other !== name && other in jobs))
       ? []
       : [finding("needs", name)]),
-    ...(job.if === undefined || policy.conditions.includes(job.if)
+    ...(job.if === undefined ||
+    policy.conditions.includes(job.if) ||
+    (job.if === "always()" && path === MERGE_GATE_PATH && name === "merge-gate")
       ? []
       : [finding("condition", name)]),
+    ...(path === MERGE_GATE_PATH && name === "merge-gate"
+      ? mergeGateVerdictFindings(job, jobs)
+      : []),
     ...valueFindings(job.outputs, policy, name),
     ...(Array.isArray(job.steps) ? job.steps : []).flatMap((step) =>
       stepFindings(name, step, policy, toolSpec),
@@ -343,9 +379,10 @@ export const workflowFindings = (path, text, policy, toolSpec) => {
       ? [...policy.topKeys, "concurrency"]
       : policy.topKeys;
   const requiredConcurrency =
-    path === ".github/workflows/ci.yml" &&
-    "macos" in jobs &&
-    "macos-branch" in jobs;
+    (path === ".github/workflows/ci.yml" &&
+      "macos" in jobs &&
+      "linux" in jobs) ||
+    (path === MERGE_GATE_PATH && "merge-gate" in jobs);
   const found = [
     ...keyFindings(parsed, allowedKeys, policy.topKeys, "top"),
     ...(requiredConcurrency && !("concurrency" in parsed)
@@ -353,6 +390,7 @@ export const workflowFindings = (path, text, policy, toolSpec) => {
       : []),
     ...eventFindings(parsed.on, policy),
     ...pushBranchFindings(path, parsed.on, jobs, policy),
+    ...mergeGateEventFindings(path, parsed.on),
     ...(isDeepStrictEqual(parsed.permissions, policy.permissions)
       ? []
       : [finding("permissions")]),

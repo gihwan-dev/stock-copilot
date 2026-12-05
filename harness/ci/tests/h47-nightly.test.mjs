@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { mkdtempSync } from "../test-temp.mjs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { workflowFindings, readPolicy } from "../workflow-policy/check.mjs";
 import { installActionSpec, readTools } from "../tools.mjs";
@@ -196,7 +196,42 @@ test("H47 successful empty slices have an explicit empty result without baseline
   );
 });
 
-test("H47 cargo-mutants partitions cover the exact full set without overlap", () => {
+const spawnCollected = (command, args) =>
+  new Promise((done) => {
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const stdout = [];
+    const stderr = [];
+    child.stdout.on("data", (chunk) => stdout.push(chunk));
+    child.stderr.on("data", (chunk) => stderr.push(chunk));
+    child.on("close", (status) =>
+      done({
+        status,
+        stdout: Buffer.concat(stdout).toString("utf8"),
+        stderr: Buffer.concat(stderr).toString("utf8"),
+      }),
+    );
+  });
+
+const mapPooled = async (items, work) => {
+  const results = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      results[index] = await work(items[index]);
+    }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(availableParallelism(), items.length) },
+      worker,
+    ),
+  );
+  return results;
+};
+
+test("H47 cargo-mutants partitions cover the exact full set without overlap", async () => {
   const examined = [
     ...readFileSync(".cargo/mutants.toml", "utf8")
       .split("examine_globs = [")[1]
@@ -204,7 +239,7 @@ test("H47 cargo-mutants partitions cover the exact full set without overlap", ()
       .matchAll(/"([^"]+)"/gu),
   ].map((match) => match[1]);
   assert.ok(examined.length > 0, "examine_globs must list mutation targets");
-  const list = (shard) => {
+  const list = async (shard) => {
     const args =
       shard === undefined
         ? ["mutants", "--list", "--json", "--no-shuffle"]
@@ -219,21 +254,19 @@ test("H47 cargo-mutants partitions cover the exact full set without overlap", ()
             ...examined.flatMap((file) => ["--file", file]),
           ];
     if (shard !== undefined) args.push("--shard", shard);
-    const result = spawnSync("cargo", args, {
-      encoding: "utf8",
-      maxBuffer: 32 * 1024 * 1024,
-    });
+    const result = await spawnCollected("cargo", args);
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout).map((entry) => entry.name);
   };
-  const all = list();
+  const all = await list();
   assert.ok(
     all.length > 0,
     "the configured full mutation catalog must not be empty",
   );
   const seen = new Set();
-  for (const shard of workflow().jobs.mutants.strategy.matrix.shard) {
-    for (const name of list(shard)) {
+  const shards = workflow().jobs.mutants.strategy.matrix.shard;
+  for (const names of await mapPooled(shards, list)) {
+    for (const name of names) {
       assert.ok(!seen.has(name), `overlapping mutant: ${name}`);
       seen.add(name);
     }

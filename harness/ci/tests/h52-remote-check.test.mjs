@@ -14,7 +14,7 @@ const sha = "a".repeat(40);
 const other = "b".repeat(40);
 const required = [
   "linux",
-  "macos-branch",
+  "macos",
   "diff-mutants-plan",
   "diff-mutants-verdict",
 ];
@@ -23,7 +23,7 @@ const run = {
   run_attempt: 2,
   head_sha: sha,
   event: "push",
-  head_branch: "feature",
+  head_branch: "master",
   status: "completed",
   conclusion: "success",
   path: ".github/workflows/ci.yml",
@@ -37,7 +37,9 @@ const stepMap = {
     "linux tests without network",
     "linux coverage without network",
   ],
-  "macos-branch": ["branch checkout", "just check"],
+  "merge-gate-ts": ["branch checkout", "just check-gate-ts", "checked"],
+  "merge-gate-rust": ["branch checkout", "just check-gate-rust", "checked"],
+  "merge-gate": ["verdict"],
   macos: ["just check"],
   "diff-mutants-plan": ["range", "diff mutants plan"],
   "diff-mutants-verdict": ["diff mutants aggregate"],
@@ -101,8 +103,25 @@ test("같은 SHA의 push 실행에서 모든 필수 작업이 성공한 경우�
 });
 
 test("필수 단계가 빠지거나 실패한 과거 실행은 성공 작업이어도 거부한다", () => {
+  const gateJob = makeJob("merge-gate-ts");
   assert.equal(
-    check(run, replaceJob(1, { ...jobs[1], steps: jobs[1].steps.slice(0, 1) })),
+    checkRun(
+      sha,
+      {
+        ...run,
+        head_branch: "merge/x",
+        path: ".github/workflows/merge-gate.yml",
+      },
+      [
+        { ...gateJob, steps: gateJob.steps.slice(0, 1) },
+        makeJob("merge-gate-rust"),
+        makeJob("merge-gate"),
+      ],
+      {
+        file: "merge-gate.yml",
+        jobs: ["merge-gate-ts", "merge-gate-rust", "merge-gate"],
+      },
+    ),
     false,
   );
   assert.equal(check(run, replaceJob(0, { ...jobs[0], steps: [] })), false);
@@ -200,18 +219,32 @@ test("원격 조회는 같은 SHA의 최신 실행과 모든 필수 워크플로
       },
     ],
   };
+  const gateRun = {
+    ...run,
+    id: 44,
+    head_branch: "merge/x",
+    path: ".github/workflows/merge-gate.yml",
+  };
+  const gateJob = makeJob("merge-gate");
   const answers = {
     ci: { total_count: 1, workflow_runs: [run] },
     signatures: { total_count: 1, workflow_runs: [signatureRun] },
+    gate: { total_count: 1, workflow_runs: [gateRun] },
     ciJobs: { total_count: jobs.length, jobs },
     signatureJobs: { total_count: 1, jobs: [signatureJob] },
+    gateJobs: {
+      total_count: 3,
+      jobs: [makeJob("merge-gate-ts"), makeJob("merge-gate-rust"), gateJob],
+    },
   };
   const read = async (path) => {
     if (path.includes("workflows/ci.yml/")) return answers.ci;
     if (path.includes("workflows/signatures.yml/")) return answers.signatures;
+    if (path.includes("workflows/merge-gate.yml/")) return answers.gate;
     if (path.includes("runs/31/")) return answers.ciJobs;
     if (path.includes("runs/32/")) return answers.ciJobs;
     if (path.includes("runs/43/")) return answers.signatureJobs;
+    if (path.includes("runs/44/")) return answers.gateJobs;
     throw new Error("unexpected request");
   };
   assert.equal(await remoteCheckFrom(sha, read), true);
@@ -224,6 +257,9 @@ test("원격 조회는 같은 SHA의 최신 실행과 모든 필수 워크플로
   await assert.rejects(remoteCheckFrom(sha, read));
   answers.ci = { total_count: 1, workflow_runs: [run] };
   answers.signatureJobs = { total_count: 0, jobs: [] };
+  await assert.rejects(remoteCheckFrom(sha, read));
+  answers.signatureJobs = { total_count: 1, jobs: [signatureJob] };
+  answers.gateJobs = { total_count: 0, jobs: [] };
   await assert.rejects(remoteCheckFrom(sha, read));
   await assert.rejects(remoteCheckFrom(other, read));
 });
@@ -240,11 +276,9 @@ test("실행 출처와 이벤트가 다르면 같은 SHA의 성공도 거부한�
     false,
   );
   assert.equal(check({ ...run, head_branch: "" }), false);
-  assert.equal(check({ ...run, head_branch: "master" }), false);
-  assert.equal(
-    check({ ...run, head_branch: "master" }, replaceJob(1, makeJob("macos"))),
-    true,
-  );
+  const withoutMacos = jobs.filter((entry) => entry.name !== "macos");
+  assert.equal(check({ ...run, head_branch: "master" }, withoutMacos), false);
+  assert.equal(check({ ...run, head_branch: "merge/x" }, withoutMacos), true);
 });
 
 test("영수증의 주장만으로는 성공을 만들 수 없다", () => {

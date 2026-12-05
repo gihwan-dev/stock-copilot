@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ESLint, mkdtempSync } from "./ds-runtime-environment.mjs";
 import ts from "typescript";
-import { desktopRoot } from "./paths.mjs";
+import { desktopRoot, incrementalBuild } from "./paths.mjs";
 
 const header = 'import type { ReactElement } from "react";\n';
 const exported = (jsx) =>
@@ -125,7 +125,7 @@ test("DS02 review runtime witnesses typecheck with actual app options and fail t
       writeFileSync(path, code);
       const native = spawnSync(
         join(desktopRoot, "node_modules/.bin/tsc"),
-        ["-p", configPath],
+        ["-p", configPath, ...incrementalBuild(configPath)],
         { encoding: "utf8" },
       );
       assert.equal(
@@ -167,7 +167,7 @@ test("DS02 review runtime witnesses typecheck with actual app options and fail t
     assert.equal(
       spawnSync(
         join(desktopRoot, "node_modules/.bin/tsc"),
-        ["-p", configPath],
+        ["-p", configPath, ...incrementalBuild(configPath)],
         { encoding: "utf8" },
       ).status,
       0,
@@ -219,7 +219,7 @@ test("DS02 shared lib cannot hide DOM styling behind an imported ref callback", 
   try {
     const native = spawnSync(
       join(desktopRoot, "node_modules/.bin/tsc"),
-      ["-p", configPath],
+      ["-p", configPath, ...incrementalBuild(configPath)],
       { encoding: "utf8" },
     );
     assert.equal(native.status, 0, native.stdout + native.stderr);

@@ -89,6 +89,35 @@
       "namepath": "capability-check",
       "shebang": false
     },
+    "chat-eval": {
+      "attributes": [],
+      "body": [["node fixtures/chat-eval/run.mjs ", [["variable", "args"]]]],
+      "dependencies": [],
+      "doc": null,
+      "name": "chat-eval",
+      "parameters": [
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "star",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "args",
+          "pattern": null,
+          "short": null,
+          "value": null
+        }
+      ],
+      "priors": 0,
+      "private": false,
+      "quiet": false,
+      "namepath": "chat-eval",
+      "shebang": false
+    },
     "check": {
       "attributes": [],
       "body": [
@@ -120,42 +149,8 @@
       "shebang": false
     },
     "check-audited": {
-      "attributes": [
-        {
-          "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
-        }
-      ],
-      "body": [
-        ["cargo fmt --all --check"],
-        ["\"", [["call", "just_executable"]], "\" clippy Cargo.toml"],
-        ["\"", [["call", "just_executable"]], "\" deny"],
-        ["\"", [["call", "just_executable"]], "\" arch-check"],
-        ["\"", [["call", "just_executable"]], "\" source-check"],
-        ["\"", [["call", "just_executable"]], "\" sql-check"],
-        ["node harness/sqlcipher/check.mjs"],
-        ["\"", [["call", "just_executable"]], "\" migration-check"],
-        ["\"", [["call", "just_executable"]], "\" capability-check"],
-        ["node harness/generated-files/check.mjs"],
-        ["cargo run --locked --quiet --package xtask -- gen-schema --check"],
-        ["\"", [["call", "just_executable"]], "\" raw-types"],
-        ["\"", [["call", "just_executable"]], "\" disable-check"],
-        ["cargo nextest run --workspace --locked"],
-        ["\"", [["call", "just_executable"]], "\" coverage-check"],
-        [
-          "\"",
-          [["call", "just_executable"]],
-          "\" test-diff ",
-          [["call", "quote", ["variable", "base"]]]
-        ],
-        ["\"", [["call", "just_executable"]], "\" disable-report"],
-        [
-          "\"",
-          [["call", "just_executable"]],
-          "\" disable-report-since ",
-          [["call", "quote", ["variable", "base"]]]
-        ],
-        ["\"", [["call", "just_executable"]], "\" hooks-installed"]
-      ],
+      "attributes": [],
+      "body": [],
       "dependencies": [
         {
           "arguments": [],
@@ -171,12 +166,17 @@
           "arguments": [],
           "recipe": "check-ts",
           "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "check-rust-body",
+          "star": null
         }
       ],
       "doc": null,
       "name": "check-audited",
       "parameters": [],
-      "priors": 3,
+      "priors": 4,
       "private": false,
       "quiet": false,
       "namepath": "check-audited",
@@ -298,6 +298,66 @@
       "namepath": "check-full",
       "shebang": false
     },
+    "check-gate-rust": {
+      "attributes": [],
+      "body": [
+        [
+          "[ \"$(node -e 'process.stdout.write(\"audit-ready\")')\" = audit-ready ]"
+        ],
+        [
+          "node harness/ci/temp-audit.mjs \"",
+          [["call", "just_executable"]],
+          "\" base=",
+          [["call", "quote", ["variable", "base"]]],
+          " check-rust"
+        ]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "check-gate-rust",
+      "parameters": [],
+      "priors": 1,
+      "private": false,
+      "quiet": false,
+      "namepath": "check-gate-rust",
+      "shebang": false
+    },
+    "check-gate-ts": {
+      "attributes": [],
+      "body": [
+        [
+          "[ \"$(node -e 'process.stdout.write(\"audit-ready\")')\" = audit-ready ]"
+        ],
+        [
+          "node harness/ci/temp-audit.mjs \"",
+          [["call", "just_executable"]],
+          "\" base=",
+          [["call", "quote", ["variable", "base"]]],
+          " check-ts"
+        ]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "check-gate-ts",
+      "parameters": [],
+      "priors": 1,
+      "private": false,
+      "quiet": false,
+      "namepath": "check-gate-ts",
+      "shebang": false
+    },
     "check-lite": {
       "attributes": [],
       "body": [
@@ -376,6 +436,129 @@
       "namepath": "check-pnpm",
       "shebang": false
     },
+    "check-rust": {
+      "attributes": [],
+      "body": [],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "require-base",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "check-rust-setup",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "check-rust-body",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "check-rust",
+      "parameters": [],
+      "priors": 4,
+      "private": false,
+      "quiet": false,
+      "namepath": "check-rust",
+      "shebang": false
+    },
+    "check-rust-body": {
+      "attributes": [
+        {
+          "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
+        }
+      ],
+      "body": [
+        ["cargo fmt --all --check"],
+        ["\"", [["call", "just_executable"]], "\" clippy Cargo.toml"],
+        ["\"", [["call", "just_executable"]], "\" deny"],
+        ["\"", [["call", "just_executable"]], "\" arch-check"],
+        ["\"", [["call", "just_executable"]], "\" source-check"],
+        ["\"", [["call", "just_executable"]], "\" sql-check"],
+        ["node harness/sqlcipher/check.mjs"],
+        ["\"", [["call", "just_executable"]], "\" migration-check"],
+        ["\"", [["call", "just_executable"]], "\" capability-check"],
+        ["node harness/generated-files/check.mjs"],
+        ["cargo run --locked --quiet --package xtask -- gen-schema --check"],
+        ["\"", [["call", "just_executable"]], "\" raw-types"],
+        ["\"", [["call", "just_executable"]], "\" disable-check"],
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " nextest"
+        ],
+        ["\"", [["call", "just_executable"]], "\" coverage-check"],
+        [
+          "\"",
+          [["call", "just_executable"]],
+          "\" test-diff ",
+          [["call", "quote", ["variable", "base"]]]
+        ],
+        ["\"", [["call", "just_executable"]], "\" disable-report"],
+        [
+          "\"",
+          [["call", "just_executable"]],
+          "\" disable-report-since ",
+          [["call", "quote", ["variable", "base"]]]
+        ],
+        ["\"", [["call", "just_executable"]], "\" hooks-installed"]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "require-base",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "check-rust-body",
+      "parameters": [],
+      "priors": 2,
+      "private": false,
+      "quiet": false,
+      "namepath": "check-rust-body",
+      "shebang": false
+    },
+    "check-rust-setup": {
+      "attributes": [],
+      "body": [
+        ["pnpm install --frozen-lockfile --ignore-scripts"],
+        ["pnpm -C apps/desktop exec vite build"]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "check-pnpm",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "check-rust-setup",
+      "parameters": [],
+      "priors": 2,
+      "private": false,
+      "quiet": false,
+      "namepath": "check-rust-setup",
+      "shebang": false
+    },
     "check-ts": {
       "attributes": [],
       "body": [
@@ -407,8 +590,16 @@
         ["node harness/tsc-violations/check.mjs"],
         ["node harness/knip-check/check.mjs"],
         ["node harness/vitest-check/check.mjs"],
-        ["node --test 'apps/desktop/tests/*.test.mjs'"],
-        ["node --test 'harness/claude-hooks/tests/*.test.mjs'"],
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " node 'apps/desktop/tests/*.test.mjs'"
+        ],
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " node 'harness/claude-hooks/tests/*.test.mjs'"
+        ],
         ["node --test 'harness/codex-hooks/tests/*.test.mjs'"],
         ["node harness/codex-hooks/config.mjs"],
         ["node --test 'harness/antigravity-hooks/tests/*.test.mjs'"],
@@ -416,7 +607,11 @@
         ["node harness/ci/workflow-policy/check.mjs"],
         ["node harness/ci/review-records/check.mjs"],
         ["node harness/ci/linux/exclusions.mjs verify"],
-        ["node --test 'harness/ci/tests/*.test.mjs'"]
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " node 'harness/ci/tests/*.test.mjs'"
+        ]
       ],
       "dependencies": [
         {
@@ -1501,6 +1696,69 @@
       "namepath": "require-base",
       "shebang": false
     },
+    "slow-tests": {
+      "attributes": [],
+      "body": [
+        [
+          "[ \"$(node -e 'process.stdout.write(\"audit-ready\")')\" = audit-ready ]"
+        ],
+        [
+          "node harness/ci/temp-audit.mjs \"",
+          [["call", "just_executable"]],
+          "\" slow-tests-audited"
+        ]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "slow-tests",
+      "parameters": [],
+      "priors": 1,
+      "private": false,
+      "quiet": false,
+      "namepath": "slow-tests",
+      "shebang": false
+    },
+    "slow-tests-audited": {
+      "attributes": [
+        {
+          "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
+        }
+      ],
+      "body": [
+        ["pnpm install --frozen-lockfile --ignore-scripts"],
+        [
+          "node harness/ci/slow-tests.mjs --only-slow node 'apps/desktop/tests/*.test.mjs'"
+        ],
+        [
+          "node harness/ci/slow-tests.mjs --only-slow node 'harness/claude-hooks/tests/*.test.mjs'"
+        ],
+        [
+          "node harness/ci/slow-tests.mjs --only-slow node 'harness/ci/tests/*.test.mjs'"
+        ],
+        ["node harness/ci/slow-tests.mjs --only-slow nextest"]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-pnpm",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "slow-tests-audited",
+      "parameters": [],
+      "priors": 1,
+      "private": false,
+      "quiet": false,
+      "namepath": "slow-tests-audited",
+      "shebang": false
+    },
     "source-check": {
       "attributes": [],
       "body": [["cargo run --locked --quiet --package xtask -- source-check"]],
@@ -1817,35 +2075,6 @@
       "private": false,
       "quiet": false,
       "namepath": "visual-update",
-      "shebang": false
-    },
-    "chat-eval": {
-      "attributes": [],
-      "body": [["node fixtures/chat-eval/run.mjs ", [["variable", "args"]]]],
-      "dependencies": [],
-      "doc": null,
-      "name": "chat-eval",
-      "parameters": [
-        {
-          "default": null,
-          "export": false,
-          "flag": false,
-          "help": null,
-          "kind": "star",
-          "long": null,
-          "max": null,
-          "min": null,
-          "multiple": false,
-          "name": "args",
-          "pattern": null,
-          "short": null,
-          "value": null
-        }
-      ],
-      "priors": 0,
-      "private": false,
-      "quiet": false,
-      "namepath": "chat-eval",
       "shebang": false
     }
   },

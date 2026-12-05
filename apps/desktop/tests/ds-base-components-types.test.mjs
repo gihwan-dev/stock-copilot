@@ -10,7 +10,7 @@ import {
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "./ds-runtime-environment.mjs";
-import { desktopRoot } from "./paths.mjs";
+import { desktopRoot, incrementalBuild } from "./paths.mjs";
 
 test("DS03 Icon accepts only its generated size category and branded labels", () => {
   const folder = mkdtempSync("ds03-types-");
@@ -30,9 +30,13 @@ test("DS03 Icon accepts only its generated size category and branded labels", ()
     const header =
       'import { Icon } from "./Icon"; import { text } from "../lib";';
     const compile = () =>
-      spawnSync(join(desktopRoot, "node_modules/.bin/tsc"), ["-p", project], {
-        encoding: "utf8",
-      });
+      spawnSync(
+        join(desktopRoot, "node_modules/.bin/tsc"),
+        ["-p", project, ...incrementalBuild(project)],
+        {
+          encoding: "utf8",
+        },
+      );
     writeFileSync(
       probe,
       header +
