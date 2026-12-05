@@ -227,6 +227,7 @@ test("같은 SHA의 실행 후보 하나라도 ID가 없으면 오래된 성공�
         "container visual regression",
         "linux check",
         "linux tests without network",
+        "linux coverage without network",
       ],
       "macos-branch": ["branch checkout", "just check"],
       "diff-mutants-plan": ["range", "diff mutants plan"],
