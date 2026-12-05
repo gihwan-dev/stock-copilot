@@ -53,10 +53,19 @@ export const toolSession = (input, cwd = process.cwd()) => {
     .filter((root) => wanted === root || wanted.startsWith(`${root}/`))
     .sort((left, right) => right.length - left.length)
     .at(0);
-  return owner === undefined || owner === session.root
-    ? session
-    : sessionProject(wanted);
+  if (owner === undefined || owner === session.root) return session;
+  try {
+    const moved = sessionProject(wanted);
+    return moved.project.root === session.project.root && moved.root === owner
+      ? { ...moved, switched: true }
+      : session;
+  } catch {
+    return session;
+  }
 };
+
+export const switchedFacts = (session) =>
+  session.switched === true ? { markerRequired: true } : {};
 
 export const dispatchEvent = (
   input,
@@ -123,7 +132,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     input = JSON.parse(readFileSync(0, "utf8"));
     const session = toolSession(input, process.cwd());
-    const output = dispatchEvent(input, session, writeRecord, {}, cliEvent);
+    const output = dispatchEvent(
+      input,
+      session,
+      writeRecord,
+      switchedFacts(session),
+      cliEvent,
+    );
     process.stdout.write(`${JSON.stringify(output)}\n`);
   } catch (error) {
     const reason = `Antigravity 하네스 오류: ${error.message}`;

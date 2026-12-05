@@ -1,10 +1,14 @@
 import { strict as assert } from "node:assert";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { actorInput, antigravityPreTool } from "../adapter.mjs";
-import { toolSession } from "../dispatch.mjs";
+import {
+  actorInput,
+  antigravityPreTool,
+  IMPLEMENTER_MARKER,
+} from "../adapter.mjs";
+import { switchedFacts, toolSession } from "../dispatch.mjs";
 import { gitEnvironment, LOCK } from "../../../.claude/hooks/lib/project.mjs";
 import { ROLE } from "../../../.claude/hooks/lib/roles.mjs";
 import {
@@ -33,6 +37,28 @@ execFileSync(
     stdio: "pipe",
   },
 );
+const critic = join(f.base, "critic");
+execFileSync(
+  "git",
+  ["worktree", "add", "--quiet", "-b", "orca/critic", critic],
+  {
+    cwd: f.root,
+    env: gitEnvironment(),
+    stdio: "pipe",
+  },
+);
+const gitDirOf = (root) =>
+  execFileSync("git", ["-C", root, "rev-parse", "--absolute-git-dir"], {
+    encoding: "utf8",
+    env: gitEnvironment(),
+  }).trim();
+writeFileSync(join(gitDirOf(second), IMPLEMENTER_MARKER), "implementer\n");
+const nested = join(second, "nested-repo");
+mkdirSync(nested, { recursive: true });
+execFileSync("git", ["init", "--quiet", nested], {
+  env: gitEnvironment(),
+  stdio: "pipe",
+});
 const fakeHome = join(f.base, "orca-home");
 
 after(() => rmSync(f.base, { recursive: true, force: true }));
@@ -122,20 +148,96 @@ test("a tool working directory outside the repository stays refused", () => {
   assert.match(result.stdout, /세션 작업 사본 밖/u);
 });
 
-test("gemini-4-neon high and xhigh work as implementers while lower levels stay reviewers", () => {
+test("gemini-4-neon high needs the implementer marker while xhigh keeps the earlier rule", () => {
   const project = projectFor(f);
-  const roleFor = (modelName) =>
+  const roleFor = (modelName, facts = {}) =>
     actorInput({ modelName }, project, second, {
       branch: "orca/second",
       threadId: undefined,
+      ...facts,
     }).role;
-  assert.equal(roleFor("gemini-4-neon-high"), ROLE.implementer);
-  assert.equal(roleFor("gemini-4-neon-xhigh"), ROLE.implementer);
-  assert.equal(roleFor(" Gemini-4-Neon-High "), ROLE.implementer);
-  assert.equal(roleFor("gemini-4-neon-medium"), ROLE.reviewer);
-  assert.equal(roleFor("gemini-4-neon-low"), ROLE.reviewer);
-  assert.equal(roleFor("gemini-4-neon-highest"), ROLE.reviewer);
-  assert.equal(roleFor(undefined), ROLE.reviewer);
+  const unmarked = { marker: undefined };
+  const marked = { marker: "implementer" };
+  assert.equal(roleFor("gemini-4-neon-high", unmarked), ROLE.reviewer);
+  assert.equal(roleFor("gemini-4-neon-high", marked), ROLE.implementer);
+  assert.equal(roleFor(" Gemini-4-Neon-High ", marked), ROLE.implementer);
+  assert.equal(
+    roleFor("gemini-4-neon-high", { marker: "reviewer" }),
+    ROLE.reviewer,
+  );
+  assert.equal(
+    roleFor("gemini-4-neon-high", { marker: "implementer-x" }),
+    ROLE.reviewer,
+  );
+  assert.equal(roleFor("gemini-4-neon-xhigh", unmarked), ROLE.implementer);
+  assert.equal(roleFor("gemini-4-neon-medium", marked), ROLE.reviewer);
+  assert.equal(roleFor("gemini-4-neon-low", marked), ROLE.reviewer);
+  assert.equal(roleFor("gemini-4-neon-highest", marked), ROLE.reviewer);
+  assert.equal(roleFor(undefined, marked), ROLE.reviewer);
+  assert.equal(
+    roleFor("gemini-4-neon-xhigh", { ...unmarked, markerRequired: true }),
+    ROLE.reviewer,
+  );
+  assert.equal(
+    roleFor("gemini-4-neon-high", { ...marked, markerRequired: true }),
+    ROLE.implementer,
+  );
+  assert.equal(
+    roleFor("gemini-4-neon-high", { ...marked, branch: "review/x" }),
+    ROLE.reviewer,
+  );
+});
+
+test("the marker is read from the worktree git directory so a critic worktree without it stays a reviewer", () => {
+  const project = projectFor(f);
+  const roleIn = (root, branch, modelName) =>
+    actorInput({ modelName }, project, root, {
+      branch,
+      threadId: undefined,
+    }).role;
+  assert.equal(
+    roleIn(second, "orca/second", "gemini-4-neon-high"),
+    ROLE.implementer,
+  );
+  assert.equal(
+    roleIn(critic, "orca/critic", "gemini-4-neon-high"),
+    ROLE.reviewer,
+  );
+  assert.equal(
+    roleIn(critic, "orca/second", "gemini-4-neon-high"),
+    ROLE.reviewer,
+  );
+});
+
+test("a switched session keeps the hook project and marks that a worktree marker is required", () => {
+  const moved = toolSession({ cwd: critic }, f.worktree);
+  assert.equal(moved.root, critic);
+  assert.equal(moved.switched, true);
+  assert.deepEqual(switchedFacts(moved), { markerRequired: true });
+  const stayed = toolSession({}, f.worktree);
+  assert.equal(stayed.switched, undefined);
+  assert.deepEqual(switchedFacts(stayed), {});
+  const inNested = toolSession({ cwd: nested }, f.worktree);
+  assert.equal(inNested.root, f.worktree);
+  assert.equal(inNested.switched, undefined);
+});
+
+test("a hook input cwd that points at an unmarked worktree cannot make an xhigh session an implementer", () => {
+  const result = runCli(
+    {
+      hookEventName: "PreToolUse",
+      cwd: critic,
+      modelName: "gemini-4-neon-xhigh",
+      toolCall: {
+        id: "orca-critic-write",
+        name: "write_file",
+        args: { Path: join(critic, "docs/notes.md"), Content: "x" },
+      },
+    },
+    f.worktree,
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(decisionOf(result), "deny", result.stdout);
 });
 
 const runIn = (command, modelName, lock) =>
@@ -180,6 +282,40 @@ test("an Antigravity implementer regenerates protected harness files while revie
       command,
     );
   }
+});
+
+const runCritic = (command, modelName, lock) =>
+  antigravityPreTool(
+    {
+      hookEventName: "PreToolUse",
+      cwd: critic,
+      modelName,
+      toolCall: {
+        id: "orca-critic",
+        name: "run_command",
+        args: { CommandLine: command },
+      },
+    },
+    { ...projectFor(f, { lock }), ownedWorktree: critic },
+    critic,
+    { home: fakeHome, branch: "orca/critic", threadId: undefined },
+  ).decision;
+
+test("a gemini-4-neon high critic worker without the marker cannot run harness write modes", () => {
+  for (const command of [
+    "node harness/claude-hooks/hashes.mjs --write",
+    "node harness/codex-hooks/config.mjs --write",
+  ]) {
+    assert.equal(
+      runCritic(command, "gemini-4-neon-high", LOCK.off),
+      "deny",
+      command,
+    );
+  }
+  assert.equal(
+    runCritic("git push origin orca/critic", "gemini-4-neon-high", LOCK.off),
+    "deny",
+  );
 });
 
 test("dangerous commands stay refused for an Antigravity implementer", () => {

@@ -4653,6 +4653,18 @@
     "role": "adversarial-reviewer"
   },
   {
+    "command": "node harness/claude-hooks/hashes.mjs --write",
+    "decision": "deny",
+    "rules": ["harness-write-mode"],
+    "role": "general-purpose"
+  },
+  {
+    "command": "node harness/codex-hooks/config.mjs --write",
+    "decision": "deny",
+    "rules": ["harness-write-mode"],
+    "role": "Explore"
+  },
+  {
     "command": "node harness/sandbox/fragment.mjs --write",
     "decision": "deny",
     "rules": ["harness-write-mode"],

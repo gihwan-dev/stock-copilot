@@ -445,9 +445,31 @@ export const refusal = (message) =>
 const currentBranch = (root) =>
   git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])?.trim();
 
-const isImplementerModelName = (modelName) =>
-  typeof modelName === "string" &&
-  /^gemini-4-neon-(?:high|xhigh)$/iu.test(modelName.trim());
+export const IMPLEMENTER_MARKER = "stock-copilot-role";
+
+const modelLevel = (modelName) =>
+  typeof modelName === "string"
+    ? /^gemini-4-neon-(high|xhigh)$/iu
+        .exec(modelName.trim())?.[1]
+        ?.toLowerCase()
+    : undefined;
+
+const worktreeMarker = (root) => {
+  const gitDir = git(root, ["rev-parse", "--absolute-git-dir"])?.trim();
+  if (gitDir === undefined || gitDir === "") return undefined;
+  try {
+    return readFileSync(join(gitDir, IMPLEMENTER_MARKER), "utf8").trim();
+  } catch {
+    return undefined;
+  }
+};
+
+const isImplementerModel = (modelName, marker, markerRequired) => {
+  const level = modelLevel(modelName);
+  if (level === undefined) return false;
+  if (marker === "implementer") return true;
+  return level === "xhigh" && markerRequired !== true;
+};
 
 const isDelegatedThreadId = (threadId) =>
   typeof threadId === "string" &&
@@ -537,7 +559,13 @@ export const actorInput = (
   const reviewer =
     isNonImplementerBranch(branch) ||
     isDelegatedWorktreePath(located.root) ||
-    !isImplementerModelName(input.modelName) ||
+    !isImplementerModel(
+      input.modelName,
+      Object.hasOwn(extraFacts, "marker")
+        ? extraFacts.marker
+        : worktreeMarker(located.root),
+      extraFacts.markerRequired,
+    ) ||
     extraFacts.t3Role === "review" ||
     extraFacts.t3Role === "research";
   if (reviewer) {

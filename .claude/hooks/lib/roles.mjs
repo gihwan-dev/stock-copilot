@@ -20,4 +20,11 @@ export const roleOf = (input) => {
   return SUBAGENT_ROLES.get(input.agent_type) ?? ROLE.main;
 };
 
+export const definedRoleOf = (input) => {
+  if (absent(input.agent_type) && absent(input.agent_id)) {
+    return ROLE.main;
+  }
+  return SUBAGENT_ROLES.get(input.agent_type) ?? ROLE.unknown;
+};
+
 export const isSubagent = (role) => role !== ROLE.main;
