@@ -17,6 +17,7 @@ export const WORKFLOWS = [
     jobs: ["linux", "diff-mutants-plan", "diff-mutants-verdict"],
   },
   { file: "signatures.yml", jobs: ["signatures"] },
+  { file: "merge-gate.yml", jobs: ["merge-gate"] },
 ];
 
 const REDIRECTING = new Set([
@@ -117,7 +118,7 @@ const REQUIRED_STEPS = {
     "linux tests without network",
   ],
   macos: ["just check"],
-  "macos-branch": ["branch checkout", "just check"],
+  "merge-gate": ["branch checkout", "just check"],
   "diff-mutants-plan": ["range", "diff mutants plan"],
   "diff-mutants-verdict": ["diff mutants aggregate"],
   signatures: ["signatures from the base checkout"],
@@ -199,11 +200,8 @@ const invalidRun = (sha, run, workflow) =>
   !Number.isSafeInteger(run.run_attempt);
 
 const requiredJobs = (run, workflow) =>
-  workflow.file === "ci.yml"
-    ? [
-        ...workflow.jobs,
-        run.head_branch === "master" ? "macos" : "macos-branch",
-      ]
+  workflow.file === "ci.yml" && run.head_branch === "master"
+    ? [...workflow.jobs, "macos"]
     : workflow.jobs;
 
 const completeJob = (sha, run, jobs, name) => {

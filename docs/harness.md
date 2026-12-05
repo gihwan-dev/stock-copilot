@@ -34,7 +34,7 @@
 | 5. 에이전트 훅 | 도구 호출 전후, 서브에이전트 시작·종료 | 보호 경로 편집 차단, 금지 명령 차단, 편집 직후 검사, 종료 전 검사, 리뷰어 격리 확인 |
 | 6. 샌드박스 | 셸 명령 실행 중 | 셸과 그 자식 프로세스의 보호 경로 쓰기 |
 | 7. git 훅 | 커밋·푸시 | `just check`, `just check-full` |
-| 8. CI | 푸시 뒤, 밤 | 사후 탐지: 모든 푸시의 보호 경로 서명 검사(`signatures.yml`), `master`·`merge/**` 푸시와 밤의 전체 CI(`ci.yml`·`nightly.yml`: Linux 검사, macOS 전체 `just check`, 플랫폼 분리 병렬 변경분 변이, 리뷰 기록 검사). 실패하면 알린다 (7.6) |
+| 8. CI | 푸시 뒤, 밤 | 사후 탐지: 모든 푸시의 보호 경로 서명 검사(`signatures.yml`), `master`·`merge/**` 푸시와 밤의 전체 CI(`ci.yml`·`merge-gate.yml`·`nightly.yml`: Linux 검사, macOS 전체 `just check`, 플랫폼 분리 병렬 변경분 변이, 리뷰 기록 검사). `master` ruleset이 `linux`·`merge-gate`·`diff-mutants-verdict`·`signatures`를 통과한 커밋만 받는다(ADR 0208). 실패하면 알린다 (7.6) |
 | 9. 리뷰 | 작업 완료 후 | 적대적 리뷰 → 비판 → 평가. 9장 항목 |
 
 ### 1.1 검사 명령
@@ -42,7 +42,7 @@
 | 명령 | 내용 | 누가 부르는가 |
 |---|---|---|
 | `just lint-file <경로>` | 바뀐 파일 하나의 형식과 린트 | `PostToolUse` 편집 훅 |
-| `just check` | 환경 고정, 형식, 린트, 타입, xtask 구조 검사, 테스트(경로 고정 포함), 커버리지, 생성물 차이, 기존 테스트 변경 검사 | Codex Stop, master 커밋 훅(승인된 병합 예외는 workflow 2.8), `master`·`merge/**` 푸시와 밤의 macOS CI. `master`·`merge/**` 푸시와 `master` 대상 PR의 Linux CI는 `just hook-config-check`(Codex 허용 목록 `harness/codex-hooks/config.mjs`와 보호 파일 해시 `harness/claude-hooks/hashes.mjs`)·`just linux-check`·`just linux-test`와 네트워크를 막은 `just coverage-check`(병합 게이트의 원격 증거인 Linux 작업 성공에 커버리지가 들어간다) |
+| `just check` | 환경 고정, 형식, 린트, 타입, xtask 구조 검사, 테스트(경로 고정 포함), 커버리지, 생성물 차이, 기존 테스트 변경 검사 | Codex Stop, master 커밋 훅(승인된 병합 예외는 workflow 2.8), `master` 푸시(`ci.yml`의 `macos`)·`merge/**` 푸시(`merge-gate.yml`의 `merge-gate`)와 밤의 macOS CI. `master`·`merge/**` 푸시와 `master` 대상 PR의 Linux CI는 `just hook-config-check`(Codex 허용 목록 `harness/codex-hooks/config.mjs`와 보호 파일 해시 `harness/claude-hooks/hashes.mjs`)·`just linux-check`·`just linux-test`와 네트워크를 막은 `just coverage-check`(병합 게이트의 원격 증거인 Linux 작업 성공에 커버리지가 들어간다) |
 | `just check-fast` | 기준 대비 변경 crate와 역의존 crate의 clippy·nextest, 빠른 정적 검사, test-diff·끄기 보고·commit-guard·hooks-installed. 프런트 변경 때 TS 검사. 하네스·설정·미지 경로는 전체 승격. 커버리지는 전체 검사에서 유지 | 작업 브랜치 커밋, 구현 중 |
 | `just check-full` | `just check` + 변이 테스트(기준 브랜치 대비 변경분) + 컨테이너 시각 회귀 + 순환 의존 검사 | 푸시 훅, CI |
 
@@ -58,7 +58,7 @@
 
 ### 1.2 언제 무엇을 돌리는가
 
-전체 `just check`는 로컬 macOS와 macOS CI가 맡는다. 작업 공간에 macOS 전용 crate가 있고 `cfg`와 매니페스트 `[target]` 표를 금지하므로(3.2) Linux에서는 작업 공간 전체를 빌드하지 않는다. Linux CI는 서명 검사와 플랫폼 중립 crate 묶음만 돈다. 플랫폼 중립 묶음은 작업 공간에서 보호된 제외 목록(macOS 전용 crate와 그것에 의존하는 crate)을 뺀 것이다. 일반 작업 브랜치의 로컬 커밋 훅은 범위 검사(`just check-fast`), 로컬 푸시 훅은 `just check-full`을 실행하며, 원격 푸시에서는 서명 검사(`signatures.yml`, `harness/ci/signatures/lock-point.txt` 설정 후 활성)만 돈다. 원격 전체 CI(`ci.yml`: Linux 검사·시각 회귀, macOS 전체 `just check`, 플랫폼 분리 병렬 변경분 변이)는 `master`와 `merge/**` 병합 커밋 푸시에서만 실행한다. `master` 대상 PR에서는 `ci.yml`의 Linux 작업만 돈다. 이 작업은 `just check`의 `check-ts`에만 있던 Codex 허용 목록 검사와 보호 파일 해시 검사를 `just hook-config-check`로 먼저 돌려, 두 검사의 실패가 병합 직전의 macOS 전체 검사에서야 드러나지 않게 한다.
+전체 `just check`는 로컬 macOS와 macOS CI가 맡는다. 작업 공간에 macOS 전용 crate가 있고 `cfg`와 매니페스트 `[target]` 표를 금지하므로(3.2) Linux에서는 작업 공간 전체를 빌드하지 않는다. Linux CI는 서명 검사와 플랫폼 중립 crate 묶음만 돈다. 플랫폼 중립 묶음은 작업 공간에서 보호된 제외 목록(macOS 전용 crate와 그것에 의존하는 crate)을 뺀 것이다. 일반 작업 브랜치의 로컬 커밋 훅은 범위 검사(`just check-fast`), 로컬 푸시 훅은 `just check-full`을 실행하며, 원격 푸시에서는 서명 검사(`signatures.yml`, `harness/ci/signatures/lock-point.txt` 설정 후 활성)만 돈다. 원격 전체 CI(`ci.yml`: Linux 검사·시각 회귀, `master` 푸시의 macOS 전체 `just check`, 플랫폼 분리 병렬 변경분 변이. `merge-gate.yml`: `merge/**` 푸시의 macOS 전체 `just check`)는 `master`와 `merge/**` 병합 커밋 푸시에서만 실행한다. `master` 대상 PR에서는 `ci.yml`의 Linux 작업만 돈다. `merge-gate.yml`에 PR 이벤트를 두지 않아 PR 커밋에는 `merge-gate` 검사가 없고, `master` ruleset의 필수 검사가 그 커밋을 받지 않는다. 승인 기록만 바꾼 `merge/approve-*` 커밋은 `linux`·`merge-gate`가 무거운 단계를 건너뛴다(workflow 2.8, ADR 0208). 이 작업은 `just check`의 `check-ts`에만 있던 Codex 허용 목록 검사와 보호 파일 해시 검사를 `just hook-config-check`로 먼저 돌려, 두 검사의 실패가 병합 직전의 macOS 전체 검사에서야 드러나지 않게 한다.
 
 | 언제 | 어디서 | 내용 |
 |---|---|---|
@@ -67,7 +67,7 @@
 | 푸시 훅 | 로컬 macOS | `just check-full` |
 | CI 모든 브랜치 푸시 | Linux arm64 | 보호 경로 서명 검사 (`signatures.yml`, 7.6) |
 | CI `master`·`merge/**` 푸시 | Linux arm64 | 리뷰 기록 검사, 작업 흐름 정책, 플랫폼 중립 crate 묶음의 형식·린트·deny·xtask 검사·테스트(네트워크 이름공간 안), 컨테이너 시각 회귀, 플랫폼 중립 변경분 변이 조각(최대 8조각, 동시 4)과 최종 합산 판정 (`ci.yml`, ADR 0020·H-63) |
-| CI `master`·`merge/**` 푸시와 밤 | macOS | `lefthook install` 뒤 전체 `just check` (`macos`·`macos-branch`, 작업 제한 120분). `master`·`merge/**` 푸시는 macOS 전용 crate(`store-sqlite`) 변경분 변이 조각도 야간 변이와 공유하는 2슬롯 대기열(`macos-mutants-slot-{0,1}`)에서 실행한다. `src-tauri` 경로 고정 테스트, 앱 빌드, E2E 연기 테스트, WKWebView 스크린샷 보관(비교하지 않음)은 해당 작업(U-03 등)에서 더한다 |
+| CI `master`·`merge/**` 푸시와 밤 | macOS | `lefthook install` 뒤 전체 `just check` (`ci.yml`의 `macos`는 `master` 푸시, `merge-gate.yml`의 `merge-gate`는 `merge/**` 푸시, 작업 제한 180분. 밤 `nightly.yml`의 `macos`는 90분). `master`·`merge/**` 푸시는 macOS 전용 crate(`store-sqlite`) 변경분 변이 조각도 야간 변이와 공유하는 2슬롯 대기열(`macos-mutants-slot-{0,1}`)에서 실행한다. `src-tauri` 경로 고정 테스트, 앱 빌드, E2E 연기 테스트, WKWebView 스크린샷 보관(비교하지 않음)은 해당 작업(U-03 등)에서 더한다 |
 | CI 밤 | Linux | Linux 전체 묶음, 매일 최근24시간 변경분 변이·일요일 밤128분할 전체 변이, 권고 DB를 받은 뒤 `deny`. 오래 걸리는 속성 테스트와 AI 고정 자료의 CLI 버전 점검은 해당 작업에서 더한다 |
 
 밤 macOS 작업은 그날 `main`에 변경이 있을 때만 돈다.
