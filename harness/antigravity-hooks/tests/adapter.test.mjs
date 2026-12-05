@@ -227,7 +227,7 @@ test("Antigravity pre-tool enforces the allow and deny matrix across all four sc
         Target: "a",
         Replacement: "b",
       },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
       "deny",
     ],
     [
@@ -251,49 +251,49 @@ test("Antigravity pre-tool enforces the allow and deny matrix across all four sc
     [
       "write_file",
       { Path: join(f.worktree, "docs/reviews/H-61.md"), Content: "x" },
-      { lock: LOCK.off, modelName: "gemini-4-neon-high" },
+      { lock: LOCK.off, modelName: "gemini-4-neon-medium" },
       "deny",
     ],
     [
       "run_command",
       { CommandLine: "git status" },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
       "allow",
     ],
     [
       "run_command",
       { CommandLine: "git checkout --detach HEAD" },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
       "allow",
     ],
     [
       "run_command",
       { CommandLine: "git add docs/notes.md" },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
       "deny",
     ],
     [
       "run_command",
       { CommandLine: "git commit -m x" },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
       "deny",
     ],
     [
       "run_command",
       { CommandLine: "git -C . add docs/notes.md" },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
       "deny",
     ],
     [
       "run_command",
       { CommandLine: "git branch evil-branch" },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
       "deny",
     ],
     [
       "run_command",
       { CommandLine: "git branch --show-current" },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
       "allow",
     ],
     [
@@ -501,12 +501,12 @@ test("evasion attempts using relative paths dotdot symlinks redirection tool ali
     [
       "run_command",
       { CommandLine: "echo x > docs/notes.md" },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
     ],
     [
       "run_command",
       { CommandLine: "sh -c 'git add docs/notes.md'" },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
     ],
     [
       "run_command",
@@ -670,7 +670,7 @@ test("unknown tools malformed inputs and disallowed delegations fail closed", ()
   );
 
   for (const opts of [
-    { lock: LOCK.off, modelName: "gemini-4-neon-high" },
+    { lock: LOCK.off, modelName: "gemini-4-neon-medium" },
     { lock: LOCK.off, sessionCwd: f.root, cwd: f.root },
     { lock: LOCK.off, branch: "master" },
     { lock: LOCK.off, branch: "merge/h-61" },
@@ -918,22 +918,22 @@ test("hardened evasions for cargo alias tauri exec curl flags home globs exporte
     [
       "run_command",
       { CommandLine: "git worktree add /tmp/wt HEAD" },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
     ],
     [
       "run_command",
       { CommandLine: "git fetch origin" },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
     ],
     [
       "run_command",
       { CommandLine: "git checkout --detach HEAD -- justfile" },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
     ],
     [
       "run_command",
       { CommandLine: "git checkout -d -b evil HEAD" },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
     ],
     [
       "read_file",
@@ -1228,7 +1228,7 @@ test("Round 1 review hardening blocks .agents dir/git mutations, home ancestors/
     [
       "run_command",
       { CommandLine: "git checkout --detach HEAD" },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
     ],
     ["grep_search", { SearchPath: f.worktree, Query: "fn" }],
     [
@@ -1304,12 +1304,12 @@ test("Round 2 review hardening blocks git pathspec magic, archive/sqlite/git-gre
         CommandLine:
           "git grep --open-files-in-pager='git commit -am x' H-61 docs/tasks.md",
       },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
     ],
     [
       "run_command",
       { CommandLine: "git format-patch -1 HEAD" },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
     ],
     ["run_command", { CommandLine: "x=.ssh; cat ~/$x/id_probe" }],
     ["run_command", { CommandLine: "x=.ssh; cat $HOME/$x/id_probe" }],
@@ -1383,7 +1383,7 @@ test("Round 2 review hardening blocks git pathspec magic, archive/sqlite/git-gre
     [
       "run_command",
       { CommandLine: "trap 'git commit -m x' EXIT" },
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
     ],
     [
       "run_command",
@@ -1587,7 +1587,11 @@ test("Implementer role allows narrow own-branch git push, origin/master merge, a
     ],
     [pushWorktree, "git update-ref refs/remotes/origin/master HEAD", {}],
     [pushWorktree, "git branch -D -r origin/master", {}],
-    [pushWorktree, "git push origin h-61", { modelName: "gemini-4-neon-high" }],
+    [
+      pushWorktree,
+      "git push origin h-61",
+      { modelName: "gemini-4-neon-medium" },
+    ],
     [
       pushWorktree,
       "git push origin h-61",
@@ -1677,7 +1681,7 @@ test("Implementer role allows narrow own-branch git push, origin/master merge, a
     [
       pushWorktree,
       "git merge --ff-only origin/h-61",
-      { modelName: "gemini-4-neon-high" },
+      { modelName: "gemini-4-neon-medium" },
     ],
     [
       pushWorktree,
@@ -1794,7 +1798,7 @@ test("Antigravity reviewer inherits H-58 isolated temp directory cleanup parity"
       {
         hookEventName: "PreToolUse",
         cwd,
-        modelName: "gemini-4-neon-high",
+        modelName: "gemini-4-neon-medium",
         toolCall: {
           id: `tc-h58-${command.slice(0, 12)}`,
           name: "run_command",

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stateDirectory, writeRecord } from "../../.claude/hooks/lib/state.mjs";
 import { sessionProject } from "../codex-hooks/session.mjs";
@@ -35,6 +35,37 @@ const safeRecord = (record, kind, id, payload) => {
     return;
   }
 };
+
+const realDirectory = (value) => {
+  if (typeof value !== "string" || !isAbsolute(value)) return undefined;
+  try {
+    return realpathSync(value);
+  } catch {
+    return undefined;
+  }
+};
+
+export const toolSession = (input, cwd = process.cwd()) => {
+  const session = sessionProject(cwd);
+  const wanted = realDirectory(input?.cwd);
+  if (wanted === undefined) return session;
+  const owner = session.project.worktrees
+    .filter((root) => wanted === root || wanted.startsWith(`${root}/`))
+    .sort((left, right) => right.length - left.length)
+    .at(0);
+  if (owner === undefined || owner === session.root) return session;
+  try {
+    const moved = sessionProject(wanted);
+    return moved.project.root === session.project.root && moved.root === owner
+      ? { ...moved, switched: true }
+      : session;
+  } catch {
+    return session;
+  }
+};
+
+export const switchedFacts = (session) =>
+  session.switched === true ? { markerRequired: true } : {};
 
 export const dispatchEvent = (
   input,
@@ -100,8 +131,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const fallbackEvent = cliEvent ?? "PreToolUse";
   try {
     input = JSON.parse(readFileSync(0, "utf8"));
-    const session = sessionProject(process.cwd());
-    const output = dispatchEvent(input, session, writeRecord, {}, cliEvent);
+    const session = toolSession(input, process.cwd());
+    const output = dispatchEvent(
+      input,
+      session,
+      writeRecord,
+      switchedFacts(session),
+      cliEvent,
+    );
     process.stdout.write(`${JSON.stringify(output)}\n`);
   } catch (error) {
     const reason = `Antigravity 하네스 오류: ${error.message}`;

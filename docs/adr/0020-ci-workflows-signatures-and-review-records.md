@@ -5,6 +5,7 @@
 - 결정한 사람: 메인 에이전트(사용자 확인 대기)
 - 관련 작업: H-16, H-26, H-27 (H-28, H-20과 맞물림)
 - 반영한 문서: 없음(이 ADR만 추가. 문서에 넣을 문장은 "메인이 반영할 문서 변경"에 모았다)
+- 바뀜: 2026-12-05 [ADR 0211](0211-protected-changes-without-signed-commits.md). 서명 검사(`signatures.yml`, `harness/ci/signatures/`)는 켜지 않기로 했다(주인 결정). `lock-point.txt`와 `harness/allowed_signers`는 빈 채로 두고, 아래 잠금 절차는 다시 켜기로 할 때만 쓴다. 리뷰 기록 검사와 작업 흐름 정책은 그대로다
 
 ## 맥락
 

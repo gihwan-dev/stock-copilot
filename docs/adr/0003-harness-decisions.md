@@ -3,6 +3,7 @@
 - 날짜: 2026-11-11
 - 상태: 확정 (open-issues 4.1의 사용자 확정과 리서치 R-08, R-09, R-10, R-14, R-15 결과)
 - 반영 문서: [harness.md](../harness.md) v0.2, [workflow.md](../workflow.md) v0.2, `.claude/agents/*.md`
+- 바뀜: 2026-12-05 [ADR 0211](0211-protected-changes-without-signed-commits.md). 커밋 서명은 켜지 않는다(주인 결정). 아래 "사람 승인은 … 서명"과 "기존 테스트 … 사용자 서명 커밋만 통과"는 "독립 리뷰 뒤 메인 봇(주인 위임)이 커밋·병합으로 받고, 기존 테스트는 `test-diff` 승인 묶음으로만"으로 바뀌었다
 
 ## 사용자가 정한 원칙 (바꾸지 않는다)
 

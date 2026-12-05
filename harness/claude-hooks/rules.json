@@ -568,6 +568,14 @@
     {
       "script": "harness/sandbox/fragment.mjs",
       "modes": ["--write", "--locked-settings"]
+    },
+    {
+      "script": "harness/codex-hooks/config.mjs",
+      "modes": ["--write"]
+    },
+    {
+      "script": "harness/antigravity-hooks/config.mjs",
+      "modes": ["--write"]
     }
   ],
   "harnessNodeValueOptions": [
