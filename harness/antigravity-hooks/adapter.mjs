@@ -248,11 +248,6 @@ const GIT_VALUED_GLOBALS = new Set([
   "--attr-source",
 ]);
 
-const PRELOCK_GENERATORS = new Set([
-  "harness/claude-hooks/hashes.mjs",
-  "harness/sandbox/fragment.mjs",
-]);
-
 const LOCKED_CONFIG_GENERATORS = new Set([
   "harness/antigravity-hooks/config.mjs",
   "harness/codex-hooks/config.mjs",
@@ -452,7 +447,7 @@ const currentBranch = (root) =>
 
 const isImplementerModelName = (modelName) =>
   typeof modelName === "string" &&
-  /^gemini-4-neon-xhigh$/iu.test(modelName.trim());
+  /^gemini-4-neon-(?:high|xhigh)$/iu.test(modelName.trim());
 
 const isDelegatedThreadId = (threadId) =>
   typeof threadId === "string" &&
@@ -2236,39 +2231,6 @@ const reviewerGitFindings = (source, role, rules, depth = 0) => {
   return findings;
 };
 
-const isStaticPrelockGenerator = (source) => {
-  const parsed = parseScript(source);
-  if (
-    parsed.problems.length > 0 ||
-    parsed.substitutions.length > 0 ||
-    parsed.commands.length !== 1
-  ) {
-    return false;
-  }
-  const command = parsed.commands[0];
-  if (
-    command.piped ||
-    command.redirects.length > 0 ||
-    command.inputs.length > 0 ||
-    command.assignments.length > 0
-  ) {
-    return false;
-  }
-  if (
-    command.words.length !== 3 ||
-    command.words.some((word) => word.dynamic)
-  ) {
-    return false;
-  }
-  const [bin, script, flag] = command.words.map((word) => word.text);
-  const normalizedScript = script.replace(/^(?:\.\/)+/u, "");
-  return (
-    basename(bin).toLowerCase() === "node" &&
-    PRELOCK_GENERATORS.has(normalizedScript) &&
-    flag === "--write"
-  );
-};
-
 const lockedScriptMatches = (text, target, cwd, worktrees) => {
   const normalized = text.replace(/^(?:\.\/)+/u, "");
   if (normalized === target || normalized.endsWith(`/${target}`)) {
@@ -2652,17 +2614,9 @@ export const antigravityPreTool = (
 
     if (SHELL_TOOLS.includes(toolName)) {
       const command = commandFromArgs(args);
-      const rawBash = bashFindings(
+      const bash = bashFindings(
         { ...actor, cwd, tool_input: { ...args, command } },
         scoped,
-      );
-      const adjustedBash = rawBash.map((item) =>
-        project.lock === LOCK.off &&
-        role === ROLE.implementer &&
-        item.rule === "harness-write-mode" &&
-        isStaticPrelockGenerator(command)
-          ? { ...item, gated: true }
-          : item,
       );
       const patches = shellPatches(command).flatMap((patch) =>
         patchFindings(patch, cwd, actor, scoped, root, policy, home),
@@ -2699,7 +2653,7 @@ export const antigravityPreTool = (
       });
       const verdict = decide(
         [
-          ...adjustedBash,
+          ...bash,
           ...patches,
           ...extraWrites,
           ...gitMutations,

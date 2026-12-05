@@ -537,7 +537,7 @@ WebDriver가 아니라 Rust에서 `tauri::test` 목 런타임으로 만든다. T
 | 규칙 | 내용 |
 |---|---|
 | 기준 환경 | 태그를 고정한 Playwright 컨테이너(linux/arm64). 로컬은 arm64 컨테이너, CI는 Linux arm64 러너에서 같은 이미지 태그. 같은 컨테이너는 두 번 모두 바이트까지 같았고, 호스트 macOS와는 글꼴부터 달랐다 (R-15 2.5) |
-| 기준 갱신 | 컨테이너 안에서만(`just visual-update`). 호스트에서 만든 `-darwin` 기준 파일이 있으면 xtask가 실패시킨다. 갱신은 사용자 서명 커밋으로만 들어간다 |
+| 기준 갱신 | 컨테이너 안에서만(`just visual-update`). 호스트에서 만든 `-darwin` 기준 파일이 있으면 xtask가 실패시킨다. 갱신은 독립 리뷰 뒤 메인 병합으로만 들어간다 (ADR 0210) |
 | 입력 고정 | 저장소에 묶은 웹 글꼴만 사용(시스템 글꼴 금지), 애니메이션·캐럿 끄기, 고정 시계, 고정 난수, 이야기마다 라이트·다크 |
 | 실제 WKWebView 스크린샷 | 밤 macOS 작업에서 보관만 하고 비교하지 않는다 |
 
@@ -633,7 +633,7 @@ E2E는 밤 macOS의 연기 테스트 3~5개뿐이다. WebdriverIO `@wdio/tauri-s
 | 디자인 | `design/` |
 | 기타 | `.gitignore` (`.claude/worktrees/` 항목은 사람이 처음에 넣어 둔다) |
 
-수정이 필요하면 에이전트는 작업을 멈추고 사람에게 이유를 보고한다 (8장).
+보호 파일 변경은 독립 리뷰(적대적 리뷰·비판)를 거친 뒤 메인 봇(stock copilot, 주인 위임)이 커밋·병합으로 받는다. 사용자 서명 커밋은 요구하지 않는다. 구현 담당은 작업에 필요한 보호 파일만 바꾸고, 바꾼 파일과 이유를 보고서에 적는다. 생성물(`hashes.json`, `.codex/config.toml`, `.agents/hooks.json`, `lock-fragment.json`)은 정해진 스크립트의 쓰기 모드로만 다시 만든다. 기존 테스트 변경은 7.7의 승인 묶음으로만 들어간다 (ADR 0210).
 
 ### 7.2 보호 경로를 막는 겹
 
@@ -644,7 +644,7 @@ E2E는 밤 macOS의 연기 테스트 3~5개뿐이다. WebdriverIO `@wdio/tauri-s
 | ① 권한 `deny` 규칙 `Edit(/경로)` | Edit/Write/NotebookEdit, Claude Code가 아는 셸 파일 명령, 리다이렉트 대상. 이 규칙은 샌드박스 `denyWrite`에 자동으로 합쳐진다 | 스크립트가 직접 여는 파일 |
 | ② `PreToolUse` 편집 훅 | 역할별 허용 목록(7.3). 경로를 실제 경로로 풀어 작업 사본 밖과 심볼릭 링크를 거른다 | 셸 안의 간접 쓰기 |
 | ③ 엄격 샌드박스 | Bash와 그 자식 프로세스의 쓰기. `sandbox.enabled`, `failIfUnavailable: true`(샌드박스를 못 띄우면 실행하지 않음), `allowUnsandboxedCommands: false`(샌드박스 밖 재실행 요청 차단). `denyWrite`에는 Edit으로는 허용하되 셸로는 막을 경로(의존성 목록 파일)와 루트 패턴을 둔다. 잠금 파일은 `cargo`와 `pnpm`이 셸에서 쓰므로 `denyWrite`에 넣지 않는다 | 내장 파일 도구(①②가 맡음), 훅·MCP 프로세스, **목록에 없는 새 경로** |
-| ④ CI (사후 탐지) | 푸시된 커밋 중 기준 커밋의 `harness/agent-writable.txt` 밖 경로를 바꾼 것에 사용자 서명이 없으면 실패하고 알린다 (7.6). 푸시를 막지는 않는다 | 커밋 전 작업 사본 상태, 이미 푸시된 변경 |
+| ④ CI (사후 탐지) | 서명 검사(`signatures.yml`)는 잠금 시점이 비어 있어 꺼져 있다(켜지 않기로 함, ADR 0210). 보호 경로 변경은 독립 리뷰·메인 병합과 해시·설정 일치 검사, `test-diff`, 워크플로 정책 검사가 본다 (7.6) | 커밋 전 작업 사본 상태, 이미 푸시된 변경 |
 
 방어의 중심은 로컬 겹(①②③)이다. ④는 로컬 겹이 뚫린 것을 뒤늦게 알아내는 수단이다.
 
@@ -687,6 +687,7 @@ E2E는 밤 macOS의 연기 테스트 3~5개뿐이다. WebdriverIO `@wdio/tauri-s
 | 이력 조작 | `update-ref`, `replace`, `filter-branch`, `filter-repo`, `rebase`, `reset --hard`, `git fetch --refmap`, `git remote` 변경 하위 명령(`set-url`, `add`, `rename`, `remove` 등), 원격 추적 브랜치 삭제(`git branch -D -r`), 서브에이전트 브랜치 개명·복사(`git branch -m/-M/-c/-C`)·원격 접두사/기준 브랜치 가리기 생성·`git worktree` 변경(`list` 외)·`git tag` 변경(조회 외), 기준 브랜치 `git branch -m/--move` |
 | Rust 검사 끄기 | `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `RUSTDOCFLAGS`, `CLIPPY_CONF_DIR`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER` 설정, `--cap-lints`, `cargo clippy -- -A` (R-09 Q2) |
 | 파일 속성 | `chmod`, `chflags`, `xattr` |
+| 하네스 쓰기 모드 | 리뷰어·비판자·정의 밖 서브에이전트의 `harness/claude-hooks/hashes.mjs`·`harness/sandbox/fragment.mjs`·`harness/codex-hooks/config.mjs`·`harness/antigravity-hooks/config.mjs` 쓰기 모드(`--write`, `--locked-settings`). 메인·구현 담당은 잠금 off면 경고만 한다 (ADR 0210) |
 | 기타 | 중첩 `claude` 실행, `dangerouslyDisableSandbox`, 서브에이전트의 임의 `git push`(구현 담당의 자기 작업 브랜치 `git push origin <현재 브랜치>` 1종만 허용, `master`·`main`·`merge/*`·강제·refspec·옵션 전부 거부) |
 
 `SubagentStop`의 주의점 (R-10 Q10):
@@ -717,9 +718,9 @@ Antigravity 세션에는 Codex·Claude 세션 훅이 직접 실행되지 않으�
 
 | 영역 | 강제 장치 | 범위와 조건 |
 |---|---|---|
-| 세션 중 보호 경로 쓰기·금지 셸 차단 | `.agents/hooks.json` `PreToolUse` (`harness/antigravity-hooks/`) | `.agents` 폴더·`.agents/hooks.json`·하위 `.agents/**`·`GEMINI.md`·`.claude/settings.local.json`·`.cargo/config*`·`.git/**`·`docs/progress.md`·`docs/tasks.md`·쓰기 도구의 모든 경로 키·`rm`/`mv`/`git rm`/`git mv`/`git checkout`/`git switch`/`git restore`/`git stash`/`git clean`(git pathspec 매직 `:/`, `:(top)` 포함)·아카이브 해제(`tar -x`/`bsdtar`/`cpio -i`/`pax -r`/`unzip`)·`sqlite3` 셸 메타 명령·`git grep -O`·`trap` 중첩 셸·심볼릭 링크·`..`·작업 사본 밖 쓰기(홈 설정·셸 프로필·Antigravity 앱 설정·상대 경로 우회 포함)·금지 셸(`--no-verify`, `LEFTHOOK=0`, `RUSTFLAGS`, `GIT_SSH*`, `git remote set-url`, `git fetch --refmap`, `git branch -D -r`, 자기 작업 브랜치 `origin <현재 브랜치>` 외 모든 `git push` 등)을 즉시 거부. `harness/agent-writable.txt` 밖 보호 경로(`justfile`, `harness/**`, 추적된 ADR 등)는 `lock.txt = on`에서 거부 |
+| 세션 중 보호 경로 쓰기·금지 셸 차단 | `.agents/hooks.json` `PreToolUse` (`harness/antigravity-hooks/`) | `.agents` 폴더·`.agents/hooks.json`·하위 `.agents/**`·`GEMINI.md`·`.claude/settings.local.json`·`.cargo/config*`·`.git/**`·`docs/progress.md`·`docs/tasks.md`·쓰기 도구의 모든 경로 키·`rm`/`mv`/`git rm`/`git mv`/`git checkout`/`git switch`/`git restore`/`git stash`/`git clean`(git pathspec 매직 `:/`, `:(top)` 포함)·아카이브 해제(`tar -x`/`bsdtar`/`cpio -i`/`pax -r`/`unzip`)·`sqlite3` 셸 메타 명령·`git grep -O`·`trap` 중첩 셸·심볼릭 링크·`..`·작업 사본 밖 쓰기(홈 설정·셸 프로필·Antigravity 앱 설정·상대 경로 우회 포함)·금지 셸(`--no-verify`, `LEFTHOOK=0`, `RUSTFLAGS`, `GIT_SSH*`, `git remote set-url`, `git fetch --refmap`, `git branch -D -r`, 자기 작업 브랜치 `origin <현재 브랜치>` 외 모든 `git push` 등)을 즉시 거부. `harness/agent-writable.txt` 밖 보호 경로(`justfile`, `harness/**`, 추적된 ADR 등)와 하네스 쓰기 모드는 `lock.txt = on`에서 거부(잠금은 켜지 않는다, ADR 0210). 리뷰어·비판자의 하네스 쓰기 모드는 잠금과 관계없이 거부 |
 | 세션 중 홈 설정·메모리·자격 증명 읽기 차단 | `.agents/hooks.json` `PreToolUse` (`policy.mjs`) | `policy.json` `denyRead` + `rules.json` `protectedHome` + `~/.gemini`·`~/.antigravity`·`~/Library/Application Support/Antigravity`·셸 기록·작업 사본 밖 `MEMORY.md`·홈 루트 및 상위 폴더(`/`, `/Users` 등)·홈 이름/하위 와일드카드(`/Users/user*/...`, `~/.s?h/...`, `~/.local/st*/...`)·동적 읽기 인자(`~/$x`, `$HOME/$x`, `$'...'`, `$PWD/..`, `$(...)`, 동적 `<` 리다이렉션)·`~user`·`security` 키체인 도구를 `read_file`·탐색 별칭·셸 인자(`key=value`, `export`, `-d@path` 포함)·`<` 리다이렉션·심볼릭 링크(끊긴 링크·루프 포함)에서 차단 |
-| Antigravity 구현 담당·리뷰·비판 역할 구분과 위임 통제 | `.agents/hooks.json` `PreToolUse` + `Stop` | 호스트 `process.cwd()`로 작업 사본을 고정하고, 분리 작업 사본 + `gemini-4-neon-xhigh` + 비-`master`/`main`/`merge/*`/`review/*`/`critic/*`/`t3/*` 브랜치 + 비-`t3-*` 작업 사본 + 비-`thread:delegated-task:*` 스레드를 모두 만족할 때만 `ROLE.implementer`를 부여한다(하나라도 미충족 시 `ROLE.reviewer`로 닫힘). 구현 담당에게만 자기 브랜치 `git push origin <현재 브랜치>`(`/usr/bin/git` 포함, 옵션·refspec `:`·`+` 없음), `git merge --ff-only origin/<현재 브랜치>`(`/usr/bin/git` 포함, `--ff-only` 한 옵션·같은 브랜치 `origin/` 추적 참조만, 전역 옵션·다른 플래그·다른 브랜치·`master`·동명 로컬 브랜치/태그 가리기 불가), `git merge --no-ff --no-edit origin/master`(분리 작업 사본·전역 옵션 없음·`--no-ff` 필수·동명 가리기 불가), `mcp_t3-code_delegate_task`(`isolation=worktree`, `claudeAgent`/`claude-opus-5-5`/`review` 또는 `antigravity`/`gemini-4-neon`/`review\|research`/`thought_level=high`, 주 작업 트리 `agent-rules.json` 기반 구현자 보고서 표식 차단 + `review` 역할의 현재 브랜치·기준/대상 `HEAD` SHA·조상 이력 검증)를 허용한다. 리뷰어·비판자·하위 스레드·주 작업 트리 세션은 편집·추적 파일 셸 쓰기·변경형 git(`format-patch` 포함)·`git push`·모든 `delegate_task`를 차단한다(H-58 임시 폴더 `rm -xrf target`/`.rv-*` 정리 허용 및 대소문자 별칭 차단 포함). `Stop`은 `continuationActive`만으로 우회되지 않으며 추적 파일 변경 잔류·미커밋 변경·`lefthook` 미설치·`git status` 실패 시 `continue`를 반환(상한 8회) |
+| Antigravity 구현 담당·리뷰·비판 역할 구분과 위임 통제 | `.agents/hooks.json` `PreToolUse` + `Stop` | 호스트가 준 훅 입력 `cwd`가 같은 저장소의 등록된 작업 사본 안이면 그 작업 사본으로, 아니면 호스트 `process.cwd()`로 작업 사본을 고정하고(여러 작업 공간이 열린 세션에서 첫 작업 공간의 훅이 다른 Orca 작업 사본의 도구 호출을 판정하는 경우, ADR 0210), 분리 작업 사본 + `gemini-4-neon-high` 또는 `gemini-4-neon-xhigh` + 비-`master`/`main`/`merge/*`/`review/*`/`critic/*`/`t3/*` 브랜치 + 비-`t3-*` 작업 사본 + 비-`thread:delegated-task:*` 스레드를 모두 만족할 때만 `ROLE.implementer`를 부여한다(하나라도 미충족 시 `ROLE.reviewer`로 닫힘). 구현 담당에게만 자기 브랜치 `git push origin <현재 브랜치>`(`/usr/bin/git` 포함, 옵션·refspec `:`·`+` 없음), `git merge --ff-only origin/<현재 브랜치>`(`/usr/bin/git` 포함, `--ff-only` 한 옵션·같은 브랜치 `origin/` 추적 참조만, 전역 옵션·다른 플래그·다른 브랜치·`master`·동명 로컬 브랜치/태그 가리기 불가), `git merge --no-ff --no-edit origin/master`(분리 작업 사본·전역 옵션 없음·`--no-ff` 필수·동명 가리기 불가), `mcp_t3-code_delegate_task`(`isolation=worktree`, `claudeAgent`/`claude-opus-5-5`/`review` 또는 `antigravity`/`gemini-4-neon`/`review\|research`/`thought_level=high`, 주 작업 트리 `agent-rules.json` 기반 구현자 보고서 표식 차단 + `review` 역할의 현재 브랜치·기준/대상 `HEAD` SHA·조상 이력 검증)를 허용한다. 리뷰어·비판자·하위 스레드·주 작업 트리 세션은 편집·추적 파일 셸 쓰기·변경형 git(`format-patch` 포함)·`git push`·모든 `delegate_task`를 차단한다(H-58 임시 폴더 `rm -xrf target`/`.rv-*` 정리 허용 및 대소문자 별칭 차단 포함). `Stop`은 `continuationActive`만으로 우회되지 않으며 추적 파일 변경 잔류·미커밋 변경·`lefthook` 미설치·`git status` 실패 시 `continue`를 반환(상한 8회) |
 | 실제 주문·토스 API 호출 명령 차단 | `.agents/hooks.json` `PreToolUse` | `toss-smoke`·`broker-toss-trade`·`src-tauri`(단독 `--bin gen-bindings` 제외) 실행(`cargo r`, `-p<pkg>`, `-p=<pkg>`, `@version` pkgid, `-C`, `--manifest-path`, 동적 패키지 지정, crate 폴더 내부 실행 포함), `tauri dev`, `TOSS_*` 환경 변수, `open` 실행 명령, `git ls-remote`/`git clone`/`git fetch`의 토스 호스트 연결, `rsync` 원격 전송, `curl`/`wget` 붙여쓰기·묶음 우회 플래그(`-sn`, `-K...`, `-x...`, `-i...`), HTTP·원격 네트워크 클라이언트의 `tossinvest.com` 및 `allowedDomains`·루프백 밖 연결(정수 IP 포함 닫힌 실패)을 차단 |
 | 닫힌 실패·동등성·무결성 | `.agents/hooks.json` 래퍼 + `hashes.json` + `parity.test.mjs` | 병합 후 주 작업 트리(`--git-common-dir`)의 `dispatch.mjs`를 우선 실행. CLI 이벤트 인자를 우선 검증(불일치 거부)하며 Git·Node·JSON·미지 도구 오류 시 `PreToolUse`는 `deny`, `Stop`은 `continue`. `lastUserInput` 대화 본문은 판정에 섞지 않고 도구 이름·인자만 검사. Claude `bash-cases.json`·`edit-cases.json` 전체 거부 코퍼스와의 동등성 테스트 및 `.agents/`·`harness/antigravity-hooks/` 해시 보호 |
 | 커밋·푸시·원격 CI·위임 통제 | 로컬 `lefthook`, `just push-check`(`xtask push-check`), `just check-full`, GitHub Actions CI, 메인 `guard-orchestration.mjs` | 변경분 검사·전체 승격·`test-diff`·서명 사후 탐지·독립 리뷰·비판과 대상 스냅숏 전후 비교. 컨테이너 런타임(`docker`, `DOCKER_HOST`, 고정 경로 및 `~/.colima`/`~/.docker`/`~/.orbstack`/`~/.rd` 소켓·바이너리)이 모두 없는 기기의 단일 작업 브랜치(`master`·`main`·`merge/*`·`review/*`·`critic/*`·`t3/*` 제외) 푸시에 한해 `push-check`가 `check-fast`(하네스·문서·`justfile`·`xtask` 변경은 전체 `just check` 승격)를 실행하며, `master`·`main`·`merge/*` 푸시 및 컨테이너 런타임이 있는 환경은 모두 `check-full`을 유지하고 전체·시각·변이 검사는 원격 CI와 메인 병합 검사가 맡는다 |
@@ -780,7 +781,9 @@ native SubagentStart/SubagentStop은 호환·회귀용 어댑터다. 현재 T3 �
 
 ### 7.6 사람 승인의 위조 방지
 
-보호 경로 변경의 승인 표시는 사용자 서명이다. 에이전트가 커밋 메시지에 "승인됨"을 써도 아무 효력이 없다.
+> **2026-12-05 바뀜 (ADR 0210)**: 커밋 서명은 켜지 않는다(주인 결정). 보호 경로 변경과 기존 테스트 변경은 독립 리뷰를 거친 뒤 메인 봇(stock copilot, 주인 위임)이 커밋·병합으로 받고, 기존 테스트 변경은 7.7의 승인 묶음으로만 들어간다. 아래 서명 장치(`signatures.yml`, `harness/ci/signatures/`, 빈 `lock-point.txt`, 빈 `harness/allowed_signers`)는 꺼진 채로 남겨 두며, 다시 켜려면 새 ADR이 필요하다. 아래 표는 서명을 켰을 때의 설계다.
+
+보호 경로 변경의 승인 표시는 독립 리뷰 기록과 메인 병합이다. 에이전트가 커밋 메시지에 "승인됨"을 써도 아무 효력이 없다.
 
 | 구성 | 내용 |
 |---|---|
@@ -795,7 +798,7 @@ native SubagentStart/SubagentStop은 호환·회귀용 어댑터다. 현재 T3 �
 남는 빈틈:
 
 - 의존성 목록 파일(`Cargo.toml`, `package.json`)에서 "의존성 절만 바뀌었는지" 검사는 기준 커밋의 xtask를 빌드해 돌린다(H-26에서 만들었다. `xtask manifest-changes`).
-- 원격에서 푸시 자체를 막는 수단이 없다. 서명 없는 보호 경로 변경이 `main`에 들어갈 수 있고, CI가 실패로 알린 뒤 사람이 되돌린다.
+- 원격에서 푸시 자체를 막는 수단이 없다. 리뷰를 거치지 않은 보호 경로 변경이 `master`에 들어가는 것은 메인의 병합 절차(workflow 2장)와 해시·설정 일치·`test-diff`·워크플로 정책 검사가 막는다.
 - CI가 생기기 전(H-26 이전)에는 ④겹이 없다. 로컬 겹(H-20)만으로 운용한다.
 
 ### 7.7 기존 테스트 삭제·약화 검출
@@ -807,7 +810,7 @@ native SubagentStart/SubagentStop은 호환·회귀용 어댑터다. 현재 T3 �
 | 기존 테스트 함수의 삭제·변경 | `xtask test-diff`가 기준 커밋 대비 기존 테스트 함수(Rust `#[test]`, TS 테스트 블록)의 삭제와 본문 변경을 뽑는다. 하나라도 있으면 실패한다. 새 테스트 추가는 허용한다 | Codex Stop, 커밋 훅, CI |
 | 제품 기능과 함께 지운 테스트(은퇴) | 승인 묶음의 `[[retire]]` 항목(정확한 `removed` 지적, 테스트가 기대던 제품 심볼 `<경로>.rs::<이름>`, 자리표시가 아닌 사유)만 삭제를 승인한다. 도구가 기준 커밋에서 그 테스트 본문이 심볼을 참조했고(테스트 본문에 없으면, 같은 지원 범위(통합 테스트 파일 전체, crate 안이면 테스트가 처음 나오는 모듈)의 같은 파일에 하나로만 정의된 테스트 도우미 `fn`을 본문의 맨 이름 호출에서 전이적으로 따라가 그 도우미 본문이 참조했고, 심볼에 닿는 모든 도우미 사슬의 도우미가 병합 머리에서 지워졌고 지운 도우미와 이름만 다른 같은 서명·본문의 정의가 새로 없고 그 항목에 `confirm`이 있으면 인정한다. 이름이 범위 안의 다른 정의·`use` 이름(글롭이 섞인 묶음 `use`의 명시 이름 포함)·테스트와 겹치는 도우미, 본문 안 지역 `fn`·블록 `use`가 가린 이름(블록 `use`가 글롭이면 그 본문 전체), 다른 파일·crate·testkit의 함수, 제품 모듈의 함수, 매크로 안에서 정의된 도우미, 표준 매크로(`assert_eq!` 등)가 아닌 매크로 인자 안 호출은 따라가지 않는다) 그 파일에 제품 정의가 있었는지, 병합 머리의 제품 코드(테스트 밖)에 그 이름이 식별자로 하나도 남지 않았는지 확인한다. 테스트 밖 `mod` 선언이 하나라도 있는 파일은 제품 파일로 본다. 함수 본문 안의 `mod` 선언도 선언으로 센다. 기준 정의와 이름만 다르고 서명·본문 토큰이 같은 정의(바깥 속성·문서 주석·가시성은 비교에서 뺀다)가 병합 머리 제품 코드에 새로 있으면 거부한다. 묶음에 적지 않았더라도, 기준 테스트가 참조한 이름 가운데 기준 제품 코드에 한 번만 정의되고 정의 파일에서만 쓰이던 정의가 병합 머리에 남거나 같은 본문으로 이름만 바꿔 남으면 거부한다. `crates/testkit`은 테스트 코드로 보고 판정에서 빼고, 다른 제품 파일도 쓰는 공용 정의와 `crates/testkit-ports` 등 다른 testkit 계열 crate의 정의는 남아도 거부하지 않는다. 도우미를 거쳐서만 참조한, 병합 머리에서 지운 제품 정의는 `도우미 경유: <이름>(도우미 a → b, c)` 줄로 거친 모든 사슬을 드러낸다. 이 "은퇴 확인" 목록은 `draft --retire`가 출력하고 `[[retire]]` 항목의 `confirm` 필드에 적으며(적힌 목록이 실제와 다르면 거부), `test-diff-bundle check`와 커밋 훅·CI의 묶음 검사도 은퇴 항목별로 출력한다. 이 출력과, 이름과 본문을 함께 바꿔 옮긴 정의처럼 도구가 못 막는 경우는 묶음을 승인하는 사람이 본다. 매크로 생성·재수출·다른 파일의 같은 이름 정의·테스트 쪽 같은 이름 정의·식별자 합성 매크로(별칭으로 가져온 `paste`·`concat_idents` 포함)·`#[path]` 속성(함수 본문 안 포함)·제품 코드의 항목·문장·식 위치 매크로(식 위치의 `parse_quote`·`quote`·`quote_spanned` 인용 매크로는 저장소에 같은 이름의 `macro_rules!`가 없을 때만 뺀다)와 `macro_rules!` 본문 안의 `mod` 키워드나 `#[path]`, `macro_rules!` 본문의 메타변수 속성(`#[$…]`)처럼 애매하면 거부한다. `not-listed`는 은퇴한 테스트만, `count-decreased`는 은퇴 수 이하만, `support-removed`는 그 지원 코드가 있던 파일(통합 테스트) 또는 모듈의 기준 커밋 테스트가 모두 은퇴 승인됐을 때 함께 해소하고, 은퇴하지 않는 테스트가 남은 모듈이면 `[[retire_support]]` 항목(그 지원 코드가 기대던 제품 심볼과 사유)으로 테스트 은퇴와 같은 검증을 거쳐야 한다. `use` 줄은 사라진 이름이 모두 은퇴 심볼일 때만이고, 그 줄을 대신하는 새 `use` 줄의 가림은 옛 줄에 남은 이름만 같은 경로로 다시 가져오고 새 이름이 다른 항목을 가리지 않을 때만(하위 모듈이 있는 모듈은 새 이름을 가져오지 않을 때만) 함께 해소한다. 은퇴 대상이 아닌 삭제, 가림, 미도달, 단언 삭제는 계속 거부한다 (ADR 0205) | 커밋 훅, CI |
 | 테스트 수 감소 | `cargo nextest list`와 `vitest list`의 개수를 기준 커밋과 비교. 은퇴 승인된 테스트 수만큼의 감소만 승인 묶음으로 해소한다 | 같음 |
-| 승인된 변경 | 테스트 준비·승인 단언 변경은 메인이 원격 master의 단일 부모 직접 커밋으로 남긴 정확한 전·후 파일 해시와 지적 목록이 일치하는 `harness/test-diff/approvals.toml` 행(단언 구조 보존) 또는 해당 병합 구간 1회 한정 승인 묶음(`harness/test-diff/bundles/<작업 ID>.toml`, 병합 트레일러 대조, H-62)으로만 `test-diff` 예외를 받는다. 사용자 서명 검사는 별도로 유지한다 (workflow 2.9, 7.6) | 커밋 훅, CI |
+| 승인된 변경 | 테스트 준비·승인 단언 변경은 메인이 원격 master의 단일 부모 직접 커밋으로 남긴 정확한 전·후 파일 해시와 지적 목록이 일치하는 `harness/test-diff/approvals.toml` 행(단언 구조 보존) 또는 해당 병합 구간 1회 한정 승인 묶음(`harness/test-diff/bundles/<작업 ID>.toml`, 병합 트레일러 대조, H-62)으로만 `test-diff` 예외를 받는다. 승인 묶음은 메인이 독립 리뷰 뒤 만들며 사용자 서명은 요구하지 않는다 (workflow 2.9, ADR 0210) | 커밋 훅, CI |
 | 구현을 베낀 테스트 | 변이 테스트로 드러난다(베낀 테스트는 변이를 죽이지 못한다). 테스트 입력 리터럴을 구현에서 다시 쓰는지 찾는 xtask 검사는 효과가 확인되지 않아 두지 않는다 | `just check-full`, 리뷰 |
 
 커밋·병합 커밋 훅은 `commit-base`가 선택한 40자리 커밋을 선택된 전체 또는 fast 검사에 전달한다. 기본 기준 참조는 로컬 `refs/heads/master`이며, 로컬 `refs/heads/master`가 `refs/remotes/origin/master`의 엄격한 조상일 때만(갈라지거나 로컬이 앞설 때는 제외) `refs/remotes/origin/master`를 기준 참조로 삼는다. 평소에는 `merge-base HEAD <기준 참조>`다. 이름 있는 현재 작업 브랜치가 `master`가 아닐 때 다음 두 경로에서만 기준 참조 끝을 쓴다.
@@ -829,7 +832,7 @@ Git 2.38 이상이 자동 트리 조건의 최소 요구다. 로컬과 CI가 같
 
 1. 에이전트는 우회하지 않고 멈춘다. 보고 첫 줄은 "막힘:"이다.
 2. 어떤 규칙이 어떤 코드를 막는지, 대안이 왜 안 되는지 보고한다.
-3. 사람이 규칙을 바꾸기로 하면 ADR을 쓰고 보호 파일을 직접 수정해 서명 커밋으로 넣는다.
+3. 규칙을 바꾸기로 하면(사람 결정 또는 주인 위임을 받은 메인 결정) ADR을 쓰고, 구현 담당이 보호 파일을 고친다. 독립 리뷰를 거친 뒤 메인이 커밋·병합으로 받는다. 서명 커밋은 쓰지 않는다 (ADR 0210).
 4. 바꾼 규칙에 위반 예제를 추가하거나 고친다 (6.8).
 
 리뷰에서 같은 종류의 지적이 두 번 나오면 9장 항목을 도구 규칙으로 옮길 수 있는지 검토한다.

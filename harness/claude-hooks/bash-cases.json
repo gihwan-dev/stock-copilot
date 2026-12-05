@@ -4605,18 +4605,18 @@
   },
   {
     "command": "node harness/claude-hooks/hashes.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
     "command": "node ./harness/claude-hooks/hashes.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"],
     "role": "implementer"
   },
   {
     "command": "node /Users/x/repo/harness/claude-hooks/hashes.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
@@ -4625,13 +4625,60 @@
     "rules": []
   },
   {
+    "command": "node harness/codex-hooks/config.mjs --write",
+    "decision": "warn",
+    "rules": ["harness-write-mode"]
+  },
+  {
+    "command": "node harness/codex-hooks/config.mjs",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "node harness/antigravity-hooks/config.mjs --write",
+    "decision": "deny",
+    "rules": ["harness-write-mode"],
+    "role": "adversarial-reviewer"
+  },
+  {
+    "command": "node harness/antigravity-hooks/config.mjs --write",
+    "decision": "warn",
+    "rules": ["harness-write-mode"],
+    "role": "implementer"
+  },
+  {
+    "command": "node harness/claude-hooks/hashes.mjs --write",
+    "decision": "deny",
+    "rules": ["harness-write-mode"],
+    "role": "adversarial-reviewer"
+  },
+  {
     "command": "node harness/sandbox/fragment.mjs --write",
     "decision": "deny",
-    "rules": ["harness-write-mode"]
+    "rules": ["harness-write-mode"],
+    "role": "review-critic"
+  },
+  {
+    "command": "node harness/claude-hooks/hashes.mjs --write",
+    "decision": "deny",
+    "rules": ["harness-write-mode"],
+    "lock": "on"
   },
   {
     "command": "node harness/sandbox/fragment.mjs --locked-settings",
     "decision": "deny",
+    "rules": ["harness-write-mode"],
+    "role": "implementer",
+    "lock": "on"
+  },
+  {
+    "command": "node harness/sandbox/fragment.mjs --write",
+    "decision": "warn",
+    "rules": ["harness-write-mode"]
+  },
+  {
+    "command": "node harness/sandbox/fragment.mjs --locked-settings",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
@@ -4646,7 +4693,7 @@
   },
   {
     "command": "node harness/sandbox/fragment.mjs \"$MODE\"",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
@@ -4745,42 +4792,42 @@
   },
   {
     "command": "node harness/claude-hooks/../claude-hooks/hashes.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
     "command": "cd harness/claude-hooks && node hashes.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
     "command": "cd harness && node claude-hooks/hashes.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
     "command": "node -r ./x.cjs harness/claude-hooks/hashes.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
     "command": "node --require ./x.cjs harness/sandbox/fragment.mjs --locked-settings",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
     "command": "node --import ./x.mjs harness/sandbox/fragment.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
     "command": "node -- harness/claude-hooks/hashes.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
     "command": "node --conditions dev harness/claude-hooks/hashes.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
@@ -4795,42 +4842,42 @@
   },
   {
     "command": "node --loader ./x.mjs harness/claude-hooks/hashes.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
     "command": "node --experimental-loader ./x.mjs harness/claude-hooks/hashes.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
     "command": "node -e 1 harness/claude-hooks/hashes.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
     "command": "node --eval 1 harness/claude-hooks/hashes.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
     "command": "node -p 1 harness/claude-hooks/hashes.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
     "command": "node --print 1 harness/claude-hooks/hashes.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
     "command": "node -C dev harness/claude-hooks/hashes.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {
     "command": "node --env-file .env.probe harness/claude-hooks/hashes.mjs --write",
-    "decision": "deny",
+    "decision": "warn",
     "rules": ["harness-write-mode"]
   },
   {

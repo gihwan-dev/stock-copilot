@@ -77,7 +77,7 @@ test("dispatchEvent handles PreToolUse PostToolUse Stop and records audit", () =
     {
       hookEventName: "PreToolUse",
       cwd: f.worktree,
-      modelName: "gemini-4-neon-high",
+      modelName: "gemini-4-neon-medium",
       toolCall: {
         id: "audit-2",
         name: "edit_file",
@@ -107,7 +107,7 @@ test("dispatchEvent handles PreToolUse PostToolUse Stop and records audit", () =
     {
       hookEventName: "Stop",
       cwd: f.worktree,
-      modelName: "gemini-4-neon-high",
+      modelName: "gemini-4-neon-medium",
       terminationReason: "NO_TOOL_CALL",
       fullyIdle: true,
       continuationActive: false,
@@ -122,7 +122,7 @@ test("dispatchEvent handles PreToolUse PostToolUse Stop and records audit", () =
     {
       hookEventName: "Stop",
       cwd: f.worktree,
-      modelName: "gemini-4-neon-high",
+      modelName: "gemini-4-neon-medium",
       terminationReason: "NO_TOOL_CALL",
       fullyIdle: true,
       continuationActive: false,
@@ -178,7 +178,7 @@ test("dispatchEvent handles PreToolUse PostToolUse Stop and records audit", () =
     {
       hookEventName: "Stop",
       cwd: f.worktree,
-      modelName: "gemini-4-neon-high",
+      modelName: "gemini-4-neon-medium",
       terminationReason: "NO_TOOL_CALL",
       fullyIdle: true,
       continuationActive: true,
@@ -380,7 +380,7 @@ test("Stop fails closed with continue when real git status fails without injecte
       {
         hookEventName: "Stop",
         cwd: f.worktree,
-        modelName: "gemini-4-neon-high",
+        modelName: "gemini-4-neon-medium",
         terminationReason: "NO_TOOL_CALL",
         fullyIdle: true,
         continuationActive: false,
