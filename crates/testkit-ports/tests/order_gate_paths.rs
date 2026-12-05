@@ -767,4 +767,55 @@ mod tests {
         );
         assert_eq!(failing_store.audit.entries().len(), 0);
     }
+
+    #[test]
+    fn us_buy_recheck_leaves_hours_and_principles_unknown_whether_or_not_order_rates_arrive() {
+        let gate_master = us_master();
+        for fault in [Fault::Clean, Fault::OrderFxRates] {
+            let ports = ports(&gate_master, fault, QuoteTime::Stamped);
+            let outcome = recheck(&ports, &intent(&gate_master, OrderSide::Buy), &gate_master)
+                .expect("재검사");
+            let IntentRecheckOutcome::Rejected { report } = outcome else {
+                panic!("{fault:?}: 미국 장 시간과 원칙을 모르면 거부되어야 한다: {outcome:?}");
+            };
+            let expected = [
+                (ValidationCheck::Instrument, CheckResult::Passed),
+                (ValidationCheck::MarketHours, CheckResult::Unknown),
+                (
+                    ValidationCheck::AvailableFundsOrQuantity,
+                    CheckResult::Passed,
+                ),
+                (ValidationCheck::OppositePendingOrder, CheckResult::Passed),
+                (ValidationCheck::BuyWarnings, CheckResult::Passed),
+                (ValidationCheck::Principles, CheckResult::Unknown),
+                (ValidationCheck::OrderPrice, CheckResult::Passed),
+                (ValidationCheck::MarketOrderPermission, CheckResult::Passed),
+                (ValidationCheck::AccountMatch, CheckResult::Passed),
+                (ValidationCheck::PriceObservation, CheckResult::Passed),
+                (ValidationCheck::Expiry, CheckResult::Passed),
+                (ValidationCheck::PriceRange, CheckResult::Passed),
+            ];
+            for (check, result) in expected {
+                assert_eq!(report.result(check), result, "{fault:?}: {check:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn passed_validation_names_the_instrument_from_the_gate_master() {
+        let gate_master = kr_master();
+        let ports = ports(&gate_master, Fault::Clean, QuoteTime::Stamped);
+        let outcome = execute(&ports, &gate_master).expect("검증");
+        let OrderGateOutcome::Passed { collected, .. } = outcome else {
+            panic!("깨끗한 국내 매수 검증은 통과해야 한다: {outcome:?}");
+        };
+        assert_eq!(
+            collected.instrument_name,
+            gate_master
+                .name_fact_for(OrderSide::Buy)
+                .expect("종목 이름")
+        );
+        assert_eq!(collected.observation.price(), price("35000", Currency::Krw));
+        assert_eq!(collected.validated_at, now());
+    }
 }
