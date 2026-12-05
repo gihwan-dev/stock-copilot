@@ -9,14 +9,14 @@ mod tests {
         AccountId, AdjustmentBasis, BrokerAccountNumberInput, BrokerAccountRow, BrokerAccountRows,
         BrokerAccountTypeCode, BuyingPower, CalendarDate, CalendarYear, Candle, CandleObservation,
         CandlePeriod, CandleStatus, CandleTime, CheckResult, ClientOrderId, CommonShare, Currency,
-        DayNumber, DisplayInstrumentName, EstimateContext, EstimateTask, Horizon, HoursPermission,
-        InstrumentId, InvestorProfile, KnownMarket, KoreanMasterDetail, KrOrderPrice,
-        LiquidationTrading, ListingStatus, MarketCalendar, MarketSession, MasterCode,
-        MasterInstrument, MasterInstrumentError, MasterInstrumentFacts, MasterInstrumentRow,
-        MasterSecurityType, Money, MonthNumber, Nanosecond, NumericInput, NxtTrading,
-        OffsetSeconds, Ohlcv, OpenOrderCoverage, OrderFxRates, OrderIntent, OrderSide, OrderTerms,
-        Policy, Portfolio, Price, PriceAdjustment, PriceLimits, PriceLimitsInput, Proposal,
-        ProposalId, ProposalLifetime, ProposalPriceRange, Quantity, Quote, RiskAppetite,
+        DayNumber, DisplayInstrumentName, EstimateContext, EstimateTask, FxPair, FxRate,
+        FxRateKind, FxSource, Horizon, HoursPermission, InstrumentId, InvestorProfile, KnownMarket,
+        KoreanMasterDetail, KrOrderPrice, LiquidationTrading, ListingStatus, MarketCalendar,
+        MarketSession, MasterCode, MasterInstrument, MasterInstrumentError, MasterInstrumentFacts,
+        MasterInstrumentRow, MasterSecurityType, Money, MonthNumber, Nanosecond, NumericInput,
+        NxtTrading, OffsetSeconds, Ohlcv, OpenOrderCoverage, OrderFxRates, OrderIntent, OrderSide,
+        OrderTerms, Policy, Portfolio, Price, PriceAdjustment, PriceLimits, PriceLimitsInput,
+        Proposal, ProposalId, ProposalLifetime, ProposalPriceRange, Quantity, Quote, RiskAppetite,
         SectorAssignments, SectorCatalog, SellableQuantityFact, SessionData, SessionInformation,
         StockWarning, StockWarnings, Symbol, TimeInterval, Timestamp, TradingSuspension,
         UnixSeconds, UsOrderPrice, ValidationCheck, Volatility, WholeOrderQuantity,
@@ -137,6 +137,16 @@ mod tests {
         currency: Currency,
         krx: TradingSuspension,
     ) -> MasterInstrument {
+        named_master(listing, symbol, currency, krx, "테스트 ETF")
+    }
+
+    fn named_master(
+        listing: &str,
+        symbol: &str,
+        currency: Currency,
+        krx: TradingSuspension,
+        name: &str,
+    ) -> MasterInstrument {
         let korean_detail = match currency {
             Currency::Krw => Some(KoreanMasterDetail {
                 liquidation: LiquidationTrading::Regular,
@@ -149,7 +159,7 @@ mod tests {
             listing_market: MasterCode::try_new(listing).expect("시장"),
             symbol: Symbol::try_new(symbol).expect("심볼"),
             instrument_id: InstrumentId::try_new(&format!("id-{symbol}")).expect("ID"),
-            name: DisplayInstrumentName::try_new("테스트 ETF").expect("이름"),
+            name: DisplayInstrumentName::try_new(name).expect("이름"),
             security_type: MasterSecurityType::from_code(MasterCode::try_new("ETF").expect("유형")),
             currency,
             listing_status: ListingStatus::Active,
@@ -194,12 +204,74 @@ mod tests {
         .expect("달력")
     }
 
+    fn us_calendar() -> MarketCalendar {
+        let make_day = |day: u8, start: i64, end: i64| {
+            MarketSession::try_new(
+                date(day),
+                SessionInformation::Us {
+                    day_market: Some(
+                        SessionData::try_new(
+                            TimeInterval::try_new(at_kst(start), at_kst(end)).expect("구간"),
+                            None,
+                        )
+                        .expect("세션"),
+                    ),
+                    pre_market: None,
+                    regular_market: None,
+                    after_market: None,
+                },
+            )
+            .expect("일별")
+        };
+        MarketCalendar::try_new(
+            make_day(1, 1_775_001_600, 1_775_030_400),
+            make_day(2, 1_775_088_000, 1_775_116_800),
+            make_day(3, 1_775_174_400, 1_775_203_200),
+        )
+        .expect("달력")
+    }
+
+    fn usd_krw(text: &str, kind: FxRateKind) -> FxRate {
+        FxRate::parse(
+            &NumericInput::try_new(text).expect("입력"),
+            FxPair::UsdKrw,
+            kind,
+            TimeInterval::try_new(at_kst(NOW_SECONDS - 600), at_kst(NOW_SECONDS + 600))
+                .expect("유효 구간"),
+            FxSource::TossOpenApi,
+        )
+        .expect("환율")
+    }
+
+    fn observed_order_fx_rates() -> OrderFxRates {
+        OrderFxRates::from_broker_fx_result(
+            usd_krw("1400", FxRateKind::Buy),
+            usd_krw("1390", FxRateKind::Mid),
+        )
+    }
+
+    fn us_ports(fault: Fault) -> Ports {
+        ports_with(
+            &us_master(),
+            fault,
+            QuoteTime::Stamped,
+            us_calendar(),
+            observed_order_fx_rates(),
+        )
+    }
+
     fn account() -> AccountId {
         AccountId::new(1001)
     }
 
     fn context(gate_master: &MasterInstrument) -> OrderGatePolicyContext {
-        let sector_master = kr_master();
+        context_with(gate_master, kr_master())
+    }
+
+    fn context_with(
+        gate_master: &MasterInstrument,
+        sector_master: MasterInstrument,
+    ) -> OrderGatePolicyContext {
         let catalog = SectorCatalog::from_response(Vec::new(), now()).expect("카탈로그");
         let assignment =
             sector_assignment_from_compositions(&sector_master, &catalog, &[]).expect("ETF 섹터");
@@ -400,6 +472,22 @@ mod tests {
     }
 
     fn ports(gate_master: &MasterInstrument, fault: Fault, time: QuoteTime) -> Ports {
+        ports_with(
+            gate_master,
+            fault,
+            time,
+            kr_calendar(),
+            OrderFxRates::missing(),
+        )
+    }
+
+    fn ports_with(
+        gate_master: &MasterInstrument,
+        fault: Fault,
+        time: QuoteTime,
+        calendar: MarketCalendar,
+        order_fx_rates: OrderFxRates,
+    ) -> Ports {
         let broker = ScriptedBrokerRead::default();
         let market = ScriptedMarketInfo::default();
         script_account_reads(&broker, gate_master.row().currency, fault);
@@ -409,13 +497,13 @@ mod tests {
             fault,
             Fault::Calendar,
             ReadEndpoint::Calendar,
-            kr_calendar(),
+            calendar,
         ));
         market.script_order_fx_rates().push(reply(
             fault,
             Fault::OrderFxRates,
             ReadEndpoint::OrderFxRates,
-            OrderFxRates::missing(),
+            order_fx_rates,
         ));
         let reports = MemoryValidationReportRepository::default();
         reports.script_append().push(MemoryReply::Memory);
@@ -443,6 +531,21 @@ mod tests {
             &ports.clock,
         );
         block_on(use_case.recheck_intent(order, &context(gate_master)))
+    }
+
+    fn us_recheck(ports: &Ports) -> Result<IntentRecheckOutcome, OrderGateError> {
+        let gate_master = us_master();
+        let use_case = ValidateOrderProposal::new(
+            &ports.broker,
+            &ports.market,
+            &ports.reports,
+            &ports.audit,
+            &ports.clock,
+        );
+        block_on(use_case.recheck_intent(
+            &intent(&gate_master, OrderSide::Buy),
+            &context_with(&gate_master, us_master()),
+        ))
     }
 
     fn volatility(gate_master: &MasterInstrument) -> Volatility {
@@ -769,41 +872,73 @@ mod tests {
     }
 
     #[test]
-    fn us_buy_recheck_leaves_hours_and_principles_unknown_whether_or_not_order_rates_arrive() {
+    fn us_buy_recheck_in_the_day_session_with_order_rates_passes_with_the_dollar_quote() {
         let gate_master = us_master();
-        for fault in [Fault::Clean, Fault::OrderFxRates] {
-            let ports = ports(&gate_master, fault, QuoteTime::Stamped);
-            let outcome = recheck(&ports, &intent(&gate_master, OrderSide::Buy), &gate_master)
-                .expect("재검사");
-            let IntentRecheckOutcome::Rejected { report } = outcome else {
-                panic!("{fault:?}: 미국 장 시간과 원칙을 모르면 거부되어야 한다: {outcome:?}");
-            };
-            let expected = [
-                (ValidationCheck::Instrument, CheckResult::Passed),
-                (ValidationCheck::MarketHours, CheckResult::Unknown),
-                (
-                    ValidationCheck::AvailableFundsOrQuantity,
-                    CheckResult::Passed,
-                ),
-                (ValidationCheck::OppositePendingOrder, CheckResult::Passed),
-                (ValidationCheck::BuyWarnings, CheckResult::Passed),
-                (ValidationCheck::Principles, CheckResult::Unknown),
-                (ValidationCheck::OrderPrice, CheckResult::Passed),
-                (ValidationCheck::MarketOrderPermission, CheckResult::Passed),
-                (ValidationCheck::AccountMatch, CheckResult::Passed),
-                (ValidationCheck::PriceObservation, CheckResult::Passed),
-                (ValidationCheck::Expiry, CheckResult::Passed),
-                (ValidationCheck::PriceRange, CheckResult::Passed),
-            ];
-            for (check, result) in expected {
-                assert_eq!(report.result(check), result, "{fault:?}: {check:?}");
-            }
+        let ports = us_ports(Fault::Clean);
+        let outcome = us_recheck(&ports).expect("재검사");
+        let IntentRecheckOutcome::Passed {
+            checked_at,
+            observation,
+        } = outcome
+        else {
+            panic!("미국 주간 거래 중 환율이 오는 미국 매수 재검사는 통과해야 한다: {outcome:?}");
+        };
+        assert_eq!(checked_at, now());
+        assert_eq!(
+            observation.instrument(),
+            &gate_master.order_instrument().expect("주문 종목")
+        );
+        assert_eq!(observation.price(), price("190", Currency::Usd));
+        assert_eq!(observation.observed_at(), us_now());
+        assert_eq!(
+            ports.market.calls(),
+            vec![
+                MarketInfoCall::Calendar(KnownMarket::Us),
+                MarketInfoCall::OrderFxRates(),
+            ]
+        );
+    }
+
+    #[test]
+    fn us_buy_recheck_in_the_day_session_without_order_rates_rejects_on_unknown_principles() {
+        let ports = us_ports(Fault::OrderFxRates);
+        let outcome = us_recheck(&ports).expect("재검사");
+        let IntentRecheckOutcome::Rejected { report } = outcome else {
+            panic!(
+                "환율 조회가 실패한 미국 매수 재검사는 원칙을 몰라 거부되어야 한다: {outcome:?}"
+            );
+        };
+        let expected = [
+            (ValidationCheck::Instrument, CheckResult::Passed),
+            (ValidationCheck::MarketHours, CheckResult::Passed),
+            (
+                ValidationCheck::AvailableFundsOrQuantity,
+                CheckResult::Passed,
+            ),
+            (ValidationCheck::OppositePendingOrder, CheckResult::Passed),
+            (ValidationCheck::BuyWarnings, CheckResult::Passed),
+            (ValidationCheck::Principles, CheckResult::Unknown),
+            (ValidationCheck::OrderPrice, CheckResult::Passed),
+            (ValidationCheck::MarketOrderPermission, CheckResult::Passed),
+            (ValidationCheck::AccountMatch, CheckResult::Passed),
+            (ValidationCheck::PriceObservation, CheckResult::Passed),
+            (ValidationCheck::Expiry, CheckResult::Passed),
+            (ValidationCheck::PriceRange, CheckResult::Passed),
+        ];
+        for (check, result) in expected {
+            assert_eq!(report.result(check), result, "{check:?}");
         }
     }
 
     #[test]
     fn passed_validation_names_the_instrument_from_the_gate_master() {
-        let gate_master = kr_master();
+        let gate_master = named_master(
+            "KOSPI",
+            "069500",
+            Currency::Krw,
+            TradingSuspension::Clear,
+            "게이트 종목",
+        );
         let ports = ports(&gate_master, Fault::Clean, QuoteTime::Stamped);
         let outcome = execute(&ports, &gate_master).expect("검증");
         let OrderGateOutcome::Passed { collected, .. } = outcome else {
@@ -814,6 +949,12 @@ mod tests {
             gate_master
                 .name_fact_for(OrderSide::Buy)
                 .expect("종목 이름")
+        );
+        assert_ne!(
+            collected.instrument_name,
+            kr_master()
+                .name_fact_for(OrderSide::Buy)
+                .expect("섹터 종목 이름")
         );
         assert_eq!(collected.observation.price(), price("35000", Currency::Krw));
         assert_eq!(collected.validated_at, now());
