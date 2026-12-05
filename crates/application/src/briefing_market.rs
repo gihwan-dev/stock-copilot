@@ -1,24 +1,10 @@
 use crate::{
-    BriefingContext, BriefingContextSource, MarketOverviewToolView, MarketToolReads, OverviewItem,
-    OverviewToolLine, OverviewUnit, SessionStatus, SystemPortError, ValueProvenance,
+    MarketOverviewToolView, OverviewItem, OverviewToolLine, OverviewUnit, SessionStatus,
+    ValueProvenance,
 };
 use domain::{
-    BriefingKind, DisplayPrecision, KnownMarket, Timestamp, UntrustedText, display_number,
-    display_percent,
+    BriefingKind, DisplayPrecision, KnownMarket, UntrustedText, display_number, display_percent,
 };
-use std::fmt::{self, Debug, Formatter};
-
-pub struct MarketBriefingContext<'a, Inner, Market> {
-    pub inner: &'a Inner,
-    pub market: &'a Market,
-}
-
-impl<Inner, Market> Debug for MarketBriefingContext<'_, Inner, Market> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MarketBriefingContext")
-            .finish_non_exhaustive()
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Inclusion {
@@ -134,25 +120,4 @@ pub fn market_briefing_facts(
         .filter(|session| wanted_session(kind, session.market) == Inclusion::Included)
         .filter_map(|session| session_fact(session.market, session.status));
     lines.chain(sessions).collect()
-}
-
-impl<Inner: BriefingContextSource, Market: MarketToolReads> BriefingContextSource
-    for MarketBriefingContext<'_, Inner, Market>
-{
-    async fn context(
-        &self,
-        kind: BriefingKind,
-        now: Timestamp,
-    ) -> Result<BriefingContext, SystemPortError> {
-        let mut context = self.inner.context(kind, now).await?;
-        if kind == BriefingKind::ClosingReview {
-            return Ok(context);
-        }
-        if let Ok(Some(view)) = self.market.market_overview().await {
-            context
-                .code_facts
-                .extend(market_briefing_facts(kind, &view));
-        }
-        Ok(context)
-    }
 }

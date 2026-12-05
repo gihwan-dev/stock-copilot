@@ -35,6 +35,7 @@ const stepMap = {
     "container visual regression",
     "linux check",
     "linux tests without network",
+    "linux coverage without network",
   ],
   "macos-branch": ["branch checkout", "just check"],
   macos: ["just check"],

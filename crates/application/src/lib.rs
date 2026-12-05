@@ -139,6 +139,12 @@ pub trait BrokerRead: Send + Sync {
         &self,
         instrument: &ResolvedOrderInstrument,
     ) -> impl Future<Output = Result<StockWarnings, PortError>> + Send;
+    fn candidate_stock_warnings(
+        &self,
+        instrument: &ResolvedOrderInstrument,
+    ) -> impl Future<Output = Result<StockWarnings, PortError>> + Send {
+        self.stock_warnings(instrument)
+    }
     fn instruments(
         &self,
         market: KnownMarket,
@@ -343,8 +349,8 @@ pub use macro_series::{
 mod ai_request;
 pub use ai_request::{
     AiRunId, AnalysisPrompt, ChatHistory, ChatMessage, ChatRole, CollectionQuery, CollectionTopic,
-    ModelName, ModelSelection, PromptError, ReasoningEffort, RunInput, RunKind, RunPurpose,
-    RunSpec, StoredUserMessage, UserMessageId, Utilization,
+    ModelName, ModelSelection, PromptError, ReasoningEffort, ReplyShape, RunInput, RunKind,
+    RunPurpose, RunSpec, StoredUserMessage, UserMessageId, Utilization,
 };
 
 mod ai_job_record;
@@ -522,10 +528,24 @@ pub use dashboard_research::{
     DashboardCache, DashboardCacheDocument, DashboardCacheKey, DashboardSubject,
     research_dashboard_subject,
 };
+mod briefing_reply;
+pub use briefing_reply::{
+    BriefingReply, BriefingReplyReader, EvidenceCount, EvidenceNumber, EvidenceNumberError,
+    MarketNote, ReplyCause, ReplyConflict, ReplyInstrument, ReplyRejection, check_reply,
+};
+mod briefing_material;
+pub use briefing_material::HoldingsBriefingMaterial;
+mod structured_briefing;
+pub use structured_briefing::{
+    AccountNotice, BriefingEntry, BriefingEvidence, BriefingFiling, BriefingHolding,
+    BriefingMaterial, BriefingMaterialSource, EvidenceCoverage, MarketFigures,
+    RunStructuredBriefing, StructuredBriefing, StructuredBriefingOutcome, StructuredBriefingReport,
+    StructuredBriefingRepository, briefing_entries,
+};
 mod run_full_inspection;
 pub use briefing::{
-    BriefingContext, BriefingContextSource, BriefingFailure, BriefingOutcome, BriefingRecord,
-    BriefingRepository, BriefingRunError, BriefingRunReport, BriefingSource, RunBriefing,
+    BriefingFailure, BriefingOutcome, BriefingRecord, BriefingRepository, BriefingRunError,
+    BriefingSource,
 };
 pub use run_full_inspection::{
     FullInspectionReport, FullInspectionRun, FullInspectionRunError, RunFullInspection,
@@ -625,7 +645,8 @@ pub use news_data_settings::{
 
 mod candidate_discovery;
 pub use candidate_discovery::{
-    DiscoverCandidates, DiscoveryError, DiscoveryList, DiscoveryLists, DiscoveryReport,
+    CandidateEvidence, DiscoverCandidates, DiscoveryError, DiscoveryExtras, DiscoveryList,
+    DiscoveryLists, DiscoveryReport, candidate_grounds,
 };
 mod weekly_review;
 pub use weekly_review::{
@@ -736,14 +757,10 @@ pub use collect_feed::{
     feed_data_source,
 };
 
-mod briefing_change;
-pub use briefing_change::{ClosingChangeBriefingContext, ReceivedPortfolios};
-mod briefing_context;
-pub use briefing_context::HoldingsBriefingContext;
 mod briefing_market;
-pub use briefing_market::{
-    MarketBriefingContext, market_briefing_facts, market_overview_line_fact,
-};
+pub use briefing_market::{market_briefing_facts, market_overview_line_fact};
+mod received_portfolios;
+pub use received_portfolios::ReceivedPortfolios;
 
 mod headline_grouping;
 pub use headline_grouping::{

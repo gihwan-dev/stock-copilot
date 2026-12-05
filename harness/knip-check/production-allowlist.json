@@ -406,6 +406,14 @@
       "reason": "테스트가 직접 검증하는 화면 조각·판정 함수(PR 13). 운영 코드는 같은 파일 안에서만 쓴다"
     },
     {
+      "issue": "exports src/features/briefing/ui/BriefingDigest.tsx DigestHeader",
+      "reason": "테스트가 직접 검증하는 브리핑 화면 조각(브리핑 구조화 PR 15). 운영 코드는 같은 파일 안에서만 쓴다"
+    },
+    {
+      "issue": "exports src/features/briefing/ui/BriefingMarket.tsx MarketFigures",
+      "reason": "테스트가 직접 검증하는 브리핑 화면 조각(브리핑 구조화 PR 15). 운영 코드는 같은 파일 안에서만 쓴다"
+    },
+    {
       "issue": "exports src/features/instruments/model/estimate-runs.ts estimatePhase",
       "reason": "테스트가 직접 검증하는 화면 조각·판정 함수(PR 13). 운영 코드는 같은 파일 안에서만 쓴다"
     },

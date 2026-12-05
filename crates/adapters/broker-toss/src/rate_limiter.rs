@@ -3,6 +3,7 @@ use application::Clock;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use tokio::sync::{Mutex, MutexGuard};
 
@@ -104,10 +105,34 @@ impl Group {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Precedence {
+    Normal,
+    Yielding,
+}
+
+struct Slot {
+    budget: Mutex<Budget>,
+    queued: AtomicU32,
+}
+
+struct Queued<'a>(&'a AtomicU32);
+impl<'a> Queued<'a> {
+    fn enter(count: &'a AtomicU32) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
+    }
+}
+impl Drop for Queued<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 pub(crate) struct RateLimiter {
     clock: Arc<dyn Clock>,
     wait: Arc<dyn RequestWait>,
-    groups: [Mutex<Budget>; 16],
+    groups: [Slot; 16],
 }
 const MAX_CLOCK_NANOS: i128 = 253_402_300_799_999_999_999;
 
@@ -155,17 +180,22 @@ impl Budget {
         }
     }
 }
+fn span(nanos: i128) -> Duration {
+    u64::try_from(nanos.min(86_400_000_000_000))
+        .map_or(Duration::from_hours(24), Duration::from_nanos)
+}
 impl RateLimiter {
     pub(crate) fn new(clock: Arc<dyn Clock>, wait: Arc<dyn RequestWait>) -> Self {
         Self {
             clock,
             wait,
-            groups: Group::ALL.map(|group| {
-                Mutex::new(Budget {
+            groups: Group::ALL.map(|group| Slot {
+                budget: Mutex::new(Budget {
                     limit: group.limit(),
                     last: None,
                     blocked_until: i128::MIN,
-                })
+                }),
+                queued: AtomicU32::new(0),
             }),
         }
     }
@@ -176,6 +206,34 @@ impl RateLimiter {
             .saturating_add(i128::from(*now.nanosecond().as_u32()))
     }
     pub(crate) async fn lock(&self, group: Group) -> MutexGuard<'_, Budget> {
+        let slot = self.slot(group);
+        let _queued = Queued::enter(&slot.queued);
+        slot.budget.lock().await
+    }
+    pub(crate) async fn lock_yielding(&self, group: Group) -> MutexGuard<'_, Budget> {
+        let slot = self.slot(group);
+        loop {
+            match self.claim(slot).await {
+                Ok(budget) => return budget,
+                Err(pause) => self.wait.wait(span(pause)).await,
+            }
+        }
+    }
+    async fn claim<'a>(&self, slot: &'a Slot) -> Result<MutexGuard<'a, Budget>, i128> {
+        let budget = slot.budget.lock().await;
+        let deadline = budget.deadline();
+        let remaining = deadline.saturating_sub(self.now());
+        let contended = slot.queued.load(Ordering::SeqCst) > 0;
+        if deadline > MAX_CLOCK_NANOS || (remaining <= 0 && !contended) {
+            return Ok(budget);
+        }
+        Err(if contended {
+            remaining.max(budget.interval())
+        } else {
+            remaining
+        })
+    }
+    const fn slot(&self, group: Group) -> &Slot {
         let [
             account,
             asset,
@@ -212,8 +270,6 @@ impl RateLimiter {
             Group::OrderHistory => order_history,
             Group::OrderInfo => order_info,
         }
-        .lock()
-        .await
     }
     pub(crate) async fn admit(&self, budget: &mut Budget) -> Result<(), TossHttpError> {
         loop {
@@ -226,10 +282,7 @@ impl RateLimiter {
                 budget.last = Some(now);
                 return Ok(());
             }
-            let nanos = deadline.saturating_sub(now);
-            let duration = u64::try_from(nanos.min(86_400_000_000_000))
-                .map_or(Duration::from_hours(24), Duration::from_nanos);
-            self.wait.wait(duration).await;
+            self.wait.wait(span(deadline.saturating_sub(now))).await;
         }
     }
     pub(crate) fn defer(&self, budget: &mut Budget, retry_after: Option<&str>, attempt: u32) {
@@ -783,5 +836,53 @@ mod tests {
         );
         crate::TossTimestamp::try_from("+10000-01-01T00:00:00Z")
             .expect_err("outside timestamp range");
+    }
+    #[test]
+    fn a_yielding_request_gives_way_to_a_queued_one_and_never_sleeps_holding_the_group() {
+        let time = Arc::new(Time::default());
+        let limiter = RateLimiter::new(Arc::<Time>::clone(&time), Arc::<Time>::clone(&time));
+        let mut yielding = Box::pin(limiter.lock_yielding(Group::Stock));
+        let mut ordered = Box::pin(limiter.lock(Group::Stock));
+        let held_limit = {
+            let held = runtime().block_on(limiter.lock(Group::Stock));
+            assert!(poll(yielding.as_mut()).is_pending());
+            assert!(poll(ordered.as_mut()).is_pending());
+            held.limit
+        };
+        assert_eq!(held_limit, 5);
+        assert!(poll(yielding.as_mut()).is_pending());
+        assert_eq!(time.waits.load(Ordering::SeqCst), 1);
+        let admitted = {
+            let Poll::Ready(mut budget) = poll(ordered.as_mut()) else {
+                panic!("기다리던 요청이 먼저 들어간다")
+            };
+            runtime().block_on(limiter.admit(&mut budget))
+        };
+        assert_eq!(admitted, Ok(()));
+        let mut later = Box::pin(limiter.lock_yielding(Group::Stock));
+        assert!(poll(later.as_mut()).is_pending());
+        assert_eq!(time.waits.load(Ordering::SeqCst), 2);
+        assert!(poll(Box::pin(limiter.lock(Group::Stock)).as_mut()).is_ready());
+        time.nanos.store(333_333_334, Ordering::SeqCst);
+        let free = runtime().block_on(limiter.lock_yielding(Group::Stock));
+        assert_eq!(free.limit, 5);
+        assert_eq!(time.waits.load(Ordering::SeqCst), 2);
+    }
+    #[test]
+    fn a_cancelled_queued_request_stops_holding_back_yielding_ones() {
+        let time = Arc::new(Time::default());
+        let limiter = RateLimiter::new(Arc::<Time>::clone(&time), Arc::<Time>::clone(&time));
+        let held_limit = {
+            let mut abandoned = Box::pin(limiter.lock(Group::Stock));
+            let held = runtime().block_on(limiter.lock(Group::Stock));
+            assert!(poll(abandoned.as_mut()).is_pending());
+            held.limit
+        };
+        assert_eq!(held_limit, 5);
+        let granted = runtime().block_on(limiter.lock_yielding(Group::Stock));
+        assert_eq!(granted.limit, 5);
+        assert_eq!(time.waits.load(Ordering::SeqCst), 0);
+        let other = runtime().block_on(limiter.lock_yielding(Group::Chart));
+        assert_eq!(other.limit, 20);
     }
 }

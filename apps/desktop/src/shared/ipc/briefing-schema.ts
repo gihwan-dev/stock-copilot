@@ -24,6 +24,7 @@ import {
   type WireOutcome,
 } from "./schema";
 import { uiFreeText } from "./wire-values";
+import { digestSchema } from "./briefing-digest-schema";
 
 const kindCodes = {
   Morning: "morning",
@@ -36,6 +37,7 @@ const failureCodes = {
   "rate-limited": "rate-limited",
   empty: "empty",
   rejected: "rejected",
+  format: "format",
 } as const;
 
 const linkSchema = z.union([
@@ -138,9 +140,11 @@ const briefingSchema = z
       "rate-limited",
       "empty",
       "rejected",
+      "format",
     ]),
     body: freeTextSchema,
     sources: z.array(sourceSchema),
+    digest: z.union([digestSchema, z.null()]).optional(),
   })
   .transform((raw, context): BriefingSummary => {
     const id = makeId(wire([raw.id.kind, raw.id.date]));
@@ -174,7 +178,10 @@ const briefingSchema = z
         id,
         kind,
         finishedAt: raw.finished_at,
-        outcome: { kind: "completed", body: raw.body, sources },
+        outcome:
+          raw.digest === undefined || raw.digest === null
+            ? { kind: "completed", body: raw.body, sources }
+            : { kind: "digest", digest: raw.digest, sources },
       };
     }
     if (raw.failure === "none") {

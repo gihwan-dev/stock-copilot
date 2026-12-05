@@ -3,10 +3,6 @@ use crate::types::{
     JobConfig, JobEnablement, JobError, JobKind, JobRunDetail, KstTimeOfDay, MissedPolicy,
     ScheduleRule, ScheduledJobId,
 };
-use application::{
-    AiProvider, BriefingContextSource, BriefingOutcome, BriefingRepository, Clock, EventBus,
-    RunBriefing,
-};
 use domain::{BriefingKind, KnownMarket, Nanosecond, SpanSeconds, TimeSpan, Timestamp};
 use std::future::Future;
 use std::sync::Arc;
@@ -161,68 +157,5 @@ impl<P: EstimateCyclePort> ScheduledJob for EstimateCycleJob<P> {
             let tally = self.port.run_cycle(now).await?;
             Ok(JobRunDetail::new("estimates_submitted", tally.submitted))
         })
-    }
-}
-
-#[derive(Debug)]
-pub struct RunBriefingRunner<A, R, X, C> {
-    ai: Arc<A>,
-    repository: Arc<R>,
-    context: Arc<X>,
-    clock: Arc<C>,
-    events: EventBus,
-}
-
-impl<A, R, X, C> RunBriefingRunner<A, R, X, C>
-where
-    A: AiProvider,
-    R: BriefingRepository,
-    X: BriefingContextSource,
-    C: Clock,
-{
-    #[must_use]
-    pub const fn new(
-        ai: Arc<A>,
-        repository: Arc<R>,
-        context: Arc<X>,
-        clock: Arc<C>,
-        events: EventBus,
-    ) -> Self {
-        Self {
-            ai,
-            repository,
-            context,
-            clock,
-            events,
-        }
-    }
-}
-
-impl<A, R, X, C> BriefingPort for RunBriefingRunner<A, R, X, C>
-where
-    A: AiProvider,
-    R: BriefingRepository,
-    X: BriefingContextSource,
-    C: Clock,
-{
-    async fn run(
-        &self,
-        kind: BriefingKind,
-        _now: Timestamp,
-    ) -> Result<BriefingRunResult, JobError> {
-        let report = RunBriefing {
-            ai: self.ai.as_ref(),
-            repository: self.repository.as_ref(),
-            context: self.context.as_ref(),
-            clock: self.clock.as_ref(),
-            events: &self.events,
-        }
-        .execute(kind)
-        .await
-        .map_err(|error| JobError::StorageFailure(format!("{error:?}")))?;
-        match report.record.outcome {
-            BriefingOutcome::Completed { .. } => Ok(BriefingRunResult::Completed),
-            BriefingOutcome::Failed(_) => Ok(BriefingRunResult::Failed),
-        }
     }
 }

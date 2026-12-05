@@ -39,11 +39,42 @@ pub(crate) fn write_stderr_lines(lines: &[String]) -> io::Result<()> {
     stderr.flush()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StdoutPeer {
+    Open,
+    Closed,
+}
+
+fn emit_stdout_lines(lines: &[String], peer: StdoutPeer) -> io::Result<StdoutPeer> {
+    if peer == StdoutPeer::Closed {
+        return Ok(StdoutPeer::Closed);
+    }
+    match write_stdout_lines(lines) {
+        Ok(()) => Ok(StdoutPeer::Open),
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(StdoutPeer::Closed),
+        Err(error) => Err(error),
+    }
+}
+
+fn emit_trailing(trailing: &str, peer: StdoutPeer) -> io::Result<()> {
+    if peer == StdoutPeer::Closed {
+        return Ok(());
+    }
+    let mut stdout = io::stdout().lock();
+    match stdout
+        .write_all(trailing.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error),
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
 pub(crate) fn run_replay_mode(
     scenario: &ReplayScenario,
     token: Option<&RedactedToken>,
 ) -> io::Result<RunOutcome> {
-    write_stdout_lines(&scenario.immediate_lines)?;
+    let mut peer = emit_stdout_lines(&scenario.immediate_lines, StdoutPeer::Open)?;
     let mut stdin_lines = Vec::new();
     if !scenario.turns.is_empty() {
         let stdin = io::stdin();
@@ -56,7 +87,7 @@ pub(crate) fn run_replay_mode(
             }
             let cleaned = buffer.trim_end_matches(['\r', '\n']);
             stdin_lines.push(scrub_optional_token(cleaned, token));
-            write_stdout_lines(&turn.stdout_lines)?;
+            peer = emit_stdout_lines(&turn.stdout_lines, peer)?;
             write_stderr_lines(&turn.stderr_lines)?;
             if turn.stop_after == TurnStop::Terminate {
                 break;
@@ -64,9 +95,7 @@ pub(crate) fn run_replay_mode(
         }
     }
     if let Some(trailing) = &scenario.trailing_without_newline {
-        let mut stdout = io::stdout().lock();
-        stdout.write_all(trailing.as_bytes())?;
-        stdout.flush()?;
+        emit_trailing(trailing, peer)?;
     }
     write_stderr_lines(&scenario.final_stderr_lines)?;
     Ok(RunOutcome {

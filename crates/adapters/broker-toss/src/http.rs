@@ -390,7 +390,13 @@ impl TossHttpClient {
         request: &ReadRequest,
         token: &SecretValue,
     ) -> Result<RawResponse, TossHttpError> {
-        let mut budget = self.limiter.lock(request.group()).await;
+        let precedence = request.precedence();
+        let mut budget = match precedence {
+            crate::rate_limiter::Precedence::Normal => self.limiter.lock(request.group()).await,
+            crate::rate_limiter::Precedence::Yielding => {
+                self.limiter.lock_yielding(request.group()).await
+            }
+        };
         let mut attempt = 0_u32;
         loop {
             self.limiter.admit(&mut budget).await?;
@@ -430,6 +436,7 @@ impl TossHttpClient {
             .await?;
             if response.status() != 429
                 || attempt == 3
+                || precedence == crate::rate_limiter::Precedence::Yielding
                 || budget.cooldown() == crate::rate_limiter::Cooldown::Unavailable
             {
                 return Ok(response);

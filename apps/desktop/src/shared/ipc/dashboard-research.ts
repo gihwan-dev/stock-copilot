@@ -26,6 +26,9 @@ const source = z.object({
 
 const section = z.object({
   status: z.enum(["ready", "empty", "failed", "refreshing"]),
+  notices: z
+    .array(z.enum(["krWarningsUnread", "usWarningsUnread"]))
+    .default([]),
   asOf: wireTimestamp.nullable(),
   entries: z.array(
     z.object({
