@@ -42,7 +42,7 @@
 | 명령 | 내용 | 누가 부르는가 |
 |---|---|---|
 | `just lint-file <경로>` | 바뀐 파일 하나의 형식과 린트 | `PostToolUse` 편집 훅 |
-| `just check` | 환경 고정, 형식, 린트, 타입, xtask 구조 검사, 테스트(경로 고정 포함), 커버리지, 생성물 차이, 기존 테스트 변경 검사 | Codex Stop, master 커밋 훅(승인된 병합 예외는 workflow 2.8), `master` 푸시(`ci.yml`의 `macos`)·`merge/**` 푸시(`merge-gate.yml`의 `merge-gate`)와 밤의 macOS CI. `master`·`merge/**` 푸시와 `master` 대상 PR의 Linux CI는 `just hook-config-check`(Codex 허용 목록 `harness/codex-hooks/config.mjs`와 보호 파일 해시 `harness/claude-hooks/hashes.mjs`)·`just linux-check`·`just linux-test`와 네트워크를 막은 `just coverage-check`(병합 게이트의 원격 증거인 Linux 작업 성공에 커버리지가 들어간다) |
+| `just check` | 환경 고정, 형식, 린트, 타입, xtask 구조 검사, 테스트(경로 고정 포함), 커버리지, 생성물 차이, 기존 테스트 변경 검사 | Codex Stop, master 커밋 훅(승인된 병합 예외는 workflow 2.8), `master` 푸시(`ci.yml`의 `macos`)·`merge/**` 푸시(`merge-gate.yml`, 아래 1.2의 나눈 두 작업)와 밤의 macOS CI. `master`·`merge/**` 푸시와 `master` 대상 PR의 Linux CI는 `just hook-config-check`(Codex 허용 목록 `harness/codex-hooks/config.mjs`와 보호 파일 해시 `harness/claude-hooks/hashes.mjs`)·`just linux-check`·`just linux-test`와 네트워크를 막은 `just coverage-check`(병합 게이트의 원격 증거인 Linux 작업 성공에 커버리지가 들어간다) |
 | `just check-fast` | 기준 대비 변경 crate와 역의존 crate의 clippy·nextest, 빠른 정적 검사, test-diff·끄기 보고·commit-guard·hooks-installed. 프런트 변경 때 TS 검사. 하네스·설정·미지 경로는 전체 승격. 커버리지는 전체 검사에서 유지 | 작업 브랜치 커밋, 구현 중 |
 | `just check-full` | `just check` + 변이 테스트(기준 브랜치 대비 변경분) + 컨테이너 시각 회귀 + 순환 의존 검사 | 푸시 훅, CI |
 
@@ -55,7 +55,6 @@
 | Rust 테스트는 `cargo-nextest`로만 돈다 | 네트워크 차단과 테스트 필터를 한곳에서 건다 (R-09 Q9) |
 | ESLint에 `--cache`를 쓰지 않는다 | 파일 단위 캐시는 다른 파일의 타입 변경을 반영하지 못한다 (R-08 2.3) |
 | 경고는 오류다: ESLint `--max-warnings 0`, Rust `-D warnings` | 경고를 쌓아 두는 길을 없앤다 |
-| 순서: `check-ts`(설치·TS 정적 검사·vite build) → `cargo fmt`·`deny` → 네 묶음 동시 실행(`check-lanes`: 앱 Node 테스트, 하네스 Node 테스트, `check-rust`의 Rust 정적 검사와 nextest, `coverage-check`) → `test-diff`·끄기 보고·훅 확인. 묶음 하나가 실패해도 나머지 묶음은 끝까지 돌고 `just check`는 실패한다. `check-fast`의 프런트 경로는 `check-ts` 뒤에 `check-node-tests`(앞의 두 Node 묶음 동시 실행)를 돈다 | 검사 범위를 그대로 두고 서로 기다릴 필요가 없는 묶음을 겹쳐 macOS 러너의 빈 코어를 쓴다 (ADR 0208) |
 
 ### 1.2 언제 무엇을 돌리는가
 
@@ -68,7 +67,7 @@
 | 푸시 훅 | 로컬 macOS | `just check-full` |
 | CI 모든 브랜치 푸시 | Linux arm64 | 보호 경로 서명 검사 (`signatures.yml`, 7.6) |
 | CI `master`·`merge/**` 푸시 | Linux arm64 | 리뷰 기록 검사, 작업 흐름 정책, 플랫폼 중립 crate 묶음의 형식·린트·deny·xtask 검사·테스트(네트워크 이름공간 안), 컨테이너 시각 회귀, 플랫폼 중립 변경분 변이 조각(최대 8조각, 동시 4)과 최종 합산 판정 (`ci.yml`, ADR 0020·H-63) |
-| CI `master`·`merge/**` 푸시와 밤 | macOS | `lefthook install` 뒤 전체 `just check` (`ci.yml`의 `macos`는 `master` 푸시, `merge-gate.yml`의 `merge-gate`는 `merge/**` 푸시, 작업 제한 180분. 밤 `nightly.yml`의 `macos`는 90분). `master`·`merge/**` 푸시는 macOS 전용 crate(`store-sqlite`) 변경분 변이 조각도 야간 변이와 공유하는 2슬롯 대기열(`macos-mutants-slot-{0,1}`)에서 실행한다. `src-tauri` 경로 고정 테스트, 앱 빌드, E2E 연기 테스트, WKWebView 스크린샷 보관(비교하지 않음)은 해당 작업(U-03 등)에서 더한다 |
+| CI `master`·`merge/**` 푸시와 밤 | macOS | `lefthook install` 뒤 전체 `just check` (`ci.yml`의 `macos`는 `master` 푸시, `merge-gate.yml`은 `merge/**` 푸시, 작업 제한 180분. `merge-gate.yml`은 전체 검사를 두 macOS 작업으로 나눠 동시에 돈다: `merge-gate-ts`는 `just check-gate-ts`(temp-audit 아래 `check-ts`), `merge-gate-rust`는 `just check-gate-rust`(temp-audit 아래 `check-rust`). `check-rust`는 `check-audited`와 속성·본문이 같고 `check-ts` 대신 설치와 vite build(`check-rust-setup`)를 먼저 한다. 두 작업을 합치면 `just check`와 같은 단계이며 `harness/ci/tests/merge-gate-split.test.mjs`가 이를 고정한다. 필수 검사 `merge-gate`는 두 작업을 `needs`로 받고 `always()`로 도는 집계 작업으로, 두 작업이 모두 `success`이고 마지막 `checked` 단계의 완료 출력이 있을 때만 통과한다(`harness/ci/merge-gate-verdict.mjs`, ADR 0210). 밤 `nightly.yml`의 `macos`는 90분). `master`·`merge/**` 푸시는 macOS 전용 crate(`store-sqlite`) 변경분 변이 조각도 야간 변이와 공유하는 2슬롯 대기열(`macos-mutants-slot-{0,1}`)에서 실행한다. `src-tauri` 경로 고정 테스트, 앱 빌드, E2E 연기 테스트, WKWebView 스크린샷 보관(비교하지 않음)은 해당 작업(U-03 등)에서 더한다 |
 | CI 밤 | Linux | Linux 전체 묶음, 매일 최근24시간 변경분 변이·일요일 밤128분할 전체 변이, 권고 DB를 받은 뒤 `deny`. 오래 걸리는 속성 테스트와 AI 고정 자료의 CLI 버전 점검은 해당 작업에서 더한다 |
 
 밤 macOS 작업은 그날 `main`에 변경이 있을 때만 돈다.
