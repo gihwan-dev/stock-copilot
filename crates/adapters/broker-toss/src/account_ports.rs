@@ -94,7 +94,21 @@ impl<Store: SecretStore, Time: Clock, Renewal: TokenRenewal> BrokerRead
         &self,
         instrument: &ResolvedOrderInstrument,
     ) -> impl Future<Output = Result<StockWarnings, PortError>> + Send {
-        crate::order_info_read::stock_warnings(self, instrument)
+        crate::order_info_read::stock_warnings(
+            self,
+            instrument,
+            crate::rate_limiter::Precedence::Normal,
+        )
+    }
+    fn candidate_stock_warnings(
+        &self,
+        instrument: &ResolvedOrderInstrument,
+    ) -> impl Future<Output = Result<StockWarnings, PortError>> + Send {
+        crate::order_info_read::stock_warnings(
+            self,
+            instrument,
+            crate::rate_limiter::Precedence::Yielding,
+        )
     }
     fn instruments(
         &self,

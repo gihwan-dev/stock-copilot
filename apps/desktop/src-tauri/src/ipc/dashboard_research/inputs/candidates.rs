@@ -1,99 +1,56 @@
 mod evidence;
 mod headlines;
 #[cfg(test)]
+mod pass_tests;
+mod pool;
+#[cfg(test)]
+mod pool_tests;
+#[cfg(test)]
 mod tests;
 
 use super::fact;
+use crate::collected_links::TitleLinker;
 use crate::{
     broker_link::BrokerMarketTools,
     holdings_link::InstrumentDirectory,
     ports::{PortTypes, Ports},
+    sector_classes::SectorClasses,
 };
 use application::{
-    BriefingSource, CandleWindow, Clock, DashboardSubject, MarketToolError, MarketToolReads,
-    RankingToolKind, RankingsToolView, TrackedInstrument,
+    BriefingSource, BrokerRead, CandidateEvidence, CandidateNewsRepository, CandleWindow, Clock,
+    DashboardSubject, DiscoverCandidates, DiscoveryExtras, MarketToolReads, TrackedInstrument,
+    candidate_grounds,
 };
-use domain::{KnownMarket, Symbol, Timestamp};
+use domain::{
+    DiscoveryQuota, EvidenceGrounds, EvidenceKind, InformationSource, KnownMarket,
+    ResolvedOrderInstrument, Symbol, Timestamp, warning_exclusion,
+};
+pub(in crate::ipc::dashboard_research) use pool::Route;
+use sources::TargetedHeadlines;
 use std::{collections::BTreeSet, sync::Arc};
 use store_sqlite::SqliteRepositories;
 use tauri::{AppHandle, Manager, Runtime};
 
-struct Prospect {
-    target: TrackedInstrument,
-    rank: BriefingSource,
-    position: usize,
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::ipc::dashboard_research) struct Gathered {
+    pub(in crate::ipc::dashboard_research) subject: DashboardSubject,
+    pub(in crate::ipc::dashboard_research) evidence: Vec<BriefingSource>,
+    pub(in crate::ipc::dashboard_research) routes: Vec<Route>,
 }
 
-type Inputs = Option<(DashboardSubject, Vec<BriefingSource>)>;
-type RankRead = Result<Option<RankingsToolView>, MarketToolError>;
-
-fn ranked(
-    read: RankRead,
-    region: KnownMarket,
-    held: &BTreeSet<Symbol>,
-    at: Timestamp,
-) -> Result<Vec<Prospect>, ()> {
-    let Some(view) = read.map_err(|_error| ())? else {
-        return Ok(Vec::new());
-    };
-    if view.kind != RankingToolKind::TradingAmount
-        || view.market != region
-        || !evidence::recent(view.collected_at, at)
-    {
-        return Ok(Vec::new());
-    }
-    let mut seen = held.clone();
-    Ok(view
-        .lines
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, row)| {
-            if !seen.insert(row.symbol.clone()) {
-                return None;
-            }
-            let position = index.saturating_add(1);
-            let amount = row.metric.map_or_else(String::new, |value| {
-                format!(" · 거래대금 {}", evidence::money(value))
-            });
-            let rank = fact(
-                format!(
-                    "토스증권 {} 거래대금 {position}위 · {} ({}){amount}",
-                    evidence::region(region),
-                    row.name.as_str(),
-                    row.symbol.as_str()
-                ),
-                view.collected_at,
-            )?;
-            Some(Prospect {
-                target: TrackedInstrument {
-                    symbol: row.symbol,
-                    name: row.name,
-                    market: region,
-                    aliases: Vec::new(),
-                },
-                rank,
-                position,
-            })
-        })
-        .take(2)
-        .collect())
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::ipc::dashboard_research) struct Collected {
+    pub(in crate::ipc::dashboard_research) gathered: Option<Gathered>,
+    pub(in crate::ipc::dashboard_research) unread: Vec<KnownMarket>,
 }
 
-fn both_markets(
-    kr: Result<Vec<Prospect>, ()>,
-    us: Result<Vec<Prospect>, ()>,
-) -> Result<(Vec<Prospect>, bool), ()> {
-    let partial = kr.is_err() || us.is_err();
-    if kr.is_err() && us.is_err() {
-        return Err(());
+impl Collected {
+    pub(in crate::ipc::dashboard_research) const fn plain(gathered: Option<Gathered>) -> Self {
+        Self {
+            gathered,
+            unread: Vec::new(),
+        }
     }
-    let mut candidates: Vec<_> = kr
-        .into_iter()
-        .flatten()
-        .chain(us.into_iter().flatten())
-        .collect();
-    candidates.sort_by_key(|row| row.position);
-    Ok((candidates, partial))
 }
 
 pub(super) async fn collect<R: Runtime, P: PortTypes>(
@@ -102,17 +59,7 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
     market: &BrokerMarketTools,
     held: &BTreeSet<Symbol>,
     now: Timestamp,
-) -> Result<Inputs, ()> {
-    let (kr, us) = tokio::join!(
-        market.rankings(RankingToolKind::TradingAmount, KnownMarket::Kr),
-        market.rankings(RankingToolKind::TradingAmount, KnownMarket::Us)
-    );
-    let clock = ports.clock.as_ref();
-    let observed = clock.now();
-    let (prospects, mut failed) = both_markets(
-        ranked(kr, KnownMarket::Kr, held, observed),
-        ranked(us, KnownMarket::Us, held, observed),
-    )?;
+) -> Result<Collected, ()> {
     let store = app.try_state::<Arc<SqliteRepositories>>();
     let client = app.try_state::<Arc<sources::SourceHttpClient>>();
     let directory = app
@@ -120,68 +67,235 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
         .as_deref()
         .map_or_else(InstrumentDirectory::default, Clone::clone);
     let linker = app.try_state::<crate::collected_links::CollectedLinker>();
-    let records = headlines::Archive::load(store.as_deref().map(Arc::as_ref), now).await;
-    let mut best = None;
-    for prospect in prospects {
-        let target = &prospect.target;
-        let id = directory.instrument_of(target.market, &target.symbol);
-        let names =
-            crate::news_tracking::match_names(std::slice::from_ref(target), &[], &directory);
-        let company = headlines::Company {
-            target,
-            canonical: id.as_ref(),
-            linker: linker.as_deref().map(|value| value.0.as_ref()),
-            names: &names,
-        };
-        let (prices, bad_market) = readings(market, target, clock).await;
-        let (articles, bad_news) = records
-            .for_candidate(
-                &company,
-                store.as_deref().map(Arc::as_ref),
-                client.as_deref(),
-                clock,
-            )
-            .await;
-        failed |= bad_market || bad_news;
-        if let Some(choice) = choice(prospect, prices, articles)
-            && best.as_ref().is_none_or(|(score, _, _)| choice.0 > *score)
-        {
-            best = Some(choice);
-        }
+    let database = store.as_deref().map(Arc::as_ref);
+    let records = headlines::Archive::load(database, now).await;
+    if records.failed {
+        return Err(());
     }
-    match best {
-        Some((_, subject, evidence_rows)) => Ok(Some((subject, evidence_rows))),
-        None if failed => Err(()),
-        None => Ok(None),
+    let shown = crate::ipc::dashboard_research::shown_recently(database, now).await?;
+    let mut skip = pool::skipped(held, shown, &directory);
+    skip.extend(pool::cautioned(records.items(), &directory));
+    let classes = app.try_state::<Arc<SectorClasses>>();
+    let lists = pool::Lists {
+        source: market.market_source(),
+        sectors: classes.as_deref().map(Arc::as_ref),
+    };
+    let entrants = ranked(&lists, &records, &directory, &skip, now).await?;
+    let cautions = BrokerCautions(ports.broker_read.as_ref());
+    let desk = Desk {
+        market,
+        cautions: &cautions,
+        records: &records,
+        database,
+        reader: client.as_deref(),
+        clock: ports.clock.as_ref(),
+    };
+    let naming = Naming {
+        directory: &directory,
+        linker: linker.as_deref().map(|value| value.0.as_ref()),
+    };
+    let collected = first_grounded(entrants, &desk, &naming).await;
+    note_unread(&collected.unread);
+    Ok(collected)
+}
+
+fn note_unread(unread: &[KnownMarket]) {
+    if unread.is_empty() {
+        return;
+    }
+    let summary = unread
+        .iter()
+        .map(|listing| match listing {
+            KnownMarket::Kr => "stock warnings unread for every KR candidate",
+            KnownMarket::Us => "stock warnings unread for every US candidate",
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    crate::diagnostics_log::record(&application::DiagnosticEvent::Job(
+        application::JobDiagnosis {
+            job: application::DiagnosticText::new("candidate_pool"),
+            note: application::JobRunNote::Failed(application::DiagnosticText::new(&summary)),
+        },
+    ));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    Clear,
+    Flagged,
+    Unread,
+}
+
+const fn both_markets() -> [KnownMarket; 2] {
+    pool::MARKETS
+}
+
+fn unread_markets(checks: &[(KnownMarket, Standing)]) -> Vec<KnownMarket> {
+    both_markets()
+        .into_iter()
+        .filter(|market| {
+            let mut seen = checks
+                .iter()
+                .filter(|(checked, _)| checked == market)
+                .map(|(_, standing)| *standing)
+                .peekable();
+            seen.peek().is_some() && seen.all(|standing| standing == Standing::Unread)
+        })
+        .collect()
+}
+
+trait Cautions: Sync {
+    fn standing(&self, target: &TrackedInstrument) -> impl Future<Output = Standing> + Send;
+}
+
+struct BrokerCautions<'a, Broker>(&'a Broker);
+
+impl<Broker: BrokerRead> Cautions for BrokerCautions<'_, Broker> {
+    async fn standing(&self, target: &TrackedInstrument) -> Standing {
+        let Ok(instrument) =
+            ResolvedOrderInstrument::reported_by_broker(target.symbol.clone(), target.market)
+        else {
+            return Standing::Flagged;
+        };
+        match self.0.candidate_stock_warnings(&instrument).await {
+            Ok(warnings) if warning_exclusion(&warnings).is_none() => Standing::Clear,
+            Ok(_) => Standing::Flagged,
+            Err(_) => Standing::Unread,
+        }
     }
 }
 
-fn choice(
-    prospect: Prospect,
-    mut prices: Vec<BriefingSource>,
-    articles: Vec<BriefingSource>,
-) -> Option<(usize, DashboardSubject, Vec<BriefingSource>)> {
-    if prices.is_empty() && articles.is_empty() {
-        return None;
+struct Desk<'a, Market, Store, Reader, Time, Watch> {
+    market: &'a Market,
+    cautions: &'a Watch,
+    records: &'a headlines::Archive,
+    database: Option<&'a Store>,
+    reader: Option<&'a Reader>,
+    clock: &'a Time,
+}
+
+struct Naming<'a> {
+    directory: &'a InstrumentDirectory,
+    linker: Option<&'a dyn TitleLinker>,
+}
+
+async fn first_grounded<Market, Store, Reader, Time, Watch>(
+    entrants: Vec<pool::Entrant>,
+    desk: &Desk<'_, Market, Store, Reader, Time, Watch>,
+    naming: &Naming<'_>,
+) -> Collected
+where
+    Watch: Cautions,
+    Market: MarketToolReads,
+    Store: CandidateNewsRepository,
+    Reader: TargetedHeadlines,
+    Time: Clock,
+{
+    let mut checks = Vec::new();
+    for entrant in entrants {
+        let target = &entrant.target;
+        let id = naming
+            .directory
+            .instrument_of(target.market, &target.symbol);
+        let names =
+            crate::news_tracking::match_names(std::slice::from_ref(target), &[], naming.directory);
+        let company = headlines::Company {
+            target,
+            canonical: id.as_ref(),
+            linker: naming.linker,
+            names: &names,
+        };
+        let (articles, _incomplete) = desk
+            .records
+            .for_candidate(&company, desk.database, desk.reader, desk.clock)
+            .await;
+        let reported = articles.into_iter().map(published).collect::<Vec<_>>();
+        if candidate_grounds(&reported) != EvidenceGrounds::Substantive
+            || reported.iter().any(|row| filed(row) == Standing::Flagged)
+        {
+            continue;
+        }
+        let standing = desk.cautions.standing(target).await;
+        checks.push((target.market, standing));
+        if standing != Standing::Clear {
+            continue;
+        }
+        let (mut rows, _unread) = readings(desk.market, target, desk.clock).await;
+        rows.extend(reported);
+        if let Some(evidence) = choice(&rows) {
+            return Collected {
+                gathered: Some(Gathered {
+                    subject: DashboardSubject::Candidate(
+                        target.symbol.clone(),
+                        target.name.clone(),
+                    ),
+                    evidence,
+                    routes: entrant.routes,
+                }),
+                unread: unread_markets(&checks),
+            };
+        }
     }
-    let score = prices
-        .len()
-        .saturating_add(usize::from(!articles.is_empty()));
-    let mut facts = vec![prospect.rank];
-    facts.append(&mut prices);
-    facts.extend(articles);
-    Some((
-        score,
-        DashboardSubject::Candidate(prospect.target.symbol, prospect.target.name),
-        facts,
-    ))
+    Collected {
+        gathered: None,
+        unread: unread_markets(&checks),
+    }
+}
+
+fn filed(row: &CandidateEvidence) -> Standing {
+    match (row.kind, pool::alarming(&row.source.title)) {
+        (EvidenceKind::Disclosure, Some(_)) => Standing::Flagged,
+        (_, _) => Standing::Clear,
+    }
+}
+
+async fn ranked(
+    lists: &pool::Lists<'_>,
+    records: &headlines::Archive,
+    directory: &InstrumentDirectory,
+    skip: &BTreeSet<Symbol>,
+    now: Timestamp,
+) -> Result<Vec<pool::Entrant>, ()> {
+    let listed = pool::listed(directory);
+    if listed.is_empty() {
+        return Err(());
+    }
+    let extras = DiscoveryExtras {
+        linked: pool::linked(records.items(), directory),
+        cap_references: lists.cap_references().await,
+        listed: Some(listed),
+    };
+    let report = DiscoverCandidates {
+        lists,
+        quota: DiscoveryQuota::DEFAULT,
+    }
+    .execute_with(skip, pool::seed(now), extras)
+    .await
+    .map_err(|_error| ())?;
+    Ok(pool::entrants(&report.candidates, directory))
+}
+
+fn choice(rows: &[CandidateEvidence]) -> Option<Vec<BriefingSource>> {
+    match candidate_grounds(rows) {
+        EvidenceGrounds::Substantive => Some(rows.iter().map(CandidateEvidence::labeled).collect()),
+        EvidenceGrounds::MarketOnly | EvidenceGrounds::Absent => None,
+    }
+}
+
+fn published(source: BriefingSource) -> CandidateEvidence {
+    let kind = match &source.origin {
+        InformationSource::Disclosure(_) => EvidenceKind::Disclosure,
+        InformationSource::News(_) => EvidenceKind::News,
+        InformationSource::Web => EvidenceKind::Web,
+    };
+    CandidateEvidence { kind, source }
 }
 
 async fn readings(
     market: &impl MarketToolReads,
     target: &TrackedInstrument,
     clock: &impl Clock,
-) -> (Vec<BriefingSource>, bool) {
+) -> (Vec<CandidateEvidence>, bool) {
     let Ok(window) = CandleWindow::try_new(5) else {
         return (Vec::new(), true);
     };
@@ -198,10 +312,18 @@ async fn readings(
     let evidence_rows = [
         bars.ok()
             .flatten()
-            .and_then(|view| evidence::candles(&view, target, now)),
+            .and_then(|view| evidence::candles(&view, target, now))
+            .map(|source| CandidateEvidence {
+                kind: EvidenceKind::Quote,
+                source,
+            }),
         flow.ok()
             .flatten()
-            .and_then(|view| evidence::flows(&view, target, now)),
+            .and_then(|view| evidence::flows(&view, target, now))
+            .map(|source| CandidateEvidence {
+                kind: EvidenceKind::Supply,
+                source,
+            }),
     ]
     .into_iter()
     .flatten()

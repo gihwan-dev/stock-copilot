@@ -132,6 +132,12 @@ impl<
     ) -> Result<StockWarnings, PortError> {
         self.reader.stock_warnings(instrument).await
     }
+    async fn candidate_stock_warnings(
+        &self,
+        instrument: &ResolvedOrderInstrument,
+    ) -> Result<StockWarnings, PortError> {
+        self.reader.candidate_stock_warnings(instrument).await
+    }
     async fn instruments(&self, market: KnownMarket) -> Result<InstrumentMaster, PortError> {
         crate::instrument_master::fetch(self, market).await
     }

@@ -398,6 +398,10 @@ impl BrokerMarketTools {
         }
     }
 
+    pub(crate) fn market_source(&self) -> Option<Arc<dyn ToolMarketSource>> {
+        self.market.clone()
+    }
+
     fn display_name(&self, symbol: &Symbol, market: KnownMarket) -> Option<DisplayInstrumentName> {
         self.names
             .as_ref()

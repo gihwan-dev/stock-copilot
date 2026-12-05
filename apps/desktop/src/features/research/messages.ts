@@ -25,4 +25,8 @@ export const researchText = {
   showCount: "개" as UiText,
   sources: "근거 자료" as UiText,
   loading: "조사 결과를 불러오고 있어요." as UiText,
+  krWarningsUnread:
+    "종목 경고를 확인하지 못해 국내 후보를 이번에 뺐어요." as UiText,
+  usWarningsUnread:
+    "종목 경고를 확인하지 못해 미국 후보를 이번에 뺐어요." as UiText,
 } as const;

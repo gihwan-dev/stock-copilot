@@ -203,6 +203,12 @@ impl SectorClasses {
             })
     }
 
+    pub(crate) async fn compositions(&self, market: KnownMarket) -> Option<Vec<SectorComposition>> {
+        self.snapshot(market, self.clock.now())
+            .await
+            .map(|snapshot| snapshot.compositions.clone())
+    }
+
     pub async fn assignments(&self, masters: &[MasterInstrument]) -> Option<SectorAssignments> {
         let now = self.clock.now();
         let mut found: Vec<SectorAssignment> = Vec::new();
