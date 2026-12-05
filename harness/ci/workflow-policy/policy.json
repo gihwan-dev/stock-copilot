@@ -1,26 +1,12 @@
 {
-  "topKeys": [
-    "name",
-    "on",
-    "permissions",
-    "jobs"
-  ],
+  "topKeys": ["name", "on", "permissions", "jobs"],
   "events": {
-    "push": [
-      "branches"
-    ],
-    "pull_request": [
-      "branches"
-    ],
+    "push": ["branches"],
+    "pull_request": ["branches"],
     "schedule": [],
-    "workflow_dispatch": [
-      "inputs"
-    ]
+    "workflow_dispatch": ["inputs"]
   },
-  "schedules": [
-    "0 18 * * *",
-    "0 14 * * 0"
-  ],
+  "schedules": ["0 18 * * *", "0 14 * * 0"],
   "jobKeys": [
     "runs-on",
     "timeout-minutes",
@@ -30,11 +16,7 @@
     "permissions",
     "outputs"
   ],
-  "requiredJobKeys": [
-    "runs-on",
-    "timeout-minutes",
-    "steps"
-  ],
+  "requiredJobKeys": ["runs-on", "timeout-minutes", "steps"],
   "stepKeys": [
     "name",
     "id",
@@ -45,11 +27,7 @@
     "if",
     "timeout-minutes"
   ],
-  "runners": [
-    "ubuntu-24.04-arm",
-    "ubuntu-24.04",
-    "macos-15"
-  ],
+  "runners": ["ubuntu-24.04-arm", "ubuntu-24.04", "macos-15"],
   "maxTimeout": 180,
   "permissions": {
     "contents": "read"
@@ -214,17 +192,9 @@
     "RUN_MACOS"
   ],
   "inputValues": {
-    "fetch-depth": [
-      0,
-      1
-    ],
-    "persist-credentials": [
-      false
-    ],
-    "node-version-file": [
-      ".node-version",
-      "base-tools/.node-version"
-    ],
+    "fetch-depth": [0, 1],
+    "persist-credentials": [false],
+    "node-version-file": [".node-version", "base-tools/.node-version"],
     "ref": [
       "${{ github.event.before }}",
       "master",
@@ -232,31 +202,20 @@
       "${{ needs.signatures.outputs.tools }}",
       "${{ github.sha }}"
     ],
-    "path": [
-      "base-tools"
-    ]
+    "path": ["base-tools"]
   },
   "actions": {
     "actions/checkout": {
       "sha": "3d3c42e5aac5ba805825da76410c181273ba90b1",
-      "inputs": [
-        "fetch-depth",
-        "persist-credentials",
-        "ref",
-        "path"
-      ]
+      "inputs": ["fetch-depth", "persist-credentials", "ref", "path"]
     },
     "actions/setup-node": {
       "sha": "949feb2413d6458794dcd2491c4babbbce0c15c1",
-      "inputs": [
-        "node-version-file"
-      ]
+      "inputs": ["node-version-file"]
     },
     "taiki-e/install-action": {
       "sha": "cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
-      "inputs": [
-        "tool"
-      ]
+      "inputs": ["tool"]
     }
   },
   "checkout": "actions/checkout",
@@ -266,15 +225,10 @@
       "name": "ci",
       "on": {
         "push": {
-          "branches": [
-            "master",
-            "merge/**"
-          ]
+          "branches": ["master", "merge/**"]
         },
         "pull_request": {
-          "branches": [
-            "master"
-          ]
+          "branches": ["master"]
         }
       },
       "permissions": {
@@ -523,9 +477,7 @@
           ]
         },
         "diff-mutants-linux": {
-          "needs": [
-            "diff-mutants-plan"
-          ],
+          "needs": ["diff-mutants-plan"],
           "if": "github.event_name == 'push' && needs.diff-mutants-plan.outputs.run_linux == 'yes'",
           "runs-on": "ubuntu-24.04-arm",
           "timeout-minutes": 110,
@@ -601,9 +553,7 @@
           ]
         },
         "diff-mutants-macos": {
-          "needs": [
-            "diff-mutants-plan"
-          ],
+          "needs": ["diff-mutants-plan"],
           "if": "github.event_name == 'push' && needs.diff-mutants-plan.outputs.run_macos == 'yes'",
           "runs-on": "macos-15",
           "timeout-minutes": 180,
@@ -736,11 +686,7 @@
           ]
         },
         "notify": {
-          "needs": [
-            "linux",
-            "macos",
-            "diff-mutants-verdict"
-          ],
+          "needs": ["linux", "macos", "diff-mutants-verdict"],
           "if": "failure() && github.event_name == 'push' && github.ref == 'refs/heads/master'",
           "runs-on": "ubuntu-24.04",
           "timeout-minutes": 10,
@@ -789,9 +735,7 @@
       "name": "merge-gate",
       "on": {
         "push": {
-          "branches": [
-            "merge/**"
-          ]
+          "branches": ["merge/**"]
         }
       },
       "permissions": {
@@ -918,10 +862,7 @@
               "type": "choice",
               "required": true,
               "default": "daily",
-              "options": [
-                "daily",
-                "full"
-              ]
+              "options": ["daily", "full"]
             }
           }
         }
@@ -961,9 +902,7 @@
           "if": "github.event.schedule == '0 18 * * *'"
         },
         "macos": {
-          "needs": [
-            "changes"
-          ],
+          "needs": ["changes"],
           "if": "github.event.schedule == '0 18 * * *' && needs.changes.outputs.changed == 'yes'",
           "runs-on": "macos-15",
           "timeout-minutes": 90,
@@ -1078,11 +1017,7 @@
           "if": "github.event.schedule == '0 18 * * *'"
         },
         "notify": {
-          "needs": [
-            "changes",
-            "macos",
-            "linux"
-          ],
+          "needs": ["changes", "macos", "linux"],
           "if": "failure() && github.event.schedule == '0 18 * * *'",
           "runs-on": "ubuntu-24.04",
           "timeout-minutes": 10,
@@ -1336,11 +1271,7 @@
           "if": "github.event.schedule == '0 14 * * 0' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'full')"
         },
         "notify-mutants": {
-          "needs": [
-            "mutants",
-            "daily-plan",
-            "mutants-daily"
-          ],
+          "needs": ["mutants", "daily-plan", "mutants-daily"],
           "if": "failure()",
           "runs-on": "ubuntu-24.04",
           "timeout-minutes": 10,
@@ -1461,9 +1392,7 @@
             }
           ],
           "if": "github.event.schedule == '0 18 * * *' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'daily')",
-          "needs": [
-            "daily-plan"
-          ],
+          "needs": ["daily-plan"],
           "strategy": {
             "fail-fast": false,
             "matrix": {
@@ -1561,14 +1490,10 @@
       "name": "signatures",
       "on": {
         "push": {
-          "branches": [
-            "**"
-          ]
+          "branches": ["**"]
         },
         "pull_request": {
-          "branches": [
-            "master"
-          ]
+          "branches": ["master"]
         }
       },
       "permissions": {
@@ -1642,9 +1567,7 @@
           ]
         },
         "notify": {
-          "needs": [
-            "signatures"
-          ],
+          "needs": ["signatures"],
           "if": "failure() && github.event_name == 'push' && github.ref == 'refs/heads/master'",
           "runs-on": "ubuntu-24.04",
           "timeout-minutes": 10,
@@ -1874,14 +1797,7 @@
     },
     "max-parallel": 2
   },
-  "ciPushBranches": [
-    "master",
-    "merge/**"
-  ],
-  "signaturesPushBranches": [
-    "**"
-  ],
-  "mergeGatePushBranches": [
-    "merge/**"
-  ]
+  "ciPushBranches": ["master", "merge/**"],
+  "signaturesPushBranches": ["**"],
+  "mergeGatePushBranches": ["merge/**"]
 }
