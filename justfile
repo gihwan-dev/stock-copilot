@@ -265,6 +265,10 @@ linux-check: check-node
     node harness/ci/workflow-policy/check.mjs
     node harness/ci/review-records/check.mjs
 
+hook-config-check: check-node
+    node harness/codex-hooks/config.mjs
+    node harness/claude-hooks/hashes.mjs
+
 [env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
 linux-test:
     cargo nextest run --workspace --locked $(node harness/ci/linux/exclusions.mjs cargo) -E "$(node harness/ci/linux/exclusions.mjs filter)"

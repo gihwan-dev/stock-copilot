@@ -895,6 +895,28 @@
       "namepath": "gen-tokens",
       "shebang": false
     },
+    "hook-config-check": {
+      "attributes": [],
+      "body": [
+        ["node harness/codex-hooks/config.mjs"],
+        ["node harness/claude-hooks/hashes.mjs"]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "hook-config-check",
+      "parameters": [],
+      "priors": 1,
+      "private": false,
+      "quiet": false,
+      "namepath": "hook-config-check",
+      "shebang": false
+    },
     "hooks-installed": {
       "attributes": [],
       "body": [

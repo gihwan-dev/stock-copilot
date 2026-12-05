@@ -84,6 +84,7 @@
     "just advisory-db-fetch",
     "just base=\"$BASE\" check",
     "just base=HEAD check",
+    "just hook-config-check",
     "just linux-check",
     "lefthook install",
     "node base-tools/harness/ci/notify.mjs",
@@ -282,6 +283,10 @@
             {
               "name": "advisory db",
               "run": "just advisory-db-fetch"
+            },
+            {
+              "name": "hook config and hashes",
+              "run": "just hook-config-check"
             },
             {
               "name": "container visual regression",
