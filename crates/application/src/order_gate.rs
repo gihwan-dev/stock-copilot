@@ -60,7 +60,6 @@ pub enum OrderGateError {
     Broker(PortError),
     Storage(SystemPortError),
     Master(MasterInstrumentError),
-    UnknownMarket,
     MissingQuote,
     InvalidObservation,
 }

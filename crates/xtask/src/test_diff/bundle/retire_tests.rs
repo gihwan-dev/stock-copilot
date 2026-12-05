@@ -244,8 +244,9 @@ fn retire_cases_approve_only_when_the_product_symbol_is_gone() {
 
 #[test]
 fn existing_bundles_parse_without_retire_and_keep_their_counts() {
+    let pre_retire = BTreeSet::from(["CI-1", "CI-2", "CI-3", "DIAG-1", "S-24", "T-11"]);
     let directory = repository_root().join(BUNDLES_DIR);
-    let mut seen = 0_usize;
+    let mut seen = BTreeSet::new();
     for entry in fs::read_dir(&directory).expect("bundles") {
         let path = entry.expect("entry").path();
         let label = format!(
@@ -255,18 +256,27 @@ fn existing_bundles_parse_without_retire_and_keep_their_counts() {
                 .expect("name")
         );
         let bundle = parse(&label, &fs::read_to_string(&path).expect("read")).expect("parse");
+        let stem = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .expect("stem")
+            .to_owned();
+        if !pre_retire.contains(stem.as_str()) {
+            continue;
+        }
         assert!(bundle.retire.is_empty(), "{label}");
         assert!(bundle.retire_support.is_empty(), "{label}");
         assert_eq!(bundle.approved_count(), bundle.findings.len(), "{label}");
         for file in bundle.files.values() {
             match &file.after {
                 AfterState::Present(hash) => assert_eq!(hash.len(), 64, "{label}"),
-                AfterState::Deleted => panic!("{label}: existing bundles never delete files"),
+                AfterState::Deleted => panic!("{label}: pre-retire bundles never delete files"),
             }
         }
-        seen = seen.saturating_add(1);
+        seen.insert(stem);
     }
-    assert!(seen >= 5, "expected the five existing bundles, saw {seen}");
+    let expected: BTreeSet<String> = pre_retire.iter().map(|name| (*name).to_owned()).collect();
+    assert_eq!(seen, expected);
 }
 
 fn git(root: &Path, args: &[&str]) -> String {

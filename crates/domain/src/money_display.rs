@@ -1,6 +1,6 @@
 use rust_decimal::{Decimal, RoundingStrategy};
 
-use crate::{Amount, Currency, Money};
+use crate::{Amount, AmountScale, Currency, Money};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DisplayPrecision(u8);
@@ -33,6 +33,10 @@ impl DisplayDigits {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    pub(crate) fn from_amount(value: Amount) -> Self {
+        Self(value.as_decimal().to_string())
     }
 }
 
@@ -159,6 +163,24 @@ pub fn display_quotient_percent(
         display_digits(percent_of(Amount::new(decimal)), precision),
         direction,
     )
+}
+
+pub(crate) fn shifted_to_one_decimal(value: Amount, scale: AmountScale) -> Option<Amount> {
+    let places = match scale {
+        AmountScale::One => 0,
+        AmountScale::TenThousand => 4,
+        AmountScale::HundredMillion => 8,
+        AmountScale::Trillion => 12,
+    };
+    let mut shifted = value.as_decimal();
+    shifted
+        .set_scale(shifted.scale().saturating_add(places))
+        .ok()?;
+    Some(Amount::new(
+        shifted
+            .round_dp_with_strategy(1, RoundingStrategy::MidpointAwayFromZero)
+            .normalize(),
+    ))
 }
 
 fn percent_of(value: Amount) -> Amount {

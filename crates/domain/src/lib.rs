@@ -15,11 +15,26 @@ pub use money_display::{
     display_percent, display_probability_percent, display_quotient_percent,
     display_scorecard_percent,
 };
+mod compact_money;
+pub use compact_money::{AmountScale, CompactMoney, display_compact_money};
 
 mod account_id;
 mod ai_job_id;
 mod briefing_id;
 pub use briefing_id::{BriefingId, BriefingKind};
+mod briefing_figures;
+pub use briefing_figures::{
+    BriefingFigures, BriefingPosition, DailyBasis, FigureGap, HoldingFigures, TotalScope,
+    briefing_figures, daily_basis,
+};
+mod briefing_window;
+pub use briefing_window::{BriefingWindow, WindowCover, briefing_window};
+mod briefing_importance;
+pub use briefing_importance::{
+    BriefingCauseKind, BriefingImportance, BriefingRate, CauseCertainty, ConfirmedCause,
+    ExRightsNotice, ImportanceInput, ImportanceReason, ImportanceThresholds, ImportanceVerdict,
+    ReportConflict, RiskDisclosureKind, ex_rights_notice, judge_importance, risk_disclosure_kind,
+};
 mod client_order_id;
 mod instrument_id;
 mod instrument_issuer;
@@ -775,8 +790,9 @@ pub use deep_research_window::{DeepResearchWindow, deep_research_window};
 
 mod candidate_discovery;
 pub use candidate_discovery::{
-    CapBand, DiscoveryCandidate, DiscoveryInput, DiscoveryQuota, DiscoverySeed, DiscoverySlots,
-    DiscoverySource, select_discovery_candidates,
+    CapBand, DiscoveryCandidate, DiscoveryExclusion, DiscoveryInput, DiscoveryQuota, DiscoverySeed,
+    DiscoverySlots, DiscoverySource, EvidenceGrounds, discovery_exclusion,
+    select_discovery_candidates, warning_exclusion,
 };
 
 mod weekly_review;

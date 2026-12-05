@@ -204,6 +204,8 @@ const expectedProductionAllowlist = [
   "exports src/features/briefing/model/runs.ts briefingRunState",
   "exports src/features/briefing/ui/BriefingRun.tsx RunButton",
   "exports src/features/briefing/ui/BriefingRun.tsx RunNote",
+  "exports src/features/briefing/ui/BriefingDigest.tsx DigestHeader",
+  "exports src/features/briefing/ui/BriefingMarket.tsx MarketFigures",
   "exports src/features/instruments/model/estimate-runs.ts estimatePhase",
   "exports src/features/instruments/ui/EstimateRun.tsx EstimateAction",
   "exports src/features/instruments/ui/EstimateRun.tsx EstimateState",

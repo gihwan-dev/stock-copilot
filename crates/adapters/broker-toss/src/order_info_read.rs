@@ -220,10 +220,15 @@ fn parse_stock_warning(
 pub(crate) async fn stock_warnings<S: SecretStore, T: Clock, R: TokenRenewal>(
     reader: &TossAccountRead<S, T, R>,
     instrument: &ResolvedOrderInstrument,
+    precedence: crate::rate_limiter::Precedence,
 ) -> Result<StockWarnings, PortError> {
     let route_id = RouteId::new(instrument.symbol().as_str())
         .map_err(|_error| malformed_query(ReadEndpoint::StockWarnings))?;
-    let query = ReadRequest::new(ReadRoute::StockWarnings(route_id));
+    let plain = ReadRequest::new(ReadRoute::StockWarnings(route_id));
+    let query = match precedence {
+        crate::rate_limiter::Precedence::Normal => plain,
+        crate::rate_limiter::Precedence::Yielding => plain.yielding(),
+    };
     let body = reader
         .market_read(query, ReadEndpoint::StockWarnings)
         .await?;

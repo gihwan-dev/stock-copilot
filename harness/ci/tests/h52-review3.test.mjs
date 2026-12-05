@@ -34,6 +34,7 @@ const linux = job("linux", [
   "container visual regression",
   "linux check",
   "linux tests without network",
+  "linux coverage without network",
 ]);
 const macos = job("macos-branch", ["just check"]);
 const plan = job("diff-mutants-plan", ["range", "diff mutants plan"]);

@@ -115,6 +115,7 @@ const REQUIRED_STEPS = {
     "container visual regression",
     "linux check",
     "linux tests without network",
+    "linux coverage without network",
   ],
   macos: ["just check"],
   "macos-branch": ["branch checkout", "just check"],

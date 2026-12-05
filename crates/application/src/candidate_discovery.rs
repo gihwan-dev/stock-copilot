@@ -1,7 +1,8 @@
-use crate::PortError;
+use crate::{BriefingSource, PortError};
 use domain::{
-    DiscoveryCandidate, DiscoveryInput, DiscoveryQuota, DiscoverySeed, DiscoverySource, Money,
-    SectorAmount, SectorComposition, StockRanking, Symbol, select_discovery_candidates,
+    DiscoveryCandidate, DiscoveryInput, DiscoveryQuota, DiscoverySeed, DiscoverySource,
+    EvidenceGrounds, EvidenceKind, Money, SectorAmount, SectorComposition, StockRanking, Symbol,
+    UntrustedText, select_discovery_candidates,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -30,6 +31,50 @@ pub enum DiscoveryError {
     NoList(Vec<(DiscoveryList, PortError)>),
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiscoveryExtras {
+    pub linked: Vec<(Symbol, DiscoverySource)>,
+    pub cap_references: Vec<SectorComposition>,
+    pub listed: Option<BTreeSet<Symbol>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidateEvidence {
+    pub kind: EvidenceKind,
+    pub source: BriefingSource,
+}
+
+impl CandidateEvidence {
+    #[must_use]
+    pub fn labeled(&self) -> BriefingSource {
+        let named = match self.kind {
+            EvidenceKind::Disclosure => Some("공시"),
+            EvidenceKind::Financials => Some("재무"),
+            EvidenceKind::Quote => Some("시세"),
+            EvidenceKind::Supply => Some("수급"),
+            EvidenceKind::News => Some("기사"),
+            EvidenceKind::Thesis | EvidenceKind::InvestorProfile | EvidenceKind::Web => None,
+        };
+        let title = named.and_then(|label| {
+            UntrustedText::try_new(&format!(
+                "{label} · {}",
+                self.source.title.as_untrusted_str()
+            ))
+            .ok()
+        });
+        BriefingSource {
+            title: title.unwrap_or_else(|| self.source.title.clone()),
+            ..self.source.clone()
+        }
+    }
+}
+
+#[must_use]
+pub fn candidate_grounds(evidence: &[CandidateEvidence]) -> EvidenceGrounds {
+    let kinds = evidence.iter().map(|item| item.kind).collect::<Vec<_>>();
+    EvidenceGrounds::of(&kinds)
+}
+
 #[derive(Debug)]
 pub struct DiscoverCandidates<'a, Lists> {
     pub lists: &'a Lists,
@@ -41,6 +86,16 @@ impl<Lists: DiscoveryLists> DiscoverCandidates<'_, Lists> {
         &self,
         known: &BTreeSet<Symbol>,
         seed: DiscoverySeed,
+    ) -> Result<DiscoveryReport, DiscoveryError> {
+        self.execute_with(known, seed, DiscoveryExtras::default())
+            .await
+    }
+
+    pub async fn execute_with(
+        &self,
+        known: &BTreeSet<Symbol>,
+        seed: DiscoverySeed,
+        extras: DiscoveryExtras,
     ) -> Result<DiscoveryReport, DiscoveryError> {
         let mut unavailable = Vec::new();
         let sectors = match self.lists.sectors().await {
@@ -67,7 +122,7 @@ impl<Lists: DiscoveryLists> DiscoverCandidates<'_, Lists> {
         if unavailable.len() == 3 {
             return Err(DiscoveryError::NoList(unavailable));
         }
-        let inputs = discovery_inputs(&rankings, &sectors, supply);
+        let inputs = discovery_inputs(&rankings, &sectors, supply, extras);
         Ok(DiscoveryReport {
             candidates: select_discovery_candidates(&inputs, known, self.quota, seed),
             unavailable,
@@ -75,10 +130,11 @@ impl<Lists: DiscoveryLists> DiscoverCandidates<'_, Lists> {
     }
 }
 
-fn market_caps(sectors: &[SectorComposition]) -> BTreeMap<Symbol, Money> {
+fn market_caps<'a, Sectors: Iterator<Item = &'a SectorComposition>>(
+    sectors: Sectors,
+) -> BTreeMap<Symbol, Money> {
     let mut caps = BTreeMap::new();
     for (symbol, money) in sectors
-        .iter()
         .flat_map(SectorComposition::stocks)
         .filter_map(|member| match member.market_capitalization() {
             SectorAmount::Available(money) => Some((member.symbol().clone(), money)),
@@ -94,8 +150,9 @@ fn discovery_inputs(
     rankings: &[StockRanking],
     sectors: &[SectorComposition],
     supply: Vec<Symbol>,
+    extras: DiscoveryExtras,
 ) -> Vec<DiscoveryInput> {
-    let caps = market_caps(sectors);
+    let caps = market_caps(sectors.iter().chain(&extras.cap_references));
     let input = |symbol: Symbol, source| {
         let market_cap = caps.get(&symbol).copied();
         DiscoveryInput {
@@ -123,9 +180,12 @@ fn discovery_inputs(
     let flows = supply
         .into_iter()
         .map(|symbol| (symbol, DiscoverySource::Supply));
+    let listed = extras.listed;
     ranked
         .chain(grouped)
         .chain(flows)
+        .chain(extras.linked)
+        .filter(|(symbol, _)| listed.as_ref().is_none_or(|known| known.contains(symbol)))
         .map(|(symbol, source)| input(symbol, source))
         .collect()
 }

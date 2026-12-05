@@ -199,6 +199,7 @@ pub struct ReadRequest {
     route: ReadRoute,
     query: Vec<(QueryKey, String)>,
     account: Option<SecretValue>,
+    precedence: crate::rate_limiter::Precedence,
 }
 impl std::fmt::Debug for ReadRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -215,7 +216,15 @@ impl ReadRequest {
             route,
             query: Vec::new(),
             account: None,
+            precedence: crate::rate_limiter::Precedence::Normal,
         }
+    }
+    pub(crate) const fn yielding(mut self) -> Self {
+        self.precedence = crate::rate_limiter::Precedence::Yielding;
+        self
+    }
+    pub(crate) const fn precedence(&self) -> crate::rate_limiter::Precedence {
+        self.precedence
     }
     #[must_use]
     pub fn with_query(mut self, key: QueryKey, value: String) -> Self {

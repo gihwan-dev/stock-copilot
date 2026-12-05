@@ -61,6 +61,11 @@ const Report = ({ report, topic, open }: ReportProps): ReactElement => {
       ) : (
         <Text tone="ink-muted">{researchText[report.status]}</Text>
       )}
+      {report.notices.map((notice) => (
+        <Text key={notice} tone="ink-muted">
+          {researchText[notice]}
+        </Text>
+      ))}
       {report.entries.map((entry) => (
         <Stack key={entry.symbol ?? entry.body} gap="space-1">
           {entry.symbol === null ? (

@@ -160,6 +160,11 @@ pub enum RunPurpose {
     ClaimVerification,
     PairedComparison,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyShape {
+    Free,
+    BriefingDigest,
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunSpec {
     id: AiRunId,
@@ -167,6 +172,7 @@ pub struct RunSpec {
     model: ModelSelection,
     effort: ReasoningEffort,
     purpose: RunPurpose,
+    reply: ReplyShape,
 }
 impl RunSpec {
     #[must_use]
@@ -183,7 +189,17 @@ impl RunSpec {
             model,
             effort,
             purpose,
+            reply: ReplyShape::Free,
         }
+    }
+    #[must_use]
+    pub const fn with_reply_shape(mut self, reply: ReplyShape) -> Self {
+        self.reply = reply;
+        self
+    }
+    #[must_use]
+    pub const fn reply_shape(&self) -> ReplyShape {
+        self.reply
     }
     #[must_use]
     pub const fn id(&self) -> &AiRunId {

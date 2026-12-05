@@ -2,7 +2,7 @@ use super::fact;
 use application::{
     BriefingSource, CandlePriceBasis, InvestorFlowToolView, PricedCandlesView, TrackedInstrument,
 };
-use domain::{Currency, KnownMarket, Money, Timestamp};
+use domain::{AmountScale, Currency, Money, Timestamp, display_compact_money};
 
 pub(super) fn recent(at: Timestamp, now: Timestamp) -> bool {
     at <= now
@@ -13,19 +13,34 @@ pub(super) fn recent(at: Timestamp, now: Timestamp) -> bool {
             .is_some_and(|age| age <= 604_800)
 }
 
-pub(super) const fn region(market: KnownMarket) -> &'static str {
-    match market {
-        KnownMarket::Kr => "한국",
-        KnownMarket::Us => "미국",
+const fn currency_unit(currency: Currency) -> &'static str {
+    match currency {
+        Currency::Krw => "원",
+        Currency::Usd => "달러",
     }
 }
 
 pub(super) fn money(value: Money) -> String {
-    let unit = match value.currency() {
-        Currency::Krw => "원",
-        Currency::Usd => "달러",
+    let compact = display_compact_money(&value);
+    let scale = match compact.scale() {
+        AmountScale::One => "",
+        AmountScale::TenThousand => "만",
+        AmountScale::HundredMillion => "억",
+        AmountScale::Trillion => "조",
     };
-    format!("{} {unit}", value.amount().as_decimal())
+    format!(
+        "{}{scale} {}",
+        compact.digits().as_str(),
+        currency_unit(compact.currency())
+    )
+}
+
+fn price(value: Money) -> String {
+    format!(
+        "{} {}",
+        value.amount().as_decimal(),
+        currency_unit(value.currency())
+    )
 }
 
 pub(super) fn candles(
@@ -62,14 +77,14 @@ pub(super) fn candles(
         format!(
             "토스증권 {} {basis} 확정 일봉 · {end} 시작 봉 종가 {}",
             target.symbol.as_str(),
-            money(latest.close)
+            price(latest.close)
         )
     } else {
         format!(
             "토스증권 {} {basis} 확정 일봉 · {start} 시작 봉 종가 {} → {end} 시작 봉 종가 {}",
             target.symbol.as_str(),
-            money(first.close),
-            money(latest.close)
+            price(first.close),
+            price(latest.close)
         )
     };
     fact(text, series.collected_at)

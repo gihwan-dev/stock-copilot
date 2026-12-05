@@ -11,6 +11,18 @@ import type {
   Ticker,
   Timestamp,
 } from "../lib";
+import type { BriefingsView } from "./briefing-views";
+
+export type {
+  BriefingEntryView,
+  BriefingFailure,
+  BriefingKind,
+  BriefingOutcome,
+  BriefingSourceKind,
+  BriefingSourceView,
+  BriefingSummary,
+  BriefingsView,
+} from "./briefing-views";
 import type { IpcFailure } from "./schema";
 
 export type SignalSourceKind = "tool" | "web" | "news" | "disclosure";
@@ -146,43 +158,6 @@ export type InstrumentDetailView = {
       }
     | undefined;
   readonly news?: readonly InstrumentNewsLine[];
-};
-
-export type BriefingKind = "morning" | "closing-review" | "pre-us-market";
-
-export type BriefingSourceKind = "web" | "news" | "disclosure";
-
-export type BriefingFailure =
-  "ai-unavailable" | "rate-limited" | "empty" | "rejected";
-
-export type BriefingSourceView = {
-  readonly id: EntityId;
-  readonly title: FreeText;
-  readonly url: ExternalUrl | undefined;
-  readonly kind: BriefingSourceKind;
-  readonly cite?: EntityId | undefined;
-  readonly publisher?: FreeText | undefined;
-  readonly observedAt?: Timestamp | undefined;
-};
-
-type BriefingOutcome =
-  | {
-      readonly kind: "completed";
-      readonly body: FreeText;
-      readonly sources: readonly BriefingSourceView[];
-    }
-  | { readonly kind: "failed"; readonly reason: BriefingFailure };
-
-export type BriefingSummary = {
-  readonly id: EntityId;
-  readonly kind: BriefingKind;
-  readonly finishedAt: Timestamp;
-  readonly outcome: BriefingOutcome;
-};
-
-export type BriefingsView = {
-  readonly latest: BriefingSummary | undefined;
-  readonly past: readonly BriefingSummary[];
 };
 
 export type ThesisClaim = {
