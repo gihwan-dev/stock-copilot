@@ -287,7 +287,11 @@ mod tests {
     fn write_stdin_lines(child: &mut std::process::Child, lines: &[&str]) {
         let mut stdin = child.stdin.take().expect("stdin");
         for line in lines {
-            writeln!(stdin, "{line}").expect("write stdin line");
+            match writeln!(stdin, "{line}") {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => return,
+                Err(error) => panic!("write stdin line: {error:?}"),
+            }
         }
     }
 
