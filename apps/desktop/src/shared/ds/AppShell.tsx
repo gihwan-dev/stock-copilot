@@ -173,8 +173,8 @@ const ShellChat = (
 const assistantClasses = {
   closed: "absolute bottom-space-6 right-space-6 z-panel flex",
   regular:
-    "absolute top-space-2 bottom-space-1 right-space-2 z-panel flex flex-col w-chat-width max-w-full bg-surface shadow-popover rounded-md border-hairline border-solid border-line scroll-flex",
-  wide: "absolute top-space-2 bottom-space-1 right-space-2 z-panel flex flex-col w-full max-w-chat-width-max bg-surface shadow-popover rounded-md border-hairline border-solid border-line scroll-flex",
+    "absolute top-space-1 mt-space-12 bottom-space-1 right-space-2 z-panel flex flex-col w-chat-width max-w-full bg-surface shadow-popover rounded-md border-hairline border-solid border-line scroll-flex",
+  wide: "absolute top-space-1 mt-space-12 bottom-space-1 right-space-2 z-panel flex flex-col w-full max-w-chat-width-max bg-surface shadow-popover rounded-md border-hairline border-solid border-line scroll-flex",
 } as const;
 const ShellAssistant = (props: {
   readonly shell: AppShellProps;
