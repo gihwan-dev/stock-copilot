@@ -10,15 +10,16 @@ const ci = JSON.parse(
 const signatures = JSON.parse(
   readFileSync(join(repoRoot, ".github/workflows/signatures.yml"), "utf8"),
 );
-const macos = ci.jobs["macos-branch"];
+const gate = JSON.parse(
+  readFileSync(join(repoRoot, ".github/workflows/merge-gate.yml"), "utf8"),
+);
+const macos = gate.jobs["merge-gate"];
 
 test("master와 merge/** 푸시는 macOS 전체 검사와 변경분 변이를 실행하고 서명 검사는 모든 푸시에서 실행한다", () => {
   assert.deepEqual(ci.on.push.branches, ["master", "merge/**"]);
   assert.deepEqual(signatures.on.push.branches, ["**"]);
-  assert.equal(
-    macos.if,
-    "github.event_name == 'push' && github.ref != 'refs/heads/master'",
-  );
+  assert.deepEqual(gate.on, { push: { branches: ["merge/**"] } });
+  assert.equal(macos.if, undefined);
   assert.equal(macos["runs-on"], "macos-15");
   assert.equal(macos["timeout-minutes"], 180);
   assert.equal(ci.jobs.macos["timeout-minutes"], 180);
