@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
@@ -10,6 +11,9 @@ use crate::test_diff::crates::crate_roots;
 use crate::test_diff::modules::Scan;
 use crate::test_diff::{Files, Rule, in_scope, scan};
 
+use super::helpers::{
+    self, Helper, Reach, chains_label, involved, remaining, scope_prefix, test_under,
+};
 use super::parse::{Bundle, CONFIRM_KEY, Confirmation, RetireEntry, Symbol, SymbolEntry};
 
 type Findings = BTreeSet<Finding<Rule>>;
@@ -28,6 +32,7 @@ const RULES_MACRO: &str = "macro_rules";
 const QUOTING_MACROS: [&str; 3] = ["parse_quote", "quote", "quote_spanned"];
 const CONFIRM_SHARED: &str = "공용 정의";
 const CONFIRM_TESTKIT: &str = "testkit 계열 정의";
+const CONFIRM_HELPER: &str = "도우미 경유";
 const RENAMED_PLACEHOLDER: &str = "__retired_definition__";
 const DEFINITION_KINDS: [&str; 10] = [
     "fn",
@@ -1030,17 +1035,45 @@ struct Leftovers {
     rejected: Vec<String>,
     shared: Vec<String>,
     testkit: Vec<String>,
+    helped: Vec<String>,
+}
+
+fn helped_labels(
+    referenced: Option<&BTreeSet<String>>,
+    reach: &Reach,
+    base_scan: &Scan,
+    indexes: (&CodeIndex, &CodeIndex),
+) -> Vec<String> {
+    let (base, head) = indexes;
+    reach
+        .names(base_scan)
+        .into_iter()
+        .filter(|name| !referenced.is_some_and(|names| names.contains(name)))
+        .filter(|name| {
+            base.definition_count(name) > 0
+                && !defined_in_tests(base_scan, name)
+                && head.defining_files(name).is_empty()
+        })
+        .filter_map(|name| {
+            let chains = reach.chains_for(base_scan, &name);
+            (!chains.is_empty()).then(|| format!("{name}(도우미 {})", chains_label(&chains)))
+        })
+        .collect()
 }
 
 fn leftovers(
     entry: &RetireEntry,
     referenced: Option<&BTreeSet<String>>,
     base_scan: &Scan,
+    reach: &Reach,
     indexes: (&CodeIndex, &CodeIndex),
 ) -> Leftovers {
     let (base, head) = indexes;
     let listed = symbol_names(entry);
-    let mut found = Leftovers::default();
+    let mut found = Leftovers {
+        helped: helped_labels(referenced, reach, base_scan, indexes),
+        ..Leftovers::default()
+    };
     let candidates = referenced
         .into_iter()
         .flatten()
@@ -1108,6 +1141,12 @@ fn confirm_lines(found: &Leftovers) -> BTreeSet<String> {
                 .iter()
                 .map(|label| format!("{CONFIRM_TESTKIT}: {label}")),
         )
+        .chain(
+            found
+                .helped
+                .iter()
+                .map(|label| format!("{CONFIRM_HELPER}: {label}")),
+        )
         .collect()
 }
 
@@ -1127,6 +1166,13 @@ fn entry_notes(entry: &RetireEntry, found: &Leftovers) -> Vec<String> {
             found.testkit.join(", ")
         ));
     }
+    if !found.helped.is_empty() {
+        notes.push(format!(
+            "은퇴 확인({}): 기준 테스트 본문에는 없고 같은 범위의 테스트 도우미를 거쳐 참조한, 병합 머리에서 지운 제품 정의다(도우미도 병합 머리에서 지워졌을 때만 은퇴 심볼로 인정한다): {}",
+            entry.finding,
+            found.helped.join(", ")
+        ));
+    }
     notes
 }
 
@@ -1141,16 +1187,19 @@ fn entry_leftovers<'a>(
     let base_scan = scan(before);
     let base = CodeIndex::new(before);
     let head = CodeIndex::new(current);
+    let integration = integration_binaries(before);
     bundle
         .retire
         .values()
         .map(|entry| {
+            let reach = helpers::reach(&base_scan, &entry.subject, &integration);
             (
                 entry,
                 leftovers(
                     entry,
                     base_scan.test_identifiers.get(&entry.subject),
                     &base_scan,
+                    &reach,
                     (&base, &head),
                 ),
             )
@@ -1181,10 +1230,153 @@ pub(super) fn leftover_notes(bundle: &Bundle, before: &Files, current: &Files) -
     confirmations(bundle, before, current).notes
 }
 
+#[derive(Default)]
+struct HelperShapes {
+    by_label: BTreeMap<String, Vec<Shape>>,
+    by_shape: BTreeMap<Shape, BTreeSet<String>>,
+}
+
+impl HelperShapes {
+    fn new(files: &Files) -> Self {
+        let mut found = Self::default();
+        for (path, bytes) in files.iter().filter(|(path, _)| in_scope(path)) {
+            let Ok(file) = syn::parse_file(&String::from_utf8_lossy(bytes)) else {
+                continue;
+            };
+            let mut definitions = Definitions::default();
+            definitions.visit_file(&file);
+            for (name, shapes) in definitions.names {
+                found.add(format!("{path}::{name}"), shapes);
+            }
+        }
+        found
+    }
+
+    fn new_copies<'head>(&self, head: &'head Self, shape: &Shape) -> Vec<&'head String> {
+        let known = self.by_shape.get(shape);
+        match shape {
+            Shape::Body(_) => head
+                .by_shape
+                .get(shape)
+                .into_iter()
+                .flatten()
+                .filter(|candidate| !known.is_some_and(|labels| labels.contains(*candidate)))
+                .collect(),
+            Shape::Opaque => Vec::new(),
+        }
+    }
+
+    fn add(&mut self, label: String, shapes: Vec<Shape>) {
+        for shape in &shapes {
+            self.by_shape
+                .entry(shape.clone())
+                .or_default()
+                .insert(label.clone());
+        }
+        self.by_label.entry(label).or_default().extend(shapes);
+    }
+}
+
+struct HelperIndex<'files> {
+    before: &'files Files,
+    current: &'files Files,
+    shapes: OnceCell<(HelperShapes, HelperShapes)>,
+}
+
+impl<'files> HelperIndex<'files> {
+    fn new(before: &'files Files, current: &'files Files) -> Self {
+        Self {
+            before,
+            current,
+            shapes: OnceCell::new(),
+        }
+    }
+
+    fn copies(&self, base_scan: &Scan, found: &[&Helper]) -> Vec<String> {
+        let (base, head) = self.shapes.get_or_init(|| {
+            (
+                HelperShapes::new(self.before),
+                HelperShapes::new(self.current),
+            )
+        });
+        let mut copies = BTreeSet::new();
+        for helper in found {
+            let Some(file) = base_scan.module_files.get(helper.module()) else {
+                continue;
+            };
+            let label = format!("{file}::{}", helper.name());
+            for shape in base.by_label.get(&label).into_iter().flatten() {
+                copies.extend(base.new_copies(head, shape).into_iter().cloned());
+            }
+        }
+        copies.into_iter().collect()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Helped<'review> {
+    reach: &'review Reach,
+    head_scan: &'review Scan,
+    index: &'review HelperIndex<'review>,
+}
+
+fn reference_problems(
+    entry: &RetireEntry,
+    symbol: &Symbol,
+    referenced: Option<&BTreeSet<String>>,
+    base_scan: &Scan,
+    helped: Option<Helped<'_>>,
+) -> Vec<String> {
+    if referenced.is_some_and(|names| names.contains(&symbol.name)) {
+        return Vec::new();
+    }
+    let chains = helped.map_or_else(Vec::new, |found| {
+        found.reach.chains_for(base_scan, &symbol.name)
+    });
+    let Some(found) = helped.filter(|_| !chains.is_empty()) else {
+        return vec![format!(
+            "은퇴 거부({}): 기준 커밋의 테스트 코드가 {}를 참조하지 않았다",
+            entry.finding,
+            symbol.label()
+        )];
+    };
+    let through = involved(&chains);
+    let left = remaining(found.head_scan, &through);
+    if !left.is_empty() {
+        return vec![format!(
+            "은퇴 거부({}): 기준 테스트가 {}를 테스트 도우미({})를 거쳐서만 참조했는데 그 도우미가 병합 머리에 남아 있다: {}",
+            entry.finding,
+            symbol.label(),
+            chains_label(&chains),
+            left.join(", ")
+        )];
+    }
+    let copies = found.index.copies(base_scan, &through);
+    if !copies.is_empty() {
+        return vec![format!(
+            "은퇴 거부({}): 기준 테스트가 {}를 거쳐 참조한 테스트 도우미({})와 이름만 바꾼 같은 본문의 정의가 병합 머리에 있다: {}",
+            entry.finding,
+            symbol.label(),
+            chains_label(&chains),
+            copies.join(", ")
+        )];
+    }
+    if entry.confirm == Confirmation::Absent {
+        return vec![format!(
+            "은퇴 거부({}): {}를 테스트 도우미({})를 거쳐 인정하려면 {CONFIRM_KEY} 목록이 있어야 한다(초안을 다시 만들어 적는다)",
+            entry.finding,
+            symbol.label(),
+            chains_label(&chains)
+        )];
+    }
+    Vec::new()
+}
+
 fn symbol_problems(
     entry: &RetireEntry,
     referenced: Option<&BTreeSet<String>>,
     base_scan: &Scan,
+    helped: Option<Helped<'_>>,
     indexes: (&CodeIndex, &CodeIndex),
 ) -> Vec<String> {
     let (base, head) = indexes;
@@ -1197,13 +1389,9 @@ fn symbol_problems(
             ));
             continue;
         };
-        if !referenced.is_some_and(|names| names.contains(&symbol.name)) {
-            problems.push(format!(
-                "은퇴 거부({}): 기준 커밋의 테스트 코드가 {}를 참조하지 않았다",
-                entry.finding,
-                symbol.label()
-            ));
-        }
+        problems.extend(reference_problems(
+            entry, symbol, referenced, base_scan, helped,
+        ));
         problems.extend(base_problems(symbol, base, base_scan));
         problems.extend(head_problems(symbol, head));
         problems.extend(renamed_problems(symbol, base, head));
@@ -1214,10 +1402,13 @@ fn symbol_problems(
 
 fn test_entry_review(
     entry: &RetireEntry,
-    base_scan: &Scan,
+    scans: (&Scan, &Scan),
+    context: (&BTreeSet<String>, &HelperIndex<'_>),
     indexes: (&CodeIndex, &CodeIndex),
     review: &mut Review,
 ) {
+    let (integration, helper_index) = context;
+    let (base_scan, head_scan) = scans;
     if !base_scan.tests.contains_key(&entry.subject) {
         review.problems.push(format!(
             "은퇴 거부({}): 기준 커밋에 그 테스트가 없다",
@@ -1226,10 +1417,19 @@ fn test_entry_review(
         return;
     }
     let referenced = base_scan.test_identifiers.get(&entry.subject);
-    review
-        .problems
-        .extend(symbol_problems(entry, referenced, base_scan, indexes));
-    let found = leftovers(entry, referenced, base_scan, indexes);
+    let reach = helpers::reach(base_scan, &entry.subject, integration);
+    review.problems.extend(symbol_problems(
+        entry,
+        referenced,
+        base_scan,
+        Some(Helped {
+            reach: &reach,
+            head_scan,
+            index: helper_index,
+        }),
+        indexes,
+    ));
+    let found = leftovers(entry, referenced, base_scan, &reach, indexes);
     review.problems.extend(leftover_problems(entry, &found));
     review.notes.extend(entry_notes(entry, &found));
 }
@@ -1237,7 +1437,7 @@ fn test_entry_review(
 type Bindings = BTreeSet<(String, String)>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum UseShape {
+pub(super) enum UseShape {
     Exact(Bindings),
     Ambiguous,
 }
@@ -1293,7 +1493,7 @@ fn collect_bindings(
     }
 }
 
-fn use_bindings(tree_text: &str) -> UseShape {
+pub(super) fn use_bindings(tree_text: &str) -> UseShape {
     let Ok(tree) = syn::parse_str::<syn::UseTree>(tree_text) else {
         return UseShape::Ambiguous;
     };
@@ -1302,6 +1502,39 @@ fn use_bindings(tree_text: &str) -> UseShape {
         UseShape::Exact(_) => UseShape::Exact(found),
         UseShape::Ambiguous => UseShape::Ambiguous,
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Imports {
+    Named(BTreeSet<String>),
+    Unknown,
+}
+
+fn collect_names(tree: &syn::UseTree, prefix: &mut Vec<String>, found: &mut Bindings) {
+    match tree {
+        syn::UseTree::Path(step) => {
+            prefix.push(crate::rust_names::ident(&step.ident));
+            collect_names(&step.tree, prefix, found);
+            prefix.pop();
+        }
+        syn::UseTree::Name(leaf) => bind(prefix, &leaf.ident, None, found),
+        syn::UseTree::Rename(leaf) => bind(prefix, &leaf.ident, Some(&leaf.rename), found),
+        syn::UseTree::Glob(_) => {}
+        syn::UseTree::Group(group) => {
+            for item in &group.items {
+                collect_names(item, prefix, found);
+            }
+        }
+    }
+}
+
+pub(super) fn named_bindings(tree_text: &str) -> Imports {
+    let Ok(tree) = syn::parse_str::<syn::UseTree>(tree_text) else {
+        return Imports::Unknown;
+    };
+    let mut found = Bindings::new();
+    collect_names(&tree, &mut Vec::new(), &mut found);
+    Imports::Named(found.into_iter().map(|(_, bound)| bound).collect())
 }
 
 fn support_location(base_scan: &Scan, subject: &str) -> Option<(String, String, String)> {
@@ -1389,6 +1622,7 @@ fn support_entry_problems(
         entry,
         base_scan.support_identifiers.get(&entry.subject),
         base_scan,
+        None,
         indexes,
     );
     if kind == "use" {
@@ -1412,8 +1646,16 @@ pub(super) fn review(bundle: &Bundle, before: &Files, current: &Files) -> Review
     let head_scan = scan(current);
     let base = CodeIndex::new(before);
     let head = CodeIndex::new(current);
+    let integration = integration_binaries(before);
+    let helper_index = HelperIndex::new(before, current);
     for entry in bundle.retire.values() {
-        test_entry_review(entry, &base_scan, (&base, &head), &mut review);
+        test_entry_review(
+            entry,
+            (&base_scan, &head_scan),
+            (&integration, &helper_index),
+            (&base, &head),
+            &mut review,
+        );
     }
     for entry in bundle.retire_support.values() {
         review.problems.extend(support_entry_problems(
@@ -1479,36 +1721,21 @@ fn integration_binaries(files: &Files) -> BTreeSet<String> {
         .collect()
 }
 
-fn test_under(test: &str, binary: &str, prefix: &str) -> bool {
-    test.split_once(' ').is_some_and(|(owner, path)| {
-        owner == binary && (prefix.is_empty() || path.starts_with(&format!("{prefix}::")))
-    })
-}
-
 fn support_scope_retired(
     module: &str,
     base_tests: &BTreeSet<&str>,
     retired: &BTreeSet<&str>,
     integration: &BTreeSet<String>,
 ) -> bool {
-    let Some((binary, path)) = module.split_once(' ') else {
+    let Some((binary, _)) = module.split_once(' ') else {
         return false;
     };
-    let segments: Vec<&str> = path.split("::").filter(|part| !part.is_empty()).collect();
-    let lowest = usize::from(!integration.contains(binary));
-    for depth in (lowest..=segments.len()).rev() {
-        let prefix = segments
-            .get(..depth)
-            .map_or_else(String::new, |parts| parts.join("::"));
-        let scoped: Vec<&&str> = base_tests
+    scope_prefix(module, base_tests, integration).is_some_and(|prefix| {
+        base_tests
             .iter()
             .filter(|test| test_under(test, binary, &prefix))
-            .collect();
-        if !scoped.is_empty() {
-            return scoped.iter().all(|test| retired.contains(**test));
-        }
-    }
-    false
+            .all(|test| retired.contains(*test))
+    })
 }
 
 fn collateral_support_modules(

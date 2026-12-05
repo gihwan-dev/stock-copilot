@@ -1,0 +1,425 @@
+task = "BATCH-1"
+base_commit = "fb3c1af6745fe9da3d40abf18a3b5205280efa99"
+merge_head = "bff7f62018505f3697c25db70665a979927cec66"
+reason = "통합 병합 1차(integrate/batch-1) 묶음. 네 PR을 순서대로 --no-ff로 넣었다. (1) 브리핑 PR 16(PR 10·12·15 포함): 옛 자유 글 브리핑 경로(RunBriefing, BriefingContext·BriefingContextSource, HoldingsBriefingContext, ClosingChangeBriefingContext(briefing_change), MarketBriefingContext, scheduler의 RunBriefingRunner)를 구조화 브리핑(StructuredBriefing·briefing_material·briefing_reply·domain::briefing_figures·briefing_importance)으로 바꾸며 지웠고, 그 경로만 검사하던 testkit-ports 테스트 파일 briefing.rs·briefing_change.rs·briefing_context.rs를 함께 지운다(ADR 0205 은퇴, ADR 0206). modified 4건: src-tauri의 briefing_assembly_tests·holdings_job_assembly_tests는 스케줄러가 돌린 아침 브리핑이 이제 구조화 브리핑으로 저장되므로 recent_structured를 읽어 단언하도록 바꿨고, briefing_market의 두 테스트는 지운 MarketBriefingContext 대신 HoldingsBriefingMaterial이 낸 MarketFigures(마감 리뷰는 NotIncluded, 아침은 market_briefing_facts 목록)를 단언한다. 시장 자료 호출 여부 단언은 그대로다. (2) 새 종목 후보 PR 14(ADR 0203): 거래대금 순위 한 목록에서 뽑던 옛 ranked·both_markets와 일봉만으로 후보를 채택하던 옛 choice를 여러 순위 목록의 후보 풀과 날짜 붙은 근거 판정으로 바꿨다. candidates::tests의 modified 4건: independent_market_failure_excludes_held_and_preserves_rank_budget는 같은 항목(한 시장 실패, 보유 제외, 보유·중복이 한도를 깎지 않음, 두 시장 실패는 오류, 빈 목록은 빈 결과)을 후보 풀에서 다시 단언하고, ranking_alone_and_another_symbols_or_future_bars_are_not_confirmation과 disclosure_uses_its_filing_time_and_public_receipt_and_flows_ignore_future_sessions는 후보 준비를 순위 읽기 대신 종목 직접 지정으로 바꿨으며 근거 단언은 그대로다. live_candles_support_an_unheld_candidate_with_no_stored_articles는 ADR 0203에 따라 본문이 '일봉만으로는 후보가 아니다(choice == None)'로 뒤집혔다. 이름은 옛 결론을 말하지만, 이름을 바꾸면 removed 지적이 생기므로 이름을 그대로 둔다. 이름과 본문이 반대임을 알고 승인한다. (3) 하네스 강화 ① 후속 PR 25: order_gate_paths의 기존 use 줄과 도우미(master·context·ports)는 master 글자 그대로이고 새 테스트 3개와 새 이름 도우미만 더해 test-diff 지적이 없다. (4) 가짜 AI CLI 흔들림 수정 PR 28: support-modified 2건. testkit 지원 코드 run_replay_mode는 bridge가 stdout 읽기 끝을 먼저 닫아도 BrokenPipe를 실패로 보지 않고 stdin 기록을 끝까지 남기게 했다(그 밖의 쓰기 오류는 그대로 Err). 테스트 도우미 write_stdin_lines는 bridge가 먼저 끝나 stdin 쓰기가 BrokenPipe면 남은 줄 쓰기를 멈추고 돌아간다. 그 밖의 쓰기 오류는 그대로 패닉하고, 시험 함수 본문의 종료 코드와 AuthResult 단언이 그대로 판정한다. 낮은 확률로 흔들리던 테스트를 고치는 변경이며 단언을 약하게 하지 않는다"
+findings = [
+  "test-diff:modified:src-tauri ipc::dashboard_research::inputs::candidates::tests::disclosure_uses_its_filing_time_and_public_receipt_and_flows_ignore_future_sessions",
+  "test-diff:modified:src-tauri ipc::dashboard_research::inputs::candidates::tests::independent_market_failure_excludes_held_and_preserves_rank_budget",
+  "test-diff:modified:src-tauri ipc::dashboard_research::inputs::candidates::tests::live_candles_support_an_unheld_candidate_with_no_stored_articles",
+  "test-diff:modified:src-tauri ipc::dashboard_research::inputs::candidates::tests::ranking_alone_and_another_symbols_or_future_bars_are_not_confirmation",
+  "test-diff:modified:src-tauri::bin/src-tauri briefing_assembly_tests::admitted_morning_briefing_runs_through_the_scheduler_and_is_stored",
+  "test-diff:modified:src-tauri::bin/src-tauri holdings_job_assembly_tests::briefing_and_daily_valuation_read_the_holdings_the_portfolio_sync_stored",
+  "test-diff:modified:testkit-ports::briefing_market tests::closing_review_keeps_the_holdings_context_without_fetching_market_data",
+  "test-diff:modified:testkit-ports::briefing_market tests::the_wrapper_appends_market_facts_and_stays_silent_when_reads_fail",
+  "test-diff:support-modified:testkit fake_ai_cli_replay::fn run_replay_mode",
+  "test-diff:support-modified:testkit::fake_ai_cli tests::fn write_stdin_lines",
+]
+
+[[file]]
+path = "apps/desktop/src-tauri/src/ipc/dashboard_research/inputs/candidates/tests.rs"
+before_sha256 = "8b7d8f823995fdbf30d8c687b1b65e8148615109e76364f21371dd0c3afb24e1"
+after_sha256 = "017092ebf574e5b112a26bf0d19fe755261db018b8d61b83bfbae8a177c3b9c7"
+
+[[file]]
+path = "apps/desktop/src-tauri/src/main.rs"
+before_sha256 = "1023d204c982c806727ccf5ee7c34b2117ca9bb6a9e0cb42b6fa6f88feb8cb20"
+after_sha256 = "568fdc398a3449aea4ab842937df4da968cda87e9496044f2002173e37801862"
+
+[[file]]
+path = "crates/testkit-ports/tests/briefing.rs"
+before_sha256 = "8ef45b2a5ba079c91a116d7fe49e5ea5e85b49157871b9fc0fd3e0cb404a527f"
+after_sha256 = "deleted"
+
+[[file]]
+path = "crates/testkit-ports/tests/briefing_change.rs"
+before_sha256 = "52b951b37d173203e6b2737e7049936afc30f248bab677c8547f69d75228551e"
+after_sha256 = "deleted"
+
+[[file]]
+path = "crates/testkit-ports/tests/briefing_context.rs"
+before_sha256 = "4cd50f738aff2da7e0d1521f159cd552367178e7bb08c169cf3ff7e3087e28de"
+after_sha256 = "deleted"
+
+[[file]]
+path = "crates/testkit-ports/tests/briefing_market.rs"
+before_sha256 = "759c6f3b13bfd55affcd6c9d7f57253b8265c33b642f77205e26a315bff3c912"
+after_sha256 = "419c428a35ef35c96efdd2131c79c4b9f135e4de73d35fa7c7f98711ce6c18f9"
+
+[[file]]
+path = "crates/testkit/src/fake_ai_cli_replay.rs"
+before_sha256 = "85ed7366392ba6a8265fa1a47762e0ceb8d58e0edb68027eeac4d1bfe8b84642"
+after_sha256 = "24cd3d851ea18bab2411a49cf5f003f17b217af2474839382b42df256253d66e"
+
+[[file]]
+path = "crates/testkit/tests/fake_ai_cli.rs"
+before_sha256 = "448c8287ca7622b71c10a2a86d8260ef3b49f2d9796c96e63396b2929e42b27f"
+after_sha256 = "daac796056c28e3c2b8626891ede45b3f75134a5c1a0c010e583dba7b239c561"
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing tests::closing_review_skips_collection_and_empty_analysis_is_saved_as_failure_without_event"
+symbols = [
+  "crates/application/src/briefing.rs::RunBriefing",
+]
+reason = "옛 브리핑 실행 유스케이스 RunBriefing(수집 → 분석 → 자유 글 BriefingRecord 저장)을 구조화 브리핑(StructuredBriefing·briefing_material·briefing_reply)으로 바꾸며 지웠다. 이 테스트가 검사하던 수집·분석·실패 기록 흐름은 crates/testkit-ports/tests/structured_briefing.rs와 apps/desktop/src-tauri/src/ipc/briefing/structured_tests.rs가 새 경로로 다시 검사한다"
+confirm = [
+  "testkit 계열 정의: ScriptedAiProvider(crates/testkit-ports/src/chat_fakes.rs)",
+  "testkit 계열 정의: SteppedClock(crates/testkit-ports/src/stepped_clock.rs)",
+  "testkit 계열 정의: script_run(crates/testkit-ports/src/chat_fakes.rs)",
+  "공용 정의: AiEvent(crates/application/src/ai_provider.rs)",
+  "공용 정의: BriefingFailure(crates/application/src/briefing.rs)",
+  "공용 정의: BriefingKind(crates/domain/src/briefing_id.rs)",
+  "공용 정의: BriefingOutcome(crates/application/src/briefing.rs)",
+  "도우미 경유: BriefingContext(도우미 holding_context)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing tests::collection_failure_still_analyzes_with_code_evidence"
+symbols = [
+  "crates/application/src/briefing.rs::RunBriefing",
+]
+reason = "옛 브리핑 실행 유스케이스 RunBriefing(수집 → 분석 → 자유 글 BriefingRecord 저장)을 구조화 브리핑(StructuredBriefing·briefing_material·briefing_reply)으로 바꾸며 지웠다. 이 테스트가 검사하던 수집·분석·실패 기록 흐름은 crates/testkit-ports/tests/structured_briefing.rs와 apps/desktop/src-tauri/src/ipc/briefing/structured_tests.rs가 새 경로로 다시 검사한다"
+confirm = [
+  "testkit 계열 정의: ScriptedAiProvider(crates/testkit-ports/src/chat_fakes.rs)",
+  "testkit 계열 정의: SteppedClock(crates/testkit-ports/src/stepped_clock.rs)",
+  "testkit 계열 정의: script_run(crates/testkit-ports/src/chat_fakes.rs)",
+  "공용 정의: AiEvent(crates/application/src/ai_provider.rs)",
+  "공용 정의: BriefingKind(crates/domain/src/briefing_id.rs)",
+  "공용 정의: BriefingOutcome(crates/application/src/briefing.rs)",
+  "공용 정의: EventBus(crates/application/src/event_bus.rs)",
+  "공용 정의: InformationError(crates/application/src/information_error.rs)",
+  "공용 정의: ResetTime(crates/application/src/ai_provider.rs)",
+  "도우미 경유: BriefingContext(도우미 holding_context)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing tests::context_and_storage_failures_are_errors_and_nothing_is_announced"
+symbols = [
+  "crates/application/src/briefing.rs::RunBriefing",
+  "crates/application/src/briefing.rs::BriefingContext",
+]
+reason = "옛 브리핑 실행 유스케이스 RunBriefing(수집 → 분석 → 자유 글 BriefingRecord 저장)을 구조화 브리핑(StructuredBriefing·briefing_material·briefing_reply)으로 바꾸며 지웠다. 이 테스트가 검사하던 수집·분석·실패 기록 흐름은 crates/testkit-ports/tests/structured_briefing.rs와 apps/desktop/src-tauri/src/ipc/briefing/structured_tests.rs가 새 경로로 다시 검사한다"
+confirm = [
+  "testkit 계열 정의: ScriptedAiProvider(crates/testkit-ports/src/chat_fakes.rs)",
+  "testkit 계열 정의: SteppedClock(crates/testkit-ports/src/stepped_clock.rs)",
+  "testkit 계열 정의: script_run(crates/testkit-ports/src/chat_fakes.rs)",
+  "공용 정의: AiEvent(crates/application/src/ai_provider.rs)",
+  "공용 정의: BriefingKind(crates/domain/src/briefing_id.rs)",
+  "공용 정의: BriefingRunError(crates/application/src/briefing.rs)",
+  "공용 정의: SystemFailure(crates/application/src/system_port_error.rs)",
+  "공용 정의: SystemPort(crates/application/src/system_port_error.rs)",
+  "공용 정의: SystemPortError(crates/application/src/system_port_error.rs)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing tests::isolation_rejection_and_rate_limit_are_recorded_failures"
+symbols = [
+  "crates/application/src/briefing.rs::RunBriefing",
+]
+reason = "옛 브리핑 실행 유스케이스 RunBriefing(수집 → 분석 → 자유 글 BriefingRecord 저장)을 구조화 브리핑(StructuredBriefing·briefing_material·briefing_reply)으로 바꾸며 지웠다. 이 테스트가 검사하던 수집·분석·실패 기록 흐름은 crates/testkit-ports/tests/structured_briefing.rs와 apps/desktop/src-tauri/src/ipc/briefing/structured_tests.rs가 새 경로로 다시 검사한다"
+confirm = [
+  "testkit 계열 정의: ScriptedAiEventStream(crates/testkit-ports/src/chat_fakes.rs)",
+  "testkit 계열 정의: ScriptedAiProvider(crates/testkit-ports/src/chat_fakes.rs)",
+  "testkit 계열 정의: SteppedClock(crates/testkit-ports/src/stepped_clock.rs)",
+  "testkit 계열 정의: from_events(crates/testkit-ports/src/chat_fakes.rs)",
+  "testkit 계열 정의: script_run(crates/testkit-ports/src/chat_fakes.rs)",
+  "공용 정의: AiEvent(crates/application/src/ai_provider.rs)",
+  "공용 정의: BriefingFailure(crates/application/src/briefing.rs)",
+  "공용 정의: BriefingKind(crates/domain/src/briefing_id.rs)",
+  "공용 정의: BriefingOutcome(crates/application/src/briefing.rs)",
+  "공용 정의: EventBus(crates/application/src/event_bus.rs)",
+  "공용 정의: IsolationCheck(crates/application/src/ai_provider.rs)",
+  "공용 정의: IsolationFailure(crates/application/src/ai_provider.rs)",
+  "공용 정의: ResetTime(crates/application/src/ai_provider.rs)",
+  "도우미 경유: BriefingContext(도우미 holding_context)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing tests::morning_briefing_collects_then_analyzes_and_announces_saved_record"
+symbols = [
+  "crates/application/src/briefing.rs::RunBriefing",
+]
+reason = "옛 브리핑 실행 유스케이스 RunBriefing(수집 → 분석 → 자유 글 BriefingRecord 저장)을 구조화 브리핑(StructuredBriefing·briefing_material·briefing_reply)으로 바꾸며 지웠다. 이 테스트가 검사하던 수집·분석·실패 기록 흐름은 crates/testkit-ports/tests/structured_briefing.rs와 apps/desktop/src-tauri/src/ipc/briefing/structured_tests.rs가 새 경로로 다시 검사한다"
+confirm = [
+  "testkit 계열 정의: ScriptedAiProvider(crates/testkit-ports/src/chat_fakes.rs)",
+  "testkit 계열 정의: SteppedClock(crates/testkit-ports/src/stepped_clock.rs)",
+  "testkit 계열 정의: script_run(crates/testkit-ports/src/chat_fakes.rs)",
+  "공용 정의: AiEvent(crates/application/src/ai_provider.rs)",
+  "공용 정의: BriefingId(crates/domain/src/briefing_id.rs)",
+  "공용 정의: BriefingKind(crates/domain/src/briefing_id.rs)",
+  "공용 정의: BriefingOutcome(crates/application/src/briefing.rs)",
+  "공용 정의: DomainEvent(crates/domain/src/domain_event.rs)",
+  "공용 정의: InformationSource(crates/domain/src/collected_item.rs)",
+  "도우미 경유: BriefingContext(도우미 holding_context)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_change tests::a_storage_failure_is_an_error_not_an_empty_list"
+symbols = [
+  "crates/application/src/briefing_change.rs::ClosingChangeBriefingContext",
+]
+reason = "옛 자유 글 프롬프트에 장 마감 등락 사실을 붙이던 ClosingChangeBriefingContext를 지웠다. 등락 수치·거래일·누락 계좌 판단은 domain::briefing_figures와 briefing_material이 구조화 값으로 계산하며 crates/domain/src/briefing_figures/tests.rs와 crates/testkit-ports/tests/briefing_material.rs가 검사한다"
+confirm = [
+  "공용 정의: AccountId(crates/domain/src/account_id.rs)",
+  "공용 정의: BriefingKind(crates/domain/src/briefing_id.rs)",
+  "공용 정의: SystemFailure(crates/application/src/system_port_error.rs)",
+  "공용 정의: SystemPort(crates/application/src/system_port_error.rs)",
+  "공용 정의: SystemPortError(crates/application/src/system_port_error.rs)",
+  "공용 정의: kept(apps/desktop/src-tauri/src/ipc/dashboard_research/history.rs, crates/adapters/store-sqlite/src/shared.rs, crates/application/src/structured_briefing.rs)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_change tests::a_us_number_seen_during_the_regular_session_is_marked_as_unfinished"
+symbols = [
+  "crates/application/src/briefing_change.rs::ClosingChangeBriefingContext",
+]
+reason = "옛 ClosingChangeBriefingContext를 테스트 도우미(facts·closing·closing_prompt)로 거쳐 검사하던 테스트라, 테스트 본문에는 지운 제품 심볼이 직접 나오지 않는다. 등락 수치·거래일 판단은 domain::briefing_figures와 briefing_material로 옮겨 새 테스트가 검사한다"
+confirm = [
+  "공용 정의: AccountId(crates/domain/src/account_id.rs)",
+  "공용 정의: SyncOutcome(crates/domain/src/storage_records.rs)",
+  "도우미 경유: ClosingChangeBriefingContext(도우미 facts)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_change tests::a_value_that_rounds_to_zero_has_no_sign_in_either_direction"
+symbols = [
+  "crates/application/src/briefing_change.rs::ClosingChangeBriefingContext",
+]
+reason = "옛 ClosingChangeBriefingContext를 테스트 도우미(facts·closing·closing_prompt)로 거쳐 검사하던 테스트라, 테스트 본문에는 지운 제품 심볼이 직접 나오지 않는다. 등락 수치·거래일 판단은 domain::briefing_figures와 briefing_material로 옮겨 새 테스트가 검사한다"
+confirm = [
+  "도우미 경유: ClosingChangeBriefingContext(도우미 closing → facts)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_change tests::account_level_gaps_name_the_reason_and_the_matching_action"
+symbols = [
+  "crates/application/src/briefing_change.rs::ClosingChangeBriefingContext",
+]
+reason = "옛 자유 글 프롬프트에 장 마감 등락 사실을 붙이던 ClosingChangeBriefingContext를 지웠다. 등락 수치·거래일·누락 계좌 판단은 domain::briefing_figures와 briefing_material이 구조화 값으로 계산하며 crates/domain/src/briefing_figures/tests.rs와 crates/testkit-ports/tests/briefing_material.rs가 검사한다"
+confirm = [
+  "testkit 계열 정의: ScriptedMarketInfo(crates/testkit-ports/src/scripted.rs)",
+  "공용 정의: AccountId(crates/domain/src/account_id.rs)",
+  "공용 정의: BriefingKind(crates/domain/src/briefing_id.rs)",
+  "공용 정의: SyncOutcome(crates/domain/src/storage_records.rs)",
+  "공용 정의: UntrustedText(crates/domain/src/collected_item.rs)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_change tests::after_the_korean_close_each_number_carries_the_trading_day_it_belongs_to"
+symbols = [
+  "crates/application/src/briefing_change.rs::ClosingChangeBriefingContext",
+]
+reason = "옛 ClosingChangeBriefingContext를 테스트 도우미(facts·closing·closing_prompt)로 거쳐 검사하던 테스트라, 테스트 본문에는 지운 제품 심볼이 직접 나오지 않는다. 등락 수치·거래일 판단은 domain::briefing_figures와 briefing_material로 옮겨 새 테스트가 검사한다"
+confirm = [
+  "도우미 경유: ClosingChangeBriefingContext(도우미 closing → facts)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_change tests::holdings_without_any_daily_value_say_it_has_not_been_received_yet"
+symbols = [
+  "crates/application/src/briefing_change.rs::ClosingChangeBriefingContext",
+]
+reason = "옛 ClosingChangeBriefingContext를 테스트 도우미(facts·closing·closing_prompt)로 거쳐 검사하던 테스트라, 테스트 본문에는 지운 제품 심볼이 직접 나오지 않는다. 등락 수치·거래일 판단은 domain::briefing_figures와 briefing_material로 옮겨 새 테스트가 검사한다"
+confirm = [
+  "도우미 경유: ClosingChangeBriefingContext(도우미 closing → facts)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_change tests::korean_numbers_are_withheld_until_a_record_from_after_the_close_exists"
+symbols = [
+  "crates/application/src/briefing_change.rs::ClosingChangeBriefingContext",
+]
+reason = "옛 ClosingChangeBriefingContext를 테스트 도우미(facts·closing·closing_prompt)로 거쳐 검사하던 테스트라, 테스트 본문에는 지운 제품 심볼이 직접 나오지 않는다. 등락 수치·거래일 판단은 domain::briefing_figures와 briefing_material로 옮겨 새 테스트가 검사한다"
+confirm = [
+  "도우미 경유: ClosingChangeBriefingContext(도우미 closing → facts)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_change tests::numbers_received_before_a_failed_refresh_are_still_quoted_with_a_warning"
+symbols = [
+  "crates/application/src/briefing_change.rs::ClosingChangeBriefingContext",
+]
+reason = "옛 ClosingChangeBriefingContext를 테스트 도우미(facts·closing·closing_prompt)로 거쳐 검사하던 테스트라, 테스트 본문에는 지운 제품 심볼이 직접 나오지 않는다. 등락 수치·거래일 판단은 domain::briefing_figures와 briefing_material로 옮겨 새 테스트가 검사한다"
+confirm = [
+  "공용 정의: AccountId(crates/domain/src/account_id.rs)",
+  "공용 정의: SyncOutcome(crates/domain/src/storage_records.rs)",
+  "공용 정의: SyncRecord(crates/domain/src/storage_records.rs)",
+  "공용 정의: cause(apps/desktop/src-tauri/src/platform/briefing_reply.rs, crates/order-execution/src/types.rs)",
+  "공용 정의: kept(apps/desktop/src-tauri/src/ipc/dashboard_research/history.rs, crates/adapters/store-sqlite/src/shared.rs, crates/application/src/structured_briefing.rs)",
+  "공용 정의: last(crates/adapters/store-sqlite/src/audit.rs)",
+  "도우미 경유: ClosingChangeBriefingContext(도우미 facts)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_change tests::numbers_received_while_extended_trading_may_be_included_say_so"
+symbols = [
+  "crates/application/src/briefing_change.rs::ClosingChangeBriefingContext",
+]
+reason = "옛 ClosingChangeBriefingContext를 테스트 도우미(facts·closing·closing_prompt)로 거쳐 검사하던 테스트라, 테스트 본문에는 지운 제품 심볼이 직접 나오지 않는다. 등락 수치·거래일 판단은 domain::briefing_figures와 briefing_material로 옮겨 새 테스트가 검사한다"
+confirm = [
+  "공용 정의: AccountId(crates/domain/src/account_id.rs)",
+  "공용 정의: SyncOutcome(crates/domain/src/storage_records.rs)",
+  "도우미 경유: ClosingChangeBriefingContext(도우미 closing → facts, facts)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_change tests::on_a_day_without_a_korean_session_only_the_last_us_session_is_quoted"
+symbols = [
+  "crates/application/src/briefing_change.rs::ClosingChangeBriefingContext",
+]
+reason = "옛 ClosingChangeBriefingContext를 테스트 도우미(facts·closing·closing_prompt)로 거쳐 검사하던 테스트라, 테스트 본문에는 지운 제품 심볼이 직접 나오지 않는다. 등락 수치·거래일 판단은 domain::briefing_figures와 briefing_material로 옮겨 새 테스트가 검사한다"
+confirm = [
+  "공용 정의: AccountId(crates/domain/src/account_id.rs)",
+  "공용 정의: SyncOutcome(crates/domain/src/storage_records.rs)",
+  "도우미 경유: ClosingChangeBriefingContext(도우미 facts)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_change tests::other_briefings_pass_through_untouched_and_never_ask_for_a_calendar"
+symbols = [
+  "crates/application/src/briefing_change.rs::ClosingChangeBriefingContext",
+]
+reason = "옛 자유 글 프롬프트에 장 마감 등락 사실을 붙이던 ClosingChangeBriefingContext를 지웠다. 등락 수치·거래일·누락 계좌 판단은 domain::briefing_figures와 briefing_material이 구조화 값으로 계산하며 crates/domain/src/briefing_figures/tests.rs와 crates/testkit-ports/tests/briefing_material.rs가 검사한다"
+confirm = [
+  "testkit 계열 정의: ScriptedMarketInfo(crates/testkit-ports/src/scripted.rs)",
+  "testkit 계열 정의: script_calendar(crates/testkit-ports/src/scripted.rs)",
+  "공용 정의: AccountId(crates/domain/src/account_id.rs)",
+  "공용 정의: BriefingKind(crates/domain/src/briefing_id.rs)",
+  "공용 정의: SyncOutcome(crates/domain/src/storage_records.rs)",
+  "공용 정의: UntrustedText(crates/domain/src/collected_item.rs)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_change tests::several_accounts_are_labelled_and_one_gap_does_not_hide_another_accounts_numbers"
+symbols = [
+  "crates/application/src/briefing_change.rs::ClosingChangeBriefingContext",
+]
+reason = "옛 ClosingChangeBriefingContext를 테스트 도우미(facts·closing·closing_prompt)로 거쳐 검사하던 테스트라, 테스트 본문에는 지운 제품 심볼이 직접 나오지 않는다. 등락 수치·거래일 판단은 domain::briefing_figures와 briefing_material로 옮겨 새 테스트가 검사한다"
+confirm = [
+  "공용 정의: AccountId(crates/domain/src/account_id.rs)",
+  "도우미 경유: ClosingChangeBriefingContext(도우미 facts)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_change tests::the_largest_amounts_are_listed_and_the_rest_and_the_missing_are_counted"
+symbols = [
+  "crates/application/src/briefing_change.rs::ClosingChangeBriefingContext",
+]
+reason = "옛 ClosingChangeBriefingContext를 테스트 도우미(facts·closing·closing_prompt)로 거쳐 검사하던 테스트라, 테스트 본문에는 지운 제품 심볼이 직접 나오지 않는다. 등락 수치·거래일 판단은 domain::briefing_figures와 briefing_material로 옮겨 새 테스트가 검사한다"
+confirm = [
+  "도우미 경유: ClosingChangeBriefingContext(도우미 closing → facts)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_change tests::the_prompt_carries_the_numbers_and_no_broker_supplied_name_inside_code_facts"
+symbols = [
+  "crates/application/src/briefing_change.rs::ClosingChangeBriefingContext",
+]
+reason = "옛 ClosingChangeBriefingContext를 테스트 도우미(facts·closing·closing_prompt)로 거쳐 검사하던 테스트라, 테스트 본문에는 지운 제품 심볼이 직접 나오지 않는다. 등락 수치·거래일 판단은 domain::briefing_figures와 briefing_material로 옮겨 새 테스트가 검사한다"
+confirm = [
+  "공용 정의: AccountId(crates/domain/src/account_id.rs)",
+  "공용 정의: SyncOutcome(crates/domain/src/storage_records.rs)",
+  "도우미 경유: ClosingChangeBriefingContext(도우미 closing_prompt)",
+  "도우미 경유: RunBriefing(도우미 closing_prompt)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_change tests::the_prompt_never_has_an_empty_code_facts_block"
+symbols = [
+  "crates/application/src/briefing_change.rs::ClosingChangeBriefingContext",
+]
+reason = "옛 ClosingChangeBriefingContext를 테스트 도우미(facts·closing·closing_prompt)로 거쳐 검사하던 테스트라, 테스트 본문에는 지운 제품 심볼이 직접 나오지 않는다. 등락 수치·거래일 판단은 domain::briefing_figures와 briefing_material로 옮겨 새 테스트가 검사한다"
+confirm = [
+  "공용 정의: AccountId(crates/domain/src/account_id.rs)",
+  "도우미 경유: ClosingChangeBriefingContext(도우미 closing_prompt)",
+  "도우미 경유: RunBriefing(도우미 closing_prompt)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_change tests::with_several_accounts_the_instructions_match_the_labelled_lines"
+symbols = [
+  "crates/application/src/briefing_change.rs::ClosingChangeBriefingContext",
+]
+reason = "옛 ClosingChangeBriefingContext를 테스트 도우미(facts·closing·closing_prompt)로 거쳐 검사하던 테스트라, 테스트 본문에는 지운 제품 심볼이 직접 나오지 않는다. 등락 수치·거래일 판단은 domain::briefing_figures와 briefing_material로 옮겨 새 테스트가 검사한다"
+confirm = [
+  "공용 정의: AccountId(crates/domain/src/account_id.rs)",
+  "도우미 경유: ClosingChangeBriefingContext(도우미 closing_prompt)",
+  "도우미 경유: RunBriefing(도우미 closing_prompt)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_change tests::without_a_market_calendar_the_day_is_not_guessed"
+symbols = [
+  "crates/application/src/briefing_change.rs::ClosingChangeBriefingContext",
+]
+reason = "옛 ClosingChangeBriefingContext를 테스트 도우미(facts·closing·closing_prompt)로 거쳐 검사하던 테스트라, 테스트 본문에는 지운 제품 심볼이 직접 나오지 않는다. 등락 수치·거래일 판단은 domain::briefing_figures와 briefing_material로 옮겨 새 테스트가 검사한다"
+confirm = [
+  "공용 정의: AccountId(crates/domain/src/account_id.rs)",
+  "공용 정의: SyncOutcome(crates/domain/src/storage_records.rs)",
+  "도우미 경유: ClosingChangeBriefingContext(도우미 facts)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_context tests::context_lists_unique_held_symbols_across_accounts_with_capped_news_sources"
+symbols = [
+  "crates/application/src/briefing_context.rs::HoldingsBriefingContext",
+]
+reason = "보유 종목·뉴스·공시로 옛 BriefingContext를 만들던 HoldingsBriefingContext를 지우고, 같은 자료는 HoldingsBriefingMaterial(crates/application/src/briefing_material.rs)이 구조화 자료로 모은다. 새 동작은 crates/testkit-ports/tests/briefing_material.rs가 검사한다"
+confirm = [
+  "공용 정의: AccountId(crates/domain/src/account_id.rs)",
+  "공용 정의: BriefingKind(crates/domain/src/briefing_id.rs)",
+  "공용 정의: InformationSource(crates/domain/src/collected_item.rs)",
+  "공용 정의: NewsSource(crates/domain/src/news_item.rs)",
+  "공용 정의: SyncOutcome(crates/domain/src/storage_records.rs)",
+  "공용 정의: UntrustedText(crates/domain/src/collected_item.rs)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_context tests::context_without_holdings_is_empty_and_news_failures_are_reported"
+symbols = [
+  "crates/application/src/briefing_context.rs::HoldingsBriefingContext",
+]
+reason = "보유 종목·뉴스·공시로 옛 BriefingContext를 만들던 HoldingsBriefingContext를 지우고, 같은 자료는 HoldingsBriefingMaterial(crates/application/src/briefing_material.rs)이 구조화 자료로 모은다. 새 동작은 crates/testkit-ports/tests/briefing_material.rs가 검사한다"
+confirm = [
+  "공용 정의: AccountId(crates/domain/src/account_id.rs)",
+  "공용 정의: BriefingKind(crates/domain/src/briefing_id.rs)",
+  "공용 정의: SyncOutcome(crates/domain/src/storage_records.rs)",
+  "공용 정의: SystemFailure(crates/application/src/system_port_error.rs)",
+  "공용 정의: SystemPort(crates/application/src/system_port_error.rs)",
+  "공용 정의: SystemPortError(crates/application/src/system_port_error.rs)",
+]
+
+[[retire]]
+finding = "test-diff:removed:testkit-ports::briefing_context tests::scheduled_context_appends_one_source_for_a_filing_linked_to_two_holdings"
+symbols = [
+  "crates/application/src/briefing_context.rs::HoldingsBriefingContext",
+]
+reason = "보유 종목·뉴스·공시로 옛 BriefingContext를 만들던 HoldingsBriefingContext를 지우고, 같은 자료는 HoldingsBriefingMaterial(crates/application/src/briefing_material.rs)이 구조화 자료로 모은다. 새 동작은 crates/testkit-ports/tests/briefing_material.rs가 검사한다"
+confirm = [
+  "공용 정의: AccountId(crates/domain/src/account_id.rs)",
+  "공용 정의: BriefingKind(crates/domain/src/briefing_id.rs)",
+  "공용 정의: DartReceiptNo(crates/domain/src/disclosure.rs)",
+  "공용 정의: Disclosure(crates/domain/src/disclosure.rs)",
+  "공용 정의: DisclosureSource(crates/domain/src/disclosure.rs)",
+  "공용 정의: InformationSource(crates/domain/src/collected_item.rs)",
+  "공용 정의: NormalizedUrl(crates/domain/src/news_item.rs)",
+  "공용 정의: ReceiptNo(crates/domain/src/disclosure.rs)",
+  "공용 정의: SyncOutcome(crates/domain/src/storage_records.rs)",
+  "공용 정의: UntrustedText(crates/domain/src/collected_item.rs)",
+  "공용 정의: last(crates/adapters/store-sqlite/src/audit.rs)",
+]
+
+[[retire_support]]
+finding = "test-diff:support-removed:testkit-ports::briefing_market tests::impl impl BriefingContextSource for Inner"
+symbols = [
+  "crates/application/src/briefing.rs::BriefingContextSource",
+]
+reason = "지운 BriefingContextSource 트레이트의 테스트용 구현이다. briefing_market 테스트는 이제 HoldingsBriefingMaterial을 거쳐 MarketFigures를 검사하므로 Inner는 PortfolioRepository·ReceivedPortfolios·CollectedItemReads를 구현한다"
+
+[[retire_support]]
+finding = "test-diff:support-removed:testkit-ports::briefing_market tests::use application :: { BriefingContext , BriefingContextSource , MarketBriefingContext , MarketOverviewToolView , MarketToolError , OverviewItem , OverviewToolLine , OverviewUnit , SessionStatus , SessionToolLine , SystemPortError , ValueProvenance , market_briefing_facts , }"
+symbols = [
+  "crates/application/src/briefing.rs::BriefingContext",
+  "crates/application/src/briefing.rs::BriefingContextSource",
+  "crates/application/src/briefing_market.rs::MarketBriefingContext",
+]
+reason = "지운 BriefingContext·BriefingContextSource·MarketBriefingContext를 가져오던 use 줄이다. 남은 이름은 같은 경로로 다시 가져오고 새 자료 경로의 이름을 더했다"
