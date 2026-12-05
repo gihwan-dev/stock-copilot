@@ -74,6 +74,7 @@
 | mutants_check::tests::domain_file_scope_ignores_application_in_the_configured_targets | 38초 | `@rust`, `harness/mutants/` | 실제 cargo-mutants 목록 |
 | raw_types::tests::repository_passes_raw_types | 31초 | `@rust`, `harness/raw-types/` | 게이트의 `just raw-types`가 같은 저장소 검사를 한다 |
 | capability_check::webview_api_tests::removing_any_allowed_file_breaks_some_case | 30초 | `@rust`, `harness/capability-check/` | 허용 파일 변이 자기 검사 |
+| lint_file::tests::reports_name_the_checks_left_to_just_check | 20초 | `@rust`, `harness/lint-file/`, `justfile` | 실제 검사 도구로 보고를 만든다 |
 
 게이트에 남긴 것: domain의 속성 테스트(4096 사례, 금액·수량 계산이라 등급 3), 화면 동작 테스트(채팅 패널 등), `linting src prints nothing`(제품 코드가 바뀔 때마다 의미가 있다), 커버리지.
 
@@ -84,6 +85,17 @@
 | removing any single allowlist entry makes some case fail, adding a file to any allowlist makes some case fail (`local-allowlists.test.mjs`) | 변이마다 위반 사례 547개 전체를 타입 정보 린트로 다시 돌렸다 | 지운·더한 경로와 이름이 같은 사례를 먼저 린트하고, 거기서 실패가 없을 때만 전체를 린트한다. "살아남은 변이"는 전체 린트에서도 실패가 없을 때만 나오므로 판정은 같다 | 54.4초 → 4.7초, 11.1초 → 0.5초 |
 | H47 cargo-mutants partitions (`h47-nightly.test.mjs`) | `cargo mutants --list`를 129번 차례로 돌렸다 | 같은 129번을 코어 수만큼 동시에 돌리고 결과는 분할 순서대로 검사한다 | 282초 → 27.6초(16코어) |
 | DS04 semantic unions 외 DS 타입 테스트 16개 파일 | 사례마다 앱 전체 사본을 `tsc -p`로 처음부터 검사했다 | 같은 프로젝트를 `--incremental --tsBuildInfoFile <tsconfig>.<컴파일러>.tsbuildinfo`로 다시 검사한다. 바뀐 파일과 그 의존 파일만 다시 검사하고 진단은 같다. 도우미는 `apps/desktop/tests/paths.mjs`의 `incrementalBuild` | DS04 61초 → 21.7초, DS10 42초 → 18초, 나머지 15개 파일 166초 → 98초 |
+
+## 전후 시간
+
+로컬은 16코어 macOS(다른 작업과 함께 돌아 잡음이 있다), CI는 merge/pr27-2 macos-15(3코어) 실측과 그 로그의 테스트별 시간으로 낸 추정이다. "게이트(평소)"는 목록의 경로가 바뀌지 않은 병합이다.
+
+| 단계 | 로컬 전 | 로컬 후(게이트 평소) | 로컬 후(목록 전부 실행) | CI 전(실측) | CI 후(추정, 테스트 합계 기준) |
+|---|---|---|---|---|---|
+| `apps/desktop/tests` | 183초 | 64초 | 160초 | 28분(테스트 합계 3227초) | 테스트 합계 약 1400초, 약 12분 |
+| `harness/ci/tests` | 288초 | 34초 | - | 6분(합계 438초) | 합계 89초, 약 1분 |
+| `harness/claude-hooks/tests` | 49초 | 16초 | - | 1.3분(합계 119초) | 합계 53초 |
+| `cargo nextest run --workspace` | 412초 | 290초 | - | 23분(합계 4113초) | 합계 2276초, 가장 긴 테스트 140초 |
 
 ## 결과
 
