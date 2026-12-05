@@ -42,7 +42,7 @@
 | 명령 | 내용 | 누가 부르는가 |
 |---|---|---|
 | `just lint-file <경로>` | 바뀐 파일 하나의 형식과 린트 | `PostToolUse` 편집 훅 |
-| `just check` | 환경 고정, 형식, 린트, 타입, xtask 구조 검사, 테스트(경로 고정 포함), 커버리지, 생성물 차이, 기존 테스트 변경 검사 | Codex Stop, master 커밋 훅(승인된 병합 예외는 workflow 2.8), `master`·`merge/**` 푸시와 밤의 macOS CI. `master`·`merge/**` Linux 푸시는 `just linux-check`·`just linux-test`와 네트워크를 막은 `just coverage-check`(병합 게이트의 원격 증거인 Linux 작업 성공에 커버리지가 들어간다) |
+| `just check` | 환경 고정, 형식, 린트, 타입, xtask 구조 검사, 테스트(경로 고정 포함), 커버리지, 생성물 차이, 기존 테스트 변경 검사 | Codex Stop, master 커밋 훅(승인된 병합 예외는 workflow 2.8), `master`·`merge/**` 푸시와 밤의 macOS CI. `master`·`merge/**` 푸시와 `master` 대상 PR의 Linux CI는 `just hook-config-check`(Codex 허용 목록 `harness/codex-hooks/config.mjs`와 보호 파일 해시 `harness/claude-hooks/hashes.mjs`)·`just linux-check`·`just linux-test`와 네트워크를 막은 `just coverage-check`(병합 게이트의 원격 증거인 Linux 작업 성공에 커버리지가 들어간다) |
 | `just check-fast` | 기준 대비 변경 crate와 역의존 crate의 clippy·nextest, 빠른 정적 검사, test-diff·끄기 보고·commit-guard·hooks-installed. 프런트 변경 때 TS 검사. 하네스·설정·미지 경로는 전체 승격. 커버리지는 전체 검사에서 유지 | 작업 브랜치 커밋, 구현 중 |
 | `just check-full` | `just check` + 변이 테스트(기준 브랜치 대비 변경분) + 컨테이너 시각 회귀 + 순환 의존 검사 | 푸시 훅, CI |
 
@@ -58,7 +58,7 @@
 
 ### 1.2 언제 무엇을 돌리는가
 
-전체 `just check`는 로컬 macOS와 macOS CI가 맡는다. 작업 공간에 macOS 전용 crate가 있고 `cfg`와 매니페스트 `[target]` 표를 금지하므로(3.2) Linux에서는 작업 공간 전체를 빌드하지 않는다. Linux CI는 서명 검사와 플랫폼 중립 crate 묶음만 돈다. 플랫폼 중립 묶음은 작업 공간에서 보호된 제외 목록(macOS 전용 crate와 그것에 의존하는 crate)을 뺀 것이다. 일반 작업 브랜치의 로컬 커밋 훅은 범위 검사(`just check-fast`), 로컬 푸시 훅은 `just check-full`을 실행하며, 원격 푸시에서는 서명 검사(`signatures.yml`, `harness/ci/signatures/lock-point.txt` 설정 후 활성)만 돈다. 원격 전체 CI(`ci.yml`: Linux 검사·시각 회귀, macOS 전체 `just check`, 플랫폼 분리 병렬 변경분 변이)는 `master`와 `merge/**` 병합 커밋 푸시에서만 실행한다.
+전체 `just check`는 로컬 macOS와 macOS CI가 맡는다. 작업 공간에 macOS 전용 crate가 있고 `cfg`와 매니페스트 `[target]` 표를 금지하므로(3.2) Linux에서는 작업 공간 전체를 빌드하지 않는다. Linux CI는 서명 검사와 플랫폼 중립 crate 묶음만 돈다. 플랫폼 중립 묶음은 작업 공간에서 보호된 제외 목록(macOS 전용 crate와 그것에 의존하는 crate)을 뺀 것이다. 일반 작업 브랜치의 로컬 커밋 훅은 범위 검사(`just check-fast`), 로컬 푸시 훅은 `just check-full`을 실행하며, 원격 푸시에서는 서명 검사(`signatures.yml`, `harness/ci/signatures/lock-point.txt` 설정 후 활성)만 돈다. 원격 전체 CI(`ci.yml`: Linux 검사·시각 회귀, macOS 전체 `just check`, 플랫폼 분리 병렬 변경분 변이)는 `master`와 `merge/**` 병합 커밋 푸시에서만 실행한다. `master` 대상 PR에서는 `ci.yml`의 Linux 작업만 돈다. 이 작업은 `just check`의 `check-ts`에만 있던 Codex 허용 목록 검사와 보호 파일 해시 검사를 `just hook-config-check`로 먼저 돌려, 두 검사의 실패가 병합 직전의 macOS 전체 검사에서야 드러나지 않게 한다.
 
 | 언제 | 어디서 | 내용 |
 |---|---|---|

@@ -68,6 +68,10 @@
           "run": "just advisory-db-fetch"
         },
         {
+          "name": "hook config and hashes",
+          "run": "just hook-config-check"
+        },
+        {
           "name": "container visual regression",
           "run": "node harness/ci/visual.mjs"
         },
