@@ -13,21 +13,33 @@ const signatures = JSON.parse(
 const gate = JSON.parse(
   readFileSync(join(repoRoot, ".github/workflows/merge-gate.yml"), "utf8"),
 );
-const macos = gate.jobs["merge-gate"];
 
 test("master와 merge/** 푸시는 macOS 전체 검사와 변경분 변이를 실행하고 서명 검사는 모든 푸시에서 실행한다", () => {
   assert.deepEqual(ci.on.push.branches, ["master", "merge/**"]);
   assert.deepEqual(signatures.on.push.branches, ["**"]);
   assert.deepEqual(gate.on, { push: { branches: ["merge/**"] } });
-  assert.equal(macos.if, undefined);
-  assert.equal(macos["runs-on"], "macos-15");
-  assert.equal(macos["timeout-minutes"], 180);
   assert.equal(ci.jobs.macos["timeout-minutes"], 180);
-  assert.ok(macos.steps.some((step) => step.run === 'just base="$BASE" check'));
-  assert.ok(
-    macos.steps.findIndex((step) => step.name === "branch checkout") <
-      macos.steps.findIndex((step) => step.name === "just check"),
-  );
+  for (const [name, recipe] of [
+    ["merge-gate-ts", "check-gate-ts"],
+    ["merge-gate-rust", "check-gate-rust"],
+  ]) {
+    const macos = gate.jobs[name];
+    assert.equal(macos.if, undefined);
+    assert.equal(macos["runs-on"], "macos-15");
+    assert.equal(macos["timeout-minutes"], 180);
+    assert.ok(
+      macos.steps.some((step) => step.run === `just base="$BASE" ${recipe}`),
+    );
+    assert.ok(
+      macos.steps.findIndex((step) => step.name === "branch checkout") <
+        macos.steps.findIndex((step) => step.name === `just ${recipe}`),
+    );
+  }
+  assert.deepEqual(gate.jobs["merge-gate"].needs, [
+    "merge-gate-ts",
+    "merge-gate-rust",
+  ]);
+  assert.equal(gate.jobs["merge-gate"].if, "always()");
   assert.equal(ci.jobs["diff-mutants-plan"].if, "github.event_name == 'push'");
   assert.ok(
     ci.jobs["diff-mutants-plan"].steps.some(

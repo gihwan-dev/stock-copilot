@@ -30,8 +30,20 @@ const job = (name, steps) => ({
     conclusion: "success",
   })),
 });
-const macos = job("merge-gate", ["just check"]);
-const gate = { file: "merge-gate.yml", jobs: ["merge-gate"] };
+const macos = job("merge-gate-ts", ["just check-gate-ts", "checked"]);
+const gate = {
+  file: "merge-gate.yml",
+  jobs: ["merge-gate-ts", "merge-gate-rust", "merge-gate"],
+};
+const gateJobs = [
+  macos,
+  job("merge-gate-rust", [
+    "branch checkout",
+    "just check-gate-rust",
+    "checked",
+  ]),
+  job("merge-gate", ["verdict"]),
+];
 const ciRun = { ...run, id: 30, path: ".github/workflows/ci.yml" };
 const signatureRun = {
   ...run,
@@ -52,7 +64,7 @@ const signatureJobs = [
 ];
 
 test("성공 작업의 필수 단계 누락을 단계 이름과 함께 거부한다", async () => {
-  const jobs = [macos];
+  const jobs = gateJobs;
   assert.equal(failureCode(sha, run, jobs, gate), "MISSING_REQUIRED_STEPS");
   const read = async (path) => {
     if (path.includes("workflows/ci.yml/"))
@@ -71,7 +83,7 @@ test("성공 작업의 필수 단계 누락을 단계 이름과 함께 거부한
     remoteCheckFrom(sha, read),
     (error) =>
       error.code === "MISSING_REQUIRED_STEPS" &&
-      /merge-gate.*branch checkout/u.test(error.message),
+      /merge-gate-ts.*branch checkout/u.test(error.message),
   );
   assert.equal(
     failureCode(sha, { ...run, head_sha: "b".repeat(40) }, jobs, gate),
@@ -81,7 +93,7 @@ test("성공 작업의 필수 단계 누락을 단계 이름과 함께 거부한
     failureCode(
       sha,
       { ...run, conclusion: "failure" },
-      [{ ...macos, conclusion: "failure" }],
+      [{ ...macos, conclusion: "failure" }, ...gateJobs.slice(1)],
       gate,
     ),
     "CHECK_FAILED",

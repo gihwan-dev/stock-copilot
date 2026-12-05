@@ -36,7 +36,9 @@ const stepMap = {
     "linux check",
     "linux tests without network",
   ],
-  "merge-gate": ["branch checkout", "just check"],
+  "merge-gate-ts": ["branch checkout", "just check-gate-ts", "checked"],
+  "merge-gate-rust": ["branch checkout", "just check-gate-rust", "checked"],
+  "merge-gate": ["verdict"],
   macos: ["just check"],
   "diff-mutants-plan": ["range", "diff mutants plan"],
   "diff-mutants-verdict": ["diff mutants aggregate"],
@@ -100,7 +102,7 @@ test("같은 SHA의 push 실행에서 모든 필수 작업이 성공한 경우�
 });
 
 test("필수 단계가 빠지거나 실패한 과거 실행은 성공 작업이어도 거부한다", () => {
-  const gateJob = makeJob("merge-gate");
+  const gateJob = makeJob("merge-gate-ts");
   assert.equal(
     checkRun(
       sha,
@@ -109,8 +111,15 @@ test("필수 단계가 빠지거나 실패한 과거 실행은 성공 작업이�
         head_branch: "merge/x",
         path: ".github/workflows/merge-gate.yml",
       },
-      [{ ...gateJob, steps: gateJob.steps.slice(0, 1) }],
-      { file: "merge-gate.yml", jobs: ["merge-gate"] },
+      [
+        { ...gateJob, steps: gateJob.steps.slice(0, 1) },
+        makeJob("merge-gate-rust"),
+        makeJob("merge-gate"),
+      ],
+      {
+        file: "merge-gate.yml",
+        jobs: ["merge-gate-ts", "merge-gate-rust", "merge-gate"],
+      },
     ),
     false,
   );
@@ -222,7 +231,10 @@ test("원격 조회는 같은 SHA의 최신 실행과 모든 필수 워크플로
     gate: { total_count: 1, workflow_runs: [gateRun] },
     ciJobs: { total_count: jobs.length, jobs },
     signatureJobs: { total_count: 1, jobs: [signatureJob] },
-    gateJobs: { total_count: 1, jobs: [gateJob] },
+    gateJobs: {
+      total_count: 3,
+      jobs: [makeJob("merge-gate-ts"), makeJob("merge-gate-rust"), gateJob],
+    },
   };
   const read = async (path) => {
     if (path.includes("workflows/ci.yml/")) return answers.ci;

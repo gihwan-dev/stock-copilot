@@ -1152,7 +1152,19 @@ test("H-63 정책은 ci.yml 푸시 트리거를 master·merge/**로 고정하고
     path: ".github/workflows/merge-gate.yml",
   };
   const gateJobs = [
-    makeJob("merge-gate", ["scope", "branch checkout", "just check"]),
+    makeJob("merge-gate-ts", [
+      "scope",
+      "branch checkout",
+      "just check-gate-ts",
+      "checked",
+    ]),
+    makeJob("merge-gate-rust", [
+      "scope",
+      "branch checkout",
+      "just check-gate-rust",
+      "checked",
+    ]),
+    makeJob("merge-gate", ["verdict"]),
   ];
   const mergeJobs = [
     makeJob("linux", [
