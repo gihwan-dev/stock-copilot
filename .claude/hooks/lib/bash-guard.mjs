@@ -1660,11 +1660,11 @@ export const CHECKS = [
           context.definedRole === ROLE.unknown
             ? finding(
                 "harness-write-mode",
-                `리뷰어·비판자·정의 밖 서브에이전트는 ${entry.script}의 쓰기 모드(${entry.modes.join(", ")})를 돌리지 않는다 (ADR 0210)`,
+                `리뷰어·비판자·정의 밖 서브에이전트는 ${entry.script}의 쓰기 모드(${entry.modes.join(", ")})를 돌리지 않는다 (ADR 0211)`,
               )
             : finding(
                 "harness-write-mode",
-                `${entry.script}의 쓰기 모드(${entry.modes.join(", ")})는 보호 파일을 다시 만든다. 독립 리뷰와 메인 병합으로 받는다 (ADR 0210)`,
+                `${entry.script}의 쓰기 모드(${entry.modes.join(", ")})는 보호 파일을 다시 만든다. 독립 리뷰와 메인 병합으로 받는다 (ADR 0211)`,
                 true,
               ),
         );
