@@ -1,6 +1,6 @@
 import type { EntityId, ExternalUrl, FreeText, Timestamp } from "../lib";
 
-export type DisclosureLevel = "urgent" | "high";
+type DisclosureLevel = "urgent" | "high";
 
 export type ImportantDisclosureLine = {
   readonly id: EntityId;
