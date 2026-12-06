@@ -82,4 +82,13 @@
 
 ## 측정
 
+측정은 `merge/fast-gate-measure` 브랜치에서 했다. 그 브랜치에만 캐시 저장 조건과 신뢰 ref를 그 브랜치로 바꾼 측정 전용 커밋을 두었고(병합하지 않는다), macOS 캐시는 `ci.yml`의 `macos` 대신 `merge-gate-macos-rust`가 저장하게 했다. 측정 전용 커밋 때문에 `merge-gate-hooks`의 하네스 CI 테스트 4개(저장 조건을 `master`로 고정한 계약)는 그 브랜치에서 실패한다. 시간은 작업 시작부터 집계 작업 끝까지다.
+
+| 필수 검사 | 이전(PR #33) | 캐시 없음 | 캐시 있음 |
+|---|---|---|---|
+| `merge-gate` | 46.6분 | 11.8분(앱 3조각 구성) | (아래 표) |
+| `linux` | 34분 | 7.8분 | (아래 표) |
+| `diff-mutants-verdict` | 약 4.5분 | 4.9분 | 4.6분 |
+| `signatures` | 0.4분 | 0.4분 | 0.4분 |
+
 앱 테스트 배치는 실측으로 정했다. 실험 브랜치에서 133개 파일을 Linux(ubuntu-24.04-arm)에서 하나씩 돌렸다. `harness/screen-audit`를 쓰는 9개는 브라우저 대기로 25분 넘게 끝나지 않았고, `generated-files`(`gen-bindings`가 `src-tauri`를 빌드하다 `gobject-sys`에서 실패)와 `check-list`(대소문자 구분 파일 시스템에서 tsc 예제 결과가 다르다)가 실패했다. 나머지 122개는 통과했고 파일별 순차 시간의 합은 688초였다. 계약 테스트는 `harness/screen-audit/`를 가져오는 테스트가 모두 macOS 목록에 있음을 고정한다.
