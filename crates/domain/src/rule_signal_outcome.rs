@@ -9,6 +9,7 @@ use crate::{
 struct BarCount(usize);
 
 const LIQUIDATION_DAYS: BarCount = BarCount(10);
+const CONFIRMATION_DAYS: BarCount = BarCount(20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutcomeHorizonError {
@@ -65,7 +66,7 @@ impl OutcomeHorizon {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RuleOutcomeEntryBasis {
     NextTradingDayOpen,
-    SignalDayClose,
+    OpenAfterRaisedDay,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -225,6 +226,7 @@ pub struct RuleSignalOutcomeInput<'facts> {
     pub market: KnownMarket,
     pub direction: RuleSignalDirection,
     pub signal_date: CalendarDate,
+    pub raised_at: Timestamp,
     pub horizon: OutcomeHorizon,
     pub bars: &'facts [Candle],
     pub benchmark: &'facts [Candle],
@@ -328,13 +330,6 @@ fn find_on(bars: &[OutcomeBar], date: CalendarDate) -> Option<OutcomeBar> {
     bars.iter().find(|bar| bar.date == date).copied()
 }
 
-fn latest_on_or_before(bars: &[OutcomeBar], date: CalendarDate) -> Option<OutcomeBar> {
-    bars.iter()
-        .take_while(|bar| bar.date <= date)
-        .last()
-        .copied()
-}
-
 fn gross_return(entry: Amount, exit: Amount) -> Option<Ratio> {
     use crate::performance_arithmetic::Number;
     Number::new(exit.as_decimal())
@@ -391,34 +386,50 @@ fn check_discontinuity(
     Ok(())
 }
 
+fn entry_floor(input: &RuleSignalOutcomeInput<'_>) -> CalendarDate {
+    let raised = input
+        .raised_at
+        .in_exchange_zone(input.market)
+        .unwrap_or(input.raised_at)
+        .offset_calendar_date();
+    raised.max(input.signal_date)
+}
+
+fn confirmed_gone(benchmark: &[OutcomeBar], last_seen: CalendarDate) -> bool {
+    bars_after(benchmark, last_seen).len() >= CONFIRMATION_DAYS.0
+}
+
 fn resolve_entry(
     stock: &[OutcomeBar],
     benchmark: &[OutcomeBar],
     first_bench: OutcomeBar,
-    signal_date: CalendarDate,
-) -> Result<EntryPoint, RuleOutcomeUnavailable> {
+    basis: RuleOutcomeEntryBasis,
+) -> Result<EntryPoint, RuleSignalOutcome> {
     if let Some(entry_bar) = find_on(stock, first_bench.date) {
         if entry_bar.volume.as_decimal().is_zero() {
-            return Err(RuleOutcomeUnavailable::TradingHalt);
+            return Err(RuleSignalOutcome::Unavailable(
+                RuleOutcomeUnavailable::TradingHalt,
+            ));
         }
         return Ok(EntryPoint {
             date: entry_bar.date,
             price: entry_bar.open,
-            basis: RuleOutcomeEntryBasis::NextTradingDayOpen,
+            basis,
             benchmark_bar: first_bench,
             benchmark_price: first_bench.open,
         });
     }
-    let signal_bar = find_on(stock, signal_date).ok_or(RuleOutcomeUnavailable::MissingBars)?;
-    let bench_signal = latest_on_or_before(benchmark, signal_date)
-        .ok_or(RuleOutcomeUnavailable::MissingBenchmark)?;
-    Ok(EntryPoint {
-        date: signal_bar.date,
-        price: signal_bar.close,
-        basis: RuleOutcomeEntryBasis::SignalDayClose,
-        benchmark_bar: bench_signal,
-        benchmark_price: bench_signal.close,
-    })
+    if stock.iter().any(|bar| bar.date > first_bench.date) {
+        return Err(RuleSignalOutcome::Unavailable(
+            RuleOutcomeUnavailable::TradingHalt,
+        ));
+    }
+    match stock.last() {
+        Some(last) if confirmed_gone(benchmark, last.date) => Err(RuleSignalOutcome::Unavailable(
+            RuleOutcomeUnavailable::MissingBars,
+        )),
+        Some(_) | None => Err(RuleSignalOutcome::Pending),
+    }
 }
 
 fn compute_mae(
@@ -504,8 +515,9 @@ fn compute_metrics(
 
 fn select_exit(
     stock_after: &[OutcomeBar],
+    benchmark: &[OutcomeBar],
     target_date: CalendarDate,
-) -> Result<(Vec<OutcomeBar>, OutcomeBar, RuleOutcomeExitKind), RuleOutcomeUnavailable> {
+) -> Result<(Vec<OutcomeBar>, OutcomeBar, RuleOutcomeExitKind), RuleSignalOutcome> {
     let window_stock: Vec<OutcomeBar> = stock_after
         .iter()
         .take_while(|bar| bar.date <= target_date)
@@ -513,43 +525,58 @@ fn select_exit(
         .collect();
     let has_later = stock_after.iter().any(|bar| bar.date > target_date);
     let Some(last_bar) = window_stock.last().copied() else {
-        return Err(if has_later {
-            RuleOutcomeUnavailable::TradingHalt
-        } else {
-            RuleOutcomeUnavailable::MissingBars
-        });
+        return Err(RuleSignalOutcome::Unavailable(
+            RuleOutcomeUnavailable::MissingBars,
+        ));
     };
     let exit_kind = if last_bar.date == target_date {
         if last_bar.volume.as_decimal().is_zero() {
-            return Err(RuleOutcomeUnavailable::TradingHalt);
+            return Err(RuleSignalOutcome::Unavailable(
+                RuleOutcomeUnavailable::TradingHalt,
+            ));
         }
         RuleOutcomeExitKind::Matured
     } else if has_later {
-        return Err(RuleOutcomeUnavailable::TradingHalt);
-    } else {
+        return Err(RuleSignalOutcome::Unavailable(
+            RuleOutcomeUnavailable::TradingHalt,
+        ));
+    } else if confirmed_gone(benchmark, last_bar.date) {
         RuleOutcomeExitKind::Delisted
+    } else {
+        return Err(RuleSignalOutcome::Pending);
     };
     Ok((window_stock, last_bar, exit_kind))
 }
 
 fn resolve_window(
     input: &RuleSignalOutcomeInput<'_>,
+    floor: CalendarDate,
     stock: &[OutcomeBar],
     benchmark: &[OutcomeBar],
     bounds: (OutcomeBar, OutcomeBar),
 ) -> RuleSignalOutcome {
     let (first_bench, target_bench) = bounds;
-    let entry = match resolve_entry(stock, benchmark, first_bench, input.signal_date) {
-        Ok(found) => found,
-        Err(reason) => return RuleSignalOutcome::Unavailable(reason),
+    let basis = if floor > input.signal_date {
+        RuleOutcomeEntryBasis::OpenAfterRaisedDay
+    } else {
+        RuleOutcomeEntryBasis::NextTradingDayOpen
     };
-    let stock_after = bars_after(stock, input.signal_date);
-    let (window_stock, last_bar, exit_kind) = match select_exit(stock_after, target_bench.date) {
+    let entry = match resolve_entry(stock, benchmark, first_bench, basis) {
         Ok(found) => found,
-        Err(reason) => return RuleSignalOutcome::Unavailable(reason),
+        Err(outcome) => return outcome,
     };
+    let (window_stock, last_bar, exit_kind) =
+        match select_exit(bars_after(stock, floor), benchmark, target_bench.date) {
+            Ok(found) => found,
+            Err(outcome) => return outcome,
+        };
+    let chain: Vec<OutcomeBar> = bars_after(stock, input.signal_date)
+        .iter()
+        .take_while(|bar| bar.date <= last_bar.date)
+        .copied()
+        .collect();
     let signal_bar = find_on(stock, input.signal_date);
-    if let Err(reason) = check_discontinuity(signal_bar, &window_stock, exit_kind, input.market) {
+    if let Err(reason) = check_discontinuity(signal_bar, &chain, exit_kind, input.market) {
         return RuleSignalOutcome::Unavailable(reason);
     }
     let bench_exit = benchmark
@@ -595,24 +622,32 @@ pub fn evaluate_rule_signal_outcome(input: &RuleSignalOutcomeInput<'_>) -> RuleS
         Ok(bars) => bars,
         Err(reason) => return RuleSignalOutcome::Unavailable(reason),
     };
-    let bench_after = bars_after(&benchmark, input.signal_date);
-    let stock_after = bars_after(&stock, input.signal_date);
+    let floor = entry_floor(input);
+    let bench_after = bars_after(&benchmark, floor);
+    let stock_after = bars_after(&stock, floor);
     let horizon_len = usize::from(*input.horizon.days().as_u16());
-    if stock.is_empty() {
-        return if bench_after.len() >= horizon_len {
-            RuleSignalOutcome::Unavailable(RuleOutcomeUnavailable::MissingBars)
-        } else {
-            RuleSignalOutcome::Pending
-        };
-    }
+    let confirmed_len = horizon_len.saturating_add(CONFIRMATION_DAYS.0);
     let Some([first_bench, .., target_bench]) = bench_after.get(..horizon_len) else {
-        return if stock_after.len() >= horizon_len {
+        return if stock_after.len() >= confirmed_len {
             RuleSignalOutcome::Unavailable(RuleOutcomeUnavailable::MissingBenchmark)
         } else {
             RuleSignalOutcome::Pending
         };
     };
-    resolve_window(input, &stock, &benchmark, (*first_bench, *target_bench))
+    if stock.is_empty() {
+        return if bench_after.len() >= confirmed_len {
+            RuleSignalOutcome::Unavailable(RuleOutcomeUnavailable::MissingBars)
+        } else {
+            RuleSignalOutcome::Pending
+        };
+    }
+    resolve_window(
+        input,
+        floor,
+        &stock,
+        &benchmark,
+        (*first_bench, *target_bench),
+    )
 }
 
 #[cfg(test)]

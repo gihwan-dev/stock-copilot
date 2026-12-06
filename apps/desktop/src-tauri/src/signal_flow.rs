@@ -29,6 +29,8 @@ mod rule_data;
 pub use rule_data::{RuleSources, StoredRuleSources};
 
 #[cfg(test)]
+mod snapshot_tests;
+#[cfg(test)]
 mod tests;
 
 const CANDLE_LOOKBACK_DAYS: u64 = 150;
@@ -733,40 +735,27 @@ where
         occurrence: Option<&domain::BuySignalRecord>,
         now: Timestamp,
     ) -> application::WriteCompleted {
-        let captured = self
-            .captured
-            .lock()
-            .await
-            .take()
-            .filter(|item| item.task_id == *record.task_id());
-        let Some(found) = captured else {
-            return application::WriteCompleted;
-        };
+        let captured = self.captured.lock().await.take();
         let instrument = record
             .submission()
             .task_key()
             .task()
             .volatility()
             .instrument();
-        let (direction, dir_tag) = match signal {
-            domain::RaisedSignal::Buy(_) => (domain::RuleSignalDirection::Buy, "buy"),
-            domain::RaisedSignal::Sell(_) => (domain::RuleSignalDirection::Sell, "sell"),
+        let direction = match signal {
+            domain::RaisedSignal::Buy(_) => domain::RuleSignalDirection::Buy,
+            domain::RaisedSignal::Sell(_) => domain::RuleSignalDirection::Sell,
         };
-        let Some(id) = snapshot_id(instrument, now, dir_tag) else {
+        let Some(snapshot) = rule_snapshot(
+            captured,
+            record.task_id(),
+            instrument,
+            direction,
+            occurrence,
+            now,
+        ) else {
             return application::WriteCompleted;
         };
-        let snapshot = domain::RuleSignalSnapshot::from_assessment(
-            domain::RuleSignalSnapshotIdentity {
-                snapshot_id: id,
-                occurrence_id: occurrence.map(|item| item.id().clone()),
-                instrument: instrument.clone(),
-                market: found.market,
-                symbol: found.symbol,
-                direction,
-                raised_at: now,
-            },
-            &found.assessment,
-        );
         let detail = match self.data.parts.store.record_snapshot(&snapshot).await {
             Ok(_) => "recorded",
             Err(_) => "failed",
@@ -881,15 +870,42 @@ pub fn occurrence_id(
 fn snapshot_id(
     instrument: &InstrumentId,
     now: Timestamp,
-    direction: &str,
+    direction: domain::RuleSignalDirection,
 ) -> Option<domain::RuleSignalSnapshotId> {
+    let tag = match direction {
+        domain::RuleSignalDirection::Buy => "buy",
+        domain::RuleSignalDirection::Sell => "sell",
+    };
     domain::RuleSignalSnapshotId::try_new(&format!(
-        "snap-{}-{}-{}-{direction}",
+        "snap-{}-{}-{}-{tag}",
         short_id(instrument),
         now.utc_seconds().as_i64(),
         now.nanosecond().as_u32()
     ))
     .ok()
+}
+
+fn rule_snapshot(
+    captured: Option<CapturedRule>,
+    task: &domain::IssuedEstimateTaskId,
+    instrument: &InstrumentId,
+    direction: domain::RuleSignalDirection,
+    occurrence: Option<&domain::BuySignalRecord>,
+    now: Timestamp,
+) -> Option<domain::RuleSignalSnapshot> {
+    let found = captured.filter(|item| item.task_id == *task)?;
+    Some(domain::RuleSignalSnapshot::from_assessment(
+        domain::RuleSignalSnapshotIdentity {
+            snapshot_id: snapshot_id(instrument, now, direction)?,
+            occurrence_id: occurrence.map(|item| item.id().clone()),
+            instrument: instrument.clone(),
+            market: found.market,
+            symbol: found.symbol,
+            direction,
+            raised_at: now,
+        },
+        &found.assessment,
+    ))
 }
 
 #[must_use]

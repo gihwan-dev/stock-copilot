@@ -1,11 +1,12 @@
 use crate::{
-    JobEnablement, JobKind, JobRunDetail, KstTimeOfDay, MissedPolicy, ResolveRuleSignalsRunner,
+    JobEnablement, JobError, JobKind, JobRunDetail, KstTimeOfDay, MissedPolicy,
     RuleSignalResolutionJob, RuleSignalResolutionPort, RuleSignalResolutionTally, ScheduleRule,
-    ScheduledJob, ScheduledJobId, StartupPolicy,
+    ScheduledJob, ScheduledJobId, StartupPolicy, resolve_rule_signals,
 };
 use application::{
-    PendingRuleSnapshot, PortError, RecordOutcome, RuleOutcomeCandles, RuleOutcomeMarketData,
-    RuleSignalSnapshotRepository, SystemPortError,
+    HttpStatus, PendingRuleSnapshot, PortError, PortErrorKind, ReadEndpoint, RecordOutcome,
+    RetryDelay, RuleOutcomeCandles, RuleOutcomeMarketData, RuleSignalSnapshotRepository,
+    SystemFailure, SystemPort, SystemPortError, UnavailableCause,
 };
 use domain::{
     AdjustmentBasis, BuyRuleVerdict, Candle, CandleObservation, CandlePeriod, CandleStatus,
@@ -54,12 +55,15 @@ impl RuleSignalResolutionPort for StubPort {
         &self,
         _market: KnownMarket,
         _now: Timestamp,
-    ) -> impl Future<Output = Result<RuleSignalResolutionTally, crate::JobError>> + Send {
+    ) -> impl Future<Output = Result<RuleSignalResolutionTally, JobError>> + Send {
         std::future::ready(Ok(self.0))
     }
 }
 
-struct FakeRepo(Vec<PendingRuleSnapshot>);
+struct FakeRepo {
+    pending: Vec<PendingRuleSnapshot>,
+    record: Result<RecordOutcome, SystemPortError>,
+}
 
 impl RuleSignalSnapshotRepository for FakeRepo {
     fn record_snapshot(
@@ -73,18 +77,18 @@ impl RuleSignalSnapshotRepository for FakeRepo {
         &self,
         _market: KnownMarket,
     ) -> impl Future<Output = Result<Vec<PendingRuleSnapshot>, SystemPortError>> + Send {
-        std::future::ready(Ok(self.0.clone()))
+        std::future::ready(Ok(self.pending.clone()))
     }
 
     fn record_outcome(
         &self,
         _record: &RuleSignalOutcomeRecord,
     ) -> impl Future<Output = Result<RecordOutcome, SystemPortError>> + Send {
-        std::future::ready(Ok(RecordOutcome::Recorded))
+        std::future::ready(self.record)
     }
 }
 
-struct FakeData(RuleOutcomeCandles);
+struct FakeData(Result<RuleOutcomeCandles, PortError>);
 
 impl RuleOutcomeMarketData for FakeData {
     fn candles(
@@ -92,7 +96,7 @@ impl RuleOutcomeMarketData for FakeData {
         _snapshot: &RuleSignalSnapshot,
         _now: Timestamp,
     ) -> impl Future<Output = Result<RuleOutcomeCandles, PortError>> + Send {
-        std::future::ready(Ok(self.0.clone()))
+        std::future::ready(self.0.clone())
     }
 }
 
@@ -110,6 +114,7 @@ fn rule_signal_resolution_jobs_have_expected_codes_schedules_and_startup_policie
         resolved: 2,
         pending: 1,
         unavailable: 0,
+        failed: 0,
     }));
     let kr = RuleSignalResolutionJob::domestic(Arc::clone(&port));
     let us = RuleSignalResolutionJob::us(port);
@@ -143,45 +148,101 @@ fn rule_signal_resolution_jobs_have_expected_codes_schedules_and_startup_policie
     assert_eq!(detail, JobRunDetail::new("rule_signal_resolved", 2));
 }
 
-#[test]
-fn resolve_rule_signals_runner_tallies_resolved_and_pending_horizons() {
-    let snap = RuleSignalSnapshot::from_parts(RuleSignalSnapshotParts {
-        snapshot_id: RuleSignalSnapshotId::try_new("snap-sched-1").expect("ID"),
-        occurrence_id: None,
-        instrument: InstrumentId::try_new("kr:005930").expect("종목"),
-        market: KnownMarket::Kr,
-        symbol: Symbol::try_new("005930").expect("코드"),
-        direction: RuleSignalDirection::Buy,
-        signal_date: at(0).offset_calendar_date(),
-        raised_at: at(0),
-        rule_version: RuleVersion::current(),
-        buy_verdict: BuyRuleVerdict::Met,
-        checks: Vec::new(),
-        volume: VolumeOutcome::Normal,
-        stop_state: RuleStopState::Unavailable,
-        measurements: RuleMeasurements::default(),
-    });
-    let repo = Arc::new(FakeRepo(vec![PendingRuleSnapshot {
-        snapshot: snap,
+fn pending(id: &str) -> PendingRuleSnapshot {
+    PendingRuleSnapshot {
+        snapshot: RuleSignalSnapshot::from_parts(RuleSignalSnapshotParts {
+            snapshot_id: RuleSignalSnapshotId::try_new(id).expect("ID"),
+            occurrence_id: None,
+            instrument: InstrumentId::try_new("kr:005930").expect("종목"),
+            market: KnownMarket::Kr,
+            symbol: Symbol::try_new("005930").expect("코드"),
+            direction: RuleSignalDirection::Buy,
+            signal_date: at(0).offset_calendar_date(),
+            raised_at: at(0),
+            rule_version: RuleVersion::current(),
+            buy_verdict: BuyRuleVerdict::Met,
+            checks: Vec::new(),
+            volume: VolumeOutcome::Normal,
+            stop_state: RuleStopState::Unavailable,
+            measurements: RuleMeasurements::default(),
+        }),
         missing_horizons: OutcomeHorizon::ALL.to_vec(),
-    }]));
-    let candles = RuleOutcomeCandles {
-        bars: (0_i64..=5_i64).map(|day| bar(day, "1000")).collect(),
-        benchmark: (0_i64..=5_i64).map(|day| bar(day, "100")).collect(),
-    };
-    let runner = ResolveRuleSignalsRunner::new(repo, Arc::new(FakeData(candles)));
-    let rt = tokio::runtime::Builder::new_current_thread()
+    }
+}
+
+fn candles(stock_days: i64, bench_days: i64) -> RuleOutcomeCandles {
+    RuleOutcomeCandles {
+        bars: (0_i64..=stock_days).map(|day| bar(day, "1000")).collect(),
+        benchmark: (0_i64..=bench_days).map(|day| bar(day, "100")).collect(),
+    }
+}
+
+fn resolve(repo: &FakeRepo, data: &FakeData) -> Result<RuleSignalResolutionTally, JobError> {
+    tokio::runtime::Builder::new_current_thread()
         .build()
-        .expect("런타임");
-    let tally = rt
-        .block_on(runner.resolve_market(KnownMarket::Kr, at(5)))
-        .expect("집계");
+        .expect("런타임")
+        .block_on(resolve_rule_signals(repo, data, KnownMarket::Kr, at(5)))
+}
+
+#[test]
+fn shared_resolution_tallies_resolved_pending_and_unavailable_horizons() {
+    let repo = FakeRepo {
+        pending: vec![pending("snap-sched-1")],
+        record: Ok(RecordOutcome::Recorded),
+    };
     assert_eq!(
-        tally,
-        RuleSignalResolutionTally {
+        resolve(&repo, &FakeData(Ok(candles(5, 5)))),
+        Ok(RuleSignalResolutionTally {
             resolved: 1,
             pending: 2,
             unavailable: 0,
-        }
+            failed: 0,
+        })
     );
+    assert_eq!(
+        resolve(&repo, &FakeData(Ok(candles(25, 3)))),
+        Ok(RuleSignalResolutionTally {
+            resolved: 0,
+            pending: 2,
+            unavailable: 1,
+            failed: 0,
+        })
+    );
+    let recorded = FakeRepo {
+        pending: vec![pending("snap-sched-2")],
+        record: Ok(RecordOutcome::AlreadyRecorded),
+    };
+    assert_eq!(
+        resolve(&recorded, &FakeData(Ok(candles(5, 5)))).map(|tally| tally.resolved),
+        Ok(1)
+    );
+}
+
+#[test]
+fn read_or_storage_failures_fail_the_job_instead_of_counting_as_unavailable() {
+    let repo = FakeRepo {
+        pending: vec![pending("snap-sched-3")],
+        record: Ok(RecordOutcome::Recorded),
+    };
+    let read = PortError::new(
+        ReadEndpoint::Candles,
+        HttpStatus::NotReceived,
+        PortErrorKind::Unavailable {
+            cause: UnavailableCause::ServerError,
+            retry: RetryDelay::Unknown,
+        },
+    );
+    let Err(JobError::PortUnavailable(_)) = resolve(&repo, &FakeData(Err(read))) else {
+        panic!("읽기 실패는 작업 실패");
+    };
+    let failing = FakeRepo {
+        pending: vec![pending("snap-sched-4")],
+        record: Err(SystemPortError::new(
+            SystemPort::Repository,
+            SystemFailure::InvalidData,
+        )),
+    };
+    let Err(JobError::PortUnavailable(_)) = resolve(&failing, &FakeData(Ok(candles(5, 5)))) else {
+        panic!("저장 실패는 작업 실패");
+    };
 }

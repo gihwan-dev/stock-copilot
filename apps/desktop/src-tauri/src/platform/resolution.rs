@@ -25,6 +25,14 @@ const KR_BENCHMARK: &str = "069500";
 const US_BENCHMARK: &str = "SPY";
 const KR_OFFSET_SECONDS: i32 = 32_400;
 const US_OFFSET_SECONDS: i32 = -18_000;
+const RULE_OUTCOME_UNRESOLVED: PortError = PortError::new(
+    application::ReadEndpoint::Candles,
+    application::HttpStatus::NotReceived,
+    application::PortErrorKind::Unavailable {
+        cause: application::UnavailableCause::ServerError,
+        retry: application::RetryDelay::Unknown,
+    },
+);
 
 pub trait ResolutionSource: Send + Sync {
     fn candles<'a>(
@@ -353,36 +361,37 @@ const fn benchmark_symbol(market: KnownMarket) -> &'static str {
 fn benchmark_quote(
     market: KnownMarket,
     directory: &InstrumentDirectory,
-) -> Option<QuoteInstrument> {
-    let symbol = Symbol::try_new(benchmark_symbol(market)).ok()?;
+) -> Result<QuoteInstrument, PortError> {
+    let symbol = Symbol::try_new(benchmark_symbol(market)).or(Err(RULE_OUTCOME_UNRESOLVED))?;
     if let Some(found) = directory
         .instrument_of(market, &symbol)
         .and_then(|id| directory.master(&id))
         .and_then(|master| master.quote_instrument().ok())
     {
-        return Some(found);
+        return Ok(found);
     }
     let fallback_id = match market {
         KnownMarket::Kr => "kr-benchmark-069500",
         KnownMarket::Us => "us-benchmark-spy",
     };
+    let instrument_id = InstrumentId::try_new(fallback_id).or(Err(RULE_OUTCOME_UNRESOLVED))?;
     QuoteInstrument::restore_from_saved_state(SavedQuoteInstrument {
         market,
         currency: market_currency(market),
         symbol,
-        instrument_id: InstrumentId::try_new(fallback_id).ok()?,
+        instrument_id,
     })
-    .ok()
+    .or(Err(RULE_OUTCOME_UNRESOLVED))
 }
 
-fn snapshot_quote(snapshot: &RuleSignalSnapshot) -> Option<QuoteInstrument> {
+fn snapshot_quote(snapshot: &RuleSignalSnapshot) -> Result<QuoteInstrument, PortError> {
     QuoteInstrument::restore_from_saved_state(SavedQuoteInstrument {
         market: snapshot.market(),
         currency: market_currency(snapshot.market()),
         symbol: snapshot.symbol().clone(),
         instrument_id: snapshot.instrument().clone(),
     })
-    .ok()
+    .or(Err(RULE_OUTCOME_UNRESOLVED))
 }
 
 fn outcome_window(
@@ -438,9 +447,7 @@ impl<'a> RuleOutcomeData<'a> {
         if let Some(found) = self.benchmarks.lock().await.get(&(market, signal_date)) {
             return Ok(found.clone());
         }
-        let Some(quote) = benchmark_quote(market, &self.directory) else {
-            return Ok(Vec::new());
-        };
+        let quote = benchmark_quote(market, &self.directory)?;
         let fetched = self.reads.daily_candles(&quote, window, adjustment).await?;
         let _previous = self
             .benchmarks
@@ -457,19 +464,10 @@ impl RuleOutcomeMarketData for RuleOutcomeData<'_> {
         snapshot: &RuleSignalSnapshot,
         now: Timestamp,
     ) -> Result<RuleOutcomeCandles, PortError> {
-        let Some(window) = outcome_window(snapshot.signal_date(), snapshot.market(), now) else {
-            return Ok(RuleOutcomeCandles {
-                bars: Vec::new(),
-                benchmark: Vec::new(),
-            });
-        };
+        let window = outcome_window(snapshot.signal_date(), snapshot.market(), now)
+            .ok_or(RULE_OUTCOME_UNRESOLVED)?;
         let adjustment = PriceAdjustment::Adjusted(AdjustmentBasis::new(window.end()));
-        let Some(quote) = snapshot_quote(snapshot) else {
-            return Ok(RuleOutcomeCandles {
-                bars: Vec::new(),
-                benchmark: Vec::new(),
-            });
-        };
+        let quote = snapshot_quote(snapshot)?;
         let bars = self.reads.daily_candles(&quote, window, adjustment).await?;
         let benchmark = self
             .benchmark_candles(
@@ -493,5 +491,7 @@ impl<S: ResolutionSource> crate::estimate_flow::CalendarDays for ResolutionData<
     }
 }
 
+#[cfg(test)]
+mod rule_outcome_tests;
 #[cfg(test)]
 mod tests;

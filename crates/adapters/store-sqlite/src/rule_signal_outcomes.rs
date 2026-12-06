@@ -264,7 +264,7 @@ fn encode_outcome_payload(state: StoredRuleOutcomeState) -> (&'static str, Strin
             put_date(&mut out, resolved.exit_date());
             out.push(match resolved.entry_basis() {
                 RuleOutcomeEntryBasis::NextTradingDayOpen => "next_open",
-                RuleOutcomeEntryBasis::SignalDayClose => "signal_close",
+                RuleOutcomeEntryBasis::OpenAfterRaisedDay => "raised_next_open",
             });
             out.push(match resolved.exit_kind() {
                 RuleOutcomeExitKind::Matured => "matured",
@@ -299,7 +299,7 @@ fn decode_outcome_payload(status: &str, raw: &str) -> rusqlite::Result<StoredRul
             let exit_date = take_date(&mut input)?;
             let entry_basis = match input.next()? {
                 "next_open" => RuleOutcomeEntryBasis::NextTradingDayOpen,
-                "signal_close" => RuleOutcomeEntryBasis::SignalDayClose,
+                "raised_next_open" => RuleOutcomeEntryBasis::OpenAfterRaisedDay,
                 _ => return Err(invalid(())),
             };
             let exit_kind = match input.next()? {

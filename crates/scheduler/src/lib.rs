@@ -25,8 +25,8 @@ pub use code_jobs::{
     DailyValuationJob, DailyValuationPort, DatabaseBackupPort, EstimateResolutionJob,
     EstimateResolutionPort, INTRADAY_RETENTION_DAYS, IntradayCompactionJob, IntradayCompactionPort,
     NewsRetentionJob, NewsRetentionPort, ResolutionTally, ResolveEstimatesRunner,
-    ResolveRuleSignalsRunner, RuleSignalResolutionJob, RuleSignalResolutionPort,
-    RuleSignalResolutionTally, SpecWatchPort, SpecWatchResult, TossSpecWatchJob,
+    RuleSignalResolutionJob, RuleSignalResolutionPort, RuleSignalResolutionTally, SpecWatchPort,
+    SpecWatchResult, TossSpecWatchJob, resolve_rule_signals,
 };
 pub use engine::{
     DEFAULT_TICK_INTERVAL_SECONDS, DiscardJobRecords, JobRecordSink, JobTriggers, Scheduler,

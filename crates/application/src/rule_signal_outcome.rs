@@ -133,6 +133,7 @@ impl<'a, Repository: RuleSignalSnapshotRepository, Data: RuleOutcomeMarketData>
             market: snapshot.market(),
             direction: snapshot.direction(),
             signal_date: snapshot.signal_date(),
+            raised_at: snapshot.raised_at(),
             horizon,
             bars: &candles.bars,
             benchmark: &candles.benchmark,
@@ -223,6 +224,10 @@ mod tests {
     }
 
     fn snapshot(id: &str) -> RuleSignalSnapshot {
+        snapshot_raised(id, at(0))
+    }
+
+    fn snapshot_raised(id: &str, raised_at: Timestamp) -> RuleSignalSnapshot {
         RuleSignalSnapshot::from_parts(RuleSignalSnapshotParts {
             snapshot_id: RuleSignalSnapshotId::try_new(id).expect("ID"),
             occurrence_id: None,
@@ -231,7 +236,7 @@ mod tests {
             symbol: Symbol::try_new("005930").expect("코드"),
             direction: RuleSignalDirection::Buy,
             signal_date: at(0).offset_calendar_date(),
-            raised_at: at(0),
+            raised_at,
             rule_version: RuleVersion::current(),
             buy_verdict: BuyRuleVerdict::Met,
             checks: Vec::new(),
@@ -354,7 +359,7 @@ mod tests {
     #[test]
     fn duplicate_unavailable_and_storage_errors_report_cleanly() {
         let empty = FakeData(Ok(RuleOutcomeCandles {
-            bars: (0_i64..=5_i64).map(|day| bar(day, "1000")).collect(),
+            bars: (0_i64..=25_i64).map(|day| bar(day, "1000")).collect(),
             benchmark: Vec::new(),
         }));
         let dup_repo = FakeRepo {
@@ -412,6 +417,44 @@ mod tests {
             RuleOutcomeStep::Unavailable(RuleOutcomeUnavailable::MissingBenchmark)
         );
         assert_eq!(unavail_repo.recorded.read().expect("잠금").len(), 1);
+    }
+
+    #[test]
+    fn snapshot_raised_time_moves_the_entry_past_the_session_it_was_raised_in() {
+        let during = at(1)
+            .checked_add(
+                domain::TimeSpan::try_new(domain::SpanSeconds::new(39_600), Nanosecond::new(0))
+                    .expect("간격"),
+            )
+            .expect("장중");
+        let repo = FakeRepo {
+            pending: vec![
+                PendingRuleSnapshot {
+                    snapshot: snapshot("snap-after-close"),
+                    missing_horizons: vec![OutcomeHorizon::Five],
+                },
+                PendingRuleSnapshot {
+                    snapshot: snapshot_raised("snap-intraday", during),
+                    missing_horizons: vec![OutcomeHorizon::Five],
+                },
+            ],
+            outcome_result: Ok(RecordOutcome::Recorded),
+            recorded: RwLock::new(Vec::new()),
+        };
+        let data = FakeData(Ok(RuleOutcomeCandles {
+            bars: (0_i64..=5_i64).map(|day| bar(day, "1000")).collect(),
+            benchmark: (0_i64..=5_i64).map(|day| bar(day, "100")).collect(),
+        }));
+        let reports =
+            block_on(ResolveRuleSignalOutcomes::new(&repo, &data).execute(KnownMarket::Kr, at(5)))
+                .expect("실행");
+        let RuleOutcomeStep::Resolved(_) = reports.first().expect("첫 보고").status else {
+            panic!("장 마감 뒤 신호는 판정");
+        };
+        assert_eq!(
+            reports.get(1).expect("둘째 보고").status,
+            RuleOutcomeStep::Pending
+        );
     }
 
     #[test]

@@ -151,6 +151,7 @@ fn kr_buy_five_day_outcome_matches_hand_calculated_cost_excess_and_mae() {
         market: KnownMarket::Kr,
         direction: RuleSignalDirection::Buy,
         signal_date: date(0),
+        raised_at: at(0),
         horizon: OutcomeHorizon::Five,
         bars: &stock,
         benchmark: &bench,
@@ -213,6 +214,7 @@ fn us_buy_and_sell_outcomes_apply_us_costs_and_sell_sign_inversion() {
         market: KnownMarket::Us,
         direction: RuleSignalDirection::Sell,
         signal_date: date(0),
+        raised_at: at(0),
         horizon: OutcomeHorizon::Twenty,
         bars: &stock,
         benchmark: &bench,
@@ -235,6 +237,7 @@ fn us_buy_and_sell_outcomes_apply_us_costs_and_sell_sign_inversion() {
         market: KnownMarket::Us,
         direction: RuleSignalDirection::Buy,
         signal_date: date(0),
+        raised_at: at(0),
         horizon: OutcomeHorizon::Twenty,
         bars: &stock,
         benchmark: &bench,
@@ -259,7 +262,7 @@ fn us_buy_and_sell_outcomes_apply_us_costs_and_sell_sign_inversion() {
 }
 
 #[test]
-fn fallback_signal_day_close_and_sixty_day_horizon_work() {
+fn missing_entry_bar_is_never_filled_with_a_price_from_before_the_signal() {
     let mut stock = vec![bar(
         0,
         Currency::Krw,
@@ -275,28 +278,113 @@ fn fallback_signal_day_close_and_sixty_day_horizon_work() {
         ));
     }
     let bench = flat_series(0_i64..=60_i64, Currency::Krw, "100");
-    let outcome = evaluate_rule_signal_outcome(&RuleSignalOutcomeInput {
+    let gapped = evaluate_rule_signal_outcome(&RuleSignalOutcomeInput {
         market: KnownMarket::Kr,
         direction: RuleSignalDirection::Buy,
         signal_date: date(0),
+        raised_at: at(0),
         horizon: OutcomeHorizon::Sixty,
         bars: &stock,
         benchmark: &bench,
     });
-    let RuleSignalOutcome::Resolved(resolved) = outcome else {
+    assert_eq!(
+        gapped,
+        RuleSignalOutcome::Unavailable(RuleOutcomeUnavailable::TradingHalt)
+    );
+    let full = flat_series(0_i64..=60_i64, Currency::Krw, "1000");
+    let sixty = evaluate_rule_signal_outcome(&RuleSignalOutcomeInput {
+        market: KnownMarket::Kr,
+        direction: RuleSignalDirection::Buy,
+        signal_date: date(0),
+        raised_at: at(0),
+        horizon: OutcomeHorizon::Sixty,
+        bars: &full,
+        benchmark: &bench,
+    });
+    let RuleSignalOutcome::Resolved(resolved) = sixty else {
         panic!("60일 판정 기대");
     };
-    assert_eq!(resolved.entry_date(), date(0));
-    assert_eq!(
-        resolved.entry_basis(),
-        RuleOutcomeEntryBasis::SignalDayClose
-    );
+    assert_eq!(resolved.entry_date(), date(1));
     assert_eq!(resolved.exit_date(), date(60));
     assert_eq!(resolved.mae(), Ratio::new(Decimal::ZERO));
 }
 
+fn intraday(hour: i64) -> Timestamp {
+    Timestamp::from_parts(
+        UnixSeconds::new(
+            1_749_999_600_i64
+                .checked_add(86_400)
+                .and_then(|value| value.checked_add(hour.checked_mul(3_600)?))
+                .expect("시각"),
+        ),
+        Nanosecond::new(0),
+        OffsetSeconds::new(32_400),
+    )
+    .expect("시각")
+}
+
 #[test]
-fn delisted_stock_resolves_at_last_close_with_delisted_marker_even_on_liquidation_drop() {
+fn signal_raised_after_the_next_session_opened_enters_on_the_following_open() {
+    let stock: Vec<Candle> = (0_i64..=7_i64)
+        .map(|day| {
+            let open = (1_000_i64 + day * 10).to_string();
+            let close = (1_005_i64 + day * 10).to_string();
+            bar(
+                day,
+                Currency::Krw,
+                (open.as_str(), close.as_str(), open.as_str(), close.as_str()),
+                1_000,
+            )
+        })
+        .collect();
+    let bench = flat_series(0_i64..=7_i64, Currency::Krw, "100");
+    let judge = |raised_at: Timestamp| {
+        evaluate_rule_signal_outcome(&RuleSignalOutcomeInput {
+            market: KnownMarket::Kr,
+            direction: RuleSignalDirection::Buy,
+            signal_date: date(0),
+            raised_at,
+            horizon: OutcomeHorizon::Five,
+            bars: &stock,
+            benchmark: &bench,
+        })
+    };
+    let RuleSignalOutcome::Resolved(after_close) = judge(at(0)) else {
+        panic!("장 마감 뒤 신호 판정 기대");
+    };
+    assert_eq!(after_close.entry_date(), date(1));
+    assert_eq!(after_close.exit_date(), date(5));
+    assert_eq!(
+        after_close.entry_basis(),
+        RuleOutcomeEntryBasis::NextTradingDayOpen
+    );
+    let RuleSignalOutcome::Resolved(during_session) = judge(intraday(11)) else {
+        panic!("장중 신호 판정 기대");
+    };
+    assert_eq!(during_session.entry_date(), date(2));
+    assert_eq!(during_session.exit_date(), date(6));
+    assert_eq!(
+        during_session.entry_basis(),
+        RuleOutcomeEntryBasis::OpenAfterRaisedDay
+    );
+    assert_ne!(during_session.net_return(), after_close.net_return());
+    let short_bench = flat_series(0_i64..=5_i64, Currency::Krw, "100");
+    assert_eq!(
+        evaluate_rule_signal_outcome(&RuleSignalOutcomeInput {
+            market: KnownMarket::Kr,
+            direction: RuleSignalDirection::Buy,
+            signal_date: date(0),
+            raised_at: intraday(11),
+            horizon: OutcomeHorizon::Five,
+            bars: &stock,
+            benchmark: &short_bench,
+        }),
+        RuleSignalOutcome::Pending
+    );
+}
+
+#[test]
+fn stock_that_stops_trading_is_pending_until_the_index_confirms_it_is_gone() {
     let stock = vec![
         bar(
             0,
@@ -307,16 +395,28 @@ fn delisted_stock_resolves_at_last_close_with_delisted_marker_even_on_liquidatio
         bar(1, Currency::Krw, ("10000", "10000", "5000", "5000"), 1_000),
         bar(2, Currency::Krw, ("5000", "5000", "1000", "1000"), 1_000),
     ];
-    let bench = flat_series(0_i64..=5_i64, Currency::Krw, "100");
-    let outcome = evaluate_rule_signal_outcome(&RuleSignalOutcomeInput {
-        market: KnownMarket::Kr,
-        direction: RuleSignalDirection::Buy,
-        signal_date: date(0),
-        horizon: OutcomeHorizon::Five,
-        bars: &stock,
-        benchmark: &bench,
-    });
-    let RuleSignalOutcome::Resolved(resolved) = outcome else {
+    let judge = |bench: &[Candle]| {
+        evaluate_rule_signal_outcome(&RuleSignalOutcomeInput {
+            market: KnownMarket::Kr,
+            direction: RuleSignalDirection::Buy,
+            signal_date: date(0),
+            raised_at: at(0),
+            horizon: OutcomeHorizon::Five,
+            bars: &stock,
+            benchmark: bench,
+        })
+    };
+    assert_eq!(
+        judge(&flat_series(0_i64..=5_i64, Currency::Krw, "100")),
+        RuleSignalOutcome::Pending
+    );
+    assert_eq!(
+        judge(&flat_series(0_i64..=21_i64, Currency::Krw, "100")),
+        RuleSignalOutcome::Pending
+    );
+    let RuleSignalOutcome::Resolved(resolved) =
+        judge(&flat_series(0_i64..=22_i64, Currency::Krw, "100"))
+    else {
         panic!("상장폐지 판정 기대");
     };
     assert_eq!(resolved.exit_kind(), RuleOutcomeExitKind::Delisted);
@@ -324,11 +424,24 @@ fn delisted_stock_resolves_at_last_close_with_delisted_marker_even_on_liquidatio
     assert_eq!(resolved.mae(), Ratio::new(Decimal::new(9, 1)));
 }
 
+#[test]
+fn delayed_exit_bar_stays_pending_and_resolves_once_it_arrives() {
+    let bench = flat_series(0_i64..=5_i64, Currency::Krw, "100");
+    let delayed = flat_series(0_i64..=4_i64, Currency::Krw, "1000");
+    assert_eq!(eval_kr_five(&delayed, &bench), RuleSignalOutcome::Pending);
+    let arrived = flat_series(0_i64..=5_i64, Currency::Krw, "1000");
+    let RuleSignalOutcome::Resolved(resolved) = eval_kr_five(&arrived, &bench) else {
+        panic!("만기 판정 기대");
+    };
+    assert_eq!(resolved.exit_kind(), RuleOutcomeExitKind::Matured);
+}
+
 fn eval_kr_five(bars: &[Candle], benchmark: &[Candle]) -> RuleSignalOutcome {
     evaluate_rule_signal_outcome(&RuleSignalOutcomeInput {
         market: KnownMarket::Kr,
         direction: RuleSignalDirection::Buy,
         signal_date: date(0),
+        raised_at: at(0),
         horizon: OutcomeHorizon::Five,
         bars,
         benchmark,
@@ -348,30 +461,33 @@ fn pending_and_missing_bars_or_benchmark_are_classified() {
     let bench_five = flat_series(0_i64..=5_i64, Currency::Krw, "100");
     assert_eq!(
         eval_kr_five(&full_stock, &short_bench),
+        RuleSignalOutcome::Pending
+    );
+    assert_eq!(eval_kr_five(&full_stock, &[]), RuleSignalOutcome::Pending);
+    let long_stock = flat_series(0_i64..=25_i64, Currency::Krw, "1000");
+    assert_eq!(
+        eval_kr_five(&long_stock, &short_bench),
         RuleSignalOutcome::Unavailable(RuleOutcomeUnavailable::MissingBenchmark)
     );
+    assert_eq!(eval_kr_five(&[], &bench_five), RuleSignalOutcome::Pending);
+    let long_bench = flat_series(0_i64..=25_i64, Currency::Krw, "100");
     assert_eq!(
-        eval_kr_five(&full_stock, &[]),
-        RuleSignalOutcome::Unavailable(RuleOutcomeUnavailable::MissingBenchmark)
-    );
-    assert_eq!(
-        eval_kr_five(&[], &bench_five),
+        eval_kr_five(&[], &long_bench),
         RuleSignalOutcome::Unavailable(RuleOutcomeUnavailable::MissingBars)
     );
     let only_signal = vec![bar(0, Currency::Krw, ("1000", "1000", "1000", "1000"), 100)];
     assert_eq!(
         eval_kr_five(&only_signal, &bench_five),
+        RuleSignalOutcome::Pending
+    );
+    assert_eq!(
+        eval_kr_five(&only_signal, &long_bench),
         RuleSignalOutcome::Unavailable(RuleOutcomeUnavailable::MissingBars)
     );
     let missing_entry = vec![bar(2, Currency::Krw, ("1000", "1000", "1000", "1000"), 100)];
     assert_eq!(
         eval_kr_five(&missing_entry, &bench_five),
-        RuleSignalOutcome::Unavailable(RuleOutcomeUnavailable::MissingBars)
-    );
-    let no_bench_on_signal = flat_series(1_i64..=5_i64, Currency::Krw, "100");
-    assert_eq!(
-        eval_kr_five(&only_signal, &no_bench_on_signal),
-        RuleSignalOutcome::Unavailable(RuleOutcomeUnavailable::MissingBenchmark)
+        RuleSignalOutcome::Unavailable(RuleOutcomeUnavailable::TradingHalt)
     );
 }
 

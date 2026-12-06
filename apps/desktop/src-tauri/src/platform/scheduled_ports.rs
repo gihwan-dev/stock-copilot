@@ -518,28 +518,7 @@ impl<R: Runtime, P: PortTypes> scheduler::RuleSignalResolutionPort for AppStored
                 |state| state.inner().clone(),
             );
         let data = crate::platform::resolution::RuleOutcomeData::new(slot.0.as_ref(), directory);
-        let reports = application::ResolveRuleSignalOutcomes::new(&self.repositories, &data)
-            .execute(market, now)
-            .await
-            .map_err(storage)?;
-        let mut tally = scheduler::RuleSignalResolutionTally::default();
-        for report in reports {
-            match report.status {
-                application::RuleOutcomeStep::Resolved(_)
-                | application::RuleOutcomeStep::AlreadyRecorded => {
-                    tally.resolved = tally.resolved.saturating_add(1);
-                }
-                application::RuleOutcomeStep::Pending => {
-                    tally.pending = tally.pending.saturating_add(1);
-                }
-                application::RuleOutcomeStep::Unavailable(_)
-                | application::RuleOutcomeStep::ReadFailed(_)
-                | application::RuleOutcomeStep::StorageFailed(_) => {
-                    tally.unavailable = tally.unavailable.saturating_add(1);
-                }
-            }
-        }
-        Ok(tally)
+        scheduler::resolve_rule_signals(&self.repositories, &data, market, now).await
     }
 }
 

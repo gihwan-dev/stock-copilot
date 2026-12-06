@@ -444,6 +444,7 @@ pub struct RuleSignalResolutionTally {
     pub resolved: u32,
     pub pending: u32,
     pub unavailable: u32,
+    pub failed: u32,
 }
 
 pub trait RuleSignalResolutionPort: Send + Sync {
@@ -517,47 +518,37 @@ impl<P: RuleSignalResolutionPort> ScheduledJob for RuleSignalResolutionJob<P> {
     }
 }
 
-#[derive(Debug)]
-pub struct ResolveRuleSignalsRunner<R, D> {
-    repository: Arc<R>,
-    data: Arc<D>,
-}
-
-impl<R: RuleSignalSnapshotRepository, D: RuleOutcomeMarketData> ResolveRuleSignalsRunner<R, D> {
-    #[must_use]
-    pub const fn new(repository: Arc<R>, data: Arc<D>) -> Self {
-        Self { repository, data }
-    }
-}
-
-impl<R: RuleSignalSnapshotRepository, D: RuleOutcomeMarketData> RuleSignalResolutionPort
-    for ResolveRuleSignalsRunner<R, D>
-{
-    async fn resolve_market(
-        &self,
-        market: KnownMarket,
-        now: Timestamp,
-    ) -> Result<RuleSignalResolutionTally, JobError> {
-        let reports = ResolveRuleSignalOutcomes::new(self.repository.as_ref(), self.data.as_ref())
-            .execute(market, now)
-            .await
-            .map_err(|error| JobError::StorageFailure(format!("{error:?}")))?;
-        let mut tally = RuleSignalResolutionTally::default();
-        for report in reports {
-            match report.status {
-                RuleOutcomeStep::Resolved(_) | RuleOutcomeStep::AlreadyRecorded => {
-                    tally.resolved = tally.resolved.saturating_add(1);
-                }
-                RuleOutcomeStep::Pending => {
-                    tally.pending = tally.pending.saturating_add(1);
-                }
-                RuleOutcomeStep::Unavailable(_)
-                | RuleOutcomeStep::ReadFailed(_)
-                | RuleOutcomeStep::StorageFailed(_) => {
-                    tally.unavailable = tally.unavailable.saturating_add(1);
-                }
+pub async fn resolve_rule_signals<R: RuleSignalSnapshotRepository, D: RuleOutcomeMarketData>(
+    repository: &R,
+    data: &D,
+    market: KnownMarket,
+    now: Timestamp,
+) -> Result<RuleSignalResolutionTally, JobError> {
+    let reports = ResolveRuleSignalOutcomes::new(repository, data)
+        .execute(market, now)
+        .await
+        .map_err(|error| JobError::StorageFailure(format!("{error:?}")))?;
+    let mut tally = RuleSignalResolutionTally::default();
+    for report in reports {
+        match report.status {
+            RuleOutcomeStep::Resolved(_) | RuleOutcomeStep::AlreadyRecorded => {
+                tally.resolved = tally.resolved.saturating_add(1);
+            }
+            RuleOutcomeStep::Pending => {
+                tally.pending = tally.pending.saturating_add(1);
+            }
+            RuleOutcomeStep::Unavailable(_) => {
+                tally.unavailable = tally.unavailable.saturating_add(1);
+            }
+            RuleOutcomeStep::ReadFailed(_) | RuleOutcomeStep::StorageFailed(_) => {
+                tally.failed = tally.failed.saturating_add(1);
             }
         }
-        Ok(tally)
     }
+    if tally.failed > 0 {
+        return Err(JobError::PortUnavailable(format!(
+            "rule-signal-outcome: {tally:?}"
+        )));
+    }
+    Ok(tally)
 }
