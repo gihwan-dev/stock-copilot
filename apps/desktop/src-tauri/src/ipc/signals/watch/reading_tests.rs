@@ -1,7 +1,8 @@
 use std::future::Future;
 
 use super::{
-    HeldInputArgs, Purchase, UnheldInputArgs, check_held_watch, check_unheld_watch, entry_of,
+    HeldInputArgs, Purchase, UnheldInputArgs, check_held_watch, check_unheld_watch,
+    check_unheld_with, entry_of,
 };
 use crate::ipc::signals::watch::UiWatchState;
 use crate::ipc::signals::{UiBuyCondition, UiMarketState};
@@ -53,38 +54,47 @@ fn unheld(
     instrument: &str,
     own: &[Candle],
     index: &[Candle],
-    disclosures: DisclosureReading<'_>,
+    disclosures: Option<DisclosureReading<'_>>,
 ) -> super::UnheldWatchCheck {
-    check_unheld_watch(&UnheldInputArgs {
-        instrument_id: &InstrumentId::try_new(instrument).expect("종목"),
+    let id = InstrumentId::try_new(instrument).expect("종목");
+    let args = UnheldInputArgs {
+        instrument_id: &id,
         market: UiMarketState::Open,
         candles: own,
         benchmark: index,
-        disclosures,
         now: at_day(400),
-    })
+    };
+    match disclosures {
+        Some(reading) => check_unheld_with(&args, reading),
+        None => check_unheld_watch(&args),
+    }
 }
 
 #[test]
 fn watchlist_card_does_not_treat_unread_disclosures_as_clear() {
     let rising = bars("watch-read", 100_i64..360);
     let flat = bars("index-read", std::iter::repeat_n(100_i64, 260));
-    let read = unheld("watch-read", &rising, &flat, DisclosureReading::Read(&[]));
-    assert_eq!(read.met_count, 6);
-    assert_eq!(read.watch_state, UiWatchState::SignalActive);
-    let unread = unheld(
-        "watch-unread",
+    let read = unheld(
+        "watch-read",
         &rising,
         &flat,
-        DisclosureReading::Unreadable,
+        Some(DisclosureReading::Read(&[])),
     );
-    assert_eq!(unread.met_count, 5);
-    assert!(
-        !unread
-            .met_conditions
-            .contains(&UiBuyCondition::NoRiskDisclosure)
-    );
-    assert_eq!(unread.watch_state, UiWatchState::WatchNeutral);
+    assert_eq!(read.met_count, 6);
+    assert_eq!(read.watch_state, UiWatchState::SignalActive);
+    for (instrument, reading) in [
+        ("watch-unread", Some(DisclosureReading::Unreadable)),
+        ("watch-unasked", None),
+    ] {
+        let unread = unheld(instrument, &rising, &flat, reading);
+        assert_eq!(unread.met_count, 5);
+        assert!(
+            !unread
+                .met_conditions
+                .contains(&UiBuyCondition::NoRiskDisclosure)
+        );
+        assert_eq!(unread.watch_state, UiWatchState::WatchNeutral);
+    }
 }
 
 fn buy_on(day: i64) -> Transaction {

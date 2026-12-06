@@ -305,18 +305,24 @@ struct UnheldInputArgs<'a> {
     market: UiMarketState,
     candles: &'a [Candle],
     benchmark: &'a [Candle],
-    disclosures: DisclosureReading<'a>,
     now: Timestamp,
 }
 
 fn check_unheld_watch(args: &UnheldInputArgs<'_>) -> UnheldWatchCheck {
+    check_unheld_with(args, DisclosureReading::Unreadable)
+}
+
+fn check_unheld_with(
+    args: &UnheldInputArgs<'_>,
+    disclosures: DisclosureReading<'_>,
+) -> UnheldWatchCheck {
     let instrument_id = args.instrument_id;
     let prior = read_latch(instrument_id);
     let status = trading_status_of(args.market);
     let assessment = assess_unheld_watch(&WatchBuyInputs {
         bars: args.candles,
         benchmark: args.benchmark,
-        disclosures: args.disclosures,
+        disclosures,
         judged_at: args.now,
     });
     let met: Vec<UiBuyCondition> = assessment
@@ -452,17 +458,17 @@ async fn build_single_watch_card(
         UiInstrumentOrigin::Watchlist => {
             let read: Result<Vec<RiskDisclosureFact>, _> =
                 state.board.risk_disclosures(row.symbol.clone()).await;
-            let checked = check_unheld_watch(&UnheldInputArgs {
+            let args = UnheldInputArgs {
                 instrument_id: &inst_id,
                 market: mkt,
                 candles: &candles,
                 benchmark: ctx.benchmarks.of(row.entry.market),
-                disclosures: match &read {
-                    Ok(facts) => DisclosureReading::Read(facts),
-                    Err(_unreadable) => DisclosureReading::Unreadable,
-                },
                 now: ctx.now,
-            });
+            };
+            let checked = match &read {
+                Ok(facts) => check_unheld_with(&args, DisclosureReading::Read(facts)),
+                Err(_unreadable) => check_unheld_watch(&args),
+            };
             Some(assemble_unheld_card(
                 row,
                 mkt,
