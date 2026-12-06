@@ -86,14 +86,16 @@
 
 ## 측정
 
-측정은 `merge/fast-gate-measure` 브랜치에서 했다. 그 브랜치에만 캐시 저장 조건과 신뢰 ref를 그 브랜치로 바꾼 측정 전용 커밋을 두었고(병합하지 않는다), macOS 캐시는 `ci.yml`의 `macos` 대신 `merge-gate-macos-rust`가 저장하게 했다. 측정 전용 커밋 때문에 `merge-gate-hooks`의 하네스 CI 테스트 4개(저장 조건을 `master`로 고정한 계약)는 그 브랜치에서 실패한다. 시간은 작업 시작부터 집계 작업 끝까지다.
+측정은 `merge/fast-gate-measure` 브랜치에서 했다. 그 브랜치에만 캐시 저장 조건과 신뢰 ref를 그 브랜치로 바꾼 측정 전용 커밋을 두었고(병합하지 않는다), macOS 캐시는 `ci.yml`의 `macos` 대신 `merge-gate-macos-rust`가 저장하게 했다. 측정 전용 커밋 때문에 `merge-gate-hooks`의 하네스 CI 테스트 몇 개(저장 조건을 `master`로 고정한 계약, 2차는 5개)는 그 브랜치에서 실패한다. 시간은 작업 시작부터 집계 작업 끝까지다. 2차 측정은 독립 리뷰 수정(복원 전 확인, `merge-gate-macos-rust`의 `arch-check`·`sqlcipher`, ubuntu 작업의 temp-audit) 뒤 `merge/fast-gate-measure-2`에서 같은 방법으로 했다.
 
-| 필수 검사 | 이전(PR #33) | 캐시 없음 | 캐시 있음 |
-|---|---|---|---|
-| `merge-gate` | 46.6분 | 11.8분(앱 macOS 3조각 구성, 측정 4회차) | 6.4분 |
-| `linux` | 34분 | 7.8분 | 5.9분 |
-| `diff-mutants-verdict` | 약 4.5분 | 4.9분 | 4.6분 |
-| `signatures` | 0.4분 | 0.4분 | 0.4분 |
+| 필수 검사 | 이전(PR #33) | 캐시 없음 | 캐시 있음 | 2차 캐시 없음 | 2차 캐시 있음 |
+|---|---|---|---|---|---|
+| `merge-gate` | 46.6분 | 11.8분(앱 macOS 3조각 구성, 측정 4회차) | 6.4분 | 23.9분(`merge-gate-macos-rust`가 러너 대기 3분 뒤 20.6분, 아래) | 7.3분(`merge-gate-hooks` 7.0분) |
+| `linux` | 34분 | 7.8분 | 5.9분 | 10.7분 | 6.1분 |
+| `diff-mutants-verdict` | 약 4.5분 | 4.9분 | 4.6분 | 6.6분 | 4.7분 |
+| `signatures` | 0.4분 | 0.4분 | 0.4분 | 0.3분 | 0.3분 |
+
+2차 캐시 없음에서 `merge-gate-macos-rust`는 본 단계가 17.3분이었다(clippy 3.4분, 새로 넣은 `arch-check` 3.6분·`sqlcipher` 0.4분, `generated-files` 1.7분, nextest 6.9분, `test-diff` 0.6분). 캐시가 있으면 본 단계는 168초로 `arch-check`·`sqlcipher`를 넣기 전(167초)과 같다. 2차 캐시 있음에서 가장 늦은 `merge-gate-hooks`(7.0분)는 바뀐 하네스 경로에 걸린 느린 하네스 테스트를 포함한 본 단계 303초이고, 측정 브랜치에서는 위 실패 때문에 집계가 실패했다. 복원 전 확인 단계는 측정 브랜치에서는 신뢰 ref라 API를 부르지 않아 1초 미만이었다. API를 부르는 PR 실행(`refs/pull/36/merge`, 항목 0개)에서는 작업마다 0~3초였고, 캐시 있는 실행에서도 같은 한 번의 조회라 시간은 같다.
 
 앱 테스트 배치는 실측으로 정했다. 실험 브랜치에서 133개 파일을 Linux(ubuntu-24.04-arm)에서 하나씩 돌렸다. `harness/screen-audit`를 쓰는 9개는 브라우저 대기로 25분 넘게 끝나지 않았고, `generated-files`(`gen-bindings`가 `src-tauri`를 빌드하다 `gobject-sys`에서 실패)와 `check-list`(대소문자 구분 파일 시스템에서 tsc 예제 결과가 다르다)가 실패했다. 나머지 122개는 통과했고 파일별 순차 시간의 합은 688초였다. 계약 테스트는 `harness/screen-audit/`를 가져오는 테스트가 모두 macOS 목록에 있음을 고정한다.
 
