@@ -250,6 +250,7 @@ struct CostRates {
 
 #[derive(Debug, Clone, Copy)]
 struct EntryPoint {
+    stock_bar: OutcomeBar,
     date: CalendarDate,
     price: Amount,
     basis: RuleOutcomeEntryBasis,
@@ -421,6 +422,7 @@ fn resolve_entry(
             ));
         }
         return Ok(EntryPoint {
+            stock_bar: entry_bar,
             date: entry_bar.date,
             price: entry_bar.open,
             basis,
@@ -526,6 +528,7 @@ fn select_exit(
     stock_after: &[OutcomeBar],
     benchmark: &[OutcomeBar],
     target_date: CalendarDate,
+    entry_bar: OutcomeBar,
 ) -> Result<(Vec<OutcomeBar>, OutcomeBar, RuleOutcomeExitKind), RuleSignalOutcome> {
     let window_stock: Vec<OutcomeBar> = stock_after
         .iter()
@@ -533,11 +536,7 @@ fn select_exit(
         .copied()
         .collect();
     let has_later = stock_after.iter().any(|bar| bar.date > target_date);
-    let Some(last_bar) = window_stock.last().copied() else {
-        return Err(RuleSignalOutcome::Unavailable(
-            RuleOutcomeUnavailable::MissingBars,
-        ));
-    };
+    let last_bar = window_stock.iter().copied().fold(entry_bar, |_, bar| bar);
     let exit_kind = if last_bar.date == target_date {
         if last_bar.volume.as_decimal().is_zero() {
             return Err(RuleSignalOutcome::Unavailable(
@@ -575,11 +574,15 @@ fn resolve_window(
         Ok(found) => found,
         Err(outcome) => return outcome,
     };
-    let (window_stock, last_bar, exit_kind) =
-        match select_exit(bars_after(stock, floor), benchmark, target_bench.date) {
-            Ok(found) => found,
-            Err(outcome) => return outcome,
-        };
+    let (window_stock, last_bar, exit_kind) = match select_exit(
+        bars_after(stock, floor),
+        benchmark,
+        target_bench.date,
+        entry.stock_bar,
+    ) {
+        Ok(found) => found,
+        Err(outcome) => return outcome,
+    };
     let chain: Vec<OutcomeBar> = bars_after(stock, input.signal_date)
         .iter()
         .take_while(|bar| bar.date <= last_bar.date)
