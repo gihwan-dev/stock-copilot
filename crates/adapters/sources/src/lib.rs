@@ -1,9 +1,7 @@
 mod article_reader;
 mod dart_corp_map;
-mod dart_corporate;
 mod dart_disclosures;
 mod dart_fundamentals;
-mod ecos_series;
 mod endpoint;
 mod google_news;
 mod headers;
@@ -15,7 +13,6 @@ mod public_ip;
 mod rate_limiter;
 mod registry;
 mod rss;
-mod sec_xbrl;
 mod stock_matching;
 mod tracked_disclosures;
 mod tracked_news;
@@ -28,10 +25,6 @@ pub use dart_corp_map::{
     DartMatchFailureReason, MatchedDartInstrument, UnmatchedDartInstrument, extract_corp_code_xml,
     parse_corp_code_xml,
 };
-pub use dart_corporate::{
-    DartCorporateEndpoint, build_dart_corporate_action_url, parse_dart_convertible_bond_json,
-    parse_dart_rights_offering_json, parse_dart_treasury_stock_json,
-};
 pub use dart_disclosures::{
     DartAmendmentKind, DartCorpClass, DartCorpCode, DartCorrectionGroupKey, DartCorrectionStatus,
     DartDisclosureClient, DartDisclosureEntry, DartDisclosureFeed, DartDisclosurePage,
@@ -39,11 +32,7 @@ pub use dart_disclosures::{
 };
 pub use dart_fundamentals::{
     DartFundamentalsClient, DartReportCode, DartStatementScope, build_dart_fundamentals_url,
-    parse_dart_financial_statements,
-};
-pub use ecos_series::{
-    EcosObservation, EcosSeriesSpec, build_ecos_statistic_url, parse_ecos_observations_json,
-    redact_ecos_path_key,
+    build_dart_share_count_url, parse_dart_financial_statements, parse_dart_share_count,
 };
 pub use endpoint::SourceEndpoint;
 pub use google_news::{
@@ -80,10 +69,6 @@ pub use registry::{
 pub use rss::{
     ParsedFeedItem, collapse_whitespace, feed_body_shape, parse_feed, parse_feed_timestamp,
     strip_html_tags,
-};
-pub use sec_xbrl::{
-    XbrlDurationBucket, XbrlPeriodFact, build_sec_companyfacts_url, derive_sec_q4_from_facts,
-    parse_sec_flow_concept_facts, parse_sec_form4_xml,
 };
 pub use stock_matching::{
     MatchDictionaryEntry, MatchNameAmbiguity, MatchNameKind, StockMatcher, TitleMatch,
