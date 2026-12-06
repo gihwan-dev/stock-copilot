@@ -103,12 +103,12 @@ const stopSchema = z
   .strictObject({
     line: wireMoney,
     gap_rate: wirePercent,
-    position: z.enum(["above", "at-or-below"]),
+    standing: z.enum(["holding", "price-below", "breached"]),
   })
   .transform((raw): HoldingStopView => ({
     line: raw.line,
     gapRate: raw.gap_rate,
-    position: raw.position,
+    standing: raw.standing,
   }));
 
 const holdingSchema = z

@@ -45,6 +45,9 @@ const catalog = {
   stopBelow: {
     ko: "지금 가격이 손절선 아래예요. 장 마감 종가로 다시 판정해요." as UiText,
   },
+  stopBreached: {
+    ko: "마지막 장 마감 종가가 손절선 아래로 내려갔어요. 매도 판정 대상이에요." as UiText,
+  },
   stopUnknown: { ko: "손절선을 아직 계산할 수 없어요" as UiText },
   thesisTitle: { ko: "논거 노트" as UiText },
   thesisLoading: { ko: "논거 노트를 불러오는 중이에요" as UiText },

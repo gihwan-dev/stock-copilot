@@ -16,7 +16,10 @@ use domain::{
 };
 use testkit_ports::memory::{MemoryMarketDataRepository, MemoryPortfolioRepository, MemoryReply};
 
-use super::{InstrumentMarket, InstrumentsIpcState, UiStopPosition, load_instrument_detail};
+use super::{
+    InstrumentMarket, InstrumentRequest, InstrumentsIpcState, UiStopStanding,
+    get_instrument_detail, load_instrument_detail,
+};
 use crate::holdings_link::InstrumentDirectory;
 use crate::ipc::state::{BoxFuture, LoadedSettings, ScreenBackend, ScreenState, SecretPresence};
 
@@ -75,7 +78,7 @@ fn directory() -> InstrumentDirectory {
     names
 }
 
-fn adjusted(instrument: &QuoteInstrument, day: i64) -> Candle {
+fn adjusted(instrument: &QuoteInstrument, day: i64, last: Option<&str>) -> Candle {
     let start = KST_MIDNIGHT_TODAY
         .checked_sub(DAY.checked_mul(day).expect("일"))
         .expect("시각");
@@ -84,10 +87,10 @@ fn adjusted(instrument: &QuoteInstrument, day: i64) -> Candle {
         CandleTime::try_new(at(start), CandlePeriod::Daily).expect("일봉"),
         PriceAdjustment::Adjusted(AdjustmentBasis::new(now())),
         Ohlcv::try_new(
-            price("70000"),
-            price("71000"),
-            price("69000"),
-            price("70000"),
+            price(last.unwrap_or("70000")),
+            price(last.unwrap_or("71000")),
+            price(last.unwrap_or("69000")),
+            price(last.unwrap_or("70000")),
             Quantity::parse(&number("100")).expect("거래량"),
         )
         .expect("OHLCV"),
@@ -98,6 +101,7 @@ fn adjusted(instrument: &QuoteInstrument, day: i64) -> Candle {
 
 struct StopMarket {
     days: i64,
+    last: Option<&'static str>,
     windows: RwLock<Vec<TimeInterval>>,
 }
 
@@ -138,7 +142,7 @@ impl InstrumentMarket for StopMarket {
         self.windows.write().expect("잠금").push(window);
         let candles = (1..=self.days)
             .rev()
-            .map(|day| adjusted(&instrument, day))
+            .map(|day| adjusted(&instrument, day, if day == 1 { self.last } else { None }))
             .collect();
         Box::pin(std::future::ready(Ok(candles)))
     }
@@ -262,17 +266,29 @@ impl ScreenBackend for HeldBackend {
     }
 }
 
-fn detail_with(days: i64) -> (super::UiInstrumentDetail, Arc<StopMarket>) {
-    let market = Arc::new(StopMarket {
+fn market_with(days: i64, last: Option<&'static str>) -> Arc<StopMarket> {
+    Arc::new(StopMarket {
         days,
+        last,
         windows: RwLock::new(Vec::new()),
-    });
-    let state = InstrumentsIpcState::new(
-        Arc::<StopMarket>::clone(&market),
+    })
+}
+
+fn state_of(market: &Arc<StopMarket>) -> InstrumentsIpcState {
+    InstrumentsIpcState::new(
+        Arc::<StopMarket>::clone(market),
         Arc::new(EmptyWatchlist),
         Arc::new(FixedClock),
         Arc::new(EventBus::default()),
-    );
+    )
+}
+
+fn detail_of(
+    days: i64,
+    last: Option<&'static str>,
+) -> (super::UiInstrumentDetail, Arc<StopMarket>) {
+    let market = market_with(days, last);
+    let state = state_of(&market);
     let screen = ScreenState::new(Arc::new(held_backend()));
     let detail = tauri::async_runtime::block_on(load_instrument_detail(
         &state,
@@ -286,7 +302,7 @@ fn detail_with(days: i64) -> (super::UiInstrumentDetail, Arc<StopMarket>) {
 
 #[test]
 fn held_detail_shows_the_three_atr_stop_line_and_its_distance_below_the_price() {
-    let (detail, market) = detail_with(20);
+    let (detail, market) = detail_of(20, None);
     let stop = detail
         .holding
         .as_ref()
@@ -294,7 +310,7 @@ fn held_detail_shows_the_three_atr_stop_line_and_its_distance_below_the_price() 
         .expect("손절선");
     assert_eq!(stop.line.amount, "64000");
     assert_eq!(stop.gap_rate, "10.36");
-    assert_eq!(stop.position, UiStopPosition::Above);
+    assert_eq!(stop.standing, UiStopStanding::Holding);
     let windows = market.windows.read().expect("잠금");
     assert_eq!(windows.len(), 1);
     assert_eq!(windows[0].end(), now());
@@ -302,7 +318,46 @@ fn held_detail_shows_the_three_atr_stop_line_and_its_distance_below_the_price() 
 
 #[test]
 fn too_few_adjusted_bars_leave_the_stop_line_out_instead_of_guessing() {
-    let (detail, _market) = detail_with(14);
+    let (detail, _market) = detail_of(14, None);
     let held = detail.holding.as_ref().expect("보유");
     assert_eq!(held.stop, None);
+}
+
+#[test]
+fn a_close_under_the_line_stays_breached_even_when_the_live_price_rebounds() {
+    let (detail, _market) = detail_of(20, Some("60000"));
+    let stop = detail
+        .holding
+        .as_ref()
+        .and_then(|held| held.stop.as_ref())
+        .expect("손절선");
+    assert_eq!(stop.line.amount, "62286");
+    assert_eq!(stop.standing, UiStopStanding::Breached);
+}
+
+#[test]
+fn the_detail_command_serializes_the_stop_preview_for_the_screen() {
+    let market = market_with(20, None);
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("mock app");
+    let _state = tauri::Manager::manage(&app, state_of(&market));
+    let _screen = tauri::Manager::manage(&app, ScreenState::new(Arc::new(held_backend())));
+    let _names = tauri::Manager::manage(&app, directory());
+    let detail = tauri::async_runtime::block_on(get_instrument_detail(
+        app.handle().clone(),
+        InstrumentRequest {
+            symbol: String::from("005930"),
+        },
+    ))
+    .expect("상세");
+    let wire = serde_json::to_value(&detail).expect("직렬화");
+    assert_eq!(
+        wire.get("holding").and_then(|held| held.get("stop")),
+        Some(&serde_json::json!({
+            "line": { "amount": "64000", "currency": "KRW" },
+            "gap_rate": "10.36",
+            "standing": "holding",
+        }))
+    );
 }

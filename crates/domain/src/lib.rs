@@ -454,7 +454,7 @@ pub use rule_signal::{
     latest_settled_date,
 };
 mod stop_preview;
-pub use stop_preview::{StopPosition, StopPreview, stop_preview};
+pub use stop_preview::{StopPreview, StopStanding, stop_preview};
 
 mod performance;
 mod performance_arithmetic;

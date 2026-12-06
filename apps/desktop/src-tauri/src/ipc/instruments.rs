@@ -9,7 +9,7 @@ use application::{
 use domain::{
     AdjustmentBasis, CalendarDate, Candle, CandlePeriod, InstrumentId, MasterInstrument,
     Nanosecond, OffsetSeconds, PortfolioValuation, Price, PriceAdjustment, QuoteInstrument,
-    SpanSeconds, StopPosition, Symbol, SyncOutcome, TimeInterval, TimeSpan, Timestamp,
+    SpanSeconds, StopStanding, Symbol, SyncOutcome, TimeInterval, TimeSpan, Timestamp,
     ValuedHolding, assess_trailing_stop, estimated_entry, holding_entry, stop_preview,
 };
 use serde::{Deserialize, Serialize};
@@ -261,18 +261,20 @@ pub struct UiInstrumentCandle {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
-pub enum UiStopPosition {
-    #[serde(rename = "above")]
-    Above,
-    #[serde(rename = "at-or-below")]
-    AtOrBelow,
+pub enum UiStopStanding {
+    #[serde(rename = "holding")]
+    Holding,
+    #[serde(rename = "price-below")]
+    PriceBelow,
+    #[serde(rename = "breached")]
+    Breached,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiStopPreview {
     pub line: UiMoney,
     pub gap_rate: String,
-    pub position: UiStopPosition,
+    pub standing: UiStopStanding,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -625,27 +627,19 @@ fn holding_view(holding: &ValuedHolding) -> Option<UiInstrumentHolding> {
     })
 }
 
-async fn entry_of(
-    screen: Option<&ScreenState>,
-    holding: &ValuedHolding,
-    bars: &[Candle],
-) -> Option<domain::HoldingEntry> {
-    let paid = Price::try_new(holding.holding().acquisition_price().money()).ok()?;
-    let rows = match screen.map(ScreenState::backend) {
-        Some(backend) => match backend.load_transactions().await {
-            Ok(Some(record)) => match record.outcome() {
-                SyncOutcome::Complete(found) | SyncOutcome::Partial(found) => {
-                    found.active_settled_for_calculation().cloned().collect()
-                }
-                SyncOutcome::Failed | SyncOutcome::AccessBlocked => Vec::new(),
-            },
-            Ok(None) | Err(_) => Vec::new(),
-        },
-        None => Vec::new(),
+async fn settled_rows(screen: Option<&ScreenState>) -> Vec<domain::Transaction> {
+    let Some(backend) = screen.map(ScreenState::backend) else {
+        return Vec::new();
     };
-    let market = holding.instrument().market();
-    holding_entry(rows.iter(), (&market, holding.instrument().symbol()), paid)
-        .or_else(|| estimated_entry(bars, paid))
+    match backend.load_transactions().await {
+        Ok(Some(record)) => match record.outcome() {
+            SyncOutcome::Complete(found) | SyncOutcome::Partial(found) => {
+                found.active_settled_for_calculation().cloned().collect()
+            }
+            SyncOutcome::Failed | SyncOutcome::AccessBlocked => Vec::new(),
+        },
+        Ok(None) | Err(_) => Vec::new(),
+    }
 }
 
 async fn stop_view(
@@ -656,15 +650,23 @@ async fn stop_view(
     current: Price,
 ) -> Option<UiStopPreview> {
     let window = lookback(state.clock.now(), STOP_LOOKBACK_DAYS)?;
-    let bars = state.market.adjusted_daily(instrument, window).await.ok()?;
-    let entry = entry_of(screen, holding, &bars).await?;
+    let paid = Price::try_new(holding.holding().acquisition_price().money()).ok()?;
+    let (fetched, rows) = tokio::join!(
+        state.market.adjusted_daily(instrument, window),
+        settled_rows(screen)
+    );
+    let bars = fetched.ok()?;
+    let market = holding.instrument().market();
+    let entry = holding_entry(rows.iter(), (&market, holding.instrument().symbol()), paid)
+        .or_else(|| estimated_entry(&bars, paid))?;
     let preview = stop_preview(assess_trailing_stop(&bars, &entry), current)?;
     Some(UiStopPreview {
         line: ui_money(&preview.line().as_money())?,
         gap_rate: percent(&preview.gap())?,
-        position: match preview.position() {
-            StopPosition::Above => UiStopPosition::Above,
-            StopPosition::AtOrBelow => UiStopPosition::AtOrBelow,
+        standing: match preview.standing() {
+            StopStanding::Holding => UiStopStanding::Holding,
+            StopStanding::PriceBelow => UiStopStanding::PriceBelow,
+            StopStanding::Breached => UiStopStanding::Breached,
         },
     })
 }

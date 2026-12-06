@@ -164,7 +164,7 @@ export type InstrumentDetailView = {
 export type HoldingStopView = {
   readonly line: Money;
   readonly gapRate: PercentDisplay;
-  readonly position: "above" | "at-or-below";
+  readonly standing: "holding" | "price-below" | "breached";
 };
 
 export type ThesisClaim = {

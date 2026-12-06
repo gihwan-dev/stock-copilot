@@ -3305,13 +3305,13 @@ export type UiStatusView_Serialize = {
   web_model?: UiWebModel;
 };
 
-export type UiStopPosition = "above" | "at-or-below";
-
 export type UiStopPreview = {
   line: UiMoney;
   gap_rate: string;
-  position: UiStopPosition;
+  standing: UiStopStanding;
 };
+
+export type UiStopStanding = "holding" | "price-below" | "breached";
 
 export type UiSwitch = "off" | "on";
 

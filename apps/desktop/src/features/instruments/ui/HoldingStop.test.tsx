@@ -1,3 +1,4 @@
+import type { ReactElement } from "react";
 import { expect, test } from "vitest";
 import { Money, Percent, Stack, Text } from "../../../shared/ds";
 import type { HoldingStopView } from "../../../shared/ipc";
@@ -13,14 +14,14 @@ import { HoldingStop } from "./HoldingStop";
 const okValue = <T, E>(result: Result<T, E>): T =>
   result.kind === "ok" ? result.value : expect.unreachable();
 
-const stop = (position: HoldingStopView["position"]): HoldingStopView => ({
+const stop = (standing: HoldingStopView["standing"]): HoldingStopView => ({
   line: okValue(parseMoney("64000", "KRW")),
   gapRate: okValue(parsePercentDisplay("10.36")),
-  position,
+  standing,
 });
 
 test("a held instrument shows the stop line, the gap to the price and how it is set", () => {
-  const view = stop("above");
+  const view = stop("holding");
   const shown = HoldingStop({ stop: view });
   expect(shown).toMatchObject({
     type: Stack,
@@ -49,14 +50,31 @@ test("a held instrument shows the stop line, the gap to the price and how it is 
   });
 });
 
-test("a price under the line says the close decides the sell", () => {
-  const shown = HoldingStop({ stop: stop("at-or-below") });
-  expect(shown).toMatchObject({
+const caption = (standing: HoldingStopView["standing"]): ReactElement =>
+  HoldingStop({ stop: stop(standing) });
+
+test("a live price under the line says the close decides the sell", () => {
+  expect(caption("price-below")).toMatchObject({
     props: {
       children: [
         {},
         {},
         { type: Text, props: { children: instrumentsText("stopBelow", "ko") } },
+      ],
+    },
+  });
+});
+
+test("a close already under the line keeps saying breached after an intraday rebound", () => {
+  expect(caption("breached")).toMatchObject({
+    props: {
+      children: [
+        {},
+        {},
+        {
+          type: Text,
+          props: { children: instrumentsText("stopBreached", "ko") },
+        },
       ],
     },
   });

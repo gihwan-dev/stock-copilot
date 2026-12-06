@@ -13,14 +13,14 @@ test("a held instrument carries its trailing stop line and the gap to the price"
       ...recorded,
       holding: {
         ...recorded.holding,
-        stop: { line, gap_rate: "10.36", position: "above" },
+        stop: { line, gap_rate: "-5.00", standing: "breached" },
       },
     }),
   });
   expect(result.kind).toBe("ok");
   if (result.kind !== "ok") return;
   const stop = result.value.holding?.stop;
-  expect(stop?.position).toBe("above");
+  expect(stop?.standing).toBe("breached");
   expect(stop === undefined).toBe(false);
 });
 
@@ -32,18 +32,18 @@ test("a missing stop line stays empty", () => {
   expect(result.value.holding?.stop).toBeUndefined();
 });
 
-test("an unknown position, malformed line or missing stop field is refused", () => {
+test("an unknown standing, malformed line or missing stop field is refused", () => {
   const kinds = [
     {
       ...recorded.holding,
-      stop: { line, gap_rate: "1", position: "sideways" },
+      stop: { line, gap_rate: "1", standing: "above" },
     },
     {
       ...recorded.holding,
       stop: {
         line: { amount: "1,000", currency: "KRW" },
         gap_rate: "1",
-        position: "above",
+        standing: "holding",
       },
     },
     {

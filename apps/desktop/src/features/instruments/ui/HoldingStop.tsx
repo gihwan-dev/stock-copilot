@@ -1,8 +1,14 @@
 import type { ReactElement } from "react";
 import { Money, Percent, Stack, Text } from "../../../shared/ds";
 import type { HoldingStopView } from "../../../shared/ipc";
-import { instrumentsText } from "../messages";
+import { instrumentsText, type InstrumentsMessageKey } from "../messages";
 import { DetailLine } from "./DetailLine";
+
+const captionOf = {
+  holding: "stopNote",
+  "price-below": "stopBelow",
+  breached: "stopBreached",
+} as const satisfies Record<HoldingStopView["standing"], InstrumentsMessageKey>;
 
 export const HoldingStop = (props: {
   readonly stop: HoldingStopView | undefined;
@@ -23,10 +29,7 @@ export const HoldingStop = (props: {
         <Percent value={props.stop.gapRate} />
       </DetailLine>
       <Text variant="caption" tone="ink-muted">
-        {instrumentsText(
-          props.stop.position === "at-or-below" ? "stopBelow" : "stopNote",
-          "ko",
-        )}
+        {instrumentsText(captionOf[props.stop.standing], "ko")}
       </Text>
     </Stack>
   );
