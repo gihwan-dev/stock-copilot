@@ -28,6 +28,16 @@ const SETUP = [
   "range",
   "branch checkout",
 ];
+const GATE_ONLY = [
+  "scope",
+  "build cache guard",
+  "build cache",
+  "build cache times",
+  "cargo-mutants",
+  "fetch",
+  "advisory db",
+  "checked",
+];
 const withoutCondition = ({ if: _condition, ...step }) => step;
 
 test("PR 작업은 merge-gate의 ubuntu 작업마다 하나씩 있고 같은 just 레시피를 같은 인자로 돈다", () => {
@@ -47,6 +57,18 @@ test("PR 작업은 merge-gate의 ubuntu 작업마다 하나씩 있고 같은 jus
     assert.equal(job["runs-on"], origin["runs-on"], name);
     assert.equal(job.permissions, undefined, name);
     assert.equal(job.needs, undefined, name);
+    assert.equal(job["timeout-minutes"], origin["timeout-minutes"], name);
+    const originNames = origin.steps.map((step) => step.name);
+    assert.deepEqual(
+      originNames.filter((step) => GATE_ONLY.includes(step)).sort(),
+      [...GATE_ONLY].sort(),
+      source,
+    );
+    assert.deepEqual(
+      originNames.filter((step) => !GATE_ONLY.includes(step)),
+      job.steps.map((step) => step.name),
+      source,
+    );
     const main = origin.steps.at(-2);
     assert.ok(main.name.startsWith("just check-gate "), source);
     assert.deepEqual(job.steps.at(-1), withoutCondition(main), name);
