@@ -1,0 +1,21 @@
+{
+  "rows": [
+    {
+      "symbol": "000660",
+      "status": "no-entry",
+      "stop": null
+    },
+    {
+      "symbol": "005930",
+      "status": "ready",
+      "stop": {
+        "line": {
+          "amount": "64000",
+          "currency": "KRW"
+        },
+        "gap_rate": "10.36",
+        "standing": "holding"
+      }
+    }
+  ]
+}

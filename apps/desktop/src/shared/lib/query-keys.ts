@@ -29,6 +29,7 @@ export const queryKeys = {
 export const screenKeys = {
   portfolio: [...queryKeys.portfolio, "view"] as const,
   allocation: [...queryKeys.allocation, "view"] as const,
+  holdingStops: [...queryKeys.portfolio, "stops"] as const,
   transactions: [...queryKeys.transactions, "view"] as const,
   selfCheck: [...queryKeys.selfCheck, "view"] as const,
   status: [...queryKeys.status, "view"] as const,

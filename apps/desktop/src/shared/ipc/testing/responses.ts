@@ -285,6 +285,20 @@ export const responses = {
     ],
     manual_run: "available",
   },
+  getHoldingStops: {
+    rows: [
+      { status: "no-entry", stop: null, symbol: "000660" },
+      {
+        status: "ready",
+        stop: {
+          gap_rate: "10.36",
+          line: { amount: "64000", currency: "KRW" },
+          standing: "holding",
+        },
+        symbol: "005930",
+      },
+    ],
+  },
   getInstrumentDetail: {
     candles: [
       {

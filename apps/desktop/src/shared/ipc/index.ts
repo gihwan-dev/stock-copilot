@@ -1,7 +1,7 @@
 export { chatSessions, createChatSession } from "./chat-sessions";
 export type { IpcFailure } from "./call";
 export { coreUpdateClient, type UpdateClient } from "./update-client";
-export { getAllocation, getPortfolio } from "./portfolio-call";
+export { getAllocation, getHoldingStops, getPortfolio } from "./portfolio-call";
 export type { UpdateState, UpdateStatus } from "./update-schema";
 export {
   appVersion,
@@ -47,6 +47,8 @@ export type {
   CheckRecord,
   CurrencyValue,
   HoldingRow,
+  HoldingStopReading,
+  HoldingStopsView,
   PortfolioView,
   ScreenSources,
   SelfCheckProblem,
