@@ -2877,6 +2877,18 @@ const outsideScriptFacts = (source, cwd, rules, home, depth = 0) => {
   return facts;
 };
 
+const argumentPaths = (word) => {
+  const value = word.text.includes("=")
+    ? word.text.slice(word.text.indexOf("=") + 1)
+    : word.text;
+  if (value === "") return [];
+  if (!value.startsWith("-")) return [{ value, glob: word.glob }];
+  if (!value.includes("/")) return [];
+  return [...new Set([value.slice(2), value.slice(value.indexOf("/"))])]
+    .filter((attached) => attached !== "")
+    .map((attached) => ({ value: attached, glob: word.glob }));
+};
+
 const outsideCommandFindings = (entry, restricted, project, common, home) => {
   if (restricted || entry.cwd === undefined) {
     return [
@@ -2886,14 +2898,8 @@ const outsideCommandFindings = (entry, restricted, project, common, home) => {
       ),
     ];
   }
-  const touches = entry.words.some((word) => {
-    const value = word.text.includes("=")
-      ? word.text.slice(word.text.indexOf("=") + 1)
-      : word.text;
-    if (value === "" || (value.startsWith("-") && !value.includes("/"))) {
-      return false;
-    }
-    const expanded = expandHome(word.glob ? globDirectory(value) : value, home);
+  const touches = entry.words.flatMap(argumentPaths).some(({ value, glob }) => {
+    const expanded = expandHome(glob ? globDirectory(value) : value, home);
     if (expanded.path === undefined) return true;
     if (hasParentSegment(expanded.path)) return true;
     const absolute = resolve(entry.cwd, expanded.path);

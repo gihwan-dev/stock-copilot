@@ -179,6 +179,9 @@ test("the bot session writes its own memory and the implementer marker but no re
     `chmod +x ${botHome}/run.sh`,
     `find ${botHome} -name x -delete`,
     `tar -xf ${botHome}/a.tar -C ${botHome}/out`,
+    `tar -xf ${botHome}/a.tar -C${botHome}/out`,
+    `unzip ${botHome}/a.zip -d${botHome}/out`,
+    `patch -d${botHome} -p1 -i ${botHome}/p`,
     `cp ${linked}/docs/notes.md ${botHome}/copy.md`,
     `ln -s ${botHome}/a ${botHome}/b`,
   ]) {
@@ -300,6 +303,12 @@ test("the bot session writes its own memory and the implementer marker but no re
     ["run_command", { CommandLine: `echo x > ${linked}/docs/n*.md` }],
     ["run_command", { CommandLine: `tar -xf ${botHome}/a.tar -C ${linked}` }],
     ["run_command", { CommandLine: `unzip ${botHome}/a.zip -d ${linked}` }],
+    ["run_command", { CommandLine: `tar -xf ${botHome}/a.tar -C${linked}` }],
+    ["run_command", { CommandLine: `tar -xC${linked} -f ${botHome}/a.tar` }],
+    ["run_command", { CommandLine: `unzip ${botHome}/a.zip -d${linked}` }],
+    ["run_command", { CommandLine: `patch -d${linked} -p1 -i ${botHome}/p` }],
+    ["run_command", { CommandLine: `rm -rf ${f.base}/linked-worker*` }],
+    ["run_command", { CommandLine: `rm -rf ${f.root}*` }],
     [
       "run_command",
       { CommandLine: `patch ${linked}/docs/notes.md ${botHome}/p` },
@@ -418,4 +427,8 @@ test("a worker session inside a worktree keeps the earlier guards even when the 
   const outsideCwd = worker({ CommandLine: "ls", Cwd: botHome }, "run_command");
   assert.equal(decisionOf(outsideCwd), "deny");
   assert.match(outsideCwd.stdout, /세션 작업 사본 밖/u);
+  const homeGlob = worker({ CommandLine: "echo x > ~/zz*" }, "run_command");
+  assert.equal(decisionOf(homeGlob), "deny");
+  assert.match(homeGlob.stdout, /dynamic-target/u);
+  assert.doesNotMatch(homeGlob.stdout, /outside-worktree-write/u);
 });
