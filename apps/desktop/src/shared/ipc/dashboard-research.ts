@@ -19,7 +19,7 @@ import {
 } from "./dashboard-research-rows";
 import { wireTimestamp } from "./wire-values";
 
-export type ResearchNoticeView =
+type ResearchNoticeView =
   "krWarningsUnread" | "usWarningsUnread" | "aiSummaryWithheld";
 
 const source = z.object({
