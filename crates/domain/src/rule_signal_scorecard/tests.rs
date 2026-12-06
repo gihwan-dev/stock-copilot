@@ -2,13 +2,15 @@ use rust_decimal::Decimal;
 
 use super::{
     RuleInterval, RuleResponseGroup, RuleScorecardEntry, RuleSignalScorecard, RuleSnapshotHead,
-    RuleSummary, RuleVersionMix, SignalResponseKind, link_current_snapshot, rule_signal_scorecard,
+    RuleSummary, RuleVersionMix, SignalResponse, SignalResponseKind, link_current_snapshot,
+    rule_signal_scorecard,
 };
 use crate::{
-    BootstrapSeed, BuySignalOccurrenceId, CalendarDate, CalendarYear, DayNumber, MonthNumber,
-    OutcomeHorizon, Ratio, ResolvedRuleOutcome, ResolvedRuleOutcomeParts, RuleOutcomeEntryBasis,
-    RuleOutcomeExitKind, RuleOutcomeUnavailable, RuleSignalDirection, RuleSignalSnapshotId,
-    RuleVersion, StoredRuleOutcomeState,
+    BootstrapSeed, BuySignalOccurrenceId, CalendarDate, CalendarYear, ClientOrderId, DayNumber,
+    MonthNumber, Nanosecond, OffsetSeconds, OutcomeHorizon, PerformanceError, ProposalId, Ratio,
+    ResolvedRuleOutcome, ResolvedRuleOutcomeParts, RuleOutcomeEntryBasis, RuleOutcomeExitKind,
+    RuleOutcomeUnavailable, RuleSignalDirection, RuleSignalSnapshotId, RuleVersion,
+    StoredRuleOutcomeState, Timestamp, UnixSeconds,
 };
 
 fn day(index: u8) -> CalendarDate {
@@ -324,4 +326,103 @@ fn responses_split_into_executed_skipped_and_unanswered_groups() {
             .checked_div(Decimal::from(23_u8))
             .expect("나눗셈")
     );
+}
+
+#[derive(Clone, Copy)]
+enum Huge {
+    Net,
+    Benchmark,
+    Excess,
+    Mae,
+    BeyondInterval,
+}
+
+#[derive(Clone, Copy)]
+enum Spread {
+    AllExecuted,
+    AcrossGroups,
+}
+
+fn overflowing(huge: Huge, spread: Spread) -> Vec<RuleScorecardEntry> {
+    let normal = ratio(10, 3);
+    let big = Ratio::new(Decimal::MAX);
+    let pick = |field: Huge| match (huge, field) {
+        (Huge::Net, Huge::Net)
+        | (Huge::Benchmark, Huge::Benchmark)
+        | (Huge::Excess, Huge::Excess)
+        | (Huge::Mae, Huge::Mae) => big,
+        (Huge::BeyondInterval, Huge::Excess) => Ratio::new(Decimal::new(2_000_000_000_000, 0)),
+        _ => normal,
+    };
+    (0_u8..20)
+        .map(|index| {
+            let response = match (spread, index % 3) {
+                (Spread::AllExecuted, _) | (Spread::AcrossGroups, 0) => {
+                    Some(SignalResponseKind::Executed)
+                }
+                (Spread::AcrossGroups, 1) => Some(SignalResponseKind::Skipped),
+                (Spread::AcrossGroups, _) => None,
+            };
+            entry(
+                RuleSignalDirection::Buy,
+                index,
+                response,
+                vec![(
+                    OutcomeHorizon::Five,
+                    resolved(
+                        pick(Huge::Net),
+                        pick(Huge::Benchmark),
+                        pick(Huge::Excess),
+                        pick(Huge::Mae),
+                    ),
+                )],
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn an_overflowing_mean_or_interval_is_an_arithmetic_error_not_a_number() {
+    for huge in [
+        Huge::Net,
+        Huge::Benchmark,
+        Huge::Excess,
+        Huge::Mae,
+        Huge::BeyondInterval,
+    ] {
+        for spread in [Spread::AllExecuted, Spread::AcrossGroups] {
+            assert_eq!(
+                rule_signal_scorecard(
+                    &overflowing(huge, spread),
+                    &RuleVersion::current(),
+                    BootstrapSeed::new(7),
+                ),
+                Err(PerformanceError::Arithmetic)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_recorded_response_keeps_its_kind_proposal_and_time() {
+    let at = Timestamp::from_parts(
+        UnixSeconds::new(1_795_564_800),
+        Nanosecond::new(0),
+        OffsetSeconds::new(32_400),
+    )
+    .expect("시각");
+    let proposal = ProposalId::new(ClientOrderId::try_new("p-005930-1").expect("제안"));
+    let executed = SignalResponse::new(
+        snap("s-1"),
+        SignalResponseKind::Executed,
+        Some(proposal.clone()),
+        at,
+    );
+    assert_eq!(executed.snapshot_id(), &snap("s-1"));
+    assert_eq!(executed.kind(), SignalResponseKind::Executed);
+    assert_eq!(executed.proposal(), Some(&proposal));
+    assert_eq!(executed.responded_at(), at);
+    let skipped = SignalResponse::new(snap("s-2"), SignalResponseKind::Skipped, None, at);
+    assert_eq!(skipped.kind(), SignalResponseKind::Skipped);
+    assert_eq!(skipped.proposal(), None);
 }
