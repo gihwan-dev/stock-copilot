@@ -5,6 +5,8 @@ import type { ImportantDisclosuresView } from "./disclosure-views";
 import { settleImportantDisclosures } from "./disclosures-schema";
 import { wireOutcome, type IpcFailure } from "./schema";
 
+export type { ImportantDisclosureLine } from "./disclosure-views";
+
 export const getImportantDisclosures = (): Promise<
   Result<ImportantDisclosuresView, IpcFailure>
 > =>

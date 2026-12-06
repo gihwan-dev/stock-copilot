@@ -11,7 +11,7 @@ test("N-21 important disclosure card shows loading, empty, error and ready state
     import { App } from APP_ENTRY;
     import { createAppQueryClient } from QUERY_ENTRY;
     import { getImportantDisclosures } from IPC_ENTRY;
-    import { mockCommands } from MOCK_IPC_ENTRY;
+    import { mockCommands, events } from MOCK_IPC_ENTRY;
     import { responses } from RESPONSES_ENTRY;
     ${fixtureSource}
     window.waitText = async (view, needle) => {
@@ -33,7 +33,8 @@ test("N-21 important disclosure card shows loading, empty, error and ready state
       mockCommands({
         appVersion: () => responses.appVersion,
         openExternal: ({request}) => { window.opened.push(request.url); return {status:"opened"}; },
-        getImportantDisclosures: () => wire ?? responses.getImportantDisclosures,
+        getImportantDisclosures: () =>
+          typeof wire === "function" ? wire() : (wire ?? responses.getImportantDisclosures),
       });
       return render(
         h(App, {
@@ -43,6 +44,7 @@ test("N-21 important disclosure card shows loading, empty, error and ready state
         }),
       );
     };
+    window.emit = (kind) => events.uiEvent.emit(kind);
     window.ipc = getImportantDisclosures;
     window.scenarios = {
       loading: fx.never,
@@ -75,7 +77,7 @@ test("N-21 important disclosure card shows loading, empty, error and ready state
       [w.ipc, w.recorded],
     ]) {
       const empty = w.mount(source, wire);
-      await w.waitText(empty, "최근 하루 동안 보유 종목의 중요 공시가 없어요");
+      await w.waitText(empty, "최근 하루 동안 중요 공시가 없어요");
       w.cleanup();
     }
 
@@ -112,6 +114,18 @@ test("N-21 important disclosure card shows loading, empty, error and ready state
     w.click(links[0]);
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.deepEqual([...w.opened], ["https://kind.krx.co.kr/d/000660"]);
+    w.cleanup();
+
+    let synced = false;
+    const later = w.mount(w.ipc, () =>
+      synced
+        ? { cards: [card("005930", "urgent", "2026-12-09T21:05:00+09:00")] }
+        : w.recorded,
+    );
+    await w.waitText(later, "최근 하루 동안 중요 공시가 없어요");
+    synced = true;
+    await w.emit("PortfolioSyncRecorded");
+    await w.waitText(later, "유상증자결정");
     w.cleanup();
     w.clearMocks();
   } finally {
