@@ -1436,18 +1436,16 @@ fn product_builder(
         .manage(public_ip_runtime(clock));
     let tracking = src_tauri::news_tracking::NewsTracking::default();
     let hints = sources::NewsLinkHints::default();
-    let shared: Arc<dyn application::Clock> = Arc::<platform_macos::SystemClock>::clone(clock);
-    let dart_usage = Arc::new(DartUsageMeter::new(shared, Arc::new(LoggedSourceCalls)));
-    let (feeds, client) = metered_collector_sources(clock, &tracking, &hints, &dart_usage);
-    let sources_builder = match client {
-        Some(http) => builder.manage(http),
+    let (feeds, http) = collector_sources(clock, &tracking, &hints);
+    let sources_builder = match http.client {
+        Some(client) => builder.manage(client),
         None => builder,
     };
     let with_feeds = sources_builder
         .manage(feeds)
         .manage(tracking)
         .manage(hints)
-        .manage(dart_usage);
+        .manage(http.dart_usage);
     match spec_watch_inputs(clock) {
         Some(inputs) => with_feeds.manage(inputs),
         None => with_feeds,
@@ -1508,15 +1506,20 @@ fn disclosure_feeds(
     ]
 }
 
-#[cfg(test)]
+struct CollectorHttp {
+    client: Option<Arc<sources::SourceHttpClient>>,
+    dart_usage: Arc<DartUsageMeter>,
+}
+
 fn collector_sources(
     clock: &Arc<platform_macos::SystemClock>,
     tracking: &src_tauri::news_tracking::NewsTracking,
     hints: &sources::NewsLinkHints,
-) -> (CollectorFeeds, Option<Arc<sources::SourceHttpClient>>) {
+) -> (CollectorFeeds, CollectorHttp) {
     let shared: Arc<dyn application::Clock> = Arc::<platform_macos::SystemClock>::clone(clock);
-    let meter = Arc::new(DartUsageMeter::new(shared, Arc::new(LoggedSourceCalls)));
-    metered_collector_sources(clock, tracking, hints, &meter)
+    let dart_usage = Arc::new(DartUsageMeter::new(shared, Arc::new(LoggedSourceCalls)));
+    let (feeds, client) = metered_collector_sources(clock, tracking, hints, &dart_usage);
+    (feeds, CollectorHttp { client, dart_usage })
 }
 
 fn metered_collector_sources(
