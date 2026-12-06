@@ -34,6 +34,12 @@ const common = execFileSync(
 const botHome = join(f.outside, "bot-home");
 mkdirSync(join(botHome, "memory"), { recursive: true });
 appendFileSync(join(linked, "docs/notes.md"), "worker change\n");
+const markerDirectory = join(
+  common,
+  "worktrees/dir-marker",
+  IMPLEMENTER_MARKER,
+);
+mkdirSync(markerDirectory, { recursive: true });
 
 after(() => rmSync(f.base, { recursive: true, force: true }));
 
@@ -195,6 +201,35 @@ test("the bot session writes its own memory and the implementer marker but no re
     ],
     ["run_command", { CommandLine: `rm -rf ${linked}/docs` }],
     ["run_command", { CommandLine: `echo x > ${common}/hooks/pre-commit` }],
+    [
+      "run_command",
+      {
+        CommandLine: `cd ${linked}; cd ${linked}/missing; touch docs/notes.md`,
+      },
+    ],
+    [
+      "run_command",
+      {
+        CommandLine: `cd ${linked}; echo "$(touch docs/notes.md)"; cd ${botHome}`,
+      },
+    ],
+    [
+      "run_command",
+      {
+        CommandLine: `cd ${botHome}; echo "$(touch notes.md)"; cd ${linked}`,
+      },
+    ],
+    ["run_command", { CommandLine: "echo x > ~nobody-else/notes.md" }],
+    ["run_command", { CommandLine: `mkdir -p ${markerDirectory}` }],
+    [
+      "run_command",
+      {
+        CommandLine: `mkdir ${join(common, "worktrees/fresh", IMPLEMENTER_MARKER)}`,
+      },
+    ],
+    ["run_command", { CommandLine: `ln -s /etc/hosts ${markerDirectory}` }],
+    ["run_command", { CommandLine: `cp /etc/hosts ${markerDirectory}` }],
+    ["write_file", { Path: markerDirectory, Content: "implementer" }],
   ]) {
     const result = botTool(name, args);
     assert.equal(decisionOf(result), "deny", JSON.stringify(args));

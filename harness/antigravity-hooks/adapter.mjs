@@ -1787,11 +1787,19 @@ const extraAttachedWriteTargets = (invocation) => {
   return [];
 };
 
-const shellWriteTargetList = (source, cwd, rules, home, depth = 0) => {
+const shellWriteTargetList = (
+  source,
+  cwd,
+  rules,
+  home,
+  depth = 0,
+  ambiguous = false,
+) => {
   if (depth > 8) return [];
   const parsed = parseScript(source);
   const found = [];
   let currentCwd = cwd;
+  let moved = false;
   for (const command of parsed.commands) {
     const invocation = unwrap(command, DEFINITIONS, rules);
     const effectiveCwd = invocation.cwdUnknown ? undefined : currentCwd;
@@ -1818,6 +1826,11 @@ const shellWriteTargetList = (source, cwd, rules, home, depth = 0) => {
               : resolve(effectiveCwd, expanded.path);
       found.push({
         text: target.text,
+        command: invocation.name,
+        unresolved:
+          expanded.path === undefined ||
+          (!isAbsolute(expanded.path) &&
+            (effectiveCwd === undefined || ambiguous)),
         candidates:
           absolute === undefined
             ? []
@@ -1825,6 +1838,7 @@ const shellWriteTargetList = (source, cwd, rules, home, depth = 0) => {
       });
     }
     if (invocation.name === "cd" || invocation.name === "pushd") {
+      moved = true;
       const target = invocation.args.find((word) => !word.text.startsWith("-"));
       if (
         target !== undefined &&
@@ -1839,17 +1853,32 @@ const shellWriteTargetList = (source, cwd, rules, home, depth = 0) => {
         currentCwd = undefined;
       }
     } else if (invocation.name === "popd") {
+      moved = true;
       currentCwd = undefined;
     }
     for (const nested of shellNestedScripts(invocation, rules)) {
       found.push(
-        ...shellWriteTargetList(nested, effectiveCwd, rules, home, depth + 1),
+        ...shellWriteTargetList(
+          nested,
+          effectiveCwd,
+          rules,
+          home,
+          depth + 1,
+          ambiguous,
+        ),
       );
     }
   }
   for (const substitution of parsed.substitutions) {
     found.push(
-      ...shellWriteTargetList(substitution, currentCwd, rules, home, depth + 1),
+      ...shellWriteTargetList(
+        substitution,
+        currentCwd,
+        rules,
+        home,
+        depth + 1,
+        ambiguous || moved,
+      ),
     );
   }
   return found;
@@ -2738,10 +2767,22 @@ const isMarkerPath = (candidate, common) => {
   );
 };
 
-const repositoryWriteFindings = (candidates, raw, project, common) =>
+const MARKER_UNSAFE_WRITERS = Object.freeze(["mkdir", "ln"]);
+
+const repositoryWriteFindings = (
+  candidates,
+  raw,
+  project,
+  common,
+  markerAllowed = true,
+) =>
   candidates.some(
     (candidate) =>
-      !isMarkerPath(candidate, common) &&
+      !(
+        markerAllowed &&
+        isMarkerPath(candidate, common) &&
+        !isDirectory(candidate)
+      ) &&
       (within(candidate, common) ||
         project.worktrees.some((root) => within(candidate, root))),
   )
@@ -2826,8 +2867,21 @@ export const antigravityOutsidePreTool = (
         cwd,
         project.rules,
         home,
-      ).flatMap(({ text, candidates }) =>
-        repositoryWriteFindings(candidates, text, project, common),
+      ).flatMap(({ text, command, candidates, unresolved }) =>
+        unresolved
+          ? [
+              finding(
+                "outside-session-write",
+                `작업 폴더를 확정할 수 없는 셸 쓰기 대상은 허용하지 않는다: ${text}`,
+              ),
+            ]
+          : repositoryWriteFindings(
+              candidates,
+              text,
+              project,
+              common,
+              !MARKER_UNSAFE_WRITERS.includes(command),
+            ),
       );
       return findings.length > 0 ? denyOutput(findings) : { decision: "allow" };
     }
