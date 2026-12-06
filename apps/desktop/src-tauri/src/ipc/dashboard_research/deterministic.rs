@@ -13,7 +13,11 @@ use domain::{
     evaluate_portfolio_macro_fit, is_near_duplicate_simhash, score_market_universe,
     summarize_daily_prices,
 };
+use std::future::Future;
+use std::time::Duration;
+
 use tauri::{AppHandle, Manager, Runtime};
+use tokio::time::Instant;
 
 use super::{
     PortTypes, Ports, ResearchDetail, UiCautionCode, UiComparisonData, UiLayerStatus,
@@ -21,6 +25,8 @@ use super::{
     UiResearchLayerCard, UiReviewTier, UiSwapHint, inputs,
 };
 use crate::holdings_link::{DirectoryEntry, InstrumentDirectory};
+
+const COMPARISON_BUDGET: Duration = Duration::from_secs(100);
 
 const NOISY_SECTOR_KEYWORDS: [&str; 10] = [
     "버스",
@@ -447,6 +453,23 @@ pub(super) fn comparison_rows(
     rows
 }
 
+pub(super) async fn gather_until<O, Fut>(
+    pending: Vec<Fut>,
+    deadline: Instant,
+) -> Vec<Result<O, UiComparisonData>>
+where
+    Fut: Future<Output = Result<O, UiComparisonData>>,
+{
+    let mut out = Vec::new();
+    for target in pending {
+        out.push(match tokio::time::timeout_at(deadline, target).await {
+            Ok(result) => result,
+            Err(_late) => Err(UiComparisonData::Deferred),
+        });
+    }
+    out
+}
+
 pub(super) async fn build_candidate_comparison_rows<R: Runtime, P: PortTypes>(
     app: &AppHandle<R>,
     ports: &Ports<P>,
@@ -459,10 +482,17 @@ pub(super) async fn build_candidate_comparison_rows<R: Runtime, P: PortTypes>(
     };
     let held_vec = book.map_or_else(Vec::new, inputs::Book::held_symbols);
     let targets = select_comparison_targets(directory.inner(), &held_vec, candidate_pool);
+    let started = Instant::now();
+    let deadline = started.checked_add(COMPARISON_BUDGET).unwrap_or(started);
+    let mut pending = Vec::new();
+    for (entry, role) in &targets {
+        pending.push(gather_target(ports, entry, *role, now));
+    }
+    let gathered = gather_until(pending, deadline).await;
     let mut scored_inputs: Vec<(QuantStockInput, String)> = Vec::new();
     let mut missing: Vec<UiQuantComparisonRow> = Vec::new();
-    for (entry, role) in &targets {
-        match gather_target(ports, entry, *role, now).await {
+    for ((entry, role), result) in targets.iter().zip(gathered) {
+        match result {
             Ok(found) => scored_inputs.push((found.input, found.fiscal_year)),
             Err(data) => missing.push(base_row(entry, *role, data)),
         }

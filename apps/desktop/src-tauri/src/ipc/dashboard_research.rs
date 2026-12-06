@@ -108,6 +108,8 @@ pub enum UiComparisonData {
     ShortHistory,
     #[serde(rename = "fetchFailed")]
     FetchFailed,
+    #[serde(rename = "deferred")]
+    Deferred,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -502,3 +504,6 @@ mod tests;
 
 #[cfg(test)]
 mod layer_tests;
+
+#[cfg(test)]
+mod deadline_tests;

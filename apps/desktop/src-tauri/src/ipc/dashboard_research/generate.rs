@@ -39,20 +39,36 @@ pub(super) async fn generate<R: Runtime, P: PortTypes>(
     let Ok((collected, candidate_pool)) = found else {
         return (ResearchSection::status(ResearchStatus::Failed), Vec::new());
     };
-    let comparison_rows = if key == DashboardCacheKey::Candidates {
-        deterministic::build_candidate_comparison_rows(handle, ports, book, &candidate_pool, now)
-            .await
-    } else {
-        Vec::new()
-    };
-    let (mut section, routes) = match collected.gathered {
-        Some(gathered) => {
-            let support = prepare_deterministic(handle, ports, book, &gathered, now).await;
-            (
-                compose(ports, &gathered.subject, &gathered.evidence, support, now).await,
-                gathered.routes,
+    let inputs::Collected { gathered, unread } = collected;
+    let comparison = async {
+        if key == DashboardCacheKey::Candidates {
+            deterministic::build_candidate_comparison_rows(
+                handle,
+                ports,
+                book,
+                &candidate_pool,
+                now,
             )
+            .await
+        } else {
+            Vec::new()
         }
+    };
+    let summary = async {
+        match gathered {
+            Some(report) => {
+                let support = prepare_deterministic(handle, ports, book, &report, now).await;
+                Some((
+                    compose(ports, &report.subject, &report.evidence, support, now).await,
+                    report.routes,
+                ))
+            }
+            None => None,
+        }
+    };
+    let (comparison_rows, composed) = tokio::join!(comparison, summary);
+    let (mut section, routes) = match composed {
+        Some(written) => written,
         None if !comparison_rows.is_empty() => (
             comparison_only_section(kst_iso(ports.clock.now())),
             Vec::new(),
@@ -62,7 +78,7 @@ pub(super) async fn generate<R: Runtime, P: PortTypes>(
     section.comparison_rows = comparison_rows;
     section
         .notices
-        .extend(collected.unread.into_iter().map(|market| match market {
+        .extend(unread.into_iter().map(|market| match market {
             KnownMarket::Kr => ResearchNotice::KrWarningsUnread,
             KnownMarket::Us => ResearchNotice::UsWarningsUnread,
         }));

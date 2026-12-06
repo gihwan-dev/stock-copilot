@@ -91,6 +91,7 @@ export const researchText = {
   dataNotCollected: "미국 종목 재무는 아직 모으지 않아요" as UiText,
   dataShortHistory: "일봉 이력이 부족해요" as UiText,
   dataFetchFailed: "재무·시세 조회에 실패했어요" as UiText,
+  dataDeferred: "이번 갱신 시간 안에 읽지 못해 다음 갱신 때 채워요" as UiText,
   fiscalYearPrefix: "사업보고서" as UiText,
   fiscalYearSuffix: "년 기준" as UiText,
   cautionInsufficientData: "거래 이력 부족" as UiText,

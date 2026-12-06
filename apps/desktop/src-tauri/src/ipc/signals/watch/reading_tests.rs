@@ -221,8 +221,8 @@ impl application::Clock for FixedClock {
     }
 }
 
-#[tokio::test]
-async fn watch_cards_read_split_adjusted_daily_bars() {
+#[test]
+fn watch_cards_read_split_adjusted_daily_bars() {
     let state = crate::ipc::instruments::InstrumentsIpcState::new(
         std::sync::Arc::new(SplitMarket),
         std::sync::Arc::new(EmptyWatchlist),
@@ -236,7 +236,9 @@ async fn watch_cards_read_split_adjusted_daily_bars() {
         instrument_id: InstrumentId::try_new("split").expect("종목"),
     })
     .expect("시세 종목");
-    let read = crate::ipc::instruments::recent_adjusted_candles(&state, quote, 400).await;
+    let read = tauri::async_runtime::block_on(crate::ipc::instruments::recent_adjusted_candles(
+        &state, quote, 400,
+    ));
     let closes: Vec<Price> = read.iter().map(|bar| bar.values().close()).collect();
     assert_eq!(closes, vec![won("50"), won("100")]);
 }

@@ -1567,7 +1567,8 @@ export type UiComparisonData =
   | "noFinancials"
   | "notCollected"
   | "shortHistory"
-  | "fetchFailed";
+  | "fetchFailed"
+  | "deferred";
 
 export type UiConcentration = "balanced" | "concentrated";
 

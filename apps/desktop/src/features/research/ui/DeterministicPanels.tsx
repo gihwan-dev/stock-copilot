@@ -65,6 +65,7 @@ const missingDataLabels = {
   noFinancials: researchText.dataNoFinancials,
   notCollected: researchText.dataNotCollected,
   shortHistory: researchText.dataShortHistory,
+  deferred: researchText.dataDeferred,
 } as const satisfies Record<ComparisonDataView, UiText>;
 
 const tierBadgeProps = (

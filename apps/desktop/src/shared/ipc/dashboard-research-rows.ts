@@ -20,7 +20,8 @@ export type ComparisonDataView =
   | "noFinancials"
   | "notCollected"
   | "shortHistory"
-  | "fetchFailed";
+  | "fetchFailed"
+  | "deferred";
 
 export type CautionCodeView =
   | "insufficientData"
@@ -130,6 +131,7 @@ export const comparisonRow = z
       "notCollected",
       "shortHistory",
       "fetchFailed",
+      "deferred",
     ]),
     scores: quantScores.nullable().default(null),
   })

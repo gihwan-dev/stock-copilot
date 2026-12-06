@@ -55,6 +55,7 @@ use src_tauri::platform::system_notification::{
 use src_tauri::product_events::{
     BridgedUiEvents, FlushingAuditSink, RecordedTriggerUrgency, UiEventSlot, ui_event_kinds,
 };
+use src_tauri::remembered_fundamentals::RememberedFundamentals;
 use src_tauri::signal_flow::{
     BridgedSignalPipeline, FlowReestimate, OrderContexts, ProductSignalData, ProductSignalPipeline,
     ProposalInstruments, SignalDataParts, SignalPipelineSlot,
@@ -1228,10 +1229,10 @@ fn product_ports(
             shared_clock,
             Arc::clone(&toss.secrets),
         )),
-        fundamentals: Arc::new(ProductFundamentals::new(
+        fundamentals: Arc::new(RememberedFundamentals::new(ProductFundamentals::new(
             shared_clock,
             Arc::clone(&toss.secrets),
-        )),
+        ))),
         ai_provider: ai.ai,
         chat_repository: Arc::clone(repositories),
         chat_ledger: Arc::clone(repositories),
@@ -1604,7 +1605,7 @@ struct LiveSourcePorts;
 
 impl src_tauri::product_ports::ExternalSourcePorts for LiveSourcePorts {
     type Macro = ProductMacroSeries<ProductSecrets>;
-    type Fund = ProductFundamentals<ProductSecrets>;
+    type Fund = RememberedFundamentals<ProductFundamentals<ProductSecrets>>;
 }
 
 type AppPortTypes = ProductPorts<
