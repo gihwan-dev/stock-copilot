@@ -21,6 +21,7 @@
 | `dart.py` | DART `corpCode.xml`·`list.json`을 종목별로 받아 `SIGNAL_EVAL_DART_CACHE`(기본 캐시 아래 `dart/`)에 쓴다. 키는 환경 변수 `DART_API_KEY`에서만 읽는다 |
 | `disclosures.py` | 앱 `grade_disclosure` 긴급 낱말·30일 창으로 위험 공시, 잠정실적·손익구조 변동·정기보고서로 실적 공시를 가른다. 접수일 다음 거래일부터 반영(`next_day`)과 당일 반영(`same_day`), 앱처럼 정정도 새 사건으로 세는 변형(`risk_app`), 누출 검사(위반 확인과 독립 재계산) |
 | `dart_eval.py` | 공시 조건을 넣은 B1·B3와 가격만 B1을 같은 walk-forward로 비교하고, S2에 위험·실적 공시 청산(S4·S2E, 정정 포함 S4A, 하루 늦춘 S4L·S2EL)을 붙여 본다 |
+| `parity.py` | 결정적 합성 일봉(추세·횡보·급락·거래량 급증·역분할·거래정지·경계값) 58건을 `panel.features`·`methods.Trades`에 넣어 B1 조건·거래량·판정과 S2 손절선을 뽑고, 입력과 기대값을 `crates/domain/src/rule_signal/parity/cases.rs`로 쓴다. 앱 규칙 함수가 같은 값을 내는지는 그 옆 `parity.rs` 시험이 본다. 실제 시세는 쓰지 않는다. `--check`는 파일이 생성 결과와 같은지만 본다 |
 | `test_disclosures.py` | 공시 시점 규칙, 등급표 일치, 정정 처리, S2 재현 시험(합성 자료) |
 
 ## 실행 순서
