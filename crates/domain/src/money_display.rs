@@ -239,6 +239,15 @@ mod tests {
     use rust_decimal::Decimal;
 
     #[test]
+    fn plain_amounts_display_with_the_requested_places() {
+        let precision = DisplayPrecision::try_new(1).expect("자릿수");
+        assert_eq!(
+            super::display_amount(Amount::new(Decimal::new(12_345, 3)), precision).as_str(),
+            "12.3"
+        );
+    }
+
+    #[test]
     fn probability_and_scorecard_rates_display_as_rounded_percent_digits() {
         let precision = DisplayPrecision::try_new(1).expect("자릿수");
         let probability = crate::Probability::try_new(Decimal::new(6_25, 3)).expect("확률");

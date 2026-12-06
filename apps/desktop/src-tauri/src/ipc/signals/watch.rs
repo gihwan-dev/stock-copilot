@@ -242,16 +242,15 @@ fn check_held_watch(args: &HeldInputArgs<'_>, held: &[ValuedHolding]) -> HeldWat
             TrailingStopOutcome::Breached(stop) | TrailingStopOutcome::Holding(stop) => Some(stop),
             TrailingStopOutcome::Undetermined(_) => None,
         };
-        if let Some(line) = stop_opt
-            && let Ok((transition, margin)) = step_held_watch_state(
+        if let Some(line) = stop_opt {
+            let (transition, margin) = step_held_watch_state(
                 prior,
                 status,
                 &HeldWatchInputs {
                     current_close: curr_px,
                     stop_line: line,
                 },
-            )
-        {
+            );
             store_latch(args.instrument_id.clone(), transition.next_latch());
             let margin_str = margin.as_decimal().normalize().to_string();
             return HeldWatchCheck {

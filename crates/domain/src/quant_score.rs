@@ -239,8 +239,8 @@ struct RawPillars {
 }
 
 #[derive(Debug, Clone)]
-struct SurvivorEntry {
-    orig_index: SurvivorIndex,
+struct SurvivorEntry<'input> {
+    item: &'input QuantStockInput,
     hard_codes: Vec<HardFilterCode>,
     pillars: RawPillars,
 }
@@ -425,9 +425,6 @@ pub fn evaluate_hard_filters(input: &QuantStockInput) -> Vec<HardFilterCode> {
 
 #[must_use]
 pub fn vecdeque_median(values: &[Amount]) -> Amount {
-    if values.is_empty() {
-        return ZERO_AMT;
-    }
     let mut sorted: Vec<Decimal> = values.iter().map(Amount::as_decimal).collect();
     sorted.sort();
     let mut deque: VecDeque<Decimal> = sorted.into_iter().collect();
@@ -435,21 +432,16 @@ pub fn vecdeque_median(values: &[Amount]) -> Amount {
         let _front = deque.pop_front();
         let _back = deque.pop_back();
     }
-    match (deque.pop_front(), deque.pop_back()) {
-        (Some(left), Some(right)) => {
-            let sum = saturating_sum(Amount::new(left), Amount::new(right));
-            round_r4(saturating_product(sum, Amount::new(Decimal::new(5_000, 4))))
-        }
-        (Some(only), None) | (None, Some(only)) => round_r4(Amount::new(only)),
-        (None, None) => ZERO_AMT,
-    }
+    let left = deque.pop_front();
+    let right = deque.pop_back().or(left);
+    left.zip(right).map_or(ZERO_AMT, |(low, high)| {
+        let sum = saturating_sum(Amount::new(low), Amount::new(high));
+        round_r4(saturating_product(sum, Amount::new(Decimal::new(5_000, 4))))
+    })
 }
 
 #[must_use]
 pub fn robust_standardize(values: &[Amount], direction: MetricDirection) -> Vec<FactorZScore> {
-    if values.is_empty() {
-        return Vec::new();
-    }
     let sign = match direction {
         MetricDirection::HigherIsBetter => ONE_AMT,
         MetricDirection::LowerIsBetter => Amount::new(Decimal::NEGATIVE_ONE),
@@ -785,7 +777,7 @@ fn blend_pairs(pairs: &[(Amount, Amount)]) -> Amount {
 }
 
 fn standardize_pillar(
-    survivors: &[SurvivorEntry],
+    survivors: &[SurvivorEntry<'_>],
     pick: fn(&RawPillars) -> Amount,
     dir: MetricDirection,
 ) -> Vec<FactorZScore> {
@@ -793,7 +785,7 @@ fn standardize_pillar(
     robust_standardize(&vals, dir)
 }
 
-fn compute_quality_z(survivors: &[SurvivorEntry]) -> Vec<FactorZScore> {
+fn compute_quality_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
     let up = MetricDirection::HigherIsBetter;
     let down = MetricDirection::LowerIsBetter;
     let q0 = standardize_pillar(
@@ -836,7 +828,7 @@ fn compute_quality_z(survivors: &[SurvivorEntry]) -> Vec<FactorZScore> {
     robust_standardize(&raw_vec, up)
 }
 
-fn compute_value_z(survivors: &[SurvivorEntry]) -> Vec<FactorZScore> {
+fn compute_value_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
     let up = MetricDirection::HigherIsBetter;
     let v0 = standardize_pillar(
         survivors,
@@ -876,7 +868,7 @@ fn compute_value_z(survivors: &[SurvivorEntry]) -> Vec<FactorZScore> {
     robust_standardize(&raw_vec, up)
 }
 
-fn compute_growth_z(survivors: &[SurvivorEntry]) -> Vec<FactorZScore> {
+fn compute_growth_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
     let up = MetricDirection::HigherIsBetter;
     let g0 = standardize_pillar(
         survivors,
@@ -913,7 +905,7 @@ fn compute_growth_z(survivors: &[SurvivorEntry]) -> Vec<FactorZScore> {
     robust_standardize(&raw_vec, up)
 }
 
-fn compute_momentum_z(survivors: &[SurvivorEntry], market: KnownMarket) -> Vec<FactorZScore> {
+fn compute_momentum_z(survivors: &[SurvivorEntry<'_>], market: KnownMarket) -> Vec<FactorZScore> {
     let up = MetricDirection::HigherIsBetter;
     let mp0 = standardize_pillar(
         survivors,
@@ -977,8 +969,7 @@ fn compute_momentum_z(survivors: &[SurvivorEntry], market: KnownMarket) -> Vec<F
 }
 
 fn cross_sectional_tuples(
-    inputs: &[QuantStockInput],
-    survivors: &[SurvivorEntry],
+    survivors: &[SurvivorEntry<'_>],
     market: KnownMarket,
 ) -> Vec<PillarTuple> {
     let q_std = compute_quality_z(survivors);
@@ -990,9 +981,7 @@ fn cross_sectional_tuples(
         .enumerate()
         .map(|(pos, surv)| {
             let pre_q = map_z_to_score(q_std.get(pos).copied().unwrap_or(ZERO_Z));
-            let s_q = inputs
-                .get(surv.orig_index.0)
-                .map_or(pre_q, |item| apply_illusion_penalty(item, pre_q));
+            let s_q = apply_illusion_penalty(surv.item, pre_q);
             let s_v = map_z_to_score(v_std.get(pos).copied().unwrap_or(ZERO_Z));
             let s_g = map_z_to_score(g_std.get(pos).copied().unwrap_or(ZERO_Z));
             let s_m = map_z_to_score(m_std.get(pos).copied().unwrap_or(ZERO_Z));
@@ -1007,19 +996,14 @@ fn cross_sectional_tuples(
         .collect()
 }
 
-fn select_sample_basis(
-    inputs: &[QuantStockInput],
-    survivors: &[SurvivorEntry],
-) -> CrossSectionSampleBasis {
+fn select_sample_basis(survivors: &[SurvivorEntry<'_>]) -> CrossSectionSampleBasis {
     let mut clean_count: usize = 0;
     let mut sector_counts: BTreeMap<QuantSectorBucket, usize> = BTreeMap::new();
     for surv in survivors {
         if surv.hard_codes.is_empty() {
             clean_count = clean_count.saturating_add(1);
-            if let Some(item) = inputs.get(surv.orig_index.0) {
-                let count = sector_counts.entry(item.sector).or_insert(0);
-                *count = count.saturating_add(1);
-            }
+            let count = sector_counts.entry(surv.item.sector).or_insert(0);
+            *count = count.saturating_add(1);
         }
     }
     if clean_count < 5 {
@@ -1123,60 +1107,51 @@ fn build_scored_row(
 
 #[must_use]
 pub fn score_market_universe(inputs: &[QuantStockInput]) -> Vec<QuantScoredRow> {
-    let survivors: Vec<SurvivorEntry> = inputs
+    let survivors: Vec<SurvivorEntry<'_>> = inputs
         .iter()
-        .enumerate()
-        .filter_map(|(idx, item)| {
+        .filter_map(|item| {
             let hard = evaluate_hard_filters(item);
             (hard.is_empty() || item.role == QuantPositionRole::Held).then(|| SurvivorEntry {
-                orig_index: SurvivorIndex(idx),
+                item,
                 hard_codes: hard,
                 pillars: extract_raw_pillars(item),
             })
         })
         .collect();
-    if survivors.is_empty() {
-        return Vec::new();
-    }
     let market = inputs.first().map_or(KnownMarket::Kr, |first| first.market);
-    let basis = select_sample_basis(inputs, &survivors);
+    let basis = select_sample_basis(&survivors);
     let tuples: Vec<PillarTuple> = if basis == CrossSectionSampleBasis::AbsoluteFallback {
         survivors
             .iter()
-            .filter_map(|surv| {
-                inputs
-                    .get(surv.orig_index.0)
-                    .map(|item| absolute_fallback_tuple(item, &surv.pillars))
-            })
+            .map(|surv| absolute_fallback_tuple(surv.item, &surv.pillars))
             .collect()
     } else {
-        cross_sectional_tuples(inputs, &survivors, market)
+        cross_sectional_tuples(&survivors, market)
     };
     let all_totals: Vec<QuantScore> = tuples.iter().map(|tup| tup.total).collect();
     let weakest_held = survivors
         .iter()
         .zip(tuples.iter())
-        .filter_map(|(surv, tup)| {
-            let item = inputs.get(surv.orig_index.0)?;
-            (item.role == QuantPositionRole::Held).then_some(tup.total)
-        })
+        .filter(|(surv, _)| surv.item.role == QuantPositionRole::Held)
+        .map(|(_, tup)| tup.total)
         .min();
     survivors
         .into_iter()
         .zip(tuples)
-        .filter_map(|(surv, tup)| {
-            let item = inputs.get(surv.orig_index.0)?;
-            Some(build_scored_row(
-                item,
+        .map(|(surv, tup)| {
+            build_scored_row(
+                surv.item,
                 &surv.hard_codes,
                 tup,
                 &all_totals,
                 (basis, weakest_held),
-            ))
+            )
         })
         .collect()
 }
 
+#[cfg(test)]
+mod branch_tests;
 #[cfg(test)]
 mod tests {
     use rust_decimal::Decimal;
@@ -1190,11 +1165,15 @@ mod tests {
     };
     use crate::{Amount, KnownMarket, Symbol};
 
-    fn amt(value: i64, scale: u32) -> Amount {
+    pub(super) fn amt(value: i64, scale: u32) -> Amount {
         Amount::new(Decimal::new(value, scale))
     }
 
-    fn sample_stock(symbol: &str, role: QuantPositionRole, mult: i64) -> QuantStockInput {
+    pub(super) fn sample_stock(
+        symbol: &str,
+        role: QuantPositionRole,
+        mult: i64,
+    ) -> QuantStockInput {
         let step_50b = mult.saturating_mul(50_000_000_000);
         let step_20b = mult.saturating_mul(20_000_000_000);
         let step_15b = mult.saturating_mul(15_000_000_000);
@@ -1304,9 +1283,10 @@ mod tests {
         assert_eq!(evaluate_hard_filters(&open), Vec::<HardFilterCode>::new());
 
         let mut overheated = sample_stock("000660", QuantPositionRole::Candidate, 0);
-        if let Some(flow) = overheated.kr_flow.as_mut() {
-            flow.margin_balance_pct = amt(900, 2);
-        }
+        overheated.kr_flow = overheated.kr_flow.map(|flow| KrFlowInputs {
+            margin_balance_pct: amt(900, 2),
+            ..flow
+        });
         assert!(
             evaluate_hard_filters(&overheated).contains(&HardFilterCode::H4CreditOrShortOverheat)
         );

@@ -99,37 +99,28 @@ fn tail(bars: &[Candle], length: WindowLength) -> &[Candle] {
 }
 
 fn close_back(bars: &[Candle], back: WindowLength) -> Option<Amount> {
-    let position = bars.len().checked_sub(back.0.saturating_add(1))?;
-    bars.get(position).map(close_of)
+    bars.len()
+        .checked_sub(back.0.saturating_add(1))
+        .and_then(|position| bars.get(position))
+        .map(close_of)
 }
 
 fn simple_return(from: Amount, to: Amount) -> Option<Amount> {
-    if from.as_decimal() <= Decimal::ZERO {
-        return None;
-    }
-    Some(saturating_difference(
-        quotient_or(to, from, from),
-        Amount::new(Decimal::ONE),
-    ))
+    to.as_decimal()
+        .checked_div(from.as_decimal())
+        .map(|ratio| saturating_difference(Amount::new(ratio), Amount::new(Decimal::ONE)))
 }
 
-fn average(values: &[Amount]) -> Option<Amount> {
-    let count = Decimal::from(values.len());
-    if count == Decimal::ZERO {
-        return None;
-    }
+fn average(values: &[Amount]) -> Amount {
     let sum = values
         .iter()
         .fold(ZERO_AMT, |acc, value| saturating_sum(acc, *value));
-    Some(quotient_or(sum, Amount::new(count), ZERO_AMT))
+    quotient_or(sum, Amount::new(Decimal::from(values.len())), ZERO_AMT)
 }
 
-fn sample_stdev(values: &[Amount]) -> Option<Amount> {
-    let mean = average(values)?;
+fn sample_stdev(values: &[Amount]) -> Amount {
+    let mean = average(values);
     let denominator = Decimal::from(values.iter().skip(1).count());
-    if denominator == Decimal::ZERO {
-        return None;
-    }
     let squared = values.iter().fold(ZERO_AMT, |acc, value| {
         let gap = saturating_difference(*value, mean);
         saturating_sum(acc, saturating_product(gap, gap))
@@ -137,7 +128,7 @@ fn sample_stdev(values: &[Amount]) -> Option<Amount> {
     let variance = quotient_or(squared, Amount::new(denominator), ZERO_AMT);
     square_root(Ratio::of_amount(variance))
         .ok()
-        .map(|root| Amount::new(root.as_decimal()))
+        .map_or(ZERO_AMT, |root| Amount::new(root.as_decimal()))
 }
 
 fn daily_returns(bars: &[Candle]) -> Vec<Amount> {
@@ -159,7 +150,7 @@ fn risk_adjusted_momentum(bars: &[Candle]) -> Option<Amount> {
         ),
         Some(_) | None => six,
     };
-    let sigma = sample_stdev(&daily_returns(tail(bars, WindowLength(61)))).unwrap_or(ZERO_AMT);
+    let sigma = sample_stdev(&daily_returns(tail(bars, WindowLength(61))));
     let scaled = saturating_product(sigma, Amount::new(Decimal::new(158_745, 4)));
     let floor = Decimal::new(15, 2);
     let denominator = Amount::new(scaled.as_decimal().max(floor));
@@ -197,7 +188,7 @@ pub fn summarize_daily_prices(candles: &[Candle]) -> Option<DailyPriceFeatures> 
         .iter()
         .map(traded_value)
         .collect();
-    let turnover = round_r4(average(&last_20)?);
+    let turnover = round_r4(average(&last_20));
     let return_20d = close_back(&bars, WindowLength(20))
         .and_then(|base| simple_return(base, close))
         .map_or(ZERO_AMT, |ratio| {
@@ -213,9 +204,10 @@ pub fn summarize_daily_prices(candles: &[Candle]) -> Option<DailyPriceFeatures> 
         .unwrap_or(close);
     let near_high = round_r4(quotient_or(close, year_high, ZERO_AMT));
     let sixty: Vec<Amount> = tail(&bars, WindowLength(60)).iter().map(close_of).collect();
-    let trend = match average(&sixty) {
-        Some(sma) if close.as_decimal() < sma.as_decimal() => TrendHealth::Broken,
-        Some(_) | None => TrendHealth::Intact,
+    let trend = if close.as_decimal() < average(&sixty).as_decimal() {
+        TrendHealth::Broken
+    } else {
+        TrendHealth::Intact
     };
     Some(DailyPriceFeatures {
         settled_bars: SettledBarCount::new(bars.len()),
@@ -526,12 +518,9 @@ mod tests {
             line("CF: 영업활동현금흐름", 150),
             line("CF: 유형자산의 취득", -60),
         ];
-        let FinancialsExtraction::Complete(found) = extract_annual_financials(&lines) else {
-            panic!("핵심 계정이 있어야 한다");
-        };
         assert_eq!(
-            found,
-            AnnualFinancials {
+            extract_annual_financials(&lines),
+            FinancialsExtraction::Complete(AnnualFinancials {
                 revenue: amt(1_000),
                 operating_income: amt(120),
                 net_income: amt(90),
@@ -541,7 +530,7 @@ mod tests {
                 total_debt: amt(70),
                 operating_cash_flow: amt(150),
                 capital_expenditure: amt(60),
-            }
+            })
         );
         let without_cash_flow: Vec<_> = lines
             .into_iter()
@@ -590,5 +579,117 @@ mod tests {
         assert!(input.recent_quarter_growth.is_none());
         assert!(input.share_growth_1y_pct.is_none());
         assert!(input.treasury_stock_abs.is_none());
+    }
+
+    #[test]
+    fn short_and_flat_histories_do_not_invent_momentum() {
+        let flat: Vec<Candle> = (0_i64..10).map(|day| bar(day, 100, 10)).collect();
+        let tiny = summarize_daily_prices(&flat).expect("짧은 요약");
+        assert_eq!(tiny.momentum_risk_adj, amt(0));
+        assert_eq!(tiny.return_20d_pct, amt(0));
+        assert_eq!(tiny.volume_flow_20d, amt(0));
+        assert_eq!(tiny.trend, TrendHealth::Intact);
+        let quarter: Vec<Candle> = (0_i64..60)
+            .map(|day| bar(day, 100_i64.saturating_add(day), 10))
+            .collect();
+        assert_eq!(
+            summarize_daily_prices(&quarter)
+                .expect("60일 요약")
+                .momentum_risk_adj,
+            amt(0)
+        );
+        let half_year: Vec<Candle> = (0_i64..200)
+            .map(|day| bar(day, 100_i64.saturating_add(day), 10))
+            .collect();
+        assert!(
+            summarize_daily_prices(&half_year)
+                .expect("200일 요약")
+                .momentum_risk_adj
+                .as_decimal()
+                > Decimal::ZERO
+        );
+    }
+
+    #[test]
+    fn each_missing_core_account_is_reported_and_unknown_sections_are_ignored() {
+        let full = [
+            ("BS: 자산총계", 900),
+            ("BS: 현금및현금성자산", 80),
+            ("BS: 자본총계", 520),
+            ("IS: 매출액", 1_000),
+            ("IS: 영업이익", 120),
+            ("IS: 당기순이익", 90),
+            ("CF: 영업활동현금흐름", 150),
+            ("XX: 매출액", 5),
+        ];
+        let complete: Vec<_> = full
+            .iter()
+            .map(|(label, value)| line(label, *value))
+            .collect();
+        assert_eq!(
+            extract_annual_financials(&complete),
+            FinancialsExtraction::Complete(AnnualFinancials {
+                revenue: amt(1_000),
+                operating_income: amt(120),
+                net_income: amt(90),
+                total_assets: amt(900),
+                equity: amt(520),
+                cash_and_short_inv: amt(80),
+                total_debt: amt(0),
+                operating_cash_flow: amt(150),
+                capital_expenditure: amt(0),
+            })
+        );
+        for missing in [
+            "BS: 자산총계",
+            "BS: 현금및현금성자산",
+            "BS: 자본총계",
+            "IS: 매출액",
+            "IS: 영업이익",
+            "IS: 당기순이익",
+        ] {
+            let partial: Vec<_> = full
+                .iter()
+                .filter(|(label, _)| *label != missing)
+                .map(|(label, value)| line(label, *value))
+                .collect();
+            assert_eq!(
+                extract_annual_financials(&partial),
+                FinancialsExtraction::MissingCoreAccount,
+                "{missing}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_profitable_latest_year_clears_the_consecutive_loss_flag() {
+        let bars: Vec<Candle> = (0_i64..30).map(|day| bar(day, 100, 10)).collect();
+        let loss = AnnualFinancials {
+            revenue: amt(1_000),
+            operating_income: amt(-10),
+            net_income: amt(-5),
+            total_assets: amt(900),
+            equity: amt(500),
+            cash_and_short_inv: amt(100),
+            total_debt: amt(70),
+            operating_cash_flow: amt(150),
+            capital_expenditure: amt(60),
+        };
+        let profit = AnnualFinancials {
+            operating_income: amt(10),
+            ..loss
+        };
+        let input = assemble_quant_stock_input(&QuantStockSources {
+            symbol: Symbol::try_new("005930").expect("종목"),
+            market: KnownMarket::Kr,
+            role: QuantPositionRole::Candidate,
+            sector: QuantSectorBucket::InformationTech,
+            warning: MarketWarningState::Clear,
+            prices: summarize_daily_prices(&bars).expect("일봉"),
+            shares_outstanding: amt(1_000),
+            latest_year: profit,
+            previous_year: loss,
+        });
+        assert_eq!(input.consecutive_loss, ConsecutiveOperatingLoss::Clear);
     }
 }

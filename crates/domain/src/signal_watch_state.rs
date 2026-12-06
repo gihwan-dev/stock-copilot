@@ -85,11 +85,6 @@ pub struct HeldWatchInputs {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WatchMathError {
-    NonPositiveClose,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SampleReadinessStage {
     Cold,
     Warming,
@@ -103,11 +98,6 @@ impl JudgedSampleCount {
     #[must_use]
     pub const fn new(value: usize) -> Self {
         Self(value)
-    }
-
-    #[must_use]
-    pub const fn as_usize(&self) -> &usize {
-        &self.0
     }
 }
 
@@ -160,18 +150,6 @@ impl ProbabilityGaugeFacts {
     pub const fn hits_out_of_hundred(self) -> NaturalFrequencyHits {
         self.hits_out_of_hundred
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeltaNotification {
-    SignificantMove(Amount),
-    Quiet,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CandidateDedupExemption {
-    ExemptKeepVisible,
-    StandardSevenDayFilter,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -253,15 +231,13 @@ pub fn step_unheld_watch_state(
     }
 }
 
+#[must_use]
 pub fn step_held_watch_state(
     prior_latch: HysteresisLatch,
     trading_status: MarketTradingStatus,
     inputs: &HeldWatchInputs,
-) -> Result<(WatchTransition, Amount), WatchMathError> {
+) -> (WatchTransition, Amount) {
     let close_amt = inputs.current_close.as_money().amount();
-    if close_amt.as_decimal() <= Decimal::ZERO {
-        return Err(WatchMathError::NonPositiveClose);
-    }
     let stop_amt = inputs.stop_line.as_money().amount();
     let raw_margin = quotient_or(
         saturating_difference(close_amt, stop_amt),
@@ -273,13 +249,13 @@ pub fn step_held_watch_state(
         RoundPlaces::new(2),
     );
     if trading_status != MarketTradingStatus::Open {
-        return Ok((
+        return (
             WatchTransition {
                 state: WatchCardState::MarketClosedStandby,
                 next_latch: prior_latch,
             },
             margin_pct,
-        ));
+        );
     }
     let theta = latch_theta(prior_latch).as_decimal();
     let margin_dec = margin_pct.as_decimal();
@@ -299,7 +275,7 @@ pub fn step_held_watch_state(
             next_latch: HysteresisLatch::Calm,
         }
     };
-    Ok((transition, margin_pct))
+    (transition, margin_pct)
 }
 
 fn finalized_bars(candles: &[Candle]) -> Vec<DatedBar> {
@@ -317,114 +293,85 @@ fn finalized_bars(candles: &[Candle]) -> Vec<DatedBar> {
         .collect()
 }
 
-fn average_close(slice: &[DatedBar]) -> Option<Amount> {
-    if slice.is_empty() {
-        return None;
-    }
+fn average_close(slice: &[DatedBar]) -> Amount {
     let total = slice
         .iter()
         .fold(ZERO_AMT, |acc, row| saturating_sum(acc, row.close));
-    let denom = Amount::new(Decimal::from(slice.len()));
-    let avg = quotient_or(total, denom, ZERO_AMT);
-    (avg.as_decimal() > Decimal::ZERO).then_some(avg)
+    quotient_or(total, Amount::new(Decimal::from(slice.len())), ZERO_AMT)
 }
 
-fn percentage_gap(target: Amount, actual: Amount, denom: Amount) -> ShortfallMeasurement {
-    if denom.as_decimal() <= Decimal::ZERO {
-        return ShortfallMeasurement::DiscreteUnmet;
-    }
-    let raw_diff = saturating_difference(target, actual)
-        .as_decimal()
-        .max(Decimal::ZERO);
-    let ratio = quotient_or(Amount::new(raw_diff), denom, ZERO_AMT);
-    let pct = round_banker(saturating_product(ratio, hundred()), RoundPlaces::new(2));
-    ShortfallMeasurement::ContinuousPercentPoints(pct)
+fn percent_points(ratio: Amount) -> ShortfallMeasurement {
+    let positive = Amount::new(ratio.as_decimal().max(Decimal::ZERO));
+    ShortfallMeasurement::ContinuousPercentPoints(round_banker(
+        saturating_product(positive, hundred()),
+        RoundPlaces::new(2),
+    ))
+}
+
+fn percentage_gap(target: Amount, actual: Amount) -> ShortfallMeasurement {
+    percent_points(quotient_or(
+        saturating_difference(target, actual),
+        target,
+        ZERO_AMT,
+    ))
+}
+
+fn latest_close(bars: &[DatedBar]) -> Amount {
+    bars.last().map_or(ZERO_AMT, |row| row.close)
+}
+
+fn trailing(bars: &[DatedBar], span: usize) -> &[DatedBar] {
+    bars.get(bars.len().saturating_sub(span)..).unwrap_or(bars)
 }
 
 fn deficit_close_above_ma60(bars: &[DatedBar]) -> ShortfallMeasurement {
-    let Some(window) = bars.get(bars.len().saturating_sub(60)..) else {
-        return ShortfallMeasurement::DiscreteUnmet;
-    };
-    if window.len() < 60 {
+    if bars.len() < 60 {
         return ShortfallMeasurement::DiscreteUnmet;
     }
-    let (Some(ma60), Some(latest)) = (average_close(window), window.last()) else {
-        return ShortfallMeasurement::DiscreteUnmet;
-    };
-    percentage_gap(ma60, latest.close, ma60)
+    percentage_gap(average_close(trailing(bars, 60)), latest_close(bars))
 }
 
 fn deficit_ma20_above_ma60(bars: &[DatedBar]) -> ShortfallMeasurement {
-    let Some(window) = bars.get(bars.len().saturating_sub(60)..) else {
-        return ShortfallMeasurement::DiscreteUnmet;
-    };
-    if window.len() < 60 {
+    if bars.len() < 60 {
         return ShortfallMeasurement::DiscreteUnmet;
     }
-    let Some(short_win) = window.get(window.len().saturating_sub(20)..) else {
-        return ShortfallMeasurement::DiscreteUnmet;
-    };
-    let (Some(ma60), Some(ma20)) = (average_close(window), average_close(short_win)) else {
-        return ShortfallMeasurement::DiscreteUnmet;
-    };
-    percentage_gap(ma60, ma20, ma60)
+    percentage_gap(
+        average_close(trailing(bars, 60)),
+        average_close(trailing(bars, 20)),
+    )
 }
 
 fn deficit_near_year_high(bars: &[DatedBar]) -> ShortfallMeasurement {
     if bars.len() < 200 {
         return ShortfallMeasurement::DiscreteUnmet;
     }
-    let lookback = bars.get(bars.len().saturating_sub(252)..).unwrap_or(bars);
-    let peak = lookback
+    let peak = trailing(bars, 252)
         .iter()
         .fold(Decimal::ZERO, |mx, row| mx.max(row.high.as_decimal()));
     let floor = saturating_product(Amount::new(peak), Amount::new(Decimal::new(90, 2)));
-    let Some(latest) = bars.last() else {
-        return ShortfallMeasurement::DiscreteUnmet;
-    };
-    percentage_gap(floor, latest.close, floor)
+    percentage_gap(floor, latest_close(bars))
+}
+
+fn period_return(first: Amount, last: Amount) -> Amount {
+    saturating_difference(quotient_or(last, first, ONE_AMT), ONE_AMT)
 }
 
 fn deficit_index_outperformance(bars: &[DatedBar], bench: &[DatedBar]) -> ShortfallMeasurement {
-    let Some(bench_win) = bench.get(bench.len().saturating_sub(21)..) else {
+    let Some((bench_first, bench_last)) = bench.iter().rev().nth(20).zip(bench.last()) else {
         return ShortfallMeasurement::DiscreteUnmet;
     };
-    if bench_win.len() < 21 {
-        return ShortfallMeasurement::DiscreteUnmet;
-    }
-    let (Some(bench_first), Some(bench_last), Some(stock_last)) =
-        (bench_win.first(), bench_win.last(), bars.last())
-    else {
-        return ShortfallMeasurement::DiscreteUnmet;
-    };
-    let Some(stock_first) = bars
+    let Some((stock_first, stock_last)) = bars
         .iter()
         .take_while(|row| row.date <= bench_first.date)
         .last()
+        .zip(bars.last())
     else {
         return ShortfallMeasurement::DiscreteUnmet;
     };
-    if bench_first.close.as_decimal() <= Decimal::ZERO
-        || stock_first.close.as_decimal() <= Decimal::ZERO
-    {
-        return ShortfallMeasurement::DiscreteUnmet;
-    }
-    let ret_bench = saturating_difference(
-        quotient_or(bench_last.close, bench_first.close, ONE_AMT),
-        ONE_AMT,
-    );
-    let ret_stock = saturating_difference(
-        quotient_or(stock_last.close, stock_first.close, ONE_AMT),
-        ONE_AMT,
-    );
-    let diff = saturating_difference(ret_bench, ret_stock)
-        .as_decimal()
-        .max(Decimal::ZERO);
-    let pct = round_banker(
-        saturating_product(Amount::new(diff), hundred()),
-        RoundPlaces::new(2),
-    );
-    ShortfallMeasurement::ContinuousPercentPoints(pct)
+    percent_points(saturating_difference(
+        period_return(bench_first.close, bench_last.close),
+        period_return(stock_first.close, stock_last.close),
+    ))
 }
 
 fn continuous_deficit_for(
@@ -529,48 +476,23 @@ pub fn build_probability_gauge_facts(
     }
 }
 
-#[must_use]
-pub fn evaluate_probability_delta(
-    previous: Option<Probability>,
-    current: Probability,
-) -> DeltaNotification {
-    let Some(prev) = previous else {
-        return DeltaNotification::Quiet;
-    };
-    let raw_diff = saturating_difference(
-        Amount::new(current.as_decimal()),
-        Amount::new(prev.as_decimal()),
-    );
-    let diff_pp = round_banker(saturating_product(raw_diff, hundred()), RoundPlaces::new(2));
-    if diff_pp.as_decimal().abs() >= Decimal::from(5_u32) {
-        DeltaNotification::SignificantMove(diff_pp)
-    } else {
-        DeltaNotification::Quiet
-    }
-}
-
-#[must_use]
-pub const fn exempt_from_candidate_dedup(latch: HysteresisLatch) -> CandidateDedupExemption {
-    match latch {
-        HysteresisLatch::Armed => CandidateDedupExemption::ExemptKeepVisible,
-        HysteresisLatch::Calm => CandidateDedupExemption::StandardSevenDayFilter,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use rust_decimal::Decimal;
 
     use super::{
-        CandidateDedupExemption, GaugeCapFlag, HeldWatchInputs, HysteresisLatch, JudgedSampleCount,
+        DatedBar, GaugeCapFlag, HeldWatchInputs, HysteresisLatch, JudgedSampleCount,
         MetConditionCount, RiskDisclosureClearance, SampleReadinessStage, ShortfallMeasurement,
         UnheldWatchInputs, WatchCardState, build_probability_gauge_facts,
-        classify_sample_readiness, exempt_from_candidate_dedup, step_held_watch_state,
-        step_unheld_watch_state,
+        classify_sample_readiness, continuous_deficit_for, evaluate_unheld_from_rule_inputs,
+        finalized_bars, step_held_watch_state, step_unheld_watch_state,
     };
+    use crate::candle::tests::{at, price};
     use crate::{
-        Amount, Currency, MarketTradingStatus, Money, NumericInput, Price, Probability,
-        TrailingStopLine, VolumeOutcome,
+        AdjustmentBasis, Amount, BuyConditionKind, BuyRuleInputs, Candle, CandleObservation,
+        CandlePeriod, CandleStatus, CandleTime, Currency, InstrumentId, MarketTradingStatus, Money,
+        NumericInput, Ohlcv, Price, PriceAdjustment, Probability, Quantity, RiskDisclosureFact,
+        TrailingStopLine, UntrustedText, VolumeOutcome,
     };
 
     fn price_krw(won: &str) -> Price {
@@ -595,8 +517,7 @@ mod tests {
                 current_close: price_krw("10000"),
                 stop_line: stop_krw("9600"),
             },
-        )
-        .expect("ok");
+        );
         assert_eq!(calm_four_pct.0.state(), WatchCardState::WatchNeutral);
         assert_eq!(calm_four_pct.0.next_latch(), HysteresisLatch::Calm);
 
@@ -607,8 +528,7 @@ mod tests {
                 current_close: price_krw("9400"),
                 stop_line: stop_krw("9600"),
             },
-        )
-        .expect("breach");
+        );
         assert_eq!(breached.0.state(), WatchCardState::SignalActive);
         assert_eq!(breached.0.next_latch(), HysteresisLatch::Armed);
 
@@ -619,8 +539,7 @@ mod tests {
                 current_close: price_krw("9400"),
                 stop_line: stop_krw("9600"),
             },
-        )
-        .expect("closed");
+        );
         assert_eq!(closed.0.state(), WatchCardState::MarketClosedStandby);
         assert_eq!(closed.0.next_latch(), HysteresisLatch::Armed);
 
@@ -631,8 +550,7 @@ mod tests {
                 current_close: price_krw("10000"),
                 stop_line: stop_krw("9600"),
             },
-        )
-        .expect("reopen");
+        );
         assert_eq!(reopened_four_pct.0.state(), WatchCardState::NearThreshold);
         assert_eq!(reopened_four_pct.0.next_latch(), HysteresisLatch::Armed);
     }
@@ -653,10 +571,6 @@ mod tests {
         );
         assert_eq!(zero_deficit.state(), WatchCardState::NearThreshold);
         assert_eq!(zero_deficit.next_latch(), HysteresisLatch::Armed);
-        assert_eq!(
-            exempt_from_candidate_dedup(zero_deficit.next_latch()),
-            CandidateDedupExemption::ExemptKeepVisible
-        );
 
         let risk_vetoed = step_unheld_watch_state(
             HysteresisLatch::Armed,
@@ -685,6 +599,190 @@ mod tests {
         assert_eq!(
             classify_sample_readiness(JudgedSampleCount::new(12)),
             SampleReadinessStage::Cold
+        );
+    }
+
+    fn daily(day: i64, close: i64) -> Candle {
+        let px = price(&close.to_string(), Currency::Krw);
+        Candle::try_new(
+            InstrumentId::try_new("sample").expect("종목"),
+            CandleTime::try_new(at(day), CandlePeriod::Daily).expect("시각"),
+            PriceAdjustment::Adjusted(AdjustmentBasis::new(at(900))),
+            Ohlcv::try_new(
+                px,
+                px,
+                px,
+                px,
+                Quantity::parse(&NumericInput::try_new("1").expect("입력")).expect("수량"),
+            )
+            .expect("OHLC"),
+            CandleObservation::new(at(900), CandleStatus::Finalized),
+        )
+        .expect("봉")
+    }
+
+    fn closes(values: &[i64]) -> Vec<Candle> {
+        values
+            .iter()
+            .zip(0_i64..)
+            .map(|(close, day)| daily(day, *close))
+            .collect()
+    }
+
+    fn bars(values: &[i64]) -> Vec<DatedBar> {
+        finalized_bars(&closes(values))
+    }
+
+    fn points(value: i64, scale: u32) -> ShortfallMeasurement {
+        ShortfallMeasurement::ContinuousPercentPoints(Amount::new(Decimal::new(value, scale)))
+    }
+
+    fn unheld(count: u8, volume: VolumeOutcome) -> UnheldWatchInputs {
+        UnheldWatchInputs {
+            met_strict_count: MetConditionCount::new(count),
+            no_risk_disclosure: RiskDisclosureClearance::Clear,
+            volume,
+            single_unmet_shortfall: Some(points(400, 2)),
+        }
+    }
+
+    #[test]
+    fn unheld_transitions_cover_closed_active_overheated_and_far_states() {
+        assert_eq!(*MetConditionCount::new(9).as_u8(), 6);
+        let closed = step_unheld_watch_state(
+            HysteresisLatch::Armed,
+            MarketTradingStatus::Closed,
+            &unheld(6, VolumeOutcome::Normal),
+        );
+        assert_eq!(closed.state(), WatchCardState::MarketClosedStandby);
+        assert_eq!(closed.next_latch(), HysteresisLatch::Armed);
+        let open = MarketTradingStatus::Open;
+        let calm = HysteresisLatch::Calm;
+        assert_eq!(
+            step_unheld_watch_state(calm, open, &unheld(6, VolumeOutcome::Normal)).state(),
+            WatchCardState::SignalActive
+        );
+        assert_eq!(
+            step_unheld_watch_state(calm, open, &unheld(6, VolumeOutcome::Spike)).state(),
+            WatchCardState::NearThreshold
+        );
+        assert_eq!(
+            step_unheld_watch_state(calm, open, &unheld(5, VolumeOutcome::Normal)).state(),
+            WatchCardState::WatchNeutral
+        );
+        assert_eq!(
+            step_unheld_watch_state(
+                HysteresisLatch::Armed,
+                open,
+                &unheld(5, VolumeOutcome::Normal)
+            )
+            .state(),
+            WatchCardState::NearThreshold
+        );
+        assert_eq!(
+            step_unheld_watch_state(calm, open, &unheld(4, VolumeOutcome::Normal)).state(),
+            WatchCardState::WatchNeutral
+        );
+    }
+
+    #[test]
+    fn gauge_below_the_cap_stays_within_scale_and_readiness_matures() {
+        let prob = Probability::try_new(Decimal::new(42, 2)).expect("확률");
+        let facts = build_probability_gauge_facts(prob, Amount::new(Decimal::from(40_u32)));
+        assert_eq!(facts.cap_flag(), GaugeCapFlag::WithinScale);
+        assert_eq!(facts.capped_percent().as_decimal(), Decimal::from(42_u32));
+        assert_eq!(
+            classify_sample_readiness(JudgedSampleCount::new(120)),
+            SampleReadinessStage::Warming
+        );
+        assert_eq!(
+            classify_sample_readiness(JudgedSampleCount::new(200)),
+            SampleReadinessStage::Mature
+        );
+    }
+
+    #[test]
+    fn rule_inputs_with_one_unmet_condition_measure_its_shortfall() {
+        let rising: Vec<i64> = (100_i64..360).collect();
+        let stock = closes(&rising);
+        let faster: Vec<i64> = (0_i64..260).map(|step| 100 + 2 * step).collect();
+        let index = closes(&faster);
+        let near = evaluate_unheld_from_rule_inputs(&BuyRuleInputs {
+            bars: &stock,
+            benchmark: &index,
+            disclosures: &[],
+            judged_at: at(900),
+        });
+        assert_eq!(near.no_risk_disclosure, RiskDisclosureClearance::Clear);
+        assert_eq!(*near.met_strict_count.as_u8(), 5);
+        assert_eq!(near.single_unmet_shortfall, Some(points(102, 2)));
+        let short = closes(&[100; 10]);
+        let warned = [RiskDisclosureFact {
+            title: UntrustedText::try_new("투자경고 지정").expect("제목"),
+            filed_at: at(899),
+        }];
+        let far = evaluate_unheld_from_rule_inputs(&BuyRuleInputs {
+            bars: &short,
+            benchmark: &short,
+            disclosures: &warned,
+            judged_at: at(900),
+        });
+        assert_eq!(far.single_unmet_shortfall, None);
+        assert_eq!(
+            far.no_risk_disclosure,
+            RiskDisclosureClearance::FlaggedOrUnknown
+        );
+    }
+
+    #[test]
+    fn continuous_deficits_measure_the_gap_to_each_condition() {
+        let short = bars(&[100; 10]);
+        for kind in [
+            BuyConditionKind::CloseAboveLongAverage,
+            BuyConditionKind::ShortAverageAboveLong,
+            BuyConditionKind::NearYearHigh,
+            BuyConditionKind::IndexOutperformance,
+            BuyConditionKind::NoRiskDisclosure,
+        ] {
+            assert_eq!(
+                continuous_deficit_for(kind, &short, &short),
+                ShortfallMeasurement::DiscreteUnmet
+            );
+        }
+        let mut dipped = vec![100; 59];
+        dipped.push(40);
+        let dip = bars(&dipped);
+        assert_eq!(
+            continuous_deficit_for(BuyConditionKind::CloseAboveLongAverage, &dip, &dip),
+            points(5_960, 2)
+        );
+        let mut sagging = vec![100; 40];
+        sagging.extend([70; 20]);
+        let sag = bars(&sagging);
+        assert_eq!(
+            continuous_deficit_for(BuyConditionKind::ShortAverageAboveLong, &sag, &sag),
+            points(2_222, 2)
+        );
+        let mut fallen = vec![100; 199];
+        fallen.push(81);
+        let fall = bars(&fallen);
+        assert_eq!(
+            continuous_deficit_for(BuyConditionKind::NearYearHigh, &fall, &fall),
+            points(1_000, 2)
+        );
+        let index = bars(&[100; 30]);
+        let lagging = bars(&[100; 30]);
+        assert_eq!(
+            continuous_deficit_for(BuyConditionKind::IndexOutperformance, &lagging, &index),
+            points(0, 2)
+        );
+        let mut late = vec![100; 25];
+        late.push(80);
+        let late_index: Vec<DatedBar> = bars(&late);
+        let gapped: Vec<DatedBar> = late_index.iter().skip(10).copied().collect();
+        assert_eq!(
+            continuous_deficit_for(BuyConditionKind::IndexOutperformance, &gapped, &late_index),
+            ShortfallMeasurement::DiscreteUnmet
         );
     }
 }
