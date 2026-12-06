@@ -36,7 +36,8 @@
       "amount": "64000",
       "currency": "KRW"
     },
-    "profit_rate": "9.85"
+    "profit_rate": "9.85",
+    "stop": null
   },
   "news": []
 }

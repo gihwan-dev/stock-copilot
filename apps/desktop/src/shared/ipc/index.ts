@@ -85,6 +85,7 @@ export type {
   BriefingSourceView,
   BriefingSummary,
   BriefingsView,
+  HoldingStopView,
   InstrumentDetailView,
   InstrumentNewsLine,
   InstrumentListRow,

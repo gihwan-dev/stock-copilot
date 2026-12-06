@@ -807,4 +807,6 @@ pub enum SignalRule {
 }
 
 #[cfg(test)]
+mod parity_tests;
+#[cfg(test)]
 mod tests;

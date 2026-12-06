@@ -20,12 +20,14 @@ import type {
   InstrumentDetailView,
   ScreenSources,
 } from "../../../shared/ipc";
-import type { EntityId, UiText } from "../../../shared/lib";
+import type { EntityId } from "../../../shared/lib";
 import { useCanvasChartTheme, useColorScheme } from "../../../shared/platform";
 import { instrumentsText } from "../messages";
 import { useEstimateRuns } from "../model/estimate-runs";
 import { useInstrumentDetail, useWatchlistActions } from "../model/instruments";
 import { EstimateRun } from "./EstimateRun";
+import { DetailLine as Line } from "./DetailLine";
+import { HoldingStop } from "./HoldingStop";
 import { RecentNews } from "./RecentNews";
 import { ThesisNotes } from "./ThesisNotes";
 
@@ -33,18 +35,6 @@ type DetailSources = Pick<
   ScreenSources,
   "instrumentDetail" | "thesis" | "addWatchlist" | "removeWatchlist"
 >;
-
-const Line = (props: {
-  readonly label: UiText;
-  readonly children: ReactElement;
-}): ReactElement => (
-  <Inline gap="space-2" align="center" wrap="wrap">
-    <Text variant="caption" tone="ink-muted">
-      {props.label}
-    </Text>
-    {props.children}
-  </Inline>
-);
 
 const Chart = (props: {
   readonly view: InstrumentDetailView;
@@ -94,6 +84,7 @@ const Holding = (props: {
             <Percent value={props.view.holding.profitRate} />
           </Inline>
         </Line>
+        <HoldingStop stop={props.view.holding.stop} />
       </Stack>
     )}
   </Card>

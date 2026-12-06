@@ -2616,7 +2616,7 @@ export type UiInstrumentDetail_Deserialize = {
   today?: UiDailyChange | null;
   quoted_at: string;
   candles: UiInstrumentCandle[];
-  holding?: UiInstrumentHolding | null;
+  holding?: UiInstrumentHolding_Deserialize | null;
   news: UiInstrumentNews[];
 };
 
@@ -2627,15 +2627,27 @@ export type UiInstrumentDetail_Serialize = {
   today: UiDailyChange | null;
   quoted_at: string;
   candles: UiInstrumentCandle[];
-  holding: UiInstrumentHolding | null;
+  holding: UiInstrumentHolding_Serialize | null;
   news: UiInstrumentNews[];
 };
 
-export type UiInstrumentHolding = {
+export type UiInstrumentHolding =
+  UiInstrumentHolding_Serialize | UiInstrumentHolding_Deserialize;
+
+export type UiInstrumentHolding_Deserialize = {
   quantity: string;
   value: UiMoney;
   profit: UiMoney;
   profit_rate: string;
+  stop?: UiStopPreview | null;
+};
+
+export type UiInstrumentHolding_Serialize = {
+  quantity: string;
+  value: UiMoney;
+  profit: UiMoney;
+  profit_rate: string;
+  stop: UiStopPreview | null;
 };
 
 export type UiInstrumentMatch = {
@@ -3329,6 +3341,14 @@ export type UiStatusView_Serialize = {
   sources: UiSourceStatus_Serialize[];
   web_model?: UiWebModel;
 };
+
+export type UiStopPreview = {
+  line: UiMoney;
+  gap_rate: string;
+  standing: UiStopStanding;
+};
+
+export type UiStopStanding = "holding" | "price-below" | "breached";
 
 export type UiSwitch = "off" | "on";
 

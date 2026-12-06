@@ -12,6 +12,7 @@ import {
   type Ticker,
 } from "../lib";
 import type {
+  HoldingStopView,
   InstrumentCandle,
   InstrumentDetailView,
   InstrumentListRow,
@@ -98,18 +99,32 @@ const candleSchema = z
     };
   });
 
+const stopSchema = z
+  .strictObject({
+    line: wireMoney,
+    gap_rate: wirePercent,
+    standing: z.enum(["holding", "price-below", "breached"]),
+  })
+  .transform((raw): HoldingStopView => ({
+    line: raw.line,
+    gapRate: raw.gap_rate,
+    standing: raw.standing,
+  }));
+
 const holdingSchema = z
   .strictObject({
     quantity: wireQuantity,
     value: wireMoney,
     profit: wireMoney,
     profit_rate: wirePercent,
+    stop: z.union([stopSchema, z.null()]),
   })
   .transform((raw) => ({
     quantity: raw.quantity,
     value: raw.value,
     profit: raw.profit,
     profitRate: raw.profit_rate,
+    stop: raw.stop ?? undefined,
   }));
 
 const newsSourceKeys = {
