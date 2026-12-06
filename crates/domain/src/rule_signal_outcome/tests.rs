@@ -385,6 +385,28 @@ fn empty_series_stay_pending_until_the_other_series_reaches_the_horizon() {
 }
 
 #[test]
+fn malformed_series_are_unavailable_even_before_the_horizon() {
+    let short_stock = flat_series(0_i64..=3_i64, Currency::Krw, "1000");
+    let short_bench = flat_series(0_i64..=3_i64, Currency::Krw, "100");
+    let usd_bench = flat_series(0_i64..=3_i64, Currency::Usd, "100");
+    let usd_stock = flat_series(0_i64..=3_i64, Currency::Usd, "1000");
+    let mut unordered = flat_series(0_i64..=3_i64, Currency::Krw, "1000");
+    unordered.reverse();
+    assert_eq!(
+        eval_kr_five(&short_stock, &usd_bench),
+        RuleSignalOutcome::Unavailable(RuleOutcomeUnavailable::MissingBenchmark)
+    );
+    assert_eq!(
+        eval_kr_five(&usd_stock, &short_bench),
+        RuleSignalOutcome::Unavailable(RuleOutcomeUnavailable::MissingBars)
+    );
+    assert_eq!(
+        eval_kr_five(&unordered, &short_bench),
+        RuleSignalOutcome::Unavailable(RuleOutcomeUnavailable::MissingBars)
+    );
+}
+
+#[test]
 fn trading_halts_on_entry_exit_or_window_are_classified() {
     let bench_five = flat_series(0_i64..=5_i64, Currency::Krw, "100");
     let halt_entry: Vec<Candle> = (0_i64..=5_i64)
