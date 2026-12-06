@@ -64,6 +64,8 @@ pub enum ResearchNotice {
     KrWarningsUnread,
     #[serde(rename = "usWarningsUnread")]
     UsWarningsUnread,
+    #[serde(rename = "aiSummaryWithheld")]
+    AiSummaryWithheld,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -92,13 +94,56 @@ pub enum UiSwapHint {
     None,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum UiComparisonData {
+    #[serde(rename = "scored")]
+    Scored,
+    #[serde(rename = "keyMissing")]
+    KeyMissing,
+    #[serde(rename = "noFinancials")]
+    NoFinancials,
+    #[serde(rename = "notCollected")]
+    NotCollected,
+    #[serde(rename = "shortHistory")]
+    ShortHistory,
+    #[serde(rename = "fetchFailed")]
+    FetchFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum UiCautionCode {
+    #[serde(rename = "insufficientData")]
+    InsufficientData,
+    #[serde(rename = "marketWarning")]
+    MarketWarning,
+    #[serde(rename = "lowLiquidity")]
+    LowLiquidity,
+    #[serde(rename = "financialDistress")]
+    FinancialDistress,
+    #[serde(rename = "creditOverheat")]
+    CreditOverheat,
+    #[serde(rename = "excessiveDilution")]
+    ExcessiveDilution,
+    #[serde(rename = "earningsIllusion")]
+    EarningsIllusion,
+    #[serde(rename = "weakQuality")]
+    WeakQuality,
+    #[serde(rename = "operatingCashLoss")]
+    OperatingCashLoss,
+    #[serde(rename = "overvalued")]
+    Overvalued,
+    #[serde(rename = "shortTermOverheated")]
+    ShortTermOverheated,
+    #[serde(rename = "highCreditOrShort")]
+    HighCreditOrShort,
+    #[serde(rename = "dilutionWarning")]
+    DilutionWarning,
+    #[serde(rename = "brokenTrend")]
+    BrokenTrend,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
-pub struct UiQuantComparisonRow {
-    pub symbol: String,
-    #[serde(rename = "displayName")]
-    pub display_name: String,
-    pub role: UiQuantRole,
-    pub detail: ResearchDetail,
+pub struct UiQuantScores {
     #[serde(rename = "totalScore")]
     pub total_score: String,
     #[serde(rename = "percentileRank")]
@@ -114,30 +159,69 @@ pub struct UiQuantComparisonRow {
     pub tier: UiReviewTier,
     #[serde(rename = "swapHint")]
     pub swap_hint: UiSwapHint,
-    #[serde(rename = "cautionSummary")]
-    pub caution_summary: Option<String>,
+    pub caution: Option<UiCautionCode>,
+    #[serde(rename = "fiscalYear")]
+    pub fiscal_year: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct UiQuantComparisonRow {
+    pub symbol: String,
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+    pub role: UiQuantRole,
+    pub detail: ResearchDetail,
+    pub data: UiComparisonData,
+    pub scores: Option<UiQuantScores>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub enum UiLayerBadgeTone {
-    #[serde(rename = "primary")]
-    Primary,
-    #[serde(rename = "neutral")]
-    Neutral,
-    #[serde(rename = "alert")]
-    Alert,
+pub enum UiLayerStatus {
+    #[serde(rename = "macroTailwind")]
+    MacroTailwind,
+    #[serde(rename = "macroNeutral")]
+    MacroNeutral,
+    #[serde(rename = "macroHeadwind")]
+    MacroHeadwind,
+    #[serde(rename = "macroKeyMissing")]
+    MacroKeyMissing,
+    #[serde(rename = "macroUnavailable")]
+    MacroUnavailable,
+    #[serde(rename = "disclosureReview")]
+    DisclosureReview,
+    #[serde(rename = "noDisclosure")]
+    NoDisclosure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum UiMacroFactorKind {
+    #[serde(rename = "longRate")]
+    LongRate,
+    #[serde(rename = "usdKrw")]
+    UsdKrw,
+    #[serde(rename = "oilPrice")]
+    OilPrice,
+    #[serde(rename = "volatility")]
+    Volatility,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct UiMacroFactor {
+    pub kind: UiMacroFactorKind,
+    pub latest: String,
+    #[serde(rename = "zScore")]
+    pub z_score: String,
+    #[serde(rename = "asOf")]
+    pub as_of: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct UiResearchLayerCard {
-    pub headline: String,
-    #[serde(rename = "badgeLabel")]
-    pub badge_label: String,
-    pub tone: UiLayerBadgeTone,
+    pub status: UiLayerStatus,
+    #[serde(rename = "heldCount")]
+    pub held_count: u32,
+    pub factors: Vec<UiMacroFactor>,
     pub metrics: Vec<String>,
-    pub counterargument: String,
-    #[serde(rename = "revisitTrigger")]
-    pub revisit_trigger: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -415,3 +499,6 @@ pub async fn get_dashboard_research<R: Runtime>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod layer_tests;

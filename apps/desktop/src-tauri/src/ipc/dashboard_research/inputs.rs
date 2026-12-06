@@ -168,7 +168,7 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
                     routes: Vec::new(),
                 }))
         }
-        DashboardCacheKey::Candidates => Ok(candidates(app, ports, book, now).await?.gathered),
+        DashboardCacheKey::Candidates => Ok(candidates(app, ports, book, now).await?.0.gathered),
     }
 }
 
@@ -177,13 +177,13 @@ pub(super) async fn candidates<R: Runtime, P: PortTypes>(
     ports: &Ports<P>,
     book: Option<&Book>,
     now: Timestamp,
-) -> Result<Collected, ()> {
+) -> Result<(Collected, Vec<Symbol>), ()> {
     let (Some(market), Some(value)) = (
         app.try_state::<BrokerMarketTools>()
             .map(|market| market.inner().clone()),
         book,
     ) else {
-        return Ok(Collected::plain(None));
+        return Ok((Collected::plain(None), Vec::new()));
     };
     candidates::collect(app, ports, &market, &value.held, now).await
 }

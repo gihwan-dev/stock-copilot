@@ -23,6 +23,11 @@ impl QuantScore {
     pub const fn as_decimal(&self) -> Decimal {
         self.0
     }
+
+    #[must_use]
+    pub fn display(&self, precision: crate::DisplayPrecision) -> crate::DisplayDigits {
+        crate::display_amount(Amount::new(self.0), precision)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

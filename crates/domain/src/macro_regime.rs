@@ -525,6 +525,35 @@ fn clip_half_z(value: Amount) -> Amount {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectorTurnoverVerdict {
+    Sufficient,
+    Thin,
+}
+
+#[must_use]
+pub fn classify_sector_turnover(market: KnownMarket, turnover: Amount) -> SectorTurnoverVerdict {
+    let floor = match market {
+        KnownMarket::Kr => Decimal::from(50_000_000_000_i64),
+        KnownMarket::Us => Decimal::from(500_000_000_i64),
+    };
+    if turnover.as_decimal() < floor {
+        SectorTurnoverVerdict::Thin
+    } else {
+        SectorTurnoverVerdict::Sufficient
+    }
+}
+
+#[must_use]
+pub fn equal_portfolio_weight(members: MemberCount) -> Ratio {
+    let count = Decimal::from(members.0.max(1));
+    Ratio::of_amount(quotient_or(
+        Amount::new(Decimal::ONE),
+        Amount::new(count),
+        ZERO_AMT,
+    ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MacroSeriesShape {
     RateLevel,
     PositivePrice,
@@ -762,7 +791,8 @@ mod tests {
     };
     use super::{
         HoldingMacroExposure, MacroFactorZScores, MacroSeriesShape, MacroStance,
-        StandardIndustryGroup, evaluate_portfolio_macro_fit, macro_factor_z_score,
+        SectorTurnoverVerdict, StandardIndustryGroup, classify_sector_turnover,
+        equal_portfolio_weight, evaluate_portfolio_macro_fit, macro_factor_z_score,
     };
     use crate::{Amount, KnownMarket, Ratio, Symbol};
 
@@ -931,5 +961,29 @@ mod tests {
         };
         let damped = evaluate_portfolio_macro_fit(&[holding], &with_exports);
         assert_eq!(damped.fundamental_score().as_decimal(), Decimal::ZERO);
+    }
+
+    #[test]
+    fn sector_turnover_floor_and_equal_weight_are_domain_rules() {
+        assert_eq!(
+            classify_sector_turnover(KnownMarket::Kr, amt(49_999_999_999, 0)),
+            SectorTurnoverVerdict::Thin
+        );
+        assert_eq!(
+            classify_sector_turnover(KnownMarket::Kr, amt(50_000_000_000, 0)),
+            SectorTurnoverVerdict::Sufficient
+        );
+        assert_eq!(
+            classify_sector_turnover(KnownMarket::Us, amt(499_999_999, 0)),
+            SectorTurnoverVerdict::Thin
+        );
+        assert_eq!(
+            equal_portfolio_weight(MemberCount::new(4)).as_decimal(),
+            Decimal::new(25, 2)
+        );
+        assert_eq!(
+            equal_portfolio_weight(MemberCount::new(0)).as_decimal(),
+            Decimal::ONE
+        );
     }
 }

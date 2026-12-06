@@ -36,64 +36,9 @@ impl DashboardCacheDocument {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LayerHeadline(String);
-
-impl LayerHeadline {
-    #[must_use]
-    pub fn new(value: &str) -> Self {
-        Self(value.to_owned())
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LayerDetailLine(String);
-
-impl LayerDetailLine {
-    #[must_use]
-    pub fn new(value: &str) -> Self {
-        Self(value.to_owned())
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResearchLayerBadgeTone {
-    Primary,
-    Neutral,
-    Alert,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeterministicLayerCard {
-    pub headline: LayerHeadline,
-    pub tone: ResearchLayerBadgeTone,
-    pub metrics: Vec<LayerDetailLine>,
-    pub counterargument: LayerDetailLine,
-    pub revisit_trigger: LayerDetailLine,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuditedResearchText {
     AiVerified(UntrustedText),
-    DeterministicFallback(UntrustedText),
-}
-
-impl AuditedResearchText {
-    #[must_use]
-    pub const fn body(&self) -> &UntrustedText {
-        match self {
-            Self::AiVerified(text) | Self::DeterministicFallback(text) => text,
-        }
-    }
+    Withheld,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -101,7 +46,6 @@ pub struct AuditedResearchRequest<'a> {
     pub subject: &'a DashboardSubject,
     pub evidence: &'a [BriefingSource],
     pub allowed_tokens: &'a [AllowedDisplayToken],
-    pub fallback: &'a UntrustedText,
     pub at: Timestamp,
 }
 
@@ -226,16 +170,10 @@ pub async fn research_dashboard_subject_audited<A: AiProvider>(
             if audit_research_output(&body, request.allowed_tokens) == PostAuditVerdict::Passed {
                 (AuditedResearchText::AiVerified(body), sources)
             } else {
-                (
-                    AuditedResearchText::DeterministicFallback(request.fallback.clone()),
-                    sources,
-                )
+                (AuditedResearchText::Withheld, sources)
             }
         }
-        BriefingOutcome::Failed(_) => (
-            AuditedResearchText::DeterministicFallback(request.fallback.clone()),
-            request.evidence.to_vec(),
-        ),
+        BriefingOutcome::Failed(_) => (AuditedResearchText::Withheld, request.evidence.to_vec()),
     }
 }
 

@@ -112,6 +112,11 @@ pub fn display_change(change: &MoneyChange, precision: DisplayPrecision) -> Disp
 }
 
 #[must_use]
+pub fn display_amount(amount: Amount, precision: DisplayPrecision) -> DisplayDigits {
+    display_digits(amount, precision)
+}
+
+#[must_use]
 pub fn display_number(ratio: &crate::Ratio, precision: DisplayPrecision) -> DisplayDigits {
     display_digits(Amount::new(ratio.as_decimal()), precision)
 }

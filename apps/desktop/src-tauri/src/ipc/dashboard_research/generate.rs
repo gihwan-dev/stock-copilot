@@ -3,10 +3,10 @@ use super::{
     ResearchSource, ResearchStatus, Runtime, UiResearchLayerCard, deterministic, inputs, kst_iso,
 };
 use application::{
-    AuditedResearchRequest, BriefingOutcome, BriefingSource, Clock, DashboardSubject,
-    research_dashboard_subject, research_dashboard_subject_audited,
+    AuditedResearchRequest, AuditedResearchText, BriefingOutcome, BriefingSource, Clock,
+    DashboardSubject, research_dashboard_subject, research_dashboard_subject_audited,
 };
-use domain::{AllowedDisplayToken, KnownMarket, Timestamp, UntrustedText};
+use domain::{AllowedDisplayToken, KnownMarket, Timestamp};
 use tauri::Manager;
 
 fn comparison_only_section(as_of: Option<String>) -> ResearchSection {
@@ -33,35 +33,21 @@ pub(super) async fn generate<R: Runtime, P: PortTypes>(
         DashboardCacheKey::Holdings | DashboardCacheKey::Economy => {
             inputs::collect(handle, ports, key, book, now)
                 .await
-                .map(inputs::Collected::plain)
+                .map(|gathered| (inputs::Collected::plain(gathered), Vec::new()))
         }
     };
-    let Ok(collected) = found else {
+    let Ok((collected, candidate_pool)) = found else {
         return (ResearchSection::status(ResearchStatus::Failed), Vec::new());
     };
-    let featured_sym = collected
-        .gathered
-        .as_ref()
-        .and_then(|gath| match &gath.subject {
-            DashboardSubject::Candidate(sym, _) => Some(sym.clone()),
-            DashboardSubject::Holdings | DashboardSubject::Economy => None,
-        });
     let comparison_rows = if key == DashboardCacheKey::Candidates {
-        deterministic::build_candidate_comparison_rows(
-            handle,
-            ports,
-            book,
-            featured_sym.as_ref(),
-            now,
-        )
-        .await
+        deterministic::build_candidate_comparison_rows(handle, ports, book, &candidate_pool, now)
+            .await
     } else {
         Vec::new()
     };
     let (mut section, routes) = match collected.gathered {
         Some(gathered) => {
-            let support =
-                prepare_deterministic(handle, book, &gathered.subject, &gathered.evidence);
+            let support = prepare_deterministic(handle, ports, book, &gathered, now).await;
             (
                 compose(ports, &gathered.subject, &gathered.evidence, support, now).await,
                 gathered.routes,
@@ -74,14 +60,12 @@ pub(super) async fn generate<R: Runtime, P: PortTypes>(
         None => (ResearchSection::status(ResearchStatus::Empty), Vec::new()),
     };
     section.comparison_rows = comparison_rows;
-    section.notices = collected
-        .unread
-        .into_iter()
-        .map(|market| match market {
+    section
+        .notices
+        .extend(collected.unread.into_iter().map(|market| match market {
             KnownMarket::Kr => ResearchNotice::KrWarningsUnread,
             KnownMarket::Us => ResearchNotice::UsWarningsUnread,
-        })
-        .collect();
+        }));
     (section, routes)
 }
 
@@ -96,44 +80,76 @@ fn map_sources(cited: Vec<BriefingSource>) -> Vec<ResearchSource> {
         .collect()
 }
 
-struct DeterministicSupport {
-    cards: Vec<UiResearchLayerCard>,
-    tokens: Vec<AllowedDisplayToken>,
-    fallback: Option<UntrustedText>,
+enum DeterministicSupport {
+    Audited {
+        cards: Vec<UiResearchLayerCard>,
+        tokens: Vec<AllowedDisplayToken>,
+    },
+    Plain,
 }
 
-fn prepare_deterministic<R: Runtime>(
+async fn prepare_deterministic<R: Runtime, P: PortTypes>(
     handle: &AppHandle<R>,
+    ports: &Ports<P>,
     book: Option<&inputs::Book>,
-    subject: &DashboardSubject,
-    evidence: &[BriefingSource],
+    gathered: &inputs::Gathered,
+    now: Timestamp,
 ) -> DeterministicSupport {
-    let dir = handle.try_state::<crate::holdings_link::InstrumentDirectory>();
     let held_syms = book.map_or_else(Vec::new, inputs::Book::held_symbols);
-    match subject {
+    let evidence = gathered.evidence.as_slice();
+    match &gathered.subject {
         DashboardSubject::Economy => {
-            let (cards, tokens, fallback) =
-                deterministic::build_economy_deterministic(evidence, &held_syms, dir.as_deref());
-            DeterministicSupport {
-                cards,
-                tokens,
-                fallback,
-            }
+            let dir = handle.try_state::<crate::holdings_link::InstrumentDirectory>();
+            let (cards, tokens) =
+                deterministic::build_economy_card(ports, evidence, &held_syms, dir.as_deref(), now)
+                    .await;
+            DeterministicSupport::Audited { cards, tokens }
         }
         DashboardSubject::Holdings => {
-            let (cards, tokens, fallback) =
-                deterministic::build_holdings_deterministic(evidence, held_syms.len());
-            DeterministicSupport {
-                cards,
-                tokens,
-                fallback,
-            }
+            let (cards, tokens) = deterministic::build_holdings_card(evidence, held_syms.len());
+            DeterministicSupport::Audited { cards, tokens }
         }
-        DashboardSubject::Candidate(..) => DeterministicSupport {
-            cards: Vec::new(),
-            tokens: Vec::new(),
-            fallback: None,
+        DashboardSubject::Candidate(..) => DeterministicSupport::Plain,
+    }
+}
+
+async fn compose_audited<P: PortTypes>(
+    ports: &Ports<P>,
+    subject: &DashboardSubject,
+    evidence: &[BriefingSource],
+    (cards, tokens): (Vec<UiResearchLayerCard>, Vec<AllowedDisplayToken>),
+    now: Timestamp,
+) -> ResearchSection {
+    let (audited, cited) = research_dashboard_subject_audited(
+        ports.ai_provider.as_ref(),
+        &AuditedResearchRequest {
+            subject,
+            evidence,
+            allowed_tokens: &tokens,
+            at: now,
         },
+    )
+    .await;
+    let (entries, notices) = match audited {
+        AuditedResearchText::AiVerified(body) => (
+            vec![ResearchEntry {
+                symbol: None,
+                display_name: None,
+                detail: super::ResearchDetail::Unavailable,
+                body: body.as_untrusted_str().to_owned(),
+            }],
+            Vec::new(),
+        ),
+        AuditedResearchText::Withheld => (Vec::new(), vec![ResearchNotice::AiSummaryWithheld]),
+    };
+    ResearchSection {
+        status: ResearchStatus::Ready,
+        as_of: kst_iso(ports.clock.now()),
+        entries,
+        sources: map_sources(cited),
+        notices,
+        comparison_rows: Vec::new(),
+        layer_cards: cards,
     }
 }
 
@@ -144,32 +160,8 @@ async fn compose<P: PortTypes>(
     support: DeterministicSupport,
     now: Timestamp,
 ) -> ResearchSection {
-    if let Some(fallback_text) = &support.fallback {
-        let (audited, cited) = research_dashboard_subject_audited(
-            ports.ai_provider.as_ref(),
-            &AuditedResearchRequest {
-                subject,
-                evidence,
-                allowed_tokens: &support.tokens,
-                fallback: fallback_text,
-                at: now,
-            },
-        )
-        .await;
-        return ResearchSection {
-            status: ResearchStatus::Ready,
-            as_of: kst_iso(ports.clock.now()),
-            entries: vec![ResearchEntry {
-                symbol: None,
-                display_name: None,
-                detail: super::ResearchDetail::Unavailable,
-                body: audited.body().as_untrusted_str().to_owned(),
-            }],
-            sources: map_sources(cited),
-            notices: Vec::new(),
-            comparison_rows: Vec::new(),
-            layer_cards: support.cards,
-        };
+    if let DeterministicSupport::Audited { cards, tokens } = support {
+        return compose_audited(ports, subject, evidence, (cards, tokens), now).await;
     }
     match research_dashboard_subject(ports.ai_provider.as_ref(), subject, evidence, now).await {
         BriefingOutcome::Completed {
@@ -193,7 +185,7 @@ async fn compose<P: PortTypes>(
             sources: map_sources(cited),
             notices: Vec::new(),
             comparison_rows: Vec::new(),
-            layer_cards: support.cards,
+            layer_cards: Vec::new(),
         },
         BriefingOutcome::Failed(_) => ResearchSection::status(ResearchStatus::Failed),
     }

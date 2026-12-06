@@ -11,8 +11,8 @@ pub use daily_change::{DailyChange, DailyChangeError, daily_change, previous_ses
 mod money_display;
 pub use money_display::{
     DisplayDigits, DisplayDirection, DisplayMoney, DisplayMoneyChange, DisplayPrecision,
-    DisplayPrecisionError, MoneyChange, display_change, display_money, display_number,
-    display_percent, display_probability_percent, display_quotient_percent,
+    DisplayPrecisionError, MoneyChange, display_amount, display_change, display_money,
+    display_number, display_percent, display_probability_percent, display_quotient_percent,
     display_scorecard_percent,
 };
 mod compact_money;
@@ -877,13 +877,13 @@ pub use macro_regime::{
     DimensionlessSueReport, EarningsEventAlignment, FilingSessionTiming, FiscalYear,
     FxSeriesOrigin, HoldingMacroExposure, HomogeneousFxChange, MacroChangeValue,
     MacroFactorZScores, MacroMathError, MacroSeriesShape, MacroStance, MemberCount, PercentChange,
-    PortfolioMacroFit, SectorGateVerdict, StandardIndustryGroup, SueSurpriseGrade,
-    TossSectorGateInput, TtmReconciliation, YieldPair, align_earnings_event_day,
-    classify_curve_dynamic, classify_curve_level, compute_homogeneous_fx_change,
-    compute_positive_index_change, compute_rate_bp_change, compute_signed_price_change,
-    compute_three_month_annualized, derive_q4_standalone, evaluate_dimensionless_sue,
-    evaluate_portfolio_macro_fit, evaluate_toss_sector_gate, macro_factor_z_score,
-    reconcile_ttm_hybrid,
+    PortfolioMacroFit, SectorGateVerdict, SectorTurnoverVerdict, StandardIndustryGroup,
+    SueSurpriseGrade, TossSectorGateInput, TtmReconciliation, YieldPair, align_earnings_event_day,
+    classify_curve_dynamic, classify_curve_level, classify_sector_turnover,
+    compute_homogeneous_fx_change, compute_positive_index_change, compute_rate_bp_change,
+    compute_signed_price_change, compute_three_month_annualized, derive_q4_standalone,
+    equal_portfolio_weight, evaluate_dimensionless_sue, evaluate_portfolio_macro_fit,
+    evaluate_toss_sector_gate, macro_factor_z_score, reconcile_ttm_hybrid,
 };
 mod quant_inputs;
 pub use quant_inputs::{
