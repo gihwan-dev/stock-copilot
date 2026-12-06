@@ -64,7 +64,7 @@ fn product_commands<R: Runtime>() -> Commands<R> {
         system_data::delete_all_data::<tauri::Wry>,
         news_settings::get_news_settings::<tauri::Wry>,
         news_settings::set_news_source::<tauri::Wry>,
-        news_settings::set_optional_key::<tauri::Wry>,
+        news_settings::set_optional_key::<tauri::Wry>, news_settings::check_optional_key::<tauri::Wry>,
         news_settings::set_sec_contact::<tauri::Wry>,
         news_settings::set_wake_criteria::<tauri::Wry>,
         news_settings::set_aliases::<tauri::Wry>,

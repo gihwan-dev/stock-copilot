@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseTimestamp } from "../lib";
 import { toggleSchema } from "./ai-schema";
 import { aliasSchema, contactSchema, tickerSchema } from "./schema";
 
@@ -50,6 +51,34 @@ const routesSchema = z
   .object({ dart: routeStateSchema, sec: routeStateSchema })
   .strict()
   .readonly();
+const keyCheckResults = [
+  "confirmed",
+  "key_rejected",
+  "quota_exceeded",
+  "unreachable",
+  "service_trouble",
+] as const;
+export type KeyCheckResult =
+  | "confirmed"
+  | "key_rejected"
+  | "quota_exceeded"
+  | "unreachable"
+  | "service_trouble";
+const checkedAtSchema = z.unknown().transform((value, context) => {
+  const parsed = parseTimestamp(value);
+  if (parsed.kind === "ok") return parsed.value;
+  context.addIssue({ code: "custom", message: "checked_at" });
+  return z.NEVER;
+});
+const keyCheckSchema = z
+  .object({ result: z.enum(keyCheckResults), checked_at: checkedAtSchema })
+  .strict()
+  .readonly();
+export type KeyCheck = z.infer<typeof keyCheckSchema>;
+const keyChecksSchema = z
+  .object({ dart: keyCheckSchema.nullable(), fred: keyCheckSchema.nullable() })
+  .strict()
+  .readonly();
 const wakeSchema = z
   .object({
     daily_move_percent: z.enum(dailyMovePercents),
@@ -70,6 +99,7 @@ export const newsSettingsSchema = z
     aliases: z.array(aliasRowSchema).readonly(),
     routes: routesSchema.optional(),
     unreachable: z.array(z.enum(newsSources)).readonly().optional(),
+    checks: keyChecksSchema.optional(),
   })
   .strict()
   .readonly();

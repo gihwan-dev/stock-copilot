@@ -92,33 +92,60 @@ type KeyEntry = {
   readonly secret: SecretText;
 };
 
+export type KeyAction = "save" | "check";
+
+type KeyRequest =
+  | { readonly kind: "save"; readonly entry: KeyEntry }
+  | { readonly kind: "check"; readonly key: OptionalKey };
+
 export type KeySaver = {
   readonly state: SaveState;
+  readonly action: KeyAction;
   readonly save: (entry: KeyEntry) => void;
+  readonly check: (key: OptionalKey) => void;
 };
+
+const sendKey = (
+  client: SettingsClient,
+  request: KeyRequest,
+): Promise<NewsReply> =>
+  request.kind === "save"
+    ? client.setOptionalKey(request.entry.key, request.entry.secret)
+    : client.checkOptionalKey(request.key);
+
+const keyQueue = { id: "news-key" } as const;
 
 export const useKeySaver = (client: SettingsClient): KeySaver => {
   const queryClient = useQueryClient();
   const [outcome, setOutcome] = useState<"none" | "ok" | "err">("none");
+  const [action, setAction] = useState<KeyAction>("save");
   const mutation = useMutation({
-    mutationFn: (entry: KeyEntry) =>
-      client.setOptionalKey(entry.key, entry.secret),
+    scope: keyQueue,
+    mutationFn: (request: KeyRequest) => sendKey(client, request),
     gcTime: 0,
     onSuccess: (reply): NewsReply | undefined =>
       reply.kind === "ok"
         ? queryClient.setQueryData<NewsReply>(newsKey, reply)
         : undefined,
   });
+  const run = (request: KeyRequest): void => {
+    setOutcome("none");
+    setAction(request.kind);
+    mutation.mutate(request, {
+      onSettled: (reply): void => {
+        setOutcome(reply?.kind === "ok" ? "ok" : "err");
+        mutation.reset();
+      },
+    });
+  };
   return {
     state: stateOf(mutation.isPending ? "pending" : "settled", outcome),
+    action,
     save: (entry): void => {
-      setOutcome("none");
-      mutation.mutate(entry, {
-        onSettled: (reply): void => {
-          setOutcome(reply?.kind === "ok" ? "ok" : "err");
-          mutation.reset();
-        },
-      });
+      run({ kind: "save", entry });
+    },
+    check: (key): void => {
+      run({ kind: "check", key });
     },
   };
 };

@@ -6,6 +6,7 @@ import {
   setTaskModel,
 } from "./ai-call";
 import {
+  checkOptionalKey,
   newsSettings,
   setAliases,
   setNewsSource,
@@ -102,6 +103,7 @@ type NewsClient = {
     key: OptionalKey,
     secret: SecretText,
   ) => Reply<NewsSettings>;
+  readonly checkOptionalKey: (key: OptionalKey) => Reply<NewsSettings>;
   readonly setSecContact: (contact: ContactText | null) => Reply<NewsSettings>;
   readonly setWakeCriteria: (wake: WakeCriteria) => Reply<NewsSettings>;
   readonly setAliases: (aliases: readonly AliasRow[]) => Reply<NewsSettings>;
@@ -134,6 +136,7 @@ export const unavailableSettingsClient: SettingsClient = {
   newsSettings: unavailable,
   setNewsSource: unavailable,
   setOptionalKey: unavailable,
+  checkOptionalKey: unavailable,
   setSecContact: unavailable,
   setWakeCriteria: unavailable,
   setAliases: unavailable,
@@ -161,6 +164,7 @@ export const coreSettingsClient: SettingsClient = {
   newsSettings,
   setNewsSource,
   setOptionalKey,
+  checkOptionalKey,
   setSecContact,
   setWakeCriteria,
   setAliases,

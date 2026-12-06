@@ -154,6 +154,8 @@ export type {
   AliasRow,
   DailyMovePercent,
   IntervalMinutes,
+  KeyCheck,
+  KeyCheckResult,
   NewsPerHour,
   NewsSettings,
   OptionalKey,

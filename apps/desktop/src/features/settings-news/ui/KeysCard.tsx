@@ -1,15 +1,24 @@
 import { useState, type ReactElement } from "react";
-import { Button, Card, Stack, Text, TextField } from "../../../shared/ds";
+import {
+  Button,
+  Card,
+  Inline,
+  Stack,
+  Text,
+  TextField,
+} from "../../../shared/ds";
 import {
   parseSecretText,
+  type KeyCheck,
   type NewsSettings,
   type OptionalKey,
   type RouteState,
 } from "../../../shared/ipc";
 import { emptyInputValue, type InputValue } from "../../../shared/lib";
 import { newsText } from "../messages";
-import { useKeySaver } from "../model";
+import { connectionLine, requestNotice, useKeySaver } from "../model";
 import { useNewsClient } from "./client";
+import { ConnectionStatus, RequestFailure } from "./KeyStatus";
 import { RouteLine } from "./RouteLine";
 
 const KeyInput = (props: {
@@ -35,9 +44,39 @@ const KeyInput = (props: {
     />
   );
 
+const KeyActions = (props: {
+  readonly presence: "set" | "unset";
+  readonly busy: "pending" | "settled";
+  readonly onSave: () => void;
+  readonly onCheck: () => void;
+}): ReactElement => (
+  <Inline gap="space-2">
+    <Button
+      variant="secondary"
+      disabled={props.busy === "pending" ? "disabled" : "enabled"}
+      onClick={props.onSave}
+    >
+      {newsText("news.save", "ko")}
+    </Button>
+    {props.presence === "set"
+      ? [
+          <Button
+            key="recheck"
+            variant="ghost"
+            disabled={props.busy === "pending" ? "disabled" : "enabled"}
+            onClick={props.onCheck}
+          >
+            {newsText("news.recheck", "ko")}
+          </Button>,
+        ]
+      : []}
+  </Inline>
+);
+
 const KeyRow = (props: {
   readonly name: OptionalKey;
   readonly presence: "set" | "unset";
+  readonly check: KeyCheck | null | undefined;
   readonly route?: RouteState;
 }): ReactElement => {
   const saver = useKeySaver(useNewsClient());
@@ -77,20 +116,18 @@ const KeyRow = (props: {
         onChange={setValue}
         invalid={invalid}
       />
-      <Button
-        variant="secondary"
-        disabled={saver.state === "pending" ? "disabled" : "enabled"}
-        onClick={submit}
-      >
-        {newsText("news.save", "ko")}
-      </Button>
-      {saver.state === "failed"
-        ? [
-            <Text key="failed" tone="alert">
-              {newsText("news.saveFailed", "ko")}
-            </Text>,
-          ]
-        : []}
+      <ConnectionStatus
+        line={connectionLine(props.presence, props.check, saver.state)}
+      />
+      <RequestFailure notice={requestNotice(saver.state, saver.action)} />
+      <KeyActions
+        presence={props.presence}
+        busy={saver.state === "pending" ? "pending" : "settled"}
+        onSave={submit}
+        onCheck={(): void => {
+          saver.check(props.name);
+        }}
+      />
     </Stack>
   );
 };
@@ -98,19 +135,29 @@ const KeyRow = (props: {
 export const KeysCard = (props: {
   readonly keys: NewsSettings["keys"];
   readonly routes: NewsSettings["routes"];
+  readonly checks: NewsSettings["checks"];
 }): ReactElement => (
   <Card title={newsText("news.keysTitle", "ko")}>
     <Stack gap="space-4">
       {props.routes === undefined ? (
-        <KeyRow name="dart" presence={props.keys.dart} />
+        <KeyRow
+          name="dart"
+          presence={props.keys.dart}
+          check={props.checks?.dart}
+        />
       ) : (
         <KeyRow
           name="dart"
           presence={props.keys.dart}
+          check={props.checks?.dart}
           route={props.routes.dart}
         />
       )}
-      <KeyRow name="fred" presence={props.keys.fred} />
+      <KeyRow
+        name="fred"
+        presence={props.keys.fred}
+        check={props.checks?.fred}
+      />
     </Stack>
   </Card>
 );

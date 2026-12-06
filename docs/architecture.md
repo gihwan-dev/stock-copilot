@@ -179,6 +179,7 @@ stock-copilot/
 │  │  ├ broker-toss/        BrokerRead, MarketInfo, 토큰 관리, 속도 제한. GET과 토큰 발급만 한다
 │  │  ├ broker-toss-trade/  BrokerTrade 구현(주문 생성만). 쓰기 메서드의 주문 경로는 여기에만 있다
 │  │  ├ sources/            NewsSource, Fundamentals(DART), MacroSeries(미 재무부, FRED)
+│  │  ├ opendart-tls/       opendart.fss.or.kr 고정 native-tls GET 클라이언트. sources만 쓴다 (ADR 0213)
 │  │  ├ ai-claude-code/     AiProvider 구현
 │  │  ├ ai-codex/           AiProvider 구현 (어댑터 유지, 기본은 꺼짐)
 │  │  ├ store-sqlite/       저장소 포트, AuditLog 구현

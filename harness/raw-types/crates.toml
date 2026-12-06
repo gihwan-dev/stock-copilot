@@ -27,6 +27,10 @@ crate = "sources"
 reason = "경계 어댑터: 뉴스·DART·거시 지표 외부 응답 DTO (architecture.md 3.1, harness.md 3.4)"
 
 [[exception]]
+crate = "opendart-tls"
+reason = "경계 어댑터: opendart.fss.or.kr 고정 native TLS HTTP 응답 (ADR 0213, harness.md 3.4)"
+
+[[exception]]
 crate = "ai-claude-code"
 reason = "경계 어댑터: AI CLI 스트림 DTO (architecture.md 3.1, harness.md 3.4)"
 

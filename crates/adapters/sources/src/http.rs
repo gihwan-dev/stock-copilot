@@ -8,13 +8,14 @@ use application::{
     DiagnosticsSink, HttpStatusCode, InformationError, ResetTime, ResponseMismatch, SecretValue,
     SourceAttemptOutcome, SourceCall, TransportFailure,
 };
+use opendart_tls::{PinnedClient, PinnedFailure, PinnedResponse, PinnedUrl};
 use reqwest::Client;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use reqwest::header::{HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, USER_AGENT};
+use reqwest::header::{HeaderMap, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH, USER_AGENT};
 
 use crate::endpoint::{EndpointMode, resolve_wire_url};
 use crate::headers::resolve_headers;
-use crate::rate_limiter::SourceRateLimiter;
+use crate::rate_limiter::{BucketBudget, SourceRateLimiter};
 use crate::{
     ConditionalValidators, ContactUserAgent, HttpDataSource, SourceEndpoint, SourceRegistry,
     SourceWait,
@@ -214,8 +215,11 @@ fn read_header(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 fn parse_retry_after_seconds(headers: &HeaderMap) -> Option<u64> {
-    let value = read_header(headers, "retry-after")?;
-    let trimmed = value.trim();
+    parse_retry_after_text(read_header(headers, "retry-after").as_deref())
+}
+
+fn parse_retry_after_text(value: Option<&str>) -> Option<u64> {
+    let trimmed = value?.trim();
     if trimmed.is_empty() || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
@@ -323,8 +327,36 @@ fn transport_failure(error: &reqwest::Error) -> TransportFailure {
     }
 }
 
+const fn pinned_transport(failure: PinnedFailure) -> TransportFailure {
+    match failure {
+        PinnedFailure::Dns => TransportFailure::Dns,
+        PinnedFailure::Tls => TransportFailure::Tls,
+        PinnedFailure::Timeout => TransportFailure::Timeout,
+        PinnedFailure::Connect => TransportFailure::Connect,
+        PinnedFailure::OtherHost
+        | PinnedFailure::Setup
+        | PinnedFailure::Protocol
+        | PinnedFailure::TooLarge => TransportFailure::Other,
+    }
+}
+
+fn pinned_payload(response: PinnedResponse) -> SourcePayload {
+    let status = response.status();
+    let etag = response.header("etag").map(str::to_owned);
+    let last_modified = response.header("last-modified").map(str::to_owned);
+    let content_type = response.header("content-type").map(str::to_owned);
+    SourcePayload {
+        status,
+        body: response.into_body(),
+        etag,
+        last_modified,
+        content_type,
+    }
+}
+
 pub struct SourceHttpClient {
     client: Client,
+    pinned: Option<PinnedClient>,
     endpoint: SourceEndpoint,
     limiter: SourceRateLimiter,
     contact: Option<ContactUserAgent>,
@@ -347,8 +379,15 @@ impl SourceHttpClient {
         let client = configured_client(endpoint.mode())
             .build()
             .map_err(|_error| SourceHttpError::Configuration)?;
+        let pinned = match endpoint.mode() {
+            EndpointMode::Live => {
+                Some(PinnedClient::new().map_err(|_error| SourceHttpError::Configuration)?)
+            }
+            EndpointMode::Loopback(_) => None,
+        };
         Ok(Self {
             client,
+            pinned,
             endpoint,
             limiter: SourceRateLimiter::new(clock, wait),
             contact,
@@ -400,6 +439,19 @@ impl SourceHttpClient {
             host: wire_url.host_str().map(str::to_owned),
             started: self.now(),
         };
+        if let Some(client) = self.pinned.as_ref()
+            && let Ok(url) = PinnedUrl::parse(wire_url.as_str())
+        {
+            let call = PinnedCall {
+                client,
+                url: &url,
+                user_agent: &headers.user_agent,
+                conditional: spec.conditional_get(),
+            };
+            let outcome = self.fetch_pinned(call, &watch, &mut budget).await;
+            self.limiter.mark_finished(&mut budget);
+            return outcome;
+        }
         let mut call = self
             .client
             .get(wire_url)
@@ -418,10 +470,26 @@ impl SourceHttpClient {
                 return Err(SourceHttpError::Transport);
             }
         };
+        self.observe(
+            &watch,
+            CallResult::Status(HttpStatusCode::new(response.status().as_u16())),
+        );
+        let outcome = self
+            .settle_response(response, spec.conditional_get(), &mut budget)
+            .await;
+        self.limiter.mark_finished(&mut budget);
+        outcome
+    }
+
+    async fn settle_response(
+        &self,
+        response: reqwest::Response,
+        conditional: ConditionalGet,
+        budget: &mut BucketBudget,
+    ) -> Result<SourceFetchOutcome, SourceHttpError> {
         let status = response.status().as_u16();
-        self.observe(&watch, CallResult::Status(HttpStatusCode::new(status)));
-        let outcome = match status {
-            304 => match spec.conditional_get() {
+        match status {
+            304 => match conditional {
                 ConditionalGet::Supported => Ok(SourceFetchOutcome::NotModified),
                 ConditionalGet::Unsupported => Err(SourceHttpError::UnexpectedNotModified),
             },
@@ -432,7 +500,7 @@ impl SourceHttpClient {
             429 | 503 => {
                 let retry_after = parse_retry_after_seconds(response.headers());
                 if let Some(seconds) = retry_after {
-                    self.limiter.defer_seconds(&mut budget, seconds);
+                    self.limiter.defer_seconds(budget, seconds);
                 }
                 Ok(SourceFetchOutcome::HttpFailure {
                     status,
@@ -443,10 +511,59 @@ impl SourceHttpClient {
                 status,
                 retry_after_seconds: parse_retry_after_seconds(response.headers()),
             }),
-        };
-        self.limiter.mark_finished(&mut budget);
-        outcome
+        }
     }
+
+    async fn fetch_pinned(
+        &self,
+        call: PinnedCall<'_>,
+        watch: &CallWatch,
+        budget: &mut BucketBudget,
+    ) -> Result<SourceFetchOutcome, SourceHttpError> {
+        let user_agent = call
+            .user_agent
+            .to_str()
+            .map_err(|_error| SourceHttpError::InvalidHeader)?;
+        let response = match call.client.get(call.url, user_agent, MAX_BODY_BYTES).await {
+            Ok(response) => response,
+            Err(PinnedFailure::TooLarge) => return Err(SourceHttpError::ResponseTooLarge),
+            Err(failure) => {
+                self.observe(watch, CallResult::Transport(pinned_transport(failure)));
+                return Err(SourceHttpError::Transport);
+            }
+        };
+        let status = response.status();
+        self.observe(watch, CallResult::Status(HttpStatusCode::new(status)));
+        let retry_after = parse_retry_after_text(response.header("retry-after"));
+        match status {
+            304 => match call.conditional {
+                ConditionalGet::Supported => Ok(SourceFetchOutcome::NotModified),
+                ConditionalGet::Unsupported => Err(SourceHttpError::UnexpectedNotModified),
+            },
+            300..=399 => Err(SourceHttpError::RedirectBlocked),
+            200..=299 => Ok(SourceFetchOutcome::Modified(pinned_payload(response))),
+            429 | 503 => {
+                if let Some(seconds) = retry_after {
+                    self.limiter.defer_seconds(budget, seconds);
+                }
+                Ok(SourceFetchOutcome::HttpFailure {
+                    status,
+                    retry_after_seconds: retry_after,
+                })
+            }
+            _ => Ok(SourceFetchOutcome::HttpFailure {
+                status,
+                retry_after_seconds: retry_after,
+            }),
+        }
+    }
+}
+
+struct PinnedCall<'a> {
+    client: &'a PinnedClient,
+    url: &'a PinnedUrl,
+    user_agent: &'a HeaderValue,
+    conditional: ConditionalGet,
 }
 
 #[must_use]

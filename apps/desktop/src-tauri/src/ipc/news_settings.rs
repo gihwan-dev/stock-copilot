@@ -1,21 +1,25 @@
 use std::fmt;
 use std::sync::Arc;
 
+use tokio::sync::Mutex;
+
 use application::{
     AliasName, CollectionCadence, CollectionConditions, CollectionMinutes, CollectionPhase,
     CollectionTarget, DartCallCount, DartDailyUsage, DartKeyState, EventBus, FomcDay,
-    GetNewsDataSettings, NewsDataSettings, NewsDataSettingsChange, NewsDataSettingsError,
-    NewsDataSettingsRepository, SecContactSetting, SecretKey, SecretStore, SecretValue,
-    SourceState, SourceStatus, SourceSwitch, StockAlias, SystemPortError, UpdateNewsDataSettings,
-    collection_cadence,
+    GetNewsDataSettings, KeyCheckOutcome, NewsDataSettings, NewsDataSettingsChange,
+    NewsDataSettingsError, NewsDataSettingsRepository, SecContactSetting, SecretKey, SecretStore,
+    SecretValue, SourceState, SourceStatus, SourceSwitch, StockAlias, SystemPortError,
+    UpdateNewsDataSettings, collection_cadence,
 };
 use domain::{
-    AiBodyReadToggle, DataSource, MovePercent, NewsBurstCount, NewsSource, Symbol, WakeThresholds,
+    AiBodyReadToggle, DataSource, MovePercent, NewsBurstCount, NewsSource, Symbol, Timestamp,
+    WakeThresholds,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager, Runtime};
 
+use super::briefing::kst_iso;
 use super::error::{IpcError, IpcErrorKind};
 use super::state::{BoxFuture, SecretPresence};
 use crate::holdings_link::InstrumentDirectory;
@@ -25,6 +29,9 @@ mod tests;
 
 #[cfg(test)]
 mod reach_tests;
+
+#[cfg(test)]
+mod key_check_tests;
 
 pub trait NewsBook: Send + Sync {
     fn load(&self) -> BoxFuture<'_, Result<NewsDataSettings, SystemPortError>>;
@@ -39,6 +46,10 @@ pub trait NewsBook: Send + Sync {
         key: SecretKey,
         value: SecretValue,
     ) -> BoxFuture<'_, Result<(), SystemPortError>>;
+    fn stored_key(
+        &self,
+        key: SecretKey,
+    ) -> BoxFuture<'_, Result<Option<SecretValue>, SystemPortError>>;
 }
 
 struct StoredNews<R, S> {
@@ -98,6 +109,81 @@ impl<R: NewsDataSettingsRepository + 'static, S: SecretStore + 'static> NewsBook
             Ok(())
         })
     }
+
+    fn stored_key(
+        &self,
+        key: SecretKey,
+    ) -> BoxFuture<'_, Result<Option<SecretValue>, SystemPortError>> {
+        Box::pin(async move { self.secrets.load(key).await })
+    }
+}
+
+pub trait KeyProbe: Send + Sync {
+    fn check(&self, key: SecretKey, value: SecretValue) -> BoxFuture<'_, KeyCheckOutcome>;
+    fn now(&self) -> Timestamp;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KeyCheckRecord {
+    outcome: KeyCheckOutcome,
+    checked_at: Timestamp,
+}
+
+#[derive(Debug, Default)]
+struct KeyCheckBook {
+    dart: Option<KeyCheckRecord>,
+    fred: Option<KeyCheckRecord>,
+}
+
+impl KeyCheckBook {
+    const fn slot(&mut self, key: UiOptionalKey) -> &mut Option<KeyCheckRecord> {
+        match key {
+            UiOptionalKey::Dart => &mut self.dart,
+            UiOptionalKey::Fred => &mut self.fred,
+        }
+    }
+}
+
+pub struct KeyChecks {
+    probe: Arc<dyn KeyProbe>,
+    book: Mutex<KeyCheckBook>,
+}
+
+impl fmt::Debug for KeyChecks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("KeyChecks")
+    }
+}
+
+impl KeyChecks {
+    async fn record(&self, key: UiOptionalKey, entry: Option<KeyCheckRecord>) {
+        *self.book.lock().await.slot(key) = entry;
+    }
+
+    async fn shown(&self) -> UiKeyChecks {
+        let shown = |entry: Option<KeyCheckRecord>| {
+            let found = entry?;
+            kst_iso(found.checked_at).map(|checked_at| UiKeyCheck {
+                result: check_result(found.outcome),
+                checked_at,
+            })
+        };
+        let book = self.book.lock().await;
+        UiKeyChecks {
+            dart: shown(book.dart),
+            fred: shown(book.fred),
+        }
+    }
+}
+
+const fn check_result(outcome: KeyCheckOutcome) -> UiKeyCheckResult {
+    match outcome {
+        KeyCheckOutcome::Confirmed => UiKeyCheckResult::Confirmed,
+        KeyCheckOutcome::KeyRejected => UiKeyCheckResult::KeyRejected,
+        KeyCheckOutcome::QuotaExceeded => UiKeyCheckResult::QuotaExceeded,
+        KeyCheckOutcome::Unreachable => UiKeyCheckResult::Unreachable,
+        KeyCheckOutcome::ServiceTrouble => UiKeyCheckResult::ServiceTrouble,
+    }
 }
 
 pub trait RouteLookup: Send + Sync {
@@ -105,7 +191,11 @@ pub trait RouteLookup: Send + Sync {
 }
 
 #[derive(Clone)]
-pub struct NewsSettingsIpcState(Arc<dyn NewsBook>, Option<Arc<dyn RouteLookup>>);
+pub struct NewsSettingsIpcState(
+    Arc<dyn NewsBook>,
+    Option<Arc<dyn RouteLookup>>,
+    Option<Arc<KeyChecks>>,
+);
 
 impl fmt::Debug for NewsSettingsIpcState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -127,7 +217,17 @@ impl NewsSettingsIpcState {
                 events,
             }),
             None,
+            None,
         )
+    }
+
+    #[must_use]
+    pub fn with_key_probe(mut self, probe: Arc<dyn KeyProbe>) -> Self {
+        self.2 = Some(Arc::new(KeyChecks {
+            probe,
+            book: Mutex::new(KeyCheckBook::default()),
+        }));
+        self
     }
 
     #[must_use]
@@ -322,6 +422,32 @@ pub enum UiKeyPresence {
     Unset,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiKeyCheckResult {
+    #[serde(rename = "confirmed")]
+    Confirmed,
+    #[serde(rename = "key_rejected")]
+    KeyRejected,
+    #[serde(rename = "quota_exceeded")]
+    QuotaExceeded,
+    #[serde(rename = "unreachable")]
+    Unreachable,
+    #[serde(rename = "service_trouble")]
+    ServiceTrouble,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct UiKeyCheck {
+    pub result: UiKeyCheckResult,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct UiKeyChecks {
+    pub dart: Option<UiKeyCheck>,
+    pub fred: Option<UiKeyCheck>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
 pub enum UiOptionalKey {
     #[serde(rename = "dart")]
@@ -392,6 +518,8 @@ pub struct UiNewsSettings {
     pub aliases: Vec<UiAliasRow>,
     pub routes: UiDisclosureRoutes,
     pub unreachable: Vec<UiFeedSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<UiKeyChecks>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
@@ -420,6 +548,13 @@ pub struct SetNewsSourceRequest {
 pub struct SetOptionalKeyRequest {
     pub key: UiOptionalKey,
     pub secret: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+#[specta(skip_attr = "serde")]
+pub struct CheckOptionalKeyRequest {
+    pub key: UiOptionalKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
@@ -627,6 +762,7 @@ fn to_view(
             .collect(),
         routes,
         unreachable,
+        checks: None,
     }
 }
 
@@ -674,7 +810,11 @@ async fn view(
     let found = keys(state).await?;
     let paths = routes(state, found, settings).await;
     let unreachable = unreachable_sources(state.1.as_deref()).await;
-    Ok(to_view(settings, found, paths, unreachable, directory))
+    let mut shown = to_view(settings, found, paths, unreachable, directory);
+    if let Some(checks) = state.2.as_ref() {
+        shown.checks = Some(checks.shown().await);
+    }
+    Ok(shown)
 }
 
 async fn apply(
@@ -743,15 +883,53 @@ pub async fn store_optional_key(
     if trimmed.is_empty() || trimmed.len() > 256 {
         return Err(error(IpcErrorKind::UserFixable));
     }
-    let slot = match key {
-        UiOptionalKey::Dart => SecretKey::DartApiKey,
-        UiOptionalKey::Fred => SecretKey::FredApiKey,
-    };
+    let slot = secret_slot(key);
     state
         .0
         .store_key(slot, SecretValue::new(trimmed.as_bytes().to_vec()))
         .await
         .map_err(|failure| storage(&failure))?;
+    if let Some(checks) = state.2.as_ref() {
+        run_check(checks, key, SecretValue::new(trimmed.as_bytes().to_vec())).await;
+    }
+    load_news(state, directory).await
+}
+
+const fn secret_slot(key: UiOptionalKey) -> SecretKey {
+    match key {
+        UiOptionalKey::Dart => SecretKey::DartApiKey,
+        UiOptionalKey::Fred => SecretKey::FredApiKey,
+    }
+}
+
+async fn run_check(checks: &KeyChecks, key: UiOptionalKey, value: SecretValue) {
+    let outcome = checks.probe.check(secret_slot(key), value).await;
+    checks
+        .record(
+            key,
+            Some(KeyCheckRecord {
+                outcome,
+                checked_at: checks.probe.now(),
+            }),
+        )
+        .await;
+}
+
+pub async fn recheck_optional_key(
+    state: &NewsSettingsIpcState,
+    directory: &InstrumentDirectory,
+    key: UiOptionalKey,
+) -> Result<UiNewsSettings, IpcError> {
+    let checks = state.2.as_ref().ok_or(error(IpcErrorKind::NoData))?;
+    let stored = state
+        .0
+        .stored_key(secret_slot(key))
+        .await
+        .map_err(|failure| storage(&failure))?;
+    match stored {
+        Some(value) => run_check(checks, key, value).await,
+        None => checks.record(key, None).await,
+    }
     load_news(state, directory).await
 }
 
@@ -894,6 +1072,16 @@ pub async fn set_optional_key<R: Runtime>(
 ) -> Result<UiNewsSettings, IpcError> {
     let (state, directory) = managed(&app)?;
     store_optional_key(&state, &directory, request.key, &request.secret).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn check_optional_key<R: Runtime>(
+    app: AppHandle<R>,
+    request: CheckOptionalKeyRequest,
+) -> Result<UiNewsSettings, IpcError> {
+    let (state, directory) = managed(&app)?;
+    recheck_optional_key(&state, &directory, request.key).await
 }
 
 #[tauri::command]

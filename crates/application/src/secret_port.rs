@@ -12,6 +12,15 @@ pub enum SecretKey {
     FredApiKey,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyCheckOutcome {
+    Confirmed,
+    KeyRejected,
+    QuotaExceeded,
+    Unreachable,
+    ServiceTrouble,
+}
+
 pub trait SecretStore: Send + Sync {
     fn load(
         &self,
