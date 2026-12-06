@@ -56,8 +56,8 @@
 
 | 검사 | 도는 곳 | 러너 |
 |---|---|---|
-| `ts-deps`, `ds-catalog`, `visual/check`, `ds-style`, `ds-tokens`, `gen-tokens --check`, `contrast`, prettier, `source-tree`, `config-files`, `tsc`, `ds-overflow/typecheck`, eslint 셋, `eslint-violations`, knip, `vitest-check`, `antigravity-hooks/config`, `gen-schema --check`, `test-diff`, `disable-report`, `disable-report-since`, `hooks-installed` | `merge-gate-static` (`just gate-static`) | ubuntu-24.04-arm |
-| clippy(작업 공간 전체), `generated-files`, nextest(macOS 전용 crate) | `merge-gate-macos-rust` (`just check-gate macos-rust`) | macos-15 |
+| `ts-deps`, `ds-catalog`, `visual/check`, `ds-style`, `ds-tokens`, `gen-tokens --check`, `contrast`, prettier, `source-tree`, `config-files`, `tsc`, `ds-overflow/typecheck`, eslint 셋, `eslint-violations`, knip, `vitest-check`, `antigravity-hooks/config`, `gen-schema --check`, `disable-report`, `disable-report-since`, `hooks-installed` | `merge-gate-static` (`just gate-static`) | ubuntu-24.04-arm |
+| clippy(작업 공간 전체), `generated-files`, nextest(macOS 전용 crate), `test-diff`(작업 공간 전체 `nextest list`가 macOS 전용 crate를 빌드한다) | `merge-gate-macos-rust` (`just check-gate macos-rust`) | macos-15 |
 | 앱 Node 테스트 `apps/desktop/tests` (3조각) | `merge-gate-app-1..3` (`just check-gate app k/3`) | macos-15 |
 | `tsc-violations`(대소문자 구분 예제가 macOS 파일 시스템을 전제한다), claude·codex·antigravity 훅 테스트, `harness/ci/tests` | `merge-gate-hooks` (`just check-gate hooks`) | macos-15 |
 | `cargo fmt`, `deny`, `arch-check`, `source-check`, `sql-check`, `sqlcipher`, `migration-check`, `capability-check`, `raw-types`, `disable-check`, `workflow-policy`, `review-records`, `exclusions verify` | `linux-static` (`just linux-check`) | ubuntu-24.04-arm |

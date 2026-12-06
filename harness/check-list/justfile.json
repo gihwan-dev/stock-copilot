@@ -1163,6 +1163,12 @@
           "node harness/ci/slow-tests.mjs ",
           [["call", "quote", ["variable", "base"]]],
           " nextest --macos-only"
+        ],
+        [
+          "\"",
+          [["call", "just_executable"]],
+          "\" test-diff ",
+          [["call", "quote", ["variable", "base"]]]
         ]
       ],
       "dependencies": [
@@ -1222,12 +1228,6 @@
         ["node harness/vitest-check/check.mjs"],
         ["node harness/antigravity-hooks/config.mjs"],
         ["cargo run --locked --quiet --package xtask -- gen-schema --check"],
-        [
-          "\"",
-          [["call", "just_executable"]],
-          "\" test-diff ",
-          [["call", "quote", ["variable", "base"]]]
-        ],
         ["\"", [["call", "just_executable"]], "\" disable-report"],
         [
           "\"",

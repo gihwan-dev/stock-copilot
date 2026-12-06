@@ -176,7 +176,6 @@ gate-static: check-node require-base check-pnpm
     node harness/vitest-check/check.mjs
     node harness/antigravity-hooks/config.mjs
     cargo run --locked --quiet --package xtask -- gen-schema --check
-    "{{just_executable()}}" test-diff {{quote(base)}}
     "{{just_executable()}}" disable-report
     "{{just_executable()}}" disable-report-since {{quote(base)}}
     "{{just_executable()}}" hooks-installed
@@ -186,6 +185,7 @@ gate-macos-rust: check-node require-base check-rust-setup
     "{{just_executable()}}" clippy Cargo.toml
     node harness/generated-files/check.mjs
     node harness/ci/slow-tests.mjs {{quote(base)}} nextest --macos-only
+    "{{just_executable()}}" test-diff {{quote(base)}}
 
 gate-app shard: check-node require-base check-rust-setup
     node harness/ci/slow-tests.mjs {{quote(base)}} node 'apps/desktop/tests/*.test.mjs' "--shard=$1"
