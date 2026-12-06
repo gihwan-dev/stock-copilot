@@ -41,7 +41,7 @@ test("research and signal message catalogs stay free of UX-6 internal jargon", (
   }
 });
 
-test("DashboardResearch renders 3-layer cards and the 7-column candidate comparison table", async () => {
+test("DashboardResearch shows real scores, data-missing rows and macro key states without invented numbers", async () => {
   const research = join(
     desktopRoot,
     "src/features/research/ui/DashboardResearch.tsx",
@@ -54,70 +54,104 @@ test("DashboardResearch renders 3-layer cards and the 7-column candidate compari
     import {mockCommands} from MOCK_IPC_ENTRY;
     import {useDashboardResearch} from ${JSON.stringify(research)};
     window.cleanup = cleanup;
-    window.showCandidates = (candidates) => {
+    window.showTopic = (topic, section) => {
       const plain = {status:"empty",asOf:null,entries:[],sources:[]};
-      mockCommands({getDashboardResearch:()=>({holdings:plain,candidates,economy:plain})});
-      const Report = () => useDashboardResearch(()=>{})("candidates");
+      const all = {holdings:plain,candidates:plain,economy:plain};
+      mockCommands({getDashboardResearch:()=>({...all,[topic]:section})});
+      const Report = () => useDashboardResearch(()=>{})(topic);
       return render(h(QueryClientProvider,{client:createAppQueryClient()},h(Report)));
     };
   `);
   try {
     const w = bundle.open();
-    const view = w.showCandidates({
+    const candidates = w.showTopic("candidates", {
       status: "ready",
       asOf: "2026-12-06T09:00:00+09:00",
-      entries: [
-        {
-          symbol: "000660",
-          displayName: "SK하이닉스",
-          detail: "available",
-          body: "수익성과 수급 흐름이 양호해요 [1].",
-        },
-      ],
-      sources: [
-        {
-          title: "일별 시세 집계",
-          url: null,
-          observedAt: "2026-12-06T09:00:00+09:00",
-        },
-      ],
-      layerCards: [
-        {
-          headline: "우선 검토 1종목 · 보유 대비 후보 비교 완료",
-          badgeLabel: "우선 검토 1종목",
-          tone: "primary",
-          metrics: ["1순위 SK하이닉스(000660) 종합 82.40점"],
-          counterargument:
-            "단기 수급 쏠림 뒤 평균 회귀 가능성을 함께 점검하세요.",
-          revisitTrigger: "매수 조건 6개 충족 및 주문 제안 생성 시 재검토",
-        },
-      ],
+      entries: [],
+      sources: [],
       comparisonRows: [
         {
           symbol: "000660",
           displayName: "SK하이닉스",
           role: "candidate",
           detail: "available",
-          totalScore: "82.40",
-          percentileRank: "91.0",
-          qualityScore: "85.00",
-          valueScore: "78.00",
-          growthScore: "80.00",
-          momentumScore: "88.00",
-          tier: "priorityReview",
-          swapHint: "considerSwap",
-          cautionSummary: null,
+          data: "scored",
+          scores: {
+            totalScore: "82.4",
+            percentileRank: "91",
+            qualityScore: "85",
+            valueScore: "78",
+            growthScore: "80",
+            momentumScore: "88",
+            tier: "priorityReview",
+            swapHint: "considerSwap",
+            caution: "shortTermOverheated",
+            fiscalYear: "2025",
+          },
+        },
+        {
+          symbol: "005930",
+          displayName: "삼성전자",
+          role: "held",
+          detail: "available",
+          data: "keyMissing",
+          scores: null,
         },
       ],
     });
+    assert.ok(await candidates.findByText("82.4", { exact: true }));
+    assert.ok(candidates.getByText("지금 우선 검토", { exact: true }));
+    assert.ok(candidates.getByText("단기 급등 과열", { exact: true }));
+    assert.ok(candidates.getByText("데이터 없음", { exact: true }));
     assert.ok(
-      await view.findByText("우선 검토 1종목 · 보유 대비 후보 비교 완료", {
+      candidates.getByText("DART 키가 없어 재무를 읽지 못했어요", {
         exact: true,
       }),
     );
-    assert.ok(view.getByText("종합점수", { exact: true }));
-    assert.ok(view.getByText("지금 우선 검토", { exact: true }));
-    assert.ok(view.getByText("약세 보유 대비 +15점 우위", { exact: true }));
+    w.cleanup();
+    const economy = w.showTopic("economy", {
+      status: "ready",
+      asOf: "2026-12-06T09:00:00+09:00",
+      entries: [],
+      sources: [],
+      notices: ["aiSummaryWithheld"],
+      layerCards: [
+        { status: "macroKeyMissing", heldCount: 2, factors: [], metrics: [] },
+      ],
+    });
+    assert.ok(await economy.findByText("거시 자료 없음", { exact: true }));
+    assert.equal(economy.queryByText("거시 중립", { exact: true }), null);
+    assert.ok(
+      economy.getByText(
+        "AI 요약이 확인된 수치와 맞지 않아 이번에는 보여 드리지 않아요. 아래 수치와 근거 자료를 직접 확인해 주세요.",
+        { exact: true },
+      ),
+    );
+    w.cleanup();
+    const ready = w.showTopic("economy", {
+      status: "ready",
+      asOf: "2026-12-06T09:00:00+09:00",
+      entries: [],
+      sources: [],
+      layerCards: [
+        {
+          status: "macroHeadwind",
+          heldCount: 2,
+          factors: [
+            {
+              kind: "longRate",
+              latest: "4.60",
+              zScore: "1.23",
+              asOf: "2026-12-04",
+            },
+          ],
+          metrics: [],
+        },
+      ],
+    });
+    assert.ok(await ready.findByText("거시 역풍", { exact: true }));
+    assert.ok(ready.getByText("미 국채 10년 금리(%)", { exact: true }));
+    assert.ok(ready.getByText("4.60", { exact: true }));
     w.cleanup();
   } finally {
     bundle.close();
@@ -171,18 +205,16 @@ test("SignalCards renders near-threshold watch cards with counterargument first 
             "index_outperformance",
             "no_risk_disclosure",
           ],
-          metCount: "5",
+          metCount: 5,
           shortfallPct: "1.8%",
           stopLine: null,
           stopMarginPct: null,
           cappedProbability: "70",
           capFlag: "capped_seventy",
           deltaVsBasePp: "+42%p",
-          naturalHitsPerHundred: "70",
+          naturalHitsPerHundred: 70,
           sampleReadiness: "mature",
-          headlineSummary: "매수 기준 6개 중 5개 충족 · 기준선 근접",
-          counterargumentFirst:
-            "아직 매수 신호가 아니에요. 돌파 직전 추격 매수는 되돌림 위험이 커요.",
+          aiCounterargument: null,
         },
       ],
     });
@@ -190,6 +222,13 @@ test("SignalCards renders near-threshold watch cards with counterargument first 
       await view.findByText("기준선 근접 — 주의 먼저 확인", { exact: true }),
     );
     assert.ok(view.getByText("성급한 매매 전 먼저 확인할 점", { exact: true }));
+    assert.ok(view.getByText("매수 기준 6개 중", { exact: true }));
+    assert.ok(
+      view.getByText(
+        "아직 매수 신호가 아니에요. 돌파 직전 추격 매수는 거래량 급증 뒤 단기 되돌림 위험이 커요.",
+        { exact: true },
+      ),
+    );
     assert.ok(
       view.getByText("과신 방지를 위해 70% 상한으로 표시해요", {
         exact: true,

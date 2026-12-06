@@ -13,7 +13,7 @@ import type {
   SignalWatchStateView,
 } from "../../../shared/ipc";
 import type { FreeText, UiText } from "../../../shared/lib";
-import { signalText } from "../messages";
+import { signalText, type SignalMessageKey } from "../messages";
 
 const watchStateBadge = (
   state: SignalWatchStateView,
@@ -43,6 +43,68 @@ const readinessLabel = (stage: SampleReadinessView): UiText => {
       return signalText("sampleMature", "ko");
   }
 };
+
+const heldHeadlineKeys = {
+  near_threshold: "heldNearHeadline",
+  market_closed_standby: "heldStandbyHeadline",
+  signal_active: "heldActiveHeadline",
+  watch_neutral: "heldNeutralHeadline",
+} as const satisfies Record<SignalWatchStateView, SignalMessageKey>;
+
+const heldCounterKeys = {
+  near_threshold: "heldNearCounter",
+  market_closed_standby: "heldStandbyCounter",
+  signal_active: "heldActiveCounter",
+  watch_neutral: "heldNeutralCounter",
+} as const satisfies Record<SignalWatchStateView, SignalMessageKey>;
+
+const unheldCounterKeys = {
+  near_threshold: "unheldNearCounter",
+  market_closed_standby: "unheldStandbyCounter",
+  signal_active: "unheldActiveCounter",
+  watch_neutral: "unheldNeutralCounter",
+} as const satisfies Record<SignalWatchStateView, SignalMessageKey>;
+
+const heldHeadline = (card: SignalWatchCardView): UiText =>
+  signalText(
+    card.stopLine === undefined
+      ? "heldNoStopHeadline"
+      : heldHeadlineKeys[card.watchState],
+    "ko",
+  );
+
+const fallbackCounter = (card: SignalWatchCardView): UiText => {
+  if (card.direction === "buy")
+    return signalText(unheldCounterKeys[card.watchState], "ko");
+  return signalText(
+    card.stopLine === undefined
+      ? "heldNoStopCounter"
+      : heldCounterKeys[card.watchState],
+    "ko",
+  );
+};
+
+const WatchHeadline = (props: {
+  readonly card: SignalWatchCardView;
+}): ReactElement =>
+  props.card.direction === "sell" ? (
+    <Text variant="body">{heldHeadline(props.card)}</Text>
+  ) : (
+    <Inline gap="space-1" align="center">
+      <Text variant="body">{signalText("buyMetPrefix", "ko")}</Text>
+      <DataText value={props.card.metCount} variant="emphasis" />
+      <Text variant="body">{signalText("buyMetSuffix", "ko")}</Text>
+    </Inline>
+  );
+
+const CounterText = (props: {
+  readonly card: SignalWatchCardView;
+}): ReactElement =>
+  props.card.aiCounterargument === undefined ? (
+    <Text variant="body-sm">{fallbackCounter(props.card)}</Text>
+  ) : (
+    <DataText value={props.card.aiCounterargument} />
+  );
 
 const MetricPair = (props: {
   readonly label: UiText;
@@ -135,7 +197,7 @@ export const WatchSignalCard = (props: {
       <Text variant="label" tone="ink-muted">
         {signalText("counterFirstTitle", "ko")}
       </Text>
-      <DataText value={props.card.counterargumentFirst} />
+      <CounterText card={props.card} />
     </Stack>
   );
   return (
@@ -151,7 +213,7 @@ export const WatchSignalCard = (props: {
         <DataText value={props.card.ticker} variant="code" />
       </Inline>
       {props.card.watchState === "near_threshold" ? counterBlock : []}
-      <DataText value={props.card.headlineSummary} />
+      <WatchHeadline card={props.card} />
       <WatchMetricsRow card={props.card} />
       <WatchProbabilityBlock card={props.card} />
       {props.card.watchState === "near_threshold" ? (

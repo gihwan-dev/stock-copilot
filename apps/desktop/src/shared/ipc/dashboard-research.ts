@@ -11,63 +11,16 @@ import {
 import { commands } from "./bindings";
 import { settleCall } from "./call";
 import { settleWithSchema, wireOutcome, type IpcFailure } from "./schema";
+import {
+  comparisonRow,
+  layerCard,
+  type QuantComparisonRowView,
+  type ResearchLayerCardView,
+} from "./dashboard-research-rows";
 import { wireTimestamp } from "./wire-values";
 
-type QuantRoleView = "held" | "candidate";
-export type ReviewTierView =
-  "priorityReview" | "watchPending" | "cautionNeeded";
-type SwapHintView = "considerSwap" | "none";
-export type LayerBadgeToneView = "primary" | "neutral" | "alert";
-
-export type QuantComparisonRowView = {
-  readonly symbol: EntityId;
-  readonly displayName: FreeText;
-  readonly role: QuantRoleView;
-  readonly detail: "available" | "unavailable";
-  readonly totalScore: FreeText;
-  readonly percentileRank: FreeText;
-  readonly qualityScore: FreeText;
-  readonly valueScore: FreeText;
-  readonly growthScore: FreeText;
-  readonly momentumScore: FreeText;
-  readonly tier: ReviewTierView;
-  readonly swapHint: SwapHintView;
-  readonly cautionSummary: FreeText | null;
-};
-
-export type ResearchLayerCardView = {
-  readonly headline: FreeText;
-  readonly badgeLabel: FreeText;
-  readonly tone: LayerBadgeToneView;
-  readonly metrics: readonly FreeText[];
-  readonly counterargument: FreeText;
-  readonly revisitTrigger: FreeText;
-};
-
-const comparisonRow = z.object({
-  symbol: chatIdSchema,
-  displayName: freeTextSchema,
-  role: z.enum(["held", "candidate"]),
-  detail: z.enum(["available", "unavailable"]).default("unavailable"),
-  totalScore: freeTextSchema,
-  percentileRank: freeTextSchema,
-  qualityScore: freeTextSchema,
-  valueScore: freeTextSchema,
-  growthScore: freeTextSchema,
-  momentumScore: freeTextSchema,
-  tier: z.enum(["priorityReview", "watchPending", "cautionNeeded"]),
-  swapHint: z.enum(["considerSwap", "none"]).default("none"),
-  cautionSummary: freeTextSchema.nullable().default(null),
-});
-
-const layerCard = z.object({
-  headline: freeTextSchema,
-  badgeLabel: freeTextSchema,
-  tone: z.enum(["primary", "neutral", "alert"]),
-  metrics: z.array(freeTextSchema).default([]),
-  counterargument: freeTextSchema,
-  revisitTrigger: freeTextSchema,
-});
+export type ResearchNoticeView =
+  "krWarningsUnread" | "usWarningsUnread" | "aiSummaryWithheld";
 
 const source = z.object({
   title: freeTextSchema,
@@ -84,7 +37,9 @@ const source = z.object({
 const rawSection = z.object({
   status: z.enum(["ready", "empty", "failed", "refreshing"]),
   notices: z
-    .array(z.enum(["krWarningsUnread", "usWarningsUnread"]))
+    .array(
+      z.enum(["krWarningsUnread", "usWarningsUnread", "aiSummaryWithheld"]),
+    )
     .default([]),
   asOf: wireTimestamp.nullable(),
   entries: z.array(
@@ -128,7 +83,7 @@ export type ResearchEntryView = {
 
 export type ResearchSection = {
   readonly status: "ready" | "empty" | "failed" | "refreshing";
-  readonly notices: readonly ("krWarningsUnread" | "usWarningsUnread")[];
+  readonly notices: readonly ResearchNoticeView[];
   readonly asOf: z.infer<typeof wireTimestamp> | null;
   readonly entries: readonly ResearchEntryView[];
   readonly sources: readonly ResearchSource[];

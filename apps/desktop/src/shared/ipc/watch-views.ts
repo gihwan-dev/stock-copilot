@@ -40,6 +40,5 @@ export type SignalWatchCardView = {
   readonly naturalHitsPerHundred: ChartDecimal | undefined;
   readonly naturalHitsLabel: FreeText | undefined;
   readonly sampleReadiness: SampleReadinessView;
-  readonly headlineSummary: FreeText;
-  readonly counterargumentFirst: FreeText;
+  readonly aiCounterargument: FreeText | undefined;
 };

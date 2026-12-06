@@ -26,6 +26,7 @@ use crate::estimate_flow::{CalendarDays, task_calendars, trade_tax};
 use crate::holdings_link::InstrumentDirectory;
 
 mod rule_data;
+pub(crate) use rule_data::benchmark_symbol;
 pub use rule_data::{RuleSources, StoredRuleSources};
 
 #[cfg(test)]

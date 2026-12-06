@@ -19,9 +19,9 @@ import type { EntityId, ExternalUrl } from "../../../shared/lib";
 import { focusResearchSection } from "../../../shared/platform";
 import {
   ComparisonTable,
-  LayerCards,
   ResearchInstrumentAction,
 } from "./DeterministicPanels";
+import { LayerCards } from "./LayerCards";
 import { ReportBody } from "./ReportBody";
 import { Sources, type ListState } from "./Sources";
 import { researchText } from "../messages";

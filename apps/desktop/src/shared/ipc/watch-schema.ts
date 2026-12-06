@@ -25,7 +25,11 @@ export const buyConditionEnum = z.enum([
 export const watchDecimal = z
   .unknown()
   .transform((value, context): ChartDecimal => {
-    const parsed = parseChartDecimal(value);
+    const parsed = parseChartDecimal(
+      typeof value === "number" && Number.isSafeInteger(value)
+        ? String(value)
+        : value,
+    );
     if (parsed.kind === "ok") return parsed.value;
     context.addIssue({ code: "custom", message: "decimal" });
     return z.NEVER;
@@ -117,8 +121,7 @@ export const watchCardSchema = z
     deltaVsBasePp: optionalFreeText,
     naturalHitsPerHundred: optionalWatchDecimal,
     sampleReadiness: z.enum(["cold", "warming", "mature"]),
-    headlineSummary: freeTextSchema,
-    counterargumentFirst: freeTextSchema,
+    aiCounterargument: optionalFreeText,
   })
   .transform((raw): SignalWatchCardView => ({
     id: raw.symbol.id,
@@ -142,6 +145,5 @@ export const watchCardSchema = z
     naturalHitsPerHundred: raw.naturalHitsPerHundred,
     naturalHitsLabel: toNaturalHitsLabel(raw.naturalHitsPerHundred),
     sampleReadiness: raw.sampleReadiness,
-    headlineSummary: raw.headlineSummary,
-    counterargumentFirst: raw.counterargumentFirst,
+    aiCounterargument: raw.aiCounterargument,
   }));

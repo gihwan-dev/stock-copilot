@@ -3,16 +3,17 @@ import {
   Badge,
   Button,
   DataText,
-  Disclosure,
   Inline,
   Stack,
   Table,
   Text,
 } from "../../../shared/ds";
 import type {
+  CautionCodeView,
+  ComparisonDataView,
   LayerBadgeToneView,
   QuantComparisonRowView,
-  ResearchLayerCardView,
+  QuantScoresView,
   ReviewTierView,
 } from "../../../shared/ipc";
 import type { EntityId, UiText } from "../../../shared/lib";
@@ -40,16 +41,31 @@ export const ResearchInstrumentAction = (props: {
   </Button>
 );
 
-const layerBadgeText = (tone: LayerBadgeToneView): UiText => {
-  switch (tone) {
-    case "primary":
-      return researchText.layerPrimaryBadge;
-    case "neutral":
-      return researchText.layerNeutralBadge;
-    case "alert":
-      return researchText.layerAlertBadge;
-  }
-};
+const cautionLabels = {
+  insufficientData: researchText.cautionInsufficientData,
+  marketWarning: researchText.cautionMarketWarning,
+  lowLiquidity: researchText.cautionLowLiquidity,
+  financialDistress: researchText.cautionFinancialDistress,
+  creditOverheat: researchText.cautionCreditOverheat,
+  excessiveDilution: researchText.cautionExcessiveDilution,
+  earningsIllusion: researchText.cautionEarningsIllusion,
+  weakQuality: researchText.cautionWeakQuality,
+  operatingCashLoss: researchText.cautionOperatingCashLoss,
+  overvalued: researchText.cautionOvervalued,
+  shortTermOverheated: researchText.cautionShortTermOverheated,
+  highCreditOrShort: researchText.cautionHighCreditOrShort,
+  dilutionWarning: researchText.cautionDilutionWarning,
+  brokenTrend: researchText.cautionBrokenTrend,
+} as const satisfies Record<CautionCodeView, UiText>;
+
+const missingDataLabels = {
+  scored: researchText.dataFetchFailed,
+  fetchFailed: researchText.dataFetchFailed,
+  keyMissing: researchText.dataKeyMissing,
+  noFinancials: researchText.dataNoFinancials,
+  notCollected: researchText.dataNotCollected,
+  shortHistory: researchText.dataShortHistory,
+} as const satisfies Record<ComparisonDataView, UiText>;
 
 const tierBadgeProps = (
   tier: ReviewTierView,
@@ -64,120 +80,120 @@ const tierBadgeProps = (
   }
 };
 
-export const LayerCards = (props: {
-  readonly cards: readonly ResearchLayerCardView[];
-}): ReactElement => (
-  <Stack gap="space-2">
-    {props.cards.map((card) => (
-      <Stack key={card.headline} gap="space-2">
-        <Inline gap="space-2" align="center" wrap="wrap">
-          <Badge tone={card.tone}>{layerBadgeText(card.tone)}</Badge>
-          {card.badgeLabel.length === 0 ? (
-            []
-          ) : (
-            <DataText value={card.badgeLabel} />
-          )}
-          <DataText value={card.headline} variant="emphasis" />
-        </Inline>
-        {card.metrics.length === 0 ? (
-          []
-        ) : (
-          <Stack gap="space-1">
-            {card.metrics.map((metric) => (
-              <DataText key={metric} value={metric} />
-            ))}
-          </Stack>
-        )}
-        <Disclosure title={researchText.layerDetailsToggle}>
-          <Stack gap="space-2">
-            <Stack gap="space-1">
-              <Text variant="label" tone="ink-muted">
-                {researchText.counterScenarioLabel}
-              </Text>
-              <DataText value={card.counterargument} />
-            </Stack>
-            <Stack gap="space-1">
-              <Text variant="label" tone="ink-muted">
-                {researchText.revisitTriggerLabel}
-              </Text>
-              <DataText value={card.revisitTrigger} />
-            </Stack>
-          </Stack>
-        </Disclosure>
-      </Stack>
-    ))}
-  </Stack>
-);
-
-const ComparisonReviewCell = (props: {
-  readonly row: QuantComparisonRowView;
+const ScoredReviewCell = (props: {
+  readonly scores: QuantScoresView;
 }): ReactElement => {
-  const tierInfo = tierBadgeProps(props.row.tier);
+  const tierInfo = tierBadgeProps(props.scores.tier);
   return (
     <Stack gap="space-1">
       <Inline gap="space-1" align="center" wrap="wrap">
         <Badge tone={tierInfo.tone}>{tierInfo.label}</Badge>
-        {props.row.swapHint === "considerSwap" ? (
+        {props.scores.swapHint === "considerSwap" ? (
           <Badge tone="primary">{researchText.swapHintBadge}</Badge>
         ) : (
           []
         )}
       </Inline>
-      {props.row.cautionSummary === null ? (
+      {props.scores.caution === null ? (
         []
       ) : (
-        <DataText value={props.row.cautionSummary} />
+        <Text variant="body-sm">{cautionLabels[props.scores.caution]}</Text>
       )}
+      <Inline gap="space-1" align="center">
+        <Text variant="caption" tone="ink-muted">
+          {researchText.fiscalYearPrefix}
+        </Text>
+        <DataText value={props.scores.fiscalYear} variant="caption" />
+        <Text variant="caption" tone="ink-muted">
+          {researchText.fiscalYearSuffix}
+        </Text>
+      </Inline>
     </Stack>
   );
 };
+
+const RowHeader = (props: {
+  readonly row: QuantComparisonRowView;
+  readonly open: (symbol: EntityId) => void;
+}): ReactElement => (
+  <TableRowHeader>
+    <Stack gap="space-1">
+      <Inline gap="space-1" align="center" wrap="wrap">
+        <Badge tone={props.row.role === "held" ? "neutral" : "primary"}>
+          {props.row.role === "held"
+            ? researchText.roleHeld
+            : researchText.roleCandidate}
+        </Badge>
+        <DataText value={props.row.displayName} variant="emphasis" />
+        <DataText value={props.row.symbol} variant="code" />
+      </Inline>
+      {props.row.detail === "available" ? (
+        <Inline gap="space-1" align="center">
+          <ResearchInstrumentAction
+            symbol={props.row.symbol}
+            open={props.open}
+          />
+        </Inline>
+      ) : (
+        []
+      )}
+    </Stack>
+  </TableRowHeader>
+);
+
+const ScoredCells = (props: {
+  readonly scores: QuantScoresView;
+}): ReactElement => (
+  <>
+    <TableCell align="end">
+      <DataText value={props.scores.totalScore} variant="emphasis" />
+    </TableCell>
+    <TableCell align="end">
+      <DataText value={props.scores.qualityScore} />
+    </TableCell>
+    <TableCell align="end">
+      <DataText value={props.scores.valueScore} />
+    </TableCell>
+    <TableCell align="end">
+      <DataText value={props.scores.growthScore} />
+    </TableCell>
+    <TableCell align="end">
+      <DataText value={props.scores.momentumScore} />
+    </TableCell>
+    <TableCell>
+      <ScoredReviewCell scores={props.scores} />
+    </TableCell>
+  </>
+);
+
+const MissingCells = (props: {
+  readonly data: ComparisonDataView;
+}): ReactElement => (
+  <>
+    <TableCell align="end">{researchText.noData}</TableCell>
+    <TableCell align="end" />
+    <TableCell align="end" />
+    <TableCell align="end" />
+    <TableCell align="end" />
+    <TableCell>
+      <Text variant="body-sm" tone="ink-muted">
+        {missingDataLabels[props.data]}
+      </Text>
+    </TableCell>
+  </>
+);
 
 const ComparisonRowItem = (props: {
   readonly row: QuantComparisonRowView;
   readonly open: (symbol: EntityId) => void;
 }): ReactElement => (
   <TableRow>
-    <TableRowHeader>
-      <Stack gap="space-1">
-        <Inline gap="space-1" align="center" wrap="wrap">
-          <Badge tone={props.row.role === "held" ? "neutral" : "primary"}>
-            {props.row.role === "held"
-              ? researchText.roleHeld
-              : researchText.roleCandidate}
-          </Badge>
-          <DataText value={props.row.displayName} variant="emphasis" />
-          <DataText value={props.row.symbol} variant="code" />
-        </Inline>
-        {props.row.detail === "available" ? (
-          <Inline gap="space-1" align="center">
-            <ResearchInstrumentAction
-              symbol={props.row.symbol}
-              open={props.open}
-            />
-          </Inline>
-        ) : (
-          []
-        )}
-      </Stack>
-    </TableRowHeader>
-    <TableCell align="end">
-      <DataText value={props.row.totalScore} variant="emphasis" />
-    </TableCell>
-    <TableCell align="end">
-      <DataText value={props.row.qualityScore} />
-    </TableCell>
-    <TableCell align="end">
-      <DataText value={props.row.valueScore} />
-    </TableCell>
-    <TableCell align="end">
-      <DataText value={props.row.growthScore} />
-    </TableCell>
-    <TableCell align="end">
-      <DataText value={props.row.momentumScore} />
-    </TableCell>
-    <TableCell>
-      <ComparisonReviewCell row={props.row} />
-    </TableCell>
+    <RowHeader row={props.row} open={props.open} />
+    {props.row.scores === null ? (
+      <MissingCells data={props.row.data} />
+    ) : (
+      <ScoredCells scores={props.row.scores} />
+    )}
   </TableRow>
 );
 

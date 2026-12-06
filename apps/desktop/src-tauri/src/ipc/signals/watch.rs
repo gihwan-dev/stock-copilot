@@ -4,7 +4,7 @@ use std::sync::{OnceLock, RwLock};
 use application::ScorecardView;
 use domain::{
     Amount, AmountInput, BuyRuleInputs, Candle, ConditionOutcome, GaugeCapFlag, HeldWatchInputs,
-    HysteresisLatch, InstrumentId, JudgedSampleCount, MarketTradingStatus, Price,
+    HysteresisLatch, InstrumentId, JudgedSampleCount, KnownMarket, MarketTradingStatus, Price,
     SampleReadinessStage, ShortfallMeasurement, Symbol, Timestamp, TrailingStopOutcome,
     ValuedHolding, WatchCardState, assess_buy_rule, assess_trailing_stop,
     build_probability_gauge_facts, classify_sample_readiness, estimated_entry,
@@ -116,10 +116,8 @@ pub struct UiSignalWatchCard {
     pub natural_hits_per_hundred: Option<u8>,
     #[serde(rename = "sampleReadiness")]
     pub sample_readiness: UiSampleReadiness,
-    #[serde(rename = "headlineSummary")]
-    pub headline_summary: String,
-    #[serde(rename = "counterargumentFirst")]
-    pub counterargument_first: String,
+    #[serde(rename = "aiCounterargument")]
+    pub ai_counterargument: Option<String>,
 }
 
 const fn map_watch_state(state: WatchCardState) -> UiWatchState {
@@ -213,35 +211,10 @@ fn extract_probability_display(records: &[SubmissionRecord]) -> ProbabilityDispl
     }
 }
 
-fn held_copy_for(ui_state: UiWatchState, margin_str: &str) -> (String, String) {
-    match ui_state {
-        UiWatchState::NearThreshold => (
-            format!("추적 손절선까지 {margin_str}% 남았어요"),
-            String::from(
-                "손절선에 가까워졌지만 아직 이탈 전이에요. 장중 일시 흔들림에 성급히 매도하면 반등 구간을 놓칠 수 있어요.",
-            ),
-        ),
-        UiWatchState::MarketClosedStandby => (
-            format!("장 마감 대기 · 직전 종가 기준 손절선 여유 {margin_str}%"),
-            String::from("장이 열리면 실시간 체결가로 손절선 이탈 여부를 다시 확인해요."),
-        ),
-        UiWatchState::SignalActive => (
-            String::from("추적 손절선을 하회했어요"),
-            String::from("일시적 급락 뒤 되돌림 가능성도 함께 점검해 주세요."),
-        ),
-        UiWatchState::WatchNeutral => (
-            format!("보유 추세 유지 중 · 손절선 여유 {margin_str}%"),
-            String::from("변동성 확대 시 손절선 간격이 빠르게 줄어들 수 있어요."),
-        ),
-    }
-}
-
 struct HeldWatchCheck {
     watch_state: UiWatchState,
     stop_line: Option<UiMoney>,
     margin_pct: Option<String>,
-    headline: String,
-    counter: String,
 }
 
 struct HeldInputArgs<'a> {
@@ -281,14 +254,10 @@ fn check_held_watch(args: &HeldInputArgs<'_>, held: &[ValuedHolding]) -> HeldWat
         {
             store_latch(args.instrument_id.clone(), transition.next_latch());
             let margin_str = margin.as_decimal().normalize().to_string();
-            let ui_state = map_watch_state(transition.state());
-            let (headline, counter) = held_copy_for(ui_state, &margin_str);
             return HeldWatchCheck {
-                watch_state: ui_state,
+                watch_state: map_watch_state(transition.state()),
                 stop_line: ui_money(&line.as_money()),
                 margin_pct: Some(margin_str),
-                headline,
-                counter,
             };
         }
     }
@@ -301,31 +270,6 @@ fn check_held_watch(args: &HeldInputArgs<'_>, held: &[ValuedHolding]) -> HeldWat
         watch_state: fallback_state,
         stop_line: None,
         margin_pct: None,
-        headline: String::from("보유 포지션과 가격 추이를 상시 점검하고 있어요"),
-        counter: String::from("충분한 일봉 이력이 모이면 변동성 기반 추적 손절선을 함께 표시해요."),
-    }
-}
-
-fn unheld_copy_for(ui_state: UiWatchState, met_cnt: u8) -> (String, String) {
-    match ui_state {
-        UiWatchState::NearThreshold => (
-            format!("매수 기준 6개 중 {met_cnt}개 충족 · 기준선 근접"),
-            String::from(
-                "아직 매수 신호가 아니에요. 돌파 직전 추격 매수는 거래량 급증 뒤 단기 되돌림 위험이 커요.",
-            ),
-        ),
-        UiWatchState::MarketClosedStandby => (
-            format!("장 마감 대기 · 직전 종가 기준 6개 중 {met_cnt}개 충족"),
-            String::from("장이 열리면 시초가 갭과 거래량을 반영해 다시 판정해요."),
-        ),
-        UiWatchState::SignalActive => (
-            String::from("매수 규칙 6개 조건을 모두 충족했어요"),
-            String::from("돌파 직후 시장 전반 조정 시 추세가 무효화될 수 있어요."),
-        ),
-        UiWatchState::WatchNeutral => (
-            format!("관찰 중 · 매수 기준 6개 중 {met_cnt}개 충족"),
-            String::from("나머지 추세·수급 조건이 갖춰질 때까지 기다리는 구간이에요."),
-        ),
     }
 }
 
@@ -334,21 +278,24 @@ struct UnheldWatchCheck {
     met_conditions: Vec<UiBuyCondition>,
     met_count: u8,
     shortfall_pct: Option<String>,
-    headline: String,
-    counter: String,
 }
 
-fn check_unheld_watch(
-    instrument_id: &InstrumentId,
+struct UnheldInputArgs<'a> {
+    instrument_id: &'a InstrumentId,
     market: UiMarketState,
-    candles: &[Candle],
+    candles: &'a [Candle],
+    benchmark: &'a [Candle],
     now: Timestamp,
-) -> UnheldWatchCheck {
+}
+
+fn check_unheld_watch(args: &UnheldInputArgs<'_>) -> UnheldWatchCheck {
+    let instrument_id = args.instrument_id;
     let prior = read_latch(instrument_id);
-    let status = trading_status_of(market);
+    let status = trading_status_of(args.market);
+    let now = args.now;
     let inputs = BuyRuleInputs {
-        bars: candles,
-        benchmark: candles,
+        bars: args.candles,
+        benchmark: args.benchmark,
         disclosures: &[],
         judged_at: now,
     };
@@ -369,20 +316,17 @@ fn check_unheld_watch(
         }
         Some(ShortfallMeasurement::DiscreteUnmet) | None => None,
     };
-    let ui_state = map_watch_state(transition.state());
-    let (headline, counter) = unheld_copy_for(ui_state, met_cnt);
     UnheldWatchCheck {
-        watch_state: ui_state,
+        watch_state: map_watch_state(transition.state()),
         met_conditions: met,
         met_count: met_cnt,
         shortfall_pct: shortfall_str,
-        headline,
-        counter,
     }
 }
 
 struct WatchContext<'a> {
     prices: Option<&'a BTreeMap<Symbol, Price>>,
+    benchmarks: &'a MarketBenchmarks,
     held: &'a [ValuedHolding],
     readiness: UiSampleReadiness,
     now: Timestamp,
@@ -414,8 +358,7 @@ fn assemble_held_card(
         delta_vs_base_pp: prob_disp.delta_pp,
         natural_hits_per_hundred: prob_disp.hits,
         sample_readiness: readiness,
-        headline_summary: checked.headline,
-        counterargument_first: prob_disp.counterargument.unwrap_or(checked.counter),
+        ai_counterargument: prob_disp.counterargument,
     }
 }
 
@@ -445,8 +388,7 @@ fn assemble_unheld_card(
         delta_vs_base_pp: prob_disp.delta_pp,
         natural_hits_per_hundred: prob_disp.hits,
         sample_readiness: readiness,
-        headline_summary: checked.headline,
-        counterargument_first: prob_disp.counterargument.unwrap_or(checked.counter),
+        ai_counterargument: prob_disp.counterargument,
     }
 }
 
@@ -490,7 +432,13 @@ async fn build_single_watch_card(
             ))
         }
         UiInstrumentOrigin::Watchlist => {
-            let checked = check_unheld_watch(&inst_id, mkt, &candles, ctx.now);
+            let checked = check_unheld_watch(&UnheldInputArgs {
+                instrument_id: &inst_id,
+                market: mkt,
+                candles: &candles,
+                benchmark: ctx.benchmarks.of(row.entry.market),
+                now: ctx.now,
+            });
             Some(assemble_unheld_card(
                 row,
                 mkt,
@@ -500,6 +448,61 @@ async fn build_single_watch_card(
             ))
         }
     }
+}
+
+#[derive(Default)]
+struct MarketBenchmarks {
+    kr: Vec<Candle>,
+    us: Vec<Candle>,
+}
+
+impl MarketBenchmarks {
+    fn of(&self, market: KnownMarket) -> &[Candle] {
+        match market {
+            KnownMarket::Kr => &self.kr,
+            KnownMarket::Us => &self.us,
+        }
+    }
+}
+
+async fn benchmark_candles(
+    instruments: &InstrumentsIpcState,
+    directory: &InstrumentDirectory,
+    market: KnownMarket,
+) -> Vec<Candle> {
+    let Ok(symbol) = Symbol::try_new(crate::signal_flow::benchmark_symbol(market)) else {
+        return Vec::new();
+    };
+    let quote = directory
+        .instrument_of(market, &symbol)
+        .and_then(|id| directory.master(&id))
+        .and_then(|master| master.quote_instrument().ok());
+    match quote {
+        Some(found) => recent_daily_candles(instruments, found, RULE_LOOKBACK_DAYS).await,
+        None => Vec::new(),
+    }
+}
+
+async fn market_benchmarks(
+    instruments: &InstrumentsIpcState,
+    directory: &InstrumentDirectory,
+    rows: &[Tracked],
+) -> MarketBenchmarks {
+    let mut found = MarketBenchmarks::default();
+    for market in [KnownMarket::Kr, KnownMarket::Us] {
+        let needed = rows
+            .iter()
+            .any(|row| row.origin == UiInstrumentOrigin::Watchlist && row.entry.market == market);
+        if !needed {
+            continue;
+        }
+        let candles = benchmark_candles(instruments, directory, market).await;
+        match market {
+            KnownMarket::Kr => found.kr = candles,
+            KnownMarket::Us => found.us = candles,
+        }
+    }
+    found
 }
 
 pub(super) async fn build_watch_cards(
@@ -527,12 +530,14 @@ pub(super) async fn build_watch_cards(
         .collect();
     let prices = last_prices(instruments, quote_targets).await;
     let held = current_holdings(screen).await;
+    let benchmarks = market_benchmarks(instruments, directory, &remaining).await;
     let scorecards = state.board.scorecards().await;
     let readiness = map_readiness(classify_sample_readiness(total_judged_samples(
         scorecards.as_ref(),
     )));
     let ctx = WatchContext {
         prices: prices.as_ref(),
+        benchmarks: &benchmarks,
         held: &held,
         readiness,
         now: state.clock.now(),
@@ -545,3 +550,6 @@ pub(super) async fn build_watch_cards(
     }
     out
 }
+
+#[cfg(test)]
+mod watch_tests;

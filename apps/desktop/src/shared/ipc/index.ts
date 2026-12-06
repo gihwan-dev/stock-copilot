@@ -226,13 +226,21 @@ export {
 } from "./instruments-call";
 export {
   getDashboardResearch,
-  type LayerBadgeToneView,
-  type QuantComparisonRowView,
   type ResearchEntryView,
-  type ResearchLayerCardView,
   type ResearchSection,
   type ResearchSource,
-  type ReviewTierView,
 } from "./dashboard-research";
+export type {
+  CautionCodeView,
+  ComparisonDataView,
+  LayerBadgeToneView,
+  LayerStatusView,
+  MacroFactorKindView,
+  MacroFactorView,
+  QuantComparisonRowView,
+  QuantScoresView,
+  ResearchLayerCardView,
+  ReviewTierView,
+} from "./dashboard-research-rows";
 export { readWidgetLayout } from "./settings-schema";
 export { parseInputTicker } from "./input-ticker";

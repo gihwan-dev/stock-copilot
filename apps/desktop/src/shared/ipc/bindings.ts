@@ -956,7 +956,8 @@ export type ResearchEntry_Serialize = {
   detail: ResearchDetail;
 };
 
-export type ResearchNotice = "krWarningsUnread" | "usWarningsUnread";
+export type ResearchNotice =
+  "krWarningsUnread" | "usWarningsUnread" | "aiSummaryWithheld";
 
 export type ResearchSection =
   ResearchSection_Serialize | ResearchSection_Deserialize;
@@ -1540,9 +1541,33 @@ export type UiCauseCertainty = "confirmed" | "candidate";
 export type UiCauseKind =
   "disclosure" | "inquiry" | "ex-dividend" | "news" | "supply" | "market";
 
+export type UiCautionCode =
+  | "insufficientData"
+  | "marketWarning"
+  | "lowLiquidity"
+  | "financialDistress"
+  | "creditOverheat"
+  | "excessiveDilution"
+  | "earningsIllusion"
+  | "weakQuality"
+  | "operatingCashLoss"
+  | "overvalued"
+  | "shortTermOverheated"
+  | "highCreditOrShort"
+  | "dilutionWarning"
+  | "brokenTrend";
+
 export type UiClaimStatus = "confirmed" | "needs-review";
 
 export type UiClaimVerdict = "intact" | "weakened" | "broken" | "unverifiable";
+
+export type UiComparisonData =
+  | "scored"
+  | "keyMissing"
+  | "noFinancials"
+  | "notCollected"
+  | "shortHistory"
+  | "fetchFailed";
 
 export type UiConcentration = "balanced" | "concentrated";
 
@@ -2808,9 +2833,26 @@ export type UiKstTime = {
   minute: number;
 };
 
-export type UiLayerBadgeTone = "primary" | "neutral" | "alert";
+export type UiLayerStatus =
+  | "macroTailwind"
+  | "macroNeutral"
+  | "macroHeadwind"
+  | "macroKeyMissing"
+  | "macroUnavailable"
+  | "disclosureReview"
+  | "noDisclosure";
 
 export type UiLimitSource = "user-setting" | "app-default";
+
+export type UiMacroFactor = {
+  kind: UiMacroFactorKind;
+  latest: string;
+  zScore: string;
+  asOf: string;
+};
+
+export type UiMacroFactorKind =
+  "longRate" | "usdKrw" | "oilPrice" | "volatility";
 
 export type UiManualCancelOutcome = "cancelled" | "not-waiting";
 
@@ -3035,15 +3077,8 @@ export type UiQuantComparisonRow_Deserialize = {
   displayName: string;
   role: UiQuantRole;
   detail: ResearchDetail;
-  totalScore: string;
-  percentileRank: string;
-  qualityScore: string;
-  valueScore: string;
-  growthScore: string;
-  momentumScore: string;
-  tier: UiReviewTier;
-  swapHint: UiSwapHint;
-  cautionSummary?: string | null;
+  data: UiComparisonData;
+  scores?: UiQuantScores_Deserialize | null;
 };
 
 export type UiQuantComparisonRow_Serialize = {
@@ -3051,6 +3086,15 @@ export type UiQuantComparisonRow_Serialize = {
   displayName: string;
   role: UiQuantRole;
   detail: ResearchDetail;
+  data: UiComparisonData;
+  scores: UiQuantScores_Serialize | null;
+};
+
+export type UiQuantRole = "held" | "candidate";
+
+export type UiQuantScores = UiQuantScores_Serialize | UiQuantScores_Deserialize;
+
+export type UiQuantScores_Deserialize = {
   totalScore: string;
   percentileRank: string;
   qualityScore: string;
@@ -3059,18 +3103,28 @@ export type UiQuantComparisonRow_Serialize = {
   momentumScore: string;
   tier: UiReviewTier;
   swapHint: UiSwapHint;
-  cautionSummary: string | null;
+  caution?: UiCautionCode | null;
+  fiscalYear: string;
 };
 
-export type UiQuantRole = "held" | "candidate";
+export type UiQuantScores_Serialize = {
+  totalScore: string;
+  percentileRank: string;
+  qualityScore: string;
+  valueScore: string;
+  growthScore: string;
+  momentumScore: string;
+  tier: UiReviewTier;
+  swapHint: UiSwapHint;
+  caution: UiCautionCode | null;
+  fiscalYear: string;
+};
 
 export type UiResearchLayerCard = {
-  headline: string;
-  badgeLabel: string;
-  tone: UiLayerBadgeTone;
+  status: UiLayerStatus;
+  heldCount: number;
+  factors: UiMacroFactor[];
   metrics: string[];
-  counterargument: string;
-  revisitTrigger: string;
 };
 
 export type UiReviewTier = "priorityReview" | "watchPending" | "cautionNeeded";
@@ -3294,8 +3348,7 @@ export type UiSignalWatchCard_Deserialize = {
   deltaVsBasePp?: string | null;
   naturalHitsPerHundred?: number | null;
   sampleReadiness: UiSampleReadiness;
-  headlineSummary: string;
-  counterargumentFirst: string;
+  aiCounterargument?: string | null;
 };
 
 export type UiSignalWatchCard_Serialize = {
@@ -3316,8 +3369,7 @@ export type UiSignalWatchCard_Serialize = {
   deltaVsBasePp: string | null;
   naturalHitsPerHundred: number | null;
   sampleReadiness: UiSampleReadiness;
-  headlineSummary: string;
-  counterargumentFirst: string;
+  aiCounterargument: string | null;
 };
 
 export type UiSignalsView = UiSignalsView_Serialize | UiSignalsView_Deserialize;
