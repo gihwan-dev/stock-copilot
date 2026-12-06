@@ -1209,6 +1209,8 @@
       ],
       "body": [
         ["\"", [["call", "just_executable"]], "\" clippy Cargo.toml"],
+        ["\"", [["call", "just_executable"]], "\" arch-check"],
+        ["node harness/sqlcipher/check.mjs"],
         ["node harness/generated-files/check.mjs"],
         [
           "node harness/ci/slow-tests.mjs ",

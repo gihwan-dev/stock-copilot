@@ -148,7 +148,9 @@
     "github.event_name == 'push' && needs.diff-mutants-plan.outputs.run_linux == 'yes'",
     "github.event_name == 'push' && needs.diff-mutants-plan.outputs.run_macos == 'yes'",
     "always() && github.event_name == 'push'",
-    "steps.scope.outputs.heavy != 'no'"
+    "steps.scope.outputs.heavy != 'no'",
+    "steps.cache-guard.outputs.allowed == 'yes'",
+    "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'"
   ],
   "commands": [
     "echo '서명 검사 비활성: 기준 checkout에 harness/ci/signatures/from-base.mjs가 없다'",
@@ -185,6 +187,7 @@
     "node harness/ci/diff-mutants-aggregate.mjs",
     "node harness/ci/approval-scope.mjs",
     "node harness/ci/merge-gate-verdict.mjs checked",
+    "node harness/ci/build-cache.mjs guard",
     "node harness/ci/build-cache.mjs restore",
     "node harness/ci/build-cache.mjs prune",
     "node harness/ci/linux/offline.mjs just linux-test-part 1/6",
@@ -194,14 +197,14 @@
     "node harness/ci/linux/offline.mjs just linux-test-part 5/6",
     "node harness/ci/linux/offline.mjs just linux-test-part 6/6",
     "node harness/ci/merge-gate-verdict.mjs verdict ci.yml linux",
-    "just base=\"$BASE\" gate-static",
+    "just base=\"$BASE\" check-gate static",
     "just base=\"$BASE\" check-gate macos-rust",
     "just base=\"$BASE\" check-gate app 1/2",
     "just base=\"$BASE\" check-gate app 2/2",
-    "just base=\"$BASE\" gate-app-linux 1/4",
-    "just base=\"$BASE\" gate-app-linux 2/4",
-    "just base=\"$BASE\" gate-app-linux 3/4",
-    "just base=\"$BASE\" gate-app-linux 4/4",
+    "just base=\"$BASE\" check-gate app-linux 1/4",
+    "just base=\"$BASE\" check-gate app-linux 2/4",
+    "just base=\"$BASE\" check-gate app-linux 3/4",
+    "just base=\"$BASE\" check-gate app-linux 4/4",
     "just base=\"$BASE\" check-gate hooks",
     "node harness/ci/merge-gate-verdict.mjs verdict merge-gate.yml merge-gate"
   ],
@@ -411,9 +414,18 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -423,7 +435,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -587,9 +599,18 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -599,7 +620,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -702,9 +723,18 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -714,7 +744,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -803,9 +833,18 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -815,7 +854,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -904,9 +943,18 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -916,7 +964,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -1005,9 +1053,18 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -1017,7 +1074,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -1106,9 +1163,18 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -1118,7 +1184,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -1207,9 +1273,18 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -1219,7 +1294,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -1344,8 +1419,17 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
+              "if": "steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -1355,6 +1439,7 @@
             },
             {
               "name": "build cache times",
+              "if": "steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -1819,9 +1904,18 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -1831,7 +1925,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -1883,9 +1977,9 @@
               "run": "node harness/ci/branch-checkout.mjs"
             },
             {
-              "name": "just gate-static",
+              "name": "just check-gate static",
               "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "just base=\"$BASE\" gate-static",
+              "run": "just base=\"$BASE\" check-gate static",
               "env": {
                 "BASE": "${{ steps.range.outputs.base }}"
               }
@@ -1948,9 +2042,18 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -1960,7 +2063,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -2077,9 +2180,18 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -2089,7 +2201,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -2206,9 +2318,18 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -2218,7 +2339,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -2335,9 +2456,18 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -2347,7 +2477,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -2399,9 +2529,9 @@
               "run": "node harness/ci/branch-checkout.mjs"
             },
             {
-              "name": "just gate-app-linux",
+              "name": "just check-gate app-linux",
               "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "just base=\"$BASE\" gate-app-linux 1/4",
+              "run": "just base=\"$BASE\" check-gate app-linux 1/4",
               "env": {
                 "BASE": "${{ steps.range.outputs.base }}"
               }
@@ -2464,9 +2594,18 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -2476,7 +2615,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -2528,9 +2667,9 @@
               "run": "node harness/ci/branch-checkout.mjs"
             },
             {
-              "name": "just gate-app-linux",
+              "name": "just check-gate app-linux",
               "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "just base=\"$BASE\" gate-app-linux 2/4",
+              "run": "just base=\"$BASE\" check-gate app-linux 2/4",
               "env": {
                 "BASE": "${{ steps.range.outputs.base }}"
               }
@@ -2593,9 +2732,18 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -2605,7 +2753,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -2657,9 +2805,9 @@
               "run": "node harness/ci/branch-checkout.mjs"
             },
             {
-              "name": "just gate-app-linux",
+              "name": "just check-gate app-linux",
               "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "just base=\"$BASE\" gate-app-linux 3/4",
+              "run": "just base=\"$BASE\" check-gate app-linux 3/4",
               "env": {
                 "BASE": "${{ steps.range.outputs.base }}"
               }
@@ -2722,9 +2870,18 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -2734,7 +2891,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -2786,9 +2943,9 @@
               "run": "node harness/ci/branch-checkout.mjs"
             },
             {
-              "name": "just gate-app-linux",
+              "name": "just check-gate app-linux",
               "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "just base=\"$BASE\" gate-app-linux 4/4",
+              "run": "just base=\"$BASE\" check-gate app-linux 4/4",
               "env": {
                 "BASE": "${{ steps.range.outputs.base }}"
               }
@@ -2851,9 +3008,18 @@
               }
             },
             {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -2863,7 +3029,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.scope.outputs.heavy != 'no'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",

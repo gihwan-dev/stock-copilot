@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   existsSync,
   lstatSync,
   readdirSync,
@@ -11,7 +12,21 @@ import { fileURLToPath } from "node:url";
 
 export const OLD_TIME = new Date("2001-01-01T00:00:00Z");
 
-export const KEY_COMMIT = /-([0-9a-f]{40})$/u;
+export const CACHE_FLAVORS = [
+  "linux-static",
+  "linux-test",
+  "linux-coverage",
+  "macos",
+];
+
+export const KEY_FORMAT = new RegExp(
+  `^(?:${CACHE_FLAVORS.join("|")})-[0-9a-f]{64}-([0-9a-f]{40})$`,
+  "u",
+);
+
+const PAGE_SIZE = 100;
+
+const filled = (value) => typeof value === "string" && value !== "";
 
 export const PRUNED_NAMES = new Set(["incremental", "tmp", "coverage"]);
 
@@ -30,7 +45,7 @@ export const CACHE_PATHS = [
   "apps/desktop/src-tauri/gen",
 ];
 
-export const commitFromKey = (key) => KEY_COMMIT.exec(key ?? "")?.[1];
+export const commitFromKey = (key) => KEY_FORMAT.exec(key ?? "")?.[1];
 
 export const localPath = (root, home, path) =>
   path.startsWith("~/") ? join(home, path.slice(2)) : join(root, path);
@@ -47,7 +62,7 @@ export const provenanceProblem = (key, listing) => {
     : `master 밖에서 만든 같은 키의 캐시가 있다(${foreign.map((entry) => entry.ref).join(", ")})`;
 };
 
-const cacheListing = (repository, key) => {
+const cachePage = (repository, query, page) => {
   const run = spawnSync(
     "gh",
     [
@@ -56,18 +71,68 @@ const cacheListing = (repository, key) => {
       "GET",
       `repos/${repository}/actions/caches`,
       "-f",
-      `key=${key}`,
+      query,
       "-F",
-      "per_page=100",
+      `per_page=${PAGE_SIZE}`,
+      "-F",
+      `page=${page}`,
     ],
     { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
   );
   if (run.status !== 0) return undefined;
   try {
-    return JSON.parse(run.stdout);
+    const parsed = JSON.parse(run.stdout);
+    return Array.isArray(parsed?.actions_caches)
+      ? parsed.actions_caches
+      : undefined;
   } catch {
     return undefined;
   }
+};
+
+export const allPages = (readPage) => {
+  const entries = [];
+  for (let page = 1; ; page += 1) {
+    const found = readPage(page);
+    if (found === undefined) return undefined;
+    entries.push(...found);
+    if (found.length < PAGE_SIZE) return { actions_caches: entries };
+  }
+};
+
+const cacheListing = (repository, query) =>
+  allPages((page) => cachePage(repository, query, page));
+
+export const guardProblem = (ref, listing) => {
+  if (!filled(ref)) return "현재 ref를 알 수 없다";
+  if (ref === TRUSTED_REF) return undefined;
+  const entries = Array.isArray(listing?.actions_caches)
+    ? listing.actions_caches
+    : undefined;
+  if (entries === undefined) return "캐시 목록을 읽지 못했다";
+  const own = entries.filter((entry) => entry?.ref === ref);
+  return own.length === 0
+    ? undefined
+    : `현재 ref ${ref}에 캐시 ${own.length}개가 있다. master 밖에는 저장 단계가 없으므로 복원하지 않는다`;
+};
+
+export const guard = (environment, listing = cacheListing) => {
+  const ref = environment.GITHUB_REF;
+  const problem = guardProblem(
+    ref,
+    filled(ref) && ref !== TRUSTED_REF
+      ? listing(environment.GITHUB_REPOSITORY ?? "", `ref=${ref}`)
+      : undefined,
+  );
+  const allowed = problem === undefined ? "yes" : "no";
+  if (filled(environment.GITHUB_OUTPUT))
+    appendFileSync(environment.GITHUB_OUTPUT, `allowed=${allowed}\n`);
+  process.stdout.write(
+    problem === undefined
+      ? "build-cache: 현재 ref에 master 밖 캐시가 없다. 복원한다\n"
+      : `build-cache: ${problem}\n`,
+  );
+  return 0;
 };
 
 const discard = (root, home) =>
@@ -153,11 +218,14 @@ const age = (root, path) => {
 };
 
 export const restore = (root, key, environment, listing = cacheListing) => {
-  if (commitFromKey(key) !== undefined) {
-    const problem = provenanceProblem(
-      key,
-      listing(environment.GITHUB_REPOSITORY ?? "", key),
-    );
+  if (filled(key)) {
+    const problem =
+      commitFromKey(key) === undefined
+        ? `복원한 키 ${key}가 정해진 형식이 아니다`
+        : provenanceProblem(
+            key,
+            listing(environment.GITHUB_REPOSITORY ?? "", `key=${key}`),
+          );
     if (problem !== undefined) {
       discard(root, environment.HOME ?? "");
       process.stdout.write(
@@ -214,10 +282,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   process.exitCode =
     mode === "restore" && rest.length === 0
       ? restore(repoRoot, process.env.CACHE_KEY, process.env)
-      : mode === "prune" && rest.length === 0
-        ? prune(repoRoot)
-        : (process.stderr.write(
-            "사용법: node harness/ci/build-cache.mjs restore|prune (restore는 CACHE_KEY, GH_TOKEN, GITHUB_REPOSITORY 환경 변수)\n",
-          ),
-          2);
+      : mode === "guard" && rest.length === 0
+        ? guard(process.env)
+        : mode === "prune" && rest.length === 0
+          ? prune(repoRoot)
+          : (process.stderr.write(
+              "사용법: node harness/ci/build-cache.mjs guard|restore|prune (guard는 GITHUB_REF·GITHUB_OUTPUT, restore는 CACHE_KEY, 둘 다 GH_TOKEN·GITHUB_REPOSITORY 환경 변수)\n",
+            ),
+            2);
 }

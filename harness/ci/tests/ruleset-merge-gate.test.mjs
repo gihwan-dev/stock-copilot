@@ -44,8 +44,11 @@ const CACHE_SAVE = {
   name: ["build cache prune", "build cache save"],
   if: "github.event_name == 'push' && github.ref == 'refs/heads/master'",
 };
+const HEAVY_GUARDED = `${HEAVY} && steps.cache-guard.outputs.allowed == 'yes'`;
+const CACHE_RESTORE = ["build cache", "build cache times"];
 const expectedCondition = (step) => {
   if (LINUX_ALWAYS.includes(step.name)) return undefined;
+  if (CACHE_RESTORE.includes(step.name)) return HEAVY_GUARDED;
   return CACHE_SAVE.name.includes(step.name) ? CACHE_SAVE.if : HEAVY;
 };
 const LINUX_ALWAYS = [
@@ -75,14 +78,14 @@ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크�
   assert.deepEqual(gate.on, { push: { branches: ["merge/**"] } });
   assert.deepEqual(Object.keys(gate.jobs), [...GATE_PARTS, "merge-gate"]);
   const recipes = {
-    "merge-gate-static": "gate-static",
+    "merge-gate-static": "check-gate static",
     "merge-gate-macos-rust": "check-gate macos-rust",
     "merge-gate-app-1": "check-gate app 1/2",
     "merge-gate-app-2": "check-gate app 2/2",
-    "merge-gate-app-linux-1": "gate-app-linux 1/4",
-    "merge-gate-app-linux-2": "gate-app-linux 2/4",
-    "merge-gate-app-linux-3": "gate-app-linux 3/4",
-    "merge-gate-app-linux-4": "gate-app-linux 4/4",
+    "merge-gate-app-linux-1": "check-gate app-linux 1/4",
+    "merge-gate-app-linux-2": "check-gate app-linux 2/4",
+    "merge-gate-app-linux-3": "check-gate app-linux 3/4",
+    "merge-gate-app-linux-4": "check-gate app-linux 4/4",
     "merge-gate-hooks": "check-gate hooks",
   };
   assert.deepEqual(Object.keys(recipes), GATE_PARTS);
@@ -144,7 +147,11 @@ test("linux와 merge-gate는 판정 단계 뒤의 무거운 단계를 판정 결
       ["checked", undefined],
     );
     for (const step of gateSteps.slice(3, -1))
-      assert.equal(step.if, HEAVY, step.name);
+      assert.equal(
+        step.if,
+        CACHE_RESTORE.includes(step.name) ? HEAVY_GUARDED : HEAVY,
+        step.name,
+      );
   }
   for (const name of LINUX_PARTS)
     assert.deepEqual(ci.jobs[name].steps[2], SCOPE_STEP, name);
@@ -484,7 +491,11 @@ const skippedGateJob = {
   steps: [
     { name: "scope", status: "completed", conclusion: "success" },
     { name: "branch checkout", status: "completed", conclusion: "skipped" },
-    { name: "just gate-static", status: "completed", conclusion: "skipped" },
+    {
+      name: "just check-gate static",
+      status: "completed",
+      conclusion: "skipped",
+    },
     { name: "checked", status: "completed", conclusion: "success" },
   ],
 };
@@ -597,7 +608,11 @@ test("판정 출력이 없거나 no가 아니면 무거운 단계가 돈다", ()
       (step) => expectedCondition(step) === HEAVY,
     ),
   ]) {
-    assert.equal(step.if, HEAVY, step.name);
+    assert.equal(
+      step.if,
+      CACHE_RESTORE.includes(step.name) ? HEAVY_GUARDED : HEAVY,
+      step.name,
+    );
   }
   assert.equal(
     policy.conditions.includes("steps.scope.outputs.heavy == 'yes'"),

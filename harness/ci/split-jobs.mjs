@@ -42,7 +42,7 @@ export const PART_STEPS = {
   ),
   "linux-coverage": ["linux coverage without network", "checked"],
   linux: ["verdict"],
-  "merge-gate-static": ["branch checkout", "just gate-static", "checked"],
+  "merge-gate-static": ["branch checkout", "just check-gate static", "checked"],
   "merge-gate-macos-rust": [
     "branch checkout",
     "just check-gate macos-rust",
@@ -57,7 +57,7 @@ export const PART_STEPS = {
   ...Object.fromEntries(
     APP_LINUX_JOBS.map((job) => [
       job,
-      ["branch checkout", "just gate-app-linux", "checked"],
+      ["branch checkout", "just check-gate app-linux", "checked"],
     ]),
   ),
   "merge-gate-hooks": ["branch checkout", "just check-gate hooks", "checked"],

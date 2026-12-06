@@ -41,6 +41,35 @@ export const CACHE_SAVE_CONDITION =
   "github.event_name == 'push' && github.ref == 'refs/heads/master'";
 
 export const CACHE_TRUST_STEP = "node harness/ci/build-cache.mjs restore";
+export const CACHE_GUARD_STEP = "node harness/ci/build-cache.mjs guard";
+const CACHE_GUARD_ALLOWED = (id) => `steps.${id}.outputs.allowed == 'yes'`;
+
+const guardedCondition = (guard) =>
+  typeof guard?.id === "string"
+    ? guard.if === undefined
+      ? CACHE_GUARD_ALLOWED(guard.id)
+      : `${guard.if} && ${CACHE_GUARD_ALLOWED(guard.id)}`
+    : undefined;
+
+const restoreTrusted = (steps, index) => {
+  const restore = steps[index];
+  const guard = steps[index - 1];
+  const times = steps[index + 1];
+  const condition = guardedCondition(guard);
+  return (
+    guard?.run === CACHE_GUARD_STEP &&
+    condition !== undefined &&
+    restore.if === condition &&
+    times?.run === CACHE_TRUST_STEP &&
+    times.if === condition &&
+    typeof restore.id === "string" &&
+    times.env?.CACHE_KEY ===
+      `\${{ steps.${restore.id}.outputs.cache-matched-key }}` &&
+    steps
+      .slice(0, index)
+      .every((earlier) => !/^just |cargo /u.test(earlier.run ?? ""))
+  );
+};
 
 const actionName = (step) => String(step?.uses ?? "").split("@")[0];
 
@@ -54,12 +83,7 @@ const cacheFindings = (path, name, job) => {
         ? []
         : [finding("cache", name)];
     if (action === "actions/cache/restore")
-      return steps[index + 1]?.run === CACHE_TRUST_STEP &&
-        steps
-          .slice(0, index)
-          .every((earlier) => !/^just |cargo /u.test(earlier.run ?? ""))
-        ? []
-        : [finding("cache", name)];
+      return restoreTrusted(steps, index) ? [] : [finding("cache", name)];
     return [];
   });
 };

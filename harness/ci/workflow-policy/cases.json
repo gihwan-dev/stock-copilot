@@ -314,6 +314,42 @@
       "path": ".github/workflows/ci.yml",
       "example": "harness/ci/workflow-policy/examples/cache-restore-untrusted.workflow",
       "rules": ["cache:build"]
+    },
+    {
+      "name": "cache-restore-unguarded",
+      "path": ".github/workflows/ci.yml",
+      "example": "harness/ci/workflow-policy/examples/cache-restore-unguarded.workflow",
+      "rules": ["cache:build"]
+    },
+    {
+      "name": "cache-guard-replaced",
+      "path": ".github/workflows/ci.yml",
+      "example": "harness/ci/workflow-policy/examples/cache-guard-replaced.workflow",
+      "rules": ["cache:build"]
+    },
+    {
+      "name": "cache-restore-condition-mismatch",
+      "path": ".github/workflows/ci.yml",
+      "example": "harness/ci/workflow-policy/examples/cache-restore-condition-mismatch.workflow",
+      "rules": ["cache:build"]
+    },
+    {
+      "name": "cache-times-condition-mismatch",
+      "path": ".github/workflows/ci.yml",
+      "example": "harness/ci/workflow-policy/examples/cache-times-condition-mismatch.workflow",
+      "rules": ["cache:build"]
+    },
+    {
+      "name": "cache-key-source",
+      "path": ".github/workflows/ci.yml",
+      "example": "harness/ci/workflow-policy/examples/cache-key-source.workflow",
+      "rules": ["cache:build"]
+    },
+    {
+      "name": "cache-key-unpinned",
+      "path": ".github/workflows/ci.yml",
+      "example": "harness/ci/workflow-policy/examples/cache-key-unpinned.workflow",
+      "rules": ["action-input:build"]
     }
   ]
 }

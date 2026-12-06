@@ -183,6 +183,8 @@ gate-static: check-node require-base check-pnpm
 [env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
 gate-macos-rust: check-node require-base check-rust-setup
     "{{just_executable()}}" clippy Cargo.toml
+    "{{just_executable()}}" arch-check
+    node harness/sqlcipher/check.mjs
     node harness/generated-files/check.mjs
     node harness/ci/slow-tests.mjs {{quote(base)}} nextest --macos-only
     "{{just_executable()}}" test-diff {{quote(base)}}

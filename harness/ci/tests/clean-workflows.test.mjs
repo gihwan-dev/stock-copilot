@@ -52,7 +52,7 @@ const workflows = [
     ".github/workflows/merge-gate.yml",
     "merge-gate-static",
     "ubuntu-24.04-arm",
-    'just base="$BASE" gate-static',
+    'just base="$BASE" check-gate static',
   ],
   [
     ".github/workflows/merge-gate.yml",

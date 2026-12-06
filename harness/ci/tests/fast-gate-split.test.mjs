@@ -16,7 +16,10 @@ import {
   CACHE_PATHS,
   TRUSTED_REF,
   agedPaths,
+  allPages,
   commitFromKey,
+  guard,
+  guardProblem,
   provenanceProblem,
   prunable,
   restore,
@@ -78,6 +81,8 @@ const NEXTEST = "node harness/ci/slow-tests.mjs {{quote(base)}} nextest";
 const APP_TESTS =
   "node harness/ci/slow-tests.mjs {{quote(base)}} node 'apps/desktop/tests/*.test.mjs'";
 const COVERAGE = '"{{just_executable()}}" coverage-check';
+const ARCH_CHECK = '"{{just_executable()}}" arch-check';
+const SQLCIPHER_CHECK = "node harness/sqlcipher/check.mjs";
 const PREPARATION = new Set([
   "pnpm install --frozen-lockfile --ignore-scripts",
   "pnpm -C apps/desktop exec vite build",
@@ -121,6 +126,8 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
   const expectedTwice = new Map([
     [NEXTEST, ["merge-gate-macos-rust", "linux-test"]],
     [APP_TESTS, ["merge-gate-app", "merge-gate-app-linux"]],
+    [ARCH_CHECK, ["merge-gate-macos-rust", "linux-static"]],
+    [SQLCIPHER_CHECK, ["merge-gate-macos-rust", "linux-static"]],
   ]);
   for (const command of checkLines) {
     if (PREPARATION.has(command)) {
@@ -246,11 +253,11 @@ test("앱 테스트 조각은 같은 글롭을 1부터 N까지 나눠 모두 돈
   assert.deepEqual(
     APP_LINUX_JOBS.map((name) => [
       gate.jobs[name]["runs-on"],
-      runOf(gate.jobs[name], "just gate-app-linux"),
+      runOf(gate.jobs[name], "just check-gate app-linux"),
     ]),
     Array.from({ length: APP_LINUX_SHARDS }, (_, index) => [
       "ubuntu-24.04-arm",
-      `just base="$BASE" gate-app-linux ${index + 1}/${APP_LINUX_SHARDS}`,
+      `just base="$BASE" check-gate app-linux ${index + 1}/${APP_LINUX_SHARDS}`,
     ]),
   );
   assert.deepEqual(
@@ -287,6 +294,7 @@ test("check-gate는 just check와 같은 임시 폴더 감사 아래에서 조�
     "gate-static",
     "gate-macos-rust",
     "gate-app",
+    "gate-app-linux",
     "gate-hooks",
   ])
     assert.deepEqual(names(recipes[name]).slice(0, 2), [
@@ -321,9 +329,16 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     GATE_PARTS.filter((name) => gate.jobs[name]["runs-on"] === "macos-15")
       .length <= 4,
   );
+  for (const name of GATE_PARTS) {
+    const main = gate.jobs[name].steps.at(-2);
+    assert.ok(
+      main.run.startsWith('just base="$BASE" check-gate '),
+      `${name}: ${main.run}`,
+    );
+  }
   assert.equal(
-    runOf(gate.jobs["merge-gate-static"], "just gate-static"),
-    'just base="$BASE" gate-static',
+    runOf(gate.jobs["merge-gate-static"], "just check-gate static"),
+    'just base="$BASE" check-gate static',
   );
   assert.equal(
     runOf(gate.jobs["merge-gate-macos-rust"], "just check-gate macos-rust"),
@@ -540,6 +555,23 @@ test("빌드 캐시는 master 푸시에서만 저장하고 복원은 출처 확�
           step.with.key.replace("${{ github.sha }}", ""),
         );
         const next = job.steps[index + 1];
+        const before = job.steps[index - 1];
+        assert.equal(before.run, "node harness/ci/build-cache.mjs guard");
+        assert.equal(before.id, "cache-guard");
+        assert.deepEqual(before.env, { GH_TOKEN: "${{ github.token }}" });
+        const allowed = "steps.cache-guard.outputs.allowed == 'yes'";
+        assert.equal(
+          step.if,
+          before.if === undefined ? allowed : `${before.if} && ${allowed}`,
+          name,
+        );
+        assert.equal(next.if, step.if, name);
+        assert.ok(
+          job.steps
+            .slice(0, index - 1)
+            .every((entry) => !/^just |cargo /u.test(entry.run ?? "")),
+          name,
+        );
         assert.equal(next.run, "node harness/ci/build-cache.mjs restore");
         assert.deepEqual(next.env, {
           CACHE_KEY: "${{ steps.cache.outputs.cache-matched-key }}",
@@ -566,8 +598,20 @@ test("빌드 캐시는 master 푸시에서만 저장하고 복원은 출처 확�
 });
 
 test("캐시 키의 커밋과 바뀐 경로로 옛 시각을 줄 파일과 폴더를 고른다", () => {
-  assert.equal(commitFromKey(`macos-x-${"a".repeat(40)}`), "a".repeat(40));
-  assert.equal(commitFromKey("macos-x-"), undefined);
+  const lock = "c".repeat(64);
+  assert.equal(
+    commitFromKey(`macos-${lock}-${"a".repeat(40)}`),
+    "a".repeat(40),
+  );
+  assert.equal(
+    commitFromKey(`linux-test-${lock}-${"a".repeat(40)}`),
+    "a".repeat(40),
+  );
+  assert.equal(commitFromKey(`macos-x-${"a".repeat(40)}`), undefined);
+  assert.equal(commitFromKey(`evil-${lock}-${"a".repeat(40)}`), undefined);
+  assert.equal(commitFromKey(`macos-${lock}-${"a".repeat(39)}`), undefined);
+  assert.equal(commitFromKey(`macos-${lock}-${"A".repeat(40)}`), undefined);
+  assert.equal(commitFromKey(`macos-${lock}-`), undefined);
   assert.equal(commitFromKey(undefined), undefined);
   assert.deepEqual(
     agedPaths(
@@ -582,8 +626,109 @@ test("캐시 키의 커밋과 바뀐 경로로 옛 시각을 줄 파일과 폴�
   assert.ok(!prunable("lib.rlib", false));
 });
 
+const cacheFixture = () => {
+  const scratch = mkdtempSync(join(tmpdir(), "build-cache-test-"));
+  const root = join(scratch, "repo");
+  const home = join(scratch, "home");
+  const full = (path) =>
+    path.startsWith("~/") ? join(home, path.slice(2)) : join(root, path);
+  for (const path of CACHE_PATHS) {
+    mkdirSync(join(full(path), ".."), { recursive: true });
+    writeFileSync(full(path), "x");
+  }
+  return { scratch, root, home, full };
+};
+
+test("형식이 틀린 키는 목록을 보지 않고 복원한 캐시를 버리고 빈 키는 그대로 둔다", () => {
+  for (const key of [
+    "macos-x-",
+    `macos-x-${"b".repeat(40)}`,
+    `evil-${"c".repeat(64)}-${"b".repeat(40)}`,
+    `macos-${"c".repeat(64)}-${"b".repeat(40)}-extra`,
+  ]) {
+    const { root, home, full } = cacheFixture();
+    const asked = [];
+    const status = restore(root, key, { HOME: home }, (...args) => {
+      asked.push(args);
+      return { actions_caches: [] };
+    });
+    assert.equal(status, 0);
+    assert.deepEqual(asked, [], key);
+    for (const path of CACHE_PATHS) assert.ok(!existsSync(full(path)), key);
+  }
+  const { root, home, full } = cacheFixture();
+  const asked = [];
+  restore(root, "", { HOME: home }, (...args) => {
+    asked.push(args);
+    return undefined;
+  });
+  assert.deepEqual(asked, []);
+  for (const path of CACHE_PATHS) assert.ok(existsSync(full(path)), path);
+});
+
+test("복원 전 확인은 master가 아닌 ref에 캐시가 하나라도 있거나 목록을 못 읽으면 막는다", () => {
+  const pr = "refs/pull/1/merge";
+  assert.equal(guardProblem(TRUSTED_REF, undefined), undefined);
+  assert.equal(guardProblem(pr, { actions_caches: [] }), undefined);
+  assert.equal(
+    guardProblem(pr, { actions_caches: [{ ref: TRUSTED_REF }] }),
+    undefined,
+  );
+  assert.ok(guardProblem(pr, { actions_caches: [{ ref: pr }] }));
+  assert.ok(guardProblem(pr, undefined));
+  assert.ok(guardProblem(pr, {}));
+  assert.ok(guardProblem("", { actions_caches: [] }));
+  assert.ok(guardProblem(undefined, { actions_caches: [] }));
+  const { scratch } = cacheFixture();
+  const run = (ref, listing) => {
+    const output = join(scratch, `output-${Math.random()}`);
+    const asked = [];
+    guard(
+      { GITHUB_REF: ref, GITHUB_REPOSITORY: "o/r", GITHUB_OUTPUT: output },
+      (...args) => {
+        asked.push(args);
+        return listing;
+      },
+    );
+    return { written: readFileSync(output, "utf8"), asked };
+  };
+  assert.deepEqual(run(pr, { actions_caches: [] }), {
+    written: "allowed=yes\n",
+    asked: [["o/r", `ref=${pr}`]],
+  });
+  assert.equal(
+    run(pr, { actions_caches: [{ ref: pr, key: "x" }] }).written,
+    "allowed=no\n",
+  );
+  assert.equal(run(pr, undefined).written, "allowed=no\n");
+  assert.deepEqual(run(TRUSTED_REF, undefined), {
+    written: "allowed=yes\n",
+    asked: [],
+  });
+});
+
+test("캐시 목록은 마지막 쪽까지 모두 읽고 한 쪽이라도 못 읽으면 읽지 못한 것으로 본다", () => {
+  const full = Array.from({ length: 100 }, (_, index) => ({ id: index }));
+  const pages = [full, full, [{ id: "last" }]];
+  const read = [];
+  const listing = allPages((page) => {
+    read.push(page);
+    return pages[page - 1];
+  });
+  assert.deepEqual(read, [1, 2, 3]);
+  assert.equal(listing.actions_caches.length, 201);
+  assert.deepEqual(
+    allPages((page) => (page === 1 ? full : undefined)),
+    undefined,
+  );
+  assert.deepEqual(
+    allPages(() => []),
+    { actions_caches: [] },
+  );
+});
+
 test("master 밖에서 만든 같은 키가 있거나 목록을 못 읽으면 복원한 캐시를 버린다", () => {
-  const key = `macos-x-${"b".repeat(40)}`;
+  const key = `macos-${"c".repeat(64)}-${"b".repeat(40)}`;
   const entry = (ref) => ({ key, ref });
   assert.equal(
     provenanceProblem(key, { actions_caches: [entry(TRUSTED_REF)] }),
