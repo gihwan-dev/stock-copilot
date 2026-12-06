@@ -11,8 +11,8 @@ pub use daily_change::{DailyChange, DailyChangeError, daily_change, previous_ses
 mod money_display;
 pub use money_display::{
     DisplayDigits, DisplayDirection, DisplayMoney, DisplayMoneyChange, DisplayPrecision,
-    DisplayPrecisionError, MoneyChange, display_change, display_money, display_number,
-    display_percent, display_probability_percent, display_quotient_percent,
+    DisplayPrecisionError, MoneyChange, display_amount, display_change, display_money,
+    display_number, display_percent, display_probability_percent, display_quotient_percent,
     display_scorecard_percent,
 };
 mod compact_money;
@@ -870,4 +870,38 @@ mod order_rate_limit;
 pub use order_rate_limit::{
     HourlyOrderLimit, HourlyOrderLimitError, OrderCount, OrderRateDecision,
     evaluate_hourly_order_limit,
+};
+mod macro_regime;
+pub use macro_regime::{
+    HoldingMacroExposure, MacroFactorZScores, MacroSeriesShape, MacroStance, MemberCount,
+    PortfolioMacroFit, SectorTurnoverVerdict, StandardIndustryGroup, classify_sector_turnover,
+    equal_portfolio_weight, evaluate_portfolio_macro_fit, macro_factor_z_score,
+};
+mod quant_inputs;
+pub use quant_inputs::{
+    AnnualFinancials, DailyPriceFeatures, FinancialsExtraction, QuantStockSources,
+    assemble_quant_stock_input, extract_annual_financials, summarize_daily_prices,
+};
+mod quant_score;
+pub use quant_score::{
+    CautionReason, ConsecutiveOperatingLoss, CrossSectionSampleBasis, FactorZScore, HardFilterCode,
+    KrFlowInputs, MarketWarningState, MetricDirection, NegativeEquityClass, QuantPositionRole,
+    QuantScore, QuantScoredRow, QuantSectorBucket, QuantStockInput, ReplacementHint, ReviewTier,
+    SecurityEligibility, SettledBarCount, TrendHealth, classify_negative_equity,
+    evaluate_hard_filters, robust_standardize, score_market_universe, vecdeque_median,
+};
+mod event_priced_in;
+pub use event_priced_in::{
+    AllowedDisplayToken, NewsNoiseVerdict, PostAuditVerdict, SimHashSignature,
+    audit_research_output, classify_news_headline_noise, compute_simhash64,
+    is_near_duplicate_simhash,
+};
+mod signal_watch_state;
+pub use signal_watch_state::{
+    DisclosureReading, GaugeCapFlag, HeldWatchInputs, HysteresisLatch, JudgedSampleCount,
+    MetConditionCount, NaturalFrequencyHits, ProbabilityGaugeFacts, RiskDisclosureClearance,
+    SampleReadinessStage, ShortfallMeasurement, UnheldWatchAssessment, UnheldWatchInputs,
+    WatchBuyInputs, WatchCardState, WatchTransition, assess_unheld_watch,
+    build_probability_gauge_facts, build_task_gauge_facts, classify_sample_readiness,
+    evaluate_unheld_from_rule_inputs, step_held_watch_state, step_unheld_watch_state,
 };

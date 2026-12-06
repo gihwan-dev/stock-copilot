@@ -3,7 +3,9 @@ use crate::{
     AiEvent, AiEventStream, AiProvider, AiRunId, AnalysisPrompt, BriefingFailure, BriefingOutcome,
     BriefingSource, IsolationCheck, ModelSelection, ReasoningEffort, RunInput, RunPurpose, RunSpec,
 };
-use domain::{Symbol, Timestamp};
+use domain::{
+    AllowedDisplayToken, PostAuditVerdict, Symbol, Timestamp, UntrustedText, audit_research_output,
+};
 use std::fmt::Write as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +33,20 @@ impl DashboardCacheDocument {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuditedResearchText {
+    AiVerified(UntrustedText),
+    Withheld,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct AuditedResearchRequest<'a> {
+    pub subject: &'a DashboardSubject,
+    pub evidence: &'a [BriefingSource],
+    pub allowed_tokens: &'a [AllowedDisplayToken],
+    pub at: Timestamp,
 }
 
 pub trait DashboardCache: Send + Sync {
@@ -145,6 +161,22 @@ pub async fn research_dashboard_subject<A: AiProvider>(
     }
 }
 
+pub async fn research_dashboard_subject_audited<A: AiProvider>(
+    ai: &A,
+    request: &AuditedResearchRequest<'_>,
+) -> (AuditedResearchText, Vec<BriefingSource>) {
+    match research_dashboard_subject(ai, request.subject, request.evidence, request.at).await {
+        BriefingOutcome::Completed { body, sources } => {
+            if audit_research_output(&body, request.allowed_tokens) == PostAuditVerdict::Passed {
+                (AuditedResearchText::AiVerified(body), sources)
+            } else {
+                (AuditedResearchText::Withheld, sources)
+            }
+        }
+        BriefingOutcome::Failed(_) => (AuditedResearchText::Withheld, request.evidence.to_vec()),
+    }
+}
+
 #[derive(PartialEq, Eq)]
 enum CitationStatus {
     Valid,
@@ -153,7 +185,7 @@ enum CitationStatus {
 
 fn citation_status(
     subject: &DashboardSubject,
-    body: &domain::UntrustedText,
+    body: &UntrustedText,
     sources: &[BriefingSource],
 ) -> CitationStatus {
     let lines: Vec<_> = body

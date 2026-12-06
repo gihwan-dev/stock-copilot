@@ -4,13 +4,23 @@ import {
   chatIdSchema,
   freeTextSchema,
   parseEntityId,
-  type Result,
   type EntityId,
+  type FreeText,
+  type Result,
 } from "../lib";
 import { commands } from "./bindings";
 import { settleCall } from "./call";
 import { settleWithSchema, wireOutcome, type IpcFailure } from "./schema";
+import {
+  comparisonRow,
+  layerCard,
+  type QuantComparisonRowView,
+  type ResearchLayerCardView,
+} from "./dashboard-research-rows";
 import { wireTimestamp } from "./wire-values";
+
+type ResearchNoticeView =
+  "krWarningsUnread" | "usWarningsUnread" | "aiSummaryWithheld";
 
 const source = z.object({
   title: freeTextSchema,
@@ -24,10 +34,12 @@ const source = z.object({
   observedAt: wireTimestamp.nullable(),
 });
 
-const section = z.object({
+const rawSection = z.object({
   status: z.enum(["ready", "empty", "failed", "refreshing"]),
   notices: z
-    .array(z.enum(["krWarningsUnread", "usWarningsUnread"]))
+    .array(
+      z.enum(["krWarningsUnread", "usWarningsUnread", "aiSummaryWithheld"]),
+    )
     .default([]),
   asOf: wireTimestamp.nullable(),
   entries: z.array(
@@ -53,23 +65,56 @@ const section = z.object({
         : [];
     }),
   ),
+  comparisonRows: z.array(comparisonRow).default([]),
+  layerCards: z.array(layerCard).default([]),
 });
+
+export type ResearchSource = Readonly<z.infer<typeof source>> & {
+  readonly number: EntityId;
+  readonly label: FreeText;
+};
+
+export type ResearchEntryView = {
+  readonly symbol: EntityId | null;
+  readonly displayName: FreeText | null;
+  readonly detail: "available" | "unavailable";
+  readonly body: FreeText;
+};
+
+export type ResearchSection = {
+  readonly status: "ready" | "empty" | "failed" | "refreshing";
+  readonly notices: readonly ResearchNoticeView[];
+  readonly asOf: z.infer<typeof wireTimestamp> | null;
+  readonly entries: readonly ResearchEntryView[];
+  readonly sources: readonly ResearchSource[];
+  readonly comparisonRows?: readonly QuantComparisonRowView[];
+  readonly layerCards?: readonly ResearchLayerCardView[];
+};
+
+const section = rawSection.transform((parsed): ResearchSection => ({
+  status: parsed.status,
+  notices: parsed.notices,
+  asOf: parsed.asOf,
+  entries: parsed.entries,
+  sources: parsed.sources,
+  ...(parsed.comparisonRows.length === 0
+    ? {}
+    : { comparisonRows: parsed.comparisonRows }),
+  ...(parsed.layerCards.length === 0 ? {} : { layerCards: parsed.layerCards }),
+}));
 
 const dashboard = z.object({
   holdings: section,
   candidates: section,
   economy: section,
 });
-export type ResearchSection = Readonly<z.infer<typeof section>>;
-export type ResearchSource = Readonly<z.infer<typeof source>> & {
-  readonly number: EntityId;
-  readonly label: z.infer<typeof freeTextSchema>;
-};
+
 type Research = {
   readonly holdings: ResearchSection;
   readonly candidates: ResearchSection;
   readonly economy: ResearchSection;
 };
+
 export const getDashboardResearch = (): Promise<Result<Research, IpcFailure>> =>
   settleCall(commands.getDashboardResearch(), (result) =>
     settleWithSchema(wireOutcome(result), dashboard),

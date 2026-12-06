@@ -32,7 +32,7 @@ pub use dart_disclosures::{
 };
 pub use dart_fundamentals::{
     DartFundamentalsClient, DartReportCode, DartStatementScope, build_dart_fundamentals_url,
-    parse_dart_financial_statements,
+    build_dart_share_count_url, parse_dart_financial_statements, parse_dart_share_count,
 };
 pub use endpoint::SourceEndpoint;
 pub use google_news::{

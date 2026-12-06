@@ -21,6 +21,12 @@ pub(super) struct Book {
     evidence: Vec<BriefingSource>,
 }
 
+impl Book {
+    pub(super) fn held_symbols(&self) -> Vec<Symbol> {
+        self.held.iter().cloned().collect()
+    }
+}
+
 fn fact(title: impl AsRef<str>, observed_at: Timestamp) -> Option<BriefingSource> {
     Some(BriefingSource {
         title: UntrustedText::try_new(title.as_ref()).ok()?,
@@ -162,7 +168,7 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
                     routes: Vec::new(),
                 }))
         }
-        DashboardCacheKey::Candidates => Ok(candidates(app, ports, book, now).await?.gathered),
+        DashboardCacheKey::Candidates => Ok(candidates(app, ports, book, now).await?.0.gathered),
     }
 }
 
@@ -171,13 +177,13 @@ pub(super) async fn candidates<R: Runtime, P: PortTypes>(
     ports: &Ports<P>,
     book: Option<&Book>,
     now: Timestamp,
-) -> Result<Collected, ()> {
+) -> Result<(Collected, Vec<Symbol>), ()> {
     let (Some(market), Some(value)) = (
         app.try_state::<BrokerMarketTools>()
             .map(|market| market.inner().clone()),
         book,
     ) else {
-        return Ok(Collected::plain(None));
+        return Ok((Collected::plain(None), Vec::new()));
     };
     candidates::collect(app, ports, &market, &value.held, now).await
 }
@@ -206,11 +212,46 @@ async fn holdings_report<R: Runtime>(
             evidence.extend(holdings_news::recent(store.inner().as_ref(), &ids, now).await);
         }
     }
+    let filtered = super::deterministic::deduplicate_holdings_evidence(evidence);
     Some(Gathered {
         subject: DashboardSubject::Holdings,
-        evidence,
+        evidence: filtered,
         routes: Vec::new(),
     })
+}
+
+fn collect_sector_lines(
+    region: KnownMarket,
+    sectors: &application::SectorsToolView,
+    precision: DisplayPrecision,
+) -> Vec<BriefingSource> {
+    let label = match region {
+        KnownMarket::Kr => "국내",
+        KnownMarket::Us => "미국",
+    };
+    sectors
+        .lines
+        .iter()
+        .filter(|row| {
+            !super::deterministic::is_noisy_micro_sector(
+                row.label.as_str(),
+                region,
+                row.trading_amount.as_ref(),
+            )
+        })
+        .filter_map(|row| {
+            let rate = row.change_rate.as_ref()?;
+            fact(
+                format!(
+                    "토스증권 {label} 업종별 등락 · {} {}%",
+                    row.label.as_str(),
+                    display_percent(rate, precision).as_str()
+                ),
+                sectors.collected_at,
+            )
+        })
+        .take(8)
+        .collect()
 }
 
 pub(super) async fn economy(market: &impl MarketToolReads) -> Result<Input, ()> {
@@ -237,33 +278,11 @@ pub(super) async fn economy(market: &impl MarketToolReads) -> Result<Input, ()> 
         .collect();
     let precision = DisplayPrecision::try_new(2).map_err(|_error| ())?;
     for (region, read) in [(KnownMarket::Kr, domestic), (KnownMarket::Us, us)] {
-        let Ok(Some(sectors)) = read else {
-            continue;
-        };
-        if sectors.market != region {
-            continue;
+        if let Ok(Some(sectors)) = read
+            && sectors.market == region
+        {
+            evidence.extend(collect_sector_lines(region, &sectors, precision));
         }
-        let label = match region {
-            KnownMarket::Kr => "국내",
-            KnownMarket::Us => "미국",
-        };
-        evidence.extend(
-            sectors
-                .lines
-                .iter()
-                .filter_map(|row| {
-                    let rate = row.change_rate.as_ref()?;
-                    fact(
-                        format!(
-                            "토스증권 {label} 업종별 등락 · {} {}%",
-                            row.label.as_str(),
-                            display_percent(rate, precision).as_str()
-                        ),
-                        sectors.collected_at,
-                    )
-                })
-                .take(8),
-        );
     }
     if evidence.is_empty() && incomplete {
         return Err(());
