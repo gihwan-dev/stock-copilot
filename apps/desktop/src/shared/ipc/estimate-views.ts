@@ -155,9 +155,16 @@ export type InstrumentDetailView = {
         readonly value: Money;
         readonly profit: Money;
         readonly profitRate: PercentDisplay;
+        readonly stop: HoldingStopView | undefined;
       }
     | undefined;
   readonly news?: readonly InstrumentNewsLine[];
+};
+
+export type HoldingStopView = {
+  readonly line: Money;
+  readonly gapRate: PercentDisplay;
+  readonly position: "above" | "at-or-below";
 };
 
 export type ThesisClaim = {

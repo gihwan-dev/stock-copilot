@@ -98,17 +98,18 @@ fn candle(day: usize, row: &Row, currency: Currency) -> Candle {
 }
 
 fn rows(case: &ParityCase) -> Vec<Row> {
-    let open = values(case.open);
-    let high = values(case.high);
-    let low = values(case.low);
-    let close = values(case.close);
-    let volume = values(case.volume);
-    assert_eq!(open.len(), close.len(), "{}", case.name);
-    open.iter()
-        .zip(high)
-        .zip(low)
-        .zip(&close)
-        .zip(volume)
+    let opens = values(case.open);
+    let highs = values(case.high);
+    let lows = values(case.low);
+    let closes = values(case.close);
+    let volumes = values(case.volume);
+    assert_eq!(opens.len(), closes.len(), "{}", case.name);
+    opens
+        .iter()
+        .zip(highs)
+        .zip(lows)
+        .zip(&closes)
+        .zip(volumes)
         .map(|((((open, high), low), close), volume)| Row {
             open,
             high,
@@ -279,7 +280,11 @@ fn check(case: &ParityCase, found: &mut Vec<Mismatch>) {
         "verdict",
         (case.verdict, verdict_text(report.verdict())),
     );
-    let (state, line) = stop_of(case, &all, &bars);
+    check_stop(case, &all, &bars, found);
+}
+
+fn check_stop(case: &ParityCase, all: &[Row], bars: &[Candle], found: &mut Vec<Mismatch>) {
+    let (state, line) = stop_of(case, all, bars);
     compare(found, case, "stop", (case.stop, state));
     if let Some(value) = line
         && !line_matches(case.stop_line, value)

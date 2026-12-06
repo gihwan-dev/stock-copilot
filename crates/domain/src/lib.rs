@@ -453,6 +453,8 @@ pub use rule_signal::{
     assess_buy_rule, assess_trailing_stop, benchmark_freshness, estimated_entry, holding_entry,
     latest_settled_date,
 };
+mod stop_preview;
+pub use stop_preview::{StopPosition, StopPreview, stop_preview};
 
 mod performance;
 mod performance_arithmetic;

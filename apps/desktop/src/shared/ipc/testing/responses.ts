@@ -208,6 +208,7 @@ export const responses = {
       profit: { amount: "64000", currency: "KRW" },
       profit_rate: "9.85",
       quantity: "10",
+      stop: null,
       value: { amount: "714000", currency: "KRW" },
     },
     name: "삼성전자",
