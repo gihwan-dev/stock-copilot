@@ -76,7 +76,9 @@
 - 캐시가 맞으면 컴파일이 수십 초로 줄고, 각 작업은 준비(약 1~1.5분)와 자기 몫만 돈다.
 - 러너 시간의 합은 준비가 작업 수만큼 반복되어 늘어난다. 공개 저장소라 비용은 없다.
 - 캐시가 없거나 출처 확인에 실패하면 처음부터 빌드한다. 판정은 같고 시간만 길어진다.
-- 기존 테스트 변경: `ci-environment`, `ci-plumbing`, `clean-workflows`, `h52-ci-contract`, `h52-merge-gate`, `h52-remote-check`, `h52-review2`, `h52-review3`, `h63-diff-mutants`, `pr-hook-config`, `ruleset-merge-gate`, `workflow-policy`(작업 이름·집계·캐시 단계에 맞춤), `merge-gate-split.test.mjs` 삭제(`fast-gate-split.test.mjs`가 대체). Rust 기존 테스트는 바꾸지 않았다.
+- 캐시는 이전 캐시에 새 산출물을 더해 저장하므로, 빌드 설정(프로필·기능)이 바뀌면 쓰지 않는 산출물이 남아 커진다(측정 중 디버그 정보를 끄자 Linux 테스트 캐시가 4.5GB가 됐다). `Cargo.lock`·`rust-toolchain.toml`·`harness/ci/tools.json`이 바뀌면 키 앞부분이 달라져 처음부터 다시 만든다.
+- `crates/mcp-bridge/tests/bridge_socket.rs`의 `bridge_fails_closed_when_server_rejects_and_closes_without_output`가 Linux 조각에서 한 번 `StreamIoFailed`로 실패하고 다시 돌리자 통과했다. 서버가 읽지 않은 데이터를 두고 닫을 때 Linux가 연결 재설정을 보내는 경쟁이며 이 변경 전부터 있던 불안정이다.
+- 기존 테스트 변경: `ci-environment`, `ci-plumbing`, `clean-workflows`, `h52-ci-contract`, `h52-merge-gate`, `h52-remote-check`, `h52-review2`, `h52-review3`, `h63-diff-mutants`, `pr-hook-config`, `ruleset-merge-gate`, `workflow-policy`(작업 이름·집계·캐시 단계에 맞춤), `apps/desktop/tests/ds15-capture`(시각 회귀를 `linux-visual`에서 찾는다), `merge-gate-split.test.mjs` 삭제(`fast-gate-split.test.mjs`가 대체). Rust 기존 테스트는 바꾸지 않았다.
 
 ## 측정
 
