@@ -43,6 +43,8 @@ export SANDBOX_RUNTIME := if env("CODEX_SANDBOX", "") == "seatbelt" { "1" } else
 export RUSTFLAGS := "-D warnings"
 export RUSTC_WRAPPER := ""
 export RUSTC_WORKSPACE_WRAPPER := ""
+export CARGO_PROFILE_DEV_DEBUG := if env("GITHUB_ACTIONS", "") == "true" { "false" } else { "true" }
+export CARGO_PROFILE_DEV_INCREMENTAL := if env("GITHUB_ACTIONS", "") == "true" { "false" } else { "true" }
 
 base := ""
 
@@ -52,15 +54,9 @@ check: check-node
 
 check-audited: check-node require-base check-ts check-rust-body
 
-check-gate-ts: check-node
+check-gate part *shard: check-node
     [ "$(node -e 'process.stdout.write("audit-ready")')" = audit-ready ]
-    node harness/ci/temp-audit.mjs "{{just_executable()}}" base={{quote(base)}} check-ts
-
-check-gate-rust: check-node
-    [ "$(node -e 'process.stdout.write("audit-ready")')" = audit-ready ]
-    node harness/ci/temp-audit.mjs "{{just_executable()}}" base={{quote(base)}} check-rust
-
-check-rust: check-node require-base check-rust-setup check-rust-body
+    node harness/ci/temp-audit.mjs "{{just_executable()}}" base={{quote(base)}} "gate-$1" "${@:2}"
 
 check-rust-setup: check-node check-pnpm
     pnpm install --frozen-lockfile --ignore-scripts
@@ -155,6 +151,51 @@ check-ts: check-node check-pnpm
     node harness/ci/workflow-policy/check.mjs
     node harness/ci/review-records/check.mjs
     node harness/ci/linux/exclusions.mjs verify
+    node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/ci/tests/*.test.mjs'
+
+gate-static: check-node require-base check-pnpm
+    pnpm install --frozen-lockfile --ignore-scripts
+    node harness/ts-deps/check.mjs
+    node harness/ds-catalog/check.mjs
+    node harness/visual/check.mjs
+    node harness/ds-style/check.mjs
+    node harness/ds-tokens/check.mjs
+    cargo run --locked --quiet --package xtask -- gen-tokens --check
+    node harness/ds-tokens/contrast.mjs
+    pnpm exec prettier --check apps/desktop harness package.json pnpm-workspace.yaml .claude/hooks .claude/settings.json
+    node harness/source-tree/check.mjs
+    node harness/config-files/check.mjs
+    pnpm -C apps/desktop exec tsc -p .
+    node harness/ds-overflow/typecheck.mjs
+    pnpm -C apps/desktop exec eslint --max-warnings 0 src
+    node harness/eslint-violations/check.mjs
+    apps/desktop/node_modules/.bin/eslint --max-warnings 0 --config apps/desktop/eslint.scripts.config.mjs apps/desktop/tests apps/desktop/eslint apps/desktop/eslint.config.mjs apps/desktop/eslint.scripts.config.mjs harness
+    apps/desktop/node_modules/.bin/eslint --max-warnings 0 --config harness/claude-hooks/eslint.config.mjs .claude/hooks
+    pnpm -C apps/desktop exec vite build
+    node harness/tsc-violations/check.mjs
+    node harness/knip-check/check.mjs
+    node harness/vitest-check/check.mjs
+    node harness/antigravity-hooks/config.mjs
+    cargo run --locked --quiet --package xtask -- gen-schema --check
+    "{{just_executable()}}" test-diff {{quote(base)}}
+    "{{just_executable()}}" disable-report
+    "{{just_executable()}}" disable-report-since {{quote(base)}}
+    "{{just_executable()}}" hooks-installed
+
+[env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
+gate-macos-rust: check-node require-base check-rust-setup
+    "{{just_executable()}}" clippy Cargo.toml
+    node harness/generated-files/check.mjs
+    node harness/ci/slow-tests.mjs {{quote(base)}} nextest --macos-only
+
+gate-app shard: check-node require-base check-rust-setup
+    node harness/ci/slow-tests.mjs {{quote(base)}} node 'apps/desktop/tests/*.test.mjs' "--shard=$1"
+
+gate-hooks: check-node require-base check-pnpm
+    pnpm install --frozen-lockfile --ignore-scripts
+    node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/claude-hooks/tests/*.test.mjs'
+    node --test 'harness/codex-hooks/tests/*.test.mjs'
+    node --test 'harness/antigravity-hooks/tests/*.test.mjs'
     node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/ci/tests/*.test.mjs'
 
 clippy manifest *flags:
@@ -301,6 +342,10 @@ hook-config-check: check-node
 [env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
 linux-test:
     cargo nextest run --workspace --locked $(node harness/ci/linux/exclusions.mjs cargo) -E "$(node harness/ci/linux/exclusions.mjs filter)"
+
+[env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
+linux-test-part part:
+    cargo nextest run --workspace --locked $(node harness/ci/linux/exclusions.mjs cargo) -E "$(node harness/ci/linux/exclusions.mjs filter)" --partition "count:$1"
 
 codex-regression:
     node harness/codex-regression/run.mjs

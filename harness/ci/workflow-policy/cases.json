@@ -236,7 +236,7 @@
       "path": ".github/workflows/ci.yml",
       "example": "harness/ci/workflow-policy/examples/action-subpath.workflow",
       "rules": [
-        "unlisted-action:actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+        "unlisted-action:actions/checkout/nested@3d3c42e5aac5ba805825da76410c181273ba90b1"
       ]
     },
     {
@@ -302,6 +302,18 @@
       "path": ".github/workflows/nightly.yml",
       "example": "harness/ci/workflow-policy/examples/mutation-fail-fast.workflow",
       "rules": ["strategy:mutants"]
+    },
+    {
+      "name": "cache-save-unguarded",
+      "path": ".github/workflows/ci.yml",
+      "example": "harness/ci/workflow-policy/examples/cache-save-unguarded.workflow",
+      "rules": ["cache:build"]
+    },
+    {
+      "name": "cache-restore-untrusted",
+      "path": ".github/workflows/ci.yml",
+      "example": "harness/ci/workflow-policy/examples/cache-restore-untrusted.workflow",
+      "rules": ["cache:build"]
     }
   ]
 }

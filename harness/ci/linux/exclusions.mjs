@@ -43,6 +43,14 @@ export const nextestFilter = (exclusions) => {
   return `not (${groups.join(" | ")})`;
 };
 
+export const macosOnlyFilter = (exclusions) => {
+  const crates = exclusions.crates.map((entry) => `package(${entry.name})`);
+  const filter = nextestFilter(exclusions);
+  const tests = filter === "all()" ? [] : [filter.slice("not ".length)];
+  const parts = [...crates, ...tests];
+  return parts.length === 0 ? "none()" : parts.join(" | ");
+};
+
 const exactFields = (entry, fields) =>
   typeof entry === "object" &&
   entry !== null &&
@@ -149,6 +157,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.stdout.write(`${cargoArgs(exclusions).join(" ")}\n`);
   } else if (command === "filter") {
     process.stdout.write(`${nextestFilter(exclusions)}\n`);
+  } else if (command === "macos-only") {
+    process.stdout.write(`${macosOnlyFilter(exclusions)}\n`);
   } else if (command === "verify") {
     const problems = exclusionProblems(
       repoRoot,
@@ -160,7 +170,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exitCode = problems.length === 0 ? 0 : 1;
   } else {
     process.stderr.write(
-      "사용법: node harness/ci/linux/exclusions.mjs cargo | filter | verify\n",
+      "사용법: node harness/ci/linux/exclusions.mjs cargo | filter | macos-only | verify\n",
     );
     process.exitCode = 2;
   }

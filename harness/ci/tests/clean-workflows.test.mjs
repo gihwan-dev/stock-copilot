@@ -16,6 +16,8 @@ import {
 } from "../../../.claude/hooks/lib/check-sandbox.mjs";
 import { dumpJustfile, renderLine } from "../../check-list/list.mjs";
 import { knownGaps } from "../../known-gaps/list.mjs";
+import { CACHE_PATHS } from "../build-cache.mjs";
+import { APP_JOBS, LINUX_TEST_JOBS } from "../split-jobs.mjs";
 import { installActionSpec, readTools } from "../tools.mjs";
 import {
   readPolicy,
@@ -27,12 +29,61 @@ import { childEnvironment, repoRoot, scratch } from "./signature-repo.mjs";
 const policy = readPolicy(repoRoot);
 const toolSpec = installActionSpec(readTools(repoRoot));
 const workflows = [
-  [".github/workflows/ci.yml", "linux", "ubuntu-24.04-arm"],
-  [".github/workflows/ci.yml", "macos", "macos-15"],
-  [".github/workflows/merge-gate.yml", "merge-gate-ts", "macos-15"],
-  [".github/workflows/merge-gate.yml", "merge-gate-rust", "macos-15"],
-  [".github/workflows/nightly.yml", "linux", "ubuntu-24.04-arm"],
-  [".github/workflows/nightly.yml", "macos", "macos-15"],
+  [
+    ".github/workflows/ci.yml",
+    "linux-static",
+    "ubuntu-24.04-arm",
+    "just linux-check",
+  ],
+  ...LINUX_TEST_JOBS.map((name, index) => [
+    ".github/workflows/ci.yml",
+    name,
+    "ubuntu-24.04-arm",
+    `node harness/ci/linux/offline.mjs just linux-test-part ${index + 1}/${LINUX_TEST_JOBS.length}`,
+  ]),
+  [
+    ".github/workflows/ci.yml",
+    "linux-coverage",
+    "ubuntu-24.04-arm",
+    "node harness/ci/linux/offline.mjs just coverage-check",
+  ],
+  [".github/workflows/ci.yml", "macos", "macos-15", 'just base="$BASE" check'],
+  [
+    ".github/workflows/merge-gate.yml",
+    "merge-gate-static",
+    "ubuntu-24.04-arm",
+    'just base="$BASE" gate-static',
+  ],
+  [
+    ".github/workflows/merge-gate.yml",
+    "merge-gate-macos-rust",
+    "macos-15",
+    'just base="$BASE" check-gate macos-rust',
+  ],
+  ...APP_JOBS.map((name, index) => [
+    ".github/workflows/merge-gate.yml",
+    name,
+    "macos-15",
+    `just base="$BASE" check-gate app ${index + 1}/${APP_JOBS.length}`,
+  ]),
+  [
+    ".github/workflows/merge-gate.yml",
+    "merge-gate-hooks",
+    "macos-15",
+    'just base="$BASE" check-gate hooks',
+  ],
+  [
+    ".github/workflows/nightly.yml",
+    "linux",
+    "ubuntu-24.04-arm",
+    "just linux-check",
+  ],
+  [
+    ".github/workflows/nightly.yml",
+    "macos",
+    "macos-15",
+    "just base=HEAD check",
+  ],
 ];
 
 const readWorkflow = (path) =>
@@ -46,9 +97,12 @@ const findings = (path, workflow) =>
     toolSpec,
   );
 
-test("remote checks run on hosted runners without restoring a compiled target", () => {
+const CACHE_ACTIONS =
+  /^actions\/cache\/(?:restore|save)@55cc8345863c7cc4c66a329aec7e433d2d1c52a9$/u;
+
+test("remote checks run on hosted runners and restore only master-built caches that the trust step checks", () => {
   assert.deepEqual(repositoryFindings(repoRoot, policy, toolSpec), []);
-  for (const [path, name, runner] of workflows) {
+  for (const [path, name, runner, command] of workflows) {
     const workflow = readWorkflow(path);
     const job = workflow.jobs[name];
     assert.equal(job["runs-on"], runner, `${path} ${name}`);
@@ -56,20 +110,36 @@ test("remote checks run on hosted runners without restoring a compiled target", 
       job.steps.some((step) => step.uses?.startsWith("actions/checkout@")),
     );
     assert.ok(
-      job.steps.some((step) =>
-        /^just (?:base=.* )?(?:check|check-gate-ts|check-gate-rust|linux-check)$/u.test(
-          step.run ?? "",
-        ),
-      ),
+      job.steps.some((step) => step.run === command),
+      `${path} ${name}`,
     );
+    const caches = job.steps.filter((step) =>
+      step.uses?.startsWith("actions/cache"),
+    );
+    for (const step of caches) {
+      assert.match(step.uses, CACHE_ACTIONS);
+      assert.equal(step.with.path, CACHE_PATHS.join("\n"));
+    }
+    const withoutCache = {
+      ...job,
+      steps: job.steps.filter((step) => !caches.includes(step)),
+    };
     assert.doesNotMatch(
-      JSON.stringify(job),
+      JSON.stringify(withoutCache),
       /seed-target|sccache|actions\/cache|rust-cache|CARGO_TARGET_DIR|RUSTC_WRAPPER/u,
     );
   }
+  for (const [path, name] of [
+    [".github/workflows/nightly.yml", "linux"],
+    [".github/workflows/nightly.yml", "macos"],
+  ])
+    assert.doesNotMatch(
+      JSON.stringify(readWorkflow(path).jobs[name]),
+      /actions\/cache/u,
+    );
 });
 
-test("workflow policy rejects compiled cache restoration, seed commands, and self-hosted runners", () => {
+test("workflow policy rejects unlisted or unguarded cache steps, seed commands, and self-hosted runners", () => {
   for (const [path, name] of workflows) {
     const restored = readWorkflow(path);
     restored.jobs[name].steps.push({
@@ -82,6 +152,27 @@ test("workflow policy rejects compiled cache restoration, seed commands, and sel
       ),
       `${path} ${name} cache`,
     );
+    const saved = readWorkflow(path);
+    saved.jobs[name].steps.push({
+      name: "save compiled target",
+      uses: "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+      with: { path: CACHE_PATHS.join("\n") },
+    });
+    assert.ok(
+      findings(path, saved).includes(`cache:${name}`),
+      `${path} ${name} unguarded save`,
+    );
+    const untrusted = readWorkflow(path);
+    const at = untrusted.jobs[name].steps.findIndex(
+      (step) => step.run === "node harness/ci/build-cache.mjs restore",
+    );
+    if (at >= 0) {
+      untrusted.jobs[name].steps.splice(at, 1);
+      assert.ok(
+        findings(path, untrusted).includes(`cache:${name}`),
+        `${path} ${name} untrusted restore`,
+      );
+    }
     const seeded = readWorkflow(path);
     seeded.jobs[name].steps.push({ name: "seed", run: "just seed-target" });
     assert.ok(

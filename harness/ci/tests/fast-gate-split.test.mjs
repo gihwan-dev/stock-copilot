@@ -1,0 +1,580 @@
+import { strict as assert } from "node:assert";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { mkdtempSync } from "../managed-temp.mjs";
+import { dumpJustfile, renderLine } from "../../check-list/list.mjs";
+import {
+  CACHE_PATHS,
+  TRUSTED_REF,
+  agedPaths,
+  commitFromKey,
+  provenanceProblem,
+  prunable,
+  restore,
+} from "../build-cache.mjs";
+import {
+  cargoArgs,
+  macosOnlyFilter,
+  nextestFilter,
+  readExclusions,
+} from "../linux/exclusions.mjs";
+import { expectedParts, partProblems } from "../merge-gate-verdict.mjs";
+import { WORKFLOWS } from "../remote-check.mjs";
+import {
+  MACOS_ONLY,
+  nextestArguments,
+  nodeArguments,
+  parseInvocation,
+} from "../slow-tests.mjs";
+import {
+  APP_SHARDS,
+  GATE_PARTS,
+  LINUX_PARTS,
+  LINUX_TEST_PARTS,
+  PART_STEPS,
+} from "../split-jobs.mjs";
+import { installActionSpec, readTools } from "../tools.mjs";
+import { readPolicy, workflowFindings } from "../workflow-policy/check.mjs";
+import { repoRoot } from "./signature-repo.mjs";
+
+const CI_PATH = ".github/workflows/ci.yml";
+const GATE_PATH = ".github/workflows/merge-gate.yml";
+const readJson = (path) =>
+  JSON.parse(readFileSync(join(repoRoot, path), "utf8"));
+const ci = readJson(CI_PATH);
+const gate = readJson(GATE_PATH);
+const recipes = dumpJustfile(join(repoRoot, "justfile")).recipes;
+const policy = readPolicy(repoRoot);
+const toolSpec = installActionSpec(readTools(repoRoot));
+const exclusions = readExclusions(repoRoot);
+const lines = (name) => recipes[name].body.map(renderLine);
+const names = (recipe) =>
+  recipe.dependencies.map((dependency) => dependency.recipe);
+const findings = (path, workflow) =>
+  workflowFindings(
+    path,
+    `${JSON.stringify(workflow, undefined, 2)}\n`,
+    policy,
+    toolSpec,
+  );
+const runOf = (job, name) => job.steps.find((step) => step.name === name)?.run;
+
+const NEXTEST = "node harness/ci/slow-tests.mjs {{quote(base)}} nextest";
+const APP_TESTS =
+  "node harness/ci/slow-tests.mjs {{quote(base)}} node 'apps/desktop/tests/*.test.mjs'";
+const COVERAGE = '"{{just_executable()}}" coverage-check';
+const PREPARATION = new Set([
+  "pnpm install --frozen-lockfile --ignore-scripts",
+  "pnpm -C apps/desktop exec vite build",
+]);
+const LINUX_ONLY = new Set([
+  '"{{just_executable()}}" clippy Cargo.toml $(node harness/ci/linux/exclusions.mjs cargo)',
+]);
+const SAME_FORM = {
+  [`${NEXTEST} ${MACOS_ONLY}`]: NEXTEST,
+  [`${APP_TESTS} "--shard=$1"`]: APP_TESTS,
+};
+
+const placements = () => {
+  const linuxTest = lines("linux-test-part");
+  const locations = {
+    "merge-gate-static": lines("gate-static"),
+    "merge-gate-macos-rust": lines("gate-macos-rust"),
+    "merge-gate-app": lines("gate-app"),
+    "merge-gate-hooks": lines("gate-hooks"),
+    "linux-static": [...lines("linux-check"), ...lines("hook-config-check")],
+    "linux-test": linuxTest.map(() => NEXTEST),
+    "linux-coverage": [COVERAGE],
+  };
+  const found = new Map();
+  const unplaced = [];
+  for (const [location, commands] of Object.entries(locations)) {
+    for (const command of commands) {
+      if (PREPARATION.has(command) || LINUX_ONLY.has(command)) continue;
+      const check = SAME_FORM[command] ?? command;
+      found.set(check, [...(found.get(check) ?? []), location]);
+    }
+  }
+  return { found, unplaced };
+};
+
+test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 덮는다", () => {
+  const checkLines = [...lines("check-ts"), ...lines("check-rust-body")];
+  const { found } = placements();
+  const expectedTwice = new Map([
+    [NEXTEST, ["merge-gate-macos-rust", "linux-test"]],
+  ]);
+  for (const command of checkLines) {
+    if (PREPARATION.has(command)) {
+      assert.ok(
+        found.has(command) || lines("check-rust-setup").includes(command),
+        command,
+      );
+      continue;
+    }
+    assert.deepEqual(
+      found.get(command),
+      expectedTwice.get(command) ?? found.get(command),
+      command,
+    );
+    assert.equal(
+      found.get(command)?.length,
+      expectedTwice.has(command) ? 2 : 1,
+      `${command}: ${JSON.stringify(found.get(command))}`,
+    );
+  }
+  const extra = [...found.keys()].filter(
+    (command) => !checkLines.includes(command),
+  );
+  assert.deepEqual(extra, []);
+  assert.equal(
+    checkLines.filter((command) => !PREPARATION.has(command)).length,
+    [...found.keys()].length,
+  );
+});
+
+test("nextest는 Linux 조각과 macOS 전용 범위로 겹치지 않게 나뉜다", () => {
+  assert.deepEqual(
+    lines("linux-test-part"),
+    lines("linux-test").map((line) => `${line} --partition "count:$1"`),
+  );
+  assert.deepEqual(
+    recipes["linux-test-part"].attributes,
+    recipes["linux-test"].attributes,
+  );
+  assert.deepEqual(
+    recipes["gate-macos-rust"].attributes,
+    recipes["check-rust-body"].attributes,
+  );
+  const crates = exclusions.crates.map((entry) => `package(${entry.name})`);
+  const linuxFilter = nextestFilter(exclusions);
+  assert.ok(linuxFilter.startsWith("not ("));
+  assert.equal(
+    macosOnlyFilter(exclusions),
+    [...crates, linuxFilter.slice("not ".length)].join(" | "),
+  );
+  assert.deepEqual(
+    cargoArgs(exclusions),
+    exclusions.crates.flatMap((entry) => ["--exclude", entry.name]),
+  );
+  const manifest = { groups: {}, node: [], nextest: [] };
+  assert.deepEqual(
+    nextestArguments(manifest, { kind: "gate", changed: [] }, "package(x)")
+      .args,
+    ["nextest", "run", "--workspace", "--locked", "-E", "package(x)"],
+  );
+  const slow = {
+    groups: {},
+    node: [],
+    nextest: [{ binary: "b", name: "t", triggers: ["a/"], reason: "r" }],
+  };
+  assert.deepEqual(
+    nextestArguments(slow, { kind: "gate", changed: [] }, "package(x)").args,
+    [
+      "nextest",
+      "run",
+      "--workspace",
+      "--locked",
+      "-E",
+      "(package(x)) & (not ((binary_id(b) & test(=t))))",
+    ],
+  );
+});
+
+test("앱 테스트 조각은 같은 글롭을 1부터 N까지 나눠 모두 돈다", () => {
+  const manifest = { groups: {}, node: [], nextest: [] };
+  assert.deepEqual(
+    nodeArguments(manifest, { kind: "gate", changed: [] }, "a/*.mjs", "2/3")
+      .args,
+    ["--test", "--test-shard=2/3", "a/*.mjs"],
+  );
+  assert.deepEqual(parseInvocation(["b", "node", "g", "--shard=1/3"]), {
+    selector: "b",
+    kind: "node",
+    glob: "g",
+    shard: "1/3",
+  });
+  for (const bad of [
+    ["b", "node", "g", "--shard=4/3"],
+    ["b", "node", "g", "--shard=0/3"],
+    ["b", "node", "g", "x"],
+    ["b", "nextest", "--other"],
+    ["b", "nextest", MACOS_ONLY, "x"],
+  ])
+    assert.equal(parseInvocation(bad), undefined, bad.join(" "));
+  const shards = GATE_PARTS.filter((name) =>
+    name.startsWith("merge-gate-app-"),
+  ).map((name) => runOf(gate.jobs[name], "just check-gate app"));
+  assert.deepEqual(
+    shards,
+    Array.from(
+      { length: APP_SHARDS },
+      (_, index) =>
+        `just base="$BASE" check-gate app ${index + 1}/${APP_SHARDS}`,
+    ),
+  );
+  const tests = ci.jobs;
+  assert.deepEqual(
+    Object.keys(tests)
+      .filter((name) => name.startsWith("linux-test-"))
+      .map((name) => runOf(tests[name], "linux tests without network")),
+    Array.from(
+      { length: LINUX_TEST_PARTS },
+      (_, index) =>
+        `node harness/ci/linux/offline.mjs just linux-test-part ${index + 1}/${LINUX_TEST_PARTS}`,
+    ),
+  );
+});
+
+test("check-gate는 just check와 같은 임시 폴더 감사 아래에서 조각 레시피를 돈다", () => {
+  assert.deepEqual(names(recipes["check-gate"]), names(recipes.check));
+  assert.deepEqual(recipes["check-gate"].attributes, recipes.check.attributes);
+  assert.deepEqual(
+    lines("check-gate"),
+    lines("check").map((line) =>
+      line.replace(" check-audited", ' "gate-$1" "${@:2}"'),
+    ),
+  );
+  for (const name of [
+    "gate-static",
+    "gate-macos-rust",
+    "gate-app",
+    "gate-hooks",
+  ])
+    assert.deepEqual(names(recipes[name]).slice(0, 2), [
+      "check-node",
+      "require-base",
+    ]);
+  assert.deepEqual(names(recipes["check-audited"]), [
+    "check-node",
+    "require-base",
+    "check-ts",
+    "check-rust-body",
+  ]);
+});
+
+test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 집계 작업이 모두를 받는다", () => {
+  assert.deepEqual(Object.keys(gate.jobs), [...GATE_PARTS, "merge-gate"]);
+  assert.deepEqual(
+    Object.keys(ci.jobs).filter((name) => name.startsWith("linux")),
+    [...LINUX_PARTS, "linux"],
+  );
+  const runners = {
+    "merge-gate-static": "ubuntu-24.04-arm",
+    "merge-gate-macos-rust": "macos-15",
+    "merge-gate-hooks": "macos-15",
+  };
+  for (const name of GATE_PARTS)
+    assert.equal(gate.jobs[name]["runs-on"], runners[name] ?? "macos-15", name);
+  assert.equal(
+    runOf(gate.jobs["merge-gate-static"], "just gate-static"),
+    'just base="$BASE" gate-static',
+  );
+  assert.equal(
+    runOf(gate.jobs["merge-gate-macos-rust"], "just check-gate macos-rust"),
+    'just base="$BASE" check-gate macos-rust',
+  );
+  assert.equal(
+    runOf(gate.jobs["merge-gate-hooks"], "just check-gate hooks"),
+    'just base="$BASE" check-gate hooks',
+  );
+  assert.equal(
+    runOf(ci.jobs["linux-static"], "linux check"),
+    "just linux-check",
+  );
+  assert.equal(
+    runOf(ci.jobs["linux-static"], "hook config and hashes"),
+    "just hook-config-check",
+  );
+  assert.equal(
+    runOf(ci.jobs["linux-coverage"], "linux coverage without network"),
+    "node harness/ci/linux/offline.mjs just coverage-check",
+  );
+  assert.equal(
+    runOf(ci.jobs["linux-visual"], "container visual regression"),
+    "node harness/ci/visual.mjs",
+  );
+  for (const [workflow, file, aggregate, parts] of [
+    [gate, "merge-gate.yml", "merge-gate", GATE_PARTS],
+    [ci, "ci.yml", "linux", LINUX_PARTS],
+  ]) {
+    for (const name of parts) {
+      const job = workflow.jobs[name];
+      assert.deepEqual(job.outputs, {
+        heavy: "${{ steps.scope.outputs.heavy }}",
+        checked: "${{ steps.checked.outputs.checked }}",
+      });
+      assert.equal(
+        job.steps.at(-1).run,
+        "node harness/ci/merge-gate-verdict.mjs checked",
+      );
+      assert.equal(job.steps.at(-1).if, undefined);
+      assert.equal(job.if, undefined, name);
+      assert.equal(job.needs, undefined, name);
+      const stepNames = job.steps.map((step) => step.name);
+      for (const required of PART_STEPS[name])
+        assert.equal(
+          stepNames.filter((step) => step === required).length,
+          1,
+          `${name}: ${required}`,
+        );
+    }
+    const verdict = workflow.jobs[aggregate];
+    assert.deepEqual(verdict.needs, parts);
+    assert.equal(verdict.if, "always()");
+    assert.equal(
+      verdict.steps.at(-1).run,
+      `node harness/ci/merge-gate-verdict.mjs verdict ${file} ${aggregate}`,
+    );
+    assert.deepEqual(verdict.steps.at(-1).env, {
+      NEEDS: "${{ toJSON(needs) }}",
+    });
+    assert.deepEqual(expectedParts(workflow, aggregate), [...parts].sort());
+    assert.ok(
+      WORKFLOWS.find((entry) => entry.file === file).jobs.includes(aggregate),
+    );
+    for (const name of parts)
+      assert.ok(
+        WORKFLOWS.find((entry) => entry.file === file).jobs.includes(name),
+      );
+  }
+  assert.deepEqual(ci.jobs.notify.needs, [
+    "linux",
+    "macos",
+    "diff-mutants-verdict",
+  ]);
+});
+
+test("워크플로 정책은 집계 작업이 나눈 작업을 빠뜨리거나 always() 없이 도는 것을 거부한다", () => {
+  assert.deepEqual(findings(GATE_PATH, gate), []);
+  assert.deepEqual(findings(CI_PATH, ci), []);
+  for (const [path, workflow, aggregate, part] of [
+    [GATE_PATH, gate, "merge-gate", "merge-gate-hooks"],
+    [CI_PATH, ci, "linux", "linux-visual"],
+  ]) {
+    const missing = structuredClone(workflow);
+    missing.jobs[aggregate].needs = missing.jobs[aggregate].needs.filter(
+      (name) => name !== part,
+    );
+    assert.ok(
+      findings(path, missing).includes(`needs:${aggregate}-verdict`),
+      aggregate,
+    );
+    const conditional = structuredClone(workflow);
+    conditional.jobs[aggregate].if = "success()";
+    assert.ok(findings(path, conditional).includes(`condition:${aggregate}`));
+    const dropped = structuredClone(workflow);
+    delete dropped.jobs[aggregate].if;
+    assert.ok(findings(path, dropped).includes(`needs:${aggregate}-verdict`));
+    const extra = structuredClone(workflow);
+    extra.jobs[`${part}-extra`] = structuredClone(workflow.jobs[part]);
+    assert.ok(findings(path, extra).includes(`needs:${aggregate}-verdict`));
+    const elsewhere = structuredClone(workflow);
+    elsewhere.jobs[part].if = "always()";
+    assert.ok(findings(path, elsewhere).includes(`condition:${part}`));
+  }
+});
+
+const ok = { result: "success", outputs: { checked: "yes" } };
+const needsOf = (parts, change = {}) =>
+  Object.fromEntries(parts.map((name) => [name, change[name] ?? ok]));
+
+test("집계 판정은 모든 나눈 작업이 success이고 완료 출력이 있을 때만 통과한다", () => {
+  const parts = ["a", "b", "c"];
+  assert.deepEqual(partProblems(needsOf(parts), parts), []);
+  const skipped = {
+    result: "success",
+    outputs: { checked: "yes", heavy: "no" },
+  };
+  assert.deepEqual(
+    partProblems(needsOf(parts, { a: skipped, b: skipped, c: skipped }), parts),
+    [],
+  );
+  for (const result of ["failure", "cancelled", "skipped", "", undefined])
+    assert.equal(
+      partProblems(needsOf(parts, { b: { ...ok, result } }), parts).length,
+      1,
+      String(result),
+    );
+  for (const checked of ["", "no", undefined])
+    assert.equal(
+      partProblems(
+        needsOf(parts, { c: { result: "success", outputs: { checked } } }),
+        parts,
+      ).length,
+      1,
+    );
+  assert.equal(partProblems(needsOf(parts, { a: skipped }), parts).length, 1);
+  assert.equal(partProblems(needsOf(["a", "b"]), parts).length, 3);
+  assert.equal(partProblems(needsOf([...parts, "d"]), parts).length, 1);
+  assert.equal(partProblems(undefined, parts).length, 1);
+  assert.equal(partProblems({}, []).length, 1);
+});
+
+test("판정 스크립트는 워크플로 파일의 needs로 기대 작업을 읽고 실패를 종료 코드로 낸다", () => {
+  const script = join(repoRoot, "harness/ci/merge-gate-verdict.mjs");
+  const run = (args, environment) =>
+    spawnSync(process.execPath, [script, ...args], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, ...environment },
+    });
+  const all = JSON.stringify(needsOf(GATE_PARTS));
+  assert.equal(
+    run(["verdict", "merge-gate.yml", "merge-gate"], { NEEDS: all }).status,
+    0,
+  );
+  assert.equal(
+    run(["verdict", "ci.yml", "linux"], {
+      NEEDS: JSON.stringify(needsOf(LINUX_PARTS)),
+    }).status,
+    0,
+  );
+  assert.equal(run(["verdict", "ci.yml", "linux"], { NEEDS: all }).status, 1);
+  assert.equal(run(["verdict", "ci.yml", "macos"], { NEEDS: all }).status, 1);
+  assert.equal(
+    run(["verdict", "merge-gate.yml", "merge-gate"], {
+      NEEDS: JSON.stringify(
+        needsOf(GATE_PARTS, {
+          "merge-gate-hooks": { result: "cancelled", outputs: {} },
+        }),
+      ),
+    }).status,
+    1,
+  );
+  assert.equal(
+    run(["verdict", "merge-gate.yml", "merge-gate"], { NEEDS: "x" }).status,
+    1,
+  );
+  assert.equal(run(["checked"], {}).status, 1);
+  assert.equal(run(["verdict"], { NEEDS: all }).status, 1);
+});
+
+const cacheSteps = (workflow) =>
+  Object.entries(workflow.jobs).flatMap(([name, job]) =>
+    job.steps
+      .map((step, index) => ({ name, job, step, index }))
+      .filter(({ step }) =>
+        String(step.uses ?? "").startsWith("actions/cache/"),
+      ),
+  );
+
+test("빌드 캐시는 master 푸시에서만 저장하고 복원은 출처 확인과 시각 맞춤을 거친다", () => {
+  const MASTER =
+    "github.event_name == 'push' && github.ref == 'refs/heads/master'";
+  assert.deepEqual(
+    cacheSteps(gate).filter(({ step }) =>
+      step.uses.startsWith("actions/cache/save@"),
+    ),
+    [],
+  );
+  for (const workflow of [ci, gate]) {
+    for (const { name, job, step, index } of cacheSteps(workflow)) {
+      assert.equal(step.with.path, CACHE_PATHS.join("\n"), name);
+      assert.ok(step.with.key.endsWith("-${{ github.sha }}"), name);
+      assert.deepEqual(job.permissions, { contents: "read", actions: "read" });
+      if (step.uses.startsWith("actions/cache/save@")) {
+        assert.equal(step.if, MASTER, name);
+        assert.equal(
+          job.steps[index - 1].run,
+          "node harness/ci/build-cache.mjs prune",
+        );
+        assert.equal(job.steps[index - 1].if, MASTER);
+      } else {
+        assert.equal(
+          step.with["restore-keys"],
+          step.with.key.replace("${{ github.sha }}", ""),
+        );
+        const next = job.steps[index + 1];
+        assert.equal(next.run, "node harness/ci/build-cache.mjs restore");
+        assert.deepEqual(next.env, {
+          CACHE_KEY: "${{ steps.cache.outputs.cache-matched-key }}",
+          GH_TOKEN: "${{ github.token }}",
+        });
+        assert.equal(step.id, "cache");
+        const names = job.steps.map((entry) => entry.name);
+        for (const later of ["cargo-mutants", "fetch"])
+          assert.ok(names.indexOf(later) > index, `${name}: ${later}`);
+      }
+    }
+  }
+  const restoredFlavors = new Set(
+    [...cacheSteps(gate), ...cacheSteps(ci)]
+      .filter(({ step }) => step.uses.startsWith("actions/cache/restore@"))
+      .map(({ step }) => step.with.key.split("-${{")[0]),
+  );
+  const savedFlavors = new Set(
+    cacheSteps(ci)
+      .filter(({ step }) => step.uses.startsWith("actions/cache/save@"))
+      .map(({ step }) => step.with.key.split("-${{")[0]),
+  );
+  assert.deepEqual([...restoredFlavors].sort(), [...savedFlavors].sort());
+});
+
+test("캐시 키의 커밋과 바뀐 경로로 옛 시각을 줄 파일과 폴더를 고른다", () => {
+  assert.equal(commitFromKey(`macos-x-${"a".repeat(40)}`), "a".repeat(40));
+  assert.equal(commitFromKey("macos-x-"), undefined);
+  assert.equal(commitFromKey(undefined), undefined);
+  assert.deepEqual(
+    agedPaths(
+      ["a/b/c.rs", "a/d.rs", "e/f.rs", "top.toml"],
+      ["a/b/c.rs", "g/gone.rs"],
+    ),
+    { files: ["a/d.rs", "e/f.rs", "top.toml"], directories: ["e"] },
+  );
+  assert.ok(prunable("incremental", true));
+  assert.ok(prunable("x.profraw", false));
+  assert.ok(!prunable("deps", true));
+  assert.ok(!prunable("lib.rlib", false));
+});
+
+test("master 밖에서 만든 같은 키가 있거나 목록을 못 읽으면 복원한 캐시를 버린다", () => {
+  const key = `macos-x-${"b".repeat(40)}`;
+  const entry = (ref) => ({ key, ref });
+  assert.equal(
+    provenanceProblem(key, { actions_caches: [entry(TRUSTED_REF)] }),
+    undefined,
+  );
+  assert.ok(
+    provenanceProblem(key, {
+      actions_caches: [entry(TRUSTED_REF), entry("refs/heads/merge/x")],
+    }),
+  );
+  assert.ok(provenanceProblem(key, { actions_caches: [] }));
+  assert.ok(
+    provenanceProblem(key, {
+      actions_caches: [{ key: `${key}0`, ref: TRUSTED_REF }],
+    }),
+  );
+  assert.ok(provenanceProblem(key, undefined));
+  const scratch = mkdtempSync(join(tmpdir(), "build-cache-test-"));
+  const root = join(scratch, "repo");
+  const home = join(scratch, "home");
+  for (const path of CACHE_PATHS) {
+    const full = path.startsWith("~/")
+      ? join(home, path.slice(2))
+      : join(root, path);
+    mkdirSync(join(full, ".."), { recursive: true });
+    writeFileSync(full, "x");
+  }
+  const kept = join(home, ".cargo", "bin", "cargo-nextest");
+  writeFileSync(kept, "x");
+  const status = restore(
+    root,
+    key,
+    { HOME: home, GITHUB_REPOSITORY: "o/r" },
+    () => ({
+      actions_caches: [entry("refs/pull/1/merge")],
+    }),
+  );
+  assert.equal(status, 0);
+  for (const path of CACHE_PATHS) {
+    const full = path.startsWith("~/")
+      ? join(home, path.slice(2))
+      : join(root, path);
+    assert.ok(!existsSync(full), path);
+  }
+  assert.ok(existsSync(kept));
+});

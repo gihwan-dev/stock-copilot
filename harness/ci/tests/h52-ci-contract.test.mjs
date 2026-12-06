@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { join } from "node:path";
 import { repoRoot } from "./signature-repo.mjs";
+import { GATE_PARTS } from "../split-jobs.mjs";
 
 const ci = JSON.parse(
   readFileSync(join(repoRoot, ".github/workflows/ci.yml"), "utf8"),
@@ -19,26 +20,25 @@ test("master와 merge/** 푸시는 macOS 전체 검사와 변경분 변이를 �
   assert.deepEqual(signatures.on.push.branches, ["**"]);
   assert.deepEqual(gate.on, { push: { branches: ["merge/**"] } });
   assert.equal(ci.jobs.macos["timeout-minutes"], 180);
-  for (const [name, recipe] of [
-    ["merge-gate-ts", "check-gate-ts"],
-    ["merge-gate-rust", "check-gate-rust"],
-  ]) {
-    const macos = gate.jobs[name];
-    assert.equal(macos.if, undefined);
-    assert.equal(macos["runs-on"], "macos-15");
-    assert.equal(macos["timeout-minutes"], 180);
-    assert.ok(
-      macos.steps.some((step) => step.run === `just base="$BASE" ${recipe}`),
+  for (const name of GATE_PARTS) {
+    const part = gate.jobs[name];
+    const main = part.steps.at(-2);
+    assert.equal(part.if, undefined);
+    assert.equal(
+      part["runs-on"],
+      name === "merge-gate-static" ? "ubuntu-24.04-arm" : "macos-15",
+    );
+    assert.equal(part["timeout-minutes"], 60);
+    assert.match(
+      main.run,
+      /^just base="\$BASE" (?:gate-static|check-gate .+)$/u,
     );
     assert.ok(
-      macos.steps.findIndex((step) => step.name === "branch checkout") <
-        macos.steps.findIndex((step) => step.name === `just ${recipe}`),
+      part.steps.findIndex((step) => step.name === "branch checkout") <
+        part.steps.indexOf(main),
     );
   }
-  assert.deepEqual(gate.jobs["merge-gate"].needs, [
-    "merge-gate-ts",
-    "merge-gate-rust",
-  ]);
+  assert.deepEqual(gate.jobs["merge-gate"].needs, GATE_PARTS);
   assert.equal(gate.jobs["merge-gate"].if, "always()");
   assert.equal(ci.jobs["diff-mutants-plan"].if, "github.event_name == 'push'");
   assert.ok(

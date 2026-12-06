@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { LINUX_PARTS, LINUX_TEST_JOBS } from "../split-jobs.mjs";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -331,16 +332,19 @@ test("the workflows run full CI on master and merge pushes, signatures on every 
     push: { branches: ["master", "merge/**"] },
     pull_request: { branches: ["master"] },
   });
-  assert.equal(ci.jobs.linux.if, undefined);
+  assert.equal(ci.jobs.linux.if, "always()");
+  for (const name of LINUX_PARTS) assert.equal(ci.jobs[name].if, undefined);
   assert.equal(ci.jobs.signatures, undefined);
   assert.equal(
     ci.jobs.macos.if,
     "github.event_name == 'push' && github.ref == 'refs/heads/master'",
   );
-  assert.ok(runs(ci.jobs.linux).includes("just linux-check"));
-  assert.ok(
-    runs(ci.jobs.linux).includes(
-      "node harness/ci/linux/offline.mjs just linux-test",
+  assert.ok(runs(ci.jobs["linux-static"]).includes("just linux-check"));
+  LINUX_TEST_JOBS.forEach((name, index) =>
+    assert.ok(
+      runs(ci.jobs[name]).includes(
+        `node harness/ci/linux/offline.mjs just linux-test-part ${index + 1}/${LINUX_TEST_JOBS.length}`,
+      ),
     ),
   );
   assert.ok(runs(ci.jobs.macos).includes("lefthook install"));
@@ -416,7 +420,9 @@ test("the workflows run full CI on master and merge pushes, signatures on every 
   );
   assert.ok(runs(nightly.jobs.linux).includes("just advisory-db-fetch"));
   [
-    ci.jobs.linux,
+    ci.jobs["linux-static"],
+    ...LINUX_TEST_JOBS.map((name) => ci.jobs[name]),
+    ci.jobs["linux-coverage"],
     ci.jobs.macos,
     nightly.jobs.linux,
     nightly.jobs.macos,
@@ -435,13 +441,20 @@ test("the workflows run full CI on master and merge pushes, signatures on every 
     assert.match(file.jobs.notify.if, /^failure\(\)/u);
     assert.deepEqual(file.jobs.notify.permissions, { issues: "write" });
   });
-  [ci, nightly].forEach((file) =>
-    Object.values(file.jobs)
-      .flatMap((job) => job.steps)
-      .forEach((step) =>
-        assert.doesNotMatch(String(step.uses ?? ""), /^actions\/cache/u),
+  Object.values(nightly.jobs)
+    .flatMap((job) => job.steps)
+    .forEach((step) =>
+      assert.doesNotMatch(String(step.uses ?? ""), /^actions\/cache/u),
+    );
+  Object.values(ci.jobs)
+    .flatMap((job) => job.steps)
+    .filter((step) => String(step.uses ?? "").startsWith("actions/cache"))
+    .forEach((step) =>
+      assert.match(
+        step.uses,
+        /^actions\/cache\/(?:restore|save)@55cc8345863c7cc4c66a329aec7e433d2d1c52a9$/u,
       ),
-  );
+    );
 });
 
 const fromBaseCheckout = (made, revision, keysFile) => {

@@ -18,6 +18,7 @@ import {
   remoteCheckFrom,
   WORKFLOWS,
 } from "../remote-check.mjs";
+import { GATE_PARTS, LINUX_PARTS, PART_STEPS } from "../split-jobs.mjs";
 import { installActionSpec, readTools } from "../tools.mjs";
 import {
   readPolicy,
@@ -39,12 +40,21 @@ const SCOPE_STEP = {
     SHA: "${{ github.sha }}",
   },
 };
+const CACHE_SAVE = {
+  name: ["build cache prune", "build cache save"],
+  if: "github.event_name == 'push' && github.ref == 'refs/heads/master'",
+};
+const expectedCondition = (step) => {
+  if (LINUX_ALWAYS.includes(step.name)) return undefined;
+  return CACHE_SAVE.name.includes(step.name) ? CACHE_SAVE.if : HEAVY;
+};
 const LINUX_ALWAYS = [
   "checkout",
   "node",
   "scope",
   "tools",
   "hook config and hashes",
+  "checked",
 ];
 
 const readJson = (path) =>
@@ -63,20 +73,25 @@ const findings = (path, workflow) =>
 
 test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크플로에 있고 PR 이벤트가 없다", () => {
   assert.deepEqual(gate.on, { push: { branches: ["merge/**"] } });
-  assert.deepEqual(Object.keys(gate.jobs), [
-    "merge-gate-ts",
-    "merge-gate-rust",
-    "merge-gate",
-  ]);
-  for (const [name, recipe] of [
-    ["merge-gate-ts", "check-gate-ts"],
-    ["merge-gate-rust", "check-gate-rust"],
-  ]) {
+  assert.deepEqual(Object.keys(gate.jobs), [...GATE_PARTS, "merge-gate"]);
+  const recipes = {
+    "merge-gate-static": "gate-static",
+    "merge-gate-macos-rust": "check-gate macos-rust",
+    "merge-gate-app-1": "check-gate app 1/3",
+    "merge-gate-app-2": "check-gate app 2/3",
+    "merge-gate-app-3": "check-gate app 3/3",
+    "merge-gate-hooks": "check-gate hooks",
+  };
+  assert.deepEqual(Object.keys(recipes), GATE_PARTS);
+  for (const [name, recipe] of Object.entries(recipes)) {
     const job = gate.jobs[name];
     assert.equal(job.if, undefined);
-    assert.equal(job["runs-on"], "macos-15");
-    assert.equal(job["timeout-minutes"], 180);
-    const step = `just ${recipe}`;
+    assert.equal(
+      job["runs-on"],
+      name === "merge-gate-static" ? "ubuntu-24.04-arm" : "macos-15",
+    );
+    assert.equal(job["timeout-minutes"], 60);
+    const step = PART_STEPS[name][1];
     const names = job.steps.map((entry) => entry.name);
     assert.ok(names.indexOf("branch checkout") < names.indexOf(step));
     assert.ok(names.indexOf("range") < names.indexOf(step));
@@ -87,10 +102,7 @@ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크�
       ),
     );
   }
-  assert.deepEqual(gate.jobs["merge-gate"].needs, [
-    "merge-gate-ts",
-    "merge-gate-rust",
-  ]);
+  assert.deepEqual(gate.jobs["merge-gate"].needs, GATE_PARTS);
   assert.equal(gate.jobs["merge-gate"].if, "always()");
   assert.deepEqual(gate.concurrency, {
     group: "${{ github.workflow }}-${{ github.ref }}",
@@ -112,7 +124,7 @@ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크�
 });
 
 test("linux와 merge-gate는 판정 단계 뒤의 무거운 단계를 판정 결과로만 건너뛴다", () => {
-  for (const name of ["merge-gate-ts", "merge-gate-rust"]) {
+  for (const name of GATE_PARTS) {
     const gateSteps = gate.jobs[name].steps;
     assert.deepEqual(gateSteps[2], SCOPE_STEP);
     assert.deepEqual(
@@ -129,14 +141,11 @@ test("linux와 merge-gate는 판정 단계 뒤의 무거운 단계를 판정 결
     for (const step of gateSteps.slice(3, -1))
       assert.equal(step.if, HEAVY, step.name);
   }
-  const linuxSteps = ci.jobs.linux.steps;
-  assert.deepEqual(linuxSteps[2], SCOPE_STEP);
+  for (const name of LINUX_PARTS)
+    assert.deepEqual(ci.jobs[name].steps[2], SCOPE_STEP, name);
+  const linuxSteps = LINUX_PARTS.flatMap((name) => ci.jobs[name].steps);
   for (const step of linuxSteps) {
-    assert.equal(
-      step.if,
-      LINUX_ALWAYS.includes(step.name) ? undefined : HEAVY,
-      step.name,
-    );
+    assert.equal(step.if, expectedCondition(step), step.name);
   }
   for (const name of [
     "container visual regression",
@@ -448,12 +457,7 @@ const ciRun = {
   path: ".github/workflows/ci.yml",
 };
 const ciJobs = [
-  job("linux", [
-    "container visual regression",
-    "linux check",
-    "linux tests without network",
-    "linux coverage without network",
-  ]),
+  ...[...LINUX_PARTS, "linux"].map((name) => job(name, PART_STEPS[name])),
   job("diff-mutants-plan", ["range", "diff mutants plan"]),
   job("diff-mutants-verdict", ["diff mutants aggregate"]),
 ];
@@ -466,28 +470,16 @@ const gateRun = {
   head_branch: "merge/H-99",
   path: ".github/workflows/merge-gate.yml",
 };
-const gateJob = job("merge-gate-ts", [
-  "scope",
-  "branch checkout",
-  "just check-gate-ts",
-  "checked",
-]);
-const gateJobs = [
-  gateJob,
-  job("merge-gate-rust", [
-    "scope",
-    "branch checkout",
-    "just check-gate-rust",
-    "checked",
-  ]),
-  job("merge-gate", ["verdict"]),
-];
+const gateJobs = [...GATE_PARTS, "merge-gate"].map((name) =>
+  job(name, ["scope", ...PART_STEPS[name]]),
+);
+const gateJob = gateJobs[0];
 const skippedGateJob = {
   ...gateJob,
   steps: [
     { name: "scope", status: "completed", conclusion: "success" },
     { name: "branch checkout", status: "completed", conclusion: "skipped" },
-    { name: "just check-gate-ts", status: "completed", conclusion: "skipped" },
+    { name: "just gate-static", status: "completed", conclusion: "skipped" },
     { name: "checked", status: "completed", conclusion: "success" },
   ],
 };
@@ -496,7 +488,7 @@ const skippedGateJobs = [skippedGateJob, ...gateJobs.slice(1)];
 test("원격 판정은 merge/** 실행의 ci.yml에 macos-branch를 요구하지 않고 merge-gate.yml의 전체 검사를 요구한다", async () => {
   assert.deepEqual(gateWorkflow, {
     file: "merge-gate.yml",
-    jobs: ["merge-gate-ts", "merge-gate-rust", "merge-gate"],
+    jobs: [...GATE_PARTS, "merge-gate"],
   });
   assert.deepEqual(
     WORKFLOWS.map((workflow) => workflow.file),
@@ -509,7 +501,7 @@ test("원격 판정은 merge/** 실행의 ci.yml에 macos-branch를 요구하지
   );
   assert.equal(checkRun(sha, gateRun, gateJobs, gateWorkflow), true);
   assert.equal(checkRun(sha, gateRun, [], gateWorkflow), false);
-  for (const index of [0, 1, 2])
+  for (const index of gateJobs.keys())
     assert.equal(
       checkRun(
         sha,
@@ -532,7 +524,7 @@ test("원격 판정은 merge/** 실행의 ci.yml에 macos-branch를 요구하지
     failureCode(
       sha,
       gateRun,
-      [job("merge-gate-ts", ["branch checkout"]), ...gateJobs.slice(1)],
+      [job("merge-gate-static", ["branch checkout"]), ...gateJobs.slice(1)],
       gateWorkflow,
     ),
     "MISSING_REQUIRED_STEPS",
@@ -546,7 +538,7 @@ test("원격 판정은 merge/** 실행의 ci.yml에 macos-branch를 요구하지
   };
   const answers = {
     gateRuns: { total_count: 1, workflow_runs: [gateRun] },
-    gateJobs: { total_count: 3, jobs: gateJobs },
+    gateJobs: { total_count: gateJobs.length, jobs: gateJobs },
   };
   const read = async (path) => {
     if (path.includes("workflows/ci.yml/"))
@@ -565,9 +557,12 @@ test("원격 판정은 merge/** 실행의 ci.yml에 macos-branch를 요구하지
     throw new Error("unexpected request");
   };
   assert.equal(await remoteCheckFrom(sha, read), true);
-  answers.gateJobs = { total_count: 3, jobs: skippedGateJobs };
+  answers.gateJobs = {
+    total_count: skippedGateJobs.length,
+    jobs: skippedGateJobs,
+  };
   await assert.rejects(remoteCheckFrom(sha, read), /merge-gate\.yml/u);
-  answers.gateJobs = { total_count: 3, jobs: gateJobs };
+  answers.gateJobs = { total_count: gateJobs.length, jobs: gateJobs };
   answers.gateRuns = { total_count: 0, workflow_runs: [] };
   await assert.rejects(remoteCheckFrom(sha, read), /merge-gate\.yml/u);
   answers.gateRuns = {
@@ -592,9 +587,10 @@ test("판정 출력이 없거나 no가 아니면 무거운 단계가 돈다", ()
   }
   assert.equal(heavyStepRuns({ heavy: "no" }), false);
   for (const step of [
-    ...gate.jobs["merge-gate-ts"].steps.slice(3, -1),
-    ...gate.jobs["merge-gate-rust"].steps.slice(3, -1),
-    ...ci.jobs.linux.steps.filter((step) => !LINUX_ALWAYS.includes(step.name)),
+    ...GATE_PARTS.flatMap((name) => gate.jobs[name].steps.slice(3, -1)),
+    ...LINUX_PARTS.flatMap((name) => ci.jobs[name].steps).filter(
+      (step) => expectedCondition(step) === HEAVY,
+    ),
   ]) {
     assert.equal(step.if, HEAVY, step.name);
   }

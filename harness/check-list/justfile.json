@@ -1,5 +1,29 @@
 {
   "assignments": {
+    "CARGO_PROFILE_DEV_DEBUG": {
+      "eager": false,
+      "export": true,
+      "name": "CARGO_PROFILE_DEV_DEBUG",
+      "private": false,
+      "value": [
+        "if",
+        ["==", ["call", "env", "GITHUB_ACTIONS", ""], "true"],
+        "false",
+        "true"
+      ]
+    },
+    "CARGO_PROFILE_DEV_INCREMENTAL": {
+      "eager": false,
+      "export": true,
+      "name": "CARGO_PROFILE_DEV_INCREMENTAL",
+      "private": false,
+      "value": [
+        "if",
+        ["==", ["call", "env", "GITHUB_ACTIONS", ""], "true"],
+        "false",
+        "true"
+      ]
+    },
     "RUSTC_WORKSPACE_WRAPPER": {
       "eager": false,
       "export": true,
@@ -298,7 +322,7 @@
       "namepath": "check-full",
       "shebang": false
     },
-    "check-gate-rust": {
+    "check-gate": {
       "attributes": [],
       "body": [
         [
@@ -309,7 +333,7 @@
           [["call", "just_executable"]],
           "\" base=",
           [["call", "quote", ["variable", "base"]]],
-          " check-rust"
+          " \"gate-$1\" \"${@:2}\""
         ]
       ],
       "dependencies": [
@@ -320,42 +344,43 @@
         }
       ],
       "doc": null,
-      "name": "check-gate-rust",
-      "parameters": [],
-      "priors": 1,
-      "private": false,
-      "quiet": false,
-      "namepath": "check-gate-rust",
-      "shebang": false
-    },
-    "check-gate-ts": {
-      "attributes": [],
-      "body": [
-        [
-          "[ \"$(node -e 'process.stdout.write(\"audit-ready\")')\" = audit-ready ]"
-        ],
-        [
-          "node harness/ci/temp-audit.mjs \"",
-          [["call", "just_executable"]],
-          "\" base=",
-          [["call", "quote", ["variable", "base"]]],
-          " check-ts"
-        ]
-      ],
-      "dependencies": [
+      "name": "check-gate",
+      "parameters": [
         {
-          "arguments": [],
-          "recipe": "check-node",
-          "star": null
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "singular",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "part",
+          "pattern": null,
+          "short": null,
+          "value": null
+        },
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "star",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "shard",
+          "pattern": null,
+          "short": null,
+          "value": null
         }
       ],
-      "doc": null,
-      "name": "check-gate-ts",
-      "parameters": [],
       "priors": 1,
       "private": false,
       "quiet": false,
-      "namepath": "check-gate-ts",
+      "namepath": "check-gate",
       "shebang": false
     },
     "check-lite": {
@@ -434,40 +459,6 @@
       "private": false,
       "quiet": false,
       "namepath": "check-pnpm",
-      "shebang": false
-    },
-    "check-rust": {
-      "attributes": [],
-      "body": [],
-      "dependencies": [
-        {
-          "arguments": [],
-          "recipe": "check-node",
-          "star": null
-        },
-        {
-          "arguments": [],
-          "recipe": "require-base",
-          "star": null
-        },
-        {
-          "arguments": [],
-          "recipe": "check-rust-setup",
-          "star": null
-        },
-        {
-          "arguments": [],
-          "recipe": "check-rust-body",
-          "star": null
-        }
-      ],
-      "doc": null,
-      "name": "check-rust",
-      "parameters": [],
-      "priors": 4,
-      "private": false,
-      "quiet": false,
-      "namepath": "check-rust",
       "shebang": false
     },
     "check-rust-body": {
@@ -1064,6 +1055,214 @@
       "namepath": "frontend-build",
       "shebang": false
     },
+    "gate-app": {
+      "attributes": [],
+      "body": [
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " node 'apps/desktop/tests/*.test.mjs' \"--shard=$1\""
+        ]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "require-base",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "check-rust-setup",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "gate-app",
+      "parameters": [
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "singular",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "shard",
+          "pattern": null,
+          "short": null,
+          "value": null
+        }
+      ],
+      "priors": 3,
+      "private": false,
+      "quiet": false,
+      "namepath": "gate-app",
+      "shebang": false
+    },
+    "gate-hooks": {
+      "attributes": [],
+      "body": [
+        ["pnpm install --frozen-lockfile --ignore-scripts"],
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " node 'harness/claude-hooks/tests/*.test.mjs'"
+        ],
+        ["node --test 'harness/codex-hooks/tests/*.test.mjs'"],
+        ["node --test 'harness/antigravity-hooks/tests/*.test.mjs'"],
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " node 'harness/ci/tests/*.test.mjs'"
+        ]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "require-base",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "check-pnpm",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "gate-hooks",
+      "parameters": [],
+      "priors": 3,
+      "private": false,
+      "quiet": false,
+      "namepath": "gate-hooks",
+      "shebang": false
+    },
+    "gate-macos-rust": {
+      "attributes": [
+        {
+          "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
+        }
+      ],
+      "body": [
+        ["\"", [["call", "just_executable"]], "\" clippy Cargo.toml"],
+        ["node harness/generated-files/check.mjs"],
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " nextest --macos-only"
+        ]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "require-base",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "check-rust-setup",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "gate-macos-rust",
+      "parameters": [],
+      "priors": 3,
+      "private": false,
+      "quiet": false,
+      "namepath": "gate-macos-rust",
+      "shebang": false
+    },
+    "gate-static": {
+      "attributes": [],
+      "body": [
+        ["pnpm install --frozen-lockfile --ignore-scripts"],
+        ["node harness/ts-deps/check.mjs"],
+        ["node harness/ds-catalog/check.mjs"],
+        ["node harness/visual/check.mjs"],
+        ["node harness/ds-style/check.mjs"],
+        ["node harness/ds-tokens/check.mjs"],
+        ["cargo run --locked --quiet --package xtask -- gen-tokens --check"],
+        ["node harness/ds-tokens/contrast.mjs"],
+        [
+          "pnpm exec prettier --check apps/desktop harness package.json pnpm-workspace.yaml .claude/hooks .claude/settings.json"
+        ],
+        ["node harness/source-tree/check.mjs"],
+        ["node harness/config-files/check.mjs"],
+        ["pnpm -C apps/desktop exec tsc -p ."],
+        ["node harness/ds-overflow/typecheck.mjs"],
+        ["pnpm -C apps/desktop exec eslint --max-warnings 0 src"],
+        ["node harness/eslint-violations/check.mjs"],
+        [
+          "apps/desktop/node_modules/.bin/eslint --max-warnings 0 --config apps/desktop/eslint.scripts.config.mjs apps/desktop/tests apps/desktop/eslint apps/desktop/eslint.config.mjs apps/desktop/eslint.scripts.config.mjs harness"
+        ],
+        [
+          "apps/desktop/node_modules/.bin/eslint --max-warnings 0 --config harness/claude-hooks/eslint.config.mjs .claude/hooks"
+        ],
+        ["pnpm -C apps/desktop exec vite build"],
+        ["node harness/tsc-violations/check.mjs"],
+        ["node harness/knip-check/check.mjs"],
+        ["node harness/vitest-check/check.mjs"],
+        ["node harness/antigravity-hooks/config.mjs"],
+        ["cargo run --locked --quiet --package xtask -- gen-schema --check"],
+        [
+          "\"",
+          [["call", "just_executable"]],
+          "\" test-diff ",
+          [["call", "quote", ["variable", "base"]]]
+        ],
+        ["\"", [["call", "just_executable"]], "\" disable-report"],
+        [
+          "\"",
+          [["call", "just_executable"]],
+          "\" disable-report-since ",
+          [["call", "quote", ["variable", "base"]]]
+        ],
+        ["\"", [["call", "just_executable"]], "\" hooks-installed"]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "require-base",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "check-pnpm",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "gate-static",
+      "parameters": [],
+      "priors": 3,
+      "private": false,
+      "quiet": false,
+      "namepath": "gate-static",
+      "shebang": false
+    },
     "gen-bindings": {
       "attributes": [],
       "body": [["node harness/generated-files/check.mjs --write"]],
@@ -1228,6 +1427,43 @@
       "private": false,
       "quiet": false,
       "namepath": "linux-test",
+      "shebang": false
+    },
+    "linux-test-part": {
+      "attributes": [
+        {
+          "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
+        }
+      ],
+      "body": [
+        [
+          "cargo nextest run --workspace --locked $(node harness/ci/linux/exclusions.mjs cargo) -E \"$(node harness/ci/linux/exclusions.mjs filter)\" --partition \"count:$1\""
+        ]
+      ],
+      "dependencies": [],
+      "doc": null,
+      "name": "linux-test-part",
+      "parameters": [
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "singular",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "part",
+          "pattern": null,
+          "short": null,
+          "value": null
+        }
+      ],
+      "priors": 0,
+      "private": false,
+      "quiet": false,
+      "namepath": "linux-test-part",
       "shebang": false
     },
     "merge-gate": {
