@@ -75,6 +75,7 @@
 
 - 캐시가 맞으면 컴파일이 수십 초로 줄고, 각 작업은 준비(약 1~1.5분)와 자기 몫만 돈다.
 - 러너 시간의 합은 준비가 작업 수만큼 반복되어 늘어난다. 공개 저장소라 비용은 없다.
+- temp-audit(임시 폴더 감사)는 macOS 작업(`check-gate <부분>`)에만 걸린다. ubuntu로 옮긴 정적 검사와 앱 Node 테스트 122개는 기존 `linux` 작업처럼 감사 없이 돈다. 감사가 보는 macOS 사용자 임시 폴더가 Linux에는 없다. 로컬 `just check`와 `master`의 macOS 전체 검사는 여전히 모든 검사를 감사 아래에서 돈다.
 - 캐시가 없거나 출처 확인에 실패하면 처음부터 빌드한다. 판정은 같고 시간만 길어진다.
 - 캐시는 이전 캐시에 새 산출물을 더해 저장하므로, 빌드 설정(프로필·기능)이 바뀌면 쓰지 않는 산출물이 남아 커진다(측정 중 디버그 정보를 끄자 Linux 테스트 캐시가 4.5GB가 됐다). `Cargo.lock`·`rust-toolchain.toml`·`harness/ci/tools.json`이 바뀌면 키 앞부분이 달라져 처음부터 다시 만든다.
 - `crates/mcp-bridge/tests/bridge_socket.rs`의 `bridge_fails_closed_when_server_rejects_and_closes_without_output`가 Linux 조각에서 한 번 `StreamIoFailed`로 실패하고 다시 돌리자 통과했다. 서버가 읽지 않은 데이터를 두고 닫을 때 Linux가 연결 재설정을 보내는 경쟁이며 이 변경 전부터 있던 불안정이다.
@@ -86,9 +87,26 @@
 
 | 필수 검사 | 이전(PR #33) | 캐시 없음 | 캐시 있음 |
 |---|---|---|---|
-| `merge-gate` | 46.6분 | 11.8분(앱 3조각 구성) | (아래 표) |
-| `linux` | 34분 | 7.8분 | (아래 표) |
+| `merge-gate` | 46.6분 | 11.8분(앱 macOS 3조각 구성, 측정 4회차) | 6.4분 |
+| `linux` | 34분 | 7.8분 | 5.9분 |
 | `diff-mutants-verdict` | 약 4.5분 | 4.9분 | 4.6분 |
 | `signatures` | 0.4분 | 0.4분 | 0.4분 |
 
 앱 테스트 배치는 실측으로 정했다. 실험 브랜치에서 133개 파일을 Linux(ubuntu-24.04-arm)에서 하나씩 돌렸다. `harness/screen-audit`를 쓰는 9개는 브라우저 대기로 25분 넘게 끝나지 않았고, `generated-files`(`gen-bindings`가 `src-tauri`를 빌드하다 `gobject-sys`에서 실패)와 `check-list`(대소문자 구분 파일 시스템에서 tsc 예제 결과가 다르다)가 실패했다. 나머지 122개는 통과했고 파일별 순차 시간의 합은 688초였다. 계약 테스트는 `harness/screen-audit/`를 가져오는 테스트가 모두 macOS 목록에 있음을 고정한다.
+
+캐시가 있을 때(측정 8회차, 문서만 바뀐 커밋) 작업별 시간이다. 준비는 checkout부터 캐시 복원, 도구, 기준 커밋 받기까지다.
+
+| 작업 | 러너 | 시간 | 본 단계 |
+|---|---|---|---|
+| `merge-gate-static` | ubuntu | 3.1분 | `gate-static` 150초 |
+| `merge-gate-macos-rust` | macOS | 5.3분(캐시 저장 38초는 측정 브랜치에만 있다) | `check-gate macos-rust` 167초 |
+| `merge-gate-app-1` / `-2` | macOS | 5.8분 / 3.3분 | 234초 / 97초(화면 감사 한 테스트가 175초) |
+| `merge-gate-app-linux-1..4` | ubuntu | 2.0~3.3분 | 66~158초 |
+| `merge-gate-hooks` | macOS | 6.2분 | 270초(바뀐 하네스 경로에 걸린 느린 하네스 테스트 포함) |
+| `linux-static` | ubuntu | 2.7분 | `linux check` 122초 |
+| `linux-visual` | ubuntu | 4.0분 | 시각 회귀 222초 |
+| `linux-test-1..6` | ubuntu | 1.6~4.6분 | 54~234초(캐시 복원 10초) |
+| `linux-coverage` | ubuntu | 5.7분 | 커버리지 292초 |
+
+남은 병목은 셋이다. 커버리지(가장 느린 속성 테스트 하나가 계측 아래 약 3분), 화면 감사 테스트 하나(175초), 하네스 경로가 바뀐 병합에서 `merge-gate-hooks`의 하네스 CI 테스트(196초)다. 줄이려면 커버리지를 조각으로 나눠 프로파일을 합치는 xtask 변경, 화면 감사 테스트를 크기·테마별로 나누는 테스트 변경, 하네스 CI 테스트를 Linux로 옮기는 실측이 필요하다. Rust를 바꾼 병합에서는 변경분 변이(`diff-mutants-verdict`)가 이 표와 따로 가장 길 수 있다.
+
