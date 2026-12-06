@@ -11,7 +11,7 @@
   ".claude/hooks/lib/agent-guard.mjs": "0846df47c7667f93e041b2e9426527c4a6324c52aaf93d9892d6c128f0c05dbe",
   ".claude/hooks/lib/agent-result.mjs": "be04fcdb14e873c2b719aa9f2176b5500972073947a34bac26fb233948ffbc1e",
   ".claude/hooks/lib/allowlist.mjs": "dc227119832cd2d3ae5ac75dbde89f2150fbc38b5cbe14182eef2278e19af59c",
-  ".claude/hooks/lib/bash-guard.mjs": "5691573523150cf9dd7be3c4a2cdd102ee95a0dc2e293d663de78c36f0b22561",
+  ".claude/hooks/lib/bash-guard.mjs": "a8c9f8085df52c0d09cdad96116dbfacfe8b72e2ef9d5709d4dad12ded29b928",
   ".claude/hooks/lib/brief.mjs": "181802f32d27df603314f751391e92c6fc1a9a27e996ce5d8cd8290bb5783e24",
   ".claude/hooks/lib/check-sandbox.mjs": "56b21e43baf31095929dccf405bf35ba29b264cae62e1b15f12ea2b14a5078b8",
   ".claude/hooks/lib/edit-guard.mjs": "a729de40817cf175d4278301da86c8c7fc718320c9e35836181bd64076c78716",

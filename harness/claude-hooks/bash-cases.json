@@ -6507,5 +6507,30 @@
     "command": "orca orchestration reply --id \"$ID\" --body \"$B\"",
     "decision": "allow",
     "rules": []
+  },
+  {
+    "command": "orca --json \"$V\" create --provider gemini",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca --json orchestration reply --id \"$ID\" --body \"$B\"",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration send --to \"$T\" --body-file -",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration reply --id x --body=\"$B\"",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca --json \"$V\"",
+    "decision": "deny",
+    "rules": ["orca-launch"]
   }
 ]

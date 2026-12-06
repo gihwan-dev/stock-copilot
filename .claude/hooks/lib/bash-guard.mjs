@@ -2453,15 +2453,20 @@ const orcaLeadingPath = (args) => {
     .join(" ");
 };
 
-const orcaUnresolvedWord = (args) =>
-  args.find(
+const orcaUnresolvedWord = (args) => {
+  const firstStatic = args.findIndex(
+    (word) => !word.dynamic && !isOption(word),
+  );
+  return args.find(
     (word, index) =>
       word.dynamic &&
       (/^--(agent|command)/u.test(word.raw) ||
-        index === 0 ||
+        firstStatic < 0 ||
+        index < firstStatic ||
         !isOption(args[index - 1]) ||
         args[index - 1].text.includes("=")),
   );
+};
 
 export const EXPANDERS = [
   {
