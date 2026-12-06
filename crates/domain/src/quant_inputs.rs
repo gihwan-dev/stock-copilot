@@ -105,10 +105,8 @@ fn close_back(bars: &[Candle], back: WindowLength) -> Option<Amount> {
         .map(close_of)
 }
 
-fn simple_return(from: Amount, to: Amount) -> Option<Amount> {
-    to.as_decimal()
-        .checked_div(from.as_decimal())
-        .map(|ratio| saturating_difference(Amount::new(ratio), Amount::new(Decimal::ONE)))
+fn simple_return(from: Amount, to: Amount) -> Amount {
+    saturating_difference(quotient_or(to, from, ZERO_AMT), Amount::new(Decimal::ONE))
 }
 
 fn average(values: &[Amount]) -> Amount {
@@ -134,16 +132,15 @@ fn sample_stdev(values: &[Amount]) -> Amount {
 fn daily_returns(bars: &[Candle]) -> Vec<Amount> {
     bars.iter()
         .zip(bars.iter().skip(1))
-        .filter_map(|(previous, current)| simple_return(close_of(previous), close_of(current)))
+        .map(|(previous, current)| simple_return(close_of(previous), close_of(current)))
         .collect()
 }
 
 fn risk_adjusted_momentum(bars: &[Candle]) -> Option<Amount> {
     let skip = WindowLength(21);
     let recent = close_back(bars, skip)?;
-    let six = close_back(bars, WindowLength(126)).and_then(|base| simple_return(base, recent))?;
-    let raw = match close_back(bars, WindowLength(252)).and_then(|base| simple_return(base, recent))
-    {
+    let six = simple_return(close_back(bars, WindowLength(126))?, recent);
+    let raw = match close_back(bars, WindowLength(252)).map(|base| simple_return(base, recent)) {
         Some(twelve) if bars.len() >= 253 => saturating_product(
             saturating_sum(twelve, six),
             Amount::new(Decimal::new(50, 2)),
@@ -189,14 +186,12 @@ pub fn summarize_daily_prices(candles: &[Candle]) -> Option<DailyPriceFeatures> 
         .map(traded_value)
         .collect();
     let turnover = round_r4(average(&last_20));
-    let return_20d = close_back(&bars, WindowLength(20))
-        .and_then(|base| simple_return(base, close))
-        .map_or(ZERO_AMT, |ratio| {
-            round_r4(saturating_product(
-                ratio,
-                Amount::new(Decimal::from(100_u32)),
-            ))
-        });
+    let return_20d = close_back(&bars, WindowLength(20)).map_or(ZERO_AMT, |base| {
+        round_r4(saturating_product(
+            simple_return(base, close),
+            Amount::new(Decimal::from(100_u32)),
+        ))
+    });
     let year_high = tail(&bars, WindowLength(252))
         .iter()
         .map(high_of)

@@ -1,4 +1,4 @@
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 
 use crate::volatility_arithmetic::{
     quotient_or, saturating_difference, saturating_product, saturating_sum, square_root,
@@ -84,11 +84,25 @@ impl RoundPlaces {
 const ZERO_AMT: Amount = Amount::new(Decimal::ZERO);
 
 pub(crate) fn round_banker(value: Amount, places: RoundPlaces) -> Amount {
-    Amount::new(
-        value
-            .as_decimal()
-            .round_dp_with_strategy(places.0, RoundingStrategy::MidpointNearestEven),
-    )
+    let dec = value.as_decimal();
+    let divisor = 10_i128.saturating_pow(dec.scale().saturating_sub(places.0));
+    let mantissa = dec.mantissa();
+    let quotient = mantissa.checked_div(divisor).unwrap_or(mantissa);
+    let twice_remainder = mantissa
+        .checked_rem(divisor)
+        .unwrap_or(0)
+        .saturating_mul(2)
+        .saturating_abs();
+    let odd_quotient = quotient.checked_rem(2).unwrap_or(0) != 0;
+    let rounded = if twice_remainder > divisor || (twice_remainder == divisor && odd_quotient) {
+        quotient.saturating_add(mantissa.signum())
+    } else {
+        quotient
+    };
+    Amount::new(Decimal::from_i128_with_scale(
+        rounded,
+        dec.scale().min(places.0),
+    ))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -429,5 +443,17 @@ mod tests {
             amt(1_236, 3)
         );
         assert_eq!(round_banker(amt(12, 1), RoundPlaces::new(3)), amt(12, 1));
+        assert_eq!(
+            round_banker(amt(12_346, 4), RoundPlaces::new(3)),
+            amt(1_235, 3)
+        );
+        assert_eq!(
+            round_banker(amt(-12_355, 4), RoundPlaces::new(3)),
+            amt(-1_236, 3)
+        );
+        assert_eq!(
+            round_banker(amt(-12_341, 4), RoundPlaces::new(3)),
+            amt(-1_234, 3)
+        );
     }
 }
