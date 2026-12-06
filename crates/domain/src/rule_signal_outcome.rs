@@ -394,8 +394,18 @@ fn entry_floor(input: &RuleSignalOutcomeInput<'_>) -> CalendarDate {
     local.offset_calendar_date().max(input.signal_date)
 }
 
-fn confirmed_gone(benchmark: &[OutcomeBar], last_seen: CalendarDate) -> bool {
-    bars_after(benchmark, last_seen).len() >= CONFIRMATION_DAYS.0
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Disappearance {
+    Confirmed,
+    Unconfirmed,
+}
+
+fn disappearance(benchmark: &[OutcomeBar], last_seen: CalendarDate) -> Disappearance {
+    if bars_after(benchmark, last_seen).len() >= CONFIRMATION_DAYS.0 {
+        Disappearance::Confirmed
+    } else {
+        Disappearance::Unconfirmed
+    }
 }
 
 fn resolve_entry(
@@ -423,11 +433,11 @@ fn resolve_entry(
             RuleOutcomeUnavailable::TradingHalt,
         ));
     }
-    match stock.last() {
-        Some(last) if confirmed_gone(benchmark, last.date) => Err(RuleSignalOutcome::Unavailable(
+    match stock.last().map(|last| disappearance(benchmark, last.date)) {
+        Some(Disappearance::Confirmed) => Err(RuleSignalOutcome::Unavailable(
             RuleOutcomeUnavailable::MissingBars,
         )),
-        Some(_) | None => Err(RuleSignalOutcome::Pending),
+        Some(Disappearance::Unconfirmed) | None => Err(RuleSignalOutcome::Pending),
     }
 }
 
@@ -539,10 +549,11 @@ fn select_exit(
         return Err(RuleSignalOutcome::Unavailable(
             RuleOutcomeUnavailable::TradingHalt,
         ));
-    } else if confirmed_gone(benchmark, last_bar.date) {
-        RuleOutcomeExitKind::Delisted
     } else {
-        return Err(RuleSignalOutcome::Pending);
+        match disappearance(benchmark, last_bar.date) {
+            Disappearance::Confirmed => RuleOutcomeExitKind::Delisted,
+            Disappearance::Unconfirmed => return Err(RuleSignalOutcome::Pending),
+        }
     };
     Ok((window_stock, last_bar, exit_kind))
 }
