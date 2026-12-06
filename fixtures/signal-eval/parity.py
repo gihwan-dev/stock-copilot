@@ -3,7 +3,7 @@
 실제 시세는 쓰지 않는다. 결정적 생성기로 만든 합성 일봉을 eval의 `panel.features`와
 `methods.Trades`에 넣어 기대값을 뽑고, 입력과 기대값을 Rust 시험 자료로 쓴다.
 
-    python parity.py            # crates/domain/src/rule_signal/parity/cases.rs 를 다시 쓴다
+    python parity.py            # crates/domain/src/rule_signal/parity_tests/cases.rs 를 다시 쓴다
     python parity.py --check    # 파일이 생성 결과와 같은지만 본다
 """
 
@@ -18,7 +18,7 @@ import panel
 
 SEED = 20261206
 BARS = 260
-OUT = common.ROOT / "crates" / "domain" / "src" / "rule_signal" / "parity" / "cases.rs"
+OUT = common.ROOT / "crates" / "domain" / "src" / "rule_signal" / "parity_tests" / "cases.rs"
 
 
 class Case:
@@ -354,7 +354,7 @@ def main():
     text = render(normalized(cases()))
     if "--check" in sys.argv:
         if OUT.read_text() != text:
-            print("parity/cases.rs가 생성 결과와 다르다", file=sys.stderr)
+            print("parity_tests/cases.rs가 생성 결과와 다르다", file=sys.stderr)
             return 1
         return 0
     OUT.write_text(text)
