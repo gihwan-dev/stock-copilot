@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { stateDirectory, writeRecord } from "../../.claude/hooks/lib/state.mjs";
 import { sessionProject } from "../codex-hooks/session.mjs";
 import {
+  antigravityOutsidePreTool,
   antigravityPostTool,
   antigravityPreTool,
   antigravityStop,
@@ -45,6 +46,13 @@ const realDirectory = (value) => {
   }
 };
 
+const workspaceDirectories = (input) =>
+  Array.isArray(input?.workspacePaths)
+    ? input.workspacePaths
+        .map(realDirectory)
+        .filter((path) => path !== undefined)
+    : [];
+
 export const toolSession = (input, cwd = process.cwd()) => {
   const session = sessionProject(cwd);
   const wanted = realDirectory(input?.cwd);
@@ -53,7 +61,13 @@ export const toolSession = (input, cwd = process.cwd()) => {
     .filter((root) => wanted === root || wanted.startsWith(`${root}/`))
     .sort((left, right) => right.length - left.length)
     .at(0);
-  if (owner === undefined || owner === session.root) return session;
+  if (owner === undefined) {
+    const workspaces = workspaceDirectories(input);
+    return workspaces.includes(wanted) && workspaces.includes(session.root)
+      ? { ...session, outsideCwd: wanted }
+      : session;
+  }
+  if (owner === session.root) return session;
   try {
     const moved = sessionProject(wanted);
     return moved.project.root === session.project.root && moved.root === owner
@@ -85,13 +99,16 @@ export const dispatchEvent = (
       : refusal(mismatch);
   }
   const event = cliEvent ?? input?.hookEventName;
+  const outside = session.outsideCwd !== undefined;
   if (event === "PreToolUse") {
-    const output = antigravityPreTool(
-      input,
-      session.project,
-      session.root,
-      extraFacts,
-    );
+    const output = outside
+      ? antigravityOutsidePreTool(
+          input,
+          session.project,
+          realDirectory(session.common) ?? session.common,
+          session.outsideCwd,
+        )
+      : antigravityPreTool(input, session.project, session.root, extraFacts);
     const id = input?.toolCall?.id;
     if (typeof id === "string" && id.length > 0) {
       safeRecord(
@@ -103,6 +120,7 @@ export const dispatchEvent = (
           tool: input?.toolCall?.name,
           decision: output.decision,
           worktree: session.root,
+          outsideCwd: session.outsideCwd,
           threadIdKind: threadIdKind(
             Object.hasOwn(extraFacts, "threadId")
               ? extraFacts.threadId
@@ -117,6 +135,7 @@ export const dispatchEvent = (
     return antigravityPostTool(input);
   }
   if (event === "Stop") {
+    if (outside) return { decision: "allow" };
     return antigravityStop(input, session, {
       hooksReady: hooksInstalled(session.common),
       ...extraFacts,
