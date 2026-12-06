@@ -52,7 +52,10 @@ export const useSignals = (
   const query = useQuery({ queryKey: screenKeys.signals, queryFn: load });
   return {
     view: toScreenState(query.data, (data) =>
-      data.cards.length === 0 ? "empty" : "filled",
+      data.cards.length === 0 &&
+      (data.watchCards === undefined || data.watchCards.length === 0)
+        ? "empty"
+        : "filled",
     ),
     retry: (): void => {
       detach({

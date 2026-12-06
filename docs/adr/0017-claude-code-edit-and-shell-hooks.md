@@ -7,6 +7,7 @@
 - 반영한 문서: 없음(이 ADR만 추가. harness.md 7.2·7.3과 다른 점은 아래 "문서와 다른 점"에 모았다)
 - 개정: 2026-11-12 리뷰 반영(아래 "리뷰 반영"이 앞의 결정보다 앞선다)
 - 바뀜: 2026-12-05 [ADR 0211](0211-protected-changes-without-signed-commits.md). 보호 경로 변경과 훅 해시 갱신은 사용자 서명 커밋이 아니라 독립 리뷰 뒤 메인 병합으로 받는다. 잠금(`lock.txt`)은 켜지 않는다
+- 바뀜: 2026-12-07 [ADR 0219](0219-nested-agent-cli-denial.md). 중첩 실행 금지 대상에 `codex`와 함께 `agy`·`antigravity`·`gemini`·`gemini-cli`·`claude-code`를 넣고, `bunx`·`pnpx`·`yarn dlx`·`bun x`·`npm x`와 `@버전` 꼬리를 풀어 본다
 
 ## 맥락
 

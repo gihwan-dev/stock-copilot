@@ -107,7 +107,6 @@ const catalog = {
   outcomeOther: {
     ko: "주문하지 못했어요. 잠시 뒤에 다시 해 주세요." as UiText,
   },
-
   switchOff: {
     ko: '주문 기능이 꺼져 있어요. 설정 > 기본의 "주문 켜기"를 켜면 이 카드에서 주문할 수 있어요.' as UiText,
   },
@@ -116,6 +115,62 @@ const catalog = {
   skipReason: { ko: "넘기는 이유 (선택)" as UiText },
   skipReasonHint: {
     ko: "기록으로만 남고 다음 확률 추정에는 쓰이지 않아요." as UiText,
+  },
+  watchNearThreshold: { ko: "기준선 근접 — 주의 먼저 확인" as UiText },
+  watchNeutral: { ko: "상시 관찰 중" as UiText },
+  watchStandby: { ko: "장 마감 대기" as UiText },
+  watchActive: { ko: "조건 충족 점검" as UiText },
+  watchHoldingOrigin: { ko: "보유 종목" as UiText },
+  watchCandidateOrigin: { ko: "관심 종목" as UiText },
+  counterFirstTitle: { ko: "성급한 매매 전 먼저 확인할 점" as UiText },
+  gaugeLabel: { ko: "과거 유사 구간 달성 비율 (최대 70% 눈금)" as UiText },
+  capNotice: { ko: "과신 방지를 위해 70% 상한으로 표시해요" as UiText },
+  baseDeltaLabel: { ko: "이 조건의 기본 확률 대비 차이(%p)" as UiText },
+  naturalFreqPrefix: { ko: "유사한 상황 100번 중 약" as UiText },
+  naturalFreqSuffix: { ko: "번 달성" as UiText },
+  sampleCold: { ko: "초기 참고치 (판정 30건 미만)" as UiText },
+  sampleWarming: { ko: "표본 축적 중 (30~99건)" as UiText },
+  sampleMature: { ko: "충분한 과거 표본 (100건 이상)" as UiText },
+  stopMarginLabel: { ko: "추적 손절선 여유폭(%)" as UiText },
+  shortfallLabel: { ko: "남은 기준 거리(%)" as UiText },
+  percentSuffix: { ko: "%" as UiText },
+  heldNearHeadline: { ko: "추적 손절선에 가까워졌어요" as UiText },
+  heldStandbyHeadline: {
+    ko: "장 마감 대기 · 직전 종가로 손절선 여유를 확인했어요" as UiText,
+  },
+  heldActiveHeadline: { ko: "추적 손절선을 하회했어요" as UiText },
+  heldNeutralHeadline: { ko: "보유 추세를 유지하고 있어요" as UiText },
+  heldNoStopHeadline: {
+    ko: "보유 종목의 가격 추이를 상시 확인하고 있어요" as UiText,
+  },
+  heldNearCounter: {
+    ko: "손절선에 가까워졌지만 아직 이탈 전이에요. 장중 일시 흔들림에 성급히 매도하면 반등 구간을 놓칠 수 있어요." as UiText,
+  },
+  heldStandbyCounter: {
+    ko: "장이 열리면 실시간 체결가로 손절선 이탈 여부를 다시 확인해요." as UiText,
+  },
+  heldActiveCounter: {
+    ko: "일시적 급락 뒤 되돌림 가능성도 함께 점검해 주세요." as UiText,
+  },
+  heldNeutralCounter: {
+    ko: "변동성이 커지면 손절선 간격이 빠르게 줄어들 수 있어요." as UiText,
+  },
+  heldNoStopCounter: {
+    ko: "일봉 이력이 충분히 모이면 변동성 기반 추적 손절선을 함께 보여 드려요." as UiText,
+  },
+  buyMetPrefix: { ko: "매수 기준 6개 중" as UiText },
+  buyMetSuffix: { ko: "개 충족" as UiText },
+  unheldNearCounter: {
+    ko: "아직 매수 신호가 아니에요. 돌파 직전 추격 매수는 거래량 급증 뒤 단기 되돌림 위험이 커요." as UiText,
+  },
+  unheldStandbyCounter: {
+    ko: "장이 열리면 시초가 갭과 거래량을 반영해 다시 판정해요." as UiText,
+  },
+  unheldActiveCounter: {
+    ko: "돌파 직후 시장 전반이 조정받으면 추세가 무효가 될 수 있어요." as UiText,
+  },
+  unheldNeutralCounter: {
+    ko: "나머지 추세·수급 조건이 갖춰질 때까지 기다리는 구간이에요." as UiText,
   },
 } as const;
 

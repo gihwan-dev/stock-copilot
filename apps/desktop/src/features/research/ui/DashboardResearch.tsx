@@ -1,7 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useCallback, useState, type ReactElement } from "react";
 import {
-  Button,
   Card,
   DataText,
   Inline,
@@ -12,28 +11,60 @@ import {
 import {
   getDashboardResearch,
   openExternal,
+  type ResearchEntryView,
   type ResearchSection,
+  type ResearchSource,
 } from "../../../shared/ipc";
-import type { EntityId } from "../../../shared/lib";
+import type { EntityId, ExternalUrl } from "../../../shared/lib";
 import { focusResearchSection } from "../../../shared/platform";
+import {
+  ComparisonTable,
+  ResearchInstrumentAction,
+} from "./DeterministicPanels";
+import { LayerCards } from "./LayerCards";
 import { ReportBody } from "./ReportBody";
 import { Sources, type ListState } from "./Sources";
 import { researchText } from "../messages";
 
 const topics = ["holdings", "candidates", "economy"] as const;
+type Topic = "holdings" | "candidates" | "economy";
 
-const InstrumentAction = (props: {
-  readonly symbol: EntityId;
+const ReportEntryRow = (props: {
+  readonly entry: ResearchEntryView;
+  readonly topic: Topic;
+  readonly citations: readonly ResearchSource[];
   readonly open: (symbol: EntityId) => void;
+  readonly reveal: (number: EntityId) => void;
+  readonly onOpenLink: (url: ExternalUrl) => void;
 }): ReactElement => (
-  <Button
-    size="control-height-sm"
-    onClick={(): void => {
-      props.open(props.symbol);
-    }}
-  >
-    {researchText.detail}
-  </Button>
+  <Stack gap="space-1">
+    {props.entry.symbol === null ? (
+      []
+    ) : (
+      <Inline gap="space-2" align="center" wrap="wrap">
+        {props.entry.displayName === null ? (
+          []
+        ) : (
+          <DataText value={props.entry.displayName} variant="emphasis" />
+        )}
+        <DataText value={props.entry.symbol} variant="code" />
+        {props.topic === "candidates" && props.entry.detail === "available" ? (
+          <ResearchInstrumentAction
+            symbol={props.entry.symbol}
+            open={props.open}
+          />
+        ) : (
+          []
+        )}
+      </Inline>
+    )}
+    <ReportBody
+      body={props.entry.body}
+      citations={props.citations}
+      onLocalCitation={props.reveal}
+      onOpenLink={props.onOpenLink}
+    />
+  </Stack>
 );
 
 type ReportProps = {
@@ -44,7 +75,6 @@ type ReportProps = {
 
 const Report = ({ report, topic, open }: ReportProps): ReactElement => {
   const link = useMutation({ mutationFn: openExternal });
-  const citations = report.sources;
   const [sourceList, setSourceList] = useState<ListState>("closed");
   const reveal = useCallback(
     (number: EntityId): void => {
@@ -54,6 +84,8 @@ const Report = ({ report, topic, open }: ReportProps): ReactElement => {
     },
     [topic],
   );
+  const layers = report.layerCards ?? [];
+  const rows = report.comparisonRows ?? [];
   return (
     <Stack gap="space-2">
       {report.status === "ready" ? (
@@ -66,32 +98,22 @@ const Report = ({ report, topic, open }: ReportProps): ReactElement => {
           {researchText[notice]}
         </Text>
       ))}
+      {layers.length === 0 ? [] : <LayerCards cards={layers} />}
+      {topic === "candidates" && rows.length > 0 ? (
+        <ComparisonTable rows={rows} open={open} />
+      ) : (
+        []
+      )}
       {report.entries.map((entry) => (
-        <Stack key={entry.symbol ?? entry.body} gap="space-1">
-          {entry.symbol === null ? (
-            []
-          ) : (
-            <Inline gap="space-2" align="center" wrap="wrap">
-              {entry.displayName === null ? (
-                []
-              ) : (
-                <DataText value={entry.displayName} variant="emphasis" />
-              )}
-              <DataText value={entry.symbol} variant="code" />
-              {topic === "candidates" && entry.detail === "available" ? (
-                <InstrumentAction symbol={entry.symbol} open={open} />
-              ) : (
-                []
-              )}
-            </Inline>
-          )}
-          <ReportBody
-            body={entry.body}
-            citations={citations}
-            onLocalCitation={reveal}
-            onOpenLink={link.mutate}
-          />
-        </Stack>
+        <ReportEntryRow
+          key={entry.symbol ?? entry.body}
+          entry={entry}
+          topic={topic}
+          citations={report.sources}
+          open={open}
+          reveal={reveal}
+          onOpenLink={link.mutate}
+        />
       ))}
       <Sources
         report={report}
@@ -103,7 +125,6 @@ const Report = ({ report, topic, open }: ReportProps): ReactElement => {
   );
 };
 
-type Topic = "holdings" | "candidates" | "economy";
 export const useDashboardResearch = (
   open: (symbol: EntityId) => void,
 ): ((topic: Topic) => ReactElement) => {

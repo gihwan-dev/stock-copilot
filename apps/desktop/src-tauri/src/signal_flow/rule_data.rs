@@ -128,7 +128,7 @@ fn lookback_window(now: Timestamp) -> Result<TimeInterval, SystemPortError> {
         .map_err(port_unavailable)
 }
 
-const fn benchmark_symbol(market: KnownMarket) -> &'static str {
+pub(crate) const fn benchmark_symbol(market: KnownMarket) -> &'static str {
     match market {
         KnownMarket::Kr => KR_BENCHMARK,
         KnownMarket::Us => US_BENCHMARK,

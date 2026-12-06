@@ -1,13 +1,9 @@
 import { z } from "zod";
 import {
   freeTextSchema,
-  parseChartDecimal,
   parseEntityId,
-  parseCoreTicker,
-  type ChartDecimal,
   type EntityId,
   type Result,
-  type Ticker,
 } from "../lib";
 import type {
   OrderRequestOutcome,
@@ -17,25 +13,13 @@ import type {
   SignalsView,
 } from "./estimate-views";
 import { settleWithSchema, type IpcFailure, type WireOutcome } from "./schema";
+import {
+  buyConditionEnum,
+  watchCardSchema,
+  watchDecimal,
+  watchSymbolSchema,
+} from "./watch-schema";
 import { wireMoney, wirePercent } from "./wire-values";
-
-const decimal = z.unknown().transform((value, context): ChartDecimal => {
-  const parsed = parseChartDecimal(value);
-  if (parsed.kind === "ok") return parsed.value;
-  context.addIssue({ code: "custom", message: "decimal" });
-  return z.NEVER;
-});
-
-const symbolSchema = z
-  .unknown()
-  .transform((value, context): { id: EntityId; ticker: Ticker } => {
-    const id = parseEntityId(value);
-    const ticker = parseCoreTicker(value);
-    if (id.kind === "ok" && ticker.kind === "ok")
-      return { id: id.value, ticker: ticker.value };
-    context.addIssue({ code: "custom", message: "symbol" });
-    return z.NEVER;
-  });
 
 const proposalSchema = z.unknown().transform((value, context): EntityId => {
   const id = parseEntityId(value);
@@ -52,16 +36,7 @@ const sourceSchema = z.strictObject({
 const basisSchema = z
   .strictObject({
     kind: z.enum(["probability", "conditions", "trailing_stop"]),
-    conditions: z.array(
-      z.enum([
-        "close_above_long_average",
-        "short_average_above_long",
-        "near_year_high",
-        "index_outperformance",
-        "squeeze_breakout",
-        "no_risk_disclosure",
-      ]),
-    ),
+    conditions: z.array(buyConditionEnum),
     stop_line: z.union([wireMoney, z.null()]),
   })
   .transform((raw, context): SignalBasisView => {
@@ -81,7 +56,7 @@ const basisSchema = z
 
 const cardSchema = z
   .strictObject({
-    symbol: symbolSchema,
+    symbol: watchSymbolSchema,
     name: freeTextSchema,
     direction: z.enum(["buy", "sell"]),
     market: z.enum(["open", "closed"]),
@@ -91,7 +66,7 @@ const cardSchema = z
     tracked_probability: wirePercent,
     threshold: wirePercent,
     bin_hit_rate: z.union([wirePercent, z.null()]),
-    bin_count: decimal,
+    bin_count: watchDecimal,
     rationale: freeTextSchema,
     counterargument: freeTextSchema,
     sources: z.array(sourceSchema),
@@ -134,8 +109,16 @@ const cardSchema = z
   });
 
 const viewSchema = z
-  .strictObject({ cards: z.array(cardSchema) })
-  .transform((raw): SignalsView => ({ cards: raw.cards }));
+  .strictObject({
+    cards: z.array(cardSchema),
+    watchCards: z.array(watchCardSchema).optional(),
+  })
+  .transform((raw): SignalsView => ({
+    cards: raw.cards,
+    ...(raw.watchCards === undefined || raw.watchCards.length === 0
+      ? {}
+      : { watchCards: raw.watchCards }),
+  }));
 
 const rejectionReasons = {
   none: "other",

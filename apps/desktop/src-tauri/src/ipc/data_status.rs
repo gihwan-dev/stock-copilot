@@ -81,7 +81,9 @@ pub const fn data_job(id: ScheduledJobId) -> Option<UiDataJob> {
         | ScheduledJobId::IntradayWatch
         | ScheduledJobId::InstrumentEstimate
         | ScheduledJobId::SignalJudgment
-        | ScheduledJobId::UsSignalJudgment => None,
+        | ScheduledJobId::UsSignalJudgment
+        | ScheduledJobId::RuleSignalResolution
+        | ScheduledJobId::UsRuleSignalResolution => None,
     }
 }
 

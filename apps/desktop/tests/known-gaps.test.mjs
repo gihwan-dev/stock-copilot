@@ -97,7 +97,7 @@ test("just known-gaps prints the list read-only and is not part of just check", 
   assert.equal(run.stdout, `${gapTable(gaps)}\n`);
   assert.match(
     run.stdout,
-    /known-gaps: \d+건 \(eslint 7건, hook 6건, adr \d+건\(문서만\(예제 없음\)\)\)/u,
+    /known-gaps: \d+건 \(eslint 7건, hook 11건, adr \d+건\(문서만\(예제 없음\)\)\)/u,
   );
 });
 

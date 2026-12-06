@@ -346,6 +346,12 @@ pub use macro_series::{
     MacroFact, MacroObservation, MacroSeries, MacroSeriesId, MacroSource, MacroUnit,
 };
 
+mod research_inputs;
+pub use research_inputs::{
+    AnnualFundamentals, FundamentalsReading, MacroFactorKind, MacroFactorLevel, MacroFactorReading,
+    read_annual_fundamentals, read_macro_factors,
+};
+
 mod ai_request;
 pub use ai_request::{
     AiRunId, AnalysisPrompt, ChatHistory, ChatMessage, ChatRole, CollectionQuery, CollectionTopic,
@@ -525,8 +531,9 @@ pub use valuation_gap::{
 mod briefing;
 mod dashboard_research;
 pub use dashboard_research::{
-    DashboardCache, DashboardCacheDocument, DashboardCacheKey, DashboardSubject,
-    research_dashboard_subject,
+    AuditedResearchRequest, AuditedResearchText, DashboardCache, DashboardCacheDocument,
+    DashboardCacheKey, DashboardSubject, research_dashboard_subject,
+    research_dashboard_subject_audited,
 };
 mod briefing_reply;
 pub use briefing_reply::{
@@ -796,4 +803,9 @@ pub use job_schedule_store::{
     JobClockError, JobClockTime, JobCode, JobCodeError, JobFailureKind, JobHour, JobItemCount,
     JobMinute, JobRunEntry, JobRunResult, JobScheduleStore, JobSummary, JobSwitch,
     SavedJobSchedule,
+};
+mod rule_signal_outcome;
+pub use rule_signal_outcome::{
+    PendingRuleSnapshot, ResolveRuleSignalOutcomes, RuleOutcomeCandles, RuleOutcomeMarketData,
+    RuleOutcomeReport, RuleOutcomeStep, RuleSignalSnapshotRepository,
 };

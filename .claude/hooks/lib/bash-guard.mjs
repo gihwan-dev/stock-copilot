@@ -195,13 +195,65 @@ const unwrapScript = (args) => {
     : { self: true };
 };
 
+const packageCommand = (word) => {
+  const versioned = /^(@[^/@]+\/[^/@]+|[^/@]+)@[^/@]*$/u.exec(word.text);
+  return word.dynamic || versioned === null
+    ? word
+    : { ...word, text: versioned[1] };
+};
+
 const unwrapPackageRunner = (args) => {
   const start = skipOptions(args, ["-p", "--package"]);
   const options = args.slice(0, start).map((word) => word.text);
   if (options.some((text) => ["-c", "--call", "--shell-mode"].includes(text))) {
     return { problem: "패키지 실행기에 셸 문자열을 넘기지 않는다" };
   }
-  return { args: args.slice(start) };
+  const rest = args.slice(start);
+  return {
+    args:
+      rest.length === 0 ? rest : [packageCommand(rest[0]), ...rest.slice(1)],
+  };
+};
+
+const markCwdOption = (options, invocation) => {
+  if (
+    options.some(
+      (word) => word.text === "--cwd" || word.text.startsWith("--cwd="),
+    )
+  ) {
+    invocation.cwdUnknown = true;
+  }
+};
+
+const unwrapYarn = (args, invocation) => {
+  const start = skipOptions(args, ["--cwd"]);
+  markCwdOption(args.slice(0, start), invocation);
+  const sub = args[start];
+  if (sub === undefined || sub.dynamic) {
+    return sub === undefined
+      ? { self: true }
+      : { problem: "yarn 하위 명령이 동적이다" };
+  }
+  return ["exec", "dlx"].includes(sub.text)
+    ? unwrapPackageRunner(args.slice(start + 1))
+    : { self: true };
+};
+
+const unwrapBun = (args, invocation) => {
+  const start = skipOptions(args, [
+    "-e",
+    "--eval",
+    "-p",
+    "--print",
+    "--cwd",
+    "-c",
+    "--config",
+  ]);
+  markCwdOption(args.slice(0, start), invocation);
+  const sub = args[start];
+  return sub !== undefined && !sub.dynamic && sub.text === "x"
+    ? unwrapPackageRunner(args.slice(start + 1))
+    : { self: true };
 };
 
 const unwrapPnpm = (args) => {
@@ -220,7 +272,7 @@ const unwrapPnpm = (args) => {
 const unwrapNpm = (args) => {
   const start = skipOptions(args, ["-w", "--workspace", "--prefix"]);
   const sub = args[start];
-  return sub !== undefined && !sub.dynamic && sub.text === "exec"
+  return sub !== undefined && !sub.dynamic && ["exec", "x"].includes(sub.text)
     ? unwrapPackageRunner(args.slice(start + 1))
     : { self: true };
 };
@@ -247,8 +299,12 @@ export const WRAPPERS = {
   env: unwrapEnv,
   script: unwrapScript,
   npx: unwrapPackageRunner,
+  bunx: unwrapPackageRunner,
+  pnpx: unwrapPackageRunner,
   pnpm: unwrapPnpm,
   npm: unwrapNpm,
+  yarn: unwrapYarn,
+  bun: unwrapBun,
   xargs: (args, invocation) => {
     invocation.hidden = true;
     return {
@@ -299,7 +355,10 @@ export const unwrap = (command, definitions, rules) => {
     }
     const name = commandName(head);
     if (definitions.reserved.includes(name) && !head.quoted) {
-      words = words.slice(1);
+      words =
+        name === "time"
+          ? words.slice(1 + skipOptions(words.slice(1), ["-o", "-f"]))
+          : words.slice(1);
       continue;
     }
     if (name === "function" && !head.quoted) {
@@ -2022,7 +2081,7 @@ export const CHECKS = [
         ? [
             finding(
               "denied-commands",
-              `${invocation.name}는 하네스가 막는다 (docs/harness.md 7.3, ADR 0017)`,
+              `${invocation.name}는 하네스가 막는다 (docs/harness.md 7.3, ADR 0017·0219)`,
             ),
           ]
         : [];
@@ -2139,6 +2198,21 @@ export const CHECKS = [
   {
     id: "watched-argument",
     check: (invocation, context) => {
+      const runner = invocation.wrappers.find((name) =>
+        WATCHED_RUNNERS.includes(name),
+      );
+      if (
+        runner !== undefined &&
+        invocation.name !== undefined &&
+        context.rules.watched.includes(invocation.name)
+      ) {
+        return [
+          finding(
+            "watched-argument",
+            `${runner}가 넘겨받은 ${invocation.name}를 실행할 수 있다. 하네스가 풀지 못하는 실행기는 쓰지 않는다`,
+          ),
+        ];
+      }
       if (
         invocation.name === undefined ||
         handledNames(context).has(invocation.name)
@@ -2153,6 +2227,30 @@ export const CHECKS = [
             finding(
               "watched-argument",
               `${invocation.name}가 넘겨받은 ${hits[0]}를 실행할 수 있다. 하네스가 풀지 못하는 실행기는 쓰지 않는다`,
+            ),
+          ]
+        : [];
+    },
+  },
+  {
+    id: "agent-argument",
+    check: (invocation, context) => {
+      const commands = context.rules.commands;
+      if (
+        invocation.name === undefined ||
+        handledNames(context).has(invocation.name) ||
+        commands.agentArgumentSenders.includes(invocation.name)
+      ) {
+        return [];
+      }
+      const hits = words(invocation).filter((token) =>
+        commands.agentArguments.includes(token),
+      );
+      return hits.length > 0
+        ? [
+            finding(
+              "agent-argument",
+              `${invocation.name}가 넘겨받은 ${hits[0]}로 중첩 에이전트를 띄울 수 있다. 하네스가 풀지 못하는 실행기는 쓰지 않는다 (ADR 0219)`,
             ),
           ]
         : [];
@@ -2320,7 +2418,114 @@ const shellString = (invocation) => {
     : { scripts: inputs.map((input) => input.text) };
 };
 
+const WATCHED_RUNNERS = ["bunx", "pnpx"];
+
+const ORCA_AUTOMATION_LAUNCHES = ["create", "edit", "run"];
+
+const ORCA_NON_SHELL_COMMAND_PATHS = ["exec", "emulator exec"];
+
+const orcaLaunchPath = (args) => {
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index];
+    const next = args[index + 1];
+    if (word.dynamic) {
+      continue;
+    }
+    if (word.text === "claude-teams") {
+      return "claude-teams";
+    }
+    if (
+      word.text === "automations" &&
+      next !== undefined &&
+      !next.dynamic &&
+      ORCA_AUTOMATION_LAUNCHES.includes(next.text)
+    ) {
+      return `automations ${next.text}`;
+    }
+  }
+  return undefined;
+};
+
+const orcaLeadingPath = (args) => {
+  const end = args.findIndex((word) => isOption(word));
+  return (end < 0 ? args : args.slice(0, end))
+    .map((word) => word.text)
+    .join(" ");
+};
+
+const orcaUnresolvedWord = (args) => {
+  const firstStatic = args.findIndex(
+    (word) => !word.dynamic && !isOption(word),
+  );
+  return args.find(
+    (word, index) =>
+      word.dynamic &&
+      (/^--(agent|command)/u.test(word.raw) ||
+        firstStatic < 0 ||
+        index < firstStatic ||
+        !isOption(args[index - 1]) ||
+        args[index - 1].text.includes("=")),
+  );
+};
+
 export const EXPANDERS = [
+  {
+    id: "orca-launch",
+    expand: (invocation) => {
+      if (invocation.name !== "orca") {
+        return {};
+      }
+      const findings = [];
+      const scripts = [];
+      const args = invocation.args;
+      const launch = orcaLaunchPath(args);
+      if (launch !== undefined) {
+        findings.push(
+          finding(
+            "orca-launch",
+            `orca ${launch}로 중첩 에이전트 세션을 띄우지 않는다 (ADR 0219)`,
+          ),
+        );
+      }
+      const unresolved = orcaUnresolvedWord(args);
+      if (unresolved !== undefined) {
+        findings.push(
+          finding(
+            "orca-launch",
+            `orca 인자 ${unresolved.raw}가 동적이라 하위 명령·실행 옵션을 확정할 수 없다 (ADR 0219)`,
+          ),
+        );
+      }
+      const shellCommand = !ORCA_NON_SHELL_COMMAND_PATHS.includes(
+        orcaLeadingPath(args),
+      );
+      args.forEach((word, index) => {
+        const match = /^(--agent|--command)(?:=(.*))?$/su.exec(word.text);
+        if (word.dynamic || match === null) {
+          return;
+        }
+        const value =
+          match[2] === undefined ? args[index + 1] : literal(match[2]);
+        if (match[1] !== "--command") {
+          findings.push(
+            finding(
+              "orca-launch",
+              `orca ${match[1]}로 중첩 에이전트 세션을 띄우지 않는다 (ADR 0219)`,
+            ),
+          );
+        } else if (!shellCommand) {
+          return;
+        } else if (value === undefined || value.dynamic) {
+          findings.push(
+            finding("orca-launch", "orca --command 문자열이 없거나 동적이다"),
+          );
+        } else {
+          scripts.push(value.text);
+        }
+      });
+      return { findings, scripts };
+    },
+  },
   {
     id: "shell-string",
     expand: (invocation, context) =>

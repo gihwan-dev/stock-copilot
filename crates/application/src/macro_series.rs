@@ -25,6 +25,7 @@ pub enum MacroUnit {
     Percent,
     IndexPoints,
     Usd,
+    KrwPerUsd,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MacroSource {

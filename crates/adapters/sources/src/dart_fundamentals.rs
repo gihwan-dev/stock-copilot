@@ -195,6 +195,75 @@ pub fn parse_dart_financial_statements(
     Ok(DataAvailability::Available(statements))
 }
 
+#[must_use]
+pub fn build_dart_share_count_url(
+    corp_code: &DartCorpCode,
+    business_year: i32,
+    report_code: DartReportCode,
+) -> String {
+    format!(
+        "https://opendart.fss.or.kr/api/stockTotqySttus.json?corp_code={}&bsns_year={business_year:04}&reprt_code={}",
+        corp_code.as_str(),
+        report_code.as_code(),
+    )
+}
+
+#[derive(Deserialize)]
+struct WireDartShareResponse {
+    status: String,
+    #[serde(default)]
+    list: Vec<WireDartShareRow>,
+}
+
+#[derive(Deserialize)]
+struct WireDartShareRow {
+    #[serde(default)]
+    se: String,
+    #[serde(default)]
+    istc_totqy: String,
+    #[serde(default)]
+    distb_stock_co: String,
+}
+
+fn positive_count(value: &Amount) -> bool {
+    let raw = value.as_decimal();
+    raw.is_sign_positive() && !raw.is_zero()
+}
+
+pub fn parse_dart_share_count(
+    period_end: CalendarDate,
+    body: &[u8],
+) -> Result<DataAvailability<FinancialFact>, InformationError> {
+    let parsed: WireDartShareResponse =
+        serde_json::from_slice(body).map_err(|_error| schema_error())?;
+    match map_dart_status_code(&parsed.status)? {
+        DataAvailability::Available(()) => {}
+        DataAvailability::NoData => return Ok(DataAvailability::NoData),
+        DataAvailability::NotConfigured => return Ok(DataAvailability::NotConfigured),
+    }
+    let Some(common) = parsed
+        .list
+        .iter()
+        .find(|row| collapse_whitespace(&row.se) == "보통주")
+    else {
+        return Ok(DataAvailability::NoData);
+    };
+    let floating = parse_dart_amount(&common.distb_stock_co)?;
+    let issued = parse_dart_amount(&common.istc_totqy)?;
+    let Some(count) = floating
+        .filter(positive_count)
+        .or_else(|| issued.filter(positive_count))
+    else {
+        return Ok(DataAvailability::NoData);
+    };
+    Ok(DataAvailability::Available(FinancialFact::new(
+        MetricValue::new(count),
+        FinancialUnit::Count,
+        period_end,
+        FinancialSource::Dart,
+    )))
+}
+
 #[derive(Clone)]
 pub struct DartFundamentalsClient {
     client: Arc<SourceHttpClient>,
@@ -261,6 +330,38 @@ impl DartFundamentalsClient {
         };
         parse_dart_financial_statements(symbol, period_end, payload.body())
     }
+
+    pub async fn fetch_share_count(
+        &self,
+        symbol: &Symbol,
+        period_end: CalendarDate,
+    ) -> Result<DataAvailability<FinancialFact>, InformationError> {
+        let Some(secret) = self.api_key.as_deref() else {
+            return Ok(DataAvailability::NotConfigured);
+        };
+        let Some(corp_code) = self.corp_map.corp_code_for_symbol(symbol) else {
+            return Ok(DataAvailability::NoData);
+        };
+        let Some(report_code) = DartReportCode::from_period_end(period_end) else {
+            return Ok(DataAvailability::NoData);
+        };
+        let url = build_dart_share_count_url(corp_code, *period_end.year().as_i32(), report_code);
+        let cred_copy = SecretValue::new(secret.as_exposed_secret().to_vec());
+        let fetch = SourceFetch::new(HttpDataSource::DartFundamentals, &url)
+            .with_credential(SourceCredential::new(CredentialSource::Dart, cred_copy));
+        let outcome =
+            self.client.fetch(&fetch).await.map_err(|error| {
+                http_error_to_information(HttpDataSource::DartFundamentals, error)
+            })?;
+        match outcome {
+            SourceFetchOutcome::Modified(data) => parse_dart_share_count(period_end, data.body()),
+            SourceFetchOutcome::NotModified => Ok(DataAvailability::NoData),
+            SourceFetchOutcome::HttpFailure { status, .. } => Err(http_status_to_error(
+                HttpDataSource::DartFundamentals,
+                status,
+            )),
+        }
+    }
 }
 
 impl Fundamentals for DartFundamentalsClient {
@@ -285,5 +386,13 @@ impl Fundamentals for DartFundamentalsClient {
                     .await
             }
         }
+    }
+
+    async fn share_count(
+        &self,
+        symbol: &Symbol,
+        period_end: CalendarDate,
+    ) -> Result<DataAvailability<FinancialFact>, InformationError> {
+        self.fetch_share_count(symbol, period_end).await
     }
 }

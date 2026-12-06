@@ -89,10 +89,11 @@ pub enum FredSeries {
     BroadDollar,
     WtiCrude,
     BrentCrude,
+    UsdKrw,
 }
 
 impl FredSeries {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Sp500,
         Self::NasdaqComposite,
         Self::DowJones,
@@ -100,6 +101,7 @@ impl FredSeries {
         Self::BroadDollar,
         Self::WtiCrude,
         Self::BrentCrude,
+        Self::UsdKrw,
     ];
 
     #[must_use]
@@ -112,6 +114,7 @@ impl FredSeries {
             Self::BroadDollar => "DTWEXBGS",
             Self::WtiCrude => "DCOILWTICO",
             Self::BrentCrude => "DCOILBRENTEU",
+            Self::UsdKrw => "DEXKOUS",
         }
     }
 
@@ -124,6 +127,7 @@ impl FredSeries {
             | Self::Vix
             | Self::BroadDollar => MacroUnit::IndexPoints,
             Self::WtiCrude | Self::BrentCrude => MacroUnit::Usd,
+            Self::UsdKrw => MacroUnit::KrwPerUsd,
         }
     }
 

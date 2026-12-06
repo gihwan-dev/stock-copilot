@@ -16,6 +16,7 @@ import type {
   OrderRequestOutcome,
   ScreenSources,
   SignalCardView,
+  SignalWatchCardView,
 } from "../../../shared/ipc";
 import {
   emptyInputValue,
@@ -28,6 +29,7 @@ import { signalText } from "../messages";
 import { OutcomeNotice } from "./OutcomeNotice";
 import { cardAction, useSignals } from "../model/signals";
 import { Facts, KeyFacts, Reasons } from "./SignalDetails";
+import { WatchSignalCard } from "./WatchSignalCard";
 
 type SignalHandlers = {
   readonly outcomeOf: (card: EntityId) => OrderRequestOutcome | undefined;
@@ -173,24 +175,31 @@ const useHandlers = (sources: SignalActions): SignalHandlers => {
 export const SignalCards = (props: {
   readonly sources: SignalActions;
   readonly footer: ReactElement;
-}): ReactElement => {
-  const handlers = useHandlers(props.sources);
-  return (
-    <Card title={signalText("title", "ko")} layout="flow">
-      <SignalList load={props.sources.signals} handlers={handlers} />
-      {props.footer}
-    </Card>
-  );
-};
+}): ReactElement => (
+  <Card title={signalText("title", "ko")} layout="flow">
+    <SignalList
+      load={props.sources.signals}
+      handlers={useHandlers(props.sources)}
+    />
+    {props.footer}
+  </Card>
+);
 
 const SignalItems = (props: {
   readonly cards: readonly SignalCardView[];
+  readonly watchCards: readonly SignalWatchCardView[];
   readonly handlers: SignalHandlers;
 }): ReactElement => (
   <Stack gap="space-4">
     {props.cards.flatMap((card, index): readonly ReactElement[] => [
       ...(index === 0 ? [] : [<Divider key={`${card.id}-divider`} />]),
       <SignalCard key={card.id} card={card} handlers={props.handlers} />,
+    ])}
+    {props.watchCards.flatMap((watch, index): readonly ReactElement[] => [
+      ...(props.cards.length === 0 && index === 0
+        ? []
+        : [<Divider key={`${watch.id}-watch-divider`} />]),
+      <WatchSignalCard key={`${watch.id}-watch`} card={watch} />,
     ])}
   </Stack>
 );
@@ -221,19 +230,18 @@ const SignalList = (props: {
       );
     case "error":
       return (
-        <Stack gap="space-2">
+        <Inline gap="space-2" align="center">
           <Text variant="body-sm">{signalText("errorTitle", "ko")}</Text>
-          <Inline gap="space-2" align="center">
-            <Button variant="ghost" onClick={signals.retry}>
-              {signalText("retry", "ko")}
-            </Button>
-          </Inline>
-        </Stack>
+          <Button variant="ghost" onClick={signals.retry}>
+            {signalText("retry", "ko")}
+          </Button>
+        </Inline>
       );
     case "ready":
       return (
         <SignalItems
           cards={signals.view.data.cards}
+          watchCards={signals.view.data.watchCards ?? []}
           handlers={props.handlers}
         />
       );

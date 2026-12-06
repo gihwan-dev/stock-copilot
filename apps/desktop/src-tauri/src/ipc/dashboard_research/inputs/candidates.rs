@@ -31,6 +31,8 @@ use std::{collections::BTreeSet, sync::Arc};
 use store_sqlite::SqliteRepositories;
 use tauri::{AppHandle, Manager, Runtime};
 
+const COMPARISON_POOL: usize = 8;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::ipc::dashboard_research) struct Gathered {
     pub(in crate::ipc::dashboard_research) subject: DashboardSubject,
@@ -59,7 +61,7 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
     market: &BrokerMarketTools,
     held: &BTreeSet<Symbol>,
     now: Timestamp,
-) -> Result<Collected, ()> {
+) -> Result<(Collected, Vec<Symbol>), ()> {
     let store = app.try_state::<Arc<SqliteRepositories>>();
     let client = app.try_state::<Arc<sources::SourceHttpClient>>();
     let directory = app
@@ -81,6 +83,11 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
         sectors: classes.as_deref().map(Arc::as_ref),
     };
     let entrants = ranked(&lists, &records, &directory, &skip, now).await?;
+    let pool_symbols: Vec<Symbol> = entrants
+        .iter()
+        .take(COMPARISON_POOL)
+        .map(|entrant| entrant.target.symbol.clone())
+        .collect();
     let cautions = BrokerCautions(ports.broker_read.as_ref());
     let desk = Desk {
         market,
@@ -96,7 +103,7 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
     };
     let collected = first_grounded(entrants, &desk, &naming).await;
     note_unread(&collected.unread);
-    Ok(collected)
+    Ok((collected, pool_symbols))
 }
 
 fn note_unread(unread: &[KnownMarket]) {
