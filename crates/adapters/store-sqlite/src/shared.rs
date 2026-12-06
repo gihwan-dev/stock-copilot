@@ -122,6 +122,11 @@ impl SqliteRepositories {
     }
 
     #[must_use]
+    pub fn wake_triggers<'a>(&'a self, clock: &'a dyn Clock) -> crate::SharedWakeTriggers<'a> {
+        crate::SharedWakeTriggers::new(self, clock)
+    }
+
+    #[must_use]
     pub fn recorded_disclosure_action(
         &self,
         key: &DisclosureKey,

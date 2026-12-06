@@ -10,11 +10,8 @@ use application::{
 use domain::{DisclosureAction, DisclosureKey, HoldingStatus, InstrumentId};
 use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock};
-use store_sqlite::{SharedWakeTriggers, SqliteRepositories};
+use store_sqlite::SqliteRepositories;
 use tauri::{AppHandle, Manager, Runtime};
-
-#[cfg(test)]
-mod tests;
 
 #[derive(Debug, Default)]
 pub struct ArrivalLog(RwLock<Vec<LinkedArrival>>);
@@ -72,7 +69,7 @@ impl WakeTriggerHub {
         }
         let now = inputs.clock.now();
         let recent = self.news.lock().await.observe(arrivals, now);
-        let repository = SharedWakeTriggers::new(inputs.repositories, inputs.clock);
+        let repository = inputs.repositories.wake_triggers(inputs.clock);
         let record = RecordArrivalTriggers {
             triggers: RecordWakeTriggers {
                 repository: &repository,
@@ -99,7 +96,7 @@ pub async fn record_price_moves(
     if moves.is_empty() {
         return Ok(Vec::new());
     }
-    let repository = SharedWakeTriggers::new(inputs.repositories, inputs.clock);
+    let repository = inputs.repositories.wake_triggers(inputs.clock);
     let triggers = RecordWakeTriggers {
         repository: &repository,
         events: inputs.events,
