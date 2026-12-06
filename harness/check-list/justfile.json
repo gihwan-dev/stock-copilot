@@ -1110,6 +1110,7 @@
       "attributes": [],
       "body": [
         ["pnpm install --frozen-lockfile --ignore-scripts"],
+        ["node harness/tsc-violations/check.mjs"],
         [
           "node harness/ci/slow-tests.mjs ",
           [["call", "quote", ["variable", "base"]]],
@@ -1217,7 +1218,6 @@
           "apps/desktop/node_modules/.bin/eslint --max-warnings 0 --config harness/claude-hooks/eslint.config.mjs .claude/hooks"
         ],
         ["pnpm -C apps/desktop exec vite build"],
-        ["node harness/tsc-violations/check.mjs"],
         ["node harness/knip-check/check.mjs"],
         ["node harness/vitest-check/check.mjs"],
         ["node harness/antigravity-hooks/config.mjs"],
