@@ -39,11 +39,11 @@ impl Clock for Fixed {
 struct Log(Vec<DisclosureCardFact>);
 
 impl DisclosureTriggerLog for Log {
-    async fn recorded_since(
+    fn recorded_since(
         &self,
         _since: Timestamp,
-    ) -> Result<Vec<DisclosureCardFact>, SystemPortError> {
-        Ok(self.0.clone())
+    ) -> impl Future<Output = Result<Vec<DisclosureCardFact>, SystemPortError>> + Send {
+        std::future::ready(Ok(self.0.clone()))
     }
 }
 
