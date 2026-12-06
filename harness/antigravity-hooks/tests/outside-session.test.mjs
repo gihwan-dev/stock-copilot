@@ -174,6 +174,20 @@ test("the bot session writes its own memory and the implementer marker but no re
     ),
     "allow",
   );
+  for (const command of [
+    `rm -rf ${botHome}/cache/*`,
+    `chmod +x ${botHome}/run.sh`,
+    `find ${botHome} -name x -delete`,
+    `tar -xf ${botHome}/a.tar -C ${botHome}/out`,
+    `cp ${linked}/docs/notes.md ${botHome}/copy.md`,
+    `ln -s ${botHome}/a ${botHome}/b`,
+  ]) {
+    assert.equal(
+      decisionOf(botTool("run_command", { CommandLine: command })),
+      "allow",
+      command,
+    );
+  }
   const marker = join(common, "worktrees/linked-worker", IMPLEMENTER_MARKER);
   assert.equal(
     decisionOf(
@@ -280,6 +294,54 @@ test("the bot session writes its own memory and the implementer marker but no re
     ],
     ["run_command", { CommandLine: `rm -rf ${f.base}` }],
     ["run_command", { CommandLine: `mv ${f.root} ${f.outside}/moved` }],
+    ["run_command", { CommandLine: `rm -rf ${linked}/*` }],
+    ["run_command", { CommandLine: `rm -rf ${linked}/crates/*` }],
+    ["run_command", { CommandLine: `cp /etc/hosts ${linked}/docs/*.md` }],
+    ["run_command", { CommandLine: `echo x > ${linked}/docs/n*.md` }],
+    ["run_command", { CommandLine: `tar -xf ${botHome}/a.tar -C ${linked}` }],
+    ["run_command", { CommandLine: `unzip ${botHome}/a.zip -d ${linked}` }],
+    [
+      "run_command",
+      { CommandLine: `patch ${linked}/docs/notes.md ${botHome}/p` },
+    ],
+    ["run_command", { CommandLine: `chmod 000 ${linked}/docs/notes.md` }],
+    ["run_command", { CommandLine: `find ${linked} -name x -delete` }],
+    ["run_command", { CommandLine: `find ${linked}/docs -exec rm {} +` }],
+    [
+      "run_command",
+      {
+        CommandLine: `rsync --remove-source-files ${linked}/docs/notes.md ${botHome}/`,
+      },
+    ],
+    ["run_command", { CommandLine: `ln ${linked}/docs/notes.md ${botHome}/h` }],
+    [
+      "run_command",
+      { CommandLine: `link ${linked}/docs/notes.md ${botHome}/h` },
+    ],
+    [
+      "run_command",
+      { CommandLine: `cp -l ${linked}/docs/notes.md ${botHome}/h` },
+    ],
+    [
+      "run_command",
+      { CommandLine: `x=c; \${x}d ${linked}; touch docs/notes.md` },
+    ],
+    [
+      "run_command",
+      { CommandLine: `eval "c""d ${linked}"; touch docs/notes.md` },
+    ],
+    [
+      "run_command",
+      { CommandLine: `. ${botHome}/env.sh; touch docs/notes.md` },
+    ],
+    [
+      "run_command",
+      { CommandLine: `cd ${linked} && patch -p1 < ${botHome}/p` },
+    ],
+    [
+      "run_command",
+      { CommandLine: `cd ${linked} && tar -xf ${botHome}/a.tar` },
+    ],
     [
       "run_command",
       {

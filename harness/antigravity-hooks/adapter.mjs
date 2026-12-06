@@ -1787,6 +1787,12 @@ const extraAttachedWriteTargets = (invocation) => {
   return [];
 };
 
+const globDirectory = (text) => {
+  const prefix = text.slice(0, text.search(/[*?[]/u));
+  const slash = prefix.lastIndexOf("/");
+  return slash === -1 ? "." : prefix.slice(0, slash + 1);
+};
+
 const shellWriteTargetList = (source, cwd, rules, home, depth = 0) => {
   if (depth > 8) return [];
   const parsed = parseScript(source);
@@ -1810,8 +1816,11 @@ const shellWriteTargetList = (source, cwd, rules, home, depth = 0) => {
       })),
     ];
     for (const { target, via } of targets) {
-      if (target.dynamic || target.glob) continue;
-      const expanded = expandHome(target.text, home);
+      if (target.dynamic) continue;
+      const expanded = expandHome(
+        target.glob ? globDirectory(target.text) : target.text,
+        home,
+      );
       const absolute =
         expanded.path === undefined
           ? undefined
@@ -1822,6 +1831,7 @@ const shellWriteTargetList = (source, cwd, rules, home, depth = 0) => {
               : resolve(effectiveCwd, expanded.path);
       found.push({
         text: target.text,
+        glob: target.glob === true,
         via,
         path: expanded.path,
         unresolved:
@@ -1865,8 +1875,9 @@ const shellWriteTargetList = (source, cwd, rules, home, depth = 0) => {
 };
 
 const shellWriteTargets = (source, cwd, project, policy, home) =>
-  shellWriteTargetList(source, cwd, project.rules, home).flatMap(
-    ({ text, candidates }) => [
+  shellWriteTargetList(source, cwd, project.rules, home)
+    .filter(({ glob }) => !glob)
+    .flatMap(({ text, candidates }) => [
       ...homeWriteFindings(text, policy, home),
       ...candidates.flatMap((candidate) => {
         const located = locate(candidate, project.worktrees);
@@ -1882,8 +1893,7 @@ const shellWriteTargets = (source, cwd, project, policy, home) =>
             : []),
         ];
       }),
-    ],
-  );
+    ]);
 
 const gitPathOperandFindings = (words, gitCwd, project, actor) => {
   const findings = [];
@@ -2779,6 +2789,134 @@ const hasParentSegment = (path) => path.split("/").includes("..");
 
 const DIRECTORY_CHANGE = /(?:^|[^\w-])(?:cd|pushd|popd)(?:[^\w-]|$)/u;
 
+const OPAQUE_COMMANDS = Object.freeze(["eval", "source", "."]);
+
+const REPOSITORY_ARGUMENT_COMMANDS = Object.freeze([
+  "tar",
+  "bsdtar",
+  "unzip",
+  "ditto",
+  "cpio",
+  "pax",
+  "patch",
+  "chmod",
+  "chown",
+  "chgrp",
+  "chflags",
+  "xattr",
+  "setfacl",
+  "ln",
+  "link",
+]);
+
+const FIND_ACTIONS = Object.freeze([
+  "-delete",
+  "-exec",
+  "-execdir",
+  "-ok",
+  "-okdir",
+  "-fprint",
+  "-fprint0",
+  "-fprintf",
+  "-fls",
+]);
+
+const repositoryArgumentCommand = (invocation) => {
+  const words = invocation.args.map((word) => word.text);
+  if (REPOSITORY_ARGUMENT_COMMANDS.includes(invocation.name)) return true;
+  if (invocation.name === "find") {
+    return words.some((word) => FIND_ACTIONS.includes(word));
+  }
+  if (invocation.name === "cp") {
+    return words.some(
+      (word) => word === "--link" || /^-[a-zA-Z]*l[a-zA-Z]*$/u.test(word),
+    );
+  }
+  if (invocation.name === "rsync") {
+    return words.some(
+      (word) =>
+        word.startsWith("--remove-source-files") || word.startsWith("--del"),
+    );
+  }
+  return false;
+};
+
+const outsideScriptFacts = (source, cwd, rules, home, depth = 0) => {
+  if (depth > 8) return { opaque: false, commands: [] };
+  const parsed = parseScript(source);
+  const facts = { opaque: false, commands: [] };
+  const merge = (inner) => {
+    facts.opaque = facts.opaque || inner.opaque;
+    facts.commands.push(...inner.commands);
+  };
+  for (const command of parsed.commands) {
+    const invocation = unwrap(command, DEFINITIONS, rules);
+    if (
+      (command.words.length > 0 && invocation.name === undefined) ||
+      OPAQUE_COMMANDS.includes(invocation.name)
+    ) {
+      facts.opaque = true;
+    }
+    if (
+      invocation.name !== undefined &&
+      repositoryArgumentCommand(invocation)
+    ) {
+      facts.commands.push({
+        name: invocation.name,
+        cwd: invocation.cwdUnknown ? undefined : cwd,
+        words: invocation.args.filter((word) => !word.dynamic),
+      });
+    }
+    for (const nested of shellNestedScripts(invocation, rules)) {
+      merge(outsideScriptFacts(nested, cwd, rules, home, depth + 1));
+    }
+  }
+  for (const substitution of parsed.substitutions) {
+    merge(outsideScriptFacts(substitution, cwd, rules, home, depth + 1));
+  }
+  return facts;
+};
+
+const outsideCommandFindings = (entry, restricted, project, common, home) => {
+  if (restricted || entry.cwd === undefined) {
+    return [
+      finding(
+        "outside-session-write",
+        `작업 폴더를 확정할 수 없는 상태에서 ${entry.name}는 허용하지 않는다`,
+      ),
+    ];
+  }
+  const touches = entry.words.some((word) => {
+    const value = word.text.includes("=")
+      ? word.text.slice(word.text.indexOf("=") + 1)
+      : word.text;
+    if (value === "" || (value.startsWith("-") && !value.includes("/"))) {
+      return false;
+    }
+    const expanded = expandHome(word.glob ? globDirectory(value) : value, home);
+    if (expanded.path === undefined) return true;
+    if (hasParentSegment(expanded.path)) return true;
+    const absolute = resolve(entry.cwd, expanded.path);
+    return (
+      repositoryWriteFindings(
+        [...new Set([absolute, realTarget(absolute)])],
+        value,
+        project,
+        common,
+        false,
+      ).length > 0
+    );
+  });
+  return touches
+    ? [
+        finding(
+          "outside-session-write",
+          `저장소 밖 세션은 저장소 작업 사본과 git 폴더를 ${entry.name}로 바꾸지 않는다`,
+        ),
+      ]
+    : [];
+};
+
 const outsideToolDirectory = (args, sessionCwd) => {
   const normalized = normalizedToolArgs(args);
   const explicit = [
@@ -2847,8 +2985,12 @@ export const antigravityOutsidePreTool = (
     }
     if (SHELL_TOOLS.includes(toolName)) {
       const command = commandFromArgs(args);
-      const directoryChange = DIRECTORY_CHANGE.test(command);
-      const findings = shellWriteTargetList(
+      const facts = outsideScriptFacts(command, cwd, project.rules, home);
+      const directoryChange = DIRECTORY_CHANGE.test(command) || facts.opaque;
+      const commandFindings = facts.commands.flatMap((entry) =>
+        outsideCommandFindings(entry, directoryChange, project, common, home),
+      );
+      const targetFindings = shellWriteTargetList(
         command,
         cwd,
         project.rules,
@@ -2871,6 +3013,7 @@ export const antigravityOutsidePreTool = (
               MARKER_FILE_WRITERS.includes(via),
             ),
       );
+      const findings = [...commandFindings, ...targetFindings];
       return findings.length > 0 ? denyOutput(findings) : { decision: "allow" };
     }
     return { decision: "allow" };
