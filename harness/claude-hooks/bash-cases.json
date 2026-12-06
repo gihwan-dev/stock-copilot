@@ -6397,5 +6397,115 @@
     "command": "yarn --cwd=/tmp/x dlx git st",
     "decision": "deny",
     "rules": ["git-alias"]
+  },
+  {
+    "command": "orca --environment local terminal create --command agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "orca --environment local automations create --name x --bot b --prompt hi --once",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca --environment local claude-teams",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca --environment local exec --command agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "orca \"$X\" terminal create --command agy",
+    "decision": "deny",
+    "rules": ["denied-commands", "orca-launch"]
+  },
+  {
+    "command": "orca orchestration worker-start --spec x --agent=\"$A\"",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca orchestration send --to=x \"$Y\"",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca orchestration send --body \"$MSG\"",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca terminal read --terminal \"$T\"",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca emulator exec --command 'tap 0.5 0.7'",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca emulator exec --command 'input text gemini'",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration worker-start --spec x --json --agent=\"$A\"",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca terminal create \"$X\"",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca --environment local terminal split --command 'gemini -p hi'",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "orca terminal \"$V\" --command agy",
+    "decision": "deny",
+    "rules": ["denied-commands", "orca-launch"]
+  },
+  {
+    "command": "orca \"$V\" create --command agy",
+    "decision": "deny",
+    "rules": ["denied-commands", "orca-launch"]
+  },
+  {
+    "command": "orca orchestration reply --id msg_1 --body 'done'",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration send --to x --subject s --body-file -",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration check --wait --timeout-ms 600000",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration task-update --id task_1 --status done",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration ask --to x --question 'q?'",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration reply --id \"$ID\" --body \"$B\"",
+    "decision": "allow",
+    "rules": []
   }
 ]

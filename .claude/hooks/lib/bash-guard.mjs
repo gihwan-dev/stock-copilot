@@ -2420,14 +2420,48 @@ const shellString = (invocation) => {
 
 const WATCHED_RUNNERS = ["bunx", "pnpx"];
 
-const ORCA_LAUNCH_PATHS = [
-  "automations create",
-  "automations edit",
-  "automations run",
-  "claude-teams",
-];
+const ORCA_AUTOMATION_LAUNCHES = ["create", "edit", "run"];
 
-const ORCA_SHELL_COMMAND_PATHS = ["terminal create", "terminal split"];
+const ORCA_NON_SHELL_COMMAND_PATHS = ["exec", "emulator exec"];
+
+const orcaLaunchPath = (args) => {
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index];
+    const next = args[index + 1];
+    if (word.dynamic) {
+      continue;
+    }
+    if (word.text === "claude-teams") {
+      return "claude-teams";
+    }
+    if (
+      word.text === "automations" &&
+      next !== undefined &&
+      !next.dynamic &&
+      ORCA_AUTOMATION_LAUNCHES.includes(next.text)
+    ) {
+      return `automations ${next.text}`;
+    }
+  }
+  return undefined;
+};
+
+const orcaLeadingPath = (args) => {
+  const end = args.findIndex((word) => isOption(word));
+  return (end < 0 ? args : args.slice(0, end))
+    .map((word) => word.text)
+    .join(" ");
+};
+
+const orcaUnresolvedWord = (args) =>
+  args.find(
+    (word, index) =>
+      word.dynamic &&
+      (/^--(agent|command)/u.test(word.raw) ||
+        index === 0 ||
+        !isOption(args[index - 1]) ||
+        args[index - 1].text.includes("=")),
+  );
 
 export const EXPANDERS = [
   {
@@ -2439,24 +2473,27 @@ export const EXPANDERS = [
       const findings = [];
       const scripts = [];
       const args = invocation.args;
-      const start = args.findIndex((word) => !isOption(word));
-      const path = (start < 0 ? [] : args.slice(start, start + 2))
-        .filter((word) => !word.dynamic && !isOption(word))
-        .map((word) => word.text)
-        .join(" ");
-      if (
-        ORCA_LAUNCH_PATHS.some(
-          (launch) => path === launch || path.startsWith(`${launch} `),
-        )
-      ) {
+      const launch = orcaLaunchPath(args);
+      if (launch !== undefined) {
         findings.push(
           finding(
             "orca-launch",
-            `orca ${path}로 중첩 에이전트 세션을 띄우지 않는다 (ADR 0219)`,
+            `orca ${launch}로 중첩 에이전트 세션을 띄우지 않는다 (ADR 0219)`,
           ),
         );
       }
-      const shellCommand = ORCA_SHELL_COMMAND_PATHS.includes(path);
+      const unresolved = orcaUnresolvedWord(args);
+      if (unresolved !== undefined) {
+        findings.push(
+          finding(
+            "orca-launch",
+            `orca 인자 ${unresolved.raw}가 동적이라 하위 명령·실행 옵션을 확정할 수 없다 (ADR 0219)`,
+          ),
+        );
+      }
+      const shellCommand = !ORCA_NON_SHELL_COMMAND_PATHS.includes(
+        orcaLeadingPath(args),
+      );
       args.forEach((word, index) => {
         const match = /^(--agent|--command)(?:=(.*))?$/su.exec(word.text);
         if (word.dynamic || match === null) {
