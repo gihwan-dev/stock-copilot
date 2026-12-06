@@ -66,8 +66,26 @@ const NESTED_AGENTS = [
   "bunx gemini",
   "yarn dlx @google/gemini-cli",
   "sh -c 'agy chat hi'",
+  "time -p agy",
+  "bun --bun x gemini",
+  "orca terminal create --command agy",
+  "orca terminal split --terminal t --command 'gemini -p hi'",
   "claude -p hi",
   "codex exec hi",
+];
+
+const ORCA_AGENT_LAUNCHES = [
+  "orca orchestration worker-start --spec x --worktree current --agent gemini --json",
+  "orca orchestration worker-start --spec x --worktree current --agent antigravity --json",
+  "orca orchestration worker-start --spec x --agent=opencode",
+  "orca agent launch --agent antigravity --json",
+];
+
+const RUNNER_ARGUMENTS = [
+  "tmux new -d gemini",
+  "screen -dm agy",
+  "watch gemini",
+  "ssh host gemini",
 ];
 
 test("a worker session inside a worktree cannot start a nested agent CLI", () => {
@@ -80,6 +98,19 @@ test("a worker session inside a worktree cannot start a nested agent CLI", () =>
       assert.equal(verdict.decision, "deny", `${modelName}: ${command}`);
       assert.match(verdict.reason, /denied-commands/u, command);
     }
+    for (const [commands, rule] of [
+      [ORCA_AGENT_LAUNCHES, /orca-launch/u],
+      [RUNNER_ARGUMENTS, /agent-argument/u],
+    ]) {
+      for (const command of commands) {
+        const verdict = runCommand(
+          { cwd: linked, workspacePaths: [linked, botHome], modelName },
+          command,
+        );
+        assert.equal(verdict.decision, "deny", `${modelName}: ${command}`);
+        assert.match(verdict.reason, rule, command);
+      }
+    }
   }
 });
 
@@ -88,6 +119,9 @@ test("the bot session outside the repository still starts workers through orca",
     '"${ORCA_CLI_COMMAND:-orca}" orchestration worker-start --spec x --worktree current --agent antigravity --json',
     "orca orchestration worker-start --spec x --worktree current --agent claude --json",
     "orca orchestration worker-start --spec x --worktree current --agent gemini --json",
+    "orca agent launch --agent antigravity --json",
+    "orca terminal create --command agy",
+    "orca terminal split --terminal t --command 'gemini -p hi'",
   ]) {
     assert.equal(
       runCommand(

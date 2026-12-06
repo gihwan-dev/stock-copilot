@@ -422,6 +422,15 @@
       "patch",
       "xargs"
     ],
+    "agentArguments": [
+      "codex",
+      "claude-code",
+      "agy",
+      "antigravity",
+      "gemini",
+      "gemini-cli"
+    ],
+    "agentArgumentSenders": ["gh", "hub", "orca"],
     "subagentDenied": ["gh", "hub", "ed", "ex"],
     "chmod": ["chmod"]
   },

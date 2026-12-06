@@ -228,10 +228,21 @@ const unwrapYarn = (args) => {
     : { self: true };
 };
 
-const unwrapBun = (args) =>
-  args[0] !== undefined && !args[0].dynamic && args[0].text === "x"
-    ? unwrapPackageRunner(args.slice(1))
+const unwrapBun = (args) => {
+  const start = skipOptions(args, [
+    "-e",
+    "--eval",
+    "-p",
+    "--print",
+    "--cwd",
+    "-c",
+    "--config",
+  ]);
+  const sub = args[start];
+  return sub !== undefined && !sub.dynamic && sub.text === "x"
+    ? unwrapPackageRunner(args.slice(start + 1))
     : { self: true };
+};
 
 const unwrapPnpm = (args) => {
   const start = skipOptions(args, ["-C", "--dir", "--filter", "-F"]);
@@ -332,7 +343,10 @@ export const unwrap = (command, definitions, rules) => {
     }
     const name = commandName(head);
     if (definitions.reserved.includes(name) && !head.quoted) {
-      words = words.slice(1);
+      words =
+        name === "time"
+          ? words.slice(1 + skipOptions(words.slice(1), ["-o", "-f"]))
+          : words.slice(1);
       continue;
     }
     if (name === "function" && !head.quoted) {
@@ -2055,7 +2069,7 @@ export const CHECKS = [
         ? [
             finding(
               "denied-commands",
-              `${invocation.name}는 하네스가 막는다 (docs/harness.md 7.3, ADR 0017)`,
+              `${invocation.name}는 하네스가 막는다 (docs/harness.md 7.3, ADR 0017·0219)`,
             ),
           ]
         : [];
@@ -2186,6 +2200,30 @@ export const CHECKS = [
             finding(
               "watched-argument",
               `${invocation.name}가 넘겨받은 ${hits[0]}를 실행할 수 있다. 하네스가 풀지 못하는 실행기는 쓰지 않는다`,
+            ),
+          ]
+        : [];
+    },
+  },
+  {
+    id: "agent-argument",
+    check: (invocation, context) => {
+      const commands = context.rules.commands;
+      if (
+        invocation.name === undefined ||
+        handledNames(context).has(invocation.name) ||
+        commands.agentArgumentSenders.includes(invocation.name)
+      ) {
+        return [];
+      }
+      const hits = words(invocation).filter((token) =>
+        commands.agentArguments.includes(token),
+      );
+      return hits.length > 0
+        ? [
+            finding(
+              "agent-argument",
+              `${invocation.name}가 넘겨받은 ${hits[0]}로 중첩 에이전트를 띄울 수 있다. 하네스가 풀지 못하는 실행기는 쓰지 않는다 (ADR 0219)`,
             ),
           ]
         : [];
@@ -2354,6 +2392,40 @@ const shellString = (invocation) => {
 };
 
 export const EXPANDERS = [
+  {
+    id: "orca-launch",
+    expand: (invocation) => {
+      if (invocation.name !== "orca") {
+        return {};
+      }
+      const findings = [];
+      const scripts = [];
+      const args = invocation.args;
+      args.forEach((word, index) => {
+        const match = /^(--agent|--command)(?:=(.*))?$/su.exec(word.text);
+        if (word.dynamic || match === null) {
+          return;
+        }
+        const value =
+          match[2] === undefined ? args[index + 1] : literal(match[2]);
+        if (match[1] === "--agent") {
+          findings.push(
+            finding(
+              "orca-launch",
+              `orca --agent로 중첩 에이전트 세션을 띄우지 않는다 (ADR 0219)`,
+            ),
+          );
+        } else if (value === undefined || value.dynamic) {
+          findings.push(
+            finding("orca-launch", "orca --command 문자열이 없거나 동적이다"),
+          );
+        } else {
+          scripts.push(value.text);
+        }
+      });
+      return { findings, scripts };
+    },
+  },
   {
     id: "shell-string",
     expand: (invocation, context) =>
