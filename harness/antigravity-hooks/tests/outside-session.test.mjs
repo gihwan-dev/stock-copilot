@@ -1,6 +1,12 @@
 import { strict as assert } from "node:assert";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, mkdirSync, rmSync } from "node:fs";
+import {
+  appendFileSync,
+  cpSync,
+  mkdirSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { IMPLEMENTER_MARKER } from "../adapter.mjs";
@@ -40,6 +46,7 @@ const markerDirectory = join(
   IMPLEMENTER_MARKER,
 );
 mkdirSync(markerDirectory, { recursive: true });
+symlinkSync(join(linked, "crates"), join(botHome, "link"));
 
 after(() => rmSync(f.base, { recursive: true, force: true }));
 
@@ -153,6 +160,20 @@ test("the bot session writes its own memory and the implementer marker but no re
     ),
     "allow",
   );
+  assert.equal(
+    decisionOf(
+      botTool("run_command", {
+        CommandLine: `cd ${linked} && echo x > ${botHome}/memory/note.md`,
+      }),
+    ),
+    "allow",
+  );
+  assert.equal(
+    decisionOf(
+      botTool("run_command", { CommandLine: `rm -rf ${botHome}/cache` }),
+    ),
+    "allow",
+  );
   const marker = join(common, "worktrees/linked-worker", IMPLEMENTER_MARKER);
   assert.equal(
     decisionOf(
@@ -238,6 +259,27 @@ test("the bot session writes its own memory and the implementer marker but no re
     ["run_command", { CommandLine: `ln -s /etc/hosts ${markerDirectory}` }],
     ["run_command", { CommandLine: `cp /etc/hosts ${markerDirectory}` }],
     ["write_file", { Path: markerDirectory, Content: "implementer" }],
+    ["write_file", { Path: `${botHome}/link/../docs/notes.md`, Content: "x" }],
+    [
+      "run_command",
+      { CommandLine: `printf x > ${botHome}/link/../docs/notes.md` },
+    ],
+    [
+      "run_command",
+      { CommandLine: `cd ${linked}; (cd ${botHome}); touch docs/notes.md` },
+    ],
+    [
+      "run_command",
+      { CommandLine: `eval 'cd ${linked}'; touch docs/notes.md` },
+    ],
+    [
+      "run_command",
+      {
+        CommandLine: `cd ${linked}; false && cd ${botHome}; touch docs/notes.md`,
+      },
+    ],
+    ["run_command", { CommandLine: `rm -rf ${f.base}` }],
+    ["run_command", { CommandLine: `mv ${f.root} ${f.outside}/moved` }],
     [
       "run_command",
       {

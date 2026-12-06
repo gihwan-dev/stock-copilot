@@ -1787,19 +1787,11 @@ const extraAttachedWriteTargets = (invocation) => {
   return [];
 };
 
-const shellWriteTargetList = (
-  source,
-  cwd,
-  rules,
-  home,
-  depth = 0,
-  ambiguous = false,
-) => {
+const shellWriteTargetList = (source, cwd, rules, home, depth = 0) => {
   if (depth > 8) return [];
   const parsed = parseScript(source);
   const found = [];
   let currentCwd = cwd;
-  let moved = false;
   for (const command of parsed.commands) {
     const invocation = unwrap(command, DEFINITIONS, rules);
     const effectiveCwd = invocation.cwdUnknown ? undefined : currentCwd;
@@ -1831,10 +1823,10 @@ const shellWriteTargetList = (
       found.push({
         text: target.text,
         via,
+        path: expanded.path,
         unresolved:
           expanded.path === undefined ||
-          (!isAbsolute(expanded.path) &&
-            (effectiveCwd === undefined || ambiguous)),
+          (!isAbsolute(expanded.path) && effectiveCwd === undefined),
         candidates:
           absolute === undefined
             ? []
@@ -1842,7 +1834,6 @@ const shellWriteTargetList = (
       });
     }
     if (invocation.name === "cd" || invocation.name === "pushd") {
-      moved = true;
       const target = invocation.args.find((word) => !word.text.startsWith("-"));
       if (
         target !== undefined &&
@@ -1857,32 +1848,17 @@ const shellWriteTargetList = (
         currentCwd = undefined;
       }
     } else if (invocation.name === "popd") {
-      moved = true;
       currentCwd = undefined;
     }
     for (const nested of shellNestedScripts(invocation, rules)) {
       found.push(
-        ...shellWriteTargetList(
-          nested,
-          effectiveCwd,
-          rules,
-          home,
-          depth + 1,
-          ambiguous,
-        ),
+        ...shellWriteTargetList(nested, effectiveCwd, rules, home, depth + 1),
       );
     }
   }
   for (const substitution of parsed.substitutions) {
     found.push(
-      ...shellWriteTargetList(
-        substitution,
-        currentCwd,
-        rules,
-        home,
-        depth + 1,
-        ambiguous || moved,
-      ),
+      ...shellWriteTargetList(substitution, currentCwd, rules, home, depth + 1),
     );
   }
   return found;
@@ -2787,8 +2763,9 @@ const repositoryWriteFindings = (
         isMarkerPath(candidate, common) &&
         !isDirectory(candidate)
       ) &&
-      (within(candidate, common) ||
-        project.worktrees.some((root) => within(candidate, root))),
+      [common, ...project.worktrees].some(
+        (root) => within(candidate, root) || within(root, candidate),
+      ),
   )
     ? [
         finding(
@@ -2797,6 +2774,10 @@ const repositoryWriteFindings = (
         ),
       ]
     : [];
+
+const hasParentSegment = (path) => path.split("/").includes("..");
+
+const DIRECTORY_CHANGE = /(?:^|[^\w-])(?:cd|pushd|popd)(?:[^\w-]|$)/u;
 
 const outsideToolDirectory = (args, sessionCwd) => {
   const normalized = normalizedToolArgs(args);
@@ -2844,7 +2825,7 @@ export const antigravityOutsidePreTool = (
       if (extracted.problem !== undefined) return refusal(extracted.problem);
       const findings = extracted.paths.flatMap((target) => {
         const expanded = expandHome(target, home);
-        if (expanded.path === undefined) {
+        if (expanded.path === undefined || hasParentSegment(expanded.path)) {
           return [
             finding(
               "outside-session-write",
@@ -2866,13 +2847,16 @@ export const antigravityOutsidePreTool = (
     }
     if (SHELL_TOOLS.includes(toolName)) {
       const command = commandFromArgs(args);
+      const directoryChange = DIRECTORY_CHANGE.test(command);
       const findings = shellWriteTargetList(
         command,
         cwd,
         project.rules,
         home,
-      ).flatMap(({ text, via, candidates, unresolved }) =>
-        unresolved
+      ).flatMap(({ text, via, path, candidates, unresolved }) =>
+        unresolved ||
+        hasParentSegment(path) ||
+        (directoryChange && !isAbsolute(path))
           ? [
               finding(
                 "outside-session-write",
