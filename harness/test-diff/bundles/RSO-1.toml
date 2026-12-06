@@ -1,0 +1,18 @@
+task = "RSO-1"
+base_commit = "4bfe1f457628fb77f42ec9ae4a027c423c60e5b8"
+merge_head = "0f12842dc7a3baa5152d75aa99cc44dde88c8351"
+reason = "통합 병합 3차(PR 39·40·41). PR 40(ADR 0218)이 규칙 신호 성과 판정 1단계로 마이그레이션 0028_rule_signal_outcomes를 더해, 새 저장소를 열었을 때 기록되는 마이그레이션 원장 수 고정값이 27에서 28로, 스키마 객체 수 고정값이 222에서 236으로 늘었다. 두 테스트는 단언 한 줄의 기대 숫자만 바뀌었고 단언 호출, 준비 코드, 본문 구조는 그대로다"
+findings = [
+  "test-diff:modified:store-sqlite migration_tests::fresh_open_records_clock_and_reopen_preserves_ledger",
+  "test-diff:modified:store-sqlite tests::raw_key_is_independently_readable_and_debug_is_closed",
+]
+
+[[file]]
+path = "crates/adapters/store-sqlite/src/migration_tests.rs"
+before_sha256 = "4423c11ec78f9758f5b156c2950ab7d468609309a441e37569d7dcc0484d9279"
+after_sha256 = "befbd0b4e9560ac79d0025b9650f361ccdecac95dda09f13a8810fe679305664"
+
+[[file]]
+path = "crates/adapters/store-sqlite/src/tests.rs"
+before_sha256 = "d6f315fa77dbb38d71df3b72da5796962c37de9e110e5c6ab0892e831a969506"
+after_sha256 = "2a40d8cbf68bf704348f945b164401fea95892ab210dfbb9912ed06e0a97f68e"
