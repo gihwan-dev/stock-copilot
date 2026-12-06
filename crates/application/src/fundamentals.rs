@@ -117,4 +117,13 @@ pub trait Fundamentals: Send + Sync {
         symbol: &Symbol,
         period_end: CalendarDate,
     ) -> impl Future<Output = Result<DataAvailability<Vec<FinancialStatement>>, InformationError>> + Send;
+
+    fn share_count(
+        &self,
+        _symbol: &Symbol,
+        _period_end: CalendarDate,
+    ) -> impl Future<Output = Result<DataAvailability<FinancialFact>, InformationError>> + Send
+    {
+        std::future::ready(Ok(DataAvailability::NoData))
+    }
 }

@@ -112,6 +112,11 @@ pub fn display_change(change: &MoneyChange, precision: DisplayPrecision) -> Disp
 }
 
 #[must_use]
+pub fn display_amount(amount: Amount, precision: DisplayPrecision) -> DisplayDigits {
+    display_digits(amount, precision)
+}
+
+#[must_use]
 pub fn display_number(ratio: &crate::Ratio, precision: DisplayPrecision) -> DisplayDigits {
     display_digits(Amount::new(ratio.as_decimal()), precision)
 }
@@ -232,6 +237,15 @@ mod tests {
     use proptest::strategy::Strategy;
     use proptest::test_runner::{Config, TestRunner};
     use rust_decimal::Decimal;
+
+    #[test]
+    fn plain_amounts_display_with_the_requested_places() {
+        let precision = DisplayPrecision::try_new(1).expect("자릿수");
+        assert_eq!(
+            super::display_amount(Amount::new(Decimal::new(12_345, 3)), precision).as_str(),
+            "12.3"
+        );
+    }
 
     #[test]
     fn probability_and_scorecard_rates_display_as_rounded_percent_digits() {

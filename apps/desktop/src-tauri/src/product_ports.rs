@@ -4,22 +4,37 @@ use crate::ports::PortTypes;
 use crate::unavailable::{Unavailable, UnavailableFeed};
 use application::{
     AiProvider, AuditLog, ChatNumberEvidence, ChatQueuePort, ChatRepository, ChatRunLedger,
-    EstimateRepository, MarketDataRepository, NewsRepository, ProposalRepository,
-    SettingsRepository, SignalRepository, ThesisRepository, TransactionRepository,
-    ValuationRepository,
+    EstimateRepository, Fundamentals, MacroSeries, MarketDataRepository, NewsRepository,
+    ProposalRepository, SettingsRepository, SignalRepository, ThesisRepository,
+    TransactionRepository, ValuationRepository,
 };
 use std::marker::PhantomData;
-type PortMarker<Store, Secrets, Ai, Queue, Jobs, Broker, Holdings> =
-    fn() -> (Store, Secrets, Ai, Queue, Jobs, Broker, Holdings);
+
+pub trait ExternalSourcePorts {
+    type Macro: MacroSeries + 'static;
+    type Fund: Fundamentals + 'static;
+}
+
+impl ExternalSourcePorts for Unavailable {
+    type Macro = Self;
+    type Fund = Self;
+}
+
+type CoreMarker<Store, Secrets, Ai, Queue> = fn() -> (Store, Secrets, Ai, Queue);
+type MarketMarker<Jobs, Broker, Holdings, Sources> = fn() -> (Jobs, Broker, Holdings, Sources);
+
 #[derive(Debug)]
-pub struct ProductPorts<Store, Secrets, Ai, Queue, Jobs, Broker, Holdings>(
-    PhantomData<PortMarker<Store, Secrets, Ai, Queue, Jobs, Broker, Holdings>>,
+pub struct ProductPorts<Store, Secrets, Ai, Queue, Jobs, Broker, Holdings, Sources = Unavailable>(
+    PhantomData<CoreMarker<Store, Secrets, Ai, Queue>>,
+    PhantomData<MarketMarker<Jobs, Broker, Holdings, Sources>>,
 );
-impl<Store, Secrets, Ai, Queue, Jobs, Broker, Holdings> PortTypes
-    for ProductPorts<Store, Secrets, Ai, Queue, Jobs, Broker, Holdings>
+
+impl<Store, Secrets, Ai, Queue, Jobs, Broker, Holdings, Sources> PortTypes
+    for ProductPorts<Store, Secrets, Ai, Queue, Jobs, Broker, Holdings, Sources>
 where
     Holdings: application::PortfolioRepository + 'static,
     Broker: application::BrokerRead + application::MarketInfo + 'static,
+    Sources: ExternalSourcePorts + 'static,
     Ai: AiProvider + 'static,
     Queue: ChatQueuePort + 'static,
     Jobs: scheduler::AiJobQueue + 'static,
@@ -41,9 +56,9 @@ where
 {
     type BrokerRead = Broker;
     type MarketInfo = Broker;
-    type MacroSeries = Unavailable;
+    type MacroSeries = Sources::Macro;
     type NewsFeed = UnavailableFeed;
-    type Fundamentals = Unavailable;
+    type Fundamentals = Sources::Fund;
     type AiProvider = Ai;
     type ChatRepository = Store;
     type ChatRunLedger = Store;

@@ -1224,8 +1224,14 @@ fn product_ports(
     Ports::<AppPortTypes> {
         broker_read: Arc::clone(&toss.broker),
         market_info: Arc::clone(&toss.broker),
-        macro_series: Arc::new(Unavailable),
-        fundamentals: Arc::new(Unavailable),
+        macro_series: Arc::new(ProductMacroSeries::new(
+            shared_clock,
+            Arc::clone(&toss.secrets),
+        )),
+        fundamentals: Arc::new(ProductFundamentals::new(
+            shared_clock,
+            Arc::clone(&toss.secrets),
+        )),
         ai_provider: ai.ai,
         chat_repository: Arc::clone(repositories),
         chat_ledger: Arc::clone(repositories),
@@ -1593,6 +1599,14 @@ type ProductRouter = RoutedAi<
 >;
 type ProductAi = AiAvailability<McpAttachedAi<ProductRouter, ProductMcpHost>>;
 type ProductQueue = ai_claude_code::AiRunnerQueue<ProductAi>;
+#[derive(Debug)]
+struct LiveSourcePorts;
+
+impl src_tauri::product_ports::ExternalSourcePorts for LiveSourcePorts {
+    type Macro = ProductMacroSeries<ProductSecrets>;
+    type Fund = ProductFundamentals<ProductSecrets>;
+}
+
 type AppPortTypes = ProductPorts<
     SqliteRepositories,
     ProductSecrets,
@@ -1601,6 +1615,7 @@ type AppPortTypes = ProductPorts<
     ProductAiJobs,
     ProductBroker,
     store_sqlite::SqlitePortfolioStore,
+    LiveSourcePorts,
 >;
 
 const ALLOWED_BUILTIN_PLUGINS: [&str; 4] = [
@@ -2273,6 +2288,175 @@ impl TitleLinker for AliasTitleLinker {
         names: &[src_tauri::news_tracking::MatchName],
     ) -> Vec<domain::InstrumentId> {
         named_matcher(names).match_title(title).matched().to_vec()
+    }
+}
+
+fn build_sources_http_client<C: application::Clock + 'static>(
+    clock: &Arc<C>,
+) -> Option<Arc<sources::SourceHttpClient>> {
+    let shared: Arc<dyn application::Clock> = Arc::<C>::clone(clock);
+    sources::SourceHttpClient::new(
+        sources::SourceEndpoint::live(),
+        shared,
+        Arc::new(sources::TokioSourceWait),
+        None,
+    )
+    .ok()
+    .map(Arc::new)
+}
+
+struct ProductMacroSeries<S> {
+    client: Option<Arc<sources::SourceHttpClient>>,
+    secrets: Arc<S>,
+}
+
+impl<S> std::fmt::Debug for ProductMacroSeries<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProductMacroSeries")
+            .field("http_ready", &self.client.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S: application::SecretStore + 'static> ProductMacroSeries<S> {
+    fn new<C: application::Clock + 'static>(clock: &Arc<C>, secrets: Arc<S>) -> Self {
+        Self {
+            client: build_sources_http_client(clock),
+            secrets,
+        }
+    }
+}
+
+impl<S: application::SecretStore + 'static> application::MacroSeries for ProductMacroSeries<S> {
+    async fn daily_values(
+        &self,
+        series: &application::MacroSeriesId,
+        from: domain::CalendarDate,
+        through: domain::CalendarDate,
+    ) -> Result<application::DataAvailability<Vec<application::MacroObservation>>, InformationError>
+    {
+        let Some(client) = self.client.as_ref() else {
+            return Ok(application::DataAvailability::NotConfigured);
+        };
+        let fred_key = self
+            .secrets
+            .load(application::SecretKey::FredApiKey)
+            .await
+            .ok()
+            .flatten()
+            .map(Arc::new);
+        sources::UsMacroClient::new(Arc::clone(client), fred_key)
+            .daily_values(series, from, through)
+            .await
+    }
+}
+
+enum DartReady {
+    Client(sources::DartFundamentalsClient),
+    NotConfigured,
+    NoCorpMap,
+}
+
+struct ProductFundamentals<S> {
+    client: Option<Arc<sources::SourceHttpClient>>,
+    secrets: Arc<S>,
+    corp_map: tokio::sync::RwLock<Option<Arc<sources::DartCorpCodeMap>>>,
+}
+
+impl<S> std::fmt::Debug for ProductFundamentals<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProductFundamentals")
+            .field("http_ready", &self.client.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
+    fn new<C: application::Clock + 'static>(clock: &Arc<C>, secrets: Arc<S>) -> Self {
+        Self {
+            client: build_sources_http_client(clock),
+            secrets,
+            corp_map: tokio::sync::RwLock::new(None),
+        }
+    }
+
+    async fn ensure_corp_map(
+        &self,
+        client: &Arc<sources::SourceHttpClient>,
+        dart_key: &Arc<application::SecretValue>,
+    ) -> Result<Option<Arc<sources::DartCorpCodeMap>>, InformationError> {
+        let cached_map = self.corp_map.read().await.clone();
+        if let Some(cached) = cached_map {
+            return Ok(Some(cached));
+        }
+        let fetched = sources::DartCorpMapClient::new(
+            Arc::clone(client),
+            Some(Arc::new(application::SecretValue::new(
+                dart_key.as_exposed_secret().to_vec(),
+            ))),
+        )
+        .fetch_corp_code_map()
+        .await?;
+        match fetched {
+            application::DataAvailability::Available(map) => {
+                let shared = Arc::new(map);
+                *self.corp_map.write().await = Some(Arc::clone(&shared));
+                Ok(Some(shared))
+            }
+            application::DataAvailability::NoData
+            | application::DataAvailability::NotConfigured => Ok(None),
+        }
+    }
+
+    async fn dart_client(&self) -> Result<DartReady, InformationError> {
+        let Some(client) = self.client.as_ref() else {
+            return Ok(DartReady::NotConfigured);
+        };
+        let Some(secret) = self
+            .secrets
+            .load(application::SecretKey::DartApiKey)
+            .await
+            .ok()
+            .flatten()
+        else {
+            return Ok(DartReady::NotConfigured);
+        };
+        let shared_secret = Arc::new(secret);
+        let Some(map) = self.ensure_corp_map(client, &shared_secret).await? else {
+            return Ok(DartReady::NoCorpMap);
+        };
+        Ok(DartReady::Client(sources::DartFundamentalsClient::new(
+            Arc::clone(client),
+            Some(shared_secret),
+            map,
+        )))
+    }
+}
+
+impl<S: application::SecretStore + 'static> application::Fundamentals for ProductFundamentals<S> {
+    async fn statements(
+        &self,
+        symbol: &domain::Symbol,
+        period_end: domain::CalendarDate,
+    ) -> Result<application::DataAvailability<Vec<application::FinancialStatement>>, InformationError>
+    {
+        match self.dart_client().await? {
+            DartReady::Client(dart) => dart.statements(symbol, period_end).await,
+            DartReady::NotConfigured => Ok(application::DataAvailability::NotConfigured),
+            DartReady::NoCorpMap => Ok(application::DataAvailability::NoData),
+        }
+    }
+
+    async fn share_count(
+        &self,
+        symbol: &domain::Symbol,
+        period_end: domain::CalendarDate,
+    ) -> Result<application::DataAvailability<application::FinancialFact>, InformationError> {
+        match self.dart_client().await? {
+            DartReady::Client(dart) => dart.fetch_share_count(symbol, period_end).await,
+            DartReady::NotConfigured => Ok(application::DataAvailability::NotConfigured),
+            DartReady::NoCorpMap => Ok(application::DataAvailability::NoData),
+        }
     }
 }
 
@@ -6121,6 +6305,87 @@ mod news_linking_tests {
             linked("올해 애플 신제품 공개 행사"),
             ids(&[]),
             "증권 문맥 없음"
+        );
+    }
+}
+
+#[cfg(test)]
+mod research_source_tests {
+    use application::{DataAvailability, Fundamentals, MacroSeries, SecretKey};
+    use std::sync::Arc;
+    use testkit_ports::memory::MemoryReply;
+    use testkit_ports::system_fakes::{MemorySecretStore, SecretCall};
+
+    fn clock() -> Arc<testkit_ports::SteppedClock> {
+        Arc::new(testkit_ports::SteppedClock::new(
+            broker_toss::TossTimestamp::try_from("2026-12-06T00:00:00Z")
+                .expect("clock")
+                .into_domain(),
+        ))
+    }
+
+    fn keyless() -> Arc<MemorySecretStore> {
+        let secrets = MemorySecretStore::default();
+        for _ in 0..3_usize {
+            secrets.script_load().push(MemoryReply::Memory);
+        }
+        Arc::new(secrets)
+    }
+
+    fn matches_load(call: &SecretCall, expected: SecretKey) -> bool {
+        match call {
+            SecretCall::Load(key) => *key == expected,
+            SecretCall::Store(..) | SecretCall::Remove(..) => false,
+        }
+    }
+
+    fn year_end() -> domain::CalendarDate {
+        domain::CalendarDate::from_parts(
+            domain::CalendarYear::new(2025_i32),
+            domain::MonthNumber::new(12),
+            domain::DayNumber::new(31),
+        )
+        .expect("날짜")
+    }
+
+    #[test]
+    fn missing_dart_and_fred_keys_report_not_configured_without_any_request() {
+        let symbol = domain::Symbol::try_new("005930").expect("종목");
+        let dart_secrets = keyless();
+        let dart = super::ProductFundamentals::new(&clock(), Arc::clone(&dart_secrets));
+        let fred_secrets = keyless();
+        let fred = super::ProductMacroSeries::new(&clock(), Arc::clone(&fred_secrets));
+        let series = application::MacroSeriesId::try_new("DCOILWTICO").expect("계열");
+        tauri::async_runtime::block_on(async {
+            assert_eq!(
+                dart.statements(&symbol, year_end()).await.expect("재무"),
+                DataAvailability::NotConfigured
+            );
+            assert_eq!(
+                dart.share_count(&symbol, year_end())
+                    .await
+                    .expect("주식 수"),
+                DataAvailability::NotConfigured
+            );
+            assert_eq!(
+                fred.daily_values(&series, year_end(), year_end())
+                    .await
+                    .expect("거시"),
+                DataAvailability::NotConfigured
+            );
+        });
+        assert!(dart.corp_map.try_read().expect("고유번호 맵").is_none());
+        assert!(
+            dart_secrets
+                .calls()
+                .iter()
+                .all(|call| matches_load(call, SecretKey::DartApiKey))
+        );
+        assert!(
+            fred_secrets
+                .calls()
+                .iter()
+                .all(|call| matches_load(call, SecretKey::FredApiKey))
         );
     }
 }

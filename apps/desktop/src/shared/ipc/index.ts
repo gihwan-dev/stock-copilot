@@ -90,11 +90,14 @@ export type {
   InstrumentNewsLine,
   InstrumentListRow,
   InstrumentListView,
+  SampleReadinessView,
   ScorecardCombination,
   ScorecardScreenView,
   SignalCardView,
   SignalSource,
   SignalSourceKind,
+  SignalWatchCardView,
+  SignalWatchStateView,
   SignalsView,
   OrderRequestOutcome,
   ThesisView,
@@ -223,8 +226,21 @@ export {
 } from "./instruments-call";
 export {
   getDashboardResearch,
+  type ResearchEntryView,
   type ResearchSection,
   type ResearchSource,
 } from "./dashboard-research";
+export type {
+  CautionCodeView,
+  ComparisonDataView,
+  LayerBadgeToneView,
+  LayerStatusView,
+  MacroFactorKindView,
+  MacroFactorView,
+  QuantComparisonRowView,
+  QuantScoresView,
+  ResearchLayerCardView,
+  ReviewTierView,
+} from "./dashboard-research-rows";
 export { readWidgetLayout } from "./settings-schema";
 export { parseInputTicker } from "./input-ticker";

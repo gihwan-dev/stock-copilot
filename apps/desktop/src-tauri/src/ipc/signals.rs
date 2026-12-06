@@ -26,6 +26,8 @@ use crate::holdings_link::InstrumentDirectory;
 
 #[cfg(test)]
 mod tests;
+mod watch;
+pub use watch::{UiProbabilityCapFlag, UiSampleReadiness, UiSignalWatchCard, UiWatchState};
 
 const KST: i32 = 32_400;
 
@@ -336,6 +338,9 @@ fn ui_basis(basis: &domain::SignalBasis) -> Option<UiSignalBasis> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiSignalsView {
     pub cards: Vec<UiSignalCard>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(rename = "watchCards")]
+    pub watch_cards: Vec<UiSignalWatchCard>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -585,7 +590,12 @@ pub async fn load_signals(
         }
     }
     if raised.is_empty() {
-        return Ok(UiSignalsView { cards: Vec::new() });
+        let watch_cards =
+            watch::build_watch_cards(state, instruments, screen, directory, &[]).await;
+        return Ok(UiSignalsView {
+            cards: Vec::new(),
+            watch_cards,
+        });
     }
     let quoted = raised
         .iter()
@@ -622,7 +632,10 @@ pub async fn load_signals(
         };
         cards.push(card(&inputs, stored, record, &facts).ok_or(error(IpcErrorKind::Bug))?);
     }
-    Ok(UiSignalsView { cards })
+    let active_symbols: Vec<String> = cards.iter().map(|item| item.symbol.clone()).collect();
+    let watch_cards =
+        watch::build_watch_cards(state, instruments, screen, directory, &active_symbols).await;
+    Ok(UiSignalsView { cards, watch_cards })
 }
 
 pub async fn skip_signal_card(

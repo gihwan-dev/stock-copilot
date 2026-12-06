@@ -10,8 +10,10 @@ pub enum Currency {
 pub struct Amount(Decimal);
 
 impl Amount {
+    pub const ZERO: Self = Self(Decimal::ZERO);
+
     #[must_use]
-    pub(crate) fn new(value: Decimal) -> Self {
+    pub(crate) const fn new(value: Decimal) -> Self {
         Self(value)
     }
 

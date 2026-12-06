@@ -957,7 +957,8 @@ export type ResearchEntry_Serialize = {
   detail: ResearchDetail;
 };
 
-export type ResearchNotice = "krWarningsUnread" | "usWarningsUnread";
+export type ResearchNotice =
+  "krWarningsUnread" | "usWarningsUnread" | "aiSummaryWithheld";
 
 export type ResearchSection =
   ResearchSection_Serialize | ResearchSection_Deserialize;
@@ -968,6 +969,8 @@ export type ResearchSection_Deserialize = {
   entries: ResearchEntry_Deserialize[];
   sources: ResearchSource_Deserialize[];
   notices?: ResearchNotice[];
+  comparisonRows?: UiQuantComparisonRow_Deserialize[];
+  layerCards?: UiResearchLayerCard[];
 };
 
 export type ResearchSection_Serialize = {
@@ -976,6 +979,8 @@ export type ResearchSection_Serialize = {
   entries: ResearchEntry_Serialize[];
   sources: ResearchSource_Serialize[];
   notices: ResearchNotice[];
+  comparisonRows?: UiQuantComparisonRow_Serialize[];
+  layerCards?: UiResearchLayerCard[];
 };
 
 export type ResearchSource =
@@ -1537,9 +1542,33 @@ export type UiCauseCertainty = "confirmed" | "candidate";
 export type UiCauseKind =
   "disclosure" | "inquiry" | "ex-dividend" | "news" | "supply" | "market";
 
+export type UiCautionCode =
+  | "insufficientData"
+  | "marketWarning"
+  | "lowLiquidity"
+  | "financialDistress"
+  | "creditOverheat"
+  | "excessiveDilution"
+  | "earningsIllusion"
+  | "weakQuality"
+  | "operatingCashLoss"
+  | "overvalued"
+  | "shortTermOverheated"
+  | "highCreditOrShort"
+  | "dilutionWarning"
+  | "brokenTrend";
+
 export type UiClaimStatus = "confirmed" | "needs-review";
 
 export type UiClaimVerdict = "intact" | "weakened" | "broken" | "unverifiable";
+
+export type UiComparisonData =
+  | "scored"
+  | "keyMissing"
+  | "noFinancials"
+  | "notCollected"
+  | "shortHistory"
+  | "fetchFailed";
 
 export type UiConcentration = "balanced" | "concentrated";
 
@@ -2805,7 +2834,26 @@ export type UiKstTime = {
   minute: number;
 };
 
+export type UiLayerStatus =
+  | "macroTailwind"
+  | "macroNeutral"
+  | "macroHeadwind"
+  | "macroKeyMissing"
+  | "macroUnavailable"
+  | "disclosureReview"
+  | "noDisclosure";
+
 export type UiLimitSource = "user-setting" | "app-default";
+
+export type UiMacroFactor = {
+  kind: UiMacroFactorKind;
+  latest: string;
+  zScore: string;
+  asOf: string;
+};
+
+export type UiMacroFactorKind =
+  "longRate" | "usdKrw" | "oilPrice" | "volatility";
 
 export type UiManualCancelOutcome = "cancelled" | "not-waiting";
 
@@ -3003,6 +3051,8 @@ export type UiPrinciplesInput = {
   concentration_min_count: UiConcentrationCount;
 };
 
+export type UiProbabilityCapFlag = "within_scale" | "capped_seventy";
+
 export type UiProfileDraft = {
   horizon: UiProfileHorizon;
   risk_appetite: UiProfileRiskAppetite;
@@ -3019,6 +3069,66 @@ export type UiProfileRiskAppetite = "conservative" | "neutral" | "aggressive";
 export type UiPublicIp = {
   address: string;
 };
+
+export type UiQuantComparisonRow =
+  UiQuantComparisonRow_Serialize | UiQuantComparisonRow_Deserialize;
+
+export type UiQuantComparisonRow_Deserialize = {
+  symbol: string;
+  displayName: string;
+  role: UiQuantRole;
+  detail: ResearchDetail;
+  data: UiComparisonData;
+  scores?: UiQuantScores_Deserialize | null;
+};
+
+export type UiQuantComparisonRow_Serialize = {
+  symbol: string;
+  displayName: string;
+  role: UiQuantRole;
+  detail: ResearchDetail;
+  data: UiComparisonData;
+  scores: UiQuantScores_Serialize | null;
+};
+
+export type UiQuantRole = "held" | "candidate";
+
+export type UiQuantScores = UiQuantScores_Serialize | UiQuantScores_Deserialize;
+
+export type UiQuantScores_Deserialize = {
+  totalScore: string;
+  percentileRank: string;
+  qualityScore: string;
+  valueScore: string;
+  growthScore: string;
+  momentumScore: string;
+  tier: UiReviewTier;
+  swapHint: UiSwapHint;
+  caution?: UiCautionCode | null;
+  fiscalYear: string;
+};
+
+export type UiQuantScores_Serialize = {
+  totalScore: string;
+  percentileRank: string;
+  qualityScore: string;
+  valueScore: string;
+  growthScore: string;
+  momentumScore: string;
+  tier: UiReviewTier;
+  swapHint: UiSwapHint;
+  caution: UiCautionCode | null;
+  fiscalYear: string;
+};
+
+export type UiResearchLayerCard = {
+  status: UiLayerStatus;
+  heldCount: number;
+  factors: UiMacroFactor[];
+  metrics: string[];
+};
+
+export type UiReviewTier = "priorityReview" | "watchPending" | "cautionNeeded";
 
 export type UiRiskAppetite = "conservative" | "neutral" | "aggressive";
 
@@ -3042,6 +3152,8 @@ export type UiRiskSettingsView = {
 };
 
 export type UiRouteState = "unset" | "waiting" | "connected" | "failing";
+
+export type UiSampleReadiness = "cold" | "warming" | "mature";
 
 export type UiScheduledJob =
   | "morning-briefing"
@@ -3216,14 +3328,61 @@ export type UiSignalSource = {
 
 export type UiSignalSourceKind = "tool" | "web" | "news" | "disclosure";
 
+export type UiSignalWatchCard =
+  UiSignalWatchCard_Serialize | UiSignalWatchCard_Deserialize;
+
+export type UiSignalWatchCard_Deserialize = {
+  symbol: string;
+  name: string;
+  origin: UiInstrumentOrigin;
+  direction: UiSignalDirection;
+  watchState: UiWatchState;
+  market: UiMarketState;
+  price?: UiMoney | null;
+  metConditions: UiBuyCondition[];
+  metCount: number;
+  shortfallPct?: string | null;
+  stopLine?: UiMoney | null;
+  stopMarginPct?: string | null;
+  cappedProbability?: string | null;
+  capFlag: UiProbabilityCapFlag;
+  deltaVsBasePp?: string | null;
+  naturalHitsPerHundred?: number | null;
+  sampleReadiness: UiSampleReadiness;
+  aiCounterargument?: string | null;
+};
+
+export type UiSignalWatchCard_Serialize = {
+  symbol: string;
+  name: string;
+  origin: UiInstrumentOrigin;
+  direction: UiSignalDirection;
+  watchState: UiWatchState;
+  market: UiMarketState;
+  price: UiMoney | null;
+  metConditions: UiBuyCondition[];
+  metCount: number;
+  shortfallPct: string | null;
+  stopLine: UiMoney | null;
+  stopMarginPct: string | null;
+  cappedProbability: string | null;
+  capFlag: UiProbabilityCapFlag;
+  deltaVsBasePp: string | null;
+  naturalHitsPerHundred: number | null;
+  sampleReadiness: UiSampleReadiness;
+  aiCounterargument: string | null;
+};
+
 export type UiSignalsView = UiSignalsView_Serialize | UiSignalsView_Deserialize;
 
 export type UiSignalsView_Deserialize = {
   cards: UiSignalCard_Deserialize[];
+  watchCards?: UiSignalWatchCard_Deserialize[];
 };
 
 export type UiSignalsView_Serialize = {
   cards: UiSignalCard_Serialize[];
+  watchCards?: UiSignalWatchCard_Serialize[];
 };
 
 export type UiSignedAmount = {
@@ -3349,6 +3508,8 @@ export type UiStopPreview = {
 };
 
 export type UiStopStanding = "holding" | "price-below" | "breached";
+
+export type UiSwapHint = "considerSwap" | "none";
 
 export type UiSwitch = "off" | "on";
 
@@ -3576,6 +3737,12 @@ export type UiWakeInput = {
   daily_move_percent: UiDailyMove;
   news_per_hour: UiNewsPerHour;
 };
+
+export type UiWatchState =
+  | "signal_active"
+  | "near_threshold"
+  | "watch_neutral"
+  | "market_closed_standby";
 
 export type UiWatchlistChange =
   UiWatchlistChange_Serialize | UiWatchlistChange_Deserialize;
