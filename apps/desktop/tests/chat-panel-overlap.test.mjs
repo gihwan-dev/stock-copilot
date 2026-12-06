@@ -143,3 +143,105 @@ test("the closed chat launcher covers no page button when the page is scrolled t
     }
   });
 });
+
+const wrappedHeaders = [
+  ...headed.filter(([scenario]) => scenario !== "instrument-detail"),
+  ["home-update-ready", "위젯 추가"],
+  ["home-self-check", "위젯 추가"],
+];
+
+const wrapHeader = (page, label, cause) =>
+  page.evaluate(
+    ([needle, grow]) => {
+      const header = globalThis.document.querySelector("main header:has(h1)");
+      const title = header.querySelector("h1");
+      const button = [...header.querySelectorAll("button")].find(
+        (item) =>
+          item.textContent.trim() === needle ||
+          item.getAttribute("aria-label") === needle,
+      );
+      const single = header.getBoundingClientRect().height;
+      const titleLine = title.getBoundingClientRect().height;
+      if (grow === "long-title")
+        title.textContent = `${title.textContent} `.repeat(40);
+      else {
+        const slot = [...header.children].find((item) => item.contains(button));
+        const below = () =>
+          button.getBoundingClientRect().top >=
+          title.getBoundingClientRect().bottom;
+        const add = (count) => {
+          const extra = button.cloneNode(true);
+          extra.textContent = `${title.textContent} ${count}`;
+          slot.before(extra);
+          return extra;
+        };
+        for (let count = 0; count < 40 && !below(); count += 1) add(count);
+        const second = button.getBoundingClientRect().top;
+        for (let count = 40; count < 80; count += 1) {
+          const extra = add(count);
+          if (button.getBoundingClientRect().top > second) {
+            extra.remove();
+            break;
+          }
+        }
+      }
+      const head = header.getBoundingClientRect();
+      return {
+        grown:
+          head.height > single &&
+          (grow === "more-buttons" ||
+            title.getBoundingClientRect().height >= titleLine * 2)
+            ? "two-lines"
+            : "one-line",
+        line:
+          button.getBoundingClientRect().top >=
+          title.getBoundingClientRect().bottom
+            ? "below-title"
+            : "beside-title",
+        bottom: head.bottom,
+        right:
+          head.right - button.getBoundingClientRect().right <
+          button.getBoundingClientRect().width * 2
+            ? "right-end"
+            : "left-side",
+      };
+    },
+    [label, cause],
+  );
+
+const wrapCauses = [
+  ["long-title", "beside-title"],
+  ["more-buttons", "below-title"],
+];
+
+test("the open chat panel starts below a page header wrapped onto two lines by a long title or more buttons and leaves the header button reachable at minimum, medium and wide windows", async () => {
+  await withAuditServer(async (target) => {
+    for (const size of ["minimum", "medium", "wide"])
+      for (const [scenario, label] of wrappedHeaders)
+        for (const [cause, line] of wrapCauses)
+          for (const extent of ["wide", "regular"]) {
+            const name = `${scenario} ${size} ${cause} ${extent}`;
+            const { context, page } = await openPage(target, scenario, size);
+            try {
+              await page.click("[data-chat-launcher]");
+              await page.locator("aside textarea").last().waitFor();
+              if (extent === "regular")
+                await page
+                  .getByRole("button", { name: "채팅 좁게 보기" })
+                  .click();
+              const before = await panelBox(page);
+              const header = await wrapHeader(page, label, cause);
+              assert.equal(header.grown, "two-lines", name);
+              assert.equal(header.line, line, name);
+              assert.equal(header.right, "right-end", name);
+              const panel = await panelBox(page);
+              assert.ok(panel.width > 300, name);
+              assert.ok(panel.y >= header.bottom, name);
+              assert.ok(panel.y > before.y, name);
+              assert.equal(await reachable(page, label), "reachable", name);
+            } finally {
+              await context.close();
+            }
+          }
+  });
+});
