@@ -28,6 +28,7 @@ export const RULES = [
   "action-input",
   "environment",
   "checkout-credentials",
+  "cache",
   "tool-versions",
   "expected",
   "unlisted-file",
@@ -35,6 +36,58 @@ export const RULES = [
 ];
 
 const PINNED_ACTION = /^([^@\s]+)@([0-9a-f]{40})$/u;
+
+export const CACHE_SAVE_CONDITION =
+  "github.event_name == 'push' && github.ref == 'refs/heads/master'";
+
+export const CACHE_TRUST_STEP = "node harness/ci/build-cache.mjs restore";
+export const CACHE_GUARD_STEP = "node harness/ci/build-cache.mjs guard";
+const CACHE_GUARD_ALLOWED = (id) => `steps.${id}.outputs.allowed == 'yes'`;
+
+const guardedCondition = (guard) =>
+  typeof guard?.id === "string"
+    ? guard.if === undefined
+      ? CACHE_GUARD_ALLOWED(guard.id)
+      : `${guard.if} && ${CACHE_GUARD_ALLOWED(guard.id)}`
+    : undefined;
+
+const restoreTrusted = (steps, index) => {
+  const restore = steps[index];
+  const guard = steps[index - 1];
+  const times = steps[index + 1];
+  const condition = guardedCondition(guard);
+  return (
+    guard?.run === CACHE_GUARD_STEP &&
+    Object.keys(guard.env ?? {}).every((name) => name === "GH_TOKEN") &&
+    condition !== undefined &&
+    restore.if === condition &&
+    times?.run === CACHE_TRUST_STEP &&
+    times.if === condition &&
+    typeof restore.id === "string" &&
+    times.env?.CACHE_KEY ===
+      `\${{ steps.${restore.id}.outputs.cache-matched-key }}` &&
+    steps
+      .slice(0, index)
+      .every((earlier) => !/^just |cargo /u.test(earlier.run ?? ""))
+  );
+};
+
+const actionName = (step) => String(step?.uses ?? "").split("@")[0];
+
+const cacheFindings = (path, name, job) => {
+  const steps = Array.isArray(job.steps) ? job.steps : [];
+  return steps.flatMap((step, index) => {
+    const action = actionName(step);
+    if (action === "actions/cache/save")
+      return path === ".github/workflows/ci.yml" &&
+        step.if === CACHE_SAVE_CONDITION
+        ? []
+        : [finding("cache", name)];
+    if (action === "actions/cache/restore")
+      return restoreTrusted(steps, index) ? [] : [finding("cache", name)];
+    return [];
+  });
+};
 
 const SECRETS = /\bsecrets\b/u;
 
@@ -278,16 +331,34 @@ const mutationStrategyMatches = (path, name, strategy, policy) => {
   );
 };
 
-const mergeGateVerdictFindings = (job, jobs) => {
-  const others = Object.keys(jobs)
-    .filter((other) => other !== "merge-gate")
-    .sort();
+const CI_PATH = ".github/workflows/ci.yml";
+
+export const AGGREGATE_JOBS = [
+  {
+    path: MERGE_GATE_PATH,
+    name: "merge-gate",
+    parts: (jobs) =>
+      Object.keys(jobs).filter((other) => other !== "merge-gate"),
+  },
+  {
+    path: CI_PATH,
+    name: "linux",
+    parts: (jobs) =>
+      Object.keys(jobs).filter((other) => other.startsWith("linux-")),
+  },
+];
+
+const aggregateFor = (path, name) =>
+  AGGREGATE_JOBS.find((entry) => entry.path === path && entry.name === name);
+
+const aggregateFindings = (aggregate, job, jobs) => {
+  const parts = aggregate.parts(jobs).sort();
   return job.if === "always()" &&
     Array.isArray(job.needs) &&
-    others.length > 0 &&
-    isDeepStrictEqual([...job.needs].sort(), others)
+    parts.length > 0 &&
+    isDeepStrictEqual([...job.needs].sort(), parts)
     ? []
-    : [finding("needs", "merge-gate-verdict")];
+    : [finding("needs", `${aggregate.name}-verdict`)];
 };
 
 const jobFindings = (path, name, job, jobs, policy, toolSpec) => {
@@ -344,13 +415,14 @@ const jobFindings = (path, name, job, jobs, policy, toolSpec) => {
       : [finding("needs", name)]),
     ...(job.if === undefined ||
     policy.conditions.includes(job.if) ||
-    (job.if === "always()" && path === MERGE_GATE_PATH && name === "merge-gate")
+    (job.if === "always()" && aggregateFor(path, name) !== undefined)
       ? []
       : [finding("condition", name)]),
-    ...(path === MERGE_GATE_PATH && name === "merge-gate"
-      ? mergeGateVerdictFindings(job, jobs)
-      : []),
+    ...(aggregateFor(path, name) === undefined
+      ? []
+      : aggregateFindings(aggregateFor(path, name), job, jobs)),
     ...valueFindings(job.outputs, policy, name),
+    ...cacheFindings(path, name, job),
     ...(Array.isArray(job.steps) ? job.steps : []).flatMap((step) =>
       stepFindings(name, step, policy, toolSpec),
     ),

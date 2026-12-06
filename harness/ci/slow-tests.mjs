@@ -2,12 +2,31 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { macosOnlyFilter, readExclusions } from "./linux/exclusions.mjs";
 
 export const MANIFEST_FILE = "harness/ci/slow-tests.json";
 
 export const RUNNER_FILE = "harness/ci/slow-tests.mjs";
 
 export const ONLY_SLOW = "--only-slow";
+
+export const MACOS_ONLY = "--macos-only";
+
+export const PLATFORM_NEUTRAL = "--platform-neutral";
+
+export const MACOS_APP_TESTS_FILE = "harness/ci/macos-app-tests.json";
+
+export const readMacosAppTests = (root) =>
+  JSON.parse(readFileSync(join(root, MACOS_APP_TESTS_FILE), "utf8")).files;
+
+const SHARD = /^--shard=([1-9][0-9]*)\/([1-9][0-9]*)$/u;
+
+export const parseShard = (flag) => {
+  const found = SHARD.exec(flag ?? "");
+  return found !== null && Number(found[1]) <= Number(found[2])
+    ? `${found[1]}/${found[2]}`
+    : undefined;
+};
 
 const KINDS = ["node", "nextest"];
 
@@ -352,7 +371,20 @@ const globMatches = (glob, path) =>
     "u",
   ).test(path);
 
-export const nodeArguments = (manifest, mode, glob) => {
+const globFiles = (root, glob) => {
+  const folder = glob.slice(0, glob.lastIndexOf("/"));
+  return readdirSync(join(root, folder))
+    .map((name) => `${folder}/${name}`)
+    .filter((path) => globMatches(glob, path))
+    .sort();
+};
+
+export const platformFiles = (files, macosFiles, platform) =>
+  files.filter(
+    (file) => macosFiles.includes(file) === (platform === MACOS_ONLY),
+  );
+
+export const nodeArguments = (manifest, mode, glob, shard, files) => {
   const inGlob = (entry) => globMatches(glob, entry.file);
   const { run, deferred } = selection(manifest, "node", mode);
   if (mode.kind === "only-slow") {
@@ -377,8 +409,9 @@ export const nodeArguments = (manifest, mode, glob) => {
     deferred: later,
     args: [
       "--test",
+      ...(shard === undefined ? [] : [`--test-shard=${shard}`]),
       ...later.map((entry) => `--test-skip-pattern=${exactName(entry.name)}`),
-      glob,
+      ...(files ?? [glob]),
     ],
   };
 };
@@ -386,7 +419,17 @@ export const nodeArguments = (manifest, mode, glob) => {
 const nextestTest = (entry) =>
   `(binary_id(${entry.binary}) & test(=${entry.name}))`;
 
-export const nextestArguments = (manifest, mode) => {
+const scoped = (scope, expression) =>
+  scope === undefined
+    ? expression
+    : expression === undefined
+      ? scope
+      : `(${scope}) & (${expression})`;
+
+const filtered = (base, expression) =>
+  expression === undefined ? base : [...base, "-E", expression];
+
+export const nextestArguments = (manifest, mode, scope) => {
   const { run, deferred } = selection(manifest, "nextest", mode);
   const base = ["nextest", "run", "--workspace", "--locked"];
   if (mode.kind === "only-slow")
@@ -396,16 +439,42 @@ export const nextestArguments = (manifest, mode) => {
       args:
         run.length === 0
           ? undefined
-          : [...base, "-E", run.map(nextestTest).join(" | ")],
+          : filtered(base, scoped(scope, run.map(nextestTest).join(" | "))),
     };
   return {
     run,
     deferred,
-    args:
-      deferred.length === 0
-        ? base
-        : [...base, "-E", `not (${deferred.map(nextestTest).join(" | ")})`],
+    args: filtered(
+      base,
+      scoped(
+        scope,
+        deferred.length === 0
+          ? undefined
+          : `not (${deferred.map(nextestTest).join(" | ")})`,
+      ),
+    ),
   };
+};
+
+export const parseInvocation = (argv) => {
+  const [selector, kind, ...rest] = argv;
+  if (selector === undefined) return undefined;
+  if (kind === "node" && rest.length >= 1 && rest.length <= 3) {
+    const [glob, ...flags] = rest;
+    const platform = [MACOS_ONLY, PLATFORM_NEUTRAL].includes(flags[0])
+      ? flags.shift()
+      : undefined;
+    const shard = flags.length === 1 ? parseShard(flags[0]) : undefined;
+    return flags.length > 1 || (flags.length === 1 && shard === undefined)
+      ? undefined
+      : { selector, kind, glob, platform, shard };
+  }
+  if (kind === "nextest" && rest.length <= 1) {
+    return rest.length === 1 && rest[0] !== MACOS_ONLY
+      ? undefined
+      : { selector, kind, macosOnly: rest.length === 1 ? "yes" : "no" };
+  }
+  return undefined;
 };
 
 export const modeFor = (root, selector) => {
@@ -442,18 +511,14 @@ const run = (command, args, root) =>
   spawnSync(command, args, { cwd: root, stdio: "inherit" }).status ?? 1;
 
 const main = (root, argv) => {
-  const [selector, kind, glob] = argv;
-  if (
-    selector === undefined ||
-    !KINDS.includes(kind) ||
-    (kind === "node") !== (glob !== undefined) ||
-    argv.length > 3
-  ) {
+  const invocation = parseInvocation(argv);
+  if (invocation === undefined || !KINDS.includes(invocation.kind)) {
     process.stderr.write(
-      `사용법: node ${RUNNER_FILE} <기준 커밋|''|${ONLY_SLOW}> node '<글롭>' | node ${RUNNER_FILE} <기준 커밋|''|${ONLY_SLOW}> nextest\n`,
+      `사용법: node ${RUNNER_FILE} <기준 커밋|''|${ONLY_SLOW}> node '<글롭>' [${MACOS_ONLY}|${PLATFORM_NEUTRAL}] [--shard=<k>/<n>] | node ${RUNNER_FILE} <기준 커밋|''|${ONLY_SLOW}> nextest [${MACOS_ONLY}]\n`,
     );
     return 2;
   }
+  const { selector, kind, glob, platform, shard, macosOnly } = invocation;
   const manifest = readManifest(root);
   const problems = manifestProblems(manifest, root);
   if (problems.length > 0) {
@@ -470,8 +535,26 @@ const main = (root, argv) => {
       : found;
   const planned =
     kind === "node"
-      ? nodeArguments(manifest, mode, glob)
-      : nextestArguments(manifest, mode);
+      ? nodeArguments(
+          manifest,
+          mode,
+          glob,
+          shard,
+          platform === undefined
+            ? undefined
+            : platformFiles(
+                globFiles(root, glob),
+                readMacosAppTests(root),
+                platform,
+              ),
+        )
+      : nextestArguments(
+          manifest,
+          mode,
+          macosOnly === "yes"
+            ? macosOnlyFilter(readExclusions(root))
+            : undefined,
+        );
   report(mode, planned);
   if (planned.args === undefined) return 0;
   return kind === "node"

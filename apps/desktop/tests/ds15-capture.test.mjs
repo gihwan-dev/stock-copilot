@@ -290,13 +290,15 @@ test("DS15 Linux CI and check-full require the container comparison", () => {
   const workflow = JSON.parse(
     readFileSync(join(repoRoot, ".github/workflows/ci.yml"), "utf8"),
   );
-  assert.equal(workflow.jobs.linux["runs-on"], "ubuntu-24.04-arm");
-  const steps = workflow.jobs.linux.steps;
+  const visual = workflow.jobs["linux-visual"];
+  assert.equal(visual["runs-on"], "ubuntu-24.04-arm");
+  assert.ok(workflow.jobs.linux.needs.includes("linux-visual"));
+  const steps = visual.steps;
   const compare = steps.findIndex(
     (step) => step.run === "node harness/ci/visual.mjs",
   );
   assert.ok(compare > steps.findIndex((step) => step.name === "tools"));
-  assert.ok(compare > steps.findIndex((step) => step.name === "advisory db"));
+  assert.ok(compare > steps.findIndex((step) => step.name === "pnpm"));
   const policy = readPolicy(repoRoot);
   const tools = installActionSpec(readTools(repoRoot));
   assert.deepEqual(
@@ -309,7 +311,7 @@ test("DS15 Linux CI and check-full require the container comparison", () => {
     [],
   );
   const missing = structuredClone(workflow);
-  missing.jobs.linux.steps.splice(compare, 1);
+  missing.jobs["linux-visual"].steps.splice(compare, 1);
   mkdirSync(join(repoRoot, "target"), { recursive: true });
   const folder = mkdtempSync(join(repoRoot, "target/DS-15-ci-"));
   try {

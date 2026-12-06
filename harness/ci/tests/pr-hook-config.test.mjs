@@ -34,17 +34,17 @@ const recipe = (name) => {
 
 test("the PR linux job checks the Codex allowlist and protected file hashes", () => {
   assert.deepEqual(ci.on.pull_request, { branches: ["master"] });
-  assert.equal(ci.jobs.linux.if, undefined);
-  const steps = ci.jobs.linux.steps;
+  assert.equal(ci.jobs["linux-static"].if, undefined);
+  assert.ok(ci.jobs.linux.needs.includes("linux-static"));
+  const steps = ci.jobs["linux-static"].steps;
   const names = steps.map((step) => step.name);
   assert.deepEqual(
-    steps.filter((step) => step.name === STEP.name),
+    Object.values(ci.jobs)
+      .flatMap((job) => job.steps)
+      .filter((step) => step.name === STEP.name),
     [STEP],
   );
   assert.ok(names.indexOf("advisory db") < names.indexOf(STEP.name));
-  assert.ok(
-    names.indexOf(STEP.name) < names.indexOf("container visual regression"),
-  );
   assert.ok(names.indexOf(STEP.name) < names.indexOf("linux check"));
 });
 
@@ -62,7 +62,7 @@ test("hook-config-check runs exactly the Codex config and hash checks on the pin
 test("workflow policy expects the new linux step and allows its command", () => {
   assert.ok(policy.commands.includes(STEP.run));
   assert.deepEqual(
-    policy.expected[".github/workflows/ci.yml"].jobs.linux.steps,
-    ci.jobs.linux.steps,
+    policy.expected[".github/workflows/ci.yml"].jobs["linux-static"].steps,
+    ci.jobs["linux-static"].steps,
   );
 });
