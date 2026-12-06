@@ -65,10 +65,6 @@ const HomeBriefing = (): ReactElement => {
   const open = useInstrumentSelection();
   return (
     <Stack gap="space-4">
-      <ImportantDisclosureCards
-        load={sources.importantDisclosures}
-        onOpenInstrument={open}
-      />
       <BriefingCard
         presentation="summary"
         load={sources.briefings}
@@ -76,6 +72,10 @@ const HomeBriefing = (): ReactElement => {
         onOpenHistory={(): void => {
           go("/briefing");
         }}
+      />
+      <ImportantDisclosureCards
+        load={sources.importantDisclosures}
+        onOpenInstrument={open}
       />
     </Stack>
   );

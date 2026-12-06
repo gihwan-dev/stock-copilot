@@ -33,29 +33,27 @@ const Line = (props: {
 }): ReactElement => {
   const badge = levelBadge[props.line.level];
   return (
-    <Inline gap="space-2" align="start" justify="between">
-      <Stack gap="space-1">
-        <Inline gap="space-2" align="center" wrap="wrap">
-          <Badge tone={badge.tone}>{disclosuresText(badge.key, "ko")}</Badge>
-          <DataText
-            value={props.line.name}
-            variant="emphasis"
-            onPress={(): void => {
-              props.onOpenInstrument(props.line.symbol);
-            }}
-          />
-          <TimestampText value={props.line.recordedAt} variant="caption" />
-        </Inline>
-        <DataText value={props.line.title} variant="body-sm" />
-      </Stack>
-      <IconButton
-        icon="external-link"
-        label={disclosuresText("disclosures.open", "ko")}
-        onClick={(): void => {
-          props.onOpenDisclosure(props.line.url);
-        }}
-      />
-    </Inline>
+    <Stack gap="space-1">
+      <Inline gap="space-2" align="center" wrap="wrap">
+        <Badge tone={badge.tone}>{disclosuresText(badge.key, "ko")}</Badge>
+        <DataText
+          value={props.line.name}
+          variant="emphasis"
+          onPress={(): void => {
+            props.onOpenInstrument(props.line.symbol);
+          }}
+        />
+        <TimestampText value={props.line.recordedAt} variant="caption" />
+        <IconButton
+          icon="external-link"
+          label={disclosuresText("disclosures.open", "ko")}
+          onClick={(): void => {
+            props.onOpenDisclosure(props.line.url);
+          }}
+        />
+      </Inline>
+      <DataText value={props.line.title} variant="body-sm" />
+    </Stack>
   );
 };
 
