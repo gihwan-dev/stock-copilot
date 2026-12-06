@@ -28,6 +28,7 @@ import type {
   RiskEditorSources,
   RiskSaveOutcome,
 } from "./risk-editor";
+import type { ImportantDisclosuresView } from "./disclosure-views";
 import type { IpcFailure } from "./schema";
 
 type PriceDirection = "up" | "down" | "flat";
@@ -189,6 +190,7 @@ export type ScreenSources = EstimateSources &
   RiskEditorSources & {
     readonly portfolio: Load<PortfolioView>;
     readonly allocation: Load<AllocationView>;
+    readonly importantDisclosures: Load<ImportantDisclosuresView>;
     readonly transactions: Load<TransactionsView>;
     readonly selfCheck: Load<SelfCheckView>;
     readonly status: Load<StatusView>;
@@ -216,6 +218,7 @@ export const pendingScreenSources: ScreenSources = {
   saveOrderSettings: pending<RiskSaveOutcome>(),
   portfolio: pending<PortfolioView>(),
   allocation: pending<AllocationView>(),
+  importantDisclosures: pending<ImportantDisclosuresView>(),
   transactions: pending<TransactionsView>(),
   selfCheck: pending<SelfCheckView>(),
   status: pending<StatusView>(),

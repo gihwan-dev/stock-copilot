@@ -11,6 +11,7 @@ pub mod error;
 pub mod estimate_activity;
 pub mod event;
 pub mod event_bridge;
+pub mod important_disclosures;
 pub mod instrument_news;
 pub mod instrument_search;
 pub mod instruments;

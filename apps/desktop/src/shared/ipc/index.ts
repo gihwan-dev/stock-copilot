@@ -215,6 +215,12 @@ export { estimateRefreshMs } from "./estimate-runs";
 export { manualRunAction, manualRunPhase, runRequestState } from "./manual-run";
 export type { ManualRunPhase, RunRequestState } from "./manual-run";
 export { getScorecard } from "./scorecard-call";
+export { getImportantDisclosures } from "./disclosures-call";
+export type {
+  DisclosureLevel,
+  ImportantDisclosureLine,
+  ImportantDisclosuresView,
+} from "./disclosure-views";
 export { getTransactions } from "./transactions-call";
 export { getThesis } from "./thesis-call";
 export { getSignals, requestOrderApproval, skipSignal } from "./signals-call";

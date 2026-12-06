@@ -20,6 +20,7 @@ use src_tauri::holdings_link::{
 };
 use src_tauri::ipc::ai_settings::{AiControls, AiSettingsIpcState, BudgetApplied};
 use src_tauri::ipc::briefing::BriefingIpcState;
+use src_tauri::ipc::important_disclosures::ImportantDisclosureIpcState;
 use src_tauri::ipc::instruments::InstrumentsIpcState;
 use src_tauri::ipc::news_settings::NewsSettingsIpcState;
 use src_tauri::ipc::open_external::ExternalLinkRuntime;
@@ -64,7 +65,7 @@ use src_tauri::toss_link::{
 };
 use src_tauri::updates;
 use src_tauri::updates::tauri_source::{TauriUpdateSource, configured_pubkey};
-use src_tauri::wake_triggers::{StoredTriggerUrgency, WakeTriggerHub};
+use src_tauri::wake_triggers::{StoredDisclosureCards, StoredTriggerUrgency, WakeTriggerHub};
 use src_tauri::{build_app, run_app};
 use src_tauri::{
     database::{DatabaseFactory, DatabaseKeyProvision},
@@ -1429,6 +1430,12 @@ fn product_builder(
         .manage(ui_events)
         .manage(CollectedLinker(Arc::new(AliasTitleLinker)))
         .manage(Arc::new(WakeTriggerHub::default()))
+        .manage(ImportantDisclosureIpcState::new(Arc::new(
+            StoredDisclosureCards {
+                repositories: Arc::clone(repositories),
+                clock: Arc::<platform_macos::SystemClock>::clone(clock),
+            },
+        )))
         .manage(ScorecardIpcState::from_repository(
             Arc::clone(repositories),
             Arc::<platform_macos::SystemClock>::clone(clock),

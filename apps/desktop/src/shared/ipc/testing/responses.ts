@@ -285,6 +285,7 @@ export const responses = {
     ],
     manual_run: "available",
   },
+  getImportantDisclosures: { cards: [] },
   getInstrumentDetail: {
     candles: [
       {

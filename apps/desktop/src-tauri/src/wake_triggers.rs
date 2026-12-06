@@ -1,11 +1,13 @@
 use crate::holdings_link::InstrumentDirectory;
+use crate::ipc::important_disclosures::DisclosureCardSource;
 use crate::ipc::instruments::{InstrumentsIpcState, held_instrument_ids, held_quotes};
-use crate::ipc::state::ScreenState;
+use crate::ipc::state::{BoxFuture, ScreenState};
 use crate::platform::notifier::{DisclosureUrgency, DisclosureUrgencyLookup};
 use crate::ports::{PortTypes, Ports};
 use application::{
-    Clock, DailyMove, EventBus, LinkedArrival, NewsBurstWindow, NewsDataSettingsRepository,
-    RecordArrivalTriggers, RecordWakeTriggers, SystemPortError, WakeTriggerOutcome,
+    Clock, DailyMove, EventBus, GetImportantDisclosureCards, ImportantDisclosureCard,
+    LinkedArrival, NewsBurstWindow, NewsDataSettingsRepository, RecordArrivalTriggers,
+    RecordWakeTriggers, SystemPortError, WakeTriggerOutcome,
 };
 use domain::{DisclosureAction, DisclosureKey, HoldingStatus, InstrumentId};
 use std::collections::BTreeSet;
@@ -187,5 +189,28 @@ impl DisclosureUrgencyLookup for StoredTriggerUrgency {
             )
             | None => DisclosureUrgency::NonUrgent,
         }
+    }
+}
+
+#[derive(Debug)]
+pub struct StoredDisclosureCards<C> {
+    pub repositories: Arc<SqliteRepositories>,
+    pub clock: Arc<C>,
+}
+
+impl<C: Clock + 'static> DisclosureCardSource for StoredDisclosureCards<C> {
+    fn cards(
+        &self,
+        held: Vec<InstrumentId>,
+    ) -> BoxFuture<'_, Result<Vec<ImportantDisclosureCard>, SystemPortError>> {
+        Box::pin(async move {
+            let log = self.repositories.wake_triggers(self.clock.as_ref());
+            GetImportantDisclosureCards {
+                log: &log,
+                clock: self.clock.as_ref(),
+            }
+            .execute(&held)
+            .await
+        })
     }
 }

@@ -519,6 +519,30 @@ pub(crate) struct HeldQuote {
     pub(crate) current: Price,
 }
 
+pub(crate) struct HeldName {
+    pub(crate) instrument: InstrumentId,
+    pub(crate) symbol: Symbol,
+    pub(crate) name: String,
+}
+
+pub(crate) async fn held_names(
+    screen: Option<&ScreenState>,
+    directory: &InstrumentDirectory,
+) -> Vec<HeldName> {
+    holdings(screen)
+        .await
+        .iter()
+        .filter_map(|holding| {
+            let symbol = holding.instrument().symbol();
+            directory.entry(symbol).map(|entry| HeldName {
+                instrument: entry.master.row().instrument_id.clone(),
+                symbol: symbol.clone(),
+                name: entry.name.as_str().to_owned(),
+            })
+        })
+        .collect()
+}
+
 pub(crate) async fn held_instrument_ids(
     screen: Option<&ScreenState>,
     directory: &InstrumentDirectory,
