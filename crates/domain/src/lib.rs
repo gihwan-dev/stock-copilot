@@ -871,3 +871,15 @@ pub use order_rate_limit::{
     HourlyOrderLimit, HourlyOrderLimitError, OrderCount, OrderRateDecision,
     evaluate_hourly_order_limit,
 };
+pub use rule_signal::{
+    RuleMeasurements, RuleSignalAssessment, RuleSignalDirection, RuleSignalSnapshot,
+    RuleSignalSnapshotId, RuleSignalSnapshotIdError, RuleSignalSnapshotIdentity,
+    RuleSignalSnapshotParts, RuleStopState, RuleVersion, RuleVersionError, measure_rule_signal,
+};
+mod rule_signal_outcome;
+pub use rule_signal_outcome::{
+    OutcomeHorizon, OutcomeHorizonError, ResolvedRuleOutcome, ResolvedRuleOutcomeParts,
+    RuleOutcomeEntryBasis, RuleOutcomeExitKind, RuleOutcomeUnavailable, RuleSignalOutcome,
+    RuleSignalOutcomeInput, RuleSignalOutcomeRecord, StoredRuleOutcomeState, TradingDayCount,
+    evaluate_rule_signal_outcome,
+};

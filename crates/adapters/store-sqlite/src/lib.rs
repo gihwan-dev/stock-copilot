@@ -283,3 +283,7 @@ mod scorecard_tests;
 
 mod jobs;
 pub use jobs::JobScheduleSqlStore;
+mod rule_signal_outcomes;
+pub use rule_signal_outcomes::RuleSignalOutcomeStore;
+#[cfg(test)]
+mod rule_signal_outcomes_tests;
