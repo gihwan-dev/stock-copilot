@@ -79,6 +79,8 @@ const ORCA_AGENT_LAUNCHES = [
   "orca orchestration worker-start --spec x --worktree current --agent antigravity --json",
   "orca orchestration worker-start --spec x --agent=opencode",
   "orca agent launch --agent antigravity --json",
+  "orca automations create --name x --provider antigravity --prompt hi --once",
+  "orca automations run a1",
 ];
 
 const RUNNER_ARGUMENTS = [
@@ -120,6 +122,7 @@ test("the bot session outside the repository still starts workers through orca",
     "orca orchestration worker-start --spec x --worktree current --agent claude --json",
     "orca orchestration worker-start --spec x --worktree current --agent gemini --json",
     "orca agent launch --agent antigravity --json",
+    "orca automations create --name x --provider antigravity --prompt hi --once",
     "orca terminal create --command agy",
     "orca terminal split --terminal t --command 'gemini -p hi'",
   ]) {

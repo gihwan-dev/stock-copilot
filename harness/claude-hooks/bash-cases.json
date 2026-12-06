@@ -6263,5 +6263,139 @@
     "command": "hub issue create -m 'gemini agy'",
     "decision": "allow",
     "rules": []
+  },
+  {
+    "command": "pnpm exec /tmp/tools@v2/claude --version",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx /tmp/tools@v2/codex",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx ./node_modules/@scope/pkg/bin/claude",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx ./vendor/x@1/agy chat",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npm exec -- /opt/a@b/gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "yarn dlx /a/b@c/d@e/gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx ~/x@y/agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx @scope/gemini@latest",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx ./vendor/x@1/agy chat",
+    "cwd": "{worktree}",
+    "decision": "deny",
+    "rules": ["denied-commands"],
+    "role": "implementer"
+  },
+  {
+    "command": "bunx /tmp/tools@v2/git status",
+    "decision": "deny",
+    "rules": ["watched-argument"]
+  },
+  {
+    "command": "pnpx ./vendor/x@1/sh -x",
+    "decision": "deny",
+    "rules": ["watched-argument"]
+  },
+  {
+    "command": "bunx git status",
+    "decision": "deny",
+    "rules": ["watched-argument"]
+  },
+  {
+    "command": "orca automations create --name x --provider antigravity --prompt hi --once",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca automations create --name x --provider=codex --prompt hi --trigger daily",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca automations create --name x --bot b --prompt hi --once",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca automations edit a1 --name y",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca automations run a1",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca claude-teams",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca automations create --name x --provider antigravity --prompt hi --once",
+    "cwd": "{worktree}",
+    "decision": "deny",
+    "rules": ["orca-launch"],
+    "role": "implementer"
+  },
+  {
+    "command": "orca automations list",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca exec --command 'fill @e3 gemini'",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "yarn --cwd /tmp/x exec git st",
+    "decision": "deny",
+    "rules": ["git-alias"]
+  },
+  {
+    "command": "bun --cwd docs x gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "orca claude-teams start",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "bun --cwd /tmp/x x git st",
+    "decision": "deny",
+    "rules": ["git-alias"]
+  },
+  {
+    "command": "yarn --cwd=/tmp/x dlx git st",
+    "decision": "deny",
+    "rules": ["git-alias"]
   }
 ]

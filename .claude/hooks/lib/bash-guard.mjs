@@ -196,7 +196,7 @@ const unwrapScript = (args) => {
 };
 
 const packageCommand = (word) => {
-  const versioned = /^(@?[^@]+)@[^@]*$/u.exec(word.text);
+  const versioned = /^(@[^/@]+\/[^/@]+|[^/@]+)@[^/@]*$/u.exec(word.text);
   return word.dynamic || versioned === null
     ? word
     : { ...word, text: versioned[1] };
@@ -215,8 +215,19 @@ const unwrapPackageRunner = (args) => {
   };
 };
 
-const unwrapYarn = (args) => {
+const markCwdOption = (options, invocation) => {
+  if (
+    options.some(
+      (word) => word.text === "--cwd" || word.text.startsWith("--cwd="),
+    )
+  ) {
+    invocation.cwdUnknown = true;
+  }
+};
+
+const unwrapYarn = (args, invocation) => {
   const start = skipOptions(args, ["--cwd"]);
+  markCwdOption(args.slice(0, start), invocation);
   const sub = args[start];
   if (sub === undefined || sub.dynamic) {
     return sub === undefined
@@ -228,7 +239,7 @@ const unwrapYarn = (args) => {
     : { self: true };
 };
 
-const unwrapBun = (args) => {
+const unwrapBun = (args, invocation) => {
   const start = skipOptions(args, [
     "-e",
     "--eval",
@@ -238,6 +249,7 @@ const unwrapBun = (args) => {
     "-c",
     "--config",
   ]);
+  markCwdOption(args.slice(0, start), invocation);
   const sub = args[start];
   return sub !== undefined && !sub.dynamic && sub.text === "x"
     ? unwrapPackageRunner(args.slice(start + 1))
@@ -2186,6 +2198,21 @@ export const CHECKS = [
   {
     id: "watched-argument",
     check: (invocation, context) => {
+      const runner = invocation.wrappers.find((name) =>
+        WATCHED_RUNNERS.includes(name),
+      );
+      if (
+        runner !== undefined &&
+        invocation.name !== undefined &&
+        context.rules.watched.includes(invocation.name)
+      ) {
+        return [
+          finding(
+            "watched-argument",
+            `${runner}가 넘겨받은 ${invocation.name}를 실행할 수 있다. 하네스가 풀지 못하는 실행기는 쓰지 않는다`,
+          ),
+        ];
+      }
       if (
         invocation.name === undefined ||
         handledNames(context).has(invocation.name)
@@ -2391,6 +2418,17 @@ const shellString = (invocation) => {
     : { scripts: inputs.map((input) => input.text) };
 };
 
+const WATCHED_RUNNERS = ["bunx", "pnpx"];
+
+const ORCA_LAUNCH_PATHS = [
+  "automations create",
+  "automations edit",
+  "automations run",
+  "claude-teams",
+];
+
+const ORCA_SHELL_COMMAND_PATHS = ["terminal create", "terminal split"];
+
 export const EXPANDERS = [
   {
     id: "orca-launch",
@@ -2401,6 +2439,24 @@ export const EXPANDERS = [
       const findings = [];
       const scripts = [];
       const args = invocation.args;
+      const start = args.findIndex((word) => !isOption(word));
+      const path = (start < 0 ? [] : args.slice(start, start + 2))
+        .filter((word) => !word.dynamic && !isOption(word))
+        .map((word) => word.text)
+        .join(" ");
+      if (
+        ORCA_LAUNCH_PATHS.some(
+          (launch) => path === launch || path.startsWith(`${launch} `),
+        )
+      ) {
+        findings.push(
+          finding(
+            "orca-launch",
+            `orca ${path}로 중첩 에이전트 세션을 띄우지 않는다 (ADR 0219)`,
+          ),
+        );
+      }
+      const shellCommand = ORCA_SHELL_COMMAND_PATHS.includes(path);
       args.forEach((word, index) => {
         const match = /^(--agent|--command)(?:=(.*))?$/su.exec(word.text);
         if (word.dynamic || match === null) {
@@ -2408,13 +2464,15 @@ export const EXPANDERS = [
         }
         const value =
           match[2] === undefined ? args[index + 1] : literal(match[2]);
-        if (match[1] === "--agent") {
+        if (match[1] !== "--command") {
           findings.push(
             finding(
               "orca-launch",
-              `orca --agent로 중첩 에이전트 세션을 띄우지 않는다 (ADR 0219)`,
+              `orca ${match[1]}로 중첩 에이전트 세션을 띄우지 않는다 (ADR 0219)`,
             ),
           );
+        } else if (!shellCommand) {
+          return;
         } else if (value === undefined || value.dynamic) {
           findings.push(
             finding("orca-launch", "orca --command 문자열이 없거나 동적이다"),
