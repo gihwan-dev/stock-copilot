@@ -408,7 +408,20 @@
     "denied": ["install", "uninstall", "add"]
   },
   "commands": {
-    "denied": ["chflags", "xattr", "claude", "link", "codex", "patch", "xargs"],
+    "denied": [
+      "chflags",
+      "xattr",
+      "claude",
+      "claude-code",
+      "link",
+      "codex",
+      "agy",
+      "antigravity",
+      "gemini",
+      "gemini-cli",
+      "patch",
+      "xargs"
+    ],
     "subagentDenied": ["gh", "hub", "ed", "ex"],
     "chmod": ["chmod"]
   },

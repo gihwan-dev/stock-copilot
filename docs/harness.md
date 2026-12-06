@@ -690,7 +690,8 @@ E2E는 밤 macOS의 연기 테스트 3~5개뿐이다. WebdriverIO `@wdio/tauri-s
 | Rust 검사 끄기 | `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `RUSTDOCFLAGS`, `CLIPPY_CONF_DIR`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER` 설정, `--cap-lints`, `cargo clippy -- -A` (R-09 Q2) |
 | 파일 속성 | `chmod`, `chflags`, `xattr` |
 | 하네스 쓰기 모드 | 리뷰어·비판자·정의 밖 서브에이전트(`implementer`·`adversarial-reviewer`·`review-critic` 밖의 `agent_type`, `agent_id`만 있는 입력 포함)의 `harness/claude-hooks/hashes.mjs`·`harness/sandbox/fragment.mjs`·`harness/codex-hooks/config.mjs`·`harness/antigravity-hooks/config.mjs` 쓰기 모드(`--write`, `--locked-settings`). 메인·구현 담당은 잠금 off면 경고만 한다 (ADR 0211) |
-| 기타 | 중첩 `claude` 실행, `dangerouslyDisableSandbox`, 서브에이전트의 임의 `git push`(구현 담당의 자기 작업 브랜치 `git push origin <현재 브랜치>` 1종만 허용, `master`·`main`·`merge/*`·강제·refspec·옵션 전부 거부) |
+| 중첩 에이전트 | `claude`·`claude-code`·`codex`·`agy`·`antigravity`·`gemini`·`gemini-cli` 실행. 경로·대소문자·래퍼(`env`·`command`·`exec`·`sudo`·`timeout` 등)·중첩 셸과 패키지 실행기(`npx`·`npm exec|x`·`pnpm dlx|exec`·`pnpx`·`bunx`·`bun x`·`yarn dlx|exec`, `@버전` 꼬리 포함)를 풀어 본다. 세 훅이 같은 `denied-commands`로 막고, 저장소 밖 봇 세션(ADR 0217)에는 적용하지 않는다 (ADR 0219) |
+| 기타 | `dangerouslyDisableSandbox`, 서브에이전트의 임의 `git push`(구현 담당의 자기 작업 브랜치 `git push origin <현재 브랜치>` 1종만 허용, `master`·`main`·`merge/*`·강제·refspec·옵션 전부 거부) |
 
 `SubagentStop`의 주의점 (R-10 Q10):
 

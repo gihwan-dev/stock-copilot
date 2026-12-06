@@ -5773,5 +5773,308 @@
     "decision": "deny",
     "rules": ["git-history"],
     "role": "implementer"
+  },
+  {
+    "command": "agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "agy chat hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "AGY x",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "Gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "antigravity chat hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "/Users/x/.local/bin/agy chat hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "~/.local/bin/agy x",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "./gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "env FOO=1 gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "env -S 'agy x'",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "command gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "exec -a foo agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "nohup agy x &",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "sudo agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "timeout 5 gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "\"agy\" x",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "a\\gy x",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "sh -c 'agy x'",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "zsh -c 'gemini -p hi'",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "bash <<< 'agy x'",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "xargs gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx gemini@latest -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx @google/gemini-cli -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx @google/gemini-cli@0.9.0 -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx -p @google/gemini-cli gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npm exec -- @google/gemini-cli",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npm x gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "pnpm dlx @google/gemini-cli -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "pnpm exec agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "pnpx gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "bunx @google/gemini-cli",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "bun x gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "yarn dlx @google/gemini-cli",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "yarn --cwd docs dlx gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "yarn exec agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx @anthropic-ai/claude-code -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx @openai/codex@latest",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "pnpm dlx codex@1.0",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "agy chat hi",
+    "decision": "deny",
+    "rules": ["denied-commands"],
+    "cwd": "{worktree}",
+    "role": "implementer"
+  },
+  {
+    "command": "gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"],
+    "cwd": "{worktree}",
+    "role": "implementer"
+  },
+  {
+    "command": "npx @google/gemini-cli -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"],
+    "cwd": "{worktree}",
+    "role": "implementer"
+  },
+  {
+    "command": "bunx gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"],
+    "cwd": "{worktree}",
+    "role": "implementer"
+  },
+  {
+    "command": "agy chat hi",
+    "decision": "deny",
+    "rules": ["denied-commands"],
+    "cwd": "{worktree}",
+    "role": "adversarial-reviewer"
+  },
+  {
+    "command": "gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"],
+    "cwd": "{worktree}",
+    "role": "adversarial-reviewer"
+  },
+  {
+    "command": "yarn install",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "bun test",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "npx prettier@3 --check docs",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "rg gemini docs",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration worker-start --spec x --worktree current --agent antigravity --json",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "ssh host gemini",
+    "decision": "allow",
+    "rules": [],
+    "gap": "원격 실행 인자는 watched 목록(claude만)으로 본다. agy·gemini·codex를 그 목록에 넣으면 gh·orca 본문 낱말까지 막힌다 (ADR 0219)"
+  },
+  {
+    "command": "node ~/.nvm/versions/node/v24.22.0/lib/node_modules/@google/gemini-cli/bundle/gemini.js -p hi",
+    "decision": "allow",
+    "rules": [],
+    "gap": "인터프리터가 실행하는 스크립트 경로는 에이전트 CLI 이름과 맞추지 않는다 (ADR 0219)"
+  },
+  {
+    "command": "~/bin/a chat hi",
+    "decision": "allow",
+    "rules": [],
+    "gap": "다른 이름으로 복사하거나 링크한 에이전트 CLI는 이름으로 알아보지 못한다 (ADR 0219)"
+  },
+  {
+    "command": "corepack yarn dlx gemini",
+    "decision": "allow",
+    "rules": [],
+    "gap": "corepack·bun run·deno npm: 실행기는 풀지 않는다 (ADR 0219)"
+  },
+  {
+    "command": "bun run gemini",
+    "decision": "allow",
+    "rules": [],
+    "gap": "corepack·bun run·deno npm: 실행기는 풀지 않는다 (ADR 0219)"
+  },
+  {
+    "command": "deno run npm:@google/gemini-cli",
+    "decision": "allow",
+    "rules": [],
+    "gap": "corepack·bun run·deno npm: 실행기는 풀지 않는다 (ADR 0219)"
   }
 ]

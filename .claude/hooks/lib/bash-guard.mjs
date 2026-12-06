@@ -195,14 +195,43 @@ const unwrapScript = (args) => {
     : { self: true };
 };
 
+const packageCommand = (word) => {
+  const versioned = /^(@?[^@]+)@[^@]*$/u.exec(word.text);
+  return word.dynamic || versioned === null
+    ? word
+    : { ...word, text: versioned[1] };
+};
+
 const unwrapPackageRunner = (args) => {
   const start = skipOptions(args, ["-p", "--package"]);
   const options = args.slice(0, start).map((word) => word.text);
   if (options.some((text) => ["-c", "--call", "--shell-mode"].includes(text))) {
     return { problem: "패키지 실행기에 셸 문자열을 넘기지 않는다" };
   }
-  return { args: args.slice(start) };
+  const rest = args.slice(start);
+  return {
+    args:
+      rest.length === 0 ? rest : [packageCommand(rest[0]), ...rest.slice(1)],
+  };
 };
+
+const unwrapYarn = (args) => {
+  const start = skipOptions(args, ["--cwd"]);
+  const sub = args[start];
+  if (sub === undefined || sub.dynamic) {
+    return sub === undefined
+      ? { self: true }
+      : { problem: "yarn 하위 명령이 동적이다" };
+  }
+  return ["exec", "dlx"].includes(sub.text)
+    ? unwrapPackageRunner(args.slice(start + 1))
+    : { self: true };
+};
+
+const unwrapBun = (args) =>
+  args[0] !== undefined && !args[0].dynamic && args[0].text === "x"
+    ? unwrapPackageRunner(args.slice(1))
+    : { self: true };
 
 const unwrapPnpm = (args) => {
   const start = skipOptions(args, ["-C", "--dir", "--filter", "-F"]);
@@ -220,7 +249,7 @@ const unwrapPnpm = (args) => {
 const unwrapNpm = (args) => {
   const start = skipOptions(args, ["-w", "--workspace", "--prefix"]);
   const sub = args[start];
-  return sub !== undefined && !sub.dynamic && sub.text === "exec"
+  return sub !== undefined && !sub.dynamic && ["exec", "x"].includes(sub.text)
     ? unwrapPackageRunner(args.slice(start + 1))
     : { self: true };
 };
@@ -247,8 +276,12 @@ export const WRAPPERS = {
   env: unwrapEnv,
   script: unwrapScript,
   npx: unwrapPackageRunner,
+  bunx: unwrapPackageRunner,
+  pnpx: unwrapPackageRunner,
   pnpm: unwrapPnpm,
   npm: unwrapNpm,
+  yarn: unwrapYarn,
+  bun: unwrapBun,
   xargs: (args, invocation) => {
     invocation.hidden = true;
     return {
