@@ -376,6 +376,15 @@ fn pending_and_missing_bars_or_benchmark_are_classified() {
 }
 
 #[test]
+fn empty_series_stay_pending_until_the_other_series_reaches_the_horizon() {
+    let short_stock = flat_series(0_i64..=3_i64, Currency::Krw, "1000");
+    let short_bench = flat_series(0_i64..=3_i64, Currency::Krw, "100");
+    assert_eq!(eval_kr_five(&[], &[]), RuleSignalOutcome::Pending);
+    assert_eq!(eval_kr_five(&short_stock, &[]), RuleSignalOutcome::Pending);
+    assert_eq!(eval_kr_five(&[], &short_bench), RuleSignalOutcome::Pending);
+}
+
+#[test]
 fn trading_halts_on_entry_exit_or_window_are_classified() {
     let bench_five = flat_series(0_i64..=5_i64, Currency::Krw, "100");
     let halt_entry: Vec<Candle> = (0_i64..=5_i64)

@@ -354,7 +354,7 @@ mod tests {
     #[test]
     fn duplicate_unavailable_and_storage_errors_report_cleanly() {
         let empty = FakeData(Ok(RuleOutcomeCandles {
-            bars: Vec::new(),
+            bars: (0_i64..=5_i64).map(|day| bar(day, "1000")).collect(),
             benchmark: Vec::new(),
         }));
         let dup_repo = FakeRepo {
@@ -412,5 +412,31 @@ mod tests {
             RuleOutcomeStep::Unavailable(RuleOutcomeUnavailable::MissingBenchmark)
         );
         assert_eq!(unavail_repo.recorded.read().expect("잠금").len(), 1);
+    }
+
+    #[test]
+    fn empty_candles_stay_pending_without_recording() {
+        let repo = FakeRepo {
+            pending: vec![PendingRuleSnapshot {
+                snapshot: snapshot("snap-empty"),
+                missing_horizons: OutcomeHorizon::ALL.to_vec(),
+            }],
+            outcome_result: Ok(RecordOutcome::Recorded),
+            recorded: RwLock::new(Vec::new()),
+        };
+        let data = FakeData(Ok(RuleOutcomeCandles {
+            bars: Vec::new(),
+            benchmark: Vec::new(),
+        }));
+        let reports =
+            block_on(ResolveRuleSignalOutcomes::new(&repo, &data).execute(KnownMarket::Kr, at(5)))
+                .expect("실행");
+        assert_eq!(reports.len(), 3);
+        assert!(
+            reports
+                .iter()
+                .all(|report| report.status == RuleOutcomeStep::Pending)
+        );
+        assert!(repo.recorded.read().expect("잠금").is_empty());
     }
 }

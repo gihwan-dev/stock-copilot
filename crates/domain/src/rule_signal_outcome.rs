@@ -294,10 +294,9 @@ fn extract_bars(
                 && candle.status() == CandleStatus::Finalized
         })
         .collect();
-    if picked.is_empty()
-        || picked
-            .array_windows::<2>()
-            .any(|[earlier, later]| earlier.time().date() >= later.time().date())
+    if picked
+        .array_windows::<2>()
+        .any(|[earlier, later]| earlier.time().date() >= later.time().date())
         || picked
             .iter()
             .any(|candle| candle.values().currency() != expected)
@@ -599,6 +598,13 @@ pub fn evaluate_rule_signal_outcome(input: &RuleSignalOutcomeInput<'_>) -> RuleS
     let bench_after = bars_after(&benchmark, input.signal_date);
     let stock_after = bars_after(&stock, input.signal_date);
     let horizon_len = usize::from(*input.horizon.days().as_u16());
+    if stock.is_empty() {
+        return if bench_after.len() >= horizon_len {
+            RuleSignalOutcome::Unavailable(RuleOutcomeUnavailable::MissingBars)
+        } else {
+            RuleSignalOutcome::Pending
+        };
+    }
     let Some([first_bench, .., target_bench]) = bench_after.get(..horizon_len) else {
         return if stock_after.len() >= horizon_len {
             RuleSignalOutcome::Unavailable(RuleOutcomeUnavailable::MissingBenchmark)
