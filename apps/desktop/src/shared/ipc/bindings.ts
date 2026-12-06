@@ -959,6 +959,8 @@ export type ResearchSection_Deserialize = {
   entries: ResearchEntry_Deserialize[];
   sources: ResearchSource_Deserialize[];
   notices?: ResearchNotice[];
+  comparisonRows?: UiQuantComparisonRow_Deserialize[];
+  layerCards?: UiResearchLayerCard[];
 };
 
 export type ResearchSection_Serialize = {
@@ -967,6 +969,8 @@ export type ResearchSection_Serialize = {
   entries: ResearchEntry_Serialize[];
   sources: ResearchSource_Serialize[];
   notices: ResearchNotice[];
+  comparisonRows?: UiQuantComparisonRow_Serialize[];
+  layerCards?: UiResearchLayerCard[];
 };
 
 export type ResearchSource =
@@ -2757,6 +2761,8 @@ export type UiKstTime = {
   minute: number;
 };
 
+export type UiLayerBadgeTone = "primary" | "neutral" | "alert";
+
 export type UiLimitSource = "user-setting" | "app-default";
 
 export type UiManualCancelOutcome = "cancelled" | "not-waiting";
@@ -2953,6 +2959,8 @@ export type UiPrinciplesInput = {
   concentration_min_count: UiConcentrationCount;
 };
 
+export type UiProbabilityCapFlag = "within_scale" | "capped_seventy";
+
 export type UiProfileDraft = {
   horizon: UiProfileHorizon;
   risk_appetite: UiProfileRiskAppetite;
@@ -2969,6 +2977,54 @@ export type UiProfileRiskAppetite = "conservative" | "neutral" | "aggressive";
 export type UiPublicIp = {
   address: string;
 };
+
+export type UiQuantComparisonRow =
+  UiQuantComparisonRow_Serialize | UiQuantComparisonRow_Deserialize;
+
+export type UiQuantComparisonRow_Deserialize = {
+  symbol: string;
+  displayName: string;
+  role: UiQuantRole;
+  detail: ResearchDetail;
+  totalScore: string;
+  percentileRank: string;
+  qualityScore: string;
+  valueScore: string;
+  growthScore: string;
+  momentumScore: string;
+  tier: UiReviewTier;
+  swapHint: UiSwapHint;
+  cautionSummary?: string | null;
+};
+
+export type UiQuantComparisonRow_Serialize = {
+  symbol: string;
+  displayName: string;
+  role: UiQuantRole;
+  detail: ResearchDetail;
+  totalScore: string;
+  percentileRank: string;
+  qualityScore: string;
+  valueScore: string;
+  growthScore: string;
+  momentumScore: string;
+  tier: UiReviewTier;
+  swapHint: UiSwapHint;
+  cautionSummary: string | null;
+};
+
+export type UiQuantRole = "held" | "candidate";
+
+export type UiResearchLayerCard = {
+  headline: string;
+  badgeLabel: string;
+  tone: UiLayerBadgeTone;
+  metrics: string[];
+  counterargument: string;
+  revisitTrigger: string;
+};
+
+export type UiReviewTier = "priorityReview" | "watchPending" | "cautionNeeded";
 
 export type UiRiskAppetite = "conservative" | "neutral" | "aggressive";
 
@@ -2992,6 +3048,8 @@ export type UiRiskSettingsView = {
 };
 
 export type UiRouteState = "unset" | "waiting" | "connected" | "failing";
+
+export type UiSampleReadiness = "cold" | "warming" | "mature";
 
 export type UiScheduledJob =
   | "morning-briefing"
@@ -3166,14 +3224,63 @@ export type UiSignalSource = {
 
 export type UiSignalSourceKind = "tool" | "web" | "news" | "disclosure";
 
+export type UiSignalWatchCard =
+  UiSignalWatchCard_Serialize | UiSignalWatchCard_Deserialize;
+
+export type UiSignalWatchCard_Deserialize = {
+  symbol: string;
+  name: string;
+  origin: UiInstrumentOrigin;
+  direction: UiSignalDirection;
+  watchState: UiWatchState;
+  market: UiMarketState;
+  price?: UiMoney | null;
+  metConditions: UiBuyCondition[];
+  metCount: number;
+  shortfallPct?: string | null;
+  stopLine?: UiMoney | null;
+  stopMarginPct?: string | null;
+  cappedProbability?: string | null;
+  capFlag: UiProbabilityCapFlag;
+  deltaVsBasePp?: string | null;
+  naturalHitsPerHundred?: number | null;
+  sampleReadiness: UiSampleReadiness;
+  headlineSummary: string;
+  counterargumentFirst: string;
+};
+
+export type UiSignalWatchCard_Serialize = {
+  symbol: string;
+  name: string;
+  origin: UiInstrumentOrigin;
+  direction: UiSignalDirection;
+  watchState: UiWatchState;
+  market: UiMarketState;
+  price: UiMoney | null;
+  metConditions: UiBuyCondition[];
+  metCount: number;
+  shortfallPct: string | null;
+  stopLine: UiMoney | null;
+  stopMarginPct: string | null;
+  cappedProbability: string | null;
+  capFlag: UiProbabilityCapFlag;
+  deltaVsBasePp: string | null;
+  naturalHitsPerHundred: number | null;
+  sampleReadiness: UiSampleReadiness;
+  headlineSummary: string;
+  counterargumentFirst: string;
+};
+
 export type UiSignalsView = UiSignalsView_Serialize | UiSignalsView_Deserialize;
 
 export type UiSignalsView_Deserialize = {
   cards: UiSignalCard_Deserialize[];
+  watchCards?: UiSignalWatchCard_Deserialize[];
 };
 
 export type UiSignalsView_Serialize = {
   cards: UiSignalCard_Serialize[];
+  watchCards?: UiSignalWatchCard_Serialize[];
 };
 
 export type UiSignedAmount = {
@@ -3291,6 +3398,8 @@ export type UiStatusView_Serialize = {
   sources: UiSourceStatus_Serialize[];
   web_model?: UiWebModel;
 };
+
+export type UiSwapHint = "considerSwap" | "none";
 
 export type UiSwitch = "off" | "on";
 
@@ -3518,6 +3627,12 @@ export type UiWakeInput = {
   daily_move_percent: UiDailyMove;
   news_per_hour: UiNewsPerHour;
 };
+
+export type UiWatchState =
+  | "signal_active"
+  | "near_threshold"
+  | "watch_neutral"
+  | "market_closed_standby";
 
 export type UiWatchlistChange =
   UiWatchlistChange_Serialize | UiWatchlistChange_Deserialize;

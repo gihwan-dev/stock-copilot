@@ -107,7 +107,6 @@ const catalog = {
   outcomeOther: {
     ko: "주문하지 못했어요. 잠시 뒤에 다시 해 주세요." as UiText,
   },
-
   switchOff: {
     ko: '주문 기능이 꺼져 있어요. 설정 > 기본의 "주문 켜기"를 켜면 이 카드에서 주문할 수 있어요.' as UiText,
   },
@@ -117,6 +116,24 @@ const catalog = {
   skipReasonHint: {
     ko: "기록으로만 남고 다음 확률 추정에는 쓰이지 않아요." as UiText,
   },
+  watchNearThreshold: { ko: "기준선 근접 — 주의 먼저 확인" as UiText },
+  watchNeutral: { ko: "상시 관찰 중" as UiText },
+  watchStandby: { ko: "장 마감 대기" as UiText },
+  watchActive: { ko: "조건 충족 점검" as UiText },
+  watchHoldingOrigin: { ko: "보유 종목" as UiText },
+  watchCandidateOrigin: { ko: "관심 종목" as UiText },
+  counterFirstTitle: { ko: "성급한 매매 전 먼저 확인할 점" as UiText },
+  gaugeLabel: { ko: "과거 유사 구간 달성 비율 (최대 70% 눈금)" as UiText },
+  capNotice: { ko: "과신 방지를 위해 70% 상한으로 표시해요" as UiText },
+  baseDeltaLabel: { ko: "기본 확률(28%) 대비 차이(%p)" as UiText },
+  naturalFreqPrefix: { ko: "유사한 상황 100번 중 약" as UiText },
+  naturalFreqSuffix: { ko: "번 달성" as UiText },
+  sampleCold: { ko: "초기 참고치 (판정 30건 미만)" as UiText },
+  sampleWarming: { ko: "표본 축적 중 (30~99건)" as UiText },
+  sampleMature: { ko: "충분한 과거 표본 (100건 이상)" as UiText },
+  stopMarginLabel: { ko: "추적 손절선 여유폭(%)" as UiText },
+  shortfallLabel: { ko: "남은 기준 거리(%)" as UiText },
+  percentSuffix: { ko: "%" as UiText },
 } as const;
 
 export type SignalMessageKey = keyof typeof catalog;

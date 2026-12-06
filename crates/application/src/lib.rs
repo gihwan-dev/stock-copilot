@@ -525,8 +525,9 @@ pub use valuation_gap::{
 mod briefing;
 mod dashboard_research;
 pub use dashboard_research::{
-    DashboardCache, DashboardCacheDocument, DashboardCacheKey, DashboardSubject,
-    research_dashboard_subject,
+    AuditedResearchRequest, AuditedResearchText, DashboardCache, DashboardCacheDocument,
+    DashboardCacheKey, DashboardSubject, DeterministicLayerCard, LayerDetailLine, LayerHeadline,
+    ResearchLayerBadgeTone, research_dashboard_subject, research_dashboard_subject_audited,
 };
 mod briefing_reply;
 pub use briefing_reply::{

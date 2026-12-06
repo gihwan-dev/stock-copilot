@@ -1,3 +1,4 @@
+mod deterministic;
 mod generate;
 mod history;
 mod inputs;
@@ -65,6 +66,80 @@ pub enum ResearchNotice {
     UsWarningsUnread,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum UiQuantRole {
+    #[serde(rename = "held")]
+    Held,
+    #[serde(rename = "candidate")]
+    Candidate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum UiReviewTier {
+    #[serde(rename = "priorityReview")]
+    PriorityReview,
+    #[serde(rename = "watchPending")]
+    WatchPending,
+    #[serde(rename = "cautionNeeded")]
+    CautionNeeded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum UiSwapHint {
+    #[serde(rename = "considerSwap")]
+    ConsiderSwap,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct UiQuantComparisonRow {
+    pub symbol: String,
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+    pub role: UiQuantRole,
+    pub detail: ResearchDetail,
+    #[serde(rename = "totalScore")]
+    pub total_score: String,
+    #[serde(rename = "percentileRank")]
+    pub percentile_rank: String,
+    #[serde(rename = "qualityScore")]
+    pub quality_score: String,
+    #[serde(rename = "valueScore")]
+    pub value_score: String,
+    #[serde(rename = "growthScore")]
+    pub growth_score: String,
+    #[serde(rename = "momentumScore")]
+    pub momentum_score: String,
+    pub tier: UiReviewTier,
+    #[serde(rename = "swapHint")]
+    pub swap_hint: UiSwapHint,
+    #[serde(rename = "cautionSummary")]
+    pub caution_summary: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum UiLayerBadgeTone {
+    #[serde(rename = "primary")]
+    Primary,
+    #[serde(rename = "neutral")]
+    Neutral,
+    #[serde(rename = "alert")]
+    Alert,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct UiResearchLayerCard {
+    pub headline: String,
+    #[serde(rename = "badgeLabel")]
+    pub badge_label: String,
+    pub tone: UiLayerBadgeTone,
+    pub metrics: Vec<String>,
+    pub counterargument: String,
+    #[serde(rename = "revisitTrigger")]
+    pub revisit_trigger: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct ResearchSection {
     pub status: ResearchStatus,
@@ -74,6 +149,12 @@ pub struct ResearchSection {
     pub sources: Vec<ResearchSource>,
     #[serde(default)]
     pub notices: Vec<ResearchNotice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(rename = "comparisonRows")]
+    pub comparison_rows: Vec<UiQuantComparisonRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(rename = "layerCards")]
+    pub layer_cards: Vec<UiResearchLayerCard>,
 }
 
 impl ResearchSection {
@@ -84,6 +165,8 @@ impl ResearchSection {
             entries: Vec::new(),
             sources: Vec::new(),
             notices: Vec::new(),
+            comparison_rows: Vec::new(),
+            layer_cards: Vec::new(),
         }
     }
 }
@@ -179,6 +262,15 @@ fn refresh_details(
             }
             None => ResearchDetail::Unavailable,
         };
+    }
+    for row in &mut candidates.comparison_rows {
+        let found = domain::Symbol::try_new(&row.symbol)
+            .ok()
+            .and_then(|symbol| directory?.name(&symbol));
+        if let Some(name) = found {
+            name.as_str().clone_into(&mut row.display_name);
+            row.detail = ResearchDetail::Available;
+        }
     }
 }
 

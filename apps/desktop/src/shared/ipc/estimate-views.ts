@@ -12,6 +12,8 @@ import type {
   Timestamp,
 } from "../lib";
 import type { BriefingsView } from "./briefing-views";
+import type { IpcFailure } from "./schema";
+import type { BuyConditionKind, SignalWatchCardView } from "./watch-views";
 
 export type {
   BriefingEntryView,
@@ -23,7 +25,11 @@ export type {
   BriefingSummary,
   BriefingsView,
 } from "./briefing-views";
-import type { IpcFailure } from "./schema";
+export type {
+  SampleReadinessView,
+  SignalWatchCardView,
+  SignalWatchStateView,
+} from "./watch-views";
 
 export type SignalSourceKind = "tool" | "web" | "news" | "disclosure";
 
@@ -43,14 +49,6 @@ type SignalSizing =
     }
   | { readonly kind: "zero"; readonly reason: FreeText }
   | { readonly kind: "pending" };
-
-type BuyConditionKind =
-  | "close_above_long_average"
-  | "short_average_above_long"
-  | "near_year_high"
-  | "index_outperformance"
-  | "squeeze_breakout"
-  | "no_risk_disclosure";
 
 export type SignalBasisView =
   | { readonly kind: "probability" }
@@ -81,7 +79,10 @@ export type SignalCardView = {
   readonly basis?: SignalBasisView;
 };
 
-export type SignalsView = { readonly cards: readonly SignalCardView[] };
+export type SignalsView = {
+  readonly cards: readonly SignalCardView[];
+  readonly watchCards?: readonly SignalWatchCardView[];
+};
 
 export type ScorecardBinRow = {
   readonly id: EntityId;

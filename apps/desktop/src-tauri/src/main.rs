@@ -1223,8 +1223,14 @@ fn product_ports(
     Ports::<AppPortTypes> {
         broker_read: Arc::clone(&toss.broker),
         market_info: Arc::clone(&toss.broker),
-        macro_series: Arc::new(Unavailable),
-        fundamentals: Arc::new(Unavailable),
+        macro_series: Arc::new(ProductMacroSeries::new(
+            shared_clock,
+            Arc::clone(&toss.secrets),
+        )),
+        fundamentals: Arc::new(ProductFundamentals::new(
+            shared_clock,
+            Arc::clone(&toss.secrets),
+        )),
         ai_provider: ai.ai,
         chat_repository: Arc::clone(repositories),
         chat_ledger: Arc::clone(repositories),
@@ -1592,6 +1598,14 @@ type ProductRouter = RoutedAi<
 >;
 type ProductAi = AiAvailability<McpAttachedAi<ProductRouter, ProductMcpHost>>;
 type ProductQueue = ai_claude_code::AiRunnerQueue<ProductAi>;
+#[derive(Debug)]
+struct LiveSourcePorts;
+
+impl src_tauri::product_ports::ExternalSourcePorts for LiveSourcePorts {
+    type Macro = ProductMacroSeries<ProductSecrets>;
+    type Fund = ProductFundamentals<ProductSecrets>;
+}
+
 type AppPortTypes = ProductPorts<
     SqliteRepositories,
     ProductSecrets,
@@ -1600,6 +1614,7 @@ type AppPortTypes = ProductPorts<
     ProductAiJobs,
     ProductBroker,
     store_sqlite::SqlitePortfolioStore,
+    LiveSourcePorts,
 >;
 
 const ALLOWED_BUILTIN_PLUGINS: [&str; 4] = [
@@ -2220,6 +2235,147 @@ impl TitleLinker for AliasTitleLinker {
         names: &[src_tauri::news_tracking::MatchName],
     ) -> Vec<domain::InstrumentId> {
         named_matcher(names).match_title(title).matched().to_vec()
+    }
+}
+
+fn build_sources_http_client<C: application::Clock + 'static>(
+    clock: &Arc<C>,
+) -> Option<Arc<sources::SourceHttpClient>> {
+    let shared: Arc<dyn application::Clock> = Arc::<C>::clone(clock);
+    sources::SourceHttpClient::new(
+        sources::SourceEndpoint::live(),
+        shared,
+        Arc::new(sources::TokioSourceWait),
+        None,
+    )
+    .ok()
+    .map(Arc::new)
+}
+
+struct ProductMacroSeries<S> {
+    client: Option<Arc<sources::SourceHttpClient>>,
+    secrets: Arc<S>,
+}
+
+impl<S> std::fmt::Debug for ProductMacroSeries<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProductMacroSeries")
+            .field("http_ready", &self.client.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S: application::SecretStore + 'static> ProductMacroSeries<S> {
+    fn new<C: application::Clock + 'static>(clock: &Arc<C>, secrets: Arc<S>) -> Self {
+        Self {
+            client: build_sources_http_client(clock),
+            secrets,
+        }
+    }
+}
+
+impl<S: application::SecretStore + 'static> application::MacroSeries for ProductMacroSeries<S> {
+    async fn daily_values(
+        &self,
+        series: &application::MacroSeriesId,
+        from: domain::CalendarDate,
+        through: domain::CalendarDate,
+    ) -> Result<application::DataAvailability<Vec<application::MacroObservation>>, InformationError>
+    {
+        let Some(client) = self.client.as_ref() else {
+            return Ok(application::DataAvailability::NotConfigured);
+        };
+        let fred_key = self
+            .secrets
+            .load(application::SecretKey::FredApiKey)
+            .await
+            .ok()
+            .flatten()
+            .map(Arc::new);
+        sources::UsMacroClient::new(Arc::clone(client), fred_key)
+            .daily_values(series, from, through)
+            .await
+    }
+}
+
+struct ProductFundamentals<S> {
+    client: Option<Arc<sources::SourceHttpClient>>,
+    secrets: Arc<S>,
+    corp_map: tokio::sync::RwLock<Option<Arc<sources::DartCorpCodeMap>>>,
+}
+
+impl<S> std::fmt::Debug for ProductFundamentals<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProductFundamentals")
+            .field("http_ready", &self.client.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
+    fn new<C: application::Clock + 'static>(clock: &Arc<C>, secrets: Arc<S>) -> Self {
+        Self {
+            client: build_sources_http_client(clock),
+            secrets,
+            corp_map: tokio::sync::RwLock::new(None),
+        }
+    }
+
+    async fn ensure_corp_map(
+        &self,
+        client: &Arc<sources::SourceHttpClient>,
+        dart_key: &Arc<application::SecretValue>,
+    ) -> Result<Option<Arc<sources::DartCorpCodeMap>>, InformationError> {
+        let cached_map = self.corp_map.read().await.clone();
+        if let Some(cached) = cached_map {
+            return Ok(Some(cached));
+        }
+        let fetched = sources::DartCorpMapClient::new(
+            Arc::clone(client),
+            Some(Arc::new(application::SecretValue::new(
+                dart_key.as_exposed_secret().to_vec(),
+            ))),
+        )
+        .fetch_corp_code_map()
+        .await?;
+        match fetched {
+            application::DataAvailability::Available(map) => {
+                let shared = Arc::new(map);
+                *self.corp_map.write().await = Some(Arc::clone(&shared));
+                Ok(Some(shared))
+            }
+            application::DataAvailability::NoData
+            | application::DataAvailability::NotConfigured => Ok(None),
+        }
+    }
+}
+
+impl<S: application::SecretStore + 'static> application::Fundamentals for ProductFundamentals<S> {
+    async fn statements(
+        &self,
+        symbol: &domain::Symbol,
+        period_end: domain::CalendarDate,
+    ) -> Result<application::DataAvailability<Vec<application::FinancialStatement>>, InformationError>
+    {
+        let Some(client) = self.client.as_ref() else {
+            return Ok(application::DataAvailability::NotConfigured);
+        };
+        let Some(secret) = self
+            .secrets
+            .load(application::SecretKey::DartApiKey)
+            .await
+            .ok()
+            .flatten()
+        else {
+            return Ok(application::DataAvailability::NotConfigured);
+        };
+        let shared_secret = Arc::new(secret);
+        let Some(map) = self.ensure_corp_map(client, &shared_secret).await? else {
+            return Ok(application::DataAvailability::NoData);
+        };
+        sources::DartFundamentalsClient::new(Arc::clone(client), Some(shared_secret), map)
+            .statements(symbol, period_end)
+            .await
     }
 }
 
