@@ -133,9 +133,9 @@ fn extract_numeric_cores(source: &AllowedDisplayToken) -> Vec<NumericCore> {
     out
 }
 
-fn without_citations(raw: &str) -> String {
+fn without_citations(output: &UntrustedText) -> AllowedDisplayToken {
     let mut out = String::new();
-    let mut chars = raw.chars().peekable();
+    let mut chars = output.as_untrusted_str().chars().peekable();
     while let Some(ch) = chars.next() {
         if ch != '[' {
             out.push(ch);
@@ -152,7 +152,7 @@ fn without_citations(raw: &str) -> String {
             out.push_str(&digits);
         }
     }
-    out
+    AllowedDisplayToken::new(&out)
 }
 
 #[must_use]
@@ -203,7 +203,7 @@ pub fn audit_research_output(
             allowed_numbers.insert(num);
         }
     }
-    let candidate = AllowedDisplayToken::new(&without_citations(raw));
+    let candidate = without_citations(output);
     for found in extract_numeric_cores(&candidate) {
         if !allowed_numbers.contains(&found) {
             return PostAuditVerdict::RejectedUnallowedNumber;
