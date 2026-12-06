@@ -133,6 +133,28 @@ fn extract_numeric_cores(source: &AllowedDisplayToken) -> Vec<NumericCore> {
     out
 }
 
+fn without_citations(raw: &str) -> String {
+    let mut out = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '[' {
+            out.push(ch);
+            continue;
+        }
+        let mut digits = String::new();
+        while let Some(digit) = chars.next_if(char::is_ascii_digit) {
+            digits.push(digit);
+        }
+        if !digits.is_empty() && chars.next_if_eq(&']').is_some() {
+            out.push(' ');
+        } else {
+            out.push('[');
+            out.push_str(&digits);
+        }
+    }
+    out
+}
+
 #[must_use]
 pub fn audit_research_output(
     output: &UntrustedText,
@@ -181,7 +203,7 @@ pub fn audit_research_output(
             allowed_numbers.insert(num);
         }
     }
-    let candidate = AllowedDisplayToken::new(raw);
+    let candidate = AllowedDisplayToken::new(&without_citations(raw));
     for found in extract_numeric_cores(&candidate) {
         if !allowed_numbers.contains(&found) {
             return PostAuditVerdict::RejectedUnallowedNumber;
@@ -244,6 +266,34 @@ mod tests {
         assert_eq!(
             audit_research_output(&text("지금 매수하세요"), single),
             PostAuditVerdict::RejectedAdvisoryCopy
+        );
+    }
+
+    #[test]
+    fn citation_markers_are_not_audited_as_body_numbers() {
+        let pair = [AllowedDisplayToken::new("+3.25%")];
+        assert_eq!(
+            audit_research_output(
+                &text("주가는 +3.25% 반응했어요 [8].\n업종 흐름도 비슷해요 [12][16]."),
+                &pair
+            ),
+            PostAuditVerdict::Passed
+        );
+        assert_eq!(
+            audit_research_output(&text("업종은 8% 올랐어요 [12]."), &pair),
+            PostAuditVerdict::RejectedUnallowedNumber
+        );
+        assert_eq!(
+            audit_research_output(&text("업종은 [8.5] 수준이에요."), &pair),
+            PostAuditVerdict::RejectedUnallowedNumber
+        );
+        assert_eq!(
+            audit_research_output(&text("열린 괄호 [12 뒤 숫자예요."), &pair),
+            PostAuditVerdict::RejectedUnallowedNumber
+        );
+        assert_eq!(
+            audit_research_output(&text("빈 괄호 [] 다음 9예요."), &pair),
+            PostAuditVerdict::RejectedUnallowedNumber
         );
     }
 
