@@ -25,7 +25,7 @@ const count = z.unknown().transform((value, context): ChartDecimal => {
 const summarySchema = z
   .strictObject({
     readiness: z.enum(["too-few", "ready"]),
-    net: z.union([wirePercent, z.null()]),
+    stock: z.union([wirePercent, z.null()]),
     benchmark: z.union([wirePercent, z.null()]),
     excess: z.union([wirePercent, z.null()]),
     mae: z.union([wirePercent, z.null()]),
@@ -37,7 +37,7 @@ const summarySchema = z
   .transform((raw, context): RuleSummaryView => {
     if (raw.readiness === "too-few") return { readiness: "too-few" };
     if (
-      raw.net === null ||
+      raw.stock === null ||
       raw.benchmark === null ||
       raw.excess === null ||
       raw.mae === null
@@ -47,7 +47,7 @@ const summarySchema = z
     }
     return {
       readiness: "ready",
-      net: raw.net,
+      stock: raw.stock,
       benchmark: raw.benchmark,
       excess: raw.excess,
       mae: raw.mae,

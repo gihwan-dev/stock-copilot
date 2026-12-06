@@ -189,7 +189,7 @@ fn twenty_resolved_signals_show_exact_means_but_no_interval_before_thirty_signal
         panic!("20건이면 수치를 보인다");
     };
     assert_eq!(summary.excess().as_decimal(), Decimal::new(10, 3));
-    assert_eq!(summary.net().as_decimal(), Decimal::new(20, 3));
+    assert_eq!(summary.stock().as_decimal(), Decimal::new(20, 3));
     assert_eq!(summary.benchmark().as_decimal(), Decimal::new(10, 3));
     assert_eq!(summary.mae().as_decimal(), Decimal::new(20, 3));
     assert_eq!(summary.interval(), RuleInterval::NeedsMoreDays);

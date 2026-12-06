@@ -3261,7 +3261,7 @@ export type UiRuleSummary = UiRuleSummary_Serialize | UiRuleSummary_Deserialize;
 
 export type UiRuleSummary_Deserialize = {
   readiness: UiRuleReadiness;
-  net?: string | null;
+  stock?: string | null;
   benchmark?: string | null;
   excess?: string | null;
   mae?: string | null;
@@ -3270,7 +3270,7 @@ export type UiRuleSummary_Deserialize = {
 
 export type UiRuleSummary_Serialize = {
   readiness: UiRuleReadiness;
-  net: string | null;
+  stock: string | null;
   benchmark: string | null;
   excess: string | null;
   mae: string | null;

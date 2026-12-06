@@ -142,7 +142,7 @@ fn twenty_resolved_signals_show_numbers_but_small_groups_do_not() {
     let twenty = buy.horizons.get(1).expect("20일");
     assert_eq!(twenty.pending, "20");
     assert_eq!(twenty.summary.readiness, UiRuleReadiness::TooFew);
-    assert_eq!(twenty.summary.net, None);
+    assert_eq!(twenty.summary.stock, None);
     assert_eq!(shown.older, "1");
 }
 

@@ -6,6 +6,9 @@ use application::DeliveryReport;
 use approval_command::execute::{
     ApprovalCommandError, ApprovalCommandOutcome, ApprovalCommandRejection, SubmissionAuditStatus,
 };
+use approval_command::ports::{
+    BrokerOrderRejectionReason, UnknownOrderCause, UnknownOrderRetryStatus,
+};
 use approval_command::service::OrderApprovalHandler;
 use domain::{BrokerOrderId, ClientOrderId, ProposalId};
 
@@ -78,4 +81,38 @@ fn a_rejected_order_is_not_recorded_as_executed() {
     ));
     assert_eq!(status, OrderApprovalStatus::Rejected);
     assert_eq!(calls, Vec::<ProposalId>::new());
+}
+
+fn order_key() -> ClientOrderId {
+    ClientOrderId::try_new("prop-0001").expect("주문 키")
+}
+
+#[test]
+fn a_broker_rejection_or_an_unknown_outcome_is_not_recorded_as_executed() {
+    let cases = [
+        (
+            ApprovalCommandOutcome::BrokerRejected {
+                client_order_id: order_key(),
+                reason: BrokerOrderRejectionReason::InvalidRequest,
+                audit_status: SubmissionAuditStatus::Recorded,
+                delivery: DeliveryReport::default(),
+            },
+            OrderApprovalStatus::BrokerRejected,
+        ),
+        (
+            ApprovalCommandOutcome::OutcomeUnknown {
+                client_order_id: order_key(),
+                cause: UnknownOrderCause::Transport,
+                retry: UnknownOrderRetryStatus::Forbidden,
+                audit_status: SubmissionAuditStatus::Recorded,
+                delivery: DeliveryReport::default(),
+            },
+            OrderApprovalStatus::OutcomeUnknown,
+        ),
+    ];
+    for (outcome, expected) in cases {
+        let (status, calls) = run(outcome);
+        assert_eq!(status, expected);
+        assert_eq!(calls, Vec::<ProposalId>::new());
+    }
 }

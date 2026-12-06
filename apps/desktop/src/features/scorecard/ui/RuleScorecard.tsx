@@ -24,42 +24,16 @@ import {
 } from "../../../shared/lib";
 import { detach } from "../../../shared/platform";
 import { scorecardText } from "../messages";
+import {
+  directionText,
+  groupText,
+  horizonText,
+  summaryLabels,
+  type Direction,
+} from "./rule-labels";
 
-type RuleScoreView = RuleParts["score"];
 type RuleHorizonView = RuleParts["horizon"];
-type RuleResponseView = RuleParts["response"];
 type RuleSummaryView = RuleParts["summary"];
-
-const directionText = (direction: RuleScoreView["direction"]): UiText => {
-  switch (direction) {
-    case "buy":
-      return scorecardText("scorecard.ruleBuy", "ko");
-    case "sell":
-      return scorecardText("scorecard.ruleSell", "ko");
-  }
-};
-
-const horizonText = (horizon: RuleHorizonView["horizon"]): UiText => {
-  switch (horizon) {
-    case "5":
-      return scorecardText("scorecard.ruleHorizon5", "ko");
-    case "20":
-      return scorecardText("scorecard.ruleHorizon20", "ko");
-    case "60":
-      return scorecardText("scorecard.ruleHorizon60", "ko");
-  }
-};
-
-const groupText = (group: RuleResponseView["group"]): UiText => {
-  switch (group) {
-    case "executed":
-      return scorecardText("scorecard.ruleExecuted", "ko");
-    case "skipped":
-      return scorecardText("scorecard.ruleSkipped", "ko");
-    case "unanswered":
-      return scorecardText("scorecard.ruleUnanswered", "ko");
-  }
-};
 
 const Line = (props: {
   readonly label: UiText;
@@ -84,6 +58,7 @@ const Count = (props: {
 
 const Summary = (props: {
   readonly result: RuleSummaryView;
+  readonly direction: Direction;
   readonly minimum: ChartDecimal;
 }): ReactElement => {
   if (props.result.readiness === "too-few")
@@ -94,18 +69,19 @@ const Summary = (props: {
       />
     );
   const { interval } = props.result;
+  const labels = summaryLabels(props.direction);
   return (
     <Stack gap="space-1">
-      <Line label={scorecardText("scorecard.ruleNet", "ko")}>
-        <Percent value={props.result.net} />
+      <Line label={labels.stock}>
+        <Percent value={props.result.stock} />
       </Line>
       <Line label={scorecardText("scorecard.ruleBenchmark", "ko")}>
         <Percent value={props.result.benchmark} />
       </Line>
-      <Line label={scorecardText("scorecard.ruleExcess", "ko")}>
+      <Line label={labels.excess}>
         <Percent value={props.result.excess} />
       </Line>
-      <Line label={scorecardText("scorecard.ruleMae", "ko")}>
+      <Line label={labels.mae}>
         <Percent value={props.result.mae} />
       </Line>
       {interval === undefined ? (
@@ -113,7 +89,7 @@ const Summary = (props: {
           {scorecardText("scorecard.ruleIntervalWaiting", "ko")}
         </Text>
       ) : (
-        <Line label={scorecardText("scorecard.ruleInterval", "ko")}>
+        <Line label={labels.interval}>
           <Inline gap="space-1" align="center">
             <Percent value={interval.low} />
             <Text variant="body-sm">
@@ -132,6 +108,7 @@ const Summary = (props: {
 
 const Horizon = (props: {
   readonly horizon: RuleHorizonView;
+  readonly direction: Direction;
   readonly minimum: ChartDecimal;
 }): ReactElement => (
   <Stack gap="space-2">
@@ -148,7 +125,11 @@ const Horizon = (props: {
       label={scorecardText("scorecard.ruleUnavailable", "ko")}
       value={props.horizon.unavailable}
     />
-    <Summary result={props.horizon.summary} minimum={props.minimum} />
+    <Summary
+      result={props.horizon.summary}
+      direction={props.direction}
+      minimum={props.minimum}
+    />
     <Disclosure title={scorecardText("scorecard.ruleByResponse", "ko")}>
       <Stack gap="space-3">
         {props.horizon.responses.map((response): ReactElement => (
@@ -158,7 +139,11 @@ const Horizon = (props: {
               label={scorecardText("scorecard.ruleResolved", "ko")}
               value={response.resolved}
             />
-            <Summary result={response.summary} minimum={props.minimum} />
+            <Summary
+              result={response.summary}
+              direction={props.direction}
+              minimum={props.minimum}
+            />
           </Stack>
         ))}
       </Stack>
@@ -189,6 +174,7 @@ const Ready = (props: { readonly view: RuleScorecardView }): ReactElement => (
           <Horizon
             key={horizon.id}
             horizon={horizon}
+            direction={rule.direction}
             minimum={props.view.minimum}
           />
         ))}

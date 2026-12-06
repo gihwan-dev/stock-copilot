@@ -128,7 +128,7 @@ pub struct UiRuleInterval {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiRuleSummary {
     pub readiness: UiRuleReadiness,
-    pub net: Option<String>,
+    pub stock: Option<String>,
     pub benchmark: Option<String>,
     pub excess: Option<String>,
     pub mae: Option<String>,
@@ -184,7 +184,7 @@ fn summary(value: RuleSummary) -> Option<UiRuleSummary> {
     Some(match value {
         RuleSummary::TooFew => UiRuleSummary {
             readiness: UiRuleReadiness::TooFew,
-            net: None,
+            stock: None,
             benchmark: None,
             excess: None,
             mae: None,
@@ -192,7 +192,7 @@ fn summary(value: RuleSummary) -> Option<UiRuleSummary> {
         },
         RuleSummary::Ready(ready) => UiRuleSummary {
             readiness: UiRuleReadiness::Ready,
-            net: Some(percent(&ready.net())?),
+            stock: Some(percent(&ready.stock())?),
             benchmark: Some(percent(&ready.benchmark())?),
             excess: Some(percent(&ready.excess())?),
             mae: Some(percent(&ready.mae())?),

@@ -9,7 +9,7 @@ export type RuleSummaryView =
   | { readonly readiness: "too-few" }
   | {
       readonly readiness: "ready";
-      readonly net: PercentDisplay;
+      readonly stock: PercentDisplay;
       readonly benchmark: PercentDisplay;
       readonly excess: PercentDisplay;
       readonly mae: PercentDisplay;

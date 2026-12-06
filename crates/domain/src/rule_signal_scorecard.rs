@@ -8,6 +8,8 @@ use crate::{
 };
 
 #[cfg(test)]
+mod meaning_tests;
+#[cfg(test)]
 mod tests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -132,7 +134,7 @@ pub enum RuleInterval {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuleReturnSummary {
-    net: Ratio,
+    stock: Ratio,
     benchmark: Ratio,
     excess: Ratio,
     mae: Ratio,
@@ -141,8 +143,8 @@ pub struct RuleReturnSummary {
 
 impl RuleReturnSummary {
     #[must_use]
-    pub const fn net(&self) -> Ratio {
-        self.net
+    pub const fn stock(&self) -> Ratio {
+        self.stock
     }
 
     #[must_use]
@@ -330,14 +332,32 @@ fn interval(samples: &[Sample], seed: BootstrapSeed) -> Result<RuleInterval, Per
     })
 }
 
-fn summarize(samples: &[Sample], seed: BootstrapSeed) -> Result<RuleSummary, PerformanceError> {
+fn stock_move(direction: RuleSignalDirection, net: Ratio) -> Ratio {
+    match direction {
+        RuleSignalDirection::Buy => net,
+        RuleSignalDirection::Sell => {
+            let mut decimal = net.as_decimal();
+            decimal.set_sign_negative(!decimal.is_sign_negative());
+            Ratio::new(decimal)
+        }
+    }
+}
+
+fn summarize(
+    samples: &[Sample],
+    direction: RuleSignalDirection,
+    seed: BootstrapSeed,
+) -> Result<RuleSummary, PerformanceError> {
     let count = RuleSampleCount(samples.len());
     if count < RULE_SCORECARD_MIN_SAMPLES {
         return Ok(RuleSummary::TooFew);
     }
     let outcomes = || samples.iter().map(|sample| sample.outcome);
     Ok(RuleSummary::Ready(RuleReturnSummary {
-        net: mean(outcomes().map(ResolvedRuleOutcome::net_return), count)?,
+        stock: stock_move(
+            direction,
+            mean(outcomes().map(ResolvedRuleOutcome::net_return), count)?,
+        ),
         benchmark: mean(outcomes().map(ResolvedRuleOutcome::benchmark_return), count)?,
         excess: mean(outcomes().map(ResolvedRuleOutcome::excess_return), count)?,
         mae: mean(outcomes().map(ResolvedRuleOutcome::mae), count)?,
@@ -347,6 +367,7 @@ fn summarize(samples: &[Sample], seed: BootstrapSeed) -> Result<RuleSummary, Per
 
 fn horizon_score(
     entries: &[&RuleScorecardEntry],
+    direction: RuleSignalDirection,
     horizon: OutcomeHorizon,
     seed: BootstrapSeed,
 ) -> Result<RuleHorizonScore, PerformanceError> {
@@ -379,7 +400,7 @@ fn horizon_score(
                 .filter(|sample| sample.group == group)
                 .copied()
                 .collect();
-            summarize(&grouped, seed).map(|summary| RuleResponseScore {
+            summarize(&grouped, direction, seed).map(|summary| RuleResponseScore {
                 group,
                 resolved: RuleSampleCount(grouped.len()),
                 summary,
@@ -391,7 +412,7 @@ fn horizon_score(
         resolved: RuleSampleCount(samples.len()),
         pending: RuleSampleCount(pending),
         unavailable: RuleSampleCount(unavailable),
-        summary: summarize(&samples, seed)?,
+        summary: summarize(&samples, direction, seed)?,
         responses,
     })
 }
@@ -414,7 +435,7 @@ pub fn rule_signal_scorecard(
                 .collect();
             OutcomeHorizon::ALL
                 .into_iter()
-                .map(|horizon| horizon_score(&selected, horizon, seed))
+                .map(|horizon| horizon_score(&selected, direction, horizon, seed))
                 .collect::<Result<Vec<_>, _>>()
                 .map(|horizons| RuleDirectionScore {
                     direction,

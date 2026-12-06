@@ -7,7 +7,7 @@ import { responses } from "./testing/responses";
 
 const tooFew = {
   readiness: "too-few",
-  net: null,
+  stock: null,
   benchmark: null,
   excess: null,
   mae: null,
@@ -18,7 +18,7 @@ const readyWithoutNumbers = { ...tooFew, readiness: "ready" } as const;
 
 const ready = {
   readiness: "ready",
-  net: "2.4",
+  stock: "2.4",
   benchmark: "0.8",
   excess: "1.6",
   mae: "3.0",
@@ -88,7 +88,7 @@ const numbers = (
 ): readonly PercentDisplay[] =>
   summary?.readiness === "ready"
     ? [
-        summary.net,
+        summary.stock,
         summary.benchmark,
         summary.excess,
         summary.mae,

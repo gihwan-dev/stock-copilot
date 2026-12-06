@@ -19,12 +19,12 @@ const bundleSource = `
   window.type = (element, value) => fireEvent.change(element, { target: { value } });
 
   const tooFew = { readiness: "too-few" };
-  const ready = (interval) => ({
+  const ready = (interval, stock = "2.4", benchmark = "0.8", excess = "1.6", mae = "3.1") => ({
     readiness: "ready",
-    net: fx.pct("2.4"),
-    benchmark: fx.pct("0.8"),
-    excess: fx.pct("1.6"),
-    mae: fx.pct("3.1"),
+    stock: fx.pct(stock),
+    benchmark: fx.pct(benchmark),
+    excess: fx.pct(excess),
+    mae: fx.pct(mae),
     interval,
   });
   const horizon = (direction, days, summary) => ({
@@ -66,8 +66,8 @@ const bundleSource = `
           {
             id: fx.id("sell"),
             direction: "sell",
-            signals: fx.dec("0"),
-            horizons: [horizon("sell", "5", tooFew)],
+            signals: fx.dec("32"),
+            horizons: [horizon("sell", "5", ready(undefined, "-3.0", "2.0", "5.0", "4.0"))],
           },
         ],
       }),
@@ -188,12 +188,16 @@ test("E-81 rule scorecard tab separates loading, empty, error and ready without 
       "60거래일 뒤",
       "결과가 나온 신호",
       "기간이 아직 안 끝난 신호",
-      "가격 기록이 없어 결과를 낼 수 없는 신호",
-      "평균 수익률",
-      "같은 기간 지수 수익률",
-      "지수보다 더 번 수익률",
-      "보유 중 가장 깊었던 하락 (평균)",
-      "지수보다 더 번 수익률의 95% 범위",
+      "거래정지·가격 기록 없음 등으로 결과를 낼 수 없어 평균에서 뺀 신호",
+      "산 뒤 종목 평균 수익률 (수수료·세금 뺀 값)",
+      "같은 기간 지수 평균 수익률",
+      "종목이 지수보다 더 오른 폭 (종목 - 지수)",
+      "산 뒤 가장 깊었던 하락 폭 (평균)",
+      "종목이 지수보다 더 오른 폭의 95% 범위",
+      "판 뒤 종목 평균 수익률 (수수료·세금 빼지 않음)",
+      "종목이 지수보다 덜 오른 폭 (지수 - 종목, 클수록 잘 판 것)",
+      "판 뒤 가장 크게 오른 폭 (평균)",
+      "다음 거래일 시가에 사고팔았다고 가정한 값이에요",
       "신호가 나온 날이 30일 이상 쌓이면 범위를 보여요",
       "아직 신호가 적어 수익률을 보이지 않아요",
       "규칙이 바뀌기 전 신호는 빼고 봐요",
@@ -210,13 +214,37 @@ test("E-81 rule scorecard tab separates loading, empty, error and ready without 
     ]) {
       assert.equal(text.includes(internal), false, internal);
     }
-    assert.equal(text.split("평균 수익률").length - 1, 2);
+    assert.equal(text.split("산 뒤 종목 평균 수익률").length - 1, 2);
+    assert.equal(text.split("판 뒤 종목 평균 수익률").length - 1, 1);
+    for (const misleading of [
+      "지수보다 더 번 수익률",
+      "보유 중 가장 깊었던 하락",
+    ]) {
+      assert.equal(text.includes(misleading), false, misleading);
+    }
+    const sell = text.slice(text.indexOf("매도 신호"));
+    const order = [
+      "판 뒤 종목 평균 수익률",
+      "3.0",
+      "같은 기간 지수 평균 수익률",
+      "2.0",
+      "덜 오른 폭 (지수 - 종목",
+      "5.0",
+      "판 뒤 가장 크게 오른 폭",
+      "4.0",
+    ];
+    let cursor = 0;
+    for (const piece of order) {
+      const found = sell.indexOf(piece, cursor);
+      assert.ok(found >= cursor, piece);
+      cursor = found + piece.length;
+    }
     w.click(ready.getAllByRole("button", { name: "내 반응별로 보기" })[0]);
     const groups = await w.waitText(ready, "주문한 신호");
     for (const label of ["건너뛴 신호", "반응하지 않은 신호"]) {
       assert.ok(groups.includes(label), label);
     }
-    assert.equal(groups.split("평균 수익률").length - 1, 2);
+    assert.equal(groups.split("산 뒤 종목 평균 수익률").length - 1, 2);
     w.cleanup();
   } finally {
     bundle.close();
