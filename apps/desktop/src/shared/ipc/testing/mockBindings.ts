@@ -244,6 +244,10 @@ export const commands = {
     typedError<UiNewsSettings_Serialize, IpcError>(
       __TAURI_INVOKE("set_optional_key", { request }),
     ),
+  checkOptionalKey: (request: CheckOptionalKeyRequest) =>
+    typedError<UiNewsSettings_Serialize, IpcError>(
+      __TAURI_INVOKE("check_optional_key", { request }),
+    ),
   setSecContact: (request: SetSecContactRequest_Deserialize) =>
     typedError<UiNewsSettings_Serialize, IpcError>(
       __TAURI_INVOKE("set_sec_contact", { request }),
@@ -727,6 +731,10 @@ export type ChatTurnStatusDto =
   | "Interrupted"
   | "RateLimited"
   | "Failed";
+
+export type CheckOptionalKeyRequest = {
+  key: UiOptionalKey;
+};
 
 export type CheckTossConnectionRequest = {
   query: TossConnectionQuery;
@@ -2746,6 +2754,33 @@ export type UiJobSchedulesView_Serialize = {
 
 export type UiJobSwitch = "on" | "off";
 
+export type UiKeyCheck = {
+  result: UiKeyCheckResult;
+  checked_at: string;
+};
+
+export type UiKeyCheckResult =
+  | "confirmed"
+  | "key_rejected"
+  | "quota_exceeded"
+  | "rate_limited"
+  | "ip_blocked"
+  | "account_action"
+  | "unreachable"
+  | "service_trouble";
+
+export type UiKeyChecks = UiKeyChecks_Serialize | UiKeyChecks_Deserialize;
+
+export type UiKeyChecks_Deserialize = {
+  dart?: UiKeyCheck | null;
+  fred?: UiKeyCheck | null;
+};
+
+export type UiKeyChecks_Serialize = {
+  dart: UiKeyCheck | null;
+  fred: UiKeyCheck | null;
+};
+
 export type UiKeyPresence = "set" | "unset";
 
 export type UiKeys = {
@@ -2812,6 +2847,7 @@ export type UiNewsSettings_Deserialize = {
   aliases: UiAliasRow[];
   routes: UiDisclosureRoutes;
   unreachable: UiFeedSource[];
+  checks?: UiKeyChecks_Deserialize | null;
 };
 
 export type UiNewsSettings_Serialize = {
@@ -2822,6 +2858,7 @@ export type UiNewsSettings_Serialize = {
   aliases: UiAliasRow[];
   routes: UiDisclosureRoutes;
   unreachable: UiFeedSource[];
+  checks?: UiKeyChecks_Serialize;
 };
 
 export type UiNewsSource =
@@ -3815,6 +3852,9 @@ export type MockCommandHandlers = {
   setOptionalKey: (args: {
     request: SetOptionalKeyRequest;
   }) => UiNewsSettings_Serialize | Promise<UiNewsSettings_Serialize>;
+  checkOptionalKey: (args: {
+    request: CheckOptionalKeyRequest;
+  }) => UiNewsSettings_Serialize | Promise<UiNewsSettings_Serialize>;
   setSecContact: (args: {
     request: SetSecContactRequest_Deserialize;
   }) => UiNewsSettings_Serialize | Promise<UiNewsSettings_Serialize>;
@@ -4195,6 +4235,12 @@ export function mockCommands(
           return mockCommandHandler(
             mockHandlers.setOptionalKey,
             "set_optional_key",
+            args,
+          );
+        case "check_optional_key":
+          return mockCommandHandler(
+            mockHandlers.checkOptionalKey,
+            "check_optional_key",
             args,
           );
         case "set_sec_contact":

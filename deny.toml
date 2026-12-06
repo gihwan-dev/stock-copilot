@@ -43,6 +43,8 @@ workspace-default-features = "allow"
 external-default-features = "allow"
 allow-workspace = true
 allow = [
+  { crate = "native-tls", reason = "ADR 0213: opendart.fss.or.kr만 쓰는 고정 native TLS 클라이언트(macOS Security.framework)" },
+  { crate = "tokio-native-tls", reason = "ADR 0213: native-tls의 tokio 비동기 래퍼, opendart-tls에서만 사용" },
   { crate = "rsqlite-vfs", reason = "S-01: rusqlite 0.42.0의 wasm 대상 전이 의존성" },
   { crate = "sqlite-wasm-rs", reason = "S-01: rusqlite 0.42.0의 wasm 대상 전이 의존성" },
   { crate = "rusqlite", reason = "S-01: 승인된 rusqlite 번들 SQLCipher 의존성" },
@@ -409,6 +411,7 @@ skip-tree = []
 
 [bans.build]
 allow-build-scripts = [
+  { crate = "native-tls" },
   { crate = "tray-icon" },
   { crate = "libsqlite3-sys" },
   { crate = "aws-lc-rs" },
@@ -469,6 +472,7 @@ include-dependencies = true
 include-workspace = true
 include-archives = true
 bypass = [
+  { crate = "tokio-native-tls", allow = [{ path = "scripts/generate-certificate.sh", checksum = "a4b6225beb38a99b68b71ce9dcef6c64e7958687ef71117502bd005588aadab1" }] },
   { crate = "vcpkg", allow = [{ path = "setup_vcp.sh", checksum = "ec7aea336259bd8c9ba05eedd6ec8d2931b631b4f3a457928a750c963762f701" }, { path = "tests/run.sh", checksum = "180f06cc36ce579f22a2282dbe69fe7538f440a8fceb9d65373be1adf83616b3" }, { path = "tests/vcpkgrs_target.sh", checksum = "4f3e1e7d5f2362d03c6d26c0c18c0a04fce4add7f9257f6ee62329e3724c6582" }] },
   { crate = "proptest", allow = [{ path = "test-persistence-location/run-tests.sh", checksum = "03f05cf0409baabf39b0aca33d659e6385306eaccf036fe47e0155a97dd64afb" }] },
   { crate = "tracing", allow = [{ path = "test-macros/bin/macro-results.sh", checksum = "86cc594cd5988829226e5558f97463c709820ee33b85355aadf06e61d6e242ec" }] },

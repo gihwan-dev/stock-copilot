@@ -6,7 +6,8 @@ approval-command = ["order-execution", "application", "domain"]
 broker-toss-schema = []
 broker-toss = ["broker-toss-schema", "application", "domain"]
 broker-toss-trade = ["broker-toss", "broker-toss-schema", "order-execution", "application", "domain"]
-sources = ["application", "domain"]
+sources = ["application", "domain", "opendart-tls"]
+opendart-tls = []
 ai-claude-code = ["application", "domain"]
 ai-codex = ["application", "domain"]
 store-sqlite = ["application", "domain"]
@@ -160,16 +161,12 @@ allowed-in = ["broker-toss", "broker-toss-trade", "sources"]
 
 [[external-location]]
 crates = [
-    "hyper",
-    "hyper-util",
     "hyper-rustls",
     "hyper-tls",
     "h2",
     "h3",
     "rustls",
-    "native-tls",
     "tokio-rustls",
-    "tokio-native-tls",
     "openssl",
     "socket2",
     "ureq",
@@ -199,6 +196,52 @@ allowed-in = []
 [[external-location]]
 crates = ["pastey"]
 allowed-in = []
+
+[[external-location]]
+crates = ["hyper", "hyper-util", "native-tls", "tokio-native-tls"]
+allowed-in = ["opendart-tls"]
+
+[[external-location-exception]]
+crates = ["opendart-tls"]
+externals = ["openssl", "security-framework", "syn", "proc-macro2"]
+through = "native-tls"
+reason = "ADR 0213: opendart.fss.or.kr 고정 클라이언트의 native-tls 전이 경로. macOS에서는 Security.framework(security-framework)만 활성이고 openssl·openssl-macros(syn, proc-macro2)는 전체 대상 메타데이터의 비 Apple 경로다"
+
+[[external-location-exception]]
+crates = ["opendart-tls"]
+externals = ["openssl", "security-framework", "syn", "proc-macro2"]
+through = "tokio-native-tls"
+reason = "ADR 0213: tokio-native-tls는 위 native-tls 경로를 그대로 감싼다. 같은 전이 crate가 이 직접 의존에서도 보인다"
+
+[[external-location-exception]]
+crates = ["opendart-tls"]
+externals = ["syn", "proc-macro2"]
+through = "http-body-util"
+reason = "ADR 0213: http-body-util → bytes에 작업 공간 기능 통합으로 켜진 serde(derive) → serde_derive의 절차 매크로 의존. 응답 본문을 모으는 데만 쓴다"
+
+[[external-location-exception]]
+crates = ["opendart-tls"]
+externals = ["socket2", "syn", "proc-macro2"]
+through = "tokio"
+reason = "ADR 0213: opendart.fss.or.kr 고정 클라이언트의 tokio 경로로 들어오는 tokio(net)의 socket2와 작업 공간 기능 통합으로 켜진 절차 매크로(tokio-macros, bytes → serde_derive의 syn, proc-macro2). 소켓은 이 crate의 TcpStream 한 곳에서만 연다"
+
+[[external-location-exception]]
+crates = ["opendart-tls"]
+externals = ["socket2", "syn", "proc-macro2"]
+through = "hyper"
+reason = "ADR 0213: opendart.fss.or.kr 고정 클라이언트의 hyper 경로로 들어오는 tokio(net)의 socket2와 작업 공간 기능 통합으로 켜진 절차 매크로(tokio-macros, bytes → serde_derive의 syn, proc-macro2). 소켓은 이 crate의 TcpStream 한 곳에서만 연다"
+
+[[external-location-exception]]
+crates = ["opendart-tls"]
+externals = ["socket2", "syn", "proc-macro2"]
+through = "hyper-util"
+reason = "ADR 0213: opendart.fss.or.kr 고정 클라이언트의 hyper-util 경로로 들어오는 tokio(net)의 socket2와 작업 공간 기능 통합으로 켜진 절차 매크로(tokio-macros, bytes → serde_derive의 syn, proc-macro2). 소켓은 이 crate의 TcpStream 한 곳에서만 연다"
+
+[[external-location-exception]]
+crates = ["opendart-tls"]
+externals = ["socket2"]
+through = "tokio-native-tls"
+reason = "ADR 0213: opendart.fss.or.kr 고정 클라이언트의 tokio-native-tls 경로로 들어오는 tokio(net)의 socket2. 절차 매크로(syn, proc-macro2)는 위 tokio-native-tls 예외가 덮는다. 소켓은 이 crate의 TcpStream 한 곳에서만 연다"
 
 [[external-location-exception]]
 crates = ["broker-toss", "broker-toss-trade", "sources"]
