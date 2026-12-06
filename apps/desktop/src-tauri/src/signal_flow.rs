@@ -648,9 +648,17 @@ impl<T: application::EstimateSubmissionRepository> SubmissionLookup for T {
     }
 }
 
+struct CapturedRule {
+    task_id: domain::IssuedEstimateTaskId,
+    market: KnownMarket,
+    symbol: domain::Symbol,
+    assessment: domain::RuleSignalAssessment,
+}
+
 struct ObservedSignalData<'a, B, S, F> {
     data: &'a ProductSignalData<B, S, F>,
     price: Result<Option<PriceObservation>, SystemPortError>,
+    captured: tokio::sync::Mutex<Option<CapturedRule>>,
 }
 
 impl<B, S, F> SignalEvaluationData for ObservedSignalData<'_, B, S, F>
@@ -660,7 +668,8 @@ where
         + EstimateRepository
         + MarketDataRepository
         + SettingsRepository
-        + SubmissionLookup,
+        + SubmissionLookup
+        + application::RuleSignalSnapshotRepository,
     F: PortfolioRepository,
 {
     async fn inputs(
@@ -693,9 +702,77 @@ where
         let facts = rule_data::MarketJudgment { data: self.data }
             .rule_facts(instrument, now)
             .await?;
+        let assessment = domain::measure_rule_signal(
+            &domain::BuyRuleInputs {
+                bars: &facts.bars,
+                benchmark: &facts.benchmark,
+                disclosures: &facts.disclosures,
+                judged_at: now,
+            },
+            facts.entry.as_ref(),
+        );
+        if let Some(master) = self.data.parts.directory.master(instrument)
+            && let Ok(quote) = master.quote_instrument()
+        {
+            *self.captured.lock().await = Some(CapturedRule {
+                task_id: record.task_id().clone(),
+                market: *quote.market(),
+                symbol: quote.symbol().clone(),
+                assessment: assessment.clone(),
+            });
+        }
         Ok(domain::SignalRule::Conditions(
-            application::judge_signal_rule(&facts, now),
+            assessment.judgement().clone(),
         ))
+    }
+
+    async fn raised(
+        &self,
+        record: &EstimateSubmissionRecord<AiRunId, ReasoningEffort>,
+        signal: &domain::RaisedSignal,
+        occurrence: Option<&domain::BuySignalRecord>,
+        now: Timestamp,
+    ) -> application::WriteCompleted {
+        let captured = self
+            .captured
+            .lock()
+            .await
+            .take()
+            .filter(|item| item.task_id == *record.task_id());
+        let Some(found) = captured else {
+            return application::WriteCompleted;
+        };
+        let instrument = record
+            .submission()
+            .task_key()
+            .task()
+            .volatility()
+            .instrument();
+        let (direction, dir_tag) = match signal {
+            domain::RaisedSignal::Buy(_) => (domain::RuleSignalDirection::Buy, "buy"),
+            domain::RaisedSignal::Sell(_) => (domain::RuleSignalDirection::Sell, "sell"),
+        };
+        let Some(id) = snapshot_id(instrument, now, dir_tag) else {
+            return application::WriteCompleted;
+        };
+        let snapshot = domain::RuleSignalSnapshot::from_assessment(
+            domain::RuleSignalSnapshotIdentity {
+                snapshot_id: id,
+                occurrence_id: occurrence.map(|item| item.id().clone()),
+                instrument: instrument.clone(),
+                market: found.market,
+                symbol: found.symbol,
+                direction,
+                raised_at: now,
+            },
+            &found.assessment,
+        );
+        let detail = match self.data.parts.store.record_snapshot(&snapshot).await {
+            Ok(_) => "recorded",
+            Err(_) => "failed",
+        };
+        crate::estimate_flow::record_estimate_note("rule_signal_snapshot", detail, 1);
+        application::WriteCompleted
     }
 }
 
@@ -794,6 +871,20 @@ pub fn occurrence_id(
 ) -> Option<domain::BuySignalOccurrenceId> {
     domain::BuySignalOccurrenceId::try_new(&format!(
         "occ-{}-{}-{}",
+        short_id(instrument),
+        now.utc_seconds().as_i64(),
+        now.nanosecond().as_u32()
+    ))
+    .ok()
+}
+
+fn snapshot_id(
+    instrument: &InstrumentId,
+    now: Timestamp,
+    direction: &str,
+) -> Option<domain::RuleSignalSnapshotId> {
+    domain::RuleSignalSnapshotId::try_new(&format!(
+        "snap-{}-{}-{}-{direction}",
         short_id(instrument),
         now.utc_seconds().as_i64(),
         now.nanosecond().as_u32()
@@ -955,6 +1046,7 @@ where
         + application::SignalInvalidationRepository
         + application::EstimateSubmissionRepository
         + application::ProposalRepository
+        + application::RuleSignalSnapshotRepository
         + 'static,
     F: PortfolioRepository + 'static,
     C: application::Clock + 'static,
@@ -974,6 +1066,7 @@ where
         let observed = ObservedSignalData {
             data: &self.data,
             price,
+            captured: tokio::sync::Mutex::new(None),
         };
         let now = self.clock.now();
         let occurrence = occurrence_id(instrument, now)?;
@@ -1132,6 +1225,7 @@ where
         + application::SignalInvalidationRepository
         + application::EstimateSubmissionRepository
         + application::ProposalRepository
+        + application::RuleSignalSnapshotRepository
         + 'static,
     F: PortfolioRepository + 'static,
     C: application::Clock + 'static,
@@ -1199,6 +1293,7 @@ where
         + application::SignalInvalidationRepository
         + application::EstimateSubmissionRepository
         + application::ProposalRepository
+        + application::RuleSignalSnapshotRepository
         + 'static,
     F: PortfolioRepository + 'static,
     C: application::Clock + 'static,
@@ -1230,6 +1325,7 @@ where
         + application::SignalInvalidationRepository
         + application::EstimateSubmissionRepository
         + application::ProposalRepository
+        + application::RuleSignalSnapshotRepository
         + 'static,
     F: PortfolioRepository + 'static,
     C: application::Clock + 'static,

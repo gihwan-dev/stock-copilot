@@ -297,6 +297,8 @@ pub fn register_stored_jobs<R: Runtime, P: PortTypes>(
     {
         registry.register(scheduler::EstimateResolutionJob::domestic(stored()))?;
         registry.register(scheduler::EstimateResolutionJob::us(stored()))?;
+        registry.register(scheduler::RuleSignalResolutionJob::domestic(stored()))?;
+        registry.register(scheduler::RuleSignalResolutionJob::us(stored()))?;
     }
     if app
         .try_state::<crate::estimate_flow::EstimateFlowSlot>()

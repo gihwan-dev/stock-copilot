@@ -499,6 +499,50 @@ impl<R: Runtime, P: PortTypes> EstimateResolutionPort for AppStoredJobs<R, P> {
     }
 }
 
+impl<R: Runtime, P: PortTypes> scheduler::RuleSignalResolutionPort for AppStoredJobs<R, P> {
+    async fn resolve_market(
+        &self,
+        market: KnownMarket,
+        now: Timestamp,
+    ) -> Result<scheduler::RuleSignalResolutionTally, JobError> {
+        let slot = self
+            .app
+            .try_state::<crate::platform::resolution::ResolutionDataSlot>()
+            .map(|state| state.inner().clone())
+            .ok_or_else(|| JobError::PortUnavailable(String::from("resolution-data")))?;
+        let directory = self
+            .app
+            .try_state::<crate::holdings_link::InstrumentDirectory>()
+            .map_or_else(
+                crate::holdings_link::InstrumentDirectory::default,
+                |state| state.inner().clone(),
+            );
+        let data = crate::platform::resolution::RuleOutcomeData::new(slot.0.as_ref(), directory);
+        let reports = application::ResolveRuleSignalOutcomes::new(&self.repositories, &data)
+            .execute(market, now)
+            .await
+            .map_err(storage)?;
+        let mut tally = scheduler::RuleSignalResolutionTally::default();
+        for report in reports {
+            match report.status {
+                application::RuleOutcomeStep::Resolved(_)
+                | application::RuleOutcomeStep::AlreadyRecorded => {
+                    tally.resolved = tally.resolved.saturating_add(1);
+                }
+                application::RuleOutcomeStep::Pending => {
+                    tally.pending = tally.pending.saturating_add(1);
+                }
+                application::RuleOutcomeStep::Unavailable(_)
+                | application::RuleOutcomeStep::ReadFailed(_)
+                | application::RuleOutcomeStep::StorageFailed(_) => {
+                    tally.unavailable = tally.unavailable.saturating_add(1);
+                }
+            }
+        }
+        Ok(tally)
+    }
+}
+
 impl<R: Runtime, P: PortTypes> scheduler::InstrumentEstimatePort for AppStoredJobs<R, P> {
     async fn estimate(
         &self,

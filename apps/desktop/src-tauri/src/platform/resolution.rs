@@ -3,14 +3,16 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use application::resolve_estimates::{ResolutionDataIssue, ResolutionInputs, ResolutionMarketData};
-use application::{AiRunId, PortError, ReasoningEffort};
+use application::{AiRunId, PortError, ReasoningEffort, RuleOutcomeCandles, RuleOutcomeMarketData};
 use domain::{
     AdjustmentBasis, CalendarDate, Candle, CandlePeriod, Currency, EstimateOutcome,
-    EstimateSubmissionRecord, EstimateTask, KnownMarket, MarketCalendar, MarketState, Nanosecond,
-    OutcomeAdjustment, OutcomeState, OutcomeUnavailable, PriceAdjustment, QuoteInstrument,
-    SavedQuoteInstrument, SpanSeconds, TimeInterval, TimeSpan, Timestamp,
+    EstimateSubmissionRecord, EstimateTask, InstrumentId, KnownMarket, MarketCalendar, MarketState,
+    Nanosecond, OffsetSeconds, OutcomeAdjustment, OutcomeState, OutcomeUnavailable,
+    PriceAdjustment, QuoteInstrument, RuleSignalSnapshot, SavedQuoteInstrument, SpanSeconds,
+    Symbol, TimeInterval, TimeSpan, Timestamp,
 };
 
+use crate::holdings_link::InstrumentDirectory;
 use crate::ipc::state::BoxFuture;
 
 const FIRST_CALENDAR_DAYS: usize = 8;
@@ -18,6 +20,11 @@ const MORE_CALENDAR_DAYS: usize = 20;
 const MAX_CALENDAR_DAYS: usize = 140;
 const MAX_MINUTE_DAYS: usize = 10;
 const DAY_SECONDS: u64 = 86_400;
+const RULE_OUTCOME_LEAD_DAYS: u64 = 2;
+const KR_BENCHMARK: &str = "069500";
+const US_BENCHMARK: &str = "SPY";
+const KR_OFFSET_SECONDS: i32 = 32_400;
+const US_OFFSET_SECONDS: i32 = -18_000;
 
 pub trait ResolutionSource: Send + Sync {
     fn candles<'a>(
@@ -40,6 +47,12 @@ pub trait ResolutionReads: Send + Sync {
         record: &'a EstimateSubmissionRecord<AiRunId, ReasoningEffort>,
         now: Timestamp,
     ) -> BoxFuture<'a, Result<ResolutionInputs, ResolutionDataIssue>>;
+    fn daily_candles<'a>(
+        &'a self,
+        instrument: &'a QuoteInstrument,
+        window: TimeInterval,
+        adjustment: PriceAdjustment,
+    ) -> BoxFuture<'a, Result<Vec<Candle>, PortError>>;
 }
 
 #[derive(Clone)]
@@ -301,6 +314,172 @@ impl<S: ResolutionSource> ResolutionReads for ResolutionData<S> {
         now: Timestamp,
     ) -> BoxFuture<'a, Result<ResolutionInputs, ResolutionDataIssue>> {
         Box::pin(self.gather(record.submission().task_key().task(), now))
+    }
+
+    fn daily_candles<'a>(
+        &'a self,
+        instrument: &'a QuoteInstrument,
+        window: TimeInterval,
+        adjustment: PriceAdjustment,
+    ) -> BoxFuture<'a, Result<Vec<Candle>, PortError>> {
+        Box::pin(
+            self.source
+                .candles(instrument, window, CandlePeriod::Daily, adjustment),
+        )
+    }
+}
+
+const fn market_currency(market: KnownMarket) -> Currency {
+    match market {
+        KnownMarket::Kr => Currency::Krw,
+        KnownMarket::Us => Currency::Usd,
+    }
+}
+
+const fn market_offset(market: KnownMarket) -> OffsetSeconds {
+    match market {
+        KnownMarket::Kr => OffsetSeconds::new(KR_OFFSET_SECONDS),
+        KnownMarket::Us => OffsetSeconds::new(US_OFFSET_SECONDS),
+    }
+}
+
+const fn benchmark_symbol(market: KnownMarket) -> &'static str {
+    match market {
+        KnownMarket::Kr => KR_BENCHMARK,
+        KnownMarket::Us => US_BENCHMARK,
+    }
+}
+
+fn benchmark_quote(
+    market: KnownMarket,
+    directory: &InstrumentDirectory,
+) -> Option<QuoteInstrument> {
+    let symbol = Symbol::try_new(benchmark_symbol(market)).ok()?;
+    if let Some(found) = directory
+        .instrument_of(market, &symbol)
+        .and_then(|id| directory.master(&id))
+        .and_then(|master| master.quote_instrument().ok())
+    {
+        return Some(found);
+    }
+    let fallback_id = match market {
+        KnownMarket::Kr => "kr-benchmark-069500",
+        KnownMarket::Us => "us-benchmark-spy",
+    };
+    QuoteInstrument::restore_from_saved_state(SavedQuoteInstrument {
+        market,
+        currency: market_currency(market),
+        symbol,
+        instrument_id: InstrumentId::try_new(fallback_id).ok()?,
+    })
+    .ok()
+}
+
+fn snapshot_quote(snapshot: &RuleSignalSnapshot) -> Option<QuoteInstrument> {
+    QuoteInstrument::restore_from_saved_state(SavedQuoteInstrument {
+        market: snapshot.market(),
+        currency: market_currency(snapshot.market()),
+        symbol: snapshot.symbol().clone(),
+        instrument_id: snapshot.instrument().clone(),
+    })
+    .ok()
+}
+
+fn outcome_window(
+    signal_date: CalendarDate,
+    market: KnownMarket,
+    now: Timestamp,
+) -> Option<TimeInterval> {
+    let lead = TimeSpan::try_new(
+        SpanSeconds::new(RULE_OUTCOME_LEAD_DAYS.saturating_mul(DAY_SECONDS)),
+        Nanosecond::new(0),
+    )
+    .ok()?;
+    let anchor = signal_date.start_at_offset(market_offset(market)).ok()?;
+    let start = anchor.checked_sub(lead).ok()?;
+    let end = match now.in_exchange_zone(market) {
+        Ok(local) => local,
+        Err(_) => now,
+    };
+    TimeInterval::try_new(start, end).ok()
+}
+
+type BenchmarkCache = BTreeMap<(KnownMarket, CalendarDate), Vec<Candle>>;
+
+pub struct RuleOutcomeData<'a> {
+    reads: &'a dyn ResolutionReads,
+    directory: InstrumentDirectory,
+    benchmarks: Mutex<BenchmarkCache>,
+}
+
+impl std::fmt::Debug for RuleOutcomeData<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RuleOutcomeData")
+    }
+}
+
+impl<'a> RuleOutcomeData<'a> {
+    #[must_use]
+    pub fn new(reads: &'a dyn ResolutionReads, directory: InstrumentDirectory) -> Self {
+        Self {
+            reads,
+            directory,
+            benchmarks: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    async fn benchmark_candles(
+        &self,
+        market: KnownMarket,
+        signal_date: CalendarDate,
+        window: TimeInterval,
+        adjustment: PriceAdjustment,
+    ) -> Result<Vec<Candle>, PortError> {
+        if let Some(found) = self.benchmarks.lock().await.get(&(market, signal_date)) {
+            return Ok(found.clone());
+        }
+        let Some(quote) = benchmark_quote(market, &self.directory) else {
+            return Ok(Vec::new());
+        };
+        let fetched = self.reads.daily_candles(&quote, window, adjustment).await?;
+        let _previous = self
+            .benchmarks
+            .lock()
+            .await
+            .insert((market, signal_date), fetched.clone());
+        Ok(fetched)
+    }
+}
+
+impl RuleOutcomeMarketData for RuleOutcomeData<'_> {
+    async fn candles(
+        &self,
+        snapshot: &RuleSignalSnapshot,
+        now: Timestamp,
+    ) -> Result<RuleOutcomeCandles, PortError> {
+        let Some(window) = outcome_window(snapshot.signal_date(), snapshot.market(), now) else {
+            return Ok(RuleOutcomeCandles {
+                bars: Vec::new(),
+                benchmark: Vec::new(),
+            });
+        };
+        let adjustment = PriceAdjustment::Adjusted(AdjustmentBasis::new(window.end()));
+        let Some(quote) = snapshot_quote(snapshot) else {
+            return Ok(RuleOutcomeCandles {
+                bars: Vec::new(),
+                benchmark: Vec::new(),
+            });
+        };
+        let bars = self.reads.daily_candles(&quote, window, adjustment).await?;
+        let benchmark = self
+            .benchmark_candles(
+                snapshot.market(),
+                snapshot.signal_date(),
+                window,
+                adjustment,
+            )
+            .await?;
+        Ok(RuleOutcomeCandles { bars, benchmark })
     }
 }
 
