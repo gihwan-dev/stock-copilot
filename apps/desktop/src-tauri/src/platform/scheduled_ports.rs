@@ -499,6 +499,29 @@ impl<R: Runtime, P: PortTypes> EstimateResolutionPort for AppStoredJobs<R, P> {
     }
 }
 
+impl<R: Runtime, P: PortTypes> scheduler::RuleSignalResolutionPort for AppStoredJobs<R, P> {
+    async fn resolve_market(
+        &self,
+        market: KnownMarket,
+        now: Timestamp,
+    ) -> Result<scheduler::RuleSignalResolutionTally, JobError> {
+        let slot = self
+            .app
+            .try_state::<crate::platform::resolution::ResolutionDataSlot>()
+            .map(|state| state.inner().clone())
+            .ok_or_else(|| JobError::PortUnavailable(String::from("resolution-data")))?;
+        let directory = self
+            .app
+            .try_state::<crate::holdings_link::InstrumentDirectory>()
+            .map_or_else(
+                crate::holdings_link::InstrumentDirectory::default,
+                |state| state.inner().clone(),
+            );
+        let data = crate::platform::resolution::RuleOutcomeData::new(slot.0.as_ref(), directory);
+        scheduler::resolve_rule_signals(&self.repositories, &data, market, now).await
+    }
+}
+
 impl<R: Runtime, P: PortTypes> scheduler::InstrumentEstimatePort for AppStoredJobs<R, P> {
     async fn estimate(
         &self,

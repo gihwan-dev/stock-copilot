@@ -74,6 +74,10 @@ pub struct ConditionCheck {
 
 impl ConditionCheck {
     #[must_use]
+    pub const fn new(kind: BuyConditionKind, outcome: ConditionOutcome) -> Self {
+        Self { kind, outcome }
+    }
+    #[must_use]
     pub const fn kind(self) -> BuyConditionKind {
         self.kind
     }
@@ -174,6 +178,7 @@ struct Whole(i64);
 const PRICE_CEILING: Whole = Whole(1_000_000_000_000);
 const VOLUME_CEILING: Whole = Whole(1_000_000_000_000_000);
 const DAILY_JUMP: Whole = Whole(100);
+const SQUEEZE_VARIANCE_PERCENT: Whole = Whole(64);
 
 #[derive(Debug, Clone, Copy)]
 struct Bar {
@@ -426,7 +431,10 @@ fn sample_variance(values: &[Amount]) -> Amount {
 fn squeezed_at(bars: &[Bar]) -> Holds {
     let long = sample_variance(&daily_returns(last_n(bars, SQUEEZE_LONG_SPAN)));
     let short = sample_variance(&daily_returns(last_n(bars, SQUEEZE_SHORT_SPAN)));
-    let scaled_long = times(long, Amount::new(Decimal::new(64, 2)));
+    let scaled_long = times(
+        long,
+        Amount::new(Decimal::new(SQUEEZE_VARIANCE_PERCENT.0, 2)),
+    );
     if long.as_decimal() > Decimal::ZERO && above(scaled_long, short) == Holds::Yes {
         Holds::Yes
     } else {
@@ -805,6 +813,13 @@ pub enum SignalRule {
     Probability,
     Conditions(RuleJudgement),
 }
+
+mod measure;
+pub use measure::{
+    RuleMeasurements, RuleSignalAssessment, RuleSignalDirection, RuleSignalSnapshot,
+    RuleSignalSnapshotId, RuleSignalSnapshotIdError, RuleSignalSnapshotIdentity,
+    RuleSignalSnapshotParts, RuleStopState, RuleVersion, RuleVersionError, measure_rule_signal,
+};
 
 #[cfg(test)]
 mod parity_tests;

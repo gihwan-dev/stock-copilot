@@ -2,15 +2,15 @@ use crate::{
     AiRunId, DeliveryReport, EstimateSubmissionRepository, EventBus, ReasoningEffort,
     SignalCommitEvidence, SignalCommitOutcome, SignalEvaluation, SignalInvalidationOutcome,
     SignalInvalidationRepository, SignalMutation, SignalRepository, SignalSnapshot,
-    SystemPortError,
+    SystemPortError, WriteCompleted,
 };
 use domain::{
     BuyQuantityDecision, BuyQuantityFacts, BuySignalOccurrenceId, BuySignalRecord,
     CalibrationError, CalibrationLedgerHead, CalibrationSnapshot, CommissionRateFact,
     CurrentBuySignal, EstimateAssignmentError, EstimateSubmissionRecord, FxRate, InstrumentId,
     Margin, MarketCalendar, MasterInstrument, NoBuyQuantity, NoSignalReason, OrderFxRates, Policy,
-    PolicySecurityFacts, Portfolio, PortfolioValuation, PriceObservation, SectorAssignments,
-    SignalAssessmentFacts, SignalContext, SignalDecision, SignalEstimate,
+    PolicySecurityFacts, Portfolio, PortfolioValuation, PriceObservation, RaisedSignal,
+    SectorAssignments, SignalAssessmentFacts, SignalContext, SignalDecision, SignalEstimate,
     SignalOccurrenceRestoreError, SignalPreparationError, SignalRestoreError,
     SignalRestoreEvidence, SignalRule, SignalTiming, SignalTransition, SignalTransitionError,
     SignalUnavailable, StoredEstimateEvidence, StoredPriceObservation, StoredSignalOccurrence,
@@ -63,6 +63,15 @@ pub trait SignalEvaluationData: Send + Sync {
         _now: Timestamp,
     ) -> impl Future<Output = Result<SignalRule, SystemPortError>> + Send {
         async { Ok(SignalRule::Probability) }
+    }
+    fn raised(
+        &self,
+        _record: &EstimateSubmissionRecord<AiRunId, ReasoningEffort>,
+        _signal: &RaisedSignal,
+        _occurrence: Option<&BuySignalRecord>,
+        _now: Timestamp,
+    ) -> impl Future<Output = WriteCompleted> + Send {
+        async { WriteCompleted }
     }
 }
 
@@ -265,6 +274,15 @@ impl<
             Ok(value) => value,
             Err(error) => return self.invalidate(instrument, snapshot, error).await,
         };
+        let raised_signal = match &transition {
+            SignalTransition::Raised(signal) | SignalTransition::Reversed(signal) => {
+                Some(signal.clone())
+            }
+            SignalTransition::Unchanged
+            | SignalTransition::Updated(_)
+            | SignalTransition::Cleared(_) => None,
+        };
+        let raised_occurrence = occurrence.clone();
         let mutation = SignalMutation::Evaluate(Box::new(SignalEvaluation {
             submission: record.task_id().clone(),
             decision,
@@ -273,7 +291,18 @@ impl<
             occurrence,
             evidence,
         }));
-        self.commit(instrument, snapshot, &mutation, quantity).await
+        let committed = self
+            .commit(instrument, snapshot, &mutation, quantity)
+            .await?;
+        if let (Some(EvaluateSignalOutcome::Applied { .. }), Some(signal)) =
+            (&committed, &raised_signal)
+        {
+            let _recorded = self
+                .data
+                .raised(record, signal, raised_occurrence.as_ref(), now)
+                .await;
+        }
+        Ok(committed)
     }
 
     async fn invalidate(

@@ -897,6 +897,11 @@ pub use event_priced_in::{
     is_near_duplicate_simhash,
 };
 mod signal_watch_state;
+pub use rule_signal::{
+    RuleMeasurements, RuleSignalAssessment, RuleSignalDirection, RuleSignalSnapshot,
+    RuleSignalSnapshotId, RuleSignalSnapshotIdError, RuleSignalSnapshotIdentity,
+    RuleSignalSnapshotParts, RuleStopState, RuleVersion, RuleVersionError, measure_rule_signal,
+};
 pub use signal_watch_state::{
     DisclosureReading, GaugeCapFlag, HeldWatchInputs, HysteresisLatch, JudgedSampleCount,
     MetConditionCount, NaturalFrequencyHits, ProbabilityGaugeFacts, RiskDisclosureClearance,
@@ -904,4 +909,11 @@ pub use signal_watch_state::{
     WatchBuyInputs, WatchCardState, WatchTransition, assess_unheld_watch,
     build_probability_gauge_facts, build_task_gauge_facts, classify_sample_readiness,
     evaluate_unheld_from_rule_inputs, step_held_watch_state, step_unheld_watch_state,
+};
+mod rule_signal_outcome;
+pub use rule_signal_outcome::{
+    OutcomeHorizon, OutcomeHorizonError, ResolvedRuleOutcome, ResolvedRuleOutcomeParts,
+    RuleOutcomeEntryBasis, RuleOutcomeExitKind, RuleOutcomeUnavailable, RuleSignalOutcome,
+    RuleSignalOutcomeInput, RuleSignalOutcomeRecord, StoredRuleOutcomeState, TradingDayCount,
+    evaluate_rule_signal_outcome,
 };

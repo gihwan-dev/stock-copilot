@@ -4,9 +4,12 @@ use crate::types::{
     JobConfig, JobEnablement, JobError, JobKind, JobRunDetail, KstTimeOfDay, MissedPolicy,
     ScheduleRule, ScheduledJobId, StartupPolicy,
 };
-use application::EventBus;
 use application::resolve_estimates::{
     EstimateResolutionRepository, ResolutionMarketData, ResolutionStatus, ResolveEstimates,
+};
+use application::{
+    EventBus, ResolveRuleSignalOutcomes, RuleOutcomeMarketData, RuleOutcomeStep,
+    RuleSignalSnapshotRepository,
 };
 use domain::{CalendarDate, KnownMarket, Nanosecond, SpanSeconds, TimeSpan, Timestamp};
 use std::future::Future;
@@ -434,4 +437,118 @@ impl<R: EstimateResolutionRepository, D: ResolutionMarketData> EstimateResolutio
         }
         Ok(tally)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RuleSignalResolutionTally {
+    pub resolved: u32,
+    pub pending: u32,
+    pub unavailable: u32,
+    pub failed: u32,
+}
+
+pub trait RuleSignalResolutionPort: Send + Sync {
+    fn resolve_market(
+        &self,
+        market: KnownMarket,
+        now: Timestamp,
+    ) -> impl Future<Output = Result<RuleSignalResolutionTally, JobError>> + Send;
+}
+
+#[derive(Debug)]
+pub struct RuleSignalResolutionJob<P> {
+    market: KnownMarket,
+    port: Arc<P>,
+}
+
+impl<P: RuleSignalResolutionPort> RuleSignalResolutionJob<P> {
+    #[must_use]
+    pub const fn domestic(port: Arc<P>) -> Self {
+        Self {
+            market: KnownMarket::Kr,
+            port,
+        }
+    }
+
+    #[must_use]
+    pub const fn us(port: Arc<P>) -> Self {
+        Self {
+            market: KnownMarket::Us,
+            port,
+        }
+    }
+}
+
+impl<P: RuleSignalResolutionPort> ScheduledJob for RuleSignalResolutionJob<P> {
+    fn id(&self) -> ScheduledJobId {
+        match self.market {
+            KnownMarket::Kr => ScheduledJobId::RuleSignalResolution,
+            KnownMarket::Us => ScheduledJobId::UsRuleSignalResolution,
+        }
+    }
+
+    fn default_config(&self) -> JobConfig {
+        let (delay, hour, minute) = match self.market {
+            KnownMarket::Kr => (40, 16, 10),
+            KnownMarket::Us => (30, 6, 30),
+        };
+        let schedule = match KstTimeOfDay::try_new(hour, minute) {
+            Ok(fallback) => ScheduleRule::AfterMarketClose {
+                market: self.market,
+                delay: minutes(delay),
+                fallback,
+            },
+            Err(_) => ScheduleRule::EventTriggered,
+        };
+        code_job(schedule)
+    }
+
+    fn startup_policy(&self) -> StartupPolicy {
+        match self.market {
+            KnownMarket::Kr => StartupPolicy::RunAtStartup,
+            KnownMarket::Us => StartupPolicy::WaitForSchedule,
+        }
+    }
+
+    fn run(&self, now: Timestamp) -> JobFuture<'_> {
+        Box::pin(async move {
+            let tally = self.port.resolve_market(self.market, now).await?;
+            Ok(JobRunDetail::new("rule_signal_resolved", tally.resolved))
+        })
+    }
+}
+
+pub async fn resolve_rule_signals<R: RuleSignalSnapshotRepository, D: RuleOutcomeMarketData>(
+    repository: &R,
+    data: &D,
+    market: KnownMarket,
+    now: Timestamp,
+) -> Result<RuleSignalResolutionTally, JobError> {
+    let reports = ResolveRuleSignalOutcomes::new(repository, data)
+        .execute(market, now)
+        .await
+        .map_err(|error| JobError::StorageFailure(format!("{error:?}")))?;
+    let mut tally = RuleSignalResolutionTally::default();
+    for report in reports {
+        match report.status {
+            RuleOutcomeStep::Resolved(_) | RuleOutcomeStep::AlreadyRecorded => {
+                tally.resolved = tally.resolved.saturating_add(1);
+            }
+            RuleOutcomeStep::Pending => {
+                tally.pending = tally.pending.saturating_add(1);
+            }
+            RuleOutcomeStep::Unavailable(_) => {
+                tally.unavailable = tally.unavailable.saturating_add(1);
+            }
+            RuleOutcomeStep::ReadFailed(_) | RuleOutcomeStep::StorageFailed(_) => {
+                tally.failed = tally.failed.saturating_add(1);
+            }
+        }
+    }
+    if tally.failed > 0 {
+        return Err(JobError::PortUnavailable(format!(
+            "rule-signal-outcome: {tally:?}"
+        )));
+    }
+    Ok(tally)
 }

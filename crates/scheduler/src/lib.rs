@@ -24,8 +24,9 @@ pub use code_jobs::{
     BACKUP_RETENTION_DAYS, BackupResult, BackupRetention, CompactionResult, DailyBackupJob,
     DailyValuationJob, DailyValuationPort, DatabaseBackupPort, EstimateResolutionJob,
     EstimateResolutionPort, INTRADAY_RETENTION_DAYS, IntradayCompactionJob, IntradayCompactionPort,
-    NewsRetentionJob, NewsRetentionPort, ResolutionTally, ResolveEstimatesRunner, SpecWatchPort,
-    SpecWatchResult, TossSpecWatchJob,
+    NewsRetentionJob, NewsRetentionPort, ResolutionTally, ResolveEstimatesRunner,
+    RuleSignalResolutionJob, RuleSignalResolutionPort, RuleSignalResolutionTally, SpecWatchPort,
+    SpecWatchResult, TossSpecWatchJob, resolve_rule_signals,
 };
 pub use engine::{
     DEFAULT_TICK_INTERVAL_SECONDS, DiscardJobRecords, JobRecordSink, JobTriggers, Scheduler,
@@ -79,6 +80,8 @@ mod instrument_estimate_tests;
 mod intraday_watch_tests;
 #[cfg(test)]
 mod manual_run_tests;
+#[cfg(test)]
+mod rule_signal_resolution_tests;
 #[cfg(test)]
 mod schedule_settings_tests;
 #[cfg(test)]

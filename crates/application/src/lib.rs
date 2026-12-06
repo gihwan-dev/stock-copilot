@@ -804,3 +804,8 @@ pub use job_schedule_store::{
     JobMinute, JobRunEntry, JobRunResult, JobScheduleStore, JobSummary, JobSwitch,
     SavedJobSchedule,
 };
+mod rule_signal_outcome;
+pub use rule_signal_outcome::{
+    PendingRuleSnapshot, ResolveRuleSignalOutcomes, RuleOutcomeCandles, RuleOutcomeMarketData,
+    RuleOutcomeReport, RuleOutcomeStep, RuleSignalSnapshotRepository,
+};
