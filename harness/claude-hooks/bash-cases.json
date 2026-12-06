@@ -5773,5 +5773,764 @@
     "decision": "deny",
     "rules": ["git-history"],
     "role": "implementer"
+  },
+  {
+    "command": "agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "agy chat hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "AGY x",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "Gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "antigravity chat hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "/Users/x/.local/bin/agy chat hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "~/.local/bin/agy x",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "./gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "env FOO=1 gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "env -S 'agy x'",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "command gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "exec -a foo agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "nohup agy x &",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "sudo agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "timeout 5 gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "\"agy\" x",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "a\\gy x",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "sh -c 'agy x'",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "zsh -c 'gemini -p hi'",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "bash <<< 'agy x'",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "xargs gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx gemini@latest -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx @google/gemini-cli -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx @google/gemini-cli@0.9.0 -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx -p @google/gemini-cli gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npm exec -- @google/gemini-cli",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npm x gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "pnpm dlx @google/gemini-cli -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "pnpm exec agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "pnpx gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "bunx @google/gemini-cli",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "bun x gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "yarn dlx @google/gemini-cli",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "yarn --cwd docs dlx gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "yarn exec agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx @anthropic-ai/claude-code -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx @openai/codex@latest",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "pnpm dlx codex@1.0",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "agy chat hi",
+    "decision": "deny",
+    "rules": ["denied-commands"],
+    "cwd": "{worktree}",
+    "role": "implementer"
+  },
+  {
+    "command": "gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"],
+    "cwd": "{worktree}",
+    "role": "implementer"
+  },
+  {
+    "command": "npx @google/gemini-cli -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"],
+    "cwd": "{worktree}",
+    "role": "implementer"
+  },
+  {
+    "command": "bunx gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"],
+    "cwd": "{worktree}",
+    "role": "implementer"
+  },
+  {
+    "command": "agy chat hi",
+    "decision": "deny",
+    "rules": ["denied-commands"],
+    "cwd": "{worktree}",
+    "role": "adversarial-reviewer"
+  },
+  {
+    "command": "gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"],
+    "cwd": "{worktree}",
+    "role": "adversarial-reviewer"
+  },
+  {
+    "command": "yarn install",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "bun test",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "npx prettier@3 --check docs",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "rg gemini docs",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration worker-start --spec x --worktree current --agent antigravity --json",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "ssh host gemini",
+    "decision": "deny",
+    "rules": ["agent-argument"]
+  },
+  {
+    "command": "node ~/.nvm/versions/node/v24.22.0/lib/node_modules/@google/gemini-cli/bundle/gemini.js -p hi",
+    "decision": "allow",
+    "rules": [],
+    "gap": "인터프리터가 실행하는 스크립트 경로는 에이전트 CLI 이름과 맞추지 않는다 (ADR 0219)"
+  },
+  {
+    "command": "~/bin/a chat hi",
+    "decision": "allow",
+    "rules": [],
+    "gap": "다른 이름으로 복사하거나 링크한 에이전트 CLI는 이름으로 알아보지 못한다 (ADR 0219)"
+  },
+  {
+    "command": "corepack yarn dlx gemini",
+    "decision": "deny",
+    "rules": ["agent-argument"]
+  },
+  {
+    "command": "bun run gemini",
+    "decision": "allow",
+    "rules": [],
+    "gap": "corepack·bun run·deno npm: 실행기는 풀지 않는다 (ADR 0219)"
+  },
+  {
+    "command": "deno run npm:@google/gemini-cli",
+    "decision": "allow",
+    "rules": [],
+    "gap": "corepack·bun run·deno npm: 실행기는 풀지 않는다 (ADR 0219)"
+  },
+  {
+    "command": "orca orchestration worker-start --spec x --worktree current --agent gemini --json",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca orchestration worker-start --spec x --agent=opencode",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca agent launch --agent antigravity --json",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca worktree create --name x --agent gemini",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca orchestration worker-start --spec x --worktree current --agent gemini --json",
+    "decision": "deny",
+    "rules": ["orca-launch"],
+    "cwd": "{worktree}",
+    "role": "implementer"
+  },
+  {
+    "command": "orca orchestration worker-start --spec x --worktree current --agent antigravity --json",
+    "decision": "deny",
+    "rules": ["orca-launch"],
+    "cwd": "{worktree}",
+    "role": "adversarial-reviewer"
+  },
+  {
+    "command": "orca terminal create --command agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "orca terminal create --command=agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "orca terminal split --terminal t --command gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "orca terminal create --command agy",
+    "decision": "deny",
+    "rules": ["denied-commands"],
+    "cwd": "{worktree}",
+    "role": "implementer"
+  },
+  {
+    "command": "orca terminal create --command \"$X\"",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "time -p agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "time -p gemini -p hi",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "/usr/bin/time -l agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "bun --bun x gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "tmux new -d gemini",
+    "decision": "deny",
+    "rules": ["agent-argument"]
+  },
+  {
+    "command": "tmux new-session -d 'agy chat hi'",
+    "decision": "deny",
+    "rules": ["agent-argument"]
+  },
+  {
+    "command": "screen -dm agy",
+    "decision": "deny",
+    "rules": ["agent-argument"]
+  },
+  {
+    "command": "watch gemini",
+    "decision": "deny",
+    "rules": ["agent-argument"]
+  },
+  {
+    "command": "parallel agy ::: a",
+    "decision": "deny",
+    "rules": ["agent-argument"]
+  },
+  {
+    "command": "launchctl submit -l x -- /usr/local/bin/agy",
+    "decision": "deny",
+    "rules": ["agent-argument"]
+  },
+  {
+    "command": "ssh host codex",
+    "decision": "deny",
+    "rules": ["agent-argument"]
+  },
+  {
+    "command": "tmux new -d gemini",
+    "decision": "deny",
+    "rules": ["agent-argument"],
+    "cwd": "{worktree}",
+    "role": "implementer"
+  },
+  {
+    "command": "orca orchestration worker-start --spec x --terminal t",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration send --body 'agy gemini --agent x'",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "gh pr create --title x --body 'gemini agy antigravity'",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "git commit -m 'agy gemini'",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "which agy",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "command -v gemini",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "tmux ls",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "bun -e 'x = 2'",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca terminal send --terminal t --text 'agy chat hi' --enter",
+    "decision": "allow",
+    "rules": [],
+    "gap": "orca terminal send --text는 터미널에 치는 글자라 셸 명령으로 풀지 않는다. 에이전트 프롬프트에 보내는 글까지 막히기 때문이다 (ADR 0219)"
+  },
+  {
+    "command": "tmux new -d claude-code",
+    "decision": "deny",
+    "rules": ["agent-argument"]
+  },
+  {
+    "command": "screen -dm antigravity",
+    "decision": "deny",
+    "rules": ["agent-argument"]
+  },
+  {
+    "command": "watch gemini-cli",
+    "decision": "deny",
+    "rules": ["agent-argument"]
+  },
+  {
+    "command": "hub issue create -m 'gemini agy'",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "pnpm exec /tmp/tools@v2/claude --version",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx /tmp/tools@v2/codex",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx ./node_modules/@scope/pkg/bin/claude",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx ./vendor/x@1/agy chat",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npm exec -- /opt/a@b/gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "yarn dlx /a/b@c/d@e/gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx ~/x@y/agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx @scope/gemini@latest",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "npx ./vendor/x@1/agy chat",
+    "cwd": "{worktree}",
+    "decision": "deny",
+    "rules": ["denied-commands"],
+    "role": "implementer"
+  },
+  {
+    "command": "bunx /tmp/tools@v2/git status",
+    "decision": "deny",
+    "rules": ["watched-argument"]
+  },
+  {
+    "command": "pnpx ./vendor/x@1/sh -x",
+    "decision": "deny",
+    "rules": ["watched-argument"]
+  },
+  {
+    "command": "bunx git status",
+    "decision": "deny",
+    "rules": ["watched-argument"]
+  },
+  {
+    "command": "orca automations create --name x --provider antigravity --prompt hi --once",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca automations create --name x --provider=codex --prompt hi --trigger daily",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca automations create --name x --bot b --prompt hi --once",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca automations edit a1 --name y",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca automations run a1",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca claude-teams",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca automations create --name x --provider antigravity --prompt hi --once",
+    "cwd": "{worktree}",
+    "decision": "deny",
+    "rules": ["orca-launch"],
+    "role": "implementer"
+  },
+  {
+    "command": "orca automations list",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca exec --command 'fill @e3 gemini'",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "yarn --cwd /tmp/x exec git st",
+    "decision": "deny",
+    "rules": ["git-alias"]
+  },
+  {
+    "command": "bun --cwd docs x gemini",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "orca claude-teams start",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "bun --cwd /tmp/x x git st",
+    "decision": "deny",
+    "rules": ["git-alias"]
+  },
+  {
+    "command": "yarn --cwd=/tmp/x dlx git st",
+    "decision": "deny",
+    "rules": ["git-alias"]
+  },
+  {
+    "command": "orca --environment local terminal create --command agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "orca --environment local automations create --name x --bot b --prompt hi --once",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca --environment local claude-teams",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca --environment local exec --command agy",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "orca \"$X\" terminal create --command agy",
+    "decision": "deny",
+    "rules": ["denied-commands", "orca-launch"]
+  },
+  {
+    "command": "orca orchestration worker-start --spec x --agent=\"$A\"",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca orchestration send --to=x \"$Y\"",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca orchestration send --body \"$MSG\"",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca terminal read --terminal \"$T\"",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca emulator exec --command 'tap 0.5 0.7'",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca emulator exec --command 'input text gemini'",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration worker-start --spec x --json --agent=\"$A\"",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca terminal create \"$X\"",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca --environment local terminal split --command 'gemini -p hi'",
+    "decision": "deny",
+    "rules": ["denied-commands"]
+  },
+  {
+    "command": "orca terminal \"$V\" --command agy",
+    "decision": "deny",
+    "rules": ["denied-commands", "orca-launch"]
+  },
+  {
+    "command": "orca \"$V\" create --command agy",
+    "decision": "deny",
+    "rules": ["denied-commands", "orca-launch"]
+  },
+  {
+    "command": "orca orchestration reply --id msg_1 --body 'done'",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration send --to x --subject s --body-file -",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration check --wait --timeout-ms 600000",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration task-update --id task_1 --status done",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration ask --to x --question 'q?'",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration reply --id \"$ID\" --body \"$B\"",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca --json \"$V\" create --provider gemini",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca --json orchestration reply --id \"$ID\" --body \"$B\"",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration send --to \"$T\" --body-file -",
+    "decision": "allow",
+    "rules": []
+  },
+  {
+    "command": "orca orchestration reply --id x --body=\"$B\"",
+    "decision": "deny",
+    "rules": ["orca-launch"]
+  },
+  {
+    "command": "orca --json \"$V\"",
+    "decision": "deny",
+    "rules": ["orca-launch"]
   }
 ]
