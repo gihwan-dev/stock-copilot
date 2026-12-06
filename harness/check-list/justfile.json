@@ -1732,6 +1732,7 @@
       ],
       "body": [
         ["pnpm install --frozen-lockfile --ignore-scripts"],
+        ["pnpm -C apps/desktop exec vite build"],
         [
           "node harness/ci/slow-tests.mjs --only-slow node 'apps/desktop/tests/*.test.mjs'"
         ],

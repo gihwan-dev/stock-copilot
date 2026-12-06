@@ -95,6 +95,7 @@ slow-tests: check-node
 [env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
 slow-tests-audited: check-pnpm
     pnpm install --frozen-lockfile --ignore-scripts
+    pnpm -C apps/desktop exec vite build
     node harness/ci/slow-tests.mjs --only-slow node 'apps/desktop/tests/*.test.mjs'
     node harness/ci/slow-tests.mjs --only-slow node 'harness/claude-hooks/tests/*.test.mjs'
     node harness/ci/slow-tests.mjs --only-slow node 'harness/ci/tests/*.test.mjs'
