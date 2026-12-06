@@ -216,3 +216,34 @@ fn tables_reject_updates_deletes_and_invalid_horizons() {
         }
     });
 }
+
+#[test]
+fn intraday_entry_basis_and_delisted_exit_round_trip() {
+    let fixture = Fixture::new();
+    let db = Database::open(&DatabasePath::new(fixture.path()), &key(), &clock()).expect("열기");
+    let snap = sample_snapshot("snap-intraday", KnownMarket::Kr);
+    let outcome = RuleSignalOutcomeRecord::new(
+        snap.snapshot_id().clone(),
+        OutcomeHorizon::Twenty,
+        ts(1_795_000_000),
+        StoredRuleOutcomeState::Resolved(ResolvedRuleOutcome::from_parts(
+            ResolvedRuleOutcomeParts {
+                entry_date: day(4),
+                exit_date: day(20),
+                entry_basis: RuleOutcomeEntryBasis::OpenAfterRaisedDay,
+                exit_kind: RuleOutcomeExitKind::Delisted,
+                net_return: ratio("-0.6"),
+                benchmark_return: ratio("0.01"),
+                excess_return: ratio("-0.61"),
+                mae: ratio("0.7"),
+            },
+        )),
+    );
+    let stored = runtime().block_on(async {
+        let store = RuleSignalOutcomeStore::new(&db);
+        store.record_snapshot(&snap).await.expect("저장");
+        store.record_outcome(&outcome).await.expect("성과 저장");
+        store.outcomes_for(snap.snapshot_id()).await.expect("조회")
+    });
+    assert_eq!(stored, vec![outcome]);
+}

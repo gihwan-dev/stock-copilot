@@ -387,12 +387,11 @@ fn check_discontinuity(
 }
 
 fn entry_floor(input: &RuleSignalOutcomeInput<'_>) -> CalendarDate {
-    let raised = input
-        .raised_at
-        .in_exchange_zone(input.market)
-        .unwrap_or(input.raised_at)
-        .offset_calendar_date();
-    raised.max(input.signal_date)
+    let local = match input.raised_at.in_exchange_zone(input.market) {
+        Ok(found) => found,
+        Err(_) => input.raised_at,
+    };
+    local.offset_calendar_date().max(input.signal_date)
 }
 
 fn confirmed_gone(benchmark: &[OutcomeBar], last_seen: CalendarDate) -> bool {

@@ -384,6 +384,38 @@ fn signal_raised_after_the_next_session_opened_enters_on_the_following_open() {
 }
 
 #[test]
+fn raised_time_outside_the_eastern_rule_falls_back_to_its_own_calendar_day() {
+    let usd = |day: i64| bar(day, Currency::Usd, ("100", "100", "100", "100"), 1_000);
+    let stock: Vec<Candle> = (0_i64..=7_i64).map(usd).collect();
+    let bench: Vec<Candle> = (0_i64..=7_i64).map(usd).collect();
+    let early = Timestamp::from_parts(
+        UnixSeconds::new(946_771_200),
+        Nanosecond::new(0),
+        OffsetSeconds::new(32_400),
+    )
+    .expect("2000년");
+    let judge = |raised_at: Timestamp| {
+        evaluate_rule_signal_outcome(&RuleSignalOutcomeInput {
+            market: KnownMarket::Us,
+            direction: RuleSignalDirection::Buy,
+            signal_date: date(0),
+            raised_at,
+            horizon: OutcomeHorizon::Five,
+            bars: &stock,
+            benchmark: &bench,
+        })
+    };
+    let RuleSignalOutcome::Resolved(old) = judge(early) else {
+        panic!("이른 시각 판정 기대");
+    };
+    assert_eq!(old.entry_date(), date(1));
+    let RuleSignalOutcome::Resolved(kst_next_day) = judge(at(1)) else {
+        panic!("미국 신호 판정 기대");
+    };
+    assert_eq!(kst_next_day.entry_date(), date(1));
+}
+
+#[test]
 fn stock_that_stops_trading_is_pending_until_the_index_confirms_it_is_gone() {
     let stock = vec![
         bar(
