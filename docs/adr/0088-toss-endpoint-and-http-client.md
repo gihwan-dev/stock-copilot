@@ -1,6 +1,7 @@
 # ADR 0088: T-18 TossEndpoint와 HTTP 클라이언트
 
 - 상태: 확정 (2026-11-16)
+- 바뀐 범위: opendart.fss.or.kr 연결은 ADR 0213의 고정 native-tls 클라이언트를 쓴다. "OpenSSL과 native-tls는 링크하지 않는다"는 그 범위 밖에만 적용된다
 
 - 최초 기준: ecb6e5a73b3fe5a394d55c0803bb203ad984cdf6
 

@@ -44,6 +44,9 @@ test.each([
   "confirmed" as const,
   "key_rejected" as const,
   "quota_exceeded" as const,
+  "rate_limited" as const,
+  "ip_blocked" as const,
+  "account_action" as const,
   "unreachable" as const,
   "service_trouble" as const,
 ])("a %s check shows its result and time", (result) => {

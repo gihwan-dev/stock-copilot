@@ -79,6 +79,15 @@ const catalog = {
   "news.check.quota_exceeded": {
     ko: "연결 실패: 오늘 사용 한도를 넘었어요. 내일 다시 확인해 주세요." as UiText,
   },
+  "news.check.rate_limited": {
+    ko: "연결 실패: 요청이 잠시 몰렸어요. 1분쯤 뒤에 다시 확인해 주세요." as UiText,
+  },
+  "news.check.ip_blocked": {
+    ko: "연결 실패: 이 컴퓨터의 IP에서는 쓸 수 없는 키예요. OpenDART에서 키의 허용 IP를 확인해 주세요." as UiText,
+  },
+  "news.check.account_action": {
+    ko: "연결 실패: OpenDART 계정에 조치가 필요해요. OpenDART에 로그인해 안내를 확인해 주세요." as UiText,
+  },
   "news.check.unreachable": {
     ko: "연결 실패: 서버에 닿지 못했어요. 인터넷 연결을 확인해 주세요." as UiText,
   },

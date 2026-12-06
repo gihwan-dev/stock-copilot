@@ -55,6 +55,9 @@ const keyCheckResults = [
   "confirmed",
   "key_rejected",
   "quota_exceeded",
+  "rate_limited",
+  "ip_blocked",
+  "account_action",
   "unreachable",
   "service_trouble",
 ] as const;
@@ -62,6 +65,9 @@ export type KeyCheckResult =
   | "confirmed"
   | "key_rejected"
   | "quota_exceeded"
+  | "rate_limited"
+  | "ip_blocked"
+  | "account_action"
   | "unreachable"
   | "service_trouble";
 const checkedAtSchema = z.unknown().transform((value, context) => {

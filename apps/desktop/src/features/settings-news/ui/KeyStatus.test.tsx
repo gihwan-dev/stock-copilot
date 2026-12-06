@@ -42,6 +42,9 @@ test("a confirmed key reads as connected, every failure reads as an alert with i
 test.each([
   "key_rejected" as const,
   "quota_exceeded" as const,
+  "rate_limited" as const,
+  "ip_blocked" as const,
+  "account_action" as const,
   "unreachable" as const,
   "service_trouble" as const,
 ])("a %s check reads as an alert with its reason and time", (result) => {

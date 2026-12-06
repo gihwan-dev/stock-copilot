@@ -130,13 +130,19 @@ struct KeyCheckRecord {
 }
 
 #[derive(Debug, Default)]
+struct KeyCheckSlot {
+    record: Option<KeyCheckRecord>,
+    latest: Arc<()>,
+}
+
+#[derive(Debug, Default)]
 struct KeyCheckBook {
-    dart: Option<KeyCheckRecord>,
-    fred: Option<KeyCheckRecord>,
+    dart: KeyCheckSlot,
+    fred: KeyCheckSlot,
 }
 
 impl KeyCheckBook {
-    const fn slot(&mut self, key: UiOptionalKey) -> &mut Option<KeyCheckRecord> {
+    const fn slot(&mut self, key: UiOptionalKey) -> &mut KeyCheckSlot {
         match key {
             UiOptionalKey::Dart => &mut self.dart,
             UiOptionalKey::Fred => &mut self.fred,
@@ -156,8 +162,25 @@ impl fmt::Debug for KeyChecks {
 }
 
 impl KeyChecks {
-    async fn record(&self, key: UiOptionalKey, entry: Option<KeyCheckRecord>) {
-        *self.book.lock().await.slot(key) = entry;
+    async fn forget(&self, key: UiOptionalKey) {
+        let mut book = self.book.lock().await;
+        let slot = book.slot(key);
+        slot.record = None;
+        slot.latest = Arc::new(());
+    }
+
+    async fn begin(&self, key: UiOptionalKey) -> Arc<()> {
+        let token = Arc::new(());
+        self.book.lock().await.slot(key).latest = Arc::clone(&token);
+        token
+    }
+
+    async fn finish(&self, key: UiOptionalKey, token: &Arc<()>, record: KeyCheckRecord) {
+        let mut book = self.book.lock().await;
+        let slot = book.slot(key);
+        if Arc::ptr_eq(&slot.latest, token) {
+            slot.record = Some(record);
+        }
     }
 
     async fn shown(&self) -> UiKeyChecks {
@@ -170,8 +193,8 @@ impl KeyChecks {
         };
         let book = self.book.lock().await;
         UiKeyChecks {
-            dart: shown(book.dart),
-            fred: shown(book.fred),
+            dart: shown(book.dart.record),
+            fred: shown(book.fred.record),
         }
     }
 }
@@ -181,6 +204,9 @@ const fn check_result(outcome: KeyCheckOutcome) -> UiKeyCheckResult {
         KeyCheckOutcome::Confirmed => UiKeyCheckResult::Confirmed,
         KeyCheckOutcome::KeyRejected => UiKeyCheckResult::KeyRejected,
         KeyCheckOutcome::QuotaExceeded => UiKeyCheckResult::QuotaExceeded,
+        KeyCheckOutcome::RateLimited => UiKeyCheckResult::RateLimited,
+        KeyCheckOutcome::IpBlocked => UiKeyCheckResult::IpBlocked,
+        KeyCheckOutcome::AccountAction => UiKeyCheckResult::AccountAction,
         KeyCheckOutcome::Unreachable => UiKeyCheckResult::Unreachable,
         KeyCheckOutcome::ServiceTrouble => UiKeyCheckResult::ServiceTrouble,
     }
@@ -430,6 +456,12 @@ pub enum UiKeyCheckResult {
     KeyRejected,
     #[serde(rename = "quota_exceeded")]
     QuotaExceeded,
+    #[serde(rename = "rate_limited")]
+    RateLimited,
+    #[serde(rename = "ip_blocked")]
+    IpBlocked,
+    #[serde(rename = "account_action")]
+    AccountAction,
     #[serde(rename = "unreachable")]
     Unreachable,
     #[serde(rename = "service_trouble")]
@@ -890,7 +922,7 @@ pub async fn store_optional_key(
         .await
         .map_err(|failure| storage(&failure))?;
     if let Some(checks) = state.2.as_ref() {
-        run_check(checks, key, SecretValue::new(trimmed.as_bytes().to_vec())).await;
+        checks.forget(key).await;
     }
     load_news(state, directory).await
 }
@@ -903,16 +935,13 @@ const fn secret_slot(key: UiOptionalKey) -> SecretKey {
 }
 
 async fn run_check(checks: &KeyChecks, key: UiOptionalKey, value: SecretValue) {
+    let token = checks.begin(key).await;
     let outcome = checks.probe.check(secret_slot(key), value).await;
-    checks
-        .record(
-            key,
-            Some(KeyCheckRecord {
-                outcome,
-                checked_at: checks.probe.now(),
-            }),
-        )
-        .await;
+    let record = KeyCheckRecord {
+        outcome,
+        checked_at: checks.probe.now(),
+    };
+    checks.finish(key, &token, record).await;
 }
 
 pub async fn recheck_optional_key(
@@ -928,7 +957,7 @@ pub async fn recheck_optional_key(
         .map_err(|failure| storage(&failure))?;
     match stored {
         Some(value) => run_check(checks, key, value).await,
-        None => checks.record(key, None).await,
+        None => checks.forget(key).await,
     }
     load_news(state, directory).await
 }

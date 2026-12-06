@@ -2762,6 +2762,9 @@ export type UiKeyCheckResult =
   | "confirmed"
   | "key_rejected"
   | "quota_exceeded"
+  | "rate_limited"
+  | "ip_blocked"
+  | "account_action"
   | "unreachable"
   | "service_trouble";
 

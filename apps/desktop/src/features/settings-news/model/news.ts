@@ -1,21 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
 import type {
   AliasRow,
   ContactText,
   IpcFailure,
   NewsSettings,
-  OptionalKey,
-  SecretText,
   SettingsClient,
   SourceSetting,
   WakeCriteria,
 } from "../../../shared/ipc";
 import { settingsKeys, type Result } from "../../../shared/lib";
 
-const newsKey = settingsKeys.news;
+export const newsKey = settingsKeys.news;
 
-type NewsReply = Result<NewsSettings, IpcFailure>;
+export type NewsReply = Result<NewsSettings, IpcFailure>;
 
 export type NewsView =
   | { readonly status: "loading" }
@@ -53,7 +50,7 @@ const applyNews = (
   }
 };
 
-const stateOf = (
+export const stateOf = (
   pending: "pending" | "settled",
   reply: "none" | "ok" | "err",
 ): SaveState => {
@@ -83,69 +80,6 @@ export const useNewsSaver = (client: SettingsClient): NewsSaver => {
     ),
     save: (change): void => {
       mutation.mutate(change);
-    },
-  };
-};
-
-type KeyEntry = {
-  readonly key: OptionalKey;
-  readonly secret: SecretText;
-};
-
-export type KeyAction = "save" | "check";
-
-type KeyRequest =
-  | { readonly kind: "save"; readonly entry: KeyEntry }
-  | { readonly kind: "check"; readonly key: OptionalKey };
-
-export type KeySaver = {
-  readonly state: SaveState;
-  readonly action: KeyAction;
-  readonly save: (entry: KeyEntry) => void;
-  readonly check: (key: OptionalKey) => void;
-};
-
-const sendKey = (
-  client: SettingsClient,
-  request: KeyRequest,
-): Promise<NewsReply> =>
-  request.kind === "save"
-    ? client.setOptionalKey(request.entry.key, request.entry.secret)
-    : client.checkOptionalKey(request.key);
-
-const keyQueue = { id: "news-key" } as const;
-
-export const useKeySaver = (client: SettingsClient): KeySaver => {
-  const queryClient = useQueryClient();
-  const [outcome, setOutcome] = useState<"none" | "ok" | "err">("none");
-  const [action, setAction] = useState<KeyAction>("save");
-  const mutation = useMutation({
-    scope: keyQueue,
-    mutationFn: (request: KeyRequest) => sendKey(client, request),
-    gcTime: 0,
-    onSuccess: (reply): NewsReply | undefined =>
-      reply.kind === "ok"
-        ? queryClient.setQueryData<NewsReply>(newsKey, reply)
-        : undefined,
-  });
-  const run = (request: KeyRequest): void => {
-    setOutcome("none");
-    setAction(request.kind);
-    mutation.mutate(request, {
-      onSettled: (reply): void => {
-        setOutcome(reply?.kind === "ok" ? "ok" : "err");
-        mutation.reset();
-      },
-    });
-  };
-  return {
-    state: stateOf(mutation.isPending ? "pending" : "settled", outcome),
-    action,
-    save: (entry): void => {
-      run({ kind: "save", entry });
-    },
-    check: (key): void => {
-      run({ kind: "check", key });
     },
   };
 };

@@ -17,6 +17,9 @@ pub enum KeyCheckOutcome {
     Confirmed,
     KeyRejected,
     QuotaExceeded,
+    RateLimited,
+    IpBlocked,
+    AccountAction,
     Unreachable,
     ServiceTrouble,
 }

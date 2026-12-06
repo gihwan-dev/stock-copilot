@@ -79,7 +79,7 @@ const KeyRow = (props: {
   readonly check: KeyCheck | null | undefined;
   readonly route?: RouteState;
 }): ReactElement => {
-  const saver = useKeySaver(useNewsClient());
+  const saver = useKeySaver(useNewsClient(), props.name);
   const [value, setValue] = useState<InputValue>(emptyInputValue);
   const [invalid, setInvalid] = useState<"valid" | "invalid">("valid");
   const submit = (): void => {
@@ -90,7 +90,7 @@ const KeyRow = (props: {
       return;
     }
     setInvalid("valid");
-    saver.save({ key: props.name, secret: parsed.value });
+    saver.save(parsed.value);
   };
   return (
     <Stack gap="space-2">
@@ -125,7 +125,7 @@ const KeyRow = (props: {
         busy={saver.state === "pending" ? "pending" : "settled"}
         onSave={submit}
         onCheck={(): void => {
-          saver.check(props.name);
+          saver.check();
         }}
       />
     </Stack>

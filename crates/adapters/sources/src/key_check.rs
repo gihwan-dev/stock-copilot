@@ -16,7 +16,8 @@ struct WireDartStatus {
 
 const fn transport_outcome(error: SourceHttpError) -> KeyCheckOutcome {
     match error {
-        SourceHttpError::Transport | SourceHttpError::RateLimited => KeyCheckOutcome::Unreachable,
+        SourceHttpError::Transport => KeyCheckOutcome::Unreachable,
+        SourceHttpError::RateLimited => KeyCheckOutcome::RateLimited,
         SourceHttpError::InvalidCredential => KeyCheckOutcome::KeyRejected,
         SourceHttpError::InvalidEndpoint
         | SourceHttpError::DisallowedUrl
@@ -32,7 +33,7 @@ const fn transport_outcome(error: SourceHttpError) -> KeyCheckOutcome {
 const fn dart_http_outcome(status: u16) -> KeyCheckOutcome {
     match status {
         401 | 403 => KeyCheckOutcome::KeyRejected,
-        429 => KeyCheckOutcome::QuotaExceeded,
+        429 => KeyCheckOutcome::RateLimited,
         _ => KeyCheckOutcome::ServiceTrouble,
     }
 }
@@ -40,7 +41,7 @@ const fn dart_http_outcome(status: u16) -> KeyCheckOutcome {
 const fn fred_http_outcome(status: u16) -> KeyCheckOutcome {
     match status {
         400 | 401 | 403 => KeyCheckOutcome::KeyRejected,
-        429 => KeyCheckOutcome::QuotaExceeded,
+        429 => KeyCheckOutcome::RateLimited,
         _ => KeyCheckOutcome::ServiceTrouble,
     }
 }
@@ -51,8 +52,10 @@ fn dart_status_outcome(body: &[u8]) -> KeyCheckOutcome {
     };
     match parsed.status.trim() {
         "000" | "013" => KeyCheckOutcome::Confirmed,
-        "010" | "011" | "012" => KeyCheckOutcome::KeyRejected,
+        "010" | "011" => KeyCheckOutcome::KeyRejected,
+        "012" => KeyCheckOutcome::IpBlocked,
         "020" => KeyCheckOutcome::QuotaExceeded,
+        "901" => KeyCheckOutcome::AccountAction,
         _ => KeyCheckOutcome::ServiceTrouble,
     }
 }

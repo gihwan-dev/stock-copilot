@@ -105,8 +105,9 @@ mod tests {
             ("013", KeyCheckOutcome::Confirmed),
             ("010", KeyCheckOutcome::KeyRejected),
             ("011", KeyCheckOutcome::KeyRejected),
-            ("012", KeyCheckOutcome::KeyRejected),
+            ("012", KeyCheckOutcome::IpBlocked),
             ("020", KeyCheckOutcome::QuotaExceeded),
+            ("901", KeyCheckOutcome::AccountAction),
             ("800", KeyCheckOutcome::ServiceTrouble),
             ("900", KeyCheckOutcome::ServiceTrouble),
         ] {
@@ -125,7 +126,7 @@ mod tests {
             ),
             (
                 response("429 Too Many Requests", "{}"),
-                KeyCheckOutcome::QuotaExceeded,
+                KeyCheckOutcome::RateLimited,
             ),
             (
                 response("403 Forbidden", "{}"),
@@ -155,7 +156,7 @@ mod tests {
             ),
             (
                 response("429 Too Many Requests", "{}"),
-                KeyCheckOutcome::QuotaExceeded,
+                KeyCheckOutcome::RateLimited,
             ),
             (
                 response("503 Service Unavailable", "{}"),

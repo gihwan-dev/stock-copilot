@@ -143,9 +143,8 @@ fn percent_decode_ascii_lowercase(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-pub(crate) fn resolve_wire_url(
+pub(crate) fn resolve_logical_url(
     spec: &SourceSpec,
-    endpoint: SourceEndpoint,
     raw_url: &str,
     credential: Option<&SourceCredential>,
 ) -> Result<Url, SourceHttpError> {
@@ -182,8 +181,12 @@ pub(crate) fn resolve_wire_url(
     if let Some((key_name, key_value)) = secret_param {
         parsed.query_pairs_mut().append_pair(key_name, key_value);
     }
+    Ok(parsed)
+}
+
+pub(crate) fn wire_url(endpoint: SourceEndpoint, parsed: &Url) -> Result<Url, SourceHttpError> {
     match endpoint.mode() {
-        EndpointMode::Live => Ok(parsed),
+        EndpointMode::Live => Ok(parsed.clone()),
         EndpointMode::Loopback(port) => {
             let address = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
             let mut local = Url::parse(&format!("http://{address}"))

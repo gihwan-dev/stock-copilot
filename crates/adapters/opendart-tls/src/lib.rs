@@ -1,13 +1,14 @@
 use std::fmt;
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Empty, LengthLimitError, Limited};
 use hyper::body::Bytes;
 use hyper::client::conn::http1;
-use hyper::header::{CONNECTION, HOST, HeaderMap, USER_AGENT};
+use hyper::header::{CONNECTION, HOST, HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, USER_AGENT};
 use hyper::{Method, Request, Uri};
 use hyper_util::rt::TokioIo;
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, ToSocketAddrs};
 
 const HTTPS_PORT: u16 = 443;
 const CONNECT_LIMIT: Duration = Duration::from_secs(5);
@@ -90,14 +91,14 @@ impl PinnedUrl {
 pub struct PinnedResponse {
     status: u16,
     headers: HeaderMap,
-    body: Vec<u8>,
+    body: Result<Vec<u8>, PinnedFailure>,
 }
 
 impl fmt::Debug for PinnedResponse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PinnedResponse")
             .field("status", &self.status)
-            .field("body_len", &self.body.len())
+            .field("body_len", &self.body.as_ref().map(Vec::len))
             .finish_non_exhaustive()
     }
 }
@@ -113,14 +114,25 @@ impl PinnedResponse {
         self.headers.get(name)?.to_str().ok()
     }
 
-    #[must_use]
-    pub fn into_body(self) -> Vec<u8> {
+    pub fn into_body(self) -> Result<Vec<u8>, PinnedFailure> {
         self.body
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct PinnedHeaders<'a> {
+    pub user_agent: &'a str,
+    pub if_none_match: Option<&'a str>,
+    pub if_modified_since: Option<&'a str>,
+}
+
+enum Link {
+    Public(tokio_native_tls::TlsConnector),
+    Loopback(u16),
+}
+
 pub struct PinnedClient {
-    connector: tokio_native_tls::TlsConnector,
+    link: Link,
 }
 
 impl fmt::Debug for PinnedClient {
@@ -147,6 +159,66 @@ fn body_failure(error: &(dyn std::error::Error + Send + Sync + 'static)) -> Pinn
     }
 }
 
+async fn dial<A: ToSocketAddrs>(address: A) -> Result<TcpStream, PinnedFailure> {
+    tokio::time::timeout(CONNECT_LIMIT, TcpStream::connect(address))
+        .await
+        .map_err(|_elapsed| PinnedFailure::Timeout)?
+        .map_err(|error| connect_failure(&error))
+}
+
+fn request(
+    url: &PinnedUrl,
+    headers: PinnedHeaders<'_>,
+) -> Result<Request<Empty<Bytes>>, PinnedFailure> {
+    let mut builder = Request::builder()
+        .method(Method::GET)
+        .uri(url.target.as_str())
+        .header(HOST, url.host.name())
+        .header(USER_AGENT, headers.user_agent);
+    if let Some(tag) = headers.if_none_match {
+        builder = builder.header(IF_NONE_MATCH, tag);
+    }
+    if let Some(modified) = headers.if_modified_since {
+        builder = builder.header(IF_MODIFIED_SINCE, modified);
+    }
+    builder
+        .header(CONNECTION, "close")
+        .body(Empty::<Bytes>::new())
+        .map_err(|_request| PinnedFailure::Protocol)
+}
+
+async fn send<I>(
+    io: I,
+    built: Request<Empty<Bytes>>,
+    body_limit: usize,
+) -> Result<PinnedResponse, PinnedFailure>
+where
+    I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+{
+    let (mut sender, connection) = http1::handshake(io)
+        .await
+        .map_err(|_handshake| PinnedFailure::Protocol)?;
+    let driver = tokio::spawn(connection);
+    let outcome = match sender.send_request(built).await {
+        Ok(response) => {
+            let (parts, body) = response.into_parts();
+            let collected = Limited::new(body, body_limit)
+                .collect()
+                .await
+                .map(|bytes| bytes.to_bytes().to_vec())
+                .map_err(|error| body_failure(error.as_ref()));
+            Ok(PinnedResponse {
+                status: parts.status.as_u16(),
+                headers: parts.headers,
+                body: collected,
+            })
+        }
+        Err(_send) => Err(PinnedFailure::Protocol),
+    };
+    driver.abort();
+    outcome
+}
+
 impl PinnedClient {
     pub fn new() -> Result<Self, PinnedFailure> {
         let connector = native_tls::TlsConnector::builder()
@@ -154,17 +226,24 @@ impl PinnedClient {
             .build()
             .map_err(|_setup| PinnedFailure::Setup)?;
         Ok(Self {
-            connector: tokio_native_tls::TlsConnector::from(connector),
+            link: Link::Public(tokio_native_tls::TlsConnector::from(connector)),
         })
+    }
+
+    #[must_use]
+    pub const fn loopback(port: u16) -> Self {
+        Self {
+            link: Link::Loopback(port),
+        }
     }
 
     pub async fn get(
         &self,
         url: &PinnedUrl,
-        user_agent: &str,
+        headers: PinnedHeaders<'_>,
         body_limit: usize,
     ) -> Result<PinnedResponse, PinnedFailure> {
-        tokio::time::timeout(EXCHANGE_LIMIT, self.exchange(url, user_agent, body_limit))
+        tokio::time::timeout(EXCHANGE_LIMIT, self.exchange(url, headers, body_limit))
             .await
             .map_err(|_elapsed| PinnedFailure::Timeout)?
     }
@@ -172,50 +251,24 @@ impl PinnedClient {
     async fn exchange(
         &self,
         url: &PinnedUrl,
-        user_agent: &str,
+        headers: PinnedHeaders<'_>,
         body_limit: usize,
     ) -> Result<PinnedResponse, PinnedFailure> {
+        let built = request(url, headers)?;
         let name = url.host.name();
-        let tcp = tokio::time::timeout(CONNECT_LIMIT, TcpStream::connect((name, HTTPS_PORT)))
-            .await
-            .map_err(|_elapsed| PinnedFailure::Timeout)?
-            .map_err(|error| connect_failure(&error))?;
-        let tls = self
-            .connector
-            .connect(name, tcp)
-            .await
-            .map_err(|_handshake| PinnedFailure::Tls)?;
-        let (mut sender, connection) = http1::handshake(TokioIo::new(tls))
-            .await
-            .map_err(|_handshake| PinnedFailure::Protocol)?;
-        let driver = tokio::spawn(connection);
-        let request = Request::builder()
-            .method(Method::GET)
-            .uri(url.target.as_str())
-            .header(HOST, name)
-            .header(USER_AGENT, user_agent)
-            .header(CONNECTION, "close")
-            .body(Empty::<Bytes>::new())
-            .map_err(|_request| PinnedFailure::Protocol);
-        let outcome = match request {
-            Ok(built) => match sender.send_request(built).await {
-                Ok(response) => {
-                    let (parts, body) = response.into_parts();
-                    Limited::new(body, body_limit)
-                        .collect()
-                        .await
-                        .map(|collected| PinnedResponse {
-                            status: parts.status.as_u16(),
-                            headers: parts.headers,
-                            body: collected.to_bytes().to_vec(),
-                        })
-                        .map_err(|error| body_failure(error.as_ref()))
-                }
-                Err(_send) => Err(PinnedFailure::Protocol),
-            },
-            Err(failure) => Err(failure),
-        };
-        driver.abort();
-        outcome
+        match &self.link {
+            Link::Public(connector) => {
+                let tcp = dial((name, HTTPS_PORT)).await?;
+                let tls = connector
+                    .connect(name, tcp)
+                    .await
+                    .map_err(|_handshake| PinnedFailure::Tls)?;
+                send(TokioIo::new(tls), built, body_limit).await
+            }
+            Link::Loopback(port) => {
+                let tcp = dial((Ipv4Addr::LOCALHOST, *port)).await?;
+                send(TokioIo::new(tcp), built, body_limit).await
+            }
+        }
     }
 }

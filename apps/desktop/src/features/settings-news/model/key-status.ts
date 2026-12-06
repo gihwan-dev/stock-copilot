@@ -1,6 +1,7 @@
 import type { KeyCheck, KeyCheckResult } from "../../../shared/ipc";
 import type { Timestamp } from "../../../shared/lib";
-import type { KeyAction, SaveState } from "./news";
+import type { KeyAction } from "./key-saver";
+import type { SaveState } from "./news";
 
 export type ConnectionLine =
   | { readonly kind: "hidden" }
