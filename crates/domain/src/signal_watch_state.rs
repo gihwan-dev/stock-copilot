@@ -5,9 +5,9 @@ use crate::volatility_arithmetic::{
     quotient_or, saturating_difference, saturating_product, saturating_sum,
 };
 use crate::{
-    Amount, BuyConditionKind, BuyRuleInputs, CalendarDate, Candle, CandlePeriod, CandleStatus,
-    ConditionOutcome, MarketTradingStatus, Price, Probability, TrailingStopLine, VolumeOutcome,
-    assess_buy_rule,
+    Amount, BaseProbability, BuyConditionKind, BuyRuleInputs, CalendarDate, Candle, CandlePeriod,
+    CandleStatus, MarketTradingStatus, Price, Probability, RiskDisclosureFact, Timestamp,
+    TrailingStopLine, VolumeOutcome, assess_buy_rule,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -397,31 +397,54 @@ fn continuous_deficit_for(
     }
 }
 
-#[must_use]
-pub fn evaluate_unheld_from_rule_inputs(inputs: &BuyRuleInputs<'_>) -> UnheldWatchInputs {
-    let report = assess_buy_rule(inputs);
-    let met_count = report.checks().iter().fold(0_u8, |acc, chk| {
-        if chk.outcome() == ConditionOutcome::Met {
-            acc.saturating_add(1)
-        } else {
-            acc
-        }
-    });
-    let risk_ok = report.checks().iter().any(|check| {
-        check.kind() == BuyConditionKind::NoRiskDisclosure
-            && check.outcome() == ConditionOutcome::Met
-    });
-    let clearance = if risk_ok {
+#[derive(Debug, Clone, Copy)]
+pub enum DisclosureReading<'facts> {
+    Read(&'facts [RiskDisclosureFact]),
+    Unreadable,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct WatchBuyInputs<'facts> {
+    pub bars: &'facts [Candle],
+    pub benchmark: &'facts [Candle],
+    pub disclosures: DisclosureReading<'facts>,
+    pub judged_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnheldWatchAssessment {
+    met_conditions: Vec<BuyConditionKind>,
+    inputs: UnheldWatchInputs,
+}
+
+impl UnheldWatchAssessment {
+    #[must_use]
+    pub fn met_conditions(&self) -> &[BuyConditionKind] {
+        &self.met_conditions
+    }
+
+    #[must_use]
+    pub const fn inputs(&self) -> &UnheldWatchInputs {
+        &self.inputs
+    }
+}
+
+fn unheld_inputs(
+    met: &[BuyConditionKind],
+    volume: VolumeOutcome,
+    inputs: &BuyRuleInputs<'_>,
+) -> UnheldWatchInputs {
+    let met_count = met.iter().fold(0_u8, |acc, _kind| acc.saturating_add(1));
+    let clearance = if met.contains(&BuyConditionKind::NoRiskDisclosure) {
         RiskDisclosureClearance::Clear
     } else {
         RiskDisclosureClearance::FlaggedOrUnknown
     };
     let single_shortfall = if met_count == 5 {
-        let unmet_kind = report
-            .checks()
+        let unmet_kind = BuyConditionKind::ALL
             .iter()
-            .find(|chk| chk.outcome() != ConditionOutcome::Met)
-            .map(|chk| chk.kind());
+            .find(|kind| !met.contains(kind))
+            .copied();
         let bars = finalized_bars(inputs.bars);
         let bench = finalized_bars(inputs.benchmark);
         unmet_kind.map(|kind| continuous_deficit_for(kind, &bars, &bench))
@@ -431,8 +454,41 @@ pub fn evaluate_unheld_from_rule_inputs(inputs: &BuyRuleInputs<'_>) -> UnheldWat
     UnheldWatchInputs {
         met_strict_count: MetConditionCount::new(met_count),
         no_risk_disclosure: clearance,
-        volume: report.volume(),
+        volume,
         single_unmet_shortfall: single_shortfall,
+    }
+}
+
+#[must_use]
+pub fn evaluate_unheld_from_rule_inputs(inputs: &BuyRuleInputs<'_>) -> UnheldWatchInputs {
+    let report = assess_buy_rule(inputs);
+    unheld_inputs(&report.met_conditions(), report.volume(), inputs)
+}
+
+#[must_use]
+pub fn assess_unheld_watch(inputs: &WatchBuyInputs<'_>) -> UnheldWatchAssessment {
+    let facts = match inputs.disclosures {
+        DisclosureReading::Read(found) => found,
+        DisclosureReading::Unreadable => &[],
+    };
+    let rule_inputs = BuyRuleInputs {
+        bars: inputs.bars,
+        benchmark: inputs.benchmark,
+        disclosures: facts,
+        judged_at: inputs.judged_at,
+    };
+    let report = assess_buy_rule(&rule_inputs);
+    let met: Vec<BuyConditionKind> = match inputs.disclosures {
+        DisclosureReading::Read(_) => report.met_conditions(),
+        DisclosureReading::Unreadable => report
+            .met_conditions()
+            .into_iter()
+            .filter(|kind| *kind != BuyConditionKind::NoRiskDisclosure)
+            .collect(),
+    };
+    UnheldWatchAssessment {
+        inputs: unheld_inputs(&met, report.volume(), &rule_inputs),
+        met_conditions: met,
     }
 }
 
@@ -482,6 +538,20 @@ pub fn build_probability_gauge_facts(
         hits_out_of_hundred: NaturalFrequencyHits::new(hits_u8),
     }
 }
+
+#[must_use]
+pub fn build_task_gauge_facts(
+    tracked: Probability,
+    base: BaseProbability,
+) -> ProbabilityGaugeFacts {
+    build_probability_gauge_facts(
+        tracked,
+        saturating_product(Amount::new(base.as_decimal()), hundred()),
+    )
+}
+
+#[cfg(test)]
+mod watch_reading_tests;
 
 #[cfg(test)]
 mod tests {

@@ -898,9 +898,10 @@ pub use event_priced_in::{
 };
 mod signal_watch_state;
 pub use signal_watch_state::{
-    GaugeCapFlag, HeldWatchInputs, HysteresisLatch, JudgedSampleCount, MetConditionCount,
-    NaturalFrequencyHits, ProbabilityGaugeFacts, RiskDisclosureClearance, SampleReadinessStage,
-    ShortfallMeasurement, UnheldWatchInputs, WatchCardState, WatchTransition,
-    build_probability_gauge_facts, classify_sample_readiness, evaluate_unheld_from_rule_inputs,
-    step_held_watch_state, step_unheld_watch_state,
+    DisclosureReading, GaugeCapFlag, HeldWatchInputs, HysteresisLatch, JudgedSampleCount,
+    MetConditionCount, NaturalFrequencyHits, ProbabilityGaugeFacts, RiskDisclosureClearance,
+    SampleReadinessStage, ShortfallMeasurement, UnheldWatchAssessment, UnheldWatchInputs,
+    WatchBuyInputs, WatchCardState, WatchTransition, assess_unheld_watch,
+    build_probability_gauge_facts, build_task_gauge_facts, classify_sample_readiness,
+    evaluate_unheld_from_rule_inputs, step_held_watch_state, step_unheld_watch_state,
 };

@@ -496,7 +496,7 @@ fn holdings_of(view: &StoredView<PortfolioValuation>) -> Vec<ValuedHolding> {
     }
 }
 
-pub(crate) async fn recent_daily_candles(
+pub(crate) async fn recent_adjusted_candles(
     state: &InstrumentsIpcState,
     instrument: QuoteInstrument,
     count: u64,
@@ -504,7 +504,7 @@ pub(crate) async fn recent_daily_candles(
     let Some(window) = lookback(state.clock.now(), count) else {
         return Vec::new();
     };
-    match state.market.daily(instrument, window).await {
+    match state.market.adjusted_daily(instrument, window).await {
         Ok(mut bars) => {
             bars.sort_by_key(|bar| bar.time().timestamp());
             bars
@@ -648,7 +648,7 @@ fn holding_view(holding: &ValuedHolding) -> Option<UiInstrumentHolding> {
     })
 }
 
-async fn settled_rows(screen: Option<&ScreenState>) -> Vec<domain::Transaction> {
+pub(crate) async fn settled_rows(screen: Option<&ScreenState>) -> Vec<domain::Transaction> {
     let Some(backend) = screen.map(ScreenState::backend) else {
         return Vec::new();
     };

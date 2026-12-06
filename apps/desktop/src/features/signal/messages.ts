@@ -125,7 +125,7 @@ const catalog = {
   counterFirstTitle: { ko: "성급한 매매 전 먼저 확인할 점" as UiText },
   gaugeLabel: { ko: "과거 유사 구간 달성 비율 (최대 70% 눈금)" as UiText },
   capNotice: { ko: "과신 방지를 위해 70% 상한으로 표시해요" as UiText },
-  baseDeltaLabel: { ko: "기본 확률(28%) 대비 차이(%p)" as UiText },
+  baseDeltaLabel: { ko: "이 조건의 기본 확률 대비 차이(%p)" as UiText },
   naturalFreqPrefix: { ko: "유사한 상황 100번 중 약" as UiText },
   naturalFreqSuffix: { ko: "번 달성" as UiText },
   sampleCold: { ko: "초기 참고치 (판정 30건 미만)" as UiText },

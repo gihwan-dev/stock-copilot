@@ -3,16 +3,17 @@ use std::fmt;
 use std::sync::{Arc, RwLock};
 
 use application::{
-    AiRunId, Clock, EstimateSubmissionRepository, GetScorecard, PortError, ReasoningEffort,
-    ScorecardObservationRepository, ScorecardSelection, ScorecardView, SignalRepository,
-    SignalSkip, SignalSkipHistory, SignalSkipRepository, SignalSnapshot, SignalSourceFacts,
-    SkipReason, SkipReasonError, SkipSignal, SystemPortError,
+    AiRunId, Clock, CollectedItemReads, EstimateSubmissionRepository, GetScorecard, PortError,
+    ReasoningEffort, RetryDelay, ScorecardObservationRepository, ScorecardSelection, ScorecardView,
+    SignalRepository, SignalSkip, SignalSkipHistory, SignalSkipRepository, SignalSnapshot,
+    SignalSourceFacts, SkipReason, SkipReasonError, SkipSignal, SystemFailure, SystemPort,
+    SystemPortError, TransactionRepository, WatchlistRepository,
 };
 use domain::{
     CalendarDate, CalibrationBin, CalibrationKey, EstimateSubmissionRecord,
     HistoricalSignalDirection, InformationSource, InstrumentId, IssuedEstimateTaskId, KnownMarket,
-    Market, MarketCalendar, MarketTradingStatus, OffsetSeconds, Price, Probability, Scorecard,
-    ScorecardBin, Symbol, Timestamp,
+    Market, MarketCalendar, MarketTradingStatus, OffsetSeconds, Price, Probability,
+    RiskDisclosureFact, Scorecard, ScorecardBin, Symbol, Timestamp,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -23,6 +24,7 @@ use super::instruments::{InstrumentsIpcState, last_prices, tracked_instruments};
 use super::portfolio::{UiMoney, precision, ui_money};
 use super::state::{BoxFuture, ScreenState};
 use crate::holdings_link::InstrumentDirectory;
+use crate::signal_flow::{RuleSources, StoredRuleSources};
 
 #[cfg(test)]
 mod tests;
@@ -56,6 +58,15 @@ pub trait SignalBoard: Send + Sync {
         reason: Option<SkipReason>,
     ) -> BoxFuture<'_, Result<SignalSkip, SystemPortError>>;
     fn scorecards(&self) -> BoxFuture<'_, Option<ScorecardView>>;
+    fn risk_disclosures(
+        &self,
+        _symbol: Symbol,
+    ) -> BoxFuture<'_, Result<Vec<RiskDisclosureFact>, SystemPortError>> {
+        Box::pin(std::future::ready(Err(SystemPortError::new(
+            SystemPort::Repository,
+            SystemFailure::Unavailable(RetryDelay::Unknown),
+        ))))
+    }
 }
 
 pub trait MarketCalendars: Send + Sync {
@@ -69,6 +80,7 @@ pub trait MarketCalendars: Send + Sync {
 struct StoredBoard<R, C> {
     repository: Arc<R>,
     clock: Arc<C>,
+    rules: Arc<dyn RuleSources>,
 }
 
 impl<R, C> SignalBoard for StoredBoard<R, C>
@@ -131,6 +143,13 @@ where
                 .ok()
         })
     }
+
+    fn risk_disclosures(
+        &self,
+        symbol: Symbol,
+    ) -> BoxFuture<'_, Result<Vec<RiskDisclosureFact>, SystemPortError>> {
+        self.rules.disclosures(symbol)
+    }
 }
 
 pub trait CurrentProposals: Send + Sync {
@@ -172,12 +191,19 @@ impl SignalsIpcState {
             + SignalSkipRepository
             + SignalSkipHistory
             + ScorecardObservationRepository
+            + CollectedItemReads
+            + TransactionRepository
+            + WatchlistRepository
             + 'static,
         C: Clock + 'static,
     {
         Self {
             proposals: None,
             board: Arc::new(StoredBoard {
+                rules: Arc::new(StoredRuleSources::new(
+                    Arc::clone(&repository),
+                    Arc::clone(&clock),
+                )),
                 repository,
                 clock: Arc::clone(&clock),
             }),

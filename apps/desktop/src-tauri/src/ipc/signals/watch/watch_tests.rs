@@ -2,8 +2,8 @@ use super::{UnheldInputArgs, check_unheld_watch};
 use crate::ipc::signals::{UiBuyCondition, UiMarketState};
 use domain::{
     AdjustmentBasis, Candle, CandleObservation, CandlePeriod, CandleStatus, CandleTime, Currency,
-    InstrumentId, Nanosecond, NumericInput, OffsetSeconds, Ohlcv, Price, PriceAdjustment, Quantity,
-    Timestamp, UnixSeconds,
+    DisclosureReading, InstrumentId, Nanosecond, NumericInput, OffsetSeconds, Ohlcv, Price,
+    PriceAdjustment, Quantity, Timestamp, UnixSeconds,
 };
 
 fn at_day(day: i64) -> Timestamp {
@@ -49,6 +49,7 @@ fn outperforms(instrument: &str, own: &[Candle], benchmark: &[Candle]) -> bool {
         market: UiMarketState::Closed,
         candles: own,
         benchmark,
+        disclosures: DisclosureReading::Read(&[]),
         now: at_day(40),
     })
     .met_conditions

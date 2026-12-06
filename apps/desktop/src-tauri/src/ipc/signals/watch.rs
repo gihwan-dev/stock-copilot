@@ -3,12 +3,12 @@ use std::sync::{OnceLock, RwLock};
 
 use application::ScorecardView;
 use domain::{
-    Amount, AmountInput, BuyRuleInputs, Candle, ConditionOutcome, GaugeCapFlag, HeldWatchInputs,
-    HysteresisLatch, InstrumentId, JudgedSampleCount, KnownMarket, MarketTradingStatus, Price,
-    SampleReadinessStage, ShortfallMeasurement, Symbol, Timestamp, TrailingStopOutcome,
-    ValuedHolding, WatchCardState, assess_buy_rule, assess_trailing_stop,
-    build_probability_gauge_facts, classify_sample_readiness, estimated_entry,
-    evaluate_unheld_from_rule_inputs, step_held_watch_state, step_unheld_watch_state,
+    Candle, DisclosureReading, GaugeCapFlag, HeldWatchInputs, HoldingEntry, HysteresisLatch,
+    InstrumentId, JudgedSampleCount, KnownMarket, Market, MarketTradingStatus, Price,
+    RiskDisclosureFact, SampleReadinessStage, ShortfallMeasurement, Symbol, Timestamp,
+    TrailingStopOutcome, Transaction, ValuedHolding, WatchBuyInputs, WatchCardState,
+    assess_trailing_stop, assess_unheld_watch, build_task_gauge_facts, classify_sample_readiness,
+    estimated_entry, holding_entry, step_held_watch_state, step_unheld_watch_state,
 };
 use serde::Serialize;
 use specta::Type;
@@ -20,7 +20,7 @@ use super::{
 use crate::holdings_link::InstrumentDirectory;
 use crate::ipc::instruments::{
     InstrumentsIpcState, Tracked, UiInstrumentOrigin, current_holdings, last_prices,
-    recent_daily_candles,
+    recent_adjusted_candles, settled_rows,
 };
 use crate::ipc::portfolio::{UiMoney, ui_money};
 use crate::ipc::state::ScreenState;
@@ -181,11 +181,11 @@ fn extract_probability_display(records: &[SubmissionRecord]) -> ProbabilityDispl
             counterargument: None,
         };
     };
-    let base_28 = Amount::parse(&AmountInput::new("28"))
-        .ok()
-        .unwrap_or(Amount::ZERO);
-    let prob = latest.submission().probability().into_probability();
-    let facts = build_probability_gauge_facts(prob, base_28);
+    let submission = latest.submission();
+    let facts = build_task_gauge_facts(
+        submission.probability().into_probability(),
+        submission.task_key().task().base_probability(),
+    );
     let cap_flag = match facts.cap_flag() {
         GaugeCapFlag::WithinScale => UiProbabilityCapFlag::WithinScale,
         GaugeCapFlag::CappedAtSeventyPercent => UiProbabilityCapFlag::CappedSeventy,
@@ -219,25 +219,46 @@ struct HeldWatchCheck {
 
 struct HeldInputArgs<'a> {
     instrument_id: &'a InstrumentId,
-    symbol: &'a Symbol,
     market: UiMarketState,
     price: Option<Price>,
     candles: &'a [Candle],
+    entry: Option<HoldingEntry>,
 }
 
-fn check_held_watch(args: &HeldInputArgs<'_>, held: &[ValuedHolding]) -> HeldWatchCheck {
+struct Purchase<'a> {
+    market: Market,
+    symbol: &'a Symbol,
+    paid: Price,
+}
+
+fn purchase_of<'a>(held: &'a [ValuedHolding], symbol: &Symbol) -> Option<Purchase<'a>> {
+    let found = held
+        .iter()
+        .find(|item| item.instrument().symbol() == symbol)?;
+    Some(Purchase {
+        market: found.instrument().market(),
+        symbol: found.instrument().symbol(),
+        paid: Price::try_new(found.holding().acquisition_price().money()).ok()?,
+    })
+}
+
+fn entry_of(
+    purchase: Option<Purchase<'_>>,
+    rows: &[Transaction],
+    candles: &[Candle],
+) -> Option<HoldingEntry> {
+    let bought = purchase?;
+    holding_entry(rows.iter(), (&bought.market, bought.symbol), bought.paid)
+        .or_else(|| estimated_entry(candles, bought.paid))
+}
+
+fn check_held_watch(args: &HeldInputArgs<'_>) -> HeldWatchCheck {
     let prior = read_latch(args.instrument_id);
     let status = trading_status_of(args.market);
     let close_px = args
         .price
         .or_else(|| args.candles.last().map(|bar| bar.values().close()));
-    let entry_opt = held
-        .iter()
-        .find(|item| item.instrument().symbol() == args.symbol)
-        .and_then(|item| Price::try_new(item.holding().acquisition_price().money()).ok())
-        .or(close_px)
-        .and_then(|acq| estimated_entry(args.candles, acq));
-    if let (Some(entry), Some(curr_px)) = (entry_opt, close_px) {
+    if let (Some(entry), Some(curr_px)) = (args.entry, close_px) {
         let stop_opt = match assess_trailing_stop(args.candles, &entry) {
             TrailingStopOutcome::Breached(stop) | TrailingStopOutcome::Holding(stop) => Some(stop),
             TrailingStopOutcome::Undetermined(_) => None,
@@ -284,6 +305,7 @@ struct UnheldInputArgs<'a> {
     market: UiMarketState,
     candles: &'a [Candle],
     benchmark: &'a [Candle],
+    disclosures: DisclosureReading<'a>,
     now: Timestamp,
 }
 
@@ -291,21 +313,18 @@ fn check_unheld_watch(args: &UnheldInputArgs<'_>) -> UnheldWatchCheck {
     let instrument_id = args.instrument_id;
     let prior = read_latch(instrument_id);
     let status = trading_status_of(args.market);
-    let now = args.now;
-    let inputs = BuyRuleInputs {
+    let assessment = assess_unheld_watch(&WatchBuyInputs {
         bars: args.candles,
         benchmark: args.benchmark,
-        disclosures: &[],
-        judged_at: now,
-    };
-    let report = assess_buy_rule(&inputs);
-    let met: Vec<UiBuyCondition> = report
-        .checks()
+        disclosures: args.disclosures,
+        judged_at: args.now,
+    });
+    let met: Vec<UiBuyCondition> = assessment
+        .met_conditions()
         .iter()
-        .filter(|chk| chk.outcome() == ConditionOutcome::Met)
-        .map(|chk| ui_condition(chk.kind()))
+        .map(|kind| ui_condition(*kind))
         .collect();
-    let unheld_in = evaluate_unheld_from_rule_inputs(&inputs);
+    let unheld_in = *assessment.inputs();
     let transition = step_unheld_watch_state(prior, status, &unheld_in);
     store_latch(instrument_id.clone(), transition.next_latch());
     let met_cnt = *unheld_in.met_strict_count.as_u8();
@@ -327,6 +346,7 @@ struct WatchContext<'a> {
     prices: Option<&'a BTreeMap<Symbol, Price>>,
     benchmarks: &'a MarketBenchmarks,
     held: &'a [ValuedHolding],
+    rows: &'a [Transaction],
     readiness: UiSampleReadiness,
     now: Timestamp,
 }
@@ -401,7 +421,9 @@ async fn build_single_watch_card(
     let records = state.board.records(inst_id.clone()).await.ok()?;
     let price = ctx.prices.and_then(|map| map.get(&row.symbol).copied());
     let candles = match row.entry.master.quote_instrument() {
-        Ok(quote_inst) => recent_daily_candles(instruments, quote_inst, RULE_LOOKBACK_DAYS).await,
+        Ok(quote_inst) => {
+            recent_adjusted_candles(instruments, quote_inst, RULE_LOOKBACK_DAYS).await
+        }
         Err(_) => Vec::new(),
     };
     if price.is_none() && candles.is_empty() && records.is_empty() {
@@ -412,16 +434,13 @@ async fn build_single_watch_card(
     let ui_px = price.and_then(|px| ui_money(&px.as_money()));
     match row.origin {
         UiInstrumentOrigin::Holding => {
-            let checked = check_held_watch(
-                &HeldInputArgs {
-                    instrument_id: &inst_id,
-                    symbol: &row.symbol,
-                    market: mkt,
-                    price,
-                    candles: &candles,
-                },
-                ctx.held,
-            );
+            let checked = check_held_watch(&HeldInputArgs {
+                instrument_id: &inst_id,
+                market: mkt,
+                price,
+                candles: &candles,
+                entry: entry_of(purchase_of(ctx.held, &row.symbol), ctx.rows, &candles),
+            });
             Some(assemble_held_card(
                 row,
                 mkt,
@@ -431,11 +450,17 @@ async fn build_single_watch_card(
             ))
         }
         UiInstrumentOrigin::Watchlist => {
+            let read: Result<Vec<RiskDisclosureFact>, _> =
+                state.board.risk_disclosures(row.symbol.clone()).await;
             let checked = check_unheld_watch(&UnheldInputArgs {
                 instrument_id: &inst_id,
                 market: mkt,
                 candles: &candles,
                 benchmark: ctx.benchmarks.of(row.entry.market),
+                disclosures: match &read {
+                    Ok(facts) => DisclosureReading::Read(facts),
+                    Err(_unreadable) => DisclosureReading::Unreadable,
+                },
                 now: ctx.now,
             });
             Some(assemble_unheld_card(
@@ -477,7 +502,7 @@ async fn benchmark_candles(
         .and_then(|id| directory.master(&id))
         .and_then(|master| master.quote_instrument().ok());
     match quote {
-        Some(found) => recent_daily_candles(instruments, found, RULE_LOOKBACK_DAYS).await,
+        Some(found) => recent_adjusted_candles(instruments, found, RULE_LOOKBACK_DAYS).await,
         None => Vec::new(),
     }
 }
@@ -529,6 +554,14 @@ pub(super) async fn build_watch_cards(
         .collect();
     let prices = last_prices(instruments, quote_targets).await;
     let held = current_holdings(screen).await;
+    let rows = if remaining
+        .iter()
+        .any(|row| row.origin == UiInstrumentOrigin::Holding)
+    {
+        settled_rows(screen).await
+    } else {
+        Vec::new()
+    };
     let benchmarks = market_benchmarks(instruments, directory, &remaining).await;
     let scorecards = state.board.scorecards().await;
     let readiness = map_readiness(classify_sample_readiness(total_judged_samples(
@@ -538,6 +571,7 @@ pub(super) async fn build_watch_cards(
         prices: prices.as_ref(),
         benchmarks: &benchmarks,
         held: &held,
+        rows: &rows,
         readiness,
         now: state.clock.now(),
     };
@@ -550,5 +584,7 @@ pub(super) async fn build_watch_cards(
     out
 }
 
+#[cfg(test)]
+mod reading_tests;
 #[cfg(test)]
 mod watch_tests;
