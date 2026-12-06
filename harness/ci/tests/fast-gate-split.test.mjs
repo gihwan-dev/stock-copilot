@@ -1,6 +1,12 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -24,12 +30,18 @@ import {
 import { expectedParts, partProblems } from "../merge-gate-verdict.mjs";
 import { WORKFLOWS } from "../remote-check.mjs";
 import {
+  MACOS_APP_TESTS_FILE,
   MACOS_ONLY,
+  PLATFORM_NEUTRAL,
   nextestArguments,
   nodeArguments,
   parseInvocation,
+  platformFiles,
+  readMacosAppTests,
 } from "../slow-tests.mjs";
 import {
+  APP_LINUX_JOBS,
+  APP_LINUX_SHARDS,
   APP_SHARDS,
   GATE_PARTS,
   LINUX_PARTS,
@@ -75,7 +87,8 @@ const LINUX_ONLY = new Set([
 ]);
 const SAME_FORM = {
   [`${NEXTEST} ${MACOS_ONLY}`]: NEXTEST,
-  [`${APP_TESTS} "--shard=$1"`]: APP_TESTS,
+  [`${APP_TESTS} ${MACOS_ONLY} "--shard=$1"`]: APP_TESTS,
+  [`${APP_TESTS} ${PLATFORM_NEUTRAL} "--shard=$1"`]: APP_TESTS,
 };
 
 const placements = () => {
@@ -84,6 +97,7 @@ const placements = () => {
     "merge-gate-static": lines("gate-static"),
     "merge-gate-macos-rust": lines("gate-macos-rust"),
     "merge-gate-app": lines("gate-app"),
+    "merge-gate-app-linux": lines("gate-app-linux"),
     "merge-gate-hooks": lines("gate-hooks"),
     "linux-static": [...lines("linux-check"), ...lines("hook-config-check")],
     "linux-test": linuxTest.map(() => NEXTEST),
@@ -106,6 +120,7 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
   const { found } = placements();
   const expectedTwice = new Map([
     [NEXTEST, ["merge-gate-macos-rust", "linux-test"]],
+    [APP_TESTS, ["merge-gate-app", "merge-gate-app-linux"]],
   ]);
   for (const command of checkLines) {
     if (PREPARATION.has(command)) {
@@ -195,19 +210,49 @@ test("앱 테스트 조각은 같은 글롭을 1부터 N까지 나눠 모두 돈
     selector: "b",
     kind: "node",
     glob: "g",
+    platform: undefined,
     shard: "1/3",
   });
+  assert.deepEqual(
+    parseInvocation(["b", "node", "g", PLATFORM_NEUTRAL, "--shard=1/3"]),
+    {
+      selector: "b",
+      kind: "node",
+      glob: "g",
+      platform: PLATFORM_NEUTRAL,
+      shard: "1/3",
+    },
+  );
+  assert.deepEqual(
+    nodeArguments(manifest, { kind: "gate", changed: [] }, "a/*.mjs", "1/2", [
+      "a/x.mjs",
+    ]).args,
+    ["--test", "--test-shard=1/2", "a/x.mjs"],
+  );
   for (const bad of [
     ["b", "node", "g", "--shard=4/3"],
     ["b", "node", "g", "--shard=0/3"],
     ["b", "node", "g", "x"],
+    ["b", "node", "g", "--shard=1/3", MACOS_ONLY],
+    ["b", "node", "g", MACOS_ONLY, PLATFORM_NEUTRAL],
     ["b", "nextest", "--other"],
     ["b", "nextest", MACOS_ONLY, "x"],
   ])
     assert.equal(parseInvocation(bad), undefined, bad.join(" "));
-  const shards = GATE_PARTS.filter((name) =>
-    name.startsWith("merge-gate-app-"),
+  const shards = GATE_PARTS.filter(
+    (name) =>
+      name.startsWith("merge-gate-app-") && !APP_LINUX_JOBS.includes(name),
   ).map((name) => runOf(gate.jobs[name], "just check-gate app"));
+  assert.deepEqual(
+    APP_LINUX_JOBS.map((name) => [
+      gate.jobs[name]["runs-on"],
+      runOf(gate.jobs[name], "just gate-app-linux"),
+    ]),
+    Array.from({ length: APP_LINUX_SHARDS }, (_, index) => [
+      "ubuntu-24.04-arm",
+      `just base="$BASE" gate-app-linux ${index + 1}/${APP_LINUX_SHARDS}`,
+    ]),
+  );
   assert.deepEqual(
     shards,
     Array.from(
@@ -266,9 +311,16 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     "merge-gate-static": "ubuntu-24.04-arm",
     "merge-gate-macos-rust": "macos-15",
     "merge-gate-hooks": "macos-15",
+    ...Object.fromEntries(
+      APP_LINUX_JOBS.map((name) => [name, "ubuntu-24.04-arm"]),
+    ),
   };
   for (const name of GATE_PARTS)
     assert.equal(gate.jobs[name]["runs-on"], runners[name] ?? "macos-15", name);
+  assert.ok(
+    GATE_PARTS.filter((name) => gate.jobs[name]["runs-on"] === "macos-15")
+      .length <= 4,
+  );
   assert.equal(
     runOf(gate.jobs["merge-gate-static"], "just gate-static"),
     'just base="$BASE" gate-static',
@@ -577,4 +629,29 @@ test("master 밖에서 만든 같은 키가 있거나 목록을 못 읽으면 �
     assert.ok(!existsSync(full), path);
   }
   assert.ok(existsSync(kept));
+});
+
+test("앱 테스트는 macOS 목록과 나머지로 겹치지 않게 나뉘고 화면 감사 테스트는 macOS에 있다", () => {
+  const listed = readMacosAppTests(repoRoot);
+  const all = readdirSync(join(repoRoot, "apps/desktop/tests"))
+    .filter((name) => name.endsWith(".test.mjs"))
+    .map((name) => `apps/desktop/tests/${name}`)
+    .sort();
+  assert.deepEqual(listed, [...new Set(listed)].sort(), MACOS_APP_TESTS_FILE);
+  for (const file of listed) assert.ok(all.includes(file), file);
+  const macos = platformFiles(all, listed, MACOS_ONLY);
+  const neutral = platformFiles(all, listed, PLATFORM_NEUTRAL);
+  assert.deepEqual(macos, listed);
+  assert.deepEqual([...macos, ...neutral].sort(), all);
+  assert.equal(
+    neutral.some((file) => macos.includes(file)),
+    false,
+  );
+  for (const file of all)
+    if (
+      readFileSync(join(repoRoot, file), "utf8").includes(
+        "harness/screen-audit/",
+      )
+    )
+      assert.ok(listed.includes(file), file);
 });

@@ -12,6 +12,13 @@ export const ONLY_SLOW = "--only-slow";
 
 export const MACOS_ONLY = "--macos-only";
 
+export const PLATFORM_NEUTRAL = "--platform-neutral";
+
+export const MACOS_APP_TESTS_FILE = "harness/ci/macos-app-tests.json";
+
+export const readMacosAppTests = (root) =>
+  JSON.parse(readFileSync(join(root, MACOS_APP_TESTS_FILE), "utf8")).files;
+
 const SHARD = /^--shard=([1-9][0-9]*)\/([1-9][0-9]*)$/u;
 
 export const parseShard = (flag) => {
@@ -364,7 +371,20 @@ const globMatches = (glob, path) =>
     "u",
   ).test(path);
 
-export const nodeArguments = (manifest, mode, glob, shard) => {
+const globFiles = (root, glob) => {
+  const folder = glob.slice(0, glob.lastIndexOf("/"));
+  return readdirSync(join(root, folder))
+    .map((name) => `${folder}/${name}`)
+    .filter((path) => globMatches(glob, path))
+    .sort();
+};
+
+export const platformFiles = (files, macosFiles, platform) =>
+  files.filter(
+    (file) => macosFiles.includes(file) === (platform === MACOS_ONLY),
+  );
+
+export const nodeArguments = (manifest, mode, glob, shard, files) => {
   const inGlob = (entry) => globMatches(glob, entry.file);
   const { run, deferred } = selection(manifest, "node", mode);
   if (mode.kind === "only-slow") {
@@ -391,7 +411,7 @@ export const nodeArguments = (manifest, mode, glob, shard) => {
       "--test",
       ...(shard === undefined ? [] : [`--test-shard=${shard}`]),
       ...later.map((entry) => `--test-skip-pattern=${exactName(entry.name)}`),
-      glob,
+      ...(files ?? [glob]),
     ],
   };
 };
@@ -439,11 +459,15 @@ export const nextestArguments = (manifest, mode, scope) => {
 export const parseInvocation = (argv) => {
   const [selector, kind, ...rest] = argv;
   if (selector === undefined) return undefined;
-  if (kind === "node" && rest.length >= 1 && rest.length <= 2) {
-    const shard = rest.length === 2 ? parseShard(rest[1]) : undefined;
-    return rest.length === 2 && shard === undefined
+  if (kind === "node" && rest.length >= 1 && rest.length <= 3) {
+    const [glob, ...flags] = rest;
+    const platform = [MACOS_ONLY, PLATFORM_NEUTRAL].includes(flags[0])
+      ? flags.shift()
+      : undefined;
+    const shard = flags.length === 1 ? parseShard(flags[0]) : undefined;
+    return flags.length > 1 || (flags.length === 1 && shard === undefined)
       ? undefined
-      : { selector, kind, glob: rest[0], shard };
+      : { selector, kind, glob, platform, shard };
   }
   if (kind === "nextest" && rest.length <= 1) {
     return rest.length === 1 && rest[0] !== MACOS_ONLY
@@ -490,11 +514,11 @@ const main = (root, argv) => {
   const invocation = parseInvocation(argv);
   if (invocation === undefined || !KINDS.includes(invocation.kind)) {
     process.stderr.write(
-      `사용법: node ${RUNNER_FILE} <기준 커밋|''|${ONLY_SLOW}> node '<글롭>' [--shard=<k>/<n>] | node ${RUNNER_FILE} <기준 커밋|''|${ONLY_SLOW}> nextest [${MACOS_ONLY}]\n`,
+      `사용법: node ${RUNNER_FILE} <기준 커밋|''|${ONLY_SLOW}> node '<글롭>' [${MACOS_ONLY}|${PLATFORM_NEUTRAL}] [--shard=<k>/<n>] | node ${RUNNER_FILE} <기준 커밋|''|${ONLY_SLOW}> nextest [${MACOS_ONLY}]\n`,
     );
     return 2;
   }
-  const { selector, kind, glob, shard, macosOnly } = invocation;
+  const { selector, kind, glob, platform, shard, macosOnly } = invocation;
   const manifest = readManifest(root);
   const problems = manifestProblems(manifest, root);
   if (problems.length > 0) {
@@ -511,7 +535,19 @@ const main = (root, argv) => {
       : found;
   const planned =
     kind === "node"
-      ? nodeArguments(manifest, mode, glob, shard)
+      ? nodeArguments(
+          manifest,
+          mode,
+          glob,
+          shard,
+          platform === undefined
+            ? undefined
+            : platformFiles(
+                globFiles(root, glob),
+                readMacosAppTests(root),
+                platform,
+              ),
+        )
       : nextestArguments(
           manifest,
           mode,

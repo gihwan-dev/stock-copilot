@@ -188,7 +188,10 @@ gate-macos-rust: check-node require-base check-rust-setup
     "{{just_executable()}}" test-diff {{quote(base)}}
 
 gate-app shard: check-node require-base check-rust-setup
-    node harness/ci/slow-tests.mjs {{quote(base)}} node 'apps/desktop/tests/*.test.mjs' "--shard=$1"
+    node harness/ci/slow-tests.mjs {{quote(base)}} node 'apps/desktop/tests/*.test.mjs' --macos-only "--shard=$1"
+
+gate-app-linux shard: check-node require-base check-rust-setup
+    node harness/ci/slow-tests.mjs {{quote(base)}} node 'apps/desktop/tests/*.test.mjs' --platform-neutral "--shard=$1"
 
 gate-hooks: check-node require-base check-pnpm
     pnpm install --frozen-lockfile --ignore-scripts

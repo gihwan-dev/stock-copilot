@@ -1061,7 +1061,7 @@
         [
           "node harness/ci/slow-tests.mjs ",
           [["call", "quote", ["variable", "base"]]],
-          " node 'apps/desktop/tests/*.test.mjs' \"--shard=$1\""
+          " node 'apps/desktop/tests/*.test.mjs' --macos-only \"--shard=$1\""
         ]
       ],
       "dependencies": [
@@ -1104,6 +1104,57 @@
       "private": false,
       "quiet": false,
       "namepath": "gate-app",
+      "shebang": false
+    },
+    "gate-app-linux": {
+      "attributes": [],
+      "body": [
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " node 'apps/desktop/tests/*.test.mjs' --platform-neutral \"--shard=$1\""
+        ]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "require-base",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "check-rust-setup",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "gate-app-linux",
+      "parameters": [
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "singular",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "shard",
+          "pattern": null,
+          "short": null,
+          "value": null
+        }
+      ],
+      "priors": 3,
+      "private": false,
+      "quiet": false,
+      "namepath": "gate-app-linux",
       "shebang": false
     },
     "gate-hooks": {

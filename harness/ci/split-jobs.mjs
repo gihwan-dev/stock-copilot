@@ -1,6 +1,8 @@
-export const LINUX_TEST_PARTS = 4;
+export const LINUX_TEST_PARTS = 6;
 
-export const APP_SHARDS = 3;
+export const APP_SHARDS = 2;
+
+export const APP_LINUX_SHARDS = 4;
 
 const numbered = (prefix, count) =>
   Array.from({ length: count }, (_, index) => `${prefix}-${index + 1}`);
@@ -8,6 +10,11 @@ const numbered = (prefix, count) =>
 export const LINUX_TEST_JOBS = numbered("linux-test", LINUX_TEST_PARTS);
 
 export const APP_JOBS = numbered("merge-gate-app", APP_SHARDS);
+
+export const APP_LINUX_JOBS = numbered(
+  "merge-gate-app-linux",
+  APP_LINUX_SHARDS,
+);
 
 export const LINUX_PARTS = [
   "linux-static",
@@ -20,6 +27,7 @@ export const GATE_PARTS = [
   "merge-gate-static",
   "merge-gate-macos-rust",
   ...APP_JOBS,
+  ...APP_LINUX_JOBS,
   "merge-gate-hooks",
 ];
 
@@ -44,6 +52,12 @@ export const PART_STEPS = {
     APP_JOBS.map((job) => [
       job,
       ["branch checkout", "just check-gate app", "checked"],
+    ]),
+  ),
+  ...Object.fromEntries(
+    APP_LINUX_JOBS.map((job) => [
+      job,
+      ["branch checkout", "just gate-app-linux", "checked"],
     ]),
   ),
   "merge-gate-hooks": ["branch checkout", "just check-gate hooks", "checked"],

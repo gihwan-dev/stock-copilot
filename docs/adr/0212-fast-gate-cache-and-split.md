@@ -5,7 +5,7 @@
 - 결정한 사람: 사용자(주인 목표 "병합 대기 5분 안팎"), 조정자 답변(2026-12-06: 플랫폼 중립 검사는 ubuntu로 옮기고, ci의 linux가 같은 커밋에서 이미 도는 검사는 merge-gate에서 빼도 된다. linux도 `linux-*`로 나누고 PR 이벤트에서 같은 구성을 돈다)
 - 관련 작업: CI 단축(`ci/fast-gate`), ADR 0208(필수 검사 이름), ADR 0209(느린 테스트 예약 실행), ADR 0210(merge-gate 두 작업 분할)
 - 대체하는 서술: ADR 0210의 `merge-gate-ts`·`merge-gate-rust` 분할과 `merge-gate-split.test.mjs`, ADR 0020 "캐시" 절의 "캐시를 쓰지 않는다", ADR 0133의 "CI에 컴파일 캐시 복원 액션을 넣는 예제를 거부한다"
-- 반영한 문서: `justfile`, `.github/workflows/ci.yml`, `.github/workflows/merge-gate.yml`, `harness/ci/split-jobs.mjs`, `harness/ci/build-cache.mjs`, `harness/ci/merge-gate-verdict.mjs`, `harness/ci/remote-check.mjs`, `harness/ci/slow-tests.mjs`, `harness/ci/linux/exclusions.mjs`, `harness/ci/linux/offline.mjs`, `harness/ci/workflow-policy/check.mjs`·`policy.json`·`cases.json`, `harness/check-list/justfile.json`, `harness/ci/tests/fast-gate-split.test.mjs`, `docs/harness.md` 1.1·1.2, `docs/workflow.md` 2.8·2.9
+- 반영한 문서: `justfile`, `.github/workflows/ci.yml`, `.github/workflows/merge-gate.yml`, `harness/ci/split-jobs.mjs`, `harness/ci/macos-app-tests.json`, `harness/ci/build-cache.mjs`, `harness/ci/merge-gate-verdict.mjs`, `harness/ci/remote-check.mjs`, `harness/ci/slow-tests.mjs`, `harness/ci/linux/exclusions.mjs`, `harness/ci/linux/offline.mjs`, `harness/ci/workflow-policy/check.mjs`·`policy.json`·`cases.json`, `harness/check-list/justfile.json`, `harness/ci/tests/fast-gate-split.test.mjs`, `docs/harness.md` 1.1·1.2, `docs/workflow.md` 2.8·2.9
 
 ## 맥락
 
@@ -36,8 +36,8 @@
 
 | 결정 | 근거 | 버린 대안 |
 |---|---|---|
-| `merge-gate.yml`을 `merge-gate-static`(ubuntu), `merge-gate-macos-rust`, `merge-gate-app-1..3`, `merge-gate-hooks`(macOS)로 나누고 `merge-gate`는 여섯 작업을 `needs`로 받는 닫힌 집계로 둔다 | 플랫폼 중립 정적 검사는 ubuntu에서 같은 결과를 낸다. 앱 Node 테스트(11.8분)가 macOS 몫의 병목이라 `--test-shard`로 3조각 낸다 | 두 작업 유지(ADR 0210, 46분), 앱 테스트 2조각(조각당 6분 넘음) |
-| `ci.yml`의 `linux`를 `linux-static`, `linux-visual`, `linux-test-1..4`, `linux-coverage`로 나누고 `linux`는 일곱 작업을 받는 닫힌 집계로 둔다. PR 이벤트에서도 같은 구성이 돈다 | 테스트(15.7분)를 `--partition count:k/4`로, 커버리지·시각 회귀를 따로 돌린다 | 이름 바꾸기(ruleset을 바꿔야 한다) |
+| `merge-gate.yml`을 `merge-gate-static`·`merge-gate-app-linux-1..4`(ubuntu), `merge-gate-macos-rust`·`merge-gate-app-1..2`·`merge-gate-hooks`(macOS)로 나누고 `merge-gate`는 아홉 작업을 `needs`로 받는 닫힌 집계로 둔다 | 플랫폼 중립 검사는 ubuntu에서 같은 결과를 낸다. 앱 Node 테스트(11.8분)가 macOS 몫의 병목이었다. 브라우저·WKWebView를 쓰는 화면 감사 테스트와 macOS 파일 시스템·빌드를 전제하는 테스트(목록 `harness/ci/macos-app-tests.json`)만 macOS 2조각에서, 나머지는 ubuntu 4조각에서 돈다 | 두 작업 유지(ADR 0210, 46분), 앱 테스트를 모두 macOS 3조각(측정 조각당 5.5분, macOS 동시 한도를 다 쓴다) |
+| `ci.yml`의 `linux`를 `linux-static`, `linux-visual`, `linux-test-1..6`, `linux-coverage`로 나누고 `linux`는 아홉 작업을 받는 닫힌 집계로 둔다. PR 이벤트에서도 같은 구성이 돈다 | 테스트(15.7분)를 `--partition count:k/6`으로, 커버리지·시각 회귀를 따로 돌린다 | 이름 바꾸기(ruleset을 바꿔야 한다) |
 | 두 집계 작업은 `harness/ci/merge-gate-verdict.mjs verdict <파일> <작업>`이 `toJSON(needs)`를 읽어, `needs`가 `harness/ci/split-jobs.mjs`의 목록과 같고 모든 작업이 `success`이며 `checked=yes`를 냈고 `heavy` 판정이 모두 같을 때만 통과한다 | `always()` 없이는 앞 작업 실패 때 집계가 `skipped`가 되어 통과로 친다. 목록은 한 곳(`split-jobs.mjs`)에서 워크플로·정책·원격 판정이 함께 읽는다 | 작업마다 필수 검사 등록 |
 | 워크플로 정책은 `merge-gate.yml`의 `merge-gate`와 `ci.yml`의 `linux`에만 `always()`를 허용하고, `needs`가 각각 다른 모든 작업·`linux-`로 시작하는 모든 작업과 같아야 한다(`needs:<이름>-verdict`) | 작업을 더하고 집계에서 빼는 길을 막는다 | |
 | 빌드 캐시(`actions/cache/restore`·`save` v6.1.0, SHA 고정)는 `target`, `apps/desktop/src-tauri/gen`, cargo 레지스트리 색인·`.crate`, git db, `cargo-mutants` 실행 파일만 담는다. 키는 `<종류>-hashFiles(Cargo.lock, rust-toolchain.toml, harness/ci/tools.json)-<SHA>`이고 앞부분으로 가장 가까운 것을 받는다 | 판정 입력(소스, 테스트 목록, 승인 기록)은 담지 않는다. `test-diff`·temp-audit·`coverage-check`의 `llvm-cov clean --workspace`는 매번 새로 돈다 | `Swatinem/rust-cache`(정책 밖 액션, 출처 확인 없음), sccache(ADR 0133) |
@@ -46,9 +46,9 @@
 | 같은 스크립트가 추적 파일과 그 상위 폴더의 시각을 2001-01-01로 맞추고, 캐시 커밋(키의 SHA)과 현재 커밋 사이에 바뀐 파일·추적되지 않는 파일과 그 상위 폴더는 현재 시각으로 둔다. 저장 전 `build-cache.mjs prune`이 `incremental`·`tmp`·`coverage`와 `.profraw`·`.profdata`를 지운다 | cargo는 시각으로 다시 빌드를 정한다. 바뀐 파일만 새 시각이라 바뀐 crate만 다시 빌드한다 | 내용 해시 기반 다시 빌드(cargo가 지원하지 않음) |
 | CI(`GITHUB_ACTIONS=true`)에서는 `CARGO_PROFILE_DEV_DEBUG=false`, `CARGO_PROFILE_DEV_INCREMENTAL=false`로 빌드한다(justfile 전역 export). 로컬은 그대로다. 네트워크 차단 실행(`harness/ci/linux/offline.mjs`)은 환경을 `HOME`·`PATH`만 남기므로 `GITHUB_ACTIONS`도 넘긴다 | 캐시 크기가 절반, 빌드가 20~40% 준다. 변이 검사가 이미 같은 설정을 쓴다 | |
 | nextest는 Linux 조각이 기존 제외 목록을 뺀 플랫폼 중립 crate를(`linux-test`와 같은 필터), `merge-gate-macos-rust`가 `slow-tests.mjs ... nextest --macos-only`(제외 목록에 든 crate와 그 테스트, `exclusions.mjs macos-only`)를 돈다 | 두 필터는 서로 여집합이라 테스트가 빠지거나 두 번 돌지 않는다. 플랫폼 중립 테스트를 macOS에서 다시 돌리지 않는다(조정자 답변) | macOS에서 전체 nextest 조각 실행(macOS 동시 5개 한도를 넘는다) |
-| macOS 작업은 merge-gate 다섯 개다. 같은 `merge/**` 푸시의 `diff-mutants-macos`(macOS 전용 crate가 바뀔 때만, 상한 2)가 겹치면 하나가 대기한다 | 앱 3조각·Rust·훅이 각각 5분 안팎이라 더 줄이면 macOS 몫이 길어진다 | 훅 테스트를 ubuntu로(temp-audit·샌드박스 검사가 macOS 전제) |
-| `check`·`check-audited`·`check-ts`·`check-rust-body`는 바꾸지 않는다. 나눈 작업은 새 레시피 `gate-static`·`gate-macos-rust`·`gate-app <k/N>`·`gate-hooks`·`linux-test-part <k/N>`와 기존 `linux-check`·`hook-config-check`·`coverage-check`·`visual-check`를 돈다. macOS 작업은 `check-gate <부분>`으로 temp-audit 아래에서 돈다 | 로컬 `just check`와 `master`의 macOS 전체 검사는 그대로다 | `check` 자체를 나눠 다시 쓰기 |
-| 계약 테스트 `harness/ci/tests/fast-gate-split.test.mjs`가 `check-ts`·`check-rust-body`의 모든 줄이 아래 표의 한 곳에서만 돌고(nextest만 Linux 조각과 macOS 전용 두 곳), 나눈 레시피에 `check`에 없는 줄이 없음을 고정한다 | 표와 레시피가 어긋나면 테스트가 실패한다 | |
+| macOS 작업은 merge-gate 네 개다(계약 테스트가 4 이하를 고정). 같은 `merge/**` 푸시의 `diff-mutants-macos`(macOS 전용 crate가 바뀔 때만, 상한 2)는 남은 한 자리를 쓰고 둘째 조각만 대기한다 | 계정의 macOS 동시 5개 한도 | 훅 테스트를 ubuntu로(temp-audit·샌드박스 검사가 macOS 전제) |
+| `check`·`check-audited`·`check-ts`·`check-rust-body`는 바꾸지 않는다. 나눈 작업은 새 레시피 `gate-static`·`gate-macos-rust`·`gate-app <k/N>`·`gate-app-linux <k/N>`·`gate-hooks`·`linux-test-part <k/N>`와 기존 `linux-check`·`hook-config-check`·`coverage-check`·`visual-check`를 돈다. macOS 작업은 `check-gate <부분>`으로 temp-audit 아래에서 돈다 | 로컬 `just check`와 `master`의 macOS 전체 검사는 그대로다 | `check` 자체를 나눠 다시 쓰기 |
+| 계약 테스트 `harness/ci/tests/fast-gate-split.test.mjs`가 `check-ts`·`check-rust-body`의 모든 줄이 아래 표의 한 곳에서만 돌고(nextest와 앱 Node 테스트만 서로 여집합인 Linux·macOS 두 곳), 나눈 레시피에 `check`에 없는 줄이 없음을 고정한다 | 표와 레시피가 어긋나면 테스트가 실패한다 | |
 
 ### 검사 배치
 
@@ -58,11 +58,12 @@
 |---|---|---|
 | `ts-deps`, `ds-catalog`, `visual/check`, `ds-style`, `ds-tokens`, `gen-tokens --check`, `contrast`, prettier, `source-tree`, `config-files`, `tsc`, `ds-overflow/typecheck`, eslint 셋, `eslint-violations`, knip, `vitest-check`, `antigravity-hooks/config`, `gen-schema --check`, `disable-report`, `disable-report-since`, `hooks-installed` | `merge-gate-static` (`just gate-static`) | ubuntu-24.04-arm |
 | clippy(작업 공간 전체), `generated-files`, nextest(macOS 전용 crate), `test-diff`(작업 공간 전체 `nextest list`가 macOS 전용 crate를 빌드한다) | `merge-gate-macos-rust` (`just check-gate macos-rust`) | macos-15 |
-| 앱 Node 테스트 `apps/desktop/tests` (3조각) | `merge-gate-app-1..3` (`just check-gate app k/3`) | macos-15 |
+| 앱 Node 테스트 중 `harness/ci/macos-app-tests.json`의 11개(화면 감사, `generated-files`, `check-list`) (2조각) | `merge-gate-app-1..2` (`just check-gate app k/2`, `slow-tests.mjs ... --macos-only`) | macos-15 |
+| 나머지 앱 Node 테스트 122개 (4조각) | `merge-gate-app-linux-1..4` (`just gate-app-linux k/4`, `slow-tests.mjs ... --platform-neutral`) | ubuntu-24.04-arm |
 | `tsc-violations`(대소문자 구분 예제가 macOS 파일 시스템을 전제한다), claude·codex·antigravity 훅 테스트, `harness/ci/tests` | `merge-gate-hooks` (`just check-gate hooks`) | macos-15 |
 | `cargo fmt`, `deny`, `arch-check`, `source-check`, `sql-check`, `sqlcipher`, `migration-check`, `capability-check`, `raw-types`, `disable-check`, `workflow-policy`, `review-records`, `exclusions verify` | `linux-static` (`just linux-check`) | ubuntu-24.04-arm |
 | `codex-hooks/config`, `claude-hooks/hashes` | `linux-static` (`just hook-config-check`) | ubuntu-24.04-arm |
-| nextest(플랫폼 중립 crate, 4조각) | `linux-test-1..4` (`just linux-test-part k/4`) | ubuntu-24.04-arm |
+| nextest(플랫폼 중립 crate, 6조각) | `linux-test-1..6` (`just linux-test-part k/6`) | ubuntu-24.04-arm |
 | `coverage-check`(정책 crate가 모두 플랫폼 중립) | `linux-coverage` | ubuntu-24.04-arm |
 | 시각 회귀 | `linux-visual` | ubuntu-24.04-arm |
 
@@ -78,3 +79,5 @@
 - 기존 테스트 변경: `ci-environment`, `ci-plumbing`, `clean-workflows`, `h52-ci-contract`, `h52-merge-gate`, `h52-remote-check`, `h52-review2`, `h52-review3`, `h63-diff-mutants`, `pr-hook-config`, `ruleset-merge-gate`, `workflow-policy`(작업 이름·집계·캐시 단계에 맞춤), `merge-gate-split.test.mjs` 삭제(`fast-gate-split.test.mjs`가 대체). Rust 기존 테스트는 바꾸지 않았다.
 
 ## 측정
+
+앱 테스트 배치는 실측으로 정했다. 실험 브랜치에서 133개 파일을 Linux(ubuntu-24.04-arm)에서 하나씩 돌렸다. `harness/screen-audit`를 쓰는 9개는 브라우저 대기로 25분 넘게 끝나지 않았고, `generated-files`(`gen-bindings`가 `src-tauri`를 빌드하다 `gobject-sys`에서 실패)와 `check-list`(대소문자 구분 파일 시스템에서 tsc 예제 결과가 다르다)가 실패했다. 나머지 122개는 통과했고 파일별 순차 시간의 합은 688초였다. 계약 테스트는 `harness/screen-audit/`를 가져오는 테스트가 모두 macOS 목록에 있음을 고정한다.

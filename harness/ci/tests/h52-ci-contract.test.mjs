@@ -26,12 +26,14 @@ test("master와 merge/** 푸시는 macOS 전체 검사와 변경분 변이를 �
     assert.equal(part.if, undefined);
     assert.equal(
       part["runs-on"],
-      name === "merge-gate-static" ? "ubuntu-24.04-arm" : "macos-15",
+      name === "merge-gate-static" || name.startsWith("merge-gate-app-linux-")
+        ? "ubuntu-24.04-arm"
+        : "macos-15",
     );
     assert.equal(part["timeout-minutes"], 60);
     assert.match(
       main.run,
-      /^just base="\$BASE" (?:gate-static|check-gate .+)$/u,
+      /^just base="\$BASE" (?:gate-static|gate-app-linux .+|check-gate .+)$/u,
     );
     assert.ok(
       part.steps.findIndex((step) => step.name === "branch checkout") <
