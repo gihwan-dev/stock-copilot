@@ -177,11 +177,12 @@ fn candles(stock_days: i64, bench_days: i64) -> RuleOutcomeCandles {
     }
 }
 
-fn resolve(repo: &FakeRepo, data: &FakeData) -> Result<RuleSignalResolutionTally, JobError> {
-    tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("런타임")
-        .block_on(resolve_rule_signals(repo, data, KnownMarket::Kr, at(5)))
+fn resolve(
+    repo: &FakeRepo,
+    data: &FakeData,
+) -> Option<Result<RuleSignalResolutionTally, JobError>> {
+    let runtime = tokio::runtime::Builder::new_current_thread().build().ok()?;
+    Some(runtime.block_on(resolve_rule_signals(repo, data, KnownMarket::Kr, at(5))))
 }
 
 #[test]
@@ -191,7 +192,7 @@ fn shared_resolution_tallies_resolved_pending_and_unavailable_horizons() {
         record: Ok(RecordOutcome::Recorded),
     };
     assert_eq!(
-        resolve(&repo, &FakeData(Ok(candles(5, 5)))),
+        resolve(&repo, &FakeData(Ok(candles(5, 5)))).expect("런타임"),
         Ok(RuleSignalResolutionTally {
             resolved: 1,
             pending: 2,
@@ -200,7 +201,7 @@ fn shared_resolution_tallies_resolved_pending_and_unavailable_horizons() {
         })
     );
     assert_eq!(
-        resolve(&repo, &FakeData(Ok(candles(25, 3)))),
+        resolve(&repo, &FakeData(Ok(candles(25, 3)))).expect("런타임"),
         Ok(RuleSignalResolutionTally {
             resolved: 0,
             pending: 2,
@@ -213,7 +214,9 @@ fn shared_resolution_tallies_resolved_pending_and_unavailable_horizons() {
         record: Ok(RecordOutcome::AlreadyRecorded),
     };
     assert_eq!(
-        resolve(&recorded, &FakeData(Ok(candles(5, 5)))).map(|tally| tally.resolved),
+        resolve(&recorded, &FakeData(Ok(candles(5, 5))))
+            .expect("런타임")
+            .map(|tally| tally.resolved),
         Ok(1)
     );
 }
@@ -232,7 +235,8 @@ fn read_or_storage_failures_fail_the_job_instead_of_counting_as_unavailable() {
             retry: RetryDelay::Unknown,
         },
     );
-    let Err(JobError::PortUnavailable(_)) = resolve(&repo, &FakeData(Err(read))) else {
+    let Err(JobError::PortUnavailable(_)) = resolve(&repo, &FakeData(Err(read))).expect("런타임")
+    else {
         panic!("읽기 실패는 작업 실패");
     };
     let failing = FakeRepo {
@@ -242,7 +246,9 @@ fn read_or_storage_failures_fail_the_job_instead_of_counting_as_unavailable() {
             SystemFailure::InvalidData,
         )),
     };
-    let Err(JobError::PortUnavailable(_)) = resolve(&failing, &FakeData(Ok(candles(5, 5)))) else {
+    let Err(JobError::PortUnavailable(_)) =
+        resolve(&failing, &FakeData(Ok(candles(5, 5)))).expect("런타임")
+    else {
         panic!("저장 실패는 작업 실패");
     };
 }

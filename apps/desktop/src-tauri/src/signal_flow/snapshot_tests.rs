@@ -1,4 +1,4 @@
-use super::{CapturedRule, rule_snapshot};
+use super::{CapturedRule, SnapshotTarget, rule_snapshot};
 use domain::{
     BuyRuleInputs, CalibrationEstimateId, EstimateAssignments, InstrumentId, IssuedEstimateTaskId,
     KnownMarket, Nanosecond, OffsetSeconds, RuleSignalDirection, RuleVersion, Symbol, Timestamp,
@@ -44,6 +44,19 @@ fn captured(task: &IssuedEstimateTaskId) -> CapturedRule {
     }
 }
 
+fn target(
+    instrument: &InstrumentId,
+    direction: RuleSignalDirection,
+    now: Timestamp,
+) -> SnapshotTarget<'_> {
+    SnapshotTarget {
+        instrument,
+        direction,
+        occurrence: None,
+        now,
+    }
+}
+
 #[test]
 fn captured_rule_becomes_a_snapshot_only_for_the_same_task() {
     let task = task_id("task-a");
@@ -52,10 +65,7 @@ fn captured_rule_becomes_a_snapshot_only_for_the_same_task() {
     let snapshot = rule_snapshot(
         Some(captured(&task)),
         &task,
-        &instrument,
-        RuleSignalDirection::Sell,
-        None,
-        now,
+        &target(&instrument, RuleSignalDirection::Sell, now),
     )
     .expect("스냅숏");
     assert_eq!(snapshot.direction(), RuleSignalDirection::Sell);
@@ -69,10 +79,7 @@ fn captured_rule_becomes_a_snapshot_only_for_the_same_task() {
     let buy = rule_snapshot(
         Some(captured(&task)),
         &task,
-        &instrument,
-        RuleSignalDirection::Buy,
-        None,
-        now,
+        &target(&instrument, RuleSignalDirection::Buy, now),
     )
     .expect("매수 스냅숏");
     assert!(buy.snapshot_id().as_str().ends_with("-buy"));
@@ -81,10 +88,7 @@ fn captured_rule_becomes_a_snapshot_only_for_the_same_task() {
         rule_snapshot(
             Some(captured(&task_id("task-other"))),
             &task,
-            &instrument,
-            RuleSignalDirection::Buy,
-            None,
-            now,
+            &target(&instrument, RuleSignalDirection::Buy, now),
         ),
         None
     );
@@ -92,10 +96,7 @@ fn captured_rule_becomes_a_snapshot_only_for_the_same_task() {
         rule_snapshot(
             None,
             &task,
-            &instrument,
-            RuleSignalDirection::Buy,
-            None,
-            now
+            &target(&instrument, RuleSignalDirection::Buy, now),
         ),
         None
     );

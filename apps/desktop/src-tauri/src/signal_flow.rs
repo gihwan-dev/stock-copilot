@@ -749,10 +749,12 @@ where
         let Some(snapshot) = rule_snapshot(
             captured,
             record.task_id(),
-            instrument,
-            direction,
-            occurrence,
-            now,
+            &SnapshotTarget {
+                instrument,
+                direction,
+                occurrence,
+                now,
+            },
         ) else {
             return application::WriteCompleted;
         };
@@ -885,24 +887,28 @@ fn snapshot_id(
     .ok()
 }
 
+struct SnapshotTarget<'a> {
+    instrument: &'a InstrumentId,
+    direction: domain::RuleSignalDirection,
+    occurrence: Option<&'a domain::BuySignalRecord>,
+    now: Timestamp,
+}
+
 fn rule_snapshot(
     captured: Option<CapturedRule>,
     task: &domain::IssuedEstimateTaskId,
-    instrument: &InstrumentId,
-    direction: domain::RuleSignalDirection,
-    occurrence: Option<&domain::BuySignalRecord>,
-    now: Timestamp,
+    target: &SnapshotTarget<'_>,
 ) -> Option<domain::RuleSignalSnapshot> {
     let found = captured.filter(|item| item.task_id == *task)?;
     Some(domain::RuleSignalSnapshot::from_assessment(
         domain::RuleSignalSnapshotIdentity {
-            snapshot_id: snapshot_id(instrument, now, direction)?,
-            occurrence_id: occurrence.map(|item| item.id().clone()),
-            instrument: instrument.clone(),
+            snapshot_id: snapshot_id(target.instrument, target.now, target.direction)?,
+            occurrence_id: target.occurrence.map(|item| item.id().clone()),
+            instrument: target.instrument.clone(),
             market: found.market,
             symbol: found.symbol,
-            direction,
-            raised_at: now,
+            direction: target.direction,
+            raised_at: target.now,
         },
         &found.assessment,
     ))

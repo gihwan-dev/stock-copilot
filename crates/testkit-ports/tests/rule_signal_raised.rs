@@ -360,10 +360,11 @@ mod tests {
         let source = fixtures::master();
         let repository = repository();
         submit(&repository, "task-old", "99", &source);
-        repository.fail_next_commit(SystemPortError::new(
+        let error = SystemPortError::new(
             application::SystemPort::Repository,
             application::SystemFailure::InvalidData,
-        ));
+        );
+        repository.fail_next_commit(error);
         let bus = EventBusBuilder::default().build();
         let (data, raised) = hooked(setup(&source));
         let result = run(EvaluateSignals::new(&repository, &data, &bus).execute(
@@ -371,7 +372,10 @@ mod tests {
             fixtures::day(60),
             occurrence("failed"),
         ));
-        assert!(result.is_err());
+        assert_eq!(
+            result,
+            Err(application::EvaluateSignalError::Storage(error))
+        );
         assert_eq!(*raised.read().expect("기록"), Vec::new());
     }
 }

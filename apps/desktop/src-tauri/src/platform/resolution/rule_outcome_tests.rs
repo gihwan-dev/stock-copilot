@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::RwLock;
 
 use application::resolve_estimates::{ResolutionDataIssue, ResolutionInputs};
 use application::{AiRunId, PortError, ReasoningEffort, RuleOutcomeMarketData};
@@ -65,13 +65,13 @@ struct Read {
 
 #[derive(Default)]
 struct RecordingReads {
-    reads: Mutex<Vec<Read>>,
+    reads: RwLock<Vec<Read>>,
     fail: Option<PortError>,
 }
 
 impl RecordingReads {
     fn reads(&self) -> Vec<Read> {
-        self.reads.lock().expect("잠금").clone()
+        self.reads.read().expect("잠금").clone()
     }
 }
 
@@ -90,7 +90,7 @@ impl ResolutionReads for RecordingReads {
         window: TimeInterval,
         adjustment: PriceAdjustment,
     ) -> BoxFuture<'a, Result<Vec<Candle>, PortError>> {
-        self.reads.lock().expect("잠금").push(Read {
+        self.reads.write().expect("잠금").push(Read {
             symbol: instrument.symbol().clone(),
             instrument: instrument.saved_state().instrument_id,
             window,
@@ -208,7 +208,7 @@ fn rule_outcome_data_reads_the_stock_and_caches_the_index_per_signal_day() {
 #[test]
 fn rule_outcome_data_propagates_read_failures_for_a_later_retry() {
     let reads = RecordingReads {
-        reads: Mutex::new(Vec::new()),
+        reads: RwLock::new(Vec::new()),
         fail: Some(RULE_OUTCOME_UNRESOLVED),
     };
     let data = RuleOutcomeData::new(&reads, InstrumentDirectory::default());
