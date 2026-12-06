@@ -1787,57 +1787,61 @@ const extraAttachedWriteTargets = (invocation) => {
   return [];
 };
 
-const shellWriteTargets = (
-  source,
-  cwd,
-  project,
-  role,
-  policy,
-  home,
-  depth = 0,
-) => {
+const globDirectory = (text) => {
+  const prefix = text.slice(0, text.search(/[*?[]/u));
+  const slash = prefix.lastIndexOf("/");
+  return slash === -1 ? "." : prefix.slice(0, slash + 1);
+};
+
+const shellWriteTargetList = (source, cwd, rules, home, depth = 0) => {
   if (depth > 8) return [];
   const parsed = parseScript(source);
-  const findings = [];
+  const found = [];
   let currentCwd = cwd;
   for (const command of parsed.commands) {
-    const invocation = unwrap(command, DEFINITIONS, project.rules);
+    const invocation = unwrap(command, DEFINITIONS, rules);
     const effectiveCwd = invocation.cwdUnknown ? undefined : currentCwd;
     const targets = [
       ...command.redirects
         .filter((item) => !["<", "<&"].includes(item.operator))
-        .map((item) => item.target),
+        .map((item) => ({ target: item.target, via: "redirect" })),
       ...(invocation.name !== undefined &&
       Object.hasOwn(WRITERS, invocation.name)
         ? WRITERS[invocation.name](invocation.args)
-        : []),
-      ...extraAttachedWriteTargets(invocation),
+        : []
+      ).map((target) => ({ target, via: invocation.name })),
+      ...extraAttachedWriteTargets(invocation).map((target) => ({
+        target,
+        via: invocation.name,
+      })),
     ];
-    for (const target of targets) {
-      if (target.dynamic || target.glob) continue;
-      findings.push(...homeWriteFindings(target.text, policy, home));
-      const expanded = expandHome(target.text, home);
-      if (expanded.path === undefined) continue;
-      const absolute = isAbsolute(expanded.path)
-        ? resolve(expanded.path)
-        : effectiveCwd === undefined
+    for (const { target, via } of targets) {
+      if (target.dynamic) continue;
+      const expanded = expandHome(
+        target.glob ? globDirectory(target.text) : target.text,
+        home,
+      );
+      const absolute =
+        expanded.path === undefined
           ? undefined
-          : resolve(effectiveCwd, expanded.path);
-      if (absolute === undefined) continue;
-      for (const candidate of [...new Set([absolute, realTarget(absolute)])]) {
-        findings.push(...homeWriteFindings(candidate, policy, home));
-        findings.push(
-          ...outsideWorktreeShellWriteFindings(
-            candidate,
-            project.ownedWorktree,
-            home,
-          ),
-        );
-        const located = locate(candidate, project.worktrees);
-        if (located.root !== undefined && located.relative !== undefined) {
-          findings.push(...antigravityPathFindings(located.relative));
-        }
-      }
+          : isAbsolute(expanded.path)
+            ? resolve(expanded.path)
+            : effectiveCwd === undefined
+              ? undefined
+              : resolve(effectiveCwd, expanded.path);
+      found.push({
+        text: target.text,
+        glob: target.glob === true,
+        via,
+        path: expanded.path,
+        unresolved:
+          expanded.path === undefined ||
+          (!isAbsolute(expanded.path) && effectiveCwd === undefined),
+        candidates:
+          absolute === undefined
+            ? []
+            : [...new Set([absolute, realTarget(absolute)])],
+      });
     }
     if (invocation.name === "cd" || invocation.name === "pushd") {
       const target = invocation.args.find((word) => !word.text.startsWith("-"));
@@ -1856,35 +1860,40 @@ const shellWriteTargets = (
     } else if (invocation.name === "popd") {
       currentCwd = undefined;
     }
-    for (const nested of shellNestedScripts(invocation, project.rules)) {
-      findings.push(
-        ...shellWriteTargets(
-          nested,
-          effectiveCwd,
-          project,
-          role,
-          policy,
-          home,
-          depth + 1,
-        ),
+    for (const nested of shellNestedScripts(invocation, rules)) {
+      found.push(
+        ...shellWriteTargetList(nested, effectiveCwd, rules, home, depth + 1),
       );
     }
   }
   for (const substitution of parsed.substitutions) {
-    findings.push(
-      ...shellWriteTargets(
-        substitution,
-        currentCwd,
-        project,
-        role,
-        policy,
-        home,
-        depth + 1,
-      ),
+    found.push(
+      ...shellWriteTargetList(substitution, currentCwd, rules, home, depth + 1),
     );
   }
-  return findings;
+  return found;
 };
+
+const shellWriteTargets = (source, cwd, project, policy, home) =>
+  shellWriteTargetList(source, cwd, project.rules, home)
+    .filter(({ glob }) => !glob)
+    .flatMap(({ text, candidates }) => [
+      ...homeWriteFindings(text, policy, home),
+      ...candidates.flatMap((candidate) => {
+        const located = locate(candidate, project.worktrees);
+        return [
+          ...homeWriteFindings(candidate, policy, home),
+          ...outsideWorktreeShellWriteFindings(
+            candidate,
+            project.ownedWorktree,
+            home,
+          ),
+          ...(located.root !== undefined && located.relative !== undefined
+            ? antigravityPathFindings(located.relative)
+            : []),
+        ];
+      }),
+    ]);
 
 const gitPathOperandFindings = (words, gitCwd, project, actor) => {
   const findings = [];
@@ -2649,14 +2658,7 @@ export const antigravityPreTool = (
       const patches = shellPatches(command).flatMap((patch) =>
         patchFindings(patch, cwd, actor, scoped, root, policy, home),
       );
-      const extraWrites = shellWriteTargets(
-        command,
-        cwd,
-        scoped,
-        role,
-        policy,
-        home,
-      );
+      const extraWrites = shellWriteTargets(command, cwd, scoped, policy, home);
       const gitMutations = gitProtectedMutationFindings(
         command,
         cwd,
@@ -2734,6 +2736,293 @@ export const antigravityPreTool = (
     return denyOutput([
       finding("denied-tool", `허용되지 않은 도구: ${toolName}`),
     ]);
+  } catch (error) {
+    return refusal(error.message);
+  }
+};
+
+const within = (path, root) => path === root || path.startsWith(`${root}/`);
+
+const isMarkerPath = (candidate, common) => {
+  if (candidate === join(common, IMPLEMENTER_MARKER)) return true;
+  const prefix = `${common}/worktrees/`;
+  if (!candidate.startsWith(prefix)) return false;
+  const parts = candidate.slice(prefix.length).split("/");
+  return (
+    parts.length === 2 &&
+    parts[0] !== "" &&
+    parts[0] !== "." &&
+    parts[0] !== ".." &&
+    parts[1] === IMPLEMENTER_MARKER
+  );
+};
+
+const MARKER_FILE_WRITERS = Object.freeze(["redirect", "tee"]);
+
+const repositoryWriteFindings = (
+  candidates,
+  raw,
+  project,
+  common,
+  markerAllowed = true,
+) =>
+  candidates.some(
+    (candidate) =>
+      !(
+        markerAllowed &&
+        isMarkerPath(candidate, common) &&
+        !isDirectory(candidate)
+      ) &&
+      [common, ...project.worktrees].some(
+        (root) => within(candidate, root) || within(root, candidate),
+      ),
+  )
+    ? [
+        finding(
+          "outside-session-write",
+          `저장소 밖 세션은 저장소 작업 사본과 git 폴더의 파일을 고치지 않는다: ${raw}`,
+        ),
+      ]
+    : [];
+
+const hasParentSegment = (path) => path.split("/").includes("..");
+
+const DIRECTORY_CHANGE = /(?:^|[^\w-])(?:cd|pushd|popd)(?:[^\w-]|$)/u;
+
+const OPAQUE_COMMANDS = Object.freeze(["eval", "source", "."]);
+
+const REPOSITORY_ARGUMENT_COMMANDS = Object.freeze([
+  "tar",
+  "bsdtar",
+  "unzip",
+  "ditto",
+  "cpio",
+  "pax",
+  "patch",
+  "chmod",
+  "chown",
+  "chgrp",
+  "chflags",
+  "xattr",
+  "setfacl",
+  "ln",
+  "link",
+]);
+
+const FIND_ACTIONS = Object.freeze([
+  "-delete",
+  "-exec",
+  "-execdir",
+  "-ok",
+  "-okdir",
+  "-fprint",
+  "-fprint0",
+  "-fprintf",
+  "-fls",
+]);
+
+const repositoryArgumentCommand = (invocation) => {
+  const words = invocation.args.map((word) => word.text);
+  if (REPOSITORY_ARGUMENT_COMMANDS.includes(invocation.name)) return true;
+  if (invocation.name === "find") {
+    return words.some((word) => FIND_ACTIONS.includes(word));
+  }
+  if (invocation.name === "cp") {
+    return words.some(
+      (word) => word === "--link" || /^-[a-zA-Z]*l[a-zA-Z]*$/u.test(word),
+    );
+  }
+  if (invocation.name === "rsync") {
+    return words.some(
+      (word) =>
+        word.startsWith("--remove-source-files") || word.startsWith("--del"),
+    );
+  }
+  return false;
+};
+
+const outsideScriptFacts = (source, cwd, rules, home, depth = 0) => {
+  if (depth > 8) return { opaque: false, commands: [] };
+  const parsed = parseScript(source);
+  const facts = { opaque: false, commands: [] };
+  const merge = (inner) => {
+    facts.opaque = facts.opaque || inner.opaque;
+    facts.commands.push(...inner.commands);
+  };
+  for (const command of parsed.commands) {
+    const invocation = unwrap(command, DEFINITIONS, rules);
+    if (
+      (command.words.length > 0 && invocation.name === undefined) ||
+      OPAQUE_COMMANDS.includes(invocation.name)
+    ) {
+      facts.opaque = true;
+    }
+    if (
+      invocation.name !== undefined &&
+      repositoryArgumentCommand(invocation)
+    ) {
+      facts.commands.push({
+        name: invocation.name,
+        cwd: invocation.cwdUnknown ? undefined : cwd,
+        words: invocation.args.filter((word) => !word.dynamic),
+      });
+    }
+    for (const nested of shellNestedScripts(invocation, rules)) {
+      merge(outsideScriptFacts(nested, cwd, rules, home, depth + 1));
+    }
+  }
+  for (const substitution of parsed.substitutions) {
+    merge(outsideScriptFacts(substitution, cwd, rules, home, depth + 1));
+  }
+  return facts;
+};
+
+const argumentPaths = (word) => {
+  const value = word.text.includes("=")
+    ? word.text.slice(word.text.indexOf("=") + 1)
+    : word.text;
+  if (value === "") return [];
+  if (!value.startsWith("-")) return [{ value, glob: word.glob }];
+  if (!value.includes("/")) return [];
+  return [...new Set([value.slice(2), value.slice(value.indexOf("/"))])]
+    .filter((attached) => attached !== "")
+    .map((attached) => ({ value: attached, glob: word.glob }));
+};
+
+const outsideCommandFindings = (entry, restricted, project, common, home) => {
+  if (restricted || entry.cwd === undefined) {
+    return [
+      finding(
+        "outside-session-write",
+        `작업 폴더를 확정할 수 없는 상태에서 ${entry.name}는 허용하지 않는다`,
+      ),
+    ];
+  }
+  const touches = entry.words.flatMap(argumentPaths).some(({ value, glob }) => {
+    const expanded = expandHome(glob ? globDirectory(value) : value, home);
+    if (expanded.path === undefined) return true;
+    if (hasParentSegment(expanded.path)) return true;
+    const absolute = resolve(entry.cwd, expanded.path);
+    return (
+      repositoryWriteFindings(
+        [...new Set([absolute, realTarget(absolute)])],
+        value,
+        project,
+        common,
+        false,
+      ).length > 0
+    );
+  });
+  return touches
+    ? [
+        finding(
+          "outside-session-write",
+          `저장소 밖 세션은 저장소 작업 사본과 git 폴더를 ${entry.name}로 바꾸지 않는다`,
+        ),
+      ]
+    : [];
+};
+
+const outsideToolDirectory = (args, sessionCwd) => {
+  const normalized = normalizedToolArgs(args);
+  const explicit = [
+    ...new Set(
+      ["cwd", "workingDirectory"]
+        .filter((field) => Object.hasOwn(normalized, field))
+        .map((field) => {
+          const value = normalized[field];
+          if (typeof value !== "string" || value.length === 0) {
+            throw new Error("도구 작업 폴더가 올바른 경로 문자열이 아니다");
+          }
+          return realpathSync(resolve(sessionCwd, value));
+        }),
+    ),
+  ];
+  if (explicit.length > 1) {
+    throw new Error("도구 작업 폴더 인자가 서로 다르다");
+  }
+  return explicit[0] ?? sessionCwd;
+};
+
+export const antigravityOutsidePreTool = (
+  input,
+  project,
+  common,
+  sessionCwd,
+  home = homedir(),
+) => {
+  try {
+    if (!plainObject(input.toolCall)) {
+      return refusal("toolCall 객체가 없다");
+    }
+    const toolName = input.toolCall.name;
+    const args = input.toolCall.args;
+    if (typeof toolName !== "string" || toolName.length === 0) {
+      return refusal("toolCall.name이 비어 있다");
+    }
+    if (!plainObject(args)) {
+      return refusal("toolCall.args가 객체가 아니다");
+    }
+    const cwd = outsideToolDirectory(args, sessionCwd);
+    if (WRITE_TOOLS.includes(toolName)) {
+      const extracted = writePathsFromArgs(toolName, args);
+      if (extracted.problem !== undefined) return refusal(extracted.problem);
+      const findings = extracted.paths.flatMap((target) => {
+        const expanded = expandHome(target, home);
+        if (expanded.path === undefined || hasParentSegment(expanded.path)) {
+          return [
+            finding(
+              "outside-session-write",
+              `쓰기 경로를 풀 수 없다: ${target}`,
+            ),
+          ];
+        }
+        const absolute = isAbsolute(expanded.path)
+          ? resolve(expanded.path)
+          : resolve(cwd, expanded.path);
+        return repositoryWriteFindings(
+          [...new Set([absolute, realTarget(absolute)])],
+          target,
+          project,
+          common,
+        );
+      });
+      return findings.length > 0 ? denyOutput(findings) : { decision: "allow" };
+    }
+    if (SHELL_TOOLS.includes(toolName)) {
+      const command = commandFromArgs(args);
+      const facts = outsideScriptFacts(command, cwd, project.rules, home);
+      const directoryChange = DIRECTORY_CHANGE.test(command) || facts.opaque;
+      const commandFindings = facts.commands.flatMap((entry) =>
+        outsideCommandFindings(entry, directoryChange, project, common, home),
+      );
+      const targetFindings = shellWriteTargetList(
+        command,
+        cwd,
+        project.rules,
+        home,
+      ).flatMap(({ text, via, path, candidates, unresolved }) =>
+        unresolved ||
+        hasParentSegment(path) ||
+        (directoryChange && !isAbsolute(path))
+          ? [
+              finding(
+                "outside-session-write",
+                `작업 폴더를 확정할 수 없는 셸 쓰기 대상은 허용하지 않는다: ${text}`,
+              ),
+            ]
+          : repositoryWriteFindings(
+              candidates,
+              text,
+              project,
+              common,
+              MARKER_FILE_WRITERS.includes(via),
+            ),
+      );
+      const findings = [...commandFindings, ...targetFindings];
+      return findings.length > 0 ? denyOutput(findings) : { decision: "allow" };
+    }
+    return { decision: "allow" };
   } catch (error) {
     return refusal(error.message);
   }
