@@ -1,0 +1,332 @@
+{
+  "status": "ready",
+  "version": "older-excluded",
+  "older": "1",
+  "minimum": "20",
+  "rules": [
+    {
+      "direction": "buy",
+      "signals": "20",
+      "horizons": [
+        {
+          "horizon": "5",
+          "resolved": "20",
+          "pending": "0",
+          "unavailable": "0",
+          "summary": {
+            "readiness": "ready",
+            "net": "2.0",
+            "benchmark": "0.5",
+            "excess": "1.5",
+            "mae": "3.1",
+            "interval": null
+          },
+          "responses": [
+            {
+              "group": "executed",
+              "resolved": "7",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            },
+            {
+              "group": "skipped",
+              "resolved": "7",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            },
+            {
+              "group": "unanswered",
+              "resolved": "6",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            }
+          ]
+        },
+        {
+          "horizon": "20",
+          "resolved": "0",
+          "pending": "20",
+          "unavailable": "0",
+          "summary": {
+            "readiness": "too-few",
+            "net": null,
+            "benchmark": null,
+            "excess": null,
+            "mae": null,
+            "interval": null
+          },
+          "responses": [
+            {
+              "group": "executed",
+              "resolved": "0",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            },
+            {
+              "group": "skipped",
+              "resolved": "0",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            },
+            {
+              "group": "unanswered",
+              "resolved": "0",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            }
+          ]
+        },
+        {
+          "horizon": "60",
+          "resolved": "0",
+          "pending": "20",
+          "unavailable": "0",
+          "summary": {
+            "readiness": "too-few",
+            "net": null,
+            "benchmark": null,
+            "excess": null,
+            "mae": null,
+            "interval": null
+          },
+          "responses": [
+            {
+              "group": "executed",
+              "resolved": "0",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            },
+            {
+              "group": "skipped",
+              "resolved": "0",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            },
+            {
+              "group": "unanswered",
+              "resolved": "0",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "direction": "sell",
+      "signals": "1",
+      "horizons": [
+        {
+          "horizon": "5",
+          "resolved": "0",
+          "pending": "0",
+          "unavailable": "1",
+          "summary": {
+            "readiness": "too-few",
+            "net": null,
+            "benchmark": null,
+            "excess": null,
+            "mae": null,
+            "interval": null
+          },
+          "responses": [
+            {
+              "group": "executed",
+              "resolved": "0",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            },
+            {
+              "group": "skipped",
+              "resolved": "0",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            },
+            {
+              "group": "unanswered",
+              "resolved": "0",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            }
+          ]
+        },
+        {
+          "horizon": "20",
+          "resolved": "0",
+          "pending": "1",
+          "unavailable": "0",
+          "summary": {
+            "readiness": "too-few",
+            "net": null,
+            "benchmark": null,
+            "excess": null,
+            "mae": null,
+            "interval": null
+          },
+          "responses": [
+            {
+              "group": "executed",
+              "resolved": "0",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            },
+            {
+              "group": "skipped",
+              "resolved": "0",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            },
+            {
+              "group": "unanswered",
+              "resolved": "0",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            }
+          ]
+        },
+        {
+          "horizon": "60",
+          "resolved": "0",
+          "pending": "1",
+          "unavailable": "0",
+          "summary": {
+            "readiness": "too-few",
+            "net": null,
+            "benchmark": null,
+            "excess": null,
+            "mae": null,
+            "interval": null
+          },
+          "responses": [
+            {
+              "group": "executed",
+              "resolved": "0",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            },
+            {
+              "group": "skipped",
+              "resolved": "0",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            },
+            {
+              "group": "unanswered",
+              "resolved": "0",
+              "summary": {
+                "readiness": "too-few",
+                "net": null,
+                "benchmark": null,
+                "excess": null,
+                "mae": null,
+                "interval": null
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

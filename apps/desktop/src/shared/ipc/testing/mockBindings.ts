@@ -160,6 +160,10 @@ export const commands = {
     typedError<UiScorecardView_Serialize, IpcError>(
       __TAURI_INVOKE("get_scorecard", { request }),
     ),
+  getRuleSignalScorecard: (request: GetRuleSignalScorecardRequest) =>
+    typedError<UiRuleScorecard_Serialize, IpcError>(
+      __TAURI_INVOKE("get_rule_signal_scorecard", { request }),
+    ),
   getTransactions: (request: GetTransactionsRequest) =>
     typedError<UiTransactionsView_Serialize, IpcError>(
       __TAURI_INVOKE("get_transactions", { request }),
@@ -203,6 +207,10 @@ export const commands = {
   skipSignal: (request: SkipSignalRequest) =>
     typedError<UiSkipResult, IpcError>(
       __TAURI_INVOKE("skip_signal", { request }),
+    ),
+  skipSignalOccurrence: (request: SkipSignalOccurrenceRequest) =>
+    typedError<UiSkipResult, IpcError>(
+      __TAURI_INVOKE("skip_signal_occurrence", { request }),
     ),
   getAccountSelection: (request: SystemRequest) =>
     typedError<UiAccountSelection, IpcError>(
@@ -822,6 +830,10 @@ export type GetRiskSettingsRequest = {
   scope: RiskSettingsScope;
 };
 
+export type GetRuleSignalScorecardRequest = {
+  scope: RuleScorecardScope;
+};
+
 export type GetScorecardRequest = {
   scope: ScorecardScope;
 };
@@ -1019,6 +1031,8 @@ export type ResubscribeChatTurnResponse = {
 
 export type RiskSettingsScope = "current";
 
+export type RuleScorecardScope = "all";
+
 export type RunDataJobRequest = {
   job: UiDataJob;
 };
@@ -1197,6 +1211,12 @@ export type SimulateTradesRequest_Deserialize = {
 
 export type SimulateTradesRequest_Serialize = {
   trades: UiTradeInput_Serialize[];
+};
+
+export type SkipSignalOccurrenceRequest = {
+  symbol: string;
+  snapshot: string;
+  reason: string;
 };
 
 export type SkipSignalRequest = {
@@ -3154,6 +3174,112 @@ export type UiRiskSettingsView = {
 
 export type UiRouteState = "unset" | "waiting" | "connected" | "failing";
 
+export type UiRuleDirection = "buy" | "sell";
+
+export type UiRuleHorizon = "5" | "20" | "60";
+
+export type UiRuleHorizonScore =
+  UiRuleHorizonScore_Serialize | UiRuleHorizonScore_Deserialize;
+
+export type UiRuleHorizonScore_Deserialize = {
+  horizon: UiRuleHorizon;
+  resolved: string;
+  pending: string;
+  unavailable: string;
+  summary: UiRuleSummary_Deserialize;
+  responses: UiRuleResponse_Deserialize[];
+};
+
+export type UiRuleHorizonScore_Serialize = {
+  horizon: UiRuleHorizon;
+  resolved: string;
+  pending: string;
+  unavailable: string;
+  summary: UiRuleSummary_Serialize;
+  responses: UiRuleResponse_Serialize[];
+};
+
+export type UiRuleInterval = {
+  low: string;
+  high: string;
+};
+
+export type UiRuleReadiness = "too-few" | "ready";
+
+export type UiRuleResponse =
+  UiRuleResponse_Serialize | UiRuleResponse_Deserialize;
+
+export type UiRuleResponseGroup = "executed" | "skipped" | "unanswered";
+
+export type UiRuleResponse_Deserialize = {
+  group: UiRuleResponseGroup;
+  resolved: string;
+  summary: UiRuleSummary_Deserialize;
+};
+
+export type UiRuleResponse_Serialize = {
+  group: UiRuleResponseGroup;
+  resolved: string;
+  summary: UiRuleSummary_Serialize;
+};
+
+export type UiRuleScore = UiRuleScore_Serialize | UiRuleScore_Deserialize;
+
+export type UiRuleScore_Deserialize = {
+  direction: UiRuleDirection;
+  signals: string;
+  horizons: UiRuleHorizonScore_Deserialize[];
+};
+
+export type UiRuleScore_Serialize = {
+  direction: UiRuleDirection;
+  signals: string;
+  horizons: UiRuleHorizonScore_Serialize[];
+};
+
+export type UiRuleScorecard =
+  UiRuleScorecard_Serialize | UiRuleScorecard_Deserialize;
+
+export type UiRuleScorecardStatus = "empty" | "ready";
+
+export type UiRuleScorecard_Deserialize = {
+  status: UiRuleScorecardStatus;
+  version: UiRuleVersionNote;
+  older: string;
+  minimum: string;
+  rules: UiRuleScore_Deserialize[];
+};
+
+export type UiRuleScorecard_Serialize = {
+  status: UiRuleScorecardStatus;
+  version: UiRuleVersionNote;
+  older: string;
+  minimum: string;
+  rules: UiRuleScore_Serialize[];
+};
+
+export type UiRuleSummary = UiRuleSummary_Serialize | UiRuleSummary_Deserialize;
+
+export type UiRuleSummary_Deserialize = {
+  readiness: UiRuleReadiness;
+  net?: string | null;
+  benchmark?: string | null;
+  excess?: string | null;
+  mae?: string | null;
+  interval?: UiRuleInterval | null;
+};
+
+export type UiRuleSummary_Serialize = {
+  readiness: UiRuleReadiness;
+  net: string | null;
+  benchmark: string | null;
+  excess: string | null;
+  mae: string | null;
+  interval: UiRuleInterval | null;
+};
+
+export type UiRuleVersionNote = "current-only" | "older-excluded";
+
 export type UiSampleReadiness = "cold" | "warming" | "mature";
 
 export type UiScheduledJob =
@@ -3299,6 +3425,7 @@ export type UiSignalCard_Deserialize = {
   sources: UiSignalSource[];
   proposal?: string | null;
   basis: UiSignalBasis_Deserialize;
+  snapshot?: string | null;
 };
 
 export type UiSignalCard_Serialize = {
@@ -3318,6 +3445,7 @@ export type UiSignalCard_Serialize = {
   sources: UiSignalSource[];
   proposal: string | null;
   basis: UiSignalBasis_Serialize;
+  snapshot?: string;
 };
 
 export type UiSignalDirection = "buy" | "sell";
@@ -3977,6 +4105,9 @@ export type MockCommandHandlers = {
   getScorecard: (args: {
     request: GetScorecardRequest;
   }) => UiScorecardView_Serialize | Promise<UiScorecardView_Serialize>;
+  getRuleSignalScorecard: (args: {
+    request: GetRuleSignalScorecardRequest;
+  }) => UiRuleScorecard_Serialize | Promise<UiRuleScorecard_Serialize>;
   getTransactions: (args: {
     request: GetTransactionsRequest;
   }) => UiTransactionsView_Serialize | Promise<UiTransactionsView_Serialize>;
@@ -4009,6 +4140,9 @@ export type MockCommandHandlers = {
   }) => UiSignalsView_Serialize | Promise<UiSignalsView_Serialize>;
   skipSignal: (args: {
     request: SkipSignalRequest;
+  }) => UiSkipResult | Promise<UiSkipResult>;
+  skipSignalOccurrence: (args: {
+    request: SkipSignalOccurrenceRequest;
   }) => UiSkipResult | Promise<UiSkipResult>;
   getAccountSelection: (args: {
     request: SystemRequest;
@@ -4307,6 +4441,12 @@ export function mockCommands(
             "get_scorecard",
             args,
           );
+        case "get_rule_signal_scorecard":
+          return mockCommandHandler(
+            mockHandlers.getRuleSignalScorecard,
+            "get_rule_signal_scorecard",
+            args,
+          );
         case "get_transactions":
           return mockCommandHandler(
             mockHandlers.getTransactions,
@@ -4367,6 +4507,12 @@ export function mockCommands(
           return mockCommandHandler(
             mockHandlers.skipSignal,
             "skip_signal",
+            args,
+          );
+        case "skip_signal_occurrence":
+          return mockCommandHandler(
+            mockHandlers.skipSignalOccurrence,
+            "skip_signal_occurrence",
             args,
           );
         case "get_account_selection":
