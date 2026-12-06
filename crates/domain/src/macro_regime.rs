@@ -169,7 +169,7 @@ pub struct MacroFactorZScores {
     pub long_rate: Amount,
     pub usd_krw: Amount,
     pub oil_price: Amount,
-    pub kr_exports: Amount,
+    pub kr_exports: Option<Amount>,
     pub credit_vix: Amount,
 }
 
@@ -524,6 +524,65 @@ fn clip_half_z(value: Amount) -> Amount {
     Amount::new(half.as_decimal().clamp(Decimal::NEGATIVE_ONE, Decimal::ONE))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacroSeriesShape {
+    RateLevel,
+    PositivePrice,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ChangeHorizon(usize);
+
+const FACTOR_HORIZON: ChangeHorizon = ChangeHorizon(21);
+const FACTOR_MIN_CHANGES: ChangeHorizon = ChangeHorizon(120);
+
+fn horizon_change(earlier: Amount, later: Amount, shape: MacroSeriesShape) -> Option<Amount> {
+    match shape {
+        MacroSeriesShape::RateLevel => Some(saturating_difference(later, earlier)),
+        MacroSeriesShape::PositivePrice => {
+            if earlier.as_decimal() <= Decimal::ZERO || later.as_decimal() <= Decimal::ZERO {
+                return None;
+            }
+            Some(saturating_difference(
+                quotient_or(later, earlier, earlier),
+                Amount::new(Decimal::ONE),
+            ))
+        }
+    }
+}
+
+#[must_use]
+pub fn macro_factor_z_score(values: &[Amount], shape: MacroSeriesShape) -> Option<Amount> {
+    let changes: Vec<Amount> = values
+        .iter()
+        .zip(values.iter().skip(FACTOR_HORIZON.0))
+        .filter_map(|(earlier, later)| horizon_change(*earlier, *later, shape))
+        .collect();
+    if changes.len() < FACTOR_MIN_CHANGES.0 {
+        return None;
+    }
+    let latest = *changes.last()?;
+    let count = Amount::new(Decimal::from(changes.len()));
+    let total = changes.iter().copied().fold(ZERO_AMT, saturating_sum);
+    let mean = quotient_or(total, count, ZERO_AMT);
+    let squared = changes.iter().fold(ZERO_AMT, |acc, value| {
+        let gap = saturating_difference(*value, mean);
+        saturating_sum(acc, saturating_product(gap, gap))
+    });
+    let denominator = Amount::new(Decimal::from(changes.len().saturating_sub(1)));
+    let variance = quotient_or(squared, denominator, ZERO_AMT);
+    let sigma = square_root(Ratio::of_amount(variance)).ok()?.as_decimal();
+    if sigma <= Decimal::ZERO {
+        return Some(ZERO_AMT);
+    }
+    let z_value = quotient_or(
+        saturating_difference(latest, mean),
+        Amount::new(sigma),
+        ZERO_AMT,
+    );
+    Some(round_banker(z_value, RoundPlaces::new(4)))
+}
+
 #[must_use]
 pub fn evaluate_portfolio_macro_fit(
     holdings: &[HoldingMacroExposure],
@@ -533,7 +592,7 @@ pub fn evaluate_portfolio_macro_fit(
         clip_half_z(factors.long_rate),
         clip_half_z(factors.usd_krw),
         clip_half_z(factors.oil_price),
-        clip_half_z(factors.kr_exports),
+        factors.kr_exports.map_or(ZERO_AMT, clip_half_z),
         clip_half_z(factors.credit_vix),
     ];
     let mut weighted_sum = ZERO_AMT;
@@ -701,7 +760,11 @@ mod tests {
         compute_homogeneous_fx_change, compute_signed_price_change, evaluate_dimensionless_sue,
         evaluate_toss_sector_gate, reconcile_ttm_hybrid,
     };
-    use crate::{Amount, KnownMarket};
+    use super::{
+        HoldingMacroExposure, MacroFactorZScores, MacroSeriesShape, MacroStance,
+        StandardIndustryGroup, evaluate_portfolio_macro_fit, macro_factor_z_score,
+    };
+    use crate::{Amount, KnownMarket, Ratio, Symbol};
 
     fn amt(value: i64, scale: u32) -> Amount {
         Amount::new(Decimal::new(value, scale))
@@ -814,5 +877,59 @@ mod tests {
             align_earnings_event_day(FilingSessionTiming::AtOrAfterMarketClose),
             EarningsEventAlignment::NextTradingDay
         );
+    }
+
+    #[test]
+    fn macro_factor_z_score_needs_a_year_of_changes_and_flags_recent_jumps() {
+        let short: Vec<Amount> = (0_i64..100).map(|day| amt(400 + day, 2)).collect();
+        assert_eq!(
+            macro_factor_z_score(&short, MacroSeriesShape::RateLevel),
+            None
+        );
+        let mut calm: Vec<Amount> = [400_i64, 401, 402, 403, 404]
+            .into_iter()
+            .cycle()
+            .take(230)
+            .map(|value| amt(value, 2))
+            .collect();
+        calm.extend((0_i64..21).map(|step| amt(420 + step * 3, 2)));
+        let rising = macro_factor_z_score(&calm, MacroSeriesShape::RateLevel).expect("z");
+        assert!(rising.as_decimal() > Decimal::from(3_u32));
+        let price_like = calm.clone();
+        let price_z =
+            macro_factor_z_score(&price_like, MacroSeriesShape::PositivePrice).expect("가격 z");
+        assert!(price_z.as_decimal() > Decimal::ZERO);
+        let flat = vec![amt(1_300, 0); 200];
+        assert_eq!(
+            macro_factor_z_score(&flat, MacroSeriesShape::PositivePrice)
+                .map(|z_value| z_value.as_decimal()),
+            Some(Decimal::ZERO)
+        );
+    }
+
+    #[test]
+    fn missing_export_factor_is_excluded_from_portfolio_fit() {
+        let holding = HoldingMacroExposure {
+            symbol: Symbol::try_new("005930").expect("종목"),
+            market: KnownMarket::Kr,
+            group: StandardIndustryGroup::Semiconductors,
+            weight: Ratio::of_amount(amt(1, 0)),
+        };
+        let factors = MacroFactorZScores {
+            long_rate: amt(0, 0),
+            usd_krw: amt(2, 0),
+            oil_price: amt(0, 0),
+            kr_exports: None,
+            credit_vix: amt(0, 0),
+        };
+        let fit = evaluate_portfolio_macro_fit(std::slice::from_ref(&holding), &factors);
+        assert_eq!(fit.stance(), MacroStance::Tailwind);
+        assert_eq!(fit.fundamental_score().as_decimal(), Decimal::from(2_u32));
+        let with_exports = MacroFactorZScores {
+            kr_exports: Some(amt(-2, 0)),
+            ..factors
+        };
+        let damped = evaluate_portfolio_macro_fit(&[holding], &with_exports);
+        assert_eq!(damped.fundamental_score().as_decimal(), Decimal::ZERO);
     }
 }

@@ -876,19 +876,25 @@ pub use macro_regime::{
     BasisPoints, ConsolidationBasis, CumulativeFlowPair, CurveDynamicRegime, CurveLevelRegime,
     DimensionlessSueReport, EarningsEventAlignment, FilingSessionTiming, FiscalYear,
     FxSeriesOrigin, HoldingMacroExposure, HomogeneousFxChange, MacroChangeValue,
-    MacroFactorZScores, MacroMathError, MacroStance, MemberCount, PercentChange, PortfolioMacroFit,
-    SectorGateVerdict, StandardIndustryGroup, SueSurpriseGrade, TossSectorGateInput,
-    TtmReconciliation, YieldPair, align_earnings_event_day, classify_curve_dynamic,
-    classify_curve_level, compute_homogeneous_fx_change, compute_positive_index_change,
-    compute_rate_bp_change, compute_signed_price_change, compute_three_month_annualized,
-    derive_q4_standalone, evaluate_dimensionless_sue, evaluate_portfolio_macro_fit,
-    evaluate_toss_sector_gate, reconcile_ttm_hybrid,
+    MacroFactorZScores, MacroMathError, MacroSeriesShape, MacroStance, MemberCount, PercentChange,
+    PortfolioMacroFit, SectorGateVerdict, StandardIndustryGroup, SueSurpriseGrade,
+    TossSectorGateInput, TtmReconciliation, YieldPair, align_earnings_event_day,
+    classify_curve_dynamic, classify_curve_level, compute_homogeneous_fx_change,
+    compute_positive_index_change, compute_rate_bp_change, compute_signed_price_change,
+    compute_three_month_annualized, derive_q4_standalone, evaluate_dimensionless_sue,
+    evaluate_portfolio_macro_fit, evaluate_toss_sector_gate, macro_factor_z_score,
+    reconcile_ttm_hybrid,
+};
+mod quant_inputs;
+pub use quant_inputs::{
+    AnnualFinancials, DailyPriceFeatures, FinancialsExtraction, QuantStockSources,
+    assemble_quant_stock_input, extract_annual_financials, summarize_daily_prices,
 };
 mod quant_score;
 pub use quant_score::{
     CautionReason, ConsecutiveOperatingLoss, CrossSectionSampleBasis, FactorZScore, HardFilterCode,
-    MarketWarningState, MetricDirection, NegativeEquityClass, QuantPositionRole, QuantScore,
-    QuantScoredRow, QuantSectorBucket, QuantStockInput, ReplacementHint, ReviewTier,
+    KrFlowInputs, MarketWarningState, MetricDirection, NegativeEquityClass, QuantPositionRole,
+    QuantScore, QuantScoredRow, QuantSectorBucket, QuantStockInput, ReplacementHint, ReviewTier,
     SecurityEligibility, SettledBarCount, TrendHealth, classify_negative_equity,
     evaluate_hard_filters, robust_standardize, score_market_universe, vecdeque_median,
 };

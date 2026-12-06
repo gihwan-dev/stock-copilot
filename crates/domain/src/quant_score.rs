@@ -157,6 +157,15 @@ pub enum CrossSectionSampleBasis {
     AbsoluteFallback,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KrFlowInputs {
+    pub foreign_inst_net_ratio: Amount,
+    pub program_non_arb_ratio: Amount,
+    pub margin_balance_pct: Amount,
+    pub short_turnover_20d_pct: Amount,
+    pub lending_growth_20d_pct: Amount,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuantStockInput {
     pub symbol: Symbol,
@@ -175,8 +184,8 @@ pub struct QuantStockInput {
     pub total_debt: Amount,
     pub cash_and_short_inv: Amount,
     pub equity: Amount,
-    pub treasury_stock_abs: Amount,
-    pub three_year_buyback_and_div: Amount,
+    pub treasury_stock_abs: Option<Amount>,
+    pub three_year_buyback_and_div: Option<Amount>,
     pub revenue_ttm: Amount,
     pub revenue_prev_fy: Amount,
     pub ebit_ttm: Amount,
@@ -184,19 +193,15 @@ pub struct QuantStockInput {
     pub net_income_ttm: Amount,
     pub ocf_ttm: Amount,
     pub fcf_ttm: Amount,
-    pub recent_quarter_growth: Amount,
+    pub recent_quarter_growth: Option<Amount>,
     pub consecutive_loss: ConsecutiveOperatingLoss,
-    pub share_growth_1y_pct: Amount,
+    pub share_growth_1y_pct: Option<Amount>,
     pub return_20d_pct: Amount,
     pub momentum_risk_adj: Amount,
     pub near_52w_high_ratio: Amount,
     pub volume_flow_20d: Amount,
     pub trend: TrendHealth,
-    pub kr_foreign_inst_net_ratio: Amount,
-    pub kr_program_non_arb_ratio: Amount,
-    pub kr_margin_balance_pct: Amount,
-    pub kr_short_turnover_20d_pct: Amount,
-    pub kr_lending_growth_20d_pct: Amount,
+    pub kr_flow: Option<KrFlowInputs>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,9 +227,10 @@ struct RawPillars {
     q_metrics: [Amount; 5],
     v_metrics: [Amount; 3],
     buyback_neg_eq: NegativeEquityClass,
-    g_metrics: [Amount; 3],
+    g_metrics: [Amount; 2],
+    g_quarter: Option<Amount>,
     m_price: [Amount; 3],
-    m_kr_flow: [Amount; 3],
+    m_kr_flow: Option<[Amount; 3]>,
 }
 
 #[derive(Debug, Clone)]
@@ -318,12 +324,12 @@ pub fn classify_negative_equity(input: &QuantStockInput) -> NegativeEquityClass 
     let triple_int = saturating_product(est_int, Amount::new(Decimal::from(3_u32)));
     let interest_safe =
         est_int.as_decimal() <= Decimal::ZERO || ebit.as_decimal() >= triple_int.as_decimal();
-    let treasury_sum = saturating_sum(
-        input.equity,
-        Amount::new(input.treasury_stock_abs.as_decimal().abs()),
-    );
-    let treasury_backed = treasury_sum.as_decimal() > Decimal::ZERO
-        || input.three_year_buyback_and_div.as_decimal() > eq_dec.abs();
+    let treasury_backed = input.treasury_stock_abs.is_some_and(|treasury| {
+        saturating_sum(input.equity, Amount::new(treasury.as_decimal().abs())).as_decimal()
+            > Decimal::ZERO
+    }) || input
+        .three_year_buyback_and_div
+        .is_some_and(|returned| returned.as_decimal() > eq_dec.abs());
     if profitable && high_roic && interest_safe && treasury_backed {
         NegativeEquityClass::BuybackQuality
     } else {
@@ -391,19 +397,23 @@ pub fn evaluate_hard_filters(input: &QuantStockInput) -> Vec<HardFilterCode> {
     let mut codes = Vec::new();
     check_h0_and_h1(input, &mut codes);
     check_h2_and_h3(input, &mut codes);
-    if input.market == KnownMarket::Kr {
-        let high_margin = input.kr_margin_balance_pct.as_decimal() >= Decimal::from(8_u32);
-        let short_trap = input.kr_short_turnover_20d_pct.as_decimal() >= Decimal::from(20_u32)
-            && input.kr_lending_growth_20d_pct.as_decimal() >= Decimal::from(30_u32);
+    if input.market == KnownMarket::Kr
+        && let Some(flow) = input.kr_flow
+    {
+        let high_margin = flow.margin_balance_pct.as_decimal() >= Decimal::from(8_u32);
+        let short_trap = flow.short_turnover_20d_pct.as_decimal() >= Decimal::from(20_u32)
+            && flow.lending_growth_20d_pct.as_decimal() >= Decimal::from(30_u32);
         if high_margin || short_trap {
             codes.push(HardFilterCode::H4CreditOrShortOverheat);
         }
     }
-    let dilution = input.share_growth_1y_pct.as_decimal();
-    if dilution >= Decimal::from(30_u32)
-        || (dilution >= Decimal::from(20_u32) && input.ocf_ttm.as_decimal() <= Decimal::ZERO)
-    {
-        codes.push(HardFilterCode::H5ExcessiveDilution);
+    if let Some(growth) = input.share_growth_1y_pct {
+        let dilution = growth.as_decimal();
+        if dilution >= Decimal::from(30_u32)
+            || (dilution >= Decimal::from(20_u32) && input.ocf_ttm.as_decimal() <= Decimal::ZERO)
+        {
+            codes.push(HardFilterCode::H5ExcessiveDilution);
+        }
     }
     codes
 }
@@ -544,7 +554,7 @@ fn value_metrics(input: &QuantStockInput, ev: Amount, mc: Amount) -> [Amount; 3]
     ]
 }
 
-fn growth_metrics(input: &QuantStockInput, avg_ta: Amount) -> [Amount; 3] {
+fn growth_metrics(input: &QuantStockInput, avg_ta: Amount) -> [Amount; 2] {
     let rev_floor = match input.market {
         KnownMarket::Kr => Decimal::from(5_000_000_000_i64),
         KnownMarket::Us => Decimal::from(5_000_000_i64),
@@ -576,11 +586,17 @@ fn growth_metrics(input: &QuantStockInput, avg_ta: Amount) -> [Amount; 3] {
         neg_two,
         three,
     );
-    [
-        g_rev,
-        g_ebit,
-        clamp_amt(input.recent_quarter_growth, neg_two, three),
-    ]
+    [g_rev, g_ebit]
+}
+
+fn quarter_growth_metric(input: &QuantStockInput) -> Option<Amount> {
+    input.recent_quarter_growth.map(|growth| {
+        clamp_amt(
+            growth,
+            Amount::new(Decimal::from(-2_i32)),
+            Amount::new(Decimal::from(3_u32)),
+        )
+    })
 }
 
 fn extract_raw_pillars(input: &QuantStockInput) -> RawPillars {
@@ -589,25 +605,29 @@ fn extract_raw_pillars(input: &QuantStockInput) -> RawPillars {
     let ev = Amount::new(effective_ev(input).as_decimal().max(Decimal::ONE));
     let mc = Amount::new(input.market_cap.as_decimal().max(Decimal::ONE));
     let half = Amount::new(Decimal::new(50, 2));
-    let burden = saturating_sum(
-        saturating_product(input.kr_margin_balance_pct, half),
-        saturating_product(input.kr_short_turnover_20d_pct, half),
-    );
+    let kr_flow = input.kr_flow.map(|flow| {
+        let burden = saturating_sum(
+            saturating_product(flow.margin_balance_pct, half),
+            saturating_product(flow.short_turnover_20d_pct, half),
+        );
+        [
+            round_r4(flow.foreign_inst_net_ratio),
+            round_r4(flow.program_non_arb_ratio),
+            round_r4(saturating_difference(ZERO_AMT, burden)),
+        ]
+    });
     RawPillars {
         q_metrics: quality_metrics(input, avg_ta, ic),
         v_metrics: value_metrics(input, ev, mc),
         buyback_neg_eq: classify_negative_equity(input),
         g_metrics: growth_metrics(input, avg_ta),
+        g_quarter: quarter_growth_metric(input),
         m_price: [
             round_r4(input.momentum_risk_adj),
             round_r4(input.near_52w_high_ratio),
             round_r4(input.volume_flow_20d),
         ],
-        m_kr_flow: [
-            round_r4(input.kr_foreign_inst_net_ratio),
-            round_r4(input.kr_program_non_arb_ratio),
-            round_r4(saturating_difference(ZERO_AMT, burden)),
-        ],
+        m_kr_flow: kr_flow,
     }
 }
 
@@ -670,12 +690,11 @@ fn absolute_fallback_tuple(input: &QuantStockInput, raw: &RawPillars) -> PillarT
     );
     let m_first = raw.m_price.first().copied().unwrap_or(ZERO_AMT);
     let m_base = saturating_product(m_first, Amount::new(Decimal::new(80, 2)));
-    let m_bonus = match input.market {
-        KnownMarket::Kr => saturating_product(
-            raw.m_kr_flow.first().copied().unwrap_or(ZERO_AMT),
-            Amount::new(Decimal::from(20_u32)),
-        ),
-        KnownMarket::Us => ZERO_AMT,
+    let m_bonus = match (input.market, raw.m_kr_flow) {
+        (KnownMarket::Kr, Some([first, _, _])) => {
+            saturating_product(first, Amount::new(Decimal::from(20_u32)))
+        }
+        (KnownMarket::Kr, None) | (KnownMarket::Us, _) => ZERO_AMT,
     };
     let m_z = FactorZScore::new(saturating_sum(m_base, m_bonus).as_decimal());
     let s_q = apply_illusion_penalty(input, map_z_to_score(q_z));
@@ -731,12 +750,17 @@ fn collect_cautions(
         out.push(CautionReason::ShortTermOverheated);
     }
     if input.market == KnownMarket::Kr
-        && (input.kr_margin_balance_pct.as_decimal() >= Decimal::from(5_u32)
-            || input.kr_short_turnover_20d_pct.as_decimal() >= Decimal::from(15_u32))
+        && input.kr_flow.is_some_and(|flow| {
+            flow.margin_balance_pct.as_decimal() >= Decimal::from(5_u32)
+                || flow.short_turnover_20d_pct.as_decimal() >= Decimal::from(15_u32)
+        })
     {
         out.push(CautionReason::HighCreditOrShort);
     }
-    if input.share_growth_1y_pct.as_decimal() >= Decimal::from(15_u32) {
+    if input
+        .share_growth_1y_pct
+        .is_some_and(|growth| growth.as_decimal() >= Decimal::from(15_u32))
+    {
         out.push(CautionReason::ShareDilutionWarning);
     }
     if input.trend == TrendHealth::Broken {
@@ -859,19 +883,26 @@ fn compute_growth_z(survivors: &[SurvivorEntry]) -> Vec<FactorZScore> {
         |raw| raw.g_metrics.get(1).copied().unwrap_or(ZERO_AMT),
         up,
     );
-    let g2 = standardize_pillar(
-        survivors,
-        |raw| raw.g_metrics.get(2).copied().unwrap_or(ZERO_AMT),
-        up,
-    );
+    let quarter_complete = survivors
+        .iter()
+        .all(|entry| entry.pillars.g_quarter.is_some());
+    let g2 = standardize_pillar(survivors, |raw| raw.g_quarter.unwrap_or(ZERO_AMT), up);
     let raw_vec: Vec<Amount> = (0..survivors.len())
         .map(|pos| {
             let idx = SurvivorIndex(pos);
-            round_r4(blend_pairs(&[
-                (z_at(&g0, idx), Amount::new(Decimal::new(40, 2))),
-                (z_at(&g1, idx), Amount::new(Decimal::new(40, 2))),
-                (z_at(&g2, idx), Amount::new(Decimal::new(20, 2))),
-            ]))
+            let blended = if quarter_complete {
+                blend_pairs(&[
+                    (z_at(&g0, idx), Amount::new(Decimal::new(40, 2))),
+                    (z_at(&g1, idx), Amount::new(Decimal::new(40, 2))),
+                    (z_at(&g2, idx), Amount::new(Decimal::new(20, 2))),
+                ])
+            } else {
+                blend_pairs(&[
+                    (z_at(&g0, idx), Amount::new(Decimal::new(50, 2))),
+                    (z_at(&g1, idx), Amount::new(Decimal::new(50, 2))),
+                ])
+            };
+            round_r4(blended)
         })
         .collect();
     robust_standardize(&raw_vec, up)
@@ -894,19 +925,22 @@ fn compute_momentum_z(survivors: &[SurvivorEntry], market: KnownMarket) -> Vec<F
         |raw| raw.m_price.get(2).copied().unwrap_or(ZERO_AMT),
         up,
     );
+    let flow_complete = survivors
+        .iter()
+        .all(|entry| entry.pillars.m_kr_flow.is_some());
     let mf0 = standardize_pillar(
         survivors,
-        |raw| raw.m_kr_flow.first().copied().unwrap_or(ZERO_AMT),
+        |raw| raw.m_kr_flow.map_or(ZERO_AMT, |[first, _, _]| first),
         up,
     );
     let mf1 = standardize_pillar(
         survivors,
-        |raw| raw.m_kr_flow.get(1).copied().unwrap_or(ZERO_AMT),
+        |raw| raw.m_kr_flow.map_or(ZERO_AMT, |[_, second, _]| second),
         up,
     );
     let mf2 = standardize_pillar(
         survivors,
-        |raw| raw.m_kr_flow.get(2).copied().unwrap_or(ZERO_AMT),
+        |raw| raw.m_kr_flow.map_or(ZERO_AMT, |[_, _, third]| third),
         up,
     );
     let raw_vec: Vec<Amount> = (0..survivors.len())
@@ -917,8 +951,8 @@ fn compute_momentum_z(survivors: &[SurvivorEntry], market: KnownMarket) -> Vec<F
                 (z_at(&mp1, idx), Amount::new(Decimal::new(35, 2))),
                 (z_at(&mp2, idx), Amount::new(Decimal::new(20, 2))),
             ]);
-            let combined = match market {
-                KnownMarket::Kr => {
+            let combined = match (market, flow_complete) {
+                (KnownMarket::Kr, true) => {
                     let kflow = blend_pairs(&[
                         (z_at(&mf0, idx), Amount::new(Decimal::new(45, 2))),
                         (z_at(&mf1, idx), Amount::new(Decimal::new(25, 2))),
@@ -929,7 +963,7 @@ fn compute_momentum_z(survivors: &[SurvivorEntry], market: KnownMarket) -> Vec<F
                         (kflow, Amount::new(Decimal::new(40, 2))),
                     ])
                 }
-                KnownMarket::Us => pmom,
+                (KnownMarket::Kr, false) | (KnownMarket::Us, _) => pmom,
             };
             round_r4(combined)
         })
@@ -1143,11 +1177,11 @@ mod tests {
     use rust_decimal::Decimal;
 
     use super::{
-        ConsecutiveOperatingLoss, HardFilterCode, MarketWarningState, MetricDirection,
-        NegativeEquityClass, QuantPositionRole, QuantSectorBucket, QuantStockInput,
-        ReplacementHint, ReviewTier, SecurityEligibility, SettledBarCount, TrendHealth,
-        classify_negative_equity, evaluate_hard_filters, robust_standardize, score_market_universe,
-        vecdeque_median,
+        ConsecutiveOperatingLoss, HardFilterCode, KrFlowInputs, MarketWarningState,
+        MetricDirection, NegativeEquityClass, QuantPositionRole, QuantSectorBucket,
+        QuantStockInput, ReplacementHint, ReviewTier, SecurityEligibility, SettledBarCount,
+        TrendHealth, classify_negative_equity, evaluate_hard_filters, robust_standardize,
+        score_market_universe, vecdeque_median,
     };
     use crate::{Amount, KnownMarket, Symbol};
 
@@ -1176,8 +1210,8 @@ mod tests {
             total_debt: amt(100_000_000_000, 0),
             cash_and_short_inv: amt(200_000_000_000, 0),
             equity: amt(550_000_000_000, 0),
-            treasury_stock_abs: amt(0, 0),
-            three_year_buyback_and_div: amt(0, 0),
+            treasury_stock_abs: Some(amt(0, 0)),
+            three_year_buyback_and_div: Some(amt(0, 0)),
             revenue_ttm: amt(600_000_000_000_i64.saturating_add(step_50b), 0),
             revenue_prev_fy: amt(520_000_000_000, 0),
             ebit_ttm: amt(90_000_000_000_i64.saturating_add(step_20b), 0),
@@ -1185,19 +1219,21 @@ mod tests {
             net_income_ttm: amt(75_000_000_000_i64.saturating_add(step_15b), 0),
             ocf_ttm: amt(95_000_000_000_i64.saturating_add(step_20b), 0),
             fcf_ttm: amt(65_000_000_000_i64.saturating_add(step_15b), 0),
-            recent_quarter_growth: amt(15_i64.saturating_add(mult.saturating_mul(5)), 2),
+            recent_quarter_growth: Some(amt(15_i64.saturating_add(mult.saturating_mul(5)), 2)),
             consecutive_loss: ConsecutiveOperatingLoss::Clear,
-            share_growth_1y_pct: amt(0, 0),
+            share_growth_1y_pct: Some(amt(0, 0)),
             return_20d_pct: amt(5, 0),
             momentum_risk_adj: amt(80_i64.saturating_add(mult.saturating_mul(20)), 2),
             near_52w_high_ratio: amt(92, 2),
             volume_flow_20d: amt(12_i64.saturating_add(mult.saturating_mul(3)), 2),
             trend: TrendHealth::Intact,
-            kr_foreign_inst_net_ratio: amt(2_i64.saturating_add(mult), 2),
-            kr_program_non_arb_ratio: amt(1_i64.saturating_add(mult), 2),
-            kr_margin_balance_pct: amt(150, 2),
-            kr_short_turnover_20d_pct: amt(300, 2),
-            kr_lending_growth_20d_pct: amt(0, 0),
+            kr_flow: Some(KrFlowInputs {
+                foreign_inst_net_ratio: amt(2_i64.saturating_add(mult), 2),
+                program_non_arb_ratio: amt(1_i64.saturating_add(mult), 2),
+                margin_balance_pct: amt(150, 2),
+                short_turnover_20d_pct: amt(300, 2),
+                lending_growth_20d_pct: amt(0, 0),
+            }),
         }
     }
 
@@ -1230,7 +1266,7 @@ mod tests {
         let mut burger = sample_stock("MCD", QuantPositionRole::Candidate, 2);
         burger.market = KnownMarket::Us;
         burger.equity = amt(-6_000_000_000, 0);
-        burger.treasury_stock_abs = amt(70_000_000_000, 0);
+        burger.treasury_stock_abs = Some(amt(70_000_000_000, 0));
         burger.total_assets_curr = amt(55_000_000_000, 0);
         burger.total_assets_prev = amt(52_000_000_000, 0);
         burger.total_debt = amt(38_000_000_000, 0);
@@ -1252,6 +1288,50 @@ mod tests {
             NegativeEquityClass::DistressedNegative
         );
         assert!(evaluate_hard_filters(&distressed).contains(&HardFilterCode::H3FinancialDistress));
+    }
+
+    #[test]
+    fn uncollected_flow_dilution_and_buyback_values_are_not_guessed() {
+        let mut open = sample_stock("005930", QuantPositionRole::Candidate, 0);
+        open.kr_flow = None;
+        open.share_growth_1y_pct = None;
+        open.recent_quarter_growth = None;
+        assert_eq!(evaluate_hard_filters(&open), Vec::<HardFilterCode>::new());
+
+        let mut overheated = sample_stock("000660", QuantPositionRole::Candidate, 0);
+        if let Some(flow) = overheated.kr_flow.as_mut() {
+            flow.margin_balance_pct = amt(900, 2);
+        }
+        assert!(
+            evaluate_hard_filters(&overheated).contains(&HardFilterCode::H4CreditOrShortOverheat)
+        );
+
+        let mut negative = sample_stock("MCD", QuantPositionRole::Candidate, 2);
+        negative.equity = amt(-6_000_000_000, 0);
+        negative.treasury_stock_abs = None;
+        negative.three_year_buyback_and_div = None;
+        assert_eq!(
+            classify_negative_equity(&negative),
+            NegativeEquityClass::DistressedNegative
+        );
+
+        let universe: Vec<QuantStockInput> = (0_i64..6)
+            .map(|mult| {
+                let mut stock = sample_stock("035420", QuantPositionRole::Candidate, mult);
+                stock.kr_flow = None;
+                stock.recent_quarter_growth = None;
+                stock.share_growth_1y_pct = None;
+                stock
+            })
+            .collect();
+        let scored = score_market_universe(&universe);
+        assert_eq!(scored.len(), 6);
+        assert!(
+            scored
+                .iter()
+                .zip(scored.iter().skip(1))
+                .all(|(lower, higher)| lower.momentum_score <= higher.momentum_score)
+        );
     }
 
     #[test]
