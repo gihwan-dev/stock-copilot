@@ -16,6 +16,11 @@
       "generated": "yes"
     },
     {
+      "name": "@content-medium:anchor-page-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "@content-medium:bg-alert",
       "kind": "allowed",
       "generated": "yes"
@@ -3781,6 +3786,11 @@
       "generated": "yes"
     },
     {
+      "name": "@content-medium:top-below-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "@content-medium:top-border-hairline",
       "kind": "allowed",
       "generated": "yes"
@@ -3942,6 +3952,11 @@
     },
     {
       "name": "@content-wide:@container",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "@content-wide:anchor-page-header",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -7711,6 +7726,11 @@
       "generated": "yes"
     },
     {
+      "name": "@content-wide:top-below-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "@content-wide:top-border-hairline",
       "kind": "allowed",
       "generated": "yes"
@@ -7882,6 +7902,11 @@
     },
     {
       "name": "active:@container",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "active:anchor-page-header",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -11651,6 +11676,11 @@
       "generated": "yes"
     },
     {
+      "name": "active:top-below-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "active:top-border-hairline",
       "kind": "allowed",
       "generated": "yes"
@@ -11807,6 +11837,11 @@
     },
     {
       "name": "active:z-toast",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "anchor-page-header",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -12437,6 +12472,11 @@
     },
     {
       "name": "disabled:@container",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "disabled:anchor-page-header",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -16206,6 +16246,11 @@
       "generated": "yes"
     },
     {
+      "name": "disabled:top-below-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "disabled:top-border-hairline",
       "kind": "allowed",
       "generated": "yes"
@@ -16592,6 +16637,11 @@
     },
     {
       "name": "focus-visible:@container",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "focus-visible:anchor-page-header",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -20361,6 +20411,11 @@
       "generated": "yes"
     },
     {
+      "name": "focus-visible:top-below-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "focus-visible:top-border-hairline",
       "kind": "allowed",
       "generated": "yes"
@@ -20522,6 +20577,11 @@
     },
     {
       "name": "focus:@container",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "focus:anchor-page-header",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -24291,6 +24351,11 @@
       "generated": "yes"
     },
     {
+      "name": "focus:top-below-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "focus:top-border-hairline",
       "kind": "allowed",
       "generated": "yes"
@@ -24797,6 +24862,11 @@
     },
     {
       "name": "hover:@container",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "hover:anchor-page-header",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -28566,6 +28636,11 @@
       "generated": "yes"
     },
     {
+      "name": "hover:top-below-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "hover:top-border-hairline",
       "kind": "allowed",
       "generated": "yes"
@@ -29227,6 +29302,11 @@
     },
     {
       "name": "motion-reduce:@container",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "motion-reduce:anchor-page-header",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -32996,6 +33076,11 @@
       "generated": "yes"
     },
     {
+      "name": "motion-reduce:top-below-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "motion-reduce:top-border-hairline",
       "kind": "allowed",
       "generated": "yes"
@@ -35341,6 +35426,11 @@
       "generated": "yes"
     },
     {
+      "name": "top-below-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "top-border-hairline",
       "kind": "allowed",
       "generated": "yes"
@@ -35477,6 +35567,11 @@
     },
     {
       "name": "window-lg:@container",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "window-lg:anchor-page-header",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -39246,6 +39341,11 @@
       "generated": "yes"
     },
     {
+      "name": "window-lg:top-below-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "window-lg:top-border-hairline",
       "kind": "allowed",
       "generated": "yes"
@@ -39407,6 +39507,11 @@
     },
     {
       "name": "window-md:@container",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "window-md:anchor-page-header",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -43176,6 +43281,11 @@
       "generated": "yes"
     },
     {
+      "name": "window-md:top-below-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "window-md:top-border-hairline",
       "kind": "allowed",
       "generated": "yes"
@@ -43394,6 +43504,10 @@
     },
     {
       "selector": ".\\@content-medium\\:\\@container",
+      "context": ["@container (width >= 56.25rem)"]
+    },
+    {
+      "selector": ".\\@content-medium\\:anchor-page-header",
       "context": ["@container (width >= 56.25rem)"]
     },
     {
@@ -46313,6 +46427,10 @@
       "context": ["@container (width >= 56.25rem)"]
     },
     {
+      "selector": ".\\@content-medium\\:top-below-header",
+      "context": ["@container (width >= 56.25rem)"]
+    },
+    {
       "selector": ".\\@content-medium\\:top-border-hairline",
       "context": ["@container (width >= 56.25rem)"]
     },
@@ -46442,6 +46560,10 @@
     },
     {
       "selector": ".\\@content-wide\\:\\@container",
+      "context": ["@container (width >= 75rem)"]
+    },
+    {
+      "selector": ".\\@content-wide\\:anchor-page-header",
       "context": ["@container (width >= 75rem)"]
     },
     {
@@ -49361,6 +49483,10 @@
       "context": ["@container (width >= 75rem)"]
     },
     {
+      "selector": ".\\@content-wide\\:top-below-header",
+      "context": ["@container (width >= 75rem)"]
+    },
+    {
       "selector": ".\\@content-wide\\:top-border-hairline",
       "context": ["@container (width >= 75rem)"]
     },
@@ -49498,6 +49624,10 @@
     },
     {
       "selector": ".active\\:\\@container:active",
+      "context": []
+    },
+    {
+      "selector": ".active\\:anchor-page-header:active",
       "context": []
     },
     {
@@ -52417,6 +52547,10 @@
       "context": []
     },
     {
+      "selector": ".active\\:top-below-header:active",
+      "context": []
+    },
+    {
       "selector": ".active\\:top-border-hairline:active",
       "context": []
     },
@@ -52542,6 +52676,10 @@
     },
     {
       "selector": ".active\\:z-toast:active",
+      "context": []
+    },
+    {
+      "selector": ".anchor-page-header",
       "context": []
     },
     {
@@ -53042,6 +53180,10 @@
     },
     {
       "selector": ".disabled\\:\\@container:disabled",
+      "context": []
+    },
+    {
+      "selector": ".disabled\\:anchor-page-header:disabled",
       "context": []
     },
     {
@@ -55961,6 +56103,10 @@
       "context": []
     },
     {
+      "selector": ".disabled\\:top-below-header:disabled",
+      "context": []
+    },
+    {
       "selector": ".disabled\\:top-border-hairline:disabled",
       "context": []
     },
@@ -56270,6 +56416,10 @@
     },
     {
       "selector": ".focus-visible\\:\\@container:focus-visible",
+      "context": []
+    },
+    {
+      "selector": ".focus-visible\\:anchor-page-header:focus-visible",
       "context": []
     },
     {
@@ -59189,6 +59339,10 @@
       "context": []
     },
     {
+      "selector": ".focus-visible\\:top-below-header:focus-visible",
+      "context": []
+    },
+    {
       "selector": ".focus-visible\\:top-border-hairline:focus-visible",
       "context": []
     },
@@ -59318,6 +59472,10 @@
     },
     {
       "selector": ".focus\\:\\@container:focus",
+      "context": []
+    },
+    {
+      "selector": ".focus\\:anchor-page-header:focus",
       "context": []
     },
     {
@@ -62237,6 +62395,10 @@
       "context": []
     },
     {
+      "selector": ".focus\\:top-below-header:focus",
+      "context": []
+    },
+    {
       "selector": ".focus\\:top-border-hairline:focus",
       "context": []
     },
@@ -62642,6 +62804,10 @@
     },
     {
       "selector": ".hover\\:\\@container:hover",
+      "context": ["@media (hover: hover)"]
+    },
+    {
+      "selector": ".hover\\:anchor-page-header:hover",
       "context": ["@media (hover: hover)"]
     },
     {
@@ -65561,6 +65727,10 @@
       "context": ["@media (hover: hover)"]
     },
     {
+      "selector": ".hover\\:top-below-header:hover",
+      "context": ["@media (hover: hover)"]
+    },
+    {
       "selector": ".hover\\:top-border-hairline:hover",
       "context": ["@media (hover: hover)"]
     },
@@ -66090,6 +66260,10 @@
     },
     {
       "selector": ".motion-reduce\\:\\@container",
+      "context": ["@media (prefers-reduced-motion: reduce)"]
+    },
+    {
+      "selector": ".motion-reduce\\:anchor-page-header",
       "context": ["@media (prefers-reduced-motion: reduce)"]
     },
     {
@@ -69009,6 +69183,10 @@
       "context": ["@media (prefers-reduced-motion: reduce)"]
     },
     {
+      "selector": ".motion-reduce\\:top-below-header",
+      "context": ["@media (prefers-reduced-motion: reduce)"]
+    },
+    {
       "selector": ".motion-reduce\\:top-border-hairline",
       "context": ["@media (prefers-reduced-motion: reduce)"]
     },
@@ -70781,6 +70959,10 @@
       "context": []
     },
     {
+      "selector": ".top-below-header",
+      "context": []
+    },
+    {
       "selector": ".top-border-hairline",
       "context": []
     },
@@ -70890,6 +71072,10 @@
     },
     {
       "selector": ".window-lg\\:\\@container",
+      "context": ["@media (width >= 80rem)"]
+    },
+    {
+      "selector": ".window-lg\\:anchor-page-header",
       "context": ["@media (width >= 80rem)"]
     },
     {
@@ -73809,6 +73995,10 @@
       "context": ["@media (width >= 80rem)"]
     },
     {
+      "selector": ".window-lg\\:top-below-header",
+      "context": ["@media (width >= 80rem)"]
+    },
+    {
       "selector": ".window-lg\\:top-border-hairline",
       "context": ["@media (width >= 80rem)"]
     },
@@ -73938,6 +74128,10 @@
     },
     {
       "selector": ".window-md\\:\\@container",
+      "context": ["@media (width >= 67.5rem)"]
+    },
+    {
+      "selector": ".window-md\\:anchor-page-header",
       "context": ["@media (width >= 67.5rem)"]
     },
     {
@@ -76854,6 +77048,10 @@
     },
     {
       "selector": ".window-md\\:text-up-soft",
+      "context": ["@media (width >= 67.5rem)"]
+    },
+    {
+      "selector": ".window-md\\:top-below-header",
       "context": ["@media (width >= 67.5rem)"]
     },
     {
