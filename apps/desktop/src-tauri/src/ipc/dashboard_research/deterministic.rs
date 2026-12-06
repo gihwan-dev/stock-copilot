@@ -17,7 +17,6 @@ use std::future::Future;
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager, Runtime};
-use tokio::time::Instant;
 
 use super::{
     PortTypes, Ports, ResearchDetail, UiCautionCode, UiComparisonData, UiLayerStatus,
@@ -453,20 +452,22 @@ pub(super) fn comparison_rows(
     rows
 }
 
-pub(super) async fn gather_until<O, Fut>(
+pub(super) async fn gather_within<O, Fut>(
     pending: Vec<Fut>,
-    deadline: Instant,
+    budget: Duration,
 ) -> Vec<Result<O, UiComparisonData>>
 where
     Fut: Future<Output = Result<O, UiComparisonData>>,
 {
+    let total = pending.len();
     let mut out = Vec::new();
-    for target in pending {
-        out.push(match tokio::time::timeout_at(deadline, target).await {
-            Ok(result) => result,
-            Err(_late) => Err(UiComparisonData::Deferred),
-        });
-    }
+    let _finished_or_late = tokio::time::timeout(budget, async {
+        for target in pending {
+            out.push(target.await);
+        }
+    })
+    .await;
+    out.resize_with(total, || Err(UiComparisonData::Deferred));
     out
 }
 
@@ -482,13 +483,11 @@ pub(super) async fn build_candidate_comparison_rows<R: Runtime, P: PortTypes>(
     };
     let held_vec = book.map_or_else(Vec::new, inputs::Book::held_symbols);
     let targets = select_comparison_targets(directory.inner(), &held_vec, candidate_pool);
-    let started = Instant::now();
-    let deadline = started.checked_add(COMPARISON_BUDGET).unwrap_or(started);
     let mut pending = Vec::new();
     for (entry, role) in &targets {
         pending.push(gather_target(ports, entry, *role, now));
     }
-    let gathered = gather_until(pending, deadline).await;
+    let gathered = gather_within(pending, COMPARISON_BUDGET).await;
     let mut scored_inputs: Vec<(QuantStockInput, String)> = Vec::new();
     let mut missing: Vec<UiQuantComparisonRow> = Vec::new();
     for ((entry, role), result) in targets.iter().zip(gathered) {
