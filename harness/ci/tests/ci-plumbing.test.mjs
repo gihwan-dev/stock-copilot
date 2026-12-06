@@ -154,7 +154,13 @@ test("a stale or open exclusion list fails its verification", () => {
 
 test("the Linux network block unshares the network as root and drops back to the caller", () => {
   const [program, args] = offlineCommand(
-    { uid: "1001", gid: "1001", home: "/home/runner", path: "/usr/bin" },
+    {
+      uid: "1001",
+      gid: "1001",
+      home: "/home/runner",
+      path: "/usr/bin",
+      githubActions: "true",
+    },
     ["just", "linux-test"],
   );
   assert.equal(program, "sudo");
@@ -169,9 +175,11 @@ test("the Linux network block unshares the network as root and drops back to the
     "1001",
     "/home/runner",
     "/usr/bin",
+    "true",
     "just",
     "linux-test",
   ]);
+  assert.match(INNER_SCRIPT, /GITHUB_ACTIONS="\$5" "\$\{@:6\}"$/u);
   assert.match(
     INNER_SCRIPT,
     /^ip link set lo up && exec setpriv --reuid="\$1" --regid="\$2"/u,

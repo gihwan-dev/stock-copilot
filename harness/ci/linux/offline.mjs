@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 export const INNER_SCRIPT =
-  'ip link set lo up && exec setpriv --reuid="$1" --regid="$2" --init-groups env HOME="$3" PATH="$4" "${@:5}"';
+  'ip link set lo up && exec setpriv --reuid="$1" --regid="$2" --init-groups env HOME="$3" PATH="$4" GITHUB_ACTIONS="$5" "${@:6}"';
 
 export const offlineCommand = (identity, command) => [
   "sudo",
@@ -17,6 +17,7 @@ export const offlineCommand = (identity, command) => [
     identity.gid,
     identity.home,
     identity.path,
+    identity.githubActions,
     ...command,
   ],
 ];
@@ -35,6 +36,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         gid: String(process.getgid()),
         home: process.env.HOME ?? "",
         path: process.env.PATH ?? "",
+        githubActions: process.env.GITHUB_ACTIONS ?? "",
       },
       command,
     );
