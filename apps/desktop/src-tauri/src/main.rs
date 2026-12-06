@@ -234,7 +234,8 @@ impl ManageScreens for tauri::Builder<tauri::Wry> {
                 Arc::clone(&toss.secrets),
                 Arc::clone(events),
             )
-            .with_routes(Arc::new(StoredRoutes(Arc::clone(repositories)))),
+            .with_routes(Arc::new(StoredRoutes(Arc::clone(repositories))))
+            .with_key_probe(Arc::new(SourceKeyProbe::new(clock))),
         )
         .manage(SystemDataIpcState::new(
             AccountSelector::new(
@@ -2163,6 +2164,58 @@ impl src_tauri::ipc::news_settings::RouteLookup for StoredRoutes {
                 .ok()
                 .flatten()
         })
+    }
+}
+
+struct SourceKeyProbe {
+    client: Option<sources::SourceHttpClient>,
+    clock: Arc<dyn application::Clock>,
+}
+
+impl SourceKeyProbe {
+    fn new(clock: &Arc<platform_macos::SystemClock>) -> Self {
+        let shared: Arc<dyn application::Clock> = Arc::<platform_macos::SystemClock>::clone(clock);
+        let client = sources::SourceHttpClient::new(
+            sources::SourceEndpoint::live(),
+            Arc::clone(&shared),
+            Arc::new(sources::TokioSourceWait),
+            None,
+        )
+        .ok()
+        .map(|http| http.with_diagnostics(Arc::new(LoggedSourceCalls)));
+        Self {
+            client,
+            clock: shared,
+        }
+    }
+}
+
+impl src_tauri::ipc::news_settings::KeyProbe for SourceKeyProbe {
+    fn check(
+        &self,
+        key: application::SecretKey,
+        value: application::SecretValue,
+    ) -> std::pin::Pin<Box<dyn Future<Output = application::KeyCheckOutcome> + Send + '_>> {
+        Box::pin(async move {
+            let Some(client) = self.client.as_ref() else {
+                return application::KeyCheckOutcome::ServiceTrouble;
+            };
+            match key {
+                application::SecretKey::DartApiKey => sources::check_dart_key(client, value).await,
+                application::SecretKey::FredApiKey => sources::check_fred_key(client, value).await,
+                application::SecretKey::TossClientId
+                | application::SecretKey::TossClientSecret
+                | application::SecretKey::TossAccessToken
+                | application::SecretKey::DatabaseEncryptionKey
+                | application::SecretKey::AuditHmacKey => {
+                    application::KeyCheckOutcome::ServiceTrouble
+                }
+            }
+        })
+    }
+
+    fn now(&self) -> domain::Timestamp {
+        self.clock.now()
     }
 }
 

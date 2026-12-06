@@ -1,26 +1,46 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
-export const PARTS = [
-  { job: "merge-gate-ts", prefix: "TS" },
-  { job: "merge-gate-rust", prefix: "RUST" },
+export const AGGREGATES = [
+  { file: "merge-gate.yml", job: "merge-gate" },
+  { file: "ci.yml", job: "linux" },
 ];
 
-export const partProblems = (environment) => {
-  const problems = PARTS.flatMap(({ job, prefix }) => [
-    ...(environment[`${prefix}_RESULT`] === "success"
-      ? []
-      : [
-          `${job}: 결과가 success가 아니다(${environment[`${prefix}_RESULT`] ?? "없음"})`,
-        ]),
-    ...(environment[`${prefix}_CHECKED`] === "yes"
-      ? []
-      : [`${job}: 마지막 단계의 완료 출력이 없다`]),
-  ]);
+const isObject = (value) =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+export const expectedParts = (workflow, job) => {
+  const needs = workflow?.jobs?.[job]?.needs;
+  return Array.isArray(needs) ? [...needs].sort() : [];
+};
+
+export const partProblems = (needs, expected) => {
+  if (!isObject(needs) || expected.length === 0)
+    return ["나눈 작업 결과를 읽지 못했다"];
+  const names = Object.keys(needs).sort();
+  const missing = isDeepStrictEqual(names, expected)
+    ? []
+    : [
+        `나눈 작업 목록이 워크플로와 다르다(받은 것 ${names.join(", ") || "없음"}, 기대 ${expected.join(", ")})`,
+      ];
+  const problems = expected.flatMap((job) => {
+    const part = needs[job];
+    return [
+      ...(part?.result === "success"
+        ? []
+        : [`${job}: 결과가 success가 아니다(${part?.result ?? "없음"})`]),
+      ...(part?.outputs?.checked === "yes"
+        ? []
+        : [`${job}: 마지막 단계의 완료 출력이 없다`]),
+    ];
+  });
   const scopes = new Set(
-    PARTS.map(({ prefix }) => environment[`${prefix}_HEAVY`] ?? ""),
+    expected.map((job) => needs[job]?.outputs?.heavy ?? ""),
   );
   return [
+    ...missing,
     ...problems,
     ...(scopes.size === 1 && ["", "no"].includes([...scopes][0])
       ? []
@@ -28,26 +48,64 @@ export const partProblems = (environment) => {
   ];
 };
 
+const parseNeeds = (text) => {
+  try {
+    return JSON.parse(text ?? "");
+  } catch {
+    return undefined;
+  }
+};
+
+const repoRoot = resolve(fileURLToPath(import.meta.url), "..", "..", "..");
+
+const readWorkflow = (root, file) => {
+  try {
+    return JSON.parse(
+      readFileSync(join(root, ".github", "workflows", file), "utf8"),
+    );
+  } catch {
+    return undefined;
+  }
+};
+
+export const verdict = (root, file, job, environment) => {
+  const known = AGGREGATES.some(
+    (aggregate) => aggregate.file === file && aggregate.job === job,
+  );
+  const problems = known
+    ? partProblems(
+        parseNeeds(environment.NEEDS),
+        expectedParts(readWorkflow(root, file), job),
+      )
+    : [`${file}#${job}: 집계 작업이 아니다`];
+  return { problems, parts: expectedParts(readWorkflow(root, file), job) };
+};
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const mode = process.argv[2];
-  if (mode === "checked") {
+  const [mode, file, job, ...rest] = process.argv.slice(2);
+  if (mode === "checked" && file === undefined) {
     if (process.env.GITHUB_OUTPUT === undefined) {
       process.stderr.write("GITHUB_OUTPUT이 없다\n");
       process.exitCode = 1;
     } else {
       appendFileSync(process.env.GITHUB_OUTPUT, "checked=yes\n");
     }
-  } else if (mode === "verdict") {
-    const problems = partProblems(process.env);
-    problems.forEach((problem) =>
-      process.stderr.write(`merge-gate: ${problem}\n`),
-    );
+  } else if (
+    mode === "verdict" &&
+    file !== undefined &&
+    job !== undefined &&
+    rest.length === 0
+  ) {
+    const { problems, parts } = verdict(repoRoot, file, job, process.env);
+    problems.forEach((problem) => process.stderr.write(`${job}: ${problem}\n`));
     process.stdout.write(
-      `merge-gate: ${PARTS.map(({ job }) => job).join(", ")} ${problems.length === 0 ? "모두 성공" : `문제 ${problems.length}건`}\n`,
+      `${job}: ${parts.join(", ") || "나눈 작업 없음"} ${problems.length === 0 ? "모두 성공" : `문제 ${problems.length}건`}\n`,
     );
     process.exitCode = problems.length === 0 ? 0 : 1;
   } else {
-    process.stderr.write("사용법: merge-gate-verdict.mjs checked|verdict\n");
+    process.stderr.write(
+      "사용법: merge-gate-verdict.mjs checked | merge-gate-verdict.mjs verdict <워크플로 파일> <집계 작업>\n",
+    );
     process.exitCode = 1;
   }
 }

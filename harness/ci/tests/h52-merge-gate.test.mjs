@@ -44,6 +44,7 @@ const fixture = ({ withGate = false } = {}) => {
     for (const path of [
       "harness/ci/merge-gate.mjs",
       "harness/ci/remote-check.mjs",
+      "harness/ci/split-jobs.mjs",
       "harness/ci/managed-temp.mjs",
       "harness/ci/review-records/check.mjs",
       ".claude/hooks/lib/allowlist.mjs",

@@ -34,6 +34,8 @@ export const DS_KEYWORDS = [
   "scroll-track-y",
   "scroll-content-y",
   "scroll-flex",
+  "anchor-page-header",
+  "top-below-header",
   "wrap-slot",
   "dialog-overlay",
   "skeleton-line",

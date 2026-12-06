@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { failureCode, remoteCheckFrom } from "../remote-check.mjs";
 import { recordProblems } from "../review-records/check.mjs";
+import { GATE_PARTS, LINUX_PARTS, PART_STEPS } from "../split-jobs.mjs";
 import { repoRoot } from "./signature-repo.mjs";
 
 const sha = "a".repeat(40);
@@ -30,20 +31,19 @@ const job = (name, steps) => ({
     conclusion: "success",
   })),
 });
-const macos = job("merge-gate-ts", ["just check-gate-ts", "checked"]);
 const gate = {
   file: "merge-gate.yml",
-  jobs: ["merge-gate-ts", "merge-gate-rust", "merge-gate"],
+  jobs: [...GATE_PARTS, "merge-gate"],
 };
-const gateJobs = [
-  macos,
-  job("merge-gate-rust", [
-    "branch checkout",
-    "just check-gate-rust",
-    "checked",
-  ]),
-  job("merge-gate", ["verdict"]),
-];
+const [macos, ...restGate] = [...GATE_PARTS, "merge-gate"].map((name) =>
+  job(
+    name,
+    name === GATE_PARTS[0]
+      ? PART_STEPS[name].filter((step) => step !== "branch checkout")
+      : PART_STEPS[name],
+  ),
+);
+const gateJobs = [macos, ...restGate];
 const ciRun = { ...run, id: 30, path: ".github/workflows/ci.yml" };
 const signatureRun = {
   ...run,
@@ -51,12 +51,7 @@ const signatureRun = {
   path: ".github/workflows/signatures.yml",
 };
 const ciJobs = [
-  job("linux", [
-    "container visual regression",
-    "linux check",
-    "linux tests without network",
-    "linux coverage without network",
-  ]),
+  ...[...LINUX_PARTS, "linux"].map((name) => job(name, PART_STEPS[name])),
   job("diff-mutants-plan", ["range", "diff mutants plan"]),
   job("diff-mutants-verdict", ["diff mutants aggregate"]),
 ];
@@ -84,7 +79,7 @@ test("성공 작업의 필수 단계 누락을 단계 이름과 함께 거부한
     remoteCheckFrom(sha, read),
     (error) =>
       error.code === "MISSING_REQUIRED_STEPS" &&
-      /merge-gate-ts.*branch checkout/u.test(error.message),
+      /merge-gate-static.*branch checkout/u.test(error.message),
   );
   assert.equal(
     failureCode(sha, { ...run, head_sha: "b".repeat(40) }, jobs, gate),

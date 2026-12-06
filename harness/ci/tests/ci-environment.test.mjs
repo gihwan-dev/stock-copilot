@@ -96,7 +96,9 @@ test("CI installs the pinned pnpm as corepack's global default before any pnpm s
           (step) =>
             step.run !== undefined &&
             step.run !== "node harness/ci/tools.mjs pnpm" &&
-            /pnpm|^just |tools\.mjs (fetch|cargo-install)/u.test(step.run),
+            /pnpm|^just |tools\.mjs (fetch|cargo-install)|ci\/visual\.mjs/u.test(
+              step.run,
+            ),
         );
         assert.ok(setup !== -1 && setup < first, `${name} ${job}`);
       });

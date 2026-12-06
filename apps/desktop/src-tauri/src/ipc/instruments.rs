@@ -7,9 +7,10 @@ use application::{
     Watchlist, WatchlistError, WatchlistOutcome, WatchlistRepository,
 };
 use domain::{
-    CalendarDate, Candle, CandlePeriod, InstrumentId, MasterInstrument, Nanosecond, OffsetSeconds,
-    PortfolioValuation, Price, PriceAdjustment, QuoteInstrument, SpanSeconds, Symbol, TimeInterval,
-    TimeSpan, Timestamp, ValuedHolding,
+    AdjustmentBasis, CalendarDate, Candle, CandlePeriod, InstrumentId, MasterInstrument,
+    Nanosecond, OffsetSeconds, PortfolioValuation, Price, PriceAdjustment, QuoteInstrument,
+    SpanSeconds, StopStanding, Symbol, SyncOutcome, TimeInterval, TimeSpan, Timestamp,
+    ValuedHolding, assess_trailing_stop, estimated_entry, holding_entry, stop_preview,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -18,7 +19,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use super::briefing::kst_iso;
 use super::error::{IpcError, IpcErrorKind};
 use super::portfolio::{
-    UiDirection, UiMoney, precision, return_rate, signed, ui_direction, ui_money,
+    UiDirection, UiMoney, percent, precision, return_rate, signed, ui_direction, ui_money,
 };
 use super::state::{BoxFuture, ScreenState};
 use crate::holdings_link::{DirectoryEntry, InstrumentDirectory};
@@ -26,12 +27,26 @@ use crate::holdings_link::{DirectoryEntry, InstrumentDirectory};
 #[cfg(test)]
 mod overseas_tests;
 #[cfg(test)]
+mod stop_tests;
+#[cfg(test)]
 mod tests;
 
 const DAY_SECONDS: u64 = 86_400;
 const CLOSE_LOOKBACK_DAYS: u64 = 14;
 const CHART_LOOKBACK_DAYS: u64 = 120;
 const CHART_CANDLES: usize = 60;
+const STOP_LOOKBACK_DAYS: u64 = 400;
+
+fn candles_unavailable() -> PortError {
+    PortError::new(
+        application::ReadEndpoint::Candles,
+        application::HttpStatus::NotReceived,
+        application::PortErrorKind::Unavailable {
+            cause: application::UnavailableCause::ServerError,
+            retry: application::RetryDelay::Unknown,
+        },
+    )
+}
 
 pub trait InstrumentMarket: Send + Sync {
     fn quotes(
@@ -43,6 +58,13 @@ pub trait InstrumentMarket: Send + Sync {
         instrument: QuoteInstrument,
         window: TimeInterval,
     ) -> BoxFuture<'_, Result<Vec<Candle>, PortError>>;
+    fn adjusted_daily(
+        &self,
+        _instrument: QuoteInstrument,
+        _window: TimeInterval,
+    ) -> BoxFuture<'_, Result<Vec<Candle>, PortError>> {
+        Box::pin(std::future::ready(Err(candles_unavailable())))
+    }
 }
 
 impl<B: BrokerRead + 'static> InstrumentMarket for B {
@@ -65,6 +87,23 @@ impl<B: BrokerRead + 'static> InstrumentMarket for B {
                 window,
                 CandlePeriod::Daily,
                 PriceAdjustment::Raw,
+            )
+            .await
+        })
+    }
+
+    fn adjusted_daily(
+        &self,
+        instrument: QuoteInstrument,
+        window: TimeInterval,
+    ) -> BoxFuture<'_, Result<Vec<Candle>, PortError>> {
+        Box::pin(async move {
+            BrokerRead::candles(
+                self,
+                &instrument,
+                window,
+                CandlePeriod::Daily,
+                PriceAdjustment::Adjusted(AdjustmentBasis::new(window.end())),
             )
             .await
         })
@@ -221,12 +260,30 @@ pub struct UiInstrumentCandle {
     pub close: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiStopStanding {
+    #[serde(rename = "holding")]
+    Holding,
+    #[serde(rename = "price-below")]
+    PriceBelow,
+    #[serde(rename = "breached")]
+    Breached,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct UiStopPreview {
+    pub line: UiMoney,
+    pub gap_rate: String,
+    pub standing: UiStopStanding,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiInstrumentHolding {
     pub quantity: String,
     pub value: UiMoney,
     pub profit: UiMoney,
     pub profit_rate: String,
+    pub stop: Option<UiStopPreview>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -431,10 +488,10 @@ fn holdings_of(view: &StoredView<PortfolioValuation>) -> Vec<ValuedHolding> {
     match view {
         StoredView::Missing => Vec::new(),
         StoredView::Recorded(recorded) => match recorded.outcome() {
-            domain::SyncOutcome::Complete(valuation) | domain::SyncOutcome::Partial(valuation) => {
+            SyncOutcome::Complete(valuation) | SyncOutcome::Partial(valuation) => {
                 valuation.holdings().to_vec()
             }
-            domain::SyncOutcome::Failed | domain::SyncOutcome::AccessBlocked => Vec::new(),
+            SyncOutcome::Failed | SyncOutcome::AccessBlocked => Vec::new(),
         },
     }
 }
@@ -587,6 +644,51 @@ fn holding_view(holding: &ValuedHolding) -> Option<UiInstrumentHolding> {
         value: ui_money(&value)?,
         profit: shown.amount,
         profit_rate: return_rate(holding).unwrap_or_else(|| String::from("0")),
+        stop: None,
+    })
+}
+
+async fn settled_rows(screen: Option<&ScreenState>) -> Vec<domain::Transaction> {
+    let Some(backend) = screen.map(ScreenState::backend) else {
+        return Vec::new();
+    };
+    match backend.load_transactions().await {
+        Ok(Some(record)) => match record.outcome() {
+            SyncOutcome::Complete(found) | SyncOutcome::Partial(found) => {
+                found.active_settled_for_calculation().cloned().collect()
+            }
+            SyncOutcome::Failed | SyncOutcome::AccessBlocked => Vec::new(),
+        },
+        Ok(None) | Err(_) => Vec::new(),
+    }
+}
+
+async fn stop_view(
+    state: &InstrumentsIpcState,
+    screen: Option<&ScreenState>,
+    instrument: QuoteInstrument,
+    holding: &ValuedHolding,
+    current: Price,
+) -> Option<UiStopPreview> {
+    let window = lookback(state.clock.now(), STOP_LOOKBACK_DAYS)?;
+    let paid = Price::try_new(holding.holding().acquisition_price().money()).ok()?;
+    let (fetched, rows) = tokio::join!(
+        state.market.adjusted_daily(instrument, window),
+        settled_rows(screen)
+    );
+    let bars = fetched.ok()?;
+    let market = holding.instrument().market();
+    let entry = holding_entry(rows.iter(), (&market, holding.instrument().symbol()), paid)
+        .or_else(|| estimated_entry(&bars, paid))?;
+    let preview = stop_preview(assess_trailing_stop(&bars, &entry), current)?;
+    Some(UiStopPreview {
+        line: ui_money(&preview.line().as_money())?,
+        gap_rate: percent(&preview.gap())?,
+        standing: match preview.standing() {
+            StopStanding::Holding => UiStopStanding::Holding,
+            StopStanding::PriceBelow => UiStopStanding::PriceBelow,
+            StopStanding::Breached => UiStopStanding::Breached,
+        },
     })
 }
 
@@ -612,7 +714,7 @@ pub async fn load_instrument_detail(
         .ok_or(error_kind_retryable())?;
     let window =
         lookback(state.clock.now(), CHART_LOOKBACK_DAYS).ok_or(error(IpcErrorKind::Bug))?;
-    let fetched = state.market.daily(instrument, window).await.ok();
+    let fetched = state.market.daily(instrument.clone(), window).await.ok();
     let mut candles = fetched.as_deref().unwrap_or(&[]).to_vec();
     candles.sort_by_key(|candle| candle.time().timestamp());
     let previous = remember_close(state, symbol, quote.at, &candles)
@@ -634,6 +736,13 @@ pub async fn load_instrument_detail(
         })
         .collect();
     let held = holdings(screen).await;
+    let owned = held
+        .iter()
+        .find(|holding| holding.instrument().symbol() == symbol);
+    let mut holding = owned.and_then(holding_view);
+    if let (Some(view), Some(found)) = (holding.as_mut(), owned) {
+        view.stop = stop_view(state, screen, instrument, found, quote.price).await;
+    }
     Ok(UiInstrumentDetail {
         symbol: symbol.as_str().to_owned(),
         name: entry.name.as_str().to_owned(),
@@ -641,10 +750,7 @@ pub async fn load_instrument_detail(
         today: change(previous, quote.price),
         quoted_at: kst_iso(quote.at).ok_or(error(IpcErrorKind::Bug))?,
         candles: chart,
-        holding: held
-            .iter()
-            .find(|holding| holding.instrument().symbol() == symbol)
-            .and_then(holding_view),
+        holding,
         news: Vec::new(),
     })
 }

@@ -37,6 +37,18 @@ const catalog = {
   quantity: { ko: "수량" as UiText },
   value: { ko: "평가 금액" as UiText },
   profit: { ko: "평가 손익" as UiText },
+  stopLine: { ko: "추적 손절선" as UiText },
+  stopGap: { ko: "현재가와 거리" as UiText },
+  stopNote: {
+    ko: "보유 뒤 가장 높았던 종가에서 최근 14일 평균 변동폭의 3배를 뺀 값이에요. 장 마감 종가가 이 아래로 내려가면 매도를 제안해요." as UiText,
+  },
+  stopBelow: {
+    ko: "지금 가격이 손절선 아래예요. 장 마감 종가로 다시 판정해요." as UiText,
+  },
+  stopBreached: {
+    ko: "마지막 장 마감 종가가 손절선 아래로 내려갔어요. 매도 판정 대상이에요." as UiText,
+  },
+  stopUnknown: { ko: "손절선을 아직 계산할 수 없어요" as UiText },
   thesisTitle: { ko: "논거 노트" as UiText },
   thesisLoading: { ko: "논거 노트를 불러오는 중이에요" as UiText },
   thesisEmpty: { ko: "아직 적힌 논거가 없어요" as UiText },

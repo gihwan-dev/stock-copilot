@@ -9,10 +9,12 @@ import {
   remoteLinuxCheckFrom,
   failureCode,
 } from "../remote-check.mjs";
+import { GATE_PARTS, LINUX_PARTS, PART_STEPS } from "../split-jobs.mjs";
 
 const sha = "a".repeat(40);
 const other = "b".repeat(40);
 const required = [
+  ...LINUX_PARTS,
   "linux",
   "macos",
   "diff-mutants-plan",
@@ -31,15 +33,7 @@ const run = {
   head_repository: { full_name: "gihwan-dev/stock-copilot" },
 };
 const stepMap = {
-  linux: [
-    "container visual regression",
-    "linux check",
-    "linux tests without network",
-    "linux coverage without network",
-  ],
-  "merge-gate-ts": ["branch checkout", "just check-gate-ts", "checked"],
-  "merge-gate-rust": ["branch checkout", "just check-gate-rust", "checked"],
-  "merge-gate": ["verdict"],
+  ...PART_STEPS,
   macos: ["just check"],
   "diff-mutants-plan": ["range", "diff mutants plan"],
   "diff-mutants-verdict": ["diff mutants aggregate"],
@@ -61,6 +55,13 @@ const check = (candidate = run, entries = jobs, target = sha) =>
   checkRun(target, candidate, entries);
 const replaceJob = (index, override) =>
   jobs.map((entry, position) => (position === index ? override : entry));
+const at = (name) => required.indexOf(name);
+const named = (name) => jobs[at(name)];
+const replaceNamed = (overrides) =>
+  jobs.map((entry) => overrides[entry.name] ?? entry);
+const without = (name) => jobs.filter((entry) => entry.name !== name);
+const linuxJobs = jobs.filter((entry) => entry.name.startsWith("linux"));
+const gateJobs = [...GATE_PARTS, "merge-gate"].map((name) => makeJob(name));
 
 test("같은 SHA의 push 실행에서 모든 필수 작업이 성공한 경우만 승인한다", () => {
   assert.equal(check(), true);
@@ -103,24 +104,25 @@ test("같은 SHA의 push 실행에서 모든 필수 작업이 성공한 경우�
 });
 
 test("필수 단계가 빠지거나 실패한 과거 실행은 성공 작업이어도 거부한다", () => {
-  const gateJob = makeJob("merge-gate-ts");
+  const gateRun = {
+    ...run,
+    head_branch: "merge/x",
+    path: ".github/workflows/merge-gate.yml",
+  };
+  const gateWorkflow = {
+    file: "merge-gate.yml",
+    jobs: [...GATE_PARTS, "merge-gate"],
+  };
+  assert.equal(checkRun(sha, gateRun, gateJobs, gateWorkflow), true);
   assert.equal(
     checkRun(
       sha,
-      {
-        ...run,
-        head_branch: "merge/x",
-        path: ".github/workflows/merge-gate.yml",
-      },
+      gateRun,
       [
-        { ...gateJob, steps: gateJob.steps.slice(0, 1) },
-        makeJob("merge-gate-rust"),
-        makeJob("merge-gate"),
+        { ...gateJobs[0], steps: gateJobs[0].steps.slice(0, 1) },
+        ...gateJobs.slice(1),
       ],
-      {
-        file: "merge-gate.yml",
-        jobs: ["merge-gate-ts", "merge-gate-rust", "merge-gate"],
-      },
+      gateWorkflow,
     ),
     false,
   );
@@ -132,9 +134,9 @@ test("필수 단계가 빠지거나 실패한 과거 실행은 성공 작업이�
   assert.equal(
     check(
       run,
-      replaceJob(2, {
-        ...jobs[2],
-        steps: jobs[2].steps.map((step) =>
+      replaceJob(at("diff-mutants-plan"), {
+        ...named("diff-mutants-plan"),
+        steps: named("diff-mutants-plan").steps.map((step) =>
           step.name === "diff mutants plan"
             ? { ...step, status: "in_progress" }
             : step,
@@ -146,9 +148,9 @@ test("필수 단계가 빠지거나 실패한 과거 실행은 성공 작업이�
   assert.equal(
     check(
       run,
-      replaceJob(3, {
-        ...jobs[3],
-        steps: jobs[3].steps.map((step) =>
+      replaceJob(at("diff-mutants-verdict"), {
+        ...named("diff-mutants-verdict"),
+        steps: named("diff-mutants-verdict").steps.map((step) =>
           step.name === "diff mutants aggregate"
             ? { ...step, conclusion: "skipped" }
             : step,
@@ -225,17 +227,13 @@ test("원격 조회는 같은 SHA의 최신 실행과 모든 필수 워크플로
     head_branch: "merge/x",
     path: ".github/workflows/merge-gate.yml",
   };
-  const gateJob = makeJob("merge-gate");
   const answers = {
     ci: { total_count: 1, workflow_runs: [run] },
     signatures: { total_count: 1, workflow_runs: [signatureRun] },
     gate: { total_count: 1, workflow_runs: [gateRun] },
     ciJobs: { total_count: jobs.length, jobs },
     signatureJobs: { total_count: 1, jobs: [signatureJob] },
-    gateJobs: {
-      total_count: 3,
-      jobs: [makeJob("merge-gate-ts"), makeJob("merge-gate-rust"), gateJob],
-    },
+    gateJobs: { total_count: gateJobs.length, jobs: gateJobs },
   };
   const read = async (path) => {
     if (path.includes("workflows/ci.yml/")) return answers.ci;
@@ -370,14 +368,15 @@ test("로컬 영수증은 신뢰된 서명과 동일한 내용에만 유효하�
 
 test("러너 미배정·취소·시간 초과는 통과가 아닌 재시도 대상으로 구분한다", async () => {
   const failedRun = { ...run, conclusion: "failure" };
+  const macosJob = named("macos");
   const unassigned = {
-    ...jobs[1],
+    ...macosJob,
     runner_id: 0,
     runner_name: "",
     steps: [],
     conclusion: "cancelled",
   };
-  const withUnassigned = replaceJob(1, unassigned);
+  const withUnassigned = replaceNamed({ macos: unassigned });
   assert.equal(checkRun(sha, failedRun, withUnassigned), false);
   assert.equal(
     failureCode(sha, failedRun, withUnassigned),
@@ -387,11 +386,13 @@ test("러너 미배정·취소·시간 초과는 통과가 아닌 재시도 대�
     failureCode(
       sha,
       failedRun,
-      replaceJob(1, {
-        ...jobs[1],
-        conclusion: "cancelled",
-        runner_id: 11,
-        runner_name: "hosted",
+      replaceNamed({
+        macos: {
+          ...macosJob,
+          conclusion: "cancelled",
+          runner_id: 11,
+          runner_name: "hosted",
+        },
       }),
     ),
     "RETRY_CANCELLED",
@@ -400,11 +401,13 @@ test("러너 미배정·취소·시간 초과는 통과가 아닌 재시도 대�
     failureCode(
       sha,
       failedRun,
-      replaceJob(1, {
-        ...jobs[1],
-        conclusion: "timed_out",
-        runner_id: 12,
-        runner_name: "hosted",
+      replaceNamed({
+        macos: {
+          ...macosJob,
+          conclusion: "timed_out",
+          runner_id: 12,
+          runner_name: "hosted",
+        },
       }),
     ),
     "RETRY_TIMED_OUT",
@@ -413,14 +416,20 @@ test("러너 미배정·취소·시간 초과는 통과가 아닌 재시도 대�
     failureCode(
       sha,
       failedRun,
-      replaceJob(1, {
-        ...jobs[1],
-        conclusion: "failure",
-        runner_id: 12,
-        runner_name: "hosted",
-        steps: [
-          { name: "just check", status: "completed", conclusion: "timed_out" },
-        ],
+      replaceNamed({
+        macos: {
+          ...macosJob,
+          conclusion: "failure",
+          runner_id: 12,
+          runner_name: "hosted",
+          steps: [
+            {
+              name: "just check",
+              status: "completed",
+              conclusion: "timed_out",
+            },
+          ],
+        },
       }),
     ),
     "RETRY_TIMED_OUT",
@@ -429,12 +438,14 @@ test("러너 미배정·취소·시간 초과는 통과가 아닌 재시도 대�
     failureCode(
       sha,
       { ...run, status: "queued", conclusion: null },
-      replaceJob(1, { ...unassigned, status: "queued", conclusion: null }),
+      replaceNamed({
+        macos: { ...unassigned, status: "queued", conclusion: null },
+      }),
     ),
     "PENDING",
   );
   const failingLinux = {
-    ...jobs[0],
+    ...named("linux-static"),
     conclusion: "failure",
     runner_id: 13,
     runner_name: "hosted",
@@ -443,7 +454,11 @@ test("러너 미배정·취소·시간 초과는 통과가 아닌 재시도 대�
     ],
   };
   assert.equal(
-    failureCode(sha, failedRun, [failingLinux, unassigned, jobs[2], jobs[3]]),
+    failureCode(
+      sha,
+      failedRun,
+      replaceNamed({ "linux-static": failingLinux, macos: unassigned }),
+    ),
     "CHECK_FAILED",
   );
   assert.equal(
@@ -462,8 +477,9 @@ test("러너 미배정·취소·시간 초과는 통과가 아닌 재시도 대�
 
 test("변이 시간 제한은 코드 실패와 분리하되 성공으로 인정하지 않는다", () => {
   const failedRun = { ...run, conclusion: "failure" };
+  const others = without("diff-mutants-verdict");
   const failedVerdict = {
-    ...jobs[3],
+    ...named("diff-mutants-verdict"),
     conclusion: "failure",
     steps: [
       {
@@ -498,14 +514,7 @@ test("변이 시간 제한은 코드 실패와 분리하되 성공으로 인정�
     "diff mutants shard",
     "diff mutants summary",
   ]);
-  const withTimeout = [
-    jobs[0],
-    jobs[1],
-    jobs[2],
-    failedVerdict,
-    timedOutShard,
-    passedShard,
-  ];
+  const withTimeout = [...others, failedVerdict, timedOutShard, passedShard];
   assert.equal(checkRun(sha, failedRun, withTimeout), false);
   assert.equal(
     failureCode(sha, failedRun, withTimeout),
@@ -528,9 +537,7 @@ test("변이 시간 제한은 코드 실패와 분리하되 성공으로 인정�
   };
   assert.equal(
     failureCode(sha, failedRun, [
-      jobs[0],
-      jobs[1],
-      jobs[2],
+      ...others,
       failedVerdict,
       codeFailedShard,
       passedShard,
@@ -538,20 +545,12 @@ test("변이 시간 제한은 코드 실패와 분리하되 성공으로 인정�
     "CHECK_FAILED",
   );
   assert.equal(
-    failureCode(sha, failedRun, [
-      jobs[0],
-      jobs[1],
-      jobs[2],
-      failedVerdict,
-      passedShard,
-    ]),
+    failureCode(sha, failedRun, [...others, failedVerdict, passedShard]),
     "CHECK_FAILED",
   );
   assert.equal(
     failureCode(sha, failedRun, [
-      jobs[0],
-      jobs[1],
-      jobs[2],
+      ...others,
       failedVerdict,
       {
         ...timedOutShard,
@@ -568,14 +567,15 @@ test("변이 시간 제한은 코드 실패와 분리하되 성공으로 인정�
 
 test("macOS가 대기·실패해도 Linux 작업만의 성공은 별도로 확인한다", async () => {
   const failedRun = { ...run, conclusion: "failure" };
+  const [first, ...rest] = linuxJobs;
   const macos = {
-    ...jobs[1],
+    ...named("macos"),
     runner_id: 0,
     runner_name: "",
     steps: [],
     conclusion: "cancelled",
   };
-  const entries = [jobs[0], macos];
+  const entries = [...linuxJobs, macos];
   assert.equal(checkRun(sha, failedRun, entries), false);
   assert.equal(checkLinuxRun(sha, failedRun, entries), true);
   assert.equal(
@@ -603,10 +603,14 @@ test("macOS가 대기·실패해도 Linux 작업만의 성공은 별도로 확�
     ),
     false,
   );
-  assert.equal(checkLinuxRun(sha, failedRun, [jobs[0], jobs[0], macos]), false);
+  assert.equal(
+    checkLinuxRun(sha, failedRun, [...linuxJobs, first, macos]),
+    false,
+  );
   assert.equal(
     checkLinuxRun(sha, failedRun, [
-      { ...jobs[0], status: "in_progress" },
+      { ...first, status: "in_progress" },
+      ...rest,
       macos,
     ]),
     false,
@@ -614,26 +618,32 @@ test("macOS가 대기·실패해도 Linux 작업만의 성공은 별도로 확�
   assert.equal(checkLinuxRun(sha, failedRun, null), false);
   assert.equal(
     checkLinuxRun(sha, failedRun, [
-      { ...jobs[0], conclusion: "failure" },
+      { ...first, conclusion: "failure" },
+      ...rest,
       macos,
     ]),
     false,
   );
   assert.equal(
     checkLinuxRun(sha, failedRun, [
-      { ...jobs[0], steps: jobs[0].steps.slice(1) },
+      { ...first, steps: first.steps.slice(1) },
+      ...rest,
       macos,
     ]),
     false,
   );
   assert.equal(
-    checkLinuxRun(sha, failedRun, [{ ...jobs[0], run_attempt: 1 }, macos]),
+    checkLinuxRun(sha, failedRun, [
+      { ...first, run_attempt: 1 },
+      ...rest,
+      macos,
+    ]),
     false,
   );
   const read = async (path) =>
     path.includes("workflows/ci.yml/")
       ? { total_count: 1, workflow_runs: [failedRun] }
-      : { total_count: 2, jobs: entries };
+      : { total_count: entries.length, jobs: entries };
   const linuxEvidence = await remoteLinuxCheckFrom(sha, read);
   assert.deepEqual(linuxEvidence, {
     scope: "linux",

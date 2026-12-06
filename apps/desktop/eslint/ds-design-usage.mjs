@@ -138,6 +138,13 @@ export const designUtilities = (tokens) => [
   ["scroll-content-y", "min-width", "0 !important"],
   ["scroll-content-y", "overflow-x", "clip"],
   ["scroll-flex", "min-height", "0"],
+  ["anchor-page-header", "anchor-name", "--page-header"],
+  ["top-below-header", "top", "var(--spacing-toolbar-height)"],
+  [
+    "top-below-header",
+    "top",
+    "anchor(--page-header bottom, var(--spacing-toolbar-height))",
+  ],
   ["scroll-flex", "min-width", "0"],
   ["wrap-slot", "min-width", "min(100%, var(--spacing-popover-min-width))"],
   ...iconUtilities,

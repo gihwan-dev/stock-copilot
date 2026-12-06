@@ -59,7 +59,11 @@ export const NewsSettingsSection = (): ReactElement => {
             unreachable={view.data.unreachable ?? []}
             save={saver.save}
           />
-          <KeysCard keys={view.data.keys} routes={view.data.routes} />
+          <KeysCard
+            keys={view.data.keys}
+            routes={view.data.routes}
+            checks={view.data.checks}
+          />
           <ContactCard
             contact={view.data.sec_contact}
             route={view.data.routes?.sec}

@@ -64,7 +64,40 @@ const catalog = {
     ko: "DART에 연결돼 공시를 DART에서 받고 있어요." as UiText,
   },
   "news.route.dart.failing": {
-    ko: "DART에 연결하지 못했어요. 키를 확인해 주세요. 그동안 KIND 공시로 받아요." as UiText,
+    ko: "최근 DART 공시 수집이 실패했어요. 그동안 KIND 공시로 받아요." as UiText,
+  },
+  "news.check.checking": { ko: "연결을 확인하는 중이에요." as UiText },
+  "news.check.unchecked": {
+    ko: "아직 연결을 확인하지 않았어요. 다시 확인을 눌러 주세요." as UiText,
+  },
+  "news.check.confirmed": {
+    ko: "연결 확인됨: 이 키로 응답을 받았어요." as UiText,
+  },
+  "news.check.key_rejected": {
+    ko: "연결 실패: 등록되지 않았거나 쓸 수 없는 키예요. 키를 다시 확인해 주세요." as UiText,
+  },
+  "news.check.quota_exceeded": {
+    ko: "연결 실패: 오늘 사용 한도를 넘었어요. 내일 다시 확인해 주세요." as UiText,
+  },
+  "news.check.rate_limited": {
+    ko: "연결 실패: 요청이 잠시 몰렸어요. 1분쯤 뒤에 다시 확인해 주세요." as UiText,
+  },
+  "news.check.ip_blocked": {
+    ko: "연결 실패: 이 컴퓨터의 IP에서는 쓸 수 없는 키예요. OpenDART에서 키의 허용 IP를 확인해 주세요." as UiText,
+  },
+  "news.check.account_action": {
+    ko: "연결 실패: OpenDART 계정에 조치가 필요해요. OpenDART에 로그인해 안내를 확인해 주세요." as UiText,
+  },
+  "news.check.unreachable": {
+    ko: "연결 실패: 서버에 닿지 못했어요. 인터넷 연결을 확인해 주세요." as UiText,
+  },
+  "news.check.service_trouble": {
+    ko: "연결 실패: 서버가 정상 응답을 주지 않았어요. 점검 중일 수 있어요." as UiText,
+  },
+  "news.check.lastChecked": { ko: "마지막 확인" as UiText },
+  "news.recheck": { ko: "다시 확인" as UiText },
+  "news.checkFailed": {
+    ko: "연결 확인을 요청하지 못했어요. 다시 시도해 주세요." as UiText,
   },
   "news.route.sec.unset": {
     ko: "연락처가 없어서 미국 공시는 받지 않아요." as UiText,

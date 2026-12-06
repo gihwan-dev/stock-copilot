@@ -8,6 +8,7 @@ mod endpoint;
 mod google_news;
 mod headers;
 mod http;
+mod key_check;
 mod kind_disclosures;
 mod news_rss;
 mod public_ip;
@@ -59,6 +60,7 @@ pub use http::{
     SourcePayload, classify_transport, http_error_to_information, http_status_to_error,
     outcome_to_attempt,
 };
+pub use key_check::{check_dart_key, check_fred_key};
 pub use kind_disclosures::{
     CorpCodeCandidate, CorpCodeResolution, CorpNameCodeResolver, DartFallbackCoverage,
     DartRssClient, DomesticDisclosureBatch, DomesticDisclosureCollector, DomesticDisclosureRoute,
