@@ -24,6 +24,7 @@ import {
   parseJobPages,
 } from "../diff-mutants-aggregate.mjs";
 import { checkRun, failureCode, remoteCheckFrom } from "../remote-check.mjs";
+import { GATE_PARTS, LINUX_PARTS, PART_STEPS } from "../split-jobs.mjs";
 import { mkdtempSync } from "../test-temp.mjs";
 import { installActionSpec, readTools } from "../tools.mjs";
 import {
@@ -70,6 +71,7 @@ const makeJob = (name, steps, overrides = {}) => ({
   })),
   ...overrides,
 });
+const linuxParts = LINUX_PARTS.map((name) => makeJob(name, PART_STEPS[name]));
 
 test("H-63 계획은 플랫폼 중립 크레이트를 Linux로, 제외 크레이트를 macOS로 나누고 조각 상한 8을 지킨다", () => {
   assert.equal(MUTANTS_PER_SHARD, 20);
@@ -589,15 +591,11 @@ test("H-63 워크플로 정책은 macOS 동시 실행 상한 2·2슬롯 대기�
     head_repository: { full_name: "gihwan-dev/stock-copilot" },
   };
   const baseJobs = [
-    makeJob("linux", [
-      "container visual regression",
-      "linux check",
-      "linux tests without network",
-      "linux coverage without network",
-    ]),
+    makeJob("linux", ["verdict"]),
     makeJob("macos-branch", ["branch checkout", "just check"]),
     makeJob("diff-mutants-plan", ["range", "diff mutants plan"]),
     makeJob("diff-mutants-verdict", ["diff mutants aggregate"]),
+    ...linuxParts,
   ];
   const badShard = makeJob(
     "diff-mutants-linux (0/2)",
@@ -608,6 +606,7 @@ test("H-63 워크플로 정책은 macOS 동시 실행 상한 2·2슬롯 대기�
   assert.equal(
     failureCode(HEAD, { ...run, conclusion: "failure" }, [
       ...baseJobs.slice(0, 3),
+      ...baseJobs.slice(4),
       { ...baseJobs[3], conclusion: "failure" },
       badShard,
     ]),
@@ -767,15 +766,11 @@ test("H-63 건너뛴 매트릭스 플랫폼 작업 응답을 실제 GitHub Actio
     head_repository: { full_name: "gihwan-dev/stock-copilot" },
   };
   const baseJobs = [
-    makeJob("linux", [
-      "container visual regression",
-      "linux check",
-      "linux tests without network",
-      "linux coverage without network",
-    ]),
+    makeJob("linux", ["verdict"]),
     makeJob("macos-branch", ["branch checkout", "just check"]),
     planJob,
     makeJob("diff-mutants-verdict", ["diff mutants aggregate"]),
+    ...linuxParts,
   ];
   assert.equal(
     checkRun(HEAD, run, [...baseJobs, linuxShard0, linuxShard1, skippedMacos]),
@@ -841,6 +836,7 @@ test("H-63 건너뛴 매트릭스 플랫폼 작업 응답을 실제 GitHub Actio
   assert.equal(
     failureCode(HEAD, { ...run, conclusion: "failure" }, [
       baseJobs[0],
+      ...linuxParts,
       baseJobs[1],
       failedPlan,
       failedVerdict,
@@ -852,6 +848,7 @@ test("H-63 건너뛴 매트릭스 플랫폼 작업 응답을 실제 GitHub Actio
   assert.equal(
     failureCode(HEAD, { ...run, conclusion: "failure" }, [
       baseJobs[0],
+      ...linuxParts,
       baseJobs[1],
       failedPlan,
       failedVerdict,
@@ -864,6 +861,7 @@ test("H-63 건너뛴 매트릭스 플랫폼 작업 응답을 실제 GitHub Actio
   assert.equal(
     failureCode(HEAD, { ...run, conclusion: "cancelled" }, [
       baseJobs[0],
+      ...linuxParts,
       baseJobs[1],
       {
         ...planJob,
@@ -885,6 +883,7 @@ test("H-63 건너뛴 매트릭스 플랫폼 작업 응답을 실제 GitHub Actio
   assert.equal(
     failureCode(HEAD, { ...run, conclusion: "failure" }, [
       baseJobs[0],
+      ...linuxParts,
       {
         ...baseJobs[1],
         conclusion: "timed_out",
@@ -1153,28 +1152,11 @@ test("H-63 정책은 ci.yml 푸시 트리거를 master·merge/**로 고정하고
     id: 103,
     path: ".github/workflows/merge-gate.yml",
   };
-  const gateJobs = [
-    makeJob("merge-gate-ts", [
-      "scope",
-      "branch checkout",
-      "just check-gate-ts",
-      "checked",
-    ]),
-    makeJob("merge-gate-rust", [
-      "scope",
-      "branch checkout",
-      "just check-gate-rust",
-      "checked",
-    ]),
-    makeJob("merge-gate", ["verdict"]),
-  ];
+  const gateJobs = [...GATE_PARTS, "merge-gate"].map((name) =>
+    makeJob(name, PART_STEPS[name]),
+  );
   const mergeJobs = [
-    makeJob("linux", [
-      "container visual regression",
-      "linux check",
-      "linux tests without network",
-      "linux coverage without network",
-    ]),
+    makeJob("linux", ["verdict"]),
     makeJob("diff-mutants-plan", ["range", "diff mutants plan"]),
     makeJob("diff-mutants-linux (0/1)", [
       "diff mutants shard",
@@ -1189,6 +1171,7 @@ test("H-63 정책은 ci.yml 푸시 트리거를 master·merge/**로 고정하고
       steps: [],
     },
     makeJob("diff-mutants-verdict", ["diff mutants aggregate"]),
+    ...linuxParts,
   ];
   const sigJobs = [
     makeJob("signatures", ["signatures from the base checkout"]),

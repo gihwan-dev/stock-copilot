@@ -8,18 +8,24 @@ import {
   isWritable,
   parseAllowlist,
 } from "../../.claude/hooks/lib/allowlist.mjs";
+import { GATE_PARTS, LINUX_PARTS, PART_STEPS } from "./split-jobs.mjs";
 
 export const REPOSITORY = "gihwan-dev/stock-copilot";
 export const COMMIT = /^[0-9a-f]{40}$/u;
 export const WORKFLOWS = [
   {
     file: "ci.yml",
-    jobs: ["linux", "diff-mutants-plan", "diff-mutants-verdict"],
+    jobs: [
+      ...LINUX_PARTS,
+      "linux",
+      "diff-mutants-plan",
+      "diff-mutants-verdict",
+    ],
   },
   { file: "signatures.yml", jobs: ["signatures"] },
   {
     file: "merge-gate.yml",
-    jobs: ["merge-gate-ts", "merge-gate-rust", "merge-gate"],
+    jobs: [...GATE_PARTS, "merge-gate"],
   },
 ];
 
@@ -115,16 +121,8 @@ const masterAt = (root) => {
   return master;
 };
 const REQUIRED_STEPS = {
-  linux: [
-    "container visual regression",
-    "linux check",
-    "linux tests without network",
-    "linux coverage without network",
-  ],
+  ...PART_STEPS,
   macos: ["just check"],
-  "merge-gate-ts": ["branch checkout", "just check-gate-ts", "checked"],
-  "merge-gate-rust": ["branch checkout", "just check-gate-rust", "checked"],
-  "merge-gate": ["verdict"],
   "diff-mutants-plan": ["range", "diff mutants plan"],
   "diff-mutants-verdict": ["diff mutants aggregate"],
   signatures: ["signatures from the base checkout"],
@@ -316,7 +314,9 @@ export const checkLinuxRun = (sha, run, jobs) => {
     !Array.isArray(jobs)
   )
     return false;
-  return completeJob(sha, run, jobs, "linux");
+  return [...LINUX_PARTS, "linux"].every((name) =>
+    completeJob(sha, run, jobs, name),
+  );
 };
 
 export const failureCode = (sha, run, jobs, workflow = WORKFLOWS[0]) => {

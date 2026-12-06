@@ -44,6 +44,11 @@ export const setOptionalKey = (
     settleWithSchema(outcome, newsSettingsSchema),
   );
 
+export const checkOptionalKey = (key: OptionalKey): Reply<NewsSettings> =>
+  settleCall(commands.checkOptionalKey({ key }), (outcome) =>
+    settleWithSchema(outcome, newsSettingsSchema),
+  );
+
 export const setSecContact = (
   contact: ContactText | null,
 ): Reply<NewsSettings> =>

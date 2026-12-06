@@ -315,6 +315,18 @@
   min-height: 0;
 }
 
+@utility anchor-page-header {
+  anchor-name: --page-header;
+}
+
+@utility top-below-header {
+  top: var(--spacing-toolbar-height);
+}
+
+@utility top-below-header {
+  top: anchor(--page-header bottom, var(--spacing-toolbar-height));
+}
+
 @utility scroll-flex {
   min-width: 0;
 }

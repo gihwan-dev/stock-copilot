@@ -38,11 +38,11 @@
           }
         },
         {
-          "name": "save",
-          "uses": "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+          "name": "nested",
+          "uses": "actions/checkout/nested@3d3c42e5aac5ba805825da76410c181273ba90b1",
           "with": {
-            "path": "target",
-            "key": "x"
+            "fetch-depth": 1,
+            "persist-credentials": false
           }
         }
       ]
