@@ -103,8 +103,28 @@ export const allPages = (readPage) => {
 const cacheListing = (repository, query) =>
   allPages((page) => cachePage(repository, query, page));
 
-export const guardProblem = (ref, listing) => {
+export const MERGE_REF_PREFIX = "refs/heads/merge/";
+
+const COMMIT = /^[0-9a-f]{40}$/u;
+
+export const SHA_PREFIX_LENGTH = 12;
+
+export const refProblem = (ref, sha) => {
   if (!filled(ref)) return "현재 ref를 알 수 없다";
+  if (ref === TRUSTED_REF) return undefined;
+  if (!filled(sha) || !COMMIT.test(sha)) return "현재 커밋 SHA를 알 수 없다";
+  const name = ref.startsWith(MERGE_REF_PREFIX)
+    ? ref.slice(MERGE_REF_PREFIX.length)
+    : "";
+  const suffix = `-${sha.slice(0, SHA_PREFIX_LENGTH)}`;
+  return name.length > suffix.length && name.endsWith(suffix)
+    ? undefined
+    : `${ref}는 master도 아니고 이름이 "${suffix}"(커밋 SHA 앞 ${SHA_PREFIX_LENGTH}자)로 끝나는 merge/** 브랜치도 아니다`;
+};
+
+export const guardProblem = (ref, sha, listing) => {
+  const problem = refProblem(ref, sha);
+  if (problem !== undefined) return problem;
   if (ref === TRUSTED_REF) return undefined;
   const entries = Array.isArray(listing?.actions_caches)
     ? listing.actions_caches
@@ -113,14 +133,16 @@ export const guardProblem = (ref, listing) => {
   const own = entries.filter((entry) => entry?.ref === ref);
   return own.length === 0
     ? undefined
-    : `현재 ref ${ref}에 캐시 ${own.length}개가 있다. master 밖에는 저장 단계가 없으므로 복원하지 않는다`;
+    : `현재 ref ${ref}에 캐시 ${own.length}개가 있다. master 밖에는 저장 단계가 없다`;
 };
 
 export const guard = (environment, listing = cacheListing) => {
   const ref = environment.GITHUB_REF;
+  const sha = environment.GITHUB_SHA;
   const problem = guardProblem(
     ref,
-    filled(ref) && ref !== TRUSTED_REF
+    sha,
+    refProblem(ref, sha) === undefined && ref !== TRUSTED_REF
       ? listing(environment.GITHUB_REPOSITORY ?? "", `ref=${ref}`)
       : undefined,
   );
@@ -129,8 +151,8 @@ export const guard = (environment, listing = cacheListing) => {
     appendFileSync(environment.GITHUB_OUTPUT, `allowed=${allowed}\n`);
   process.stdout.write(
     problem === undefined
-      ? "build-cache: 현재 ref에 master 밖 캐시가 없다. 복원한다\n"
-      : `build-cache: ${problem}\n`,
+      ? "build-cache: 현재 ref에서 빌드 캐시를 복원한다\n"
+      : `build-cache: ${problem}. 빌드 캐시를 복원하지 않고 캐시 없이 돈다\n`,
   );
   return 0;
 };
@@ -287,7 +309,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         : mode === "prune" && rest.length === 0
           ? prune(repoRoot)
           : (process.stderr.write(
-              "사용법: node harness/ci/build-cache.mjs guard|restore|prune (guard는 GITHUB_REF·GITHUB_OUTPUT, restore는 CACHE_KEY, 둘 다 GH_TOKEN·GITHUB_REPOSITORY 환경 변수)\n",
+              "사용법: node harness/ci/build-cache.mjs guard|restore|prune (guard는 GITHUB_REF·GITHUB_SHA·GITHUB_OUTPUT, restore는 CACHE_KEY, 둘 다 GH_TOKEN·GITHUB_REPOSITORY 환경 변수)\n",
             ),
             2);
 }

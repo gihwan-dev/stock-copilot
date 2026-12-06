@@ -328,6 +328,12 @@
       "rules": ["cache:build"]
     },
     {
+      "name": "cache-guard-env-override",
+      "path": ".github/workflows/ci.yml",
+      "example": "harness/ci/workflow-policy/examples/cache-guard-env-override.workflow",
+      "rules": ["cache:build"]
+    },
+    {
       "name": "cache-restore-condition-mismatch",
       "path": ".github/workflows/ci.yml",
       "example": "harness/ci/workflow-policy/examples/cache-restore-condition-mismatch.workflow",

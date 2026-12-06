@@ -58,6 +58,7 @@ const restoreTrusted = (steps, index) => {
   const condition = guardedCondition(guard);
   return (
     guard?.run === CACHE_GUARD_STEP &&
+    Object.keys(guard.env ?? {}).every((name) => name === "GH_TOKEN") &&
     condition !== undefined &&
     restore.if === condition &&
     times?.run === CACHE_TRUST_STEP &&

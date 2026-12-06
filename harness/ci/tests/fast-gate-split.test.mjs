@@ -612,6 +612,14 @@ test("캐시 키의 커밋과 바뀐 경로로 옛 시각을 줄 파일과 폴�
   assert.equal(commitFromKey(`macos-${lock}-${"a".repeat(39)}`), undefined);
   assert.equal(commitFromKey(`macos-${lock}-${"A".repeat(40)}`), undefined);
   assert.equal(commitFromKey(`macos-${lock}-`), undefined);
+  assert.equal(
+    commitFromKey(`evil-macos-${lock}-${"a".repeat(40)}`),
+    undefined,
+  );
+  assert.equal(
+    commitFromKey(`x/linux-test-${lock}-${"a".repeat(40)}`),
+    undefined,
+  );
   assert.equal(commitFromKey(undefined), undefined);
   assert.deepEqual(
     agedPaths(
@@ -666,45 +674,79 @@ test("형식이 틀린 키는 목록을 보지 않고 복원한 캐시를 버리
   for (const path of CACHE_PATHS) assert.ok(existsSync(full(path)), path);
 });
 
-test("복원 전 확인은 master가 아닌 ref에 캐시가 하나라도 있거나 목록을 못 읽으면 막는다", () => {
-  const pr = "refs/pull/1/merge";
-  assert.equal(guardProblem(TRUSTED_REF, undefined), undefined);
-  assert.equal(guardProblem(pr, { actions_caches: [] }), undefined);
+test("복원 전 확인은 master와 이름이 커밋 SHA 앞 12자로 끝나는 merge/** 브랜치에서만 복원을 허용한다", () => {
+  const sha = "0123456789ab".padEnd(40, "c");
+  const bound = "refs/heads/merge/train-1-0123456789ab";
+  const empty = { actions_caches: [] };
+  assert.equal(guardProblem(TRUSTED_REF, undefined, undefined), undefined);
+  assert.equal(guardProblem(TRUSTED_REF, sha, undefined), undefined);
+  assert.equal(guardProblem(bound, sha, empty), undefined);
   assert.equal(
-    guardProblem(pr, { actions_caches: [{ ref: TRUSTED_REF }] }),
+    guardProblem(bound, sha, { actions_caches: [{ ref: TRUSTED_REF }] }),
     undefined,
   );
-  assert.ok(guardProblem(pr, { actions_caches: [{ ref: pr }] }));
-  assert.ok(guardProblem(pr, undefined));
-  assert.ok(guardProblem(pr, {}));
-  assert.ok(guardProblem("", { actions_caches: [] }));
-  assert.ok(guardProblem(undefined, { actions_caches: [] }));
+  for (const ref of [
+    "refs/pull/1/merge",
+    "refs/heads/merge/train-1",
+    "refs/heads/merge/approve-H-99",
+    "refs/heads/merge/train-1-0123456789aa",
+    "refs/heads/merge/train-1-0123456789a",
+    "refs/heads/merge/-0123456789ab",
+    "refs/heads/merge/0123456789ab",
+    "refs/heads/feature-0123456789ab",
+    "refs/heads/merge/x-0123456789ab/y",
+    "refs/tags/merge/train-1-0123456789ab",
+    "",
+    undefined,
+  ])
+    assert.ok(guardProblem(ref, sha, empty), String(ref));
+  for (const value of [undefined, "", "0123456789ab", sha.toUpperCase()])
+    assert.ok(guardProblem(bound, value, empty), String(value));
+  assert.ok(guardProblem(bound, sha, { actions_caches: [{ ref: bound }] }));
+  assert.ok(guardProblem(bound, sha, undefined));
+  assert.ok(guardProblem(bound, sha, {}));
   const { scratch } = cacheFixture();
-  const run = (ref, listing) => {
+  const run = (ref, listing, commit = sha) => {
     const output = join(scratch, `output-${Math.random()}`);
     const asked = [];
-    guard(
-      { GITHUB_REF: ref, GITHUB_REPOSITORY: "o/r", GITHUB_OUTPUT: output },
-      (...args) => {
-        asked.push(args);
-        return listing;
-      },
-    );
-    return { written: readFileSync(output, "utf8"), asked };
+    const printed = [];
+    const write = process.stdout.write;
+    process.stdout.write = (text) => printed.push(String(text));
+    try {
+      guard(
+        {
+          GITHUB_REF: ref,
+          GITHUB_SHA: commit,
+          GITHUB_REPOSITORY: "o/r",
+          GITHUB_OUTPUT: output,
+        },
+        (...args) => {
+          asked.push(args);
+          return listing;
+        },
+      );
+    } finally {
+      process.stdout.write = write;
+    }
+    return { written: readFileSync(output, "utf8"), asked, printed };
   };
-  assert.deepEqual(run(pr, { actions_caches: [] }), {
-    written: "allowed=yes\n",
-    asked: [["o/r", `ref=${pr}`]],
-  });
+  const allowed = run(bound, empty);
+  assert.deepEqual(
+    [allowed.written, allowed.asked],
+    ["allowed=yes\n", [["o/r", `ref=${bound}`]]],
+  );
   assert.equal(
-    run(pr, { actions_caches: [{ ref: pr, key: "x" }] }).written,
+    run(bound, { actions_caches: [{ ref: bound, key: "x" }] }).written,
     "allowed=no\n",
   );
-  assert.equal(run(pr, undefined).written, "allowed=no\n");
-  assert.deepEqual(run(TRUSTED_REF, undefined), {
-    written: "allowed=yes\n",
-    asked: [],
-  });
+  assert.equal(run(bound, undefined).written, "allowed=no\n");
+  for (const ref of ["refs/pull/1/merge", "refs/heads/merge/train-1"]) {
+    const refused = run(ref, empty);
+    assert.deepEqual([refused.written, refused.asked], ["allowed=no\n", []]);
+    assert.match(refused.printed.join(""), /캐시 없이 돈다/u);
+  }
+  const trusted = run(TRUSTED_REF, undefined);
+  assert.deepEqual([trusted.written, trusted.asked], ["allowed=yes\n", []]);
 });
 
 test("캐시 목록은 마지막 쪽까지 모두 읽고 한 쪽이라도 못 읽으면 읽지 못한 것으로 본다", () => {
