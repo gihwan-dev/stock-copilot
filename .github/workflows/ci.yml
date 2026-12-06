@@ -1044,6 +1044,331 @@
         }
       ]
     },
+    "pr-static": {
+      "if": "github.event_name == 'pull_request'",
+      "runs-on": "ubuntu-24.04-arm",
+      "timeout-minutes": 60,
+      "steps": [
+        {
+          "name": "checkout",
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "fetch-depth": 0,
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "node",
+          "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+          "with": {
+            "node-version-file": ".node-version"
+          }
+        },
+        {
+          "name": "pnpm",
+          "run": "node harness/ci/tools.mjs pnpm"
+        },
+        {
+          "name": "tools",
+          "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+          "with": {
+            "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
+          }
+        },
+        {
+          "name": "lefthook",
+          "run": "node harness/ci/tools.mjs lefthook"
+        },
+        {
+          "name": "hooks",
+          "run": "lefthook install"
+        },
+        {
+          "name": "range",
+          "id": "range",
+          "run": "node harness/ci/ci-range.mjs base",
+          "env": {
+            "EVENT_NAME": "${{ github.event_name }}",
+            "REF": "${{ github.ref }}",
+            "BEFORE": "${{ github.event.before }}",
+            "SHA": "${{ github.sha }}",
+            "PR_BASE": "${{ github.event.pull_request.base.sha }}",
+            "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
+          }
+        },
+        {
+          "name": "branch checkout",
+          "run": "node harness/ci/branch-checkout.mjs"
+        },
+        {
+          "name": "just check-gate static",
+          "run": "just base=\"$BASE\" check-gate static",
+          "env": {
+            "BASE": "${{ steps.range.outputs.base }}"
+          }
+        }
+      ]
+    },
+    "pr-app-linux-1": {
+      "if": "github.event_name == 'pull_request'",
+      "runs-on": "ubuntu-24.04-arm",
+      "timeout-minutes": 60,
+      "steps": [
+        {
+          "name": "checkout",
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "fetch-depth": 0,
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "node",
+          "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+          "with": {
+            "node-version-file": ".node-version"
+          }
+        },
+        {
+          "name": "pnpm",
+          "run": "node harness/ci/tools.mjs pnpm"
+        },
+        {
+          "name": "tools",
+          "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+          "with": {
+            "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
+          }
+        },
+        {
+          "name": "lefthook",
+          "run": "node harness/ci/tools.mjs lefthook"
+        },
+        {
+          "name": "hooks",
+          "run": "lefthook install"
+        },
+        {
+          "name": "range",
+          "id": "range",
+          "run": "node harness/ci/ci-range.mjs base",
+          "env": {
+            "EVENT_NAME": "${{ github.event_name }}",
+            "REF": "${{ github.ref }}",
+            "BEFORE": "${{ github.event.before }}",
+            "SHA": "${{ github.sha }}",
+            "PR_BASE": "${{ github.event.pull_request.base.sha }}",
+            "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
+          }
+        },
+        {
+          "name": "branch checkout",
+          "run": "node harness/ci/branch-checkout.mjs"
+        },
+        {
+          "name": "just check-gate app-linux",
+          "run": "just base=\"$BASE\" check-gate app-linux 1/4",
+          "env": {
+            "BASE": "${{ steps.range.outputs.base }}"
+          }
+        }
+      ]
+    },
+    "pr-app-linux-2": {
+      "if": "github.event_name == 'pull_request'",
+      "runs-on": "ubuntu-24.04-arm",
+      "timeout-minutes": 60,
+      "steps": [
+        {
+          "name": "checkout",
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "fetch-depth": 0,
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "node",
+          "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+          "with": {
+            "node-version-file": ".node-version"
+          }
+        },
+        {
+          "name": "pnpm",
+          "run": "node harness/ci/tools.mjs pnpm"
+        },
+        {
+          "name": "tools",
+          "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+          "with": {
+            "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
+          }
+        },
+        {
+          "name": "lefthook",
+          "run": "node harness/ci/tools.mjs lefthook"
+        },
+        {
+          "name": "hooks",
+          "run": "lefthook install"
+        },
+        {
+          "name": "range",
+          "id": "range",
+          "run": "node harness/ci/ci-range.mjs base",
+          "env": {
+            "EVENT_NAME": "${{ github.event_name }}",
+            "REF": "${{ github.ref }}",
+            "BEFORE": "${{ github.event.before }}",
+            "SHA": "${{ github.sha }}",
+            "PR_BASE": "${{ github.event.pull_request.base.sha }}",
+            "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
+          }
+        },
+        {
+          "name": "branch checkout",
+          "run": "node harness/ci/branch-checkout.mjs"
+        },
+        {
+          "name": "just check-gate app-linux",
+          "run": "just base=\"$BASE\" check-gate app-linux 2/4",
+          "env": {
+            "BASE": "${{ steps.range.outputs.base }}"
+          }
+        }
+      ]
+    },
+    "pr-app-linux-3": {
+      "if": "github.event_name == 'pull_request'",
+      "runs-on": "ubuntu-24.04-arm",
+      "timeout-minutes": 60,
+      "steps": [
+        {
+          "name": "checkout",
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "fetch-depth": 0,
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "node",
+          "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+          "with": {
+            "node-version-file": ".node-version"
+          }
+        },
+        {
+          "name": "pnpm",
+          "run": "node harness/ci/tools.mjs pnpm"
+        },
+        {
+          "name": "tools",
+          "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+          "with": {
+            "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
+          }
+        },
+        {
+          "name": "lefthook",
+          "run": "node harness/ci/tools.mjs lefthook"
+        },
+        {
+          "name": "hooks",
+          "run": "lefthook install"
+        },
+        {
+          "name": "range",
+          "id": "range",
+          "run": "node harness/ci/ci-range.mjs base",
+          "env": {
+            "EVENT_NAME": "${{ github.event_name }}",
+            "REF": "${{ github.ref }}",
+            "BEFORE": "${{ github.event.before }}",
+            "SHA": "${{ github.sha }}",
+            "PR_BASE": "${{ github.event.pull_request.base.sha }}",
+            "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
+          }
+        },
+        {
+          "name": "branch checkout",
+          "run": "node harness/ci/branch-checkout.mjs"
+        },
+        {
+          "name": "just check-gate app-linux",
+          "run": "just base=\"$BASE\" check-gate app-linux 3/4",
+          "env": {
+            "BASE": "${{ steps.range.outputs.base }}"
+          }
+        }
+      ]
+    },
+    "pr-app-linux-4": {
+      "if": "github.event_name == 'pull_request'",
+      "runs-on": "ubuntu-24.04-arm",
+      "timeout-minutes": 60,
+      "steps": [
+        {
+          "name": "checkout",
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "fetch-depth": 0,
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "node",
+          "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+          "with": {
+            "node-version-file": ".node-version"
+          }
+        },
+        {
+          "name": "pnpm",
+          "run": "node harness/ci/tools.mjs pnpm"
+        },
+        {
+          "name": "tools",
+          "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+          "with": {
+            "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
+          }
+        },
+        {
+          "name": "lefthook",
+          "run": "node harness/ci/tools.mjs lefthook"
+        },
+        {
+          "name": "hooks",
+          "run": "lefthook install"
+        },
+        {
+          "name": "range",
+          "id": "range",
+          "run": "node harness/ci/ci-range.mjs base",
+          "env": {
+            "EVENT_NAME": "${{ github.event_name }}",
+            "REF": "${{ github.ref }}",
+            "BEFORE": "${{ github.event.before }}",
+            "SHA": "${{ github.sha }}",
+            "PR_BASE": "${{ github.event.pull_request.base.sha }}",
+            "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
+          }
+        },
+        {
+          "name": "branch checkout",
+          "run": "node harness/ci/branch-checkout.mjs"
+        },
+        {
+          "name": "just check-gate app-linux",
+          "run": "just base=\"$BASE\" check-gate app-linux 4/4",
+          "env": {
+            "BASE": "${{ steps.range.outputs.base }}"
+          }
+        }
+      ]
+    },
     "macos": {
       "if": "github.event_name == 'push' && github.ref == 'refs/heads/master'",
       "runs-on": "macos-15",

@@ -415,6 +415,7 @@ const jobFindings = (path, name, job, jobs, policy, toolSpec) => {
       : [finding("needs", name)]),
     ...(job.if === undefined ||
     policy.conditions.includes(job.if) ||
+    job.if === policy.jobConditions?.[`${path}#${name}`] ||
     (job.if === "always()" && aggregateFor(path, name) !== undefined)
       ? []
       : [finding("condition", name)]),
