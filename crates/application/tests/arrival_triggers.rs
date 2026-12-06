@@ -178,10 +178,10 @@ mod tests {
         assert_eq!(
             outcomes
                 .iter()
-                .filter(|outcome| matches!(
-                    outcome,
-                    WakeTriggerOutcome::DisclosureNotWaking(DisclosureAction::CollectOnly)
-                ))
+                .filter(|outcome| {
+                    **outcome
+                        == WakeTriggerOutcome::DisclosureNotWaking(DisclosureAction::CollectOnly)
+                })
                 .count(),
             2
         );
@@ -253,10 +253,10 @@ mod tests {
             thresholds: thresholds(5, 2),
         };
         let outcomes = block_on(strict.news(&recent, at(10_000))).expect("기록");
-        assert!(matches!(
-            outcomes.as_slice(),
-            [WakeTriggerOutcome::Recorded(WakeTrigger::NewsBurst(found), _)] if *found == id("held")
-        ));
+        let [WakeTriggerOutcome::Recorded(trigger, _report)] = outcomes.as_slice() else {
+            panic!("뉴스 급증 기록");
+        };
+        assert_eq!(*trigger, WakeTrigger::NewsBurst(id("held")));
         assert_eq!(
             events.read().expect("잠금").as_slice(),
             &[DomainEvent::NewsActivityIncreased(id("held"))]
@@ -301,23 +301,20 @@ mod tests {
             thresholds(3, 5),
         ))
         .expect("기록");
-        assert!(matches!(
-            outcome,
-            WakeTriggerOutcome::Recorded(WakeTrigger::PriceMove(_), _)
-        ));
+        let WakeTriggerOutcome::Recorded(trigger, _report) = outcome else {
+            panic!("가격 급변 기록");
+        };
+        assert_eq!(trigger, WakeTrigger::PriceMove(id("held")));
         let falling = DailyMove {
             previous_close: price("10000"),
             current: price("9690"),
         };
-        assert!(matches!(
-            block_on(triggers.price_move_with(
-                &id("other"),
-                HoldingStatus::Held,
-                falling,
-                thresholds(3, 5)
-            )),
-            Ok(WakeTriggerOutcome::Recorded(WakeTrigger::PriceMove(_), _))
-        ));
+        let Ok(WakeTriggerOutcome::Recorded(fallen, _fallen_report)) = block_on(
+            triggers.price_move_with(&id("other"), HoldingStatus::Held, falling, thresholds(3, 5)),
+        ) else {
+            panic!("하락 기록");
+        };
+        assert_eq!(fallen, WakeTrigger::PriceMove(id("other")));
         assert_eq!(
             events.read().expect("잠금").as_slice(),
             &[

@@ -140,5 +140,5 @@ fn linking_without_a_log_records_nothing_extra() {
     ))
     .expect("기록");
     assert_eq!(times.linked(), 1);
-    assert!(log.arrivals().is_empty());
+    assert_eq!(log.arrivals(), Vec::new());
 }

@@ -174,15 +174,38 @@ fn bus(
     builder.build()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Seen {
+    Recorded,
+    Already,
+    NotWaking,
+    Quiet,
+}
+
+fn seen(outcomes: &[WakeTriggerOutcome]) -> Vec<Seen> {
+    outcomes
+        .iter()
+        .map(|outcome| match outcome {
+            WakeTriggerOutcome::Recorded(..) => Seen::Recorded,
+            WakeTriggerOutcome::AlreadyRecorded => Seen::Already,
+            WakeTriggerOutcome::DisclosureNotWaking(_) => Seen::NotWaking,
+            WakeTriggerOutcome::NotTriggered(_) => Seen::Quiet,
+        })
+        .collect()
+}
+
+fn key(raw: &str) -> DisclosureKey {
+    DisclosureKey::from_receipt(receipt(raw))
+}
+
 #[test]
 fn arrival_log_keeps_every_linked_arrival_in_order() {
     let log = ArrivalLog::default();
-    assert!(log.arrivals().is_empty());
+    assert_eq!(log.arrivals(), Vec::new());
     log.record(news("a"));
     log.record(disclosure("20261207000001", "매매거래정지"));
-    let kept = log.arrivals();
     assert_eq!(
-        kept,
+        log.arrivals(),
         vec![news("a"), disclosure("20261207000001", "매매거래정지")]
     );
 }
@@ -191,17 +214,15 @@ fn arrival_log_keeps_every_linked_arrival_in_order() {
 fn unknown_disclosures_are_not_urgent() {
     let repositories = Arc::new(SqliteRepositories::new(SharedDatabase::new()));
     assert_eq!(
-        StoredTriggerUrgency(repositories)
-            .urgency(&DisclosureKey::from_receipt(receipt("20261207000009"))),
+        StoredTriggerUrgency(repositories).urgency(&key("20261207000009")),
         DisclosureUrgency::NonUrgent
     );
 }
 
 #[test]
-fn held_disclosures_notify_only_when_urgent_and_news_follow_saved_criteria() {
+fn held_disclosures_wake_and_only_urgent_ones_notify() {
     tauri::async_runtime::block_on(async {
-        let opened = opened("arrivals").await;
-        save_thresholds(&opened.repositories, 5, 2).await;
+        let opened = opened("disclosures").await;
         let dispatched = Arc::new(Dispatched::default());
         let published = Arc::new(Published::default());
         let events = bus(&opened.repositories, &dispatched, &published);
@@ -213,47 +234,30 @@ fn held_disclosures_notify_only_when_urgent_and_news_follow_saved_criteria() {
         };
         let hub = WakeTriggerHub::default();
         let held = BTreeSet::from([id("005930")]);
+        let arrivals = [
+            disclosure("20261207000001", "매매거래정지"),
+            disclosure("20261207000002", "유상증자결정"),
+            disclosure("20261207000003", "분기보고서"),
+        ];
         let outcomes = hub
-            .record_arrivals(
-                &inputs,
-                &[
-                    disclosure("20261207000001", "매매거래정지"),
-                    disclosure("20261207000002", "유상증자결정"),
-                    disclosure("20261207000003", "분기보고서"),
-                    news("a"),
-                ],
-                &held,
-            )
+            .record_arrivals(&inputs, &arrivals, &held)
             .await
             .expect("기록");
         assert_eq!(
-            outcomes
-                .iter()
-                .filter(|outcome| matches!(outcome, WakeTriggerOutcome::Recorded(..)))
-                .count(),
-            2
+            seen(&outcomes),
+            vec![Seen::Recorded, Seen::Recorded, Seen::NotWaking]
         );
         assert_eq!(
             dispatched.0.read().expect("잠금").as_slice(),
             &[Notification::UrgentDisclosure]
         );
-        let _second = hub
-            .record_arrivals(&inputs, &[news("b")], &held)
-            .await
-            .expect("기록");
         assert_eq!(
             published.0.read().expect("잠금").as_slice(),
             &[
-                DomainEvent::DisclosureTriggerRecorded(DisclosureKey::from_receipt(receipt(
-                    "20261207000001"
-                ))),
-                DomainEvent::DisclosureTriggerRecorded(DisclosureKey::from_receipt(receipt(
-                    "20261207000002"
-                ))),
-                DomainEvent::NewsActivityIncreased(id("005930")),
+                DomainEvent::DisclosureTriggerRecorded(key("20261207000001")),
+                DomainEvent::DisclosureTriggerRecorded(key("20261207000002")),
             ]
         );
-        assert_eq!(dispatched.0.read().expect("잠금").len(), 1);
         let unheld = hub
             .record_arrivals(
                 &inputs,
@@ -262,10 +266,51 @@ fn held_disclosures_notify_only_when_urgent_and_news_follow_saved_criteria() {
             )
             .await
             .expect("기록");
-        assert!(matches!(
-            unheld.as_slice(),
-            [WakeTriggerOutcome::DisclosureNotWaking(_)]
-        ));
+        assert_eq!(seen(&unheld), vec![Seen::NotWaking]);
+        assert_eq!(dispatched.0.read().expect("잠금").len(), 1);
+    });
+}
+
+#[test]
+fn news_bursts_follow_the_saved_hourly_count_across_rounds() {
+    tauri::async_runtime::block_on(async {
+        let opened = opened("news").await;
+        save_thresholds(&opened.repositories, 5, 2).await;
+        let dispatched = Arc::new(Dispatched::default());
+        let published = Arc::new(Published::default());
+        let events = bus(&opened.repositories, &dispatched, &published);
+        let clock = FixedClock(now());
+        let inputs = TriggerInputs {
+            repositories: opened.repositories.as_ref(),
+            clock: &clock,
+            events: &events,
+        };
+        let hub = WakeTriggerHub::default();
+        let held = BTreeSet::new();
+        let first = hub
+            .record_arrivals(&inputs, &[news("a")], &held)
+            .await
+            .expect("기록");
+        assert_eq!(seen(&first), vec![Seen::Quiet]);
+        let second = hub
+            .record_arrivals(&inputs, &[news("b")], &held)
+            .await
+            .expect("기록");
+        assert_eq!(seen(&second), vec![Seen::Recorded]);
+        let third = hub
+            .record_arrivals(&inputs, &[news("c")], &held)
+            .await
+            .expect("기록");
+        assert_eq!(seen(&third), vec![Seen::Already]);
+        assert_eq!(
+            published.0.read().expect("잠금").as_slice(),
+            &[DomainEvent::NewsActivityIncreased(id("005930"))]
+        );
+        assert_eq!(
+            hub.record_arrivals(&inputs, &[], &held).await,
+            Ok(Vec::new())
+        );
+        assert_eq!(dispatched.0.read().expect("잠금").len(), 0);
     });
 }
 
@@ -282,31 +327,31 @@ fn held_price_moves_follow_the_saved_daily_percent_once_a_day() {
             clock: &clock,
             events: &events,
         };
-        let moves = [PriceMoveInput {
+        let samsung_move = [PriceMoveInput {
             instrument: id("005930"),
             prices: DailyMove {
                 previous_close: price("70000"),
                 current: price("72800"),
             },
         }];
-        let quiet = record_price_moves(&inputs, &moves).await.expect("판정");
-        assert!(matches!(
-            quiet.as_slice(),
-            [WakeTriggerOutcome::NotTriggered(_)]
-        ));
+        let before = record_price_moves(&inputs, &samsung_move)
+            .await
+            .expect("판정");
+        assert_eq!(seen(&before), vec![Seen::Quiet]);
         save_thresholds(&opened.repositories, 3, 5).await;
-        let moved = record_price_moves(&inputs, &moves).await.expect("판정");
-        assert!(matches!(
-            moved.as_slice(),
-            [WakeTriggerOutcome::Recorded(..)]
-        ));
-        let again = record_price_moves(&inputs, &moves).await.expect("판정");
-        assert_eq!(again, vec![WakeTriggerOutcome::AlreadyRecorded]);
+        let triggered = record_price_moves(&inputs, &samsung_move)
+            .await
+            .expect("판정");
+        assert_eq!(seen(&triggered), vec![Seen::Recorded]);
+        let again = record_price_moves(&inputs, &samsung_move)
+            .await
+            .expect("판정");
+        assert_eq!(seen(&again), vec![Seen::Already]);
         assert_eq!(
             published.0.read().expect("잠금").as_slice(),
             &[DomainEvent::PriceMoved(id("005930"))]
         );
-        assert!(dispatched.0.read().expect("잠금").is_empty());
+        assert_eq!(dispatched.0.read().expect("잠금").len(), 0);
         assert_eq!(record_price_moves(&inputs, &[]).await, Ok(Vec::new()));
     });
 }
