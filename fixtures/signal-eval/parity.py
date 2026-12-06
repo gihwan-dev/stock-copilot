@@ -176,6 +176,52 @@ def short_case(name, market, random, count):
     return Case(name, market, open_, high, low, close, volumes(random, count), index_walk(random, count=count), count - 10)
 
 
+def squeeze_ratios(close):
+    returns = pd.Series(close).pct_change()
+    return (returns.rolling(10).std() / returns.rolling(60).std()).to_numpy()
+
+
+SQUEEZE_SHAPES = {
+    "above_boundary": lambda last: 0.800 < last[1:].min() < 0.810,
+    "below_boundary": lambda last: 0.790 < last[1:].min() < 0.800,
+    "fifth_day": lambda last: last[1] < 0.78 and last[2:].min() > 0.82,
+    "sixth_day": lambda last: last[0] < 0.78 and last[1:].min() > 0.82,
+}
+
+
+def squeeze_case(name, market, shape, seed):
+    random = np.random.default_rng(seed)
+    start = 50_000.0 if market == "KR" else 500.0
+    wanted = SQUEEZE_SHAPES[shape]
+    for _ in range(50_000):
+        quiet = int(random.integers(10, 25))
+        loud = int(random.integers(0, 8))
+        returns = np.concatenate(
+            [
+                random.normal(0.001, 0.02, BARS - 1 - quiet - loud),
+                random.normal(0, random.uniform(0.002, 0.02), quiet),
+                random.normal(0, random.uniform(0.01, 0.04), loud),
+            ]
+        )
+        open_, high, low, close = bars_from_close(market, start * np.exp(np.cumsum(returns)), random, spread=0.004)
+        final = tick(market, [high[-20:].max() * random.uniform(1.005, 1.03)])[0]
+        open_ = np.append(open_, close[-1])
+        high = np.append(high, final)
+        low = np.append(low, min(close[-1], final))
+        close = np.append(close, final)
+        if not wanted(squeeze_ratios(close)[-6:]):
+            continue
+        index = index_walk(random, 0.0)
+        return Case(name, market, open_, high, low, close, volumes(random), index, BARS - 30)
+    raise RuntimeError(f"{name}: 모양을 찾지 못했다")
+
+
+def length_case(name, market, random, count):
+    case = short_case(name, market, random, count)
+    case.entry = max(count - 10, 0)
+    return case
+
+
 def cases():
     random = np.random.default_rng(SEED)
     found = []
@@ -200,6 +246,12 @@ def cases():
         found.append(split_case(f"{tag}_reverse_split", market, random))
         found.append(short_case(f"{tag}_short_150", market, random, 150))
         found.append(short_case(f"{tag}_short_62", market, random, 62))
+    for market in ("KR", "US"):
+        tag = market.lower()
+        for number, shape in enumerate(SQUEEZE_SHAPES):
+            found.append(squeeze_case(f"{tag}_squeeze_{shape}", market, shape, SEED + 100 * (market == "US") + number))
+    for count in (14, 15, 20, 21, 59, 60, 64, 65, 199, 200):
+        found.append(length_case(f"kr_length_{count}", "KR", random, count))
     found += [
         flat_case("kr_flat", "KR", 1000.0),
         flat_case("us_flat", "US", 25.5),
@@ -242,6 +294,41 @@ def market_of(case):
     return panel.Market(case.market, calendar, frames, listing, index)
 
 
+def present(case):
+    random = np.random.default_rng(SEED + len(case.close))
+    count = len(case.close)
+    close = 100 * np.exp(np.cumsum(random.normal(0, 0.02, count)))
+    probe = Case(
+        case.name,
+        case.market,
+        close,
+        close * 1.01,
+        close * 0.99,
+        close,
+        random.uniform(1, 2, count),
+        100 * np.exp(np.cumsum(random.normal(0, 0.01, count))),
+        case.entry,
+        case.halted,
+    )
+    market = market_of(probe)
+    found = panel.features(market)
+    last = market.calendar[-1]
+    high = market.high["X"]
+
+    def defined(name):
+        return not np.isnan(found[name].loc[last, "X"])
+
+    squeeze = squeeze_ratios(market.close["X"].to_numpy())
+    prior_high = high.shift(1).rolling(20).max().iloc[-1]
+    return {
+        "trend": defined("ma60_gap") and defined("ma20_gap"),
+        "near_high": defined("high_ratio"),
+        "relative": defined("relative"),
+        "breakout": not np.isnan(pd.Series(squeeze).rolling(5).min().iloc[-1]) and not np.isnan(prior_high),
+        "volume": defined("volume_ratio"),
+    }
+
+
 def flag(value, present):
     if not present:
         return "none"
@@ -256,17 +343,17 @@ def expectations(case):
     def at(name):
         return found[name].loc[last, "X"]
 
-    bars = len(case.close) - len(case.halted)
+    probe = present(case)
     relative = at("relative")
     volume_ratio = at("volume_ratio")
     outcome = {
-        "trend_close": flag(at("trend_close"), bars >= 60),
-        "trend_ma": flag(at("trend_ma"), bars >= 60),
-        "near_high": flag(at("near_high"), bars >= 200),
-        "relative": flag(relative > 0, bars >= 21),
-        "breakout": flag(at("breakout"), bars >= 65),
+        "trend_close": flag(at("trend_close"), probe["trend"]),
+        "trend_ma": flag(at("trend_ma"), probe["trend"]),
+        "near_high": flag(at("near_high"), probe["near_high"]),
+        "relative": flag(relative > 0, probe["relative"]),
+        "breakout": flag(at("breakout"), probe["breakout"]),
     }
-    if bars < 60:
+    if not probe["volume"]:
         outcome["volume"] = "none"
     else:
         outcome["volume"] = "spike" if volume_ratio > methods.VOLUME_SPIKE else "normal"
