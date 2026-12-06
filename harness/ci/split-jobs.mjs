@@ -63,3 +63,14 @@ export const PART_STEPS = {
   "merge-gate-hooks": ["branch checkout", "just check-gate hooks", "checked"],
   "merge-gate": ["verdict"],
 };
+
+export const PR_EVENT_CONDITION = "github.event_name == 'pull_request'";
+
+export const PR_APP_LINUX_JOBS = numbered("pr-app-linux", APP_LINUX_SHARDS);
+
+export const PR_PARTS = {
+  "pr-static": "merge-gate-static",
+  ...Object.fromEntries(
+    PR_APP_LINUX_JOBS.map((job, index) => [job, APP_LINUX_JOBS[index]]),
+  ),
+};
