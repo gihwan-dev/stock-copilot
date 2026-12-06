@@ -1,4 +1,4 @@
-# ADR 0213: 대시보드 리서치·종목 비교·상시 신호 피드백의 결정론적 전환 (R-17~R-20 통합)
+# ADR 0215: 대시보드 리서치·종목 비교·상시 신호 피드백의 결정론적 전환 (R-17~R-20 통합)
 
 - 상태: 제안 (2026-12-06)
 - 근거 리서치: [R-17](../research/R-17-macro-accounting-normalization.md), [R-18](../research/R-18-multifactor-quant-engine.md), [R-19](../research/R-19-deterministic-event-priced-in.md), [R-20](../research/R-20-always-on-signal-ux.md)
