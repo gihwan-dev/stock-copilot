@@ -346,6 +346,12 @@ pub use macro_series::{
     MacroFact, MacroObservation, MacroSeries, MacroSeriesId, MacroSource, MacroUnit,
 };
 
+mod research_inputs;
+pub use research_inputs::{
+    AnnualFundamentals, FundamentalsReading, MacroFactorKind, MacroFactorLevel, MacroFactorReading,
+    read_annual_fundamentals, read_macro_factors,
+};
+
 mod ai_request;
 pub use ai_request::{
     AiRunId, AnalysisPrompt, ChatHistory, ChatMessage, ChatRole, CollectionQuery, CollectionTopic,
