@@ -320,15 +320,22 @@ fn latest_close(bars: &[DatedBar]) -> Amount {
     bars.last().map_or(ZERO_AMT, |row| row.close)
 }
 
-fn trailing(bars: &[DatedBar], span: usize) -> &[DatedBar] {
-    bars.get(bars.len().saturating_sub(span)..).unwrap_or(bars)
+#[derive(Debug, Clone, Copy)]
+struct BarSpan(usize);
+
+fn trailing(bars: &[DatedBar], span: BarSpan) -> &[DatedBar] {
+    bars.get(bars.len().saturating_sub(span.0)..)
+        .unwrap_or(bars)
 }
 
 fn deficit_close_above_ma60(bars: &[DatedBar]) -> ShortfallMeasurement {
     if bars.len() < 60 {
         return ShortfallMeasurement::DiscreteUnmet;
     }
-    percentage_gap(average_close(trailing(bars, 60)), latest_close(bars))
+    percentage_gap(
+        average_close(trailing(bars, BarSpan(60))),
+        latest_close(bars),
+    )
 }
 
 fn deficit_ma20_above_ma60(bars: &[DatedBar]) -> ShortfallMeasurement {
@@ -336,8 +343,8 @@ fn deficit_ma20_above_ma60(bars: &[DatedBar]) -> ShortfallMeasurement {
         return ShortfallMeasurement::DiscreteUnmet;
     }
     percentage_gap(
-        average_close(trailing(bars, 60)),
-        average_close(trailing(bars, 20)),
+        average_close(trailing(bars, BarSpan(60))),
+        average_close(trailing(bars, BarSpan(20))),
     )
 }
 
@@ -345,7 +352,7 @@ fn deficit_near_year_high(bars: &[DatedBar]) -> ShortfallMeasurement {
     if bars.len() < 200 {
         return ShortfallMeasurement::DiscreteUnmet;
     }
-    let peak = trailing(bars, 252)
+    let peak = trailing(bars, BarSpan(252))
         .iter()
         .fold(Decimal::ZERO, |mx, row| mx.max(row.high.as_decimal()));
     let floor = saturating_product(Amount::new(peak), Amount::new(Decimal::new(90, 2)));
