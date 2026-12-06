@@ -6,6 +6,7 @@
 - 관련 작업: 하네스 `harness/relax-protected`
 - 대체하는 서술: ADR 0003(사람 승인은 서명 커밋, 기존 테스트는 사용자 서명 커밋만 통과), ADR 0017·0018(하네스 쓰기 모드는 사람이 서명 커밋으로), ADR 0020(서명 검사 잠금 절차), `AGENTS.md` 5항, `docs/harness.md` 7.1·7.6·8장, `docs/workflow.md` 2장 막힘 표·4장·부록
 - 반영한 문서: `AGENTS.md`, `docs/harness.md`, `docs/workflow.md`, `docs/agents/implementer.md`, `docs/tasks.md`, `.claude/hooks/lib/bash-guard.mjs`, `.claude/hooks/lib/roles.mjs`, `harness/claude-hooks/rules.json`, `harness/antigravity-hooks/adapter.mjs`, `harness/antigravity-hooks/dispatch.mjs`
+- 바뀜: 2026-12-06 [ADR 0217](0217-antigravity-outside-session.md). 훅 입력 `cwd`가 저장소 밖이고 `workspacePaths`에 그 폴더와 훅이 실린 작업 사본이 함께 있으면(작업 사본이 붙은 메인 봇 세션) 저장소 파일 쓰기만 막고 나머지 도구와 `Stop`을 통과시킨다. 알려진 빈틈의 "도구 작업 폴더가 저장소 밖이면 계속 거부한다"는 이 경우에는 맞지 않는다
 
 ## 맥락
 
