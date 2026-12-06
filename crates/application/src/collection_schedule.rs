@@ -90,11 +90,11 @@ pub enum FomcDay {
     Regular,
 }
 
-const US_EASTERN_STANDARD_OFFSET: i32 = -18_000;
+const US_EASTERN_STANDARD_OFFSET: OffsetSeconds = OffsetSeconds::new(-18_000);
 
 #[must_use]
 pub fn fomc_day(now: Timestamp) -> FomcDay {
-    let Ok(date) = now.date_at_offset(OffsetSeconds::new(US_EASTERN_STANDARD_OFFSET)) else {
+    let Ok(date) = now.date_at_offset(US_EASTERN_STANDARD_OFFSET) else {
         return FomcDay::Regular;
     };
     let decisions: &[(u8, u8)] = match *date.year().as_i32() {
