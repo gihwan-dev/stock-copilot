@@ -1806,14 +1806,18 @@ const shellWriteTargetList = (
     const targets = [
       ...command.redirects
         .filter((item) => !["<", "<&"].includes(item.operator))
-        .map((item) => item.target),
+        .map((item) => ({ target: item.target, via: "redirect" })),
       ...(invocation.name !== undefined &&
       Object.hasOwn(WRITERS, invocation.name)
         ? WRITERS[invocation.name](invocation.args)
-        : []),
-      ...extraAttachedWriteTargets(invocation),
+        : []
+      ).map((target) => ({ target, via: invocation.name })),
+      ...extraAttachedWriteTargets(invocation).map((target) => ({
+        target,
+        via: invocation.name,
+      })),
     ];
-    for (const target of targets) {
+    for (const { target, via } of targets) {
       if (target.dynamic || target.glob) continue;
       const expanded = expandHome(target.text, home);
       const absolute =
@@ -1826,7 +1830,7 @@ const shellWriteTargetList = (
               : resolve(effectiveCwd, expanded.path);
       found.push({
         text: target.text,
-        command: invocation.name,
+        via,
         unresolved:
           expanded.path === undefined ||
           (!isAbsolute(expanded.path) &&
@@ -2767,7 +2771,7 @@ const isMarkerPath = (candidate, common) => {
   );
 };
 
-const MARKER_UNSAFE_WRITERS = Object.freeze(["mkdir", "ln"]);
+const MARKER_FILE_WRITERS = Object.freeze(["redirect", "tee"]);
 
 const repositoryWriteFindings = (
   candidates,
@@ -2867,7 +2871,7 @@ export const antigravityOutsidePreTool = (
         cwd,
         project.rules,
         home,
-      ).flatMap(({ text, command, candidates, unresolved }) =>
+      ).flatMap(({ text, via, candidates, unresolved }) =>
         unresolved
           ? [
               finding(
@@ -2880,7 +2884,7 @@ export const antigravityOutsidePreTool = (
               text,
               project,
               common,
-              !MARKER_UNSAFE_WRITERS.includes(command),
+              MARKER_FILE_WRITERS.includes(via),
             ),
       );
       return findings.length > 0 ? denyOutput(findings) : { decision: "allow" };

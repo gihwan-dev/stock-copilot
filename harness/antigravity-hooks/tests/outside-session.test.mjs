@@ -166,6 +166,14 @@ test("the bot session writes its own memory and the implementer marker but no re
     ),
     "allow",
   );
+  assert.equal(
+    decisionOf(
+      botTool("run_command", {
+        CommandLine: `printf implementer | tee ${marker}`,
+      }),
+    ),
+    "allow",
+  );
   for (const [name, args] of [
     ["write_file", { Path: join(linked, "docs/notes.md"), Content: "x" }],
     [
@@ -230,6 +238,18 @@ test("the bot session writes its own memory and the implementer marker but no re
     ["run_command", { CommandLine: `ln -s /etc/hosts ${markerDirectory}` }],
     ["run_command", { CommandLine: `cp /etc/hosts ${markerDirectory}` }],
     ["write_file", { Path: markerDirectory, Content: "implementer" }],
+    [
+      "run_command",
+      {
+        CommandLine: `cp -R ${botHome}/memory ${join(common, "worktrees/copied", IMPLEMENTER_MARKER)}`,
+      },
+    ],
+    [
+      "run_command",
+      {
+        CommandLine: `touch ${join(common, "worktrees/touched", IMPLEMENTER_MARKER)}`,
+      },
+    ],
   ]) {
     const result = botTool(name, args);
     assert.equal(decisionOf(result), "deny", JSON.stringify(args));
