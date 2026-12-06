@@ -34,6 +34,7 @@ pub mod task_models;
 pub mod toss_link;
 pub mod unavailable;
 pub mod updates;
+pub mod wake_triggers;
 
 use lifecycle::Lifecycle;
 use ports::{PortTypes, Ports};

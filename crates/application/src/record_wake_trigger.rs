@@ -1,8 +1,8 @@
 use crate::{DeliveryReport, EventBus, SystemPortError};
 use domain::{
     Disclosure, DisclosureAction, DisclosureRevision, HoldingStatus, InstrumentId, Price,
-    Timestamp, TriggerJudgement, WakeTrigger, daily_move_trigger, disclosure_action,
-    grade_disclosure, news_burst_trigger,
+    Timestamp, TriggerJudgement, WakeThresholds, WakeTrigger, daily_move_trigger_with,
+    disclosure_action, grade_disclosure, news_burst_trigger_with,
 };
 use std::future::Future;
 
@@ -17,6 +17,12 @@ pub trait WakeTriggerRepository: Send + Sync {
         &self,
         trigger: &WakeTrigger,
     ) -> impl Future<Output = Result<TriggerWrite, SystemPortError>> + Send;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DailyMove {
+    pub previous_close: Price,
+    pub current: Price,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,10 +82,29 @@ impl<Repository: WakeTriggerRepository> RecordWakeTriggers<'_, Repository> {
         previous_close: &Price,
         current: &Price,
     ) -> Result<WakeTriggerOutcome, SystemPortError> {
+        self.price_move_with(
+            instrument,
+            holding,
+            DailyMove {
+                previous_close: *previous_close,
+                current: *current,
+            },
+            WakeThresholds::default(),
+        )
+        .await
+    }
+
+    pub async fn price_move_with(
+        &self,
+        instrument: &InstrumentId,
+        holding: HoldingStatus,
+        prices: DailyMove,
+        thresholds: WakeThresholds,
+    ) -> Result<WakeTriggerOutcome, SystemPortError> {
         if holding == HoldingStatus::NotHeld {
             return Ok(WakeTriggerOutcome::NotTriggered(TriggerJudgement::Quiet));
         }
-        match daily_move_trigger(previous_close, current) {
+        match daily_move_trigger_with(&prices.previous_close, &prices.current, thresholds) {
             TriggerJudgement::Triggered => {
                 self.record(WakeTrigger::PriceMove(instrument.clone()))
                     .await
@@ -96,7 +121,18 @@ impl<Repository: WakeTriggerRepository> RecordWakeTriggers<'_, Repository> {
         published: &[Timestamp],
         now: Timestamp,
     ) -> Result<WakeTriggerOutcome, SystemPortError> {
-        match news_burst_trigger(published, now) {
+        self.news_burst_with(instrument, published, now, WakeThresholds::default())
+            .await
+    }
+
+    pub async fn news_burst_with(
+        &self,
+        instrument: &InstrumentId,
+        published: &[Timestamp],
+        now: Timestamp,
+        thresholds: WakeThresholds,
+    ) -> Result<WakeTriggerOutcome, SystemPortError> {
+        match news_burst_trigger_with(published, now, thresholds) {
             TriggerJudgement::Triggered => {
                 self.record(WakeTrigger::NewsBurst(instrument.clone()))
                     .await

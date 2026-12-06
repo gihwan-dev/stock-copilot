@@ -100,6 +100,7 @@ impl ReceivedRecords {
 pub struct SqliteRepositories {
     shared: SharedDatabase,
     received: ReceivedRecords,
+    wake_actions: crate::shared_wake::RecordedWakeActions,
 }
 
 impl SqliteRepositories {
@@ -108,11 +109,24 @@ impl SqliteRepositories {
         Self {
             shared,
             received: ReceivedRecords::default(),
+            wake_actions: crate::shared_wake::RecordedWakeActions::default(),
         }
     }
 
     pub(crate) const fn received(&self) -> &ReceivedRecords {
         &self.received
+    }
+
+    pub(crate) const fn wake_actions(&self) -> &crate::shared_wake::RecordedWakeActions {
+        &self.wake_actions
+    }
+
+    #[must_use]
+    pub fn recorded_disclosure_action(
+        &self,
+        key: &DisclosureKey,
+    ) -> Option<domain::DisclosureAction> {
+        self.wake_actions.action(key)
     }
 
     #[must_use]

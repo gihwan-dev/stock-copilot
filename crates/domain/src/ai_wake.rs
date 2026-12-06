@@ -57,6 +57,19 @@ pub fn grade_disclosure(title: &UntrustedText, revision: DisclosureRevision) -> 
     }
 }
 
+#[must_use]
+pub fn disclosure_revision(title: &UntrustedText) -> DisclosureRevision {
+    let text = title.as_untrusted_str().trim_start();
+    let corrected = ["[기재정정]", "[첨부정정]", "[정정]"]
+        .iter()
+        .any(|prefix| text.starts_with(prefix));
+    if corrected {
+        DisclosureRevision::Correction
+    } else {
+        DisclosureRevision::Original
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisclosureAction {
     WakeAndNotify,

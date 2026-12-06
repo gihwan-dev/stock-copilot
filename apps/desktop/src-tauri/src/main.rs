@@ -38,6 +38,7 @@ use src_tauri::mcp_portfolio::{CatalogPortfolio, StoredPortfolioTools};
 use src_tauri::mcp_sources::ArticleBodies;
 use src_tauri::order_runtime::{LedgerTxPort, SubmissionLedger, forwarding_bus};
 use src_tauri::platform::collector::{CollectorFeed, CollectorFeeds, SharedFeed};
+use src_tauri::platform::dart_usage::DartUsageMeter;
 use src_tauri::platform::intraday::{BridgedIntradayWatch, IntradayWatchSlot};
 use src_tauri::platform::notifier::{
     AsyncRuntimeNotificationDispatch, FilteredNotifier, NotificationDelivery,
@@ -52,9 +53,7 @@ use src_tauri::platform::single_instance::{
 use src_tauri::platform::system_notification::{
     NotificationHandleSlot, SystemNotificationDelivery,
 };
-use src_tauri::product_events::{
-    BridgedUiEvents, FlushingAuditSink, RecordedTriggerUrgency, UiEventSlot, ui_event_kinds,
-};
+use src_tauri::product_events::{BridgedUiEvents, FlushingAuditSink, UiEventSlot, ui_event_kinds};
 use src_tauri::remembered_fundamentals::RememberedFundamentals;
 use src_tauri::signal_flow::{
     BridgedSignalPipeline, FlowReestimate, OrderContexts, ProductSignalData, ProductSignalPipeline,
@@ -65,6 +64,7 @@ use src_tauri::toss_link::{
 };
 use src_tauri::updates;
 use src_tauri::updates::tauri_source::{TauriUpdateSource, configured_pubkey};
+use src_tauri::wake_triggers::{StoredTriggerUrgency, WakeTriggerHub};
 use src_tauri::{build_app, run_app};
 use src_tauri::{
     database::{DatabaseFactory, DatabaseKeyProvision},
@@ -1428,6 +1428,7 @@ fn product_builder(
         .manage(database_key_provision())
         .manage(ui_events)
         .manage(CollectedLinker(Arc::new(AliasTitleLinker)))
+        .manage(Arc::new(WakeTriggerHub::default()))
         .manage(ScorecardIpcState::from_repository(
             Arc::clone(repositories),
             Arc::<platform_macos::SystemClock>::clone(clock),
@@ -1435,12 +1436,18 @@ fn product_builder(
         .manage(public_ip_runtime(clock));
     let tracking = src_tauri::news_tracking::NewsTracking::default();
     let hints = sources::NewsLinkHints::default();
-    let (feeds, client) = collector_sources(clock, &tracking, &hints);
+    let shared: Arc<dyn application::Clock> = Arc::<platform_macos::SystemClock>::clone(clock);
+    let dart_usage = Arc::new(DartUsageMeter::new(shared, Arc::new(LoggedSourceCalls)));
+    let (feeds, client) = metered_collector_sources(clock, &tracking, &hints, &dart_usage);
     let sources_builder = match client {
         Some(http) => builder.manage(http),
         None => builder,
     };
-    let with_feeds = sources_builder.manage(feeds).manage(tracking).manage(hints);
+    let with_feeds = sources_builder
+        .manage(feeds)
+        .manage(tracking)
+        .manage(hints)
+        .manage(dart_usage);
     match spec_watch_inputs(clock) {
         Some(inputs) => with_feeds.manage(inputs),
         None => with_feeds,
@@ -1501,10 +1508,22 @@ fn disclosure_feeds(
     ]
 }
 
+#[cfg(test)]
 fn collector_sources(
     clock: &Arc<platform_macos::SystemClock>,
     tracking: &src_tauri::news_tracking::NewsTracking,
     hints: &sources::NewsLinkHints,
+) -> (CollectorFeeds, Option<Arc<sources::SourceHttpClient>>) {
+    let shared: Arc<dyn application::Clock> = Arc::<platform_macos::SystemClock>::clone(clock);
+    let meter = Arc::new(DartUsageMeter::new(shared, Arc::new(LoggedSourceCalls)));
+    metered_collector_sources(clock, tracking, hints, &meter)
+}
+
+fn metered_collector_sources(
+    clock: &Arc<platform_macos::SystemClock>,
+    tracking: &src_tauri::news_tracking::NewsTracking,
+    hints: &sources::NewsLinkHints,
+    dart_usage: &Arc<DartUsageMeter>,
 ) -> (CollectorFeeds, Option<Arc<sources::SourceHttpClient>>) {
     let shared: Arc<dyn application::Clock> = Arc::<platform_macos::SystemClock>::clone(clock);
     let Ok(http) = sources::SourceHttpClient::new(
@@ -1515,7 +1534,8 @@ fn collector_sources(
     ) else {
         return (CollectorFeeds::default(), None);
     };
-    let client = Arc::new(http.with_diagnostics(Arc::new(LoggedSourceCalls)));
+    let sink: Arc<dyn application::DiagnosticsSink> = Arc::<DartUsageMeter>::clone(dart_usage);
+    let client = Arc::new(http.with_diagnostics(sink));
     let disclosure_feeds = disclosure_feeds(&client, clock, tracking, hints);
     let mut feeds: Vec<CollectorFeed> = sources::PressMacroSource::ALL
         .into_iter()
@@ -2947,11 +2967,11 @@ fn product_event_bus<D: NotificationDelivery + 'static>(
     builder.subscribe(
         NotificationEventSubscriber::<
             AsyncRuntimeNotificationDispatch<FilteredNotifier<D>>,
-            RecordedTriggerUrgency,
+            StoredTriggerUrgency,
         >::subscribed_kinds(),
         NotificationEventSubscriber::new(
             AsyncRuntimeNotificationDispatch::new(subscribers.notifier),
-            RecordedTriggerUrgency,
+            StoredTriggerUrgency(Arc::clone(&subscribers.audit)),
         ),
     );
     let clock: Arc<dyn application::Clock> = subscribers.clock;
@@ -6390,3 +6410,6 @@ mod research_source_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod wake_collector_tests;
