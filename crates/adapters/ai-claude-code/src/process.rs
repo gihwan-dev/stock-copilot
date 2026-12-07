@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Mutex;
 
-pub const MAX_STREAM_LINE_BYTES: usize = application::StreamLineBytes::AI_CLI_LIMIT.as_usize();
+pub const MAX_STREAM_LINE_BYTES: usize = *application::StreamLineBytes::AI_CLI_LIMIT.as_usize();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessSignal {

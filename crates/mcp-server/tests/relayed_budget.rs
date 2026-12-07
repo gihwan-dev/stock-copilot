@@ -63,7 +63,7 @@ mod tests {
             let page = paginate_items(items, &request, &context, &Map::new()).expect("페이지");
             let rendered = serde_json::to_string(&page).expect("직렬화");
             assert!(
-                relayed_line_bytes(&rendered) <= StreamLineBytes::AI_CLI_LIMIT.as_usize(),
+                relayed_line_bytes(&rendered) <= *StreamLineBytes::AI_CLI_LIMIT.as_usize(),
                 "{tool}: 모든 페이지가 CLI 줄 상한 안이다"
             );
             sizes.push(

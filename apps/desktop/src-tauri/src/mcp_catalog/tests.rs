@@ -377,7 +377,7 @@ fn the_production_tool_budget_and_the_ai_cli_line_limit_stay_in_step() {
     assert!(!page.is_empty(), "최소 한 건은 들어간다");
     let line = relayed_cli_line(&page);
     assert!(
-        line.len() < application::StreamLineBytes::AI_CLI_LIMIT.as_usize(),
+        line.len() < *application::StreamLineBytes::AI_CLI_LIMIT.as_usize(),
         "상한 안에서 가장 큰 결과도 CLI가 세 번 실은 줄 하나에 들어간다: {} 바이트",
         line.len()
     );
