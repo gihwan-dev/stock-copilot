@@ -180,10 +180,12 @@ gate-static: check-node require-base check-pnpm
     node harness/vitest-check/check.mjs
     node harness/antigravity-hooks/config.mjs
     cargo run --locked --quiet --package xtask -- gen-schema --check
-    "{{just_executable()}}" test-diff-linux {{quote(base)}}
     "{{just_executable()}}" disable-report
     "{{just_executable()}}" disable-report-since {{quote(base)}}
     "{{just_executable()}}" hooks-installed
+
+gate-test-diff-linux: check-node require-base-node
+    "{{just_executable()}}" test-diff-linux {{quote(base)}}
 
 [env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
 gate-macos-rust: check-node require-base-node check-rust-setup

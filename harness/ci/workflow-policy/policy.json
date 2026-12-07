@@ -180,6 +180,7 @@
     "node harness/ci/build-cache.mjs prune",
     "node harness/ci/merge-gate-verdict.mjs verdict ci.yml linux",
     "just base=\"$BASE\" check-gate static",
+    "just base=\"$BASE\" check-gate test-diff-linux",
     "just base=\"$BASE\" check-gate macos-rust",
     "node harness/ci/merge-gate-verdict.mjs verdict merge-gate.yml merge-gate",
     "node harness/ci/tools.mjs fetch-cargo",
@@ -2577,6 +2578,14 @@
               "name": "just check-gate static",
               "if": "steps.scope.outputs.heavy != 'no'",
               "run": "just base=\"$BASE\" check-gate static",
+              "env": {
+                "BASE": "${{ steps.range.outputs.base }}"
+              }
+            },
+            {
+              "name": "just check-gate test-diff-linux",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "just base=\"$BASE\" check-gate test-diff-linux",
               "env": {
                 "BASE": "${{ steps.range.outputs.base }}"
               }

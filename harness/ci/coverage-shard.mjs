@@ -285,13 +285,7 @@ export const mergeFromNeeds = (
   if (typeof needs !== "object" || needs === null || jobs.length === 0) {
     return { skipped: "no", problems: ["커버리지 조각 결과를 읽지 못했다"] };
   }
-  const scopes = new Set(jobs.map((job) => needs[job]?.outputs?.heavy ?? ""));
-  if (scopes.size === 1 && scopes.has("no")) {
-    return { skipped: "yes", problems: [] };
-  }
-  const shards = [];
-  for (let index = 0; index < jobs.length; index += 1) {
-    const job = jobs[index];
+  for (const job of jobs) {
     const part = needs[job];
     if (part?.result !== "success") {
       return {
@@ -301,6 +295,15 @@ export const mergeFromNeeds = (
         ],
       };
     }
+  }
+  const scopes = new Set(jobs.map((job) => needs[job]?.outputs?.heavy ?? ""));
+  if (scopes.size === 1 && scopes.has("no")) {
+    return { skipped: "yes", problems: [] };
+  }
+  const shards = [];
+  for (let index = 0; index < jobs.length; index += 1) {
+    const job = jobs[index];
+    const part = needs[job];
     const raw = part?.outputs?.coverage;
     let decoded;
     try {

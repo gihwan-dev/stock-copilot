@@ -502,6 +502,11 @@ const skippedGateJob = {
       status: "completed",
       conclusion: "skipped",
     },
+    {
+      name: "just check-gate test-diff-linux",
+      status: "completed",
+      conclusion: "skipped",
+    },
     { name: "checked", status: "completed", conclusion: "success" },
   ],
 };

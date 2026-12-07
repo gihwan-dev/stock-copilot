@@ -27,7 +27,7 @@ use allowlist::{ALLOWLIST_FILE, Allowlist};
 use expects::{Collected, DisableRules, ExpectCollector, Target};
 use lints::{LINTS_FILE, LintCatalogue, individually_configured};
 use scoped::tauri_imports;
-use script::{ScriptRules, repository_script_rows, script_rows};
+use script::{ScriptRules, listed_files, repository_script_rows, script_rows};
 
 pub(crate) const RUST_EXPECT_KIND: &str = "rust-expect";
 
@@ -493,6 +493,29 @@ pub(crate) fn new_rows(root: &Path, base: &str) -> Result<(String, Vec<Row>), So
     new_rows_for(root, base, git_base::BaseUse::Ancestor)
 }
 
+fn candidate_paths(
+    root: &Path,
+    changed: &BTreeSet<String>,
+    script_rules: &ScriptRules,
+) -> Result<BTreeSet<String>, SourceFailure> {
+    let manifest = root.join("Cargo.toml");
+    let members = load_members(Some(&manifest))?;
+    let mut paths: BTreeSet<String> = member_rust_files(&members)?
+        .into_iter()
+        .map(|path| relative_text(&members.root, &path))
+        .filter(|path| changed.contains(path))
+        .collect();
+    for path in listed_files(root)? {
+        if changed.contains(&path)
+            && script_rules.scanned(&path).is_some()
+            && root.join(&path).is_file()
+        {
+            paths.insert(path);
+        }
+    }
+    Ok(paths)
+}
+
 pub(crate) fn new_rows_for(
     root: &Path,
     base: &str,
@@ -500,23 +523,23 @@ pub(crate) fn new_rows_for(
 ) -> Result<(String, Vec<Row>), SourceFailure> {
     let resolved = git_base::resolve_base_for(root, base, base_use).map_err(SourceFailure)?;
     let changed = git_base::changed_paths(root, &resolved).map_err(SourceFailure)?;
-    let paths: BTreeSet<String> = all_rows(root)?
-        .into_iter()
-        .filter(|row| changed.contains(&row.path))
-        .map(|row| row.path)
-        .collect();
+    let rules = load_disable_rules(&read_table(root, RULES_FILE)?)?;
+    let script_rules = ScriptRules::load(root)?;
+    let paths = candidate_paths(root, &changed, &script_rules)?;
     let mut current_files = Vec::new();
-    let mut base_files = Vec::new();
     for path in &paths {
         let full = root.join(path);
         let text = fs::read_to_string(&full).map_err(|error| io_failure(&full, &error))?;
         current_files.push((path.clone(), text));
+    }
+    let current = keyed(root, &current_files, &rules)?;
+    let active_paths: BTreeSet<&str> = current.iter().map(|(row, _)| row.path.as_str()).collect();
+    let mut base_files = Vec::new();
+    for path in active_paths {
         if let Some(previous) = base_blob(root, &resolved, path)? {
-            base_files.push((path.clone(), previous));
+            base_files.push((String::from(path), previous));
         }
     }
-    let rules = load_disable_rules(&read_table(root, RULES_FILE)?)?;
-    let current = keyed(root, &current_files, &rules)?;
     let previous = keyed(root, &base_files, &rules)?;
     Ok((resolved, unmatched(current, previous)))
 }

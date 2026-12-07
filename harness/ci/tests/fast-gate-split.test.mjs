@@ -136,7 +136,10 @@ const SAME_FORM = {
 const placements = () => {
   const linuxTest = lines("linux-test-part");
   const locations = {
-    "merge-gate-static": lines("gate-static"),
+    "merge-gate-static": [
+      ...lines("gate-static"),
+      ...lines("gate-test-diff-linux"),
+    ],
     "merge-gate-macos-rust": lines("gate-macos-rust"),
     "merge-gate-macos-app": lines("gate-macos-app"),
     "merge-gate-screen": lines("gate-screen"),
@@ -428,6 +431,7 @@ test("check-gate는 just check와 같은 임시 폴더 감사 아래에서 조�
       "require-base",
     ]);
   for (const name of [
+    "gate-test-diff-linux",
     "gate-macos-rust",
     "gate-macos-app",
     "gate-screen",
@@ -485,6 +489,10 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
   assert.equal(
     runOf(gate.jobs["merge-gate-static"], "just check-gate static"),
     'just base="$BASE" check-gate static',
+  );
+  assert.equal(
+    runOf(gate.jobs["merge-gate-static"], "just check-gate test-diff-linux"),
+    'just base="$BASE" check-gate test-diff-linux',
   );
   assert.equal(
     runOf(gate.jobs["merge-gate-macos-rust"], "just check-gate macos-rust"),

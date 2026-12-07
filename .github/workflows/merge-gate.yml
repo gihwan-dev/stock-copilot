@@ -137,6 +137,14 @@
           }
         },
         {
+          "name": "just check-gate test-diff-linux",
+          "if": "steps.scope.outputs.heavy != 'no'",
+          "run": "just base=\"$BASE\" check-gate test-diff-linux",
+          "env": {
+            "BASE": "${{ steps.range.outputs.base }}"
+          }
+        },
+        {
           "name": "checked",
           "id": "checked",
           "run": "node harness/ci/merge-gate-verdict.mjs checked"

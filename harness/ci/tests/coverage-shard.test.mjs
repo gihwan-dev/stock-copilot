@@ -248,6 +248,16 @@ test("coverage-shard 압축·CLI는 250개 파일 규모의 조각도 상한 안
     skipped: "yes",
     problems: [],
   });
+  const failedSkippedNeeds = {
+    ...skippedNeeds,
+    [LINUX_COVERAGE_JOBS[0]]: {
+      result: "failure",
+      outputs: { heavy: "no", checked: "yes" },
+    },
+  };
+  const failedSkipped = mergeFromNeeds(repoRoot, failedSkippedNeeds);
+  assert.equal(failedSkipped.skipped, "no");
+  assert.equal(failedSkipped.problems.length, 1);
 
   const dir = scratch("coverage-shard-cli-");
   const shardPath = join(dir, "shard.json");

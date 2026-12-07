@@ -75,7 +75,12 @@ export const PART_STEPS = {
     ]),
   ),
   linux: ["verdict", "coverage merge"],
-  "merge-gate-static": ["branch checkout", "just check-gate static", "checked"],
+  "merge-gate-static": [
+    "branch checkout",
+    "just check-gate static",
+    "just check-gate test-diff-linux",
+    "checked",
+  ],
   "merge-gate-macos-rust": [
     "branch checkout",
     "just check-gate macos-rust",
