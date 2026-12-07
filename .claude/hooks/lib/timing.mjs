@@ -13,20 +13,33 @@ const steps = [];
 
 const elapsed = (start) => Math.round(performance.now() - start);
 
-export const timed = (label, work) => {
+export const STEP_KIND = Object.freeze({ child: "child" });
+
+export const timed = (label, work, kind = undefined) => {
   const start = performance.now();
   try {
     return work();
   } finally {
-    steps.push({ label, ms: elapsed(start) });
+    steps.push(
+      kind === undefined
+        ? { label, ms: elapsed(start) }
+        : { label, ms: elapsed(start), kind },
+    );
   }
 };
+
+export const timedChild = (label, work) => timed(label, work, STEP_KIND.child);
+
+const childSteps = () => steps.filter((step) => step.kind === STEP_KIND.child);
 
 const timingRecord = (hook, totalMs) => ({
   at: new Date().toISOString(),
   hook,
   pid: process.pid,
   totalMs,
+  bootMs: Math.round(performance.nodeTiming.bootstrapComplete),
+  children: childSteps().length,
+  childMs: childSteps().reduce((sum, step) => sum + step.ms, 0),
   steps: steps.map((step) => ({ ...step })),
 });
 

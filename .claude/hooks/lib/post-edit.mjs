@@ -1,17 +1,20 @@
 import { spawnSync } from "node:child_process";
 import { locate } from "./paths.mjs";
 import { worktreesFor } from "./project.mjs";
+import { timedChild } from "./timing.mjs";
 
 const OUTPUT_LIMIT = 8000;
 const LINT_TIMEOUT_MS = 280000;
 
 export const runJustLintFile = (root, path) => {
-  const finished = spawnSync("just", ["lint-file", path], {
-    cwd: root,
-    encoding: "utf8",
-    timeout: LINT_TIMEOUT_MS,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const finished = timedChild("just lint-file", () =>
+    spawnSync("just", ["lint-file", path], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: LINT_TIMEOUT_MS,
+      stdio: ["ignore", "pipe", "pipe"],
+    }),
+  );
   return {
     status: finished.status,
     output: `${finished.stdout ?? ""}${finished.stderr ?? ""}${finished.error === undefined ? "" : finished.error.message}`,
