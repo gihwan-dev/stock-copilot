@@ -3,7 +3,7 @@ use std::fmt;
 use std::sync::{Arc, RwLock};
 
 use application::{
-    AiCheckObservation, AiEnvironmentProblem, AiPreferences, AiProviderKind, CheckState,
+    AiCheckObservation, AiEnvironmentProblem, AiPreferences, AiProviderKind, AiTask, CheckState,
     ClaudeLoginProblem, Clock, EventBus, IsolationCheck, OrderPrerequisiteProblem,
     isolation_check_observation,
 };
@@ -74,18 +74,15 @@ impl ActiveProviders {
             codex: ProviderPresence::Idle,
             antigravity: ProviderPresence::Idle,
         };
-        for chosen in preferences.chosen_tasks() {
-            match chosen.model.provider() {
+        for task in AiTask::ALL {
+            let provider = preferences
+                .chosen(task)
+                .map_or(AiProviderKind::Claude, |chosen| chosen.model.provider());
+            match provider {
                 AiProviderKind::Claude => active.claude = ProviderPresence::Active,
                 AiProviderKind::Codex => active.codex = ProviderPresence::Active,
                 AiProviderKind::Antigravity => active.antigravity = ProviderPresence::Active,
             }
-        }
-        if active.claude == ProviderPresence::Idle
-            && active.codex == ProviderPresence::Idle
-            && active.antigravity == ProviderPresence::Idle
-        {
-            return Self::claude_only();
         }
         active
     }

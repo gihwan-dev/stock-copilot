@@ -470,3 +470,93 @@ fn multi_provider_isolation_keeps_claude_login_and_runtime_availability_separate
         (UiAiRuntime::Ready, None)
     );
 }
+
+#[test]
+fn active_providers_keeps_default_claude_when_only_some_tasks_are_overridden() {
+    let mut partial = application::AiPreferences::initial();
+    partial.set_task(application::AiTaskPreference {
+        task: application::AiTask::Collection,
+        model: application::AiModelChoice::GeminiNeon,
+        effort: application::AiEffortChoice::Low,
+    });
+    let active = super::ActiveProviders::from_preferences(&partial);
+    assert_eq!(
+        active,
+        super::ActiveProviders {
+            claude: super::ProviderPresence::Active,
+            codex: super::ProviderPresence::Idle,
+            antigravity: super::ProviderPresence::Active,
+        }
+    );
+
+    let board = super::SelfCheckBoard::default();
+    board.observe_isolation(
+        application::AiProviderKind::Antigravity,
+        application::IsolationCheck::Rejected(application::IsolationFailure::McpServers),
+    );
+    assert_eq!(
+        board.runtime_state_for(ClaudeInstall::Installed, active),
+        (UiAiRuntime::Ready, None)
+    );
+
+    board.observe_isolation(
+        application::AiProviderKind::Claude,
+        application::IsolationCheck::Rejected(application::IsolationFailure::LoginRequired),
+    );
+    assert_eq!(
+        super::self_check_view_with(
+            Some(TossConnectionState::Connected),
+            ClaudeInstall::Installed,
+            board.observed_for(active),
+            application::AiUsage::Unknown,
+        )
+        .problem,
+        UiSelfCheckProblem::ClaudeSignedOut
+    );
+}
+
+#[test]
+fn active_providers_idles_claude_only_when_every_task_is_overridden() {
+    let mut full = application::AiPreferences::initial();
+    for task in application::AiTask::ALL {
+        full.set_task(application::AiTaskPreference {
+            task,
+            model: application::AiModelChoice::GptSol,
+            effort: application::AiEffortChoice::Low,
+        });
+    }
+    let active = super::ActiveProviders::from_preferences(&full);
+    assert_eq!(
+        active,
+        super::ActiveProviders {
+            claude: super::ProviderPresence::Idle,
+            codex: super::ProviderPresence::Active,
+            antigravity: super::ProviderPresence::Idle,
+        }
+    );
+
+    let board = super::SelfCheckBoard::default();
+    board.observe_isolation(
+        application::AiProviderKind::Claude,
+        application::IsolationCheck::Rejected(application::IsolationFailure::LoginRequired),
+    );
+    assert_eq!(
+        board.observed_for(active).claude_login,
+        application::CheckState::Healthy
+    );
+    assert_eq!(
+        board.runtime_state_for(ClaudeInstall::Installed, active),
+        (UiAiRuntime::Ready, None)
+    );
+    board.observe_isolation(
+        application::AiProviderKind::Codex,
+        application::IsolationCheck::Rejected(application::IsolationFailure::McpServers),
+    );
+    assert_eq!(
+        board.runtime_state_for(ClaudeInstall::Installed, active),
+        (
+            UiAiRuntime::Missing,
+            Some(super::UiAiRuntimeProblem::McpServers)
+        )
+    );
+}
