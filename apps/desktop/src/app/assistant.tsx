@@ -3,10 +3,9 @@ import { useMatchRoute } from "@tanstack/react-router";
 import { useCallback, useState, type ReactElement } from "react";
 import { ChatWorkspace, withoutSent, type QuoteDraft } from "../features/chat";
 import {
+  Disclosure,
   IconButton,
-  Inline,
   Page,
-  Stack,
   Text,
   type PanelState,
 } from "../shared/ds";
@@ -59,38 +58,6 @@ const PanelControls = (props: {
   />
 );
 
-const DataNotice = (): ReactElement => {
-  const [state, setState] = useState<"open" | "closed">("closed");
-  return (
-    <Stack gap="space-1">
-      <Inline gap="space-1" justify="between">
-        <Text variant="caption" tone="ink-subtle">
-          {text("notice.chatDataShort", "ko")}
-        </Text>
-        <IconButton
-          icon={state === "open" ? "chevron-up" : "chevron-down"}
-          label={text(
-            state === "open" ? "shell.hideChatNotice" : "shell.showChatNotice",
-            "ko",
-          )}
-          expanded={state}
-          size="control-height-sm"
-          onClick={(): void => {
-            setState(state === "open" ? "closed" : "open");
-          }}
-        />
-      </Inline>
-      {state === "open"
-        ? [
-            <Text key="detail" variant="caption" tone="ink-subtle">
-              {text("notice.chatData", "ko")}
-            </Text>,
-          ]
-        : []}
-    </Stack>
-  );
-};
-
 const AssistantPanel = (props: {
   readonly quotes: QuoteDraft;
   readonly controls: ReactElement;
@@ -103,7 +70,9 @@ const AssistantPanel = (props: {
         conversation={conversation}
         navigation={props.controls}
       >
-        <DataNotice />
+        <Disclosure title={text("notice.chatDataShort", "ko")}>
+          <Text>{text("notice.chatData", "ko")}</Text>
+        </Disclosure>
       </Page>
     )}
   </ChatWorkspace>

@@ -34,21 +34,16 @@ export const AssistantLauncher = (props: {
   </button>
 );
 
-const asideClasses = {
+const sheetClasses = {
   open: "flex flex-col flex-1 bg-surface shadow-popover rounded-md border-hairline border-solid border-line scroll-flex pointer-catch",
   closed: "hidden",
 } as const;
 
-export const AssistantAside = (props: {
+export const AssistantSheet = (props: {
   readonly state: PanelState;
   readonly children: AppShellProps["assistant"];
 }): ReactElement => (
-  <aside
-    aria-label={text("shell.chat", "ko")}
-    className={asideClasses[props.state]}
-  >
-    {props.children}
-  </aside>
+  <div className={sheetClasses[props.state]}>{props.children}</div>
 );
 
 const sheetHandleClasses = {

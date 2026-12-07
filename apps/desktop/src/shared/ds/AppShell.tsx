@@ -13,7 +13,7 @@ import {
 } from "../platform/input";
 import { Divider } from "./Divider";
 import {
-  AssistantAside,
+  AssistantSheet,
   AssistantLauncher,
   ChatBody,
   ResizableSheet,
@@ -159,30 +159,24 @@ const ShellAssistant = (props: {
 }): ReactElement => {
   const target = quoteTargetScope.useTarget();
   const sheet = (
-    <AssistantAside state={props.state}>{props.shell.assistant}</AssistantAside>
+    <AssistantSheet state={props.state}>{props.shell.assistant}</AssistantSheet>
   );
   return (
-    <>
+    <aside
+      aria-label={text("shell.chat", "ko")}
+      className="absolute top-below-header mt-space-1 bottom-space-1 left-space-1 right-space-2 z-panel flex pointer-pass"
+      onDragOver={target?.over}
+      onDrop={target?.drop}
+    >
+      <PanelLayout fallback={sheet}>
+        <ResizableSheet state={props.state}>{sheet}</ResizableSheet>
+      </PanelLayout>
       {props.state === "open" ? null : (
-        <aside
-          aria-label={text("shell.chat", "ko")}
-          className="absolute bottom-space-6 right-space-6 z-panel flex"
-          onDragOver={target?.over}
-          onDrop={target?.drop}
-        >
+        <div className="absolute bottom-space-6 right-space-6 flex pointer-catch">
           <AssistantLauncher onChange={props.shell.onAssistantOpenChange} />
-        </aside>
+        </div>
       )}
-      <div
-        className="absolute top-below-header mt-space-1 bottom-space-1 left-space-1 right-space-2 z-panel flex pointer-pass"
-        onDragOver={target?.over}
-        onDrop={target?.drop}
-      >
-        <PanelLayout fallback={sheet}>
-          <ResizableSheet state={props.state}>{sheet}</ResizableSheet>
-        </PanelLayout>
-      </div>
-    </>
+    </aside>
   );
 };
 export const AppShell = (props: AppShellProps): ReactElement => {
