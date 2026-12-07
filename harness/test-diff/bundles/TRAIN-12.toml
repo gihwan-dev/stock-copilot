@@ -1,0 +1,20 @@
+task = "TRAIN-12"
+base_commit = "319f81a8a144f3b187d3a03f77b08c0735f3429d"
+merge_head = "6bf016262382b33af4273895548f362d51652011"
+reason = "PR #62(항목 84 PR-3a): mcp_market 지수·ETF 등락률 및 공매도 비중 산출용 일봉 조회 추가에 따른 기존 테스트 3건과 RememberedFundamentals NoData 6시간 TTL 캐시 도입에 따른 재조회 시계 전진 단언 1건 갱신(독립 리뷰 통과)"
+findings = [
+  "test-diff:modified:src-tauri mcp_market::tests::investor_flow_keeps_rows_without_values_when_closes_fail",
+  "test-diff:modified:src-tauri mcp_market::tests::investor_flow_values_net_shares_at_the_days_close",
+  "test-diff:modified:src-tauri mcp_market::tests::overview_reads_indices_bonds_fx_and_etf_proxies_and_skips_failed_parts",
+  "test-diff:modified:src-tauri remembered_fundamentals::tests::filed_annual_reports_are_read_once_and_gaps_are_asked_again",
+]
+
+[[file]]
+path = "apps/desktop/src-tauri/src/mcp_market/tests.rs"
+before_sha256 = "f7965747154abe95be68b77feb085126d12b6ce59e2bfd808913ec48fe972341"
+after_sha256 = "41760ba03b8b872633f761dfcac7b575c6dd5da104c4ddce1d5434351d302d50"
+
+[[file]]
+path = "apps/desktop/src-tauri/src/remembered_fundamentals/tests.rs"
+before_sha256 = "577329b4eef53c8738ff93124b9c7c6af675a79ee3733c16118cf8c23be312a1"
+after_sha256 = "02d20f0acd44a26044a5f11249aae51cc152a1ec394148f240eb4edb6a28ca26"
