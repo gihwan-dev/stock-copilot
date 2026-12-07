@@ -29,6 +29,7 @@ import {
   applyDockAction,
   dragFloatGroup,
   dragDockPanel,
+  useSignalDockRequests,
 } from "../shared/platform";
 import {
   useNavigate,
@@ -109,6 +110,7 @@ const DashboardView = ({
     panelDrag: dragDockPanel,
   });
   useDockPersistence(dock.model, dock.save);
+  useSignalDockRequests(dock.show);
   const queryClient = useQueryClient();
   const retry = (): void => {
     detach({

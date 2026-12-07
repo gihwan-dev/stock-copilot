@@ -9,6 +9,7 @@ import {
   Text,
 } from "../../../shared/ds";
 import type { ExternalUrl, UiText } from "../../../shared/lib";
+import { showSignalCards } from "../../../shared/platform";
 import { useOpenLink } from "../model/queries";
 import { chatText } from "../messages";
 import type { AssistantReply, ChatExchange } from "../model/transcript";
@@ -128,11 +129,26 @@ const replyNotes = (reply: AssistantReply): readonly ReactElement[] => [
         </Text>,
       ]
     : []),
-  ...reply.changes.map((change) => (
-    <Text key={change} variant="caption" tone="ink-muted">
-      {changeLabel(change)}
-    </Text>
-  )),
+  ...reply.changes.map((change) =>
+    change === "approval-request" ? (
+      <Inline key={change} gap="space-2" align="center" wrap="wrap">
+        <Text variant="caption" tone="ink-muted">
+          {changeLabel(change)}
+        </Text>
+        <Button
+          variant="ghost"
+          size="control-height-sm"
+          onClick={showSignalCards}
+        >
+          {chatText("chat.showSignals", "ko")}
+        </Button>
+      </Inline>
+    ) : (
+      <Text key={change} variant="caption" tone="ink-muted">
+        {changeLabel(change)}
+      </Text>
+    ),
+  ),
 ];
 
 const BlockGap = (props: { readonly children: ReactElement }): ReactElement => (

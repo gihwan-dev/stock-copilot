@@ -341,8 +341,7 @@ export type ChatCardDto = {
   id: string;
 };
 
-export type ChatCardKindDto =
-  "Signal" | "Proposal" | "Holding" | "Quote" | "Briefing" | "Disclosure";
+export type ChatCardKindDto = "Holding" | "Quote" | "Briefing" | "Disclosure";
 
 export type ChatChunkDto = ChatChunkDto_Serialize | ChatChunkDto_Deserialize;
 

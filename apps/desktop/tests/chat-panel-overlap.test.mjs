@@ -397,3 +397,69 @@ test("the sheet width is saved only by the user's drag, keys or double-click res
     }
   });
 });
+
+const orderInSpotlight = (page) =>
+  page.evaluate(() => {
+    const card = globalThis.document.querySelector("[data-spotlight]");
+    const order = [...(card?.querySelectorAll("button") ?? [])].find(
+      (item) => item.textContent.trim() === "주문",
+    );
+    if (order === undefined) return "missing";
+    const box = order.getBoundingClientRect();
+    const hit = globalThis.document.elementFromPoint(
+      box.left + box.width / 2,
+      box.top + box.height / 2,
+    );
+    return hit !== null && order.contains(hit) ? "reachable" : "covered";
+  });
+
+test("asking to see the signal cards folds the sheet and brings the requested order button into view", async () => {
+  await withAuditServer(async (target) => {
+    for (const size of ["wide", "minimum"]) {
+      const { context, page } = await openPage(target, "home-ready", size);
+      try {
+        const stored = () =>
+          page.evaluate(() =>
+            globalThis.localStorage.getItem("stock-copilot.chat-sheet-share"),
+          );
+        await openChat(page);
+        await setWidth(page, "widest");
+        const chosen = await panelBox(page);
+        const share = await stored();
+        await page.locator("aside textarea").last().fill("draft-kept");
+        await page.evaluate(() =>
+          globalThis.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+            event: "ui-event",
+            payload: { AiApprovalRequested: "proposal-1" },
+          }),
+        );
+        await page.evaluate(() =>
+          globalThis.document.dispatchEvent(
+            new globalThis.Event("stock-copilot:show-signals"),
+          ),
+        );
+        await page.locator("[data-spotlight]").waitFor();
+        await page.waitForTimeout(200);
+        assert.equal(
+          await page.locator("aside textarea").last().isVisible(),
+          false,
+          size,
+        );
+        assert.equal(await orderInSpotlight(page), "reachable", size);
+        await openChat(page);
+        assert.equal(
+          await page.locator("aside textarea").last().inputValue(),
+          "draft-kept",
+          size,
+        );
+        assert.ok(
+          Math.abs((await panelBox(page)).width - chosen.width) <= 1,
+          size,
+        );
+        assert.equal(await stored(), share, size);
+      } finally {
+        await context.close();
+      }
+    }
+  });
+});

@@ -7,6 +7,7 @@ export {
   appVersion,
   getBriefings,
   getSettings,
+  listenApprovalRequests,
   listenUiEvent,
   openExternal,
   setOrderPermission,

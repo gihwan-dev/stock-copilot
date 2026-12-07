@@ -20,6 +20,7 @@ type GapKey =
 type Props = LayoutChildren & {
   readonly position?: SectionPosition;
   readonly gap?: SpacingToken;
+  readonly emphasis?: "plain" | "spotlight";
 };
 
 const stackClasses = {
@@ -47,8 +48,25 @@ const StackBox = (
   </div>
 );
 
+const Spotlight = (props: {
+  readonly emphasis: Props["emphasis"];
+  readonly children: ReactElement;
+}): ReactElement =>
+  props.emphasis === "spotlight" ? (
+    <div
+      data-spotlight=""
+      className="rounded-md outline-solid outline-focus outline-primary outline-offset-focus"
+    >
+      {props.children}
+    </div>
+  ) : (
+    props.children
+  );
+
 export const Stack = (props: Props): ReactElement => (
   <SectionTarget position={props.position}>
-    <StackBox track={props.gap ?? "space-4"}>{props.children}</StackBox>
+    <Spotlight emphasis={props.emphasis}>
+      <StackBox track={props.gap ?? "space-4"}>{props.children}</StackBox>
+    </Spotlight>
   </SectionTarget>
 );

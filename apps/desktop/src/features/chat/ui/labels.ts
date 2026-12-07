@@ -90,8 +90,6 @@ const sourceKeys = {
 } as const satisfies Record<ChatSourceKind, ChatMessageKey>;
 
 const cardKeys = {
-  signal: "chat.card.signal",
-  proposal: "chat.card.proposal",
   holding: "chat.card.holding",
   quote: "chat.card.quote",
   briefing: "chat.card.briefing",

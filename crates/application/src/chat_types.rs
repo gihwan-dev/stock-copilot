@@ -137,8 +137,6 @@ impl ChatScreenContext {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatCardKind {
-    Signal,
-    Proposal,
     Holding,
     Quote,
     Briefing,

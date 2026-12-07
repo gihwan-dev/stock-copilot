@@ -124,8 +124,6 @@ pub enum ChatToolStatusDto {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 pub enum ChatCardKindDto {
-    Signal,
-    Proposal,
     Holding,
     Quote,
     Briefing,
@@ -613,8 +611,6 @@ const fn tool_status_to_dto(status: ToolStatus) -> ChatToolStatusDto {
 
 const fn card_kind_to_dto(kind: ChatCardKind) -> ChatCardKindDto {
     match kind {
-        ChatCardKind::Signal => ChatCardKindDto::Signal,
-        ChatCardKind::Proposal => ChatCardKindDto::Proposal,
         ChatCardKind::Holding => ChatCardKindDto::Holding,
         ChatCardKind::Quote => ChatCardKindDto::Quote,
         ChatCardKind::Briefing => ChatCardKindDto::Briefing,

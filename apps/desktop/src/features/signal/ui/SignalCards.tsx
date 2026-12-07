@@ -5,12 +5,10 @@ import {
   Card,
   DataText,
   Divider,
-  Disclosure,
   Inline,
   Skeleton,
   Stack,
   Text,
-  TextField,
 } from "../../../shared/ds";
 import type {
   OrderRequestOutcome,
@@ -18,90 +16,26 @@ import type {
   SignalCardView,
   SignalWatchCardView,
 } from "../../../shared/ipc";
-import {
-  emptyInputValue,
-  queryKeys,
-  type EntityId,
-  type InputValue,
-} from "../../../shared/lib";
-import { detach } from "../../../shared/platform";
+import { queryKeys, type EntityId, type InputValue } from "../../../shared/lib";
+import { detach, useSignalSpotlight } from "../../../shared/platform";
 import { signalText } from "../messages";
 import { OutcomeNotice } from "./OutcomeNotice";
-import { cardAction, skipCard, useSignals } from "../model/signals";
+import { skipCard, useSignals } from "../model/signals";
 import { Facts, KeyFacts, Reasons } from "./SignalDetails";
 import { WatchSignalCard } from "./WatchSignalCard";
-
-type SignalHandlers = {
-  readonly outcomeOf: (card: EntityId) => OrderRequestOutcome | undefined;
-  readonly onRequestApproval: (card: EntityId, proposal: EntityId) => void;
-  readonly onSkip: (card: SignalCardView, reason: InputValue) => void;
-};
-
-const Actions = (props: {
-  readonly card: SignalCardView;
-  readonly handlers: SignalHandlers;
-}): ReactElement => {
-  const [reason, setReason] = useState<InputValue>(emptyInputValue);
-  const action = cardAction(props.card);
-  const skip = (
-    <Disclosure title={signalText("skip", "ko")}>
-      <Stack gap="space-2">
-        <TextField
-          label={signalText("skipReason", "ko")}
-          hint={signalText("skipReasonHint", "ko")}
-          value={reason}
-          onChange={setReason}
-        />
-        <Button
-          variant="ghost"
-          onClick={(): void => {
-            props.handlers.onSkip(props.card, reason);
-          }}
-        >
-          {signalText("confirmSkip", "ko")}
-        </Button>
-      </Stack>
-    </Disclosure>
-  );
-  switch (action.kind) {
-    case "order":
-      return (
-        <Stack gap="space-2">
-          <Button
-            variant="primary"
-            onClick={(): void => {
-              props.handlers.onRequestApproval(props.card.id, action.proposal);
-            }}
-          >
-            {signalText("order", "ko")}
-          </Button>
-          {skip}
-        </Stack>
-      );
-    case "market-closed":
-      return <Stack gap="space-2">{[]}</Stack>;
-    case "switch-off":
-      return (
-        <Stack gap="space-2">
-          <Text variant="body-sm" tone="ink-muted">
-            {signalText("switchOff", "ko")}
-          </Text>
-          {skip}
-        </Stack>
-      );
-    case "no-order":
-    case "zero-quantity":
-      return skip;
-  }
-};
+import { Actions, type SignalHandlers } from "./SignalActions";
 
 const SignalCard = (props: {
   readonly card: SignalCardView;
   readonly handlers: SignalHandlers;
+  readonly spotlight: EntityId | undefined;
 }): ReactElement => {
   const outcome = props.handlers.outcomeOf(props.card.id);
+  const lit =
+    props.card.proposal !== undefined &&
+    props.card.proposal === props.spotlight;
   return (
-    <Stack gap="space-3">
+    <Stack gap="space-3" emphasis={lit ? "spotlight" : "plain"}>
       <Text variant="label">
         {props.card.market === "closed"
           ? signalText("marketClosed", "ko")
@@ -189,20 +123,28 @@ const SignalItems = (props: {
   readonly cards: readonly SignalCardView[];
   readonly watchCards: readonly SignalWatchCardView[];
   readonly handlers: SignalHandlers;
-}): ReactElement => (
-  <Stack gap="space-4">
-    {props.cards.flatMap((card, index): readonly ReactElement[] => [
-      ...(index === 0 ? [] : [<Divider key={`${card.id}-divider`} />]),
-      <SignalCard key={card.id} card={card} handlers={props.handlers} />,
-    ])}
-    {props.watchCards.flatMap((watch, index): readonly ReactElement[] => [
-      ...(props.cards.length === 0 && index === 0
-        ? []
-        : [<Divider key={`${watch.id}-watch-divider`} />]),
-      <WatchSignalCard key={`${watch.id}-watch`} card={watch} />,
-    ])}
-  </Stack>
-);
+}): ReactElement => {
+  const spotlight = useSignalSpotlight();
+  return (
+    <Stack gap="space-4">
+      {props.cards.flatMap((card, index): readonly ReactElement[] => [
+        ...(index === 0 ? [] : [<Divider key={`${card.id}-divider`} />]),
+        <SignalCard
+          key={card.id}
+          card={card}
+          handlers={props.handlers}
+          spotlight={spotlight}
+        />,
+      ])}
+      {props.watchCards.flatMap((watch, index): readonly ReactElement[] => [
+        ...(props.cards.length === 0 && index === 0
+          ? []
+          : [<Divider key={`${watch.id}-watch-divider`} />]),
+        <WatchSignalCard key={`${watch.id}-watch`} card={watch} />,
+      ])}
+    </Stack>
+  );
+};
 
 const SignalList = (props: {
   readonly load: ScreenSources["signals"];

@@ -32,7 +32,11 @@ import {
   type SettingsClient,
 } from "../shared/ipc";
 import { text, type AppRoutePath } from "../shared/lib";
-import { useWidgetPreferences, useCoreEvent } from "../shared/platform";
+import {
+  useApprovalRequestMemory,
+  useCoreEvent,
+  useWidgetPreferences,
+} from "../shared/platform";
 import { createAppQueryClient } from "./query";
 import { AppRouter } from "./router";
 import { SettingsClients } from "./settings";
@@ -72,6 +76,7 @@ const coreScreenSources: ScreenSources = {
 
 const CoreEventBridge = (): null => {
   useCoreEvent();
+  useApprovalRequestMemory();
   return null;
 };
 

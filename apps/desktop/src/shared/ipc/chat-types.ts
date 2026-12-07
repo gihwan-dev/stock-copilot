@@ -75,8 +75,7 @@ export const chatChangeTopics: readonly ChatChangeTopic[] = [
 
 export type ChatToolStatus = "running" | "succeeded" | "failed";
 
-export type ChatCardKind =
-  "signal" | "proposal" | "holding" | "quote" | "briefing" | "disclosure";
+export type ChatCardKind = "holding" | "quote" | "briefing" | "disclosure";
 
 export type ChatCardRef = {
   readonly kind: ChatCardKind;
