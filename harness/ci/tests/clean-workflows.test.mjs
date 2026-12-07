@@ -20,6 +20,7 @@ import { CACHE_PATHS } from "../build-cache.mjs";
 import {
   APP_LINUX_JOBS,
   HOOKS_LINUX_JOBS,
+  LINUX_COVERAGE_JOBS,
   LINUX_TEST_JOBS,
   LINUX_XTASK_JOBS,
   SCREEN_JOBS,
@@ -39,7 +40,13 @@ const workflows = [
     ".github/workflows/ci.yml",
     "linux-static",
     "ubuntu-24.04-arm",
-    "just linux-check",
+    "just linux-clippy-check",
+  ],
+  [
+    ".github/workflows/ci.yml",
+    "linux-arch",
+    "ubuntu-24.04-arm",
+    "just linux-arch-check",
   ],
   ...LINUX_TEST_JOBS.map((name, index) => [
     ".github/workflows/ci.yml",
@@ -53,12 +60,12 @@ const workflows = [
     "ubuntu-24.04",
     `node harness/ci/linux/offline.mjs just base="$BASE" linux-test-xtask-part ${index + 1}/${LINUX_XTASK_JOBS.length}`,
   ]),
-  [
+  ...LINUX_COVERAGE_JOBS.map((name, index) => [
     ".github/workflows/ci.yml",
-    "linux-coverage",
+    name,
     "ubuntu-24.04-arm",
-    "node harness/ci/linux/offline.mjs just coverage-check",
-  ],
+    `node harness/ci/linux/offline.mjs just coverage-check --shard ${index + 1}/${LINUX_COVERAGE_JOBS.length} --write target/coverage/shard.json`,
+  ]),
   [".github/workflows/ci.yml", "macos", "macos-15", 'just base="$BASE" check'],
   [
     ".github/workflows/merge-gate.yml",

@@ -8,6 +8,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::thread;
 
 use crate::disable_control;
 use crate::disable_control::script::ScriptRules;
@@ -357,12 +358,17 @@ fn prettier_info(context: &Context, path: &str) -> Result<PrettierInfo, String> 
     }
 }
 
-fn prettier(context: &Context, path: &str, text: &str) -> Result<Outcome, String> {
-    match prettier_info(context, path)? {
-        PrettierInfo::Ignored => return Ok(Outcome::Skipped(".prettierignore가 제외한 파일")),
-        PrettierInfo::Unsupported => return Ok(Outcome::Skipped("prettier가 다루지 않는 형식")),
-        PrettierInfo::Supported => {}
+fn join_thread<T>(
+    handle: thread::ScopedJoinHandle<'_, Result<T, String>>,
+    label: &str,
+) -> Result<T, String> {
+    match handle.join() {
+        Ok(outcome) => outcome,
+        Err(_) => Err(format!("{label}: 작업 스레드가 중단됐다")),
     }
+}
+
+fn prettier_check(context: &Context, path: &str, text: &str) -> Result<Outcome, String> {
     let root = context.root();
     let mut command = Command::new(root.join(&context.targets.prettier_binary));
     command
@@ -383,6 +389,42 @@ fn prettier(context: &Context, path: &str, text: &str) -> Result<Outcome, String
     })
 }
 
+fn prettier(context: &Context, path: &str, text: &str) -> Result<Outcome, String> {
+    let (info_result, check_result) = thread::scope(|scope| {
+        let check = scope.spawn(|| prettier_check(context, path, text));
+        let info = prettier_info(context, path);
+        (info, join_thread(check, "prettier"))
+    });
+    match info_result? {
+        PrettierInfo::Ignored => Ok(Outcome::Skipped(".prettierignore가 제외한 파일")),
+        PrettierInfo::Unsupported => Ok(Outcome::Skipped("prettier가 다루지 않는 형식")),
+        PrettierInfo::Supported => check_result,
+    }
+}
+
+fn eslint_stdin(
+    context: &Context,
+    target: &targets::EslintTarget,
+    path: &str,
+    text: &str,
+) -> Result<Outcome, String> {
+    let root = context.root();
+    let mut command = context.targets.eslint_command(root, target);
+    command
+        .args(["--max-warnings", "0", "--stdin", "--stdin-filename"])
+        .arg(target.relative_to_directory(path));
+    let finished = run_with_input(command, text, "eslint")?;
+    match finished.success {
+        Status::Success => Ok(Outcome::Passed),
+        Status::Failure(Some(1)) => Ok(Outcome::Failed(message_lines(&finished.stdout))),
+        Status::Failure(_) => Err(format!(
+            "eslint가 실행되지 않았다: {}{}",
+            finished.stdout.trim(),
+            finished.stderr.trim()
+        )),
+    }
+}
+
 fn eslint(context: &Context, path: &str, text: &str) -> Result<Option<Outcome>, String> {
     let Some(target) = context.targets.eslint_for(path) else {
         return Ok(context
@@ -391,25 +433,15 @@ fn eslint(context: &Context, path: &str, text: &str) -> Result<Option<Outcome>, 
             .map(|()| Outcome::Skipped("check-ts의 ESLint 대상 밖")));
     };
     let root = context.root();
-    if context.targets.eslint_configured(root, target, path)? == Coverage::Unlinted {
+    let (coverage_result, lint_result) = thread::scope(|scope| {
+        let lint = scope.spawn(|| eslint_stdin(context, target, path, text));
+        let coverage = context.targets.eslint_configured(root, target, path);
+        (coverage, join_thread(lint, "eslint"))
+    });
+    if coverage_result? == Coverage::Unlinted {
         return Ok(Some(Outcome::Skipped("ESLint 설정이 다루지 않는 파일")));
     }
-    let mut command = context.targets.eslint_command(root, target);
-    command
-        .args(["--max-warnings", "0", "--stdin", "--stdin-filename"])
-        .arg(target.relative_to_directory(path));
-    let finished = run_with_input(command, text, "eslint")?;
-    Ok(Some(match finished.success {
-        Status::Success => Outcome::Passed,
-        Status::Failure(Some(1)) => Outcome::Failed(message_lines(&finished.stdout)),
-        Status::Failure(_) => {
-            return Err(format!(
-                "eslint가 실행되지 않았다: {}{}",
-                finished.stdout.trim(),
-                finished.stderr.trim()
-            ));
-        }
-    }))
+    lint_result.map(Some)
 }
 
 pub(crate) fn lint_text(
@@ -417,14 +449,26 @@ pub(crate) fn lint_text(
     path: &str,
     text: &str,
 ) -> Result<Vec<CheckResult>, String> {
-    let mut results = rust_checks(context, path, text)?;
-    if context.targets.prettier_applies(path).is_some() {
+    let run_prettier = context.targets.prettier_applies(path).is_some();
+    let (rust_result, prettier_result, eslint_result) = thread::scope(|scope| {
+        let prettier_handle = run_prettier.then(|| scope.spawn(|| prettier(context, path, text)));
+        let eslint_handle = scope.spawn(|| eslint(context, path, text));
+        let rust = rust_checks(context, path, text);
+        let prettier_outcome = match prettier_handle {
+            Some(handle) => join_thread(handle, "prettier").map(Some),
+            None => Ok(None),
+        };
+        let eslint_outcome = join_thread(eslint_handle, "eslint");
+        (rust, prettier_outcome, eslint_outcome)
+    });
+    let mut results = rust_result?;
+    if let Some(outcome) = prettier_result? {
         results.push(CheckResult {
             check: Linter::Prettier,
-            outcome: prettier(context, path, text)?,
+            outcome,
         });
     }
-    if let Some(outcome) = eslint(context, path, text)? {
+    if let Some(outcome) = eslint_result? {
         results.push(CheckResult {
             check: Linter::Eslint,
             outcome,

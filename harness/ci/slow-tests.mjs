@@ -4,6 +4,7 @@ import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   macosOnlyFilter,
+  macosPackages,
   nextestFilter,
   readExclusions,
 } from "./linux/exclusions.mjs";
@@ -17,6 +18,8 @@ export const ONLY_SLOW = "--only-slow";
 
 export const MACOS_ONLY = "--macos-only";
 
+export const MACOS_RUST_APP = "--macos-rust-app";
+
 export const PLATFORM_NEUTRAL = "--platform-neutral";
 
 export const SCREEN_AUDIT = "--screen-audit";
@@ -29,12 +32,17 @@ export const LINUX_XTASK = "--linux-xtask";
 
 export const MACOS_APP_TESTS_FILE = "harness/ci/macos-app-tests.json";
 
+export const MACOS_RUST_APP_TESTS_FILE = "harness/ci/macos-rust-app-tests.json";
+
 export const SCREEN_AUDIT_TESTS_FILE = "harness/ci/screen-audit-tests.json";
 
 export const MACOS_HOOK_TESTS_FILE = "harness/ci/macos-hook-tests.json";
 
 export const readMacosAppTests = (root) =>
   JSON.parse(readFileSync(join(root, MACOS_APP_TESTS_FILE), "utf8")).files;
+
+export const readMacosRustAppTests = (root) =>
+  JSON.parse(readFileSync(join(root, MACOS_RUST_APP_TESTS_FILE), "utf8")).files;
 
 export const readScreenAuditTests = (root) =>
   JSON.parse(readFileSync(join(root, SCREEN_AUDIT_TESTS_FILE), "utf8")).files;
@@ -416,9 +424,13 @@ export const platformFiles = (
   macosFiles,
   platform,
   screenFiles = [],
+  macosRustFiles = [],
 ) => {
   if (platform === MACOS_ONLY || platform === MACOS_HOOKS) {
     return files.filter((file) => macosFiles.includes(file));
+  }
+  if (platform === MACOS_RUST_APP) {
+    return files.filter((file) => macosRustFiles.includes(file));
   }
   if (platform === SCREEN_AUDIT) {
     return files.filter((file) => screenFiles.includes(file));
@@ -427,7 +439,10 @@ export const platformFiles = (
     return files.filter((file) => !macosFiles.includes(file));
   }
   return files.filter(
-    (file) => !macosFiles.includes(file) && !screenFiles.includes(file),
+    (file) =>
+      !macosFiles.includes(file) &&
+      !screenFiles.includes(file) &&
+      !macosRustFiles.includes(file),
   );
 };
 
@@ -482,14 +497,25 @@ export const nextestArguments = (
   manifest,
   mode,
   scope,
-  packageName = undefined,
+  packageNames = undefined,
   partition = undefined,
 ) => {
   const { run, deferred } = selection(manifest, "nextest", mode);
+  const packages =
+    packageNames === undefined
+      ? undefined
+      : Array.isArray(packageNames)
+        ? packageNames
+        : [packageNames];
   const base =
-    packageName === undefined
+    packages === undefined
       ? ["nextest", "run", "--workspace", "--locked"]
-      : ["nextest", "run", "--package", packageName, "--locked"];
+      : [
+          "nextest",
+          "run",
+          ...packages.flatMap((name) => ["--package", name]),
+          "--locked",
+        ];
   if (mode.kind === "only-slow")
     return {
       run,
@@ -521,6 +547,7 @@ export const nextestArguments = (
 
 const NODE_PLATFORM_FLAGS = [
   MACOS_ONLY,
+  MACOS_RUST_APP,
   PLATFORM_NEUTRAL,
   SCREEN_AUDIT,
   MACOS_HOOKS,
@@ -646,7 +673,12 @@ const main = (root, argv) => {
             readMacosAppTests(root),
             platform,
             readScreenAuditTests(root),
+            readMacosRustAppTests(root),
           );
+  const exclusions =
+    kind === "nextest" && (macosOnly === "yes" || linuxXtask === "yes")
+      ? readExclusions(root)
+      : undefined;
   const planned =
     kind === "node"
       ? nodeArguments(manifest, mode, glob, shard, nodeFiles)
@@ -654,11 +686,15 @@ const main = (root, argv) => {
           manifest,
           mode,
           macosOnly === "yes"
-            ? macosOnlyFilter(readExclusions(root))
+            ? macosOnlyFilter(exclusions)
             : linuxXtask === "yes"
-              ? nextestFilter(readExclusions(root))
+              ? nextestFilter(exclusions)
               : undefined,
-          linuxXtask === "yes" ? "xtask" : undefined,
+          macosOnly === "yes"
+            ? macosPackages(exclusions)
+            : linuxXtask === "yes"
+              ? "xtask"
+              : undefined,
           partition,
         );
   report(mode, planned);

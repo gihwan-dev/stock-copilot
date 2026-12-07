@@ -315,7 +315,7 @@ const mutationStrategySpec = (path, name, policy) => {
       return { expected: policy.diffLinuxMutationStrategy, cap: 4 };
     }
     if (name === "diff-mutants-macos") {
-      return { expected: policy.diffMacosMutationStrategy, cap: 2 };
+      return { expected: policy.diffMacosMutationStrategy, cap: 1 };
     }
   }
   return undefined;
@@ -500,21 +500,31 @@ const filesUnder = (root, relative) =>
     },
   );
 
+const MACOS_SLOT_PREFIX = "macos-mutants-slot-";
+
 const sharedMacosSlotFindings = (ci, nightly) => {
   if (!isObject(ci) || !isObject(nightly)) {
     return [];
   }
-  const ciSlot = ci.jobs?.["diff-mutants-macos"]?.concurrency;
+  const ciMacosSlot = ci.jobs?.macos?.concurrency;
+  const ciMutantsSlot = ci.jobs?.["diff-mutants-macos"]?.concurrency;
   const weeklySlot = nightly.jobs?.mutants?.concurrency;
   const dailySlot = nightly.jobs?.["mutants-daily"]?.concurrency;
   const shared =
-    isObject(ciSlot) &&
+    isObject(ciMacosSlot) &&
+    isObject(ciMutantsSlot) &&
     isObject(weeklySlot) &&
     isObject(dailySlot) &&
-    isDeepStrictEqual(ciSlot, weeklySlot) &&
-    isDeepStrictEqual(ciSlot, dailySlot) &&
-    typeof ciSlot.group === "string" &&
-    !ciSlot.group.includes("github.workflow");
+    isDeepStrictEqual(ciMacosSlot, ciMutantsSlot) &&
+    isDeepStrictEqual(weeklySlot, dailySlot) &&
+    ciMacosSlot.queue === "max" &&
+    ciMacosSlot["cancel-in-progress"] === false &&
+    typeof ciMacosSlot.group === "string" &&
+    ciMacosSlot.group.startsWith(MACOS_SLOT_PREFIX) &&
+    !ciMacosSlot.group.includes("${{") &&
+    typeof weeklySlot.group === "string" &&
+    weeklySlot.group.startsWith(MACOS_SLOT_PREFIX) &&
+    !weeklySlot.group.includes("github.workflow");
   return shared
     ? []
     : [

@@ -13,6 +13,9 @@ mod h56_tests;
 mod h62_tests;
 
 #[cfg(test)]
+mod platform_split_tests;
+
+#[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -655,6 +658,15 @@ pub(crate) fn changes_command(arguments: &[String]) -> ExitCode {
     )
 }
 
+pub(crate) fn check_for_macos(
+    root: &Path,
+    base: &str,
+    base_use: crate::git_base::BaseUse,
+) -> Result<BTreeSet<Finding<Rule>>, String> {
+    let packages: Vec<String> = linux_excluded_crates(root)?.into_iter().collect();
+    check_fast(root, base, base_use, &packages)
+}
+
 pub(crate) fn command(arguments: &[String], base_use: crate::git_base::BaseUse) -> ExitCode {
     report(
         "test-diff",
@@ -663,7 +675,15 @@ pub(crate) fn command(arguments: &[String], base_use: crate::git_base::BaseUse) 
                 crate::git_base::BaseUse::Ancestor => check(&root, base),
                 crate::git_base::BaseUse::Commit => check_for(&root, base, base_use),
             }),
-            _ => Err(String::from("사용법: xtask test-diff <HEAD|커밋 ID>")),
+            [base, flag] if flag == "--linux-only" => {
+                workspace_root().and_then(|root| check_for_linux(&root, base, base_use))
+            }
+            [base, flag] if flag == "--macos-only" => {
+                workspace_root().and_then(|root| check_for_macos(&root, base, base_use))
+            }
+            _ => Err(String::from(
+                "사용법: xtask test-diff <HEAD|커밋 ID> [--linux-only|--macos-only]",
+            )),
         },
     )
 }

@@ -26,7 +26,9 @@ import {
 } from "../build-cache.mjs";
 import {
   cargoArgs,
+  macosClippyArgs,
   macosOnlyFilter,
+  macosPackages,
   nextestFilter,
   readExclusions,
 } from "../linux/exclusions.mjs";
@@ -39,6 +41,8 @@ import {
   MACOS_HOOK_TESTS_FILE,
   MACOS_HOOKS,
   MACOS_ONLY,
+  MACOS_RUST_APP,
+  MACOS_RUST_APP_TESTS_FILE,
   PLATFORM_NEUTRAL,
   SCREEN_AUDIT,
   SCREEN_AUDIT_TESTS_FILE,
@@ -48,6 +52,7 @@ import {
   platformFiles,
   readMacosAppTests,
   readMacosHookTests,
+  readMacosRustAppTests,
   readScreenAuditTests,
 } from "../slow-tests.mjs";
 import {
@@ -55,6 +60,8 @@ import {
   APP_LINUX_SHARDS,
   GATE_PARTS,
   HOOKS_LINUX_JOBS,
+  LINUX_COVERAGE_JOBS,
+  LINUX_COVERAGE_PARTS,
   LINUX_PARTS,
   LINUX_TEST_JOBS,
   LINUX_TEST_PARTS,
@@ -102,36 +109,48 @@ const APP_TESTS =
 const CLAUDE_HOOKS_TESTS =
   "node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/claude-hooks/tests/*.test.mjs'";
 const COVERAGE = '"{{just_executable()}}" coverage-check';
-const ARCH_CHECK = '"{{just_executable()}}" arch-check';
+const CLIPPY = '"{{just_executable()}}" clippy Cargo.toml';
+const TEST_DIFF = '"{{just_executable()}}" test-diff {{quote(base)}}';
 const SQLCIPHER_CHECK = "node harness/sqlcipher/check.mjs";
 const PREPARATION = new Set([
   "pnpm install --frozen-lockfile --ignore-scripts",
   "pnpm -C apps/desktop exec vite build",
 ]);
-const LINUX_ONLY = new Set([
-  '"{{just_executable()}}" clippy Cargo.toml $(node harness/ci/linux/exclusions.mjs cargo)',
-]);
 const SAME_FORM = {
   [`${NEXTEST} ${MACOS_ONLY}`]: NEXTEST,
   [`${NEXTEST} ${LINUX_XTASK} "--partition=hash:$1"`]: NEXTEST,
   [`${APP_TESTS} ${MACOS_ONLY}`]: APP_TESTS,
+  [`${APP_TESTS} ${MACOS_RUST_APP}`]: APP_TESTS,
   [`${APP_TESTS} ${SCREEN_AUDIT} "--shard=$1"`]: APP_TESTS,
   [`${APP_TESTS} ${PLATFORM_NEUTRAL} "--shard=$1"`]: APP_TESTS,
   [`${CLAUDE_HOOKS_TESTS} ${MACOS_HOOKS}`]: CLAUDE_HOOKS_TESTS,
   [`${CLAUDE_HOOKS_TESTS} ${LINUX_HOOKS}`]: CLAUDE_HOOKS_TESTS,
+  '"{{just_executable()}}" clippy Cargo.toml $(node harness/ci/linux/exclusions.mjs cargo)':
+    CLIPPY,
+  '"{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)':
+    CLIPPY,
+  '"{{just_executable()}}" test-diff-linux {{quote(base)}}': TEST_DIFF,
+  '"{{just_executable()}}" test-diff-macos {{quote(base)}}': TEST_DIFF,
 };
 
 const placements = () => {
   const linuxTest = lines("linux-test-part");
   const locations = {
-    "merge-gate-static": lines("gate-static"),
+    "merge-gate-static": [
+      ...lines("gate-static"),
+      ...lines("gate-test-diff-linux"),
+    ],
     "merge-gate-macos-rust": lines("gate-macos-rust"),
     "merge-gate-macos-app": lines("gate-macos-app"),
     "merge-gate-screen": lines("gate-screen"),
     "merge-gate-app-linux": lines("gate-app-linux"),
     "merge-gate-hooks-linux-1": lines("gate-hooks-linux-1"),
     "merge-gate-hooks-linux-2": lines("gate-hooks-linux-2"),
-    "linux-static": [...lines("linux-check"), ...lines("hook-config-check")],
+    "linux-static": [
+      ...lines("linux-clippy-check"),
+      ...lines("hook-config-check"),
+    ],
+    "linux-arch": lines("linux-arch-check"),
     "linux-test": linuxTest.map(() => NEXTEST),
     "linux-test-xtask": lines("linux-test-xtask-part"),
     "linux-coverage": [COVERAGE],
@@ -140,7 +159,7 @@ const placements = () => {
   const unplaced = [];
   for (const [location, commands] of Object.entries(locations)) {
     for (const command of commands) {
-      if (PREPARATION.has(command) || LINUX_ONLY.has(command)) continue;
+      if (PREPARATION.has(command)) continue;
       const check = SAME_FORM[command] ?? command;
       found.set(check, [...(found.get(check) ?? []), location]);
     }
@@ -152,14 +171,20 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
   const checkLines = [...lines("check-ts"), ...lines("check-rust-body")];
   const { found } = placements();
   const expectedMultiple = new Map([
+    [CLIPPY, ["merge-gate-macos-rust", "linux-static"]],
+    [TEST_DIFF, ["merge-gate-static", "merge-gate-macos-rust"]],
     [NEXTEST, ["merge-gate-macos-rust", "linux-test", "linux-test-xtask"]],
     [
       APP_TESTS,
-      ["merge-gate-macos-app", "merge-gate-screen", "merge-gate-app-linux"],
+      [
+        "merge-gate-macos-rust",
+        "merge-gate-macos-app",
+        "merge-gate-screen",
+        "merge-gate-app-linux",
+      ],
     ],
     [CLAUDE_HOOKS_TESTS, ["merge-gate-macos-app", "merge-gate-hooks-linux-1"]],
-    [ARCH_CHECK, ["merge-gate-macos-rust", "linux-static"]],
-    [SQLCIPHER_CHECK, ["merge-gate-macos-rust", "linux-static"]],
+    [SQLCIPHER_CHECK, ["merge-gate-macos-rust", "linux-arch"]],
   ]);
   for (const command of checkLines) {
     if (PREPARATION.has(command)) {
@@ -229,11 +254,36 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
     cargoArgs(exclusions),
     exclusions.crates.flatMap((entry) => ["--exclude", entry.name]),
   );
+  assert.deepEqual(
+    macosClippyArgs(exclusions),
+    exclusions.crates.flatMap((entry) => ["--package", entry.name]),
+  );
+  assert.deepEqual(
+    macosPackages(exclusions),
+    [
+      ...new Set([
+        ...exclusions.crates.map((entry) => entry.name),
+        ...exclusions.tests.map((entry) => entry.package),
+      ]),
+    ].sort(),
+  );
   const manifest = { groups: {}, node: [], nextest: [] };
   assert.deepEqual(
-    nextestArguments(manifest, { kind: "gate", changed: [] }, "package(x)")
-      .args,
-    ["nextest", "run", "--workspace", "--locked", "-E", "package(x)"],
+    nextestArguments(manifest, { kind: "gate", changed: [] }, "package(x)", [
+      "a",
+      "b",
+    ]).args,
+    [
+      "nextest",
+      "run",
+      "--package",
+      "a",
+      "--package",
+      "b",
+      "--locked",
+      "-E",
+      "package(x)",
+    ],
   );
   assert.deepEqual(
     nextestArguments(
@@ -375,12 +425,14 @@ test("check-gate는 just check와 같은 임시 폴더 감사 아래에서 조�
       line.replace(" check-audited", ' "gate-$1" "${@:2}"'),
     ),
   );
-  for (const name of ["gate-static", "gate-macos-rust"])
+  for (const name of ["gate-static"])
     assert.deepEqual(names(recipes[name]).slice(0, 2), [
       "check-node",
       "require-base",
     ]);
   for (const name of [
+    "gate-test-diff-linux",
+    "gate-macos-rust",
     "gate-macos-app",
     "gate-screen",
     "gate-app-linux",
@@ -439,6 +491,10 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     'just base="$BASE" check-gate static',
   );
   assert.equal(
+    runOf(gate.jobs["merge-gate-static"], "just check-gate test-diff-linux"),
+    'just base="$BASE" check-gate test-diff-linux',
+  );
+  assert.equal(
     runOf(gate.jobs["merge-gate-macos-rust"], "just check-gate macos-rust"),
     'just base="$BASE" check-gate macos-rust',
   );
@@ -475,7 +531,12 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     ).with.tool,
     installActionX64MutantsSpec(readTools(repoRoot)),
   );
-  for (const name of ["linux-static", ...LINUX_TEST_JOBS, "linux-coverage"]) {
+  for (const name of [
+    "linux-static",
+    "linux-arch",
+    ...LINUX_TEST_JOBS,
+    ...LINUX_COVERAGE_JOBS,
+  ]) {
     assert.ok(
       ci.jobs[name].steps.every((step) => step.name !== "cargo-mutants"),
       name,
@@ -495,16 +556,26 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     );
   }
   assert.equal(
-    runOf(ci.jobs["linux-static"], "linux check"),
-    "just linux-check",
+    runOf(ci.jobs["linux-static"], "linux clippy check"),
+    "just linux-clippy-check",
+  );
+  assert.equal(
+    runOf(ci.jobs["linux-arch"], "linux arch check"),
+    "just linux-arch-check",
   );
   assert.equal(
     runOf(ci.jobs["linux-static"], "hook config and hashes"),
     "just hook-config-check",
   );
-  assert.equal(
-    runOf(ci.jobs["linux-coverage"], "linux coverage without network"),
-    "node harness/ci/linux/offline.mjs just coverage-check",
+  assert.deepEqual(
+    LINUX_COVERAGE_JOBS.map((name) => [
+      runOf(ci.jobs[name], "linux coverage without network"),
+      runOf(ci.jobs[name], "coverage shard emit"),
+    ]),
+    Array.from({ length: LINUX_COVERAGE_PARTS }, (_, index) => [
+      `node harness/ci/linux/offline.mjs just coverage-check --shard ${index + 1}/${LINUX_COVERAGE_PARTS} --write target/coverage/shard.json`,
+      "node harness/ci/coverage-shard.mjs emit target/coverage/shard.json",
+    ]),
   );
   assert.equal(
     runOf(ci.jobs["linux-visual"], "container visual regression"),
@@ -516,10 +587,17 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
   ]) {
     for (const name of parts) {
       const job = workflow.jobs[name];
-      assert.deepEqual(job.outputs, {
-        heavy: "${{ steps.scope.outputs.heavy }}",
-        checked: "${{ steps.checked.outputs.checked }}",
-      });
+      const expectedOutputs = LINUX_COVERAGE_JOBS.includes(name)
+        ? {
+            heavy: "${{ steps.scope.outputs.heavy }}",
+            checked: "${{ steps.checked.outputs.checked }}",
+            coverage: "${{ steps.coverage.outputs.shard }}",
+          }
+        : {
+            heavy: "${{ steps.scope.outputs.heavy }}",
+            checked: "${{ steps.checked.outputs.checked }}",
+          };
+      assert.deepEqual(job.outputs, expectedOutputs, name);
       assert.equal(
         job.steps.at(-1).run,
         "node harness/ci/merge-gate-verdict.mjs checked",
@@ -538,13 +616,20 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     const verdict = workflow.jobs[aggregate];
     assert.deepEqual(verdict.needs, parts);
     assert.equal(verdict.if, "always()");
+    const verdictStep = verdict.steps.find((step) => step.name === "verdict");
     assert.equal(
-      verdict.steps.at(-1).run,
+      verdictStep.run,
       `node harness/ci/merge-gate-verdict.mjs verdict ${file} ${aggregate}`,
     );
-    assert.deepEqual(verdict.steps.at(-1).env, {
+    assert.deepEqual(verdictStep.env, {
       NEEDS: "${{ toJSON(needs) }}",
     });
+    if (aggregate === "linux") {
+      const mergeStep = verdict.steps.at(-1);
+      assert.equal(mergeStep.name, "coverage merge");
+      assert.equal(mergeStep.run, "node harness/ci/coverage-shard.mjs merge");
+      assert.deepEqual(mergeStep.env, { NEEDS: "${{ toJSON(needs) }}" });
+    }
     assert.deepEqual(expectedParts(workflow, aggregate), [...parts].sort());
     assert.ok(
       WORKFLOWS.find((entry) => entry.file === file).jobs.includes(aggregate),
@@ -974,6 +1059,7 @@ test("master 밖에서 만든 같은 키가 있거나 목록을 못 읽으면 �
 
 test("앱·훅 테스트는 macOS·화면 감사·플랫폼 중립으로 겹치지 않게 나뉘고 macOS 전용 의존 테스트는 macOS에 남는다", () => {
   const macosListed = readMacosAppTests(repoRoot);
+  const macosRustListed = readMacosRustAppTests(repoRoot);
   const screenListed = readScreenAuditTests(repoRoot);
   const all = readdirSync(join(repoRoot, "apps/desktop/tests"))
     .filter((name) => name.endsWith(".test.mjs"))
@@ -985,29 +1071,64 @@ test("앱·훅 테스트는 macOS·화면 감사·플랫폼 중립으로 겹치�
     MACOS_APP_TESTS_FILE,
   );
   assert.deepEqual(
+    macosRustListed,
+    [...new Set(macosRustListed)].sort(),
+    MACOS_RUST_APP_TESTS_FILE,
+  );
+  assert.deepEqual(
     screenListed,
     [...new Set(screenListed)].sort(),
     SCREEN_AUDIT_TESTS_FILE,
   );
-  for (const file of [...macosListed, ...screenListed])
+  for (const file of [...macosListed, ...macosRustListed, ...screenListed])
     assert.ok(all.includes(file), file);
-  const macos = platformFiles(all, macosListed, MACOS_ONLY, screenListed);
-  const screen = platformFiles(all, macosListed, SCREEN_AUDIT, screenListed);
+  const macos = platformFiles(
+    all,
+    macosListed,
+    MACOS_ONLY,
+    screenListed,
+    macosRustListed,
+  );
+  const macosRust = platformFiles(
+    all,
+    macosListed,
+    MACOS_RUST_APP,
+    screenListed,
+    macosRustListed,
+  );
+  const screen = platformFiles(
+    all,
+    macosListed,
+    SCREEN_AUDIT,
+    screenListed,
+    macosRustListed,
+  );
   const neutral = platformFiles(
     all,
     macosListed,
     PLATFORM_NEUTRAL,
     screenListed,
+    macosRustListed,
   );
   assert.deepEqual(macos, macosListed);
+  assert.deepEqual(macosRust, macosRustListed);
   assert.deepEqual(screen, screenListed);
-  assert.deepEqual([...macos, ...screen, ...neutral].sort(), all);
+  assert.deepEqual([...macos, ...macosRust, ...screen, ...neutral].sort(), all);
+  assert.equal(
+    macosRust.some((file) => macos.includes(file) || screen.includes(file)),
+    false,
+  );
   assert.equal(
     screen.some((file) => macos.includes(file)),
     false,
   );
   assert.equal(
-    neutral.some((file) => macos.includes(file) || screen.includes(file)),
+    neutral.some(
+      (file) =>
+        macos.includes(file) ||
+        macosRust.includes(file) ||
+        screen.includes(file),
+    ),
     false,
   );
   for (const file of all) {

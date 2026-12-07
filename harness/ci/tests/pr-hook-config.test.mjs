@@ -45,7 +45,7 @@ test("the PR linux job checks the Codex allowlist and protected file hashes", ()
     [STEP],
   );
   assert.ok(names.indexOf("advisory db") < names.indexOf(STEP.name));
-  assert.ok(names.indexOf(STEP.name) < names.indexOf("linux check"));
+  assert.ok(names.indexOf(STEP.name) < names.indexOf("linux clippy check"));
 });
 
 test("hook-config-check runs exactly the Codex config and hash checks on the pinned node", () => {

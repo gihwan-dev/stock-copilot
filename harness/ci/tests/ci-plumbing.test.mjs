@@ -351,7 +351,8 @@ test("the workflows run full CI on master and merge pushes, signatures on every 
     ci.jobs.macos.if,
     "github.event_name == 'push' && github.ref == 'refs/heads/master'",
   );
-  assert.ok(runs(ci.jobs["linux-static"]).includes("just linux-check"));
+  assert.ok(runs(ci.jobs["linux-static"]).includes("just linux-clippy-check"));
+  assert.ok(runs(ci.jobs["linux-arch"]).includes("just linux-arch-check"));
   LINUX_TEST_JOBS.forEach((name, index) =>
     assert.ok(
       runs(ci.jobs[name]).includes(

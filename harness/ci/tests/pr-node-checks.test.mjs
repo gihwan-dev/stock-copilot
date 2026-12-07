@@ -57,6 +57,7 @@ const GATE_ONLY_FOR = {
     "build cache",
     "build cache times",
     "fetch",
+    "just check-gate test-diff-linux",
     "checked",
   ],
 };
@@ -102,7 +103,10 @@ test("PR 작업은 merge-gate의 ubuntu 작업마다 하나씩 있고 같은 jus
       job.steps.map((step) => step.name),
       source,
     );
-    const main = origin.steps.at(-2);
+    const sharedOrigin = origin.steps.filter(
+      (step) => !gateOnly.includes(step.name),
+    );
+    const main = sharedOrigin.at(-1);
     assert.ok(main.name.startsWith("just check-gate "), source);
     assert.deepEqual(job.steps.at(-1), withoutCondition(main), name);
     assert.deepEqual(
@@ -136,6 +140,22 @@ test("PR 작업은 필수 검사 linux 집계 밖에 있고 macOS 러너를 쓰�
   }
   assert.ok(!Object.values(PR_PARTS).includes("merge-gate-macos-app"));
   assert.ok(!Object.values(PR_PARTS).includes("merge-gate-macos-rust"));
+  for (const [name, job] of Object.entries(ci.jobs)) {
+    for (const step of job.steps) {
+      assert.doesNotMatch(
+        String(step.run ?? ""),
+        /test-diff/u,
+        `${name}: ${step.name}`,
+      );
+    }
+  }
+  assert.ok(
+    gate.jobs["merge-gate-static"].steps.some(
+      (step) =>
+        step.name === "just check-gate test-diff-linux" &&
+        step.run === 'just base="$BASE" check-gate test-diff-linux',
+    ),
+  );
 });
 
 test("워크플로 정책은 PR 이벤트 조건을 PR 작업에만 허용한다", () => {

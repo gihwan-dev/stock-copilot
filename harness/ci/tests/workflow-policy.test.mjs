@@ -9,7 +9,11 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { LINUX_TEST_JOBS, LINUX_XTASK_JOBS } from "../split-jobs.mjs";
+import {
+  LINUX_COVERAGE_JOBS,
+  LINUX_TEST_JOBS,
+  LINUX_XTASK_JOBS,
+} from "../split-jobs.mjs";
 import { installActionSpec, readTools } from "../tools.mjs";
 import {
   POLICY_FILE,
@@ -76,9 +80,10 @@ test("the policy is an allowlist that pins the reviewed actions and grants issue
   const cacheReaders = [
     ...[
       "linux-static",
+      "linux-arch",
       ...LINUX_TEST_JOBS,
       ...LINUX_XTASK_JOBS,
-      "linux-coverage",
+      ...LINUX_COVERAGE_JOBS,
       "macos",
     ].map((name) => `.github/workflows/ci.yml#${name}`),
     ...["merge-gate-static", "merge-gate-macos-rust"].map(

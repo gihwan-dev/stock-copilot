@@ -51,6 +51,22 @@ pub(crate) fn list_tests(
     run_list(workspace, command)
 }
 
+pub(crate) fn list_tests_partitioned(
+    workspace: &Path,
+    packages: &[String],
+    partition: &str,
+) -> Result<BTreeSet<String>, String> {
+    let mut command = base_command(workspace, None);
+    if packages.is_empty() {
+        command.arg("--workspace");
+    }
+    for package in packages {
+        command.arg("--package").arg(package);
+    }
+    command.arg("--partition").arg(partition);
+    run_list(workspace, command)
+}
+
 pub(crate) fn list_tests_excluding(
     workspace: &Path,
     excluded_packages: &[String],
