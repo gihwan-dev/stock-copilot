@@ -716,19 +716,20 @@ PreToolUse 훅의 비용은 등록된 git 작업 사본 수와 무관해야 한�
 |---|---|
 | 기록 조건 | guard-bash·guard-edit 한 번이 2초 이상 걸리면 남긴다. `STOCK_COPILOT_HOOK_TIMING=all`이면 항상, `off`면 남기지 않는다 |
 | 위치 | 상태 폴더(`~/.local/state/stock-copilot-harness`, `STOCK_COPILOT_HARNESS_STATE`로 바꿈)의 `hook-timing.jsonl`, 한 줄에 한 번. 폴더 0700, 파일 0600 |
-| 내용 | 시각, 훅 이름, pid, 전체 ms(node 시작 포함), 단계(`input`, `project`, `decide`, `git <하위 명령>`)별 ms. 명령 본문과 경로는 남기지 않는다 |
+| 내용 | 시각, 훅 이름, pid, 전체 ms(node 시작 포함), node 시작 ms(`bootMs`), 자식 프로세스 수·합계 ms(`children`, `childMs`), 단계(`input`, `project`, `decide`, `git <하위 명령>`)별 ms. 자식 프로세스 단계에는 `kind: "child"`가 붙는다(ADR 0230). 명령 본문과 경로는 남기지 않는다 |
 | 실패 | 판정을 쓴 뒤 기록하고 기록 실패는 무시한다. 판정은 바뀌지 않는다 |
 
 훅 시간 제한(`.claude/settings.json`의 10초)은 올리지 않는다. 다시 넘기면 `hook-timing.jsonl`로 느린 단계를 먼저 확인한다.
 
 #### 훅이 띄우는 프로세스 수 (ADR 0230)
 
-부하 중 이 기계는 실행 파일(node, git) 하나를 띄우는 데 가끔 수 초(측정에서 약 7.7초)씩 멈춘다. 훅 시간은 띄운 프로세스 수에 비례해 늘어난다. 그래서 Antigravity·Codex 훅은 git을 한 번만 띄운다.
+`syspolicyd`가 폭주하면 Apple 바깥 실행 파일(Homebrew git, nvm node)을 띄울 때마다 수 초(측정에서 7.7~27초)씩 멈춘다. Apple 플랫폼 바이너리(`/bin/sh`, `/usr/bin/env`, `/usr/bin/git`)는 멈추지 않았다. 2026-12-07에는 `syspolicyd` 재시작으로 풀렸다. 훅 시간은 띄운 프로세스 수에 비례해 늘어난다. 그래서 Antigravity·Codex 훅은 git을 한 번만 띄운다.
 
 - `sessionProject`는 `git rev-parse --absolute-git-dir --show-toplevel --path-format=absolute --git-common-dir` 한 번으로 세 값을 얻는다. 실패하면 옛 세 호출을 그대로 한다.
 - 주 작업 사본의 공통 폴더, Antigravity 판정의 브랜치와 역할 표시 폴더는 세션이 이미 확인한 git 폴더에서 파일로 읽는다. git과 같은 값임을 보장하는 조건(정상 `.git` 디렉터리, 평범한 브랜치 이름, `--short`를 모호하게 만드는 참조 없음, 같은 실제 폴더)을 하나라도 벗어나면 옛 git 호출로 정한다.
 - Antigravity PostToolUse는 결과가 항상 `{}`이므로 이벤트가 일치하면 세션을 만들지 않는다.
 - Antigravity·Codex 디스패치도 2초 이상 걸리면 `hook-timing.jsonl`에 `antigravity`·`codex` 줄을 남긴다(단계 `session`, `decide`, `git <하위 명령>`).
+- 시간 기록의 자식 프로세스 단계(공용 git 호출, `just lint-file`)에는 `kind: "child"`가 붙는다. 한 줄에 자식 프로세스 수 `children`, 그 시간의 합 `childMs`, node 시작 시간 `bootMs`가 있다. 정상일 때 git 한 번은 5~10ms이므로, `childMs`가 수 초면 실행 대기다. 그때는 `ps`로 `syspolicyd` CPU를 확인한다. node가 시작하기 전의 대기는 기록에 나오지 않는다.
 
 | 훅 | git 자식 프로세스 전 → 후 |
 |---|---|
