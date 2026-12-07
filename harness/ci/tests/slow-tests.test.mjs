@@ -387,6 +387,14 @@ test("a helper module imported by a slow test selects that test although no list
       "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
     ],
   );
+  assert.equal(
+    chosenNames(manifest, "nextest", ["crates/xtask/src/main.rs"]).some(
+      (name) =>
+        name.startsWith("proposal_boundary_tests::") ||
+        name.startsWith("signal_store_boundary_tests::"),
+    ),
+    false,
+  );
 });
 
 test("imports are followed through helpers and modules under trigger folders, and an unreadable import selects the test", () => {

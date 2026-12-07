@@ -210,7 +210,7 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
     );
   }
   assert.deepEqual(found.get("node harness/tsc-violations/check.mjs"), [
-    "merge-gate-static",
+    "merge-gate-macos",
   ]);
   assert.deepEqual(found.get("node harness/generated-files/check.mjs"), [
     "merge-gate-macos",
