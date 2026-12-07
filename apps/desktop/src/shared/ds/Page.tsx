@@ -47,6 +47,7 @@ const headerClasses = {
 
 const ConversationBody = (props: {
   readonly conversation: NonNullable<Props["conversation"]>;
+  readonly widgets: Props["widgets"];
   readonly children: Props["children"];
 }): ReactElement => (
   <div className="flex flex-col flex-1 w-full max-w-full scroll-flex">
@@ -54,6 +55,9 @@ const ConversationBody = (props: {
       <div className="flex flex-col gap-space-1 px-space-4 py-space-2 border-b-hairline border-solid border-line">
         {props.children}
       </div>
+    )}
+    {props.widgets === undefined ? null : (
+      <DockWorkspace sections={props.widgets} />
     )}
     <ChatBody
       chat={props.conversation.messages}
@@ -110,7 +114,10 @@ export const Page = (props: Props): ReactElement => {
           </div>
         </div>
       ) : (
-        <ConversationBody conversation={props.conversation}>
+        <ConversationBody
+          conversation={props.conversation}
+          widgets={props.widgets}
+        >
           {props.children}
         </ConversationBody>
       )}
