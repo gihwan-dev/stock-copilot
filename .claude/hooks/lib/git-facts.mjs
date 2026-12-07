@@ -1,18 +1,28 @@
 import { spawnSync } from "node:child_process";
 import { gitEnvironment } from "./project.mjs";
+import { timedChild } from "./timing.mjs";
 
 const FULL_SHA = /^[0-9a-f]{40}$/u;
 
 export const runGit = (cwd, args) => {
-  const finished = spawnSync(
-    "git",
-    ["--no-replace-objects", "-c", "core.fsmonitor=false", "-C", cwd, ...args],
-    {
-      encoding: "utf8",
-      env: { ...gitEnvironment(), GIT_GRAFT_FILE: "/dev/null" },
-      stdio: ["ignore", "pipe", "pipe"],
-      maxBuffer: 64 * 1024 * 1024,
-    },
+  const finished = timedChild(`git ${args[0]}`, () =>
+    spawnSync(
+      "git",
+      [
+        "--no-replace-objects",
+        "-c",
+        "core.fsmonitor=false",
+        "-C",
+        cwd,
+        ...args,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...gitEnvironment(), GIT_GRAFT_FILE: "/dev/null" },
+        stdio: ["ignore", "pipe", "pipe"],
+        maxBuffer: 64 * 1024 * 1024,
+      },
+    ),
   );
   return {
     ok: finished.status === 0,

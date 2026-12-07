@@ -1,11 +1,12 @@
 import { Outlet, useMatchRoute } from "@tanstack/react-router";
-import { useState, type ReactElement } from "react";
+import { useCallback, useState, type ReactElement } from "react";
 import { InstrumentDetail, InstrumentList } from "../features/instruments";
 import { SelfCheckBar } from "../features/self-check";
 import { UpdateBar } from "../features/updates";
 import { AppShell, IconButton, type PanelState } from "../shared/ds";
 import { coreEstimateRuns, coreUpdateClient } from "../shared/ipc";
 import { text, type EntityId } from "../shared/lib";
+import { useSignalCardRequests } from "../shared/platform";
 import { QuoteTargets, useAssistant } from "./assistant";
 import {
   InstrumentSelection,
@@ -115,6 +116,16 @@ const Shell = (): ReactElement => {
   const assistant = useAssistant();
   const matchRoute = useMatchRoute();
   const settings = matchRoute({ to: "/settings", fuzzy: true }) !== false;
+  const dashboard =
+    matchRoute({ to: "/" }) !== false || matchRoute({ to: "/chat" }) !== false;
+  const closeAssistant = assistant.change;
+  useSignalCardRequests(
+    useCallback((): void => {
+      closeAssistant("closed");
+      setShown(undefined);
+      if (!dashboard) go("/");
+    }, [closeAssistant, dashboard, go]),
+  );
   const openSettings = (): void => {
     setShown(undefined);
     go("/settings");

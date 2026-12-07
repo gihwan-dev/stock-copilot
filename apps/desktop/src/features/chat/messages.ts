@@ -55,7 +55,10 @@ const catalog = {
   },
   "chat.resend": { ko: "같은 질문 다시 보내기" as UiText },
   "chat.resendRepeats": {
-    ko: "위 변경은 이미 처리됐어요. 같은 질문을 다시 보내면 한 번 더 바뀔 수 있으니, 남은 부분만 새로 물어봐 주세요." as UiText,
+    ko: "위 변경은 이미 처리됐어요. 다시 물어볼 때는 같은 질문 대신 남은 부분만 물어봐 주세요." as UiText,
+  },
+  "chat.resendUnsure": {
+    ko: "AI가 앱 내용을 바꾸던 중에 멈췄어요. 이미 바뀌었을 수 있으니 먼저 확인하고, 다시 물어볼 때는 남은 부분만 물어봐 주세요." as UiText,
   },
   "chat.tool.portfolio": { ko: "보유 종목을 확인하는 중이에요" as UiText },
   "chat.tool.allocation": { ko: "자산 비중을 확인하는 중이에요" as UiText },
@@ -70,14 +73,22 @@ const catalog = {
   "chat.tool.disclosures": { ko: "공시를 찾는 중이에요" as UiText },
   "chat.tool.article": { ko: "기사 본문을 읽는 중이에요" as UiText },
   "chat.tool.thesis": { ko: "논거 노트를 확인하는 중이에요" as UiText },
+  "chat.tool.updateThesis": { ko: "논거 노트를 바꾸는 중이에요" as UiText },
   "chat.tool.profile": { ko: "투자 성향을 확인하는 중이에요" as UiText },
   "chat.tool.estimate": { ko: "확률을 따져 보는 중이에요" as UiText },
+  "chat.tool.submitEstimate": {
+    ko: "확률 추정을 기록하는 중이에요" as UiText,
+  },
   "chat.tool.scorecard": { ko: "지난 성적을 확인하는 중이에요" as UiText },
   "chat.tool.webResearch": { ko: "웹에서 찾아보는 중이에요" as UiText },
   "chat.tool.other": { ko: "자료를 확인하는 중이에요" as UiText },
   "chat.tool.appData": { ko: "앱 화면 자료를 확인하는 중이에요" as UiText },
   "chat.tool.appChange": { ko: "앱 설정을 바꾸는 중이에요" as UiText },
   "chat.tool.approval": { ko: "주문 승인을 요청하는 중이에요" as UiText },
+  "chat.changed.updateThesis": { ko: "AI가 논거 노트를 바꿨어요." as UiText },
+  "chat.changed.submitEstimate": {
+    ko: "AI가 확률 추정을 기록했어요." as UiText,
+  },
   "chat.changed.changeSchedule": { ko: "AI가 작업 일정을 바꿨어요." as UiText },
   "chat.changed.changeProfile": { ko: "AI가 투자 성향을 바꿨어요." as UiText },
   "chat.changed.changeOrderSettings": {
@@ -114,8 +125,6 @@ const catalog = {
   "chat.source.disclosure": { ko: "공시" as UiText },
   "chat.source.news": { ko: "뉴스" as UiText },
   "chat.source.web": { ko: "미검증 웹 값" as UiText },
-  "chat.card.signal": { ko: "신호" as UiText },
-  "chat.card.proposal": { ko: "주문 제안" as UiText },
   "chat.card.holding": { ko: "보유 종목" as UiText },
   "chat.card.quote": { ko: "시세" as UiText },
   "chat.card.briefing": { ko: "브리핑" as UiText },
@@ -123,13 +132,7 @@ const catalog = {
   "chat.cardBody": {
     ko: "앱이 확인한 자료로 그린 카드예요. 자세한 내용은 현황에서 볼 수 있어요." as UiText,
   },
-  "chat.signalBody": {
-    ko: "앱이 계산한 신호예요. 주문은 승인 창에서 본인 확인을 거쳐야 나가요." as UiText,
-  },
-  "chat.approve": { ko: "주문 승인" as UiText },
-  "chat.approveUnavailable": {
-    ko: "아직 이 화면에서는 승인할 수 없어요." as UiText,
-  },
+  "chat.showSignals": { ko: "신호 카드 보기" as UiText },
   "chat.more": { ko: "자세히" as UiText },
   "chat.less": { ko: "접기" as UiText },
   "chat.computed": { ko: "어림값 포함" as UiText },

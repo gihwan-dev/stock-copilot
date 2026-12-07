@@ -232,6 +232,7 @@ pub enum DiagnosticEvent {
     ToolRead(ToolReadDiagnosis),
     SettingsRewriteFailed(crate::SystemFailure),
     WakeTriggerFailed(crate::SystemFailure),
+    WakeArrivalsDropped(CollectedCount),
     ChatTurnFailed(ChatFailureDiagnosis),
 }
 

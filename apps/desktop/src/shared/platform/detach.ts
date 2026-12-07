@@ -2,7 +2,7 @@ import { defaultParseSearch } from "@tanstack/react-router";
 import type { Model, Action } from "flexlayout-react";
 import { useEffect, useState } from "react";
 import { QueryClient } from "@tanstack/react-query";
-import { readWidgetLayout, listenUiEvent, type CoreUiEvent } from "../ipc";
+import { listenUiEvent, readWidgetLayout, type CoreUiEvent } from "../ipc";
 import {
   defaultDock,
   restoreDock,
@@ -13,6 +13,7 @@ import {
   type AppQueryKey,
   type DockSnapshot,
   type DockProfile,
+  type EntityId,
 } from "../lib";
 
 export type DetachedTask =
@@ -51,11 +52,10 @@ export const detach = (task: DetachedTask): void => {
   }
 };
 
-export const subscribeCoreEvents = (
-  onEvent: (event: CoreUiEvent) => void,
+const subscribeUntilStopped = (
+  subscription: ReturnType<typeof listenUiEvent>,
 ): (() => void) => {
   const cancelled = Promise.withResolvers<"stopped">();
-  const subscription = listenUiEvent(onEvent);
   Promise.all([subscription, cancelled.promise])
     .then(([result]): Promise<void> =>
       result.kind === "ok"
@@ -67,6 +67,15 @@ export const subscribeCoreEvents = (
     cancelled.resolve("stopped");
   };
 };
+
+export const subscribeCoreEvents = (
+  onEvent: (event: CoreUiEvent) => void,
+): (() => void) => subscribeUntilStopped(listenUiEvent(onEvent));
+
+export const subscribeApprovalRequests = (
+  onProposal: (proposal: EntityId) => void,
+): (() => void) =>
+  subscribeUntilStopped(listenUiEvent((): void => undefined, onProposal));
 
 export const dockKey = (
   profile: DockProfile,

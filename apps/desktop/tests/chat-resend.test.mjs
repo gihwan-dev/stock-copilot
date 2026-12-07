@@ -228,3 +228,191 @@ test("a login failure keeps its own guidance from the response and from history"
     bundle.close();
   }
 });
+
+test("a change tool that started but never reported its end asks to check instead of offering a resend", async () => {
+  const bundle = await screenDom(mountSource);
+  try {
+    const w = bundle.open();
+    w.mockCommands({
+      getChatHistory: () => emptyHistory,
+      sendChatMessage: ({ request, onChunk }) => {
+        onChunk.onmessage({
+          sequence: 1,
+          turn_id: request.turn_id,
+          chunk: {
+            ToolCallStarted: {
+              server: "stock-copilot",
+              tool: "app_add_watchlist",
+            },
+          },
+        });
+        onChunk.onmessage({
+          sequence: 2,
+          turn_id: request.turn_id,
+          chunk: { Failed: { reason: "InvalidResponse" } },
+        });
+        return turnResponse(request, "Failed", "InvalidResponse");
+      },
+    });
+    const view = w.mountPanel();
+    await until(w, () => view.container.querySelector("textarea"), "input");
+    send(w, view, "관심 종목에 넣고 분석해 줘");
+    await until(
+      w,
+      () => view.container.textContent.includes("이미 바뀌었을 수 있으니"),
+      "check notice",
+    );
+    assert.equal(buttonNamed(view, resendLabel), undefined);
+    assert.ok(
+      !view.container.textContent.includes("위 변경은 이미 처리됐어요."),
+    );
+  } finally {
+    bundle.close();
+  }
+});
+
+test("update_thesis hides resend on incomplete or completed failed turns while get_thesis keeps it", async () => {
+  const bundle = await screenDom(mountSource);
+  try {
+    const w = bundle.open();
+    w.mockCommands({
+      getChatHistory: () => emptyHistory,
+      sendChatMessage: ({ request, onChunk }) => {
+        onChunk.onmessage({
+          sequence: 1,
+          turn_id: request.turn_id,
+          chunk: {
+            ToolCallStarted: {
+              server: "stock-copilot",
+              tool: "update_thesis",
+            },
+          },
+        });
+        onChunk.onmessage({
+          sequence: 2,
+          turn_id: request.turn_id,
+          chunk: { Failed: { reason: "InvalidResponse" } },
+        });
+        return turnResponse(request, "Failed", "InvalidResponse");
+      },
+    });
+    const unsureView = w.mountPanel();
+    await until(
+      w,
+      () => unsureView.container.querySelector("textarea"),
+      "input",
+    );
+    send(w, unsureView, "논거 노트 고쳐 줘");
+    await until(
+      w,
+      () =>
+        unsureView.container.textContent.includes("이미 바뀌었을 수 있으니"),
+      "update_thesis unsure notice",
+    );
+    assert.equal(buttonNamed(unsureView, resendLabel), undefined);
+    assert.ok(
+      !unsureView.container.textContent.includes("위 변경은 이미 처리됐어요."),
+    );
+    w.cleanup();
+
+    w.mockCommands({
+      getChatHistory: () => emptyHistory,
+      sendChatMessage: ({ request, onChunk }) => {
+        onChunk.onmessage({
+          sequence: 1,
+          turn_id: request.turn_id,
+          chunk: {
+            ToolCallStarted: {
+              server: "stock-copilot",
+              tool: "update_thesis",
+            },
+          },
+        });
+        onChunk.onmessage({
+          sequence: 2,
+          turn_id: request.turn_id,
+          chunk: {
+            ToolCallFinished: {
+              server: "stock-copilot",
+              tool: "update_thesis",
+              status: "Succeeded",
+            },
+          },
+        });
+        onChunk.onmessage({
+          sequence: 3,
+          turn_id: request.turn_id,
+          chunk: { Failed: { reason: "InvalidResponse" } },
+        });
+        return turnResponse(request, "Failed", "InvalidResponse");
+      },
+    });
+    const repeatsView = w.mountPanel();
+    await until(
+      w,
+      () => repeatsView.container.querySelector("textarea"),
+      "input",
+    );
+    send(w, repeatsView, "논거 노트 고쳐 줘");
+    await until(
+      w,
+      () =>
+        repeatsView.container.textContent.includes(
+          "위 변경은 이미 처리됐어요.",
+        ),
+      "update_thesis repeats notice",
+    );
+    assert.ok(
+      repeatsView.container.textContent.includes("AI가 논거 노트를 바꿨어요."),
+    );
+    assert.equal(buttonNamed(repeatsView, resendLabel), undefined);
+    w.cleanup();
+
+    w.mockCommands({
+      getChatHistory: () => emptyHistory,
+      sendChatMessage: ({ request, onChunk }) => {
+        onChunk.onmessage({
+          sequence: 1,
+          turn_id: request.turn_id,
+          chunk: {
+            ToolCallStarted: {
+              server: "stock-copilot",
+              tool: "get_thesis",
+            },
+          },
+        });
+        onChunk.onmessage({
+          sequence: 2,
+          turn_id: request.turn_id,
+          chunk: {
+            ToolCallFinished: {
+              server: "stock-copilot",
+              tool: "get_thesis",
+              status: "Succeeded",
+            },
+          },
+        });
+        onChunk.onmessage({
+          sequence: 3,
+          turn_id: request.turn_id,
+          chunk: { Failed: { reason: "InvalidResponse" } },
+        });
+        return turnResponse(request, "Failed", "InvalidResponse");
+      },
+    });
+    const readOnlyView = w.mountPanel();
+    await until(
+      w,
+      () => readOnlyView.container.querySelector("textarea"),
+      "input",
+    );
+    send(w, readOnlyView, "논거 노트 보여 줘");
+    await until(
+      w,
+      () => buttonNamed(readOnlyView, resendLabel),
+      "get_thesis resend button",
+    );
+  } finally {
+    bundle.close();
+  }
+});

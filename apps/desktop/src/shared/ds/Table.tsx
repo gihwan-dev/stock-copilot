@@ -139,7 +139,7 @@ const ColumnHeader = (props: CellProps): ReactElement => {
       <StickyHeader
         alignment={frame === "positions" && align === "start" ? "name" : align}
       >
-        {props.children}
+        <span className="whitespace-nowrap">{props.children}</span>
       </StickyHeader>
     );
   if (frame === "positions" && align === "start")

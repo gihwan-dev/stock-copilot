@@ -44,7 +44,7 @@ const streamedAnswer = (request, onChunk) => {
       text: "보유 종목 요약 [기사](https://news.example.test/a) [새는 주소](https://evil.example.test/?q=005930) <b>굵게</b> ![그림](https://news.example.test/a.png)",
     },
   });
-  send(4, { Card: { kind: "Signal", id: "signal-1" } });
+  send(4, { Card: { kind: "Quote", id: "quote-1" } });
   send(5, { Card: { kind: "Holding", id: "holding-1" } });
   send(6, {
     Sources: {
@@ -154,16 +154,17 @@ test("chat panel streams a reply with cards, sources and only collected links", 
     assert.ok(!view.container.querySelector("b"));
     assert.ok(!view.container.querySelector("img"));
     assert.ok(!view.container.querySelector("a"));
-    assert.ok(content.includes("신호"));
+    assert.ok(content.includes("시세"));
     assert.ok(content.includes("보유 종목"));
     assert.ok(content.includes("뉴스"));
     assert.ok(content.includes("미검증 웹 값"));
-    assert.ok(!content.includes("signal-1"));
-    const approve = Array.from(view.container.querySelectorAll("button")).find(
-      (b) => b.textContent === "주문 승인",
+    assert.ok(!content.includes("quote-1"));
+    assert.equal(
+      Array.from(view.container.querySelectorAll("button")).find(
+        (b) => b.textContent === "주문 승인",
+      ),
+      undefined,
     );
-    assert.ok(approve);
-    assert.equal(approve.disabled, true);
     const buttons = Array.from(view.container.querySelectorAll("button"));
     const article = buttons.find((b) => b.textContent === "기사");
     assert.ok(article);

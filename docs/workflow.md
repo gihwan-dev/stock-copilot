@@ -4,31 +4,63 @@
 
 ## 1. 역할
 
-| 역할 | 누가 | 하는 일 | 강제 |
-|---|---|---|---|
-| 메인 에이전트 | 사용자와 대화하는 세션 | 작업 선정, 브리프 작성, 평가, 수정 여부 판단, 리뷰 기록, 푸시, 사용자 보고. 코드를 직접 쓰지 않는다 | 편집 훅이 메인에게 `docs/**`(보호 문서 제외)만 허용 |
-| 구현 에이전트 | T3의 최상위 Antigravity `gemini-4-neon`(thought_level `xhigh`, 별도 작업 사본) | 작업 하나를 구현하고 변경분 검사(`just check-fast`)·회귀·손 변형을 통과시키며, 독립 리뷰·비판 위임과 자기 작업 브랜치 푸시(`git push origin <현재 브랜치>`)를 수행한다 | Antigravity `.agents/hooks.json`(`harness/antigravity-hooks/`, 5개 조건으로 구현 담당 구분), Git 커밋·푸시 훅(`xtask push-check`), 원격 CI 전체 검사·변이, 독립 리뷰·비판 (남은 빈틈은 [harness.md](harness.md) 7.4와 `just known-gaps`) |
-| 적대적 리뷰어 | T3의 새 Claude(`driverKind=claudeAgent`, 모델 `claude-opus-5-5`, `adversarial-reviewer`, 별도 작업 사본) | 구현을 깨뜨릴 방법을 찾고 등급을 매긴다. 판정하지 않는다 | 읽기 전용 지시, T3 격리 사본, 메인의 대상 스냅숏 재확인 |
-| 비판자 | T3의 새 Antigravity `gemini-4-neon`(thought_level `high`, 별도 작업 사본) | 리뷰 지적을 하나씩 실행으로 반박해 본다 | Antigravity `.agents/hooks.json`(비-`xhigh`·detached HEAD `ROLE.reviewer` 쓰기·위임 차단), 읽기 전용 지시, T3 격리 사본, 메인의 대상 스냅숏 재확인 |
+> **2026-12-07 개편 ([ADR 0234](adr/0234-platform-neutral-harness-workflow.md))**: 특정 오케스트레이터(옛 T3)와 구 모델 하드코딩을 제거하고 **호스트 중립 4역할 계약**과 저장소 내장 도우미(`harness/host/model-pick.mjs`, `harness/workflow/sync-protected.mjs`, `harness/workflow/merge-train.mjs`)를 단일 기준으로 삼는다.
 
-"새"는 앞 단계의 대화 맥락을 물려받지 않는다는 뜻이다. 각 에이전트는 브리프와 저장소만 본다. native Claude Agent 위임은 허용하지 않는다. 구현·수정 회차는 T3 Antigravity `gemini-4-neon`(`thought_level=xhigh`), 조사·비판은 T3 Antigravity `gemini-4-neon`(`thought_level=high`), 적대적 리뷰는 T3 Claude(`driverKind=claudeAgent`, `model=claude-opus-5-5`, `role=review`, 기기별 인스턴스 이름 허용)가 한다. Codex(`codex`, gpt 계열)는 쓰지 않는다. Antigravity `delegate_task`는 `target.driverKind=antigravity`, `target.model=gemini-4-neon`에 `role`과 `thought_level`(`implementation`은 `xhigh`, `research`·`review`는 `high`)을 명시한다. 모두 `isolation=worktree`다. 포크와 재개는 쓰지 않는다.
+| 역할 | 실행 주체 (`model-pick.mjs`) | 하는 일 | 강제 |
+|---|---|---|---|
+| 코디네이터(메인) | 사용자와 대화하는 주 세션(`--role coordinator`) | 작업 선정, 브리프 작성, 작업 사본 준비·역할 표시(`role-mark`), 평가, 리뷰 기록, 원격 푸시·PR 생성, 통합 병합 열차(`merge-train.mjs`), 사용자 보고. 제품 코드를 직접 쓰지 않는다 | 편집 훅이 주 세션에게 `docs/**`(보호 문서 제외)만 허용, `master-protect` 필수 체크 4종 |
+| 구현자(`implementer`) | 코디네이터가 준비한 분리 작업 사본의 워커(`--role implementer`) | 작업 하나를 구현하고 관련 단위 테스트·정적·포맷·보호 생성물 동기화(`sync-protected.mjs`)를 통과시킨 뒤 **로컬 커밋까지만** 마치고 보고한다 | 분리 작업 사본 + ADR 0211 역할 표시(`stock-copilot-role`=`implementer`), Antigravity `.agents/hooks.json`·Codex/Claude 훅, Git 커밋 훅(`lefthook`), 워커 내 `git push`·`gh`·타 브랜치 `git merge` 차단/금지, 원격 PR CI·`merge-gate` (남은 빈틈은 [harness.md](harness.md) 7.4와 `just known-gaps`) |
+| 독립 리뷰어(`reviewer`) | 구현자 보고서 없이 새 격리 작업 사본에서 뜨는 워커(`--role reviewer`) | 구현을 깨뜨릴 방법을 찾고 등급을 매긴다. 판정하지 않는다 | 읽기 전용 지시, `stock-copilot-role` 미표시(리뷰어 권한으로 닫힘), 구현자 보고서 차단, 코디네이터의 대상 스냅숏 전후 비교 |
+| 비판자(`critic`) | 리뷰 지적을 실행으로 검증하는 새 격리 작업 사본 워커(`--role critic`) | 리뷰 지적을 하나씩 실행으로 반박·재현해 확정·기각·불확실을 판정한다 | `stock-copilot-role` 미표시·detached HEAD 읽기 전용 닫힘, 구현자 보고서 차단, 코디네이터의 대상 스냅숏 전후 비교 |
+
+"새"는 앞 단계의 대화 맥락을 물려받지 않는다는 뜻이다. 각 독립 리뷰어와 비판자는 브리프와 저장소만 본다. 포크와 재개는 쓰지 않는다.
+
+### 1.1 호스트 감지, 모델 체급 매핑, 역할 표시 (`harness/host/model-pick.mjs`)
+
+호스트(Orca, Antigravity, Claude, Codex, 일반 터미널 CLI)와 에이전트 계열별 표준 모델 체급은 `node harness/host/model-pick.mjs`가 자동 감지(`ORCA_*`, `ANTIGRAVITY_*`/`AGY_*`, `CLAUDE_*`/`CLAUDECODE`, `CODEX_*`, 설치된 CLI) 또는 `--host`/`--agent` 명시 인자로 결정한다.
+
+| 계열 (`--agent`) | 코디네이터 (`coordinator`) | 구현·리뷰·비판 워커 (`implementer` / `reviewer` / `critic`) |
+|---|---|---|
+| `antigravity` | `gemini-4-carbon-high` | `gemini-4-neon-high` (`--effort high`) |
+| `claude` | `fable` (`claude-fable-5-2`) | `opus` (`--model opus --effort high`) |
+| `codex` | `gpt-6.2-sol` | `gpt-6.2-astra` (`--model gpt-6.2-astra --effort high`) |
+
+Orca·Claude·Codex 같은 오케스트레이터뿐 아니라 **일반 터미널 단일 CLI**에서도 동일한 한 줄 명령으로 작업 사본과 ADR 0211 구현자 권한을 세팅할 수 있다.
+
+```sh
+# 1) 분리 작업 사본 생성
+git worktree add -b feat/<작업> ../wt-<작업> origin/master
+
+# 2) 구현자 역할 표시 (주 작업 사본·master·merge/*·review/*·critic/*·detached HEAD는 자동 거부)
+node harness/host/model-pick.mjs role-mark mark-implementer ../wt-<작업>
+
+# 3) 현재 호스트·계열의 역할별 모델 인자 확인
+node harness/host/model-pick.mjs pick --role implementer --format json
+
+# 4) 작업 종료 후 역할 표시 확인 또는 제거
+node harness/host/model-pick.mjs role-mark show-role ../wt-<작업>
+node harness/host/model-pick.mjs role-mark clear-role ../wt-<작업>
+```
+
+### 1.2 워커 하네스 경계 (호스트 중립)
+
+- 구현 워커 작업 사본 안에서는 원격 변경(`git push`, `gh`)과 타 브랜치 병합(`git merge <타 브랜치>`)을 차단(또는 금지)한다. 구현 워커는 **로컬 커밋까지만 마치고 보고**하며, 원격 푸시·PR 생성·통합 병합 열차 실행은 코디네이터가 맡는다.
+- 호스트 메시징 CLI가 `harness/claude-hooks/rules.json`의 `commands.agentArgumentSenders`(`gh`·`hub`·`orca`, [ADR 0219](adr/0219-nested-agent-cli-denial.md)) 감시 대상일 때는 보고 본문을 임시 파일 인자(`--body-file` 등)로 전달하고 `--subject`에 감시 명령어 이름을 쓰지 않는다.
 
 ## 2. 순서
 
 ```
-1. 브리프      메인이 작업 단위 하나를 골라 브리프를 쓴다
-2. 구현        implementer가 구현하고 just check를 통과시킨다 (또는 "막힘")
-3. 적대적 리뷰  adversarial-reviewer가 지적 목록을 만든다
-4. 비판        review-critic이 지적마다 확정·기각·불확실을 판정한다
-5. 평가        메인이 지적별로 수정·보류·기각을 결정한다
-6. 수정        같은 구현 스레드에서 수정할 수 있다. 차단·중요 등급을 고쳤으면 3으로 돌아간다
-7. 완료        메인이 리뷰 기록과 tasks.md를 갱신하고 푸시한 뒤 사용자에게 보고한다
+1. 브리프      코디네이터가 작업 단위 하나를 골라 브리프를 쓰고 분리 작업 사본에 role-mark를 세팅한다
+2. 구현        implementer가 구현하고 로컬 관련 테스트·정적·sync-protected.mjs를 통과시켜 로컬 커밋한다 (또는 "막힘")
+3. 적대적 리뷰  독립 reviewer가 구현자 보고서 없이 격리 사본에서 지적 목록을 만든다
+4. 비판        독립 critic이 지적마다 실행으로 확정·기각·불확실을 판정한다
+5. 평가        코디네이터가 지적별로 수정·보류·기각을 결정한다
+6. 수정        구현 세션에서 수정한다. 차단·중요 등급을 고쳤으면 3으로 돌아간다
+7. 완료·병합   코디네이터가 PR 푸시·리뷰 기록 갱신 뒤 통합 병합 열차(merge-train.mjs)로 master에 반영하고 사용자에게 보고한다
 ```
 
-- 병합은 메인 에이전트가 `git merge --no-ff`로 한다. 병합 커밋도 훅의 검사를 거친다. 2.8의 조건을 통과한 경우 정적 검사만 다시 한다. fast-forward가 된 경우에는 병합 직후 `just base=<병합 전 기준 브랜치 끝> check`를 돌린다 (ADR 0015).
-- 검사 명령은 `just base=<HEAD 또는 40자리 커밋 ID> check`다. 브리프의 기준 커밋을 `base`로 준다 (ADR 0013).
-- 푸시는 메인 에이전트만 한다. 서브에이전트는 푸시하지 않는다. 작업 브랜치는 로컬 커밋 범위 검사(`just check-fast`)·로컬 푸시 훅(`just check-full`)과 원격 서명 검사(`signatures.yml`, 잠금 시점이 비어 꺼져 있음, 켜지 않기로 함 ADR 0211)만 거치고, 전체 원격 CI(`ci.yml`: Linux·macOS·병렬 변경분 변이)는 `master`와 `merge/**` 병합 커밋 푸시에서만 실행한다. 보호 경로 변경은 독립 리뷰와 메인 병합으로 받는다 ([harness.md](harness.md) 7.6, ADR 0211).
-- `master`·`main`·`merge/*` 푸시와 병합은 메인 에이전트만 한다. 구현 담당은 별도 기기에서 메인이 브랜치를 받아 병합하거나 원격 작업 브랜치에 올린 병합 커밋을 받을 수 있도록 자기 작업 브랜치의 `git push origin <현재 브랜치>`와 `git merge --ff-only origin/<현재 브랜치>` 2종만 허용되며, 리뷰어·비판자·하위 스레드는 모두 거부된다 ([harness.md](harness.md) 7.6).
+- **로컬 자원 한도와 검사 범위 (ADR 0234)**: 비-CI 로컬 실행의 동시 한도는 **Rust 빌드 워커 1개 + 프런트 워커 1개**이며, 로컬 Rust 빌드·테스트에는 **`CARGO_BUILD_JOBS=4`**를 기본 적용한다(`harness/workflow/*` 스크립트가 비-CI 환경에서 자동 적용·안내한다). **푸시 전에 로컬에서 `just check-fast`나 전체 `just check` 스위트를 돌리지 않는다.** 로컬에서는 바꾼 크레이트·패키지 관련 테스트, `harness/ci/macos-app-tests.json`·`harness/ci/screen-audit-tests.json` 중 바꾼 화면 관련 파일, 빠른 정적·포맷·보호 생성물 동기화 검사(`node harness/workflow/sync-protected.mjs --check`)만 실행하고, 전체 스위트는 PR CI와 `merge-gate`에 위임한다.
+- 원격 푸시와 `master`·`merge/*` 병합은 코디네이터가 한다. `master` ruleset(`master-protect`)이 필수 체크 4종(`linux`, `merge-gate`, `diff-mutants-verdict`, `signatures`)을 강제하므로, 리뷰를 통과한 PR 묶음은 통합 병합 열차(`merge/<ID>-<M SHA 앞 12자>`)로 1회 병합한다(2.8). 보호 경로 변경은 독립 리뷰와 코디네이터 병합으로 받는다([harness.md](harness.md) 7.6, ADR 0211).
 
 ### 2.1 브리프
 
@@ -46,7 +78,7 @@
 - 손댈 범위: crates/<name>/src/**, crates/<name>/tests/**
 - 손대면 안 되는 범위: (보호 경로 외에 추가로)
 - 정해진 결정: ADR-NNNN
-- 검사 명령: just check
+- 검사 명령: 로컬 관련 테스트·정적·`node harness/workflow/sync-protected.mjs --check` (전체 스위트는 PR CI·`merge-gate`에 위임, ADR 0234)
 - 막혔을 때: 보고서 첫 줄을 "막힘:"으로 시작하고 멈춘다
 ```
 
@@ -64,18 +96,18 @@
 
 ### 2.2 구현
 
-- 작업 하나에 브랜치 하나, 커밋은 작게. 구현 에이전트는 서명 옵션을 쓰지 않고, 자기 작업 브랜치의 `git push origin <현재 브랜치>`(`/usr/bin/git` 포함)와 독립 리뷰·비판(`isolation=worktree`) 위임만 수행하며 병합과 `master`·`main`·`merge/*` 푸시는 하지 않는다.
-- `just check`가 통과해야 끝난 것이다. 통과시키기 위해 검사를 끄거나 테스트를 지우거나 약하게 만들지 않는다. 기존 테스트의 삭제·변경은 `xtask test-diff`가 실패시킨다.
+- 작업 하나에 브랜치 하나, 커밋은 작게. 구현 워커는 서명 옵션을 쓰지 않고 **로컬 커밋까지만 마친 뒤 보고**한다. 원격 푸시(`git push`), `gh`, 타 브랜치 병합, `master`·`main`·`merge/*` 조작은 워커가 수행하지 않고 코디네이터가 맡는다(1.2, ADR 0234).
+- 로컬에서는 푸시 전 `just check-fast` 등 전체 스위트를 실행하지 않는다. 바꾼 크레이트·패키지 관련 테스트(`CARGO_BUILD_JOBS=4 cargo nextest run --locked -p <crate>`, 관련 `vitest` / `node --test`), 화면 변경 시 `harness/ci/macos-app-tests.json`·`harness/ci/screen-audit-tests.json` 중 바꾼 화면 관련 파일, 빠른 정적·포맷·보호 생성물 동기화(`node harness/workflow/sync-protected.mjs --check`)를 통과시켜야 끝난 것이다. UI 변경이 있으면 `impeccable` `critique` + `audit`(P0·P1 0건)을 필수로 확인한다. 통과시키기 위해 검사를 끄거나 테스트를 지우거나 약하게 만들지 않는다. 기존 Rust 테스트의 삭제·변경은 `xtask test-diff`가 실패시킨다.
 - 하네스가 막으면 우회하지 않고 멈춘 뒤 "막힘:"으로 보고한다 ([harness.md](harness.md) 8장).
-- Antigravity 세션은 `.agents/hooks.json`(`harness/antigravity-hooks/`)이 보호 경로·홈 읽기·리뷰어 쓰기·토스 실API 명령·미커밋 종료를 검사하며, Git 커밋 훅 실행과 직접 돌린 검사 결과, 원격 CI 전체 검사와 대상 스냅숏을 메인이 확인한다. 훅이 미적용된 세션이면 리뷰 기록 `세션 훅` 행에 사실대로 적는다. (Codex를 다시 쓸 때만 해당: Codex Stop 훅이 적용된 세션은 전체 검사를 돌린다. 실패하면 계속 고치게 하고, 계속된 회차가 "막힘:"으로 보고하면 실패 상태로 끝낼 수 있다. T3가 훅을 적용하지 않은 세션에서는 메인이 직접 검사와 대상 스냅숏을 확인한다.)
-- 보고 형식: 첫 줄 "완료" 또는 "막힘: <한 줄 이유>", 커밋 SHA와 바꾼 파일, 완료 기준별 충족 근거(테스트 이름, 명령과 출력), `just check-fast`(또는 전체 `just check`) 마지막 요약 줄, 확신이 없는 부분과 범위 밖에서 발견한 문제.
+- Antigravity 세션은 `.agents/hooks.json`(`harness/antigravity-hooks/`)이 보호 경로·홈 읽기·리뷰어 쓰기·토스 실API 명령·미커밋 종료를 검사하며, Git 커밋 훅 실행과 직접 돌린 검사 결과, 원격 CI 전체 검사와 대상 스냅숏을 코디네이터가 확인한다. 훅이 미적용된 세션이면 리뷰 기록 `세션 훅` 행에 사실대로 적는다. (Codex 세션을 쓸 때: Codex Stop 훅이 적용된 세션은 검사를 돌린다. 실패하면 계속 고치게 하고, 계속된 회차가 "막힘:"으로 보고하면 실패 상태로 끝낼 수 있다. 호스트가 훅을 적용하지 않은 세션에서는 코디네이터가 직접 검사와 대상 스냅숏을 확인한다.)
+- 보고 형식: 첫 줄 "완료" 또는 "막힘: <한 줄 이유>", 커밋 SHA와 바꾼 파일, 완료 기준별 충족 근거(테스트 이름, 명령과 출력), 로컬 관련 테스트·정적·`sync-protected.mjs --check`(UI 변경 시 `impeccable` 결과 포함) 마지막 요약 줄, 확신이 없는 부분과 범위 밖에서 발견한 문제.
 
-구현이 끝나면 메인이 확인한다:
+구현이 끝나면 코디네이터가 확인한다:
 
 | 확인 | 기준 |
 |---|---|
-| 하네스 기록 | 실제 종료 코드와 검사 출력, Git 커밋 훅 실행 여부가 있는가. T3 Antigravity·Codex 결과를 Claude의 `PostToolUse(Agent)` 기록으로 취급하지 않는다 |
-| 실제 모델 | 구현·수정은 Antigravity `gemini-4-neon`(`xhigh`), 조사·비판은 Antigravity `gemini-4-neon`(`high`), 적대적 리뷰는 Claude(`driverKind=claudeAgent`) `claude-opus-5-5`인가. 실제 사용한 제공자·모델·옵션을 기록했는가 |
+| 하네스 기록 | 실제 종료 코드와 검사 출력, Git 커밋 훅 실행 여부가 있는가. 타 호스트 결과를 Claude의 `PostToolUse(Agent)` 기록으로 취급하지 않는다 |
+| 실제 모델 | `node harness/host/model-pick.mjs`의 역할별 표준 체급(`antigravity`·`claude`·`codex`)에 맞는 제공자·모델·옵션을 사용했고 기록했는가 |
 | 범위 | 대상 커밋의 변경 파일이 브리프의 "손댈 범위" 안에 있는가 |
 | 작업 사본 | `git status`에 커밋되지 않은 파일, 특히 보호 대상이 될 새 파일이 없는가 |
 | 막힘 | "막힘:"이면 2.7로 간다 |
@@ -87,11 +119,11 @@
 | 준다 | 주지 않는다 |
 |---|---|
 | 작업 브랜치가 있는 브리프, 기준 커밋 SHA, 대상 커밋 SHA | 구현 에이전트의 보고서 |
-| 저장소 | 메인이 요약한 변경 차이 |
+| 저장소 | 코디네이터가 요약한 변경 차이 |
 
-- 리뷰어 사본은 T3의 작업 사본 격리로만 만들고 메인 저장소 안에는 만들지 않는다. 리뷰어는 하위 에이전트를 띄우지 않는다. 리뷰어는 격리된 작업 사본에서 `git checkout --detach <대상 SHA>`를 한 뒤 `git diff <기준 SHA>...HEAD`로 변경을 직접 본다. 메인의 요약도 편향이 되므로 주지 않는다.
+- 리뷰어 사본은 별도 격리 작업 사본(호스트의 worktree 격리 또는 일반 터미널 `git worktree add --detach`)으로만 만들고 메인 저장소 안에는 만들지 않는다. 리뷰어 작업 사본에는 `stock-copilot-role`을 쓰지 않는다. 리뷰어는 하위 에이전트를 띄우지 않는다. 리뷰어는 격리된 작업 사본에서 `git checkout --detach <대상 SHA>`를 한 뒤 `git diff <기준 SHA>...HEAD`로 변경을 직접 본다. 코디네이터의 요약도 편향이 되므로 주지 않는다.
 - 구현자의 설명을 주지 않는 이유: PR 설명을 다듬어 보안 판정을 바꾸는 공격이 Claude Code 리뷰 파이프라인에서 33건 중 32건 성공했다는 연구가 있다 (R-10 Q4).
-- 재현용 파일은 작업 사본 안에만 만든다. 원본은 리뷰 대상 작업 사본이다. 시작 시 브리프의 작업 브랜치에 해당하는 등록된 작업 사본을 고정해 추적 파일·인덱스·HEAD·HEAD 참조를 비교하며, 다른 등록 작업 사본과 리뷰어 자신의 초기 체크아웃은 비교하지 않는다. native 호환 훅의 종료 비교는 대상 변경을 차단한다. T3 리뷰의 자동 훅 적용으로 간주하지 않는다. 메인은 T3 위임 전후 대상의 파일 내용·인덱스·HEAD·참조 스냅숏을 직접 비교한다. 대상을 확인하지 못하면 원인을 보존한 `unchecked`이며 오염으로 단정하지 않는다. 이 경우 메인은 브리프와 대상 등록을 확인하고 리뷰를 다시 시작한다.
+- 재현용 파일은 작업 사본 안에만 만든다. 원본은 리뷰 대상 작업 사본이다. 시작 시 브리프의 작업 브랜치에 해당하는 등록된 작업 사본을 고정해 추적 파일·인덱스·HEAD·HEAD 참조를 비교하며, 다른 등록 작업 사본과 리뷰어 자신의 초기 체크아웃은 비교하지 않는다. native 호환 훅의 종료 비교는 대상 변경을 차단한다. 호스트 위임만으로 자동 훅 적용을 가정하지 않고, 코디네이터가 위임 전후 대상의 파일 내용·인덱스·HEAD·참조 스냅숏을 직접 비교한다. 대상을 확인하지 못하면 원인을 보존한 `unchecked`이며 오염으로 단정하지 않는다. 이 경우 코디네이터는 브리프와 대상 등록을 확인하고 리뷰를 다시 시작한다.
 
 리뷰어의 목표는 승인이 아니라 결함을 찾는 것이다. **리뷰어는 판정하지 않고 등급만 매긴다.** "큰 문제가 아니다"라고 스스로 설득해 승인하는 실패를 구조로 막기 위해서다. 확인할 것:
 
@@ -144,7 +176,7 @@
 
 ### 2.6 수정과 재검토
 
-- 수정은 같은 T3 구현 스레드에 새 브리프를 보내 이어 갈 수 있다. 적대적 리뷰어는 매번 새 Claude(`driverKind=claudeAgent`) `claude-opus-5-5` 하위 작업이다.
+- 수정은 같은 구현 세션에 수정 브리프를 보내 이어 가거나 새 분리 구현 세션으로 시작한다. 적대적 리뷰어와 비판자는 매번 새 독립 세션(`model-pick.mjs --role reviewer|critic`)이다.
 - 수정 브리프에는 원래 브리프, 새 기준 커밋(앞 단계의 대상 SHA), 평가 결과, 고칠 지적을 넣는다.
 - 차단이나 중요 등급을 고쳤으면 3단계부터 다시 한다. 리뷰어와 비판자도 새로 띄운다.
 - 사소 등급만 고쳤으면 메인이 차이와 하네스 기록을 확인하고 끝낸다.
@@ -162,7 +194,27 @@
 | `just check`를 3번 연속 통과하지 못함 | 실패 출력을 보고 새 브리프를 쓰거나 사용자에게 보고한다 |
 | 하네스 기록이 `unchecked` (종료 훅이 검사하지 못함) | 메인이 `just check`를 직접 돌려 상태를 확인한 뒤 판단한다 |
 
-### 2.8 병합 검사 생략
+### 2.8 통합 병합 열차, 보호 생성물 동기화, 병합 검사 생략
+
+리뷰를 통과한 PR은 건마다 무거운 병합 CI를 반복하지 않고 **통합 병합 열차**로 묶어 1회 `merge/**` 병합 커밋 `M`을 만들어 `master`에 반영한다([ADR 0234](adr/0234-platform-neutral-harness-workflow.md)). `master-protect` ruleset은 필수 체크 4종(`linux`, `merge-gate`, `diff-mutants-verdict`, `signatures`)을 강제하므로, 모든 PR 커밋은 `merge/**` 브랜치에서 필수 체크 4종을 통과한 뒤 `master` fast-forward로 들어간다([ADR 0208](adr/0208-master-ruleset-merge-gate.md)).
+
+병합 열차와 보호·생성물 동기화는 저장소 스크립트 두 개를 표준 진입점으로 쓴다(두 스크립트 모두 비-CI 환경에서 `CARGO_BUILD_JOBS=4` 기본값을 적용·안내한다).
+
+```sh
+# 1) 보호·생성물 일괄 동기화 (고정 순서: codex-config → antigravity-config → sandbox-fragment → known-gaps ADR 0021 → justfile.json 검증 → workflow-policy 검증 → 마지막 claude-hooks/hashes.mjs)
+node harness/workflow/sync-protected.mjs --write
+node harness/workflow/sync-protected.mjs --check
+
+# 2) 통합 병합 프리플라이트 (기존 Rust 테스트 변경 시 merge-head 승인 묶음 절차와 필수 체크 안내)
+node harness/workflow/merge-train.mjs preflight --id TRAIN-8 --base origin/master --target HEAD
+
+# 3) 빌드 캐시 복원 조건을 만족하는 병합 브랜치 이름 계산·검증 (merge/<ID>-<M SHA 앞 12자>, ADR 0214)
+node harness/workflow/merge-train.mjs branch-name TRAIN-8 <병합 커밋 M SHA>
+
+# 4) master fast-forward 반영 직후 주 작업 사본 동기화 (하네스 훅은 주 작업 사본의 rules.json·dispatch.mjs를 읽는다)
+node harness/workflow/merge-train.mjs sync-main-checkout --check
+node harness/workflow/merge-train.mjs sync-main-checkout --apply
+```
 
 작업 브랜치 끝이 현재 `master`를 포함하고, 그 끝의 전체 검사 성공 증거가 동일한 40자리 SHA에 묶여 있으며, 준비된 병합 인덱스가 그 끝과 `docs/**`, `.codex/config.toml`, `harness/claude-hooks/hashes.json`, `harness/sandbox/**`, `harness/arch-check/cases.toml`만 다를 때만 병합 커밋의 전체 검사 재실행을 생략한다. 그때도 `check-fast-static`을 실행한다. 소스 차이, 충돌, 미스테이징 파일, 오래된 master나 다른 SHA는 거부한다.
 
@@ -190,9 +242,20 @@ git --no-replace-objects diff --quiet --no-ext-diff --no-textconv master <branch
 
 게이트가 성공하면 메인이 정상 `git commit`을 실행한다. 게이트의 요청은 해당 작업 사본의 Git 관리 영역에 남고 커밋 훅이 SHA·인덱스·원격 참조·증거·정적 검사를 다시 확인한 뒤 소비한다. 병합을 중단하면 다음 커밋 가드가 남은 요청을 지우고 일반 전체 검사를 실행한다. 요청이 없는 일반 병합도 기존 전체 검사를 실행한다. 증거가 실패했거나 요청 뒤 상태가 바뀌었다면 커밋을 거부한다.
 
-### 2.9 승인된 테스트 준비 변경
+### 2.9 승인된 기존 Rust 테스트 변경 (`merge-head` 승인 묶음)
 
-기존 테스트 준비를 바꾸기로 메인이 승인한 경우, 메인이 `harness/test-diff/approvals.toml`(또는 승인 묶음 `harness/test-diff/bundles/<작업 ID>.toml`)을 `master` 머리 위의 단일 부모 커밋 `I`로 기록한다. 순서는 다음과 같다(ADR 0208). (1) `I`를 `merge/approve-<작업 ID>`에 푸시해 `linux`·`merge-gate`·`diff-mutants-verdict`·`signatures`를 통과시킨다. 승인 기록만 바꾼 커밋이면 무거운 단계를 건너뛰어 몇 분 안에 끝난다. (2) `master`를 `I`로 fast-forward하고 `origin/master`를 다시 가져온다. (3) 병합 커밋 `M`을 만들어 `merge/<작업 ID>-<M의 SHA 앞 12자>`로 푸시해 검사한다(2.8). 승인 커밋 `I`의 `merge/approve-<작업 ID>`는 이름을 그대로 둔다. 승인 기록만 바꾼 커밋은 무거운 단계(캐시 복원 포함)를 건너뛰므로 캐시가 필요 없고, 두 이름은 접두어(`approve-`)와 끝의 SHA로 갈린다. 승인 파일을 변경하는 커밋에서는 승인 목록에 있는 테스트 파일을 함께 변경하지 않는다. 작업 브랜치에 적은 기록과 병합 커밋이 처음 도입하거나 변경한 기록은 승인 근거가 아니다. 브랜치의 원격 검사 전에 이 `master` 커밋을 받아야 한다. 새 판정기로 과거 `master` 트리를 평가할 때는 나중에 메인이 남긴 기록도 쓸 수 있지만, 검사 대상 커밋은 원격 `master`의 첫 부모 이력에 있어야 하고 그 커밋이 자신의 승인 기록을 도입해서는 안 된다. 과거 GitHub 실행의 일반 재실행은 그 커밋의 옛 판정기를 쓰므로 새 기록만으로 결과가 바뀌지 않는다. 얕은 저장소, 이력 확인 실패, 유효하지 않은 기록은 예외를 주지 않는다.
+> **중요 (`approvals.toml` 경로 폐기)**: `harness/test-diff/approvals.toml` 경로는 2026-11-26 병합 커밋 `6b7e2c10`이 승인 파일을 변경해 승인 이력 신뢰 검사에서 거부되므로 **폐기**되었다(`harness/test-diff/bundles/DART-2.toml` 참조). 기존 Rust 테스트 변경은 반드시 `harness/test-diff/bundles/<작업 ID>.toml`(`--mode merge-head`) 승인 묶음 경로만 사용한다([ADR 0205](adr/0205-test-retirement-bundles.md), [ADR 0208](adr/0208-master-ruleset-merge-gate.md), [ADR 0234](adr/0234-platform-neutral-harness-workflow.md)).
+
+기존 Rust 테스트 준비·단언·은퇴 변경을 코디네이터가 독립 리뷰 뒤 승인한 경우, `node harness/workflow/merge-train.mjs preflight --id <ID> --base origin/master --target <T> --test-diff`(은퇴 시 `--retire`)가 출력하는 아래 순서를 따른다:
+
+1. **초안 생성**: `CARGO_BUILD_JOBS=4 cargo run --locked --quiet --package xtask -- test-diff-bundle draft <ID> <master SHA> <T SHA> --mode merge-head` (테스트 은퇴 포함 시 `--retire` 추가)로 `harness/test-diff/bundles/<ID>.toml` 초안을 만들고 사유(`reason`)·은퇴 심볼을 채운다.
+2. **묶음 검증**: `CARGO_BUILD_JOBS=4 cargo run --locked --quiet --package xtask -- test-diff-bundle check harness/test-diff/bundles/<ID>.toml <master SHA> <T SHA>`로 통과를 확인한다.
+3. **단독 승인 커밋 `I`와 빠른 승인 CI**: `origin/master` 머리 위에 `harness/test-diff/bundles/<ID>.toml` **한 파일만** 담은 단일 부모 커밋 `I`를 만들고 `git push origin <I>:refs/heads/merge/approve-<ID>`로 푸시한다. 승인 묶음 전용 커밋은 `approval-scope.mjs`가 `heavy=no`를 내므로 `master-protect` 필수 체크 4종(`linux`, `merge-gate`, `diff-mutants-verdict`, `signatures`)이 몇 분 안에 통과한다. 통과 후 `master`를 `I`로 fast-forward하고 `git fetch origin master`로 원격 참조를 갱신한다.
+4. **트레일러 부착 `--no-ff` 병합**: `CARGO_BUILD_JOBS=4 cargo run --locked --quiet --package xtask -- test-diff-bundle message harness/test-diff/bundles/<ID>.toml`로 `Test-Diff-Bundle`·`Test-Diff-Findings` 트레일러를 출력해, `I` 위에서 `T`를 `--no-ff`로 병합한 커밋 `M`의 커밋 메시지에 정확히 붙인다.
+5. **푸시 전 로컬 `test-diff` 사전 검증**: `CARGO_BUILD_JOBS=4 cargo run --locked --quiet --package xtask -- test-diff <I>`로 로컬 사전 통과를 확인한 뒤, `node harness/workflow/merge-train.mjs branch-name <ID> <M>`이 낸 `merge/<ID>-<M SHA 앞 12자>`로 푸시해 통합 병합 CI를 돈다(2.8).
+6. **주 작업 사본 동기화**: `master`를 `M`으로 fast-forward한 직후 `git fetch origin master && node harness/workflow/merge-train.mjs sync-main-checkout --apply`로 원격 참조를 최신화하고 주 작업 사본을 맞춘다.
+
+승인 파일을 변경하는 커밋에서는 승인 목록에 있는 테스트 파일을 함께 변경하지 않는다. 작업 브랜치에 적은 기록과 병합 커밋이 처음 도입하거나 변경한 기록은 승인 근거가 아니다. 브랜치의 원격 검사 전에 이 `master` 커밋 `I`를 받아야 한다. 새 판정기로 과거 `master` 트리를 평가할 때는 나중에 코디네이터가 남긴 기록도 쓸 수 있지만, 검사 대상 커밋은 원격 `master`의 첫 부모 이력에 있어야 하고 그 커밋이 자신의 승인 기록을 도입해서는 안 된다. 과거 GitHub 실행의 일반 재실행은 그 커밋의 옛 판정기를 쓰므로 새 기록만으로 결과가 바뀌지 않는다. 얕은 저장소, 이력 확인 실패, 유효하지 않은 기록은 예외를 주지 않는다.
 
 로컬 훅은 `origin/master` 추적 참조가 신뢰할 수 있는 fetch 결과라는 전제로 승인 이력을 읽는다. 이 참조를 임의로 바꾸면 로컬 판정은 위조할 수 있다. GitHub 체크아웃은 실제 원격 참조를 사용하고 병합 게이트는 원격 결과를 따로 검증한다. 최신 승인 커밋 직후의 `master` 병합에서는 승인 커밋과 테스트 변경이 같은 커밋이 아닌지 확인하고 그 승인을 사용한다.
 
@@ -208,7 +271,7 @@ git --no-replace-objects diff --quiet --no-ext-diff --no-textconv master <branch
 |---|---|
 | 브리프 | 브리프 전문 |
 | 커밋 | 기준 SHA, 구현마다 대상 SHA |
-| 구현 기록 | 회차별 실제 제공자·모델·옵션, 브리프 기준 SHA, 검사 대상 HEAD, 검사 종료 코드, 세션 훅·Git 훅 적용 여부, "막힘" 여부와 이유. Claude 상태 기록과 T3 Antigravity·Codex 결과를 혼동하지 않는다 |
+| 구현 기록 | 회차별 실제 제공자·모델·옵션, 브리프 기준 SHA, 검사 대상 HEAD, 검사 종료 코드, 세션 훅·Git 훅 적용 여부, "막힘" 여부와 이유. 호스트별 실행 결과를 Claude의 `PostToolUse(Agent)` 상태 기록과 혼동하지 않는다 |
 | 리뷰 | 회차별 지적 목록 (등급, 재현 증거, 추정 여부) |
 | 비판 | 지적별 판정과 증거, 고친 등급, 추가 지적 |
 | 평가 | 지적별 결정과 이유, 기각을 뒤집은 경우 그 이유 |
@@ -235,43 +298,38 @@ git --no-replace-objects diff --quiet --no-ext-diff --no-textconv master <branch
 
 ## 부록: 운영 규칙
 
-2026-11-23 사용자 결정(H-60)이 [ADR 0021](adr/0021-codex-compatible-harness.md)과 [ADR 0125](adr/0125-implementer-models.md)(H-50)의 제공자·모델·옵션·리뷰 계정 규칙을 대체한다. 격리·기준·소유권·리뷰 보고 차단 규칙은 그대로 유지한다.
+2026-12-07 결정([ADR 0234](adr/0234-platform-neutral-harness-workflow.md))이 옛 T3 전용 운영 규칙(H-41·H-50·H-60)의 제공자·모델·위임·로컬 검사 규칙을 호스트 중립 계약으로 대체한다. 격리·기준·소유권·리뷰 보고 차단 규칙은 그대로 유지한다.
 
-- 메인 Claude 세션은 원본 저장소에서 연다. 구현 에이전트는 T3가 만든 등록된 작업 사본에서 Antigravity `gemini-4-neon`(`thought_level=xhigh`)으로 연다.
-- 구현·수정 회차는 T3 Antigravity `gemini-4-neon`(`thought_level=xhigh`), 조사·비판은 T3 Antigravity `gemini-4-neon`(`thought_level=high`), 적대적 리뷰는 T3 Claude(`driverKind=claudeAgent`, 모델 `claude-opus-5-5`)가 한다. Codex(gpt 계열)는 쓰지 않는다. 브리프에는 `- 기준 커밋: <SHA>, 브랜치 \`<이름>\`` 줄이 반드시 있고, 그 브랜치는 `master`가 아닌 등록된 작업 사본이어야 한다.
-- 수정 회차는 같은 T3 구현 스레드에 수정 브리프를 보내 이어 가거나 새 Antigravity 스레드로 시작한다. 앞 단계의 브리프 기준 검사 성공이 확인되지 않았으면 기준은 `master` 끝이다.
-- 작업 끝의 전체 검사는 원격 GitHub Actions CI에서 돈다(사용자 결정 2026-11-23). 구현자는 구현·수정 회차마다 `just base=<기준 SHA> check-fast`와 손 변형을 실행하고, Git 커밋 훅 실행 여부와 세션 훅 적용 여부(`적용(.agents/hooks.json)` 또는 `미적용(사유)`)를 리뷰 기록의 측정 표에 적는다.
+- 코디네이터 세션은 주 작업 사본에서 연다. 구현 워커는 분리 작업 사본에서 `node harness/host/model-pick.mjs role-mark mark-implementer <worktree>`로 ADR 0211 역할 표시(`stock-copilot-role`=`implementer`)를 세팅한 뒤 연다.
+- 역할별 모델은 호스트·계열(`antigravity`·`claude`·`codex`)에 따라 `node harness/host/model-pick.mjs pick --role <coordinator|implementer|reviewer|critic>`가 반환하는 체급을 쓴다. 브리프에는 `- 기준 커밋: <SHA>, 브랜치 <이름>` 줄이 반드시 있고, 그 브랜치는 `master`가 아닌 등록된 분리 작업 사본이어야 한다.
+- 수정 회차는 같은 구현 세션에 수정 브리프를 보내 이어 가거나 새 분리 구현 세션으로 시작한다. 앞 단계의 브리프 기준 검사 성공이 확인되지 않았으면 기준은 `master` 끝이다.
+- **로컬 자원 한도와 검사 범위**: 비-CI 로컬 동시 한도는 `Rust 빌드 워커 1개 + 프런트 워커 1개`, `CARGO_BUILD_JOBS=4`다. 푸시 전에 로컬에서 `just check-fast`나 전체 `just check` 스위트를 돌리지 않고, 바꾼 크레이트·패키지 관련 테스트, `harness/ci/macos-app-tests.json`·`harness/ci/screen-audit-tests.json` 중 바꾼 화면 관련 파일, 빠른 정적·포맷·`node harness/workflow/sync-protected.mjs --check`(UI 변경 시 `impeccable` `critique`+`audit`, P0·P1 0건)만 실행한다. 전체 검사와 변경분 변이는 원격 PR CI와 통합 병합 열차 `merge-gate`에서 실행한다.
 - 로컬 검사의 Node 테스트(`harness/ci/slow-tests.mjs`와 `harness/ci/node-test.mjs`를 거치는 `node --test`)는 한 번에 4개 파일까지만 돈다. `STOCK_COPILOT_NODE_TEST_CONCURRENCY`에 1 이상의 정수를 주면 그 값, `max`를 주면 node 기본 병렬도로 돈다. CI(`CI`·`GITHUB_ACTIONS`)는 이 변수가 없으면 node 기본 병렬도를 그대로 쓴다.
-- 병합 충돌은 구현자가 자기 브랜치에서 `git merge --no-ff --no-edit master`로 푼다. `rebase`는 쓰지 않는다.
-- 기존 Rust 테스트를 바꿔야 하는 변경은 커밋 훅이 막는다. 사전 승인된 변경(2.9) 또는 독립 리뷰 뒤 메인이 만든 승인 묶음으로만 들어간다. 하네스(`.mjs`·`.json`)·TS 테스트 변경은 `test-diff` 범위 밖이라 독립 리뷰와 메인 병합이 관문이다. 보호 파일 변경은 독립 리뷰 뒤 메인 병합으로 받는다. 서명 커밋은 쓰지 않는다 (ADR 0211).
+- 병합 충돌은 `git merge --no-ff --no-edit origin/master`로 푼다. `rebase`는 쓰지 않는다.
+- 기존 Rust 테스트를 바꿔야 하는 변경은 커밋 훅과 CI의 `xtask test-diff`가 막는다. 독립 리뷰 뒤 코디네이터가 `merge-train.mjs preflight` 절차(2.9, `harness/test-diff/bundles/<ID>.toml`, `--mode merge-head`)로 승인 묶음 커밋 `I`를 먼저 `master`에 올린 뒤 병합한다(`approvals.toml` 경로는 폐기). 하네스(`.mjs`·`.json`)·TS 테스트 변경은 `test-diff` 범위 밖이라 독립 리뷰와 코디네이터 병합이 관문이다. 보호 파일 변경은 독립 리뷰 뒤 코디네이터 병합으로 받는다. 서명 커밋은 쓰지 않는다 (ADR 0211).
 - Claude Code를 업그레이드한 뒤에는 `just claude-regression`을 돌린다. "미확정"이 있으면 다시 돌리고, 실패면 결과 폴더(`target/claude-regression/`)와 `claude --version`을 기록한 뒤 하네스 작업으로 넘긴다.
-- 알려진 빈틈은 `just known-gaps`로 본다.
+- 알려진 빈틈은 `just known-gaps`로 본다. `docs/adr/0021-codex-compatible-harness.md`의 `known-gaps:` 요약 줄은 `node harness/workflow/sync-protected.mjs --write`로 자동 동기화한다.
 
-### Codex를 다시 쓸 때만 해당
+### Codex 세션을 쓸 때
 
-아래 절차는 Codex를 구현 제공자로 되돌려 다시 사용할 때만 적용한다(H-60에서 삭제하지 않고 보존).
+아래 절차는 Codex 계열(`--agent codex`)로 작업할 때 적용한다(ADR 0021).
 
-- Codex는 T3가 만든 등록된 작업 사본에서 열고, 프로젝트 설정 신뢰와 훅 정의 해시 신뢰를 각각 확인한다.
+- Codex는 코디네이터가 준비한 등록된 분리 작업 사본에서 열고, 프로젝트 설정 신뢰와 훅 정의 해시 신뢰를 각각 확인한다.
 - Codex 실험·회귀는 임시 `CODEX_HOME`에서만 수행한다(ADR 0021).
-- Codex 종료 훅이 적용된 세션에서는 구현자가 끝내려 할 때 `just base=<기준 SHA> check`가 네트워크 차단 상태로 돈다(3~5분, 작업 트리 깨끗함 필수).
+- Codex 종료 훅이 적용된 세션에서는 종료 시 네트워크 차단 상태로 검사가 돈다(작업 트리 깨끗함 필수).
 - Codex를 업그레이드한 뒤 `just codex-regression`을 수동으로 돌린다(구독 사용량을 쓰므로 `just check`에 넣지 않는다).
 
-## H-41·H-60 운영 규칙
+## 호스트 어댑터 호환 규칙 (구 H-41·H-60 대체, ADR 0234)
 
-- Claude `SendMessage`와 native `Agent` 위임은 계속 금지한다. 구현 수정 회차는 T3의 소유 스레드 가드로 통제한다.
-- 메인은 이 프로젝트의 T3 문맥에서 `t3_thread_launch`로 구현을 시작한다. `modelSelection`은 `provider=antigravity`, `model=gemini-4-neon`, `options={ thought_level: "xhigh" }`이며(`instanceId`는 생략 또는 `antigravity`), 옵션 생략·빈 객체·빈 배열·다른 키(`effort`, `reasoningEffort` 등)·혼합 키는 거부한다. 시작 브리프에는 정확히 한 개의 `- 역할: implementation` 줄을 넣는다. 정확히 이 형식인 줄만 역할 선언으로 센다. 인식된 선언이 없거나 중복되거나 `implementation`이 아니면 거부한다. 다른 들여쓰기·목록 표기와 코드 펜스에 역할을 쓰지 않는다. 가드는 본문 의미와 코드 펜스를 해석하지 않는다.
-- `delegate_task`의 Antigravity 위임은 `driverKind=antigravity`, `providerInstanceId` 생략 또는 `antigravity`, `model=gemini-4-neon`, `isolation=worktree`만 허용한다. `role`은 반드시 명시한다: `implementation`은 `options={ thought_level: "xhigh" }`, `research`·`review`(비판)는 `options={ thought_level: "high" }`만 허용한다. 역할 생략이나 다른 역할·옵션 생략·다른 키는 거부한다.
-- 적대적 리뷰는 `delegate_task`의 `driverKind=claudeAgent`, `model=claude-opus-5-5`, `role=review`, `isolation=worktree`만 허용한다. `providerInstanceId`는 기기마다 다를 수 있으므로(`claudeAgent`, `claudeAgent_claude2` 등) 생략하거나 비어 있지 않은 Claude 인스턴스 문자열을 허용하고 빈 문자열·`null`·타 드라이버 이름은 거부한다. `options`는 생략 또는 `{ effort: "high" }`만 허용한다. Codex(`codex`, gpt 계열)는 모두 거부한다.
-- `workspaceStrategy`는 `type=worktree`, `branch=브리프 브랜치`, 로컬은 `baseRef=브리프 SHA`·`startFromOrigin=false`다. 원격은 `baseRef=origin/master`·`startFromOrigin=true`이며 브리프 SHA는 그 원격 추적 끝과 같아야 한다.
-- `projectId`·`environmentId`·`scratch`·다른 제공자·권한 확대는 넘기지 않는다. 현재 프로젝트와 환경을 상속한다. `runtimeMode`는 생략 또는 `inherit`·`approval-required`다.
-- 실행 결과의 `threadId`를 메인 세션 소유 기록에 저장한다. 그 기록과 등록된 worktree가 있는 스레드만 `t3_thread_read`·`t3_thread_wait`·`t3_thread_send`로 접근한다. 허용 인자 밖은 거부한다.
-- 수정은 같은 스레드의 `t3_thread_send`(`mode=auto` 또는 생략)로 계속할 수 있다. 수정 브리프는 기준 SHA와 기존 브랜치를 포함한다. SHA는 `master` 끝의 자손이며 해당 작업 사본 HEAD의 조상이어야 한다. 메인이 앞 구현의 검사와 리뷰 판정을 확인한다. Claude의 `passedTargets`가 없어도 같은 스레드 수정은 가능하다.
-- 적대적 리뷰어는 매번 새 Claude(`driverKind=claudeAgent`) Opus 5.5다. 구현자 보고를 넘기지 않고 격리·오염 감지를 그대로 적용한다.
-- 새 가드 적용 전에 시작된 스레드는 소유 기록이 없다. 자동으로 외부 스레드를 채택하지 않는다. 메인은 새 가드로 시작한 스레드부터 이 절차를 적용한다.
-- 구현 담당은 `docs/progress.md`를 편집하지 않는다. 진행 상태는 보고서에 쓰고 메인이 한 줄 메모나 완료 행을 반영한다.
-
-T3 도구는 전체 matcher에서 기본 거부한다. 허용된 launch·send·read·wait와 `project_list`·`orchestrator_capabilities`·`background_wait`만 쓴다. `configure`·`queue` 편집으로 모델이나 브리프를 바꾸지 않는다. Codex를 다시 쓸 때의 하네스 프로필 삭제와 잠금 전 prelock 절차는 ADR 0021 B를 따른다.
+- Claude `SendMessage`와 native `Agent` 위임은 계속 금지한다.
+- 호스트(일반 터미널 CLI, Orca, Claude, Codex)가 달라도 저장소 계약을 따르는 방식은 동일하다:
+  1. 분리 작업 사본 생성 → 구현 워커에만 `node harness/host/model-pick.mjs role-mark mark-implementer <worktree>` 적용(리뷰어·비판자 사본에는 쓰지 않음).
+  2. 역할별 모델 선택은 `node harness/host/model-pick.mjs pick --role <역할> [--agent <계열>] --format json`을 따른다.
+  3. 구현 워커는 로컬 커밋까지만 마치고 보고하며, `agentArgumentSenders`(`gh`·`hub`·`orca`, ADR 0219)에 해당하는 보고 명령에는 `--body-file` 등 파일 인자를 쓰고 제목에 감시 명령어 이름을 넣지 않는다.
+  4. 독립 리뷰어·비판자에는 구현자 보고서를 넘기지 않고, 코디네이터가 위임 전후 대상 작업 사본의 스냅숏(`git status`·HEAD·참조)을 비교한다.
+  5. 구현 담당은 `docs/progress.md`를 편집하지 않는다. 진행 상태는 보고서에 쓰고 코디네이터가 반영한다.
+- 레거시 T3 훅 가드(`t3_thread_*`·`mcp_t3-code_delegate_task` 허용 목록과 소유 스레드 기록)는 기존 회귀 테스트 호환을 위해 코드에 남아 있으나, 신규 운영에서는 위 호스트 중립 스크립트와 역할 계약을 사용한다. Codex 하네스 프로필 삭제와 잠금 전 prelock 절차는 ADR 0021 B를 따른다.
 
 ## H-51 로컬 전체 정리
 
-`fresh-cargo`와 `fresh-build`는 workspace 산출물을 정리한다. 외부 의존성까지 지운 전체 빌드를 수동으로 확인하려면 `just fresh-all` 다음에 `just base=HEAD check`를 실행한다. 전체 정리는 `target/` 아래 기록도 지우므로 중요한 로컬 자료는 밖에 둔다. 메인 빌드 산출물 복제는 실측 개선 기준을 충족하지 못해 사용하지 않는다.
+`fresh-cargo`와 `fresh-build`는 workspace 산출물을 정리한다. 외부 의존성까지 지운 전체 빌드를 수동으로 점검할 때만(일반 PR 로컬 검사 절차 밖) `just fresh-all` 다음에 `CARGO_BUILD_JOBS=4 just base=HEAD check`를 실행한다. 전체 정리는 `target/` 아래 기록도 지우므로 중요한 로컬 자료는 밖에 둔다. 메인 빌드 산출물 복제는 실측 개선 기준을 충족하지 못해 사용하지 않는다.

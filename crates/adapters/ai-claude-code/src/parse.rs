@@ -243,7 +243,10 @@ const TOOL_RESULT_KEEP_BYTES: usize = 65_536;
 
 fn kept_tool_result(text: &str) -> Result<UntrustedText, StreamDecodeError> {
     let end = text.floor_char_boundary(TOOL_RESULT_KEEP_BYTES);
-    untrusted(text.get(..end).unwrap_or_default())
+    let kept = text.get(..end).ok_or(StreamDecodeError::Validation(
+        ValidationFailure::FieldTooLong,
+    ))?;
+    untrusted(kept)
 }
 
 fn serialize_kept_tool_result(value: &Value) -> Result<UntrustedText, StreamDecodeError> {

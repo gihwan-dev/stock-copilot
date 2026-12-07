@@ -199,7 +199,7 @@ export const answerChatTurnStreaming = (
       onChunk.onmessage({
         sequence: 3,
         turn_id: request.turn_id,
-        chunk: { Card: { kind: "Signal", id: "signal-1" } },
+        chunk: { Card: { kind: "Quote", id: "quote-1" } },
       });
       onChunk.onmessage({
         sequence: 4,

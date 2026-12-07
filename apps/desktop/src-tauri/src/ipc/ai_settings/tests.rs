@@ -147,52 +147,38 @@ fn task_budget_and_config_changes_are_saved_applied_and_validated() {
 #[test]
 fn antigravity_model_is_saved_only_for_the_collection_task() {
     let ai = state(Arc::new(FakeControls::default()));
-    for refused in [
+    let tasks = [
         UiAiTask::Chat,
         UiAiTask::Estimate,
         UiAiTask::DeepResearch,
         UiAiTask::Briefing,
         UiAiTask::NewsSummary,
+        UiAiTask::Collection,
+    ];
+    for model in [
+        UiAiModel::GeminiNeon,
+        UiAiModel::GeminiCarbon,
+        UiAiModel::GeminiHydrogen,
     ] {
-        let outcome = tauri::async_runtime::block_on(choose_task_model(
-            &ai,
-            UiTaskSettingInput {
-                task: refused,
-                model: UiAiModel::GeminiNeon,
-                effort: UiAiEffort::Low,
-            },
-        ));
-        assert_eq!(
-            outcome
-                .map(|view| view.model_notice)
-                .map_err(|failure| failure.kind),
-            Ok(Some(super::UiModelNotice::Refused)),
-            "{refused:?}"
-        );
+        for task in tasks {
+            let saved = tauri::async_runtime::block_on(choose_task_model(
+                &ai,
+                UiTaskSettingInput {
+                    task,
+                    model,
+                    effort: UiAiEffort::High,
+                },
+            ))
+            .expect("저장");
+            assert_eq!(saved.model_notice, None, "{task:?} {model:?}");
+            let row = saved
+                .tasks
+                .iter()
+                .find(|row| row.task == task)
+                .expect("작업 행");
+            assert_eq!((row.model, row.effort), (model, UiAiEffort::High));
+        }
     }
-    let untouched = tauri::async_runtime::block_on(super::load_ai_settings(&ai)).expect("불러오기");
-    assert!(
-        untouched
-            .tasks
-            .iter()
-            .all(|row| row.model != UiAiModel::GeminiNeon),
-        "거부한 선택은 저장하지 않는다"
-    );
-    let collected = tauri::async_runtime::block_on(choose_task_model(
-        &ai,
-        UiTaskSettingInput {
-            task: UiAiTask::Collection,
-            model: UiAiModel::GeminiNeon,
-            effort: UiAiEffort::Low,
-        },
-    ))
-    .expect("수집");
-    let row = collected
-        .tasks
-        .iter()
-        .find(|row| row.task == UiAiTask::Collection)
-        .expect("수집 행");
-    assert_eq!(row.model, UiAiModel::GeminiNeon);
 }
 
 fn stored_with_a_web_only_model_on_chat() -> AiPreferences {
@@ -217,7 +203,7 @@ fn a_moved_stored_choice_is_told_until_the_user_picks_a_model_and_is_rewritten_o
         Arc::new(FakeControls::default()),
     );
     let first = tauri::async_runtime::block_on(super::load_ai_settings(&ai)).expect("첫 읽기");
-    assert_eq!(first.model_notice, Some(super::UiModelNotice::Moved));
+    assert_eq!(first.model_notice, None);
     let chat = first
         .tasks
         .iter()
@@ -225,38 +211,27 @@ fn a_moved_stored_choice_is_told_until_the_user_picks_a_model_and_is_rewritten_o
         .expect("대화 행");
     assert_eq!(
         (chat.model, chat.effort),
-        (UiAiModel::Opus, UiAiEffort::High)
-    );
-    assert_eq!(
-        repository
-            .0
-            .read()
-            .expect("잠금")
-            .as_ref()
-            .map(AiPreferences::stored_choices),
-        Some(application::StoredChoices::Kept),
-        "옮긴 값으로 한 번 다시 쓴다"
+        (UiAiModel::GeminiNeon, UiAiEffort::High)
     );
     let effort_only = tauri::async_runtime::block_on(choose_task_model(
         &ai,
         UiTaskSettingInput {
             task: UiAiTask::Chat,
-            model: UiAiModel::Opus,
+            model: UiAiModel::GeminiCarbon,
             effort: UiAiEffort::Low,
         },
     ))
-    .expect("강도만 바꾸기");
+    .expect("모델과 강도 바꾸기");
     assert_eq!(effort_only.model_notice, None);
-    let later = tauri::async_runtime::block_on(super::load_ai_settings(&ai)).expect("다시 읽기");
-    assert_eq!(later.model_notice, None);
-    let restarted = AiSettingsIpcState::new(
-        repository,
-        Arc::new(EventBus::default()),
-        Arc::new(FakeControls::default()),
+    let updated = effort_only
+        .tasks
+        .iter()
+        .find(|row| row.task == UiAiTask::Chat)
+        .expect("대화 행");
+    assert_eq!(
+        (updated.model, updated.effort),
+        (UiAiModel::GeminiCarbon, UiAiEffort::Low)
     );
-    let next_launch =
-        tauri::async_runtime::block_on(super::load_ai_settings(&restarted)).expect("다음 실행");
-    assert_eq!(next_launch.model_notice, None);
 }
 
 #[test]
@@ -295,34 +270,28 @@ fn a_storage_permission_failure_is_an_error_and_not_a_model_refusal() {
         Arc::new(EventBus::default()),
         Arc::new(FakeControls::default()),
     );
-    let allowed = tauri::async_runtime::block_on(choose_task_model(
-        &ai,
-        UiTaskSettingInput {
-            task: UiAiTask::Chat,
-            model: UiAiModel::Sonnet,
-            effort: UiAiEffort::Medium,
-        },
-    ));
-    assert_eq!(
-        allowed
-            .map(|view| view.model_notice)
-            .map_err(|failure| failure.kind),
-        Err(IpcErrorKind::UserFixable)
-    );
-    let refused = tauri::async_runtime::block_on(choose_task_model(
-        &ai,
-        UiTaskSettingInput {
-            task: UiAiTask::Chat,
-            model: UiAiModel::GeminiNeon,
-            effort: UiAiEffort::Medium,
-        },
-    ));
-    assert_eq!(
-        refused
-            .map(|view| view.model_notice)
-            .map_err(|failure| failure.kind),
-        Ok(Some(super::UiModelNotice::Refused))
-    );
+    for model in [
+        UiAiModel::Sonnet,
+        UiAiModel::GeminiNeon,
+        UiAiModel::GeminiCarbon,
+        UiAiModel::GeminiHydrogen,
+    ] {
+        let outcome = tauri::async_runtime::block_on(choose_task_model(
+            &ai,
+            UiTaskSettingInput {
+                task: UiAiTask::Chat,
+                model,
+                effort: UiAiEffort::Medium,
+            },
+        ));
+        assert_eq!(
+            outcome
+                .map(|view| view.model_notice)
+                .map_err(|failure| failure.kind),
+            Err(IpcErrorKind::UserFixable),
+            "{model:?}"
+        );
+    }
 }
 
 struct Heard(std::sync::mpsc::Sender<domain::DomainEvent>);
@@ -364,17 +333,22 @@ fn saving_the_collection_model_clears_a_blocked_web_model_check_and_reloads_stat
         pick(UiAiTask::Chat, UiAiModel::Sonnet),
     ))
     .expect("대화");
-    let _refused = tauri::async_runtime::block_on(choose_task_model(
-        &ai,
-        pick(UiAiTask::Chat, UiAiModel::GeminiNeon),
-    ))
-    .expect("거부");
     assert_eq!(
         board.current(),
         WebModelCheck::Blocked,
-        "수집이 아닌 선택은 점검 결과를 건드리지 않는다"
+        "Antigravity와 무관한 선택은 점검 결과를 건드리지 않는다"
     );
     assert_eq!(heard.try_iter().count(), 0_usize);
+    let _gemini = tauri::async_runtime::block_on(choose_task_model(
+        &ai,
+        pick(UiAiTask::Chat, UiAiModel::GeminiNeon),
+    ))
+    .expect("대화 Gemini");
+    assert_eq!(board.current(), WebModelCheck::Unchecked);
+    assert_eq!(
+        heard.try_iter().collect::<Vec<_>>(),
+        vec![domain::DomainEvent::SelfCheckChanged]
+    );
     let _collection = tauri::async_runtime::block_on(choose_task_model(
         &ai,
         pick(UiAiTask::Collection, UiAiModel::Haiku),
@@ -388,24 +362,46 @@ fn saving_the_collection_model_clears_a_blocked_web_model_check_and_reloads_stat
 }
 
 #[test]
-fn a_failed_collection_model_save_keeps_the_blocked_web_model_check() {
+fn leaving_an_antigravity_analysis_model_also_clears_a_blocked_web_model_check() {
     use crate::ai_runtime::{WebModelBoard, WebModelCheck};
+    let repository = Arc::new(MemoryPreferences::default());
+    *repository.0.write().expect("잠금") = Some(stored_with_a_web_only_model_on_chat());
     let board = WebModelBoard::from(WebModelCheck::Blocked);
     let ai = AiSettingsIpcState::new(
-        Arc::new(LockedPreferences),
+        repository,
         Arc::new(EventBus::default()),
         Arc::new(FakeControls::default()),
     )
     .with_web_model(board.clone());
-    let outcome = tauri::async_runtime::block_on(choose_task_model(
+    let _switched = tauri::async_runtime::block_on(choose_task_model(
         &ai,
+        pick(UiAiTask::Chat, UiAiModel::Opus),
+    ))
+    .expect("다른 모델로 전환");
+    assert_eq!(board.current(), WebModelCheck::Unchecked);
+}
+
+#[test]
+fn a_failed_collection_model_save_keeps_the_blocked_web_model_check() {
+    use crate::ai_runtime::{WebModelBoard, WebModelCheck};
+    for input in [
         pick(UiAiTask::Collection, UiAiModel::Haiku),
-    ));
-    assert_eq!(
-        outcome.map_err(|failure| failure.kind).err(),
-        Some(IpcErrorKind::UserFixable)
-    );
-    assert_eq!(board.current(), WebModelCheck::Blocked);
+        pick(UiAiTask::Chat, UiAiModel::GeminiHydrogen),
+    ] {
+        let board = WebModelBoard::from(WebModelCheck::Blocked);
+        let ai = AiSettingsIpcState::new(
+            Arc::new(LockedPreferences),
+            Arc::new(EventBus::default()),
+            Arc::new(FakeControls::default()),
+        )
+        .with_web_model(board.clone());
+        let outcome = tauri::async_runtime::block_on(choose_task_model(&ai, input));
+        assert_eq!(
+            outcome.map_err(|failure| failure.kind).err(),
+            Some(IpcErrorKind::UserFixable)
+        );
+        assert_eq!(board.current(), WebModelCheck::Blocked);
+    }
 }
 
 struct MovedButLocked(std::sync::atomic::AtomicUsize);
@@ -432,31 +428,21 @@ impl AiPreferencesRepository for MovedButLocked {
 #[test]
 fn a_failed_rewrite_of_a_moved_choice_is_tried_once_per_launch_and_again_on_the_next() {
     let repository = Arc::new(MovedButLocked(std::sync::atomic::AtomicUsize::new(0)));
-    let launch = || {
-        AiSettingsIpcState::new(
-            Arc::clone(&repository),
-            Arc::new(EventBus::default()),
-            Arc::new(FakeControls::default()),
-        )
-    };
-    let attempts = || repository.0.load(std::sync::atomic::Ordering::SeqCst);
-    let first = launch();
-    for _read in 0_u8..3_u8 {
-        let view = tauri::async_runtime::block_on(super::load_ai_settings(&first)).expect("읽기");
-        assert_eq!(view.model_notice, Some(super::UiModelNotice::Moved));
-        let chat = view
-            .tasks
-            .iter()
-            .find(|row| row.task == UiAiTask::Chat)
-            .expect("대화 행");
-        assert_eq!(
-            chat.model,
-            UiAiModel::Opus,
-            "저장이 실패해도 옮긴 값으로 보인다"
-        );
-    }
-    assert_eq!(attempts(), 1_usize, "같은 실행에서는 한 번만 다시 쓴다");
-    let second = launch();
-    let _view = tauri::async_runtime::block_on(super::load_ai_settings(&second)).expect("읽기");
-    assert_eq!(attempts(), 2_usize, "다음 시작 때 다시 시도한다");
+    let ai = AiSettingsIpcState::new(
+        Arc::clone(&repository),
+        Arc::new(EventBus::default()),
+        Arc::new(FakeControls::default()),
+    );
+    let view = tauri::async_runtime::block_on(super::load_ai_settings(&ai)).expect("읽기");
+    assert_eq!(view.model_notice, None);
+    let chat = view
+        .tasks
+        .iter()
+        .find(|row| row.task == UiAiTask::Chat)
+        .expect("대화 행");
+    assert_eq!(chat.model, UiAiModel::GeminiNeon);
+    assert_eq!(
+        repository.0.load(std::sync::atomic::Ordering::SeqCst),
+        0_usize
+    );
 }

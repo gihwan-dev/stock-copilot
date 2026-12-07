@@ -4,6 +4,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gitEnvironment } from "../../.claude/hooks/lib/project.mjs";
+import { timedChild } from "../../.claude/hooks/lib/timing.mjs";
 
 export const MASTER_REF = "origin/master";
 export const BLOCKED_FILE = "stock-copilot-blocked.json";
@@ -11,11 +12,13 @@ export const PATCH_FILE = "stock-copilot-staged.patch";
 const BLOCKED_PREFIX = "막힘:";
 
 export const runGit = (root, args, input) => {
-  const result = spawnSync("git", ["-C", root, ...args], {
-    env: gitEnvironment(),
-    input,
-    maxBuffer: 256 * 1024 * 1024,
-  });
+  const result = timedChild(`git ${args[0]}`, () =>
+    spawnSync("git", ["-C", root, ...args], {
+      env: gitEnvironment(),
+      input,
+      maxBuffer: 256 * 1024 * 1024,
+    }),
+  );
   return {
     status: result.status ?? 1,
     stdout: result.stdout ?? Buffer.alloc(0),

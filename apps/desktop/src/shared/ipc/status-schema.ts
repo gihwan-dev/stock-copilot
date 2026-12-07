@@ -103,7 +103,7 @@ const statusSchema = z
         last_success: optionalTimestamp,
       }),
     ),
-    web_model: z.enum(["blocked", "retrying", "needs-key"]).optional(),
+    web_model: z.enum(["blocked", "retrying"]).optional(),
   })
   .transform((raw, context): StatusView => {
     const sources = raw.sources.map((row) => {

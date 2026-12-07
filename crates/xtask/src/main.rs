@@ -52,7 +52,7 @@ fn main() -> ExitCode {
         [command] if command == "source-check" => source_check::command(),
         [command] if command == "sql-check" => sql_check::command(),
         [command] if command == "ds-check" => ds_check::command(),
-        [command] if command == "coverage-check" => coverage_check::command(),
+        [command, rest @ ..] if command == "coverage-check" => coverage_check::command(rest),
         [command] if command == "migration-check" => migration_check::command(),
         [command] if command == "capability-check" => capability_check::command(),
         [command] if command == "raw-types" => raw_types::command(),

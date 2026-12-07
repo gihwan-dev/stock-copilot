@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { sizes, withAuditServer } from "../../../harness/screen-audit/run.mjs";
+import {
+  runPooled,
+  sizes,
+  withAuditServer,
+} from "../../../harness/screen-audit/run.mjs";
 
 const headed = [
   ["settings-basic", "현황으로"],
@@ -73,21 +77,24 @@ const openChat = async (page) => {
 
 test("the open chat panel leaves every page header button reachable at the minimum window", async () => {
   await withAuditServer(async (target) => {
+    const cases = [];
     for (const size of ["minimum", "medium", "wide"])
       for (const [scenario, label] of headed)
-        for (const width of Object.keys(widthKeys)) {
-          const name = `${scenario} ${size} ${width}`;
-          const { context, page } = await openPage(target, scenario, size);
-          try {
-            assert.equal(await reachable(page, label), "reachable");
-            await openChat(page);
-            await setWidth(page, width);
-            assert.ok(await widthHolds(page, width), name);
-            assert.equal(await reachable(page, label), "reachable", name);
-          } finally {
-            await context.close();
-          }
-        }
+        for (const width of Object.keys(widthKeys))
+          cases.push({ size, scenario, label, width });
+    await runPooled(cases, async ({ size, scenario, label, width }) => {
+      const name = `${scenario} ${size} ${width}`;
+      const { context, page } = await openPage(target, scenario, size);
+      try {
+        assert.equal(await reachable(page, label), "reachable");
+        await openChat(page);
+        await setWidth(page, width);
+        assert.ok(await widthHolds(page, width), name);
+        assert.equal(await reachable(page, label), "reachable", name);
+      } finally {
+        await context.close();
+      }
+    });
   });
 });
 
@@ -233,29 +240,35 @@ const wrapCauses = [
 
 test("the open chat panel starts below a page header wrapped onto two lines by a long title or more buttons and leaves the header button reachable at minimum, medium and wide windows", async () => {
   await withAuditServer(async (target) => {
+    const cases = [];
     for (const size of ["minimum", "medium", "wide"])
       for (const [scenario, label] of wrappedHeaders)
         for (const [cause, line] of wrapCauses)
-          for (const width of ["narrowest", "widest"]) {
-            const name = `${scenario} ${size} ${cause} ${width}`;
-            const { context, page } = await openPage(target, scenario, size);
-            try {
-              await openChat(page);
-              await setWidth(page, width);
-              const before = await panelBox(page);
-              const header = await wrapHeader(page, label, cause);
-              assert.equal(header.grown, "two-lines", name);
-              assert.equal(header.line, line, name);
-              assert.equal(header.right, "right-end", name);
-              const panel = await panelBox(page);
-              assert.ok(await widthHolds(page, width), name);
-              assert.ok(panel.y >= header.bottom, name);
-              assert.ok(panel.y > before.y, name);
-              assert.equal(await reachable(page, label), "reachable", name);
-            } finally {
-              await context.close();
-            }
-          }
+          for (const width of ["narrowest", "widest"])
+            cases.push({ size, scenario, label, cause, line, width });
+    await runPooled(
+      cases,
+      async ({ size, scenario, label, cause, line, width }) => {
+        const name = `${scenario} ${size} ${cause} ${width}`;
+        const { context, page } = await openPage(target, scenario, size);
+        try {
+          await openChat(page);
+          await setWidth(page, width);
+          const before = await panelBox(page);
+          const header = await wrapHeader(page, label, cause);
+          assert.equal(header.grown, "two-lines", name);
+          assert.equal(header.line, line, name);
+          assert.equal(header.right, "right-end", name);
+          const panel = await panelBox(page);
+          assert.ok(await widthHolds(page, width), name);
+          assert.ok(panel.y >= header.bottom, name);
+          assert.ok(panel.y > before.y, name);
+          assert.equal(await reachable(page, label), "reachable", name);
+        } finally {
+          await context.close();
+        }
+      },
+    );
   });
 });
 
@@ -394,6 +407,208 @@ test("the sheet width is saved only by the user's drag, keys or double-click res
       assert.equal(await stored(), dragged);
     } finally {
       await context.close();
+    }
+  });
+});
+
+const orderInSpotlight = (page) =>
+  page.evaluate(() => {
+    const card = globalThis.document.querySelector("[data-spotlight]");
+    const order = [...(card?.querySelectorAll("button") ?? [])].find(
+      (item) => item.textContent.trim() === "주문",
+    );
+    if (order === undefined) return "missing";
+    const box = order.getBoundingClientRect();
+    const hit = globalThis.document.elementFromPoint(
+      box.left + box.width / 2,
+      box.top + box.height / 2,
+    );
+    return hit !== null && order.contains(hit) ? "reachable" : "covered";
+  });
+
+test("asking to see the signal cards folds the sheet and brings the requested order button into view", async () => {
+  await withAuditServer(async (target) => {
+    for (const size of ["wide", "minimum"]) {
+      const { context, page } = await openPage(target, "home-ready", size);
+      try {
+        const stored = () =>
+          page.evaluate(() =>
+            globalThis.localStorage.getItem("stock-copilot.chat-sheet-share"),
+          );
+        await openChat(page);
+        await setWidth(page, "widest");
+        const chosen = await panelBox(page);
+        const share = await stored();
+        await page.locator("aside textarea").last().fill("draft-kept");
+        await page.evaluate(() =>
+          globalThis.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+            event: "ui-event",
+            payload: { AiApprovalRequested: "proposal-1" },
+          }),
+        );
+        await page.evaluate(() =>
+          globalThis.document.dispatchEvent(
+            new globalThis.Event("stock-copilot:show-signals"),
+          ),
+        );
+        await page.locator("[data-spotlight]").waitFor();
+        await page.waitForTimeout(200);
+        assert.equal(
+          await page.locator("aside textarea").last().isVisible(),
+          false,
+          size,
+        );
+        assert.equal(await orderInSpotlight(page), "reachable", size);
+        await openChat(page);
+        assert.equal(
+          await page.locator("aside textarea").last().inputValue(),
+          "draft-kept",
+          size,
+        );
+        assert.ok(
+          Math.abs((await panelBox(page)).width - chosen.width) <= 1,
+          size,
+        );
+        assert.equal(await stored(), share, size);
+      } finally {
+        await context.close();
+      }
+    }
+  });
+});
+
+const installApprovalChat = (page, proposal) =>
+  page.evaluate((targetProposal) => {
+    const internals = globalThis.__TAURI_INTERNALS__;
+    const original = internals.invoke;
+    internals.invoke = (command, args, options) => {
+      if (command !== "send_chat_message")
+        return original(command, args, options);
+      const { request, onChunk } = args;
+      const send = (sequence, chunk) =>
+        onChunk.onmessage({ sequence, turn_id: request.turn_id, chunk });
+      send(1, {
+        ToolCallStarted: {
+          server: "stock-copilot",
+          tool: "app_request_order_approval",
+        },
+      });
+      send(2, {
+        ToolCallFinished: {
+          server: "stock-copilot",
+          tool: "app_request_order_approval",
+          status: "Succeeded",
+        },
+      });
+      send(3, { TextDelta: { text: "신호 카드에서 확인해 주세요" } });
+      send(4, {
+        Done: {
+          session_id: request.session_id,
+          turn_id: request.turn_id,
+          run_id: request.run_id,
+          mode: "FreshAnalysis",
+          actual_model: null,
+          first_token_latency_ms: 10,
+          finished_at_unix_seconds: "1",
+        },
+      });
+      original("plugin:event|emit", {
+        event: "ui-event",
+        payload: { AiApprovalRequested: targetProposal },
+      });
+      return Promise.resolve({
+        session_id: request.session_id,
+        turn_id: request.turn_id,
+        run_id: request.run_id,
+        status: "Completed",
+        mode: "FreshAnalysis",
+        actual_model: null,
+        first_token_latency_ms: null,
+        resets_at_unix_seconds: null,
+        failure_reason: null,
+      });
+    };
+  }, proposal);
+
+const askApprovalInChat = async (page, proposal) => {
+  await installApprovalChat(page, proposal);
+  await openChat(page);
+  await page.locator("aside textarea").last().fill("매도 제안 올려 줘");
+  await page.locator("aside").getByRole("button", { name: "보내기" }).click();
+  const show = page
+    .locator("aside")
+    .getByRole("button", { name: "신호 카드 보기" });
+  await show.waitFor();
+  return show;
+};
+
+test("clicking show signal cards from another screen opens the signals dock tab and brings the order button into view", async () => {
+  const awayScreens = [
+    "settings-basic",
+    "instrument-detail",
+    "briefing-latest",
+    "transactions-ready",
+  ];
+  await withAuditServer(async (target) => {
+    for (const size of ["minimum", "medium", "wide"])
+      for (const scenario of awayScreens) {
+        const name = `${scenario} ${size}`;
+        const { context, page } = await openPage(target, scenario, size);
+        try {
+          const show = await askApprovalInChat(page, "proposal-2");
+          await show.click();
+          await page.locator("[data-spotlight]").waitFor();
+          await page.waitForTimeout(200);
+          assert.equal(
+            await page.locator("aside textarea").last().isVisible(),
+            false,
+            name,
+          );
+          assert.ok(
+            (await page.locator("[data-spotlight]").textContent()).includes(
+              "예시바이오",
+            ),
+            name,
+          );
+          assert.equal(await orderInSpotlight(page), "reachable", name);
+        } finally {
+          await context.close();
+        }
+      }
+  });
+});
+
+test("clicking show signal cards after the 4s spotlight fades still re-lights and reveals the requested order button", async () => {
+  await withAuditServer(async (target) => {
+    for (const size of ["minimum", "wide"]) {
+      const { context, page } = await openPage(target, "home-ready", size);
+      try {
+        await page.locator("#flexlayout-tabbutton-signals").click();
+        await page.getByText("예시바이오").first().waitFor();
+        const show = await askApprovalInChat(page, "proposal-2");
+        await page.locator("[data-spotlight]").waitFor();
+        await page.locator("[data-spotlight]").waitFor({
+          state: "detached",
+          timeout: 6000,
+        });
+        await show.click();
+        await page.locator("[data-spotlight]").waitFor();
+        await page.waitForTimeout(200);
+        assert.equal(
+          await page.locator("aside textarea").last().isVisible(),
+          false,
+          size,
+        );
+        assert.ok(
+          (await page.locator("[data-spotlight]").textContent()).includes(
+            "예시바이오",
+          ),
+          size,
+        );
+        assert.equal(await orderInSpotlight(page), "reachable", size);
+      } finally {
+        await context.close();
+      }
     }
   });
 });

@@ -2,7 +2,11 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { installActionSpec, readTools } from "../tools.mjs";
+import {
+  installActionSpec,
+  installActionX64MutantsSpec,
+  readTools,
+} from "../tools.mjs";
 
 export const POLICY_FILE = "harness/ci/workflow-policy/policy.json";
 
@@ -212,7 +216,7 @@ const repositoryPushBranchIssues = (path, workflow, policy) => {
   ];
 };
 
-const stepFindings = (job, step, policy, toolSpec) => {
+const stepFindings = (job, runner, step, policy, toolSpec, x64ToolSpec) => {
   const where = `jobs.${job}.steps`;
   if (!isObject(step)) {
     return [finding("step-shape", job)];
@@ -285,7 +289,11 @@ const stepFindings = (job, step, policy, toolSpec) => {
       ) {
         found.push(finding("checkout-credentials", job));
       }
-      if (pinned[1] === policy.toolInstaller && inputs.tool !== toolSpec) {
+      if (
+        pinned[1] === policy.toolInstaller &&
+        inputs.tool !== toolSpec &&
+        !(runner === "ubuntu-24.04" && inputs.tool === x64ToolSpec)
+      ) {
         found.push(finding("tool-versions", job));
       }
     }
@@ -307,7 +315,7 @@ const mutationStrategySpec = (path, name, policy) => {
       return { expected: policy.diffLinuxMutationStrategy, cap: 4 };
     }
     if (name === "diff-mutants-macos") {
-      return { expected: policy.diffMacosMutationStrategy, cap: 2 };
+      return { expected: policy.diffMacosMutationStrategy, cap: 1 };
     }
   }
   return undefined;
@@ -361,7 +369,7 @@ const aggregateFindings = (aggregate, job, jobs) => {
     : [finding("needs", `${aggregate.name}-verdict`)];
 };
 
-const jobFindings = (path, name, job, jobs, policy, toolSpec) => {
+const jobFindings = (path, name, job, jobs, policy, toolSpec, x64ToolSpec) => {
   if (!isObject(job)) {
     return [finding("missing-key", `jobs.${name}`)];
   }
@@ -370,16 +378,19 @@ const jobFindings = (path, name, job, jobs, policy, toolSpec) => {
   const isMutationJob = mutationStrategySpec(path, name, policy) !== undefined;
   const expectedJobConcurrency =
     policy.expected[path]?.jobs?.[name]?.concurrency;
+  const isSerializedMacos =
+    path === ".github/workflows/ci.yml" && name === "macos";
   const requireJobConcurrency =
     (path === ".github/workflows/nightly.yml" &&
       ["mutants", "mutants-daily"].includes(name) &&
       "mutants" in jobs &&
       "mutants-daily" in jobs) ||
-    (path === ".github/workflows/ci.yml" && name === "diff-mutants-macos");
+    (path === ".github/workflows/ci.yml" &&
+      (name === "diff-mutants-macos" || (name === "macos" && "linux" in jobs)));
   const allowedJobKeys = [
     ...policy.jobKeys,
     ...(isMutationJob ? ["strategy"] : []),
-    ...(isMutationJob &&
+    ...((isMutationJob || isSerializedMacos) &&
     expectedJobConcurrency !== undefined &&
     isDeepStrictEqual(job.concurrency, expectedJobConcurrency)
       ? ["concurrency"]
@@ -425,12 +436,18 @@ const jobFindings = (path, name, job, jobs, policy, toolSpec) => {
     ...valueFindings(job.outputs, policy, name),
     ...cacheFindings(path, name, job),
     ...(Array.isArray(job.steps) ? job.steps : []).flatMap((step) =>
-      stepFindings(name, step, policy, toolSpec),
+      stepFindings(name, job["runs-on"], step, policy, toolSpec, x64ToolSpec),
     ),
   ];
 };
 
-export const workflowFindings = (path, text, policy, toolSpec) => {
+export const workflowFindings = (
+  path,
+  text,
+  policy,
+  toolSpec,
+  x64ToolSpec = defaultX64ToolSpec,
+) => {
   const parsed = (() => {
     try {
       return JSON.parse(text);
@@ -468,7 +485,7 @@ export const workflowFindings = (path, text, policy, toolSpec) => {
       ? []
       : [finding("permissions")]),
     ...Object.entries(jobs).flatMap(([name, job]) =>
-      jobFindings(path, name, job, jobs, policy, toolSpec),
+      jobFindings(path, name, job, jobs, policy, toolSpec, x64ToolSpec),
     ),
     ...(SECRETS.test(text) ? [finding("secrets")] : []),
   ];
@@ -483,21 +500,31 @@ const filesUnder = (root, relative) =>
     },
   );
 
+const MACOS_SLOT_PREFIX = "macos-mutants-slot-";
+
 const sharedMacosSlotFindings = (ci, nightly) => {
   if (!isObject(ci) || !isObject(nightly)) {
     return [];
   }
-  const ciSlot = ci.jobs?.["diff-mutants-macos"]?.concurrency;
+  const ciMacosSlot = ci.jobs?.macos?.concurrency;
+  const ciMutantsSlot = ci.jobs?.["diff-mutants-macos"]?.concurrency;
   const weeklySlot = nightly.jobs?.mutants?.concurrency;
   const dailySlot = nightly.jobs?.["mutants-daily"]?.concurrency;
   const shared =
-    isObject(ciSlot) &&
+    isObject(ciMacosSlot) &&
+    isObject(ciMutantsSlot) &&
     isObject(weeklySlot) &&
     isObject(dailySlot) &&
-    isDeepStrictEqual(ciSlot, weeklySlot) &&
-    isDeepStrictEqual(ciSlot, dailySlot) &&
-    typeof ciSlot.group === "string" &&
-    !ciSlot.group.includes("github.workflow");
+    isDeepStrictEqual(ciMacosSlot, ciMutantsSlot) &&
+    isDeepStrictEqual(weeklySlot, dailySlot) &&
+    ciMacosSlot.queue === "max" &&
+    ciMacosSlot["cancel-in-progress"] === false &&
+    typeof ciMacosSlot.group === "string" &&
+    ciMacosSlot.group.startsWith(MACOS_SLOT_PREFIX) &&
+    !ciMacosSlot.group.includes("${{") &&
+    typeof weeklySlot.group === "string" &&
+    weeklySlot.group.startsWith(MACOS_SLOT_PREFIX) &&
+    !weeklySlot.group.includes("github.workflow");
   return shared
     ? []
     : [
@@ -580,6 +607,8 @@ const repoRoot = resolve(
   "..",
   "..",
 );
+
+const defaultX64ToolSpec = installActionX64MutantsSpec(readTools(repoRoot));
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const root = resolve(process.argv[2] ?? repoRoot);

@@ -686,6 +686,54 @@
       "namepath": "clippy",
       "shebang": false
     },
+    "clippy-packages": {
+      "attributes": [],
+      "body": [
+        [
+          "cargo clippy --manifest-path \"$1\" --all-targets --locked \"${@:2}\" -- -D warnings"
+        ]
+      ],
+      "dependencies": [],
+      "doc": null,
+      "name": "clippy-packages",
+      "parameters": [
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "singular",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "manifest",
+          "pattern": null,
+          "short": null,
+          "value": null
+        },
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "star",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "flags",
+          "pattern": null,
+          "short": null,
+          "value": null
+        }
+      ],
+      "priors": 0,
+      "private": false,
+      "quiet": false,
+      "namepath": "clippy-packages",
+      "shebang": false
+    },
     "codex-regression": {
       "attributes": [],
       "body": [["node harness/codex-regression/run.mjs"]],
@@ -834,12 +882,30 @@
         }
       ],
       "body": [
-        ["cargo run --locked --quiet --package xtask -- coverage-check"]
+        [
+          "if [ $# -eq 0 ]; then cargo run --locked --quiet --package xtask -- coverage-check; else cargo run --locked --quiet --package xtask -- coverage-check \"$@\"; fi"
+        ]
       ],
       "dependencies": [],
       "doc": null,
       "name": "coverage-check",
-      "parameters": [],
+      "parameters": [
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "star",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "args",
+          "pattern": null,
+          "short": null,
+          "value": null
+        }
+      ],
       "priors": 0,
       "private": false,
       "quiet": false,
@@ -1055,57 +1121,6 @@
       "namepath": "frontend-build",
       "shebang": false
     },
-    "gate-app": {
-      "attributes": [],
-      "body": [
-        [
-          "node harness/ci/slow-tests.mjs ",
-          [["call", "quote", ["variable", "base"]]],
-          " node 'apps/desktop/tests/*.test.mjs' --macos-only \"--shard=$1\""
-        ]
-      ],
-      "dependencies": [
-        {
-          "arguments": [],
-          "recipe": "check-node",
-          "star": null
-        },
-        {
-          "arguments": [],
-          "recipe": "require-base",
-          "star": null
-        },
-        {
-          "arguments": [],
-          "recipe": "check-rust-setup",
-          "star": null
-        }
-      ],
-      "doc": null,
-      "name": "gate-app",
-      "parameters": [
-        {
-          "default": null,
-          "export": false,
-          "flag": false,
-          "help": null,
-          "kind": "singular",
-          "long": null,
-          "max": null,
-          "min": null,
-          "multiple": false,
-          "name": "shard",
-          "pattern": null,
-          "short": null,
-          "value": null
-        }
-      ],
-      "priors": 3,
-      "private": false,
-      "quiet": false,
-      "namepath": "gate-app",
-      "shebang": false
-    },
     "gate-app-linux": {
       "attributes": [],
       "body": [
@@ -1123,7 +1138,7 @@
         },
         {
           "arguments": [],
-          "recipe": "require-base",
+          "recipe": "require-base-node",
           "star": null
         },
         {
@@ -1157,18 +1172,48 @@
       "namepath": "gate-app-linux",
       "shebang": false
     },
-    "gate-hooks": {
+    "gate-hooks-linux-1": {
       "attributes": [],
       "body": [
         ["pnpm install --frozen-lockfile --ignore-scripts"],
-        ["node harness/tsc-violations/check.mjs"],
         [
           "node harness/ci/slow-tests.mjs ",
           [["call", "quote", ["variable", "base"]]],
-          " node 'harness/claude-hooks/tests/*.test.mjs'"
+          " node 'harness/claude-hooks/tests/*.test.mjs' --linux-hooks"
         ],
         ["node --test 'harness/codex-hooks/tests/*.test.mjs'"],
-        ["node --test 'harness/antigravity-hooks/tests/*.test.mjs'"],
+        ["node --test 'harness/antigravity-hooks/tests/*.test.mjs'"]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "require-base-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "check-pnpm",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "gate-hooks-linux-1",
+      "parameters": [],
+      "priors": 3,
+      "private": false,
+      "quiet": false,
+      "namepath": "gate-hooks-linux-1",
+      "shebang": false
+    },
+    "gate-hooks-linux-2": {
+      "attributes": [],
+      "body": [
+        ["pnpm install --frozen-lockfile --ignore-scripts"],
         [
           "node harness/ci/slow-tests.mjs ",
           [["call", "quote", ["variable", "base"]]],
@@ -1183,7 +1228,7 @@
         },
         {
           "arguments": [],
-          "recipe": "require-base",
+          "recipe": "require-base-node",
           "star": null
         },
         {
@@ -1193,35 +1238,27 @@
         }
       ],
       "doc": null,
-      "name": "gate-hooks",
+      "name": "gate-hooks-linux-2",
       "parameters": [],
       "priors": 3,
       "private": false,
       "quiet": false,
-      "namepath": "gate-hooks",
+      "namepath": "gate-hooks-linux-2",
       "shebang": false
     },
-    "gate-macos-rust": {
-      "attributes": [
-        {
-          "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
-        }
-      ],
+    "gate-macos-app": {
+      "attributes": [],
       "body": [
-        ["\"", [["call", "just_executable"]], "\" clippy Cargo.toml"],
-        ["\"", [["call", "just_executable"]], "\" arch-check"],
-        ["node harness/sqlcipher/check.mjs"],
-        ["node harness/generated-files/check.mjs"],
+        ["node harness/tsc-violations/check.mjs"],
         [
           "node harness/ci/slow-tests.mjs ",
           [["call", "quote", ["variable", "base"]]],
-          " nextest --macos-only"
+          " node 'apps/desktop/tests/*.test.mjs' --macos-only"
         ],
         [
-          "\"",
-          [["call", "just_executable"]],
-          "\" test-diff ",
-          [["call", "quote", ["variable", "base"]]]
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " node 'harness/claude-hooks/tests/*.test.mjs' --macos-hooks"
         ]
       ],
       "dependencies": [
@@ -1232,7 +1269,64 @@
         },
         {
           "arguments": [],
-          "recipe": "require-base",
+          "recipe": "require-base-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "check-rust-setup",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "gate-macos-app",
+      "parameters": [],
+      "priors": 3,
+      "private": false,
+      "quiet": false,
+      "namepath": "gate-macos-app",
+      "shebang": false
+    },
+    "gate-macos-rust": {
+      "attributes": [
+        {
+          "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
+        }
+      ],
+      "body": [
+        [
+          "\"",
+          [["call", "just_executable"]],
+          "\" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)"
+        ],
+        ["node harness/sqlcipher/check.mjs"],
+        ["node harness/generated-files/check.mjs"],
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " nextest --macos-only"
+        ],
+        [
+          "\"",
+          [["call", "just_executable"]],
+          "\" test-diff-macos ",
+          [["call", "quote", ["variable", "base"]]]
+        ],
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " node 'apps/desktop/tests/*.test.mjs' --macos-rust-app"
+        ]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "require-base-node",
           "star": null
         },
         {
@@ -1248,6 +1342,57 @@
       "private": false,
       "quiet": false,
       "namepath": "gate-macos-rust",
+      "shebang": false
+    },
+    "gate-screen": {
+      "attributes": [],
+      "body": [
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " node 'apps/desktop/tests/*.test.mjs' --screen-audit \"--shard=$1\""
+        ]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "require-base-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "check-rust-setup",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "gate-screen",
+      "parameters": [
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "singular",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "shard",
+          "pattern": null,
+          "short": null,
+          "value": null
+        }
+      ],
+      "priors": 3,
+      "private": false,
+      "quiet": false,
+      "namepath": "gate-screen",
       "shebang": false
     },
     "gate-static": {
@@ -1314,6 +1459,37 @@
       "private": false,
       "quiet": false,
       "namepath": "gate-static",
+      "shebang": false
+    },
+    "gate-test-diff-linux": {
+      "attributes": [],
+      "body": [
+        [
+          "\"",
+          [["call", "just_executable"]],
+          "\" test-diff-linux ",
+          [["call", "quote", ["variable", "base"]]]
+        ]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "require-base-node",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "gate-test-diff-linux",
+      "parameters": [],
+      "priors": 2,
+      "private": false,
+      "quiet": false,
+      "namepath": "gate-test-diff-linux",
       "shebang": false
     },
     "gen-bindings": {
@@ -1423,7 +1599,64 @@
       "namepath": "lint-file",
       "shebang": false
     },
+    "linux-arch-check": {
+      "attributes": [],
+      "body": [
+        ["\"", [["call", "just_executable"]], "\" arch-check"],
+        ["\"", [["call", "just_executable"]], "\" source-check"],
+        ["\"", [["call", "just_executable"]], "\" sql-check"],
+        ["node harness/sqlcipher/check.mjs"],
+        ["\"", [["call", "just_executable"]], "\" migration-check"],
+        ["\"", [["call", "just_executable"]], "\" capability-check"],
+        ["\"", [["call", "just_executable"]], "\" raw-types"],
+        ["\"", [["call", "just_executable"]], "\" disable-check"]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "linux-arch-check",
+      "parameters": [],
+      "priors": 1,
+      "private": false,
+      "quiet": false,
+      "namepath": "linux-arch-check",
+      "shebang": false
+    },
     "linux-check": {
+      "attributes": [],
+      "body": [],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "linux-clippy-check",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "linux-arch-check",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "linux-check",
+      "parameters": [],
+      "priors": 3,
+      "private": false,
+      "quiet": false,
+      "namepath": "linux-check",
+      "shebang": false
+    },
+    "linux-clippy-check": {
       "attributes": [],
       "body": [
         ["node harness/ci/linux/exclusions.mjs verify"],
@@ -1434,14 +1667,6 @@
           "\" clippy Cargo.toml $(node harness/ci/linux/exclusions.mjs cargo)"
         ],
         ["\"", [["call", "just_executable"]], "\" deny"],
-        ["\"", [["call", "just_executable"]], "\" arch-check"],
-        ["\"", [["call", "just_executable"]], "\" source-check"],
-        ["\"", [["call", "just_executable"]], "\" sql-check"],
-        ["node harness/sqlcipher/check.mjs"],
-        ["\"", [["call", "just_executable"]], "\" migration-check"],
-        ["\"", [["call", "just_executable"]], "\" capability-check"],
-        ["\"", [["call", "just_executable"]], "\" raw-types"],
-        ["\"", [["call", "just_executable"]], "\" disable-check"],
         ["node harness/ci/workflow-policy/check.mjs"],
         ["node harness/ci/review-records/check.mjs"]
       ],
@@ -1453,12 +1678,12 @@
         }
       ],
       "doc": null,
-      "name": "linux-check",
+      "name": "linux-clippy-check",
       "parameters": [],
       "priors": 1,
       "private": false,
       "quiet": false,
-      "namepath": "linux-check",
+      "namepath": "linux-clippy-check",
       "shebang": false
     },
     "linux-test": {
@@ -1490,7 +1715,7 @@
       ],
       "body": [
         [
-          "cargo nextest run --workspace --locked $(node harness/ci/linux/exclusions.mjs cargo) -E \"$(node harness/ci/linux/exclusions.mjs filter)\" --partition \"count:$1\""
+          "cargo nextest run --workspace --locked $(node harness/ci/linux/exclusions.mjs cargo) --exclude xtask -E \"$(node harness/ci/linux/exclusions.mjs filter)\" --partition \"hash:$1\""
         ]
       ],
       "dependencies": [],
@@ -1517,6 +1742,74 @@
       "private": false,
       "quiet": false,
       "namepath": "linux-test-part",
+      "shebang": false
+    },
+    "linux-test-xtask-part": {
+      "attributes": [
+        {
+          "env": ["CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "true"]
+        },
+        {
+          "env": ["CARGO_PROFILE_DEV_OPT_LEVEL", "1"]
+        },
+        {
+          "env": ["CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "true"]
+        },
+        {
+          "env": ["CARGO_PROFILE_TEST_DEBUG_ASSERTIONS", "true"]
+        },
+        {
+          "env": ["CARGO_PROFILE_TEST_OPT_LEVEL", "1"]
+        },
+        {
+          "env": ["CARGO_PROFILE_TEST_OVERFLOW_CHECKS", "true"]
+        },
+        {
+          "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
+        }
+      ],
+      "body": [
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " nextest --linux-xtask \"--partition=hash:$1\""
+        ]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "require-base-node",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "linux-test-xtask-part",
+      "parameters": [
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "singular",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "part",
+          "pattern": null,
+          "short": null,
+          "value": null
+        }
+      ],
+      "priors": 2,
+      "private": false,
+      "quiet": false,
+      "namepath": "linux-test-xtask-part",
       "shebang": false
     },
     "merge-gate": {
@@ -1985,6 +2278,29 @@
       "namepath": "require-base",
       "shebang": false
     },
+    "require-base-node": {
+      "attributes": [],
+      "body": [
+        [
+          "[ -n ",
+          [["call", "quote", ["variable", "base"]]],
+          " ] || { printf 'base가 필요하다: just base=<HEAD|40자리 커밋 ID> check (커밋 훅은 HEAD, 종료 훅은 브리프의 기준 커밋, 푸시 훅은 푸시 전 원격 커밋)\\n' >&2; exit 1; }"
+        ],
+        [
+          "node harness/ci/require-base.mjs ",
+          [["call", "quote", ["variable", "base"]]]
+        ]
+      ],
+      "dependencies": [],
+      "doc": null,
+      "name": "require-base-node",
+      "parameters": [],
+      "priors": 0,
+      "private": false,
+      "quiet": false,
+      "namepath": "require-base-node",
+      "shebang": false
+    },
     "slow-tests": {
       "attributes": [],
       "body": [
@@ -2313,6 +2629,72 @@
       "private": false,
       "quiet": false,
       "namepath": "test-diff-fast",
+      "shebang": false
+    },
+    "test-diff-linux": {
+      "attributes": [],
+      "body": [
+        [
+          "cargo run --locked --quiet --package xtask -- test-diff \"$1\" --linux-only"
+        ]
+      ],
+      "dependencies": [],
+      "doc": null,
+      "name": "test-diff-linux",
+      "parameters": [
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "singular",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "commit",
+          "pattern": null,
+          "short": null,
+          "value": null
+        }
+      ],
+      "priors": 0,
+      "private": false,
+      "quiet": false,
+      "namepath": "test-diff-linux",
+      "shebang": false
+    },
+    "test-diff-macos": {
+      "attributes": [],
+      "body": [
+        [
+          "cargo run --locked --quiet --package xtask -- test-diff \"$1\" --macos-only"
+        ]
+      ],
+      "dependencies": [],
+      "doc": null,
+      "name": "test-diff-macos",
+      "parameters": [
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "singular",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "commit",
+          "pattern": null,
+          "short": null,
+          "value": null
+        }
+      ],
+      "priors": 0,
+      "private": false,
+      "quiet": false,
+      "namepath": "test-diff-macos",
       "shebang": false
     },
     "tokens-contrast": {

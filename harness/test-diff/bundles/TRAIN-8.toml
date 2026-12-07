@@ -1,0 +1,24 @@
+task = "TRAIN-8"
+base_commit = "60170cda04642559cc6cce7d4d549f0f8df92b24"
+merge_head = "ac4d126575d14b4cef9c6f4b3cd887a133313110"
+reason = "PR #54(ADR 0226)가 채팅 주문 카드 종류(Signal·Proposal)를 걷어 내고 AI 승인 요청 도구가 현재 미소비 제안 존재 여부를 확인하도록 강화해, 청크 직렬화 테스트와 채팅 저장소 보조 픽스처의 카드 종류를 Holding으로 맞추고 ai_commands 테스트 하네스 보조 함수가 기본 현재 제안 확인기를 주입하는 harness_with에 위임하도록 최소 변경했다(기존 단언과 안전 검증은 그대로 유지되고 은퇴 카드 역직렬화 및 제안 확인 거부 회귀 테스트가 추가됨)"
+findings = [
+  "test-diff:modified:src-tauri ipc::chat::tests::every_chat_chunk_variant_including_cancel_interrupt_and_rate_limit_serializes",
+  "test-diff:support-modified:src-tauri ai_commands::tests::fn harness",
+  "test-diff:support-modified:store-sqlite chat_tests::fn assistant_entry",
+]
+
+[[file]]
+path = "apps/desktop/src-tauri/src/ai_commands/tests.rs"
+before_sha256 = "e4ecc07d9b227f0a412076d948e89316e37e7df1789bcd034181efc746eac9db"
+after_sha256 = "c22d4189ab168d68cb35960c0f19cfd73e08675630014ec72690c3077115d13f"
+
+[[file]]
+path = "apps/desktop/src-tauri/src/ipc/chat.rs"
+before_sha256 = "6aae91fe9d6643f8ba1992c3c66eda40b6e818a9cea677ffac45e614567d6125"
+after_sha256 = "af004633a987d341f82fc8bf4402c8f4cfd7c005003a96e55e573c35b8b9b060"
+
+[[file]]
+path = "crates/adapters/store-sqlite/src/chat_tests.rs"
+before_sha256 = "7c37077f90d2e3b3fb3764ea9b2c93cca7867f27312524de5b923fd2ea837a0c"
+after_sha256 = "004dd93b66606d20a975b59e77840dd2f74fd71679dbfdb24a1d6d178892302c"

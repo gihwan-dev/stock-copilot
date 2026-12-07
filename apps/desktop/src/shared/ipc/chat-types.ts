@@ -13,6 +13,8 @@ export type ChatSessionItem = {
 };
 
 export type ChatChangeTopic =
+  | "update-thesis"
+  | "submit-estimate"
   | "change-schedule"
   | "change-profile"
   | "change-order-settings"
@@ -54,6 +56,8 @@ export type ChatToolTopic =
   | "other";
 
 export const chatChangeTopics: readonly ChatChangeTopic[] = [
+  "update-thesis",
+  "submit-estimate",
   "change-schedule",
   "change-profile",
   "change-order-settings",
@@ -75,8 +79,7 @@ export const chatChangeTopics: readonly ChatChangeTopic[] = [
 
 export type ChatToolStatus = "running" | "succeeded" | "failed";
 
-export type ChatCardKind =
-  "signal" | "proposal" | "holding" | "quote" | "briefing" | "disclosure";
+export type ChatCardKind = "holding" | "quote" | "briefing" | "disclosure";
 
 export type ChatCardRef = {
   readonly kind: ChatCardKind;

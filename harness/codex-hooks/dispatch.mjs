@@ -24,6 +24,7 @@ import {
   runInSandbox,
 } from "../../.claude/hooks/lib/check-sandbox.mjs";
 import { git } from "../../.claude/hooks/lib/project.mjs";
+import { recordTiming, timed } from "../../.claude/hooks/lib/timing.mjs";
 import { lintFeedback } from "../../.claude/hooks/lib/post-edit.mjs";
 
 export const dispatchEvent = (
@@ -147,9 +148,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   let session;
   try {
     input = JSON.parse(readFileSync(0, "utf8"));
-    session = sessionProject();
+    session = timed("session", () => sessionProject());
     prepareTemporary(session.root);
-    const output = dispatchEvent(input, session);
+    const output = timed("decide", () => dispatchEvent(input, session));
     if (output !== undefined)
       process.stdout.write(JSON.stringify(output) + "\n");
   } catch (error) {
@@ -167,4 +168,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (session !== undefined && input?.hook_event_name === "Stop")
       removeTemporary(session.root);
   }
+  recordTiming("codex");
 }

@@ -263,14 +263,30 @@ const repositoryFindings = (relative, role, project) => {
   return [];
 };
 
-export const realTarget = (path) => {
+export const realTarget = (path, exists = existsSync) => {
   let existing = path;
   const rest = [];
-  while (!existsSync(existing) && dirname(existing) !== existing) {
+  while (!exists(existing) && dirname(existing) !== existing) {
     rest.unshift(basename(existing));
     existing = dirname(existing);
   }
-  return join(realOrSelf(existing), ...rest);
+  let current = realOrSelf(existing);
+  while (rest.length > 0) {
+    const listed = entries(current);
+    if (listed.names === undefined) {
+      break;
+    }
+    const segment = rest[0];
+    const matched = listed.names.includes(segment)
+      ? segment
+      : listed.names.find((name) => folded(name) === folded(segment));
+    if (matched === undefined) {
+      break;
+    }
+    rest.shift();
+    current = realOrSelf(join(current, matched));
+  }
+  return join(current, ...rest);
 };
 
 const hardLinked = (path) =>

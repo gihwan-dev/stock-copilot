@@ -23,7 +23,7 @@ import {
   type FreeText,
   type Quote,
 } from "../../../shared/lib";
-import { withChange } from "./changes";
+import { withAttempt, withChange } from "./changes";
 import { phaseOf, type ReplyPhase } from "./phase";
 
 export type AssistantReply = {
@@ -36,6 +36,7 @@ export type AssistantReply = {
   readonly seen: Count | undefined;
   readonly researched: "researched" | "none";
   readonly changes: readonly ChatChangeTopic[];
+  readonly attempted: readonly ChatChangeTopic[];
   readonly numbers: ChatNumberCheck | "unchecked";
   readonly origin: "live" | "history";
 };
@@ -61,6 +62,7 @@ const freshReply: AssistantReply = {
   seen: undefined,
   researched: "none",
   changes: [],
+  attempted: [],
   numbers: "unchecked",
   origin: "live",
 };
@@ -145,7 +147,11 @@ const applyContent = (
     case "text":
       return { ...reply, text: appendFreeText(reply.text, chunk.text) };
     case "tool-started":
-      return { ...reply, tool: chunk.topic };
+      return {
+        ...reply,
+        tool: chunk.topic,
+        attempted: withAttempt(reply.attempted, chunk.topic),
+      };
     case "tool-finished":
       return finishTool(reply, chunk.topic, chunk.status);
     case "card":

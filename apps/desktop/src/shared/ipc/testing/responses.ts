@@ -305,6 +305,7 @@ export const responses = {
       },
     ],
   },
+  getImportantDisclosures: { cards: [] },
   getInstrumentDetail: {
     candles: [
       {
@@ -516,11 +517,22 @@ export const responses = {
         buying_power: { amount: "5000000", currency: "KRW" },
         currency: "KRW",
         holdings: { amount: "7200000", currency: "KRW" },
+        profit: {
+          basis: "exact",
+          profit: {
+            amount: { amount: "700000", currency: "KRW" },
+            direction: "up",
+            rate: "10.77",
+          },
+          purchase: { amount: "6500000", currency: "KRW" },
+          state: "ready",
+        },
       },
       {
         buying_power: { amount: "0.00", currency: "USD" },
         currency: "USD",
         holdings: { amount: "0.00", currency: "USD" },
+        profit: { basis: null, profit: null, purchase: null, state: "empty" },
       },
     ],
     exchange_rate_at: null,
@@ -538,6 +550,7 @@ export const responses = {
         value: { amount: "7200000", currency: "KRW" },
       },
     ],
+    holdings_without_cost: null,
     recorded_at: "2026-11-25T09:00:00+09:00",
     today: {
       amount: { amount: "-100000", currency: "KRW" },
@@ -546,6 +559,16 @@ export const responses = {
     },
     total: { amount: "12200000", currency: "KRW" },
     total_coverage: "complete",
+    unrealized: {
+      basis: "exact",
+      profit: {
+        amount: { amount: "700000", currency: "KRW" },
+        direction: "up",
+        rate: "10.77",
+      },
+      purchase: { amount: "6500000", currency: "KRW" },
+      state: "ready",
+    },
     usd_conversion: null,
   },
   getPrinciples: {

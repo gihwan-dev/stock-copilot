@@ -2,7 +2,12 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { macosOnlyFilter, readExclusions } from "./linux/exclusions.mjs";
+import {
+  macosOnlyFilter,
+  macosPackages,
+  nextestFilter,
+  readExclusions,
+} from "./linux/exclusions.mjs";
 import { concurrencyFlags } from "./node-test.mjs";
 
 export const MANIFEST_FILE = "harness/ci/slow-tests.json";
@@ -13,12 +18,37 @@ export const ONLY_SLOW = "--only-slow";
 
 export const MACOS_ONLY = "--macos-only";
 
+export const MACOS_RUST_APP = "--macos-rust-app";
+
 export const PLATFORM_NEUTRAL = "--platform-neutral";
+
+export const SCREEN_AUDIT = "--screen-audit";
+
+export const MACOS_HOOKS = "--macos-hooks";
+
+export const LINUX_HOOKS = "--linux-hooks";
+
+export const LINUX_XTASK = "--linux-xtask";
 
 export const MACOS_APP_TESTS_FILE = "harness/ci/macos-app-tests.json";
 
+export const MACOS_RUST_APP_TESTS_FILE = "harness/ci/macos-rust-app-tests.json";
+
+export const SCREEN_AUDIT_TESTS_FILE = "harness/ci/screen-audit-tests.json";
+
+export const MACOS_HOOK_TESTS_FILE = "harness/ci/macos-hook-tests.json";
+
 export const readMacosAppTests = (root) =>
   JSON.parse(readFileSync(join(root, MACOS_APP_TESTS_FILE), "utf8")).files;
+
+export const readMacosRustAppTests = (root) =>
+  JSON.parse(readFileSync(join(root, MACOS_RUST_APP_TESTS_FILE), "utf8")).files;
+
+export const readScreenAuditTests = (root) =>
+  JSON.parse(readFileSync(join(root, SCREEN_AUDIT_TESTS_FILE), "utf8")).files;
+
+export const readMacosHookTests = (root) =>
+  JSON.parse(readFileSync(join(root, MACOS_HOOK_TESTS_FILE), "utf8")).files;
 
 const SHARD = /^--shard=([1-9][0-9]*)\/([1-9][0-9]*)$/u;
 
@@ -26,6 +56,15 @@ export const parseShard = (flag) => {
   const found = SHARD.exec(flag ?? "");
   return found !== null && Number(found[1]) <= Number(found[2])
     ? `${found[1]}/${found[2]}`
+    : undefined;
+};
+
+const PARTITION = /^--partition=(hash|count):([1-9][0-9]*)\/([1-9][0-9]*)$/u;
+
+export const parsePartition = (flag) => {
+  const found = PARTITION.exec(flag ?? "");
+  return found !== null && Number(found[2]) <= Number(found[3])
+    ? `${found[1]}:${found[2]}/${found[3]}`
     : undefined;
 };
 
@@ -380,10 +419,32 @@ const globFiles = (root, glob) => {
     .sort();
 };
 
-export const platformFiles = (files, macosFiles, platform) =>
-  files.filter(
-    (file) => macosFiles.includes(file) === (platform === MACOS_ONLY),
+export const platformFiles = (
+  files,
+  macosFiles,
+  platform,
+  screenFiles = [],
+  macosRustFiles = [],
+) => {
+  if (platform === MACOS_ONLY || platform === MACOS_HOOKS) {
+    return files.filter((file) => macosFiles.includes(file));
+  }
+  if (platform === MACOS_RUST_APP) {
+    return files.filter((file) => macosRustFiles.includes(file));
+  }
+  if (platform === SCREEN_AUDIT) {
+    return files.filter((file) => screenFiles.includes(file));
+  }
+  if (platform === LINUX_HOOKS) {
+    return files.filter((file) => !macosFiles.includes(file));
+  }
+  return files.filter(
+    (file) =>
+      !macosFiles.includes(file) &&
+      !screenFiles.includes(file) &&
+      !macosRustFiles.includes(file),
   );
+};
 
 export const nodeArguments = (manifest, mode, glob, shard, files) => {
   const inGlob = (entry) => globMatches(glob, entry.file);
@@ -427,12 +488,34 @@ const scoped = (scope, expression) =>
       ? scope
       : `(${scope}) & (${expression})`;
 
-const filtered = (base, expression) =>
-  expression === undefined ? base : [...base, "-E", expression];
+const filtered = (base, expression, partition = undefined) => [
+  ...(expression === undefined ? base : [...base, "-E", expression]),
+  ...(partition === undefined ? [] : ["--partition", partition]),
+];
 
-export const nextestArguments = (manifest, mode, scope) => {
+export const nextestArguments = (
+  manifest,
+  mode,
+  scope,
+  packageNames = undefined,
+  partition = undefined,
+) => {
   const { run, deferred } = selection(manifest, "nextest", mode);
-  const base = ["nextest", "run", "--workspace", "--locked"];
+  const packages =
+    packageNames === undefined
+      ? undefined
+      : Array.isArray(packageNames)
+        ? packageNames
+        : [packageNames];
+  const base =
+    packages === undefined
+      ? ["nextest", "run", "--workspace", "--locked"]
+      : [
+          "nextest",
+          "run",
+          ...packages.flatMap((name) => ["--package", name]),
+          "--locked",
+        ];
   if (mode.kind === "only-slow")
     return {
       run,
@@ -440,7 +523,11 @@ export const nextestArguments = (manifest, mode, scope) => {
       args:
         run.length === 0
           ? undefined
-          : filtered(base, scoped(scope, run.map(nextestTest).join(" | "))),
+          : filtered(
+              base,
+              scoped(scope, run.map(nextestTest).join(" | ")),
+              partition,
+            ),
     };
   return {
     run,
@@ -453,16 +540,28 @@ export const nextestArguments = (manifest, mode, scope) => {
           ? undefined
           : `not (${deferred.map(nextestTest).join(" | ")})`,
       ),
+      partition,
     ),
   };
 };
+
+const NODE_PLATFORM_FLAGS = [
+  MACOS_ONLY,
+  MACOS_RUST_APP,
+  PLATFORM_NEUTRAL,
+  SCREEN_AUDIT,
+  MACOS_HOOKS,
+  LINUX_HOOKS,
+];
+
+const NEXTEST_SCOPE_FLAGS = [MACOS_ONLY, LINUX_XTASK];
 
 export const parseInvocation = (argv) => {
   const [selector, kind, ...rest] = argv;
   if (selector === undefined) return undefined;
   if (kind === "node" && rest.length >= 1 && rest.length <= 3) {
     const [glob, ...flags] = rest;
-    const platform = [MACOS_ONLY, PLATFORM_NEUTRAL].includes(flags[0])
+    const platform = NODE_PLATFORM_FLAGS.includes(flags[0])
       ? flags.shift()
       : undefined;
     const shard = flags.length === 1 ? parseShard(flags[0]) : undefined;
@@ -470,10 +569,21 @@ export const parseInvocation = (argv) => {
       ? undefined
       : { selector, kind, glob, platform, shard };
   }
-  if (kind === "nextest" && rest.length <= 1) {
-    return rest.length === 1 && rest[0] !== MACOS_ONLY
+  if (kind === "nextest" && rest.length <= 2) {
+    const flags = [...rest];
+    const scopeFlag = NEXTEST_SCOPE_FLAGS.includes(flags[0])
+      ? flags.shift()
+      : undefined;
+    const partition = flags.length === 1 ? parsePartition(flags[0]) : undefined;
+    return flags.length > 1 || (flags.length === 1 && partition === undefined)
       ? undefined
-      : { selector, kind, macosOnly: rest.length === 1 ? "yes" : "no" };
+      : {
+          selector,
+          kind,
+          macosOnly: scopeFlag === MACOS_ONLY ? "yes" : "no",
+          linuxXtask: scopeFlag === LINUX_XTASK ? "yes" : "no",
+          ...(partition === undefined ? {} : { partition }),
+        };
   }
   return undefined;
 };
@@ -515,11 +625,20 @@ const main = (root, argv) => {
   const invocation = parseInvocation(argv);
   if (invocation === undefined || !KINDS.includes(invocation.kind)) {
     process.stderr.write(
-      `사용법: node ${RUNNER_FILE} <기준 커밋|''|${ONLY_SLOW}> node '<글롭>' [${MACOS_ONLY}|${PLATFORM_NEUTRAL}] [--shard=<k>/<n>] | node ${RUNNER_FILE} <기준 커밋|''|${ONLY_SLOW}> nextest [${MACOS_ONLY}]\n`,
+      `사용법: node ${RUNNER_FILE} <기준 커밋|''|${ONLY_SLOW}> node '<글롭>' [${NODE_PLATFORM_FLAGS.join("|")}] [--shard=<k>/<n>] | node ${RUNNER_FILE} <기준 커밋|''|${ONLY_SLOW}> nextest [${NEXTEST_SCOPE_FLAGS.join("|")}]\n`,
     );
     return 2;
   }
-  const { selector, kind, glob, platform, shard, macosOnly } = invocation;
+  const {
+    selector,
+    kind,
+    glob,
+    platform,
+    shard,
+    macosOnly,
+    linuxXtask,
+    partition,
+  } = invocation;
   const concurrency =
     kind === "node" ? concurrencyFlags(process.env) : { flags: [] };
   if (concurrency.problem !== undefined) {
@@ -540,27 +659,43 @@ const main = (root, argv) => {
           imports: entryImports(root, manifest, manifest.node),
         }
       : found;
+  const nodeFiles =
+    kind !== "node" || platform === undefined
+      ? undefined
+      : platform === MACOS_HOOKS || platform === LINUX_HOOKS
+        ? platformFiles(
+            globFiles(root, glob),
+            readMacosHookTests(root),
+            platform,
+          )
+        : platformFiles(
+            globFiles(root, glob),
+            readMacosAppTests(root),
+            platform,
+            readScreenAuditTests(root),
+            readMacosRustAppTests(root),
+          );
+  const exclusions =
+    kind === "nextest" && (macosOnly === "yes" || linuxXtask === "yes")
+      ? readExclusions(root)
+      : undefined;
   const planned =
     kind === "node"
-      ? nodeArguments(
-          manifest,
-          mode,
-          glob,
-          shard,
-          platform === undefined
-            ? undefined
-            : platformFiles(
-                globFiles(root, glob),
-                readMacosAppTests(root),
-                platform,
-              ),
-        )
+      ? nodeArguments(manifest, mode, glob, shard, nodeFiles)
       : nextestArguments(
           manifest,
           mode,
           macosOnly === "yes"
-            ? macosOnlyFilter(readExclusions(root))
-            : undefined,
+            ? macosOnlyFilter(exclusions)
+            : linuxXtask === "yes"
+              ? nextestFilter(exclusions)
+              : undefined,
+          macosOnly === "yes"
+            ? macosPackages(exclusions)
+            : linuxXtask === "yes"
+              ? "xtask"
+              : undefined,
+          partition,
         );
   report(mode, planned);
   if (planned.args === undefined) return 0;

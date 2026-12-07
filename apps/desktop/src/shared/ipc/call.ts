@@ -21,6 +21,7 @@ import type {
 } from "./chat-types";
 import type { BriefingsView } from "./estimate-views";
 import {
+  parseApprovalRequest,
   parseUiEvent,
   settleAppVersion,
   settleOpenExternal,
@@ -118,11 +119,15 @@ export const setOrderPermission = (
 
 export const listenUiEvent = (
   onEvent: (event: CoreUiEvent) => void,
+  onApprovalRequest?: (proposal: EntityId) => void,
 ): Promise<Result<() => void, IpcFailure>> =>
   events.uiEvent
     .listen((message): void => {
       const parsed = parseUiEvent(message.payload);
       if (parsed.kind === "ok") onEvent(parsed.value);
+      const proposal = parseApprovalRequest(message.payload);
+      if (proposal !== undefined && onApprovalRequest !== undefined)
+        onApprovalRequest(proposal);
     })
     .then(ok, (): Result<() => void, IpcFailure> => err(frameworkFailure));
 

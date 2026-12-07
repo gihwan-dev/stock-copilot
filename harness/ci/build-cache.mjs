@@ -14,7 +14,9 @@ export const OLD_TIME = new Date("2001-01-01T00:00:00Z");
 
 export const CACHE_FLAVORS = [
   "linux-static",
+  "linux-arch",
   "linux-test",
+  "linux-test-xtask",
   "linux-coverage",
   "macos",
 ];

@@ -542,7 +542,7 @@ test("H-63 최종 합산은 조각 누락·실패·시간 초과·취소·건너
   );
 });
 
-test("H-63 워크플로 정책은 macOS 동시 실행 상한 2·2슬롯 대기열과 Linux 상한 4를 강제한다", () => {
+test("H-63 워크플로 정책은 macOS 동시 실행 상한 1·단일 슬롯 직렬화와 Linux 상한 4를 강제한다", () => {
   const ci = JSON.parse(readFileSync(join(repoRoot, CI_PATH), "utf8"));
   const check = (candidate) =>
     workflowFindings(
@@ -553,13 +553,13 @@ test("H-63 워크플로 정책은 macOS 동시 실행 상한 2·2슬롯 대기�
     );
   assert.deepEqual(check(ci), []);
   assert.equal(ci.jobs["diff-mutants-macos"]["runs-on"], "macos-15");
-  assert.equal(ci.jobs["diff-mutants-macos"].strategy["max-parallel"], 2);
+  assert.equal(ci.jobs["diff-mutants-macos"].strategy["max-parallel"], 1);
   assert.equal(ci.jobs["diff-mutants-linux"]["runs-on"], "ubuntu-24.04-arm");
   assert.equal(ci.jobs["diff-mutants-linux"].strategy["max-parallel"], 4);
   assert.ok(ci.jobs.notify.needs.includes("diff-mutants-verdict"));
 
   const tooManyMacos = structuredClone(ci);
-  tooManyMacos.jobs["diff-mutants-macos"].strategy["max-parallel"] = 3;
+  tooManyMacos.jobs["diff-mutants-macos"].strategy["max-parallel"] = 2;
   assert.ok(check(tooManyMacos).includes("strategy:diff-mutants-macos"));
 
   const noMacosConcurrency = structuredClone(ci);
@@ -591,7 +591,7 @@ test("H-63 워크플로 정책은 macOS 동시 실행 상한 2·2슬롯 대기�
     head_repository: { full_name: "gihwan-dev/stock-copilot" },
   };
   const baseJobs = [
-    makeJob("linux", ["verdict"]),
+    makeJob("linux", PART_STEPS.linux),
     makeJob("macos-branch", ["branch checkout", "just check"]),
     makeJob("diff-mutants-plan", ["range", "diff mutants plan"]),
     makeJob("diff-mutants-verdict", ["diff mutants aggregate"]),
@@ -766,7 +766,7 @@ test("H-63 건너뛴 매트릭스 플랫폼 작업 응답을 실제 GitHub Actio
     head_repository: { full_name: "gihwan-dev/stock-copilot" },
   };
   const baseJobs = [
-    makeJob("linux", ["verdict"]),
+    makeJob("linux", PART_STEPS.linux),
     makeJob("macos-branch", ["branch checkout", "just check"]),
     planJob,
     makeJob("diff-mutants-verdict", ["diff mutants aggregate"]),
@@ -908,13 +908,22 @@ test("H-63 건너뛴 매트릭스 플랫폼 작업 응답을 실제 GitHub Actio
   );
 });
 
-test("H-63과 H-59 macOS 변이 작업은 워크플로 간 공통 2슬롯 대기열을 공유해야 통과한다", () => {
+test("H-63과 H-59 macOS 작업은 ci.yml 단일 슬롯 직렬화와 nightly 공통 접두사를 공유해야 통과한다", () => {
   const ci = JSON.parse(readFileSync(join(repoRoot, CI_PATH), "utf8"));
   const nightlyPath = ".github/workflows/nightly.yml";
   const nightly = JSON.parse(readFileSync(join(repoRoot, nightlyPath), "utf8"));
   const ciConcurrency = ci.jobs["diff-mutants-macos"].concurrency;
-  assert.deepEqual(ciConcurrency, nightly.jobs.mutants.concurrency);
-  assert.deepEqual(ciConcurrency, nightly.jobs["mutants-daily"].concurrency);
+  assert.deepEqual(ciConcurrency, ci.jobs.macos.concurrency);
+  assert.equal(ciConcurrency.group, "macos-mutants-slot-0");
+  assert.equal(ciConcurrency.queue, "max");
+  assert.equal(ciConcurrency["cancel-in-progress"], false);
+  assert.deepEqual(
+    nightly.jobs.mutants.concurrency,
+    nightly.jobs["mutants-daily"].concurrency,
+  );
+  assert.ok(
+    nightly.jobs.mutants.concurrency.group.startsWith("macos-mutants-slot-"),
+  );
   assert.equal(ciConcurrency.group.includes("github.workflow"), false);
   assert.deepEqual(repositoryFindings(repoRoot, POLICY, TOOL_SPEC), []);
 
@@ -1156,7 +1165,7 @@ test("H-63 정책은 ci.yml 푸시 트리거를 master·merge/**로 고정하고
     makeJob(name, PART_STEPS[name]),
   );
   const mergeJobs = [
-    makeJob("linux", ["verdict"]),
+    makeJob("linux", PART_STEPS.linux),
     makeJob("diff-mutants-plan", ["range", "diff mutants plan"]),
     makeJob("diff-mutants-linux (0/1)", [
       "diff mutants shard",

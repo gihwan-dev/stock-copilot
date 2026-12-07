@@ -327,17 +327,55 @@ fn a_missing_api_key_is_a_settled_cause_with_its_own_state() {
     );
     assert_eq!(started(&bench, collection("collect-1")), Err(UNAVAILABLE));
     let board = bench.router.web_model_board();
-    assert_eq!(board.current(), WebModelCheck::NeedsKey);
+    assert_eq!(board.current(), WebModelCheck::Blocked);
     let _asked = seen(&bench.antigravity);
     pause(RETRY_DELAY.saturating_add(RETRY_DELAY));
     assert_eq!(started(&bench, collection("collect-2")), Err(UNAVAILABLE));
-    assert_eq!(board.current(), WebModelCheck::NeedsKey);
+    assert_eq!(board.current(), WebModelCheck::Blocked);
     assert_eq!(
         seen(&bench.antigravity),
         Vec::new(),
-        "키가 없는 동안에는 다시 점검하지 않는다"
+        "확정 실패는 시간이 지나도 다시 점검하지 않는다"
     );
     assert_eq!(started(&bench, analysis("chat-1")), Ok(()));
+}
+
+#[test]
+fn start_check_also_runs_when_an_analysis_task_is_routed_to_antigravity() {
+    struct ChatChosen(AiModelChoice);
+    impl AiPreferencesRepository for ChatChosen {
+        fn load_ai_preferences(
+            &self,
+        ) -> impl Future<Output = Result<Option<AiPreferences>, SystemPortError>> + Send {
+            let mut preferences = AiPreferences::initial();
+            preferences.set_task(AiTaskPreference {
+                task: AiTask::Chat,
+                model: self.0,
+                effort: AiEffortChoice::High,
+            });
+            ready(Ok(Some(preferences)))
+        }
+
+        fn store_ai_preferences(
+            &self,
+            _preferences: &AiPreferences,
+        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+            ready(Ok(WriteCompleted))
+        }
+    }
+    let (seen_tx, _seen) = mpsc::channel();
+    let cli = |health| Arc::new(Cli::new(health, seen_tx.clone()));
+    let router = RoutedAi::new(
+        cli(HEALTHY),
+        cli(HEALTHY),
+        cli(Health {
+            check: Ok(REJECTED),
+            version: Some("1.5.25"),
+        }),
+        Arc::new(ChatChosen(AiModelChoice::GeminiCarbon)),
+    );
+    run(router.check_web_model_at_start());
+    assert_eq!(router.web_model_board().current(), WebModelCheck::Blocked);
 }
 
 #[test]
@@ -445,7 +483,7 @@ fn a_request_waiting_on_a_check_follows_a_model_change_instead_of_starting_a_new
     );
     bench.agy.hold.store(HELD, Ordering::SeqCst);
     let done = waiting_run(&bench, "collect-1");
-    assert_eq!(entered_check(&bench), Some(RunKind::Collection));
+    assert_eq!(entered_check(&bench), Some(RunKind::Analysis));
     *bench.chosen.0.write().expect("선택") = AiModelChoice::Haiku;
     let board = bench.router.web_model_board();
     board.reset();
@@ -477,7 +515,7 @@ fn a_new_round_waits_for_the_running_check_so_only_one_check_runs_at_a_time() {
     let bench = bench(AiModelChoice::GeminiNeon, HEALTHY);
     bench.agy.hold.store(HELD, Ordering::SeqCst);
     let done = waiting_run(&bench, "collect-1");
-    assert_eq!(entered_check(&bench), Some(RunKind::Collection));
+    assert_eq!(entered_check(&bench), Some(RunKind::Analysis));
     bench.router.web_model_board().reset();
     *bench.agy.health.write().expect("상태") = Health {
         check: Ok(IsolationCheck::Passed),
@@ -514,7 +552,7 @@ fn stopping_at_exit_ends_the_running_check_and_starts_no_new_one() {
     let bench = bench(AiModelChoice::GeminiNeon, HEALTHY);
     bench.agy.hold.store(HELD, Ordering::SeqCst);
     let done = waiting_run(&bench, "collect-1");
-    assert_eq!(entered_check(&bench), Some(RunKind::Collection));
+    assert_eq!(entered_check(&bench), Some(RunKind::Analysis));
     bench
         .router
         .stop_web_model_checks(|| bench.agy.hold.store(FREE, Ordering::SeqCst));
@@ -548,12 +586,13 @@ fn a_collection_request_before_the_check_waits_for_it_and_the_check_runs_once() 
     assert_eq!(
         seen(&bench.antigravity),
         vec![
+            Seen::Verify(RunKind::Analysis),
             Seen::Version,
             Seen::Verify(RunKind::Collection),
             Seen::Version,
             Seen::Run
         ],
-        "분석 점검은 묻지 않고 수집 점검이 끝난 뒤에 실행한다"
+        "분석·수집 점검이 모두 끝난 뒤에 실행한다"
     );
     assert_eq!(
         bench.router.web_model_board().current(),
@@ -575,7 +614,7 @@ fn a_waiting_request_ends_when_it_is_interrupted_while_the_check_still_runs() {
         let _sent = done_tx.send(outcome);
     });
     let entered = entered_check(&bench);
-    assert_eq!(entered, Some(RunKind::Collection), "점검이 시작돼야 한다");
+    assert_eq!(entered, Some(RunKind::Analysis), "점검이 시작돼야 한다");
     assert_eq!(
         started(&bench, analysis("chat-1")),
         Ok(()),
@@ -633,10 +672,10 @@ fn the_start_check_runs_only_when_collection_is_routed_to_antigravity() {
 
 #[test]
 fn the_whole_check_fits_inside_the_wait_limit_a_request_is_given() {
-    assert_eq!(crate::antigravity::CHECK_LIMIT, Duration::from_secs(46));
+    assert_eq!(crate::antigravity::CHECK_LIMIT, Duration::from_secs(78));
     assert_eq!(
         super::web_model::WEB_MODEL_WAIT_LIMIT,
-        Duration::from_secs(50)
+        Duration::from_secs(82)
     );
     assert_eq!(
         super::web_model::WEB_MODEL_WAIT_LIMIT,
@@ -646,6 +685,61 @@ fn the_whole_check_fits_inside_the_wait_limit_a_request_is_given() {
         super::web_model::WEB_MODEL_RETRY_DELAY,
         Duration::from_secs(300)
     );
+}
+
+#[test]
+fn a_rejected_analysis_probe_blocks_the_gate_even_when_collection_passes() {
+    struct SplitCli;
+    impl AiProvider for SplitCli {
+        type Stream = ScriptedAiEventStream;
+        fn run(
+            &self,
+            _spec: RunSpec,
+        ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
+            ready(Ok(ScriptedAiEventStream::new(Vec::new())))
+        }
+        fn resume(
+            &self,
+            _spec: RunSpec,
+            _history: ChatHistory,
+            _message: UntrustedText,
+        ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
+            ready(Err(UNAVAILABLE))
+        }
+        fn usage(&self) -> impl Future<Output = Result<AiUsage, InformationError>> + Send {
+            ready(Ok(AiUsage::Unknown))
+        }
+        fn interrupt(
+            &self,
+            _run: &AiRunId,
+        ) -> impl Future<Output = Result<(), InformationError>> + Send {
+            ready(Ok(()))
+        }
+        fn verify_isolation(
+            &self,
+            kind: RunKind,
+        ) -> impl Future<Output = Result<IsolationCheck, InformationError>> + Send {
+            ready(Ok(match kind {
+                RunKind::Analysis => REJECTED,
+                RunKind::Collection => IsolationCheck::Passed,
+            }))
+        }
+    }
+    impl CliVersionSource for SplitCli {
+        fn observed_version(&self) -> impl Future<Output = Option<CliVersion>> + Send {
+            ready(CliVersion::try_new("1.5.25").ok())
+        }
+    }
+    let (seen_tx, _seen) = mpsc::channel();
+    let claude = Arc::new(Cli::new(HEALTHY, seen_tx.clone()));
+    let codex = Arc::new(Cli::new(HEALTHY, seen_tx));
+    let router = RoutedAi::new(
+        claude,
+        codex,
+        Arc::new(SplitCli),
+        Arc::new(Chosen::new(AiModelChoice::GeminiNeon)),
+    );
+    assert_eq!(run(router.check_web_model()), WebModelCheck::Blocked);
 }
 
 struct Heard(mpsc::Sender<domain::DomainEvent>);

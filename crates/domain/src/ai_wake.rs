@@ -59,22 +59,25 @@ pub fn grade_disclosure(title: &UntrustedText, revision: DisclosureRevision) -> 
 
 #[must_use]
 pub fn disclosure_revision(title: &UntrustedText) -> DisclosureRevision {
-    let text = title.as_untrusted_str();
-    let corrected = text
-        .char_indices()
-        .filter(|(index, _)| {
-            text.get(..*index)
-                .and_then(|before| before.chars().next_back())
-                .is_none_or(|previous| {
-                    previous.is_whitespace() || previous == '-' || previous == ']'
-                })
-        })
-        .filter_map(|(index, _)| text.get(index..))
-        .any(|rest| {
-            ["[기재정정]", "[첨부정정]", "[정정]"]
-                .iter()
-                .any(|marker| rest.starts_with(marker))
-        });
+    let trimmed = title.as_untrusted_str().trim_start();
+    let mut starts = vec![trimmed];
+    if let Some((_company, report)) = trimmed.split_once(" - ") {
+        starts.push(report.trim_start());
+    }
+    if let Some((_market, listed)) = trimmed
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+    {
+        starts.push(listed);
+        if let Some((_company, report)) = listed.split_once(char::is_whitespace) {
+            starts.push(report.trim_start());
+        }
+    }
+    let corrected = starts.into_iter().any(|report| {
+        ["[기재정정]", "[첨부정정]", "[정정]"]
+            .iter()
+            .any(|marker| report.starts_with(marker))
+    });
     if corrected {
         DisclosureRevision::Correction
     } else {

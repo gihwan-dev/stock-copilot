@@ -22,8 +22,10 @@ const toolKeys = {
   disclosures: "chat.tool.disclosures",
   article: "chat.tool.article",
   thesis: "chat.tool.thesis",
+  "update-thesis": "chat.tool.updateThesis",
   profile: "chat.tool.profile",
   estimate: "chat.tool.estimate",
+  "submit-estimate": "chat.tool.submitEstimate",
   scorecard: "chat.tool.scorecard",
   "web-research": "chat.tool.webResearch",
   "app-data": "chat.tool.appData",
@@ -48,6 +50,8 @@ const toolKeys = {
 } as const satisfies Record<ChatToolTopic, ChatMessageKey>;
 
 const changeKeys = {
+  "update-thesis": "chat.changed.updateThesis",
+  "submit-estimate": "chat.changed.submitEstimate",
   "change-schedule": "chat.changed.changeSchedule",
   "change-profile": "chat.changed.changeProfile",
   "change-order-settings": "chat.changed.changeOrderSettings",
@@ -90,8 +94,6 @@ const sourceKeys = {
 } as const satisfies Record<ChatSourceKind, ChatMessageKey>;
 
 const cardKeys = {
-  signal: "chat.card.signal",
-  proposal: "chat.card.proposal",
   holding: "chat.card.holding",
   quote: "chat.card.quote",
   briefing: "chat.card.briefing",

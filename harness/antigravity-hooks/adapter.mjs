@@ -32,6 +32,7 @@ import {
   worktreesFor,
 } from "../../.claude/hooks/lib/project.mjs";
 import { blockedExit } from "./staged-sync.mjs";
+import { headBranch, sharesGitDirectory } from "../codex-hooks/session.mjs";
 import { ROLE } from "../../.claude/hooks/lib/roles.mjs";
 import { parseScript } from "../../.claude/hooks/lib/shell.mjs";
 import { DECISION, decide } from "../../.claude/hooks/lib/verdict.mjs";
@@ -448,8 +449,15 @@ export const denyOutput = (findings) => ({
 export const refusal = (message) =>
   denyOutput([finding("antigravity-input", message)]);
 
-const currentBranch = (root) =>
-  git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])?.trim();
+const knownGit = (root, facts) =>
+  facts.sessionGit?.root === root ? facts.sessionGit : undefined;
+
+const currentBranch = (root, known) => {
+  const read = known === undefined ? undefined : headBranch(known);
+  return read === undefined
+    ? git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])?.trim()
+    : read.branch;
+};
 
 export const IMPLEMENTER_MARKER = "stock-copilot-role";
 
@@ -460,8 +468,11 @@ const modelLevel = (modelName) =>
         ?.toLowerCase()
     : undefined;
 
-const worktreeMarker = (root) => {
-  const gitDir = git(root, ["rev-parse", "--absolute-git-dir"])?.trim();
+const worktreeMarker = (root, known) => {
+  const gitDir =
+    known !== undefined && sharesGitDirectory(root, known.gitdir)
+      ? known.gitdir
+      : git(root, ["rev-parse", "--absolute-git-dir"])?.trim();
   if (gitDir === undefined || gitDir === "") return undefined;
   try {
     return readFileSync(join(gitDir, IMPLEMENTER_MARKER), "utf8").trim();
@@ -547,7 +558,7 @@ export const actorInput = (
   }
   const branch = Object.hasOwn(extraFacts, "branch")
     ? extraFacts.branch
-    : currentBranch(located.root);
+    : currentBranch(located.root, knownGit(located.root, extraFacts));
   const threadId = Object.hasOwn(extraFacts, "threadId")
     ? extraFacts.threadId
     : process.env.T3CODE_THREAD_ID;
@@ -569,7 +580,7 @@ export const actorInput = (
       input.modelName,
       Object.hasOwn(extraFacts, "marker")
         ? extraFacts.marker
-        : worktreeMarker(located.root),
+        : worktreeMarker(located.root, knownGit(located.root, extraFacts)),
       extraFacts.markerRequired,
     ) ||
     extraFacts.t3Role === "review" ||

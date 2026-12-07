@@ -1,12 +1,13 @@
-use domain::ClientOrderId;
+use application::ProposalStanding;
+use domain::{ClientOrderId, ProposalId};
 use mcp_server::build_object_schema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::future::Future;
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 
-use super::{CommandError, Handler, ipc_handler};
+use super::{CommandError, Handler, ProposalCheckState, ipc_handler};
 use crate::ipc::error::{IpcError, IpcErrorKind};
 use crate::ipc::event::UiEvent;
 use crate::ipc::event_bridge::UiEventBridge;
@@ -617,7 +618,19 @@ fn ai_writes<R: Runtime>() -> Vec<Route<R>> {
                                     "collection",
                                 ]),
                             ),
-                            ("model", one_of(&["opus", "sonnet", "haiku"])),
+                            (
+                                "model",
+                                one_of(&[
+                                    "opus",
+                                    "sonnet",
+                                    "haiku",
+                                    "gpt-sol",
+                                    "gpt-luna",
+                                    "gemini-neon",
+                                    "gemini-carbon",
+                                    "gemini-hydrogen",
+                                ]),
+                            ),
                             ("effort", one_of(&["low", "medium", "high", "xhigh", "max"])),
                         ],
                         &["task", "model", "effort"],
@@ -675,6 +688,25 @@ async fn request_user_approval<R: Runtime>(
     let proposal = ClientOrderId::try_new(&request.proposal_id).map_err(|_invalid| IpcError {
         kind: IpcErrorKind::UserFixable,
     })?;
+    let check = app
+        .try_state::<ProposalCheckState>()
+        .map(|state| state.inner().clone())
+        .ok_or(IpcError {
+            kind: IpcErrorKind::Bug,
+        })?;
+    match check
+        .standing(&ProposalId::new(proposal.clone()))
+        .await
+        .map_err(|_unavailable| IpcError {
+            kind: IpcErrorKind::Retryable,
+        })? {
+        ProposalStanding::Current => {}
+        ProposalStanding::NotCurrent => {
+            return Err(IpcError {
+                kind: IpcErrorKind::UserFixable,
+            });
+        }
+    }
     UiEventBridge::new(app)
         .emit_ui_event(&UiEvent::AiApprovalRequested(proposal.as_str().to_owned()))
         .map_err(|_unavailable| IpcError {
@@ -689,7 +721,7 @@ async fn request_user_approval<R: Runtime>(
 fn approval_routes<R: Runtime>() -> Vec<Route<R>> {
     vec![ipc(
         "request_order_approval",
-        "Ask the user to approve an order proposal from get_signals. Only shows the user an approval prompt; the order is sent only after the user confirms in the app's dialog with Touch ID. Never sends an order by itself.",
+        "Ask the user to approve an order proposal from get_signals. Use the proposal id from the latest app_get_signals result; an id that is not the instrument's current unsent proposal is rejected, so read app_get_signals again. Only points the user to the signal card; the order is sent only after the user confirms in the app's dialog with Touch ID. Never sends an order by itself.",
         fields(vec![("proposal_id", text(1_u64, 64_u64))], &["proposal_id"]),
         request_user_approval::<R>,
     )]

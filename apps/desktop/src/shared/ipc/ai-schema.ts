@@ -20,9 +20,18 @@ export const aiModels = [
   "gpt-sol",
   "gpt-luna",
   "gemini-neon",
+  "gemini-carbon",
+  "gemini-hydrogen",
 ] as const;
 export type AiModel =
-  "opus" | "sonnet" | "haiku" | "gpt-sol" | "gpt-luna" | "gemini-neon";
+  | "opus"
+  | "sonnet"
+  | "haiku"
+  | "gpt-sol"
+  | "gpt-luna"
+  | "gemini-neon"
+  | "gemini-carbon"
+  | "gemini-hydrogen";
 export const aiEfforts = ["low", "medium", "high", "xhigh", "max"] as const;
 export type AiEffort = "low" | "medium" | "high" | "xhigh" | "max";
 export const budgetPercents = ["50", "60", "70", "80", "90"] as const;

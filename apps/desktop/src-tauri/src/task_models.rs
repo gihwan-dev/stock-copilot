@@ -12,6 +12,8 @@ const HAIKU: &str = "claude-haiku-5-5";
 const GPT_SOL: &str = "gpt-6.1-sol";
 const GPT_LUNA: &str = "gpt-6-luna";
 const GEMINI_NEON: &str = "gemini-4-neon";
+const GEMINI_CARBON: &str = "gemini-4-carbon";
+const GEMINI_HYDROGEN: &str = "gemini-4-hydrogen";
 
 fn model(choice: AiModelChoice) -> Option<ModelSelection> {
     let name = match choice {
@@ -21,6 +23,8 @@ fn model(choice: AiModelChoice) -> Option<ModelSelection> {
         AiModelChoice::GptSol => GPT_SOL,
         AiModelChoice::GptLuna => GPT_LUNA,
         AiModelChoice::GeminiNeon => GEMINI_NEON,
+        AiModelChoice::GeminiCarbon => GEMINI_CARBON,
+        AiModelChoice::GeminiHydrogen => GEMINI_HYDROGEN,
     };
     ModelName::try_new(name).ok().map(ModelSelection::Named)
 }
@@ -90,4 +94,5 @@ pub fn tuned(preferences: &AiPreferences, spec: RunSpec) -> RunSpec {
         strength,
         spec.purpose(),
     )
+    .with_reply_shape(spec.reply_shape())
 }

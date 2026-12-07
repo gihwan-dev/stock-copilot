@@ -1,6 +1,7 @@
 mod functions;
 mod lcov;
 mod regions;
+pub(crate) mod shard;
 mod source_role;
 
 #[cfg(test)]
@@ -10,16 +11,18 @@ mod role_tests;
 #[cfg(test)]
 mod scope_tests;
 #[cfg(test)]
+mod shard_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
 
 use crate::check_support::{Finding, read_text, report, workspace_root};
-use crate::nextest_list::list_tests;
+use crate::nextest_list::{list_tests, list_tests_partitioned};
 use crate::workspace_sources::relative_text;
 use functions::{function_lines, functions};
 use lcov::{LineCounts, parse_lcov};
@@ -270,7 +273,7 @@ pub(crate) fn region_findings(
     Ok(evaluate_regions(policy, &known, regions, excepted))
 }
 
-fn meets(covered: usize, total: usize, percent: u32) -> bool {
+pub(super) fn meets(covered: usize, total: usize, percent: u32) -> bool {
     let scaled_covered = u128::try_from(covered)
         .ok()
         .and_then(|count| count.checked_mul(u128::from(FULL_PERCENT)));
@@ -317,7 +320,11 @@ pub(crate) fn evaluate(
     findings
 }
 
-fn run_llvm_cov(workspace: &Path, arguments: &[&str], packages: &[String]) -> Result<(), String> {
+fn run_llvm_cov_status(
+    workspace: &Path,
+    arguments: &[&str],
+    packages: &[String],
+) -> Result<ExitStatus, String> {
     let mut command = Command::new("cargo");
     command
         .current_dir(workspace)
@@ -329,9 +336,13 @@ fn run_llvm_cov(workspace: &Path, arguments: &[&str], packages: &[String]) -> Re
     for package in packages {
         command.arg("--package").arg(package);
     }
-    let status = command
+    command
         .status()
-        .map_err(|error| format!("cargo llvm-cov: {error}"))?;
+        .map_err(|error| format!("cargo llvm-cov: {error}"))
+}
+
+fn run_llvm_cov(workspace: &Path, arguments: &[&str], packages: &[String]) -> Result<(), String> {
+    let status = run_llvm_cov_status(workspace, arguments, packages)?;
     if status.success() {
         Ok(())
     } else {
@@ -352,11 +363,63 @@ fn fresh_report(workspace: &Path, name: &str) -> Result<String, String> {
     Ok(output.display().to_string())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Measurement {
+    Empty,
+    Measured { lcov: String, regions: String },
+}
+
+pub(crate) fn measure_partition(
+    workspace: &Path,
+    packages: &[String],
+    partition: Option<&str>,
+) -> Result<Measurement, String> {
+    let lines = fresh_report(workspace, REPORT_FILE)?;
+    let regions = fresh_report(workspace, REGION_FILE)?;
+    run_llvm_cov(workspace, &["clean", "--workspace", "--locked"], &[])?;
+    let mut nextest_args = vec!["nextest", "--locked", "--no-report", "--no-tests=fail"];
+    if let Some(spec) = partition {
+        nextest_args.push("--partition");
+        nextest_args.push(spec);
+    }
+    let status = run_llvm_cov_status(workspace, &nextest_args, packages)?;
+    if !status.success() {
+        let listed = match partition {
+            Some(spec) => list_tests_partitioned(workspace, packages, spec),
+            None => list_tests(workspace, packages, None),
+        };
+        if listed.as_ref().is_ok_and(BTreeSet::is_empty) {
+            return Ok(Measurement::Empty);
+        }
+        return Err(format!(
+            "cargo llvm-cov가 실패했다({status}). llvm-tools가 없으면 rustup component add llvm-tools"
+        ));
+    }
+    run_llvm_cov(
+        workspace,
+        &["report", "--lcov", "--output-path", &lines],
+        packages,
+    )?;
+    run_llvm_cov(
+        workspace,
+        &["report", "--json", "--output-path", &regions],
+        packages,
+    )?;
+    Ok(Measurement::Measured {
+        lcov: read_text(&workspace.join(REPORT_FILE))?,
+        regions: read_text(&workspace.join(REGION_FILE))?,
+    })
+}
+
 pub(crate) fn measure(workspace: &Path, packages: &[String]) -> Result<(String, String), String> {
     let lines = fresh_report(workspace, REPORT_FILE)?;
     let regions = fresh_report(workspace, REGION_FILE)?;
     run_llvm_cov(workspace, &["clean", "--workspace", "--locked"], &[])?;
-    run_llvm_cov(workspace, &["nextest", "--locked", "--no-report"], packages)?;
+    run_llvm_cov(
+        workspace,
+        &["nextest", "--locked", "--no-report", "--no-tests=fail"],
+        packages,
+    )?;
     run_llvm_cov(
         workspace,
         &["report", "--lcov", "--output-path", &lines],
@@ -391,7 +454,7 @@ fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> 
     Ok(())
 }
 
-fn policy_files(workspace: &Path, policy: &Policy) -> Result<Vec<PathBuf>, String> {
+pub(super) fn policy_files(workspace: &Path, policy: &Policy) -> Result<Vec<PathBuf>, String> {
     let mut candidates = Vec::new();
     for threshold in &policy.thresholds {
         let base = workspace.join(&threshold.path);
@@ -442,10 +505,18 @@ pub(crate) fn check_workspace(
     exceptions: &[Exception],
 ) -> Result<BTreeSet<Finding<Rule>>, String> {
     let excepted = excepted_lines(workspace, exceptions)?;
-    if list_tests(workspace, &policy.packages, None)?.is_empty() {
-        return untested_findings(workspace, policy);
-    }
-    let (line_report, region_report) = measure(workspace, &policy.packages)?;
+    let (line_report, region_report) = match measure(workspace, &policy.packages) {
+        Ok(reports) => reports,
+        Err(error) => {
+            if list_tests(workspace, &policy.packages, None)
+                .as_ref()
+                .is_ok_and(BTreeSet::is_empty)
+            {
+                return untested_findings(workspace, policy);
+            }
+            return Err(error);
+        }
+    };
     let counts = parse_lcov(&line_report, workspace);
     let regions = parse_regions(&region_report, workspace)
         .ok_or_else(|| String::from("cargo llvm-cov JSON 보고서를 읽지 못했다"))?;
@@ -457,13 +528,30 @@ pub(crate) fn check_workspace(
     Ok(findings)
 }
 
-pub(crate) fn command() -> ExitCode {
-    report(
-        "coverage-check",
-        workspace_root().and_then(|root| {
-            let policy = parse_policy(&read_text(&root.join(POLICY_FILE))?)?;
-            let exceptions = load_exceptions(&root, EXCEPTIONS_FILE)?;
-            check_workspace(&root, &policy, &exceptions)
-        }),
-    )
+pub(crate) fn command(arguments: &[String]) -> ExitCode {
+    match arguments {
+        [] => report(
+            "coverage-check",
+            workspace_root().and_then(|root| {
+                let policy = parse_policy(&read_text(&root.join(POLICY_FILE))?)?;
+                let exceptions = load_exceptions(&root, EXCEPTIONS_FILE)?;
+                check_workspace(&root, &policy, &exceptions)
+            }),
+        ),
+        [flag, spec, write_flag, destination] if flag == "--shard" && write_flag == "--write" => {
+            report(
+                "coverage-check",
+                workspace_root().and_then(|root| {
+                    shard::run_shard(&root, spec, Path::new(destination))?;
+                    Ok(BTreeSet::<Finding<Rule>>::new())
+                }),
+            )
+        }
+        _ => report(
+            "coverage-check",
+            Err::<BTreeSet<Finding<Rule>>, String>(String::from(
+                "사용법: xtask coverage-check [--shard <번호>/<전체> --write <경로>]",
+            )),
+        ),
+    }
 }
