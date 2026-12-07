@@ -742,14 +742,16 @@ PreToolUse 훅의 비용은 등록된 git 작업 사본 수와 무관해야 한�
 
 ### 7.4 역할과 위임
 
-| 역할 | 실행 | 강제 |
-|---|---|---|
-| 메인 | Claude, 오케스트레이션과 docs | 기존 편집·셸·위임 가드 |
-| 구현·수정 | T3 Antigravity `gemini-4-neon`(`thought_level=xhigh`), 최상위 별도 작업 사본. 수정은 같은 스레드에서 계속 가능 | 메인 Claude 위임 가드가 `provider=antigravity`·`model=gemini-4-neon`·`thought_level=xhigh`·작업 사본·브리프(`- 역할: implementation`)를 확인. Antigravity `.agents/hooks.json`(`harness/antigravity-hooks/`)이 5개 조건(분리 작업 사본, `gemini-4-neon-xhigh`, 비-`master`/`main`/`merge/*`/`review/*`/`critic/*`/`t3/*` 브랜치, 비-`t3-*` 폴더, 비-`thread:delegated-task:*` 스레드)을 모두 만족할 때만 `implementer` 역할을 부여하며, 구현 담당에게만 자기 브랜치 `git push origin <현재 브랜치>`, `git merge --ff-only origin/<현재 브랜치>`(`--ff-only` 한 옵션만, 전역 옵션·다른 브랜치·`master` 불가), `isolation=worktree` 독립 리뷰(`claudeAgent`/`claude-opus-5-5`)·비판/실측(`antigravity`/`gemini-4-neon` `high`) `delegate_task`를 허용한다. `LEFTHOOK=0`은 계속 차단하며 보호 경로 쓰기·홈 읽기·실제 토스 API/주문 명령·금지 셸·미커밋 종료를 차단 |
-| 조사·비판 | T3 Antigravity `gemini-4-neon`(`thought_level=high`), 별도 작업 사본 | 메인·구현 담당 위임 가드가 `driverKind=antigravity`·`model=gemini-4-neon`·`role=research\|review`·`thought_level=high`·`isolation=worktree`를 확인. Antigravity `.agents/hooks.json`이 허용 목록(`gemini-4-neon-xhigh`) 외 모델·주 작업 트리 세션·detached HEAD·`t3/*`/`review/*`/`critic/*`/`merge/*` 브랜치·`t3-*` 작업 사본·`thread:delegated-task:*` 하위를 모두 `ROLE.reviewer`로 고정해 추적 파일 쓰기·변경형 git·`git push`·중첩 `delegate_task`를 차단(H-58 분리 사본 루트 `rm -xrf target`/`.rv-*` 정리 허용 및 대소문자 별칭 차단 포함) |
-| 적대적 리뷰 | 새 Claude(`driverKind=claudeAgent`) `claude-opus-5-5` `adversarial-reviewer` | 메인 Claude 위임 가드가 `driverKind=claudeAgent`·`model=claude-opus-5-5`·`role=review`·worktree 격리를 확인(생략 또는 `claudeAgent` 접두 인스턴스 이름 허용, 그 외 이름·빈 문자열 거부). 읽기 전용 지시와 메인의 대상 스냅숏 재확인 |
+> **2026-12-07 개편 ([ADR 0234](adr/0234-platform-neutral-harness-workflow.md))**: 역할 계약과 모델 선택은 호스트 중립 스크립트 `node harness/host/model-pick.mjs`를 단일 기준으로 삼는다. 일반 터미널(`git worktree add`)·Orca·Claude·Codex 어느 호스트에서 실행하든 `node harness/host/model-pick.mjs role-mark mark-implementer <worktree>`로 ADR 0211 구현자 표시(`stock-copilot-role` = `implementer`)를 세팅하고, 모델 체급 매핑(`antigravity`: 코디네이터 `gemini-4-carbon-high` / 워커 `gemini-4-neon-high`, `claude`: 코디네이터 `fable`(`claude-fable-5-2`) / 워커 `opus`, `codex`: 코디네이터 `gpt-6.2-sol` / 워커 `gpt-6.2-astra`, 모두 `--effort high`)을 따른다.
 
-메인 Claude의 `orchestrationFindings`가 모델·제공자·드라이버·역할·옵션·격리·브리프를 판정한다. 허용되는 위임 대상은 Antigravity `gemini-4-neon`(구현 `thought_level=xhigh`, 조사·비판 `thought_level=high`)과 Claude(`driverKind=claudeAgent`, `model=claude-opus-5-5`, `role=review`, 옵션 생략 또는 `effort=high`)뿐이다. `providerInstanceId`는 기기마다 다를 수 있으므로(`claudeAgent`, `claudeAgent_claude2` 등) 생략하거나 `claudeAgent` 접두 형식 문자열을 허용하고 빈 문자열·`null`·그 외 이름(`other`, `codex`, `antigravity`, `myCodex` 등)은 거부한다. Codex(`codex`, gpt 계열)와 다른 모델·역할·옵션 키·혼합 키는 모두 거부한다. 메인의 T3 `t3_thread_send` 수정 회차는 소유한 `implementation`·`research` 스레드에만 허용한다. 등록된 주 작업 트리의 Claude만 메인이며, 나머지 진짜 git worktree의 Claude는 리뷰어로 고정한다. 역할은 모델이 전달한 이름을 믿지 않는다. native Claude `Agent` 호출은 적대적 리뷰를 포함해 진입 가드가 거부한다. (Codex를 다시 쓸 때만 해당: Codex 훅은 내부 서브에이전트와 T3 도구를 기본 거부한다.) 기존 라이브러리는 회귀 자료와 판정 코어로 남긴다.
+| 역할 | 실행 (호스트 중립 계약) | 강제 |
+|---|---|---|
+| 코디네이터(메인) | 사용자와 대화하는 주 세션(`model-pick.mjs --role coordinator`). 오케스트레이션, `docs/**` 편집, 푸시·PR 생성·통합 병합 열차(`merge-train.mjs`) 수행 | 편집·셸·위임 가드, `master-protect` ruleset 필수 체크 4종 |
+| 구현·수정(`implementer`) | 코디네이터가 준비한 분리 작업 사본에서 `model-pick.mjs --role implementer` 모델로 실행. 로컬 커밋까지만 마치고 보고 | 분리 작업 사본 + ADR 0211 역할 표시(`stock-copilot-role`=`implementer`, `role-mark mark-implementer`로 기록; 주 작업 사본·`master`/`main`/`merge/*`/`review/*`/`critic/*`/`t3/*`·detached HEAD 거부). Antigravity `.agents/hooks.json`(`harness/antigravity-hooks/`)·Codex/Claude 훅이 보호 경로 쓰기·홈 읽기·실제 토스 API/주문 명령·`LEFTHOOK=0`·미커밋 종료를 차단하며, 워커 작업 사본에서는 `git push`·`gh`·타 브랜치 `git merge`를 막거나 금지해 코디네이터가 푸시·병합을 전담한다 |
+| 적대적 리뷰(`reviewer`) | 구현자 보고서 없이 새 독립 세션(`model-pick.mjs --role reviewer`, 별도 격리 작업 사본)으로 실행 | 읽기 전용 지시, 구현자 보고서 차단(`agent-rules.json`), `stock-copilot-role` 미표시(리뷰어 권한으로 닫힘), 코디네이터의 대상 스냅숏 전후 비교 |
+| 비판·실측(`critic`) | 리뷰 지적을 실행으로 검증하는 새 독립 세션(`model-pick.mjs --role critic`, 별도 격리 작업 사본) | Antigravity `.agents/hooks.json`이 `stock-copilot-role` 없는 세션·detached HEAD·`review/*`/`critic/*`를 `ROLE.reviewer`로 고정해 추적 파일 쓰기·변경형 git·`git push`·중첩 위임을 차단 |
+
+레거시 Claude 메인 훅의 `orchestrationFindings` 및 `t3_thread_*` 가드는 기존 회귀 테스트와의 호환을 위해 유지하되, 운영 위임 계약의 원본은 [ADR 0234](adr/0234-platform-neutral-harness-workflow.md)와 [workflow.md](workflow.md) 1장·2장이다. 호스트 메시징 CLI가 `agentArgumentSenders`(`gh`·`hub`·`orca`, [ADR 0219](adr/0219-nested-agent-cli-denial.md))에 해당할 때 워커는 본문에 파일 인자(`--body-file` 등)를 쓰고 제목에 감시 명령어 이름을 넣지 않는다. native Claude `Agent` 호출은 진입 가드가 계속 거부하며, Codex를 사용할 때 Codex 훅은 내부 서브에이전트 도구를 기본 거부한다.
 
 #### Antigravity 세션의 집행 경계와 빈틈 (H-60 → H-61)
 
@@ -903,6 +905,7 @@ Git 2.38 이상이 자동 트리 조건의 최소 요구다. 로컬과 CI가 같
 | RV-17 | 넘침을 숨겨서 통과시킨 것: 내용을 지우거나 줄인 부하 이야기, 뜻 없이 넓힌 허용 목록, 읽을 수 없을 만큼 좁아진 열, 필요 없는 말줄임 | 4.4 스크롤과 넘침 |
 | RV-16 | 새로 생긴 검사 끄기 각각: 이유가 사실인가, 규칙을 지키는 다른 방법이 없었는가. 뜻 없는 이름의 열거형(`Flag::A`/`B`)으로 불린을 흉내 낸 것 | 2.1, 3.4 |
 | RV-15 | 검증 없는 newtype, 테스트만을 위한 분기, 오류를 다른 값으로 바꿔 삼킨 것 | workflow.md 2.3 |
+| RV-19 | UI 변경(화면·컴포넌트·레이아웃·문구) 시 `impeccable` 검수(`critique` + `audit`) 누락 또는 미해결 P0·P1 지적 잔류(디자인 위계·접근성·오버플로·최소 창 `960×640` 레이아웃) | ADR 0234 |
 
 하네스 쪽 빈틈은 메인 에이전트가 단계마다 확인한다 ([workflow.md](workflow.md) 2.2, 2.3).
 
