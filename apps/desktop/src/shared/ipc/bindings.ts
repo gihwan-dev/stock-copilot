@@ -3298,6 +3298,7 @@ export type UiSignalCard_Deserialize = {
   sources: UiSignalSource[];
   proposal?: string | null;
   basis: UiSignalBasis_Deserialize;
+  sizing: UiSignalSizing_Deserialize;
 };
 
 export type UiSignalCard_Serialize = {
@@ -3317,9 +3318,31 @@ export type UiSignalCard_Serialize = {
   sources: UiSignalSource[];
   proposal: string | null;
   basis: UiSignalBasis_Serialize;
+  sizing: UiSignalSizing_Serialize;
 };
 
 export type UiSignalDirection = "buy" | "sell";
+
+export type UiSignalSizing =
+  UiSignalSizing_Serialize | UiSignalSizing_Deserialize;
+
+export type UiSignalSizing_Deserialize = {
+  status: UiSizingStatus;
+  reason?: UiSizingGap | null;
+  quantity?: string | null;
+  amount?: UiMoney | null;
+  costs?: UiMoney | null;
+  weight_after?: string | null;
+};
+
+export type UiSignalSizing_Serialize = {
+  status: UiSizingStatus;
+  reason: UiSizingGap | null;
+  quantity: string | null;
+  amount: UiMoney | null;
+  costs: UiMoney | null;
+  weight_after: string | null;
+};
 
 export type UiSignalSource = {
   kind: UiSignalSourceKind;
@@ -3451,6 +3474,11 @@ export type UiSimulationOutcome =
   | "sell-exceeds-holding"
   | "insufficient-cash"
   | "cash-unknown";
+
+export type UiSizingGap =
+  "no-proposal" | "unreadable" | "price-unknown" | "not-computable";
+
+export type UiSizingStatus = "sized" | "unavailable";
 
 export type UiSkipOutcome = "recorded";
 

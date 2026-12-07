@@ -39,15 +39,19 @@ export type SignalSource = {
   readonly label: FreeText;
 };
 
+export type SignalSizingGap =
+  "no-proposal" | "unreadable" | "price-unknown" | "not-computable";
+
 type SignalSizing =
   | {
       readonly kind: "sized";
       readonly quantity: Quantity;
       readonly amount: Money;
-      readonly costs: Money;
-      readonly weightAfter: PercentDisplay;
+      readonly costs: Money | undefined;
+      readonly weightAfter: PercentDisplay | undefined;
     }
   | { readonly kind: "zero"; readonly reason: FreeText }
+  | { readonly kind: "unavailable"; readonly reason: SignalSizingGap }
   | { readonly kind: "pending" };
 
 export type SignalBasisView =

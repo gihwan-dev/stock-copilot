@@ -455,6 +455,8 @@ pub use rule_signal::{
 };
 mod stop_preview;
 pub use stop_preview::{StopPreview, StopStanding, stop_preview};
+mod signal_sizing;
+pub use signal_sizing::{SignalSizing, SignalSizingFacts, SignalSizingGap, signal_sizing};
 
 mod performance;
 mod performance_arithmetic;

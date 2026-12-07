@@ -227,7 +227,10 @@ impl ManageScreens for tauri::Builder<tauri::Wry> {
                 ))),
                 Arc::<platform_macos::SystemClock>::clone(clock),
             )
-            .with_proposals(Arc::new(StoredCurrentProposals(Arc::clone(repositories)))),
+            .with_proposals(Arc::new(StoredCurrentProposals {
+                repositories: Arc::clone(repositories),
+                broker: Arc::<ProductBroker>::clone(&toss.broker),
+            })),
         )
         .manage(
             NewsSettingsIpcState::new(
@@ -596,7 +599,10 @@ impl ProposalInstruments for StoredProposalInstruments {
     }
 }
 
-struct StoredCurrentProposals(Arc<SqliteRepositories>);
+struct StoredCurrentProposals {
+    repositories: Arc<SqliteRepositories>,
+    broker: Arc<ProductBroker>,
+}
 
 impl src_tauri::ipc::signals::CurrentProposals for StoredCurrentProposals {
     fn current(
@@ -604,7 +610,33 @@ impl src_tauri::ipc::signals::CurrentProposals for StoredCurrentProposals {
         instrument: &domain::InstrumentId,
     ) -> BoxFuture<'_, Result<Option<domain::ProposalId>, application::SystemPortError>> {
         let owned = instrument.clone();
-        Box::pin(async move { store_sqlite::current_proposal(self.0.as_ref(), &owned).await })
+        Box::pin(
+            async move { store_sqlite::current_proposal(self.repositories.as_ref(), &owned).await },
+        )
+    }
+
+    fn draft(
+        &self,
+        proposal: domain::ProposalId,
+        master: domain::MasterInstrument,
+    ) -> BoxFuture<'_, Result<Option<domain::Proposal<domain::Draft>>, application::SystemPortError>>
+    {
+        Box::pin(async move {
+            application::ProposalRepository::draft(self.repositories.as_ref(), &proposal, &master)
+                .await
+        })
+    }
+
+    fn commission(
+        &self,
+        account: domain::AccountId,
+        market: domain::KnownMarket,
+    ) -> BoxFuture<'_, Option<domain::CommissionRateFact>> {
+        Box::pin(async move {
+            application::BrokerRead::commission_rate(self.broker.as_ref(), &account, market)
+                .await
+                .ok()
+        })
     }
 }
 

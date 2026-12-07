@@ -94,6 +94,7 @@ export type {
   ScorecardCombination,
   ScorecardScreenView,
   SignalCardView,
+  SignalSizingGap,
   SignalSource,
   SignalSourceKind,
   SignalWatchCardView,

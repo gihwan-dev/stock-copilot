@@ -18,6 +18,20 @@ const catalog = {
   sizingPending: {
     ko: "수량과 금액은 주문할 때 최신 호가로 계산해요." as UiText,
   },
+  sizingNoProposal: {
+    ko: "아직 주문 제안이 없어 수량과 금액을 계산하지 않았어요." as UiText,
+  },
+  sizingUnreadable: {
+    ko: "주문 제안을 읽지 못해 수량과 금액을 보여 드릴 수 없어요." as UiText,
+  },
+  sizingPriceUnknown: {
+    ko: "현재가를 받지 못해 금액을 계산할 수 없어요." as UiText,
+  },
+  sizingNotComputable: {
+    ko: "이 주문은 수량과 금액을 미리 계산할 수 없어요." as UiText,
+  },
+  costsUnknown: { ko: "수수료 정보를 받지 못해 계산할 수 없어요" as UiText },
+  weightUnknown: { ko: "계좌 정보를 읽지 못해 계산할 수 없어요" as UiText },
   quantity: { ko: "수량" as UiText },
   amount: { ko: "금액" as UiText },
   costs: { ko: "예상 수수료·세금" as UiText },
