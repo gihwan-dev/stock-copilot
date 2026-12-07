@@ -43,7 +43,9 @@ pub use discovery::{
 };
 pub use error::{FieldName, SchemaFailure, StreamDecodeError, StreamOrderError, ValidationFailure};
 pub use isolation::IsolationExpectation;
-pub use process::{MAX_STREAM_LINE_BYTES, ProcessSignal, send_signal_to_process_group};
+pub use process::{
+    MAX_STREAM_LINE_BYTES, MAX_TOOL_RESULT_LINE_BYTES, ProcessSignal, send_signal_to_process_group,
+};
 pub use provider::{
     ClaudeCodeConfig, ClaudeCodeProvider, ClaudeEventStream, ModelDefaults, PREFLIGHT_MESSAGE,
 };

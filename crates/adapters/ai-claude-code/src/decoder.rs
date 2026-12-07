@@ -52,6 +52,37 @@ struct PendingWebSearch {
     query: UntrustedText,
 }
 
+const fn line_too_long(line: &str) -> StreamDecodeError {
+    StreamDecodeError::LineTooLong {
+        byte_len: line.len(),
+    }
+}
+
+fn oversized_tool_result_user(parsed: &Value) -> Option<&Map<String, Value>> {
+    let object = parsed.as_object()?;
+    if object.get("type").and_then(Value::as_str) != Some("user") {
+        return None;
+    }
+    let content = object
+        .get("message")
+        .and_then(Value::as_object)
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_array)?;
+    if content.is_empty() {
+        return None;
+    }
+    content
+        .iter()
+        .all(|block| {
+            block
+                .as_object()
+                .and_then(|item| item.get("type"))
+                .and_then(Value::as_str)
+                == Some("tool_result")
+        })
+        .then_some(object)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DecodedLineKind {
     Result,
@@ -130,9 +161,7 @@ impl ClaudeEventDecoder {
             return Err(StreamDecodeError::EmptyLine);
         }
         if trimmed.len() > crate::process::MAX_STREAM_LINE_BYTES {
-            return Err(StreamDecodeError::LineTooLong {
-                byte_len: line.len(),
-            });
+            return self.decode_oversized_line(line, trimmed);
         }
         if self.lifecycle == Lifecycle::TerminatedAfterRejection {
             return Err(StreamDecodeError::Order(
@@ -157,6 +186,25 @@ impl ClaudeEventDecoder {
             )));
         }
         self.dispatch_object(kind, object, trimmed)
+    }
+
+    fn decode_oversized_line(
+        &mut self,
+        line: &str,
+        trimmed: &str,
+    ) -> Result<Vec<AiEvent>, StreamDecodeError> {
+        if trimmed.len() > crate::process::MAX_TOOL_RESULT_LINE_BYTES
+            || self.lifecycle != Lifecycle::Active
+        {
+            return Err(line_too_long(line));
+        }
+        let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
+            return Err(line_too_long(line));
+        };
+        let Some(object) = oversized_tool_result_user(&parsed) else {
+            return Err(line_too_long(line));
+        };
+        self.dispatch_object("user", object, trimmed)
     }
 
     pub fn finish(self) -> Result<(), StreamDecodeError> {
