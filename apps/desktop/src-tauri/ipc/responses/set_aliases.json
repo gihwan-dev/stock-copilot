@@ -87,7 +87,8 @@
   ],
   "keys": {
     "dart": "unset",
-    "fred": "unset"
+    "fred": "unset",
+    "ecos": "unset"
   },
   "sec_contact": null,
   "wake": {

@@ -2982,11 +2982,13 @@ export type UiKeyChecks = UiKeyChecks_Serialize | UiKeyChecks_Deserialize;
 export type UiKeyChecks_Deserialize = {
   dart?: UiKeyCheck | null;
   fred?: UiKeyCheck | null;
+  ecos?: UiKeyCheck | null;
 };
 
 export type UiKeyChecks_Serialize = {
   dart: UiKeyCheck | null;
   fred: UiKeyCheck | null;
+  ecos: UiKeyCheck | null;
 };
 
 export type UiKeyPresence = "set" | "unset";
@@ -2994,6 +2996,7 @@ export type UiKeyPresence = "set" | "unset";
 export type UiKeys = {
   dart: UiKeyPresence;
   fred: UiKeyPresence;
+  ecos: UiKeyPresence;
 };
 
 export type UiKstTime = {
@@ -3099,7 +3102,7 @@ export type UiNewsSource =
   | "GoogleNews"
   | "YahooFinance";
 
-export type UiOptionalKey = "dart" | "fred";
+export type UiOptionalKey = "dart" | "fred" | "ecos";
 
 export type UiOptionalKeyState = "configured" | "unconfigured";
 

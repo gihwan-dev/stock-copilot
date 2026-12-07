@@ -24,6 +24,27 @@ pub enum KeyCheckOutcome {
     ServiceTrouble,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionalMacroSecret {
+    BokEcosApiKey,
+}
+
+pub trait OptionalSecretStore: Send + Sync {
+    fn load_optional(
+        &self,
+        key: OptionalMacroSecret,
+    ) -> impl Future<Output = Result<Option<SecretValue>, SystemPortError>> + Send;
+    fn store_optional(
+        &self,
+        key: OptionalMacroSecret,
+        value: SecretValue,
+    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send;
+    fn remove_optional(
+        &self,
+        key: OptionalMacroSecret,
+    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send;
+}
+
 pub trait SecretStore: Send + Sync {
     fn load(
         &self,

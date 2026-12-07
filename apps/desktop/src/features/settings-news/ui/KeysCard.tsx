@@ -158,6 +158,11 @@ export const KeysCard = (props: {
         presence={props.keys.fred}
         check={props.checks?.fred}
       />
+      <KeyRow
+        name="ecos"
+        presence={props.keys.ecos}
+        check={props.checks?.ecos}
+      />
     </Stack>
   </Card>
 );

@@ -1,7 +1,7 @@
 use crate::{KeychainBackend, KeychainFailure, KeychainProfile};
 use application::{
-    RetryDelay, SecretKey, SecretStore, SecretValue, SystemFailure, SystemPort, SystemPortError,
-    WriteCompleted,
+    OptionalMacroSecret, OptionalSecretStore, RetryDelay, SecretKey, SecretStore, SecretValue,
+    SystemFailure, SystemPort, SystemPortError, WriteCompleted,
 };
 use std::future::Future;
 
@@ -87,5 +87,44 @@ impl<B: KeychainBackend> SecretStore for KeychainSecretStore<B> {
         key: SecretKey,
     ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
         std::future::ready(self.remove_now(key))
+    }
+}
+
+impl<B: KeychainBackend> OptionalSecretStore for KeychainSecretStore<B> {
+    fn load_optional(
+        &self,
+        key: OptionalMacroSecret,
+    ) -> impl Future<Output = Result<Option<SecretValue>, SystemPortError>> + Send {
+        std::future::ready(
+            self.backend
+                .read(&self.profile.optional_item(key))
+                .map(|value| value.map(SecretValue::new))
+                .map_err(port_error),
+        )
+    }
+
+    fn store_optional(
+        &self,
+        key: OptionalMacroSecret,
+        value: SecretValue,
+    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+        std::future::ready(
+            self.backend
+                .write(&self.profile.optional_item(key), value.as_exposed_secret())
+                .map(|()| WriteCompleted)
+                .map_err(port_error),
+        )
+    }
+
+    fn remove_optional(
+        &self,
+        key: OptionalMacroSecret,
+    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+        std::future::ready(
+            self.backend
+                .delete(&self.profile.optional_item(key))
+                .map(|()| WriteCompleted)
+                .map_err(port_error),
+        )
     }
 }

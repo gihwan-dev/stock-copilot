@@ -226,7 +226,7 @@ fn parse_retry_after_text(value: Option<&str>) -> Option<u64> {
     trimmed.parse::<u64>().ok()
 }
 
-async fn read_bounded_body(
+pub(crate) async fn read_bounded_body(
     mut response: reqwest::Response,
     status: u16,
 ) -> Result<SourcePayload, SourceHttpError> {
@@ -316,7 +316,7 @@ pub fn classify_transport(error: &(dyn std::error::Error + 'static)) -> Option<T
     found
 }
 
-fn transport_failure(error: &reqwest::Error) -> TransportFailure {
+pub(crate) fn transport_failure(error: &reqwest::Error) -> TransportFailure {
     if error.is_timeout() {
         return TransportFailure::Timeout;
     }

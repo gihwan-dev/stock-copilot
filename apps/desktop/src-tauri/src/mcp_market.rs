@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use application::{
     AllocationLabel, BrokerRead, CandleToolLine, CandleWindow, CandlesToolView, Clock,
-    DiagnosticEvent, InvestorFlowToolLine, InvestorFlowToolView, MarketInfo,
+    DataAvailability, DiagnosticEvent, InformationError, InvestorFlowToolLine,
+    InvestorFlowToolView, MacroObservation, MacroSeries, MacroSeriesId, MarketInfo,
     MarketOverviewToolView, MarketToolError, MarketToolName, MarketToolReads, OverviewItem,
     OverviewToolLine, OverviewUnit, PortError, QuoteObservation, QuoteToolView, RankingQuery,
     RankingToolKind, RankingToolLine, RankingsToolView, SectorRankingQuery, SectorToolLine,
@@ -221,10 +222,31 @@ impl<M: MarketInfo + 'static> ToolMarketSource for M {
     }
 }
 
+pub trait ToolMacroSource: Send + Sync {
+    fn daily_values(
+        &self,
+        series: MacroSeriesId,
+        from: CalendarDate,
+        through: CalendarDate,
+    ) -> BoxFuture<'_, Result<DataAvailability<Vec<MacroObservation>>, InformationError>>;
+}
+
+impl<M: MacroSeries + 'static> ToolMacroSource for M {
+    fn daily_values(
+        &self,
+        series: MacroSeriesId,
+        from: CalendarDate,
+        through: CalendarDate,
+    ) -> BoxFuture<'_, Result<DataAvailability<Vec<MacroObservation>>, InformationError>> {
+        Box::pin(async move { MacroSeries::daily_values(self, &series, from, through).await })
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct BrokerMarketTools {
     quotes: Option<Arc<dyn ToolQuoteSource>>,
     market: Option<Arc<dyn ToolMarketSource>>,
+    macro_series: Option<Arc<dyn ToolMacroSource>>,
     names: Option<InstrumentDirectory>,
     clock: Option<Arc<dyn Clock>>,
 }
@@ -255,6 +277,11 @@ const ETF_PROXIES: [(&str, OverviewItem); 5] = [
     ("GLD", OverviewItem::Gold),
     ("USO", OverviewItem::CrudeOil),
     ("UUP", OverviewItem::DollarIndex),
+];
+
+const TREASURY_OVERVIEW: [(&str, OverviewItem); 2] = [
+    ("UST_2Y", OverviewItem::UsTreasury2Y),
+    ("UST_10Y", OverviewItem::UsTreasury10Y),
 ];
 
 fn record(tool: MarketToolName, result: ToolReadResult) {
@@ -453,6 +480,52 @@ async fn overview_etf_lines(
     Ok(lines)
 }
 
+fn treasury_line(
+    item: OverviewItem,
+    observations: &[MacroObservation],
+    collected_at: Timestamp,
+) -> Option<OverviewToolLine> {
+    let mut sorted: Vec<&MacroObservation> = observations.iter().collect();
+    sorted.sort_by_key(|obs| obs.fact().as_of());
+    let latest = sorted.last().copied()?;
+    let value = Ratio::of_amount(*latest.fact().value().amount());
+    let previous = sorted
+        .iter()
+        .rev()
+        .find(|obs| obs.fact().as_of() < latest.fact().as_of())
+        .map(|obs| Ratio::of_amount(*obs.fact().value().amount()));
+    let change_rate = previous.and_then(|prior| value.relative_change_from(prior));
+    Some(OverviewToolLine {
+        item,
+        unit: OverviewUnit::YieldPercent,
+        value,
+        change_rate,
+        provenance: ValueProvenance::Official,
+        collected_at,
+    })
+}
+
+async fn overview_treasury_lines(
+    macro_series: &dyn ToolMacroSource,
+    now: Timestamp,
+) -> Vec<OverviewToolLine> {
+    let through = now.offset_calendar_date();
+    let from = lookback(now, HOLIDAY_MARGIN_DAYS)
+        .map_or(through, |window| window.start().offset_calendar_date());
+    let mut lines = Vec::new();
+    for (series_code, item) in TREASURY_OVERVIEW {
+        let Ok(series) = MacroSeriesId::try_new(series_code) else {
+            continue;
+        };
+        if let Ok(DataAvailability::Available(observations)) =
+            macro_series.daily_values(series, from, through).await
+        {
+            lines.extend(treasury_line(item, &observations, now));
+        }
+    }
+    lines
+}
+
 async fn daily_close_map(
     quotes: &dyn ToolQuoteSource,
     instrument: QuoteInstrument,
@@ -632,6 +705,14 @@ impl BrokerMarketTools {
     }
 
     #[must_use]
+    pub fn with_macro_series(self, macro_series: Arc<dyn ToolMacroSource>) -> Self {
+        Self {
+            macro_series: Some(macro_series),
+            ..self
+        }
+    }
+
+    #[must_use]
     pub fn with_names(self, names: InstrumentDirectory) -> Self {
         Self {
             names: Some(names),
@@ -644,6 +725,7 @@ impl BrokerMarketTools {
         Self {
             quotes: None,
             market: None,
+            macro_series: None,
             names: None,
             clock: None,
         }
@@ -803,6 +885,9 @@ impl BrokerMarketTools {
         match overview_etf_lines(quotes.as_ref(), candle_window, tool).await {
             Ok(found) => lines.extend(found),
             Err(error) => note(error),
+        }
+        if let Some(macro_series) = self.macro_series.as_ref() {
+            lines.extend(overview_treasury_lines(macro_series.as_ref(), now).await);
         }
         for known in [KnownMarket::Kr, KnownMarket::Us] {
             match market.calendar(known).await {
@@ -1066,3 +1151,6 @@ impl MarketToolReads for BrokerMarketTools {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod macro_tests;

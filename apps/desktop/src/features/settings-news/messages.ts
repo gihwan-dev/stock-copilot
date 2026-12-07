@@ -48,6 +48,7 @@ const catalog = {
   "news.keysTitle": { ko: "선택 키" as UiText },
   "news.key.dart": { ko: "DART 키" as UiText },
   "news.key.fred": { ko: "FRED 키" as UiText },
+  "news.key.ecos": { ko: "한국은행 ECOS 키" as UiText },
   "news.keyUnset": { ko: "키를 넣으면 켜집니다" as UiText },
   "news.keySet": { ko: "키가 저장돼 있어요" as UiText },
   "news.keyBenefit.dart": {
@@ -55,6 +56,9 @@ const catalog = {
   },
   "news.keyBenefit.fred": {
     ko: "FRED 키가 있으면 지수·원자재·달러·변동성 일별 값을 직접 받아요." as UiText,
+  },
+  "news.keyBenefit.ecos": {
+    ko: "한국은행 ECOS 키가 있으면 기준금리·국고채·수출·물가 지표를 직접 받아요." as UiText,
   },
   "news.route.dart.unset": { ko: "지금은 KIND 공시로 받고 있어요." as UiText },
   "news.route.dart.waiting": {
