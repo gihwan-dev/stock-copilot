@@ -4,6 +4,7 @@ import {
   freeTextSchema,
   parseEntityId,
   type EntityId,
+  type ExternalUrl,
   type Result,
 } from "../lib";
 import type {
@@ -20,35 +21,46 @@ const entityId = z.unknown().transform((value, context): EntityId => {
   return z.NEVER;
 });
 
-const cardSchema = z
-  .strictObject({
-    url: externalUrlSchema,
-    symbol: entityId,
-    name: freeTextSchema,
-    title: freeTextSchema,
-    level: z.enum(["urgent", "high"]),
-    recorded_at: wireTimestamp,
-  })
-  .transform((raw, context): ImportantDisclosureLine => {
-    const id = parseEntityId(raw.url);
-    if (id.kind === "err") {
-      context.addIssue({ code: "custom", message: "disclosure" });
-      return z.NEVER;
-    }
-    return {
-      id: id.value,
-      url: raw.url,
-      symbol: raw.symbol,
-      name: raw.name,
-      title: raw.title,
-      level: raw.level,
-      recordedAt: raw.recorded_at,
-    };
-  });
+const rawCardSchema = z.strictObject({
+  url: z.unknown(),
+  symbol: entityId,
+  name: freeTextSchema,
+  title: freeTextSchema,
+  level: z.enum(["urgent", "high"]),
+  recorded_at: wireTimestamp,
+});
 
 const viewSchema = z
-  .strictObject({ cards: z.array(cardSchema) })
-  .transform((raw): ImportantDisclosuresView => ({ cards: raw.cards }));
+  .strictObject({ cards: z.array(rawCardSchema) })
+  .transform((raw, context): ImportantDisclosuresView => {
+    const cards = raw.cards.flatMap(
+      (entry, index): readonly ImportantDisclosureLine[] => {
+        const parsedLink = externalUrlSchema.safeParse(entry.url);
+        const url: ExternalUrl | undefined = parsedLink.success
+          ? parsedLink.data
+          : undefined;
+        const rawUrl = typeof entry.url === "string" ? entry.url : "";
+        const fallback = `${entry.symbol}|${entry.recorded_at}|${entry.title}|${rawUrl}|${String(index)}`;
+        const id = parseEntityId(url ?? fallback);
+        if (id.kind === "err") {
+          context.addIssue({ code: "custom", message: "disclosure" });
+          return [];
+        }
+        return [
+          {
+            id: id.value,
+            url,
+            symbol: entry.symbol,
+            name: entry.name,
+            title: entry.title,
+            level: entry.level,
+            recordedAt: entry.recorded_at,
+          },
+        ];
+      },
+    );
+    return { cards };
+  });
 
 export const settleImportantDisclosures = (
   outcome: WireOutcome,

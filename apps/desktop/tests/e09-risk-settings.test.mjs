@@ -103,7 +103,7 @@ test("E-09 and O-14 editors stay folded and show loading, error, defaults and st
       defaultText.includes("아직 저장한 값이 없어 기본값을 보여 드려요."),
     );
     assert.equal(defaults.getByLabelText("주문 카드 만료 시간").value, "10");
-    assert.equal(defaults.getByLabelText("하루 주문 횟수 상한").value, "off");
+    assert.equal(defaults.getByLabelText("시간당 주문 횟수 상한").value, "off");
     assert.equal(
       defaults
         .getByRole("switch", { name: "시장가 허용" })

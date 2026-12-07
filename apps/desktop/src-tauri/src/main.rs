@@ -32,7 +32,9 @@ use src_tauri::ipc::order_approval::OrderApprovalRuntime;
 use src_tauri::ipc::public_ip::{LookupFailed, PublicIpLookup, PublicIpRuntime, TextClipboard};
 use src_tauri::ipc::rule_scorecard::RuleScorecardIpcState;
 use src_tauri::ipc::scorecard::ScorecardIpcState;
-use src_tauri::ipc::self_check::{AiLimit, AiStatusProbe, ClaudeInstall, SelfCheckIpcState};
+use src_tauri::ipc::self_check::{
+    AiLimit, AiStatusProbe, ClaudeInstall, SelfCheckBoard, SelfCheckIpcState,
+};
 use src_tauri::ipc::signals::{MarketCalendars, SignalsIpcState};
 use src_tauri::ipc::state::BoxFuture;
 use src_tauri::ipc::system_data::{DataCare, ExportTarget, SystemDataIpcState};
@@ -114,45 +116,16 @@ fn attach_research_flows(
         EstimateRunBook,
         &Arc<platform_macos::SystemClock>,
     ),
-    signals: &Arc<SignalPipelineSlot>,
+    flows: (&Arc<SignalPipelineSlot>, &SelfCheckBoard),
 ) -> tauri::Builder<tauri::Wry> {
     let (directory, estimate_runs, clock) = resources;
-    let estimates = product_estimate_flow(ports, toss, (directory, estimate_runs), signals);
-    let quota = Arc::clone(&estimates.1);
+    let estimates = product_estimate_flow(ports, toss, (directory, estimate_runs), flows);
+    let calendars = Arc::clone(&estimates.1);
     let with_est = with_estimates(builder, estimates);
-    match product_deep_research_flow(ports, toss, directory, clock, quota) {
+    match product_deep_research_flow(ports, toss, directory, clock, calendars) {
         Some(slot) => with_est.manage(slot),
         None => with_est,
     }
-}
-
-fn build_product_ai(
-    identifier: &str,
-    toss: &ProductToss,
-    resources: (
-        &Arc<platform_macos::SystemClock>,
-        &Arc<application::EventBus>,
-        &Arc<SqliteRepositories>,
-    ),
-    handles: (
-        &ChatTurnBook,
-        &Arc<AppCommandSlot<tauri::Wry>>,
-        &InstrumentDirectory,
-        &EstimateRunBook,
-    ),
-) -> Result<ProductAiParts, std::io::Error> {
-    let (clock, events, repositories) = resources;
-    let (turns, app_commands, directory, estimate_runs) = handles;
-    let setup = discover_ai_setup(
-        identifier,
-        bundled_bridge(),
-        (turns.clone(), Arc::clone(app_commands)),
-    )
-    .with_market(market_tools(toss, clock, directory))
-    .with_portfolio(catalog_portfolio(toss, repositories, directory))
-    .with_estimate_runs(estimate_runs.clone());
-    assemble_ai(setup, clock, events, repositories)
-        .map_err(|error| std::io::Error::other(format!("{error:?}")))
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -179,13 +152,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let toss = product_toss(&shared_clock, &events, &repositories)?;
     let (turns, app_commands) = (ChatTurnBook::new(), Arc::new(AppCommandSlot::default()));
     let (directory, estimate_runs) = (InstrumentDirectory::default(), EstimateRunBook::new());
-    let ai = build_product_ai(
+    let ai = product_ai(
         &context.config().identifier,
-        &toss,
-        (&shared_clock, &events, &repositories),
-        (&turns, &app_commands, &directory, &estimate_runs),
+        (&toss, &shared_clock, &events, &repositories),
+        (&directory, &estimate_runs, &turns, &app_commands),
     )?;
-    let (self_check, web_model) = (product_self_check(&ai, &repositories), ai.web_model.clone());
+    let (self_check, web_model, board) = (
+        product_self_check(&ai, &repositories, &shared_clock),
+        ai.web_model.clone(),
+        ai.self_check_board.clone(),
+    );
     let ports = product_ports(&repositories, (notifier, &toss), &shared_clock, events, ai);
     let holdings = holdings_listener(&ports, &toss, &repositories, &directory, &shared_clock);
     let app = build_app(
@@ -194,7 +170,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &ports,
             &toss,
             (&directory, estimate_runs, &shared_clock),
-            &signals,
+            (&signals, &board),
         )
         .manage(notification_handle)
         .manage(diagnostics)
@@ -211,6 +187,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         context,
     )?;
     run_primary(app)
+}
+
+fn product_ai(
+    identifier: &str,
+    (toss, clock, events, repositories): (
+        &ProductToss,
+        &Arc<platform_macos::SystemClock>,
+        &Arc<application::EventBus>,
+        &Arc<SqliteRepositories>,
+    ),
+    (directory, estimate_runs, turns, app_commands): (
+        &InstrumentDirectory,
+        &EstimateRunBook,
+        &ChatTurnBook,
+        &Arc<AppCommandSlot<tauri::Wry>>,
+    ),
+) -> Result<ProductAiParts, std::io::Error> {
+    let setup = discover_ai_setup(
+        identifier,
+        bundled_bridge(),
+        (turns.clone(), Arc::clone(app_commands)),
+    )
+    .with_market(market_tools(toss, clock, directory))
+    .with_portfolio(catalog_portfolio(toss, repositories, directory))
+    .with_estimate_runs(estimate_runs.clone());
+    assemble_ai(setup, clock, events, repositories)
+        .map_err(|error| std::io::Error::other(format!("{error:?}")))
 }
 
 fn product_diagnostics(
@@ -586,7 +589,7 @@ fn product_estimate_flow(
     ports: &Ports<AppPortTypes>,
     toss: &ProductToss,
     (directory, runs): (&InstrumentDirectory, EstimateRunBook),
-    signals: &Arc<SignalPipelineSlot>,
+    (signals, self_check_board): (&Arc<SignalPipelineSlot>, &SelfCheckBoard),
 ) -> (
     EstimateFlowSlot,
     Arc<ProductCalendars>,
@@ -639,7 +642,7 @@ fn product_estimate_flow(
         reestimate: FlowReestimate(Arc::clone(&flow)),
     });
     signals.bind(Arc::<ProductPipeline>::clone(&pipeline));
-    let orders = order_approval_runtime(ports, toss, Some(pipeline));
+    let orders = order_approval_runtime(ports, toss, Some(pipeline), directory, self_check_board);
     (
         EstimateFlowSlot(flow),
         calendars,
@@ -817,10 +820,88 @@ fn with_estimates(
     }
 }
 
+struct ProductOrderPrerequisiteObserver {
+    board: SelfCheckBoard,
+    repositories: Arc<SqliteRepositories>,
+    directory: InstrumentDirectory,
+}
+
+async fn order_prerequisite_for_rejection(
+    repositories: &SqliteRepositories,
+    directory: &InstrumentDirectory,
+    proposal: &domain::ProposalId,
+    reason: approval_command::ports::BrokerOrderRejectionReason,
+) -> Option<application::OrderPrerequisiteProblem> {
+    match reason {
+        approval_command::ports::BrokerOrderRejectionReason::PrerequisiteRequired => {
+            Some(application::OrderPrerequisiteProblem::RiskNotice)
+        }
+        approval_command::ports::BrokerOrderRejectionReason::InvestorExchangeNotIntegrated => {
+            Some(application::OrderPrerequisiteProblem::ExchangeIntegration)
+        }
+        approval_command::ports::BrokerOrderRejectionReason::InsufficientBuyingPower => {
+            let instrument = store_sqlite::proposal_instrument(repositories, proposal)
+                .await
+                .ok()
+                .flatten()?;
+            let master = directory.master(&instrument)?;
+            (master.row().currency == domain::Currency::Usd)
+                .then_some(application::OrderPrerequisiteProblem::DollarBuyingPower)
+        }
+        approval_command::ports::BrokerOrderRejectionReason::InvalidRequest
+        | approval_command::ports::BrokerOrderRejectionReason::ConfirmHighValueRequired
+        | approval_command::ports::BrokerOrderRejectionReason::AccountHeaderRequired
+        | approval_command::ports::BrokerOrderRejectionReason::AuthenticationRequired
+        | approval_command::ports::BrokerOrderRejectionReason::AccessForbidden
+        | approval_command::ports::BrokerOrderRejectionReason::OppositePendingOrderExists
+        | approval_command::ports::BrokerOrderRejectionReason::InsufficientSellableQuantity
+        | approval_command::ports::BrokerOrderRejectionReason::OrderHoursClosed
+        | approval_command::ports::BrokerOrderRejectionReason::StockRestricted
+        | approval_command::ports::BrokerOrderRejectionReason::PriceOutOfRange
+        | approval_command::ports::BrokerOrderRejectionReason::OrderTypeNotAllowed
+        | approval_command::ports::BrokerOrderRejectionReason::MarketNotSupportedForStock
+        | approval_command::ports::BrokerOrderRejectionReason::AmountOrderOutsideRegularHours
+        | approval_command::ports::BrokerOrderRejectionReason::FractionalQuantityOutsideRegularHours
+        | approval_command::ports::BrokerOrderRejectionReason::AccountRestricted
+        | approval_command::ports::BrokerOrderRejectionReason::MaxOrderAmountExceeded
+        | approval_command::ports::BrokerOrderRejectionReason::IdempotencyKeyConflict
+        | approval_command::ports::BrokerOrderRejectionReason::RateLimited
+        | approval_command::ports::BrokerOrderRejectionReason::OtherRejected => None,
+    }
+}
+
+impl src_tauri::ipc::order_approval::OrderPrerequisiteObserver
+    for ProductOrderPrerequisiteObserver
+{
+    fn on_broker_rejected(
+        &self,
+        proposal: domain::ProposalId,
+        reason: approval_command::ports::BrokerOrderRejectionReason,
+    ) -> BoxFuture<'_, ()> {
+        let board = self.board.clone();
+        let repositories = Arc::clone(&self.repositories);
+        let directory = self.directory.clone();
+        Box::pin(async move {
+            if let Some(found) =
+                order_prerequisite_for_rejection(&repositories, &directory, &proposal, reason).await
+            {
+                board.observe_order_prerequisite(found);
+            }
+        })
+    }
+
+    fn on_cleared(&self) -> BoxFuture<'_, ()> {
+        self.board.clear_order_prerequisite();
+        Box::pin(std::future::ready(()))
+    }
+}
+
 fn order_approval_runtime(
     ports: &Ports<AppPortTypes>,
     toss: &ProductToss,
     built: Option<Arc<ProductPipeline>>,
+    directory: &InstrumentDirectory,
+    self_check_board: &SelfCheckBoard,
 ) -> Option<OrderApprovalRuntime> {
     let pipeline = built?;
     let trade = broker_toss_trade::TossBrokerTrade::new(
@@ -859,7 +940,16 @@ fn order_approval_runtime(
         Arc::clone(&ports.clock),
         Arc::new(StoredProposalInstruments(Arc::clone(&ports.settings))),
     );
-    Some(OrderApprovalRuntime::new(Arc::new(service)).with_follow_up(Arc::new(recorder)))
+    let prerequisites = Arc::new(ProductOrderPrerequisiteObserver {
+        board: self_check_board.clone(),
+        repositories: Arc::clone(&ports.settings),
+        directory: directory.clone(),
+    });
+    Some(
+        OrderApprovalRuntime::new(Arc::new(service))
+            .with_follow_up(Arc::new(recorder))
+            .with_prerequisite_observer(prerequisites),
+    )
 }
 
 struct ProductAiStatus {
@@ -883,12 +973,29 @@ impl AiStatusProbe for ProductAiStatus {
             }
         })
     }
+
+    fn usage(&self) -> BoxFuture<'_, application::AiUsage> {
+        Box::pin(async move {
+            match self.queue.evaluate_chat_quota().await {
+                ai_claude_code::QuotaDecision::WaitRateLimit { resumes_at, .. } => {
+                    application::AiUsage::Waiting(application::ResetTime::Known(resumes_at))
+                }
+                ai_claude_code::QuotaDecision::Allowed
+                | ai_claude_code::QuotaDecision::WaitScheduledBudget { .. } => {
+                    application::AiUsage::Unknown
+                }
+            }
+        })
+    }
 }
 
 fn product_self_check(
     ai: &ProductAiParts,
     repositories: &Arc<SqliteRepositories>,
+    clock: &Arc<platform_macos::SystemClock>,
 ) -> SelfCheckIpcState {
+    let shared_clock: Arc<dyn application::Clock> =
+        Arc::<platform_macos::SystemClock>::clone(clock);
     SelfCheckIpcState::new(
         Arc::new(ProductAiStatus {
             install: ai.claude_installed,
@@ -897,6 +1004,10 @@ fn product_self_check(
         Arc::clone(repositories),
     )
     .with_web_model(ai.web_model.board.clone())
+    .with_board(ai.self_check_board.clone())
+    .with_usage_store(Arc::clone(repositories), shared_clock)
+    .with_settings(Arc::clone(repositories))
+    .with_preferences(Arc::clone(repositories))
 }
 
 struct TossResolutionSource(Arc<ProductBroker>);
@@ -1376,10 +1487,10 @@ fn product_ports(
             shared_clock,
             Arc::clone(&toss.secrets),
         )),
-        fundamentals: Arc::new(RememberedFundamentals::new(ProductFundamentals::new(
-            shared_clock,
-            Arc::clone(&toss.secrets),
-        ))),
+        fundamentals: Arc::new(RememberedFundamentals::with_clock(
+            ProductFundamentals::new(shared_clock, Arc::clone(&toss.secrets)),
+            Arc::<platform_macos::SystemClock>::clone(shared_clock),
+        )),
         ai_provider: ai.ai,
         chat_repository: Arc::clone(repositories),
         chat_ledger: Arc::clone(repositories),
@@ -2256,12 +2367,58 @@ impl std::fmt::Debug for AiSetup {
     }
 }
 
+struct ProductAiRunObserver {
+    board: SelfCheckBoard,
+    repositories: Arc<SqliteRepositories>,
+    events: Arc<application::EventBus>,
+}
+
+async fn record_ai_job_finished(
+    repositories: Arc<SqliteRepositories>,
+    events: Arc<application::EventBus>,
+    record: application::AiJobFinishRecord,
+) {
+    if let Err(error) =
+        application::RecordAiJobFinished::new(repositories.as_ref(), events.as_ref())
+            .execute(record)
+            .await
+    {
+        src_tauri::diagnostics_log::record(&application::DiagnosticEvent::Job(
+            application::JobDiagnosis {
+                job: application::DiagnosticText::new("ai-job-record"),
+                note: application::JobRunNote::Failed(application::DiagnosticText::new(&format!(
+                    "{error:?}"
+                ))),
+            },
+        ));
+    }
+}
+
+impl src_tauri::ai_runtime::AiRunObserver for ProductAiRunObserver {
+    fn on_isolation(
+        &self,
+        provider: application::AiProviderKind,
+        check: application::IsolationCheck,
+    ) {
+        self.board.observe_isolation(provider, check);
+    }
+
+    fn on_finished(&self, record: application::AiJobFinishRecord) {
+        let repositories = Arc::clone(&self.repositories);
+        let events = Arc::clone(&self.events);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let _task = handle.spawn(record_ai_job_finished(repositories, events, record));
+        }
+    }
+}
+
 struct ProductAiParts {
     ai: Arc<ProductAi>,
     queue: Arc<ProductQueue>,
     jobs: Arc<ProductAiJobs>,
     claude_installed: ClaudeInstall,
     web_model: WebModelParts,
+    self_check_board: SelfCheckBoard,
 }
 
 #[derive(Clone)]
@@ -2296,7 +2453,10 @@ fn assemble_ai(
     } else {
         ClaudeInstall::Missing
     };
-    let routed = routed_ai(setup, clock, events, repositories);
+    let shared_clock: Arc<dyn application::Clock> =
+        Arc::<platform_macos::SystemClock>::clone(clock);
+    let self_check_board = SelfCheckBoard::new(Arc::clone(&shared_clock), Arc::clone(events));
+    let routed = routed_ai(setup, clock, events, repositories, &self_check_board);
     let web_model = routed
         .as_ref()
         .map_or_else(WebModelParts::default, |(_attached, parts)| parts.clone());
@@ -2305,8 +2465,6 @@ fn assemble_ai(
             AiAvailability::Ready(attached)
         }),
     );
-    let shared_clock: Arc<dyn application::Clock> =
-        Arc::<platform_macos::SystemClock>::clone(clock);
     let queue = Arc::new(ai_claude_code::AiRunnerQueue::with_default_policy(
         Arc::clone(&ai),
         shared_clock,
@@ -2322,6 +2480,7 @@ fn assemble_ai(
         jobs,
         claude_installed,
         web_model,
+        self_check_board,
     })
 }
 
@@ -2913,6 +3072,7 @@ fn routed_ai(
     clock: &Arc<platform_macos::SystemClock>,
     events: &Arc<application::EventBus>,
     repositories: &Arc<SqliteRepositories>,
+    self_check_board: &SelfCheckBoard,
 ) -> Option<(McpAttachedAi<ProductRouter, ProductMcpHost>, WebModelParts)> {
     let runs = RunMetadataBook::new().with_hasher(Arc::new(store_sqlite::Sha256PromptHasher));
     let collector = LateAi::<ProductRouter>::new();
@@ -2947,8 +3107,17 @@ fn routed_ai(
         base_dir: setup.mcp_base,
         bridge: setup.bridge,
     });
+    let observer = Arc::new(ProductAiRunObserver {
+        board: self_check_board.clone(),
+        repositories: Arc::clone(repositories),
+        events: Arc::clone(events),
+    });
+    let shared_clock: Arc<dyn application::Clock> =
+        Arc::<platform_macos::SystemClock>::clone(clock);
     Some((
-        McpAttachedAi::new(router, Arc::new(host)).with_runs(runs),
+        McpAttachedAi::new(router, Arc::new(host))
+            .with_runs(runs)
+            .with_observer(shared_clock, observer),
         web_model,
     ))
 }

@@ -26,6 +26,7 @@ const findingKeys = {
   "sector-cap": "weeklyReview.finding.sector-cap",
   "excluded-sector": "weeklyReview.finding.excluded-sector",
   "excluded-type": "weeklyReview.finding.excluded-type",
+  "excluded-non-common-share": "weeklyReview.finding.excluded-non-common-share",
   "sector-unassigned-holdings":
     "weeklyReview.finding.sector-unassigned-holdings",
   "minimum-cash": "weeklyReview.finding.minimum-cash",

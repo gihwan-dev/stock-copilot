@@ -206,6 +206,8 @@ mod chat_tests;
 mod settings;
 pub use settings::{SettingsStore, TossSpecHash, TossSpecHashError};
 #[cfg(test)]
+mod settings_options_tests;
+#[cfg(test)]
 mod settings_tests;
 
 #[cfg(test)]

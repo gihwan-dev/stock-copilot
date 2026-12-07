@@ -169,6 +169,7 @@ pub enum StoredWeeklyFinding {
     SectorCap(SectorId),
     ExcludedSector(SectorId),
     ExcludedType(ExcludedSecurityType),
+    ExcludedNonCommonShare,
     SectorUnassignedHoldings(WeeklyHoldingCount),
     MinimumCash,
     ConcentrationWarning,
@@ -189,6 +190,7 @@ impl From<&PolicyViolation> for StoredWeeklyFinding {
             PolicyViolation::SectorCap(sector) => Self::SectorCap(sector.clone()),
             PolicyViolation::ExcludedSector(sector) => Self::ExcludedSector(sector.clone()),
             PolicyViolation::ExcludedType(kind) => Self::ExcludedType(*kind),
+            PolicyViolation::ExcludedNonCommonShare => Self::ExcludedNonCommonShare,
             PolicyViolation::SectorUnassignedHoldings(count) => Self::SectorUnassignedHoldings(
                 WeeklyHoldingCount::new(u32::try_from(count.as_usize()).ok().unwrap_or(u32::MAX)),
             ),

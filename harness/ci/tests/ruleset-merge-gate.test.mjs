@@ -20,7 +20,16 @@ import {
   remoteCheckFrom,
   WORKFLOWS,
 } from "../remote-check.mjs";
-import { GATE_PARTS, LINUX_PARTS, PART_STEPS } from "../split-jobs.mjs";
+import {
+  GATE_APPROVAL_SKIPPED_JOBS,
+  GATE_MACOS_SCOPE_CONDITION,
+  GATE_NEEDS,
+  GATE_PARTS,
+  GATE_SCOPE_JOB,
+  LINUX_PARTS,
+  PART_STEPS,
+} from "../split-jobs.mjs";
+import { partProblems } from "../merge-gate-verdict.mjs";
 import { installActionSpec, readTools } from "../tools.mjs";
 import {
   readPolicy,
@@ -78,7 +87,32 @@ const findings = (path, workflow) =>
 
 test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크플로에 있고 PR 이벤트가 없다", () => {
   assert.deepEqual(gate.on, { push: { branches: ["merge/**"] } });
-  assert.deepEqual(Object.keys(gate.jobs), [...GATE_PARTS, "merge-gate"]);
+  assert.deepEqual(Object.keys(gate.jobs), [...GATE_NEEDS, "merge-gate"]);
+  const scopeJob = gate.jobs[GATE_SCOPE_JOB];
+  assert.equal(scopeJob.if, undefined);
+  assert.equal(scopeJob.needs, undefined);
+  assert.equal(scopeJob.permissions, undefined);
+  assert.equal(scopeJob["runs-on"], "ubuntu-24.04-arm");
+  assert.equal(scopeJob["timeout-minutes"], 10);
+  assert.deepEqual(scopeJob.outputs, {
+    heavy: "${{ steps.scope.outputs.heavy }}",
+    checked: "${{ steps.checked.outputs.checked }}",
+  });
+  assert.deepEqual(
+    scopeJob.steps.map((entry) => [entry.name, entry.if]),
+    [
+      ["checkout", undefined],
+      ["node", undefined],
+      ["scope", undefined],
+      ["checked", undefined],
+    ],
+  );
+  assert.equal(scopeJob.steps[0].with["fetch-depth"], 0);
+  assert.deepEqual(scopeJob.steps[2], SCOPE_STEP);
+  assert.equal(
+    scopeJob.steps[3].run,
+    "node harness/ci/merge-gate-verdict.mjs checked",
+  );
   const recipes = {
     "merge-gate-static": "check-gate static",
     "merge-gate-test-diff": "check-gate test-diff-linux",
@@ -93,7 +127,13 @@ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크�
   assert.deepEqual(Object.keys(recipes), GATE_PARTS);
   for (const [name, recipe] of Object.entries(recipes)) {
     const job = gate.jobs[name];
-    assert.equal(job.if, undefined);
+    if (name === "merge-gate-macos") {
+      assert.deepEqual(job.needs, [GATE_SCOPE_JOB]);
+      assert.equal(job.if, GATE_MACOS_SCOPE_CONDITION);
+    } else {
+      assert.equal(job.needs, undefined);
+      assert.equal(job.if, undefined);
+    }
     assert.equal(
       job["runs-on"],
       name === "merge-gate-macos"
@@ -115,7 +155,7 @@ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크�
       ),
     );
   }
-  assert.deepEqual(gate.jobs["merge-gate"].needs, GATE_PARTS);
+  assert.deepEqual(gate.jobs["merge-gate"].needs, GATE_NEEDS);
   assert.equal(gate.jobs["merge-gate"].if, "always()");
   assert.deepEqual(gate.concurrency, {
     group: "${{ github.workflow }}-${{ github.ref }}",
@@ -224,6 +264,42 @@ test("워크플로 정책은 merge-gate의 PR 이벤트·트리거 확대·동�
   alwaysSkipped.jobs["merge-gate"].steps.at(-1).if = "false";
   assert.ok(
     findings(GATE_PATH, alwaysSkipped).includes("condition:merge-gate"),
+  );
+  assert.equal(policy.conditions.includes(GATE_MACOS_SCOPE_CONDITION), false);
+  assert.equal(
+    policy.jobConditions[`${GATE_PATH}#merge-gate-macos`],
+    GATE_MACOS_SCOPE_CONDITION,
+  );
+  const macosFailOpen = structuredClone(gate);
+  macosFailOpen.jobs["merge-gate-macos"].if =
+    "needs.merge-gate-scope.outputs.heavy == 'yes'";
+  assert.ok(
+    findings(GATE_PATH, macosFailOpen).includes("condition:merge-gate-macos"),
+  );
+  const macosMissingNeeds = structuredClone(gate);
+  delete macosMissingNeeds.jobs["merge-gate-macos"].needs;
+  assert.ok(
+    findings(GATE_PATH, macosMissingNeeds).includes("needs:merge-gate-macos"),
+  );
+  const scopeOnStatic = structuredClone(gate);
+  scopeOnStatic.jobs["merge-gate-static"].needs = [GATE_SCOPE_JOB];
+  scopeOnStatic.jobs["merge-gate-static"].if = GATE_MACOS_SCOPE_CONDITION;
+  assert.ok(
+    findings(GATE_PATH, scopeOnStatic).includes("condition:merge-gate-static"),
+  );
+  const scopeOnStep = structuredClone(gate);
+  scopeOnStep.jobs["merge-gate-macos"].steps[0].if = GATE_MACOS_SCOPE_CONDITION;
+  assert.ok(
+    findings(GATE_PATH, scopeOnStep).includes("condition:merge-gate-macos"),
+  );
+  const verdictMissingScope = structuredClone(gate);
+  verdictMissingScope.jobs["merge-gate"].needs = verdictMissingScope.jobs[
+    "merge-gate"
+  ].needs.filter((name) => name !== GATE_SCOPE_JOB);
+  assert.ok(
+    findings(GATE_PATH, verdictMissingScope).includes(
+      "needs:merge-gate-verdict",
+    ),
   );
   const ciNoConcurrency = structuredClone(ci);
   delete ciNoConcurrency.concurrency;
@@ -490,10 +566,14 @@ const gateRun = {
   head_branch: "merge/H-99",
   path: ".github/workflows/merge-gate.yml",
 };
-const gateJobs = [...GATE_PARTS, "merge-gate"].map((name) =>
-  job(name, ["scope", ...PART_STEPS[name]]),
+const gateJobs = [...GATE_NEEDS, "merge-gate"].map((name) =>
+  job(
+    name,
+    name === GATE_SCOPE_JOB ? PART_STEPS[name] : ["scope", ...PART_STEPS[name]],
+  ),
 );
-const gateJob = gateJobs[0];
+const staticIndex = GATE_NEEDS.indexOf("merge-gate-static");
+const gateJob = gateJobs[staticIndex];
 const skippedGateJob = {
   ...gateJob,
   steps: [
@@ -507,12 +587,14 @@ const skippedGateJob = {
     { name: "checked", status: "completed", conclusion: "success" },
   ],
 };
-const skippedGateJobs = [skippedGateJob, ...gateJobs.slice(1)];
+const skippedGateJobs = gateJobs.map((entry, index) =>
+  index === staticIndex ? skippedGateJob : entry,
+);
 
 test("원격 판정은 merge/** 실행의 ci.yml에 macos-branch를 요구하지 않고 merge-gate.yml의 전체 검사를 요구한다", async () => {
   assert.deepEqual(gateWorkflow, {
     file: "merge-gate.yml",
-    jobs: [...GATE_PARTS, "merge-gate"],
+    jobs: [...GATE_NEEDS, "merge-gate"],
   });
   assert.deepEqual(
     WORKFLOWS.map((workflow) => workflow.file),
@@ -548,7 +630,11 @@ test("원격 판정은 merge/** 실행의 ci.yml에 macos-branch를 요구하지
     failureCode(
       sha,
       gateRun,
-      [job("merge-gate-static", ["branch checkout"]), ...gateJobs.slice(1)],
+      gateJobs.map((entry, index) =>
+        index === staticIndex
+          ? job("merge-gate-static", ["branch checkout"])
+          : entry,
+      ),
       gateWorkflow,
     ),
     "MISSING_REQUIRED_STEPS",
@@ -788,4 +874,167 @@ test("master macOS 작업은 승인 기록만 바꾼 단일 부모 전진 푸시
   const code = gitIn(directory, ["rev-parse", "HEAD"]);
   assert.deepEqual(runMasterScope(approval, code), { status: 0, output: "" });
   assert.deepEqual(runMasterScope(base, code), { status: 0, output: "" });
+});
+
+test("merge-gate 집계는 merge-gate-scope가 heavy=no로 성공한 경우에만 merge-gate-macos의 skipped를 허용하고 나머지는 닫힌 실패한다", () => {
+  const expected = [...GATE_NEEDS].sort();
+  const scopePolicy = {
+    scopeJob: GATE_SCOPE_JOB,
+    approvalSkippedJobs: GATE_APPROVAL_SKIPPED_JOBS,
+  };
+  const heavyOk = { result: "success", outputs: { checked: "yes" } };
+  const approvalOk = {
+    result: "success",
+    outputs: { checked: "yes", heavy: "no" },
+  };
+  const makeNeeds = (base, overrides = {}) =>
+    Object.fromEntries(
+      GATE_NEEDS.map((name) => [name, overrides[name] ?? base]),
+    );
+
+  assert.deepEqual(partProblems(makeNeeds(heavyOk), expected, scopePolicy), []);
+  assert.deepEqual(
+    partProblems(
+      makeNeeds(approvalOk, {
+        "merge-gate-macos": { result: "skipped", outputs: {} },
+      }),
+      expected,
+      scopePolicy,
+    ),
+    [],
+  );
+  assert.deepEqual(
+    partProblems(
+      makeNeeds(approvalOk, {
+        "merge-gate-macos": { result: "skipped" },
+      }),
+      expected,
+      scopePolicy,
+    ),
+    [],
+  );
+  assert.deepEqual(
+    partProblems(makeNeeds(approvalOk), expected, scopePolicy),
+    [],
+  );
+
+  for (const heavyValue of [undefined, "", "yes", "NO", "no ", "true", null]) {
+    const scopeOutputs =
+      heavyValue === undefined
+        ? { checked: "yes" }
+        : { checked: "yes", heavy: heavyValue };
+    assert.notDeepEqual(
+      partProblems(
+        makeNeeds(heavyOk, {
+          [GATE_SCOPE_JOB]: { result: "success", outputs: scopeOutputs },
+          "merge-gate-macos": { result: "skipped", outputs: {} },
+        }),
+        expected,
+        scopePolicy,
+      ),
+      [],
+      `heavy=${String(heavyValue)}`,
+    );
+  }
+  for (const scopeResult of [
+    "failure",
+    "cancelled",
+    "skipped",
+    "",
+    undefined,
+  ]) {
+    assert.notDeepEqual(
+      partProblems(
+        makeNeeds(approvalOk, {
+          [GATE_SCOPE_JOB]: {
+            result: scopeResult,
+            outputs: { checked: "yes", heavy: "no" },
+          },
+          "merge-gate-macos": { result: "skipped", outputs: {} },
+        }),
+        expected,
+        scopePolicy,
+      ),
+      [],
+      `scopeResult=${String(scopeResult)}`,
+    );
+  }
+  for (const checkedValue of [undefined, "", "no"]) {
+    assert.notDeepEqual(
+      partProblems(
+        makeNeeds(approvalOk, {
+          [GATE_SCOPE_JOB]: {
+            result: "success",
+            outputs: { checked: checkedValue, heavy: "no" },
+          },
+          "merge-gate-macos": { result: "skipped", outputs: {} },
+        }),
+        expected,
+        scopePolicy,
+      ),
+      [],
+      `scopeChecked=${String(checkedValue)}`,
+    );
+  }
+  assert.notDeepEqual(
+    partProblems(
+      makeNeeds(approvalOk, {
+        "merge-gate-macos": { result: "skipped", outputs: {} },
+        "merge-gate-static": heavyOk,
+      }),
+      expected,
+      scopePolicy,
+    ),
+    [],
+  );
+  for (const otherJob of [
+    "merge-gate-static",
+    "merge-gate-test-diff",
+    GATE_SCOPE_JOB,
+  ]) {
+    assert.notDeepEqual(
+      partProblems(
+        makeNeeds(approvalOk, {
+          [otherJob]: { result: "skipped", outputs: {} },
+        }),
+        expected,
+        scopePolicy,
+      ),
+      [],
+      otherJob,
+    );
+  }
+  for (const badMacos of [
+    { result: "cancelled", outputs: {} },
+    { result: "failure", outputs: {} },
+    { result: "skipped", outputs: { heavy: "yes" } },
+    { result: "skipped", outputs: { checked: "yes" } },
+    { result: "skipped", outputs: { heavy: "no" } },
+  ]) {
+    assert.notDeepEqual(
+      partProblems(
+        makeNeeds(approvalOk, { "merge-gate-macos": badMacos }),
+        expected,
+        scopePolicy,
+      ),
+      [],
+      JSON.stringify(badMacos),
+    );
+  }
+  const missingMacos = makeNeeds(approvalOk);
+  delete missingMacos["merge-gate-macos"];
+  assert.notDeepEqual(partProblems(missingMacos, expected, scopePolicy), []);
+
+  const missingScope = makeNeeds(approvalOk, {
+    "merge-gate-macos": { result: "skipped", outputs: {} },
+  });
+  delete missingScope[GATE_SCOPE_JOB];
+  assert.notDeepEqual(partProblems(missingScope, expected, scopePolicy), []);
+
+  const linuxParts = [...LINUX_PARTS].sort();
+  const linuxApproval = Object.fromEntries(
+    LINUX_PARTS.map((name) => [name, approvalOk]),
+  );
+  linuxApproval["linux-static"] = { result: "skipped", outputs: {} };
+  assert.notDeepEqual(partProblems(linuxApproval, linuxParts), []);
 });

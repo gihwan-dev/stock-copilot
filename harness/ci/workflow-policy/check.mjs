@@ -360,6 +360,13 @@ export const AGGREGATE_JOBS = [
   },
 ];
 
+const referencedNeeds = (condition) =>
+  typeof condition === "string"
+    ? [...condition.matchAll(/\bneeds\.([A-Za-z0-9_-]+)\./gu)].map(
+        (match) => match[1],
+      )
+    : [];
+
 const aggregateFor = (path, name) =>
   AGGREGATE_JOBS.find((entry) => entry.path === path && entry.name === name);
 
@@ -426,6 +433,12 @@ const jobFindings = (path, name, job, jobs, policy, toolSpec, x64ToolSpec) => {
     ...(job.needs === undefined ||
     (Array.isArray(job.needs) &&
       job.needs.every((other) => other !== name && other in jobs))
+      ? []
+      : [finding("needs", name)]),
+    ...(referencedNeeds(job.if).every(
+      (dependency) =>
+        Array.isArray(job.needs) && job.needs.includes(dependency),
+    )
       ? []
       : [finding("needs", name)]),
     ...(job.if === undefined ||

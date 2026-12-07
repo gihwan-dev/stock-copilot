@@ -561,9 +561,9 @@ fn sell_signal(
 }
 fn policy_reason(violation: &PolicyViolation) -> NoSignalReason {
     match violation {
-        PolicyViolation::ExcludedSector(_) | PolicyViolation::ExcludedType(_) => {
-            NoSignalReason::Excluded
-        }
+        PolicyViolation::ExcludedSector(_)
+        | PolicyViolation::ExcludedType(_)
+        | PolicyViolation::ExcludedNonCommonShare => NoSignalReason::Excluded,
         PolicyViolation::CandidateSectorUnassigned | PolicyViolation::UnknownSecurityType => {
             NoSignalReason::Unavailable(SignalUnavailable::UnknownClassification)
         }

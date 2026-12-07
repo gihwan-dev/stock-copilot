@@ -67,6 +67,11 @@ impl std::fmt::Display for SupplyKrw {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SupplyRate(Amount);
 impl SupplyRate {
+    #[must_use]
+    pub fn as_ratio(self) -> crate::Ratio {
+        crate::Ratio::of_amount(self.0)
+    }
+
     pub fn parse(input: &NumericInput) -> Result<Self, MarketDataError> {
         let value = input
             .parse_amount()
@@ -373,5 +378,21 @@ mod supply_tests {
             ProgramContext::from_response(symbol(), date, midnight).expect("같은 날 수락");
             SupplyContext::from_response(symbol(), date, midnight, midnight).expect("같은 날 수락");
         }
+    }
+
+    #[test]
+    fn supply_rate_converts_to_exact_domain_ratio() {
+        assert_eq!(
+            rate("0.0318").as_ratio(),
+            crate::Ratio::parse(&num("0.0318")).expect("비율")
+        );
+        assert_eq!(
+            rate("0").as_ratio(),
+            crate::Ratio::parse(&num("0")).expect("비율")
+        );
+        assert_eq!(
+            rate("1").as_ratio(),
+            crate::Ratio::parse(&num("1")).expect("비율")
+        );
     }
 }

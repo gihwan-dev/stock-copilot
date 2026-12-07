@@ -77,6 +77,8 @@ pub enum UiWeeklyFindingKind {
     ExcludedSector,
     #[serde(rename = "excluded-type")]
     ExcludedType,
+    #[serde(rename = "excluded-non-common-share")]
+    ExcludedNonCommonShare,
     #[serde(rename = "sector-unassigned-holdings")]
     SectorUnassignedHoldings,
     #[serde(rename = "minimum-cash")]
@@ -222,6 +224,9 @@ fn map_finding(
             security_type: Some(security_type(*kind)),
             count: None,
         },
+        StoredWeeklyFinding::ExcludedNonCommonShare => {
+            plain_finding(UiWeeklyFindingKind::ExcludedNonCommonShare)
+        }
         StoredWeeklyFinding::SectorUnassignedHoldings(count) => UiWeeklyFinding {
             kind: UiWeeklyFindingKind::SectorUnassignedHoldings,
             target: None,

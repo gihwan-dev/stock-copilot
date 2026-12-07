@@ -91,6 +91,12 @@ test("manifest problems name missing tests, unknown groups, empty triggers and d
     nextest: [
       { ...sample.nextest[0], triggers: [] },
       { ...sample.nextest[0], triggers: [] },
+      {
+        binary: "store-sqlite",
+        name: "missing_mod::absent_store_test",
+        triggers: ["crates/adapters/store-sqlite/"],
+        reason: "r",
+      },
     ],
   };
   const problems = manifestProblems(broken, root);
@@ -101,6 +107,11 @@ test("manifest problems name missing tests, unknown groups, empty triggers and d
   assert.ok(problems.some((problem) => problem.includes("triggers는")));
   assert.ok(problems.some((problem) => problem.includes("두 번 있다")));
   assert.ok(problems.some((problem) => problem.includes("m::slow_one가 없다")));
+  assert.ok(
+    problems.some((problem) =>
+      problem.includes("missing_mod::absent_store_test가 없다"),
+    ),
+  );
   assert.deepEqual(manifestProblems({ node: [], nextest: [] }, root), [
     `${MANIFEST_FILE}: groups, node, nextest 세 칸만 있어야 한다`,
   ]);
@@ -349,11 +360,40 @@ test("a helper module imported by a slow test selects that test although no list
     [],
   );
   assert.deepEqual(
-    chosenNames(manifest, "nextest", [
-      "crates/domain/src/lib.rs",
-      "apps/desktop/src-tauri/src/main.rs",
-    ]),
+    chosenNames(manifest, "nextest", ["apps/desktop/src-tauri/src/main.rs"]),
     [],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", ["crates/domain/src/lib.rs"]),
+    [
+      "proposal_boundary_tests::proposal_repository_never_accepts_or_returns_validated_proposals",
+      "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
+    ],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
+      "crates/adapters/store-sqlite/src/signals.rs",
+    ]),
+    [
+      "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
+    ],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
+      "crates/adapters/store-sqlite/tests/proposal-boundaries/draft.txt",
+    ]),
+    [
+      "proposal_boundary_tests::proposal_repository_never_accepts_or_returns_validated_proposals",
+      "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
+    ],
+  );
+  assert.equal(
+    chosenNames(manifest, "nextest", ["crates/xtask/src/main.rs"]).some(
+      (name) =>
+        name.startsWith("proposal_boundary_tests::") ||
+        name.startsWith("signal_store_boundary_tests::"),
+    ),
+    false,
   );
 });
 

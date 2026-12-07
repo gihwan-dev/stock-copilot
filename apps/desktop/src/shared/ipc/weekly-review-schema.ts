@@ -12,6 +12,7 @@ const findingKind = z.enum([
   "sector-cap",
   "excluded-sector",
   "excluded-type",
+  "excluded-non-common-share",
   "sector-unassigned-holdings",
   "minimum-cash",
   "concentration-warning",

@@ -25,11 +25,16 @@ pub struct HourlyOrderLimit(OrderCount);
 
 impl Default for HourlyOrderLimit {
     fn default() -> Self {
-        Self(OrderCount::new(10))
+        Self::default_limit()
     }
 }
 
 impl HourlyOrderLimit {
+    #[must_use]
+    pub const fn default_limit() -> Self {
+        Self(OrderCount::new(10))
+    }
+
     pub fn try_new(count: OrderCount) -> Result<Self, HourlyOrderLimitError> {
         let raw = *count.as_u32();
         if !(1_u32..=30_u32).contains(&raw) {

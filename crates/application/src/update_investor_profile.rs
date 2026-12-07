@@ -86,6 +86,7 @@ fn build_profile(
         instrument_warning: requested.weight_caps.instrument_warning().as_ratio(),
         sector_cap: requested.weight_caps.sector_cap().as_ratio(),
     })
+    .map(|profile| profile.with_exclusions(requested.exclusions.clone()))
 }
 
 #[must_use]

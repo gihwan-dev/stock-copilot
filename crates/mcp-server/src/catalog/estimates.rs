@@ -143,6 +143,10 @@ fn render_profile(view: &ProfileView) -> Value {
         .map(|kind| format!("{kind:?}"))
         .collect();
     security_types.sort_unstable();
+    let non_common_shares = match profile.exclusions().non_common_shares() {
+        domain::NonCommonShareExclusion::Exclude => "excluded",
+        domain::NonCommonShareExclusion::Include => "included",
+    };
     object(vec![
         ("source", Value::String(source.to_owned())),
         (
@@ -159,6 +163,10 @@ fn render_profile(view: &ProfileView) -> Value {
         ("sector_weight_cap", ratio(&saved.sector_cap)),
         ("excluded_sectors", json!(sectors)),
         ("excluded_security_types", json!(security_types)),
+        (
+            "non_common_shares",
+            Value::String(non_common_shares.to_owned()),
+        ),
     ])
 }
 

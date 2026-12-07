@@ -30,6 +30,8 @@ pub(crate) use rule_data::benchmark_symbol;
 pub use rule_data::{RuleSources, StoredRuleSources};
 
 #[cfg(test)]
+mod lifetime_error_tests;
+#[cfg(test)]
 mod snapshot_tests;
 #[cfg(test)]
 mod tests;
@@ -1058,6 +1060,15 @@ fn next_regular_open(calendar: &domain::MarketCalendar, now: Timestamp) -> Optio
         .find(|start| *start > now)
 }
 
+async fn configured_proposal_lifetime<S: SettingsRepository>(
+    store: &S,
+) -> Result<domain::ProposalLifetime, SystemPortError> {
+    match store.risk_settings().await? {
+        Some(settings) => Ok(settings.proposal_lifetime()),
+        None => Ok(domain::ProposalLifetime::default()),
+    }
+}
+
 impl<B, S, F, C> ProductSignalPipeline<B, S, F, C>
 where
     B: BrokerRead + MarketInfo + 'static,
@@ -1126,6 +1137,9 @@ where
     async fn draft(&self, instrument: &InstrumentId) -> Option<application::DraftProposalOutcome> {
         let account = self.data.parts.accounts.current().into_iter().next()?;
         let id = proposal_id(instrument, self.clock.now())?;
+        let lifetime = configured_proposal_lifetime(self.store.as_ref())
+            .await
+            .ok()?;
         application::DraftProposal::new(
             self.store.as_ref(),
             &self.data,
@@ -1133,6 +1147,7 @@ where
             self.clock.as_ref(),
             &self.events,
         )
+        .with_lifetime(lifetime)
         .execute(instrument, &account, id)
         .await
         .ok()
@@ -1368,6 +1383,7 @@ where
             return Ok(approval_command::ports::RedraftOutcome::NoSignal);
         }
         let id = proposal_id(&instrument, now).ok_or_else(unavailable)?;
+        let lifetime = configured_proposal_lifetime(pipeline.store.as_ref()).await?;
         let outcome = application::DraftProposal::new(
             pipeline.store.as_ref(),
             &pipeline.data,
@@ -1375,6 +1391,7 @@ where
             pipeline.clock.as_ref(),
             &pipeline.events,
         )
+        .with_lifetime(lifetime)
         .execute(&instrument, &account, id)
         .await
         .map_err(port_unavailable)?;

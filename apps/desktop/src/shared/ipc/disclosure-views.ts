@@ -4,7 +4,7 @@ type DisclosureLevel = "urgent" | "high";
 
 export type ImportantDisclosureLine = {
   readonly id: EntityId;
-  readonly url: ExternalUrl;
+  readonly url: ExternalUrl | undefined;
   readonly symbol: EntityId;
   readonly name: FreeText;
   readonly title: FreeText;

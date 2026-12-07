@@ -144,7 +144,8 @@
     ".github/workflows/ci.yml#pr-app-linux-1": "github.event_name == 'pull_request'",
     ".github/workflows/ci.yml#pr-app-linux-2": "github.event_name == 'pull_request'",
     ".github/workflows/ci.yml#pr-hooks-linux-1": "github.event_name == 'pull_request'",
-    ".github/workflows/ci.yml#pr-hooks-linux-2": "github.event_name == 'pull_request'"
+    ".github/workflows/ci.yml#pr-hooks-linux-2": "github.event_name == 'pull_request'",
+    ".github/workflows/merge-gate.yml#merge-gate-macos": "needs.merge-gate-scope.outputs.heavy != 'no'"
   },
   "commands": [
     "echo '서명 검사 비활성: 기준 checkout에 harness/ci/signatures/from-base.mjs가 없다'",
@@ -2487,6 +2488,46 @@
         "cancel-in-progress": true
       },
       "jobs": {
+        "merge-gate-scope": {
+          "runs-on": "ubuntu-24.04-arm",
+          "timeout-minutes": 10,
+          "outputs": {
+            "heavy": "${{ steps.scope.outputs.heavy }}",
+            "checked": "${{ steps.checked.outputs.checked }}"
+          },
+          "steps": [
+            {
+              "name": "checkout",
+              "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+              "with": {
+                "fetch-depth": 0,
+                "persist-credentials": false
+              }
+            },
+            {
+              "name": "node",
+              "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+              "with": {
+                "node-version-file": ".node-version"
+              }
+            },
+            {
+              "name": "scope",
+              "id": "scope",
+              "run": "node harness/ci/approval-scope.mjs",
+              "env": {
+                "EVENT_NAME": "${{ github.event_name }}",
+                "REF": "${{ github.ref }}",
+                "SHA": "${{ github.sha }}"
+              }
+            },
+            {
+              "name": "checked",
+              "id": "checked",
+              "run": "node harness/ci/merge-gate-verdict.mjs checked"
+            }
+          ]
+        },
         "merge-gate-static": {
           "runs-on": "ubuntu-24.04-arm",
           "timeout-minutes": 60,
@@ -2729,6 +2770,8 @@
           ]
         },
         "merge-gate-macos": {
+          "needs": ["merge-gate-scope"],
+          "if": "needs.merge-gate-scope.outputs.heavy != 'no'",
           "runs-on": "macos-15",
           "timeout-minutes": 60,
           "permissions": {
@@ -3338,6 +3381,7 @@
         },
         "merge-gate": {
           "needs": [
+            "merge-gate-scope",
             "merge-gate-static",
             "merge-gate-test-diff",
             "merge-gate-macos",

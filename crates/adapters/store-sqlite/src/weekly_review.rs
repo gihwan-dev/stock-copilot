@@ -90,6 +90,7 @@ fn encode_finding(out: &mut Encoder, finding: &StoredWeeklyFinding) {
             out.push("excluded_type");
             out.push(encode_security_type(*kind));
         }
+        StoredWeeklyFinding::ExcludedNonCommonShare => out.push("excluded_non_common_share"),
         StoredWeeklyFinding::SectorUnassignedHoldings(count) => {
             out.push("sector_unassigned_holdings");
             out.push_u32(*count.as_u32());
@@ -119,6 +120,7 @@ fn decode_finding(input: &mut Decoder<'_>) -> rusqlite::Result<StoredWeeklyFindi
         "excluded_type" => Ok(StoredWeeklyFinding::ExcludedType(decode_security_type(
             input.next()?,
         )?)),
+        "excluded_non_common_share" => Ok(StoredWeeklyFinding::ExcludedNonCommonShare),
         "sector_unassigned_holdings" => Ok(StoredWeeklyFinding::SectorUnassignedHoldings(
             WeeklyHoldingCount::new(input.next_u32()?),
         )),

@@ -44,6 +44,9 @@ const catalog = {
   "weeklyReview.finding.excluded-type": {
     ko: "제외한 상품 유형을 보유하고 있어요" as UiText,
   },
+  "weeklyReview.finding.excluded-non-common-share": {
+    ko: "보통주 외 종목을 보유하고 있어요" as UiText,
+  },
   "weeklyReview.finding.sector-unassigned-holdings": {
     ko: "업종이 확인되지 않은 보유 종목이 있어요" as UiText,
   },

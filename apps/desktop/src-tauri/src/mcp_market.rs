@@ -11,15 +11,17 @@ use application::{
     SectorsToolView, SessionStatus, SessionToolLine, ToolReadDiagnosis, ToolReadResult,
     ValueProvenance,
 };
-use application::{BrokerCapability, CandlePriceBasis, PortErrorKind, PricedCandlesView};
+use application::{
+    BrokerCapability, CandlePriceBasis, HttpStatus, PortErrorKind, PricedCandlesView, ReadEndpoint,
+};
 use domain::{
     AdjustmentBasis, CalendarDate, Candle, CandlePeriod, CandleStatus, DisplayInstrumentName,
-    FxPair, FxRate, FxRateKind, IndicatorCode, IndicatorUnit, InvestorClass, InvestorFlow,
-    InvestorTradingRankings, KnownMarket, MarketCalendar, MarketIndicatorQuote, MarketState,
-    Nanosecond, OffsetSeconds, Price, PriceAdjustment, QuoteInstrument, RankingBasis,
-    RankingCautionFilter, RankingChange, RankingDuration, RankingKind, RankingLimit, Ratio,
-    SectorAmount, SectorRanking, SpanSeconds, StockRanking, Symbol, TimeInterval, TimeSpan,
-    Timestamp,
+    FxPair, FxRate, FxRateKind, IndicatorCandleStatus, IndicatorCode, IndicatorUnit, InvestorClass,
+    InvestorFlow, InvestorTradingRankings, KnownMarket, MarketCalendar, MarketIndicatorCandle,
+    MarketIndicatorQuote, MarketState, Nanosecond, OffsetSeconds, Price, PriceAdjustment, Quote,
+    QuoteInstrument, RankingBasis, RankingCautionFilter, RankingChange, RankingDuration,
+    RankingKind, RankingLimit, Ratio, SectorAmount, SectorRanking, ShortSelling, SpanSeconds,
+    StockRanking, SupplyRatio, Symbol, TimeInterval, TimeSpan, Timestamp,
 };
 
 use crate::broker_link::tool_instrument;
@@ -108,6 +110,37 @@ pub trait ToolMarketSource: Send + Sync {
         from: CalendarDate,
         through: CalendarDate,
     ) -> BoxFuture<'_, Result<Vec<InvestorFlow>, PortError>>;
+    fn short_selling(
+        &self,
+        _instrument: QuoteInstrument,
+        _from: CalendarDate,
+        _through: CalendarDate,
+    ) -> BoxFuture<'_, Result<Vec<ShortSelling>, PortError>> {
+        Box::pin(std::future::ready(Err(PortError::new(
+            ReadEndpoint::ShortSelling,
+            HttpStatus::Success,
+            PortErrorKind::Unsupported(BrokerCapability::ShortSelling),
+        ))))
+    }
+    fn indicator_candles(
+        &self,
+        _code: IndicatorCode,
+        _window: TimeInterval,
+        _period: CandlePeriod,
+    ) -> BoxFuture<'_, Result<Vec<MarketIndicatorCandle>, PortError>> {
+        Box::pin(std::future::ready(Err(PortError::new(
+            ReadEndpoint::IndicatorCandles,
+            HttpStatus::Success,
+            PortErrorKind::Unsupported(BrokerCapability::IndicatorCandles),
+        ))))
+    }
+    fn usd_krw_at(&self, _at: Timestamp) -> BoxFuture<'_, Result<FxRate, PortError>> {
+        Box::pin(std::future::ready(Err(PortError::new(
+            ReadEndpoint::FxRate,
+            HttpStatus::NotFound,
+            PortErrorKind::NotFound(application::MissingData::ExchangeRate),
+        ))))
+    }
 }
 
 impl<M: MarketInfo + 'static> ToolMarketSource for M {
@@ -158,6 +191,33 @@ impl<M: MarketInfo + 'static> ToolMarketSource for M {
         Box::pin(
             async move { MarketInfo::stock_investor_flow(self, &instrument, from, through).await },
         )
+    }
+
+    fn short_selling(
+        &self,
+        instrument: QuoteInstrument,
+        from: CalendarDate,
+        through: CalendarDate,
+    ) -> BoxFuture<'_, Result<Vec<ShortSelling>, PortError>> {
+        Box::pin(async move { MarketInfo::short_selling(self, &instrument, from, through).await })
+    }
+
+    fn indicator_candles(
+        &self,
+        code: IndicatorCode,
+        window: TimeInterval,
+        period: CandlePeriod,
+    ) -> BoxFuture<'_, Result<Vec<MarketIndicatorCandle>, PortError>> {
+        Box::pin(async move { MarketInfo::indicator_candles(self, code, window, period).await })
+    }
+
+    fn usd_krw_at(&self, at: Timestamp) -> BoxFuture<'_, Result<FxRate, PortError>> {
+        Box::pin(MarketInfo::fx_rate(
+            self,
+            FxPair::UsdKrw,
+            FxRateKind::Mid,
+            Some(at),
+        ))
     }
 }
 
@@ -235,7 +295,10 @@ const fn indicator_unit(unit: IndicatorUnit) -> Option<OverviewUnit> {
     }
 }
 
-fn indicator_line(quote: &MarketIndicatorQuote) -> Option<OverviewToolLine> {
+fn indicator_line(
+    quote: &MarketIndicatorQuote,
+    change_rate: Option<Ratio>,
+) -> Option<OverviewToolLine> {
     let (_code, item) = INDICATORS
         .iter()
         .find(|(code, _item)| *code == quote.code())?;
@@ -243,10 +306,195 @@ fn indicator_line(quote: &MarketIndicatorQuote) -> Option<OverviewToolLine> {
         item: *item,
         unit: indicator_unit(quote.unit())?,
         value: quote.value().as_ratio(),
-        change_rate: None,
+        change_rate,
         provenance: ValueProvenance::Official,
         collected_at: quote.observation().collected_at(),
     })
+}
+
+fn previous_indicator_close(
+    candles: &[MarketIndicatorCandle],
+    quote: &MarketIndicatorQuote,
+) -> Option<Ratio> {
+    let kst = OffsetSeconds::new(KST_OFFSET);
+    let reference = quote
+        .observation()
+        .server_at()
+        .unwrap_or_else(|| quote.observation().collected_at())
+        .date_at_offset(kst)
+        .ok()?;
+    candles
+        .iter()
+        .filter(|candle| candle.status() != IndicatorCandleStatus::InProgress)
+        .filter_map(|candle| {
+            let date = candle.observation().server_at()?.date_at_offset(kst).ok()?;
+            (date < reference).then_some((date, candle.close().as_ratio()))
+        })
+        .max_by_key(|(date, _close)| *date)
+        .map(|(_date, close)| close)
+}
+
+fn previous_candle_close(candles: &[Candle], quote: &Quote) -> Option<Ratio> {
+    let finalized: Vec<&Candle> = candles
+        .iter()
+        .filter(|candle| candle.status() == CandleStatus::Finalized)
+        .collect();
+    let offset = finalized
+        .iter()
+        .max_by_key(|candle| candle.time().date())?
+        .time()
+        .timestamp()
+        .offset_seconds();
+    let quote_time = quote.timestamp().unwrap_or_else(|| quote.collected_at());
+    let reference = match quote_time.date_at_offset(offset) {
+        Ok(date) => date,
+        Err(_) => quote_time.offset_calendar_date(),
+    };
+    finalized
+        .into_iter()
+        .filter(|candle| candle.time().date() < reference)
+        .max_by_key(|candle| candle.time().date())
+        .map(|candle| price_ratio(candle.values().close()))
+}
+
+async fn indicator_change_rate(
+    market: &dyn ToolMarketSource,
+    quote: &MarketIndicatorQuote,
+    candle_window: Option<TimeInterval>,
+    tool: MarketToolName,
+) -> Option<Ratio> {
+    let window = candle_window?;
+    match market
+        .indicator_candles(quote.code(), window, CandlePeriod::Daily)
+        .await
+    {
+        Ok(candles) => previous_indicator_close(&candles, quote)
+            .and_then(|previous| quote.value().as_ratio().relative_change_from(previous)),
+        Err(error) => {
+            let _logged = failed(tool, error);
+            None
+        }
+    }
+}
+
+async fn fx_change_rate(
+    market: &dyn ToolMarketSource,
+    rate: FxRate,
+    now: Timestamp,
+    tool: MarketToolName,
+) -> Option<Ratio> {
+    let previous_at = days(1).and_then(|span| now.checked_sub(span).ok())?;
+    match market.usd_krw_at(previous_at).await {
+        Ok(previous) => price_ratio(rate.quote_per_base())
+            .relative_change_from(price_ratio(previous.quote_per_base())),
+        Err(error) => {
+            let _logged = failed(tool, error);
+            None
+        }
+    }
+}
+
+async fn etf_change_rate(
+    quotes: &dyn ToolQuoteSource,
+    observation: &QuoteObservation,
+    candle_window: Option<TimeInterval>,
+    tool: MarketToolName,
+) -> Option<Ratio> {
+    let window = candle_window?;
+    let quote = observation.result.as_ref().ok()?;
+    let price = quote.last_price()?;
+    match quotes
+        .daily_candles(observation.instrument.clone(), window)
+        .await
+    {
+        Ok(candles) => previous_candle_close(&candles, quote)
+            .and_then(|previous| price_ratio(price).relative_change_from(previous)),
+        Err(error) => {
+            let _logged = failed(tool, error);
+            None
+        }
+    }
+}
+
+async fn overview_indicator_lines(
+    market: &dyn ToolMarketSource,
+    candle_window: Option<TimeInterval>,
+    tool: MarketToolName,
+) -> Result<Vec<OverviewToolLine>, PortError> {
+    let values = market
+        .indicator_quotes(INDICATORS.iter().map(|(code, _item)| *code).collect())
+        .await?;
+    let mut lines = Vec::new();
+    for quote in &values {
+        let change_rate = indicator_change_rate(market, quote, candle_window, tool).await;
+        lines.extend(indicator_line(quote, change_rate));
+    }
+    Ok(lines)
+}
+
+async fn overview_etf_lines(
+    quotes: &dyn ToolQuoteSource,
+    candle_window: Option<TimeInterval>,
+    tool: MarketToolName,
+) -> Result<Vec<OverviewToolLine>, PortError> {
+    let proxies = ETF_PROXIES
+        .iter()
+        .filter_map(|(symbol, _item)| {
+            let code = Symbol::try_new(symbol).ok()?;
+            tool_instrument(&code, KnownMarket::Us)
+        })
+        .collect();
+    let observations = quotes.quotes(proxies).await?;
+    let mut lines = Vec::new();
+    for observation in &observations {
+        let change_rate = etf_change_rate(quotes, observation, candle_window, tool).await;
+        lines.extend(etf_line(observation, change_rate));
+    }
+    Ok(lines)
+}
+
+async fn daily_close_map(
+    quotes: &dyn ToolQuoteSource,
+    instrument: QuoteInstrument,
+    window: TimeInterval,
+    tool: MarketToolName,
+) -> BTreeMap<CalendarDate, Price> {
+    match quotes.daily_candles(instrument, window).await {
+        Ok(candles) => candles
+            .iter()
+            .map(|candle| (candle.time().date(), candle.values().close()))
+            .collect(),
+        Err(error) => {
+            let _logged = failed(tool, error);
+            BTreeMap::new()
+        }
+    }
+}
+
+async fn short_selling_map(
+    source: &dyn ToolMarketSource,
+    instrument: QuoteInstrument,
+    from: CalendarDate,
+    through: CalendarDate,
+    tool: MarketToolName,
+) -> BTreeMap<CalendarDate, Ratio> {
+    match source.short_selling(instrument, from, through).await {
+        Ok(rows) => rows
+            .iter()
+            .filter_map(|row| Some((row.context().date(), short_selling_ratio(row)?)))
+            .collect(),
+        Err(error) => {
+            let _logged = failed(tool, error);
+            BTreeMap::new()
+        }
+    }
+}
+
+fn short_selling_ratio(row: &ShortSelling) -> Option<Ratio> {
+    match row.amount_rate() {
+        SupplyRatio::Reported(rate) => Some(rate.as_ratio()),
+        SupplyRatio::MissingDenominator => None,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,18 +531,21 @@ fn price_ratio(price: Price) -> Ratio {
     Ratio::of_amount(price.as_money().amount())
 }
 
-fn fx_line(rate: FxRate, collected_at: Timestamp) -> OverviewToolLine {
+fn fx_line(rate: FxRate, change_rate: Option<Ratio>, collected_at: Timestamp) -> OverviewToolLine {
     OverviewToolLine {
         item: OverviewItem::UsdKrw,
         unit: OverviewUnit::KrwPerUsd,
         value: price_ratio(rate.quote_per_base()),
-        change_rate: None,
+        change_rate,
         provenance: ValueProvenance::Official,
         collected_at,
     }
 }
 
-fn etf_line(observation: &QuoteObservation) -> Option<OverviewToolLine> {
+fn etf_line(
+    observation: &QuoteObservation,
+    change_rate: Option<Ratio>,
+) -> Option<OverviewToolLine> {
     let quote = observation.result.as_ref().ok()?;
     let (_symbol, item) = ETF_PROXIES
         .iter()
@@ -303,7 +554,7 @@ fn etf_line(observation: &QuoteObservation) -> Option<OverviewToolLine> {
         item: *item,
         unit: OverviewUnit::UsdPrice,
         value: price_ratio(quote.last_price()?),
-        change_rate: None,
+        change_rate,
         provenance: ValueProvenance::Approximate,
         collected_at: quote.collected_at(),
     })
@@ -424,18 +675,36 @@ impl BrokerMarketTools {
             return Ok(None);
         };
         let observations = source
-            .quotes(vec![instrument])
+            .quotes(vec![instrument.clone()])
             .await
             .map_err(|error| failed(tool, error))?;
         let Some(observation) = observations.into_iter().next() else {
             return Ok(None);
         };
         let quote = observation.result.map_err(|error| failed(tool, error))?;
-        Ok(quote.last_price().map(|price| QuoteToolView {
+        let Some(price) = quote.last_price() else {
+            return Ok(None);
+        };
+        let change_rate = match self
+            .clock
+            .as_ref()
+            .and_then(|clock| lookback(clock.now(), HOLIDAY_MARGIN_DAYS))
+        {
+            Some(window) => match source.daily_candles(instrument, window).await {
+                Ok(candles) => previous_candle_close(&candles, &quote)
+                    .and_then(|previous| price_ratio(price).relative_change_from(previous)),
+                Err(error) => {
+                    let _logged = failed(tool, error);
+                    None
+                }
+            },
+            None => None,
+        };
+        Ok(Some(QuoteToolView {
             symbol: symbol.clone(),
             market,
             price: price.as_money(),
-            change_rate: None,
+            change_rate,
             collected_at: quote.collected_at(),
         }))
     }
@@ -518,36 +787,31 @@ impl BrokerMarketTools {
             let mapped = failed(tool, error);
             first_error.get_or_insert(mapped);
         };
-        match market
-            .indicator_quotes(INDICATORS.iter().map(|(code, _item)| *code).collect())
-            .await
-        {
-            Ok(values) => lines.extend(values.iter().filter_map(indicator_line)),
+        let now = clock.now();
+        let candle_window = lookback(now, HOLIDAY_MARGIN_DAYS);
+        match overview_indicator_lines(market.as_ref(), candle_window, tool).await {
+            Ok(found) => lines.extend(found),
             Err(error) => note(error),
         }
         match market.usd_krw().await {
-            Ok(rate) => lines.push(fx_line(rate, clock.now())),
+            Ok(rate) => {
+                let change_rate = fx_change_rate(market.as_ref(), rate, now, tool).await;
+                lines.push(fx_line(rate, change_rate, clock.now()));
+            }
             Err(error) => note(error),
         }
-        let proxies = ETF_PROXIES
-            .iter()
-            .filter_map(|(symbol, _item)| {
-                let code = Symbol::try_new(symbol).ok()?;
-                tool_instrument(&code, KnownMarket::Us)
-            })
-            .collect();
-        match quotes.quotes(proxies).await {
-            Ok(observations) => lines.extend(observations.iter().filter_map(etf_line)),
+        match overview_etf_lines(quotes.as_ref(), candle_window, tool).await {
+            Ok(found) => lines.extend(found),
             Err(error) => note(error),
         }
         for known in [KnownMarket::Kr, KnownMarket::Us] {
             match market.calendar(known).await {
                 Ok(calendar) => {
-                    let now = clock.now();
+                    let observed_at = clock.now();
                     sessions.push(SessionToolLine {
                         market: known,
-                        status: session_status(&calendar, now),
-                        collected_at: now,
+                        status: session_status(&calendar, observed_at),
+                        collected_at: observed_at,
                     });
                 }
                 Err(error) => note(error),
@@ -718,17 +982,8 @@ impl BrokerMarketTools {
             .stock_investor_flow(instrument.clone(), from, through)
             .await
             .map_err(|error| failed(tool, error))?;
-        let closes: BTreeMap<CalendarDate, Price> =
-            match quotes.daily_candles(instrument, window).await {
-                Ok(candles) => candles
-                    .iter()
-                    .map(|candle| (candle.time().date(), candle.values().close()))
-                    .collect(),
-                Err(error) => {
-                    let _logged = failed(tool, error);
-                    BTreeMap::new()
-                }
-            };
+        let closes = daily_close_map(quotes.as_ref(), instrument.clone(), window, tool).await;
+        let shorts = short_selling_map(source.as_ref(), instrument, from, through, tool).await;
         let lines = flows
             .iter()
             .filter_map(|flow| {
@@ -738,7 +993,7 @@ impl BrokerMarketTools {
                     foreign_net: net_of(flow, InvestorClass::Foreigner, close),
                     institution_net: net_of(flow, InvestorClass::Institution, close),
                     individual_net: net_of(flow, InvestorClass::Individual, close),
-                    short_selling_ratio: None,
+                    short_selling_ratio: shorts.get(&flow.date()).copied(),
                 })
             })
             .collect();

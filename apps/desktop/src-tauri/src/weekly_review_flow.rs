@@ -173,6 +173,7 @@ fn describe_finding(finding: &PolicyViolation) -> String {
             format!("제외 업종 보유: {}", sector.as_str())
         }
         StoredWeeklyFinding::ExcludedType(kind) => format!("제외 유형 보유: {kind:?}"),
+        StoredWeeklyFinding::ExcludedNonCommonShare => String::from("보통주 외 종목 보유"),
         StoredWeeklyFinding::SectorUnassignedHoldings(count) => {
             format!("업종 미분류 보유 종목 {}건", count.as_u32())
         }

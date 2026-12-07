@@ -290,6 +290,7 @@ pub struct HistoricalSecurityType {
     pub market: Market,
     pub symbol: Symbol,
     pub security_type: crate::ExcludedSecurityType,
+    pub common_share: Option<crate::CommonShare>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -328,6 +329,7 @@ impl HistoricalClassifications {
                     market: identity.market().clone(),
                     symbol: identity.symbol().clone(),
                     security_type: *security_type,
+                    common_share: security.common_share(identity),
                 })
                 .collect(),
         }
@@ -361,15 +363,23 @@ impl HistoricalClassifications {
             }
         }
         let mut security = std::collections::BTreeMap::new();
+        let mut common_shares = std::collections::BTreeMap::new();
         for entry in &self.security {
             let identity = historical_identity(&entry.market, &entry.symbol)?;
-            if security.insert(identity, entry.security_type).is_some() {
+            if security
+                .insert(identity.clone(), entry.security_type)
+                .is_some()
+            {
                 return Err(HistoricalClassificationError::DuplicateInstrument);
+            }
+            if let Some(share) = entry.common_share {
+                common_shares.insert(identity, share);
             }
         }
         Ok((
             crate::SectorAssignments(sectors, details),
-            crate::PolicySecurityFacts::from_master_lookup_results(security),
+            crate::PolicySecurityFacts::from_master_lookup_results(security)
+                .with_common_shares(common_shares),
         ))
     }
 }
