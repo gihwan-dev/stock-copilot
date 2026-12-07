@@ -37,15 +37,16 @@ ADR 0202는 `agy` 1.5.21 실측 당시 분석 실행에 앱 MCP 서버를 안전
    - `verify_isolation(RunKind::Analysis)`와 `verify_with_mcp`는 `ANALYSIS_SETTINGS`로 `init`을 검증한다. 비연결 `run(Analysis)`·`resume`·연결 `run_with_mcp(Collection)`은 계속 거부한다.
 4. **분석 실시간 스트리밍과 사후 격리 판정**
    - 분석 실행은 `init` 통과 즉시 `AiEvent::IsolationChecked(IsolationCheck::Passed)`를 방출한다.
-   - `call_mcp_tool` 중 `ServerName == "stock_stock"`이고 허용 분석 도구(`analysis_tools` 및 `check_analysis_tool`)에 속하는 호출만 `AiEvent::ToolCall { server: "stock", tool: <ToolName>, ... }` (`Running -> Succeeded / Failed`)로 변환한다. 비정상 종료 시 열린 도구는 `ToolStatus::Failed`로 마감한다.
+   - `call_mcp_tool` 중 `ServerName == "stock_stock"`이고 명시적으로 등록된 허용 분석 도구(`analysis_tools` 비어 있으면 닫힌 실패 + `check_analysis_tool`)에 속하는 호출만 `AiEvent::ToolCall { server: "stock", tool: <ToolName>, ... }` (`Running -> Succeeded / Failed`)로 변환한다. `step_index`가 누락된 이벤트도 `(server, tool)`의 마지막 미종결 호출과 매칭하고, 비정상 종료 시 열린 도구는 `ToolStatus::Failed`로 마감한다.
    - 분석 실행에서 내장 `search_web`·`read_url_content`는 호출되더라도 무시해 `SendChatMessage`가 `WebSearch` 이벤트로 중단되지 않게 한다.
    - 외래 MCP 서버(`ServerName != "stock_stock"`), 허용 밖 도구 이름, 로컬 금지 도구(`run_command` 등), 하위 에이전트 단계가 `DONE`으로 완료되면 즉시 프로세스 그룹을 KILL하고 열린 도구를 실패 마감한 뒤 `IsolationChecked(Rejected(Tools))`를 방출하고 실패로 닫는다. `request-review`에 막혀 `ERROR`로 끝난 시도는 허용한다.
-   - `agent_response` `ACTIVE`의 `text_delta`를 실시간 방출하고, `text_delta`가 이미 나갔다면 마지막 `result.response`를 중복 방출하지 않는다. `text_delta`가 없던 짧은·모의 응답일 때만 `result.response`를 방출한다.
+   - `agent_response` `ACTIVE`의 `text_delta`를 실시간 방출하고, `text_delta`가 이미 나갔다면 마지막 `result.response`를 중복 방출하지 않는다. `text_delta`가 없던 짧은·모의 응답일 때만 `result.response`를 방출한다. `result` 이벤트 없이 EOF가 오면 부분 `text_delta`가 있더라도 미완결 실패로 닫고, 허용된 `stock_stock` 도구 호출이 정상 완료된 뒤 `status: "SUCCESS"` 빈 `response`로 끝나는 도구 전용 턴은 정상 종료로 허용한다.
    - 수집 실행(`RunKind::Collection`)은 기존 버퍼링 판정 경로와 `COLLECTION_SETTINGS`를 그대로 유지한다.
 5. **강도 인자와 브리핑 `ReplyShape` 보존**
    - `effort_arg`는 `Default`일 때 `--effort`를 생략하고, `gemini-4-carbon`의 `XHigh | Max`는 `"high"`로 클램프하며, 그 외 모델은 `low`/`medium`/`high`/`xhigh`로 전달한다.
    - `task_models::tuned()`는 `.with_reply_shape(spec.reply_shape())`를 유지해 구조화 브리핑(`ReplyShape::BriefingDigest`)이 사용자 모델 선택 시 유실되지 않게 한다.
 6. **전 작업 사전 점검 확장**
+   - `WebModelGate`는 `CollectionOnly` 래퍼를 제거해 `RunKind::Analysis`(`ANALYSIS_SETTINGS`)와 `RunKind::Collection`(`COLLECTION_SETTINGS`) 격리 프로브를 모두 검증한다(`CHECK_LIMIT = 78초`, `WEB_MODEL_WAIT_LIMIT = 82초`). `RoutedAi::verify_with_mcp`도 분석 작업에 Antigravity가 지정돼 있으면 `verify_isolation(RunKind::Analysis)`를 함께 확인한다.
    - `RoutedAi::check_web_model_at_start`는 수집뿐 아니라 어느 작업이든 Antigravity가 선택돼 있으면 사전 점검을 시작한다.
    - `RoutedAi::run_with_mcp`·`resume_with_mcp`도 Antigravity 경로에서 `WebModelGate`를 거쳐 점검 실패·재시도 상태를 일관되게 반영한다.
    - `AiSettingsIpcState::choose_task_model`은 수집 작업이거나 Antigravity 모델을 새로 고르거나 해제할 때 `WebModelBoard`를 초기화하고 `SelfCheckChanged`를 낸다.

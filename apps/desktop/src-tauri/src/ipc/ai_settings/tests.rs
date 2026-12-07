@@ -181,7 +181,7 @@ fn antigravity_models_are_saved_for_every_task_without_refusal() {
     }
 }
 
-fn stored_with_gemini_on_chat() -> AiPreferences {
+fn stored_with_a_web_only_model_on_chat() -> AiPreferences {
     AiPreferences::restore(
         &[application::AiTaskPreference {
             task: application::AiTask::Chat,
@@ -196,7 +196,7 @@ fn stored_with_gemini_on_chat() -> AiPreferences {
 #[test]
 fn a_stored_gemini_chat_choice_is_kept_without_notice_or_rewrite() {
     let repository = Arc::new(MemoryPreferences::default());
-    *repository.0.write().expect("잠금") = Some(stored_with_gemini_on_chat());
+    *repository.0.write().expect("잠금") = Some(stored_with_a_web_only_model_on_chat());
     let ai = AiSettingsIpcState::new(
         Arc::clone(&repository),
         Arc::new(EventBus::default()),
@@ -366,7 +366,7 @@ fn saving_the_collection_or_antigravity_model_clears_a_blocked_web_model_check_a
 fn leaving_an_antigravity_analysis_model_also_clears_a_blocked_web_model_check() {
     use crate::ai_runtime::{WebModelBoard, WebModelCheck};
     let repository = Arc::new(MemoryPreferences::default());
-    *repository.0.write().expect("잠금") = Some(stored_with_gemini_on_chat());
+    *repository.0.write().expect("잠금") = Some(stored_with_a_web_only_model_on_chat());
     let board = WebModelBoard::from(WebModelCheck::Blocked);
     let ai = AiSettingsIpcState::new(
         repository,
@@ -405,13 +405,13 @@ fn a_failed_antigravity_or_collection_model_save_keeps_the_blocked_web_model_che
     }
 }
 
-struct ReadOnlyStoredGemini(std::sync::atomic::AtomicUsize);
+struct MovedButLocked(std::sync::atomic::AtomicUsize);
 
-impl AiPreferencesRepository for ReadOnlyStoredGemini {
+impl AiPreferencesRepository for MovedButLocked {
     fn load_ai_preferences(
         &self,
     ) -> impl Future<Output = Result<Option<AiPreferences>, SystemPortError>> + Send {
-        std::future::ready(Ok(Some(stored_with_gemini_on_chat())))
+        std::future::ready(Ok(Some(stored_with_a_web_only_model_on_chat())))
     }
 
     fn store_ai_preferences(
@@ -428,7 +428,7 @@ impl AiPreferencesRepository for ReadOnlyStoredGemini {
 
 #[test]
 fn reading_a_stored_gemini_chat_choice_never_triggers_a_rewrite() {
-    let repository = Arc::new(ReadOnlyStoredGemini(std::sync::atomic::AtomicUsize::new(0)));
+    let repository = Arc::new(MovedButLocked(std::sync::atomic::AtomicUsize::new(0)));
     let ai = AiSettingsIpcState::new(
         Arc::clone(&repository),
         Arc::new(EventBus::default()),

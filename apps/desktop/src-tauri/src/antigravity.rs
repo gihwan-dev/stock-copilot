@@ -40,10 +40,11 @@ const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 const VERSION_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 const VERSION_STEP: std::time::Duration = VERSION_LIMIT.saturating_add(STOP_GRACE);
+const PROBE_STEP: std::time::Duration = PROBE_LIMIT.saturating_add(STOP_GRACE);
 pub const CHECK_LIMIT: std::time::Duration = VERSION_STEP
     .saturating_add(VERSION_STEP)
-    .saturating_add(PROBE_LIMIT)
-    .saturating_add(STOP_GRACE);
+    .saturating_add(PROBE_STEP)
+    .saturating_add(PROBE_STEP);
 
 static WORKSPACE_SEQUENCE: AtomicU64 = AtomicU64::new(1_u64);
 
@@ -352,6 +353,9 @@ impl AntigravityProvider {
         };
         let (bridge_path, mcp_token) = match &link {
             Some(attached) => {
+                if self.config.analysis_tools.is_empty() {
+                    return Err(unavailable());
+                }
                 let bridge = self
                     .config
                     .bridge
@@ -872,6 +876,18 @@ enum ResultSeen {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolSucceeded {
+    No,
+    Yes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum OpenToolKey {
+    Indexed(i64),
+    Unindexed(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SendStatus {
     Sent,
     Closed,
@@ -896,8 +912,9 @@ struct AnalysisStreamState {
     init: InitSeen,
     text: TextStreamed,
     result: ResultSeen,
-    open_tools: BTreeMap<i64, OpenTool>,
-    synthetic_index: i64,
+    tool_succeeded: ToolSucceeded,
+    open_tools: BTreeMap<OpenToolKey, OpenTool>,
+    unindexed_sequence: u64,
 }
 
 impl AnalysisStreamState {
@@ -906,15 +923,34 @@ impl AnalysisStreamState {
             init: InitSeen::No,
             text: TextStreamed::No,
             result: ResultSeen::No,
+            tool_succeeded: ToolSucceeded::No,
             open_tools: BTreeMap::new(),
-            synthetic_index: -1_i64,
+            unindexed_sequence: 1_u64,
         }
     }
 
-    fn next_synthetic_index(&mut self) -> i64 {
-        let current = self.synthetic_index;
-        self.synthetic_index = self.synthetic_index.saturating_sub(1_i64);
-        current
+    fn next_unindexed_key(&mut self) -> OpenToolKey {
+        let current = self.unindexed_sequence;
+        self.unindexed_sequence = self.unindexed_sequence.saturating_add(1_u64);
+        OpenToolKey::Unindexed(current)
+    }
+
+    fn take_open_tool(&mut self, step_index: Option<i64>, name: Option<&str>) -> Option<OpenTool> {
+        if let Some(index) = step_index {
+            return self.open_tools.remove(&OpenToolKey::Indexed(index));
+        }
+        let matched = self
+            .open_tools
+            .iter()
+            .rev()
+            .find(|(key, open)| match key {
+                OpenToolKey::Indexed(_) => false,
+                OpenToolKey::Unindexed(_) => {
+                    name.is_none_or(|expected| open.tool.as_untrusted_str() == expected)
+                }
+            })
+            .map(|(key, _open)| *key)?;
+        self.open_tools.remove(&matched)
     }
 }
 
@@ -1025,7 +1061,7 @@ fn finish_analysis_eof(
         let _failed = tx.send(ReaderMessage::Failed(unavailable()));
         return;
     }
-    if state.result == ResultSeen::No && state.text == TextStreamed::No {
+    if state.result == ResultSeen::No {
         let _failed = tx.send(ReaderMessage::Failed(invalid()));
         return;
     }
@@ -1033,7 +1069,7 @@ fn finish_analysis_eof(
 }
 
 fn close_open_tools(
-    open_tools: &mut BTreeMap<i64, OpenTool>,
+    open_tools: &mut BTreeMap<OpenToolKey, OpenTool>,
     tx: &mpsc::SyncSender<ReaderMessage>,
 ) {
     while let Some((_index, open)) = open_tools.pop_first() {
@@ -1146,18 +1182,15 @@ fn handle_analysis_tool_step(
 ) -> Option<AnalysisLoopExit> {
     let tool_state = step.get("state").and_then(Value::as_str);
     let tool_name = step.get("tool_name").and_then(Value::as_str);
-    let step_key = step
-        .get("step_index")
-        .and_then(Value::as_i64)
-        .unwrap_or_else(|| state.next_synthetic_index());
+    let step_index = step.get("step_index").and_then(Value::as_i64);
     match (tool_name, tool_state) {
         (Some("call_mcp_tool"), Some("ACTIVE")) => {
-            handle_mcp_active(step, step_key, allowed_tools, state, tx)
+            handle_mcp_active(step, step_index, allowed_tools, state, tx)
         }
         (Some("call_mcp_tool"), Some("DONE")) => {
-            handle_mcp_done(step, step_key, allowed_tools, state, tx)
+            handle_mcp_done(step, step_index, allowed_tools, state, tx)
         }
-        (Some("call_mcp_tool"), Some("ERROR")) => handle_mcp_error(step, step_key, state, tx),
+        (Some("call_mcp_tool"), Some("ERROR")) => handle_mcp_error(step, step_index, state, tx),
         (Some(name), Some("DONE")) if COLLECTION_TOOLS.contains(&name) => None,
         (_, Some("DONE")) => Some(AnalysisLoopExit::Rejected(IsolationFailure::Tools)),
         (_, Some(_) | None) => None,
@@ -1166,19 +1199,26 @@ fn handle_analysis_tool_step(
 
 fn handle_mcp_active(
     step: &Value,
-    step_key: i64,
+    step_index: Option<i64>,
     allowed_tools: &BTreeSet<String>,
     state: &mut AnalysisStreamState,
     tx: &mpsc::SyncSender<ReaderMessage>,
 ) -> Option<AnalysisLoopExit> {
     let (server, mcp_tool, args) = extract_mcp_call(step);
     let name = mcp_tool?;
-    if server != Some(ANALYSIS_PLUGIN_SERVER)
-        || !is_allowed_analysis_tool(name, allowed_tools)
-        || state.open_tools.contains_key(&step_key)
-    {
+    if server != Some(ANALYSIS_PLUGIN_SERVER) || !is_allowed_analysis_tool(name, allowed_tools) {
         return None;
     }
+    let key = match step_index {
+        Some(index) => {
+            let indexed = OpenToolKey::Indexed(index);
+            if state.open_tools.contains_key(&indexed) {
+                return None;
+            }
+            indexed
+        }
+        None => state.next_unindexed_key(),
+    };
     let open = OpenTool {
         server: bounded_untrusted(ANALYSIS_MCP_SERVER),
         tool: bounded_untrusted(name),
@@ -1197,13 +1237,13 @@ fn handle_mcp_active(
     {
         return Some(AnalysisLoopExit::ChannelClosed);
     }
-    let _inserted = state.open_tools.insert(step_key, open);
+    let _inserted = state.open_tools.insert(key, open);
     None
 }
 
 fn handle_mcp_done(
     step: &Value,
-    step_key: i64,
+    step_index: Option<i64>,
     allowed_tools: &BTreeSet<String>,
     state: &mut AnalysisStreamState,
     tx: &mpsc::SyncSender<ReaderMessage>,
@@ -1216,13 +1256,13 @@ fn handle_mcp_done(
         return Some(AnalysisLoopExit::Rejected(IsolationFailure::Tools));
     }
     let open = state
-        .open_tools
-        .remove(&step_key)
+        .take_open_tool(step_index, Some(name))
         .unwrap_or_else(|| OpenTool {
             server: bounded_untrusted(ANALYSIS_MCP_SERVER),
             tool: bounded_untrusted(name),
             args: bounded_untrusted(&args),
         });
+    state.tool_succeeded = ToolSucceeded::Yes;
     let output = extract_tool_output(step);
     if send_event(
         AiEvent::ToolCall {
@@ -1242,11 +1282,12 @@ fn handle_mcp_done(
 
 fn handle_mcp_error(
     step: &Value,
-    step_key: i64,
+    step_index: Option<i64>,
     state: &mut AnalysisStreamState,
     tx: &mpsc::SyncSender<ReaderMessage>,
 ) -> Option<AnalysisLoopExit> {
-    let open = state.open_tools.remove(&step_key)?;
+    let (_server, mcp_tool, _args) = extract_mcp_call(step);
+    let open = state.take_open_tool(step_index, mcp_tool)?;
     let error_text = extract_tool_error(step);
     match send_event(
         AiEvent::ToolCall {
@@ -1282,7 +1323,10 @@ fn handle_analysis_result(
         return None;
     }
     let Some(answer) = result_text(event) else {
-        return Some(AnalysisLoopExit::Broken);
+        return match state.tool_succeeded {
+            ToolSucceeded::Yes => None,
+            ToolSucceeded::No => Some(AnalysisLoopExit::Broken),
+        };
     };
     state.text = TextStreamed::Yes;
     match emit_text_chunks(&answer, tx) {
@@ -1292,8 +1336,7 @@ fn handle_analysis_result(
 }
 
 fn is_allowed_analysis_tool(name: &str, allowed: &BTreeSet<String>) -> bool {
-    let allowed_by_catalog = allowed.is_empty() || allowed.contains(name);
-    allowed_by_catalog
+    allowed.contains(name)
         && UntrustedText::try_new(name)
             .is_ok_and(|text| check_analysis_tool(&text) == AnalysisToolAllowance::Allowed)
 }

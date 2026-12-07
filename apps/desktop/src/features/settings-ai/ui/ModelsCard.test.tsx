@@ -8,7 +8,7 @@ import {
 } from "../../../shared/ipc";
 import { aiText } from "../messages";
 import type { AiChange } from "../model";
-import { applyModelChoice, inputOf, modelChoices, pickModel } from "./choices";
+import { applyModelChoice, inputOf, modelChoices } from "./choices";
 import { ModelsCard } from "./ModelsCard";
 
 const allTasks: readonly AiTaskSetting[] = [
@@ -80,7 +80,6 @@ test("every task row offers all eight models and saves all three Gemini choices"
     geminiModels.forEach((model) => {
       const value = inputOf(model);
       expect.assert(value !== undefined);
-      expect(pickModel(value)).toBe(model);
       applyModelChoice(row, value, save);
       expect(save).toHaveBeenCalledWith({
         kind: "task",

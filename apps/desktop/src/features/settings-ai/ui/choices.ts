@@ -36,7 +36,7 @@ export const budgetChoices: readonly Choice[] = budgetPercents.flatMap(
   (percent) => choice(percent, aiText(`ai.budget.${percent}`, "ko")),
 );
 
-export const pickModel = (value: InputValue): AiModel | undefined =>
+const pickModel = (value: InputValue): AiModel | undefined =>
   aiModels.find((model) => model === value);
 
 export const pickEffort = (value: InputValue): AiEffort | undefined =>

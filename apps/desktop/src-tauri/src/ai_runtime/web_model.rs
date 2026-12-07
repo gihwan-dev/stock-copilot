@@ -1,9 +1,8 @@
 use application::{
-    AiProvider, AiRunId, AiUsage, ChatHistory, CliVersion, CliVersionGateOutcome, CliVersionSource,
-    EnsureVerifiedCliVersion, EventBus, InformationError, IsolationCheck, RunKind, RunSpec,
-    SystemFailure, SystemPort, SystemPortError, VerifiedCliVersions, WriteCompleted,
+    AiProvider, AiRunId, CliVersion, CliVersionGateOutcome, CliVersionSource,
+    EnsureVerifiedCliVersion, EventBus, SystemFailure, SystemPort, SystemPortError,
+    VerifiedCliVersions, WriteCompleted,
 };
-use domain::UntrustedText;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::{Arc, RwLock, mpsc};
@@ -207,40 +206,6 @@ impl VerifiedCliVersions for VerifiedThisLaunch {
             }
             Err(_poisoned) => Err(ledger_broken()),
         })
-    }
-}
-
-struct CollectionOnly<'a, A>(&'a A);
-
-impl<A: AiProvider> AiProvider for CollectionOnly<'_, A> {
-    type Stream = A::Stream;
-
-    async fn run(&self, spec: RunSpec) -> Result<Self::Stream, InformationError> {
-        self.0.run(spec).await
-    }
-
-    async fn resume(
-        &self,
-        spec: RunSpec,
-        history: ChatHistory,
-        message: UntrustedText,
-    ) -> Result<Self::Stream, InformationError> {
-        self.0.resume(spec, history, message).await
-    }
-
-    async fn usage(&self) -> Result<AiUsage, InformationError> {
-        self.0.usage().await
-    }
-
-    async fn interrupt(&self, run: &AiRunId) -> Result<(), InformationError> {
-        self.0.interrupt(run).await
-    }
-
-    async fn verify_isolation(&self, kind: RunKind) -> Result<IsolationCheck, InformationError> {
-        match kind {
-            RunKind::Analysis => Ok(IsolationCheck::Passed),
-            RunKind::Collection => self.0.verify_isolation(kind).await,
-        }
     }
 }
 
@@ -453,7 +418,7 @@ impl<A: AiProvider + CliVersionSource + 'static> WebModelGate<A> {
 
     async fn judge(&self) -> WebModelCheck {
         let report = EnsureVerifiedCliVersion {
-            provider: &CollectionOnly(self.cli.as_ref()),
+            provider: self.cli.as_ref(),
             source: self.cli.as_ref(),
             ledger: self.verified.as_ref(),
             events: self.events.as_ref(),

@@ -903,7 +903,13 @@ impl<
     }
 
     async fn verify_with_mcp(&self, link: McpRunLink) -> Result<IsolationCheck, InformationError> {
-        self.claude.verify_with_mcp(link).await
+        match self.claude.verify_with_mcp(link).await? {
+            IsolationCheck::Passed => match self.antigravity_use(RunKind::Analysis).await {
+                ProviderUse::Serving => self.antigravity.verify_isolation(RunKind::Analysis).await,
+                ProviderUse::Idle => Ok(IsolationCheck::Passed),
+            },
+            IsolationCheck::Rejected(failure) => Ok(IsolationCheck::Rejected(failure)),
+        }
     }
 }
 
