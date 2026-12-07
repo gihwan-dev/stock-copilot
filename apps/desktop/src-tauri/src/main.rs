@@ -7307,3 +7307,215 @@ mod price_move_assembly_tests {
         let _cleaned = std::fs::remove_dir_all(&folder);
     }
 }
+
+#[cfg(test)]
+mod wake_trigger_retry_tests {
+    use application::{
+        Clock, CollectedEntry, EventBusBuilder, EventSubscriber, LinkedArrival, Notification,
+        PublicationTime, SecretValue, SubscriberFailure, WakeTriggerOutcome,
+    };
+    use domain::{
+        Disclosure, DomainEvent, DomainEventKind, InstrumentId, KindReceiptNo, Nanosecond,
+        NormalizedUrl, OffsetSeconds, ReceiptNo, Timestamp, UnixSeconds, UntrustedText,
+    };
+    use src_tauri::platform::notifier::{NotificationDispatch, NotificationEventSubscriber};
+    use src_tauri::wake_triggers::{StoredTriggerUrgency, TriggerInputs, WakeTriggerHub};
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, RwLock};
+    use store_sqlite::{SharedDatabase, SqliteRepositories};
+
+    struct FixedClock;
+
+    impl Clock for FixedClock {
+        fn now(&self) -> Timestamp {
+            Timestamp::from_parts(
+                UnixSeconds::new(1_796_817_600),
+                Nanosecond::new(0),
+                OffsetSeconds::new(32_400),
+            )
+            .expect("시각")
+        }
+    }
+
+    fn samsung() -> InstrumentId {
+        InstrumentId::try_new("005930").expect("종목")
+    }
+
+    fn disclosure(raw: &str, title: &str) -> LinkedArrival {
+        LinkedArrival {
+            entry: CollectedEntry::Disclosure(Disclosure::new(
+                ReceiptNo::Kind(KindReceiptNo::try_new(raw).expect("접수")),
+                NormalizedUrl::try_new(&format!("https://kind.krx.co.kr/r/{raw}")).expect("주소"),
+                UntrustedText::try_new(title).expect("제목"),
+                None,
+            )),
+            published_at: PublicationTime::NotProvided,
+            collected_at: FixedClock.now(),
+            instruments: vec![samsung()],
+        }
+    }
+
+    #[derive(Default)]
+    struct Seen {
+        notices: RwLock<Vec<Notification>>,
+        events: RwLock<Vec<DomainEvent>>,
+    }
+
+    struct Notices(Arc<Seen>);
+
+    impl NotificationDispatch for Notices {
+        fn dispatch(&self, notification: Notification) -> Result<(), SubscriberFailure> {
+            self.0
+                .notices
+                .write()
+                .map_err(|_poison| SubscriberFailure::Unavailable)?
+                .push(notification);
+            Ok(())
+        }
+    }
+
+    struct Events(Arc<Seen>);
+
+    impl EventSubscriber for Events {
+        fn on_event(&self, event: &DomainEvent) -> Result<(), SubscriberFailure> {
+            self.0
+                .events
+                .write()
+                .map_err(|_poison| SubscriberFailure::Unavailable)?
+                .push(event.clone());
+            Ok(())
+        }
+    }
+
+    struct Store {
+        shared: SharedDatabase,
+        repositories: Arc<SqliteRepositories>,
+        events: application::EventBus,
+        seen: Arc<Seen>,
+        directory: std::path::PathBuf,
+    }
+
+    impl Store {
+        fn new(name: &str) -> Self {
+            let directory = std::path::PathBuf::from("../../../target/wake-retry")
+                .join(format!("{name}-{}", std::process::id()));
+            let _stale = std::fs::remove_dir_all(&directory);
+            let shared = SharedDatabase::new();
+            let repositories = Arc::new(SqliteRepositories::new(shared.clone()));
+            let seen = Arc::new(Seen::default());
+            let mut builder = EventBusBuilder::default();
+            let _notifier = builder.subscribe(
+                NotificationEventSubscriber::<Notices, StoredTriggerUrgency>::subscribed_kinds(),
+                NotificationEventSubscriber::new(
+                    Notices(Arc::clone(&seen)),
+                    StoredTriggerUrgency::new(Arc::clone(&repositories)),
+                ),
+            );
+            let _watch = builder.subscribe(
+                BTreeSet::from([DomainEventKind::DisclosureTriggerRecorded]),
+                Events(Arc::clone(&seen)),
+            );
+            Self {
+                shared,
+                repositories,
+                events: builder.build(),
+                seen,
+                directory,
+            }
+        }
+
+        async fn open(&self) {
+            let path = store_sqlite::DatabasePath::new(self.directory.join("store.db"));
+            src_tauri::database::prepare_directory(&path).expect("폴더");
+            let database =
+                store_sqlite::Database::open(&path, &SecretValue::new(vec![83; 32]), &FixedClock)
+                    .expect("열기");
+            assert!(self.shared.install(database).await.is_none());
+        }
+
+        async fn round(
+            &self,
+            hub: &WakeTriggerHub,
+            arrivals: &[LinkedArrival],
+        ) -> Option<Vec<WakeTriggerOutcome>> {
+            let inputs = TriggerInputs {
+                repositories: self.repositories.as_ref(),
+                clock: &FixedClock,
+                events: &self.events,
+            };
+            hub.record_arrivals(&inputs, arrivals, &BTreeSet::from([samsung()]))
+                .await
+                .ok()
+        }
+
+        fn counts(&self) -> (usize, usize) {
+            (
+                self.seen.notices.read().expect("잠금").len(),
+                self.seen.events.read().expect("잠금").len(),
+            )
+        }
+    }
+
+    impl Drop for Store {
+        fn drop(&mut self) {
+            let _removed = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    fn recorded(outcomes: &[WakeTriggerOutcome]) -> usize {
+        outcomes
+            .iter()
+            .filter(|outcome| match outcome {
+                WakeTriggerOutcome::Recorded(..) => true,
+                WakeTriggerOutcome::AlreadyRecorded
+                | WakeTriggerOutcome::DisclosureNotWaking(_)
+                | WakeTriggerOutcome::NotTriggered(_) => false,
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_held_back_round_keeps_only_the_newest_five_hundred_arrivals() {
+        tauri::async_runtime::block_on(async {
+            let store = Store::new("cap");
+            let hub = WakeTriggerHub::default();
+            let mut arrivals = vec![disclosure("20261207100000", "매매거래정지")];
+            arrivals.extend(
+                (1_u16..=500_u16)
+                    .map(|index| disclosure(&format!("2026120720{index:04}"), "분기보고서")),
+            );
+            assert_eq!(store.round(&hub, &arrivals).await, None);
+            store.open().await;
+            let retried = store.round(&hub, &[]).await.expect("재시도");
+            assert_eq!(retried.len(), 500);
+            assert_eq!(recorded(&retried), 0);
+            assert_eq!(store.counts(), (0, 0));
+            let _closed = store.shared.close().await;
+        });
+    }
+
+    #[test]
+    fn a_partly_recorded_round_is_retried_without_repeating_triggers_or_notices() {
+        tauri::async_runtime::block_on(async {
+            let store = Store::new("partial");
+            let hub = WakeTriggerHub::default();
+            let first = disclosure("20261207300001", "매매거래정지");
+            let second = disclosure("20261207300002", "매매거래정지");
+            store.open().await;
+            let opening = store
+                .round(&hub, std::slice::from_ref(&first))
+                .await
+                .expect("기록");
+            assert_eq!(recorded(&opening), 1);
+            let _interrupted = store.shared.close().await;
+            assert_eq!(store.round(&hub, &[first, second]).await, None);
+            store.open().await;
+            let retried = store.round(&hub, &[]).await.expect("재시도");
+            assert_eq!(retried.len(), 2);
+            assert_eq!(recorded(&retried), 1);
+            assert_eq!(store.counts(), (2, 2));
+            assert_eq!(store.round(&hub, &[]).await, Some(Vec::new()));
+            let _closed = store.shared.close().await;
+        });
+    }
+}

@@ -80,6 +80,14 @@ impl WakeTriggerHub {
         let recorded = self.record_batch(inputs, &batch, held).await;
         if recorded.is_err() {
             let dropped = batch.len().saturating_sub(PENDING_ARRIVALS);
+            if dropped > 0 {
+                crate::diagnostics_log::record(&application::DiagnosticEvent::WakeArrivalsDropped(
+                    u32::try_from(dropped).map_or(
+                        application::CollectedCount::new(u32::MAX),
+                        application::CollectedCount::new,
+                    ),
+                ));
+            }
             pending.extend(batch.into_iter().skip(dropped));
         }
         recorded

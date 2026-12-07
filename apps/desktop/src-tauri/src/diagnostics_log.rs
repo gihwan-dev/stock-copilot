@@ -265,6 +265,9 @@ fn describe(event: &DiagnosticEvent) -> String {
         DiagnosticEvent::WakeTriggerFailed(failure) => {
             format!("wake-trigger failed={failure:?}")
         }
+        DiagnosticEvent::WakeArrivalsDropped(count) => {
+            format!("wake-trigger dropped={}", count.as_u32())
+        }
     }
 }
 
