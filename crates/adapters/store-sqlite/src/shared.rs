@@ -1260,3 +1260,39 @@ impl application::resolve_estimates::EstimateResolutionRepository for SqliteRepo
         .await
     }
 }
+
+impl application::AiJobRecordStore for SqliteRepositories {
+    async fn store_finished(
+        &self,
+        record: &application::AiJobFinishRecord,
+    ) -> Result<application::AiJobRecordWrite, SystemPortError> {
+        let guard = self.shared.read().await;
+        let database = opened(guard.as_ref(), REPOSITORY)?;
+        application::AiJobRecordStore::store_finished(&crate::AiJobStore::new(database), record)
+            .await
+    }
+
+    async fn finished(
+        &self,
+        job: &domain::AiJobId,
+    ) -> Result<Option<application::AiJobFinishRecord>, SystemPortError> {
+        let guard = self.shared.read().await;
+        let database = opened(guard.as_ref(), REPOSITORY)?;
+        application::AiJobRecordStore::finished(&crate::AiJobStore::new(database), job).await
+    }
+
+    async fn finished_between(
+        &self,
+        from: Timestamp,
+        through: Timestamp,
+    ) -> Result<Vec<application::AiJobFinishRecord>, SystemPortError> {
+        let guard = self.shared.read().await;
+        let database = opened(guard.as_ref(), REPOSITORY)?;
+        application::AiJobRecordStore::finished_between(
+            &crate::AiJobStore::new(database),
+            from,
+            through,
+        )
+        .await
+    }
+}

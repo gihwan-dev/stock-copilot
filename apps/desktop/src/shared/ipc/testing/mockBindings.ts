@@ -1307,6 +1307,17 @@ export type UiAiModel =
 
 export type UiAiRuntime = "ready" | "missing";
 
+export type UiAiRuntimeProblem =
+  | "claude-signed-out"
+  | "ai-env-tools"
+  | "ai-env-mcp-servers"
+  | "ai-env-plugins"
+  | "ai-env-skills"
+  | "ai-env-slash-commands"
+  | "ai-env-permission-mode"
+  | "ai-env-api-key-source"
+  | "ai-env-cli-version";
+
 export type UiAiSettings = UiAiSettings_Serialize | UiAiSettings_Deserialize;
 
 export type UiAiSettings_Deserialize = {
@@ -1332,6 +1343,29 @@ export type UiAiTask =
   | "briefing"
   | "news-summary"
   | "collection";
+
+export type UiAiTaskKind =
+  | "chat"
+  | "morning-briefing"
+  | "intraday-monitoring"
+  | "closing-review"
+  | "us-market-check"
+  | "estimate"
+  | "deep-research"
+  | "candidate-discovery"
+  | "weekly-review"
+  | "news-classification"
+  | "news-summary"
+  | "web-collection"
+  | "thesis-review"
+  | "claim-verification"
+  | "paired-comparison";
+
+export type UiAiUsageRow = {
+  task: UiAiTaskKind;
+  tokens: string;
+  seconds: string;
+};
 
 export type UiAliasInput = {
   alias: string;
@@ -1601,6 +1635,47 @@ export type UiCautionCode =
   | "highCreditOrShort"
   | "dilutionWarning"
   | "brokenTrend";
+
+export type UiCheckDetail =
+  | "healthy"
+  | "toss-key-invalid"
+  | "toss-key-permission"
+  | "toss-account-missing"
+  | "ip-not-allowed"
+  | "toss-key-shared"
+  | "toss-needs-keys"
+  | "claude-missing"
+  | "claude-signed-out"
+  | "ai-env-tools"
+  | "ai-env-mcp-servers"
+  | "ai-env-plugins"
+  | "ai-env-skills"
+  | "ai-env-slash-commands"
+  | "ai-env-permission-mode"
+  | "ai-env-api-key-source"
+  | "ai-env-cli-version"
+  | "ai-limit-waiting"
+  | "web-model-blocked"
+  | "web-model-retrying"
+  | "order-risk-notice"
+  | "order-exchange-setting"
+  | "order-dollar-shortage";
+
+export type UiCheckKind =
+  | "toss-connection"
+  | "claude-install"
+  | "claude-login"
+  | "ai-environment"
+  | "ai-limit"
+  | "web-model"
+  | "order-prerequisite";
+
+export type UiCheckRecord = {
+  id: string;
+  at: string;
+  check: UiCheckKind;
+  detail: UiCheckDetail;
+};
 
 export type UiClaimStatus = "confirmed" | "needs-review";
 
@@ -3725,16 +3800,22 @@ export type UiStatusView = UiStatusView_Serialize | UiStatusView_Deserialize;
 
 export type UiStatusView_Deserialize = {
   ai_runtime: UiAiRuntime;
+  ai_runtime_problem?: UiAiRuntimeProblem | null;
   ai_resumes_at?: string | null;
   sources: UiSourceStatus_Deserialize[];
   web_model?: UiWebModel | null;
+  records?: UiCheckRecord[];
+  ai_usage?: UiAiUsageRow[];
 };
 
 export type UiStatusView_Serialize = {
   ai_runtime: UiAiRuntime;
+  ai_runtime_problem?: UiAiRuntimeProblem;
   ai_resumes_at: string | null;
   sources: UiSourceStatus_Serialize[];
   web_model?: UiWebModel;
+  records?: UiCheckRecord[];
+  ai_usage?: UiAiUsageRow[];
 };
 
 export type UiStopPreview = {

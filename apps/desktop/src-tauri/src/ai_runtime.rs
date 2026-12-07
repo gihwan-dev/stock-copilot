@@ -94,9 +94,98 @@ pub trait RunMcpHost: Send + Sync {
     fn open(&self, run: &AiRunId) -> Result<Self::Session, InformationError>;
 }
 
+pub trait AiRunObserver: Send + Sync {
+    fn on_isolation(&self, check: IsolationCheck);
+    fn on_finished(&self, record: application::AiJobFinishRecord);
+}
+
+struct RunMeter {
+    run: application::AiJobRun,
+    started_at: domain::Timestamp,
+    meter: application::AiJobUsageMeter,
+    outcome: application::AiJobOutcome,
+    clock: Arc<dyn Clock>,
+    observer: Arc<dyn AiRunObserver>,
+}
+
+impl RunMeter {
+    fn start(
+        spec: &RunSpec,
+        clock: &Arc<dyn Clock>,
+        observer: &Arc<dyn AiRunObserver>,
+    ) -> Option<Self> {
+        let run = application::AiJobRun::of_spec(spec).ok()?;
+        let started_at = clock.now();
+        Some(Self {
+            run,
+            started_at,
+            meter: application::AiJobUsageMeter::start(started_at),
+            outcome: application::AiJobOutcome::Completed,
+            clock: Arc::clone(clock),
+            observer: Arc::clone(observer),
+        })
+    }
+
+    fn observe(&mut self, event: &AiEvent) {
+        self.meter.observe(event);
+        match event {
+            AiEvent::IsolationChecked(check) => {
+                self.observer.on_isolation(*check);
+                match check {
+                    IsolationCheck::Passed => {}
+                    IsolationCheck::Rejected(_) => {
+                        self.outcome = application::AiJobOutcome::IsolationRejected;
+                    }
+                }
+            }
+            AiEvent::RateLimited { .. } | AiEvent::Quota(AiUsage::Waiting(_)) => {
+                if self.outcome == application::AiJobOutcome::Completed {
+                    self.outcome = application::AiJobOutcome::Waiting;
+                }
+            }
+            AiEvent::TextDelta(_)
+            | AiEvent::ToolCall { .. }
+            | AiEvent::WebSearch { .. }
+            | AiEvent::TokenUsage(_)
+            | AiEvent::Quota(AiUsage::Available(_) | AiUsage::Unknown)
+            | AiEvent::ModelRerouted(_)
+            | AiEvent::ActualModel(_)
+            | AiEvent::McpUnavailable
+            | AiEvent::Unknown(_) => {}
+        }
+    }
+
+    fn finish(self, fallback: Option<application::AiJobOutcome>) {
+        let outcome = match self.outcome {
+            application::AiJobOutcome::IsolationRejected | application::AiJobOutcome::Waiting => {
+                self.outcome
+            }
+            application::AiJobOutcome::Completed
+            | application::AiJobOutcome::Interrupted
+            | application::AiJobOutcome::Failed => fallback.unwrap_or(self.outcome),
+        };
+        let finished_at = self.clock.now();
+        let tokens = self.meter.tokens().clone();
+        let resolved = self
+            .meter
+            .finish(finished_at)
+            .map(|(span, _used)| span)
+            .or_else(|_rollback| {
+                application::AiJobTiming::try_new(self.started_at, self.started_at)
+            });
+        if let Ok(timing) = resolved {
+            self.observer
+                .on_finished(application::AiJobFinishRecord::new(
+                    self.run, outcome, timing, tokens,
+                ));
+        }
+    }
+}
+
 pub struct AttachedStream<S, M> {
     inner: S,
     session: Option<M>,
+    meter: Option<RunMeter>,
 }
 
 impl<S, M> fmt::Debug for AttachedStream<S, M> {
@@ -107,6 +196,14 @@ impl<S, M> fmt::Debug for AttachedStream<S, M> {
     }
 }
 
+impl<S, M> Drop for AttachedStream<S, M> {
+    fn drop(&mut self) {
+        if let Some(track) = self.meter.take() {
+            track.finish(Some(application::AiJobOutcome::Interrupted));
+        }
+    }
+}
+
 impl<S: AiEventStream, M: Send> AiEventStream for AttachedStream<S, M> {
     fn stream_failure(&self) -> Option<application::StreamFailure> {
         self.inner.stream_failure()
@@ -114,9 +211,22 @@ impl<S: AiEventStream, M: Send> AiEventStream for AttachedStream<S, M> {
     async fn next(&mut self) -> Result<Option<AiEvent>, InformationError> {
         let next = self.inner.next().await;
         match &next {
-            Ok(Some(_)) => {}
-            Ok(None) | Err(_) => {
+            Ok(Some(event)) => {
+                if let Some(track) = self.meter.as_mut() {
+                    track.observe(event);
+                }
+            }
+            Ok(None) => {
                 self.session = None;
+                if let Some(track) = self.meter.take() {
+                    track.finish(None);
+                }
+            }
+            Err(_) => {
+                self.session = None;
+                if let Some(track) = self.meter.take() {
+                    track.finish(Some(application::AiJobOutcome::Failed));
+                }
             }
         }
         next
@@ -217,6 +327,7 @@ pub struct McpAttachedAi<A, H> {
     inner: Arc<A>,
     host: Arc<H>,
     runs: RunMetadataBook,
+    observer: Option<(Arc<dyn Clock>, Arc<dyn AiRunObserver>)>,
 }
 
 impl<A, H> fmt::Debug for McpAttachedAi<A, H> {
@@ -232,6 +343,7 @@ impl<A, H> McpAttachedAi<A, H> {
             inner,
             host,
             runs: RunMetadataBook::new(),
+            observer: None,
         }
     }
 
@@ -240,16 +352,33 @@ impl<A, H> McpAttachedAi<A, H> {
         self.runs = runs;
         self
     }
+
+    #[must_use]
+    pub fn with_observer(
+        mut self,
+        clock: Arc<dyn Clock>,
+        observer: Arc<dyn AiRunObserver>,
+    ) -> Self {
+        self.observer = Some((clock, observer));
+        self
+    }
+
+    fn start_meter(&self, spec: &RunSpec) -> Option<RunMeter> {
+        let (clock, observer) = self.observer.as_ref()?;
+        RunMeter::start(spec, clock, observer)
+    }
 }
 
 impl<A: AttachableAi, H: RunMcpHost> AiProvider for McpAttachedAi<A, H> {
     type Stream = AttachedStream<A::Stream, (H::Session, RunEntry)>;
 
     async fn run(&self, spec: RunSpec) -> Result<Self::Stream, InformationError> {
+        let meter = self.start_meter(&spec);
         match spec.kind() {
             RunKind::Collection => Ok(AttachedStream {
                 inner: self.inner.run(spec).await?,
                 session: None,
+                meter,
             }),
             RunKind::Analysis => {
                 let session = self.host.open(spec.id())?;
@@ -258,6 +387,7 @@ impl<A: AttachableAi, H: RunMcpHost> AiProvider for McpAttachedAi<A, H> {
                 Ok(AttachedStream {
                     inner,
                     session: Some((session, entry)),
+                    meter,
                 })
             }
         }
@@ -269,10 +399,12 @@ impl<A: AttachableAi, H: RunMcpHost> AiProvider for McpAttachedAi<A, H> {
         history: ChatHistory,
         message: UntrustedText,
     ) -> Result<Self::Stream, InformationError> {
+        let meter = self.start_meter(&spec);
         match spec.kind() {
             RunKind::Collection => Ok(AttachedStream {
                 inner: self.inner.resume(spec, history, message).await?,
                 session: None,
+                meter,
             }),
             RunKind::Analysis => {
                 let session = self.host.open(spec.id())?;
@@ -284,6 +416,7 @@ impl<A: AttachableAi, H: RunMcpHost> AiProvider for McpAttachedAi<A, H> {
                 Ok(AttachedStream {
                     inner,
                     session: Some((session, entry)),
+                    meter,
                 })
             }
         }
@@ -298,7 +431,7 @@ impl<A: AttachableAi, H: RunMcpHost> AiProvider for McpAttachedAi<A, H> {
     }
 
     async fn verify_isolation(&self, kind: RunKind) -> Result<IsolationCheck, InformationError> {
-        match kind {
+        let result = match kind {
             RunKind::Collection => self.inner.verify_isolation(kind).await,
             RunKind::Analysis => {
                 let probe = AiRunId::try_new("isolation-probe-analysis")
@@ -306,7 +439,11 @@ impl<A: AttachableAi, H: RunMcpHost> AiProvider for McpAttachedAi<A, H> {
                 let session = self.host.open(&probe)?;
                 self.inner.verify_with_mcp(session.link()?).await
             }
+        };
+        if let (Ok(check), Some((_clock, observer))) = (&result, self.observer.as_ref()) {
+            observer.on_isolation(*check);
         }
+        result
     }
 }
 
