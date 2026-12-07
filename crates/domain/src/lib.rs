@@ -82,8 +82,8 @@ pub use ai_read_policy::{
 pub use ai_wake::{
     DisclosureAction, DisclosureGrade, DisclosureRevision, HoldingStatus, MovePercent,
     NewsBurstCount, TriggerJudgement, WakeThresholdError, WakeThresholds, WakeTrigger,
-    daily_move_trigger, daily_move_trigger_with, disclosure_action, grade_disclosure,
-    news_burst_trigger, news_burst_trigger_with,
+    daily_move_trigger, daily_move_trigger_with, disclosure_action, disclosure_revision,
+    grade_disclosure, news_burst_trigger, news_burst_trigger_with,
 };
 pub use cluster::{Cluster, ClusterError};
 pub use collected_item::{CollectedItem, InformationSource, UntrustedText, UntrustedTextError};

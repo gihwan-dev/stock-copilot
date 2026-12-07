@@ -40,6 +40,7 @@ use src_tauri::mcp_portfolio::{CatalogPortfolio, StoredPortfolioTools};
 use src_tauri::mcp_sources::ArticleBodies;
 use src_tauri::order_runtime::{LedgerTxPort, SubmissionLedger, forwarding_bus};
 use src_tauri::platform::collector::{CollectorFeed, CollectorFeeds, SharedFeed};
+use src_tauri::platform::dart_usage::DartUsageMeter;
 use src_tauri::platform::intraday::{BridgedIntradayWatch, IntradayWatchSlot};
 use src_tauri::platform::notifier::{
     AsyncRuntimeNotificationDispatch, FilteredNotifier, NotificationDelivery,
@@ -54,9 +55,7 @@ use src_tauri::platform::single_instance::{
 use src_tauri::platform::system_notification::{
     NotificationHandleSlot, SystemNotificationDelivery,
 };
-use src_tauri::product_events::{
-    BridgedUiEvents, FlushingAuditSink, RecordedTriggerUrgency, UiEventSlot, ui_event_kinds,
-};
+use src_tauri::product_events::{BridgedUiEvents, FlushingAuditSink, UiEventSlot, ui_event_kinds};
 use src_tauri::remembered_fundamentals::RememberedFundamentals;
 use src_tauri::signal_flow::{
     BridgedSignalPipeline, FlowReestimate, OrderContexts, ProductSignalData, ProductSignalPipeline,
@@ -67,6 +66,7 @@ use src_tauri::toss_link::{
 };
 use src_tauri::updates;
 use src_tauri::updates::tauri_source::{TauriUpdateSource, configured_pubkey};
+use src_tauri::wake_triggers::{StoredTriggerUrgency, WakeTriggerHub};
 use src_tauri::{build_app, run_app};
 use src_tauri::{
     database::{DatabaseFactory, DatabaseKeyProvision},
@@ -1449,6 +1449,7 @@ fn product_builder(
         .manage(database_key_provision())
         .manage(ui_events)
         .manage(CollectedLinker(Arc::new(AliasTitleLinker)))
+        .manage(Arc::new(WakeTriggerHub::default()))
         .manage(ScorecardIpcState::from_repository(
             Arc::clone(repositories),
             Arc::<platform_macos::SystemClock>::clone(clock),
@@ -1459,12 +1460,16 @@ fn product_builder(
         .manage(public_ip_runtime(clock));
     let tracking = src_tauri::news_tracking::NewsTracking::default();
     let hints = sources::NewsLinkHints::default();
-    let (feeds, client) = collector_sources(clock, &tracking, &hints);
-    let sources_builder = match client {
-        Some(http) => builder.manage(http),
+    let (feeds, http) = collector_sources(clock, &tracking, &hints);
+    let sources_builder = match http.client {
+        Some(client) => builder.manage(client),
         None => builder,
     };
-    let with_feeds = sources_builder.manage(feeds).manage(tracking).manage(hints);
+    let with_feeds = sources_builder
+        .manage(feeds)
+        .manage(tracking)
+        .manage(hints)
+        .manage(http.dart_usage);
     match spec_watch_inputs(clock) {
         Some(inputs) => with_feeds.manage(inputs),
         None => with_feeds,
@@ -1525,10 +1530,27 @@ fn disclosure_feeds(
     ]
 }
 
+struct CollectorHttp {
+    client: Option<Arc<sources::SourceHttpClient>>,
+    dart_usage: Arc<DartUsageMeter>,
+}
+
 fn collector_sources(
     clock: &Arc<platform_macos::SystemClock>,
     tracking: &src_tauri::news_tracking::NewsTracking,
     hints: &sources::NewsLinkHints,
+) -> (CollectorFeeds, CollectorHttp) {
+    let shared: Arc<dyn application::Clock> = Arc::<platform_macos::SystemClock>::clone(clock);
+    let dart_usage = Arc::new(DartUsageMeter::new(shared, Arc::new(LoggedSourceCalls)));
+    let (feeds, client) = metered_collector_sources(clock, tracking, hints, &dart_usage);
+    (feeds, CollectorHttp { client, dart_usage })
+}
+
+fn metered_collector_sources(
+    clock: &Arc<platform_macos::SystemClock>,
+    tracking: &src_tauri::news_tracking::NewsTracking,
+    hints: &sources::NewsLinkHints,
+    dart_usage: &Arc<DartUsageMeter>,
 ) -> (CollectorFeeds, Option<Arc<sources::SourceHttpClient>>) {
     let shared: Arc<dyn application::Clock> = Arc::<platform_macos::SystemClock>::clone(clock);
     let Ok(http) = sources::SourceHttpClient::new(
@@ -1539,7 +1561,8 @@ fn collector_sources(
     ) else {
         return (CollectorFeeds::default(), None);
     };
-    let client = Arc::new(http.with_diagnostics(Arc::new(LoggedSourceCalls)));
+    let sink: Arc<dyn application::DiagnosticsSink> = Arc::<DartUsageMeter>::clone(dart_usage);
+    let client = Arc::new(http.with_diagnostics(sink));
     let disclosure_feeds = disclosure_feeds(&client, clock, tracking, hints);
     let mut feeds: Vec<CollectorFeed> = sources::PressMacroSource::ALL
         .into_iter()
@@ -2971,11 +2994,11 @@ fn product_event_bus<D: NotificationDelivery + 'static>(
     builder.subscribe(
         NotificationEventSubscriber::<
             AsyncRuntimeNotificationDispatch<FilteredNotifier<D>>,
-            RecordedTriggerUrgency,
+            StoredTriggerUrgency,
         >::subscribed_kinds(),
         NotificationEventSubscriber::new(
             AsyncRuntimeNotificationDispatch::new(subscribers.notifier),
-            RecordedTriggerUrgency,
+            StoredTriggerUrgency::new(Arc::clone(&subscribers.audit)),
         ),
     );
     let clock: Arc<dyn application::Clock> = subscribers.clock;
@@ -6412,5 +6435,883 @@ mod research_source_tests {
                 .iter()
                 .all(|call| matches_load(call, SecretKey::FredApiKey))
         );
+    }
+}
+
+#[cfg(test)]
+mod wake_collector_tests {
+    use application::{
+        AiReadPolicy, AliasName, Clock, CollectedEntry, CollectedObservation, ConditionalGet,
+        DataAvailability, EventSubscriber, FeedCursor, FeedSource, InformationError,
+        NewsDataSettings, NewsDataSettingsChange, NewsDataSettingsRepository, NewsFeed,
+        NewsMetadata, PublicationTime, Retention, SecretValue, StockAlias, SubscriberFailure,
+        UserAgentRequirement,
+    };
+    use domain::{
+        DomainEvent, DomainEventKind, InstrumentId, MovePercent, NewsBurstCount, NewsItem,
+        NewsSource, NormalizedUrl, UntrustedText, WakeThresholds,
+    };
+    use src_tauri::collected_links::CollectedLinker;
+    use src_tauri::platform::collector::{AppFeedRunner, FeedRunner};
+    use src_tauri::platform::notifier::{FilteredNotifier, NotificationPreferences};
+    use src_tauri::platform::system_notification::SystemNotificationDelivery;
+    use src_tauri::wake_triggers::WakeTriggerHub;
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, RwLock};
+    use store_sqlite::{SharedDatabase, SqliteRepositories};
+
+    type Items = DataAvailability<(Vec<CollectedObservation>, FeedCursor)>;
+
+    struct BurstFeed(RwLock<Option<Items>>);
+
+    impl NewsFeed for BurstFeed {
+        fn source(&self) -> FeedSource {
+            FeedSource::News(NewsSource::Yonhap)
+        }
+        fn metadata(&self) -> NewsMetadata {
+            NewsMetadata::new(
+                Retention::NotStored,
+                AiReadPolicy::TitleOnly,
+                ConditionalGet::Unsupported,
+                UserAgentRequirement::Standard,
+            )
+        }
+        fn new_items(
+            &self,
+            _since: FeedCursor,
+        ) -> impl Future<Output = Result<Items, InformationError>> + Send {
+            let reply = match self.0.write() {
+                Ok(mut guard) => guard.take(),
+                Err(poisoned) => poisoned.into_inner().take(),
+            };
+            std::future::ready(Ok(reply.unwrap_or(DataAvailability::NoData)))
+        }
+    }
+
+    #[derive(Default)]
+    struct Published(RwLock<Vec<DomainEvent>>);
+
+    struct PublishTo(Arc<Published>);
+
+    impl EventSubscriber for PublishTo {
+        fn on_event(&self, event: &DomainEvent) -> Result<(), SubscriberFailure> {
+            self.0
+                .0
+                .write()
+                .map_err(|_poison| SubscriberFailure::Unavailable)?
+                .push(event.clone());
+            Ok(())
+        }
+    }
+
+    fn samsung() -> InstrumentId {
+        InstrumentId::try_new("005930").expect("종목")
+    }
+
+    fn burst(clock: &platform_macos::SystemClock) -> BurstFeed {
+        let observations = ["a", "b"]
+            .into_iter()
+            .map(|path| {
+                CollectedObservation::new(
+                    CollectedEntry::News(NewsItem::new(
+                        NewsSource::Yonhap,
+                        NormalizedUrl::try_new(&format!("https://www.yna.co.kr/wake/{path}"))
+                            .expect("주소"),
+                        UntrustedText::try_new("삼성전자 대규모 계약").expect("제목"),
+                        None,
+                    )),
+                    PublicationTime::Known(clock.now()),
+                    clock.now(),
+                )
+            })
+            .collect();
+        BurstFeed(RwLock::new(Some(DataAvailability::Available((
+            observations,
+            FeedCursor::Start,
+        )))))
+    }
+
+    fn saved_settings() -> NewsDataSettings {
+        let mut settings = NewsDataSettings::initial();
+        settings
+            .apply(NewsDataSettingsChange::AddAlias(StockAlias {
+                instrument: samsung(),
+                alias: AliasName::try_new("삼성전자").expect("약칭"),
+            }))
+            .expect("약칭");
+        settings
+            .apply(NewsDataSettingsChange::Wake(WakeThresholds {
+                daily_move: MovePercent::try_new(5).expect("변동"),
+                news_per_hour: NewsBurstCount::try_new(2).expect("건수"),
+            }))
+            .expect("기준");
+        settings
+    }
+
+    #[test]
+    fn collected_news_burst_records_a_wake_trigger_with_the_saved_hourly_count() {
+        let shared = SharedDatabase::new();
+        let repositories = Arc::new(SqliteRepositories::new(shared.clone()));
+        let published = Arc::new(Published::default());
+        let mut builder = application::EventBusBuilder::default();
+        let _watch = builder.subscribe(
+            BTreeSet::from([
+                DomainEventKind::NewsActivityIncreased,
+                DomainEventKind::DisclosureTriggerRecorded,
+                DomainEventKind::PriceMoved,
+            ]),
+            PublishTo(Arc::clone(&published)),
+        );
+        let events = Arc::new(builder.build());
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        let notifier = Arc::new(FilteredNotifier::new(
+            SystemNotificationDelivery::<tauri::Wry>::new(Arc::default()),
+            NotificationPreferences::default(),
+        ));
+        let ai = super::ai_composition_tests::without_claude(&clock, &events, &repositories);
+        let toss = super::product_toss(&clock, &events, &repositories).expect("토스 조립");
+        let ports: src_tauri::ports::Ports<super::AppPortTypes> =
+            super::product_ports(&repositories, (notifier, &toss), &clock, events, ai);
+        let app = tauri::test::mock_builder()
+            .manage(ports)
+            .manage(Arc::new(WakeTriggerHub::default()))
+            .manage(CollectedLinker(Arc::new(super::AliasTitleLinker)))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("앱");
+        let runner = AppFeedRunner::<tauri::test::MockRuntime, super::AppPortTypes, BurstFeed>::new(
+            app.handle().clone(),
+            repositories.as_ref().clone(),
+            burst(&clock),
+        );
+        let directory = std::path::PathBuf::from("../../../target/wake-collector")
+            .join(format!("burst-{}", std::process::id()));
+        tauri::async_runtime::block_on(async {
+            let path = store_sqlite::DatabasePath::new(directory.join("store.db"));
+            src_tauri::database::prepare_directory(&path).expect("폴더");
+            let database = store_sqlite::Database::open(
+                &path,
+                &SecretValue::new(vec![83; 32]),
+                clock.as_ref(),
+            )
+            .expect("열기");
+            assert!(shared.install(database).await.is_none());
+            let _saved =
+                NewsDataSettingsRepository::store(repositories.as_ref(), &saved_settings())
+                    .await
+                    .expect("설정");
+            let collected = runner.collect(FeedCursor::Start).await.expect("수집");
+            assert_eq!(*collected.news.as_u32(), 2);
+            let _closed = shared.close().await;
+        });
+        assert_eq!(
+            published.0.read().expect("잠금").as_slice(),
+            &[DomainEvent::NewsActivityIncreased(samsung())]
+        );
+        let _cleaned = std::fs::remove_dir_all(&directory);
+    }
+}
+
+#[cfg(test)]
+mod wake_trigger_store_tests {
+    use application::{
+        Clock, CollectedEntry, DailyMove, EventBusBuilder, EventSubscriber, LinkedArrival,
+        NewsDataSettings, NewsDataSettingsChange, NewsDataSettingsRepository, Notification,
+        PublicationTime, SecretValue, SubscriberFailure, WakeTriggerOutcome,
+    };
+    use domain::{
+        Currency, Disclosure, DisclosureKey, DomainEvent, DomainEventKind, InstrumentId,
+        KindReceiptNo, MovePercent, Nanosecond, NewsBurstCount, NewsItem, NewsSource,
+        NormalizedUrl, NumericInput, OffsetSeconds, Price, ReceiptNo, Timestamp, UnixSeconds,
+        UntrustedText, WakeThresholds,
+    };
+    use src_tauri::platform::notifier::{
+        DisclosureUrgency, DisclosureUrgencyLookup, NotificationDispatch,
+        NotificationEventSubscriber,
+    };
+    use src_tauri::wake_triggers::{
+        ArrivalLog, PriceMoveInput, StoredTriggerUrgency, TriggerInputs, WakeTriggerHub,
+        record_price_moves,
+    };
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, RwLock};
+    use store_sqlite::{SharedDatabase, SqliteRepositories};
+
+    struct FixedClock(Timestamp);
+
+    impl Clock for FixedClock {
+        fn now(&self) -> Timestamp {
+            self.0
+        }
+    }
+
+    fn now() -> Timestamp {
+        Timestamp::from_parts(
+            UnixSeconds::new(1_796_817_600),
+            Nanosecond::new(0),
+            OffsetSeconds::new(32_400),
+        )
+        .expect("시각")
+    }
+
+    fn id(raw: &str) -> InstrumentId {
+        InstrumentId::try_new(raw).expect("종목")
+    }
+
+    fn receipt(raw: &str) -> ReceiptNo {
+        ReceiptNo::Kind(KindReceiptNo::try_new(raw).expect("접수"))
+    }
+
+    fn disclosure(raw: &str, title: &str) -> LinkedArrival {
+        LinkedArrival {
+            entry: CollectedEntry::Disclosure(Disclosure::new(
+                receipt(raw),
+                NormalizedUrl::try_new(&format!("https://kind.krx.co.kr/d/{raw}")).expect("주소"),
+                UntrustedText::try_new(title).expect("제목"),
+                None,
+            )),
+            published_at: PublicationTime::NotProvided,
+            collected_at: now(),
+            instruments: vec![id("005930")],
+        }
+    }
+
+    fn news(path: &str) -> LinkedArrival {
+        LinkedArrival {
+            entry: CollectedEntry::News(NewsItem::new(
+                NewsSource::Yonhap,
+                NormalizedUrl::try_new(&format!("https://www.yna.co.kr/{path}")).expect("주소"),
+                UntrustedText::try_new("삼성전자 기사").expect("제목"),
+                None,
+            )),
+            published_at: PublicationTime::Known(now()),
+            collected_at: now(),
+            instruments: vec![id("005930")],
+        }
+    }
+
+    fn price(text: &str) -> Price {
+        Price::parse(&NumericInput::try_new(text).expect("입력"), Currency::Krw).expect("가격")
+    }
+
+    #[derive(Default)]
+    struct Dispatched(RwLock<Vec<Notification>>);
+
+    struct DispatchTo(Arc<Dispatched>);
+
+    impl NotificationDispatch for DispatchTo {
+        fn dispatch(&self, notification: Notification) -> Result<(), SubscriberFailure> {
+            self.0
+                .0
+                .write()
+                .map_err(|_poison| SubscriberFailure::Unavailable)?
+                .push(notification);
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct Published(RwLock<Vec<DomainEvent>>);
+
+    struct PublishTo(Arc<Published>);
+
+    impl EventSubscriber for PublishTo {
+        fn on_event(&self, event: &DomainEvent) -> Result<(), SubscriberFailure> {
+            self.0
+                .0
+                .write()
+                .map_err(|_poison| SubscriberFailure::Unavailable)?
+                .push(event.clone());
+            Ok(())
+        }
+    }
+
+    struct Opened {
+        repositories: Arc<SqliteRepositories>,
+        directory: std::path::PathBuf,
+    }
+
+    impl Drop for Opened {
+        fn drop(&mut self) {
+            let _removed = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    async fn opened(name: &str) -> Opened {
+        let directory = std::path::PathBuf::from("../../../target/wake-triggers")
+            .join(format!("{name}-{}", std::process::id()));
+        let _stale = std::fs::remove_dir_all(&directory);
+        let shared = SharedDatabase::new();
+        let repositories = Arc::new(SqliteRepositories::new(shared.clone()));
+        let path = store_sqlite::DatabasePath::new(directory.join("store.db"));
+        src_tauri::database::prepare_directory(&path).expect("폴더");
+        let database = store_sqlite::Database::open(
+            &path,
+            &SecretValue::new(vec![83; 32]),
+            &FixedClock(now()),
+        )
+        .expect("열기");
+        assert!(shared.install(database).await.is_none());
+        Opened {
+            repositories,
+            directory,
+        }
+    }
+
+    async fn save_thresholds(repositories: &SqliteRepositories, percent: u8, per_hour: u8) {
+        let mut settings = NewsDataSettings::initial();
+        settings
+            .apply(NewsDataSettingsChange::Wake(WakeThresholds {
+                daily_move: MovePercent::try_new(percent).expect("변동"),
+                news_per_hour: NewsBurstCount::try_new(per_hour).expect("건수"),
+            }))
+            .expect("기준");
+        let _saved = NewsDataSettingsRepository::store(repositories, &settings)
+            .await
+            .expect("저장");
+    }
+
+    fn bus(
+        repositories: &Arc<SqliteRepositories>,
+        dispatched: &Arc<Dispatched>,
+        published: &Arc<Published>,
+    ) -> application::EventBus {
+        let mut builder = EventBusBuilder::default();
+        let _notifier = builder.subscribe(
+            NotificationEventSubscriber::<DispatchTo, StoredTriggerUrgency>::subscribed_kinds(),
+            NotificationEventSubscriber::new(
+                DispatchTo(Arc::clone(dispatched)),
+                StoredTriggerUrgency::new(Arc::clone(repositories)),
+            ),
+        );
+        let _watch = builder.subscribe(
+            BTreeSet::from([
+                DomainEventKind::DisclosureTriggerRecorded,
+                DomainEventKind::PriceMoved,
+                DomainEventKind::NewsActivityIncreased,
+            ]),
+            PublishTo(Arc::clone(published)),
+        );
+        builder.build()
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Seen {
+        Recorded,
+        Already,
+        NotWaking,
+        Quiet,
+    }
+
+    fn seen(outcomes: &[WakeTriggerOutcome]) -> Vec<Seen> {
+        outcomes
+            .iter()
+            .map(|outcome| match outcome {
+                WakeTriggerOutcome::Recorded(..) => Seen::Recorded,
+                WakeTriggerOutcome::AlreadyRecorded => Seen::Already,
+                WakeTriggerOutcome::DisclosureNotWaking(_) => Seen::NotWaking,
+                WakeTriggerOutcome::NotTriggered(_) => Seen::Quiet,
+            })
+            .collect()
+    }
+
+    fn key(raw: &str) -> DisclosureKey {
+        DisclosureKey::from_receipt(receipt(raw))
+    }
+
+    #[test]
+    fn arrival_log_keeps_every_linked_arrival_in_order() {
+        let log = ArrivalLog::default();
+        assert_eq!(log.arrivals(), Vec::new());
+        log.record(news("a"));
+        log.record(disclosure("20261207000001", "매매거래정지"));
+        assert_eq!(
+            log.arrivals(),
+            vec![news("a"), disclosure("20261207000001", "매매거래정지")]
+        );
+    }
+
+    #[test]
+    fn unknown_disclosures_are_not_urgent() {
+        let repositories = Arc::new(SqliteRepositories::new(SharedDatabase::new()));
+        assert_eq!(
+            StoredTriggerUrgency::new(repositories).urgency(&key("20261207000009")),
+            DisclosureUrgency::NonUrgent
+        );
+    }
+
+    #[test]
+    fn held_disclosures_wake_and_only_urgent_ones_notify() {
+        tauri::async_runtime::block_on(async {
+            let opened = opened("disclosures").await;
+            let dispatched = Arc::new(Dispatched::default());
+            let published = Arc::new(Published::default());
+            let events = bus(&opened.repositories, &dispatched, &published);
+            let clock = FixedClock(now());
+            let inputs = TriggerInputs {
+                repositories: opened.repositories.as_ref(),
+                clock: &clock,
+                events: &events,
+            };
+            let hub = WakeTriggerHub::default();
+            let held = BTreeSet::from([id("005930")]);
+            let arrivals = [
+                disclosure("20261207000001", "매매거래정지"),
+                disclosure("20261207000002", "유상증자결정"),
+                disclosure("20261207000003", "분기보고서"),
+            ];
+            let outcomes = hub
+                .record_arrivals(&inputs, &arrivals, &held)
+                .await
+                .expect("기록");
+            assert_eq!(
+                seen(&outcomes),
+                vec![Seen::Recorded, Seen::Recorded, Seen::NotWaking]
+            );
+            assert_eq!(
+                dispatched.0.read().expect("잠금").as_slice(),
+                &[Notification::UrgentDisclosure]
+            );
+            assert_eq!(
+                published.0.read().expect("잠금").as_slice(),
+                &[
+                    DomainEvent::DisclosureTriggerRecorded(key("20261207000001")),
+                    DomainEvent::DisclosureTriggerRecorded(key("20261207000002")),
+                ]
+            );
+            let unheld = hub
+                .record_arrivals(
+                    &inputs,
+                    &[disclosure("20261207000004", "매매거래정지")],
+                    &BTreeSet::new(),
+                )
+                .await
+                .expect("기록");
+            assert_eq!(seen(&unheld), vec![Seen::NotWaking]);
+            assert_eq!(dispatched.0.read().expect("잠금").len(), 1);
+        });
+    }
+
+    #[test]
+    fn one_urgent_disclosure_for_several_holdings_notifies_once() {
+        tauri::async_runtime::block_on(async {
+            let opened = opened("shared-disclosure").await;
+            let dispatched = Arc::new(Dispatched::default());
+            let published = Arc::new(Published::default());
+            let events = bus(&opened.repositories, &dispatched, &published);
+            let clock = FixedClock(now());
+            let inputs = TriggerInputs {
+                repositories: opened.repositories.as_ref(),
+                clock: &clock,
+                events: &events,
+            };
+            let mut shared = disclosure("20261207000005", "매매거래정지");
+            shared.instruments = vec![id("005930"), id("005935")];
+            let held = BTreeSet::from([id("005930"), id("005935")]);
+            let outcomes = WakeTriggerHub::default()
+                .record_arrivals(&inputs, &[shared], &held)
+                .await
+                .expect("기록");
+            assert_eq!(seen(&outcomes), vec![Seen::Recorded, Seen::Recorded]);
+            assert_eq!(published.0.read().expect("잠금").len(), 2);
+            assert_eq!(
+                dispatched.0.read().expect("잠금").as_slice(),
+                &[Notification::UrgentDisclosure]
+            );
+        });
+    }
+
+    #[test]
+    fn a_failed_round_is_retried_with_the_next_round() {
+        tauri::async_runtime::block_on(async {
+            let directory = std::path::PathBuf::from("../../../target/wake-triggers")
+                .join(format!("retry-{}", std::process::id()));
+            let _stale = std::fs::remove_dir_all(&directory);
+            let shared = SharedDatabase::new();
+            let cleanup = Opened {
+                repositories: Arc::new(SqliteRepositories::new(shared.clone())),
+                directory: directory.clone(),
+            };
+            let dispatched = Arc::new(Dispatched::default());
+            let published = Arc::new(Published::default());
+            let events = bus(&cleanup.repositories, &dispatched, &published);
+            let clock = FixedClock(now());
+            let inputs = TriggerInputs {
+                repositories: cleanup.repositories.as_ref(),
+                clock: &clock,
+                events: &events,
+            };
+            let hub = WakeTriggerHub::default();
+            let held = BTreeSet::from([id("005930")]);
+            let first = [disclosure("20261207000001", "매매거래정지")];
+            let Err(_unavailable) = hub.record_arrivals(&inputs, &first, &held).await else {
+                panic!("저장소가 열리기 전에는 실패한다");
+            };
+            assert_eq!(published.0.read().expect("잠금").len(), 0);
+            let path = store_sqlite::DatabasePath::new(directory.join("store.db"));
+            src_tauri::database::prepare_directory(&path).expect("폴더");
+            let database =
+                store_sqlite::Database::open(&path, &SecretValue::new(vec![83; 32]), &clock)
+                    .expect("열기");
+            assert!(shared.install(database).await.is_none());
+            let retried = hub
+                .record_arrivals(&inputs, &[], &held)
+                .await
+                .expect("재시도");
+            assert_eq!(seen(&retried), vec![Seen::Recorded]);
+            assert_eq!(
+                dispatched.0.read().expect("잠금").as_slice(),
+                &[Notification::UrgentDisclosure]
+            );
+            let settled = hub
+                .record_arrivals(&inputs, &[], &held)
+                .await
+                .expect("빈 회차");
+            assert_eq!(seen(&settled), Vec::new());
+        });
+    }
+
+    #[test]
+    fn news_bursts_follow_the_saved_hourly_count_across_rounds() {
+        tauri::async_runtime::block_on(async {
+            let opened = opened("news").await;
+            save_thresholds(&opened.repositories, 5, 2).await;
+            let dispatched = Arc::new(Dispatched::default());
+            let published = Arc::new(Published::default());
+            let events = bus(&opened.repositories, &dispatched, &published);
+            let clock = FixedClock(now());
+            let inputs = TriggerInputs {
+                repositories: opened.repositories.as_ref(),
+                clock: &clock,
+                events: &events,
+            };
+            let hub = WakeTriggerHub::default();
+            let held = BTreeSet::new();
+            let first = hub
+                .record_arrivals(&inputs, &[news("a")], &held)
+                .await
+                .expect("기록");
+            assert_eq!(seen(&first), vec![Seen::Quiet]);
+            let second = hub
+                .record_arrivals(&inputs, &[news("b")], &held)
+                .await
+                .expect("기록");
+            assert_eq!(seen(&second), vec![Seen::Recorded]);
+            let third = hub
+                .record_arrivals(&inputs, &[news("c")], &held)
+                .await
+                .expect("기록");
+            assert_eq!(seen(&third), vec![Seen::Already]);
+            assert_eq!(
+                published.0.read().expect("잠금").as_slice(),
+                &[DomainEvent::NewsActivityIncreased(id("005930"))]
+            );
+            assert_eq!(
+                hub.record_arrivals(&inputs, &[], &held).await,
+                Ok(Vec::new())
+            );
+            assert_eq!(dispatched.0.read().expect("잠금").len(), 0);
+        });
+    }
+
+    #[test]
+    fn held_price_moves_follow_the_saved_daily_percent_once_a_day() {
+        tauri::async_runtime::block_on(async {
+            let opened = opened("prices").await;
+            let dispatched = Arc::new(Dispatched::default());
+            let published = Arc::new(Published::default());
+            let events = bus(&opened.repositories, &dispatched, &published);
+            let clock = FixedClock(now());
+            let inputs = TriggerInputs {
+                repositories: opened.repositories.as_ref(),
+                clock: &clock,
+                events: &events,
+            };
+            let samsung_move = [PriceMoveInput {
+                instrument: id("005930"),
+                prices: DailyMove {
+                    previous_close: price("70000"),
+                    current: price("72800"),
+                },
+            }];
+            let before = record_price_moves(&inputs, &samsung_move)
+                .await
+                .expect("판정");
+            assert_eq!(seen(&before), vec![Seen::Quiet]);
+            save_thresholds(&opened.repositories, 3, 5).await;
+            let triggered = record_price_moves(&inputs, &samsung_move)
+                .await
+                .expect("판정");
+            assert_eq!(seen(&triggered), vec![Seen::Recorded]);
+            let again = record_price_moves(&inputs, &samsung_move)
+                .await
+                .expect("판정");
+            assert_eq!(seen(&again), vec![Seen::Already]);
+            assert_eq!(
+                published.0.read().expect("잠금").as_slice(),
+                &[DomainEvent::PriceMoved(id("005930"))]
+            );
+            assert_eq!(dispatched.0.read().expect("잠금").len(), 0);
+            assert_eq!(record_price_moves(&inputs, &[]).await, Ok(Vec::new()));
+        });
+    }
+}
+
+#[cfg(test)]
+mod price_move_assembly_tests {
+    use application::{
+        Clock, EventSubscriber, PortError, PortfolioRepository, QuoteObservation, SecretValue,
+        SubscriberFailure,
+    };
+    use domain::{
+        AccountId, AcquisitionPrice, BuyingPower, Candle, CandleObservation, CandlePeriod,
+        CandleStatus, CandleTime, CommonShare, Currency, DisplayInstrumentName, DomainEvent,
+        DomainEventKind, Holding, HoldingObservation, InstrumentId, KoreanMasterDetail,
+        LiquidationTrading, ListingStatus, MasterCode, MasterInstrument, MasterInstrumentRow,
+        MasterSecurityType, Money, Nanosecond, NumericInput, NxtTrading, OffsetSeconds, Ohlcv,
+        Portfolio, Price, PriceAdjustment, Quantity, QuoteInstrument, Symbol, SyncOutcome,
+        SyncRecord, TimeInterval, Timestamp, TradingSuspension, UnixSeconds,
+    };
+    use src_tauri::holdings_link::InstrumentDirectory;
+    use src_tauri::ipc::instruments::{InstrumentMarket, InstrumentsIpcState};
+    use src_tauri::ipc::state::{BoxFuture, ScreenState};
+    use src_tauri::platform::notifier::{FilteredNotifier, NotificationPreferences};
+    use src_tauri::platform::system_notification::SystemNotificationDelivery;
+    use src_tauri::wake_triggers::record_app_price_moves;
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, RwLock};
+    use store_sqlite::{SharedDatabase, SqliteRepositories};
+
+    const KST: i32 = 32_400;
+    const DAY: i64 = 86_400;
+
+    fn number(text: &str) -> NumericInput {
+        NumericInput::try_new(text).expect("숫자")
+    }
+
+    fn price(text: &str) -> Price {
+        Price::parse(&number(text), Currency::Krw).expect("가격")
+    }
+
+    fn money(text: &str, currency: Currency) -> Money {
+        Money::parse(&number(text), currency).expect("금액")
+    }
+
+    fn local(seconds: i64) -> Timestamp {
+        Timestamp::from_parts(
+            UnixSeconds::new(seconds),
+            Nanosecond::new(0),
+            OffsetSeconds::new(KST),
+        )
+        .expect("시각")
+    }
+
+    fn samsung() -> MasterInstrument {
+        MasterInstrument::try_new(MasterInstrumentRow {
+            listing_market: MasterCode::try_new("KOSPI").expect("시장"),
+            symbol: Symbol::try_new("005930").expect("심볼"),
+            instrument_id: InstrumentId::try_new("inst-1").expect("ID"),
+            name: DisplayInstrumentName::try_new("삼성전자").expect("이름"),
+            security_type: MasterSecurityType::from_code(
+                MasterCode::try_new("STOCK").expect("유형"),
+            ),
+            currency: Currency::Krw,
+            listing_status: ListingStatus::Active,
+            common_share: CommonShare::Common,
+            korean_detail: Some(KoreanMasterDetail {
+                liquidation: LiquidationTrading::Regular,
+                krx: TradingSuspension::Clear,
+                nxt: NxtTrading::Unsupported,
+            }),
+            observed_at: local(1_795_564_800),
+        })
+        .expect("마스터")
+    }
+
+    fn portfolio(now: Timestamp, current: &str) -> Portfolio {
+        let holding = Holding::new(
+            samsung().order_instrument().expect("종목"),
+            Quantity::parse(&number("10")).expect("수량"),
+            AcquisitionPrice::try_new(money("60000", Currency::Krw)).expect("평단"),
+            HoldingObservation::new(Some(price(current)), None, now),
+        )
+        .expect("보유");
+        Portfolio::new(
+            vec![holding],
+            BuyingPower::new(money("1000000", Currency::Krw), now),
+            BuyingPower::new(money("0", Currency::Usd), now),
+        )
+        .expect("포트폴리오")
+    }
+
+    struct YesterdayClose(Timestamp);
+
+    impl InstrumentMarket for YesterdayClose {
+        fn quotes(
+            &self,
+            _instruments: Vec<QuoteInstrument>,
+        ) -> BoxFuture<'_, Result<Vec<QuoteObservation>, PortError>> {
+            Box::pin(std::future::ready(Ok(Vec::new())))
+        }
+
+        fn daily(
+            &self,
+            instrument: QuoteInstrument,
+            _window: TimeInterval,
+        ) -> BoxFuture<'_, Result<Vec<Candle>, PortError>> {
+            let seconds = *self.0.utc_seconds().as_i64();
+            let midnight = seconds
+                .checked_add(i64::from(KST))
+                .and_then(|shifted| shifted.checked_rem_euclid(DAY))
+                .and_then(|into_day| seconds.checked_sub(into_day))
+                .expect("자정");
+            let close = price("65000");
+            let candle = Candle::try_new(
+                instrument.instrument_id().clone(),
+                CandleTime::try_new(
+                    local(midnight.checked_sub(DAY).expect("어제")),
+                    CandlePeriod::Daily,
+                )
+                .expect("일봉"),
+                PriceAdjustment::Raw,
+                Ohlcv::try_new(
+                    close,
+                    close,
+                    close,
+                    close,
+                    Quantity::parse(&number("0")).expect("거래량"),
+                )
+                .expect("OHLCV"),
+                CandleObservation::new(self.0, CandleStatus::Finalized),
+            )
+            .expect("봉");
+            Box::pin(std::future::ready(Ok(vec![candle])))
+        }
+    }
+
+    #[derive(Default)]
+    struct Published(RwLock<Vec<DomainEvent>>);
+
+    struct PublishTo(Arc<Published>);
+
+    impl EventSubscriber for PublishTo {
+        fn on_event(&self, event: &DomainEvent) -> Result<(), SubscriberFailure> {
+            self.0
+                .0
+                .write()
+                .map_err(|_poison| SubscriberFailure::Unavailable)?
+                .push(event.clone());
+            Ok(())
+        }
+    }
+
+    fn moved(published: &Published) -> Vec<DomainEvent> {
+        published.0.read().expect("잠금").clone()
+    }
+
+    struct Assembled {
+        app: tauri::App<tauri::test::MockRuntime>,
+        shared: SharedDatabase,
+        portfolios: Arc<store_sqlite::SqlitePortfolioStore>,
+        clock: Arc<platform_macos::SystemClock>,
+        published: Arc<Published>,
+    }
+
+    fn assemble() -> Assembled {
+        let shared = SharedDatabase::new();
+        let repositories = Arc::new(SqliteRepositories::new(shared.clone()));
+        let published = Arc::new(Published::default());
+        let mut builder = application::EventBusBuilder::default();
+        let _watch = builder.subscribe(
+            BTreeSet::from([DomainEventKind::PriceMoved]),
+            PublishTo(Arc::clone(&published)),
+        );
+        let events = Arc::new(builder.build());
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        let notifier = Arc::new(FilteredNotifier::new(
+            SystemNotificationDelivery::<tauri::Wry>::new(Arc::default()),
+            NotificationPreferences::default(),
+        ));
+        let ai = super::ai_composition_tests::without_claude(&clock, &events, &repositories);
+        let toss = super::product_toss(&clock, &events, &repositories).expect("토스 조립");
+        let _selected = toss.accounts.replace(vec![AccountId::new(413)]);
+        let portfolios = Arc::clone(&toss.portfolios);
+        let ports: src_tauri::ports::Ports<super::AppPortTypes> = super::product_ports(
+            &repositories,
+            (notifier, &toss),
+            &clock,
+            Arc::clone(&events),
+            ai,
+        );
+        let screen = ScreenState::from_ports(&ports);
+        let directory = InstrumentDirectory::default();
+        directory.replace(&[samsung()]);
+        let market: Arc<dyn InstrumentMarket> = Arc::new(YesterdayClose(clock.now()));
+        let app = tauri::test::mock_builder()
+            .manage(ports)
+            .manage(screen)
+            .manage(directory)
+            .manage(Arc::clone(&repositories))
+            .manage(InstrumentsIpcState::new(
+                market,
+                Arc::clone(&repositories),
+                Arc::clone(&clock),
+                events,
+            ))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("앱");
+        Assembled {
+            app,
+            shared,
+            portfolios,
+            clock,
+            published,
+        }
+    }
+
+    async fn synced(
+        app: &tauri::AppHandle<tauri::test::MockRuntime>,
+        portfolios: &store_sqlite::SqlitePortfolioStore,
+        at: Timestamp,
+        current: &str,
+    ) {
+        let _recorded = portfolios
+            .record(
+                &AccountId::new(413),
+                &SyncRecord::new(at, SyncOutcome::Complete(portfolio(at, current))),
+            )
+            .await
+            .expect("동기화 기록");
+        record_app_price_moves::<tauri::test::MockRuntime, super::AppPortTypes>(app).await;
+    }
+
+    #[test]
+    fn a_synced_holding_that_moved_past_the_daily_percent_records_a_price_trigger() {
+        let assembled = assemble();
+        let folder = std::path::PathBuf::from("../../../target/wake-price-assembly")
+            .join(format!("moves-{}", std::process::id()));
+        let _stale = std::fs::remove_dir_all(&folder);
+        tauri::async_runtime::block_on(async {
+            let path = store_sqlite::DatabasePath::new(folder.join("store.db"));
+            src_tauri::database::prepare_directory(&path).expect("폴더");
+            let database = store_sqlite::Database::open(
+                &path,
+                &SecretValue::new(vec![61; 32]),
+                assembled.clock.as_ref(),
+            )
+            .expect("열기");
+            assert!(assembled.shared.install(database).await.is_none());
+            let (app, portfolios) = (assembled.app.handle(), assembled.portfolios.as_ref());
+            synced(app, portfolios, assembled.clock.now(), "66000").await;
+            assert_eq!(moved(&assembled.published), Vec::new());
+            synced(app, portfolios, assembled.clock.now(), "71400").await;
+            let _closed = assembled.shared.close().await;
+        });
+        assert_eq!(
+            moved(&assembled.published),
+            vec![DomainEvent::PriceMoved(
+                InstrumentId::try_new("inst-1").expect("ID")
+            )]
+        );
+        let _cleaned = std::fs::remove_dir_all(&folder);
     }
 }
