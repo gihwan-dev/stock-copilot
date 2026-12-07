@@ -100,6 +100,15 @@ test("E-06 a sized card shows the computed facts and says why costs or weight ar
       });
       const card = await w.waitText(view, "예시전자");
       assert.equal(card.includes("예상 금액(현재가 기준)"), false, gap);
+      const blocking = {
+        "insufficient-cash": "매수 가능 금액보다 큰 주문이에요.",
+        "sell-exceeds-holding": "보유 수량보다 많이 파는 주문이에요.",
+      }[gap];
+      for (const text of [
+        "매수 가능 금액보다 큰 주문이에요.",
+        "보유 수량보다 많이 파는 주문이에요.",
+      ])
+        assert.equal(card.includes(text), text === blocking, gap);
       w.click(view.getByRole("button", { name: "앱이 계산한 값" }));
       const facts = await w.waitText(view, "판정 건수");
       assert.ok(facts.includes("70,000"), gap);

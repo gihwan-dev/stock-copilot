@@ -35,6 +35,29 @@ const weightKeys = {
 const weightGapKey = (gap: SignalWeightGap | undefined): SignalMessageKey =>
   gap === undefined ? "weightNotComputable" : weightKeys[gap];
 
+const blockingNotice = (
+  gap: SignalWeightGap | undefined,
+): readonly ReactElement[] => {
+  switch (gap) {
+    case "insufficient-cash":
+      return [
+        <Text key="blocking" variant="caption" tone="alert">
+          {signalText("sizingInsufficientCash", "ko")}
+        </Text>,
+      ];
+    case "sell-exceeds-holding":
+      return [
+        <Text key="blocking" variant="caption" tone="alert">
+          {signalText("sizingSellExceedsHolding", "ko")}
+        </Text>,
+      ];
+    case "account-unreadable":
+    case "not-computable":
+    case undefined:
+      return [];
+  }
+};
+
 export const Fact = (props: {
   readonly label: UiText;
   readonly children: ReactElement;
@@ -67,21 +90,26 @@ export const SizingSummary = (props: {
       );
     case "sized":
       return (
-        <Inline gap="space-3" align="center" wrap="wrap">
-          <Fact label={signalText("quantity", "ko")}>
-            <Quantity value={props.sizing.quantity} />
-          </Fact>
-          <Fact
-            label={signalText(
-              props.sizing.amountBasis === "estimated"
-                ? "amountEstimated"
-                : "amount",
-              "ko",
-            )}
-          >
-            <Money value={props.sizing.amount} />
-          </Fact>
-        </Inline>
+        <Stack gap="space-1">
+          {[
+            <Inline key="facts" gap="space-3" align="center" wrap="wrap">
+              <Fact label={signalText("quantity", "ko")}>
+                <Quantity value={props.sizing.quantity} />
+              </Fact>
+              <Fact
+                label={signalText(
+                  props.sizing.amountBasis === "estimated"
+                    ? "amountEstimated"
+                    : "amount",
+                  "ko",
+                )}
+              >
+                <Money value={props.sizing.amount} />
+              </Fact>
+            </Inline>,
+            ...blockingNotice(props.sizing.weightGap),
+          ]}
+        </Stack>
       );
   }
 };

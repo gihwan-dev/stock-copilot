@@ -30,6 +30,12 @@ const catalog = {
   sizingNotComputable: {
     ko: "이 주문은 수량과 금액을 미리 계산할 수 없어요." as UiText,
   },
+  sizingInsufficientCash: {
+    ko: "매수 가능 금액보다 큰 주문이에요. 이대로는 주문이 거절돼요." as UiText,
+  },
+  sizingSellExceedsHolding: {
+    ko: "보유 수량보다 많이 파는 주문이에요. 이대로는 주문이 거절돼요." as UiText,
+  },
   costsUnknown: { ko: "수수료 정보를 받지 못해 계산할 수 없어요" as UiText },
   weightInsufficientCash: {
     ko: "매수 가능 금액보다 큰 주문이라 계산할 수 없어요" as UiText,
