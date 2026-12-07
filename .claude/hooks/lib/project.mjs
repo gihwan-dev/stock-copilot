@@ -3,6 +3,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseAllowlist } from "./allowlist.mjs";
+import { timed } from "./timing.mjs";
 
 const realOrSelf = (path) => {
   try {
@@ -39,17 +40,18 @@ export const gitEnvironment = () =>
     ),
   );
 
-export const git = (cwd, args) => {
-  try {
-    return execFileSync("git", ["-C", cwd, ...args], {
-      encoding: "utf8",
-      env: gitEnvironment(),
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-  } catch {
-    return undefined;
-  }
-};
+export const git = (cwd, args) =>
+  timed(`git ${args[0]}`, () => {
+    try {
+      return execFileSync("git", ["-C", cwd, ...args], {
+        encoding: "utf8",
+        env: gitEnvironment(),
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+      return undefined;
+    }
+  });
 
 const readText = (root, relative) => {
   try {
@@ -84,40 +86,53 @@ const isLink = (path) => {
   }
 };
 
-const readTrimmed = (path) => {
+const readRaw = (path) => {
   try {
-    return readFileSync(path, "utf8").trim();
+    return readFileSync(path, "utf8");
   } catch {
     return undefined;
   }
+};
+
+const readTrimmed = (path) => readRaw(path)?.trim();
+
+const GITDIR_PREFIX = "gitdir: ";
+
+const administrativeOf = (path) => {
+  const pointer = readTrimmed(join(path, ".git"));
+  return pointer === undefined || !pointer.startsWith(GITDIR_PREFIX)
+    ? undefined
+    : realOrSelf(pointer.slice(GITDIR_PREFIX.length));
 };
 
 const linkedWorktreeIsGenuine = (path, common) => {
   if (isLink(path) || realOrSelf(path) !== path) {
     return false;
   }
-  const pointer = readTrimmed(join(path, ".git"));
-  if (pointer === undefined || !pointer.startsWith("gitdir: ")) {
-    return false;
-  }
-  const administrative = realOrSelf(pointer.slice("gitdir: ".length));
-  if (dirname(administrative) !== join(common, "worktrees")) {
+  const administrative = administrativeOf(path);
+  if (
+    administrative === undefined ||
+    dirname(administrative) !== join(common, "worktrees")
+  ) {
     return false;
   }
   const back = readTrimmed(join(administrative, "gitdir"));
   return back !== undefined && realOrSelf(back) === join(path, ".git");
 };
 
-export const worktreesOf = (root) => {
+const commonDirectoryOf = (root) => {
   const commonText = git(root, [
     "rev-parse",
     "--path-format=absolute",
     "--git-common-dir",
   ]);
-  if (commonText === undefined) {
+  return commonText === undefined ? undefined : realOrSelf(commonText.trim());
+};
+
+const listedWorktrees = (root, common) => {
+  if (common === undefined) {
     return [root];
   }
-  const common = realOrSelf(commonText.trim());
   const listed = (git(root, ["worktree", "list", "--porcelain", "-z"]) ?? "")
     .split("\0")
     .filter((field) => field.startsWith("worktree "))
@@ -130,6 +145,119 @@ export const worktreesOf = (root) => {
   );
   return [...new Set([root, ...genuine])];
 };
+
+export const worktreesOf = (root) =>
+  listedWorktrees(root, commonDirectoryOf(root));
+
+const once = (compute) => {
+  const cell = [];
+  return () => {
+    if (cell.length === 0) {
+      cell.push(compute());
+    }
+    return cell[0];
+  };
+};
+
+const MEMBERSHIP = Object.freeze({
+  member: "member",
+  outsider: "outsider",
+  unsure: "unsure",
+});
+
+const GIT_TRAILING_SPACE = /[ \t\n\v\f\r]+$/u;
+
+const listedByOwnAdministrative = (path, common) => {
+  if (!linkedWorktreeIsGenuine(path, common)) {
+    return MEMBERSHIP.outsider;
+  }
+  const recorded = readRaw(join(administrativeOf(path), "gitdir"));
+  return recorded !== undefined &&
+    recorded.replace(GIT_TRAILING_SPACE, "") === join(path, ".git")
+    ? MEMBERSHIP.member
+    : MEMBERSHIP.unsure;
+};
+
+const membershipOf = (path, root, common) => {
+  if (path === root) {
+    return MEMBERSHIP.member;
+  }
+  if (common === undefined) {
+    return MEMBERSHIP.outsider;
+  }
+  if (path === dirname(common)) {
+    if (!common.endsWith("/.git")) {
+      return MEMBERSHIP.unsure;
+    }
+    return !isLink(path) && realOrSelf(path) === path
+      ? MEMBERSHIP.member
+      : MEMBERSHIP.outsider;
+  }
+  return listedByOwnAdministrative(path, common);
+};
+
+export const worktreeIndex = (root) => {
+  const common = once(() => commonDirectoryOf(root));
+  const all = once(() => listedWorktrees(root, common()));
+  const verdicts = new Map();
+  const has = (path) => {
+    if (typeof path !== "string") {
+      return false;
+    }
+    if (!verdicts.has(path)) {
+      const membership = membershipOf(path, root, common());
+      verdicts.set(
+        path,
+        membership === MEMBERSHIP.unsure
+          ? all().includes(path)
+          : membership === MEMBERSHIP.member,
+      );
+    }
+    return verdicts.get(path);
+  };
+  const rootOf = (path) => {
+    for (
+      let candidate = dirname(path);
+      candidate !== dirname(candidate);
+      candidate = dirname(candidate)
+    ) {
+      if (has(candidate)) {
+        return candidate;
+      }
+    }
+    return undefined;
+  };
+  const owning = (path) => (has(path) ? path : rootOf(path));
+  return Object.freeze({ all, has, rootOf, owning });
+};
+
+const longestOwner = (worktrees, path) =>
+  worktrees
+    .filter((root) => path === root || path.startsWith(`${root}/`))
+    .sort((left, right) => right.length - left.length)
+    .at(0);
+
+export const worktreesFor = (project) =>
+  project.worktreeIndex ?? project.worktrees;
+
+export const hasWorktree = (project, path) =>
+  project.worktreeIndex === undefined
+    ? project.worktrees.includes(path)
+    : project.worktreeIndex.has(path);
+
+export const owningWorktree = (project, path) =>
+  project.worktreeIndex === undefined
+    ? longestOwner(project.worktrees, path)
+    : project.worktreeIndex.owning(path);
+
+export const withProject = (project, extra) =>
+  Object.defineProperties(
+    {},
+    {
+      ...Object.getOwnPropertyDescriptors(project),
+      ...Object.getOwnPropertyDescriptors(extra),
+    },
+  );
 
 export const trackedAdrs = (root, rules) =>
   (
@@ -145,12 +273,19 @@ export const trackedAdrs = (root, rules) =>
 
 export const loadProject = (root = HOOKS_PROJECT_ROOT) => {
   const rules = readRules(root);
-  return {
-    root,
-    lock: readLock(root),
-    allowlist: readAllowlist(root),
-    rules,
-    worktrees: worktreesOf(root),
-    adrs: trackedAdrs(root, rules),
-  };
+  const index = worktreeIndex(root);
+  const adrs = once(() => trackedAdrs(root, rules));
+  return Object.defineProperties(
+    {
+      root,
+      lock: readLock(root),
+      allowlist: readAllowlist(root),
+      rules,
+      worktreeIndex: index,
+    },
+    {
+      worktrees: { enumerable: true, get: index.all },
+      adrs: { enumerable: true, get: adrs },
+    },
+  );
 };
