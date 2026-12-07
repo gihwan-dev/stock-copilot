@@ -7433,7 +7433,7 @@ mod wake_trigger_retry_tests {
             assert!(self.shared.install(database).await.is_none());
         }
 
-        async fn round(
+        async fn settle(
             &self,
             hub: &WakeTriggerHub,
             arrivals: &[LinkedArrival],
@@ -7484,9 +7484,9 @@ mod wake_trigger_retry_tests {
                 (1_u16..=500_u16)
                     .map(|index| disclosure(&format!("2026120720{index:04}"), "분기보고서")),
             );
-            assert_eq!(store.round(&hub, &arrivals).await, None);
+            assert_eq!(store.settle(&hub, &arrivals).await, None);
             store.open().await;
-            let retried = store.round(&hub, &[]).await.expect("재시도");
+            let retried = store.settle(&hub, &[]).await.expect("재시도");
             assert_eq!(retried.len(), 500);
             assert_eq!(recorded(&retried), 0);
             assert_eq!(store.counts(), (0, 0));
@@ -7503,18 +7503,18 @@ mod wake_trigger_retry_tests {
             let second = disclosure("20261207300002", "매매거래정지");
             store.open().await;
             let opening = store
-                .round(&hub, std::slice::from_ref(&first))
+                .settle(&hub, std::slice::from_ref(&first))
                 .await
                 .expect("기록");
             assert_eq!(recorded(&opening), 1);
             let _interrupted = store.shared.close().await;
-            assert_eq!(store.round(&hub, &[first, second]).await, None);
+            assert_eq!(store.settle(&hub, &[first, second]).await, None);
             store.open().await;
-            let retried = store.round(&hub, &[]).await.expect("재시도");
+            let retried = store.settle(&hub, &[]).await.expect("재시도");
             assert_eq!(retried.len(), 2);
             assert_eq!(recorded(&retried), 1);
             assert_eq!(store.counts(), (2, 2));
-            assert_eq!(store.round(&hub, &[]).await, Some(Vec::new()));
+            assert_eq!(store.settle(&hub, &[]).await, Some(Vec::new()));
             let _closed = store.shared.close().await;
         });
     }
