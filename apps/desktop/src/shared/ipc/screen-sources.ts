@@ -33,6 +33,7 @@ import type { ImportantDisclosuresView } from "./disclosure-views";
 import type { UnrealizedPnl } from "./portfolio-views";
 import type { RuleScorecardView } from "./rule-views";
 import type { IpcFailure } from "./schema";
+import type { WeeklyReviewView } from "./weekly-review-views";
 
 type PriceDirection = "up" | "down" | "flat";
 
@@ -210,6 +211,7 @@ export type ScreenSources = EstimateSources &
     readonly transactions: Load<TransactionsView>;
     readonly selfCheck: Load<SelfCheckView>;
     readonly status: Load<StatusView>;
+    readonly weeklyReview: Load<WeeklyReviewView>;
   };
 
 const pending = <T>(): Load<T> => {
@@ -241,4 +243,5 @@ export const pendingScreenSources: ScreenSources = {
   transactions: pending<TransactionsView>(),
   selfCheck: pending<SelfCheckView>(),
   status: pending<StatusView>(),
+  weeklyReview: pending<WeeklyReviewView>(),
 };

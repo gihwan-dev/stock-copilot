@@ -49,13 +49,18 @@ pub trait PerformanceFeed: Send + Sync {
 
 type Stock = (KnownMarket, Symbol);
 
+struct CachedCandles {
+    fetched_through: CalendarDate,
+    candles: Vec<Candle>,
+}
+
 #[derive(Default)]
 struct Caches {
     calendars: BTreeMap<(KnownMarket, CalendarDate), MarketCalendar>,
     rates: BTreeMap<CalendarDate, FxRate>,
     carried_rates: usize,
     missing_rates: usize,
-    candles: BTreeMap<(Stock, CalendarDate), Vec<Candle>>,
+    candles: BTreeMap<(Stock, CalendarDate), CachedCandles>,
 }
 
 pub struct FeedHistory {
@@ -380,24 +385,36 @@ impl FeedHistory {
         window: SettlementWindow,
     ) -> Result<Vec<Candle>, PortError> {
         let key = (stock.clone(), window.from());
-        if let Some((_cached_key, found)) = self.caches.lock().await.candles.iter().find(
-            |((cached_stock, cached_from), _candles)| {
-                cached_stock == stock && *cached_from <= window.from()
-            },
-        ) {
-            return Ok(found.clone());
+        if let Some((_cached_key, found)) =
+            self.caches
+                .lock()
+                .await
+                .candles
+                .iter()
+                .find(|((cached_stock, cached_from), entry)| {
+                    cached_stock == stock
+                        && *cached_from <= window.from()
+                        && entry.fetched_through >= window.to()
+                })
+        {
+            return Ok(found.candles.clone());
         }
+        let now = self.clock.now();
         let instrument = quote(stock).ok_or_else(unavailable)?;
         let fetched = self
             .feed
-            .daily_candles(&instrument, candle_window(window, self.clock.now())?)
+            .daily_candles(&instrument, candle_window(window, now)?)
             .await?;
-        let _previous = self
-            .caches
-            .lock()
-            .await
-            .candles
-            .insert(key, fetched.clone());
+        let fetched_through = domain::last_valuation_date(now)
+            .ok()
+            .unwrap_or_else(|| window.to());
+        let _previous = self.caches.lock().await.candles.insert(
+            key,
+            CachedCandles {
+                fetched_through,
+                candles: fetched.clone(),
+            },
+        );
         Ok(fetched)
     }
 }

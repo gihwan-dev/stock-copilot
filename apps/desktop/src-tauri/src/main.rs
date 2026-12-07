@@ -11,6 +11,9 @@ use src_tauri::antigravity::{AntigravityConfig, AntigravityHostEnvironment, Anti
 use src_tauri::audit_queue::AuditEventQueue;
 use src_tauri::broker_link::{AccountSelector, BrokerMarketTools};
 use src_tauri::collected_links::{CollectedLinker, TitleLinker};
+use src_tauri::deep_research_flow::{
+    DeepResearchFlowParts, DeepResearchFlowSlot, ProductDeepResearchCycle,
+};
 use src_tauri::estimate_flow::{
     BackgroundQuota, CalendarDays, EstimateFlow, EstimateFlowParts, EstimateFlowSlot,
     EstimateRunBook, ProductEstimateFlow, ProductMaterials, UnavailableEstimateFlow,
@@ -34,6 +37,7 @@ use src_tauri::ipc::signals::{MarketCalendars, SignalsIpcState};
 use src_tauri::ipc::state::BoxFuture;
 use src_tauri::ipc::system_data::{DataCare, ExportTarget, SystemDataIpcState};
 use src_tauri::ipc::thesis::ThesisIpcState;
+use src_tauri::ipc::weekly_review::WeeklyReviewIpcState;
 use src_tauri::mcp_catalog::{
     ANALYSIS_MCP_SERVER, CatalogStores, allowed_tool_names, analysis_catalog,
 };
@@ -93,15 +97,70 @@ fn product_context() -> tauri::Context<tauri::Wry> {
         clippy::disallowed_types,
         reason = "tauri::generate_context! expands to std::collections::HashMap"
     )]
+    #[expect(
+        clippy::large_stack_frames,
+        reason = "tauri::generate_context! expands 71 command permission closures on stack"
+    )]
     let context = tauri::generate_context!();
     context
 }
 
+fn attach_research_flows(
+    builder: tauri::Builder<tauri::Wry>,
+    ports: &Ports<AppPortTypes>,
+    toss: &ProductToss,
+    resources: (
+        &InstrumentDirectory,
+        EstimateRunBook,
+        &Arc<platform_macos::SystemClock>,
+    ),
+    signals: &Arc<SignalPipelineSlot>,
+) -> tauri::Builder<tauri::Wry> {
+    let (directory, estimate_runs, clock) = resources;
+    let estimates = product_estimate_flow(ports, toss, (directory, estimate_runs), signals);
+    let quota = Arc::clone(&estimates.1);
+    let with_est = with_estimates(builder, estimates);
+    match product_deep_research_flow(ports, toss, directory, clock, quota) {
+        Some(slot) => with_est.manage(slot),
+        None => with_est,
+    }
+}
+
+fn build_product_ai(
+    identifier: &str,
+    toss: &ProductToss,
+    resources: (
+        &Arc<platform_macos::SystemClock>,
+        &Arc<application::EventBus>,
+        &Arc<SqliteRepositories>,
+    ),
+    handles: (
+        &ChatTurnBook,
+        &Arc<AppCommandSlot<tauri::Wry>>,
+        &InstrumentDirectory,
+        &EstimateRunBook,
+    ),
+) -> Result<ProductAiParts, std::io::Error> {
+    let (clock, events, repositories) = resources;
+    let (turns, app_commands, directory, estimate_runs) = handles;
+    let setup = discover_ai_setup(
+        identifier,
+        bundled_bridge(),
+        (turns.clone(), Arc::clone(app_commands)),
+    )
+    .with_market(market_tools(toss, clock, directory))
+    .with_portfolio(catalog_portfolio(toss, repositories, directory))
+    .with_estimate_runs(estimate_runs.clone());
+    assemble_ai(setup, clock, events, repositories)
+        .map_err(|error| std::io::Error::other(format!("{error:?}")))
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let context = product_context();
-    let clock = platform_macos::SystemClock::new()
-        .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
-    let shared_clock = Arc::new(clock);
+    let shared_clock = Arc::new(
+        platform_macos::SystemClock::new()
+            .map_err(|error| std::io::Error::other(format!("{error:?}")))?,
+    );
     let diagnostics = product_diagnostics(&context.config().identifier, &shared_clock);
     let repositories = Arc::new(SqliteRepositories::new(SharedDatabase::new()));
     let notification_handle = Arc::new(NotificationHandleSlot::<tauri::Wry>::default());
@@ -120,28 +179,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let toss = product_toss(&shared_clock, &events, &repositories)?;
     let (turns, app_commands) = (ChatTurnBook::new(), Arc::new(AppCommandSlot::default()));
     let (directory, estimate_runs) = (InstrumentDirectory::default(), EstimateRunBook::new());
-    let ai = assemble_ai(
-        discover_ai_setup(
-            &context.config().identifier,
-            bundled_bridge(),
-            (turns.clone(), Arc::clone(&app_commands)),
-        )
-        .with_market(market_tools(&toss, &shared_clock, &directory))
-        .with_portfolio(catalog_portfolio(&toss, &repositories, &directory))
-        .with_estimate_runs(estimate_runs.clone()),
-        &shared_clock,
-        &events,
-        &repositories,
-    )
-    .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+    let ai = build_product_ai(
+        &context.config().identifier,
+        &toss,
+        (&shared_clock, &events, &repositories),
+        (&turns, &app_commands, &directory, &estimate_runs),
+    )?;
     let (self_check, web_model) = (product_self_check(&ai, &repositories), ai.web_model.clone());
     let ports = product_ports(&repositories, (notifier, &toss), &shared_clock, events, ai);
     let holdings = holdings_listener(&ports, &toss, &repositories, &directory, &shared_clock);
-    let estimates = product_estimate_flow(&ports, &toss, (&directory, estimate_runs), &signals);
     let app = build_app(
-        with_estimates(
+        attach_research_flows(
             product_builder(scheduler_events, &repositories, ui_events, &shared_clock),
-            estimates,
+            &ports,
+            &toss,
+            (&directory, estimate_runs, &shared_clock),
+            &signals,
         )
         .manage(notification_handle)
         .manage(diagnostics)
@@ -194,6 +247,32 @@ trait ManageScreens {
     ) -> Self;
 }
 
+fn build_system_data_state(
+    toss: &ProductToss,
+    repositories: &Arc<SqliteRepositories>,
+    clock: &Arc<platform_macos::SystemClock>,
+    events: &Arc<application::EventBus>,
+) -> SystemDataIpcState {
+    SystemDataIpcState::new(
+        AccountSelector::new(
+            Arc::<ProductBroker>::clone(&toss.broker),
+            toss.accounts.clone(),
+            Arc::clone(events),
+        ),
+        toss.accounts.clone(),
+        (
+            Arc::new(ProductDataCare {
+                repositories: Arc::clone(repositories),
+                secrets: Arc::clone(&toss.secrets),
+                clock: Arc::<platform_macos::SystemClock>::clone(clock),
+                events: Arc::clone(events),
+            }),
+            Arc::new(SavePanelTarget),
+        ),
+        Arc::clone(repositories),
+    )
+}
+
 impl ManageScreens for tauri::Builder<tauri::Wry> {
     fn manage_screens(
         self,
@@ -222,6 +301,9 @@ impl ManageScreens for tauri::Builder<tauri::Wry> {
         .manage(Arc::clone(&toss.sectors))
         .manage(Arc::clone(&toss.performance))
         .manage(ThesisIpcState::from_repository(Arc::clone(repositories)))
+        .manage(WeeklyReviewIpcState::from_repository(Arc::clone(
+            repositories,
+        )))
         .manage(
             SignalsIpcState::new(
                 Arc::clone(repositories),
@@ -244,24 +326,7 @@ impl ManageScreens for tauri::Builder<tauri::Wry> {
             .with_routes(Arc::new(StoredRoutes(Arc::clone(repositories))))
             .with_key_probe(Arc::new(SourceKeyProbe::new(clock))),
         )
-        .manage(SystemDataIpcState::new(
-            AccountSelector::new(
-                Arc::<ProductBroker>::clone(&toss.broker),
-                toss.accounts.clone(),
-                Arc::clone(events),
-            ),
-            toss.accounts.clone(),
-            (
-                Arc::new(ProductDataCare {
-                    repositories: Arc::clone(repositories),
-                    secrets: Arc::clone(&toss.secrets),
-                    clock: Arc::<platform_macos::SystemClock>::clone(clock),
-                    events: Arc::clone(events),
-                }),
-                Arc::new(SavePanelTarget),
-            ),
-            Arc::clone(repositories),
-        ))
+        .manage(build_system_data_state(toss, repositories, clock, events))
     }
 }
 
@@ -581,6 +646,37 @@ fn product_estimate_flow(
         orders,
         Arc::clone(signals),
     )
+}
+
+fn product_deep_research_flow(
+    ports: &Ports<AppPortTypes>,
+    toss: &ProductToss,
+    directory: &InstrumentDirectory,
+    clock: &Arc<platform_macos::SystemClock>,
+    calendars: Arc<ProductCalendars>,
+) -> Option<DeepResearchFlowSlot> {
+    let identity = estimate_identity()?;
+    let days: Arc<dyn CalendarDays> = calendars;
+    let materials = ProductMaterials {
+        broker: Arc::clone(&toss.broker),
+        settings: Arc::clone(&ports.settings),
+        directory: directory.clone(),
+        accounts: toss.accounts.clone(),
+        days,
+    };
+    let cycle = ProductDeepResearchCycle::new(DeepResearchFlowParts {
+        materials,
+        store: Arc::clone(&ports.settings),
+        portfolios: Arc::clone(&ports.portfolios),
+        market: Some(market_tools(toss, clock, directory)),
+        sectors: Some(Arc::clone(&toss.sectors)),
+        ai: Arc::clone(&ports.ai_provider),
+        quota: Arc::new(QueueQuota(Arc::clone(&ports.chat_queue))),
+        clock: Arc::clone(&ports.clock),
+        events: Arc::clone(&ports.events),
+        identity,
+    });
+    Some(DeepResearchFlowSlot(Arc::new(cycle)))
 }
 
 type ProductPipeline = ProductSignalPipeline<
@@ -7562,6 +7658,686 @@ mod wake_trigger_retry_tests {
             assert_eq!(store.counts(), (2, 2));
             assert_eq!(store.settle(&hub, &[]).await, Some(Vec::new()));
             let _closed = store.shared.close().await;
+        });
+    }
+}
+
+#[cfg(test)]
+mod scheduled_research_wiring_tests {
+    use std::future::{Future, ready};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use application::{
+        AiEvent, Clock, CycleAdmission, DashboardCache, DashboardCacheDocument, DashboardCacheKey,
+        EstimateRunIdentity, IsolationCheck, PortError, PortfolioRepository, RunPurpose,
+        SecretValue, Watchlist, WatchlistRepository,
+    };
+    use domain::{
+        AccountId, BuyingPower, CalendarDate, CalendarYear, Currency, DayNumber, Holding,
+        HoldingObservation, KnownMarket, MarketCalendar, Money, MonthNumber, Nanosecond,
+        NumericInput, OffsetSeconds, Portfolio, Quantity, ReportedHolding, ResolvedOrderInstrument,
+        SpanSeconds, Symbol, SyncOutcome, TimeSpan, Timestamp, UntrustedText,
+    };
+    use scheduler::{
+        AiJobQueue, AiQueueAdmission, AiQueueError, CandidateDiscoveryOutcome, EstimateCycleTally,
+        IntradayWatchInbox, JobEnablement, JobError, JobKind, JobRegistry, KstTimeOfDay,
+        KstWeekday, ScheduleRule, ScheduledJobId, Scheduler, WeeklyReviewJobOutcome,
+    };
+    use src_tauri::broker_link::AccountSlot;
+    use src_tauri::database::DatabaseFactory;
+    use src_tauri::deep_research_flow::{
+        DeepResearchCycleOutcome, DeepResearchFlowParts, ProductDeepResearchCycle,
+    };
+    use src_tauri::estimate_flow::{BackgroundQuota, CalendarDays, ProductMaterials};
+    use src_tauri::holdings_link::InstrumentDirectory;
+    use src_tauri::ipc::dashboard_research::DashboardReader;
+    use src_tauri::ipc::state::BoxFuture;
+    use src_tauri::ipc::weekly_review::{
+        UiWeeklyFindingKind, UiWeeklyFindingsStatus, UiWeeklyNarrativeStatus, UiWeeklyReviewStatus,
+        UiWeeklyReviewView, UiWeeklyScorecardStatus, get_weekly_review,
+    };
+    use src_tauri::platform::scheduling::register_stored_jobs;
+    use src_tauri::ports::{PortTypes, Ports};
+    use src_tauri::unavailable::{Unavailable, UnavailableFeed};
+    use src_tauri::weekly_review_flow::run_weekly_review;
+    use store_sqlite::{Database, DatabasePath, SharedDatabase, SqliteRepositories};
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+    use testkit_ports::SteppedClock;
+    use testkit_ports::chat_fakes::{
+        AiProviderCall, ScriptedAiEventStream, ScriptedAiProvider, ScriptedStreamStep,
+    };
+    use testkit_ports::estimate_fixtures::sample_master;
+    use testkit_ports::memory::MemoryReply;
+    use testkit_ports::scripted::ScriptedBrokerRead;
+
+    static DIR_SEQ: AtomicUsize = AtomicUsize::new(1);
+
+    struct TempDbDir(PathBuf);
+
+    impl TempDbDir {
+        fn new(label: &str) -> Self {
+            let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = PathBuf::from("../../../target/pr4b-tests")
+                .join(format!("{label}-{}-{seq}", std::process::id()));
+            std::fs::create_dir_all(&path).expect("임시 폴더 생성");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDbDir {
+        fn drop(&mut self) {
+            let _removed = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[derive(Debug)]
+    struct WiringPorts;
+
+    impl PortTypes for WiringPorts {
+        type BrokerRead = ScriptedBrokerRead;
+        type MarketInfo = Unavailable;
+        type MacroSeries = Unavailable;
+        type NewsFeed = UnavailableFeed;
+        type Fundamentals = Unavailable;
+        type AiProvider = ScriptedAiProvider;
+        type ChatRepository = testkit_ports::chat_fakes::MemoryChatRepository;
+        type ChatRunLedger = testkit_ports::chat_fakes::MemoryChatRunLedger;
+        type ChatQueuePort = testkit_ports::chat_fakes::ScriptedChatQueue;
+        type WarmChatRuntime = testkit_ports::chat_fakes::ScriptedWarmChatRuntime;
+        type AiJobQueue = AlwaysAdmitQueue;
+        type PortfolioRepository = testkit_ports::memory::MemoryPortfolioRepository;
+        type TransactionRepository = Unavailable;
+        type MarketDataRepository = Unavailable;
+        type NewsRepository = Unavailable;
+        type ThesisRepository = Unavailable;
+        type EstimateRepository = Unavailable;
+        type SignalRepository = Unavailable;
+        type ProposalRepository = Unavailable;
+        type ValuationRepository = Unavailable;
+        type SettingsRepository = testkit_ports::memory::MemorySettingsRepository;
+        type AuditLog = Unavailable;
+        type SecretStore = testkit_ports::system_fakes::MemorySecretStore;
+        type Clock = SteppedClock;
+        type Notifier = Unavailable;
+        type UserPresence = testkit_ports::ScriptedPresence;
+    }
+
+    fn wiring_ports(now: Timestamp) -> Ports<WiringPorts> {
+        Ports {
+            broker_read: Arc::new(ScriptedBrokerRead::default()),
+            market_info: Arc::new(Unavailable),
+            macro_series: Arc::new(Unavailable),
+            news_feeds: Vec::new(),
+            fundamentals: Arc::new(Unavailable),
+            ai_provider: Arc::new(ScriptedAiProvider::default()),
+            chat_repository: Arc::new(testkit_ports::chat_fakes::MemoryChatRepository::default()),
+            chat_ledger: Arc::new(testkit_ports::chat_fakes::MemoryChatRunLedger::default()),
+            chat_queue: Arc::new(testkit_ports::chat_fakes::ScriptedChatQueue::default()),
+            warm_chat: Arc::new(testkit_ports::chat_fakes::ScriptedWarmChatRuntime::default()),
+            ai_jobs: Arc::new(AlwaysAdmitQueue),
+            portfolios: Arc::new(testkit_ports::memory::MemoryPortfolioRepository::default()),
+            transactions: Arc::new(Unavailable),
+            market_data: Arc::new(Unavailable),
+            news: Arc::new(Unavailable),
+            theses: Arc::new(Unavailable),
+            estimates: Arc::new(Unavailable),
+            signals: Arc::new(Unavailable),
+            proposals: Arc::new(Unavailable),
+            valuations: Arc::new(Unavailable),
+            settings: Arc::new(testkit_ports::memory::MemorySettingsRepository::default()),
+            audit: Arc::new(Unavailable),
+            secrets: Arc::new(testkit_ports::system_fakes::MemorySecretStore::default()),
+            clock: Arc::new(SteppedClock::new(now)),
+            notifier: Arc::new(Unavailable),
+            presence: Arc::new(testkit_ports::ScriptedPresence::new([], [])),
+            events: Arc::new(application::EventBusBuilder::default().build()),
+            saved_accounts: AccountSlot::default(),
+            database: Arc::new(DatabaseFactory(Box::new(|_path, _key| {
+                Err(application::SystemPortError::new(
+                    application::SystemPort::Repository,
+                    application::SystemFailure::InvalidData,
+                ))
+            }))),
+        }
+    }
+
+    fn kst(year: i32, month: u8, day: u8, hour: i64, minute: i64) -> Timestamp {
+        let day_value = CalendarDate::from_parts(
+            CalendarYear::new(year),
+            MonthNumber::new(month),
+            DayNumber::new(day),
+        )
+        .expect("날짜");
+        let midnight_kst = day_value
+            .start_at_offset(OffsetSeconds::new(32_400))
+            .expect("자정");
+        let offset = hour
+            .checked_mul(3_600)
+            .and_then(|seconds| seconds.checked_add(minute.checked_mul(60)?))
+            .expect("오프셋");
+        let span = TimeSpan::try_new(
+            SpanSeconds::new(u64::try_from(offset).expect("양수")),
+            Nanosecond::new(0),
+        )
+        .expect("간격");
+        midnight_kst.checked_add(span).expect("시각")
+    }
+
+    fn money(raw: &str, currency: Currency) -> Money {
+        Money::parse(&NumericInput::try_new(raw).expect("숫자"), currency).expect("금액")
+    }
+
+    fn qty(raw: &str) -> Quantity {
+        Quantity::parse(&NumericInput::try_new(raw).expect("수량")).expect("수량")
+    }
+
+    fn db_key() -> SecretValue {
+        SecretValue::new(b"0123456789abcdef0123456789abcdef".to_vec())
+    }
+
+    fn call_purpose(call: &AiProviderCall) -> Option<RunPurpose> {
+        match call {
+            AiProviderCall::Run(spec) | AiProviderCall::Resume { spec, .. } => Some(spec.purpose()),
+            AiProviderCall::VerifyIsolation(_)
+            | AiProviderCall::Usage
+            | AiProviderCall::Interrupt(_) => None,
+        }
+    }
+
+    async fn open_store(label: &str, clock: &dyn Clock) -> (TempDbDir, SqliteRepositories) {
+        let dir = TempDbDir::new(label);
+        let path = DatabasePath::new(dir.0.join("test.db"));
+        let shared = SharedDatabase::new();
+        let db = Database::open(&path, &db_key(), clock).expect("열기");
+        shared.install(db).await;
+        (dir, SqliteRepositories::new(shared))
+    }
+
+    fn single_holding_portfolio(symbol_raw: &str, at: Timestamp) -> Portfolio {
+        let symbol = Symbol::try_new(symbol_raw).expect("종목");
+        let instrument =
+            ResolvedOrderInstrument::reported_by_broker(symbol, KnownMarket::Kr).expect("주문종목");
+        let reported = ReportedHolding::new(
+            money("10000000", Currency::Krw),
+            money("500000", Currency::Krw),
+            domain::Ratio::parse(&NumericInput::try_new("0.05").expect("비율")).expect("수익률"),
+        )
+        .expect("평가");
+        let holding = Holding::new(
+            instrument,
+            qty("100"),
+            domain::AcquisitionPrice::try_new(money("95000", Currency::Krw)).expect("매입가"),
+            HoldingObservation::new(None, Some(reported), at),
+        )
+        .expect("보유");
+        Portfolio::new(
+            vec![holding],
+            BuyingPower::new(money("100000", Currency::Krw), at),
+            BuyingPower::new(money("0", Currency::Usd), at),
+        )
+        .expect("포트폴리오")
+    }
+
+    fn ok_ai_stream(text: &str) -> ScriptedAiEventStream {
+        ScriptedAiEventStream::new(vec![
+            ScriptedStreamStep::Event(AiEvent::IsolationChecked(IsolationCheck::Passed)),
+            ScriptedStreamStep::Event(AiEvent::TextDelta(
+                UntrustedText::try_new(text).expect("문구"),
+            )),
+        ])
+    }
+
+    fn rate_limited_stream() -> ScriptedAiEventStream {
+        ScriptedAiEventStream::new(vec![
+            ScriptedStreamStep::Event(AiEvent::IsolationChecked(IsolationCheck::Passed)),
+            ScriptedStreamStep::Event(AiEvent::RateLimited {
+                resets_at: application::ResetTime::NotProvided,
+            }),
+        ])
+    }
+
+    fn failed_stream() -> ScriptedAiEventStream {
+        ScriptedAiEventStream::new(vec![ScriptedStreamStep::Event(AiEvent::McpUnavailable)])
+    }
+
+    struct AlwaysAdmitQueue;
+
+    impl AiJobQueue for AlwaysAdmitQueue {
+        fn request_background_slot(
+            &self,
+            _job: ScheduledJobId,
+            _now: Timestamp,
+        ) -> impl Future<Output = Result<AiQueueAdmission, AiQueueError>> + Send {
+            ready(Ok(AiQueueAdmission::Admitted))
+        }
+
+        fn release_background_slot(
+            &self,
+            _job: ScheduledJobId,
+            _now: Timestamp,
+        ) -> impl Future<Output = Result<(), AiQueueError>> + Send {
+            ready(Ok(()))
+        }
+    }
+
+    struct AlwaysAdmitQuota;
+
+    impl BackgroundQuota for AlwaysAdmitQuota {
+        fn admission(&self) -> BoxFuture<'_, CycleAdmission> {
+            Box::pin(ready(CycleAdmission::Admitted))
+        }
+    }
+
+    struct EmptyCalendars;
+
+    impl CalendarDays for EmptyCalendars {
+        fn calendar_on(
+            &self,
+            _market: KnownMarket,
+            _date: CalendarDate,
+        ) -> BoxFuture<'_, Result<MarketCalendar, PortError>> {
+            Box::pin(ready(Err(PortError::new(
+                application::ReadEndpoint::Calendar,
+                application::HttpStatus::NotReceived,
+                application::PortErrorKind::Unavailable {
+                    cause: application::UnavailableCause::Network,
+                    retry: application::RetryDelay::Unknown,
+                },
+            ))))
+        }
+    }
+
+    fn test_identity() -> EstimateRunIdentity {
+        let part = |raw: &str| domain::ModelIdentityPart::try_new(raw).expect("식별");
+        EstimateRunIdentity {
+            model: domain::CalibrationModel::new(part("claude"), part("opus"), part("1")),
+            cli_version: part("1"),
+            prompt: domain::EstimatePrompt {
+                id: domain::ScorecardPromptId::try_new("deep-research").expect("프롬프트"),
+                version: part("v1"),
+                hash: domain::PromptHash::try_new(
+                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                )
+                .expect("해시"),
+            },
+        }
+    }
+
+    #[test]
+    fn register_stored_jobs_registers_candidate_discovery_and_weekly_review_and_waits_for_schedule()
+    {
+        let weekday = kst(2026, 11, 25, 10, 0);
+        let ports = wiring_ports(weekday);
+        let ai = Arc::clone(&ports.ai_provider);
+        let clock = Arc::clone(&ports.clock);
+
+        tauri::async_runtime::block_on(async move {
+            let (_dir, store) = open_store("register", clock.as_ref()).await;
+            let app = mock_builder()
+                .manage(ports)
+                .manage(Arc::new(store.clone()))
+                .build(mock_context(noop_assets()))
+                .expect("앱");
+            let mut registry = JobRegistry::new();
+            register_stored_jobs::<tauri::test::MockRuntime, WiringPorts>(
+                &mut registry,
+                app.handle(),
+                &store,
+                None,
+                Arc::new(IntradayWatchInbox::new()),
+            )
+            .expect("등록");
+            let scheduler =
+                Scheduler::new(clock, Arc::new(AlwaysAdmitQueue), registry).expect("스케줄러");
+            let snapshots = scheduler.status_snapshots().await;
+
+            let discovery = snapshots
+                .iter()
+                .find(|row| row.id == ScheduledJobId::CandidateDiscovery)
+                .expect("후보 발굴 작업");
+            assert_eq!(discovery.config.kind, JobKind::AiBackground);
+            assert_eq!(discovery.config.enabled, JobEnablement::Enabled);
+            assert_eq!(
+                discovery.config.schedule,
+                ScheduleRule::DailyKst(KstTimeOfDay::try_new(16, 15).expect("시각"))
+            );
+
+            let weekly = snapshots
+                .iter()
+                .find(|row| row.id == ScheduledJobId::WeeklyReview)
+                .expect("주간 점검 작업");
+            assert_eq!(weekly.config.kind, JobKind::AiBackground);
+            assert_eq!(weekly.config.enabled, JobEnablement::Enabled);
+            assert_eq!(
+                weekly.config.schedule,
+                ScheduleRule::WeeklyKst {
+                    weekday: KstWeekday::Saturday,
+                    time: KstTimeOfDay::try_new(9, 0).expect("시각"),
+                }
+            );
+
+            let initial = scheduler.tick_once().await;
+            assert!(!initial.records.iter().any(|record| {
+                record.id == ScheduledJobId::CandidateDiscovery
+                    || record.id == ScheduledJobId::WeeklyReview
+            }));
+            assert_eq!(ai.calls().len(), 0);
+        });
+    }
+
+    fn assert_weekly_review_card(view: UiWeeklyReviewView) {
+        assert_eq!(view.status, UiWeeklyReviewStatus::Ready);
+        let card = view.card.expect("카드");
+        assert_eq!(card.week, "2026-11-28");
+        assert_eq!(card.findings_status, UiWeeklyFindingsStatus::Checked);
+        assert!(
+            card.findings
+                .iter()
+                .any(|row| row.kind == UiWeeklyFindingKind::InstrumentCap)
+        );
+        assert_eq!(card.scorecard, UiWeeklyScorecardStatus::Refreshed);
+        assert_eq!(card.narrative_status, UiWeeklyNarrativeStatus::Written);
+        assert_eq!(
+            card.narrative.as_deref(),
+            Some("한 종목 비중이 높아 분산을 점검하세요.")
+        );
+    }
+
+    async fn setup_weekly_app(
+        friday: Timestamp,
+        account: &AccountId,
+    ) -> (
+        TempDbDir,
+        tauri::App<tauri::test::MockRuntime>,
+        SqliteRepositories,
+        Arc<SteppedClock>,
+        Arc<ScriptedAiProvider>,
+        Arc<testkit_ports::memory::MemoryPortfolioRepository>,
+        String,
+    ) {
+        let mut ports = wiring_ports(friday);
+        ports.saved_accounts = AccountSlot::with(vec![account.clone()]);
+        let ai = Arc::clone(&ports.ai_provider);
+        let clock = Arc::clone(&ports.clock);
+        let portfolio_repo = Arc::clone(&ports.portfolios);
+        let (dir, store) = open_store("weekly", clock.as_ref()).await;
+        let master = sample_master().expect("마스터");
+        let symbol_str = master.row().symbol.as_str().to_owned();
+        let directory = InstrumentDirectory::default();
+        directory.replace(std::slice::from_ref(&master));
+        let app = mock_builder()
+            .manage(ports)
+            .manage(directory)
+            .manage(Arc::new(store.clone()))
+            .build(mock_context(noop_assets()))
+            .expect("앱");
+        (dir, app, store, clock, ai, portfolio_repo, symbol_str)
+    }
+
+    async fn record_single_holding(
+        portfolio_repo: &testkit_ports::memory::MemoryPortfolioRepository,
+        account: &AccountId,
+        symbol: &str,
+        at: Timestamp,
+    ) {
+        portfolio_repo.script_record().push(MemoryReply::Memory);
+        portfolio_repo
+            .record(
+                account,
+                &domain::SyncRecord::new(
+                    at,
+                    SyncOutcome::Complete(single_holding_portfolio(symbol, at)),
+                ),
+            )
+            .await
+            .expect("포트폴리오 기록");
+    }
+
+    async fn run_weekly(
+        handle: &tauri::AppHandle<tauri::test::MockRuntime>,
+        store: &SqliteRepositories,
+        now: Timestamp,
+    ) -> Result<WeeklyReviewJobOutcome, JobError> {
+        run_weekly_review::<tauri::test::MockRuntime, WiringPorts>(handle, store, now).await
+    }
+
+    #[test]
+    fn weekly_review_persists_blocks_duplicate_propagates_failure_and_serves_ipc() {
+        let friday = kst(2026, 11, 27, 9, 0);
+        let saturday = kst(2026, 11, 28, 9, 0);
+        let account = AccountId::new(7);
+
+        tauri::async_runtime::block_on(async move {
+            let (_dir, app, store, clock, ai, portfolio_repo, symbol_str) =
+                setup_weekly_app(friday, &account).await;
+            let handle = app.handle();
+
+            let empty_view = get_weekly_review(handle.clone()).await.expect("빈 조회");
+            assert_eq!(empty_view.status, UiWeeklyReviewStatus::Empty);
+            assert_eq!(empty_view.card, None);
+
+            let not_due = run_weekly(handle, &store, friday)
+                .await
+                .expect("금요일 실행");
+            assert_eq!(not_due, WeeklyReviewJobOutcome::NotDue);
+            assert_eq!(ai.calls().len(), 0);
+
+            clock.advance_to(saturday).expect("토요일 이동");
+            portfolio_repo.script_latest().push(MemoryReply::Memory);
+            let Err(JobError::ExecutionFailed(_)) = run_weekly(handle, &store, saturday).await
+            else {
+                panic!("실패 전파 필요");
+            };
+
+            record_single_holding(&portfolio_repo, &account, &symbol_str, saturday).await;
+            portfolio_repo.script_latest().push(MemoryReply::Memory);
+            ai.script_run()
+                .push(Ok(ok_ai_stream("한 종목 비중이 높아 분산을 점검하세요.")));
+
+            let saved = run_weekly(handle, &store, saturday)
+                .await
+                .expect("토요일 저장");
+            let WeeklyReviewJobOutcome::Saved { findings } = saved else {
+                panic!("저장 결과 필요");
+            };
+            assert!(findings >= 1);
+            assert_eq!(ai.calls().len(), 1);
+            assert_eq!(call_purpose(&ai.calls()[0]), Some(RunPurpose::WeeklyReview));
+
+            let duplicate = run_weekly(handle, &store, saturday)
+                .await
+                .expect("같은 주 재실행");
+            assert_eq!(duplicate, WeeklyReviewJobOutcome::AlreadyDone);
+            assert_eq!(ai.calls().len(), 1);
+
+            let view = get_weekly_review(handle.clone()).await.expect("저장 조회");
+            assert_weekly_review_card(view);
+        });
+    }
+
+    fn cached_candidate_doc(afternoon: Timestamp) -> DashboardCacheDocument {
+        let scope = serde_json::to_string(&(vec![11_i64], vec!["005930"])).expect("범위");
+        let cached = serde_json::json!({
+            "scope": scope,
+            "at": afternoon.utc_seconds().as_i64().saturating_sub(60),
+            "section": {
+                "status": "ready",
+                "asOf": "2026-11-27T16:14:00+09:00",
+                "entries": [{ "symbol": "012345", "body": "요약 [1]", "displayName": null, "detail": "unavailable" }],
+                "sources": [],
+                "notices": []
+            }
+        });
+        DashboardCacheDocument::new(cached.to_string())
+    }
+
+    #[test]
+    fn candidate_discovery_propagates_failure_and_skips_same_day_duplicate() {
+        let afternoon = kst(2026, 11, 27, 16, 15);
+        let account = AccountId::new(11);
+        let mut ports = wiring_ports(afternoon);
+        ports.saved_accounts = AccountSlot::with(vec![account.clone()]);
+        let ai = Arc::clone(&ports.ai_provider);
+        let clock = Arc::clone(&ports.clock);
+        let portfolio_repo = Arc::clone(&ports.portfolios);
+
+        tauri::async_runtime::block_on(async move {
+            let (_dir, store) = open_store("discovery", clock.as_ref()).await;
+            let app = mock_builder()
+                .manage(ports)
+                .manage(Arc::new(store.clone()))
+                .build(mock_context(noop_assets()))
+                .expect("앱");
+            let reader =
+                DashboardReader::new::<tauri::test::MockRuntime, WiringPorts>(app.handle().clone());
+
+            portfolio_repo.script_latest().push(MemoryReply::Memory);
+            let missing = reader.discover_candidates(afternoon).await;
+            let Err(JobError::ExecutionFailed(_)) = missing else {
+                panic!("실패 전파 필요");
+            };
+
+            record_single_holding(&portfolio_repo, &account, "005930", afternoon).await;
+            store
+                .save_dashboard_section(
+                    DashboardCacheKey::Candidates,
+                    cached_candidate_doc(afternoon),
+                )
+                .await
+                .expect("캐시 저장");
+            portfolio_repo.script_latest().push(MemoryReply::Memory);
+            let fresh = reader
+                .discover_candidates(afternoon)
+                .await
+                .expect("이미 완료");
+            assert_eq!(fresh, CandidateDiscoveryOutcome::AlreadyFresh);
+            assert_eq!(ai.calls().len(), 0);
+        });
+    }
+
+    async fn setup_deep_research_cycle(
+        daytime: Timestamp,
+        clock: Arc<SteppedClock>,
+        ai: Arc<ScriptedAiProvider>,
+    ) -> (
+        TempDbDir,
+        ProductDeepResearchCycle<
+            ScriptedBrokerRead,
+            testkit_ports::memory::MemoryPortfolioRepository,
+            ScriptedAiProvider,
+            SteppedClock,
+        >,
+    ) {
+        let portfolios = Arc::new(testkit_ports::memory::MemoryPortfolioRepository::default());
+        let broker = Arc::new(ScriptedBrokerRead::default());
+        let (dir, raw_store) = open_store("deep", clock.as_ref()).await;
+        let store = Arc::new(raw_store);
+        let master = sample_master().expect("마스터");
+        let instrument = master.row().instrument_id.clone();
+        let directory = InstrumentDirectory::default();
+        directory.replace(std::slice::from_ref(&master));
+        let previous_watchlist = Watchlist::empty();
+        let next_watchlist = Watchlist::try_from_entries(vec![application::WatchlistEntry::new(
+            instrument, daytime,
+        )])
+        .expect("관심 추가");
+        WatchlistRepository::store(store.as_ref(), &previous_watchlist, &next_watchlist)
+            .await
+            .expect("관심 저장");
+        let cycle = ProductDeepResearchCycle::new(DeepResearchFlowParts {
+            materials: ProductMaterials {
+                broker,
+                settings: Arc::clone(&store),
+                directory,
+                accounts: AccountSlot::default(),
+                days: Arc::new(EmptyCalendars),
+            },
+            store,
+            portfolios,
+            market: None,
+            sectors: None,
+            ai,
+            quota: Arc::new(AlwaysAdmitQuota),
+            clock,
+            events: Arc::new(application::EventBusBuilder::default().build()),
+            identity: test_identity(),
+        });
+        (dir, cycle)
+    }
+
+    fn script_deep_research_success(ai: &ScriptedAiProvider) {
+        let bull = r#"{"claims":[{"text":"이익 체력이 유지된다","cites":["profile-1"]}]}"#;
+        let bear = r#"{"claims":[{"text":"비용 부담이 커질 수 있다","cites":["profile-1"]}]}"#;
+        let support = r#"{"support":"supported"}"#;
+        let conclusion = r#"{"probability":null,"rationale":null,"counterargument":null}"#;
+        ai.script_run().push(Ok(ok_ai_stream(bull)));
+        ai.script_run().push(Ok(ok_ai_stream(bear)));
+        ai.script_run().push(Ok(ok_ai_stream(support)));
+        ai.script_run().push(Ok(ok_ai_stream(support)));
+        ai.script_run().push(Ok(ok_ai_stream(conclusion)));
+    }
+
+    #[test]
+    fn deep_research_cycle_waits_for_night_resumes_after_interrupt_and_propagates_total_failure() {
+        let daytime = kst(2026, 11, 27, 14, 0);
+        let night = kst(2026, 11, 28, 1, 0);
+        let clock = Arc::new(SteppedClock::new(daytime));
+        let ai = Arc::new(ScriptedAiProvider::default());
+
+        tauri::async_runtime::block_on(async move {
+            let (_dir, cycle) =
+                setup_deep_research_cycle(daytime, Arc::clone(&clock), Arc::clone(&ai)).await;
+
+            let day_result = cycle.execute_cycle().await.expect("주간 실행");
+            assert_eq!(day_result, DeepResearchCycleOutcome::OutsideNight);
+            assert_eq!(ai.calls().len(), 0);
+
+            clock.advance_to(night).expect("야간 이동");
+            ai.script_run().push(Ok(failed_stream()));
+            ai.script_run().push(Ok(rate_limited_stream()));
+            let paused = cycle.execute_cycle().await.expect("중단 시 일시정지");
+            assert_eq!(
+                paused,
+                DeepResearchCycleOutcome::Ran(EstimateCycleTally {
+                    attempted: 0,
+                    submitted: 0,
+                })
+            );
+
+            script_deep_research_success(ai.as_ref());
+            let resumed = cycle.execute_cycle().await.expect("체크포인트 재개");
+            assert_eq!(
+                resumed,
+                DeepResearchCycleOutcome::Ran(EstimateCycleTally {
+                    attempted: 1,
+                    submitted: 1,
+                })
+            );
+            assert!(
+                ai.calls()
+                    .iter()
+                    .any(|call| call_purpose(call) == Some(RunPurpose::DeepResearch))
+            );
+            assert!(
+                ai.calls()
+                    .iter()
+                    .any(|call| call_purpose(call) == Some(RunPurpose::ClaimVerification))
+            );
+
+            clock
+                .advance_to(kst(2026, 11, 29, 1, 0))
+                .expect("다음 날 야간");
+            ai.script_run().push(Ok(failed_stream()));
+            ai.script_run().push(Ok(failed_stream()));
+            let all_failed = cycle.execute_cycle().await;
+            assert_eq!(
+                all_failed,
+                Err(JobError::ExecutionFailed(String::from(
+                    "deep_research_all_targets_failed"
+                )))
+            );
         });
     }
 }

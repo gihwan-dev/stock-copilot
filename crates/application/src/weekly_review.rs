@@ -1,7 +1,8 @@
 use crate::{AnalysisFailure, Clock, PortError, SystemPortError, WriteCompleted};
 use domain::{
-    CalendarDate, Policy, PolicySecurityFacts, PolicyViolation, PortfolioValuation,
-    SectorAssignments, TimeError, UntrustedText, WeeklyReviewSlot, weekly_review_slot,
+    CalendarDate, ExcludedSecurityType, Policy, PolicySecurityFacts, PolicyViolation,
+    PortfolioValuation, SectorAssignments, SectorId, Symbol, TimeError, UntrustedText,
+    WeeklyReviewSlot, weekly_review_slot,
 };
 use std::future::Future;
 
@@ -144,4 +145,118 @@ where
             .map_err(WeeklyReviewError::Cards)?;
         Ok(WeeklyReviewRun::Saved(card))
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WeeklyHoldingCount(u32);
+
+impl WeeklyHoldingCount {
+    #[must_use]
+    pub const fn new(count: u32) -> Self {
+        Self(count)
+    }
+
+    #[must_use]
+    pub const fn as_u32(&self) -> &u32 {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredWeeklyFinding {
+    InstrumentCap(Symbol),
+    InstrumentWarning(Symbol),
+    SectorCap(SectorId),
+    ExcludedSector(SectorId),
+    ExcludedType(ExcludedSecurityType),
+    SectorUnassignedHoldings(WeeklyHoldingCount),
+    MinimumCash,
+    ConcentrationWarning,
+    ConcentrationUnavailable,
+    UnresolvedPrinciples,
+    ValuationUnavailable,
+}
+
+impl From<&PolicyViolation> for StoredWeeklyFinding {
+    fn from(violation: &PolicyViolation) -> Self {
+        match violation {
+            PolicyViolation::InstrumentCap(instrument) => {
+                Self::InstrumentCap(instrument.symbol().clone())
+            }
+            PolicyViolation::InstrumentWarning(instrument) => {
+                Self::InstrumentWarning(instrument.symbol().clone())
+            }
+            PolicyViolation::SectorCap(sector) => Self::SectorCap(sector.clone()),
+            PolicyViolation::ExcludedSector(sector) => Self::ExcludedSector(sector.clone()),
+            PolicyViolation::ExcludedType(kind) => Self::ExcludedType(*kind),
+            PolicyViolation::SectorUnassignedHoldings(count) => Self::SectorUnassignedHoldings(
+                WeeklyHoldingCount::new(u32::try_from(count.as_usize()).ok().unwrap_or(u32::MAX)),
+            ),
+            PolicyViolation::MinimumCash => Self::MinimumCash,
+            PolicyViolation::ConcentrationWarning => Self::ConcentrationWarning,
+            PolicyViolation::ConcentrationUnavailable => Self::ConcentrationUnavailable,
+            PolicyViolation::UnresolvedPrinciples => Self::UnresolvedPrinciples,
+            PolicyViolation::CandidateSectorUnassigned
+            | PolicyViolation::UnknownSecurityType
+            | PolicyViolation::Allocation(_)
+            | PolicyViolation::Arithmetic(_)
+            | PolicyViolation::InvalidCandidate => Self::ValuationUnavailable,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredWeeklyFindings {
+    Checked(Vec<StoredWeeklyFinding>),
+    Unavailable(StoredWeeklyFinding),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredScorecardUpdate {
+    Refreshed,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredWeeklyNarrative {
+    Written(UntrustedText),
+    Missing(AnalysisFailure),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredWeeklyReview {
+    pub week: CalendarDate,
+    pub findings: StoredWeeklyFindings,
+    pub scorecard: StoredScorecardUpdate,
+    pub narrative: StoredWeeklyNarrative,
+}
+
+impl From<&WeeklyReviewCard> for StoredWeeklyReview {
+    fn from(card: &WeeklyReviewCard) -> Self {
+        Self {
+            week: card.week,
+            findings: match &card.findings {
+                WeeklyFindings::Checked(list) => StoredWeeklyFindings::Checked(
+                    list.iter().map(StoredWeeklyFinding::from).collect(),
+                ),
+                WeeklyFindings::Unavailable(reason) => {
+                    StoredWeeklyFindings::Unavailable(StoredWeeklyFinding::from(reason))
+                }
+            },
+            scorecard: match card.scorecard {
+                ScorecardUpdate::Refreshed => StoredScorecardUpdate::Refreshed,
+                ScorecardUpdate::Failed(_) => StoredScorecardUpdate::Failed,
+            },
+            narrative: match &card.narrative {
+                WeeklyNarrative::Written(text) => StoredWeeklyNarrative::Written(text.clone()),
+                WeeklyNarrative::Missing(failure) => StoredWeeklyNarrative::Missing(*failure),
+            },
+        }
+    }
+}
+
+pub trait WeeklyReviewReader: Send + Sync {
+    fn latest_weekly_review(
+        &self,
+    ) -> impl Future<Output = Result<Option<StoredWeeklyReview>, SystemPortError>> + Send;
 }

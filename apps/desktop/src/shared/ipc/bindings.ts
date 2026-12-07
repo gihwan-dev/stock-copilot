@@ -63,6 +63,10 @@ export const commands = {
     typedError<UiBriefingsView_Serialize, IpcError>(
       __TAURI_INVOKE("get_briefings", { request }),
     ),
+  getWeeklyReview: () =>
+    typedError<UiWeeklyReviewView_Serialize, IpcError>(
+      __TAURI_INVOKE("get_weekly_review"),
+    ),
   getDashboardResearch: () =>
     typedError<DashboardResearch_Serialize, IpcError>(
       __TAURI_INVOKE("get_dashboard_research"),
@@ -4033,6 +4037,90 @@ export type UiWatchlistRejection =
   | "not-in-watchlist";
 
 export type UiWebModel = "blocked" | "retrying";
+
+export type UiWeeklyFinding =
+  UiWeeklyFinding_Serialize | UiWeeklyFinding_Deserialize;
+
+export type UiWeeklyFindingKind =
+  | "instrument-cap"
+  | "instrument-warning"
+  | "sector-cap"
+  | "excluded-sector"
+  | "excluded-type"
+  | "sector-unassigned-holdings"
+  | "minimum-cash"
+  | "concentration-warning"
+  | "concentration-unavailable"
+  | "unresolved-principles"
+  | "valuation-unavailable";
+
+export type UiWeeklyFinding_Deserialize = {
+  kind: UiWeeklyFindingKind;
+  target?: string | null;
+  security_type?: UiWeeklySecurityType | null;
+  count?: string | null;
+};
+
+export type UiWeeklyFinding_Serialize = {
+  kind: UiWeeklyFindingKind;
+  target: string | null;
+  security_type: UiWeeklySecurityType | null;
+  count: string | null;
+};
+
+export type UiWeeklyFindingsStatus = "checked" | "unavailable";
+
+export type UiWeeklyNarrativeStatus =
+  "written" | "interrupted" | "unavailable" | "rejected";
+
+export type UiWeeklyReviewCard =
+  UiWeeklyReviewCard_Serialize | UiWeeklyReviewCard_Deserialize;
+
+export type UiWeeklyReviewCard_Deserialize = {
+  week: string;
+  findings_status: UiWeeklyFindingsStatus;
+  findings: UiWeeklyFinding_Deserialize[];
+  scorecard: UiWeeklyScorecardStatus;
+  narrative_status: UiWeeklyNarrativeStatus;
+  narrative?: string | null;
+};
+
+export type UiWeeklyReviewCard_Serialize = {
+  week: string;
+  findings_status: UiWeeklyFindingsStatus;
+  findings: UiWeeklyFinding_Serialize[];
+  scorecard: UiWeeklyScorecardStatus;
+  narrative_status: UiWeeklyNarrativeStatus;
+  narrative: string | null;
+};
+
+export type UiWeeklyReviewStatus = "empty" | "ready";
+
+export type UiWeeklyReviewView =
+  UiWeeklyReviewView_Serialize | UiWeeklyReviewView_Deserialize;
+
+export type UiWeeklyReviewView_Deserialize = {
+  status: UiWeeklyReviewStatus;
+  card?: UiWeeklyReviewCard_Deserialize | null;
+};
+
+export type UiWeeklyReviewView_Serialize = {
+  status: UiWeeklyReviewStatus;
+  card: UiWeeklyReviewCard_Serialize | null;
+};
+
+export type UiWeeklyScorecardStatus = "refreshed" | "failed";
+
+export type UiWeeklySecurityType =
+  | "stock"
+  | "foreign-stock"
+  | "depositary-receipt"
+  | "infrastructure-fund"
+  | "reit"
+  | "etf"
+  | "foreign-etf"
+  | "etn"
+  | "stock-warrants";
 
 export type UiWeightGap =
   | "insufficient-cash"

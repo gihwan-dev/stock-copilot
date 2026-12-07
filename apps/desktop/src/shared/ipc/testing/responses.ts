@@ -1038,6 +1038,25 @@ export const responses = {
     ],
   },
   getUpdateStatus: { current_version: "0.1.0", state: "off" },
+  getWeeklyReview: {
+    card: {
+      findings: [
+        {
+          count: null,
+          kind: "instrument-warning",
+          security_type: null,
+          target: "삼성전자 (005930)",
+        },
+      ],
+      findings_status: "checked",
+      narrative:
+        "보유 종목 중 한 종목의 비중이 주의 기준을 넘어 분산 상태를 함께 살펴볼 시점입니다.",
+      narrative_status: "written",
+      scorecard: "refreshed",
+      week: "2026-11-28",
+    },
+    status: "ready",
+  },
   ipcErrors: [
     { kind: "user-fixable" },
     { kind: "retryable" },

@@ -26,7 +26,7 @@ fn product_commands<R: Runtime>() -> Commands<R> {
         chat::cancel_chat_turn::<tauri::Wry>,
         open_external::open_external::<tauri::Wry>,
         order_approval::request_order_approval::<tauri::Wry>,
-        briefing::get_briefings::<tauri::Wry>,
+        briefing::get_briefings::<tauri::Wry>, super::weekly_review::get_weekly_review::<tauri::Wry>,
         super::dashboard_research::get_dashboard_research::<tauri::Wry>,
         portfolio::get_portfolio::<tauri::Wry>,
         portfolio::get_allocation::<tauri::Wry>, super::important_disclosures::get_important_disclosures::<tauri::Wry>,

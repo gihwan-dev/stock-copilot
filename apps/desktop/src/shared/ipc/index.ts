@@ -217,23 +217,15 @@ export type { ManualRunPhase, RunRequestState } from "./manual-run";
 export { getScorecard } from "./scorecard-call";
 export { getImportantDisclosures } from "./disclosures-call";
 export type { ImportantDisclosureLine } from "./disclosure-views";
+export { getWeeklyReview } from "./weekly-review-call";
+export type { WeeklyFindingKind, WeeklyFindingView, WeeklyNarrativeStatus, WeeklyReviewCardView, WeeklyReviewView, WeeklySecurityType } from "./weekly-review-views";
 export { getTransactions } from "./transactions-call";
 export { getThesis } from "./thesis-call";
 export { getSignals, requestOrderApproval, skipSignal } from "./signals-call";
 export { getRuleScorecard, skipSignalOccurrence } from "./rule-calls";
 export type { RuleParts, RuleScorecardView } from "./rule-views";
-export {
-  addWatchlist,
-  getInstrumentDetail,
-  getInstruments,
-  removeWatchlist,
-} from "./instruments-call";
-export {
-  getDashboardResearch,
-  type ResearchEntryView,
-  type ResearchSection,
-  type ResearchSource,
-} from "./dashboard-research";
+export { addWatchlist, getInstrumentDetail, getInstruments, removeWatchlist } from "./instruments-call";
+export { getDashboardResearch, type ResearchEntryView, type ResearchSection, type ResearchSource } from "./dashboard-research";
 export type {
   CautionCodeView,
   ComparisonDataView,

@@ -13,6 +13,7 @@ import { SignalCards } from "../features/signal";
 import { StatusScreen } from "../features/status";
 import { TransactionsScreen } from "../features/transactions";
 import { UpdateCard } from "../features/updates";
+import { WeeklyReviewCard } from "../features/weekly-review";
 import { Card, EmptyState, Page, Skeleton, Stack } from "../shared/ds";
 import { coreJobRuns, coreUpdateClient, getDataStatus } from "../shared/ipc";
 import {
@@ -78,6 +79,7 @@ const HomeBriefing = (): ReactElement => {
         load={sources.importantDisclosures}
         onOpenInstrument={open}
       />
+      <WeeklyReviewCard load={sources.weeklyReview} />
     </Stack>
   );
 };

@@ -631,10 +631,45 @@ impl<R: Runtime, P: PortTypes> scheduler::InstrumentEstimatePort for AppStoredJo
 
 impl<R: Runtime, P: PortTypes> scheduler::EstimateCyclePort for AppStoredJobs<R, P> {
     async fn run_cycle(&self, _now: Timestamp) -> Result<scheduler::EstimateCycleTally, JobError> {
+        if let Some(deep) = self
+            .app
+            .try_state::<crate::deep_research_flow::DeepResearchFlowSlot>()
+            .map(|state| state.inner().clone())
+        {
+            match deep.0.run_night_cycle().await? {
+                crate::deep_research_flow::DeepResearchCycleOutcome::Ran(tally) => {
+                    return Ok(tally);
+                }
+                crate::deep_research_flow::DeepResearchCycleOutcome::OutsideNight => {}
+            }
+        }
         let flow = self
             .estimate_flow()
             .ok_or_else(|| JobError::PortUnavailable(String::from("estimate-flow")))?;
         flow.0.cycle().await
+    }
+}
+
+impl<R: Runtime, P: PortTypes> scheduler::CandidateDiscoveryPort for AppStoredJobs<R, P> {
+    async fn discover(
+        &self,
+        now: Timestamp,
+    ) -> Result<scheduler::CandidateDiscoveryOutcome, JobError> {
+        let reader = self
+            .app
+            .try_state::<crate::ipc::dashboard_research::DashboardReader>()
+            .ok_or_else(|| JobError::PortUnavailable(String::from("dashboard-reader")))?;
+        reader.discover_candidates(now).await
+    }
+}
+
+impl<R: Runtime, P: PortTypes> scheduler::WeeklyReviewPort for AppStoredJobs<R, P> {
+    async fn run_weekly_review(
+        &self,
+        now: Timestamp,
+    ) -> Result<scheduler::WeeklyReviewJobOutcome, JobError> {
+        crate::weekly_review_flow::run_weekly_review::<R, P>(&self.app, &self.repositories, now)
+            .await
     }
 }
 
