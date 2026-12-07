@@ -72,6 +72,7 @@ const cardSchema = z
     sources: z.array(sourceSchema),
     proposal: z.union([proposalSchema, z.null()]),
     basis: basisSchema.optional(),
+    snapshot: proposalSchema.optional(),
   })
   .transform((raw, context): SignalCardView => {
     const cited = raw.sources.flatMap(
@@ -105,6 +106,7 @@ const cardSchema = z
       counterargument: raw.counterargument,
       sources: cited,
       ...(raw.basis === undefined ? {} : { basis: raw.basis }),
+      ...(raw.snapshot === undefined ? {} : { snapshot: raw.snapshot }),
     };
   });
 

@@ -25,6 +25,7 @@ use src_tauri::ipc::news_settings::NewsSettingsIpcState;
 use src_tauri::ipc::open_external::ExternalLinkRuntime;
 use src_tauri::ipc::order_approval::OrderApprovalRuntime;
 use src_tauri::ipc::public_ip::{LookupFailed, PublicIpLookup, PublicIpRuntime, TextClipboard};
+use src_tauri::ipc::rule_scorecard::RuleScorecardIpcState;
 use src_tauri::ipc::scorecard::ScorecardIpcState;
 use src_tauri::ipc::self_check::{AiLimit, AiStatusProbe, ClaudeInstall, SelfCheckIpcState};
 use src_tauri::ipc::signals::{MarketCalendars, SignalsIpcState};
@@ -712,7 +713,12 @@ fn order_approval_runtime(
             events: forwarding_bus(&ports.events),
         },
     );
-    Some(OrderApprovalRuntime::new(Arc::new(service)))
+    let recorder = src_tauri::signal_response::SignalExecutionRecorder::new(
+        Arc::clone(&ports.settings),
+        Arc::clone(&ports.clock),
+        Arc::new(StoredProposalInstruments(Arc::clone(&ports.settings))),
+    );
+    Some(OrderApprovalRuntime::new(Arc::new(service)).with_follow_up(Arc::new(recorder)))
 }
 
 struct ProductAiStatus {
@@ -1432,6 +1438,9 @@ fn product_builder(
             Arc::clone(repositories),
             Arc::<platform_macos::SystemClock>::clone(clock),
         ))
+        .manage(RuleScorecardIpcState::from_repository(Arc::clone(
+            repositories,
+        )))
         .manage(public_ip_runtime(clock));
     let tracking = src_tauri::news_tracking::NewsTracking::default();
     let hints = sources::NewsLinkHints::default();
