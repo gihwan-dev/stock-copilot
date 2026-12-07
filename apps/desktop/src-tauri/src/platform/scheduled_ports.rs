@@ -387,6 +387,59 @@ impl<R: Runtime, P: PortTypes> BriefingPort for AppStoredJobs<R, P> {
     }
 }
 
+pub(crate) async fn missing_days_across_accounts<Store, Portfolios>(
+    store: &Store,
+    portfolios: &Portfolios,
+    accounts: &[domain::AccountId],
+    now: Timestamp,
+) -> Result<Vec<CalendarDate>, JobError>
+where
+    Store: application::SettledRowsSource + application::ValuationRepository,
+    Portfolios: application::PortfolioRepository,
+{
+    let mut missing = std::collections::BTreeSet::new();
+    for account in accounts {
+        let dates =
+            crate::performance_book::missing_days_for_account(store, portfolios, account, now)
+                .await
+                .map_err(storage)?;
+        missing.extend(dates);
+    }
+    Ok(missing.into_iter().collect())
+}
+
+pub(crate) async fn recompute_day_across_accounts<Store, Portfolios>(
+    book: &crate::performance_book::PerformanceBook,
+    stores: (&Store, &Portfolios),
+    accounts: &[domain::AccountId],
+    events: &application::EventBus,
+    day: CalendarDate,
+) -> Result<(), JobError>
+where
+    Store: application::SettledRowsSource + application::ValuationRepository,
+    Portfolios: application::PortfolioRepository,
+{
+    let (store, portfolios) = stores;
+    let mut first_failure = None;
+    for account in accounts {
+        match book.backfill_day(store, portfolios, account, day).await {
+            Ok(crate::performance_book::BackfillOutcome::Recorded) => {
+                let _delivery =
+                    events.publish(domain::DomainEvent::ValuationSnapshotTaken(account.clone()));
+            }
+            Ok(
+                crate::performance_book::BackfillOutcome::AlreadyRecorded
+                | crate::performance_book::BackfillOutcome::ClosedDay
+                | crate::performance_book::BackfillOutcome::BeforeAccountActivity,
+            ) => {}
+            Err(error) => {
+                first_failure = first_failure.or_else(|| Some(backfill_job_error(error)));
+            }
+        }
+    }
+    first_failure.map_or(Ok(()), Err)
+}
+
 impl<R: Runtime, P: PortTypes> DailyValuationPort for AppStoredJobs<R, P> {
     async fn record_today(&self, now: Timestamp) -> Result<(), JobError> {
         let ports = self.ports()?;
@@ -434,20 +487,17 @@ impl<R: Runtime, P: PortTypes> DailyValuationPort for AppStoredJobs<R, P> {
             return Ok(Vec::new());
         }
         let _book = self.performance_book()?;
-        let mut missing = std::collections::BTreeSet::new();
-        for account in &accounts {
-            let dates = crate::performance_book::missing_days_for_account(
-                &self.repositories,
-                ports.portfolios.as_ref(),
-                account,
-                now,
-            )
-            .await
-            .map_err(storage)?;
-            missing.extend(dates);
+        let missing = missing_days_across_accounts(
+            &self.repositories,
+            ports.portfolios.as_ref(),
+            &accounts,
+            now,
+        )
+        .await?;
+        if missing.is_empty() {
+            self.refresh_performance();
         }
-        self.refresh_performance();
-        Ok(missing.into_iter().collect())
+        Ok(missing)
     }
 
     async fn recompute_day(&self, day: CalendarDate) -> Result<(), JobError> {
@@ -457,24 +507,14 @@ impl<R: Runtime, P: PortTypes> DailyValuationPort for AppStoredJobs<R, P> {
             return Ok(());
         }
         let book = self.performance_book()?;
-        let mut first_failure = None;
-        for account in &accounts {
-            match book.backfill_day(&self.repositories, account, day).await {
-                Ok(crate::performance_book::BackfillOutcome::Recorded) => {
-                    let _delivery = ports
-                        .events
-                        .publish(domain::DomainEvent::ValuationSnapshotTaken(account.clone()));
-                }
-                Ok(
-                    crate::performance_book::BackfillOutcome::AlreadyRecorded
-                    | crate::performance_book::BackfillOutcome::ClosedDay,
-                ) => {}
-                Err(error) => {
-                    first_failure = first_failure.or_else(|| Some(backfill_job_error(error)));
-                }
-            }
-        }
-        first_failure.map_or(Ok(()), Err)
+        recompute_day_across_accounts(
+            book.as_ref(),
+            (&self.repositories, ports.portfolios.as_ref()),
+            &accounts,
+            &ports.events,
+            day,
+        )
+        .await
     }
 }
 

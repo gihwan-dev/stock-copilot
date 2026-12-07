@@ -20,6 +20,7 @@ mod responsiveness;
 mod restart;
 mod scheduling;
 mod startup;
+mod valuation_backfill;
 
 pub(crate) mod support;
 
