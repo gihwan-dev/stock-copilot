@@ -1,13 +1,7 @@
-import { useId, useState, type ReactElement } from "react";
+import type { ReactElement } from "react";
 import type { EntityId, FreeText, UiText } from "../lib";
-import {
-  Group,
-  Panel,
-  Separator,
-  usePanelCallbackRef,
-} from "react-resizable-panels";
+import { Group, Panel, Separator } from "react-resizable-panels";
 import { PanelLayout } from "./AppShell";
-import { Button } from "./Button";
 import { DataText } from "./Numbers";
 import { ScrollArea } from "./ScrollArea";
 import { Icon } from "./Icon";
@@ -53,15 +47,15 @@ const Row = (props: {
 
 const rowClasses = {
   selected:
-    "block w-full text-left status-sentence px-space-2 py-space-2 text-body-sm rounded-md text-primary bg-primary-soft font-semibold focus-visible:outline-solid focus-visible:outline-focus",
-  idle: "block w-full text-left status-sentence px-space-2 py-space-2 text-body-sm rounded-md text-ink hover:bg-surface-sunken focus-visible:outline-solid focus-visible:outline-focus",
+    "block w-full text-left status-sentence px-space-3 py-space-2 text-body-sm text-primary bg-primary-soft font-semibold scroll-outline-inset focus-visible:outline-solid focus-visible:outline-focus",
+  idle: "block w-full text-left status-sentence px-space-3 py-space-2 text-body-sm text-ink hover:bg-surface-sunken scroll-outline-inset focus-visible:outline-solid focus-visible:outline-focus",
 } as const;
 
 const SessionList = (
   props: Pick<Props, "entries" | "selected" | "select">,
 ): ReactElement => (
   <ScrollArea direction="vertical">
-    <ul className="flex flex-col gap-space-1 @content-medium:px-space-2">
+    <ul className="flex flex-col">
       {props.entries.map((entry) => (
         <li key={entry.id} className="scroll-flex">
           <Row
@@ -75,80 +69,37 @@ const SessionList = (
   </ScrollArea>
 );
 
-type Visibility = "open" | "closed";
-
-const List = (props: {
-  readonly tree: Props;
-  readonly panel: Visibility;
-  readonly toggle: () => void;
-}): ReactElement => {
-  const { panel, tree } = props;
-  const listId = useId();
-  return (
-    <nav
-      aria-label={tree.heading}
-      className="flex flex-col scroll-flex @content-medium:p-space-2 border-b-hairline border-solid border-line bg-surface"
+const List = (props: { readonly tree: Props }): ReactElement => (
+  <nav
+    aria-label={props.tree.heading}
+    className="flex flex-col flex-1 scroll-flex bg-surface"
+  >
+    <button
+      type="button"
+      onClick={(): void => {
+        props.tree.create();
+      }}
+      disabled={props.tree.availability === "disabled"}
+      className="flex flex-none items-center gap-space-2 w-full px-space-3 py-space-3 text-left text-body-sm font-semibold text-primary hover:bg-surface-sunken scroll-outline-inset focus-visible:outline-solid focus-visible:outline-focus disabled:opacity-disabled"
     >
-      <div className="flex flex-wrap items-center justify-between gap-space-1">
-        <button
-          type="button"
-          aria-label={tree.heading}
-          aria-expanded={panel === "open"}
-          aria-controls={listId}
-          onClick={(): void => {
-            props.toggle();
-          }}
-          className="inline-flex flex-wrap items-center gap-space-1 @content-medium:px-space-2 font-semibold text-ink rounded-md hover:bg-surface-sunken focus-visible:outline-focus"
-        >
-          <Icon name={panel === "open" ? "chevron-down" : "chevron-right"} />
-          {panel === "open" ? tree.heading : null}
-        </button>
-        {panel === "open" && (
-          <Button
-            size="control-height-sm"
-            onClick={(): void => {
-              tree.create();
-            }}
-            disabled={tree.availability}
-          >
-            {tree.add}
-          </Button>
-        )}
+      <Icon name="plus" size="icon-sm" />
+      {props.tree.add}
+    </button>
+    <SessionList
+      entries={props.tree.entries}
+      selected={props.tree.selected}
+      select={props.tree.select}
+    />
+    {props.tree.feedback === null ? null : (
+      <div className="flex flex-col flex-none px-space-3 py-space-2">
+        {props.tree.feedback}
       </div>
-      <div
-        id={listId}
-        hidden={panel === "closed"}
-        className="flex flex-col scroll-flex"
-      >
-        {panel === "closed" ? null : (
-          <SessionList
-            entries={tree.entries}
-            selected={tree.selected}
-            select={tree.select}
-          />
-        )}
-      </div>
-      {tree.feedback}
-    </nav>
-  );
-};
+    )}
+  </nav>
+);
 
 export const ConversationTree = (props: Props): ReactElement => {
-  const [panel, setPanel] = useState<Visibility>("open");
-  const [handle, setHandle] = usePanelCallbackRef();
-  const list = (
-    <List
-      tree={props}
-      panel={panel}
-      toggle={(): void => {
-        if (handle !== null) {
-          if (panel === "open") handle.collapse();
-          else handle.expand();
-        }
-        setPanel(panel === "open" ? "closed" : "open");
-      }}
-    />
-  );
+  const list = <List tree={props} />;
   const content = (
     <div className="flex flex-col flex-1 scroll-flex">{props.children}</div>
   );
@@ -164,25 +115,18 @@ export const ConversationTree = (props: Props): ReactElement => {
       >
         <Group orientation="horizontal" className="flex flex-1 scroll-flex">
           <Panel
-            panelRef={setHandle}
-            defaultSize="25"
-            minSize="18"
-            maxSize="50"
-            collapsible
-            collapsedSize="5"
-            onResize={(size): void => {
-              if (size.asPercentage > 0)
-                setPanel(handle?.isCollapsed() === true ? "closed" : "open");
-            }}
+            defaultSize="30"
+            minSize={144}
+            maxSize="35"
             className="flex flex-col scroll-flex"
           >
             {list}
           </Panel>
           <Separator
             aria-label={props.heading}
-            className="flex-none px-space-1 bg-line hover:bg-primary focus-visible:bg-primary focus-visible:outline-focus"
+            className="flex-none pl-gap-hairline bg-line hover:bg-primary focus-visible:bg-primary focus-visible:outline-solid focus-visible:outline-focus"
           />
-          <Panel minSize="45" className="flex flex-col scroll-flex">
+          <Panel minSize="50" className="flex flex-col scroll-flex">
             {content}
           </Panel>
         </Group>

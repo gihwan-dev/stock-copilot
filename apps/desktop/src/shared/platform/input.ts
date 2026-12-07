@@ -76,26 +76,21 @@ export const focusDialogInput = (
   target?.focus();
 };
 
+const chartMoves = new Map<string, "next" | "previous" | "first" | "last">([
+  ["ArrowRight", "next"],
+  ["ArrowDown", "next"],
+  ["ArrowLeft", "previous"],
+  ["ArrowUp", "previous"],
+  ["Home", "first"],
+  ["End", "last"],
+]);
 export const chartNavigation = (
   event: Readonly<KeyboardEvent<HTMLButtonElement>>,
 ): "next" | "previous" | "first" | "last" | "ignore" => {
-  if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-    event.preventDefault();
-    return "next";
-  }
-  if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-    event.preventDefault();
-    return "previous";
-  }
-  if (event.key === "Home") {
-    event.preventDefault();
-    return "first";
-  }
-  if (event.key === "End") {
-    event.preventDefault();
-    return "last";
-  }
-  return "ignore";
+  const move = chartMoves.get(event.key);
+  if (move === undefined) return "ignore";
+  event.preventDefault();
+  return move;
 };
 
 export const chatEventValue = (
@@ -127,6 +122,7 @@ export const shellDismiss = (
 };
 
 const chatWidthKey = "stock-copilot.chat-share";
+const sheetWidthKey = "stock-copilot.chat-sheet-share";
 const wideQuery = "(min-width: 80rem)";
 const chatPixels = 384;
 const sidebarPixels = 232;
@@ -167,15 +163,6 @@ export const useShellResize = (): "resizable" | "static" =>
 
 export const initialChatShare = (): PanelShare =>
   clampPanelShare(viewportShare(), chatBounds);
-export const readChatShare = (): PanelShare => {
-  const stored =
-    typeof localStorage === "undefined"
-      ? null
-      : localStorage.getItem(chatWidthKey);
-  return stored === null
-    ? initialChatShare()
-    : clampPanelShare(stored, chatBounds);
-};
 const writeStorage = (write: (storage: Storage) => void): void => {
   if (typeof localStorage === "undefined") return;
   new Promise<void>((resolve) => {
@@ -183,17 +170,25 @@ const writeStorage = (write: (storage: Storage) => void): void => {
     resolve();
   }).catch((): void => undefined);
 };
-export const saveChatShare = (size: {
-  readonly asPercentage: number;
-}): void => {
-  if (size.asPercentage <= 0) return;
-  writeStorage((storage): void => {
-    storage.setItem(
-      chatWidthKey,
-      clampPanelShare(size.asPercentage, chatBounds),
-    );
-  });
-};
+const storedShare = (key: string): string | null =>
+  typeof localStorage === "undefined" ? null : localStorage.getItem(key);
+type SaveShare = (size: { readonly asPercentage: number }) => void;
+const storeShare =
+  (key: string, bounds: PanelBounds): SaveShare =>
+  (size): void => {
+    if (size.asPercentage > 0)
+      writeStorage((storage): void => {
+        storage.setItem(key, clampPanelShare(size.asPercentage, bounds));
+      });
+  };
+export const readChatShare = (): PanelShare =>
+  clampPanelShare(storedShare(chatWidthKey) ?? initialChatShare(), chatBounds);
+export const saveChatShare = storeShare(chatWidthKey, chatBounds);
+const sheetBounds: PanelBounds = { min: 20, max: 85, initial: 50 };
+export const sheetLimits = { minSize: 448, maxSize: "85" } as const;
+export const readSheetShare = (): PanelShare =>
+  clampPanelShare(storedShare(sheetWidthKey), sheetBounds);
+export const saveSheetShare = storeShare(sheetWidthKey, sheetBounds);
 export const clearChatShare = (): void => {
   writeStorage((storage): void => {
     storage.removeItem(chatWidthKey);

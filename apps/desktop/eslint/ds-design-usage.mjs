@@ -145,6 +145,8 @@ export const designUtilities = (tokens) => [
     "top",
     "anchor(--page-header bottom, var(--spacing-toolbar-height))",
   ],
+  ["pointer-pass", "pointer-events", "none"],
+  ["pointer-catch", "pointer-events", "auto"],
   ["scroll-flex", "min-width", "0"],
   ["wrap-slot", "min-width", "min(100%, var(--spacing-popover-min-width))"],
   ...iconUtilities,

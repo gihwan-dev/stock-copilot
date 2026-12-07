@@ -1,26 +1,23 @@
-import type { ReactElement } from "react";
+import { useId, useState, type ReactElement } from "react";
+import { Group, Panel, Separator } from "react-resizable-panels";
 import { text } from "../lib";
+import {
+  readSheetShare,
+  saveSheetShare,
+  sheetLimits,
+  useFollowEnd,
+} from "../platform/input";
 import { Icon } from "./Icon";
 import { ScrollArea } from "./ScrollArea";
 import {
+  ChatFooter,
   ShellChatBar,
   usePanelState,
   type AppShellProps,
-  type AssistantExtent,
   type PanelState,
 } from "./ShellParts";
 
-export const assistantFrame = (
-  shell: AppShellProps,
-): "closed" | AssistantExtent =>
-  shell.assistantOpen === "open" ? (shell.assistantExtent ?? "wide") : "closed";
-
-const contentClasses = {
-  open: "flex flex-col flex-1 scroll-flex",
-  closed: "hidden",
-} as const;
-
-const Launcher = (props: {
+export const AssistantLauncher = (props: {
   readonly onChange: AppShellProps["onAssistantOpenChange"];
 }): ReactElement => (
   <button
@@ -37,38 +34,76 @@ const Launcher = (props: {
   </button>
 );
 
-export const AssistantSlot = (props: {
-  readonly shell: AppShellProps;
-}): ReactElement => {
-  const state = props.shell.assistantOpen ?? "closed";
-  return (
-    <>
-      {state === "open" ? null : (
-        <Launcher onChange={props.shell.onAssistantOpenChange} />
-      )}
-      {(props.shell.assistant ?? null) === null ? null : (
-        <AssistantContent state={state}>
-          {props.shell.assistant}
-        </AssistantContent>
-      )}
-    </>
-  );
-};
+const asideClasses = {
+  open: "flex flex-col flex-1 bg-surface shadow-popover rounded-md border-hairline border-solid border-line scroll-flex pointer-catch",
+  closed: "hidden",
+} as const;
 
-const AssistantContent = (props: {
+export const AssistantAside = (props: {
   readonly state: PanelState;
   readonly children: AppShellProps["assistant"];
 }): ReactElement => (
-  <div className={contentClasses[props.state]}>{props.children}</div>
+  <aside
+    aria-label={text("shell.chat", "ko")}
+    className={asideClasses[props.state]}
+  >
+    {props.children}
+  </aside>
 );
 
-export const ChatScroll = (props: {
-  readonly chat: ReactElement;
-}): ReactElement => (
+const sheetHandleClasses = {
+  open: "flex-none pl-gap-hairline pointer-catch hover:bg-primary focus-visible:bg-primary focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-focus-ring",
+  closed: "flex-none pl-gap-hairline",
+} as const;
+
+export const ResizableSheet = (props: {
+  readonly state: PanelState;
+  readonly children: ReactElement;
+}): ReactElement => {
+  const [share] = useState(readSheetShare);
+  return (
+    <Group orientation="horizontal" className="flex flex-1 scroll-flex">
+      <Panel id="assistant-gap" className="flex" />
+      <Separator
+        aria-label={text("shell.resizeChat", "ko")}
+        disabled={props.state === "closed"}
+        className={sheetHandleClasses[props.state]}
+      />
+      <Panel
+        id="assistant-sheet"
+        defaultSize={share}
+        minSize={sheetLimits.minSize}
+        maxSize={sheetLimits.maxSize}
+        onResize={saveSheetShare}
+        className="flex flex-col scroll-flex"
+      >
+        {props.children}
+      </Panel>
+    </Group>
+  );
+};
+
+const ChatScroll = (props: { readonly chat: ReactElement }): ReactElement => (
   <ScrollArea direction="vertical">
     <div className="p-space-4 flex flex-col gap-space-3">{props.chat}</div>
   </ScrollArea>
 );
+
+export const ChatBody = (props: {
+  readonly chat: ReactElement;
+  readonly composer: ReactElement | null;
+}): ReactElement => {
+  const followId = useId();
+  useFollowEnd(followId, props.composer === null ? "none" : "end");
+  return (
+    <>
+      <div id={followId} className="flex flex-col flex-1 scroll-flex">
+        <ChatScroll chat={props.chat} />
+      </div>
+      <ChatFooter composer={props.composer} />
+    </>
+  );
+};
 
 export const ShellMain = (props: {
   readonly shell: AppShellProps;
@@ -91,11 +126,11 @@ export const ShellMain = (props: {
   </main>
 );
 
-type Panel = readonly [PanelState, (next: PanelState) => void];
+type PanelPair = readonly [PanelState, (next: PanelState) => void];
 
 export const useShellPanels = (
   shell: AppShellProps,
-): { readonly chat: Panel; readonly list: Panel } => ({
+): { readonly chat: PanelPair; readonly list: PanelPair } => ({
   chat: usePanelState(
     shell.chatOpen,
     shell.defaultChatOpen,

@@ -3,10 +3,10 @@ import { useMatchRoute } from "@tanstack/react-router";
 import { useCallback, useState, type ReactElement } from "react";
 import { ChatWorkspace, withoutSent, type QuoteDraft } from "../features/chat";
 import {
-  Disclosure,
   IconButton,
   Inline,
   Page,
+  Stack,
   Text,
   type PanelState,
 } from "../shared/ds";
@@ -28,11 +28,8 @@ import { settledChoice } from "./assistant-state";
 import { useSources } from "./context";
 import { frameQuote } from "./frame-quote";
 
-type Extent = "regular" | "wide";
-
 export type Assistant = {
   readonly state: PanelState;
-  readonly extent: Extent;
   readonly panel: ReactElement | null;
   readonly change: (next: PanelState) => void;
 };
@@ -52,30 +49,47 @@ export const QuoteTargets = (props: {
 );
 
 const PanelControls = (props: {
-  readonly extent: Extent;
-  readonly onExtent: (next: Extent) => void;
   readonly onMinimize: () => void;
 }): ReactElement => (
-  <Inline gap="space-1" align="center">
-    <IconButton
-      icon={props.extent === "wide" ? "panel-left-close" : "panel-left-open"}
-      label={text(
-        props.extent === "wide" ? "shell.narrowChat" : "shell.widenChat",
-        "ko",
-      )}
-      size="control-height-sm"
-      onClick={(): void => {
-        props.onExtent(props.extent === "wide" ? "regular" : "wide");
-      }}
-    />
-    <IconButton
-      icon="minus"
-      label={text("shell.minimizeChat", "ko")}
-      size="control-height-sm"
-      onClick={props.onMinimize}
-    />
-  </Inline>
+  <IconButton
+    icon="minus"
+    label={text("shell.minimizeChat", "ko")}
+    size="control-height-sm"
+    onClick={props.onMinimize}
+  />
 );
+
+const DataNotice = (): ReactElement => {
+  const [state, setState] = useState<"open" | "closed">("closed");
+  return (
+    <Stack gap="space-1">
+      <Inline gap="space-1" justify="between">
+        <Text variant="caption" tone="ink-subtle">
+          {text("notice.chatDataShort", "ko")}
+        </Text>
+        <IconButton
+          icon={state === "open" ? "chevron-up" : "chevron-down"}
+          label={text(
+            state === "open" ? "shell.hideChatNotice" : "shell.showChatNotice",
+            "ko",
+          )}
+          expanded={state}
+          size="control-height-sm"
+          onClick={(): void => {
+            setState(state === "open" ? "closed" : "open");
+          }}
+        />
+      </Inline>
+      {state === "open"
+        ? [
+            <Text key="detail" variant="caption" tone="ink-subtle">
+              {text("notice.chatData", "ko")}
+            </Text>,
+          ]
+        : []}
+    </Stack>
+  );
+};
 
 const AssistantPanel = (props: {
   readonly quotes: QuoteDraft;
@@ -89,9 +103,7 @@ const AssistantPanel = (props: {
         conversation={conversation}
         navigation={props.controls}
       >
-        <Disclosure title={text("notice.chatDataShort", "ko")}>
-          <Text>{text("notice.chatData", "ko")}</Text>
-        </Disclosure>
+        <DataNotice />
       </Page>
     )}
   </ChatWorkspace>
@@ -130,14 +142,12 @@ export const useAssistant = (): Assistant => {
   const [chosen, setChosen] = useState<PanelState | undefined>(undefined);
   const choice = settledChoice(chosen, routed ? "chat-route" : "elsewhere");
   if (choice !== chosen) setChosen(choice);
-  const [extent, setExtent] = useState<Extent>("wide");
   const open = useCallback((): void => {
     setChosen("open");
   }, []);
   const quotes = useQuoteInbox(open);
   return {
     state: choice ?? "closed",
-    extent,
     change: setChosen,
     panel:
       choice === undefined ? null : (
@@ -145,8 +155,6 @@ export const useAssistant = (): Assistant => {
           quotes={quotes}
           controls={
             <PanelControls
-              extent={extent}
-              onExtent={setExtent}
               onMinimize={(): void => {
                 setChosen("closed");
               }}
