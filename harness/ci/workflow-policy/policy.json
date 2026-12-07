@@ -89,6 +89,10 @@
       "contents": "read",
       "actions": "read"
     },
+    ".github/workflows/merge-gate.yml#merge-gate-test-diff": {
+      "contents": "read",
+      "actions": "read"
+    },
     ".github/workflows/merge-gate.yml#merge-gate-macos-rust": {
       "contents": "read",
       "actions": "read"
@@ -130,7 +134,8 @@
     "always() && github.event_name == 'push'",
     "steps.scope.outputs.heavy != 'no'",
     "steps.cache-guard.outputs.allowed == 'yes'",
-    "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'"
+    "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
+    "github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.scope.outputs.heavy != 'no'"
   ],
   "jobConditions": {
     ".github/workflows/ci.yml#pr-static": "github.event_name == 'pull_request'",
@@ -174,6 +179,7 @@
     "node harness/ci/diff-mutants-shard.mjs summary",
     "node harness/ci/diff-mutants-aggregate.mjs",
     "node harness/ci/approval-scope.mjs",
+    "node harness/ci/approval-scope.mjs --master-macos",
     "node harness/ci/merge-gate-verdict.mjs checked",
     "node harness/ci/build-cache.mjs guard",
     "node harness/ci/build-cache.mjs restore",
@@ -361,8 +367,8 @@
         "contents": "read"
       },
       "concurrency": {
-        "group": "${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/master' && format('{0}-{1}', github.run_id, github.run_attempt) || 'branch' }}",
-        "cancel-in-progress": "${{ github.ref != 'refs/heads/master' }}"
+        "group": "${{ github.workflow }}-${{ github.ref }}",
+        "cancel-in-progress": true
       },
       "jobs": {
         "linux-static": {
@@ -2016,11 +2022,24 @@
               }
             },
             {
+              "name": "scope",
+              "id": "scope",
+              "run": "node harness/ci/approval-scope.mjs --master-macos",
+              "env": {
+                "EVENT_NAME": "${{ github.event_name }}",
+                "REF": "${{ github.ref }}",
+                "BEFORE": "${{ github.event.before }}",
+                "SHA": "${{ github.sha }}"
+              }
+            },
+            {
               "name": "pnpm",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/tools.mjs pnpm"
             },
             {
               "name": "tools",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
               "with": {
                 "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
@@ -2029,6 +2048,7 @@
             {
               "name": "build cache guard",
               "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/build-cache.mjs guard",
               "env": {
                 "GH_TOKEN": "${{ github.token }}"
@@ -2037,7 +2057,7 @@
             {
               "name": "build cache",
               "id": "cache",
-              "if": "steps.cache-guard.outputs.allowed == 'yes'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -2047,7 +2067,7 @@
             },
             {
               "name": "build cache times",
-              "if": "steps.cache-guard.outputs.allowed == 'yes'",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
               "run": "node harness/ci/build-cache.mjs restore",
               "env": {
                 "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
@@ -2056,27 +2076,33 @@
             },
             {
               "name": "cargo-mutants",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/tools.mjs cargo-install"
             },
             {
               "name": "lefthook",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/tools.mjs lefthook"
             },
             {
               "name": "fetch",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/tools.mjs fetch"
             },
             {
               "name": "advisory db",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "just advisory-db-fetch"
             },
             {
               "name": "hooks",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "lefthook install"
             },
             {
               "name": "range",
               "id": "range",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/ci-range.mjs base",
               "env": {
                 "EVENT_NAME": "${{ github.event_name }}",
@@ -2089,6 +2115,7 @@
             },
             {
               "name": "just check",
+              "if": "steps.scope.outputs.heavy != 'no'",
               "run": "just base=\"$BASE\" check",
               "env": {
                 "BASE": "${{ steps.range.outputs.base }}"
@@ -2096,12 +2123,12 @@
             },
             {
               "name": "build cache prune",
-              "if": "github.event_name == 'push' && github.ref == 'refs/heads/master'",
+              "if": "github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.scope.outputs.heavy != 'no'",
               "run": "node harness/ci/build-cache.mjs prune"
             },
             {
               "name": "build cache save",
-              "if": "github.event_name == 'push' && github.ref == 'refs/heads/master'",
+              "if": "github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.scope.outputs.heavy != 'no'",
               "uses": "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
@@ -2527,8 +2554,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-                "restore-keys": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+                "key": "linux-arch-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
+                "restore-keys": "linux-arch-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
               }
             },
             {
@@ -2581,6 +2608,111 @@
               "env": {
                 "BASE": "${{ steps.range.outputs.base }}"
               }
+            },
+            {
+              "name": "checked",
+              "id": "checked",
+              "run": "node harness/ci/merge-gate-verdict.mjs checked"
+            }
+          ]
+        },
+        "merge-gate-test-diff": {
+          "runs-on": "ubuntu-24.04-arm",
+          "timeout-minutes": 60,
+          "permissions": {
+            "contents": "read",
+            "actions": "read"
+          },
+          "outputs": {
+            "heavy": "${{ steps.scope.outputs.heavy }}",
+            "checked": "${{ steps.checked.outputs.checked }}"
+          },
+          "steps": [
+            {
+              "name": "checkout",
+              "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+              "with": {
+                "fetch-depth": 0,
+                "persist-credentials": false
+              }
+            },
+            {
+              "name": "node",
+              "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+              "with": {
+                "node-version-file": ".node-version"
+              }
+            },
+            {
+              "name": "scope",
+              "id": "scope",
+              "run": "node harness/ci/approval-scope.mjs",
+              "env": {
+                "EVENT_NAME": "${{ github.event_name }}",
+                "REF": "${{ github.ref }}",
+                "SHA": "${{ github.sha }}"
+              }
+            },
+            {
+              "name": "tools",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+              "with": {
+                "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
+              }
+            },
+            {
+              "name": "build cache guard",
+              "id": "cache-guard",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/build-cache.mjs guard",
+              "env": {
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
+              "name": "build cache",
+              "id": "cache",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
+              "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+              "with": {
+                "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
+                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
+                "restore-keys": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+              }
+            },
+            {
+              "name": "build cache times",
+              "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
+              "run": "node harness/ci/build-cache.mjs restore",
+              "env": {
+                "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
+                "GH_TOKEN": "${{ github.token }}"
+              }
+            },
+            {
+              "name": "fetch",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/tools.mjs fetch-cargo"
+            },
+            {
+              "name": "range",
+              "id": "range",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/ci-range.mjs base",
+              "env": {
+                "EVENT_NAME": "${{ github.event_name }}",
+                "REF": "${{ github.ref }}",
+                "BEFORE": "${{ github.event.before }}",
+                "SHA": "${{ github.sha }}",
+                "PR_BASE": "${{ github.event.pull_request.base.sha }}",
+                "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
+              }
+            },
+            {
+              "name": "branch checkout",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/branch-checkout.mjs"
             },
             {
               "name": "just check-gate test-diff-linux",
@@ -3288,6 +3420,7 @@
         "merge-gate": {
           "needs": [
             "merge-gate-static",
+            "merge-gate-test-diff",
             "merge-gate-macos-rust",
             "merge-gate-macos-app",
             "merge-gate-screen-1",

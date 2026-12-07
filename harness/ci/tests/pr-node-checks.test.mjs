@@ -57,16 +57,18 @@ const GATE_ONLY_FOR = {
     "build cache",
     "build cache times",
     "fetch",
-    "just check-gate test-diff-linux",
     "checked",
   ],
 };
+const MERGE_GATE_ONLY_UBUNTU = ["merge-gate-test-diff"];
 const DEFAULT_GATE_ONLY = ["scope", "checked"];
 const withoutCondition = ({ if: _condition, ...step }) => step;
 
 test("PR 작업은 merge-gate의 ubuntu 작업마다 하나씩 있고 같은 just 레시피를 같은 인자로 돈다", () => {
   const ubuntuGate = GATE_PARTS.filter(
-    (name) => gate.jobs[name]["runs-on"] !== "macos-15",
+    (name) =>
+      gate.jobs[name]["runs-on"] !== "macos-15" &&
+      !MERGE_GATE_ONLY_UBUNTU.includes(name),
   );
   assert.deepEqual(Object.values(PR_PARTS).sort(), [...ubuntuGate].sort());
   assert.deepEqual(
@@ -140,6 +142,7 @@ test("PR 작업은 필수 검사 linux 집계 밖에 있고 macOS 러너를 쓰�
   }
   assert.ok(!Object.values(PR_PARTS).includes("merge-gate-macos-app"));
   assert.ok(!Object.values(PR_PARTS).includes("merge-gate-macos-rust"));
+  assert.ok(!Object.values(PR_PARTS).includes("merge-gate-test-diff"));
   for (const [name, job] of Object.entries(ci.jobs)) {
     for (const step of job.steps) {
       assert.doesNotMatch(
@@ -150,7 +153,7 @@ test("PR 작업은 필수 검사 linux 집계 밖에 있고 macOS 러너를 쓰�
     }
   }
   assert.ok(
-    gate.jobs["merge-gate-static"].steps.some(
+    gate.jobs["merge-gate-test-diff"].steps.some(
       (step) =>
         step.name === "just check-gate test-diff-linux" &&
         step.run === 'just base="$BASE" check-gate test-diff-linux',

@@ -45,6 +45,7 @@ export const LINUX_PARTS = [
 
 export const GATE_PARTS = [
   "merge-gate-static",
+  "merge-gate-test-diff",
   "merge-gate-macos-rust",
   "merge-gate-macos-app",
   ...SCREEN_JOBS,
@@ -75,9 +76,9 @@ export const PART_STEPS = {
     ]),
   ),
   linux: ["verdict", "coverage merge"],
-  "merge-gate-static": [
+  "merge-gate-static": ["branch checkout", "just check-gate static", "checked"],
+  "merge-gate-test-diff": [
     "branch checkout",
-    "just check-gate static",
     "just check-gate test-diff-linux",
     "checked",
   ],

@@ -7,8 +7,10 @@ import { test } from "node:test";
 import { mkdtempSync } from "../test-temp.mjs";
 import {
   APPROVALS_FILE,
+  MASTER_REF,
   approvalOnlyPath,
   gitRepository,
+  masterMacosScopeFor,
   parseRawDiff,
   scopeFor,
 } from "../approval-scope.mjs";
@@ -79,6 +81,7 @@ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크�
   assert.deepEqual(Object.keys(gate.jobs), [...GATE_PARTS, "merge-gate"]);
   const recipes = {
     "merge-gate-static": "check-gate static",
+    "merge-gate-test-diff": "check-gate test-diff-linux",
     "merge-gate-macos-rust": "check-gate macos-rust",
     "merge-gate-macos-app": "check-gate macos-app",
     "merge-gate-screen-1": "check-gate screen 1/2",
@@ -502,11 +505,6 @@ const skippedGateJob = {
       status: "completed",
       conclusion: "skipped",
     },
-    {
-      name: "just check-gate test-diff-linux",
-      status: "completed",
-      conclusion: "skipped",
-    },
     { name: "checked", status: "completed", conclusion: "success" },
   ],
 };
@@ -694,4 +692,101 @@ test("macos-branch 작업이 ci.yml에 다시 생기면 워크플로 정책이 �
   for (const workflow of [renamed, added, onlyBranch]) {
     assert.notDeepEqual(repositoryFindingsWith(workflow), []);
   }
+});
+
+test("master macOS 작업은 승인 기록만 바꾼 단일 부모 전진 푸시에서만 무거운 단계와 캐시 저장을 건너뛴다", () => {
+  const masterEvent = {
+    name: "push",
+    ref: MASTER_REF,
+    before: MASTER,
+    sha: SHA,
+  };
+  assert.equal(masterMacosScopeFor(masterEvent, fakeRepository()).heavy, "no");
+  const heavy = (candidate, repository = fakeRepository()) =>
+    assert.equal(masterMacosScopeFor(candidate, repository).heavy, "yes");
+  heavy({ ...masterEvent, name: "pull_request" });
+  heavy({ ...masterEvent, ref: "refs/heads/merge/approve-H-99" });
+  heavy({ ...masterEvent, before: "0".repeat(40) });
+  heavy({ ...masterEvent, before: "short" });
+  heavy({ ...masterEvent, sha: "short" });
+  heavy(masterEvent, fakeRepository({ head: () => OTHER }));
+  heavy(masterEvent, fakeRepository({ parents: () => [MASTER, OTHER] }));
+  heavy(masterEvent, fakeRepository({ parents: () => [OTHER] }));
+  heavy(masterEvent, fakeRepository({ changes: () => [] }));
+  heavy(
+    masterEvent,
+    fakeRepository({
+      changes: () => [change(APPROVALS_FILE), change("Cargo.toml")],
+    }),
+  );
+  heavy(
+    masterEvent,
+    fakeRepository({
+      changes: () => [change("harness/test-diff/bundles/H-1.toml", "D")],
+    }),
+  );
+  heavy(
+    masterEvent,
+    fakeRepository({
+      changes: () => [change(APPROVALS_FILE, "M", "120000")],
+    }),
+  );
+  const macosSteps = ci.jobs.macos.steps;
+  assert.deepEqual(macosSteps[2], {
+    name: "scope",
+    id: "scope",
+    run: "node harness/ci/approval-scope.mjs --master-macos",
+    env: {
+      EVENT_NAME: "${{ github.event_name }}",
+      REF: "${{ github.ref }}",
+      BEFORE: "${{ github.event.before }}",
+      SHA: "${{ github.sha }}",
+    },
+  });
+  const masterCacheCondition =
+    "github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.scope.outputs.heavy != 'no'";
+  for (const step of macosSteps.slice(3)) {
+    const expected = CACHE_RESTORE.includes(step.name)
+      ? HEAVY_GUARDED
+      : CACHE_SAVE.name.includes(step.name)
+        ? masterCacheCondition
+        : HEAVY;
+    assert.equal(step.if, expected, step.name);
+  }
+  const { directory, base } = makeRepository();
+  write(directory, "harness/test-diff/bundles/H-99.toml", 'task = "H-99"\n');
+  gitIn(directory, ["add", "-A"]);
+  gitIn(directory, ["commit", "--quiet", "-m", "approve"]);
+  const approval = gitIn(directory, ["rev-parse", "HEAD"]);
+  const runMasterScope = (before, sha, args = ["--master-macos"]) => {
+    const output = join(directory, ".git", "master-scope-output");
+    writeFileSync(output, "");
+    const result = spawnSync(
+      process.execPath,
+      [join(repoRoot, "harness/ci/approval-scope.mjs"), ...args],
+      {
+        cwd: directory,
+        encoding: "utf8",
+        env: childEnvironment({
+          EVENT_NAME: "push",
+          REF: MASTER_REF,
+          BEFORE: before,
+          SHA: sha,
+          GITHUB_OUTPUT: output,
+        }),
+      },
+    );
+    return { status: result.status, output: readFileSync(output, "utf8") };
+  };
+  assert.deepEqual(runMasterScope(base, approval), {
+    status: 0,
+    output: "heavy=no\n",
+  });
+  assert.equal(runMasterScope(base, approval, ["--unknown"]).status, 2);
+  write(directory, "crates/domain/src/lib.rs", "pub fn two() {}\n");
+  gitIn(directory, ["add", "-A"]);
+  gitIn(directory, ["commit", "--quiet", "-m", "code"]);
+  const code = gitIn(directory, ["rev-parse", "HEAD"]);
+  assert.deepEqual(runMasterScope(approval, code), { status: 0, output: "" });
+  assert.deepEqual(runMasterScope(base, code), { status: 0, output: "" });
 });

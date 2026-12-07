@@ -25,10 +25,12 @@ import {
   restore,
 } from "../build-cache.mjs";
 import {
+  MACOS_CACHE_ANCHOR_PACKAGES,
   cargoArgs,
   macosClippyArgs,
   macosOnlyFilter,
   macosPackages,
+  macosUnifiedPackages,
   nextestFilter,
   readExclusions,
 } from "../linux/exclusions.mjs";
@@ -136,10 +138,8 @@ const SAME_FORM = {
 const placements = () => {
   const linuxTest = lines("linux-test-part");
   const locations = {
-    "merge-gate-static": [
-      ...lines("gate-static"),
-      ...lines("gate-test-diff-linux"),
-    ],
+    "merge-gate-static": lines("gate-static"),
+    "merge-gate-test-diff": lines("gate-test-diff-linux"),
     "merge-gate-macos-rust": lines("gate-macos-rust"),
     "merge-gate-macos-app": lines("gate-macos-app"),
     "merge-gate-screen": lines("gate-screen"),
@@ -172,7 +172,7 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
   const { found } = placements();
   const expectedMultiple = new Map([
     [CLIPPY, ["merge-gate-macos-rust", "linux-static"]],
-    [TEST_DIFF, ["merge-gate-static", "merge-gate-macos-rust"]],
+    [TEST_DIFF, ["merge-gate-test-diff", "merge-gate-macos-rust"]],
     [NEXTEST, ["merge-gate-macos-rust", "linux-test", "linux-test-xtask"]],
     [
       APP_TESTS,
@@ -256,7 +256,7 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
   );
   assert.deepEqual(
     macosClippyArgs(exclusions),
-    exclusions.crates.flatMap((entry) => ["--package", entry.name]),
+    macosUnifiedPackages(exclusions).flatMap((name) => ["--package", name]),
   );
   assert.deepEqual(
     macosPackages(exclusions),
@@ -266,6 +266,35 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
         ...exclusions.tests.map((entry) => entry.package),
       ]),
     ].sort(),
+  );
+  assert.deepEqual(
+    macosUnifiedPackages(exclusions),
+    [
+      ...new Set([
+        ...macosPackages(exclusions),
+        ...MACOS_CACHE_ANCHOR_PACKAGES,
+      ]),
+    ].sort(),
+  );
+  const resolvedFeatures = (args) => {
+    const result = spawnSync(
+      "cargo",
+      ["tree", "--locked", ...args, "-f", "{p} [{f}]", "--prefix", "none"],
+      { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    return new Set(
+      result.stdout
+        .split("\n")
+        .map((line) => line.replace(/ \(\*\)$/u, "").trim())
+        .filter((line) => line !== "" && !line.includes(`(${repoRoot}/`)),
+    );
+  };
+  const workspaceFeatures = resolvedFeatures(["--workspace"]);
+  const macosFeatures = resolvedFeatures(macosClippyArgs(exclusions));
+  assert.deepEqual(
+    [...macosFeatures].filter((entry) => !workspaceFeatures.has(entry)),
+    [],
   );
   const manifest = { groups: {}, node: [], nextest: [] };
   assert.deepEqual(
@@ -464,6 +493,7 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
   );
   const runners = {
     "merge-gate-static": "ubuntu-24.04-arm",
+    "merge-gate-test-diff": "ubuntu-24.04-arm",
     "merge-gate-macos-rust": "macos-15",
     "merge-gate-macos-app": "macos-15",
     ...Object.fromEntries(SCREEN_JOBS.map((name) => [name, "ubuntu-24.04"])),
@@ -491,7 +521,7 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     'just base="$BASE" check-gate static',
   );
   assert.equal(
-    runOf(gate.jobs["merge-gate-static"], "just check-gate test-diff-linux"),
+    runOf(gate.jobs["merge-gate-test-diff"], "just check-gate test-diff-linux"),
     'just base="$BASE" check-gate test-diff-linux',
   );
   assert.equal(
@@ -762,6 +792,7 @@ const cacheSteps = (workflow) =>
 test("빌드 캐시는 master 푸시에서만 저장하고 복원은 출처 확인과 시각 맞춤을 거친다", () => {
   const MASTER =
     "github.event_name == 'push' && github.ref == 'refs/heads/master'";
+  const MASTER_MACOS = `${MASTER} && steps.scope.outputs.heavy != 'no'`;
   assert.deepEqual(
     cacheSteps(gate).filter(({ step }) =>
       step.uses.startsWith("actions/cache/save@"),
@@ -774,12 +805,13 @@ test("빌드 캐시는 master 푸시에서만 저장하고 복원은 출처 확�
       assert.ok(step.with.key.endsWith("-${{ github.sha }}"), name);
       assert.deepEqual(job.permissions, { contents: "read", actions: "read" });
       if (step.uses.startsWith("actions/cache/save@")) {
-        assert.equal(step.if, MASTER, name);
+        const expectedSaveIf = name === "macos" ? MASTER_MACOS : MASTER;
+        assert.equal(step.if, expectedSaveIf, name);
         assert.equal(
           job.steps[index - 1].run,
           "node harness/ci/build-cache.mjs prune",
         );
-        assert.equal(job.steps[index - 1].if, MASTER);
+        assert.equal(job.steps[index - 1].if, expectedSaveIf);
       } else {
         assert.equal(
           step.with["restore-keys"],

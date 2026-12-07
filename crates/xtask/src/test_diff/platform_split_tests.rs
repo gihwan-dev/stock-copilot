@@ -40,3 +40,16 @@ fn linux_and_macos_test_diff_packages_partition_the_workspace_exactly() {
         assert_ne!(in_macos, in_linux, "{package}");
     }
 }
+
+#[test]
+fn macos_unified_packages_cover_excluded_crates_and_cache_anchors() {
+    let root = repository_root();
+    let excluded = linux_excluded_crates(&root).expect("linux exclusions");
+    let unified: BTreeSet<String> = super::macos_unified_packages(&root)
+        .expect("macos unified packages")
+        .into_iter()
+        .collect();
+    assert!(excluded.is_subset(&unified));
+    assert!(unified.contains("xtask"));
+    assert!(unified.contains("domain"));
+}

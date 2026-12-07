@@ -75,6 +75,12 @@ const workflows = [
   ],
   [
     ".github/workflows/merge-gate.yml",
+    "merge-gate-test-diff",
+    "ubuntu-24.04-arm",
+    'just base="$BASE" check-gate test-diff-linux',
+  ],
+  [
+    ".github/workflows/merge-gate.yml",
     "merge-gate-macos-rust",
     "macos-15",
     'just base="$BASE" check-gate macos-rust',

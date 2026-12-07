@@ -4,7 +4,9 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const APPROVAL_BRANCH_PREFIX = "refs/heads/merge/approve-";
+export const MASTER_REF = "refs/heads/master";
 export const APPROVALS_FILE = "harness/test-diff/approvals.toml";
+const ZERO_COMMIT = "0".repeat(40);
 const BUNDLE_FILE =
   /^harness\/test-diff\/bundles\/[A-Za-z0-9][A-Za-z0-9._-]*\.toml$/u;
 const COMMIT = /^[0-9a-f]{40}$/u;
@@ -62,6 +64,38 @@ export const scopeFor = (event, repository) => {
   return {
     heavy: "no",
     note: `승인 기록 전용 커밋: ${changes.map((change) => change.path).join(", ")}`,
+  };
+};
+
+export const masterMacosScopeFor = (event, repository) => {
+  if (event.name !== "push") return full(`${event.name} 이벤트`);
+  if (event.ref !== MASTER_REF)
+    return full(`${event.ref}는 master 브랜치가 아니다`);
+  if (!COMMIT.test(event.sha) || repository.head() !== event.sha)
+    return full("체크아웃한 커밋이 푸시 커밋과 다르다");
+  if (!COMMIT.test(event.before) || event.before === ZERO_COMMIT)
+    return full("이전 master 커밋을 확인할 수 없다");
+  const parents = repository.parents(event.sha);
+  if (!Array.isArray(parents) || parents.length !== 1)
+    return full("단일 부모 커밋이 아니다");
+  if (parents[0] !== event.before)
+    return full("이전 master 커밋에서 한 커밋 전진한 푸시가 아니다");
+  const changes = repository.changes(event.before, event.sha);
+  if (!Array.isArray(changes) || changes.length === 0)
+    return full("바뀐 파일을 확인하지 못했다");
+  const other = changes.filter(
+    (change) =>
+      !KEPT_STATUSES.has(change.status) ||
+      change.newMode !== REGULAR_FILE ||
+      !approvalOnlyPath(change.path),
+  );
+  if (other.length !== 0)
+    return full(
+      `승인 기록 밖의 변경: ${other.map((change) => `${change.status} ${change.path}`).join(", ")}`,
+    );
+  return {
+    heavy: "no",
+    note: `master 승인 기록 전용 커밋: ${changes.map((change) => change.path).join(", ")}`,
   };
 };
 
@@ -149,17 +183,39 @@ if (
   process.argv[1] !== undefined &&
   resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
-  const scope = scopeFor(
-    {
-      name: process.env.EVENT_NAME ?? "",
-      ref: process.env.REF ?? "",
-      sha: process.env.SHA ?? "",
-    },
-    gitRepository(process.cwd()),
-  );
-  process.stdout.write(`${scope.note}\n`);
-  process.stdout.write(`heavy=${scope.heavy}\n`);
-  if (scope.heavy === "no" && process.env.GITHUB_OUTPUT !== undefined) {
-    appendFileSync(process.env.GITHUB_OUTPUT, `heavy=${scope.heavy}\n`);
+  const mode = process.argv[2];
+  if (
+    process.argv.length > 3 ||
+    (mode !== undefined && mode !== "--master-macos")
+  ) {
+    process.stderr.write(
+      "사용법: node harness/ci/approval-scope.mjs [--master-macos]\n",
+    );
+    process.exitCode = 2;
+  } else {
+    const scope =
+      mode === "--master-macos"
+        ? masterMacosScopeFor(
+            {
+              name: process.env.EVENT_NAME ?? "",
+              ref: process.env.REF ?? "",
+              before: process.env.BEFORE ?? "",
+              sha: process.env.SHA ?? "",
+            },
+            gitRepository(process.cwd()),
+          )
+        : scopeFor(
+            {
+              name: process.env.EVENT_NAME ?? "",
+              ref: process.env.REF ?? "",
+              sha: process.env.SHA ?? "",
+            },
+            gitRepository(process.cwd()),
+          );
+    process.stdout.write(`${scope.note}\n`);
+    process.stdout.write(`heavy=${scope.heavy}\n`);
+    if (scope.heavy === "no" && process.env.GITHUB_OUTPUT !== undefined) {
+      appendFileSync(process.env.GITHUB_OUTPUT, `heavy=${scope.heavy}\n`);
+    }
   }
 }
