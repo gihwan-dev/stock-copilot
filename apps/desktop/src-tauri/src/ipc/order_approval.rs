@@ -20,6 +20,15 @@ pub trait SubmittedProposalFollowUp: Send + Sync {
     fn submitted(&self, proposal: ProposalId) -> BoxFuture<'_, ()>;
 }
 
+pub trait OrderPrerequisiteObserver: Send + Sync {
+    fn on_broker_rejected(
+        &self,
+        proposal: ProposalId,
+        reason: BrokerOrderRejectionReason,
+    ) -> BoxFuture<'_, ()>;
+    fn on_cleared(&self) -> BoxFuture<'_, ()>;
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 #[specta(skip_attr = "serde")]
@@ -79,6 +88,7 @@ pub struct OrderApprovalResponse {
 pub struct OrderApprovalRuntime {
     handler: Arc<dyn OrderApprovalHandler>,
     follow_up: Option<Arc<dyn SubmittedProposalFollowUp>>,
+    prerequisites: Option<Arc<dyn OrderPrerequisiteObserver>>,
 }
 
 impl fmt::Debug for OrderApprovalRuntime {
@@ -93,6 +103,7 @@ impl OrderApprovalRuntime {
         Self {
             handler,
             follow_up: None,
+            prerequisites: None,
         }
     }
 
@@ -101,6 +112,41 @@ impl OrderApprovalRuntime {
         Self {
             follow_up: Some(follow_up),
             ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_prerequisite_observer(
+        self,
+        prerequisites: Arc<dyn OrderPrerequisiteObserver>,
+    ) -> Self {
+        Self {
+            prerequisites: Some(prerequisites),
+            ..self
+        }
+    }
+
+    async fn notify_prerequisites(
+        &self,
+        proposal_id: ProposalId,
+        outcome: &ApprovalCommandOutcome,
+    ) {
+        let Some(observer) = self.prerequisites.as_ref() else {
+            return;
+        };
+        match outcome {
+            ApprovalCommandOutcome::BrokerRejected { reason, .. } => {
+                observer.on_broker_rejected(proposal_id, *reason).await;
+            }
+            ApprovalCommandOutcome::Submitted { .. }
+            | ApprovalCommandOutcome::OutcomeUnknown { .. }
+            | ApprovalCommandOutcome::Rejected(
+                ApprovalCommandRejection::OrdersDisabled
+                | ApprovalCommandRejection::Prepare(PrepareRejection::OrdersDisabled),
+            ) => {
+                observer.on_cleared().await;
+            }
+            ApprovalCommandOutcome::Rejected(_) => {}
         }
     }
 
@@ -120,8 +166,9 @@ impl OrderApprovalRuntime {
                 if let (ApprovalCommandOutcome::Submitted { .. }, Some(follow_up)) =
                     (&outcome, &self.follow_up)
                 {
-                    follow_up.submitted(proposal_id).await;
+                    follow_up.submitted(proposal_id.clone()).await;
                 }
+                self.notify_prerequisites(proposal_id, &outcome).await;
                 Ok(map_outcome(&outcome))
             }
             Err(error) => Err(map_error(&error)),

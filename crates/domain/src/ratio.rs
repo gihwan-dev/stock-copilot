@@ -33,6 +33,15 @@ impl Ratio {
     }
 
     #[must_use]
+    pub fn relative_change_from(self, previous: Self) -> Option<Self> {
+        if previous.0 <= Decimal::ZERO {
+            return None;
+        }
+        let delta = self.0.checked_sub(previous.0)?;
+        delta.checked_div(previous.0).map(Self::new)
+    }
+
+    #[must_use]
     pub fn as_decimal(&self) -> Decimal {
         self.0
     }
@@ -61,5 +70,33 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn relative_change_from_computes_signed_fraction_and_rejects_non_positive_base() {
+        let parse =
+            |text: &str| Ratio::parse(&NumericInput::try_new(text).expect("입력")).expect("비율");
+        assert_eq!(
+            parse("2550").relative_change_from(parse("2500")),
+            Some(parse("0.02"))
+        );
+        assert_eq!(
+            parse("2450").relative_change_from(parse("2500")),
+            Some(parse("-0.02"))
+        );
+        assert_eq!(
+            parse("1385.20").relative_change_from(parse("1385.20")),
+            Some(parse("0"))
+        );
+        assert_eq!(parse("100").relative_change_from(parse("0")), None);
+        assert_eq!(parse("100").relative_change_from(parse("-50")), None);
+        assert_eq!(
+            Ratio::new(Decimal::MIN).relative_change_from(Ratio::new(Decimal::ONE)),
+            None
+        );
+        assert_eq!(
+            Ratio::new(Decimal::MAX).relative_change_from(Ratio::new(Decimal::new(1, 28))),
+            None
+        );
     }
 }
