@@ -63,7 +63,7 @@ impl ToolErrorPayload {
         Self::non_retryable(
             ToolErrorCode::ResponseTooLarge,
             None,
-            "tool response exceeded the size limit; narrow the query, lower limit, or read the rest with next_cursor",
+            "tool response exceeded the size limit; narrow the query or lower limit",
         )
     }
 

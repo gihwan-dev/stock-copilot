@@ -129,13 +129,10 @@ const Exchanges = (props: {
         <Suggestions onPick={props.onPick} />
       </Stack>
     );
-  const list = <ExchangeList transcript={props.transcript} />;
-  return props.resend === undefined ? (
-    list
-  ) : (
+  const list = <ExchangeList key="exchanges" transcript={props.transcript} />;
+  return (
     <Stack gap="space-3">
-      {list}
-      {props.resend}
+      {props.resend === undefined ? [list] : [list, props.resend]}
     </Stack>
   );
 };

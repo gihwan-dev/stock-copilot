@@ -40,6 +40,6 @@ export const resendRow = (
 ): ReactElement | undefined => {
   const offer = resendOffer(transcript);
   return offer.kind === "none" ? undefined : (
-    <ChatResend offer={offer} live={live} onResend={onResend} />
+    <ChatResend key="resend" offer={offer} live={live} onResend={onResend} />
   );
 };
