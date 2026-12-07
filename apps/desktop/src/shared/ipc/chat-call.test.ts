@@ -60,7 +60,7 @@ test("startChatTurn streams typed chunks and settles with the turn status", asyn
     },
     {
       kind: "content",
-      content: { kind: "card", card: { kind: "signal", id: "signal-1" } },
+      content: { kind: "card", card: { kind: "quote", id: "quote-1" } },
     },
     {
       kind: "content",

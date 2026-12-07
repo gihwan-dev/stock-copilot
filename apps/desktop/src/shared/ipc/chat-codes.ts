@@ -137,8 +137,6 @@ export const toolStatuses = {
 export const toolStatusesCodes = ["Running", "Succeeded", "Failed"] as const;
 
 export const cardKinds = {
-  Signal: "signal",
-  Proposal: "proposal",
   Holding: "holding",
   Quote: "quote",
   Briefing: "briefing",
@@ -146,8 +144,6 @@ export const cardKinds = {
 } as const;
 
 export const cardKindsCodes = [
-  "Signal",
-  "Proposal",
   "Holding",
   "Quote",
   "Briefing",

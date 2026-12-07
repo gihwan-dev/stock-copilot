@@ -1,7 +1,7 @@
 use application::{
     AuditEntry, AuditKind, ConsumptionOutcome, ConsumptionStatus, OrderRateRepository,
-    ProposalConsumptionRepository, SystemPort, SystemPortError, ValidationReportRepository,
-    WriteCompleted,
+    ProposalConsumptionRepository, ProposalStanding, SystemPort, SystemPortError,
+    ValidationReportRepository, WriteCompleted,
 };
 use domain::{ClientOrderId, HourlyOrderLimit, ProposalId, Timestamp, ValidationReport};
 
@@ -155,5 +155,20 @@ pub async fn current_proposal(
         .transpose()
 }
 
+pub async fn proposal_standing(
+    repositories: &SqliteRepositories,
+    proposal: &ProposalId,
+) -> Result<ProposalStanding, SystemPortError> {
+    let Some(instrument) = proposal_instrument(repositories, proposal).await? else {
+        return Ok(ProposalStanding::NotCurrent);
+    };
+    match current_proposal(repositories, &instrument).await? {
+        Some(current) if &current == proposal => Ok(ProposalStanding::Current),
+        Some(_) | None => Ok(ProposalStanding::NotCurrent),
+    }
+}
+
+#[cfg(test)]
+mod standing_tests;
 #[cfg(test)]
 mod tests;

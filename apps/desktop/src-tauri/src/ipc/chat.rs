@@ -199,7 +199,7 @@ mod tests {
                 status: ChatToolStatusDto::Succeeded,
             },
             ChatChunkDto::Card {
-                kind: ChatCardKindDto::Signal,
+                kind: ChatCardKindDto::Holding,
                 id: String::from("sig-1"),
             },
             ChatChunkDto::Sources {

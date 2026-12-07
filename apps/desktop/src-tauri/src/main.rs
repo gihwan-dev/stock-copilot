@@ -1,6 +1,7 @@
 use application::{AiProvider, AiRunId, ChatHistory, InformationError, RunSpec};
 use src_tauri::ai_commands::{
-    AppCommandDeps, AppCommandSlot, AuditedAiJournal, register_app_commands,
+    AppCommandDeps, AppCommandSlot, AuditedAiJournal, CurrentProposalCheck, ProposalCheckState,
+    register_app_commands,
 };
 use src_tauri::ai_runtime::{
     AiAvailability, AttachableAi, BridgeLocation, ChatTurnBook, LateAi, McpAttachedAi, McpRunLink,
@@ -639,6 +640,17 @@ impl src_tauri::ipc::signals::CurrentProposals for StoredCurrentProposals {
                 .await
                 .ok()
         })
+    }
+}
+
+struct StoredProposalStanding(Arc<SqliteRepositories>);
+
+impl CurrentProposalCheck for StoredProposalStanding {
+    fn standing<'a>(
+        &'a self,
+        proposal: &'a domain::ProposalId,
+    ) -> BoxFuture<'a, Result<application::ProposalStanding, application::SystemPortError>> {
+        Box::pin(store_sqlite::proposal_standing(self.0.as_ref(), proposal))
     }
 }
 
@@ -1481,6 +1493,9 @@ fn product_builder(
         .manage(RuleScorecardIpcState::from_repository(Arc::clone(
             repositories,
         )))
+        .manage(ProposalCheckState::new(Arc::new(StoredProposalStanding(
+            Arc::clone(repositories),
+        ))))
         .manage(public_ip_runtime(clock));
     let tracking = src_tauri::news_tracking::NewsTracking::default();
     let hints = sources::NewsLinkHints::default();

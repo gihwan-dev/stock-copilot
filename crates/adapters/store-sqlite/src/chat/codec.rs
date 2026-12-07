@@ -57,14 +57,14 @@ const SOURCE_KIND: [(ChatSourceKind, &str); 4] = [
     (ChatSourceKind::Web, "web"),
 ];
 
-const CARD_KIND: [(ChatCardKind, &str); 6] = [
-    (ChatCardKind::Signal, "signal"),
-    (ChatCardKind::Proposal, "proposal"),
+const CARD_KIND: [(ChatCardKind, &str); 4] = [
     (ChatCardKind::Holding, "holding"),
     (ChatCardKind::Quote, "quote"),
     (ChatCardKind::Briefing, "briefing"),
     (ChatCardKind::Disclosure, "disclosure"),
 ];
+
+const RETIRED_CARD_KIND: [&str; 2] = ["signal", "proposal"];
 
 const RUN_KIND: [(RunKind, &str); 2] = [
     (RunKind::Collection, "collection"),
@@ -297,10 +297,13 @@ fn put_card(out: &mut Encoder, card: &ChatCard) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn take_card(input: &mut Decoder<'_>) -> rusqlite::Result<ChatCard> {
-    let kind = untag(&CARD_KIND, input.next()?)?;
+fn take_card(input: &mut Decoder<'_>) -> rusqlite::Result<Option<ChatCard>> {
+    let raw = input.next()?;
     let id = ChatCardId::try_new(input.next()?).map_err(invalid)?;
-    Ok(ChatCard::new(kind, id))
+    if RETIRED_CARD_KIND.contains(&raw) {
+        return Ok(None);
+    }
+    Ok(Some(ChatCard::new(untag(&CARD_KIND, raw)?, id)))
 }
 
 fn put_assistant(out: &mut Encoder, reply: &StoredAssistantReply) -> rusqlite::Result<()> {
@@ -332,7 +335,7 @@ fn take_assistant(input: &mut Decoder<'_>) -> rusqlite::Result<StoredAssistantRe
     let card_count = input.next_usize()?;
     let mut cards = Vec::new();
     for _ in 0..card_count {
-        cards.push(take_card(input)?);
+        cards.extend(take_card(input)?);
     }
     Ok(StoredAssistantReply::new(
         run_id,
@@ -539,3 +542,6 @@ mod quote_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod retired_card_tests;

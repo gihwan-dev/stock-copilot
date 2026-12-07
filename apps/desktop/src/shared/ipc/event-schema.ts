@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { err, ok, type Result } from "../lib";
+import { err, ok, parseEntityId, type EntityId, type Result } from "../lib";
 import type { IpcFailure } from "./schema";
 
 const invalidResponseFailure: IpcFailure = { kind: "invalid-response" };
@@ -198,6 +198,19 @@ const parseKeyedUiEvent = (
   return entry.schema.safeParse(first[1]).success
     ? ok(entry.event)
     : err(invalidResponseFailure);
+};
+
+const approvalRequestSchema = z.strictObject({
+  AiApprovalRequested: z.unknown(),
+});
+
+export const parseApprovalRequest = (
+  payload: unknown,
+): EntityId | undefined => {
+  const parsed = approvalRequestSchema.safeParse(payload);
+  if (!parsed.success) return undefined;
+  const proposal = parseEntityId(parsed.data.AiApprovalRequested);
+  return proposal.kind === "ok" ? proposal.value : undefined;
 };
 
 export const parseUiEvent = (

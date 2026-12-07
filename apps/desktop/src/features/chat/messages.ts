@@ -125,8 +125,6 @@ const catalog = {
   "chat.source.disclosure": { ko: "공시" as UiText },
   "chat.source.news": { ko: "뉴스" as UiText },
   "chat.source.web": { ko: "미검증 웹 값" as UiText },
-  "chat.card.signal": { ko: "신호" as UiText },
-  "chat.card.proposal": { ko: "주문 제안" as UiText },
   "chat.card.holding": { ko: "보유 종목" as UiText },
   "chat.card.quote": { ko: "시세" as UiText },
   "chat.card.briefing": { ko: "브리핑" as UiText },
@@ -134,13 +132,7 @@ const catalog = {
   "chat.cardBody": {
     ko: "앱이 확인한 자료로 그린 카드예요. 자세한 내용은 현황에서 볼 수 있어요." as UiText,
   },
-  "chat.signalBody": {
-    ko: "앱이 계산한 신호예요. 주문은 승인 창에서 본인 확인을 거쳐야 나가요." as UiText,
-  },
-  "chat.approve": { ko: "주문 승인" as UiText },
-  "chat.approveUnavailable": {
-    ko: "아직 이 화면에서는 승인할 수 없어요." as UiText,
-  },
+  "chat.showSignals": { ko: "신호 카드 보기" as UiText },
   "chat.more": { ko: "자세히" as UiText },
   "chat.less": { ko: "접기" as UiText },
   "chat.computed": { ko: "어림값 포함" as UiText },

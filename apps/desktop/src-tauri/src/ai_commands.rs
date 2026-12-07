@@ -4,8 +4,10 @@ use std::future::Future;
 use std::sync::{Arc, OnceLock};
 
 use application::{
-    AuditEntry, AuditKind, AuditLog, Clock, DiagnosticEvent, DiagnosticText, ToolName,
+    AuditEntry, AuditKind, AuditLog, Clock, DiagnosticEvent, DiagnosticText, ProposalStanding,
+    SystemPortError, ToolName,
 };
+use domain::ProposalId;
 use mcp_server::{
     CursorStore, McpTool, PageRequest, PaginationContext, ToolAccessKind, ToolErrorCode,
     ToolErrorPayload, ToolFuture, ToolInvocation, ToolRegistry, ToolRegistryError, ToolSpec,
@@ -127,6 +129,33 @@ impl<R: Runtime> AppCommandSlot<R> {
 pub struct AiCommandRecord {
     pub command: &'static str,
     pub summary: String,
+}
+
+pub trait CurrentProposalCheck: Send + Sync {
+    fn standing<'a>(
+        &'a self,
+        proposal: &'a ProposalId,
+    ) -> BoxFuture<'a, Result<ProposalStanding, SystemPortError>>;
+}
+
+#[derive(Clone)]
+pub struct ProposalCheckState(Arc<dyn CurrentProposalCheck>);
+
+impl fmt::Debug for ProposalCheckState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ProposalCheckState")
+    }
+}
+
+impl ProposalCheckState {
+    #[must_use]
+    pub fn new(check: Arc<dyn CurrentProposalCheck>) -> Self {
+        Self(check)
+    }
+
+    async fn standing(&self, proposal: &ProposalId) -> Result<ProposalStanding, SystemPortError> {
+        self.0.standing(proposal).await
+    }
 }
 
 pub trait AiCommandJournal: Send + Sync {
