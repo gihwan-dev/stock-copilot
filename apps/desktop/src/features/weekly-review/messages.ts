@@ -4,7 +4,7 @@ const catalog = {
   "weeklyReview.title": { ko: "주간 점검" as UiText },
   "weeklyReview.emptyTitle": { ko: "아직 주간 점검 결과가 없어요" as UiText },
   "weeklyReview.emptyBody": {
-    ko: "토요일 오전에 보유 종목의 쏠림과 투자 원칙을 점검해 정리해요." as UiText,
+    ko: "토요일 오전마다 자산 쏠림과 투자 원칙을 점검해 정리해요." as UiText,
   },
   "weeklyReview.errorTitle": {
     ko: "주간 점검을 불러오지 못했어요" as UiText,

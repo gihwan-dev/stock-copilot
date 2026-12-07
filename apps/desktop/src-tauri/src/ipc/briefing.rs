@@ -35,6 +35,8 @@ pub struct GetBriefingsRequest {
 pub enum BriefingsScope {
     #[serde(rename = "recent")]
     Recent,
+    #[serde(rename = "weekly-review")]
+    WeeklyReview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -299,6 +301,8 @@ pub struct UiBriefing {
 pub struct UiBriefingsView {
     pub latest: Option<UiBriefing>,
     pub past: Vec<UiBriefing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekly_review: Option<super::weekly_review::UiWeeklyReviewView>,
 }
 
 pub trait BriefingHistory: Send + Sync {
@@ -698,7 +702,11 @@ pub fn to_combined_briefings_view(
     let mut mapped = ordered.into_iter().filter_map(|(_, briefing)| briefing);
     let latest = mapped.next();
     let past = mapped.take(PAST_LIMIT).collect();
-    UiBriefingsView { latest, past }
+    UiBriefingsView {
+        latest,
+        past,
+        weekly_review: None,
+    }
 }
 
 pub async fn load_briefings_view(state: &BriefingIpcState) -> Result<UiBriefingsView, IpcError> {
@@ -721,17 +729,26 @@ pub async fn get_briefings<R: Runtime>(
     app: AppHandle<R>,
     request: GetBriefingsRequest,
 ) -> Result<UiBriefingsView, IpcError> {
-    let GetBriefingsRequest {
-        scope: BriefingsScope::Recent,
-    } = request;
-    let managed = app
-        .try_state::<BriefingIpcState>()
-        .map(|state| state.inner().clone());
-    match managed {
-        Some(state) => load_briefings_view(&state).await,
-        None => Err(IpcError {
-            kind: IpcErrorKind::NoData,
-        }),
+    match request.scope {
+        BriefingsScope::Recent => {
+            let managed = app
+                .try_state::<BriefingIpcState>()
+                .map(|state| state.inner().clone());
+            match managed {
+                Some(state) => load_briefings_view(&state).await,
+                None => Err(IpcError {
+                    kind: IpcErrorKind::NoData,
+                }),
+            }
+        }
+        BriefingsScope::WeeklyReview => {
+            let weekly_review = super::weekly_review::load_weekly_review(&app).await?;
+            Ok(UiBriefingsView {
+                latest: None,
+                past: Vec::new(),
+                weekly_review: Some(weekly_review),
+            })
+        }
     }
 }
 

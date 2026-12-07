@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -6,7 +7,7 @@ use application::{
     StoredWeeklyFindings, StoredWeeklyNarrative, StoredWeeklyReview, SystemPortError,
     WeeklyReviewReader,
 };
-use domain::ExcludedSecurityType;
+use domain::{DisplayInstrumentName, ExcludedSecurityType, SectorId};
 use serde::Serialize;
 use specta::Type;
 use store_sqlite::SqliteRepositories;
@@ -15,6 +16,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use super::error::{IpcError, IpcErrorKind};
 use super::state::BoxFuture;
 use crate::holdings_link::InstrumentDirectory;
+use crate::sector_classes::SectorClasses;
 
 pub trait WeeklyReviewSource: Send + Sync {
     fn latest(&self) -> BoxFuture<'_, Result<Option<StoredWeeklyReview>, SystemPortError>>;
@@ -119,6 +121,7 @@ pub enum UiWeeklySecurityType {
 pub struct UiWeeklyFinding {
     pub kind: UiWeeklyFindingKind,
     pub target: Option<String>,
+    pub symbol: Option<String>,
     pub security_type: Option<UiWeeklySecurityType>,
     pub count: Option<String>,
 }
@@ -184,43 +187,63 @@ fn plain_finding(kind: UiWeeklyFindingKind) -> UiWeeklyFinding {
     UiWeeklyFinding {
         kind,
         target: None,
+        symbol: None,
         security_type: None,
         count: None,
     }
 }
 
-fn target_finding(kind: UiWeeklyFindingKind, target: String) -> UiWeeklyFinding {
+fn target_finding(
+    kind: UiWeeklyFindingKind,
+    target: String,
+    symbol: Option<String>,
+) -> UiWeeklyFinding {
     UiWeeklyFinding {
         kind,
         target: Some(target),
+        symbol,
         security_type: None,
         count: None,
     }
+}
+
+fn sector_label(sector: &SectorId, names: &BTreeMap<SectorId, DisplayInstrumentName>) -> String {
+    names.get(sector).map_or_else(
+        || sector.as_str().to_owned(),
+        |name| name.as_str().to_owned(),
+    )
 }
 
 fn map_finding(
     finding: &StoredWeeklyFinding,
     directory: Option<&InstrumentDirectory>,
+    sector_names: &BTreeMap<SectorId, DisplayInstrumentName>,
 ) -> UiWeeklyFinding {
     match finding {
         StoredWeeklyFinding::InstrumentCap(symbol) => target_finding(
             UiWeeklyFindingKind::InstrumentCap,
             target_label(symbol, directory),
+            Some(symbol.as_str().to_owned()),
         ),
         StoredWeeklyFinding::InstrumentWarning(symbol) => target_finding(
             UiWeeklyFindingKind::InstrumentWarning,
             target_label(symbol, directory),
+            Some(symbol.as_str().to_owned()),
         ),
-        StoredWeeklyFinding::SectorCap(sector) => {
-            target_finding(UiWeeklyFindingKind::SectorCap, sector.as_str().to_owned())
-        }
+        StoredWeeklyFinding::SectorCap(sector) => target_finding(
+            UiWeeklyFindingKind::SectorCap,
+            sector_label(sector, sector_names),
+            None,
+        ),
         StoredWeeklyFinding::ExcludedSector(sector) => target_finding(
             UiWeeklyFindingKind::ExcludedSector,
-            sector.as_str().to_owned(),
+            sector_label(sector, sector_names),
+            None,
         ),
         StoredWeeklyFinding::ExcludedType(kind) => UiWeeklyFinding {
             kind: UiWeeklyFindingKind::ExcludedType,
             target: None,
+            symbol: None,
             security_type: Some(security_type(*kind)),
             count: None,
         },
@@ -230,6 +253,7 @@ fn map_finding(
         StoredWeeklyFinding::SectorUnassignedHoldings(count) => UiWeeklyFinding {
             kind: UiWeeklyFindingKind::SectorUnassignedHoldings,
             target: None,
+            symbol: None,
             security_type: None,
             count: Some(count.as_u32().to_string()),
         },
@@ -253,6 +277,7 @@ fn map_finding(
 pub fn to_weekly_review_view(
     stored: Option<&StoredWeeklyReview>,
     directory: Option<&InstrumentDirectory>,
+    sector_names: &BTreeMap<SectorId, DisplayInstrumentName>,
 ) -> UiWeeklyReviewView {
     let Some(review) = stored else {
         return UiWeeklyReviewView {
@@ -271,12 +296,12 @@ pub fn to_weekly_review_view(
             UiWeeklyFindingsStatus::Checked,
             items
                 .iter()
-                .map(|item| map_finding(item, directory))
+                .map(|item| map_finding(item, directory, sector_names))
                 .collect(),
         ),
         StoredWeeklyFindings::Unavailable(reason) => (
             UiWeeklyFindingsStatus::Unavailable,
-            vec![map_finding(reason, directory)],
+            vec![map_finding(reason, directory, sector_names)],
         ),
     };
     let scorecard = match review.scorecard {
@@ -314,24 +339,34 @@ pub fn to_weekly_review_view(
 pub async fn load_weekly_review_view(
     state: &WeeklyReviewIpcState,
     directory: Option<&InstrumentDirectory>,
+    sector_names: &BTreeMap<SectorId, DisplayInstrumentName>,
 ) -> Result<UiWeeklyReviewView, IpcError> {
     match state.0.latest().await {
-        Ok(review) => Ok(to_weekly_review_view(review.as_ref(), directory)),
+        Ok(review) => Ok(to_weekly_review_view(
+            review.as_ref(),
+            directory,
+            sector_names,
+        )),
         Err(error) => Err(IpcError::from(error.class())),
     }
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn get_weekly_review<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn load_weekly_review<R: Runtime>(
+    app: &AppHandle<R>,
 ) -> Result<UiWeeklyReviewView, IpcError> {
     let directory = app.try_state::<InstrumentDirectory>();
+    let sector_names = match app
+        .try_state::<Arc<SectorClasses>>()
+        .map(|managed| Arc::clone(managed.inner()))
+    {
+        Some(service) => service.sector_names().await,
+        None => BTreeMap::new(),
+    };
     if let Some(state) = app
         .try_state::<WeeklyReviewIpcState>()
         .map(|managed| managed.inner().clone())
     {
-        return load_weekly_review_view(&state, directory.as_deref()).await;
+        return load_weekly_review_view(&state, directory.as_deref(), &sector_names).await;
     }
     let Some(repositories) = app
         .try_state::<Arc<SqliteRepositories>>()
@@ -342,5 +377,5 @@ pub async fn get_weekly_review<R: Runtime>(
         });
     };
     let state = WeeklyReviewIpcState::from_repository(repositories);
-    load_weekly_review_view(&state, directory.as_deref()).await
+    load_weekly_review_view(&state, directory.as_deref(), &sector_names).await
 }

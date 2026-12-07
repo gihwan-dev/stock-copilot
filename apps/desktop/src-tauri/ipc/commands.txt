@@ -39,7 +39,6 @@ get_status
 get_thesis
 get_transactions
 get_update_status
-get_weekly_review
 list_chat_sessions
 open_external
 remove_watchlist

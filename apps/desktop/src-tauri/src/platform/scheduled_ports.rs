@@ -91,6 +91,27 @@ impl<R: Runtime, P: PortTypes> AppStoredJobs<R, P> {
         });
     }
 
+    fn retry_estimate_cycle_later(&self, resumes_at: Option<Timestamp>, now: Timestamp) {
+        let Some(triggers) = self
+            .app
+            .try_state::<Arc<scheduler::JobTriggers>>()
+            .map(|state| Arc::clone(state.inner()))
+        else {
+            return;
+        };
+        let wait_secs = resumes_at.map_or(300_u64, |target| {
+            let diff = target
+                .utc_seconds()
+                .as_i64()
+                .saturating_sub(*now.utc_seconds().as_i64());
+            u64::try_from(diff.clamp(30, 1_800)).ok().unwrap_or(300)
+        });
+        let _task = tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
+            triggers.trigger(scheduler::ScheduledJobId::EstimateCycle);
+        });
+    }
+
     fn refresh_performance(&self) {
         let Some(book) = self
             .app
@@ -630,7 +651,7 @@ impl<R: Runtime, P: PortTypes> scheduler::InstrumentEstimatePort for AppStoredJo
 }
 
 impl<R: Runtime, P: PortTypes> scheduler::EstimateCyclePort for AppStoredJobs<R, P> {
-    async fn run_cycle(&self, _now: Timestamp) -> Result<scheduler::EstimateCycleTally, JobError> {
+    async fn run_cycle(&self, now: Timestamp) -> Result<scheduler::EstimateCycleTally, JobError> {
         if let Some(deep) = self
             .app
             .try_state::<crate::deep_research_flow::DeepResearchFlowSlot>()
@@ -638,6 +659,13 @@ impl<R: Runtime, P: PortTypes> scheduler::EstimateCyclePort for AppStoredJobs<R,
         {
             match deep.0.run_night_cycle().await? {
                 crate::deep_research_flow::DeepResearchCycleOutcome::Ran(tally) => {
+                    return Ok(tally);
+                }
+                crate::deep_research_flow::DeepResearchCycleOutcome::Paused {
+                    tally,
+                    resumes_at,
+                } => {
+                    self.retry_estimate_cycle_later(resumes_at, now);
                     return Ok(tally);
                 }
                 crate::deep_research_flow::DeepResearchCycleOutcome::OutsideNight => {}

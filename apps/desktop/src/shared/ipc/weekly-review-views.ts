@@ -31,6 +31,7 @@ export type WeeklyFindingView = {
   readonly id: EntityId;
   readonly kind: WeeklyFindingKind;
   readonly target: FreeText | null;
+  readonly symbol: EntityId | null;
   readonly securityType: WeeklySecurityType | null;
   readonly count: FreeText | null;
 };
@@ -38,10 +39,7 @@ export type WeeklyFindingView = {
 type WeeklyScorecardStatus = "refreshed" | "failed";
 
 export type WeeklyNarrativeStatus =
-  | "written"
-  | "interrupted"
-  | "unavailable"
-  | "rejected";
+  "written" | "interrupted" | "unavailable" | "rejected";
 
 export type WeeklyReviewCardView = {
   readonly week: FreeText;

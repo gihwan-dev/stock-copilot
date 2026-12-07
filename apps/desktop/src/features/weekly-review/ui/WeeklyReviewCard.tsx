@@ -11,44 +11,12 @@ import {
 } from "../../../shared/ds";
 import type {
   ScreenSources,
-  WeeklyFindingKind,
-  WeeklyFindingView,
   WeeklyNarrativeStatus,
   WeeklyReviewCardView,
-  WeeklySecurityType,
 } from "../../../shared/ipc";
 import { weeklyReviewText, type WeeklyReviewMessageKey } from "../messages";
 import { useWeeklyReview } from "../model/weekly-review";
-
-const findingKeys = {
-  "instrument-cap": "weeklyReview.finding.instrument-cap",
-  "instrument-warning": "weeklyReview.finding.instrument-warning",
-  "sector-cap": "weeklyReview.finding.sector-cap",
-  "excluded-sector": "weeklyReview.finding.excluded-sector",
-  "excluded-type": "weeklyReview.finding.excluded-type",
-  "excluded-non-common-share": "weeklyReview.finding.excluded-non-common-share",
-  "sector-unassigned-holdings":
-    "weeklyReview.finding.sector-unassigned-holdings",
-  "minimum-cash": "weeklyReview.finding.minimum-cash",
-  "concentration-warning": "weeklyReview.finding.concentration-warning",
-  "concentration-unavailable": "weeklyReview.finding.concentration-unavailable",
-  "unresolved-principles": "weeklyReview.finding.unresolved-principles",
-  "valuation-unavailable": "weeklyReview.finding.valuation-unavailable",
-} as const satisfies Readonly<Record<WeeklyFindingKind, WeeklyReviewMessageKey>>;
-
-const securityTypeKeys = {
-  stock: "weeklyReview.securityType.stock",
-  "foreign-stock": "weeklyReview.securityType.foreign-stock",
-  "depositary-receipt": "weeklyReview.securityType.depositary-receipt",
-  "infrastructure-fund": "weeklyReview.securityType.infrastructure-fund",
-  reit: "weeklyReview.securityType.reit",
-  etf: "weeklyReview.securityType.etf",
-  "foreign-etf": "weeklyReview.securityType.foreign-etf",
-  etn: "weeklyReview.securityType.etn",
-  "stock-warrants": "weeklyReview.securityType.stock-warrants",
-} as const satisfies Readonly<
-  Record<WeeklySecurityType, WeeklyReviewMessageKey>
->;
+import { FindingLine, type OpenInstrument } from "./FindingLine";
 
 const missingNarrativeKeys = {
   interrupted: "weeklyReview.narrativeInterrupted",
@@ -71,38 +39,6 @@ const reviewStatusBadge = (
   }
   return { tone: "alert", key: "weeklyReview.attentionBadge" };
 };
-
-const FindingLine = (props: {
-  readonly item: WeeklyFindingView;
-}): ReactElement => (
-  <Inline gap="space-2" align="center" wrap="wrap">
-    <Text variant="body-sm">
-      {weeklyReviewText(findingKeys[props.item.kind], "ko")}
-    </Text>
-    {props.item.target === null ? (
-      []
-    ) : (
-      <DataText value={props.item.target} variant="emphasis" />
-    )}
-    {props.item.securityType === null ? (
-      []
-    ) : (
-      <Badge tone="neutral">
-        {weeklyReviewText(securityTypeKeys[props.item.securityType], "ko")}
-      </Badge>
-    )}
-    {props.item.count === null ? (
-      []
-    ) : (
-      <Inline gap="space-1" align="center">
-        <DataText value={props.item.count} variant="emphasis" />
-        <Text variant="body-sm">
-          {weeklyReviewText("weeklyReview.countUnit", "ko")}
-        </Text>
-      </Inline>
-    )}
-  </Inline>
-);
 
 const SummaryBadges = (props: {
   readonly card: WeeklyReviewCardView;
@@ -144,6 +80,7 @@ const NarrativeBlock = (props: {
 
 const ReadyBody = (props: {
   readonly card: WeeklyReviewCardView;
+  readonly onOpenInstrument?: OpenInstrument;
 }): ReactElement => (
   <Stack gap="space-3">
     <SummaryBadges card={props.card} />
@@ -153,11 +90,13 @@ const ReadyBody = (props: {
       </Text>
     ) : (
       <Stack gap="space-2">
-        {props.card.findings.map(
-          (item): ReactElement => (
-            <FindingLine key={item.id} item={item} />
-          ),
-        )}
+        {props.card.findings.map((item): ReactElement => (
+          <FindingLine
+            key={item.id}
+            item={item}
+            onOpenInstrument={props.onOpenInstrument}
+          />
+        ))}
       </Stack>
     )}
     <NarrativeBlock card={props.card} />
@@ -166,14 +105,20 @@ const ReadyBody = (props: {
 
 const EmptyCard = (): ReactElement => (
   <Card title={weeklyReviewText("weeklyReview.title", "ko")}>
-    <EmptyState title={weeklyReviewText("weeklyReview.emptyTitle", "ko")}>
-      {weeklyReviewText("weeklyReview.emptyBody", "ko")}
-    </EmptyState>
+    <Stack gap="space-1">
+      <Text variant="body-sm" tone="ink-muted">
+        {weeklyReviewText("weeklyReview.emptyTitle", "ko")}
+      </Text>
+      <Text variant="caption" tone="ink-muted">
+        {weeklyReviewText("weeklyReview.emptyBody", "ko")}
+      </Text>
+    </Stack>
   </Card>
 );
 
 const ReadyWeeklyReviewCard = (props: {
   readonly card: WeeklyReviewCardView;
+  readonly onOpenInstrument?: OpenInstrument;
 }): ReactElement => (
   <Card
     title={weeklyReviewText("weeklyReview.title", "ko")}
@@ -186,12 +131,13 @@ const ReadyWeeklyReviewCard = (props: {
       </Inline>
     }
   >
-    <ReadyBody card={props.card} />
+    <ReadyBody card={props.card} onOpenInstrument={props.onOpenInstrument} />
   </Card>
 );
 
 export const WeeklyReviewCard = (props: {
   readonly load: ScreenSources["weeklyReview"];
+  readonly onOpenInstrument?: OpenInstrument;
 }): ReactElement => {
   const review = useWeeklyReview(props.load);
   const view = review.view;
@@ -221,7 +167,10 @@ export const WeeklyReviewCard = (props: {
       return view.data.status === "empty" ? (
         <EmptyCard />
       ) : (
-        <ReadyWeeklyReviewCard card={view.data.card} />
+        <ReadyWeeklyReviewCard
+          card={view.data.card}
+          onOpenInstrument={props.onOpenInstrument}
+        />
       );
   }
 };

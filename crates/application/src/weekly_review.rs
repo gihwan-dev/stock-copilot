@@ -1,8 +1,8 @@
 use crate::{AnalysisFailure, Clock, PortError, SystemPortError, WriteCompleted};
 use domain::{
-    CalendarDate, ExcludedSecurityType, Policy, PolicySecurityFacts, PolicyViolation,
-    PortfolioValuation, SectorAssignments, SectorId, Symbol, TimeError, UntrustedText,
-    WeeklyReviewSlot, weekly_review_slot,
+    CalendarDate, ExcludedSecurityType, Nanosecond, OffsetSeconds, Policy, PolicySecurityFacts,
+    PolicyViolation, PortfolioValuation, SectorAssignments, SectorId, SpanSeconds, Symbol,
+    TimeError, TimeSpan, Timestamp, UntrustedText, WeeklyReviewSlot, weekly_review_slot,
 };
 use std::future::Future;
 
@@ -88,6 +88,26 @@ pub struct RunWeeklyReview<'a, Source, Scorecards, Narrator, Cards, Time> {
     pub clock: &'a Time,
 }
 
+fn scheduled_review_week(now: Timestamp) -> Result<CalendarDate, TimeError> {
+    let kst = OffsetSeconds::new(32_400);
+    let unix_day = now
+        .utc_seconds()
+        .as_i64()
+        .saturating_add(32_400_i64)
+        .div_euclid(86_400_i64);
+    let weekday = unix_day.saturating_add(4).rem_euclid(7);
+    let days_since_saturday = weekday.saturating_add(1).rem_euclid(7);
+    let shift_seconds = u64::try_from(days_since_saturday.saturating_mul(86_400))
+        .map_err(|_error| TimeError::OutOfRange)?;
+    let anchor = if shift_seconds == 0 {
+        now
+    } else {
+        let span = TimeSpan::try_new(SpanSeconds::new(shift_seconds), Nanosecond::new(0))?;
+        now.checked_sub(span)?
+    };
+    anchor.date_at_offset(kst)
+}
+
 impl<Source, Scorecards, Narrator, Cards, Time>
     RunWeeklyReview<'_, Source, Scorecards, Narrator, Cards, Time>
 where
@@ -103,6 +123,18 @@ where
         else {
             return Ok(WeeklyReviewRun::NotDue);
         };
+        self.execute_for_week(week).await
+    }
+
+    pub async fn execute_scheduled(&self) -> Result<WeeklyReviewRun, WeeklyReviewError> {
+        let week = scheduled_review_week(self.clock.now()).map_err(WeeklyReviewError::Time)?;
+        self.execute_for_week(week).await
+    }
+
+    async fn execute_for_week(
+        &self,
+        week: CalendarDate,
+    ) -> Result<WeeklyReviewRun, WeeklyReviewError> {
         if self
             .cards
             .last_week()

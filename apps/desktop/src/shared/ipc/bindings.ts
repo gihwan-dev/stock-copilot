@@ -63,10 +63,6 @@ export const commands = {
     typedError<UiBriefingsView_Serialize, IpcError>(
       __TAURI_INVOKE("get_briefings", { request }),
     ),
-  getWeeklyReview: () =>
-    typedError<UiWeeklyReviewView_Serialize, IpcError>(
-      __TAURI_INVOKE("get_weekly_review"),
-    ),
   getDashboardResearch: () =>
     typedError<DashboardResearch_Serialize, IpcError>(
       __TAURI_INVOKE("get_dashboard_research"),
@@ -327,7 +323,7 @@ export type AppVersionRequest = {
   query: AppVersionQuery;
 };
 
-export type BriefingsScope = "recent";
+export type BriefingsScope = "recent" | "weekly-review";
 
 export type CancelChatTurnRequest = {
   turn_id: string;
@@ -1591,11 +1587,13 @@ export type UiBriefingsView =
 export type UiBriefingsView_Deserialize = {
   latest?: UiBriefing_Deserialize | null;
   past: UiBriefing_Deserialize[];
+  weekly_review?: UiWeeklyReviewView_Deserialize | null;
 };
 
 export type UiBriefingsView_Serialize = {
   latest: UiBriefing_Serialize | null;
   past: UiBriefing_Serialize[];
+  weekly_review?: UiWeeklyReviewView_Serialize;
 };
 
 export type UiBudgetPercent = "50" | "60" | "70" | "80" | "90";
@@ -4139,6 +4137,7 @@ export type UiWeeklyFindingKind =
 export type UiWeeklyFinding_Deserialize = {
   kind: UiWeeklyFindingKind;
   target?: string | null;
+  symbol?: string | null;
   security_type?: UiWeeklySecurityType | null;
   count?: string | null;
 };
@@ -4146,6 +4145,7 @@ export type UiWeeklyFinding_Deserialize = {
 export type UiWeeklyFinding_Serialize = {
   kind: UiWeeklyFindingKind;
   target: string | null;
+  symbol: string | null;
   security_type: UiWeeklySecurityType | null;
   count: string | null;
 };

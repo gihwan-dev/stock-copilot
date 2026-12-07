@@ -99,10 +99,6 @@ fn product_context() -> tauri::Context<tauri::Wry> {
         clippy::disallowed_types,
         reason = "tauri::generate_context! expands to std::collections::HashMap"
     )]
-    #[expect(
-        clippy::large_stack_frames,
-        reason = "tauri::generate_context! expands 71 command permission closures on stack"
-    )]
     let context = tauri::generate_context!();
     context
 }
@@ -651,6 +647,24 @@ fn product_estimate_flow(
     )
 }
 
+fn deep_research_identity() -> Option<application::EstimateRunIdentity> {
+    use application::PromptHasher as _;
+    let part = |value: &str| domain::ModelIdentityPart::try_new(value).ok();
+    let source = application::PromptSource::new(
+        &src_tauri::deep_research_flow::deep_research_prompt_source(),
+    );
+    let digest = store_sqlite::Sha256PromptHasher.digest(&source).ok()?;
+    Some(application::EstimateRunIdentity {
+        model: domain::CalibrationModel::new(part("claude")?, part("opus")?, part("cli")?),
+        cli_version: part("cli")?,
+        prompt: domain::EstimatePrompt {
+            id: domain::ScorecardPromptId::try_new("deep-research").ok()?,
+            version: part("v1")?,
+            hash: domain::PromptHash::try_new(digest.as_str()).ok()?,
+        },
+    })
+}
+
 fn product_deep_research_flow(
     ports: &Ports<AppPortTypes>,
     toss: &ProductToss,
@@ -658,7 +672,7 @@ fn product_deep_research_flow(
     clock: &Arc<platform_macos::SystemClock>,
     calendars: Arc<ProductCalendars>,
 ) -> Option<DeepResearchFlowSlot> {
-    let identity = estimate_identity()?;
+    let identity = deep_research_identity()?;
     let days: Arc<dyn CalendarDays> = calendars;
     let materials = ProductMaterials {
         broker: Arc::clone(&toss.broker),
@@ -7839,15 +7853,18 @@ mod scheduled_research_wiring_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use application::{
-        AiEvent, Clock, CycleAdmission, DashboardCache, DashboardCacheDocument, DashboardCacheKey,
-        EstimateRunIdentity, IsolationCheck, PortError, PortfolioRepository, RunPurpose,
-        SecretValue, Watchlist, WatchlistRepository,
+        AiEvent, Clock, CollectionQuery, CreateEstimateTask, CreateEstimateTaskInput,
+        CycleAdmission, DashboardCache, DashboardCacheDocument, DashboardCacheKey,
+        EstimateRunIdentity, IsolationCheck, ModelName, PortError, PortfolioRepository, RunInput,
+        RunPurpose, SearchObservation, SecretValue, Watchlist, WatchlistRepository,
     };
     use domain::{
-        AccountId, BuyingPower, CalendarDate, CalendarYear, Currency, DayNumber, Holding,
-        HoldingObservation, KnownMarket, MarketCalendar, Money, MonthNumber, Nanosecond,
-        NumericInput, OffsetSeconds, Portfolio, Quantity, ReportedHolding, ResolvedOrderInstrument,
-        SpanSeconds, Symbol, SyncOutcome, TimeSpan, Timestamp, UntrustedText,
+        AccountId, BuyingPower, CalendarDate, CalendarYear, Currency, DayNumber,
+        DisplayInstrumentName, Holding, HoldingObservation, KnownMarket, MarketCalendar, Money,
+        MonthNumber, Nanosecond, NormalizedUrl, NumericInput, OffsetSeconds, Portfolio, Quantity,
+        ReportedHolding, ResolvedOrderInstrument, SectorCatalog, SectorComposition, SectorDepth,
+        SectorId, SectorMetadataRow, SpanSeconds, Symbol, SyncOutcome, TimeSpan, Timestamp,
+        UntrustedText,
     };
     use scheduler::{
         AiJobQueue, AiQueueAdmission, AiQueueError, CandidateDiscoveryOutcome, EstimateCycleTally,
@@ -7861,14 +7878,16 @@ mod scheduled_research_wiring_tests {
     };
     use src_tauri::estimate_flow::{BackgroundQuota, CalendarDays, ProductMaterials};
     use src_tauri::holdings_link::InstrumentDirectory;
+    use src_tauri::ipc::briefing::{BriefingsScope, GetBriefingsRequest, get_briefings};
     use src_tauri::ipc::dashboard_research::DashboardReader;
     use src_tauri::ipc::state::BoxFuture;
     use src_tauri::ipc::weekly_review::{
         UiWeeklyFindingKind, UiWeeklyFindingsStatus, UiWeeklyNarrativeStatus, UiWeeklyReviewStatus,
-        UiWeeklyReviewView, UiWeeklyScorecardStatus, get_weekly_review,
+        UiWeeklyReviewView, UiWeeklyScorecardStatus, to_weekly_review_view,
     };
     use src_tauri::platform::scheduling::register_stored_jobs;
     use src_tauri::ports::{PortTypes, Ports};
+    use src_tauri::sector_classes::{SectorClasses, SectorFeed};
     use src_tauri::unavailable::{Unavailable, UnavailableFeed};
     use src_tauri::weekly_review_flow::run_weekly_review;
     use store_sqlite::{Database, DatabasePath, SharedDatabase, SqliteRepositories};
@@ -7877,7 +7896,7 @@ mod scheduled_research_wiring_tests {
     use testkit_ports::chat_fakes::{
         AiProviderCall, ScriptedAiEventStream, ScriptedAiProvider, ScriptedStreamStep,
     };
-    use testkit_ports::estimate_fixtures::sample_master;
+    use testkit_ports::estimate_fixtures::{sample_estimate_materials, sample_master};
     use testkit_ports::memory::MemoryReply;
     use testkit_ports::scripted::ScriptedBrokerRead;
 
@@ -8272,42 +8291,50 @@ mod scheduled_research_wiring_tests {
         run_weekly_review::<tauri::test::MockRuntime, WiringPorts>(handle, store, now).await
     }
 
+    async fn load_weekly_via_ipc(
+        handle: &tauri::AppHandle<tauri::test::MockRuntime>,
+    ) -> UiWeeklyReviewView {
+        let view = get_briefings(
+            handle.clone(),
+            GetBriefingsRequest {
+                scope: BriefingsScope::WeeklyReview,
+            },
+        )
+        .await
+        .expect("주간 점검 조회");
+        view.weekly_review.expect("주간 점검 필드")
+    }
+
     #[test]
     fn weekly_review_persists_blocks_duplicate_propagates_failure_and_serves_ipc() {
-        let friday = kst(2026, 11, 27, 9, 0);
-        let saturday = kst(2026, 11, 28, 9, 0);
+        let saturday_afternoon = kst(2026, 11, 28, 15, 0);
+        let sunday_morning = kst(2026, 11, 29, 10, 0);
         let account = AccountId::new(7);
 
         tauri::async_runtime::block_on(async move {
             let (_dir, app, store, clock, ai, portfolio_repo, symbol_str) =
-                setup_weekly_app(friday, &account).await;
+                setup_weekly_app(saturday_afternoon, &account).await;
             let handle = app.handle();
 
-            let empty_view = get_weekly_review(handle.clone()).await.expect("빈 조회");
+            let empty_view = load_weekly_via_ipc(handle).await;
             assert_eq!(empty_view.status, UiWeeklyReviewStatus::Empty);
             assert_eq!(empty_view.card, None);
 
-            let not_due = run_weekly(handle, &store, friday)
-                .await
-                .expect("금요일 실행");
-            assert_eq!(not_due, WeeklyReviewJobOutcome::NotDue);
-            assert_eq!(ai.calls().len(), 0);
-
-            clock.advance_to(saturday).expect("토요일 이동");
             portfolio_repo.script_latest().push(MemoryReply::Memory);
-            let Err(JobError::ExecutionFailed(_)) = run_weekly(handle, &store, saturday).await
+            let Err(JobError::ExecutionFailed(_)) =
+                run_weekly(handle, &store, saturday_afternoon).await
             else {
                 panic!("실패 전파 필요");
             };
 
-            record_single_holding(&portfolio_repo, &account, &symbol_str, saturday).await;
+            record_single_holding(&portfolio_repo, &account, &symbol_str, saturday_afternoon).await;
             portfolio_repo.script_latest().push(MemoryReply::Memory);
             ai.script_run()
                 .push(Ok(ok_ai_stream("한 종목 비중이 높아 분산을 점검하세요.")));
 
-            let saved = run_weekly(handle, &store, saturday)
+            let saved = run_weekly(handle, &store, saturday_afternoon)
                 .await
-                .expect("토요일 저장");
+                .expect("토요일 오후 만회 저장");
             let WeeklyReviewJobOutcome::Saved { findings } = saved else {
                 panic!("저장 결과 필요");
             };
@@ -8315,14 +8342,94 @@ mod scheduled_research_wiring_tests {
             assert_eq!(ai.calls().len(), 1);
             assert_eq!(call_purpose(&ai.calls()[0]), Some(RunPurpose::WeeklyReview));
 
-            let duplicate = run_weekly(handle, &store, saturday)
+            clock.advance_to(sunday_morning).expect("일요일 이동");
+            let duplicate = run_weekly(handle, &store, sunday_morning)
                 .await
-                .expect("같은 주 재실행");
+                .expect("일요일 같은 주 중복 차단");
             assert_eq!(duplicate, WeeklyReviewJobOutcome::AlreadyDone);
             assert_eq!(ai.calls().len(), 1);
 
-            let view = get_weekly_review(handle.clone()).await.expect("저장 조회");
+            let view = load_weekly_via_ipc(handle).await;
             assert_weekly_review_card(view);
+        });
+    }
+
+    struct StubSectorFeed(Timestamp);
+
+    impl SectorFeed for StubSectorFeed {
+        fn catalog(&self) -> BoxFuture<'_, Result<SectorCatalog, PortError>> {
+            let row = SectorMetadataRow {
+                id: SectorId::try_new("10").expect("업종"),
+                name: DisplayInstrumentName::try_new("반도체").expect("업종명"),
+                depth: SectorDepth::Major,
+                parent: None,
+            };
+            let catalog = SectorCatalog::from_response(vec![row], self.0).expect("카탈로그");
+            Box::pin(ready(Ok(catalog)))
+        }
+
+        fn composition<'a>(
+            &'a self,
+            sector: &'a SectorId,
+            market: KnownMarket,
+        ) -> BoxFuture<'a, Result<SectorComposition, PortError>> {
+            let comp =
+                SectorComposition::from_stocks_response(sector.clone(), market, Vec::new(), self.0)
+                    .expect("구성");
+            Box::pin(ready(Ok(comp)))
+        }
+    }
+
+    #[test]
+    fn weekly_review_ipc_maps_sector_codes_to_korean_names_and_catches_up_on_sunday() {
+        let sunday = kst(2026, 11, 29, 10, 0);
+        let account = AccountId::new(8);
+
+        tauri::async_runtime::block_on(async move {
+            let (_dir, app, store, clock, ai, portfolio_repo, symbol_str) =
+                setup_weekly_app(sunday, &account).await;
+            record_single_holding(&portfolio_repo, &account, &symbol_str, sunday).await;
+            portfolio_repo.script_latest().push(MemoryReply::Memory);
+            ai.script_run()
+                .push(Ok(ok_ai_stream("일요일 만회 점검 완료.")));
+
+            let saved = run_weekly(app.handle(), &store, sunday)
+                .await
+                .expect("일요일 만회 실행");
+            let WeeklyReviewJobOutcome::Saved { .. } = saved else {
+                panic!("저장 결과 필요");
+            };
+            let stored = application::WeeklyReviewReader::latest_weekly_review(&store)
+                .await
+                .expect("조회")
+                .expect("저장됨");
+            assert_eq!(
+                stored.week,
+                CalendarDate::from_parts(
+                    CalendarYear::new(2026),
+                    MonthNumber::new(11),
+                    DayNumber::new(28),
+                )
+                .expect("토요일 기준일")
+            );
+
+            let sectors = SectorClasses::new(Arc::new(StubSectorFeed(sunday)), clock);
+            let names = sectors.sector_names().await;
+            let sample = application::StoredWeeklyReview {
+                week: stored.week,
+                findings: application::StoredWeeklyFindings::Checked(vec![
+                    application::StoredWeeklyFinding::SectorCap(
+                        SectorId::try_new("10").expect("업종"),
+                    ),
+                ]),
+                scorecard: application::StoredScorecardUpdate::Refreshed,
+                narrative: application::StoredWeeklyNarrative::Written(
+                    UntrustedText::try_new("요약").expect("요약"),
+                ),
+            };
+            let view = to_weekly_review_view(Some(&sample), None, &names);
+            let card = view.card.expect("카드");
+            assert_eq!(card.findings[0].target.as_deref(), Some("반도체"));
         });
     }
 
@@ -8448,6 +8555,37 @@ mod scheduled_research_wiring_tests {
         ai.script_run().push(Ok(ok_ai_stream(conclusion)));
     }
 
+    fn first_event_rate_limited_stream() -> ScriptedAiEventStream {
+        ScriptedAiEventStream::new(vec![ScriptedStreamStep::Event(AiEvent::RateLimited {
+            resets_at: application::ResetTime::NotProvided,
+        })])
+    }
+
+    fn ok_model_stream(text: &str, model: &str) -> ScriptedAiEventStream {
+        ScriptedAiEventStream::new(vec![
+            ScriptedStreamStep::Event(AiEvent::IsolationChecked(IsolationCheck::Passed)),
+            ScriptedStreamStep::Event(AiEvent::ActualModel(
+                ModelName::try_new(model).expect("모델명"),
+            )),
+            ScriptedStreamStep::Event(AiEvent::TextDelta(
+                UntrustedText::try_new(text).expect("문구"),
+            )),
+        ])
+    }
+
+    fn web_search_stream(url: &str, title: &str) -> ScriptedAiEventStream {
+        let obs = SearchObservation {
+            query: UntrustedText::try_new(title).expect("질의"),
+            source_date: None,
+            url: NormalizedUrl::try_new(url).expect("주소"),
+            title: UntrustedText::try_new(title).expect("제목"),
+        };
+        ScriptedAiEventStream::new(vec![ScriptedStreamStep::Event(AiEvent::IsolationChecked(
+            IsolationCheck::Passed,
+        ))])
+        .with_observations(vec![obs])
+    }
+
     #[test]
     fn deep_research_cycle_waits_for_night_resumes_after_interrupt_and_propagates_total_failure() {
         let daytime = kst(2026, 11, 27, 14, 0);
@@ -8465,14 +8603,17 @@ mod scheduled_research_wiring_tests {
 
             clock.advance_to(night).expect("야간 이동");
             ai.script_run().push(Ok(failed_stream()));
-            ai.script_run().push(Ok(rate_limited_stream()));
+            ai.script_run().push(Ok(first_event_rate_limited_stream()));
             let paused = cycle.execute_cycle().await.expect("중단 시 일시정지");
             assert_eq!(
                 paused,
-                DeepResearchCycleOutcome::Ran(EstimateCycleTally {
-                    attempted: 0,
-                    submitted: 0,
-                })
+                DeepResearchCycleOutcome::Paused {
+                    tally: EstimateCycleTally {
+                        attempted: 0,
+                        submitted: 0,
+                    },
+                    resumes_at: None,
+                }
             );
 
             script_deep_research_success(ai.as_ref());
@@ -8481,7 +8622,7 @@ mod scheduled_research_wiring_tests {
                 resumed,
                 DeepResearchCycleOutcome::Ran(EstimateCycleTally {
                     attempted: 1,
-                    submitted: 1,
+                    submitted: 0,
                 })
             );
             assert!(
@@ -8506,6 +8647,135 @@ mod scheduled_research_wiring_tests {
                 Err(JobError::ExecutionFailed(String::from(
                     "deep_research_all_targets_failed"
                 )))
+            );
+        });
+    }
+
+    async fn setup_midnight_cycle(
+        before_midnight: Timestamp,
+        clock: Arc<SteppedClock>,
+        ai: Arc<ScriptedAiProvider>,
+    ) -> (
+        TempDbDir,
+        ProductDeepResearchCycle<
+            ScriptedBrokerRead,
+            testkit_ports::memory::MemoryPortfolioRepository,
+            ScriptedAiProvider,
+            SteppedClock,
+        >,
+    ) {
+        let (dir, raw_store) = open_store("midnight", clock.as_ref()).await;
+        let store = Arc::new(raw_store);
+        let master = sample_master().expect("마스터");
+        let instrument = master.row().instrument_id.clone();
+        let directory = InstrumentDirectory::default();
+        directory.replace(std::slice::from_ref(&master));
+        let next_wl = Watchlist::try_from_entries(vec![application::WatchlistEntry::new(
+            instrument.clone(),
+            before_midnight,
+        )])
+        .expect("관심");
+        WatchlistRepository::store(store.as_ref(), &Watchlist::empty(), &next_wl)
+            .await
+            .expect("관심 저장");
+        let materials = sample_estimate_materials().expect("재료");
+        let run_id = application::AiRunId::try_new("dr-sample-a-20261127").expect("실행ID");
+        let task_id = domain::CalibrationEstimateId::try_new(run_id.as_str()).expect("과제ID");
+        let _created = CreateEstimateTask::new(store.as_ref())
+            .execute(CreateEstimateTaskInput {
+                task_id,
+                run: run_id,
+                target: application::TrackingTarget::for_watchlist(instrument),
+                context: materials.context,
+                volatility: materials.volatility,
+                profile: materials.profile,
+                commission: materials.commission,
+                tax: materials.tax,
+                maturity: kst(2026, 12, 4, 15, 30),
+            })
+            .await
+            .expect("과제 사전 발행");
+        let cycle = ProductDeepResearchCycle::new(DeepResearchFlowParts {
+            materials: ProductMaterials {
+                broker: Arc::new(ScriptedBrokerRead::default()),
+                settings: Arc::clone(&store),
+                directory,
+                accounts: AccountSlot::default(),
+                days: Arc::new(EmptyCalendars),
+            },
+            store,
+            portfolios: Arc::new(testkit_ports::memory::MemoryPortfolioRepository::default()),
+            market: None,
+            sectors: None,
+            ai,
+            quota: Arc::new(AlwaysAdmitQuota),
+            clock,
+            events: Arc::new(application::EventBusBuilder::default().build()),
+            identity: test_identity(),
+        });
+        (dir, cycle)
+    }
+
+    #[test]
+    fn deep_research_resumes_across_midnight_reuses_issued_task_and_submits_estimate() {
+        let before_midnight = kst(2026, 11, 27, 23, 55);
+        let after_midnight = kst(2026, 11, 28, 0, 5);
+        let clock = Arc::new(SteppedClock::new(before_midnight));
+        let ai = Arc::new(ScriptedAiProvider::default());
+
+        tauri::async_runtime::block_on(async move {
+            let (_dir, cycle) =
+                setup_midnight_cycle(before_midnight, Arc::clone(&clock), Arc::clone(&ai)).await;
+
+            ai.script_run()
+                .push(Ok(web_search_stream("https://example.com/a", "실적 발표")));
+            ai.script_run()
+                .push(Ok(web_search_stream("https://example.com/b", "가이던스")));
+            ai.script_run()
+                .push(Ok(web_search_stream("https://example.com/c", "경쟁 현황")));
+            ai.script_run().push(Ok(rate_limited_stream()));
+            let paused = cycle.execute_cycle().await.expect("자정 전 일시정지");
+            assert_eq!(
+                paused,
+                DeepResearchCycleOutcome::Paused {
+                    tally: EstimateCycleTally {
+                        attempted: 0,
+                        submitted: 0,
+                    },
+                    resumes_at: None,
+                }
+            );
+            let has_approved_query = ai.calls().iter().any(|call| match call {
+                AiProviderCall::Run(spec) => match spec.input() {
+                    RunInput::Collection(CollectionQuery::MarketOutlook(_)) => true,
+                    RunInput::Collection(_) | RunInput::Analysis(_) => false,
+                },
+                AiProviderCall::Resume { .. }
+                | AiProviderCall::VerifyIsolation(_)
+                | AiProviderCall::Usage
+                | AiProviderCall::Interrupt(_) => false,
+            });
+            assert!(has_approved_query);
+
+            clock.advance_to(after_midnight).expect("자정 이후 재개");
+            let bull = r#"{"claims":[{"text":"이익 체력이 유지된다","cites":["profile-1"]}]}"#;
+            let bear = r#"{"claims":[{"text":"비용 부담이 커질 수 있다","cites":["profile-1"]}]}"#;
+            let support = r#"{"support":"supported"}"#;
+            let conclusion =
+                r#"{"probability":72,"rationale":"실적 개선","counterargument":"비용 부담"}"#;
+            ai.script_run().push(Ok(ok_ai_stream(bull)));
+            ai.script_run().push(Ok(ok_ai_stream(bear)));
+            ai.script_run().push(Ok(ok_ai_stream(support)));
+            ai.script_run().push(Ok(ok_ai_stream(support)));
+            ai.script_run()
+                .push(Ok(ok_model_stream(conclusion, "claude-opus-4-6")));
+            let resumed = cycle.execute_cycle().await.expect("자정 넘어 추정 제출");
+            assert_eq!(
+                resumed,
+                DeepResearchCycleOutcome::Ran(EstimateCycleTally {
+                    attempted: 1,
+                    submitted: 1,
+                })
             );
         });
     }

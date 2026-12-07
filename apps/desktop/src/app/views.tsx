@@ -79,7 +79,7 @@ const HomeBriefing = (): ReactElement => {
         load={sources.importantDisclosures}
         onOpenInstrument={open}
       />
-      <WeeklyReviewCard load={sources.weeklyReview} />
+      <WeeklyReviewCard load={sources.weeklyReview} onOpenInstrument={open} />
     </Stack>
   );
 };

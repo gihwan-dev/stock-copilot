@@ -14,58 +14,50 @@ use rusqlite::OptionalExtension;
 const SECTION_KEY: &str = "weekly_review";
 const SCHEMA_VERSION: &str = "v1";
 
-const SECURITY_TYPES: [(ExcludedSecurityType, &str); 9] = [
-    (ExcludedSecurityType::Stock, "stock"),
-    (ExcludedSecurityType::ForeignStock, "foreign_stock"),
-    (
-        ExcludedSecurityType::DepositaryReceipt,
-        "depositary_receipt",
-    ),
-    (
-        ExcludedSecurityType::InfrastructureFund,
-        "infrastructure_fund",
-    ),
-    (ExcludedSecurityType::Reit, "reit"),
-    (ExcludedSecurityType::Etf, "etf"),
-    (ExcludedSecurityType::ForeignEtf, "foreign_etf"),
-    (ExcludedSecurityType::Etn, "etn"),
-    (ExcludedSecurityType::StockWarrants, "stock_warrants"),
-];
-
-const FAILURES: [(AnalysisFailure, &str); 3] = [
-    (AnalysisFailure::Interrupted, "interrupted"),
-    (AnalysisFailure::Unavailable, "unavailable"),
-    (AnalysisFailure::Rejected, "rejected"),
-];
-
-fn encode_security_type(kind: ExcludedSecurityType) -> &'static str {
-    SECURITY_TYPES
-        .iter()
-        .find(|(candidate, _)| *candidate == kind)
-        .map_or("", |(_, tag)| tag)
+const fn encode_security_type(kind: ExcludedSecurityType) -> &'static str {
+    match kind {
+        ExcludedSecurityType::Stock => "stock",
+        ExcludedSecurityType::ForeignStock => "foreign_stock",
+        ExcludedSecurityType::DepositaryReceipt => "depositary_receipt",
+        ExcludedSecurityType::InfrastructureFund => "infrastructure_fund",
+        ExcludedSecurityType::Reit => "reit",
+        ExcludedSecurityType::Etf => "etf",
+        ExcludedSecurityType::ForeignEtf => "foreign_etf",
+        ExcludedSecurityType::Etn => "etn",
+        ExcludedSecurityType::StockWarrants => "stock_warrants",
+    }
 }
 
 fn decode_security_type(raw: &str) -> rusqlite::Result<ExcludedSecurityType> {
-    SECURITY_TYPES
-        .iter()
-        .find(|(_, tag)| *tag == raw)
-        .map(|(kind, _)| *kind)
-        .ok_or_else(|| invalid(()))
+    match raw {
+        "stock" => Ok(ExcludedSecurityType::Stock),
+        "foreign_stock" => Ok(ExcludedSecurityType::ForeignStock),
+        "depositary_receipt" => Ok(ExcludedSecurityType::DepositaryReceipt),
+        "infrastructure_fund" => Ok(ExcludedSecurityType::InfrastructureFund),
+        "reit" => Ok(ExcludedSecurityType::Reit),
+        "etf" => Ok(ExcludedSecurityType::Etf),
+        "foreign_etf" => Ok(ExcludedSecurityType::ForeignEtf),
+        "etn" => Ok(ExcludedSecurityType::Etn),
+        "stock_warrants" => Ok(ExcludedSecurityType::StockWarrants),
+        _ => Err(invalid(())),
+    }
 }
 
-fn encode_failure(failure: AnalysisFailure) -> &'static str {
-    FAILURES
-        .iter()
-        .find(|(candidate, _)| *candidate == failure)
-        .map_or("", |(_, tag)| tag)
+const fn encode_failure(failure: AnalysisFailure) -> &'static str {
+    match failure {
+        AnalysisFailure::Interrupted => "interrupted",
+        AnalysisFailure::Unavailable => "unavailable",
+        AnalysisFailure::Rejected => "rejected",
+    }
 }
 
 fn decode_failure(raw: &str) -> rusqlite::Result<AnalysisFailure> {
-    FAILURES
-        .iter()
-        .find(|(_, tag)| *tag == raw)
-        .map(|(failure, _)| *failure)
-        .ok_or_else(|| invalid(()))
+    match raw {
+        "interrupted" => Ok(AnalysisFailure::Interrupted),
+        "unavailable" => Ok(AnalysisFailure::Unavailable),
+        "rejected" => Ok(AnalysisFailure::Rejected),
+        _ => Err(invalid(())),
+    }
 }
 
 fn encode_finding(out: &mut Encoder, finding: &StoredWeeklyFinding) {
@@ -286,6 +278,7 @@ mod tests {
                 PolicyViolation::InstrumentCap(alloc_instrument("005930")),
                 PolicyViolation::SectorCap(SectorId::try_new("semis").expect("섹터")),
                 PolicyViolation::ExcludedType(ExcludedSecurityType::Etf),
+                PolicyViolation::ExcludedNonCommonShare,
                 PolicyViolation::MinimumCash,
                 PolicyViolation::ConcentrationWarning,
             ]),
@@ -303,6 +296,7 @@ mod tests {
                 StoredWeeklyFinding::InstrumentCap(Symbol::try_new("005930").expect("종목")),
                 StoredWeeklyFinding::SectorCap(SectorId::try_new("semis").expect("섹터")),
                 StoredWeeklyFinding::ExcludedType(ExcludedSecurityType::Etf),
+                StoredWeeklyFinding::ExcludedNonCommonShare,
                 StoredWeeklyFinding::MinimumCash,
                 StoredWeeklyFinding::ConcentrationWarning,
             ]),

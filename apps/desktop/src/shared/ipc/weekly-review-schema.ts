@@ -36,6 +36,7 @@ const securityType = z.enum([
 const rawFinding = z.strictObject({
   kind: findingKind,
   target: freeTextSchema.nullable(),
+  symbol: z.string().nullable(),
   security_type: securityType.nullable(),
   count: freeTextSchema.nullable(),
 });
@@ -61,10 +62,16 @@ const cardSchema = z
         context.addIssue({ code: "custom", message: "finding-id" });
         return z.NEVER;
       }
+      const symbol = item.symbol === null ? null : parseEntityId(item.symbol);
+      if (symbol !== null && symbol.kind === "err") {
+        context.addIssue({ code: "custom", message: "finding-symbol" });
+        return z.NEVER;
+      }
       return {
         id: id.value,
         kind: item.kind,
         target: item.target,
+        symbol: symbol === null ? null : symbol.value,
         securityType: item.security_type,
         count: item.count,
       };

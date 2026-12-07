@@ -1,24 +1,46 @@
 import { expect, test } from "vitest";
 import { wire } from "./schema";
-import { responses } from "./testing/responses";
 import { settleWeeklyReview } from "./weekly-review-schema";
 
-test("settleWeeklyReview parses the recorded response fixture", () => {
+test("settleWeeklyReview parses ready reviews with instrument symbol and sector target", () => {
   const result = settleWeeklyReview({
     status: "ok",
-    data: wire(responses.getWeeklyReview),
+    data: wire({
+      status: "ready",
+      card: {
+        week: "2026-11-28",
+        findings_status: "checked",
+        findings: [
+          {
+            kind: "instrument-warning",
+            target: "Samsung (005930)",
+            symbol: "005930",
+            security_type: null,
+            count: null,
+          },
+          {
+            kind: "sector-cap",
+            target: "Semiconductors",
+            symbol: null,
+            security_type: null,
+            count: null,
+          },
+        ],
+        scorecard: "refreshed",
+        narrative_status: "written",
+        narrative: "Review concentration across top holdings.",
+      },
+    }),
   });
   expect(result.kind).toBe("ok");
   if (result.kind === "ok" && result.value.status === "ready") {
-    expect(result.value.card.week).toBe(responses.getWeeklyReview.card.week);
+    expect(result.value.card.week).toBe("2026-11-28");
     expect(result.value.card.findingsStatus).toBe("checked");
     expect(result.value.card.scorecard).toBe("refreshed");
     expect(result.value.card.narrativeStatus).toBe("written");
-    expect(result.value.card.findings).toHaveLength(1);
-    expect(result.value.card.findings[0]?.kind).toBe("instrument-warning");
-    expect(result.value.card.findings[0]?.target).toBe(
-      responses.getWeeklyReview.card.findings[0].target,
-    );
+    expect(result.value.card.findings).toHaveLength(2);
+    expect(result.value.card.findings[0]?.symbol).toBe("005930");
+    expect(result.value.card.findings[1]?.target).toBe("Semiconductors");
   }
 });
 
@@ -45,7 +67,7 @@ test("settleWeeklyReview accepts empty reviews and rejects malformed payloads", 
   ).toBe("err");
 });
 
-test("settleWeeklyReview parses security type and unassigned holding counts", () => {
+test("settleWeeklyReview parses security type, non-common shares, and unassigned counts", () => {
   const result = settleWeeklyReview({
     status: "ok",
     data: wire({
@@ -57,12 +79,21 @@ test("settleWeeklyReview parses security type and unassigned holding counts", ()
           {
             kind: "excluded-type",
             target: null,
+            symbol: null,
             security_type: "etf",
+            count: null,
+          },
+          {
+            kind: "excluded-non-common-share",
+            target: null,
+            symbol: null,
+            security_type: null,
             count: null,
           },
           {
             kind: "sector-unassigned-holdings",
             target: null,
+            symbol: null,
             security_type: null,
             count: "3",
           },
@@ -76,7 +107,10 @@ test("settleWeeklyReview parses security type and unassigned holding counts", ()
   expect(result.kind).toBe("ok");
   if (result.kind === "ok" && result.value.status === "ready") {
     expect(result.value.card.findings[0]?.securityType).toBe("etf");
-    expect(result.value.card.findings[1]?.count).toBe("3");
+    expect(result.value.card.findings[1]?.kind).toBe(
+      "excluded-non-common-share",
+    );
+    expect(result.value.card.findings[2]?.count).toBe("3");
     expect(result.value.card.scorecard).toBe("failed");
     expect(result.value.card.narrativeStatus).toBe("interrupted");
   }

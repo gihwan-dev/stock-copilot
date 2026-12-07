@@ -53,45 +53,57 @@ fn holding_masters(
         .collect()
 }
 
+async fn load_weekly_valuation<P: PortTypes>(
+    ports: &Ports<P>,
+) -> Result<PortfolioValuation, PortError> {
+    let accounts = ports.saved_accounts.current();
+    if accounts.is_empty() {
+        return Err(unavailable_port(ReadEndpoint::Holdings));
+    }
+    let query = GetPortfolioView::new(ports.portfolios.as_ref(), ports.market_data.as_ref());
+    let mut selected = None;
+    for account in &accounts {
+        let view = query
+            .execute(account)
+            .await
+            .map_err(|_error| unavailable_port(ReadEndpoint::Holdings))?;
+        let StoredView::Recorded(snapshot) = view else {
+            continue;
+        };
+        match snapshot.outcome() {
+            SyncOutcome::Complete(value) | SyncOutcome::Partial(value) => {
+                if selected.is_none() {
+                    selected = Some(value.clone());
+                }
+            }
+            SyncOutcome::Failed | SyncOutcome::AccessBlocked => {
+                return Err(unavailable_port(ReadEndpoint::Holdings));
+            }
+        }
+    }
+    selected.ok_or_else(|| unavailable_port(ReadEndpoint::Holdings))
+}
+
 pub(crate) async fn build_policy_inputs<P: PortTypes>(
     ports: &Ports<P>,
     repositories: &SqliteRepositories,
     directory: Option<&InstrumentDirectory>,
     sectors: Option<&SectorClasses>,
 ) -> Result<WeeklyReviewInputs, PortError> {
-    let account = ports
-        .saved_accounts
-        .current()
-        .into_iter()
-        .next()
-        .ok_or_else(|| unavailable_port(ReadEndpoint::Holdings))?;
-    let view = GetPortfolioView::new(ports.portfolios.as_ref(), ports.market_data.as_ref())
-        .execute(&account)
-        .await
-        .map_err(|_error| unavailable_port(ReadEndpoint::Holdings))?;
-    let StoredView::Recorded(snapshot) = view else {
-        return Err(unavailable_port(ReadEndpoint::Holdings));
-    };
-    let valuation = match snapshot.outcome() {
-        SyncOutcome::Complete(value) | SyncOutcome::Partial(value) => value.clone(),
-        SyncOutcome::Failed | SyncOutcome::AccessBlocked => {
-            return Err(unavailable_port(ReadEndpoint::Holdings));
-        }
-    };
+    let valuation = load_weekly_valuation(ports).await?;
     let masters = holding_masters(&valuation, directory);
     let facts = if masters.is_empty() {
         PolicySecurityFacts::default()
     } else {
-        MasterInstrumentFacts::try_new(masters.clone()).map_or_else(
-            |_error| PolicySecurityFacts::default(),
-            |built| built.policy_security_facts(),
-        )
+        MasterInstrumentFacts::try_new(masters.clone())
+            .map_err(|_error| unavailable_port(ReadEndpoint::Holdings))?
+            .policy_security_facts()
     };
     let assignments = match sectors {
         Some(service) if !masters.is_empty() => service
             .assignments(&masters)
             .await
-            .unwrap_or_else(SectorAssignments::default),
+            .ok_or_else(|| unavailable_port(ReadEndpoint::Holdings))?,
         _ => SectorAssignments::default(),
     };
     let profile = repositories
@@ -219,6 +231,27 @@ impl<'a, A: AiProvider> AiWeeklyReviewNarrator<'a, A> {
     }
 }
 
+const fn check_first_event(first: Option<&AiEvent>) -> Result<(), AnalysisFailure> {
+    match first {
+        Some(AiEvent::IsolationChecked(IsolationCheck::Passed)) => Ok(()),
+        Some(AiEvent::RateLimited { .. } | AiEvent::Quota(AiUsage::Waiting(_))) => {
+            Err(AnalysisFailure::Interrupted)
+        }
+        Some(AiEvent::McpUnavailable) | None => Err(AnalysisFailure::Unavailable),
+        Some(
+            AiEvent::IsolationChecked(IsolationCheck::Rejected(_))
+            | AiEvent::TextDelta(_)
+            | AiEvent::ToolCall { .. }
+            | AiEvent::WebSearch { .. }
+            | AiEvent::TokenUsage(_)
+            | AiEvent::ActualModel(_)
+            | AiEvent::ModelRerouted(_)
+            | AiEvent::Quota(AiUsage::Available(_) | AiUsage::Unknown)
+            | AiEvent::Unknown(_),
+        ) => Err(AnalysisFailure::Rejected),
+    }
+}
+
 impl<A: AiProvider> WeeklyReviewNarrator for AiWeeklyReviewNarrator<'_, A> {
     async fn narrate(&self, findings: &WeeklyFindings) -> Result<UntrustedText, AnalysisFailure> {
         let prompt = weekly_prompt(findings).map_err(|_error| AnalysisFailure::Rejected)?;
@@ -240,9 +273,7 @@ impl<A: AiProvider> WeeklyReviewNarrator for AiWeeklyReviewNarrator<'_, A> {
             .next()
             .await
             .map_err(|_error| AnalysisFailure::Unavailable)?;
-        if first != Some(AiEvent::IsolationChecked(IsolationCheck::Passed)) {
-            return Err(AnalysisFailure::Rejected);
-        }
+        check_first_event(first.as_ref())?;
         let mut body = String::new();
         while let Some(event) = stream
             .next()
@@ -301,7 +332,7 @@ pub async fn run_weekly_review<R: Runtime, P: PortTypes>(
         cards: repositories,
         clock: ports.clock.as_ref(),
     }
-    .execute()
+    .execute_scheduled()
     .await
     .map_err(|error| match error {
         WeeklyReviewError::Cards(storage) => JobError::StorageFailure(format!("{storage:?}")),
