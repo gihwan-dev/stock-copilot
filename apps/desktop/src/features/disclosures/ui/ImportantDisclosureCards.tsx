@@ -32,25 +32,41 @@ const Line = (props: {
   readonly onOpenDisclosure: ReturnType<typeof useOpenDisclosure>;
 }): ReactElement => {
   const badge = levelBadge[props.line.level];
+  const url = props.line.url;
+  const headerItems: readonly ReactElement[] = [
+    <Badge key="level" tone={badge.tone}>
+      {disclosuresText(badge.key, "ko")}
+    </Badge>,
+    <DataText
+      key="name"
+      value={props.line.name}
+      variant="emphasis"
+      onPress={(): void => {
+        props.onOpenInstrument(props.line.symbol);
+      }}
+    />,
+    <TimestampText
+      key="recorded"
+      value={props.line.recordedAt}
+      variant="caption"
+    />,
+    ...(url === undefined
+      ? []
+      : [
+          <IconButton
+            key="open"
+            icon="external-link"
+            label={disclosuresText("disclosures.open", "ko")}
+            onClick={(): void => {
+              props.onOpenDisclosure(url);
+            }}
+          />,
+        ]),
+  ];
   return (
     <Stack gap="space-1">
       <Inline gap="space-2" align="center" wrap="wrap">
-        <Badge tone={badge.tone}>{disclosuresText(badge.key, "ko")}</Badge>
-        <DataText
-          value={props.line.name}
-          variant="emphasis"
-          onPress={(): void => {
-            props.onOpenInstrument(props.line.symbol);
-          }}
-        />
-        <TimestampText value={props.line.recordedAt} variant="caption" />
-        <IconButton
-          icon="external-link"
-          label={disclosuresText("disclosures.open", "ko")}
-          onClick={(): void => {
-            props.onOpenDisclosure(props.line.url);
-          }}
-        />
+        {headerItems}
       </Inline>
       <DataText value={props.line.title} variant="body-sm" />
     </Stack>

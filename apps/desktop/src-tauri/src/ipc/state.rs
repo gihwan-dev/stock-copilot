@@ -34,6 +34,13 @@ pub trait ScreenBackend: Send + Sync {
         &self,
         requested: RiskSettings,
     ) -> BoxFuture<'_, Result<RiskSettingsChangeOutcome, SystemPortError>>;
+    fn change_risk_settings_with_audit(
+        &self,
+        requested: RiskSettings,
+        _audit: Arc<store_sqlite::SqliteRepositories>,
+    ) -> BoxFuture<'_, Result<RiskSettingsChangeOutcome, SystemPortError>> {
+        self.change_risk_settings(requested)
+    }
     fn load_portfolio_view(
         &self,
     ) -> BoxFuture<'_, Result<application::StoredView<domain::PortfolioValuation>, SystemPortError>>;
@@ -56,6 +63,7 @@ struct PortsBackend<P: PortTypes> {
     transactions: Arc<P::TransactionRepository>,
     market_data: Arc<P::MarketDataRepository>,
     presence: Arc<P::UserPresence>,
+    clock: Arc<P::Clock>,
     events: Arc<application::EventBus>,
     saved_accounts: crate::broker_link::AccountSlot,
 }
@@ -121,6 +129,23 @@ impl<P: PortTypes> ScreenBackend for PortsBackend<P> {
             ChangeRiskSettings::new(self.settings.as_ref(), self.presence.as_ref(), &self.events)
                 .execute(requested)
                 .await
+        })
+    }
+
+    fn change_risk_settings_with_audit(
+        &self,
+        requested: RiskSettings,
+        audit: Arc<store_sqlite::SqliteRepositories>,
+    ) -> BoxFuture<'_, Result<RiskSettingsChangeOutcome, SystemPortError>> {
+        Box::pin(async move {
+            ChangeRiskSettings::with_audit(
+                self.settings.as_ref(),
+                self.presence.as_ref(),
+                &self.events,
+                application::RiskAudit::new(audit.as_ref(), self.clock.as_ref()),
+            )
+            .execute(requested)
+            .await
         })
     }
 
@@ -207,6 +232,7 @@ impl ScreenState {
                 transactions: Arc::clone(&ports.transactions),
                 market_data: Arc::clone(&ports.market_data),
                 presence: Arc::clone(&ports.presence),
+                clock: Arc::clone(&ports.clock),
                 events: Arc::clone(&ports.events),
                 saved_accounts: ports.saved_accounts.clone(),
             }),

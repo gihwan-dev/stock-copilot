@@ -457,6 +457,7 @@ impl MasterInstrumentFacts {
     pub fn policy_security_facts(&self) -> PolicySecurityFacts {
         let mut values = BTreeMap::new();
         let mut kinds = BTreeMap::new();
+        let mut common_shares = BTreeMap::new();
         for master in &self.0 {
             if let (Some(kind), Ok(instrument)) = (
                 master.row.security_type.known(),
@@ -464,10 +465,13 @@ impl MasterInstrumentFacts {
             ) {
                 let key = AllocationInstrument::new(&instrument);
                 kinds.insert(key.clone(), master.fund_kind());
+                common_shares.insert(key.clone(), master.row.common_share);
                 values.insert(key, kind);
             }
         }
-        PolicySecurityFacts::from_master_lookup_results(values).with_fund_kinds(kinds)
+        PolicySecurityFacts::from_master_lookup_results(values)
+            .with_fund_kinds(kinds)
+            .with_common_shares(common_shares)
     }
 }
 
