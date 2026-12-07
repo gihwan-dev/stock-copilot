@@ -10,7 +10,7 @@ impl StreamLineBytes {
     }
 
     #[must_use]
-    pub const fn as_usize(self) -> usize {
+    pub const fn as_usize(&self) -> usize {
         self.0
     }
 }
