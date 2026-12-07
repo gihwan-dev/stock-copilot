@@ -93,7 +93,7 @@ test("E-06 a sized card shows the computed facts and says why costs or weight ar
         kind: "sized",
         quantity: w.fx.qty("2"),
         amount: w.fx.krw("70000"),
-        amountBasis: "fixed",
+        amountBasis: "exact",
         costs: undefined,
         weightAfter: undefined,
         weightGap: gap,

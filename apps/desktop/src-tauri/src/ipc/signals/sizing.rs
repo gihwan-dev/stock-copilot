@@ -35,8 +35,8 @@ pub enum UiSizingGap {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 pub enum UiAmountBasis {
-    #[serde(rename = "fixed")]
-    Fixed,
+    #[serde(rename = "exact")]
+    Exact,
     #[serde(rename = "estimated")]
     Estimated,
 }
@@ -67,7 +67,7 @@ pub struct UiSignalSizing {
 
 const fn amount_basis(basis: OrderAmountBasis) -> UiAmountBasis {
     match basis {
-        OrderAmountBasis::Fixed => UiAmountBasis::Fixed,
+        OrderAmountBasis::Fixed => UiAmountBasis::Exact,
         OrderAmountBasis::Estimated => UiAmountBasis::Estimated,
     }
 }

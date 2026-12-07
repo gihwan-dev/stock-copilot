@@ -243,7 +243,7 @@ fn a_limit_draft_shows_its_quantity_amount_costs_and_weight_after_the_order() {
     assert_eq!(sized.amount, ui_money(&money("70000", Currency::Krw)));
     assert_eq!(sized.costs, ui_money(&money("11", Currency::Krw)));
     assert_eq!(sized.weight_after.as_deref(), Some("70.00"));
-    assert_eq!(sized.amount_basis, Some(UiAmountBasis::Fixed));
+    assert_eq!(sized.amount_basis, Some(UiAmountBasis::Exact));
     assert_eq!(sized.weight_gap, None);
 }
 

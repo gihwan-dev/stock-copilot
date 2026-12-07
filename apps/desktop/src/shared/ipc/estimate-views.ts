@@ -46,7 +46,7 @@ type SignalSizing =
       readonly kind: "sized";
       readonly quantity: Quantity;
       readonly amount: Money;
-      readonly amountBasis: "fixed" | "estimated";
+      readonly amountBasis: "exact" | "estimated";
       readonly costs: Money | undefined;
       readonly weightAfter: PercentDisplay | undefined;
       readonly weightGap: SignalWeightGap | undefined;

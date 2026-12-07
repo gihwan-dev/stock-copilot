@@ -60,7 +60,7 @@ const sizedSchema = z
     reason: z.null(),
     quantity: wireQuantity,
     amount: wireMoney,
-    amount_basis: z.enum(["fixed", "estimated"]),
+    amount_basis: z.enum(["exact", "estimated"]),
     costs: z.union([wireMoney, z.null()]),
     weight_after: z.union([wirePercent, z.null()]),
     weight_gap: z.union([

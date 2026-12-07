@@ -1370,7 +1370,7 @@ export type UiAllocationView_Serialize = {
   concentration: UiConcentration;
 };
 
-export type UiAmountBasis = "fixed" | "estimated";
+export type UiAmountBasis = "exact" | "estimated";
 
 export type UiAutoStartChoice = "on" | "off";
 

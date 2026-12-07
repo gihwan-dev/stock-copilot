@@ -26,7 +26,7 @@ const sized = {
   reason: null,
   quantity: "2",
   amount: { amount: "70000", currency: "KRW" },
-  amount_basis: "fixed",
+  amount_basis: "exact",
   costs: { amount: "11", currency: "KRW" },
   weight_after: "70.00",
   weight_gap: null,
@@ -65,7 +65,7 @@ test("a sized preview carries the quantity, amount, costs and weight the core co
   expect({ kind: "ok", value: view.weightAfter }).toStrictEqual(
     parsePercentDisplay("70.00"),
   );
-  expect(view.amountBasis).toBe("fixed");
+  expect(view.amountBasis).toBe("exact");
   expect(view.weightGap === undefined).toBe(true);
 });
 
@@ -121,7 +121,7 @@ test.each([
   { ...sized, amount_basis: null },
   { ...sized, amount_basis: "guessed" },
   { ...unavailable, weight_gap: "not-computable" },
-  { ...unavailable, amount_basis: "fixed" },
+  { ...unavailable, amount_basis: "exact" },
 ])("a preview whose status disagrees with its values is refused", (broken) => {
   expect(settled(wire(broken)).kind).toBe("err");
 });
