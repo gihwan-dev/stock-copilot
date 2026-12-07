@@ -182,6 +182,39 @@ export const scenarios = {
       }),
     act: (helpers) => helpers.waitText("예시바이오"),
   },
+  "home-unrealized-missing-fx": {
+    path: "/",
+    setup: () =>
+      base({
+        sources: {
+          ...filled(),
+          portfolio: () => fx.ok(data.portfolioUnrealized("missing-fx")),
+        },
+      }),
+    act: (helpers) => helpers.waitText("예시바이오"),
+  },
+  "home-unrealized-missing-price": {
+    path: "/",
+    setup: () =>
+      base({
+        sources: {
+          ...filled(),
+          portfolio: () => fx.ok(data.portfolioUnrealized("missing-price")),
+        },
+      }),
+    act: (helpers) => helpers.waitText("예시바이오"),
+  },
+  "home-unrealized-approximate": {
+    path: "/",
+    setup: () =>
+      base({
+        sources: {
+          ...filled(),
+          portfolio: () => fx.ok(data.portfolioUnrealized("approximate")),
+        },
+      }),
+    act: (helpers) => helpers.waitText("예시바이오"),
+  },
   "home-research-refresh": {
     path: "/",
     setup: () => {

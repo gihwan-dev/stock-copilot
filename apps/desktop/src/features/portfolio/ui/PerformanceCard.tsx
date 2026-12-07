@@ -10,6 +10,7 @@ import {
 } from "../../../shared/ipc";
 import { queryKeys, type UiText } from "../../../shared/lib";
 import { portfolioText, type PortfolioMessageKey } from "../messages";
+import { UnrealizedRow } from "./UnrealizedPnl";
 
 const TableRoot = Table.Root;
 const TableBody = Table.Body;
@@ -98,8 +99,27 @@ const PeriodRows = (props: {
   );
 };
 
+const TodayRow = (props: {
+  readonly today: PortfolioView["today"];
+}): ReactElement => (
+  <MetricRow label={portfolioText("todayTitle", "ko")}>
+    {props.today === undefined ? (
+      <Text variant="caption" tone="ink-muted">
+        {portfolioText("todayPending", "ko")}
+      </Text>
+    ) : (
+      <PriceChange
+        amount={props.today.amount}
+        rate={props.today.rate}
+        direction={props.today.direction}
+      />
+    )}
+  </MetricRow>
+);
+
 export const PerformanceSummary = (props: {
   readonly today?: PortfolioView["today"];
+  readonly unrealized?: PortfolioView["unrealized"];
 }): ReactElement => {
   const query = useQuery({
     queryKey: [...queryKeys.portfolio, "performance"],
@@ -122,31 +142,29 @@ export const PerformanceSummary = (props: {
       caption={portfolioText("performanceMetrics", "ko")}
     >
       <TableBody>
-        <MetricRow label={portfolioText("todayTitle", "ko")}>
-          {props.today === undefined ? (
-            <Text variant="caption" tone="ink-muted">
-              {portfolioText("todayPending", "ko")}
-            </Text>
+        {[
+          <TodayRow key="today" today={props.today} />,
+          ...(props.unrealized === undefined
+            ? []
+            : [<UnrealizedRow key="unrealized" value={props.unrealized} />]),
+          reply === undefined || reply.kind === "err" ? (
+            <MetricRow
+              key="period"
+              label={portfolioText("performanceTitle", "ko")}
+            >
+              <Text variant="caption" tone="ink-muted">
+                {portfolioText(
+                  reply === undefined
+                    ? "performanceLoading"
+                    : "performanceError",
+                  "ko",
+                )}
+              </Text>
+            </MetricRow>
           ) : (
-            <PriceChange
-              amount={props.today.amount}
-              rate={props.today.rate}
-              direction={props.today.direction}
-            />
-          )}
-        </MetricRow>
-        {reply === undefined || reply.kind === "err" ? (
-          <MetricRow label={portfolioText("performanceTitle", "ko")}>
-            <Text variant="caption" tone="ink-muted">
-              {portfolioText(
-                reply === undefined ? "performanceLoading" : "performanceError",
-                "ko",
-              )}
-            </Text>
-          </MetricRow>
-        ) : (
-          <PeriodRows lines={reply.value.lines} />
-        )}
+            <PeriodRows key="period" lines={reply.value.lines} />
+          ),
+        ]}
       </TableBody>
     </TableRoot>
   );

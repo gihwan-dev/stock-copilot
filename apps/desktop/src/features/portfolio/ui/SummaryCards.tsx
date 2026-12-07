@@ -7,27 +7,15 @@ import {
   Stack,
   Inline,
   Money,
-  Table,
   Text,
   TimestampText,
 } from "../../../shared/ds";
-import type { CurrencyValue, PortfolioView } from "../../../shared/ipc";
-import { useRevealDockWidget, type Currency } from "../../../shared/lib";
-import { portfolioText, type PortfolioMessageKey } from "../messages";
+import type { PortfolioView } from "../../../shared/ipc";
+import { useRevealDockWidget } from "../../../shared/lib";
+import { portfolioText } from "../messages";
 import { PerformanceSummary } from "./PerformanceCard";
-
-const TableRoot = Table.Root;
-const TableHead = Table.Head;
-const TableBody = Table.Body;
-const TableRow = Table.Row;
-const TableHeader = Table.Header;
-const TableRowHeader = Table.RowHeader;
-const TableCell = Table.Cell;
-
-const currencyKeys = {
-  KRW: "currencyKrw",
-  USD: "currencyUsd",
-} as const satisfies Record<Currency, PortfolioMessageKey>;
+import { CurrencyTable } from "./CurrencyTable";
+import { unrealizedNotes } from "./UnrealizedPnl";
 
 const MetaLine = (props: { readonly view: PortfolioView }): ReactElement => (
   <Inline wrap="metadata">
@@ -75,74 +63,11 @@ const TotalValue = (props: { readonly view: PortfolioView }): ReactElement => (
       />
       <Badge tone="neutral">{portfolioText("totalApproximate", "ko")}</Badge>
     </Inline>
-    <PerformanceSummary today={props.view.today} />
+    <PerformanceSummary
+      today={props.view.today}
+      unrealized={props.view.unrealized}
+    />
   </>
-);
-
-const CurrencyRow = (props: {
-  readonly value: CurrencyValue;
-}): ReactElement => (
-  <TableRow>
-    <TableRowHeader>
-      {portfolioText(currencyKeys[props.value.currency], "ko")}
-    </TableRowHeader>
-    <TableCell align="end">
-      <Money value={props.value.holdings} />
-    </TableCell>
-    <TableCell align="end">
-      {props.value.buyingPower === undefined ? (
-        <Text variant="caption" tone="ink-muted">
-          {portfolioText("notObserved", "ko")}
-        </Text>
-      ) : (
-        <Money value={props.value.buyingPower} />
-      )}
-    </TableCell>
-  </TableRow>
-);
-
-const CurrencyTable = (props: {
-  readonly view: PortfolioView;
-}): ReactElement => (
-  <TableRoot
-    dense="compact"
-    frame="currency"
-    caption={portfolioText("currencyTitle", "ko")}
-  >
-    <TableHead>
-      <TableRow>
-        <TableHeader>{portfolioText("currencyColumn", "ko")}</TableHeader>
-        <TableHeader align="end">
-          {portfolioText("holdingsColumn", "ko")}
-        </TableHeader>
-        <TableHeader align="end">
-          {portfolioText("buyingPowerColumn", "ko")}
-        </TableHeader>
-      </TableRow>
-    </TableHead>
-    <TableBody>
-      {[
-        ...props.view.currencies.map((value): ReactElement => (
-          <CurrencyRow key={value.currency} value={value} />
-        )),
-        ...(props.view.usdConversion === undefined
-          ? []
-          : [
-              <TableRow key="converted">
-                <TableRowHeader>
-                  {portfolioText("dollarConverted", "ko")}
-                </TableRowHeader>
-                <TableCell align="end">
-                  <Money value={props.view.usdConversion.holdingsKrw} />
-                </TableCell>
-                <TableCell align="end">
-                  <Money value={props.view.usdConversion.buyingPowerKrw} />
-                </TableCell>
-              </TableRow>,
-            ]),
-      ]}
-    </TableBody>
-  </TableRoot>
 );
 
 const ValuationNotes = (props: {
@@ -163,6 +88,7 @@ const ValuationNotes = (props: {
                 </Text>,
               ]
             : []),
+          ...unrealizedNotes(props.view),
           <MetaLine key="observed" view={props.view} />,
         ]}
       </Stack>

@@ -17,6 +17,22 @@
       "buying_power": {
         "amount": "5000000",
         "currency": "KRW"
+      },
+      "profit": {
+        "state": "ready",
+        "profit": {
+          "amount": {
+            "amount": "700000",
+            "currency": "KRW"
+          },
+          "rate": "10.77",
+          "direction": "up"
+        },
+        "purchase": {
+          "amount": "6500000",
+          "currency": "KRW"
+        },
+        "basis": "exact"
       }
     },
     {
@@ -28,6 +44,12 @@
       "buying_power": {
         "amount": "0.00",
         "currency": "USD"
+      },
+      "profit": {
+        "state": "empty",
+        "profit": null,
+        "purchase": null,
+        "basis": null
       }
     }
   ],
@@ -58,5 +80,22 @@
     },
     "rate": "-1.41",
     "direction": "down"
-  }
+  },
+  "unrealized": {
+    "state": "ready",
+    "profit": {
+      "amount": {
+        "amount": "700000",
+        "currency": "KRW"
+      },
+      "rate": "10.77",
+      "direction": "up"
+    },
+    "purchase": {
+      "amount": "6500000",
+      "currency": "KRW"
+    },
+    "basis": "exact"
+  },
+  "holdings_without_cost": null
 }
