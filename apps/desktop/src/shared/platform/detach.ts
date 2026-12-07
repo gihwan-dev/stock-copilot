@@ -2,12 +2,7 @@ import { defaultParseSearch } from "@tanstack/react-router";
 import type { Model, Action } from "flexlayout-react";
 import { useEffect, useState } from "react";
 import { QueryClient } from "@tanstack/react-query";
-import {
-  listenApprovalRequests,
-  listenUiEvent,
-  readWidgetLayout,
-  type CoreUiEvent,
-} from "../ipc";
+import { listenUiEvent, readWidgetLayout, type CoreUiEvent } from "../ipc";
 import {
   defaultDock,
   restoreDock,
@@ -79,7 +74,8 @@ export const subscribeCoreEvents = (
 
 export const subscribeApprovalRequests = (
   onProposal: (proposal: EntityId) => void,
-): (() => void) => subscribeUntilStopped(listenApprovalRequests(onProposal));
+): (() => void) =>
+  subscribeUntilStopped(listenUiEvent((): void => undefined, onProposal));
 
 export const dockKey = (
   profile: DockProfile,

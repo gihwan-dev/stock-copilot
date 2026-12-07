@@ -119,21 +119,15 @@ export const setOrderPermission = (
 
 export const listenUiEvent = (
   onEvent: (event: CoreUiEvent) => void,
+  onApprovalRequest?: (proposal: EntityId) => void,
 ): Promise<Result<() => void, IpcFailure>> =>
   events.uiEvent
     .listen((message): void => {
       const parsed = parseUiEvent(message.payload);
       if (parsed.kind === "ok") onEvent(parsed.value);
-    })
-    .then(ok, (): Result<() => void, IpcFailure> => err(frameworkFailure));
-
-export const listenApprovalRequests = (
-  onProposal: (proposal: EntityId) => void,
-): Promise<Result<() => void, IpcFailure>> =>
-  events.uiEvent
-    .listen((message): void => {
       const proposal = parseApprovalRequest(message.payload);
-      if (proposal !== undefined) onProposal(proposal);
+      if (proposal !== undefined && onApprovalRequest !== undefined)
+        onApprovalRequest(proposal);
     })
     .then(ok, (): Result<() => void, IpcFailure> => err(frameworkFailure));
 
