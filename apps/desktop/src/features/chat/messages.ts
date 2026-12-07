@@ -73,14 +73,22 @@ const catalog = {
   "chat.tool.disclosures": { ko: "공시를 찾는 중이에요" as UiText },
   "chat.tool.article": { ko: "기사 본문을 읽는 중이에요" as UiText },
   "chat.tool.thesis": { ko: "논거 노트를 확인하는 중이에요" as UiText },
+  "chat.tool.updateThesis": { ko: "논거 노트를 바꾸는 중이에요" as UiText },
   "chat.tool.profile": { ko: "투자 성향을 확인하는 중이에요" as UiText },
   "chat.tool.estimate": { ko: "확률을 따져 보는 중이에요" as UiText },
+  "chat.tool.submitEstimate": {
+    ko: "확률 추정을 기록하는 중이에요" as UiText,
+  },
   "chat.tool.scorecard": { ko: "지난 성적을 확인하는 중이에요" as UiText },
   "chat.tool.webResearch": { ko: "웹에서 찾아보는 중이에요" as UiText },
   "chat.tool.other": { ko: "자료를 확인하는 중이에요" as UiText },
   "chat.tool.appData": { ko: "앱 화면 자료를 확인하는 중이에요" as UiText },
   "chat.tool.appChange": { ko: "앱 설정을 바꾸는 중이에요" as UiText },
   "chat.tool.approval": { ko: "주문 승인을 요청하는 중이에요" as UiText },
+  "chat.changed.updateThesis": { ko: "AI가 논거 노트를 바꿨어요." as UiText },
+  "chat.changed.submitEstimate": {
+    ko: "AI가 확률 추정을 기록했어요." as UiText,
+  },
   "chat.changed.changeSchedule": { ko: "AI가 작업 일정을 바꿨어요." as UiText },
   "chat.changed.changeProfile": { ko: "AI가 투자 성향을 바꿨어요." as UiText },
   "chat.changed.changeOrderSettings": {

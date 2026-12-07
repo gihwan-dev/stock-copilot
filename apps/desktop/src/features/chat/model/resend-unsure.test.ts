@@ -104,3 +104,94 @@ test("read-only tools that started still allow the resend", () => {
       .kind,
   ).toBe("offer");
 });
+
+test("update-thesis without completion blocks the resend with an unsure notice", () => {
+  expect(
+    resendOffer(after([started("update-thesis"), invalidResponse])),
+  ).toStrictEqual({ kind: "unsure", changes: ["update-thesis"] });
+  expect(
+    resendOffer(
+      after([
+        started("update-thesis"),
+        {
+          kind: "content",
+          content: {
+            kind: "tool-finished",
+            topic: "update-thesis",
+            status: "failed",
+          },
+        },
+        invalidResponse,
+      ]),
+    ),
+  ).toStrictEqual({ kind: "unsure", changes: ["update-thesis"] });
+});
+
+test("completed update-thesis on a failed turn shows the repeats notice", () => {
+  expect(
+    resendOffer(
+      after([
+        started("update-thesis"),
+        {
+          kind: "content",
+          content: {
+            kind: "tool-finished",
+            topic: "update-thesis",
+            status: "succeeded",
+          },
+        },
+        invalidResponse,
+      ]),
+    ),
+  ).toStrictEqual({ kind: "repeats", changes: ["update-thesis"] });
+});
+
+test("read-only thesis and estimate tools still allow resending a failed turn", () => {
+  expect(
+    resendOffer(
+      after([
+        started("thesis"),
+        {
+          kind: "content",
+          content: {
+            kind: "tool-finished",
+            topic: "thesis",
+            status: "succeeded",
+          },
+        },
+        started("estimate"),
+        {
+          kind: "content",
+          content: {
+            kind: "tool-finished",
+            topic: "estimate",
+            status: "succeeded",
+          },
+        },
+        invalidResponse,
+      ]),
+    ),
+  ).toStrictEqual({ kind: "offer", question, quotes: [] });
+});
+
+test("submit-estimate is classified as a state-changing topic on failed turns", () => {
+  expect(
+    resendOffer(after([started("submit-estimate"), invalidResponse])),
+  ).toStrictEqual({ kind: "unsure", changes: ["submit-estimate"] });
+  expect(
+    resendOffer(
+      after([
+        started("submit-estimate"),
+        {
+          kind: "content",
+          content: {
+            kind: "tool-finished",
+            topic: "submit-estimate",
+            status: "succeeded",
+          },
+        },
+        invalidResponse,
+      ]),
+    ),
+  ).toStrictEqual({ kind: "repeats", changes: ["submit-estimate"] });
+});

@@ -13,6 +13,8 @@ export type ChatSessionItem = {
 };
 
 export type ChatChangeTopic =
+  | "update-thesis"
+  | "submit-estimate"
   | "change-schedule"
   | "change-profile"
   | "change-order-settings"
@@ -54,6 +56,8 @@ export type ChatToolTopic =
   | "other";
 
 export const chatChangeTopics: readonly ChatChangeTopic[] = [
+  "update-thesis",
+  "submit-estimate",
   "change-schedule",
   "change-profile",
   "change-order-settings",
