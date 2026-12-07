@@ -1,5 +1,6 @@
 {
   "files": [
+    "apps/desktop/tests/chat-composer-steady.test.mjs",
     "apps/desktop/tests/chat-floating.test.mjs",
     "apps/desktop/tests/chat-panel-overlap.test.mjs",
     "apps/desktop/tests/chat-stop-layout.test.mjs",

@@ -327,6 +327,14 @@
   top: anchor(--page-header bottom, var(--spacing-toolbar-height));
 }
 
+@utility pointer-pass {
+  pointer-events: none;
+}
+
+@utility pointer-catch {
+  pointer-events: auto;
+}
+
 @utility scroll-flex {
   min-width: 0;
 }
