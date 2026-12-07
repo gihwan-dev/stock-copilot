@@ -234,9 +234,6 @@ impl ManageScreens for tauri::Builder<tauri::Wry> {
                 broker: Arc::<ProductBroker>::clone(&toss.broker),
             })),
         )
-        .manage(ProposalCheckState::new(Arc::new(StoredProposalStanding(
-            Arc::clone(repositories),
-        ))))
         .manage(
             NewsSettingsIpcState::new(
                 Arc::clone(repositories),
@@ -1489,6 +1486,9 @@ fn product_builder(
         .manage(RuleScorecardIpcState::from_repository(Arc::clone(
             repositories,
         )))
+        .manage(ProposalCheckState::new(Arc::new(StoredProposalStanding(
+            Arc::clone(repositories),
+        ))))
         .manage(public_ip_runtime(clock));
     let tracking = src_tauri::news_tracking::NewsTracking::default();
     let hints = sources::NewsLinkHints::default();
