@@ -83,6 +83,9 @@ test("compact chat keeps its bounds through IME, send and cancellation", async (
           page.locator("main > section").boundingBox(),
         ]);
       const ready = await bounds();
+      const send = await page
+        .getByRole("button", { name: "보내기" })
+        .boundingBox();
       await input.dispatchEvent("compositionstart");
       await input.press("Enter");
       await input.dispatchEvent("compositionend");
@@ -94,14 +97,9 @@ test("compact chat keeps its bounds through IME, send and cancellation", async (
       const stop = page.getByRole("button", { name: "멈추기" });
       await stop.waitFor();
       assert.deepEqual(await bounds(), ready);
-      const left = await stop.boundingBox();
-      const right = await page
-        .getByRole("button", { name: "보내는 중" })
-        .boundingBox();
-      assert.equal(left.y, right.y);
-      assert.ok(
-        left.x + left.width <= right.x && right.x + right.width <= width,
-      );
+      assert.deepEqual(await stop.boundingBox(), send);
+      assert.ok(send.x + send.width <= width);
+      assert.equal(await page.getByRole("button").count(), 1);
       await stop.click();
       await stop.waitFor({ state: "detached" });
       assert.deepEqual(await bounds(), ready);

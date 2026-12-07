@@ -76,15 +76,19 @@ const ChatField = (props: {
   );
 };
 const CompactActions = (props: {
+  readonly status: "ready" | "sending";
   readonly secondaryAction: ReactElement | undefined;
   readonly send: ReactElement;
 }): ReactElement => (
-  <div className="flex items-center gap-space-2">
+  <div className="flex items-center gap-space-3">
     <p className="flex-1 status-sentence text-caption text-ink-subtle">
       {text("chat.hint", "ko")}
     </p>
-    <div className="flex flex-1 justify-end">{props.secondaryAction}</div>
-    <div className="flex flex-1">{props.send}</div>
+    <div className="flex flex-none">
+      {props.status === "sending" && props.secondaryAction !== undefined
+        ? props.secondaryAction
+        : props.send}
+    </div>
   </div>
 );
 const ChatEditor = (props: EditorProps): ReactElement => {
@@ -128,7 +132,11 @@ const ChatEditor = (props: EditorProps): ReactElement => {
   return compact === "compact" ? (
     <div className="flex status-sentence flex-col gap-space-2 text-ink">
       {field}
-      <CompactActions secondaryAction={props.secondaryAction} send={button} />
+      <CompactActions
+        status={status}
+        secondaryAction={props.secondaryAction}
+        send={button}
+      />
     </div>
   ) : (
     <div className="flex status-sentence flex-col gap-space-2 text-ink">

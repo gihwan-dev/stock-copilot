@@ -8,8 +8,6 @@ import { Text } from "./Text";
 
 export type PanelState = "open" | "closed";
 
-export type AssistantExtent = "regular" | "wide";
-
 export type AppShellProps = {
   readonly navigation?: ReactElement;
   readonly list?: ReactElement | null;
@@ -28,7 +26,6 @@ export type AppShellProps = {
   readonly onListOpenChange?: (next: PanelState) => void;
   readonly assistant?: ReactElement | null;
   readonly assistantOpen?: PanelState;
-  readonly assistantExtent?: AssistantExtent;
   readonly onAssistantOpenChange?: (next: PanelState) => void;
 };
 
@@ -106,7 +103,7 @@ export const ChatFooter = (props: {
   readonly composer: ReactElement | null;
 }): ReactElement | null =>
   props.composer === null ? null : (
-    <div className="flex-none px-space-3 pt-space-2 pb-space-3 border-t-hairline border-solid border-line bg-surface">
+    <div className="flex-none px-space-4 pt-space-3 pb-space-4 border-t-hairline border-solid border-line bg-surface">
       {props.composer}
     </div>
   );
