@@ -91,6 +91,44 @@ test("a reply that could not be made offers to send the same question again", as
   }
 });
 
+test("the resend button appearing keeps earlier replies expanded", async () => {
+  const bundle = await screenDom(mountSource);
+  try {
+    const w = bundle.open();
+    let sent = 0;
+    w.mockCommands({
+      getChatHistory: () => emptyHistory,
+      sendChatMessage: ({ request, onChunk }) => {
+        sent += 1;
+        if (sent === 2)
+          return turnResponse(request, "Failed", "InvalidResponse");
+        onChunk.onmessage({
+          sequence: 1,
+          turn_id: request.turn_id,
+          chunk: {
+            TextDelta: {
+              text: "One. Two. Three. Four. Five. Six.",
+            },
+          },
+        });
+        return turnResponse(request, "Completed", null);
+      },
+    });
+    const view = w.mountPanel();
+    await until(w, () => view.container.querySelector("textarea"), "input");
+    send(w, view, "첫 질문");
+    await until(w, () => buttonNamed(view, "자세히"), "fold button");
+    w.fireEvent.click(buttonNamed(view, "자세히"));
+    await until(w, () => buttonNamed(view, "접기"), "expanded");
+    send(w, view, "둘째 질문");
+    await until(w, () => buttonNamed(view, resendLabel), "resend button");
+    assert.ok(buttonNamed(view, "접기"), "earlier reply stays expanded");
+    assert.equal(buttonNamed(view, "자세히"), undefined);
+  } finally {
+    bundle.close();
+  }
+});
+
 test("a failed reply that already changed something explains instead of offering a resend", async () => {
   const bundle = await screenDom(mountSource);
   try {
