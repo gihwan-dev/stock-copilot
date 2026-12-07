@@ -55,7 +55,10 @@ const catalog = {
   },
   "chat.resend": { ko: "같은 질문 다시 보내기" as UiText },
   "chat.resendRepeats": {
-    ko: "위 변경은 이미 처리됐어요. 같은 질문을 다시 보내면 한 번 더 바뀔 수 있으니, 남은 부분만 새로 물어봐 주세요." as UiText,
+    ko: "위 변경은 이미 처리됐어요. 다시 물어볼 때는 같은 질문 대신 남은 부분만 물어봐 주세요." as UiText,
+  },
+  "chat.resendUnsure": {
+    ko: "AI가 앱 내용을 바꾸던 중에 멈췄어요. 이미 바뀌었을 수 있으니 먼저 확인하고, 다시 물어볼 때는 남은 부분만 물어봐 주세요." as UiText,
   },
   "chat.tool.portfolio": { ko: "보유 종목을 확인하는 중이에요" as UiText },
   "chat.tool.allocation": { ko: "자산 비중을 확인하는 중이에요" as UiText },

@@ -11,10 +11,13 @@ const ChatResend = (props: {
   readonly onResend: (message: FreeText, quotes: readonly Quote[]) => void;
 }): ReactElement => {
   const offer = props.offer;
-  if (offer.kind === "repeats")
+  if (offer.kind !== "offer")
     return (
       <Text variant="caption" tone="ink-muted">
-        {chatText("chat.resendRepeats", "ko")}
+        {chatText(
+          offer.kind === "repeats" ? "chat.resendRepeats" : "chat.resendUnsure",
+          "ko",
+        )}
       </Text>
     );
   return (

@@ -374,7 +374,7 @@ pub(crate) fn read_bounded_line(reader: &mut BufReader<ChildStdout>) -> LineRead
     let trimmed_len = text.trim_end_matches(['\r', '\n']).len();
     if trimmed_len > MAX_STREAM_LINE_BYTES {
         return LineReadOutcome::TooLong {
-            byte_len: trimmed_len,
+            byte_len: text.len(),
         };
     }
     LineReadOutcome::Line(text)

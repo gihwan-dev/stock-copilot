@@ -228,3 +228,45 @@ test("a login failure keeps its own guidance from the response and from history"
     bundle.close();
   }
 });
+
+test("a change tool that started but never reported its end asks to check instead of offering a resend", async () => {
+  const bundle = await screenDom(mountSource);
+  try {
+    const w = bundle.open();
+    w.mockCommands({
+      getChatHistory: () => emptyHistory,
+      sendChatMessage: ({ request, onChunk }) => {
+        onChunk.onmessage({
+          sequence: 1,
+          turn_id: request.turn_id,
+          chunk: {
+            ToolCallStarted: {
+              server: "stock-copilot",
+              tool: "app_add_watchlist",
+            },
+          },
+        });
+        onChunk.onmessage({
+          sequence: 2,
+          turn_id: request.turn_id,
+          chunk: { Failed: { reason: "InvalidResponse" } },
+        });
+        return turnResponse(request, "Failed", "InvalidResponse");
+      },
+    });
+    const view = w.mountPanel();
+    await until(w, () => view.container.querySelector("textarea"), "input");
+    send(w, view, "관심 종목에 넣고 분석해 줘");
+    await until(
+      w,
+      () => view.container.textContent.includes("이미 바뀌었을 수 있으니"),
+      "check notice",
+    );
+    assert.equal(buttonNamed(view, resendLabel), undefined);
+    assert.ok(
+      !view.container.textContent.includes("위 변경은 이미 처리됐어요."),
+    );
+  } finally {
+    bundle.close();
+  }
+});

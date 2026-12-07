@@ -48,6 +48,7 @@ export type ResendOffer =
       readonly quotes: readonly Quote[];
     }
   | { readonly kind: "repeats"; readonly changes: readonly ChatChangeTopic[] }
+  | { readonly kind: "unsure"; readonly changes: readonly ChatChangeTopic[] }
   | { readonly kind: "none" };
 
 const failureRemedies = {
@@ -88,7 +89,9 @@ export const resendOffer = (transcript: Transcript): ResendOffer => {
     remedyOf(last.reply) !== "resend"
   )
     return noResend;
-  return last.reply.changes.length > 0
-    ? { kind: "repeats", changes: last.reply.changes }
-    : { kind: "offer", question: last.question, quotes: last.quotes ?? [] };
+  if (last.reply.changes.length > 0)
+    return { kind: "repeats", changes: last.reply.changes };
+  if (last.reply.attempted.length > 0)
+    return { kind: "unsure", changes: last.reply.attempted };
+  return { kind: "offer", question: last.question, quotes: last.quotes ?? [] };
 };

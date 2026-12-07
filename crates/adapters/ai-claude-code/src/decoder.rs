@@ -131,7 +131,7 @@ impl ClaudeEventDecoder {
         }
         if trimmed.len() > crate::process::MAX_STREAM_LINE_BYTES {
             return Err(StreamDecodeError::LineTooLong {
-                byte_len: trimmed.len(),
+                byte_len: line.len(),
             });
         }
         if self.lifecycle == Lifecycle::TerminatedAfterRejection {
