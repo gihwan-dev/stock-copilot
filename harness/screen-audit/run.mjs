@@ -145,27 +145,47 @@ export const scenarioIndex = async ({ browser, url }) => {
   }
 };
 
+const AUDIT_CONCURRENCY = 4;
+
+export const runPooled = async (items, worker, limit = AUDIT_CONCURRENCY) => {
+  const results = Array.from({ length: items.length });
+  const next = { index: 0 };
+  const slots = Math.min(limit, items.length);
+  const workers = Array.from({ length: slots }, async () => {
+    while (next.index < items.length) {
+      const current = next.index;
+      next.index += 1;
+      results[current] = await worker(items[current], current);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+};
+
 export const auditWith = async (target, options = {}) => {
   const names = options.scenarios ?? (await scenarioIndex(target)).names;
-  const results = [];
+  const tasks = [];
   for (const scenario of names)
     for (const size of options.sizes ?? checkedSizes)
-      for (const theme of options.themes ?? themes) {
-        const shot =
-          options.shots === undefined
-            ? undefined
-            : join(options.shots, `${scenario}-${size}-${theme}.png`);
-        const findings = await auditScenario(target, {
-          scenario,
-          size,
-          theme,
-          shot,
-        }).catch((error) => [
-          { kind: "scenario-error", detail: error.message },
-        ]);
-        results.push({ scenario, size, theme, findings });
-      }
-  return results;
+      for (const theme of options.themes ?? themes)
+        tasks.push({ scenario, size, theme });
+  return runPooled(
+    tasks,
+    async ({ scenario, size, theme }) => {
+      const shot =
+        options.shots === undefined
+          ? undefined
+          : join(options.shots, `${scenario}-${size}-${theme}.png`);
+      const findings = await auditScenario(target, {
+        scenario,
+        size,
+        theme,
+        shot,
+      }).catch((error) => [{ kind: "scenario-error", detail: error.message }]);
+      return { scenario, size, theme, findings };
+    },
+    options.concurrency ?? AUDIT_CONCURRENCY,
+  );
 };
 
 export const auditAll = (options = {}) =>

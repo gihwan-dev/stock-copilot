@@ -100,19 +100,9 @@
           }
         },
         {
-          "name": "cargo-mutants",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs cargo-install"
-        },
-        {
-          "name": "lefthook",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs lefthook"
-        },
-        {
           "name": "fetch",
           "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs fetch"
+          "run": "node harness/ci/tools.mjs fetch-cargo"
         },
         {
           "name": "advisory db",
@@ -285,24 +275,9 @@
           }
         },
         {
-          "name": "cargo-mutants",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs cargo-install"
-        },
-        {
-          "name": "lefthook",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs lefthook"
-        },
-        {
           "name": "fetch",
           "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs fetch"
-        },
-        {
-          "name": "advisory db",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "just advisory-db-fetch"
+          "run": "node harness/ci/tools.mjs fetch-cargo"
         },
         {
           "name": "linux tests without network",
@@ -409,24 +384,9 @@
           }
         },
         {
-          "name": "cargo-mutants",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs cargo-install"
-        },
-        {
-          "name": "lefthook",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs lefthook"
-        },
-        {
           "name": "fetch",
           "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs fetch"
-        },
-        {
-          "name": "advisory db",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "just advisory-db-fetch"
+          "run": "node harness/ci/tools.mjs fetch-cargo"
         },
         {
           "name": "linux tests without network",
@@ -519,24 +479,9 @@
           }
         },
         {
-          "name": "cargo-mutants",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs cargo-install"
-        },
-        {
-          "name": "lefthook",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs lefthook"
-        },
-        {
           "name": "fetch",
           "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs fetch"
-        },
-        {
-          "name": "advisory db",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "just advisory-db-fetch"
+          "run": "node harness/ci/tools.mjs fetch-cargo"
         },
         {
           "name": "linux tests without network",
@@ -629,24 +574,9 @@
           }
         },
         {
-          "name": "cargo-mutants",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs cargo-install"
-        },
-        {
-          "name": "lefthook",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs lefthook"
-        },
-        {
           "name": "fetch",
           "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs fetch"
-        },
-        {
-          "name": "advisory db",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "just advisory-db-fetch"
+          "run": "node harness/ci/tools.mjs fetch-cargo"
         },
         {
           "name": "linux tests without network",
@@ -739,24 +669,9 @@
           }
         },
         {
-          "name": "cargo-mutants",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs cargo-install"
-        },
-        {
-          "name": "lefthook",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs lefthook"
-        },
-        {
           "name": "fetch",
           "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs fetch"
-        },
-        {
-          "name": "advisory db",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "just advisory-db-fetch"
+          "run": "node harness/ci/tools.mjs fetch-cargo"
         },
         {
           "name": "linux tests without network",
@@ -849,9 +764,99 @@
           }
         },
         {
-          "name": "cargo-mutants",
+          "name": "fetch",
           "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs cargo-install"
+          "run": "node harness/ci/tools.mjs fetch-cargo"
+        },
+        {
+          "name": "linux tests without network",
+          "if": "steps.scope.outputs.heavy != 'no'",
+          "run": "node harness/ci/linux/offline.mjs just linux-test-part 6/6"
+        },
+        {
+          "name": "checked",
+          "id": "checked",
+          "run": "node harness/ci/merge-gate-verdict.mjs checked"
+        }
+      ]
+    },
+    "linux-test-xtask": {
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 60,
+      "permissions": {
+        "contents": "read",
+        "actions": "read"
+      },
+      "outputs": {
+        "heavy": "${{ steps.scope.outputs.heavy }}",
+        "checked": "${{ steps.checked.outputs.checked }}"
+      },
+      "steps": [
+        {
+          "name": "checkout",
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "fetch-depth": 0,
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "node",
+          "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+          "with": {
+            "node-version-file": ".node-version"
+          }
+        },
+        {
+          "name": "scope",
+          "id": "scope",
+          "run": "node harness/ci/approval-scope.mjs",
+          "env": {
+            "EVENT_NAME": "${{ github.event_name }}",
+            "REF": "${{ github.ref }}",
+            "SHA": "${{ github.sha }}"
+          }
+        },
+        {
+          "name": "pnpm",
+          "if": "steps.scope.outputs.heavy != 'no'",
+          "run": "node harness/ci/tools.mjs pnpm"
+        },
+        {
+          "name": "tools",
+          "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+          "with": {
+            "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1,cargo-mutants@27.1.0"
+          }
+        },
+        {
+          "name": "build cache guard",
+          "id": "cache-guard",
+          "if": "steps.scope.outputs.heavy != 'no'",
+          "run": "node harness/ci/build-cache.mjs guard",
+          "env": {
+            "GH_TOKEN": "${{ github.token }}"
+          }
+        },
+        {
+          "name": "build cache",
+          "id": "cache",
+          "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
+          "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+          "with": {
+            "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
+            "key": "linux-test-xtask-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
+            "restore-keys": "linux-test-xtask-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+          }
+        },
+        {
+          "name": "build cache times",
+          "if": "steps.scope.outputs.heavy != 'no' && steps.cache-guard.outputs.allowed == 'yes'",
+          "run": "node harness/ci/build-cache.mjs restore",
+          "env": {
+            "CACHE_KEY": "${{ steps.cache.outputs.cache-matched-key }}",
+            "GH_TOKEN": "${{ github.token }}"
+          }
         },
         {
           "name": "lefthook",
@@ -869,9 +874,40 @@
           "run": "just advisory-db-fetch"
         },
         {
-          "name": "linux tests without network",
+          "name": "range",
+          "id": "range",
           "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/linux/offline.mjs just linux-test-part 6/6"
+          "run": "node harness/ci/ci-range.mjs base",
+          "env": {
+            "EVENT_NAME": "${{ github.event_name }}",
+            "REF": "${{ github.ref }}",
+            "BEFORE": "${{ github.event.before }}",
+            "SHA": "${{ github.sha }}",
+            "PR_BASE": "${{ github.event.pull_request.base.sha }}",
+            "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
+          }
+        },
+        {
+          "name": "linux xtask tests without network",
+          "if": "steps.scope.outputs.heavy != 'no'",
+          "run": "node harness/ci/linux/offline.mjs just base=\"$BASE\" linux-test-xtask",
+          "env": {
+            "BASE": "${{ steps.range.outputs.base }}"
+          }
+        },
+        {
+          "name": "build cache prune",
+          "if": "github.event_name == 'push' && github.ref == 'refs/heads/master'",
+          "run": "node harness/ci/build-cache.mjs prune"
+        },
+        {
+          "name": "build cache save",
+          "if": "github.event_name == 'push' && github.ref == 'refs/heads/master'",
+          "uses": "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+          "with": {
+            "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
+            "key": "linux-test-xtask-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}"
+          }
         },
         {
           "name": "checked",
@@ -959,24 +995,9 @@
           }
         },
         {
-          "name": "cargo-mutants",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs cargo-install"
-        },
-        {
-          "name": "lefthook",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs lefthook"
-        },
-        {
           "name": "fetch",
           "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs fetch"
-        },
-        {
-          "name": "advisory db",
-          "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "just advisory-db-fetch"
+          "run": "node harness/ci/tools.mjs fetch-cargo"
         },
         {
           "name": "linux coverage without network",
@@ -1014,6 +1035,7 @@
         "linux-test-4",
         "linux-test-5",
         "linux-test-6",
+        "linux-test-xtask",
         "linux-coverage"
       ],
       "if": "always()",
@@ -1109,6 +1131,120 @@
         }
       ]
     },
+    "pr-screen-1": {
+      "if": "github.event_name == 'pull_request'",
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 60,
+      "steps": [
+        {
+          "name": "checkout",
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "fetch-depth": 0,
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "node",
+          "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+          "with": {
+            "node-version-file": ".node-version"
+          }
+        },
+        {
+          "name": "pnpm",
+          "run": "node harness/ci/tools.mjs pnpm"
+        },
+        {
+          "name": "tools",
+          "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+          "with": {
+            "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
+          }
+        },
+        {
+          "name": "range",
+          "id": "range",
+          "run": "node harness/ci/ci-range.mjs base",
+          "env": {
+            "EVENT_NAME": "${{ github.event_name }}",
+            "REF": "${{ github.ref }}",
+            "BEFORE": "${{ github.event.before }}",
+            "SHA": "${{ github.sha }}",
+            "PR_BASE": "${{ github.event.pull_request.base.sha }}",
+            "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
+          }
+        },
+        {
+          "name": "branch checkout",
+          "run": "node harness/ci/branch-checkout.mjs"
+        },
+        {
+          "name": "just check-gate screen",
+          "run": "just base=\"$BASE\" check-gate screen 1/2",
+          "env": {
+            "BASE": "${{ steps.range.outputs.base }}"
+          }
+        }
+      ]
+    },
+    "pr-screen-2": {
+      "if": "github.event_name == 'pull_request'",
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 60,
+      "steps": [
+        {
+          "name": "checkout",
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "fetch-depth": 0,
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "node",
+          "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+          "with": {
+            "node-version-file": ".node-version"
+          }
+        },
+        {
+          "name": "pnpm",
+          "run": "node harness/ci/tools.mjs pnpm"
+        },
+        {
+          "name": "tools",
+          "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+          "with": {
+            "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
+          }
+        },
+        {
+          "name": "range",
+          "id": "range",
+          "run": "node harness/ci/ci-range.mjs base",
+          "env": {
+            "EVENT_NAME": "${{ github.event_name }}",
+            "REF": "${{ github.ref }}",
+            "BEFORE": "${{ github.event.before }}",
+            "SHA": "${{ github.sha }}",
+            "PR_BASE": "${{ github.event.pull_request.base.sha }}",
+            "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
+          }
+        },
+        {
+          "name": "branch checkout",
+          "run": "node harness/ci/branch-checkout.mjs"
+        },
+        {
+          "name": "just check-gate screen",
+          "run": "just base=\"$BASE\" check-gate screen 2/2",
+          "env": {
+            "BASE": "${{ steps.range.outputs.base }}"
+          }
+        }
+      ]
+    },
     "pr-app-linux-1": {
       "if": "github.event_name == 'pull_request'",
       "runs-on": "ubuntu-24.04-arm",
@@ -1139,14 +1275,6 @@
           "with": {
             "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
           }
-        },
-        {
-          "name": "lefthook",
-          "run": "node harness/ci/tools.mjs lefthook"
-        },
-        {
-          "name": "hooks",
-          "run": "lefthook install"
         },
         {
           "name": "range",
@@ -1206,14 +1334,6 @@
           }
         },
         {
-          "name": "lefthook",
-          "run": "node harness/ci/tools.mjs lefthook"
-        },
-        {
-          "name": "hooks",
-          "run": "lefthook install"
-        },
-        {
           "name": "range",
           "id": "range",
           "run": "node harness/ci/ci-range.mjs base",
@@ -1269,14 +1389,6 @@
           "with": {
             "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
           }
-        },
-        {
-          "name": "lefthook",
-          "run": "node harness/ci/tools.mjs lefthook"
-        },
-        {
-          "name": "hooks",
-          "run": "lefthook install"
         },
         {
           "name": "range",
@@ -1336,14 +1448,6 @@
           }
         },
         {
-          "name": "lefthook",
-          "run": "node harness/ci/tools.mjs lefthook"
-        },
-        {
-          "name": "hooks",
-          "run": "lefthook install"
-        },
-        {
           "name": "range",
           "id": "range",
           "run": "node harness/ci/ci-range.mjs base",
@@ -1369,10 +1473,133 @@
         }
       ]
     },
+    "pr-hooks-linux-1": {
+      "if": "github.event_name == 'pull_request'",
+      "runs-on": "ubuntu-24.04-arm",
+      "timeout-minutes": 60,
+      "steps": [
+        {
+          "name": "checkout",
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "fetch-depth": 0,
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "node",
+          "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+          "with": {
+            "node-version-file": ".node-version"
+          }
+        },
+        {
+          "name": "pnpm",
+          "run": "node harness/ci/tools.mjs pnpm"
+        },
+        {
+          "name": "tools",
+          "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+          "with": {
+            "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
+          }
+        },
+        {
+          "name": "range",
+          "id": "range",
+          "run": "node harness/ci/ci-range.mjs base",
+          "env": {
+            "EVENT_NAME": "${{ github.event_name }}",
+            "REF": "${{ github.ref }}",
+            "BEFORE": "${{ github.event.before }}",
+            "SHA": "${{ github.sha }}",
+            "PR_BASE": "${{ github.event.pull_request.base.sha }}",
+            "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
+          }
+        },
+        {
+          "name": "branch checkout",
+          "run": "node harness/ci/branch-checkout.mjs"
+        },
+        {
+          "name": "just check-gate hooks-linux-1",
+          "run": "just base=\"$BASE\" check-gate hooks-linux-1",
+          "env": {
+            "BASE": "${{ steps.range.outputs.base }}"
+          }
+        }
+      ]
+    },
+    "pr-hooks-linux-2": {
+      "if": "github.event_name == 'pull_request'",
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 60,
+      "steps": [
+        {
+          "name": "checkout",
+          "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "with": {
+            "fetch-depth": 0,
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "node",
+          "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+          "with": {
+            "node-version-file": ".node-version"
+          }
+        },
+        {
+          "name": "pnpm",
+          "run": "node harness/ci/tools.mjs pnpm"
+        },
+        {
+          "name": "tools",
+          "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+          "with": {
+            "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1,cargo-mutants@27.1.0"
+          }
+        },
+        {
+          "name": "lefthook",
+          "run": "node harness/ci/tools.mjs lefthook"
+        },
+        {
+          "name": "range",
+          "id": "range",
+          "run": "node harness/ci/ci-range.mjs base",
+          "env": {
+            "EVENT_NAME": "${{ github.event_name }}",
+            "REF": "${{ github.ref }}",
+            "BEFORE": "${{ github.event.before }}",
+            "SHA": "${{ github.sha }}",
+            "PR_BASE": "${{ github.event.pull_request.base.sha }}",
+            "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
+          }
+        },
+        {
+          "name": "branch checkout",
+          "run": "node harness/ci/branch-checkout.mjs"
+        },
+        {
+          "name": "just check-gate hooks-linux-2",
+          "run": "just base=\"$BASE\" check-gate hooks-linux-2",
+          "env": {
+            "BASE": "${{ steps.range.outputs.base }}"
+          }
+        }
+      ]
+    },
     "macos": {
       "if": "github.event_name == 'push' && github.ref == 'refs/heads/master'",
       "runs-on": "macos-15",
       "timeout-minutes": 180,
+      "concurrency": {
+        "group": "ci-master-macos",
+        "queue": "max",
+        "cancel-in-progress": false
+      },
       "steps": [
         {
           "name": "checkout",

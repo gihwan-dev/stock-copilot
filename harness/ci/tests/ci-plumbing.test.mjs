@@ -355,6 +355,11 @@ test("the workflows run full CI on master and merge pushes, signatures on every 
       ),
     ),
   );
+  assert.ok(
+    runs(ci.jobs["linux-test-xtask"]).includes(
+      'node harness/ci/linux/offline.mjs just base="$BASE" linux-test-xtask',
+    ),
+  );
   assert.ok(runs(ci.jobs.macos).includes("lefthook install"));
   assert.ok(runs(ci.jobs.macos).includes('just base="$BASE" check'));
   const signatures = workflow("signatures.yml");
@@ -429,21 +434,19 @@ test("the workflows run full CI on master and merge pushes, signatures on every 
   assert.ok(runs(nightly.jobs.linux).includes("just advisory-db-fetch"));
   [
     ci.jobs["linux-static"],
-    ...LINUX_TEST_JOBS.map((name) => ci.jobs[name]),
-    ci.jobs["linux-coverage"],
+    ci.jobs["linux-test-xtask"],
     ci.jobs.macos,
     nightly.jobs.linux,
     nightly.jobs.macos,
   ].forEach((job) => {
     const steps = runs(job);
-    assert.ok(
-      steps.indexOf("just advisory-db-fetch") <
-        steps.findIndex(
-          (step) =>
-            /^(just|node harness\/ci\/linux)/u.test(step) &&
-            step !== "just advisory-db-fetch",
-        ),
+    const advisory = steps.indexOf("just advisory-db-fetch");
+    const first = steps.findIndex(
+      (step) =>
+        /^(just|node harness\/ci\/linux)/u.test(step) &&
+        step !== "just advisory-db-fetch",
     );
+    assert.ok(advisory >= 0 && advisory < first);
   });
   [ci, nightly, workflow("signatures.yml")].forEach((file) => {
     assert.match(file.jobs.notify.if, /^failure\(\)/u);
