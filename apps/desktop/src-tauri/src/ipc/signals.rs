@@ -5,15 +5,16 @@ use std::sync::{Arc, RwLock};
 use application::{
     AiRunId, Clock, CollectedItemReads, EstimateSubmissionRepository, GetScorecard, PortError,
     ReasoningEffort, RetryDelay, ScorecardObservationRepository, ScorecardSelection, ScorecardView,
-    SignalRepository, SignalSkip, SignalSkipHistory, SignalSkipRepository, SignalSnapshot,
-    SignalSourceFacts, SkipReason, SkipReasonError, SkipSignal, SystemFailure, SystemPort,
+    SignalRepository, SignalResponseRepository, SignalSkip, SignalSkipHistory,
+    SignalSkipRepository, SignalSnapshot, SignalSourceFacts, SkipOccurrenceError, SkipReason,
+    SkipReasonError, SkipSignal, SkipSignalOccurrence, StoredSignal, SystemFailure, SystemPort,
     SystemPortError, TransactionRepository, WatchlistRepository,
 };
 use domain::{
     CalendarDate, CalibrationBin, CalibrationKey, EstimateSubmissionRecord,
     HistoricalSignalDirection, InformationSource, InstrumentId, IssuedEstimateTaskId, KnownMarket,
     Market, MarketCalendar, MarketTradingStatus, OffsetSeconds, Price, Probability,
-    RiskDisclosureFact, Scorecard, ScorecardBin, Symbol, Timestamp,
+    RiskDisclosureFact, RuleSignalSnapshotId, Scorecard, ScorecardBin, Symbol, Timestamp,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -26,6 +27,8 @@ use super::state::{BoxFuture, ScreenState};
 use crate::holdings_link::InstrumentDirectory;
 use crate::signal_flow::{RuleSources, StoredRuleSources};
 
+#[cfg(test)]
+mod occurrence_tests;
 mod sizing;
 #[cfg(test)]
 mod tests;
@@ -60,6 +63,23 @@ pub trait SignalBoard: Send + Sync {
         reason: Option<SkipReason>,
     ) -> BoxFuture<'_, Result<SignalSkip, SystemPortError>>;
     fn scorecards(&self) -> BoxFuture<'_, Option<ScorecardView>>;
+    fn linked_snapshot(
+        &self,
+        _instrument: InstrumentId,
+        _stored: StoredSignal,
+    ) -> BoxFuture<'_, Result<Option<RuleSignalSnapshotId>, SystemPortError>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+    fn skip_occurrence(
+        &self,
+        _instrument: InstrumentId,
+        _snapshot: RuleSignalSnapshotId,
+        _reason: Option<SkipReason>,
+    ) -> BoxFuture<'_, Result<SignalSkip, SkipOccurrenceError>> {
+        Box::pin(std::future::ready(Err(
+            SkipOccurrenceError::UnknownSnapshot,
+        )))
+    }
     fn risk_disclosures(
         &self,
         _symbol: Symbol,
@@ -92,6 +112,7 @@ where
         + SignalSkipRepository
         + SignalSkipHistory
         + ScorecardObservationRepository
+        + SignalResponseRepository
         + 'static,
     C: Clock + 'static,
 {
@@ -143,6 +164,29 @@ where
                 .execute(ScorecardSelection::All)
                 .await
                 .ok()
+        })
+    }
+
+    fn linked_snapshot(
+        &self,
+        instrument: InstrumentId,
+        stored: StoredSignal,
+    ) -> BoxFuture<'_, Result<Option<RuleSignalSnapshotId>, SystemPortError>> {
+        Box::pin(async move {
+            application::linked_snapshot(self.repository.as_ref(), &instrument, &stored).await
+        })
+    }
+
+    fn skip_occurrence(
+        &self,
+        instrument: InstrumentId,
+        snapshot: RuleSignalSnapshotId,
+        reason: Option<SkipReason>,
+    ) -> BoxFuture<'_, Result<SignalSkip, SkipOccurrenceError>> {
+        Box::pin(async move {
+            SkipSignalOccurrence::new(self.repository.as_ref(), self.clock.as_ref())
+                .execute(instrument, snapshot, reason)
+                .await
         })
     }
 
@@ -207,6 +251,7 @@ impl SignalsIpcState {
             + SignalSkipRepository
             + SignalSkipHistory
             + ScorecardObservationRepository
+            + SignalResponseRepository
             + CollectedItemReads
             + TransactionRepository
             + WatchlistRepository
@@ -248,6 +293,15 @@ pub struct GetSignalsRequest {
 #[specta(skip_attr = "serde")]
 pub struct SkipSignalRequest {
     pub symbol: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+#[specta(skip_attr = "serde")]
+pub struct SkipSignalOccurrenceRequest {
+    pub symbol: String,
+    pub snapshot: String,
     pub reason: String,
 }
 
@@ -312,6 +366,8 @@ pub struct UiSignalCard {
     pub proposal: Option<String>,
     pub basis: UiSignalBasis,
     pub sizing: UiSignalSizing,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -540,11 +596,12 @@ struct CardInputs<'a> {
     scorecards: Option<&'a ScorecardView>,
     proposal: Option<domain::ProposalId>,
     sizing: UiSignalSizing,
+    snapshot: Option<RuleSignalSnapshotId>,
 }
 
 fn card(
     inputs: &CardInputs<'_>,
-    stored: &application::StoredSignal,
+    stored: &StoredSignal,
     record: &SubmissionRecord,
     facts: &SignalSourceFacts,
 ) -> Option<UiSignalCard> {
@@ -583,13 +640,14 @@ fn card(
             .map(|id| id.as_client_order_id().as_str().to_owned()),
         basis: ui_basis(stored.signal.basis())?,
         sizing: inputs.sizing.clone(),
+        snapshot: inputs.snapshot.as_ref().map(|id| id.as_str().to_owned()),
     })
 }
 
 async fn raised_signal(
     state: &SignalsIpcState,
     instrument: InstrumentId,
-) -> Result<Option<(application::StoredSignal, SubmissionRecord)>, IpcError> {
+) -> Result<Option<(StoredSignal, SubmissionRecord)>, IpcError> {
     let snapshot = state
         .board
         .snapshot(instrument.clone())
@@ -620,17 +678,25 @@ async fn raised_signal(
     Ok(Some((stored, record)))
 }
 
-async fn current_proposal(
+async fn card_links(
     state: &SignalsIpcState,
-    master: &domain::MasterInstrument,
-) -> Result<Option<domain::ProposalId>, IpcError> {
-    match &state.proposals {
+    instrument: &InstrumentId,
+    stored: &StoredSignal,
+) -> Result<(Option<domain::ProposalId>, Option<RuleSignalSnapshotId>), IpcError> {
+    let proposal = match &state.proposals {
         Some(lookup) => lookup
-            .current(&master.row().instrument_id)
+            .current(instrument)
             .await
-            .map_err(|failure| storage(&failure)),
-        None => Ok(None),
-    }
+            .map_err(|failure| storage(&failure))?,
+        None => None,
+    };
+    let snapshot = state
+        .board
+        .linked_snapshot(instrument.clone(), stored.clone())
+        .await
+        .ok()
+        .flatten();
+    Ok((proposal, snapshot))
 }
 
 struct CardContext<'a> {
@@ -644,7 +710,7 @@ async fn signal_card(
     state: &SignalsIpcState,
     context: &CardContext<'_>,
     (row, price): (&super::instruments::Tracked, Option<Price>),
-    stored: &application::StoredSignal,
+    stored: &StoredSignal,
     record: &SubmissionRecord,
 ) -> Result<UiSignalCard, IpcError> {
     let facts = state
@@ -653,7 +719,8 @@ async fn signal_card(
         .await
         .map_err(|failure| storage(&failure))?;
     let market = market_state(state, known_market(&stored.signal.market())).await;
-    let proposal = current_proposal(state, &row.entry.master).await?;
+    let (proposal, snapshot) =
+        card_links(state, &row.entry.master.row().instrument_id, stored).await?;
     let sized = sizing::sizing_of(
         state.proposals.as_deref(),
         sizing::SizingInputs {
@@ -674,6 +741,7 @@ async fn signal_card(
         scorecards: context.scorecards,
         proposal,
         sizing: sized,
+        snapshot,
     };
     card(&inputs, stored, record, &facts).ok_or(error(IpcErrorKind::Bug))
 }
@@ -735,18 +803,44 @@ pub async fn skip_signal_card(
     typed: &str,
 ) -> Result<UiSkipResult, IpcError> {
     let entry = directory.entry(symbol).ok_or(error(IpcErrorKind::NoData))?;
-    let reason = match SkipReason::try_new(typed) {
-        Ok(valid) => Some(valid),
-        Err(SkipReasonError::Empty) => None,
-        Err(SkipReasonError::MultipleLines | SkipReasonError::TooLong) => {
-            return Err(error(IpcErrorKind::UserFixable));
-        }
-    };
+    let reason = typed_reason(typed)?;
     let _recorded = state
         .board
         .skip(entry.master.row().instrument_id.clone(), reason)
         .await
         .map_err(|failure| storage(&failure))?;
+    Ok(UiSkipResult {
+        outcome: UiSkipOutcome::Recorded,
+    })
+}
+
+fn typed_reason(typed: &str) -> Result<Option<SkipReason>, IpcError> {
+    match SkipReason::try_new(typed) {
+        Ok(valid) => Ok(Some(valid)),
+        Err(SkipReasonError::Empty) => Ok(None),
+        Err(SkipReasonError::MultipleLines | SkipReasonError::TooLong) => {
+            Err(error(IpcErrorKind::UserFixable))
+        }
+    }
+}
+
+pub async fn skip_signal_occurrence_card(
+    state: &SignalsIpcState,
+    directory: &InstrumentDirectory,
+    symbol: &Symbol,
+    snapshot: RuleSignalSnapshotId,
+    typed: &str,
+) -> Result<UiSkipResult, IpcError> {
+    let entry = directory.entry(symbol).ok_or(error(IpcErrorKind::NoData))?;
+    let reason = typed_reason(typed)?;
+    let _recorded = state
+        .board
+        .skip_occurrence(entry.master.row().instrument_id.clone(), snapshot, reason)
+        .await
+        .map_err(|failure| match failure {
+            SkipOccurrenceError::UnknownSnapshot => error(IpcErrorKind::NoData),
+            SkipOccurrenceError::Storage(system) => storage(&system),
+        })?;
     Ok(UiSkipResult {
         outcome: UiSkipOutcome::Recorded,
     })
@@ -799,4 +893,18 @@ pub async fn skip_signal<R: Runtime>(
         Symbol::try_new(&request.symbol).map_err(|_invalid| error(IpcErrorKind::UserFixable))?;
     let (state, directory) = managed(&app)?;
     skip_signal_card(&state, &directory, &symbol, &request.reason).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn skip_signal_occurrence<R: Runtime>(
+    app: AppHandle<R>,
+    request: SkipSignalOccurrenceRequest,
+) -> Result<UiSkipResult, IpcError> {
+    let symbol =
+        Symbol::try_new(&request.symbol).map_err(|_invalid| error(IpcErrorKind::UserFixable))?;
+    let snapshot = RuleSignalSnapshotId::try_new(&request.snapshot)
+        .map_err(|_invalid| error(IpcErrorKind::UserFixable))?;
+    let (state, directory) = managed(&app)?;
+    skip_signal_occurrence_card(&state, &directory, &symbol, snapshot, &request.reason).await
 }

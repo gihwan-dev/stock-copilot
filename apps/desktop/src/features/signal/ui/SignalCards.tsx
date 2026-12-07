@@ -27,14 +27,14 @@ import {
 import { detach } from "../../../shared/platform";
 import { signalText } from "../messages";
 import { OutcomeNotice } from "./OutcomeNotice";
-import { cardAction, useSignals } from "../model/signals";
+import { cardAction, skipCard, useSignals } from "../model/signals";
 import { Facts, KeyFacts, Reasons } from "./SignalDetails";
 import { WatchSignalCard } from "./WatchSignalCard";
 
 type SignalHandlers = {
   readonly outcomeOf: (card: EntityId) => OrderRequestOutcome | undefined;
   readonly onRequestApproval: (card: EntityId, proposal: EntityId) => void;
-  readonly onSkip: (card: EntityId, reason: InputValue) => void;
+  readonly onSkip: (card: SignalCardView, reason: InputValue) => void;
 };
 
 const Actions = (props: {
@@ -55,7 +55,7 @@ const Actions = (props: {
         <Button
           variant="ghost"
           onClick={(): void => {
-            props.handlers.onSkip(props.card.id, reason);
+            props.handlers.onSkip(props.card, reason);
           }}
         >
           {signalText("confirmSkip", "ko")}
@@ -131,7 +131,7 @@ const SignalCard = (props: {
 
 type SignalActions = Pick<
   ScreenSources,
-  "signals" | "requestOrderApproval" | "skipSignal"
+  "signals" | "requestOrderApproval" | "skipSignal" | "skipSignalOccurrence"
 >;
 
 const useHandlers = (sources: SignalActions): SignalHandlers => {
@@ -156,9 +156,9 @@ const useHandlers = (sources: SignalActions): SignalHandlers => {
   });
   const skip = useMutation({
     mutationFn: (input: {
-      readonly card: EntityId;
+      readonly card: SignalCardView;
       readonly reason: InputValue;
-    }) => sources.skipSignal(input.card, input.reason),
+    }) => skipCard(sources, input.card, input.reason),
     onSettled: refresh,
   });
   return {
