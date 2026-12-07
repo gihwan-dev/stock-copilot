@@ -1,5 +1,9 @@
 import { strict as assert } from "node:assert";
-import { LINUX_PARTS, LINUX_TEST_JOBS } from "../split-jobs.mjs";
+import {
+  LINUX_PARTS,
+  LINUX_TEST_JOBS,
+  LINUX_XTASK_JOBS,
+} from "../split-jobs.mjs";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -355,6 +359,13 @@ test("the workflows run full CI on master and merge pushes, signatures on every 
       ),
     ),
   );
+  LINUX_XTASK_JOBS.forEach((name, index) =>
+    assert.ok(
+      runs(ci.jobs[name]).includes(
+        `node harness/ci/linux/offline.mjs just base="$BASE" linux-test-xtask-part ${index + 1}/${LINUX_XTASK_JOBS.length}`,
+      ),
+    ),
+  );
   assert.ok(runs(ci.jobs.macos).includes("lefthook install"));
   assert.ok(runs(ci.jobs.macos).includes('just base="$BASE" check'));
   const signatures = workflow("signatures.yml");
@@ -429,21 +440,19 @@ test("the workflows run full CI on master and merge pushes, signatures on every 
   assert.ok(runs(nightly.jobs.linux).includes("just advisory-db-fetch"));
   [
     ci.jobs["linux-static"],
-    ...LINUX_TEST_JOBS.map((name) => ci.jobs[name]),
-    ci.jobs["linux-coverage"],
+    ...LINUX_XTASK_JOBS.map((name) => ci.jobs[name]),
     ci.jobs.macos,
     nightly.jobs.linux,
     nightly.jobs.macos,
   ].forEach((job) => {
     const steps = runs(job);
-    assert.ok(
-      steps.indexOf("just advisory-db-fetch") <
-        steps.findIndex(
-          (step) =>
-            /^(just|node harness\/ci\/linux)/u.test(step) &&
-            step !== "just advisory-db-fetch",
-        ),
+    const advisory = steps.indexOf("just advisory-db-fetch");
+    const first = steps.findIndex(
+      (step) =>
+        /^(just|node harness\/ci\/linux)/u.test(step) &&
+        step !== "just advisory-db-fetch",
     );
+    assert.ok(advisory >= 0 && advisory < first);
   });
   [ci, nightly, workflow("signatures.yml")].forEach((file) => {
     assert.match(file.jobs.notify.if, /^failure\(\)/u);

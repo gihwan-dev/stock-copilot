@@ -33,25 +33,44 @@ import {
 import { expectedParts, partProblems } from "../merge-gate-verdict.mjs";
 import { WORKFLOWS } from "../remote-check.mjs";
 import {
+  LINUX_HOOKS,
+  LINUX_XTASK,
   MACOS_APP_TESTS_FILE,
+  MACOS_HOOK_TESTS_FILE,
+  MACOS_HOOKS,
   MACOS_ONLY,
   PLATFORM_NEUTRAL,
+  SCREEN_AUDIT,
+  SCREEN_AUDIT_TESTS_FILE,
   nextestArguments,
   nodeArguments,
   parseInvocation,
   platformFiles,
   readMacosAppTests,
+  readMacosHookTests,
+  readScreenAuditTests,
 } from "../slow-tests.mjs";
 import {
   APP_LINUX_JOBS,
   APP_LINUX_SHARDS,
-  APP_SHARDS,
   GATE_PARTS,
+  HOOKS_LINUX_JOBS,
   LINUX_PARTS,
+  LINUX_TEST_JOBS,
   LINUX_TEST_PARTS,
+  LINUX_XTASK_JOBS,
+  LINUX_XTASK_PARTS,
   PART_STEPS,
+  PR_PARTS,
+  SCREEN_JOBS,
+  SCREEN_SHARDS,
 } from "../split-jobs.mjs";
-import { installActionSpec, readTools } from "../tools.mjs";
+import { resolveComparisonBase } from "../require-base.mjs";
+import {
+  installActionSpec,
+  installActionX64MutantsSpec,
+  readTools,
+} from "../tools.mjs";
 import { readPolicy, workflowFindings } from "../workflow-policy/check.mjs";
 import { repoRoot } from "./signature-repo.mjs";
 
@@ -80,6 +99,8 @@ const runOf = (job, name) => job.steps.find((step) => step.name === name)?.run;
 const NEXTEST = "node harness/ci/slow-tests.mjs {{quote(base)}} nextest";
 const APP_TESTS =
   "node harness/ci/slow-tests.mjs {{quote(base)}} node 'apps/desktop/tests/*.test.mjs'";
+const CLAUDE_HOOKS_TESTS =
+  "node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/claude-hooks/tests/*.test.mjs'";
 const COVERAGE = '"{{just_executable()}}" coverage-check';
 const ARCH_CHECK = '"{{just_executable()}}" arch-check';
 const SQLCIPHER_CHECK = "node harness/sqlcipher/check.mjs";
@@ -92,8 +113,12 @@ const LINUX_ONLY = new Set([
 ]);
 const SAME_FORM = {
   [`${NEXTEST} ${MACOS_ONLY}`]: NEXTEST,
-  [`${APP_TESTS} ${MACOS_ONLY} "--shard=$1"`]: APP_TESTS,
+  [`${NEXTEST} ${LINUX_XTASK} "--partition=hash:$1"`]: NEXTEST,
+  [`${APP_TESTS} ${MACOS_ONLY}`]: APP_TESTS,
+  [`${APP_TESTS} ${SCREEN_AUDIT} "--shard=$1"`]: APP_TESTS,
   [`${APP_TESTS} ${PLATFORM_NEUTRAL} "--shard=$1"`]: APP_TESTS,
+  [`${CLAUDE_HOOKS_TESTS} ${MACOS_HOOKS}`]: CLAUDE_HOOKS_TESTS,
+  [`${CLAUDE_HOOKS_TESTS} ${LINUX_HOOKS}`]: CLAUDE_HOOKS_TESTS,
 };
 
 const placements = () => {
@@ -101,11 +126,14 @@ const placements = () => {
   const locations = {
     "merge-gate-static": lines("gate-static"),
     "merge-gate-macos-rust": lines("gate-macos-rust"),
-    "merge-gate-app": lines("gate-app"),
+    "merge-gate-macos-app": lines("gate-macos-app"),
+    "merge-gate-screen": lines("gate-screen"),
     "merge-gate-app-linux": lines("gate-app-linux"),
-    "merge-gate-hooks": lines("gate-hooks"),
+    "merge-gate-hooks-linux-1": lines("gate-hooks-linux-1"),
+    "merge-gate-hooks-linux-2": lines("gate-hooks-linux-2"),
     "linux-static": [...lines("linux-check"), ...lines("hook-config-check")],
     "linux-test": linuxTest.map(() => NEXTEST),
+    "linux-test-xtask": lines("linux-test-xtask-part"),
     "linux-coverage": [COVERAGE],
   };
   const found = new Map();
@@ -123,9 +151,13 @@ const placements = () => {
 test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 덮는다", () => {
   const checkLines = [...lines("check-ts"), ...lines("check-rust-body")];
   const { found } = placements();
-  const expectedTwice = new Map([
-    [NEXTEST, ["merge-gate-macos-rust", "linux-test"]],
-    [APP_TESTS, ["merge-gate-app", "merge-gate-app-linux"]],
+  const expectedMultiple = new Map([
+    [NEXTEST, ["merge-gate-macos-rust", "linux-test", "linux-test-xtask"]],
+    [
+      APP_TESTS,
+      ["merge-gate-macos-app", "merge-gate-screen", "merge-gate-app-linux"],
+    ],
+    [CLAUDE_HOOKS_TESTS, ["merge-gate-macos-app", "merge-gate-hooks-linux-1"]],
     [ARCH_CHECK, ["merge-gate-macos-rust", "linux-static"]],
     [SQLCIPHER_CHECK, ["merge-gate-macos-rust", "linux-static"]],
   ]);
@@ -139,12 +171,12 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
     }
     assert.deepEqual(
       found.get(command),
-      expectedTwice.get(command) ?? found.get(command),
+      expectedMultiple.get(command) ?? found.get(command),
       command,
     );
     assert.equal(
       found.get(command)?.length,
-      expectedTwice.has(command) ? 2 : 1,
+      expectedMultiple.get(command)?.length ?? 1,
       `${command}: ${JSON.stringify(found.get(command))}`,
     );
   }
@@ -158,15 +190,30 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
   );
 });
 
-test("nextest는 Linux 조각과 macOS 전용 범위로 겹치지 않게 나뉜다", () => {
+test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않게 나뉜다", () => {
   assert.deepEqual(
     lines("linux-test-part"),
-    lines("linux-test").map((line) => `${line} --partition "count:$1"`),
+    lines("linux-test").map(
+      (line) =>
+        line.replace(" -E ", " --exclude xtask -E ") + ' --partition "hash:$1"',
+    ),
   );
+  assert.deepEqual(lines("linux-test-xtask-part"), [
+    `${NEXTEST} ${LINUX_XTASK} "--partition=hash:$1"`,
+  ]);
   assert.deepEqual(
     recipes["linux-test-part"].attributes,
     recipes["linux-test"].attributes,
   );
+  assert.deepEqual(recipes["linux-test-xtask-part"].attributes, [
+    { env: ["CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "true"] },
+    { env: ["CARGO_PROFILE_DEV_OPT_LEVEL", "1"] },
+    { env: ["CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "true"] },
+    { env: ["CARGO_PROFILE_TEST_DEBUG_ASSERTIONS", "true"] },
+    { env: ["CARGO_PROFILE_TEST_OPT_LEVEL", "1"] },
+    { env: ["CARGO_PROFILE_TEST_OVERFLOW_CHECKS", "true"] },
+    ...recipes["linux-test"].attributes,
+  ]);
   assert.deepEqual(
     recipes["gate-macos-rust"].attributes,
     recipes["check-rust-body"].attributes,
@@ -188,6 +235,26 @@ test("nextest는 Linux 조각과 macOS 전용 범위로 겹치지 않게 나뉜�
       .args,
     ["nextest", "run", "--workspace", "--locked", "-E", "package(x)"],
   );
+  assert.deepEqual(
+    nextestArguments(
+      manifest,
+      { kind: "gate", changed: [] },
+      linuxFilter,
+      "xtask",
+      "hash:1/2",
+    ).args,
+    [
+      "nextest",
+      "run",
+      "--package",
+      "xtask",
+      "--locked",
+      "-E",
+      linuxFilter,
+      "--partition",
+      "hash:1/2",
+    ],
+  );
   const slow = {
     groups: {},
     node: [],
@@ -203,6 +270,16 @@ test("nextest는 Linux 조각과 macOS 전용 범위로 겹치지 않게 나뉜�
       "-E",
       "(package(x)) & (not ((binary_id(b) & test(=t))))",
     ],
+  );
+  assert.deepEqual(
+    parseInvocation(["b", "nextest", LINUX_XTASK, "--partition=hash:1/2"]),
+    {
+      selector: "b",
+      kind: "nextest",
+      macosOnly: "no",
+      linuxXtask: "yes",
+      partition: "hash:1/2",
+    },
   );
 });
 
@@ -246,10 +323,16 @@ test("앱 테스트 조각은 같은 글롭을 1부터 N까지 나눠 모두 돈
     ["b", "nextest", MACOS_ONLY, "x"],
   ])
     assert.equal(parseInvocation(bad), undefined, bad.join(" "));
-  const shards = GATE_PARTS.filter(
-    (name) =>
-      name.startsWith("merge-gate-app-") && !APP_LINUX_JOBS.includes(name),
-  ).map((name) => runOf(gate.jobs[name], "just check-gate app"));
+  assert.deepEqual(
+    SCREEN_JOBS.map((name) => [
+      gate.jobs[name]["runs-on"],
+      runOf(gate.jobs[name], "just check-gate screen"),
+    ]),
+    Array.from({ length: SCREEN_SHARDS }, (_, index) => [
+      "ubuntu-24.04",
+      `just base="$BASE" check-gate screen ${index + 1}/${SCREEN_SHARDS}`,
+    ]),
+  );
   assert.deepEqual(
     APP_LINUX_JOBS.map((name) => [
       gate.jobs[name]["runs-on"],
@@ -260,23 +343,25 @@ test("앱 테스트 조각은 같은 글롭을 1부터 N까지 나눠 모두 돈
       `just base="$BASE" check-gate app-linux ${index + 1}/${APP_LINUX_SHARDS}`,
     ]),
   );
-  assert.deepEqual(
-    shards,
-    Array.from(
-      { length: APP_SHARDS },
-      (_, index) =>
-        `just base="$BASE" check-gate app ${index + 1}/${APP_SHARDS}`,
-    ),
-  );
   const tests = ci.jobs;
   assert.deepEqual(
-    Object.keys(tests)
-      .filter((name) => name.startsWith("linux-test-"))
-      .map((name) => runOf(tests[name], "linux tests without network")),
+    LINUX_TEST_JOBS.map((name) =>
+      runOf(tests[name], "linux tests without network"),
+    ),
     Array.from(
       { length: LINUX_TEST_PARTS },
       (_, index) =>
         `node harness/ci/linux/offline.mjs just linux-test-part ${index + 1}/${LINUX_TEST_PARTS}`,
+    ),
+  );
+  assert.deepEqual(
+    LINUX_XTASK_JOBS.map((name) =>
+      runOf(tests[name], "linux xtask tests without network"),
+    ),
+    Array.from(
+      { length: LINUX_XTASK_PARTS },
+      (_, index) =>
+        `node harness/ci/linux/offline.mjs just base="$BASE" linux-test-xtask-part ${index + 1}/${LINUX_XTASK_PARTS}`,
     ),
   );
 });
@@ -290,17 +375,27 @@ test("check-gate는 just check와 같은 임시 폴더 감사 아래에서 조�
       line.replace(" check-audited", ' "gate-$1" "${@:2}"'),
     ),
   );
-  for (const name of [
-    "gate-static",
-    "gate-macos-rust",
-    "gate-app",
-    "gate-app-linux",
-    "gate-hooks",
-  ])
+  for (const name of ["gate-static", "gate-macos-rust"])
     assert.deepEqual(names(recipes[name]).slice(0, 2), [
       "check-node",
       "require-base",
     ]);
+  for (const name of [
+    "gate-macos-app",
+    "gate-screen",
+    "gate-app-linux",
+    "gate-hooks-linux-1",
+    "gate-hooks-linux-2",
+  ])
+    assert.deepEqual(names(recipes[name]).slice(0, 2), [
+      "check-node",
+      "require-base-node",
+    ]);
+  assert.equal(resolveComparisonBase(repoRoot, "HEAD").problem, undefined);
+  assert.ok(resolveComparisonBase(repoRoot, "master").problem !== undefined);
+  assert.ok(
+    resolveComparisonBase(repoRoot, "0".repeat(40)).problem !== undefined,
+  );
   assert.deepEqual(names(recipes["check-audited"]), [
     "check-node",
     "require-base",
@@ -318,16 +413,19 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
   const runners = {
     "merge-gate-static": "ubuntu-24.04-arm",
     "merge-gate-macos-rust": "macos-15",
-    "merge-gate-hooks": "macos-15",
+    "merge-gate-macos-app": "macos-15",
+    ...Object.fromEntries(SCREEN_JOBS.map((name) => [name, "ubuntu-24.04"])),
     ...Object.fromEntries(
       APP_LINUX_JOBS.map((name) => [name, "ubuntu-24.04-arm"]),
     ),
+    "merge-gate-hooks-linux-1": "ubuntu-24.04-arm",
+    "merge-gate-hooks-linux-2": "ubuntu-24.04",
   };
   for (const name of GATE_PARTS)
-    assert.equal(gate.jobs[name]["runs-on"], runners[name] ?? "macos-15", name);
+    assert.equal(gate.jobs[name]["runs-on"], runners[name], name);
   assert.ok(
     GATE_PARTS.filter((name) => gate.jobs[name]["runs-on"] === "macos-15")
-      .length <= 4,
+      .length <= 2,
   );
   for (const name of GATE_PARTS) {
     const main = gate.jobs[name].steps.at(-2);
@@ -345,9 +443,57 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     'just base="$BASE" check-gate macos-rust',
   );
   assert.equal(
-    runOf(gate.jobs["merge-gate-hooks"], "just check-gate hooks"),
-    'just base="$BASE" check-gate hooks',
+    runOf(gate.jobs["merge-gate-macos-app"], "just check-gate macos-app"),
+    'just base="$BASE" check-gate macos-app',
   );
+  assert.equal(
+    runOf(
+      gate.jobs["merge-gate-hooks-linux-1"],
+      "just check-gate hooks-linux-1",
+    ),
+    'just base="$BASE" check-gate hooks-linux-1',
+  );
+  assert.equal(
+    runOf(
+      gate.jobs["merge-gate-hooks-linux-2"],
+      "just check-gate hooks-linux-2",
+    ),
+    'just base="$BASE" check-gate hooks-linux-2',
+  );
+  for (const name of LINUX_XTASK_JOBS) {
+    assert.equal(ci.jobs[name]["runs-on"], "ubuntu-24.04", name);
+    assert.equal(
+      ci.jobs[name].steps.find((step) => step.name === "tools").with.tool,
+      installActionX64MutantsSpec(readTools(repoRoot)),
+      name,
+    );
+  }
+  assert.ok(LINUX_PARTS.length + Object.keys(PR_PARTS).length <= 18);
+  assert.equal(
+    gate.jobs["merge-gate-hooks-linux-2"].steps.find(
+      (step) => step.name === "tools",
+    ).with.tool,
+    installActionX64MutantsSpec(readTools(repoRoot)),
+  );
+  for (const name of ["linux-static", ...LINUX_TEST_JOBS, "linux-coverage"]) {
+    assert.ok(
+      ci.jobs[name].steps.every((step) => step.name !== "cargo-mutants"),
+      name,
+    );
+  }
+  for (const name of [
+    "merge-gate-macos-app",
+    ...SCREEN_JOBS,
+    ...APP_LINUX_JOBS,
+    ...HOOKS_LINUX_JOBS,
+  ]) {
+    assert.ok(
+      gate.jobs[name].steps.every(
+        (step) => !String(step.uses ?? "").startsWith("actions/cache/"),
+      ),
+      name,
+    );
+  }
   assert.equal(
     runOf(ci.jobs["linux-static"], "linux check"),
     "just linux-check",
@@ -419,7 +565,7 @@ test("워크플로 정책은 집계 작업이 나눈 작업을 빠뜨리거나 a
   assert.deepEqual(findings(GATE_PATH, gate), []);
   assert.deepEqual(findings(CI_PATH, ci), []);
   for (const [path, workflow, aggregate, part] of [
-    [GATE_PATH, gate, "merge-gate", "merge-gate-hooks"],
+    [GATE_PATH, gate, "merge-gate", "merge-gate-hooks-linux-1"],
     [CI_PATH, ci, "linux", "linux-visual"],
   ]) {
     const missing = structuredClone(workflow);
@@ -505,7 +651,7 @@ test("판정 스크립트는 워크플로 파일의 needs로 기대 작업을 �
     run(["verdict", "merge-gate.yml", "merge-gate"], {
       NEEDS: JSON.stringify(
         needsOf(GATE_PARTS, {
-          "merge-gate-hooks": { result: "cancelled", outputs: {} },
+          "merge-gate-hooks-linux-1": { result: "cancelled", outputs: {} },
         }),
       ),
     }).status,
@@ -579,8 +725,12 @@ test("빌드 캐시는 master 푸시에서만 저장하고 복원은 출처 확�
         });
         assert.equal(step.id, "cache");
         const names = job.steps.map((entry) => entry.name);
-        for (const later of ["cargo-mutants", "fetch"])
-          assert.ok(names.indexOf(later) > index, `${name}: ${later}`);
+        assert.ok(names.indexOf("fetch") > index, `${name}: fetch`);
+        if (names.includes("cargo-mutants"))
+          assert.ok(
+            names.indexOf("cargo-mutants") > index,
+            `${name}: cargo-mutants`,
+          );
       }
     }
   }
@@ -605,6 +755,10 @@ test("캐시 키의 커밋과 바뀐 경로로 옛 시각을 줄 파일과 폴�
   );
   assert.equal(
     commitFromKey(`linux-test-${lock}-${"a".repeat(40)}`),
+    "a".repeat(40),
+  );
+  assert.equal(
+    commitFromKey(`linux-test-xtask-${lock}-${"a".repeat(40)}`),
     "a".repeat(40),
   );
   assert.equal(commitFromKey(`macos-x-${"a".repeat(40)}`), undefined);
@@ -818,27 +972,78 @@ test("master 밖에서 만든 같은 키가 있거나 목록을 못 읽으면 �
   assert.ok(existsSync(kept));
 });
 
-test("앱 테스트는 macOS 목록과 나머지로 겹치지 않게 나뉘고 화면 감사 테스트는 macOS에 있다", () => {
-  const listed = readMacosAppTests(repoRoot);
+test("앱·훅 테스트는 macOS·화면 감사·플랫폼 중립으로 겹치지 않게 나뉘고 macOS 전용 의존 테스트는 macOS에 남는다", () => {
+  const macosListed = readMacosAppTests(repoRoot);
+  const screenListed = readScreenAuditTests(repoRoot);
   const all = readdirSync(join(repoRoot, "apps/desktop/tests"))
     .filter((name) => name.endsWith(".test.mjs"))
     .map((name) => `apps/desktop/tests/${name}`)
     .sort();
-  assert.deepEqual(listed, [...new Set(listed)].sort(), MACOS_APP_TESTS_FILE);
-  for (const file of listed) assert.ok(all.includes(file), file);
-  const macos = platformFiles(all, listed, MACOS_ONLY);
-  const neutral = platformFiles(all, listed, PLATFORM_NEUTRAL);
-  assert.deepEqual(macos, listed);
-  assert.deepEqual([...macos, ...neutral].sort(), all);
+  assert.deepEqual(
+    macosListed,
+    [...new Set(macosListed)].sort(),
+    MACOS_APP_TESTS_FILE,
+  );
+  assert.deepEqual(
+    screenListed,
+    [...new Set(screenListed)].sort(),
+    SCREEN_AUDIT_TESTS_FILE,
+  );
+  for (const file of [...macosListed, ...screenListed])
+    assert.ok(all.includes(file), file);
+  const macos = platformFiles(all, macosListed, MACOS_ONLY, screenListed);
+  const screen = platformFiles(all, macosListed, SCREEN_AUDIT, screenListed);
+  const neutral = platformFiles(
+    all,
+    macosListed,
+    PLATFORM_NEUTRAL,
+    screenListed,
+  );
+  assert.deepEqual(macos, macosListed);
+  assert.deepEqual(screen, screenListed);
+  assert.deepEqual([...macos, ...screen, ...neutral].sort(), all);
   assert.equal(
-    neutral.some((file) => macos.includes(file)),
+    screen.some((file) => macos.includes(file)),
     false,
   );
-  for (const file of all)
-    if (
-      readFileSync(join(repoRoot, file), "utf8").includes(
-        "harness/screen-audit/",
-      )
-    )
-      assert.ok(listed.includes(file), file);
+  assert.equal(
+    neutral.some((file) => macos.includes(file) || screen.includes(file)),
+    false,
+  );
+  for (const file of all) {
+    const source = readFileSync(join(repoRoot, file), "utf8");
+    if (source.includes("harness/screen-audit/")) {
+      assert.ok(
+        macosListed.includes(file) || screenListed.includes(file),
+        file,
+      );
+    }
+    if (source.includes("WKWebView")) {
+      assert.ok(macosListed.includes(file), file);
+    }
+  }
+  const hookListed = readMacosHookTests(repoRoot);
+  const allHooks = readdirSync(join(repoRoot, "harness/claude-hooks/tests"))
+    .filter((name) => name.endsWith(".test.mjs"))
+    .map((name) => `harness/claude-hooks/tests/${name}`)
+    .sort();
+  assert.deepEqual(
+    hookListed,
+    [...new Set(hookListed)].sort(),
+    MACOS_HOOK_TESTS_FILE,
+  );
+  for (const file of hookListed) assert.ok(allHooks.includes(file), file);
+  const macosHooks = platformFiles(allHooks, hookListed, MACOS_HOOKS);
+  const linuxHooks = platformFiles(allHooks, hookListed, LINUX_HOOKS);
+  assert.deepEqual(macosHooks, hookListed);
+  assert.deepEqual([...macosHooks, ...linuxHooks].sort(), allHooks);
+  assert.equal(
+    linuxHooks.some((file) => macosHooks.includes(file)),
+    false,
+  );
+  for (const file of allHooks) {
+    if (readFileSync(join(repoRoot, file), "utf8").includes("sandbox-exec")) {
+      assert.ok(hookListed.includes(file), file);
+    }
+  }
 });

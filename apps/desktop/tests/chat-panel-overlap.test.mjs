@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { sizes, withAuditServer } from "../../../harness/screen-audit/run.mjs";
+import {
+  runPooled,
+  sizes,
+  withAuditServer,
+} from "../../../harness/screen-audit/run.mjs";
 
 const headed = [
   ["settings-basic", "현황으로"],
@@ -73,21 +77,24 @@ const openChat = async (page) => {
 
 test("the open chat panel leaves every page header button reachable at the minimum window", async () => {
   await withAuditServer(async (target) => {
+    const cases = [];
     for (const size of ["minimum", "medium", "wide"])
       for (const [scenario, label] of headed)
-        for (const width of Object.keys(widthKeys)) {
-          const name = `${scenario} ${size} ${width}`;
-          const { context, page } = await openPage(target, scenario, size);
-          try {
-            assert.equal(await reachable(page, label), "reachable");
-            await openChat(page);
-            await setWidth(page, width);
-            assert.ok(await widthHolds(page, width), name);
-            assert.equal(await reachable(page, label), "reachable", name);
-          } finally {
-            await context.close();
-          }
-        }
+        for (const width of Object.keys(widthKeys))
+          cases.push({ size, scenario, label, width });
+    await runPooled(cases, async ({ size, scenario, label, width }) => {
+      const name = `${scenario} ${size} ${width}`;
+      const { context, page } = await openPage(target, scenario, size);
+      try {
+        assert.equal(await reachable(page, label), "reachable");
+        await openChat(page);
+        await setWidth(page, width);
+        assert.ok(await widthHolds(page, width), name);
+        assert.equal(await reachable(page, label), "reachable", name);
+      } finally {
+        await context.close();
+      }
+    });
   });
 });
 
@@ -233,29 +240,35 @@ const wrapCauses = [
 
 test("the open chat panel starts below a page header wrapped onto two lines by a long title or more buttons and leaves the header button reachable at minimum, medium and wide windows", async () => {
   await withAuditServer(async (target) => {
+    const cases = [];
     for (const size of ["minimum", "medium", "wide"])
       for (const [scenario, label] of wrappedHeaders)
         for (const [cause, line] of wrapCauses)
-          for (const width of ["narrowest", "widest"]) {
-            const name = `${scenario} ${size} ${cause} ${width}`;
-            const { context, page } = await openPage(target, scenario, size);
-            try {
-              await openChat(page);
-              await setWidth(page, width);
-              const before = await panelBox(page);
-              const header = await wrapHeader(page, label, cause);
-              assert.equal(header.grown, "two-lines", name);
-              assert.equal(header.line, line, name);
-              assert.equal(header.right, "right-end", name);
-              const panel = await panelBox(page);
-              assert.ok(await widthHolds(page, width), name);
-              assert.ok(panel.y >= header.bottom, name);
-              assert.ok(panel.y > before.y, name);
-              assert.equal(await reachable(page, label), "reachable", name);
-            } finally {
-              await context.close();
-            }
-          }
+          for (const width of ["narrowest", "widest"])
+            cases.push({ size, scenario, label, cause, line, width });
+    await runPooled(
+      cases,
+      async ({ size, scenario, label, cause, line, width }) => {
+        const name = `${scenario} ${size} ${cause} ${width}`;
+        const { context, page } = await openPage(target, scenario, size);
+        try {
+          await openChat(page);
+          await setWidth(page, width);
+          const before = await panelBox(page);
+          const header = await wrapHeader(page, label, cause);
+          assert.equal(header.grown, "two-lines", name);
+          assert.equal(header.line, line, name);
+          assert.equal(header.right, "right-end", name);
+          const panel = await panelBox(page);
+          assert.ok(await widthHolds(page, width), name);
+          assert.ok(panel.y >= header.bottom, name);
+          assert.ok(panel.y > before.y, name);
+          assert.equal(await reachable(page, label), "reachable", name);
+        } finally {
+          await context.close();
+        }
+      },
+    );
   });
 });
 

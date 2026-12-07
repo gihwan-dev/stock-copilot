@@ -8,7 +8,9 @@ import {
   LINUX_PARTS,
   PR_APP_LINUX_JOBS,
   PR_EVENT_CONDITION,
+  PR_HOOKS_LINUX_JOBS,
   PR_PARTS,
+  PR_SCREEN_JOBS,
 } from "../split-jobs.mjs";
 import { installActionSpec, readTools } from "../tools.mjs";
 import { repoRoot } from "./signature-repo.mjs";
@@ -18,26 +20,47 @@ const readJson = (path) =>
   JSON.parse(readFileSync(join(repoRoot, path), "utf8"));
 const ci = readJson(CI_PATH);
 const gate = readJson(".github/workflows/merge-gate.yml");
-const SETUP = [
+const BASE_SETUP = [
   "checkout",
   "node",
   "pnpm",
   "tools",
-  "lefthook",
-  "hooks",
   "range",
   "branch checkout",
 ];
-const GATE_ONLY = [
-  "scope",
-  "build cache guard",
-  "build cache",
-  "build cache times",
-  "cargo-mutants",
-  "fetch",
-  "advisory db",
-  "checked",
-];
+const SETUP_FOR = {
+  "pr-static": [
+    "checkout",
+    "node",
+    "pnpm",
+    "tools",
+    "lefthook",
+    "hooks",
+    "range",
+    "branch checkout",
+  ],
+  "pr-hooks-linux-2": [
+    "checkout",
+    "node",
+    "pnpm",
+    "tools",
+    "lefthook",
+    "fetch",
+    "range",
+    "branch checkout",
+  ],
+};
+const GATE_ONLY_FOR = {
+  "merge-gate-static": [
+    "scope",
+    "build cache guard",
+    "build cache",
+    "build cache times",
+    "fetch",
+    "checked",
+  ],
+};
+const DEFAULT_GATE_ONLY = ["scope", "checked"];
 const withoutCondition = ({ if: _condition, ...step }) => step;
 
 test("PR 작업은 merge-gate의 ubuntu 작업마다 하나씩 있고 같은 just 레시피를 같은 인자로 돈다", () => {
@@ -46,12 +69,22 @@ test("PR 작업은 merge-gate의 ubuntu 작업마다 하나씩 있고 같은 jus
   );
   assert.deepEqual(Object.values(PR_PARTS).sort(), [...ubuntuGate].sort());
   assert.deepEqual(
+    Object.keys(PR_PARTS).filter((name) => name.startsWith("pr-screen-")),
+    PR_SCREEN_JOBS,
+  );
+  assert.deepEqual(
     Object.keys(PR_PARTS).filter((name) => name.startsWith("pr-app-linux-")),
     PR_APP_LINUX_JOBS,
+  );
+  assert.deepEqual(
+    Object.keys(PR_PARTS).filter((name) => name.startsWith("pr-hooks-linux-")),
+    PR_HOOKS_LINUX_JOBS,
   );
   for (const [name, source] of Object.entries(PR_PARTS)) {
     const job = ci.jobs[name];
     const origin = gate.jobs[source];
+    const gateOnly = GATE_ONLY_FOR[source] ?? DEFAULT_GATE_ONLY;
+    const setup = SETUP_FOR[name] ?? BASE_SETUP;
     assert.ok(job !== undefined, name);
     assert.equal(job.if, PR_EVENT_CONDITION, name);
     assert.equal(job["runs-on"], origin["runs-on"], name);
@@ -60,12 +93,12 @@ test("PR 작업은 merge-gate의 ubuntu 작업마다 하나씩 있고 같은 jus
     assert.equal(job["timeout-minutes"], origin["timeout-minutes"], name);
     const originNames = origin.steps.map((step) => step.name);
     assert.deepEqual(
-      originNames.filter((step) => GATE_ONLY.includes(step)).sort(),
-      [...GATE_ONLY].sort(),
+      originNames.filter((step) => gateOnly.includes(step)).sort(),
+      [...gateOnly].sort(),
       source,
     );
     assert.deepEqual(
-      originNames.filter((step) => !GATE_ONLY.includes(step)),
+      originNames.filter((step) => !gateOnly.includes(step)),
       job.steps.map((step) => step.name),
       source,
     );
@@ -74,7 +107,7 @@ test("PR 작업은 merge-gate의 ubuntu 작업마다 하나씩 있고 같은 jus
     assert.deepEqual(job.steps.at(-1), withoutCondition(main), name);
     assert.deepEqual(
       job.steps.slice(0, -1).map((step) => step.name),
-      SETUP,
+      setup,
       name,
     );
     for (const step of job.steps.slice(0, -1))
@@ -96,9 +129,13 @@ test("PR 작업은 필수 검사 linux 집계 밖에 있고 macOS 러너를 쓰�
   for (const name of prJobs) {
     assert.ok(!LINUX_PARTS.includes(name), name);
     assert.ok(!ci.jobs.linux.needs.includes(name), name);
-    assert.equal(ci.jobs[name]["runs-on"], "ubuntu-24.04-arm", name);
+    assert.ok(
+      ["ubuntu-24.04-arm", "ubuntu-24.04"].includes(ci.jobs[name]["runs-on"]),
+      name,
+    );
   }
-  assert.ok(!Object.values(PR_PARTS).includes("merge-gate-hooks"));
+  assert.ok(!Object.values(PR_PARTS).includes("merge-gate-macos-app"));
+  assert.ok(!Object.values(PR_PARTS).includes("merge-gate-macos-rust"));
 });
 
 test("워크플로 정책은 PR 이벤트 조건을 PR 작업에만 허용한다", () => {

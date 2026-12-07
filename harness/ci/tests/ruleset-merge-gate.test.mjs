@@ -80,13 +80,13 @@ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크�
   const recipes = {
     "merge-gate-static": "check-gate static",
     "merge-gate-macos-rust": "check-gate macos-rust",
-    "merge-gate-app-1": "check-gate app 1/2",
-    "merge-gate-app-2": "check-gate app 2/2",
-    "merge-gate-app-linux-1": "check-gate app-linux 1/4",
-    "merge-gate-app-linux-2": "check-gate app-linux 2/4",
-    "merge-gate-app-linux-3": "check-gate app-linux 3/4",
-    "merge-gate-app-linux-4": "check-gate app-linux 4/4",
-    "merge-gate-hooks": "check-gate hooks",
+    "merge-gate-macos-app": "check-gate macos-app",
+    "merge-gate-screen-1": "check-gate screen 1/2",
+    "merge-gate-screen-2": "check-gate screen 2/2",
+    "merge-gate-app-linux-1": "check-gate app-linux 1/2",
+    "merge-gate-app-linux-2": "check-gate app-linux 2/2",
+    "merge-gate-hooks-linux-1": "check-gate hooks-linux-1",
+    "merge-gate-hooks-linux-2": "check-gate hooks-linux-2",
   };
   assert.deepEqual(Object.keys(recipes), GATE_PARTS);
   for (const [name, recipe] of Object.entries(recipes)) {
@@ -94,9 +94,12 @@ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크�
     assert.equal(job.if, undefined);
     assert.equal(
       job["runs-on"],
-      name === "merge-gate-static" || name.startsWith("merge-gate-app-linux-")
-        ? "ubuntu-24.04-arm"
-        : "macos-15",
+      name === "merge-gate-macos-rust" || name === "merge-gate-macos-app"
+        ? "macos-15"
+        : name.startsWith("merge-gate-screen-") ||
+            name === "merge-gate-hooks-linux-2"
+          ? "ubuntu-24.04"
+          : "ubuntu-24.04-arm",
     );
     assert.equal(job["timeout-minutes"], 60);
     const step = PART_STEPS[name][1];
@@ -163,6 +166,7 @@ test("linux와 merge-gate는 판정 단계 뒤의 무거운 단계를 판정 결
     "container visual regression",
     "linux check",
     "linux tests without network",
+    "linux xtask tests without network",
     "linux coverage without network",
   ]) {
     assert.ok(
