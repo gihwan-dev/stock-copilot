@@ -1972,16 +1972,9 @@ impl AttachableAi for ProductCodex {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ApiKey {
-    Present,
-    Absent,
-}
-
 struct ProductAntigravity {
     provider: Arc<AntigravityProvider>,
     preferences: Arc<SqliteRepositories>,
-    key: ApiKey,
 }
 
 impl std::fmt::Debug for ProductAntigravity {
@@ -2787,27 +2780,35 @@ fn build_codex(
 fn build_antigravity(
     setup: &AiSetup,
     repositories: &Arc<SqliteRepositories>,
+    registry: &mcp_server::ToolRegistry,
 ) -> Option<ProductAntigravity> {
     let executable = find_executable_in_path(setup.host_env.path(), ANTIGRAVITY_BINARY)?;
-    let (raw_key, key) = match std::env::var(GEMINI_API_KEY_ENV) {
-        Ok(value) if !value.trim().is_empty() => (value, ApiKey::Present),
-        Ok(_) | Err(_) => (String::new(), ApiKey::Absent),
+    let raw_key = match std::env::var(GEMINI_API_KEY_ENV) {
+        Ok(value) if !value.trim().is_empty() => value,
+        Ok(_) | Err(_) => String::new(),
     };
     let home = setup.host_env.home()?;
     let path = setup.host_env.path()?;
     let user = setup.host_env.user()?;
     let default_model = application::ModelName::try_new(DEFAULT_ANTIGRAVITY_MODEL).ok()?;
+    let analysis_tools: BTreeSet<String> = registry
+        .tool_names()
+        .iter()
+        .map(|name| String::from(name.as_str()))
+        .collect();
     let config = AntigravityConfig::new(
         executable,
         setup.work_root.clone(),
         AntigravityHostEnvironment::new(String::from(home), String::from(path), String::from(user)),
         application::SecretValue::new(raw_key.into_bytes()),
         default_model,
-    );
+    )
+    .with_bridge(setup.bridge.clone())
+    .with_analysis_tools(analysis_tools)
+    .with_chat_system_prompt(String::from(ai_claude_code::CHAT_SYSTEM_PROMPT));
     Some(ProductAntigravity {
         provider: Arc::new(AntigravityProvider::new(config)),
         preferences: Arc::clone(repositories),
-        key,
     })
 }
 
@@ -2821,12 +2822,9 @@ fn routed_ai(
     let collector = LateAi::<ProductRouter>::new();
     let registry = product_catalog(&setup, clock, events, repositories, (&runs, &collector))?;
     let codex_provider = build_codex(&setup, repositories, &registry);
-    let antigravity_provider = build_antigravity(&setup, repositories);
+    let antigravity_provider = build_antigravity(&setup, repositories, &registry);
     let claude_provider = build_claude(&mut setup, clock, repositories, &registry);
-    let antigravity_ready = antigravity_provider
-        .as_ref()
-        .is_some_and(|antigravity| antigravity.key == ApiKey::Present);
-    if claude_provider.is_none() && codex_provider.is_none() && !antigravity_ready {
+    if claude_provider.is_none() && codex_provider.is_none() && antigravity_provider.is_none() {
         return None;
     }
     let antigravity_cli = antigravity_provider

@@ -1296,7 +1296,14 @@ export type UiAccountSelection = {
 export type UiAiEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export type UiAiModel =
-  "opus" | "sonnet" | "haiku" | "gpt-sol" | "gpt-luna" | "gemini-neon";
+  | "opus"
+  | "sonnet"
+  | "haiku"
+  | "gpt-sol"
+  | "gpt-luna"
+  | "gemini-neon"
+  | "gemini-carbon"
+  | "gemini-hydrogen";
 
 export type UiAiRuntime = "ready" | "missing";
 
@@ -4026,7 +4033,7 @@ export type UiWatchlistRejection =
   | "capacity-exceeded"
   | "not-in-watchlist";
 
-export type UiWebModel = "blocked" | "retrying" | "needs-key";
+export type UiWebModel = "blocked" | "retrying";
 
 export type UiWeightGap =
   | "insufficient-cash"

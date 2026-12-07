@@ -47,6 +47,8 @@ const fn model_name(model: AiModelChoice) -> &'static str {
         AiModelChoice::GptSol => "gpt-sol",
         AiModelChoice::GptLuna => "gpt-luna",
         AiModelChoice::GeminiNeon => "gemini-neon",
+        AiModelChoice::GeminiCarbon => "gemini-carbon",
+        AiModelChoice::GeminiHydrogen => "gemini-hydrogen",
     }
 }
 
