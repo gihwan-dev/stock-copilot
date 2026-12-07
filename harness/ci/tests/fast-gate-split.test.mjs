@@ -58,7 +58,10 @@ import {
   LINUX_PARTS,
   LINUX_TEST_JOBS,
   LINUX_TEST_PARTS,
+  LINUX_XTASK_JOBS,
+  LINUX_XTASK_PARTS,
   PART_STEPS,
+  PR_PARTS,
   SCREEN_JOBS,
   SCREEN_SHARDS,
 } from "../split-jobs.mjs";
@@ -110,7 +113,7 @@ const LINUX_ONLY = new Set([
 ]);
 const SAME_FORM = {
   [`${NEXTEST} ${MACOS_ONLY}`]: NEXTEST,
-  [`${NEXTEST} ${LINUX_XTASK}`]: NEXTEST,
+  [`${NEXTEST} ${LINUX_XTASK} "--partition=hash:$1"`]: NEXTEST,
   [`${APP_TESTS} ${MACOS_ONLY}`]: APP_TESTS,
   [`${APP_TESTS} ${SCREEN_AUDIT} "--shard=$1"`]: APP_TESTS,
   [`${APP_TESTS} ${PLATFORM_NEUTRAL} "--shard=$1"`]: APP_TESTS,
@@ -130,7 +133,7 @@ const placements = () => {
     "merge-gate-hooks-linux-2": lines("gate-hooks-linux-2"),
     "linux-static": [...lines("linux-check"), ...lines("hook-config-check")],
     "linux-test": linuxTest.map(() => NEXTEST),
-    "linux-test-xtask": lines("linux-test-xtask"),
+    "linux-test-xtask": lines("linux-test-xtask-part"),
     "linux-coverage": [COVERAGE],
   };
   const found = new Map();
@@ -195,15 +198,22 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
         line.replace(" -E ", " --exclude xtask -E ") + ' --partition "hash:$1"',
     ),
   );
-  assert.deepEqual(lines("linux-test-xtask"), [`${NEXTEST} ${LINUX_XTASK}`]);
+  assert.deepEqual(lines("linux-test-xtask-part"), [
+    `${NEXTEST} ${LINUX_XTASK} "--partition=hash:$1"`,
+  ]);
   assert.deepEqual(
     recipes["linux-test-part"].attributes,
     recipes["linux-test"].attributes,
   );
-  assert.deepEqual(
-    recipes["linux-test-xtask"].attributes,
-    recipes["linux-test"].attributes,
-  );
+  assert.deepEqual(recipes["linux-test-xtask-part"].attributes, [
+    { env: ["CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "true"] },
+    { env: ["CARGO_PROFILE_DEV_OPT_LEVEL", "1"] },
+    { env: ["CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "true"] },
+    { env: ["CARGO_PROFILE_TEST_DEBUG_ASSERTIONS", "true"] },
+    { env: ["CARGO_PROFILE_TEST_OPT_LEVEL", "1"] },
+    { env: ["CARGO_PROFILE_TEST_OVERFLOW_CHECKS", "true"] },
+    ...recipes["linux-test"].attributes,
+  ]);
   assert.deepEqual(
     recipes["gate-macos-rust"].attributes,
     recipes["check-rust-body"].attributes,
@@ -231,8 +241,19 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
       { kind: "gate", changed: [] },
       linuxFilter,
       "xtask",
+      "hash:1/2",
     ).args,
-    ["nextest", "run", "--package", "xtask", "--locked", "-E", linuxFilter],
+    [
+      "nextest",
+      "run",
+      "--package",
+      "xtask",
+      "--locked",
+      "-E",
+      linuxFilter,
+      "--partition",
+      "hash:1/2",
+    ],
   );
   const slow = {
     groups: {},
@@ -250,12 +271,16 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
       "(package(x)) & (not ((binary_id(b) & test(=t))))",
     ],
   );
-  assert.deepEqual(parseInvocation(["b", "nextest", LINUX_XTASK]), {
-    selector: "b",
-    kind: "nextest",
-    macosOnly: "no",
-    linuxXtask: "yes",
-  });
+  assert.deepEqual(
+    parseInvocation(["b", "nextest", LINUX_XTASK, "--partition=hash:1/2"]),
+    {
+      selector: "b",
+      kind: "nextest",
+      macosOnly: "no",
+      linuxXtask: "yes",
+      partition: "hash:1/2",
+    },
+  );
 });
 
 test("앱 테스트 조각은 같은 글롭을 1부터 N까지 나눠 모두 돈다", () => {
@@ -329,9 +354,15 @@ test("앱 테스트 조각은 같은 글롭을 1부터 N까지 나눠 모두 돈
         `node harness/ci/linux/offline.mjs just linux-test-part ${index + 1}/${LINUX_TEST_PARTS}`,
     ),
   );
-  assert.equal(
-    runOf(tests["linux-test-xtask"], "linux xtask tests without network"),
-    'node harness/ci/linux/offline.mjs just base="$BASE" linux-test-xtask',
+  assert.deepEqual(
+    LINUX_XTASK_JOBS.map((name) =>
+      runOf(tests[name], "linux xtask tests without network"),
+    ),
+    Array.from(
+      { length: LINUX_XTASK_PARTS },
+      (_, index) =>
+        `node harness/ci/linux/offline.mjs just base="$BASE" linux-test-xtask-part ${index + 1}/${LINUX_XTASK_PARTS}`,
+    ),
   );
 });
 
@@ -429,12 +460,15 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     ),
     'just base="$BASE" check-gate hooks-linux-2',
   );
-  assert.equal(ci.jobs["linux-test-xtask"]["runs-on"], "ubuntu-24.04");
-  assert.equal(
-    ci.jobs["linux-test-xtask"].steps.find((step) => step.name === "tools").with
-      .tool,
-    installActionX64MutantsSpec(readTools(repoRoot)),
-  );
+  for (const name of LINUX_XTASK_JOBS) {
+    assert.equal(ci.jobs[name]["runs-on"], "ubuntu-24.04", name);
+    assert.equal(
+      ci.jobs[name].steps.find((step) => step.name === "tools").with.tool,
+      installActionX64MutantsSpec(readTools(repoRoot)),
+      name,
+    );
+  }
+  assert.ok(LINUX_PARTS.length + Object.keys(PR_PARTS).length <= 18);
   assert.equal(
     gate.jobs["merge-gate-hooks-linux-2"].steps.find(
       (step) => step.name === "tools",

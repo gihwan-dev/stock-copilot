@@ -364,8 +364,14 @@ linux-test-part part:
     cargo nextest run --workspace --locked $(node harness/ci/linux/exclusions.mjs cargo) --exclude xtask -E "$(node harness/ci/linux/exclusions.mjs filter)" --partition "hash:$1"
 
 [env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
-linux-test-xtask: check-node require-base-node
-    node harness/ci/slow-tests.mjs {{quote(base)}} nextest --linux-xtask
+[env("CARGO_PROFILE_DEV_OPT_LEVEL", "1")]
+[env("CARGO_PROFILE_TEST_OPT_LEVEL", "1")]
+[env("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "true")]
+[env("CARGO_PROFILE_TEST_DEBUG_ASSERTIONS", "true")]
+[env("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "true")]
+[env("CARGO_PROFILE_TEST_OVERFLOW_CHECKS", "true")]
+linux-test-xtask-part part: check-node require-base-node
+    node harness/ci/slow-tests.mjs {{quote(base)}} nextest --linux-xtask "--partition=hash:$1"
 
 codex-regression:
     node harness/codex-regression/run.mjs

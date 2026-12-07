@@ -83,10 +83,8 @@ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크�
     "merge-gate-macos-app": "check-gate macos-app",
     "merge-gate-screen-1": "check-gate screen 1/2",
     "merge-gate-screen-2": "check-gate screen 2/2",
-    "merge-gate-app-linux-1": "check-gate app-linux 1/4",
-    "merge-gate-app-linux-2": "check-gate app-linux 2/4",
-    "merge-gate-app-linux-3": "check-gate app-linux 3/4",
-    "merge-gate-app-linux-4": "check-gate app-linux 4/4",
+    "merge-gate-app-linux-1": "check-gate app-linux 1/2",
+    "merge-gate-app-linux-2": "check-gate app-linux 2/2",
     "merge-gate-hooks-linux-1": "check-gate hooks-linux-1",
     "merge-gate-hooks-linux-2": "check-gate hooks-linux-2",
   };

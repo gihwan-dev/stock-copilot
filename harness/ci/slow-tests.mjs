@@ -51,6 +51,15 @@ export const parseShard = (flag) => {
     : undefined;
 };
 
+const PARTITION = /^--partition=(hash|count):([1-9][0-9]*)\/([1-9][0-9]*)$/u;
+
+export const parsePartition = (flag) => {
+  const found = PARTITION.exec(flag ?? "");
+  return found !== null && Number(found[2]) <= Number(found[3])
+    ? `${found[1]}:${found[2]}/${found[3]}`
+    : undefined;
+};
+
 const KINDS = ["node", "nextest"];
 
 const NODE_FIELDS = ["file", "name", "triggers", "reason"];
@@ -464,14 +473,17 @@ const scoped = (scope, expression) =>
       ? scope
       : `(${scope}) & (${expression})`;
 
-const filtered = (base, expression) =>
-  expression === undefined ? base : [...base, "-E", expression];
+const filtered = (base, expression, partition = undefined) => [
+  ...(expression === undefined ? base : [...base, "-E", expression]),
+  ...(partition === undefined ? [] : ["--partition", partition]),
+];
 
 export const nextestArguments = (
   manifest,
   mode,
   scope,
   packageName = undefined,
+  partition = undefined,
 ) => {
   const { run, deferred } = selection(manifest, "nextest", mode);
   const base =
@@ -485,7 +497,11 @@ export const nextestArguments = (
       args:
         run.length === 0
           ? undefined
-          : filtered(base, scoped(scope, run.map(nextestTest).join(" | "))),
+          : filtered(
+              base,
+              scoped(scope, run.map(nextestTest).join(" | ")),
+              partition,
+            ),
     };
   return {
     run,
@@ -498,6 +514,7 @@ export const nextestArguments = (
           ? undefined
           : `not (${deferred.map(nextestTest).join(" | ")})`,
       ),
+      partition,
     ),
   };
 };
@@ -525,14 +542,20 @@ export const parseInvocation = (argv) => {
       ? undefined
       : { selector, kind, glob, platform, shard };
   }
-  if (kind === "nextest" && rest.length <= 1) {
-    return rest.length === 1 && !NEXTEST_SCOPE_FLAGS.includes(rest[0])
+  if (kind === "nextest" && rest.length <= 2) {
+    const flags = [...rest];
+    const scopeFlag = NEXTEST_SCOPE_FLAGS.includes(flags[0])
+      ? flags.shift()
+      : undefined;
+    const partition = flags.length === 1 ? parsePartition(flags[0]) : undefined;
+    return flags.length > 1 || (flags.length === 1 && partition === undefined)
       ? undefined
       : {
           selector,
           kind,
-          macosOnly: rest[0] === MACOS_ONLY ? "yes" : "no",
-          linuxXtask: rest[0] === LINUX_XTASK ? "yes" : "no",
+          macosOnly: scopeFlag === MACOS_ONLY ? "yes" : "no",
+          linuxXtask: scopeFlag === LINUX_XTASK ? "yes" : "no",
+          ...(partition === undefined ? {} : { partition }),
         };
   }
   return undefined;
@@ -579,8 +602,16 @@ const main = (root, argv) => {
     );
     return 2;
   }
-  const { selector, kind, glob, platform, shard, macosOnly, linuxXtask } =
-    invocation;
+  const {
+    selector,
+    kind,
+    glob,
+    platform,
+    shard,
+    macosOnly,
+    linuxXtask,
+    partition,
+  } = invocation;
   const concurrency =
     kind === "node" ? concurrencyFlags(process.env) : { flags: [] };
   if (concurrency.problem !== undefined) {
@@ -628,6 +659,7 @@ const main = (root, argv) => {
               ? nextestFilter(readExclusions(root))
               : undefined,
           linuxXtask === "yes" ? "xtask" : undefined,
+          partition,
         );
   report(mode, planned);
   if (planned.args === undefined) return 0;

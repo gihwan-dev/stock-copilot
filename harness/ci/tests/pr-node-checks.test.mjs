@@ -45,6 +45,7 @@ const SETUP_FOR = {
     "pnpm",
     "tools",
     "lefthook",
+    "fetch",
     "range",
     "branch checkout",
   ],
@@ -58,7 +59,6 @@ const GATE_ONLY_FOR = {
     "fetch",
     "checked",
   ],
-  "merge-gate-hooks-linux-2": ["scope", "fetch", "checked"],
 };
 const DEFAULT_GATE_ONLY = ["scope", "checked"];
 const withoutCondition = ({ if: _condition, ...step }) => step;

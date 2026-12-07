@@ -21,6 +21,7 @@ import {
   APP_LINUX_JOBS,
   HOOKS_LINUX_JOBS,
   LINUX_TEST_JOBS,
+  LINUX_XTASK_JOBS,
   SCREEN_JOBS,
 } from "../split-jobs.mjs";
 import { installActionSpec, readTools } from "../tools.mjs";
@@ -46,12 +47,12 @@ const workflows = [
     "ubuntu-24.04-arm",
     `node harness/ci/linux/offline.mjs just linux-test-part ${index + 1}/${LINUX_TEST_JOBS.length}`,
   ]),
-  [
+  ...LINUX_XTASK_JOBS.map((name, index) => [
     ".github/workflows/ci.yml",
-    "linux-test-xtask",
+    name,
     "ubuntu-24.04",
-    'node harness/ci/linux/offline.mjs just base="$BASE" linux-test-xtask',
-  ],
+    `node harness/ci/linux/offline.mjs just base="$BASE" linux-test-xtask-part ${index + 1}/${LINUX_XTASK_JOBS.length}`,
+  ]),
   [
     ".github/workflows/ci.yml",
     "linux-coverage",

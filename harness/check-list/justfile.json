@@ -1590,8 +1590,26 @@
       "namepath": "linux-test-part",
       "shebang": false
     },
-    "linux-test-xtask": {
+    "linux-test-xtask-part": {
       "attributes": [
+        {
+          "env": ["CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "true"]
+        },
+        {
+          "env": ["CARGO_PROFILE_DEV_OPT_LEVEL", "1"]
+        },
+        {
+          "env": ["CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "true"]
+        },
+        {
+          "env": ["CARGO_PROFILE_TEST_DEBUG_ASSERTIONS", "true"]
+        },
+        {
+          "env": ["CARGO_PROFILE_TEST_OPT_LEVEL", "1"]
+        },
+        {
+          "env": ["CARGO_PROFILE_TEST_OVERFLOW_CHECKS", "true"]
+        },
         {
           "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
         }
@@ -1600,7 +1618,7 @@
         [
           "node harness/ci/slow-tests.mjs ",
           [["call", "quote", ["variable", "base"]]],
-          " nextest --linux-xtask"
+          " nextest --linux-xtask \"--partition=hash:$1\""
         ]
       ],
       "dependencies": [
@@ -1616,12 +1634,28 @@
         }
       ],
       "doc": null,
-      "name": "linux-test-xtask",
-      "parameters": [],
+      "name": "linux-test-xtask-part",
+      "parameters": [
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "singular",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "part",
+          "pattern": null,
+          "short": null,
+          "value": null
+        }
+      ],
       "priors": 2,
       "private": false,
       "quiet": false,
-      "namepath": "linux-test-xtask",
+      "namepath": "linux-test-xtask-part",
       "shebang": false
     },
     "merge-gate": {

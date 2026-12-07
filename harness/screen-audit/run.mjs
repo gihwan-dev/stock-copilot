@@ -149,16 +149,23 @@ const AUDIT_CONCURRENCY = 4;
 
 export const runPooled = async (items, worker, limit = AUDIT_CONCURRENCY) => {
   const results = Array.from({ length: items.length });
-  const next = { index: 0 };
+  const next = { index: 0, failed: false };
   const slots = Math.min(limit, items.length);
   const workers = Array.from({ length: slots }, async () => {
-    while (next.index < items.length) {
+    while (!next.failed && next.index < items.length) {
       const current = next.index;
       next.index += 1;
-      results[current] = await worker(items[current], current);
+      try {
+        results[current] = await worker(items[current], current);
+      } catch (error) {
+        next.failed = true;
+        throw error;
+      }
     }
   });
-  await Promise.all(workers);
+  const settled = await Promise.allSettled(workers);
+  const rejected = settled.find((entry) => entry.status === "rejected");
+  if (rejected !== undefined) throw rejected.reason;
   return results;
 };
 

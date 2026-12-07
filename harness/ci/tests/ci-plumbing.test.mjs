@@ -1,5 +1,9 @@
 import { strict as assert } from "node:assert";
-import { LINUX_PARTS, LINUX_TEST_JOBS } from "../split-jobs.mjs";
+import {
+  LINUX_PARTS,
+  LINUX_TEST_JOBS,
+  LINUX_XTASK_JOBS,
+} from "../split-jobs.mjs";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -355,9 +359,11 @@ test("the workflows run full CI on master and merge pushes, signatures on every 
       ),
     ),
   );
-  assert.ok(
-    runs(ci.jobs["linux-test-xtask"]).includes(
-      'node harness/ci/linux/offline.mjs just base="$BASE" linux-test-xtask',
+  LINUX_XTASK_JOBS.forEach((name, index) =>
+    assert.ok(
+      runs(ci.jobs[name]).includes(
+        `node harness/ci/linux/offline.mjs just base="$BASE" linux-test-xtask-part ${index + 1}/${LINUX_XTASK_JOBS.length}`,
+      ),
     ),
   );
   assert.ok(runs(ci.jobs.macos).includes("lefthook install"));
@@ -434,7 +440,7 @@ test("the workflows run full CI on master and merge pushes, signatures on every 
   assert.ok(runs(nightly.jobs.linux).includes("just advisory-db-fetch"));
   [
     ci.jobs["linux-static"],
-    ci.jobs["linux-test-xtask"],
+    ...LINUX_XTASK_JOBS.map((name) => ci.jobs[name]),
     ci.jobs.macos,
     nightly.jobs.linux,
     nightly.jobs.macos,
