@@ -6868,6 +6868,56 @@ mod wake_trigger_store_tests {
     }
 
     #[test]
+    fn a_failed_round_is_retried_with_the_next_round() {
+        tauri::async_runtime::block_on(async {
+            let directory = std::path::PathBuf::from("../../../target/wake-triggers")
+                .join(format!("retry-{}", std::process::id()));
+            let _stale = std::fs::remove_dir_all(&directory);
+            let shared = SharedDatabase::new();
+            let cleanup = Opened {
+                repositories: Arc::new(SqliteRepositories::new(shared.clone())),
+                directory: directory.clone(),
+            };
+            let dispatched = Arc::new(Dispatched::default());
+            let published = Arc::new(Published::default());
+            let events = bus(&cleanup.repositories, &dispatched, &published);
+            let clock = FixedClock(now());
+            let inputs = TriggerInputs {
+                repositories: cleanup.repositories.as_ref(),
+                clock: &clock,
+                events: &events,
+            };
+            let hub = WakeTriggerHub::default();
+            let held = BTreeSet::from([id("005930")]);
+            let first = [disclosure("20261207000001", "매매거래정지")];
+            let Err(_unavailable) = hub.record_arrivals(&inputs, &first, &held).await else {
+                panic!("저장소가 열리기 전에는 실패한다");
+            };
+            assert_eq!(published.0.read().expect("잠금").len(), 0);
+            let path = store_sqlite::DatabasePath::new(directory.join("store.db"));
+            src_tauri::database::prepare_directory(&path).expect("폴더");
+            let database =
+                store_sqlite::Database::open(&path, &SecretValue::new(vec![83; 32]), &clock)
+                    .expect("열기");
+            assert!(shared.install(database).await.is_none());
+            let retried = hub
+                .record_arrivals(&inputs, &[], &held)
+                .await
+                .expect("재시도");
+            assert_eq!(seen(&retried), vec![Seen::Recorded]);
+            assert_eq!(
+                dispatched.0.read().expect("잠금").as_slice(),
+                &[Notification::UrgentDisclosure]
+            );
+            let settled = hub
+                .record_arrivals(&inputs, &[], &held)
+                .await
+                .expect("빈 회차");
+            assert_eq!(seen(&settled), Vec::new());
+        });
+    }
+
+    #[test]
     fn news_bursts_follow_the_saved_hourly_count_across_rounds() {
         tauri::async_runtime::block_on(async {
             let opened = opened("news").await;

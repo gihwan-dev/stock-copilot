@@ -33,9 +33,12 @@ impl ArrivalLog {
     }
 }
 
+const PENDING_ARRIVALS: usize = 500;
+
 #[derive(Debug, Default)]
 pub struct WakeTriggerHub {
     news: tokio::sync::Mutex<NewsBurstWindow>,
+    pending: tokio::sync::Mutex<Vec<LinkedArrival>>,
 }
 
 pub struct TriggerInputs<'a> {
@@ -64,9 +67,27 @@ impl WakeTriggerHub {
         arrivals: &[LinkedArrival],
         held: &BTreeSet<InstrumentId>,
     ) -> Result<Vec<WakeTriggerOutcome>, SystemPortError> {
-        if arrivals.is_empty() {
+        let mut pending = self.pending.lock().await;
+        let mut batch = pending.clone();
+        pending.clear();
+        batch.extend(arrivals.iter().cloned());
+        if batch.is_empty() {
             return Ok(Vec::new());
         }
+        let recorded = self.record_batch(inputs, &batch, held).await;
+        if recorded.is_err() {
+            let dropped = batch.len().saturating_sub(PENDING_ARRIVALS);
+            pending.extend(batch.into_iter().skip(dropped));
+        }
+        recorded
+    }
+
+    async fn record_batch(
+        &self,
+        inputs: &TriggerInputs<'_>,
+        arrivals: &[LinkedArrival],
+        held: &BTreeSet<InstrumentId>,
+    ) -> Result<Vec<WakeTriggerOutcome>, SystemPortError> {
         let now = inputs.clock.now();
         let recent = self.news.lock().await.observe(arrivals, now);
         let repository = inputs.repositories.wake_triggers(inputs.clock);
@@ -140,7 +161,7 @@ pub async fn record_app_arrivals<R: Runtime, P: PortTypes>(
         clock: ports.clock.as_ref(),
         events: &ports.events,
     };
-    let _outcomes = hub.record_arrivals(&inputs, arrivals, &held).await;
+    report(&hub.record_arrivals(&inputs, arrivals, &held).await);
 }
 
 pub async fn record_app_price_moves<R: Runtime, P: PortTypes>(app: &AppHandle<R>) {
@@ -172,7 +193,15 @@ pub async fn record_app_price_moves<R: Runtime, P: PortTypes>(app: &AppHandle<R>
         clock: ports.clock.as_ref(),
         events: &ports.events,
     };
-    let _outcomes = record_price_moves(&inputs, &moves).await;
+    report(&record_price_moves(&inputs, &moves).await);
+}
+
+fn report(recorded: &Result<Vec<WakeTriggerOutcome>, SystemPortError>) {
+    if let Err(error) = recorded {
+        crate::diagnostics_log::record(&application::DiagnosticEvent::WakeTriggerFailed(
+            error.failure(),
+        ));
+    }
 }
 
 #[derive(Debug, Clone)]
