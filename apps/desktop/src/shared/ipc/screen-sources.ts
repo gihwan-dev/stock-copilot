@@ -75,21 +75,13 @@ export type CurrencyValue = {
   readonly profit?: UnrealizedPnl | undefined;
 };
 
-type ExchangeRateNote = {
-  readonly kind: "mid-rate";
-  readonly at: Timestamp;
-};
-
-type DataConnection = "live" | "stored";
-
-type TotalCoverage = "complete" | "partial";
-
 export type PortfolioView = {
   readonly recordedAt: Timestamp;
-  readonly connection: DataConnection;
+  readonly connection: "live" | "stored";
   readonly totalApproximate: Money;
-  readonly totalCoverage?: TotalCoverage | undefined;
-  readonly exchangeRate: ExchangeRateNote | undefined;
+  readonly totalCoverage?: "complete" | "partial" | undefined;
+  readonly exchangeRate:
+    { readonly kind: "mid-rate"; readonly at: Timestamp } | undefined;
   readonly usdConversion?:
     | {
         readonly krwPerUsd: Money;
