@@ -136,8 +136,24 @@ fn overview_reads_indices_bonds_fx_and_etf_proxies_and_skips_failed_parts() {
         MarketIndicatorQuote::from_response(code("KR_BOND_10Y"), &number("3.105"), None, now())
             .expect("bond"),
     ]));
+    fixture
+        .market
+        .script_indicator_candles()
+        .push(Err(server_error(ReadEndpoint::IndicatorCandles)));
+    fixture
+        .market
+        .script_indicator_candles()
+        .push(Err(server_error(ReadEndpoint::IndicatorCandles)));
     fixture.market.script_fx_rate().push(Ok(usd_krw()));
+    fixture
+        .market
+        .script_fx_rate()
+        .push(Err(server_error(ReadEndpoint::FxRate)));
     fixture.broker.script_quotes().push(Ok(vec![spy_quote()]));
+    fixture
+        .broker
+        .script_candles()
+        .push(Err(server_error(ReadEndpoint::Candles)));
     fixture
         .market
         .script_calendar()
@@ -409,6 +425,7 @@ fn investor_flow_values_net_shares_at_the_days_close() {
         .script_stock_investor_flow()
         .push(Ok(vec![flow]));
     fixture.broker.script_candles().push(Ok(candles));
+    fixture.market.script_short_selling().push(Ok(Vec::new()));
     let view = run(fixture
         .tools
         .investor_flow(&symbol("000660"), KnownMarket::Kr))
@@ -456,6 +473,10 @@ fn investor_flow_keeps_rows_without_values_when_closes_fail() {
         .broker
         .script_candles()
         .push(Err(server_error(ReadEndpoint::Candles)));
+    fixture
+        .market
+        .script_short_selling()
+        .push(Err(server_error(ReadEndpoint::ShortSelling)));
     let view = run(fixture
         .tools
         .investor_flow(&symbol("000660"), KnownMarket::Kr))
@@ -654,4 +675,247 @@ fn candles_tool_reports_other_adjusted_failures_without_a_raw_retry() {
         Err(MarketToolError::Unavailable)
     );
     assert_eq!(candle_adjustments(&fixture.broker).len(), 1);
+}
+
+fn indicator_candle(raw: &str, close: &str, day: Timestamp) -> domain::MarketIndicatorCandle {
+    let row = domain::IndicatorCandleRow {
+        timestamp: day,
+        open: number(close),
+        high: number(close),
+        low: number(close),
+        close: number(close),
+        volume: number("1000"),
+    };
+    domain::MarketIndicatorCandle::from_response(
+        code(raw),
+        domain::CandlePeriod::Daily,
+        &row,
+        now(),
+    )
+    .expect("indicator candle")
+}
+
+fn usd_krw_at(value: &str, at: Timestamp) -> FxRate {
+    let validity = TimeInterval::try_new(
+        at.checked_sub(domain::TimeSpan::DAY).expect("start"),
+        at.checked_add(domain::TimeSpan::DAY).expect("end"),
+    )
+    .expect("validity");
+    FxRate::parse(
+        &number(value),
+        FxPair::UsdKrw,
+        FxRateKind::Mid,
+        validity,
+        FxSource::TossOpenApi,
+    )
+    .expect("fx")
+}
+
+fn usd_candle(close: &str, day: Timestamp) -> domain::Candle {
+    let price = Price::parse(&number(close), Currency::Usd).expect("price");
+    let volume = domain::Quantity::parse(&number("100")).expect("volume");
+    let values = domain::Ohlcv::try_new(price, price, price, price, volume).expect("values");
+    domain::Candle::try_new(
+        domain::InstrumentId::try_new("US:SPY").expect("instrument"),
+        domain::CandleTime::try_new(day, domain::CandlePeriod::Daily).expect("time"),
+        domain::PriceAdjustment::Raw,
+        values,
+        domain::CandleObservation::new(now(), domain::CandleStatus::Finalized),
+    )
+    .expect("candle")
+}
+
+fn script_overview_with_previous(fixture: &Fixture, prev_day: Timestamp) {
+    fixture.market.script_indicator_quotes().push(Ok(vec![
+        MarketIndicatorQuote::from_response(code("KOSPI"), &number("2550"), Some(now()), now())
+            .expect("kospi"),
+        MarketIndicatorQuote::from_response(
+            code("KR_BOND_10Y"),
+            &number("3.30"),
+            Some(now()),
+            now(),
+        )
+        .expect("bond"),
+    ]));
+    fixture
+        .market
+        .script_indicator_candles()
+        .push(Ok(vec![indicator_candle("KOSPI", "2500", prev_day)]));
+    fixture
+        .market
+        .script_indicator_candles()
+        .push(Ok(vec![indicator_candle("KR_BOND_10Y", "3.00", prev_day)]));
+    fixture
+        .market
+        .script_fx_rate()
+        .push(Ok(usd_krw_at("1400", now())));
+    fixture
+        .market
+        .script_fx_rate()
+        .push(Ok(usd_krw_at("1360", prev_day)));
+    let spy = QuoteObservation {
+        instrument: crate::broker_link::tool_instrument(&symbol("SPY"), KnownMarket::Us)
+            .expect("spy"),
+        result: Ok(Quote::try_new(
+            symbol("SPY"),
+            Currency::Usd,
+            Some(Price::parse(&number("612"), Currency::Usd).expect("price")),
+            Some(now()),
+            now(),
+        )
+        .expect("quote")),
+    };
+    fixture.broker.script_quotes().push(Ok(vec![spy]));
+    fixture.broker.script_candles().push(Ok(vec![
+        usd_candle("600", prev_day),
+        usd_candle("612", now()),
+    ]));
+    for _market in 0_u8..2_u8 {
+        fixture
+            .market
+            .script_calendar()
+            .push(Err(server_error(ReadEndpoint::Calendar)));
+    }
+}
+
+#[test]
+fn overview_computes_change_rates_for_indicators_fx_and_etf_proxies() {
+    let fixture = fixture();
+    let prev_day = testkit_ports::estimate_fixtures::sample_day(10).expect("prev");
+    script_overview_with_previous(&fixture, prev_day);
+    let view = run(fixture.tools.market_overview())
+        .expect("overview")
+        .expect("view");
+    let rates: Vec<_> = view
+        .lines
+        .iter()
+        .map(|line| (line.item, line.change_rate))
+        .collect();
+    let expected_fx = ratio("1400").relative_change_from(ratio("1360"));
+    assert_eq!(
+        rates,
+        vec![
+            (OverviewItem::Kospi, Some(ratio("0.02"))),
+            (OverviewItem::KrBond10Y, Some(ratio("0.1"))),
+            (OverviewItem::UsdKrw, expected_fx),
+            (OverviewItem::Sp500, Some(ratio("0.02"))),
+        ]
+    );
+}
+
+#[test]
+fn investor_flow_populates_short_selling_ratio_and_handles_missing_denominator() {
+    let fixture = fixture();
+    let candles = testkit_ports::estimate_fixtures::sample_daily_candles(10).expect("candles");
+    let prev = candles[8].clone();
+    let last = candles[9].clone();
+    let make_flow = |day: domain::CalendarDate| {
+        InvestorFlow::from_stock_response(
+            symbol("000660"),
+            StockFlowRecordInput {
+                date: day,
+                updated: now(),
+                rows: vec![StockFlowRow {
+                    investor: code("foreigner"),
+                    buy: number("30"),
+                    sell: number("10"),
+                    reported_net: number("20"),
+                }],
+                collected: now(),
+            },
+        )
+        .expect("flow")
+    };
+    let short_with_ratio = domain::ShortSelling::from_response(
+        domain::SupplyContext::from_response(symbol("000660"), last.time().date(), now(), now())
+            .expect("context"),
+        domain::SupplyShares::parse(&number("100")).expect("shares"),
+        domain::SupplyKrw::parse(&number("10200")).expect("krw"),
+        domain::SupplyRatio::Reported(domain::SupplyRate::parse(&number("0.04")).expect("vr")),
+        domain::SupplyRatio::Reported(domain::SupplyRate::parse(&number("0.0318")).expect("ar")),
+    );
+    let short_missing_denom = domain::ShortSelling::from_response(
+        domain::SupplyContext::from_response(symbol("000660"), prev.time().date(), now(), now())
+            .expect("context"),
+        domain::SupplyShares::parse(&number("0")).expect("shares"),
+        domain::SupplyKrw::parse(&number("0")).expect("krw"),
+        domain::SupplyRatio::MissingDenominator,
+        domain::SupplyRatio::MissingDenominator,
+    );
+    fixture.market.script_stock_investor_flow().push(Ok(vec![
+        make_flow(last.time().date()),
+        make_flow(prev.time().date()),
+    ]));
+    fixture.broker.script_candles().push(Ok(candles));
+    fixture
+        .market
+        .script_short_selling()
+        .push(Ok(vec![short_with_ratio, short_missing_denom]));
+    let view = run(fixture
+        .tools
+        .investor_flow(&symbol("000660"), KnownMarket::Kr))
+    .expect("flow")
+    .expect("view");
+    assert_eq!(view.lines.len(), 2);
+    assert_eq!(view.lines[0].short_selling_ratio, Some(ratio("0.0318")));
+    assert_eq!(view.lines[1].short_selling_ratio, None);
+}
+
+#[test]
+fn quote_computes_change_rate_from_previous_finalized_candle() {
+    let fixture = fixture();
+    let candles = testkit_ports::estimate_fixtures::sample_daily_candles(10).expect("candles");
+    let prev_close = candles.last().expect("last").values().close();
+    let quote_price = Price::parse(&number("112.2"), Currency::Krw).expect("price");
+    let ticker = symbol("000660");
+    let instrument = crate::broker_link::tool_instrument(&ticker, KnownMarket::Kr).expect("kr");
+    fixture
+        .broker
+        .script_quotes()
+        .push(Ok(vec![QuoteObservation {
+            instrument,
+            result: Ok(Quote::try_new(
+                ticker.clone(),
+                Currency::Krw,
+                Some(quote_price),
+                Some(now()),
+                now(),
+            )
+            .expect("quote")),
+        }]));
+    fixture.broker.script_candles().push(Ok(candles));
+    let view = run(fixture.tools.quote(&ticker, KnownMarket::Kr))
+        .expect("quote")
+        .expect("view");
+    assert_eq!(
+        view.change_rate,
+        Ratio::of_amount(quote_price.as_money().amount())
+            .relative_change_from(Ratio::of_amount(prev_close.as_money().amount()))
+    );
+    assert_eq!(view.change_rate, Some(ratio("0.1")));
+}
+
+#[test]
+fn investor_net_buy_rankings_keep_change_rate_none_without_upstream_source() {
+    let fixture = fixture();
+    let rankings = InvestorTradingRankings::from_response(
+        group(vec![("000660", "900")]),
+        group(vec![("005930", "700")]),
+        group(Vec::new()),
+        RankingLimit::try_new(100).expect("limit"),
+        now(),
+    )
+    .expect("investor rankings");
+    fixture
+        .market
+        .script_investor_trading_rankings()
+        .push(Ok(rankings));
+    let view = run(fixture
+        .tools
+        .rankings(RankingToolKind::ForeignNetBuy, KnownMarket::Kr))
+    .expect("rankings")
+    .expect("view");
+    assert_eq!(view.lines.len(), 1);
+    assert_eq!(view.lines[0].change_rate, None);
+    assert_eq!(view.lines[0].price, None);
 }

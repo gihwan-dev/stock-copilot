@@ -228,6 +228,40 @@
       "name": "capability_check::webview_api_tests::removing_any_allowed_file_breaks_some_case",
       "triggers": ["@rust", "harness/capability-check/"],
       "reason": "허용 파일을 하나씩 빼며 모든 사례를 다시 검사한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "proposal_boundary_tests::proposal_repository_never_accepts_or_returns_validated_proposals",
+      "triggers": [
+        ".cargo/",
+        ".config/nextest.toml",
+        "Cargo.lock",
+        "Cargo.toml",
+        "rust-toolchain.toml",
+        "crates/domain/",
+        "crates/application/",
+        "crates/testkit/",
+        "crates/adapters/store-sqlite/src/proposal_boundary_tests.rs",
+        "crates/adapters/store-sqlite/src/tests.rs",
+        "crates/adapters/store-sqlite/tests/proposal-boundaries/"
+      ],
+      "reason": "임시 대상 폴더에서 domain·application을 처음부터 6회 cargo check 해 제안 경계 컴파일 거부를 검증한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
+      "triggers": [
+        ".cargo/",
+        ".config/nextest.toml",
+        "Cargo.lock",
+        "Cargo.toml",
+        "rust-toolchain.toml",
+        "crates/domain/",
+        "crates/application/",
+        "crates/testkit/",
+        "crates/adapters/store-sqlite/"
+      ],
+      "reason": "임시 대상 폴더에서 store-sqlite·SQLCipher를 처음부터 2회 cargo check 해 신호 저장소 경계 컴파일 거부를 검증한다"
     }
   ]
 }

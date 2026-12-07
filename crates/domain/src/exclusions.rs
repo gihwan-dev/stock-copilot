@@ -36,10 +36,18 @@ pub enum ExcludedSecurityType {
     StockWarrants,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NonCommonShareExclusion {
+    #[default]
+    Include,
+    Exclude,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Exclusions {
     sectors: Vec<SectorId>,
     security_types: Vec<ExcludedSecurityType>,
+    non_common_shares: NonCommonShareExclusion,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +82,19 @@ impl Exclusions {
         }
     }
 
+    #[must_use]
+    pub const fn common_share_decision(&self, share: crate::CommonShare) -> ExclusionDecision {
+        match (self.non_common_shares, share) {
+            (NonCommonShareExclusion::Exclude, crate::CommonShare::Other) => {
+                ExclusionDecision::Excluded
+            }
+            (NonCommonShareExclusion::Include, _)
+            | (NonCommonShareExclusion::Exclude, crate::CommonShare::Common) => {
+                ExclusionDecision::Included
+            }
+        }
+    }
+
     pub fn try_new(
         sectors: Vec<SectorId>,
         security_types: Vec<ExcludedSecurityType>,
@@ -96,7 +117,19 @@ impl Exclusions {
         Ok(Self {
             sectors,
             security_types,
+            non_common_shares: NonCommonShareExclusion::Include,
         })
+    }
+
+    #[must_use]
+    pub const fn with_non_common_shares(mut self, setting: NonCommonShareExclusion) -> Self {
+        self.non_common_shares = setting;
+        self
+    }
+
+    #[must_use]
+    pub const fn non_common_shares(&self) -> NonCommonShareExclusion {
+        self.non_common_shares
     }
 
     #[must_use]

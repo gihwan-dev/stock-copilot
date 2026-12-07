@@ -130,10 +130,14 @@ pub enum ProposalLifetimeError {
 }
 impl Default for ProposalLifetime {
     fn default() -> Self {
-        Self(SpanSeconds::new(600))
+        Self::default_lifetime()
     }
 }
 impl ProposalLifetime {
+    #[must_use]
+    pub const fn default_lifetime() -> Self {
+        Self(SpanSeconds::new(600))
+    }
     pub fn try_new(value: SpanSeconds) -> Result<Self, ProposalLifetimeError> {
         if !(1..=600).contains(value.as_u64()) {
             return Err(ProposalLifetimeError::OutOfRange);

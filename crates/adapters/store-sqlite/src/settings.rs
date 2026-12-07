@@ -4,11 +4,11 @@ use crate::estimates::codec::{
 use crate::signals::context_codec::{
     put_hours_permission, put_investor_profile, take_hours_permission, take_investor_profile,
 };
-use crate::{Database, sql::settings as sql};
+use crate::{Database, sql::order_rate as rate_sql, sql::settings as sql};
 use application::{SettingsRepository, SystemPortError, WriteCompleted};
 use domain::{
-    InvestorProfile, OrderPermission, ProfileWeight, RiskSettings, SavedMarketOrderSetting,
-    WeightCaps,
+    HourlyOrderLimit, InvestorProfile, OrderCount, OrderPermission, ProfileWeight,
+    ProposalLifetime, RiskSettings, SavedMarketOrderSetting, SpanSeconds, WeightCaps,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
@@ -145,6 +145,12 @@ fn encode_risk(settings: RiskSettings) -> String {
     );
     put_ratio(&mut out, settings.weight_caps().sector_cap().as_ratio());
     put_appetite(&mut out, settings.risk_appetite());
+    if settings.proposal_lifetime() != ProposalLifetime::default()
+        || settings.hourly_order_limit() != HourlyOrderLimit::default()
+    {
+        out.push_u64(*settings.proposal_lifetime().as_seconds().as_u64());
+        out.push_u32(*settings.hourly_order_limit().limit().as_u32());
+    }
     out.finish()
 }
 
@@ -172,8 +178,20 @@ fn decode_risk(payload: &str) -> rusqlite::Result<RiskSettings> {
     )
     .map_err(invalid)?;
     let appetite = take_appetite(&mut input)?;
+    let lifetime = if input.is_finished() {
+        ProposalLifetime::default()
+    } else {
+        ProposalLifetime::try_new(SpanSeconds::new(input.next_u64()?)).map_err(invalid)?
+    };
+    let hourly_limit = if input.is_finished() {
+        HourlyOrderLimit::default()
+    } else {
+        HourlyOrderLimit::try_new(OrderCount::new(input.next_u32()?)).map_err(invalid)?
+    };
     input.finish()?;
-    Ok(RiskSettings::new(orders, market, hours, caps, appetite))
+    Ok(RiskSettings::new(orders, market, hours, caps, appetite)
+        .with_proposal_lifetime(lifetime)
+        .with_hourly_order_limit(hourly_limit))
 }
 
 fn stored_profile(connection: &Connection) -> rusqlite::Result<Option<InvestorProfile>> {
@@ -182,10 +200,27 @@ fn stored_profile(connection: &Connection) -> rusqlite::Result<Option<InvestorPr
         .transpose()
 }
 
-fn stored_risk(connection: &Connection) -> rusqlite::Result<Option<RiskSettings>> {
-    read_current(connection, RISK)?
-        .map(|payload| decode_risk(&payload))
+fn stored_hourly_limit(connection: &Connection) -> rusqlite::Result<Option<HourlyOrderLimit>> {
+    connection
+        .query_row(rate_sql::LIMIT, [], |row| row.get::<_, i64>(0))
+        .optional()?
+        .map(|raw| {
+            let count = u32::try_from(raw).map_err(invalid)?;
+            HourlyOrderLimit::try_new(OrderCount::new(count)).map_err(invalid)
+        })
         .transpose()
+}
+
+fn stored_risk(connection: &Connection) -> rusqlite::Result<Option<RiskSettings>> {
+    let Some(payload) = read_current(connection, RISK)? else {
+        return Ok(None);
+    };
+    let decoded = decode_risk(&payload)?;
+    let synced = match stored_hourly_limit(connection)? {
+        Some(limit) => decoded.with_hourly_order_limit(limit),
+        None => decoded,
+    };
+    Ok(Some(synced))
 }
 
 fn risk_with_profile(previous: Option<RiskSettings>, profile: &InvestorProfile) -> RiskSettings {
@@ -199,6 +234,12 @@ fn risk_with_profile(previous: Option<RiskSettings>, profile: &InvestorProfile) 
         profile.weight_caps(),
         profile.risk_appetite(),
     )
+    .with_proposal_lifetime(
+        previous.map_or_else(ProposalLifetime::default, RiskSettings::proposal_lifetime),
+    )
+    .with_hourly_order_limit(
+        previous.map_or_else(HourlyOrderLimit::default, RiskSettings::hourly_order_limit),
+    )
 }
 
 fn profile_with_risk(
@@ -206,13 +247,16 @@ fn profile_with_risk(
     settings: RiskSettings,
 ) -> rusqlite::Result<InvestorProfile> {
     let fallback = InvestorProfile::default();
-    let mut saved = previous.unwrap_or(&fallback).saved_state();
+    let base = previous.unwrap_or(&fallback);
+    let mut saved = base.saved_state();
     saved.hours_permission = settings.hours();
     saved.risk_appetite = settings.risk_appetite();
     saved.instrument_cap = settings.weight_caps().instrument_cap().as_ratio();
     saved.instrument_warning = settings.weight_caps().instrument_warning().as_ratio();
     saved.sector_cap = settings.weight_caps().sector_cap().as_ratio();
-    InvestorProfile::restore_from_saved_state(saved).map_err(invalid)
+    InvestorProfile::restore_from_saved_state(saved)
+        .map(|restored| restored.with_exclusions(base.exclusions().clone()))
+        .map_err(invalid)
 }
 
 fn write_profile(
@@ -230,7 +274,18 @@ fn write_risk(
 ) -> rusqlite::Result<WriteCompleted> {
     let profile = profile_with_risk(stored_profile(transaction)?.as_ref(), settings)?;
     put(transaction, PROFILE, &encode_profile(&profile))?;
-    put(transaction, RISK, &encode_risk(settings))
+    put(transaction, RISK, &encode_risk(settings))?;
+    if settings.hourly_order_limit() != HourlyOrderLimit::default()
+        || stored_hourly_limit(transaction)?.is_some()
+    {
+        let raw = i64::from(*settings.hourly_order_limit().limit().as_u32());
+        match transaction.execute(rate_sql::UPSERT_LIMIT, [raw])? {
+            1 => Ok(WriteCompleted),
+            _ => Err(invalid(())),
+        }
+    } else {
+        Ok(WriteCompleted)
+    }
 }
 
 impl SettingsRepository for SettingsStore<'_> {

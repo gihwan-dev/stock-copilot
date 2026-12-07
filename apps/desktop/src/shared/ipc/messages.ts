@@ -1,0 +1,119 @@
+import type { Locale, UiText } from "../lib";
+
+const catalog = {
+  "runtime.claude-signed-out": {
+    ko: "Claude Code에 로그인이 필요해요." as UiText,
+  },
+  "runtime.ai-env-tools": {
+    ko: "허용된 도구 설정이 안전 기준과 달라요." as UiText,
+  },
+  "runtime.ai-env-mcp-servers": {
+    ko: "외부 연결 설정이 안전 기준과 달라요." as UiText,
+  },
+  "runtime.ai-env-plugins": {
+    ko: "외부 확장 기능이 켜져 있어요." as UiText,
+  },
+  "runtime.ai-env-skills": {
+    ko: "외부 스킬 설정이 안전 기준과 달라요." as UiText,
+  },
+  "runtime.ai-env-slash-commands": {
+    ko: "외부 명령 설정이 안전 기준과 달라요." as UiText,
+  },
+  "runtime.ai-env-permission-mode": {
+    ko: "권한 설정이 안전 기준과 달라요." as UiText,
+  },
+  "runtime.ai-env-api-key-source": {
+    ko: "인증 방식이 안전 기준과 달라요." as UiText,
+  },
+  "runtime.ai-env-cli-version": {
+    ko: "AI 실행 프로그램 업데이트가 필요해요." as UiText,
+  },
+  "check.toss-connection": { ko: "토스증권 연결" as UiText },
+  "check.claude-install": { ko: "AI 실행 프로그램" as UiText },
+  "check.claude-login": { ko: "AI 로그인" as UiText },
+  "check.ai-environment": { ko: "AI 실행 환경" as UiText },
+  "check.ai-limit": { ko: "AI 사용 한도" as UiText },
+  "check.web-model": { ko: "Gemini 모델" as UiText },
+  "check.order-prerequisite": { ko: "주문 사전 요건" as UiText },
+  "detail.healthy": { ko: "정상이에요." as UiText },
+  "detail.toss-key-invalid": { ko: "토스 키가 맞지 않아요." as UiText },
+  "detail.toss-key-permission": {
+    ko: "토스 키의 권한을 확인해 주세요." as UiText,
+  },
+  "detail.toss-account-missing": {
+    ko: "토스에서 계좌 상태를 확인해 주세요." as UiText,
+  },
+  "detail.ip-not-allowed": {
+    ko: "이 컴퓨터의 IP가 허용 목록에 없어요." as UiText,
+  },
+  "detail.toss-key-shared": {
+    ko: "같은 토스 키를 다른 프로그램에서 쓰고 있어요." as UiText,
+  },
+  "detail.toss-needs-keys": {
+    ko: "아직 토스 키가 입력되지 않았어요." as UiText,
+  },
+  "detail.claude-missing": { ko: "Claude Code를 찾지 못했어요." as UiText },
+  "detail.claude-signed-out": {
+    ko: "Claude Code에 로그인해 주세요." as UiText,
+  },
+  "detail.ai-env-tools": {
+    ko: "허용되지 않은 도구 설정이 감지됐어요." as UiText,
+  },
+  "detail.ai-env-mcp-servers": {
+    ko: "허용되지 않은 연결 설정이 감지됐어요." as UiText,
+  },
+  "detail.ai-env-plugins": { ko: "외부 확장 기능이 감지됐어요." as UiText },
+  "detail.ai-env-skills": { ko: "외부 스킬 설정이 감지됐어요." as UiText },
+  "detail.ai-env-slash-commands": {
+    ko: "외부 명령 설정이 감지됐어요." as UiText,
+  },
+  "detail.ai-env-permission-mode": {
+    ko: "권한 모드가 안전 기준과 달라요." as UiText,
+  },
+  "detail.ai-env-api-key-source": {
+    ko: "인증 방식이 안전 기준과 달라요." as UiText,
+  },
+  "detail.ai-env-cli-version": {
+    ko: "실행 프로그램 버전 업데이트가 필요해요." as UiText,
+  },
+  "detail.ai-limit-waiting": {
+    ko: "구독 한도에 닿아 잠시 기다리고 있어요." as UiText,
+  },
+  "detail.web-model-blocked": {
+    ko: "실행 환경 기준에 맞지 않아 이 모델 작업을 멈췄어요." as UiText,
+  },
+  "detail.web-model-retrying": {
+    ko: "실행 환경을 확인하지 못해 다음 시도에 다시 살펴볼게요." as UiText,
+  },
+  "detail.order-risk-notice": {
+    ko: "토스증권 앱에서 위험 안내 확인이 필요해요." as UiText,
+  },
+  "detail.order-exchange-setting": {
+    ko: "토스증권 앱에서 거래소 설정이 필요해요." as UiText,
+  },
+  "detail.order-dollar-shortage": {
+    ko: "달러가 부족해 환전이 필요해요." as UiText,
+  },
+  "task.chat": { ko: "채팅" as UiText },
+  "task.morning-briefing": { ko: "아침 브리핑" as UiText },
+  "task.intraday-monitoring": { ko: "장중 감시" as UiText },
+  "task.closing-review": { ko: "장 마감 리뷰" as UiText },
+  "task.us-market-check": { ko: "미국장 전 점검" as UiText },
+  "task.estimate": { ko: "종목별 확률 추정" as UiText },
+  "task.deep-research": { ko: "심층 연구" as UiText },
+  "task.candidate-discovery": { ko: "후보 종목 탐색" as UiText },
+  "task.weekly-review": { ko: "주간 점검" as UiText },
+  "task.news-classification": { ko: "뉴스 분류" as UiText },
+  "task.news-summary": { ko: "뉴스 요약" as UiText },
+  "task.web-collection": { ko: "웹 정보 수집" as UiText },
+  "task.thesis-review": { ko: "논거 노트 점검" as UiText },
+  "task.claim-verification": { ko: "근거 검증" as UiText },
+  "task.paired-comparison": { ko: "종목 비교" as UiText },
+} as const;
+
+export type StatusIpcMessageKey = keyof typeof catalog;
+
+export const statusIpcText = (
+  key: StatusIpcMessageKey,
+  locale: Locale,
+): UiText => catalog[key][locale];

@@ -1084,6 +1084,14 @@ fn risk_with_profile(previous: Option<RiskSettings>, profile: &InvestorProfile) 
         profile.weight_caps(),
         profile.risk_appetite(),
     )
+    .with_proposal_lifetime(previous.map_or_else(
+        domain::ProposalLifetime::default,
+        RiskSettings::proposal_lifetime,
+    ))
+    .with_hourly_order_limit(previous.map_or_else(
+        domain::HourlyOrderLimit::default,
+        RiskSettings::hourly_order_limit,
+    ))
 }
 fn profile_after_risk_write(
     previous: Option<&InvestorProfile>,
@@ -1104,12 +1112,14 @@ fn profile_with_risk(
     saved.instrument_cap = settings.weight_caps().instrument_cap().as_ratio();
     saved.instrument_warning = settings.weight_caps().instrument_warning().as_ratio();
     saved.sector_cap = settings.weight_caps().sector_cap().as_ratio();
-    InvestorProfile::restore_from_saved_state(saved).map_err(|_error| {
-        SystemPortError::new(
-            application::SystemPort::Repository,
-            application::SystemFailure::InvalidData,
-        )
-    })
+    InvestorProfile::restore_from_saved_state(saved)
+        .map(|restored| restored.with_exclusions(profile.exclusions().clone()))
+        .map_err(|_error| {
+            SystemPortError::new(
+                application::SystemPort::Repository,
+                application::SystemFailure::InvalidData,
+            )
+        })
 }
 #[derive(Debug, Default)]
 struct SettingsRepositoryState {

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   emptyFreeText,
+  parseChartDecimal,
   parseEntityId,
   parseFreeText,
   parseTimestamp,
@@ -10,50 +11,26 @@ import {
   type Timestamp,
   type UiText,
 } from "../lib";
+import { statusIpcText } from "./messages";
 import { settleWithSchema, type IpcFailure, type WireOutcome } from "./schema";
-import type { SelfCheckView, StatusView } from "./screen-sources";
-
-const sourceKeys = {
-  "kind-disclosure": "source.kind-disclosure",
-  "dart-disclosure-api": "source.dart-disclosure-api",
-  "dart-disclosure-rss": "source.dart-disclosure-rss",
-  "dart-fundamentals": "source.dart-fundamentals",
-  "kind-corp-list": "source.kind-corp-list",
-  hankyung: "source.hankyung",
-  maekyung: "source.maekyung",
-  yonhap: "source.yonhap",
-  edaily: "source.edaily",
-  "segye-finance": "source.segye-finance",
-  "google-news": "source.google-news",
-  "web-search": "source.web-search",
-  "yahoo-finance": "source.yahoo-finance",
-  "sec-edgar": "source.sec-edgar",
-  "bank-of-korea": "source.bank-of-korea",
-  "federal-reserve": "source.federal-reserve",
-  "us-treasury": "source.us-treasury",
-  fred: "source.fred",
-} as const;
-
-const sourceCodes = [
-  "kind-disclosure",
-  "dart-disclosure-api",
-  "dart-disclosure-rss",
-  "dart-fundamentals",
-  "kind-corp-list",
-  "hankyung",
-  "maekyung",
-  "yonhap",
-  "edaily",
-  "segye-finance",
-  "google-news",
-  "web-search",
-  "yahoo-finance",
-  "sec-edgar",
-  "bank-of-korea",
-  "federal-reserve",
-  "us-treasury",
-  "fred",
-] as const;
+import type {
+  AiUsageRow,
+  CheckRecord,
+  SelfCheckView,
+  StatusView,
+} from "./screen-sources";
+import {
+  aiTaskCodes,
+  aiTaskKeys,
+  checkDetailCodes,
+  checkDetailKeys,
+  checkKindCodes,
+  checkKindKeys,
+  runtimeProblemCodes,
+  runtimeProblemKeys,
+  sourceCodes,
+  sourceKeys,
+} from "./status-codes";
 
 const asFreeText = (value: UiText): FreeText => {
   const parsed = parseFreeText(value);
@@ -67,9 +44,57 @@ const timestampSchema = z.unknown().transform((value, context) => {
   return z.NEVER;
 });
 
+const entityIdSchema = z.unknown().transform((value, context) => {
+  const parsed = parseEntityId(value);
+  if (parsed.kind === "ok") return parsed.value;
+  context.addIssue({ code: "custom", message: "entityId" });
+  return z.NEVER;
+});
+
+const chartDecimalSchema = z.unknown().transform((value, context) => {
+  const parsed = parseChartDecimal(value);
+  if (parsed.kind === "ok") return parsed.value;
+  context.addIssue({ code: "custom", message: "chartDecimal" });
+  return z.NEVER;
+});
+
 const optionalTimestamp = z
   .union([timestampSchema, z.null()])
   .transform((value): Timestamp | undefined => value ?? undefined);
+
+const checkRecordSchema = z
+  .strictObject({
+    id: entityIdSchema,
+    at: timestampSchema,
+    check: z.enum(checkKindCodes),
+    detail: z.enum(checkDetailCodes),
+  })
+  .transform((raw): CheckRecord => ({
+    id: raw.id,
+    at: raw.at,
+    check: asFreeText(statusIpcText(checkKindKeys[raw.check], "ko")),
+    detail: asFreeText(statusIpcText(checkDetailKeys[raw.detail], "ko")),
+  }));
+
+const aiUsageRowSchema = z
+  .strictObject({
+    task: z.enum(aiTaskCodes),
+    tokens: chartDecimalSchema,
+    seconds: chartDecimalSchema,
+  })
+  .transform((raw, context): AiUsageRow => {
+    const id = parseEntityId(raw.task);
+    if (id.kind !== "ok") {
+      context.addIssue({ code: "custom", message: "taskId" });
+      return z.NEVER;
+    }
+    return {
+      id: id.value,
+      task: asFreeText(statusIpcText(aiTaskKeys[raw.task], "ko")),
+      tokens: raw.tokens,
+      seconds: raw.seconds,
+    };
+  });
 
 const selfCheckSchema = z
   .strictObject({
@@ -96,6 +121,7 @@ const selfCheckSchema = z
 const statusSchema = z
   .strictObject({
     ai_runtime: z.enum(["ready", "missing"]),
+    ai_runtime_problem: z.enum(runtimeProblemCodes).optional(),
     ai_resumes_at: optionalTimestamp,
     sources: z.array(
       z.strictObject({
@@ -104,6 +130,8 @@ const statusSchema = z
       }),
     ),
     web_model: z.enum(["blocked", "retrying"]).optional(),
+    records: z.array(checkRecordSchema).optional(),
+    ai_usage: z.array(aiUsageRowSchema).optional(),
   })
   .transform((raw, context): StatusView => {
     const sources = raw.sources.map((row) => {
@@ -121,21 +149,25 @@ const statusSchema = z
       context.addIssue({ code: "custom", message: "source" });
       return z.NEVER;
     }
+    const unavailableReason =
+      raw.ai_runtime_problem === undefined
+        ? text("status.claudeMissing", "ko")
+        : statusIpcText(runtimeProblemKeys[raw.ai_runtime_problem], "ko");
     return {
-      records: [],
+      records: raw.records ?? [],
       aiRuntime:
         raw.ai_runtime === "ready"
           ? { kind: "ready" }
           : {
               kind: "unavailable",
-              reason: asFreeText(text("status.claudeMissing", "ko")),
+              reason: asFreeText(unavailableReason),
             },
       aiLimit:
         raw.ai_resumes_at === undefined
           ? { kind: "available" }
           : { kind: "waiting", resumesAt: raw.ai_resumes_at },
       sources: kept,
-      aiUsage: [],
+      aiUsage: raw.ai_usage ?? [],
       ...(raw.web_model === undefined
         ? {}
         : { webModel: { kind: raw.web_model } }),

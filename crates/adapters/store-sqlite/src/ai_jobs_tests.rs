@@ -260,3 +260,34 @@ fn prompt_reference_round_trips_and_hash_comes_from_the_text() {
     assert_eq!(found, with_prompt);
     rt.block_on(db.close()).expect("close");
 }
+
+#[test]
+fn sqlite_repositories_delegates_ai_job_record_store_roundtrip() {
+    let fixture = Fixture::new();
+    let path = DatabasePath::new(fixture.path());
+    let rt = runtime();
+    let db = Database::open(&path, &key(), &clock()).expect("open");
+    let shared = crate::SharedDatabase::new();
+    let _previous = rt.block_on(shared.install(db));
+    let repos = crate::SqliteRepositories::new(shared.clone());
+    let item = record(
+        "job-repo-1",
+        RunPurpose::Chat,
+        AiJobOutcome::Completed,
+        at(250, 0),
+    );
+    assert_eq!(
+        rt.block_on(repos.store_finished(&item)).expect("store"),
+        AiJobRecordWrite::Stored
+    );
+    assert_eq!(
+        rt.block_on(repos.finished(item.job())).expect("find"),
+        Some(item.clone())
+    );
+    assert_eq!(
+        rt.block_on(repos.finished_between(at(200, 0), at(300, 0)))
+            .expect("list"),
+        vec![item]
+    );
+    let _closed = rt.block_on(shared.close()).expect("close");
+}
