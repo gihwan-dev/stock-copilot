@@ -420,7 +420,7 @@ check-lite: check-node check-pnpm
     pnpm -C apps/desktop exec eslint --max-warnings 0 src
     pnpm -C apps/desktop exec vite build
     node harness/vitest-check/check.mjs
-    node --test 'apps/desktop/tests/*.test.mjs'
+    node harness/ci/node-test.mjs 'apps/desktop/tests/*.test.mjs'
     cargo fmt --all --check
     "{{just_executable()}}" clippy Cargo.toml
     "{{just_executable()}}" arch-check
