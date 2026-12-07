@@ -61,16 +61,20 @@ pub enum AiModelChoice {
     GptSol,
     GptLuna,
     GeminiNeon,
+    GeminiCarbon,
+    GeminiHydrogen,
 }
 
 impl AiModelChoice {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Opus,
         Self::Sonnet,
         Self::Haiku,
         Self::GptSol,
         Self::GptLuna,
         Self::GeminiNeon,
+        Self::GeminiCarbon,
+        Self::GeminiHydrogen,
     ];
 
     #[must_use]
@@ -78,23 +82,24 @@ impl AiModelChoice {
         match self {
             Self::Opus | Self::Sonnet | Self::Haiku => AiProviderKind::Claude,
             Self::GptSol | Self::GptLuna => AiProviderKind::Codex,
-            Self::GeminiNeon => AiProviderKind::Antigravity,
+            Self::GeminiNeon | Self::GeminiCarbon | Self::GeminiHydrogen => {
+                AiProviderKind::Antigravity
+            }
         }
     }
 
     #[must_use]
     pub const fn fit_for(self, task: AiTask) -> TaskModelFit {
         match (self.provider(), task) {
-            (AiProviderKind::Claude | AiProviderKind::Codex, _)
-            | (AiProviderKind::Antigravity, AiTask::Collection) => TaskModelFit::Allowed,
             (
-                AiProviderKind::Antigravity,
+                AiProviderKind::Claude | AiProviderKind::Codex | AiProviderKind::Antigravity,
                 AiTask::Chat
                 | AiTask::Estimate
                 | AiTask::DeepResearch
                 | AiTask::Briefing
-                | AiTask::NewsSummary,
-            ) => TaskModelFit::Refused,
+                | AiTask::NewsSummary
+                | AiTask::Collection,
+            ) => TaskModelFit::Allowed,
         }
     }
 }

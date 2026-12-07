@@ -80,27 +80,16 @@ fn only_tasks_the_user_chose_override_runs_and_purposes_map_to_tasks() {
 
 #[test]
 fn antigravity_models_fit_only_the_collection_task() {
+    assert_eq!(AiModelChoice::ALL.len(), 8_usize);
+    for model in [
+        AiModelChoice::GeminiNeon,
+        AiModelChoice::GeminiCarbon,
+        AiModelChoice::GeminiHydrogen,
+    ] {
+        assert_eq!(model.provider(), super::AiProviderKind::Antigravity);
+    }
     for task in AiTask::ALL {
-        let expected = match task {
-            AiTask::Collection => super::TaskModelFit::Allowed,
-            AiTask::Chat
-            | AiTask::Estimate
-            | AiTask::DeepResearch
-            | AiTask::Briefing
-            | AiTask::NewsSummary => super::TaskModelFit::Refused,
-        };
-        assert_eq!(
-            AiModelChoice::GeminiNeon.fit_for(task),
-            expected,
-            "{task:?}"
-        );
-        for model in [
-            AiModelChoice::Opus,
-            AiModelChoice::Sonnet,
-            AiModelChoice::Haiku,
-            AiModelChoice::GptSol,
-            AiModelChoice::GptLuna,
-        ] {
+        for model in AiModelChoice::ALL {
             assert_eq!(
                 model.fit_for(task),
                 super::TaskModelFit::Allowed,
@@ -120,12 +109,12 @@ fn a_stored_choice_the_task_refuses_is_read_back_as_the_task_default_keeping_its
         },
         AiTaskPreference {
             task: AiTask::Briefing,
-            model: AiModelChoice::GeminiNeon,
+            model: AiModelChoice::GeminiCarbon,
             effort: AiEffortChoice::Low,
         },
         AiTaskPreference {
             task: AiTask::Collection,
-            model: AiModelChoice::GeminiNeon,
+            model: AiModelChoice::GeminiHydrogen,
             effort: AiEffortChoice::Low,
         },
         AiTaskPreference {
@@ -135,21 +124,11 @@ fn a_stored_choice_the_task_refuses_is_read_back_as_the_task_default_keeping_its
         },
     ];
     let restored = AiPreferences::restore(&stored, ScheduledBudgetPercent::Seventy, None);
-    assert_eq!(
-        restored.chosen(AiTask::Chat),
-        Some(AiTaskPreference {
-            task: AiTask::Chat,
-            model: AiModelChoice::Opus,
-            effort: AiEffortChoice::Max,
-        })
-    );
+    assert_eq!(restored.stored_choices(), super::StoredChoices::Kept);
+    assert_eq!(restored.chosen(AiTask::Chat), stored.first().copied());
     assert_eq!(
         restored.chosen(AiTask::Briefing),
-        Some(AiTaskPreference {
-            task: AiTask::Briefing,
-            model: AiModelChoice::Sonnet,
-            effort: AiEffortChoice::Low,
-        })
+        stored.get(1_usize).copied()
     );
     assert_eq!(
         restored.chosen(AiTask::Collection),
@@ -171,13 +150,19 @@ fn a_stored_choice_the_task_refuses_is_read_back_as_the_task_default_keeping_its
 #[test]
 fn setting_a_choice_the_task_refuses_keeps_the_task_default_model() {
     let mut edited = AiPreferences::initial();
-    edited.set_task(AiTaskPreference {
-        task: AiTask::DeepResearch,
-        model: AiModelChoice::GeminiNeon,
-        effort: AiEffortChoice::Medium,
-    });
-    assert_eq!(
-        edited.chosen(AiTask::DeepResearch).map(|kept| kept.model),
-        Some(AiModelChoice::Opus)
-    );
+    for model in [
+        AiModelChoice::GeminiNeon,
+        AiModelChoice::GeminiCarbon,
+        AiModelChoice::GeminiHydrogen,
+    ] {
+        edited.set_task(AiTaskPreference {
+            task: AiTask::DeepResearch,
+            model,
+            effort: AiEffortChoice::Medium,
+        });
+        assert_eq!(
+            edited.chosen(AiTask::DeepResearch).map(|kept| kept.model),
+            Some(model)
+        );
+    }
 }

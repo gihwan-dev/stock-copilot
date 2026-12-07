@@ -1,6 +1,7 @@
 use super::{
     AntigravityConfig, AntigravityEventStream, AntigravityHostEnvironment, AntigravityProvider,
 };
+use crate::ai_runtime::BridgeLocation;
 use crate::ai_runtime::{AttachableAi, McpRunLink, ParentPidBinder};
 use application::{
     AiEvent, AiEventStream, AiProvider, AiRunId, AnalysisPrompt, ChatHistory, CollectionQuery,
@@ -8,11 +9,14 @@ use application::{
     ReasoningEffort, ResetTime, ResponseMismatch, RunInput, RunKind, RunPurpose, RunSpec,
     SecretValue,
 };
+use application::{ProcessId, ToolStatus};
 use domain::{Symbol, UntrustedText};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicU64, Ordering};
 use testkit::fake_ai_cli::{
     EnvPresence, FakeAiMode, FakeAiScenario, PreparedFakeAiCli, ReplayScenario, ReplayTurn,
@@ -312,7 +316,8 @@ fn analysis_is_refused_without_spawning() {
     );
     assert_eq!(
         run(agy.run_with_mcp(analysis_spec(), link())).map(|_stream| ()),
-        Err(UNAVAILABLE)
+        Err(UNAVAILABLE),
+        "브리지 경로가 없으면 분석 실행을 띄우지 않는다"
     );
     assert_eq!(
         run(agy.resume_with_mcp(
@@ -322,19 +327,12 @@ fn analysis_is_refused_without_spawning() {
             link()
         ))
         .map(|_stream| ()),
-        Err(UNAVAILABLE)
+        Err(UNAVAILABLE),
+        "브리지 경로가 없으면 이어 하기를 띄우지 않는다"
     );
     assert_eq!(
         run(agy.run_with_mcp(collection_spec("agy-attached"), link())).map(|_stream| ()),
         Err(UNAVAILABLE)
-    );
-    assert_eq!(
-        run(agy.verify_isolation(RunKind::Analysis)),
-        Ok(IsolationCheck::Rejected(IsolationFailure::Tools))
-    );
-    assert_eq!(
-        run(agy.verify_with_mcp(link())),
-        Ok(IsolationCheck::Rejected(IsolationFailure::Tools))
     );
     assert_eq!(prepared.read_invocations().expect("none").len(), 0_usize);
     assert_eq!(work_entries(dir.path()), 0_usize);
@@ -500,9 +498,26 @@ fn collection_probe_reads_init_without_sending_a_prompt() {
 #[test]
 fn missing_api_key_spawns_nothing() {
     let dir = TempDirGuard::new("nokey");
-    let prepared = prepare(dir.path(), "request-review", Vec::new());
+    let key_file = dir.path().join("key.txt");
+    let output = lines_file(
+        dir.path(),
+        "ok.jsonl",
+        &[
+            init_line("request-review"),
+            result_line("SUCCESS", "로그인 실행"),
+        ],
+    );
+    let cli = script(
+        dir.path(),
+        "logged-in-agy",
+        &format!(
+            "/bin/echo \"${{GEMINI_API_KEY:-none}}\" > '{}'\n/bin/cat '{}'",
+            key_file.display(),
+            output.display()
+        ),
+    );
     let agy = AntigravityProvider::new(AntigravityConfig::new(
-        prepared.executable_path().to_path_buf(),
+        cli,
         dir.path().join("work"),
         AntigravityHostEnvironment::new(
             String::from("/tmp/fake-home"),
@@ -512,16 +527,26 @@ fn missing_api_key_spawns_nothing() {
         SecretValue::new(b"  ".to_vec()),
         ModelName::try_new("gemini-4-neon").expect("model"),
     ));
+    let mut stream = run(agy.run(collection_spec("agy-nokey"))).expect("run without key");
     assert_eq!(
-        run(agy.run(collection_spec("agy-nokey"))).map(|_stream| ()),
-        Err(UNAVAILABLE)
+        drain(&mut stream),
+        (
+            vec![
+                AiEvent::IsolationChecked(IsolationCheck::Passed),
+                AiEvent::TextDelta(text("로그인 실행")),
+            ],
+            None
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(&key_file).expect("key").trim(),
+        "none",
+        "빈 API 키는 환경 변수에 넣지 않는다"
     );
     assert_eq!(
         run(agy.verify_isolation(RunKind::Collection)),
-        Ok(IsolationCheck::Rejected(IsolationFailure::ApiKeySource)),
-        "키가 없으면 다시 해도 같으므로 실행 실패가 아니라 거부로 답한다"
+        Ok(IsolationCheck::Passed)
     );
-    assert_eq!(prepared.read_invocations().expect("none").len(), 0_usize);
 }
 
 fn slow_cli(dir: &Path) -> PathBuf {
@@ -1013,4 +1038,695 @@ fn an_unreadable_or_stuck_version_output_is_unknown() {
         ),
         None
     );
+}
+
+fn bridge_at(path: &Path) -> BridgeLocation {
+    let location = BridgeLocation::new();
+    let _set = location.set(path.to_path_buf());
+    location
+}
+
+fn analysis_provider(executable: &Path, root: &Path, bridge: &Path) -> AntigravityProvider {
+    AntigravityProvider::new(
+        AntigravityConfig::new(
+            executable.to_path_buf(),
+            root.join("work"),
+            AntigravityHostEnvironment::new(
+                String::from("/tmp/fake-home"),
+                String::from("/usr/bin:/bin"),
+                String::from("testuser"),
+            ),
+            SecretValue::new(Vec::new()),
+            ModelName::try_new("gemini-4-neon").expect("model"),
+        )
+        .with_bridge(bridge_at(bridge))
+        .with_analysis_tools(BTreeSet::from([
+            String::from("get_portfolio"),
+            String::from("get_quote"),
+        ]))
+        .with_chat_system_prompt(String::from("# 역할\n투자 자문가")),
+    )
+}
+
+fn mcp_tool_line(step_index: i64, state: &str, server: &str, tool: &str, extra: &Value) -> String {
+    let mut info = json!({
+        "name": "call_mcp_tool",
+        "parameters": {
+            "Arguments": {"symbol": "005930"},
+            "ServerName": server,
+            "ToolName": tool,
+        },
+    });
+    if let (Some(target), Some(source)) = (info.as_object_mut(), extra.as_object()) {
+        for (key, value) in source {
+            let _prev = target.insert(key.clone(), value.clone());
+        }
+    }
+    json!({
+        "event": "step_update",
+        "step_update": {
+            "step_index": step_index,
+            "state": state,
+            "step_type": "tool",
+            "tool_name": "call_mcp_tool",
+            "tool_info": info,
+        },
+    })
+    .to_string()
+}
+
+fn delta_line(step_index: i64, delta: &str) -> String {
+    json!({
+        "event": "step_update",
+        "step_update": {
+            "step_index": step_index,
+            "state": "ACTIVE",
+            "step_type": "agent_response",
+            "text_delta": delta,
+        },
+    })
+    .to_string()
+}
+
+fn response_done_line(step_index: i64) -> String {
+    json!({
+        "event": "step_update",
+        "step_update": {
+            "step_index": step_index,
+            "state": "DONE",
+            "step_type": "agent_response",
+        },
+    })
+    .to_string()
+}
+
+fn link_recording_pid(socket: PathBuf, slot: std::sync::Arc<AtomicU32>) -> McpRunLink {
+    McpRunLink {
+        socket_path: socket,
+        token: SecretValue::new(b"run-token".to_vec()),
+        binder: ParentPidBinder::new(move |pid: Option<ProcessId>| {
+            if let Some(found) = pid {
+                slot.store(*found.as_u32(), Ordering::SeqCst);
+            }
+        }),
+    }
+}
+
+struct AnalysisCapturePaths {
+    cli: PathBuf,
+    manifest: PathBuf,
+    mcp: PathBuf,
+    rules: PathBuf,
+    meta: PathBuf,
+    settings: PathBuf,
+}
+
+fn analysis_stream_lines() -> Vec<String> {
+    vec![
+        init_line("request-review"),
+        mcp_tool_line(2_i64, "ACTIVE", "stock_stock", "get_portfolio", &json!({})),
+        mcp_tool_line(
+            2_i64,
+            "DONE",
+            "stock_stock",
+            "get_portfolio",
+            &json!({"output": "{\"cash\":1000}"}),
+        ),
+        mcp_tool_line(3_i64, "ACTIVE", "stock_stock", "get_quote", &json!({})),
+        mcp_tool_line(
+            3_i64,
+            "ERROR",
+            "stock_stock",
+            "get_quote",
+            &json!({"error": {"type": "TOOL_ERROR", "message": "quote down"}}),
+        ),
+        tool_line("search_web", "DONE"),
+        delta_line(4_i64, "안녕"),
+        delta_line(4_i64, "하세요"),
+        response_done_line(4_i64),
+        result_line("SUCCESS", "안녕하세요"),
+    ]
+}
+
+fn analysis_mcp_fixture(dir: &Path) -> AnalysisCapturePaths {
+    let manifest = dir.join("manifest.json");
+    let mcp = dir.join("mcp_config.json");
+    let rules = dir.join("rules.md");
+    let meta = dir.join("meta.txt");
+    let settings = dir.join("settings.json");
+    let output = lines_file(dir, "stream.jsonl", &analysis_stream_lines());
+    let cli = script(
+        dir,
+        "analysis-agy",
+        &format!(
+            "read -r _prompt\n\
+            /bin/cp .agents/plugins/stock/plugin.json '{}'\n\
+            /bin/cp .agents/plugins/stock/mcp_config.json '{}'\n\
+            /bin/cp .agents/rules/AGENTS.md '{}'\n\
+            printf '%s|%s\\n' \"$$\" \"${{STOCK_MCP_TOKEN:-none}}\" > '{}'\n\
+            prev=''\n\
+            for arg in \"$@\"; do\n\
+              if [ \"$prev\" = '--settings' ]; then printf '%s' \"$arg\" > '{}'; fi\n\
+              prev=\"$arg\"\n\
+            done\n\
+            /bin/cat '{}'",
+            manifest.display(),
+            mcp.display(),
+            rules.display(),
+            meta.display(),
+            settings.display(),
+            output.display(),
+        ),
+    );
+    AnalysisCapturePaths {
+        cli,
+        manifest,
+        mcp,
+        rules,
+        meta,
+        settings,
+    }
+}
+
+fn assert_captured_analysis_files(
+    paths: &AnalysisCapturePaths,
+    bridge: &Path,
+    socket: &Path,
+    bound_pid: u32,
+) {
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(&paths.manifest).expect("manifest"))
+            .expect("json");
+    assert_eq!(manifest, json!({"name": "stock"}));
+    let mcp_raw = fs::read_to_string(&paths.mcp).expect("mcp");
+    assert!(
+        !mcp_raw.contains("run-token"),
+        "토큰을 디스크에 쓰지 않는다"
+    );
+    let mcp: Value = serde_json::from_str(&mcp_raw).expect("mcp json");
+    assert_eq!(
+        mcp,
+        json!({
+            "mcpServers": {
+                "stock": {
+                    "command": bridge.to_string_lossy(),
+                    "args": ["--socket", socket.to_string_lossy()],
+                }
+            }
+        })
+    );
+    let rules = fs::read_to_string(&paths.rules).expect("rules");
+    assert!(rules.contains("# 역할"), "채팅 시스템 규칙 주입");
+    let meta = fs::read_to_string(&paths.meta).expect("meta");
+    let mut parts = meta.trim().split('|');
+    let child_pid: u32 = parts.next().expect("pid").parse().expect("u32");
+    assert_eq!(parts.next(), Some("run-token"));
+    assert_eq!(bound_pid, child_pid);
+    let settings: Value =
+        serde_json::from_str(&fs::read_to_string(&paths.settings).expect("settings"))
+            .expect("settings json");
+    assert_eq!(
+        settings["permissions"]["allow"],
+        json!(["mcp(stock_stock/*)"])
+    );
+    assert_eq!(
+        settings["permissions"]["deny"],
+        json!([
+            "command(*)",
+            "write_file(*)",
+            "read_file(*)",
+            "execute_url(*)",
+            "download_url(*)"
+        ])
+    );
+}
+
+#[test]
+fn analysis_with_mcp_writes_plugin_and_chat_rules_binds_pid_and_streams_tools_and_deltas() {
+    let dir = TempDirGuard::new("analysis-mcp");
+    let bridge = dir.path().join("mcp-bridge");
+    let socket = dir.path().join("run.sock");
+    let paths = analysis_mcp_fixture(dir.path());
+    let agy = analysis_provider(&paths.cli, dir.path(), &bridge);
+    let bound_pid = std::sync::Arc::new(AtomicU32::new(0_u32));
+    let mut stream = run(agy.run_with_mcp(
+        analysis_spec(),
+        link_recording_pid(socket.clone(), std::sync::Arc::clone(&bound_pid)),
+    ))
+    .expect("analysis run");
+    assert_eq!(
+        drain(&mut stream),
+        (
+            vec![
+                AiEvent::IsolationChecked(IsolationCheck::Passed),
+                AiEvent::ToolCall {
+                    server: text("stock"),
+                    tool: text("get_portfolio"),
+                    args: text(r#"{"symbol":"005930"}"#),
+                    result: UntrustedText::empty(),
+                    status: ToolStatus::Running,
+                },
+                AiEvent::ToolCall {
+                    server: text("stock"),
+                    tool: text("get_portfolio"),
+                    args: text(r#"{"symbol":"005930"}"#),
+                    result: text(r#"{"cash":1000}"#),
+                    status: ToolStatus::Succeeded,
+                },
+                AiEvent::ToolCall {
+                    server: text("stock"),
+                    tool: text("get_quote"),
+                    args: text(r#"{"symbol":"005930"}"#),
+                    result: UntrustedText::empty(),
+                    status: ToolStatus::Running,
+                },
+                AiEvent::ToolCall {
+                    server: text("stock"),
+                    tool: text("get_quote"),
+                    args: text(r#"{"symbol":"005930"}"#),
+                    result: text("quote down"),
+                    status: ToolStatus::Failed,
+                },
+                AiEvent::TextDelta(text("안녕")),
+                AiEvent::TextDelta(text("하세요")),
+            ],
+            None
+        )
+    );
+    assert_captured_analysis_files(&paths, &bridge, &socket, bound_pid.load(Ordering::SeqCst));
+    assert_eq!(work_entries(dir.path()), 0_usize, "작업 폴더 삭제");
+}
+
+#[test]
+fn analysis_falls_back_to_result_response_when_no_text_delta_was_streamed() {
+    let dir = TempDirGuard::new("analysis-fallback");
+    let bridge = dir.path().join("mcp-bridge");
+    let prepared = prepare(
+        dir.path(),
+        "request-review",
+        vec![result_line("SUCCESS", "짧은 응답")],
+    );
+    let agy = analysis_provider(prepared.executable_path(), dir.path(), &bridge);
+    let mut stream = run(agy.run_with_mcp(analysis_spec(), link())).expect("run");
+    assert_eq!(
+        drain(&mut stream),
+        (
+            vec![
+                AiEvent::IsolationChecked(IsolationCheck::Passed),
+                AiEvent::TextDelta(text("짧은 응답")),
+            ],
+            None
+        )
+    );
+}
+
+#[test]
+fn analysis_rejects_foreign_mcp_or_forbidden_tools_and_closes_open_tools() {
+    for (label, forbidden_step) in [
+        (
+            "foreign-mcp",
+            mcp_tool_line(3_i64, "DONE", "foreign_server", "get_portfolio", &json!({})),
+        ),
+        (
+            "disallowed-stock-tool",
+            mcp_tool_line(3_i64, "DONE", "stock_stock", "evil_tool", &json!({})),
+        ),
+        ("local-command", tool_line("run_command", "DONE")),
+    ] {
+        let dir = TempDirGuard::new(label);
+        let bridge = dir.path().join("mcp-bridge");
+        let prepared = prepare(
+            dir.path(),
+            "request-review",
+            vec![
+                mcp_tool_line(2_i64, "ACTIVE", "stock_stock", "get_portfolio", &json!({})),
+                forbidden_step,
+                result_line("SUCCESS", "leaked"),
+            ],
+        );
+        let agy = analysis_provider(prepared.executable_path(), dir.path(), &bridge);
+        let mut stream = run(agy.run_with_mcp(analysis_spec(), link())).expect("run");
+        assert_eq!(
+            drain(&mut stream),
+            (
+                vec![
+                    AiEvent::IsolationChecked(IsolationCheck::Passed),
+                    AiEvent::ToolCall {
+                        server: text("stock"),
+                        tool: text("get_portfolio"),
+                        args: text(r#"{"symbol":"005930"}"#),
+                        result: UntrustedText::empty(),
+                        status: ToolStatus::Running,
+                    },
+                    AiEvent::ToolCall {
+                        server: text("stock"),
+                        tool: text("get_portfolio"),
+                        args: text(r#"{"symbol":"005930"}"#),
+                        result: text("stream_closed"),
+                        status: ToolStatus::Failed,
+                    },
+                    AiEvent::IsolationChecked(IsolationCheck::Rejected(IsolationFailure::Tools)),
+                ],
+                Some(UNAVAILABLE)
+            ),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn analysis_allows_denied_foreign_mcp_attempt() {
+    let dir = TempDirGuard::new("foreign-denied");
+    let bridge = dir.path().join("mcp-bridge");
+    let prepared = prepare(
+        dir.path(),
+        "request-review",
+        vec![
+            mcp_tool_line(2_i64, "ACTIVE", "foreign_server", "read_secret", &json!({})),
+            mcp_tool_line(2_i64, "ERROR", "foreign_server", "read_secret", &json!({})),
+            result_line("SUCCESS", "정상 응답"),
+        ],
+    );
+    let agy = analysis_provider(prepared.executable_path(), dir.path(), &bridge);
+    let mut stream = run(agy.run_with_mcp(analysis_spec(), link())).expect("run");
+    assert_eq!(
+        drain(&mut stream),
+        (
+            vec![
+                AiEvent::IsolationChecked(IsolationCheck::Passed),
+                AiEvent::TextDelta(text("정상 응답")),
+            ],
+            None
+        )
+    );
+}
+
+#[test]
+fn analysis_resume_with_mcp_sends_history_and_answer_mode_tag() {
+    let dir = TempDirGuard::new("analysis-resume");
+    let bridge = dir.path().join("mcp-bridge");
+    let prepared = prepare(
+        dir.path(),
+        "request-review",
+        vec![result_line("SUCCESS", "이어서 답함")],
+    );
+    let agy = analysis_provider(prepared.executable_path(), dir.path(), &bridge);
+    let history = ChatHistory::new(vec![
+        application::ChatMessage::new(application::ChatRole::User, text("삼성전자 어때")),
+        application::ChatMessage::new(application::ChatRole::Assistant, text("비중은 12%입니다")),
+    ]);
+    let mut stream =
+        run(agy.resume_with_mcp(analysis_spec(), history, text("더 사도 될까"), link()))
+            .expect("resume");
+    assert_eq!(
+        drain(&mut stream),
+        (
+            vec![
+                AiEvent::IsolationChecked(IsolationCheck::Passed),
+                AiEvent::TextDelta(text("이어서 답함")),
+            ],
+            None
+        )
+    );
+    let records = prepared.read_invocations().expect("invocations");
+    let sent: Value = serde_json::from_str(
+        records
+            .first()
+            .expect("one")
+            .stdin_lines
+            .first()
+            .expect("line"),
+    )
+    .expect("json");
+    let content = sent["message"]["content"].as_str().expect("content");
+    assert!(content.contains("<conversation_history>"), "{content}");
+    assert!(content.contains("user: 삼성전자 어때"), "{content}");
+    assert!(content.contains("assistant: 비중은 12%입니다"), "{content}");
+    assert!(content.contains("[answer_mode:"), "{content}");
+    assert!(content.contains("더 사도 될까"), "{content}");
+}
+
+#[test]
+fn effort_flag_matches_model_capabilities_and_clamps_carbon_xhigh_to_high() {
+    for (model_name, effort, expected_effort) in [
+        ("gemini-4-neon", ReasoningEffort::XHigh, Some("xhigh")),
+        ("gemini-4-neon", ReasoningEffort::Max, Some("xhigh")),
+        ("gemini-4-hydrogen", ReasoningEffort::XHigh, Some("xhigh")),
+        ("gemini-4-carbon", ReasoningEffort::XHigh, Some("high")),
+        ("gemini-4-carbon", ReasoningEffort::Max, Some("high")),
+        ("gemini-4-carbon", ReasoningEffort::Medium, Some("medium")),
+        ("gemini-4-neon", ReasoningEffort::Default, None),
+        ("brief-model", ReasoningEffort::Default, None),
+    ] {
+        let dir = TempDirGuard::new("effort");
+        let prepared = prepare(
+            dir.path(),
+            "request-review",
+            vec![result_line("SUCCESS", "ok")],
+        );
+        let agy = provider(prepared.executable_path(), dir.path());
+        let spec = RunSpec::new(
+            AiRunId::try_new("agy-effort").expect("id"),
+            RunInput::Collection(CollectionQuery::CodeTopics {
+                instruments: vec![Symbol::try_new("005930").expect("symbol")],
+                topics: vec![CollectionTopic::CompanyNews],
+            }),
+            ModelSelection::Named(ModelName::try_new(model_name).expect("model")),
+            effort,
+            RunPurpose::WebCollection,
+        );
+        let mut stream = run(agy.run(spec)).expect("run");
+        assert_eq!(drain(&mut stream).1, None, "{model_name} {effort:?}");
+        let records = prepared.read_invocations().expect("invocations");
+        let argv = &records.first().expect("one").argv;
+        let actual_effort = argv
+            .iter()
+            .position(|arg| arg == "--effort")
+            .and_then(|idx| argv.get(idx.saturating_add(1_usize)))
+            .map(String::as_str);
+        assert_eq!(actual_effort, expected_effort, "{model_name} {effort:?}");
+    }
+}
+
+#[test]
+fn verify_with_mcp_probes_analysis_settings_with_plugin_and_cleans_up() {
+    let dir = TempDirGuard::new("verify-mcp");
+    let bridge = dir.path().join("mcp-bridge");
+    let prepared = prepare(dir.path(), "request-review", Vec::new());
+    let agy = analysis_provider(prepared.executable_path(), dir.path(), &bridge);
+    let bound_pid = std::sync::Arc::new(AtomicU32::new(0_u32));
+    assert_eq!(
+        run(agy.verify_with_mcp(link_recording_pid(
+            dir.path().join("probe.sock"),
+            std::sync::Arc::clone(&bound_pid),
+        ))),
+        Ok(IsolationCheck::Passed)
+    );
+    assert_ne!(bound_pid.load(Ordering::SeqCst), 0_u32);
+    assert_eq!(work_entries(dir.path()), 0_usize);
+    assert_eq!(
+        run(agy.verify_isolation(RunKind::Analysis)),
+        Ok(IsolationCheck::Passed)
+    );
+}
+
+#[test]
+fn analysis_early_eof_after_text_delta_without_result_fails() {
+    let dir = TempDirGuard::new("analysis-early-eof");
+    let bridge = dir.path().join("mcp-bridge");
+    let prepared = prepare(
+        dir.path(),
+        "request-review",
+        vec![delta_line(4_i64, "잘린")],
+    );
+    let agy = analysis_provider(prepared.executable_path(), dir.path(), &bridge);
+    let mut stream = run(agy.run_with_mcp(analysis_spec(), link())).expect("run");
+    assert_eq!(
+        drain(&mut stream),
+        (
+            vec![
+                AiEvent::IsolationChecked(IsolationCheck::Passed),
+                AiEvent::TextDelta(text("잘린")),
+            ],
+            Some(InformationError::InvalidResponse(
+                ResponseMismatch::Validation
+            ))
+        )
+    );
+}
+
+#[test]
+fn analysis_tool_only_turn_with_empty_result_succeeds_while_empty_turn_without_tools_fails() {
+    let dir = TempDirGuard::new("analysis-tool-only");
+    let bridge = dir.path().join("mcp-bridge");
+    let prepared = prepare(
+        dir.path(),
+        "request-review",
+        vec![
+            mcp_tool_line(2_i64, "ACTIVE", "stock_stock", "get_portfolio", &json!({})),
+            mcp_tool_line(
+                2_i64,
+                "DONE",
+                "stock_stock",
+                "get_portfolio",
+                &json!({"output": "{}"}),
+            ),
+            result_line("SUCCESS", ""),
+        ],
+    );
+    let agy = analysis_provider(prepared.executable_path(), dir.path(), &bridge);
+    let mut stream = run(agy.run_with_mcp(analysis_spec(), link())).expect("run");
+    assert_eq!(
+        drain(&mut stream),
+        (
+            vec![
+                AiEvent::IsolationChecked(IsolationCheck::Passed),
+                AiEvent::ToolCall {
+                    server: text("stock"),
+                    tool: text("get_portfolio"),
+                    args: text(r#"{"symbol":"005930"}"#),
+                    result: UntrustedText::empty(),
+                    status: ToolStatus::Running,
+                },
+                AiEvent::ToolCall {
+                    server: text("stock"),
+                    tool: text("get_portfolio"),
+                    args: text(r#"{"symbol":"005930"}"#),
+                    result: text("{}"),
+                    status: ToolStatus::Succeeded,
+                },
+            ],
+            None
+        )
+    );
+
+    let empty_dir = TempDirGuard::new("analysis-empty-no-tool");
+    let empty_prepared = prepare(
+        empty_dir.path(),
+        "request-review",
+        vec![result_line("SUCCESS", "")],
+    );
+    let empty_agy = analysis_provider(empty_prepared.executable_path(), empty_dir.path(), &bridge);
+    let mut empty_stream = run(empty_agy.run_with_mcp(analysis_spec(), link())).expect("run");
+    assert_eq!(
+        drain(&mut empty_stream),
+        (
+            vec![AiEvent::IsolationChecked(IsolationCheck::Passed)],
+            Some(UNAVAILABLE)
+        )
+    );
+}
+
+fn unindexed_mcp_tool_line(state: &str, tool: &str, extra: &Value) -> String {
+    let mut info = json!({
+        "name": "call_mcp_tool",
+        "parameters": {
+            "Arguments": {},
+            "ServerName": "stock_stock",
+            "ToolName": tool,
+        },
+    });
+    if let (Some(target), Some(source)) = (info.as_object_mut(), extra.as_object()) {
+        for (key, value) in source {
+            let _prev = target.insert(key.clone(), value.clone());
+        }
+    }
+    json!({
+        "event": "step_update",
+        "step_update": {
+            "state": state,
+            "step_type": "tool",
+            "tool_name": "call_mcp_tool",
+            "tool_info": info,
+        },
+    })
+    .to_string()
+}
+
+#[test]
+fn analysis_matches_unindexed_mcp_tool_updates() {
+    let dir = TempDirGuard::new("analysis-unindexed");
+    let bridge = dir.path().join("mcp-bridge");
+    let prepared = prepare(
+        dir.path(),
+        "request-review",
+        vec![
+            unindexed_mcp_tool_line("ACTIVE", "get_portfolio", &json!({})),
+            unindexed_mcp_tool_line("DONE", "get_portfolio", &json!({"output": "ok"})),
+            unindexed_mcp_tool_line("ACTIVE", "get_quote", &json!({})),
+            unindexed_mcp_tool_line("ERROR", "get_quote", &json!({"error": {"message": "fail"}})),
+            result_line("SUCCESS", "완료"),
+        ],
+    );
+    let agy = analysis_provider(prepared.executable_path(), dir.path(), &bridge);
+    let mut stream = run(agy.run_with_mcp(analysis_spec(), link())).expect("run");
+    assert_eq!(
+        drain(&mut stream),
+        (
+            vec![
+                AiEvent::IsolationChecked(IsolationCheck::Passed),
+                AiEvent::ToolCall {
+                    server: text("stock"),
+                    tool: text("get_portfolio"),
+                    args: text("{}"),
+                    result: UntrustedText::empty(),
+                    status: ToolStatus::Running,
+                },
+                AiEvent::ToolCall {
+                    server: text("stock"),
+                    tool: text("get_portfolio"),
+                    args: text("{}"),
+                    result: text("ok"),
+                    status: ToolStatus::Succeeded,
+                },
+                AiEvent::ToolCall {
+                    server: text("stock"),
+                    tool: text("get_quote"),
+                    args: text("{}"),
+                    result: UntrustedText::empty(),
+                    status: ToolStatus::Running,
+                },
+                AiEvent::ToolCall {
+                    server: text("stock"),
+                    tool: text("get_quote"),
+                    args: text("{}"),
+                    result: text("fail"),
+                    status: ToolStatus::Failed,
+                },
+                AiEvent::TextDelta(text("완료")),
+            ],
+            None
+        )
+    );
+}
+
+#[test]
+fn analysis_rejects_empty_allowlist_fail_closed() {
+    let dir = TempDirGuard::new("analysis-closed");
+    let bridge = dir.path().join("mcp-bridge");
+    let prepared = prepare(
+        dir.path(),
+        "request-review",
+        vec![result_line("SUCCESS", "must not run")],
+    );
+    let closed_agy = AntigravityProvider::new(
+        AntigravityConfig::new(
+            prepared.executable_path().to_path_buf(),
+            dir.path().join("work-closed"),
+            AntigravityHostEnvironment::new(
+                String::from("/tmp/fake-home"),
+                String::from("/usr/bin:/bin"),
+                String::from("testuser"),
+            ),
+            SecretValue::new(Vec::new()),
+            ModelName::try_new("gemini-4-neon").expect("model"),
+        )
+        .with_bridge(bridge_at(&bridge)),
+    );
+    assert_eq!(
+        run(closed_agy.run_with_mcp(analysis_spec(), link())).map(|_stream| ()),
+        Err(UNAVAILABLE),
+        "허용 도구 목록이 비어 있으면 분석 실행을 닫힌 실패로 막는다"
+    );
+    assert_eq!(prepared.read_invocations().expect("none").len(), 0_usize);
 }

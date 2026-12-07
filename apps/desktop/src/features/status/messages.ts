@@ -14,15 +14,12 @@ const catalog = {
   runtimeUnavailable: {
     ko: "사전 점검을 통과하지 못해 AI 기능만 꺼 두었어요. 사유:" as UiText,
   },
-  webModelTitle: { ko: "웹 수집 모델" as UiText },
+  webModelTitle: { ko: "Gemini 모델" as UiText },
   webModelBlocked: {
-    ko: "웹 수집용으로 고른 모델이 사전 점검을 통과하지 못해, 그 모델로 하는 웹 수집만 꺼 두었어요. 다른 AI 기능은 그대로 쓸 수 있어요. 설정에서 웹 수집 모델을 바꾸거나 앱을 다시 켜 주세요." as UiText,
-  },
-  webModelNeedsKey: {
-    ko: "웹 수집용으로 고른 모델에 필요한 API 키가 없어, 그 모델로 하는 웹 수집만 꺼 두었어요. 다른 AI 기능은 그대로 쓸 수 있어요. 설정에서 웹 수집 모델을 바꾸거나, 키를 넣은 뒤 앱을 다시 켜 주세요." as UiText,
+    ko: "고른 Gemini 모델이 사전 점검을 통과하지 못해, 그 모델로 하는 작업만 꺼 두었어요. 다른 모델 작업은 그대로 쓸 수 있어요. 설정에서 모델을 바꾸거나 앱을 다시 켜 주세요." as UiText,
   },
   webModelRetrying: {
-    ko: "웹 수집용으로 고른 모델의 사전 점검을 마치지 못해, 그 모델로 하는 웹 수집을 잠시 멈췄어요. 다른 AI 기능은 그대로 쓸 수 있어요. 몇 분 뒤 웹 수집을 할 때 다시 확인해요." as UiText,
+    ko: "고른 Gemini 모델의 사전 점검을 마치지 못해, 그 모델로 하는 작업을 잠시 멈췄어요. 다른 모델 작업은 그대로 쓸 수 있어요. 몇 분 뒤 다시 시도할 때 자동으로 확인해요." as UiText,
   },
   limitTitle: { ko: "AI 사용 한도" as UiText },
   limitAvailable: { ko: "한도 안에서 쓰고 있어요." as UiText },

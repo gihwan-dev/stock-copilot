@@ -30,15 +30,12 @@ test("a blocked web model check reaches the status view and nothing else does", 
     expect(retrying.value.webModel).toStrictEqual({ kind: "retrying" });
     expect(retrying.value.aiRuntime).toStrictEqual({ kind: "ready" });
   }
-  const needsKey = settleStatus({
-    status: "ok",
-    data: wire({ ...responses.getStatus, web_model: "needs-key" }),
-  });
-  expect(needsKey.kind).toBe("ok");
-  if (needsKey.kind === "ok") {
-    expect(needsKey.value.webModel).toStrictEqual({ kind: "needs-key" });
-    expect(needsKey.value.aiRuntime).toStrictEqual({ kind: "ready" });
-  }
+  expect(
+    settleStatus({
+      status: "ok",
+      data: wire({ ...responses.getStatus, web_model: "needs-key" }),
+    }).kind,
+  ).toBe("err");
   expect(
     settleStatus({
       status: "ok",

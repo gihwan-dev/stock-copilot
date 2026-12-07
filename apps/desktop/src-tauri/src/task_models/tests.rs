@@ -79,3 +79,35 @@ fn a_model_picked_in_the_chat_itself_wins_over_the_setting() {
     assert_eq!(*defaulted.model(), named("claude-haiku-5-5"));
     assert_eq!(defaulted.effort(), ReasoningEffort::Low);
 }
+
+#[test]
+fn gemini_models_map_to_antigravity_cli_names_and_tuned_preserves_reply_shape() {
+    for (choice, cli_name) in [
+        (AiModelChoice::GeminiNeon, "gemini-4-neon"),
+        (AiModelChoice::GeminiCarbon, "gemini-4-carbon"),
+        (AiModelChoice::GeminiHydrogen, "gemini-4-hydrogen"),
+    ] {
+        let preferences = with(AiTask::Briefing, choice, AiEffortChoice::High);
+        let original = spec(
+            RunPurpose::MorningBriefing,
+            ModelSelection::Default,
+            ReasoningEffort::Default,
+        )
+        .with_reply_shape(application::ReplyShape::BriefingDigest);
+        let result = tuned(&preferences, original);
+        assert_eq!(*result.model(), named(cli_name));
+        assert_eq!(result.effort(), ReasoningEffort::High);
+        assert_eq!(
+            result.reply_shape(),
+            application::ReplyShape::BriefingDigest
+        );
+        assert_eq!(
+            super::provider_for(&preferences, &result),
+            application::AiProviderKind::Antigravity
+        );
+        assert_eq!(
+            super::provider_for_model(result.model()),
+            Some(application::AiProviderKind::Antigravity)
+        );
+    }
+}

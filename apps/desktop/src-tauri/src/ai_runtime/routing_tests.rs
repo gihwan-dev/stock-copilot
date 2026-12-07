@@ -201,16 +201,30 @@ fn antigravity_is_not_asked_when_it_serves_no_task_of_that_kind() {
             choosing(AiTask::Collection, AiModelChoice::GeminiNeon),
             RunKind::Analysis,
         ),
-        (
-            "분석 작업에 저장하려던 선택",
-            choosing(AiTask::Chat, AiModelChoice::GeminiNeon),
-            RunKind::Analysis,
-        ),
     ] {
         let asked = verify(stored, kind, Ok(IsolationCheck::Passed), Ok(REJECTED));
         assert_eq!(asked.claude, vec![kind], "{label}");
         assert_eq!(asked.antigravity, Vec::new(), "{label}");
         assert_eq!(asked.answer, Ok(IsolationCheck::Passed), "{label}");
+    }
+}
+
+#[test]
+fn analysis_check_also_asks_antigravity_when_an_analysis_task_is_routed_to_it() {
+    for model in [
+        AiModelChoice::GeminiNeon,
+        AiModelChoice::GeminiCarbon,
+        AiModelChoice::GeminiHydrogen,
+    ] {
+        let asked = verify(
+            choosing(AiTask::Chat, model),
+            RunKind::Analysis,
+            Ok(IsolationCheck::Passed),
+            Ok(REJECTED),
+        );
+        assert_eq!(asked.claude, vec![RunKind::Analysis], "{model:?}");
+        assert_eq!(asked.antigravity, vec![RunKind::Analysis], "{model:?}");
+        assert_eq!(asked.answer, Ok(REJECTED), "{model:?}");
     }
 }
 
