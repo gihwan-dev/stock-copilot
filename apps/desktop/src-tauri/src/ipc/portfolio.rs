@@ -3,7 +3,7 @@ use domain::{
     Allocation, AllocationDisplayRange, AllocationSector, AssetInstrument, Concentration,
     ConcentrationWarning, Currency, DisplayDirection, DisplayPrecision, FxPair, FxRate, FxRateKind,
     HoldingReturn, InvestorProfile, Market, Money, MoneyChange, PortfolioValuation, Symbol,
-    SyncOutcome, Total, ValuedHolding,
+    SyncOutcome, Total, UnrealizedSummary, ValuedHolding,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -22,6 +22,13 @@ mod tests;
 
 #[cfg(test)]
 mod usd_conversion_tests;
+
+#[cfg(test)]
+mod unrealized_tests;
+
+mod unrealized;
+
+pub use unrealized::{UiUnrealized, UiUnrealizedBasis, UiUnrealizedState};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
@@ -98,6 +105,7 @@ pub struct UiCurrencyValue {
     pub currency: UiCurrency,
     pub holdings: UiMoney,
     pub buying_power: Option<UiMoney>,
+    pub profit: UiUnrealized,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -105,6 +113,7 @@ pub struct UiUsdConversion {
     pub krw_per_usd: UiMoney,
     pub holdings_krw: UiMoney,
     pub buying_power_krw: UiMoney,
+    pub profit_krw: Option<UiSignedAmount>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -117,6 +126,8 @@ pub struct UiPortfolioView {
     pub currencies: Vec<UiCurrencyValue>,
     pub holdings: Vec<UiHolding>,
     pub today: Option<UiSignedAmount>,
+    pub unrealized: UiUnrealized,
+    pub holdings_without_cost: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -307,7 +318,11 @@ fn current<T: Clone>(total: &Total<T>) -> (T, UiTotalCoverage) {
     }
 }
 
-fn currency_row(valuation: &PortfolioValuation, currency: Currency) -> Option<UiCurrencyValue> {
+fn currency_row(
+    valuation: &PortfolioValuation,
+    summary: &UnrealizedSummary,
+    currency: Currency,
+) -> Option<UiCurrencyValue> {
     let (holdings, _coverage) =
         current(valuation.currency_summary(currency).valuation().selected());
     Some(UiCurrencyValue {
@@ -318,6 +333,7 @@ fn currency_row(valuation: &PortfolioValuation, currency: Currency) -> Option<Ui
             .money()
             .ok()
             .and_then(|money| ui_money(&money)),
+        profit: unrealized::ui_unrealized(summary.currency(currency)),
     })
 }
 
@@ -358,6 +374,7 @@ fn applied_usd_rate(rates: &[FxRate], coverage: UiTotalCoverage) -> Option<FxRat
 
 fn usd_conversion(
     valuation: &PortfolioValuation,
+    summary: &UnrealizedSummary,
     rate: FxRate,
 ) -> Option<(String, UiUsdConversion)> {
     let Total::Complete(holdings) = valuation.currency_total(Currency::Usd) else {
@@ -374,6 +391,7 @@ fn usd_conversion(
             },
             holdings_krw: convert(*holdings.value())?,
             buying_power_krw: convert(valuation.buying_power(Currency::Usd).money().ok()?)?,
+            profit_krw: unrealized::usd_profit_krw(summary),
         },
     ))
 }
@@ -386,8 +404,9 @@ pub fn to_portfolio_view(
 ) -> Option<UiPortfolioView> {
     let (assets, total_coverage) = current(valuation.assets());
     let (total, rates, _accuracy) = assets.into_parts();
+    let summary = domain::unrealized_summary(valuation);
     let (exchange_rate_at, usd_conversion) = applied_usd_rate(&rates, total_coverage)
-        .and_then(|rate| usd_conversion(valuation, rate))
+        .and_then(|rate| usd_conversion(valuation, &summary, rate))
         .unzip();
     Some(UiPortfolioView {
         recorded_at: kst_iso(recorded_at)?,
@@ -397,7 +416,7 @@ pub fn to_portfolio_view(
         total_coverage,
         currencies: [Currency::Krw, Currency::Usd]
             .into_iter()
-            .filter_map(|currency| currency_row(valuation, currency))
+            .filter_map(|currency| currency_row(valuation, &summary, currency))
             .collect(),
         holdings: valuation
             .holdings()
@@ -405,6 +424,8 @@ pub fn to_portfolio_view(
             .filter_map(|holding| holding_row(holding, directory))
             .collect(),
         today: today(valuation),
+        unrealized: unrealized::ui_unrealized(summary.total()),
+        holdings_without_cost: unrealized::without_cost(&summary),
     })
 }
 

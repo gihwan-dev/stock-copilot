@@ -929,3 +929,5 @@ pub use rule_signal_scorecard::{
     RuleSignalScorecard, RuleSnapshotHead, RuleSummary, RuleVersionMix, SignalResponse,
     SignalResponseKind, link_current_snapshot, rule_signal_scorecard,
 };
+mod unrealized_pnl;
+pub use unrealized_pnl::{UnrealizedGap, UnrealizedPnl, UnrealizedSummary, unrealized_summary};

@@ -16,11 +16,18 @@ export const portfolio = () => ({
       currency: "KRW",
       holdings: fx.krw("3250000"),
       buyingPower: fx.krw("0"),
+      profit: {
+        state: "ready",
+        profit: signed("-70000", "-2.11", "down"),
+        purchase: fx.krw("3320000"),
+        basis: "exact",
+      },
     },
     {
       currency: "USD",
       holdings: fx.usd("0"),
       buyingPower: fx.usd("0"),
+      profit: { state: "empty" },
     },
   ],
   holdings: [
@@ -42,6 +49,13 @@ export const portfolio = () => ({
     },
   ],
   today: signed("-15000", "-0.46", "down"),
+  unrealized: {
+    state: "ready",
+    profit: signed("-70000", "-2.11", "down"),
+    purchase: fx.krw("3320000"),
+    basis: "exact",
+  },
+  holdingsWithoutCost: fx.dec("1"),
 });
 
 export const allocation = () => ({

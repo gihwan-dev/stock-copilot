@@ -29,6 +29,7 @@ import type {
   RiskEditorSources,
   RiskSaveOutcome,
 } from "./risk-editor";
+import type { UnrealizedPnl } from "./portfolio-views";
 import type { RuleScorecardView } from "./rule-views";
 import type { IpcFailure } from "./schema";
 
@@ -70,6 +71,7 @@ export type CurrencyValue = {
   readonly currency: Currency;
   readonly holdings: Money;
   readonly buyingPower: Money | undefined;
+  readonly profit?: UnrealizedPnl | undefined;
 };
 
 type ExchangeRateNote = {
@@ -92,11 +94,14 @@ export type PortfolioView = {
         readonly krwPerUsd: Money;
         readonly holdingsKrw: Money;
         readonly buyingPowerKrw: Money;
+        readonly profitKrw?: SignedAmount | undefined;
       }
     | undefined;
   readonly currencies: readonly CurrencyValue[];
   readonly holdings: readonly HoldingRow[];
   readonly today: SignedAmount | undefined;
+  readonly unrealized?: UnrealizedPnl | undefined;
+  readonly holdingsWithoutCost?: ChartDecimal | undefined;
 };
 
 export type AllocationRow = {

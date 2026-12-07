@@ -34,6 +34,24 @@ const catalog = {
   },
   todayTitle: { ko: "오늘 손익" as UiText },
   todayPending: { ko: "오늘 손익은 아직 받지 못했어요." as UiText },
+  unrealizedTitle: { ko: "전체 평가손익" as UiText },
+  unrealizedBasis: { ko: "매입 원금" as UiText },
+  unrealizedBasisSuffix: { ko: "대비" as UiText },
+  unrealizedApproximate: {
+    ko: "달러 손익은 총평가와 같은 환율로 원화 환산한 근사값이에요." as UiText,
+  },
+  unrealizedWithoutCost: {
+    ko: "매입가가 없어 평가손익에서 뺀 종목 수" as UiText,
+  },
+  unrealizedMissingFx: { ko: "환율을 받지 못해 원화·달러 합산 대기" as UiText },
+  unrealizedMissingPrice: {
+    ko: "현재가를 받지 못한 종목이 있어 계산 대기" as UiText,
+  },
+  unrealizedNotComputable: { ko: "계산 불가" as UiText },
+  unrealizedEmpty: { ko: "매입 원금이 있는 보유 종목 없음" as UiText },
+  unrealizedCellMissingFx: { ko: "환율 없어 손익 대기" as UiText },
+  unrealizedCellMissingPrice: { ko: "현재가 없어 손익 대기" as UiText },
+  unrealizedCellNotComputable: { ko: "손익 계산 불가" as UiText },
   totalPartial: {
     ko: "환율을 아직 받지 못해 달러 자산은 총평가에서 빠져 있어요." as UiText,
   },
@@ -47,6 +65,7 @@ const catalog = {
   currencyTitle: { ko: "통화별 평가" as UiText },
   currencyColumn: { ko: "통화" as UiText },
   holdingsColumn: { ko: "보유 평가" as UiText },
+  holdingsProfitColumn: { ko: "평가·손익" as UiText },
   buyingPowerColumn: { ko: "매수가능금액" as UiText },
   currencyKrw: { ko: "원화" as UiText },
   currencyUsd: { ko: "달러" as UiText },
