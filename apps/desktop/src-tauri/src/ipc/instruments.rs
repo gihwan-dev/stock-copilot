@@ -527,6 +527,53 @@ pub(crate) async fn recent_adjusted_candles(
     }
 }
 
+pub(crate) struct HeldQuote {
+    pub(crate) instrument: InstrumentId,
+    pub(crate) previous_close: Price,
+    pub(crate) current: Price,
+}
+
+pub(crate) async fn held_instrument_ids(
+    screen: Option<&ScreenState>,
+    directory: &InstrumentDirectory,
+) -> std::collections::BTreeSet<InstrumentId> {
+    holdings(screen)
+        .await
+        .iter()
+        .filter_map(|holding| directory.entry(holding.instrument().symbol()))
+        .map(|entry| entry.master.row().instrument_id.clone())
+        .collect()
+}
+
+pub(crate) async fn held_quotes(
+    state: &InstrumentsIpcState,
+    screen: Option<&ScreenState>,
+    directory: &InstrumentDirectory,
+) -> Vec<HeldQuote> {
+    let mut found = Vec::new();
+    for holding in holdings(screen).await {
+        let Some(current) = holding.holding().current_price() else {
+            continue;
+        };
+        let Some(entry) = directory.entry(holding.instrument().symbol()) else {
+            continue;
+        };
+        let Ok(quote) = entry.master.quote_instrument() else {
+            continue;
+        };
+        let Some(close) = previous_close(state, &quote, holding.holding().observed_at()).await
+        else {
+            continue;
+        };
+        found.push(HeldQuote {
+            instrument: entry.master.row().instrument_id.clone(),
+            previous_close: close,
+            current,
+        });
+    }
+    found
+}
+
 pub(crate) async fn current_holdings(screen: Option<&ScreenState>) -> Vec<ValuedHolding> {
     holdings(screen).await
 }

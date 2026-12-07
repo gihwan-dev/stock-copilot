@@ -1,5 +1,8 @@
 use crate::{Clock, MarketInfo, SystemPortError, WriteCompleted};
-use domain::{KnownMarket, Market, MarketState, MarketTradingStatus, market_state_at};
+use domain::{
+    KnownMarket, Market, MarketState, MarketTradingStatus, OffsetSeconds, Timestamp,
+    market_state_at,
+};
 use std::future::Future;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -87,6 +90,43 @@ pub enum FomcDay {
     Regular,
 }
 
+const US_EASTERN_STANDARD_OFFSET: OffsetSeconds = OffsetSeconds::new(-18_000);
+
+#[must_use]
+pub fn fomc_day(now: Timestamp) -> FomcDay {
+    let Ok(date) = now.date_at_offset(US_EASTERN_STANDARD_OFFSET) else {
+        return FomcDay::Regular;
+    };
+    let decisions: &[(u8, u8)] = match *date.year().as_i32() {
+        2026 => &[
+            (1, 28),
+            (3, 18),
+            (4, 29),
+            (6, 17),
+            (7, 29),
+            (9, 16),
+            (10, 28),
+            (12, 9),
+        ],
+        2027 => &[
+            (1, 27),
+            (3, 17),
+            (4, 28),
+            (6, 9),
+            (7, 28),
+            (9, 15),
+            (11, 17),
+        ],
+        2028 => &[(1, 26)],
+        _ => &[],
+    };
+    if decisions.contains(&(*date.month().as_u8(), *date.day().as_u8())) {
+        FomcDay::Scheduled
+    } else {
+        FomcDay::Regular
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DartKeyState {
     Configured,
@@ -107,6 +147,8 @@ impl DartCallCount {
         &self.0
     }
 }
+
+pub const DART_DAILY_CALL_LIMIT: DartCallCount = DartCallCount(20_000);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DartQuotaLevel {

@@ -248,6 +248,10 @@ pub use briefing::BriefingStore;
 mod shared;
 pub use shared::{SharedClosure, SharedDatabase, SqliteRepositories, not_opened};
 mod shared_master;
+mod shared_wake;
+pub use shared_wake::SharedWakeTriggers;
+#[cfg(test)]
+mod shared_wake_tests;
 pub use shared_master::SqliteMasterSession;
 mod master_store;
 pub use master_store::{MasterSnapshots, StoredMaster};

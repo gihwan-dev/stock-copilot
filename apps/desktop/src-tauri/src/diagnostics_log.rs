@@ -262,6 +262,9 @@ fn describe(event: &DiagnosticEvent) -> String {
         DiagnosticEvent::SettingsRewriteFailed(failure) => {
             format!("ai-settings-rewrite failed={failure:?}")
         }
+        DiagnosticEvent::WakeTriggerFailed(failure) => {
+            format!("wake-trigger failed={failure:?}")
+        }
     }
 }
 

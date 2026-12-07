@@ -241,6 +241,7 @@ git --no-replace-objects diff --quiet --no-ext-diff --no-textconv master <branch
 - 구현·수정 회차는 T3 Antigravity `gemini-4-neon`(`thought_level=xhigh`), 조사·비판은 T3 Antigravity `gemini-4-neon`(`thought_level=high`), 적대적 리뷰는 T3 Claude(`driverKind=claudeAgent`, 모델 `claude-opus-5-5`)가 한다. Codex(gpt 계열)는 쓰지 않는다. 브리프에는 `- 기준 커밋: <SHA>, 브랜치 \`<이름>\`` 줄이 반드시 있고, 그 브랜치는 `master`가 아닌 등록된 작업 사본이어야 한다.
 - 수정 회차는 같은 T3 구현 스레드에 수정 브리프를 보내 이어 가거나 새 Antigravity 스레드로 시작한다. 앞 단계의 브리프 기준 검사 성공이 확인되지 않았으면 기준은 `master` 끝이다.
 - 작업 끝의 전체 검사는 원격 GitHub Actions CI에서 돈다(사용자 결정 2026-11-23). 구현자는 구현·수정 회차마다 `just base=<기준 SHA> check-fast`와 손 변형을 실행하고, Git 커밋 훅 실행 여부와 세션 훅 적용 여부(`적용(.agents/hooks.json)` 또는 `미적용(사유)`)를 리뷰 기록의 측정 표에 적는다.
+- 로컬 검사의 Node 테스트(`harness/ci/slow-tests.mjs`와 `harness/ci/node-test.mjs`를 거치는 `node --test`)는 한 번에 4개 파일까지만 돈다. `STOCK_COPILOT_NODE_TEST_CONCURRENCY`에 1 이상의 정수를 주면 그 값, `max`를 주면 node 기본 병렬도로 돈다. CI(`CI`·`GITHUB_ACTIONS`)는 이 변수가 없으면 node 기본 병렬도를 그대로 쓴다.
 - 병합 충돌은 구현자가 자기 브랜치에서 `git merge --no-ff --no-edit master`로 푼다. `rebase`는 쓰지 않는다.
 - 기존 Rust 테스트를 바꿔야 하는 변경은 커밋 훅이 막는다. 사전 승인된 변경(2.9) 또는 독립 리뷰 뒤 메인이 만든 승인 묶음으로만 들어간다. 하네스(`.mjs`·`.json`)·TS 테스트 변경은 `test-diff` 범위 밖이라 독립 리뷰와 메인 병합이 관문이다. 보호 파일 변경은 독립 리뷰 뒤 메인 병합으로 받는다. 서명 커밋은 쓰지 않는다 (ADR 0211).
 - Claude Code를 업그레이드한 뒤에는 `just claude-regression`을 돌린다. "미확정"이 있으면 다시 돌리고, 실패면 결과 폴더(`target/claude-regression/`)와 `claude --version`을 기록한 뒤 하네스 작업으로 넘긴다.
