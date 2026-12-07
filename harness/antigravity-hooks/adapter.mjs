@@ -24,7 +24,13 @@ import {
   realTarget,
   shapeProblem,
 } from "../../.claude/hooks/lib/paths.mjs";
-import { LOCK, git } from "../../.claude/hooks/lib/project.mjs";
+import {
+  LOCK,
+  git,
+  hasWorktree,
+  withProject,
+  worktreesFor,
+} from "../../.claude/hooks/lib/project.mjs";
 import { blockedExit } from "./staged-sync.mjs";
 import { ROLE } from "../../.claude/hooks/lib/roles.mjs";
 import { parseScript } from "../../.claude/hooks/lib/shell.mjs";
@@ -495,7 +501,7 @@ export const actorInput = (
   }
   const located = locate(
     resolve(sessionCwd, ".antigravity-role-probe"),
-    project.worktrees,
+    worktreesFor(project),
   );
   if (located.root === undefined || located.problem !== undefined) {
     throw new Error("등록된 세션 작업 사본이 아니다");
@@ -1880,7 +1886,7 @@ const shellWriteTargets = (source, cwd, project, policy, home) =>
     .flatMap(({ text, candidates }) => [
       ...homeWriteFindings(text, policy, home),
       ...candidates.flatMap((candidate) => {
-        const located = locate(candidate, project.worktrees);
+        const located = locate(candidate, worktreesFor(project));
         return [
           ...homeWriteFindings(candidate, policy, home),
           ...outsideWorktreeShellWriteFindings(
@@ -1933,7 +1939,7 @@ const gitPathOperandFindings = (words, gitCwd, project, actor) => {
       ? resolve(word.text)
       : resolve(gitCwd, word.text);
     for (const candidate of [...new Set([absolute, realTarget(absolute)])]) {
-      if (project.worktrees.some((wt) => candidate === wt)) {
+      if (hasWorktree(project, candidate)) {
         findings.push(
           finding(
             "antigravity-hook-config",
@@ -1942,7 +1948,7 @@ const gitPathOperandFindings = (words, gitCwd, project, actor) => {
         );
         continue;
       }
-      const located = locate(candidate, project.worktrees);
+      const located = locate(candidate, worktreesFor(project));
       if (located.root !== undefined && located.relative !== undefined) {
         if (located.relative === "" || located.relative === ".") {
           findings.push(
@@ -2268,7 +2274,7 @@ const reviewerGitFindings = (source, role, rules, depth = 0) => {
   return findings;
 };
 
-const lockedScriptMatches = (text, target, cwd, worktrees) => {
+const lockedScriptMatches = (text, target, cwd, project) => {
   const normalized = text.replace(/^(?:\.\/)+/u, "");
   if (normalized === target || normalized.endsWith(`/${target}`)) {
     return true;
@@ -2282,7 +2288,7 @@ const lockedScriptMatches = (text, target, cwd, worktrees) => {
     return basename(text) === basename(target);
   }
   const real = realOrSelf(absolute);
-  return worktrees.some(
+  return project.worktrees.some(
     (root) =>
       realOrSelf(join(root, target)) === real ||
       join(root, target) === absolute,
@@ -2312,7 +2318,7 @@ const lockedConfigGeneratorFindings = (
   lock,
   rules,
   cwd,
-  worktrees,
+  project,
   depth = 0,
 ) => {
   if (lock === LOCK.off || depth > 8) return [];
@@ -2335,12 +2341,7 @@ const lockedConfigGeneratorFindings = (
         const matchesGenerator =
           found.word.dynamic ||
           [...LOCKED_CONFIG_GENERATORS].some((target) =>
-            lockedScriptMatches(
-              found.word.text,
-              target,
-              effectiveCwd,
-              worktrees,
-            ),
+            lockedScriptMatches(found.word.text, target, effectiveCwd, project),
           );
         if (writes && matchesGenerator) {
           findings.push(
@@ -2376,7 +2377,7 @@ const lockedConfigGeneratorFindings = (
           lock,
           rules,
           effectiveCwd,
-          worktrees,
+          project,
           depth + 1,
         ),
       );
@@ -2389,7 +2390,7 @@ const lockedConfigGeneratorFindings = (
         lock,
         rules,
         currentCwd,
-        worktrees,
+        project,
         depth + 1,
       ),
     );
@@ -2407,7 +2408,7 @@ const patchFindings = (patch, cwd, actor, project, owned, policy, home) =>
     if (!absolute.startsWith(`${owned}/`)) {
       throw new Error("세션 작업 사본 밖의 편집이다");
     }
-    const located = locate(absolute, project.worktrees);
+    const located = locate(absolute, worktreesFor(project));
     const extra =
       located.relative === undefined
         ? []
@@ -2589,7 +2590,7 @@ export const antigravityPreTool = (
     const home = extraFacts.home ?? homedir();
     const policy =
       extraFacts.policy ?? loadAntigravityPolicy(project.root, project);
-    const scoped = { ...project, ownedWorktree: root };
+    const scoped = withProject(project, { ownedWorktree: root });
 
     if (WRITE_TOOLS.includes(toolName)) {
       const extracted = writePathsFromArgs(toolName, args);
@@ -2618,7 +2619,7 @@ export const antigravityPreTool = (
           scoped,
         );
         const located =
-          shape === undefined ? locate(target, scoped.worktrees) : {};
+          shape === undefined ? locate(target, worktreesFor(scoped)) : {};
         const extraPathFindings =
           located.relative === undefined
             ? []
@@ -2672,7 +2673,7 @@ export const antigravityPreTool = (
         project.lock,
         project.rules,
         cwd,
-        scoped.worktrees,
+        scoped,
       );
       const readAndToss = analyzeScriptTossAndReads(command, {
         cwd,

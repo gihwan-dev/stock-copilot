@@ -16,7 +16,7 @@ import {
   realTarget,
   writeFindings,
 } from "./paths.mjs";
-import { gitEnvironment } from "./project.mjs";
+import { gitEnvironment, worktreesFor } from "./project.mjs";
 import { ROLE, definedRoleOf, isSubagent, roleOf } from "./roles.mjs";
 import { parseScript } from "./shell.mjs";
 import { decide } from "./verdict.mjs";
@@ -643,7 +643,7 @@ const implementerWorkBranch = (invocation, context) => {
   }
   const located = locate(
     resolve(directory, ".push-probe"),
-    context.project.worktrees,
+    worktreesFor(context.project),
   );
   if (
     located.root === undefined ||
@@ -1390,7 +1390,7 @@ const scopedTarget = (target, invocation, context) => {
   }
   const real = realTarget(path);
   return [path, real].every((candidate) =>
-    locate(candidate, context.project.worktrees).root === undefined
+    locate(candidate, worktreesFor(context.project)).root === undefined
       ? TEMPORARY_ROOTS.some(
           (root) => candidate === root || candidate.startsWith(`${root}/`),
         )
@@ -1626,7 +1626,7 @@ const realOrSelf = (path) => {
   }
 };
 
-const scriptMatches = (text, script, directory, worktrees) => {
+const scriptMatches = (text, script, directory, project) => {
   const plain = text.replace(/^(\.\/)+/u, "");
   if (plain === script || plain.endsWith(`/${script}`)) {
     return true;
@@ -1640,7 +1640,7 @@ const scriptMatches = (text, script, directory, worktrees) => {
     return basename(text) === basename(script);
   }
   const real = realOrSelf(absolute);
-  return worktrees.some(
+  return (project.worktrees ?? []).some(
     (root) =>
       realOrSelf(join(root, script)) === real ||
       join(root, script) === absolute,
@@ -1708,7 +1708,7 @@ export const CHECKS = [
               found.word.text,
               entry.script,
               directory,
-              context.project.worktrees ?? [],
+              context.project,
             ),
         )
         .filter((entry) =>

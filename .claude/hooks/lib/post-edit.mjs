@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { locate } from "./paths.mjs";
+import { worktreesFor } from "./project.mjs";
 
 const OUTPUT_LIMIT = 8000;
 const LINT_TIMEOUT_MS = 280000;
@@ -19,7 +20,7 @@ export const runJustLintFile = (root, path) => {
 
 export const lintFeedback = (input, project, run = runJustLintFile) => {
   const path = (input.tool_input ?? {}).file_path;
-  const located = locate(path, project.worktrees);
+  const located = locate(path, worktreesFor(project));
   if (located.problem !== undefined) {
     return undefined;
   }

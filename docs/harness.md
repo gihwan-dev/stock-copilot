@@ -702,6 +702,25 @@ E2E는 밤 macOS의 연기 테스트 3~5개뿐이다. WebdriverIO `@wdio/tauri-s
 
 메인 에이전트의 종료(`Stop`)에는 검사를 걸지 않는다. 메인은 코드를 쓰지 않고, 막힌 작업을 사용자에게 보고할 수 있어야 한다.
 
+#### 훅 비용과 작업 사본 소속 판정 (ADR 0228)
+
+PreToolUse 훅의 비용은 등록된 git 작업 사본 수와 무관해야 한다.
+
+- `loadProject`는 작업 사본 목록(`worktrees`)과 추적된 ADR 목록(`adrs`)을 처음 읽을 때 한 번만 만든다. 경로를 쓰지 않는 셸 명령은 git을 띄우지 않는다.
+- 경로가 어느 작업 사본에 속하는지는 `worktreeIndex`가 정한다. 경로의 상위 폴더를 긴 쪽부터 하나씩 기존 진짜 검사(심볼릭 링크 아님, `.git` 포인터와 관리 폴더 gitdir이 서로 가리킴)로 확인한다.
+- 관리 폴더 gitdir 원문이 git과 같은 끝 공백(공백·탭·LF·CR)을 지운 뒤 `<후보>/.git`과 정확히 같지 않거나, 공통 폴더 이름이 `.git`이 아니면 옛 전체 목록(`git worktree list` + 진짜 검사)으로 판정한다. 그래서 판정은 옛 판정과 같다.
+- 편집·셸 쓰기 대상, `post-edit`, Codex·Antigravity 어댑터가 이 색인을 쓴다. `node <스크립트>`의 하네스 스크립트 별칭 판정처럼 드물게 도는 경로는 전체 목록을 쓴다.
+- `harness/claude-hooks/tests/hook-cost.test.mjs`가 다음을 고정한다. 프로세스 수 상한(`echo ok` 0개, 편집 1개 이하, `git worktree list` 없음), 색인과 전체 목록의 동등성, 지연 계산 project에서의 모든 판정 사례.
+
+| 진단 | 내용 |
+|---|---|
+| 기록 조건 | guard-bash·guard-edit 한 번이 2초 이상 걸리면 남긴다. `STOCK_COPILOT_HOOK_TIMING=all`이면 항상, `off`면 남기지 않는다 |
+| 위치 | 상태 폴더(`~/.local/state/stock-copilot-harness`, `STOCK_COPILOT_HARNESS_STATE`로 바꿈)의 `hook-timing.jsonl`, 한 줄에 한 번. 폴더 0700, 파일 0600 |
+| 내용 | 시각, 훅 이름, pid, 전체 ms(node 시작 포함), 단계(`input`, `project`, `decide`, `git <하위 명령>`)별 ms. 명령 본문과 경로는 남기지 않는다 |
+| 실패 | 판정을 쓴 뒤 기록하고 기록 실패는 무시한다. 판정은 바뀌지 않는다 |
+
+훅 시간 제한(`.claude/settings.json`의 10초)은 올리지 않는다. 다시 넘기면 `hook-timing.jsonl`로 느린 단계를 먼저 확인한다.
+
 
 ### 7.4 역할과 위임
 
