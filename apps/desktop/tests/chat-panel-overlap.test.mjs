@@ -345,7 +345,7 @@ test("the chat frame passes page clicks beside the open sheet and everywhere whe
   });
 });
 
-test("the sheet width is saved only by the user's drag or keys and survives a narrow window", async () => {
+test("the sheet width is saved only by the user's drag, keys or double-click reset and survives a narrow window", async () => {
   await withAuditServer(async (target) => {
     const { context, page } = await openPage(target, "home-ready", "wide");
     try {
@@ -355,9 +355,13 @@ test("the sheet width is saved only by the user's drag or keys and survives a na
         );
       await openChat(page);
       assert.equal(await stored(), null);
+      const initial = await panelBox(page);
       await sheetHandle(page).press("ArrowLeft");
       const keyed = await stored();
       assert.notEqual(keyed, null);
+      await sheetHandle(page).dblclick();
+      assert.ok(Math.abs((await panelBox(page)).width - initial.width) <= 1);
+      assert.equal(await stored(), "50");
       const handle = await sheetHandle(page).boundingBox();
       const y = handle.y + handle.height / 2;
       await page.mouse.move(handle.x + handle.width / 2, y);
@@ -365,7 +369,7 @@ test("the sheet width is saved only by the user's drag or keys and survives a na
       await page.mouse.move(handle.x + 100, y, { steps: 8 });
       await page.mouse.up();
       const dragged = await stored();
-      assert.notEqual(dragged, keyed);
+      assert.notEqual(dragged, "50");
       const chosen = await panelBox(page);
       assert.ok(chosen.width > sheetMinimum + 1);
       await page.setViewportSize(sizes.minimum);

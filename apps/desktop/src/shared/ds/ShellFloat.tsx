@@ -77,6 +77,9 @@ export const ResizableSheet = (props: {
         aria-label={text("shell.resizeChat", "ko")}
         disabled={props.state === "closed"}
         aria-hidden={handleHidden[props.state]}
+        onDoubleClick={(): void => {
+          saveSheetShare({ asPercentage: share });
+        }}
         className={sheetHandleClasses[props.state]}
       />
       <Panel

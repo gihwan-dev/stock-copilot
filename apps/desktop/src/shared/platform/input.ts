@@ -172,11 +172,11 @@ const writeStorage = (write: (storage: Storage) => void): void => {
 };
 const storedShare = (key: string): string | null =>
   typeof localStorage === "undefined" ? null : localStorage.getItem(key);
-type SaveShare = (size: { readonly asPercentage: number }) => void;
+type SaveShare = (size: { readonly asPercentage: number | PanelShare }) => void;
 const storeShare =
   (key: string, bounds: PanelBounds): SaveShare =>
   (size): void => {
-    if (size.asPercentage > 0)
+    if (size.asPercentage !== 0)
       writeStorage((storage): void => {
         storage.setItem(key, clampPanelShare(size.asPercentage, bounds));
       });
