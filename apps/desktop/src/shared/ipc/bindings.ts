@@ -179,6 +179,10 @@ export const commands = {
     typedError<UiInstrumentDetail_Serialize, IpcError>(
       __TAURI_INVOKE("get_instrument_detail", { request }),
     ),
+  getHoldingStops: (request: GetHoldingStopsRequest) =>
+    typedError<UiHoldingStops_Serialize, IpcError>(
+      __TAURI_INVOKE("get_holding_stops", { request }),
+    ),
   addWatchlist: (request: InstrumentRequest) =>
     typedError<UiWatchlistChange_Serialize, IpcError>(
       __TAURI_INVOKE("add_watchlist", { request }),
@@ -801,6 +805,10 @@ export type GetEstimateActivityRequest = {
   scope: EstimateActivityScope;
 };
 
+export type GetHoldingStopsRequest = {
+  scope: HoldingStopsScope;
+};
+
 export type GetInstrumentsRequest = {
   scope: InstrumentsScope;
 };
@@ -860,6 +868,8 @@ export type GetThesisRequest = {
 export type GetTransactionsRequest = {
   scope: TransactionsScope;
 };
+
+export type HoldingStopsScope = "current";
 
 export type InstrumentRequest = {
   symbol: string;
@@ -2615,6 +2625,36 @@ export type UiHolding = {
   quantity: string;
   value: UiMoney;
   profit: UiSignedAmount;
+};
+
+export type UiHoldingStopRow =
+  UiHoldingStopRow_Serialize | UiHoldingStopRow_Deserialize;
+
+export type UiHoldingStopRow_Deserialize = {
+  symbol: string;
+  status: UiHoldingStopStatus;
+  stop?: UiStopPreview | null;
+  stored_price_at?: string | null;
+};
+
+export type UiHoldingStopRow_Serialize = {
+  symbol: string;
+  status: UiHoldingStopStatus;
+  stop: UiStopPreview | null;
+  stored_price_at: string | null;
+};
+
+export type UiHoldingStopStatus = "ready" | "no-entry" | "unavailable";
+
+export type UiHoldingStops =
+  UiHoldingStops_Serialize | UiHoldingStops_Deserialize;
+
+export type UiHoldingStops_Deserialize = {
+  rows: UiHoldingStopRow_Deserialize[];
+};
+
+export type UiHoldingStops_Serialize = {
+  rows: UiHoldingStopRow_Serialize[];
 };
 
 export type UiHorizon =
