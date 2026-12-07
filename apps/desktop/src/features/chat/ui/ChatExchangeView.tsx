@@ -39,18 +39,19 @@ const replyNotice = (reply: AssistantReply): UiText | undefined => {
   }
 };
 
-const Notice = (props: { readonly reply: AssistantReply }): ReactElement => {
-  const notice = replyNotice(props.reply);
-  return notice === undefined ? (
-    <Stack gap="space-1">{[]}</Stack>
-  ) : (
-    <Text
-      variant="caption"
-      tone={props.reply.phase === "streaming" ? "ink-muted" : "alert"}
-    >
-      {notice}
-    </Text>
-  );
+const noticeItems = (reply: AssistantReply): readonly ReactElement[] => {
+  const notice = replyNotice(reply);
+  return notice === undefined
+    ? []
+    : [
+        <Text
+          key="notice"
+          variant="caption"
+          tone={reply.phase === "streaming" ? "ink-muted" : "alert"}
+        >
+          {notice}
+        </Text>,
+      ];
 };
 
 const numberMarks = {
@@ -66,20 +67,19 @@ const numberMarks = {
   },
 } as const;
 
-const NumberMark = (props: {
-  readonly numbers: AssistantReply["numbers"];
-}): ReactElement => {
-  if (props.numbers !== "computed" && props.numbers !== "unverified")
-    return <Stack gap="space-1">{[]}</Stack>;
-  const mark = numberMarks[props.numbers];
-  return (
-    <Inline gap="space-2" wrap="wrap">
+const numberItems = (
+  numbers: AssistantReply["numbers"],
+): readonly ReactElement[] => {
+  if (numbers !== "computed" && numbers !== "unverified") return [];
+  const mark = numberMarks[numbers];
+  return [
+    <Inline key="numbers" gap="space-2" wrap="wrap">
       <Badge tone={mark.tone}>{mark.label}</Badge>
       <Text variant="caption" tone="ink-muted">
         {mark.body}
       </Text>
-    </Inline>
-  );
+    </Inline>,
+  ];
 };
 
 const ReplyText = (props: {
@@ -101,22 +101,61 @@ const ReplyText = (props: {
         linkAllowed={(url) => linkVerdict(props.reply, url)}
         onOpenLink={props.openLink}
       />
-      {fold.kind === "folded" ? (
-        <Inline gap="space-1">
-          <Button
-            variant="ghost"
-            size="control-height-sm"
-            onClick={() => {
-              setOpen(open === "closed" ? "open" : "closed");
-            }}
-          >
-            {chatText(open === "closed" ? "chat.more" : "chat.less", "ko")}
-          </Button>
-        </Inline>
-      ) : (
-        <Stack gap="space-1">{[]}</Stack>
-      )}
+      {fold.kind === "folded"
+        ? [
+            <Inline key="fold" gap="space-1">
+              <Button
+                variant="ghost"
+                size="control-height-sm"
+                onClick={() => {
+                  setOpen(open === "closed" ? "open" : "closed");
+                }}
+              >
+                {chatText(open === "closed" ? "chat.more" : "chat.less", "ko")}
+              </Button>
+            </Inline>,
+          ]
+        : []}
     </Stack>
+  );
+};
+
+const replyNotes = (reply: AssistantReply): readonly ReactElement[] => [
+  ...(reply.researched === "researched"
+    ? [
+        <Text key="researched" variant="caption" tone="ink-muted">
+          {chatText("chat.webResearched", "ko")}
+        </Text>,
+      ]
+    : []),
+  ...reply.changes.map((change) => (
+    <Text key={change} variant="caption" tone="ink-muted">
+      {changeLabel(change)}
+    </Text>
+  )),
+];
+
+const BlockGap = (props: { readonly children: ReactElement }): ReactElement => (
+  <Stack gap="space-3">
+    <Stack gap="space-1">{[]}</Stack>
+    {props.children}
+    <Stack gap="space-1">{[]}</Stack>
+  </Stack>
+);
+
+const replyBody = (
+  reply: AssistantReply,
+  openLink: (url: ExternalUrl) => void,
+): ReactElement => {
+  if (reply.text !== "") return <ReplyText reply={reply} openLink={openLink} />;
+  return reply.phase === "streaming" ? (
+    <BlockGap>
+      <Skeleton variant="text" />
+    </BlockGap>
+  ) : (
+    <BlockGap>
+      <ReplyFooter reply={reply} />
+    </BlockGap>
   );
 };
 
@@ -124,49 +163,39 @@ const Reply = (props: {
   readonly reply: AssistantReply;
   readonly openLink: (url: ExternalUrl) => void;
 }): ReactElement => (
-  <Stack gap="space-2">
+  <Stack gap="space-1">
     <Text variant="caption" tone="ink-subtle">
       {chatText("chat.assistant", "ko")}
     </Text>
-    {props.reply.researched === "researched" ? (
-      <Text variant="caption" tone="ink-muted">
-        {chatText("chat.webResearched", "ko")}
-      </Text>
-    ) : (
-      <Stack gap="space-1">{[]}</Stack>
-    )}
-    <Stack gap="space-1">
-      {props.reply.changes.map((change) => (
-        <Text key={change} variant="caption" tone="ink-muted">
-          {changeLabel(change)}
-        </Text>
-      ))}
-    </Stack>
-    {props.reply.phase === "streaming" && props.reply.text === "" ? (
-      <Skeleton variant="text" />
-    ) : (
-      <ReplyText reply={props.reply} openLink={props.openLink} />
-    )}
-    <Stack gap="space-2">
-      {props.reply.cards.map((card) => (
-        <ChatCardView key={`${card.kind}-${card.id}`} card={card} />
-      ))}
-    </Stack>
-    <NumberMark numbers={props.reply.numbers} />
-    {props.reply.phase === "done" ? (
-      <ChatSources sources={props.reply.sources} />
-    ) : (
-      <Stack gap="space-1">{[]}</Stack>
-    )}
-    <Notice reply={props.reply} />
+    {replyNotes(props.reply)}
+    {replyBody(props.reply, props.openLink)}
+    {props.reply.cards.map((card) => (
+      <ChatCardView key={`${card.kind}-${card.id}`} card={card} />
+    ))}
+    {props.reply.text === "" && props.reply.phase !== "streaming"
+      ? []
+      : [<ReplyFooter key="footer" reply={props.reply} />]}
+  </Stack>
+);
+
+const ReplyFooter = (props: {
+  readonly reply: AssistantReply;
+}): ReactElement => (
+  <Stack gap="space-2">
+    {numberItems(props.reply.numbers)}
+    {props.reply.phase === "done"
+      ? [<ChatSources key="sources" sources={props.reply.sources} />]
+      : []}
+    {noticeItems(props.reply)}
   </Stack>
 );
 
 const Exchange = (props: { readonly exchange: ChatExchange }): ReactElement => {
   const openLink = useOpenLink();
+  const quotes = props.exchange.quotes ?? [];
   return (
     <Stack gap="space-3">
-      <QuoteChips quotes={props.exchange.quotes ?? []} />
+      {quotes.length === 0 ? [] : [<QuoteChips key="quotes" quotes={quotes} />]}
       <Inline justify="end">
         <Markdown
           appearance="question"
