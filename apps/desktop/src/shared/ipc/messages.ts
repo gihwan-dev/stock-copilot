@@ -2,31 +2,31 @@ import type { Locale, UiText } from "../lib";
 
 const catalog = {
   "runtime.claude-signed-out": {
-    ko: "Claude Code에 로그인해야 AI 기능을 쓸 수 있어요." as UiText,
+    ko: "Claude Code에 로그인이 필요해요." as UiText,
   },
   "runtime.ai-env-tools": {
-    ko: "허용된 도구 설정이 안전 기준과 달라 AI 기능을 잠시 멈췄어요." as UiText,
+    ko: "허용된 도구 설정이 안전 기준과 달라요." as UiText,
   },
   "runtime.ai-env-mcp-servers": {
-    ko: "연결 설정이 안전 기준과 달라 AI 기능을 잠시 멈췄어요." as UiText,
+    ko: "외부 연결 설정이 안전 기준과 달라요." as UiText,
   },
   "runtime.ai-env-plugins": {
-    ko: "외부 확장 기능이 켜져 있어 안전을 위해 AI 기능을 잠시 멈췄어요." as UiText,
+    ko: "외부 확장 기능이 켜져 있어요." as UiText,
   },
   "runtime.ai-env-skills": {
-    ko: "외부 스킬 설정이 안전 기준과 달라 AI 기능을 잠시 멈췄어요." as UiText,
+    ko: "외부 스킬 설정이 안전 기준과 달라요." as UiText,
   },
   "runtime.ai-env-slash-commands": {
-    ko: "외부 명령 설정이 안전 기준과 달라 AI 기능을 잠시 멈췄어요." as UiText,
+    ko: "외부 명령 설정이 안전 기준과 달라요." as UiText,
   },
   "runtime.ai-env-permission-mode": {
-    ko: "권한 설정이 안전 기준과 달라 AI 기능을 잠시 멈췄어요." as UiText,
+    ko: "권한 설정이 안전 기준과 달라요." as UiText,
   },
   "runtime.ai-env-api-key-source": {
-    ko: "인증 방식이 안전 기준과 달라 AI 기능을 잠시 멈췄어요." as UiText,
+    ko: "인증 방식이 안전 기준과 달라요." as UiText,
   },
   "runtime.ai-env-cli-version": {
-    ko: "AI 실행 프로그램 버전이 맞지 않아 업데이트가 필요해요." as UiText,
+    ko: "AI 실행 프로그램 업데이트가 필요해요." as UiText,
   },
   "check.toss-connection": { ko: "토스증권 연결" as UiText },
   "check.claude-install": { ko: "AI 실행 프로그램" as UiText },
@@ -80,10 +80,10 @@ const catalog = {
     ko: "구독 한도에 닿아 잠시 기다리고 있어요." as UiText,
   },
   "detail.web-model-blocked": {
-    ko: "사전 점검을 통과하지 못해 해당 모델 작업을 멈췄어요." as UiText,
+    ko: "실행 환경 기준에 맞지 않아 이 모델 작업을 멈췄어요." as UiText,
   },
   "detail.web-model-retrying": {
-    ko: "사전 점검을 마치지 못해 다음 시도에 다시 확인해요." as UiText,
+    ko: "실행 환경을 확인하지 못해 다음 시도에 다시 살펴볼게요." as UiText,
   },
   "detail.order-risk-notice": {
     ko: "토스증권 앱에서 위험 안내 확인이 필요해요." as UiText,

@@ -3,19 +3,116 @@ use std::fmt;
 use std::sync::{Arc, RwLock};
 
 use application::{
-    AiCheckObservation, AiEnvironmentProblem, CheckState, ClaudeLoginProblem, Clock, EventBus,
-    IsolationCheck, OrderPrerequisiteProblem, isolation_check_observation,
+    AiCheckObservation, AiEnvironmentProblem, AiPreferences, AiProviderKind, CheckState,
+    ClaudeLoginProblem, Clock, EventBus, IsolationCheck, OrderPrerequisiteProblem,
+    isolation_check_observation,
 };
 use domain::{DomainEvent, Timestamp};
 use serde::Serialize;
 use specta::Type;
 
 use super::super::briefing::kst_iso;
-use super::{AiLimit, ClaudeInstall};
+use super::{AiLimit, ClaudeInstall, UiAiRuntime, UiAiRuntimeProblem};
 use crate::ai_runtime::WebModelCheck;
 use crate::toss_link::TossConnectionState;
 
 const MAX_CHECK_RECORDS: usize = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ProviderSlot {
+    Claude,
+    Codex,
+    Antigravity,
+}
+
+impl ProviderSlot {
+    const fn of(provider: AiProviderKind) -> Self {
+        match provider {
+            AiProviderKind::Claude => Self::Claude,
+            AiProviderKind::Codex => Self::Codex,
+            AiProviderKind::Antigravity => Self::Antigravity,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderPresence {
+    Active,
+    Idle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveProviders {
+    pub claude: ProviderPresence,
+    pub codex: ProviderPresence,
+    pub antigravity: ProviderPresence,
+}
+
+impl ActiveProviders {
+    #[must_use]
+    pub const fn claude_only() -> Self {
+        Self {
+            claude: ProviderPresence::Active,
+            codex: ProviderPresence::Idle,
+            antigravity: ProviderPresence::Idle,
+        }
+    }
+
+    #[must_use]
+    pub const fn all() -> Self {
+        Self {
+            claude: ProviderPresence::Active,
+            codex: ProviderPresence::Active,
+            antigravity: ProviderPresence::Active,
+        }
+    }
+
+    #[must_use]
+    pub fn from_preferences(preferences: &AiPreferences) -> Self {
+        let mut active = Self {
+            claude: ProviderPresence::Idle,
+            codex: ProviderPresence::Idle,
+            antigravity: ProviderPresence::Idle,
+        };
+        for chosen in preferences.chosen_tasks() {
+            match chosen.model.provider() {
+                AiProviderKind::Claude => active.claude = ProviderPresence::Active,
+                AiProviderKind::Codex => active.codex = ProviderPresence::Active,
+                AiProviderKind::Antigravity => active.antigravity = ProviderPresence::Active,
+            }
+        }
+        if active.claude == ProviderPresence::Idle
+            && active.codex == ProviderPresence::Idle
+            && active.antigravity == ProviderPresence::Idle
+        {
+            return Self::claude_only();
+        }
+        active
+    }
+
+    #[must_use]
+    pub const fn presence(self, provider: AiProviderKind) -> ProviderPresence {
+        match provider {
+            AiProviderKind::Claude => self.claude,
+            AiProviderKind::Codex => self.codex,
+            AiProviderKind::Antigravity => self.antigravity,
+        }
+    }
+
+    fn selected(self) -> Vec<AiProviderKind> {
+        let mut providers = Vec::new();
+        for provider in [
+            AiProviderKind::Claude,
+            AiProviderKind::Codex,
+            AiProviderKind::Antigravity,
+        ] {
+            if self.presence(provider) == ProviderPresence::Active {
+                providers.push(provider);
+            }
+        }
+        providers
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Type)]
 pub enum UiCheckKind {
@@ -107,12 +204,28 @@ enum StateChange {
     Unchanged,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProviderHealth {
+    login: CheckState<ClaudeLoginProblem>,
+    environment: CheckState<AiEnvironmentProblem>,
+}
+
+impl Default for ProviderHealth {
+    fn default() -> Self {
+        Self {
+            login: CheckState::Healthy,
+            environment: CheckState::Healthy,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct BoardInner {
-    claude_login: CheckState<ClaudeLoginProblem>,
-    ai_environment: CheckState<AiEnvironmentProblem>,
+    claude: ProviderHealth,
+    codex: ProviderHealth,
+    antigravity: ProviderHealth,
     order_prerequisite: CheckState<OrderPrerequisiteProblem>,
-    last_detail: BTreeMap<UiCheckKind, UiCheckDetail>,
+    last_detail: BTreeMap<(UiCheckKind, Option<ProviderSlot>), UiCheckDetail>,
     next_sequence: u64,
     records: VecDeque<StoredRecord>,
 }
@@ -120,8 +233,9 @@ struct BoardInner {
 impl Default for BoardInner {
     fn default() -> Self {
         Self {
-            claude_login: CheckState::Healthy,
-            ai_environment: CheckState::Healthy,
+            claude: ProviderHealth::default(),
+            codex: ProviderHealth::default(),
+            antigravity: ProviderHealth::default(),
             order_prerequisite: CheckState::Healthy,
             last_detail: BTreeMap::new(),
             next_sequence: 1_u64,
@@ -131,16 +245,33 @@ impl Default for BoardInner {
 }
 
 impl BoardInner {
+    const fn provider(&self, provider: AiProviderKind) -> ProviderHealth {
+        match provider {
+            AiProviderKind::Claude => self.claude,
+            AiProviderKind::Codex => self.codex,
+            AiProviderKind::Antigravity => self.antigravity,
+        }
+    }
+
+    const fn provider_mut(&mut self, provider: AiProviderKind) -> &mut ProviderHealth {
+        match provider {
+            AiProviderKind::Claude => &mut self.claude,
+            AiProviderKind::Codex => &mut self.codex,
+            AiProviderKind::Antigravity => &mut self.antigravity,
+        }
+    }
+
     fn push_if_changed(
         &mut self,
         check: UiCheckKind,
+        slot: Option<ProviderSlot>,
         detail: UiCheckDetail,
         at: Option<Timestamp>,
     ) {
-        if self.last_detail.get(&check) == Some(&detail) {
+        if self.last_detail.get(&(check, slot)) == Some(&detail) {
             return;
         }
-        let _previous = self.last_detail.insert(check, detail);
+        let _previous = self.last_detail.insert((check, slot), detail);
         let Some(timestamp) = at else {
             return;
         };
@@ -191,6 +322,19 @@ const fn env_detail(problem: AiEnvironmentProblem) -> UiCheckDetail {
     }
 }
 
+const fn env_runtime_problem(problem: AiEnvironmentProblem) -> UiAiRuntimeProblem {
+    match problem {
+        AiEnvironmentProblem::Tools => UiAiRuntimeProblem::Tools,
+        AiEnvironmentProblem::McpServers => UiAiRuntimeProblem::McpServers,
+        AiEnvironmentProblem::Plugins => UiAiRuntimeProblem::Plugins,
+        AiEnvironmentProblem::Skills => UiAiRuntimeProblem::Skills,
+        AiEnvironmentProblem::SlashCommands => UiAiRuntimeProblem::SlashCommands,
+        AiEnvironmentProblem::PermissionMode => UiAiRuntimeProblem::PermissionMode,
+        AiEnvironmentProblem::ApiKeySource => UiAiRuntimeProblem::ApiKeySource,
+        AiEnvironmentProblem::CliVersion => UiAiRuntimeProblem::CliVersion,
+    }
+}
+
 const fn order_detail(problem: OrderPrerequisiteProblem) -> UiCheckDetail {
     match problem {
         OrderPrerequisiteProblem::RiskNotice => UiCheckDetail::OrderRiskNotice,
@@ -208,6 +352,145 @@ const fn toss_detail(state: TossConnectionState) -> UiCheckDetail {
         TossConnectionState::AccountNotFound => UiCheckDetail::TossAccountMissing,
         TossConnectionState::IpNotAllowed => UiCheckDetail::IpNotAllowed,
         TossConnectionState::KeyInUse => UiCheckDetail::TossKeyShared,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderRuntimeState {
+    Ready,
+    Unavailable(Option<UiAiRuntimeProblem>),
+}
+
+const fn provider_runtime_state(
+    provider: AiProviderKind,
+    claude_install: ClaudeInstall,
+    health: ProviderHealth,
+) -> ProviderRuntimeState {
+    match provider {
+        AiProviderKind::Claude => match claude_install {
+            ClaudeInstall::Missing => ProviderRuntimeState::Unavailable(None),
+            ClaudeInstall::Installed => match (health.login, health.environment) {
+                (CheckState::Problem(ClaudeLoginProblem::LoginRequired), _) => {
+                    ProviderRuntimeState::Unavailable(Some(UiAiRuntimeProblem::ClaudeSignedOut))
+                }
+                (_, CheckState::Problem(problem)) => {
+                    ProviderRuntimeState::Unavailable(Some(env_runtime_problem(problem)))
+                }
+                _ => ProviderRuntimeState::Ready,
+            },
+        },
+        AiProviderKind::Codex | AiProviderKind::Antigravity => {
+            match (health.login, health.environment) {
+                (CheckState::Problem(ClaudeLoginProblem::LoginRequired), _) => {
+                    ProviderRuntimeState::Unavailable(Some(UiAiRuntimeProblem::ApiKeySource))
+                }
+                (_, CheckState::Problem(problem)) => {
+                    ProviderRuntimeState::Unavailable(Some(env_runtime_problem(problem)))
+                }
+                _ => ProviderRuntimeState::Ready,
+            }
+        }
+    }
+}
+
+fn resolve_runtime_state(
+    inner: &BoardInner,
+    claude: ClaudeInstall,
+    active: ActiveProviders,
+) -> (UiAiRuntime, Option<UiAiRuntimeProblem>) {
+    let mut first_problem: Option<Option<UiAiRuntimeProblem>> = None;
+    for provider in active.selected() {
+        match provider_runtime_state(provider, claude, inner.provider(provider)) {
+            ProviderRuntimeState::Ready => return (UiAiRuntime::Ready, None),
+            ProviderRuntimeState::Unavailable(problem) => {
+                let _kept = first_problem.get_or_insert(problem);
+            }
+        }
+    }
+    match first_problem {
+        Some(problem) => (UiAiRuntime::Missing, problem),
+        None => (UiAiRuntime::Ready, None),
+    }
+}
+
+fn apply_isolation_passed(
+    inner: &mut BoardInner,
+    provider: AiProviderKind,
+    at: Option<Timestamp>,
+) -> StateChange {
+    let slot = Some(ProviderSlot::of(provider));
+    let before = inner.provider(provider);
+    let change = if before.login == CheckState::Healthy && before.environment == CheckState::Healthy
+    {
+        StateChange::Unchanged
+    } else {
+        StateChange::Changed
+    };
+    let entry = inner.provider_mut(provider);
+    entry.login = CheckState::Healthy;
+    entry.environment = CheckState::Healthy;
+    if before.login != CheckState::Healthy {
+        inner.push_if_changed(UiCheckKind::ClaudeLogin, slot, UiCheckDetail::Healthy, at);
+    }
+    inner.push_if_changed(UiCheckKind::AiEnvironment, slot, UiCheckDetail::Healthy, at);
+    change
+}
+
+fn apply_isolation_rejected(
+    inner: &mut BoardInner,
+    provider: AiProviderKind,
+    observation: AiCheckObservation,
+    at: Option<Timestamp>,
+) -> StateChange {
+    let slot = Some(ProviderSlot::of(provider));
+    match observation {
+        AiCheckObservation::Install(_) => {
+            match provider {
+                AiProviderKind::Claude => inner.push_if_changed(
+                    UiCheckKind::ClaudeInstall,
+                    slot,
+                    UiCheckDetail::ClaudeMissing,
+                    at,
+                ),
+                AiProviderKind::Codex | AiProviderKind::Antigravity => inner.push_if_changed(
+                    UiCheckKind::AiEnvironment,
+                    slot,
+                    UiCheckDetail::AiEnvCliVersion,
+                    at,
+                ),
+            }
+            StateChange::Unchanged
+        }
+        AiCheckObservation::Login(problem) => {
+            let next = CheckState::Problem(problem);
+            let entry = inner.provider_mut(provider);
+            let change = if entry.login == next {
+                StateChange::Unchanged
+            } else {
+                StateChange::Changed
+            };
+            entry.login = next;
+            let detail = match provider {
+                AiProviderKind::Claude => UiCheckDetail::ClaudeSignedOut,
+                AiProviderKind::Codex | AiProviderKind::Antigravity => {
+                    UiCheckDetail::AiEnvApiKeySource
+                }
+            };
+            inner.push_if_changed(UiCheckKind::ClaudeLogin, slot, detail, at);
+            change
+        }
+        AiCheckObservation::Environment(problem) => {
+            let next = CheckState::Problem(problem);
+            let entry = inner.provider_mut(provider);
+            let change = if entry.environment == next {
+                StateChange::Unchanged
+            } else {
+                StateChange::Changed
+            };
+            entry.environment = next;
+            inner.push_if_changed(UiCheckKind::AiEnvironment, slot, env_detail(problem), at);
+            change
+        }
     }
 }
 
@@ -249,61 +532,13 @@ impl SelfCheckBoard {
         read(&guard)
     }
 
-    pub fn observe_isolation(&self, check: IsolationCheck) {
+    pub fn observe_isolation(&self, provider: AiProviderKind, check: IsolationCheck) {
         let at = self.now();
         let change = self.write_inner(|inner| match check {
-            IsolationCheck::Passed => {
-                let change = if inner.claude_login == CheckState::Healthy
-                    && inner.ai_environment == CheckState::Healthy
-                {
-                    StateChange::Unchanged
-                } else {
-                    StateChange::Changed
-                };
-                if inner.claude_login != CheckState::Healthy {
-                    inner.claude_login = CheckState::Healthy;
-                    inner.push_if_changed(UiCheckKind::ClaudeLogin, UiCheckDetail::Healthy, at);
-                }
-                inner.ai_environment = CheckState::Healthy;
-                inner.push_if_changed(UiCheckKind::AiEnvironment, UiCheckDetail::Healthy, at);
-                change
+            IsolationCheck::Passed => apply_isolation_passed(inner, provider, at),
+            IsolationCheck::Rejected(failure) => {
+                apply_isolation_rejected(inner, provider, isolation_check_observation(failure), at)
             }
-            IsolationCheck::Rejected(failure) => match isolation_check_observation(failure) {
-                AiCheckObservation::Install(_) => {
-                    inner.push_if_changed(
-                        UiCheckKind::ClaudeInstall,
-                        UiCheckDetail::ClaudeMissing,
-                        at,
-                    );
-                    StateChange::Unchanged
-                }
-                AiCheckObservation::Login(problem) => {
-                    let next = CheckState::Problem(problem);
-                    let change = if inner.claude_login == next {
-                        StateChange::Unchanged
-                    } else {
-                        StateChange::Changed
-                    };
-                    inner.claude_login = next;
-                    inner.push_if_changed(
-                        UiCheckKind::ClaudeLogin,
-                        UiCheckDetail::ClaudeSignedOut,
-                        at,
-                    );
-                    change
-                }
-                AiCheckObservation::Environment(problem) => {
-                    let next = CheckState::Problem(problem);
-                    let change = if inner.ai_environment == next {
-                        StateChange::Unchanged
-                    } else {
-                        StateChange::Changed
-                    };
-                    inner.ai_environment = next;
-                    inner.push_if_changed(UiCheckKind::AiEnvironment, env_detail(problem), at);
-                    change
-                }
-            },
         });
         self.notify(change);
     }
@@ -318,7 +553,12 @@ impl SelfCheckBoard {
                 StateChange::Changed
             };
             inner.order_prerequisite = next;
-            inner.push_if_changed(UiCheckKind::OrderPrerequisite, order_detail(problem), at);
+            inner.push_if_changed(
+                UiCheckKind::OrderPrerequisite,
+                None,
+                order_detail(problem),
+                at,
+            );
             change
         });
         self.notify(change);
@@ -331,7 +571,12 @@ impl SelfCheckBoard {
                 return StateChange::Unchanged;
             }
             inner.order_prerequisite = CheckState::Healthy;
-            inner.push_if_changed(UiCheckKind::OrderPrerequisite, UiCheckDetail::Healthy, at);
+            inner.push_if_changed(
+                UiCheckKind::OrderPrerequisite,
+                None,
+                UiCheckDetail::Healthy,
+                at,
+            );
             StateChange::Changed
         });
         self.notify(change);
@@ -343,7 +588,7 @@ impl SelfCheckBoard {
         };
         let at = self.now();
         self.write_inner(|inner| {
-            inner.push_if_changed(UiCheckKind::TossConnection, toss_detail(observed), at);
+            inner.push_if_changed(UiCheckKind::TossConnection, None, toss_detail(observed), at);
         });
     }
 
@@ -354,7 +599,7 @@ impl SelfCheckBoard {
             ClaudeInstall::Missing => UiCheckDetail::ClaudeMissing,
         };
         self.write_inner(|inner| {
-            inner.push_if_changed(UiCheckKind::ClaudeInstall, detail, at);
+            inner.push_if_changed(UiCheckKind::ClaudeInstall, None, detail, at);
         });
     }
 
@@ -365,7 +610,7 @@ impl SelfCheckBoard {
             AiLimit::Waiting(_) => UiCheckDetail::AiLimitWaiting,
         };
         self.write_inner(|inner| {
-            inner.push_if_changed(UiCheckKind::AiLimit, detail, at);
+            inner.push_if_changed(UiCheckKind::AiLimit, None, detail, at);
         });
     }
 
@@ -378,17 +623,48 @@ impl SelfCheckBoard {
         };
         let at = self.now();
         self.write_inner(|inner| {
-            inner.push_if_changed(UiCheckKind::WebModel, detail, at);
+            inner.push_if_changed(UiCheckKind::WebModel, None, detail, at);
         });
     }
 
     #[must_use]
     pub fn observed(&self) -> ObservedSelfCheck {
-        self.read_inner(|inner| ObservedSelfCheck {
-            claude_login: inner.claude_login,
-            ai_environment: inner.ai_environment,
-            order_prerequisite: inner.order_prerequisite,
+        self.observed_for(ActiveProviders::all())
+    }
+
+    #[must_use]
+    pub fn observed_for(&self, active: ActiveProviders) -> ObservedSelfCheck {
+        self.read_inner(|inner| {
+            let claude_login = match active.presence(AiProviderKind::Claude) {
+                ProviderPresence::Active => inner.claude.login,
+                ProviderPresence::Idle => CheckState::Healthy,
+            };
+            let ai_environment = active
+                .selected()
+                .into_iter()
+                .find_map(|provider| match inner.provider(provider).environment {
+                    CheckState::Problem(problem) => Some(CheckState::Problem(problem)),
+                    CheckState::Healthy
+                    | CheckState::Waiting(_)
+                    | CheckState::Bug(_)
+                    | CheckState::NoData(_) => None,
+                })
+                .unwrap_or(CheckState::Healthy);
+            ObservedSelfCheck {
+                claude_login,
+                ai_environment,
+                order_prerequisite: inner.order_prerequisite,
+            }
         })
+    }
+
+    #[must_use]
+    pub fn runtime_state_for(
+        &self,
+        claude: ClaudeInstall,
+        active: ActiveProviders,
+    ) -> (UiAiRuntime, Option<UiAiRuntimeProblem>) {
+        self.read_inner(|inner| resolve_runtime_state(inner, claude, active))
     }
 
     #[must_use]

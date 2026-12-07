@@ -163,9 +163,10 @@ fn board_tracks_isolation_login_environment_and_order_prerequisite_transitions()
         std::sync::Arc::<testkit_ports::SteppedClock>::clone(&clock),
         std::sync::Arc::clone(&events),
     );
-    board.observe_isolation(application::IsolationCheck::Rejected(
-        application::IsolationFailure::LoginRequired,
-    ));
+    board.observe_isolation(
+        application::AiProviderKind::Claude,
+        application::IsolationCheck::Rejected(application::IsolationFailure::LoginRequired),
+    );
     assert_eq!(board_problem(&board), UiSelfCheckProblem::ClaudeSignedOut);
     assert_eq!(
         super::runtime_status_view(ClaudeInstall::Installed, board.observed()),
@@ -176,13 +177,17 @@ fn board_tracks_isolation_login_environment_and_order_prerequisite_transitions()
     );
 
     clock.advance_to(at(1_795_566_660)).expect("advance");
-    board.observe_isolation(application::IsolationCheck::Passed);
+    board.observe_isolation(
+        application::AiProviderKind::Claude,
+        application::IsolationCheck::Passed,
+    );
     assert_eq!(board_problem(&board), UiSelfCheckProblem::None);
 
     clock.advance_to(at(1_795_566_720)).expect("advance");
-    board.observe_isolation(application::IsolationCheck::Rejected(
-        application::IsolationFailure::McpServers,
-    ));
+    board.observe_isolation(
+        application::AiProviderKind::Claude,
+        application::IsolationCheck::Rejected(application::IsolationFailure::McpServers),
+    );
     assert_eq!(board_problem(&board), UiSelfCheckProblem::None);
     assert_eq!(
         super::runtime_status_view(ClaudeInstall::Installed, board.observed()),
@@ -397,4 +402,71 @@ fn status_and_self_check_commands_populate_records_ai_usage_and_clear_on_switch_
     ))
     .expect("cleared check");
     assert_eq!(cleared.problem, UiSelfCheckProblem::None);
+}
+
+#[test]
+fn multi_provider_isolation_keeps_claude_login_and_runtime_availability_separate() {
+    let clock = std::sync::Arc::new(testkit_ports::SteppedClock::new(at(1_795_566_600)));
+    let events = std::sync::Arc::new(application::EventBusBuilder::default().build());
+    let board = super::SelfCheckBoard::new(
+        std::sync::Arc::<testkit_ports::SteppedClock>::clone(&clock),
+        std::sync::Arc::clone(&events),
+    );
+    let claude_and_codex = super::ActiveProviders {
+        claude: super::ProviderPresence::Active,
+        codex: super::ProviderPresence::Active,
+        antigravity: super::ProviderPresence::Idle,
+    };
+    let codex_only = super::ActiveProviders {
+        claude: super::ProviderPresence::Idle,
+        codex: super::ProviderPresence::Active,
+        antigravity: super::ProviderPresence::Idle,
+    };
+
+    board.observe_isolation(
+        application::AiProviderKind::Codex,
+        application::IsolationCheck::Rejected(application::IsolationFailure::LoginRequired),
+    );
+    assert_eq!(
+        board.observed_for(claude_and_codex).claude_login,
+        application::CheckState::Healthy
+    );
+    assert_eq!(
+        board.runtime_state_for(ClaudeInstall::Installed, claude_and_codex),
+        (UiAiRuntime::Ready, None)
+    );
+    assert_eq!(
+        board.runtime_state_for(ClaudeInstall::Installed, codex_only),
+        (
+            UiAiRuntime::Missing,
+            Some(super::UiAiRuntimeProblem::ApiKeySource)
+        )
+    );
+
+    clock.advance_to(at(1_795_566_660)).expect("advance");
+    board.observe_isolation(
+        application::AiProviderKind::Claude,
+        application::IsolationCheck::Rejected(application::IsolationFailure::LoginRequired),
+    );
+    assert_eq!(
+        board.runtime_state_for(ClaudeInstall::Installed, claude_and_codex),
+        (
+            UiAiRuntime::Missing,
+            Some(super::UiAiRuntimeProblem::ClaudeSignedOut)
+        )
+    );
+
+    clock.advance_to(at(1_795_566_720)).expect("advance");
+    board.observe_isolation(
+        application::AiProviderKind::Codex,
+        application::IsolationCheck::Passed,
+    );
+    assert_eq!(
+        board.observed_for(claude_and_codex).claude_login,
+        application::CheckState::Problem(application::ClaudeLoginProblem::LoginRequired)
+    );
+    assert_eq!(
+        board.runtime_state_for(ClaudeInstall::Installed, claude_and_codex),
+        (UiAiRuntime::Ready, None)
+    );
 }

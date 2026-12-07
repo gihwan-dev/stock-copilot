@@ -325,3 +325,65 @@ fn clock_rollback_rechecks_cached_no_data_entry() {
         assert_eq!(remembered.inner.shares_calls.load(Ordering::SeqCst), 2);
     });
 }
+
+#[test]
+fn stale_no_data_entry_is_evicted_when_recheck_returns_error_or_not_configured() {
+    struct MutableClock(std::sync::RwLock<domain::Timestamp>);
+    impl application::Clock for MutableClock {
+        fn now(&self) -> domain::Timestamp {
+            *self.0.read().expect("lock")
+        }
+    }
+    let ticker = symbol("035420");
+    let dart = sequence_dart(
+        vec![
+            Ok(DataAvailability::NoData),
+            Err(broken()),
+            Ok(DataAvailability::Available(statement(&ticker, year_end()))),
+        ],
+        vec![
+            Ok(DataAvailability::NoData),
+            Ok(DataAvailability::NotConfigured),
+            Ok(DataAvailability::Available(shares())),
+        ],
+    );
+    let clock = std::sync::Arc::new(MutableClock(std::sync::RwLock::new(stamp(1_700_005_000))));
+    let ttl = domain::TimeSpan::try_new(domain::SpanSeconds::new(60), domain::Nanosecond::new(0))
+        .expect("ttl");
+    let remembered =
+        RememberedFundamentals::with_clock(dart, std::sync::Arc::<MutableClock>::clone(&clock))
+            .with_no_data_ttl(ttl);
+    tauri::async_runtime::block_on(async {
+        assert_eq!(
+            remembered.statements(&ticker, year_end()).await,
+            Ok(DataAvailability::NoData)
+        );
+        *clock.0.write().expect("lock") = stamp(1_700_004_999);
+        assert_eq!(
+            remembered.statements(&ticker, year_end()).await,
+            Err(broken())
+        );
+        *clock.0.write().expect("lock") = stamp(1_700_005_010);
+        assert_eq!(
+            remembered.statements(&ticker, year_end()).await,
+            Ok(DataAvailability::Available(statement(&ticker, year_end())))
+        );
+
+        assert_eq!(
+            remembered.share_count(&ticker, year_end()).await,
+            Ok(DataAvailability::NoData)
+        );
+        *clock.0.write().expect("lock") = stamp(1_700_005_100);
+        assert_eq!(
+            remembered.share_count(&ticker, year_end()).await,
+            Ok(DataAvailability::NotConfigured)
+        );
+        *clock.0.write().expect("lock") = stamp(1_700_005_020);
+        assert_eq!(
+            remembered.share_count(&ticker, year_end()).await,
+            Ok(DataAvailability::Available(shares()))
+        );
+    });
+    assert_eq!(remembered.inner.statements_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(remembered.inner.shares_calls.load(Ordering::SeqCst), 3);
+}

@@ -3,11 +3,11 @@ use std::fmt;
 use std::sync::Arc;
 
 use application::{
-    AiEnvironmentProblem, AiJobFinishRecord, AiJobRecordStore, AiUsage, CheckState,
-    ClassifiedError, ClaudeInstallProblem, ClaudeLoginProblem, Clock, DuplicateKeyProblem,
-    IpProblem, ListAiJobUsage, ListAiJobUsageError, RunPurpose, SelfCheckAction, SelfCheckInput,
-    SettingsRepository, SourceStatus, SourceStatusRepository, SystemPortError, TossKeyProblem,
-    evaluate_self_check,
+    AiEnvironmentProblem, AiJobFinishRecord, AiJobRecordStore, AiPreferencesRepository, AiUsage,
+    CheckState, ClassifiedError, ClaudeInstallProblem, ClaudeLoginProblem, Clock,
+    DuplicateKeyProblem, IpProblem, ListAiJobUsage, ListAiJobUsageError, RunPurpose,
+    SelfCheckAction, SelfCheckInput, SettingsRepository, SourceStatus, SourceStatusRepository,
+    SystemPortError, TossKeyProblem, evaluate_self_check,
 };
 use domain::{DataSource, Nanosecond, OrderPermission, SpanSeconds, TimeSpan, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,10 @@ use specta::Type;
 use tauri::{AppHandle, Manager, Runtime};
 
 mod board;
-pub use board::{ObservedSelfCheck, SelfCheckBoard, UiCheckDetail, UiCheckKind, UiCheckRecord};
+pub use board::{
+    ActiveProviders, ObservedSelfCheck, ProviderPresence, SelfCheckBoard, UiCheckDetail,
+    UiCheckKind, UiCheckRecord,
+};
 
 use super::briefing::kst_iso;
 use super::error::{IpcError, IpcErrorKind};
@@ -126,6 +129,23 @@ impl<R: SettingsRepository + 'static> OrdersEnabledProbe for StoredOrdersPermiss
     }
 }
 
+pub trait ActiveProvidersProbe: Send + Sync {
+    fn active_providers(&self) -> BoxFuture<'_, ActiveProviders>;
+}
+
+struct StoredActiveProviders<R>(Arc<R>);
+
+impl<R: AiPreferencesRepository + 'static> ActiveProvidersProbe for StoredActiveProviders<R> {
+    fn active_providers(&self) -> BoxFuture<'_, ActiveProviders> {
+        Box::pin(async move {
+            match self.0.load_ai_preferences().await {
+                Ok(Some(stored)) => ActiveProviders::from_preferences(&stored),
+                Ok(None) | Err(_) => ActiveProviders::claude_only(),
+            }
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct SelfCheckIpcState {
     ai: Arc<dyn AiStatusProbe>,
@@ -134,6 +154,7 @@ pub struct SelfCheckIpcState {
     board: SelfCheckBoard,
     usage: Option<Arc<dyn AiJobUsageList>>,
     orders: Option<Arc<dyn OrdersEnabledProbe>>,
+    providers: Option<Arc<dyn ActiveProvidersProbe>>,
 }
 
 impl fmt::Debug for SelfCheckIpcState {
@@ -155,6 +176,7 @@ impl SelfCheckIpcState {
             board: SelfCheckBoard::default(),
             usage: None,
             orders: None,
+            providers: None,
         }
     }
 
@@ -199,6 +221,21 @@ impl SelfCheckIpcState {
     }
 
     #[must_use]
+    pub fn with_preferences<R: AiPreferencesRepository + 'static>(
+        mut self,
+        preferences: Arc<R>,
+    ) -> Self {
+        self.providers = Some(Arc::new(StoredActiveProviders(preferences)));
+        self
+    }
+
+    #[must_use]
+    pub fn with_providers_probe(mut self, providers: Arc<dyn ActiveProvidersProbe>) -> Self {
+        self.providers = Some(providers);
+        self
+    }
+
+    #[must_use]
     pub fn with_statuses(ai: Arc<dyn AiStatusProbe>, statuses: Arc<dyn SourceStatusList>) -> Self {
         Self {
             ai,
@@ -207,6 +244,7 @@ impl SelfCheckIpcState {
             board: SelfCheckBoard::default(),
             usage: None,
             orders: None,
+            providers: None,
         }
     }
 
@@ -647,6 +685,13 @@ async fn sync_orders_switch(state: &SelfCheckIpcState) {
     }
 }
 
+async fn active_providers(state: &SelfCheckIpcState) -> ActiveProviders {
+    match state.providers.as_ref() {
+        Some(probe) => probe.active_providers().await,
+        None => ActiveProviders::claude_only(),
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_self_check<R: Runtime>(
@@ -669,10 +714,11 @@ pub async fn get_self_check<R: Runtime>(
     state.board.record_toss_connection(toss);
     state.board.record_claude_install(claude);
     let usage = state.ai.usage().await;
+    let active = active_providers(&state).await;
     Ok(self_check_view_with(
         toss,
         claude,
-        state.board.observed(),
+        state.board.observed_for(active),
         usage,
     ))
 }
@@ -714,8 +760,8 @@ pub async fn get_status<R: Runtime>(
     state.board.record_claude_install(claude);
     state.board.record_ai_limit(limit);
     state.board.record_web_model(web_check);
-    let observed = state.board.observed();
-    let (ai_runtime, ai_runtime_problem) = runtime_status_view(claude, observed);
+    let active = active_providers(&state).await;
+    let (ai_runtime, ai_runtime_problem) = state.board.runtime_state_for(claude, active);
     Ok(UiStatusView {
         ai_runtime,
         ai_runtime_problem,

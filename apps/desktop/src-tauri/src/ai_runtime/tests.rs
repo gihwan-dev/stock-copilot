@@ -701,32 +701,36 @@ impl AttachableAi for MeteredAi {
 
 #[derive(Default)]
 struct CapturingObserver {
-    isolations: std::sync::RwLock<Vec<IsolationCheck>>,
+    isolations: std::sync::RwLock<Vec<(application::AiProviderKind, IsolationCheck)>>,
     finished: std::sync::RwLock<Vec<application::AiJobFinishRecord>>,
 }
 
 impl super::AiRunObserver for CapturingObserver {
-    fn on_isolation(&self, check: IsolationCheck) {
-        self.isolations.write().expect("lock").push(check);
+    fn on_isolation(&self, provider: application::AiProviderKind, check: IsolationCheck) {
+        self.isolations
+            .write()
+            .expect("lock")
+            .push((provider, check));
     }
     fn on_finished(&self, record: application::AiJobFinishRecord) {
         self.finished.write().expect("lock").push(record);
     }
 }
 
+fn timestamp(seconds: i64) -> domain::Timestamp {
+    domain::Timestamp::from_parts(
+        domain::UnixSeconds::new(seconds),
+        domain::Nanosecond::new(0),
+        domain::OffsetSeconds::new(0),
+    )
+    .expect("time")
+}
+
 #[test]
 fn attached_ai_observer_records_isolation_and_finished_token_usage() {
     tauri::async_runtime::block_on(async {
         let base = TempBase::new();
-        let make_at = |seconds: i64| {
-            domain::Timestamp::from_parts(
-                domain::UnixSeconds::new(seconds),
-                domain::Nanosecond::new(0),
-                domain::OffsetSeconds::new(0),
-            )
-            .expect("time")
-        };
-        let clock = Arc::new(testkit_ports::SteppedClock::new(make_at(1_795_566_600)));
+        let clock = Arc::new(testkit_ports::SteppedClock::new(timestamp(1_795_566_600)));
         let observer = Arc::new(CapturingObserver::default());
         let ai = McpAttachedAi::new(
             Arc::new(MeteredAi),
@@ -751,7 +755,7 @@ fn attached_ai_observer_records_isolation_and_finished_token_usage() {
                 application::TokenCount::new(5),
             ))
         );
-        clock.advance_to(make_at(1_795_566_618)).expect("advance");
+        clock.advance_to(timestamp(1_795_566_618)).expect("advance");
         assert_eq!(stream.next().await, Ok(None));
         assert_eq!(
             ai.verify_isolation(RunKind::Analysis).await,
@@ -762,8 +766,11 @@ fn attached_ai_observer_records_isolation_and_finished_token_usage() {
         assert_eq!(
             *observer.isolations.read().expect("lock"),
             vec![
-                IsolationCheck::Passed,
-                IsolationCheck::Rejected(application::IsolationFailure::LoginRequired),
+                (application::AiProviderKind::Claude, IsolationCheck::Passed),
+                (
+                    application::AiProviderKind::Claude,
+                    IsolationCheck::Rejected(application::IsolationFailure::LoginRequired),
+                ),
             ]
         );
         let finished = observer.finished.read().expect("lock").clone();
@@ -773,5 +780,172 @@ fn attached_ai_observer_records_isolation_and_finished_token_usage() {
         assert_eq!(*finished[0].tokens().input().as_u64(), 120);
         assert_eq!(*finished[0].tokens().output().as_u64(), 45);
         assert_eq!(*finished[0].timing().span().as_parts().0.as_u64(), 18);
+    });
+}
+
+struct ScriptedProvider {
+    stream_check: IsolationCheck,
+    verify_check: IsolationCheck,
+}
+
+impl AiProvider for ScriptedProvider {
+    type Stream = MeteredStream;
+    fn run(
+        &self,
+        _spec: RunSpec,
+    ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
+        ready(Ok(MeteredStream(std::collections::VecDeque::from([
+            AiEvent::IsolationChecked(self.stream_check),
+        ]))))
+    }
+    fn resume(
+        &self,
+        spec: RunSpec,
+        _history: ChatHistory,
+        _message: UntrustedText,
+    ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
+        self.run(spec)
+    }
+    fn usage(&self) -> impl Future<Output = Result<AiUsage, InformationError>> + Send {
+        ready(Ok(AiUsage::Unknown))
+    }
+    fn interrupt(
+        &self,
+        _run: &AiRunId,
+    ) -> impl Future<Output = Result<(), InformationError>> + Send {
+        ready(Ok(()))
+    }
+    fn verify_isolation(
+        &self,
+        _kind: RunKind,
+    ) -> impl Future<Output = Result<IsolationCheck, InformationError>> + Send {
+        ready(Ok(self.verify_check))
+    }
+}
+
+impl application::CliVersionSource for ScriptedProvider {
+    fn observed_version(&self) -> impl Future<Output = Option<application::CliVersion>> + Send {
+        ready(None)
+    }
+}
+
+impl AttachableAi for ScriptedProvider {
+    fn run_with_mcp(
+        &self,
+        spec: RunSpec,
+        _link: McpRunLink,
+    ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
+        self.run(spec)
+    }
+    fn resume_with_mcp(
+        &self,
+        spec: RunSpec,
+        history: ChatHistory,
+        message: UntrustedText,
+        _link: McpRunLink,
+    ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
+        self.resume(spec, history, message)
+    }
+    fn verify_with_mcp(
+        &self,
+        _link: McpRunLink,
+    ) -> impl Future<Output = Result<IsolationCheck, InformationError>> + Send {
+        self.verify_isolation(RunKind::Analysis)
+    }
+}
+
+struct FixedPreferences(application::AiPreferences);
+
+impl application::AiPreferencesRepository for FixedPreferences {
+    fn load_ai_preferences(
+        &self,
+    ) -> impl Future<
+        Output = Result<Option<application::AiPreferences>, application::SystemPortError>,
+    > + Send {
+        ready(Ok(Some(self.0.clone())))
+    }
+    fn store_ai_preferences(
+        &self,
+        _preferences: &application::AiPreferences,
+    ) -> impl Future<Output = Result<application::WriteCompleted, application::SystemPortError>> + Send
+    {
+        ready(Ok(application::WriteCompleted))
+    }
+}
+
+fn multi_provider_preferences() -> application::AiPreferences {
+    let mut prefs = application::AiPreferences::initial();
+    prefs.set_task(application::AiTaskPreference {
+        task: application::AiTask::Estimate,
+        model: application::AiModelChoice::GptSol,
+        effort: application::AiEffortChoice::Low,
+    });
+    prefs.set_task(application::AiTaskPreference {
+        task: application::AiTask::Collection,
+        model: application::AiModelChoice::GeminiNeon,
+        effort: application::AiEffortChoice::Low,
+    });
+    prefs
+}
+
+#[test]
+fn attached_routed_ai_attributes_isolation_events_to_actual_provider() {
+    tauri::async_runtime::block_on(async {
+        let base = TempBase::new();
+        let routed = super::RoutedAi::new(
+            Arc::new(ScriptedProvider {
+                stream_check: IsolationCheck::Rejected(
+                    application::IsolationFailure::LoginRequired,
+                ),
+                verify_check: IsolationCheck::Passed,
+            }),
+            Arc::new(ScriptedProvider {
+                stream_check: IsolationCheck::Passed,
+                verify_check: IsolationCheck::Passed,
+            }),
+            Arc::new(ScriptedProvider {
+                stream_check: IsolationCheck::Passed,
+                verify_check: IsolationCheck::Rejected(application::IsolationFailure::McpServers),
+            }),
+            Arc::new(FixedPreferences(multi_provider_preferences())),
+        );
+        let observer = Arc::new(CapturingObserver::default());
+        let ai = McpAttachedAi::new(
+            Arc::new(routed),
+            Arc::new(host(&base.0, matching_inspector())),
+        )
+        .with_observer(clock(), Arc::<CapturingObserver>::clone(&observer));
+
+        let mut chat = ai.run(analysis("chat-claude")).await.expect("claude");
+        assert_eq!(drain(&mut chat).await, 1_usize);
+        let estimate_spec = RunSpec::new(
+            AiRunId::try_new("est-codex").expect("id"),
+            RunInput::Analysis(AnalysisPrompt::try_new("추정").expect("prompt")),
+            ModelSelection::Default,
+            ReasoningEffort::Default,
+            RunPurpose::Estimate,
+        );
+        let mut estimate = ai.run(estimate_spec).await.expect("codex");
+        assert_eq!(drain(&mut estimate).await, 1_usize);
+        let _verify = ai
+            .verify_isolation(RunKind::Collection)
+            .await
+            .expect("verify");
+
+        assert_eq!(
+            *observer.isolations.read().expect("lock"),
+            vec![
+                (
+                    application::AiProviderKind::Claude,
+                    IsolationCheck::Rejected(application::IsolationFailure::LoginRequired),
+                ),
+                (application::AiProviderKind::Codex, IsolationCheck::Passed),
+                (application::AiProviderKind::Claude, IsolationCheck::Passed),
+                (
+                    application::AiProviderKind::Antigravity,
+                    IsolationCheck::Rejected(application::IsolationFailure::McpServers),
+                ),
+            ]
+        );
     });
 }

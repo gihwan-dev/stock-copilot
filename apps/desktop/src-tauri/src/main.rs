@@ -937,6 +937,7 @@ fn product_self_check(
     .with_board(ai.self_check_board.clone())
     .with_usage_store(Arc::clone(repositories), shared_clock)
     .with_settings(Arc::clone(repositories))
+    .with_preferences(Arc::clone(repositories))
 }
 
 struct TossResolutionSource(Arc<ProductBroker>);
@@ -2302,21 +2303,41 @@ struct ProductAiRunObserver {
     events: Arc<application::EventBus>,
 }
 
+async fn record_ai_job_finished(
+    repositories: Arc<SqliteRepositories>,
+    events: Arc<application::EventBus>,
+    record: application::AiJobFinishRecord,
+) {
+    if let Err(error) =
+        application::RecordAiJobFinished::new(repositories.as_ref(), events.as_ref())
+            .execute(record)
+            .await
+    {
+        src_tauri::diagnostics_log::record(&application::DiagnosticEvent::Job(
+            application::JobDiagnosis {
+                job: application::DiagnosticText::new("ai-job-record"),
+                note: application::JobRunNote::Failed(application::DiagnosticText::new(&format!(
+                    "{error:?}"
+                ))),
+            },
+        ));
+    }
+}
+
 impl src_tauri::ai_runtime::AiRunObserver for ProductAiRunObserver {
-    fn on_isolation(&self, check: application::IsolationCheck) {
-        self.board.observe_isolation(check);
+    fn on_isolation(
+        &self,
+        provider: application::AiProviderKind,
+        check: application::IsolationCheck,
+    ) {
+        self.board.observe_isolation(provider, check);
     }
 
     fn on_finished(&self, record: application::AiJobFinishRecord) {
         let repositories = Arc::clone(&self.repositories);
         let events = Arc::clone(&self.events);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let _task = handle.spawn(async move {
-                let _recorded =
-                    application::RecordAiJobFinished::new(repositories.as_ref(), events.as_ref())
-                        .execute(record)
-                        .await;
-            });
+            let _task = handle.spawn(record_ai_job_finished(repositories, events, record));
         }
     }
 }

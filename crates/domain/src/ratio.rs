@@ -91,6 +91,10 @@ mod tests {
         assert_eq!(parse("100").relative_change_from(parse("0")), None);
         assert_eq!(parse("100").relative_change_from(parse("-50")), None);
         assert_eq!(
+            Ratio::new(Decimal::MIN).relative_change_from(Ratio::new(Decimal::ONE)),
+            None
+        );
+        assert_eq!(
             Ratio::new(Decimal::MAX).relative_change_from(Ratio::new(Decimal::new(1, 28))),
             None
         );

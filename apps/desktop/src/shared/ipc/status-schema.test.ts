@@ -47,7 +47,7 @@ test("settleStatus names sources from messages and keeps the AI wait time", () =
   ).toBe("err");
 });
 
-test("settleStatus translates check records, ai usage rows, and runtime problems", () => {
+test("settleStatus translates check records and runtime problems", () => {
   const result = settleStatus({
     status: "ok",
     data: wire({
@@ -69,6 +69,37 @@ test("settleStatus translates check records, ai usage rows, and runtime problems
           detail: "order-risk-notice",
         },
       ],
+    }),
+  });
+  expect(result.kind).toBe("ok");
+  if (result.kind !== "ok") return;
+  expect(result.value.aiRuntime).toStrictEqual({
+    kind: "unavailable",
+    reason: statusIpcText("runtime.ai-env-mcp-servers", "ko"),
+  });
+  expect(
+    result.value.records.map((row) => [row.id, row.check, row.detail]),
+  ).toStrictEqual([
+    [
+      "check-1",
+      statusIpcText("check.ai-environment", "ko"),
+      statusIpcText("detail.ai-env-mcp-servers", "ko"),
+    ],
+    [
+      "check-2",
+      statusIpcText("check.order-prerequisite", "ko"),
+      statusIpcText("detail.order-risk-notice", "ko"),
+    ],
+  ]);
+});
+
+test("settleStatus translates ai usage rows", () => {
+  const result = settleStatus({
+    status: "ok",
+    data: wire({
+      ai_runtime: "ready",
+      ai_resumes_at: null,
+      sources: [],
       ai_usage: [
         { task: "morning-briefing", tokens: "615", seconds: "30" },
         { task: "chat", tokens: "415", seconds: "20" },
@@ -76,42 +107,23 @@ test("settleStatus translates check records, ai usage rows, and runtime problems
     }),
   });
   expect(result.kind).toBe("ok");
-  if (result.kind === "ok") {
-    expect(result.value.aiRuntime).toStrictEqual({
-      kind: "unavailable",
-      reason: statusIpcText("runtime.ai-env-mcp-servers", "ko"),
-    });
-    expect(
-      result.value.records.map((row) => [row.id, row.check, row.detail]),
-    ).toStrictEqual([
-      [
-        "check-1",
-        statusIpcText("check.ai-environment", "ko"),
-        statusIpcText("detail.ai-env-mcp-servers", "ko"),
-      ],
-      [
-        "check-2",
-        statusIpcText("check.order-prerequisite", "ko"),
-        statusIpcText("detail.order-risk-notice", "ko"),
-      ],
-    ]);
-    expect(
-      result.value.aiUsage.map((row) => [
-        row.id,
-        row.task,
-        row.tokens,
-        row.seconds,
-      ]),
-    ).toStrictEqual([
-      [
-        "morning-briefing",
-        statusIpcText("task.morning-briefing", "ko"),
-        "615",
-        "30",
-      ],
-      ["chat", statusIpcText("task.chat", "ko"), "415", "20"],
-    ]);
-  }
+  if (result.kind !== "ok") return;
+  expect(
+    result.value.aiUsage.map((row) => [
+      row.id,
+      row.task,
+      row.tokens,
+      row.seconds,
+    ]),
+  ).toStrictEqual([
+    [
+      "morning-briefing",
+      statusIpcText("task.morning-briefing", "ko"),
+      "615",
+      "30",
+    ],
+    ["chat", statusIpcText("task.chat", "ko"), "415", "20"],
+  ]);
 });
 
 test("settleStatus rejects unknown runtime problems, check kinds, and malformed usage", () => {

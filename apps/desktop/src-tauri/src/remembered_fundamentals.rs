@@ -69,6 +69,13 @@ impl<F> RememberedFundamentals<F> {
     }
 }
 
+fn forget<T>(book: &RwLock<BTreeMap<Key, Entry<T>>>, key: &Key) {
+    let _removed = match book.write() {
+        Ok(mut guard) => guard.remove(key),
+        Err(poisoned) => poisoned.into_inner().remove(key),
+    };
+}
+
 fn recall<T: Clone>(
     book: &RwLock<BTreeMap<Key, Entry<T>>>,
     key: &Key,
@@ -82,10 +89,13 @@ fn recall<T: Clone>(
     match entry {
         Entry::Available(found) => Some(DataAvailability::Available(found)),
         Entry::NoData { recorded_at } => match (clock, recorded_at) {
-            (Some(source), Some(at)) => {
-                let elapsed = at.elapsed_until(source.now()).ok()?;
-                (elapsed < no_data_ttl).then_some(DataAvailability::NoData)
-            }
+            (Some(source), Some(at)) => match at.elapsed_until(source.now()) {
+                Ok(elapsed) if elapsed < no_data_ttl => Some(DataAvailability::NoData),
+                Ok(_) | Err(_) => {
+                    forget(book, key);
+                    None
+                }
+            },
             (Some(_) | None, None) | (None, Some(_)) => Some(DataAvailability::NoData),
         },
     }
@@ -102,7 +112,10 @@ fn keep<T: Clone>(
         DataAvailability::NoData => Entry::NoData {
             recorded_at: clock.map(|source| source.now()),
         },
-        DataAvailability::NotConfigured => return,
+        DataAvailability::NotConfigured => {
+            forget(book, &key);
+            return;
+        }
     };
     let _previous = match book.write() {
         Ok(mut guard) => guard.insert(key, entry),

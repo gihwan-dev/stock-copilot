@@ -59,6 +59,46 @@ const makeUsage = (): AiUsageRow => {
   };
 };
 
+type DenseTableShape<Row> = {
+  readonly type: typeof Card;
+  readonly props: {
+    readonly title: ReturnType<typeof statusText>;
+    readonly children: {
+      readonly type: typeof Table.Root;
+      readonly props: {
+        readonly dense: "dense";
+        readonly children: readonly [
+          { readonly type: typeof Table.Head },
+          {
+            readonly type: typeof Table.Body;
+            readonly props: { readonly children: readonly [Row] };
+          },
+        ];
+      };
+    };
+  };
+};
+
+const denseTableShape = <Row,>(
+  title: ReturnType<typeof statusText>,
+  row: Row,
+): DenseTableShape<Row> => ({
+  type: Card,
+  props: {
+    title,
+    children: {
+      type: Table.Root,
+      props: {
+        dense: "dense",
+        children: [
+          { type: Table.Head },
+          { type: Table.Body, props: { children: [row] } },
+        ],
+      },
+    },
+  },
+});
+
 test("RecordsCard renders empty state when there are no check records", () => {
   expect(RecordsCard({ records: [] })).toMatchObject({
     type: Card,
@@ -74,62 +114,34 @@ test("RecordsCard renders empty state when there are no check records", () => {
 
 test("RecordsCard renders timestamp, check kind, and detail rows when populated", () => {
   const record = makeRecord();
-  expect(RecordsCard({ records: [record] })).toMatchObject({
-    type: Card,
+  const row = {
+    type: Table.Row,
     props: {
-      title: statusText("recordsTitle", "ko"),
-      children: {
-        type: Table.Root,
-        props: {
-          dense: "dense",
-          children: [
-            { type: Table.Head },
-            {
-              type: Table.Body,
-              props: {
-                children: [
-                  {
-                    type: Table.Row,
-                    props: {
-                      children: [
-                        {
-                          type: Table.RowHeader,
-                          props: {
-                            children: {
-                              type: TimestampText,
-                              props: { value: record.at },
-                            },
-                          },
-                        },
-                        {
-                          type: Table.Cell,
-                          props: {
-                            children: {
-                              type: DataText,
-                              props: { value: record.check },
-                            },
-                          },
-                        },
-                        {
-                          type: Table.Cell,
-                          props: {
-                            children: {
-                              type: DataText,
-                              props: { value: record.detail },
-                            },
-                          },
-                        },
-                      ],
-                    },
-                  },
-                ],
-              },
-            },
-          ],
+      children: [
+        {
+          type: Table.RowHeader,
+          props: {
+            children: { type: TimestampText, props: { value: record.at } },
+          },
         },
-      },
+        {
+          type: Table.Cell,
+          props: {
+            children: { type: DataText, props: { value: record.check } },
+          },
+        },
+        {
+          type: Table.Cell,
+          props: {
+            children: { type: DataText, props: { value: record.detail } },
+          },
+        },
+      ],
     },
-  });
+  };
+  expect(RecordsCard({ records: [record] })).toMatchObject(
+    denseTableShape(statusText("recordsTitle", "ko"), row),
+  );
 });
 
 test("UsageCard renders empty state when there are no AI usage rows", () => {
@@ -147,62 +159,34 @@ test("UsageCard renders empty state when there are no AI usage rows", () => {
 
 test("UsageCard renders task name and right-aligned numeric usage cells when populated", () => {
   const usage = makeUsage();
-  expect(UsageCard({ usage: [usage] })).toMatchObject({
-    type: Card,
+  const row = {
+    type: Table.Row,
     props: {
-      title: statusText("usageTitle", "ko"),
-      children: {
-        type: Table.Root,
-        props: {
-          dense: "dense",
-          children: [
-            { type: Table.Head },
-            {
-              type: Table.Body,
-              props: {
-                children: [
-                  {
-                    type: Table.Row,
-                    props: {
-                      children: [
-                        {
-                          type: Table.RowHeader,
-                          props: {
-                            children: {
-                              type: DataText,
-                              props: { value: usage.task },
-                            },
-                          },
-                        },
-                        {
-                          type: Table.Cell,
-                          props: {
-                            align: "end",
-                            children: {
-                              type: ChartNumber,
-                              props: { value: usage.tokens },
-                            },
-                          },
-                        },
-                        {
-                          type: Table.Cell,
-                          props: {
-                            align: "end",
-                            children: {
-                              type: ChartNumber,
-                              props: { value: usage.seconds },
-                            },
-                          },
-                        },
-                      ],
-                    },
-                  },
-                ],
-              },
-            },
-          ],
+      children: [
+        {
+          type: Table.RowHeader,
+          props: {
+            children: { type: DataText, props: { value: usage.task } },
+          },
         },
-      },
+        {
+          type: Table.Cell,
+          props: {
+            align: "end",
+            children: { type: ChartNumber, props: { value: usage.tokens } },
+          },
+        },
+        {
+          type: Table.Cell,
+          props: {
+            align: "end",
+            children: { type: ChartNumber, props: { value: usage.seconds } },
+          },
+        },
+      ],
     },
-  });
+  };
+  expect(UsageCard({ usage: [usage] })).toMatchObject(
+    denseTableShape(statusText("usageTitle", "ko"), row),
+  );
 });
