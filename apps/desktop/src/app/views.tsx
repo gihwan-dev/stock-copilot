@@ -110,7 +110,7 @@ const DashboardView = ({
     panelDrag: dragDockPanel,
   });
   useDockPersistence(dock.model, dock.save);
-  useSignalDockRequests(dock.show);
+  useSignalDockRequests(dock.model === undefined ? undefined : dock.show);
   const queryClient = useQueryClient();
   const retry = (): void => {
     detach({

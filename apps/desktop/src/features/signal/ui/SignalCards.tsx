@@ -124,7 +124,7 @@ const SignalItems = (props: {
   readonly watchCards: readonly SignalWatchCardView[];
   readonly handlers: SignalHandlers;
 }): ReactElement => {
-  const spotlight = useSignalSpotlight();
+  const spotlight = useSignalSpotlight(props.cards);
   return (
     <Stack gap="space-4">
       {props.cards.flatMap((card, index): readonly ReactElement[] => [
