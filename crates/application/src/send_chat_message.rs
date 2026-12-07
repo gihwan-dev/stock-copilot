@@ -1,3 +1,4 @@
+use crate::chat_diagnostics::{ChatDiagnostics, TurnTrace};
 use crate::chat_number_check::NO_NUMBER_EVIDENCE;
 use crate::{
     AiEvent, AiEventStream, AiProvider, AiRunId, AiUsage, AnalysisPrompt, ChatCard, ChatChunk,
@@ -6,10 +7,11 @@ use crate::{
     ChatRepository, ChatRunLedger, ChatRunLedgerEntry, ChatRunModelSpec, ChatRunProfile,
     ChatRunTiming, ChatScreenContext, ChatSequence, ChatSessionId, ChatSignalState, ChatSource,
     ChatSourceKind, ChatStopSignal, ChatTurnId, ChatTurnIdentity, ChatTurnMetrics, ChatTurnStatus,
-    ChatTurnSummary, Clock, InformationError, IsolationCheck, ModelName, ModelSelection,
-    NoNumberEvidence, PromptError, ReasoningEffort, ResetTime, RunInput, RunKind, RunPurpose,
-    RunSpec, StoredAssistantAttachments, StoredAssistantReply, StoredChatContent, StoredChatEntry,
-    StoredUserMessage, SystemFailure, TokenUsage, ToolStatus, UserMessageId, check_chat_numbers,
+    ChatTurnSummary, Clock, DiagnosticsSink, InformationError, IsolationCheck, ModelName,
+    ModelSelection, NoNumberEvidence, PromptError, ReasoningEffort, ResetTime, RunInput, RunKind,
+    RunPurpose, RunSpec, StoredAssistantAttachments, StoredAssistantReply, StoredChatContent,
+    StoredChatEntry, StoredUserMessage, SystemFailure, TokenUsage, ToolStatus, UserMessageId,
+    check_chat_numbers,
 };
 use domain::{HorizonSelection, KnownMarket, TimeSpan, Timestamp, UntrustedText};
 
@@ -260,6 +262,7 @@ struct StreamAccumulator {
     sources: Vec<ChatSource>,
     cards: Vec<ChatCard>,
     first_token_latency: Option<TimeSpan>,
+    trace: TurnTrace,
 }
 
 impl StreamAccumulator {
@@ -272,6 +275,7 @@ impl StreamAccumulator {
             sources: Vec::new(),
             cards: Vec::new(),
             first_token_latency: None,
+            trace: TurnTrace::empty(),
         }
     }
 }
@@ -349,6 +353,7 @@ pub struct SendChatMessage<'a, Provider, Repo, Ledger, Queue, Time, Evidence = N
     queue: &'a Queue,
     clock: &'a Time,
     evidence: &'a Evidence,
+    diagnostics: ChatDiagnostics<'a>,
 }
 
 impl<'a, Provider, Repo, Ledger, Queue, Time>
@@ -375,6 +380,7 @@ where
             queue,
             clock,
             evidence: &NO_NUMBER_EVIDENCE,
+            diagnostics: ChatDiagnostics::silent(),
         }
     }
 
@@ -390,6 +396,7 @@ where
             queue: self.queue,
             clock: self.clock,
             evidence,
+            diagnostics: self.diagnostics,
         }
     }
 }
@@ -404,6 +411,12 @@ where
     Time: Clock,
     Evidence: ChatNumberEvidence,
 {
+    #[must_use]
+    pub const fn with_diagnostics(mut self, sink: &'a dyn DiagnosticsSink) -> Self {
+        self.diagnostics = ChatDiagnostics::to(sink);
+        self
+    }
+
     pub(crate) const fn provider(&self) -> &'a Provider {
         self.provider
     }
@@ -571,6 +584,8 @@ where
             finished_at,
         );
         let _sent = sink.send(ChatChunk::Failed(reason)).await;
+        self.diagnostics
+            .record_turn(ChatTurnStatus::Failed(reason), &TurnTrace::empty());
         let _recorded = self
             .ledger
             .record_chat_run(&ChatRunLedgerEntry::new(
@@ -646,7 +661,10 @@ where
             let event = match driver.stream.next().await {
                 Ok(Some(event)) => event,
                 Ok(None) => return finish_eof_status(driver.accumulator.isolation),
-                Err(error) => return map_stream_error(error, driver.accumulator.isolation),
+                Err(error) => {
+                    driver.accumulator.trace.stream = driver.stream.stream_failure();
+                    return map_stream_error(error, driver.accumulator.isolation);
+                }
             };
             if let Some(terminal) = self
                 .handle_event(event, driver.accumulator, context, driver.sink)
@@ -801,6 +819,7 @@ where
                 ChatFailureReason::ForbiddenToolAttempt,
             ));
         }
+        accumulator.trace.last_tool = Some(call.tool.clone());
         match call.status {
             ToolStatus::Running => {
                 let _sent = sink
@@ -848,6 +867,7 @@ where
         let usage = input.accumulator.usage;
         let first_token_latency = input.accumulator.first_token_latency;
         let sources = input.accumulator.sources;
+        let trace = input.accumulator.trace;
         let number_check = self
             .number_check(request, input.status, input.accumulator.text.text())
             .await;
@@ -869,6 +889,7 @@ where
         let final_status = self
             .store_reply(request, &assistant_entry, input.status)
             .await;
+        self.diagnostics.record_turn(final_status, &trace);
         self.record_ledger(
             request,
             ChatRunModelSpec {

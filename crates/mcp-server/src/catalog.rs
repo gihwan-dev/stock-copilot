@@ -67,12 +67,12 @@ where
     E: CatalogSection,
     C: Clock + 'static,
 {
-    let mut registry = ToolRegistry::new();
+    let mut registry = ToolRegistry::with_budget(cursors.budget());
     portfolio::register_portfolio_tools(&mut registry, &ports.portfolio, cursors)?;
     market::register_market_tools(&mut registry, &ports.market, cursors)?;
     news::register_news_tools(&mut registry, &ports.news, cursors)?;
     research::register_web_research_tool(&mut registry, &ports.research, clock)?;
-    article::register_read_article_tool(&mut registry, &ports.article)?;
+    article::register_budgeted_read_article_tool(&mut registry, &ports.article, cursors.budget())?;
     thesis::register_thesis_tools(
         &mut registry,
         &ports.thesis,

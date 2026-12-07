@@ -2566,6 +2566,7 @@ fn with_app_commands(
     clock: &Arc<platform_macos::SystemClock>,
     repositories: &Arc<SqliteRepositories>,
 ) -> Option<mcp_server::ToolRegistry> {
+    let budget = registry.budget();
     register_app_commands(
         &mut registry,
         AppCommandDeps {
@@ -2575,7 +2576,7 @@ fn with_app_commands(
                 Arc::clone(repositories),
                 Arc::clone(clock),
             )),
-            cursors: mcp_server::make_cursor_store(Arc::clone(clock)),
+            cursors: mcp_server::make_budgeted_cursor_store(Arc::clone(clock), budget),
         },
     )
     .ok()?;

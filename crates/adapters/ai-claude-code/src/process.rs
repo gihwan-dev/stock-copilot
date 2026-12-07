@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Mutex;
 
-pub const MAX_STREAM_LINE_BYTES: usize = 65_536_usize;
+pub const MAX_STREAM_LINE_BYTES: usize = application::StreamLineBytes::AI_CLI_LIMIT.as_usize();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessSignal {
@@ -305,6 +305,31 @@ pub(crate) enum LineReadOutcome {
     IoError,
 }
 
+const OVERSIZED_LINE_MEASURE_CAP: usize = 16_777_216;
+
+fn measure_rest_of_line(reader: &mut BufReader<ChildStdout>, seen: usize) -> usize {
+    let mut total = seen;
+    while total < OVERSIZED_LINE_MEASURE_CAP {
+        let Ok(available) = reader.fill_buf() else {
+            break;
+        };
+        if available.is_empty() {
+            break;
+        }
+        let newline_pos = available.iter().position(|byte| *byte == b'\n');
+        let take_len = match newline_pos {
+            Some(pos) => pos.saturating_add(1_usize),
+            None => available.len(),
+        };
+        reader.consume(take_len);
+        total = total.saturating_add(take_len);
+        if newline_pos.is_some() {
+            break;
+        }
+    }
+    total
+}
+
 pub(crate) fn read_bounded_line(reader: &mut BufReader<ChildStdout>) -> LineReadOutcome {
     let limit = MAX_STREAM_LINE_BYTES.saturating_add(2_usize);
     let mut buffer = Vec::new();
@@ -323,11 +348,13 @@ pub(crate) fn read_bounded_line(reader: &mut BufReader<ChildStdout>) -> LineRead
         };
         let remaining = limit.saturating_sub(buffer.len());
         if take_len > remaining {
-            let overflow_len = buffer.len().saturating_add(take_len);
+            let seen = buffer.len().saturating_add(take_len);
             reader.consume(take_len);
-            return LineReadOutcome::TooLong {
-                byte_len: overflow_len,
+            let byte_len = match newline_pos {
+                Some(_) => seen,
+                None => measure_rest_of_line(reader, seen),
             };
+            return LineReadOutcome::TooLong { byte_len };
         }
         if let Some(chunk) = available.get(..take_len) {
             buffer.extend_from_slice(chunk);

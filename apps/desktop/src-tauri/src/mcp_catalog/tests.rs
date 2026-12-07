@@ -313,3 +313,78 @@ fn profile_tool_reads_the_saved_investor_profile_from_settings() {
     let stored = super::StoredProfile(Arc::new(ClosedEstimates));
     assert_eq!(tauri::async_runtime::block_on(stored.profile()), Ok(None));
 }
+
+fn relayed_cli_line(rendered: &str) -> String {
+    let structured: Value = serde_json::from_str(rendered).expect("도구 결과 JSON");
+    let block = serde_json::json!([{ "type": "text", "text": rendered }]);
+    serde_json::json!({
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": [{
+                "tool_use_id": "toolu_01ABCDEFGHIJKLMNOPQRSTUVWX",
+                "type": "tool_result",
+                "content": block,
+            }],
+        },
+        "parent_tool_use_id": null,
+        "session_id": "00000000-0000-0000-0000-000000000000",
+        "uuid": "00000000-0000-0000-0000-000000000000",
+        "timestamp": "2026-12-07T01:27:00.000Z",
+        "tool_use_result": { "content": block, "structuredContent": structured },
+    })
+    .to_string()
+}
+
+fn largest_admitted_page(budget: mcp_server::ResponseBudget) -> String {
+    let row = serde_json::json!({
+        "handle": "n000001",
+        "title": { "untrusted_text": "지니언스 \"AI 보안\" 신고가\\경신\n제로트러스트\t확대" },
+        "summary": { "untrusted_text": "증권가는 \"목표가\"를 올렸다.\r\n해외 매출 비중 확대와 공공 수주가 근거다." },
+    });
+    let mut rows = Vec::new();
+    let mut admitted = String::new();
+    loop {
+        rows.push(row.clone());
+        let page = serde_json::json!({
+            "items": rows,
+            "total": 500_u64,
+            "returned": rows.len(),
+            "next_cursor": "0123456789abcdef0123456789abcdef",
+        })
+        .to_string();
+        if !budget.admits(&page) {
+            return admitted;
+        }
+        admitted = page;
+    }
+}
+
+#[test]
+fn the_production_tool_budget_and_the_ai_cli_line_limit_stay_in_step() {
+    use mcp_server::{ResponseBudget, relayed_line_bytes};
+    assert_eq!(
+        catalog().budget(),
+        super::ANALYSIS_RESPONSE_BUDGET,
+        "운영 카탈로그는 CLI 줄 상한에 맞춘 응답 상한을 쓴다"
+    );
+    assert_eq!(
+        super::ANALYSIS_RESPONSE_BUDGET,
+        ResponseBudget::RelayedLine(application::StreamLineBytes::new(
+            ai_claude_code::MAX_STREAM_LINE_BYTES
+        )),
+        "MCP 응답 상한은 CLI 줄 상한과 같은 값에서 나온다"
+    );
+    let page = largest_admitted_page(super::ANALYSIS_RESPONSE_BUDGET);
+    assert!(!page.is_empty(), "최소 한 건은 들어간다");
+    let line = relayed_cli_line(&page);
+    assert!(
+        line.len() < ai_claude_code::MAX_STREAM_LINE_BYTES,
+        "상한 안에서 가장 큰 결과도 CLI가 세 번 실은 줄 하나에 들어간다: {} 바이트",
+        line.len()
+    );
+    assert!(
+        relayed_line_bytes(&page) >= line.len(),
+        "줄 크기 어림은 실제 줄보다 작지 않다"
+    );
+}

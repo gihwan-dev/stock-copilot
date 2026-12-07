@@ -60,7 +60,7 @@ impl MarketToolKind {
                 "Latest brokerage price for one listed symbol with the time it was collected."
             }
             Self::Candles => {
-                "Recent finalized daily candles for one symbol from the brokerage, newest first, paginated with limit and cursor. Prices are adjusted for splits and other corporate actions when adjusted is true and are raw brokerage prices when it is false. Includes the collection time."
+                "Recent finalized daily candles for one symbol from the brokerage, newest first. days is how many trading days to cover (default 60, about three months; at most 250). Rows come in pages: a page holds at most limit rows (default 50) and can hold fewer to stay within the response size limit, so whenever next_cursor is not null call again with that cursor and the same symbol, market and days before describing the whole period. Prices are adjusted for splits and other corporate actions when adjusted is true and are raw brokerage prices when it is false. Includes the collection time."
             }
             Self::Overview => {
                 "KOSPI, KOSDAQ, Korean 3Y and 10Y government bond yields, USD/KRW and KR/US market session status, plus S&P 500, Nasdaq 100, gold, crude oil and the dollar approximated by US ETF prices in USD. Each value states whether it is official or an ETF-based approximation and when it was collected. Values that could not be read are left out. US Treasury yields have no source and are listed under not_provided instead of a value."

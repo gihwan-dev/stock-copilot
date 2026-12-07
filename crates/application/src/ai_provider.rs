@@ -138,6 +138,9 @@ pub trait AiEventStream: Send {
     fn search_observations(&self) -> &[crate::SearchObservation] {
         &[]
     }
+    fn stream_failure(&self) -> Option<crate::StreamFailure> {
+        None
+    }
     fn next(&mut self) -> impl Future<Output = Result<Option<AiEvent>, InformationError>> + Send;
 }
 pub trait AiProvider: Send + Sync {

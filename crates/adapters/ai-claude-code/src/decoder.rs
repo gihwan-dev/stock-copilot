@@ -129,7 +129,7 @@ impl ClaudeEventDecoder {
         if trimmed.trim().is_empty() {
             return Err(StreamDecodeError::EmptyLine);
         }
-        if trimmed.len() > 65_536_usize {
+        if trimmed.len() > crate::process::MAX_STREAM_LINE_BYTES {
             return Err(StreamDecodeError::LineTooLong {
                 byte_len: trimmed.len(),
             });

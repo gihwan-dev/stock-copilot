@@ -8,8 +8,8 @@ use application::{
 };
 use application::{CollectedItemReads, NewsDataSettingsRepository, WatchlistRepository};
 use mcp_server::{
-    AnalysisCatalogPorts, EstimateToolPorts, ToolRegistry, ToolRegistryError,
-    build_analysis_catalog, make_cursor_store,
+    AnalysisCatalogPorts, EstimateToolPorts, ResponseBudget, ToolRegistry, ToolRegistryError,
+    build_analysis_catalog, make_budgeted_cursor_store,
 };
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -50,6 +50,8 @@ impl<R, E, B, W> std::fmt::Debug for CatalogStores<R, E, B, W> {
     }
 }
 
+pub const ANALYSIS_RESPONSE_BUDGET: ResponseBudget = ResponseBudget::AI_CLI_RELAY;
+
 pub fn analysis_catalog<C, R, E, B, W>(
     clock: &Arc<C>,
     stores: CatalogStores<R, E, B, W>,
@@ -72,7 +74,7 @@ where
     B: ArticleBodies + 'static,
     W: application::AiProvider + 'static,
 {
-    let cursors = make_cursor_store(Arc::clone(clock));
+    let cursors = make_budgeted_cursor_store(Arc::clone(clock), ANALYSIS_RESPONSE_BUDGET);
     let ports = AnalysisCatalogPorts {
         portfolio: Arc::new(stores.portfolio.clone()),
         market: Arc::new(stores.market),

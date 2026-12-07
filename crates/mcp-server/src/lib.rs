@@ -13,7 +13,8 @@ mod untrusted;
 mod contract_tests;
 
 pub use catalog::article::{
-    ArticleRefusal, host_matches_press, press_domains, register_read_article_tool,
+    ArticleRefusal, host_matches_press, press_domains, register_budgeted_read_article_tool,
+    register_read_article_tool,
 };
 pub use catalog::estimates::{EstimateToolPorts, register_estimate_tools};
 pub use catalog::market::register_market_tools;
@@ -31,7 +32,8 @@ pub use handler::{ConnectionEvent, ConnectionRejection};
 pub use pagination::{
     CursorStore, DEFAULT_CURSOR_TTL_SECS, DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, MAX_STORED_CURSORS,
     MAX_TOOL_RESPONSE_CHARS, OpaqueCursor, PageLimit, PageRequest, PaginationContext,
-    paginate_items,
+    RELAYED_COPIES_ESCAPED, RELAYED_LINE_RESERVE_BYTES, ResponseBudget, json_escaped_bytes,
+    paginate_items, relayed_line_bytes,
 };
 pub use peer::{PeerInspectorMode, PeerVerificationFailure, UserId, VerifiedPeer};
 pub use server::{
@@ -52,8 +54,8 @@ pub use token::{
 pub use tools::{
     MAX_TOOL_ERROR_CHARS, McpTool, ResultRetention, RetryPolicy, ToolAccessKind, ToolErrorCode,
     ToolErrorPayload, ToolFuture, ToolInvocation, ToolLedgerMode, ToolReach, ToolRegistry,
-    ToolRegistryError, ToolSpec, UnconfiguredToolLedger, build_object_schema, make_cursor_store,
-    validate_arguments_against_schema,
+    ToolRegistryError, ToolSpec, UnconfiguredToolLedger, build_object_schema,
+    make_budgeted_cursor_store, make_cursor_store, validate_arguments_against_schema,
 };
 pub use untrusted::{
     DEFAULT_UNTRUSTED_TEXT_CHARS, MAX_UNTRUSTED_TEXT_CHARS, NormalizedUntrustedText, Truncation,

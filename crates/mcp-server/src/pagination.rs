@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, RwLock};
 
-use application::{AiRunId, Clock, ToolName};
+use application::{AiRunId, Clock, StreamLineBytes, ToolName};
 use domain::{Nanosecond, SpanSeconds, TimeSpan, Timestamp};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -13,6 +13,58 @@ pub const DEFAULT_PAGE_LIMIT: usize = 50_usize;
 pub const MAX_PAGE_LIMIT: usize = 200_usize;
 pub const DEFAULT_CURSOR_TTL_SECS: u64 = 600_u64;
 pub const MAX_STORED_CURSORS: usize = 128_usize;
+pub const RELAYED_LINE_RESERVE_BYTES: usize = 4_096_usize;
+pub const RELAYED_COPIES_ESCAPED: usize = 2_usize;
+const LEGACY_ARTICLE_BODY_CHARS: usize = 12_000_usize;
+const RELAYED_ARTICLE_BODY_CHARS: usize = 5_000_usize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResponseBudget {
+    Characters,
+    RelayedLine(StreamLineBytes),
+}
+
+impl ResponseBudget {
+    pub const AI_CLI_RELAY: Self = Self::RelayedLine(StreamLineBytes::AI_CLI_LIMIT);
+
+    #[must_use]
+    pub fn admits(self, rendered: &str) -> bool {
+        if rendered.chars().count() > MAX_TOOL_RESPONSE_CHARS {
+            return false;
+        }
+        match self {
+            Self::Characters => true,
+            Self::RelayedLine(limit) => relayed_line_bytes(rendered) <= limit.as_usize(),
+        }
+    }
+
+    #[must_use]
+    pub const fn article_body_chars(self) -> usize {
+        match self {
+            Self::Characters => LEGACY_ARTICLE_BODY_CHARS,
+            Self::RelayedLine(_) => RELAYED_ARTICLE_BODY_CHARS,
+        }
+    }
+}
+
+#[must_use]
+pub fn json_escaped_bytes(text: &str) -> usize {
+    text.chars()
+        .map(|character| match character {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2_usize,
+            '\u{0}'..='\u{1f}' => 6_usize,
+            other => other.len_utf8(),
+        })
+        .fold(0_usize, usize::saturating_add)
+}
+
+#[must_use]
+pub fn relayed_line_bytes(rendered: &str) -> usize {
+    json_escaped_bytes(rendered)
+        .saturating_mul(RELAYED_COPIES_ESCAPED)
+        .saturating_add(rendered.len())
+        .saturating_add(RELAYED_LINE_RESERVE_BYTES)
+}
 
 const CURSOR_RANDOM_BYTES: usize = 16_usize;
 const CURSOR_HEX_BYTES: usize = 32_usize;
@@ -157,6 +209,7 @@ pub struct CursorStore<C: Clock> {
     clock: Arc<C>,
     ttl: TimeSpan,
     entries: RwLock<VecDeque<CursorEntry>>,
+    budget: ResponseBudget,
 }
 
 impl<C: Clock> std::fmt::Debug for CursorStore<C> {
@@ -187,6 +240,7 @@ impl<C: Clock> CursorStore<C> {
             clock,
             ttl,
             entries: RwLock::new(VecDeque::new()),
+            budget: ResponseBudget::Characters,
         })
     }
 
@@ -196,7 +250,19 @@ impl<C: Clock> CursorStore<C> {
             clock,
             ttl: TimeSpan::DAY,
             entries: RwLock::new(VecDeque::new()),
+            budget: ResponseBudget::Characters,
         }
+    }
+
+    #[must_use]
+    pub fn with_budget(mut self, budget: ResponseBudget) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    #[must_use]
+    pub const fn budget(&self) -> ResponseBudget {
+        self.budget
     }
 
     pub fn resolve(
@@ -318,8 +384,8 @@ fn build_page_json<T: Serialize>(
     Ok((value, rendered))
 }
 
-fn fits_page(tool: &ToolName, rendered: &str) -> bool {
-    rendered.chars().count() <= MAX_TOOL_RESPONSE_CHARS
+fn fits_page(tool: &ToolName, rendered: &str, budget: ResponseBudget) -> bool {
+    budget.admits(rendered)
         && (!["search_news", "get_disclosures"].contains(&tool.as_str())
             || application::ToolPayloadJson::try_new(rendered).is_ok())
 }
@@ -347,7 +413,7 @@ fn finalize_fitted_page<T: Serialize, C: Clock>(
         actual_cursor.as_ref().map(OpaqueCursor::as_str),
         extra_fields,
     )?;
-    if !fits_page(context.tool_name, &rendered) {
+    if !fits_page(context.tool_name, &rendered, context.cursors.budget()) {
         return Err(ToolErrorPayload::response_too_large());
     }
     Ok(final_value)
@@ -371,7 +437,7 @@ pub fn paginate_items<T: Serialize, C: Clock>(
     };
     if start >= total {
         let (empty_value, rendered) = build_page_json::<T>(&[], total, None, extra_fields)?;
-        if !fits_page(context.tool_name, &rendered) {
+        if !fits_page(context.tool_name, &rendered, context.cursors.budget()) {
             return Err(ToolErrorPayload::response_too_large());
         }
         return Ok(empty_value);
@@ -392,7 +458,7 @@ pub fn paginate_items<T: Serialize, C: Clock>(
         };
         let check_cursor = (end < total).then_some(placeholder_cursor.as_str());
         let (_candidate, rendered) = build_page_json(slice, total, check_cursor, extra_fields)?;
-        if fits_page(context.tool_name, &rendered) {
+        if fits_page(context.tool_name, &rendered, context.cursors.budget()) {
             return finalize_fitted_page(slice, total, end, context, extra_fields);
         }
         if count <= 1_usize {
