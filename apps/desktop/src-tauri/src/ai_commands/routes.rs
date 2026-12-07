@@ -247,12 +247,20 @@ fn status_routes<R: Runtime>() -> Vec<Route<R>> {
 }
 
 fn performance_routes<R: Runtime>() -> Vec<Route<R>> {
-    vec![ipc(
-        "get_performance",
-        "Read period returns (1m, 3m, 6m, 1y) and max drawdown recomputed from transactions and daily closes. No side effects.",
-        fixed(&[("scope", "current")]),
-        performance::get_performance::<R>,
-    )]
+    vec![
+        ipc(
+            "get_performance",
+            "Read period returns (1m, 3m, 6m, 1y) and max drawdown recomputed from transactions and daily closes. No side effects.",
+            fixed(&[("scope", "current")]),
+            performance::get_performance::<R>,
+        ),
+        ipc(
+            "get_holding_stops",
+            "Read the trailing stop line of every holding as the holdings table shows it. No side effects.",
+            fixed(&[("scope", "current")]),
+            instruments::holding_stops::get_holding_stops::<R>,
+        ),
+    ]
 }
 
 fn portfolio_routes<R: Runtime>() -> Vec<Route<R>> {

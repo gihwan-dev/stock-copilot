@@ -2,11 +2,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   toScreenState,
   type AllocationView,
+  type HoldingStopReading,
+  type HoldingStopsView,
   type PortfolioView,
   type ScreenSources,
   type ScreenState,
 } from "../../../shared/ipc";
-import { queryKeys, screenKeys } from "../../../shared/lib";
+import { queryKeys, screenKeys, type EntityId } from "../../../shared/lib";
 import { detach } from "../../../shared/platform";
 
 export type PortfolioScreenState = ScreenState<PortfolioView>;
@@ -51,4 +53,38 @@ export const useAllocation = (
   return toScreenState(query.data, (data) =>
     data.instruments.length === 0 ? "empty" : "filled",
   );
+};
+
+export type HoldingStopsState = ScreenState<HoldingStopsView>;
+
+export const useHoldingStops = (
+  load: ScreenSources["holdingStops"],
+): HoldingStopsState => {
+  const query = useQuery({ queryKey: screenKeys.holdingStops, queryFn: load });
+  return toScreenState(query.data, () => "filled");
+};
+
+export type StopCellState =
+  | HoldingStopReading
+  | { readonly kind: "loading" }
+  | { readonly kind: "failed" };
+
+export const stopOf = (
+  stops: HoldingStopsState,
+  holding: EntityId,
+): StopCellState => {
+  switch (stops.status) {
+    case "loading":
+      return { kind: "loading" };
+    case "error":
+      return { kind: "failed" };
+    case "empty":
+      return { kind: "unavailable" };
+    case "ready":
+      return (
+        stops.data.rows.find((row) => row.id === holding)?.reading ?? {
+          kind: "unavailable",
+        }
+      );
+  }
 };
