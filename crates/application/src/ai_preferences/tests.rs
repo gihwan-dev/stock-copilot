@@ -79,7 +79,7 @@ fn only_tasks_the_user_chose_override_runs_and_purposes_map_to_tasks() {
 }
 
 #[test]
-fn every_model_fits_every_task_including_all_antigravity_models() {
+fn antigravity_models_fit_only_the_collection_task() {
     assert_eq!(AiModelChoice::ALL.len(), 8_usize);
     for model in [
         AiModelChoice::GeminiNeon,
@@ -100,7 +100,7 @@ fn every_model_fits_every_task_including_all_antigravity_models() {
 }
 
 #[test]
-fn restoring_antigravity_models_on_analysis_tasks_keeps_them_without_moving() {
+fn a_stored_choice_the_task_refuses_is_read_back_as_the_task_default_keeping_its_effort() {
     let stored = [
         AiTaskPreference {
             task: AiTask::Chat,
@@ -148,7 +148,7 @@ fn restoring_antigravity_models_on_analysis_tasks_keeps_them_without_moving() {
 }
 
 #[test]
-fn setting_an_antigravity_model_on_deep_research_keeps_the_chosen_model() {
+fn setting_a_choice_the_task_refuses_keeps_the_task_default_model() {
     let mut edited = AiPreferences::initial();
     for model in [
         AiModelChoice::GeminiNeon,

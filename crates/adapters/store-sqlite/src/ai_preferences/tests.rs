@@ -61,7 +61,7 @@ fn a_damaged_payload_is_refused_instead_of_defaulting() {
 }
 
 #[test]
-fn gemini_models_round_trip_across_analysis_and_collection_tasks() {
+fn a_row_saved_with_a_web_only_model_on_an_analysis_task_is_read_as_the_task_default() {
     let stored = "budget:70\ndir:\ntask:chat:gemini-neon:high\ntask:briefing:gemini-carbon:medium\ntask:news-summary:gemini-hydrogen:low\ntask:collection:gemini-neon:low";
     let read = super::decode(stored).expect("Gemini 3종 행");
     let chat = read.chosen(AiTask::Chat).expect("대화 행");

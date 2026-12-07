@@ -317,6 +317,30 @@ fn a_rejected_init_stays_blocked_until_the_collection_model_is_set_again() {
 }
 
 #[test]
+fn a_missing_api_key_is_a_settled_cause_with_its_own_state() {
+    let bench = bench(
+        AiModelChoice::GeminiNeon,
+        Health {
+            check: Ok(IsolationCheck::Rejected(IsolationFailure::ApiKeySource)),
+            version: Some("1.5.21"),
+        },
+    );
+    assert_eq!(started(&bench, collection("collect-1")), Err(UNAVAILABLE));
+    let board = bench.router.web_model_board();
+    assert_eq!(board.current(), WebModelCheck::Blocked);
+    let _asked = seen(&bench.antigravity);
+    pause(RETRY_DELAY.saturating_add(RETRY_DELAY));
+    assert_eq!(started(&bench, collection("collect-2")), Err(UNAVAILABLE));
+    assert_eq!(board.current(), WebModelCheck::Blocked);
+    assert_eq!(
+        seen(&bench.antigravity),
+        Vec::new(),
+        "확정 실패는 시간이 지나도 다시 점검하지 않는다"
+    );
+    assert_eq!(started(&bench, analysis("chat-1")), Ok(()));
+}
+
+#[test]
 fn start_check_also_runs_when_an_analysis_task_is_routed_to_antigravity() {
     struct ChatChosen(AiModelChoice);
     impl AiPreferencesRepository for ChatChosen {

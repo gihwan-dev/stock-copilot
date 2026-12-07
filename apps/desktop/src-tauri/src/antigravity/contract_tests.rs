@@ -297,7 +297,7 @@ fn collection_settings_deny_local_and_mcp_tools() {
 }
 
 #[test]
-fn unattached_analysis_and_attached_collection_are_refused_without_spawning() {
+fn analysis_is_refused_without_spawning() {
     let dir = TempDirGuard::new("analysis");
     let prepared = prepare(
         dir.path(),
@@ -496,7 +496,7 @@ fn collection_probe_reads_init_without_sending_a_prompt() {
 }
 
 #[test]
-fn missing_api_key_runs_with_logged_in_cli_without_setting_key_env() {
+fn missing_api_key_spawns_nothing() {
     let dir = TempDirGuard::new("nokey");
     let key_file = dir.path().join("key.txt");
     let output = lines_file(

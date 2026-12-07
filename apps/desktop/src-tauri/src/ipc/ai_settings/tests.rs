@@ -145,7 +145,7 @@ fn task_budget_and_config_changes_are_saved_applied_and_validated() {
 }
 
 #[test]
-fn antigravity_models_are_saved_for_every_task_without_refusal() {
+fn antigravity_model_is_saved_only_for_the_collection_task() {
     let ai = state(Arc::new(FakeControls::default()));
     let tasks = [
         UiAiTask::Chat,
@@ -194,7 +194,7 @@ fn stored_with_a_web_only_model_on_chat() -> AiPreferences {
 }
 
 #[test]
-fn a_stored_gemini_chat_choice_is_kept_without_notice_or_rewrite() {
+fn a_moved_stored_choice_is_told_until_the_user_picks_a_model_and_is_rewritten_once() {
     let repository = Arc::new(MemoryPreferences::default());
     *repository.0.write().expect("잠금") = Some(stored_with_a_web_only_model_on_chat());
     let ai = AiSettingsIpcState::new(
@@ -264,7 +264,7 @@ impl AiPreferencesRepository for LockedPreferences {
 }
 
 #[test]
-fn a_storage_permission_failure_is_an_error_for_claude_and_gemini_models() {
+fn a_storage_permission_failure_is_an_error_and_not_a_model_refusal() {
     let ai = AiSettingsIpcState::new(
         Arc::new(LockedPreferences),
         Arc::new(EventBus::default()),
@@ -313,8 +313,7 @@ fn pick(task: UiAiTask, model: UiAiModel) -> UiTaskSettingInput {
 }
 
 #[test]
-fn saving_the_collection_or_antigravity_model_clears_a_blocked_web_model_check_and_reloads_status()
-{
+fn saving_the_collection_model_clears_a_blocked_web_model_check_and_reloads_status() {
     use crate::ai_runtime::{WebModelBoard, WebModelCheck};
     let (heard_tx, heard) = std::sync::mpsc::channel();
     let mut builder = application::EventBusBuilder::default();
@@ -383,7 +382,7 @@ fn leaving_an_antigravity_analysis_model_also_clears_a_blocked_web_model_check()
 }
 
 #[test]
-fn a_failed_antigravity_or_collection_model_save_keeps_the_blocked_web_model_check() {
+fn a_failed_collection_model_save_keeps_the_blocked_web_model_check() {
     use crate::ai_runtime::{WebModelBoard, WebModelCheck};
     for input in [
         pick(UiAiTask::Collection, UiAiModel::Haiku),
@@ -427,7 +426,7 @@ impl AiPreferencesRepository for MovedButLocked {
 }
 
 #[test]
-fn reading_a_stored_gemini_chat_choice_never_triggers_a_rewrite() {
+fn a_failed_rewrite_of_a_moved_choice_is_tried_once_per_launch_and_again_on_the_next() {
     let repository = Arc::new(MovedButLocked(std::sync::atomic::AtomicUsize::new(0)));
     let ai = AiSettingsIpcState::new(
         Arc::clone(&repository),
