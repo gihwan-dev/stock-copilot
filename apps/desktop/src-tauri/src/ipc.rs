@@ -24,6 +24,7 @@ pub mod portfolio;
 pub mod public_ip;
 pub mod registry;
 pub mod risk_editor;
+pub mod rule_scorecard;
 pub mod schedule;
 pub mod scorecard;
 pub mod self_check;

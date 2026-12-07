@@ -59,10 +59,22 @@ pub fn grade_disclosure(title: &UntrustedText, revision: DisclosureRevision) -> 
 
 #[must_use]
 pub fn disclosure_revision(title: &UntrustedText) -> DisclosureRevision {
-    let text = title.as_untrusted_str().trim_start();
-    let corrected = ["[기재정정]", "[첨부정정]", "[정정]"]
-        .iter()
-        .any(|prefix| text.starts_with(prefix));
+    let text = title.as_untrusted_str();
+    let corrected = text
+        .char_indices()
+        .filter(|(index, _)| {
+            text.get(..*index)
+                .and_then(|before| before.chars().next_back())
+                .is_none_or(|previous| {
+                    previous.is_whitespace() || previous == '-' || previous == ']'
+                })
+        })
+        .filter_map(|(index, _)| text.get(index..))
+        .any(|rest| {
+            ["[기재정정]", "[첨부정정]", "[정정]"]
+                .iter()
+                .any(|marker| rest.starts_with(marker))
+        });
     if corrected {
         DisclosureRevision::Correction
     } else {

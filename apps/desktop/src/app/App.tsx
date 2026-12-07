@@ -14,6 +14,7 @@ import {
   getImportantDisclosures,
   getBriefings,
   getPortfolio,
+  getRuleScorecard,
   getScorecard,
   getSelfCheck,
   getSignals,
@@ -27,6 +28,7 @@ import {
   saveOrderSettings,
   requestOrderApproval,
   skipSignal,
+  skipSignalOccurrence,
   type ScreenSources,
   type SettingsClient,
 } from "../shared/ipc";
@@ -57,6 +59,7 @@ const coreScreenSources: ScreenSources = {
   selfCheck: getSelfCheck,
   status: getStatus,
   scorecard: getScorecard,
+  ruleScorecard: getRuleScorecard,
   transactions: getTransactions,
   instruments: getInstruments,
   instrumentDetail: getInstrumentDetail,
@@ -65,6 +68,7 @@ const coreScreenSources: ScreenSources = {
   thesis: getThesis,
   signals: getSignals,
   skipSignal,
+  skipSignalOccurrence,
   requestOrderApproval,
 };
 

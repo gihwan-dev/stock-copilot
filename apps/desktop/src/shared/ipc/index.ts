@@ -215,13 +215,13 @@ export { estimateRefreshMs } from "./estimate-runs";
 export { manualRunAction, manualRunPhase, runRequestState } from "./manual-run";
 export type { ManualRunPhase, RunRequestState } from "./manual-run";
 export { getScorecard } from "./scorecard-call";
-export {
-  getImportantDisclosures,
-  type ImportantDisclosureLine,
-} from "./disclosures-call";
+export { getImportantDisclosures } from "./disclosures-call";
+export type { ImportantDisclosureLine } from "./disclosure-views";
 export { getTransactions } from "./transactions-call";
 export { getThesis } from "./thesis-call";
 export { getSignals, requestOrderApproval, skipSignal } from "./signals-call";
+export { getRuleScorecard, skipSignalOccurrence } from "./rule-calls";
+export type { RuleParts, RuleScorecardView } from "./rule-views";
 export {
   addWatchlist,
   getInstrumentDetail,

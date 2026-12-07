@@ -74,12 +74,12 @@ impl DartUsageMeter {
     }
 
     fn bump(&self) {
-        let Some(day) = self.today() else {
-            return;
-        };
         let mut count = match self.count.write() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
+        };
+        let Some(day) = self.today() else {
+            return;
         };
         let calls = match *count {
             Some(current) if current.day == day => current.calls.saturating_add(1),

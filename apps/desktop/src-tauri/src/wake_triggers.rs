@@ -35,9 +35,12 @@ impl ArrivalLog {
     }
 }
 
+const PENDING_ARRIVALS: usize = 500;
+
 #[derive(Debug, Default)]
 pub struct WakeTriggerHub {
     news: tokio::sync::Mutex<NewsBurstWindow>,
+    pending: tokio::sync::Mutex<Vec<LinkedArrival>>,
 }
 
 pub struct TriggerInputs<'a> {
@@ -52,11 +55,12 @@ impl std::fmt::Debug for TriggerInputs<'_> {
     }
 }
 
-async fn thresholds(repositories: &SqliteRepositories) -> domain::WakeThresholds {
-    match NewsDataSettingsRepository::load(repositories).await {
-        Ok(Some(settings)) => settings.wake(),
-        Ok(None) | Err(_) => domain::WakeThresholds::default(),
-    }
+async fn thresholds(
+    repositories: &SqliteRepositories,
+) -> Result<domain::WakeThresholds, SystemPortError> {
+    Ok(NewsDataSettingsRepository::load(repositories)
+        .await?
+        .map_or_else(domain::WakeThresholds::default, |settings| settings.wake()))
 }
 
 impl WakeTriggerHub {
@@ -66,9 +70,27 @@ impl WakeTriggerHub {
         arrivals: &[LinkedArrival],
         held: &BTreeSet<InstrumentId>,
     ) -> Result<Vec<WakeTriggerOutcome>, SystemPortError> {
-        if arrivals.is_empty() {
+        let mut pending = self.pending.lock().await;
+        let mut batch = pending.clone();
+        pending.clear();
+        batch.extend(arrivals.iter().cloned());
+        if batch.is_empty() {
             return Ok(Vec::new());
         }
+        let recorded = self.record_batch(inputs, &batch, held).await;
+        if recorded.is_err() {
+            let dropped = batch.len().saturating_sub(PENDING_ARRIVALS);
+            pending.extend(batch.into_iter().skip(dropped));
+        }
+        recorded
+    }
+
+    async fn record_batch(
+        &self,
+        inputs: &TriggerInputs<'_>,
+        arrivals: &[LinkedArrival],
+        held: &BTreeSet<InstrumentId>,
+    ) -> Result<Vec<WakeTriggerOutcome>, SystemPortError> {
         let now = inputs.clock.now();
         let recent = self.news.lock().await.observe(arrivals, now);
         let repository = inputs.repositories.wake_triggers(inputs.clock);
@@ -77,7 +99,7 @@ impl WakeTriggerHub {
                 repository: &repository,
                 events: inputs.events,
             },
-            thresholds: thresholds(inputs.repositories).await,
+            thresholds: thresholds(inputs.repositories).await?,
         };
         let mut outcomes = record.disclosures(arrivals, held).await?;
         outcomes.extend(record.news(&recent, now).await?);
@@ -103,7 +125,7 @@ pub async fn record_price_moves(
         repository: &repository,
         events: inputs.events,
     };
-    let limits = thresholds(inputs.repositories).await;
+    let limits = thresholds(inputs.repositories).await?;
     let mut outcomes = Vec::new();
     for moved in moves {
         outcomes.push(
@@ -142,7 +164,7 @@ pub async fn record_app_arrivals<R: Runtime, P: PortTypes>(
         clock: ports.clock.as_ref(),
         events: &ports.events,
     };
-    let _outcomes = hub.record_arrivals(&inputs, arrivals, &held).await;
+    report(&hub.record_arrivals(&inputs, arrivals, &held).await);
 }
 
 pub async fn record_app_price_moves<R: Runtime, P: PortTypes>(app: &AppHandle<R>) {
@@ -174,16 +196,49 @@ pub async fn record_app_price_moves<R: Runtime, P: PortTypes>(app: &AppHandle<R>
         clock: ports.clock.as_ref(),
         events: &ports.events,
     };
-    let _outcomes = record_price_moves(&inputs, &moves).await;
+    report(&record_price_moves(&inputs, &moves).await);
+}
+
+fn report(recorded: &Result<Vec<WakeTriggerOutcome>, SystemPortError>) {
+    if let Err(error) = recorded {
+        crate::diagnostics_log::record(&application::DiagnosticEvent::WakeTriggerFailed(
+            error.failure(),
+        ));
+    }
 }
 
 #[derive(Debug, Clone)]
-pub struct StoredTriggerUrgency(pub Arc<SqliteRepositories>);
+pub struct StoredTriggerUrgency {
+    repositories: Arc<SqliteRepositories>,
+    notified: Arc<RwLock<BTreeSet<DisclosureKey>>>,
+}
+
+impl StoredTriggerUrgency {
+    #[must_use]
+    pub fn new(repositories: Arc<SqliteRepositories>) -> Self {
+        Self {
+            repositories,
+            notified: Arc::default(),
+        }
+    }
+
+    fn first_notice(&self, key: &DisclosureKey) -> DisclosureUrgency {
+        let mut notified = match self.notified.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if notified.insert(key.clone()) {
+            DisclosureUrgency::Urgent
+        } else {
+            DisclosureUrgency::NonUrgent
+        }
+    }
+}
 
 impl DisclosureUrgencyLookup for StoredTriggerUrgency {
     fn urgency(&self, key: &DisclosureKey) -> DisclosureUrgency {
-        match self.0.recorded_disclosure_action(key) {
-            Some(DisclosureAction::WakeAndNotify) => DisclosureUrgency::Urgent,
+        match self.repositories.recorded_disclosure_action(key) {
+            Some(DisclosureAction::WakeAndNotify) => self.first_notice(key),
             Some(
                 DisclosureAction::Wake | DisclosureAction::Briefing | DisclosureAction::CollectOnly,
             )

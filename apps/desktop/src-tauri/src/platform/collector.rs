@@ -9,7 +9,7 @@ use application::{
     Clock, CollectFeed, CollectedObservation, CollectionCadence, CollectionConditions,
     CollectionDue, CollectionInputs, CollectionMinutes, CollectionPhase, CollectionPlan,
     CollectionScheduler, CollectionTarget, DartCallCount, DartDailyUsage, DartKeyState,
-    DataAvailability, FeedCursor, FeedRound, FeedRoundOutcome, FeedSource, FomcDay,
+    DartQuotaLevel, DataAvailability, FeedCursor, FeedRound, FeedRoundOutcome, FeedSource, FomcDay,
     InformationError, NewsDataSettings, NewsDataSettingsRepository, NewsFeed, NewsMetadata,
     PlanCollectionSchedule, SourceSwitch, SystemPortError, WriteCompleted, collection_due,
 };
@@ -28,6 +28,8 @@ use store_sqlite::SqliteRepositories;
 use tauri::{AppHandle, Manager, Runtime};
 use tokio::sync::{Mutex, watch};
 
+#[cfg(test)]
+mod kind_route_tests;
 #[cfg(test)]
 mod tests;
 
@@ -136,6 +138,30 @@ pub trait CollectionPlanner: Send + Sync {
 
     fn disabled(&self) -> SwitchFuture<'_> {
         Box::pin(std::future::ready(BTreeSet::new()))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DartReadiness {
+    Ready,
+    NotReady,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KindRoute {
+    YieldToDart,
+    Collect,
+}
+
+#[must_use]
+pub const fn kind_route(dart: DartReadiness, quota: DartQuotaLevel) -> KindRoute {
+    match (dart, quota) {
+        (DartReadiness::Ready, DartQuotaLevel::BelowHalf | DartQuotaLevel::HalfOrMore) => {
+            KindRoute::YieldToDart
+        }
+        (DartReadiness::Ready, DartQuotaLevel::Exhausted) | (DartReadiness::NotReady, _) => {
+            KindRoute::Collect
+        }
     }
 }
 
@@ -742,11 +768,19 @@ impl<R: Runtime, P: PortTypes> CollectionPlanner for AppCollectionPlanner<R, P> 
                     .collect(),
                 None => BTreeSet::new(),
             };
-            let dart_primary = self.dart_key().await == DartKeyState::Configured
+            let readiness = if self.dart_key().await == DartKeyState::Configured
                 && !off.contains(&DataSource::DartDisclosureApi)
-                && self.dart_working().await;
-            if dart_primary {
-                off.insert(DataSource::KindDisclosure);
+                && self.dart_working().await
+            {
+                DartReadiness::Ready
+            } else {
+                DartReadiness::NotReady
+            };
+            match kind_route(readiness, self.dart_usage().level()) {
+                KindRoute::YieldToDart => {
+                    off.insert(DataSource::KindDisclosure);
+                }
+                KindRoute::Collect => {}
             }
             off
         })

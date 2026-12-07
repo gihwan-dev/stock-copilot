@@ -22,6 +22,7 @@ export const queryKeys = {
   signals: ["signals"] as const,
   scorecard: ["scorecard"] as const,
   importantDisclosures: ["important-disclosures"] as const,
+  ruleScorecard: ["rule-scorecard"] as const,
   instruments: ["instruments"] as const,
   briefings: ["briefings"] as const,
   thesis: ["thesis"] as const,
@@ -36,6 +37,7 @@ export const screenKeys = {
   signals: [...queryKeys.signals, "view"] as const,
   scorecard: [...queryKeys.scorecard, "view"] as const,
   importantDisclosures: [...queryKeys.importantDisclosures, "view"] as const,
+  ruleScorecard: [...queryKeys.ruleScorecard, "view"] as const,
   instruments: [...queryKeys.instruments, "view"] as const,
   briefings: [...queryKeys.briefings, "view"] as const,
 } as const;

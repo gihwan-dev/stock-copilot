@@ -29,6 +29,7 @@ import type {
   RiskSaveOutcome,
 } from "./risk-editor";
 import type { ImportantDisclosuresView } from "./disclosure-views";
+import type { RuleScorecardView } from "./rule-views";
 import type { IpcFailure } from "./schema";
 
 type PriceDirection = "up" | "down" | "flat";
@@ -204,12 +205,14 @@ const pending = <T>(): Load<T> => {
 export const pendingScreenSources: ScreenSources = {
   signals: pending<SignalsView>(),
   scorecard: pending<ScorecardScreenView>(),
+  ruleScorecard: pending<RuleScorecardView>(),
   instruments: pending<InstrumentListView>(),
   instrumentDetail: pending<InstrumentDetailView>(),
   briefings: pending<BriefingsView>(),
   thesis: pending<ThesisView>(),
   requestOrderApproval: pending<OrderRequestOutcome>(),
   skipSignal: pending<"recorded">(),
+  skipSignalOccurrence: pending<"recorded">(),
   addWatchlist: pending<WatchlistChange>(),
   removeWatchlist: pending<WatchlistChange>(),
   investorProfile: pending<ProfileDraft>(),

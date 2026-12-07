@@ -29,6 +29,7 @@ get_portfolio
 get_principles
 get_public_ip
 get_risk_settings
+get_rule_signal_scorecard
 get_scorecard
 get_self_check
 get_settings
@@ -64,4 +65,5 @@ set_task_model
 set_wake_criteria
 simulate_trades
 skip_signal
+skip_signal_occurrence
 submit_toss_keys

@@ -146,7 +146,12 @@ const DashboardView = ({
         signals={
           <SignalCards
             sources={sources}
-            footer={<ScorecardPanel load={sources.scorecard} />}
+            footer={
+              <ScorecardPanel
+                load={sources.scorecard}
+                ruleLoad={sources.ruleScorecard}
+              />
+            }
           />
         }
         briefing={<HomeBriefing />}
