@@ -34,7 +34,7 @@ impl ResponseBudget {
         }
         match self {
             Self::Characters => true,
-            Self::RelayedLine(limit) => relayed_line_bytes(rendered) <= limit.as_usize(),
+            Self::RelayedLine(limit) => relayed_line_bytes(rendered) <= *limit.as_usize(),
         }
     }
 
