@@ -1,8 +1,14 @@
-use application::{ClassifiedError, InvestorProfileRequest, RiskSettingsChangeOutcome};
+use std::sync::Arc;
+
+use application::{
+    ClassifiedError, InvestorProfileRequest, OrderRateLimitWriter, OrderRateRepository,
+    RiskSettingsChangeOutcome,
+};
 use domain::{
-    ExcludedSecurityType, Exclusions, HorizonSelection, HoursPermissionState, InvestorProfile,
-    NumericInput, OrderPermission, ProfileWeight, Ratio, RiskAppetite, RiskSettings,
-    SavedMarketOrderSetting, WeightCaps,
+    ExcludedSecurityType, Exclusions, HorizonSelection, HourlyOrderLimit, HoursPermissionState,
+    InvestorProfile, NonCommonShareExclusion, NumericInput, OrderCount, OrderPermission,
+    ProfileWeight, ProposalLifetime, Ratio, RiskAppetite, RiskSettings, SavedMarketOrderSetting,
+    SpanSeconds, WeightCaps,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -11,7 +17,8 @@ use tauri::{AppHandle, Manager, Runtime};
 use super::error::{IpcError, IpcErrorKind};
 use super::state::{LoadedSettings, ScreenState};
 
-const INSTRUMENT_WARNING_PERCENT: &str = "10";
+const FIVE_MINUTES_SECONDS: u64 = 300;
+const TEN_MINUTES_SECONDS: u64 = 600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
 pub enum RiskSettingsScope {
@@ -296,27 +303,45 @@ fn ui_sector_cap(ratio: Ratio) -> UiSectorCap {
         .unwrap_or(UiSectorCap::Forty)
 }
 
-fn security_types(types: &[UiExcludableType]) -> Option<Vec<ExcludedSecurityType>> {
-    let mut mapped = Vec::new();
-    for kind in types {
-        let next: &[ExcludedSecurityType] = match kind {
-            UiExcludableType::Etf => &[ExcludedSecurityType::Etf, ExcludedSecurityType::ForeignEtf],
-            UiExcludableType::Etn => &[ExcludedSecurityType::Etn],
-            UiExcludableType::Reit => &[ExcludedSecurityType::Reit],
-            UiExcludableType::Preferred | UiExcludableType::Spac => return None,
-        };
-        for value in next {
-            if !mapped.contains(value) {
-                mapped.push(*value);
-            }
-        }
-    }
-    Some(mapped)
+struct MappedExclusions {
+    security_types: Vec<ExcludedSecurityType>,
+    non_common_shares: NonCommonShareExclusion,
 }
 
-fn ui_excluded(types: &[ExcludedSecurityType]) -> Vec<UiExcludableType> {
+fn push_unique_types(target: &mut Vec<ExcludedSecurityType>, values: &[ExcludedSecurityType]) {
+    for value in values {
+        if !target.contains(value) {
+            target.push(*value);
+        }
+    }
+}
+
+fn map_exclusions(types: &[UiExcludableType]) -> Option<MappedExclusions> {
     let mut mapped = Vec::new();
+    let mut non_common_shares = NonCommonShareExclusion::Include;
     for kind in types {
+        match kind {
+            UiExcludableType::Etf => push_unique_types(
+                &mut mapped,
+                &[ExcludedSecurityType::Etf, ExcludedSecurityType::ForeignEtf],
+            ),
+            UiExcludableType::Etn => push_unique_types(&mut mapped, &[ExcludedSecurityType::Etn]),
+            UiExcludableType::Reit => push_unique_types(&mut mapped, &[ExcludedSecurityType::Reit]),
+            UiExcludableType::Preferred => {
+                non_common_shares = NonCommonShareExclusion::Exclude;
+            }
+            UiExcludableType::Spac => return None,
+        }
+    }
+    Some(MappedExclusions {
+        security_types: mapped,
+        non_common_shares,
+    })
+}
+
+fn ui_excluded(exclusions: &Exclusions) -> Vec<UiExcludableType> {
+    let mut mapped = Vec::new();
+    for kind in exclusions.security_types() {
         let next = match kind {
             ExcludedSecurityType::Etf | ExcludedSecurityType::ForeignEtf => UiExcludableType::Etf,
             ExcludedSecurityType::Etn => UiExcludableType::Etn,
@@ -331,7 +356,46 @@ fn ui_excluded(types: &[ExcludedSecurityType]) -> Vec<UiExcludableType> {
             mapped.push(next);
         }
     }
+    match exclusions.non_common_shares() {
+        NonCommonShareExclusion::Exclude => mapped.push(UiExcludableType::Preferred),
+        NonCommonShareExclusion::Include => {}
+    }
     mapped
+}
+
+fn card_expiry_lifetime(expiry: UiCardExpiry) -> Option<ProposalLifetime> {
+    let seconds = match expiry {
+        UiCardExpiry::Five => FIVE_MINUTES_SECONDS,
+        UiCardExpiry::Ten => TEN_MINUTES_SECONDS,
+        UiCardExpiry::Fifteen | UiCardExpiry::Thirty => return None,
+    };
+    ProposalLifetime::try_new(SpanSeconds::new(seconds)).ok()
+}
+
+fn ui_card_expiry(lifetime: ProposalLifetime) -> UiCardExpiry {
+    match *lifetime.as_seconds().as_u64() {
+        FIVE_MINUTES_SECONDS => UiCardExpiry::Five,
+        _ => UiCardExpiry::Ten,
+    }
+}
+
+fn ui_order_count_limit(limit: Option<HourlyOrderLimit>) -> UiOrderCountLimit {
+    match limit.map(|value| *value.limit().as_u32()) {
+        Some(3) => UiOrderCountLimit::Three,
+        Some(5) => UiOrderCountLimit::Five,
+        Some(10) => UiOrderCountLimit::Ten,
+        Some(_) | None => UiOrderCountLimit::Off,
+    }
+}
+
+fn hourly_order_limit(limit: UiOrderCountLimit) -> Option<HourlyOrderLimit> {
+    let count = match limit {
+        UiOrderCountLimit::Off => return Some(HourlyOrderLimit::default()),
+        UiOrderCountLimit::Three => 3_u32,
+        UiOrderCountLimit::Five => 5_u32,
+        UiOrderCountLimit::Ten => 10_u32,
+    };
+    HourlyOrderLimit::try_new(OrderCount::new(count)).ok()
 }
 
 const fn market_switch(setting: SavedMarketOrderSetting) -> UiSwitch {
@@ -362,6 +426,13 @@ fn current_risk(loaded: &LoadedSettings, profile: &InvestorProfile) -> RiskSetti
 
 #[must_use]
 pub fn to_risk_view(loaded: &LoadedSettings) -> UiRiskSettingsView {
+    to_risk_view_with_limit(loaded, None)
+}
+
+fn to_risk_view_with_limit(
+    loaded: &LoadedSettings,
+    hourly_limit: Option<HourlyOrderLimit>,
+) -> UiRiskSettingsView {
     let fallback = InvestorProfile::default();
     let profile = loaded.profile.as_ref().unwrap_or(&fallback);
     let risk = current_risk(loaded, profile);
@@ -372,13 +443,13 @@ pub fn to_risk_view(loaded: &LoadedSettings) -> UiRiskSettingsView {
             risk_appetite: ui_appetite(profile.risk_appetite()),
             instrument_cap: ui_instrument_cap(caps.instrument_cap().as_ratio()),
             sector_cap: ui_sector_cap(caps.sector_cap().as_ratio()),
-            excluded_types: ui_excluded(profile.exclusions().security_types()),
+            excluded_types: ui_excluded(profile.exclusions()),
         },
         order: UiOrderSettingsDraft {
             market_orders: market_switch(risk.market_orders()),
             hours_horizon: hours_switch(risk.hours()),
-            card_expiry: UiCardExpiry::Ten,
-            order_count_limit: UiOrderCountLimit::Off,
+            card_expiry: ui_card_expiry(risk.proposal_lifetime()),
+            order_count_limit: ui_order_count_limit(hourly_limit),
         },
     }
 }
@@ -387,14 +458,22 @@ fn profile_request(
     draft: &UiProfileDraft,
     current: &InvestorProfile,
 ) -> Result<InvestorProfileRequest, UiRiskRejection> {
-    let types =
-        security_types(&draft.excluded_types).ok_or(UiRiskRejection::UnsupportedExclusion)?;
-    let exclusions = Exclusions::try_new(current.exclusions().sectors().to_vec(), types)
-        .map_err(|_error| UiRiskRejection::InvalidProfile)?;
+    let mapped =
+        map_exclusions(&draft.excluded_types).ok_or(UiRiskRejection::UnsupportedExclusion)?;
+    let exclusions = Exclusions::try_new(
+        current.exclusions().sectors().to_vec(),
+        mapped.security_types,
+    )
+    .map_err(|_error| UiRiskRejection::InvalidProfile)?
+    .with_non_common_shares(mapped.non_common_shares);
     let cap = percent_weight(instrument_cap_text(draft.instrument_cap))
         .ok_or(UiRiskRejection::InvalidProfile)?;
-    let warning =
-        percent_weight(INSTRUMENT_WARNING_PERCENT).ok_or(UiRiskRejection::InvalidProfile)?;
+    let current_warning = current.weight_caps().instrument_warning();
+    let warning = if current_warning.as_ratio() <= cap.as_ratio() {
+        current_warning
+    } else {
+        cap
+    };
     let sector =
         percent_weight(sector_cap_text(draft.sector_cap)).ok_or(UiRiskRejection::InvalidProfile)?;
     let weight_caps = WeightCaps::try_new(cap, warning, sector)
@@ -411,13 +490,39 @@ fn map_error(error: &application::SystemPortError) -> IpcError {
     IpcError::from(error.class())
 }
 
+async fn load_hourly_limit<R: OrderRateRepository>(
+    rates: Option<&R>,
+) -> Result<Option<HourlyOrderLimit>, IpcError> {
+    let Some(store) = rates else {
+        return Ok(None);
+    };
+    match store.hourly_limit().await {
+        Ok(value) => Ok(value),
+        Err(error)
+            if error.failure()
+                == application::SystemFailure::Unavailable(application::RetryDelay::Unknown) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(map_error(&error)),
+    }
+}
+
 pub async fn load_risk_view(state: &ScreenState) -> Result<UiRiskSettingsView, IpcError> {
+    load_risk_view_with_rates::<store_sqlite::SqliteRepositories>(state, None).await
+}
+
+async fn load_risk_view_with_rates<R: OrderRateRepository>(
+    state: &ScreenState,
+    rates: Option<&R>,
+) -> Result<UiRiskSettingsView, IpcError> {
     let loaded = state
         .backend()
         .load_settings()
         .await
         .map_err(|error| map_error(&error))?;
-    Ok(to_risk_view(&loaded))
+    let hourly_limit = load_hourly_limit(rates).await?;
+    Ok(to_risk_view_with_limit(&loaded, hourly_limit))
 }
 
 pub async fn save_profile(
@@ -447,17 +552,17 @@ pub async fn save_order(
     state: &ScreenState,
     draft: &UiOrderSettingsDraft,
 ) -> Result<UiRiskSaveOutcome, IpcError> {
-    if draft.card_expiry != UiCardExpiry::Ten || draft.order_count_limit != UiOrderCountLimit::Off {
-        return Ok(rejected(UiRiskRejection::UnsupportedOrderSetting));
-    }
-    let loaded = state
-        .backend()
-        .load_settings()
-        .await
-        .map_err(|error| map_error(&error))?;
+    save_order_with_rates::<store_sqlite::SqliteRepositories>(state, None, draft).await
+}
+
+fn requested_order_risk(
+    loaded: &LoadedSettings,
+    draft: &UiOrderSettingsDraft,
+    lifetime: ProposalLifetime,
+) -> RiskSettings {
     let fallback = InvestorProfile::default();
     let profile = loaded.profile.as_ref().unwrap_or(&fallback);
-    let current = current_risk(&loaded, profile);
+    let current = current_risk(loaded, profile);
     let market = match draft.market_orders {
         UiSwitch::On => SavedMarketOrderSetting::Enabled,
         UiSwitch::Off => SavedMarketOrderSetting::Disabled,
@@ -466,19 +571,68 @@ pub async fn save_order(
         UiSwitch::On => HoursPermissionState::Enabled,
         UiSwitch::Off => HoursPermissionState::Disabled,
     };
-    let requested = RiskSettings::new(
+    RiskSettings::new(
         current.orders(),
         market,
         hours,
         current.weight_caps(),
         current.risk_appetite(),
-    );
+    )
+    .with_proposal_lifetime(lifetime)
+}
+
+async fn save_order_with_rates<R: OrderRateRepository + OrderRateLimitWriter>(
+    state: &ScreenState,
+    rates: Option<&R>,
+    draft: &UiOrderSettingsDraft,
+) -> Result<UiRiskSaveOutcome, IpcError> {
+    let Some(lifetime) = card_expiry_lifetime(draft.card_expiry) else {
+        return Ok(rejected(UiRiskRejection::UnsupportedOrderSetting));
+    };
+    let Some(next_limit) = hourly_order_limit(draft.order_count_limit) else {
+        return Ok(rejected(UiRiskRejection::UnsupportedOrderSetting));
+    };
+    let current_limit = load_hourly_limit(rates).await?;
+    let limit_changed = draft.order_count_limit != ui_order_count_limit(current_limit);
+    if limit_changed && rates.is_none() {
+        return Ok(saved_outcome(UiRiskSaveKind::Unavailable));
+    }
+    let loaded = state
+        .backend()
+        .load_settings()
+        .await
+        .map_err(|error| map_error(&error))?;
+    let requested = requested_order_risk(&loaded, draft, lifetime);
     let outcome = state
         .backend()
         .change_risk_settings(requested)
         .await
         .map_err(|error| map_error(&error))?;
-    Ok(map_outcome(&outcome))
+    match outcome {
+        RiskSettingsChangeOutcome::Changed(_) => {
+            if limit_changed && let Some(store) = rates {
+                store
+                    .store_hourly_limit(next_limit)
+                    .await
+                    .map_err(|error| map_error(&error))?;
+            }
+            Ok(saved_outcome(UiRiskSaveKind::Saved))
+        }
+        RiskSettingsChangeOutcome::Unchanged => {
+            if limit_changed && let Some(store) = rates {
+                store
+                    .store_hourly_limit(next_limit)
+                    .await
+                    .map_err(|error| map_error(&error))?;
+                Ok(saved_outcome(UiRiskSaveKind::Saved))
+            } else {
+                Ok(saved_outcome(UiRiskSaveKind::Unchanged))
+            }
+        }
+        RiskSettingsChangeOutcome::Denied
+        | RiskSettingsChangeOutcome::Unavailable
+        | RiskSettingsChangeOutcome::ProfileRejected(_) => Ok(map_outcome(&outcome)),
+    }
 }
 
 fn screen_state<R: Runtime>(app: &AppHandle<R>) -> Result<&ScreenState, IpcError> {
@@ -487,6 +641,13 @@ fn screen_state<R: Runtime>(app: &AppHandle<R>) -> Result<&ScreenState, IpcError
         .ok_or(IpcError {
             kind: IpcErrorKind::NoData,
         })
+}
+
+fn repositories_state<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Option<&Arc<store_sqlite::SqliteRepositories>> {
+    app.try_state::<Arc<store_sqlite::SqliteRepositories>>()
+        .map(|state| state.inner())
 }
 
 #[tauri::command]
@@ -498,7 +659,11 @@ pub async fn get_risk_settings<R: Runtime>(
     let GetRiskSettingsRequest {
         scope: RiskSettingsScope::Current,
     } = request;
-    load_risk_view(screen_state(&app)?).await
+    load_risk_view_with_rates(
+        screen_state(&app)?,
+        repositories_state(&app).map(Arc::as_ref),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -516,8 +681,16 @@ pub async fn save_order_settings<R: Runtime>(
     app: AppHandle<R>,
     request: SaveOrderSettingsRequest,
 ) -> Result<UiRiskSaveOutcome, IpcError> {
-    save_order(screen_state(&app)?, &request.draft).await
+    save_order_with_rates(
+        screen_state(&app)?,
+        repositories_state(&app).map(Arc::as_ref),
+        &request.draft,
+    )
+    .await
 }
+
+#[cfg(test)]
+mod options_tests;
 
 #[cfg(test)]
 mod tests;

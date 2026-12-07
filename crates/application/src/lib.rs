@@ -749,7 +749,7 @@ pub use order_reconciliation::{ReconcileOrdersError, ReconcileSubmittedOrders, S
 mod order_button;
 pub use order_button::ReadOrderButton;
 mod order_rate_limit;
-pub use order_rate_limit::{CheckOrderRateLimit, OrderRateRepository};
+pub use order_rate_limit::{CheckOrderRateLimit, OrderRateLimitWriter, OrderRateRepository};
 
 mod tool_call_ledger;
 pub use tool_call_ledger::{

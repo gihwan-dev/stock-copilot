@@ -224,6 +224,7 @@ pub use order_rate::OrderRateStore;
 mod order_ledger;
 pub use order_ledger::{
     commit_prepared_submission, current_proposal, proposal_instrument, proposal_standing,
+    store_hourly_limit,
 };
 #[cfg(test)]
 mod order_rate_tests;

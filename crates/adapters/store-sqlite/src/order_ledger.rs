@@ -1,7 +1,7 @@
 use application::{
-    AuditEntry, AuditKind, ConsumptionOutcome, ConsumptionStatus, OrderRateRepository,
-    ProposalConsumptionRepository, ProposalStanding, SystemPort, SystemPortError,
-    ValidationReportRepository, WriteCompleted,
+    AuditEntry, AuditKind, ConsumptionOutcome, ConsumptionStatus, OrderRateLimitWriter,
+    OrderRateRepository, ProposalConsumptionRepository, ProposalStanding, SystemPort,
+    SystemPortError, ValidationReportRepository, WriteCompleted,
 };
 use domain::{ClientOrderId, HourlyOrderLimit, ProposalId, Timestamp, ValidationReport};
 
@@ -66,6 +66,26 @@ impl ValidationReportRepository for SqliteRepositories {
         let database = opened(guard.as_ref(), REPOSITORY)?;
         ValidationReportRepository::history(&ValidationReportStore::new(database), proposal).await
     }
+}
+
+impl OrderRateLimitWriter for SqliteRepositories {
+    async fn store_hourly_limit(
+        &self,
+        limit: HourlyOrderLimit,
+    ) -> Result<WriteCompleted, SystemPortError> {
+        store_hourly_limit(self, limit).await
+    }
+}
+
+pub async fn store_hourly_limit(
+    repositories: &SqliteRepositories,
+    limit: HourlyOrderLimit,
+) -> Result<WriteCompleted, SystemPortError> {
+    let guard = repositories.shared().read().await;
+    let database = opened(guard.as_ref(), REPOSITORY)?;
+    OrderRateStore::new(database)
+        .store_hourly_limit(limit)
+        .await
 }
 
 pub async fn commit_prepared_submission(

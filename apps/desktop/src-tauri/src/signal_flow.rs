@@ -1126,6 +1126,10 @@ where
     async fn draft(&self, instrument: &InstrumentId) -> Option<application::DraftProposalOutcome> {
         let account = self.data.parts.accounts.current().into_iter().next()?;
         let id = proposal_id(instrument, self.clock.now())?;
+        let lifetime = match self.store.risk_settings().await {
+            Ok(Some(settings)) => settings.proposal_lifetime(),
+            Ok(None) | Err(_) => domain::ProposalLifetime::default(),
+        };
         application::DraftProposal::new(
             self.store.as_ref(),
             &self.data,
@@ -1133,6 +1137,7 @@ where
             self.clock.as_ref(),
             &self.events,
         )
+        .with_lifetime(lifetime)
         .execute(instrument, &account, id)
         .await
         .ok()
@@ -1368,6 +1373,10 @@ where
             return Ok(approval_command::ports::RedraftOutcome::NoSignal);
         }
         let id = proposal_id(&instrument, now).ok_or_else(unavailable)?;
+        let lifetime = match pipeline.store.risk_settings().await {
+            Ok(Some(settings)) => settings.proposal_lifetime(),
+            Ok(None) | Err(_) => domain::ProposalLifetime::default(),
+        };
         let outcome = application::DraftProposal::new(
             pipeline.store.as_ref(),
             &pipeline.data,
@@ -1375,6 +1384,7 @@ where
             pipeline.clock.as_ref(),
             &pipeline.events,
         )
+        .with_lifetime(lifetime)
         .execute(&instrument, &account, id)
         .await
         .map_err(port_unavailable)?;

@@ -136,6 +136,7 @@ pub struct DraftProposal<'a, Repository, Data, Scheduler, Time> {
     scheduler: &'a Scheduler,
     clock: &'a Time,
     events: &'a EventBus,
+    lifetime: ProposalLifetime,
 }
 
 impl<'a, Repository, Data, Scheduler, Time> DraftProposal<'a, Repository, Data, Scheduler, Time>
@@ -159,7 +160,14 @@ where
             scheduler,
             clock,
             events,
+            lifetime: ProposalLifetime::default_lifetime(),
         }
+    }
+
+    #[must_use]
+    pub const fn with_lifetime(mut self, lifetime: ProposalLifetime) -> Self {
+        self.lifetime = lifetime;
+        self
     }
 
     pub async fn execute(
@@ -512,15 +520,17 @@ where
             request.id.as_client_order_id().clone(),
         )
         .map_err(DraftProposalError::BuyIntent)?;
+        let lifetime = self.lifetime;
         let proposal = Proposal::new(
             request.id.clone(),
             intent,
             calculated_at,
             prepared.range.clone(),
-            ProposalLifetime::default(),
+            lifetime,
         )
         .map_err(DraftProposalError::Proposal)?;
-        let evidence = capture_draft_evidence(&proposal, &prepared.live_signal, &prepared.inputs)?;
+        let evidence =
+            capture_draft_evidence(&proposal, &prepared.live_signal, &prepared.inputs, lifetime)?;
         Ok(DraftCandidate::Buy {
             proposal: Box::new(proposal),
             evidence: Box::new(evidence),
@@ -543,15 +553,17 @@ where
             request.id.as_client_order_id().clone(),
         )
         .map_err(DraftProposalError::SellIntent)?;
+        let lifetime = self.lifetime;
         let proposal = Proposal::new(
             request.id.clone(),
             intent,
             calculated_at,
             prepared.range.clone(),
-            ProposalLifetime::default(),
+            lifetime,
         )
         .map_err(DraftProposalError::Proposal)?;
-        let evidence = capture_draft_evidence(&proposal, &prepared.live_signal, &prepared.inputs)?;
+        let evidence =
+            capture_draft_evidence(&proposal, &prepared.live_signal, &prepared.inputs, lifetime)?;
         Ok(DraftCandidate::Sell {
             proposal: Box::new(proposal),
             evidence: Box::new(evidence),
@@ -737,6 +749,7 @@ fn capture_draft_evidence(
     proposal: &Proposal<Draft>,
     live_signal: &RaisedSignal,
     inputs: &DraftProposalInputs,
+    lifetime: ProposalLifetime,
 ) -> Result<DraftRestoreEvidence, DraftProposalError> {
     let basis = inputs
         .evaluation
@@ -762,7 +775,7 @@ fn capture_draft_evidence(
         proposal,
         basis.estimate.clone(),
         &inputs.master,
-        ProposalLifetime::default(),
+        lifetime,
         observation,
     )
     .map_err(DraftProposalError::Restoration)

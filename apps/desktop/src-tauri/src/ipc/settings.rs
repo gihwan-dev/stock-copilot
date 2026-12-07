@@ -1,7 +1,7 @@
 use application::{ClassifiedError, RiskSettingsChangeOutcome, SystemPortError};
 use domain::{
-    HorizonSelection, HoursPermissionState, InvestorProfile, OrderPermission, RiskAppetite,
-    RiskSettings, SavedMarketOrderSetting,
+    HorizonSelection, HoursPermissionState, InvestorProfile, NonCommonShareExclusion,
+    OrderPermission, RiskAppetite, RiskSettings, SavedMarketOrderSetting,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -167,6 +167,16 @@ fn saturating_count(count: usize) -> u16 {
     u16::try_from(count).ok().unwrap_or(u16::MAX)
 }
 
+fn card_expiry_minutes(risk: RiskSettings) -> u16 {
+    let minutes = risk
+        .proposal_lifetime()
+        .as_seconds()
+        .as_u64()
+        .checked_div(60)
+        .unwrap_or(10);
+    u16::try_from(minutes).ok().unwrap_or(10)
+}
+
 fn to_settings_view(loaded: &LoadedSettings) -> UiSettingsView {
     let fallback = InvestorProfile::default();
     let profile = loaded.profile.as_ref().unwrap_or(&fallback);
@@ -180,6 +190,10 @@ fn to_settings_view(loaded: &LoadedSettings) -> UiSettingsView {
         )
     });
     let caps = risk.weight_caps();
+    let non_common_count = match profile.exclusions().non_common_shares() {
+        NonCommonShareExclusion::Exclude => 1_usize,
+        NonCommonShareExclusion::Include => 0_usize,
+    };
     UiSettingsView {
         toss_connection: match loaded.toss_connected {
             SecretPresence::Configured => UiConnectionState::Connected,
@@ -191,7 +205,13 @@ fn to_settings_view(loaded: &LoadedSettings) -> UiSettingsView {
         instrument_warning_percent: ratio_to_percent_string(caps.instrument_warning().as_ratio()),
         sector_cap_percent: ratio_to_percent_string(caps.sector_cap().as_ratio()),
         excluded_sector_count: saturating_count(profile.exclusions().sectors().len()),
-        excluded_security_type_count: saturating_count(profile.exclusions().security_types().len()),
+        excluded_security_type_count: saturating_count(
+            profile
+                .exclusions()
+                .security_types()
+                .len()
+                .saturating_add(non_common_count),
+        ),
         order_enabled: map_order_permission(risk.orders()),
         ai_budget_percent: String::from("70"),
         dart_key: map_optional_key(loaded.dart_key),
@@ -204,7 +224,7 @@ fn to_settings_view(loaded: &LoadedSettings) -> UiSettingsView {
             HoursPermissionState::Disabled => UiToggleState::Off,
             HoursPermissionState::Enabled => UiToggleState::On,
         },
-        card_expiry_minutes: 10,
+        card_expiry_minutes: card_expiry_minutes(risk),
         concentration_warning_threshold: 5,
         auto_start_at_login: UiToggleState::On,
         account_count: loaded.account_count,
@@ -254,7 +274,8 @@ pub async fn apply_order_permission(
         current.hours(),
         current.weight_caps(),
         current.risk_appetite(),
-    );
+    )
+    .with_proposal_lifetime(current.proposal_lifetime());
     let outcome = state
         .backend()
         .change_risk_settings(requested)

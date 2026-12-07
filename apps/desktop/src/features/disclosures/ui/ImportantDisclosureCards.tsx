@@ -26,14 +26,15 @@ const levelBadge = {
   high: { tone: "primary", key: "disclosures.high" },
 } as const;
 
-const Line = (props: {
+const LineHeader = (props: {
   readonly line: ImportantDisclosureLine;
   readonly onOpenInstrument: (symbol: EntityId) => void;
   readonly onOpenDisclosure: ReturnType<typeof useOpenDisclosure>;
 }): ReactElement => {
   const badge = levelBadge[props.line.level];
-  return (
-    <Stack gap="space-1">
+  const url = props.line.url;
+  if (url === undefined)
+    return (
       <Inline gap="space-2" align="center" wrap="wrap">
         <Badge tone={badge.tone}>{disclosuresText(badge.key, "ko")}</Badge>
         <DataText
@@ -44,18 +45,44 @@ const Line = (props: {
           }}
         />
         <TimestampText value={props.line.recordedAt} variant="caption" />
-        <IconButton
-          icon="external-link"
-          label={disclosuresText("disclosures.open", "ko")}
-          onClick={(): void => {
-            props.onOpenDisclosure(props.line.url);
-          }}
-        />
       </Inline>
-      <DataText value={props.line.title} variant="body-sm" />
-    </Stack>
+    );
+  return (
+    <Inline gap="space-2" align="center" wrap="wrap">
+      <Badge tone={badge.tone}>{disclosuresText(badge.key, "ko")}</Badge>
+      <DataText
+        value={props.line.name}
+        variant="emphasis"
+        onPress={(): void => {
+          props.onOpenInstrument(props.line.symbol);
+        }}
+      />
+      <TimestampText value={props.line.recordedAt} variant="caption" />
+      <IconButton
+        icon="external-link"
+        label={disclosuresText("disclosures.open", "ko")}
+        onClick={(): void => {
+          props.onOpenDisclosure(url);
+        }}
+      />
+    </Inline>
   );
 };
+
+const Line = (props: {
+  readonly line: ImportantDisclosureLine;
+  readonly onOpenInstrument: (symbol: EntityId) => void;
+  readonly onOpenDisclosure: ReturnType<typeof useOpenDisclosure>;
+}): ReactElement => (
+  <Stack gap="space-1">
+    <LineHeader
+      line={props.line}
+      onOpenInstrument={props.onOpenInstrument}
+      onOpenDisclosure={props.onOpenDisclosure}
+    />
+    <DataText value={props.line.title} variant="body-sm" />
+  </Stack>
+);
 
 export const ImportantDisclosureCards = (props: {
   readonly load: ScreenSources["importantDisclosures"];

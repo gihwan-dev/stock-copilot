@@ -1,4 +1,4 @@
-use crate::{Clock, SystemPortError};
+use crate::{Clock, SystemPortError, WriteCompleted};
 use domain::{
     HourlyOrderLimit, Nanosecond, OrderRateDecision, SpanSeconds, TimeSpan, Timestamp,
     evaluate_hourly_order_limit,
@@ -14,6 +14,13 @@ pub trait OrderRateRepository: Send + Sync {
         &self,
         since: Timestamp,
     ) -> impl Future<Output = Result<Vec<Timestamp>, SystemPortError>> + Send;
+}
+
+pub trait OrderRateLimitWriter: Send + Sync {
+    fn store_hourly_limit(
+        &self,
+        limit: HourlyOrderLimit,
+    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send;
 }
 
 #[derive(Debug)]

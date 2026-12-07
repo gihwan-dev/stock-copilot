@@ -54,6 +54,7 @@ impl PolicyHoldingCount {
 pub struct PolicySecurityFacts {
     types: BTreeMap<AllocationInstrument, ExcludedSecurityType>,
     kinds: BTreeMap<AllocationInstrument, crate::FundKind>,
+    common_shares: BTreeMap<AllocationInstrument, crate::CommonShare>,
 }
 impl Default for PolicySecurityFacts {
     fn default() -> Self {
@@ -70,6 +71,7 @@ impl PolicySecurityFacts {
         Self {
             types: values,
             kinds: BTreeMap::new(),
+            common_shares: BTreeMap::new(),
         }
     }
     pub(crate) fn with_fund_kinds(
@@ -79,9 +81,20 @@ impl PolicySecurityFacts {
         self.kinds = kinds;
         self
     }
+    pub(crate) fn with_common_shares(
+        mut self,
+        common_shares: BTreeMap<AllocationInstrument, crate::CommonShare>,
+    ) -> Self {
+        self.common_shares = common_shares;
+        self
+    }
     #[must_use]
     pub fn security_type(&self, instrument: &AllocationInstrument) -> Option<ExcludedSecurityType> {
         self.types.get(instrument).copied()
+    }
+    #[must_use]
+    pub fn common_share(&self, instrument: &AllocationInstrument) -> Option<crate::CommonShare> {
+        self.common_shares.get(instrument).copied()
     }
     #[must_use]
     pub fn fund_kind(&self, instrument: &AllocationInstrument) -> crate::FundKind {

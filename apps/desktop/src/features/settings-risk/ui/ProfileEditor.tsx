@@ -110,10 +110,14 @@ const CapFields = (props: Edit): ReactElement => (
   </Stack>
 );
 
+const editableExcludableTypes = excludableTypes.filter(
+  (type) => type !== "spac",
+);
+
 const ExclusionFields = (props: Edit): ReactElement => (
   <Stack gap="space-2">
     <Text variant="label">{riskText("risk.excluded", "ko")}</Text>
-    {excludableTypes.map((type): ReactElement => (
+    {editableExcludableTypes.map((type): ReactElement => (
       <Checkbox
         key={type}
         label={riskText(`risk.type.${type}`, "ko")}
@@ -125,6 +129,9 @@ const ExclusionFields = (props: Edit): ReactElement => (
         }}
       />
     ))}
+    <Text variant="caption" tone="ink-subtle">
+      {riskText("risk.excludedHint", "ko")}
+    </Text>
   </Stack>
 );
 

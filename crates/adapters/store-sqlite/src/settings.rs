@@ -7,8 +7,8 @@ use crate::signals::context_codec::{
 use crate::{Database, sql::settings as sql};
 use application::{SettingsRepository, SystemPortError, WriteCompleted};
 use domain::{
-    InvestorProfile, OrderPermission, ProfileWeight, RiskSettings, SavedMarketOrderSetting,
-    WeightCaps,
+    InvestorProfile, NonCommonShareExclusion, OrderPermission, ProfileWeight, ProposalLifetime,
+    RiskSettings, SavedMarketOrderSetting, SpanSeconds, WeightCaps,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
@@ -109,12 +109,30 @@ fn read_current(connection: &Connection, name: &str) -> rusqlite::Result<Option<
 fn encode_profile(profile: &InvestorProfile) -> String {
     let mut out = Encoder::new();
     put_investor_profile(&mut out, profile);
+    match profile.exclusions().non_common_shares() {
+        NonCommonShareExclusion::Exclude => out.push("exclude_non_common"),
+        NonCommonShareExclusion::Include => {}
+    }
     out.finish()
 }
 
 fn decode_profile(payload: &str) -> rusqlite::Result<InvestorProfile> {
     let mut input = Decoder::new(payload);
-    let profile = take_investor_profile(&mut input)?;
+    let base = take_investor_profile(&mut input)?;
+    let profile = if input.is_finished() {
+        base
+    } else {
+        match input.next()? {
+            "exclude_non_common" => {
+                let exclusions = base
+                    .exclusions()
+                    .clone()
+                    .with_non_common_shares(NonCommonShareExclusion::Exclude);
+                base.with_exclusions(exclusions)
+            }
+            _ => return Err(invalid(())),
+        }
+    };
     input.finish()?;
     Ok(profile)
 }
@@ -145,6 +163,9 @@ fn encode_risk(settings: RiskSettings) -> String {
     );
     put_ratio(&mut out, settings.weight_caps().sector_cap().as_ratio());
     put_appetite(&mut out, settings.risk_appetite());
+    if settings.proposal_lifetime() != ProposalLifetime::default() {
+        out.push_u64(*settings.proposal_lifetime().as_seconds().as_u64());
+    }
     out.finish()
 }
 
@@ -172,8 +193,13 @@ fn decode_risk(payload: &str) -> rusqlite::Result<RiskSettings> {
     )
     .map_err(invalid)?;
     let appetite = take_appetite(&mut input)?;
+    let lifetime = if input.is_finished() {
+        ProposalLifetime::default()
+    } else {
+        ProposalLifetime::try_new(SpanSeconds::new(input.next_u64()?)).map_err(invalid)?
+    };
     input.finish()?;
-    Ok(RiskSettings::new(orders, market, hours, caps, appetite))
+    Ok(RiskSettings::new(orders, market, hours, caps, appetite).with_proposal_lifetime(lifetime))
 }
 
 fn stored_profile(connection: &Connection) -> rusqlite::Result<Option<InvestorProfile>> {
@@ -199,6 +225,9 @@ fn risk_with_profile(previous: Option<RiskSettings>, profile: &InvestorProfile) 
         profile.weight_caps(),
         profile.risk_appetite(),
     )
+    .with_proposal_lifetime(
+        previous.map_or_else(ProposalLifetime::default, RiskSettings::proposal_lifetime),
+    )
 }
 
 fn profile_with_risk(
@@ -206,13 +235,16 @@ fn profile_with_risk(
     settings: RiskSettings,
 ) -> rusqlite::Result<InvestorProfile> {
     let fallback = InvestorProfile::default();
-    let mut saved = previous.unwrap_or(&fallback).saved_state();
+    let base = previous.unwrap_or(&fallback);
+    let mut saved = base.saved_state();
     saved.hours_permission = settings.hours();
     saved.risk_appetite = settings.risk_appetite();
     saved.instrument_cap = settings.weight_caps().instrument_cap().as_ratio();
     saved.instrument_warning = settings.weight_caps().instrument_warning().as_ratio();
     saved.sector_cap = settings.weight_caps().sector_cap().as_ratio();
-    InvestorProfile::restore_from_saved_state(saved).map_err(invalid)
+    InvestorProfile::restore_from_saved_state(saved)
+        .map(|restored| restored.with_exclusions(base.exclusions().clone()))
+        .map_err(invalid)
 }
 
 fn write_profile(

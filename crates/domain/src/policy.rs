@@ -13,6 +13,7 @@ pub enum PolicyViolation {
     SectorCap(SectorId),
     ExcludedSector(SectorId),
     ExcludedType(ExcludedSecurityType),
+    ExcludedNonCommonShare,
     CandidateSectorUnassigned,
     SectorUnassignedHoldings(PolicyHoldingCount),
     UnknownSecurityType,
@@ -300,10 +301,19 @@ fn type_violation(
     let kind = facts
         .security_type(instrument)
         .ok_or(PolicyViolation::UnknownSecurityType)?;
-    Ok(match profile.exclusions().security_type_decision(kind) {
-        ExclusionDecision::Excluded => Some(PolicyViolation::ExcludedType(kind)),
-        ExclusionDecision::Included => None,
-    })
+    match profile.exclusions().security_type_decision(kind) {
+        ExclusionDecision::Excluded => return Ok(Some(PolicyViolation::ExcludedType(kind))),
+        ExclusionDecision::Included => {}
+    }
+    if let Some(share) = facts.common_share(instrument) {
+        match profile.exclusions().common_share_decision(share) {
+            ExclusionDecision::Excluded => {
+                return Ok(Some(PolicyViolation::ExcludedNonCommonShare));
+            }
+            ExclusionDecision::Included => {}
+        }
+    }
+    Ok(None)
 }
 fn candidate_sector(
     profile: &InvestorProfile,

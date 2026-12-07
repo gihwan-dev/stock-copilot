@@ -20,9 +20,14 @@ const entityId = z.unknown().transform((value, context): EntityId => {
   return z.NEVER;
 });
 
+const disclosureLinkSchema = z.union([
+  externalUrlSchema,
+  z.unknown().transform((): undefined => undefined),
+]);
+
 const cardSchema = z
   .strictObject({
-    url: externalUrlSchema,
+    url: disclosureLinkSchema,
     symbol: entityId,
     name: freeTextSchema,
     title: freeTextSchema,
@@ -30,7 +35,9 @@ const cardSchema = z
     recorded_at: wireTimestamp,
   })
   .transform((raw, context): ImportantDisclosureLine => {
-    const id = parseEntityId(raw.url);
+    const id = parseEntityId(
+      raw.url ?? `${raw.symbol}|${raw.recorded_at}|${raw.title}`,
+    );
     if (id.kind === "err") {
       context.addIssue({ code: "custom", message: "disclosure" });
       return z.NEVER;
