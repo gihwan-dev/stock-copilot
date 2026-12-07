@@ -16,7 +16,11 @@ const plans = {
   },
   portfolio: {
     scope: "keys",
-    keys: [queryKeys.portfolio, queryKeys.allocation],
+    keys: [
+      queryKeys.portfolio,
+      queryKeys.allocation,
+      queryKeys.importantDisclosures,
+    ],
   },
   transactions: {
     scope: "keys",
@@ -27,7 +31,7 @@ const plans = {
     keys: [queryKeys.selfCheck, queryKeys.status, queryKeys.settings],
   },
   jobs: { scope: "keys", keys: [queryKeys.status] },
-  activity: { scope: "keys", keys: [] },
+  activity: { scope: "keys", keys: [queryKeys.importantDisclosures] },
   briefing: { scope: "keys", keys: [queryKeys.briefings] },
   navigation: { scope: "keys", keys: [] },
 } as const satisfies Record<CoreUiEvent["category"], EventInvalidationPlan>;

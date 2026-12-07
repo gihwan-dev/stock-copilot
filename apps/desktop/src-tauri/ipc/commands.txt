@@ -19,6 +19,7 @@ get_dashboard_research
 get_data_status
 get_estimate_activity
 get_holding_stops
+get_important_disclosures
 get_instrument_detail
 get_instruments
 get_job_activity

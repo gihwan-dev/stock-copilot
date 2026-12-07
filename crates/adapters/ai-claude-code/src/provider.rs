@@ -4,6 +4,7 @@ use crate::command::{
     McpConfigSource, RunWorkspace, TokenEnvInclusion, build_command_plan, prepare_run_workspace,
 };
 use crate::decoder::{ClaudeEventDecoder, DecodedLineKind};
+use crate::error::unreadable_stream_error;
 use crate::isolation::IsolationExpectation;
 use crate::process::{
     ActiveRunRegistry, ChildCancelGuard, SharedChild, SpawnSpec, map_line_read_failure,
@@ -14,6 +15,7 @@ use application::{
     AiEvent, AiEventStream, AiProvider, AiRunId, AiUsage, ChatHistory, ChatRole, Clock,
     CollectionQuery, CollectionTopic, InformationError, IsolationCheck, ModelName, ModelSelection,
     ReasoningEffort, ResetTime, ResponseMismatch, RunInput, RunKind, RunSpec, SecretValue,
+    StreamFailure, StreamFailureKind,
 };
 use domain::UntrustedText;
 use std::collections::BTreeSet;
@@ -497,6 +499,7 @@ impl ClaudeCodeProvider {
             },
             structured_output: None,
             observations: Vec::new(),
+            failure: None,
             _cancel_guard: cancel_guard,
         })
     }
@@ -612,6 +615,7 @@ impl AiProvider for ClaudeCodeProvider {
 enum StreamItem {
     End,
     Error(InformationError),
+    Unreadable(StreamFailure),
 }
 
 #[derive(Debug)]
@@ -641,6 +645,7 @@ pub struct ClaudeEventStream {
     reply: ReplyShape,
     structured_output: Option<serde_json::Value>,
     observations: Vec<application::SearchObservation>,
+    failure: Option<StreamFailure>,
     _cancel_guard: ChildCancelGuard,
 }
 
@@ -684,6 +689,9 @@ impl AiEventStream for ClaudeEventStream {
     fn search_observations(&self) -> &[application::SearchObservation] {
         &self.observations
     }
+    fn stream_failure(&self) -> Option<StreamFailure> {
+        self.failure
+    }
     async fn next(&mut self) -> Result<Option<AiEvent>, InformationError> {
         loop {
             if self.finished == StreamState::Closed {
@@ -714,6 +722,11 @@ impl AiEventStream for ClaudeEventStream {
                 Some(ChannelMessage::Control(StreamItem::Error(error))) => {
                     self.finished = StreamState::Closed;
                     return Err(error);
+                }
+                Some(ChannelMessage::Control(StreamItem::Unreadable(failure))) => {
+                    self.finished = StreamState::Closed;
+                    self.failure = Some(failure);
+                    return Err(unreadable_stream_error(failure));
                 }
             }
         }
@@ -812,6 +825,7 @@ enum StopReason {
     PreflightCompleted,
     Rejected,
     DecodeError(InformationError),
+    Unreadable(StreamFailure),
     ReceiverClosed,
 }
 
@@ -914,7 +928,7 @@ fn reap_for_stop(
         StopReason::PreflightCompleted | StopReason::Rejected => {
             shared.reap_with_grace_blocking(preflight_grace_ms)
         }
-        StopReason::DecodeError(_) | StopReason::ReceiverClosed => {
+        StopReason::DecodeError(_) | StopReason::Unreadable(_) | StopReason::ReceiverClosed => {
             shared.force_kill_and_reap_blocking()
         }
     }
@@ -942,31 +956,31 @@ fn run_preflight_turn(
     let maybe_line = match map_line_read_failure(read_bounded_line(reader)) {
         Ok(line) => line,
         Err(error) => {
-            return PreflightOutcome::Stop(StopReason::DecodeError(error.to_information_error()));
+            return PreflightOutcome::Stop(StopReason::Unreadable(error.failure()));
         }
     };
     let Some(line) = maybe_line else {
-        return PreflightOutcome::Stop(StopReason::DecodeError(InformationError::InvalidResponse(
-            ResponseMismatch::Validation,
+        return PreflightOutcome::Stop(StopReason::Unreadable(StreamFailure::new(
+            StreamFailureKind::MissingReply,
         )));
     };
     let events = match decoder.decode_line(&line) {
         Ok(items) => items,
         Err(error) => {
-            return PreflightOutcome::Stop(StopReason::DecodeError(error.to_information_error()));
+            return PreflightOutcome::Stop(StopReason::Unreadable(error.failure()));
         }
     };
     if let Some(version) = decoder.last_cli_version() {
         *last_cli_version.blocking_lock() = Some(String::from(version));
     }
     let Some(first) = events.into_iter().next() else {
-        return PreflightOutcome::Stop(StopReason::DecodeError(InformationError::InvalidResponse(
-            ResponseMismatch::Validation,
+        return PreflightOutcome::Stop(StopReason::Unreadable(StreamFailure::new(
+            StreamFailureKind::PreflightMismatch,
         )));
     };
     let AiEvent::IsolationChecked(check) = &first else {
-        return PreflightOutcome::Stop(StopReason::DecodeError(InformationError::InvalidResponse(
-            ResponseMismatch::Validation,
+        return PreflightOutcome::Stop(StopReason::Unreadable(StreamFailure::new(
+            StreamFailureKind::PreflightMismatch,
         )));
     };
     let outcome_check = *check;
@@ -1011,14 +1025,14 @@ fn decode_stdout_loop(
     loop {
         let maybe_line = match map_line_read_failure(read_bounded_line(reader)) {
             Ok(line) => line,
-            Err(error) => return StopReason::DecodeError(error.to_information_error()),
+            Err(error) => return StopReason::Unreadable(error.failure()),
         };
         let Some(line) = maybe_line else {
             return finish_echo_filter_on_eof(filter, sinks);
         };
         let events = match decoder.decode_line(&line) {
             Ok(items) => items,
-            Err(error) => return StopReason::DecodeError(error.to_information_error()),
+            Err(error) => return StopReason::Unreadable(error.failure()),
         };
         let preflight_result = match &filter {
             EchoFilterState::Watching { .. }
@@ -1186,9 +1200,7 @@ fn finish_echo_filter_on_eof(filter: EchoFilterState, sinks: &mut StreamSinks<'_
             if sinks.shared.was_interrupted() {
                 StopReason::NaturalEof
             } else {
-                StopReason::DecodeError(InformationError::InvalidResponse(
-                    ResponseMismatch::Validation,
-                ))
+                StopReason::Unreadable(StreamFailure::new(StreamFailureKind::MissingReply))
             }
         }
         EchoFilterState::PassedThrough { .. } => StopReason::NaturalEof,
@@ -1288,6 +1300,7 @@ fn finalize_stream(
             ChannelMessage::Control(StreamItem::End)
         }
         StopReason::DecodeError(error) => ChannelMessage::Control(StreamItem::Error(error)),
+        StopReason::Unreadable(failure) => ChannelMessage::Control(StreamItem::Unreadable(failure)),
         StopReason::NaturalEof => finalize_natural_eof(decoder, status),
     };
     match tx.blocking_send(final_message) {
@@ -1297,7 +1310,7 @@ fn finalize_stream(
 
 fn finalize_natural_eof(decoder: ClaudeEventDecoder, status: FinalizeStatus) -> ChannelMessage {
     if let Err(error) = decoder.finish() {
-        return ChannelMessage::Control(StreamItem::Error(error.to_information_error()));
+        return ChannelMessage::Control(StreamItem::Unreadable(error.failure()));
     }
     let exit_ok = status.exit_status.is_some_and(|code| code.success());
     if exit_ok

@@ -794,7 +794,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Ask the user to approve an order proposal from get_signals. Only shows the user an approval prompt; the order is sent only after the user confirms in the app's dialog with Touch ID. Never sends an order by itself.",
+    "description": "Ask the user to approve an order proposal from get_signals. Use the proposal id from the latest app_get_signals result; an id that is not the instrument's current unsent proposal is rejected, so read app_get_signals again. Only points the user to the signal card; the order is sent only after the user confirms in the app's dialog with Touch ID. Never sends an order by itself.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

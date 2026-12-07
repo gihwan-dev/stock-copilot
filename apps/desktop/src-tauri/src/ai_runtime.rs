@@ -108,6 +108,9 @@ impl<S, M> fmt::Debug for AttachedStream<S, M> {
 }
 
 impl<S: AiEventStream, M: Send> AiEventStream for AttachedStream<S, M> {
+    fn stream_failure(&self) -> Option<application::StreamFailure> {
+        self.inner.stream_failure()
+    }
     async fn next(&mut self) -> Result<Option<AiEvent>, InformationError> {
         let next = self.inner.next().await;
         match &next {
@@ -573,6 +576,13 @@ pub enum RoutedStream<C, G, A> {
 }
 
 impl<C: AiEventStream, G: AiEventStream, A: AiEventStream> AiEventStream for RoutedStream<C, G, A> {
+    fn stream_failure(&self) -> Option<application::StreamFailure> {
+        match self {
+            Self::Claude(stream) => stream.stream_failure(),
+            Self::Codex(stream) => stream.stream_failure(),
+            Self::Antigravity(stream) => stream.stream_failure(),
+        }
+    }
     async fn next(&mut self) -> Result<Option<AiEvent>, InformationError> {
         match self {
             Self::Claude(stream) => stream.next().await,

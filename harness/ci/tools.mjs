@@ -26,6 +26,14 @@ export const installActionSpec = (tools) =>
     .map(([name, version]) => `${name}@${version}`)
     .join(",");
 
+export const installActionX64MutantsSpec = (tools) =>
+  [
+    ...Object.entries(tools.installAction.tools),
+    ...Object.entries(tools.cargoInstall),
+  ]
+    .map(([name, version]) => `${name}@${version}`)
+    .join(",");
+
 export const platformKey = (os, arch) => `${os}-${arch}`;
 
 export const lefthookAsset = (tools, key) => {
@@ -153,9 +161,17 @@ const installLefthookOnPath = (root, tools) => {
   return status;
 };
 
+const fetchCargo = (root) => run("cargo", ["fetch", "--locked"], { cwd: root });
+
+const fetchRust = (root, tools) =>
+  [() => fetchCargo(root), () => prefetch(root, tools)].reduce(
+    (status, step) => (status === 0 ? step() : status),
+    0,
+  );
+
 const fetchAll = (root, tools) =>
   [
-    () => run("cargo", ["fetch", "--locked"], { cwd: root }),
+    () => fetchCargo(root),
     () => prefetch(root, tools),
     () =>
       run("pnpm", ["install", "--frozen-lockfile", "--ignore-scripts"], {
@@ -193,9 +209,15 @@ const COMMANDS = {
     process.stdout.write(`${installActionSpec(tools)}\n`),
     0
   ),
+  "install-action-x64-mutants": (_, tools) => (
+    process.stdout.write(`${installActionX64MutantsSpec(tools)}\n`),
+    0
+  ),
   lefthook: installLefthookOnPath,
   "cargo-install": installCrates,
   prefetch,
+  "fetch-cargo": fetchCargo,
+  "fetch-rust": fetchRust,
   fetch: fetchAll,
 };
 

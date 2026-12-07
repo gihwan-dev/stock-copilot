@@ -78,10 +78,10 @@ export const toolTopics = {
   get_disclosures: "disclosures",
   read_article: "article",
   get_thesis: "thesis",
-  update_thesis: "thesis",
+  update_thesis: "update-thesis",
   get_profile: "profile",
   get_estimate_task: "estimate",
-  submit_estimate: "estimate",
+  submit_estimate: "submit-estimate",
   get_scorecard: "scorecard",
   request_web_research: "web-research",
   app_app_version: "app-data",
@@ -137,8 +137,6 @@ export const toolStatuses = {
 export const toolStatusesCodes = ["Running", "Succeeded", "Failed"] as const;
 
 export const cardKinds = {
-  Signal: "signal",
-  Proposal: "proposal",
   Holding: "holding",
   Quote: "quote",
   Briefing: "briefing",
@@ -146,8 +144,6 @@ export const cardKinds = {
 } as const;
 
 export const cardKindsCodes = [
-  "Signal",
-  "Proposal",
   "Holding",
   "Quote",
   "Briefing",

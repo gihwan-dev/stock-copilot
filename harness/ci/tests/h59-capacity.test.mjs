@@ -66,10 +66,29 @@ test("일간과 주간 변이 matrix는 각각 1 또는 2개의 러너로 제한
   }
 });
 
-test("CI는 master의 실행과 재시도마다 독립 그룹을 쓰고 다른 브랜치만 취소한다", () => {
+test("CI는 master의 실행과 재시도마다 독립 그룹을 쓰고 다른 브랜치만 취소하며 master macOS는 직렬화한다", () => {
   const workflow = read("ci.yml");
   assert.deepEqual(workflow.concurrency, ciConcurrency);
+  assert.deepEqual(workflow.jobs.macos.concurrency, {
+    group: "ci-master-macos",
+    queue: "max",
+    "cancel-in-progress": false,
+  });
   assert.deepEqual(check(ciPath, workflow), []);
+  for (const changedMacos of [
+    undefined,
+    { group: "ci-master-macos", queue: "max", "cancel-in-progress": true },
+    { group: "other", queue: "max", "cancel-in-progress": false },
+  ]) {
+    const changed = structuredClone(workflow);
+    if (changedMacos === undefined) delete changed.jobs.macos.concurrency;
+    else changed.jobs.macos.concurrency = changedMacos;
+    assert.notDeepEqual(
+      check(ciPath, changed),
+      [],
+      JSON.stringify(changedMacos),
+    );
+  }
   for (const changedConcurrency of [
     { ...ciConcurrency, group: "${{ github.workflow }}-${{ github.ref }}" },
     {

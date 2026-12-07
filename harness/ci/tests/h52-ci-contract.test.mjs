@@ -26,9 +26,12 @@ test("master와 merge/** 푸시는 macOS 전체 검사와 변경분 변이를 �
     assert.equal(part.if, undefined);
     assert.equal(
       part["runs-on"],
-      name === "merge-gate-static" || name.startsWith("merge-gate-app-linux-")
-        ? "ubuntu-24.04-arm"
-        : "macos-15",
+      name === "merge-gate-macos-rust" || name === "merge-gate-macos-app"
+        ? "macos-15"
+        : name.startsWith("merge-gate-screen-") ||
+            name === "merge-gate-hooks-linux-2"
+          ? "ubuntu-24.04"
+          : "ubuntu-24.04-arm",
     );
     assert.equal(part["timeout-minutes"], 60);
     assert.match(

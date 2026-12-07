@@ -17,7 +17,13 @@ import {
 import { dumpJustfile, renderLine } from "../../check-list/list.mjs";
 import { knownGaps } from "../../known-gaps/list.mjs";
 import { CACHE_PATHS } from "../build-cache.mjs";
-import { APP_JOBS, LINUX_TEST_JOBS } from "../split-jobs.mjs";
+import {
+  APP_LINUX_JOBS,
+  HOOKS_LINUX_JOBS,
+  LINUX_TEST_JOBS,
+  LINUX_XTASK_JOBS,
+  SCREEN_JOBS,
+} from "../split-jobs.mjs";
 import { installActionSpec, readTools } from "../tools.mjs";
 import {
   readPolicy,
@@ -41,6 +47,12 @@ const workflows = [
     "ubuntu-24.04-arm",
     `node harness/ci/linux/offline.mjs just linux-test-part ${index + 1}/${LINUX_TEST_JOBS.length}`,
   ]),
+  ...LINUX_XTASK_JOBS.map((name, index) => [
+    ".github/workflows/ci.yml",
+    name,
+    "ubuntu-24.04",
+    `node harness/ci/linux/offline.mjs just base="$BASE" linux-test-xtask-part ${index + 1}/${LINUX_XTASK_JOBS.length}`,
+  ]),
   [
     ".github/workflows/ci.yml",
     "linux-coverage",
@@ -60,18 +72,30 @@ const workflows = [
     "macos-15",
     'just base="$BASE" check-gate macos-rust',
   ],
-  ...APP_JOBS.map((name, index) => [
-    ".github/workflows/merge-gate.yml",
-    name,
-    "macos-15",
-    `just base="$BASE" check-gate app ${index + 1}/${APP_JOBS.length}`,
-  ]),
   [
     ".github/workflows/merge-gate.yml",
-    "merge-gate-hooks",
+    "merge-gate-macos-app",
     "macos-15",
-    'just base="$BASE" check-gate hooks',
+    'just base="$BASE" check-gate macos-app',
   ],
+  ...SCREEN_JOBS.map((name, index) => [
+    ".github/workflows/merge-gate.yml",
+    name,
+    "ubuntu-24.04",
+    `just base="$BASE" check-gate screen ${index + 1}/${SCREEN_JOBS.length}`,
+  ]),
+  ...APP_LINUX_JOBS.map((name, index) => [
+    ".github/workflows/merge-gate.yml",
+    name,
+    "ubuntu-24.04-arm",
+    `just base="$BASE" check-gate app-linux ${index + 1}/${APP_LINUX_JOBS.length}`,
+  ]),
+  ...HOOKS_LINUX_JOBS.map((name, index) => [
+    ".github/workflows/merge-gate.yml",
+    name,
+    index === 0 ? "ubuntu-24.04-arm" : "ubuntu-24.04",
+    `just base="$BASE" check-gate hooks-linux-${index + 1}`,
+  ]),
   [
     ".github/workflows/nightly.yml",
     "linux",

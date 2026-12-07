@@ -7,10 +7,19 @@ import {
   parseAllowlist,
   patternMatches,
 } from "../../../.claude/hooks/lib/allowlist.mjs";
-import { MODE, writeFindings } from "../../../.claude/hooks/lib/paths.mjs";
+import {
+  MODE,
+  realTarget,
+  writeFindings,
+} from "../../../.claude/hooks/lib/paths.mjs";
 import { loadProject } from "../../../.claude/hooks/lib/project.mjs";
 import { ROLE } from "../../../.claude/hooks/lib/roles.mjs";
-import { readJson, realAllowlist, repoRoot } from "./fixture.mjs";
+import {
+  createFixture,
+  readJson,
+  realAllowlist,
+  repoRoot,
+} from "./fixture.mjs";
 
 test("allowlist lines are narrow: whole segments, `**` only at the end, `!` excludes", () => {
   [
@@ -171,4 +180,36 @@ test("harness 7.1 protected files are outside the allowlist", () => {
     "package.json",
     ".gitignore",
   ].forEach((path) => assert.ok(!isWritable(realAllowlist, path), path));
+});
+
+test("realTarget resolves case-folded existing segments even on case-sensitive filesystems", () => {
+  const fixture = createFixture();
+  const caseSensitiveExists = (candidate) =>
+    candidate === fixture.root ||
+    (candidate.startsWith(`${fixture.root}/`) &&
+      !candidate.slice(fixture.root.length + 1).includes("GIT") &&
+      !candidate.slice(fixture.root.length + 1).includes("JUSTFILE") &&
+      !candidate.slice(fixture.root.length + 1).includes("LINK"));
+  assert.equal(
+    realTarget(`${fixture.root}/.GIT/hooks/x`, caseSensitiveExists),
+    `${fixture.root}/.git/hooks/x`,
+  );
+  assert.equal(
+    realTarget(`${fixture.root}/JUSTFILE`, caseSensitiveExists),
+    `${fixture.root}/justfile`,
+  );
+  assert.equal(
+    realTarget(
+      `${fixture.root}/crates/domain/src/LINK.RS`,
+      caseSensitiveExists,
+    ),
+    `${fixture.root}/justfile`,
+  );
+  assert.equal(
+    realTarget(
+      `${fixture.root}/apps/desktop/src/zz/JUSTFILE`,
+      caseSensitiveExists,
+    ),
+    `${fixture.root}/apps/desktop/src/zz/JUSTFILE`,
+  );
 });

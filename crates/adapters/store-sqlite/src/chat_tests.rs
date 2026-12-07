@@ -118,7 +118,7 @@ fn assistant_entry(sequence: u64, status: ChatTurnStatus) -> StoredChatEntry {
                     ChatSource::new(ChatSourceKind::Tool, text("get_portfolio"), None),
                 ],
                 cards: vec![ChatCard::new(
-                    ChatCardKind::Proposal,
+                    ChatCardKind::Holding,
                     ChatCardId::try_new("card-1").expect("card"),
                 )],
             },

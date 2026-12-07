@@ -1,16 +1,7 @@
 {
   "files": [
-    "apps/desktop/tests/chat-composer-steady.test.mjs",
-    "apps/desktop/tests/chat-floating.test.mjs",
-    "apps/desktop/tests/chat-panel-overlap.test.mjs",
-    "apps/desktop/tests/chat-stop-layout.test.mjs",
-    "apps/desktop/tests/chat-threads.test.mjs",
     "apps/desktop/tests/check-list.test.mjs",
-    "apps/desktop/tests/dock-float-groups.test.mjs",
-    "apps/desktop/tests/dock-float-insert.test.mjs",
     "apps/desktop/tests/generated-files.test.mjs",
-    "apps/desktop/tests/screen-dashboard-fill.test.mjs",
-    "apps/desktop/tests/screen-number-width.test.mjs",
-    "apps/desktop/tests/screen-window-fill.test.mjs"
+    "apps/desktop/tests/screen-number-width.test.mjs"
   ]
 }

@@ -3,12 +3,10 @@ import {
   chatIdSchema,
   parseEntityId,
   freeTextSchema,
-  parseMoney,
-  parsePercentDisplay,
+  parseChartDecimal,
   parseQuantity,
   parseTimestamp,
-  type Money,
-  type PercentDisplay,
+  type ChartDecimal,
   type Quantity,
   type Result,
   type Timestamp,
@@ -21,6 +19,28 @@ import type {
   PortfolioView,
 } from "./screen-sources";
 import { settleWithSchema, type IpcFailure, type WireOutcome } from "./schema";
+import {
+  krwInput,
+  krwSignedSchema,
+  moneySchema,
+  readMoney,
+  signedSchema,
+} from "./portfolio-wire";
+
+const percentSchema = signedSchema.shape.rate;
+
+const withoutCostSchema = z
+  .string()
+  .regex(/^[1-9]\d*$/u)
+  .transform((raw, context): ChartDecimal => {
+    const parsed = parseChartDecimal(raw);
+    if (parsed.kind === "ok") return parsed.value;
+    context.addIssue({ code: "custom", message: "count" });
+    return z.NEVER;
+  })
+  .nullish()
+  .transform((value) => value ?? undefined);
+import { optionalUnrealized } from "./unrealized-schema";
 
 const timestampSchema = z.unknown().transform((value, context): Timestamp => {
   const parsed = parseTimestamp(value);
@@ -29,21 +49,6 @@ const timestampSchema = z.unknown().transform((value, context): Timestamp => {
   return z.NEVER;
 });
 
-const moneyInput = z.strictObject({
-  amount: z.string(),
-  currency: z.enum(["KRW", "USD"]),
-});
-const readMoney = (
-  raw: Readonly<z.output<typeof moneyInput>>,
-  context: Readonly<z.RefinementCtx>,
-): Money => {
-  const parsed = parseMoney(raw.amount, raw.currency);
-  if (parsed.kind === "ok") return parsed.value;
-  context.addIssue({ code: "custom", message: "money" });
-  return z.NEVER;
-};
-const moneySchema = moneyInput.transform(readMoney);
-const krwInput = moneyInput.extend({ currency: z.literal("KRW") });
 const usdConversionSchema = z
   .strictObject({
     krw_per_usd: krwInput
@@ -53,31 +58,22 @@ const usdConversionSchema = z
       .transform(readMoney),
     holdings_krw: krwInput.transform(readMoney),
     buying_power_krw: krwInput.transform(readMoney),
+    profit_krw: krwSignedSchema
+      .nullish()
+      .transform((value) => value ?? undefined),
   })
   .transform((raw): NonNullable<PortfolioView["usdConversion"]> => ({
     krwPerUsd: raw.krw_per_usd,
     holdingsKrw: raw.holdings_krw,
     buyingPowerKrw: raw.buying_power_krw,
+    profitKrw: raw.profit_krw,
   }));
-
-const percentSchema = z.string().transform((raw, context): PercentDisplay => {
-  const parsed = parsePercentDisplay(raw);
-  if (parsed.kind === "ok") return parsed.value;
-  context.addIssue({ code: "custom", message: "percent" });
-  return z.NEVER;
-});
 
 const quantitySchema = z.string().transform((raw, context): Quantity => {
   const parsed = parseQuantity(raw);
   if (parsed.kind === "ok") return parsed.value;
   context.addIssue({ code: "custom", message: "quantity" });
   return z.NEVER;
-});
-
-const signedSchema = z.strictObject({
-  amount: moneySchema,
-  rate: percentSchema,
-  direction: z.enum(["up", "down", "flat"]),
 });
 
 const holdingSchema = z
@@ -112,11 +108,13 @@ const currencySchema = z
     currency: z.enum(["KRW", "USD"]),
     holdings: moneySchema,
     buying_power: z.union([moneySchema, z.null()]),
+    profit: optionalUnrealized,
   })
   .transform((raw): CurrencyValue => ({
     currency: raw.currency,
     holdings: raw.holdings,
     buyingPower: raw.buying_power ?? undefined,
+    profit: raw.profit,
   }));
 
 const portfolioSchema = z
@@ -131,6 +129,8 @@ const portfolioSchema = z
     currencies: z.array(currencySchema),
     holdings: z.array(holdingSchema),
     today: z.union([signedSchema, z.null()]),
+    unrealized: optionalUnrealized,
+    holdings_without_cost: withoutCostSchema,
   })
   .refine(
     (raw) =>
@@ -150,6 +150,8 @@ const portfolioSchema = z
     currencies: raw.currencies,
     holdings: raw.holdings,
     today: raw.today ?? undefined,
+    unrealized: raw.unrealized,
+    holdingsWithoutCost: raw.holdings_without_cost,
   }));
 
 const weightLevelSchema = z.enum(["normal", "warning", "over-cap"]);

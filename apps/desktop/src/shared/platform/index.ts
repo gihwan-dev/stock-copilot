@@ -27,6 +27,13 @@ import { createRoot } from "react-dom/client";
 export { detach, useDockPersistence, applyDockAction } from "./detach";
 export { useCoreEvent, useNavigationEvent } from "./useCoreEvent";
 export {
+  showSignalCards,
+  useSignalCardRequests,
+  useSignalDockRequests,
+  useApprovalRequestMemory,
+  useSignalSpotlight,
+} from "./signal-guide";
+export {
   allowQuoteDrop,
   receiveQuoteDrop,
   showDockMenu,

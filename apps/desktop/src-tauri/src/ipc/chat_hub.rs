@@ -344,7 +344,8 @@ impl<P: PortTypes> ChatBackend for PortsChatBackend<P> {
                 self.chat_queue.as_ref(),
                 self.clock.as_ref(),
             )
-            .with_number_evidence(self.chat_ledger.as_ref());
+            .with_number_evidence(self.chat_ledger.as_ref())
+            .with_diagnostics(&crate::diagnostics_log::GlobalDiagnostics);
             let use_case =
                 SendWarmChatMessage::with_default_max_age(sender, self.warm_chat.as_ref());
             use_case.execute(request, &mut sink, stop.as_ref()).await

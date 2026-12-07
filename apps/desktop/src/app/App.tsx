@@ -11,6 +11,7 @@ import {
   getInstruments,
   removeWatchlist,
   getAllocation,
+  getImportantDisclosures,
   getHoldingStops,
   getBriefings,
   getPortfolio,
@@ -33,7 +34,11 @@ import {
   type SettingsClient,
 } from "../shared/ipc";
 import { text, type AppRoutePath } from "../shared/lib";
-import { useWidgetPreferences, useCoreEvent } from "../shared/platform";
+import {
+  useApprovalRequestMemory,
+  useCoreEvent,
+  useWidgetPreferences,
+} from "../shared/platform";
 import { createAppQueryClient } from "./query";
 import { AppRouter } from "./router";
 import { SettingsClients } from "./settings";
@@ -51,6 +56,7 @@ const coreScreenSources: ScreenSources = {
   briefings: getBriefings,
   portfolio: getPortfolio,
   allocation: getAllocation,
+  importantDisclosures: getImportantDisclosures,
   holdingStops: getHoldingStops,
   investorProfile,
   orderSettings,
@@ -74,6 +80,7 @@ const coreScreenSources: ScreenSources = {
 
 const CoreEventBridge = (): null => {
   useCoreEvent();
+  useApprovalRequestMemory();
   return null;
 };
 

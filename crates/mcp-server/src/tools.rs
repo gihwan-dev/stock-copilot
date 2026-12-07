@@ -13,7 +13,7 @@ use rmcp::model::{CallToolResult, JsonObject, Tool, ToolAnnotations};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::pagination::{CursorStore, MAX_TOOL_RESPONSE_CHARS};
+use crate::pagination::{CursorStore, ResponseBudget};
 use crate::token::RunAuthBinding;
 
 pub const MAX_TOOL_ERROR_CHARS: usize = 4_000_usize;
@@ -63,7 +63,7 @@ impl ToolErrorPayload {
         Self::non_retryable(
             ToolErrorCode::ResponseTooLarge,
             None,
-            "tool response exceeded 30000 character limit; narrow the query or limit",
+            "tool response exceeded the size limit; narrow the query or lower limit",
         )
     }
 
@@ -579,9 +579,15 @@ pub trait McpTool: Send + Sync {
     fn invoke<'a>(&'a self, invocation: ToolInvocation<'a>) -> ToolFuture<'a>;
 }
 
-#[derive(Default)]
 pub struct ToolRegistry {
     tools: BTreeMap<ToolName, (ToolSpec, Arc<dyn McpTool>)>,
+    budget: ResponseBudget,
+}
+
+impl Default for ToolRegistry {
+    fn default() -> Self {
+        Self::with_budget(ResponseBudget::Characters)
+    }
 }
 
 impl std::fmt::Debug for ToolRegistry {
@@ -589,6 +595,7 @@ impl std::fmt::Debug for ToolRegistry {
         let names: Vec<&str> = self.tools.keys().map(ToolName::as_str).collect();
         f.debug_struct("ToolRegistry")
             .field("tools", &names)
+            .field("budget", &self.budget)
             .finish()
     }
 }
@@ -597,6 +604,19 @@ impl ToolRegistry {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[must_use]
+    pub const fn with_budget(budget: ResponseBudget) -> Self {
+        Self {
+            tools: BTreeMap::new(),
+            budget,
+        }
+    }
+
+    #[must_use]
+    pub const fn budget(&self) -> ResponseBudget {
+        self.budget
     }
 
     pub fn register(&mut self, tool: Arc<dyn McpTool>) -> Result<(), ToolRegistryError> {
@@ -677,7 +697,10 @@ impl<L> Clone for ToolRuntime<L> {
     }
 }
 
-fn encode_tool_success(value: Value) -> Result<(CallToolResult, String), ToolErrorPayload> {
+fn encode_tool_success(
+    value: Value,
+    budget: ResponseBudget,
+) -> Result<(CallToolResult, String), ToolErrorPayload> {
     let text = serde_json::to_string(&value).map_err(|_error| {
         ToolErrorPayload::retryable(
             ToolErrorCode::InternalError,
@@ -685,7 +708,7 @@ fn encode_tool_success(value: Value) -> Result<(CallToolResult, String), ToolErr
             "failed to serialize tool response",
         )
     })?;
-    if text.chars().count() > MAX_TOOL_RESPONSE_CHARS {
+    if !budget.admits(&text) {
         return Err(ToolErrorPayload::response_too_large());
     }
     Ok((CallToolResult::structured(value), text))
@@ -774,7 +797,12 @@ async fn execute_registered_tool(
         return (result, ToolCallOutcome::Rejected, text, Ok(tool_name));
     }
     let invocation = ToolInvocation { run_id, arguments };
-    match tool.invoke(invocation).await.and_then(encode_tool_success) {
+    let budget = registry.budget();
+    match tool
+        .invoke(invocation)
+        .await
+        .and_then(|value| encode_tool_success(value, budget))
+    {
         Ok((result, text)) => (result, ToolCallOutcome::Succeeded, text, Ok(tool_name)),
         Err(err_payload) => {
             let (result, text) = err_payload.to_call_tool_result();
@@ -894,6 +922,14 @@ pub fn build_object_schema(properties: Map<String, Value>, required: &[&str]) ->
 
 #[must_use]
 pub fn make_cursor_store<C: Clock>(clock: Arc<C>) -> Arc<CursorStore<C>> {
+    make_budgeted_cursor_store(clock, ResponseBudget::Characters)
+}
+
+#[must_use]
+pub fn make_budgeted_cursor_store<C: Clock>(
+    clock: Arc<C>,
+    budget: ResponseBudget,
+) -> Arc<CursorStore<C>> {
     let store = match CursorStore::try_new(
         Arc::clone(&clock),
         crate::pagination::DEFAULT_CURSOR_TTL_SECS,
@@ -901,5 +937,8 @@ pub fn make_cursor_store<C: Clock>(clock: Arc<C>) -> Arc<CursorStore<C>> {
         Ok(created) => created,
         Err(_err) => CursorStore::with_default_ttl(clock),
     };
-    Arc::new(store)
+    Arc::new(store.with_budget(budget))
 }
+
+#[cfg(test)]
+mod budget_tests;

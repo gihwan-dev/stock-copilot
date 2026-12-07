@@ -29,6 +29,8 @@ import type {
   RiskEditorSources,
   RiskSaveOutcome,
 } from "./risk-editor";
+import type { ImportantDisclosuresView } from "./disclosure-views";
+import type { UnrealizedPnl } from "./portfolio-views";
 import type { RuleScorecardView } from "./rule-views";
 import type { IpcFailure } from "./schema";
 
@@ -70,33 +72,29 @@ export type CurrencyValue = {
   readonly currency: Currency;
   readonly holdings: Money;
   readonly buyingPower: Money | undefined;
+  readonly profit?: UnrealizedPnl | undefined;
 };
-
-type ExchangeRateNote = {
-  readonly kind: "mid-rate";
-  readonly at: Timestamp;
-};
-
-type DataConnection = "live" | "stored";
-
-type TotalCoverage = "complete" | "partial";
 
 export type PortfolioView = {
   readonly recordedAt: Timestamp;
-  readonly connection: DataConnection;
+  readonly connection: "live" | "stored";
   readonly totalApproximate: Money;
-  readonly totalCoverage?: TotalCoverage | undefined;
-  readonly exchangeRate: ExchangeRateNote | undefined;
+  readonly totalCoverage?: "complete" | "partial" | undefined;
+  readonly exchangeRate:
+    { readonly kind: "mid-rate"; readonly at: Timestamp } | undefined;
   readonly usdConversion?:
     | {
         readonly krwPerUsd: Money;
         readonly holdingsKrw: Money;
         readonly buyingPowerKrw: Money;
+        readonly profitKrw?: SignedAmount | undefined;
       }
     | undefined;
   readonly currencies: readonly CurrencyValue[];
   readonly holdings: readonly HoldingRow[];
   readonly today: SignedAmount | undefined;
+  readonly unrealized?: UnrealizedPnl | undefined;
+  readonly holdingsWithoutCost?: ChartDecimal | undefined;
 };
 
 export type AllocationRow = {
@@ -207,6 +205,7 @@ export type ScreenSources = EstimateSources &
   RiskEditorSources & {
     readonly portfolio: Load<PortfolioView>;
     readonly allocation: Load<AllocationView>;
+    readonly importantDisclosures: Load<ImportantDisclosuresView>;
     readonly holdingStops: Load<HoldingStopsView>;
     readonly transactions: Load<TransactionsView>;
     readonly selfCheck: Load<SelfCheckView>;
@@ -237,6 +236,7 @@ export const pendingScreenSources: ScreenSources = {
   saveOrderSettings: pending<RiskSaveOutcome>(),
   portfolio: pending<PortfolioView>(),
   allocation: pending<AllocationView>(),
+  importantDisclosures: pending<ImportantDisclosuresView>(),
   holdingStops: pending<HoldingStopsView>(),
   transactions: pending<TransactionsView>(),
   selfCheck: pending<SelfCheckView>(),

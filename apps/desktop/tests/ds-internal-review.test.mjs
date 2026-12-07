@@ -141,6 +141,7 @@ test("DS02 price inline style and DOM exceptions are exact protected file lists"
         "src/shared/platform/input.ts",
         "src/shared/platform/canvasTheme.ts",
         "src/shared/platform/quote.ts",
+        "src/shared/platform/signal-guide.ts",
         "src/shared/ipc/timer.ts",
         "src/shared/ds/testing/overflow.ts",
         "src/shared/ds/testing/overflow-geometry.ts",

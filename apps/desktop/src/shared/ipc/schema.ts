@@ -9,7 +9,11 @@ import {
 } from "../lib";
 import { parseInputTicker } from "./input-ticker";
 
-export { parseUiEvent, type CoreUiEvent } from "./event-schema";
+export {
+  parseApprovalRequest,
+  parseUiEvent,
+  type CoreUiEvent,
+} from "./event-schema";
 
 type Brand<N extends string> = Readonly<z.core.$brand<N>>;
 type AppVersionText = string & Brand<"AppVersionText">;

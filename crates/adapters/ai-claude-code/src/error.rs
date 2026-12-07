@@ -1,4 +1,7 @@
-use application::{InformationError, IsolationFailure, ResponseMismatch};
+use application::{
+    InformationError, IsolationFailure, ResponseMismatch, StreamFailure, StreamFailureKind,
+    StreamLineBytes,
+};
 use domain::UntrustedText;
 use std::fmt;
 
@@ -93,6 +96,45 @@ impl StreamDecodeError {
             Self::Validation(_) | Self::Order(_) => {
                 InformationError::InvalidResponse(ResponseMismatch::Validation)
             }
+        }
+    }
+
+    #[must_use]
+    pub fn failure(&self) -> StreamFailure {
+        match self {
+            Self::EmptyLine => StreamFailure::new(StreamFailureKind::EmptyLine),
+            Self::LineTooLong { byte_len } => StreamFailure::new(StreamFailureKind::LineTooLong)
+                .with_line_bytes(StreamLineBytes::new(*byte_len)),
+            Self::MalformedJson { .. } => StreamFailure::new(StreamFailureKind::MalformedJson),
+            Self::Schema(_) => StreamFailure::new(StreamFailureKind::UnexpectedShape),
+            Self::Validation(ValidationFailure::FieldTooLong) => {
+                StreamFailure::new(StreamFailureKind::FieldTooLong)
+            }
+            Self::Validation(_) => StreamFailure::new(StreamFailureKind::InvalidValue),
+            Self::Order(StreamOrderError::IsolationRegressed(_)) => {
+                StreamFailure::new(StreamFailureKind::IsolationRegressed)
+            }
+            Self::Order(_) => StreamFailure::new(StreamFailureKind::OutOfOrder),
+        }
+    }
+}
+
+#[must_use]
+pub(crate) const fn unreadable_stream_error(failure: StreamFailure) -> InformationError {
+    match failure.kind() {
+        StreamFailureKind::LineTooLong
+        | StreamFailureKind::MalformedJson
+        | StreamFailureKind::EmptyLine
+        | StreamFailureKind::UnexpectedShape => {
+            InformationError::InvalidResponse(ResponseMismatch::Schema)
+        }
+        StreamFailureKind::FieldTooLong
+        | StreamFailureKind::InvalidValue
+        | StreamFailureKind::OutOfOrder
+        | StreamFailureKind::IsolationRegressed
+        | StreamFailureKind::PreflightMismatch
+        | StreamFailureKind::MissingReply => {
+            InformationError::InvalidResponse(ResponseMismatch::Validation)
         }
     }
 }

@@ -9,6 +9,12 @@ pub enum ConsumptionStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProposalStanding {
+    Current,
+    NotCurrent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsumptionOutcome {
     Recorded,
     AlreadyConsumed,

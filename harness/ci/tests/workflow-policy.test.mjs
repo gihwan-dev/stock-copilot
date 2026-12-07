@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { GATE_PARTS, LINUX_TEST_JOBS } from "../split-jobs.mjs";
+import { LINUX_TEST_JOBS, LINUX_XTASK_JOBS } from "../split-jobs.mjs";
 import { installActionSpec, readTools } from "../tools.mjs";
 import {
   POLICY_FILE,
@@ -74,10 +74,16 @@ test("the repository workflows pass the policy", () => {
 test("the policy is an allowlist that pins the reviewed actions and grants issue writes only to the notify jobs", () => {
   assert.deepEqual(policy.permissions, { contents: "read" });
   const cacheReaders = [
-    ...["linux-static", ...LINUX_TEST_JOBS, "linux-coverage", "macos"].map(
-      (name) => `.github/workflows/ci.yml#${name}`,
+    ...[
+      "linux-static",
+      ...LINUX_TEST_JOBS,
+      ...LINUX_XTASK_JOBS,
+      "linux-coverage",
+      "macos",
+    ].map((name) => `.github/workflows/ci.yml#${name}`),
+    ...["merge-gate-static", "merge-gate-macos-rust"].map(
+      (name) => `.github/workflows/merge-gate.yml#${name}`,
     ),
-    ...GATE_PARTS.map((name) => `.github/workflows/merge-gate.yml#${name}`),
   ];
   assert.deepEqual(policy.jobPermissions, {
     ...Object.fromEntries(

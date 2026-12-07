@@ -1,6 +1,6 @@
 use crate::{
-    CollectedCount, MarketToolName, PortError, PortErrorKind, ReadEndpoint, ResponseMismatch,
-    UnavailableCause,
+    ChatFailureReason, CollectedCount, MarketToolName, PortError, PortErrorKind, ReadEndpoint,
+    ResponseMismatch, StreamFailure, UnavailableCause,
 };
 use domain::{DataSource, SyncOutcome, TimeSpan};
 
@@ -232,6 +232,15 @@ pub enum DiagnosticEvent {
     ToolRead(ToolReadDiagnosis),
     SettingsRewriteFailed(crate::SystemFailure),
     WakeTriggerFailed(crate::SystemFailure),
+    WakeArrivalsDropped(CollectedCount),
+    ChatTurnFailed(ChatFailureDiagnosis),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatFailureDiagnosis {
+    pub reason: ChatFailureReason,
+    pub stream: Option<StreamFailure>,
+    pub last_tool: Option<DiagnosticText>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

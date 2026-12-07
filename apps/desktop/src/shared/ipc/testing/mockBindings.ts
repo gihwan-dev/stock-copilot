@@ -76,6 +76,10 @@ export const commands = {
     typedError<UiAllocationView_Serialize, IpcError>(
       __TAURI_INVOKE("get_allocation", { request }),
     ),
+  getImportantDisclosures: () =>
+    typedError<UiImportantDisclosures, IpcError>(
+      __TAURI_INVOKE("get_important_disclosures"),
+    ),
   simulateTrades: (request: SimulateTradesRequest_Deserialize) =>
     typedError<UiTradeSimulation_Serialize, IpcError>(
       __TAURI_INVOKE("simulate_trades", { request }),
@@ -346,8 +350,7 @@ export type ChatCardDto = {
   id: string;
 };
 
-export type ChatCardKindDto =
-  "Signal" | "Proposal" | "Holding" | "Quote" | "Briefing" | "Disclosure";
+export type ChatCardKindDto = "Holding" | "Quote" | "Briefing" | "Disclosure";
 
 export type ChatChunkDto = ChatChunkDto_Serialize | ChatChunkDto_Deserialize;
 
@@ -1247,6 +1250,7 @@ export type StoredChatEntryDto_Deserialize = {
   cards: ChatCardDto[];
   sources: ChatSourceDto_Deserialize[];
   quotes?: ChatQuoteDto[];
+  failure_reason?: ChatFailureReasonDto | null;
 };
 
 export type StoredChatEntryDto_Serialize = {
@@ -1259,6 +1263,7 @@ export type StoredChatEntryDto_Serialize = {
   cards: ChatCardDto[];
   sources: ChatSourceDto_Serialize[];
   quotes?: ChatQuoteDto[];
+  failure_reason?: ChatFailureReasonDto;
 };
 
 export type StoredChatEntryRoleDto = "User" | "Assistant";
@@ -1624,12 +1629,14 @@ export type UiCurrencyValue_Deserialize = {
   currency: UiCurrency;
   holdings: UiMoney;
   buying_power?: UiMoney | null;
+  profit: UiUnrealized_Deserialize;
 };
 
 export type UiCurrencyValue_Serialize = {
   currency: UiCurrency;
   holdings: UiMoney;
   buying_power: UiMoney | null;
+  profit: UiUnrealized_Serialize;
 };
 
 export type UiDailyChange = {
@@ -1711,6 +1718,8 @@ export type UiDisclosureKey = {
   source: UiDisclosureSource;
   receipt_no: string;
 };
+
+export type UiDisclosureLevel = "urgent" | "high";
 
 export type UiDisclosureRoutes = {
   dart: UiRouteState;
@@ -2678,6 +2687,19 @@ export type UiImportanceReason =
   | "notable-contribution"
   | "routine";
 
+export type UiImportantDisclosure = {
+  url: string;
+  symbol: string;
+  name: string;
+  title: string;
+  level: UiDisclosureLevel;
+  recorded_at: string;
+};
+
+export type UiImportantDisclosures = {
+  cards: UiImportantDisclosure[];
+};
+
 export type UiInformationSource =
   | "Web"
   | ({ News: UiNewsSource } & { Disclosure?: never })
@@ -3074,10 +3096,12 @@ export type UiPortfolioView_Deserialize = {
   total: UiMoney;
   total_coverage: UiTotalCoverage;
   exchange_rate_at?: string | null;
-  usd_conversion?: UiUsdConversion | null;
+  usd_conversion?: UiUsdConversion_Deserialize | null;
   currencies: UiCurrencyValue_Deserialize[];
   holdings: UiHolding[];
   today?: UiSignedAmount | null;
+  unrealized: UiUnrealized_Deserialize;
+  holdings_without_cost?: string | null;
 };
 
 export type UiPortfolioView_Serialize = {
@@ -3085,10 +3109,12 @@ export type UiPortfolioView_Serialize = {
   total: UiMoney;
   total_coverage: UiTotalCoverage;
   exchange_rate_at: string | null;
-  usd_conversion: UiUsdConversion | null;
+  usd_conversion: UiUsdConversion_Serialize | null;
   currencies: UiCurrencyValue_Serialize[];
   holdings: UiHolding[];
   today: UiSignedAmount | null;
+  unrealized: UiUnrealized_Serialize;
+  holdings_without_cost: string | null;
 };
 
 export type UiPrincipleCheck = {
@@ -3894,6 +3920,27 @@ export type UiTransactionsView_Serialize = {
   rows: UiTransactionRow_Serialize[];
 };
 
+export type UiUnrealized = UiUnrealized_Serialize | UiUnrealized_Deserialize;
+
+export type UiUnrealizedBasis = "exact" | "approximate";
+
+export type UiUnrealizedState =
+  "ready" | "missing-fx" | "missing-price" | "not-computable" | "empty";
+
+export type UiUnrealized_Deserialize = {
+  state: UiUnrealizedState;
+  profit?: UiSignedAmount | null;
+  purchase?: UiMoney | null;
+  basis?: UiUnrealizedBasis | null;
+};
+
+export type UiUnrealized_Serialize = {
+  state: UiUnrealizedState;
+  profit: UiSignedAmount | null;
+  purchase: UiMoney | null;
+  basis: UiUnrealizedBasis | null;
+};
+
 export type UiUpdateFailure = "check" | "download" | "install";
 
 export type UiUpdateState =
@@ -3918,10 +3965,21 @@ export type UiUpdateState =
       };
     } & { downloading?: never; ready?: never });
 
-export type UiUsdConversion = {
+export type UiUsdConversion =
+  UiUsdConversion_Serialize | UiUsdConversion_Deserialize;
+
+export type UiUsdConversion_Deserialize = {
   krw_per_usd: UiMoney;
   holdings_krw: UiMoney;
   buying_power_krw: UiMoney;
+  profit_krw?: UiSignedAmount | null;
+};
+
+export type UiUsdConversion_Serialize = {
+  krw_per_usd: UiMoney;
+  holdings_krw: UiMoney;
+  buying_power_krw: UiMoney;
+  profit_krw: UiSignedAmount | null;
 };
 
 export type UiValuationFx = {
@@ -4122,6 +4180,8 @@ export type MockCommandHandlers = {
   getAllocation: (args: {
     request: GetPortfolioRequest;
   }) => UiAllocationView_Serialize | Promise<UiAllocationView_Serialize>;
+  getImportantDisclosures: () =>
+    UiImportantDisclosures | Promise<UiImportantDisclosures>;
   simulateTrades: (args: {
     request: SimulateTradesRequest_Deserialize;
   }) => UiTradeSimulation_Serialize | Promise<UiTradeSimulation_Serialize>;
@@ -4404,6 +4464,12 @@ export function mockCommands(
           return mockCommandHandler(
             mockHandlers.getAllocation,
             "get_allocation",
+            args,
+          );
+        case "get_important_disclosures":
+          return mockCommandHandler(
+            mockHandlers.getImportantDisclosures,
+            "get_important_disclosures",
             args,
           );
         case "simulate_trades":

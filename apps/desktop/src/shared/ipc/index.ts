@@ -124,8 +124,8 @@ export type {
   ChatChangeTopic,
   ChatToolStatus,
   ChatToolTopic,
-  ChatTurnStatus,
 } from "./chat-types";
+export type { ChatTurnSettled, ChatTurnStatus } from "./chat-types";
 export { chatChangeTopics } from "./chat-types";
 export {
   parseAlias,
@@ -156,20 +156,18 @@ export type {
   ScheduledJobs,
 } from "./ai-schema";
 export { aiEfforts, aiModels, budgetPercents } from "./ai-schema";
-export type {
-  AliasRow,
-  DailyMovePercent,
-  IntervalMinutes,
-  KeyCheck,
-  KeyCheckResult,
-  NewsPerHour,
-  NewsSettings,
-  OptionalKey,
-  RouteState,
-  SourceSetting,
-  WakeCriteria,
-} from "./news-schema";
 export {
+  type AliasRow,
+  type DailyMovePercent,
+  type IntervalMinutes,
+  type KeyCheck,
+  type KeyCheckResult,
+  type NewsPerHour,
+  type NewsSettings,
+  type OptionalKey,
+  type RouteState,
+  type SourceSetting,
+  type WakeCriteria,
   dailyMovePercents,
   intervalMinutes,
   newsPerHourCounts,
@@ -217,6 +215,8 @@ export { estimateRefreshMs } from "./estimate-runs";
 export { manualRunAction, manualRunPhase, runRequestState } from "./manual-run";
 export type { ManualRunPhase, RunRequestState } from "./manual-run";
 export { getScorecard } from "./scorecard-call";
+export { getImportantDisclosures } from "./disclosures-call";
+export type { ImportantDisclosureLine } from "./disclosure-views";
 export { getTransactions } from "./transactions-call";
 export { getThesis } from "./thesis-call";
 export { getSignals, requestOrderApproval, skipSignal } from "./signals-call";
