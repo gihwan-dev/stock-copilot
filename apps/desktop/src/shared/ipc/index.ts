@@ -1,7 +1,7 @@
 export { chatSessions, createChatSession } from "./chat-sessions";
 export type { IpcFailure } from "./call";
 export { coreUpdateClient, type UpdateClient } from "./update-client";
-export { getAllocation, getPortfolio } from "./portfolio-call";
+export { getAllocation, getHoldingStops, getPortfolio } from "./portfolio-call";
 export type { UpdateState, UpdateStatus } from "./update-schema";
 export {
   appVersion,
@@ -41,6 +41,7 @@ export type {
   ToggleState,
 } from "./settings-schema";
 export { pendingScreenSources } from "./screen-sources";
+export type { HoldingStopReading, HoldingStopsView } from "./screen-sources";
 export type {
   AiUsageRow,
   AllocationRow,
@@ -104,6 +105,7 @@ export type {
   ThesisView,
   WatchlistChange,
 } from "./estimate-views";
+export type { SignalSizingGap, SignalWeightGap } from "./signal-sizing-views";
 export type { ChatListener } from "./call";
 export type {
   ChatCardKind,

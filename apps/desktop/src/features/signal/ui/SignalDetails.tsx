@@ -7,7 +7,6 @@ import {
   Money,
   Percent,
   Probability,
-  Quantity,
   Stack,
   Text,
 } from "../../../shared/ds";
@@ -16,9 +15,9 @@ import type {
   SignalSource,
   SignalSourceKind,
 } from "../../../shared/ipc";
-import type { UiText } from "../../../shared/lib";
 import { signalText, type SignalMessageKey } from "../messages";
 import { countedSources, sourceNotice } from "../model/signals";
+import { Fact, SizingFacts, SizingSummary } from "./SignalSizing";
 
 const sourceKeys = {
   web: "sourceWeb",
@@ -44,44 +43,6 @@ const conditionKeys = {
   squeeze_breakout: "conditionSqueezeBreakout",
   no_risk_disclosure: "conditionNoRiskDisclosure",
 } as const satisfies Record<BuyConditionKind, SignalMessageKey>;
-
-const Fact = (props: {
-  readonly label: UiText;
-  readonly children: ReactElement;
-}): ReactElement => (
-  <Inline gap="space-2" align="center" wrap="wrap">
-    <Text variant="caption" tone="ink-muted">
-      {props.label}
-    </Text>
-    {props.children}
-  </Inline>
-);
-
-const Sizing = (props: {
-  readonly sizing: SignalCardView["sizing"];
-}): ReactElement => {
-  switch (props.sizing.kind) {
-    case "pending":
-      return (
-        <Text variant="body-sm" tone="ink-muted">
-          {signalText("sizingPending", "ko")}
-        </Text>
-      );
-    case "zero":
-      return <DataText value={props.sizing.reason} variant="body-sm" />;
-    case "sized":
-      return (
-        <Inline gap="space-3" align="center" wrap="wrap">
-          <Fact label={signalText("quantity", "ko")}>
-            <Quantity value={props.sizing.quantity} />
-          </Fact>
-          <Fact label={signalText("amount", "ko")}>
-            <Money value={props.sizing.amount} />
-          </Fact>
-        </Inline>
-      );
-  }
-};
 
 const ProbabilityFacts = (props: {
   readonly card: SignalCardView;
@@ -130,7 +91,7 @@ export const KeyFacts = (props: {
   readonly card: SignalCardView;
 }): ReactElement => (
   <Stack gap="space-2">
-    <Sizing sizing={props.card.sizing} />
+    <SizingSummary sizing={props.card.sizing} />
     <BasisFacts
       card={props.card}
       basis={props.card.basis ?? { kind: "probability" }}
@@ -150,18 +111,7 @@ export const Facts = (props: {
           <Money value={props.card.price} />
         )}
       </Fact>
-      {props.card.sizing.kind !== "sized" ? (
-        <Stack gap="space-1">{[]}</Stack>
-      ) : (
-        <Stack gap="space-1">
-          <Fact label={signalText("costs", "ko")}>
-            <Money value={props.card.sizing.costs} />
-          </Fact>
-          <Fact label={signalText("weightAfter", "ko")}>
-            <Percent value={props.card.sizing.weightAfter} />
-          </Fact>
-        </Stack>
-      )}
+      <SizingFacts sizing={props.card.sizing} />
       <Fact label={signalText("aiProbability", "ko")}>
         <Probability value={props.card.aiProbability} />
       </Fact>

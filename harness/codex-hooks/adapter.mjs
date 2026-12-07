@@ -3,6 +3,7 @@ import { isAbsolute, resolve, basename } from "node:path";
 import { decideBash } from "../../.claude/hooks/lib/bash-guard.mjs";
 import { editFindings } from "../../.claude/hooks/lib/edit-guard.mjs";
 import { locate } from "../../.claude/hooks/lib/paths.mjs";
+import { withProject, worktreesFor } from "../../.claude/hooks/lib/project.mjs";
 import { parseScript } from "../../.claude/hooks/lib/shell.mjs";
 import { decide, preToolUseOutput } from "../../.claude/hooks/lib/verdict.mjs";
 
@@ -71,7 +72,7 @@ export const patchPaths = (patch) => {
 export const actorInput = (input, project, sessionCwd = process.cwd()) => {
   const located = locate(
     resolve(sessionCwd, ".codex-role-probe"),
-    project.worktrees,
+    worktreesFor(project),
   );
   if (located.root === undefined || located.problem !== undefined)
     throw new Error("등록된 세션 작업 사본이 아니다");
@@ -192,7 +193,7 @@ export const codexPreTool = (input, project, sessionCwd = process.cwd()) => {
   try {
     const { root, actor } = actorInput(input, project, sessionCwd);
     const cwd = toolDirectory(input, root, sessionCwd);
-    const scoped = { ...project, ownedWorktree: root };
+    const scoped = withProject(project, { ownedWorktree: root });
     if (
       ["Bash", "exec_command", "shell_command", "shell"].includes(
         input.tool_name,
