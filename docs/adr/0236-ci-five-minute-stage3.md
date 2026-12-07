@@ -3,7 +3,7 @@
 - 상태: 제안
 - 날짜: 2026-12-07
 - 결정한 사람: 사용자(주인 목표 "PR CI·병합 검사 모두 벽시계 5분 이내"), 조정자 지시(3차 PR 범위: `merge-gate-static` 분리·`merge-gate-macos-rust` 캐시 미스 해소·`master` 푸시 macOS 러너 적체 방지)
-- 관련 작업: `gihwan-dev/ci-5m-stage3`, `gihwan-dev/ci-5m-stage4`, ADR 0232(1차 단축), ADR 0233(2차 단축), ADR 0214(빌드 캐시 보안), ADR 0208(필수 검사 이름), ADR 0164·0205(`test-diff` 승인 묶음), ADR 0156·0165(macOS 슬롯 직렬화)
+- 관련 작업: `gihwan-dev/ci-5m-stage3`, `gihwan-dev/ci-5m-stage4`, `gihwan-dev/ci-scope-no-macos`, `gihwan-dev/ci-5m-stage5`, ADR 0232(1차 단축), ADR 0233(2차 단축), ADR 0214(빌드 캐시 보안), ADR 0208(필수 검사 이름), ADR 0164·0205(`test-diff` 승인 묶음), ADR 0156·0165(macOS 슬롯 직렬화)
 - 대체하는 서술: ADR 0233의 `merge-gate-static` 내부 `gate-test-diff-linux` 직렬 실행과 `linux-test` 캐시 복원, `gate-macos-rust`의 비정렬 5/6개 패키지 피처 집합, ADR 0156·0233의 `ci.yml` 최상위 `master` 비취소(`cancel-in-progress: "${{ github.ref != 'refs/heads/master' }}"`) 및 `ci.yml` `macos`의 승인 전용 `master` 커밋 50분 재실행 서술
 - 반영한 문서: `.github/workflows/merge-gate.yml`, `.github/workflows/ci.yml`, `justfile`, `harness/check-list/justfile.json`, `harness/check-list/list.mjs`, `harness/ci/split-jobs.mjs`, `harness/ci/merge-gate-verdict.mjs`, `harness/ci/remote-check.mjs`, `harness/ci/linux/exclusions.mjs`, `harness/ci/slow-tests.mjs`, `harness/ci/slow-tests.json`, `harness/ci/approval-scope.mjs`, `crates/xtask/src/test_diff.rs`, `crates/xtask/src/test_diff/platform_split_tests.rs`, `harness/ci/workflow-policy/check.mjs`·`policy.json`, `harness/ci/tests/fast-gate-split.test.mjs`·`slow-tests.test.mjs`·`ruleset-merge-gate.test.mjs`·`pr-node-checks.test.mjs`·`clean-workflows.test.mjs`·`workflow-policy.test.mjs`·`h52-ci-contract.test.mjs`·`h59-capacity.test.mjs`·`h52-remote-check.test.mjs`·`h52-review3.test.mjs`·`h63-diff-mutants.test.mjs`, `docs/adr/0021-codex-compatible-harness.md`(known-gaps 건수)
 
@@ -52,6 +52,16 @@ PR #60 병합 검증 `TRAIN-11`(`run 47880526076`) 실측에서 Linux `merge-gat
   2. `harness/ci/merge-gate-verdict.mjs`의 닫힌 집계 `partProblems`는 `merge-gate.yml#merge-gate`에서 `merge-gate-scope`가 `result === "success"`, `outputs.checked === "yes"`, `outputs.heavy === "no"`로 성공하고 나머지 실행된 8개 Ubuntu 작업도 모두 `heavy === "no"`로 일치하며 `merge-gate-macos`가 빈 출력의 `result === "skipped"`일 때만 예외를 허용한다. 일반 병합(`heavy != 'no'`), `merge-gate-scope` 실패·취소·누락, 범위 불일치, 비허용 작업의 `skipped`는 모두 즉시 실패(fail-closed)한다.
   3. `harness/ci/workflow-policy/policy.json`은 `needs.merge-gate-scope.outputs.heavy != 'no'`를 전역 `conditions`가 아닌 `jobConditions[".github/workflows/merge-gate.yml#merge-gate-macos"]`에만 한정하고, `workflow-policy/check.mjs`는 `job.if`가 참조하는 `needs.<작업>.`이 `job.needs`에 선언돼 있는지 검증한다. `merge-gate` 집계와 `harness/ci/remote-check.mjs` 모두 `merge-gate-scope`를 필수 포함(`GATE_NEEDS`)한다.
 - **효과**: `merge/approve-*` 승인 전용 커밋의 `merge-gate`가 `macos-15` 러너를 전혀 소비하지 않고 `~25s` 내에 종료된다.
+
+## 5차 단축 보완 (`TRAIN-13` 실측 기반)
+
+`TRAIN-13`(`run 47923582252`) 실측에서 Linux `merge-gate-*` 9개 작업은 모두 `14s~204s`(최대 3분 24초 <= 300s)로 통과했고, `merge-gate-macos`는 구 캐시(`v0.5.28` `31bc6584`, `macosUnifiedPackages` 반영 전) 복원 기준으로 `522s`(`843s` → `724s` → `522s`)까지 내려왔다. `master` 신규 캐시 저장 후 컴파일 감소분(`~155s`)을 반영한 웜 캐시 환산 시간은 약 `365s`이며, 목표 `300s` 달성을 위해 약 `65s` 추가 단축이 필요했다.
+
+- **병목 실측**: 4차 보완으로 `nextest --macos-only`가 `136.5s` → `76.8s`로 줄었으나, `store-sqlite::instrument_mapping_*`의 다중 SQLCipher DB 오픈·재오픈을 반복하는 차분·2연결 경합·원장/스키마/이벤트 변조 상위 9개 테스트가 CPU 시간 합계 `60.73s`를 차지했다(`domain_memory_and_sqlite_match_across_state_machine_differential_sequences` `24.56s`, `sqlite_store_passes_shared_concurrency_contracts_across_two_connections` `7.41s`, `validate_ledger_accepts_valid_unindexed_rows_and_rejects_duplicate_overlap_or_shared_id` `6.33s`, `open_rejects_tampered_mapping_schema_objects` `4.38s`, `open_and_history_reads_reject_extra_action_and_next_columns_on_events` `4.36s`, `open_and_history_reads_reject_cross_kind_action_columns_and_plus_share_count` `4.17s`, `open_and_history_reads_reject_tampered_event_overflow_date_disclosure_note_and_time` `3.23s`, `sqlite_store_passes_all_seven_two_connection_correction_races_and_reopen` `3.20s`, `open_rejects_tampered_0009_schema_objects` `3.09s`).
+- **조치**:
+  1. `harness/ci/slow-tests.json`에 `crates/xtask/`를 제외한 전역 Cargo 설정 묶음 `@cargo`(`.cargo/`·`.config/nextest.toml`·`Cargo.lock`·`Cargo.toml`·`rust-toolchain.toml`)를 추가하고, 위 9개 `store-sqlite::instrument_mapping_*` 무거운 테스트를 등록했다. `@cargo`·`crates/domain/`·`crates/application/`·`crates/adapters/store-sqlite/`(차분 테스트는 `crates/testkit/` 포함, 메모리 저장소·공유 계약·데이터셋 의존 6건은 `crates/testkit-ports/` 포함)가 바뀔 때는 게이트에서 즉시 실행되고, 무관한 `apps/desktop/`·`crates/scheduler/`·기타 어댑터·`crates/xtask/` PR에서는 건너뛰며 `nightly.yml` `just slow-tests`가 매일 전량 실행한다.
+  2. 나머지 375개 빠른 `store-sqlite` 테스트(SQLCipher 암호화·기본 원장·마이그레이션·단건 계약)와 `macosUnifiedPackages` 7개 `-p` 피처 그래프는 100% 그대로 유지해 링크·기본 동작 상시 검증과 캐시 일치를 보존한다.
+  3. `harness/ci/tests/slow-tests.test.mjs`와 `harness/ci/tests/fast-gate-split.test.mjs`에 신규 9건(총 11건 `store-sqlite` 항목)의 트리거·미트리거·범위 분리 계약 단언을 추가했다.
 
 ## 알려진 빈틈
 

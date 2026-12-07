@@ -24,6 +24,13 @@
       "Cargo.toml",
       "crates/xtask/",
       "rust-toolchain.toml"
+    ],
+    "cargo": [
+      ".cargo/",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
     ]
   },
   "node": [
@@ -233,11 +240,7 @@
       "binary": "store-sqlite",
       "name": "proposal_boundary_tests::proposal_repository_never_accepts_or_returns_validated_proposals",
       "triggers": [
-        ".cargo/",
-        ".config/nextest.toml",
-        "Cargo.lock",
-        "Cargo.toml",
-        "rust-toolchain.toml",
+        "@cargo",
         "crates/domain/",
         "crates/application/",
         "crates/testkit/",
@@ -251,17 +254,119 @@
       "binary": "store-sqlite",
       "name": "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
       "triggers": [
-        ".cargo/",
-        ".config/nextest.toml",
-        "Cargo.lock",
-        "Cargo.toml",
-        "rust-toolchain.toml",
+        "@cargo",
         "crates/domain/",
         "crates/application/",
         "crates/testkit/",
         "crates/adapters/store-sqlite/"
       ],
       "reason": "임시 대상 폴더에서 store-sqlite·SQLCipher를 처음부터 2회 cargo check 해 신호 저장소 경계 컴파일 거부를 검증한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "instrument_mapping_correction_tests::domain_memory_and_sqlite_match_across_state_machine_differential_sequences",
+      "triggers": [
+        "@cargo",
+        "crates/domain/",
+        "crates/application/",
+        "crates/testkit/",
+        "crates/testkit-ports/",
+        "crates/adapters/store-sqlite/"
+      ],
+      "reason": "최대 48개 상태 머신 차분 시퀀스마다 SQLCipher DB를 열고 재오픈하며 메모리 저장소와 전 연산 결과를 대조한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "instrument_mapping_contract_tests::sqlite_store_passes_shared_concurrency_contracts_across_two_connections",
+      "triggers": [
+        "@cargo",
+        "crates/domain/",
+        "crates/application/",
+        "crates/testkit-ports/",
+        "crates/adapters/store-sqlite/"
+      ],
+      "reason": "종목 매핑 동시성 계약 5종을 4회 반복해 20개 독립 SQLCipher DB의 2연결 경합을 검증한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "instrument_mapping_tests::validate_ledger_accepts_valid_unindexed_rows_and_rejects_duplicate_overlap_or_shared_id",
+      "triggers": [
+        "@cargo",
+        "crates/domain/",
+        "crates/application/",
+        "crates/adapters/store-sqlite/"
+      ],
+      "reason": "정상 1건과 13종 손상 원장 세트를 독립 SQLCipher DB로 생성·재오픈하며 무결성 거부를 반복 검증한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "instrument_mapping_tests::open_rejects_tampered_mapping_schema_objects",
+      "triggers": [
+        "@cargo",
+        "crates/domain/",
+        "crates/application/",
+        "crates/adapters/store-sqlite/"
+      ],
+      "reason": "15종 종목 매핑 스키마·인덱스·트리거 변조 사례마다 SQLCipher DB를 열고 재오픈하며 거부를 검증한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "instrument_mapping_history_tests::open_and_history_reads_reject_extra_action_and_next_columns_on_events",
+      "triggers": [
+        "@cargo",
+        "crates/domain/",
+        "crates/application/",
+        "crates/testkit-ports/",
+        "crates/adapters/store-sqlite/"
+      ],
+      "reason": "8종 이벤트 잉여 컬럼 변조 사례마다 SQLCipher DB를 시드·재오픈하며 이력 읽기·열기 거부를 검증한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "instrument_mapping_history_tests::open_and_history_reads_reject_cross_kind_action_columns_and_plus_share_count",
+      "triggers": [
+        "@cargo",
+        "crates/domain/",
+        "crates/application/",
+        "crates/testkit-ports/",
+        "crates/adapters/store-sqlite/"
+      ],
+      "reason": "8종 교차 이벤트 액션 컬럼·부호 주식수 변조 사례마다 SQLCipher DB를 시드·재오픈하며 거부를 검증한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "instrument_mapping_history_tests::open_and_history_reads_reject_tampered_event_overflow_date_disclosure_note_and_time",
+      "triggers": [
+        "@cargo",
+        "crates/domain/",
+        "crates/application/",
+        "crates/testkit-ports/",
+        "crates/adapters/store-sqlite/"
+      ],
+      "reason": "6종 이벤트 오버플로·날짜·공시·사유·시각 변조 사례마다 SQLCipher DB를 시드·재오픈하며 거부를 검증한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "instrument_mapping_correction_tests::sqlite_store_passes_all_seven_two_connection_correction_races_and_reopen",
+      "triggers": [
+        "@cargo",
+        "crates/domain/",
+        "crates/application/",
+        "crates/testkit-ports/",
+        "crates/adapters/store-sqlite/"
+      ],
+      "reason": "7종 정정·연결 2연결 경합 계약마다 SQLCipher DB 2연결 실행과 재오픈 무결성을 검증한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "instrument_mapping_history_tests::open_rejects_tampered_0009_schema_objects",
+      "triggers": [
+        "@cargo",
+        "crates/domain/",
+        "crates/application/",
+        "crates/adapters/store-sqlite/"
+      ],
+      "reason": "8종 0009 마이그레이션 인덱스·트리거 변조 사례마다 SQLCipher DB를 열고 재오픈하며 거부를 검증한다"
     }
   ]
 }

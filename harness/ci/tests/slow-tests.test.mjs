@@ -359,16 +359,72 @@ test("a helper module imported by a slow test selects that test although no list
     chosenNames(manifest, "node", ["crates/domain/src/lib.rs"], imports),
     [],
   );
-  assert.deepEqual(
-    chosenNames(manifest, "nextest", ["apps/desktop/src-tauri/src/main.rs"]),
-    [],
-  );
+  const storeMappingSlow = [
+    "instrument_mapping_correction_tests::domain_memory_and_sqlite_match_across_state_machine_differential_sequences",
+    "instrument_mapping_contract_tests::sqlite_store_passes_shared_concurrency_contracts_across_two_connections",
+    "instrument_mapping_tests::validate_ledger_accepts_valid_unindexed_rows_and_rejects_duplicate_overlap_or_shared_id",
+    "instrument_mapping_tests::open_rejects_tampered_mapping_schema_objects",
+    "instrument_mapping_history_tests::open_and_history_reads_reject_extra_action_and_next_columns_on_events",
+    "instrument_mapping_history_tests::open_and_history_reads_reject_cross_kind_action_columns_and_plus_share_count",
+    "instrument_mapping_history_tests::open_and_history_reads_reject_tampered_event_overflow_date_disclosure_note_and_time",
+    "instrument_mapping_correction_tests::sqlite_store_passes_all_seven_two_connection_correction_races_and_reopen",
+    "instrument_mapping_history_tests::open_rejects_tampered_0009_schema_objects",
+  ];
+  const storeMappingWithPorts = [
+    "instrument_mapping_correction_tests::domain_memory_and_sqlite_match_across_state_machine_differential_sequences",
+    "instrument_mapping_contract_tests::sqlite_store_passes_shared_concurrency_contracts_across_two_connections",
+    "instrument_mapping_history_tests::open_and_history_reads_reject_extra_action_and_next_columns_on_events",
+    "instrument_mapping_history_tests::open_and_history_reads_reject_cross_kind_action_columns_and_plus_share_count",
+    "instrument_mapping_history_tests::open_and_history_reads_reject_tampered_event_overflow_date_disclosure_note_and_time",
+    "instrument_mapping_correction_tests::sqlite_store_passes_all_seven_two_connection_correction_races_and_reopen",
+  ];
+  const storeBoundarySlow = [
+    "proposal_boundary_tests::proposal_repository_never_accepts_or_returns_validated_proposals",
+    "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
+  ];
+  const allStoreSlow = [...storeBoundarySlow, ...storeMappingSlow];
+  for (const unrelated of [
+    "apps/desktop/src/App.tsx",
+    "apps/desktop/src-tauri/src/main.rs",
+    "crates/scheduler/src/lib.rs",
+    "crates/adapters/broker-toss/src/lib.rs",
+    "crates/adapters/platform-macos/src/lib.rs",
+  ])
+    assert.deepEqual(
+      chosenNames(manifest, "nextest", [unrelated]),
+      [],
+      unrelated,
+    );
+  for (const sharedPath of [
+    "crates/domain/src/lib.rs",
+    "crates/domain/src/instrument_mapping.rs",
+    "crates/application/src/instrument_mapping.rs",
+    "Cargo.lock",
+    "Cargo.toml",
+    ".cargo/config.toml",
+    ".config/nextest.toml",
+    "rust-toolchain.toml",
+  ]) {
+    const selected = chosenNames(manifest, "nextest", [sharedPath]);
+    for (const name of allStoreSlow)
+      assert.ok(selected.includes(name), `${sharedPath} -> ${name}`);
+  }
   assert.deepEqual(
     chosenNames(manifest, "nextest", ["crates/domain/src/lib.rs"]),
+    allStoreSlow,
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", ["crates/testkit/src/lib.rs"]),
     [
-      "proposal_boundary_tests::proposal_repository_never_accepts_or_returns_validated_proposals",
-      "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
+      ...storeBoundarySlow,
+      "instrument_mapping_correction_tests::domain_memory_and_sqlite_match_across_state_machine_differential_sequences",
     ],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
+      "crates/testkit-ports/src/contracts/instrument_mapping.rs",
+    ]),
+    storeMappingWithPorts,
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
@@ -376,22 +432,36 @@ test("a helper module imported by a slow test selects that test although no list
     ]),
     [
       "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
+      ...storeMappingSlow,
+    ],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
+      "crates/adapters/store-sqlite/src/instrument_mapping.rs",
+    ]),
+    [
+      "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
+      ...storeMappingSlow,
+    ],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
+      "crates/adapters/store-sqlite/migrations/0009_instrument_mapping_history.sql",
+    ]),
+    [
+      "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
+      ...storeMappingSlow,
     ],
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
       "crates/adapters/store-sqlite/tests/proposal-boundaries/draft.txt",
     ]),
-    [
-      "proposal_boundary_tests::proposal_repository_never_accepts_or_returns_validated_proposals",
-      "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
-    ],
+    allStoreSlow,
   );
   assert.equal(
     chosenNames(manifest, "nextest", ["crates/xtask/src/main.rs"]).some(
-      (name) =>
-        name.startsWith("proposal_boundary_tests::") ||
-        name.startsWith("signal_store_boundary_tests::"),
+      (name) => allStoreSlow.includes(name),
     ),
     false,
   );
