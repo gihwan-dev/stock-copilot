@@ -7,7 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const ROLES = ["coordinator", "implementer", "reviewer", "critic"];
@@ -237,6 +237,39 @@ const isNonImplementerBranch = (branch) =>
 const isDelegatedWorktreePath = (root) =>
   /^t3-[0-9a-f]{8}-/iu.test(basename(root));
 
+const parseWorktreePaths = (porcelain) =>
+  porcelain
+    .split("\n")
+    .filter((line) => line.startsWith("worktree "))
+    .map((line) => line.slice("worktree ".length).trim())
+    .filter((entry) => entry !== "");
+
+const safeRealpath = (target) => {
+  try {
+    return realpathSync(target);
+  } catch {
+    return undefined;
+  }
+};
+
+const verifyGitDirBacklink = (gitDir, worktree) => {
+  const backlinkPath = join(gitDir, "gitdir");
+  try {
+    const stat = lstatSync(backlinkPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      return false;
+    }
+    const raw = readFileSync(backlinkPath, "utf8").trim();
+    if (raw === "") {
+      return false;
+    }
+    const resolvedDotGit = resolve(gitDir, raw);
+    return safeRealpath(dirname(resolvedDotGit)) === worktree;
+  } catch {
+    return false;
+  }
+};
+
 export const inspectWorktree = (worktreePath, runGit = defaultRunGit) => {
   if (typeof worktreePath !== "string" || worktreePath.trim() === "") {
     throw new Error("작업 사본 경로가 필요하다");
@@ -273,6 +306,23 @@ export const inspectWorktree = (worktreePath, runGit = defaultRunGit) => {
       ? branchRun.stdout.trim()
       : undefined;
   const isMainWorktree = gitDir === commonDir;
+  const worktreesRoot = safeRealpath(join(commonDir, "worktrees"));
+  const isUnderCommonWorktrees =
+    !isMainWorktree &&
+    worktreesRoot !== undefined &&
+    dirname(gitDir) === worktreesRoot;
+  const listRun = runGit(commonDir, ["worktree", "list", "--porcelain"]);
+  const listedPaths =
+    listRun.status === 0
+      ? parseWorktreePaths(listRun.stdout)
+          .slice(1)
+          .map(safeRealpath)
+          .filter((entry) => entry !== undefined)
+      : [];
+  const isRegisteredLinkedWorktree =
+    listRun.status === 0 && listedPaths.includes(worktree);
+  const gitDirBacklinkMatches =
+    isUnderCommonWorktrees && verifyGitDirBacklink(gitDir, worktree);
   const markerPath = join(gitDir, ROLE_MARKER_FILE);
   let markerKind;
   let role = null;
@@ -295,15 +345,35 @@ export const inspectWorktree = (worktreePath, runGit = defaultRunGit) => {
     commonDir,
     branch: branch ?? null,
     isMainWorktree,
+    isUnderCommonWorktrees,
+    isRegisteredLinkedWorktree,
+    gitDirBacklinkMatches,
     markerPath,
     markerKind,
     role,
   };
 };
 
+export const validateLinkedWorktreeBoundary = (info) => {
+  if (info.isMainWorktree) {
+    return "주 작업 사본에는 implementer 역할을 표시하거나 제거할 수 없다";
+  }
+  if (!info.isUnderCommonWorktrees) {
+    return `등록된 연결 작업 사본 gitdir(${join(info.commonDir, "worktrees")}/<이름>) 밖 경로는 허용하지 않는다: ${info.gitDir}`;
+  }
+  if (!info.isRegisteredLinkedWorktree || !info.gitDirBacklinkMatches) {
+    return `git worktree list에 등록된 연결 작업 사본과 일치하지 않는다: ${info.worktree}`;
+  }
+  return undefined;
+};
+
 export const validateImplementerTarget = (info) => {
   if (info.isMainWorktree) {
     return "주 작업 사본에는 implementer 역할을 표시할 수 없다";
+  }
+  const boundaryProblem = validateLinkedWorktreeBoundary(info);
+  if (boundaryProblem !== undefined) {
+    return boundaryProblem;
   }
   if (info.branch === null) {
     return "detached HEAD 작업 사본에는 implementer 역할을 표시할 수 없다";
@@ -339,6 +409,10 @@ export const markImplementer = (worktreePath, runGit = defaultRunGit) => {
 
 export const clearRole = (worktreePath, runGit = defaultRunGit) => {
   const info = inspectWorktree(worktreePath, runGit);
+  const boundaryProblem = validateLinkedWorktreeBoundary(info);
+  if (boundaryProblem !== undefined) {
+    throw new Error(boundaryProblem);
+  }
   if (info.markerKind === "directory") {
     throw new Error(
       `역할 표시 경로가 폴더여서 지울 수 없다: ${info.markerPath}`,

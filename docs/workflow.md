@@ -78,7 +78,7 @@ node harness/host/model-pick.mjs role-mark clear-role ../wt-<작업>
 - 손댈 범위: crates/<name>/src/**, crates/<name>/tests/**
 - 손대면 안 되는 범위: (보호 경로 외에 추가로)
 - 정해진 결정: ADR-NNNN
-- 검사 명령: just check
+- 검사 명령: 로컬 관련 테스트·정적·`node harness/workflow/sync-protected.mjs --check` (전체 스위트는 PR CI·`merge-gate`에 위임, ADR 0234)
 - 막혔을 때: 보고서 첫 줄을 "막힘:"으로 시작하고 멈춘다
 ```
 
@@ -253,7 +253,7 @@ git --no-replace-objects diff --quiet --no-ext-diff --no-textconv master <branch
 3. **단독 승인 커밋 `I`와 빠른 승인 CI**: `origin/master` 머리 위에 `harness/test-diff/bundles/<ID>.toml` **한 파일만** 담은 단일 부모 커밋 `I`를 만들고 `git push origin <I>:refs/heads/merge/approve-<ID>`로 푸시한다. 승인 묶음 전용 커밋은 `approval-scope.mjs`가 `heavy=no`를 내므로 `master-protect` 필수 체크 4종(`linux`, `merge-gate`, `diff-mutants-verdict`, `signatures`)이 몇 분 안에 통과한다. 통과 후 `master`를 `I`로 fast-forward하고 `git fetch origin master`로 원격 참조를 갱신한다.
 4. **트레일러 부착 `--no-ff` 병합**: `CARGO_BUILD_JOBS=4 cargo run --locked --quiet --package xtask -- test-diff-bundle message harness/test-diff/bundles/<ID>.toml`로 `Test-Diff-Bundle`·`Test-Diff-Findings` 트레일러를 출력해, `I` 위에서 `T`를 `--no-ff`로 병합한 커밋 `M`의 커밋 메시지에 정확히 붙인다.
 5. **푸시 전 로컬 `test-diff` 사전 검증**: `CARGO_BUILD_JOBS=4 cargo run --locked --quiet --package xtask -- test-diff <I>`로 로컬 사전 통과를 확인한 뒤, `node harness/workflow/merge-train.mjs branch-name <ID> <M>`이 낸 `merge/<ID>-<M SHA 앞 12자>`로 푸시해 통합 병합 CI를 돈다(2.8).
-6. **주 작업 사본 동기화**: `master`를 `M`으로 fast-forward한 직후 `node harness/workflow/merge-train.mjs sync-main-checkout --apply`로 주 작업 사본을 맞춘다.
+6. **주 작업 사본 동기화**: `master`를 `M`으로 fast-forward한 직후 `git fetch origin master && node harness/workflow/merge-train.mjs sync-main-checkout --apply`로 원격 참조를 최신화하고 주 작업 사본을 맞춘다.
 
 승인 파일을 변경하는 커밋에서는 승인 목록에 있는 테스트 파일을 함께 변경하지 않는다. 작업 브랜치에 적은 기록과 병합 커밋이 처음 도입하거나 변경한 기록은 승인 근거가 아니다. 브랜치의 원격 검사 전에 이 `master` 커밋 `I`를 받아야 한다. 새 판정기로 과거 `master` 트리를 평가할 때는 나중에 코디네이터가 남긴 기록도 쓸 수 있지만, 검사 대상 커밋은 원격 `master`의 첫 부모 이력에 있어야 하고 그 커밋이 자신의 승인 기록을 도입해서는 안 된다. 과거 GitHub 실행의 일반 재실행은 그 커밋의 옛 판정기를 쓰므로 새 기록만으로 결과가 바뀌지 않는다. 얕은 저장소, 이력 확인 실패, 유효하지 않은 기록은 예외를 주지 않는다.
 
@@ -271,7 +271,7 @@ git --no-replace-objects diff --quiet --no-ext-diff --no-textconv master <branch
 |---|---|
 | 브리프 | 브리프 전문 |
 | 커밋 | 기준 SHA, 구현마다 대상 SHA |
-| 구현 기록 | 회차별 실제 제공자·모델·옵션, 브리프 기준 SHA, 검사 대상 HEAD, 검사 종료 코드, 세션 훅·Git 훅 적용 여부, "막힘" 여부와 이유. Claude 상태 기록과 T3 Antigravity·Codex 결과를 혼동하지 않는다 |
+| 구현 기록 | 회차별 실제 제공자·모델·옵션, 브리프 기준 SHA, 검사 대상 HEAD, 검사 종료 코드, 세션 훅·Git 훅 적용 여부, "막힘" 여부와 이유. 호스트별 실행 결과를 Claude의 `PostToolUse(Agent)` 상태 기록과 혼동하지 않는다 |
 | 리뷰 | 회차별 지적 목록 (등급, 재현 증거, 추정 여부) |
 | 비판 | 지적별 판정과 증거, 고친 등급, 추가 지적 |
 | 평가 | 지적별 결정과 이유, 기각을 뒤집은 경우 그 이유 |
@@ -332,4 +332,4 @@ git --no-replace-objects diff --quiet --no-ext-diff --no-textconv master <branch
 
 ## H-51 로컬 전체 정리
 
-`fresh-cargo`와 `fresh-build`는 workspace 산출물을 정리한다. 외부 의존성까지 지운 전체 빌드를 수동으로 확인하려면 `just fresh-all` 다음에 `just base=HEAD check`를 실행한다. 전체 정리는 `target/` 아래 기록도 지우므로 중요한 로컬 자료는 밖에 둔다. 메인 빌드 산출물 복제는 실측 개선 기준을 충족하지 못해 사용하지 않는다.
+`fresh-cargo`와 `fresh-build`는 workspace 산출물을 정리한다. 외부 의존성까지 지운 전체 빌드를 수동으로 점검할 때만(일반 PR 로컬 검사 절차 밖) `just fresh-all` 다음에 `CARGO_BUILD_JOBS=4 just base=HEAD check`를 실행한다. 전체 정리는 `target/` 아래 기록도 지우므로 중요한 로컬 자료는 밖에 둔다. 메인 빌드 산출물 복제는 실측 개선 기준을 충족하지 못해 사용하지 않는다.

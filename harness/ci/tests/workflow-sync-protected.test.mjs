@@ -201,3 +201,80 @@ test("CLI supports --format json, --help, and returns non-zero when any step fai
   assert.equal(parsed.ok, false);
   assert.equal(parsed.failureCount, 1);
 });
+
+test("syncProtected in --write mode aborts claude-hooks-hashes write when any earlier step fails", () => {
+  let hashWriteCalled = false;
+  const passStep = (name) => () => ({
+    step: name,
+    ok: true,
+    updated: false,
+    detail: "ok",
+  });
+  const writeReport = syncProtected("/tmp/fake-root", {
+    write: true,
+    env: {},
+    runners: {
+      codexConfig: () => ({
+        step: "codex-config",
+        ok: false,
+        updated: false,
+        detail: "codex config failed",
+      }),
+      antigravityConfig: passStep("antigravity-config"),
+      sandboxFragment: passStep("sandbox-fragment"),
+      knownGapsAdr: passStep("known-gaps-adr"),
+      justfileCheck: passStep("justfile-check"),
+      workflowPolicy: passStep("workflow-policy"),
+      claudeHashes: () => {
+        hashWriteCalled = true;
+        return {
+          step: "claude-hooks-hashes",
+          ok: true,
+          updated: true,
+          detail: "ok",
+        };
+      },
+    },
+  });
+  assert.equal(hashWriteCalled, false);
+  assert.equal(writeReport.ok, false);
+  const hashEntry = writeReport.results.at(-1);
+  assert.equal(hashEntry.step, "claude-hooks-hashes");
+  assert.equal(hashEntry.ok, false);
+  assert.equal(hashEntry.updated, false);
+  assert.equal(hashEntry.skippedWrite, true);
+  assert.match(
+    hashEntry.detail,
+    /선행 단계 실패로 hashes\.json 쓰기를 중단했다/u,
+  );
+
+  let hashCheckCalled = false;
+  const checkReport = syncProtected("/tmp/fake-root", {
+    write: false,
+    env: {},
+    runners: {
+      codexConfig: () => ({
+        step: "codex-config",
+        ok: false,
+        updated: false,
+        detail: "drift",
+      }),
+      antigravityConfig: passStep("antigravity-config"),
+      sandboxFragment: passStep("sandbox-fragment"),
+      knownGapsAdr: passStep("known-gaps-adr"),
+      justfileCheck: passStep("justfile-check"),
+      workflowPolicy: passStep("workflow-policy"),
+      claudeHashes: () => {
+        hashCheckCalled = true;
+        return {
+          step: "claude-hooks-hashes",
+          ok: true,
+          updated: false,
+          detail: "ok",
+        };
+      },
+    },
+  });
+  assert.equal(hashCheckCalled, true);
+  assert.equal(checkReport.ok, false);
+});

@@ -76,6 +76,11 @@ test("computeMergeBranch builds cache-restorable merge/<ID>-<SHA12> name and rej
 
   const approve = computeApproveBranch("TRAIN-8");
   assert.equal(approve.branch, "merge/approve-TRAIN-8");
+
+  assert.throws(
+    () => computeApproveBranch("approve-TRAIN-8"),
+    /승인 ID는 approve-로 시작할 수 없다/u,
+  );
 });
 
 test("buildPreflight outputs deprecated approvals.toml notice, merge-head bundle flow, and CARGO_BUILD_JOBS=4", () => {
@@ -143,6 +148,22 @@ test("buildPreflight outputs deprecated approvals.toml notice, merge-head bundle
     assert.equal(cliRun.status, 0, cliRun.stderr);
     assert.match(cliRun.stdout, /approvals\.toml: deprecated/u);
     assert.match(cliRun.stdout, /CARGO_BUILD_JOBS=4/u);
+    assert.match(
+      cliRun.stdout,
+      /git fetch origin master && node harness\/workflow\/merge-train\.mjs sync-main-checkout --apply/u,
+    );
+
+    assert.throws(
+      () =>
+        buildPreflight({
+          id: "approve-TRAIN-9",
+          base: "origin/master",
+          target: "HEAD",
+          root: worker,
+          env: {},
+        }),
+      /승인 ID는 approve-로 시작할 수 없다/u,
+    );
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
@@ -174,7 +195,26 @@ test("syncMainCheckout detects behind primary checkout, fast-forwards on --apply
       "json",
     ]);
     assert.equal(cliBehind.status, 1);
-    assert.equal(JSON.parse(cliBehind.stdout).state, "behind");
+    const parsedBehind = JSON.parse(cliBehind.stdout);
+    assert.equal(parsedBehind.state, "behind");
+    assert.match(parsedBehind.fetchCommand, /git -C .* fetch origin master/u);
+    assert.match(
+      parsedBehind.command,
+      /fetch origin master && git -C .* merge --ff-only origin\/master/u,
+    );
+
+    const cliBehindText = runCli([
+      "sync-main-checkout",
+      "--repo",
+      worker,
+      "--format",
+      "text",
+    ]);
+    assert.equal(cliBehindText.status, 1);
+    assert.match(
+      cliBehindText.stdout,
+      /preflightFetch: git -C .* fetch origin master/u,
+    );
 
     writeFileSync(join(main, "dirty.txt"), "uncommitted\n");
     assert.throws(

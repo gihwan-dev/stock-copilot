@@ -248,15 +248,26 @@ export const syncProtected = (
   { write = false, env = process.env, runners = {} } = {},
 ) => {
   const envWithJobs = localBuildEnv(env);
-  const results = [
+  const priorResults = [
     (runners.codexConfig ?? syncCodexConfig)(root, { write, env: envWithJobs }),
     (runners.antigravityConfig ?? syncAntigravityConfig)(root, { write }),
     (runners.sandboxFragment ?? syncSandboxFragment)(root, { write }),
     (runners.knownGapsAdr ?? syncKnownGapsAdr)(root, { write }),
     (runners.justfileCheck ?? checkJustfileMatch)(root),
     (runners.workflowPolicy ?? checkWorkflowPolicy)(root),
-    (runners.claudeHashes ?? syncClaudeHashes)(root, { write }),
   ];
+  const priorFailed = priorResults.some((entry) => !entry.ok);
+  const hashResult =
+    write && priorFailed
+      ? {
+          step: "claude-hooks-hashes",
+          ok: false,
+          updated: false,
+          skippedWrite: true,
+          detail: "선행 단계 실패로 hashes.json 쓰기를 중단했다",
+        }
+      : (runners.claudeHashes ?? syncClaudeHashes)(root, { write });
+  const results = [...priorResults, hashResult];
   const failures = results.filter((entry) => !entry.ok);
   return {
     root,

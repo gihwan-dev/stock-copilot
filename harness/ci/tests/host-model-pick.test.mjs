@@ -275,6 +275,53 @@ test("mark-implementer refuses primary checkout, protected branches, detached HE
       () => markImplementer(symlinkTree),
       /일반 파일이 아니다\(symlink\)/u,
     );
+
+    assert.throws(
+      () => clearRole(main),
+      /주 작업 사본에는 implementer 역할을 표시하거나 제거할 수 없다/u,
+    );
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("mark-implementer and clear-role reject forged gitdir outside commonDir/worktrees and unregistered worktrees", () => {
+  const { base, main } = makeTempRepo();
+  try {
+    const forgedDir = join(base, "forged-wt");
+    const fakeGitDir = join(base, "fake-gitdir");
+    mkdirSync(forgedDir, { recursive: true });
+    mkdirSync(fakeGitDir, { recursive: true });
+    writeFileSync(join(fakeGitDir, "HEAD"), "ref: refs/heads/feat/forged\n");
+    writeFileSync(join(fakeGitDir, "commondir"), `${join(main, ".git")}\n`);
+    writeFileSync(join(forgedDir, ".git"), `gitdir: ${fakeGitDir}\n`);
+
+    assert.throws(
+      () => markImplementer(forgedDir),
+      /등록된 연결 작업 사본 gitdir.*밖 경로는 허용하지 않는다/u,
+    );
+    assert.throws(
+      () => clearRole(forgedDir),
+      /등록된 연결 작업 사본 gitdir.*밖 경로는 허용하지 않는다/u,
+    );
+    assert.equal(existsSync(join(fakeGitDir, ROLE_MARKER_FILE)), false);
+
+    const realWt = join(base, "wt-real");
+    runGit(main, ["worktree", "add", "-b", "feat/real-wt", realWt]);
+    const realGitDir = runGit(realWt, ["rev-parse", "--absolute-git-dir"]);
+    const imposterDir = join(base, "imposter-wt");
+    mkdirSync(imposterDir, { recursive: true });
+    writeFileSync(join(imposterDir, ".git"), `gitdir: ${realGitDir}\n`);
+
+    assert.throws(
+      () => markImplementer(imposterDir),
+      /git worktree list에 등록된 연결 작업 사본과 일치하지 않는다/u,
+    );
+    assert.throws(
+      () => clearRole(imposterDir),
+      /git worktree list에 등록된 연결 작업 사본과 일치하지 않는다/u,
+    );
+    assert.equal(existsSync(join(realGitDir, ROLE_MARKER_FILE)), false);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

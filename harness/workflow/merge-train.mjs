@@ -90,15 +90,14 @@ export const computeApproveBranch = (id) => {
   if (typeof id !== "string" || !TRAIN_ID.test(id)) {
     throw new Error(`유효하지 않은 승인 ID: ${id} (영문·숫자 시작, ._- 허용)`);
   }
-  const normalized = id.toLowerCase().startsWith("approve-")
-    ? id.slice("approve-".length)
-    : id;
-  if (!TRAIN_ID.test(normalized)) {
-    throw new Error(`유효하지 않은 승인 ID: ${id}`);
+  if (id.toLowerCase().startsWith("approve-")) {
+    throw new Error(
+      `승인 ID는 approve-로 시작할 수 없다: ${id} (merge/approve-<ID> 접두어가 자동 부착된다)`,
+    );
   }
-  const branch = `merge/approve-${normalized}`;
+  const branch = `merge/approve-${id}`;
   return {
-    id: normalized,
+    id,
     branch,
     fullRef: `refs/heads/${branch}`,
   };
@@ -163,6 +162,10 @@ export const syncMainCheckout = (
           ? "ahead"
           : "diverged";
 
+  const fetchCommand = remoteRef.includes("/")
+    ? `git -C ${mainPath} fetch ${remoteRef.slice(0, remoteRef.indexOf("/"))} ${remoteRef.slice(remoteRef.indexOf("/") + 1)}`
+    : `git -C ${mainPath} fetch origin`;
+
   if (!apply) {
     return {
       mainPath,
@@ -176,7 +179,8 @@ export const syncMainCheckout = (
       state,
       updated: false,
       synced: state === "up-to-date" && branch === "master",
-      command: `git -C ${mainPath} merge --ff-only ${remoteRef}`,
+      fetchCommand,
+      command: `${fetchCommand} && git -C ${mainPath} merge --ff-only ${remoteRef}`,
     };
   }
 
@@ -193,6 +197,7 @@ export const syncMainCheckout = (
       state,
       updated: false,
       synced: true,
+      fetchCommand,
       command: null,
     };
   }
@@ -230,6 +235,7 @@ export const syncMainCheckout = (
     state: "up-to-date",
     updated: true,
     synced: true,
+    fetchCommand,
     command: `git -C ${mainPath} merge --ff-only ${remoteRef}`,
   };
 };
@@ -323,9 +329,9 @@ export const buildPreflight = ({
     },
     {
       step: "sync-main-checkout",
-      note: "master fast-forward 병합 직후 주 작업 사본을 origin/master에 맞춘다",
+      note: "master fast-forward 반영 직후 원격 origin/master를 먼저 fetch한 뒤 주 작업 사본을 맞춘다",
       command:
-        "node harness/workflow/merge-train.mjs sync-main-checkout --apply",
+        "git fetch origin master && node harness/workflow/merge-train.mjs sync-main-checkout --apply",
     },
   ];
   const envWithJobs = localBuildEnv(env);
@@ -367,6 +373,7 @@ const formatSyncMainText = (info) =>
     `${info.remoteRef}: ${info.remoteSha}`,
     `state: ${info.state} (ahead=${info.ahead}, behind=${info.behind})`,
     `synced: ${info.synced ? "yes" : "no"}`,
+    `preflightFetch: ${info.fetchCommand}`,
     ...(info.updated ? ["updated: yes (fast-forwarded)"] : []),
     ...(!info.synced && info.command !== null ? [`next: ${info.command}`] : []),
   ].join("\n");
