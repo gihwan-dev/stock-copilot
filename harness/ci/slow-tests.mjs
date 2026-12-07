@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { macosOnlyFilter, readExclusions } from "./linux/exclusions.mjs";
+import { concurrencyFlags } from "./node-test.mjs";
 
 export const MANIFEST_FILE = "harness/ci/slow-tests.json";
 
@@ -519,6 +520,12 @@ const main = (root, argv) => {
     return 2;
   }
   const { selector, kind, glob, platform, shard, macosOnly } = invocation;
+  const concurrency =
+    kind === "node" ? concurrencyFlags(process.env) : { flags: [] };
+  if (concurrency.problem !== undefined) {
+    process.stderr.write(`slow-tests: ${concurrency.problem}\n`);
+    return 2;
+  }
   const manifest = readManifest(root);
   const problems = manifestProblems(manifest, root);
   if (problems.length > 0) {
@@ -558,7 +565,7 @@ const main = (root, argv) => {
   report(mode, planned);
   if (planned.args === undefined) return 0;
   return kind === "node"
-    ? run(process.execPath, planned.args, root)
+    ? run(process.execPath, [...concurrency.flags, ...planned.args], root)
     : run("cargo", planned.args, root);
 };
 

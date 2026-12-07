@@ -2,16 +2,18 @@ use crate::collected_links::{CollectedLinker, LinkingTimes};
 use crate::holdings_link::InstrumentDirectory;
 use crate::news_tracking::{MatchName, NewsTracking, match_names};
 use crate::platform::background::{CollectorFuture, CollectorWorker};
+use crate::platform::dart_usage::DartUsageMeter;
 use crate::platform::feed_watch::{SharedHeadlines, WatchedFeed, record_feed};
 use crate::ports::{PortTypes, Ports};
 use application::{
     Clock, CollectFeed, CollectedObservation, CollectionCadence, CollectionConditions,
     CollectionDue, CollectionInputs, CollectionMinutes, CollectionPhase, CollectionPlan,
     CollectionScheduler, CollectionTarget, DartCallCount, DartDailyUsage, DartKeyState,
-    DataAvailability, FeedCursor, FeedRound, FeedRoundOutcome, FeedSource, FomcDay,
+    DartQuotaLevel, DataAvailability, FeedCursor, FeedRound, FeedRoundOutcome, FeedSource, FomcDay,
     InformationError, NewsDataSettings, NewsDataSettingsRepository, NewsFeed, NewsMetadata,
     PlanCollectionSchedule, SourceSwitch, SystemPortError, WriteCompleted, collection_due,
 };
+use application::{DART_DAILY_CALL_LIMIT, fomc_day};
 use application::{SecretStore, SourceState, SourceStatusRepository};
 use domain::{DataSource, Timestamp};
 use scheduler::LoopControl;
@@ -26,6 +28,8 @@ use store_sqlite::SqliteRepositories;
 use tauri::{AppHandle, Manager, Runtime};
 use tokio::sync::{Mutex, watch};
 
+#[cfg(test)]
+mod kind_route_tests;
 #[cfg(test)]
 mod tests;
 
@@ -137,6 +141,30 @@ pub trait CollectionPlanner: Send + Sync {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DartReadiness {
+    Ready,
+    NotReady,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KindRoute {
+    YieldToDart,
+    Collect,
+}
+
+#[must_use]
+pub const fn kind_route(dart: DartReadiness, quota: DartQuotaLevel) -> KindRoute {
+    match (dart, quota) {
+        (DartReadiness::Ready, DartQuotaLevel::BelowHalf | DartQuotaLevel::HalfOrMore) => {
+            KindRoute::YieldToDart
+        }
+        (DartReadiness::Ready, DartQuotaLevel::Exhausted) | (DartReadiness::NotReady, _) => {
+            KindRoute::Collect
+        }
+    }
+}
+
 pub const PLAN_REUSE_SECONDS: i64 = 300;
 
 pub struct ReusedPlan {
@@ -245,7 +273,7 @@ pub fn off_hours_plan() -> CollectionPlan {
         phase: CollectionPhase::OffHours,
         fomc: FomcDay::Regular,
         dart_key: DartKeyState::Missing,
-        dart_usage: DartDailyUsage::new(DartCallCount::new(0), DartCallCount::new(1)),
+        dart_usage: DartDailyUsage::new(DartCallCount::new(0), DART_DAILY_CALL_LIMIT),
     })
 }
 
@@ -582,7 +610,9 @@ impl<R: Runtime, P: PortTypes, F: NewsFeed + 'static> FeedRunner for AppFeedRunn
                 self.relink_new_names(found, linker.as_deref(), ports.clock.now())
                     .await;
             }
-            let plain = LinkingTimes::new(&self.repositories, linker.as_deref());
+            let arrivals = crate::wake_triggers::ArrivalLog::default();
+            let plain =
+                LinkingTimes::new(&self.repositories, linker.as_deref()).recording(&arrivals);
             let times = match names.as_deref() {
                 Some(found) => plain.with_names(found, hints.as_ref().map(tauri::State::inner)),
                 None => plain,
@@ -603,6 +633,12 @@ impl<R: Runtime, P: PortTypes, F: NewsFeed + 'static> FeedRunner for AppFeedRunn
                     .diagnosis(&round, times.linked(), times.probe())
                     .await,
             );
+            crate::wake_triggers::record_app_arrivals::<R, P>(
+                &self.app,
+                &self.repositories,
+                &arrivals.arrivals(),
+            )
+            .await;
             round
         })
     }
@@ -678,6 +714,13 @@ impl<R: Runtime, P: PortTypes> AppCollectionPlanner<R, P> {
         }
     }
 
+    fn dart_usage(&self) -> DartDailyUsage {
+        self.app.try_state::<Arc<DartUsageMeter>>().map_or_else(
+            || DartDailyUsage::new(DartCallCount::new(0), DART_DAILY_CALL_LIMIT),
+            |meter| meter.usage(),
+        )
+    }
+
     async fn settings(&self) -> Option<NewsDataSettings> {
         let repositories = self.app.try_state::<Arc<SqliteRepositories>>()?;
         NewsDataSettingsRepository::load(repositories.as_ref())
@@ -699,9 +742,9 @@ impl<R: Runtime, P: PortTypes> CollectionPlanner for AppCollectionPlanner<R, P> 
                 clock: ports.clock.as_ref(),
             }
             .run(CollectionInputs {
-                fomc: FomcDay::Regular,
+                fomc: fomc_day(ports.clock.now()),
                 dart_key: self.dart_key().await,
-                dart_usage: DartDailyUsage::new(DartCallCount::new(0), DartCallCount::new(1)),
+                dart_usage: self.dart_usage(),
             })
             .await;
             let base = match planned {
@@ -725,11 +768,19 @@ impl<R: Runtime, P: PortTypes> CollectionPlanner for AppCollectionPlanner<R, P> 
                     .collect(),
                 None => BTreeSet::new(),
             };
-            let dart_primary = self.dart_key().await == DartKeyState::Configured
+            let readiness = if self.dart_key().await == DartKeyState::Configured
                 && !off.contains(&DataSource::DartDisclosureApi)
-                && self.dart_working().await;
-            if dart_primary {
-                off.insert(DataSource::KindDisclosure);
+                && self.dart_working().await
+            {
+                DartReadiness::Ready
+            } else {
+                DartReadiness::NotReady
+            };
+            match kind_route(readiness, self.dart_usage().level()) {
+                KindRoute::YieldToDart => {
+                    off.insert(DataSource::KindDisclosure);
+                }
+                KindRoute::Collect => {}
             }
             off
         })

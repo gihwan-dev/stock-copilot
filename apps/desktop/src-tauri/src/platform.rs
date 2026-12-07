@@ -3,6 +3,7 @@ pub mod autostart;
 pub mod background;
 pub mod briefing_reply;
 pub mod collector;
+pub mod dart_usage;
 pub mod feed_watch;
 pub mod intraday;
 pub mod job_settings;

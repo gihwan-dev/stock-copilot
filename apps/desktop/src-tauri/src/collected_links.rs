@@ -17,6 +17,9 @@ mod tests;
 #[cfg(test)]
 mod relink_tests;
 
+#[cfg(test)]
+mod arrival_tests;
+
 pub trait TitleLinker: Send + Sync {
     fn instruments_in(&self, title: &UntrustedText, aliases: &[StockAlias]) -> Vec<InstrumentId>;
 
@@ -63,6 +66,7 @@ pub struct LinkingTimes<'a, S> {
     linker: Option<&'a dyn TitleLinker>,
     names: Option<&'a [MatchName]>,
     hints: Option<&'a NewsLinkHints>,
+    arrivals: Option<&'a crate::wake_triggers::ArrivalLog>,
     linked: AtomicU32,
     probe: ProbeCounts,
 }
@@ -83,6 +87,7 @@ impl<'a, S> LinkingTimes<'a, S> {
             linker,
             names: None,
             hints: None,
+            arrivals: None,
             linked: AtomicU32::new(0),
             probe: ProbeCounts {
                 name_seen: AtomicU32::new(0),
@@ -102,6 +107,12 @@ impl<'a, S> LinkingTimes<'a, S> {
     ) -> Self {
         self.names = Some(names);
         self.hints = hints;
+        self
+    }
+
+    #[must_use]
+    pub const fn recording(mut self, arrivals: &'a crate::wake_triggers::ArrivalLog) -> Self {
+        self.arrivals = Some(arrivals);
         self
     }
 
@@ -227,7 +238,12 @@ impl<S> LinkingTimes<'_, S>
 where
     S: InformationLinks + NewsDataSettingsRepository,
 {
-    async fn link(&self, entry: &CollectedEntry) -> Result<(), SystemPortError> {
+    async fn link(
+        &self,
+        entry: &CollectedEntry,
+        published_at: PublicationTime,
+        collected_at: Timestamp,
+    ) -> Result<(), SystemPortError> {
         let (Some(linker), Some(key)) = (self.linker, key_of(entry)) else {
             return Ok(());
         };
@@ -246,6 +262,14 @@ where
         }
         let WriteCompleted = self.store.set_instruments(&key, &instruments).await?;
         let _previous = self.linked.fetch_add(1, Ordering::Relaxed);
+        if let Some(log) = self.arrivals {
+            log.record(application::LinkedArrival {
+                entry: entry.clone(),
+                published_at,
+                collected_at,
+                instruments,
+            });
+        }
         Ok(())
     }
 }
@@ -264,7 +288,7 @@ where
             .store
             .record_times(entry, published_at, collected_at)
             .await?;
-        self.link(entry).await?;
+        self.link(entry, published_at, collected_at).await?;
         Ok(recorded)
     }
 }
