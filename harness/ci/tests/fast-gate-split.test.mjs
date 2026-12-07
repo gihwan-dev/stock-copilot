@@ -65,7 +65,10 @@ import {
 import {
   APP_LINUX_JOBS,
   APP_LINUX_SHARDS,
+  GATE_MACOS_SCOPE_CONDITION,
+  GATE_NEEDS,
   GATE_PARTS,
+  GATE_SCOPE_JOB,
   HOOKS_LINUX_JOBS,
   LINUX_COVERAGE_JOBS,
   LINUX_COVERAGE_PARTS,
@@ -630,12 +633,13 @@ test("check-gate는 just check와 같은 임시 폴더 감사 아래에서 조�
 });
 
 test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 집계 작업이 모두를 받는다", () => {
-  assert.deepEqual(Object.keys(gate.jobs), [...GATE_PARTS, "merge-gate"]);
+  assert.deepEqual(Object.keys(gate.jobs), [...GATE_NEEDS, "merge-gate"]);
   assert.deepEqual(
     Object.keys(ci.jobs).filter((name) => name.startsWith("linux")),
     [...LINUX_PARTS, "linux"],
   );
   const runners = {
+    [GATE_SCOPE_JOB]: "ubuntu-24.04-arm",
     "merge-gate-static": "ubuntu-24.04-arm",
     "merge-gate-test-diff": "ubuntu-24.04-arm",
     "merge-gate-macos": "macos-15",
@@ -646,7 +650,7 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     "merge-gate-hooks-linux-1": "ubuntu-24.04-arm",
     "merge-gate-hooks-linux-2": "ubuntu-24.04",
   };
-  for (const name of GATE_PARTS)
+  for (const name of GATE_NEEDS)
     assert.equal(gate.jobs[name]["runs-on"], runners[name], name);
   assert.equal(
     GATE_PARTS.filter((name) => gate.jobs[name]["runs-on"] === "macos-15")
@@ -747,7 +751,7 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     "node harness/ci/visual.mjs",
   );
   for (const [workflow, file, aggregate, parts] of [
-    [gate, "merge-gate.yml", "merge-gate", GATE_PARTS],
+    [gate, "merge-gate.yml", "merge-gate", GATE_NEEDS],
     [ci, "ci.yml", "linux", LINUX_PARTS],
   ]) {
     for (const name of parts) {
@@ -768,8 +772,13 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
         "node harness/ci/merge-gate-verdict.mjs checked",
       );
       assert.equal(job.steps.at(-1).if, undefined);
-      assert.equal(job.if, undefined, name);
-      assert.equal(job.needs, undefined, name);
+      if (file === "merge-gate.yml" && name === "merge-gate-macos") {
+        assert.equal(job.if, GATE_MACOS_SCOPE_CONDITION, name);
+        assert.deepEqual(job.needs, [GATE_SCOPE_JOB], name);
+      } else {
+        assert.equal(job.if, undefined, name);
+        assert.equal(job.needs, undefined, name);
+      }
       const stepNames = job.steps.map((step) => step.name);
       for (const required of PART_STEPS[name])
         assert.equal(
@@ -884,10 +893,39 @@ test("판정 스크립트는 워크플로 파일의 needs로 기대 작업을 �
       encoding: "utf8",
       env: { PATH: process.env.PATH, ...environment },
     });
-  const all = JSON.stringify(needsOf(GATE_PARTS));
+  const all = JSON.stringify(needsOf(GATE_NEEDS));
   assert.equal(
     run(["verdict", "merge-gate.yml", "merge-gate"], { NEEDS: all }).status,
     0,
+  );
+  const approval = {
+    result: "success",
+    outputs: { checked: "yes", heavy: "no" },
+  };
+  assert.equal(
+    run(["verdict", "merge-gate.yml", "merge-gate"], {
+      NEEDS: JSON.stringify(
+        Object.fromEntries(
+          GATE_NEEDS.map((name) => [
+            name,
+            name === "merge-gate-macos"
+              ? { result: "skipped", outputs: {} }
+              : approval,
+          ]),
+        ),
+      ),
+    }).status,
+    0,
+  );
+  assert.equal(
+    run(["verdict", "merge-gate.yml", "merge-gate"], {
+      NEEDS: JSON.stringify(
+        needsOf(GATE_NEEDS, {
+          "merge-gate-macos": { result: "skipped", outputs: {} },
+        }),
+      ),
+    }).status,
+    1,
   );
   assert.equal(
     run(["verdict", "ci.yml", "linux"], {
@@ -900,7 +938,7 @@ test("판정 스크립트는 워크플로 파일의 needs로 기대 작업을 �
   assert.equal(
     run(["verdict", "merge-gate.yml", "merge-gate"], {
       NEEDS: JSON.stringify(
-        needsOf(GATE_PARTS, {
+        needsOf(GATE_NEEDS, {
           "merge-gate-hooks-linux-1": { result: "cancelled", outputs: {} },
         }),
       ),

@@ -9,7 +9,7 @@ import {
   remoteLinuxCheckFrom,
   failureCode,
 } from "../remote-check.mjs";
-import { GATE_PARTS, LINUX_PARTS, PART_STEPS } from "../split-jobs.mjs";
+import { GATE_NEEDS, LINUX_PARTS, PART_STEPS } from "../split-jobs.mjs";
 
 const sha = "a".repeat(40);
 const other = "b".repeat(40);
@@ -61,7 +61,7 @@ const replaceNamed = (overrides) =>
   jobs.map((entry) => overrides[entry.name] ?? entry);
 const without = (name) => jobs.filter((entry) => entry.name !== name);
 const linuxJobs = jobs.filter((entry) => entry.name.startsWith("linux"));
-const gateJobs = [...GATE_PARTS, "merge-gate"].map((name) => makeJob(name));
+const gateJobs = [...GATE_NEEDS, "merge-gate"].map((name) => makeJob(name));
 
 test("같은 SHA의 push 실행에서 모든 필수 작업이 성공한 경우만 승인한다", () => {
   assert.equal(check(), true);
@@ -111,7 +111,7 @@ test("필수 단계가 빠지거나 실패한 과거 실행은 성공 작업이�
   };
   const gateWorkflow = {
     file: "merge-gate.yml",
-    jobs: [...GATE_PARTS, "merge-gate"],
+    jobs: [...GATE_NEEDS, "merge-gate"],
   };
   assert.equal(checkRun(sha, gateRun, gateJobs, gateWorkflow), true);
   assert.equal(

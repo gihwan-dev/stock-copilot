@@ -43,6 +43,13 @@ export const LINUX_PARTS = [
   ...LINUX_COVERAGE_JOBS,
 ];
 
+export const GATE_SCOPE_JOB = "merge-gate-scope";
+
+export const GATE_MACOS_SCOPE_CONDITION =
+  "needs.merge-gate-scope.outputs.heavy != 'no'";
+
+export const GATE_APPROVAL_SKIPPED_JOBS = ["merge-gate-macos"];
+
 export const GATE_PARTS = [
   "merge-gate-static",
   "merge-gate-test-diff",
@@ -51,6 +58,8 @@ export const GATE_PARTS = [
   ...APP_LINUX_JOBS,
   ...HOOKS_LINUX_JOBS,
 ];
+
+export const GATE_NEEDS = [GATE_SCOPE_JOB, ...GATE_PARTS];
 
 export const PART_STEPS = {
   "linux-static": ["hook config and hashes", "linux clippy check", "checked"],
@@ -75,6 +84,7 @@ export const PART_STEPS = {
     ]),
   ),
   linux: ["verdict", "coverage merge"],
+  [GATE_SCOPE_JOB]: ["scope", "checked"],
   "merge-gate-static": ["branch checkout", "just check-gate static", "checked"],
   "merge-gate-test-diff": [
     "branch checkout",

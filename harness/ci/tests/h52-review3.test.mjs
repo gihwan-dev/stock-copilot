@@ -3,7 +3,12 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { failureCode, remoteCheckFrom } from "../remote-check.mjs";
 import { recordProblems } from "../review-records/check.mjs";
-import { GATE_PARTS, LINUX_PARTS, PART_STEPS } from "../split-jobs.mjs";
+import {
+  GATE_NEEDS,
+  GATE_PARTS,
+  LINUX_PARTS,
+  PART_STEPS,
+} from "../split-jobs.mjs";
 import { repoRoot } from "./signature-repo.mjs";
 
 const sha = "a".repeat(40);
@@ -33,9 +38,9 @@ const job = (name, steps) => ({
 });
 const gate = {
   file: "merge-gate.yml",
-  jobs: [...GATE_PARTS, "merge-gate"],
+  jobs: [...GATE_NEEDS, "merge-gate"],
 };
-const [macos, ...restGate] = [...GATE_PARTS, "merge-gate"].map((name) =>
+const gateJobs = [...GATE_NEEDS, "merge-gate"].map((name) =>
   job(
     name,
     name === GATE_PARTS[0]
@@ -43,7 +48,7 @@ const [macos, ...restGate] = [...GATE_PARTS, "merge-gate"].map((name) =>
       : PART_STEPS[name],
   ),
 );
-const gateJobs = [macos, ...restGate];
+const staticJobIndex = GATE_NEEDS.indexOf(GATE_PARTS[0]);
 const ciRun = { ...run, id: 30, path: ".github/workflows/ci.yml" };
 const signatureRun = {
   ...run,
@@ -89,7 +94,9 @@ test("성공 작업의 필수 단계 누락을 단계 이름과 함께 거부한
     failureCode(
       sha,
       { ...run, conclusion: "failure" },
-      [{ ...macos, conclusion: "failure" }, ...gateJobs.slice(1)],
+      gateJobs.map((entry, index) =>
+        index === staticJobIndex ? { ...entry, conclusion: "failure" } : entry,
+      ),
       gate,
     ),
     "CHECK_FAILED",

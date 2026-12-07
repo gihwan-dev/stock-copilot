@@ -5,7 +5,7 @@
 - 결정한 사람: 사용자(주인 목표 "PR CI·병합 검사 모두 벽시계 5분 이내"), 조정자 지시(3차 PR 범위: `merge-gate-static` 분리·`merge-gate-macos-rust` 캐시 미스 해소·`master` 푸시 macOS 러너 적체 방지)
 - 관련 작업: `gihwan-dev/ci-5m-stage3`, `gihwan-dev/ci-5m-stage4`, ADR 0232(1차 단축), ADR 0233(2차 단축), ADR 0214(빌드 캐시 보안), ADR 0208(필수 검사 이름), ADR 0164·0205(`test-diff` 승인 묶음), ADR 0156·0165(macOS 슬롯 직렬화)
 - 대체하는 서술: ADR 0233의 `merge-gate-static` 내부 `gate-test-diff-linux` 직렬 실행과 `linux-test` 캐시 복원, `gate-macos-rust`의 비정렬 5/6개 패키지 피처 집합, ADR 0156·0233의 `ci.yml` 최상위 `master` 비취소(`cancel-in-progress: "${{ github.ref != 'refs/heads/master' }}"`) 및 `ci.yml` `macos`의 승인 전용 `master` 커밋 50분 재실행 서술
-- 반영한 문서: `.github/workflows/merge-gate.yml`, `.github/workflows/ci.yml`, `justfile`, `harness/check-list/justfile.json`, `harness/check-list/list.mjs`, `harness/ci/split-jobs.mjs`, `harness/ci/linux/exclusions.mjs`, `harness/ci/slow-tests.mjs`, `harness/ci/slow-tests.json`, `harness/ci/approval-scope.mjs`, `crates/xtask/src/test_diff.rs`, `crates/xtask/src/test_diff/platform_split_tests.rs`, `harness/ci/workflow-policy/check.mjs`·`policy.json`, `harness/ci/tests/fast-gate-split.test.mjs`·`slow-tests.test.mjs`·`ruleset-merge-gate.test.mjs`·`pr-node-checks.test.mjs`·`clean-workflows.test.mjs`·`workflow-policy.test.mjs`·`h52-ci-contract.test.mjs`·`h59-capacity.test.mjs`, `docs/adr/0021-codex-compatible-harness.md`(known-gaps 건수)
+- 반영한 문서: `.github/workflows/merge-gate.yml`, `.github/workflows/ci.yml`, `justfile`, `harness/check-list/justfile.json`, `harness/check-list/list.mjs`, `harness/ci/split-jobs.mjs`, `harness/ci/merge-gate-verdict.mjs`, `harness/ci/remote-check.mjs`, `harness/ci/linux/exclusions.mjs`, `harness/ci/slow-tests.mjs`, `harness/ci/slow-tests.json`, `harness/ci/approval-scope.mjs`, `crates/xtask/src/test_diff.rs`, `crates/xtask/src/test_diff/platform_split_tests.rs`, `harness/ci/workflow-policy/check.mjs`·`policy.json`, `harness/ci/tests/fast-gate-split.test.mjs`·`slow-tests.test.mjs`·`ruleset-merge-gate.test.mjs`·`pr-node-checks.test.mjs`·`clean-workflows.test.mjs`·`workflow-policy.test.mjs`·`h52-ci-contract.test.mjs`·`h59-capacity.test.mjs`·`h52-remote-check.test.mjs`·`h52-review3.test.mjs`·`h63-diff-mutants.test.mjs`, `docs/adr/0021-codex-compatible-harness.md`(known-gaps 건수)
 
 ## 맥락
 
@@ -42,6 +42,16 @@ PR #60 병합 검증 `TRAIN-11`(`run 47880526076`) 실측에서 Linux `merge-gat
   2. `node harness/tsc-violations/check.mjs`(`4s`)는 `force-consistent-casing-in-file-names.ts` 사례가 macOS APFS 대소문자 비구분 파일 시스템(ADR 0214)에서만 `TS1261`을 내고 Linux ext4에서는 `TS2307`로 실패하므로 `gate-macos`에 그대로 유지한다. 마찬가지로 `node harness/generated-files/check.mjs`(웜 `~5s`)도 `harness/generated-files/generated.mjs`가 Linux에서 빌드 불가한 macOS 전용 `src-tauri`(`gen-bindings`)를 빌드하므로 `gate-macos`에 유지한다.
   3. `harness/check-list/list.mjs`의 `runnableRustTestArgs`가 `darwin`에서는 `macosUnifiedPackages`로 `cargo nextest list`를 호출해(`xtask::bin/xtask` 스위트 판정은 동일) 직전 `nextest --macos-only`·`test-diff-macos`가 만든 테스트 바이너리 캐시를 재컴파일 없이 재사용하게 정렬했다.
 - **예상 효과**: 일반 PR 웜 캐시 기준 `merge-gate-macos` `~370s` → `~215~235s`(3분 35~55초대, 목표 `300s` 대비 `~65~85s` 여유).
+
+## 승인 전용 커밋(`merge/approve-*`) macOS 러너 무할당 보완 (`merge-gate-scope`)
+
+`merge/approve-TRAIN-12`(`run 47911539699`) 실측에서 승인 기록(`harness/test-diff/bundles/*.toml`)만 바꾼 커밋의 Linux 8개 작업은 `10~32s`에 끝났으나, `merge-gate-macos`가 `macos-15` 러너를 먼저 배정받은 뒤 내부 `scope` 단계로 건너뛰는 구조여서 GitHub `macos-15` arm64 용량 제한 시간대에 macOS 실행이 0초 필요한 승인 전용 커밋조차 15분 큐 초과(`abandoned`)로 2회 연속 실패했다.
+
+- **조치**:
+  1. `.github/workflows/merge-gate.yml`에 초경량 `ubuntu-24.04-arm` 선행 작업 `merge-gate-scope`(`timeout-minutes: 10`, `checkout(fetch-depth: 0)` → `setup-node` → `node harness/ci/approval-scope.mjs` → `node harness/ci/merge-gate-verdict.mjs checked`, 출력 `heavy`·`checked`)를 추가하고, `merge-gate-macos`에만 `needs: ["merge-gate-scope"]`와 `if: "needs.merge-gate-scope.outputs.heavy != 'no'"`를 부여했다. 나머지 Ubuntu 8개 작업은 `merge-gate-scope`를 기다리지 않고 병렬 실행해 일반 병합 벽시계 지연은 `~8~10s`로 제한하고, 승인 전용 커밋에서는 `merge-gate-macos`가 즉시 `skipped`되어 macOS 러너를 0회 할당한다.
+  2. `harness/ci/merge-gate-verdict.mjs`의 닫힌 집계 `partProblems`는 `merge-gate.yml#merge-gate`에서 `merge-gate-scope`가 `result === "success"`, `outputs.checked === "yes"`, `outputs.heavy === "no"`로 성공하고 나머지 실행된 8개 Ubuntu 작업도 모두 `heavy === "no"`로 일치하며 `merge-gate-macos`가 빈 출력의 `result === "skipped"`일 때만 예외를 허용한다. 일반 병합(`heavy != 'no'`), `merge-gate-scope` 실패·취소·누락, 범위 불일치, 비허용 작업의 `skipped`는 모두 즉시 실패(fail-closed)한다.
+  3. `harness/ci/workflow-policy/policy.json`은 `needs.merge-gate-scope.outputs.heavy != 'no'`를 전역 `conditions`가 아닌 `jobConditions[".github/workflows/merge-gate.yml#merge-gate-macos"]`에만 한정하고, `workflow-policy/check.mjs`는 `job.if`가 참조하는 `needs.<작업>.`이 `job.needs`에 선언돼 있는지 검증한다. `merge-gate` 집계와 `harness/ci/remote-check.mjs` 모두 `merge-gate-scope`를 필수 포함(`GATE_NEEDS`)한다.
+- **효과**: `merge/approve-*` 승인 전용 커밋의 `merge-gate`가 `macos-15` 러너를 전혀 소비하지 않고 `~25s` 내에 종료된다.
 
 ## 알려진 빈틈
 
