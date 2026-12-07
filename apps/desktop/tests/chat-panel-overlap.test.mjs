@@ -43,30 +43,47 @@ const reachable = (page, label) =>
     return hit !== null && target.contains(hit) ? "reachable" : "covered";
   }, label);
 
+const sheetHandle = (page) =>
+  page.getByRole("separator", { name: "채팅 너비 조절" });
 const panelBox = (page) =>
-  page.locator('aside[aria-label="AI 채팅"]').last().boundingBox();
+  sheetHandle(page).locator("xpath=following-sibling::*[1]").boundingBox();
+const frameBox = (page) =>
+  page.locator('aside[aria-label="AI 채팅"]').boundingBox();
+const sheetMinimum = 448;
+const sheetMaximum = 0.85;
+const widthKeys = { default: [], narrowest: ["End"], widest: ["Home"] };
+
+const setWidth = async (page, width) => {
+  for (const key of widthKeys[width]) await sheetHandle(page).press(key);
+};
+
+const widthHolds = async (page, width) => {
+  const panel = await panelBox(page);
+  const frame = await frameBox(page);
+  const widest = Math.max(sheetMinimum, frame.width * sheetMaximum);
+  if (width === "narrowest") return Math.abs(panel.width - sheetMinimum) <= 1;
+  if (width === "widest") return Math.abs(panel.width - widest) <= 2;
+  return panel.width >= sheetMinimum - 1 && panel.width <= widest + 2;
+};
+
+const openChat = async (page) => {
+  await page.click("[data-chat-launcher]");
+  await page.locator("aside textarea").last().waitFor();
+};
 
 test("the open chat panel leaves every page header button reachable at the minimum window", async () => {
   await withAuditServer(async (target) => {
     for (const size of ["minimum", "medium", "wide"])
       for (const [scenario, label] of headed)
-        for (const extent of ["wide", "regular"]) {
+        for (const width of Object.keys(widthKeys)) {
+          const name = `${scenario} ${size} ${width}`;
           const { context, page } = await openPage(target, scenario, size);
           try {
             assert.equal(await reachable(page, label), "reachable");
-            await page.click("[data-chat-launcher]");
-            await page.locator("aside textarea").last().waitFor();
-            if (extent === "regular")
-              await page
-                .getByRole("button", { name: "채팅 좁게 보기" })
-                .click();
-            const panel = await panelBox(page);
-            assert.ok(panel.width > 300, `${scenario} ${size} ${extent}`);
-            assert.equal(
-              await reachable(page, label),
-              "reachable",
-              `${scenario} ${size} ${extent}`,
-            );
+            await openChat(page);
+            await setWidth(page, width);
+            assert.ok(await widthHolds(page, width), name);
+            assert.equal(await reachable(page, label), "reachable", name);
           } finally {
             await context.close();
           }
@@ -219,23 +236,19 @@ test("the open chat panel starts below a page header wrapped onto two lines by a
     for (const size of ["minimum", "medium", "wide"])
       for (const [scenario, label] of wrappedHeaders)
         for (const [cause, line] of wrapCauses)
-          for (const extent of ["wide", "regular"]) {
-            const name = `${scenario} ${size} ${cause} ${extent}`;
+          for (const width of ["narrowest", "widest"]) {
+            const name = `${scenario} ${size} ${cause} ${width}`;
             const { context, page } = await openPage(target, scenario, size);
             try {
-              await page.click("[data-chat-launcher]");
-              await page.locator("aside textarea").last().waitFor();
-              if (extent === "regular")
-                await page
-                  .getByRole("button", { name: "채팅 좁게 보기" })
-                  .click();
+              await openChat(page);
+              await setWidth(page, width);
               const before = await panelBox(page);
               const header = await wrapHeader(page, label, cause);
               assert.equal(header.grown, "two-lines", name);
               assert.equal(header.line, line, name);
               assert.equal(header.right, "right-end", name);
               const panel = await panelBox(page);
-              assert.ok(panel.width > 300, name);
+              assert.ok(await widthHolds(page, width), name);
               assert.ok(panel.y >= header.bottom, name);
               assert.ok(panel.y > before.y, name);
               assert.equal(await reachable(page, label), "reachable", name);
@@ -243,5 +256,140 @@ test("the open chat panel starts below a page header wrapped onto two lines by a
               await context.close();
             }
           }
+  });
+});
+
+const passThrough = (page, limit) =>
+  page.evaluate((right) => {
+    const frame = globalThis.document.querySelector(
+      'aside[aria-label="AI 채팅"]',
+    );
+    const top = frame.getBoundingClientRect().top;
+    const launcher = globalThis.document
+      .querySelector("[data-chat-launcher]")
+      ?.getBoundingClientRect();
+    const apart = (rect) =>
+      launcher === undefined ||
+      rect.right <= launcher.left ||
+      rect.left >= launcher.right ||
+      rect.bottom <= launcher.top ||
+      rect.top >= launcher.bottom;
+    const targets = [
+      ...globalThis.document.querySelectorAll(
+        "main button, main a, main [role=switch], main input",
+      ),
+    ].filter((item) => {
+      const rect = item.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      return (
+        rect.width > 0 &&
+        rect.height > 0 &&
+        y > top &&
+        y < globalThis.innerHeight &&
+        x > 0 &&
+        x < globalThis.innerWidth &&
+        (right === null || rect.right <= right) &&
+        apart(rect)
+      );
+    });
+    const blocked = targets.filter((item) => {
+      const rect = item.getBoundingClientRect();
+      const hit = globalThis.document.elementFromPoint(
+        rect.left + rect.width / 2,
+        rect.top + rect.height / 2,
+      );
+      return hit !== null && frame.contains(hit);
+    });
+    for (const item of globalThis.document.querySelectorAll("[data-probe]"))
+      item.removeAttribute("data-probe");
+    targets
+      .find((item) => !blocked.includes(item))
+      ?.setAttribute("data-probe", "");
+    return {
+      checked: targets.length,
+      blocked: blocked.map(
+        (item) => item.textContent.trim() || item.outerHTML.slice(0, 80),
+      ),
+    };
+  }, limit);
+
+test("the chat frame passes page clicks beside the open sheet and everywhere when the chat is closed", async () => {
+  await withAuditServer(async (target) => {
+    for (const size of ["minimum", "wide"]) {
+      const checked = { closed: 0, open: 0 };
+      for (const [scenario] of headed) {
+        const name = `${scenario} ${size}`;
+        const { context, page } = await openPage(target, scenario, size);
+        try {
+          const closed = await passThrough(page, null);
+          assert.deepEqual(closed.blocked, [], `${name} closed`);
+          checked.closed += closed.checked;
+          if (closed.checked > 0)
+            await page.locator("[data-probe]").click({ trial: true });
+          await openChat(page);
+          await setWidth(page, "narrowest");
+          const sheet = await panelBox(page);
+          const open = await passThrough(page, sheet.x - 12);
+          assert.deepEqual(open.blocked, [], `${name} open`);
+          checked.open += open.checked;
+          if (open.checked > 0)
+            await page.locator("[data-probe]").click({ trial: true });
+        } finally {
+          await context.close();
+        }
+      }
+      assert.ok(checked.closed > 0, size);
+      assert.ok(checked.open > 0, size);
+    }
+  });
+});
+
+test("the sheet width is saved only by the user's drag or keys and survives a narrow window", async () => {
+  await withAuditServer(async (target) => {
+    const { context, page } = await openPage(target, "home-ready", "wide");
+    try {
+      const stored = () =>
+        page.evaluate(() =>
+          globalThis.localStorage.getItem("stock-copilot.chat-sheet-share"),
+        );
+      await openChat(page);
+      assert.equal(await stored(), null);
+      await sheetHandle(page).press("ArrowLeft");
+      const keyed = await stored();
+      assert.notEqual(keyed, null);
+      const handle = await sheetHandle(page).boundingBox();
+      const y = handle.y + handle.height / 2;
+      await page.mouse.move(handle.x + handle.width / 2, y);
+      await page.mouse.down();
+      await page.mouse.move(handle.x + 100, y, { steps: 8 });
+      await page.mouse.up();
+      const dragged = await stored();
+      assert.notEqual(dragged, keyed);
+      const chosen = await panelBox(page);
+      assert.ok(chosen.width > sheetMinimum + 1);
+      await page.setViewportSize(sizes.minimum);
+      await page.waitForFunction(
+        (wide) => globalThis.innerWidth < wide,
+        sizes.wide.width,
+      );
+      await page.waitForTimeout(200);
+      assert.ok(Math.abs((await panelBox(page)).width - sheetMinimum) <= 1);
+      assert.equal(await stored(), dragged);
+      await page.reload();
+      await page.waitForFunction(() => globalThis.auditState === "ready");
+      await openChat(page);
+      assert.equal(await stored(), dragged);
+      await page.setViewportSize(sizes.wide);
+      await page.waitForFunction(
+        (wide) => globalThis.innerWidth === wide,
+        sizes.wide.width,
+      );
+      await page.waitForTimeout(200);
+      assert.ok(Math.abs((await panelBox(page)).width - chosen.width) <= 1);
+      assert.equal(await stored(), dragged);
+    } finally {
+      await context.close();
+    }
   });
 });

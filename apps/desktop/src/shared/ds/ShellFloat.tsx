@@ -46,6 +46,8 @@ export const AssistantSheet = (props: {
   <div className={sheetClasses[props.state]}>{props.children}</div>
 );
 
+const handleHidden = { open: undefined, closed: "true" } as const;
+
 const sheetHandleClasses = {
   open: "flex-none pl-gap-hairline pointer-catch hover:bg-primary focus-visible:bg-primary focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-focus-ring",
   closed: "flex-none pl-gap-hairline",
@@ -57,19 +59,31 @@ export const ResizableSheet = (props: {
 }): ReactElement => {
   const [share] = useState(readSheetShare);
   return (
-    <Group orientation="horizontal" className="flex flex-1 scroll-flex">
+    <Group
+      orientation="horizontal"
+      onLayoutChanged={(layout, meta): void => {
+        if (meta.isUserInteraction)
+          saveSheetShare({
+            asPercentage:
+              new Map(Object.entries(meta.requestedLayout ?? layout)).get(
+                sheetLimits.id,
+              ) ?? 0,
+          });
+      }}
+      className="flex flex-1 scroll-flex"
+    >
       <Panel id="assistant-gap" className="flex" />
       <Separator
         aria-label={text("shell.resizeChat", "ko")}
         disabled={props.state === "closed"}
+        aria-hidden={handleHidden[props.state]}
         className={sheetHandleClasses[props.state]}
       />
       <Panel
-        id="assistant-sheet"
+        id={sheetLimits.id}
         defaultSize={share}
         minSize={sheetLimits.minSize}
         maxSize={sheetLimits.maxSize}
-        onResize={saveSheetShare}
         className="flex flex-col scroll-flex"
       >
         {props.children}

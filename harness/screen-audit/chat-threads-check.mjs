@@ -13,13 +13,9 @@ await withAuditServer(async ({ browser, url }) => {
       const nav = page.getByRole("navigation", { name: "채팅", exact: true });
       const row = (name) => nav.getByRole("button", { name, exact: true });
       const box = page.getByRole("textbox", { name: "메시지" });
-      const toggle = row("채팅");
       const fresh = row("새 채팅");
-      await toggle.focus();
-      await toggle.press("Space");
-      assert.equal(await toggle.getAttribute("aria-expanded"), "false");
-      await toggle.press("Enter");
       await row("기존 시장 대화").waitFor();
+      assert.equal(await row("채팅").count(), 0);
       await fresh.click();
       await row("제목 없는 대화").waitFor();
       const long = "테스트용긴제목".repeat(20);
@@ -36,7 +32,7 @@ await withAuditServer(async ({ browser, url }) => {
         .getByRole("button", { name: "설정", exact: true })
         .first()
         .click();
-      await nav.waitFor({ state: "hidden" });
+      await page.getByRole("heading", { level: 1, name: "설정" }).waitFor();
       await page
         .getByRole("button", { name: "이전 화면으로", exact: true })
         .first()

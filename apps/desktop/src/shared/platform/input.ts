@@ -185,7 +185,11 @@ export const readChatShare = (): PanelShare =>
   clampPanelShare(storedShare(chatWidthKey) ?? initialChatShare(), chatBounds);
 export const saveChatShare = storeShare(chatWidthKey, chatBounds);
 const sheetBounds: PanelBounds = { min: 20, max: 85, initial: 50 };
-export const sheetLimits = { minSize: 448, maxSize: "85" } as const;
+export const sheetLimits = {
+  id: "assistant-sheet",
+  minSize: 448,
+  maxSize: "85",
+} as const;
 export const readSheetShare = (): PanelShare =>
   clampPanelShare(storedShare(sheetWidthKey), sheetBounds);
 export const saveSheetShare = storeShare(sheetWidthKey, sheetBounds);
