@@ -1,7 +1,8 @@
+use crate::order_size::{OrderSize, order_size};
 use crate::{
     AccountDisplayFact, ClientOrderPrefix, DisplayInstrumentName, EstimatedOrderFee,
     ExecutionToken, InstrumentNameFact, Market, MaskedAccountNumber, MoneyError, OrderAmountBasis,
-    OrderExpectedAmount, OrderFxRates, OrderSide, OrderTerms, Price, Quantity, Symbol,
+    OrderExpectedAmount, OrderFxRates, OrderSide, Price, Quantity, Symbol,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,51 +220,29 @@ pub(crate) fn order_values(
     OrderSummaryError,
 > {
     let intent = token.intent();
-    let (quantity, limit_price, result, basis) = match *intent.terms() {
-        OrderTerms::KrLimit {
-            quantity, price, ..
-        } => {
-            let limit = price.price();
-            (
-                SummaryQuantity::Specified(quantity.quantity()),
-                SummaryLimitPrice::Specified(limit),
-                limit.checked_mul(&quantity.quantity()),
-                OrderAmountBasis::Fixed,
-            )
-        }
-        OrderTerms::UsLimit {
-            quantity, price, ..
-        } => {
-            let limit = price.price();
-            (
-                SummaryQuantity::Specified(quantity.quantity()),
-                SummaryLimitPrice::Specified(limit),
-                limit.checked_mul(&quantity.quantity()),
-                OrderAmountBasis::Fixed,
-            )
-        }
-        OrderTerms::KrMarket { quantity, .. } | OrderTerms::UsMarketBuy { quantity } => (
-            SummaryQuantity::Specified(quantity.quantity()),
+    let (quantity, limit_price, result, basis) = match order_size(intent.terms()) {
+        OrderSize::Shares {
+            quantity,
+            limit: Some(limit),
+        } => (
+            SummaryQuantity::Specified(quantity),
+            SummaryLimitPrice::Specified(limit),
+            limit.checked_mul(&quantity),
+            OrderAmountBasis::Fixed,
+        ),
+        OrderSize::Shares {
+            quantity,
+            limit: None,
+        } => (
+            SummaryQuantity::Specified(quantity),
             SummaryLimitPrice::Absent,
-            token
-                .execution_observation()
-                .price()
-                .checked_mul(&quantity.quantity()),
+            token.execution_observation().price().checked_mul(&quantity),
             OrderAmountBasis::Estimated,
         ),
-        OrderTerms::UsMarketSell { quantity } => (
-            SummaryQuantity::Specified(quantity.quantity()),
-            SummaryLimitPrice::Absent,
-            token
-                .execution_observation()
-                .price()
-                .checked_mul(&quantity.quantity()),
-            OrderAmountBasis::Estimated,
-        ),
-        OrderTerms::UsMarketAmountBuy { amount } => (
+        OrderSize::Amount(amount) => (
             SummaryQuantity::Absent,
             SummaryLimitPrice::Absent,
-            Ok(amount.money()),
+            Ok(amount),
             OrderAmountBasis::Fixed,
         ),
     };
