@@ -53,11 +53,12 @@ impl std::fmt::Debug for TriggerInputs<'_> {
     }
 }
 
-async fn thresholds(repositories: &SqliteRepositories) -> domain::WakeThresholds {
-    match NewsDataSettingsRepository::load(repositories).await {
-        Ok(Some(settings)) => settings.wake(),
-        Ok(None) | Err(_) => domain::WakeThresholds::default(),
-    }
+async fn thresholds(
+    repositories: &SqliteRepositories,
+) -> Result<domain::WakeThresholds, SystemPortError> {
+    Ok(NewsDataSettingsRepository::load(repositories)
+        .await?
+        .map_or_else(domain::WakeThresholds::default, |settings| settings.wake()))
 }
 
 impl WakeTriggerHub {
@@ -96,7 +97,7 @@ impl WakeTriggerHub {
                 repository: &repository,
                 events: inputs.events,
             },
-            thresholds: thresholds(inputs.repositories).await,
+            thresholds: thresholds(inputs.repositories).await?,
         };
         let mut outcomes = record.disclosures(arrivals, held).await?;
         outcomes.extend(record.news(&recent, now).await?);
@@ -122,7 +123,7 @@ pub async fn record_price_moves(
         repository: &repository,
         events: inputs.events,
     };
-    let limits = thresholds(inputs.repositories).await;
+    let limits = thresholds(inputs.repositories).await?;
     let mut outcomes = Vec::new();
     for moved in moves {
         outcomes.push(
@@ -205,12 +206,37 @@ fn report(recorded: &Result<Vec<WakeTriggerOutcome>, SystemPortError>) {
 }
 
 #[derive(Debug, Clone)]
-pub struct StoredTriggerUrgency(pub Arc<SqliteRepositories>);
+pub struct StoredTriggerUrgency {
+    repositories: Arc<SqliteRepositories>,
+    notified: Arc<RwLock<BTreeSet<DisclosureKey>>>,
+}
+
+impl StoredTriggerUrgency {
+    #[must_use]
+    pub fn new(repositories: Arc<SqliteRepositories>) -> Self {
+        Self {
+            repositories,
+            notified: Arc::default(),
+        }
+    }
+
+    fn first_notice(&self, key: &DisclosureKey) -> DisclosureUrgency {
+        let mut notified = match self.notified.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if notified.insert(key.clone()) {
+            DisclosureUrgency::Urgent
+        } else {
+            DisclosureUrgency::NonUrgent
+        }
+    }
+}
 
 impl DisclosureUrgencyLookup for StoredTriggerUrgency {
     fn urgency(&self, key: &DisclosureKey) -> DisclosureUrgency {
-        match self.0.recorded_disclosure_action(key) {
-            Some(DisclosureAction::WakeAndNotify) => DisclosureUrgency::Urgent,
+        match self.repositories.recorded_disclosure_action(key) {
+            Some(DisclosureAction::WakeAndNotify) => self.first_notice(key),
             Some(
                 DisclosureAction::Wake | DisclosureAction::Briefing | DisclosureAction::CollectOnly,
             )

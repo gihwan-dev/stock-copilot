@@ -2974,7 +2974,7 @@ fn product_event_bus<D: NotificationDelivery + 'static>(
         >::subscribed_kinds(),
         NotificationEventSubscriber::new(
             AsyncRuntimeNotificationDispatch::new(subscribers.notifier),
-            StoredTriggerUrgency(Arc::clone(&subscribers.audit)),
+            StoredTriggerUrgency::new(Arc::clone(&subscribers.audit)),
         ),
     );
     let clock: Arc<dyn application::Clock> = subscribers.clock;
@@ -6756,7 +6756,7 @@ mod wake_trigger_store_tests {
             NotificationEventSubscriber::<DispatchTo, StoredTriggerUrgency>::subscribed_kinds(),
             NotificationEventSubscriber::new(
                 DispatchTo(Arc::clone(dispatched)),
-                StoredTriggerUrgency(Arc::clone(repositories)),
+                StoredTriggerUrgency::new(Arc::clone(repositories)),
             ),
         );
         let _watch = builder.subscribe(
@@ -6810,7 +6810,7 @@ mod wake_trigger_store_tests {
     fn unknown_disclosures_are_not_urgent() {
         let repositories = Arc::new(SqliteRepositories::new(SharedDatabase::new()));
         assert_eq!(
-            StoredTriggerUrgency(repositories).urgency(&key("20261207000009")),
+            StoredTriggerUrgency::new(repositories).urgency(&key("20261207000009")),
             DisclosureUrgency::NonUrgent
         );
     }
@@ -6864,6 +6864,35 @@ mod wake_trigger_store_tests {
                 .expect("기록");
             assert_eq!(seen(&unheld), vec![Seen::NotWaking]);
             assert_eq!(dispatched.0.read().expect("잠금").len(), 1);
+        });
+    }
+
+    #[test]
+    fn one_urgent_disclosure_for_several_holdings_notifies_once() {
+        tauri::async_runtime::block_on(async {
+            let opened = opened("shared-disclosure").await;
+            let dispatched = Arc::new(Dispatched::default());
+            let published = Arc::new(Published::default());
+            let events = bus(&opened.repositories, &dispatched, &published);
+            let clock = FixedClock(now());
+            let inputs = TriggerInputs {
+                repositories: opened.repositories.as_ref(),
+                clock: &clock,
+                events: &events,
+            };
+            let mut shared = disclosure("20261207000005", "매매거래정지");
+            shared.instruments = vec![id("005930"), id("005935")];
+            let held = BTreeSet::from([id("005930"), id("005935")]);
+            let outcomes = WakeTriggerHub::default()
+                .record_arrivals(&inputs, &[shared], &held)
+                .await
+                .expect("기록");
+            assert_eq!(seen(&outcomes), vec![Seen::Recorded, Seen::Recorded]);
+            assert_eq!(published.0.read().expect("잠금").len(), 2);
+            assert_eq!(
+                dispatched.0.read().expect("잠금").as_slice(),
+                &[Notification::UrgentDisclosure]
+            );
         });
     }
 
@@ -7000,5 +7029,248 @@ mod wake_trigger_store_tests {
             assert_eq!(dispatched.0.read().expect("잠금").len(), 0);
             assert_eq!(record_price_moves(&inputs, &[]).await, Ok(Vec::new()));
         });
+    }
+}
+
+#[cfg(test)]
+mod price_move_assembly_tests {
+    use application::{
+        Clock, EventSubscriber, PortError, PortfolioRepository, QuoteObservation, SecretValue,
+        SubscriberFailure,
+    };
+    use domain::{
+        AccountId, AcquisitionPrice, BuyingPower, Candle, CandleObservation, CandlePeriod,
+        CandleStatus, CandleTime, CommonShare, Currency, DisplayInstrumentName, DomainEvent,
+        DomainEventKind, Holding, HoldingObservation, InstrumentId, KoreanMasterDetail,
+        LiquidationTrading, ListingStatus, MasterCode, MasterInstrument, MasterInstrumentRow,
+        MasterSecurityType, Money, Nanosecond, NumericInput, NxtTrading, OffsetSeconds, Ohlcv,
+        Portfolio, Price, PriceAdjustment, Quantity, QuoteInstrument, Symbol, SyncOutcome,
+        SyncRecord, TimeInterval, Timestamp, TradingSuspension, UnixSeconds,
+    };
+    use src_tauri::holdings_link::InstrumentDirectory;
+    use src_tauri::ipc::instruments::{InstrumentMarket, InstrumentsIpcState};
+    use src_tauri::ipc::state::{BoxFuture, ScreenState};
+    use src_tauri::platform::notifier::{FilteredNotifier, NotificationPreferences};
+    use src_tauri::platform::system_notification::SystemNotificationDelivery;
+    use src_tauri::wake_triggers::record_app_price_moves;
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, RwLock};
+    use store_sqlite::{SharedDatabase, SqliteRepositories};
+
+    const KST: i32 = 32_400;
+    const DAY: i64 = 86_400;
+
+    fn number(text: &str) -> NumericInput {
+        NumericInput::try_new(text).expect("숫자")
+    }
+
+    fn price(text: &str) -> Price {
+        Price::parse(&number(text), Currency::Krw).expect("가격")
+    }
+
+    fn money(text: &str, currency: Currency) -> Money {
+        Money::parse(&number(text), currency).expect("금액")
+    }
+
+    fn local(seconds: i64) -> Timestamp {
+        Timestamp::from_parts(
+            UnixSeconds::new(seconds),
+            Nanosecond::new(0),
+            OffsetSeconds::new(KST),
+        )
+        .expect("시각")
+    }
+
+    fn samsung() -> MasterInstrument {
+        MasterInstrument::try_new(MasterInstrumentRow {
+            listing_market: MasterCode::try_new("KOSPI").expect("시장"),
+            symbol: Symbol::try_new("005930").expect("심볼"),
+            instrument_id: InstrumentId::try_new("inst-1").expect("ID"),
+            name: DisplayInstrumentName::try_new("삼성전자").expect("이름"),
+            security_type: MasterSecurityType::from_code(
+                MasterCode::try_new("STOCK").expect("유형"),
+            ),
+            currency: Currency::Krw,
+            listing_status: ListingStatus::Active,
+            common_share: CommonShare::Common,
+            korean_detail: Some(KoreanMasterDetail {
+                liquidation: LiquidationTrading::Regular,
+                krx: TradingSuspension::Clear,
+                nxt: NxtTrading::Unsupported,
+            }),
+            observed_at: local(1_795_564_800),
+        })
+        .expect("마스터")
+    }
+
+    fn portfolio(now: Timestamp, current: &str) -> Portfolio {
+        let holding = Holding::new(
+            samsung().order_instrument().expect("종목"),
+            Quantity::parse(&number("10")).expect("수량"),
+            AcquisitionPrice::try_new(money("60000", Currency::Krw)).expect("평단"),
+            HoldingObservation::new(Some(price(current)), None, now),
+        )
+        .expect("보유");
+        Portfolio::new(
+            vec![holding],
+            BuyingPower::new(money("1000000", Currency::Krw), now),
+            BuyingPower::new(money("0", Currency::Usd), now),
+        )
+        .expect("포트폴리오")
+    }
+
+    struct YesterdayClose(Timestamp);
+
+    impl InstrumentMarket for YesterdayClose {
+        fn quotes(
+            &self,
+            _instruments: Vec<QuoteInstrument>,
+        ) -> BoxFuture<'_, Result<Vec<QuoteObservation>, PortError>> {
+            Box::pin(std::future::ready(Ok(Vec::new())))
+        }
+
+        fn daily(
+            &self,
+            instrument: QuoteInstrument,
+            _window: TimeInterval,
+        ) -> BoxFuture<'_, Result<Vec<Candle>, PortError>> {
+            let seconds = *self.0.utc_seconds().as_i64();
+            let midnight = seconds
+                .checked_add(i64::from(KST))
+                .and_then(|shifted| shifted.checked_rem_euclid(DAY))
+                .and_then(|into_day| seconds.checked_sub(into_day))
+                .expect("자정");
+            let close = price("65000");
+            let candle = Candle::try_new(
+                instrument.instrument_id().clone(),
+                CandleTime::try_new(
+                    local(midnight.checked_sub(DAY).expect("어제")),
+                    CandlePeriod::Daily,
+                )
+                .expect("일봉"),
+                PriceAdjustment::Raw,
+                Ohlcv::try_new(
+                    close,
+                    close,
+                    close,
+                    close,
+                    Quantity::parse(&number("0")).expect("거래량"),
+                )
+                .expect("OHLCV"),
+                CandleObservation::new(self.0, CandleStatus::Finalized),
+            )
+            .expect("봉");
+            Box::pin(std::future::ready(Ok(vec![candle])))
+        }
+    }
+
+    #[derive(Default)]
+    struct Published(RwLock<Vec<DomainEvent>>);
+
+    struct PublishTo(Arc<Published>);
+
+    impl EventSubscriber for PublishTo {
+        fn on_event(&self, event: &DomainEvent) -> Result<(), SubscriberFailure> {
+            self.0
+                .0
+                .write()
+                .map_err(|_poison| SubscriberFailure::Unavailable)?
+                .push(event.clone());
+            Ok(())
+        }
+    }
+
+    fn moved(published: &Published) -> Vec<DomainEvent> {
+        published.0.read().expect("잠금").clone()
+    }
+
+    #[test]
+    fn a_synced_holding_that_moved_past_the_daily_percent_records_a_price_trigger() {
+        let shared = SharedDatabase::new();
+        let repositories = Arc::new(SqliteRepositories::new(shared.clone()));
+        let published = Arc::new(Published::default());
+        let mut builder = application::EventBusBuilder::default();
+        let _watch = builder.subscribe(
+            BTreeSet::from([DomainEventKind::PriceMoved]),
+            PublishTo(Arc::clone(&published)),
+        );
+        let events = Arc::new(builder.build());
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        let now = clock.now();
+        let notifier = Arc::new(FilteredNotifier::new(
+            SystemNotificationDelivery::<tauri::Wry>::new(Arc::default()),
+            NotificationPreferences::default(),
+        ));
+        let ai = super::ai_composition_tests::without_claude(&clock, &events, &repositories);
+        let toss = super::product_toss(&clock, &events, &repositories).expect("토스 조립");
+        let account = AccountId::new(413);
+        let _selected = toss.accounts.replace(vec![account.clone()]);
+        let portfolios = Arc::clone(&toss.portfolios);
+        let ports: src_tauri::ports::Ports<super::AppPortTypes> = super::product_ports(
+            &repositories,
+            (notifier, &toss),
+            &clock,
+            Arc::clone(&events),
+            ai,
+        );
+        let screen = ScreenState::from_ports(&ports);
+        let directory = InstrumentDirectory::default();
+        directory.replace(&[samsung()]);
+        let market: Arc<dyn InstrumentMarket> = Arc::new(YesterdayClose(now));
+        let app = tauri::test::mock_builder()
+            .manage(ports)
+            .manage(screen)
+            .manage(directory)
+            .manage(Arc::clone(&repositories))
+            .manage(InstrumentsIpcState::new(
+                market,
+                Arc::clone(&repositories),
+                Arc::clone(&clock),
+                events,
+            ))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("앱");
+        let folder = std::path::PathBuf::from("../../../target/wake-price-assembly")
+            .join(format!("moves-{}", std::process::id()));
+        let _stale = std::fs::remove_dir_all(&folder);
+        tauri::async_runtime::block_on(async {
+            let path = store_sqlite::DatabasePath::new(folder.join("store.db"));
+            src_tauri::database::prepare_directory(&path).expect("폴더");
+            let database = store_sqlite::Database::open(
+                &path,
+                &SecretValue::new(vec![61; 32]),
+                clock.as_ref(),
+            )
+            .expect("열기");
+            assert!(shared.install(database).await.is_none());
+            let _steady = portfolios
+                .record(
+                    &account,
+                    &SyncRecord::new(now, SyncOutcome::Complete(portfolio(now, "66000"))),
+                )
+                .await
+                .expect("동기화 기록");
+            record_app_price_moves::<tauri::test::MockRuntime, super::AppPortTypes>(app.handle())
+                .await;
+            assert_eq!(moved(&published), Vec::new());
+            let later = clock.now();
+            let _jumped = portfolios
+                .record(
+                    &account,
+                    &SyncRecord::new(later, SyncOutcome::Complete(portfolio(later, "71400"))),
+                )
+                .await
+                .expect("동기화 기록");
+            record_app_price_moves::<tauri::test::MockRuntime, super::AppPortTypes>(app.handle())
+                .await;
+            let _closed = shared.close().await;
+        });
+        assert_eq!(
+            moved(&published),
+            vec![DomainEvent::PriceMoved(
+                InstrumentId::try_new("inst-1").expect("ID")
+            )]
+        );
+        let _cleaned = std::fs::remove_dir_all(&folder);
     }
 }
