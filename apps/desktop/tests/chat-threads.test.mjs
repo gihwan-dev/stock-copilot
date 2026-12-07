@@ -94,8 +94,8 @@ test("keeps delayed streams and drafts in their selected sessions and reopens st
     assert.ok(view.container.textContent.includes("예시 응답 · fixture-alpha"));
     await select("기존 시장 대화");
     assert.ok(view.container.textContent.includes("저장된 예시 답변입니다."));
-    w.fireEvent.click(btn("채팅"));
-    assert.equal(nav().querySelectorAll("li").length, 0);
+    assert.equal(btn("채팅"), undefined);
+    assert.equal(nav().querySelectorAll("li").length, 3);
     assert.ok(box());
   } finally {
     bundle.close();

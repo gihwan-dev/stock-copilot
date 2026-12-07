@@ -137,7 +137,6 @@ const Shell = (): ReactElement => {
     <AppShell
       assistant={assistant.panel}
       assistantOpen={assistant.state}
-      assistantExtent={assistant.extent}
       onAssistantOpenChange={assistant.change}
       navigation={
         <Destinations

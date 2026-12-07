@@ -3,7 +3,7 @@ import type { DockPanel, UiText } from "../lib";
 import { DockWidgetControls, DockWorkspace } from "./docking";
 import { Button } from "./Button";
 import type { Action } from "./control-types";
-import { ChatBody } from "./AppShell";
+import { ChatBody } from "./ShellFloat";
 import { Heading } from "./Heading";
 import type { LayoutChildren } from "./layout-children";
 
@@ -39,45 +39,88 @@ const innerClasses = {
   fill: "flex flex-col flex-1 gap-space-4 w-full max-w-content-max scroll-flex",
 } as const;
 
+const headerClasses = {
+  page: "anchor-page-header flex flex-wrap items-center gap-space-2 px-space-3 @content-medium:px-space-6 py-space-1 min-h-toolbar-height border-b-hairline border-solid border-line bg-surface w-full max-w-full scroll-flex",
+  conversation:
+    "anchor-page-header flex flex-wrap items-center gap-space-2 px-space-4 py-space-1 min-h-toolbar-height border-b-hairline border-solid border-line bg-surface w-full max-w-full scroll-flex",
+} as const;
+
+const ConversationBody = (props: {
+  readonly conversation: NonNullable<Props["conversation"]>;
+  readonly widgets: Props["widgets"];
+  readonly children: Props["children"];
+}): ReactElement => (
+  <div className="flex flex-col flex-1 w-full max-w-full scroll-flex">
+    {props.children === undefined ? null : (
+      <div className="flex flex-col gap-space-1 px-space-4 py-space-2 border-b-hairline border-solid border-line">
+        {props.children}
+      </div>
+    )}
+    {props.widgets === undefined ? null : (
+      <DockWorkspace sections={props.widgets} />
+    )}
+    <ChatBody
+      chat={props.conversation.messages}
+      composer={props.conversation.composer}
+    />
+  </div>
+);
+
+const PageHeader = (props: {
+  readonly kind: "page" | "conversation";
+  readonly title: UiText;
+  readonly layout: "scroll" | "fill" | "workspace";
+  readonly navigation: ReactElement | undefined;
+  readonly actions: Action | undefined;
+}): ReactElement => (
+  <header className={headerClasses[props.kind]}>
+    <div className="flex-1 wrap-slot scroll-flex py-gap-hairline">
+      <Heading level={1}>{props.title}</Heading>
+    </div>
+    {props.layout === "workspace" ? <DockWidgetControls /> : null}
+    {props.navigation === undefined ? null : (
+      <div className="max-w-full scroll-flex">{props.navigation}</div>
+    )}
+    {props.actions === undefined ? null : (
+      <Button
+        size="control-height-sm"
+        onClick={props.actions.onPress}
+        disabled={props.actions.disabled ?? "enabled"}
+      >
+        {props.actions.label}
+      </Button>
+    )}
+  </header>
+);
+
 export const Page = (props: Props): ReactElement => {
   const layout = props.layout ?? "scroll";
-  const body = (
-    <div className={bodyClasses[layout]}>
-      <div className={innerClasses[layout]}>
-        {props.children}
-        {props.widgets !== undefined ? (
-          <DockWorkspace sections={props.widgets} />
-        ) : null}
-        {props.conversation === undefined ? null : (
-          <ChatBody
-            chat={props.conversation.messages}
-            composer={props.conversation.composer}
-          />
-        )}
-      </div>
-    </div>
-  );
   return (
     <div className={rootClasses[layout]}>
-      <header className="anchor-page-header flex flex-wrap items-center gap-space-2 px-space-3 @content-medium:px-space-6 py-space-1 min-h-toolbar-height border-b-hairline border-solid border-line bg-surface w-full max-w-full scroll-flex">
-        <div className="flex-1 wrap-slot scroll-flex py-gap-hairline">
-          <Heading level={1}>{props.title}</Heading>
+      <PageHeader
+        kind={props.conversation === undefined ? "page" : "conversation"}
+        title={props.title}
+        layout={layout}
+        navigation={props.navigation}
+        actions={props.actions}
+      />
+      {props.conversation === undefined ? (
+        <div className={bodyClasses[layout]}>
+          <div className={innerClasses[layout]}>
+            {props.children}
+            {props.widgets !== undefined ? (
+              <DockWorkspace sections={props.widgets} />
+            ) : null}
+          </div>
         </div>
-        {props.layout === "workspace" ? <DockWidgetControls /> : null}
-        {props.navigation === undefined ? null : (
-          <div className="max-w-full scroll-flex">{props.navigation}</div>
-        )}
-        {props.actions === undefined ? null : (
-          <Button
-            size="control-height-sm"
-            onClick={props.actions.onPress}
-            disabled={props.actions.disabled ?? "enabled"}
-          >
-            {props.actions.label}
-          </Button>
-        )}
-      </header>
-      {body}
+      ) : (
+        <ConversationBody
+          conversation={props.conversation}
+          widgets={props.widgets}
+        >
+          {props.children}
+        </ConversationBody>
+      )}
     </div>
   );
 };

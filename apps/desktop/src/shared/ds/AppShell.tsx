@@ -1,4 +1,4 @@
-import { useId, useState, type ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { quoteTargetScope, text } from "../lib";
 import {
@@ -9,20 +9,19 @@ import {
   readChatShare,
   saveChatShare,
   shellDismiss,
-  useFollowEnd,
   useShellResize,
 } from "../platform/input";
 import { Divider } from "./Divider";
 import {
-  AssistantSlot,
-  assistantFrame,
-  ChatScroll,
+  AssistantSheet,
+  AssistantLauncher,
+  ChatBody,
+  ResizableSheet,
   ShellMain,
   useShellPanels,
 } from "./ShellFloat";
 import {
   ChatDivider,
-  ChatFooter,
   ShellNavigation,
   ChatHead,
   ListBody,
@@ -78,22 +77,6 @@ const ShellSidebar = (props: {
     </>
   );
 };
-export const ChatBody = (props: {
-  readonly chat: ReactElement;
-  readonly composer: ReactElement | null;
-}): ReactElement => {
-  const followId = useId();
-  useFollowEnd(followId, props.composer === null ? "none" : "end");
-  return (
-    <>
-      <div id={followId} className="flex flex-col flex-1 scroll-flex">
-        <ChatScroll chat={props.chat} />
-      </div>
-      <ChatFooter composer={props.composer} />
-    </>
-  );
-};
-
 const ResizableArea = (props: {
   readonly main: ReactElement;
   readonly chat: ReactElement;
@@ -170,25 +153,29 @@ const ShellChat = (
     </>
   );
 };
-const assistantClasses = {
-  closed: "absolute bottom-space-6 right-space-6 z-panel flex",
-  regular:
-    "absolute top-below-header mt-space-1 bottom-space-1 right-space-2 z-panel flex flex-col w-chat-width max-w-full bg-surface shadow-popover rounded-md border-hairline border-solid border-line scroll-flex",
-  wide: "absolute top-below-header mt-space-1 bottom-space-1 right-space-2 z-panel flex flex-col w-full max-w-chat-width-max bg-surface shadow-popover rounded-md border-hairline border-solid border-line scroll-flex",
-} as const;
 const ShellAssistant = (props: {
   readonly shell: AppShellProps;
-  readonly frame: "closed" | "regular" | "wide";
-}): ReactElement | null => {
+  readonly state: PanelState;
+}): ReactElement => {
   const target = quoteTargetScope.useTarget();
-  return props.shell.assistantOpen === undefined ? null : (
+  const sheet = (
+    <AssistantSheet state={props.state}>{props.shell.assistant}</AssistantSheet>
+  );
+  return (
     <aside
       aria-label={text("shell.chat", "ko")}
-      className={assistantClasses[props.frame]}
+      className="absolute top-below-header mt-space-1 bottom-space-1 left-space-1 right-space-2 z-panel flex pointer-pass"
       onDragOver={target?.over}
       onDrop={target?.drop}
     >
-      <AssistantSlot shell={props.shell} />
+      <PanelLayout fallback={sheet}>
+        <ResizableSheet state={props.state}>{sheet}</ResizableSheet>
+      </PanelLayout>
+      {props.state === "open" ? null : (
+        <div className="absolute bottom-space-6 right-space-6 flex pointer-catch">
+          <AssistantLauncher onChange={props.shell.onAssistantOpenChange} />
+        </div>
+      )}
     </aside>
   );
 };
@@ -227,7 +214,9 @@ export const AppShell = (props: AppShellProps): ReactElement => {
               onChange={updateChat}
             />
           )}
-          <ShellAssistant shell={props} frame={assistantFrame(props)} />
+          {props.assistantOpen === undefined ? null : (
+            <ShellAssistant shell={props} state={props.assistantOpen} />
+          )}
         </div>
         <ShellSidebar
           list={props.list}
