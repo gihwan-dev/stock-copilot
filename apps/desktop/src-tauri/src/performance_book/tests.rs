@@ -392,3 +392,159 @@ fn a_finished_period_failure_stays_distinct_from_a_live_or_unstarted_calculation
         ))))
     );
 }
+
+fn calendar_date(year: i32, month: u8, day: u8) -> CalendarDate {
+    CalendarDate::from_parts(
+        domain::CalendarYear::new(year),
+        domain::MonthNumber::new(month),
+        domain::DayNumber::new(day),
+    )
+    .expect("날짜")
+}
+
+fn kst_at(date: CalendarDate, hours: u64) -> Timestamp {
+    let start = date
+        .start_at_offset(OffsetSeconds::new(32_400))
+        .expect("자정");
+    let span = domain::TimeSpan::try_new(
+        domain::SpanSeconds::new(hours.checked_mul(3_600).expect("초")),
+        Nanosecond::new(0),
+    )
+    .expect("기간");
+    start.checked_add(span).expect("시각")
+}
+
+struct EmptyPortfolios;
+
+impl application::PortfolioRepository for EmptyPortfolios {
+    fn record(
+        &self,
+        _account: &AccountId,
+        _record: &domain::SyncRecord<domain::Portfolio>,
+    ) -> impl Future<Output = Result<application::WriteCompleted, SystemPortError>> + Send {
+        ready(Ok(application::WriteCompleted))
+    }
+
+    fn latest(
+        &self,
+        _account: &AccountId,
+    ) -> impl Future<Output = Result<Option<domain::SyncRecord<domain::Portfolio>>, SystemPortError>>
+    + Send {
+        ready(Ok(None))
+    }
+}
+
+struct MemoryBackfillStore {
+    rows: SettledRowSet,
+}
+
+impl SettledRowsSource for MemoryBackfillStore {
+    fn settled_rows(
+        &self,
+        _account: &AccountId,
+    ) -> impl Future<Output = Result<SettledRowSet, SystemPortError>> + Send {
+        ready(Ok(self.rows.clone()))
+    }
+}
+
+impl application::ValuationRepository for MemoryBackfillStore {
+    fn append(
+        &self,
+        _account: &AccountId,
+        _snapshot: &domain::ValuationSnapshot,
+    ) -> impl Future<Output = Result<application::RecordOutcome, SystemPortError>> + Send {
+        ready(Ok(application::RecordOutcome::Recorded))
+    }
+
+    fn history(
+        &self,
+        _account: &AccountId,
+        _window: TimeInterval,
+    ) -> impl Future<Output = Result<Vec<domain::ValuationSnapshot>, SystemPortError>> + Send {
+        ready(Ok(Vec::new()))
+    }
+}
+
+fn settled_deposit_on(account: &AccountId, date: CalendarDate) -> SettledRowSet {
+    let deposit_at = kst_at(date, 10);
+    let item = Transaction::try_new(TransactionData {
+        kind: TransactionKind::Deposit,
+        market: domain::Market::Kr,
+        currency: Currency::Krw,
+        symbol: None,
+        asset_class: None,
+        isin: None,
+        quantity: None,
+        filled_price: None,
+        amount: Some(money("100000", Currency::Krw)),
+        commission: money("0", Currency::Krw),
+        tax: money("0", Currency::Krw),
+        net_amount: Some(money("100000", Currency::Krw)),
+        exchange_rate: None,
+        settlement_date: date,
+        settlement: Settlement::Settled,
+        transaction_time: Some(deposit_at),
+        cancellation: Cancellation::Regular,
+    })
+    .expect("입금 행");
+    let stored = StoredTransaction::try_restore(item, deposit_at, None).expect("저장 행");
+    SettledRowSet::try_restore(
+        account.clone(),
+        vec![stored],
+        TransactionBatch::try_new(Vec::new()).expect("목록"),
+        Some(deposit_at),
+    )
+    .expect("행 집합")
+}
+
+fn missing_for(rows: SettledRowSet, account: &AccountId, now: Timestamp) -> Vec<CalendarDate> {
+    let store = MemoryBackfillStore { rows };
+    tauri::async_runtime::block_on(super::missing_days_for_account(
+        &store,
+        &EmptyPortfolios,
+        account,
+        now,
+    ))
+    .expect("누락일 계산")
+}
+
+#[test]
+fn missing_days_skips_empty_accounts_today_weekends_and_caps_lookback() {
+    let account = AccountId::new(7);
+    let now = kst_at(calendar_date(2026, 3, 10), 9);
+
+    assert_eq!(
+        missing_for(SettledRowSet::new(account.clone()), &account, now),
+        Vec::new()
+    );
+    assert_eq!(
+        missing_for(
+            settled_deposit_on(&account, calendar_date(2026, 3, 10)),
+            &account,
+            now
+        ),
+        Vec::new()
+    );
+    assert_eq!(
+        missing_for(
+            settled_deposit_on(&account, calendar_date(2026, 3, 6)),
+            &account,
+            now
+        ),
+        vec![calendar_date(2026, 3, 6), calendar_date(2026, 3, 9)]
+    );
+
+    let capped_days = missing_for(
+        settled_deposit_on(&account, calendar_date(2023, 1, 2)),
+        &account,
+        now,
+    );
+    assert!(
+        capped_days
+            .first()
+            .is_some_and(|first| *first >= calendar_date(2025, 3, 9)),
+        "상한 밖 무한 과거를 잡지 않는다: {:?}",
+        capped_days.first()
+    );
+    assert_eq!(capped_days.last().copied(), Some(calendar_date(2026, 3, 9)));
+}

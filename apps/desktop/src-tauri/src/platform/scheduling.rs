@@ -13,8 +13,9 @@ use scheduler::{
     TossSpecWatchJob, TransactionsSyncJob,
 };
 use scheduler::{
-    DEFAULT_TICK_INTERVAL_SECONDS, JobError, JobRegistry, NoMarketCalendar, PortfolioSyncJob,
-    PortfolioSyncPort, Scheduler, SchedulerEventBridge, SyncDemand,
+    DEFAULT_TICK_INTERVAL_SECONDS, ExchangeMarketCalendar, JobError, JobRegistry,
+    MarketCalendarSource, NoMarketCalendar, PortfolioSyncJob, PortfolioSyncPort, Scheduler,
+    SchedulerEventBridge, SyncDemand,
 };
 use scheduler::{IntradayWatchInbox, IntradayWatchJob, IntradayWatchSubscriber};
 use scheduler::{ScheduleSettings, SchedulerOptions};
@@ -100,34 +101,15 @@ pub fn start_background<R: Runtime, P: PortTypes>(app: &App<R>) -> SchedulingSta
     };
     let demand = Arc::new(SyncDemand::new());
     let intraday = Arc::new(IntradayWatchInbox::new());
-    let mut registry = JobRegistry::new();
-    if registry
-        .register(PortfolioSyncJob::new(
-            Arc::new(AppPortfolioSync::<R, P>::new(app.handle().clone())),
-            Arc::new(NoMarketCalendar),
-            Arc::clone(&demand),
-        ))
-        .is_err()
-    {
-        return SchedulingStart::InvalidSchedule;
-    }
-    if let Some(repositories) = app.try_state::<Arc<SqliteRepositories>>()
-        && register_stored_jobs::<R, P>(
-            &mut registry,
-            app.handle(),
-            repositories.as_ref(),
-            app.try_state::<SpecWatchInputs>()
-                .map(|inputs| inputs.inner().clone()),
-            Arc::clone(&intraday),
-        )
-        .is_err()
-    {
-        return SchedulingStart::InvalidSchedule;
-    }
+    let calendars = exchange_calendar(&ports);
     let stored = app
         .try_state::<Arc<SqliteRepositories>>()
         .map(|state| state.as_ref().clone());
-    let Ok(built) = build_scheduler(app, &ports, registry, stored.as_ref()) else {
+    let Ok(registry) = build_registry::<R, P>(app, &calendars, &demand, &intraday, stored.as_ref())
+    else {
+        return SchedulingStart::InvalidSchedule;
+    };
+    let Ok(built) = build_scheduler(app, &ports, registry, calendars, stored.as_ref()) else {
         return SchedulingStart::InvalidSchedule;
     };
     let scheduler = Arc::new(built);
@@ -146,6 +128,32 @@ pub fn start_background<R: Runtime, P: PortTypes>(app: &App<R>) -> SchedulingSta
     );
     app.manage(Arc::new(runtime));
     SchedulingStart::Started
+}
+
+fn build_registry<R: Runtime, P: PortTypes>(
+    app: &App<R>,
+    calendars: &Arc<dyn MarketCalendarSource>,
+    demand: &Arc<SyncDemand>,
+    intraday: &Arc<IntradayWatchInbox>,
+    stored: Option<&SqliteRepositories>,
+) -> Result<JobRegistry, RegistryError> {
+    let mut registry = JobRegistry::new();
+    registry.register(PortfolioSyncJob::new(
+        Arc::new(AppPortfolioSync::<R, P>::new(app.handle().clone())),
+        Arc::clone(calendars),
+        Arc::clone(demand),
+    ))?;
+    if let Some(repositories) = stored {
+        register_stored_jobs::<R, P>(
+            &mut registry,
+            app.handle(),
+            repositories,
+            app.try_state::<SpecWatchInputs>()
+                .map(|inputs| inputs.inner().clone()),
+            Arc::clone(intraday),
+        )?;
+    }
+    Ok(registry)
 }
 
 fn activity_notice<R: Runtime>(app: AppHandle<R>) -> ActivityNotice {
@@ -176,6 +184,7 @@ fn build_scheduler<R: Runtime, P: PortTypes>(
     app: &App<R>,
     ports: &Ports<P>,
     registry: JobRegistry,
+    calendars: Arc<dyn MarketCalendarSource>,
     stored: Option<&SqliteRepositories>,
 ) -> Result<PortScheduler<P>, scheduler::ScheduleTimeError> {
     Scheduler::with_options(
@@ -183,10 +192,25 @@ fn build_scheduler<R: Runtime, P: PortTypes>(
         Arc::clone(&ports.ai_jobs),
         registry,
         SchedulerOptions {
-            calendars: Arc::new(NoMarketCalendar),
+            calendars,
             records: job_records(app, stored),
         },
     )
+}
+
+fn exchange_calendar<P: PortTypes>(ports: &Ports<P>) -> Arc<dyn MarketCalendarSource> {
+    Arc::new(ExchangeMarketCalendar::new(Arc::<P::Clock>::clone(
+        &ports.clock,
+    )))
+}
+
+fn app_market_calendar<R: Runtime, P: PortTypes>(
+    app: &AppHandle<R>,
+) -> Arc<dyn MarketCalendarSource> {
+    match app.try_state::<Ports<P>>() {
+        Some(ports) => exchange_calendar(&ports),
+        None => Arc::new(NoMarketCalendar),
+    }
 }
 
 fn job_records<R: Runtime>(
@@ -292,7 +316,7 @@ pub fn register_stored_jobs<R: Runtime, P: PortTypes>(
     registry.register(IntradayWatchJob::new(stored(), intraday))?;
     registry.register(TransactionsSyncJob::new(
         stored(),
-        Arc::new(NoMarketCalendar),
+        app_market_calendar::<R, P>(app),
     ))?;
     if app
         .try_state::<crate::platform::resolution::ResolutionDataSlot>()

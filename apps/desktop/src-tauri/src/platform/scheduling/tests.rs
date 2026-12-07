@@ -131,3 +131,50 @@ fn without_an_estimate_flow_no_rearm_is_installed() {
     let _records = job_records(&app, None);
     assert!(app.try_state::<Arc<EstimateRearm>>().is_none());
 }
+
+fn kst_unix(unix_seconds: i64) -> Timestamp {
+    Timestamp::from_parts(
+        UnixSeconds::new(unix_seconds),
+        Nanosecond::new(0),
+        OffsetSeconds::new(32_400),
+    )
+    .expect("시각")
+}
+
+#[test]
+fn app_market_calendar_uses_real_exchange_calendar_when_ports_are_managed() {
+    let saturday = kst_unix(1_772_859_600);
+    let monday_open = kst_unix(1_773_018_000);
+    let mut ports = crate::tests::support::ports();
+    ports.clock = Arc::new(SteppedClock::new(saturday));
+    let clock = Arc::clone(&ports.clock);
+    let app = mock_builder()
+        .manage(ports)
+        .build(mock_context(noop_assets()))
+        .expect("앱");
+    let calendars = super::app_market_calendar::<
+        tauri::test::MockRuntime,
+        crate::tests::support::TestPorts,
+    >(app.handle());
+    assert_eq!(
+        scheduler::trading_status_now(calendars.as_ref(), saturday),
+        domain::MarketTradingStatus::Closed
+    );
+    clock.advance_to(monday_open).expect("월요일 장중");
+    assert_eq!(
+        scheduler::trading_status_now(calendars.as_ref(), monday_open),
+        domain::MarketTradingStatus::Open
+    );
+
+    let bare = mock_builder()
+        .build(mock_context(noop_assets()))
+        .expect("포트 없음");
+    let fallback = super::app_market_calendar::<
+        tauri::test::MockRuntime,
+        crate::tests::support::TestPorts,
+    >(bare.handle());
+    assert_eq!(
+        scheduler::trading_status_now(fallback.as_ref(), saturday),
+        domain::MarketTradingStatus::Unknown
+    );
+}

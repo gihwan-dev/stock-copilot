@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
 use application::{
@@ -120,6 +120,139 @@ pub fn traded_stocks(rows: &SettledRowSet) -> Vec<Stock> {
 
 const CARRY_DAYS: i64 = 7;
 const LOOKBACK_SECONDS: u64 = 14 * 86_400;
+const KST_OFFSET_SECONDS: i32 = 32_400;
+pub const MAX_BACKFILL_LOOKBACK_DAYS: u64 = 365;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FxFallback {
+    CarryWithinWindow,
+    ExactDayOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DayShift {
+    Backward(u64),
+    Forward(u64),
+}
+
+fn shift_calendar_date(date: CalendarDate, shift: DayShift) -> Option<CalendarDate> {
+    let utc = date.start_at_offset(domain::OffsetSeconds::new(0)).ok()?;
+    let days = match shift {
+        DayShift::Backward(count) | DayShift::Forward(count) => count,
+    };
+    let span = domain::TimeSpan::try_new(
+        domain::SpanSeconds::new(days.checked_mul(86_400)?),
+        domain::Nanosecond::new(0),
+    )
+    .ok()?;
+    let shifted = match shift {
+        DayShift::Backward(_) => utc.checked_sub(span).ok()?,
+        DayShift::Forward(_) => utc.checked_add(span).ok()?,
+    };
+    Some(shifted.offset_calendar_date())
+}
+
+async fn existing_snapshot_dates<Store: application::ValuationRepository>(
+    store: &Store,
+    account: &AccountId,
+    from: CalendarDate,
+    before_exclusive: CalendarDate,
+) -> Result<BTreeSet<CalendarDate>, application::SystemPortError> {
+    let kst = domain::OffsetSeconds::new(KST_OFFSET_SECONDS);
+    let (Ok(start), Ok(end)) = (
+        from.start_at_offset(kst),
+        before_exclusive.start_at_offset(kst),
+    ) else {
+        return Ok(BTreeSet::new());
+    };
+    let Ok(window) = TimeInterval::try_new(start, end) else {
+        return Ok(BTreeSet::new());
+    };
+    let snapshots = store.history(account, window).await?;
+    Ok(snapshots
+        .iter()
+        .map(domain::ValuationSnapshot::settlement_date)
+        .collect())
+}
+
+async fn account_activity_start<Store, Portfolios>(
+    store: &Store,
+    portfolios: &Portfolios,
+    account: &AccountId,
+    lookback_floor: CalendarDate,
+    today: CalendarDate,
+) -> Result<(Option<CalendarDate>, BTreeSet<CalendarDate>), application::SystemPortError>
+where
+    Store: SettledRowsSource + application::ValuationRepository,
+    Portfolios: application::PortfolioRepository,
+{
+    let kst = domain::OffsetSeconds::new(KST_OFFSET_SECONDS);
+    let existing = existing_snapshot_dates(store, account, lookback_floor, today).await?;
+    let rows = store.settled_rows(account).await?;
+    let earliest_tx = rows
+        .active_settled_for_calculation()
+        .map(|row| row.data().settlement_date)
+        .min();
+    let earliest_snapshot = existing.first().copied();
+    let earliest_portfolio = portfolios
+        .latest(account)
+        .await?
+        .filter(|record| match record.outcome() {
+            domain::SyncOutcome::Complete(_) | domain::SyncOutcome::Partial(_) => true,
+            domain::SyncOutcome::Failed | domain::SyncOutcome::AccessBlocked => false,
+        })
+        .and_then(|record| record.recorded_at().date_at_offset(kst).ok());
+    let earliest = [earliest_tx, earliest_snapshot, earliest_portfolio]
+        .into_iter()
+        .flatten()
+        .min();
+    Ok((earliest, existing))
+}
+
+pub async fn missing_days_for_account<Store, Portfolios>(
+    store: &Store,
+    portfolios: &Portfolios,
+    account: &AccountId,
+    now: Timestamp,
+) -> Result<Vec<CalendarDate>, application::SystemPortError>
+where
+    Store: SettledRowsSource + application::ValuationRepository,
+    Portfolios: application::PortfolioRepository,
+{
+    let kst = domain::OffsetSeconds::new(KST_OFFSET_SECONDS);
+    let Ok(today) = now.date_at_offset(kst) else {
+        return Ok(Vec::new());
+    };
+    let Some(end_date) = shift_calendar_date(today, DayShift::Backward(1)) else {
+        return Ok(Vec::new());
+    };
+    let lookback_floor =
+        shift_calendar_date(end_date, DayShift::Backward(MAX_BACKFILL_LOOKBACK_DAYS))
+            .unwrap_or(end_date);
+    let (earliest_activity, existing) =
+        account_activity_start(store, portfolios, account, lookback_floor, today).await?;
+    let Some(earliest) = earliest_activity else {
+        return Ok(Vec::new());
+    };
+    let start_date = earliest.max(lookback_floor);
+    if start_date > end_date {
+        return Ok(Vec::new());
+    }
+    let mut missing = Vec::new();
+    let mut cursor = start_date;
+    while cursor <= end_date {
+        if !existing.contains(&cursor)
+            && scheduler::valuation_day_status(cursor) == scheduler::MarketDayStatus::Open
+        {
+            missing.push(cursor);
+        }
+        let Some(next) = shift_calendar_date(cursor, DayShift::Forward(1)) else {
+            break;
+        };
+        cursor = next;
+    }
+    Ok(missing)
+}
 
 fn candle_window(window: SettlementWindow, now: Timestamp) -> Result<TimeInterval, PortError> {
     let lookback = domain::TimeSpan::try_new(
@@ -174,7 +307,7 @@ impl FeedHistory {
         Ok(fetched)
     }
 
-    async fn rate(&self, date: CalendarDate) -> Option<FxRate> {
+    async fn rate_with_policy(&self, date: CalendarDate, fallback: FxFallback) -> Option<FxRate> {
         if let Some(found) = self.caches.lock().await.rates.get(&date) {
             return Some(*found);
         }
@@ -183,25 +316,46 @@ impl FeedHistory {
             let _previous = self.caches.lock().await.rates.insert(date, fetched);
             return Some(fetched);
         }
-        let mut caches = self.caches.lock().await;
-        let carried = caches
-            .rates
-            .range(..date)
-            .next_back()
-            .filter(|(earlier, _rate)| {
-                earlier
-                    .days_until(date)
-                    .is_ok_and(|gap| *gap.as_i64() <= CARRY_DAYS)
-            })
-            .and_then(|(_earlier, rate)| {
-                let until = at.checked_add(domain::TimeSpan::DAY).ok()?;
-                rate.carried_to(TimeInterval::try_new(at, until).ok()?)
-            });
-        match carried {
-            Some(_) => caches.carried_rates = caches.carried_rates.saturating_add(1),
-            None => caches.missing_rates = caches.missing_rates.saturating_add(1),
+        match fallback {
+            FxFallback::ExactDayOnly => None,
+            FxFallback::CarryWithinWindow => {
+                let mut caches = self.caches.lock().await;
+                let carried = caches
+                    .rates
+                    .range(..date)
+                    .next_back()
+                    .filter(|(earlier, _rate)| {
+                        earlier
+                            .days_until(date)
+                            .is_ok_and(|gap| *gap.as_i64() <= CARRY_DAYS)
+                    })
+                    .and_then(|(_earlier, rate)| {
+                        let until = at.checked_add(domain::TimeSpan::DAY).ok()?;
+                        rate.carried_to(TimeInterval::try_new(at, until).ok()?)
+                    });
+                match carried {
+                    Some(_) => caches.carried_rates = caches.carried_rates.saturating_add(1),
+                    None => caches.missing_rates = caches.missing_rates.saturating_add(1),
+                }
+                carried
+            }
         }
-        carried
+    }
+
+    async fn window_day_with_policy(
+        &self,
+        date: CalendarDate,
+        fallback: FxFallback,
+    ) -> Result<Option<WindowDay>, PortError> {
+        let kr = self.calendar(KnownMarket::Kr, date).await?;
+        let us = self.calendar(KnownMarket::Us, date).await?;
+        let Ok(calendar) = SnapshotCalendar::new(&kr, &us) else {
+            return Ok(None);
+        };
+        Ok(Some(WindowDay {
+            calendar,
+            fx: self.rate_with_policy(date, fallback).await,
+        }))
     }
 
     pub async fn take_rate_gaps(&self) -> (usize, usize) {
@@ -212,13 +366,25 @@ impl FeedHistory {
         counts
     }
 
+    pub async fn invalidate_day(&self, date: CalendarDate) {
+        let mut caches = self.caches.lock().await;
+        caches
+            .candles
+            .retain(|(_stock, from), _candles| *from > date);
+        let _removed = caches.rates.remove(&date);
+    }
+
     async fn candles_of(
         &self,
         stock: &Stock,
         window: SettlementWindow,
     ) -> Result<Vec<Candle>, PortError> {
         let key = (stock.clone(), window.from());
-        if let Some(found) = self.caches.lock().await.candles.get(&key) {
+        if let Some((_cached_key, found)) = self.caches.lock().await.candles.iter().find(
+            |((cached_stock, cached_from), _candles)| {
+                cached_stock == stock && *cached_from <= window.from()
+            },
+        ) {
             return Ok(found.clone());
         }
         let instrument = quote(stock).ok_or_else(unavailable)?;
@@ -284,15 +450,8 @@ impl PerformanceHistorySource for FeedHistory {
     }
 
     async fn window_day(&self, date: CalendarDate) -> Result<Option<WindowDay>, PortError> {
-        let kr = self.calendar(KnownMarket::Kr, date).await?;
-        let us = self.calendar(KnownMarket::Us, date).await?;
-        let Ok(calendar) = SnapshotCalendar::new(&kr, &us) else {
-            return Ok(None);
-        };
-        Ok(Some(WindowDay {
-            calendar,
-            fx: self.rate(date).await,
-        }))
+        self.window_day_with_policy(date, FxFallback::CarryWithinWindow)
+            .await
     }
 
     async fn histories(
@@ -325,6 +484,39 @@ impl PerformanceHistorySource for FeedHistory {
     }
 }
 
+struct StrictDayHistory<'history>(&'history FeedHistory);
+
+impl PerformanceHistorySource for StrictDayHistory<'_> {
+    async fn reported_cash(
+        &self,
+        account: &AccountId,
+        currency: Currency,
+    ) -> Option<domain::BuyingPower> {
+        self.0.reported_cash(account, currency).await
+    }
+
+    async fn complete_transactions(
+        &self,
+        account: &AccountId,
+    ) -> Result<CompleteTransactionResponse, PortError> {
+        self.0.complete_transactions(account).await
+    }
+
+    async fn window_day(&self, date: CalendarDate) -> Result<Option<WindowDay>, PortError> {
+        self.0
+            .window_day_with_policy(date, FxFallback::ExactDayOnly)
+            .await
+    }
+
+    async fn histories(
+        &self,
+        rows: &SettledRowSet,
+        window: SettlementWindow,
+    ) -> Result<Vec<SnapshotInstrumentHistory>, PortError> {
+        self.0.histories(rows, window).await
+    }
+}
+
 struct ValuationClock(Timestamp);
 
 impl Clock for ValuationClock {
@@ -337,6 +529,25 @@ impl Clock for ValuationClock {
 pub enum DayRecord {
     Recorded,
     Deferred,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackfillOutcome {
+    Recorded,
+    AlreadyRecorded,
+    ClosedDay,
+    BeforeAccountActivity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackfillError {
+    FutureOrToday(CalendarDate),
+    Recompute(PerformanceRunError),
+    Storage(application::SystemPortError),
+    DateMismatch {
+        expected: CalendarDate,
+        actual: CalendarDate,
+    },
 }
 
 pub const DEFERRED_RETRY_MINUTES: [u64; 2] = [60, 180];
@@ -416,6 +627,51 @@ fn record_outcome(
     ));
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackfillPlan {
+    Compute,
+    Skip(BackfillOutcome),
+}
+
+async fn check_backfill_eligibility<Store, Portfolios>(
+    store: &Store,
+    portfolios: &Portfolios,
+    account: &AccountId,
+    date: CalendarDate,
+    today: CalendarDate,
+) -> Result<BackfillPlan, BackfillError>
+where
+    Store: SettledRowsSource + application::ValuationRepository,
+    Portfolios: application::PortfolioRepository,
+{
+    if date >= today {
+        return Err(BackfillError::FutureOrToday(date));
+    }
+    let Some(end_date) = shift_calendar_date(today, DayShift::Backward(1)) else {
+        return Ok(BackfillPlan::Skip(BackfillOutcome::BeforeAccountActivity));
+    };
+    let lookback_floor =
+        shift_calendar_date(end_date, DayShift::Backward(MAX_BACKFILL_LOOKBACK_DAYS))
+            .unwrap_or(end_date);
+    let (earliest_activity, existing) =
+        account_activity_start(store, portfolios, account, lookback_floor, today)
+            .await
+            .map_err(BackfillError::Storage)?;
+    if existing.contains(&date) {
+        return Ok(BackfillPlan::Skip(BackfillOutcome::AlreadyRecorded));
+    }
+    let Some(earliest) = earliest_activity else {
+        return Ok(BackfillPlan::Skip(BackfillOutcome::BeforeAccountActivity));
+    };
+    if date < earliest.max(lookback_floor) {
+        return Ok(BackfillPlan::Skip(BackfillOutcome::BeforeAccountActivity));
+    }
+    if scheduler::valuation_day_status(date) == scheduler::MarketDayStatus::Closed {
+        return Ok(BackfillPlan::Skip(BackfillOutcome::ClosedDay));
+    }
+    Ok(BackfillPlan::Compute)
+}
+
 impl PerformanceBook {
     #[must_use]
     pub fn new(history: Arc<FeedHistory>, clock: Arc<dyn Clock>) -> Self {
@@ -472,9 +728,10 @@ impl PerformanceBook {
         account: &AccountId,
         date: CalendarDate,
     ) -> Result<domain::ValuationSnapshot, PerformanceRunError> {
+        let strict = StrictDayHistory(self.history.as_ref());
         ComputePerformance {
             rows,
-            source: self.history.as_ref(),
+            source: &strict,
             clock: &ValuationClock(self.clock.now()),
         }
         .recompute_day(account, date)
@@ -496,6 +753,7 @@ impl PerformanceBook {
             Err(PerformanceRunError::EdgeDay(day, domain::SnapshotError::MissingPrice))
                 if day == date =>
             {
+                self.history.invalidate_day(date).await;
                 record_daily_note("deferred-until-session-close-candle");
                 return Ok(DayRecord::Deferred);
             }
@@ -507,6 +765,61 @@ impl PerformanceBook {
             .map_err(|error| format!("storage:{error:?}"))?;
         record_daily_note("recorded-from-session-closes");
         Ok(DayRecord::Recorded)
+    }
+
+    pub async fn backfill_day<Store, Portfolios>(
+        &self,
+        store: &Store,
+        portfolios: &Portfolios,
+        account: &AccountId,
+        date: CalendarDate,
+    ) -> Result<BackfillOutcome, BackfillError>
+    where
+        Store: SettledRowsSource + application::ValuationRepository,
+        Portfolios: application::PortfolioRepository,
+    {
+        let today = self
+            .clock
+            .now()
+            .date_at_offset(domain::OffsetSeconds::new(KST_OFFSET_SECONDS))
+            .map_err(|error| {
+                BackfillError::Recompute(PerformanceRunError::ValuationPeriod(
+                    domain::SnapshotError::Time(error),
+                ))
+            })?;
+        match check_backfill_eligibility(store, portfolios, account, date, today).await? {
+            BackfillPlan::Skip(outcome) => return Ok(outcome),
+            BackfillPlan::Compute => {}
+        }
+        let snapshot = match self.recompute_day(store, account, date).await {
+            Ok(found) => found,
+            Err(PerformanceRunError::NoValuedDays) => {
+                record_daily_note("backfill-closed-day");
+                return Ok(BackfillOutcome::ClosedDay);
+            }
+            Err(error) => {
+                self.history.invalidate_day(date).await;
+                record_daily_note(&format!("backfill-failed:{error:?}"));
+                return Err(BackfillError::Recompute(error));
+            }
+        };
+        if snapshot.settlement_date() != date {
+            return Err(BackfillError::DateMismatch {
+                expected: date,
+                actual: snapshot.settlement_date(),
+            });
+        }
+        let recorded = store
+            .append(account, &snapshot)
+            .await
+            .map_err(BackfillError::Storage)?;
+        match recorded {
+            application::RecordOutcome::Recorded => {
+                record_daily_note("backfill-recorded");
+                Ok(BackfillOutcome::Recorded)
+            }
+            application::RecordOutcome::AlreadyRecorded => Ok(BackfillOutcome::AlreadyRecorded),
+        }
     }
 
     pub async fn refresh<Rows: SettledRowsSource>(&self, rows: &Rows, account: &AccountId) {
