@@ -813,3 +813,9 @@ pub use rule_signal_outcome::{
     PendingRuleSnapshot, ResolveRuleSignalOutcomes, RuleOutcomeCandles, RuleOutcomeMarketData,
     RuleOutcomeReport, RuleOutcomeStep, RuleSignalSnapshotRepository,
 };
+mod signal_response;
+pub use signal_response::{
+    ExecutionLink, GetRuleSignalScorecard, RecordSignalExecution, RuleScorecardError,
+    RuleScorecardView, SignalResponseRepository, SkipOccurrenceError, SkipSignalOccurrence,
+    linked_snapshot,
+};

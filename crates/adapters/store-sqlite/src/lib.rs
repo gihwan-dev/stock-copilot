@@ -291,3 +291,7 @@ mod rule_signal_outcomes;
 pub use rule_signal_outcomes::RuleSignalOutcomeStore;
 #[cfg(test)]
 mod rule_signal_outcomes_tests;
+mod signal_responses;
+pub use signal_responses::SignalResponseStore;
+#[cfg(test)]
+mod signal_responses_tests;

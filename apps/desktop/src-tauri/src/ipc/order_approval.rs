@@ -14,6 +14,11 @@ use specta::Type;
 use tauri::{AppHandle, Manager, Runtime};
 
 use super::error::{IpcError, IpcErrorKind};
+use super::state::BoxFuture;
+
+pub trait SubmittedProposalFollowUp: Send + Sync {
+    fn submitted(&self, proposal: ProposalId) -> BoxFuture<'_, ()>;
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
@@ -73,6 +78,7 @@ pub struct OrderApprovalResponse {
 #[derive(Clone)]
 pub struct OrderApprovalRuntime {
     handler: Arc<dyn OrderApprovalHandler>,
+    follow_up: Option<Arc<dyn SubmittedProposalFollowUp>>,
 }
 
 impl fmt::Debug for OrderApprovalRuntime {
@@ -84,7 +90,18 @@ impl fmt::Debug for OrderApprovalRuntime {
 impl OrderApprovalRuntime {
     #[must_use]
     pub fn new(handler: Arc<dyn OrderApprovalHandler>) -> Self {
-        Self { handler }
+        Self {
+            handler,
+            follow_up: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_follow_up(self, follow_up: Arc<dyn SubmittedProposalFollowUp>) -> Self {
+        Self {
+            follow_up: Some(follow_up),
+            ..self
+        }
     }
 
     pub async fn request(
@@ -99,7 +116,14 @@ impl OrderApprovalRuntime {
         };
         let proposal_id = ProposalId::new(client_order_id);
         match self.handler.request_order_approval(&proposal_id).await {
-            Ok(outcome) => Ok(map_outcome(&outcome)),
+            Ok(outcome) => {
+                if let (ApprovalCommandOutcome::Submitted { .. }, Some(follow_up)) =
+                    (&outcome, &self.follow_up)
+                {
+                    follow_up.submitted(proposal_id).await;
+                }
+                Ok(map_outcome(&outcome))
+            }
             Err(error) => Err(map_error(&error)),
         }
     }
@@ -254,5 +278,7 @@ pub fn parse_order_approval_args(
         .map_err(|_error| OrderApprovalArgsError::InvalidProposalId)
 }
 
+#[cfg(test)]
+mod follow_up_tests;
 #[cfg(test)]
 mod tests;

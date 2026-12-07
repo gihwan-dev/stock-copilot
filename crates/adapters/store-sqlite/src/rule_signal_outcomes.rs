@@ -39,7 +39,7 @@ const fn direction_code(direction: RuleSignalDirection) -> &'static str {
     }
 }
 
-fn decode_direction(code: &str) -> rusqlite::Result<RuleSignalDirection> {
+pub(crate) fn decode_direction(code: &str) -> rusqlite::Result<RuleSignalDirection> {
     match code {
         "buy" => Ok(RuleSignalDirection::Buy),
         "sell" => Ok(RuleSignalDirection::Sell),
@@ -284,7 +284,10 @@ fn encode_outcome_payload(state: StoredRuleOutcomeState) -> (&'static str, Strin
     }
 }
 
-fn decode_outcome_payload(status: &str, raw: &str) -> rusqlite::Result<StoredRuleOutcomeState> {
+pub(crate) fn decode_outcome_payload(
+    status: &str,
+    raw: &str,
+) -> rusqlite::Result<StoredRuleOutcomeState> {
     let mut input = Decoder::new(raw);
     if !input.take_tag(OUTCOME_TAG)? {
         return Err(invalid(()));
@@ -340,7 +343,7 @@ fn decode_timestamp(seconds: i64, raw_nanos: i64, raw_offset: i64) -> rusqlite::
     .map_err(invalid)
 }
 
-fn decode_horizon(raw: i64) -> rusqlite::Result<OutcomeHorizon> {
+pub(crate) fn decode_horizon(raw: i64) -> rusqlite::Result<OutcomeHorizon> {
     let days = TradingDayCount::try_new(u16::try_from(raw).map_err(invalid)?).map_err(invalid)?;
     OutcomeHorizon::from_days(days).ok_or_else(|| invalid(()))
 }

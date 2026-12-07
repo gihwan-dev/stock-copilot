@@ -28,6 +28,7 @@ pub mod remembered_fundamentals;
 pub mod sector_classes;
 mod security;
 pub mod signal_flow;
+pub mod signal_response;
 pub mod sqlite_ports;
 pub mod startup;
 pub mod task_models;
