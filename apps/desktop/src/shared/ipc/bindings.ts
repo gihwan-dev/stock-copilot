@@ -75,6 +75,10 @@ export const commands = {
     typedError<UiAllocationView_Serialize, IpcError>(
       __TAURI_INVOKE("get_allocation", { request }),
     ),
+  getImportantDisclosures: () =>
+    typedError<UiImportantDisclosures, IpcError>(
+      __TAURI_INVOKE("get_important_disclosures"),
+    ),
   simulateTrades: (request: SimulateTradesRequest_Deserialize) =>
     typedError<UiTradeSimulation_Serialize, IpcError>(
       __TAURI_INVOKE("simulate_trades", { request }),
@@ -1711,6 +1715,8 @@ export type UiDisclosureKey = {
   receipt_no: string;
 };
 
+export type UiDisclosureLevel = "urgent" | "high";
+
 export type UiDisclosureRoutes = {
   dart: UiRouteState;
   sec: UiRouteState;
@@ -2676,6 +2682,19 @@ export type UiImportanceReason =
   | "conflicting-reports"
   | "notable-contribution"
   | "routine";
+
+export type UiImportantDisclosure = {
+  url: string;
+  symbol: string;
+  name: string;
+  title: string;
+  level: UiDisclosureLevel;
+  recorded_at: string;
+};
+
+export type UiImportantDisclosures = {
+  cards: UiImportantDisclosure[];
+};
 
 export type UiInformationSource =
   | "Web"

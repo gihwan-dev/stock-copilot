@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { AboutSection } from "../features/about";
 import { BriefingCard, BriefingHistoryScreen } from "../features/briefing";
+import { ImportantDisclosureCards } from "../features/disclosures";
 import { useDashboardResearch } from "../features/research";
 import { PortfolioOverview } from "../features/portfolio";
 import { useKeyEntry } from "../features/onboarding";
@@ -61,15 +62,22 @@ export const LatestBriefingView = (): ReactElement => {
 const HomeBriefing = (): ReactElement => {
   const go = useNavigate();
   const sources = useSources();
+  const open = useInstrumentSelection();
   return (
-    <BriefingCard
-      presentation="summary"
-      load={sources.briefings}
-      jobs={coreJobRuns}
-      onOpenHistory={(): void => {
-        go("/briefing");
-      }}
-    />
+    <Stack gap="space-4">
+      <BriefingCard
+        presentation="summary"
+        load={sources.briefings}
+        jobs={coreJobRuns}
+        onOpenHistory={(): void => {
+          go("/briefing");
+        }}
+      />
+      <ImportantDisclosureCards
+        load={sources.importantDisclosures}
+        onOpenInstrument={open}
+      />
+    </Stack>
   );
 };
 

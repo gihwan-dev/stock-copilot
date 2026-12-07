@@ -29,7 +29,7 @@ fn product_commands<R: Runtime>() -> Commands<R> {
         briefing::get_briefings::<tauri::Wry>,
         super::dashboard_research::get_dashboard_research::<tauri::Wry>,
         portfolio::get_portfolio::<tauri::Wry>,
-        portfolio::get_allocation::<tauri::Wry>,
+        portfolio::get_allocation::<tauri::Wry>, super::important_disclosures::get_important_disclosures::<tauri::Wry>,
         simulation::simulate_trades::<tauri::Wry>,
         instrument_search::search_instruments::<tauri::Wry>,
         schedule::get_job_schedules::<tauri::Wry>,

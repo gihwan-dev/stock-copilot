@@ -305,6 +305,7 @@ export const responses = {
       },
     ],
   },
+  getImportantDisclosures: { cards: [] },
   getInstrumentDetail: {
     candles: [
       {
