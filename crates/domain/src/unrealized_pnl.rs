@@ -155,9 +155,10 @@ fn currency_pnl(
     else {
         return Err(incomplete_gap(valuation, currency));
     };
+    let excluded = zero_cost_profit(valuation, currency)?;
     let counted = profit
         .value()
-        .checked_sub(&zero_cost_profit(valuation, currency)?)
+        .checked_sub(&excluded)
         .map_err(EvaluationError::Arithmetic)
         .map_err(evaluation_gap)?;
     UnrealizedPnl::new(counted, *purchase.value(), ValuationAccuracy::Exact)
@@ -183,10 +184,6 @@ fn combined(
     rate: Option<FxRate>,
 ) -> Result<UnrealizedPnl, UnrealizedGap> {
     let (domestic, foreign) = (krw?, usd?);
-    let converted = (
-        in_krw(foreign.profit, rate)?,
-        in_krw(foreign.purchase, rate)?,
-    );
     let accuracy = if foreign.purchase.amount().as_decimal().is_zero()
         && foreign.profit.amount().as_decimal().is_zero()
     {
@@ -194,17 +191,15 @@ fn combined(
     } else {
         ValuationAccuracy::Approximate
     };
-    let profit = domestic
-        .profit
-        .checked_add(&converted.0)
-        .map_err(EvaluationError::Arithmetic)
-        .map_err(evaluation_gap)?;
-    let purchase = domestic
-        .purchase
-        .checked_add(&converted.1)
-        .map_err(EvaluationError::Arithmetic)
-        .map_err(evaluation_gap)?;
+    let profit = sum(domestic.profit, in_krw(foreign.profit, rate)?)?;
+    let purchase = sum(domestic.purchase, in_krw(foreign.purchase, rate)?)?;
     UnrealizedPnl::new(profit, purchase, accuracy)
+}
+
+fn sum(left: Money, right: Money) -> Result<Money, UnrealizedGap> {
+    left.checked_add(&right)
+        .map_err(EvaluationError::Arithmetic)
+        .map_err(evaluation_gap)
 }
 
 #[must_use]

@@ -1,4 +1,4 @@
-use super::{UnrealizedGap, combined, evaluation_gap, in_krw, unrealized_summary};
+use super::{UnrealizedGap, UnrealizedPnl, combined, evaluation_gap, in_krw, unrealized_summary};
 use crate::{
     AcquisitionPrice, BuyingPower, Currency, EvaluationError, FxConversionError, FxPair, FxRate,
     FxRateKind, FxSource, Holding, HoldingObservation, HoldingReturn, Market, Money, MoneyError,
@@ -236,6 +236,57 @@ fn conversion_and_combination_edges() {
             None
         ),
         Err(UnrealizedGap::MissingPrice)
+    );
+    let domestic = UnrealizedPnl::new(krw("10"), krw("100"), ValuationAccuracy::Exact);
+    assert_eq!(
+        combined(domestic, Err(UnrealizedGap::MissingPrice), None),
+        Err(UnrealizedGap::MissingPrice)
+    );
+    let unpriced = UnrealizedPnl::new(usd("0"), usd("200"), ValuationAccuracy::Exact);
+    assert_eq!(
+        combined(domestic, unpriced, None),
+        Err(UnrealizedGap::MissingFx)
+    );
+}
+
+const LARGEST: &str = "79228162514264337593543950335";
+
+#[test]
+fn overflowing_arithmetic_is_not_computable() {
+    assert_eq!(
+        UnrealizedPnl::new(krw(LARGEST), krw("0.01"), ValuationAccuracy::Exact),
+        Err(UnrealizedGap::NotComputable)
+    );
+    let usd_profit = UnrealizedPnl::new(usd("1"), usd("1"), ValuationAccuracy::Exact);
+    assert_eq!(
+        combined(
+            UnrealizedPnl::new(krw(LARGEST), krw("1"), ValuationAccuracy::Exact),
+            usd_profit,
+            Some(rate("1300"))
+        ),
+        Err(UnrealizedGap::NotComputable)
+    );
+    assert_eq!(
+        combined(
+            UnrealizedPnl::new(krw("1"), krw(LARGEST), ValuationAccuracy::Exact),
+            UnrealizedPnl::new(usd("0"), usd("1"), ValuationAccuracy::Exact),
+            Some(rate("1300"))
+        ),
+        Err(UnrealizedGap::NotComputable)
+    );
+    let summary = unrealized_summary(
+        &portfolio(vec![holding("C", Currency::Krw, "5", "0", Some("3000"))])
+            .with_reported(crate::ReportedPortfolio::new(
+                crate::CurrencyAmounts::new(krw("15000"), None).expect("평가"),
+                crate::CurrencyAmounts::new(krw("0"), None).expect("원금"),
+                crate::CurrencyAmounts::new(krw(&format!("-{LARGEST}")), None).expect("손익"),
+                time(),
+            ))
+            .evaluate(None),
+    );
+    assert_eq!(
+        summary.currency(Currency::Krw),
+        Err(UnrealizedGap::NotComputable)
     );
 }
 
