@@ -583,7 +583,7 @@ pub use evaluate_signals::{
 
 mod proposal_storage;
 pub use proposal_storage::{
-    ConsumptionOutcome, ConsumptionStatus, ProposalConsumptionRepository,
+    ConsumptionOutcome, ConsumptionStatus, ProposalConsumptionRepository, ProposalStanding,
     ValidationReportRepository,
 };
 mod spec_check;

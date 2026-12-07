@@ -18,7 +18,8 @@ use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 
 use super::{
     AiCommandJournal, AiCommandRecord, AiPolicy, AppCommandDeps, AppCommandSlot, COMMAND_POLICIES,
-    policy_of, register_app_commands, routes, shape, tool_name_of,
+    CurrentProposalCheck, ProposalCheckState, policy_of, register_app_commands, routes, shape,
+    tool_name_of,
 };
 use crate::ai_runtime::{ChatTurnBook, ChatTurnRef};
 use crate::ipc::order_approval::OrderApprovalRuntime;
@@ -131,16 +132,60 @@ fn clock() -> Arc<testkit_ports::SteppedClock> {
     ))
 }
 
+const CURRENT_PROPOSAL: &str = "p-20261126-0001";
+
+enum ProposalBook {
+    Known(application::ProposalStanding),
+    Unreadable,
+}
+
+struct FakeProposals(Vec<(&'static str, ProposalBook)>);
+
+impl CurrentProposalCheck for FakeProposals {
+    fn standing<'a>(
+        &'a self,
+        proposal: &'a ProposalId,
+    ) -> BoxFuture<'a, Result<application::ProposalStanding, SystemPortError>> {
+        let found = self
+            .0
+            .iter()
+            .find(|(id, _book)| *id == proposal.as_client_order_id().as_str());
+        let result = match found {
+            Some((_id, ProposalBook::Known(standing))) => Ok(*standing),
+            Some((_id, ProposalBook::Unreadable)) => Err(SystemPortError::new(
+                application::SystemPort::Repository,
+                application::SystemFailure::InvalidData,
+            )),
+            None => Ok(application::ProposalStanding::NotCurrent),
+        };
+        Box::pin(std::future::ready(result))
+    }
+}
+
+fn current_proposals() -> Arc<dyn CurrentProposalCheck> {
+    Arc::new(FakeProposals(vec![(
+        CURRENT_PROPOSAL,
+        ProposalBook::Known(application::ProposalStanding::Current),
+    )]))
+}
+
 fn harness() -> Harness {
+    harness_with(Some(current_proposals()))
+}
+
+fn harness_with(proposals: Option<Arc<dyn CurrentProposalCheck>>) -> Harness {
     let screen = Arc::new(FakeScreen::default());
     let approvals = Arc::new(CountingApprovals::default());
     let backend: Arc<dyn ScreenBackend> = Arc::<FakeScreen>::clone(&screen);
     let handler: Arc<dyn OrderApprovalHandler> = Arc::<CountingApprovals>::clone(&approvals);
-    let app = mock_builder()
+    let base = mock_builder()
         .manage(ScreenState::new(backend))
-        .manage(OrderApprovalRuntime::new(handler))
-        .build(mock_context(noop_assets()))
-        .expect("앱");
+        .manage(OrderApprovalRuntime::new(handler));
+    let assembled = match proposals {
+        Some(check) => base.manage(ProposalCheckState::new(check)),
+        None => base,
+    };
+    let app = assembled.build(mock_context(noop_assets())).expect("앱");
     crate::ipc::registry::specta_builder::<MockRuntime>().mount_events(&app);
     let slot = Arc::new(AppCommandSlot::<MockRuntime>::default());
     let _bound = slot.bind(app.handle().clone());
@@ -472,6 +517,81 @@ fn order_tool_only_asks_the_user_and_never_reaches_the_order_handler() {
     .expect_err("채팅 밖 승인 요청 거부");
     assert_eq!(refused.code(), ToolErrorCode::ForbiddenOperation);
     assert_eq!(built.approvals.0.load(Ordering::SeqCst), 0_usize);
+}
+
+fn approval_request(
+    built: &Harness,
+    chat: &AiRunId,
+    proposal: &str,
+) -> Result<Value, mcp_server::ToolErrorPayload> {
+    call(
+        &built.registry,
+        "app_request_order_approval",
+        chat,
+        &json!({ "proposal_id": proposal }),
+    )
+}
+
+fn assert_nothing_was_requested(built: &Harness) {
+    assert!(built.journal.records().is_empty(), "알림·감사 기록 없음");
+    assert_eq!(
+        built.approvals.0.load(Ordering::SeqCst),
+        0_usize,
+        "주문 처리기 호출 0회"
+    );
+}
+
+#[test]
+fn order_tool_rejects_proposals_that_are_not_the_current_unsent_one() {
+    let built = harness_with(Some(Arc::new(FakeProposals(vec![
+        (
+            CURRENT_PROPOSAL,
+            ProposalBook::Known(application::ProposalStanding::Current),
+        ),
+        (
+            "p-20261126-0002",
+            ProposalBook::Known(application::ProposalStanding::NotCurrent),
+        ),
+        (
+            "p-20261126-0003",
+            ProposalBook::Known(application::ProposalStanding::NotCurrent),
+        ),
+    ]))));
+    let chat = run("run-chat");
+    let _turn = chat_turn(&built.turns, &chat);
+    for (proposal, case) in [
+        ("p-20261126-9999", "저장된 적 없는 제안"),
+        ("p-20261126-0002", "이미 보낸 제안"),
+        ("p-20261126-0003", "같은 종목의 더 새 제안이 있는 지난 제안"),
+    ] {
+        let error = approval_request(&built, &chat, proposal).expect_err(case);
+        assert_eq!(error.code(), ToolErrorCode::InvalidInput, "{case}");
+    }
+    assert_nothing_was_requested(&built);
+    let accepted = approval_request(&built, &chat, CURRENT_PROPOSAL).expect("현재 제안");
+    assert_eq!(
+        accepted.get("status"),
+        Some(&json!("awaiting-user-approval"))
+    );
+    assert_eq!(built.journal.records().len(), 1_usize);
+    assert_eq!(built.approvals.0.load(Ordering::SeqCst), 0_usize);
+}
+
+#[test]
+fn order_tool_fails_closed_when_proposals_cannot_be_checked() {
+    let unreadable = harness_with(Some(Arc::new(FakeProposals(vec![(
+        CURRENT_PROPOSAL,
+        ProposalBook::Unreadable,
+    )]))));
+    let chat = run("run-chat");
+    let _turn = chat_turn(&unreadable.turns, &chat);
+    let error = approval_request(&unreadable, &chat, CURRENT_PROPOSAL).expect_err("읽기 실패");
+    assert_eq!(error.code(), ToolErrorCode::UpstreamUnavailable);
+    assert_nothing_was_requested(&unreadable);
+    let unwired = harness_with(None);
+    let _unwired_turn = chat_turn(&unwired.turns, &chat);
+    let _missing = approval_request(&unwired, &chat, CURRENT_PROPOSAL).expect_err("확인 장치 없음");
+    assert_nothing_was_requested(&unwired);
 }
 
 #[test]

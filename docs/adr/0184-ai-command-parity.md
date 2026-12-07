@@ -21,7 +21,7 @@
 | `Never` (11) | `set_order_permission`, `send_chat_message`, `resubscribe_chat_turn`, `cancel_chat_turn`, `open_external`, `copy_text`, `submit_toss_keys`, `restart_to_update`, `delete_all_data`, `set_optional_key`, `set_claude_config_dir` |
 
 5. **쓰기는 채팅에서만, 기록과 알림을 남긴다.** `WriteDirect`·`Confirm` 도구는 실행 ID가 `ChatTurnBook`에 있는 사용자 채팅 실행에서만 돈다. 예약 추정·브리핑 실행은 `forbidden_operation`으로 거부한다(뉴스 본문을 통한 프롬프트 주입으로 설정이 바뀌는 길을 막는다). 성공하면 `AiCommandJournal`이 감사 로그(`AuditKind::AiCommandApplied { tool, summary }`, 해시 사슬 태그 `ai_command_applied`)와 진단 로그 한 줄(`ai-command tool=… summary="…"`)을 남긴다. 요약은 인자 이름과 짧은 식별자 값만 남기고, 자유 문장은 `<text>`, `secret`·`key`·`token`·`password`·`contact`·`credential`이 들어간 필드는 `<redacted>`로 바꾼다. 이어서 `UiEvent::AiCommandApplied(명령)`을 내고 화면은 전체 조회를 무효화한다. 채팅 답 아래에는 "AI가 투자 원칙을 바꿨어요." 같은 한 줄이 남는다(도구 이름 → 채팅 주제 `change-*`).
-6. **주문은 요청만 만든다.** `app_request_order_approval`은 IPC `request_order_approval`을 부르지 않는다. 제안 ID 형식만 확인하고 `UiEvent::AiApprovalRequested(제안 ID)`를 낸 뒤 `awaiting-user-approval`을 돌려준다. 주문은 사용자가 신호 카드의 승인 버튼으로 기존 IPC를 부를 때만 네이티브 확인 창, Touch ID, 주문 스위치, 시간당 한도를 거쳐 나간다. 시험이 이 도구 호출 뒤 주문 승인 처리기 호출 수가 0인 것을 확인한다. AI·MCP 코드는 주문 전송 포트에 닿지 않는다(AGENTS.md 8항, architecture.md 4.1).
+6. **주문은 요청만 만든다.** `app_request_order_approval`은 IPC `request_order_approval`을 부르지 않는다. 제안 ID가 그 종목의 현재 미소비 제안인지 확인하고(아니면 도구 오류, 알림·감사 기록 없음. ADR 0226) `UiEvent::AiApprovalRequested(제안 ID)`를 낸 뒤 `awaiting-user-approval`을 돌려준다. 주문은 사용자가 신호 카드의 승인 버튼으로 기존 IPC를 부를 때만 네이티브 확인 창, Touch ID, 주문 스위치, 시간당 한도를 거쳐 나간다. 시험이 이 도구 호출 뒤 주문 승인 처리기 호출 수가 0인 것을 확인한다. AI·MCP 코드는 주문 전송 포트에 닿지 않는다(AGENTS.md 8항, architecture.md 4.1).
 7. **`Never`는 사용자 전용이다.** 키 입력과 읽기, 주문 스위치, 전체 삭제, AI 설정 폴더, 재시작, 외부 링크·클립보드, 채팅 배관은 도구가 없다. 어떤 도구 응답도 키 값을 담지 않는다(설정 읽기는 "있음/없음"만).
 8. **응답 규약.** 결과의 모든 문자열은 `NormalizedUntrustedText`로 정리한다(제어·폭 0 문자 제거, 링크 평문화, 4천 자 상한). 읽기 도구는 선택 인자 `limit`(1~200)·`cursor`를 받아 응답의 가장 큰 최상위 목록을 기존 `paginate_items`로 나눈다(`items`, `total`, `returned`, `next_cursor`, 원래 필드 이름은 `items_field`). 응답 3만 자 상한, 스키마 검증, 호출 기록(`ToolCallLedger`)은 기존 서버 규약을 그대로 탄다.
 9. **채팅 허용 목록.** `application::check_analysis_tool`의 `APP_COMMAND_TOOLS`에 노출 도구 40개를 적는다. 시험 `chat_allowlist_matches_the_policy_table`이 표와 맞는지 확인한다. 앱 채팅(`send_chat_message`)과 같은 소켓·토큰으로 붙는 모든 실행이 같은 레지스트리를 받는다.
@@ -38,4 +38,4 @@
 
 - 감사 기록 실패는 도구 결과를 바꾸지 않는다(쓰기가 이미 끝난 뒤라). 감사 저장을 실행 앞에 두는 2단계 기록은 하지 않았다.
 - `Touch ID 거절`처럼 IPC가 성공(`kind: declined`)으로 돌려준 쓰기도 "바꿨어요" 알림과 감사 기록이 남는다.
-- 승인 요청 알림은 채팅 줄과 화면 갱신뿐이다. 신호 카드 강조는 하지 않았다.
+- 승인 요청 알림은 채팅 줄과 화면 갱신뿐이었다. ADR 0226이 채팅 줄의 "신호 카드 보기"와 일치하는 신호 카드의 짧은 강조를 더했다. 채팅 안 주문 카드는 두지 않는다.

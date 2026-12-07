@@ -1,6 +1,7 @@
 use application::{AiProvider, AiRunId, ChatHistory, InformationError, RunSpec};
 use src_tauri::ai_commands::{
-    AppCommandDeps, AppCommandSlot, AuditedAiJournal, register_app_commands,
+    AppCommandDeps, AppCommandSlot, AuditedAiJournal, CurrentProposalCheck, ProposalCheckState,
+    register_app_commands,
 };
 use src_tauri::ai_runtime::{
     AiAvailability, AttachableAi, BridgeLocation, ChatTurnBook, LateAi, McpAttachedAi, McpRunLink,
@@ -230,6 +231,9 @@ impl ManageScreens for tauri::Builder<tauri::Wry> {
             )
             .with_proposals(Arc::new(StoredCurrentProposals(Arc::clone(repositories)))),
         )
+        .manage(ProposalCheckState::new(Arc::new(StoredProposalStanding(
+            Arc::clone(repositories),
+        ))))
         .manage(
             NewsSettingsIpcState::new(
                 Arc::clone(repositories),
@@ -606,6 +610,17 @@ impl src_tauri::ipc::signals::CurrentProposals for StoredCurrentProposals {
     ) -> BoxFuture<'_, Result<Option<domain::ProposalId>, application::SystemPortError>> {
         let owned = instrument.clone();
         Box::pin(async move { store_sqlite::current_proposal(self.0.as_ref(), &owned).await })
+    }
+}
+
+struct StoredProposalStanding(Arc<SqliteRepositories>);
+
+impl CurrentProposalCheck for StoredProposalStanding {
+    fn standing<'a>(
+        &'a self,
+        proposal: &'a domain::ProposalId,
+    ) -> BoxFuture<'a, Result<application::ProposalStanding, application::SystemPortError>> {
+        Box::pin(store_sqlite::proposal_standing(self.0.as_ref(), proposal))
     }
 }
 
