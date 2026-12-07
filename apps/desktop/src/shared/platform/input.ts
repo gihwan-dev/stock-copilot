@@ -176,7 +176,7 @@ type SaveShare = (size: { readonly asPercentage: number | PanelShare }) => void;
 const storeShare =
   (key: string, bounds: PanelBounds): SaveShare =>
   (size): void => {
-    if (size.asPercentage !== 0)
+    if (typeof size.asPercentage === "string" || size.asPercentage > 0)
       writeStorage((storage): void => {
         storage.setItem(key, clampPanelShare(size.asPercentage, bounds));
       });
