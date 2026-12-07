@@ -1,7 +1,9 @@
 import { readInput, writeOutput } from "./lib/io.mjs";
 import { lintFeedback } from "./lib/post-edit.mjs";
-import { HOOKS_PROJECT_ROOT, worktreesOf } from "./lib/project.mjs";
+import { HOOKS_PROJECT_ROOT, worktreeIndex } from "./lib/project.mjs";
 
 writeOutput(
-  lintFeedback(readInput(), { worktrees: worktreesOf(HOOKS_PROJECT_ROOT) }),
+  lintFeedback(readInput(), {
+    worktreeIndex: worktreeIndex(HOOKS_PROJECT_ROOT),
+  }),
 );
