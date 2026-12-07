@@ -95,6 +95,9 @@ pub(crate) mod jobs;
 pub(crate) mod rule_signal_outcomes;
 #[cfg(test)]
 pub(crate) mod rule_signal_outcomes_tests;
+pub(crate) mod signal_responses;
+#[cfg(test)]
+pub(crate) mod signal_responses_tests;
 
 #[cfg(test)]
 pub(crate) mod close_evidence_tests;
