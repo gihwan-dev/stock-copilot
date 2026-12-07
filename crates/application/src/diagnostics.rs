@@ -231,6 +231,7 @@ pub enum DiagnosticEvent {
     },
     ToolRead(ToolReadDiagnosis),
     SettingsRewriteFailed(crate::SystemFailure),
+    WakeTriggerFailed(crate::SystemFailure),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
