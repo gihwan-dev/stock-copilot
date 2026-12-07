@@ -40,6 +40,7 @@ export type {
   ToggleState,
 } from "./settings-schema";
 export { pendingScreenSources } from "./screen-sources";
+export type { HoldingStopReading, HoldingStopsView } from "./screen-sources";
 export type {
   AiUsageRow,
   AllocationRow,
@@ -47,8 +48,6 @@ export type {
   CheckRecord,
   CurrencyValue,
   HoldingRow,
-  HoldingStopReading,
-  HoldingStopsView,
   PortfolioView,
   ScreenSources,
   SelfCheckProblem,
