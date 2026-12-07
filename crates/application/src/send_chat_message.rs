@@ -1041,7 +1041,7 @@ fn map_driven_stream_error(
     isolation: IsolationPhase,
     failure: Option<StreamFailure>,
 ) -> ChatTurnStatus {
-    match failure.map(StreamFailure::kind) {
+    match failure.as_ref().map(StreamFailure::kind) {
         Some(StreamFailureKind::IsolationRegressed) => {
             ChatTurnStatus::Failed(ChatFailureReason::IsolationNotVerified)
         }
