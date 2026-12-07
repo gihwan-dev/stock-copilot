@@ -124,9 +124,8 @@ export type {
   ChatChangeTopic,
   ChatToolStatus,
   ChatToolTopic,
-  ChatTurnSettled,
-  ChatTurnStatus,
 } from "./chat-types";
+export type { ChatTurnSettled, ChatTurnStatus } from "./chat-types";
 export { chatChangeTopics } from "./chat-types";
 export {
   parseAlias,
