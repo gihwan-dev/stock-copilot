@@ -5,16 +5,21 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import { mkdtempSync } from "../../ci/test-temp.mjs";
+import { decideBash } from "../../../.claude/hooks/lib/bash-guard.mjs";
+import { decideEdit } from "../../../.claude/hooks/lib/edit-guard.mjs";
 import { locate } from "../../../.claude/hooks/lib/paths.mjs";
 import {
+  LOCK,
   gitEnvironment,
   hasWorktree,
+  lazyProject,
   loadProject,
   owningWorktree,
   withProject,
@@ -28,7 +33,16 @@ import {
   TIMING_VARIABLE,
   shouldRecord,
 } from "../../../.claude/hooks/lib/timing.mjs";
-import { createFixture, repoRoot } from "./fixture.mjs";
+import {
+  createFixture,
+  placeholders,
+  readJson,
+  realAllowlist,
+  realRules,
+  repoRoot,
+  roleInput,
+  ruleSet,
+} from "./fixture.mjs";
 
 const git = (cwd, ...args) =>
   execFileSync("git", args, { cwd, env: gitEnvironment(), stdio: "pipe" });
@@ -58,10 +72,44 @@ const crowdedFixture = () => {
     .toString()
     .trim();
   writeFileSync(join(administrative, "gitdir"), `${slashed}/.git/\n`);
-  return { ...fixture, extra, nested, slashed };
+  const spaced = ["\v", "\f", "\v\n", " \n", "\t\n", "\r\n"].map(
+    (tail, index) => {
+      const path = join(fixture.base, `spaced-${index}`);
+      git(
+        fixture.root,
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        `spaced-${index}`,
+        path,
+      );
+      writeFileSync(
+        join(administrativeOf(path), "gitdir"),
+        `${path}/.git${tail}`,
+      );
+      return path;
+    },
+  );
+  const deleted = join(fixture.base, "deleted");
+  git(fixture.root, "worktree", "add", "--quiet", "-b", "deleted", deleted);
+  rmSync(deleted, { recursive: true, force: true });
+  const forged = join(fixture.base, "forged");
+  mkdirSync(forged);
+  writeFileSync(
+    join(forged, ".git"),
+    `gitdir: ${administrativeOf(extra[0])}\n`,
+  );
+  return { ...fixture, extra, nested, slashed, spaced, deleted, forged };
 };
 
-const probesOf = (fixture, roots) => [
+const administrativeOf = (path) =>
+  git(path, "rev-parse", "--absolute-git-dir").toString().trim();
+
+const caseVariant = (path) =>
+  `${dirname(path)}/${basename(path).toUpperCase()}`;
+
+const probesOf = (roots) => [
   ...roots.flatMap((root) => [
     root,
     `${root}/x`,
@@ -70,23 +118,17 @@ const probesOf = (fixture, roots) => [
     `${root}/a/b/c.txt`,
     dirname(root),
     `${dirname(root)}/sibling/x`,
+    caseVariant(root),
+    `${caseVariant(root)}/x`,
   ]),
-  join(fixture.base, "wx"),
-  join(fixture.base, "wx", "x"),
-  join(fixture.slashed, "x"),
-  join(fixture.outside, "x"),
   "/",
   "/x",
 ];
 
-test("the worktree index gives the same roots as the full worktree list", () => {
-  const fixture = crowdedFixture();
-  const all = worktreesOf(fixture.root);
-  assert.ok(all.includes(fixture.nested));
-  assert.ok(!all.includes(fixture.slashed));
-  assert.ok(!all.includes(join(fixture.base, "wx")));
-  const index = worktreeIndex(fixture.root);
-  for (const probe of probesOf(fixture, [...all, fixture.slashed])) {
+const assertSameRoots = (root, extraRoots) => {
+  const all = worktreesOf(root);
+  const index = worktreeIndex(root);
+  for (const probe of probesOf([...all, ...extraRoots])) {
     assert.deepEqual(locate(probe, index), locate(probe, all), probe);
     assert.equal(index.has(probe), all.includes(probe), probe);
     assert.equal(
@@ -96,6 +138,141 @@ test("the worktree index gives the same roots as the full worktree list", () => 
     );
   }
   assert.deepEqual(index.all(), all);
+  return all;
+};
+
+test("the worktree index gives the same roots as the full worktree list", () => {
+  const fixture = crowdedFixture();
+  const outsiders = [
+    fixture.slashed,
+    ...fixture.spaced.slice(0, 3),
+    fixture.deleted,
+    fixture.forged,
+    join(fixture.base, "wx"),
+    caseVariant(fixture.worktree),
+    fixture.outside,
+  ];
+  const all = assertSameRoots(fixture.root, outsiders);
+  assert.deepEqual(
+    [fixture.nested, ...fixture.extra, ...fixture.spaced.slice(3)].filter(
+      (path) => !all.includes(path),
+    ),
+    [],
+  );
+  assert.deepEqual(
+    outsiders.filter((path) => all.includes(path)),
+    [],
+  );
+});
+
+const seededRepository = () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "claude-hooks-cost-")));
+  const seed = join(base, "seed");
+  mkdirSync(seed);
+  writeFileSync(join(seed, "a.txt"), "a\n");
+  git(seed, "init", "--quiet", "-b", "master");
+  git(seed, "add", "--all");
+  git(
+    seed,
+    "-c",
+    "user.name=hooks",
+    "-c",
+    "user.email=hooks@example.invalid",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "--quiet",
+    "-m",
+    "seed",
+  );
+  return { base, seed };
+};
+
+test("bare and separate git folder layouts give the same roots", () => {
+  const { base, seed } = seededRepository();
+  const bare = join(base, "bare");
+  mkdirSync(bare);
+  git(base, "clone", "--quiet", "--bare", seed, join(bare, ".git"));
+  const fromBare = join(base, "from-bare");
+  git(join(bare, ".git"), "worktree", "add", "--quiet", "-b", "b", fromBare);
+  assert.ok(assertSameRoots(fromBare, [bare]).includes(bare));
+  const store = join(base, "store");
+  mkdirSync(store);
+  const separate = join(base, "separate");
+  git(
+    base,
+    "clone",
+    "--quiet",
+    "--separate-git-dir",
+    join(store, "repo.git"),
+    seed,
+    separate,
+  );
+  const fromSeparate = join(base, "from-separate");
+  git(separate, "worktree", "add", "--quiet", "-b", "s", fromSeparate);
+  assert.ok(!assertSameRoots(fromSeparate, [separate]).includes(separate));
+  assert.ok(assertSameRoots(separate, [fromSeparate]).includes(separate));
+});
+
+const bashCases = readJson("harness/claude-hooks/bash-cases.json");
+const editCases = readJson("harness/claude-hooks/edit-cases.json");
+
+test("every bash and edit case keeps its decision on the lazily built project", () => {
+  const fixture = createFixture();
+  const fill = placeholders(fixture);
+  const projectWith = (lock) =>
+    lazyProject({
+      root: fixture.root,
+      lock: lock === "on" ? LOCK.on : LOCK.off,
+      allowlist: realAllowlist,
+      rules: realRules,
+    });
+  const bashWrong = bashCases.filter((item) => {
+    const verdict = decideBash(
+      {
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_input: {
+          command: fill(item.command),
+          ...(item.sandbox === true ? { dangerouslyDisableSandbox: true } : {}),
+        },
+        cwd: fill(item.cwd ?? "{root}"),
+        ...roleInput(item.role),
+      },
+      projectWith(item.lock),
+    );
+    return (
+      verdict.decision !== item.decision ||
+      JSON.stringify(ruleSet(verdict)) !== JSON.stringify(item.rules)
+    );
+  });
+  const editWrong = editCases.filter((item) => {
+    const tool = item.tool ?? "Write";
+    const path = item.path === null ? undefined : fill(item.path);
+    const key = tool === "NotebookEdit" ? "notebook_path" : "file_path";
+    const verdict = decideEdit(
+      {
+        hook_event_name: "PreToolUse",
+        tool_name: tool,
+        tool_input: path === undefined ? {} : { [key]: path, content: "x\n" },
+        cwd: fixture.root,
+        ...roleInput(item.role),
+      },
+      projectWith(item.lock),
+    );
+    return (
+      verdict.decision !== item.decision ||
+      JSON.stringify(ruleSet(verdict)) !== JSON.stringify(item.rules)
+    );
+  });
+  assert.ok(bashCases.length > 0 && editCases.length > 0);
+  assert.deepEqual(
+    [
+      ...bashWrong.map((item) => item.command),
+      ...editWrong.map((item) => item.path),
+    ],
+    [],
+  );
 });
 
 test("a loaded project keeps the full lists but builds them only when read", () => {

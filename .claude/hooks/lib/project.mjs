@@ -165,7 +165,7 @@ const MEMBERSHIP = Object.freeze({
   unsure: "unsure",
 });
 
-const GIT_TRAILING_SPACE = /[ \t\n\v\f\r]+$/u;
+const GIT_TRAILING_SPACE = /[ \t\n\r]+$/u;
 
 const listedByOwnAdministrative = (path, common) => {
   if (!linkedWorktreeIsGenuine(path, common)) {
@@ -271,21 +271,24 @@ export const trackedAdrs = (root, rules) =>
     .split("\n")
     .filter((line) => line !== "");
 
-export const loadProject = (root = HOOKS_PROJECT_ROOT) => {
-  const rules = readRules(root);
-  const index = worktreeIndex(root);
-  const adrs = once(() => trackedAdrs(root, rules));
+export const lazyProject = (fields) => {
+  const index = worktreeIndex(fields.root);
+  const adrs = once(() => trackedAdrs(fields.root, fields.rules));
   return Object.defineProperties(
-    {
-      root,
-      lock: readLock(root),
-      allowlist: readAllowlist(root),
-      rules,
-      worktreeIndex: index,
-    },
+    { ...fields, worktreeIndex: index },
     {
       worktrees: { enumerable: true, get: index.all },
       adrs: { enumerable: true, get: adrs },
     },
   );
+};
+
+export const loadProject = (root = HOOKS_PROJECT_ROOT) => {
+  const rules = readRules(root);
+  return lazyProject({
+    root,
+    lock: readLock(root),
+    allowlist: readAllowlist(root),
+    rules,
+  });
 };

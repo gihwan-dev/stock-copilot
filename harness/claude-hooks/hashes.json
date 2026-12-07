@@ -22,7 +22,7 @@
   ".claude/hooks/lib/orchestration.mjs": "0e66008c9796c0c4cf0d12d91f74f7a4d419322c6c77aefa06e511be24a12eb1",
   ".claude/hooks/lib/paths.mjs": "bbabca1c71b0c19a302357c9bf9b90a95e6c97fb5410c5144b4e4bb7f79301ab",
   ".claude/hooks/lib/post-edit.mjs": "25ff1c5615038956b0cdc6e1801c9eefb7912857f4cdc4932aa8f3ea4c0851e2",
-  ".claude/hooks/lib/project.mjs": "37444c790c205fa92b7587c85dfc73d9532b84547c666e537e6aab2c3815f40a",
+  ".claude/hooks/lib/project.mjs": "68f28aa608ed5557f5ae3760a1f68f260a47961bb11ccd95fbe051b5141dd930",
   ".claude/hooks/lib/reviewer-guard.mjs": "61209ec8c591c52837ec7ae0f0c92ede6f3ea3e13d58a2d956c39b5c37658938",
   ".claude/hooks/lib/roles.mjs": "09ef9c10c57afdf03c50c4f7f000bc6ad517e9ab36c7e5f63281935f14997751",
   ".claude/hooks/lib/sandbox-glob.mjs": "5f22d3a69875e09a9e6f5d5228aee4229cde4b386cdc68b86c893e19d908dd85",
