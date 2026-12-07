@@ -55,7 +55,7 @@
   "harness/antigravity-hooks/tests/orca-workspace.test.mjs": "f1fdf18f66f584693bd198453d443b2b5661dad87d3457d0f0ddba581574775b",
   "harness/antigravity-hooks/tests/outside-session.test.mjs": "090a94f447b691408526fa4bfc925fa8b26c1fc5e85fda66a64b3ffc91e94efd",
   "harness/antigravity-hooks/tests/parity.test.mjs": "baff62030d4302925fad3926e1c64138b49b5df14393db184c25bbfd91a03389",
-  "harness/antigravity-hooks/tests/staged-sync.test.mjs": "730a9aeb49350e021525fc22298b6c6733aa6bed7c045680ec833286b4ec4629",
+  "harness/antigravity-hooks/tests/staged-sync.test.mjs": "ea907c02150752d5ac27b0765c95a65e46ab2de7b25ce58633138c64c1659215",
   "harness/claude-hooks/agent-rules.json": "083f56b11c43377855d5487e9c2deffd061cc9d02b95712fd92110bce083b7fe",
   "harness/claude-hooks/lock.txt": "b470b84cf0cd3189e10615bffea7d5cbd9f61134ba1c2cfd513ddd45b776a5f6",
   "harness/claude-hooks/rules.json": "673ff939478c903f7af62f8f17898186b721d9d7ccad8fdda6acbd3e559b835a",

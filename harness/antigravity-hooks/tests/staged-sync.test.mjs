@@ -47,6 +47,10 @@ const repository = () => {
   const root = join(scratch, `repo-${counter}`);
   mkdirSync(root, { recursive: true });
   git(root, "init", "-q", "-b", "master");
+  git(root, "config", "user.name", "Test");
+  git(root, "config", "user.email", "test@example.com");
+  git(root, "config", "commit.gpgsign", "false");
+  git(root, "config", "core.hooksPath", "/dev/null");
   writeFileSync(join(root, "a.txt"), "a\n");
   writeFileSync(join(root, "b.txt"), "b\n");
   git(root, "add", "a.txt", "b.txt");
