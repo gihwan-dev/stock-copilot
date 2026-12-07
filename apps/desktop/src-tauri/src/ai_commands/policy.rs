@@ -40,7 +40,7 @@ const fn never(ipc: &'static str) -> CommandPolicy {
     }
 }
 
-pub const COMMAND_POLICIES: [CommandPolicy; 69] = [
+pub const COMMAND_POLICIES: [CommandPolicy; 70] = [
     read("app_version"),
     read("simulate_trades"),
     read("search_instruments"),
@@ -62,6 +62,7 @@ pub const COMMAND_POLICIES: [CommandPolicy; 69] = [
     read("get_transactions"),
     read("get_instruments"),
     read("get_instrument_detail"),
+    read("get_holding_stops"),
     read("get_thesis"),
     read("get_signals"),
     read("get_account_selection"),

@@ -24,6 +24,7 @@ use super::portfolio::{
 use super::state::{BoxFuture, ScreenState};
 use crate::holdings_link::{DirectoryEntry, InstrumentDirectory};
 
+pub mod holding_stops;
 #[cfg(test)]
 mod overseas_tests;
 #[cfg(test)]
@@ -36,6 +37,11 @@ const CLOSE_LOOKBACK_DAYS: u64 = 14;
 const CHART_LOOKBACK_DAYS: u64 = 120;
 const CHART_CANDLES: usize = 60;
 const STOP_LOOKBACK_DAYS: u64 = 400;
+
+pub use holding_stops::{
+    GetHoldingStopsRequest, HoldingStopsScope, UiHoldingStopRow, UiHoldingStopStatus,
+    UiHoldingStops, load_holding_stops,
+};
 
 fn candles_unavailable() -> PortError {
     PortError::new(
@@ -169,12 +175,19 @@ struct CachedClose {
     close: Price,
 }
 
+#[derive(Debug, Clone)]
+struct CachedBars {
+    fetched: Timestamp,
+    bars: Arc<[Candle]>,
+}
+
 #[derive(Clone)]
 pub struct InstrumentsIpcState {
     market: Arc<dyn InstrumentMarket>,
     watchlist: Arc<dyn WatchlistBook>,
     clock: Arc<dyn Clock>,
     closes: Arc<RwLock<BTreeMap<Symbol, CachedClose>>>,
+    stop_bars: Arc<tokio::sync::Mutex<BTreeMap<Symbol, CachedBars>>>,
 }
 
 impl fmt::Debug for InstrumentsIpcState {
@@ -200,6 +213,7 @@ impl InstrumentsIpcState {
             }),
             clock,
             closes: Arc::default(),
+            stop_bars: Arc::default(),
         }
     }
 }
@@ -734,6 +748,45 @@ pub(crate) async fn settled_rows(screen: Option<&ScreenState>) -> Vec<domain::Tr
     }
 }
 
+pub(super) enum StopReading {
+    Ready(UiStopPreview),
+    NoEntry,
+    Unavailable,
+}
+
+pub(super) fn read_stop(
+    bars: Option<&[Candle]>,
+    rows: &[domain::Transaction],
+    holding: &ValuedHolding,
+    current: Option<Price>,
+) -> StopReading {
+    let Ok(paid) = Price::try_new(holding.holding().acquisition_price().money()) else {
+        return StopReading::NoEntry;
+    };
+    let (Some(candles), Some(price)) = (bars, current) else {
+        return StopReading::Unavailable;
+    };
+    let market = holding.instrument().market();
+    let Some(entry) = holding_entry(rows.iter(), (&market, holding.instrument().symbol()), paid)
+        .or_else(|| estimated_entry(candles, paid))
+    else {
+        return StopReading::Unavailable;
+    };
+    stop_preview(assess_trailing_stop(candles, &entry), price)
+        .and_then(|preview| {
+            Some(UiStopPreview {
+                line: ui_money(&preview.line().as_money())?,
+                gap_rate: percent(&preview.gap())?,
+                standing: match preview.standing() {
+                    StopStanding::Holding => UiStopStanding::Holding,
+                    StopStanding::PriceBelow => UiStopStanding::PriceBelow,
+                    StopStanding::Breached => UiStopStanding::Breached,
+                },
+            })
+        })
+        .map_or(StopReading::Unavailable, StopReading::Ready)
+}
+
 async fn stop_view(
     state: &InstrumentsIpcState,
     screen: Option<&ScreenState>,
@@ -742,25 +795,14 @@ async fn stop_view(
     current: Price,
 ) -> Option<UiStopPreview> {
     let window = lookback(state.clock.now(), STOP_LOOKBACK_DAYS)?;
-    let paid = Price::try_new(holding.holding().acquisition_price().money()).ok()?;
     let (fetched, rows) = tokio::join!(
         state.market.adjusted_daily(instrument, window),
         settled_rows(screen)
     );
-    let bars = fetched.ok()?;
-    let market = holding.instrument().market();
-    let entry = holding_entry(rows.iter(), (&market, holding.instrument().symbol()), paid)
-        .or_else(|| estimated_entry(&bars, paid))?;
-    let preview = stop_preview(assess_trailing_stop(&bars, &entry), current)?;
-    Some(UiStopPreview {
-        line: ui_money(&preview.line().as_money())?,
-        gap_rate: percent(&preview.gap())?,
-        standing: match preview.standing() {
-            StopStanding::Holding => UiStopStanding::Holding,
-            StopStanding::PriceBelow => UiStopStanding::PriceBelow,
-            StopStanding::Breached => UiStopStanding::Breached,
-        },
-    })
+    match read_stop(fetched.ok().as_deref(), &rows, holding, Some(current)) {
+        StopReading::Ready(preview) => Some(preview),
+        StopReading::NoEntry | StopReading::Unavailable => None,
+    }
 }
 
 fn parse_symbol(raw: &str) -> Result<Symbol, IpcError> {

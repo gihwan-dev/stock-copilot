@@ -129,6 +129,12 @@ pub struct AllocationDisplay {
     range: AllocationDisplayRange,
 }
 impl AllocationDisplay {
+    pub(crate) const fn zero() -> Self {
+        Self {
+            units: AllocationDisplayUnits(0),
+            range: AllocationDisplayRange::Zero,
+        }
+    }
     #[must_use]
     pub const fn units(&self) -> &AllocationDisplayUnits {
         &self.units

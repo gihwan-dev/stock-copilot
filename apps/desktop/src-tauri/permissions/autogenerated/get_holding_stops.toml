@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-holding-stops"
+description = "Enables the get_holding_stops command without any pre-configured scope."
+commands.allow = ["get_holding_stops"]
+
+[[permission]]
+identifier = "deny-get-holding-stops"
+description = "Denies the get_holding_stops command without any pre-configured scope."
+commands.deny = ["get_holding_stops"]

@@ -184,6 +184,10 @@ export const commands = {
     typedError<UiInstrumentDetail_Serialize, IpcError>(
       __TAURI_INVOKE("get_instrument_detail", { request }),
     ),
+  getHoldingStops: (request: GetHoldingStopsRequest) =>
+    typedError<UiHoldingStops_Serialize, IpcError>(
+      __TAURI_INVOKE("get_holding_stops", { request }),
+    ),
   addWatchlist: (request: InstrumentRequest) =>
     typedError<UiWatchlistChange_Serialize, IpcError>(
       __TAURI_INVOKE("add_watchlist", { request }),
@@ -806,6 +810,10 @@ export type GetEstimateActivityRequest = {
   scope: EstimateActivityScope;
 };
 
+export type GetHoldingStopsRequest = {
+  scope: HoldingStopsScope;
+};
+
 export type GetInstrumentsRequest = {
   scope: InstrumentsScope;
 };
@@ -865,6 +873,8 @@ export type GetThesisRequest = {
 export type GetTransactionsRequest = {
   scope: TransactionsScope;
 };
+
+export type HoldingStopsScope = "current";
 
 export type InstrumentRequest = {
   symbol: string;
@@ -1373,6 +1383,8 @@ export type UiAllocationView_Serialize = {
   sector_refresh: SectorRefresh;
   concentration: UiConcentration;
 };
+
+export type UiAmountBasis = "exact" | "estimated";
 
 export type UiAutoStartChoice = "on" | "off";
 
@@ -2624,6 +2636,36 @@ export type UiHolding = {
   profit: UiSignedAmount;
 };
 
+export type UiHoldingStopRow =
+  UiHoldingStopRow_Serialize | UiHoldingStopRow_Deserialize;
+
+export type UiHoldingStopRow_Deserialize = {
+  symbol: string;
+  status: UiHoldingStopStatus;
+  stop?: UiStopPreview | null;
+  stored_price_at?: string | null;
+};
+
+export type UiHoldingStopRow_Serialize = {
+  symbol: string;
+  status: UiHoldingStopStatus;
+  stop: UiStopPreview | null;
+  stored_price_at: string | null;
+};
+
+export type UiHoldingStopStatus = "ready" | "no-entry" | "unavailable";
+
+export type UiHoldingStops =
+  UiHoldingStops_Serialize | UiHoldingStops_Deserialize;
+
+export type UiHoldingStops_Deserialize = {
+  rows: UiHoldingStopRow_Deserialize[];
+};
+
+export type UiHoldingStops_Serialize = {
+  rows: UiHoldingStopRow_Serialize[];
+};
+
 export type UiHorizon =
   "hours" | "few-days" | "weeks-to-months" | "half-year-or-more";
 
@@ -3444,6 +3486,7 @@ export type UiSignalCard_Deserialize = {
   sources: UiSignalSource[];
   proposal?: string | null;
   basis: UiSignalBasis_Deserialize;
+  sizing: UiSignalSizing_Deserialize;
   snapshot?: string | null;
 };
 
@@ -3464,10 +3507,36 @@ export type UiSignalCard_Serialize = {
   sources: UiSignalSource[];
   proposal: string | null;
   basis: UiSignalBasis_Serialize;
+  sizing: UiSignalSizing_Serialize;
   snapshot?: string;
 };
 
 export type UiSignalDirection = "buy" | "sell";
+
+export type UiSignalSizing =
+  UiSignalSizing_Serialize | UiSignalSizing_Deserialize;
+
+export type UiSignalSizing_Deserialize = {
+  status: UiSizingStatus;
+  reason?: UiSizingGap | null;
+  quantity?: string | null;
+  amount?: UiMoney | null;
+  amount_basis?: UiAmountBasis | null;
+  costs?: UiMoney | null;
+  weight_after?: string | null;
+  weight_gap?: UiWeightGap | null;
+};
+
+export type UiSignalSizing_Serialize = {
+  status: UiSizingStatus;
+  reason: UiSizingGap | null;
+  quantity: string | null;
+  amount: UiMoney | null;
+  amount_basis: UiAmountBasis | null;
+  costs: UiMoney | null;
+  weight_after: string | null;
+  weight_gap: UiWeightGap | null;
+};
 
 export type UiSignalSource = {
   kind: UiSignalSourceKind;
@@ -3599,6 +3668,11 @@ export type UiSimulationOutcome =
   | "sell-exceeds-holding"
   | "insufficient-cash"
   | "cash-unknown";
+
+export type UiSizingGap =
+  "no-proposal" | "unreadable" | "price-unknown" | "not-computable";
+
+export type UiSizingStatus = "sized" | "unavailable";
 
 export type UiSkipOutcome = "recorded";
 
@@ -3915,6 +3989,12 @@ export type UiWatchlistRejection =
 
 export type UiWebModel = "blocked" | "retrying" | "needs-key";
 
+export type UiWeightGap =
+  | "insufficient-cash"
+  | "sell-exceeds-holding"
+  | "account-unreadable"
+  | "not-computable";
+
 export type UiWeightLevel = "normal" | "warning" | "over-cap";
 
 export type UiWeightRange = "below-unit" | "at-least-unit";
@@ -4141,6 +4221,9 @@ export type MockCommandHandlers = {
   getInstrumentDetail: (args: {
     request: InstrumentRequest;
   }) => UiInstrumentDetail_Serialize | Promise<UiInstrumentDetail_Serialize>;
+  getHoldingStops: (args: {
+    request: GetHoldingStopsRequest;
+  }) => UiHoldingStops_Serialize | Promise<UiHoldingStops_Serialize>;
   addWatchlist: (args: {
     request: InstrumentRequest;
   }) => UiWatchlistChange_Serialize | Promise<UiWatchlistChange_Serialize>;
@@ -4496,6 +4579,12 @@ export function mockCommands(
           return mockCommandHandler(
             mockHandlers.getInstrumentDetail,
             "get_instrument_detail",
+            args,
+          );
+        case "get_holding_stops":
+          return mockCommandHandler(
+            mockHandlers.getHoldingStops,
+            "get_holding_stops",
             args,
           );
         case "add_watchlist":

@@ -29,9 +29,11 @@ use crate::signal_flow::{RuleSources, StoredRuleSources};
 
 #[cfg(test)]
 mod occurrence_tests;
+mod sizing;
 #[cfg(test)]
 mod tests;
 mod watch;
+pub use sizing::{UiAmountBasis, UiSignalSizing, UiSizingGap, UiSizingStatus, UiWeightGap};
 pub use watch::{UiProbabilityCapFlag, UiSampleReadiness, UiSignalWatchCard, UiWatchState};
 
 const KST: i32 = 32_400;
@@ -201,6 +203,20 @@ pub trait CurrentProposals: Send + Sync {
         &self,
         instrument: &InstrumentId,
     ) -> BoxFuture<'_, Result<Option<domain::ProposalId>, SystemPortError>>;
+    fn draft(
+        &self,
+        _proposal: domain::ProposalId,
+        _master: domain::MasterInstrument,
+    ) -> BoxFuture<'_, Result<Option<domain::Proposal<domain::Draft>>, SystemPortError>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+    fn commission(
+        &self,
+        _account: domain::AccountId,
+        _market: KnownMarket,
+    ) -> BoxFuture<'_, Option<domain::CommissionRateFact>> {
+        Box::pin(std::future::ready(None))
+    }
 }
 
 #[derive(Clone)]
@@ -349,6 +365,7 @@ pub struct UiSignalCard {
     pub sources: Vec<UiSignalSource>,
     pub proposal: Option<String>,
     pub basis: UiSignalBasis,
+    pub sizing: UiSignalSizing,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<String>,
 }
@@ -578,6 +595,7 @@ struct CardInputs<'a> {
     switch: UiOrderSwitch,
     scorecards: Option<&'a ScorecardView>,
     proposal: Option<domain::ProposalId>,
+    sizing: UiSignalSizing,
     snapshot: Option<RuleSignalSnapshotId>,
 }
 
@@ -621,6 +639,7 @@ fn card(
             .as_ref()
             .map(|id| id.as_client_order_id().as_str().to_owned()),
         basis: ui_basis(stored.signal.basis())?,
+        sizing: inputs.sizing.clone(),
         snapshot: inputs.snapshot.as_ref().map(|id| id.as_str().to_owned()),
     })
 }
@@ -680,6 +699,53 @@ async fn card_links(
     Ok((proposal, snapshot))
 }
 
+struct CardContext<'a> {
+    switch: UiOrderSwitch,
+    scorecards: Option<&'a ScorecardView>,
+    valuation: Option<&'a domain::PortfolioValuation>,
+    now: Timestamp,
+}
+
+async fn signal_card(
+    state: &SignalsIpcState,
+    context: &CardContext<'_>,
+    (row, price): (&super::instruments::Tracked, Option<Price>),
+    stored: &StoredSignal,
+    record: &SubmissionRecord,
+) -> Result<UiSignalCard, IpcError> {
+    let facts = state
+        .board
+        .source_facts(stored.submission.clone())
+        .await
+        .map_err(|failure| storage(&failure))?;
+    let market = market_state(state, known_market(&stored.signal.market())).await;
+    let (proposal, snapshot) =
+        card_links(state, &row.entry.master.row().instrument_id, stored).await?;
+    let sized = sizing::sizing_of(
+        state.proposals.as_deref(),
+        sizing::SizingInputs {
+            proposal: proposal.as_ref(),
+            master: &row.entry.master,
+            current: price,
+            valuation: context.valuation,
+            at: context.now,
+        },
+    )
+    .await;
+    let inputs = CardInputs {
+        symbol: &row.symbol,
+        name: row.entry.name.as_str(),
+        price,
+        market,
+        switch: context.switch,
+        scorecards: context.scorecards,
+        proposal,
+        sizing: sized,
+        snapshot,
+    };
+    card(&inputs, stored, record, &facts).ok_or(error(IpcErrorKind::Bug))
+}
+
 pub async fn load_signals(
     state: &SignalsIpcState,
     instruments: &InstrumentsIpcState,
@@ -709,29 +775,20 @@ pub async fn load_signals(
     let prices = last_prices(instruments, quoted).await;
     let switch = order_switch(screen).await;
     let scorecards = state.board.scorecards().await;
+    let valuation = sizing::current_valuation(screen).await;
+    let now = state.clock.now();
+    let context = CardContext {
+        switch,
+        scorecards: scorecards.as_ref(),
+        valuation: valuation.as_ref(),
+        now,
+    };
     let mut cards = Vec::new();
     for (row, stored, record) in &raised {
-        let facts = state
-            .board
-            .source_facts(stored.submission.clone())
-            .await
-            .map_err(|failure| storage(&failure))?;
-        let market = market_state(state, known_market(&stored.signal.market())).await;
-        let (proposal, snapshot) =
-            card_links(state, &row.entry.master.row().instrument_id, stored).await?;
-        let inputs = CardInputs {
-            symbol: &row.symbol,
-            name: row.entry.name.as_str(),
-            price: prices
-                .as_ref()
-                .and_then(|found| found.get(&row.symbol).copied()),
-            market,
-            switch,
-            scorecards: scorecards.as_ref(),
-            proposal,
-            snapshot,
-        };
-        cards.push(card(&inputs, stored, record, &facts).ok_or(error(IpcErrorKind::Bug))?);
+        let price = prices
+            .as_ref()
+            .and_then(|found| found.get(&row.symbol).copied());
+        cards.push(signal_card(state, &context, (row, price), stored, record).await?);
     }
     let active_symbols: Vec<String> = cards.iter().map(|item| item.symbol.clone()).collect();
     let watch_cards =

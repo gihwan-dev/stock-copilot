@@ -20,6 +20,7 @@ const source = `
       profit: { amount: fx.usd("-27.02"), rate: fx.pct("-3.28"), direction },
       trading: "suspended",
     }],
+    stops: { status: "loading" },
     onOpenInstrument: (id) => { window.openedInstrument = id; },
     onOpenTransactions: () => {},
   }));
@@ -31,7 +32,7 @@ test("보유 표에서 종목명과 코드를 함께 읽고 평가손익과 수�
     const view = w.show("down");
     assert.deepEqual(
       Array.from(view.getAllByRole("columnheader"), (node) => node.textContent),
-      ["종목", "수량", "평가금액", "평가손익"],
+      ["종목", "수량", "평가금액", "평가손익", "추적 손절선"],
     );
     const instrument = view.getByRole("button", {
       name: "예시 바이오",
