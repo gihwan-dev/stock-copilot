@@ -93,8 +93,6 @@ const catalog = {
   "shell.closeChat": { ko: "채팅 닫기" as UiText },
   "shell.resizeChat": { ko: "채팅 너비 조절" as UiText },
   "shell.minimizeChat": { ko: "채팅 작게 접기" as UiText },
-  "shell.widenChat": { ko: "채팅 넓게 보기" as UiText },
-  "shell.narrowChat": { ko: "채팅 좁게 보기" as UiText },
   "shell.chatDropHint": {
     ko: "글을 끌어다 놓으면 인용으로 붙어요" as UiText,
   },
