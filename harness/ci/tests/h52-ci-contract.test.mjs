@@ -26,7 +26,7 @@ test("master와 merge/** 푸시는 macOS 전체 검사와 변경분 변이를 �
     assert.equal(part.if, undefined);
     assert.equal(
       part["runs-on"],
-      name === "merge-gate-macos-rust" || name === "merge-gate-macos-app"
+      name === "merge-gate-macos"
         ? "macos-15"
         : name.startsWith("merge-gate-screen-") ||
             name === "merge-gate-hooks-linux-2"

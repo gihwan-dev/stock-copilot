@@ -4,7 +4,7 @@ import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   macosOnlyFilter,
-  macosPackages,
+  macosUnifiedPackages,
   nextestFilter,
   readExclusions,
 } from "./linux/exclusions.mjs";
@@ -691,7 +691,7 @@ const main = (root, argv) => {
               ? nextestFilter(exclusions)
               : undefined,
           macosOnly === "yes"
-            ? macosPackages(exclusions)
+            ? macosUnifiedPackages(exclusions)
             : linuxXtask === "yes"
               ? "xtask"
               : undefined,
