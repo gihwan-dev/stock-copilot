@@ -3,7 +3,12 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { join } from "node:path";
 import { repoRoot } from "./signature-repo.mjs";
-import { GATE_PARTS } from "../split-jobs.mjs";
+import {
+  GATE_MACOS_SCOPE_CONDITION,
+  GATE_NEEDS,
+  GATE_PARTS,
+  GATE_SCOPE_JOB,
+} from "../split-jobs.mjs";
 
 const ci = JSON.parse(
   readFileSync(join(repoRoot, ".github/workflows/ci.yml"), "utf8"),
@@ -20,10 +25,20 @@ test("master와 merge/** 푸시는 macOS 전체 검사와 변경분 변이를 �
   assert.deepEqual(signatures.on.push.branches, ["**"]);
   assert.deepEqual(gate.on, { push: { branches: ["merge/**"] } });
   assert.equal(ci.jobs.macos["timeout-minutes"], 180);
+  assert.equal(gate.jobs[GATE_SCOPE_JOB]["runs-on"], "ubuntu-24.04-arm");
+  assert.equal(gate.jobs[GATE_SCOPE_JOB]["timeout-minutes"], 10);
+  assert.equal(gate.jobs[GATE_SCOPE_JOB].if, undefined);
+  assert.equal(gate.jobs[GATE_SCOPE_JOB].needs, undefined);
   for (const name of GATE_PARTS) {
     const part = gate.jobs[name];
     const main = part.steps.at(-2);
-    assert.equal(part.if, undefined);
+    if (name === "merge-gate-macos") {
+      assert.deepEqual(part.needs, [GATE_SCOPE_JOB]);
+      assert.equal(part.if, GATE_MACOS_SCOPE_CONDITION);
+    } else {
+      assert.equal(part.needs, undefined);
+      assert.equal(part.if, undefined);
+    }
     assert.equal(
       part["runs-on"],
       name === "merge-gate-macos"
@@ -43,7 +58,7 @@ test("master와 merge/** 푸시는 macOS 전체 검사와 변경분 변이를 �
         part.steps.indexOf(main),
     );
   }
-  assert.deepEqual(gate.jobs["merge-gate"].needs, GATE_PARTS);
+  assert.deepEqual(gate.jobs["merge-gate"].needs, GATE_NEEDS);
   assert.equal(gate.jobs["merge-gate"].if, "always()");
   assert.equal(ci.jobs["diff-mutants-plan"].if, "github.event_name == 'push'");
   assert.ok(

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { readPolicy, workflowFindings } from "../workflow-policy/check.mjs";
 import {
+  GATE_MACOS_SCOPE_CONDITION,
   GATE_PARTS,
   LINUX_PARTS,
   PR_APP_LINUX_JOBS,
@@ -163,15 +164,16 @@ test("PR 작업은 필수 검사 linux 집계 밖에 있고 macOS 러너를 쓰�
 test("워크플로 정책은 PR 이벤트 조건을 PR 작업에만 허용한다", () => {
   const policy = readPolicy(repoRoot);
   assert.ok(!policy.conditions.includes(PR_EVENT_CONDITION));
-  assert.deepEqual(
-    policy.jobConditions,
-    Object.fromEntries(
+  assert.deepEqual(policy.jobConditions, {
+    ...Object.fromEntries(
       Object.keys(PR_PARTS).map((name) => [
         `${CI_PATH}#${name}`,
         PR_EVENT_CONDITION,
       ]),
     ),
-  );
+    ".github/workflows/merge-gate.yml#merge-gate-macos":
+      GATE_MACOS_SCOPE_CONDITION,
+  });
   assert.deepEqual(
     workflowFindings(
       CI_PATH,

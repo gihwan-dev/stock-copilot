@@ -8,7 +8,7 @@ import {
   isWritable,
   parseAllowlist,
 } from "../../.claude/hooks/lib/allowlist.mjs";
-import { GATE_PARTS, LINUX_PARTS, PART_STEPS } from "./split-jobs.mjs";
+import { GATE_NEEDS, LINUX_PARTS, PART_STEPS } from "./split-jobs.mjs";
 
 export const REPOSITORY = "gihwan-dev/stock-copilot";
 export const COMMIT = /^[0-9a-f]{40}$/u;
@@ -25,7 +25,7 @@ export const WORKFLOWS = [
   { file: "signatures.yml", jobs: ["signatures"] },
   {
     file: "merge-gate.yml",
-    jobs: [...GATE_PARTS, "merge-gate"],
+    jobs: [...GATE_NEEDS, "merge-gate"],
   },
 ];
 

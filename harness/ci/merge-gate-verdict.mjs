@@ -2,21 +2,31 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { GATE_APPROVAL_SKIPPED_JOBS, GATE_SCOPE_JOB } from "./split-jobs.mjs";
 
 export const AGGREGATES = [
-  { file: "merge-gate.yml", job: "merge-gate" },
+  {
+    file: "merge-gate.yml",
+    job: "merge-gate",
+    scopeJob: GATE_SCOPE_JOB,
+    approvalSkippedJobs: GATE_APPROVAL_SKIPPED_JOBS,
+  },
   { file: "ci.yml", job: "linux" },
 ];
 
 const isObject = (value) =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+const isEmptyOutputs = (outputs) =>
+  outputs === undefined ||
+  (isObject(outputs) && Object.keys(outputs).length === 0);
+
 export const expectedParts = (workflow, job) => {
   const needs = workflow?.jobs?.[job]?.needs;
   return Array.isArray(needs) ? [...needs].sort() : [];
 };
 
-export const partProblems = (needs, expected) => {
+export const partProblems = (needs, expected, scopePolicy = undefined) => {
   if (!isObject(needs) || expected.length === 0)
     return ["나눈 작업 결과를 읽지 못했다"];
   const names = Object.keys(needs).sort();
@@ -25,7 +35,31 @@ export const partProblems = (needs, expected) => {
     : [
         `나눈 작업 목록이 워크플로와 다르다(받은 것 ${names.join(", ") || "없음"}, 기대 ${expected.join(", ")})`,
       ];
+  const scopeJob = scopePolicy?.scopeJob;
+  const skippedAllowlist = Array.isArray(scopePolicy?.approvalSkippedJobs)
+    ? scopePolicy.approvalSkippedJobs
+    : [];
+  const scopePart =
+    typeof scopeJob === "string" && expected.includes(scopeJob)
+      ? needs[scopeJob]
+      : undefined;
+  const approvalOnlyScope =
+    scopePart?.result === "success" &&
+    scopePart?.outputs?.checked === "yes" &&
+    scopePart?.outputs?.heavy === "no";
+  const isApprovedSkip = (job) => {
+    if (
+      !approvalOnlyScope ||
+      job === scopeJob ||
+      !skippedAllowlist.includes(job)
+    ) {
+      return false;
+    }
+    const part = needs[job];
+    return part?.result === "skipped" && isEmptyOutputs(part?.outputs);
+  };
   const problems = expected.flatMap((job) => {
+    if (isApprovedSkip(job)) return [];
     const part = needs[job];
     return [
       ...(part?.result === "success"
@@ -37,7 +71,9 @@ export const partProblems = (needs, expected) => {
     ];
   });
   const scopes = new Set(
-    expected.map((job) => needs[job]?.outputs?.heavy ?? ""),
+    expected
+      .filter((job) => !isApprovedSkip(job))
+      .map((job) => needs[job]?.outputs?.heavy ?? ""),
   );
   return [
     ...missing,
@@ -69,16 +105,15 @@ const readWorkflow = (root, file) => {
 };
 
 export const verdict = (root, file, job, environment) => {
-  const known = AGGREGATES.some(
-    (aggregate) => aggregate.file === file && aggregate.job === job,
+  const aggregate = AGGREGATES.find(
+    (entry) => entry.file === file && entry.job === job,
   );
-  const problems = known
-    ? partProblems(
-        parseNeeds(environment.NEEDS),
-        expectedParts(readWorkflow(root, file), job),
-      )
-    : [`${file}#${job}: 집계 작업이 아니다`];
-  return { problems, parts: expectedParts(readWorkflow(root, file), job) };
+  const parts = expectedParts(readWorkflow(root, file), job);
+  const problems =
+    aggregate !== undefined
+      ? partProblems(parseNeeds(environment.NEEDS), parts, aggregate)
+      : [`${file}#${job}: 집계 작업이 아니다`];
+  return { problems, parts };
 };
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

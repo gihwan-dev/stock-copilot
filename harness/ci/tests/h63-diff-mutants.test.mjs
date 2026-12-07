@@ -24,7 +24,7 @@ import {
   parseJobPages,
 } from "../diff-mutants-aggregate.mjs";
 import { checkRun, failureCode, remoteCheckFrom } from "../remote-check.mjs";
-import { GATE_PARTS, LINUX_PARTS, PART_STEPS } from "../split-jobs.mjs";
+import { GATE_NEEDS, LINUX_PARTS, PART_STEPS } from "../split-jobs.mjs";
 import { mkdtempSync } from "../test-temp.mjs";
 import { installActionSpec, readTools } from "../tools.mjs";
 import {
@@ -1161,7 +1161,7 @@ test("H-63 정책은 ci.yml 푸시 트리거를 master·merge/**로 고정하고
     id: 103,
     path: ".github/workflows/merge-gate.yml",
   };
-  const gateJobs = [...GATE_PARTS, "merge-gate"].map((name) =>
+  const gateJobs = [...GATE_NEEDS, "merge-gate"].map((name) =>
     makeJob(name, PART_STEPS[name]),
   );
   const mergeJobs = [
