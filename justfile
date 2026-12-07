@@ -176,6 +176,7 @@ gate-static: check-node require-base check-pnpm
     apps/desktop/node_modules/.bin/eslint --max-warnings 0 --config apps/desktop/eslint.scripts.config.mjs apps/desktop/tests apps/desktop/eslint apps/desktop/eslint.config.mjs apps/desktop/eslint.scripts.config.mjs harness
     apps/desktop/node_modules/.bin/eslint --max-warnings 0 --config harness/claude-hooks/eslint.config.mjs .claude/hooks
     pnpm -C apps/desktop exec vite build
+    node harness/tsc-violations/check.mjs
     node harness/knip-check/check.mjs
     node harness/vitest-check/check.mjs
     node harness/antigravity-hooks/config.mjs
@@ -194,7 +195,6 @@ gate-macos: check-node require-base-node check-rust-setup
     node harness/generated-files/check.mjs
     node harness/ci/slow-tests.mjs {{quote(base)}} nextest --macos-only
     "{{just_executable()}}" test-diff-macos {{quote(base)}}
-    node harness/tsc-violations/check.mjs
     node harness/ci/slow-tests.mjs {{quote(base)}} node 'apps/desktop/tests/*.test.mjs' --macos-rust-app
     node harness/ci/slow-tests.mjs {{quote(base)}} node 'apps/desktop/tests/*.test.mjs' --macos-only
     node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/claude-hooks/tests/*.test.mjs' --macos-hooks

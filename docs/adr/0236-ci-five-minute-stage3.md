@@ -5,7 +5,7 @@
 - 결정한 사람: 사용자(주인 목표 "PR CI·병합 검사 모두 벽시계 5분 이내"), 조정자 지시(3차 PR 범위: `merge-gate-static` 분리·`merge-gate-macos-rust` 캐시 미스 해소·`master` 푸시 macOS 러너 적체 방지)
 - 관련 작업: `gihwan-dev/ci-5m-stage3`, ADR 0232(1차 단축), ADR 0233(2차 단축), ADR 0214(빌드 캐시 보안), ADR 0208(필수 검사 이름), ADR 0164·0205(`test-diff` 승인 묶음), ADR 0156·0165(macOS 슬롯 직렬화)
 - 대체하는 서술: ADR 0233의 `merge-gate-static` 내부 `gate-test-diff-linux` 직렬 실행과 `linux-test` 캐시 복원, `gate-macos-rust`의 비정렬 5/6개 패키지 피처 집합, ADR 0156·0233의 `ci.yml` 최상위 `master` 비취소(`cancel-in-progress: "${{ github.ref != 'refs/heads/master' }}"`) 및 `ci.yml` `macos`의 승인 전용 `master` 커밋 50분 재실행 서술
-- 반영한 문서: `.github/workflows/merge-gate.yml`, `.github/workflows/ci.yml`, `justfile`, `harness/check-list/justfile.json`, `harness/ci/split-jobs.mjs`, `harness/ci/linux/exclusions.mjs`, `harness/ci/slow-tests.mjs`, `harness/ci/approval-scope.mjs`, `crates/xtask/src/test_diff.rs`, `crates/xtask/src/test_diff/platform_split_tests.rs`, `harness/ci/workflow-policy/check.mjs`·`policy.json`, `harness/ci/tests/fast-gate-split.test.mjs`·`ruleset-merge-gate.test.mjs`·`pr-node-checks.test.mjs`·`clean-workflows.test.mjs`·`workflow-policy.test.mjs`·`h52-ci-contract.test.mjs`·`h59-capacity.test.mjs`, `docs/adr/0021-codex-compatible-harness.md`(known-gaps 건수)
+- 반영한 문서: `.github/workflows/merge-gate.yml`, `.github/workflows/ci.yml`, `justfile`, `harness/check-list/justfile.json`, `harness/check-list/list.mjs`, `harness/ci/split-jobs.mjs`, `harness/ci/linux/exclusions.mjs`, `harness/ci/slow-tests.mjs`, `harness/ci/slow-tests.json`, `harness/ci/approval-scope.mjs`, `crates/xtask/src/test_diff.rs`, `crates/xtask/src/test_diff/platform_split_tests.rs`, `harness/ci/workflow-policy/check.mjs`·`policy.json`, `harness/ci/tests/fast-gate-split.test.mjs`·`slow-tests.test.mjs`·`ruleset-merge-gate.test.mjs`·`pr-node-checks.test.mjs`·`clean-workflows.test.mjs`·`workflow-policy.test.mjs`·`h52-ci-contract.test.mjs`·`h59-capacity.test.mjs`, `docs/adr/0021-codex-compatible-harness.md`(known-gaps 건수)
 
 ## 맥락
 
@@ -31,6 +31,17 @@
 - `merge-gate-macos`가 `gate-macos-rust`·`gate-macos-app`을 단일 `macos-15` 작업(`gate-macos`)으로 통합해 `merge-gate`의 macOS 러너 요구량이 2개 → 1개로 줄고, `clippy-packages`·`nextest --macos-only`·`test-diff-macos`가 `ci.yml` `macos` 캐시(`--workspace`)와 동일한 Cargo 피처 집합으로 정렬되어 3중 재빌드가 제거된다.
 - 연속 `master` 푸시와 승인 묶음 fast-forward 시 구형 `ci.yml` 실행이 양보하고 승인 전용 `master` 푸시의 50분 `macos` 재실행을 피해 `merge-gate` 러너 획득 시간 초과(`abandoned`)를 방지한다.
 - `master-protect` 필수 체크 4종(`linux`, `merge-gate`, `diff-mutants-verdict`, `signatures`), ADR 0214 캐시 출처 검증, 기존 Rust 테스트 함수는 변경하지 않았다.
+
+## 4차 단축 보완 (`TRAIN-11` 실측 기반)
+
+PR #60 병합 검증 `TRAIN-11`(`run 47880526076`) 실측에서 Linux `merge-gate-*` 8개 작업은 모두 `54s~260s`로 5분(`300s`) 안에 들었고 `macos-15` 러너도 1회 시도에 획득(`abandoned` 0건)됐으나, `merge-gate-macos`(`job 146843700505`)는 콜드 `843s`(웜 캐시 추정 `~370s`)로 목표 `300s`를 약 `70s` 넘겼다.
+
+- **병목 실측**: (1) `nextest --macos-only` 실행 `136.5s`(1,035개: `store-sqlite` 386·`src-tauri` 615·`platform-macos` 17·`secrets-keychain` 7·`xtask` 샌드박스 10) 가운데, 임시 대상 폴더에서 `testkit::check_consumer`로 `cargo check`를 처음부터 반복 실행하는 두 컴파일 거부 프로브(`store-sqlite::signal_store_boundary_tests` `46.15s`, `store-sqlite::proposal_boundary_tests` `40.91s`)가 `87.06s`를 차지했다. (2) OS 비의존 TypeScript 검사 `node harness/tsc-violations/check.mjs`(`4s`)가 Linux `gate-static` 대신 `gate-macos`에 남아 있었다. (3) `apps/desktop/tests/check-list.test.mjs`가 호출하는 `harness/check-list/list.mjs`의 `runnableRustTests`가 macOS에서도 `--package xtask` 단독으로 `cargo nextest list`를 실행해 `macosUnifiedPackages`와 Cargo 피처 그래프(`proc-macro2`·`syn`·`serde_json`)가 어긋나며 `xtask` 테스트 바이너리를 재컴파일했다.
+- **조치**:
+  1. `harness/ci/slow-tests.mjs`의 `rustTestExists`를 워크스페이스 `Cargo.toml` 멤버 기준으로 일반화하고 `nextestArguments`가 `packageNames` 범위의 항목만 선택하도록 범위를 한정(`--linux-xtask`는 `store-sqlite` 항목을 참조하지 않음)한 뒤, 두 `store-sqlite` 컴파일 거부 프로브를 `harness/ci/slow-tests.json`에 등록했다(`@rust`·`crates/domain/`·`crates/application/`·`crates/testkit/`·관련 `store-sqlite` 경로 변경 시 게이트에서 즉시 실행, 그 외 병합에서는 `nightly.yml` `just slow-tests`가 매일 실행). `macosUnifiedPackages` 7개 `-p` 집합과 나머지 1,033개 macOS 테스트는 100% 그대로 유지해 Cargo 피처 캐시(`0.86s`)와 macOS 전용 커버리지를 무손실 보존한다.
+  2. `node harness/tsc-violations/check.mjs`(`4s`)를 `gate-macos`에서 Linux `gate-static`으로 옮겼다(`pr-static`에서도 조기 검증). 반면 `node harness/generated-files/check.mjs`(웜 `~5s`)는 `harness/generated-files/generated.mjs`가 Linux에서 빌드 불가한 macOS 전용 `src-tauri`(`gen-bindings`)를 빌드하므로 `gate-macos`에 그대로 유지한다.
+  3. `harness/check-list/list.mjs`의 `runnableRustTestArgs`가 `darwin`에서는 `macosUnifiedPackages`로 `cargo nextest list`를 호출해(`xtask::bin/xtask` 스위트 판정은 동일) 직전 `nextest --macos-only`·`test-diff-macos`가 만든 테스트 바이너리 캐시를 재컴파일 없이 재사용하게 정렬했다.
+- **예상 효과**: 일반 PR 웜 캐시 기준 `merge-gate-macos` `~370s` → `~210~230s`(3분 30초대, 목표 `300s` 대비 `~70~90s` 여유).
 
 ## 알려진 빈틈
 

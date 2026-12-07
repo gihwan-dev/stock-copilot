@@ -11,7 +11,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { mkdtempSync } from "../managed-temp.mjs";
-import { dumpJustfile, renderLine } from "../../check-list/list.mjs";
+import {
+  dumpJustfile,
+  renderLine,
+  runnableRustTestArgs,
+} from "../../check-list/list.mjs";
 import {
   CACHE_PATHS,
   TRUSTED_REF,
@@ -55,6 +59,7 @@ import {
   readMacosAppTests,
   readMacosHookTests,
   readMacosRustAppTests,
+  readManifest,
   readScreenAuditTests,
 } from "../slow-tests.mjs";
 import {
@@ -204,6 +209,12 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
       `${command}: ${JSON.stringify(found.get(command))}`,
     );
   }
+  assert.deepEqual(found.get("node harness/tsc-violations/check.mjs"), [
+    "merge-gate-static",
+  ]);
+  assert.deepEqual(found.get("node harness/generated-files/check.mjs"), [
+    "merge-gate-macos",
+  ]);
   const extra = [...found.keys()].filter(
     (command) => !checkLines.includes(command),
   );
@@ -401,6 +412,99 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
       partition: "hash:1/2",
     },
   );
+  assert.deepEqual(runnableRustTestArgs(repoRoot, "darwin"), [
+    "nextest",
+    "list",
+    "--locked",
+    ...macosClippyArgs(exclusions),
+    "--message-format",
+    "json",
+  ]);
+  assert.deepEqual(runnableRustTestArgs(repoRoot, "linux"), [
+    "nextest",
+    "list",
+    "--locked",
+    "--package",
+    "xtask",
+    "--message-format",
+    "json",
+  ]);
+  const realManifest = readManifest(repoRoot);
+  const storeSlow = realManifest.nextest.filter(
+    (entry) => entry.binary === "store-sqlite",
+  );
+  assert.equal(storeSlow.length, 2);
+  const macosUnrelated = nextestArguments(
+    realManifest,
+    { kind: "gate", changed: ["docs/design.md"] },
+    macosOnlyFilter(exclusions),
+    macosUnifiedPackages(exclusions),
+  );
+  assert.deepEqual(
+    macosUnrelated.args.slice(
+      0,
+      2 + macosUnifiedPackages(exclusions).length * 2,
+    ),
+    ["nextest", "run", ...macosClippyArgs(exclusions)],
+  );
+  for (const entry of storeSlow) {
+    assert.ok(
+      macosUnrelated.deferred.some((item) => item.name === entry.name),
+      entry.name,
+    );
+    assert.ok(
+      macosUnrelated.args
+        .at(-1)
+        .includes(`binary_id(store-sqlite) & test(=${entry.name})`),
+      entry.name,
+    );
+  }
+  const linuxXtaskUnrelated = nextestArguments(
+    realManifest,
+    { kind: "gate", changed: ["docs/design.md"] },
+    linuxFilter,
+    "xtask",
+    "hash:1/2",
+  );
+  assert.equal(
+    linuxXtaskUnrelated.deferred.some(
+      (entry) => entry.binary === "store-sqlite",
+    ),
+    false,
+  );
+  assert.equal(
+    linuxXtaskUnrelated.args.join(" ").includes("store-sqlite"),
+    false,
+  );
+  const walkRust = (directory) =>
+    readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+      const full = join(directory, entry.name);
+      return entry.isDirectory()
+        ? entry.name === "target" || entry.name === "node_modules"
+          ? []
+          : walkRust(full)
+        : entry.name.endsWith(".rs")
+          ? [full]
+          : [];
+    });
+  const macosCratePaths = new Set(
+    darwinParsed.packages
+      .filter((pkg) =>
+        exclusions.crates.some((entry) => entry.name === pkg.name),
+      )
+      .map((pkg) => join(pkg.manifest_path, "..")),
+  );
+  const macosTestFiles = walkRust(join(repoRoot, "crates")).filter((file) => {
+    if ([...macosCratePaths].some((prefix) => file.startsWith(`${prefix}/`))) {
+      return false;
+    }
+    const text = readFileSync(file, "utf8");
+    return (
+      /#\[cfg\([^)]*target_os\s*=\s*"macos"[^)]*\)\]/u.test(text) &&
+      /#\[(?:tokio::)?test\b/u.test(text)
+    );
+  });
+  assert.deepEqual(macosTestFiles, []);
 });
 
 test("앱 테스트 조각은 같은 글롭을 1부터 N까지 나눠 모두 돈다", () => {

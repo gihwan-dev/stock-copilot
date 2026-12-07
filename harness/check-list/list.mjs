@@ -2,6 +2,11 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import {
+  EXCLUSIONS_FILE,
+  macosUnifiedPackages,
+  readExclusions,
+} from "../ci/linux/exclusions.mjs";
 
 export const STEPS_FILE = "harness/check-list/steps.json";
 
@@ -152,30 +157,33 @@ export const rustTestId = (file, name) =>
     .split("/")
     .join("::")}::${name}`;
 
+export const runnableRustTestArgs = (root, platform = process.platform) => {
+  const packages =
+    platform === "darwin" && existsSync(join(root, EXCLUSIONS_FILE))
+      ? macosUnifiedPackages(readExclusions(root))
+      : ["xtask"];
+  return [
+    "nextest",
+    "list",
+    "--locked",
+    ...packages.flatMap((name) => ["--package", name]),
+    "--message-format",
+    "json",
+  ];
+};
+
 export const runnableRustTests = (root) => {
-  const run = spawnSync(
-    "cargo",
-    [
-      "nextest",
-      "list",
-      "--locked",
-      "--package",
-      "xtask",
-      "--message-format",
-      "json",
-    ],
-    {
-      cwd: root,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-      env: {
-        ...process.env,
-        RUSTFLAGS: "-D warnings",
-        RUSTC_WRAPPER: "",
-        RUSTC_WORKSPACE_WRAPPER: "",
-      },
+  const run = spawnSync("cargo", runnableRustTestArgs(root), {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    env: {
+      ...process.env,
+      RUSTFLAGS: "-D warnings",
+      RUSTC_WRAPPER: "",
+      RUSTC_WORKSPACE_WRAPPER: "",
     },
-  );
+  });
   if (run.status !== 0) {
     return { problem: run.stderr.trim().split("\n").slice(-5).join("\n") };
   }

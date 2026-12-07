@@ -74,7 +74,30 @@ const NODE_FIELDS = ["file", "name", "triggers", "reason"];
 
 const NEXTEST_FIELDS = ["binary", "name", "triggers", "reason"];
 
-const RUST_SOURCE = "crates/xtask/src";
+const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&");
+
+const binaryPackage = (binary) => binary.split("::")[0];
+
+const workspaceMembers = (root) => {
+  const manifestPath = join(root, "Cargo.toml");
+  if (!existsSync(manifestPath)) return [];
+  const text = readFileSync(manifestPath, "utf8");
+  const block = /\[workspace\][\s\S]*?members\s*=\s*\[([\s\S]*?)\]/u.exec(text);
+  if (block === null) return [];
+  return [...block[1].matchAll(/"([^"]+)"/gu)].map((match) => match[1]);
+};
+
+const packageDirectory = (root, name) => {
+  for (const member of workspaceMembers(root)) {
+    const manifestPath = join(root, member, "Cargo.toml");
+    if (!existsSync(manifestPath)) continue;
+    const text = readFileSync(manifestPath, "utf8");
+    if (new RegExp(`^name\\s*=\\s*"${escaped(name)}"$`, "mu").test(text)) {
+      return join(root, member);
+    }
+  }
+  return name === "xtask" ? join(root, "crates/xtask") : undefined;
+};
 
 export const readManifest = (root) =>
   JSON.parse(readFileSync(join(root, MANIFEST_FILE), "utf8"));
@@ -96,13 +119,17 @@ const rustFiles = (folder) =>
         : [],
   );
 
-const rustTestExists = (root, name) => {
-  const folder = join(root, RUST_SOURCE);
-  if (!existsSync(folder)) return false;
-  const last = name.split("::").at(-1);
-  const pattern = new RegExp(`#\\[test\\]\\s*fn ${last}\\(\\)`, "u");
-  return rustFiles(folder).some((file) =>
-    pattern.test(readFileSync(file, "utf8")),
+const rustTestExists = (root, entry) => {
+  const directory = packageDirectory(root, binaryPackage(entry.binary));
+  if (directory === undefined) return false;
+  const folders = ["src", "tests"]
+    .map((sub) => join(directory, sub))
+    .filter((folder) => existsSync(folder));
+  if (folders.length === 0) return false;
+  const last = entry.name.split("::").at(-1);
+  const pattern = new RegExp(`#\\[test\\]\\s*fn ${escaped(last)}\\(\\)`, "u");
+  return folders.some((folder) =>
+    rustFiles(folder).some((file) => pattern.test(readFileSync(file, "utf8"))),
   );
 };
 
@@ -160,9 +187,9 @@ export const manifestProblems = (manifest, root) => {
       return [`${label}: ${NEXTEST_FIELDS.join(", ")} 칸이 채워져 있어야 한다`];
     return [
       ...triggerProblems(label, entry.triggers),
-      ...(rustTestExists(root, entry.name)
+      ...(rustTestExists(root, entry)
         ? []
-        : [`${label}: ${RUST_SOURCE}에 테스트 ${entry.name}가 없다`]),
+        : [`${label}: ${entry.binary}에 테스트 ${entry.name}가 없다`]),
     ];
   });
   const keys = [
@@ -398,8 +425,6 @@ export const selection = (manifest, kind, mode) => {
   };
 };
 
-const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&");
-
 const exactName = (name) => `/^${escaped(name)}$/`;
 
 const globMatches = (glob, path) =>
@@ -500,13 +525,22 @@ export const nextestArguments = (
   packageNames = undefined,
   partition = undefined,
 ) => {
-  const { run, deferred } = selection(manifest, "nextest", mode);
   const packages =
     packageNames === undefined
       ? undefined
       : Array.isArray(packageNames)
         ? packageNames
         : [packageNames];
+  const scopedManifest =
+    packages === undefined
+      ? manifest
+      : {
+          ...manifest,
+          nextest: manifest.nextest.filter((entry) =>
+            packages.includes(binaryPackage(entry.binary)),
+          ),
+        };
+  const { run, deferred } = selection(scopedManifest, "nextest", mode);
   const base =
     packages === undefined
       ? ["nextest", "run", "--workspace", "--locked"]
