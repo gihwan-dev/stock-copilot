@@ -1,0 +1,62 @@
+task = "TRAIN-10"
+base_commit = "7f47b75afdcd3c3be434617f90c52e74599fc436"
+merge_head = "b238babea06d0eede9b2fe19026a2010f20ebf6b"
+reason = "통합 병합 10차(PR #59, ADR 0235: Antigravity Gemini Neon·Carbon·Hydrogen 3종 모델 전 작업 개방, 로그인 CLI 키 미필수화, 실행별 .agents/plugins/stock 앱 MCP 연동 및 WebModelGate 분석·수집 이중 사전 격리 검증). 기존 테스트 21건은 제품 계약 변경에 맞춰 단언을 갱신했고(이름이 옛 ADR 0202 거절 결론을 말하는 13건은 test-diff:removed를 피하려 원래 함수명을 유지한 채 새 ADR 0235 계약을 검증하도록 갱신했음을 알고 승인한다), 단언 약화는 없다: (1) application·store-sqlite ai_preferences::tests 4건: Gemini 3종 모델이 6개 전 작업에서 TaskModelFit::Allowed이고 분석 작업에 저장된 Antigravity 선택과 강도가 기본값으로 강등되지 않고 그대로 보존·조회됨을 단언; (2) ai_runtime::routing_tests 1건: 분석·수집 어느 작업에도 Antigravity가 배정되지 않았을 때만 Antigravity CLI 검증을 건너뛰고 배정 시 검증함을 단언; (3) ai_runtime::web_model_tests 7건: CollectionOnly 제거로 WebModelGate가 Analysis(ANALYSIS_SETTINGS)와 Collection(COLLECTION_SETTINGS) 두 프로브를 모두 수행함에 따라 스크립트 응답 수와 시간 상한(CHECK_LIMIT 78s < WEB_MODEL_WAIT_LIMIT 82s)을 맞추고, GEMINI_API_KEY 미필수화 및 WebModelCheck::NeedsKey 제거 후 격리 거부가 Blocked 상태로 확정됨을 단언; (4) antigravity::contract_tests 2건: 분석 작업이 거절 대신 ANALYSIS_SETTINGS·stock_stock MCP 브리지로 스폰되고 GEMINI_API_KEY가 없어도 로그인 CLI로 스폰되며 키가 있을 때만 전달됨을 단언; (5) ipc::ai_settings::tests 6건 및 ipc::self_check::tests 1건: 모든 작업에서 Antigravity 모델 저장·전환·해제 시 recheck_web_model이 호출되고 저장소 실패 시 재검사가 유실·오발되지 않으며 NeedsKey 제거 후 Blocked 점검만 상태 화면에 노출됨을 단언"
+findings = [
+  "test-diff:modified:application ai_preferences::tests::a_stored_choice_the_task_refuses_is_read_back_as_the_task_default_keeping_its_effort",
+  "test-diff:modified:application ai_preferences::tests::antigravity_models_fit_only_the_collection_task",
+  "test-diff:modified:application ai_preferences::tests::setting_a_choice_the_task_refuses_keeps_the_task_default_model",
+  "test-diff:modified:src-tauri ai_runtime::routing_tests::antigravity_is_not_asked_when_it_serves_no_task_of_that_kind",
+  "test-diff:modified:src-tauri ai_runtime::web_model_tests::a_collection_request_before_the_check_waits_for_it_and_the_check_runs_once",
+  "test-diff:modified:src-tauri ai_runtime::web_model_tests::a_missing_api_key_is_a_settled_cause_with_its_own_state",
+  "test-diff:modified:src-tauri ai_runtime::web_model_tests::a_new_round_waits_for_the_running_check_so_only_one_check_runs_at_a_time",
+  "test-diff:modified:src-tauri ai_runtime::web_model_tests::a_request_waiting_on_a_check_follows_a_model_change_instead_of_starting_a_new_check",
+  "test-diff:modified:src-tauri ai_runtime::web_model_tests::a_waiting_request_ends_when_it_is_interrupted_while_the_check_still_runs",
+  "test-diff:modified:src-tauri ai_runtime::web_model_tests::stopping_at_exit_ends_the_running_check_and_starts_no_new_one",
+  "test-diff:modified:src-tauri ai_runtime::web_model_tests::the_whole_check_fits_inside_the_wait_limit_a_request_is_given",
+  "test-diff:modified:src-tauri antigravity::contract_tests::analysis_is_refused_without_spawning",
+  "test-diff:modified:src-tauri antigravity::contract_tests::missing_api_key_spawns_nothing",
+  "test-diff:modified:src-tauri ipc::ai_settings::tests::a_failed_collection_model_save_keeps_the_blocked_web_model_check",
+  "test-diff:modified:src-tauri ipc::ai_settings::tests::a_failed_rewrite_of_a_moved_choice_is_tried_once_per_launch_and_again_on_the_next",
+  "test-diff:modified:src-tauri ipc::ai_settings::tests::a_moved_stored_choice_is_told_until_the_user_picks_a_model_and_is_rewritten_once",
+  "test-diff:modified:src-tauri ipc::ai_settings::tests::a_storage_permission_failure_is_an_error_and_not_a_model_refusal",
+  "test-diff:modified:src-tauri ipc::ai_settings::tests::antigravity_model_is_saved_only_for_the_collection_task",
+  "test-diff:modified:src-tauri ipc::ai_settings::tests::saving_the_collection_model_clears_a_blocked_web_model_check_and_reloads_status",
+  "test-diff:modified:src-tauri ipc::self_check::tests::only_a_blocked_web_model_check_reaches_the_status_view",
+  "test-diff:modified:store-sqlite ai_preferences::tests::a_row_saved_with_a_web_only_model_on_an_analysis_task_is_read_as_the_task_default",
+]
+
+[[file]]
+path = "apps/desktop/src-tauri/src/ai_runtime/routing_tests.rs"
+before_sha256 = "807b9ddf658925cf9f54bd2972e182e44e862c4f7d962237734720ced5002cd7"
+after_sha256 = "900fd5c0eb24c08c701134e516c39352edfbb946571907f702cf188d3052b2bc"
+
+[[file]]
+path = "apps/desktop/src-tauri/src/ai_runtime/web_model_tests.rs"
+before_sha256 = "bafba82e888aa2389403b7a67675b2c0996d257eb9078ef289431a7f9f27e4de"
+after_sha256 = "1c3b5eabe603a3372feaed4173701adc2eeb412cf251d9ac234c51569a957207"
+
+[[file]]
+path = "apps/desktop/src-tauri/src/antigravity/contract_tests.rs"
+before_sha256 = "55988cd75129d93c32a90a33e2e8cadb89786eff56252bab57e4fe90f1f744cd"
+after_sha256 = "2e311210bf3d8f42e9ba3bc21e4ef8e41bfef8f09bffd2deaca90e221f74533a"
+
+[[file]]
+path = "apps/desktop/src-tauri/src/ipc/ai_settings/tests.rs"
+before_sha256 = "7018764b4e6a0c840283b2f1160dabc347993aa3a38cab87d306c0b50e50033f"
+after_sha256 = "a4f2dba9cf4556ba2b9ff6622270b20f84d5621d8eeba53a65eefd3624781ed5"
+
+[[file]]
+path = "apps/desktop/src-tauri/src/ipc/self_check/tests.rs"
+before_sha256 = "f9f0aa2de5dc273c6895f1798936f4d671a2ed276cd9a8ef2a8be2b8d0fa3829"
+after_sha256 = "c573a586b43ff3a9f624c3c1eb85a82f233974b3dee4040dbe13274985d94eda"
+
+[[file]]
+path = "crates/adapters/store-sqlite/src/ai_preferences/tests.rs"
+before_sha256 = "53c927ac52f1c3475a520dac609cdba871374f955aa123851dc8ff76c678fc27"
+after_sha256 = "969fa7880d504e2831257fbd93f5136d293c02d197676d42c58d4f446e76334e"
+
+[[file]]
+path = "crates/application/src/ai_preferences/tests.rs"
+before_sha256 = "a386416e46f0decea3893976267202b33c0cb7df14cb8d1c546acab11c44cfdf"
+after_sha256 = "d47060f6f41a79c5b560ca59065c0fb30c59b46ad5b6fbf5eb28fda7a082ac79"
