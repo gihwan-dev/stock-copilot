@@ -70,6 +70,9 @@ impl<R: Runtime, P: PortTypes> PortfolioSyncPort for AppPortfolioSync<R, P> {
                 }
             }
         }
+        if synced > 0 {
+            crate::wake_triggers::record_app_price_moves::<R, P>(&self.app).await;
+        }
         first_failure.map_or(Ok(synced), Err)
     }
 }
