@@ -26,6 +26,17 @@ export const readMetadata = (root) => {
 export const cargoArgs = (exclusions) =>
   exclusions.crates.flatMap((entry) => ["--exclude", entry.name]);
 
+export const macosClippyArgs = (exclusions) =>
+  exclusions.crates.flatMap((entry) => ["--package", entry.name]);
+
+export const macosPackages = (exclusions) =>
+  [
+    ...new Set([
+      ...exclusions.crates.map((entry) => entry.name),
+      ...exclusions.tests.map((entry) => entry.package),
+    ]),
+  ].sort();
+
 export const nextestFilter = (exclusions) => {
   const packages = [
     ...new Set(exclusions.tests.map((entry) => entry.package)),
@@ -155,6 +166,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [command] = process.argv.slice(2);
   if (command === "cargo") {
     process.stdout.write(`${cargoArgs(exclusions).join(" ")}\n`);
+  } else if (command === "macos-clippy") {
+    process.stdout.write(`${macosClippyArgs(exclusions).join(" ")}\n`);
+  } else if (command === "macos-packages") {
+    process.stdout.write(`${macosPackages(exclusions).join(" ")}\n`);
   } else if (command === "filter") {
     process.stdout.write(`${nextestFilter(exclusions)}\n`);
   } else if (command === "macos-only") {
@@ -170,7 +185,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exitCode = problems.length === 0 ? 0 : 1;
   } else {
     process.stderr.write(
-      "사용법: node harness/ci/linux/exclusions.mjs cargo | filter | macos-only | verify\n",
+      "사용법: node harness/ci/linux/exclusions.mjs cargo | macos-clippy | macos-packages | filter | macos-only | verify\n",
     );
     process.exitCode = 2;
   }

@@ -36,45 +36,65 @@ test("number widths: a proportional fallback font and a page without the bundled
   }
 });
 
+const inspectChromium = async (browser, url, scenario, theme) => {
+  const context = await browser.newContext({
+    viewport: sizes.wide,
+    colorScheme: theme,
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${url}?s=${scenario}`);
+    await page.waitForFunction(() => globalThis.auditState === "ready");
+    await page.evaluate(() => globalThis.document.fonts.ready);
+    const result = await check(page);
+    return { scenario, theme, result };
+  } finally {
+    await context.close();
+  }
+};
+
+const runWkWebView = (url) => {
+  const folder = mkdtempSync(join(repoRoot, "target/screen-audit-wk-"));
+  const checker = join(folder, "checker.js");
+  writeFileSync(checker, inspectNumberWidths.toString());
+  return new Promise((done) => {
+    const child = spawn(
+      "swift",
+      [
+        join(repoRoot, "harness/screen-audit/wk-numbers.swift"),
+        checker,
+        ...scenarios.map((scenario) => `${url}?s=${scenario}`),
+      ],
+      { env: { ...process.env, TMPDIR: folder } },
+    );
+    const out = { stdout: "", stderr: "" };
+    child.stdout.on("data", (chunk) => {
+      out.stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      out.stderr += chunk;
+    });
+    child.on("close", (status) => done({ ...out, status }));
+  });
+};
+
 test("number widths: every number in the built app is tabular in Chromium and in the system WKWebView", async () => {
   await withAuditServer(async ({ browser, url }) => {
-    for (const scenario of scenarios)
-      for (const theme of ["light", "dark"]) {
-        const context = await browser.newContext({
-          viewport: sizes.wide,
-          colorScheme: theme,
-        });
-        const page = await context.newPage();
-        await page.goto(`${url}?s=${scenario}`);
-        await page.waitForFunction(() => globalThis.auditState === "ready");
-        await page.evaluate(() => globalThis.document.fonts.ready);
-        const result = await check(page);
-        await context.close();
-        assert.ok(result.count > 0, `${scenario}: 숫자 없음`);
-        assert.deepEqual(result.findings, [], `${scenario} ${theme}`);
-      }
-    const folder = mkdtempSync(join(repoRoot, "target/screen-audit-wk-"));
-    const checker = join(folder, "checker.js");
-    writeFileSync(checker, inspectNumberWidths.toString());
-    const run = await new Promise((done) => {
-      const child = spawn(
-        "swift",
-        [
-          join(repoRoot, "harness/screen-audit/wk-numbers.swift"),
-          checker,
-          ...scenarios.map((scenario) => `${url}?s=${scenario}`),
-        ],
-        { env: { ...process.env, TMPDIR: folder } },
-      );
-      const out = { stdout: "", stderr: "" };
-      child.stdout.on("data", (chunk) => {
-        out.stdout += chunk;
-      });
-      child.stderr.on("data", (chunk) => {
-        out.stderr += chunk;
-      });
-      child.on("close", (status) => done({ ...out, status }));
-    });
+    const pairs = scenarios.flatMap((scenario) =>
+      ["light", "dark"].map((theme) => ({ scenario, theme })),
+    );
+    const [chromiumResults, run] = await Promise.all([
+      Promise.all(
+        pairs.map(({ scenario, theme }) =>
+          inspectChromium(browser, url, scenario, theme),
+        ),
+      ),
+      runWkWebView(url),
+    ]);
+    for (const { scenario, theme, result } of chromiumResults) {
+      assert.ok(result.count > 0, `${scenario}: 숫자 없음`);
+      assert.deepEqual(result.findings, [], `${scenario} ${theme}`);
+    }
     assert.equal(run.status, 0, run.stderr);
     const rows = JSON.parse(run.stdout);
     assert.equal(rows.length, scenarios.length);

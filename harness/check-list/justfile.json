@@ -686,6 +686,54 @@
       "namepath": "clippy",
       "shebang": false
     },
+    "clippy-packages": {
+      "attributes": [],
+      "body": [
+        [
+          "cargo clippy --manifest-path \"$1\" --all-targets --locked \"${@:2}\" -- -D warnings"
+        ]
+      ],
+      "dependencies": [],
+      "doc": null,
+      "name": "clippy-packages",
+      "parameters": [
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "singular",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "manifest",
+          "pattern": null,
+          "short": null,
+          "value": null
+        },
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "star",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "flags",
+          "pattern": null,
+          "short": null,
+          "value": null
+        }
+      ],
+      "priors": 0,
+      "private": false,
+      "quiet": false,
+      "namepath": "clippy-packages",
+      "shebang": false
+    },
     "codex-regression": {
       "attributes": [],
       "body": [["node harness/codex-regression/run.mjs"]],
@@ -834,12 +882,30 @@
         }
       ],
       "body": [
-        ["cargo run --locked --quiet --package xtask -- coverage-check"]
+        [
+          "if [ $# -eq 0 ]; then cargo run --locked --quiet --package xtask -- coverage-check; else cargo run --locked --quiet --package xtask -- coverage-check \"$@\"; fi"
+        ]
       ],
       "dependencies": [],
       "doc": null,
       "name": "coverage-check",
-      "parameters": [],
+      "parameters": [
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "star",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "args",
+          "pattern": null,
+          "short": null,
+          "value": null
+        }
+      ],
       "priors": 0,
       "private": false,
       "quiet": false,
@@ -1228,8 +1294,11 @@
         }
       ],
       "body": [
-        ["\"", [["call", "just_executable"]], "\" clippy Cargo.toml"],
-        ["\"", [["call", "just_executable"]], "\" arch-check"],
+        [
+          "\"",
+          [["call", "just_executable"]],
+          "\" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)"
+        ],
         ["node harness/sqlcipher/check.mjs"],
         ["node harness/generated-files/check.mjs"],
         [
@@ -1240,8 +1309,13 @@
         [
           "\"",
           [["call", "just_executable"]],
-          "\" test-diff ",
+          "\" test-diff-macos ",
           [["call", "quote", ["variable", "base"]]]
+        ],
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " node 'apps/desktop/tests/*.test.mjs' --macos-rust-app"
         ]
       ],
       "dependencies": [
@@ -1252,7 +1326,7 @@
         },
         {
           "arguments": [],
-          "recipe": "require-base",
+          "recipe": "require-base-node",
           "star": null
         },
         {
@@ -1352,6 +1426,12 @@
         ["node harness/vitest-check/check.mjs"],
         ["node harness/antigravity-hooks/config.mjs"],
         ["cargo run --locked --quiet --package xtask -- gen-schema --check"],
+        [
+          "\"",
+          [["call", "just_executable"]],
+          "\" test-diff-linux ",
+          [["call", "quote", ["variable", "base"]]]
+        ],
         ["\"", [["call", "just_executable"]], "\" disable-report"],
         [
           "\"",
@@ -1494,7 +1574,64 @@
       "namepath": "lint-file",
       "shebang": false
     },
+    "linux-arch-check": {
+      "attributes": [],
+      "body": [
+        ["\"", [["call", "just_executable"]], "\" arch-check"],
+        ["\"", [["call", "just_executable"]], "\" source-check"],
+        ["\"", [["call", "just_executable"]], "\" sql-check"],
+        ["node harness/sqlcipher/check.mjs"],
+        ["\"", [["call", "just_executable"]], "\" migration-check"],
+        ["\"", [["call", "just_executable"]], "\" capability-check"],
+        ["\"", [["call", "just_executable"]], "\" raw-types"],
+        ["\"", [["call", "just_executable"]], "\" disable-check"]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "linux-arch-check",
+      "parameters": [],
+      "priors": 1,
+      "private": false,
+      "quiet": false,
+      "namepath": "linux-arch-check",
+      "shebang": false
+    },
     "linux-check": {
+      "attributes": [],
+      "body": [],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "linux-clippy-check",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "linux-arch-check",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "linux-check",
+      "parameters": [],
+      "priors": 3,
+      "private": false,
+      "quiet": false,
+      "namepath": "linux-check",
+      "shebang": false
+    },
+    "linux-clippy-check": {
       "attributes": [],
       "body": [
         ["node harness/ci/linux/exclusions.mjs verify"],
@@ -1505,14 +1642,6 @@
           "\" clippy Cargo.toml $(node harness/ci/linux/exclusions.mjs cargo)"
         ],
         ["\"", [["call", "just_executable"]], "\" deny"],
-        ["\"", [["call", "just_executable"]], "\" arch-check"],
-        ["\"", [["call", "just_executable"]], "\" source-check"],
-        ["\"", [["call", "just_executable"]], "\" sql-check"],
-        ["node harness/sqlcipher/check.mjs"],
-        ["\"", [["call", "just_executable"]], "\" migration-check"],
-        ["\"", [["call", "just_executable"]], "\" capability-check"],
-        ["\"", [["call", "just_executable"]], "\" raw-types"],
-        ["\"", [["call", "just_executable"]], "\" disable-check"],
         ["node harness/ci/workflow-policy/check.mjs"],
         ["node harness/ci/review-records/check.mjs"]
       ],
@@ -1524,12 +1653,12 @@
         }
       ],
       "doc": null,
-      "name": "linux-check",
+      "name": "linux-clippy-check",
       "parameters": [],
       "priors": 1,
       "private": false,
       "quiet": false,
-      "namepath": "linux-check",
+      "namepath": "linux-clippy-check",
       "shebang": false
     },
     "linux-test": {
@@ -2475,6 +2604,72 @@
       "private": false,
       "quiet": false,
       "namepath": "test-diff-fast",
+      "shebang": false
+    },
+    "test-diff-linux": {
+      "attributes": [],
+      "body": [
+        [
+          "cargo run --locked --quiet --package xtask -- test-diff \"$1\" --linux-only"
+        ]
+      ],
+      "dependencies": [],
+      "doc": null,
+      "name": "test-diff-linux",
+      "parameters": [
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "singular",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "commit",
+          "pattern": null,
+          "short": null,
+          "value": null
+        }
+      ],
+      "priors": 0,
+      "private": false,
+      "quiet": false,
+      "namepath": "test-diff-linux",
+      "shebang": false
+    },
+    "test-diff-macos": {
+      "attributes": [],
+      "body": [
+        [
+          "cargo run --locked --quiet --package xtask -- test-diff \"$1\" --macos-only"
+        ]
+      ],
+      "dependencies": [],
+      "doc": null,
+      "name": "test-diff-macos",
+      "parameters": [
+        {
+          "default": null,
+          "export": false,
+          "flag": false,
+          "help": null,
+          "kind": "singular",
+          "long": null,
+          "max": null,
+          "min": null,
+          "multiple": false,
+          "name": "commit",
+          "pattern": null,
+          "short": null,
+          "value": null
+        }
+      ],
+      "priors": 0,
+      "private": false,
+      "quiet": false,
+      "namepath": "test-diff-macos",
       "shebang": false
     },
     "tokens-contrast": {

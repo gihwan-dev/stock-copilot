@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,17 @@ const report = (status, text) => {
   process.stdout.write(`${status} ${text}\n`);
   if (status === "FAIL") failures.push(text);
 };
+
+const runCompiler = (compiler, cwd) =>
+  new Promise((resolve) => {
+    execFile(
+      join(desktop, "node_modules", ".bin", compiler),
+      ["-p", "tsconfig.json", "--pretty", "false"],
+      { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
+      (_error, stdout, stderr) =>
+        resolve({ stdout: stdout ?? "", stderr: stderr ?? "" }),
+    );
+  });
 
 const appProblems = appConfigProblems(
   readJson(join(desktop, "tsconfig.json")),
@@ -51,12 +62,50 @@ report(
   `case files match expected.json: on disk ${onDisk.length}, listed ${listed.length}`,
 );
 
-for (const compiler of compilers) {
-  const run = spawnSync(
-    join(desktop, "node_modules", ".bin", compiler),
-    ["-p", "tsconfig.json", "--pretty", "false"],
-    { cwd: here, encoding: "utf8" },
-  );
+const rootDirProject = join(here, "root-dir");
+report(
+  isDeepStrictEqual(readJson(join(rootDirProject, "tsconfig.json")), {
+    extends: "../../../apps/desktop/tsconfig.json",
+    compilerOptions: { rootDir: "src" },
+    include: ["src"],
+  })
+    ? "PASS"
+    : "FAIL",
+  "harness/tsc-violations/root-dir/tsconfig.json keeps the app rootDir rule for its own src",
+);
+
+const moneyProject = join(here, "money");
+const moneyExpected = readJson(join(moneyProject, "expected.json"));
+report(
+  isDeepStrictEqual(readJson(join(moneyProject, "tsconfig.json")), {
+    extends: "../../../apps/desktop/tsconfig.json",
+    compilerOptions: { rootDir: "../../.." },
+    include: ["cases"],
+  })
+    ? "PASS"
+    : "FAIL",
+  "harness/tsc-violations/money/tsconfig.json extends the app config and reaches the real money.ts",
+);
+const moneyOnDisk = readdirSync(join(moneyProject, "cases"))
+  .map((file) => `cases/${file}`)
+  .sort();
+report(
+  isDeepStrictEqual(moneyOnDisk, Object.keys(moneyExpected).sort())
+    ? "PASS"
+    : "FAIL",
+  `money case files match money/expected.json: ${moneyOnDisk.length}`,
+);
+
+const [mainRuns, rootDirRuns, moneyRuns] = await Promise.all([
+  Promise.all(compilers.map((compiler) => runCompiler(compiler, here))),
+  Promise.all(
+    compilers.map((compiler) => runCompiler(compiler, rootDirProject)),
+  ),
+  Promise.all(compilers.map((compiler) => runCompiler(compiler, moneyProject))),
+]);
+
+for (const [index, compiler] of compilers.entries()) {
+  const run = mainRuns[index];
   const found = new Map();
   for (const line of `${run.stdout}${run.stderr}`.split("\n")) {
     const match = diagnostic.exec(line);
@@ -85,23 +134,8 @@ for (const compiler of compilers) {
   }
 }
 
-const rootDirProject = join(here, "root-dir");
-report(
-  isDeepStrictEqual(readJson(join(rootDirProject, "tsconfig.json")), {
-    extends: "../../../apps/desktop/tsconfig.json",
-    compilerOptions: { rootDir: "src" },
-    include: ["src"],
-  })
-    ? "PASS"
-    : "FAIL",
-  "harness/tsc-violations/root-dir/tsconfig.json keeps the app rootDir rule for its own src",
-);
-for (const compiler of compilers) {
-  const run = spawnSync(
-    join(desktop, "node_modules", ".bin", compiler),
-    ["-p", "tsconfig.json", "--pretty", "false"],
-    { cwd: rootDirProject, encoding: "utf8" },
-  );
+for (const [index, compiler] of compilers.entries()) {
+  const run = rootDirRuns[index];
   const found = {};
   for (const line of `${run.stdout}${run.stderr}`.split("\n")) {
     const match = diagnostic.exec(line);
@@ -114,33 +148,8 @@ for (const compiler of compilers) {
   );
 }
 
-const moneyProject = join(here, "money");
-const moneyExpected = readJson(join(moneyProject, "expected.json"));
-report(
-  isDeepStrictEqual(readJson(join(moneyProject, "tsconfig.json")), {
-    extends: "../../../apps/desktop/tsconfig.json",
-    compilerOptions: { rootDir: "../../.." },
-    include: ["cases"],
-  })
-    ? "PASS"
-    : "FAIL",
-  "harness/tsc-violations/money/tsconfig.json extends the app config and reaches the real money.ts",
-);
-const moneyOnDisk = readdirSync(join(moneyProject, "cases"))
-  .map((file) => `cases/${file}`)
-  .sort();
-report(
-  isDeepStrictEqual(moneyOnDisk, Object.keys(moneyExpected).sort())
-    ? "PASS"
-    : "FAIL",
-  `money case files match money/expected.json: ${moneyOnDisk.length}`,
-);
-for (const compiler of compilers) {
-  const run = spawnSync(
-    join(desktop, "node_modules", ".bin", compiler),
-    ["-p", "tsconfig.json", "--pretty", "false"],
-    { cwd: moneyProject, encoding: "utf8" },
-  );
+for (const [index, compiler] of compilers.entries()) {
+  const run = moneyRuns[index];
   const found = Object.fromEntries(moneyOnDisk.map((file) => [file, []]));
   for (const line of `${run.stdout}${run.stderr}`.split("\n")) {
     const match = diagnostic.exec(line);

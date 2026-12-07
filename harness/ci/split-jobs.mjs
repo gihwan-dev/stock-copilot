@@ -1,6 +1,8 @@
-export const LINUX_TEST_PARTS = 5;
+export const LINUX_TEST_PARTS = 3;
 
 export const LINUX_XTASK_PARTS = 2;
+
+export const LINUX_COVERAGE_PARTS = 3;
 
 export const SCREEN_SHARDS = 2;
 
@@ -14,6 +16,11 @@ const numbered = (prefix, count) =>
 export const LINUX_TEST_JOBS = numbered("linux-test", LINUX_TEST_PARTS);
 
 export const LINUX_XTASK_JOBS = numbered("linux-test-xtask", LINUX_XTASK_PARTS);
+
+export const LINUX_COVERAGE_JOBS = numbered(
+  "linux-coverage",
+  LINUX_COVERAGE_PARTS,
+);
 
 export const SCREEN_JOBS = numbered("merge-gate-screen", SCREEN_SHARDS);
 
@@ -29,10 +36,11 @@ export const HOOKS_LINUX_JOBS = numbered(
 
 export const LINUX_PARTS = [
   "linux-static",
+  "linux-arch",
   "linux-visual",
   ...LINUX_TEST_JOBS,
   ...LINUX_XTASK_JOBS,
-  "linux-coverage",
+  ...LINUX_COVERAGE_JOBS,
 ];
 
 export const GATE_PARTS = [
@@ -45,7 +53,8 @@ export const GATE_PARTS = [
 ];
 
 export const PART_STEPS = {
-  "linux-static": ["hook config and hashes", "linux check", "checked"],
+  "linux-static": ["hook config and hashes", "linux clippy check", "checked"],
+  "linux-arch": ["linux arch check", "checked"],
   "linux-visual": ["container visual regression", "checked"],
   ...Object.fromEntries(
     LINUX_TEST_JOBS.map((job) => [
@@ -59,8 +68,13 @@ export const PART_STEPS = {
       ["linux xtask tests without network", "checked"],
     ]),
   ),
-  "linux-coverage": ["linux coverage without network", "checked"],
-  linux: ["verdict"],
+  ...Object.fromEntries(
+    LINUX_COVERAGE_JOBS.map((job) => [
+      job,
+      ["linux coverage without network", "coverage shard emit", "checked"],
+    ]),
+  ),
+  linux: ["verdict", "coverage merge"],
   "merge-gate-static": ["branch checkout", "just check-gate static", "checked"],
   "merge-gate-macos-rust": [
     "branch checkout",

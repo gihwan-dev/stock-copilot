@@ -164,10 +164,12 @@ test("linux와 merge-gate는 판정 단계 뒤의 무거운 단계를 판정 결
   }
   for (const name of [
     "container visual regression",
-    "linux check",
+    "linux clippy check",
+    "linux arch check",
     "linux tests without network",
     "linux xtask tests without network",
     "linux coverage without network",
+    "coverage shard emit",
   ]) {
     assert.ok(
       linuxSteps.some((step) => step.name === name && step.if === HEAVY),

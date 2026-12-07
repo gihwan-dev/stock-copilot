@@ -1,0 +1,6 @@
+{
+  "files": [
+    "apps/desktop/tests/check-list.test.mjs",
+    "apps/desktop/tests/generated-files.test.mjs"
+  ]
+}
