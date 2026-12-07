@@ -2456,6 +2456,16 @@
       "generated": "yes"
     },
     {
+      "name": "@content-medium:pointer-catch",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "@content-medium:pointer-pass",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "@content-medium:pr-control-pad-sm",
       "kind": "allowed",
       "generated": "yes"
@@ -6392,6 +6402,16 @@
     },
     {
       "name": "@content-wide:place-items-center",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "@content-wide:pointer-catch",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "@content-wide:pointer-pass",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -10342,6 +10362,16 @@
     },
     {
       "name": "active:place-items-center",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "active:pointer-catch",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "active:pointer-pass",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -14916,6 +14946,16 @@
       "generated": "yes"
     },
     {
+      "name": "disabled:pointer-catch",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "disabled:pointer-pass",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "disabled:pr-control-pad-sm",
       "kind": "allowed",
       "generated": "yes"
@@ -19081,6 +19121,16 @@
       "generated": "yes"
     },
     {
+      "name": "focus-visible:pointer-catch",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "focus-visible:pointer-pass",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "focus-visible:pr-control-pad-sm",
       "kind": "allowed",
       "generated": "yes"
@@ -23017,6 +23067,16 @@
     },
     {
       "name": "focus:place-items-center",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "focus:pointer-catch",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "focus:pointer-pass",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -27302,6 +27362,16 @@
     },
     {
       "name": "hover:place-items-center",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "hover:pointer-catch",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "hover:pointer-pass",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -31746,6 +31816,16 @@
       "generated": "yes"
     },
     {
+      "name": "motion-reduce:pointer-catch",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "motion-reduce:pointer-pass",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "motion-reduce:pr-control-pad-sm",
       "kind": "allowed",
       "generated": "yes"
@@ -34067,6 +34147,16 @@
     },
     {
       "name": "place-items-center",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "pointer-catch",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "pointer-pass",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -38011,6 +38101,16 @@
       "generated": "yes"
     },
     {
+      "name": "window-lg:pointer-catch",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "window-lg:pointer-pass",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "window-lg:pr-control-pad-sm",
       "kind": "allowed",
       "generated": "yes"
@@ -41951,6 +42051,16 @@
       "generated": "yes"
     },
     {
+      "name": "window-md:pointer-catch",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "window-md:pointer-pass",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "window-md:pr-control-pad-sm",
       "kind": "allowed",
       "generated": "yes"
@@ -45459,6 +45569,14 @@
       "context": ["@container (width >= 56.25rem)"]
     },
     {
+      "selector": ".\\@content-medium\\:pointer-catch",
+      "context": ["@container (width >= 56.25rem)"]
+    },
+    {
+      "selector": ".\\@content-medium\\:pointer-pass",
+      "context": ["@container (width >= 56.25rem)"]
+    },
+    {
       "selector": ".\\@content-medium\\:pr-control-pad-sm",
       "context": ["@container (width >= 56.25rem)"]
     },
@@ -48512,6 +48630,14 @@
     },
     {
       "selector": ".\\@content-wide\\:place-items-center",
+      "context": ["@container (width >= 75rem)"]
+    },
+    {
+      "selector": ".\\@content-wide\\:pointer-catch",
+      "context": ["@container (width >= 75rem)"]
+    },
+    {
+      "selector": ".\\@content-wide\\:pointer-pass",
       "context": ["@container (width >= 75rem)"]
     },
     {
@@ -51576,6 +51702,14 @@
     },
     {
       "selector": ".active\\:place-items-center:active",
+      "context": []
+    },
+    {
+      "selector": ".active\\:pointer-catch:active",
+      "context": []
+    },
+    {
+      "selector": ".active\\:pointer-pass:active",
       "context": []
     },
     {
@@ -55135,6 +55269,14 @@
       "context": []
     },
     {
+      "selector": ".disabled\\:pointer-catch:disabled",
+      "context": []
+    },
+    {
+      "selector": ".disabled\\:pointer-pass:disabled",
+      "context": []
+    },
+    {
       "selector": ".disabled\\:pr-control-pad-sm:disabled",
       "context": []
     },
@@ -58371,6 +58513,14 @@
       "context": []
     },
     {
+      "selector": ".focus-visible\\:pointer-catch:focus-visible",
+      "context": []
+    },
+    {
+      "selector": ".focus-visible\\:pointer-pass:focus-visible",
+      "context": []
+    },
+    {
       "selector": ".focus-visible\\:pr-control-pad-sm:focus-visible",
       "context": []
     },
@@ -61424,6 +61574,14 @@
     },
     {
       "selector": ".focus\\:place-items-center:focus",
+      "context": []
+    },
+    {
+      "selector": ".focus\\:pointer-catch:focus",
+      "context": []
+    },
+    {
+      "selector": ".focus\\:pointer-pass:focus",
       "context": []
     },
     {
@@ -64756,6 +64914,14 @@
     },
     {
       "selector": ".hover\\:place-items-center:hover",
+      "context": ["@media (hover: hover)"]
+    },
+    {
+      "selector": ".hover\\:pointer-catch:hover",
+      "context": ["@media (hover: hover)"]
+    },
+    {
+      "selector": ".hover\\:pointer-pass:hover",
       "context": ["@media (hover: hover)"]
     },
     {
@@ -68215,6 +68381,14 @@
       "context": ["@media (prefers-reduced-motion: reduce)"]
     },
     {
+      "selector": ".motion-reduce\\:pointer-catch",
+      "context": ["@media (prefers-reduced-motion: reduce)"]
+    },
+    {
+      "selector": ".motion-reduce\\:pointer-pass",
+      "context": ["@media (prefers-reduced-motion: reduce)"]
+    },
+    {
       "selector": ".motion-reduce\\:pr-control-pad-sm",
       "context": ["@media (prefers-reduced-motion: reduce)"]
     },
@@ -69972,6 +70146,14 @@
     },
     {
       "selector": ".place-items-center",
+      "context": []
+    },
+    {
+      "selector": ".pointer-catch",
+      "context": []
+    },
+    {
+      "selector": ".pointer-pass",
       "context": []
     },
     {
@@ -73024,6 +73206,14 @@
     },
     {
       "selector": ".window-lg\\:place-items-center",
+      "context": ["@media (width >= 80rem)"]
+    },
+    {
+      "selector": ".window-lg\\:pointer-catch",
+      "context": ["@media (width >= 80rem)"]
+    },
+    {
+      "selector": ".window-lg\\:pointer-pass",
       "context": ["@media (width >= 80rem)"]
     },
     {
@@ -76080,6 +76270,14 @@
     },
     {
       "selector": ".window-md\\:place-items-center",
+      "context": ["@media (width >= 67.5rem)"]
+    },
+    {
+      "selector": ".window-md\\:pointer-catch",
+      "context": ["@media (width >= 67.5rem)"]
+    },
+    {
+      "selector": ".window-md\\:pointer-pass",
       "context": ["@media (width >= 67.5rem)"]
     },
     {

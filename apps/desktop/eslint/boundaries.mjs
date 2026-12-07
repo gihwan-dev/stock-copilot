@@ -131,6 +131,7 @@ export const boundaryPolicies = ({
           "src/shared/ds/ChartFrame.tsx",
           "src/shared/ds/CandleChart.tsx",
           "src/shared/ds/AppShell.tsx",
+          "src/shared/ds/ShellFloat.tsx",
         ],
       },
     },
