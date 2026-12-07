@@ -1,10 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import {
   DataText,
   Disclosure,
   EmptyState,
   Inline,
+  SegmentedControl,
   Skeleton,
   Stack,
   Text,
@@ -14,10 +15,35 @@ import {
   type ScorecardScreenView,
   type ScreenSources,
 } from "../../../shared/ipc";
-import { queryKeys, screenKeys } from "../../../shared/lib";
+import {
+  emptyInputValue,
+  parseInputValue,
+  queryKeys,
+  screenKeys,
+  type InputValue,
+} from "../../../shared/lib";
 import { detach } from "../../../shared/platform";
 import { scorecardText } from "../messages";
 import { CombinationView } from "./CombinationView";
+import { RuleScorecard } from "./RuleScorecard";
+
+type ScorecardKind = "estimate" | "rule";
+
+const kindValue = (kind: ScorecardKind): InputValue => {
+  const parsed = parseInputValue(kind);
+  return parsed.kind === "ok" ? parsed.value : emptyInputValue;
+};
+
+const kinds = [
+  {
+    value: kindValue("estimate"),
+    label: scorecardText("scorecard.kindEstimate", "ko"),
+  },
+  {
+    value: kindValue("rule"),
+    label: scorecardText("scorecard.kindRule", "ko"),
+  },
+] as const;
 
 const Ready = (props: { readonly view: ScorecardScreenView }): ReactElement => (
   <Stack gap="space-6">
@@ -75,8 +101,24 @@ const Body = (props: {
 
 export const ScorecardPanel = (props: {
   readonly load: ScreenSources["scorecard"];
-}): ReactElement => (
-  <Disclosure title={scorecardText("scorecard.title", "ko")}>
-    <Body load={props.load} />
-  </Disclosure>
-);
+  readonly ruleLoad: ScreenSources["ruleScorecard"];
+}): ReactElement => {
+  const [kind, setKind] = useState<InputValue>(() => kindValue("estimate"));
+  return (
+    <Disclosure title={scorecardText("scorecard.title", "ko")}>
+      <Stack gap="space-4">
+        <SegmentedControl
+          label={scorecardText("scorecard.kind", "ko")}
+          options={kinds}
+          value={kind}
+          onChange={setKind}
+        />
+        {kind === kindValue("rule") ? (
+          <RuleScorecard load={props.ruleLoad} />
+        ) : (
+          <Body load={props.load} />
+        )}
+      </Stack>
+    </Disclosure>
+  );
+};

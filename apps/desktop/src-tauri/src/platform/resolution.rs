@@ -21,8 +21,6 @@ const MAX_CALENDAR_DAYS: usize = 140;
 const MAX_MINUTE_DAYS: usize = 10;
 const DAY_SECONDS: u64 = 86_400;
 const RULE_OUTCOME_LEAD_DAYS: u64 = 2;
-const KR_BENCHMARK: &str = "069500";
-const US_BENCHMARK: &str = "SPY";
 const KR_OFFSET_SECONDS: i32 = 32_400;
 const US_OFFSET_SECONDS: i32 = -18_000;
 const RULE_OUTCOME_UNRESOLVED: PortError = PortError::new(
@@ -351,18 +349,12 @@ const fn market_offset(market: KnownMarket) -> OffsetSeconds {
     }
 }
 
-const fn benchmark_symbol(market: KnownMarket) -> &'static str {
-    match market {
-        KnownMarket::Kr => KR_BENCHMARK,
-        KnownMarket::Us => US_BENCHMARK,
-    }
-}
-
 fn benchmark_quote(
     market: KnownMarket,
     directory: &InstrumentDirectory,
 ) -> Result<QuoteInstrument, PortError> {
-    let symbol = Symbol::try_new(benchmark_symbol(market)).or(Err(RULE_OUTCOME_UNRESOLVED))?;
+    let symbol = Symbol::try_new(crate::signal_flow::benchmark_symbol(market))
+        .or(Err(RULE_OUTCOME_UNRESOLVED))?;
     if let Some(found) = directory
         .instrument_of(market, &symbol)
         .and_then(|id| directory.master(&id))
