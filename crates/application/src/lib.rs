@@ -273,10 +273,11 @@ pub use compute_performance::{
 };
 mod diagnostics;
 pub use diagnostics::{
-    BrokerCall, CallMethod, CallResult, DiagnosticEvent, DiagnosticText, DiagnosticsSink,
-    FeedDiagnosis, FeedFailure, FeedRunResult, HttpStatusCode, JobDiagnosis, JobRunNote, LinkProbe,
-    SourceCall, SyncDiagnosis, SyncFailureReason, SyncJob, SyncResult, TokenIssue,
-    ToolReadDiagnosis, ToolReadResult, TransportFailure, failure_reason, sync_failure_reason,
+    BrokerCall, CallMethod, CallResult, ChatFailureDiagnosis, DiagnosticEvent, DiagnosticText,
+    DiagnosticsSink, FeedDiagnosis, FeedFailure, FeedRunResult, HttpStatusCode, JobDiagnosis,
+    JobRunNote, LinkProbe, SourceCall, SyncDiagnosis, SyncFailureReason, SyncJob, SyncResult,
+    TokenIssue, ToolReadDiagnosis, ToolReadResult, TransportFailure, failure_reason,
+    sync_failure_reason,
 };
 mod notifier;
 pub use notifier::{Notification, Notifier};
@@ -375,6 +376,9 @@ pub use ai_preferences::{
     AiTaskPreference, ClaudeConfigDir, ClaudeConfigDirError, ScheduledBudgetPercent, StoredChoices,
     TaskModelFit,
 };
+mod chat_diagnostics;
+mod stream_failure;
+pub use stream_failure::{StreamFailure, StreamFailureKind, StreamLineBytes};
 mod ai_provider;
 pub use ai_provider::{
     AiEvent, AiEventStream, AiProvider, AiUsage, IsolationCheck, IsolationFailure, ResetTime,

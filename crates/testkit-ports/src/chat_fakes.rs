@@ -5,8 +5,9 @@ use application::{
     ChatQueuePort, ChatRepository, ChatRunLedger, ChatRunLedgerEntry, ChatSequence, ChatSessionId,
     ChatSessionRecord, ChatSessionSummary, ChatSignalState, ChatSinkClosed, ChatStopSignal,
     InformationError, IsolationCheck, RecordOutcome, RunKind, RunSpec, StoredChatEntry,
-    StoredUserMessage, SystemFailure, SystemPort, SystemPortError, ToolPayloadJson, UserMessageId,
-    WarmChatId, WarmChatProbe, WarmChatRequest, WarmChatRuntime, WarmChatSession, WriteCompleted,
+    StoredUserMessage, StreamFailure, SystemFailure, SystemPort, SystemPortError, ToolPayloadJson,
+    UserMessageId, WarmChatId, WarmChatProbe, WarmChatRequest, WarmChatRuntime, WarmChatSession,
+    WriteCompleted,
 };
 use domain::{TimeSpan, Timestamp, UntrustedText};
 use std::collections::BTreeMap;
@@ -26,6 +27,7 @@ pub struct ScriptedAiEventStream {
     steps: VecDeque<ScriptedStreamStep>,
     observations: Vec<application::SearchObservation>,
     clock: Option<Arc<SteppedClock>>,
+    failure: Option<StreamFailure>,
 }
 
 impl ScriptedAiEventStream {
@@ -35,6 +37,7 @@ impl ScriptedAiEventStream {
             steps: steps.into(),
             observations: Vec::new(),
             clock: None,
+            failure: None,
         }
     }
 
@@ -44,12 +47,19 @@ impl ScriptedAiEventStream {
             steps: steps.into(),
             observations: Vec::new(),
             clock: Some(clock),
+            failure: None,
         }
     }
 
     #[must_use]
     pub fn with_observations(mut self, observations: Vec<application::SearchObservation>) -> Self {
         self.observations = observations;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_stream_failure(mut self, failure: StreamFailure) -> Self {
+        self.failure = Some(failure);
         self
     }
 
@@ -62,6 +72,10 @@ impl ScriptedAiEventStream {
 impl AiEventStream for ScriptedAiEventStream {
     fn search_observations(&self) -> &[application::SearchObservation] {
         &self.observations
+    }
+
+    fn stream_failure(&self) -> Option<StreamFailure> {
+        self.failure
     }
 
     fn next(&mut self) -> impl Future<Output = Result<Option<AiEvent>, InformationError>> + Send {

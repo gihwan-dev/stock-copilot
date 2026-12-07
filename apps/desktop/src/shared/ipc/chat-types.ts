@@ -13,6 +13,8 @@ export type ChatSessionItem = {
 };
 
 export type ChatChangeTopic =
+  | "update-thesis"
+  | "submit-estimate"
   | "change-schedule"
   | "change-profile"
   | "change-order-settings"
@@ -54,6 +56,8 @@ export type ChatToolTopic =
   | "other";
 
 export const chatChangeTopics: readonly ChatChangeTopic[] = [
+  "update-thesis",
+  "submit-estimate",
   "change-schedule",
   "change-profile",
   "change-order-settings",
@@ -151,6 +155,7 @@ export type ChatHistoryEntry = {
   readonly cards: readonly ChatCardRef[];
   readonly sources: readonly ChatSource[];
   readonly quotes?: readonly Quote[] | undefined;
+  readonly failure?: ChatFailureReason | undefined;
 };
 
 export type ChatActiveState = "running" | "finished";
@@ -165,7 +170,10 @@ export type ChatHistory = {
   readonly active: ChatActiveTurn | undefined;
 };
 
-export type ChatTurnSettled = { readonly status: ChatTurnStatus };
+export type ChatTurnSettled = {
+  readonly status: ChatTurnStatus;
+  readonly failure?: ChatFailureReason | undefined;
+};
 
 export type ChatCancelOutcome = {
   readonly outcome: "signaled" | "not-running";

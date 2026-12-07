@@ -8,13 +8,12 @@ use domain::{InformationSource, NewsSource, NormalizedUrl};
 use serde_json::{Map, Value, json};
 
 use crate::catalog::render::{object, timestamp, upstream_error};
+use crate::pagination::ResponseBudget;
 use crate::tools::{
     McpTool, ToolAccessKind, ToolErrorCode, ToolErrorPayload, ToolFuture, ToolInvocation,
     ToolRegistry, ToolRegistryError, ToolSpec, build_object_schema,
 };
 use crate::untrusted::{NormalizedUntrustedText, UntrustedTextLimit};
-
-const ARTICLE_BODY_CHARS: usize = 12_000_usize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArticleRefusal {
@@ -112,6 +111,7 @@ fn refuse(refusal: ArticleRefusal) -> ToolErrorPayload {
 struct ReadArticleTool<A> {
     spec: ToolSpec,
     port: Arc<A>,
+    body_chars: usize,
 }
 
 impl<A: ArticleToolPort> ReadArticleTool<A> {
@@ -169,7 +169,7 @@ impl<A: ArticleToolPort> ReadArticleTool<A> {
                 ),
                 ArticleFetchFailure::Unavailable(error) => upstream_error(&error),
             })?;
-        let limit = UntrustedTextLimit::try_new(ARTICLE_BODY_CHARS).map_err(|_out_of_range| {
+        let limit = UntrustedTextLimit::try_new(self.body_chars).map_err(|_out_of_range| {
             ToolErrorPayload::non_retryable(
                 ToolErrorCode::InternalError,
                 None,
@@ -202,6 +202,17 @@ pub fn register_read_article_tool<A>(
 where
     A: ArticleToolPort + 'static,
 {
+    register_budgeted_read_article_tool(registry, port, ResponseBudget::Characters)
+}
+
+pub fn register_budgeted_read_article_tool<A>(
+    registry: &mut ToolRegistry,
+    port: &Arc<A>,
+    budget: ResponseBudget,
+) -> Result<(), ToolRegistryError>
+where
+    A: ArticleToolPort + 'static,
+{
     let mut props = Map::new();
     props.insert(
         String::from("handle"),
@@ -221,5 +232,6 @@ where
     registry.register(Arc::new(ReadArticleTool {
         spec,
         port: Arc::clone(port),
+        body_chars: budget.article_body_chars(),
     }))
 }

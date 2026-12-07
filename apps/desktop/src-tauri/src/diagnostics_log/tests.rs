@@ -280,3 +280,44 @@ fn dropping_the_log_writes_every_queued_line_before_returning() {
     let _removed = std::fs::remove_dir_all(&directory);
     assert_eq!(written.lines().count(), 200);
 }
+
+#[test]
+fn a_failed_chat_turn_is_one_line_with_reason_decode_kind_size_and_last_tool_only() {
+    use application::{
+        ChatFailureDiagnosis, ChatFailureReason, StreamFailure, StreamFailureKind, StreamLineBytes,
+    };
+    let cases = [
+        (
+            ChatFailureDiagnosis {
+                reason: ChatFailureReason::InvalidResponse(ResponseMismatch::Schema),
+                stream: Some(
+                    StreamFailure::new(StreamFailureKind::LineTooLong)
+                        .with_line_bytes(StreamLineBytes::new(101_911)),
+                ),
+                last_tool: Some(DiagnosticText::new("get_candles")),
+            },
+            "2027-01-15T17:00:00+09:00 chat-turn result=failed reason=InvalidResponse(Schema) stream=line-too-long line_bytes=101911 last_tool=\"get_candles\"",
+        ),
+        (
+            ChatFailureDiagnosis {
+                reason: ChatFailureReason::InvalidResponse(ResponseMismatch::Validation),
+                stream: Some(StreamFailure::new(StreamFailureKind::IsolationRegressed)),
+                last_tool: None,
+            },
+            "2027-01-15T17:00:00+09:00 chat-turn result=failed reason=InvalidResponse(Validation) stream=isolation-regressed",
+        ),
+        (
+            ChatFailureDiagnosis {
+                reason: ChatFailureReason::ProviderUnavailable,
+                stream: None,
+                last_tool: None,
+            },
+            "2027-01-15T17:00:00+09:00 chat-turn result=failed reason=ProviderUnavailable",
+        ),
+    ];
+    for (diagnosis, expected) in cases {
+        let line = format_line(at(), &DiagnosticEvent::ChatTurnFailed(diagnosis));
+        assert_eq!(line, expected);
+        assert!(!line.contains('\n'));
+    }
+}

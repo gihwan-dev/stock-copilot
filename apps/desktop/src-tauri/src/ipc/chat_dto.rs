@@ -280,6 +280,9 @@ pub struct StoredChatEntryDto {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[specta(optional)]
     pub quotes: Vec<ChatQuoteDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub failure_reason: Option<ChatFailureReasonDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -588,6 +591,7 @@ fn stored_entry_to_dto(entry: &StoredChatEntry) -> StoredChatEntryDto {
             cards: Vec::new(),
             sources: Vec::new(),
             quotes: quotes_to_dto(entry.quotes()),
+            failure_reason: None,
         },
         StoredChatContent::Assistant(reply) => StoredChatEntryDto {
             sequence,
@@ -599,6 +603,7 @@ fn stored_entry_to_dto(entry: &StoredChatEntry) -> StoredChatEntryDto {
             cards: reply.cards().iter().map(card_to_dto).collect(),
             sources: reply.sources().iter().map(source_to_dto).collect(),
             quotes: Vec::new(),
+            failure_reason: stored_failure_reason(reply.status()),
         },
     }
 }
@@ -648,6 +653,17 @@ const fn execution_mode_to_dto(mode: ChatExecutionMode) -> ChatExecutionModeDto 
         ChatExecutionMode::FreshAnalysis => ChatExecutionModeDto::FreshAnalysis,
         ChatExecutionMode::ResumedFromHistory => ChatExecutionModeDto::ResumedFromHistory,
         ChatExecutionMode::WarmPreverified => ChatExecutionModeDto::WarmPreverified,
+    }
+}
+
+const fn stored_failure_reason(status: ChatTurnStatus) -> Option<ChatFailureReasonDto> {
+    match status {
+        ChatTurnStatus::Failed(reason) => Some(failure_reason_to_dto(reason)),
+        ChatTurnStatus::InProgress
+        | ChatTurnStatus::Completed
+        | ChatTurnStatus::Cancelled
+        | ChatTurnStatus::Interrupted
+        | ChatTurnStatus::RateLimited(_) => None,
     }
 }
 

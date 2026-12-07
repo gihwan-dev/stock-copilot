@@ -5,10 +5,11 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use application::{
-    BrokerCall, CallMethod, CallResult, Clock, DiagnosticEvent, DiagnosticsSink, FeedDiagnosis,
-    FeedFailure, FeedRunResult, JobDiagnosis, JobRunNote, MarketToolName, SourceCall,
-    SyncDiagnosis, SyncFailureReason, SyncJob, SyncResult, TokenIssue, ToolReadDiagnosis,
-    ToolReadResult, TransportFailure, sync_failure_reason,
+    BrokerCall, CallMethod, CallResult, ChatFailureDiagnosis, Clock, DiagnosticEvent,
+    DiagnosticsSink, FeedDiagnosis, FeedFailure, FeedRunResult, JobDiagnosis, JobRunNote,
+    MarketToolName, SourceCall, StreamFailureKind, SyncDiagnosis, SyncFailureReason, SyncJob,
+    SyncResult, TokenIssue, ToolReadDiagnosis, ToolReadResult, TransportFailure,
+    sync_failure_reason,
 };
 use domain::{TimeSpan, Timestamp};
 
@@ -27,6 +28,15 @@ pub fn install(log: &Arc<DiagnosticsLog>) {
 pub fn record(event: &DiagnosticEvent) {
     if let Some(log) = LOG.get() {
         log.record(event);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct GlobalDiagnostics;
+
+impl DiagnosticsSink for GlobalDiagnostics {
+    fn record(&self, event: &DiagnosticEvent) {
+        record(event);
     }
 }
 
@@ -268,7 +278,37 @@ fn describe(event: &DiagnosticEvent) -> String {
         DiagnosticEvent::WakeArrivalsDropped(count) => {
             format!("wake-trigger dropped={}", count.as_u32())
         }
+        DiagnosticEvent::ChatTurnFailed(diagnosis) => describe_chat_turn(diagnosis),
     }
+}
+
+const fn stream_kind_name(kind: StreamFailureKind) -> &'static str {
+    match kind {
+        StreamFailureKind::LineTooLong => "line-too-long",
+        StreamFailureKind::MalformedJson => "malformed-json",
+        StreamFailureKind::EmptyLine => "empty-line",
+        StreamFailureKind::UnexpectedShape => "unexpected-shape",
+        StreamFailureKind::FieldTooLong => "field-too-long",
+        StreamFailureKind::InvalidValue => "invalid-value",
+        StreamFailureKind::OutOfOrder => "out-of-order",
+        StreamFailureKind::IsolationRegressed => "isolation-regressed",
+        StreamFailureKind::PreflightMismatch => "preflight-mismatch",
+        StreamFailureKind::MissingReply => "missing-reply",
+    }
+}
+
+fn describe_chat_turn(diagnosis: &ChatFailureDiagnosis) -> String {
+    let mut line = format!("chat-turn result=failed reason={:?}", diagnosis.reason);
+    if let Some(stream) = diagnosis.stream {
+        let _kind = write!(line, " stream={}", stream_kind_name(stream.kind()));
+        if let Some(bytes) = stream.line_bytes() {
+            let _bytes = write!(line, " line_bytes={}", bytes.as_usize());
+        }
+    }
+    if let Some(tool) = &diagnosis.last_tool {
+        let _tool = write!(line, " last_tool=\"{}\"", tool.as_str());
+    }
+    line
 }
 
 const fn tool_name(tool: MarketToolName) -> &'static str {
