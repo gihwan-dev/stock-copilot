@@ -506,8 +506,68 @@ pub(crate) fn check(root: &Path, base: &str) -> Result<BTreeSet<Finding<Rule>>, 
 }
 
 pub(crate) const LINUX_EXCLUSIONS_FILE: &str = "harness/ci/linux/exclusions.json";
-const XTASK_PACKAGE: &str = "xtask";
-const MACOS_CACHE_ANCHOR_PACKAGES: [&str; 1] = ["domain"];
+pub(crate) const XTASK_PACKAGE: &str = "xtask";
+pub(crate) const MACOS_CACHE_ANCHOR_PACKAGES: [&str; 1] = ["domain"];
+
+fn workspace_members(root: &Path) -> Result<BTreeSet<String>, String> {
+    let metadata = cargo_metadata::MetadataCommand::new()
+        .manifest_path(root.join(ROOT_MANIFEST))
+        .no_deps()
+        .other_options(vec![String::from("--locked")])
+        .exec()
+        .map_err(|error| format!("cargo metadata: {error}"))?;
+    Ok(metadata
+        .workspace_packages()
+        .into_iter()
+        .map(|package| package.name.to_string())
+        .collect())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LinuxListPlan {
+    pub(crate) excluded_for_workspace: Vec<String>,
+    pub(crate) run_workspace: bool,
+    pub(crate) run_xtask: bool,
+}
+
+pub(crate) fn linux_list_plan(
+    members: &BTreeSet<String>,
+    excluded: &BTreeSet<String>,
+) -> LinuxListPlan {
+    let run_xtask = members.contains(XTASK_PACKAGE) && !excluded.contains(XTASK_PACKAGE);
+    let mut excluded_for_workspace: Vec<String> = excluded
+        .iter()
+        .filter(|package| members.contains(*package))
+        .cloned()
+        .collect();
+    if run_xtask {
+        excluded_for_workspace.push(String::from(XTASK_PACKAGE));
+    }
+    let excluded_set: BTreeSet<&str> = excluded_for_workspace.iter().map(String::as_str).collect();
+    let run_workspace = members
+        .iter()
+        .any(|package| !excluded_set.contains(package.as_str()));
+    LinuxListPlan {
+        excluded_for_workspace,
+        run_workspace,
+        run_xtask,
+    }
+}
+
+pub(crate) fn macos_list_packages(
+    members: &BTreeSet<String>,
+    macos_crates: &BTreeSet<String>,
+    unified_packages: &[String],
+) -> Vec<String> {
+    if !macos_crates.iter().any(|package| members.contains(package)) {
+        return Vec::new();
+    }
+    unified_packages
+        .iter()
+        .filter(|package| members.contains(*package))
+        .cloned()
+        .collect()
+}
 
 pub(crate) fn linux_excluded_crates(root: &Path) -> Result<BTreeSet<String>, String> {
     let text = read_text(&root.join(LINUX_EXCLUSIONS_FILE))?;
@@ -580,14 +640,9 @@ pub(crate) fn check_for_linux(
     base_use: crate::git_base::BaseUse,
 ) -> Result<BTreeSet<Finding<Rule>>, String> {
     let commit = crate::git_base::resolve_base_for(root, base, base_use)?;
-    let excluded: Vec<String> = linux_excluded_crates(root)?.into_iter().collect();
-    let mut excluded_without_xtask = excluded.clone();
-    if !excluded_without_xtask
-        .iter()
-        .any(|package| package == XTASK_PACKAGE)
-    {
-        excluded_without_xtask.push(String::from(XTASK_PACKAGE));
-    }
+    let excluded = linux_excluded_crates(root)?;
+    let members = workspace_members(root)?;
+    let plan = linux_list_plan(&members, &excluded);
     let before = base_files(root, &commit)?;
     let current = current_files(root)?;
     let mut findings = compare_sources(&texts(&before), &texts(&current));
@@ -596,8 +651,17 @@ pub(crate) fn check_for_linux(
         .into_keys()
         .filter(|id| !excluded.iter().any(|pkg| belongs_to_package(id, pkg)))
         .collect();
-    let mut listed = list_tests_excluding(root, &excluded_without_xtask, None)?;
-    listed.extend(list_tests(root, &[String::from(XTASK_PACKAGE)], None)?);
+    let mut listed = BTreeSet::new();
+    if plan.run_workspace {
+        listed.extend(list_tests_excluding(
+            root,
+            &plan.excluded_for_workspace,
+            None,
+        )?);
+    }
+    if plan.run_xtask {
+        listed.extend(list_tests(root, &[String::from(XTASK_PACKAGE)], None)?);
+    }
     findings.extend(compare_lists(&expected, &listed));
     approval::apply_for_base(root, &commit, (&before, &current), findings, base_use)
 }
@@ -699,8 +763,10 @@ pub(crate) fn check_for_macos(
     base_use: crate::git_base::BaseUse,
 ) -> Result<BTreeSet<Finding<Rule>>, String> {
     let commit = crate::git_base::resolve_base_for(root, base, base_use)?;
-    let macos_crates: Vec<String> = linux_excluded_crates(root)?.into_iter().collect();
+    let macos_crates = linux_excluded_crates(root)?;
+    let members = workspace_members(root)?;
     let unified_packages = macos_unified_packages(root)?;
+    let packages_to_list = macos_list_packages(&members, &macos_crates, &unified_packages);
     let before = base_files(root, &commit)?;
     let current = current_files(root)?;
     let mut findings = compare_sources(&texts(&before), &texts(&current));
@@ -709,10 +775,14 @@ pub(crate) fn check_for_macos(
         .into_keys()
         .filter(|id| macos_crates.iter().any(|pkg| belongs_to_package(id, pkg)))
         .collect();
-    let listed: BTreeSet<String> = list_tests(root, &unified_packages, None)?
-        .into_iter()
-        .filter(|id| macos_crates.iter().any(|pkg| belongs_to_package(id, pkg)))
-        .collect();
+    let listed: BTreeSet<String> = if packages_to_list.is_empty() {
+        BTreeSet::new()
+    } else {
+        list_tests(root, &packages_to_list, None)?
+            .into_iter()
+            .filter(|id| macos_crates.iter().any(|pkg| belongs_to_package(id, pkg)))
+            .collect()
+    };
     findings.extend(compare_lists(&expected, &listed));
     approval::apply_for_base(root, &commit, (&before, &current), findings, base_use)
 }

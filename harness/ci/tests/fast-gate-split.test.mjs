@@ -279,7 +279,17 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
   const resolvedFeatures = (args) => {
     const result = spawnSync(
       "cargo",
-      ["tree", "--locked", ...args, "-f", "{p} [{f}]", "--prefix", "none"],
+      [
+        "tree",
+        "--locked",
+        "--target",
+        "aarch64-apple-darwin",
+        ...args,
+        "-f",
+        "{p} [{f}]",
+        "--prefix",
+        "none",
+      ],
       { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
     );
     assert.equal(result.status, 0, result.stderr);
@@ -292,10 +302,42 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
   };
   const workspaceFeatures = resolvedFeatures(["--workspace"]);
   const macosFeatures = resolvedFeatures(macosClippyArgs(exclusions));
+  assert.ok(macosFeatures.size > 0);
   assert.deepEqual(
     [...macosFeatures].filter((entry) => !workspaceFeatures.has(entry)),
     [],
   );
+  const darwinMetadata = spawnSync(
+    "cargo",
+    [
+      "metadata",
+      "--locked",
+      "--filter-platform",
+      "aarch64-apple-darwin",
+      "--format-version",
+      "1",
+    ],
+    { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  assert.equal(darwinMetadata.status, 0, darwinMetadata.stderr);
+  const darwinParsed = JSON.parse(darwinMetadata.stdout);
+  const darwinMembers = new Set(
+    darwinParsed.packages
+      .filter((pkg) => darwinParsed.workspace_members.includes(pkg.id))
+      .map((pkg) => pkg.name),
+  );
+  for (const name of macosUnifiedPackages(exclusions)) {
+    assert.ok(darwinMembers.has(name), name);
+  }
+  const darwinResolvedNames = new Set(
+    darwinParsed.packages
+      .filter((pkg) =>
+        darwinParsed.resolve.nodes.some((node) => node.id === pkg.id),
+      )
+      .map((pkg) => pkg.name),
+  );
+  assert.ok(darwinResolvedNames.has("objc2"));
+  assert.ok(darwinResolvedNames.has("security-framework"));
   const manifest = { groups: {}, node: [], nextest: [] };
   assert.deepEqual(
     nextestArguments(manifest, { kind: "gate", changed: [] }, "package(x)", [
@@ -862,6 +904,12 @@ test("빌드 캐시는 master 푸시에서만 저장하고 복원은 출처 확�
       .map(({ step }) => step.with.key.split("-${{")[0]),
   );
   assert.deepEqual([...restoredFlavors].sort(), [...savedFlavors].sort());
+  const loosenedMacosSave = structuredClone(ci);
+  const macosSaveStep = loosenedMacosSave.jobs.macos.steps.find((step) =>
+    String(step.uses ?? "").startsWith("actions/cache/save@"),
+  );
+  macosSaveStep.if = MASTER;
+  assert.ok(findings(CI_PATH, loosenedMacosSave).includes("cache:macos"));
 });
 
 test("캐시 키의 커밋과 바뀐 경로로 옛 시각을 줄 파일과 폴더를 고른다", () => {

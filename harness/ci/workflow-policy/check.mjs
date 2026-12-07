@@ -87,8 +87,8 @@ const cacheFindings = (path, name, job) => {
     const action = actionName(step);
     if (action === "actions/cache/save")
       return path === ".github/workflows/ci.yml" &&
-        (step.if === CACHE_SAVE_CONDITION ||
-          (name === "macos" && step.if === MACOS_CACHE_SAVE_CONDITION))
+        step.if ===
+          (name === "macos" ? MACOS_CACHE_SAVE_CONDITION : CACHE_SAVE_CONDITION)
         ? []
         : [finding("cache", name)];
     if (action === "actions/cache/restore")
