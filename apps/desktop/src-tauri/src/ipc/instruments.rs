@@ -175,12 +175,19 @@ struct CachedClose {
     close: Price,
 }
 
+#[derive(Debug, Clone)]
+struct CachedBars {
+    fetched: Timestamp,
+    bars: Arc<[Candle]>,
+}
+
 #[derive(Clone)]
 pub struct InstrumentsIpcState {
     market: Arc<dyn InstrumentMarket>,
     watchlist: Arc<dyn WatchlistBook>,
     clock: Arc<dyn Clock>,
     closes: Arc<RwLock<BTreeMap<Symbol, CachedClose>>>,
+    stop_bars: Arc<tokio::sync::Mutex<BTreeMap<Symbol, CachedBars>>>,
 }
 
 impl fmt::Debug for InstrumentsIpcState {
@@ -206,6 +213,7 @@ impl InstrumentsIpcState {
             }),
             clock,
             closes: Arc::default(),
+            stop_bars: Arc::default(),
         }
     }
 }

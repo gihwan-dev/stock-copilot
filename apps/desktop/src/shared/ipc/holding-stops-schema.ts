@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { chatIdSchema, type Result } from "../lib";
 import { stopSchema } from "./instruments-schema";
+import { wireTimestamp } from "./wire-values";
 import { settleWithSchema, type IpcFailure, type WireOutcome } from "./schema";
 import type { HoldingStopReading, HoldingStopsView } from "./screen-sources";
 
@@ -9,6 +10,7 @@ const holdingStopRowSchema = z
     symbol: chatIdSchema,
     status: z.enum(["ready", "no-entry", "unavailable"]),
     stop: z.union([stopSchema, z.null()]),
+    stored_price_at: z.union([wireTimestamp, z.null()]),
   })
   .transform((raw, context) => {
     const reading = ((): HoldingStopReading | undefined => {
@@ -16,10 +18,16 @@ const holdingStopRowSchema = z
         case "ready":
           return raw.stop === null
             ? undefined
-            : { kind: "ready", stop: raw.stop };
+            : {
+                kind: "ready",
+                stop: raw.stop,
+                storedAt: raw.stored_price_at ?? undefined,
+              };
         case "no-entry":
         case "unavailable":
-          return raw.stop === null ? { kind: raw.status } : undefined;
+          return raw.stop === null && raw.stored_price_at === null
+            ? { kind: raw.status }
+            : undefined;
       }
     })();
     if (reading === undefined) {

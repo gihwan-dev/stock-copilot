@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use application::{
     Clock, EventBus, PortError, QuoteObservation, StoredView, SystemFailure, SystemPort,
@@ -18,9 +19,10 @@ use testkit_ports::memory::{MemoryMarketDataRepository, MemoryPortfolioRepositor
 
 use super::{
     GetHoldingStopsRequest, HoldingStopsScope, UiHoldingStopStatus, UiHoldingStops,
-    get_holding_stops, load_holding_stops,
+    get_holding_stops, load_holding_stops, remember_bars, reused_bars,
 };
 use crate::holdings_link::InstrumentDirectory;
+use crate::ipc::briefing::kst_iso;
 use crate::ipc::error::IpcErrorKind;
 use crate::ipc::instruments::{InstrumentMarket, InstrumentsIpcState, UiStopStanding};
 use crate::ipc::state::{BoxFuture, LoadedSettings, ScreenBackend, ScreenState, SecretPresence};
@@ -118,6 +120,7 @@ enum Bars {
 struct StopMarket {
     bars: Bars,
     quoted: QuoteReply,
+    fetched: AtomicUsize,
 }
 
 #[derive(Clone, Copy)]
@@ -175,6 +178,7 @@ impl InstrumentMarket for StopMarket {
         instrument: QuoteInstrument,
         _window: TimeInterval,
     ) -> BoxFuture<'_, Result<Vec<Candle>, PortError>> {
+        let _before = self.fetched.fetch_add(1, Ordering::SeqCst);
         let replied = match self.bars {
             Bars::Refused => Err(port_refused()),
             Bars::Days(days) => Ok((1..=days)
@@ -304,12 +308,22 @@ impl ScreenBackend for HeldBackend {
 }
 
 fn state_of(bars: Bars, quoted: QuoteReply) -> InstrumentsIpcState {
-    InstrumentsIpcState::new(
-        Arc::new(StopMarket { bars, quoted }),
+    counted_state(bars, quoted).1
+}
+
+fn counted_state(bars: Bars, quoted: QuoteReply) -> (Arc<StopMarket>, InstrumentsIpcState) {
+    let market = Arc::new(StopMarket {
+        bars,
+        quoted,
+        fetched: AtomicUsize::new(0),
+    });
+    let state = InstrumentsIpcState::new(
+        Arc::<StopMarket>::clone(&market),
         Arc::new(EmptyWatchlist),
         Arc::new(FixedClock),
         Arc::new(EventBus::default()),
-    )
+    );
+    (market, state)
 }
 
 fn row_of<'a>(stops: &'a UiHoldingStops, symbol: &str) -> &'a super::UiHoldingStopRow {
@@ -388,6 +402,61 @@ fn a_failed_quote_falls_back_to_the_stored_holding_price() {
             .map(|stop| stop.gap_rate.as_str()),
         Some("10.36")
     );
+    assert_eq!(
+        stops.rows[0].stored_price_at,
+        kst_iso(at(RECORDED_AT)),
+        "저장가로 판정했으면 그 시점을 함께 보낸다"
+    );
+    assert!(stops.rows[0].stored_price_at.is_some());
+    let live = stops_of(
+        Bars::Days(20),
+        QuoteReply::Priced,
+        vec![holding(&samsung(), "65000")],
+    );
+    assert_eq!(live.rows[0].stored_price_at, None);
+}
+
+fn load_twice(state: &InstrumentsIpcState) {
+    for _ in [0_i32, 1_i32] {
+        let screen = ScreenState::new(Arc::new(held_backend(Some(portfolio(vec![
+            holding(&samsung(), "65000"),
+            holding(&hynix(), "65000"),
+        ])))));
+        let _stops =
+            tauri::async_runtime::block_on(load_holding_stops(state, Some(&screen), &directory()))
+                .expect("손절선 목록");
+    }
+}
+
+#[test]
+fn repeated_loads_reuse_recent_daily_bars_instead_of_fetching_every_holding_again() {
+    let (market, state) = counted_state(Bars::Days(20), QuoteReply::Priced);
+    load_twice(&state);
+    assert_eq!(market.fetched.load(Ordering::SeqCst), 2);
+    let (refused, failing) = counted_state(Bars::Refused, QuoteReply::Priced);
+    load_twice(&failing);
+    assert_eq!(
+        refused.fetched.load(Ordering::SeqCst),
+        4,
+        "실패한 조회는 남기지 않고 다음에 다시 받는다"
+    );
+}
+
+#[test]
+fn reused_bars_expire_after_thirty_minutes() {
+    let state = state_of(Bars::Days(20), QuoteReply::Priced);
+    let symbol = Symbol::try_new("005930").expect("심볼");
+    let fetched_at = at(RECORDED_AT);
+    let reused_at = |offset: i64| {
+        let now = at(RECORDED_AT.checked_add(offset).expect("시각"));
+        tauri::async_runtime::block_on(reused_bars(&state, &symbol, now))
+    };
+    let _kept =
+        tauri::async_runtime::block_on(remember_bars(&state, &symbol, fetched_at, Vec::new()));
+    assert!(reused_at(1_800).is_some());
+    assert!(reused_at(1_801).is_none());
+    let other = Symbol::try_new("000660").expect("심볼");
+    assert!(tauri::async_runtime::block_on(reused_bars(&state, &other, fetched_at)).is_none());
 }
 
 #[test]

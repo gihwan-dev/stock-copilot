@@ -2634,12 +2634,14 @@ export type UiHoldingStopRow_Deserialize = {
   symbol: string;
   status: UiHoldingStopStatus;
   stop?: UiStopPreview | null;
+  stored_price_at?: string | null;
 };
 
 export type UiHoldingStopRow_Serialize = {
   symbol: string;
   status: UiHoldingStopStatus;
   stop: UiStopPreview | null;
+  stored_price_at: string | null;
 };
 
 export type UiHoldingStopStatus = "ready" | "no-entry" | "unavailable";

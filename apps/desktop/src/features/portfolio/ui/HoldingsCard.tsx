@@ -10,6 +10,7 @@ import {
   Stack,
   Table,
   Text,
+  TimestampText,
 } from "../../../shared/ds";
 import type { HoldingRow, HoldingStopView } from "../../../shared/ipc";
 import type { EntityId, UiText } from "../../../shared/lib";
@@ -34,6 +35,12 @@ const standingKeys = {
   breached: "stopBreached",
 } as const satisfies Record<HoldingStopView["standing"], PortfolioMessageKey>;
 
+const storedStandingKeys = {
+  holding: "stopStoredGapLabel",
+  "price-below": "stopStoredPriceBelow",
+  breached: "stopBreached",
+} as const satisfies Record<HoldingStopView["standing"], PortfolioMessageKey>;
+
 const pendingKeys = {
   loading: "stopLoading",
   failed: "stopLoadFailed",
@@ -52,19 +59,34 @@ const StopCell = (props: { readonly state: StopCellState }): ReactElement => {
       </Text>
     );
   }
-  const stop = props.state.stop;
+  const { stop, storedAt } = props.state;
+  const labels = storedAt === undefined ? standingKeys : storedStandingKeys;
+  const stamp =
+    storedAt === undefined
+      ? []
+      : [
+          <Inline key="stored" gap="space-1" align="center">
+            <Text variant="caption" tone="ink-muted">
+              {portfolioText("stopStoredAt", "ko")}
+            </Text>
+            <TimestampText value={storedAt} />
+          </Inline>,
+        ];
   return (
     <Stack gap="space-1">
-      <Money value={stop.line} />
-      <Inline gap="space-1" align="center">
-        <Text
-          variant="caption"
-          tone={stop.standing === "holding" ? "ink-muted" : "alert"}
-        >
-          {portfolioText(standingKeys[stop.standing], "ko")}
-        </Text>
-        <Percent value={stop.gapRate} />
-      </Inline>
+      {[
+        <Money key="line" value={stop.line} />,
+        <Inline key="gap" gap="space-1" align="center">
+          <Text
+            variant="caption"
+            tone={stop.standing === "holding" ? "ink-muted" : "alert"}
+          >
+            {portfolioText(labels[stop.standing], "ko")}
+          </Text>
+          <Percent value={stop.gapRate} />
+        </Inline>,
+        ...stamp,
+      ]}
     </Stack>
   );
 };

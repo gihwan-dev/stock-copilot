@@ -287,7 +287,12 @@ export const responses = {
   },
   getHoldingStops: {
     rows: [
-      { status: "no-entry", stop: null, symbol: "000660" },
+      {
+        status: "no-entry",
+        stop: null,
+        stored_price_at: null,
+        symbol: "000660",
+      },
       {
         status: "ready",
         stop: {
@@ -295,6 +300,7 @@ export const responses = {
           line: { amount: "64000", currency: "KRW" },
           standing: "holding",
         },
+        stored_price_at: null,
         symbol: "005930",
       },
     ],

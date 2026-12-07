@@ -3,7 +3,8 @@
     {
       "symbol": "000660",
       "status": "no-entry",
-      "stop": null
+      "stop": null,
+      "stored_price_at": null
     },
     {
       "symbol": "005930",
@@ -15,7 +16,8 @@
         },
         "gap_rate": "10.36",
         "standing": "holding"
-      }
+      },
+      "stored_price_at": null
     }
   ]
 }

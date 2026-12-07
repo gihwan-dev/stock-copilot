@@ -51,7 +51,11 @@ export type HoldingRow = {
 };
 
 export type HoldingStopReading =
-  | { readonly kind: "ready"; readonly stop: HoldingStopView }
+  | {
+      readonly kind: "ready";
+      readonly stop: HoldingStopView;
+      readonly storedAt: Timestamp | undefined;
+    }
   | { readonly kind: "no-entry" }
   | { readonly kind: "unavailable" };
 
