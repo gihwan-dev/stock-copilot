@@ -4,6 +4,7 @@ import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { owningWorktree } from "../../.claude/hooks/lib/project.mjs";
 import { stateDirectory, writeRecord } from "../../.claude/hooks/lib/state.mjs";
+import { recordTiming, timed } from "../../.claude/hooks/lib/timing.mjs";
 import { sessionProject } from "../codex-hooks/session.mjs";
 import {
   antigravityOutsidePreTool,
@@ -79,6 +80,21 @@ export const toolSession = (input, cwd = process.cwd()) => {
 export const switchedFacts = (session) =>
   session.switched === true ? { markerRequired: true } : {};
 
+export const sessionFacts = (session) => ({
+  ...switchedFacts(session),
+  sessionGit: {
+    root: session.root,
+    gitdir: session.gitdir,
+    common: session.common,
+  },
+});
+
+const sessionFree = (input, cliEvent) =>
+  (cliEvent ?? input?.hookEventName) === "PostToolUse" &&
+  (cliEvent === undefined ||
+    input?.hookEventName === undefined ||
+    input.hookEventName === cliEvent);
+
 export const dispatchEvent = (
   input,
   session,
@@ -142,20 +158,22 @@ export const dispatchEvent = (
   return refusal(`알 수 없는 Antigravity 훅 이벤트: ${String(event)}`);
 };
 
+const dispatchInSession = (input, cliEvent) => {
+  const session = timed("session", () => toolSession(input, process.cwd()));
+  return timed("decide", () =>
+    dispatchEvent(input, session, writeRecord, sessionFacts(session), cliEvent),
+  );
+};
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   let input;
   const cliEvent = process.argv[2];
   const fallbackEvent = cliEvent ?? "PreToolUse";
   try {
     input = JSON.parse(readFileSync(0, "utf8"));
-    const session = toolSession(input, process.cwd());
-    const output = dispatchEvent(
-      input,
-      session,
-      writeRecord,
-      switchedFacts(session),
-      cliEvent,
-    );
+    const output = sessionFree(input, cliEvent)
+      ? antigravityPostTool(input)
+      : dispatchInSession(input, cliEvent);
     process.stdout.write(`${JSON.stringify(output)}\n`);
   } catch (error) {
     const reason = `Antigravity 하네스 오류: ${error.message}`;
@@ -169,4 +187,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
           : refusal(reason);
     process.stdout.write(`${JSON.stringify(output)}\n`);
   }
+  recordTiming("antigravity");
 }

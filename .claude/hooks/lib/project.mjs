@@ -1,5 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseAllowlist } from "./allowlist.mjs";
@@ -149,6 +155,57 @@ const listedWorktrees = (root, common) => {
 export const worktreesOf = (root) =>
   listedWorktrees(root, commonDirectoryOf(root));
 
+const UNREADABLE = Object.freeze({
+  uid: -1,
+  isDirectory: () => false,
+  isFile: () => false,
+});
+
+const entryOf = (path) => {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    return ["ENOENT", "ENOTDIR"].includes(error?.code) ? undefined : UNREADABLE;
+  }
+};
+
+const searchable = (path) => {
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const GIT_HEAD = /^(?:ref:[ \t\n\r]*refs\/|[0-9a-f]{40})/u;
+
+const ownedBy = (path, user) => entryOf(path)?.uid === user;
+
+export const settledMainCommon = (root, sessionCommon) => {
+  if (typeof sessionCommon !== "string") {
+    return undefined;
+  }
+  const administrative = join(root, ".git");
+  const head = join(administrative, "HEAD");
+  const user = process.geteuid?.();
+  const settled =
+    user !== undefined &&
+    user !== 0 &&
+    entryOf(administrative)?.isDirectory() === true &&
+    realOrSelf(sessionCommon) === realOrSelf(administrative) &&
+    entryOf(join(administrative, "commondir")) === undefined &&
+    entryOf(join(administrative, "config.worktree")) === undefined &&
+    entryOf(head)?.isFile() === true &&
+    GIT_HEAD.test(readRaw(head) ?? "") &&
+    searchable(join(administrative, "objects")) &&
+    searchable(join(administrative, "refs")) &&
+    ownedBy(root, user) &&
+    ownedBy(administrative, user) &&
+    !/include/iu.test(readRaw(join(administrative, "config")) ?? "include");
+  return settled ? realOrSelf(administrative) : undefined;
+};
+
 const once = (compute) => {
   const cell = [];
   return () => {
@@ -196,8 +253,10 @@ const membershipOf = (path, root, common) => {
   return listedByOwnAdministrative(path, common);
 };
 
-export const worktreeIndex = (root) => {
-  const common = once(() => commonDirectoryOf(root));
+export const worktreeIndex = (root, sessionCommon = undefined) => {
+  const common = once(
+    () => settledMainCommon(root, sessionCommon) ?? commonDirectoryOf(root),
+  );
   const all = once(() => listedWorktrees(root, common()));
   const verdicts = new Map();
   const has = (path) => {
@@ -271,8 +330,8 @@ export const trackedAdrs = (root, rules) =>
     .split("\n")
     .filter((line) => line !== "");
 
-export const lazyProject = (fields) => {
-  const index = worktreeIndex(fields.root);
+export const lazyProject = (fields, sessionCommon = undefined) => {
+  const index = worktreeIndex(fields.root, sessionCommon);
   const adrs = once(() => trackedAdrs(fields.root, fields.rules));
   return Object.defineProperties(
     { ...fields, worktreeIndex: index },
@@ -283,12 +342,18 @@ export const lazyProject = (fields) => {
   );
 };
 
-export const loadProject = (root = HOOKS_PROJECT_ROOT) => {
+export const loadProject = (
+  root = HOOKS_PROJECT_ROOT,
+  sessionCommon = undefined,
+) => {
   const rules = readRules(root);
-  return lazyProject({
-    root,
-    lock: readLock(root),
-    allowlist: readAllowlist(root),
-    rules,
-  });
+  return lazyProject(
+    {
+      root,
+      lock: readLock(root),
+      allowlist: readAllowlist(root),
+      rules,
+    },
+    sessionCommon,
+  );
 };
