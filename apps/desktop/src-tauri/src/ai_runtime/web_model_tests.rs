@@ -317,27 +317,41 @@ fn a_rejected_init_stays_blocked_until_the_collection_model_is_set_again() {
 }
 
 #[test]
-fn a_missing_api_key_is_a_settled_cause_with_its_own_state() {
-    let bench = bench(
-        AiModelChoice::GeminiNeon,
-        Health {
-            check: Ok(IsolationCheck::Rejected(IsolationFailure::ApiKeySource)),
-            version: Some("1.5.21"),
-        },
+fn start_check_also_runs_when_an_analysis_task_is_routed_to_antigravity() {
+    struct ChatChosen(AiModelChoice);
+    impl AiPreferencesRepository for ChatChosen {
+        fn load_ai_preferences(
+            &self,
+        ) -> impl Future<Output = Result<Option<AiPreferences>, SystemPortError>> + Send {
+            let mut preferences = AiPreferences::initial();
+            preferences.set_task(AiTaskPreference {
+                task: AiTask::Chat,
+                model: self.0,
+                effort: AiEffortChoice::High,
+            });
+            ready(Ok(Some(preferences)))
+        }
+
+        fn store_ai_preferences(
+            &self,
+            _preferences: &AiPreferences,
+        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+            ready(Ok(WriteCompleted))
+        }
+    }
+    let (seen_tx, _seen) = mpsc::channel();
+    let cli = |health| Arc::new(Cli::new(health, seen_tx.clone()));
+    let router = RoutedAi::new(
+        cli(HEALTHY),
+        cli(HEALTHY),
+        cli(Health {
+            check: Ok(REJECTED),
+            version: Some("1.5.25"),
+        }),
+        Arc::new(ChatChosen(AiModelChoice::GeminiCarbon)),
     );
-    assert_eq!(started(&bench, collection("collect-1")), Err(UNAVAILABLE));
-    let board = bench.router.web_model_board();
-    assert_eq!(board.current(), WebModelCheck::NeedsKey);
-    let _asked = seen(&bench.antigravity);
-    pause(RETRY_DELAY.saturating_add(RETRY_DELAY));
-    assert_eq!(started(&bench, collection("collect-2")), Err(UNAVAILABLE));
-    assert_eq!(board.current(), WebModelCheck::NeedsKey);
-    assert_eq!(
-        seen(&bench.antigravity),
-        Vec::new(),
-        "키가 없는 동안에는 다시 점검하지 않는다"
-    );
-    assert_eq!(started(&bench, analysis("chat-1")), Ok(()));
+    run(router.check_web_model_at_start());
+    assert_eq!(router.web_model_board().current(), WebModelCheck::Blocked);
 }
 
 #[test]

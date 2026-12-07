@@ -1,8 +1,7 @@
 use application::{
     AiProvider, AiRunId, AiUsage, ChatHistory, CliVersion, CliVersionGateOutcome, CliVersionSource,
-    EnsureVerifiedCliVersion, EventBus, InformationError, IsolationCheck, IsolationFailure,
-    RunKind, RunSpec, SystemFailure, SystemPort, SystemPortError, VerifiedCliVersions,
-    WriteCompleted, isolation_check_observation,
+    EnsureVerifiedCliVersion, EventBus, InformationError, IsolationCheck, RunKind, RunSpec,
+    SystemFailure, SystemPort, SystemPortError, VerifiedCliVersions, WriteCompleted,
 };
 use domain::UntrustedText;
 use std::collections::BTreeSet;
@@ -32,7 +31,6 @@ pub enum WebModelCheck {
     Checking,
     Verified,
     Blocked,
-    NeedsKey,
     Retrying(RetryWhen),
 }
 
@@ -93,7 +91,6 @@ impl Standing {
             (
                 WebModelCheck::Verified
                 | WebModelCheck::Blocked
-                | WebModelCheck::NeedsKey
                 | WebModelCheck::Retrying(RetryWhen::Later),
                 _,
             ) => Begin::Settled(self.check),
@@ -466,11 +463,6 @@ impl<A: AiProvider + CliVersionSource + 'static> WebModelGate<A> {
         match report.outcome {
             CliVersionGateOutcome::AlreadyVerified(_) | CliVersionGateOutcome::NewlyVerified(_) => {
                 WebModelCheck::Verified
-            }
-            CliVersionGateOutcome::Disabled(cause)
-                if cause == isolation_check_observation(IsolationFailure::ApiKeySource) =>
-            {
-                WebModelCheck::NeedsKey
             }
             CliVersionGateOutcome::Disabled(_) | CliVersionGateOutcome::Storage(_) => {
                 WebModelCheck::Blocked

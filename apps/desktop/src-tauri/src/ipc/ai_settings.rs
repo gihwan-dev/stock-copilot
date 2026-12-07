@@ -167,6 +167,10 @@ pub enum UiAiModel {
     GptLuna,
     #[serde(rename = "gemini-neon")]
     GeminiNeon,
+    #[serde(rename = "gemini-carbon")]
+    GeminiCarbon,
+    #[serde(rename = "gemini-hydrogen")]
+    GeminiHydrogen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -295,6 +299,8 @@ const fn model(value: UiAiModel) -> AiModelChoice {
         UiAiModel::GptSol => AiModelChoice::GptSol,
         UiAiModel::GptLuna => AiModelChoice::GptLuna,
         UiAiModel::GeminiNeon => AiModelChoice::GeminiNeon,
+        UiAiModel::GeminiCarbon => AiModelChoice::GeminiCarbon,
+        UiAiModel::GeminiHydrogen => AiModelChoice::GeminiHydrogen,
     }
 }
 
@@ -306,6 +312,8 @@ const fn ui_model(value: AiModelChoice) -> UiAiModel {
         AiModelChoice::GptSol => UiAiModel::GptSol,
         AiModelChoice::GptLuna => UiAiModel::GptLuna,
         AiModelChoice::GeminiNeon => UiAiModel::GeminiNeon,
+        AiModelChoice::GeminiCarbon => UiAiModel::GeminiCarbon,
+        AiModelChoice::GeminiHydrogen => UiAiModel::GeminiHydrogen,
     }
 }
 
@@ -458,9 +466,19 @@ pub async fn choose_task_model(
     };
     match preference.model.fit_for(preference.task) {
         TaskModelFit::Allowed => {
-            let saved = change(state, |preferences| preferences.set_task(preference)).await?;
+            let mut touched_antigravity = preference.task == AiTask::Collection
+                || preference.model.provider() == application::AiProviderKind::Antigravity;
+            let saved = change(state, |preferences| {
+                if preferences.chosen(preference.task).is_some_and(|prior| {
+                    prior.model.provider() == application::AiProviderKind::Antigravity
+                }) {
+                    touched_antigravity = true;
+                }
+                preferences.set_task(preference);
+            })
+            .await?;
             state.mark(StoredChoices::Kept);
-            if preference.task == AiTask::Collection {
+            if touched_antigravity {
                 state.recheck_web_model();
             }
             Ok(UiAiSettings {

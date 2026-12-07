@@ -181,15 +181,12 @@ pub enum UiWebModel {
     Blocked,
     #[serde(rename = "retrying")]
     Retrying,
-    #[serde(rename = "needs-key")]
-    NeedsKey,
 }
 
 const fn web_model_view(check: WebModelCheck) -> Option<UiWebModel> {
     match check {
         WebModelCheck::Blocked => Some(UiWebModel::Blocked),
         WebModelCheck::Retrying(_) => Some(UiWebModel::Retrying),
-        WebModelCheck::NeedsKey => Some(UiWebModel::NeedsKey),
         WebModelCheck::Unchecked | WebModelCheck::Checking | WebModelCheck::Verified => None,
     }
 }

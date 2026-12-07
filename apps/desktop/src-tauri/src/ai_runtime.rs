@@ -658,12 +658,35 @@ impl<
 
     pub async fn check_web_model_at_start(&self) {
         let round = self.gate.turn();
-        match self.antigravity_use(RunKind::Collection).await {
+        match self.antigravity_any_use().await {
             ProviderUse::Serving => {
                 let _settled = self.gate.checked(None, round).await;
             }
             ProviderUse::Idle => {}
         }
+    }
+
+    async fn resolve_attached(&self, spec: &RunSpec) -> Result<AiProviderKind, InformationError> {
+        for _route in 0..ROUTE_ATTEMPTS {
+            let round = self.gate.turn();
+            let provider = self.resolve(spec).await;
+            if provider != AiProviderKind::Antigravity {
+                return Ok(provider);
+            }
+            match self.gate.checked(Some(spec.id()), round).await {
+                GateAnswer::Known(WebModelCheck::Verified) => {
+                    return Ok(AiProviderKind::Antigravity);
+                }
+                GateAnswer::Known(
+                    WebModelCheck::Unchecked
+                    | WebModelCheck::Checking
+                    | WebModelCheck::Blocked
+                    | WebModelCheck::Retrying(_),
+                ) => return Err(missing()),
+                GateAnswer::Superseded => {}
+            }
+        }
+        Err(missing())
     }
 }
 
@@ -675,6 +698,21 @@ impl<C: Send + Sync, G: Send + Sync, A: Send + Sync, R: AiPreferencesRepository 
             Ok(Some(stored)) => crate::task_models::provider_for(&stored, spec),
             Ok(None) => crate::task_models::provider_for(&AiPreferences::initial(), spec),
             Err(_unreadable) => AiProviderKind::Claude,
+        }
+    }
+
+    async fn antigravity_any_use(&self) -> ProviderUse {
+        let Ok(Some(stored)) = self.preferences.load_ai_preferences().await else {
+            return ProviderUse::Idle;
+        };
+        let serves = stored
+            .chosen_tasks()
+            .into_iter()
+            .any(|chosen| chosen.model.provider() == AiProviderKind::Antigravity);
+        if serves {
+            ProviderUse::Serving
+        } else {
+            ProviderUse::Idle
         }
     }
 
@@ -751,7 +789,6 @@ impl<
                     WebModelCheck::Unchecked
                     | WebModelCheck::Checking
                     | WebModelCheck::Blocked
-                    | WebModelCheck::NeedsKey
                     | WebModelCheck::Retrying(_),
                 ) => return Err(missing()),
                 GateAnswer::Superseded => {}
@@ -820,7 +857,7 @@ impl<
         spec: RunSpec,
         link: McpRunLink,
     ) -> Result<Self::Stream, InformationError> {
-        match self.resolve(&spec).await {
+        match self.resolve_attached(&spec).await? {
             AiProviderKind::Claude => self
                 .claude
                 .run_with_mcp(spec, link)
@@ -846,7 +883,7 @@ impl<
         message: UntrustedText,
         link: McpRunLink,
     ) -> Result<Self::Stream, InformationError> {
-        match self.resolve(&spec).await {
+        match self.resolve_attached(&spec).await? {
             AiProviderKind::Claude => self
                 .claude
                 .resume_with_mcp(spec, history, message, link)

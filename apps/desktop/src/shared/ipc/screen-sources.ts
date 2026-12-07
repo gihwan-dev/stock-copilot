@@ -195,7 +195,7 @@ export type StatusView = {
   readonly sources: readonly SourceStatus[];
   readonly aiUsage: readonly AiUsageRow[];
   readonly webModel?: {
-    readonly kind: "blocked" | "retrying" | "needs-key";
+    readonly kind: "blocked" | "retrying";
   };
 };
 

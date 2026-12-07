@@ -48,7 +48,6 @@ const LimitLine = (props: { readonly view: StatusView }): ReactElement =>
 const webModelLines = {
   blocked: "webModelBlocked",
   retrying: "webModelRetrying",
-  "needs-key": "webModelNeedsKey",
 } as const;
 
 const WebModelLine = (props: {

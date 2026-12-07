@@ -1335,7 +1335,12 @@
               "enum": [
                 "opus",
                 "sonnet",
-                "haiku"
+                "haiku",
+                "gpt-sol",
+                "gpt-luna",
+                "gemini-neon",
+                "gemini-carbon",
+                "gemini-hydrogen"
               ],
               "type": "string"
             },
