@@ -140,8 +140,7 @@ test("PR 작업은 필수 검사 linux 집계 밖에 있고 macOS 러너를 쓰�
       name,
     );
   }
-  assert.ok(!Object.values(PR_PARTS).includes("merge-gate-macos-app"));
-  assert.ok(!Object.values(PR_PARTS).includes("merge-gate-macos-rust"));
+  assert.ok(!Object.values(PR_PARTS).includes("merge-gate-macos"));
   assert.ok(!Object.values(PR_PARTS).includes("merge-gate-test-diff"));
   for (const [name, job] of Object.entries(ci.jobs)) {
     for (const step of job.steps) {

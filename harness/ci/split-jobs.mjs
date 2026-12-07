@@ -46,8 +46,7 @@ export const LINUX_PARTS = [
 export const GATE_PARTS = [
   "merge-gate-static",
   "merge-gate-test-diff",
-  "merge-gate-macos-rust",
-  "merge-gate-macos-app",
+  "merge-gate-macos",
   ...SCREEN_JOBS,
   ...APP_LINUX_JOBS,
   ...HOOKS_LINUX_JOBS,
@@ -82,16 +81,7 @@ export const PART_STEPS = {
     "just check-gate test-diff-linux",
     "checked",
   ],
-  "merge-gate-macos-rust": [
-    "branch checkout",
-    "just check-gate macos-rust",
-    "checked",
-  ],
-  "merge-gate-macos-app": [
-    "branch checkout",
-    "just check-gate macos-app",
-    "checked",
-  ],
+  "merge-gate-macos": ["branch checkout", "just check-gate macos", "checked"],
   ...Object.fromEntries(
     SCREEN_JOBS.map((job) => [
       job,

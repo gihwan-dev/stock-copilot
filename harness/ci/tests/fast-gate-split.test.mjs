@@ -140,8 +140,7 @@ const placements = () => {
   const locations = {
     "merge-gate-static": lines("gate-static"),
     "merge-gate-test-diff": lines("gate-test-diff-linux"),
-    "merge-gate-macos-rust": lines("gate-macos-rust"),
-    "merge-gate-macos-app": lines("gate-macos-app"),
+    "merge-gate-macos": lines("gate-macos"),
     "merge-gate-screen": lines("gate-screen"),
     "merge-gate-app-linux": lines("gate-app-linux"),
     "merge-gate-hooks-linux-1": lines("gate-hooks-linux-1"),
@@ -171,20 +170,20 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
   const checkLines = [...lines("check-ts"), ...lines("check-rust-body")];
   const { found } = placements();
   const expectedMultiple = new Map([
-    [CLIPPY, ["merge-gate-macos-rust", "linux-static"]],
-    [TEST_DIFF, ["merge-gate-test-diff", "merge-gate-macos-rust"]],
-    [NEXTEST, ["merge-gate-macos-rust", "linux-test", "linux-test-xtask"]],
+    [CLIPPY, ["merge-gate-macos", "linux-static"]],
+    [TEST_DIFF, ["merge-gate-test-diff", "merge-gate-macos"]],
+    [NEXTEST, ["merge-gate-macos", "linux-test", "linux-test-xtask"]],
     [
       APP_TESTS,
       [
-        "merge-gate-macos-rust",
-        "merge-gate-macos-app",
+        "merge-gate-macos",
+        "merge-gate-macos",
         "merge-gate-screen",
         "merge-gate-app-linux",
       ],
     ],
-    [CLAUDE_HOOKS_TESTS, ["merge-gate-macos-app", "merge-gate-hooks-linux-1"]],
-    [SQLCIPHER_CHECK, ["merge-gate-macos-rust", "linux-arch"]],
+    [CLAUDE_HOOKS_TESTS, ["merge-gate-macos", "merge-gate-hooks-linux-1"]],
+    [SQLCIPHER_CHECK, ["merge-gate-macos", "linux-arch"]],
   ]);
   for (const command of checkLines) {
     if (PREPARATION.has(command)) {
@@ -240,7 +239,7 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
     ...recipes["linux-test"].attributes,
   ]);
   assert.deepEqual(
-    recipes["gate-macos-rust"].attributes,
+    recipes["gate-macos"].attributes,
     recipes["check-rust-body"].attributes,
   );
   const crates = exclusions.crates.map((entry) => `package(${entry.name})`);
@@ -503,8 +502,7 @@ test("check-gate는 just check와 같은 임시 폴더 감사 아래에서 조�
     ]);
   for (const name of [
     "gate-test-diff-linux",
-    "gate-macos-rust",
-    "gate-macos-app",
+    "gate-macos",
     "gate-screen",
     "gate-app-linux",
     "gate-hooks-linux-1",
@@ -536,8 +534,7 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
   const runners = {
     "merge-gate-static": "ubuntu-24.04-arm",
     "merge-gate-test-diff": "ubuntu-24.04-arm",
-    "merge-gate-macos-rust": "macos-15",
-    "merge-gate-macos-app": "macos-15",
+    "merge-gate-macos": "macos-15",
     ...Object.fromEntries(SCREEN_JOBS.map((name) => [name, "ubuntu-24.04"])),
     ...Object.fromEntries(
       APP_LINUX_JOBS.map((name) => [name, "ubuntu-24.04-arm"]),
@@ -547,9 +544,10 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
   };
   for (const name of GATE_PARTS)
     assert.equal(gate.jobs[name]["runs-on"], runners[name], name);
-  assert.ok(
+  assert.equal(
     GATE_PARTS.filter((name) => gate.jobs[name]["runs-on"] === "macos-15")
-      .length <= 2,
+      .length,
+    1,
   );
   for (const name of GATE_PARTS) {
     const main = gate.jobs[name].steps.at(-2);
@@ -567,12 +565,8 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     'just base="$BASE" check-gate test-diff-linux',
   );
   assert.equal(
-    runOf(gate.jobs["merge-gate-macos-rust"], "just check-gate macos-rust"),
-    'just base="$BASE" check-gate macos-rust',
-  );
-  assert.equal(
-    runOf(gate.jobs["merge-gate-macos-app"], "just check-gate macos-app"),
-    'just base="$BASE" check-gate macos-app',
+    runOf(gate.jobs["merge-gate-macos"], "just check-gate macos"),
+    'just base="$BASE" check-gate macos',
   );
   assert.equal(
     runOf(
@@ -614,12 +608,7 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
       name,
     );
   }
-  for (const name of [
-    "merge-gate-macos-app",
-    ...SCREEN_JOBS,
-    ...APP_LINUX_JOBS,
-    ...HOOKS_LINUX_JOBS,
-  ]) {
+  for (const name of [...SCREEN_JOBS, ...APP_LINUX_JOBS, ...HOOKS_LINUX_JOBS]) {
     assert.ok(
       gate.jobs[name].steps.every(
         (step) => !String(step.uses ?? "").startsWith("actions/cache/"),

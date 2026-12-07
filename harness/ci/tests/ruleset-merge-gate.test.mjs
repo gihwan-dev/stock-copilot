@@ -82,8 +82,7 @@ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크�
   const recipes = {
     "merge-gate-static": "check-gate static",
     "merge-gate-test-diff": "check-gate test-diff-linux",
-    "merge-gate-macos-rust": "check-gate macos-rust",
-    "merge-gate-macos-app": "check-gate macos-app",
+    "merge-gate-macos": "check-gate macos",
     "merge-gate-screen-1": "check-gate screen 1/2",
     "merge-gate-screen-2": "check-gate screen 2/2",
     "merge-gate-app-linux-1": "check-gate app-linux 1/2",
@@ -97,7 +96,7 @@ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크�
     assert.equal(job.if, undefined);
     assert.equal(
       job["runs-on"],
-      name === "merge-gate-macos-rust" || name === "merge-gate-macos-app"
+      name === "merge-gate-macos"
         ? "macos-15"
         : name.startsWith("merge-gate-screen-") ||
             name === "merge-gate-hooks-linux-2"

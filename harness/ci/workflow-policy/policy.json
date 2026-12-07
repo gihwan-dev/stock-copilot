@@ -93,7 +93,7 @@
       "contents": "read",
       "actions": "read"
     },
-    ".github/workflows/merge-gate.yml#merge-gate-macos-rust": {
+    ".github/workflows/merge-gate.yml#merge-gate-macos": {
       "contents": "read",
       "actions": "read"
     },
@@ -187,10 +187,9 @@
     "node harness/ci/merge-gate-verdict.mjs verdict ci.yml linux",
     "just base=\"$BASE\" check-gate static",
     "just base=\"$BASE\" check-gate test-diff-linux",
-    "just base=\"$BASE\" check-gate macos-rust",
+    "just base=\"$BASE\" check-gate macos",
     "node harness/ci/merge-gate-verdict.mjs verdict merge-gate.yml merge-gate",
     "node harness/ci/tools.mjs fetch-cargo",
-    "just base=\"$BASE\" check-gate macos-app",
     "just base=\"$BASE\" check-gate screen 1/2",
     "just base=\"$BASE\" check-gate screen 2/2",
     "just base=\"$BASE\" check-gate hooks-linux-1",
@@ -2729,7 +2728,7 @@
             }
           ]
         },
-        "merge-gate-macos-rust": {
+        "merge-gate-macos": {
           "runs-on": "macos-15",
           "timeout-minutes": 60,
           "permissions": {
@@ -2833,89 +2832,9 @@
               "run": "node harness/ci/branch-checkout.mjs"
             },
             {
-              "name": "just check-gate macos-rust",
+              "name": "just check-gate macos",
               "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "just base=\"$BASE\" check-gate macos-rust",
-              "env": {
-                "BASE": "${{ steps.range.outputs.base }}"
-              }
-            },
-            {
-              "name": "checked",
-              "id": "checked",
-              "run": "node harness/ci/merge-gate-verdict.mjs checked"
-            }
-          ]
-        },
-        "merge-gate-macos-app": {
-          "runs-on": "macos-15",
-          "timeout-minutes": 60,
-          "outputs": {
-            "heavy": "${{ steps.scope.outputs.heavy }}",
-            "checked": "${{ steps.checked.outputs.checked }}"
-          },
-          "steps": [
-            {
-              "name": "checkout",
-              "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-              "with": {
-                "fetch-depth": 0,
-                "persist-credentials": false
-              }
-            },
-            {
-              "name": "node",
-              "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
-              "with": {
-                "node-version-file": ".node-version"
-              }
-            },
-            {
-              "name": "scope",
-              "id": "scope",
-              "run": "node harness/ci/approval-scope.mjs",
-              "env": {
-                "EVENT_NAME": "${{ github.event_name }}",
-                "REF": "${{ github.ref }}",
-                "SHA": "${{ github.sha }}"
-              }
-            },
-            {
-              "name": "pnpm",
-              "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "node harness/ci/tools.mjs pnpm"
-            },
-            {
-              "name": "tools",
-              "if": "steps.scope.outputs.heavy != 'no'",
-              "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
-              "with": {
-                "tool": "just@1.59.0,cargo-nextest@0.9.151,cargo-deny@0.20.2,cargo-llvm-cov@0.9.1"
-              }
-            },
-            {
-              "name": "range",
-              "id": "range",
-              "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "node harness/ci/ci-range.mjs base",
-              "env": {
-                "EVENT_NAME": "${{ github.event_name }}",
-                "REF": "${{ github.ref }}",
-                "BEFORE": "${{ github.event.before }}",
-                "SHA": "${{ github.sha }}",
-                "PR_BASE": "${{ github.event.pull_request.base.sha }}",
-                "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
-              }
-            },
-            {
-              "name": "branch checkout",
-              "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "node harness/ci/branch-checkout.mjs"
-            },
-            {
-              "name": "just check-gate macos-app",
-              "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "just base=\"$BASE\" check-gate macos-app",
+              "run": "just base=\"$BASE\" check-gate macos",
               "env": {
                 "BASE": "${{ steps.range.outputs.base }}"
               }
@@ -3421,8 +3340,7 @@
           "needs": [
             "merge-gate-static",
             "merge-gate-test-diff",
-            "merge-gate-macos-rust",
-            "merge-gate-macos-app",
+            "merge-gate-macos",
             "merge-gate-screen-1",
             "merge-gate-screen-2",
             "merge-gate-app-linux-1",
