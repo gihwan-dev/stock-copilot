@@ -10,6 +10,8 @@ use tokio::sync::Mutex;
 
 pub const MAX_STREAM_LINE_BYTES: usize = application::StreamLineBytes::AI_CLI_LIMIT.as_usize();
 
+pub const MAX_TOOL_RESULT_LINE_BYTES: usize = 1_048_576;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessSignal {
     Interrupt,
@@ -331,7 +333,7 @@ fn measure_rest_of_line(reader: &mut BufReader<ChildStdout>, seen: usize) -> usi
 }
 
 pub(crate) fn read_bounded_line(reader: &mut BufReader<ChildStdout>) -> LineReadOutcome {
-    let limit = MAX_STREAM_LINE_BYTES.saturating_add(2_usize);
+    let limit = MAX_TOOL_RESULT_LINE_BYTES.saturating_add(2_usize);
     let mut buffer = Vec::new();
     let mut saw_newline = false;
     loop {
@@ -372,7 +374,7 @@ pub(crate) fn read_bounded_line(reader: &mut BufReader<ChildStdout>) -> LineRead
         return LineReadOutcome::InvalidUtf8;
     };
     let trimmed_len = text.trim_end_matches(['\r', '\n']).len();
-    if trimmed_len > MAX_STREAM_LINE_BYTES {
+    if trimmed_len > MAX_TOOL_RESULT_LINE_BYTES {
         return LineReadOutcome::TooLong {
             byte_len: trimmed_len,
         };

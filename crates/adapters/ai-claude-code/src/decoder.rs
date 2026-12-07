@@ -52,6 +52,12 @@ struct PendingWebSearch {
     query: UntrustedText,
 }
 
+const fn line_too_long(line: &str) -> StreamDecodeError {
+    StreamDecodeError::LineTooLong {
+        byte_len: line.len(),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DecodedLineKind {
     Result,
@@ -130,9 +136,7 @@ impl ClaudeEventDecoder {
             return Err(StreamDecodeError::EmptyLine);
         }
         if trimmed.len() > crate::process::MAX_STREAM_LINE_BYTES {
-            return Err(StreamDecodeError::LineTooLong {
-                byte_len: trimmed.len(),
-            });
+            return self.decode_oversized_line(line, trimmed);
         }
         if self.lifecycle == Lifecycle::TerminatedAfterRejection {
             return Err(StreamDecodeError::Order(
@@ -157,6 +161,28 @@ impl ClaudeEventDecoder {
             )));
         }
         self.dispatch_object(kind, object, trimmed)
+    }
+
+    fn decode_oversized_line(
+        &mut self,
+        line: &str,
+        trimmed: &str,
+    ) -> Result<Vec<AiEvent>, StreamDecodeError> {
+        if trimmed.len() > crate::process::MAX_TOOL_RESULT_LINE_BYTES
+            || self.lifecycle != Lifecycle::Active
+        {
+            return Err(line_too_long(line));
+        }
+        let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
+            return Err(line_too_long(line));
+        };
+        let Some(object) = parsed.as_object() else {
+            return Err(line_too_long(line));
+        };
+        if object.get("type").and_then(Value::as_str) != Some("user") {
+            return Err(line_too_long(line));
+        }
+        self.dispatch_object("user", object, trimmed)
     }
 
     pub fn finish(self) -> Result<(), StreamDecodeError> {
