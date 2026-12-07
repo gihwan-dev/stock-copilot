@@ -40,6 +40,10 @@
 - AGENTS 8항: 사람 승인 없이 주문이 나가는 경로를 만들지 않는다. 이번 변경은 AI 도구에 거부 조건을 더하고, 화면에 스크롤·강조를 더할 뿐 승인 IPC(`request_order_approval`)와 `approval-command`를 바꾸지 않는다. AI 도구 시험이 주문 처리기 호출 0회를 계속 확인한다.
 - design 6.5: 승인 상태를 저장하지 않는다. 강조는 화면 메모리에만 있고 몇 초 뒤 사라진다.
 
+## 보호 파일
+
+`document` 이벤트("신호 카드 보기" 요청)와 효과 훅, 강조 카드 스크롤은 새 파일 `shared/platform/signal-guide.ts`에만 둔다. 이 파일을 ESLint 파일 허용 목록 두 곳(`PLATFORM_FILE_ALLOWLIST`, `DOM_ACCESS_FILES`)에 넣고, 그 목록과 플랫폼 내보내기를 고정한 테스트(`local-allowlists`, `ds-internal-review`, `ds-screen-bootstrap`)와 위반 예제(`harness/eslint-violations`)에 같은 항목을 더했다. 기존 허용 파일(`index.ts`, `input.ts`)은 줄 수 한도(250줄)에 닿아 넣지 않았다(같은 선례: chat-floating-action-decisions의 `quote.ts`).
+
 ## 문서 반영
 
 - ADR 0184 6항과 "남은 일"
