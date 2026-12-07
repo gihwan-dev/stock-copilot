@@ -18,9 +18,9 @@ use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 
 use super::{
     AiCommandJournal, AiCommandRecord, AiPolicy, AppCommandDeps, AppCommandSlot, COMMAND_POLICIES,
-    CurrentProposalCheck, ProposalCheckState, policy_of, register_app_commands, routes, shape,
-    tool_name_of,
+    policy_of, register_app_commands, routes, shape, tool_name_of,
 };
+use super::{CurrentProposalCheck, ProposalCheckState};
 use crate::ai_runtime::{ChatTurnBook, ChatTurnRef};
 use crate::ipc::order_approval::OrderApprovalRuntime;
 use crate::ipc::state::{BoxFuture, LoadedSettings, ScreenBackend, ScreenState, SecretPresence};
