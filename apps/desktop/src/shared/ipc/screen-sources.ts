@@ -13,6 +13,7 @@ import {
 } from "../lib";
 import type {
   BriefingsView,
+  HoldingStopView,
   EstimateSources,
   InstrumentDetailView,
   InstrumentListView,
@@ -47,6 +48,22 @@ export type HoldingRow = {
   readonly quantity: Quantity;
   readonly value: Money;
   readonly profit: SignedAmount;
+};
+
+export type HoldingStopReading =
+  | {
+      readonly kind: "ready";
+      readonly stop: HoldingStopView;
+      readonly storedAt: Timestamp | undefined;
+    }
+  | { readonly kind: "no-entry" }
+  | { readonly kind: "unavailable" };
+
+export type HoldingStopsView = {
+  readonly rows: readonly {
+    readonly id: EntityId;
+    readonly reading: HoldingStopReading;
+  }[];
 };
 
 export type CurrencyValue = {
@@ -190,6 +207,7 @@ export type ScreenSources = EstimateSources &
   RiskEditorSources & {
     readonly portfolio: Load<PortfolioView>;
     readonly allocation: Load<AllocationView>;
+    readonly holdingStops: Load<HoldingStopsView>;
     readonly transactions: Load<TransactionsView>;
     readonly selfCheck: Load<SelfCheckView>;
     readonly status: Load<StatusView>;
@@ -219,6 +237,7 @@ export const pendingScreenSources: ScreenSources = {
   saveOrderSettings: pending<RiskSaveOutcome>(),
   portfolio: pending<PortfolioView>(),
   allocation: pending<AllocationView>(),
+  holdingStops: pending<HoldingStopsView>(),
   transactions: pending<TransactionsView>(),
   selfCheck: pending<SelfCheckView>(),
   status: pending<StatusView>(),

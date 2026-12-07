@@ -71,6 +71,7 @@ fn check_app_command_tool(tool: &UntrustedText) -> AnalysisToolAllowance {
         | "app_get_transactions"
         | "app_get_instruments"
         | "app_get_instrument_detail"
+        | "app_get_holding_stops"
         | "app_get_thesis"
         | "app_get_signals"
         | "app_get_account_selection"

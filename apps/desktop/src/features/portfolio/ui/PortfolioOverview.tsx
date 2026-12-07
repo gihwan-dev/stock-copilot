@@ -14,7 +14,7 @@ import type {
 } from "../../../shared/ipc";
 import { text, type EntityId } from "../../../shared/lib";
 import { portfolioText, type PortfolioMessageKey } from "../messages";
-import { usePortfolio } from "../model/portfolio";
+import { useHoldingStops, usePortfolio } from "../model/portfolio";
 import { AllocationSection } from "./AllocationSection";
 import { HoldingsCard } from "./HoldingsCard";
 import { SummaryCard } from "./SummaryCards";
@@ -52,7 +52,10 @@ const failureBody = (failure: IpcFailure): PortfolioMessageKey => {
 };
 
 type Props = {
-  readonly sources: Pick<ScreenSources, "portfolio" | "allocation">;
+  readonly sources: Pick<
+    ScreenSources,
+    "portfolio" | "allocation" | "holdingStops"
+  >;
   readonly onOpenInstrument: (symbol: EntityId) => void;
   readonly onOpenTransactions: () => void;
   readonly reports: Readonly<
@@ -63,6 +66,20 @@ type Props = {
   readonly startup: ReactElement | undefined;
 };
 
+const Positions = (props: {
+  readonly view: PortfolioView;
+  readonly load: ScreenSources["holdingStops"];
+  readonly onOpenInstrument: (symbol: EntityId) => void;
+  readonly onOpenTransactions: () => void;
+}): ReactElement => (
+  <HoldingsCard
+    holdings={props.view.holdings}
+    stops={useHoldingStops(props.load)}
+    onOpenInstrument={props.onOpenInstrument}
+    onOpenTransactions={props.onOpenTransactions}
+  />
+);
+
 const accountSections = (
   view: PortfolioView,
   props: Props,
@@ -70,8 +87,9 @@ const accountSections = (
 ): Readonly<Record<"overview" | "positions" | "allocation", ReactElement>> => ({
   overview: <SummaryCard view={view} />,
   positions: (
-    <HoldingsCard
-      holdings={view.holdings}
+    <Positions
+      view={view}
+      load={props.sources.holdingStops}
       onOpenInstrument={props.onOpenInstrument}
       onOpenTransactions={props.onOpenTransactions}
     />

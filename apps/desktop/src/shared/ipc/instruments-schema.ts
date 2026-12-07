@@ -99,7 +99,7 @@ const candleSchema = z
     };
   });
 
-const stopSchema = z
+export const stopSchema = z
   .strictObject({
     line: wireMoney,
     gap_rate: wirePercent,

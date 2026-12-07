@@ -19,7 +19,7 @@ import {
   watchDecimal,
   watchSymbolSchema,
 } from "./watch-schema";
-import { wireMoney, wirePercent } from "./wire-values";
+import { wireMoney, wirePercent, wireQuantity } from "./wire-values";
 
 const proposalSchema = z.unknown().transform((value, context): EntityId => {
   const id = parseEntityId(value);
@@ -54,6 +54,59 @@ const basisSchema = z
     }
   });
 
+const sizedSchema = z
+  .strictObject({
+    status: z.literal("sized"),
+    reason: z.null(),
+    quantity: wireQuantity,
+    amount: wireMoney,
+    amount_basis: z.enum(["exact", "estimated"]),
+    costs: z.union([wireMoney, z.null()]),
+    weight_after: z.union([wirePercent, z.null()]),
+    weight_gap: z.union([
+      z.enum([
+        "insufficient-cash",
+        "sell-exceeds-holding",
+        "account-unreadable",
+        "not-computable",
+      ]),
+      z.null(),
+    ]),
+  })
+  .refine((raw) => (raw.weight_after === null) !== (raw.weight_gap === null))
+  .transform((raw): SignalCardView["sizing"] => ({
+    kind: "sized",
+    quantity: raw.quantity,
+    amount: raw.amount,
+    amountBasis: raw.amount_basis,
+    costs: raw.costs ?? undefined,
+    weightAfter: raw.weight_after ?? undefined,
+    weightGap: raw.weight_gap ?? undefined,
+  }));
+
+const unavailableSchema = z
+  .strictObject({
+    status: z.literal("unavailable"),
+    reason: z.enum([
+      "no-proposal",
+      "unreadable",
+      "price-unknown",
+      "not-computable",
+    ]),
+    quantity: z.null(),
+    amount: z.null(),
+    amount_basis: z.null(),
+    costs: z.null(),
+    weight_after: z.null(),
+    weight_gap: z.null(),
+  })
+  .transform((raw): SignalCardView["sizing"] => ({
+    kind: "unavailable",
+    reason: raw.reason,
+  }));
+
+const sizingSchema = z.union([sizedSchema, unavailableSchema]);
+
 const cardSchema = z
   .strictObject({
     symbol: watchSymbolSchema,
@@ -72,6 +125,7 @@ const cardSchema = z
     sources: z.array(sourceSchema),
     proposal: z.union([proposalSchema, z.null()]),
     basis: basisSchema.optional(),
+    sizing: sizingSchema.optional(),
     snapshot: proposalSchema.optional(),
   })
   .transform((raw, context): SignalCardView => {
@@ -96,7 +150,7 @@ const cardSchema = z
       orderSwitch: raw.order_switch,
       proposal: raw.proposal ?? undefined,
       price: raw.price ?? undefined,
-      sizing: { kind: "pending" },
+      sizing: raw.sizing ?? { kind: "pending" },
       aiProbability: raw.ai_probability,
       trackedProbability: raw.tracked_probability,
       threshold: raw.threshold,
