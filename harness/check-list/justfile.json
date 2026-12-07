@@ -1246,10 +1246,37 @@
       "namepath": "gate-hooks-linux-2",
       "shebang": false
     },
-    "gate-macos-app": {
-      "attributes": [],
+    "gate-macos": {
+      "attributes": [
+        {
+          "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
+        }
+      ],
       "body": [
+        [
+          "\"",
+          [["call", "just_executable"]],
+          "\" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)"
+        ],
+        ["node harness/sqlcipher/check.mjs"],
+        ["node harness/generated-files/check.mjs"],
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " nextest --macos-only"
+        ],
+        [
+          "\"",
+          [["call", "just_executable"]],
+          "\" test-diff-macos ",
+          [["call", "quote", ["variable", "base"]]]
+        ],
         ["node harness/tsc-violations/check.mjs"],
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " node 'apps/desktop/tests/*.test.mjs' --macos-rust-app"
+        ],
         [
           "node harness/ci/slow-tests.mjs ",
           [["call", "quote", ["variable", "base"]]],
@@ -1279,69 +1306,12 @@
         }
       ],
       "doc": null,
-      "name": "gate-macos-app",
+      "name": "gate-macos",
       "parameters": [],
       "priors": 3,
       "private": false,
       "quiet": false,
-      "namepath": "gate-macos-app",
-      "shebang": false
-    },
-    "gate-macos-rust": {
-      "attributes": [
-        {
-          "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
-        }
-      ],
-      "body": [
-        [
-          "\"",
-          [["call", "just_executable"]],
-          "\" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)"
-        ],
-        ["node harness/sqlcipher/check.mjs"],
-        ["node harness/generated-files/check.mjs"],
-        [
-          "node harness/ci/slow-tests.mjs ",
-          [["call", "quote", ["variable", "base"]]],
-          " nextest --macos-only"
-        ],
-        [
-          "\"",
-          [["call", "just_executable"]],
-          "\" test-diff-macos ",
-          [["call", "quote", ["variable", "base"]]]
-        ],
-        [
-          "node harness/ci/slow-tests.mjs ",
-          [["call", "quote", ["variable", "base"]]],
-          " node 'apps/desktop/tests/*.test.mjs' --macos-rust-app"
-        ]
-      ],
-      "dependencies": [
-        {
-          "arguments": [],
-          "recipe": "check-node",
-          "star": null
-        },
-        {
-          "arguments": [],
-          "recipe": "require-base-node",
-          "star": null
-        },
-        {
-          "arguments": [],
-          "recipe": "check-rust-setup",
-          "star": null
-        }
-      ],
-      "doc": null,
-      "name": "gate-macos-rust",
-      "parameters": [],
-      "priors": 3,
-      "private": false,
-      "quiet": false,
-      "namepath": "gate-macos-rust",
+      "namepath": "gate-macos",
       "shebang": false
     },
     "gate-screen": {

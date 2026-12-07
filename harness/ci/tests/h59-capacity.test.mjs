@@ -23,9 +23,8 @@ const ciPath = ".github/workflows/ci.yml";
 const nightlyPath = ".github/workflows/nightly.yml";
 
 const ciConcurrency = {
-  group:
-    "${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/master' && format('{0}-{1}', github.run_id, github.run_attempt) || 'branch' }}",
-  "cancel-in-progress": "${{ github.ref != 'refs/heads/master' }}",
+  group: "${{ github.workflow }}-${{ github.ref }}",
+  "cancel-in-progress": true,
 };
 const mutationSlotConcurrency = {
   group:
@@ -66,14 +65,16 @@ test("일간과 주간 변이 matrix는 각각 1 또는 2개의 러너로 제한
   }
 });
 
-test("CI는 master의 실행과 재시도마다 독립 그룹을 쓰고 다른 브랜치만 취소하며 master macOS는 단일 슬롯으로 직렬화한다", () => {
+test("CI는 같은 브랜치의 구형 실행을 취소해 러너 적체를 막고 master macOS는 단일 슬롯으로 직렬화하며 서명 워크플로는 취소하지 않는다", () => {
   const workflow = read("ci.yml");
+  const signatures = read("signatures.yml");
   const singleSlot = {
     group: "macos-mutants-slot-0",
     queue: "max",
     "cancel-in-progress": false,
   };
   assert.deepEqual(workflow.concurrency, ciConcurrency);
+  assert.equal(signatures.concurrency, undefined);
   assert.deepEqual(workflow.jobs.macos.concurrency, singleSlot);
   assert.deepEqual(workflow.jobs["diff-mutants-macos"].concurrency, singleSlot);
   assert.deepEqual(check(ciPath, workflow), []);
@@ -92,12 +93,15 @@ test("CI는 master의 실행과 재시도마다 독립 그룹을 쓰고 다른 �
     );
   }
   for (const changedConcurrency of [
-    { ...ciConcurrency, group: "${{ github.workflow }}-${{ github.ref }}" },
+    {
+      group:
+        "${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/master' && format('{0}-{1}', github.run_id, github.run_attempt) || 'branch' }}",
+      "cancel-in-progress": "${{ github.ref != 'refs/heads/master' }}",
+    },
     {
       ...ciConcurrency,
       group: "${{ github.workflow }}-${{ github.ref }}-${{ github.run_id }}",
     },
-    { ...ciConcurrency, "cancel-in-progress": true },
     { ...ciConcurrency, "cancel-in-progress": false },
     undefined,
   ]) {

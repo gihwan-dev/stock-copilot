@@ -23,11 +23,10 @@ export const readMetadata = (root) => {
     : { problem: run.stderr.trim() };
 };
 
+export const MACOS_CACHE_ANCHOR_PACKAGES = ["domain"];
+
 export const cargoArgs = (exclusions) =>
   exclusions.crates.flatMap((entry) => ["--exclude", entry.name]);
-
-export const macosClippyArgs = (exclusions) =>
-  exclusions.crates.flatMap((entry) => ["--package", entry.name]);
 
 export const macosPackages = (exclusions) =>
   [
@@ -36,6 +35,14 @@ export const macosPackages = (exclusions) =>
       ...exclusions.tests.map((entry) => entry.package),
     ]),
   ].sort();
+
+export const macosUnifiedPackages = (exclusions) =>
+  [
+    ...new Set([...macosPackages(exclusions), ...MACOS_CACHE_ANCHOR_PACKAGES]),
+  ].sort();
+
+export const macosClippyArgs = (exclusions) =>
+  macosUnifiedPackages(exclusions).flatMap((name) => ["--package", name]);
 
 export const nextestFilter = (exclusions) => {
   const packages = [
@@ -169,7 +176,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   } else if (command === "macos-clippy") {
     process.stdout.write(`${macosClippyArgs(exclusions).join(" ")}\n`);
   } else if (command === "macos-packages") {
-    process.stdout.write(`${macosPackages(exclusions).join(" ")}\n`);
+    process.stdout.write(`${macosUnifiedPackages(exclusions).join(" ")}\n`);
   } else if (command === "filter") {
     process.stdout.write(`${nextestFilter(exclusions)}\n`);
   } else if (command === "macos-only") {

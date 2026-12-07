@@ -44,6 +44,9 @@ const PINNED_ACTION = /^([^@\s]+)@([0-9a-f]{40})$/u;
 export const CACHE_SAVE_CONDITION =
   "github.event_name == 'push' && github.ref == 'refs/heads/master'";
 
+export const MACOS_CACHE_SAVE_CONDITION =
+  "github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.scope.outputs.heavy != 'no'";
+
 export const CACHE_TRUST_STEP = "node harness/ci/build-cache.mjs restore";
 export const CACHE_GUARD_STEP = "node harness/ci/build-cache.mjs guard";
 const CACHE_GUARD_ALLOWED = (id) => `steps.${id}.outputs.allowed == 'yes'`;
@@ -84,7 +87,8 @@ const cacheFindings = (path, name, job) => {
     const action = actionName(step);
     if (action === "actions/cache/save")
       return path === ".github/workflows/ci.yml" &&
-        step.if === CACHE_SAVE_CONDITION
+        step.if ===
+          (name === "macos" ? MACOS_CACHE_SAVE_CONDITION : CACHE_SAVE_CONDITION)
         ? []
         : [finding("cache", name)];
     if (action === "actions/cache/restore")

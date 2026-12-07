@@ -10,8 +10,8 @@ use crate::{
     ChatTurnSummary, Clock, DiagnosticsSink, InformationError, IsolationCheck, ModelName,
     ModelSelection, NoNumberEvidence, PromptError, ReasoningEffort, ResetTime, RunInput, RunKind,
     RunPurpose, RunSpec, StoredAssistantAttachments, StoredAssistantReply, StoredChatContent,
-    StoredChatEntry, StoredUserMessage, SystemFailure, TokenUsage, ToolStatus, UserMessageId,
-    check_chat_numbers,
+    StoredChatEntry, StoredUserMessage, StreamFailure, StreamFailureKind, SystemFailure,
+    TokenUsage, ToolStatus, UserMessageId, check_chat_numbers,
 };
 use domain::{HorizonSelection, KnownMarket, TimeSpan, Timestamp, UntrustedText};
 
@@ -663,8 +663,9 @@ where
                 Ok(Some(event)) => event,
                 Ok(None) => return finish_eof_status(driver.accumulator.isolation),
                 Err(error) => {
-                    driver.accumulator.trace.stream = driver.stream.stream_failure();
-                    return map_stream_error(error, driver.accumulator.isolation);
+                    let failure = driver.stream.stream_failure();
+                    driver.accumulator.trace.stream = failure;
+                    return map_driven_stream_error(error, driver.accumulator.isolation, failure);
                 }
             };
             if let Some(terminal) = self
@@ -1033,6 +1034,19 @@ const fn finish_eof_status(isolation: IsolationPhase) -> ChatTurnStatus {
     match isolation {
         IsolationPhase::Verified => ChatTurnStatus::Completed,
         IsolationPhase::Pending => ChatTurnStatus::Failed(ChatFailureReason::IsolationNotVerified),
+    }
+}
+
+fn map_driven_stream_error(
+    error: InformationError,
+    isolation: IsolationPhase,
+    failure: Option<StreamFailure>,
+) -> ChatTurnStatus {
+    match failure.as_ref().map(StreamFailure::kind) {
+        Some(StreamFailureKind::IsolationRegressed) => {
+            ChatTurnStatus::Failed(ChatFailureReason::IsolationNotVerified)
+        }
+        Some(_) | None => map_stream_error(error, isolation),
     }
 }
 

@@ -225,16 +225,32 @@ pub(crate) fn render_tool_result_content(
 ) -> Result<UntrustedText, StreamDecodeError> {
     match value {
         None | Some(Value::Null) => untrusted(""),
-        Some(Value::String(text)) => untrusted(text),
-        Some(Value::Array(items)) => {
+        Some(Value::String(text)) => kept_tool_result(text),
+        Some(array @ Value::Array(items)) => {
             if let [Value::Object(only)] = items.as_slice()
                 && only.get("type").and_then(Value::as_str) == Some("text")
                 && let Some(text) = only.get("text").and_then(Value::as_str)
             {
-                return untrusted(text);
+                return kept_tool_result(text);
             }
-            serialize_untrusted(&Value::Array(items.clone()))
+            serialize_kept_tool_result(array)
         }
-        Some(other) => serialize_untrusted(other),
+        Some(other) => serialize_kept_tool_result(other),
     }
+}
+
+const TOOL_RESULT_KEEP_BYTES: usize = 65_536;
+
+fn kept_tool_result(text: &str) -> Result<UntrustedText, StreamDecodeError> {
+    let end = text.floor_char_boundary(TOOL_RESULT_KEEP_BYTES);
+    let kept = text.get(..end).ok_or(StreamDecodeError::Validation(
+        ValidationFailure::FieldTooLong,
+    ))?;
+    untrusted(kept)
+}
+
+fn serialize_kept_tool_result(value: &Value) -> Result<UntrustedText, StreamDecodeError> {
+    let encoded = serde_json::to_string(value)
+        .map_err(|_error| StreamDecodeError::Validation(ValidationFailure::FieldTooLong))?;
+    kept_tool_result(&encoded)
 }
