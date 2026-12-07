@@ -58,6 +58,31 @@ const fn line_too_long(line: &str) -> StreamDecodeError {
     }
 }
 
+fn oversized_tool_result_user(parsed: &Value) -> Option<&Map<String, Value>> {
+    let object = parsed.as_object()?;
+    if object.get("type").and_then(Value::as_str) != Some("user") {
+        return None;
+    }
+    let content = object
+        .get("message")
+        .and_then(Value::as_object)
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_array)?;
+    if content.is_empty() {
+        return None;
+    }
+    content
+        .iter()
+        .all(|block| {
+            block
+                .as_object()
+                .and_then(|item| item.get("type"))
+                .and_then(Value::as_str)
+                == Some("tool_result")
+        })
+        .then_some(object)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DecodedLineKind {
     Result,
@@ -176,12 +201,9 @@ impl ClaudeEventDecoder {
         let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
             return Err(line_too_long(line));
         };
-        let Some(object) = parsed.as_object() else {
+        let Some(object) = oversized_tool_result_user(&parsed) else {
             return Err(line_too_long(line));
         };
-        if object.get("type").and_then(Value::as_str) != Some("user") {
-            return Err(line_too_long(line));
-        }
         self.dispatch_object("user", object, trimmed)
     }
 

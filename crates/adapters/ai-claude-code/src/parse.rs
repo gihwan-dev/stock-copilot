@@ -226,14 +226,14 @@ pub(crate) fn render_tool_result_content(
     match value {
         None | Some(Value::Null) => untrusted(""),
         Some(Value::String(text)) => kept_tool_result(text),
-        Some(Value::Array(items)) => {
+        Some(array @ Value::Array(items)) => {
             if let [Value::Object(only)] = items.as_slice()
                 && only.get("type").and_then(Value::as_str) == Some("text")
                 && let Some(text) = only.get("text").and_then(Value::as_str)
             {
                 return kept_tool_result(text);
             }
-            serialize_kept_tool_result(&Value::Array(items.clone()))
+            serialize_kept_tool_result(array)
         }
         Some(other) => serialize_kept_tool_result(other),
     }
