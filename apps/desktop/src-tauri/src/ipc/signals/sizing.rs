@@ -1,6 +1,6 @@
 use domain::{
-    MasterInstrument, PortfolioValuation, Price, ProposalId, SignalSizing, SignalSizingFacts,
-    SignalSizingGap, Timestamp,
+    MasterInstrument, OrderAmountBasis, PortfolioValuation, Price, ProposalId, SignalSizing,
+    SignalSizingFacts, SignalSizingGap, SignalWeightGap, Timestamp,
 };
 use serde::Serialize;
 use specta::Type;
@@ -33,14 +33,52 @@ pub enum UiSizingGap {
     NotComputable,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiAmountBasis {
+    #[serde(rename = "fixed")]
+    Fixed,
+    #[serde(rename = "estimated")]
+    Estimated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiWeightGap {
+    #[serde(rename = "insufficient-cash")]
+    InsufficientCash,
+    #[serde(rename = "sell-exceeds-holding")]
+    SellExceedsHolding,
+    #[serde(rename = "account-unreadable")]
+    AccountUnreadable,
+    #[serde(rename = "not-computable")]
+    NotComputable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiSignalSizing {
     pub status: UiSizingStatus,
     pub reason: Option<UiSizingGap>,
     pub quantity: Option<String>,
     pub amount: Option<UiMoney>,
+    pub amount_basis: Option<UiAmountBasis>,
     pub costs: Option<UiMoney>,
     pub weight_after: Option<String>,
+    pub weight_gap: Option<UiWeightGap>,
+}
+
+const fn amount_basis(basis: OrderAmountBasis) -> UiAmountBasis {
+    match basis {
+        OrderAmountBasis::Fixed => UiAmountBasis::Fixed,
+        OrderAmountBasis::Estimated => UiAmountBasis::Estimated,
+    }
+}
+
+const fn weight_gap(gap: SignalWeightGap) -> UiWeightGap {
+    match gap {
+        SignalWeightGap::InsufficientCash => UiWeightGap::InsufficientCash,
+        SignalWeightGap::SellExceedsHolding => UiWeightGap::SellExceedsHolding,
+        SignalWeightGap::AccountUnreadable => UiWeightGap::AccountUnreadable,
+        SignalWeightGap::NotComputable => UiWeightGap::NotComputable,
+    }
 }
 
 const fn unavailable(reason: UiSizingGap) -> UiSignalSizing {
@@ -49,8 +87,10 @@ const fn unavailable(reason: UiSizingGap) -> UiSignalSizing {
         reason: Some(reason),
         quantity: None,
         amount: None,
+        amount_basis: None,
         costs: None,
         weight_after: None,
+        weight_gap: None,
     }
 }
 
@@ -60,11 +100,13 @@ fn sized_view(sized: &SignalSizing) -> Option<UiSignalSizing> {
         reason: None,
         quantity: Some(sized.quantity().as_decimal().to_string()),
         amount: Some(ui_money(&sized.amount())?),
+        amount_basis: Some(amount_basis(sized.basis())),
         costs: match sized.costs() {
             Some(value) => Some(ui_money(&value)?),
             None => None,
         },
-        weight_after: sized.weight_after().map(weight_text),
+        weight_after: sized.weight_after().ok().map(weight_text),
+        weight_gap: sized.weight_after().err().map(weight_gap),
     })
 }
 

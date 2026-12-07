@@ -60,15 +60,28 @@ const sizedSchema = z
     reason: z.null(),
     quantity: wireQuantity,
     amount: wireMoney,
+    amount_basis: z.enum(["fixed", "estimated"]),
     costs: z.union([wireMoney, z.null()]),
     weight_after: z.union([wirePercent, z.null()]),
+    weight_gap: z.union([
+      z.enum([
+        "insufficient-cash",
+        "sell-exceeds-holding",
+        "account-unreadable",
+        "not-computable",
+      ]),
+      z.null(),
+    ]),
   })
+  .refine((raw) => (raw.weight_after === null) !== (raw.weight_gap === null))
   .transform((raw): SignalCardView["sizing"] => ({
     kind: "sized",
     quantity: raw.quantity,
     amount: raw.amount,
+    amountBasis: raw.amount_basis,
     costs: raw.costs ?? undefined,
     weightAfter: raw.weight_after ?? undefined,
+    weightGap: raw.weight_gap ?? undefined,
   }));
 
 const unavailableSchema = z
@@ -82,8 +95,10 @@ const unavailableSchema = z
     ]),
     quantity: z.null(),
     amount: z.null(),
+    amount_basis: z.null(),
     costs: z.null(),
     weight_after: z.null(),
+    weight_gap: z.null(),
   })
   .transform((raw): SignalCardView["sizing"] => ({
     kind: "unavailable",

@@ -8,7 +8,11 @@ import {
   Stack,
   Text,
 } from "../../../shared/ds";
-import type { SignalCardView, SignalSizingGap } from "../../../shared/ipc";
+import type {
+  SignalCardView,
+  SignalSizingGap,
+  SignalWeightGap,
+} from "../../../shared/ipc";
 import type { UiText } from "../../../shared/lib";
 import { signalText, type SignalMessageKey } from "../messages";
 
@@ -20,6 +24,16 @@ const gapKeys = {
   "price-unknown": "sizingPriceUnknown",
   "not-computable": "sizingNotComputable",
 } as const satisfies Record<SignalSizingGap, SignalMessageKey>;
+
+const weightKeys = {
+  "insufficient-cash": "weightInsufficientCash",
+  "sell-exceeds-holding": "weightSellExceedsHolding",
+  "account-unreadable": "weightAccountUnreadable",
+  "not-computable": "weightNotComputable",
+} as const satisfies Record<SignalWeightGap, SignalMessageKey>;
+
+const weightGapKey = (gap: SignalWeightGap | undefined): SignalMessageKey =>
+  gap === undefined ? "weightNotComputable" : weightKeys[gap];
 
 export const Fact = (props: {
   readonly label: UiText;
@@ -57,7 +71,14 @@ export const SizingSummary = (props: {
           <Fact label={signalText("quantity", "ko")}>
             <Quantity value={props.sizing.quantity} />
           </Fact>
-          <Fact label={signalText("amount", "ko")}>
+          <Fact
+            label={signalText(
+              props.sizing.amountBasis === "estimated"
+                ? "amountEstimated"
+                : "amount",
+              "ko",
+            )}
+          >
             <Money value={props.sizing.amount} />
           </Fact>
         </Inline>
@@ -80,7 +101,9 @@ export const SizingFacts = (props: {
       </Fact>
       <Fact label={signalText("weightAfter", "ko")}>
         {props.sizing.weightAfter === undefined ? (
-          <Text variant="body-sm">{signalText("weightUnknown", "ko")}</Text>
+          <Text variant="body-sm">
+            {signalText(weightGapKey(props.sizing.weightGap), "ko")}
+          </Text>
         ) : (
           <Percent value={props.sizing.weightAfter} />
         )}

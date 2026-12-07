@@ -13,6 +13,7 @@ import type {
 } from "../lib";
 import type { BriefingsView } from "./briefing-views";
 import type { RuleScorecardView } from "./rule-views";
+import type { SignalSizingGap, SignalWeightGap } from "./signal-sizing-views";
 import type { IpcFailure } from "./schema";
 import type { BuyConditionKind, SignalWatchCardView } from "./watch-views";
 
@@ -40,16 +41,15 @@ export type SignalSource = {
   readonly label: FreeText;
 };
 
-export type SignalSizingGap =
-  "no-proposal" | "unreadable" | "price-unknown" | "not-computable";
-
 type SignalSizing =
   | {
       readonly kind: "sized";
       readonly quantity: Quantity;
       readonly amount: Money;
+      readonly amountBasis: "fixed" | "estimated";
       readonly costs: Money | undefined;
       readonly weightAfter: PercentDisplay | undefined;
+      readonly weightGap: SignalWeightGap | undefined;
     }
   | { readonly kind: "zero"; readonly reason: FreeText }
   | { readonly kind: "unavailable"; readonly reason: SignalSizingGap }

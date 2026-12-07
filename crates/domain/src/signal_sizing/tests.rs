@@ -1,12 +1,16 @@
-use super::{SignalSizingFacts, SignalSizingGap, signal_sizing};
+use super::{
+    SignalSizingFacts, SignalSizingGap, SignalWeightGap, allocation_gap, signal_sizing,
+    simulation_gap,
+};
 use crate::{
-    AccountId, AcquisitionPrice, AllocationDisplayRange, BuyingPower, ClientOrderId,
-    CommissionRateFact, CommissionValidity, CostRate, Currency, Draft, EstimateRangeFacts, Holding,
-    HoldingObservation, KrOrderPrice, Market, Money, Nanosecond, NumericInput, OffsetSeconds,
-    OrderIntent, OrderSide, OrderTerms, Portfolio, PortfolioValuation, Price, PriceObservation,
-    Proposal, ProposalId, ProposalLifetime, ProposalPriceRange, ProposalVolatility, Quantity,
-    Ratio, ResolvedOrderInstrument, SellOrderQuantity, Symbol, Timestamp, TradeTaxFact,
-    TradingDayHorizon, UnixSeconds, UsOrderPrice, UsdOrderAmount, WholeOrderQuantity,
+    AccountId, AcquisitionPrice, AllocationDisplayRange, AllocationError, BuyingPower,
+    ClientOrderId, CommissionRateFact, CommissionValidity, CostRate, Currency, Draft,
+    EstimateRangeFacts, Holding, HoldingObservation, KrOrderPrice, Market, Money, Nanosecond,
+    NumericInput, OffsetSeconds, OrderAmountBasis, OrderIntent, OrderSide, OrderTerms, Portfolio,
+    PortfolioValuation, Price, PriceObservation, Proposal, ProposalId, ProposalLifetime,
+    ProposalPriceRange, ProposalVolatility, Quantity, Ratio, ResolvedOrderInstrument,
+    SellOrderQuantity, Symbol, Timestamp, TradeSimulationError, TradeTaxFact, TradingDayHorizon,
+    UnixSeconds, UsOrderPrice, UsdOrderAmount, WholeOrderQuantity,
 };
 
 fn input(text: &str) -> NumericInput {
@@ -149,6 +153,7 @@ fn limit_buy_uses_the_draft_quantity_price_costs_and_simulated_weight() {
     );
     assert_eq!(sized.amount(), krw("5000"));
     assert_eq!(sized.costs(), Some(krw("1")));
+    assert_eq!(sized.basis(), OrderAmountBasis::Fixed);
     let weight = sized.weight_after().expect("비중");
     assert_eq!(weight.units().as_u32(), 5000);
     assert_eq!(weight.range(), AllocationDisplayRange::AtLeastUnit);
@@ -172,6 +177,7 @@ fn market_sell_prices_at_the_current_quote_and_selling_out_leaves_zero_weight() 
     .expect("사이징");
     assert_eq!(sized.amount(), krw("11000"));
     assert_eq!(sized.costs(), Some(krw("24")));
+    assert_eq!(sized.basis(), OrderAmountBasis::Estimated);
     let weight = sized.weight_after().expect("비중");
     assert_eq!(weight.units().as_u32(), 0);
     assert_eq!(weight.range(), AllocationDisplayRange::Zero);
@@ -231,7 +237,10 @@ fn missing_or_mismatched_cost_facts_and_unaffordable_weights_stay_empty() {
     .expect("사이징");
     assert_eq!(without_tax.amount(), krw("5000"));
     assert_eq!(without_tax.costs(), None);
-    assert_eq!(without_tax.weight_after(), None);
+    assert_eq!(
+        without_tax.weight_after(),
+        Err(SignalWeightGap::AccountUnreadable)
+    );
     let levy = tax(Market::Kr);
     let unaffordable = signal_sizing(
         &kr_limit_buy("11"),
@@ -246,7 +255,10 @@ fn missing_or_mismatched_cost_facts_and_unaffordable_weights_stay_empty() {
     .expect("사이징");
     assert_eq!(unaffordable.amount(), krw("11000"));
     assert_eq!(unaffordable.costs(), None);
-    assert_eq!(unaffordable.weight_after(), None);
+    assert_eq!(
+        unaffordable.weight_after(),
+        Err(SignalWeightGap::InsufficientCash)
+    );
 }
 
 fn us_price(text: &str) -> Price {
@@ -284,7 +296,7 @@ fn us_orders_are_sized_in_dollars_and_fractional_sells_have_no_simulated_weight(
     );
     let sized = signal_sizing(&limit, &no_facts(None, Some(&held))).expect("지정가");
     assert_eq!(sized.amount(), usd("31.50"));
-    assert_eq!(sized.weight_after(), None);
+    assert_eq!(sized.weight_after(), Err(SignalWeightGap::InsufficientCash));
     let market_buy = draft(
         OrderTerms::UsMarketBuy {
             quantity: quantity("2"),
@@ -313,7 +325,7 @@ fn us_orders_are_sized_in_dollars_and_fractional_sells_have_no_simulated_weight(
         Quantity::parse(&input("2.5")).expect("수량")
     );
     assert_eq!(sold.amount(), usd("25"));
-    assert_eq!(sold.weight_after(), None);
+    assert_eq!(sold.weight_after(), Err(SignalWeightGap::NotComputable));
     assert_eq!(
         signal_sizing(&fractional, &no_facts(Some(price_krw("10")), None)),
         Err(SignalSizingGap::PriceUnknown)
@@ -385,5 +397,48 @@ fn an_overflowing_amount_and_an_incomplete_portfolio_are_not_guessed() {
     let sized =
         signal_sizing(&kr_limit_buy("5"), &no_facts(None, Some(&incomplete))).expect("사이징");
     assert_eq!(sized.amount(), krw("5000"));
-    assert_eq!(sized.weight_after(), None);
+    assert_eq!(
+        sized.weight_after(),
+        Err(SignalWeightGap::AccountUnreadable)
+    );
+}
+
+#[test]
+fn selling_more_than_is_held_names_that_reason_for_the_empty_weight() {
+    let held = valuation();
+    let oversell = draft(
+        OrderTerms::KrLimit {
+            side: OrderSide::Sell,
+            quantity: quantity("11"),
+            price: KrOrderPrice::try_new(price_krw("1000")).expect("호가"),
+        },
+        "AAA",
+        krw("1000"),
+    );
+    let sized = signal_sizing(&oversell, &no_facts(None, Some(&held))).expect("사이징");
+    assert_eq!(sized.amount(), krw("11000"));
+    assert_eq!(
+        sized.weight_after(),
+        Err(SignalWeightGap::SellExceedsHolding)
+    );
+}
+
+#[test]
+fn simulation_and_allocation_failures_map_to_the_reason_the_card_shows() {
+    assert_eq!(
+        simulation_gap(&TradeSimulationError::CashUnavailable(Currency::Krw)),
+        SignalWeightGap::AccountUnreadable
+    );
+    assert_eq!(
+        simulation_gap(&TradeSimulationError::Arithmetic),
+        SignalWeightGap::NotComputable
+    );
+    assert_eq!(
+        allocation_gap(&AllocationError::MissingFx),
+        SignalWeightGap::AccountUnreadable
+    );
+    assert_eq!(
+        allocation_gap(&AllocationError::ZeroTotal),
+        SignalWeightGap::NotComputable
+    );
 }

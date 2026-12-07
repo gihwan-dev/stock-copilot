@@ -1,8 +1,9 @@
+use crate::order_size::{OrderSize, order_size};
 use crate::{
-    Allocation, AllocationDisplay, AllocationInstrument, AssetInstrument, CommissionRateFact,
-    Draft, Market, Money, OrderSide, OrderTerms, PortfolioValuation, Price, Proposal, Quantity,
-    ResolvedOrderInstrument, SectorAssignments, SimulatedTrade, Timestamp, TradeSide, TradeTaxFact,
-    WholeOrderQuantity,
+    Allocation, AllocationDisplay, AllocationError, AllocationInstrument, AssetInstrument,
+    CommissionRateFact, Draft, Market, Money, OrderAmountBasis, OrderSide, OrderTerms,
+    PortfolioValuation, Price, Proposal, Quantity, ResolvedOrderInstrument, SectorAssignments,
+    SimulatedTrade, Timestamp, TradeSide, TradeSimulationError, TradeTaxFact, WholeOrderQuantity,
 };
 
 #[cfg(test)]
@@ -13,6 +14,14 @@ pub enum SignalSizingGap {
     PriceUnknown,
     QuantityUnknown,
     Arithmetic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignalWeightGap {
+    InsufficientCash,
+    SellExceedsHolding,
+    AccountUnreadable,
+    NotComputable,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -29,7 +38,8 @@ pub struct SignalSizing {
     quantity: Quantity,
     amount: Money,
     costs: Option<Money>,
-    weight_after: Option<AllocationDisplay>,
+    basis: OrderAmountBasis,
+    weight_after: Result<AllocationDisplay, SignalWeightGap>,
 }
 
 impl SignalSizing {
@@ -46,8 +56,11 @@ impl SignalSizing {
         self.costs
     }
     #[must_use]
-    pub const fn weight_after(&self) -> Option<&AllocationDisplay> {
-        self.weight_after.as_ref()
+    pub const fn basis(&self) -> OrderAmountBasis {
+        self.basis
+    }
+    pub fn weight_after(&self) -> Result<&AllocationDisplay, SignalWeightGap> {
+        self.weight_after.as_ref().map_err(|gap| *gap)
     }
 }
 
@@ -55,6 +68,7 @@ struct SizedOrder {
     quantity: Quantity,
     whole: Option<WholeOrderQuantity>,
     price: Price,
+    basis: OrderAmountBasis,
 }
 
 fn priced(current: Option<Price>, market: &Market) -> Result<Price, SignalSizingGap> {
@@ -71,36 +85,22 @@ fn priced(current: Option<Price>, market: &Market) -> Result<Price, SignalSizing
 }
 
 fn sized_order(terms: &OrderTerms, current: Option<Price>) -> Result<SizedOrder, SignalSizingGap> {
-    let market = terms.market();
-    match *terms {
-        OrderTerms::KrLimit {
-            quantity, price, ..
-        } => Ok(SizedOrder {
-            quantity: quantity.quantity(),
-            whole: Some(quantity),
-            price: price.price(),
-        }),
-        OrderTerms::UsLimit {
-            quantity, price, ..
-        } => Ok(SizedOrder {
-            quantity: quantity.quantity(),
-            whole: Some(quantity),
-            price: price.price(),
-        }),
-        OrderTerms::KrMarket { quantity, .. } | OrderTerms::UsMarketBuy { quantity } => {
-            Ok(SizedOrder {
-                quantity: quantity.quantity(),
-                whole: Some(quantity),
-                price: priced(current, &market)?,
-            })
-        }
-        OrderTerms::UsMarketSell { quantity } => Ok(SizedOrder {
-            quantity: quantity.quantity(),
-            whole: WholeOrderQuantity::try_new(quantity.quantity()).ok(),
-            price: priced(current, &market)?,
-        }),
-        OrderTerms::UsMarketAmountBuy { .. } => Err(SignalSizingGap::QuantityUnknown),
-    }
+    let OrderSize::Shares { quantity, limit } = order_size(terms) else {
+        return Err(SignalSizingGap::QuantityUnknown);
+    };
+    let (price, basis) = match limit {
+        Some(fixed) => (fixed, OrderAmountBasis::Fixed),
+        None => (
+            priced(current, &terms.market())?,
+            OrderAmountBasis::Estimated,
+        ),
+    };
+    Ok(SizedOrder {
+        quantity,
+        whole: WholeOrderQuantity::try_new(quantity).ok(),
+        price,
+        basis,
+    })
 }
 
 fn costs(
@@ -125,35 +125,67 @@ fn costs(
         .ok()
 }
 
+const fn simulation_gap(error: &TradeSimulationError) -> SignalWeightGap {
+    match error {
+        TradeSimulationError::InsufficientCash(_) => SignalWeightGap::InsufficientCash,
+        TradeSimulationError::SellExceedsHolding(_) => SignalWeightGap::SellExceedsHolding,
+        TradeSimulationError::CashUnavailable(_) => SignalWeightGap::AccountUnreadable,
+        TradeSimulationError::MissingPrice(_)
+        | TradeSimulationError::PriceCurrencyMismatch(_)
+        | TradeSimulationError::Arithmetic
+        | TradeSimulationError::InvalidPortfolio
+        | TradeSimulationError::TooManyTrades => SignalWeightGap::NotComputable,
+    }
+}
+
+const fn allocation_gap(error: &AllocationError) -> SignalWeightGap {
+    match error {
+        AllocationError::Incomplete
+        | AllocationError::MissingFx
+        | AllocationError::CashObservationFailed(_) => SignalWeightGap::AccountUnreadable,
+        AllocationError::ZeroTotal
+        | AllocationError::NegativeValue
+        | AllocationError::NegativeCash(_)
+        | AllocationError::TotalMismatch
+        | AllocationError::Arithmetic(_)
+        | AllocationError::Conversion(_) => SignalWeightGap::NotComputable,
+    }
+}
+
 fn weight_after(
-    valuation: &PortfolioValuation,
+    valuation: Option<&PortfolioValuation>,
     instrument: &ResolvedOrderInstrument,
     side: OrderSide,
     order: &SizedOrder,
-) -> Option<AllocationDisplay> {
+) -> Result<AllocationDisplay, SignalWeightGap> {
+    let held = valuation.ok_or(SignalWeightGap::AccountUnreadable)?;
+    let whole = order.whole.ok_or(SignalWeightGap::NotComputable)?;
     let trade = SimulatedTrade::new(
         instrument.clone(),
         match side {
             OrderSide::Buy => TradeSide::Buy,
             OrderSide::Sell => TradeSide::Sell,
         },
-        order.whole?,
+        whole,
         Some(order.price),
     );
-    let simulated = crate::simulate_trades(valuation, &[trade]).ok()?;
+    let simulated =
+        crate::simulate_trades(held, &[trade]).map_err(|error| simulation_gap(&error))?;
     let allocation = Allocation::new(simulated.valuation(), &SectorAssignments::default());
-    let weights = allocation.assets().instruments().as_ref().ok()?;
+    let weights = allocation
+        .assets()
+        .instruments()
+        .as_ref()
+        .map_err(allocation_gap)?;
     let key = AllocationInstrument::new(instrument);
-    Some(
-        weights
-            .entries()
-            .iter()
-            .find_map(|entry| match entry.key() {
-                AssetInstrument::Holding(held) if *held == key => Some(entry.display().clone()),
-                AssetInstrument::Holding(_) | AssetInstrument::Cash(_) => None,
-            })
-            .unwrap_or_else(AllocationDisplay::zero),
-    )
+    Ok(weights
+        .entries()
+        .iter()
+        .find_map(|entry| match entry.key() {
+            AssetInstrument::Holding(found) if *found == key => Some(entry.display().clone()),
+            AssetInstrument::Holding(_) | AssetInstrument::Cash(_) => None,
+        })
+        .unwrap_or_else(AllocationDisplay::zero))
 }
 
 pub fn signal_sizing(
@@ -171,8 +203,7 @@ pub fn signal_sizing(
         quantity: order.quantity,
         amount,
         costs: costs(side, &intent.market(), amount, facts),
-        weight_after: facts
-            .valuation
-            .and_then(|valuation| weight_after(valuation, intent.instrument(), side, &order)),
+        basis: order.basis,
+        weight_after: weight_after(facts.valuation, intent.instrument(), side, &order),
     })
 }

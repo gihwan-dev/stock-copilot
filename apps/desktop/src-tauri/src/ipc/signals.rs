@@ -33,7 +33,7 @@ mod sizing;
 #[cfg(test)]
 mod tests;
 mod watch;
-pub use sizing::{UiSignalSizing, UiSizingGap, UiSizingStatus};
+pub use sizing::{UiAmountBasis, UiSignalSizing, UiSizingGap, UiSizingStatus, UiWeightGap};
 pub use watch::{UiProbabilityCapFlag, UiSampleReadiness, UiSignalWatchCard, UiWatchState};
 
 const KST: i32 = 32_400;

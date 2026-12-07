@@ -77,23 +77,62 @@ test("E-06 a card without a sizing preview says why instead of showing made-up n
   }
 });
 
-test("E-06 a sized card shows the computed facts and marks missing costs and weight as unknown", async () => {
+const weightReasons = [
+  ["insufficient-cash", "매수 가능 금액보다 큰 주문이라 계산할 수 없어요"],
+  ["sell-exceeds-holding", "보유 수량보다 많이 파는 주문이라 계산할 수 없어요"],
+  ["account-unreadable", "계좌·환율 정보를 읽지 못해 계산할 수 없어요"],
+  ["not-computable", "이 주문은 주문 후 비중을 미리 계산할 수 없어요"],
+];
+
+test("E-06 a sized card shows the computed facts and says why costs or weight are missing", async () => {
+  const bundle = await screenDom(bundleSource);
+  try {
+    const w = bundle.open();
+    for (const [gap, message] of weightReasons) {
+      const view = w.mount({
+        kind: "sized",
+        quantity: w.fx.qty("2"),
+        amount: w.fx.krw("70000"),
+        amountBasis: "fixed",
+        costs: undefined,
+        weightAfter: undefined,
+        weightGap: gap,
+      });
+      const card = await w.waitText(view, "예시전자");
+      assert.equal(card.includes("예상 금액(현재가 기준)"), false, gap);
+      w.click(view.getByRole("button", { name: "앱이 계산한 값" }));
+      const facts = await w.waitText(view, "판정 건수");
+      assert.ok(facts.includes("70,000"), gap);
+      assert.ok(
+        facts.includes("수수료 정보를 받지 못해 계산할 수 없어요"),
+        gap,
+      );
+      assert.ok(facts.includes(message), gap);
+      const others = weightReasons.filter(([other]) => other !== gap);
+      for (const [, text] of others)
+        assert.equal(facts.includes(text), false, gap);
+      w.cleanup();
+    }
+  } finally {
+    bundle.close();
+  }
+});
+
+test("E-06 a market order's amount is labelled as an estimate at the current price", async () => {
   const bundle = await screenDom(bundleSource);
   try {
     const w = bundle.open();
     const view = w.mount({
       kind: "sized",
       quantity: w.fx.qty("2"),
-      amount: w.fx.krw("70000"),
-      costs: undefined,
-      weightAfter: undefined,
+      amount: w.fx.krw("72000"),
+      amountBasis: "estimated",
+      costs: w.fx.krw("11"),
+      weightAfter: w.fx.pct("70"),
+      weightGap: undefined,
     });
-    await w.waitText(view, "예시전자");
-    w.click(view.getByRole("button", { name: "앱이 계산한 값" }));
-    const facts = await w.waitText(view, "판정 건수");
-    assert.ok(facts.includes("70,000"), "금액");
-    assert.ok(facts.includes("수수료 정보를 받지 못해 계산할 수 없어요"));
-    assert.ok(facts.includes("계좌 정보를 읽지 못해 계산할 수 없어요"));
+    const card = await w.waitText(view, "예상 금액(현재가 기준)");
+    assert.ok(card.includes("72,000"));
     w.cleanup();
   } finally {
     bundle.close();

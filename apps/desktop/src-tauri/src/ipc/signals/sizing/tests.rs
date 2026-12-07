@@ -8,10 +8,14 @@ use domain::{
     MasterSecurityType, Money, Nanosecond, NumericInput, NxtTrading, OffsetSeconds, Ohlcv,
     OrderIntent, OrderSide, OrderTerms, Portfolio, PortfolioValuation, Price, PriceAdjustment,
     Proposal, ProposalId, ProposalLifetime, ProposalPriceRange, Quantity, Ratio, RiskAppetite,
-    Symbol, Timestamp, TradingSuspension, UnixSeconds, Volatility, WholeOrderQuantity,
+    SignalWeightGap, Symbol, Timestamp, TradingSuspension, UnixSeconds, Volatility,
+    WholeOrderQuantity,
 };
 
-use super::{SizingInputs, UiSignalSizing, UiSizingGap, UiSizingStatus, sizing_of};
+use super::{
+    SizingInputs, UiAmountBasis, UiSignalSizing, UiSizingGap, UiSizingStatus, UiWeightGap,
+    sizing_of, weight_gap,
+};
 use crate::ipc::portfolio::ui_money;
 use crate::ipc::signals::CurrentProposals;
 use crate::ipc::state::BoxFuture;
@@ -136,9 +140,13 @@ fn market_buy() -> OrderTerms {
 }
 
 fn cash_only() -> PortfolioValuation {
+    cash_of("100000")
+}
+
+fn cash_of(krw: &str) -> PortfolioValuation {
     Portfolio::new(
         Vec::new(),
-        BuyingPower::new(money("100000", Currency::Krw), now()),
+        BuyingPower::new(money(krw, Currency::Krw), now()),
         BuyingPower::new(money("0", Currency::Usd), now()),
     )
     .expect("포트폴리오")
@@ -235,6 +243,45 @@ fn a_limit_draft_shows_its_quantity_amount_costs_and_weight_after_the_order() {
     assert_eq!(sized.amount, ui_money(&money("70000", Currency::Krw)));
     assert_eq!(sized.costs, ui_money(&money("11", Currency::Krw)));
     assert_eq!(sized.weight_after.as_deref(), Some("70.00"));
+    assert_eq!(sized.amount_basis, Some(UiAmountBasis::Fixed));
+    assert_eq!(sized.weight_gap, None);
+}
+
+#[test]
+fn a_draft_larger_than_the_buying_power_says_cash_is_short_not_that_the_account_is_unreadable() {
+    let id = proposal_id();
+    let held = cash_of("50000");
+    let sized = sized_with(
+        DraftReply::Found(Box::new(draft(&master(), limit_buy()))),
+        Some(&id),
+        None,
+        Some(&held),
+    );
+    assert_eq!(sized.status, UiSizingStatus::Sized);
+    assert_eq!(sized.amount, ui_money(&money("70000", Currency::Krw)));
+    assert_eq!(sized.weight_after, None);
+    assert_eq!(sized.weight_gap, Some(UiWeightGap::InsufficientCash));
+    let json = serde_json::to_value(&sized).expect("직렬화");
+    assert_eq!(json["weight_gap"], "insufficient-cash");
+}
+
+#[test]
+fn every_domain_weight_gap_has_its_own_screen_reason() {
+    assert_eq!(
+        [
+            SignalWeightGap::InsufficientCash,
+            SignalWeightGap::SellExceedsHolding,
+            SignalWeightGap::AccountUnreadable,
+            SignalWeightGap::NotComputable,
+        ]
+        .map(weight_gap),
+        [
+            UiWeightGap::InsufficientCash,
+            UiWeightGap::SellExceedsHolding,
+            UiWeightGap::AccountUnreadable,
+            UiWeightGap::NotComputable,
+        ]
+    );
 }
 
 #[test]
@@ -247,6 +294,8 @@ fn without_a_stored_draft_the_card_says_why_it_has_no_sizing() {
         assert_eq!(sized.amount, None);
         assert_eq!(sized.costs, None);
         assert_eq!(sized.weight_after, None);
+        assert_eq!(sized.amount_basis, None);
+        assert_eq!(sized.weight_gap, None);
     };
     expect_gap(
         sized_with(DraftReply::Missing, None, None, None),
@@ -284,8 +333,12 @@ fn a_market_draft_is_priced_at_the_quote_and_weight_stays_empty_without_a_portfo
     assert_eq!(sized.amount, ui_money(&money("72000", Currency::Krw)));
     assert_eq!(sized.costs, ui_money(&money("11", Currency::Krw)));
     assert_eq!(sized.weight_after, None);
+    assert_eq!(sized.amount_basis, Some(UiAmountBasis::Estimated));
+    assert_eq!(sized.weight_gap, Some(UiWeightGap::AccountUnreadable));
     let json = serde_json::to_value(&sized).expect("직렬화");
     assert_eq!(json["status"], "sized");
     assert_eq!(json["reason"], serde_json::Value::Null);
     assert_eq!(json["weight_after"], serde_json::Value::Null);
+    assert_eq!(json["amount_basis"], "estimated");
+    assert_eq!(json["weight_gap"], "account-unreadable");
 }

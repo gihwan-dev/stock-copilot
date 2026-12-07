@@ -1369,6 +1369,8 @@ export type UiAllocationView_Serialize = {
   concentration: UiConcentration;
 };
 
+export type UiAmountBasis = "fixed" | "estimated";
+
 export type UiAutoStartChoice = "on" | "off";
 
 export type UiAutoStartView = {
@@ -3459,8 +3461,10 @@ export type UiSignalSizing_Deserialize = {
   reason?: UiSizingGap | null;
   quantity?: string | null;
   amount?: UiMoney | null;
+  amount_basis?: UiAmountBasis | null;
   costs?: UiMoney | null;
   weight_after?: string | null;
+  weight_gap?: UiWeightGap | null;
 };
 
 export type UiSignalSizing_Serialize = {
@@ -3468,8 +3472,10 @@ export type UiSignalSizing_Serialize = {
   reason: UiSizingGap | null;
   quantity: string | null;
   amount: UiMoney | null;
+  amount_basis: UiAmountBasis | null;
   costs: UiMoney | null;
   weight_after: string | null;
+  weight_gap: UiWeightGap | null;
 };
 
 export type UiSignalSource = {
@@ -3922,6 +3928,12 @@ export type UiWatchlistRejection =
   | "not-in-watchlist";
 
 export type UiWebModel = "blocked" | "retrying" | "needs-key";
+
+export type UiWeightGap =
+  | "insufficient-cash"
+  | "sell-exceeds-holding"
+  | "account-unreadable"
+  | "not-computable";
 
 export type UiWeightLevel = "normal" | "warning" | "over-cap";
 

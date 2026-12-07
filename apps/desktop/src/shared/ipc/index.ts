@@ -94,7 +94,6 @@ export type {
   ScorecardCombination,
   ScorecardScreenView,
   SignalCardView,
-  SignalSizingGap,
   SignalSource,
   SignalSourceKind,
   SignalWatchCardView,
@@ -104,6 +103,7 @@ export type {
   ThesisView,
   WatchlistChange,
 } from "./estimate-views";
+export type { SignalSizingGap, SignalWeightGap } from "./signal-sizing-views";
 export type { ChatListener } from "./call";
 export type {
   ChatCardKind,

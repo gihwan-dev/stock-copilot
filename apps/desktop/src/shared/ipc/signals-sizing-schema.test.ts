@@ -26,8 +26,10 @@ const sized = {
   reason: null,
   quantity: "2",
   amount: { amount: "70000", currency: "KRW" },
+  amount_basis: "fixed",
   costs: { amount: "11", currency: "KRW" },
   weight_after: "70.00",
+  weight_gap: null,
 };
 
 const unavailable = {
@@ -35,8 +37,10 @@ const unavailable = {
   reason: "price-unknown",
   quantity: null,
   amount: null,
+  amount_basis: null,
   costs: null,
   weight_after: null,
+  weight_gap: null,
 };
 
 const settled = (sizing: Wire): ReturnType<typeof settleSignals> =>
@@ -61,10 +65,25 @@ test("a sized preview carries the quantity, amount, costs and weight the core co
   expect({ kind: "ok", value: view.weightAfter }).toStrictEqual(
     parsePercentDisplay("70.00"),
   );
+  expect(view.amountBasis).toBe("fixed");
+  expect(view.weightGap === undefined).toBe(true);
 });
 
-test("missing costs or weight stay empty instead of being filled in", () => {
-  const result = settled(wire({ ...sized, costs: null, weight_after: null }));
+test.each([
+  "insufficient-cash",
+  "sell-exceeds-holding",
+  "account-unreadable",
+  "not-computable",
+])("an empty weight keeps the reason %s the core gave", (gap) => {
+  const result = settled(
+    wire({
+      ...sized,
+      amount_basis: "estimated",
+      costs: null,
+      weight_after: null,
+      weight_gap: gap,
+    }),
+  );
   expect(result.kind).toBe("ok");
   if (result.kind !== "ok") return;
   const view = result.value.cards[0]?.sizing;
@@ -72,6 +91,8 @@ test("missing costs or weight stay empty instead of being filled in", () => {
   if (view?.kind !== "sized") return;
   expect(view.costs === undefined).toBe(true);
   expect(view.weightAfter === undefined).toBe(true);
+  expect(view.weightGap).toBe(gap);
+  expect(view.amountBasis).toBe("estimated");
 });
 
 test.each(["no-proposal", "unreadable", "price-unknown", "not-computable"])(
@@ -95,6 +116,12 @@ test.each([
   { ...sized, quantity: null },
   { ...sized, status: "guessed" },
   { ...sized, reason: "later" },
+  { ...sized, weight_gap: "account-unreadable" },
+  { ...sized, weight_after: null },
+  { ...sized, amount_basis: null },
+  { ...sized, amount_basis: "guessed" },
+  { ...unavailable, weight_gap: "not-computable" },
+  { ...unavailable, amount_basis: "fixed" },
 ])("a preview whose status disagrees with its values is refused", (broken) => {
   expect(settled(wire(broken)).kind).toBe("err");
 });
