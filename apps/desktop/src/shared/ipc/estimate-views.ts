@@ -12,6 +12,7 @@ import type {
   Timestamp,
 } from "../lib";
 import type { BriefingsView } from "./briefing-views";
+import type { RuleScorecardView } from "./rule-views";
 import type { IpcFailure } from "./schema";
 import type { BuyConditionKind, SignalWatchCardView } from "./watch-views";
 
@@ -77,6 +78,7 @@ export type SignalCardView = {
   readonly counterargument: FreeText;
   readonly sources: readonly SignalSource[];
   readonly basis?: SignalBasisView;
+  readonly snapshot?: EntityId;
 };
 
 export type SignalsView = {
@@ -212,6 +214,7 @@ export type WatchlistChange =
 export type EstimateSources = {
   readonly signals: Load<SignalsView>;
   readonly scorecard: Load<ScorecardScreenView>;
+  readonly ruleScorecard: Load<RuleScorecardView>;
   readonly instruments: Load<InstrumentListView>;
   readonly instrumentDetail: LoadFor<InstrumentDetailView>;
   readonly briefings: Load<BriefingsView>;
@@ -227,6 +230,11 @@ export type EstimateSources = {
   ) => Promise<Result<WatchlistChange, IpcFailure>>;
   readonly skipSignal: (
     card: EntityId,
+    reason: InputValue,
+  ) => Promise<Result<"recorded", IpcFailure>>;
+  readonly skipSignalOccurrence: (
+    card: EntityId,
+    snapshot: EntityId,
     reason: InputValue,
   ) => Promise<Result<"recorded", IpcFailure>>;
 };

@@ -917,3 +917,10 @@ pub use rule_signal_outcome::{
     RuleSignalOutcomeInput, RuleSignalOutcomeRecord, StoredRuleOutcomeState, TradingDayCount,
     evaluate_rule_signal_outcome,
 };
+mod rule_signal_scorecard;
+pub use rule_signal_scorecard::{
+    RULE_SCORECARD_MIN_SAMPLES, RuleDirectionScore, RuleHorizonScore, RuleInterval,
+    RuleResponseGroup, RuleResponseScore, RuleReturnSummary, RuleSampleCount, RuleScorecardEntry,
+    RuleSignalScorecard, RuleSnapshotHead, RuleSummary, RuleVersionMix, SignalResponse,
+    SignalResponseKind, link_current_snapshot, rule_signal_scorecard,
+};

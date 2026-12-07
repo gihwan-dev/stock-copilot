@@ -7,8 +7,22 @@ import {
   type SignalSource,
   type SignalsView,
 } from "../../../shared/ipc";
-import { queryKeys, screenKeys, type EntityId } from "../../../shared/lib";
+import {
+  queryKeys,
+  screenKeys,
+  type EntityId,
+  type InputValue,
+} from "../../../shared/lib";
 import { detach } from "../../../shared/platform";
+
+export const skipCard = (
+  sources: Pick<ScreenSources, "skipSignal" | "skipSignalOccurrence">,
+  card: SignalCardView,
+  reason: InputValue,
+): ReturnType<ScreenSources["skipSignal"]> =>
+  card.snapshot === undefined
+    ? sources.skipSignal(card.id, reason)
+    : sources.skipSignalOccurrence(card.id, card.snapshot, reason);
 
 export type SourceNotice = "none" | "external-only";
 
