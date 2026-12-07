@@ -9,7 +9,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseAllowlist } from "./allowlist.mjs";
-import { timed } from "./timing.mjs";
+import { timedChild } from "./timing.mjs";
 
 const realOrSelf = (path) => {
   try {
@@ -47,7 +47,7 @@ export const gitEnvironment = () =>
   );
 
 export const git = (cwd, args) =>
-  timed(`git ${args[0]}`, () => {
+  timedChild(`git ${args[0]}`, () => {
     try {
       return execFileSync("git", ["-C", cwd, ...args], {
         encoding: "utf8",

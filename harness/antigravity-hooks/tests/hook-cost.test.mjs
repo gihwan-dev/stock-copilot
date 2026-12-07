@@ -14,6 +14,11 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { mkdtempSync } from "../../ci/test-temp.mjs";
 import { gitEnvironment } from "../../../.claude/hooks/lib/project.mjs";
+import {
+  STEP_KIND,
+  TIMING_FILE,
+  TIMING_VARIABLE,
+} from "../../../.claude/hooks/lib/timing.mjs";
 import { IMPLEMENTER_MARKER } from "../adapter.mjs";
 import { dispatchEvent, sessionFacts, switchedFacts } from "../dispatch.mjs";
 import { sessionProject } from "../../codex-hooks/session.mjs";
@@ -63,6 +68,7 @@ const countedDispatch = (event, input, cwd = f.worktree) => {
       ...process.env,
       HOOK_SPAWN_LOG: log,
       STOCK_COPILOT_HARNESS_STATE: join(base, "state"),
+      [TIMING_VARIABLE]: "all",
     };
     delete env.T3CODE_THREAD_ID;
     const result = spawnSync(
@@ -77,7 +83,14 @@ const countedDispatch = (event, input, cwd = f.worktree) => {
           .split("\n")
           .map((line) => JSON.parse(line))
       : [];
-    return { output: JSON.parse(result.stdout), spawns };
+    const timingFile = join(base, "state", TIMING_FILE);
+    const timing = existsSync(timingFile)
+      ? readFileSync(timingFile, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+      : [];
+    return { output: JSON.parse(result.stdout), spawns, timing };
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
@@ -234,4 +247,34 @@ test("facts read from files give the same verdicts as facts read through git", (
       git(f.root, "worktree", "remove", "--force", tree);
     }
   }
+});
+
+test("slow-hook records separate child process time from the hook's own work", () => {
+  const { timing } = countedDispatch(
+    "PreToolUse",
+    preTool("read_file", { Path: join(f.worktree, "docs/notes.md") }),
+  );
+  assert.equal(timing.length, 1);
+  const [record] = timing;
+  assert.equal(record.hook, "antigravity");
+  assert.equal(record.children, 1);
+  const children = record.steps.filter((step) => step.kind === STEP_KIND.child);
+  assert.deepEqual(
+    children.map((step) => step.label),
+    ["git rev-parse"],
+  );
+  assert.equal(record.childMs, children[0].ms);
+  assert.ok(Number.isInteger(record.bootMs) && record.bootMs >= 0);
+  assert.deepEqual(
+    record.steps
+      .filter((step) => step.kind === undefined)
+      .map((step) => step.label),
+    ["session", "decide"],
+  );
+  const post = countedDispatch("PostToolUse", {
+    hookEventName: "PostToolUse",
+    toolCall: { id: "timing-post", name: "read_file", args: {} },
+  });
+  assert.equal(post.timing[0].children, 0);
+  assert.equal(post.timing[0].childMs, 0);
 });
