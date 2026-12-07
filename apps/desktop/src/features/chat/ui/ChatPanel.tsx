@@ -36,6 +36,7 @@ import { withQuotes } from "../model/quotes";
 import { panelState, streamingTurn } from "../model/view";
 import { ChatComposer } from "./ChatComposer";
 import { ChatExchangeView } from "./ChatExchangeView";
+import { resendRow } from "./ChatResend";
 import { useQuoteDraft } from "./QuoteChips";
 
 export type ChatParts = {
@@ -114,20 +115,30 @@ const ExchangeList = memo(function ExchangeList({
 const Exchanges = (props: {
   readonly transcript: Transcript;
   readonly onPick: (value: FreeText) => void;
-}): ReactElement =>
-  panelState(props.transcript) === "empty" ? (
-    <Stack gap="space-2">
-      <EmptyState
-        icon="message-square"
-        title={chatText("chat.emptyTitle", "ko")}
-      >
-        {chatText("chat.emptyBody", "ko")}
-      </EmptyState>
-      <Suggestions onPick={props.onPick} />
-    </Stack>
+  readonly resend: ReactElement | undefined;
+}): ReactElement => {
+  if (panelState(props.transcript) === "empty")
+    return (
+      <Stack gap="space-2">
+        <EmptyState
+          icon="message-square"
+          title={chatText("chat.emptyTitle", "ko")}
+        >
+          {chatText("chat.emptyBody", "ko")}
+        </EmptyState>
+        <Suggestions onPick={props.onPick} />
+      </Stack>
+    );
+  const list = <ExchangeList transcript={props.transcript} />;
+  return props.resend === undefined ? (
+    list
   ) : (
-    <ExchangeList transcript={props.transcript} />
+    <Stack gap="space-3">
+      {list}
+      {props.resend}
+    </Stack>
   );
+};
 
 const Conversation = (props: {
   readonly conversation: ConversationState;
@@ -147,15 +158,18 @@ const Conversation = (props: {
       },
       listener: listenerFor(update),
       accept: quotes.accept,
-      settle: (turn, status): void => {
-        update((current) => settleExchange(current, turn, status));
+      settle: (turn, settled): void => {
+        update((current) => settleExchange(current, turn, settled));
       },
     },
     props.context,
   );
   const live = streamingTurn(transcript);
+  const resend = resendRow(transcript, live, send);
   const parts = props.render({
-    messages: <Exchanges transcript={transcript} onPick={setDraft} />,
+    messages: (
+      <Exchanges transcript={transcript} onPick={setDraft} resend={resend} />
+    ),
     composer: (
       <ChatComposer
         live={live}

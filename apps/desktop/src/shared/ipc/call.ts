@@ -9,8 +9,8 @@ import {
   settleChatCancel,
   settleChatHistory,
   settleChatResubscribe,
-  settleChatTurn,
 } from "./chat-schema";
+import { settleChatTurn } from "./chat-turn-schema";
 import type {
   ChatCancelOutcome,
   ChatHistory,

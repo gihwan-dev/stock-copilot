@@ -18,19 +18,20 @@ import {
   cardKindsCodes,
   sourceKinds,
   sourceKindsCodes,
-  failures,
-  failuresCodes,
-  turnStatuses,
-  turnStatusesCodes,
 } from "./chat-codes";
 import { quoteListSchema } from "./chat-context";
+import {
+  failureField,
+  failureSchema,
+  turnStatusSchema,
+  withFailure,
+} from "./chat-turn-schema";
 import type {
   ChatActiveState,
   ChatCancelOutcome,
   ChatCardKind,
   ChatContentChunk,
   ChatEndChunk,
-  ChatFailureReason,
   ChatHistory,
   ChatHistoryEntry,
   ChatResubscribed,
@@ -41,8 +42,6 @@ import type {
   ChatStreamEvent,
   ChatToolStatus,
   ChatToolTopic,
-  ChatTurnSettled,
-  ChatTurnStatus,
 } from "./chat-types";
 import {
   settleWithSchema as settleOutcome,
@@ -72,12 +71,6 @@ const cardKindSchema = z
 const sourceKindSchema = z
   .enum(sourceKindsCodes)
   .transform((key): ChatSourceKind => sourceKinds[key]);
-const failureSchema = z
-  .enum(failuresCodes)
-  .transform((key): ChatFailureReason => failures[key]);
-const turnStatusSchema = z
-  .enum(turnStatusesCodes)
-  .transform((key): ChatTurnStatus => turnStatuses[key]);
 const activeSchema = z
   .enum(["Running", "Finished"])
   .transform((key): ChatActiveState =>
@@ -181,6 +174,7 @@ const entrySchema = z
     cards: z.array(cardSchema),
     sources: z.array(sourceSchema),
     quotes: quoteListSchema,
+    ...failureField,
   })
   .transform((value): ChatHistoryEntry => ({
     turn: value.turn_id,
@@ -190,6 +184,7 @@ const entrySchema = z
     cards: value.cards,
     sources: value.sources,
     quotes: value.quotes,
+    ...withFailure(value.status, value.failure_reason),
   }));
 
 const historySchema = z
@@ -204,10 +199,6 @@ const historySchema = z
         ? undefined
         : { turn: value.active_turn.turn_id, state: value.active_turn.state },
   }));
-
-const turnSchema = z
-  .object({ turn_id: idSchema, status: turnStatusSchema })
-  .transform((value): ChatTurnSettled => ({ status: value.status }));
 
 const cancelSchema = z
   .object({ outcome: z.enum(["Signaled", "NotRunning"]) })
@@ -234,10 +225,6 @@ export const parseChatId = (raw: Wire): Result<EntityId, IpcFailure> => {
 export const settleChatHistory = (
   outcome: WireOutcome,
 ): Result<ChatHistory, IpcFailure> => settleOutcome(outcome, historySchema);
-
-export const settleChatTurn = (
-  outcome: WireOutcome,
-): Result<ChatTurnSettled, IpcFailure> => settleOutcome(outcome, turnSchema);
 
 export const settleChatCancel = (
   outcome: WireOutcome,

@@ -12,6 +12,7 @@ import type {
   ChatStreamEvent,
   ChatToolStatus,
   ChatToolTopic,
+  ChatTurnSettled,
   ChatTurnStatus,
 } from "../../../shared/ipc";
 import {
@@ -23,14 +24,7 @@ import {
   type Quote,
 } from "../../../shared/lib";
 import { withChange } from "./changes";
-
-type ReplyPhase =
-  | "streaming"
-  | "done"
-  | "cancelled"
-  | "interrupted"
-  | "rate-limited"
-  | "failed";
+import { phaseOf, type ReplyPhase } from "./phase";
 
 export type AssistantReply = {
   readonly text: FreeText;
@@ -43,6 +37,7 @@ export type AssistantReply = {
   readonly researched: "researched" | "none";
   readonly changes: readonly ChatChangeTopic[];
   readonly numbers: ChatNumberCheck | "unchecked";
+  readonly origin: "live" | "history";
 };
 
 export type ChatExchange = {
@@ -67,25 +62,10 @@ const freshReply: AssistantReply = {
   researched: "none",
   changes: [],
   numbers: "unchecked",
+  origin: "live",
 };
 
-const phaseOf = (status: ChatTurnStatus | undefined): ReplyPhase => {
-  switch (status) {
-    case "completed":
-      return "done";
-    case "cancelled":
-      return "cancelled";
-    case "interrupted":
-      return "interrupted";
-    case "rate-limited":
-      return "rate-limited";
-    case "failed":
-      return "failed";
-    case "in-progress":
-    case undefined:
-      return "streaming";
-  }
-};
+const restoredReply: AssistantReply = { ...freshReply, origin: "history" };
 
 const stopped = (reply: AssistantReply, phase: ReplyPhase): AssistantReply => ({
   ...reply,
@@ -103,13 +83,14 @@ const withEntry = (
       ? exchanges
       : [
           ...exchanges,
-          { turn: entry.turn, question: entry.text, reply: freshReply },
+          { turn: entry.turn, question: entry.text, reply: restoredReply },
         ];
   if (entry.status === "in-progress") return exchanges;
   const reply: AssistantReply = {
-    ...freshReply,
+    ...restoredReply,
     text: entry.text,
     phase: phaseOf(entry.status),
+    failure: entry.failure,
     cards: entry.cards,
     sources: entry.sources,
   };
@@ -222,24 +203,33 @@ export const applyEvent = (
   ),
 });
 
+type Settlement = ChatTurnStatus | ChatTurnSettled | "unreachable";
+
 const settledReply = (
   reply: AssistantReply,
-  status: ChatTurnStatus | "unreachable",
+  settlement: Settlement,
 ): AssistantReply => {
-  if (status === "unreachable")
+  if (settlement === "unreachable")
     return { ...stopped(reply, "failed"), failure: "connection" };
-  const phase = phaseOf(status);
-  return stopped(reply, phase === "streaming" ? "interrupted" : phase);
+  const settled =
+    typeof settlement === "object" ? settlement : { status: settlement };
+  const phase = phaseOf(settled.status);
+  if (phase !== "failed")
+    return stopped(reply, phase === "streaming" ? "interrupted" : phase);
+  return {
+    ...stopped(reply, phase),
+    failure: settled.failure ?? reply.failure,
+  };
 };
 
 export const settleExchange = (
   transcript: Transcript,
   turn: EntityId,
-  status: ChatTurnStatus | "unreachable",
+  settlement: Settlement,
 ): Transcript => ({
   exchanges: transcript.exchanges.map((exchange) =>
     exchange.turn !== turn || exchange.reply.phase !== "streaming"
       ? exchange
-      : { ...exchange, reply: settledReply(exchange.reply, status) },
+      : { ...exchange, reply: settledReply(exchange.reply, settlement) },
   ),
 });

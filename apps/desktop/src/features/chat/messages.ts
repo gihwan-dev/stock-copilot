@@ -53,6 +53,10 @@ const catalog = {
   "chat.failedOther": {
     ko: "답을 만들지 못했어요. 다시 물어봐 주세요." as UiText,
   },
+  "chat.resend": { ko: "같은 질문 다시 보내기" as UiText },
+  "chat.resendRepeats": {
+    ko: "위 변경은 이미 처리됐어요. 같은 질문을 다시 보내면 한 번 더 바뀔 수 있으니, 남은 부분만 새로 물어봐 주세요." as UiText,
+  },
   "chat.tool.portfolio": { ko: "보유 종목을 확인하는 중이에요" as UiText },
   "chat.tool.allocation": { ko: "자산 비중을 확인하는 중이에요" as UiText },
   "chat.tool.transactions": { ko: "거래내역을 확인하는 중이에요" as UiText },

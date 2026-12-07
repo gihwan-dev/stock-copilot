@@ -1237,6 +1237,7 @@ export type StoredChatEntryDto_Deserialize = {
   cards: ChatCardDto[];
   sources: ChatSourceDto_Deserialize[];
   quotes?: ChatQuoteDto[];
+  failure_reason?: ChatFailureReasonDto | null;
 };
 
 export type StoredChatEntryDto_Serialize = {
@@ -1249,6 +1250,7 @@ export type StoredChatEntryDto_Serialize = {
   cards: ChatCardDto[];
   sources: ChatSourceDto_Serialize[];
   quotes?: ChatQuoteDto[];
+  failure_reason?: ChatFailureReasonDto;
 };
 
 export type StoredChatEntryRoleDto = "User" | "Assistant";

@@ -151,6 +151,7 @@ export type ChatHistoryEntry = {
   readonly cards: readonly ChatCardRef[];
   readonly sources: readonly ChatSource[];
   readonly quotes?: readonly Quote[] | undefined;
+  readonly failure?: ChatFailureReason | undefined;
 };
 
 export type ChatActiveState = "running" | "finished";
@@ -165,7 +166,10 @@ export type ChatHistory = {
   readonly active: ChatActiveTurn | undefined;
 };
 
-export type ChatTurnSettled = { readonly status: ChatTurnStatus };
+export type ChatTurnSettled = {
+  readonly status: ChatTurnStatus;
+  readonly failure?: ChatFailureReason | undefined;
+};
 
 export type ChatCancelOutcome = {
   readonly outcome: "signaled" | "not-running";

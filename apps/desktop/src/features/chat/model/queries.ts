@@ -16,7 +16,7 @@ import {
   startChatTurn,
   type ChatListener,
   type ChatScreenContext,
-  type ChatTurnStatus,
+  type ChatTurnSettled,
   type IpcFailure,
 } from "../../../shared/ipc";
 import {
@@ -176,7 +176,7 @@ export type TurnHooks = {
   readonly accept: (quotes: readonly Quote[]) => void;
   readonly settle: (
     turn: EntityId,
-    status: ChatTurnStatus | "unreachable",
+    settled: ChatTurnSettled | "unreachable",
   ) => void;
 };
 
@@ -220,7 +220,7 @@ export const useSendChat = (
       if (result.kind === "ok") hooks.accept(input.quotes);
       hooks.settle(
         input.turn,
-        result.kind === "ok" ? result.value.status : "unreachable",
+        result.kind === "ok" ? result.value : "unreachable",
       );
     },
   });
