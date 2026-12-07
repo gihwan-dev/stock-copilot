@@ -7184,8 +7184,15 @@ mod price_move_assembly_tests {
         published.0.read().expect("잠금").clone()
     }
 
-    #[test]
-    fn a_synced_holding_that_moved_past_the_daily_percent_records_a_price_trigger() {
+    struct Assembled {
+        app: tauri::App<tauri::test::MockRuntime>,
+        shared: SharedDatabase,
+        portfolios: Arc<store_sqlite::SqlitePortfolioStore>,
+        clock: Arc<platform_macos::SystemClock>,
+        published: Arc<Published>,
+    }
+
+    fn assemble() -> Assembled {
         let shared = SharedDatabase::new();
         let repositories = Arc::new(SqliteRepositories::new(shared.clone()));
         let published = Arc::new(Published::default());
@@ -7196,15 +7203,13 @@ mod price_move_assembly_tests {
         );
         let events = Arc::new(builder.build());
         let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
-        let now = clock.now();
         let notifier = Arc::new(FilteredNotifier::new(
             SystemNotificationDelivery::<tauri::Wry>::new(Arc::default()),
             NotificationPreferences::default(),
         ));
         let ai = super::ai_composition_tests::without_claude(&clock, &events, &repositories);
         let toss = super::product_toss(&clock, &events, &repositories).expect("토스 조립");
-        let account = AccountId::new(413);
-        let _selected = toss.accounts.replace(vec![account.clone()]);
+        let _selected = toss.accounts.replace(vec![AccountId::new(413)]);
         let portfolios = Arc::clone(&toss.portfolios);
         let ports: src_tauri::ports::Ports<super::AppPortTypes> = super::product_ports(
             &repositories,
@@ -7216,7 +7221,7 @@ mod price_move_assembly_tests {
         let screen = ScreenState::from_ports(&ports);
         let directory = InstrumentDirectory::default();
         directory.replace(&[samsung()]);
-        let market: Arc<dyn InstrumentMarket> = Arc::new(YesterdayClose(now));
+        let market: Arc<dyn InstrumentMarket> = Arc::new(YesterdayClose(clock.now()));
         let app = tauri::test::mock_builder()
             .manage(ports)
             .manage(screen)
@@ -7230,6 +7235,34 @@ mod price_move_assembly_tests {
             ))
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .expect("앱");
+        Assembled {
+            app,
+            shared,
+            portfolios,
+            clock,
+            published,
+        }
+    }
+
+    async fn synced(
+        app: &tauri::AppHandle<tauri::test::MockRuntime>,
+        portfolios: &store_sqlite::SqlitePortfolioStore,
+        at: Timestamp,
+        current: &str,
+    ) {
+        let _recorded = portfolios
+            .record(
+                &AccountId::new(413),
+                &SyncRecord::new(at, SyncOutcome::Complete(portfolio(at, current))),
+            )
+            .await
+            .expect("동기화 기록");
+        record_app_price_moves::<tauri::test::MockRuntime, super::AppPortTypes>(app).await;
+    }
+
+    #[test]
+    fn a_synced_holding_that_moved_past_the_daily_percent_records_a_price_trigger() {
+        let assembled = assemble();
         let folder = std::path::PathBuf::from("../../../target/wake-price-assembly")
             .join(format!("moves-{}", std::process::id()));
         let _stale = std::fs::remove_dir_all(&folder);
@@ -7239,34 +7272,18 @@ mod price_move_assembly_tests {
             let database = store_sqlite::Database::open(
                 &path,
                 &SecretValue::new(vec![61; 32]),
-                clock.as_ref(),
+                assembled.clock.as_ref(),
             )
             .expect("열기");
-            assert!(shared.install(database).await.is_none());
-            let _steady = portfolios
-                .record(
-                    &account,
-                    &SyncRecord::new(now, SyncOutcome::Complete(portfolio(now, "66000"))),
-                )
-                .await
-                .expect("동기화 기록");
-            record_app_price_moves::<tauri::test::MockRuntime, super::AppPortTypes>(app.handle())
-                .await;
-            assert_eq!(moved(&published), Vec::new());
-            let later = clock.now();
-            let _jumped = portfolios
-                .record(
-                    &account,
-                    &SyncRecord::new(later, SyncOutcome::Complete(portfolio(later, "71400"))),
-                )
-                .await
-                .expect("동기화 기록");
-            record_app_price_moves::<tauri::test::MockRuntime, super::AppPortTypes>(app.handle())
-                .await;
-            let _closed = shared.close().await;
+            assert!(assembled.shared.install(database).await.is_none());
+            let (app, portfolios) = (assembled.app.handle(), assembled.portfolios.as_ref());
+            synced(app, portfolios, assembled.clock.now(), "66000").await;
+            assert_eq!(moved(&assembled.published), Vec::new());
+            synced(app, portfolios, assembled.clock.now(), "71400").await;
+            let _closed = assembled.shared.close().await;
         });
         assert_eq!(
-            moved(&published),
+            moved(&assembled.published),
             vec![DomainEvent::PriceMoved(
                 InstrumentId::try_new("inst-1").expect("ID")
             )]
