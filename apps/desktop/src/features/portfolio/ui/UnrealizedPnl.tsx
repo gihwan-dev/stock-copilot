@@ -47,7 +47,7 @@ export const signedLine = (
     : [
         <Inline key="profit" gap="space-1" justify="end">
           <PriceChange
-            layout="stacked"
+            emphasis="caption"
             amount={value.amount}
             rate={value.rate}
             direction={value.direction}
@@ -81,18 +81,27 @@ export const ValueWithProfit = (props: {
 const TotalValue = (props: { readonly value: Unrealized }): ReactElement =>
   props.value.state === "ready" ? (
     <Stack gap="space-1">
-      <Inline gap="space-1" justify="end">
-        <PriceChange
-          amount={props.value.profit.amount}
-          rate={props.value.profit.rate}
-          direction={props.value.profit.direction}
-        />
-      </Inline>
-      <Inline gap="space-1" justify="end" wrap="wrap">
-        <Muted text="unrealizedBasis" />
-        <Money value={props.value.purchase} emphasis="caption" />
-        <Muted text="unrealizedBasisSuffix" />
-      </Inline>
+      {[
+        <Inline key="profit" gap="space-1" justify="end">
+          <PriceChange
+            amount={props.value.profit.amount}
+            rate={props.value.profit.rate}
+            direction={props.value.profit.direction}
+          />
+        </Inline>,
+        <Inline key="basis" gap="space-1" justify="end" wrap="wrap">
+          <Muted text="unrealizedBasis" />
+          <Money value={props.value.purchase} emphasis="caption" />
+          <Muted text="unrealizedBasisSuffix" />
+        </Inline>,
+        ...(props.value.basis === "approximate"
+          ? [
+              <Inline key="approximate" gap="space-1" justify="end">
+                <Muted text="unrealizedApproximateMark" />
+              </Inline>,
+            ]
+          : []),
+      ]}
     </Stack>
   ) : (
     <Muted text={totalGapKeys[props.value.state]} />

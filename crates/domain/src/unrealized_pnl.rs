@@ -120,7 +120,12 @@ fn incomplete_gap(valuation: &PortfolioValuation, currency: Currency) -> Unreali
         .holdings()
         .iter()
         .filter_map(|holding| of_currency(holding, currency))
-        .find_map(|holding| holding.currency_sum().err())
+        .find_map(|holding| {
+            holding
+                .currency_sum()
+                .err()
+                .or_else(|| holding.valuation().computed().err())
+        })
         .map_or(UnrealizedGap::NotComputable, evaluation_gap)
 }
 

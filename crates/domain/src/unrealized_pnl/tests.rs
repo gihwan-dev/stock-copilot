@@ -225,6 +225,39 @@ fn reported_sums_are_used_when_a_quote_is_missing() {
 }
 
 #[test]
+fn a_reported_holding_without_a_quote_waits_for_the_price() {
+    let report = crate::ReportedHolding::new(
+        krw("12000"),
+        krw("2000"),
+        crate::Ratio::parse(&input("0.2")).expect("율"),
+    )
+    .expect("제공값");
+    let reported = Holding::new(
+        ResolvedOrderInstrument::from_master_lookup_result(
+            Symbol::try_new("A").expect("심볼"),
+            Market::Kr,
+        )
+        .expect("종목"),
+        Quantity::parse(&input("10")).expect("수량"),
+        AcquisitionPrice::try_new(krw("1000")).expect("취득가"),
+        HoldingObservation::new(None, Some(report), time()),
+    )
+    .expect("보유");
+    let summary = unrealized_summary(
+        &portfolio(vec![
+            holding("B", Currency::Krw, "1", "500", Some("600")),
+            reported,
+        ])
+        .evaluate(None),
+    );
+    assert_eq!(
+        summary.currency(Currency::Krw),
+        Err(UnrealizedGap::MissingPrice)
+    );
+    assert_eq!(summary.total(), Err(UnrealizedGap::MissingPrice));
+}
+
+#[test]
 fn conversion_and_combination_edges() {
     assert_eq!(in_krw(krw("10"), None), Ok(krw("10")));
     assert_eq!(in_krw(usd("0"), None), Ok(krw("0")));

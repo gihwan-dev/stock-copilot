@@ -58,6 +58,64 @@ export const portfolio = () => ({
   holdingsWithoutCost: fx.dec("1"),
 });
 
+const usdHeld = (profit) => ({
+  currency: "USD",
+  holdings: fx.usd("1820.50"),
+  buyingPower: fx.usd("312.40"),
+  profit,
+});
+
+const usdProfit = {
+  state: "ready",
+  profit: {
+    amount: fx.usd("-184.25"),
+    rate: fx.pct("-9.19"),
+    direction: "down",
+  },
+  purchase: fx.usd("2004.75"),
+  basis: "exact",
+};
+
+export const portfolioUnrealized = (gap) => {
+  const ready = portfolio();
+  const [krw] = ready.currencies;
+  const usdConversion = {
+    krwPerUsd: fx.krw("1385"),
+    holdingsKrw: fx.krw("2521392"),
+    buyingPowerKrw: fx.krw("432674"),
+    profitKrw: signed("-255186", "-9.19", "down"),
+  };
+  if (gap === "missing-fx")
+    return {
+      ...ready,
+      exchangeRate: undefined,
+      currencies: [krw, usdHeld(usdProfit)],
+      unrealized: { state: "missing-fx" },
+    };
+  if (gap === "missing-price")
+    return {
+      ...ready,
+      usdConversion,
+      currencies: [
+        { ...krw, profit: { state: "missing-price" } },
+        usdHeld(usdProfit),
+      ],
+      unrealized: { state: "missing-price" },
+    };
+  return {
+    ...ready,
+    totalApproximate: fx.krw("5771392"),
+    usdConversion,
+    currencies: [krw, usdHeld(usdProfit)],
+    unrealized: {
+      state: "ready",
+      profit: signed("-325186", "-5.40", "down"),
+      purchase: fx.krw("6016579"),
+      basis: "approximate",
+    },
+  };
+};
+
 export const allocation = () => ({
   instruments: [
     {

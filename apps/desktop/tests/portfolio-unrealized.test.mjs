@@ -109,6 +109,7 @@ test("전체 평가손익은 금액·수익률과 매입 원금, 환산 근사�
     assert.ok(total.includes("매입 원금"));
     assert.ok(total.includes("2,260,000원"));
     assert.ok(total.includes("대비"));
+    assert.ok(total.includes("달러 손익은 근사 환산"));
     const page = view.container.textContent;
     assert.ok(
       page.includes("달러 손익은 총평가와 같은 환율로 원화 환산한 근사값"),

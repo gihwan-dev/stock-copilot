@@ -40,6 +40,7 @@ const catalog = {
   unrealizedApproximate: {
     ko: "달러 손익은 총평가와 같은 환율로 원화 환산한 근사값이에요." as UiText,
   },
+  unrealizedApproximateMark: { ko: "달러 손익은 근사 환산" as UiText },
   unrealizedWithoutCost: {
     ko: "매입가가 없어 평가손익에서 뺀 종목 수" as UiText,
   },
