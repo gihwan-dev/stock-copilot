@@ -4,6 +4,7 @@ import {
   Card,
   Checkbox,
   EmptyState,
+  Section,
   Select,
   Skeleton,
   Stack,
@@ -115,24 +116,25 @@ const editableExcludableTypes = excludableTypes.filter(
 );
 
 const ExclusionFields = (props: Edit): ReactElement => (
-  <Stack gap="space-2">
-    <Text variant="label">{riskText("risk.excluded", "ko")}</Text>
-    {editableExcludableTypes.map((type): ReactElement => (
-      <Checkbox
-        key={type}
-        label={riskText(`risk.type.${type}`, "ko")}
-        checked={
-          props.draft.excludedTypes.includes(type) ? "checked" : "unchecked"
-        }
-        onChange={(state): void => {
-          props.change(toggleType(props.draft, type, state));
-        }}
-      />
-    ))}
-    <Text variant="caption" tone="ink-subtle">
-      {riskText("risk.excludedHint", "ko")}
-    </Text>
-  </Stack>
+  <Section title={riskText("risk.excluded", "ko")}>
+    <Stack gap="space-2">
+      {editableExcludableTypes.map((type): ReactElement => (
+        <Checkbox
+          key={type}
+          label={riskText(`risk.type.${type}`, "ko")}
+          checked={
+            props.draft.excludedTypes.includes(type) ? "checked" : "unchecked"
+          }
+          onChange={(state): void => {
+            props.change(toggleType(props.draft, type, state));
+          }}
+        />
+      ))}
+      <Text variant="caption" tone="ink-subtle">
+        {riskText("risk.excludedHint", "ko")}
+      </Text>
+    </Stack>
+  </Section>
 );
 
 const Form = (props: {

@@ -1,5 +1,6 @@
 use crate::{
-    HoursPermissionState, ProposalLifetime, RiskAppetite, SavedMarketOrderSetting, WeightCaps,
+    HourlyOrderLimit, HoursPermissionState, ProposalLifetime, RiskAppetite,
+    SavedMarketOrderSetting, WeightCaps,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +17,7 @@ pub struct RiskSettings {
     weight_caps: WeightCaps,
     risk_appetite: RiskAppetite,
     proposal_lifetime: ProposalLifetime,
+    hourly_order_limit: HourlyOrderLimit,
 }
 
 impl RiskSettings {
@@ -34,11 +36,17 @@ impl RiskSettings {
             weight_caps,
             risk_appetite,
             proposal_lifetime: ProposalLifetime::default_lifetime(),
+            hourly_order_limit: HourlyOrderLimit::default_limit(),
         }
     }
     #[must_use]
     pub const fn with_proposal_lifetime(mut self, proposal_lifetime: ProposalLifetime) -> Self {
         self.proposal_lifetime = proposal_lifetime;
+        self
+    }
+    #[must_use]
+    pub const fn with_hourly_order_limit(mut self, hourly_order_limit: HourlyOrderLimit) -> Self {
+        self.hourly_order_limit = hourly_order_limit;
         self
     }
     #[must_use]
@@ -64,5 +72,9 @@ impl RiskSettings {
     #[must_use]
     pub const fn proposal_lifetime(self) -> ProposalLifetime {
         self.proposal_lifetime
+    }
+    #[must_use]
+    pub const fn hourly_order_limit(self) -> HourlyOrderLimit {
+        self.hourly_order_limit
     }
 }

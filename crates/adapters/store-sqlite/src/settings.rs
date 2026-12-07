@@ -4,11 +4,11 @@ use crate::estimates::codec::{
 use crate::signals::context_codec::{
     put_hours_permission, put_investor_profile, take_hours_permission, take_investor_profile,
 };
-use crate::{Database, sql::settings as sql};
+use crate::{Database, sql::order_rate as rate_sql, sql::settings as sql};
 use application::{SettingsRepository, SystemPortError, WriteCompleted};
 use domain::{
-    InvestorProfile, NonCommonShareExclusion, OrderPermission, ProfileWeight, ProposalLifetime,
-    RiskSettings, SavedMarketOrderSetting, SpanSeconds, WeightCaps,
+    HourlyOrderLimit, InvestorProfile, OrderCount, OrderPermission, ProfileWeight,
+    ProposalLifetime, RiskSettings, SavedMarketOrderSetting, SpanSeconds, WeightCaps,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
@@ -109,30 +109,12 @@ fn read_current(connection: &Connection, name: &str) -> rusqlite::Result<Option<
 fn encode_profile(profile: &InvestorProfile) -> String {
     let mut out = Encoder::new();
     put_investor_profile(&mut out, profile);
-    match profile.exclusions().non_common_shares() {
-        NonCommonShareExclusion::Exclude => out.push("exclude_non_common"),
-        NonCommonShareExclusion::Include => {}
-    }
     out.finish()
 }
 
 fn decode_profile(payload: &str) -> rusqlite::Result<InvestorProfile> {
     let mut input = Decoder::new(payload);
-    let base = take_investor_profile(&mut input)?;
-    let profile = if input.is_finished() {
-        base
-    } else {
-        match input.next()? {
-            "exclude_non_common" => {
-                let exclusions = base
-                    .exclusions()
-                    .clone()
-                    .with_non_common_shares(NonCommonShareExclusion::Exclude);
-                base.with_exclusions(exclusions)
-            }
-            _ => return Err(invalid(())),
-        }
-    };
+    let profile = take_investor_profile(&mut input)?;
     input.finish()?;
     Ok(profile)
 }
@@ -163,8 +145,11 @@ fn encode_risk(settings: RiskSettings) -> String {
     );
     put_ratio(&mut out, settings.weight_caps().sector_cap().as_ratio());
     put_appetite(&mut out, settings.risk_appetite());
-    if settings.proposal_lifetime() != ProposalLifetime::default() {
+    if settings.proposal_lifetime() != ProposalLifetime::default()
+        || settings.hourly_order_limit() != HourlyOrderLimit::default()
+    {
         out.push_u64(*settings.proposal_lifetime().as_seconds().as_u64());
+        out.push_u32(*settings.hourly_order_limit().limit().as_u32());
     }
     out.finish()
 }
@@ -198,8 +183,15 @@ fn decode_risk(payload: &str) -> rusqlite::Result<RiskSettings> {
     } else {
         ProposalLifetime::try_new(SpanSeconds::new(input.next_u64()?)).map_err(invalid)?
     };
+    let hourly_limit = if input.is_finished() {
+        HourlyOrderLimit::default()
+    } else {
+        HourlyOrderLimit::try_new(OrderCount::new(input.next_u32()?)).map_err(invalid)?
+    };
     input.finish()?;
-    Ok(RiskSettings::new(orders, market, hours, caps, appetite).with_proposal_lifetime(lifetime))
+    Ok(RiskSettings::new(orders, market, hours, caps, appetite)
+        .with_proposal_lifetime(lifetime)
+        .with_hourly_order_limit(hourly_limit))
 }
 
 fn stored_profile(connection: &Connection) -> rusqlite::Result<Option<InvestorProfile>> {
@@ -208,10 +200,27 @@ fn stored_profile(connection: &Connection) -> rusqlite::Result<Option<InvestorPr
         .transpose()
 }
 
-fn stored_risk(connection: &Connection) -> rusqlite::Result<Option<RiskSettings>> {
-    read_current(connection, RISK)?
-        .map(|payload| decode_risk(&payload))
+fn stored_hourly_limit(connection: &Connection) -> rusqlite::Result<Option<HourlyOrderLimit>> {
+    connection
+        .query_row(rate_sql::LIMIT, [], |row| row.get::<_, i64>(0))
+        .optional()?
+        .map(|raw| {
+            let count = u32::try_from(raw).map_err(invalid)?;
+            HourlyOrderLimit::try_new(OrderCount::new(count)).map_err(invalid)
+        })
         .transpose()
+}
+
+fn stored_risk(connection: &Connection) -> rusqlite::Result<Option<RiskSettings>> {
+    let Some(payload) = read_current(connection, RISK)? else {
+        return Ok(None);
+    };
+    let decoded = decode_risk(&payload)?;
+    let synced = match stored_hourly_limit(connection)? {
+        Some(limit) => decoded.with_hourly_order_limit(limit),
+        None => decoded,
+    };
+    Ok(Some(synced))
 }
 
 fn risk_with_profile(previous: Option<RiskSettings>, profile: &InvestorProfile) -> RiskSettings {
@@ -227,6 +236,9 @@ fn risk_with_profile(previous: Option<RiskSettings>, profile: &InvestorProfile) 
     )
     .with_proposal_lifetime(
         previous.map_or_else(ProposalLifetime::default, RiskSettings::proposal_lifetime),
+    )
+    .with_hourly_order_limit(
+        previous.map_or_else(HourlyOrderLimit::default, RiskSettings::hourly_order_limit),
     )
 }
 
@@ -262,7 +274,18 @@ fn write_risk(
 ) -> rusqlite::Result<WriteCompleted> {
     let profile = profile_with_risk(stored_profile(transaction)?.as_ref(), settings)?;
     put(transaction, PROFILE, &encode_profile(&profile))?;
-    put(transaction, RISK, &encode_risk(settings))
+    put(transaction, RISK, &encode_risk(settings))?;
+    if settings.hourly_order_limit() != HourlyOrderLimit::default()
+        || stored_hourly_limit(transaction)?.is_some()
+    {
+        let raw = i64::from(*settings.hourly_order_limit().limit().as_u32());
+        match transaction.execute(rate_sql::UPSERT_LIMIT, [raw])? {
+            1 => Ok(WriteCompleted),
+            _ => Err(invalid(())),
+        }
+    } else {
+        Ok(WriteCompleted)
+    }
 }
 
 impl SettingsRepository for SettingsStore<'_> {

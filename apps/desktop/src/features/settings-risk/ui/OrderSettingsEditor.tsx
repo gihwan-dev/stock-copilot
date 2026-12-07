@@ -14,6 +14,7 @@ import {
   defaultOrderSettings,
   orderCountLimits,
   type CardExpiry,
+  type OrderCountLimit,
   type OrderSettingsDraft,
   type ScreenSources,
 } from "../../../shared/ipc";
@@ -43,9 +44,15 @@ const expiryChoicesFor = (current: CardExpiry): readonly Choice[] => {
       );
   return choicesOf(values, (value) => riskText(`risk.expiry.${value}`, "ko"));
 };
-const countChoices = choicesOf(orderCountLimits, (value) =>
-  riskText(`risk.count.${value}`, "ko"),
-);
+const supportedOrderCounts: readonly OrderCountLimit[] = ["off", "3", "5"];
+const countChoicesFor = (current: OrderCountLimit): readonly Choice[] => {
+  const values = supportedOrderCounts.includes(current)
+    ? supportedOrderCounts
+    : orderCountLimits.filter(
+        (value) => supportedOrderCounts.includes(value) || value === current,
+      );
+  return choicesOf(values, (value) => riskText(`risk.count.${value}`, "ko"));
+};
 
 const Fields = (props: Edit): ReactElement => (
   <Stack gap="space-4">
@@ -76,7 +83,7 @@ const Fields = (props: Edit): ReactElement => (
     />
     <Select
       label={riskText("risk.orderCount", "ko")}
-      options={countChoices}
+      options={countChoicesFor(props.draft.orderCountLimit)}
       value={inputOf(props.draft.orderCountLimit)}
       hint={riskText("risk.orderCountHint", "ko")}
       onChange={(value): void => {
@@ -106,7 +113,7 @@ const Form = (props: {
       )}
       <Fields draft={draft} change={setDraft} />
       <Text variant="caption" tone="ink-muted">
-        {riskText("risk.confirmNote", "ko")}
+        {riskText("risk.orderConfirmNote", "ko")}
       </Text>
       <Button
         variant="primary"

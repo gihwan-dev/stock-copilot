@@ -1,7 +1,7 @@
 use application::{ClassifiedError, RiskSettingsChangeOutcome, SystemPortError};
 use domain::{
-    HorizonSelection, HoursPermissionState, InvestorProfile, NonCommonShareExclusion,
-    OrderPermission, RiskAppetite, RiskSettings, SavedMarketOrderSetting,
+    ExcludedSecurityType, Exclusions, HorizonSelection, HoursPermissionState, InvestorProfile,
+    NonCommonShareExclusion, OrderPermission, RiskAppetite, RiskSettings, SavedMarketOrderSetting,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -177,6 +177,32 @@ fn card_expiry_minutes(risk: RiskSettings) -> u16 {
     u16::try_from(minutes).ok().unwrap_or(10)
 }
 
+fn excluded_type_count(exclusions: &Exclusions) -> u16 {
+    let mut etf_seen = 0_usize;
+    let mut others = 0_usize;
+    for kind in exclusions.security_types() {
+        match kind {
+            ExcludedSecurityType::Etf | ExcludedSecurityType::ForeignEtf => {
+                etf_seen = 1;
+            }
+            ExcludedSecurityType::Stock
+            | ExcludedSecurityType::ForeignStock
+            | ExcludedSecurityType::DepositaryReceipt
+            | ExcludedSecurityType::InfrastructureFund
+            | ExcludedSecurityType::Reit
+            | ExcludedSecurityType::Etn
+            | ExcludedSecurityType::StockWarrants => {
+                others = others.saturating_add(1);
+            }
+        }
+    }
+    let non_common = match exclusions.non_common_shares() {
+        NonCommonShareExclusion::Exclude => 1_usize,
+        NonCommonShareExclusion::Include => 0_usize,
+    };
+    saturating_count(etf_seen.saturating_add(others).saturating_add(non_common))
+}
+
 fn to_settings_view(loaded: &LoadedSettings) -> UiSettingsView {
     let fallback = InvestorProfile::default();
     let profile = loaded.profile.as_ref().unwrap_or(&fallback);
@@ -190,10 +216,6 @@ fn to_settings_view(loaded: &LoadedSettings) -> UiSettingsView {
         )
     });
     let caps = risk.weight_caps();
-    let non_common_count = match profile.exclusions().non_common_shares() {
-        NonCommonShareExclusion::Exclude => 1_usize,
-        NonCommonShareExclusion::Include => 0_usize,
-    };
     UiSettingsView {
         toss_connection: match loaded.toss_connected {
             SecretPresence::Configured => UiConnectionState::Connected,
@@ -205,13 +227,7 @@ fn to_settings_view(loaded: &LoadedSettings) -> UiSettingsView {
         instrument_warning_percent: ratio_to_percent_string(caps.instrument_warning().as_ratio()),
         sector_cap_percent: ratio_to_percent_string(caps.sector_cap().as_ratio()),
         excluded_sector_count: saturating_count(profile.exclusions().sectors().len()),
-        excluded_security_type_count: saturating_count(
-            profile
-                .exclusions()
-                .security_types()
-                .len()
-                .saturating_add(non_common_count),
-        ),
+        excluded_security_type_count: excluded_type_count(profile.exclusions()),
         order_enabled: map_order_permission(risk.orders()),
         ai_budget_percent: String::from("70"),
         dart_key: map_optional_key(loaded.dart_key),
@@ -275,7 +291,8 @@ pub async fn apply_order_permission(
         current.weight_caps(),
         current.risk_appetite(),
     )
-    .with_proposal_lifetime(current.proposal_lifetime());
+    .with_proposal_lifetime(current.proposal_lifetime())
+    .with_hourly_order_limit(current.hourly_order_limit());
     let outcome = state
         .backend()
         .change_risk_settings(requested)

@@ -1,9 +1,6 @@
 use std::sync::Arc;
 
-use application::{
-    ClassifiedError, InvestorProfileRequest, OrderRateLimitWriter, OrderRateRepository,
-    RiskSettingsChangeOutcome,
-};
+use application::{ClassifiedError, InvestorProfileRequest, RiskSettingsChangeOutcome};
 use domain::{
     ExcludedSecurityType, Exclusions, HorizonSelection, HourlyOrderLimit, HoursPermissionState,
     InvestorProfile, NonCommonShareExclusion, NumericInput, OrderCount, OrderPermission,
@@ -379,21 +376,19 @@ fn ui_card_expiry(lifetime: ProposalLifetime) -> UiCardExpiry {
     }
 }
 
-fn ui_order_count_limit(limit: Option<HourlyOrderLimit>) -> UiOrderCountLimit {
-    match limit.map(|value| *value.limit().as_u32()) {
-        Some(3) => UiOrderCountLimit::Three,
-        Some(5) => UiOrderCountLimit::Five,
-        Some(10) => UiOrderCountLimit::Ten,
-        Some(_) | None => UiOrderCountLimit::Off,
+fn ui_order_count_limit(limit: HourlyOrderLimit) -> UiOrderCountLimit {
+    match *limit.limit().as_u32() {
+        3 => UiOrderCountLimit::Three,
+        5 => UiOrderCountLimit::Five,
+        _ => UiOrderCountLimit::Off,
     }
 }
 
 fn hourly_order_limit(limit: UiOrderCountLimit) -> Option<HourlyOrderLimit> {
     let count = match limit {
-        UiOrderCountLimit::Off => return Some(HourlyOrderLimit::default()),
+        UiOrderCountLimit::Off | UiOrderCountLimit::Ten => return Some(HourlyOrderLimit::default()),
         UiOrderCountLimit::Three => 3_u32,
         UiOrderCountLimit::Five => 5_u32,
-        UiOrderCountLimit::Ten => 10_u32,
     };
     HourlyOrderLimit::try_new(OrderCount::new(count)).ok()
 }
@@ -426,13 +421,6 @@ fn current_risk(loaded: &LoadedSettings, profile: &InvestorProfile) -> RiskSetti
 
 #[must_use]
 pub fn to_risk_view(loaded: &LoadedSettings) -> UiRiskSettingsView {
-    to_risk_view_with_limit(loaded, None)
-}
-
-fn to_risk_view_with_limit(
-    loaded: &LoadedSettings,
-    hourly_limit: Option<HourlyOrderLimit>,
-) -> UiRiskSettingsView {
     let fallback = InvestorProfile::default();
     let profile = loaded.profile.as_ref().unwrap_or(&fallback);
     let risk = current_risk(loaded, profile);
@@ -449,7 +437,7 @@ fn to_risk_view_with_limit(
             market_orders: market_switch(risk.market_orders()),
             hours_horizon: hours_switch(risk.hours()),
             card_expiry: ui_card_expiry(risk.proposal_lifetime()),
-            order_count_limit: ui_order_count_limit(hourly_limit),
+            order_count_limit: ui_order_count_limit(risk.hourly_order_limit()),
         },
     }
 }
@@ -490,39 +478,13 @@ fn map_error(error: &application::SystemPortError) -> IpcError {
     IpcError::from(error.class())
 }
 
-async fn load_hourly_limit<R: OrderRateRepository>(
-    rates: Option<&R>,
-) -> Result<Option<HourlyOrderLimit>, IpcError> {
-    let Some(store) = rates else {
-        return Ok(None);
-    };
-    match store.hourly_limit().await {
-        Ok(value) => Ok(value),
-        Err(error)
-            if error.failure()
-                == application::SystemFailure::Unavailable(application::RetryDelay::Unknown) =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(map_error(&error)),
-    }
-}
-
 pub async fn load_risk_view(state: &ScreenState) -> Result<UiRiskSettingsView, IpcError> {
-    load_risk_view_with_rates::<store_sqlite::SqliteRepositories>(state, None).await
-}
-
-async fn load_risk_view_with_rates<R: OrderRateRepository>(
-    state: &ScreenState,
-    rates: Option<&R>,
-) -> Result<UiRiskSettingsView, IpcError> {
     let loaded = state
         .backend()
         .load_settings()
         .await
         .map_err(|error| map_error(&error))?;
-    let hourly_limit = load_hourly_limit(rates).await?;
-    Ok(to_risk_view_with_limit(&loaded, hourly_limit))
+    Ok(to_risk_view(&loaded))
 }
 
 pub async fn save_profile(
@@ -552,13 +514,14 @@ pub async fn save_order(
     state: &ScreenState,
     draft: &UiOrderSettingsDraft,
 ) -> Result<UiRiskSaveOutcome, IpcError> {
-    save_order_with_rates::<store_sqlite::SqliteRepositories>(state, None, draft).await
+    save_order_with_audit(state, None, draft).await
 }
 
 fn requested_order_risk(
     loaded: &LoadedSettings,
     draft: &UiOrderSettingsDraft,
     lifetime: ProposalLifetime,
+    hourly_limit: HourlyOrderLimit,
 ) -> RiskSettings {
     let fallback = InvestorProfile::default();
     let profile = loaded.profile.as_ref().unwrap_or(&fallback);
@@ -579,60 +542,37 @@ fn requested_order_risk(
         current.risk_appetite(),
     )
     .with_proposal_lifetime(lifetime)
+    .with_hourly_order_limit(hourly_limit)
 }
 
-async fn save_order_with_rates<R: OrderRateRepository + OrderRateLimitWriter>(
+async fn save_order_with_audit(
     state: &ScreenState,
-    rates: Option<&R>,
+    audit: Option<Arc<store_sqlite::SqliteRepositories>>,
     draft: &UiOrderSettingsDraft,
 ) -> Result<UiRiskSaveOutcome, IpcError> {
     let Some(lifetime) = card_expiry_lifetime(draft.card_expiry) else {
         return Ok(rejected(UiRiskRejection::UnsupportedOrderSetting));
     };
-    let Some(next_limit) = hourly_order_limit(draft.order_count_limit) else {
+    let Some(hourly_limit) = hourly_order_limit(draft.order_count_limit) else {
         return Ok(rejected(UiRiskRejection::UnsupportedOrderSetting));
     };
-    let current_limit = load_hourly_limit(rates).await?;
-    let limit_changed = draft.order_count_limit != ui_order_count_limit(current_limit);
-    if limit_changed && rates.is_none() {
-        return Ok(saved_outcome(UiRiskSaveKind::Unavailable));
-    }
     let loaded = state
         .backend()
         .load_settings()
         .await
         .map_err(|error| map_error(&error))?;
-    let requested = requested_order_risk(&loaded, draft, lifetime);
-    let outcome = state
-        .backend()
-        .change_risk_settings(requested)
-        .await
-        .map_err(|error| map_error(&error))?;
-    match outcome {
-        RiskSettingsChangeOutcome::Changed(_) => {
-            if limit_changed && let Some(store) = rates {
-                store
-                    .store_hourly_limit(next_limit)
-                    .await
-                    .map_err(|error| map_error(&error))?;
-            }
-            Ok(saved_outcome(UiRiskSaveKind::Saved))
+    let requested = requested_order_risk(&loaded, draft, lifetime, hourly_limit);
+    let outcome = match audit {
+        Some(store) => {
+            state
+                .backend()
+                .change_risk_settings_with_audit(requested, store)
+                .await
         }
-        RiskSettingsChangeOutcome::Unchanged => {
-            if limit_changed && let Some(store) = rates {
-                store
-                    .store_hourly_limit(next_limit)
-                    .await
-                    .map_err(|error| map_error(&error))?;
-                Ok(saved_outcome(UiRiskSaveKind::Saved))
-            } else {
-                Ok(saved_outcome(UiRiskSaveKind::Unchanged))
-            }
-        }
-        RiskSettingsChangeOutcome::Denied
-        | RiskSettingsChangeOutcome::Unavailable
-        | RiskSettingsChangeOutcome::ProfileRejected(_) => Ok(map_outcome(&outcome)),
+        None => state.backend().change_risk_settings(requested).await,
     }
+    .map_err(|error| map_error(&error))?;
+    Ok(map_outcome(&outcome))
 }
 
 fn screen_state<R: Runtime>(app: &AppHandle<R>) -> Result<&ScreenState, IpcError> {
@@ -645,9 +585,9 @@ fn screen_state<R: Runtime>(app: &AppHandle<R>) -> Result<&ScreenState, IpcError
 
 fn repositories_state<R: Runtime>(
     app: &AppHandle<R>,
-) -> Option<&Arc<store_sqlite::SqliteRepositories>> {
+) -> Option<Arc<store_sqlite::SqliteRepositories>> {
     app.try_state::<Arc<store_sqlite::SqliteRepositories>>()
-        .map(|state| state.inner())
+        .map(|state| Arc::clone(state.inner()))
 }
 
 #[tauri::command]
@@ -659,11 +599,7 @@ pub async fn get_risk_settings<R: Runtime>(
     let GetRiskSettingsRequest {
         scope: RiskSettingsScope::Current,
     } = request;
-    load_risk_view_with_rates(
-        screen_state(&app)?,
-        repositories_state(&app).map(Arc::as_ref),
-    )
-    .await
+    load_risk_view(screen_state(&app)?).await
 }
 
 #[tauri::command]
@@ -681,9 +617,9 @@ pub async fn save_order_settings<R: Runtime>(
     app: AppHandle<R>,
     request: SaveOrderSettingsRequest,
 ) -> Result<UiRiskSaveOutcome, IpcError> {
-    save_order_with_rates(
+    save_order_with_audit(
         screen_state(&app)?,
-        repositories_state(&app).map(Arc::as_ref),
+        repositories_state(&app),
         &request.draft,
     )
     .await

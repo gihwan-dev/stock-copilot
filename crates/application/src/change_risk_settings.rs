@@ -200,6 +200,11 @@ fn confirmations(previous: RiskSettings, requested: RiskSettings) -> Vec<RiskCha
     if requested.risk_appetite() > previous.risk_appetite() {
         changes.push(RiskChange::IncreaseRiskAppetite(requested.risk_appetite()));
     }
+    if requested.hourly_order_limit() > previous.hourly_order_limit()
+        && !changes.contains(&RiskChange::EnableOrders)
+    {
+        changes.push(RiskChange::EnableOrders);
+    }
     changes
 }
 

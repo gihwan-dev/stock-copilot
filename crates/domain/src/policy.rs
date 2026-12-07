@@ -305,15 +305,16 @@ fn type_violation(
         ExclusionDecision::Excluded => return Ok(Some(PolicyViolation::ExcludedType(kind))),
         ExclusionDecision::Included => {}
     }
-    if let Some(share) = facts.common_share(instrument) {
-        match profile.exclusions().common_share_decision(share) {
-            ExclusionDecision::Excluded => {
-                return Ok(Some(PolicyViolation::ExcludedNonCommonShare));
-            }
-            ExclusionDecision::Included => {}
-        }
+    match profile.exclusions().non_common_shares() {
+        crate::NonCommonShareExclusion::Include => Ok(None),
+        crate::NonCommonShareExclusion::Exclude => match facts.common_share(instrument) {
+            Some(share) => match profile.exclusions().common_share_decision(share) {
+                ExclusionDecision::Excluded => Ok(Some(PolicyViolation::ExcludedNonCommonShare)),
+                ExclusionDecision::Included => Ok(None),
+            },
+            None => Err(PolicyViolation::UnknownSecurityType),
+        },
     }
-    Ok(None)
 }
 fn candidate_sector(
     profile: &InvestorProfile,

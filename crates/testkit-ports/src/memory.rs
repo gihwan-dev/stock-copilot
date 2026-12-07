@@ -1088,6 +1088,10 @@ fn risk_with_profile(previous: Option<RiskSettings>, profile: &InvestorProfile) 
         domain::ProposalLifetime::default,
         RiskSettings::proposal_lifetime,
     ))
+    .with_hourly_order_limit(previous.map_or_else(
+        domain::HourlyOrderLimit::default,
+        RiskSettings::hourly_order_limit,
+    ))
 }
 fn profile_after_risk_write(
     previous: Option<&InvestorProfile>,

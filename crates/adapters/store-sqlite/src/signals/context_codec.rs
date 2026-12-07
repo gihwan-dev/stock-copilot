@@ -8,18 +8,18 @@ use crate::estimates::valuation_codec::{
 };
 use domain::{
     AcquisitionPrice, AuctionBoundary, CalibrationLedgerHead, CalibrationPosition, CollectedItem,
-    Currency, CurrencyAmounts, DailyProfitLoss, DartReceiptNo, Disclosure, DisclosureSource,
-    ExcludedSecurityType, HistoricalBuyingPower, HistoricalBuyingPowerState, HistoricalCashMoney,
-    HistoricalClassifications, HistoricalHolding, HistoricalPortfolio, HistoricalPortfolioFacts,
-    HistoricalSectorAssignment, HistoricalSecurityType, HistoricalSignalContext,
-    HistoricalSignalQuantity, HoldingReturn, HoursPermissionState, InformationSource,
-    InstrumentClassification, InstrumentId, InvestorProfile, KindReceiptNo, Market, MarketCalendar,
-    MarketSession, MarketState, MasterInstrument, Money, NormalizedUrl, NumericInput, Policy,
-    PolicyConcentration, PolicyPrinciple, PolicyText, PortfolioDailyProfitLoss, ProfileWeight,
-    Quantity, RatioQuotient, ReceiptNo, ReportedHolding, ReportedPortfolio, SavedInvestorProfile,
-    SecEdgarReceiptNo, SectorAssignmentReason, SectorId, SectorMembership, SessionData,
-    SessionInformation, StoredPriceIdentity, StoredPriceObservation, Symbol, ToolReference,
-    UntrustedText,
+    CommonShare, Currency, CurrencyAmounts, DailyProfitLoss, DartReceiptNo, Disclosure,
+    DisclosureSource, ExcludedSecurityType, HistoricalBuyingPower, HistoricalBuyingPowerState,
+    HistoricalCashMoney, HistoricalClassifications, HistoricalHolding, HistoricalPortfolio,
+    HistoricalPortfolioFacts, HistoricalSectorAssignment, HistoricalSecurityType,
+    HistoricalSignalContext, HistoricalSignalQuantity, HoldingReturn, HoursPermissionState,
+    InformationSource, InstrumentClassification, InstrumentId, InvestorProfile, KindReceiptNo,
+    Market, MarketCalendar, MarketSession, MarketState, MasterInstrument, Money,
+    NonCommonShareExclusion, NormalizedUrl, NumericInput, Policy, PolicyConcentration,
+    PolicyPrinciple, PolicyText, PortfolioDailyProfitLoss, ProfileWeight, Quantity, RatioQuotient,
+    ReceiptNo, ReportedHolding, ReportedPortfolio, SavedInvestorProfile, SecEdgarReceiptNo,
+    SectorAssignmentReason, SectorId, SectorMembership, SessionData, SessionInformation,
+    StoredPriceIdentity, StoredPriceObservation, Symbol, ToolReference, UntrustedText,
 };
 
 pub(crate) fn put_hours_permission(out: &mut Encoder, state: HoursPermissionState) {
@@ -213,6 +213,10 @@ pub(crate) fn put_investor_profile(out: &mut Encoder, profile: &InvestorProfile)
     put_ratio(out, saved.instrument_cap);
     put_ratio(out, saved.instrument_warning);
     put_ratio(out, saved.sector_cap);
+    match profile.exclusions().non_common_shares() {
+        NonCommonShareExclusion::Exclude => out.push("exclude_non_common"),
+        NonCommonShareExclusion::Include => {}
+    }
 }
 
 pub(crate) fn take_investor_profile(input: &mut Decoder<'_>) -> rusqlite::Result<InvestorProfile> {
@@ -232,7 +236,7 @@ pub(crate) fn take_investor_profile(input: &mut Decoder<'_>) -> rusqlite::Result
     let instrument_cap = take_ratio(input)?;
     let instrument_warning = take_ratio(input)?;
     let sector_cap = take_ratio(input)?;
-    InvestorProfile::restore_from_saved_state(SavedInvestorProfile {
+    let profile = InvestorProfile::restore_from_saved_state(SavedInvestorProfile {
         horizon,
         hours_permission,
         risk_appetite,
@@ -242,10 +246,19 @@ pub(crate) fn take_investor_profile(input: &mut Decoder<'_>) -> rusqlite::Result
         instrument_warning,
         sector_cap,
     })
-    .map_err(invalid)
+    .map_err(invalid)?;
+    if !input.is_finished() && input.take_tag("exclude_non_common")? {
+        let exclusions = profile
+            .exclusions()
+            .clone()
+            .with_non_common_shares(NonCommonShareExclusion::Exclude);
+        Ok(profile.with_exclusions(exclusions))
+    } else {
+        Ok(profile)
+    }
 }
 
-fn put_policy(out: &mut Encoder, policy: &Policy) {
+pub(crate) fn put_policy(out: &mut Encoder, policy: &Policy) {
     put_investor_profile(out, policy.profile());
     out.push_usize(policy.unresolved_principles().len());
     for principle in policy.unresolved_principles() {
@@ -270,7 +283,7 @@ fn put_policy(out: &mut Encoder, policy: &Policy) {
     });
 }
 
-fn take_policy(input: &mut Decoder<'_>) -> rusqlite::Result<Policy> {
+pub(crate) fn take_policy(input: &mut Decoder<'_>) -> rusqlite::Result<Policy> {
     let mut policy = Policy::new(take_investor_profile(input)?);
     let unresolved_count = input.next_usize()?;
     for _ in 0..unresolved_count {
@@ -363,7 +376,7 @@ fn take_sector_assignment(input: &mut Decoder<'_>) -> rusqlite::Result<Historica
     })
 }
 
-fn put_classifications(out: &mut Encoder, value: &HistoricalClassifications) {
+pub(crate) fn put_classifications(out: &mut Encoder, value: &HistoricalClassifications) {
     out.push_usize(value.sectors.len());
     for entry in &value.sectors {
         put_sector_assignment(out, entry);
@@ -373,10 +386,30 @@ fn put_classifications(out: &mut Encoder, value: &HistoricalClassifications) {
         put_market(out, &entry.market);
         out.push(entry.symbol.as_str());
         put_excluded_security_type(out, entry.security_type);
+        match entry.common_share {
+            Some(CommonShare::Common) => out.push("common_share"),
+            Some(CommonShare::Other) => out.push("non_common_share"),
+            None => {}
+        }
     }
 }
 
-fn take_classifications(input: &mut Decoder<'_>) -> rusqlite::Result<HistoricalClassifications> {
+fn take_optional_common_share(input: &mut Decoder<'_>) -> rusqlite::Result<Option<CommonShare>> {
+    if input.is_finished() {
+        return Ok(None);
+    }
+    if input.take_tag("common_share")? {
+        return Ok(Some(CommonShare::Common));
+    }
+    if input.take_tag("non_common_share")? {
+        return Ok(Some(CommonShare::Other));
+    }
+    Ok(None)
+}
+
+pub(crate) fn take_classifications(
+    input: &mut Decoder<'_>,
+) -> rusqlite::Result<HistoricalClassifications> {
     let sector_count = input.next_usize()?;
     let mut sectors = Vec::with_capacity(sector_count);
     for _ in 0..sector_count {
@@ -385,10 +418,15 @@ fn take_classifications(input: &mut Decoder<'_>) -> rusqlite::Result<HistoricalC
     let security_count = input.next_usize()?;
     let mut security = Vec::with_capacity(security_count);
     for _ in 0..security_count {
+        let market = take_market(input)?;
+        let symbol = Symbol::try_new(input.next()?).map_err(invalid)?;
+        let security_type = take_excluded_security_type(input)?;
+        let common_share = take_optional_common_share(input)?;
         security.push(HistoricalSecurityType {
-            market: take_market(input)?,
-            symbol: Symbol::try_new(input.next()?).map_err(invalid)?,
-            security_type: take_excluded_security_type(input)?,
+            market,
+            symbol,
+            security_type,
+            common_share,
         });
     }
     Ok(HistoricalClassifications { sectors, security })

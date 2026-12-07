@@ -1,93 +1,52 @@
-use std::future::Future;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, RwLock};
 
 use application::{
-    CheckOrderRateLimit, Clock, OrderRateLimitWriter, OrderRateRepository, RiskChangeConfirmation,
-    SystemPortError, WriteCompleted,
+    EventBusBuilder, EventSubscriber, RiskChangeConfirmation, SettingsRepository, SubscriberFailure,
 };
 use domain::{
-    HourlyOrderLimit, Nanosecond, OffsetSeconds, OrderCount, OrderRateDecision, Timestamp,
-    UnixSeconds,
+    DomainEvent, DomainEventKind, HourlyOrderLimit, InvestorProfile, NumericInput, OrderCount,
+    ProfileWeight, Ratio, WeightCaps,
 };
 use testkit_ports::memory::MemoryReply;
 
 use super::{
     UiCardExpiry, UiExcludableType, UiInstrumentCap, UiOrderCountLimit, UiOrderSettingsDraft,
     UiProfileDraft, UiProfileHorizon, UiProfileRiskAppetite, UiRiskRejection, UiRiskSaveKind,
-    UiSectorCap, UiSwitch, load_risk_view, load_risk_view_with_rates, save_order,
-    save_order_with_rates, save_profile,
+    UiSectorCap, UiSwitch, load_risk_view, save_order, save_profile,
 };
 use crate::ipc::settings::load_settings_view;
 use crate::ipc::state::ScreenState;
 use crate::ports::Ports;
 use crate::tests::support::TestPorts;
 
-struct FixedClock(Timestamp);
+struct EventCollector(Arc<RwLock<Vec<DomainEvent>>>);
 
-impl Clock for FixedClock {
-    fn now(&self) -> Timestamp {
+impl EventSubscriber for EventCollector {
+    fn on_event(&self, event: &DomainEvent) -> Result<(), SubscriberFailure> {
         self.0
+            .write()
+            .map_err(|_error| SubscriberFailure::Unavailable)?
+            .push(event.clone());
+        Ok(())
     }
 }
 
-#[derive(Default)]
-struct MemoryRateStore {
-    limit: AtomicU32,
-}
-
-impl MemoryRateStore {
-    fn stored(&self) -> Option<HourlyOrderLimit> {
-        let raw = self.limit.load(Ordering::Relaxed);
-        if raw == 0 {
-            None
-        } else {
-            HourlyOrderLimit::try_new(OrderCount::new(raw)).ok()
-        }
-    }
-}
-
-impl OrderRateRepository for MemoryRateStore {
-    fn hourly_limit(
-        &self,
-    ) -> impl Future<Output = Result<Option<HourlyOrderLimit>, SystemPortError>> + Send {
-        std::future::ready(Ok(self.stored()))
-    }
-
-    fn recent_submission_times(
-        &self,
-        _since: Timestamp,
-    ) -> impl Future<Output = Result<Vec<Timestamp>, SystemPortError>> + Send {
-        std::future::ready(Ok(Vec::new()))
-    }
-}
-
-impl OrderRateLimitWriter for MemoryRateStore {
-    fn store_hourly_limit(
-        &self,
-        limit: HourlyOrderLimit,
-    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
-        self.limit.store(*limit.limit().as_u32(), Ordering::Relaxed);
-        std::future::ready(Ok(WriteCompleted))
-    }
-}
-
-fn at(seconds: i64) -> Timestamp {
-    Timestamp::from_parts(
-        UnixSeconds::new(seconds),
-        Nanosecond::new(0),
-        OffsetSeconds::new(0),
-    )
-    .expect("시각")
-}
-
-fn ports_with(confirmations: Vec<RiskChangeConfirmation>) -> Ports<TestPorts> {
+fn ports_with(
+    confirmations: Vec<RiskChangeConfirmation>,
+) -> (Ports<TestPorts>, Arc<RwLock<Vec<DomainEvent>>>) {
     let base = crate::tests::support::ports();
+    let collected = Arc::new(RwLock::new(Vec::new()));
+    let mut bus_builder = EventBusBuilder::default();
+    bus_builder.subscribe(
+        std::collections::BTreeSet::from([DomainEventKind::SettingsChanged]),
+        EventCollector(Arc::clone(&collected)),
+    );
     let ports = Ports {
         presence: Arc::new(testkit_ports::ScriptedPresence::new([], confirmations)),
+        events: Arc::new(bus_builder.build()),
         ..base
     };
-    for _ in 0_u8..16_u8 {
+    for _ in 0_u8..24_u8 {
         ports
             .secrets
             .script_load()
@@ -106,26 +65,44 @@ fn ports_with(confirmations: Vec<RiskChangeConfirmation>) -> Ports<TestPorts> {
             .script_store_risk_settings()
             .push(MemoryReply::Memory);
     }
-    ports
+    (ports, collected)
 }
 
-fn profile_draft(excluded_types: Vec<UiExcludableType>) -> UiProfileDraft {
+fn profile_draft(
+    instrument_cap: UiInstrumentCap,
+    excluded_types: Vec<UiExcludableType>,
+) -> UiProfileDraft {
     UiProfileDraft {
         horizon: UiProfileHorizon::WeeksToMonths,
         risk_appetite: UiProfileRiskAppetite::Neutral,
-        instrument_cap: UiInstrumentCap::Twenty,
+        instrument_cap,
         sector_cap: UiSectorCap::Forty,
         excluded_types,
     }
 }
 
+fn order_draft(
+    card_expiry: UiCardExpiry,
+    order_count_limit: UiOrderCountLimit,
+) -> UiOrderSettingsDraft {
+    UiOrderSettingsDraft {
+        market_orders: UiSwitch::Off,
+        hours_horizon: UiSwitch::Off,
+        card_expiry,
+        order_count_limit,
+    }
+}
+
 #[test]
-fn preferred_exclusion_saves_reads_back_and_counts_in_settings_view() {
-    let ports = ports_with(Vec::new());
+fn preferred_exclusion_saves_reads_back_and_counts_as_two_groups_in_settings_view() {
+    let (ports, _) = ports_with(Vec::new());
     let state = ScreenState::from_ports(&ports);
     let outcome = tauri::async_runtime::block_on(save_profile(
         &state,
-        &profile_draft(vec![UiExcludableType::Etf, UiExcludableType::Preferred]),
+        &profile_draft(
+            UiInstrumentCap::Twenty,
+            vec![UiExcludableType::Etf, UiExcludableType::Preferred],
+        ),
     ))
     .expect("저장");
     assert_eq!(outcome.kind, UiRiskSaveKind::Saved);
@@ -138,21 +115,46 @@ fn preferred_exclusion_saves_reads_back_and_counts_in_settings_view() {
     );
 
     let summary = tauri::async_runtime::block_on(load_settings_view(&state)).expect("요약");
-    assert_eq!(summary.excluded_security_type_count, 3);
+    assert_eq!(summary.excluded_security_type_count, 2);
+}
+
+#[test]
+fn warning_ratio_clamps_to_lower_instrument_cap() {
+    let (ports, _) = ports_with(Vec::new());
+    let cap_20 = ProfileWeight::try_new(
+        Ratio::parse(&NumericInput::try_new("0.20").expect("입력")).expect("비율"),
+    )
+    .expect("상한");
+    let warn_15 = ProfileWeight::try_new(
+        Ratio::parse(&NumericInput::try_new("0.15").expect("입력")).expect("비율"),
+    )
+    .expect("주의");
+    let sector_40 = ProfileWeight::try_new(
+        Ratio::parse(&NumericInput::try_new("0.40").expect("입력")).expect("비율"),
+    )
+    .expect("섹터");
+    let seeded = InvestorProfile::default()
+        .with_weight_caps(WeightCaps::try_new(cap_20, warn_15, sector_40).expect("한도"));
+    tauri::async_runtime::block_on(ports.settings.store_profile(&seeded)).expect("시드");
+    let state = ScreenState::from_ports(&ports);
+    let outcome = tauri::async_runtime::block_on(save_profile(
+        &state,
+        &profile_draft(UiInstrumentCap::Ten, Vec::new()),
+    ))
+    .expect("저장");
+    assert_eq!(outcome.kind, UiRiskSaveKind::Saved);
+    let summary = tauri::async_runtime::block_on(load_settings_view(&state)).expect("요약");
+    assert_eq!(summary.instrument_cap_percent, "10");
+    assert_eq!(summary.instrument_warning_percent, "10");
 }
 
 #[test]
 fn five_minute_card_expiry_saves_and_updates_settings_view_while_fifteen_is_rejected() {
-    let ports = ports_with(Vec::new());
+    let (ports, _) = ports_with(Vec::new());
     let state = ScreenState::from_ports(&ports);
     let saved = tauri::async_runtime::block_on(save_order(
         &state,
-        &UiOrderSettingsDraft {
-            market_orders: UiSwitch::Off,
-            hours_horizon: UiSwitch::Off,
-            card_expiry: UiCardExpiry::Five,
-            order_count_limit: UiOrderCountLimit::Off,
-        },
+        &order_draft(UiCardExpiry::Five, UiOrderCountLimit::Off),
     ))
     .expect("5분 저장");
     assert_eq!(saved.kind, UiRiskSaveKind::Saved);
@@ -165,12 +167,7 @@ fn five_minute_card_expiry_saves_and_updates_settings_view_while_fifteen_is_reje
 
     let rejected = tauri::async_runtime::block_on(save_order(
         &state,
-        &UiOrderSettingsDraft {
-            market_orders: UiSwitch::Off,
-            hours_horizon: UiSwitch::Off,
-            card_expiry: UiCardExpiry::Fifteen,
-            order_count_limit: UiOrderCountLimit::Off,
-        },
+        &order_draft(UiCardExpiry::Fifteen, UiOrderCountLimit::Off),
     ))
     .expect("15분 거부");
     assert_eq!(rejected.kind, UiRiskSaveKind::Rejected);
@@ -178,58 +175,67 @@ fn five_minute_card_expiry_saves_and_updates_settings_view_while_fifteen_is_reje
 }
 
 #[test]
-fn denied_order_settings_confirmation_writes_nothing_to_hourly_limit() {
-    let ports = ports_with(vec![RiskChangeConfirmation::Denied]);
+fn order_count_limit_round_trips_canonically_and_requires_confirmation_on_relax() {
+    let (ports, events) = ports_with(vec![
+        RiskChangeConfirmation::Denied,
+        RiskChangeConfirmation::Confirmed,
+    ]);
     let state = ScreenState::from_ports(&ports);
-    let rates = MemoryRateStore::default();
-    let denied = tauri::async_runtime::block_on(save_order_with_rates(
+    let initial = tauri::async_runtime::block_on(load_risk_view(&state)).expect("초기 조회");
+    assert_eq!(initial.order.order_count_limit, UiOrderCountLimit::Off);
+
+    let tighter = tauri::async_runtime::block_on(save_order(
         &state,
-        Some(&rates),
-        &UiOrderSettingsDraft {
-            market_orders: UiSwitch::On,
-            hours_horizon: UiSwitch::Off,
-            card_expiry: UiCardExpiry::Five,
-            order_count_limit: UiOrderCountLimit::Three,
-        },
+        &order_draft(UiCardExpiry::Ten, UiOrderCountLimit::Three),
     ))
-    .expect("거부 응답");
-    assert_eq!(denied.kind, UiRiskSaveKind::Declined);
-    assert_eq!(rates.stored(), None);
-}
-
-#[test]
-fn order_count_limit_persists_and_enforces_rate_check() {
-    let ports = ports_with(Vec::new());
-    let state = ScreenState::from_ports(&ports);
-    let rates = MemoryRateStore::default();
-    let saved = tauri::async_runtime::block_on(save_order_with_rates(
-        &state,
-        Some(&rates),
-        &UiOrderSettingsDraft {
-            market_orders: UiSwitch::Off,
-            hours_horizon: UiSwitch::Off,
-            card_expiry: UiCardExpiry::Five,
-            order_count_limit: UiOrderCountLimit::Three,
-        },
-    ))
-    .expect("저장 응답");
-    assert_eq!(saved.kind, UiRiskSaveKind::Saved);
-
-    let view = tauri::async_runtime::block_on(load_risk_view_with_rates(&state, Some(&rates)))
-        .expect("조회");
-    assert_eq!(view.order.card_expiry, UiCardExpiry::Five);
-    assert_eq!(view.order.order_count_limit, UiOrderCountLimit::Three);
-
-    let expected_limit = HourlyOrderLimit::try_new(OrderCount::new(3)).expect("3건");
-    assert_eq!(rates.stored(), Some(expected_limit));
-    let clock = FixedClock(at(1_760_000_000));
-    let decision =
-        tauri::async_runtime::block_on(CheckOrderRateLimit::new(&rates, &clock).evaluate())
-            .expect("속도 평가");
+    .expect("3건 축소");
+    assert_eq!(tighter.kind, UiRiskSaveKind::Saved);
     assert_eq!(
-        decision,
-        OrderRateDecision::Allowed {
-            remaining: OrderCount::new(3),
-        }
+        tauri::async_runtime::block_on(load_risk_view(&state))
+            .expect("재조회")
+            .order
+            .order_count_limit,
+        UiOrderCountLimit::Three
     );
+    let same = tauri::async_runtime::block_on(save_order(
+        &state,
+        &order_draft(UiCardExpiry::Ten, UiOrderCountLimit::Three),
+    ))
+    .expect("동일 저장");
+    assert_eq!(same.kind, UiRiskSaveKind::Unchanged);
+
+    let denied = tauri::async_runtime::block_on(save_order(
+        &state,
+        &order_draft(UiCardExpiry::Ten, UiOrderCountLimit::Off),
+    ))
+    .expect("완화 거부");
+    assert_eq!(denied.kind, UiRiskSaveKind::Declined);
+    assert_eq!(
+        tauri::async_runtime::block_on(ports.settings.risk_settings())
+            .expect("위험 조회")
+            .expect("유지")
+            .hourly_order_limit(),
+        HourlyOrderLimit::try_new(OrderCount::new(3)).expect("3건")
+    );
+
+    let relaxed = tauri::async_runtime::block_on(save_order(
+        &state,
+        &order_draft(UiCardExpiry::Ten, UiOrderCountLimit::Off),
+    ))
+    .expect("완화 승인");
+    assert_eq!(relaxed.kind, UiRiskSaveKind::Saved);
+    assert_eq!(
+        tauri::async_runtime::block_on(load_risk_view(&state))
+            .expect("기본 복귀 조회")
+            .order
+            .order_count_limit,
+        UiOrderCountLimit::Off
+    );
+    let alias = tauri::async_runtime::block_on(save_order(
+        &state,
+        &order_draft(UiCardExpiry::Ten, UiOrderCountLimit::Ten),
+    ))
+    .expect("10건 별칭");
+    assert_eq!(alias.kind, UiRiskSaveKind::Unchanged);
+    assert_eq!(events.read().expect("이벤트").len(), 2_usize);
 }

@@ -934,3 +934,5 @@ pub use rule_signal_scorecard::{
 };
 mod unrealized_pnl;
 pub use unrealized_pnl::{UnrealizedGap, UnrealizedPnl, UnrealizedSummary, unrealized_summary};
+#[cfg(test)]
+mod non_common_tests;
