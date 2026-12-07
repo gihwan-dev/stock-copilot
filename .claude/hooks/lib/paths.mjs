@@ -12,6 +12,7 @@ import {
   patternMatches,
   patternMatchesIgnoringCase,
 } from "./allowlist.mjs";
+import { worktreesFor } from "./project.mjs";
 import { ROLE } from "./roles.mjs";
 
 export const PATH_PROBLEM = Object.freeze({
@@ -91,10 +92,12 @@ export const shapeProblem = (path) => {
 };
 
 const rootOf = (path, worktrees) =>
-  worktrees
-    .filter((candidate) => path.startsWith(`${candidate}/`))
-    .sort((left, right) => right.length - left.length)
-    .at(0);
+  Array.isArray(worktrees)
+    ? worktrees
+        .filter((candidate) => path.startsWith(`${candidate}/`))
+        .sort((left, right) => right.length - left.length)
+        .at(0)
+    : worktrees.rootOf(path);
 
 export const locate = (path, worktrees) => {
   const shape = shapeProblem(path);
@@ -294,7 +297,7 @@ export const writeFindings = (path, role, project, mode) => {
       ),
     ];
   }
-  const located = locate(path, project.worktrees);
+  const located = locate(path, worktreesFor(project));
   if (located.root === undefined) {
     if (located.problem !== PATH_PROBLEM.outside) {
       return [finding("unsafe-path", `${located.problem}: ${path}`)];

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { owningWorktree } from "../../.claude/hooks/lib/project.mjs";
 import { stateDirectory, writeRecord } from "../../.claude/hooks/lib/state.mjs";
 import { sessionProject } from "../codex-hooks/session.mjs";
 import {
@@ -57,10 +58,7 @@ export const toolSession = (input, cwd = process.cwd()) => {
   const session = sessionProject(cwd);
   const wanted = realDirectory(input?.cwd);
   if (wanted === undefined) return session;
-  const owner = session.project.worktrees
-    .filter((root) => wanted === root || wanted.startsWith(`${root}/`))
-    .sort((left, right) => right.length - left.length)
-    .at(0);
+  const owner = owningWorktree(session.project, wanted);
   if (owner === undefined) {
     const workspaces = workspaceDirectories(input);
     return workspaces.includes(wanted) && workspaces.includes(session.root)
