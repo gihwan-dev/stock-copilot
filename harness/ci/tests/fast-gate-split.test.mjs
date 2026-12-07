@@ -436,7 +436,7 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
   const storeSlow = realManifest.nextest.filter(
     (entry) => entry.binary === "store-sqlite",
   );
-  assert.equal(storeSlow.length, 2);
+  assert.equal(storeSlow.length, 11);
   const macosUnrelated = nextestArguments(
     realManifest,
     { kind: "gate", changed: ["docs/design.md"] },
