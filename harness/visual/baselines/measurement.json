@@ -726,16 +726,16 @@
     {
       "component": "ConversationTree",
       "theme": "light",
-      "bytes": 10986,
-      "first": "4ae2cb964b523bfcc6f8ebba772883f71da08de7b81d94cfffc3f18dd31acf7d",
-      "second": "4ae2cb964b523bfcc6f8ebba772883f71da08de7b81d94cfffc3f18dd31acf7d"
+      "bytes": 9321,
+      "first": "c7f301960d8e8bb8c84655399fae71acd931435fa0dfb1726d65550f3e9e6555",
+      "second": "c7f301960d8e8bb8c84655399fae71acd931435fa0dfb1726d65550f3e9e6555"
     },
     {
       "component": "ConversationTree",
       "theme": "dark",
-      "bytes": 11053,
-      "first": "78f69a06d4964ac203da759adcde66b34883761e16adbd51d924aa92ca3125fd",
-      "second": "78f69a06d4964ac203da759adcde66b34883761e16adbd51d924aa92ca3125fd"
+      "bytes": 9394,
+      "first": "93e1a401e8b04cf7b6123a0f425d1a06cf3e441d70ff876e9ac518d5d25a03a4",
+      "second": "93e1a401e8b04cf7b6123a0f425d1a06cf3e441d70ff876e9ac518d5d25a03a4"
     }
   ]
 }
