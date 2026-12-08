@@ -75,6 +75,11 @@ test("CI는 같은 브랜치의 구형 실행을 취소해 러너 적체를 막�
     "cancel-in-progress": false,
   };
   assert.deepEqual(workflow.concurrency, ciConcurrency);
+  assert.equal(workflow.concurrency["cancel-in-progress"], true);
+  assert.equal(
+    workflow.concurrency.group,
+    "${{ github.workflow }}-${{ github.ref }}",
+  );
   assert.equal(signatures.concurrency, undefined);
   assert.deepEqual(workflow.jobs.macos.concurrency, singleSlot);
   assert.deepEqual(workflow.jobs["diff-mutants-macos"].concurrency, singleSlot);

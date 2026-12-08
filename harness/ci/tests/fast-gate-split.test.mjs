@@ -64,6 +64,8 @@ import {
   readMacosRustAppTests,
   readManifest,
   readScreenAuditTests,
+  readScreenAuditWeights,
+  shardFiles,
 } from "../slow-tests.mjs";
 import {
   APP_LINUX_JOBS,
@@ -1440,6 +1442,65 @@ test("앱·훅 테스트는 macOS·화면 감사·플랫폼 중립으로 겹치�
   const macosListed = readMacosAppTests(repoRoot);
   const macosRustListed = readMacosRustAppTests(repoRoot);
   const screenListed = readScreenAuditTests(repoRoot);
+  const screenWeights = readScreenAuditWeights(repoRoot);
+  assert.deepEqual(Object.keys(screenWeights).sort(), screenListed);
+  for (const file of screenListed) {
+    assert.ok(
+      Number.isInteger(screenWeights[file]) && screenWeights[file] > 0,
+      file,
+    );
+  }
+  const screenShard1 = shardFiles(screenListed, "1/2", screenWeights);
+  const screenShard2 = shardFiles(screenListed, "2/2", screenWeights);
+  assert.deepEqual([...screenShard1, ...screenShard2].sort(), screenListed);
+  assert.deepEqual(
+    screenShard1.filter((file) => screenShard2.includes(file)),
+    [],
+  );
+  assert.deepEqual(
+    shardFiles(screenListed, "1/2", screenWeights),
+    screenShard1,
+  );
+  assert.deepEqual(
+    shardFiles(screenListed, "2/2", screenWeights),
+    screenShard2,
+  );
+  const shardOf = (file) => (screenShard1.includes(file) ? 1 : 2);
+  assert.notEqual(
+    shardOf("apps/desktop/tests/screen-window-fill.test.mjs"),
+    shardOf("apps/desktop/tests/chat-panel-overlap.test.mjs"),
+  );
+  assert.notEqual(
+    shardOf("apps/desktop/tests/dock-float-insert.test.mjs"),
+    shardOf("apps/desktop/tests/chat-panel-overlap.test.mjs"),
+  );
+  const screenWeightSum = (list) =>
+    list.reduce((total, file) => total + screenWeights[file], 0);
+  assert.ok(
+    Math.abs(screenWeightSum(screenShard1) - screenWeightSum(screenShard2)) <=
+      20,
+  );
+  const weightedArgs = nodeArguments(
+    { groups: {}, node: [], nextest: [] },
+    { kind: "gate", changed: [] },
+    "apps/desktop/tests/*.test.mjs",
+    "1/2",
+    screenListed,
+    screenWeights,
+  ).args;
+  assert.deepEqual(weightedArgs, ["--test", ...screenShard1]);
+  assert.equal(
+    weightedArgs.some((arg) => arg.startsWith("--test-shard=")),
+    false,
+  );
+  const withUnlisted = [...screenListed, "apps/desktop/tests/extra.test.mjs"];
+  assert.deepEqual(
+    [
+      ...shardFiles(withUnlisted, "1/2", screenWeights),
+      ...shardFiles(withUnlisted, "2/2", screenWeights),
+    ].sort(),
+    [...withUnlisted].sort(),
+  );
   const all = readdirSync(join(repoRoot, "apps/desktop/tests"))
     .filter((name) => name.endsWith(".test.mjs"))
     .map((name) => `apps/desktop/tests/${name}`)

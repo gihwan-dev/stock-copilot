@@ -26,6 +26,7 @@ import {
   ownerKeysUrl,
 } from "../signatures/owner-keys.mjs";
 import {
+  fetchCargo,
   installActionSpec,
   lefthookAsset,
   prefetchDependencies,
@@ -245,6 +246,36 @@ test("tool versions are pinned exactly and match the harness pins and this machi
       `${program} ${args.join(" ")}: ${finished.stdout.trim()}`,
     );
   });
+});
+
+test("fetch-cargo tries offline verification first and falls back to network fetch only on miss", () => {
+  const warmCalls = [];
+  assert.equal(
+    fetchCargo("/tmp/warm", (command, args) => {
+      warmCalls.push([command, args]);
+      return 0;
+    }),
+    0,
+  );
+  assert.deepEqual(warmCalls, [["cargo", ["fetch", "--locked", "--offline"]]]);
+  const coldCalls = [];
+  assert.equal(
+    fetchCargo("/tmp/cold", (command, args) => {
+      coldCalls.push([command, args]);
+      return args.includes("--offline") ? 101 : 0;
+    }),
+    0,
+  );
+  assert.deepEqual(coldCalls, [
+    ["cargo", ["fetch", "--locked", "--offline"]],
+    ["cargo", ["fetch", "--locked"]],
+  ]);
+  assert.equal(
+    fetchCargo("/tmp/fail", (_command, args) =>
+      args.includes("--offline") ? 101 : 1,
+    ),
+    1,
+  );
 });
 
 test("the prefetch list comes from the crates the Rust lint examples use offline", () => {

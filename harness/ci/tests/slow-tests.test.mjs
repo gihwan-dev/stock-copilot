@@ -585,27 +585,34 @@ test("a helper module imported by a slow test selects that test although no list
     "crates/adapters/sources/src/lib.rs",
     "crates/mcp-server/src/lib.rs",
     "crates/adapters/platform-macos/src/lib.rs",
-    "crates/adapters/store-sqlite/src/weekly_review.rs",
-    "crates/adapters/store-sqlite/src/briefing.rs",
-    "crates/adapters/store-sqlite/src/chat.rs",
-    "crates/testkit-ports/src/chat_fakes.rs",
   ])
     assert.deepEqual(
       chosenNames(manifest, "nextest", [unrelated]),
       [],
       unrelated,
     );
+  for (const siblingStorePath of [
+    "crates/adapters/store-sqlite/src/weekly_review.rs",
+    "crates/adapters/store-sqlite/src/briefing.rs",
+    "crates/adapters/store-sqlite/src/chat.rs",
+    "crates/adapters/store-sqlite/src/estimates.rs",
+    "crates/testkit-ports/src/chat_fakes.rs",
+  ]) {
+    assert.deepEqual(
+      chosenNames(manifest, "nextest", [siblingStorePath]),
+      storeBoundarySlow,
+      siblingStorePath,
+    );
+  }
   for (const unrelatedSibling of [
     "crates/domain/src/weekly_review.rs",
     "crates/application/src/weekly_review.rs",
   ]) {
-    const selected = chosenNames(manifest, "nextest", [unrelatedSibling]);
-    for (const name of allStoreSlow)
-      assert.equal(
-        selected.includes(name),
-        false,
-        `${unrelatedSibling} -> ${name}`,
-      );
+    assert.deepEqual(
+      chosenNames(manifest, "nextest", [unrelatedSibling]),
+      [...storeBoundarySlow, ...linuxCompileBoundarySlow],
+      unrelatedSibling,
+    );
   }
   for (const sharedPath of [
     "crates/domain/src/lib.rs",
@@ -626,14 +633,14 @@ test("a helper module imported by a slow test selects that test although no list
     "crates/adapters/store-sqlite/src/shared.rs",
     "crates/adapters/store-sqlite/src/worker.rs",
     "crates/adapters/store-sqlite/src/migration.rs",
+    "crates/adapters/store-sqlite/src/fts_schema.rs",
+    "crates/adapters/store-sqlite/src/sql/estimates.rs",
+    "crates/adapters/store-sqlite/src/sql/instrument_mapping.rs",
     "crates/adapters/store-sqlite/migrations/0009_instrument_mapping_history.sql",
   ]) {
     assert.deepEqual(
       chosenNames(manifest, "nextest", [storeCorePath]),
-      [
-        "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
-        ...storeMappingSlow,
-      ],
+      allStoreSlow,
       storeCorePath,
     );
   }
@@ -666,19 +673,23 @@ test("a helper module imported by a slow test selects that test although no list
     chosenNames(manifest, "nextest", [
       "crates/domain/src/instrument_mapping.rs",
     ]),
-    [...storeMappingSlow, ...linuxCompileBoundarySlow],
+    [...allStoreSlow, ...linuxCompileBoundarySlow],
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
       "crates/domain/src/instrument_mapping_change/history_cases.rs",
     ]),
-    [...storeMappingSlow, ...linuxCompileBoundarySlow],
+    [
+      "arch_check::structural::tests::real_workspace_passes_structural_check",
+      ...allStoreSlow,
+      ...linuxCompileBoundarySlow,
+    ],
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
       "crates/application/src/instrument_mapping.rs",
     ]),
-    [...storeMappingSlow, ...linuxCompileBoundarySlow],
+    [...allStoreSlow, ...linuxCompileBoundarySlow],
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", ["crates/testkit/src/lib.rs"]),
@@ -712,44 +723,50 @@ test("a helper module imported by a slow test selects that test although no list
     chosenNames(manifest, "nextest", [
       "crates/testkit-ports/src/contracts/instrument_mapping.rs",
     ]),
-    storeMappingWithPorts,
+    [...storeBoundarySlow, ...storeMappingWithPorts],
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
       "crates/testkit-ports/src/contracts/instrument_mapping_correction.rs",
     ]),
     [
+      ...storeBoundarySlow,
       "instrument_mapping_correction_tests::domain_memory_and_sqlite_match_across_state_machine_differential_sequences",
       "instrument_mapping_correction_tests::sqlite_store_passes_all_seven_two_connection_correction_races_and_reopen",
     ],
   );
+  for (const memoryPath of [
+    "crates/testkit-ports/src/memory.rs",
+    "crates/testkit-ports/src/memory/estimates.rs",
+    "crates/testkit-ports/src/memory/signal_repository.rs",
+  ]) {
+    assert.deepEqual(
+      chosenNames(manifest, "nextest", [memoryPath]),
+      [
+        ...storeBoundarySlow,
+        "instrument_mapping_correction_tests::domain_memory_and_sqlite_match_across_state_machine_differential_sequences",
+        "instrument_mapping_correction_tests::sqlite_store_passes_all_seven_two_connection_correction_races_and_reopen",
+      ],
+      memoryPath,
+    );
+  }
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
       "crates/adapters/store-sqlite/src/signals.rs",
     ]),
-    [
-      "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
-    ],
+    storeBoundarySlow,
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
       "crates/adapters/store-sqlite/src/signals/draft_ops.rs",
     ]),
-    [
-      "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
-    ],
+    storeBoundarySlow,
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
       "crates/adapters/store-sqlite/src/instrument_mapping.rs",
     ]),
-    storeMappingSlow,
-  );
-  assert.deepEqual(
-    chosenNames(manifest, "nextest", [
-      "crates/adapters/store-sqlite/src/sql/instrument_mapping.rs",
-    ]),
-    storeMappingSlow,
+    allStoreSlow,
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
@@ -757,6 +774,34 @@ test("a helper module imported by a slow test selects that test although no list
     ]),
     storeBoundarySlow,
   );
+  assert.ok(
+    chosenNames(manifest, "nextest", [
+      "harness/arch-check/rules.toml",
+    ]).includes(
+      "arch_check::structural::tests::real_workspace_passes_structural_check",
+    ),
+  );
+  assert.ok(
+    chosenNames(manifest, "nextest", [
+      "harness/ci/linux/exclusions.json",
+    ]).includes(
+      "arch_check::structural::tests::real_workspace_passes_structural_check",
+    ),
+  );
+  assert.ok(
+    chosenNames(manifest, "nextest", [
+      "crates/xtask/src/arch_check/structural.rs",
+    ]).includes(
+      "arch_check::structural::tests::real_workspace_passes_structural_check",
+    ),
+  );
+  assert.deepEqual(chosenNames(manifest, "nextest", [".gitignore"]), [
+    "git_hooks::tests::commit_guard_ignores_build_outputs_listed_in_the_real_gitignore",
+  ]);
+  assert.deepEqual(chosenNames(manifest, "nextest", ["lefthook.yml"]), [
+    "git_hooks::tests::commit_guard_ignores_build_outputs_listed_in_the_real_gitignore",
+    "git_hooks::tests::commit_guard_refuses_content_that_lives_only_in_the_index",
+  ]);
   assert.equal(
     chosenNames(manifest, "nextest", ["crates/xtask/src/main.rs"]).some(
       (name) =>
