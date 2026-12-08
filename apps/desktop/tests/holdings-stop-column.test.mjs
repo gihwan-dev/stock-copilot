@@ -219,6 +219,9 @@ test("대시보드 위젯 안 보유 표는 중첩 세로 스크롤 없이 가�
     const view = w.showInWidget(w.ready());
     const card = view.container.querySelector("[data-widget-card]");
     assert.ok(card);
+    const surface = card.querySelector("[data-widget-table]");
+    assert.ok(surface);
+    assert.equal(surface.classList.contains("scroll-flex"), false);
     const viewports = [...card.querySelectorAll("[data-scroll-viewport]")];
     assert.equal(viewports.length, 1);
     assert.equal(viewports[0].classList.contains("scroll-viewport-x"), true);

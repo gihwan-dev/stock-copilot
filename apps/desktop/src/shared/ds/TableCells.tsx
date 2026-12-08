@@ -20,7 +20,7 @@ const surfaceClasses = {
   standalone:
     "bg-surface border-hairline border-solid border-line rounded-lg max-w-full scroll-flex",
   embedded: "bg-surface max-w-full scroll-flex",
-  widget: "flex flex-col flex-1 bg-surface w-full max-w-full scroll-flex",
+  widget: "flex flex-col flex-1 bg-surface w-full max-w-full",
 } as const;
 export const TableSurface = (props: {
   readonly mode: "embedded" | "standalone" | "widget";
