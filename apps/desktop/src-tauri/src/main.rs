@@ -8821,3 +8821,219 @@ mod scheduled_research_wiring_tests {
         });
     }
 }
+
+#[cfg(test)]
+mod preferred_share_composition_tests {
+    use super::AliasTitleLinker;
+    use application::{
+        AliasName, CollectedEntry, CollectedTimes, InformationKey, InformationLinks,
+        NewsDataSettings, NewsDataSettingsRepository, PublicationTime, SystemPortError,
+        TrackedInstrument, WriteCompleted,
+    };
+    use domain::{
+        CommonShare, Currency, DartReceiptNo, Disclosure, DisplayInstrumentName, InstrumentId,
+        KnownMarket, KoreanMasterDetail, LiquidationTrading, ListingStatus, MasterCode,
+        MasterInstrument, MasterInstrumentRow, MasterSecurityType, Nanosecond, NewsItem,
+        NewsSource, NormalizedUrl, NxtTrading, OffsetSeconds, ReceiptNo, Symbol, Timestamp,
+        TradingSuspension, UnixSeconds, UntrustedText,
+    };
+    use src_tauri::collected_links::LinkingTimes;
+    use src_tauri::holdings_link::InstrumentDirectory;
+    use src_tauri::news_tracking::{match_names, preferred_parent_links};
+    use std::collections::BTreeMap;
+    use std::future::{Future, ready};
+    use std::sync::RwLock;
+
+    const NOW: i64 = 1_795_000_000;
+
+    fn at(seconds: i64) -> Timestamp {
+        Timestamp::from_parts(
+            UnixSeconds::new(seconds),
+            Nanosecond::new(0),
+            OffsetSeconds::new(0),
+        )
+        .expect("시각")
+    }
+
+    fn id(code: &str) -> InstrumentId {
+        InstrumentId::try_new(code).expect("종목")
+    }
+
+    fn kr_master(
+        instrument_id: &str,
+        symbol: &str,
+        name: &str,
+        common_share: CommonShare,
+    ) -> MasterInstrument {
+        MasterInstrument::try_new(MasterInstrumentRow {
+            listing_market: MasterCode::try_new("KOSPI").expect("시장"),
+            symbol: Symbol::try_new(symbol).expect("종목코드"),
+            instrument_id: id(instrument_id),
+            name: DisplayInstrumentName::try_new(name).expect("이름"),
+            security_type: MasterSecurityType::from_code(
+                MasterCode::try_new("STOCK").expect("유형"),
+            ),
+            currency: Currency::Krw,
+            listing_status: ListingStatus::Active,
+            common_share,
+            korean_detail: Some(KoreanMasterDetail {
+                liquidation: LiquidationTrading::Regular,
+                krx: TradingSuspension::Clear,
+                nxt: NxtTrading::Unsupported,
+            }),
+            observed_at: at(NOW),
+        })
+        .expect("마스터")
+    }
+
+    #[derive(Default)]
+    struct MemoryLinks {
+        links: RwLock<BTreeMap<String, Vec<String>>>,
+    }
+
+    impl MemoryLinks {
+        fn linked(&self, key: &str) -> Vec<String> {
+            self.links
+                .read()
+                .expect("잠금")
+                .get(key)
+                .map_or_else(Vec::new, Clone::clone)
+        }
+    }
+
+    impl CollectedTimes for MemoryLinks {
+        fn record_times(
+            &self,
+            _entry: &CollectedEntry,
+            _published_at: PublicationTime,
+            _collected_at: Timestamp,
+        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+            ready(Ok(WriteCompleted))
+        }
+    }
+
+    impl InformationLinks for MemoryLinks {
+        fn set_instruments(
+            &self,
+            item: &InformationKey,
+            instruments: &[InstrumentId],
+        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+            let key = match item {
+                InformationKey::News(_, url) => url.as_str().to_owned(),
+                InformationKey::Disclosure(disclosure) => match disclosure.receipt_no() {
+                    ReceiptNo::Dart(no) => no.as_str().to_owned(),
+                    ReceiptNo::Kind(no) => no.as_str().to_owned(),
+                    ReceiptNo::SecEdgar(no) => no.as_str().to_owned(),
+                },
+            };
+            let _previous = self.links.write().expect("잠금").insert(
+                key,
+                instruments
+                    .iter()
+                    .map(|instrument| instrument.as_str().to_owned())
+                    .collect(),
+            );
+            ready(Ok(WriteCompleted))
+        }
+    }
+
+    impl NewsDataSettingsRepository for MemoryLinks {
+        fn load(
+            &self,
+        ) -> impl Future<Output = Result<Option<NewsDataSettings>, SystemPortError>> + Send
+        {
+            ready(Ok(None))
+        }
+
+        fn store(
+            &self,
+            _settings: &NewsDataSettings,
+        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+            ready(Ok(WriteCompleted))
+        }
+    }
+
+    fn preferred_fixture() -> (InstrumentDirectory, Vec<TrackedInstrument>) {
+        let directory = InstrumentDirectory::default();
+        directory.replace(&[
+            kr_master("KR7005380001", "005380", "현대차", CommonShare::Common),
+            kr_master("KR7005382007", "005387", "현대차2우B", CommonShare::Other),
+            kr_master("KR7001680005", "001680", "대상", CommonShare::Common),
+            kr_master("KR7001681003", "001685", "대상우", CommonShare::Other),
+        ]);
+        let tracked = vec![
+            TrackedInstrument {
+                symbol: Symbol::try_new("005380").expect("종목코드"),
+                market: KnownMarket::Kr,
+                name: DisplayInstrumentName::try_new("현대차").expect("이름"),
+                aliases: Vec::new(),
+            },
+            TrackedInstrument {
+                symbol: Symbol::try_new("005387").expect("종목코드"),
+                market: KnownMarket::Kr,
+                name: DisplayInstrumentName::try_new("현대차2우B").expect("이름"),
+                aliases: vec![AliasName::try_new("현대차").expect("별칭")],
+            },
+            TrackedInstrument {
+                symbol: Symbol::try_new("001685").expect("종목코드"),
+                market: KnownMarket::Kr,
+                name: DisplayInstrumentName::try_new("대상우").expect("이름"),
+                aliases: vec![AliasName::try_new("대상").expect("별칭")],
+            },
+        ];
+        (directory, tracked)
+    }
+
+    #[test]
+    fn composition_root_links_preferred_and_common_news_and_dart_hints_together() {
+        let (directory, tracked) = preferred_fixture();
+        let searches = sources::with_alias_searches(tracked.clone());
+        let search_names: Vec<&str> = searches.iter().map(|item| item.name.as_str()).collect();
+        assert!(search_names.contains(&"현대차"));
+        assert!(search_names.contains(&"대상"));
+
+        let names = match_names(&tracked, &[], &directory);
+        let parent_links = preferred_parent_links(&tracked, &directory);
+        let store = MemoryLinks::default();
+        let hints = sources::NewsLinkHints::default();
+        let dart_url =
+            NormalizedUrl::try_new("https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20261112000021")
+                .expect("주소");
+        hints.remember(&dart_url, id("005380"));
+        let news_url =
+            NormalizedUrl::try_new("https://www.hankyung.com/article/hmc-1").expect("주소");
+        let news = CollectedEntry::News(NewsItem::new(
+            NewsSource::Hankyung,
+            news_url.clone(),
+            UntrustedText::try_new("현대차, 북미 하이브리드 판매 사상 최대").expect("제목"),
+            None,
+        ));
+        let filing = CollectedEntry::Disclosure(Disclosure::new(
+            ReceiptNo::Dart(DartReceiptNo::try_new("20261112000021").expect("접수")),
+            dart_url,
+            UntrustedText::try_new("현대자동차 - 주요사항보고서").expect("제목"),
+            None,
+        ));
+        let times = LinkingTimes::new(&store, Some(&AliasTitleLinker))
+            .with_names(&names, Some(&hints))
+            .with_parent_links(&parent_links);
+        tauri::async_runtime::block_on(async {
+            let WriteCompleted = times
+                .record_times(&news, PublicationTime::Known(at(NOW - 10)), at(NOW))
+                .await
+                .expect("뉴스");
+            let WriteCompleted = times
+                .record_times(&filing, PublicationTime::NotProvided, at(NOW))
+                .await
+                .expect("공시");
+        });
+        assert_eq!(
+            store.linked(news_url.as_str()),
+            vec![String::from("005380"), String::from("005387")]
+        );
+        assert_eq!(
+            store.linked("20261112000021"),
+            vec![String::from("005380"), String::from("005387")]
+        );
+    }
+}

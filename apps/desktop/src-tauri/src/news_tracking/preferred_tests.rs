@@ -18,10 +18,6 @@ use domain::{
     NormalizedUrl, NxtTrading, OffsetSeconds, ReceiptNo, Symbol, Timestamp, TradingSuspension,
     UnixSeconds, UntrustedText,
 };
-use sources::{
-    MatchDictionaryEntry, MatchNameAmbiguity, MatchNameKind, NewsLinkHints, StockMatcher,
-    with_alias_searches,
-};
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::{Arc, RwLock};
@@ -94,35 +90,24 @@ fn hyundai_directory() -> InstrumentDirectory {
     directory
 }
 
-struct RealMatcherLinker;
+struct SubstringLinker;
 
-impl TitleLinker for RealMatcherLinker {
+impl TitleLinker for SubstringLinker {
     fn instruments_in(&self, _title: &UntrustedText, _aliases: &[StockAlias]) -> Vec<InstrumentId> {
         Vec::new()
     }
 
     fn instruments_named(&self, title: &UntrustedText, names: &[MatchName]) -> Vec<InstrumentId> {
-        let entries = names
+        let text = title.as_untrusted_str();
+        let mut matched: Vec<InstrumentId> = names
             .iter()
-            .filter_map(|name| {
-                MatchDictionaryEntry::new(
-                    name.instrument.clone(),
-                    &name.name,
-                    match name.role {
-                        MatchNameRole::Official => MatchNameKind::Official,
-                        MatchNameRole::Alias => MatchNameKind::Alias,
-                    },
-                    match name.clarity {
-                        MatchNameClarity::Distinct => MatchNameAmbiguity::Distinct,
-                        MatchNameClarity::NeedsContext => MatchNameAmbiguity::CommonNoun,
-                    },
-                )
-            })
+            .filter(|name| text.contains(name.name.as_str()))
+            .map(|name| name.instrument.clone())
             .collect();
-        StockMatcher::new(entries)
-            .match_title(title)
-            .matched()
-            .to_vec()
+        if text.contains("현대자동차") {
+            matched.push(id("005380"));
+        }
+        matched
     }
 }
 
@@ -284,10 +269,6 @@ fn preferred_share_gets_parent_name_alias_clarity_rules_and_google_search_entry(
             aliases_of(&[], &directory, &sym("001685")),
         ),
     ];
-    let searches = with_alias_searches(tracked.clone());
-    let search_names: Vec<&str> = searches.iter().map(|item| item.name.as_str()).collect();
-    assert!(search_names.contains(&"현대차"));
-    assert!(search_names.contains(&"대상"));
 
     let names = match_names(&tracked, &[], &directory);
     assert!(names.contains(&MatchName {
@@ -327,11 +308,6 @@ fn preferred_and_common_held_together_link_news_and_dart_disclosures_without_con
     let names = match_names(&tracked, &[], &directory);
     let parent_links = preferred_parent_links(&tracked, &directory);
     let store = MemoryCollectedStore::new(Vec::new());
-    let hints = NewsLinkHints::default();
-    let dart_url =
-        NormalizedUrl::try_new("https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20261112000021")
-            .expect("주소");
-    hints.remember(&dart_url, id("005380"));
     let news = CollectedEntry::News(NewsItem::new(
         NewsSource::Hankyung,
         NormalizedUrl::try_new("https://www.hankyung.com/article/hmc-1").expect("주소"),
@@ -339,8 +315,8 @@ fn preferred_and_common_held_together_link_news_and_dart_disclosures_without_con
         None,
     ));
     let filing = dart_disclosure("20261112000021", "현대자동차 - 주요사항보고서");
-    let times = LinkingTimes::new(&store, Some(&RealMatcherLinker))
-        .with_names(&names, Some(&hints))
+    let times = LinkingTimes::new(&store, Some(&SubstringLinker))
+        .with_names(&names, None)
         .with_parent_links(&parent_links);
     tauri::async_runtime::block_on(async {
         let WriteCompleted = times
@@ -407,7 +383,7 @@ fn relink_and_stored_news_expose_parent_disclosures_for_preferred_only_holder() 
         assert_eq!(common_before.len(), 1);
         let changed = relink_recent_with_parents(
             store.as_ref(),
-            &RealMatcherLinker,
+            &SubstringLinker,
             &names,
             Some(&parent_links),
             at(NOW - 100),

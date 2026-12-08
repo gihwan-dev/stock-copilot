@@ -14,9 +14,9 @@
 
 ## 결정
 
-### 1. KRX 우선주 → 발행 본주 단일 해석기(`sources::preferred_share`) 도입
+### 1. KRX 우선주 → 발행 본주 단일 해석기(`domain::preferred_share`) 도입
 
-- `crates/adapters/sources/src/preferred_share.rs`에 한국 시장(`KnownMarket::Kr`), 주식 유형(`ExcludedSecurityType::Stock`), 비보통주(`CommonShare::Other`)를 대상으로 발행 본주(`CommonShare::Common`, 비-`Delisted`)를 확정하는 단일 해석기(`resolve_korean_parent_common_share`, `korean_preferred_parent_map`)를 둔다.
+- `crates/domain/src/preferred_share.rs`에 한국 시장(`KnownMarket::Kr`), 주식 유형(`ExcludedSecurityType::Stock`), 비보통주(`CommonShare::Other`)를 대상으로 발행 본주(`CommonShare::Common`, 비-`Delisted`)를 확정하는 순수 도메인 해석기(`IssuerStem`, `preferred_issuer_stems`, `resolve_korean_parent_common_share`, `korean_preferred_parent_map`)를 둔다. 어댑터(`crates/adapters/sources`)와 데스크톱 앱 비-조립 모듈(`apps/desktop/src-tauri/src/holdings_link.rs`)이 모두 `domain`의 순수 함수를 호출하도록 해 `arch-check`의 `adapter-construction` 경계를 지킨다.
 - 우선주 접미사(`우`, `우B`, `우(전환)`, `1우`~`9우`, `2우B`, `4우(전환)`, `(신형)`, `(구형)` 및 앞 공백)를 정규화해 2글자 이상 발행사 어간을 뽑고, 실제 마스터에 등록된 `CommonShare::Common` 종목 가운데 다음 규칙으로 유일하게 확정될 때만 연결한다.
   - 어간 일치 후보 중 KRX 6자리 코드 앞 5자리(`00538x` → `005380`)가 일치하는 보통주가 정확히 1개이면 확정한다.
   - 앞 5자리를 다른 보통주가 이미 점유하고 있거나, 2글자 이하 짧은 어간이 5자리 접두 일치 없이 이름만 같거나, 후보가 2개 이상 모호하면 `None`으로 거절해 오매칭을 막는다.

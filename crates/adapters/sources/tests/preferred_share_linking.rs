@@ -14,14 +14,14 @@ mod tests {
         InstrumentId, KoreanMasterDetail, LiquidationTrading, ListingStatus, MasterCode,
         MasterInstrument, MasterInstrumentFacts, MasterInstrumentRow, MasterSecurityType,
         MonthNumber, Nanosecond, NormalizedUrl, NxtTrading, OffsetSeconds, Symbol, Timestamp,
-        TradingSuspension, UnixSeconds, UntrustedText,
+        TradingSuspension, UnixSeconds, UntrustedText, korean_preferred_parent_map,
+        preferred_issuer_stems, resolve_korean_parent_common_share,
     };
     use sources::{
         CorpCodeResolution, CorpNameCodeResolver, DartCorpCode, DartCorpCodeMap, DartCorpRecord,
         DartFundamentalsClient, DartKeySource, DartLatestFeed, KindMarket, MatchDictionaryEntry,
         MatchNameAmbiguity, MatchNameKind, NewsLinkHints, SecretFuture, SourceEndpoint,
-        SourceHttpClient, SourceWait, StockMatcher, korean_preferred_parent_map,
-        preferred_issuer_stems, resolve_korean_parent_common_share,
+        SourceHttpClient, SourceWait, StockMatcher,
     };
     use testkit::{ConnectionObservation, ConnectionProbe, serve_sequence};
 
@@ -189,16 +189,21 @@ mod tests {
         }
     }
 
+    fn stems(name: &str) -> Vec<String> {
+        let display = DisplayInstrumentName::try_new(name).expect("종목명");
+        preferred_issuer_stems(&display)
+            .into_iter()
+            .map(|stem| stem.as_str().to_owned())
+            .collect()
+    }
+
     #[test]
     fn preferred_share_suffix_patterns_resolve_korean_parent_common_shares() {
-        assert_eq!(
-            preferred_issuer_stems("현대차2우B"),
-            vec!["현대차2", "현대차"]
-        );
-        assert_eq!(preferred_issuer_stems("CJ4우(전환)"), vec!["cj4", "cj"]);
-        assert_eq!(preferred_issuer_stems("CJ제일제당 우"), vec!["cj제일제당"]);
-        assert_eq!(preferred_issuer_stems("가우"), Vec::<String>::new());
-        assert_eq!(preferred_issuer_stems("현대차B"), Vec::<String>::new());
+        assert_eq!(stems("현대차2우B"), vec!["현대차2", "현대차"]);
+        assert_eq!(stems("CJ4우(전환)"), vec!["cj4", "cj"]);
+        assert_eq!(stems("CJ제일제당 우"), vec!["cj제일제당"]);
+        assert_eq!(stems("가우"), Vec::<String>::new());
+        assert_eq!(stems("현대차B"), Vec::<String>::new());
 
         let instruments = vec![
             kr_common("kr-hmc", "005380", "현대차"),

@@ -9,7 +9,6 @@ mod http;
 mod key_check;
 mod kind_disclosures;
 mod news_rss;
-mod preferred_share;
 mod public_ip;
 mod rate_limiter;
 mod registry;
@@ -61,9 +60,6 @@ pub use kind_disclosures::{
     normalize_corp_name, parse_kind_rss,
 };
 pub use news_rss::{PressMacroSource, RssNewsFeed};
-pub use preferred_share::{
-    korean_preferred_parent_map, preferred_issuer_stems, resolve_korean_parent_common_share,
-};
 pub use public_ip::{PublicIpAddress, PublicIpClient, PublicIpEndpoint, PublicIpError};
 pub use rate_limiter::{SourceWait, TokioSourceWait};
 pub use registry::{

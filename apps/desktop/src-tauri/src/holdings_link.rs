@@ -86,7 +86,7 @@ impl InstrumentDirectory {
                 ))
             })
             .collect();
-        masters.preferred_parents = sources::korean_preferred_parent_map(instruments);
+        masters.preferred_parents = domain::korean_preferred_parent_map(instruments);
         write_lock(&self.entries, entries);
         write_lock(&self.masters, masters);
         let _previous = self.generation.fetch_add(1_u64, Ordering::AcqRel);
