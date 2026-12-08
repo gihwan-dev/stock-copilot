@@ -3,6 +3,7 @@ import {
   candleTools,
   floatTools,
   layoutPercent,
+  parseCanvasColor,
   parseFreeText,
   screenPx,
   type CandleCanvasScene,
@@ -15,7 +16,6 @@ import {
   type LayoutPercent,
 } from "../lib";
 import { useCanvasEffect } from "./useCoreEvent";
-
 const tokensKey = (el: Readonly<Element>, pre: string): FreeText | "empty" => {
   if (typeof getComputedStyle !== "function") return "empty";
   const c = getComputedStyle(el);
@@ -56,12 +56,12 @@ const segs = (
   ctx: Readonly<CanvasRenderingContext2D>,
   lines: readonly CanvasSegment[],
 ): void => {
-  ctx.beginPath();
   lines.forEach(([x1, y1, x2, y2]): void => {
+    ctx.beginPath();
     ctx.moveTo(x1, y1);
     ctx.lineTo(x2, y2);
+    ctx.stroke();
   });
-  ctx.stroke();
 };
 const paintScene = (
   canvas: Readonly<HTMLCanvasElement>,
@@ -143,8 +143,10 @@ const drawInspector = (
   if (ctx === null) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   const css = getComputedStyle(document.documentElement);
-  const pri = css.getPropertyValue("--color-primary").trim();
-  const halo = css.getPropertyValue("--color-surface-raised").trim();
+  const p = parseCanvasColor(css.getPropertyValue("--color-primary"));
+  const h = parseCanvasColor(css.getPropertyValue("--color-surface-raised"));
+  const pri = p.kind === "ok" ? p.value : "";
+  const halo = h.kind === "ok" ? h.value : "";
   const st = (c: string, lw: number, ls: readonly CanvasSegment[]): void => {
     ctx.strokeStyle = c;
     ctx.lineWidth = lw;
@@ -221,11 +223,9 @@ const runDrag = (
 };
 const canDrag = (e: Readonly<PointerEvent>): "yes" | "no" => {
   const el = e.target instanceof Element ? e.target : null;
-  const skip = "button, input, textarea, a, [role='button']";
-  const handle = "[data-chat-drag-handle], header";
   return e.button === 0 &&
-    el?.closest(skip) === null &&
-    el.closest(handle) !== null
+    el?.closest("button, input, textarea, a, [role='button']") === null &&
+    el.closest("[data-chat-drag-handle], header") !== null
     ? "yes"
     : "no";
 };

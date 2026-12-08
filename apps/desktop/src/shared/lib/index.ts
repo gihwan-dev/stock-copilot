@@ -55,6 +55,7 @@ export {
   emptyFreeText,
   layoutPercent,
   panelShareText,
+  parseCanvasColor,
   parseExternalUrl,
   parseFreeText,
   screenPx,
