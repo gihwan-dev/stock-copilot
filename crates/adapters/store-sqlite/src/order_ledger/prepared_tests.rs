@@ -350,12 +350,16 @@ fn load_prepared_submissions_preserves_database_read_error_classification() {
             .reader
             .lock()
             .await
-            .authorizer(Some(|context: AuthContext<'_>| match context.action {
-                AuthAction::Read {
+            .authorizer(Some(|context: AuthContext<'_>| {
+                if let AuthAction::Read {
                     table_name: "signal_masters",
                     ..
-                } => Authorization::Deny,
-                _ => Authorization::Allow,
+                } = context.action
+                {
+                    Authorization::Deny
+                } else {
+                    Authorization::Allow
+                }
             }))
             .expect("권한 훅 설치");
         assert!(auth_shared.install(database).await.is_none());
