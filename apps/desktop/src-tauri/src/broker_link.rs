@@ -9,7 +9,9 @@ use domain::{
 use crate::ipc::state::BoxFuture;
 use crate::toss_link::ConnectionListener;
 
-pub use crate::mcp_market::{BrokerMarketTools, ToolMarketSource, ToolQuoteSource};
+pub use crate::mcp_market::{
+    BrokerMarketTools, ToolMacroSource, ToolMarketSource, ToolQuoteSource,
+};
 
 const TOOL_INSTRUMENT_ID: &str = "tool-quote";
 

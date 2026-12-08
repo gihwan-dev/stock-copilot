@@ -544,6 +544,11 @@ impl CatalogPortfolio {
     pub fn name(&self, symbol: &Symbol) -> Option<DisplayInstrumentName> {
         self.directory.name(symbol)
     }
+
+    #[must_use]
+    pub fn directory(&self) -> InstrumentDirectory {
+        self.directory.clone()
+    }
 }
 
 impl PortfolioToolReads for CatalogPortfolio {

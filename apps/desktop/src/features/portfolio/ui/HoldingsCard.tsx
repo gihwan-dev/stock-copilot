@@ -45,6 +45,7 @@ const pendingKeys = {
   loading: "stopLoading",
   failed: "stopLoadFailed",
   "no-entry": "stopNoEntry",
+  delayed: "stopDelayed",
   unavailable: "stopUnavailable",
 } as const satisfies Record<
   Exclude<StopCellState["kind"], "ready">,
@@ -65,7 +66,7 @@ const StopCell = (props: { readonly state: StopCellState }): ReactElement => {
     storedAt === undefined
       ? []
       : [
-          <Inline key="stored" gap="space-1" align="center">
+          <Inline key="stored" gap="space-1" align="center" justify="end">
             <Text variant="caption" tone="ink-muted">
               {portfolioText("stopStoredAt", "ko")}
             </Text>
@@ -76,15 +77,14 @@ const StopCell = (props: { readonly state: StopCellState }): ReactElement => {
     <Stack gap="space-1">
       {[
         <Money key="line" value={stop.line} />,
-        <Inline key="gap" gap="space-1" align="center">
-          <Text
-            variant="caption"
-            tone={stop.standing === "holding" ? "ink-muted" : "alert"}
-          >
-            {portfolioText(labels[stop.standing], "ko")}
-          </Text>
-          <Percent value={stop.gapRate} />
-        </Inline>,
+        <Percent key="gap" value={stop.gapRate} />,
+        <Text
+          key="standing"
+          variant="caption"
+          tone={stop.standing === "holding" ? "ink-muted" : "alert"}
+        >
+          {portfolioText(labels[stop.standing], "ko")}
+        </Text>,
         ...stamp,
       ]}
     </Stack>
@@ -96,7 +96,7 @@ const Row = (props: {
   readonly row: HoldingRow;
   readonly stops: HoldingStopsState;
 }): ReactElement => (
-  <TableRow>
+  <TableRow context={{ label: props.row.name, scopeKind: "item" }}>
     <TableRowHeader>
       <Stack gap="space-1">
         <DataText

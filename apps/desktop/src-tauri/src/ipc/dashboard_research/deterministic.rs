@@ -4,14 +4,14 @@ use application::{
 };
 use domain::{
     AllowedDisplayToken, Amount, CalendarDate, CandlePeriod, CautionReason, DisplayPrecision,
-    HardFilterCode, HoldingMacroExposure, KnownMarket, MacroStance, MarketWarningState,
-    MasterTradingState, MemberCount, Money, NewsNoiseVerdict, PriceAdjustment, QuantPositionRole,
-    QuantScoredRow, QuantSectorBucket, QuantStockInput, QuantStockSources, ReplacementHint,
-    ReviewTier, SectorTurnoverVerdict, SimHashSignature, StandardIndustryGroup, Symbol,
-    TimeInterval, TimeSpan, Timestamp, assemble_quant_stock_input, classify_news_headline_noise,
-    classify_sector_turnover, compute_simhash64, display_amount, equal_portfolio_weight,
-    evaluate_portfolio_macro_fit, is_near_duplicate_simhash, score_market_universe,
-    summarize_daily_prices,
+    ExcludedSecurityType, HardFilterCode, HoldingMacroExposure, KnownMarket, MacroStance,
+    MarketWarningState, MasterTradingState, MemberCount, Money, NewsNoiseVerdict, PriceAdjustment,
+    QuantPositionRole, QuantScoredRow, QuantSectorBucket, QuantStockInput, QuantStockSources,
+    ReplacementHint, ReviewTier, SectorTurnoverVerdict, SimHashSignature, StandardIndustryGroup,
+    Symbol, TimeInterval, TimeSpan, Timestamp, assemble_quant_stock_input,
+    classify_news_headline_noise, classify_sector_turnover, compute_simhash64, display_amount,
+    equal_portfolio_weight, evaluate_portfolio_macro_fit, is_near_duplicate_simhash,
+    score_market_universe, summarize_daily_prices,
 };
 use std::future::Future;
 use std::time::Duration;
@@ -25,7 +25,7 @@ use super::{
 };
 use crate::holdings_link::{DirectoryEntry, InstrumentDirectory};
 
-const COMPARISON_BUDGET: Duration = Duration::from_secs(100);
+const COMPARISON_BUDGET: Duration = Duration::from_secs(140);
 
 const NOISY_SECTOR_KEYWORDS: [&str; 10] = [
     "버스",
@@ -324,27 +324,58 @@ fn base_row(
     }
 }
 
+fn is_kr_stock(entry: &DirectoryEntry) -> bool {
+    match entry.market {
+        KnownMarket::Kr => match entry.master.row().security_type.known() {
+            Some(ExcludedSecurityType::Stock) => true,
+            Some(
+                ExcludedSecurityType::ForeignStock
+                | ExcludedSecurityType::DepositaryReceipt
+                | ExcludedSecurityType::InfrastructureFund
+                | ExcludedSecurityType::Reit
+                | ExcludedSecurityType::Etf
+                | ExcludedSecurityType::ForeignEtf
+                | ExcludedSecurityType::Etn
+                | ExcludedSecurityType::StockWarrants,
+            )
+            | None => false,
+        },
+        KnownMarket::Us => false,
+    }
+}
+
 pub(super) fn select_comparison_targets(
     directory: &InstrumentDirectory,
     held_symbols: &[Symbol],
     candidate_pool: &[Symbol],
 ) -> Vec<(DirectoryEntry, QuantPositionRole)> {
     let mut targets: Vec<(DirectoryEntry, QuantPositionRole)> = Vec::new();
-    let held = held_symbols
-        .iter()
-        .filter_map(|sym| directory.entry(sym))
-        .map(|entry| (entry, QuantPositionRole::Held));
-    let candidates = candidate_pool
+    for entry in candidate_pool
         .iter()
         .filter(|sym| !held_symbols.contains(sym))
         .filter_map(|sym| directory.entry(sym))
-        .map(|entry| (entry, QuantPositionRole::Candidate));
-    for (entry, role) in held.chain(candidates) {
+        .filter(is_kr_stock)
+    {
         let seen = targets
             .iter()
             .any(|(existing, _)| existing.master.row().symbol == entry.master.row().symbol);
         if !seen {
-            targets.push((entry, role));
+            targets.push((entry, QuantPositionRole::Candidate));
+        }
+    }
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    for entry in held_symbols
+        .iter()
+        .filter_map(|sym| directory.entry(sym))
+        .filter(is_kr_stock)
+    {
+        let seen = targets
+            .iter()
+            .any(|(existing, _)| existing.master.row().symbol == entry.master.row().symbol);
+        if !seen {
+            targets.push((entry, QuantPositionRole::Held));
         }
     }
     targets
@@ -369,32 +400,22 @@ fn price_window(now: Timestamp) -> Option<TimeInterval> {
     TimeInterval::try_new(start, now).ok()
 }
 
-struct ScoredTarget {
+pub(super) struct ScoredTarget {
     input: QuantStockInput,
     fiscal_year: String,
 }
 
-async fn gather_target<P: PortTypes>(
-    ports: &Ports<P>,
+async fn fetch_daily_candles<B: BrokerRead>(
+    broker_read: &B,
     entry: &DirectoryEntry,
-    role: QuantPositionRole,
     now: Timestamp,
-) -> Result<ScoredTarget, UiComparisonData> {
-    if entry.market == KnownMarket::Us {
-        return Err(UiComparisonData::NotCollected);
-    }
-    let symbol = &entry.master.row().symbol;
-    let reading = read_annual_fundamentals(ports.fundamentals.as_ref(), symbol, now).await;
-    let FundamentalsReading::Ready(annual) = reading else {
-        return Err(fundamentals_gap(&reading).unwrap_or(UiComparisonData::FetchFailed));
-    };
+) -> Result<Vec<domain::Candle>, UiComparisonData> {
     let quote = entry
         .master
         .quote_instrument()
         .map_err(|_error| UiComparisonData::FetchFailed)?;
     let window = price_window(now).ok_or(UiComparisonData::FetchFailed)?;
-    let bars = ports
-        .broker_read
+    broker_read
         .candles(
             &quote,
             window,
@@ -402,7 +423,37 @@ async fn gather_target<P: PortTypes>(
             PriceAdjustment::Adjusted(domain::AdjustmentBasis::new(now)),
         )
         .await
-        .map_err(|_error| UiComparisonData::FetchFailed)?;
+        .map_err(|_error| UiComparisonData::FetchFailed)
+}
+
+fn unwrap_annual_reading(
+    reading: FundamentalsReading,
+) -> Result<Box<application::AnnualFundamentals>, UiComparisonData> {
+    match reading {
+        FundamentalsReading::Ready(annual) => Ok(annual),
+        other @ (FundamentalsReading::NotConfigured
+        | FundamentalsReading::NoData
+        | FundamentalsReading::Unavailable) => {
+            Err(fundamentals_gap(&other).unwrap_or(UiComparisonData::FetchFailed))
+        }
+    }
+}
+
+pub(super) async fn gather_target_parts<F: application::Fundamentals, B: BrokerRead>(
+    fundamentals: &F,
+    broker_read: &B,
+    entry: &DirectoryEntry,
+    role: QuantPositionRole,
+    now: Timestamp,
+) -> Result<ScoredTarget, UiComparisonData> {
+    match entry.market {
+        KnownMarket::Kr => {}
+        KnownMarket::Us => return Err(UiComparisonData::NotCollected),
+    }
+    let symbol = &entry.master.row().symbol;
+    let reading = read_annual_fundamentals(fundamentals, symbol, now).await;
+    let annual = unwrap_annual_reading(reading)?;
+    let bars = fetch_daily_candles(broker_read, entry, now).await?;
     let prices = summarize_daily_prices(&bars).ok_or(UiComparisonData::ShortHistory)?;
     let input = assemble_quant_stock_input(&QuantStockSources {
         symbol: symbol.clone(),
@@ -422,6 +473,22 @@ async fn gather_target<P: PortTypes>(
         input,
         fiscal_year: annual.fiscal_year.as_i32().to_string(),
     })
+}
+
+async fn gather_target<P: PortTypes>(
+    ports: &Ports<P>,
+    entry: &DirectoryEntry,
+    role: QuantPositionRole,
+    now: Timestamp,
+) -> Result<ScoredTarget, UiComparisonData> {
+    gather_target_parts(
+        ports.fundamentals.as_ref(),
+        ports.broker_read.as_ref(),
+        entry,
+        role,
+        now,
+    )
+    .await
 }
 
 pub(super) fn comparison_rows(

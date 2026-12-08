@@ -25,10 +25,15 @@ const pickCheck = (
   key: OptionalKey,
 ): KeyChecks => {
   if (from === undefined) return base;
-  const kept = base ?? { dart: null, fred: null };
-  return key === "dart"
-    ? { dart: from.dart, fred: kept.fred }
-    : { dart: kept.dart, fred: from.fred };
+  const kept = base ?? { dart: null, fred: null, ecos: null };
+  switch (key) {
+    case "dart":
+      return { dart: from.dart, fred: kept.fred, ecos: kept.ecos };
+    case "fred":
+      return { dart: kept.dart, fred: from.fred, ecos: kept.ecos };
+    case "ecos":
+      return { dart: kept.dart, fred: kept.fred, ecos: from.ecos };
+  }
 };
 
 const savedReply = (
@@ -66,6 +71,7 @@ const saveQueue = { id: "news-key-save" } as const;
 const checkQueues = {
   dart: { id: "news-key-check-dart" },
   fred: { id: "news-key-check-fred" },
+  ecos: { id: "news-key-check-ecos" },
 } as const;
 
 type KeyRequest<T> = {

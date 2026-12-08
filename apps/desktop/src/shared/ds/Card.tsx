@@ -4,7 +4,7 @@ import { Button } from "./Button";
 import type { ReactElement } from "react";
 import { useWidgetAppearance } from "./AppFrame";
 import { useWidgetTitle } from "./WidgetFrame";
-import type { UiText } from "../lib";
+import type { ContextScopeData, UiText } from "../lib";
 import { Heading } from "./Heading";
 import { ScrollArea as CardBody } from "./ScrollArea";
 import { ScrollOwnerScope } from "./scroll-owner";
@@ -17,6 +17,7 @@ type Props = {
   readonly actions?: Action | undefined;
   readonly meta?: ReactElement | undefined;
   readonly layout?: Layout;
+  readonly context?: ContextScopeData | undefined;
   readonly children: ReactElement | readonly ReactElement[];
 };
 const bodyClasses = {
@@ -92,41 +93,62 @@ const CardHeader = (props: {
     </header>
   );
 };
-const WidgetCard = (props: Props): ReactElement => (
-  <SectionTarget position={props.position}>
-    <section
-      data-widget-card=""
-      className="flex flex-col flex-1 w-full max-w-full gap-space-1"
-    >
-      {props.title === undefined &&
-      props.meta === undefined &&
-      props.actions === undefined ? null : (
-        <CardHeader
-          inset="0"
-          title={props.title}
-          meta={props.meta}
-          actions={props.actions}
-        />
-      )}
-      <ScrollOwnerScope owner="card">
-        <div
-          data-widget-body=""
-          className="flex flex-1 flex-col gap-space-2 w-full max-w-full"
-        >
-          {props.children}
-        </div>
-      </ScrollOwnerScope>
-    </section>
-  </SectionTarget>
-);
+const cardScope = (
+  context: ContextScopeData | undefined,
+  title: UiText | undefined,
+): ContextScopeData | undefined =>
+  context ??
+  (title === undefined ? undefined : { label: title, scopeKind: "card" });
+
+const WidgetCard = (props: Props): ReactElement => {
+  const scope = cardScope(props.context, props.title);
+  return (
+    <SectionTarget position={props.position}>
+      <section
+        data-widget-card=""
+        data-context-scope={
+          scope === undefined ? undefined : (scope.scopeKind ?? "card")
+        }
+        data-context-label={scope?.label}
+        data-context-summary={scope?.summary}
+        className="flex flex-col flex-1 w-full max-w-full gap-space-1"
+      >
+        {props.title === undefined &&
+        props.meta === undefined &&
+        props.actions === undefined ? null : (
+          <CardHeader
+            inset="0"
+            title={props.title}
+            meta={props.meta}
+            actions={props.actions}
+          />
+        )}
+        <ScrollOwnerScope owner="card">
+          <div
+            data-widget-body=""
+            className="flex flex-1 flex-col gap-space-2 w-full max-w-full"
+          >
+            {props.children}
+          </div>
+        </ScrollOwnerScope>
+      </section>
+    </SectionTarget>
+  );
+};
 
 const RoundedSurface = (props: {
   readonly corner: "4" | "8" | "12";
   readonly layout: Layout;
+  readonly scope: ContextScopeData | undefined;
   readonly children: ReactElement;
 }): ReactElement => (
   <section
     data-ui-card=""
+    data-context-scope={
+      props.scope === undefined ? undefined : (props.scope.scopeKind ?? "card")
+    }
+    data-context-label={props.scope?.label}
+    data-context-summary={props.scope?.summary}
     className={
       props.layout === "fill"
         ? fillClasses[props.corner]
@@ -140,12 +162,20 @@ const RoundedSurface = (props: {
 const CardSurface = (props: {
   readonly corner: Corner;
   readonly layout: Layout;
+  readonly scope: ContextScopeData | undefined;
   readonly children: ReactElement;
 }): ReactElement => {
   if (props.corner === "0")
     return (
       <section
         data-ui-card=""
+        data-context-scope={
+          props.scope === undefined
+            ? undefined
+            : (props.scope.scopeKind ?? "card")
+        }
+        data-context-label={props.scope?.label}
+        data-context-summary={props.scope?.summary}
         className={
           props.layout === "fill"
             ? "bg-surface border-hairline border-line border-solid flex flex-col h-full max-w-full scroll-flex"
@@ -156,7 +186,11 @@ const CardSurface = (props: {
       </section>
     );
   return (
-    <RoundedSurface corner={props.corner} layout={props.layout}>
+    <RoundedSurface
+      corner={props.corner}
+      layout={props.layout}
+      scope={props.scope}
+    >
       {props.children}
     </RoundedSurface>
   );
@@ -173,6 +207,7 @@ export const Card = (props: Props): ReactElement => {
         actions={props.actions}
         meta={props.meta}
         position={props.position}
+        context={props.context}
       >
         {props.children}
       </WidgetCard>
@@ -180,7 +215,11 @@ export const Card = (props: Props): ReactElement => {
   }
   return (
     <SectionTarget position={props.position}>
-      <CardSurface corner={appearance.radius} layout={layout}>
+      <CardSurface
+        corner={appearance.radius}
+        layout={layout}
+        scope={cardScope(props.context, props.title)}
+      >
         <>
           {props.title !== undefined || props.actions !== undefined ? (
             <CardHeader

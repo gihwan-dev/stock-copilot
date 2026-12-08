@@ -1,5 +1,6 @@
 import { SectionTarget, type SectionPosition } from "./SectionTarget";
 import type { ReactElement } from "react";
+import type { ContextScopeData } from "../lib";
 import { LayoutItems, type LayoutChildren } from "./layout-children";
 import type { SpacingToken } from "./tokens";
 
@@ -21,6 +22,8 @@ type Props = LayoutChildren & {
   readonly position?: SectionPosition;
   readonly gap?: SpacingToken;
   readonly emphasis?: "plain" | "spotlight";
+  readonly live?: "polite";
+  readonly context?: ContextScopeData | undefined;
 };
 
 const stackClasses = {
@@ -41,12 +44,36 @@ const stackClasses = {
 const StackBox = (
   props: LayoutChildren & {
     readonly track: GapKey;
+    readonly live: "polite" | "off";
+    readonly context?: ContextScopeData | undefined;
   },
-): ReactElement => (
-  <div className={stackClasses[props.track]}>
-    <LayoutItems mode="block">{props.children}</LayoutItems>
-  </div>
-);
+): ReactElement => {
+  const scope =
+    props.context === undefined
+      ? undefined
+      : (props.context.scopeKind ?? "item");
+  return props.live === "polite" ? (
+    <div
+      role="status"
+      aria-live="polite"
+      data-context-scope={scope}
+      data-context-label={props.context?.label}
+      data-context-summary={props.context?.summary}
+      className={stackClasses[props.track]}
+    >
+      <LayoutItems mode="block">{props.children}</LayoutItems>
+    </div>
+  ) : (
+    <div
+      data-context-scope={scope}
+      data-context-label={props.context?.label}
+      data-context-summary={props.context?.summary}
+      className={stackClasses[props.track]}
+    >
+      <LayoutItems mode="block">{props.children}</LayoutItems>
+    </div>
+  );
+};
 
 const Spotlight = (props: {
   readonly emphasis: Props["emphasis"];
@@ -66,7 +93,13 @@ const Spotlight = (props: {
 export const Stack = (props: Props): ReactElement => (
   <SectionTarget position={props.position}>
     <Spotlight emphasis={props.emphasis}>
-      <StackBox track={props.gap ?? "space-4"}>{props.children}</StackBox>
+      <StackBox
+        track={props.gap ?? "space-4"}
+        live={props.live ?? "off"}
+        context={props.context}
+      >
+        {props.children}
+      </StackBox>
     </Spotlight>
   </SectionTarget>
 );

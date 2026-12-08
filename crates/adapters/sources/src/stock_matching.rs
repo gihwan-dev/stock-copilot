@@ -247,6 +247,13 @@ struct MatchCollector {
     groups: BTreeSet<String>,
 }
 
+const fn overlaps_other_span(existing: (usize, usize), candidate: (usize, usize)) -> bool {
+    let (left, right) = existing;
+    let (start, end) = candidate;
+    let same = left == start && right == end;
+    !same && start < right && left < end
+}
+
 impl MatchCollector {
     fn consider(&mut self, entry: &MatchDictionaryEntry, text: &str, start: usize) {
         let Some(end) = start.checked_add(entry.name.len()) else {
@@ -255,7 +262,8 @@ impl MatchCollector {
         if self
             .taken
             .iter()
-            .any(|(left, right)| start < *right && *left < end)
+            .copied()
+            .any(|existing| overlaps_other_span(existing, (start, end)))
         {
             return;
         }
@@ -271,7 +279,9 @@ impl MatchCollector {
             }
             Verdict::Rejected => return,
         }
-        self.taken.push((start, end));
+        if !self.taken.contains(&(start, end)) {
+            self.taken.push((start, end));
+        }
     }
 
     fn finish(self) -> TitleMatch {

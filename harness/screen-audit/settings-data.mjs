@@ -58,7 +58,7 @@ export const settingsData = {
         interval_minutes: "60",
       },
     ],
-    keys: { dart: "unset", fred: "set" },
+    keys: { dart: "unset", fred: "set", ecos: "unset" },
     sec_contact: null,
     wake: { daily_move_percent: "5", news_per_hour: "5" },
     aliases: [{ alias: "SAMSUNG", ticker: "005930" }],

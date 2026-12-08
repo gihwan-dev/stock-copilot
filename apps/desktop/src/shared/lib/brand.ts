@@ -27,19 +27,15 @@ export type Count = number & Brand<"Count">;
 export type UiText = string & Brand<"UiText">;
 
 export type BrandError = { readonly kind: "invalid-brand" };
-
 const entityIdSchema = z.string().min(1).brand<"EntityId">();
 const timestampSchema = z.iso.datetime({ offset: true }).brand<"Timestamp">();
 export const countSchema = z.number().int().nonnegative().brand<"Count">();
-
 const fromParse = <T>(
   parsed: Readonly<z.ZodSafeParseResult<T>>,
 ): Result<T, BrandError> =>
   parsed.success ? ok(parsed.data) : err({ kind: "invalid-brand" });
-
 export const parseEntityId = (input: unknown): Result<EntityId, BrandError> =>
   fromParse(entityIdSchema.safeParse(input));
-
 type TickerParser = (input: unknown) => Result<Ticker, BrandError>;
 const tickerParser =
   (pattern: Readonly<RegExp>): TickerParser =>
@@ -47,13 +43,10 @@ const tickerParser =
     fromParse(z.string().regex(pattern).brand<"Ticker">().safeParse(input));
 export const parseTicker = tickerParser(/^[0-9A-Z]{6}$/u);
 export const parseCoreTicker = tickerParser(/^[\dA-Za-z][\dA-Za-z.-]{0,31}$/u);
-
 export const parseTimestamp = (input: unknown): Result<Timestamp, BrandError> =>
   fromParse(timestampSchema.safeParse(input));
-
 export const parseCount = (input: unknown): Result<Count, BrandError> =>
   fromParse(countSchema.safeParse(input));
-
 export type InputValue = string & Brand<"InputValue">;
 const inputValueSchema = z.string().brand<"InputValue">();
 export const emptyInputValue = "" as InputValue;
@@ -61,7 +54,6 @@ export const parseInputValue = (
   input: unknown,
 ): Result<InputValue, BrandError> =>
   fromParse(inputValueSchema.safeParse(input));
-
 export type ChartDecimal = string & Brand<"ChartDecimal">;
 export type ChartCoordinate = number & Brand<"ChartCoordinate">;
 export type ChartPath = string & Brand<"ChartPath">;
@@ -77,7 +69,6 @@ export const chartCoordinate = (input: number): ChartCoordinate =>
   input as ChartCoordinate;
 export const chartPath = (input: string): ChartPath => input as ChartPath;
 export type FormattedNumber = string & Brand<"FormattedNumber">;
-
 export type FreeText = string & Brand<"FreeText">;
 export const freeTextSchema = z.string().brand<"FreeText">();
 export const parseFreeText = (input: unknown): Result<FreeText, BrandError> =>
@@ -120,7 +111,6 @@ export const parseCanvasColor = (
   input: unknown,
 ): Result<CanvasColor, BrandError> =>
   fromParse(canvasColorSchema.safeParse(input));
-
 export type PanelShare = string & Brand<"PanelShare">;
 export type PanelBounds = {
   readonly min: number;
@@ -128,8 +118,22 @@ export type PanelBounds = {
   readonly initial: number;
 };
 const panelShareSchema = z.coerce.number().positive();
+const unitPercent = (value: number): number =>
+  Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : 0;
 const shareText = (share: number): PanelShare =>
-  share.toFixed(1).replace(/\.0$/u, "") as PanelShare;
+  unitPercent(share).toFixed(1).replace(/\.0$/u, "") as PanelShare;
+export type LayoutPercent = number & Brand<"LayoutPercent">;
+export type LayoutDelta = number & Brand<"LayoutDelta">;
+export type ScreenPx = number & Brand<"ScreenPx">;
+export const layoutPercent = (value: number): LayoutPercent =>
+  unitPercent(value) as LayoutPercent;
+export const layoutDelta = (value: number): LayoutDelta =>
+  (Number.isFinite(value)
+    ? Math.min(100, Math.max(-100, value))
+    : 0) as LayoutDelta;
+export const screenPx = (value: number): ScreenPx =>
+  (Number.isFinite(value) ? value : 0) as ScreenPx;
+export const panelShareText: (value: LayoutPercent) => PanelShare = shareText;
 export const clampPanelShare = (
   input: unknown,
   bounds: PanelBounds,
@@ -156,10 +160,8 @@ export const measureDockArea = (
   width > 0 && height > 0 && Number.isFinite(width) && Number.isFinite(height)
     ? { width: width as DockExtent, height: height as DockExtent }
     : undefined;
-
 export const parseDockPanel = (value: unknown): DockPanel | undefined =>
   dockPanelSchema.safeParse(value).data;
-
 const dockId = z.string().min(1).max(128);
 const dockSize = z.number().min(0).max(100).optional();
 const dockGroup = z.object({
@@ -232,7 +234,6 @@ const dockIds = (
     ? node.children.flatMap(dockIds)
     : node.tabs.map((tab) => tab.id)),
 ];
-
 export const restoreDock = (value: unknown): DockModel | undefined => {
   const envelope = dockEnvelope.safeParse(value);
   if (!envelope.success) return undefined;

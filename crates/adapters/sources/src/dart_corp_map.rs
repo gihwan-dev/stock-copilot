@@ -6,7 +6,7 @@ use std::sync::Arc;
 use application::{DataAvailability, InformationError, ResponseMismatch, SecretValue};
 use domain::{
     CalendarDate, DisplayInstrumentName, InstrumentId, KnownMarket, MasterInstrumentFacts, Symbol,
-    UntrustedText,
+    UntrustedText, korean_preferred_parent_map,
 };
 use flate2::read::DeflateDecoder;
 use quick_xml::Reader;
@@ -64,6 +64,8 @@ pub struct DartCorpReconciliation {
 pub struct DartCorpCodeMap {
     by_corp_code: BTreeMap<DartCorpCode, DartCorpRecord>,
     by_stock_code: BTreeMap<Symbol, DartCorpCode>,
+    preferred_to_parent: BTreeMap<Symbol, Symbol>,
+    preferred_by_stock_code: BTreeMap<Symbol, DartCorpCode>,
     ambiguous_symbols: BTreeSet<Symbol>,
     invalid_stock_code_count: usize,
 }
@@ -78,11 +80,24 @@ impl DartCorpCodeMap {
         let mut map = Self {
             by_corp_code,
             by_stock_code: BTreeMap::new(),
+            preferred_to_parent: BTreeMap::new(),
+            preferred_by_stock_code: BTreeMap::new(),
             ambiguous_symbols: BTreeSet::new(),
             invalid_stock_code_count,
         };
         map.rebuild_indexes();
         map
+    }
+
+    pub fn link_preferred_shares_from_master(&mut self, master: &MasterInstrumentFacts) {
+        self.preferred_to_parent = korean_preferred_parent_map(master.instruments());
+        self.rebuild_preferred_index();
+    }
+
+    #[must_use]
+    pub fn with_preferred_shares_from_master(mut self, master: &MasterInstrumentFacts) -> Self {
+        self.link_preferred_shares_from_master(master);
+        self
     }
 
     pub fn merge_updates(&mut self, incoming: Vec<DartCorpRecord>) {
@@ -117,11 +132,43 @@ impl DartCorpCodeMap {
                 self.ambiguous_symbols.insert(symbol);
             }
         }
+        self.rebuild_preferred_index();
+    }
+
+    fn rebuild_preferred_index(&mut self) {
+        self.preferred_by_stock_code.clear();
+        for (preferred, parent) in &self.preferred_to_parent {
+            if self.by_stock_code.contains_key(preferred)
+                || self.ambiguous_symbols.contains(preferred)
+            {
+                continue;
+            }
+            if let Some(corp_code) = self.by_stock_code.get(parent) {
+                let _previous = self
+                    .preferred_by_stock_code
+                    .insert(preferred.clone(), corp_code.clone());
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn direct_corp_code_for_symbol(&self, symbol: &Symbol) -> Option<&DartCorpCode> {
+        self.by_stock_code.get(symbol)
     }
 
     #[must_use]
     pub fn corp_code_for_symbol(&self, symbol: &Symbol) -> Option<&DartCorpCode> {
-        self.by_stock_code.get(symbol)
+        self.by_stock_code
+            .get(symbol)
+            .or_else(|| self.preferred_by_stock_code.get(symbol))
+    }
+
+    #[must_use]
+    pub fn preferred_symbols_for_corp_code(&self, code: &DartCorpCode) -> Vec<Symbol> {
+        self.preferred_by_stock_code
+            .iter()
+            .filter_map(|(symbol, mapped)| (mapped == code).then_some(symbol.clone()))
+            .collect()
     }
 
     #[must_use]
@@ -170,7 +217,7 @@ impl DartCorpCodeMap {
                 });
                 continue;
             }
-            if let Some(corp_code) = self.by_stock_code.get(&row.symbol)
+            if let Some(corp_code) = self.corp_code_for_symbol(&row.symbol)
                 && let Some(record) = self.by_corp_code.get(corp_code)
             {
                 matched.push(MatchedDartInstrument {

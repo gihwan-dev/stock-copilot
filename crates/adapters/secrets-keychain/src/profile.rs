@@ -1,4 +1,4 @@
-use application::SecretKey;
+use application::{OptionalMacroSecret, SecretKey};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeychainKind {
@@ -98,6 +98,17 @@ impl KeychainProfile {
     #[must_use]
     pub fn item(&self, key: SecretKey) -> crate::KeychainItem {
         crate::KeychainItem::new(self.clone(), account_name(key))
+    }
+
+    #[must_use]
+    pub fn optional_item(&self, key: OptionalMacroSecret) -> crate::KeychainItem {
+        crate::KeychainItem::new(self.clone(), optional_account_name(key))
+    }
+}
+
+const fn optional_account_name(key: OptionalMacroSecret) -> &'static str {
+    match key {
+        OptionalMacroSecret::BokEcosApiKey => "bok.ecos-api-key",
     }
 }
 

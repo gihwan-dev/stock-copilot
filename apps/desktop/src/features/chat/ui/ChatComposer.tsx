@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { Button, ChatInput, Stack } from "../../../shared/ds";
+import { Button, ChatInput } from "../../../shared/ds";
 import type { EntityId, FreeText, Quote } from "../../../shared/lib";
 import { chatText } from "../messages";
 import { useCancelChat } from "../model/queries";
@@ -28,10 +28,20 @@ export const ChatComposer = (props: {
   readonly onSend: (message: FreeText, quotes: readonly Quote[]) => void;
 }): ReactElement => {
   const quotes = useQuoteDraft();
-  const input = (
+  return (
     <ChatInput
       secondaryAction={
         props.live === undefined ? undefined : <StopButton live={props.live} />
+      }
+      attachments={
+        quotes.items.length === 0 ? undefined : (
+          <QuoteChips
+            quotes={quotes.items}
+            onRemove={(quote): void => {
+              quotes.change(withoutQuote(quotes.items, quote));
+            }}
+          />
+        )
       }
       layout="compact"
       draft={props.draft}
@@ -41,18 +51,5 @@ export const ChatComposer = (props: {
         props.onSend(message, quotes.items);
       }}
     />
-  );
-  return quotes.items.length === 0 ? (
-    input
-  ) : (
-    <Stack gap="space-2">
-      <QuoteChips
-        quotes={quotes.items}
-        onRemove={(quote): void => {
-          quotes.change(withoutQuote(quotes.items, quote));
-        }}
-      />
-      {input}
-    </Stack>
   );
 };

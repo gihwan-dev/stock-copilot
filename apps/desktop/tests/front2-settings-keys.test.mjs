@@ -22,8 +22,8 @@ before(async () => {
     window.keyServer = (results) => {
       let server = {
         ...data.news,
-        keys: { dart: "unset", fred: "unset" },
-        checks: { dart: null, fred: null },
+        keys: { dart: "unset", fred: "unset", ecos: "set" },
+        checks: { dart: null, fred: null, ecos: null },
       };
       const held = [];
       const stamp = "2026-12-06T15:10:00+09:00";

@@ -1,10 +1,24 @@
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 
 use application::{
     Clock, DataAvailability, FinancialFact, FinancialStatement, Fundamentals, InformationError,
 };
 use domain::{CalendarDate, Nanosecond, SpanSeconds, Symbol, TimeSpan, Timestamp};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FundamentalsAccess {
+    Allowed,
+    Disabled,
+}
+
+pub trait FundamentalsGate: Send + Sync {
+    fn check_allowed(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<FundamentalsAccess, InformationError>> + Send + '_>>;
+}
 
 type Key = (Symbol, CalendarDate);
 
@@ -27,6 +41,7 @@ pub struct RememberedFundamentals<F> {
     inner: F,
     clock: Option<Arc<dyn Clock>>,
     no_data_ttl: TimeSpan,
+    gate: Option<Arc<dyn FundamentalsGate>>,
     statements: RwLock<BTreeMap<Key, Entry<Vec<FinancialStatement>>>>,
     shares: RwLock<BTreeMap<Key, Entry<FinancialFact>>>,
 }
@@ -46,6 +61,7 @@ impl<F> RememberedFundamentals<F> {
             inner,
             clock: None,
             no_data_ttl: default_no_data_ttl(),
+            gate: None,
             statements: RwLock::new(BTreeMap::new()),
             shares: RwLock::new(BTreeMap::new()),
         }
@@ -57,6 +73,7 @@ impl<F> RememberedFundamentals<F> {
             inner,
             clock: Some(clock),
             no_data_ttl: default_no_data_ttl(),
+            gate: None,
             statements: RwLock::new(BTreeMap::new()),
             shares: RwLock::new(BTreeMap::new()),
         }
@@ -66,6 +83,42 @@ impl<F> RememberedFundamentals<F> {
     pub const fn with_no_data_ttl(mut self, ttl: TimeSpan) -> Self {
         self.no_data_ttl = ttl;
         self
+    }
+
+    #[must_use]
+    pub fn with_gate(mut self, gate: Arc<dyn FundamentalsGate>) -> Self {
+        self.gate = Some(gate);
+        self
+    }
+
+    #[must_use]
+    pub const fn inner(&self) -> &F {
+        &self.inner
+    }
+
+    pub fn clear(&self) {
+        clear_book(&self.statements);
+        clear_book(&self.shares);
+    }
+}
+
+impl<F: Sync> RememberedFundamentals<F> {
+    async fn check_access(&self) -> Result<FundamentalsAccess, InformationError> {
+        let Some(gate) = self.gate.as_ref() else {
+            return Ok(FundamentalsAccess::Allowed);
+        };
+        let access = gate.check_allowed().await?;
+        if access == FundamentalsAccess::Disabled {
+            self.clear();
+        }
+        Ok(access)
+    }
+}
+
+fn clear_book<T>(book: &RwLock<BTreeMap<Key, Entry<T>>>) {
+    match book.write() {
+        Ok(mut guard) => guard.clear(),
+        Err(poisoned) => poisoned.into_inner().clear(),
     }
 }
 
@@ -129,6 +182,9 @@ impl<F: Fundamentals> Fundamentals for RememberedFundamentals<F> {
         symbol: &Symbol,
         period_end: CalendarDate,
     ) -> Result<DataAvailability<Vec<FinancialStatement>>, InformationError> {
+        if self.check_access().await? == FundamentalsAccess::Disabled {
+            return Ok(DataAvailability::NotConfigured);
+        }
         let key = (symbol.clone(), period_end);
         if let Some(found) = recall(
             &self.statements,
@@ -148,6 +204,9 @@ impl<F: Fundamentals> Fundamentals for RememberedFundamentals<F> {
         symbol: &Symbol,
         period_end: CalendarDate,
     ) -> Result<DataAvailability<FinancialFact>, InformationError> {
+        if self.check_access().await? == FundamentalsAccess::Disabled {
+            return Ok(DataAvailability::NotConfigured);
+        }
         let key = (symbol.clone(), period_end);
         if let Some(found) = recall(&self.shares, &key, self.clock.as_ref(), self.no_data_ttl) {
             return Ok(found);

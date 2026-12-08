@@ -1074,3 +1074,210 @@ fn product_ai_stack_delegates_search_observations_through_availability_attached_
         assert_eq!(stream.search_observations(), std::slice::from_ref(&obs));
     });
 }
+
+struct GateAwareProvider {
+    verify: Result<IsolationCheck, InformationError>,
+    reply: &'static str,
+}
+
+impl GateAwareProvider {
+    fn text_stream(&self) -> MeteredStream {
+        MeteredStream(std::collections::VecDeque::from([
+            AiEvent::IsolationChecked(IsolationCheck::Passed),
+            AiEvent::TextDelta(UntrustedText::try_new(self.reply).expect("text")),
+        ]))
+    }
+}
+
+impl AiProvider for GateAwareProvider {
+    type Stream = MeteredStream;
+
+    fn run(
+        &self,
+        _spec: RunSpec,
+    ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
+        ready(Ok(self.text_stream()))
+    }
+
+    fn resume(
+        &self,
+        _spec: RunSpec,
+        _history: ChatHistory,
+        _message: UntrustedText,
+    ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
+        ready(Ok(self.text_stream()))
+    }
+
+    fn usage(&self) -> impl Future<Output = Result<AiUsage, InformationError>> + Send {
+        ready(Ok(AiUsage::Unknown))
+    }
+
+    fn interrupt(
+        &self,
+        _run: &AiRunId,
+    ) -> impl Future<Output = Result<(), InformationError>> + Send {
+        ready(Ok(()))
+    }
+
+    fn verify_isolation(
+        &self,
+        _kind: RunKind,
+    ) -> impl Future<Output = Result<IsolationCheck, InformationError>> + Send {
+        ready(self.verify)
+    }
+}
+
+impl super::CliVersionSource for GateAwareProvider {
+    fn observed_version(&self) -> impl Future<Output = Option<super::CliVersion>> + Send {
+        ready(super::CliVersion::try_new("1.5.25").ok())
+    }
+}
+
+impl AttachableAi for GateAwareProvider {
+    fn run_with_mcp(
+        &self,
+        _spec: RunSpec,
+        _link: McpRunLink,
+    ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
+        ready(Ok(self.text_stream()))
+    }
+
+    fn resume_with_mcp(
+        &self,
+        _spec: RunSpec,
+        _history: ChatHistory,
+        _message: UntrustedText,
+        _link: McpRunLink,
+    ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
+        ready(Ok(self.text_stream()))
+    }
+
+    fn verify_with_mcp(
+        &self,
+        _link: McpRunLink,
+    ) -> impl Future<Output = Result<IsolationCheck, InformationError>> + Send {
+        ready(self.verify)
+    }
+}
+
+fn antigravity_briefing_preferences() -> application::AiPreferences {
+    let mut prefs = application::AiPreferences::initial();
+    for task in [
+        application::AiTask::Briefing,
+        application::AiTask::Collection,
+        application::AiTask::Chat,
+    ] {
+        prefs.set_task(application::AiTaskPreference {
+            task,
+            model: application::AiModelChoice::GeminiNeon,
+            effort: application::AiEffortChoice::Low,
+        });
+    }
+    prefs
+}
+
+async fn collect_text<S: AiEventStream>(stream: &mut S) -> String {
+    let mut output = String::new();
+    while let Ok(Some(event)) = stream.next().await {
+        if let AiEvent::TextDelta(chunk) = event {
+            output.push_str(chunk.as_untrusted_str());
+        }
+    }
+    output
+}
+
+fn gated_antigravity_router(
+    verify: Result<IsolationCheck, InformationError>,
+    reply: &'static str,
+) -> super::RoutedAi<GateAwareProvider, GateAwareProvider, GateAwareProvider, FixedPreferences> {
+    let healthy = |text| {
+        Arc::new(GateAwareProvider {
+            verify: Ok(IsolationCheck::Passed),
+            reply: text,
+        })
+    };
+    super::RoutedAi::new(
+        healthy("claude-reply"),
+        healthy("codex-reply"),
+        Arc::new(GateAwareProvider { verify, reply }),
+        Arc::new(FixedPreferences(antigravity_briefing_preferences())),
+    )
+}
+
+async fn assert_antigravity_analysis_bypasses_gate(
+    label: &str,
+    verify: Result<IsolationCheck, InformationError>,
+    expected_gate: super::WebModelCheck,
+) {
+    let base = TempBase::new();
+    let reply = r#"{"instruments":[],"market":[]}"#;
+    let routed = gated_antigravity_router(verify, reply);
+    assert_eq!(routed.check_web_model().await, expected_gate, "{label}");
+    let observer = Arc::new(CapturingObserver::default());
+    let ai = McpAttachedAi::new(
+        Arc::new(routed),
+        Arc::new(host(&base.0, matching_inspector())),
+    )
+    .with_observer(clock(), Arc::<CapturingObserver>::clone(&observer));
+    assert_eq!(
+        ai.run(collection("briefing-collect-gated"))
+            .await
+            .map(|_stream| ()),
+        Err(InformationError::Unavailable(ResetTime::NotProvided)),
+        "{label}: collection stays gated"
+    );
+    let briefing_spec = RunSpec::new(
+        AiRunId::try_new("briefing-morning-analysis").expect("id"),
+        RunInput::Analysis(AnalysisPrompt::try_new("아침 브리핑").expect("prompt")),
+        ModelSelection::Default,
+        ReasoningEffort::Default,
+        RunPurpose::MorningBriefing,
+    )
+    .with_reply_shape(application::ReplyShape::BriefingDigest);
+    let mut briefing_stream = ai.run(briefing_spec).await.expect("morning briefing");
+    assert_eq!(collect_text(&mut briefing_stream).await, reply, "{label}");
+    let mut resumed = ai
+        .resume(
+            analysis("chat-resume-gated"),
+            ChatHistory::new(Vec::new()),
+            UntrustedText::try_new("이어서 질문").expect("text"),
+        )
+        .await
+        .expect("resume");
+    assert_eq!(collect_text(&mut resumed).await, reply, "{label}");
+    let passed = (
+        application::AiProviderKind::Antigravity,
+        IsolationCheck::Passed,
+    );
+    assert_eq!(
+        *observer.isolations.read().expect("lock"),
+        vec![passed, passed],
+        "{label}"
+    );
+    let finished = observer.finished.read().expect("lock").clone();
+    assert_eq!(finished.len(), 2_usize, "{label}");
+    assert_eq!(finished[0].purpose(), RunPurpose::MorningBriefing);
+    assert_eq!(finished[0].outcome(), application::AiJobOutcome::Completed);
+    assert_eq!(finished[1].purpose(), RunPurpose::Chat);
+    assert_eq!(finished[1].outcome(), application::AiJobOutcome::Completed);
+}
+
+#[test]
+fn attached_antigravity_morning_briefing_runs_even_when_web_model_gate_is_blocked_or_retrying() {
+    tauri::async_runtime::block_on(async {
+        assert_antigravity_analysis_bypasses_gate(
+            "blocked",
+            Ok(IsolationCheck::Rejected(
+                application::IsolationFailure::PermissionMode,
+            )),
+            super::WebModelCheck::Blocked,
+        )
+        .await;
+        assert_antigravity_analysis_bypasses_gate(
+            "retrying",
+            Err(InformationError::Unavailable(ResetTime::NotProvided)),
+            super::WebModelCheck::Retrying(super::RetryWhen::Later),
+        )
+        .await;
+    });
+}

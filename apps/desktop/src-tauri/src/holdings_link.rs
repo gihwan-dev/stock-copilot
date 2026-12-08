@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use application::{Clock, PortError, SyncPortfolio};
@@ -36,12 +37,14 @@ pub trait InstrumentMasterFeed: Send + Sync {
 pub struct InstrumentDirectory {
     entries: Arc<RwLock<BTreeMap<Symbol, DirectoryEntry>>>,
     masters: Arc<RwLock<DirectoryMasters>>,
+    generation: Arc<AtomicU64>,
 }
 
 #[derive(Debug, Default)]
 struct DirectoryMasters {
     by_id: BTreeMap<InstrumentId, MasterInstrument>,
     by_symbol: BTreeMap<(KnownMarket, Symbol), InstrumentId>,
+    preferred_parents: BTreeMap<Symbol, Symbol>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,8 +86,41 @@ impl InstrumentDirectory {
                 ))
             })
             .collect();
+        masters.preferred_parents = domain::korean_preferred_parent_map(instruments);
         write_lock(&self.entries, entries);
         write_lock(&self.masters, masters);
+        let _previous = self.generation.fetch_add(1_u64, Ordering::AcqRel);
+    }
+
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn parent_common_symbol(&self, symbol: &Symbol) -> Option<Symbol> {
+        match self.masters.read() {
+            Ok(guard) => guard.preferred_parents.get(symbol).cloned(),
+            Err(poisoned) => poisoned.into_inner().preferred_parents.get(symbol).cloned(),
+        }
+    }
+
+    #[must_use]
+    pub fn parent_common_share(&self, symbol: &Symbol) -> Option<DirectoryEntry> {
+        let parent = self.parent_common_symbol(symbol)?;
+        self.entry(&parent)
+    }
+
+    #[must_use]
+    pub fn master_facts(&self) -> Option<MasterInstrumentFacts> {
+        let all: Vec<MasterInstrument> = match self.masters.read() {
+            Ok(guard) => guard.by_id.values().cloned().collect(),
+            Err(poisoned) => poisoned.into_inner().by_id.values().cloned().collect(),
+        };
+        if all.is_empty() {
+            return None;
+        }
+        MasterInstrumentFacts::try_new(all).ok()
     }
 
     #[must_use]

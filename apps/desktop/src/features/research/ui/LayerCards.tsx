@@ -135,7 +135,7 @@ const LayerCard = (props: {
 }): ReactElement => {
   const copy: LayerCopy = layerCopies[props.card.status];
   return (
-    <Stack gap="space-2">
+    <Stack gap="space-2" context={{ label: copy.badge, scopeKind: "item" }}>
       <Inline gap="space-2" align="center" wrap="wrap">
         <Badge tone={copy.tone}>{copy.badge}</Badge>
         <Text variant="body-sm" tone="ink-muted">

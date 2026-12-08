@@ -11,7 +11,6 @@ use domain::{
 };
 use sources::TargetedHeadlines;
 use std::collections::BTreeSet;
-use store_sqlite::SqliteRepositories;
 
 pub(super) struct Archive {
     pub(super) items: Vec<ObservedCollectedItem>,
@@ -20,7 +19,10 @@ pub(super) struct Archive {
 }
 
 impl Archive {
-    pub(super) async fn load(database: Option<&SqliteRepositories>, now: Timestamp) -> Self {
+    pub(super) async fn load<Store>(database: Option<&Store>, now: Timestamp) -> Self
+    where
+        Store: CollectedItemReads + NewsDataSettingsRepository + Sync,
+    {
         let cutoff = TimeSpan::try_new(SpanSeconds::new(604_800), Nanosecond::new(0))
             .ok()
             .and_then(|span| now.checked_sub(span).ok());

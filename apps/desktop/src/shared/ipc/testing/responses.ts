@@ -9,9 +9,10 @@ export const responses = {
     aliases: [],
     checks: {
       dart: { checked_at: "2026-12-06T15:10:00+09:00", result: "confirmed" },
+      ecos: null,
       fred: null,
     },
-    keys: { dart: "set", fred: "unset" },
+    keys: { dart: "set", ecos: "unset", fred: "unset" },
     routes: { dart: "waiting", sec: "unset" },
     sec_contact: null,
     sources: [
@@ -236,8 +237,20 @@ export const responses = {
     session_id: "session-ipc-1",
   },
   getDashboardResearch: {
-    candidates: { asOf: null, entries: [], sources: [], status: "empty" },
-    economy: { asOf: null, entries: [], sources: [], status: "failed" },
+    candidates: {
+      asOf: null,
+      entries: [],
+      reason: "noQualifiedCandidates",
+      sources: [],
+      status: "empty",
+    },
+    economy: {
+      asOf: null,
+      entries: [],
+      reason: "marketDataUnavailable",
+      sources: [],
+      status: "failed",
+    },
     holdings: {
       asOf: "2026-11-25T08:20:00+09:00",
       entries: [
@@ -383,7 +396,7 @@ export const responses = {
   },
   getNewsSettings: {
     aliases: [],
-    keys: { dart: "unset", fred: "unset" },
+    keys: { dart: "unset", ecos: "unset", fred: "unset" },
     routes: { dart: "unset", sec: "unset" },
     sec_contact: null,
     sources: [
@@ -1091,7 +1104,7 @@ export const responses = {
   },
   setAliases: {
     aliases: [],
-    keys: { dart: "unset", fred: "unset" },
+    keys: { dart: "unset", ecos: "unset", fred: "unset" },
     sec_contact: null,
     sources: [
       {
@@ -1218,7 +1231,7 @@ export const responses = {
   },
   setNewsSource: {
     aliases: [],
-    keys: { dart: "unset", fred: "unset" },
+    keys: { dart: "unset", ecos: "unset", fred: "unset" },
     routes: { dart: "unset", sec: "unset" },
     sec_contact: null,
     sources: [
@@ -1312,7 +1325,7 @@ export const responses = {
   },
   setOptionalKey: {
     aliases: [],
-    keys: { dart: "unset", fred: "unset" },
+    keys: { dart: "unset", ecos: "unset", fred: "unset" },
     sec_contact: null,
     sources: [
       {
@@ -1410,7 +1423,7 @@ export const responses = {
   },
   setSecContact: {
     aliases: [],
-    keys: { dart: "unset", fred: "unset" },
+    keys: { dart: "unset", ecos: "unset", fred: "unset" },
     sec_contact: null,
     sources: [
       {
@@ -1515,7 +1528,7 @@ export const responses = {
   },
   setWakeCriteria: {
     aliases: [],
-    keys: { dart: "unset", fred: "unset" },
+    keys: { dart: "unset", ecos: "unset", fred: "unset" },
     sec_contact: null,
     sources: [
       {

@@ -1,4 +1,5 @@
 use crate::ai_runtime::RunMetadataBook;
+use crate::holdings_link::InstrumentDirectory;
 use application::{
     AiRunId, ArticleBody, ArticleFetchFailure, ArticleLocation, ArticleToolPort,
     BodyReadingSetting, Clock, CollectedEntry, CollectedItemHandle, CollectedItemQuery,
@@ -45,11 +46,16 @@ fn symbols_of(item: &ObservedCollectedItem) -> Vec<Symbol> {
         .collect()
 }
 
-fn matches(item: &ObservedCollectedItem, query: &CollectedItemQuery) -> bool {
+fn matches(
+    item: &ObservedCollectedItem,
+    query: &CollectedItemQuery,
+    parent: Option<&Symbol>,
+) -> bool {
     let symbol_ok = query.symbol.as_ref().is_none_or(|symbol| {
-        item.instruments
-            .iter()
-            .any(|instrument| instrument.as_str() == symbol.as_str())
+        item.instruments.iter().any(|instrument| {
+            instrument.as_str() == symbol.as_str()
+                || parent.is_some_and(|common| instrument.as_str() == common.as_str())
+        })
     });
     let keyword_ok = query.keyword.as_ref().is_none_or(|keyword| {
         let needle = keyword.as_str().to_lowercase();
@@ -84,12 +90,23 @@ const fn published_or_collected(item: &ObservedCollectedItem) -> Timestamp {
 pub struct StoredNews<S, C> {
     store: Arc<S>,
     clock: Arc<C>,
+    directory: Option<InstrumentDirectory>,
 }
 
 impl<S, C> StoredNews<S, C> {
     #[must_use]
     pub const fn new(store: Arc<S>, clock: Arc<C>) -> Self {
-        Self { store, clock }
+        Self {
+            store,
+            clock,
+            directory: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_directory(mut self, directory: InstrumentDirectory) -> Self {
+        self.directory = Some(directory);
+        self
     }
 }
 
@@ -100,12 +117,16 @@ impl<S: CollectedItemReads, C: Clock> StoredNews<S, C> {
         query: &CollectedItemQuery,
     ) -> Result<Vec<ObservedCollectedItem>, SystemPortError> {
         let from = since(self.clock.now(), query)?;
+        let parent = query
+            .symbol
+            .as_ref()
+            .and_then(|symbol| self.directory.as_ref()?.parent_common_symbol(symbol));
         Ok(self
             .store
             .collected_since(kind, from)
             .await?
             .into_iter()
-            .filter(|item| matches(item, query))
+            .filter(|item| matches(item, query, parent.as_ref()))
             .collect())
     }
 }

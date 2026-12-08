@@ -31,6 +31,7 @@ pub enum MacroUnit {
 pub enum MacroSource {
     UsTreasury,
     Fred,
+    BokEcos,
     TossEtf(Symbol),
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
