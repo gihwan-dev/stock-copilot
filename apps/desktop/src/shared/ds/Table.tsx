@@ -3,7 +3,7 @@ import { text, type UiText } from "../lib";
 import { ScrollArea } from "./ScrollArea";
 import { useWidgetTitle } from "./WidgetFrame";
 import { useScrollOwner } from "./scroll-owner";
-import { PositionCell, PositionRowHeader, StickyHeader } from "./TableCells";
+import { PositionRowHeader, StickyHeader, TableSurface } from "./TableCells";
 type Children = { readonly children?: ReactElement | readonly ReactElement[] };
 
 type Density = "normal" | "dense" | "compact";
@@ -49,20 +49,6 @@ const tableElement = (
     )}
   </table>
 );
-const surfaceClasses = {
-  standalone:
-    "bg-surface border-hairline border-solid border-line rounded-lg max-w-full scroll-flex",
-  embedded: "bg-surface max-w-full scroll-flex",
-  widget: "flex flex-col flex-1 bg-surface w-full max-w-full",
-} as const;
-const TableSurface = (props: {
-  readonly mode: "embedded" | "standalone" | "widget";
-  readonly children: ReactElement;
-}): ReactElement => (
-  <div data-widget-table="" className={surfaceClasses[props.mode]}>
-    {props.children}
-  </div>
-);
 const Root = (props: RootProps): ReactElement => {
   const widget = useWidgetTitle();
   const frame = props.frame ?? "standalone";
@@ -93,24 +79,27 @@ const Head = (props: Children): ReactElement => (
     {props.children}
   </thead>
 );
-const body = (
+const Body = (
   props: Children & { readonly group?: UiText | undefined },
-): ReactElement => (
-  <tbody>
-    {props.group === undefined ? null : (
-      <tr className="h-control-height-sm">
-        <th
-          scope="rowgroup"
-          colSpan={4}
-          className="text-left px-space-3 py-space-2 border-t-hairline border-b-hairline border-line-strong text-label text-ink-muted bg-surface-sunken"
-        >
-          {props.group}
-        </th>
-      </tr>
-    )}
-    {props.children}
-  </tbody>
-);
+): ReactElement => {
+  const span = use(FrameContext) === "positions" ? 5 : 4;
+  return (
+    <tbody>
+      {props.group === undefined ? null : (
+        <tr className="h-control-height-sm">
+          <th
+            scope="rowgroup"
+            colSpan={span}
+            className="text-left px-space-3 py-space-2 border-t-hairline border-b-hairline border-line-strong text-label text-ink-muted bg-surface-sunken"
+          >
+            {props.group}
+          </th>
+        </tr>
+      )}
+      {props.children}
+    </tbody>
+  );
+};
 const Row = (props: Children): ReactElement =>
   use(FrameContext) === "embedded" ? (
     <tr>{props.children}</tr>
@@ -189,6 +178,15 @@ const compactCells = {
     "py-gap-hairline px-space-2 border-t-hairline border-line text-body-sm text-left",
   end: "py-gap-hairline px-space-2 border-t-hairline border-line text-body-sm text-right",
 } as const;
+const PositionCell = (props: {
+  readonly children?: UiText | ReactElement | undefined;
+}): ReactElement => (
+  <td className="whitespace-nowrap px-space-3 py-space-1 border-t-hairline border-line text-right text-body-sm text-ink-muted">
+    <div className="h-full flex flex-col justify-center items-end">
+      {props.children}
+    </div>
+  </td>
+);
 const Cell = (props: CellProps): ReactElement => {
   const dense = use(DensityContext);
   const align = props.align ?? "start";
@@ -242,7 +240,7 @@ const RowHeader = (props: CellProps): ReactElement => {
 export const Table = {
   Root,
   Head,
-  Body: body,
+  Body,
   Row,
   Header: ColumnHeader,
   RowHeader,

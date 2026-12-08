@@ -497,3 +497,376 @@ fn the_command_serializes_the_rows_for_the_screen() {
         serde_json::from_str::<GetHoldingStopsRequest>(r#"{"scope":"current","symbol":"005930"}"#)
             .expect_err("알 수 없는 필드");
 }
+
+mod resilience {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use application::{
+        Clock, EventBus, HttpStatus, MissingData, PortError, PortErrorKind, QuoteObservation,
+        ReadEndpoint, RetryDelay, UnavailableCause,
+    };
+    use domain::{Candle, Currency, Quote, QuoteInstrument, TimeInterval, Timestamp};
+
+    use super::{
+        EmptyWatchlist, RECORDED_AT, adjusted, at, directory, held_backend, holding, hynix, master,
+        portfolio, price, row_of, samsung,
+    };
+    use crate::holdings_link::InstrumentDirectory;
+    use crate::ipc::briefing::kst_iso;
+    use crate::ipc::instruments::holding_stops::{
+        STOP_BARS_MAX_CONCURRENCY, StopBudgets, UiHoldingStopStatus,
+        load_holding_stops_with_budgets,
+    };
+    use crate::ipc::instruments::{InstrumentMarket, InstrumentsIpcState};
+    use crate::ipc::state::{BoxFuture, ScreenState};
+
+    struct SteppableClock {
+        seconds: AtomicI64,
+    }
+
+    impl SteppableClock {
+        fn new(start: i64) -> Self {
+            Self {
+                seconds: AtomicI64::new(start),
+            }
+        }
+
+        fn advance_by(&self, delta: i64) {
+            let _previous = self.seconds.fetch_add(delta, Ordering::SeqCst);
+        }
+    }
+
+    impl Clock for SteppableClock {
+        fn now(&self) -> Timestamp {
+            at(self.seconds.load(Ordering::SeqCst))
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum SymbolBehavior {
+        ReadyAfter(Duration),
+        Hang,
+        Fail(PortError),
+    }
+
+    struct ScriptedMarket {
+        quotes_delay: Option<Duration>,
+        behaviors: std::sync::RwLock<BTreeMap<String, SymbolBehavior>>,
+        calls: AtomicUsize,
+        active: AtomicUsize,
+        peak: AtomicUsize,
+    }
+
+    impl ScriptedMarket {
+        fn new(quotes_delay: Option<Duration>, entries: Vec<(&str, SymbolBehavior)>) -> Self {
+            let behaviors = entries
+                .into_iter()
+                .map(|(symbol, behavior)| (symbol.to_owned(), behavior))
+                .collect();
+            Self {
+                quotes_delay,
+                behaviors: std::sync::RwLock::new(behaviors),
+                calls: AtomicUsize::new(0),
+                active: AtomicUsize::new(0),
+                peak: AtomicUsize::new(0),
+            }
+        }
+
+        fn set_behavior(&self, symbol: &str, behavior: SymbolBehavior) {
+            let mut guard = self.behaviors.write().expect("락");
+            let _previous = guard.insert(symbol.to_owned(), behavior);
+        }
+
+        fn behavior(&self, symbol: &str) -> SymbolBehavior {
+            let guard = self.behaviors.read().expect("락");
+            guard
+                .get(symbol)
+                .copied()
+                .unwrap_or(SymbolBehavior::ReadyAfter(Duration::ZERO))
+        }
+    }
+
+    async fn reply_quotes(
+        delay: Option<Duration>,
+        instruments: Vec<QuoteInstrument>,
+    ) -> Result<Vec<QuoteObservation>, PortError> {
+        if let Some(wait) = delay {
+            tokio::time::sleep(wait).await;
+        }
+        Ok(instruments
+            .into_iter()
+            .map(|instrument| QuoteObservation {
+                result: Ok(Quote::try_new(
+                    instrument.symbol().clone(),
+                    Currency::Krw,
+                    Some(price("71400")),
+                    None,
+                    at(RECORDED_AT.saturating_add(3_600)),
+                )
+                .expect("시세")),
+                instrument,
+            })
+            .collect())
+    }
+
+    async fn run_behavior(
+        instrument: QuoteInstrument,
+        behavior: SymbolBehavior,
+    ) -> Result<Vec<Candle>, PortError> {
+        match behavior {
+            SymbolBehavior::ReadyAfter(wait) => {
+                if !wait.is_zero() {
+                    tokio::time::sleep(wait).await;
+                }
+                Ok((1..=20)
+                    .rev()
+                    .map(|day| adjusted(&instrument, day, None))
+                    .collect())
+            }
+            SymbolBehavior::Hang => {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Ok(Vec::new())
+            }
+            SymbolBehavior::Fail(failure) => Err(failure),
+        }
+    }
+
+    impl InstrumentMarket for ScriptedMarket {
+        fn quotes(
+            &self,
+            instruments: Vec<QuoteInstrument>,
+        ) -> BoxFuture<'_, Result<Vec<QuoteObservation>, PortError>> {
+            Box::pin(reply_quotes(self.quotes_delay, instruments))
+        }
+
+        fn daily(
+            &self,
+            _instrument: QuoteInstrument,
+            _window: TimeInterval,
+        ) -> BoxFuture<'_, Result<Vec<Candle>, PortError>> {
+            Box::pin(std::future::ready(Ok(Vec::new())))
+        }
+
+        fn adjusted_daily(
+            &self,
+            instrument: QuoteInstrument,
+            _window: TimeInterval,
+        ) -> BoxFuture<'_, Result<Vec<Candle>, PortError>> {
+            let _previous = self.calls.fetch_add(1, Ordering::SeqCst);
+            let behavior = self.behavior(instrument.symbol().as_str());
+            Box::pin(async move {
+                let current = self.active.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+                let _peak = self.peak.fetch_max(current, Ordering::SeqCst);
+                let reply = run_behavior(instrument, behavior).await;
+                let _after = self.active.fetch_sub(1, Ordering::SeqCst);
+                reply
+            })
+        }
+    }
+
+    fn rate_limited() -> PortError {
+        PortError::new(
+            ReadEndpoint::Candles,
+            HttpStatus::RateLimited,
+            PortErrorKind::Unavailable {
+                cause: UnavailableCause::RateLimited,
+                retry: RetryDelay::Unknown,
+            },
+        )
+    }
+
+    fn unsupported_stock() -> PortError {
+        PortError::new(
+            ReadEndpoint::Candles,
+            HttpStatus::NotFound,
+            PortErrorKind::NotFound(MissingData::Stock),
+        )
+    }
+
+    fn state_with(market: Arc<ScriptedMarket>, clock: Arc<SteppableClock>) -> InstrumentsIpcState {
+        InstrumentsIpcState::new(
+            market,
+            Arc::new(EmptyWatchlist),
+            clock,
+            Arc::new(EventBus::default()),
+        )
+    }
+
+    #[test]
+    fn slow_or_timed_out_holding_leaves_completed_holdings_ready() {
+        let market = Arc::new(ScriptedMarket::new(
+            None,
+            vec![
+                (
+                    "005930",
+                    SymbolBehavior::ReadyAfter(Duration::from_millis(5)),
+                ),
+                ("000660", SymbolBehavior::Hang),
+            ],
+        ));
+        let clock = Arc::new(SteppableClock::new(RECORDED_AT.saturating_add(3_600)));
+        let state = state_with(Arc::clone(&market), clock);
+        let screen = ScreenState::new(Arc::new(held_backend(Some(portfolio(vec![
+            holding(&samsung(), "65000"),
+            holding(&hynix(), "65000"),
+        ])))));
+        let budgets = StopBudgets {
+            quotes: Duration::from_millis(200),
+            bars: Duration::from_millis(120),
+            per_symbol: Duration::from_millis(80),
+        };
+        let stops = tauri::async_runtime::block_on(load_holding_stops_with_budgets(
+            &state,
+            Some(&screen),
+            &directory(),
+            budgets,
+        ))
+        .expect("부분 손절선");
+        assert_eq!(row_of(&stops, "005930").status, UiHoldingStopStatus::Ready);
+        assert_eq!(
+            row_of(&stops, "000660").status,
+            UiHoldingStopStatus::Unavailable
+        );
+    }
+
+    #[test]
+    fn slow_quotes_fall_back_to_stored_price_within_budget() {
+        let market = Arc::new(ScriptedMarket::new(
+            Some(Duration::from_secs(30)),
+            vec![("005930", SymbolBehavior::ReadyAfter(Duration::ZERO))],
+        ));
+        let clock = Arc::new(SteppableClock::new(RECORDED_AT.saturating_add(3_600)));
+        let state = state_with(market, clock);
+        let screen = ScreenState::new(Arc::new(held_backend(Some(portfolio(vec![holding(
+            &samsung(),
+            "65000",
+        )])))));
+        let budgets = StopBudgets {
+            quotes: Duration::from_millis(40),
+            bars: Duration::from_millis(200),
+            per_symbol: Duration::from_millis(150),
+        };
+        let stops = tauri::async_runtime::block_on(load_holding_stops_with_budgets(
+            &state,
+            Some(&screen),
+            &directory(),
+            budgets,
+        ))
+        .expect("저장가 폴백");
+        let row = row_of(&stops, "005930");
+        assert_eq!(row.status, UiHoldingStopStatus::Ready);
+        assert_eq!(row.stored_price_at, kst_iso(at(RECORDED_AT)));
+    }
+
+    #[test]
+    fn bar_fetches_run_with_bounded_concurrency() {
+        let masters = [
+            master("005930", "inst-1", "종목1"),
+            master("000660", "inst-2", "종목2"),
+            master("035420", "inst-3", "종목3"),
+            master("051910", "inst-4", "종목4"),
+            master("005380", "inst-5", "종목5"),
+            master("000270", "inst-6", "종목6"),
+        ];
+        let names = InstrumentDirectory::default();
+        names.replace(&masters);
+        let market = Arc::new(ScriptedMarket::new(
+            None,
+            masters
+                .iter()
+                .map(|item| {
+                    (
+                        item.row().symbol.as_str(),
+                        SymbolBehavior::ReadyAfter(Duration::from_millis(40)),
+                    )
+                })
+                .collect(),
+        ));
+        let clock = Arc::new(SteppableClock::new(RECORDED_AT.saturating_add(3_600)));
+        let state = state_with(Arc::clone(&market), clock);
+        let held = masters.iter().map(|item| holding(item, "65000")).collect();
+        let screen = ScreenState::new(Arc::new(held_backend(Some(portfolio(held)))));
+        let budgets = StopBudgets {
+            quotes: Duration::from_millis(200),
+            bars: Duration::from_secs(2),
+            per_symbol: Duration::from_secs(1),
+        };
+        let stops = tauri::async_runtime::block_on(load_holding_stops_with_budgets(
+            &state,
+            Some(&screen),
+            &names,
+            budgets,
+        ))
+        .expect("병렬 조회");
+        assert_eq!(stops.rows.len(), 6);
+        for row in &stops.rows {
+            assert_eq!(row.status, UiHoldingStopStatus::Ready);
+        }
+        let peak = market.peak.load(Ordering::SeqCst);
+        assert!(peak > 1, "병렬 실행되어야 한다: peak={peak}");
+        assert!(
+            peak <= STOP_BARS_MAX_CONCURRENCY,
+            "동시성 상한을 넘지 않아야 한다: peak={peak}"
+        );
+    }
+
+    #[test]
+    fn rate_limited_and_unsupported_failures_cool_down_for_sixty_seconds_then_retry() {
+        let market = Arc::new(ScriptedMarket::new(
+            None,
+            vec![
+                ("005930", SymbolBehavior::Fail(rate_limited())),
+                ("000660", SymbolBehavior::Fail(unsupported_stock())),
+            ],
+        ));
+        let clock = Arc::new(SteppableClock::new(RECORDED_AT.saturating_add(3_600)));
+        let state = state_with(Arc::clone(&market), Arc::clone(&clock));
+        let load = || {
+            let screen = ScreenState::new(Arc::new(held_backend(Some(portfolio(vec![
+                holding(&samsung(), "65000"),
+                holding(&hynix(), "65000"),
+            ])))));
+            tauri::async_runtime::block_on(load_holding_stops_with_budgets(
+                &state,
+                Some(&screen),
+                &directory(),
+                StopBudgets::DEFAULT,
+            ))
+            .expect("조회")
+        };
+        let first = load();
+        assert_eq!(
+            row_of(&first, "005930").status,
+            UiHoldingStopStatus::Unavailable
+        );
+        assert_eq!(
+            row_of(&first, "000660").status,
+            UiHoldingStopStatus::Unavailable
+        );
+        assert_eq!(market.calls.load(Ordering::SeqCst), 2);
+
+        clock.advance_by(60);
+        let cooled = load();
+        assert_eq!(
+            row_of(&cooled, "005930").status,
+            UiHoldingStopStatus::Unavailable
+        );
+        assert_eq!(market.calls.load(Ordering::SeqCst), 2);
+
+        market.set_behavior("005930", SymbolBehavior::ReadyAfter(Duration::ZERO));
+        clock.advance_by(1);
+        let recovered = load();
+        assert_eq!(market.calls.load(Ordering::SeqCst), 4);
+        assert_eq!(
+            row_of(&recovered, "005930").status,
+            UiHoldingStopStatus::Ready
+        );
+        assert_eq!(
+            row_of(&recovered, "000660").status,
+            UiHoldingStopStatus::Unavailable
+        );
+    }
+}

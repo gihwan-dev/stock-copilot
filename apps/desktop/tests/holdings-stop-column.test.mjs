@@ -6,10 +6,12 @@ import { screenDom } from "./screen-dom.mjs";
 import { fixtureSource } from "./screen-fixtures.mjs";
 
 const card = join(desktopRoot, "src/features/portfolio/ui/HoldingsCard.tsx");
+const ds = join(desktopRoot, "src/shared/ds/index.ts");
 const source = `
   import { createElement } from "react";
   import { render, cleanup } from "@testing-library/react";
   import { HoldingsCard } from ${JSON.stringify(card)};
+  import { Table } from ${JSON.stringify(ds)};
   ${fixtureSource}
   window.cleanup = cleanup;
   const holding = (id, name) => ({
@@ -55,6 +57,33 @@ const source = `
       },
     ] },
   });
+  window.showMixed = (stops) => render(createElement(HoldingsCard, {
+    holdings: [
+      holding("005930", "삼성전자"),
+      {
+        id: fx.id("AAPL"), name: fx.free("애플"), ticker: fx.free("AAPL"),
+        quantity: fx.qty("3"), value: fx.usd("600.00"),
+        profit: { amount: fx.usd("20.00"), rate: fx.pct("3.45"), direction: "up" },
+        trading: "trading",
+      },
+    ],
+    stops,
+    onOpenInstrument: () => {},
+    onOpenTransactions: () => {},
+  }));
+  window.showEmbeddedGroup = () => render(createElement(
+    Table.Root,
+    { frame: "embedded" },
+    createElement(
+      Table.Body,
+      { group: fx.free("원화 (KRW)") },
+      createElement(
+        Table.Row,
+        null,
+        createElement(Table.Cell, null, fx.free("행")),
+      ),
+    ),
+  ));
 `;
 
 const stopCell = (view, name) =>
@@ -124,6 +153,37 @@ test("손절선을 받는 중, 못 받음, 자료 없음을 값 없이 구분해
       assert.equal(view.container.textContent.includes("64,000"), false);
       w.cleanup();
     }
+  } finally {
+    bundle.close();
+  }
+});
+
+test("원화·달러 그룹 헤더는 5열 전체를 병합하고 손절선 셀은 줄바꿈을 막는다", async () => {
+  const bundle = await screenDom(source);
+  try {
+    const w = bundle.open();
+    const view = w.showMixed({
+      status: "error",
+      failure: { kind: "timeout" },
+    });
+    const groups = [...view.container.querySelectorAll('th[scope="rowgroup"]')];
+    assert.deepEqual(
+      groups.map((th) => [th.textContent, th.colSpan]),
+      [
+        ["원화 종목 (KRW)", 5],
+        ["달러 종목 (USD)", 5],
+      ],
+    );
+    const cell = stopCell(view, "삼성전자");
+    assert.equal(cell.textContent, "불러오지 못함");
+    assert.equal(cell.classList.contains("whitespace-nowrap"), true);
+    w.cleanup();
+    const embedded = w.showEmbeddedGroup();
+    const embeddedGroup = embedded.container.querySelector(
+      'th[scope="rowgroup"]',
+    );
+    assert.equal(embeddedGroup?.colSpan, 4);
+    w.cleanup();
   } finally {
     bundle.close();
   }

@@ -176,9 +176,14 @@ struct CachedClose {
 }
 
 #[derive(Debug, Clone)]
-struct CachedBars {
-    fetched: Timestamp,
-    bars: Arc<[Candle]>,
+enum CachedBars {
+    Ready {
+        fetched: Timestamp,
+        bars: Arc<[Candle]>,
+    },
+    Cooldown {
+        failed_at: Timestamp,
+    },
 }
 
 #[derive(Clone)]
