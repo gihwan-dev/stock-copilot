@@ -1261,6 +1261,38 @@ impl application::resolve_estimates::EstimateResolutionRepository for SqliteRepo
     }
 }
 
+impl application::ResearchWebStore for SqliteRepositories {
+    async fn save(
+        &self,
+        instrument: &InstrumentId,
+        items: &[domain::CollectedItem],
+    ) -> Result<WriteCompleted, SystemPortError> {
+        let guard = self.shared.read().await;
+        let database = opened(guard.as_ref(), REPOSITORY)?;
+        application::ResearchWebStore::save(&crate::WebItemStore::new(database), instrument, items)
+            .await
+    }
+}
+
+impl application::EstimateTaskRepository for SqliteRepositories {
+    async fn issue_task(
+        &self,
+        id: &domain::CalibrationEstimateId,
+        run: &AiRunId,
+        task: &domain::CostEligibleTask,
+    ) -> Result<RecordOutcome, SystemPortError> {
+        let guard = self.shared.read().await;
+        let database = opened(guard.as_ref(), REPOSITORY)?;
+        application::EstimateTaskRepository::issue_task(
+            &EstimateStore::new(database),
+            id,
+            run,
+            task,
+        )
+        .await
+    }
+}
+
 impl application::AiJobRecordStore for SqliteRepositories {
     async fn store_finished(
         &self,

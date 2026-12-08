@@ -167,19 +167,11 @@ export {
 } from "./risk-call";
 export { getSelfCheck, getStatus } from "./status-call";
 export { setAutoStart } from "./autostart-call";
-export {
-  getPerformance,
-  type PerformanceLine,
-  type PerformanceSpan,
-  type SignedRate,
-} from "./performance-call";
-export {
-  getDataStatus,
-  type DataJob,
-  type DataJobStatus,
-  type DataRunOutcome,
-  type DataStatusView,
-} from "./data-status-call";
+export { getPerformance, type SignedRate } from "./performance-call";
+export type { PerformanceLine, PerformanceSpan } from "./performance-call";
+export { getDataStatus, type DataJob } from "./data-status-call";
+export type { DataJobStatus, DataRunOutcome } from "./data-status-call";
+export type { DataStatusView } from "./data-status-call";
 export {
   activityRefreshMs,
   coreJobRuns,
@@ -217,23 +209,29 @@ export type {
   OrderSide,
   OrderStatus,
 } from "./order-views";
+export { getWeeklyReview } from "./weekly-review-call";
+export type {
+  WeeklyFindingKind,
+  WeeklyFindingView,
+} from "./weekly-review-call";
+export type {
+  WeeklyNarrativeStatus,
+  WeeklySecurityType,
+} from "./weekly-review-call";
+export type {
+  WeeklyReviewCardView,
+  WeeklyReviewView,
+} from "./weekly-review-call";
 export { getTransactions } from "./transactions-call";
 export { getThesis } from "./thesis-call";
 export { getSignals, requestOrderApproval, skipSignal } from "./signals-call";
 export { getRuleScorecard, skipSignalOccurrence } from "./rule-calls";
 export type { RuleParts, RuleScorecardView } from "./rule-views";
-export {
-  addWatchlist,
-  getInstrumentDetail,
-  getInstruments,
-  removeWatchlist,
-} from "./instruments-call";
-export {
-  getDashboardResearch,
-  type ResearchEntryView,
-  type ResearchSection,
-  type ResearchSource,
-} from "./dashboard-research";
+export { addWatchlist, removeWatchlist } from "./instruments-call";
+export { getInstrumentDetail, getInstruments } from "./instruments-call";
+export { getDashboardResearch } from "./dashboard-research";
+export type { ResearchEntryView, ResearchSection } from "./dashboard-research";
+export type { ResearchSource } from "./dashboard-research";
 export type {
   CautionCodeView,
   ComparisonDataView,

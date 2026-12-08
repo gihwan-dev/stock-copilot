@@ -241,6 +241,9 @@ impl<S: AiEventStream, M: Send> AiEventStream for AttachedStream<S, M> {
     fn stream_failure(&self) -> Option<application::StreamFailure> {
         self.inner.stream_failure()
     }
+    fn search_observations(&self) -> &[application::SearchObservation] {
+        self.inner.search_observations()
+    }
     async fn next(&mut self) -> Result<Option<AiEvent>, InformationError> {
         let next = self.inner.next().await;
         match &next {
@@ -795,6 +798,13 @@ impl<C: AiEventStream, G: AiEventStream, A: AiEventStream> AiEventStream for Rou
             Self::Claude(stream) => stream.stream_failure(),
             Self::Codex(stream) => stream.stream_failure(),
             Self::Antigravity(stream) => stream.stream_failure(),
+        }
+    }
+    fn search_observations(&self) -> &[application::SearchObservation] {
+        match self {
+            Self::Claude(stream) => stream.search_observations(),
+            Self::Codex(stream) => stream.search_observations(),
+            Self::Antigravity(stream) => stream.search_observations(),
         }
     }
     async fn next(&mut self) -> Result<Option<AiEvent>, InformationError> {

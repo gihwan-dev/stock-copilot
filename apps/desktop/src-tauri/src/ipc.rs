@@ -38,6 +38,7 @@ pub mod thesis;
 pub mod toss;
 pub mod transactions;
 pub mod updates;
+pub mod weekly_review;
 
 #[cfg(test)]
 mod tests;

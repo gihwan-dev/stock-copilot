@@ -23,6 +23,7 @@ import {
   getStatus,
   getThesis,
   getTransactions,
+  getWeeklyReview,
   investorProfile,
   orderSettings,
   pendingScreenSources,
@@ -78,6 +79,7 @@ const coreScreenSources: ScreenSources = {
   skipSignal,
   skipSignalOccurrence,
   requestOrderApproval,
+  weeklyReview: getWeeklyReview,
 };
 
 const CoreEventBridge = (): null => {

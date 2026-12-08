@@ -34,6 +34,7 @@ import type { OrderHistoryView, OrderReconciliationView } from "./order-views";
 import type { UnrealizedPnl } from "./portfolio-views";
 import type { RuleScorecardView } from "./rule-views";
 import type { IpcFailure } from "./schema";
+import type { WeeklyReviewView } from "./weekly-review-views";
 
 type PriceDirection = "up" | "down" | "flat";
 
@@ -116,13 +117,11 @@ export type AllocationRow = {
   readonly level: "normal" | "warning" | "over-cap" | null;
 };
 
-type ConcentrationState = "balanced" | "concentrated";
-
 export type AllocationView = {
   readonly instruments: readonly AllocationRow[];
   readonly sectors: readonly AllocationRow[];
   readonly sectorRefresh: "pending" | "settled";
-  readonly concentration: ConcentrationState;
+  readonly concentration: "balanced" | "concentrated";
 };
 
 export type TransactionKind =
@@ -195,9 +194,7 @@ export type StatusView = {
   readonly aiLimit: AiLimitState;
   readonly sources: readonly SourceStatus[];
   readonly aiUsage: readonly AiUsageRow[];
-  readonly webModel?: {
-    readonly kind: "blocked" | "retrying";
-  };
+  readonly webModel?: { readonly kind: "blocked" | "retrying" };
   readonly orderReconciliation?: OrderReconciliationView | undefined;
 };
 
@@ -213,6 +210,7 @@ export type ScreenSources = EstimateSources &
     readonly transactions: Load<TransactionsView>;
     readonly selfCheck: Load<SelfCheckView>;
     readonly status: Load<StatusView>;
+    readonly weeklyReview: Load<WeeklyReviewView>;
   };
 
 const pending = <T>(): Load<T> => {
@@ -245,4 +243,5 @@ export const pendingScreenSources: ScreenSources = {
   transactions: pending<TransactionsView>(),
   selfCheck: pending<SelfCheckView>(),
   status: pending<StatusView>(),
+  weeklyReview: pending<WeeklyReviewView>(),
 };

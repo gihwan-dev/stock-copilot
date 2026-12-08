@@ -665,9 +665,11 @@ pub use candidate_discovery::{
 };
 mod weekly_review;
 pub use weekly_review::{
-    RunWeeklyReview, ScorecardRefresh, ScorecardUpdate, WeeklyFindings, WeeklyNarrative,
-    WeeklyReviewCard, WeeklyReviewCards, WeeklyReviewError, WeeklyReviewInputs,
-    WeeklyReviewNarrator, WeeklyReviewRun, WeeklyReviewSource,
+    RunWeeklyReview, ScorecardRefresh, ScorecardUpdate, StoredScorecardUpdate, StoredWeeklyFinding,
+    StoredWeeklyFindings, StoredWeeklyNarrative, StoredWeeklyReview, WeeklyFindings,
+    WeeklyHoldingCount, WeeklyNarrative, WeeklyReviewCard, WeeklyReviewCards, WeeklyReviewError,
+    WeeklyReviewInputs, WeeklyReviewNarrator, WeeklyReviewReader, WeeklyReviewRun,
+    WeeklyReviewSource,
 };
 mod paired_comparison;
 pub use paired_comparison::{

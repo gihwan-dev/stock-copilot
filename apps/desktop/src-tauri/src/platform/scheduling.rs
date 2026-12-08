@@ -312,6 +312,8 @@ pub fn register_stored_jobs<R: Runtime, P: PortTypes>(
     registry.register(BriefingJob::morning(stored()))?;
     registry.register(BriefingJob::closing_review(stored()))?;
     registry.register(BriefingJob::pre_us_market(stored()))?;
+    registry.register(scheduler::CandidateDiscoveryJob::new(stored()))?;
+    registry.register(scheduler::WeeklyReviewJob::new(stored()))?;
     registry.register(DailyValuationJob::new(stored()))?;
     registry.register(IntradayWatchJob::new(stored(), intraday))?;
     registry.register(TransactionsSyncJob::new(

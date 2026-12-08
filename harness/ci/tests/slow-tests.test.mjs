@@ -97,6 +97,12 @@ test("manifest problems name missing tests, unknown groups, empty triggers and d
         triggers: ["crates/adapters/store-sqlite/"],
         reason: "r",
       },
+      {
+        binary: "broker-toss::absent_target",
+        name: "tests::external_consumers_cannot_construct_arbitrary_requests_or_origins",
+        triggers: ["crates/adapters/broker-toss/"],
+        reason: "r",
+      },
     ],
   };
   const problems = manifestProblems(broken, root);
@@ -112,9 +118,80 @@ test("manifest problems name missing tests, unknown groups, empty triggers and d
       problem.includes("missing_mod::absent_store_test가 없다"),
     ),
   );
+  assert.ok(
+    problems.some((problem) =>
+      problem.includes("broker-toss::absent_target에 테스트"),
+    ),
+  );
   assert.deepEqual(manifestProblems({ node: [], nextest: [] }, root), [
     `${MANIFEST_FILE}: groups, node, nextest 세 칸만 있어야 한다`,
   ]);
+});
+
+test("manifest problems resolve submodule integration tests and reject non-entry helper folders", () => {
+  const folder = mkdtempSync(join(tmpdir(), "slow-tests-integration-"));
+  const put = (path, text) => {
+    mkdirSync(join(folder, path, ".."), { recursive: true });
+    writeFileSync(join(folder, path), text);
+  };
+  put("Cargo.toml", '[workspace]\nmembers = ["crates/sample"]\n');
+  put("crates/sample/Cargo.toml", '[package]\nname = "sample"\n');
+  put("crates/sample/tests/single.rs", "#[test]\nfn in_single_file() {}\n");
+  put("crates/sample/tests/dir_suite/main.rs", "mod sub;\n");
+  put(
+    "crates/sample/tests/dir_suite/sub/cases.rs",
+    "#[test]\nfn in_dir_submodule() {}\n",
+  );
+  put("crates/sample/tests/file_suite.rs", "mod sub;\n");
+  put(
+    "crates/sample/tests/file_suite/sub.rs",
+    "#[test]\nfn in_file_submodule() {}\n",
+  );
+  put(
+    "crates/sample/tests/helpers/util.rs",
+    "#[test]\nfn in_helper_without_entry() {}\n",
+  );
+  const entry = (binary, name) => ({
+    binary,
+    name,
+    triggers: ["crates/sample/"],
+    reason: "r",
+  });
+  assert.deepEqual(
+    manifestProblems(
+      {
+        groups: {},
+        node: [],
+        nextest: [
+          entry("sample::single", "in_single_file"),
+          entry("sample::dir_suite", "sub::cases::in_dir_submodule"),
+          entry("sample::file_suite", "sub::in_file_submodule"),
+        ],
+      },
+      folder,
+    ),
+    [],
+  );
+  const problems = manifestProblems(
+    {
+      groups: {},
+      node: [],
+      nextest: [
+        entry("sample::helpers", "util::in_helper_without_entry"),
+        entry("sample::missing", "in_single_file"),
+        entry("sample::single", "absent_fn"),
+      ],
+    },
+    folder,
+  );
+  assert.equal(problems.length, 3);
+  assert.ok(
+    problems.some((problem) => problem.includes("sample::helpers에 테스트")),
+  );
+  assert.ok(
+    problems.some((problem) => problem.includes("sample::missing에 테스트")),
+  );
+  assert.ok(problems.some((problem) => problem.includes("absent_fn가 없다")));
 });
 
 test("a slow test runs in the gate only when its file, a trigger, a group path or the selection itself changed", () => {
@@ -383,11 +460,18 @@ test("a helper module imported by a slow test selects that test although no list
     "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
   ];
   const allStoreSlow = [...storeBoundarySlow, ...storeMappingSlow];
+  const linuxCompileBoundarySlow = [
+    "tests::external_consumers_cannot_construct_arbitrary_requests_or_origins",
+    "tests::mapping_repository_port_rejects_symbol_or_raw_instrument_id_candidates",
+    "tests::correction_port_enforces_single_use_and_rejects_unconfirmed_prompts_at_compile_time",
+    "tests::sealed_order_types_cannot_be_forged_cloned_serialized_or_reused",
+  ];
   for (const unrelated of [
     "apps/desktop/src/App.tsx",
     "apps/desktop/src-tauri/src/main.rs",
     "crates/scheduler/src/lib.rs",
-    "crates/adapters/broker-toss/src/lib.rs",
+    "crates/adapters/sources/src/lib.rs",
+    "crates/mcp-server/src/lib.rs",
     "crates/adapters/platform-macos/src/lib.rs",
   ])
     assert.deepEqual(
@@ -406,19 +490,40 @@ test("a helper module imported by a slow test selects that test although no list
     "rust-toolchain.toml",
   ]) {
     const selected = chosenNames(manifest, "nextest", [sharedPath]);
-    for (const name of allStoreSlow)
+    for (const name of [...allStoreSlow, ...linuxCompileBoundarySlow])
       assert.ok(selected.includes(name), `${sharedPath} -> ${name}`);
   }
   assert.deepEqual(
     chosenNames(manifest, "nextest", ["crates/domain/src/lib.rs"]),
-    allStoreSlow,
+    [...allStoreSlow, ...linuxCompileBoundarySlow],
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", ["crates/testkit/src/lib.rs"]),
     [
       ...storeBoundarySlow,
       "instrument_mapping_correction_tests::domain_memory_and_sqlite_match_across_state_machine_differential_sequences",
+      ...linuxCompileBoundarySlow,
     ],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
+      "crates/adapters/broker-toss/src/lib.rs",
+    ]),
+    [
+      "tests::external_consumers_cannot_construct_arbitrary_requests_or_origins",
+    ],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
+      "crates/adapters/broker-toss-schema/src/lib.rs",
+    ]),
+    [
+      "tests::external_consumers_cannot_construct_arbitrary_requests_or_origins",
+    ],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", ["crates/order-execution/src/lib.rs"]),
+    ["tests::sealed_order_types_cannot_be_forged_cloned_serialized_or_reused"],
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
@@ -461,7 +566,8 @@ test("a helper module imported by a slow test selects that test although no list
   );
   assert.equal(
     chosenNames(manifest, "nextest", ["crates/xtask/src/main.rs"]).some(
-      (name) => allStoreSlow.includes(name),
+      (name) =>
+        allStoreSlow.includes(name) || linuxCompileBoundarySlow.includes(name),
     ),
     false,
   );

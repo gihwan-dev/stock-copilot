@@ -36,7 +36,7 @@ const plans = {
     scope: "keys",
     keys: [queryKeys.selfCheck, queryKeys.status, queryKeys.settings],
   },
-  jobs: { scope: "keys", keys: [queryKeys.status] },
+  jobs: { scope: "keys", keys: [queryKeys.status, queryKeys.weeklyReview] },
   activity: {
     scope: "keys",
     keys: [queryKeys.importantDisclosures, queryKeys.orders, queryKeys.status],
