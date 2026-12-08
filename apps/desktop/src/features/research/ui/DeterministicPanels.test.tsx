@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { Badge, DataText, Inline, Table, Text } from "../../../shared/ds";
 import type {
+  CandidateMarketView,
   QuantComparisonRowView,
   QuantScoresView,
 } from "../../../shared/ipc";
@@ -26,6 +27,7 @@ const makeScore = (
 type RowInput = {
   readonly code: "000660" | "005930";
   readonly name: "SK Hynix" | "Samsung";
+  readonly market: CandidateMarketView;
   readonly role: QuantComparisonRowView["role"];
   readonly data: QuantComparisonRowView["data"];
   readonly scores: QuantScoresView | null;
@@ -39,6 +41,7 @@ const makeRow = (input: RowInput): QuantComparisonRowView => {
   return {
     symbol: symbol.value,
     displayName: displayName.value,
+    market: input.market,
     role: input.role,
     detail: "available",
     data: input.data,
@@ -54,6 +57,8 @@ const sampleScores = (): QuantScoresView => ({
   growthScore: makeScore("80"),
   momentumScore: makeScore("88"),
   tier: "priorityReview",
+  grade: "strongRecommend",
+  vsWeakestHolding: null,
   swapHint: "considerSwap",
   caution: "shortTermOverheated",
   fiscalYear: makeScore("2025"),
@@ -96,6 +101,7 @@ const deferredReviewCell = {
 const deferredRow = makeRow({
   code: "000660",
   name: "SK Hynix",
+  market: "kr",
   role: "candidate",
   data: "deferred",
   scores: null,
@@ -113,6 +119,10 @@ const deferredHeaderCell = {
           {
             type: Badge,
             props: { tone: "primary", children: researchText.roleCandidate },
+          },
+          {
+            type: Badge,
+            props: { tone: "neutral", children: researchText.marketKr },
           },
           {
             type: DataText,
@@ -137,6 +147,7 @@ test("ComparisonTable places dashes in numeric columns and keeps missing status 
   expect(ComparisonTable({ rows: [deferredRow], open })).toMatchObject({
     type: Table.Root,
     props: {
+      caption: researchText.comparisonCaption,
       dense: "dense",
       children: [
         { type: Table.Head },
@@ -172,6 +183,7 @@ test("ComparisonTable renders scored rows with right-aligned numeric scores and 
   const scoredRow = makeRow({
     code: "005930",
     name: "Samsung",
+    market: "kr",
     role: "held",
     data: "scored",
     scores,
@@ -179,6 +191,7 @@ test("ComparisonTable renders scored rows with right-aligned numeric scores and 
   expect(ComparisonTable({ rows: [scoredRow], open })).toMatchObject({
     type: Table.Root,
     props: {
+      caption: researchText.comparisonCaption,
       children: [
         { type: Table.Head },
         {

@@ -136,6 +136,15 @@ pub enum ReviewTier {
     CautionNeeded,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RecommendationGrade {
+    StrongRecommend,
+    PositiveReview,
+    NeutralWatch,
+    CautiousHold,
+    Avoid,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CautionReason {
     HardFilterDisqualified(HardFilterCode),
@@ -223,6 +232,7 @@ pub struct QuantScoredRow {
     pub percentile_rank: QuantScore,
     pub basis: CrossSectionSampleBasis,
     pub tier: ReviewTier,
+    pub grade: RecommendationGrade,
     pub cautions: Vec<CautionReason>,
     pub replacement: ReplacementHint,
 }
@@ -1065,6 +1075,67 @@ fn determine_review_tier(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CautionSeverity {
+    HardFilter,
+    FatalFinancial,
+    Advisory,
+}
+
+const fn classify_caution(reason: CautionReason) -> CautionSeverity {
+    match reason {
+        CautionReason::HardFilterDisqualified(_) => CautionSeverity::HardFilter,
+        CautionReason::OperatingAndCashLoss | CautionReason::EarningsIllusionPenalty => {
+            CautionSeverity::FatalFinancial
+        }
+        CautionReason::WeakQuality
+        | CautionReason::OvervaluedLowQuality
+        | CautionReason::ShortTermOverheated
+        | CautionReason::HighCreditOrShort
+        | CautionReason::ShareDilutionWarning
+        | CautionReason::BrokenTrend => CautionSeverity::Advisory,
+    }
+}
+
+fn determine_recommendation_grade(
+    item: &QuantStockInput,
+    tup: PillarTuple,
+    basis: CrossSectionSampleBasis,
+    cautions: &[CautionReason],
+) -> RecommendationGrade {
+    let has_hard = cautions
+        .iter()
+        .copied()
+        .any(|reason| classify_caution(reason) == CautionSeverity::HardFilter);
+    let has_fatal = cautions
+        .iter()
+        .copied()
+        .any(|reason| classify_caution(reason) != CautionSeverity::Advisory);
+    let has_op_cash_loss = cautions.contains(&CautionReason::OperatingAndCashLoss);
+    if tup.total.0 < Decimal::from(35_u32) || has_hard || has_op_cash_loss {
+        return RecommendationGrade::Avoid;
+    }
+    let balanced = tup.quality.0 >= Decimal::from(55_u32)
+        && tup.value.0 >= Decimal::from(50_u32)
+        && tup.growth.0 >= Decimal::from(40_u32)
+        && tup.momentum.0 >= Decimal::from(45_u32);
+    let strong_floor = if basis == CrossSectionSampleBasis::AbsoluteFallback {
+        Decimal::from(75_u32)
+    } else {
+        Decimal::from(72_u32)
+    };
+    if !has_fatal && balanced && item.trend == TrendHealth::Intact && tup.total.0 >= strong_floor {
+        return RecommendationGrade::StrongRecommend;
+    }
+    if !has_fatal && cautions.len() <= 1 && tup.total.0 >= Decimal::from(58_u32) {
+        return RecommendationGrade::PositiveReview;
+    }
+    if !has_fatal && cautions.len() <= 2 && tup.total.0 >= Decimal::from(45_u32) {
+        return RecommendationGrade::NeutralWatch;
+    }
+    RecommendationGrade::CautiousHold
+}
+
 fn build_scored_row(
     item: &QuantStockInput,
     hard_codes: &[HardFilterCode],
@@ -1076,6 +1147,7 @@ fn build_scored_row(
     let pct_rank = percentile_rank_of(tup.total, all_totals);
     let cautions = collect_cautions(item, hard_codes, tup.quality, tup.value);
     let tier = determine_review_tier(item, tup, pct_rank, basis, &cautions);
+    let grade = determine_recommendation_grade(item, tup, basis, &cautions);
     let replacement = match (item.role, tier, weakest_held) {
         (QuantPositionRole::Candidate, ReviewTier::PriorityReview, Some(weak)) => {
             let threshold = saturating_sum(Amount::new(weak.0), Amount::new(Decimal::from(15_u32)));
@@ -1100,6 +1172,7 @@ fn build_scored_row(
         percentile_rank: pct_rank,
         basis,
         tier,
+        grade,
         cautions,
         replacement,
     }
@@ -1340,5 +1413,54 @@ mod tests {
             top_row.replacement,
             ReplacementHint::ConsiderSwapOverWeakestHolding
         );
+    }
+}
+
+#[cfg(test)]
+mod grade_tests {
+    use super::tests::{amt, sample_stock};
+    use super::{
+        QuantPositionRole, RecommendationGrade, ReviewTier, SettledBarCount, TrendHealth,
+        score_market_universe,
+    };
+
+    #[test]
+    fn grades_separate_five_levels_and_keep_strong_broken_trend_above_avoid() {
+        let mut distressed = sample_stock("000020", QuantPositionRole::Held, -3);
+        distressed.settled_bars = SettledBarCount::new(150);
+        let mut broken_solid = sample_stock("005930", QuantPositionRole::Candidate, 3);
+        broken_solid.trend = TrendHealth::Broken;
+        let weak = sample_stock("000100", QuantPositionRole::Candidate, -3);
+        let mid_low = sample_stock("000200", QuantPositionRole::Candidate, -1);
+        let mid = sample_stock("000300", QuantPositionRole::Candidate, 0);
+        let mid_high = sample_stock("000400", QuantPositionRole::Candidate, 1);
+        let strong = sample_stock("012450", QuantPositionRole::Candidate, 5);
+        let mut op_cash_loss = sample_stock("000999", QuantPositionRole::Held, -2);
+        op_cash_loss.ebit_ttm = amt(-10_000_000_000, 0);
+        op_cash_loss.ocf_ttm = amt(-8_000_000_000, 0);
+
+        let scored = score_market_universe(&[
+            distressed,
+            broken_solid,
+            weak,
+            mid_low,
+            mid,
+            mid_high,
+            strong,
+            op_cash_loss,
+        ]);
+        let by_sym = |code: &str| {
+            scored
+                .iter()
+                .find(|row| row.symbol.as_str() == code)
+                .expect("종목")
+        };
+        assert_eq!(by_sym("000020").grade, RecommendationGrade::Avoid);
+        assert_eq!(by_sym("000999").grade, RecommendationGrade::Avoid);
+        assert_eq!(by_sym("012450").grade, RecommendationGrade::StrongRecommend);
+        let broken_row = by_sym("005930");
+        assert_eq!(broken_row.tier, ReviewTier::CautionNeeded);
+        assert_eq!(broken_row.grade, RecommendationGrade::PositiveReview);
+        assert!(by_sym("000100").grade >= RecommendationGrade::CautiousHold);
     }
 }

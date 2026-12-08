@@ -234,6 +234,7 @@ export type {
 } from "./dashboard-research";
 export type { ResearchSource } from "./dashboard-research";
 export type {
+  CandidateMarketView,
   CautionCodeView,
   ComparisonDataView,
   LayerBadgeToneView,
@@ -242,6 +243,7 @@ export type {
   MacroFactorView,
   QuantComparisonRowView,
   QuantScoresView,
+  RecommendationGradeView,
   ResearchLayerCardView,
   ReviewTierView,
 } from "./dashboard-research-rows";

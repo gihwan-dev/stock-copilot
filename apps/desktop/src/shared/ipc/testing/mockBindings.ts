@@ -1625,6 +1625,8 @@ export type UiBuyCondition =
   | "squeeze_breakout"
   | "no_risk_disclosure";
 
+export type UiCandidateMarket = "kr" | "us";
+
 export type UiCardExpiry = "5" | "10" | "15" | "30";
 
 export type UiCashAfter = {
@@ -1708,6 +1710,7 @@ export type UiClaimVerdict = "intact" | "weakened" | "broken" | "unverifiable";
 export type UiComparisonData =
   | "scored"
   | "keyMissing"
+  | "secContactMissing"
   | "noFinancials"
   | "notCollected"
   | "shortHistory"
@@ -3378,6 +3381,7 @@ export type UiQuantComparisonRow =
 export type UiQuantComparisonRow_Deserialize = {
   symbol: string;
   displayName: string;
+  market?: UiCandidateMarket;
   role: UiQuantRole;
   detail: ResearchDetail;
   data: UiComparisonData;
@@ -3387,6 +3391,7 @@ export type UiQuantComparisonRow_Deserialize = {
 export type UiQuantComparisonRow_Serialize = {
   symbol: string;
   displayName: string;
+  market: UiCandidateMarket;
   role: UiQuantRole;
   detail: ResearchDetail;
   data: UiComparisonData;
@@ -3405,6 +3410,8 @@ export type UiQuantScores_Deserialize = {
   growthScore: string;
   momentumScore: string;
   tier: UiReviewTier;
+  grade?: UiRecommendationGrade;
+  vsWeakestHolding?: string | null;
   swapHint: UiSwapHint;
   caution?: UiCautionCode | null;
   fiscalYear: string;
@@ -3418,10 +3425,19 @@ export type UiQuantScores_Serialize = {
   growthScore: string;
   momentumScore: string;
   tier: UiReviewTier;
+  grade: UiRecommendationGrade;
+  vsWeakestHolding: string | null;
   swapHint: UiSwapHint;
   caution: UiCautionCode | null;
   fiscalYear: string;
 };
+
+export type UiRecommendationGrade =
+  | "strongRecommend"
+  | "positiveReview"
+  | "neutralWatch"
+  | "cautiousHold"
+  | "avoid";
 
 export type UiResearchLayerCard = {
   status: UiLayerStatus;

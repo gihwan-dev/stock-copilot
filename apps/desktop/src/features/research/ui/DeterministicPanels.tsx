@@ -4,20 +4,18 @@ import {
   Button,
   DataText,
   Inline,
-  Stack,
   Table,
   Text,
 } from "../../../shared/ds";
 import type {
-  CautionCodeView,
+  CandidateMarketView,
   ComparisonDataView,
-  LayerBadgeToneView,
   QuantComparisonRowView,
   QuantScoresView,
-  ReviewTierView,
 } from "../../../shared/ipc";
 import type { EntityId, UiText } from "../../../shared/lib";
 import { researchText } from "../messages";
+import { ScoredReviewCell, missingDataLabels } from "./ComparisonReviewCells";
 
 const TableRoot = Table.Root;
 const TableHead = Table.Head;
@@ -41,81 +39,8 @@ export const ResearchInstrumentAction = (props: {
   </Button>
 );
 
-const cautionLabels = {
-  insufficientData: researchText.cautionInsufficientData,
-  marketWarning: researchText.cautionMarketWarning,
-  lowLiquidity: researchText.cautionLowLiquidity,
-  financialDistress: researchText.cautionFinancialDistress,
-  creditOverheat: researchText.cautionCreditOverheat,
-  excessiveDilution: researchText.cautionExcessiveDilution,
-  earningsIllusion: researchText.cautionEarningsIllusion,
-  weakQuality: researchText.cautionWeakQuality,
-  operatingCashLoss: researchText.cautionOperatingCashLoss,
-  overvalued: researchText.cautionOvervalued,
-  shortTermOverheated: researchText.cautionShortTermOverheated,
-  highCreditOrShort: researchText.cautionHighCreditOrShort,
-  dilutionWarning: researchText.cautionDilutionWarning,
-  brokenTrend: researchText.cautionBrokenTrend,
-} as const satisfies Record<CautionCodeView, UiText>;
-
-const missingDataLabels = {
-  scored: researchText.dataFetchFailed,
-  fetchFailed: researchText.dataFetchFailed,
-  keyMissing: researchText.dataKeyMissing,
-  noFinancials: researchText.dataNoFinancials,
-  notCollected: researchText.dataNotCollected,
-  shortHistory: researchText.dataShortHistory,
-  deferred: researchText.dataDeferred,
-} as const satisfies Record<ComparisonDataView, UiText>;
-
-const tierBadgeProps = (
-  tier: ReviewTierView,
-): { readonly label: UiText; readonly tone: LayerBadgeToneView } => {
-  switch (tier) {
-    case "priorityReview":
-      return { label: researchText.tierPriorityReview, tone: "primary" };
-    case "watchPending":
-      return { label: researchText.tierWatchPending, tone: "neutral" };
-    case "cautionNeeded":
-      return { label: researchText.tierCautionNeeded, tone: "alert" };
-  }
-};
-
-const ScoredReviewCell = (props: {
-  readonly scores: QuantScoresView;
-}): ReactElement => {
-  const tierInfo = tierBadgeProps(props.scores.tier);
-  return (
-    <Stack gap="space-1">
-      <Inline gap="space-1" align="center" wrap="nowrap">
-        <Badge tone={tierInfo.tone}>{tierInfo.label}</Badge>
-        {props.scores.swapHint === "considerSwap" ? (
-          <Badge tone="primary">{researchText.swapHintBadge}</Badge>
-        ) : (
-          []
-        )}
-      </Inline>
-      <Inline gap="space-2" align="center" wrap="nowrap">
-        {props.scores.caution === null ? (
-          []
-        ) : (
-          <Text as="span" variant="body-sm">
-            {cautionLabels[props.scores.caution]}
-          </Text>
-        )}
-        <Inline gap="space-1" align="center" wrap="nowrap">
-          <Text as="span" variant="caption" tone="ink-muted">
-            {researchText.fiscalYearPrefix}
-          </Text>
-          <DataText value={props.scores.fiscalYear} variant="caption" />
-          <Text as="span" variant="caption" tone="ink-muted">
-            {researchText.fiscalYearSuffix}
-          </Text>
-        </Inline>
-      </Inline>
-    </Stack>
-  );
-};
+const marketBadgeLabel = (market: CandidateMarketView): UiText =>
+  market === "us" ? researchText.marketUs : researchText.marketKr;
 
 const rowHeader = (
   row: QuantComparisonRowView,
@@ -128,6 +53,7 @@ const rowHeader = (
           ? researchText.roleHeld
           : researchText.roleCandidate}
       </Badge>
+      <Badge tone="neutral">{marketBadgeLabel(row.market)}</Badge>
       <DataText value={row.displayName} variant="emphasis" />
       <DataText value={row.symbol} variant="code" />
       {row.detail === "available" ? (
@@ -139,7 +65,10 @@ const rowHeader = (
   </TableRowHeader>
 );
 
-const scoredCells = (scores: QuantScoresView): readonly ReactElement[] => [
+const scoredCells = (
+  role: QuantComparisonRowView["role"],
+  scores: QuantScoresView,
+): readonly ReactElement[] => [
   <TableCell key="total" align="end">
     <DataText value={scores.totalScore} variant="emphasis" />
   </TableCell>,
@@ -156,7 +85,7 @@ const scoredCells = (scores: QuantScoresView): readonly ReactElement[] => [
     <DataText value={scores.momentumScore} />
   </TableCell>,
   <TableCell key="review" wrap="nowrap">
-    <ScoredReviewCell scores={scores} />
+    <ScoredReviewCell role={role} scores={scores} />
   </TableCell>,
 ];
 
@@ -212,7 +141,7 @@ export const ComparisonTable = (props: {
             rowHeader(row, props.open),
             ...(row.scores === null
               ? missingCells(row.data)
-              : scoredCells(row.scores)),
+              : scoredCells(row.role, row.scores)),
           ]}
         </TableRow>
       ))}

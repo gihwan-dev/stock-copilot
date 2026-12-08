@@ -35,6 +35,7 @@ const sampleCandidateRows = (): readonly QuantComparisonRowView[] => {
     {
       symbol: symbol.value,
       displayName: displayName.value,
+      market: "kr",
       role: "candidate",
       detail: "available",
       data: "keyMissing",

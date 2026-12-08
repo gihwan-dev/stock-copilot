@@ -8,15 +8,19 @@ use application::{
 };
 use domain::{
     DisclosureGrade, DisclosureRevision, DiscoveryCandidate, DiscoverySeed, DiscoverySource,
-    InstrumentId, KnownMarket, RankingCautionFilter, RankingDuration, RankingKind, RankingLimit,
-    SectorComposition, SectorId, StockRanking, Symbol, Timestamp, UntrustedText,
-    discovery_exclusion, grade_disclosure,
+    DiversifiedDiscoveryInput, InstrumentId, KnownMarket, Money, RankingCautionFilter,
+    RankingDuration, RankingKind, RankingLimit, SectorAmount, SectorComposition, SectorId,
+    StockRanking, Symbol, Timestamp, UntrustedText, discovery_exclusion, grade_disclosure,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 const LIST_DEPTH: usize = 30;
 const LEADING_SECTORS: usize = 3;
+const SECTOR_REPRESENTATIVES: usize = 3;
 const DAY_SECONDS: i64 = 86_400;
 pub(super) const MARKETS: [KnownMarket; 2] = [KnownMarket::Kr, KnownMarket::Us];
 
@@ -121,6 +125,185 @@ impl Lists<'_> {
         }
         found
     }
+
+    async fn fetch_medium_ranking(
+        source: &dyn ToolMarketSource,
+        kind: RankingKind,
+        market: KnownMarket,
+        duration: RankingDuration,
+        limit: RankingLimit,
+    ) -> Option<StockRanking> {
+        let query = RankingQuery::try_new(
+            kind,
+            market,
+            duration,
+            limit,
+            RankingCautionFilter::Excluded,
+        )
+        .ok()?;
+        source.rankings(query).await.ok()
+    }
+
+    pub(super) async fn medium_term_rankings(&self) -> Vec<StockRanking> {
+        const QUERIES: [(RankingDuration, RankingKind, KnownMarket); 8] = [
+            (
+                RankingDuration::Week,
+                RankingKind::MarketTradingAmount,
+                KnownMarket::Kr,
+            ),
+            (
+                RankingDuration::Week,
+                RankingKind::MarketTradingAmount,
+                KnownMarket::Us,
+            ),
+            (
+                RankingDuration::Week,
+                RankingKind::TopGainers,
+                KnownMarket::Kr,
+            ),
+            (
+                RankingDuration::Week,
+                RankingKind::TopGainers,
+                KnownMarket::Us,
+            ),
+            (
+                RankingDuration::Month,
+                RankingKind::MarketTradingAmount,
+                KnownMarket::Kr,
+            ),
+            (
+                RankingDuration::Month,
+                RankingKind::MarketTradingAmount,
+                KnownMarket::Us,
+            ),
+            (
+                RankingDuration::Month,
+                RankingKind::TopGainers,
+                KnownMarket::Kr,
+            ),
+            (
+                RankingDuration::Month,
+                RankingKind::TopGainers,
+                KnownMarket::Us,
+            ),
+        ];
+        let Some(source) = self.source.as_ref() else {
+            return Vec::new();
+        };
+        let Ok(limit) = RankingLimit::try_new(LIST_DEPTH) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for (duration, kind, market) in QUERIES {
+            if let Some(ranking) =
+                Self::fetch_medium_ranking(source.as_ref(), kind, market, duration, limit).await
+            {
+                found.push(ranking);
+            }
+        }
+        found
+    }
+}
+
+pub(super) fn sector_bluechips(
+    compositions: &[SectorComposition],
+) -> Vec<(Symbol, DiscoverySource)> {
+    let mut out = Vec::new();
+    for composition in compositions {
+        let mut members: Vec<_> = composition.stocks().iter().collect();
+        members.sort_by(|left, right| {
+            let left_cap = match left.market_capitalization() {
+                SectorAmount::Available(money) => Some(money.amount().as_decimal()),
+                SectorAmount::Unavailable => None,
+            };
+            let right_cap = match right.market_capitalization() {
+                SectorAmount::Available(money) => Some(money.amount().as_decimal()),
+                SectorAmount::Unavailable => None,
+            };
+            right_cap
+                .cmp(&left_cap)
+                .then_with(|| left.symbol().cmp(right.symbol()))
+        });
+        for member in members.into_iter().take(SECTOR_REPRESENTATIVES) {
+            out.push((
+                member.symbol().clone(),
+                DiscoverySource::Sector(composition.sector().clone()),
+            ));
+        }
+    }
+    out
+}
+
+pub(super) struct DiversifiedPoolInputs<'a> {
+    pub(super) rankings: &'a [StockRanking],
+    pub(super) sectors: &'a [SectorComposition],
+    pub(super) supply: &'a [Symbol],
+    pub(super) linked: &'a [(Symbol, DiscoverySource)],
+    pub(super) cap_references: &'a [SectorComposition],
+    pub(super) directory: &'a InstrumentDirectory,
+}
+
+pub(super) fn build_diversified_inputs(
+    bundle: &DiversifiedPoolInputs<'_>,
+) -> Vec<DiversifiedDiscoveryInput> {
+    let mut caps: BTreeMap<Symbol, Money> = BTreeMap::new();
+    let mut primary_sector: BTreeMap<Symbol, SectorId> = BTreeMap::new();
+    for composition in bundle.sectors.iter().chain(bundle.cap_references.iter()) {
+        for member in composition.stocks() {
+            if let SectorAmount::Available(money) = member.market_capitalization() {
+                let _prev = caps.entry(member.symbol().clone()).or_insert(money);
+            }
+            let _prev = primary_sector
+                .entry(member.symbol().clone())
+                .or_insert_with(|| composition.sector().clone());
+        }
+    }
+    let ranked = bundle.rankings.iter().flat_map(|ranking| {
+        ranking.items().iter().map(move |item| {
+            (
+                item.symbol().clone(),
+                DiscoverySource::Ranking(ranking.kind()),
+            )
+        })
+    });
+    let leading_members = bundle.sectors.iter().flat_map(|composition| {
+        composition.stocks().iter().map(move |member| {
+            (
+                member.symbol().clone(),
+                DiscoverySource::Sector(composition.sector().clone()),
+            )
+        })
+    });
+    let flows = bundle
+        .supply
+        .iter()
+        .map(|symbol| (symbol.clone(), DiscoverySource::Supply));
+    let linked = bundle.linked.iter().cloned();
+    let representatives = sector_bluechips(bundle.cap_references);
+    ranked
+        .chain(flows)
+        .chain(linked)
+        .chain(representatives)
+        .chain(leading_members)
+        .filter_map(|(symbol, source)| {
+            let entry = bundle.directory.entry(&symbol)?;
+            let market_cap = caps.get(&symbol).copied();
+            let sector = match &source {
+                DiscoverySource::Sector(id) => Some(id.clone()),
+                DiscoverySource::Ranking(_)
+                | DiscoverySource::Supply
+                | DiscoverySource::Disclosure
+                | DiscoverySource::News => primary_sector.get(&symbol).cloned(),
+            };
+            Some(DiversifiedDiscoveryInput {
+                symbol,
+                market: entry.market,
+                source,
+                market_cap,
+                sector,
+            })
+        })
+        .collect()
 }
 
 impl DiscoveryLists for Lists<'_> {

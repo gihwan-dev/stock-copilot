@@ -18,19 +18,18 @@ use crate::{
 };
 use application::{
     BriefingSource, BrokerRead, CandidateEvidence, CandidateNewsRepository, CandleWindow, Clock,
-    DashboardSubject, DiscoverCandidates, DiscoveryExtras, MarketToolReads, TrackedInstrument,
-    candidate_grounds,
+    DashboardSubject, DiscoveryLists, MarketToolReads, TrackedInstrument, candidate_grounds,
 };
 use domain::{
-    DiscoveryQuota, EvidenceGrounds, EvidenceKind, InformationSource, KnownMarket,
-    ResolvedOrderInstrument, Symbol, Timestamp, warning_exclusion,
+    DiversifiedDiscoveryConfig, EvidenceGrounds, EvidenceKind, InformationSource, KnownMarket,
+    ResolvedOrderInstrument, Symbol, Timestamp, select_diversified_candidates, warning_exclusion,
 };
 pub(in crate::ipc::dashboard_research) use pool::Route;
 use sources::TargetedHeadlines;
 use std::{collections::BTreeSet, sync::Arc};
 use tauri::{AppHandle, Manager, Runtime};
 
-const COMPARISON_POOL: usize = 8;
+const COMPARISON_POOL: usize = 14;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::ipc::dashboard_research) struct Gathered {
@@ -284,19 +283,46 @@ async fn ranked(
     if listed.is_empty() {
         return Err(());
     }
-    let extras = DiscoveryExtras {
-        linked: pool::linked(records.items(), directory),
-        cap_references: lists.cap_references().await,
-        listed: Some(listed),
+    let mut unavailable = 0_u8;
+    let sectors = if let Ok(value) = lists.sectors().await {
+        value
+    } else {
+        unavailable = unavailable.saturating_add(1);
+        Vec::new()
     };
-    let report = DiscoverCandidates {
-        lists,
-        quota: DiscoveryQuota::DEFAULT,
+    let mut rankings = if let Ok(value) = lists.rankings().await {
+        value
+    } else {
+        unavailable = unavailable.saturating_add(1);
+        Vec::new()
+    };
+    let supply = if let Ok(value) = lists.supply_leaders().await {
+        value
+    } else {
+        unavailable = unavailable.saturating_add(1);
+        Vec::new()
+    };
+    let cap_references = lists.cap_references().await;
+    if unavailable == 3_u8 && cap_references.is_empty() {
+        return Err(());
     }
-    .execute_with(skip, pool::seed(now), extras)
-    .await
-    .map_err(|_error| ())?;
-    Ok(pool::entrants(&report.candidates, directory))
+    rankings.extend(lists.medium_term_rankings().await);
+    let linked = pool::linked(records.items(), directory);
+    let inputs = pool::build_diversified_inputs(&pool::DiversifiedPoolInputs {
+        rankings: &rankings,
+        sectors: &sectors,
+        supply: &supply,
+        linked: &linked,
+        cap_references: &cap_references,
+        directory,
+    });
+    let chosen = select_diversified_candidates(
+        &inputs,
+        skip,
+        DiversifiedDiscoveryConfig::DEFAULT,
+        pool::seed(now),
+    );
+    Ok(pool::entrants(&chosen, directory))
 }
 
 fn choice(rows: &[CandidateEvidence]) -> Option<Vec<BriefingSource>> {

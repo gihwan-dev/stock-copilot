@@ -115,6 +115,44 @@ pub enum UiReviewTier {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum UiRecommendationGrade {
+    #[serde(rename = "strongRecommend")]
+    StrongRecommend,
+    #[serde(rename = "positiveReview")]
+    PositiveReview,
+    #[serde(rename = "neutralWatch")]
+    NeutralWatch,
+    #[serde(rename = "cautiousHold")]
+    CautiousHold,
+    #[serde(rename = "avoid")]
+    Avoid,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum UiCandidateMarket {
+    #[default]
+    #[serde(rename = "kr")]
+    Kr,
+    #[serde(rename = "us")]
+    Us,
+}
+
+impl UiCandidateMarket {
+    #[must_use]
+    pub const fn from_known(market: domain::KnownMarket) -> Self {
+        match market {
+            domain::KnownMarket::Kr => Self::Kr,
+            domain::KnownMarket::Us => Self::Us,
+        }
+    }
+
+    #[must_use]
+    pub fn infer(symbol: &str) -> Self {
+        Self::from_known(crate::remembered_fundamentals::infer_symbol_market(symbol))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum UiSwapHint {
     #[serde(rename = "considerSwap")]
     ConsiderSwap,
@@ -128,6 +166,8 @@ pub enum UiComparisonData {
     Scored,
     #[serde(rename = "keyMissing")]
     KeyMissing,
+    #[serde(rename = "secContactMissing")]
+    SecContactMissing,
     #[serde(rename = "noFinancials")]
     NoFinancials,
     #[serde(rename = "notCollected")]
@@ -172,6 +212,10 @@ pub enum UiCautionCode {
     BrokenTrend,
 }
 
+const fn default_grade_for_legacy() -> UiRecommendationGrade {
+    UiRecommendationGrade::NeutralWatch
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct UiQuantScores {
     #[serde(rename = "totalScore")]
@@ -187,6 +231,11 @@ pub struct UiQuantScores {
     #[serde(rename = "momentumScore")]
     pub momentum_score: String,
     pub tier: UiReviewTier,
+    #[serde(default = "default_grade_for_legacy")]
+    pub grade: UiRecommendationGrade,
+    #[serde(default)]
+    #[serde(rename = "vsWeakestHolding")]
+    pub vs_weakest_holding: Option<String>,
     #[serde(rename = "swapHint")]
     pub swap_hint: UiSwapHint,
     pub caution: Option<UiCautionCode>,
@@ -194,15 +243,65 @@ pub struct UiQuantScores {
     pub fiscal_year: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+mod wire {
+    use super::{ResearchDetail, UiCandidateMarket, UiComparisonData, UiQuantRole, UiQuantScores};
+    use serde::{Deserialize, Serialize};
+    use specta::Type;
+
+    #[derive(Debug, Clone, Serialize, Deserialize, Type)]
+    pub(super) struct UiQuantComparisonRow {
+        pub(super) symbol: String,
+        #[serde(rename = "displayName")]
+        pub(super) display_name: String,
+        #[serde(default)]
+        pub(super) market: UiCandidateMarket,
+        pub(super) role: UiQuantRole,
+        pub(super) detail: ResearchDetail,
+        pub(super) data: UiComparisonData,
+        pub(super) scores: Option<UiQuantScores>,
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    from = "wire::UiQuantComparisonRow",
+    into = "wire::UiQuantComparisonRow"
+)]
 pub struct UiQuantComparisonRow {
     pub symbol: String,
-    #[serde(rename = "displayName")]
     pub display_name: String,
     pub role: UiQuantRole,
     pub detail: ResearchDetail,
     pub data: UiComparisonData,
     pub scores: Option<UiQuantScores>,
+}
+
+impl From<UiQuantComparisonRow> for wire::UiQuantComparisonRow {
+    fn from(row: UiQuantComparisonRow) -> Self {
+        let market = UiCandidateMarket::infer(&row.symbol);
+        Self {
+            symbol: row.symbol,
+            display_name: row.display_name,
+            market,
+            role: row.role,
+            detail: row.detail,
+            data: row.data,
+            scores: row.scores,
+        }
+    }
+}
+
+impl From<wire::UiQuantComparisonRow> for UiQuantComparisonRow {
+    fn from(wire: wire::UiQuantComparisonRow) -> Self {
+        Self {
+            symbol: wire.symbol,
+            display_name: wire.display_name,
+            role: wire.role,
+            detail: wire.detail,
+            data: wire.data,
+            scores: wire.scores,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -267,6 +366,7 @@ pub struct ResearchSection {
     pub notices: Vec<ResearchNotice>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[serde(rename = "comparisonRows")]
+    #[specta(type = Vec<wire::UiQuantComparisonRow>)]
     pub comparison_rows: Vec<UiQuantComparisonRow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[serde(rename = "layerCards")]
@@ -527,6 +627,7 @@ fn has_deferred_comparison_rows(section: &ResearchSection) -> bool {
         UiComparisonData::Deferred => true,
         UiComparisonData::Scored
         | UiComparisonData::KeyMissing
+        | UiComparisonData::SecContactMissing
         | UiComparisonData::NoFinancials
         | UiComparisonData::NotCollected
         | UiComparisonData::ShortHistory
@@ -1319,3 +1420,6 @@ mod reason_tests;
 
 #[cfg(test)]
 mod throughput_tests;
+
+#[cfg(test)]
+mod multi_market_tests;

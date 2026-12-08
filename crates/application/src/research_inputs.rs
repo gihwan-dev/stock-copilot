@@ -5,8 +5,8 @@ use crate::{
 use domain::{
     Amount, AnnualFinancials, CalendarDate, CalendarYear, Currency, DayNumber,
     FinancialsExtraction, MacroFactorZScores, MacroSeriesShape, MonthNumber, Nanosecond,
-    SpanSeconds, Symbol, TimeSpan, Timestamp, UntrustedText, extract_annual_financials,
-    macro_factor_z_score, monthly_macro_factor_z_score,
+    SpanSeconds, Symbol, TimeSpan, Timestamp, UntrustedText,
+    extract_annual_financials_or_zero_cash, macro_factor_z_score, monthly_macro_factor_z_score,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +184,7 @@ pub async fn read_macro_factors<M: MacroSeries>(series: &M, now: Timestamp) -> M
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnnualFundamentals {
     pub fiscal_year: CalendarYear,
+    pub currency: Currency,
     pub latest: AnnualFinancials,
     pub previous: AnnualFinancials,
     pub shares_outstanding: Amount,
@@ -215,7 +216,7 @@ impl Shortfall {
 }
 
 enum YearRead {
-    Found(AnnualFinancials),
+    Found(Currency, AnnualFinancials),
     NotConfigured,
     NoData,
     Unavailable,
@@ -225,27 +226,57 @@ fn year_end(year: CalendarYear) -> Option<CalendarDate> {
     CalendarDate::from_parts(year, MonthNumber::new(12), DayNumber::new(31)).ok()
 }
 
-fn krw_lines(statements: &[FinancialStatement]) -> Vec<(UntrustedText, Amount)> {
+fn currency_lines(
+    statements: &[FinancialStatement],
+    currency: Currency,
+) -> Vec<(UntrustedText, Amount)> {
     statements
         .iter()
         .flat_map(FinancialStatement::lines)
-        .filter(|line| line.fact().unit() == FinancialUnit::Currency(Currency::Krw))
+        .filter(|line| line.fact().unit() == FinancialUnit::Currency(currency))
         .map(|line| (line.label().clone(), *line.fact().value().amount()))
         .collect()
+}
+
+fn extract_for_currency(
+    statements: &[FinancialStatement],
+    currency: Currency,
+) -> FinancialsExtraction {
+    let lines = currency_lines(statements, currency);
+    if lines.is_empty() {
+        return FinancialsExtraction::MissingCoreAccount;
+    }
+    extract_annual_financials_or_zero_cash(&lines)
+}
+
+fn extract_single_currency(
+    statements: &[FinancialStatement],
+) -> Option<(Currency, AnnualFinancials)> {
+    for currency in [Currency::Krw, Currency::Usd] {
+        if let FinancialsExtraction::Complete(found) = extract_for_currency(statements, currency) {
+            return Some((currency, found));
+        }
+    }
+    None
 }
 
 async fn read_year<F: Fundamentals>(
     fundamentals: &F,
     symbol: &Symbol,
     period_end: CalendarDate,
+    required_currency: Option<Currency>,
 ) -> YearRead {
     match fundamentals.statements(symbol, period_end).await {
-        Ok(DataAvailability::Available(statements)) => {
-            match extract_annual_financials(&krw_lines(&statements)) {
-                FinancialsExtraction::Complete(found) => YearRead::Found(found),
+        Ok(DataAvailability::Available(statements)) => match required_currency {
+            Some(currency) => match extract_for_currency(&statements, currency) {
+                FinancialsExtraction::Complete(found) => YearRead::Found(currency, found),
                 FinancialsExtraction::MissingCoreAccount => YearRead::NoData,
-            }
-        }
+            },
+            None => match extract_single_currency(&statements) {
+                Some((currency, found)) => YearRead::Found(currency, found),
+                None => YearRead::NoData,
+            },
+        },
         Ok(DataAvailability::NotConfigured) => YearRead::NotConfigured,
         Ok(DataAvailability::NoData) => YearRead::NoData,
         Err(_) => YearRead::Unavailable,
@@ -260,21 +291,23 @@ async fn read_pair<F: Fundamentals>(
     fundamentals: &F,
     symbol: &Symbol,
     year: CalendarYear,
-) -> Result<(AnnualFinancials, AnnualFinancials), Shortfall> {
+) -> Result<(Currency, AnnualFinancials, AnnualFinancials), Shortfall> {
     let earlier = previous_year(year);
     let (Some(latest_end), Some(earlier_end)) = (year_end(year), year_end(earlier)) else {
         return Err(Shortfall::Unavailable);
     };
-    let latest = match read_year(fundamentals, symbol, latest_end).await {
-        YearRead::Found(found) => found,
+    let (currency, latest) = match read_year(fundamentals, symbol, latest_end, None).await {
+        YearRead::Found(currency, found) => (currency, found),
         YearRead::NotConfigured => return Err(Shortfall::NotConfigured),
         YearRead::NoData => return Err(Shortfall::NoData),
         YearRead::Unavailable => return Err(Shortfall::Unavailable),
     };
-    match read_year(fundamentals, symbol, earlier_end).await {
-        YearRead::Found(previous) => Ok((latest, previous)),
+    match read_year(fundamentals, symbol, earlier_end, Some(currency)).await {
+        YearRead::Found(prev_currency, previous) if prev_currency == currency => {
+            Ok((currency, latest, previous))
+        }
+        YearRead::Found(_, _) | YearRead::NoData => Err(Shortfall::NoData),
         YearRead::NotConfigured => Err(Shortfall::NotConfigured),
-        YearRead::NoData => Err(Shortfall::NoData),
         YearRead::Unavailable => Err(Shortfall::Unavailable),
     }
 }
@@ -288,7 +321,7 @@ pub async fn read_annual_fundamentals<F: Fundamentals>(
     let mut outcome = FundamentalsReading::NoData;
     for year in [last_closed, previous_year(last_closed)] {
         match read_pair(fundamentals, symbol, year).await {
-            Ok((latest, previous)) => {
+            Ok((currency, latest, previous)) => {
                 let Some(period_end) = year_end(year) else {
                     return FundamentalsReading::Unavailable;
                 };
@@ -298,6 +331,7 @@ pub async fn read_annual_fundamentals<F: Fundamentals>(
                     {
                         FundamentalsReading::Ready(Box::new(AnnualFundamentals {
                             fiscal_year: year,
+                            currency,
                             latest,
                             previous,
                             shares_outstanding: *fact.value().amount(),
