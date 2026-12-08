@@ -7,11 +7,13 @@ import { fixtureSource } from "./screen-fixtures.mjs";
 
 const card = join(desktopRoot, "src/features/portfolio/ui/HoldingsCard.tsx");
 const ds = join(desktopRoot, "src/shared/ds/index.ts");
+const widgetFrame = join(desktopRoot, "src/shared/ds/WidgetFrame.tsx");
 const source = `
   import { createElement } from "react";
   import { render, cleanup } from "@testing-library/react";
   import { HoldingsCard } from ${JSON.stringify(card)};
   import { Table } from ${JSON.stringify(ds)};
+  import { WidgetFrame } from ${JSON.stringify(widgetFrame)};
   ${fixtureSource}
   window.cleanup = cleanup;
   const holding = (id, name) => ({
@@ -31,6 +33,7 @@ const source = `
       holding("000660", "SK하이닉스"),
       holding("035420", "NAVER"),
       holding("051910", "LG화학"),
+      holding("005380", "현대차"),
     ],
     stops,
     onOpenInstrument: () => {},
@@ -40,8 +43,9 @@ const source = `
     status: "ready",
     data: { rows: [
       { id: fx.id("005930"), reading: stop("holding", "64000", "10.36") },
-      { id: fx.id("000660"), reading: stop("breached", "62286", "-3.20") },
+      { id: fx.id("000660"), reading: stop("breached", "62286", "3.58") },
       { id: fx.id("035420"), reading: { kind: "no-entry" } },
+      { id: fx.id("005380"), reading: { kind: "delayed" } },
     ] },
   });
   window.stored = () => ({
@@ -71,6 +75,19 @@ const source = `
     onOpenInstrument: () => {},
     onOpenTransactions: () => {},
   }));
+  window.showInWidget = (stops) => render(createElement(
+    WidgetFrame,
+    { panel: "positions", title: fx.free("보유 종목") },
+    createElement(HoldingsCard, {
+      holdings: [
+        holding("005930", "삼성전자"),
+        holding("000660", "SK하이닉스"),
+      ],
+      stops,
+      onOpenInstrument: () => {},
+      onOpenTransactions: () => {},
+    }),
+  ));
   window.showEmbeddedGroup = () => render(createElement(
     Table.Root,
     { frame: "embedded" },
@@ -101,9 +118,15 @@ test("보유 표의 손절선 열은 행마다 선, 거리, 이탈 여부를 보
     assert.match(held.textContent, /10\.36%/u);
     const breached = stopCell(view, "SK하이닉스");
     assert.match(breached.textContent, /62,286/u);
-    assert.match(breached.textContent, /종가 이탈/u);
+    assert.match(breached.textContent, /3\.58%/u);
+    assert.match(breached.textContent, /전일 종가 이탈/u);
+    const breachedLines = [
+      ...breached.querySelectorAll("div.flex.flex-col.gap-space-1 > div"),
+    ].map((line) => line.textContent);
+    assert.deepEqual(breachedLines, ["62,286원", "3.58%", "전일 종가 이탈"]);
     assert.equal(stopCell(view, "NAVER").textContent, "매입가 없음");
     assert.equal(stopCell(view, "LG화학").textContent, "계산 불가");
+    assert.equal(stopCell(view, "현대차").textContent, "시세 확인 지연");
     w.cleanup();
   } finally {
     bundle.close();
@@ -183,6 +206,28 @@ test("원화·달러 그룹 헤더는 5열 전체를 병합하고 손절선 셀�
       'th[scope="rowgroup"]',
     );
     assert.equal(embeddedGroup?.colSpan, 4);
+    w.cleanup();
+  } finally {
+    bundle.close();
+  }
+});
+
+test("대시보드 위젯 안 보유 표는 중첩 세로 스크롤 없이 가로 스크롤 영역을 유지한다", async () => {
+  const bundle = await screenDom(source);
+  try {
+    const w = bundle.open();
+    const view = w.showInWidget(w.ready());
+    const card = view.container.querySelector("[data-widget-card]");
+    assert.ok(card);
+    const viewports = [...card.querySelectorAll("[data-scroll-viewport]")];
+    assert.equal(viewports.length, 1);
+    assert.equal(viewports[0].classList.contains("scroll-viewport-x"), true);
+    assert.equal(viewports[0].classList.contains("scroll-viewport-y"), false);
+    assert.equal(
+      viewports[0].classList.contains("scroll-viewport-both"),
+      false,
+    );
+    assert.ok(viewports[0].querySelector("table"));
     w.cleanup();
   } finally {
     bundle.close();

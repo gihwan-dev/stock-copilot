@@ -70,7 +70,7 @@ const holdingStopsPolling = (
 ): HoldingStopsPolling => {
   if (reply === undefined) return "settled";
   if (reply.kind === "err") return "retry";
-  return reply.value.rows.some((row) => row.reading.kind === "unavailable")
+  return reply.value.rows.some((row) => row.reading.kind === "delayed")
     ? "retry"
     : "settled";
 };

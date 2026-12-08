@@ -139,31 +139,48 @@ const mountStops = async (
   await advance("settle");
 };
 
-test("useHoldingStops retries every 15 seconds on failure or unavailable rows and stops once settled", async ({
+const pollingViews = ():
+  | { readonly partial: HoldingStopsView; readonly settled: HoldingStopsView }
+  | undefined => {
+  const base = readyView();
+  const delayed = parseEntityId("035420");
+  const unlisted = parseEntityId("ANT");
+  if (base === undefined || delayed.kind !== "ok" || unlisted.kind !== "ok")
+    return undefined;
+  const settled: HoldingStopsView = {
+    rows: [
+      ...base.rows,
+      { id: unlisted.value, reading: { kind: "unavailable" } },
+    ],
+  };
+  return {
+    settled,
+    partial: {
+      rows: [
+        ...settled.rows,
+        { id: delayed.value, reading: { kind: "delayed" } },
+      ],
+    },
+  };
+};
+
+test("useHoldingStops retries every 15 seconds on failure or delayed rows and stops once settled even with uncomputable rows", async ({
   onTestFinished,
 }) => {
-  const settled = readyView();
-  const missing = parseEntityId("ANT");
-  expect(settled).toBeDefined();
-  expect(missing.kind).toBe("ok");
-  if (settled === undefined || missing.kind !== "ok") return;
+  const views = pollingViews();
+  expect(views).toBeDefined();
+  if (views === undefined) return;
   const timeout: IpcFailure = { kind: "timeout" };
   const retryable: IpcFailure = {
     kind: "command",
     error: { kind: "retryable" },
   };
-  const partial: HoldingStopsView = {
-    rows: [
-      ...settled.rows,
-      { id: missing.value, reading: { kind: "unavailable" } },
-    ],
-  };
   const load = vi
     .fn<ScreenSources["holdingStops"]>()
     .mockResolvedValueOnce(err(timeout))
     .mockResolvedValueOnce(err(retryable))
-    .mockResolvedValueOnce(ok(partial))
-    .mockResolvedValueOnce(ok(settled));
+    .mockResolvedValueOnce(ok(views.partial))
+    .mockResolvedValueOnce(ok(views.settled));
   const seen = vi.fn<(state: HoldingStopsState) => void>();
   await mountStops(load, seen, onTestFinished);
   expect(load).toHaveBeenCalledTimes(1);
@@ -186,14 +203,14 @@ test("useHoldingStops retries every 15 seconds on failure or unavailable rows an
   expect(load).toHaveBeenCalledTimes(3);
   expect(seen.mock.lastCall?.[0]).toStrictEqual({
     status: "ready",
-    data: partial,
+    data: views.partial,
   });
 
   await advance("interval");
   expect(load).toHaveBeenCalledTimes(4);
   expect(seen.mock.lastCall?.[0]).toStrictEqual({
     status: "ready",
-    data: settled,
+    data: views.settled,
   });
 
   await advance("idle");

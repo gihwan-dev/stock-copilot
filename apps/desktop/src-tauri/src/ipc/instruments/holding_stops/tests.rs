@@ -518,7 +518,7 @@ mod resilience {
     use crate::ipc::briefing::kst_iso;
     use crate::ipc::instruments::holding_stops::{
         STOP_BARS_MAX_CONCURRENCY, StopBudgets, UiHoldingStopStatus,
-        load_holding_stops_with_budgets,
+        UiHoldingStopUnavailableReason, load_holding_stops_with_budgets,
     };
     use crate::ipc::instruments::{InstrumentMarket, InstrumentsIpcState};
     use crate::ipc::state::{BoxFuture, ScreenState};
@@ -726,9 +726,14 @@ mod resilience {
         ))
         .expect("부분 손절선");
         assert_eq!(row_of(&stops, "005930").status, UiHoldingStopStatus::Ready);
+        assert_eq!(row_of(&stops, "005930").unavailable_reason, None);
         assert_eq!(
             row_of(&stops, "000660").status,
             UiHoldingStopStatus::Unavailable
+        );
+        assert_eq!(
+            row_of(&stops, "000660").unavailable_reason,
+            Some(UiHoldingStopUnavailableReason::Delayed)
         );
     }
 
@@ -813,6 +818,16 @@ mod resilience {
         );
     }
 
+    fn assert_unavailable(
+        stops: &crate::ipc::instruments::UiHoldingStops,
+        symbol: &str,
+        reason: UiHoldingStopUnavailableReason,
+    ) {
+        let entry = row_of(stops, symbol);
+        assert_eq!(entry.status, UiHoldingStopStatus::Unavailable);
+        assert_eq!(entry.unavailable_reason, Some(reason));
+    }
+
     #[test]
     fn rate_limited_and_unsupported_failures_cool_down_for_sixty_seconds_then_retry() {
         let market = Arc::new(ScriptedMarket::new(
@@ -838,21 +853,21 @@ mod resilience {
             .expect("조회")
         };
         let first = load();
-        assert_eq!(
-            row_of(&first, "005930").status,
-            UiHoldingStopStatus::Unavailable
-        );
-        assert_eq!(
-            row_of(&first, "000660").status,
-            UiHoldingStopStatus::Unavailable
+        assert_unavailable(&first, "005930", UiHoldingStopUnavailableReason::Delayed);
+        assert_unavailable(
+            &first,
+            "000660",
+            UiHoldingStopUnavailableReason::Uncomputable,
         );
         assert_eq!(market.calls.load(Ordering::SeqCst), 2);
 
         clock.advance_by(60);
         let cooled = load();
-        assert_eq!(
-            row_of(&cooled, "005930").status,
-            UiHoldingStopStatus::Unavailable
+        assert_unavailable(&cooled, "005930", UiHoldingStopUnavailableReason::Delayed);
+        assert_unavailable(
+            &cooled,
+            "000660",
+            UiHoldingStopUnavailableReason::Uncomputable,
         );
         assert_eq!(market.calls.load(Ordering::SeqCst), 2);
 
@@ -864,9 +879,87 @@ mod resilience {
             row_of(&recovered, "005930").status,
             UiHoldingStopStatus::Ready
         );
-        assert_eq!(
-            row_of(&recovered, "000660").status,
-            UiHoldingStopStatus::Unavailable
+        assert_eq!(row_of(&recovered, "005930").unavailable_reason, None);
+        assert_unavailable(
+            &recovered,
+            "000660",
+            UiHoldingStopUnavailableReason::Uncomputable,
+        );
+    }
+
+    #[test]
+    fn unlisted_and_short_history_are_uncomputable_while_missing_quote_or_bar_error_is_delayed() {
+        let unlisted = master("009990", "inst-unlisted", "비상장종목");
+        let no_price_stock = master("051910", "inst-noprice", "시세지연주");
+        let names = InstrumentDirectory::default();
+        names.replace(&[samsung(), no_price_stock.clone()]);
+
+        let market = Arc::new(ScriptedMarket::new(
+            Some(Duration::from_secs(30)),
+            vec![
+                ("005930", SymbolBehavior::Fail(rate_limited())),
+                ("051910", SymbolBehavior::ReadyAfter(Duration::ZERO)),
+            ],
+        ));
+        let clock = Arc::new(SteppableClock::new(RECORDED_AT.saturating_add(3_600)));
+        let state = state_with(Arc::clone(&market), clock);
+
+        let no_price_holding = domain::Holding::new(
+            no_price_stock.order_instrument().expect("종목"),
+            domain::Quantity::parse(&super::number("10")).expect("수량"),
+            domain::AcquisitionPrice::try_new(super::money("65000")).expect("평단"),
+            domain::HoldingObservation::new(None, None, at(RECORDED_AT)),
+        )
+        .expect("보유");
+
+        let screen = ScreenState::new(Arc::new(held_backend(Some(portfolio(vec![
+            holding(&unlisted, "65000"),
+            holding(&samsung(), "65000"),
+            no_price_holding,
+        ])))));
+        let budgets = StopBudgets {
+            quotes: Duration::from_millis(20),
+            bars: Duration::from_millis(200),
+            per_symbol: Duration::from_millis(150),
+        };
+        let stops = tauri::async_runtime::block_on(load_holding_stops_with_budgets(
+            &state,
+            Some(&screen),
+            &names,
+            budgets,
+        ))
+        .expect("조회");
+
+        assert_unavailable(
+            &stops,
+            "009990",
+            UiHoldingStopUnavailableReason::Uncomputable,
+        );
+        assert_unavailable(&stops, "005930", UiHoldingStopUnavailableReason::Delayed);
+        assert_unavailable(&stops, "051910", UiHoldingStopUnavailableReason::Delayed);
+    }
+
+    #[test]
+    fn short_history_is_uncomputable_while_refused_bars_are_delayed() {
+        let short_stops = super::stops_of(
+            super::Bars::Days(14),
+            super::QuoteReply::Priced,
+            vec![holding(&samsung(), "65000")],
+        );
+        assert_unavailable(
+            &short_stops,
+            "005930",
+            UiHoldingStopUnavailableReason::Uncomputable,
+        );
+        let refused_stops = super::stops_of(
+            super::Bars::Refused,
+            super::QuoteReply::Priced,
+            vec![holding(&samsung(), "65000")],
+        );
+        assert_unavailable(
+            &refused_stops,
+            "005930",
+            UiHoldingStopUnavailableReason::Delayed,
         );
     }
 }
@@ -892,10 +985,11 @@ mod cache_and_budget {
     };
     use crate::holdings_link::InstrumentDirectory;
     use crate::ipc::instruments::holding_stops::{
-        CachedBarLookup, StopBudgets, UiHoldingStopStatus, load_holding_stops_with_budgets,
-        lookup_bars, remember_bars, remember_cooldown, reused_bars,
+        CachedBarLookup, StopBudgets, UiHoldingStopStatus, UiHoldingStopUnavailableReason,
+        load_holding_stops_with_budgets, lookup_bars, remember_bars, remember_cooldown,
+        reused_bars,
     };
-    use crate::ipc::instruments::{InstrumentMarket, InstrumentsIpcState};
+    use crate::ipc::instruments::{BarFailure, InstrumentMarket, InstrumentsIpcState};
     use crate::ipc::state::{BoxFuture, ScreenState};
 
     struct BudgetClock {
@@ -1159,11 +1253,11 @@ mod cache_and_budget {
         tauri::async_runtime::block_on(async {
             let _kept = remember_bars(&state, &symbol, fetched_at, bars).await;
             let within_ttl = at(RECORDED_AT.saturating_add(10));
-            remember_cooldown(&state, &symbol, within_ttl).await;
+            remember_cooldown(&state, &symbol, within_ttl, BarFailure::Delayed).await;
             assert!(reused_bars(&state, &symbol, within_ttl).await.is_some());
 
             let at_ttl_boundary = at(RECORDED_AT.saturating_add(1_800));
-            remember_cooldown(&state, &symbol, at_ttl_boundary).await;
+            remember_cooldown(&state, &symbol, at_ttl_boundary, BarFailure::Delayed).await;
             assert!(
                 reused_bars(&state, &symbol, at_ttl_boundary)
                     .await
@@ -1171,11 +1265,13 @@ mod cache_and_budget {
             );
 
             let expired_at = at(RECORDED_AT.saturating_add(1_801));
-            remember_cooldown(&state, &symbol, expired_at).await;
+            remember_cooldown(&state, &symbol, expired_at, BarFailure::Delayed).await;
             assert!(reused_bars(&state, &symbol, expired_at).await.is_none());
             match lookup_bars(&state, &symbol, expired_at).await {
-                CachedBarLookup::CoolingDown => {}
-                CachedBarLookup::Ready(_) | CachedBarLookup::Miss => {
+                CachedBarLookup::CoolingDown(BarFailure::Delayed) => {}
+                CachedBarLookup::CoolingDown(BarFailure::Uncomputable)
+                | CachedBarLookup::Ready(_)
+                | CachedBarLookup::Miss => {
                     panic!("만료된 Ready 이후에는 Cooldown이 저장되어야 한다");
                 }
             }
@@ -1351,6 +1447,10 @@ mod cache_and_budget {
             assert_eq!(
                 row_of(&stops, symbol).status,
                 UiHoldingStopStatus::Unavailable
+            );
+            assert_eq!(
+                row_of(&stops, symbol).unavailable_reason,
+                Some(UiHoldingStopUnavailableReason::Delayed)
             );
         }
         assert_eq!(market.aborted.load(Ordering::SeqCst), 2);

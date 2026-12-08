@@ -14,8 +14,8 @@ use tokio::sync::{Mutex, Semaphore};
 use tokio::task::JoinSet;
 
 use super::{
-    CachedBars, InstrumentsIpcState, STOP_LOOKBACK_DAYS, StopReading, UiStopPreview, error,
-    lookback, quotes, read_stop, settled_rows,
+    BarFailure, CachedBars, InstrumentsIpcState, STOP_LOOKBACK_DAYS, StopBars, StopReading,
+    UiStopPreview, error, lookback, quotes, read_stop, settled_rows,
 };
 use crate::holdings_link::InstrumentDirectory;
 use crate::ipc::briefing::kst_iso;
@@ -71,12 +71,23 @@ pub enum UiHoldingStopStatus {
     Unavailable,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiHoldingStopUnavailableReason {
+    #[serde(rename = "delayed")]
+    Delayed,
+    #[serde(rename = "uncomputable")]
+    Uncomputable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiHoldingStopRow {
     pub symbol: String,
     pub status: UiHoldingStopStatus,
     pub stop: Option<UiStopPreview>,
     pub stored_price_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub unavailable_reason: Option<UiHoldingStopUnavailableReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -100,10 +111,19 @@ impl Current {
 }
 
 fn row(holding: &ValuedHolding, reading: StopReading, current: &Current) -> UiHoldingStopRow {
-    let (status, stop) = match reading {
-        StopReading::Ready(preview) => (UiHoldingStopStatus::Ready, Some(preview)),
-        StopReading::NoEntry => (UiHoldingStopStatus::NoEntry, None),
-        StopReading::Unavailable => (UiHoldingStopStatus::Unavailable, None),
+    let (status, stop, unavailable_reason) = match reading {
+        StopReading::Ready(preview) => (UiHoldingStopStatus::Ready, Some(preview), None),
+        StopReading::NoEntry => (UiHoldingStopStatus::NoEntry, None, None),
+        StopReading::Delayed => (
+            UiHoldingStopStatus::Unavailable,
+            None,
+            Some(UiHoldingStopUnavailableReason::Delayed),
+        ),
+        StopReading::Uncomputable => (
+            UiHoldingStopStatus::Unavailable,
+            None,
+            Some(UiHoldingStopUnavailableReason::Uncomputable),
+        ),
     };
     let stored_price_at = match (&stop, current) {
         (Some(_), Current::Stored(_)) => kst_iso(holding.holding().observed_at()),
@@ -114,18 +134,43 @@ fn row(holding: &ValuedHolding, reading: StopReading, current: &Current) -> UiHo
         status,
         stop,
         stored_price_at,
+        unavailable_reason,
     }
 }
 
 enum CachedBarLookup {
     Ready(Arc<[Candle]>),
-    CoolingDown,
+    CoolingDown(BarFailure),
     Miss,
 }
 
 enum CooldownPolicy {
-    CacheFailure,
+    CacheFailure(BarFailure),
     RetryImmediately,
+}
+
+#[derive(Clone)]
+enum BarOutcome {
+    Ready(Arc<[Candle]>),
+    Delayed,
+    Uncomputable,
+}
+
+impl BarOutcome {
+    fn from_failure(failure: BarFailure) -> Self {
+        match failure {
+            BarFailure::Delayed => Self::Delayed,
+            BarFailure::Uncomputable => Self::Uncomputable,
+        }
+    }
+
+    fn as_stop_bars(&self) -> StopBars<'_> {
+        match self {
+            Self::Ready(bars) => StopBars::Ready(bars.as_ref()),
+            Self::Delayed => StopBars::Delayed,
+            Self::Uncomputable => StopBars::Uncomputable,
+        }
+    }
 }
 
 fn cutoff(now: Timestamp, seconds: u64) -> Option<Timestamp> {
@@ -149,11 +194,11 @@ fn lookup_cached(entry: Option<&CachedBars>, now: Timestamp) -> CachedBarLookup 
         return CachedBarLookup::Ready(bars);
     }
     match cached {
-        CachedBars::Cooldown { failed_at }
+        CachedBars::Cooldown { failed_at, failure }
             if cutoff(now, STOP_BARS_FAILURE_COOLDOWN_SECONDS)
                 .is_some_and(|limit| *failed_at >= limit) =>
         {
-            CachedBarLookup::CoolingDown
+            CachedBarLookup::CoolingDown(*failure)
         }
         CachedBars::Ready { .. } | CachedBars::Cooldown { .. } => CachedBarLookup::Miss,
     }
@@ -175,7 +220,7 @@ async fn reused_bars(
 ) -> Option<Arc<[Candle]>> {
     match lookup_bars(state, symbol, now).await {
         CachedBarLookup::Ready(bars) => Some(bars),
-        CachedBarLookup::CoolingDown | CachedBarLookup::Miss => None,
+        CachedBarLookup::CoolingDown(_) | CachedBarLookup::Miss => None,
     }
 }
 
@@ -196,7 +241,12 @@ async fn remember_bars(
     shared
 }
 
-async fn remember_cooldown(state: &InstrumentsIpcState, symbol: &Symbol, now: Timestamp) {
+async fn remember_cooldown(
+    state: &InstrumentsIpcState,
+    symbol: &Symbol,
+    now: Timestamp,
+    failure: BarFailure,
+) {
     let mut cache = state.stop_bars.lock().await;
     if cache
         .get(symbol)
@@ -205,11 +255,20 @@ async fn remember_cooldown(state: &InstrumentsIpcState, symbol: &Symbol, now: Ti
     {
         return;
     }
-    let _previous = cache.insert(symbol.clone(), CachedBars::Cooldown { failed_at: now });
+    let _previous = cache.insert(
+        symbol.clone(),
+        CachedBars::Cooldown {
+            failed_at: now,
+            failure,
+        },
+    );
 }
 
 const fn cooldown_policy(failure: PortError) -> CooldownPolicy {
     match failure.kind() {
+        PortErrorKind::NotFound(_) | PortErrorKind::Unsupported(_) => {
+            CooldownPolicy::CacheFailure(BarFailure::Uncomputable)
+        }
         PortErrorKind::Unavailable {
             cause: UnavailableCause::RateLimited,
             retry: RetryDelay::Unknown | RetryDelay::Known(_),
@@ -222,12 +281,10 @@ const fn cooldown_policy(failure: PortError) -> CooldownPolicy {
                 | UnavailableCause::ExpiredToken,
             retry: RetryDelay::Known(_),
         }
-        | PortErrorKind::NotFound(_)
-        | PortErrorKind::Unsupported(_)
         | PortErrorKind::InvalidRequest(_)
         | PortErrorKind::AccessDenied(_)
         | PortErrorKind::InvalidResponse(_)
-        | PortErrorKind::MasterNotReady(_) => CooldownPolicy::CacheFailure,
+        | PortErrorKind::MasterNotReady(_) => CooldownPolicy::CacheFailure(BarFailure::Delayed),
         PortErrorKind::Unavailable {
             cause:
                 UnavailableCause::Maintenance
@@ -240,7 +297,7 @@ const fn cooldown_policy(failure: PortError) -> CooldownPolicy {
 }
 
 struct BarPlan {
-    resolved: BTreeMap<Symbol, Arc<[Candle]>>,
+    resolved: BTreeMap<Symbol, BarOutcome>,
     pending: Vec<QuoteInstrument>,
 }
 
@@ -264,9 +321,15 @@ async fn plan_bars(
         }
         match lookup_bars(state, instrument.symbol(), now).await {
             CachedBarLookup::Ready(bars) => {
-                let _previous = resolved.insert(instrument.symbol().clone(), bars);
+                let _previous =
+                    resolved.insert(instrument.symbol().clone(), BarOutcome::Ready(bars));
             }
-            CachedBarLookup::CoolingDown => {}
+            CachedBarLookup::CoolingDown(failure) => {
+                let _previous = resolved.insert(
+                    instrument.symbol().clone(),
+                    BarOutcome::from_failure(failure),
+                );
+            }
             CachedBarLookup::Miss => pending.push(instrument.clone()),
         }
     }
@@ -278,7 +341,7 @@ struct BarFetchContext {
     window: TimeInterval,
     per_symbol: Duration,
     semaphore: Arc<Semaphore>,
-    fetched: Arc<Mutex<BTreeMap<Symbol, Arc<[Candle]>>>>,
+    fetched: Arc<Mutex<BTreeMap<Symbol, BarOutcome>>>,
 }
 
 async fn fetch_single_bars(context: Arc<BarFetchContext>, instrument: QuoteInstrument) {
@@ -296,7 +359,7 @@ async fn fetch_single_bars(context: Arc<BarFetchContext>, instrument: QuoteInstr
             .fetched
             .lock()
             .await
-            .insert(instrument.symbol().clone(), bars);
+            .insert(instrument.symbol().clone(), BarOutcome::Ready(bars));
         return;
     }
     let reply = tokio::time::timeout(
@@ -308,24 +371,26 @@ async fn fetch_single_bars(context: Arc<BarFetchContext>, instrument: QuoteInstr
     )
     .await;
     let completed_at = context.state.clock.now();
-    match reply {
+    let outcome = match reply {
         Ok(Ok(bars)) => {
             let shared =
                 remember_bars(&context.state, instrument.symbol(), completed_at, bars).await;
-            let _previous = context
-                .fetched
-                .lock()
-                .await
-                .insert(instrument.symbol().clone(), shared);
+            BarOutcome::Ready(shared)
         }
         Ok(Err(failure)) => match cooldown_policy(failure) {
-            CooldownPolicy::CacheFailure => {
-                remember_cooldown(&context.state, instrument.symbol(), completed_at).await;
+            CooldownPolicy::CacheFailure(kind) => {
+                remember_cooldown(&context.state, instrument.symbol(), completed_at, kind).await;
+                BarOutcome::from_failure(kind)
             }
-            CooldownPolicy::RetryImmediately => {}
+            CooldownPolicy::RetryImmediately => BarOutcome::Delayed,
         },
-        Err(_elapsed) => {}
-    }
+        Err(_elapsed) => BarOutcome::Delayed,
+    };
+    let _previous = context
+        .fetched
+        .lock()
+        .await
+        .insert(instrument.symbol().clone(), outcome);
 }
 
 async fn bars_within_budget(
@@ -333,7 +398,7 @@ async fn bars_within_budget(
     targets: &[(&ValuedHolding, Option<QuoteInstrument>)],
     window: TimeInterval,
     budgets: StopBudgets,
-) -> BTreeMap<Symbol, Arc<[Candle]>> {
+) -> BTreeMap<Symbol, BarOutcome> {
     let mut plan = plan_bars(state, targets, window.end()).await;
     if plan.pending.is_empty() {
         return plan.resolved;
@@ -363,8 +428,8 @@ async fn bars_within_budget(
         Err(_elapsed) => {}
     }
     let completed = fetched.lock().await;
-    for (symbol, bars) in completed.iter() {
-        let _previous = plan.resolved.insert(symbol.clone(), Arc::clone(bars));
+    for (symbol, outcome) in completed.iter() {
+        let _previous = plan.resolved.insert(symbol.clone(), outcome.clone());
     }
     plan.resolved
 }
@@ -431,10 +496,15 @@ async fn load_holding_stops_with_budgets(
         bars_within_budget(state, &targets, window, budgets),
     );
     let mut readings = Vec::with_capacity(targets.len());
-    for (holding, _) in &targets {
-        let bars = bars_map.get(holding.instrument().symbol());
+    for (holding, quote) in &targets {
+        let bars = match quote {
+            None => StopBars::Uncomputable,
+            Some(_) => bars_map
+                .get(holding.instrument().symbol())
+                .map_or(StopBars::Delayed, BarOutcome::as_stop_bars),
+        };
         let current = current_price(priced.as_ref(), holding);
-        let reading = read_stop(bars.map(AsRef::as_ref), &rows, holding, current.price());
+        let reading = read_stop(bars, &rows, holding, current.price());
         readings.push(row(holding, reading, &current));
     }
     Ok(UiHoldingStops { rows: readings })

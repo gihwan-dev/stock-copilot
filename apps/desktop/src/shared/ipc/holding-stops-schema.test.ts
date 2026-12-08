@@ -37,6 +37,36 @@ test("a row judged against the stored price carries when that price was stored",
   );
 });
 
+test("unavailable rows distinguish delayed lookups from permanent uncomputable holdings", () => {
+  const result = settleHoldingStops({
+    status: "ok",
+    data: wire({
+      rows: [
+        {
+          symbol: "000660",
+          status: "unavailable",
+          stop: null,
+          stored_price_at: null,
+          unavailable_reason: "delayed",
+        },
+        {
+          symbol: "ANT",
+          status: "unavailable",
+          stop: null,
+          stored_price_at: null,
+          unavailable_reason: "uncomputable",
+        },
+      ],
+    }),
+  });
+  expect(result.kind).toBe("ok");
+  if (result.kind !== "ok") return;
+  expect(result.value.rows.map((row) => [row.id, row.reading.kind])).toEqual([
+    ["000660", "delayed"],
+    ["ANT", "unavailable"],
+  ]);
+});
+
 test("a status that disagrees with the stop field is refused", () => {
   const ready = recorded.rows[1];
   const line = ready.stop;
@@ -44,6 +74,20 @@ test("a status that disagrees with the stop field is refused", () => {
     { ...ready, stop: null },
     { symbol: "000660", status: "no-entry", stop: line },
     { symbol: "000660", status: "unavailable", stop: line },
+    {
+      symbol: "000660",
+      status: "unavailable",
+      stop: null,
+      stored_price_at: null,
+    },
+    { ...ready, unavailable_reason: "delayed" },
+    {
+      symbol: "000660",
+      status: "no-entry",
+      stop: null,
+      stored_price_at: null,
+      unavailable_reason: "uncomputable",
+    },
     { symbol: "000660", status: "estimated", stop: null },
     { symbol: "000660", status: "no-entry" },
     {
@@ -57,5 +101,16 @@ test("a status that disagrees with the stop field is refused", () => {
     (row) =>
       settleHoldingStops({ status: "ok", data: wire({ rows: [row] }) }).kind,
   );
-  expect(kinds).toEqual(["err", "err", "err", "err", "err", "err", "err"]);
+  expect(kinds).toEqual([
+    "err",
+    "err",
+    "err",
+    "err",
+    "err",
+    "err",
+    "err",
+    "err",
+    "err",
+    "err",
+  ]);
 });

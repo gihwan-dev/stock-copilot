@@ -96,7 +96,7 @@ const WidgetCard = (props: Props): ReactElement => (
   <SectionTarget position={props.position}>
     <section
       data-widget-card=""
-      className="flex flex-col flex-1 w-full max-w-full gap-space-1"
+      className="flex flex-col flex-1 w-full max-w-full scroll-flex gap-space-1"
     >
       {props.title === undefined &&
       props.meta === undefined &&
@@ -108,10 +108,10 @@ const WidgetCard = (props: Props): ReactElement => (
           actions={props.actions}
         />
       )}
-      <ScrollOwnerScope owner="card">
+      <ScrollOwnerScope owner="own">
         <div
           data-widget-body=""
-          className="flex flex-1 flex-col gap-space-2 w-full max-w-full"
+          className="flex flex-1 flex-col gap-space-2 w-full max-w-full scroll-flex"
         >
           {props.children}
         </div>
