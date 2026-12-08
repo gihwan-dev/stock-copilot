@@ -1,6 +1,7 @@
 use super::{
     Cached, DashboardCacheKey, ResearchNotice, ResearchReason, ResearchSection, ResearchStatus,
-    fallback_on_inventory_failure, fallback_with_cache, generate, inputs, section,
+    SectionResolution, fallback_on_inventory_failure, fallback_with_cache, generate, inputs,
+    resolve_section_with_store, section,
 };
 use crate::broker_link::BrokerMarketTools;
 use crate::holdings_link::InstrumentDirectory;
@@ -497,109 +498,391 @@ fn empty_accounts_and_zero_holdings_report_distinct_empty_reasons() {
 }
 
 #[test]
-fn partial_zero_holdings_attaches_partial_account_sync_notice() {
+fn partial_zero_holdings_and_storage_errors_do_not_produce_misleading_partial_book() {
     let ports = ports();
     let now = ports.clock.now();
     let empty = empty_portfolio(now);
+    let held = holding_portfolio("005930", now);
     tauri::async_runtime::block_on(async {
-        let app = mock_builder()
-            .manage(ports)
-            .build(mock_context(noop_assets()))
-            .expect("시험 앱");
-        let handle = app.handle();
-        let managed = tauri::Manager::state::<crate::ports::Ports<TestPorts>>(handle);
-        let _two = managed
+        let _two = ports
             .saved_accounts
             .replace(vec![AccountId::new(1), AccountId::new(2)]);
-        managed
+        ports
+            .portfolios
+            .script_latest()
+            .push(MemoryReply::Return(Ok(Some(SyncRecord::new(
+                now,
+                SyncOutcome::Complete(empty.clone()),
+            )))));
+        ports
+            .portfolios
+            .script_latest()
+            .push(MemoryReply::Return(Ok(None)));
+        assert_eq!(
+            inputs::holdings(&ports).await.err(),
+            Some(inputs::InventoryFailure::SyncPending)
+        );
+
+        ports
             .portfolios
             .script_latest()
             .push(MemoryReply::Return(Ok(Some(SyncRecord::new(
                 now,
                 SyncOutcome::Complete(empty),
             )))));
-        managed
+        ports
             .portfolios
             .script_latest()
-            .push(MemoryReply::Return(Ok(None)));
-        let partial_zero = inputs::holdings(&managed).await.expect("부분").expect("책");
-        let partial_empty = section::<_, TestPorts>(
-            handle,
-            DashboardCacheKey::Holdings,
-            Some(partial_zero),
-            Arc::new(Mutex::new(None)),
-        )
-        .await;
-        assert_eq!(partial_empty.status, ResearchStatus::Empty);
-        assert_eq!(partial_empty.reason, Some(ResearchReason::NoHoldings));
+            .push(MemoryReply::Return(Ok(Some(SyncRecord::new(
+                now,
+                SyncOutcome::Failed,
+            )))));
         assert_eq!(
-            partial_empty.notices,
-            vec![ResearchNotice::PartialAccountSync]
+            inputs::holdings(&ports).await.err(),
+            Some(inputs::InventoryFailure::SyncFailed)
+        );
+
+        ports
+            .portfolios
+            .script_latest()
+            .push(MemoryReply::Return(Ok(Some(SyncRecord::new(
+                now,
+                SyncOutcome::Complete(held),
+            )))));
+        ports
+            .portfolios
+            .script_latest()
+            .push(MemoryReply::Return(Err(SystemPortError::new(
+                SystemPort::Repository,
+                SystemFailure::InvalidData,
+            ))));
+        assert_eq!(
+            inputs::holdings(&ports).await.err(),
+            Some(inputs::InventoryFailure::StorageFailed)
         );
     });
 }
 
+async fn complete_book_for(
+    test_ports: &crate::ports::Ports<TestPorts>,
+    account: i64,
+    portfolio: Portfolio,
+    now: Timestamp,
+) -> Arc<inputs::Book> {
+    let _selected = test_ports
+        .saved_accounts
+        .replace(vec![AccountId::new(account)]);
+    test_ports
+        .portfolios
+        .script_latest()
+        .push(MemoryReply::Return(Ok(Some(SyncRecord::new(
+            now,
+            SyncOutcome::Complete(portfolio),
+        )))));
+    inputs::holdings(test_ports)
+        .await
+        .expect("완료 계좌")
+        .expect("책")
+}
+
+async fn save_ready_cache(
+    store: &MemoryDashboardStore,
+    key: DashboardCacheKey,
+    scope: String,
+    at_seconds: i64,
+) {
+    let cached = Cached {
+        scope,
+        at: at_seconds,
+        section: ResearchSection::status(ResearchStatus::Ready),
+    };
+    store
+        .save_dashboard_section(
+            key,
+            DashboardCacheDocument::new(serde_json::to_string(&cached).expect("직렬화")),
+        )
+        .await
+        .expect("저장");
+}
+
+struct FallbackExpectation<'a> {
+    key: DashboardCacheKey,
+    accounts: &'a [i64],
+    failure: inputs::InventoryFailure,
+    expected: ResearchReason,
+}
+
+impl<'a> FallbackExpectation<'a> {
+    const fn new(
+        key: DashboardCacheKey,
+        accounts: &'a [i64],
+        failure: inputs::InventoryFailure,
+        expected: ResearchReason,
+    ) -> Self {
+        Self {
+            key,
+            accounts,
+            failure,
+            expected,
+        }
+    }
+}
+
+async fn assert_fallbacks_failed(
+    store: &MemoryDashboardStore,
+    now: Timestamp,
+    cases: &[FallbackExpectation<'_>],
+) {
+    for case in cases {
+        let section =
+            fallback_with_cache(Some(store), now, case.key, case.accounts, case.failure).await;
+        assert_eq!(section.status, ResearchStatus::Failed);
+        assert_eq!(section.reason, Some(case.expected));
+        assert_eq!(section.notices, Vec::new());
+    }
+}
+
+async fn resolve_done_holdings(
+    handle: &tauri::AppHandle<tauri::test::MockRuntime>,
+    store: &MemoryDashboardStore,
+    book: &inputs::Book,
+) -> ResearchSection {
+    let SectionResolution::Done(resolved) = resolve_section_with_store::<_, TestPorts, _>(
+        handle,
+        Some(store),
+        DashboardCacheKey::Holdings,
+        Some(book),
+        Arc::new(Mutex::new(None)),
+    )
+    .await
+    else {
+        panic!("즉시 결과를 반환해야 합니다");
+    };
+    resolved
+}
+
+async fn script_partial_empty_failure(
+    test_ports: &crate::ports::Ports<TestPorts>,
+    now: Timestamp,
+) -> inputs::InventoryFailure {
+    test_ports
+        .portfolios
+        .script_latest()
+        .push(MemoryReply::Return(Ok(Some(SyncRecord::new(
+            now,
+            SyncOutcome::Partial(empty_portfolio(now)),
+        )))));
+    inputs::holdings(test_ports)
+        .await
+        .err()
+        .expect("재시작 복원 Partial(empty)는 실패 분류")
+}
+
 #[test]
-fn transient_inventory_failure_preserves_recent_ready_cache_and_falls_back_to_reason() {
-    let ports = ports();
-    let now = ports.clock.now();
+fn transient_inventory_failure_preserves_matching_ready_cache_and_falls_back_to_reason() {
+    let test_ports = ports();
+    let now = test_ports.clock.now();
     tauri::async_runtime::block_on(async {
         let store = MemoryDashboardStore::default();
+        let held_book =
+            complete_book_for(&test_ports, 1, holding_portfolio("005930", now), now).await;
         let app = mock_builder()
-            .manage(ports)
+            .manage(test_ports)
             .build(mock_context(noop_assets()))
             .expect("시험 앱");
         let without_store = fallback_on_inventory_failure::<_, TestPorts>(
             app.handle(),
             DashboardCacheKey::Holdings,
+            &[1],
             inputs::InventoryFailure::SyncPending,
         )
         .await;
-        assert_eq!(without_store.status, ResearchStatus::Failed);
         assert_eq!(
             without_store.reason,
             Some(ResearchReason::AccountSyncPending)
         );
-        let pending = fallback_with_cache(
-            Some(&store),
+        assert_fallbacks_failed(
+            &store,
             now,
+            &[
+                FallbackExpectation::new(
+                    DashboardCacheKey::Holdings,
+                    &[1],
+                    inputs::InventoryFailure::SyncPending,
+                    ResearchReason::AccountSyncPending,
+                ),
+                FallbackExpectation::new(
+                    DashboardCacheKey::Candidates,
+                    &[1],
+                    inputs::InventoryFailure::SyncFailed,
+                    ResearchReason::AccountSyncFailed,
+                ),
+            ],
+        )
+        .await;
+        let cached_at = now.utc_seconds().as_i64().saturating_sub(120);
+        save_ready_cache(
+            &store,
             DashboardCacheKey::Holdings,
-            inputs::InventoryFailure::SyncPending,
+            held_book.holdings_scope.clone(),
+            cached_at,
         )
         .await;
-        assert_eq!(pending.status, ResearchStatus::Failed);
-        assert_eq!(pending.reason, Some(ResearchReason::AccountSyncPending));
-        let failed = fallback_with_cache(
-            Some(&store),
-            now,
-            DashboardCacheKey::Candidates,
-            inputs::InventoryFailure::SyncFailed,
-        )
-        .await;
-        assert_eq!(failed.status, ResearchStatus::Failed);
-        assert_eq!(failed.reason, Some(ResearchReason::AccountSyncFailed));
-        let cached = Cached {
-            scope: String::from("이전 범위"),
-            at: now.utc_seconds().as_i64().saturating_sub(120),
-            section: ResearchSection::status(ResearchStatus::Ready),
-        };
-        store
-            .save_dashboard_section(
-                DashboardCacheKey::Holdings,
-                DashboardCacheDocument::new(serde_json::to_string(&cached).expect("직렬화")),
-            )
-            .await
-            .expect("저장");
         let preserved = fallback_with_cache(
             Some(&store),
             now,
             DashboardCacheKey::Holdings,
+            &[1],
             inputs::InventoryFailure::SyncFailed,
         )
         .await;
         assert_eq!(preserved.status, ResearchStatus::Ready);
-        assert_eq!(preserved.reason, None);
         assert_eq!(preserved.notices, vec![ResearchNotice::PartialAccountSync]);
+    });
+}
+
+#[test]
+fn storage_failure_never_falls_back_to_stale_ready_cache() {
+    let test_ports = ports();
+    let now = test_ports.clock.now();
+    tauri::async_runtime::block_on(async {
+        let store = MemoryDashboardStore::default();
+        let held_book =
+            complete_book_for(&test_ports, 1, holding_portfolio("005930", now), now).await;
+        save_ready_cache(
+            &store,
+            DashboardCacheKey::Holdings,
+            held_book.holdings_scope.clone(),
+            now.utc_seconds().as_i64().saturating_sub(60),
+        )
+        .await;
+        assert_fallbacks_failed(
+            &store,
+            now,
+            &[FallbackExpectation::new(
+                DashboardCacheKey::Holdings,
+                &[1],
+                inputs::InventoryFailure::StorageFailed,
+                ResearchReason::StorageUnavailable,
+            )],
+        )
+        .await;
+    });
+}
+
+#[test]
+fn full_sell_invalidates_ready_holdings_cache_against_partial_empty_and_sync_failure() {
+    let test_ports = ports();
+    let now = test_ports.clock.now();
+    tauri::async_runtime::block_on(async {
+        let store = MemoryDashboardStore::default();
+        let held_book =
+            complete_book_for(&test_ports, 1, holding_portfolio("005930", now), now).await;
+        save_ready_cache(
+            &store,
+            DashboardCacheKey::Holdings,
+            held_book.holdings_scope.clone(),
+            now.utc_seconds().as_i64().saturating_sub(60),
+        )
+        .await;
+        let before = fallback_with_cache(
+            Some(&store),
+            now,
+            DashboardCacheKey::Holdings,
+            &[1],
+            inputs::InventoryFailure::SyncFailed,
+        )
+        .await;
+        assert_eq!(before.status, ResearchStatus::Ready);
+        let empty_book = complete_book_for(&test_ports, 1, empty_portfolio(now), now).await;
+        let app = mock_builder()
+            .manage(test_ports)
+            .build(mock_context(noop_assets()))
+            .expect("시험 앱");
+        let after_sell = resolve_done_holdings(app.handle(), &store, &empty_book).await;
+        assert_eq!(after_sell.status, ResearchStatus::Empty);
+        assert_eq!(after_sell.reason, Some(ResearchReason::NoHoldings));
+        assert_eq!(after_sell.notices, Vec::new());
+        let managed = tauri::Manager::state::<crate::ports::Ports<TestPorts>>(app.handle());
+        let restart_err = script_partial_empty_failure(&managed, now).await;
+        let later = at(now.utc_seconds().as_i64().saturating_add(60));
+        assert_fallbacks_failed(
+            &store,
+            later,
+            &[
+                FallbackExpectation::new(
+                    DashboardCacheKey::Holdings,
+                    &[1],
+                    restart_err,
+                    ResearchReason::AccountSyncFailed,
+                ),
+                FallbackExpectation::new(
+                    DashboardCacheKey::Holdings,
+                    &[1],
+                    inputs::InventoryFailure::SyncPending,
+                    ResearchReason::AccountSyncPending,
+                ),
+            ],
+        )
+        .await;
+    });
+}
+
+#[test]
+fn switching_accounts_never_leaks_ready_cache_across_accounts() {
+    let test_ports = ports();
+    let now = test_ports.clock.now();
+    tauri::async_runtime::block_on(async {
+        let store = MemoryDashboardStore::default();
+        let book_a = complete_book_for(&test_ports, 1, holding_portfolio("005930", now), now).await;
+        let cached_at = now.utc_seconds().as_i64().saturating_sub(60);
+        save_ready_cache(
+            &store,
+            DashboardCacheKey::Holdings,
+            book_a.holdings_scope.clone(),
+            cached_at,
+        )
+        .await;
+        save_ready_cache(
+            &store,
+            DashboardCacheKey::Candidates,
+            book_a.candidates_scope.clone(),
+            cached_at,
+        )
+        .await;
+        assert_fallbacks_failed(
+            &store,
+            now,
+            &[
+                FallbackExpectation::new(
+                    DashboardCacheKey::Holdings,
+                    &[2],
+                    inputs::InventoryFailure::SyncPending,
+                    ResearchReason::AccountSyncPending,
+                ),
+                FallbackExpectation::new(
+                    DashboardCacheKey::Candidates,
+                    &[2],
+                    inputs::InventoryFailure::SyncFailed,
+                    ResearchReason::AccountSyncFailed,
+                ),
+                FallbackExpectation::new(
+                    DashboardCacheKey::Holdings,
+                    &[1, 2],
+                    inputs::InventoryFailure::SyncPending,
+                    ResearchReason::AccountSyncPending,
+                ),
+            ],
+        )
+        .await;
+        let book_b = complete_book_for(&test_ports, 2, empty_portfolio(now), now).await;
+        let app = mock_builder()
+            .manage(test_ports)
+            .build(mock_context(noop_assets()))
+            .expect("시험 앱");
+        let section_b = resolve_done_holdings(app.handle(), &store, &book_b).await;
+        assert_eq!(section_b.status, ResearchStatus::Empty);
+        assert_eq!(section_b.reason, Some(ResearchReason::NoHoldings));
     });
 }
 
@@ -815,6 +1098,47 @@ fn economy_and_candidates_map_market_and_no_qualified_reasons() {
                 .notices
                 .contains(&ResearchNotice::PartialAccountSync)
         );
+    });
+}
+
+#[test]
+fn zero_new_candidates_with_held_stock_in_directory_returns_no_qualified_candidates_empty() {
+    let test_ports = ports();
+    let now = test_ports.clock.now();
+    let held_master = master_for("005930", "삼성전자", now);
+    let candidate_master = master_for("000660", "SK하이닉스", now);
+    tauri::async_runtime::block_on(async {
+        let store = MemoryDashboardStore::default();
+        let partial_book = make_partial_book(&test_ports, now).await;
+        let directory = InstrumentDirectory::default();
+        directory.replace(&[held_master, candidate_master]);
+        let empty_board = FixedCandidateBoard {
+            kr_symbols: Vec::new(),
+            now,
+        };
+        let app = mock_builder()
+            .manage(directory)
+            .manage(BrokerMarketTools::unconnected().with_market(Arc::new(empty_board)))
+            .build(mock_context(noop_assets()))
+            .expect("시험 앱");
+        let (no_qualified, routes) = generate::generate_with_store(
+            app.handle(),
+            &test_ports,
+            generate::GenerateRequest {
+                database: Some(&store),
+                key: DashboardCacheKey::Candidates,
+                book: Some(&partial_book),
+                now,
+            },
+        )
+        .await;
+        assert_eq!(no_qualified.status, ResearchStatus::Empty);
+        assert_eq!(
+            no_qualified.reason,
+            Some(ResearchReason::NoQualifiedCandidates)
+        );
+        assert!(no_qualified.comparison_rows.is_empty());
+        assert_eq!(routes, Vec::new());
     });
 }
 

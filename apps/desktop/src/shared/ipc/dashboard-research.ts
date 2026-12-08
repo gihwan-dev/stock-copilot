@@ -19,7 +19,7 @@ import {
 } from "./dashboard-research-rows";
 import { wireTimestamp } from "./wire-values";
 
-type ResearchNoticeView =
+export type ResearchNoticeView =
   | "krWarningsUnread"
   | "usWarningsUnread"
   | "aiSummaryWithheld"

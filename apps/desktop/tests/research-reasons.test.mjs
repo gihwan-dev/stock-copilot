@@ -39,7 +39,7 @@ test("DashboardResearch separates empty, failure, partial sync, and AI-unavailab
       asOf: null,
       entries: [],
       sources: [],
-      notices: ["partialAccountSync"],
+      notices: [],
     });
     assert.ok(
       await noHoldings.findByText(
@@ -47,11 +47,55 @@ test("DashboardResearch separates empty, failure, partial sync, and AI-unavailab
         { exact: true },
       ),
     );
+    w.cleanup();
+
+    const partialHoldingsAiUnavailable = w.showTopic("holdings", {
+      status: "ready",
+      asOf: "2026-12-08T09:00:00+09:00",
+      entries: [],
+      sources: [],
+      notices: ["partialAccountSync", "aiSummaryUnavailable"],
+    });
     assert.ok(
-      noHoldings.getByText(
+      await partialHoldingsAiUnavailable.findByText(
         "일부 계좌의 동기화가 끝나지 않아 확인된 보유 내역 기준으로 먼저 계산했어요.",
         { exact: true },
       ),
+    );
+    assert.ok(
+      partialHoldingsAiUnavailable.getByText(
+        "AI 요약을 만들지 못해 확인된 지표와 근거 자료만 먼저 보여 드려요.",
+        { exact: true },
+      ),
+    );
+    assert.equal(
+      partialHoldingsAiUnavailable.queryByText(
+        "AI 요약을 만들지 못해 정량 지표와 비교표만 먼저 보여 드려요.",
+        { exact: true },
+      ),
+      null,
+    );
+    w.cleanup();
+
+    const economyAiUnavailable = w.showTopic("economy", {
+      status: "ready",
+      asOf: "2026-12-08T09:00:00+09:00",
+      entries: [],
+      sources: [],
+      notices: ["aiSummaryUnavailable"],
+    });
+    assert.ok(
+      await economyAiUnavailable.findByText(
+        "AI 요약을 만들지 못해 확인된 지표와 근거 자료만 먼저 보여 드려요.",
+        { exact: true },
+      ),
+    );
+    assert.equal(
+      economyAiUnavailable.queryByText(
+        "AI 요약을 만들지 못해 정량 지표와 비교표만 먼저 보여 드려요.",
+        { exact: true },
+      ),
+      null,
     );
     w.cleanup();
 
@@ -135,9 +179,16 @@ test("DashboardResearch separates empty, failure, partial sync, and AI-unavailab
     const ipcErr = w.showIpcError("economy");
     assert.ok(
       await ipcErr.findByText(
+        "조사 결과를 불러오지 못했어요. 잠시 뒤 자동으로 다시 시도해요.",
+        { exact: true },
+      ),
+    );
+    assert.equal(
+      ipcErr.queryByText(
         "앱에서 조사 데이터를 읽는 중 문제가 생겼어요. 잠시 뒤 다시 불러와요.",
         { exact: true },
       ),
+      null,
     );
     w.cleanup();
   } finally {

@@ -226,6 +226,7 @@ export { getInstrumentDetail, getInstruments } from "./instruments-call";
 export { getDashboardResearch } from "./dashboard-research";
 export type {
   ResearchEntryView,
+  ResearchNoticeView,
   ResearchReasonView,
   ResearchSection,
 } from "./dashboard-research";

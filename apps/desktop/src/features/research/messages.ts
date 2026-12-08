@@ -25,6 +25,8 @@ export const researchText = {
   showCount: "개" as UiText,
   sources: "근거 자료" as UiText,
   loading: "조사 결과를 불러오고 있어요." as UiText,
+  loadFailed:
+    "조사 결과를 불러오지 못했어요. 잠시 뒤 자동으로 다시 시도해요." as UiText,
   krWarningsUnread:
     "종목 경고를 확인하지 못해 국내 후보를 이번에 뺐어요." as UiText,
   usWarningsUnread:
@@ -34,13 +36,13 @@ export const researchText = {
   partialAccountSync:
     "일부 계좌의 동기화가 끝나지 않아 확인된 보유 내역 기준으로 먼저 계산했어요." as UiText,
   aiSummaryUnavailable:
+    "AI 요약을 만들지 못해 확인된 지표와 근거 자료만 먼저 보여 드려요." as UiText,
+  aiSummaryUnavailableComparison:
     "AI 요약을 만들지 못해 정량 지표와 비교표만 먼저 보여 드려요." as UiText,
   reasonNoConnectorOrAccount:
     "토스증권 계좌를 연결하면 조사 결과를 보여 드려요." as UiText,
   reasonNoHoldings:
     "현재 보유 중인 종목이 없어 평가할 대상이 없어요." as UiText,
-  reasonNoHoldingsCandidates:
-    "보유 종목이 없어도 시장 후보를 확인할 수 있도록 다음 조사에서 후보를 추려요." as UiText,
   reasonNoQualifiedCandidates:
     "이번 조사에서 기준을 통과한 새 종목 후보가 없어요." as UiText,
   reasonNotRunYet: "아직 완료된 조사 결과가 없어요." as UiText,

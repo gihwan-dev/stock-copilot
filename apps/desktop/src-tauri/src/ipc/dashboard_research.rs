@@ -340,7 +340,9 @@ async fn read_dashboard<R: Runtime, P: PortTypes>(
     let ports = handle.try_state::<Ports<P>>().ok_or(IpcError {
         kind: IpcErrorKind::Retryable,
     })?;
-    let inventory = inputs::holdings(&ports).await;
+    let accounts = inputs::selected_accounts(&ports);
+    let account_ids = inputs::account_ids(&accounts);
+    let inventory = inputs::holdings_for(&ports, &accounts).await;
     let (holdings, mut candidates) = match inventory {
         Ok(book) => (
             section::<R, P>(
@@ -353,10 +355,20 @@ async fn read_dashboard<R: Runtime, P: PortTypes>(
             section::<R, P>(&handle, DashboardCacheKey::Candidates, book, candidate_lock).await,
         ),
         Err(failure) => (
-            fallback_on_inventory_failure::<R, P>(&handle, DashboardCacheKey::Holdings, failure)
-                .await,
-            fallback_on_inventory_failure::<R, P>(&handle, DashboardCacheKey::Candidates, failure)
-                .await,
+            fallback_on_inventory_failure::<R, P>(
+                &handle,
+                DashboardCacheKey::Holdings,
+                &account_ids,
+                failure,
+            )
+            .await,
+            fallback_on_inventory_failure::<R, P>(
+                &handle,
+                DashboardCacheKey::Candidates,
+                &account_ids,
+                failure,
+            )
+            .await,
         ),
     };
     let directory = handle.try_state::<crate::holdings_link::InstrumentDirectory>();
@@ -493,6 +505,13 @@ async fn generate_candidates_with_timeout<R: Runtime, P: PortTypes>(
     })
 }
 
+const fn is_failed_status(status: ResearchStatus) -> bool {
+    match status {
+        ResearchStatus::Failed => true,
+        ResearchStatus::Ready | ResearchStatus::Empty | ResearchStatus::Refreshing => false,
+    }
+}
+
 fn store_failed_slot<P: PortTypes>(
     slot: &mut Option<Cached>,
     ports: &Ports<P>,
@@ -552,7 +571,7 @@ async fn run_scheduled_discovery<R: Runtime, P: PortTypes>(
             return Err(error);
         }
     };
-    if result.status == ResearchStatus::Failed {
+    if is_failed_status(result.status) {
         store_failed_slot(&mut slot, &ports, scope, result);
         return Err(scheduler::JobError::ExecutionFailed(String::from(
             "candidate_discovery_failed",
@@ -625,9 +644,22 @@ const fn inventory_failure_reason(failure: inputs::InventoryFailure) -> Research
     }
 }
 
-fn recent_ready_section(payload: Option<&str>, now: domain::Timestamp) -> Option<ResearchSection> {
+fn recent_ready_section(
+    payload: Option<&str>,
+    key: DashboardCacheKey,
+    accounts: &[i64],
+    now: domain::Timestamp,
+) -> Option<ResearchSection> {
+    if accounts.is_empty() {
+        return None;
+    }
     let cached: Cached = serde_json::from_str(payload?).ok()?;
-    if cached.section.status != ResearchStatus::Ready {
+    match cached.section.status {
+        ResearchStatus::Ready => {}
+        ResearchStatus::Empty | ResearchStatus::Failed | ResearchStatus::Refreshing => return None,
+    }
+    let cached_accounts = inputs::scope_accounts(key, &cached.scope)?;
+    if cached_accounts.as_slice() != accounts {
         return None;
     }
     let age = now.utc_seconds().as_i64().checked_sub(cached.at)?;
@@ -638,19 +670,28 @@ async fn fallback_with_cache<Rows: DashboardCache>(
     rows: Option<&Rows>,
     now: domain::Timestamp,
     key: DashboardCacheKey,
+    accounts: &[i64],
     failure: inputs::InventoryFailure,
 ) -> ResearchSection {
+    match failure {
+        inputs::InventoryFailure::StorageFailed => {
+            return ResearchSection::with_reason(
+                ResearchStatus::Failed,
+                ResearchReason::StorageUnavailable,
+            );
+        }
+        inputs::InventoryFailure::SyncPending | inputs::InventoryFailure::SyncFailed => {}
+    }
     if let Some(store) = rows
         && let Ok(payload) = store.dashboard_section(key).await
-        && let Some(mut cached) =
-            recent_ready_section(payload.as_ref().map(DashboardCacheDocument::as_str), now)
+        && let Some(mut cached) = recent_ready_section(
+            payload.as_ref().map(DashboardCacheDocument::as_str),
+            key,
+            accounts,
+            now,
+        )
     {
-        match failure {
-            inputs::InventoryFailure::SyncPending | inputs::InventoryFailure::SyncFailed => {
-                cached.push_notice(ResearchNotice::PartialAccountSync);
-            }
-            inputs::InventoryFailure::StorageFailed => {}
-        }
+        cached.push_notice(ResearchNotice::PartialAccountSync);
         return cached;
     }
     ResearchSection::with_reason(ResearchStatus::Failed, inventory_failure_reason(failure))
@@ -659,6 +700,7 @@ async fn fallback_with_cache<Rows: DashboardCache>(
 async fn fallback_on_inventory_failure<R: Runtime, P: PortTypes>(
     app: &AppHandle<R>,
     key: DashboardCacheKey,
+    accounts: &[i64],
     failure: inputs::InventoryFailure,
 ) -> ResearchSection {
     let Some(ports) = app.try_state::<Ports<P>>() else {
@@ -672,13 +714,20 @@ async fn fallback_on_inventory_failure<R: Runtime, P: PortTypes>(
         rows.as_deref().map(Arc::as_ref),
         ports.clock.now(),
         key,
+        accounts,
         failure,
     )
     .await
 }
 
+struct EmptySection {
+    scope: String,
+    section: ResearchSection,
+}
+
 enum SectionScope {
     Scope(String),
+    PersistEmpty(EmptySection),
     Immediate(ResearchSection),
 }
 
@@ -686,12 +735,13 @@ fn resolve_scope(key: DashboardCacheKey, book: Option<&inputs::Book>) -> Section
     match (key, book) {
         (DashboardCacheKey::Economy, _) => SectionScope::Scope(String::from("market")),
         (DashboardCacheKey::Holdings, Some(value)) if !value.has_holdings() => {
-            let mut empty =
-                ResearchSection::with_reason(ResearchStatus::Empty, ResearchReason::NoHoldings);
-            if value.coverage == inputs::AccountSyncCoverage::Partial {
-                empty.push_notice(ResearchNotice::PartialAccountSync);
-            }
-            SectionScope::Immediate(empty)
+            SectionScope::PersistEmpty(EmptySection {
+                scope: value.holdings_scope.clone(),
+                section: ResearchSection::with_reason(
+                    ResearchStatus::Empty,
+                    ResearchReason::NoHoldings,
+                ),
+            })
         }
         (DashboardCacheKey::Holdings, Some(value)) => {
             SectionScope::Scope(value.holdings_scope.clone())
@@ -708,56 +758,171 @@ fn resolve_scope(key: DashboardCacheKey, book: Option<&inputs::Book>) -> Section
     }
 }
 
+fn is_recorded_no_holdings(cached: &Cached, scope: &str) -> bool {
+    if cached.scope != scope {
+        return false;
+    }
+    match cached.section.status {
+        ResearchStatus::Empty => match cached.section.reason {
+            Some(ResearchReason::NoHoldings) => true,
+            Some(
+                ResearchReason::NoConnectorOrAccount
+                | ResearchReason::NoQualifiedCandidates
+                | ResearchReason::NotRunYet
+                | ResearchReason::AccountSyncPending
+                | ResearchReason::AccountSyncFailed
+                | ResearchReason::MarketDataUnavailable
+                | ResearchReason::AiUnavailable
+                | ResearchReason::TimedOut
+                | ResearchReason::StorageUnavailable,
+            )
+            | None => false,
+        },
+        ResearchStatus::Ready | ResearchStatus::Failed | ResearchStatus::Refreshing => false,
+    }
+}
+
+async fn persist_empty_section<Rows: DashboardCache>(
+    rows: Option<&Rows>,
+    now: domain::Timestamp,
+    key: DashboardCacheKey,
+    empty: EmptySection,
+    lock: Arc<Mutex<Option<Cached>>>,
+) -> ResearchSection {
+    let Some(store) = rows else {
+        return empty.section;
+    };
+    let Ok(mut guard) = lock.try_lock_owned() else {
+        return ResearchSection::status(ResearchStatus::Refreshing);
+    };
+    let Ok(existing) = store.dashboard_section(key).await else {
+        return ResearchSection::with_reason(
+            ResearchStatus::Failed,
+            ResearchReason::StorageUnavailable,
+        );
+    };
+    let already_recorded = existing
+        .as_ref()
+        .map(DashboardCacheDocument::as_str)
+        .and_then(|raw| serde_json::from_str::<Cached>(raw).ok())
+        .is_some_and(|cached| is_recorded_no_holdings(&cached, &empty.scope));
+    if !already_recorded {
+        let cached = Cached {
+            scope: empty.scope,
+            at: *now.utc_seconds().as_i64(),
+            section: empty.section.clone(),
+        };
+        let Ok(encoded) = serde_json::to_string(&cached) else {
+            return ResearchSection::with_reason(
+                ResearchStatus::Failed,
+                ResearchReason::StorageUnavailable,
+            );
+        };
+        if store
+            .save_dashboard_section(key, DashboardCacheDocument::new(encoded))
+            .await
+            .is_err()
+        {
+            return ResearchSection::with_reason(
+                ResearchStatus::Failed,
+                ResearchReason::StorageUnavailable,
+            );
+        }
+    }
+    *guard = None;
+    empty.section
+}
+
+enum SectionResolution {
+    Done(ResearchSection),
+    NeedsRefresh {
+        scope: String,
+        guard: tokio::sync::OwnedMutexGuard<Option<Cached>>,
+    },
+}
+
+async fn resolve_section_with_store<R: Runtime, P: PortTypes, Rows: DashboardCache>(
+    app: &AppHandle<R>,
+    rows: Option<&Rows>,
+    key: DashboardCacheKey,
+    book: Option<&inputs::Book>,
+    lock: Arc<Mutex<Option<Cached>>>,
+) -> SectionResolution {
+    let scope = match resolve_scope(key, book) {
+        SectionScope::Scope(value) => value,
+        SectionScope::Immediate(immediate) => return SectionResolution::Done(immediate),
+        SectionScope::PersistEmpty(empty) => {
+            let Some(ports) = app.try_state::<Ports<P>>() else {
+                return SectionResolution::Done(ResearchSection::with_reason(
+                    ResearchStatus::Failed,
+                    ResearchReason::StorageUnavailable,
+                ));
+            };
+            return SectionResolution::Done(
+                persist_empty_section(rows, ports.clock.now(), key, empty, lock).await,
+            );
+        }
+    };
+    let Ok(guard) = lock.try_lock_owned() else {
+        return SectionResolution::Done(ResearchSection::status(ResearchStatus::Refreshing));
+    };
+    let Some(store) = rows else {
+        return SectionResolution::Done(ResearchSection::with_reason(
+            ResearchStatus::Failed,
+            ResearchReason::StorageUnavailable,
+        ));
+    };
+    let Some(ports) = app.try_state::<Ports<P>>() else {
+        return SectionResolution::Done(ResearchSection::with_reason(
+            ResearchStatus::Failed,
+            ResearchReason::StorageUnavailable,
+        ));
+    };
+    let now = ports.clock.now();
+    if let Some(failed) = guard.as_ref().and_then(|cached| fresh(cached, &scope, now)) {
+        return SectionResolution::Done(failed);
+    }
+    let Ok(payload) = store.dashboard_section(key).await else {
+        return SectionResolution::Done(ResearchSection::with_reason(
+            ResearchStatus::Failed,
+            ResearchReason::StorageUnavailable,
+        ));
+    };
+    let document = payload.as_ref().map(DashboardCacheDocument::as_str);
+    if let Some(found) = current_section(document, &scope, now)
+        .or_else(|| history::rested(key, document, &scope, now))
+    {
+        return SectionResolution::Done(found);
+    }
+    SectionResolution::NeedsRefresh { scope, guard }
+}
+
 async fn section<R: Runtime, P: PortTypes>(
     app: &AppHandle<R>,
     key: DashboardCacheKey,
     book: Option<Arc<inputs::Book>>,
     lock: Arc<Mutex<Option<Cached>>>,
 ) -> ResearchSection {
-    let scope = match resolve_scope(key, book.as_deref()) {
-        SectionScope::Scope(value) => value,
-        SectionScope::Immediate(immediate) => return immediate,
-    };
-    let Ok(guard) = lock.try_lock_owned() else {
-        return ResearchSection::status(ResearchStatus::Refreshing);
-    };
-    let Some(rows) = app
-        .try_state::<Arc<SqliteRepositories>>()
-        .map(|rows| Arc::clone(rows.inner()))
-    else {
-        return ResearchSection::with_reason(
-            ResearchStatus::Failed,
-            ResearchReason::StorageUnavailable,
-        );
-    };
-    let Some(ports) = app.try_state::<Ports<P>>() else {
-        return ResearchSection::with_reason(
-            ResearchStatus::Failed,
-            ResearchReason::StorageUnavailable,
-        );
-    };
-    let now = ports.clock.now();
-    if let Some(failed) = guard.as_ref().and_then(|cached| fresh(cached, &scope, now)) {
-        return failed;
-    }
-    let Ok(payload) = rows.dashboard_section(key).await else {
-        return ResearchSection::with_reason(
-            ResearchStatus::Failed,
-            ResearchReason::StorageUnavailable,
-        );
-    };
-    let document = payload.as_ref().map(DashboardCacheDocument::as_str);
-    if let Some(section) = current_section(document, &scope, now)
-        .or_else(|| history::rested(key, document, &scope, now))
+    let rows = app.try_state::<Arc<SqliteRepositories>>();
+    match resolve_section_with_store::<R, P, SqliteRepositories>(
+        app,
+        rows.as_deref().map(Arc::as_ref),
+        key,
+        book.as_deref(),
+        lock,
+    )
+    .await
     {
-        return section;
+        SectionResolution::Done(resolved) => resolved,
+        SectionResolution::NeedsRefresh { scope, guard } => {
+            let handle = app.clone();
+            let _task = tauri::async_runtime::spawn(async move {
+                let mut slot = guard;
+                refresh::<R, P>(handle, key, book, scope, &mut slot).await;
+            });
+            ResearchSection::status(ResearchStatus::Refreshing)
+        }
     }
-    let handle = app.clone();
-    let _task = tauri::async_runtime::spawn(async move {
-        let mut slot = guard;
-        refresh::<R, P>(handle, key, book, scope, &mut slot).await;
-    });
-    ResearchSection::status(ResearchStatus::Refreshing)
 }
 
 async fn persist_refreshed_section(
@@ -839,7 +1004,7 @@ async fn refresh<R: Runtime, P: PortTypes>(
         at: *ports.clock.now().utc_seconds().as_i64(),
         section: result,
     };
-    if cached.section.status == ResearchStatus::Failed {
+    if is_failed_status(cached.section.status) {
         *slot = Some(cached);
         return;
     }

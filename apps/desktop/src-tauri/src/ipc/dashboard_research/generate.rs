@@ -54,7 +54,10 @@ fn attach_notices(
         DashboardCacheKey::Economy => false,
     };
     if account_scoped
-        && book.is_some_and(|current| current.coverage == inputs::AccountSyncCoverage::Partial)
+        && book.is_some_and(|current| match current.coverage {
+            inputs::AccountSyncCoverage::Partial => true,
+            inputs::AccountSyncCoverage::Complete => false,
+        })
     {
         section.push_notice(ResearchNotice::PartialAccountSync);
     }
@@ -66,6 +69,13 @@ fn attach_notices(
     }
 }
 
+fn has_candidate_comparison_row(rows: &[super::UiQuantComparisonRow]) -> bool {
+    rows.iter().any(|row| match row.role {
+        super::UiQuantRole::Candidate => true,
+        super::UiQuantRole::Held => false,
+    })
+}
+
 fn finalize_section(
     composed: Option<(ResearchSection, Vec<inputs::Route>)>,
     comparison_rows: Vec<super::UiQuantComparisonRow>,
@@ -73,25 +83,33 @@ fn finalize_section(
     book: Option<&inputs::Book>,
     as_of: Option<String>,
 ) -> (ResearchSection, Vec<inputs::Route>) {
+    let qualified_rows = if has_candidate_comparison_row(&comparison_rows) {
+        comparison_rows
+    } else {
+        Vec::new()
+    };
+    let has_rows = !qualified_rows.is_empty();
     let (mut section, routes) = match composed {
-        Some((mut written, routes)) => {
-            if written.status == ResearchStatus::Failed && !comparison_rows.is_empty() {
+        Some((mut written, routes)) => match written.status {
+            ResearchStatus::Failed if has_rows => {
                 written.status = ResearchStatus::Ready;
                 written.reason = None;
                 written.as_of = as_of;
                 written.push_notice(ResearchNotice::AiSummaryUnavailable);
                 (written, Vec::new())
-            } else {
-                (written, routes)
             }
-        }
-        None if !comparison_rows.is_empty() => (comparison_only_section(as_of), Vec::new()),
+            ResearchStatus::Ready
+            | ResearchStatus::Empty
+            | ResearchStatus::Failed
+            | ResearchStatus::Refreshing => (written, routes),
+        },
+        None if has_rows => (comparison_only_section(as_of), Vec::new()),
         None => (
             ResearchSection::with_reason(ResearchStatus::Empty, empty_reason(key, book)),
             Vec::new(),
         ),
     };
-    section.comparison_rows = comparison_rows;
+    section.comparison_rows = qualified_rows;
     (section, routes)
 }
 
@@ -181,17 +199,20 @@ where
     let GenerateRequest { key, book, now, .. } = request;
     let inputs::Collected { gathered, unread } = collected;
     let comparison = async {
-        if key == DashboardCacheKey::Candidates {
-            deterministic::build_candidate_comparison_rows(
-                handle,
-                ports,
-                book,
-                &candidate_pool,
-                now,
-            )
-            .await
-        } else {
-            Vec::new()
+        match key {
+            DashboardCacheKey::Candidates if !candidate_pool.is_empty() => {
+                deterministic::build_candidate_comparison_rows(
+                    handle,
+                    ports,
+                    book,
+                    &candidate_pool,
+                    now,
+                )
+                .await
+            }
+            DashboardCacheKey::Candidates
+            | DashboardCacheKey::Holdings
+            | DashboardCacheKey::Economy => Vec::new(),
         }
     };
     let summary = async {

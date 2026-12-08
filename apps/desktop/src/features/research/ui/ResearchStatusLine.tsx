@@ -1,6 +1,10 @@
 import type { ReactElement } from "react";
 import { Text } from "../../../shared/ds";
-import type { ResearchReasonView, ResearchSection } from "../../../shared/ipc";
+import type {
+  ResearchNoticeView,
+  ResearchReasonView,
+  ResearchSection,
+} from "../../../shared/ipc";
 import type { UiText } from "../../../shared/lib";
 import { researchText } from "../messages";
 
@@ -19,29 +23,40 @@ const reasonLabels = {
   storageUnavailable: researchText.reasonStorageUnavailable,
 } as const satisfies Record<ResearchReasonView, UiText>;
 
-const reasonMessage = (
-  topic: ResearchTopic,
-  reason: ResearchReasonView,
-): UiText =>
-  topic === "candidates" && reason === "noHoldings"
-    ? researchText.reasonNoHoldingsCandidates
-    : reasonLabels[reason];
+const noticeLabels = {
+  krWarningsUnread: researchText.krWarningsUnread,
+  usWarningsUnread: researchText.usWarningsUnread,
+  aiSummaryWithheld: researchText.aiSummaryWithheld,
+  partialAccountSync: researchText.partialAccountSync,
+  aiSummaryUnavailable: researchText.aiSummaryUnavailable,
+} as const satisfies Record<ResearchNoticeView, UiText>;
 
-const statusMessage = (
+export const researchNoticeMessage = (
   topic: ResearchTopic,
   report: ResearchSection,
-): UiText | undefined => {
+  notice: ResearchNoticeView,
+): UiText => {
+  if (
+    notice === "aiSummaryUnavailable" &&
+    topic === "candidates" &&
+    (report.comparisonRows?.length ?? 0) > 0
+  ) {
+    return researchText.aiSummaryUnavailableComparison;
+  }
+  return noticeLabels[notice];
+};
+
+const statusMessage = (report: ResearchSection): UiText | undefined => {
   if (report.status === "ready") return undefined;
   if (report.status === "refreshing") return researchText.refreshing;
-  if (report.reason !== undefined) return reasonMessage(topic, report.reason);
+  if (report.reason !== undefined) return reasonLabels[report.reason];
   return researchText[report.status];
 };
 
 export const ResearchStatusLine = (props: {
-  readonly topic: ResearchTopic;
   readonly report: ResearchSection;
 }): ReactElement | null => {
-  const copy = statusMessage(props.topic, props.report);
+  const copy = statusMessage(props.report);
   if (copy === undefined) return null;
   return (
     <Text tone={props.report.status === "failed" ? "alert" : "ink-muted"}>

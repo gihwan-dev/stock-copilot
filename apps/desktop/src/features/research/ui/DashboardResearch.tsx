@@ -23,7 +23,11 @@ import {
 } from "./DeterministicPanels";
 import { LayerCards } from "./LayerCards";
 import { ReportBody } from "./ReportBody";
-import { ResearchStatusLine, type ResearchTopic } from "./ResearchStatusLine";
+import {
+  ResearchStatusLine,
+  researchNoticeMessage,
+  type ResearchTopic,
+} from "./ResearchStatusLine";
 import { Sources, type ListState } from "./Sources";
 import { researchText } from "../messages";
 
@@ -89,10 +93,10 @@ const Report = ({ report, topic, open }: ReportProps): ReactElement => {
   const rows = report.comparisonRows ?? [];
   return (
     <Stack gap="space-2">
-      <ResearchStatusLine topic={topic} report={report} />
+      <ResearchStatusLine report={report} />
       {report.notices.map((notice) => (
         <Text key={notice} tone="ink-muted">
-          {researchText[notice]}
+          {researchNoticeMessage(topic, report, notice)}
         </Text>
       ))}
       {layers.length === 0 ? [] : <LayerCards cards={layers} />}
@@ -155,9 +159,7 @@ export const useDashboardResearch = (
           <Report topic={topic} open={open} report={result.value[topic]} />
         ) : (
           <Text tone={query.isPending ? "ink-muted" : "alert"}>
-            {query.isPending
-              ? researchText.loading
-              : researchText.reasonStorageUnavailable}
+            {query.isPending ? researchText.loading : researchText.loadFailed}
           </Text>
         )}
       </Card>

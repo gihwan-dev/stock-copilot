@@ -60,19 +60,27 @@ fn fact(title: impl AsRef<str>, observed_at: Timestamp) -> Option<BriefingSource
     })
 }
 
-#[derive(Default)]
 struct AccountScan {
     held: BTreeSet<Symbol>,
     evidence: Vec<BriefingSource>,
-    account_ids: Vec<i64>,
-    readable_complete: usize,
-    readable_partial: usize,
+    selected_accounts: Vec<i64>,
+    readable_accounts: Vec<i64>,
     incomplete_accounts: usize,
     sync_failed_accounts: usize,
-    storage_failed_accounts: usize,
 }
 
 impl AccountScan {
+    fn for_accounts(accounts: &[domain::AccountId]) -> Self {
+        Self {
+            held: BTreeSet::new(),
+            evidence: Vec::new(),
+            selected_accounts: account_ids(accounts),
+            readable_accounts: Vec::new(),
+            incomplete_accounts: 0,
+            sync_failed_accounts: 0,
+        }
+    }
+
     fn record(
         &mut self,
         account: &domain::AccountId,
@@ -84,8 +92,7 @@ impl AccountScan {
         match outcome {
             Ok(application::StoredView::Recorded(snapshot)) => match snapshot.outcome() {
                 SyncOutcome::Complete(portfolio) => {
-                    self.readable_complete = self.readable_complete.saturating_add(1);
-                    self.account_ids.push(account.as_i64());
+                    self.readable_accounts.push(account.as_i64());
                     append_holdings(
                         portfolio,
                         snapshot.recorded_at(),
@@ -100,8 +107,7 @@ impl AccountScan {
                         self.sync_failed_accounts = self.sync_failed_accounts.saturating_add(1);
                         Ok(())
                     } else {
-                        self.readable_partial = self.readable_partial.saturating_add(1);
-                        self.account_ids.push(account.as_i64());
+                        self.readable_accounts.push(account.as_i64());
                         append_holdings(
                             portfolio,
                             snapshot.recorded_at(),
@@ -121,20 +127,14 @@ impl AccountScan {
                 self.incomplete_accounts = self.incomplete_accounts.saturating_add(1);
                 Ok(())
             }
-            Err(_error) => {
-                self.incomplete_accounts = self.incomplete_accounts.saturating_add(1);
-                self.storage_failed_accounts = self.storage_failed_accounts.saturating_add(1);
-                Ok(())
-            }
+            Err(_error) => Err(InventoryFailure::StorageFailed),
         }
     }
 
     fn finish(self) -> Result<Arc<Book>, InventoryFailure> {
-        if self.readable_complete == 0 && self.readable_partial == 0 {
+        if self.incomplete_accounts > 0 && self.held.is_empty() {
             return Err(if self.sync_failed_accounts > 0 {
                 InventoryFailure::SyncFailed
-            } else if self.storage_failed_accounts > 0 {
-                InventoryFailure::StorageFailed
             } else {
                 InventoryFailure::SyncPending
             });
@@ -146,10 +146,15 @@ impl AccountScan {
         };
         let symbols = self.held.iter().map(Symbol::as_str).collect::<Vec<_>>();
         let candidates_scope = match coverage {
-            AccountSyncCoverage::Complete => serde_json::to_string(&(self.account_ids, symbols)),
-            AccountSyncCoverage::Partial => {
-                serde_json::to_string(&(self.account_ids, symbols, "partial"))
+            AccountSyncCoverage::Complete => {
+                serde_json::to_string(&(&self.selected_accounts, &symbols))
             }
+            AccountSyncCoverage::Partial => serde_json::to_string(&(
+                &self.selected_accounts,
+                &symbols,
+                "partial",
+                &self.readable_accounts,
+            )),
         }
         .map_err(|_error| InventoryFailure::StorageFailed)?;
         let holdings_scope = valuation_scope(&candidates_scope, &self.evidence)
@@ -164,23 +169,55 @@ impl AccountScan {
     }
 }
 
+pub(super) fn selected_accounts<P: PortTypes>(ports: &Ports<P>) -> Vec<domain::AccountId> {
+    let mut accounts = ports.saved_accounts.current();
+    accounts.sort();
+    accounts.dedup();
+    accounts
+}
+
+pub(super) fn account_ids(accounts: &[domain::AccountId]) -> Vec<i64> {
+    accounts.iter().map(domain::AccountId::as_i64).collect()
+}
+
+pub(super) fn scope_accounts(key: DashboardCacheKey, scope: &str) -> Option<Vec<i64>> {
+    let inner = match key {
+        DashboardCacheKey::Candidates => scope.to_owned(),
+        DashboardCacheKey::Holdings => {
+            let outer: serde_json::Value = serde_json::from_str(scope).ok()?;
+            outer.as_array()?.first()?.as_str()?.to_owned()
+        }
+        DashboardCacheKey::Economy => return None,
+    };
+    let parsed: serde_json::Value = serde_json::from_str(&inner).ok()?;
+    let items = parsed.as_array()?.first()?.as_array()?;
+    let accounts: Option<Vec<i64>> = items.iter().map(serde_json::Value::as_i64).collect();
+    accounts.filter(|ids| !ids.is_empty())
+}
+
 pub(super) async fn holdings<P: PortTypes>(
     ports: &Ports<P>,
 ) -> Result<Option<Arc<Book>>, InventoryFailure> {
-    let mut accounts = ports.saved_accounts.current();
+    let accounts = selected_accounts(ports);
+    holdings_for(ports, &accounts).await
+}
+
+pub(super) async fn holdings_for<P: PortTypes>(
+    ports: &Ports<P>,
+    accounts: &[domain::AccountId],
+) -> Result<Option<Arc<Book>>, InventoryFailure> {
     if accounts.is_empty() {
         return Ok(None);
     }
-    accounts.sort();
-    let mut scan = AccountScan::default();
+    let mut scan = AccountScan::for_accounts(accounts);
     for account in accounts {
         let view = application::GetPortfolioView::new(
             ports.portfolios.as_ref(),
             ports.market_data.as_ref(),
         )
-        .execute(&account)
+        .execute(account)
         .await;
-        scan.record(&account, view)?;
+        scan.record(account, view)?;
     }
     scan.finish().map(Some)
 }

@@ -1,12 +1,22 @@
 import { expect, test } from "vitest";
 import { Text } from "../../../shared/ds";
-import type { ResearchReasonView, ResearchSection } from "../../../shared/ipc";
+import type {
+  QuantComparisonRowView,
+  ResearchReasonView,
+  ResearchSection,
+} from "../../../shared/ipc";
+import { parseEntityId, parseFreeText } from "../../../shared/lib";
 import { researchText } from "../messages";
-import { ResearchStatusLine, type ResearchTopic } from "./ResearchStatusLine";
+import {
+  ResearchStatusLine,
+  researchNoticeMessage,
+  type ResearchTopic,
+} from "./ResearchStatusLine";
 
 const makeSection = (
   status: ResearchSection["status"],
   reason?: ResearchReasonView,
+  comparisonRows?: readonly QuantComparisonRowView[],
 ): ResearchSection => ({
   status,
   ...(reason === undefined ? {} : { reason }),
@@ -14,15 +24,29 @@ const makeSection = (
   entries: [],
   sources: [],
   notices: [],
+  ...(comparisonRows === undefined ? {} : { comparisonRows }),
 });
 
+const sampleCandidateRows = (): readonly QuantComparisonRowView[] => {
+  const symbol = parseEntityId("000660");
+  const displayName = parseFreeText("SK hynix");
+  if (symbol.kind !== "ok" || displayName.kind !== "ok") return [];
+  return [
+    {
+      symbol: symbol.value,
+      displayName: displayName.value,
+      role: "candidate",
+      detail: "available",
+      data: "keyMissing",
+      scores: null,
+    },
+  ];
+};
+
 test("ResearchStatusLine hides status copy when ready and uses muted tone for refreshing and empty reasons", () => {
-  expect(
-    ResearchStatusLine({ topic: "holdings", report: makeSection("ready") }),
-  ).toBeNull();
+  expect(ResearchStatusLine({ report: makeSection("ready") })).toBeNull();
   expect(
     ResearchStatusLine({
-      topic: "economy",
       report: makeSection("refreshing"),
     }),
   ).toMatchObject({
@@ -31,29 +55,19 @@ test("ResearchStatusLine hides status copy when ready and uses muted tone for re
   });
 
   const emptyCases: readonly (readonly [
-    ResearchTopic,
     ResearchReasonView | undefined,
     typeof researchText.empty,
   ])[] = [
-    [
-      "holdings",
-      "noConnectorOrAccount",
-      researchText.reasonNoConnectorOrAccount,
-    ],
-    ["holdings", "noHoldings", researchText.reasonNoHoldings],
-    ["candidates", "noHoldings", researchText.reasonNoHoldingsCandidates],
-    [
-      "candidates",
-      "noQualifiedCandidates",
-      researchText.reasonNoQualifiedCandidates,
-    ],
-    ["economy", "notRunYet", researchText.reasonNotRunYet],
-    ["candidates", undefined, researchText.empty],
+    ["noConnectorOrAccount", researchText.reasonNoConnectorOrAccount],
+    ["noHoldings", researchText.reasonNoHoldings],
+    ["noQualifiedCandidates", researchText.reasonNoQualifiedCandidates],
+    ["notRunYet", researchText.reasonNotRunYet],
+    [undefined, researchText.empty],
   ];
 
-  emptyCases.forEach(([topic, reason, expected]) => {
+  emptyCases.forEach(([reason, expected]) => {
     expect(
-      ResearchStatusLine({ topic, report: makeSection("empty", reason) }),
+      ResearchStatusLine({ report: makeSection("empty", reason) }),
     ).toMatchObject({
       type: Text,
       props: { tone: "ink-muted", children: expected },
@@ -63,29 +77,47 @@ test("ResearchStatusLine hides status copy when ready and uses muted tone for re
 
 test("ResearchStatusLine uses alert tone and distinct copy for each failure reason", () => {
   const failureCases: readonly (readonly [
-    ResearchTopic,
     ResearchReasonView | undefined,
     typeof researchText.failed,
   ])[] = [
-    ["holdings", "accountSyncPending", researchText.reasonAccountSyncPending],
-    ["holdings", "accountSyncFailed", researchText.reasonAccountSyncFailed],
-    [
-      "economy",
-      "marketDataUnavailable",
-      researchText.reasonMarketDataUnavailable,
-    ],
-    ["candidates", "aiUnavailable", researchText.reasonAiUnavailable],
-    ["candidates", "timedOut", researchText.reasonTimedOut],
-    ["holdings", "storageUnavailable", researchText.reasonStorageUnavailable],
-    ["holdings", undefined, researchText.failed],
+    ["accountSyncPending", researchText.reasonAccountSyncPending],
+    ["accountSyncFailed", researchText.reasonAccountSyncFailed],
+    ["marketDataUnavailable", researchText.reasonMarketDataUnavailable],
+    ["aiUnavailable", researchText.reasonAiUnavailable],
+    ["timedOut", researchText.reasonTimedOut],
+    ["storageUnavailable", researchText.reasonStorageUnavailable],
+    [undefined, researchText.failed],
   ];
 
-  failureCases.forEach(([topic, reason, expected]) => {
+  failureCases.forEach(([reason, expected]) => {
     expect(
-      ResearchStatusLine({ topic, report: makeSection("failed", reason) }),
+      ResearchStatusLine({ report: makeSection("failed", reason) }),
     ).toMatchObject({
       type: Text,
       props: { tone: "alert", children: expected },
     });
   });
+});
+
+test("researchNoticeMessage mentions comparison table only for candidates with comparison rows", () => {
+  const rows = sampleCandidateRows();
+  expect(rows).toHaveLength(1);
+  const withRows = makeSection("ready", undefined, rows);
+  const withoutRows = makeSection("ready");
+  expect(
+    researchNoticeMessage("candidates", withRows, "aiSummaryUnavailable"),
+  ).toBe(researchText.aiSummaryUnavailableComparison);
+  const nonComparisonTopics: readonly ResearchTopic[] = [
+    "holdings",
+    "economy",
+    "candidates",
+  ];
+  nonComparisonTopics.forEach((topic) => {
+    expect(
+      researchNoticeMessage(topic, withoutRows, "aiSummaryUnavailable"),
+    ).toBe(researchText.aiSummaryUnavailable);
+  });
+  expect(
+    researchNoticeMessage("holdings", withRows, "aiSummaryUnavailable"),
+  ).toBe(researchText.aiSummaryUnavailable);
 });
