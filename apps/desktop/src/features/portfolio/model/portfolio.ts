@@ -63,9 +63,9 @@ export const useAllocation = (
 
 export type HoldingStopsState = ScreenState<HoldingStopsView>;
 
-export type HoldingStopsPolling = "retry" | "settled";
+type HoldingStopsPolling = "retry" | "settled";
 
-export const holdingStopsPolling = (
+const holdingStopsPolling = (
   reply: Result<HoldingStopsView, IpcFailure> | undefined,
 ): HoldingStopsPolling => {
   if (reply === undefined) return "settled";

@@ -123,11 +123,6 @@ enum CachedBarLookup {
     Miss,
 }
 
-enum CooldownState {
-    Active,
-    Clear,
-}
-
 enum CooldownPolicy {
     CacheFailure,
     RetryImmediately,
@@ -138,31 +133,29 @@ fn cutoff(now: Timestamp, seconds: u64) -> Option<Timestamp> {
     now.checked_sub(span.ok()?).ok()
 }
 
-async fn reused_bars(
-    state: &InstrumentsIpcState,
-    symbol: &Symbol,
-    now: Timestamp,
-) -> Option<Arc<[Candle]>> {
+fn fresh_ready(entry: &CachedBars, now: Timestamp) -> Option<Arc<[Candle]>> {
     let limit = cutoff(now, STOP_BARS_REUSE_SECONDS)?;
-    let cache = state.stop_bars.lock().await;
-    match cache.get(symbol)? {
+    match entry {
         CachedBars::Ready { fetched, bars } if *fetched >= limit => Some(Arc::clone(bars)),
         CachedBars::Ready { .. } | CachedBars::Cooldown { .. } => None,
     }
 }
 
-async fn cooldown_state(
-    state: &InstrumentsIpcState,
-    symbol: &Symbol,
-    now: Timestamp,
-) -> CooldownState {
-    let Some(limit) = cutoff(now, STOP_BARS_FAILURE_COOLDOWN_SECONDS) else {
-        return CooldownState::Clear;
+fn lookup_cached(entry: Option<&CachedBars>, now: Timestamp) -> CachedBarLookup {
+    let Some(cached) = entry else {
+        return CachedBarLookup::Miss;
     };
-    let cache = state.stop_bars.lock().await;
-    match cache.get(symbol) {
-        Some(CachedBars::Cooldown { failed_at }) if *failed_at >= limit => CooldownState::Active,
-        Some(CachedBars::Ready { .. } | CachedBars::Cooldown { .. }) | None => CooldownState::Clear,
+    if let Some(bars) = fresh_ready(cached, now) {
+        return CachedBarLookup::Ready(bars);
+    }
+    match cached {
+        CachedBars::Cooldown { failed_at }
+            if cutoff(now, STOP_BARS_FAILURE_COOLDOWN_SECONDS)
+                .is_some_and(|limit| *failed_at >= limit) =>
+        {
+            CachedBarLookup::CoolingDown
+        }
+        CachedBars::Ready { .. } | CachedBars::Cooldown { .. } => CachedBarLookup::Miss,
     }
 }
 
@@ -171,12 +164,18 @@ async fn lookup_bars(
     symbol: &Symbol,
     now: Timestamp,
 ) -> CachedBarLookup {
-    if let Some(bars) = reused_bars(state, symbol, now).await {
-        return CachedBarLookup::Ready(bars);
-    }
-    match cooldown_state(state, symbol, now).await {
-        CooldownState::Active => CachedBarLookup::CoolingDown,
-        CooldownState::Clear => CachedBarLookup::Miss,
+    let cache = state.stop_bars.lock().await;
+    lookup_cached(cache.get(symbol), now)
+}
+
+async fn reused_bars(
+    state: &InstrumentsIpcState,
+    symbol: &Symbol,
+    now: Timestamp,
+) -> Option<Arc<[Candle]>> {
+    match lookup_bars(state, symbol, now).await {
+        CachedBarLookup::Ready(bars) => Some(bars),
+        CachedBarLookup::CoolingDown | CachedBarLookup::Miss => None,
     }
 }
 
@@ -198,11 +197,15 @@ async fn remember_bars(
 }
 
 async fn remember_cooldown(state: &InstrumentsIpcState, symbol: &Symbol, now: Timestamp) {
-    let _previous = state
-        .stop_bars
-        .lock()
-        .await
-        .insert(symbol.clone(), CachedBars::Cooldown { failed_at: now });
+    let mut cache = state.stop_bars.lock().await;
+    if cache
+        .get(symbol)
+        .and_then(|entry| fresh_ready(entry, now))
+        .is_some()
+    {
+        return;
+    }
+    let _previous = cache.insert(symbol.clone(), CachedBars::Cooldown { failed_at: now });
 }
 
 const fn cooldown_policy(failure: PortError) -> CooldownPolicy {
@@ -282,7 +285,20 @@ async fn fetch_single_bars(context: Arc<BarFetchContext>, instrument: QuoteInstr
     let Ok(_permit) = Arc::clone(&context.semaphore).acquire_owned().await else {
         return;
     };
-    let now = context.state.clock.now();
+    if let Some(bars) = reused_bars(
+        &context.state,
+        instrument.symbol(),
+        context.state.clock.now(),
+    )
+    .await
+    {
+        let _previous = context
+            .fetched
+            .lock()
+            .await
+            .insert(instrument.symbol().clone(), bars);
+        return;
+    }
     let reply = tokio::time::timeout(
         context.per_symbol,
         context
@@ -291,9 +307,11 @@ async fn fetch_single_bars(context: Arc<BarFetchContext>, instrument: QuoteInstr
             .adjusted_daily(instrument.clone(), context.window),
     )
     .await;
+    let completed_at = context.state.clock.now();
     match reply {
         Ok(Ok(bars)) => {
-            let shared = remember_bars(&context.state, instrument.symbol(), now, bars).await;
+            let shared =
+                remember_bars(&context.state, instrument.symbol(), completed_at, bars).await;
             let _previous = context
                 .fetched
                 .lock()
@@ -302,7 +320,7 @@ async fn fetch_single_bars(context: Arc<BarFetchContext>, instrument: QuoteInstr
         }
         Ok(Err(failure)) => match cooldown_policy(failure) {
             CooldownPolicy::CacheFailure => {
-                remember_cooldown(&context.state, instrument.symbol(), now).await;
+                remember_cooldown(&context.state, instrument.symbol(), completed_at).await;
             }
             CooldownPolicy::RetryImmediately => {}
         },
