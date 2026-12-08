@@ -3239,6 +3239,7 @@ struct ProductFundamentals<S> {
     directory: std::sync::OnceLock<InstrumentDirectory>,
     corp_map: tokio::sync::RwLock<Option<Arc<sources::DartCorpCodeMap>>>,
     enriched_map: tokio::sync::RwLock<Option<CachedCorpMap>>,
+    prior_cache: Arc<sources::DartPriorStatementsCache>,
     switches: Option<Arc<dyn SourceSwitchLookup>>,
     status: Option<Arc<dyn SourceStatusTrack>>,
 }
@@ -3259,6 +3260,7 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
             directory: std::sync::OnceLock::new(),
             corp_map: tokio::sync::RwLock::new(None),
             enriched_map: tokio::sync::RwLock::new(None),
+            prior_cache: Arc::new(sources::DartPriorStatementsCache::default()),
             switches: None,
             status: None,
         }
@@ -3271,6 +3273,7 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
             directory: std::sync::OnceLock::new(),
             corp_map: tokio::sync::RwLock::new(None),
             enriched_map: tokio::sync::RwLock::new(None),
+            prior_cache: Arc::new(sources::DartPriorStatementsCache::default()),
             switches: None,
             status: None,
         }
@@ -3279,6 +3282,7 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
     async fn clear_corp_map(&self) {
         *self.corp_map.write().await = None;
         *self.enriched_map.write().await = None;
+        self.prior_cache.clear().await;
     }
 
     fn with_endpoint<C: application::Clock + 'static>(
@@ -3424,11 +3428,10 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
         let Some(map) = self.ensure_corp_map(client, &shared_secret).await? else {
             return Ok(DartReady::NoCorpMap);
         };
-        Ok(DartReady::Client(sources::DartFundamentalsClient::new(
-            Arc::clone(client),
-            Some(shared_secret),
-            map,
-        )))
+        Ok(DartReady::Client(
+            sources::DartFundamentalsClient::new(Arc::clone(client), Some(shared_secret), map)
+                .with_prior_cache(Arc::clone(&self.prior_cache)),
+        ))
     }
 }
 
@@ -9067,6 +9070,100 @@ mod pr5_live_sources_tests {
             );
         });
         assert_eq!(server.finish().expect("finish").len(), 4);
+    }
+
+    fn dart_statement_fixture_with_prior(current_rev: &str, prior_rev: &str) -> Vec<u8> {
+        let body = format!(
+            r#"{{"status":"000","list":[
+                {{"sj_div":"BS","account_nm":"자산총계","thstrm_amount":"900","frmtrm_amount":"850","currency":"KRW"}},
+                {{"sj_div":"BS","account_nm":"자본총계","thstrm_amount":"500","frmtrm_amount":"470","currency":"KRW"}},
+                {{"sj_div":"BS","account_nm":"현금및현금성자산","thstrm_amount":"100","frmtrm_amount":"90","currency":"KRW"}},
+                {{"sj_div":"BS","account_nm":"장기차입금","thstrm_amount":"50","frmtrm_amount":"45","currency":"KRW"}},
+                {{"sj_div":"IS","account_nm":"매출액","thstrm_amount":"{current_rev}","frmtrm_amount":"{prior_rev}","currency":"KRW"}},
+                {{"sj_div":"IS","account_nm":"영업이익","thstrm_amount":"120","frmtrm_amount":"105","currency":"KRW"}},
+                {{"sj_div":"IS","account_nm":"당기순이익","thstrm_amount":"90","frmtrm_amount":"80","currency":"KRW"}},
+                {{"sj_div":"CF","account_nm":"영업활동현금흐름","thstrm_amount":"150","frmtrm_amount":"130","currency":"KRW"}},
+                {{"sj_div":"CF","account_nm":"유형자산의취득","thstrm_amount":"-40","frmtrm_amount":"-35","currency":"KRW"}}
+            ]}}"#
+        );
+        ok_body("application/json", body.as_bytes())
+    }
+
+    #[test]
+    fn product_fundamentals_shares_prior_cache_across_remembered_annual_read() {
+        let corp_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<result><list><corp_code>00126380</corp_code><corp_name>Samsung</corp_name><stock_code>005930</stock_code><modify_date>20260101</modify_date></list></result>"#;
+        let zip = store_zip("CORPCODE.xml", corp_xml);
+        let shares = r#"{"status":"000","list":[{"se":"보통주","istc_totqy":"5000","distb_stock_co":"4500"}]}"#;
+        let server = serve_sequence(vec![
+            ok_body("application/zip", &zip),
+            dart_statement_fixture_with_prior("2500", "2200"),
+            ok_body("application/json", shares.as_bytes()),
+        ])
+        .expect("server");
+        let fx = build_dart_fixture(server.port());
+        let symbol = Symbol::try_new("005930").expect("symbol");
+        tauri::async_runtime::block_on(async {
+            let FundamentalsReading::Ready(annual) =
+                read_annual_fundamentals(&fx.remembered, &symbol, now()).await
+            else {
+                panic!("expected ready fundamentals");
+            };
+            assert_eq!(*annual.fiscal_year.as_i32(), 2025_i32);
+            assert_eq!(annual.latest.revenue.as_decimal().to_string(), "2500");
+            assert_eq!(annual.previous.revenue.as_decimal().to_string(), "2200");
+            assert_eq!(annual.shares_outstanding.as_decimal().to_string(), "4500");
+            assert_eq!(
+                fx.meter.usage(),
+                DartDailyUsage::new(DartCallCount::new(3_u32), DART_DAILY_CALL_LIMIT)
+            );
+        });
+        let calls = server.finish().expect("finish");
+        assert_eq!(calls.len(), 3_usize);
+        let statement_calls = calls
+            .iter()
+            .filter(|call| String::from_utf8_lossy(call).contains("fnlttSinglAcntAll.json"))
+            .count();
+        assert_eq!(statement_calls, 1_usize);
+    }
+
+    #[test]
+    fn product_fundamentals_clear_corp_map_also_clears_prior_cache() {
+        let corp_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<result><list><corp_code>00126380</corp_code><corp_name>Samsung</corp_name><stock_code>005930</stock_code><modify_date>20260101</modify_date></list></result>"#;
+        let zip = store_zip("CORPCODE.xml", corp_xml);
+        let server = serve_sequence(vec![
+            ok_body("application/zip", &zip),
+            dart_statement_fixture_with_prior("2500", "2200"),
+            ok_body("application/zip", &zip),
+            dart_statement_fixture("2200"),
+        ])
+        .expect("server");
+        let fx = build_dart_fixture(server.port());
+        let symbol = Symbol::try_new("005930").expect("symbol");
+        tauri::async_runtime::block_on(async {
+            let _current = expect_available(
+                fx.remembered
+                    .statements(&symbol, date(2025_i32, 12, 31))
+                    .await
+                    .expect("current"),
+            );
+            fx.remembered.clear();
+            fx.remembered.inner().clear_corp_map().await;
+            let _prior = expect_available(
+                fx.remembered
+                    .statements(&symbol, date(2024_i32, 12, 31))
+                    .await
+                    .expect("prior after clear"),
+            );
+        });
+        let calls = server.finish().expect("finish");
+        assert_eq!(calls.len(), 4_usize);
+        let statement_calls = calls
+            .iter()
+            .filter(|call| String::from_utf8_lossy(call).contains("fnlttSinglAcntAll.json"))
+            .count();
+        assert_eq!(statement_calls, 2_usize);
     }
 
     fn ecos_row_json(val: &str) -> Vec<u8> {

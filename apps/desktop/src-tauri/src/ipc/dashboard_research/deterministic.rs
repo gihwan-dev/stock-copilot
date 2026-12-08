@@ -4,14 +4,14 @@ use application::{
 };
 use domain::{
     AllowedDisplayToken, Amount, CalendarDate, CandlePeriod, CautionReason, DisplayPrecision,
-    HardFilterCode, HoldingMacroExposure, KnownMarket, MacroStance, MarketWarningState,
-    MasterTradingState, MemberCount, Money, NewsNoiseVerdict, PriceAdjustment, QuantPositionRole,
-    QuantScoredRow, QuantSectorBucket, QuantStockInput, QuantStockSources, ReplacementHint,
-    ReviewTier, SectorTurnoverVerdict, SimHashSignature, StandardIndustryGroup, Symbol,
-    TimeInterval, TimeSpan, Timestamp, assemble_quant_stock_input, classify_news_headline_noise,
-    classify_sector_turnover, compute_simhash64, display_amount, equal_portfolio_weight,
-    evaluate_portfolio_macro_fit, is_near_duplicate_simhash, score_market_universe,
-    summarize_daily_prices,
+    ExcludedSecurityType, HardFilterCode, HoldingMacroExposure, KnownMarket, MacroStance,
+    MarketWarningState, MasterTradingState, MemberCount, Money, NewsNoiseVerdict, PriceAdjustment,
+    QuantPositionRole, QuantScoredRow, QuantSectorBucket, QuantStockInput, QuantStockSources,
+    ReplacementHint, ReviewTier, SectorTurnoverVerdict, SimHashSignature, StandardIndustryGroup,
+    Symbol, TimeInterval, TimeSpan, Timestamp, assemble_quant_stock_input,
+    classify_news_headline_noise, classify_sector_turnover, compute_simhash64, display_amount,
+    equal_portfolio_weight, evaluate_portfolio_macro_fit, is_near_duplicate_simhash,
+    score_market_universe, summarize_daily_prices,
 };
 use std::future::Future;
 use std::time::Duration;
@@ -326,7 +326,20 @@ fn base_row(
 
 fn is_kr_stock(entry: &DirectoryEntry) -> bool {
     match entry.market {
-        KnownMarket::Kr => entry.master.row().security_type.code().as_str() == "STOCK",
+        KnownMarket::Kr => match entry.master.row().security_type.known() {
+            Some(ExcludedSecurityType::Stock) => true,
+            Some(
+                ExcludedSecurityType::ForeignStock
+                | ExcludedSecurityType::DepositaryReceipt
+                | ExcludedSecurityType::InfrastructureFund
+                | ExcludedSecurityType::Reit
+                | ExcludedSecurityType::Etf
+                | ExcludedSecurityType::ForeignEtf
+                | ExcludedSecurityType::Etn
+                | ExcludedSecurityType::StockWarrants,
+            )
+            | None => false,
+        },
         KnownMarket::Us => false,
     }
 }
@@ -387,13 +400,13 @@ fn price_window(now: Timestamp) -> Option<TimeInterval> {
     TimeInterval::try_new(start, now).ok()
 }
 
-struct ScoredTarget {
+pub(super) struct ScoredTarget {
     input: QuantStockInput,
     fiscal_year: String,
 }
 
-async fn fetch_daily_candles<P: PortTypes>(
-    ports: &Ports<P>,
+async fn fetch_daily_candles<B: BrokerRead>(
+    broker_read: &B,
     entry: &DirectoryEntry,
     now: Timestamp,
 ) -> Result<Vec<domain::Candle>, UiComparisonData> {
@@ -402,8 +415,7 @@ async fn fetch_daily_candles<P: PortTypes>(
         .quote_instrument()
         .map_err(|_error| UiComparisonData::FetchFailed)?;
     let window = price_window(now).ok_or(UiComparisonData::FetchFailed)?;
-    ports
-        .broker_read
+    broker_read
         .candles(
             &quote,
             window,
@@ -427,8 +439,9 @@ fn unwrap_annual_reading(
     }
 }
 
-async fn gather_target<P: PortTypes>(
-    ports: &Ports<P>,
+pub(super) async fn gather_target_parts<F: application::Fundamentals, B: BrokerRead>(
+    fundamentals: &F,
+    broker_read: &B,
     entry: &DirectoryEntry,
     role: QuantPositionRole,
     now: Timestamp,
@@ -438,24 +451,9 @@ async fn gather_target<P: PortTypes>(
         KnownMarket::Us => return Err(UiComparisonData::NotCollected),
     }
     let symbol = &entry.master.row().symbol;
-    let fundamentals_future = read_annual_fundamentals(ports.fundamentals.as_ref(), symbol, now);
-    tokio::pin!(fundamentals_future);
-    let first_poll =
-        std::future::poll_fn(|cx| std::task::Poll::Ready(fundamentals_future.as_mut().poll(cx)))
-            .await;
-    let (annual, bars_result) = match first_poll {
-        std::task::Poll::Ready(ready) => {
-            let annual = unwrap_annual_reading(ready)?;
-            let bars = fetch_daily_candles(ports, entry, now).await;
-            (annual, bars)
-        }
-        std::task::Poll::Pending => {
-            let (reading, bars) =
-                tokio::join!(fundamentals_future, fetch_daily_candles(ports, entry, now));
-            (unwrap_annual_reading(reading)?, bars)
-        }
-    };
-    let bars = bars_result?;
+    let reading = read_annual_fundamentals(fundamentals, symbol, now).await;
+    let annual = unwrap_annual_reading(reading)?;
+    let bars = fetch_daily_candles(broker_read, entry, now).await?;
     let prices = summarize_daily_prices(&bars).ok_or(UiComparisonData::ShortHistory)?;
     let input = assemble_quant_stock_input(&QuantStockSources {
         symbol: symbol.clone(),
@@ -475,6 +473,22 @@ async fn gather_target<P: PortTypes>(
         input,
         fiscal_year: annual.fiscal_year.as_i32().to_string(),
     })
+}
+
+async fn gather_target<P: PortTypes>(
+    ports: &Ports<P>,
+    entry: &DirectoryEntry,
+    role: QuantPositionRole,
+    now: Timestamp,
+) -> Result<ScoredTarget, UiComparisonData> {
+    gather_target_parts(
+        ports.fundamentals.as_ref(),
+        ports.broker_read.as_ref(),
+        entry,
+        role,
+        now,
+    )
+    .await
 }
 
 pub(super) fn comparison_rows(

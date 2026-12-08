@@ -1,5 +1,28 @@
 import type { ReactElement } from "react";
 import { text, type ContextScopeData, type UiText } from "../lib";
+import { ScrollArea } from "./ScrollArea";
+export type Density = "normal" | "dense" | "compact";
+export type Align = "start" | "end";
+export type Wrap = "wrap" | "nowrap";
+export type Frame = "standalone" | "embedded" | "positions" | "currency";
+export type CellProps = {
+  readonly children?: UiText | ReactElement;
+  readonly align?: Align;
+  readonly wrap?: Wrap;
+};
+export type CellSlot =
+  | "normal-start-wrap"
+  | "normal-start-nowrap"
+  | "normal-end-wrap"
+  | "normal-end-nowrap"
+  | "dense-start-wrap"
+  | "dense-start-nowrap"
+  | "dense-end-wrap"
+  | "dense-end-nowrap"
+  | "compact-start-wrap"
+  | "compact-start-nowrap"
+  | "compact-end-wrap"
+  | "compact-end-nowrap";
 type Content = { readonly children?: UiText | ReactElement | undefined };
 type RowChildren = {
   readonly children?: ReactElement | readonly ReactElement[] | undefined;
@@ -25,14 +48,35 @@ const surfaceClasses = {
   embedded: "bg-surface max-w-full scroll-flex",
   widget: "flex flex-col flex-1 bg-surface w-full max-w-full",
 } as const;
-export const TableSurface = (props: {
-  readonly mode: "embedded" | "standalone" | "widget";
-  readonly children: ReactElement;
-}): ReactElement => (
-  <div data-widget-table="" className={surfaceClasses[props.mode]}>
-    {props.children}
-  </div>
-);
+export const TableFrame = (props: {
+  readonly caption?: UiText | undefined;
+  readonly empty?: UiText | undefined;
+  readonly dense?: "normal" | "dense" | "compact" | undefined;
+  readonly surface: "embedded" | "standalone";
+  readonly inWidget: "yes" | "no";
+  readonly cardScroll: "yes" | "no";
+  readonly children?: ReactElement | readonly ReactElement[] | undefined;
+}): ReactElement => {
+  const renderedTable = (
+    <TableElement
+      caption={props.caption}
+      empty={props.empty}
+      dense={props.dense}
+      inWidget={props.inWidget}
+    >
+      {props.children}
+    </TableElement>
+  );
+  return (
+    <TableSurface mode={props.inWidget === "no" ? props.surface : "widget"}>
+      {props.cardScroll === "yes" && props.inWidget === "no" ? (
+        renderedTable
+      ) : (
+        <ScrollArea direction="horizontal">{renderedTable}</ScrollArea>
+      )}
+    </TableSurface>
+  );
+};
 export const PositionRowHeader = (props: Content): ReactElement => (
   <th
     scope="row"
@@ -87,7 +131,15 @@ export const PositionsColumnHeader = (props: Content): ReactElement => (
     {props.children}
   </th>
 );
-export const TableElement = (props: {
+const TableSurface = (props: {
+  readonly mode: "embedded" | "standalone" | "widget";
+  readonly children: ReactElement;
+}): ReactElement => (
+  <div data-widget-table="" className={surfaceClasses[props.mode]}>
+    {props.children}
+  </div>
+);
+const TableElement = (props: {
   readonly children?: ReactElement | readonly ReactElement[] | undefined;
   readonly caption?: UiText | undefined;
   readonly empty?: UiText | undefined;

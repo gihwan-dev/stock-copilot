@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
@@ -369,14 +369,73 @@ pub fn parse_dart_share_count(
     )))
 }
 
+const MAX_PRIOR_CACHE_ENTRIES: usize = 512;
+
 type PriorStatementKey = (Symbol, CalendarDate, DartReportCode, DartStatementScope);
+
+#[derive(Default)]
+struct PriorCacheState {
+    entries: BTreeMap<PriorStatementKey, Vec<FinancialStatement>>,
+    order: VecDeque<PriorStatementKey>,
+}
+
+#[derive(Default)]
+pub struct DartPriorStatementsCache {
+    state: Mutex<PriorCacheState>,
+}
+
+impl fmt::Debug for DartPriorStatementsCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DartPriorStatementsCache")
+            .finish_non_exhaustive()
+    }
+}
+
+impl DartPriorStatementsCache {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn clear(&self) {
+        let mut guard = self.state.lock().await;
+        guard.entries.clear();
+        guard.order.clear();
+    }
+
+    async fn recall(&self, key: &PriorStatementKey) -> Option<Vec<FinancialStatement>> {
+        let mut guard = self.state.lock().await;
+        let found = guard.entries.get(key).cloned()?;
+        guard.order.retain(|existing| existing != key);
+        guard.order.push_back(key.clone());
+        Some(found)
+    }
+
+    async fn remember(&self, key: PriorStatementKey, statements: Vec<FinancialStatement>) {
+        let mut guard = self.state.lock().await;
+        if guard.entries.contains_key(&key) {
+            guard.order.retain(|existing| existing != &key);
+            guard.order.push_back(key.clone());
+            let _previous = guard.entries.insert(key, statements);
+            return;
+        }
+        while guard.entries.len() >= MAX_PRIOR_CACHE_ENTRIES {
+            let Some(oldest) = guard.order.pop_front() else {
+                break;
+            };
+            let _evicted = guard.entries.remove(&oldest);
+        }
+        guard.order.push_back(key.clone());
+        let _previous = guard.entries.insert(key, statements);
+    }
+}
 
 #[derive(Clone)]
 pub struct DartFundamentalsClient {
     client: Arc<SourceHttpClient>,
     api_key: Option<Arc<SecretValue>>,
     corp_map: Arc<DartCorpCodeMap>,
-    prior_cache: Arc<Mutex<BTreeMap<PriorStatementKey, Vec<FinancialStatement>>>>,
+    prior_cache: Arc<DartPriorStatementsCache>,
 }
 
 impl fmt::Debug for DartFundamentalsClient {
@@ -399,16 +458,22 @@ impl DartFundamentalsClient {
             client,
             api_key,
             corp_map,
-            prior_cache: Arc::new(Mutex::new(BTreeMap::new())),
+            prior_cache: Arc::new(DartPriorStatementsCache::default()),
         }
     }
 
+    #[must_use]
+    pub fn with_prior_cache(mut self, prior_cache: Arc<DartPriorStatementsCache>) -> Self {
+        self.prior_cache = prior_cache;
+        self
+    }
+
     async fn recall_prior(&self, key: &PriorStatementKey) -> Option<Vec<FinancialStatement>> {
-        self.prior_cache.lock().await.get(key).cloned()
+        self.prior_cache.recall(key).await
     }
 
     async fn remember_prior(&self, key: PriorStatementKey, statements: Vec<FinancialStatement>) {
-        let _previous = self.prior_cache.lock().await.insert(key, statements);
+        self.prior_cache.remember(key, statements).await;
     }
 
     pub async fn fetch_statements_with_scope(
@@ -497,29 +562,6 @@ impl Fundamentals for DartFundamentalsClient {
         symbol: &Symbol,
         period_end: CalendarDate,
     ) -> Result<DataAvailability<Vec<FinancialStatement>>, InformationError> {
-        if self.api_key.is_some()
-            && self.corp_map.corp_code_for_symbol(symbol).is_some()
-            && let Some(report_code) = DartReportCode::from_period_end(period_end)
-        {
-            let consolidated_key = (
-                symbol.clone(),
-                period_end,
-                report_code,
-                DartStatementScope::Consolidated,
-            );
-            if let Some(cached) = self.recall_prior(&consolidated_key).await {
-                return Ok(DataAvailability::Available(cached));
-            }
-            let separate_key = (
-                symbol.clone(),
-                period_end,
-                report_code,
-                DartStatementScope::Separate,
-            );
-            if let Some(cached) = self.recall_prior(&separate_key).await {
-                return Ok(DataAvailability::Available(cached));
-            }
-        }
         match self
             .fetch_statements_with_scope(symbol, period_end, DartStatementScope::Consolidated)
             .await?
@@ -544,5 +586,84 @@ impl Fundamentals for DartFundamentalsClient {
         period_end: CalendarDate,
     ) -> Result<DataAvailability<FinancialFact>, InformationError> {
         self.fetch_share_count(symbol, period_end).await
+    }
+}
+
+#[cfg(test)]
+mod prior_cache_tests {
+    use super::{
+        DartPriorStatementsCache, DartReportCode, DartStatementScope, MAX_PRIOR_CACHE_ENTRIES,
+    };
+    use application::{
+        FinancialFact, FinancialLine, FinancialSource, FinancialStatement, FinancialUnit,
+        MetricValue,
+    };
+    use domain::{
+        Amount, AmountInput, CalendarDate, CalendarYear, Currency, DayNumber, MonthNumber, Symbol,
+        UntrustedText,
+    };
+
+    fn date(year: i32) -> CalendarDate {
+        CalendarDate::from_parts(
+            CalendarYear::new(year),
+            MonthNumber::new(12),
+            DayNumber::new(31),
+        )
+        .expect("날짜")
+    }
+
+    fn statement(symbol: &Symbol, period_end: CalendarDate) -> Vec<FinancialStatement> {
+        let fact = FinancialFact::new(
+            MetricValue::new(Amount::parse(&AmountInput::new("100")).expect("금액")),
+            FinancialUnit::Currency(Currency::Krw),
+            period_end,
+            FinancialSource::Dart,
+        );
+        let line = FinancialLine::new(UntrustedText::try_new("IS: 매출액").expect("계정"), fact);
+        vec![FinancialStatement::new(
+            symbol.clone(),
+            period_end,
+            vec![line],
+        )]
+    }
+
+    #[test]
+    fn prior_cache_evicts_oldest_entry_above_capacity_and_clears() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("런타임");
+        let cache = DartPriorStatementsCache::new();
+        let period = date(2024_i32);
+        let first_symbol = Symbol::try_new("000000").expect("첫 종목");
+        let last_symbol =
+            Symbol::try_new(&format!("{MAX_PRIOR_CACHE_ENTRIES:06}")).expect("마지막 종목");
+        rt.block_on(async {
+            for idx in 0_usize..=MAX_PRIOR_CACHE_ENTRIES {
+                let symbol = Symbol::try_new(&format!("{idx:06}")).expect("종목");
+                let key = (
+                    symbol.clone(),
+                    period,
+                    DartReportCode::Annual,
+                    DartStatementScope::Consolidated,
+                );
+                cache.remember(key, statement(&symbol, period)).await;
+            }
+            let first_key = (
+                first_symbol,
+                period,
+                DartReportCode::Annual,
+                DartStatementScope::Consolidated,
+            );
+            let last_key = (
+                last_symbol,
+                period,
+                DartReportCode::Annual,
+                DartStatementScope::Consolidated,
+            );
+            assert!(cache.recall(&first_key).await.is_none());
+            assert!(cache.recall(&last_key).await.is_some());
+            cache.clear().await;
+            assert!(cache.recall(&last_key).await.is_none());
+        });
     }
 }

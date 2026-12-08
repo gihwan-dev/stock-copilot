@@ -1,13 +1,19 @@
 import { expect, test, vi } from "vitest";
 import { Badge, DataText, Inline, Table, Text } from "../../../shared/ds";
-import type { QuantComparisonRowView, QuantScoresView } from "../../../shared/ipc";
+import type {
+  QuantComparisonRowView,
+  QuantScoresView,
+} from "../../../shared/ipc";
 import {
   parseEntityId,
   parseFreeText,
   type EntityId,
 } from "../../../shared/lib";
 import { researchText } from "../messages";
-import { ComparisonTable, ResearchInstrumentAction } from "./DeterministicPanels";
+import {
+  ComparisonTable,
+  ResearchInstrumentAction,
+} from "./DeterministicPanels";
 
 const makeScore = (
   raw: "82.4" | "91" | "85" | "78" | "80" | "88" | "2025",
@@ -73,8 +79,53 @@ const deferredReviewCell = {
       props: {
         wrap: "nowrap",
         children: [
-          { type: Badge, props: { tone: "neutral", children: researchText.noData } },
-          { type: Text, props: { tone: "ink-muted", children: researchText.dataDeferred } },
+          {
+            type: Badge,
+            props: { tone: "neutral", children: researchText.noData },
+          },
+          {
+            type: Text,
+            props: { tone: "ink-muted", children: researchText.dataDeferred },
+          },
+        ],
+      },
+    },
+  },
+};
+
+const deferredRow = makeRow({
+  code: "000660",
+  name: "SK Hynix",
+  role: "candidate",
+  data: "deferred",
+  scores: null,
+});
+
+const deferredHeaderCell = {
+  type: Table.RowHeader,
+  props: {
+    wrap: "nowrap",
+    children: {
+      type: Inline,
+      props: {
+        wrap: "nowrap",
+        children: [
+          {
+            type: Badge,
+            props: { tone: "primary", children: researchText.roleCandidate },
+          },
+          {
+            type: DataText,
+            props: { value: deferredRow.displayName, variant: "emphasis" },
+          },
+          {
+            type: DataText,
+            props: { value: deferredRow.symbol, variant: "code" },
+          },
+          {
+            type: ResearchInstrumentAction,
+            props: { symbol: deferredRow.symbol },
+          },
         ],
       },
     },
@@ -83,31 +134,6 @@ const deferredReviewCell = {
 
 test("ComparisonTable places dashes in numeric columns and keeps missing status single-line in review column", () => {
   const open = vi.fn<(symbol: EntityId) => void>();
-  const deferredRow = makeRow({
-    code: "000660",
-    name: "SK Hynix",
-    role: "candidate",
-    data: "deferred",
-    scores: null,
-  });
-  const headerCell = {
-    type: Table.RowHeader,
-    props: {
-      wrap: "nowrap",
-      children: {
-        type: Inline,
-        props: {
-          wrap: "nowrap",
-          children: [
-            { type: Badge, props: { tone: "primary", children: researchText.roleCandidate } },
-            { type: DataText, props: { value: deferredRow.displayName, variant: "emphasis" } },
-            { type: DataText, props: { value: deferredRow.symbol, variant: "code" } },
-            { type: ResearchInstrumentAction, props: { symbol: deferredRow.symbol } },
-          ],
-        },
-      },
-    },
-  };
   expect(ComparisonTable({ rows: [deferredRow], open })).toMatchObject({
     type: Table.Root,
     props: {
@@ -122,7 +148,7 @@ test("ComparisonTable places dashes in numeric columns and keeps missing status 
                 type: Table.Row,
                 props: {
                   children: [
-                    headerCell,
+                    deferredHeaderCell,
                     emptyCell,
                     emptyCell,
                     emptyCell,
@@ -168,7 +194,10 @@ test("ComparisonTable renders scored rows with right-aligned numeric scores and 
                       type: Table.Cell,
                       props: {
                         align: "end",
-                        children: { type: DataText, props: { value: scores.totalScore } },
+                        children: {
+                          type: DataText,
+                          props: { value: scores.totalScore },
+                        },
                       },
                     },
                     { type: Table.Cell, props: { align: "end" } },
