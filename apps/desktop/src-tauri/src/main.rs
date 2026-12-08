@@ -9142,7 +9142,6 @@ mod preferred_share_composition_tests {
 
     #[test]
     fn shared_dart_corp_map_source_reuses_fundamentals_enriched_map_for_preferred_shares() {
-        use sources::DartCorpMapSource as _;
         use std::sync::Arc;
         use testkit_ports::memory::MemoryReply;
         use testkit_ports::system_fakes::MemorySecretStore;
@@ -9183,7 +9182,9 @@ mod preferred_share_composition_tests {
         let remembered =
             Arc::new(src_tauri::remembered_fundamentals::RememberedFundamentals::new(fundamentals));
         let source = super::SharedDartCorpMapSource(Arc::clone(&remembered));
-        let resolved = tauri::async_runtime::block_on(source.corp_map()).expect("공유 고유번호 맵");
+        let resolved =
+            tauri::async_runtime::block_on(sources::DartCorpMapSource::corp_map(&source))
+                .expect("공유 고유번호 맵");
         let corp_code = sources::DartCorpCode::try_new("00164742").expect("고유번호");
         assert_eq!(
             resolved.preferred_symbols_for_corp_code(&corp_code),
