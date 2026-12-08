@@ -12,7 +12,7 @@
   ],
   "weights": {
     "apps/desktop/tests/chat-composer-steady.test.mjs": 42,
-    "apps/desktop/tests/chat-floating.test.mjs": 8,
+    "apps/desktop/tests/chat-floating.test.mjs": 13,
     "apps/desktop/tests/chat-panel-overlap.test.mjs": 200,
     "apps/desktop/tests/chat-stop-layout.test.mjs": 5,
     "apps/desktop/tests/chat-threads.test.mjs": 15,

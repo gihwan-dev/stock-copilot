@@ -1501,6 +1501,36 @@ test("앱·훅 테스트는 macOS·화면 감사·플랫폼 중립으로 겹치�
     ].sort(),
     [...withUnlisted].sort(),
   );
+  for (const malformedWeights of [null, [], "bad", 42]) {
+    assert.deepEqual(
+      [
+        ...shardFiles(screenListed, "1/2", malformedWeights),
+        ...shardFiles(screenListed, "2/2", malformedWeights),
+      ].sort(),
+      screenListed,
+      JSON.stringify(malformedWeights),
+    );
+    assert.deepEqual(
+      nodeArguments(
+        { groups: {}, node: [], nextest: [] },
+        { kind: "gate", changed: [] },
+        "apps/desktop/tests/*.test.mjs",
+        "1/2",
+        screenListed,
+        malformedWeights,
+      ).args,
+      ["--test", ...shardFiles(screenListed, "1/2", {})],
+      JSON.stringify(malformedWeights),
+    );
+  }
+  assert.deepEqual(
+    shardFiles(["b.test.mjs", "A.test.mjs", "a.test.mjs"], "1/2", {
+      "b.test.mjs": 10,
+      "A.test.mjs": 10,
+      "a.test.mjs": 10,
+    }),
+    ["A.test.mjs", "b.test.mjs"],
+  );
   const all = readdirSync(join(repoRoot, "apps/desktop/tests"))
     .filter((name) => name.endsWith(".test.mjs"))
     .map((name) => `apps/desktop/tests/${name}`)

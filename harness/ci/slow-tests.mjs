@@ -72,14 +72,19 @@ export const shardFiles = (files, shard, weights = {}) => {
   const [indexText, totalText] = shard.split("/");
   const index = Number(indexText);
   const total = Number(totalText);
-  const weightOf = (file) =>
-    Number.isInteger(weights[file]) && weights[file] > 0
-      ? weights[file]
-      : DEFAULT_SHARD_WEIGHT;
+  const weightMap =
+    typeof weights === "object" && weights !== null && !Array.isArray(weights)
+      ? weights
+      : {};
+  const weightOf = (file) => {
+    const value = Object.hasOwn(weightMap, file) ? weightMap[file] : undefined;
+    return Number.isInteger(value) && value > 0 ? value : DEFAULT_SHARD_WEIGHT;
+  };
   const buckets = Array.from({ length: total }, () => ({ load: 0, files: [] }));
   const ordered = [...files].sort(
     (left, right) =>
-      weightOf(right) - weightOf(left) || left.localeCompare(right),
+      weightOf(right) - weightOf(left) ||
+      (left < right ? -1 : left > right ? 1 : 0),
   );
   for (const file of ordered) {
     let target = buckets[0];
