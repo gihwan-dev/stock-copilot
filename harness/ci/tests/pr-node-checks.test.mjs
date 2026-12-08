@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { readPolicy, workflowFindings } from "../workflow-policy/check.mjs";
 import {
+  GATE_APPROVAL_SKIPPED_JOBS,
   GATE_MACOS_SCOPE_CONDITION,
   GATE_PARTS,
   LINUX_PARTS,
@@ -141,7 +142,8 @@ test("PR 작업은 필수 검사 linux 집계 밖에 있고 macOS 러너를 쓰�
       name,
     );
   }
-  assert.ok(!Object.values(PR_PARTS).includes("merge-gate-macos"));
+  for (const macosJob of GATE_APPROVAL_SKIPPED_JOBS)
+    assert.ok(!Object.values(PR_PARTS).includes(macosJob), macosJob);
   assert.ok(!Object.values(PR_PARTS).includes("merge-gate-test-diff"));
   for (const [name, job] of Object.entries(ci.jobs)) {
     for (const step of job.steps) {
@@ -171,8 +173,12 @@ test("워크플로 정책은 PR 이벤트 조건을 PR 작업에만 허용한다
         PR_EVENT_CONDITION,
       ]),
     ),
-    ".github/workflows/merge-gate.yml#merge-gate-macos":
-      GATE_MACOS_SCOPE_CONDITION,
+    ...Object.fromEntries(
+      GATE_APPROVAL_SKIPPED_JOBS.map((name) => [
+        `.github/workflows/merge-gate.yml#${name}`,
+        GATE_MACOS_SCOPE_CONDITION,
+      ]),
+    ),
   });
   assert.deepEqual(
     workflowFindings(

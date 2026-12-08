@@ -161,7 +161,14 @@ const installLefthookOnPath = (root, tools) => {
   return status;
 };
 
-const fetchCargo = (root) => run("cargo", ["fetch", "--locked"], { cwd: root });
+export const fetchCargo = (root, invoke = run) => {
+  const offline = invoke("cargo", ["fetch", "--locked", "--offline"], {
+    cwd: root,
+  });
+  return offline === 0
+    ? 0
+    : invoke("cargo", ["fetch", "--locked"], { cwd: root });
+};
 
 const fetchRust = (root, tools) =>
   [() => fetchCargo(root), () => prefetch(root, tools)].reduce(
@@ -216,7 +223,7 @@ const COMMANDS = {
   lefthook: installLefthookOnPath,
   "cargo-install": installCrates,
   prefetch,
-  "fetch-cargo": fetchCargo,
+  "fetch-cargo": (root) => fetchCargo(root),
   "fetch-rust": fetchRust,
   fetch: fetchAll,
 };

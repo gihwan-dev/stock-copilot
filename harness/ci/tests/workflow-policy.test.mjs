@@ -86,9 +86,12 @@ test("the policy is an allowlist that pins the reviewed actions and grants issue
       ...LINUX_COVERAGE_JOBS,
       "macos",
     ].map((name) => `.github/workflows/ci.yml#${name}`),
-    ...["merge-gate-static", "merge-gate-test-diff", "merge-gate-macos"].map(
-      (name) => `.github/workflows/merge-gate.yml#${name}`,
-    ),
+    ...[
+      "merge-gate-static",
+      "merge-gate-test-diff",
+      "merge-gate-macos",
+      "merge-gate-macos-check",
+    ].map((name) => `.github/workflows/merge-gate.yml#${name}`),
   ];
   assert.deepEqual(policy.jobPermissions, {
     ...Object.fromEntries(

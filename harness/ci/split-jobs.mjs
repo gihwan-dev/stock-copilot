@@ -48,12 +48,16 @@ export const GATE_SCOPE_JOB = "merge-gate-scope";
 export const GATE_MACOS_SCOPE_CONDITION =
   "needs.merge-gate-scope.outputs.heavy != 'no'";
 
-export const GATE_APPROVAL_SKIPPED_JOBS = ["merge-gate-macos"];
+export const GATE_APPROVAL_SKIPPED_JOBS = [
+  "merge-gate-macos",
+  "merge-gate-macos-check",
+];
 
 export const GATE_PARTS = [
   "merge-gate-static",
   "merge-gate-test-diff",
   "merge-gate-macos",
+  "merge-gate-macos-check",
   ...SCREEN_JOBS,
   ...APP_LINUX_JOBS,
   ...HOOKS_LINUX_JOBS,
@@ -92,6 +96,11 @@ export const PART_STEPS = {
     "checked",
   ],
   "merge-gate-macos": ["branch checkout", "just check-gate macos", "checked"],
+  "merge-gate-macos-check": [
+    "branch checkout",
+    "just check-gate macos-check",
+    "checked",
+  ],
   ...Object.fromEntries(
     SCREEN_JOBS.map((job) => [
       job,

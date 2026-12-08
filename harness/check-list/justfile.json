@@ -1254,17 +1254,47 @@
       ],
       "body": [
         [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " nextest --macos-only"
+        ]
+      ],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "require-base-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "check-rust-setup",
+          "star": null
+        }
+      ],
+      "doc": null,
+      "name": "gate-macos",
+      "parameters": [],
+      "priors": 3,
+      "private": false,
+      "quiet": false,
+      "namepath": "gate-macos",
+      "shebang": false
+    },
+    "gate-macos-check": {
+      "attributes": [],
+      "body": [
+        [
           "\"",
           [["call", "just_executable"]],
           "\" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)"
         ],
         ["node harness/sqlcipher/check.mjs"],
         ["node harness/generated-files/check.mjs"],
-        [
-          "node harness/ci/slow-tests.mjs ",
-          [["call", "quote", ["variable", "base"]]],
-          " nextest --macos-only"
-        ],
         [
           "\"",
           [["call", "just_executable"]],
@@ -1306,12 +1336,12 @@
         }
       ],
       "doc": null,
-      "name": "gate-macos",
+      "name": "gate-macos-check",
       "parameters": [],
       "priors": 3,
       "private": false,
       "quiet": false,
-      "namepath": "gate-macos",
+      "namepath": "gate-macos-check",
       "shebang": false
     },
     "gate-screen": {

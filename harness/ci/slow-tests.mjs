@@ -63,6 +63,40 @@ export const readMacosRustAppTests = (root) =>
 export const readScreenAuditTests = (root) =>
   JSON.parse(readFileSync(join(root, SCREEN_AUDIT_TESTS_FILE), "utf8")).files;
 
+export const readScreenAuditWeights = (root) =>
+  JSON.parse(readFileSync(join(root, SCREEN_AUDIT_TESTS_FILE), "utf8")).weights;
+
+export const DEFAULT_SHARD_WEIGHT = 10;
+
+export const shardFiles = (files, shard, weights = {}) => {
+  const [indexText, totalText] = shard.split("/");
+  const index = Number(indexText);
+  const total = Number(totalText);
+  const weightMap =
+    typeof weights === "object" && weights !== null && !Array.isArray(weights)
+      ? weights
+      : {};
+  const weightOf = (file) => {
+    const value = Object.hasOwn(weightMap, file) ? weightMap[file] : undefined;
+    return Number.isInteger(value) && value > 0 ? value : DEFAULT_SHARD_WEIGHT;
+  };
+  const buckets = Array.from({ length: total }, () => ({ load: 0, files: [] }));
+  const ordered = [...files].sort(
+    (left, right) =>
+      weightOf(right) - weightOf(left) ||
+      (left < right ? -1 : left > right ? 1 : 0),
+  );
+  for (const file of ordered) {
+    let target = buckets[0];
+    for (const bucket of buckets) {
+      if (bucket.load < target.load) target = bucket;
+    }
+    target.files.push(file);
+    target.load += weightOf(file);
+  }
+  return buckets[index - 1].files.sort();
+};
+
 export const readMacosHookTests = (root) =>
   JSON.parse(readFileSync(join(root, MACOS_HOOK_TESTS_FILE), "utf8")).files;
 
@@ -167,9 +201,10 @@ const rustTestExists = (root, entry) => {
 
 const nodeTestExists = (root, entry) =>
   existsSync(join(root, entry.file)) &&
-  readFileSync(join(root, entry.file), "utf8").includes(
-    `test(${JSON.stringify(entry.name)}`,
-  );
+  new RegExp(
+    `(?:^|[^A-Za-z0-9_])(?:test|sandboxTest)\\(\\s*${escaped(JSON.stringify(entry.name))}`,
+    "u",
+  ).test(readFileSync(join(root, entry.file), "utf8"));
 
 export const manifestProblems = (manifest, root) => {
   if (
@@ -503,7 +538,14 @@ export const platformFiles = (
   );
 };
 
-export const nodeArguments = (manifest, mode, glob, shard, files) => {
+export const nodeArguments = (
+  manifest,
+  mode,
+  glob,
+  shard,
+  files,
+  weights = undefined,
+) => {
   const inGlob = (entry) => globMatches(glob, entry.file);
   const { run, deferred } = selection(manifest, "node", mode);
   if (mode.kind === "only-slow") {
@@ -523,14 +565,24 @@ export const nodeArguments = (manifest, mode, glob, shard, files) => {
         };
   }
   const later = deferred.filter(inGlob);
+  const weightedFiles =
+    shard !== undefined && files !== undefined && weights !== undefined
+      ? shardFiles(files, shard, weights)
+      : undefined;
+  if (weightedFiles !== undefined && weightedFiles.length === 0) {
+    return { run: run.filter(inGlob), deferred: later, args: undefined };
+  }
+  const targetFiles = weightedFiles ?? files ?? [glob];
   return {
     run: run.filter(inGlob),
     deferred: later,
     args: [
       "--test",
-      ...(shard === undefined ? [] : [`--test-shard=${shard}`]),
+      ...(shard === undefined || weightedFiles !== undefined
+        ? []
+        : [`--test-shard=${shard}`]),
       ...later.map((entry) => `--test-skip-pattern=${exactName(entry.name)}`),
-      ...(files ?? [glob]),
+      ...targetFiles,
     ],
   };
 };
@@ -768,6 +820,10 @@ const main = (root, argv) => {
             readScreenAuditTests(root),
             readMacosRustAppTests(root),
           );
+  const nodeWeights =
+    kind === "node" && platform === SCREEN_AUDIT
+      ? readScreenAuditWeights(root)
+      : undefined;
   const exclusions =
     kind === "nextest" &&
     (macosOnly === "yes" || linuxXtask === "yes" || linuxTest === "yes")
@@ -775,7 +831,7 @@ const main = (root, argv) => {
       : undefined;
   const planned =
     kind === "node"
-      ? nodeArguments(manifest, mode, glob, shard, nodeFiles)
+      ? nodeArguments(manifest, mode, glob, shard, nodeFiles, nodeWeights)
       : nextestArguments(
           manifest,
           mode,
