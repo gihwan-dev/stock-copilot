@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -85,6 +86,7 @@ pub struct TossStreamRuntime {
     accounts: AccountSlot,
     targets: Arc<dyn StreamSymbolTargets>,
     state: RwLock<StreamRuntimeState>,
+    reconnecting: AtomicBool,
     control: Mutex<RuntimeControl>,
     subscribe_lock: Mutex<()>,
 }
@@ -181,7 +183,10 @@ async fn run_event_pump(
                 break;
             }
             StreamStep::TransientDisconnect => {
-                match attempt_reconnect(runtime.ws.as_ref(), &token, &mut stop_rx).await {
+                runtime.reconnecting.store(true, Ordering::SeqCst);
+                let result = attempt_reconnect(runtime.ws.as_ref(), &token, &mut stop_rx).await;
+                runtime.reconnecting.store(false, Ordering::SeqCst);
+                match result {
                     ReconnectResult::Reconnected => {}
                     ReconnectResult::Stopped => break,
                     ReconnectResult::Fallback => {
@@ -207,9 +212,15 @@ impl TossStreamRuntime {
             accounts,
             targets,
             state: RwLock::new(StreamRuntimeState::Idle),
+            reconnecting: AtomicBool::new(false),
             control: Mutex::new(RuntimeControl { pump: None }),
             subscribe_lock: Mutex::new(()),
         }
+    }
+
+    #[must_use]
+    pub fn is_reconnecting(&self) -> bool {
+        self.reconnecting.load(Ordering::SeqCst)
     }
 
     #[must_use]

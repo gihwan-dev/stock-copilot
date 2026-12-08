@@ -11,6 +11,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use super::briefing::kst_iso;
 use super::error::{IpcError, IpcErrorKind};
 use super::instruments::{HeldName, held_names};
+use super::live_telemetry::managed_now_kst;
 use super::state::{BoxFuture, ScreenState};
 use crate::holdings_link::InstrumentDirectory;
 
@@ -61,6 +62,9 @@ pub struct UiImportantDisclosure {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiImportantDisclosures {
     pub cards: Vec<UiImportantDisclosure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub checked_at: Option<String>,
 }
 
 const fn ui_level(level: DisclosureCardLevel) -> UiDisclosureLevel {
@@ -90,6 +94,7 @@ fn to_view(cards: &[ImportantDisclosureCard], held: &[HeldName]) -> UiImportantD
                 })
             })
             .collect(),
+        checked_at: None,
     }
 }
 
@@ -98,7 +103,10 @@ pub(crate) async fn load_important_disclosures(
     held: &[HeldName],
 ) -> Result<UiImportantDisclosures, IpcError> {
     if held.is_empty() {
-        return Ok(UiImportantDisclosures { cards: Vec::new() });
+        return Ok(UiImportantDisclosures {
+            cards: Vec::new(),
+            checked_at: None,
+        });
     }
     let instruments = held.iter().map(|entry| entry.instrument.clone()).collect();
     match state.0.cards(instruments).await {
@@ -125,5 +133,7 @@ pub async fn get_important_disclosures<R: Runtime>(
         .map_or_else(InstrumentDirectory::default, |names| names.inner().clone());
     let screen = app.try_state::<ScreenState>();
     let held = held_names(screen.as_ref().map(tauri::State::inner), &directory).await;
-    load_important_disclosures(&state, &held).await
+    let mut view = load_important_disclosures(&state, &held).await?;
+    view.checked_at = managed_now_kst(&app);
+    Ok(view)
 }

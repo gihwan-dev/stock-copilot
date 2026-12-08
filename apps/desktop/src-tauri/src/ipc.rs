@@ -16,6 +16,7 @@ pub mod instrument_news;
 pub mod instrument_search;
 pub mod instruments;
 pub mod job_activity;
+pub mod live_telemetry;
 pub mod news_settings;
 pub mod open_external;
 pub mod order_approval;

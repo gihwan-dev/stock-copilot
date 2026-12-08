@@ -1,6 +1,7 @@
 import { Popover as BasePopover } from "@base-ui/react/popover";
 import type { ReactElement } from "react";
 import type { UiText } from "../lib";
+import { ScrollArea } from "./ScrollArea";
 
 export function Popover(props: {
   readonly label: UiText;
@@ -18,12 +19,16 @@ export function Popover(props: {
     >
       <BasePopover.Trigger render={props.trigger} />
       <BasePopover.Portal>
-        <BasePopover.Positioner side="bottom" align="end" className="z-popover">
+        <BasePopover.Positioner
+          side="bottom"
+          align="end"
+          className="z-popover max-w-full max-h-full"
+        >
           <BasePopover.Popup
             aria-label={props.label}
-            className="flex flex-col p-space-3 bg-surface-raised rounded-md shadow-popover text-body-sm text-ink"
+            className="flex flex-col max-w-full max-h-full p-space-3 bg-surface-raised rounded-md shadow-popover text-body-sm text-ink scroll-flex"
           >
-            {props.children}
+            <ScrollArea direction="both">{props.children}</ScrollArea>
           </BasePopover.Popup>
         </BasePopover.Positioner>
       </BasePopover.Portal>

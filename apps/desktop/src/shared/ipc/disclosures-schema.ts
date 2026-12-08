@@ -31,7 +31,10 @@ const rawCardSchema = z.strictObject({
 });
 
 const viewSchema = z
-  .strictObject({ cards: z.array(rawCardSchema) })
+  .strictObject({
+    cards: z.array(rawCardSchema),
+    checked_at: wireTimestamp.optional(),
+  })
   .transform((raw, context): ImportantDisclosuresView => {
     const cards = raw.cards.flatMap(
       (entry, index): readonly ImportantDisclosureLine[] => {
@@ -59,7 +62,10 @@ const viewSchema = z
         ];
       },
     );
-    return { cards };
+    return {
+      cards,
+      ...(raw.checked_at === undefined ? {} : { checkedAt: raw.checked_at }),
+    };
   });
 
 export const settleImportantDisclosures = (

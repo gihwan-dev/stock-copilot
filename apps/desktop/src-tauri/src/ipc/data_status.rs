@@ -6,6 +6,7 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use super::briefing::kst_iso;
 use super::error::{IpcError, IpcErrorKind};
+use super::live_telemetry::{UiLiveTelemetry, load_live_telemetry, managed_now_kst};
 use super::schedule::{UiJobRun, UiJobRunOutcome};
 use crate::platform::job_settings::{ScheduleControl, ScheduleIpcState};
 
@@ -20,6 +21,8 @@ pub struct GetDataStatusRequest {
 pub enum DataStatusScope {
     #[serde(rename = "current")]
     Current,
+    #[serde(rename = "telemetry")]
+    Telemetry,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
@@ -57,6 +60,12 @@ pub struct UiDataJobStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiDataStatusView {
     pub jobs: Vec<UiDataJobStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub checked_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub telemetry: Option<UiLiveTelemetry>,
 }
 
 #[must_use]
@@ -160,7 +169,11 @@ pub async fn load_data_status(control: &dyn ScheduleControl) -> Result<UiDataSta
         }
     }
     jobs.sort_by_key(|row| row.job);
-    Ok(UiDataStatusView { jobs })
+    Ok(UiDataStatusView {
+        jobs,
+        checked_at: None,
+        telemetry: None,
+    })
 }
 
 #[tauri::command]
@@ -169,16 +182,28 @@ pub async fn get_data_status<R: Runtime>(
     app: AppHandle<R>,
     request: GetDataStatusRequest,
 ) -> Result<UiDataStatusView, IpcError> {
-    let GetDataStatusRequest {
-        scope: DataStatusScope::Current,
-    } = request;
-    let control = app
-        .try_state::<ScheduleIpcState>()
-        .map(|state| state.inner().clone())
-        .ok_or(IpcError {
-            kind: IpcErrorKind::NoData,
-        })?;
-    load_data_status(control.0.as_ref()).await
+    match request.scope {
+        DataStatusScope::Current => {
+            let control = app
+                .try_state::<ScheduleIpcState>()
+                .map(|state| state.inner().clone())
+                .ok_or(IpcError {
+                    kind: IpcErrorKind::NoData,
+                })?;
+            let mut view = load_data_status(control.0.as_ref()).await?;
+            view.checked_at = managed_now_kst(&app);
+            Ok(view)
+        }
+        DataStatusScope::Telemetry => {
+            let telemetry = load_live_telemetry(&app).await?;
+            let checked_at = Some(telemetry.server_now.clone());
+            Ok(UiDataStatusView {
+                jobs: Vec::new(),
+                checked_at,
+                telemetry: Some(telemetry),
+            })
+        }
+    }
 }
 
 #[cfg(test)]

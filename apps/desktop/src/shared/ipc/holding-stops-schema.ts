@@ -74,8 +74,14 @@ const holdingStopRowSchema = z
   });
 
 const holdingStopsSchema = z
-  .strictObject({ rows: z.array(holdingStopRowSchema) })
-  .transform((raw): HoldingStopsView => ({ rows: raw.rows }));
+  .strictObject({
+    rows: z.array(holdingStopRowSchema),
+    checked_at: wireTimestamp.optional(),
+  })
+  .transform((raw): HoldingStopsView => ({
+    rows: raw.rows,
+    ...(raw.checked_at === undefined ? {} : { checkedAt: raw.checked_at }),
+  }));
 
 export const settleHoldingStops = (
   outcome: WireOutcome,

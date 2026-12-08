@@ -14,4 +14,5 @@ export type ImportantDisclosureLine = {
 
 export type ImportantDisclosuresView = {
   readonly cards: readonly ImportantDisclosureLine[];
+  readonly checkedAt?: Timestamp | undefined;
 };

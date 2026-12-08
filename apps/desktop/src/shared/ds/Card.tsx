@@ -5,49 +5,48 @@ import type { ReactElement } from "react";
 import { useWidgetAppearance } from "./AppFrame";
 import { useWidgetTitle } from "./WidgetFrame";
 import type { ContextScopeData, UiText } from "../lib";
+import { CardSurface, type CardLayout } from "./CardSurface";
 import { Heading } from "./Heading";
+import { Icon } from "./Icon";
 import { ScrollArea as CardBody } from "./ScrollArea";
 import { ScrollOwnerScope } from "./scroll-owner";
+
 type Inset = "0" | "4" | "8" | "16";
-type Corner = "0" | "4" | "8" | "12";
-type Layout = "flow" | "fill";
+type CardActivity = {
+  readonly phase: "idle" | "fetching";
+  readonly label: UiText;
+};
 type Props = {
   readonly position?: SectionPosition | undefined;
   readonly title?: UiText | undefined;
   readonly actions?: Action | undefined;
   readonly meta?: ReactElement | undefined;
-  readonly layout?: Layout;
+  readonly activity?: CardActivity | undefined;
+  readonly layout?: CardLayout;
   readonly context?: ContextScopeData | undefined;
   readonly children: ReactElement | readonly ReactElement[];
 };
+
 const bodyClasses = {
   "0": "flex flex-col gap-space-2",
   "4": "flex flex-col gap-space-2 p-space-1",
   "8": "flex flex-col gap-space-2 p-space-2",
   "16": "flex flex-col gap-space-2 p-space-4",
 } as const;
+
 const headerClasses = {
-  "0": "flex flex-none flex-wrap items-center gap-space-2",
-  "4": "flex flex-none flex-wrap items-center gap-space-2 px-space-1 pt-space-1",
-  "8": "flex flex-none flex-wrap items-center gap-space-2 px-space-2 pt-space-2",
-  "16": "flex flex-none flex-wrap items-center gap-space-2 px-space-4 pt-space-4",
+  "0": "flex flex-none flex-wrap items-center gap-space-2 min-h-toolbar-height",
+  "4": "flex flex-none flex-wrap items-center gap-space-2 min-h-toolbar-height px-space-1 pt-space-1",
+  "8": "flex flex-none flex-wrap items-center gap-space-2 min-h-toolbar-height px-space-2 pt-space-2",
+  "16": "flex flex-none flex-wrap items-center gap-space-2 min-h-toolbar-height px-space-4 pt-space-4",
 } as const;
-const flowClasses = {
-  "4": "flex flex-col bg-surface border-solid border-line border-hairline max-w-full scroll-flex rounded-sm",
-  "8": "flex flex-col bg-surface border-solid border-line border-hairline max-w-full scroll-flex rounded-md",
-  "12": "flex flex-col bg-surface border-solid border-line border-hairline max-w-full scroll-flex rounded-lg",
-} as const;
-const fillClasses = {
-  "4": "flex flex-col bg-surface border-solid border-line border-hairline h-full max-w-full scroll-flex rounded-sm",
-  "8": "flex flex-col bg-surface border-solid border-line border-hairline h-full max-w-full scroll-flex rounded-md",
-  "12": "flex flex-col bg-surface border-solid border-line border-hairline h-full max-w-full scroll-flex rounded-lg",
-} as const;
+
 const Body = (props: {
   readonly inset: Inset;
-  readonly layout: Layout;
+  readonly layout: CardLayout;
   readonly children: ReactElement | readonly ReactElement[];
-}): ReactElement => {
-  return props.layout === "fill" ? (
+}): ReactElement =>
+  props.layout === "fill" ? (
     <ScrollOwnerScope owner="card">
       <CardBody direction="both">
         <div data-ui-card-body="" className={bodyClasses[props.inset]}>
@@ -64,41 +63,64 @@ const Body = (props: {
       </CardBody>
     </ScrollOwnerScope>
   );
-};
+
+const ActivityBadge = (props: {
+  readonly activity: CardActivity | undefined;
+}): ReactElement | null =>
+  props.activity?.phase === "fetching" ? (
+    <span
+      role="status"
+      aria-live="polite"
+      className="inline-flex flex-none items-center gap-space-1 px-space-2 rounded-sm bg-primary-soft text-primary text-size-xs font-medium"
+    >
+      <Icon name="refresh-cw" size="icon-sm" />
+      <span>{props.activity.label}</span>
+    </span>
+  ) : null;
+
 const CardHeader = (props: {
   readonly inset: Inset;
   readonly meta?: ReactElement | undefined;
+  readonly activity?: CardActivity | undefined;
   readonly title: UiText | undefined;
   readonly actions: Action | undefined;
-}): ReactElement => {
-  return (
-    <header data-ui-card-header="" className={headerClasses[props.inset]}>
-      {props.title === undefined ? null : (
-        <div className="flex-1 scroll-flex">
-          <Heading level={3}>{props.title}</Heading>
-        </div>
-      )}
-      {props.meta === undefined ? null : (
-        <div className="max-w-full scroll-flex">{props.meta}</div>
-      )}
-      {props.actions === undefined ? null : (
-        <Button
-          size="control-height-sm"
-          onClick={props.actions.onPress}
-          disabled={props.actions.disabled ?? "enabled"}
-        >
-          {props.actions.label}
-        </Button>
-      )}
-    </header>
-  );
-};
+}): ReactElement => (
+  <header data-ui-card-header="" className={headerClasses[props.inset]}>
+    {props.title === undefined ? null : (
+      <div className="flex-1 scroll-flex">
+        <Heading level={3}>{props.title}</Heading>
+      </div>
+    )}
+    <ActivityBadge activity={props.activity} />
+    {props.meta === undefined ? null : (
+      <div className="max-w-full scroll-flex">{props.meta}</div>
+    )}
+    {props.actions === undefined ? null : (
+      <Button
+        size="control-height-sm"
+        onClick={props.actions.onPress}
+        disabled={props.actions.disabled ?? "enabled"}
+      >
+        {props.actions.label}
+      </Button>
+    )}
+  </header>
+);
+
 const cardScope = (
   context: ContextScopeData | undefined,
   title: UiText | undefined,
 ): ContextScopeData | undefined =>
   context ??
   (title === undefined ? undefined : { label: title, scopeKind: "card" });
+
+const hasWidgetHeader = (props: Props): "show" | "hide" =>
+  props.title !== undefined ||
+  props.meta !== undefined ||
+  props.actions !== undefined ||
+  props.activity?.phase === "fetching"
+    ? "show"
+    : "hide";
 
 const WidgetCard = (props: Props): ReactElement => {
   const scope = cardScope(props.context, props.title);
@@ -113,16 +135,15 @@ const WidgetCard = (props: Props): ReactElement => {
         data-context-summary={scope?.summary}
         className="flex flex-col flex-1 w-full max-w-full gap-space-1"
       >
-        {props.title === undefined &&
-        props.meta === undefined &&
-        props.actions === undefined ? null : (
+        {hasWidgetHeader(props) === "show" ? (
           <CardHeader
             inset="0"
             title={props.title}
             meta={props.meta}
+            activity={props.activity}
             actions={props.actions}
           />
-        )}
+        ) : null}
         <ScrollOwnerScope owner="card">
           <div
             data-widget-body=""
@@ -136,66 +157,6 @@ const WidgetCard = (props: Props): ReactElement => {
   );
 };
 
-const RoundedSurface = (props: {
-  readonly corner: "4" | "8" | "12";
-  readonly layout: Layout;
-  readonly scope: ContextScopeData | undefined;
-  readonly children: ReactElement;
-}): ReactElement => (
-  <section
-    data-ui-card=""
-    data-context-scope={
-      props.scope === undefined ? undefined : (props.scope.scopeKind ?? "card")
-    }
-    data-context-label={props.scope?.label}
-    data-context-summary={props.scope?.summary}
-    className={
-      props.layout === "fill"
-        ? fillClasses[props.corner]
-        : flowClasses[props.corner]
-    }
-  >
-    {props.children}
-  </section>
-);
-
-const CardSurface = (props: {
-  readonly corner: Corner;
-  readonly layout: Layout;
-  readonly scope: ContextScopeData | undefined;
-  readonly children: ReactElement;
-}): ReactElement => {
-  if (props.corner === "0")
-    return (
-      <section
-        data-ui-card=""
-        data-context-scope={
-          props.scope === undefined
-            ? undefined
-            : (props.scope.scopeKind ?? "card")
-        }
-        data-context-label={props.scope?.label}
-        data-context-summary={props.scope?.summary}
-        className={
-          props.layout === "fill"
-            ? "bg-surface border-hairline border-line border-solid flex flex-col h-full max-w-full scroll-flex"
-            : "bg-surface border-hairline border-line border-solid flex flex-col max-w-full scroll-flex"
-        }
-      >
-        {props.children}
-      </section>
-    );
-  return (
-    <RoundedSurface
-      corner={props.corner}
-      layout={props.layout}
-      scope={props.scope}
-    >
-      {props.children}
-    </RoundedSurface>
-  );
-};
-
 export const Card = (props: Props): ReactElement => {
   const widget = useWidgetTitle();
   const appearance = useWidgetAppearance();
@@ -206,6 +167,7 @@ export const Card = (props: Props): ReactElement => {
         title={props.title === widget ? undefined : props.title}
         actions={props.actions}
         meta={props.meta}
+        activity={props.activity}
         position={props.position}
         context={props.context}
       >
@@ -213,6 +175,10 @@ export const Card = (props: Props): ReactElement => {
       </WidgetCard>
     );
   }
+  const showHeader =
+    props.title !== undefined ||
+    props.actions !== undefined ||
+    props.activity?.phase === "fetching";
   return (
     <SectionTarget position={props.position}>
       <CardSurface
@@ -221,10 +187,11 @@ export const Card = (props: Props): ReactElement => {
         scope={cardScope(props.context, props.title)}
       >
         <>
-          {props.title !== undefined || props.actions !== undefined ? (
+          {showHeader ? (
             <CardHeader
               inset={appearance.padding}
               meta={props.meta}
+              activity={props.activity}
               title={props.title}
               actions={props.actions}
             />

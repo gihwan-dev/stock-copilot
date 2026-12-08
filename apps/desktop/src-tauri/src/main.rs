@@ -26,6 +26,7 @@ use src_tauri::ipc::ai_settings::{AiControls, AiSettingsIpcState, BudgetApplied}
 use src_tauri::ipc::briefing::BriefingIpcState;
 use src_tauri::ipc::important_disclosures::ImportantDisclosureIpcState;
 use src_tauri::ipc::instruments::InstrumentsIpcState;
+use src_tauri::ipc::live_telemetry::LiveTelemetryClock;
 use src_tauri::ipc::news_settings::NewsSettingsIpcState;
 use src_tauri::ipc::open_external::ExternalLinkRuntime;
 use src_tauri::ipc::order_approval::OrderApprovalRuntime;
@@ -235,6 +236,9 @@ fn manage_tracking_states(
         .manage(self_check)
         .manage(order_tracking)
         .manage(Arc::clone(&toss.stream))
+        .manage(LiveTelemetryClock::new(
+            Arc::<platform_macos::SystemClock>::clone(clock),
+        ))
 }
 
 fn boot_ai_and_ports(

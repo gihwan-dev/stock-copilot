@@ -7,7 +7,8 @@
       "today": {
         "rate": "2.00",
         "direction": "up"
-      }
+      },
+      "quoted_at": "2026-11-25T10:00:00+09:00"
     },
     {
       "symbol": "000660",
@@ -15,5 +16,6 @@
       "origin": "watchlist",
       "today": null
     }
-  ]
+  ],
+  "as_of": "2026-11-25T10:00:00+09:00"
 }

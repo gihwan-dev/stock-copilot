@@ -217,6 +217,10 @@ const catalog = {
   "notice.appInfo": {
     ko: "개인 본인용 도구입니다. 금융투자업자(투자자문·투자일임)가 아니며, 다른 사람에게 투자 조언을 제공하지 않습니다." as UiText,
   },
+  "time.today": { ko: "오늘" as UiText },
+  "time.yesterday": { ko: "어제" as UiText },
+  "time.month": { ko: "월" as UiText },
+  "time.day": { ko: "일" as UiText },
 } as const;
 
 export type MessageKey = keyof typeof catalog;

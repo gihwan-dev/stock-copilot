@@ -193,6 +193,7 @@ const rawStatusSchema = z.strictObject({
   records: z.array(checkRecordSchema).optional(),
   ai_usage: z.array(aiUsageRowSchema).optional(),
   order_reconciliation: orderReconciliationSchema.optional(),
+  checked_at: timestampSchema.optional(),
 });
 
 const buildAiState = (
@@ -231,6 +232,7 @@ const statusSchema = rawStatusSchema.transform((raw, context): StatusView => {
     ...(raw.order_reconciliation === undefined
       ? {}
       : { orderReconciliation: raw.order_reconciliation }),
+    ...(raw.checked_at === undefined ? {} : { checkedAt: raw.checked_at }),
   };
 });
 
@@ -238,7 +240,6 @@ export const settleSelfCheck = (
   outcome: WireOutcome,
 ): Result<SelfCheckView, IpcFailure> =>
   settleWithSchema(outcome, selfCheckSchema);
-
 export const settleStatus = (
   outcome: WireOutcome,
 ): Result<StatusView, IpcFailure> => settleWithSchema(outcome, statusSchema);

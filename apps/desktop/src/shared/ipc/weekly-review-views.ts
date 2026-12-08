@@ -1,4 +1,4 @@
-import type { EntityId, FreeText } from "../lib";
+import type { EntityId, FreeText, Timestamp } from "../lib";
 
 type WeeklyFindingsStatus = "checked" | "unavailable";
 
@@ -48,6 +48,7 @@ export type WeeklyReviewCardView = {
   readonly scorecard: WeeklyScorecardStatus;
   readonly narrativeStatus: WeeklyNarrativeStatus;
   readonly narrative: FreeText | null;
+  readonly checkedAt?: Timestamp | undefined;
 };
 
 export type WeeklyReviewView =

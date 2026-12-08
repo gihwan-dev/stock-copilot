@@ -13,7 +13,6 @@ import {
 } from "../lib";
 import type {
   BriefingsView,
-  HoldingStopView,
   EstimateSources,
   InstrumentDetailView,
   InstrumentListView,
@@ -31,7 +30,8 @@ import type {
 } from "./risk-editor";
 import type { ImportantDisclosuresView } from "./disclosure-views";
 import type { OrderHistoryView, OrderReconciliationView } from "./order-views";
-import type { UnrealizedPnl } from "./portfolio-views";
+import type { HoldingStopsView, UnrealizedPnl } from "./portfolio-views";
+export type { HoldingStopReading, HoldingStopsView } from "./portfolio-views";
 import type { RuleScorecardView } from "./rule-views";
 import type { IpcFailure } from "./schema";
 import type { WeeklyReviewView } from "./weekly-review-views";
@@ -52,23 +52,7 @@ export type HoldingRow = {
   readonly quantity: Quantity;
   readonly value: Money;
   readonly profit: SignedAmount;
-};
-
-export type HoldingStopReading =
-  | {
-      readonly kind: "ready";
-      readonly stop: HoldingStopView;
-      readonly storedAt: Timestamp | undefined;
-    }
-  | { readonly kind: "no-entry" }
-  | { readonly kind: "delayed" }
-  | { readonly kind: "unavailable" };
-
-export type HoldingStopsView = {
-  readonly rows: readonly {
-    readonly id: EntityId;
-    readonly reading: HoldingStopReading;
-  }[];
+  readonly observedAt?: Timestamp | undefined;
 };
 
 export type CurrencyValue = {
@@ -123,6 +107,7 @@ export type AllocationView = {
   readonly sectors: readonly AllocationRow[];
   readonly sectorRefresh: "pending" | "settled";
   readonly concentration: "balanced" | "concentrated";
+  readonly recordedAt?: Timestamp | undefined;
 };
 
 export type TransactionKind =
@@ -197,6 +182,7 @@ export type StatusView = {
   readonly aiUsage: readonly AiUsageRow[];
   readonly webModel?: { readonly kind: "blocked" | "retrying" };
   readonly orderReconciliation?: OrderReconciliationView | undefined;
+  readonly checkedAt?: Timestamp | undefined;
 };
 
 type Load<T> = () => Promise<Result<T, IpcFailure>>;

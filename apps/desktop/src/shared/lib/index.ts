@@ -127,3 +127,7 @@ export {
 } from "./context-scope";
 export { floatTools } from "./floating-chat";
 export type { ResizeEdge } from "./floating-resize";
+export {
+  referenceTimestampScope,
+  useReferenceTimestamp,
+} from "./reference-time";

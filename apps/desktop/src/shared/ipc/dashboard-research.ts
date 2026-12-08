@@ -3,7 +3,9 @@ import {
   externalUrlSchema,
   chatIdSchema,
   freeTextSchema,
+  parseChartDecimal,
   parseEntityId,
+  type ChartDecimal,
   type EntityId,
   type FreeText,
   type Result,
@@ -71,6 +73,23 @@ const source = z.object({
   observedAt: wireTimestamp.nullable(),
 });
 
+const progressCount = z.unknown().transform((value, context): ChartDecimal => {
+  const parsed = parseChartDecimal(value);
+  if (parsed.kind === "ok") return parsed.value;
+  context.addIssue({ code: "custom", message: "progress" });
+  return z.NEVER;
+});
+
+const progressSchema = z.strictObject({
+  completed: progressCount,
+  total: progressCount,
+});
+
+export type ResearchProgressView = {
+  readonly completed: ChartDecimal;
+  readonly total: ChartDecimal;
+};
+
 const rawSection = z.object({
   status: z.enum(["ready", "empty", "failed", "refreshing"]),
   reason: researchReasonSchema.nullable().optional().default(null),
@@ -101,6 +120,7 @@ const rawSection = z.object({
   ),
   comparisonRows: z.array(comparisonRow).default([]),
   layerCards: z.array(layerCard).default([]),
+  progress: progressSchema.optional(),
 });
 
 export type ResearchSource = Readonly<z.infer<typeof source>> & {
@@ -124,6 +144,7 @@ export type ResearchSection = {
   readonly sources: readonly ResearchSource[];
   readonly comparisonRows?: readonly QuantComparisonRowView[];
   readonly layerCards?: readonly ResearchLayerCardView[];
+  readonly progress?: ResearchProgressView;
 };
 
 const section = rawSection.transform((parsed): ResearchSection => ({
@@ -137,6 +158,7 @@ const section = rawSection.transform((parsed): ResearchSection => ({
     ? {}
     : { comparisonRows: parsed.comparisonRows }),
   ...(parsed.layerCards.length === 0 ? {} : { layerCards: parsed.layerCards }),
+  ...(parsed.progress === undefined ? {} : { progress: parsed.progress }),
 }));
 
 const dashboard = z.object({

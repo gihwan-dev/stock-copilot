@@ -20,6 +20,7 @@ use super::{
 use crate::holdings_link::InstrumentDirectory;
 use crate::ipc::briefing::kst_iso;
 use crate::ipc::error::{IpcError, IpcErrorKind};
+use crate::ipc::live_telemetry::managed_now_kst;
 use crate::ipc::portfolio::{stored, view_outcome};
 use crate::ipc::state::ScreenState;
 
@@ -93,6 +94,9 @@ pub struct UiHoldingStopRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiHoldingStops {
     pub rows: Vec<UiHoldingStopRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub checked_at: Option<String>,
 }
 
 enum Current {
@@ -507,7 +511,10 @@ async fn load_holding_stops_with_budgets(
         let reading = read_stop(bars, &rows, holding, current.price());
         readings.push(row(holding, reading, &current));
     }
-    Ok(UiHoldingStops { rows: readings })
+    Ok(UiHoldingStops {
+        rows: readings,
+        checked_at: None,
+    })
 }
 
 pub async fn load_holding_stops(
@@ -535,5 +542,8 @@ pub async fn get_holding_stops<R: Runtime>(
         .try_state::<InstrumentDirectory>()
         .map_or_else(InstrumentDirectory::default, |names| names.inner().clone());
     let screen = app.try_state::<ScreenState>();
-    load_holding_stops(&state, screen.as_ref().map(tauri::State::inner), &directory).await
+    let mut view =
+        load_holding_stops(&state, screen.as_ref().map(tauri::State::inner), &directory).await?;
+    view.checked_at = managed_now_kst(&app);
+    Ok(view)
 }

@@ -15,6 +15,7 @@ use specta::Type;
 use tauri::{AppHandle, Manager, Runtime};
 
 use super::error::{IpcError, IpcErrorKind};
+use super::live_telemetry::managed_now_kst;
 use super::portfolio::precision;
 use super::state::BoxFuture;
 
@@ -166,6 +167,9 @@ pub struct UiRuleScorecard {
     pub older: String,
     pub minimum: String,
     pub rules: Vec<UiRuleScore>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub as_of: Option<String>,
 }
 
 fn percent(ratio: &Ratio) -> Option<String> {
@@ -268,6 +272,7 @@ fn empty() -> UiRuleScorecard {
         older: String::from("0"),
         minimum: count(domain::RULE_SCORECARD_MIN_SAMPLES),
         rules: Vec::new(),
+        as_of: None,
     }
 }
 
@@ -286,6 +291,7 @@ fn ready(card: &RuleSignalScorecard) -> Option<UiRuleScorecard> {
             .iter()
             .map(rule)
             .collect::<Option<Vec<_>>>()?,
+        as_of: None,
     })
 }
 
@@ -319,5 +325,7 @@ pub async fn get_rule_signal_scorecard<R: Runtime>(
         .ok_or(IpcError {
             kind: IpcErrorKind::NoData,
         })?;
-    to_rule_scorecard(state.0.load().await)
+    let mut view = to_rule_scorecard(state.0.load().await)?;
+    view.as_of = managed_now_kst(&app);
+    Ok(view)
 }

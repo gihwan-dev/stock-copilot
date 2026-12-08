@@ -6,6 +6,15 @@ import type { Action } from "./control-types";
 import { ChatBody } from "./ShellFloat";
 import { Heading } from "./Heading";
 import type { LayoutChildren } from "./layout-children";
+import { Popover } from "./Popover";
+
+type HeaderOverlay = {
+  readonly label: UiText;
+  readonly trigger: ReactElement;
+  readonly content: ReactElement;
+  readonly visibility: "open" | "closed";
+  readonly onChange: (value: "open" | "closed") => void;
+};
 
 type Props = {
   readonly layout?: "scroll" | "fill" | "workspace";
@@ -14,6 +23,7 @@ type Props = {
     readonly messages: ReactElement;
     readonly composer: ReactElement | null;
   };
+  readonly headerOverlay?: HeaderOverlay | undefined;
   readonly actions?: Action | undefined;
   readonly navigation?: ReactElement;
   readonly widgets?: Readonly<Record<DockPanel, ReactElement>>;
@@ -70,6 +80,7 @@ const PageHeader = (props: {
   readonly kind: "page" | "conversation";
   readonly title: UiText;
   readonly layout: "scroll" | "fill" | "workspace";
+  readonly headerOverlay: HeaderOverlay | undefined;
   readonly navigation: ReactElement | undefined;
   readonly actions: Action | undefined;
 }): ReactElement => (
@@ -77,6 +88,16 @@ const PageHeader = (props: {
     <div className="flex-1 wrap-slot scroll-flex py-gap-hairline">
       <Heading level={1}>{props.title}</Heading>
     </div>
+    {props.headerOverlay === undefined ? null : (
+      <Popover
+        label={props.headerOverlay.label}
+        trigger={props.headerOverlay.trigger}
+        visibility={props.headerOverlay.visibility}
+        onChange={props.headerOverlay.onChange}
+      >
+        {props.headerOverlay.content}
+      </Popover>
+    )}
     {props.layout === "workspace" ? <DockWidgetControls /> : null}
     {props.navigation === undefined ? null : (
       <div className="max-w-full scroll-flex">{props.navigation}</div>
@@ -106,6 +127,7 @@ export const Page = (props: Props): ReactElement => {
         kind={props.conversation === undefined ? "page" : "conversation"}
         title={props.title}
         layout={layout}
+        headerOverlay={props.headerOverlay}
         navigation={props.navigation}
         actions={props.actions}
       />

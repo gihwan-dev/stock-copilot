@@ -270,11 +270,17 @@ pub struct UiInstrumentRow {
     pub name: String,
     pub origin: UiInstrumentOrigin,
     pub today: Option<UiDailyChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub quoted_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiInstrumentsView {
     pub rows: Vec<UiInstrumentRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub as_of: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -704,16 +710,22 @@ pub async fn load_instruments(
         .collect::<Vec<_>>();
     let priced = quotes(state, instruments.clone()).await.ok();
     let mut converted = Vec::new();
+    let mut latest_quote_at: Option<Timestamp> = None;
     for row in rows {
+        let quote = priced.as_ref().and_then(|found| found.get(&row.symbol));
+        let quoted_at = quote.and_then(|found| {
+            latest_quote_at = Some(latest_quote_at.map_or(found.at, |prev| prev.max(found.at)));
+            kst_iso(found.at)
+        });
         let today = match (
-            priced.as_ref().and_then(|found| found.get(&row.symbol)),
+            quote,
             instruments
                 .iter()
                 .find(|instrument| *instrument.symbol() == row.symbol),
         ) {
-            (Some(quote), Some(instrument)) => change(
-                previous_close(state, instrument, quote.at).await,
-                quote.price,
+            (Some(found_quote), Some(instrument)) => change(
+                previous_close(state, instrument, found_quote.at).await,
+                found_quote.price,
             ),
             (None, _) | (Some(_), None) => None,
         };
@@ -722,9 +734,13 @@ pub async fn load_instruments(
             name: row.entry.name.as_str().to_owned(),
             origin: row.origin,
             today,
+            quoted_at,
         });
     }
-    Ok(UiInstrumentsView { rows: converted })
+    Ok(UiInstrumentsView {
+        rows: converted,
+        as_of: latest_quote_at.and_then(kst_iso),
+    })
 }
 
 fn holding_view(holding: &ValuedHolding) -> Option<UiInstrumentHolding> {

@@ -169,52 +169,40 @@ export type { PerformanceLine, PerformanceSpan } from "./performance-call";
 export { getDataStatus, type DataJob } from "./data-status-call";
 export type { DataJobStatus, DataRunOutcome } from "./data-status-call";
 export type { DataStatusView } from "./data-status-call";
-export {
-  activityRefreshMs,
-  coreJobRuns,
-  type ActivityRefreshMs,
-  type JobActivityView,
-  type JobRunClient,
-  type JobActivity,
-  type ManualRun,
-  type ManualRunReceipt,
-} from "./job-activity-call";
-export {
-  coreEstimateRuns,
-  estimateRefreshMs,
-  type EstimateActivity,
-  type EstimateActivityView,
-  type EstimateRunClient,
-} from "./estimate-runs";
-export {
-  manualRunAction,
-  manualRunPhase,
-  runRequestState,
-  type ManualRunPhase,
-  type RunRequestState,
-} from "./manual-run";
+export { getLiveTelemetry, settleLiveTelemetry } from "./live-telemetry";
+export type { LiveTelemetryView, MarketLinkState } from "./live-telemetry";
+export type { MarketOpenState, TelemetryChannel } from "./live-telemetry";
+export type { TelemetryChannelId, TelemetryHealth } from "./live-telemetry";
+export type { TelemetryTask, TelemetryTaskKind } from "./live-telemetry";
+export type { TelemetryTransport } from "./live-telemetry";
+export { activityRefreshMs, coreJobRuns } from "./job-activity-call";
+export type { ActivityRefreshMs, JobActivityView } from "./job-activity-call";
+export type { JobRunClient, JobActivity } from "./job-activity-call";
+export type { ManualRun, ManualRunReceipt } from "./job-activity-call";
+export { coreEstimateRuns, estimateRefreshMs } from "./estimate-runs";
+export type { EstimateActivity, EstimateRunClient } from "./estimate-runs";
+export type { EstimateActivityView } from "./estimate-runs";
+export { manualRunAction, manualRunPhase } from "./manual-run";
+export { runRequestState, type ManualRunPhase } from "./manual-run";
+export type { RunRequestState } from "./manual-run";
 export { getScorecard } from "./scorecard-call";
 export { getImportantDisclosures } from "./disclosures-call";
 export type { ImportantDisclosureLine } from "./disclosure-views";
 export { getOrderHistory } from "./orders-call";
-export type {
-  OrderHistoryRow,
-  OrderHistoryView,
-  OrderReconciliationIssue,
-  OrderReconciliationStatus,
-  OrderReconciliationView,
-  OrderSide,
-  OrderStatus,
-} from "./order-views";
+export type { OrderHistoryRow, OrderHistoryView } from "./order-views";
+export type { OrderReconciliationIssue } from "./order-views";
+export type { OrderReconciliationStatus } from "./order-views";
+export type { OrderReconciliationView } from "./order-views";
+export type { OrderSide, OrderStatus } from "./order-views";
 export { getWeeklyReview } from "./weekly-review-call";
 export type {
   WeeklyFindingKind,
   WeeklyFindingView,
-  WeeklyNarrativeStatus,
-  WeeklySecurityType,
-  WeeklyReviewCardView,
-  WeeklyReviewView,
 } from "./weekly-review-call";
+export type { WeeklyNarrativeStatus } from "./weekly-review-call";
+export type { WeeklySecurityType } from "./weekly-review-call";
+export type { WeeklyReviewCardView } from "./weekly-review-call";
+export type { WeeklyReviewView } from "./weekly-review-call";
 export { getTransactions } from "./transactions-call";
 export { getThesis } from "./thesis-call";
 export { getSignals, requestOrderApproval, skipSignal } from "./signals-call";
@@ -223,25 +211,20 @@ export type { RuleParts, RuleScorecardView } from "./rule-views";
 export { addWatchlist, removeWatchlist } from "./instruments-call";
 export { getInstrumentDetail, getInstruments } from "./instruments-call";
 export { getDashboardResearch } from "./dashboard-research";
-export type {
-  ResearchEntryView,
-  ResearchNoticeView,
-  ResearchReasonView,
-  ResearchSection,
-} from "./dashboard-research";
-export type { ResearchSource } from "./dashboard-research";
-export type {
-  CandidateMarketView,
-  CautionCodeView,
-  ComparisonDataView,
-  LayerBadgeToneView,
-  LayerStatusView,
-  MacroFactorKindView,
-  MacroFactorView,
-  QuantComparisonRowView,
-  QuantScoresView,
-  RecommendationGradeView,
-  ResearchLayerCardView,
-  ReviewTierView,
-} from "./dashboard-research-rows";
+export type { ResearchEntryView, ResearchSource } from "./dashboard-research";
+export type { ResearchNoticeView, ResearchSection } from "./dashboard-research";
+export type { ResearchProgressView } from "./dashboard-research";
+export type { ResearchReasonView } from "./dashboard-research";
+export type { CandidateMarketView } from "./dashboard-research-rows";
+export type { CautionCodeView } from "./dashboard-research-rows";
+export type { ComparisonDataView } from "./dashboard-research-rows";
+export type { LayerBadgeToneView } from "./dashboard-research-rows";
+export type { LayerStatusView } from "./dashboard-research-rows";
+export type { MacroFactorKindView } from "./dashboard-research-rows";
+export type { MacroFactorView } from "./dashboard-research-rows";
+export type { QuantComparisonRowView } from "./dashboard-research-rows";
+export type { QuantScoresView } from "./dashboard-research-rows";
+export type { RecommendationGradeView } from "./dashboard-research-rows";
+export type { ResearchLayerCardView } from "./dashboard-research-rows";
+export type { ReviewTierView } from "./dashboard-research-rows";
 export { parseInputTicker } from "./input-ticker";

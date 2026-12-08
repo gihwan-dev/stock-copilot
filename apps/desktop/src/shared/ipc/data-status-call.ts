@@ -50,6 +50,7 @@ export type DataJobStatus = {
 
 export type DataStatusView = {
   readonly jobs: readonly DataJobStatus[];
+  readonly checkedAt?: Timestamp | undefined;
 };
 
 const timestampSchema = z.unknown().transform((value, context) => {
@@ -83,6 +84,7 @@ const dataStatusSchema = z
         next_run: optionalTimestamp,
       }),
     ),
+    checked_at: timestampSchema.nullish(),
   })
   .transform((raw): DataStatusView => ({
     jobs: raw.jobs.map((row): DataJobStatus => ({
@@ -91,6 +93,9 @@ const dataStatusSchema = z
       lastRun: row.last_run,
       nextRun: row.next_run,
     })),
+    ...(raw.checked_at === undefined || raw.checked_at === null
+      ? {}
+      : { checkedAt: raw.checked_at }),
   }));
 
 export const settleDataStatus = (

@@ -6,12 +6,12 @@ import {
   type Result,
 } from "../lib";
 import type {
-  OrderRequestOutcome,
   SignalBasisView,
   SignalCardView,
   SignalSource,
   SignalsView,
 } from "./estimate-views";
+export { settleApproval, settleSkip } from "./signal-actions-schema";
 import { settleWithSchema, type IpcFailure, type WireOutcome } from "./schema";
 import {
   buyConditionEnum,
@@ -19,7 +19,12 @@ import {
   watchDecimal,
   watchSymbolSchema,
 } from "./watch-schema";
-import { wireMoney, wirePercent, wireQuantity } from "./wire-values";
+import {
+  wireMoney,
+  wirePercent,
+  wireQuantity,
+  wireTimestamp,
+} from "./wire-values";
 
 const proposalSchema = z.unknown().transform((value, context): EntityId => {
   const id = parseEntityId(value);
@@ -168,83 +173,18 @@ const viewSchema = z
   .strictObject({
     cards: z.array(cardSchema),
     watchCards: z.array(watchCardSchema).optional(),
+    evaluated_at: wireTimestamp.optional(),
   })
   .transform((raw): SignalsView => ({
     cards: raw.cards,
     ...(raw.watchCards === undefined || raw.watchCards.length === 0
       ? {}
       : { watchCards: raw.watchCards }),
+    ...(raw.evaluated_at === undefined
+      ? {}
+      : { evaluatedAt: raw.evaluated_at }),
   }));
-
-const rejectionReasons = {
-  none: "other",
-  "presence-denied": "presence-denied",
-  "switch-off": "switch-off",
-  "hourly-limit": "hourly-limit",
-  "dialog-in-progress": "dialog-in-progress",
-  cooldown: "cooldown",
-  "already-consumed": "already-consumed",
-  "proposal-unavailable": "proposal-unavailable",
-  "market-closed": "market-closed",
-  "conditions-changed": "conditions-changed",
-  "high-value-rejected": "high-value-rejected",
-  other: "other",
-} as const;
-
-const approvalSchema = z
-  .strictObject({
-    status: z.enum([
-      "submitted",
-      "rejected",
-      "broker-rejected",
-      "outcome-unknown",
-      "unavailable",
-    ]),
-    reason: z.enum([
-      "none",
-      "presence-denied",
-      "switch-off",
-      "hourly-limit",
-      "dialog-in-progress",
-      "cooldown",
-      "already-consumed",
-      "proposal-unavailable",
-      "market-closed",
-      "conditions-changed",
-      "high-value-rejected",
-      "other",
-    ]),
-  })
-  .transform((raw): OrderRequestOutcome => {
-    switch (raw.status) {
-      case "submitted":
-        return "requested";
-      case "outcome-unknown":
-        return "outcome-unknown";
-      case "unavailable":
-        return "unavailable";
-      case "broker-rejected":
-        return raw.reason === "high-value-rejected"
-          ? "high-value-rejected"
-          : "broker-rejected";
-      case "rejected":
-        return rejectionReasons[raw.reason];
-    }
-  });
-
-const skipSchema = z
-  .strictObject({ outcome: z.literal("recorded") })
-  .transform((): "recorded" => "recorded");
 
 export const settleSignals = (
   outcome: WireOutcome,
 ): Result<SignalsView, IpcFailure> => settleWithSchema(outcome, viewSchema);
-
-export const settleSkip = (
-  outcome: WireOutcome,
-): Result<"recorded", IpcFailure> => settleWithSchema(outcome, skipSchema);
-
-export const settleApproval = (
-  outcome: WireOutcome,
-): Result<OrderRequestOutcome, IpcFailure> =>
-  settleWithSchema(outcome, approvalSchema);

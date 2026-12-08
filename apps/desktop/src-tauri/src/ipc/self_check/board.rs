@@ -708,6 +708,16 @@ impl SelfCheckBoard {
     }
 
     #[must_use]
+    pub fn last_toss_detail(&self) -> Option<UiCheckDetail> {
+        self.read_inner(|inner| {
+            inner
+                .last_detail
+                .get(&(UiCheckKind::TossConnection, None))
+                .copied()
+        })
+    }
+
+    #[must_use]
     pub fn records(&self) -> Vec<UiCheckRecord> {
         self.read_inner(|inner| {
             inner

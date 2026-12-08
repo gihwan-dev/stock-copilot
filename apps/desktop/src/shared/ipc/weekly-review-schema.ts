@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { freeTextSchema, parseEntityId, type Result } from "../lib";
 import { settleWithSchema, type IpcFailure, type WireOutcome } from "./schema";
+import { wireTimestamp } from "./wire-values";
 import type {
   WeeklyReviewCardView,
   WeeklyReviewView,
@@ -54,6 +55,7 @@ const cardSchema = z
       "rejected",
     ]),
     narrative: freeTextSchema.nullable(),
+    checked_at: wireTimestamp.optional(),
   })
   .transform((raw, context): WeeklyReviewCardView => {
     const findings = raw.findings.map((item, index) => {
@@ -83,6 +85,7 @@ const cardSchema = z
       scorecard: raw.scorecard,
       narrativeStatus: raw.narrative_status,
       narrative: raw.narrative,
+      ...(raw.checked_at === undefined ? {} : { checkedAt: raw.checked_at }),
     };
   });
 

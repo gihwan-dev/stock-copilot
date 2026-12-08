@@ -243,8 +243,26 @@ pub struct UiQuantScores {
     pub fiscal_year: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct UiResearchProgress {
+    pub completed: String,
+    pub total: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveResearchWork {
+    Holdings,
+    Candidates,
+    Economy,
+    Backfill,
+}
+
 mod wire {
-    use super::{ResearchDetail, UiCandidateMarket, UiComparisonData, UiQuantRole, UiQuantScores};
+    use super::{
+        ResearchDetail, ResearchEntry, ResearchNotice, ResearchReason, ResearchSource,
+        ResearchStatus, UiCandidateMarket, UiComparisonData, UiQuantRole, UiQuantScores,
+        UiResearchLayerCard, UiResearchProgress,
+    };
     use serde::{Deserialize, Serialize};
     use specta::Type;
 
@@ -259,6 +277,29 @@ mod wire {
         pub(super) detail: ResearchDetail,
         pub(super) data: UiComparisonData,
         pub(super) scores: Option<UiQuantScores>,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize, Type)]
+    pub(super) struct ResearchSection {
+        pub(super) status: ResearchStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        pub(super) reason: Option<ResearchReason>,
+        #[serde(rename = "asOf")]
+        pub(super) as_of: Option<String>,
+        pub(super) entries: Vec<ResearchEntry>,
+        pub(super) sources: Vec<ResearchSource>,
+        #[serde(default)]
+        pub(super) notices: Vec<ResearchNotice>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[serde(rename = "comparisonRows")]
+        pub(super) comparison_rows: Vec<UiQuantComparisonRow>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[serde(rename = "layerCards")]
+        pub(super) layer_cards: Vec<UiResearchLayerCard>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        pub(super) progress: Option<UiResearchProgress>,
     }
 }
 
@@ -353,24 +394,81 @@ pub struct UiResearchLayerCard {
     pub metrics: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+fn section_progress(rows: &[UiQuantComparisonRow]) -> Option<UiResearchProgress> {
+    let total = rows.len();
+    let deferred = rows
+        .iter()
+        .filter(|row| match row.data {
+            UiComparisonData::Deferred => true,
+            UiComparisonData::Scored
+            | UiComparisonData::KeyMissing
+            | UiComparisonData::SecContactMissing
+            | UiComparisonData::NoFinancials
+            | UiComparisonData::NotCollected
+            | UiComparisonData::ShortHistory
+            | UiComparisonData::FetchFailed => false,
+        })
+        .count();
+    if deferred == 0 {
+        return None;
+    }
+    Some(UiResearchProgress {
+        completed: total.saturating_sub(deferred).to_string(),
+        total: total.to_string(),
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "wire::ResearchSection", into = "wire::ResearchSection")]
 pub struct ResearchSection {
     pub status: ResearchStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<ResearchReason>,
-    #[serde(rename = "asOf")]
     pub as_of: Option<String>,
     pub entries: Vec<ResearchEntry>,
     pub sources: Vec<ResearchSource>,
-    #[serde(default)]
     pub notices: Vec<ResearchNotice>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[serde(rename = "comparisonRows")]
-    #[specta(type = Vec<wire::UiQuantComparisonRow>)]
     pub comparison_rows: Vec<UiQuantComparisonRow>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[serde(rename = "layerCards")]
     pub layer_cards: Vec<UiResearchLayerCard>,
+}
+
+impl From<ResearchSection> for wire::ResearchSection {
+    fn from(section: ResearchSection) -> Self {
+        let progress = section_progress(&section.comparison_rows);
+        Self {
+            status: section.status,
+            reason: section.reason,
+            as_of: section.as_of,
+            entries: section.entries,
+            sources: section.sources,
+            notices: section.notices,
+            comparison_rows: section
+                .comparison_rows
+                .into_iter()
+                .map(wire::UiQuantComparisonRow::from)
+                .collect(),
+            layer_cards: section.layer_cards,
+            progress,
+        }
+    }
+}
+
+impl From<wire::ResearchSection> for ResearchSection {
+    fn from(wire: wire::ResearchSection) -> Self {
+        Self {
+            status: wire.status,
+            reason: wire.reason,
+            as_of: wire.as_of,
+            entries: wire.entries,
+            sources: wire.sources,
+            notices: wire.notices,
+            comparison_rows: wire
+                .comparison_rows
+                .into_iter()
+                .map(UiQuantComparisonRow::from)
+                .collect(),
+            layer_cards: wire.layer_cards,
+        }
+    }
 }
 
 impl ResearchSection {
@@ -403,8 +501,11 @@ impl ResearchSection {
 
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct DashboardResearch {
+    #[specta(type = wire::ResearchSection)]
     pub holdings: ResearchSection,
+    #[specta(type = wire::ResearchSection)]
     pub candidates: ResearchSection,
+    #[specta(type = wire::ResearchSection)]
     pub economy: ResearchSection,
 }
 
@@ -425,6 +526,8 @@ type DiscoverCandidatesJobFn = dyn Fn(
 pub struct DashboardReader {
     read: Box<ReadResearch>,
     discover: Box<DiscoverCandidatesJobFn>,
+    locks: [Arc<Mutex<Option<Cached>>>; 3],
+    backfill: Arc<Mutex<DeferredBackfillTracker>>,
 }
 impl std::fmt::Debug for DashboardReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -507,6 +610,8 @@ impl DashboardReader {
         let backfill = Arc::new(Mutex::new(DeferredBackfillTracker::default()));
         let scheduled_app = app.clone();
         let scheduled_lock = Arc::clone(&locks[1]);
+        let reader_locks = locks.clone();
+        let reader_backfill = Arc::clone(&backfill);
         Self {
             read: Box::new(move || {
                 let handle = app.clone();
@@ -521,7 +626,31 @@ impl DashboardReader {
                 let lock = Arc::clone(&scheduled_lock);
                 Box::pin(async move { run_scheduled_discovery::<R, P>(&handle, now, lock).await })
             }),
+            locks: reader_locks,
+            backfill: reader_backfill,
         }
+    }
+
+    #[must_use]
+    pub fn active_work(&self) -> Vec<ActiveResearchWork> {
+        let mut active = Vec::new();
+        for (lock, work) in [
+            (&self.locks[0], ActiveResearchWork::Holdings),
+            (&self.locks[1], ActiveResearchWork::Candidates),
+            (&self.locks[2], ActiveResearchWork::Economy),
+        ] {
+            if lock.try_lock().is_err() {
+                active.push(work);
+            }
+        }
+        if self
+            .backfill
+            .try_lock()
+            .is_ok_and(|guard| guard.in_flight == BackfillFlight::Running)
+        {
+            active.push(ActiveResearchWork::Backfill);
+        }
+        active
     }
 
     pub fn discover_candidates(

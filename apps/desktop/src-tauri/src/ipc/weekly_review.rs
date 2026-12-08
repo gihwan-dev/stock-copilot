@@ -13,9 +13,12 @@ use specta::Type;
 use store_sqlite::SqliteRepositories;
 use tauri::{AppHandle, Manager, Runtime};
 
+use super::briefing::kst_iso;
 use super::error::{IpcError, IpcErrorKind};
+use super::live_telemetry::managed_now_kst;
 use super::state::BoxFuture;
 use crate::holdings_link::InstrumentDirectory;
+use crate::platform::job_settings::ScheduleIpcState;
 use crate::sector_classes::SectorClasses;
 
 pub trait WeeklyReviewSource: Send + Sync {
@@ -154,6 +157,9 @@ pub struct UiWeeklyReviewCard {
     pub scorecard: UiWeeklyScorecardStatus,
     pub narrative_status: UiWeeklyNarrativeStatus,
     pub narrative: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub checked_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -332,8 +338,27 @@ pub fn to_weekly_review_view(
             scorecard,
             narrative_status,
             narrative,
+            checked_at: None,
         }),
     }
+}
+
+async fn weekly_review_checked_at<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    if let Some(control) = app
+        .try_state::<ScheduleIpcState>()
+        .map(|state| state.inner().clone())
+    {
+        let jobs = control.0.all_jobs().await;
+        if let Some(ts) = jobs
+            .into_iter()
+            .find(|job| job.id == scheduler::ScheduledJobId::WeeklyReview)
+            .and_then(|job| job.last_succeeded_at)
+            .and_then(kst_iso)
+        {
+            return Some(ts);
+        }
+    }
+    managed_now_kst(app)
 }
 
 pub async fn load_weekly_review_view(
@@ -362,20 +387,25 @@ pub async fn load_weekly_review<R: Runtime>(
         Some(service) => service.sector_names().await,
         None => BTreeMap::new(),
     };
-    if let Some(state) = app
+    let mut view = if let Some(state) = app
         .try_state::<WeeklyReviewIpcState>()
         .map(|managed| managed.inner().clone())
     {
-        return load_weekly_review_view(&state, directory.as_deref(), &sector_names).await;
-    }
-    let Some(repositories) = app
-        .try_state::<Arc<SqliteRepositories>>()
-        .map(|managed| Arc::clone(managed.inner()))
-    else {
-        return Err(IpcError {
-            kind: IpcErrorKind::NoData,
-        });
+        load_weekly_review_view(&state, directory.as_deref(), &sector_names).await?
+    } else {
+        let Some(repositories) = app
+            .try_state::<Arc<SqliteRepositories>>()
+            .map(|managed| Arc::clone(managed.inner()))
+        else {
+            return Err(IpcError {
+                kind: IpcErrorKind::NoData,
+            });
+        };
+        let state = WeeklyReviewIpcState::from_repository(repositories);
+        load_weekly_review_view(&state, directory.as_deref(), &sector_names).await?
     };
-    let state = WeeklyReviewIpcState::from_repository(repositories);
-    load_weekly_review_view(&state, directory.as_deref(), &sector_names).await
+    if let Some(card) = view.card.as_mut() {
+        card.checked_at = weekly_review_checked_at(app).await;
+    }
+    Ok(view)
 }

@@ -30,6 +30,7 @@ export const queryKeys = {
   dashboardResearch: ["dashboard-research"] as const,
   thesis: ["thesis"] as const,
   weeklyReview: ["weekly-review"] as const,
+  liveTelemetry: ["live-telemetry"] as const,
 } as const;
 
 export const screenKeys = {
@@ -71,6 +72,7 @@ export const coreInvalidationPlans = {
       queryKeys.allocation,
       queryKeys.importantDisclosures,
       queryKeys.dashboardResearch,
+      queryKeys.liveTelemetry,
     ],
   },
   transactions: {
@@ -81,11 +83,17 @@ export const coreInvalidationPlans = {
       queryKeys.status,
       queryKeys.portfolio,
       queryKeys.allocation,
+      queryKeys.liveTelemetry,
     ],
   },
   status: {
     scope: "keys",
-    keys: [queryKeys.selfCheck, queryKeys.status, queryKeys.settings],
+    keys: [
+      queryKeys.selfCheck,
+      queryKeys.status,
+      queryKeys.settings,
+      queryKeys.liveTelemetry,
+    ],
   },
   jobs: {
     scope: "keys",
@@ -94,15 +102,25 @@ export const coreInvalidationPlans = {
       queryKeys.weeklyReview,
       queryKeys.briefings,
       queryKeys.dashboardResearch,
+      queryKeys.liveTelemetry,
     ],
   },
   activity: {
     scope: "keys",
-    keys: [queryKeys.importantDisclosures, queryKeys.orders, queryKeys.status],
+    keys: [
+      queryKeys.importantDisclosures,
+      queryKeys.orders,
+      queryKeys.status,
+      queryKeys.liveTelemetry,
+    ],
   },
   briefing: {
     scope: "keys",
-    keys: [queryKeys.briefings, queryKeys.dashboardResearch],
+    keys: [
+      queryKeys.briefings,
+      queryKeys.dashboardResearch,
+      queryKeys.liveTelemetry,
+    ],
   },
   navigation: { scope: "keys", keys: [] },
 } as const;

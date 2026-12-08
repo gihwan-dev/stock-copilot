@@ -1,6 +1,5 @@
 import { z } from "zod";
 import {
-  externalUrlSchema,
   freeTextSchema,
   parseChartDecimal,
   parseEntityId,
@@ -17,9 +16,9 @@ import type {
   InstrumentDetailView,
   InstrumentListRow,
   InstrumentListView,
-  InstrumentNewsLine,
   WatchlistChange,
 } from "./estimate-views";
+import { instrumentNewsSchema } from "./instrument-news-schema";
 import { settleWithSchema, type IpcFailure, type WireOutcome } from "./schema";
 import {
   uiFreeText,
@@ -61,6 +60,7 @@ const rowSchema = z
     name: freeTextSchema,
     origin: z.enum(["holding", "watchlist"]),
     today: todaySchema,
+    quoted_at: wireTimestamp.optional(),
   })
   .transform((raw): InstrumentListRow => ({
     id: raw.symbol.id,
@@ -69,11 +69,15 @@ const rowSchema = z
     origin: raw.origin,
     todayRate: raw.today?.rate,
     direction: raw.today?.direction ?? "flat",
+    ...(raw.quoted_at === undefined ? {} : { quotedAt: raw.quoted_at }),
   }));
 
 const listSchema = z
-  .strictObject({ rows: z.array(rowSchema) })
-  .transform((raw): InstrumentListView => ({ rows: raw.rows }));
+  .strictObject({ rows: z.array(rowSchema), as_of: wireTimestamp.optional() })
+  .transform((raw): InstrumentListView => ({
+    rows: raw.rows,
+    ...(raw.as_of === undefined ? {} : { asOf: raw.as_of }),
+  }));
 
 const candleSchema = z
   .strictObject({
@@ -127,55 +131,6 @@ const holdingSchema = z
     stop: raw.stop ?? undefined,
   }));
 
-const newsSourceKeys = {
-  Hankyung: "source.hankyung",
-  Maekyung: "source.maekyung",
-  Yonhap: "source.yonhap",
-  Edaily: "source.edaily",
-  SegyeFinance: "source.segye-finance",
-  BankOfKorea: "source.bank-of-korea",
-  FederalReserve: "source.federal-reserve",
-  GoogleNews: "source.google-news",
-  YahooFinance: "source.yahoo-finance",
-} as const;
-
-const newsLinkSchema = z.union([
-  externalUrlSchema,
-  z.unknown().transform((): undefined => undefined),
-]);
-
-const newsSchema = z
-  .strictObject({
-    title: freeTextSchema,
-    source: z.enum([
-      "Hankyung",
-      "Maekyung",
-      "Yonhap",
-      "Edaily",
-      "SegyeFinance",
-      "BankOfKorea",
-      "FederalReserve",
-      "GoogleNews",
-      "YahooFinance",
-    ]),
-    published_at: wireTimestamp,
-    url: newsLinkSchema,
-  })
-  .transform((raw, context): InstrumentNewsLine => {
-    const id = parseEntityId(`${raw.published_at}|${raw.title}`);
-    if (id.kind === "err") {
-      context.addIssue({ code: "custom", message: "news" });
-      return z.NEVER;
-    }
-    return {
-      id: id.value,
-      title: raw.title,
-      source: uiFreeText(text(newsSourceKeys[raw.source], "ko")),
-      publishedAt: raw.published_at,
-      url: raw.url,
-    };
-  });
-
 const detailSchema = z
   .strictObject({
     symbol: symbolSchema,
@@ -185,7 +140,7 @@ const detailSchema = z
     quoted_at: wireTimestamp,
     candles: z.array(candleSchema),
     holding: z.union([holdingSchema, z.null()]),
-    news: z.array(newsSchema),
+    news: z.array(instrumentNewsSchema),
   })
   .transform((raw): InstrumentDetailView => ({
     id: raw.symbol.id,
@@ -207,18 +162,17 @@ const rejectionKeys = {
   "not-in-watchlist": "watchlist.not-in-watchlist",
 } as const;
 
+const rejectionReason = z.enum([
+  "unknown-instrument",
+  "inactive-instrument",
+  "capacity-exceeded",
+  "not-in-watchlist",
+]);
+
 const changeSchema = z
   .strictObject({
     outcome: z.enum(["applied", "rejected"]),
-    reason: z.union([
-      z.enum([
-        "unknown-instrument",
-        "inactive-instrument",
-        "capacity-exceeded",
-        "not-in-watchlist",
-      ]),
-      z.null(),
-    ]),
+    reason: rejectionReason.nullable(),
   })
   .transform((raw, context): WatchlistChange => {
     if (raw.outcome === "applied") return { kind: "applied" };

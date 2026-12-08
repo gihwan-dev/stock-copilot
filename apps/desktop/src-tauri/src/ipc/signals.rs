@@ -22,6 +22,7 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use super::error::{IpcError, IpcErrorKind};
 use super::instruments::{InstrumentsIpcState, last_prices, tracked_instruments};
+use super::live_telemetry::managed_now_kst;
 use super::portfolio::{UiMoney, precision, ui_money};
 use super::state::{BoxFuture, ScreenState};
 use crate::holdings_link::InstrumentDirectory;
@@ -322,6 +323,23 @@ impl SignalsIpcState {
             cached: Arc::default(),
         }
     }
+
+    #[must_use]
+    pub(crate) fn cached_market_open(&self, market: KnownMarket, now: Timestamp) -> Option<bool> {
+        let date = now.date_at_offset(OffsetSeconds::new(KST)).ok()?;
+        let calendar = {
+            let calendars = match self.cached.read() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            calendars.get(&(market, date)).cloned()?
+        };
+        match calendar.state_at(now).trading_status() {
+            MarketTradingStatus::Open => Some(true),
+            MarketTradingStatus::Closed => Some(false),
+            MarketTradingStatus::Unknown => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
@@ -489,6 +507,9 @@ pub struct UiSignalsView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[serde(rename = "watchCards")]
     pub watch_cards: Vec<UiSignalWatchCard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub evaluated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -815,6 +836,7 @@ pub async fn load_signals(
         return Ok(UiSignalsView {
             cards: Vec::new(),
             watch_cards,
+            evaluated_at: None,
         });
     }
     let quoted = raised
@@ -842,7 +864,11 @@ pub async fn load_signals(
     let active_symbols: Vec<String> = cards.iter().map(|item| item.symbol.clone()).collect();
     let watch_cards =
         watch::build_watch_cards(state, instruments, screen, directory, &active_symbols).await;
-    Ok(UiSignalsView { cards, watch_cards })
+    Ok(UiSignalsView {
+        cards,
+        watch_cards,
+        evaluated_at: None,
+    })
 }
 
 pub async fn skip_signal_card(
@@ -923,13 +949,15 @@ pub async fn get_signals<R: Runtime>(
         .map(|managed_state| managed_state.inner().clone())
         .ok_or(error(IpcErrorKind::NoData))?;
     let screen = app.try_state::<ScreenState>();
-    load_signals(
+    let mut view = load_signals(
         &state,
         &instruments,
         screen.as_ref().map(tauri::State::inner),
         &directory,
     )
-    .await
+    .await?;
+    view.evaluated_at = managed_now_kst(&app);
+    Ok(view)
 }
 
 #[tauri::command]

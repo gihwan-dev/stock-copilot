@@ -88,6 +88,7 @@ export type SignalCardView = {
 export type SignalsView = {
   readonly cards: readonly SignalCardView[];
   readonly watchCards?: readonly SignalWatchCardView[];
+  readonly evaluatedAt?: Timestamp | undefined;
 };
 
 export type ScorecardBinRow = {
@@ -115,6 +116,7 @@ export type ScorecardCombination = {
 
 export type ScorecardScreenView = {
   readonly combinations: readonly ScorecardCombination[];
+  readonly asOf?: Timestamp | undefined;
 };
 
 export type InstrumentListRow = {
@@ -124,10 +126,12 @@ export type InstrumentListRow = {
   readonly origin: "holding" | "watchlist";
   readonly todayRate: PercentDisplay | undefined;
   readonly direction: "up" | "down" | "flat";
+  readonly quotedAt?: Timestamp | undefined;
 };
 
 export type InstrumentListView = {
   readonly rows: readonly InstrumentListRow[];
+  readonly asOf?: Timestamp | undefined;
 };
 
 export type InstrumentCandle = {

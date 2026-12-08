@@ -2,7 +2,7 @@ import type { ReactElement } from "react";
 import { dataClasses, DataAction } from "./DataAction";
 import { NumberSize, type NumberEmphasis } from "./NumberSize";
 import { Icon } from "./Icon";
-import { text } from "../lib";
+import { text, useReferenceTimestamp } from "../lib";
 import type {
   ChartDecimal,
   EntityId,
@@ -20,6 +20,7 @@ import {
   formatPriceChange,
   formatDataValue,
   dataValueWords,
+  formatRelativeTimestamp,
   formatTimestampValue,
   directionStatus,
   type Display,
@@ -31,15 +32,17 @@ const colors = {
   down: "text-down",
   flat: "text-ink-muted",
 } as const;
-const names = {
-  up: "number.up",
-  down: "number.down",
-  flat: "number.flat",
+const dirText = {
+  up: ["number.up", "number.upSymbol"],
+  down: ["number.down", "number.downSymbol"],
+  flat: ["number.flat", "number.flatSymbol"],
 } as const;
-const symbols = {
-  up: "number.upSymbol",
-  down: "number.downSymbol",
-  flat: "number.flatSymbol",
+const timestampClasses = {
+  "body-sm":
+    "status-sentence text-body-sm text-ink-muted tabular-nums whitespace-nowrap",
+  caption:
+    "status-sentence text-caption text-ink-subtle tabular-nums whitespace-nowrap",
+  code: "status-sentence text-code text-ink-muted tabular-nums whitespace-nowrap",
 } as const;
 const Unavailable = (): ReactElement => (
   <span
@@ -56,8 +59,8 @@ const Directed = (props: {
 }): ReactElement => (
   <span className="tabular-nums whitespace-nowrap w-max">
     <span className={colors[props.direction]}>
-      <span role="img" aria-label={text(names[props.direction], "ko")}>
-        {text(symbols[props.direction], "ko")}
+      <span role="img" aria-label={text(dirText[props.direction][0], "ko")}>
+        {text(dirText[props.direction][1], "ko")}
       </span>
       {text("number.space", "ko")}
       {props.display.text}
@@ -66,7 +69,7 @@ const Directed = (props: {
 );
 const Numeric = (props: {
   readonly display: Display;
-  readonly direction: Direction | undefined;
+  readonly direction?: Direction | undefined;
 }): ReactElement => {
   if (props.display.kind === "unavailable") return <Unavailable />;
   if (props.direction === undefined)
@@ -112,18 +115,12 @@ export const Percent = (props: {
 export const Quantity = (props: {
   readonly value: QuantityValue;
 }): ReactElement => (
-  <Numeric
-    display={formatNumber({ kind: "quantity", value: props.value })}
-    direction={undefined}
-  />
+  <Numeric display={formatNumber({ kind: "quantity", value: props.value })} />
 );
 export const ChartNumber = (props: {
   readonly value: ChartDecimal;
 }): ReactElement => (
-  <Numeric
-    display={formatNumber({ kind: "decimal", value: props.value })}
-    direction={undefined}
-  />
+  <Numeric display={formatNumber({ kind: "decimal", value: props.value })} />
 );
 export const chartNumberText = (value: ChartDecimal): Display["text"] =>
   formatNumber({ kind: "decimal", value }).text;
@@ -169,21 +166,31 @@ export const DataText = (props: {
 export const TimestampText = (props: {
   readonly value: Timestamp;
   readonly variant?: "body-sm" | "caption" | "code";
+  readonly display?: "relative" | "absolute";
+  readonly freshness?: "market" | "record";
 }): ReactElement => {
+  const reference = useReferenceTimestamp();
   const variant = props.variant ?? "caption";
-  return (
-    <span className={dataClasses[variant]}>
-      {formatTimestampValue(props.value)}
-    </span>
-  );
+  if ((props.display ?? "relative") === "absolute" || reference === undefined)
+    return (
+      <span className={timestampClasses[variant]}>
+        {formatTimestampValue(props.value)}
+      </span>
+    );
+  const formatted = formatRelativeTimestamp(props.value, reference);
+  if ((props.freshness ?? "market") === "market" && formatted.stale === "yes")
+    return (
+      <span className="inline-flex items-center px-space-1 rounded-sm bg-alert-soft text-alert text-caption font-medium tabular-nums whitespace-nowrap">
+        {formatted.text}
+      </span>
+    );
+  return <span className={timestampClasses[variant]}>{formatted.text}</span>;
 };
-
 export const Probability = (props: {
   readonly value: PercentDisplay;
 }): ReactElement => (
   <Numeric
     display={formatNumber({ kind: "probability", value: props.value })}
-    direction={undefined}
   />
 );
 export const DirectionBadge = (props: {
@@ -192,9 +199,9 @@ export const DirectionBadge = (props: {
   if (directionStatus(props.direction) === "invalid") return <Unavailable />;
   return (
     <span className={colors[props.direction]}>
-      <span aria-hidden="true">{text(symbols[props.direction], "ko")}</span>
+      <span aria-hidden="true">{text(dirText[props.direction][1], "ko")}</span>
       {text("number.space", "ko")}
-      {text(names[props.direction], "ko")}
+      {text(dirText[props.direction][0], "ko")}
     </span>
   );
 };
@@ -207,26 +214,21 @@ export const PriceChange = (props: {
 }): ReactElement => {
   if (props.layout === "stacked") {
     if (directionStatus(props.direction) === "invalid") return <Unavailable />;
-    const amount = formatNumber(
-      { kind: "money", value: props.amount },
-      props.direction,
-    );
-    const rate = formatNumber(
-      { kind: "percent", value: props.rate },
-      props.direction,
-    );
-    if (amount.kind === "unavailable" || rate.kind === "unavailable")
+    const d = props.direction;
+    const amt = formatNumber({ kind: "money", value: props.amount }, d);
+    const rate = formatNumber({ kind: "percent", value: props.rate }, d);
+    if (amt.kind === "unavailable" || rate.kind === "unavailable")
       return <Unavailable />;
     return (
       <span
         role="group"
-        aria-label={text(names[props.direction], "ko")}
+        aria-label={text(dirText[d][0], "ko")}
         className="inline-flex flex-col items-end gap-space-1 tabular-nums whitespace-nowrap"
       >
-        <span className={colors[props.direction]}>
-          <span className="text-body font-medium">{amount.text}</span>
+        <span className={colors[d]}>
+          <span className="text-body font-medium">{amt.text}</span>
         </span>
-        <span className={colors[props.direction]}>
+        <span className={colors[d]}>
           <span className="text-num-sm">{rate.text}</span>
         </span>
       </span>

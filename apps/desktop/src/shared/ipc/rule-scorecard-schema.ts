@@ -13,7 +13,7 @@ import type {
   RuleSummaryView,
 } from "./rule-views";
 import { settleWithSchema, type IpcFailure, type WireOutcome } from "./schema";
-import { wirePercent } from "./wire-values";
+import { wirePercent, wireTimestamp } from "./wire-values";
 
 const count = z.unknown().transform((value, context): ChartDecimal => {
   const parsed = parseChartDecimal(value);
@@ -141,6 +141,7 @@ const viewSchema = z
     older: count,
     minimum: count,
     rules: z.array(ruleSchema),
+    as_of: wireTimestamp.optional(),
   })
   .transform((raw): RuleScorecardView => ({
     status: raw.status,
@@ -148,6 +149,7 @@ const viewSchema = z
     older: raw.older,
     minimum: raw.minimum,
     rules: raw.rules.flatMap(toRule),
+    ...(raw.as_of === undefined ? {} : { asOf: raw.as_of }),
   }));
 
 export const settleRuleScorecard = (

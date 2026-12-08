@@ -22,6 +22,7 @@ pub use board::{
 
 use super::briefing::kst_iso;
 use super::error::{IpcError, IpcErrorKind};
+use super::live_telemetry::managed_now_kst;
 use super::state::BoxFuture;
 use crate::ai_runtime::{WebModelBoard, WebModelCheck};
 use crate::toss_link::{TossConnectionState, TossLinkState};
@@ -252,6 +253,10 @@ impl SelfCheckIpcState {
     pub fn board(&self) -> &SelfCheckBoard {
         &self.board
     }
+
+    pub(crate) async fn source_statuses(&self) -> Result<Vec<SourceStatus>, SystemPortError> {
+        self.statuses.list().await
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
@@ -433,6 +438,9 @@ pub struct UiStatusView {
     pub ai_usage: Vec<UiAiUsageRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order_reconciliation: Option<UiOrderReconciliation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub checked_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -705,6 +713,7 @@ pub fn status_view(
         records: Vec::new(),
         ai_usage: Vec::new(),
         order_reconciliation: None,
+        checked_at: None,
     }
 }
 
@@ -876,6 +885,7 @@ pub async fn get_status<R: Runtime>(
         records: state.board.records(),
         ai_usage: aggregate_ai_usage(&usage_records),
         order_reconciliation,
+        checked_at: managed_now_kst(&app),
         ..status_view(claude, limit, &statuses)
     })
 }

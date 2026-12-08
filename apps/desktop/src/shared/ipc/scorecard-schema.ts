@@ -17,6 +17,7 @@ import type {
   ScorecardScreenView,
 } from "./estimate-views";
 import { settleWithSchema, type IpcFailure, type WireOutcome } from "./schema";
+import { wireTimestamp } from "./wire-values";
 
 const asFreeText = (value: UiText): FreeText => {
   const parsed = parseFreeText(value);
@@ -114,9 +115,13 @@ const toCombination = (
 };
 
 const viewSchema = z
-  .strictObject({ combinations: z.array(combinationSchema) })
+  .strictObject({
+    combinations: z.array(combinationSchema),
+    as_of: wireTimestamp.optional(),
+  })
   .transform((raw): ScorecardScreenView => ({
     combinations: raw.combinations.flatMap(toCombination),
+    ...(raw.as_of === undefined ? {} : { asOf: raw.as_of }),
   }));
 
 export const settleScorecard = (

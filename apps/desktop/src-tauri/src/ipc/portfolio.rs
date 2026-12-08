@@ -98,6 +98,9 @@ pub struct UiHolding {
     pub quantity: String,
     pub value: UiMoney,
     pub profit: UiSignedAmount,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub observed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -199,6 +202,9 @@ pub struct UiAllocationView {
     pub sectors: Vec<UiAllocationRow>,
     pub sector_refresh: SectorRefresh,
     pub concentration: UiConcentration,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub recorded_at: Option<String>,
 }
 
 const fn ui_currency(currency: Currency) -> UiCurrency {
@@ -301,6 +307,7 @@ fn holding_row(holding: &ValuedHolding, directory: &InstrumentDirectory) -> Opti
             profit,
             return_rate(holding).or_else(|| Some(String::from("0"))),
         )?,
+        observed_at: kst_iso(holding.holding().observed_at()),
     })
 }
 
@@ -588,6 +595,7 @@ fn to_allocation_view(
     classes: &HoldingSectors,
     directory: &InstrumentDirectory,
     profile: &InvestorProfile,
+    recorded_at: Option<String>,
 ) -> UiAllocationView {
     let instruments = match allocation.assets().instruments() {
         Ok(weights) => weights
@@ -616,6 +624,7 @@ fn to_allocation_view(
         sectors,
         sector_refresh: classes.refresh,
         concentration,
+        recorded_at,
     }
 }
 
@@ -669,6 +678,7 @@ async fn load_allocation(
         &classes,
         directory,
         &profile,
+        kst_iso(view.recorded_at()),
     ))
 }
 

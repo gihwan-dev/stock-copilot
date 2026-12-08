@@ -84,6 +84,7 @@ const holdingSchema = z
     quantity: quantitySchema,
     value: moneySchema,
     profit: signedSchema,
+    observed_at: timestampSchema.optional(),
   })
   .transform((raw, context): HoldingRow => {
     const id = chatIdSchema.safeParse(raw.symbol);
@@ -100,6 +101,7 @@ const holdingSchema = z
       quantity: raw.quantity,
       value: raw.value,
       profit: raw.profit,
+      ...(raw.observed_at === undefined ? {} : { observedAt: raw.observed_at }),
     };
   });
 
@@ -201,12 +203,14 @@ const allocationSchema = z
     sectors: z.array(sectorRowSchema.transform(allocationRow)),
     sector_refresh: z.enum(["pending", "settled"]),
     concentration: z.enum(["balanced", "concentrated"]),
+    recorded_at: timestampSchema.optional(),
   })
   .transform((raw): AllocationView => ({
     instruments: raw.instruments,
     sectors: raw.sectors,
     sectorRefresh: raw.sector_refresh,
     concentration: raw.concentration,
+    ...(raw.recorded_at === undefined ? {} : { recordedAt: raw.recorded_at }),
   }));
 
 export const settlePortfolio = (

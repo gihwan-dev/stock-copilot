@@ -151,6 +151,7 @@ export const responses = {
         weight_range: "at-least-unit",
       },
     ],
+    recorded_at: "2026-11-25T09:00:00+09:00",
     sector_refresh: "settled",
     sectors: [
       {
@@ -351,10 +352,12 @@ export const responses = {
     today: { direction: "up", rate: "2.00" },
   },
   getInstruments: {
+    as_of: "2026-11-25T10:00:00+09:00",
     rows: [
       {
         name: "삼성전자",
         origin: "holding",
+        quoted_at: "2026-11-25T10:00:00+09:00",
         symbol: "005930",
         today: { direction: "up", rate: "2.00" },
       },
@@ -552,6 +555,7 @@ export const responses = {
     holdings: [
       {
         name: "삼성전자",
+        observed_at: "2026-11-25T09:00:00+09:00",
         profit: {
           amount: { amount: "700000", currency: "KRW" },
           direction: "up",

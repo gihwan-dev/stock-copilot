@@ -1,4 +1,4 @@
-import type { ChartDecimal, EntityId, PercentDisplay } from "../lib";
+import type { ChartDecimal, EntityId, PercentDisplay, Timestamp } from "../lib";
 
 type RuleIntervalView = {
   readonly low: PercentDisplay;
@@ -46,6 +46,7 @@ export type RuleScorecardView = {
   readonly older: ChartDecimal;
   readonly minimum: ChartDecimal;
   readonly rules: readonly RuleScoreView[];
+  readonly asOf?: Timestamp | undefined;
 };
 
 export type RuleParts = {

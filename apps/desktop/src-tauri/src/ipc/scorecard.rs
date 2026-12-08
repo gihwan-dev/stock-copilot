@@ -13,6 +13,7 @@ use specta::Type;
 use tauri::{AppHandle, Manager, Runtime};
 
 use super::error::{IpcError, IpcErrorKind};
+use super::live_telemetry::managed_now_kst;
 use super::state::BoxFuture;
 use application::ClassifiedError;
 
@@ -123,6 +124,9 @@ pub struct UiScorecardCombination {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiScorecardView {
     pub combinations: Vec<UiScorecardCombination>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub as_of: Option<String>,
 }
 
 const fn bin(value: CalibrationBin) -> UiScorecardBin {
@@ -196,6 +200,7 @@ pub fn to_scorecard_view(cards: &Scorecards) -> UiScorecardView {
             .iter()
             .map(|card| combination(card, comparisons))
             .collect(),
+        as_of: None,
     }
 }
 
@@ -204,10 +209,12 @@ pub async fn load_scorecard_view(state: &ScorecardIpcState) -> Result<UiScorecar
         Ok(ScorecardView::Cards(cards)) => Ok(to_scorecard_view(&cards)),
         Ok(ScorecardView::Single(card)) => Ok(UiScorecardView {
             combinations: vec![combination(&card, 1)],
+            as_of: None,
         }),
         Ok(ScorecardView::NoObservations | ScorecardView::UnknownCombination) => {
             Ok(UiScorecardView {
                 combinations: Vec::new(),
+                as_of: None,
             })
         }
         Err(GetScorecardError::Storage(error)) => Err(IpcError::from(error.class())),
@@ -230,7 +237,11 @@ pub async fn get_scorecard<R: Runtime>(
         .try_state::<ScorecardIpcState>()
         .map(|state| state.inner().clone());
     match managed {
-        Some(state) => load_scorecard_view(&state).await,
+        Some(state) => {
+            let mut view = load_scorecard_view(&state).await?;
+            view.as_of = managed_now_kst(&app);
+            Ok(view)
+        }
         None => Err(IpcError {
             kind: IpcErrorKind::NoData,
         }),

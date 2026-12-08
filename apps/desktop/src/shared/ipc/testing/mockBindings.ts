@@ -77,7 +77,7 @@ export const commands = {
       __TAURI_INVOKE("get_allocation", { request }),
     ),
   getImportantDisclosures: () =>
-    typedError<UiImportantDisclosures, IpcError>(
+    typedError<UiImportantDisclosures_Serialize, IpcError>(
       __TAURI_INVOKE("get_important_disclosures"),
     ),
   simulateTrades: (request: SimulateTradesRequest_Deserialize) =>
@@ -774,7 +774,7 @@ export type DashboardResearch_Serialize = {
   economy: ResearchSection_Serialize;
 };
 
-export type DataStatusScope = "current";
+export type DataStatusScope = "current" | "telemetry";
 
 export type EstimateActivityScope = "current";
 
@@ -1013,6 +1013,7 @@ export type ResearchSection_Deserialize = {
   notices?: ResearchNotice[];
   comparisonRows?: UiQuantComparisonRow_Deserialize[];
   layerCards?: UiResearchLayerCard[];
+  progress?: UiResearchProgress | null;
 };
 
 export type ResearchSection_Serialize = {
@@ -1024,6 +1025,7 @@ export type ResearchSection_Serialize = {
   notices: ResearchNotice[];
   comparisonRows?: UiQuantComparisonRow_Serialize[];
   layerCards?: UiResearchLayerCard[];
+  progress?: UiResearchProgress;
 };
 
 export type ResearchSource =
@@ -1435,6 +1437,7 @@ export type UiAllocationView_Deserialize = {
   sectors: UiAllocationRow_Deserialize[];
   sector_refresh: SectorRefresh;
   concentration: UiConcentration;
+  recorded_at?: string | null;
 };
 
 export type UiAllocationView_Serialize = {
@@ -1442,6 +1445,7 @@ export type UiAllocationView_Serialize = {
   sectors: UiAllocationRow_Serialize[];
   sector_refresh: SectorRefresh;
   concentration: UiConcentration;
+  recorded_at?: string;
 };
 
 export type UiAmountBasis = "exact" | "estimated";
@@ -1809,10 +1813,14 @@ export type UiDataStatusView =
 
 export type UiDataStatusView_Deserialize = {
   jobs: UiDataJobStatus_Deserialize[];
+  checked_at?: string | null;
+  telemetry?: UiLiveTelemetry_Deserialize | null;
 };
 
 export type UiDataStatusView_Serialize = {
   jobs: UiDataJobStatus_Serialize[];
+  checked_at?: string;
+  telemetry?: UiLiveTelemetry_Serialize;
 };
 
 export type UiDeleteResult = {
@@ -2739,14 +2747,7 @@ export type UiFundKindFilter =
 
 export type UiFxPair = "UsdKrw" | "KrwUsd";
 
-export type UiHolding = {
-  symbol: string;
-  name: string;
-  trading: UiTrading;
-  quantity: string;
-  value: UiMoney;
-  profit: UiSignedAmount;
-};
+export type UiHolding = UiHolding_Serialize | UiHolding_Deserialize;
 
 export type UiHoldingStopRow =
   UiHoldingStopRow_Serialize | UiHoldingStopRow_Deserialize;
@@ -2776,10 +2777,32 @@ export type UiHoldingStops =
 
 export type UiHoldingStops_Deserialize = {
   rows: UiHoldingStopRow_Deserialize[];
+  checked_at?: string | null;
 };
 
 export type UiHoldingStops_Serialize = {
   rows: UiHoldingStopRow_Serialize[];
+  checked_at?: string;
+};
+
+export type UiHolding_Deserialize = {
+  symbol: string;
+  name: string;
+  trading: UiTrading;
+  quantity: string;
+  value: UiMoney;
+  profit: UiSignedAmount;
+  observed_at?: string | null;
+};
+
+export type UiHolding_Serialize = {
+  symbol: string;
+  name: string;
+  trading: UiTrading;
+  quantity: string;
+  value: UiMoney;
+  profit: UiSignedAmount;
+  observed_at?: string;
 };
 
 export type UiHorizon =
@@ -2809,8 +2832,17 @@ export type UiImportantDisclosure = {
   recorded_at: string;
 };
 
-export type UiImportantDisclosures = {
+export type UiImportantDisclosures =
+  UiImportantDisclosures_Serialize | UiImportantDisclosures_Deserialize;
+
+export type UiImportantDisclosures_Deserialize = {
   cards: UiImportantDisclosure[];
+  checked_at?: string | null;
+};
+
+export type UiImportantDisclosures_Serialize = {
+  cards: UiImportantDisclosure[];
+  checked_at?: string;
 };
 
 export type UiInformationSource =
@@ -2901,6 +2933,7 @@ export type UiInstrumentRow_Deserialize = {
   name: string;
   origin: UiInstrumentOrigin;
   today?: UiDailyChange | null;
+  quoted_at?: string | null;
 };
 
 export type UiInstrumentRow_Serialize = {
@@ -2908,6 +2941,7 @@ export type UiInstrumentRow_Serialize = {
   name: string;
   origin: UiInstrumentOrigin;
   today: UiDailyChange | null;
+  quoted_at?: string;
 };
 
 export type UiInstrumentRunReceipt = {
@@ -2924,10 +2958,12 @@ export type UiInstrumentsView =
 
 export type UiInstrumentsView_Deserialize = {
   rows: UiInstrumentRow_Deserialize[];
+  as_of?: string | null;
 };
 
 export type UiInstrumentsView_Serialize = {
   rows: UiInstrumentRow_Serialize[];
+  as_of?: string;
 };
 
 export type UiInterval = "1" | "2" | "5" | "10" | "15" | "30" | "60";
@@ -3046,6 +3082,29 @@ export type UiLayerStatus =
 
 export type UiLimitSource = "user-setting" | "app-default";
 
+export type UiLiveTelemetry =
+  UiLiveTelemetry_Serialize | UiLiveTelemetry_Deserialize;
+
+export type UiLiveTelemetry_Deserialize = {
+  server_now: string;
+  market_link: UiMarketLinkState;
+  kr_market: UiMarketOpenState;
+  us_market: UiMarketOpenState;
+  last_checked_at?: string | null;
+  active_tasks: UiTelemetryTask_Deserialize[];
+  channels: UiTelemetryChannel_Deserialize[];
+};
+
+export type UiLiveTelemetry_Serialize = {
+  server_now: string;
+  market_link: UiMarketLinkState;
+  kr_market: UiMarketOpenState;
+  us_market: UiMarketOpenState;
+  last_checked_at?: string;
+  active_tasks: UiTelemetryTask_Serialize[];
+  channels: UiTelemetryChannel_Serialize[];
+};
+
 export type UiMacroFactor = {
   kind: UiMacroFactorKind;
   latest: string;
@@ -3081,10 +3140,19 @@ export type UiMarketFigures = {
 
 export type UiMarketFiguresState = "listed" | "unavailable" | "not-included";
 
+export type UiMarketLinkState =
+  | "stream-connected"
+  | "stream-reconnecting"
+  | "polling"
+  | "market-closed"
+  | "disconnected";
+
 export type UiMarketNote = {
   text: string;
   cites: string[];
 };
+
+export type UiMarketOpenState = "open" | "closed";
 
 export type UiMarketState = "open" | "closed";
 
@@ -3314,7 +3382,7 @@ export type UiPortfolioView_Deserialize = {
   exchange_rate_at?: string | null;
   usd_conversion?: UiUsdConversion_Deserialize | null;
   currencies: UiCurrencyValue_Deserialize[];
-  holdings: UiHolding[];
+  holdings: UiHolding_Deserialize[];
   today?: UiSignedAmount | null;
   unrealized: UiUnrealized_Deserialize;
   holdings_without_cost?: string | null;
@@ -3327,7 +3395,7 @@ export type UiPortfolioView_Serialize = {
   exchange_rate_at: string | null;
   usd_conversion: UiUsdConversion_Serialize | null;
   currencies: UiCurrencyValue_Serialize[];
-  holdings: UiHolding[];
+  holdings: UiHolding_Serialize[];
   today: UiSignedAmount | null;
   unrealized: UiUnrealized_Serialize;
   holdings_without_cost: string | null;
@@ -3446,6 +3514,11 @@ export type UiResearchLayerCard = {
   metrics: string[];
 };
 
+export type UiResearchProgress = {
+  completed: string;
+  total: string;
+};
+
 export type UiReviewTier = "priorityReview" | "watchPending" | "cautionNeeded";
 
 export type UiRiskAppetite = "conservative" | "neutral" | "aggressive";
@@ -3545,6 +3618,7 @@ export type UiRuleScorecard_Deserialize = {
   older: string;
   minimum: string;
   rules: UiRuleScore_Deserialize[];
+  as_of?: string | null;
 };
 
 export type UiRuleScorecard_Serialize = {
@@ -3553,6 +3627,7 @@ export type UiRuleScorecard_Serialize = {
   older: string;
   minimum: string;
   rules: UiRuleScore_Serialize[];
+  as_of?: string;
 };
 
 export type UiRuleSummary = UiRuleSummary_Serialize | UiRuleSummary_Deserialize;
@@ -3641,10 +3716,12 @@ export type UiScorecardView =
 
 export type UiScorecardView_Deserialize = {
   combinations: UiScorecardCombination_Deserialize[];
+  as_of?: string | null;
 };
 
 export type UiScorecardView_Serialize = {
   combinations: UiScorecardCombination_Serialize[];
+  as_of?: string;
 };
 
 export type UiSectorCap = "30" | "40" | "50";
@@ -3831,11 +3908,13 @@ export type UiSignalsView = UiSignalsView_Serialize | UiSignalsView_Deserialize;
 export type UiSignalsView_Deserialize = {
   cards: UiSignalCard_Deserialize[];
   watchCards?: UiSignalWatchCard_Deserialize[];
+  evaluated_at?: string | null;
 };
 
 export type UiSignalsView_Serialize = {
   cards: UiSignalCard_Serialize[];
   watchCards?: UiSignalWatchCard_Serialize[];
+  evaluated_at?: string;
 };
 
 export type UiSignedAmount = {
@@ -3954,6 +4033,7 @@ export type UiStatusView_Deserialize = {
   records?: UiCheckRecord[];
   ai_usage?: UiAiUsageRow[];
   order_reconciliation?: UiOrderReconciliation_Deserialize | null;
+  checked_at?: string | null;
 };
 
 export type UiStatusView_Serialize = {
@@ -3965,6 +4045,7 @@ export type UiStatusView_Serialize = {
   records?: UiCheckRecord[];
   ai_usage?: UiAiUsageRow[];
   order_reconciliation?: UiOrderReconciliation_Serialize;
+  checked_at?: string;
 };
 
 export type UiStopPreview = {
@@ -3990,6 +4071,62 @@ export type UiTaskSettingInput = {
   model: UiAiModel;
   effort: UiAiEffort;
 };
+
+export type UiTelemetryChannel =
+  UiTelemetryChannel_Serialize | UiTelemetryChannel_Deserialize;
+
+export type UiTelemetryChannelId =
+  | "toss-quote"
+  | "account-sync"
+  | "exchange-rate"
+  | "disclosures-news"
+  | "fundamentals-macro"
+  | "ai-jobs";
+
+export type UiTelemetryChannel_Deserialize = {
+  id: UiTelemetryChannelId;
+  transport: UiTelemetryTransport;
+  health: UiTelemetryHealth;
+  last_received_at?: string | null;
+  next_check_at?: string | null;
+};
+
+export type UiTelemetryChannel_Serialize = {
+  id: UiTelemetryChannelId;
+  transport: UiTelemetryTransport;
+  health: UiTelemetryHealth;
+  last_received_at?: string;
+  next_check_at?: string;
+};
+
+export type UiTelemetryHealth = "live" | "active" | "idle" | "closed" | "error";
+
+export type UiTelemetryTask =
+  UiTelemetryTask_Serialize | UiTelemetryTask_Deserialize;
+
+export type UiTelemetryTaskKind =
+  | "holdings-sync"
+  | "transactions-sync"
+  | "briefing"
+  | "research"
+  | "estimate"
+  | "backfill"
+  | "scoring"
+  | "backup"
+  | "other-job";
+
+export type UiTelemetryTask_Deserialize = {
+  kind: UiTelemetryTaskKind;
+  detail?: string | null;
+};
+
+export type UiTelemetryTask_Serialize = {
+  kind: UiTelemetryTaskKind;
+  detail?: string;
+};
+
+export type UiTelemetryTransport =
+  "socket" | "polling" | "scheduled" | "on-demand";
 
 export type UiThesisChange =
   | "claim-added"
@@ -4315,6 +4452,7 @@ export type UiWeeklyReviewCard_Deserialize = {
   scorecard: UiWeeklyScorecardStatus;
   narrative_status: UiWeeklyNarrativeStatus;
   narrative?: string | null;
+  checked_at?: string | null;
 };
 
 export type UiWeeklyReviewCard_Serialize = {
@@ -4324,6 +4462,7 @@ export type UiWeeklyReviewCard_Serialize = {
   scorecard: UiWeeklyScorecardStatus;
   narrative_status: UiWeeklyNarrativeStatus;
   narrative: string | null;
+  checked_at?: string;
 };
 
 export type UiWeeklyReviewStatus = "empty" | "ready";
@@ -4507,7 +4646,8 @@ export type MockCommandHandlers = {
     request: GetPortfolioRequest;
   }) => UiAllocationView_Serialize | Promise<UiAllocationView_Serialize>;
   getImportantDisclosures: () =>
-    UiImportantDisclosures | Promise<UiImportantDisclosures>;
+    | UiImportantDisclosures_Serialize
+    | Promise<UiImportantDisclosures_Serialize>;
   simulateTrades: (args: {
     request: SimulateTradesRequest_Deserialize;
   }) => UiTradeSimulation_Serialize | Promise<UiTradeSimulation_Serialize>;
