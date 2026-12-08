@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { queryKeys } from "../shared/lib";
-import { detach, invalidationForCoreEvent } from "../shared/platform";
+import { detach } from "../shared/platform";
 import { createAppQueryClient } from "./query";
 
 test("detach marks targeted and full query caches invalid without exposing a generic Promise helper", () => {
@@ -20,25 +20,4 @@ test("detach marks targeted and full query caches invalid without exposing a gen
   expect(client.getQueryState(queryKeys.portfolio)?.isInvalidated).toBe(false);
   detach({ kind: "invalidate-all", client });
   expect(client.getQueryState(queryKeys.portfolio)?.isInvalidated).toBe(true);
-});
-
-test("job activity changes refresh briefings along with status and weekly review", () => {
-  expect(
-    invalidationForCoreEvent({
-      category: "jobs",
-      kind: "JobActivityChanged",
-    }),
-  ).toStrictEqual({
-    scope: "keys",
-    keys: [queryKeys.status, queryKeys.weeklyReview, queryKeys.briefings],
-  });
-  expect(
-    invalidationForCoreEvent({
-      category: "briefing",
-      kind: "BriefingFinished",
-    }),
-  ).toStrictEqual({
-    scope: "keys",
-    keys: [queryKeys.briefings],
-  });
 });

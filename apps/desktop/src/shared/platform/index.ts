@@ -25,11 +25,7 @@ import { useSyncExternalStore, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 
 export { detach, useDockPersistence, applyDockAction } from "./detach";
-export {
-  invalidationForCoreEvent,
-  useCoreEvent,
-  useNavigationEvent,
-} from "./useCoreEvent";
+export { useCoreEvent, useNavigationEvent } from "./useCoreEvent";
 export {
   showSignalCards,
   useSignalCardRequests,

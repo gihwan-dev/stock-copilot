@@ -39,9 +39,8 @@ const plans = {
   navigation: { scope: "keys", keys: [] },
 } as const satisfies Record<CoreUiEvent["category"], EventInvalidationPlan>;
 
-export const invalidationForCoreEvent = (
-  event: CoreUiEvent,
-): EventInvalidationPlan => plans[event.category];
+const invalidationForCoreEvent = (event: CoreUiEvent): EventInvalidationPlan =>
+  plans[event.category];
 
 export const useCoreEvent = (): void => {
   const client = useQueryClient();
