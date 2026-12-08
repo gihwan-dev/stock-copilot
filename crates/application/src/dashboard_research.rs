@@ -39,6 +39,7 @@ impl DashboardCacheDocument {
 pub enum AuditedResearchText {
     AiVerified(UntrustedText),
     Withheld,
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -173,7 +174,7 @@ pub async fn research_dashboard_subject_audited<A: AiProvider>(
                 (AuditedResearchText::Withheld, sources)
             }
         }
-        BriefingOutcome::Failed(_) => (AuditedResearchText::Withheld, request.evidence.to_vec()),
+        BriefingOutcome::Failed(_) => (AuditedResearchText::Unavailable, request.evidence.to_vec()),
     }
 }
 
