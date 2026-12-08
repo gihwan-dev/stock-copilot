@@ -1,9 +1,9 @@
 export { chatSessions, createChatSession } from "./chat-sessions";
-export type { IpcFailure } from "./call";
 export { coreUpdateClient, type UpdateClient } from "./update-client";
 export { getAllocation, getHoldingStops, getPortfolio } from "./portfolio-call";
 export type { UpdateState, UpdateStatus } from "./update-schema";
 export {
+  type IpcFailure,
   appVersion,
   getBriefings,
   getSettings,
@@ -39,24 +39,25 @@ export type {
   SettingsView,
   ToggleState,
 } from "./settings-schema";
-export { pendingScreenSources } from "./screen-sources";
-export type { HoldingStopReading, HoldingStopsView } from "./screen-sources";
-export type {
-  AiUsageRow,
-  AllocationRow,
-  AllocationView,
-  CheckRecord,
-  CurrencyValue,
-  HoldingRow,
-  PortfolioView,
-  ScreenSources,
-  SelfCheckProblem,
-  SelfCheckView,
-  SourceStatus,
-  StatusView,
-  TransactionKind,
-  TransactionRow,
-  TransactionsView,
+export {
+  pendingScreenSources,
+  type AiUsageRow,
+  type AllocationRow,
+  type AllocationView,
+  type CheckRecord,
+  type CurrencyValue,
+  type HoldingRow,
+  type HoldingStopReading,
+  type HoldingStopsView,
+  type PortfolioView,
+  type ScreenSources,
+  type SelfCheckProblem,
+  type SelfCheckView,
+  type SourceStatus,
+  type StatusView,
+  type TransactionKind,
+  type TransactionRow,
+  type TransactionsView,
 } from "./screen-sources";
 export { toScreenState, type ScreenState } from "./screen-state";
 export {
@@ -173,32 +174,17 @@ export {
   newsPerHourCounts,
 } from "./news-schema";
 export type { SettingsClient, TossKeys } from "./settings-client";
-export {
-  coreSettingsClient,
-  coreSetupClient,
-  unavailableSettingsClient,
-} from "./settings-client";
-export {
-  investorProfile,
-  orderSettings,
-  saveInvestorProfile,
-  saveOrderSettings,
-} from "./risk-call";
+export { coreSettingsClient, coreSetupClient } from "./settings-client";
+export { unavailableSettingsClient } from "./settings-client";
+export { investorProfile, orderSettings } from "./risk-call";
+export { saveInvestorProfile, saveOrderSettings } from "./risk-call";
 export { getSelfCheck, getStatus } from "./status-call";
 export { setAutoStart } from "./autostart-call";
-export {
-  getPerformance,
-  type PerformanceLine,
-  type PerformanceSpan,
-  type SignedRate,
-} from "./performance-call";
-export {
-  getDataStatus,
-  type DataJob,
-  type DataJobStatus,
-  type DataRunOutcome,
-  type DataStatusView,
-} from "./data-status-call";
+export { getPerformance, type SignedRate } from "./performance-call";
+export type { PerformanceLine, PerformanceSpan } from "./performance-call";
+export { getDataStatus, type DataJob } from "./data-status-call";
+export type { DataJobStatus, DataRunOutcome } from "./data-status-call";
+export type { DataStatusView } from "./data-status-call";
 export {
   activityRefreshMs,
   coreJobRuns,
@@ -217,23 +203,29 @@ export type { ManualRunPhase, RunRequestState } from "./manual-run";
 export { getScorecard } from "./scorecard-call";
 export { getImportantDisclosures } from "./disclosures-call";
 export type { ImportantDisclosureLine } from "./disclosure-views";
+export { getWeeklyReview } from "./weekly-review-call";
+export type {
+  WeeklyFindingKind,
+  WeeklyFindingView,
+} from "./weekly-review-call";
+export type {
+  WeeklyNarrativeStatus,
+  WeeklySecurityType,
+} from "./weekly-review-call";
+export type {
+  WeeklyReviewCardView,
+  WeeklyReviewView,
+} from "./weekly-review-call";
 export { getTransactions } from "./transactions-call";
 export { getThesis } from "./thesis-call";
 export { getSignals, requestOrderApproval, skipSignal } from "./signals-call";
 export { getRuleScorecard, skipSignalOccurrence } from "./rule-calls";
 export type { RuleParts, RuleScorecardView } from "./rule-views";
-export {
-  addWatchlist,
-  getInstrumentDetail,
-  getInstruments,
-  removeWatchlist,
-} from "./instruments-call";
-export {
-  getDashboardResearch,
-  type ResearchEntryView,
-  type ResearchSection,
-  type ResearchSource,
-} from "./dashboard-research";
+export { addWatchlist, removeWatchlist } from "./instruments-call";
+export { getInstrumentDetail, getInstruments } from "./instruments-call";
+export { getDashboardResearch } from "./dashboard-research";
+export type { ResearchEntryView, ResearchSection } from "./dashboard-research";
+export type { ResearchSource } from "./dashboard-research";
 export type {
   CautionCodeView,
   ComparisonDataView,
