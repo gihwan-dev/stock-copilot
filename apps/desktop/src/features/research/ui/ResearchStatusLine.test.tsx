@@ -99,7 +99,7 @@ test("ResearchStatusLine uses alert tone and distinct copy for each failure reas
   });
 });
 
-test("researchNoticeMessage mentions comparison table only for candidates with comparison rows", () => {
+test("researchNoticeMessage mentions comparison rows only for candidates with comparison rows", () => {
   const rows = sampleCandidateRows();
   expect(rows).toHaveLength(1);
   const withRows = makeSection("ready", undefined, rows);
