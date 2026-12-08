@@ -43,8 +43,8 @@ impl IssuerStem {
 struct KrxSymbolPrefix(String);
 
 impl KrxSymbolPrefix {
-    fn from_symbol(symbol: &Symbol) -> Option<Self> {
-        symbol.as_str().get(..5_usize).map(str::to_owned).map(Self)
+    fn from_symbol(symbol: &Symbol) -> Self {
+        Self(symbol.as_str().chars().take(5_usize).collect())
     }
 }
 
@@ -97,7 +97,7 @@ pub fn preferred_issuer_stems(name: &DisplayInstrumentName) -> Vec<IssuerStem> {
     if let Some(base) = without_series {
         let normalized = normalize(base);
         let candidate = IssuerStem(normalized);
-        if candidate.as_str().chars().count() >= 2_usize && !stems.contains(&candidate) {
+        if candidate.as_str().chars().count() >= 2_usize {
             stems.push(candidate);
         }
     }
@@ -112,24 +112,14 @@ enum PrefixOwnership {
 
 fn select_common_for_stem<'a>(
     stem: &IssuerStem,
-    pref_prefix: Option<&KrxSymbolPrefix>,
+    pref_prefix: &KrxSymbolPrefix,
     prefix_ownership: PrefixOwnership,
-    common_stocks: &[&'a MasterInstrument],
+    matched: &[&'a MasterInstrument],
 ) -> Option<&'a MasterInstrument> {
-    let matched: Vec<&'a MasterInstrument> = common_stocks
-        .iter()
-        .copied()
-        .filter(|candidate| IssuerStem::from_display_name(&candidate.row().name) == *stem)
-        .collect();
-    if matched.is_empty() {
-        return None;
-    }
     let by_prefix: Vec<&'a MasterInstrument> = matched
         .iter()
         .copied()
-        .filter(|candidate| {
-            KrxSymbolPrefix::from_symbol(&candidate.row().symbol).as_ref() == pref_prefix
-        })
+        .filter(|candidate| KrxSymbolPrefix::from_symbol(&candidate.row().symbol) == *pref_prefix)
         .collect();
     if let [single] = by_prefix.as_slice() {
         return Some(*single);
@@ -140,7 +130,7 @@ fn select_common_for_stem<'a>(
     if stem.length_kind() == StemLength::Short {
         return None;
     }
-    match matched.as_slice() {
+    match matched {
         [single] => Some(*single),
         _ => None,
     }
@@ -171,26 +161,22 @@ pub fn resolve_korean_parent_common_share<'a>(
                 && candidate.row().symbol != *pref_symbol
         })
         .collect();
-    let prefix_ownership = if pref_prefix.is_some()
-        && common_stocks
-            .iter()
-            .any(|candidate| KrxSymbolPrefix::from_symbol(&candidate.row().symbol) == pref_prefix)
+    let prefix_ownership = if common_stocks
+        .iter()
+        .any(|candidate| KrxSymbolPrefix::from_symbol(&candidate.row().symbol) == pref_prefix)
     {
         PrefixOwnership::Occupied
     } else {
         PrefixOwnership::Free
     };
     for stem in &stems {
-        let has_name_match = common_stocks
+        let matched: Vec<&'a MasterInstrument> = common_stocks
             .iter()
-            .any(|candidate| IssuerStem::from_display_name(&candidate.row().name) == *stem);
-        if has_name_match {
-            return select_common_for_stem(
-                stem,
-                pref_prefix.as_ref(),
-                prefix_ownership,
-                &common_stocks,
-            );
+            .copied()
+            .filter(|candidate| IssuerStem::from_display_name(&candidate.row().name) == *stem)
+            .collect();
+        if !matched.is_empty() {
+            return select_common_for_stem(stem, &pref_prefix, prefix_ownership, &matched);
         }
     }
     None
