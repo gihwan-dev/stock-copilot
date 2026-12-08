@@ -4,6 +4,7 @@ import type {
   CautionCodeView,
   ComparisonDataView,
   LayerBadgeToneView,
+  QuantComparisonRowView,
   QuantScoresView,
   RecommendationGradeView,
   ReviewTierView,
@@ -88,15 +89,16 @@ const GradeBadge = (props: {
   );
 };
 
-const RelativeStrengthNote = (props: {
-  readonly scores: QuantScoresView;
-}): ReactElement =>
-  props.scores.vsWeakestHolding === null ? (
+const relativeStrengthNote = (
+  role: QuantComparisonRowView["role"],
+  scores: QuantScoresView,
+): ReactElement =>
+  role === "held" || scores.vsWeakestHolding === null ? (
     <Inline gap="space-1" align="center" wrap="nowrap">
       <Text as="span" variant="caption" tone="ink-muted">
         {researchText.percentilePrefix}
       </Text>
-      <DataText value={props.scores.percentileRank} variant="caption" />
+      <DataText value={scores.percentileRank} variant="caption" />
       <Text as="span" variant="caption" tone="ink-muted">
         {researchText.percentileSuffix}
       </Text>
@@ -106,7 +108,7 @@ const RelativeStrengthNote = (props: {
       <Text as="span" variant="caption" tone="ink-muted">
         {researchText.vsWeakestPrefix}
       </Text>
-      <DataText value={props.scores.vsWeakestHolding} variant="caption" />
+      <DataText value={scores.vsWeakestHolding} variant="caption" />
       <Text as="span" variant="caption" tone="ink-muted">
         {researchText.vsWeakestSuffix}
       </Text>
@@ -114,10 +116,11 @@ const RelativeStrengthNote = (props: {
   );
 
 export const ScoredReviewCell = (props: {
+  readonly role: QuantComparisonRowView["role"];
   readonly scores: QuantScoresView;
 }): ReactElement => (
   <Stack gap="space-1">
-    <Inline gap="space-2" align="center" wrap="wrap">
+    <Inline gap="space-2" align="center" wrap="nowrap">
       <Inline gap="space-1" align="center" wrap="nowrap">
         <GradeBadge grade={props.scores.grade} />
         <Text as="span" variant="caption" tone="ink-muted">
@@ -129,9 +132,9 @@ export const ScoredReviewCell = (props: {
       ) : (
         []
       )}
-      <RelativeStrengthNote scores={props.scores} />
+      {relativeStrengthNote(props.role, props.scores)}
     </Inline>
-    <Inline gap="space-2" align="center" wrap="wrap">
+    <Inline gap="space-2" align="center" wrap="nowrap">
       {props.scores.caution === null ? (
         []
       ) : (

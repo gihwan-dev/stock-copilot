@@ -276,13 +276,16 @@ impl AccountName {
             BracketPair::Parens => ('(', ')'),
             BracketPair::Square => ('[', ']'),
         };
-        let roman_numerals = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
         let after_open = self.0.strip_prefix(open)?;
         let end_idx = after_open.find(close)?;
         let inner = after_open.get(..end_idx)?;
         let valid_number = !inner.is_empty() && inner.chars().all(|ch| ch.is_ascii_digit());
         let upper = inner.to_ascii_uppercase();
-        let valid_roman = roman_numerals.contains(&upper.as_str());
+        let valid_roman = ASCII_ROMAN_NUMERALS.contains(&upper.as_str())
+            || (inner.chars().count() == 1
+                && inner
+                    .chars()
+                    .all(|ch| classify_unicode_roman(AccountChar(ch)) == MarkerMatch::Matched));
         let valid_hangul = inner.chars().count() == 1
             && inner
                 .chars()
@@ -313,7 +316,7 @@ impl AccountName {
             let after = self.0.get(first.len_utf8()..)?;
             return Some(Self::new(after.trim_start_matches(['.', ')', '·'])));
         }
-        for roman in ["VIII", "III", "VII", "II", "IV", "VI", "IX", "I", "V", "X"] {
+        for roman in ASCII_ROMAN_NUMERALS {
             if let Some(rest) = self.0.strip_prefix(roman)
                 && let Some(after_sep) = rest.strip_prefix(['.', ')'])
             {
@@ -409,8 +412,19 @@ fn section_of(label: &UntrustedText) -> StatementSection {
     }
 }
 
+const ASCII_ROMAN_NUMERALS: [&str; 20] = [
+    "XVIII", "XIII", "XVII", "VIII", "XII", "XIV", "XVI", "XIX", "III", "VII", "XI", "XV", "XX",
+    "II", "IV", "VI", "IX", "I", "V", "X",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LossSignPolicy {
+    NegatePositive,
+    KeepSigned,
+}
+
 fn classify_unicode_roman(ch: AccountChar) -> MarkerMatch {
-    if ('\u{2160}'..='\u{2169}').contains(&ch.0) || ('\u{2170}'..='\u{2179}').contains(&ch.0) {
+    if ('\u{2160}'..='\u{216B}').contains(&ch.0) || ('\u{2170}'..='\u{217B}').contains(&ch.0) {
         MarkerMatch::Matched
     } else {
         MarkerMatch::Unmatched
@@ -428,10 +442,12 @@ fn classify_hangul_marker(ch: AccountChar) -> MarkerMatch {
     }
 }
 
-fn apply_sign(amount: Amount, pattern: &AccountPattern) -> Amount {
-    match pattern {
-        AccountPattern::Normal(_) => amount,
-        AccountPattern::Loss(_) => {
+fn apply_sign(amount: Amount, pattern: &AccountPattern, policy: LossSignPolicy) -> Amount {
+    match (pattern, policy) {
+        (AccountPattern::Normal(_), _) | (AccountPattern::Loss(_), LossSignPolicy::KeepSigned) => {
+            amount
+        }
+        (AccountPattern::Loss(_), LossSignPolicy::NegatePositive) => {
             if amount.as_decimal() > Decimal::ZERO {
                 let negated = Decimal::ZERO
                     .checked_sub(amount.as_decimal())
@@ -448,6 +464,7 @@ fn matching_amount(
     line: &ParsedLine<'_>,
     section: StatementSection,
     pattern: &AccountPattern,
+    policy: LossSignPolicy,
 ) -> Option<Amount> {
     if line.section != section {
         return None;
@@ -456,7 +473,20 @@ fn matching_amount(
     normalized
         .as_str()
         .eq_ignore_ascii_case(pattern.name().as_str())
-        .then(|| apply_sign(line.amount, pattern))
+        .then(|| apply_sign(line.amount, pattern, policy))
+}
+
+fn first_match_with_policy(
+    lines: &[ParsedLine<'_>],
+    section: StatementSection,
+    patterns: &[AccountPattern],
+    policy: LossSignPolicy,
+) -> Option<Amount> {
+    patterns.iter().find_map(|pattern| {
+        lines
+            .iter()
+            .find_map(|line| matching_amount(line, section, pattern, policy))
+    })
 }
 
 fn first_match(
@@ -464,22 +494,18 @@ fn first_match(
     section: StatementSection,
     patterns: &[AccountPattern],
 ) -> Option<Amount> {
-    patterns.iter().find_map(|pattern| {
-        lines
-            .iter()
-            .find_map(|line| matching_amount(line, section, pattern))
-    })
+    first_match_with_policy(lines, section, patterns, LossSignPolicy::NegatePositive)
 }
 
-fn sum_matches(
-    lines: &[ParsedLine<'_>],
-    section: StatementSection,
-    patterns: &[AccountPattern],
-) -> Amount {
-    patterns
-        .iter()
-        .filter_map(|pattern| first_match(lines, section, std::slice::from_ref(pattern)))
-        .fold(ZERO_AMT, saturating_sum)
+fn income_sign_policy(parsed: &[ParsedLine<'_>]) -> LossSignPolicy {
+    let has_negative = parsed.iter().any(|line| {
+        line.section == StatementSection::Income && line.amount.as_decimal() < Decimal::ZERO
+    });
+    if has_negative {
+        LossSignPolicy::KeepSigned
+    } else {
+        LossSignPolicy::NegatePositive
+    }
 }
 
 fn income_accounts(parsed: &[ParsedLine<'_>]) -> Option<(Amount, Amount, Amount)> {
@@ -526,11 +552,45 @@ fn income_accounts(parsed: &[ParsedLine<'_>]) -> Option<(Amount, Amount, Amount)
         AccountPattern::normal(AccountName::new("NetIncome")),
     ];
     let income = StatementSection::Income;
+    let sign_policy = income_sign_policy(parsed);
     Some((
-        first_match(parsed, income, &sales)?,
-        first_match(parsed, income, &operating)?,
-        first_match(parsed, income, &net)?,
+        first_match_with_policy(parsed, income, &sales, sign_policy)?,
+        first_match_with_policy(parsed, income, &operating, sign_policy)?,
+        first_match_with_policy(parsed, income, &net, sign_policy)?,
     ))
+}
+
+fn total_debt_from_balance(parsed: &[ParsedLine<'_>]) -> Amount {
+    let balance = StatementSection::BalanceSheet;
+    let short_term = [AccountPattern::normal(AccountName::new("단기차입금"))];
+    let current_long_term = [
+        AccountPattern::normal(AccountName::new("유동성장기차입금")),
+        AccountPattern::normal(AccountName::new("유동성장기부채")),
+    ];
+    let current_bonds = [
+        AccountPattern::normal(AccountName::new("단기사채")),
+        AccountPattern::normal(AccountName::new("유동성사채")),
+    ];
+    let long_term = [AccountPattern::normal(AccountName::new("장기차입금"))];
+    let bonds = [AccountPattern::normal(AccountName::new("사채"))];
+    let detail_buckets: [&[AccountPattern]; 5] = [
+        &short_term,
+        &current_long_term,
+        &current_bonds,
+        &long_term,
+        &bonds,
+    ];
+    let detail_sum = detail_buckets
+        .iter()
+        .filter_map(|bucket| first_match(parsed, balance, bucket))
+        .fold(ZERO_AMT, saturating_sum);
+    if !detail_sum.as_decimal().is_zero() {
+        return detail_sum;
+    }
+    let unified = ["총차입금", "장단기차입금", "차입금", "TotalDebt"]
+        .map(AccountName::new)
+        .map(AccountPattern::normal);
+    first_match(parsed, balance, &unified).unwrap_or(ZERO_AMT)
 }
 
 fn balance_accounts(
@@ -567,21 +627,6 @@ fn balance_accounts(
     let deposits = ["단기금융상품", "단기투자자산"]
         .map(AccountName::new)
         .map(AccountPattern::normal);
-    let total_debt = [AccountPattern::normal(AccountName::new("TotalDebt"))];
-    let borrowings = [
-        "단기차입금",
-        "유동성장기부채",
-        "유동성장기차입금",
-        "장기차입금",
-        "사채",
-        "단기사채",
-        "유동성사채",
-        "차입금",
-        "금융부채",
-        "장단기차입금",
-    ]
-    .map(AccountName::new)
-    .map(AccountPattern::normal);
     let balance = StatementSection::BalanceSheet;
     let assets = first_match(parsed, balance, &assets_patterns)?;
     let equity = first_match(parsed, balance, &equity_patterns)?;
@@ -593,8 +638,7 @@ fn balance_accounts(
         (None, CashRequirement::ZeroFallback) => ZERO_AMT,
     };
     let short_term = first_match(parsed, balance, &deposits).unwrap_or(ZERO_AMT);
-    let debt = first_match(parsed, balance, &total_debt)
-        .unwrap_or_else(|| sum_matches(parsed, balance, &borrowings));
+    let debt = total_debt_from_balance(parsed);
     Some((assets, equity, saturating_sum(cash, short_term), debt))
 }
 
@@ -1012,7 +1056,7 @@ mod normalization_tests {
             line("BS: Ⅱ. 지배기업 소유주지분 [주2]", 700),
             line("BS: (1) 현금 및 현금성자산 등", 110),
             line("BS: 1. 단기사채", 40),
-            line("BS: 2. 유동성사채", 60),
+            line("BS: 2. 유동성장기부채", 60),
             line("IS: Ⅰ. 수익(매출액) (주3)", 2_000),
             line("IS: Ⅳ. 영업이익(영업손실)", 250),
             line("CIS: Ⅴ. 연결당기순이익(손실)", 180),
@@ -1115,7 +1159,6 @@ mod normalization_tests {
             line("BS: StockholdersEquity", 220_000),
             line("BS: CashAndCashEquivalents", 95_000),
             line("BS: TotalDebt", 80_000),
-            line("BS: 단기차입금", 30_000),
             line("IS: Revenue", 410_000),
             line("IS: OperatingIncome", 130_000),
             line("IS: NetIncome", 105_000),
@@ -1128,5 +1171,106 @@ mod normalization_tests {
         assert_eq!(parsed.revenue, amt(410_000));
         assert_eq!(parsed.total_debt, amt(80_000));
         assert_eq!(parsed.capital_expenditure, amt(25_000));
+    }
+
+    #[test]
+    fn debt_buckets_prevent_double_counting_ignore_financial_liabilities_and_fallback_when_zero() {
+        let with_summary_and_details = vec![
+            line("BS: 자산총계", 900),
+            line("BS: 자본총계", 500),
+            line("BS: 현금및현금성자산", 100),
+            line("BS: 금융부채", 700),
+            line("BS: 총차입금", 150),
+            line("BS: 차입금", 150),
+            line("BS: 단기차입금", 10),
+            line("BS: 유동성장기차입금", 20),
+            line("BS: 유동성장기부채", 25),
+            line("BS: 단기사채", 30),
+            line("BS: 유동성사채", 35),
+            line("BS: 장기차입금", 40),
+            line("BS: 사채", 50),
+            line("IS: 매출액", 1_000),
+            line("IS: 영업이익", 120),
+            line("IS: 당기순이익", 90),
+            line("CF: 영업활동현금흐름", 150),
+        ];
+        let FinancialsExtraction::Complete(detailed) =
+            extract_annual_financials(&with_summary_and_details)
+        else {
+            panic!("세부 버킷 차입금 추출 기대");
+        };
+        assert_eq!(detailed.total_debt, amt(150));
+
+        let fallback_only = vec![
+            line("BS: 자산총계", 900),
+            line("BS: 자본총계", 500),
+            line("BS: 현금및현금성자산", 100),
+            line("BS: 금융부채", 700),
+            line("BS: 장단기차입금", 210),
+            line("BS: 차입금", 210),
+            line("IS: 매출액", 1_000),
+            line("IS: 영업이익", 120),
+            line("IS: 당기순이익", 90),
+            line("CF: 영업활동현금흐름", 150),
+        ];
+        let FinancialsExtraction::Complete(unified) = extract_annual_financials(&fallback_only)
+        else {
+            panic!("통합 차입금 폴백 추출 기대");
+        };
+        assert_eq!(unified.total_debt, amt(210));
+
+        let financial_liability_only = vec![
+            line("BS: 자산총계", 900),
+            line("BS: 자본총계", 500),
+            line("BS: 현금및현금성자산", 100),
+            line("BS: 금융부채", 700),
+            line("IS: 매출액", 1_000),
+            line("IS: 영업이익", 120),
+            line("IS: 당기순이익", 90),
+            line("CF: 영업활동현금흐름", 150),
+        ];
+        let FinancialsExtraction::Complete(no_debt) =
+            extract_annual_financials(&financial_liability_only)
+        else {
+            panic!("금융부채 제외 추출 기대");
+        };
+        assert_eq!(no_debt.total_debt, amt(0));
+    }
+
+    #[test]
+    fn normalizes_extended_roman_prefixes_xi_through_xx_and_unicode_xi_xii() {
+        let ascii_lines = vec![
+            line("BS: 자산총계", 900),
+            line("BS: 자본총계", 500),
+            line("BS: 현금및현금성자산", 100),
+            line("IS: XIII. 매출액", 1_000),
+            line("IS: (XIV) 영업이익", 120),
+            line("IS: XI. 당기순이익", 90),
+            line("CF: XX. 영업활동현금흐름", 150),
+        ];
+        let FinancialsExtraction::Complete(ascii) = extract_annual_financials(&ascii_lines) else {
+            panic!("ASCII 로마자 XI~XX 정규화 기대");
+        };
+        assert_eq!(ascii.revenue, amt(1_000));
+        assert_eq!(ascii.operating_income, amt(120));
+        assert_eq!(ascii.net_income, amt(90));
+        assert_eq!(ascii.operating_cash_flow, amt(150));
+
+        let unicode_lines = vec![
+            line("BS: 자산총계", 900),
+            line("BS: 자본총계", 500),
+            line("BS: 현금및현금성자산", 100),
+            line("IS: Ⅺ. 매출액", 1_100),
+            line("IS: Ⅻ. 영업이익", 130),
+            line("IS: (Ⅻ) 당기순이익", 95),
+            line("CF: 영업활동현금흐름", 160),
+        ];
+        let FinancialsExtraction::Complete(unicode) = extract_annual_financials(&unicode_lines)
+        else {
+            panic!("유니코드 로마자 Ⅺ~Ⅻ 정규화 기대");
+        };
+        assert_eq!(unicode.revenue, amt(1_100));
+        assert_eq!(unicode.operating_income, amt(130));
+        assert_eq!(unicode.net_income, amt(95));
     }
 }

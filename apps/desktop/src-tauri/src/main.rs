@@ -3377,10 +3377,17 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
         self
     }
 
+    async fn reset_sec_client_and_cache(&self) {
+        let mut guard = self.sec_client.lock().await;
+        *guard = None;
+        self.sec_cache.clear().await;
+    }
+
     async fn clear_corp_map(&self) {
         *self.corp_map.write().await = None;
         *self.enriched_map.write().await = None;
         self.prior_cache.clear().await;
+        self.reset_sec_client_and_cache().await;
     }
 
     fn with_endpoint<C: application::Clock + 'static>(
@@ -3454,15 +3461,19 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
 
     async fn sec_client(&self) -> Result<Option<sources::SecFundamentalsClient>, InformationError> {
         let Some(lookup) = self.switches.as_ref() else {
+            self.reset_sec_client_and_cache().await;
             return Ok(None);
         };
         if !lookup.is_enabled(domain::DataSource::SecEdgar).await? {
+            self.reset_sec_client_and_cache().await;
             return Ok(None);
         }
         let Some(contact) = lookup.sec_contact().await? else {
+            self.reset_sec_client_and_cache().await;
             return Ok(None);
         };
         let Some(header) = sources::sec_contact_header(&contact) else {
+            self.reset_sec_client_and_cache().await;
             return Ok(None);
         };
         let mut guard = self.sec_client.lock().await;
@@ -3471,6 +3482,8 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
         {
             return Ok(Some(client.clone()));
         }
+        *guard = None;
+        self.sec_cache.clear().await;
         let parts = self.sec_parts.as_ref().ok_or_else(unavailable_source)?;
         let http = sources::SourceHttpClient::new(
             parts.endpoint,

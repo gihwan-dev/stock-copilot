@@ -3,15 +3,15 @@ use application::{
     MacroFactorReading, read_annual_fundamentals, read_macro_factors,
 };
 use domain::{
-    AllowedDisplayToken, Amount, CalendarDate, CandlePeriod, CautionReason, DisplayPrecision,
-    ExcludedSecurityType, HardFilterCode, HoldingMacroExposure, KnownMarket, MacroStance,
-    MarketWarningState, MasterTradingState, MemberCount, Money, NewsNoiseVerdict, PriceAdjustment,
-    QuantPositionRole, QuantScore, QuantScoredRow, QuantSectorBucket, QuantStockInput,
-    QuantStockSources, RecommendationGrade, ReviewTier, SectorTurnoverVerdict, SimHashSignature,
-    StandardIndustryGroup, Symbol, TimeInterval, TimeSpan, Timestamp, assemble_quant_stock_input,
-    classify_news_headline_noise, classify_sector_turnover, compute_simhash64, display_amount,
-    equal_portfolio_weight, evaluate_portfolio_macro_fit, is_near_duplicate_simhash,
-    score_market_universe, summarize_daily_prices,
+    AllowedDisplayToken, Amount, CalendarDate, CandlePeriod, CautionReason, Currency,
+    DisplayPrecision, ExcludedSecurityType, HardFilterCode, HoldingMacroExposure, KnownMarket,
+    MacroStance, MarketWarningState, MasterTradingState, MemberCount, Money, NewsNoiseVerdict,
+    PriceAdjustment, QuantPositionRole, QuantScore, QuantScoredRow, QuantSectorBucket,
+    QuantStockInput, QuantStockSources, RecommendationGrade, ReplacementHint, ReviewTier,
+    SectorTurnoverVerdict, SimHashSignature, StandardIndustryGroup, Symbol, TimeInterval, TimeSpan,
+    Timestamp, assemble_quant_stock_input, classify_news_headline_noise, classify_sector_turnover,
+    compute_simhash64, display_amount, equal_portfolio_weight, evaluate_portfolio_macro_fit,
+    is_near_duplicate_simhash, score_market_universe, summarize_daily_prices,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -316,18 +316,10 @@ fn vs_weakest_text(total: QuantScore, weakest_held: Option<QuantScore>) -> Optio
     }
 }
 
-fn swap_hint_for(row: &QuantScoredRow, weakest_held: Option<QuantScore>) -> UiSwapHint {
-    let (QuantPositionRole::Candidate, ReviewTier::PriorityReview, Some(weak)) =
-        (row.role, row.tier, weakest_held)
-    else {
-        return UiSwapHint::None;
-    };
-    let diff = row.total_score.as_decimal().checked_sub(weak.as_decimal());
-    let threshold = domain::AmountInput::new("15");
-    let min_gap = Amount::parse(&threshold).ok().map(|val| val.as_decimal());
-    match (diff, min_gap) {
-        (Some(gap), Some(required)) if gap >= required => UiSwapHint::ConsiderSwap,
-        _ => UiSwapHint::None,
+const fn ui_swap_hint(replacement: ReplacementHint) -> UiSwapHint {
+    match replacement {
+        ReplacementHint::ConsiderSwapOverWeakestHolding => UiSwapHint::ConsiderSwap,
+        ReplacementHint::None => UiSwapHint::None,
     }
 }
 
@@ -336,6 +328,10 @@ fn scores_of(
     fiscal_year: &str,
     weakest_held: Option<QuantScore>,
 ) -> UiQuantScores {
+    let vs_weakest_holding = match row.role {
+        QuantPositionRole::Candidate => vs_weakest_text(row.total_score, weakest_held),
+        QuantPositionRole::Held => None,
+    };
     UiQuantScores {
         total_score: score_text(row.total_score),
         percentile_rank: score_text(row.percentile_rank),
@@ -349,8 +345,8 @@ fn scores_of(
             ReviewTier::CautionNeeded => UiReviewTier::CautionNeeded,
         },
         grade: ui_grade(row.grade),
-        vs_weakest_holding: vs_weakest_text(row.total_score, weakest_held),
-        swap_hint: swap_hint_for(row, weakest_held),
+        vs_weakest_holding,
+        swap_hint: ui_swap_hint(row.replacement),
         caution: row.cautions.first().copied().map(caution_code),
         fiscal_year: fiscal_year.to_owned(),
     }
@@ -574,6 +570,13 @@ fn unwrap_annual_reading_for_market(
     }
 }
 
+const fn expected_currency_for_market(market: KnownMarket) -> Currency {
+    match market {
+        KnownMarket::Kr => Currency::Krw,
+        KnownMarket::Us => Currency::Usd,
+    }
+}
+
 pub(super) async fn gather_target_parts<F: application::Fundamentals, B: BrokerRead>(
     fundamentals: &F,
     broker_read: &B,
@@ -584,6 +587,9 @@ pub(super) async fn gather_target_parts<F: application::Fundamentals, B: BrokerR
     let symbol = &entry.master.row().symbol;
     let reading = read_annual_fundamentals(fundamentals, symbol, now).await;
     let annual = unwrap_annual_reading_for_market(reading, entry.market)?;
+    if annual.currency != expected_currency_for_market(entry.market) {
+        return Err(UiComparisonData::NoFinancials);
+    }
     let bars = fetch_daily_candles(broker_read, entry, now).await?;
     let prices = summarize_daily_prices(&bars).ok_or(UiComparisonData::ShortHistory)?;
     let input = assemble_quant_stock_input(&QuantStockSources {

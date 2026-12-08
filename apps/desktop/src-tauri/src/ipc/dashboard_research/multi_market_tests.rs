@@ -4,14 +4,18 @@ use super::{
     UiCandidateMarket, UiComparisonData, UiQuantRole, UiRecommendationGrade, deterministic,
 };
 use crate::holdings_link::InstrumentDirectory;
-use application::FundamentalsReading;
+use crate::unavailable::Unavailable;
+use application::{
+    DataAvailability, FinancialFact, FinancialLine, FinancialSource, FinancialStatement,
+    FinancialUnit, Fundamentals, FundamentalsReading, InformationError, MetricValue,
+};
 use domain::{
-    Amount, AmountInput, CommonShare, ConsecutiveOperatingLoss, Currency, DisplayInstrumentName,
-    InstrumentId, KnownMarket, KoreanMasterDetail, LiquidationTrading, ListingStatus,
-    MarketWarningState, MasterCode, MasterInstrument, MasterInstrumentRow, MasterSecurityType,
-    Nanosecond, NxtTrading, OffsetSeconds, QuantPositionRole, QuantSectorBucket, QuantStockInput,
-    SecurityEligibility, SettledBarCount, Symbol, Timestamp, TradingSuspension, TrendHealth,
-    UnixSeconds,
+    Amount, AmountInput, CalendarDate, CommonShare, ConsecutiveOperatingLoss, Currency,
+    DisplayInstrumentName, InstrumentId, KnownMarket, KoreanMasterDetail, LiquidationTrading,
+    ListingStatus, MarketWarningState, MasterCode, MasterInstrument, MasterInstrumentRow,
+    MasterSecurityType, Nanosecond, NxtTrading, OffsetSeconds, QuantPositionRole,
+    QuantSectorBucket, QuantStockInput, SecurityEligibility, SettledBarCount, Symbol, Timestamp,
+    TradingSuspension, TrendHealth, UnixSeconds, UntrustedText,
 };
 
 fn at(seconds: i64) -> Timestamp {
@@ -230,6 +234,19 @@ fn comparison_rows_score_markets_separately_serialize_market_and_compute_vs_weak
     ];
     let rows = deterministic::comparison_rows(&directory, &inputs, Vec::new());
     assert_eq!(rows.len(), 4_usize);
+    let samsung = rows
+        .iter()
+        .find(|row| row.symbol == "005930")
+        .expect("005930 row");
+    assert_eq!(samsung.role, UiQuantRole::Held);
+    assert_eq!(
+        samsung
+            .scores
+            .as_ref()
+            .expect("005930 scores")
+            .vs_weakest_holding,
+        None
+    );
     let nvda = rows
         .iter()
         .find(|row| row.symbol == "NVDA")
@@ -247,4 +264,90 @@ fn comparison_rows_score_markets_separately_serialize_market_and_compute_vs_weak
     );
     assert_eq!(UiCandidateMarket::infer("NVDA"), UiCandidateMarket::Us);
     assert_eq!(UiCandidateMarket::infer("005930"), UiCandidateMarket::Kr);
+}
+
+struct FixedCurrencyFundamentals(Currency);
+
+impl Fundamentals for FixedCurrencyFundamentals {
+    fn statements(
+        &self,
+        symbol: &Symbol,
+        period_end: CalendarDate,
+    ) -> impl Future<Output = Result<DataAvailability<Vec<FinancialStatement>>, InformationError>> + Send
+    {
+        let lines = [
+            ("BS: 자산총계", "900"),
+            ("BS: 자본총계", "500"),
+            ("BS: 현금및현금성자산", "100"),
+            ("IS: 매출액", "1000"),
+            ("IS: 영업이익", "120"),
+            ("IS: 당기순이익", "90"),
+            ("CF: 영업활동현금흐름", "150"),
+        ]
+        .into_iter()
+        .map(|(label, value)| {
+            FinancialLine::new(
+                UntrustedText::try_new(label).expect("계정"),
+                FinancialFact::new(
+                    MetricValue::new(amt(value)),
+                    FinancialUnit::Currency(self.0),
+                    period_end,
+                    FinancialSource::Dart,
+                ),
+            )
+        })
+        .collect();
+        std::future::ready(Ok(DataAvailability::Available(vec![
+            FinancialStatement::new(symbol.clone(), period_end, lines),
+        ])))
+    }
+
+    fn share_count(
+        &self,
+        _symbol: &Symbol,
+        period_end: CalendarDate,
+    ) -> impl Future<Output = Result<DataAvailability<FinancialFact>, InformationError>> + Send
+    {
+        std::future::ready(Ok(DataAvailability::Available(FinancialFact::new(
+            MetricValue::new(amt("1000")),
+            FinancialUnit::Count,
+            period_end,
+            FinancialSource::Dart,
+        ))))
+    }
+}
+
+#[test]
+fn gather_target_parts_rejects_currency_mismatched_with_market() {
+    let directory = InstrumentDirectory::default();
+    directory.replace(&[
+        kr_master("005930", "삼성전자", "STOCK"),
+        us_master("NVDA", "NVIDIA", "STOCK"),
+    ]);
+    let kr_entry = directory
+        .entry(&Symbol::try_new("005930").expect("KR"))
+        .expect("KR entry");
+    let us_entry = directory
+        .entry(&Symbol::try_new("NVDA").expect("US"))
+        .expect("US entry");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("런타임");
+    let broker = Unavailable;
+    let kr_with_usd = rt.block_on(deterministic::gather_target_parts(
+        &FixedCurrencyFundamentals(Currency::Usd),
+        &broker,
+        &kr_entry,
+        QuantPositionRole::Candidate,
+        at(1_796_000_000),
+    ));
+    assert_eq!(kr_with_usd.err(), Some(UiComparisonData::NoFinancials));
+    let us_with_krw = rt.block_on(deterministic::gather_target_parts(
+        &FixedCurrencyFundamentals(Currency::Krw),
+        &broker,
+        &us_entry,
+        QuantPositionRole::Candidate,
+        at(1_796_000_000),
+    ));
+    assert_eq!(us_with_krw.err(), Some(UiComparisonData::NoFinancials));
 }

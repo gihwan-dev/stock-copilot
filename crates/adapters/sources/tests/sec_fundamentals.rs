@@ -272,4 +272,179 @@ mod tests {
         });
         assert_eq!(server.finish().expect("finish").len(), 0_usize);
     }
+
+    const FIFTY_TWO_WEEK_FACTS_JSON: &str = r#"{
+        "cik": 999999,
+        "facts": {
+            "dei": {
+                "EntityCommonStockSharesOutstanding": {
+                    "units": {
+                        "shares": [
+                            {"end": "2025-02-18", "val": 100000000, "fy": 2024, "fp": "FY", "form": "10-K", "filed": "2025-02-24", "accn": "0000999999-25-000010"},
+                            {"end": "2026-02-17", "val": 98000000, "fy": 2025, "fp": "FY", "form": "10-K", "filed": "2026-02-23", "accn": "0000999999-26-000010"}
+                        ]
+                    }
+                }
+            },
+            "us-gaap": {
+                "Revenues": {
+                    "units": {
+                        "USD": [
+                            {"start": "2023-12-31", "end": "2025-01-04", "val": 500000000, "fy": 2024, "fp": "FY", "form": "10-K", "filed": "2025-02-24", "accn": "0000999999-25-000010"},
+                            {"start": "2025-01-05", "end": "2025-12-27", "val": 550000000, "fy": 2025, "fp": "FY", "form": "10-K", "filed": "2026-02-23", "accn": "0000999999-26-000010"}
+                        ]
+                    }
+                },
+                "OperatingIncomeLoss": {
+                    "units": {
+                        "USD": [
+                            {"start": "2023-12-31", "end": "2025-01-04", "val": 70000000, "fy": 2024, "fp": "FY", "form": "10-K", "filed": "2025-02-24"},
+                            {"start": "2025-01-05", "end": "2025-12-27", "val": 82000000, "fy": 2025, "fp": "FY", "form": "10-K", "filed": "2026-02-23"}
+                        ]
+                    }
+                },
+                "NetIncomeLoss": {
+                    "units": {
+                        "USD": [
+                            {"start": "2023-12-31", "end": "2025-01-04", "val": 55000000, "fy": 2024, "fp": "FY", "form": "10-K", "filed": "2025-02-24"},
+                            {"start": "2025-01-05", "end": "2025-12-27", "val": 64000000, "fy": 2025, "fp": "FY", "form": "10-K", "filed": "2026-02-23"}
+                        ]
+                    }
+                },
+                "Assets": {
+                    "units": {
+                        "USD": [
+                            {"end": "2025-01-04", "val": 400000000, "fy": 2024, "fp": "FY", "form": "10-K", "filed": "2025-02-24"},
+                            {"end": "2025-09-27", "val": 999999999, "fy": 2025, "fp": "Q3", "form": "10-K", "filed": "2026-02-23"},
+                            {"end": "2025-12-27", "val": 450000000, "fy": 2025, "fp": "FY", "form": "10-K", "filed": "2026-02-23"}
+                        ]
+                    }
+                },
+                "StockholdersEquity": {
+                    "units": {
+                        "USD": [
+                            {"end": "2025-01-04", "val": 240000000, "fy": 2024, "fp": "FY", "form": "10-K", "filed": "2025-02-24"},
+                            {"end": "2025-06-28", "val": 888888888, "fy": 2025, "fp": "Q2", "form": "10-K", "filed": "2026-02-23"},
+                            {"end": "2025-12-27", "val": 270000000, "fy": 2025, "fp": "FY", "form": "10-K", "filed": "2026-02-23"}
+                        ]
+                    }
+                },
+                "CashAndCashEquivalentsAtCarryingValue": {
+                    "units": {
+                        "USD": [
+                            {"end": "2025-01-04", "val": 40000000, "fy": 2024, "fp": "FY", "form": "10-K", "filed": "2025-02-24"},
+                            {"end": "2025-12-27", "val": 52000000, "fy": 2025, "fp": "FY", "form": "10-K", "filed": "2026-02-23"}
+                        ]
+                    }
+                },
+                "NetCashProvidedByUsedInOperatingActivities": {
+                    "units": {
+                        "USD": [
+                            {"start": "2023-12-31", "end": "2025-01-04", "val": 80000000, "fy": 2024, "fp": "FY", "form": "10-K", "filed": "2025-02-24"},
+                            {"start": "2025-01-05", "end": "2025-12-27", "val": 91000000, "fy": 2025, "fp": "FY", "form": "10-K", "filed": "2026-02-23"}
+                        ]
+                    }
+                }
+            }
+        }
+    }"#;
+
+    const TWENTY_F_FACTS_JSON: &str = r#"{
+        "cik": 1046179,
+        "facts": {
+            "dei": {
+                "EntityCommonStockSharesOutstanding": {
+                    "units": {
+                        "shares": [
+                            {"end": "2025-04-28", "val": 5186000000, "fy": 2024, "fp": "FY", "form": "20-F", "filed": "2025-04-30", "accn": "0001193125-25-099999"},
+                            {"end": "2026-05-12", "val": 5180000000, "fy": 2025, "fp": "FY", "form": "20-F", "filed": "2026-05-14", "accn": "0001193125-26-099999"}
+                        ]
+                    }
+                }
+            },
+            "ifrs-full": {
+                "Revenue": {
+                    "units": {
+                        "USD": [
+                            {"start": "2024-01-01", "end": "2024-12-31", "val": 90000000000, "fy": 2024, "fp": "FY", "form": "20-F", "filed": "2025-04-30", "accn": "0001193125-25-099999"},
+                            {"start": "2025-01-01", "end": "2025-12-31", "val": 108000000000, "fy": 2025, "fp": "FY", "form": "20-F", "filed": "2026-05-14", "accn": "0001193125-26-099999"}
+                        ]
+                    }
+                },
+                "ProfitLossFromOperatingActivities": {
+                    "units": {
+                        "USD": [
+                            {"start": "2024-01-01", "end": "2024-12-31", "val": 41000000000, "fy": 2024, "fp": "FY", "form": "20-F", "filed": "2025-04-30"},
+                            {"start": "2025-01-01", "end": "2025-12-31", "val": 49000000000, "fy": 2025, "fp": "FY", "form": "20-F", "filed": "2026-05-14"}
+                        ]
+                    }
+                },
+                "ProfitLossAttributableToOwnersOfParent": {
+                    "units": {
+                        "USD": [
+                            {"start": "2024-01-01", "end": "2024-12-31", "val": 36000000000, "fy": 2024, "fp": "FY", "form": "20-F", "filed": "2025-04-30"},
+                            {"start": "2025-01-01", "end": "2025-12-31", "val": 43000000000, "fy": 2025, "fp": "FY", "form": "20-F", "filed": "2026-05-14"}
+                        ]
+                    }
+                },
+                "Assets": {
+                    "units": {
+                        "USD": [
+                            {"end": "2024-12-31", "val": 195000000000, "fy": 2024, "fp": "FY", "form": "20-F", "filed": "2025-04-30"},
+                            {"end": "2025-12-31", "val": 220000000000, "fy": 2025, "fp": "FY", "form": "20-F", "filed": "2026-05-14"}
+                        ]
+                    }
+                },
+                "EquityAttributableToOwnersOfParent": {
+                    "units": {
+                        "USD": [
+                            {"end": "2024-12-31", "val": 125000000000, "fy": 2024, "fp": "FY", "form": "20-F", "filed": "2025-04-30"},
+                            {"end": "2025-12-31", "val": 145000000000, "fy": 2025, "fp": "FY", "form": "20-F", "filed": "2026-05-14"}
+                        ]
+                    }
+                },
+                "CashAndCashEquivalents": {
+                    "units": {
+                        "USD": [
+                            {"end": "2024-12-31", "val": 64000000000, "fy": 2024, "fp": "FY", "form": "20-F", "filed": "2025-04-30"},
+                            {"end": "2025-12-31", "val": 72000000000, "fy": 2025, "fp": "FY", "form": "20-F", "filed": "2026-05-14"}
+                        ]
+                    }
+                },
+                "CashFlowsFromUsedInOperatingActivities": {
+                    "units": {
+                        "USD": [
+                            {"start": "2024-01-01", "end": "2024-12-31", "val": 56000000000, "fy": 2024, "fp": "FY", "form": "20-F", "filed": "2025-04-30"},
+                            {"start": "2025-01-01", "end": "2025-12-31", "val": 65000000000, "fy": 2025, "fp": "FY", "form": "20-F", "filed": "2026-05-14"}
+                        ]
+                    }
+                }
+            }
+        }
+    }"#;
+
+    #[test]
+    fn fifty_two_week_january_end_does_not_collide_with_december_end_and_rejects_interim_instants()
+    {
+        let parsed = parse_sec_company_facts(FIFTY_TWO_WEEK_FACTS_JSON.as_bytes()).expect("parse");
+        let fy24 = parsed.get(&2024_i32).expect("FY2024");
+        let fy25 = parsed.get(&2025_i32).expect("FY2025");
+        assert_eq!(fy24.revenue, amount("500000000"));
+        assert_eq!(fy24.total_assets, amount("400000000"));
+        assert_eq!(fy24.equity, amount("240000000"));
+        assert_eq!(fy24.shares_outstanding, Some(amount("100000000")));
+        assert_eq!(fy25.revenue, amount("550000000"));
+        assert_eq!(fy25.total_assets, amount("450000000"));
+        assert_eq!(fy25.equity, amount("270000000"));
+        assert_eq!(fy25.shares_outstanding, Some(amount("98000000")));
+    }
+
+    #[test]
+    fn twenty_f_filing_matches_april_and_may_cover_page_share_counts() {
+        let parsed = parse_sec_company_facts(TWENTY_F_FACTS_JSON.as_bytes()).expect("parse");
+        let fy24 = parsed.get(&2024_i32).expect("FY2024 20-F");
+        let fy25 = parsed.get(&2025_i32).expect("FY2025 20-F");
+        assert_eq!(fy24.shares_outstanding, Some(amount("5186000000")));
+        assert_eq!(fy25.shares_outstanding, Some(amount("5180000000")));
+    }
 }

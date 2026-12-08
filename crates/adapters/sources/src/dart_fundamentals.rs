@@ -108,10 +108,16 @@ struct WireDartFinancialRow {
     currency: String,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum DartAmountColumn {
     Current,
     Prior,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IncomeSignStyle {
+    Signed,
+    Unsigned,
 }
 
 impl DartAmountColumn {
@@ -148,12 +154,64 @@ fn parse_dart_currency(raw: &str) -> Option<Currency> {
     }
 }
 
-fn format_line_label(sj_div: &str, account_nm: &str) -> Result<UntrustedText, InformationError> {
+fn is_income_section(section: &str) -> bool {
+    section == "IS" || section == "CIS"
+}
+
+fn income_sign_style(rows: &[WireDartFinancialRow]) -> IncomeSignStyle {
+    let has_negative = rows.iter().any(|row| {
+        let section = collapse_whitespace(&row.sj_div);
+        if !is_income_section(&section) {
+            return false;
+        }
+        let current_neg = parse_dart_amount(&row.thstrm_amount)
+            .ok()
+            .flatten()
+            .is_some_and(|amount| amount.as_decimal().is_sign_negative());
+        let prior_neg = parse_dart_amount(&row.frmtrm_amount)
+            .ok()
+            .flatten()
+            .is_some_and(|amount| amount.as_decimal().is_sign_negative());
+        current_neg || prior_neg
+    });
+    if has_negative {
+        IncomeSignStyle::Signed
+    } else {
+        IncomeSignStyle::Unsigned
+    }
+}
+
+fn format_line_label(
+    sj_div: &str,
+    account_nm: &str,
+    amount: Amount,
+    column: DartAmountColumn,
+    sign_style: IncomeSignStyle,
+) -> Result<UntrustedText, InformationError> {
     let section = collapse_whitespace(sj_div);
-    let account = collapse_whitespace(account_nm);
-    if account.is_empty() {
+    let raw_account = collapse_whitespace(account_nm);
+    if raw_account.is_empty() {
         return Err(schema_error());
     }
+    let positive = amount.as_decimal().is_sign_positive() && !amount.as_decimal().is_zero();
+    let preserve_income_sign = is_income_section(&section)
+        && (column == DartAmountColumn::Prior || sign_style == IncomeSignStyle::Signed);
+    let account = if positive
+        && preserve_income_sign
+        && raw_account.contains("손실")
+        && !raw_account.contains("이익")
+        && !raw_account.contains("손익")
+    {
+        raw_account.replace("손실", "이익(손실)")
+    } else if positive
+        && section == "CF"
+        && column == DartAmountColumn::Prior
+        && raw_account.contains("순현금유출")
+    {
+        raw_account.replace("순현금유출", "순현금흐름")
+    } else {
+        raw_account
+    };
     let text = if section.is_empty() {
         account
     } else {
@@ -168,6 +226,7 @@ fn build_dart_statements(
     rows: &[WireDartFinancialRow],
     column: DartAmountColumn,
 ) -> Result<Vec<FinancialStatement>, InformationError> {
+    let sign_style = income_sign_style(rows);
     let mut section_order: Vec<String> = Vec::new();
     let mut grouped: BTreeMap<String, Vec<FinancialLine>> = BTreeMap::new();
     for row in rows {
@@ -177,7 +236,7 @@ fn build_dart_statements(
         let Some(currency) = parse_dart_currency(&row.currency) else {
             continue;
         };
-        let label = format_line_label(&row.sj_div, &row.account_nm)?;
+        let label = format_line_label(&row.sj_div, &row.account_nm, amount, column, sign_style)?;
         let fact = FinancialFact::new(
             MetricValue::new(amount),
             FinancialUnit::Currency(currency),
@@ -674,5 +733,109 @@ mod prior_cache_tests {
             cache.clear().await;
             assert!(cache.recall(&last_key).await.is_none());
         });
+    }
+}
+
+#[cfg(test)]
+mod prior_sign_tests {
+    use application::{DataAvailability, FinancialStatement, FinancialUnit};
+    use domain::{
+        Amount, AmountInput, CalendarDate, CalendarYear, Currency, DayNumber, FinancialsExtraction,
+        MonthNumber, Symbol, UntrustedText, extract_annual_financials_or_zero_cash,
+    };
+
+    use super::{DartReportCode, parse_dart_financial_response};
+
+    fn amt(raw: &str) -> Amount {
+        Amount::parse(&AmountInput::new(raw)).expect("금액")
+    }
+
+    fn date(year: i32) -> CalendarDate {
+        CalendarDate::from_parts(
+            CalendarYear::new(year),
+            MonthNumber::new(12),
+            DayNumber::new(31),
+        )
+        .expect("날짜")
+    }
+
+    fn extract_krw(statements: &[FinancialStatement]) -> domain::AnnualFinancials {
+        let lines: Vec<(UntrustedText, Amount)> = statements
+            .iter()
+            .flat_map(FinancialStatement::lines)
+            .filter(|line| line.fact().unit() == FinancialUnit::Currency(Currency::Krw))
+            .map(|line| (line.label().clone(), *line.fact().value().amount()))
+            .collect();
+        let FinancialsExtraction::Complete(found) = extract_annual_financials_or_zero_cash(&lines)
+        else {
+            panic!("연간 재무 추출 기대");
+        };
+        found
+    }
+
+    #[test]
+    fn prior_profit_is_not_negated_when_current_year_row_is_named_loss() {
+        let body = r#"{
+            "status": "000",
+            "list": [
+                {"sj_div": "BS", "account_nm": "자산총계", "thstrm_amount": "900", "frmtrm_amount": "850", "currency": "KRW"},
+                {"sj_div": "BS", "account_nm": "자본총계", "thstrm_amount": "500", "frmtrm_amount": "480", "currency": "KRW"},
+                {"sj_div": "BS", "account_nm": "현금및현금성자산", "thstrm_amount": "100", "frmtrm_amount": "90", "currency": "KRW"},
+                {"sj_div": "IS", "account_nm": "매출액", "thstrm_amount": "1000", "frmtrm_amount": "950", "currency": "KRW"},
+                {"sj_div": "IS", "account_nm": "영업손실", "thstrm_amount": "-100", "frmtrm_amount": "50", "currency": "KRW"},
+                {"sj_div": "IS", "account_nm": "당기순손실", "thstrm_amount": "-80", "frmtrm_amount": "40", "currency": "KRW"},
+                {"sj_div": "CF", "account_nm": "영업활동현금흐름", "thstrm_amount": "-20", "frmtrm_amount": "60", "currency": "KRW"}
+            ]
+        }"#;
+        let symbol = Symbol::try_new("005930").expect("종목");
+        let parsed = parse_dart_financial_response(
+            &symbol,
+            date(2025_i32),
+            Some(DartReportCode::Annual),
+            body.as_bytes(),
+        )
+        .expect("파싱");
+        let DataAvailability::Available(current_stmts) = parsed.current else {
+            panic!("당기 재무 기대");
+        };
+        let prior = parsed.prior.expect("전기 재무 기대");
+        let current_fin = extract_krw(&current_stmts);
+        let prior_fin = extract_krw(&prior.statements);
+
+        assert_eq!(current_fin.operating_income, amt("-100"));
+        assert_eq!(current_fin.net_income, amt("-80"));
+        assert_eq!(prior_fin.operating_income, amt("50"));
+        assert_eq!(prior_fin.net_income, amt("40"));
+    }
+
+    #[test]
+    fn signed_income_section_keeps_positive_profit_even_on_loss_label_and_unsigned_prior_is_preserved()
+     {
+        let signed_mixed = r#"{
+            "status": "000",
+            "list": [
+                {"sj_div": "BS", "account_nm": "자산총계", "thstrm_amount": "900", "frmtrm_amount": "850", "currency": "KRW"},
+                {"sj_div": "BS", "account_nm": "자본총계", "thstrm_amount": "500", "frmtrm_amount": "480", "currency": "KRW"},
+                {"sj_div": "BS", "account_nm": "현금및현금성자산", "thstrm_amount": "100", "frmtrm_amount": "90", "currency": "KRW"},
+                {"sj_div": "IS", "account_nm": "매출액", "thstrm_amount": "1000", "frmtrm_amount": "950", "currency": "KRW"},
+                {"sj_div": "IS", "account_nm": "영업손실", "thstrm_amount": "-100", "frmtrm_amount": "50", "currency": "KRW"},
+                {"sj_div": "IS", "account_nm": "당기순손실", "thstrm_amount": "25", "frmtrm_amount": "40", "currency": "KRW"},
+                {"sj_div": "CF", "account_nm": "영업활동현금흐름", "thstrm_amount": "30", "frmtrm_amount": "60", "currency": "KRW"}
+            ]
+        }"#;
+        let symbol = Symbol::try_new("005930").expect("종목");
+        let parsed = parse_dart_financial_response(
+            &symbol,
+            date(2025_i32),
+            Some(DartReportCode::Annual),
+            signed_mixed.as_bytes(),
+        )
+        .expect("파싱");
+        let DataAvailability::Available(current_stmts) = parsed.current else {
+            panic!("당기 재무 기대");
+        };
+        let current_fin = extract_krw(&current_stmts);
+        assert_eq!(current_fin.operating_income, amt("-100"));
+        assert_eq!(current_fin.net_income, amt("25"));
     }
 }

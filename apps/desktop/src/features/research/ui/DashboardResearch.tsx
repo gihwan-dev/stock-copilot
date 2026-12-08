@@ -17,10 +17,8 @@ import {
 } from "../../../shared/ipc";
 import type { EntityId, ExternalUrl } from "../../../shared/lib";
 import { focusResearchSection } from "../../../shared/platform";
-import {
-  ComparisonTable,
-  ResearchInstrumentAction,
-} from "./DeterministicPanels";
+import { ComparisonPanel, type MarketFilter } from "./ComparisonGridPanel";
+import { ResearchInstrumentAction } from "./DeterministicPanels";
 import { LayerCards } from "./LayerCards";
 import { ReportBody } from "./ReportBody";
 import {
@@ -87,6 +85,7 @@ type ReportProps = {
 const Report = ({ report, topic, open }: ReportProps): ReactElement => {
   const link = useMutation({ mutationFn: openExternal });
   const [sourceList, setSourceList] = useState<ListState>("closed");
+  const [selectedMarket, setSelectedMarket] = useState<MarketFilter>("all");
   const reveal = useCallback(
     (number: EntityId): void => {
       focusResearchSection(topic, number, () => {
@@ -107,7 +106,12 @@ const Report = ({ report, topic, open }: ReportProps): ReactElement => {
       ))}
       {layers.length === 0 ? [] : <LayerCards cards={layers} />}
       {topic === "candidates" && rows.length > 0 ? (
-        <ComparisonTable rows={rows} open={open} />
+        <ComparisonPanel
+          rows={rows}
+          selectedMarket={selectedMarket}
+          onSelectMarket={setSelectedMarket}
+          open={open}
+        />
       ) : (
         []
       )}

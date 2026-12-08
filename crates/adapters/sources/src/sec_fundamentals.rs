@@ -54,13 +54,13 @@ struct RawFactItem {
     end: Option<String>,
     val: serde_json::Number,
     #[serde(default)]
-    fy: Option<i32>,
-    #[serde(default)]
     fp: Option<String>,
     #[serde(default)]
     form: Option<String>,
     #[serde(default)]
     filed: Option<String>,
+    #[serde(default)]
+    accn: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,18 +79,35 @@ pub struct SecAnnualRecord {
     pub shares_outstanding: Option<Amount>,
 }
 
-#[derive(Clone, Copy)]
-enum FactPeriodKind {
-    Duration,
-    Instant,
-    ShareCount,
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FiscalPeriodTag {
+    Other,
+    FullYear,
 }
 
-#[derive(Clone, Copy)]
-struct DatedValue {
+#[derive(Clone)]
+struct DurationValue {
     end: CalendarDate,
     filed: CalendarDate,
     amount: Amount,
+    accn: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+struct InstantFact {
+    end: CalendarDate,
+    filed: CalendarDate,
+    amount: Amount,
+    period: FiscalPeriodTag,
+}
+
+#[derive(Clone)]
+struct ShareFact {
+    start: Option<CalendarDate>,
+    end: CalendarDate,
+    filed: CalendarDate,
+    amount: Amount,
+    accn: Option<String>,
 }
 
 fn parse_iso_date(raw: &str) -> Option<CalendarDate> {
@@ -213,51 +230,45 @@ fn epoch_fallback_date() -> Option<CalendarDate> {
     .ok()
 }
 
-fn resolve_fact_year(
-    item: &RawFactItem,
-    taxonomy: &str,
-    end: CalendarDate,
-    amount: Amount,
-    kind: FactPeriodKind,
-) -> Option<i32> {
-    match kind {
-        FactPeriodKind::Duration => {
-            let valid = match item.start.as_deref().and_then(parse_iso_date) {
-                Some(start) => {
-                    days_between(start, end).is_some_and(|days| (330_i64..=385_i64).contains(&days))
-                }
-                None => item.fp.as_deref() == Some("FY"),
-            };
-            valid.then_some(*end.year().as_i32())
-        }
-        FactPeriodKind::Instant => Some(*end.year().as_i32()),
-        FactPeriodKind::ShareCount => {
-            if amount.as_decimal().is_sign_negative() || amount.as_decimal().is_zero() {
-                return None;
-            }
-            let end_year = *end.year().as_i32();
-            if taxonomy == "dei"
-                && item.fp.as_deref() == Some("FY")
-                && let Some(fiscal_year) = item.fy
-                && fiscal_year == end_year.saturating_sub(1)
-                && *end.month().as_u8() <= 3_u8
-            {
-                Some(fiscal_year)
-            } else {
-                Some(end_year)
-            }
-        }
+fn fiscal_year_for_annual_end(end: CalendarDate) -> i32 {
+    let year = *end.year().as_i32();
+    if *end.month().as_u8() == 1_u8 && *end.day().as_u8() <= 15_u8 {
+        year.saturating_sub(1)
+    } else {
+        year
     }
 }
 
-fn extract_tag_by_year(
+fn fiscal_period_tag(fp: Option<&str>) -> FiscalPeriodTag {
+    if fp == Some("FY") {
+        FiscalPeriodTag::FullYear
+    } else {
+        FiscalPeriodTag::Other
+    }
+}
+
+fn normalized_accn(accn: Option<&str>) -> Option<String> {
+    accn.map(str::trim)
+        .filter(|raw| !raw.is_empty())
+        .map(str::to_owned)
+}
+
+fn is_annual_duration(item: &RawFactItem, end: CalendarDate) -> bool {
+    match item.start.as_deref().and_then(parse_iso_date) {
+        Some(start) => {
+            days_between(start, end).is_some_and(|days| (330_i64..=385_i64).contains(&days))
+        }
+        None => fiscal_period_tag(item.fp.as_deref()) == FiscalPeriodTag::FullYear,
+    }
+}
+
+fn extract_duration_by_year(
     root: &RawCompanyFacts,
     taxonomy: &str,
     concept: &str,
     unit_key: &str,
-    kind: FactPeriodKind,
-) -> BTreeMap<i32, DatedValue> {
-    let mut by_year: BTreeMap<i32, DatedValue> = BTreeMap::new();
+) -> BTreeMap<i32, DurationValue> {
+    let mut by_year: BTreeMap<i32, DurationValue> = BTreeMap::new();
     let Some(items) = root
         .facts
         .get(taxonomy)
@@ -276,6 +287,9 @@ fn extract_tag_by_year(
         let Some(end) = item.end.as_deref().and_then(parse_iso_date) else {
             continue;
         };
+        if !is_annual_duration(item, end) {
+            continue;
+        }
         let filed = item
             .filed
             .as_deref()
@@ -284,10 +298,13 @@ fn extract_tag_by_year(
         let Some(amount) = parse_sec_amount(&item.val) else {
             continue;
         };
-        let Some(target_year) = resolve_fact_year(item, taxonomy, end, amount, kind) else {
-            continue;
+        let target_year = fiscal_year_for_annual_end(end);
+        let candidate = DurationValue {
+            end,
+            filed,
+            amount,
+            accn: normalized_accn(item.accn.as_deref()),
         };
-        let candidate = DatedValue { end, filed, amount };
         let replace = by_year.get(&target_year).is_none_or(|existing| {
             (candidate.end, candidate.filed) >= (existing.end, existing.filed)
         });
@@ -298,18 +315,214 @@ fn extract_tag_by_year(
     by_year
 }
 
-fn first_tag_for_year(maps: &[BTreeMap<i32, DatedValue>], year: i32) -> Option<DatedValue> {
-    maps.iter().find_map(|map| map.get(&year).copied())
+fn extract_instant_facts(
+    root: &RawCompanyFacts,
+    taxonomy: &str,
+    concept: &str,
+    unit_key: &str,
+) -> Vec<InstantFact> {
+    let Some(items) = root
+        .facts
+        .get(taxonomy)
+        .and_then(|concepts| concepts.get(concept))
+        .and_then(|entry| entry.units.get(unit_key))
+    else {
+        return Vec::new();
+    };
+    let Some(default_filed) = epoch_fallback_date() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        if !is_annual_form(item.form.as_deref()) {
+            continue;
+        }
+        let Some(end) = item.end.as_deref().and_then(parse_iso_date) else {
+            continue;
+        };
+        let filed = item
+            .filed
+            .as_deref()
+            .and_then(parse_iso_date)
+            .unwrap_or(default_filed);
+        let Some(amount) = parse_sec_amount(&item.val) else {
+            continue;
+        };
+        out.push(InstantFact {
+            end,
+            filed,
+            amount,
+            period: fiscal_period_tag(item.fp.as_deref()),
+        });
+    }
+    out
 }
 
-fn collect_tag_maps(
+fn extract_share_facts(
+    root: &RawCompanyFacts,
+    taxonomy: &str,
+    concept: &str,
+    unit_key: &str,
+) -> Vec<ShareFact> {
+    let Some(items) = root
+        .facts
+        .get(taxonomy)
+        .and_then(|concepts| concepts.get(concept))
+        .and_then(|entry| entry.units.get(unit_key))
+    else {
+        return Vec::new();
+    };
+    let Some(default_filed) = epoch_fallback_date() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        if !is_annual_form(item.form.as_deref()) {
+            continue;
+        }
+        let Some(end) = item.end.as_deref().and_then(parse_iso_date) else {
+            continue;
+        };
+        let Some(amount) = parse_sec_amount(&item.val) else {
+            continue;
+        };
+        if amount.as_decimal().is_sign_negative() || amount.as_decimal().is_zero() {
+            continue;
+        }
+        let filed = item
+            .filed
+            .as_deref()
+            .and_then(parse_iso_date)
+            .unwrap_or(default_filed);
+        out.push(ShareFact {
+            start: item.start.as_deref().and_then(parse_iso_date),
+            end,
+            filed,
+            amount,
+            accn: normalized_accn(item.accn.as_deref()),
+        });
+    }
+    out
+}
+
+fn first_duration_for_year(
+    maps: &[BTreeMap<i32, DurationValue>],
+    year: i32,
+) -> Option<&DurationValue> {
+    maps.iter().find_map(|map| map.get(&year))
+}
+
+fn resolve_instant_for_end(facts: &[InstantFact], annual_end: CalendarDate) -> Option<InstantFact> {
+    let exact = facts
+        .iter()
+        .copied()
+        .filter(|fact| fact.end == annual_end)
+        .max_by_key(|fact| (fact.period, fact.filed));
+    if exact.is_some() {
+        return exact;
+    }
+    facts
+        .iter()
+        .copied()
+        .filter(|fact| {
+            fact.period == FiscalPeriodTag::FullYear
+                && days_between(annual_end, fact.end)
+                    .is_some_and(|days| (-7_i64..=7_i64).contains(&days))
+        })
+        .max_by_key(|fact| fact.filed)
+}
+
+fn first_instant_for_end(
+    series: &[Vec<InstantFact>],
+    annual_end: CalendarDate,
+) -> Option<InstantFact> {
+    series
+        .iter()
+        .find_map(|facts| resolve_instant_for_end(facts, annual_end))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum AccessionMatch {
+    Different,
+    Same,
+}
+
+fn share_matches_record(
+    fact: &ShareFact,
+    annual_end: CalendarDate,
+    accession: AccessionMatch,
+) -> bool {
+    let Some(delta) = days_between(annual_end, fact.end) else {
+        return false;
+    };
+    if let Some(start) = fact.start {
+        days_between(start, fact.end).is_some_and(|days| (330_i64..=385_i64).contains(&days))
+            && (-7_i64..=7_i64).contains(&delta)
+    } else {
+        match accession {
+            AccessionMatch::Same => (-7_i64..=180_i64).contains(&delta),
+            AccessionMatch::Different => (-7_i64..=150_i64).contains(&delta),
+        }
+    }
+}
+
+fn resolve_share_for_record(
+    facts: &[ShareFact],
+    annual_end: CalendarDate,
+    annual_accn: Option<&str>,
+) -> Option<Amount> {
+    facts
+        .iter()
+        .filter_map(|fact| {
+            let accession = if annual_accn.is_some() && fact.accn.as_deref() == annual_accn {
+                AccessionMatch::Same
+            } else {
+                AccessionMatch::Different
+            };
+            share_matches_record(fact, annual_end, accession)
+                .then_some(((accession, fact.filed, fact.end), fact.amount))
+        })
+        .max_by_key(|(rank, _)| *rank)
+        .map(|(_, amount)| amount)
+}
+
+fn first_share_for_record(
+    series: &[Vec<ShareFact>],
+    annual_end: CalendarDate,
+    annual_accn: Option<&str>,
+) -> Option<Amount> {
+    series
+        .iter()
+        .find_map(|facts| resolve_share_for_record(facts, annual_end, annual_accn))
+}
+
+fn collect_duration_maps(
     root: &RawCompanyFacts,
     tags: &[(&str, &str)],
     unit_key: &str,
-    kind: FactPeriodKind,
-) -> Vec<BTreeMap<i32, DatedValue>> {
+) -> Vec<BTreeMap<i32, DurationValue>> {
     tags.iter()
-        .map(|(taxonomy, concept)| extract_tag_by_year(root, taxonomy, concept, unit_key, kind))
+        .map(|(taxonomy, concept)| extract_duration_by_year(root, taxonomy, concept, unit_key))
+        .collect()
+}
+
+fn collect_instant_series(
+    root: &RawCompanyFacts,
+    tags: &[(&str, &str)],
+    unit_key: &str,
+) -> Vec<Vec<InstantFact>> {
+    tags.iter()
+        .map(|(taxonomy, concept)| extract_instant_facts(root, taxonomy, concept, unit_key))
+        .collect()
+}
+
+fn collect_share_series(
+    root: &RawCompanyFacts,
+    tags: &[(&str, &str)],
+    unit_key: &str,
+) -> Vec<Vec<ShareFact>> {
+    tags.iter()
+        .map(|(taxonomy, concept)| extract_share_facts(root, taxonomy, concept, unit_key))
         .collect()
 }
 
@@ -382,76 +595,72 @@ const SHARE_TAGS: &[(&str, &str)] = &[
     ("us-gaap", "WeightedAverageNumberOfSharesOutstandingBasic"),
 ];
 
-type TagSeries = Vec<BTreeMap<i32, DatedValue>>;
+type DurationSeries = Vec<BTreeMap<i32, DurationValue>>;
+type InstantSeries = Vec<Vec<InstantFact>>;
+type ShareSeries = Vec<Vec<ShareFact>>;
 
 struct SecCashTables {
-    combined: TagSeries,
-    cash_only: TagSeries,
-    short_inv: TagSeries,
-    fallback: TagSeries,
+    combined: InstantSeries,
+    cash_only: InstantSeries,
+    short_inv: InstantSeries,
+    fallback: InstantSeries,
 }
 
 struct SecDebtTables {
-    long_and_lease: BTreeMap<i32, DatedValue>,
-    debt_current: BTreeMap<i32, DatedValue>,
-    short_borrowings: BTreeMap<i32, DatedValue>,
-    long_noncurrent: BTreeMap<i32, DatedValue>,
-    long_current: BTreeMap<i32, DatedValue>,
-    long_generic: BTreeMap<i32, DatedValue>,
+    long_and_lease: Vec<InstantFact>,
+    debt_current: Vec<InstantFact>,
+    short_borrowings: Vec<InstantFact>,
+    long_noncurrent: Vec<InstantFact>,
+    long_current: Vec<InstantFact>,
+    long_generic: Vec<InstantFact>,
 }
 
 struct SecFactTables {
-    revenue: TagSeries,
-    ebit: TagSeries,
-    net_income: TagSeries,
-    assets: TagSeries,
-    equity: TagSeries,
-    ocf: TagSeries,
-    capex: TagSeries,
-    shares: TagSeries,
+    revenue: DurationSeries,
+    ebit: DurationSeries,
+    net_income: DurationSeries,
+    assets: InstantSeries,
+    equity: InstantSeries,
+    ocf: DurationSeries,
+    capex: DurationSeries,
+    shares: ShareSeries,
     cash: SecCashTables,
     debt: SecDebtTables,
 }
 
 fn load_sec_cash_tables(root: &RawCompanyFacts) -> SecCashTables {
     SecCashTables {
-        combined: collect_tag_maps(
+        combined: collect_instant_series(
             root,
             &[("us-gaap", "CashCashEquivalentsAndShortTermInvestments")],
             "USD",
-            FactPeriodKind::Instant,
         ),
-        cash_only: collect_tag_maps(
+        cash_only: collect_instant_series(
             root,
             &[("us-gaap", "CashAndCashEquivalentsAtCarryingValue")],
             "USD",
-            FactPeriodKind::Instant,
         ),
-        short_inv: collect_tag_maps(
+        short_inv: collect_instant_series(
             root,
             &[
                 ("us-gaap", "ShortTermInvestments"),
                 ("us-gaap", "MarketableSecuritiesCurrent"),
             ],
             "USD",
-            FactPeriodKind::Instant,
         ),
-        fallback: collect_tag_maps(
+        fallback: collect_instant_series(
             root,
             &[
                 ("us-gaap", "CashAndDueFromBanks"),
                 ("ifrs-full", "CashAndCashEquivalents"),
             ],
             "USD",
-            FactPeriodKind::Instant,
         ),
     }
 }
 
 fn load_sec_debt_tables(root: &RawCompanyFacts) -> SecDebtTables {
-    let load = |concept: &str| {
-        extract_tag_by_year(root, "us-gaap", concept, "USD", FactPeriodKind::Instant)
-    };
+    let load = |concept: &str| extract_instant_facts(root, "us-gaap", concept, "USD");
     SecDebtTables {
         long_and_lease: load("LongTermDebtAndCapitalLeaseObligations"),
         debt_current: load("DebtCurrent"),
@@ -464,37 +673,35 @@ fn load_sec_debt_tables(root: &RawCompanyFacts) -> SecDebtTables {
 
 fn load_sec_fact_tables(root: &RawCompanyFacts) -> SecFactTables {
     SecFactTables {
-        revenue: collect_tag_maps(root, REVENUE_TAGS, "USD", FactPeriodKind::Duration),
-        ebit: collect_tag_maps(root, EBIT_TAGS, "USD", FactPeriodKind::Duration),
-        net_income: collect_tag_maps(root, NET_INCOME_TAGS, "USD", FactPeriodKind::Duration),
-        assets: collect_tag_maps(root, ASSET_TAGS, "USD", FactPeriodKind::Instant),
-        equity: collect_tag_maps(root, EQUITY_TAGS, "USD", FactPeriodKind::Instant),
-        ocf: collect_tag_maps(root, OCF_TAGS, "USD", FactPeriodKind::Duration),
-        capex: collect_tag_maps(root, CAPEX_TAGS, "USD", FactPeriodKind::Duration),
-        shares: collect_tag_maps(root, SHARE_TAGS, "shares", FactPeriodKind::ShareCount),
+        revenue: collect_duration_maps(root, REVENUE_TAGS, "USD"),
+        ebit: collect_duration_maps(root, EBIT_TAGS, "USD"),
+        net_income: collect_duration_maps(root, NET_INCOME_TAGS, "USD"),
+        assets: collect_instant_series(root, ASSET_TAGS, "USD"),
+        equity: collect_instant_series(root, EQUITY_TAGS, "USD"),
+        ocf: collect_duration_maps(root, OCF_TAGS, "USD"),
+        capex: collect_duration_maps(root, CAPEX_TAGS, "USD"),
+        shares: collect_share_series(root, SHARE_TAGS, "shares"),
         cash: load_sec_cash_tables(root),
         debt: load_sec_debt_tables(root),
     }
 }
 
-fn resolve_cash_for_year(tables: &SecCashTables, year: i32) -> Amount {
-    if let Some(item) = first_tag_for_year(&tables.combined, year) {
+fn resolve_cash_for_end(tables: &SecCashTables, annual_end: CalendarDate) -> Amount {
+    if let Some(item) = first_instant_for_end(&tables.combined, annual_end) {
         return item.amount;
     }
-    if let Some(cash) = first_tag_for_year(&tables.cash_only, year) {
-        let extra =
-            first_tag_for_year(&tables.short_inv, year).map_or(Amount::ZERO, |item| item.amount);
+    if let Some(cash) = first_instant_for_end(&tables.cash_only, annual_end) {
+        let extra = first_instant_for_end(&tables.short_inv, annual_end)
+            .map_or(Amount::ZERO, |item| item.amount);
         return sum_usd(cash.amount, extra);
     }
-    first_tag_for_year(&tables.fallback, year).map_or(Amount::ZERO, |item| item.amount)
+    first_instant_for_end(&tables.fallback, annual_end).map_or(Amount::ZERO, |item| item.amount)
 }
 
-fn resolve_debt_for_year(tables: &SecDebtTables, year: i32) -> Amount {
-    if let Some(main) = tables.long_and_lease.get(&year) {
-        let current = tables
-            .debt_current
-            .get(&year)
-            .or_else(|| tables.short_borrowings.get(&year))
+fn resolve_debt_for_end(tables: &SecDebtTables, annual_end: CalendarDate) -> Amount {
+    if let Some(main) = resolve_instant_for_end(&tables.long_and_lease, annual_end) {
+        let current = resolve_instant_for_end(&tables.debt_current, annual_end)
+            .or_else(|| resolve_instant_for_end(&tables.short_borrowings, annual_end))
             .map_or(Amount::ZERO, |item| item.amount);
         return sum_usd(main.amount, current);
     }
@@ -504,37 +711,36 @@ fn resolve_debt_for_year(tables: &SecDebtTables, year: i32) -> Amount {
         &tables.short_borrowings,
     ]
     .iter()
-    .filter_map(|map| map.get(&year).map(|item| item.amount))
+    .filter_map(|facts| resolve_instant_for_end(facts, annual_end).map(|item| item.amount))
     .collect();
     if !parts.is_empty() {
         return parts.into_iter().fold(Amount::ZERO, sum_usd);
     }
-    tables
-        .long_generic
-        .get(&year)
+    resolve_instant_for_end(&tables.long_generic, annual_end)
         .map_or(Amount::ZERO, |item| item.amount)
 }
 
 fn build_annual_record(tables: &SecFactTables, year: i32) -> Option<SecAnnualRecord> {
-    let rev = first_tag_for_year(&tables.revenue, year)?;
-    let ebit = first_tag_for_year(&tables.ebit, year)?;
-    let net = first_tag_for_year(&tables.net_income, year)?;
-    let assets = first_tag_for_year(&tables.assets, year)?;
-    let equity = first_tag_for_year(&tables.equity, year)?;
-    let ocf = first_tag_for_year(&tables.ocf, year)?;
-    let capex = first_tag_for_year(&tables.capex, year)
+    let rev = first_duration_for_year(&tables.revenue, year)?;
+    let annual_end = rev.end;
+    let ebit = first_duration_for_year(&tables.ebit, year)?;
+    let net = first_duration_for_year(&tables.net_income, year)?;
+    let assets = first_instant_for_end(&tables.assets, annual_end)?;
+    let equity = first_instant_for_end(&tables.equity, annual_end)?;
+    let ocf = first_duration_for_year(&tables.ocf, year)?;
+    let capex = first_duration_for_year(&tables.capex, year)
         .map_or(Amount::ZERO, |item| abs_amount(item.amount));
-    let shares = first_tag_for_year(&tables.shares, year).map(|item| item.amount);
+    let shares = first_share_for_record(&tables.shares, annual_end, rev.accn.as_deref());
     Some(SecAnnualRecord {
         fiscal_year: year,
-        fiscal_end: rev.end,
+        fiscal_end: annual_end,
         revenue: rev.amount,
         operating_income: ebit.amount,
         net_income: net.amount,
         total_assets: assets.amount,
         equity: equity.amount,
-        cash_and_short_inv: resolve_cash_for_year(&tables.cash, year),
-        total_debt: resolve_debt_for_year(&tables.debt, year),
+        cash_and_short_inv: resolve_cash_for_end(&tables.cash, annual_end),
+        total_debt: resolve_debt_for_end(&tables.debt, annual_end),
         operating_cash_flow: ocf.amount,
         capital_expenditure: capex,
         shares_outstanding: shares,
