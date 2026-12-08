@@ -43,7 +43,7 @@ export const PositionRowHeader = (props: Content): ReactElement => (
     </div>
   </th>
 );
-export const EmptyTableBody = (props: {
+const EmptyTableBody = (props: {
   readonly empty?: UiText | undefined;
 }): ReactElement => (
   <tbody>
@@ -65,6 +65,55 @@ export const RowGroupCell = (props: {
   >
     {props.label}
   </th>
+);
+const standaloneHeaderStyles = {
+  start:
+    "text-left px-space-3 py-space-2 bg-surface-sunken text-ink-muted text-label",
+  end: "text-right px-space-3 py-space-2 bg-surface-sunken text-ink-muted text-label",
+} as const;
+export const StandaloneHeader = (props: {
+  readonly align: "start" | "end";
+  readonly children: UiText | ReactElement | undefined;
+}): ReactElement => (
+  <th scope="col" className={standaloneHeaderStyles[props.align]}>
+    {props.children}
+  </th>
+);
+export const PositionsColumnHeader = (props: Content): ReactElement => (
+  <th
+    scope="col"
+    className="w-full text-left px-space-3 py-space-2 text-ink-muted text-label"
+  >
+    {props.children}
+  </th>
+);
+export const TableElement = (props: {
+  readonly children?: ReactElement | readonly ReactElement[] | undefined;
+  readonly caption?: UiText | undefined;
+  readonly empty?: UiText | undefined;
+  readonly dense?: "normal" | "dense" | "compact" | undefined;
+  readonly inWidget: "yes" | "no";
+}): ReactElement => (
+  <table
+    className={
+      props.inWidget === "no"
+        ? "w-full h-full border-collapse tabular-nums"
+        : "w-full flex-1 border-collapse tabular-nums"
+    }
+  >
+    {props.caption === undefined ? null : (
+      <caption
+        className={
+          props.dense === "compact"
+            ? "text-left px-space-2 py-space-1 text-body-sm text-ink-muted"
+            : "text-left p-space-3 text-body-sm text-ink-muted"
+        }
+      >
+        {props.caption}
+      </caption>
+    )}
+    {props.children ?? <EmptyTableBody empty={props.empty} />}
+  </table>
 );
 export const TableRow = (
   props: RowChildren & {

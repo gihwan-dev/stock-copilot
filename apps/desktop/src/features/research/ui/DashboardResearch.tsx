@@ -132,6 +132,11 @@ const Report = ({ report, topic, open }: ReportProps): ReactElement => {
   );
 };
 
+const hasDeferredRows = (section: ResearchSection): "yes" | "no" =>
+  (section.comparisonRows ?? []).some((row) => row.data === "deferred")
+    ? "yes"
+    : "no";
+
 export const useDashboardResearch = (
   open: (symbol: EntityId) => void,
 ): ((topic: Topic) => ReactElement) => {
@@ -140,9 +145,11 @@ export const useDashboardResearch = (
     queryFn: getDashboardResearch,
     refetchInterval: (current) => {
       const result = current.state.data;
-      return result?.kind === "ok" &&
-        topics.some((topic) => result.value[topic].status === "refreshing")
-        ? 5000
+      if (result?.kind !== "ok") return 300_000;
+      if (topics.some((topic) => result.value[topic].status === "refreshing"))
+        return 5000;
+      return hasDeferredRows(result.value.candidates) === "yes"
+        ? 60_000
         : 300_000;
     },
   });

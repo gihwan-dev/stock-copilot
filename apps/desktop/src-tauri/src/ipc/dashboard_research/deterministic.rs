@@ -25,7 +25,7 @@ use super::{
 };
 use crate::holdings_link::{DirectoryEntry, InstrumentDirectory};
 
-const COMPARISON_BUDGET: Duration = Duration::from_secs(100);
+const COMPARISON_BUDGET: Duration = Duration::from_secs(140);
 
 const NOISY_SECTOR_KEYWORDS: [&str; 10] = [
     "버스",
@@ -324,29 +324,40 @@ fn base_row(
     }
 }
 
+fn is_kr_stock(entry: &DirectoryEntry) -> bool {
+    match entry.market {
+        KnownMarket::Kr => entry.master.row().security_type.code().as_str() == "STOCK",
+        KnownMarket::Us => false,
+    }
+}
+
 pub(super) fn select_comparison_targets(
     directory: &InstrumentDirectory,
     held_symbols: &[Symbol],
     candidate_pool: &[Symbol],
 ) -> Vec<(DirectoryEntry, QuantPositionRole)> {
-    let mut candidates: Vec<(DirectoryEntry, QuantPositionRole)> = Vec::new();
+    let mut targets: Vec<(DirectoryEntry, QuantPositionRole)> = Vec::new();
     for entry in candidate_pool
         .iter()
         .filter(|sym| !held_symbols.contains(sym))
         .filter_map(|sym| directory.entry(sym))
+        .filter(is_kr_stock)
     {
-        let seen = candidates
+        let seen = targets
             .iter()
             .any(|(existing, _)| existing.master.row().symbol == entry.master.row().symbol);
         if !seen {
-            candidates.push((entry, QuantPositionRole::Candidate));
+            targets.push((entry, QuantPositionRole::Candidate));
         }
     }
-    if candidates.is_empty() {
+    if targets.is_empty() {
         return Vec::new();
     }
-    let mut targets: Vec<(DirectoryEntry, QuantPositionRole)> = Vec::new();
-    for entry in held_symbols.iter().filter_map(|sym| directory.entry(sym)) {
+    for entry in held_symbols
+        .iter()
+        .filter_map(|sym| directory.entry(sym))
+        .filter(is_kr_stock)
+    {
         let seen = targets
             .iter()
             .any(|(existing, _)| existing.master.row().symbol == entry.master.row().symbol);
@@ -354,7 +365,6 @@ pub(super) fn select_comparison_targets(
             targets.push((entry, QuantPositionRole::Held));
         }
     }
-    targets.extend(candidates);
     targets
 }
 
@@ -382,26 +392,17 @@ struct ScoredTarget {
     fiscal_year: String,
 }
 
-async fn gather_target<P: PortTypes>(
+async fn fetch_daily_candles<P: PortTypes>(
     ports: &Ports<P>,
     entry: &DirectoryEntry,
-    role: QuantPositionRole,
     now: Timestamp,
-) -> Result<ScoredTarget, UiComparisonData> {
-    if entry.market == KnownMarket::Us {
-        return Err(UiComparisonData::NotCollected);
-    }
-    let symbol = &entry.master.row().symbol;
-    let reading = read_annual_fundamentals(ports.fundamentals.as_ref(), symbol, now).await;
-    let FundamentalsReading::Ready(annual) = reading else {
-        return Err(fundamentals_gap(&reading).unwrap_or(UiComparisonData::FetchFailed));
-    };
+) -> Result<Vec<domain::Candle>, UiComparisonData> {
     let quote = entry
         .master
         .quote_instrument()
         .map_err(|_error| UiComparisonData::FetchFailed)?;
     let window = price_window(now).ok_or(UiComparisonData::FetchFailed)?;
-    let bars = ports
+    ports
         .broker_read
         .candles(
             &quote,
@@ -410,7 +411,51 @@ async fn gather_target<P: PortTypes>(
             PriceAdjustment::Adjusted(domain::AdjustmentBasis::new(now)),
         )
         .await
-        .map_err(|_error| UiComparisonData::FetchFailed)?;
+        .map_err(|_error| UiComparisonData::FetchFailed)
+}
+
+fn unwrap_annual_reading(
+    reading: FundamentalsReading,
+) -> Result<Box<application::AnnualFundamentals>, UiComparisonData> {
+    match reading {
+        FundamentalsReading::Ready(annual) => Ok(annual),
+        other @ (FundamentalsReading::NotConfigured
+        | FundamentalsReading::NoData
+        | FundamentalsReading::Unavailable) => {
+            Err(fundamentals_gap(&other).unwrap_or(UiComparisonData::FetchFailed))
+        }
+    }
+}
+
+async fn gather_target<P: PortTypes>(
+    ports: &Ports<P>,
+    entry: &DirectoryEntry,
+    role: QuantPositionRole,
+    now: Timestamp,
+) -> Result<ScoredTarget, UiComparisonData> {
+    match entry.market {
+        KnownMarket::Kr => {}
+        KnownMarket::Us => return Err(UiComparisonData::NotCollected),
+    }
+    let symbol = &entry.master.row().symbol;
+    let fundamentals_future = read_annual_fundamentals(ports.fundamentals.as_ref(), symbol, now);
+    tokio::pin!(fundamentals_future);
+    let first_poll =
+        std::future::poll_fn(|cx| std::task::Poll::Ready(fundamentals_future.as_mut().poll(cx)))
+            .await;
+    let (annual, bars_result) = match first_poll {
+        std::task::Poll::Ready(ready) => {
+            let annual = unwrap_annual_reading(ready)?;
+            let bars = fetch_daily_candles(ports, entry, now).await;
+            (annual, bars)
+        }
+        std::task::Poll::Pending => {
+            let (reading, bars) =
+                tokio::join!(fundamentals_future, fetch_daily_candles(ports, entry, now));
+            (unwrap_annual_reading(reading)?, bars)
+        }
+    };
+    let bars = bars_result?;
     let prices = summarize_daily_prices(&bars).ok_or(UiComparisonData::ShortHistory)?;
     let input = assemble_quant_stock_input(&QuantStockSources {
         symbol: symbol.clone(),

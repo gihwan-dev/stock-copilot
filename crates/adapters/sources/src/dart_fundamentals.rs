@@ -7,8 +7,12 @@ use application::{
     FinancialStatement, FinancialUnit, Fundamentals, InformationError, MetricValue,
     ResponseMismatch, SecretValue,
 };
-use domain::{Amount, AmountInput, CalendarDate, Currency, Symbol, UntrustedText};
+use domain::{
+    Amount, AmountInput, CalendarDate, CalendarYear, Currency, DayNumber, FinancialsExtraction,
+    MonthNumber, Symbol, UntrustedText, extract_annual_financials,
+};
 use serde::Deserialize;
+use tokio::sync::Mutex;
 
 use crate::dart_disclosures::map_dart_status_code;
 use crate::{
@@ -21,7 +25,7 @@ fn schema_error() -> InformationError {
     InformationError::InvalidResponse(ResponseMismatch::Schema)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DartReportCode {
     Q1,
     HalfYear,
@@ -52,7 +56,7 @@ impl DartReportCode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DartStatementScope {
     Consolidated,
     Separate,
@@ -99,7 +103,24 @@ struct WireDartFinancialRow {
     #[serde(default)]
     thstrm_amount: String,
     #[serde(default)]
+    frmtrm_amount: String,
+    #[serde(default)]
     currency: String,
+}
+
+#[derive(Clone, Copy)]
+enum DartAmountColumn {
+    Current,
+    Prior,
+}
+
+impl DartAmountColumn {
+    fn raw(self, row: &WireDartFinancialRow) -> &str {
+        match self {
+            Self::Current => &row.thstrm_amount,
+            Self::Prior => &row.frmtrm_amount,
+        }
+    }
 }
 
 fn parse_dart_amount(raw: &str) -> Result<Option<Amount>, InformationError> {
@@ -141,25 +162,16 @@ fn format_line_label(sj_div: &str, account_nm: &str) -> Result<UntrustedText, In
     UntrustedText::try_new(&text).map_err(|_error| schema_error())
 }
 
-pub fn parse_dart_financial_statements(
+fn build_dart_statements(
     symbol: &Symbol,
     period_end: CalendarDate,
-    body: &[u8],
-) -> Result<DataAvailability<Vec<FinancialStatement>>, InformationError> {
-    let parsed: WireDartFinancialResponse =
-        serde_json::from_slice(body).map_err(|_error| schema_error())?;
-    match map_dart_status_code(&parsed.status)? {
-        DataAvailability::Available(()) => {}
-        DataAvailability::NoData => return Ok(DataAvailability::NoData),
-        DataAvailability::NotConfigured => return Ok(DataAvailability::NotConfigured),
-    }
-    if parsed.list.is_empty() {
-        return Ok(DataAvailability::NoData);
-    }
+    rows: &[WireDartFinancialRow],
+    column: DartAmountColumn,
+) -> Result<Vec<FinancialStatement>, InformationError> {
     let mut section_order: Vec<String> = Vec::new();
     let mut grouped: BTreeMap<String, Vec<FinancialLine>> = BTreeMap::new();
-    for row in &parsed.list {
-        let Some(amount) = parse_dart_amount(&row.thstrm_amount)? else {
+    for row in rows {
+        let Some(amount) = parse_dart_amount(column.raw(row))? else {
             continue;
         };
         let Some(currency) = parse_dart_currency(&row.currency) else {
@@ -189,10 +201,103 @@ pub fn parse_dart_financial_statements(
             statements.push(FinancialStatement::new(symbol.clone(), period_end, lines));
         }
     }
-    if statements.is_empty() {
-        return Ok(DataAvailability::NoData);
+    Ok(statements)
+}
+
+struct PriorAnnualStatements {
+    period_end: CalendarDate,
+    statements: Vec<FinancialStatement>,
+}
+
+struct ParsedFinancialResponse {
+    current: DataAvailability<Vec<FinancialStatement>>,
+    prior: Option<PriorAnnualStatements>,
+}
+
+fn parse_prior_annual_statements(
+    symbol: &Symbol,
+    period_end: CalendarDate,
+    report_code: DartReportCode,
+    rows: &[WireDartFinancialRow],
+) -> Option<PriorAnnualStatements> {
+    match report_code {
+        DartReportCode::Annual => {}
+        DartReportCode::Q1 | DartReportCode::HalfYear | DartReportCode::Q3 => return None,
     }
-    Ok(DataAvailability::Available(statements))
+    let prior_year = CalendarYear::new(period_end.year().as_i32().saturating_sub(1));
+    let prior_end =
+        CalendarDate::from_parts(prior_year, MonthNumber::new(12), DayNumber::new(31)).ok()?;
+    let statements =
+        build_dart_statements(symbol, prior_end, rows, DartAmountColumn::Prior).ok()?;
+    if statements.is_empty() {
+        return None;
+    }
+    let krw_lines: Vec<(UntrustedText, Amount)> = statements
+        .iter()
+        .flat_map(FinancialStatement::lines)
+        .filter(|line| line.fact().unit() == FinancialUnit::Currency(Currency::Krw))
+        .map(|line| (line.label().clone(), *line.fact().value().amount()))
+        .collect();
+    match extract_annual_financials(&krw_lines) {
+        FinancialsExtraction::Complete(_) => Some(PriorAnnualStatements {
+            period_end: prior_end,
+            statements,
+        }),
+        FinancialsExtraction::MissingCoreAccount => None,
+    }
+}
+
+fn parse_dart_financial_response(
+    symbol: &Symbol,
+    period_end: CalendarDate,
+    report_code: Option<DartReportCode>,
+    body: &[u8],
+) -> Result<ParsedFinancialResponse, InformationError> {
+    let parsed: WireDartFinancialResponse =
+        serde_json::from_slice(body).map_err(|_error| schema_error())?;
+    match map_dart_status_code(&parsed.status)? {
+        DataAvailability::Available(()) => {}
+        DataAvailability::NoData => {
+            return Ok(ParsedFinancialResponse {
+                current: DataAvailability::NoData,
+                prior: None,
+            });
+        }
+        DataAvailability::NotConfigured => {
+            return Ok(ParsedFinancialResponse {
+                current: DataAvailability::NotConfigured,
+                prior: None,
+            });
+        }
+    }
+    if parsed.list.is_empty() {
+        return Ok(ParsedFinancialResponse {
+            current: DataAvailability::NoData,
+            prior: None,
+        });
+    }
+    let statements =
+        build_dart_statements(symbol, period_end, &parsed.list, DartAmountColumn::Current)?;
+    if statements.is_empty() {
+        return Ok(ParsedFinancialResponse {
+            current: DataAvailability::NoData,
+            prior: None,
+        });
+    }
+    let prior = report_code
+        .and_then(|code| parse_prior_annual_statements(symbol, period_end, code, &parsed.list));
+    Ok(ParsedFinancialResponse {
+        current: DataAvailability::Available(statements),
+        prior,
+    })
+}
+
+pub fn parse_dart_financial_statements(
+    symbol: &Symbol,
+    period_end: CalendarDate,
+    body: &[u8],
+) -> Result<DataAvailability<Vec<FinancialStatement>>, InformationError> {
+    parse_dart_financial_response(symbol, period_end, None, body).map(|parsed| parsed.current)
 }
 
 #[must_use]
@@ -264,11 +369,14 @@ pub fn parse_dart_share_count(
     )))
 }
 
+type PriorStatementKey = (Symbol, CalendarDate, DartReportCode, DartStatementScope);
+
 #[derive(Clone)]
 pub struct DartFundamentalsClient {
     client: Arc<SourceHttpClient>,
     api_key: Option<Arc<SecretValue>>,
     corp_map: Arc<DartCorpCodeMap>,
+    prior_cache: Arc<Mutex<BTreeMap<PriorStatementKey, Vec<FinancialStatement>>>>,
 }
 
 impl fmt::Debug for DartFundamentalsClient {
@@ -282,7 +390,7 @@ impl fmt::Debug for DartFundamentalsClient {
 
 impl DartFundamentalsClient {
     #[must_use]
-    pub const fn new(
+    pub fn new(
         client: Arc<SourceHttpClient>,
         api_key: Option<Arc<SecretValue>>,
         corp_map: Arc<DartCorpCodeMap>,
@@ -291,7 +399,16 @@ impl DartFundamentalsClient {
             client,
             api_key,
             corp_map,
+            prior_cache: Arc::new(Mutex::new(BTreeMap::new())),
         }
+    }
+
+    async fn recall_prior(&self, key: &PriorStatementKey) -> Option<Vec<FinancialStatement>> {
+        self.prior_cache.lock().await.get(key).cloned()
+    }
+
+    async fn remember_prior(&self, key: PriorStatementKey, statements: Vec<FinancialStatement>) {
+        let _previous = self.prior_cache.lock().await.insert(key, statements);
     }
 
     pub async fn fetch_statements_with_scope(
@@ -309,6 +426,10 @@ impl DartFundamentalsClient {
         let Some(report_code) = DartReportCode::from_period_end(period_end) else {
             return Ok(DataAvailability::NoData);
         };
+        let lookup_key = (symbol.clone(), period_end, report_code, scope);
+        if let Some(cached) = self.recall_prior(&lookup_key).await {
+            return Ok(DataAvailability::Available(cached));
+        }
         let url =
             build_dart_fundamentals_url(corp_code, *period_end.year().as_i32(), report_code, scope);
         let cred_copy = SecretValue::new(secret.as_exposed_secret().to_vec());
@@ -328,7 +449,13 @@ impl DartFundamentalsClient {
                 ));
             }
         };
-        parse_dart_financial_statements(symbol, period_end, payload.body())
+        let parsed =
+            parse_dart_financial_response(symbol, period_end, Some(report_code), payload.body())?;
+        if let Some(prior) = parsed.prior {
+            let prior_key = (symbol.clone(), prior.period_end, report_code, scope);
+            self.remember_prior(prior_key, prior.statements).await;
+        }
+        Ok(parsed.current)
     }
 
     pub async fn fetch_share_count(
@@ -370,6 +497,29 @@ impl Fundamentals for DartFundamentalsClient {
         symbol: &Symbol,
         period_end: CalendarDate,
     ) -> Result<DataAvailability<Vec<FinancialStatement>>, InformationError> {
+        if self.api_key.is_some()
+            && self.corp_map.corp_code_for_symbol(symbol).is_some()
+            && let Some(report_code) = DartReportCode::from_period_end(period_end)
+        {
+            let consolidated_key = (
+                symbol.clone(),
+                period_end,
+                report_code,
+                DartStatementScope::Consolidated,
+            );
+            if let Some(cached) = self.recall_prior(&consolidated_key).await {
+                return Ok(DataAvailability::Available(cached));
+            }
+            let separate_key = (
+                symbol.clone(),
+                period_end,
+                report_code,
+                DartStatementScope::Separate,
+            );
+            if let Some(cached) = self.recall_prior(&separate_key).await {
+                return Ok(DataAvailability::Available(cached));
+            }
+        }
         match self
             .fetch_statements_with_scope(symbol, period_end, DartStatementScope::Consolidated)
             .await?

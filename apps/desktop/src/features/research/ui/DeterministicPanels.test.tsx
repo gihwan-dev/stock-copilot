@@ -1,0 +1,188 @@
+import { expect, test, vi } from "vitest";
+import { Badge, DataText, Inline, Table, Text } from "../../../shared/ds";
+import type { QuantComparisonRowView, QuantScoresView } from "../../../shared/ipc";
+import {
+  parseEntityId,
+  parseFreeText,
+  type EntityId,
+} from "../../../shared/lib";
+import { researchText } from "../messages";
+import { ComparisonTable, ResearchInstrumentAction } from "./DeterministicPanels";
+
+const makeScore = (
+  raw: "82.4" | "91" | "85" | "78" | "80" | "88" | "2025",
+): QuantScoresView["totalScore"] => {
+  const parsed = parseFreeText(raw);
+  if (parsed.kind === "err") return expect.unreachable();
+  return parsed.value;
+};
+
+type RowInput = {
+  readonly code: "000660" | "005930";
+  readonly name: "SK Hynix" | "Samsung";
+  readonly role: QuantComparisonRowView["role"];
+  readonly data: QuantComparisonRowView["data"];
+  readonly scores: QuantScoresView | null;
+};
+
+const makeRow = (input: RowInput): QuantComparisonRowView => {
+  const symbol = parseEntityId(input.code);
+  const displayName = parseFreeText(input.name);
+  if (symbol.kind === "err" || displayName.kind === "err")
+    return expect.unreachable();
+  return {
+    symbol: symbol.value,
+    displayName: displayName.value,
+    role: input.role,
+    detail: "available",
+    data: input.data,
+    scores: input.scores,
+  };
+};
+
+const sampleScores = (): QuantScoresView => ({
+  totalScore: makeScore("82.4"),
+  percentileRank: makeScore("91"),
+  qualityScore: makeScore("85"),
+  valueScore: makeScore("78"),
+  growthScore: makeScore("80"),
+  momentumScore: makeScore("88"),
+  tier: "priorityReview",
+  swapHint: "considerSwap",
+  caution: "shortTermOverheated",
+  fiscalYear: makeScore("2025"),
+});
+
+const emptyCell = {
+  type: Table.Cell,
+  props: {
+    align: "end",
+    children: {
+      type: Text,
+      props: { tone: "ink-muted", children: researchText.scoreEmpty },
+    },
+  },
+};
+
+const deferredReviewCell = {
+  type: Table.Cell,
+  props: {
+    wrap: "nowrap",
+    children: {
+      type: Inline,
+      props: {
+        wrap: "nowrap",
+        children: [
+          { type: Badge, props: { tone: "neutral", children: researchText.noData } },
+          { type: Text, props: { tone: "ink-muted", children: researchText.dataDeferred } },
+        ],
+      },
+    },
+  },
+};
+
+test("ComparisonTable places dashes in numeric columns and keeps missing status single-line in review column", () => {
+  const open = vi.fn<(symbol: EntityId) => void>();
+  const deferredRow = makeRow({
+    code: "000660",
+    name: "SK Hynix",
+    role: "candidate",
+    data: "deferred",
+    scores: null,
+  });
+  const headerCell = {
+    type: Table.RowHeader,
+    props: {
+      wrap: "nowrap",
+      children: {
+        type: Inline,
+        props: {
+          wrap: "nowrap",
+          children: [
+            { type: Badge, props: { tone: "primary", children: researchText.roleCandidate } },
+            { type: DataText, props: { value: deferredRow.displayName, variant: "emphasis" } },
+            { type: DataText, props: { value: deferredRow.symbol, variant: "code" } },
+            { type: ResearchInstrumentAction, props: { symbol: deferredRow.symbol } },
+          ],
+        },
+      },
+    },
+  };
+  expect(ComparisonTable({ rows: [deferredRow], open })).toMatchObject({
+    type: Table.Root,
+    props: {
+      dense: "dense",
+      children: [
+        { type: Table.Head },
+        {
+          type: Table.Body,
+          props: {
+            children: [
+              {
+                type: Table.Row,
+                props: {
+                  children: [
+                    headerCell,
+                    emptyCell,
+                    emptyCell,
+                    emptyCell,
+                    emptyCell,
+                    emptyCell,
+                    deferredReviewCell,
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+});
+
+test("ComparisonTable renders scored rows with right-aligned numeric scores and nowrap review cell", () => {
+  const open = vi.fn<(symbol: EntityId) => void>();
+  const scores = sampleScores();
+  const scoredRow = makeRow({
+    code: "005930",
+    name: "Samsung",
+    role: "held",
+    data: "scored",
+    scores,
+  });
+  expect(ComparisonTable({ rows: [scoredRow], open })).toMatchObject({
+    type: Table.Root,
+    props: {
+      children: [
+        { type: Table.Head },
+        {
+          type: Table.Body,
+          props: {
+            children: [
+              {
+                type: Table.Row,
+                props: {
+                  children: [
+                    { type: Table.RowHeader, props: { wrap: "nowrap" } },
+                    {
+                      type: Table.Cell,
+                      props: {
+                        align: "end",
+                        children: { type: DataText, props: { value: scores.totalScore } },
+                      },
+                    },
+                    { type: Table.Cell, props: { align: "end" } },
+                    { type: Table.Cell, props: { align: "end" } },
+                    { type: Table.Cell, props: { align: "end" } },
+                    { type: Table.Cell, props: { align: "end" } },
+                    { type: Table.Cell, props: { wrap: "nowrap" } },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+});

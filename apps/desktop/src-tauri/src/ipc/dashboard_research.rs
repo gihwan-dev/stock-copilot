@@ -428,6 +428,22 @@ fn same_kst_day(stored_unix: i64, now: domain::Timestamp) -> bool {
         .is_some_and(|(stored_day, current_day)| stored_day == current_day)
 }
 
+const READY_TTL_SECONDS: i64 = 21_600;
+const DEFERRED_READY_TTL_SECONDS: i64 = 60;
+const RETRY_TTL_SECONDS: i64 = 300;
+
+fn has_deferred_comparison_rows(section: &ResearchSection) -> bool {
+    section.comparison_rows.iter().any(|row| match row.data {
+        UiComparisonData::Deferred => true,
+        UiComparisonData::Scored
+        | UiComparisonData::KeyMissing
+        | UiComparisonData::NoFinancials
+        | UiComparisonData::NotCollected
+        | UiComparisonData::ShortHistory
+        | UiComparisonData::FetchFailed => false,
+    })
+}
+
 fn already_discovered_today(payload: Option<&str>, scope: &str, now: domain::Timestamp) -> bool {
     let Some(cached) = payload.and_then(|raw| serde_json::from_str::<Cached>(raw).ok()) else {
         return false;
@@ -437,7 +453,11 @@ fn already_discovered_today(payload: Option<&str>, scope: &str, now: domain::Tim
     }
     match cached.section.status {
         ResearchStatus::Ready => {
-            fresh(&cached, scope, now).is_some() || same_kst_day(cached.at, now)
+            if has_deferred_comparison_rows(&cached.section) {
+                fresh(&cached, scope, now).is_some()
+            } else {
+                fresh(&cached, scope, now).is_some() || same_kst_day(cached.at, now)
+            }
         }
         ResearchStatus::Empty => {
             history::rested(DashboardCacheKey::Candidates, payload, scope, now).is_some()
@@ -628,8 +648,11 @@ fn current_section(
 
 fn fresh(cached: &Cached, scope: &str, now: domain::Timestamp) -> Option<ResearchSection> {
     let ttl = match cached.section.status {
-        ResearchStatus::Ready => 21_600,
-        ResearchStatus::Failed | ResearchStatus::Empty => 300,
+        ResearchStatus::Ready if has_deferred_comparison_rows(&cached.section) => {
+            DEFERRED_READY_TTL_SECONDS
+        }
+        ResearchStatus::Ready => READY_TTL_SECONDS,
+        ResearchStatus::Failed | ResearchStatus::Empty => RETRY_TTL_SECONDS,
         ResearchStatus::Refreshing => return None,
     };
     let age = now.utc_seconds().as_i64().checked_sub(cached.at)?;
@@ -1033,3 +1056,6 @@ mod deadline_tests;
 
 #[cfg(test)]
 mod reason_tests;
+
+#[cfg(test)]
+mod throughput_tests;
