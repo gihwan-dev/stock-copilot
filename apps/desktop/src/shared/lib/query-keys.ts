@@ -2,6 +2,7 @@ export type AppRoutePath =
   | "/"
   | "/briefing"
   | "/chat"
+  | "/orders"
   | "/transactions"
   | "/briefings"
   | "/settings"
@@ -15,6 +16,7 @@ export const queryKeys = {
   chatResume: ["chat-resume"] as const,
   portfolio: ["portfolio"] as const,
   allocation: ["allocation"] as const,
+  orders: ["orders"] as const,
   transactions: ["transactions"] as const,
   settings: ["settings"] as const,
   selfCheck: ["self-check"] as const,
@@ -32,6 +34,7 @@ export const screenKeys = {
   portfolio: [...queryKeys.portfolio, "view"] as const,
   allocation: [...queryKeys.allocation, "view"] as const,
   holdingStops: [...queryKeys.portfolio, "stops"] as const,
+  orders: [...queryKeys.orders, "view"] as const,
   transactions: [...queryKeys.transactions, "view"] as const,
   selfCheck: [...queryKeys.selfCheck, "view"] as const,
   status: [...queryKeys.status, "view"] as const,

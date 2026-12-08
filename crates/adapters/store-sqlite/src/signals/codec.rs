@@ -404,7 +404,7 @@ pub(super) fn encode_draft_evidence(evidence: &DraftRestoreEvidence) -> String {
     out.finish()
 }
 
-pub(super) fn decode_draft_evidence(payload: &str) -> rusqlite::Result<DraftRestoreEvidence> {
+pub(crate) fn decode_draft_evidence(payload: &str) -> rusqlite::Result<DraftRestoreEvidence> {
     let mut input = Decoder::new(payload);
     if input.next()? != "draft_v1" {
         return Err(invalid(()));

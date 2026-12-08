@@ -14,9 +14,14 @@ import {
 import { statusIpcText } from "./messages";
 import { settleWithSchema, type IpcFailure, type WireOutcome } from "./schema";
 import type {
+  OrderReconciliationIssue,
+  OrderReconciliationView,
+} from "./order-views";
+import type {
   AiUsageRow,
   CheckRecord,
   SelfCheckView,
+  SourceStatus,
   StatusView,
 } from "./screen-sources";
 import {
@@ -26,6 +31,8 @@ import {
   checkDetailKeys,
   checkKindCodes,
   checkKindKeys,
+  reconciliationIssueCodes,
+  reconciliationIssueKeys,
   runtimeProblemCodes,
   runtimeProblemKeys,
   sourceCodes,
@@ -118,61 +125,114 @@ const selfCheckSchema = z
       : { kind: "problem", problem: raw.problem },
   );
 
-const statusSchema = z
+const reconciliationIssueSchema = z
   .strictObject({
-    ai_runtime: z.enum(["ready", "missing"]),
-    ai_runtime_problem: z.enum(runtimeProblemCodes).optional(),
-    ai_resumes_at: optionalTimestamp,
-    sources: z.array(
-      z.strictObject({
-        source: z.enum(sourceCodes),
-        last_success: optionalTimestamp,
-      }),
-    ),
-    web_model: z.enum(["blocked", "retrying"]).optional(),
-    records: z.array(checkRecordSchema).optional(),
-    ai_usage: z.array(aiUsageRowSchema).optional(),
+    kind: z.enum(reconciliationIssueCodes),
+    client_order_id: z.string(),
+    broker_order_id: z.union([z.string(), z.null()]).optional(),
   })
-  .transform((raw, context): StatusView => {
-    const sources = raw.sources.map((row) => {
-      const id = parseEntityId(row.source);
-      return id.kind === "ok"
-        ? {
-            id: id.value,
-            name: asFreeText(text(sourceKeys[row.source], "ko")),
-            lastSuccess: row.last_success,
-          }
-        : undefined;
-    });
-    const kept = sources.filter((row) => row !== undefined);
-    if (kept.length !== sources.length) {
-      context.addIssue({ code: "custom", message: "source" });
+  .transform((raw, context): OrderReconciliationIssue => {
+    const id = parseEntityId(`${raw.kind}:${raw.client_order_id}`);
+    const shownOrder = parseFreeText(
+      raw.broker_order_id ?? raw.client_order_id,
+    );
+    if (id.kind !== "ok" || shownOrder.kind !== "ok") {
+      context.addIssue({ code: "custom", message: "reconciliationIssue" });
       return z.NEVER;
     }
-    const unavailableReason =
-      raw.ai_runtime_problem === undefined
-        ? text("status.claudeMissing", "ko")
-        : statusIpcText(runtimeProblemKeys[raw.ai_runtime_problem], "ko");
     return {
-      records: raw.records ?? [],
-      aiRuntime:
-        raw.ai_runtime === "ready"
-          ? { kind: "ready" }
-          : {
-              kind: "unavailable",
-              reason: asFreeText(unavailableReason),
-            },
-      aiLimit:
-        raw.ai_resumes_at === undefined
-          ? { kind: "available" }
-          : { kind: "waiting", resumesAt: raw.ai_resumes_at },
-      sources: kept,
-      aiUsage: raw.ai_usage ?? [],
-      ...(raw.web_model === undefined
-        ? {}
-        : { webModel: { kind: raw.web_model } }),
+      id: id.value,
+      kind: raw.kind,
+      orderId: shownOrder.value,
+      detail: asFreeText(
+        statusIpcText(reconciliationIssueKeys[raw.kind], "ko"),
+      ),
     };
   });
+
+const orderReconciliationSchema = z
+  .strictObject({
+    status: z.enum(["consistent", "mismatched", "incomplete", "failed"]),
+    checked_at: timestampSchema,
+    issues: z.array(reconciliationIssueSchema),
+  })
+  .transform((raw): OrderReconciliationView => ({
+    status: raw.status,
+    checkedAt: raw.checked_at,
+    issues: raw.issues,
+  }));
+
+const rawSourceSchema = z.strictObject({
+  source: z.enum(sourceCodes),
+  last_success: optionalTimestamp,
+});
+
+const parseSources = (
+  rawSources: readonly z.infer<typeof rawSourceSchema>[],
+): readonly SourceStatus[] | undefined => {
+  const mapped = rawSources.map((row) => {
+    const id = parseEntityId(row.source);
+    return id.kind === "ok"
+      ? {
+          id: id.value,
+          name: asFreeText(text(sourceKeys[row.source], "ko")),
+          lastSuccess: row.last_success,
+        }
+      : undefined;
+  });
+  const kept = mapped.filter((row) => row !== undefined);
+  return kept.length === mapped.length ? kept : undefined;
+};
+
+const rawStatusSchema = z.strictObject({
+  ai_runtime: z.enum(["ready", "missing"]),
+  ai_runtime_problem: z.enum(runtimeProblemCodes).optional(),
+  ai_resumes_at: optionalTimestamp,
+  sources: z.array(rawSourceSchema),
+  web_model: z.enum(["blocked", "retrying"]).optional(),
+  records: z.array(checkRecordSchema).optional(),
+  ai_usage: z.array(aiUsageRowSchema).optional(),
+  order_reconciliation: orderReconciliationSchema.optional(),
+});
+
+const buildAiState = (
+  raw: Readonly<z.infer<typeof rawStatusSchema>>,
+): Pick<StatusView, "aiRuntime" | "aiLimit" | "webModel"> => {
+  const unavailableReason =
+    raw.ai_runtime_problem === undefined
+      ? text("status.claudeMissing", "ko")
+      : statusIpcText(runtimeProblemKeys[raw.ai_runtime_problem], "ko");
+  return {
+    aiRuntime:
+      raw.ai_runtime === "ready"
+        ? { kind: "ready" }
+        : { kind: "unavailable", reason: asFreeText(unavailableReason) },
+    aiLimit:
+      raw.ai_resumes_at === undefined
+        ? { kind: "available" }
+        : { kind: "waiting", resumesAt: raw.ai_resumes_at },
+    ...(raw.web_model === undefined
+      ? {}
+      : { webModel: { kind: raw.web_model } }),
+  };
+};
+
+const statusSchema = rawStatusSchema.transform((raw, context): StatusView => {
+  const sources = parseSources(raw.sources);
+  if (sources === undefined) {
+    context.addIssue({ code: "custom", message: "source" });
+    return z.NEVER;
+  }
+  return {
+    records: raw.records ?? [],
+    ...buildAiState(raw),
+    sources,
+    aiUsage: raw.ai_usage ?? [],
+    ...(raw.order_reconciliation === undefined
+      ? {}
+      : { orderReconciliation: raw.order_reconciliation }),
+  };
+});
 
 export const settleSelfCheck = (
   outcome: WireOutcome,

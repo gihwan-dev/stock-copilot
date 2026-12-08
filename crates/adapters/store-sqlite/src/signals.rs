@@ -11,7 +11,7 @@ use application::{
     SignalInvalidationRepository, SignalMutation, SignalRepository, SignalSnapshot,
     SignalSourceFacts, SystemPortError, WriteCompleted,
 };
-pub(crate) use codec::encode_sources;
+pub(crate) use codec::{decode_draft_evidence, encode_sources};
 use codec::{decode_sources, encode_master};
 use domain::{
     AccountId, Draft, DraftRestoreEvidence, HistoricalSignal, HistoricalSignalOccurrence,
@@ -23,6 +23,7 @@ use draft_ops::{
     store_draft_standalone_tx,
 };
 use rusqlite::{OptionalExtension, params};
+pub(crate) use signal_ops::all_masters;
 use signal_ops::{
     commit_signal_tx, invalid_data, invalidate_signal_tx, load_occurrences_for, load_snapshot,
 };

@@ -21,7 +21,12 @@ import type { Result } from "../../../shared/lib";
 import { statusText } from "../messages";
 import { useStatus } from "../model/status";
 import { DataStatusCard } from "./DataStatusCard";
-import { RecordsCard, SourcesCard, UsageCard } from "./StatusTables";
+import {
+  OrderReconciliationCard,
+  RecordsCard,
+  SourcesCard,
+  UsageCard,
+} from "./StatusTables";
 
 type LoadData = () => Promise<Result<DataStatusView, IpcFailure>>;
 
@@ -94,6 +99,7 @@ const StatusReady = (props: {
       {statusText("intro", "ko")}
     </Text>
     <DataStatusCard load={props.loadData} jobs={props.jobs} />
+    <OrderReconciliationCard reconciliation={props.view.orderReconciliation} />
     <AiCard view={props.view} />
     <UsageCard usage={props.view.aiUsage} />
     <SourcesCard sources={props.view.sources} />

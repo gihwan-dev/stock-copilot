@@ -16,6 +16,17 @@ pub trait SubmissionLedger: Send + Sync {
         client_order_id: &'a ClientOrderId,
         prepared_at: Timestamp,
     ) -> BoxFuture<'a, Result<ConsumptionOutcome, SystemPortError>>;
+
+    fn note_prepared<'a>(&'a self, _record: &'a PreparedSubmissionRecord) -> BoxFuture<'a, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn record_outcome<'a>(
+        &'a self,
+        _record: &'a SubmissionResponseRecord,
+    ) -> BoxFuture<'a, Result<WriteCompleted, SystemPortError>> {
+        Box::pin(std::future::ready(Ok(WriteCompleted)))
+    }
 }
 
 pub struct LedgerTxPort(pub Arc<dyn SubmissionLedger>);
@@ -40,16 +51,19 @@ impl PreSubmitTransactionPort for LedgerTxPort {
             )
             .await?
         {
-            ConsumptionOutcome::Recorded => Ok(PreSubmitCommitOutcome::Committed),
+            ConsumptionOutcome::Recorded => {
+                self.0.note_prepared(record).await;
+                Ok(PreSubmitCommitOutcome::Committed)
+            }
             ConsumptionOutcome::AlreadyConsumed => Ok(PreSubmitCommitOutcome::AlreadyConsumed),
         }
     }
 
-    fn record_submission_outcome(
+    async fn record_submission_outcome(
         &self,
-        _record: &SubmissionResponseRecord,
-    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
-        std::future::ready(Ok(WriteCompleted))
+        record: &SubmissionResponseRecord,
+    ) -> Result<WriteCompleted, SystemPortError> {
+        self.0.record_outcome(record).await
     }
 }
 

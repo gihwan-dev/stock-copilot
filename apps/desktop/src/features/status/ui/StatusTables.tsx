@@ -1,17 +1,24 @@
 import type { ReactElement } from "react";
 import {
+  Badge,
   Card,
   ChartNumber,
   DataText,
+  Inline,
+  Stack,
   Table,
+  Text,
   TimestampText,
 } from "../../../shared/ds";
 import type {
   AiUsageRow,
   CheckRecord,
+  OrderReconciliationIssue,
+  OrderReconciliationStatus,
+  OrderReconciliationView,
   SourceStatus,
 } from "../../../shared/ipc";
-import { statusText } from "../messages";
+import { statusText, type StatusMessageKey } from "../messages";
 
 const TableRoot = Table.Root;
 const TableHead = Table.Head;
@@ -126,6 +133,98 @@ export const UsageCard = (props: {
           ))}
         </TableBody>
       </TableRoot>
+    )}
+  </Card>
+);
+
+const reconciliationSummaryKeys = {
+  consistent: "reconciliationConsistent",
+  mismatched: "reconciliationMismatched",
+  incomplete: "reconciliationIncomplete",
+  failed: "reconciliationFailed",
+} as const satisfies Record<OrderReconciliationStatus, StatusMessageKey>;
+
+const reconciliationBadgeKeys = {
+  consistent: "reconciliationBadgeConsistent",
+  mismatched: "reconciliationBadgeMismatched",
+  incomplete: "reconciliationBadgeIncomplete",
+  failed: "reconciliationBadgeFailed",
+} as const satisfies Record<OrderReconciliationStatus, StatusMessageKey>;
+
+const reconciliationTone = (
+  status: OrderReconciliationStatus,
+): "neutral" | "primary" | "alert" => {
+  switch (status) {
+    case "consistent":
+      return "primary";
+    case "mismatched":
+    case "failed":
+      return "alert";
+    case "incomplete":
+      return "neutral";
+  }
+};
+
+const ReconciliationIssuesTable = (props: {
+  readonly issues: readonly OrderReconciliationIssue[];
+}): ReactElement => (
+  <TableRoot dense="dense">
+    <TableHead>
+      <TableRow>
+        <TableHeader>{statusText("reconciliationOrderId", "ko")}</TableHeader>
+        <TableHeader>{statusText("reconciliationDetail", "ko")}</TableHeader>
+      </TableRow>
+    </TableHead>
+    <TableBody>
+      {props.issues.map((issue): ReactElement => (
+        <TableRow key={issue.id}>
+          <TableRowHeader>
+            <DataText value={issue.orderId} variant="code" />
+          </TableRowHeader>
+          <TableCell>
+            <DataText value={issue.detail} variant="body-sm" />
+          </TableCell>
+        </TableRow>
+      ))}
+    </TableBody>
+  </TableRoot>
+);
+
+export const OrderReconciliationCard = (props: {
+  readonly reconciliation: OrderReconciliationView | undefined;
+}): ReactElement => (
+  <Card title={statusText("reconciliationTitle", "ko")}>
+    {props.reconciliation === undefined ? (
+      <TableRoot empty={statusText("reconciliationEmpty", "ko")} />
+    ) : (
+      <Stack gap="space-3">
+        <Inline gap="space-2" align="center" wrap="wrap">
+          <Badge tone={reconciliationTone(props.reconciliation.status)}>
+            {statusText(
+              reconciliationBadgeKeys[props.reconciliation.status],
+              "ko",
+            )}
+          </Badge>
+          <Text variant="caption" tone="ink-muted">
+            {statusText("reconciliationCheckedAt", "ko")}
+          </Text>
+          <TimestampText
+            value={props.reconciliation.checkedAt}
+            variant="body-sm"
+          />
+        </Inline>
+        <Text variant="body-sm">
+          {statusText(
+            reconciliationSummaryKeys[props.reconciliation.status],
+            "ko",
+          )}
+        </Text>
+        {props.reconciliation.issues.length === 0 ? (
+          <Stack gap="space-1">{[]}</Stack>
+        ) : (
+          <ReconciliationIssuesTable issues={props.reconciliation.issues} />
+        )}
+      </Stack>
     )}
   </Card>
 );

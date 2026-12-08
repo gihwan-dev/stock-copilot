@@ -30,6 +30,7 @@ import type {
   RiskSaveOutcome,
 } from "./risk-editor";
 import type { ImportantDisclosuresView } from "./disclosure-views";
+import type { OrderHistoryView, OrderReconciliationView } from "./order-views";
 import type { UnrealizedPnl } from "./portfolio-views";
 import type { RuleScorecardView } from "./rule-views";
 import type { IpcFailure } from "./schema";
@@ -197,6 +198,7 @@ export type StatusView = {
   readonly webModel?: {
     readonly kind: "blocked" | "retrying";
   };
+  readonly orderReconciliation?: OrderReconciliationView | undefined;
 };
 
 type Load<T> = () => Promise<Result<T, IpcFailure>>;
@@ -207,6 +209,7 @@ export type ScreenSources = EstimateSources &
     readonly allocation: Load<AllocationView>;
     readonly importantDisclosures: Load<ImportantDisclosuresView>;
     readonly holdingStops: Load<HoldingStopsView>;
+    readonly orders: Load<OrderHistoryView>;
     readonly transactions: Load<TransactionsView>;
     readonly selfCheck: Load<SelfCheckView>;
     readonly status: Load<StatusView>;
@@ -238,6 +241,7 @@ export const pendingScreenSources: ScreenSources = {
   allocation: pending<AllocationView>(),
   importantDisclosures: pending<ImportantDisclosuresView>(),
   holdingStops: pending<HoldingStopsView>(),
+  orders: pending<OrderHistoryView>(),
   transactions: pending<TransactionsView>(),
   selfCheck: pending<SelfCheckView>(),
   status: pending<StatusView>(),

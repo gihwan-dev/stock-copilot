@@ -1,0 +1,32 @@
+{
+  "result": {
+    "orders": [
+      {
+        "orderId": "ord-open-1",
+        "symbol": "005930",
+        "side": "BUY",
+        "orderType": "LIMIT",
+        "timeInForce": "DAY",
+        "status": "PENDING",
+        "price": "71200",
+        "quantity": "2",
+        "orderAmount": null,
+        "currency": "KRW",
+        "orderedAt": "2026-11-25T09:30:00+09:00",
+        "canceledAt": null,
+        "execution": {
+          "filledQuantity": "0",
+          "averageFilledPrice": null,
+          "filledAmount": null,
+          "commission": null,
+          "tax": null,
+          "filledAt": null,
+          "settlementDate": null
+        }
+      }
+    ],
+    "hasNext": false,
+    "nextCursor": null
+  },
+  "error": null
+}

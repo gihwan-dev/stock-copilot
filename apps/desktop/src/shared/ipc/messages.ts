@@ -35,6 +35,7 @@ const catalog = {
   "check.ai-limit": { ko: "AI 사용 한도" as UiText },
   "check.web-model": { ko: "Gemini 모델" as UiText },
   "check.order-prerequisite": { ko: "주문 사전 요건" as UiText },
+  "check.order-reconciliation": { ko: "토스 주문 대조" as UiText },
   "detail.healthy": { ko: "정상이에요." as UiText },
   "detail.toss-key-invalid": { ko: "토스 키가 맞지 않아요." as UiText },
   "detail.toss-key-permission": {
@@ -93,6 +94,24 @@ const catalog = {
   },
   "detail.order-dollar-shortage": {
     ko: "달러가 부족해 환전이 필요해요." as UiText,
+  },
+  "detail.order-reconciliation-mismatched": {
+    ko: "앱 주문 기록과 토스 주문 내역에 차이가 있어요." as UiText,
+  },
+  "detail.order-reconciliation-incomplete": {
+    ko: "토스 주문 내역 일부를 확인하지 못해 대조를 끝내지 못했어요." as UiText,
+  },
+  "detail.order-reconciliation-failed": {
+    ko: "토스 주문 내역을 불러오지 못해 대조하지 못했어요." as UiText,
+  },
+  "reconciliation.accepted-but-missing": {
+    ko: "접수된 주문이 토스 내역에 보이지 않아요." as UiText,
+  },
+  "reconciliation.content-mismatch": {
+    ko: "주문 종목·방향·수량이나 가격 정보가 서로 달라요." as UiText,
+  },
+  "reconciliation.unknown-without-broker-order": {
+    ko: "결과가 확인되지 않은 주문이 토스 내역에 없어요." as UiText,
   },
   "task.chat": { ko: "채팅" as UiText },
   "task.morning-briefing": { ko: "아침 브리핑" as UiText },

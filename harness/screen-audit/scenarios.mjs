@@ -71,6 +71,7 @@ const filled = () => ({
         : data.instrumentDetail(),
     ),
   thesis: () => fx.ok(data.thesis()),
+  orders: () => fx.ok(data.orders()),
   transactions: () => fx.ok(data.transactions()),
   selfCheck: () => fx.ok({ kind: "clear" }),
   status: () => fx.ok(data.status({ kind: "ready" }, { kind: "available" })),
@@ -399,6 +400,28 @@ export const scenarios = {
   "briefings-error": {
     path: "/briefings",
     setup: () => base({ sources: { briefings: () => fx.fail("retryable") } }),
+  },
+  "orders-ready": {
+    path: "/orders",
+    setup: () => base({ sources: filled() }),
+  },
+  "orders-empty": {
+    path: "/orders",
+    setup: () =>
+      base({
+        sources: {
+          orders: () =>
+            fx.ok({
+              recordedAt: fx.at("2026-11-25T10:15:00+09:00"),
+              refresh: "complete",
+              rows: [],
+            }),
+        },
+      }),
+  },
+  "orders-error": {
+    path: "/orders",
+    setup: () => base({ sources: { orders: () => fx.fail("retryable") } }),
   },
   "transactions-ready": {
     path: "/transactions",

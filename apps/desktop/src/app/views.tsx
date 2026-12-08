@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { AboutSection } from "../features/about";
-import { BriefingCard, BriefingHistoryScreen } from "../features/briefing";
+import { BriefingCard } from "../features/briefing";
 import { ImportantDisclosureCards } from "../features/disclosures";
 import { useDashboardResearch } from "../features/research";
 import { PortfolioOverview } from "../features/portfolio";
@@ -11,7 +11,6 @@ import { RiskEditors } from "../features/settings-risk";
 import { ScorecardPanel } from "../features/scorecard";
 import { SignalCards } from "../features/signal";
 import { StatusScreen } from "../features/status";
-import { TransactionsScreen } from "../features/transactions";
 import { UpdateCard } from "../features/updates";
 import { Card, EmptyState, Page, Skeleton, Stack } from "../shared/ds";
 import { coreJobRuns, coreUpdateClient, getDataStatus } from "../shared/ipc";
@@ -82,6 +81,25 @@ const HomeBriefing = (): ReactElement => {
   );
 };
 
+const HomeSignals = (): ReactElement => {
+  const go = useNavigate();
+  const sources = useSources();
+  return (
+    <SignalCards
+      sources={sources}
+      onOpenOrders={(): void => {
+        go("/orders");
+      }}
+      footer={
+        <ScorecardPanel
+          load={sources.scorecard}
+          ruleLoad={sources.ruleScorecard}
+        />
+      }
+    />
+  );
+};
+
 const StartupNotice = (props: {
   readonly view: Exclude<ReturnType<typeof useAppVersion>, { status: "ready" }>;
   readonly retry: () => void;
@@ -145,17 +163,7 @@ const DashboardView = ({
           candidates: research("candidates"),
           economy: research("economy"),
         }}
-        signals={
-          <SignalCards
-            sources={sources}
-            footer={
-              <ScorecardPanel
-                load={sources.scorecard}
-                ruleLoad={sources.ruleScorecard}
-              />
-            }
-          />
-        }
+        signals={<HomeSignals />}
         briefing={<HomeBriefing />}
       />
     </DockPreferences>
@@ -164,31 +172,6 @@ const DashboardView = ({
 export const HomeView = (): ReactElement => {
   const preferences = useDashboardDockPreferences();
   return <DashboardView key={preferences.profile} preferences={preferences} />;
-};
-export const BriefingsRouteView = (): ReactElement => {
-  const go = useNavigate();
-  const sources = useSources();
-  return (
-    <BriefingHistoryScreen
-      load={sources.briefings}
-      onBack={(): void => {
-        go("/");
-      }}
-    />
-  );
-};
-
-export const TransactionsView = (): ReactElement => {
-  const go = useNavigate();
-  const sources = useSources();
-  return (
-    <TransactionsScreen
-      load={sources.transactions}
-      onBack={(): void => {
-        go("/");
-      }}
-    />
-  );
 };
 
 export const SettingsRouteView = (): ReactElement => {

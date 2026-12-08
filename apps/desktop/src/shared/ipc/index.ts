@@ -1,63 +1,55 @@
 export { chatSessions, createChatSession } from "./chat-sessions";
-export type { IpcFailure } from "./call";
 export { coreUpdateClient, type UpdateClient } from "./update-client";
 export { getAllocation, getHoldingStops, getPortfolio } from "./portfolio-call";
 export type { UpdateState, UpdateStatus } from "./update-schema";
-export {
-  appVersion,
-  getBriefings,
-  getSettings,
-  listenUiEvent,
-  openExternal,
-  setOrderPermission,
-  cancelChatTurn,
-  chatHistory,
-  newChatSessionId,
-  mainChatSession,
-  newChatTurn,
-  resubscribeChatTurn,
-  startChatTurn,
-} from "./call";
+export { appVersion, getBriefings, getSettings } from "./call";
+export { listenUiEvent, openExternal, setOrderPermission } from "./call";
+export { cancelChatTurn, chatHistory, newChatSessionId } from "./call";
+export { mainChatSession, newChatTurn, resubscribeChatTurn } from "./call";
+export { startChatTurn, type ChatListener, type IpcFailure } from "./call";
+export { parseAlias, parseClockTime, parseConfigPath } from "./schema";
+export { parseContact, parsePrinciple, parseSecretText } from "./schema";
+export { parseTickerField, type AccountRef, type AppVersion } from "./schema";
+export type { ClockTime, CommandError, CommandFailureReason } from "./schema";
+export type { ConfigPathText, ContactText, CoreUiEvent } from "./schema";
+export type { OpenExternalResult, PrincipleText, SecretText } from "./schema";
+export { readWidgetLayout, type HorizonOption } from "./settings-schema";
 export type {
-  AppVersion,
-  CommandError,
-  CommandFailureReason,
-  CoreUiEvent,
-  OpenExternalResult,
-  AccountRef,
-  ClockTime,
-  ConfigPathText,
-  ContactText,
-  PrincipleText,
-  SecretText,
-} from "./schema";
-export type {
-  HorizonOption,
   OrderPermissionState,
   OrderSwitchOutcome,
+} from "./settings-schema";
+export type {
   RiskAppetiteOption,
   SettingsView,
   ToggleState,
 } from "./settings-schema";
-export { pendingScreenSources } from "./screen-sources";
-export type { HoldingStopReading, HoldingStopsView } from "./screen-sources";
+export { pendingScreenSources, type AiUsageRow } from "./screen-sources";
 export type {
-  AiUsageRow,
   AllocationRow,
   AllocationView,
   CheckRecord,
+} from "./screen-sources";
+export type {
   CurrencyValue,
   HoldingRow,
+  HoldingStopReading,
+} from "./screen-sources";
+export type {
+  HoldingStopsView,
   PortfolioView,
   ScreenSources,
+} from "./screen-sources";
+export type {
   SelfCheckProblem,
   SelfCheckView,
   SourceStatus,
+} from "./screen-sources";
+export type {
   StatusView,
   TransactionKind,
   TransactionRow,
-  TransactionsView,
 } from "./screen-sources";
+export type { TransactionsView } from "./screen-sources";
 export { toScreenState, type ScreenState } from "./screen-state";
 export {
   cardExpiries,
@@ -105,57 +97,45 @@ export type {
   WatchlistChange,
 } from "./estimate-views";
 export type { SignalSizingGap, SignalWeightGap } from "./signal-sizing-views";
-export type { ChatListener } from "./call";
+export { chatChangeTopics, type ChatCardKind } from "./chat-types";
 export type {
-  ChatCardKind,
   ChatCardRef,
+  ChatChangeTopic,
   ChatContentChunk,
+} from "./chat-types";
+export type {
   ChatEndChunk,
   ChatFailureReason,
   ChatHistory,
-  ChatHistoryEntry,
-  ChatSessionItem,
-  ChatNumberCheck,
+} from "./chat-types";
+export type { ChatHistoryEntry, ChatNumberCheck } from "./chat-types";
+export type {
   ChatScreenContext,
+  ChatSessionItem,
   ChatSource,
+} from "./chat-types";
+export type {
   ChatSourceKind,
   ChatStreamChunk,
   ChatStreamEvent,
-  ChatChangeTopic,
+} from "./chat-types";
+export type {
   ChatToolStatus,
   ChatToolTopic,
+  ChatTurnSettled,
 } from "./chat-types";
-export type { ChatTurnSettled, ChatTurnStatus } from "./chat-types";
-export { chatChangeTopics } from "./chat-types";
-export {
-  parseAlias,
-  parseClockTime,
-  parseConfigPath,
-  parseContact,
-  parsePrinciple,
-  parseSecretText,
-  parseTickerField,
-} from "./schema";
-export type {
-  AccountSelection,
-  CashMinPercent,
-  ConcentrationCount,
-  ConnectionState,
-  Principles,
-  PublicIp,
-  TossConnection,
-} from "./setup-schema";
+export type { ChatTurnStatus } from "./chat-types";
 export { cashMinPercents, concentrationCounts } from "./setup-schema";
+export type { AccountSelection, CashMinPercent } from "./setup-schema";
+export type { ConcentrationCount, ConnectionState } from "./setup-schema";
+export type { Principles, PublicIp, TossConnection } from "./setup-schema";
+export { aiEfforts, aiModels, budgetPercents } from "./ai-schema";
+export type { AiEffort, AiModel, AiSettings, AiTaskSetting } from "./ai-schema";
 export type {
-  AiEffort,
-  AiModel,
-  AiSettings,
-  AiTaskSetting,
   BudgetPercent,
   ScheduledJobSetting,
   ScheduledJobs,
 } from "./ai-schema";
-export { aiEfforts, aiModels, budgetPercents } from "./ai-schema";
 export {
   type AliasRow,
   type DailyMovePercent,
@@ -172,11 +152,12 @@ export {
   intervalMinutes,
   newsPerHourCounts,
 } from "./news-schema";
-export type { SettingsClient, TossKeys } from "./settings-client";
 export {
   coreSettingsClient,
   coreSetupClient,
   unavailableSettingsClient,
+  type SettingsClient,
+  type TossKeys,
 } from "./settings-client";
 export {
   investorProfile,
@@ -209,14 +190,33 @@ export {
   type ManualRun,
   type ManualRunReceipt,
 } from "./job-activity-call";
-export { coreEstimateRuns, type EstimateRunClient } from "./estimate-runs";
-export type { EstimateActivity, EstimateActivityView } from "./estimate-runs";
-export { estimateRefreshMs } from "./estimate-runs";
-export { manualRunAction, manualRunPhase, runRequestState } from "./manual-run";
-export type { ManualRunPhase, RunRequestState } from "./manual-run";
+export {
+  coreEstimateRuns,
+  estimateRefreshMs,
+  type EstimateActivity,
+  type EstimateActivityView,
+  type EstimateRunClient,
+} from "./estimate-runs";
+export {
+  manualRunAction,
+  manualRunPhase,
+  runRequestState,
+  type ManualRunPhase,
+  type RunRequestState,
+} from "./manual-run";
 export { getScorecard } from "./scorecard-call";
 export { getImportantDisclosures } from "./disclosures-call";
 export type { ImportantDisclosureLine } from "./disclosure-views";
+export { getOrderHistory } from "./orders-call";
+export type {
+  OrderHistoryRow,
+  OrderHistoryView,
+  OrderReconciliationIssue,
+  OrderReconciliationStatus,
+  OrderReconciliationView,
+  OrderSide,
+  OrderStatus,
+} from "./order-views";
 export { getTransactions } from "./transactions-call";
 export { getThesis } from "./thesis-call";
 export { getSignals, requestOrderApproval, skipSignal } from "./signals-call";
@@ -246,5 +246,4 @@ export type {
   ResearchLayerCardView,
   ReviewTierView,
 } from "./dashboard-research-rows";
-export { readWidgetLayout } from "./settings-schema";
 export { parseInputTicker } from "./input-ticker";

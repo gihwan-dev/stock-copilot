@@ -24,14 +24,23 @@ const plans = {
   },
   transactions: {
     scope: "keys",
-    keys: [queryKeys.transactions, queryKeys.portfolio, queryKeys.allocation],
+    keys: [
+      queryKeys.transactions,
+      queryKeys.orders,
+      queryKeys.status,
+      queryKeys.portfolio,
+      queryKeys.allocation,
+    ],
   },
   status: {
     scope: "keys",
     keys: [queryKeys.selfCheck, queryKeys.status, queryKeys.settings],
   },
   jobs: { scope: "keys", keys: [queryKeys.status] },
-  activity: { scope: "keys", keys: [queryKeys.importantDisclosures] },
+  activity: {
+    scope: "keys",
+    keys: [queryKeys.importantDisclosures, queryKeys.orders, queryKeys.status],
+  },
   briefing: { scope: "keys", keys: [queryKeys.briefings] },
   navigation: { scope: "keys", keys: [] },
 } as const satisfies Record<CoreUiEvent["category"], EventInvalidationPlan>;

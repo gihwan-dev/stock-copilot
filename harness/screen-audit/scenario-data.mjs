@@ -304,6 +304,41 @@ export const scorecard = () => ({
   ],
 });
 
+export const orders = () => ({
+  recordedAt: fx.at("2026-11-25T10:15:00+09:00"),
+  refresh: "complete",
+  rows: [
+    {
+      id: fx.id("ord-20261125-001"),
+      orderedAt: fx.at("2026-11-25T09:30:00+09:00"),
+      symbol: fx.ticker("005930"),
+      name: fx.free("예시전자"),
+      side: "buy",
+      quantity: fx.qty("3"),
+      filledQuantity: fx.qty("3"),
+      price: fx.krw("71200"),
+      filledAmount: fx.krw("213600"),
+      status: "filled",
+      progress: "filled",
+      filledAt: fx.at("2026-11-25T09:30:12+09:00"),
+    },
+    {
+      id: fx.id("ord-20261125-002"),
+      orderedAt: fx.at("2026-11-25T10:10:00+09:00"),
+      symbol: fx.ticker("207940"),
+      name: fx.free("예시바이오"),
+      side: "sell",
+      quantity: fx.qty("1"),
+      filledQuantity: fx.qty("0"),
+      price: fx.krw("800000"),
+      filledAmount: undefined,
+      status: "pending",
+      progress: "unfilled",
+      filledAt: undefined,
+    },
+  ],
+});
+
 export const transactions = () => ({
   recordedAt: fx.at("2026-11-25T09:00:00+09:00"),
   rows: [
@@ -355,6 +390,11 @@ export const status = (aiRuntime, aiLimit) => ({
       seconds: fx.dec("42"),
     },
   ],
+  orderReconciliation: {
+    status: "consistent",
+    checkedAt: fx.at("2026-11-25T10:15:00+09:00"),
+    issues: [],
+  },
 });
 
 export const profile = () => ({

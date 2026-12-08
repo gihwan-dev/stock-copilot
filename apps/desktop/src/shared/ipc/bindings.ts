@@ -1280,7 +1280,7 @@ export type SystemScope = "current";
 
 export type TossConnectionQuery = "current";
 
-export type TransactionsScope = "recent";
+export type TransactionsScope = "recent" | "orders";
 
 export type UiAccountRow = {
   id: string;
@@ -1658,7 +1658,10 @@ export type UiCheckDetail =
   | "web-model-retrying"
   | "order-risk-notice"
   | "order-exchange-setting"
-  | "order-dollar-shortage";
+  | "order-dollar-shortage"
+  | "order-reconciliation-mismatched"
+  | "order-reconciliation-incomplete"
+  | "order-reconciliation-failed";
 
 export type UiCheckKind =
   | "toss-connection"
@@ -1667,7 +1670,8 @@ export type UiCheckKind =
   | "ai-environment"
   | "ai-limit"
   | "web-model"
-  | "order-prerequisite";
+  | "order-prerequisite"
+  | "order-reconciliation";
 
 export type UiCheckRecord = {
   id: string;
@@ -3104,7 +3108,96 @@ export type UiOptionalKeyState = "configured" | "unconfigured";
 
 export type UiOrderCountLimit = "off" | "3" | "5" | "10";
 
+export type UiOrderHistoryRow =
+  UiOrderHistoryRow_Serialize | UiOrderHistoryRow_Deserialize;
+
+export type UiOrderHistoryRow_Deserialize = {
+  id: string;
+  ordered_at: string;
+  symbol: string;
+  name: string;
+  side: UiOrderSide;
+  quantity: string;
+  filled_quantity: string;
+  price?: UiMoney | null;
+  filled_amount?: UiMoney | null;
+  status: UiOrderStatus;
+  progress: UiOrderProgress;
+  filled_at?: string | null;
+};
+
+export type UiOrderHistoryRow_Serialize = {
+  id: string;
+  ordered_at: string;
+  symbol: string;
+  name: string;
+  side: UiOrderSide;
+  quantity: string;
+  filled_quantity: string;
+  price: UiMoney | null;
+  filled_amount: UiMoney | null;
+  status: UiOrderStatus;
+  progress: UiOrderProgress;
+  filled_at: string | null;
+};
+
+export type UiOrderHistoryView =
+  UiOrderHistoryView_Serialize | UiOrderHistoryView_Deserialize;
+
+export type UiOrderHistoryView_Deserialize = {
+  recorded_at: string;
+  rows: UiOrderHistoryRow_Deserialize[];
+  refresh: UiOrderRefreshState;
+};
+
+export type UiOrderHistoryView_Serialize = {
+  recorded_at: string;
+  rows: UiOrderHistoryRow_Serialize[];
+  refresh: UiOrderRefreshState;
+};
+
 export type UiOrderPermission = "off" | "on";
+
+export type UiOrderProgress =
+  "unfilled" | "partially-filled" | "filled" | "ended";
+
+export type UiOrderReconciliation =
+  UiOrderReconciliation_Serialize | UiOrderReconciliation_Deserialize;
+
+export type UiOrderReconciliationIssue =
+  UiOrderReconciliationIssue_Serialize | UiOrderReconciliationIssue_Deserialize;
+
+export type UiOrderReconciliationIssueKind =
+  "accepted-but-missing" | "content-mismatch" | "unknown-without-broker-order";
+
+export type UiOrderReconciliationIssue_Deserialize = {
+  kind: UiOrderReconciliationIssueKind;
+  client_order_id: string;
+  broker_order_id?: string | null;
+};
+
+export type UiOrderReconciliationIssue_Serialize = {
+  kind: UiOrderReconciliationIssueKind;
+  client_order_id: string;
+  broker_order_id: string | null;
+};
+
+export type UiOrderReconciliationStatus =
+  "consistent" | "mismatched" | "incomplete" | "failed";
+
+export type UiOrderReconciliation_Deserialize = {
+  status: UiOrderReconciliationStatus;
+  checked_at: string;
+  issues: UiOrderReconciliationIssue_Deserialize[];
+};
+
+export type UiOrderReconciliation_Serialize = {
+  status: UiOrderReconciliationStatus;
+  checked_at: string;
+  issues: UiOrderReconciliationIssue_Serialize[];
+};
+
+export type UiOrderRefreshState = "complete" | "partial-failure";
 
 export type UiOrderSettingsDraft = {
   market_orders: UiSwitch;
@@ -3112,6 +3205,17 @@ export type UiOrderSettingsDraft = {
   card_expiry: UiCardExpiry;
   order_count_limit: UiOrderCountLimit;
 };
+
+export type UiOrderSide = "buy" | "sell";
+
+export type UiOrderStatus =
+  | "pending"
+  | "partial-filled"
+  | "filled"
+  | "canceled"
+  | "rejected"
+  | "replaced"
+  | "unknown";
 
 export type UiOrderSwitch = "on" | "off";
 
@@ -3805,6 +3909,7 @@ export type UiStatusView_Deserialize = {
   web_model?: UiWebModel | null;
   records?: UiCheckRecord[];
   ai_usage?: UiAiUsageRow[];
+  order_reconciliation?: UiOrderReconciliation_Deserialize | null;
 };
 
 export type UiStatusView_Serialize = {
@@ -3815,6 +3920,7 @@ export type UiStatusView_Serialize = {
   web_model?: UiWebModel;
   records?: UiCheckRecord[];
   ai_usage?: UiAiUsageRow[];
+  order_reconciliation?: UiOrderReconciliation_Serialize;
 };
 
 export type UiStopPreview = {
@@ -4000,11 +4106,13 @@ export type UiTransactionsView =
 export type UiTransactionsView_Deserialize = {
   recorded_at: string;
   rows: UiTransactionRow_Deserialize[];
+  order_history?: UiOrderHistoryView_Deserialize | null;
 };
 
 export type UiTransactionsView_Serialize = {
   recorded_at: string;
   rows: UiTransactionRow_Serialize[];
+  order_history?: UiOrderHistoryView_Serialize;
 };
 
 export type UiUnrealized = UiUnrealized_Serialize | UiUnrealized_Deserialize;

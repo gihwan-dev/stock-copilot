@@ -28,7 +28,7 @@ pub(super) fn integrity() -> SystemPortError {
     SystemPortError::new(SystemPort::Repository, SystemFailure::RepositoryIntegrity)
 }
 
-pub(super) fn all_masters(connection: &Connection) -> rusqlite::Result<Vec<MasterInstrument>> {
+pub(crate) fn all_masters(connection: &Connection) -> rusqlite::Result<Vec<MasterInstrument>> {
     let mut statement = connection.prepare(sql::ALL_MASTERS)?;
     let payloads = statement
         .query_map([], |row| row.get::<_, String>(0))?

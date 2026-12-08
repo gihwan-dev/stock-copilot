@@ -109,8 +109,20 @@ const useHandlers = (sources: SignalActions): SignalHandlers => {
 export const SignalCards = (props: {
   readonly sources: SignalActions;
   readonly footer: ReactElement;
+  readonly onOpenOrders?: (() => void) | undefined;
 }): ReactElement => (
-  <Card title={signalText("title", "ko")} layout="flow">
+  <Card
+    title={signalText("title", "ko")}
+    layout="flow"
+    actions={
+      props.onOpenOrders === undefined
+        ? undefined
+        : {
+            label: signalText("openOrders", "ko"),
+            onPress: props.onOpenOrders,
+          }
+    }
+  >
     <SignalList
       load={props.sources.signals}
       handlers={useHandlers(props.sources)}
