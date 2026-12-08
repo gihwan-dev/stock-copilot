@@ -66,7 +66,7 @@ test("a manual run the core refuses becomes a typed command failure", async () =
   });
 });
 
-test("activity is polled only while a job is queued or running", () => {
+test("activity is polled while a job is queued, running, or recovering from an IPC error", () => {
   expect(
     activityRefreshMs({
       kind: "ok",
@@ -103,7 +103,10 @@ test("activity is polled only while a job is queued or running", () => {
   ).toBe(0);
   expect(
     activityRefreshMs({ kind: "err", error: { kind: "invalid-response" } }),
-  ).toBe(0);
+  ).toBe(3000);
+  expect(activityRefreshMs({ kind: "err", error: { kind: "timeout" } })).toBe(
+    3000,
+  );
 });
 
 test("a job activity change is its own event category", () => {

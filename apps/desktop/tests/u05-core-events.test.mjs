@@ -39,6 +39,8 @@ test("U-05 mounted app subscribes to core ui-event and invalidates queries on co
           queryKeys.transactions,
           queryKeys.selfCheck,
           queryKeys.status,
+          queryKeys.weeklyReview,
+          queryKeys.briefings,
         ]) {
           await queryClient.prefetchQuery({
             queryKey: key,
@@ -91,6 +93,34 @@ test("U-05 mounted app subscribes to core ui-event and invalidates queries on co
       });
       const statusInvalidated = queryClient.getQueryState(queryKeys.status)?.isInvalidated;
 
+      await seedAll();
+      await events.uiEvent.emit("JobActivityChanged");
+      await waitFor(() => {
+        if (!queryClient.getQueryState(queryKeys.briefings)?.isInvalidated) {
+          throw new Error("briefings not invalidated");
+        }
+      });
+      const jobsCheck = {
+        status: queryClient.getQueryState(queryKeys.status)?.isInvalidated,
+        weeklyReview: queryClient.getQueryState(queryKeys.weeklyReview)?.isInvalidated,
+        briefings: queryClient.getQueryState(queryKeys.briefings)?.isInvalidated,
+        portfolio: queryClient.getQueryState(queryKeys.portfolio)?.isInvalidated,
+      };
+
+      await seedAll();
+      await events.uiEvent.emit({
+        BriefingFinished: { kind: "Morning", date: "2026-12-08" },
+      });
+      await waitFor(() => {
+        if (!queryClient.getQueryState(queryKeys.briefings)?.isInvalidated) {
+          throw new Error("briefings not invalidated on BriefingFinished");
+        }
+      });
+      const briefingCheck = {
+        briefings: queryClient.getQueryState(queryKeys.briefings)?.isInvalidated,
+        status: queryClient.getQueryState(queryKeys.status)?.isInvalidated,
+      };
+
       const beforeResetCalls = appVersionCalls;
       await events.uiEvent.emit("StoredDataChanged");
       await waitFor(() => {
@@ -117,6 +147,8 @@ test("U-05 mounted app subscribes to core ui-event and invalidates queries on co
         settingsCheck,
         portfolioCheck,
         statusInvalidated,
+        jobsCheck,
+        briefingCheck,
         afterAccountCalls,
         afterUnmountCalls,
       };
@@ -143,6 +175,22 @@ test("U-05 mounted app subscribes to core ui-event and invalidates queries on co
       },
     );
     assert.equal(result.statusInvalidated, true);
+    assert.deepEqual(
+      { ...result.jobsCheck },
+      {
+        status: true,
+        weeklyReview: true,
+        briefings: true,
+        portfolio: false,
+      },
+    );
+    assert.deepEqual(
+      { ...result.briefingCheck },
+      {
+        briefings: true,
+        status: false,
+      },
+    );
     assert.equal(result.afterUnmountCalls, result.afterAccountCalls);
   } finally {
     bundle.close();
