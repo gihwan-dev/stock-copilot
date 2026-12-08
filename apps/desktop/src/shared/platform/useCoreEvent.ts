@@ -30,14 +30,18 @@ const plans = {
     scope: "keys",
     keys: [queryKeys.selfCheck, queryKeys.status, queryKeys.settings],
   },
-  jobs: { scope: "keys", keys: [queryKeys.status, queryKeys.weeklyReview] },
+  jobs: {
+    scope: "keys",
+    keys: [queryKeys.status, queryKeys.weeklyReview, queryKeys.briefings],
+  },
   activity: { scope: "keys", keys: [queryKeys.importantDisclosures] },
   briefing: { scope: "keys", keys: [queryKeys.briefings] },
   navigation: { scope: "keys", keys: [] },
 } as const satisfies Record<CoreUiEvent["category"], EventInvalidationPlan>;
 
-const invalidationForCoreEvent = (event: CoreUiEvent): EventInvalidationPlan =>
-  plans[event.category];
+export const invalidationForCoreEvent = (
+  event: CoreUiEvent,
+): EventInvalidationPlan => plans[event.category];
 
 export const useCoreEvent = (): void => {
   const client = useQueryClient();

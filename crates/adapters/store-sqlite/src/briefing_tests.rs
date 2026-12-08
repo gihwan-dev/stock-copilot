@@ -141,3 +141,35 @@ fn briefing_sql_constants_match_the_migration_and_prepare() {
         connection.prepare(statement).expect(statement);
     }
 }
+
+#[test]
+fn same_day_failed_briefing_updates_finished_at_and_failure_reason() {
+    let fixture = Fixture::new();
+    let db = Database::open(&DatabasePath::new(fixture.path()), &key(), &clock()).expect("open");
+    let rt = runtime();
+    let store = BriefingStore::new(&db);
+    let morning_id = BriefingId::new(BriefingKind::Morning, date(8));
+    let first_failure = BriefingRecord {
+        id: morning_id,
+        finished_at: at(1_796_685_600),
+        outcome: BriefingOutcome::Failed(BriefingFailure::ProviderUnavailable),
+    };
+    let other_day = completed(7, BriefingKind::ClosingReview, "전날 마감");
+    let latest_failure = BriefingRecord {
+        id: morning_id,
+        finished_at: at(1_796_696_340),
+        outcome: BriefingOutcome::Failed(BriefingFailure::FormatRejected),
+    };
+    rt.block_on(store.save(&first_failure)).expect("first");
+    rt.block_on(store.save(&other_day)).expect("other");
+    rt.block_on(store.save(&latest_failure)).expect("latest");
+    assert_eq!(
+        rt.block_on(store.find(&morning_id)).expect("find"),
+        Some(latest_failure.clone())
+    );
+    assert_eq!(
+        rt.block_on(store.recent()).expect("recent"),
+        vec![other_day, latest_failure]
+    );
+    rt.block_on(db.close()).expect("close");
+}

@@ -115,13 +115,15 @@ export type ActivityRefreshMs = typeof busyRefreshMs | typeof idleRefreshMs;
 
 export const activityRefreshMs = (
   reply: Result<JobActivityView, IpcFailure> | undefined,
-): ActivityRefreshMs =>
-  reply?.kind === "ok" &&
-  reply.value.jobs.some(
+): ActivityRefreshMs => {
+  if (reply === undefined) return idleRefreshMs;
+  if (reply.kind === "err") return busyRefreshMs;
+  return reply.value.jobs.some(
     (row) => row.activity === "queued" || row.activity === "running",
   )
     ? busyRefreshMs
     : idleRefreshMs;
+};
 
 export type JobRunClient = {
   readonly load: () => Promise<Result<JobActivityView, IpcFailure>>;
