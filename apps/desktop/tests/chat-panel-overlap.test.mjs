@@ -26,6 +26,15 @@ const openPage = async (target, scenario, size) => {
   await page.goto(`${target.url}?s=${encodeURIComponent(scenario)}`);
   await page.waitForFunction(() => globalThis.auditState !== undefined);
   assert.equal(await page.evaluate(() => globalThis.auditState), "ready");
+  await page.evaluate(() => globalThis.document.fonts.ready);
+  await page.evaluate(
+    () =>
+      new Promise((done) =>
+        globalThis.requestAnimationFrame(() =>
+          globalThis.requestAnimationFrame(done),
+        ),
+      ),
+  );
   return { context, page };
 };
 
@@ -189,9 +198,14 @@ const wrapHeader = (page, label, cause) =>
       );
       const single = header.getBoundingClientRect().height;
       const titleLine = title.getBoundingClientRect().height;
-      if (grow === "long-title")
-        title.textContent = `${title.textContent} `.repeat(40);
-      else {
+      if (grow === "long-title") {
+        const unit = `${title.textContent.trim()} `;
+        const wrapped = () =>
+          header.getBoundingClientRect().height > single &&
+          title.getBoundingClientRect().height >= titleLine * 2;
+        for (let count = 2; count <= 120 && !wrapped(); count += 1)
+          title.textContent = unit.repeat(count).trim();
+      } else {
         const slot = [...header.children].find((item) => item.contains(button));
         const below = () =>
           button.getBoundingClientRect().top >=
