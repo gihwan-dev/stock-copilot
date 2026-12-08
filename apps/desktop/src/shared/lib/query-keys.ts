@@ -26,6 +26,7 @@ export const queryKeys = {
   instruments: ["instruments"] as const,
   briefings: ["briefings"] as const,
   thesis: ["thesis"] as const,
+  weeklyReview: ["weekly-review"] as const,
 } as const;
 
 export const screenKeys = {
@@ -41,6 +42,7 @@ export const screenKeys = {
   ruleScorecard: [...queryKeys.ruleScorecard, "view"] as const,
   instruments: [...queryKeys.instruments, "view"] as const,
   briefings: [...queryKeys.briefings, "view"] as const,
+  weeklyReview: [...queryKeys.weeklyReview, "view"] as const,
 } as const;
 
 export const settingsKeys = {

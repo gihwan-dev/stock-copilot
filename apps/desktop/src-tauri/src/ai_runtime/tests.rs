@@ -949,3 +949,128 @@ fn attached_routed_ai_attributes_isolation_events_to_actual_provider() {
         );
     });
 }
+
+struct ObservedStream(Vec<application::SearchObservation>);
+
+impl AiEventStream for ObservedStream {
+    fn next(&mut self) -> impl Future<Output = Result<Option<AiEvent>, InformationError>> + Send {
+        ready(Ok(None))
+    }
+
+    fn search_observations(&self) -> &[application::SearchObservation] {
+        &self.0
+    }
+}
+
+struct ObservedProvider(Vec<application::SearchObservation>);
+
+impl AiProvider for ObservedProvider {
+    type Stream = ObservedStream;
+
+    fn run(
+        &self,
+        _spec: RunSpec,
+    ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
+        ready(Ok(ObservedStream(self.0.clone())))
+    }
+
+    fn resume(
+        &self,
+        _spec: RunSpec,
+        _history: ChatHistory,
+        _message: UntrustedText,
+    ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
+        ready(Ok(ObservedStream(self.0.clone())))
+    }
+
+    fn usage(&self) -> impl Future<Output = Result<AiUsage, InformationError>> + Send {
+        ready(Ok(AiUsage::Unknown))
+    }
+
+    fn interrupt(
+        &self,
+        _run: &AiRunId,
+    ) -> impl Future<Output = Result<(), InformationError>> + Send {
+        ready(Ok(()))
+    }
+
+    fn verify_isolation(
+        &self,
+        _kind: RunKind,
+    ) -> impl Future<Output = Result<IsolationCheck, InformationError>> + Send {
+        ready(Ok(IsolationCheck::Passed))
+    }
+}
+
+impl AttachableAi for ObservedProvider {
+    fn run_with_mcp(
+        &self,
+        _spec: RunSpec,
+        _link: McpRunLink,
+    ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
+        ready(Ok(ObservedStream(self.0.clone())))
+    }
+
+    fn resume_with_mcp(
+        &self,
+        _spec: RunSpec,
+        _history: ChatHistory,
+        _message: UntrustedText,
+        _link: McpRunLink,
+    ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
+        ready(Ok(ObservedStream(self.0.clone())))
+    }
+
+    fn verify_with_mcp(
+        &self,
+        _link: McpRunLink,
+    ) -> impl Future<Output = Result<IsolationCheck, InformationError>> + Send {
+        ready(Ok(IsolationCheck::Passed))
+    }
+}
+
+impl super::CliVersionSource for ObservedProvider {
+    fn observed_version(&self) -> impl Future<Output = Option<super::CliVersion>> + Send {
+        ready(None)
+    }
+}
+
+#[test]
+fn product_ai_stack_delegates_search_observations_through_availability_attached_and_routed() {
+    tauri::async_runtime::block_on(async {
+        let base = TempBase::new();
+        let obs = application::SearchObservation {
+            query: UntrustedText::try_new("삼성전자 실적").expect("질의"),
+            source_date: None,
+            url: domain::NormalizedUrl::try_new("https://example.com/research").expect("주소"),
+            title: UntrustedText::try_new("실적 자료").expect("제목"),
+        };
+        let claude = Arc::new(ObservedProvider(vec![obs.clone()]));
+        let codex = Arc::new(ObservedProvider(Vec::new()));
+        let anti = Arc::new(ObservedProvider(Vec::new()));
+        let routed = super::RoutedAi::new(
+            claude,
+            codex,
+            anti,
+            Arc::new(FixedPreferences(application::AiPreferences::initial())),
+        );
+        let attached = McpAttachedAi::new(
+            Arc::new(routed),
+            Arc::new(host(&base.0, matching_inspector())),
+        );
+        let stack = super::AiAvailability::Ready(attached);
+        let spec = RunSpec::new(
+            AiRunId::try_new("obs-stack-1").expect("id"),
+            RunInput::Collection(CollectionQuery::CodeTopics {
+                instruments: vec![domain::Symbol::try_new("005930").expect("종목")],
+                topics: vec![application::CollectionTopic::Earnings],
+            }),
+            ModelSelection::Fast,
+            ReasoningEffort::Low,
+            RunPurpose::WebCollection,
+        );
+        let mut stream = stack.run(spec).await.expect("실행");
+        assert_eq!(stream.next().await.expect("종료"), None);
+        assert_eq!(stream.search_observations(), std::slice::from_ref(&obs));
+    });
+}

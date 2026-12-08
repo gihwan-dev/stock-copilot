@@ -273,7 +273,15 @@ struct Cached {
 
 type ReadResearch =
     dyn Fn() -> BoxFuture<'static, Result<DashboardResearch, IpcError>> + Send + Sync;
-pub struct DashboardReader(Box<ReadResearch>);
+type DiscoverCandidatesJobFn = dyn Fn(
+        domain::Timestamp,
+    ) -> BoxFuture<'static, Result<scheduler::CandidateDiscoveryOutcome, scheduler::JobError>>
+    + Send
+    + Sync;
+pub struct DashboardReader {
+    read: Box<ReadResearch>,
+    discover: Box<DiscoverCandidatesJobFn>,
+}
 impl std::fmt::Debug for DashboardReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("DashboardReader")
@@ -287,48 +295,213 @@ impl DashboardReader {
             Arc::new(Mutex::new(None)),
             Arc::new(Mutex::new(None)),
         ];
-        Self(Box::new(move || {
-            let handle = app.clone();
-            let [hold_lock, candidate_lock, economy_lock] = locks.clone();
-            Box::pin(async move {
-                let ports = handle.try_state::<Ports<P>>().ok_or(IpcError {
-                    kind: IpcErrorKind::Retryable,
-                })?;
-                let inventory = inputs::holdings(&ports).await;
-                let (holdings, mut candidates) = match inventory {
-                    Ok(book) => (
-                        section::<R, P>(
-                            &handle,
-                            DashboardCacheKey::Holdings,
-                            book.clone(),
-                            hold_lock,
-                        )
-                        .await,
-                        section::<R, P>(
-                            &handle,
-                            DashboardCacheKey::Candidates,
-                            book,
-                            candidate_lock,
-                        )
-                        .await,
-                    ),
-                    Err(()) => (
-                        ResearchSection::status(ResearchStatus::Failed),
-                        ResearchSection::status(ResearchStatus::Failed),
-                    ),
-                };
-                let directory = handle.try_state::<crate::holdings_link::InstrumentDirectory>();
-                refresh_details(&mut candidates, directory.as_deref());
-                let economy =
-                    section::<R, P>(&handle, DashboardCacheKey::Economy, None, economy_lock).await;
-                Ok(DashboardResearch {
-                    holdings,
-                    candidates,
-                    economy,
+        let scheduled_app = app.clone();
+        let scheduled_lock = Arc::clone(&locks[1]);
+        Self {
+            read: Box::new(move || {
+                let handle = app.clone();
+                let [hold_lock, candidate_lock, economy_lock] = locks.clone();
+                Box::pin(async move {
+                    let ports = handle.try_state::<Ports<P>>().ok_or(IpcError {
+                        kind: IpcErrorKind::Retryable,
+                    })?;
+                    let inventory = inputs::holdings(&ports).await;
+                    let (holdings, mut candidates) = match inventory {
+                        Ok(book) => (
+                            section::<R, P>(
+                                &handle,
+                                DashboardCacheKey::Holdings,
+                                book.clone(),
+                                hold_lock,
+                            )
+                            .await,
+                            section::<R, P>(
+                                &handle,
+                                DashboardCacheKey::Candidates,
+                                book,
+                                candidate_lock,
+                            )
+                            .await,
+                        ),
+                        Err(()) => (
+                            ResearchSection::status(ResearchStatus::Failed),
+                            ResearchSection::status(ResearchStatus::Failed),
+                        ),
+                    };
+                    let directory = handle.try_state::<crate::holdings_link::InstrumentDirectory>();
+                    refresh_details(&mut candidates, directory.as_deref());
+                    let economy =
+                        section::<R, P>(&handle, DashboardCacheKey::Economy, None, economy_lock)
+                            .await;
+                    Ok(DashboardResearch {
+                        holdings,
+                        candidates,
+                        economy,
+                    })
                 })
-            })
-        }))
+            }),
+            discover: Box::new(move |now| {
+                let handle = scheduled_app.clone();
+                let lock = Arc::clone(&scheduled_lock);
+                Box::pin(async move { run_scheduled_discovery::<R, P>(&handle, now, lock).await })
+            }),
+        }
     }
+
+    pub fn discover_candidates(
+        &self,
+        now: domain::Timestamp,
+    ) -> BoxFuture<'static, Result<scheduler::CandidateDiscoveryOutcome, scheduler::JobError>> {
+        (self.discover)(now)
+    }
+}
+
+fn same_kst_day(stored_unix: i64, now: domain::Timestamp) -> bool {
+    let kst = domain::OffsetSeconds::new(32_400);
+    let Ok(stored_ts) = domain::Timestamp::from_parts(
+        domain::UnixSeconds::new(stored_unix),
+        domain::Nanosecond::new(0),
+        domain::OffsetSeconds::new(0),
+    ) else {
+        return false;
+    };
+    stored_ts
+        .date_at_offset(kst)
+        .ok()
+        .zip(now.date_at_offset(kst).ok())
+        .is_some_and(|(stored_day, current_day)| stored_day == current_day)
+}
+
+fn already_discovered_today(payload: Option<&str>, scope: &str, now: domain::Timestamp) -> bool {
+    let Some(cached) = payload.and_then(|raw| serde_json::from_str::<Cached>(raw).ok()) else {
+        return false;
+    };
+    if cached.scope != scope {
+        return false;
+    }
+    match cached.section.status {
+        ResearchStatus::Ready => {
+            fresh(&cached, scope, now).is_some() || same_kst_day(cached.at, now)
+        }
+        ResearchStatus::Empty => {
+            history::rested(DashboardCacheKey::Candidates, payload, scope, now).is_some()
+        }
+        ResearchStatus::Failed | ResearchStatus::Refreshing => false,
+    }
+}
+
+fn discovery_outcome(
+    section: &ResearchSection,
+) -> Result<scheduler::CandidateDiscoveryOutcome, scheduler::JobError> {
+    match section.status {
+        ResearchStatus::Ready => {
+            let count = section.entries.len().max(section.comparison_rows.len());
+            let found = u32::try_from(count).ok().unwrap_or(u32::MAX);
+            Ok(scheduler::CandidateDiscoveryOutcome::Found(found))
+        }
+        ResearchStatus::Empty => Ok(scheduler::CandidateDiscoveryOutcome::Empty),
+        ResearchStatus::Failed | ResearchStatus::Refreshing => Err(
+            scheduler::JobError::ExecutionFailed(String::from("candidate_discovery_incomplete")),
+        ),
+    }
+}
+
+async fn persist_scheduled_discovery(
+    rows: &SqliteRepositories,
+    kept: Vec<history::Shown>,
+    cached: &Cached,
+    routes: &[inputs::Route],
+) -> Result<(), scheduler::JobError> {
+    let stored = history::Stored {
+        shown: history::extended(kept, &cached.section, routes, cached.at),
+        cached,
+    };
+    let encoded = serde_json::to_string(&stored)
+        .map_err(|error| scheduler::JobError::StorageFailure(format!("{error:?}")))?;
+    rows.save_dashboard_section(
+        DashboardCacheKey::Candidates,
+        DashboardCacheDocument::new(encoded),
+    )
+    .await
+    .map(|_written| ())
+    .map_err(|error| scheduler::JobError::StorageFailure(format!("{error:?}")))
+}
+
+async fn generate_candidates_with_timeout<R: Runtime, P: PortTypes>(
+    handle: &AppHandle<R>,
+    ports: &Ports<P>,
+    book: &inputs::Book,
+    now: domain::Timestamp,
+) -> Result<(ResearchSection, Vec<inputs::Route>), scheduler::JobError> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(180),
+        generate::generate(
+            handle,
+            ports,
+            DashboardCacheKey::Candidates,
+            Some(book),
+            now,
+        ),
+    )
+    .await
+    .map_err(|_elapsed| {
+        scheduler::JobError::ExecutionFailed(String::from("candidate_discovery_timeout"))
+    })
+}
+
+async fn run_scheduled_discovery<R: Runtime, P: PortTypes>(
+    handle: &AppHandle<R>,
+    now: domain::Timestamp,
+    lock: Arc<Mutex<Option<Cached>>>,
+) -> Result<scheduler::CandidateDiscoveryOutcome, scheduler::JobError> {
+    let ports = handle
+        .try_state::<Ports<P>>()
+        .ok_or_else(|| scheduler::JobError::PortUnavailable(String::from("ports")))?;
+    let rows = handle
+        .try_state::<Arc<SqliteRepositories>>()
+        .ok_or_else(|| scheduler::JobError::PortUnavailable(String::from("repositories")))?;
+    let Some(book) = inputs::holdings(&ports)
+        .await
+        .map_err(|()| scheduler::JobError::ExecutionFailed(String::from("holdings_unavailable")))?
+    else {
+        return Ok(scheduler::CandidateDiscoveryOutcome::Empty);
+    };
+    let scope = book.candidates_scope.clone();
+    let mut slot = lock.lock().await;
+    let payload = rows
+        .dashboard_section(DashboardCacheKey::Candidates)
+        .await
+        .map_err(|error| scheduler::JobError::StorageFailure(format!("{error:?}")))?;
+    if already_discovered_today(
+        payload.as_ref().map(DashboardCacheDocument::as_str),
+        &scope,
+        now,
+    ) {
+        return Ok(scheduler::CandidateDiscoveryOutcome::AlreadyFresh);
+    }
+    let kept = history::kept(rows.inner().as_ref(), now)
+        .await
+        .map_err(|()| scheduler::JobError::StorageFailure(String::from("candidate_history")))?;
+    let (result, routes) = generate_candidates_with_timeout(handle, &ports, &book, now).await?;
+    if result.status == ResearchStatus::Failed {
+        *slot = Some(Cached {
+            scope,
+            at: *ports.clock.now().utc_seconds().as_i64(),
+            section: ResearchSection::status(ResearchStatus::Failed),
+        });
+        return Err(scheduler::JobError::ExecutionFailed(String::from(
+            "candidate_discovery_failed",
+        )));
+    }
+    let cached = Cached {
+        scope,
+        at: *ports.clock.now().utc_seconds().as_i64(),
+        section: result,
+    };
+    let outcome = discovery_outcome(&cached.section)?;
+    persist_scheduled_discovery(&rows, kept, &cached, &routes).await?;
+    *slot = None;
+    Ok(outcome)
 }
 
 fn refresh_details(
@@ -496,7 +669,7 @@ pub async fn get_dashboard_research<R: Runtime>(
     let reader = app.try_state::<DashboardReader>().ok_or(IpcError {
         kind: IpcErrorKind::Retryable,
     })?;
-    (reader.0)().await
+    (reader.read)().await
 }
 
 #[cfg(test)]

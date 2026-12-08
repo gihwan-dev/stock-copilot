@@ -9,6 +9,7 @@ mod instrument_estimate;
 mod intraday_watch;
 mod market_hours;
 mod registry;
+mod research_jobs;
 mod schedule_settings;
 mod schedule_time;
 mod signal_judgment;
@@ -47,6 +48,11 @@ pub use intraday_watch::{
 };
 pub use market_hours::{MarketCalendarSource, NoMarketCalendar, trading_status_now};
 pub use registry::{JobFuture, JobRegistry, RegisteredJobMeta, RegistryError, ScheduledJob};
+pub use research_jobs::{
+    CANDIDATE_DISCOVERY_HOUR_KST, CANDIDATE_DISCOVERY_MINUTE_KST, CandidateDiscoveryJob,
+    CandidateDiscoveryOutcome, CandidateDiscoveryPort, WEEKLY_REVIEW_HOUR_KST,
+    WEEKLY_REVIEW_MINUTE_KST, WeeklyReviewJob, WeeklyReviewJobOutcome, WeeklyReviewPort,
+};
 pub use schedule_settings::{
     JobScheduleChange, JobScheduleSettingsRepository, ScheduleRestoreReport, ScheduleSettings,
     ScheduleSettingsError,
@@ -87,6 +93,8 @@ mod instrument_estimate_tests;
 mod intraday_watch_tests;
 #[cfg(test)]
 mod manual_run_tests;
+#[cfg(test)]
+mod research_jobs_tests;
 #[cfg(test)]
 mod rule_signal_resolution_tests;
 #[cfg(test)]

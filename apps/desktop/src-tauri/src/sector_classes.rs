@@ -209,6 +209,22 @@ impl SectorClasses {
             .map(|snapshot| snapshot.compositions.clone())
     }
 
+    pub async fn sector_names(&self) -> BTreeMap<SectorId, DisplayInstrumentName> {
+        let now = self.clock.now();
+        let mut names = BTreeMap::new();
+        for market in [KnownMarket::Kr, KnownMarket::Us] {
+            let Some(snapshot) = self.snapshot(market, now).await else {
+                continue;
+            };
+            for row in snapshot.catalog.sectors() {
+                let _prev = names
+                    .entry(row.id().clone())
+                    .or_insert_with(|| row.name().clone());
+            }
+        }
+        names
+    }
+
     pub async fn assignments(&self, masters: &[MasterInstrument]) -> Option<SectorAssignments> {
         let now = self.clock.now();
         let mut found: Vec<SectorAssignment> = Vec::new();
