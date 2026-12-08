@@ -367,6 +367,53 @@
         "crates/adapters/store-sqlite/"
       ],
       "reason": "8종 0009 마이그레이션 인덱스·트리거 변조 사례마다 SQLCipher DB를 열고 재오픈하며 거부를 검증한다"
+    },
+    {
+      "binary": "broker-toss::http_surface",
+      "name": "tests::external_consumers_cannot_construct_arbitrary_requests_or_origins",
+      "triggers": [
+        "@cargo",
+        "crates/domain/",
+        "crates/application/",
+        "crates/adapters/broker-toss-schema/",
+        "crates/adapters/broker-toss/",
+        "crates/testkit/"
+      ],
+      "reason": "임시 대상 폴더에서 broker-toss와 HTTP 의존성을 처음부터 7회 cargo check 해 공개 API·요청 경계 컴파일 거부를 검증한다"
+    },
+    {
+      "binary": "application::instrument_issuer_boundaries",
+      "name": "tests::mapping_repository_port_rejects_symbol_or_raw_instrument_id_candidates",
+      "triggers": [
+        "@cargo",
+        "crates/domain/",
+        "crates/application/",
+        "crates/testkit/"
+      ],
+      "reason": "임시 대상 폴더에서 application·domain을 처음부터 4회 cargo check 해 종목 식별자 발급 포트 경계 컴파일 거부를 검증한다"
+    },
+    {
+      "binary": "application::instrument_mapping_correction_boundaries",
+      "name": "tests::correction_port_enforces_single_use_and_rejects_unconfirmed_prompts_at_compile_time",
+      "triggers": [
+        "@cargo",
+        "crates/domain/",
+        "crates/application/",
+        "crates/testkit/"
+      ],
+      "reason": "임시 대상 폴더에서 application·domain을 처음부터 7회 cargo check 해 종목 매핑 정정 포트 단일 소비 경계 컴파일 거부를 검증한다"
+    },
+    {
+      "binary": "order-execution::compile_boundary",
+      "name": "tests::sealed_order_types_cannot_be_forged_cloned_serialized_or_reused",
+      "triggers": [
+        "@cargo",
+        "crates/domain/",
+        "crates/application/",
+        "crates/order-execution/",
+        "crates/testkit/"
+      ],
+      "reason": "임시 대상 폴더에서 order-execution·domain을 처음부터 16회 cargo check 해 봉인 주문 타입 위조·복제·직렬화 거부를 검증한다"
     }
   ]
 }

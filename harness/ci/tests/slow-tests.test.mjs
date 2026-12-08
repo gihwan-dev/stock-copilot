@@ -97,6 +97,12 @@ test("manifest problems name missing tests, unknown groups, empty triggers and d
         triggers: ["crates/adapters/store-sqlite/"],
         reason: "r",
       },
+      {
+        binary: "broker-toss::absent_target",
+        name: "tests::external_consumers_cannot_construct_arbitrary_requests_or_origins",
+        triggers: ["crates/adapters/broker-toss/"],
+        reason: "r",
+      },
     ],
   };
   const problems = manifestProblems(broken, root);
@@ -110,6 +116,11 @@ test("manifest problems name missing tests, unknown groups, empty triggers and d
   assert.ok(
     problems.some((problem) =>
       problem.includes("missing_mod::absent_store_test가 없다"),
+    ),
+  );
+  assert.ok(
+    problems.some((problem) =>
+      problem.includes("broker-toss::absent_target에 테스트"),
     ),
   );
   assert.deepEqual(manifestProblems({ node: [], nextest: [] }, root), [
@@ -383,11 +394,18 @@ test("a helper module imported by a slow test selects that test although no list
     "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
   ];
   const allStoreSlow = [...storeBoundarySlow, ...storeMappingSlow];
+  const linuxCompileBoundarySlow = [
+    "tests::external_consumers_cannot_construct_arbitrary_requests_or_origins",
+    "tests::mapping_repository_port_rejects_symbol_or_raw_instrument_id_candidates",
+    "tests::correction_port_enforces_single_use_and_rejects_unconfirmed_prompts_at_compile_time",
+    "tests::sealed_order_types_cannot_be_forged_cloned_serialized_or_reused",
+  ];
   for (const unrelated of [
     "apps/desktop/src/App.tsx",
     "apps/desktop/src-tauri/src/main.rs",
     "crates/scheduler/src/lib.rs",
-    "crates/adapters/broker-toss/src/lib.rs",
+    "crates/adapters/sources/src/lib.rs",
+    "crates/mcp-server/src/lib.rs",
     "crates/adapters/platform-macos/src/lib.rs",
   ])
     assert.deepEqual(
@@ -406,19 +424,40 @@ test("a helper module imported by a slow test selects that test although no list
     "rust-toolchain.toml",
   ]) {
     const selected = chosenNames(manifest, "nextest", [sharedPath]);
-    for (const name of allStoreSlow)
+    for (const name of [...allStoreSlow, ...linuxCompileBoundarySlow])
       assert.ok(selected.includes(name), `${sharedPath} -> ${name}`);
   }
   assert.deepEqual(
     chosenNames(manifest, "nextest", ["crates/domain/src/lib.rs"]),
-    allStoreSlow,
+    [...allStoreSlow, ...linuxCompileBoundarySlow],
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", ["crates/testkit/src/lib.rs"]),
     [
       ...storeBoundarySlow,
       "instrument_mapping_correction_tests::domain_memory_and_sqlite_match_across_state_machine_differential_sequences",
+      ...linuxCompileBoundarySlow,
     ],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
+      "crates/adapters/broker-toss/src/lib.rs",
+    ]),
+    [
+      "tests::external_consumers_cannot_construct_arbitrary_requests_or_origins",
+    ],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
+      "crates/adapters/broker-toss-schema/src/lib.rs",
+    ]),
+    [
+      "tests::external_consumers_cannot_construct_arbitrary_requests_or_origins",
+    ],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", ["crates/order-execution/src/lib.rs"]),
+    ["tests::sealed_order_types_cannot_be_forged_cloned_serialized_or_reused"],
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
@@ -461,7 +500,8 @@ test("a helper module imported by a slow test selects that test although no list
   );
   assert.equal(
     chosenNames(manifest, "nextest", ["crates/xtask/src/main.rs"]).some(
-      (name) => allStoreSlow.includes(name),
+      (name) =>
+        allStoreSlow.includes(name) || linuxCompileBoundarySlow.includes(name),
     ),
     false,
   );

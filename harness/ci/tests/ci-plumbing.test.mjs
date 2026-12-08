@@ -356,7 +356,7 @@ test("the workflows run full CI on master and merge pushes, signatures on every 
   LINUX_TEST_JOBS.forEach((name, index) =>
     assert.ok(
       runs(ci.jobs[name]).includes(
-        `node harness/ci/linux/offline.mjs just linux-test-part ${index + 1}/${LINUX_TEST_JOBS.length}`,
+        `node harness/ci/linux/offline.mjs just base="$BASE" linux-test-part ${index + 1}/${LINUX_TEST_JOBS.length}`,
       ),
     ),
   );

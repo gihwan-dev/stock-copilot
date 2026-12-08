@@ -201,9 +201,9 @@
     "just base=\"$BASE\" check-gate app-linux 2/2",
     "just linux-clippy-check",
     "just linux-arch-check",
-    "node harness/ci/linux/offline.mjs just linux-test-part 1/3",
-    "node harness/ci/linux/offline.mjs just linux-test-part 2/3",
-    "node harness/ci/linux/offline.mjs just linux-test-part 3/3",
+    "node harness/ci/linux/offline.mjs just base=\"$BASE\" linux-test-part 1/3",
+    "node harness/ci/linux/offline.mjs just base=\"$BASE\" linux-test-part 2/3",
+    "node harness/ci/linux/offline.mjs just base=\"$BASE\" linux-test-part 3/3",
     "node harness/ci/linux/offline.mjs just coverage-check --shard 1/3 --write target/coverage/shard.json",
     "node harness/ci/linux/offline.mjs just coverage-check --shard 2/3 --write target/coverage/shard.json",
     "node harness/ci/linux/offline.mjs just coverage-check --shard 3/3 --write target/coverage/shard.json",
@@ -739,9 +739,26 @@
               "run": "node harness/ci/tools.mjs fetch-cargo"
             },
             {
+              "name": "range",
+              "id": "range",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/ci-range.mjs base",
+              "env": {
+                "EVENT_NAME": "${{ github.event_name }}",
+                "REF": "${{ github.ref }}",
+                "BEFORE": "${{ github.event.before }}",
+                "SHA": "${{ github.sha }}",
+                "PR_BASE": "${{ github.event.pull_request.base.sha }}",
+                "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
+              }
+            },
+            {
               "name": "linux tests without network",
               "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "node harness/ci/linux/offline.mjs just linux-test-part 1/3"
+              "run": "node harness/ci/linux/offline.mjs just base=\"$BASE\" linux-test-part 1/3",
+              "env": {
+                "BASE": "${{ steps.range.outputs.base }}"
+              }
             },
             {
               "name": "build cache prune",
@@ -848,9 +865,26 @@
               "run": "node harness/ci/tools.mjs fetch-cargo"
             },
             {
+              "name": "range",
+              "id": "range",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/ci-range.mjs base",
+              "env": {
+                "EVENT_NAME": "${{ github.event_name }}",
+                "REF": "${{ github.ref }}",
+                "BEFORE": "${{ github.event.before }}",
+                "SHA": "${{ github.sha }}",
+                "PR_BASE": "${{ github.event.pull_request.base.sha }}",
+                "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
+              }
+            },
+            {
               "name": "linux tests without network",
               "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "node harness/ci/linux/offline.mjs just linux-test-part 2/3"
+              "run": "node harness/ci/linux/offline.mjs just base=\"$BASE\" linux-test-part 2/3",
+              "env": {
+                "BASE": "${{ steps.range.outputs.base }}"
+              }
             },
             {
               "name": "checked",
@@ -943,9 +977,26 @@
               "run": "node harness/ci/tools.mjs fetch-cargo"
             },
             {
+              "name": "range",
+              "id": "range",
+              "if": "steps.scope.outputs.heavy != 'no'",
+              "run": "node harness/ci/ci-range.mjs base",
+              "env": {
+                "EVENT_NAME": "${{ github.event_name }}",
+                "REF": "${{ github.ref }}",
+                "BEFORE": "${{ github.event.before }}",
+                "SHA": "${{ github.sha }}",
+                "PR_BASE": "${{ github.event.pull_request.base.sha }}",
+                "PR_HEAD": "${{ github.event.pull_request.head.sha }}"
+              }
+            },
+            {
               "name": "linux tests without network",
               "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "node harness/ci/linux/offline.mjs just linux-test-part 3/3"
+              "run": "node harness/ci/linux/offline.mjs just base=\"$BASE\" linux-test-part 3/3",
+              "env": {
+                "BASE": "${{ steps.range.outputs.base }}"
+              }
             },
             {
               "name": "checked",

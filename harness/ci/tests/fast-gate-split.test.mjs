@@ -42,6 +42,7 @@ import { expectedParts, partProblems } from "../merge-gate-verdict.mjs";
 import { WORKFLOWS } from "../remote-check.mjs";
 import {
   LINUX_HOOKS,
+  LINUX_TEST,
   LINUX_XTASK,
   MACOS_APP_TESTS_FILE,
   MACOS_HOOK_TESTS_FILE,
@@ -128,6 +129,7 @@ const PREPARATION = new Set([
 ]);
 const SAME_FORM = {
   [`${NEXTEST} ${MACOS_ONLY}`]: NEXTEST,
+  [`${NEXTEST} ${LINUX_TEST} "--partition=hash:$1"`]: NEXTEST,
   [`${NEXTEST} ${LINUX_XTASK} "--partition=hash:$1"`]: NEXTEST,
   [`${APP_TESTS} ${MACOS_ONLY}`]: APP_TESTS,
   [`${APP_TESTS} ${MACOS_RUST_APP}`]: APP_TESTS,
@@ -144,7 +146,6 @@ const SAME_FORM = {
 };
 
 const placements = () => {
-  const linuxTest = lines("linux-test-part");
   const locations = {
     "merge-gate-static": lines("gate-static"),
     "merge-gate-test-diff": lines("gate-test-diff-linux"),
@@ -158,7 +159,7 @@ const placements = () => {
       ...lines("hook-config-check"),
     ],
     "linux-arch": lines("linux-arch-check"),
-    "linux-test": linuxTest.map(() => NEXTEST),
+    "linux-test": lines("linux-test-part"),
     "linux-test-xtask": lines("linux-test-xtask-part"),
     "linux-coverage": [COVERAGE],
   };
@@ -229,28 +230,35 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
 });
 
 test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않게 나뉜다", () => {
-  assert.deepEqual(
-    lines("linux-test-part"),
-    lines("linux-test").map(
-      (line) =>
-        line.replace(" -E ", " --exclude xtask -E ") + ' --partition "hash:$1"',
-    ),
-  );
+  assert.deepEqual(lines("linux-test-part"), [
+    `${NEXTEST} ${LINUX_TEST} "--partition=hash:$1"`,
+  ]);
   assert.deepEqual(lines("linux-test-xtask-part"), [
     `${NEXTEST} ${LINUX_XTASK} "--partition=hash:$1"`,
   ]);
-  assert.deepEqual(
-    recipes["linux-test-part"].attributes,
-    recipes["linux-test"].attributes,
-  );
-  assert.deepEqual(recipes["linux-test-xtask-part"].attributes, [
+  const optimizedProfile = [
     { env: ["CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "true"] },
     { env: ["CARGO_PROFILE_DEV_OPT_LEVEL", "1"] },
     { env: ["CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "true"] },
     { env: ["CARGO_PROFILE_TEST_DEBUG_ASSERTIONS", "true"] },
     { env: ["CARGO_PROFILE_TEST_OPT_LEVEL", "1"] },
     { env: ["CARGO_PROFILE_TEST_OVERFLOW_CHECKS", "true"] },
+  ];
+  assert.deepEqual(recipes["linux-test-part"].attributes, [
+    ...optimizedProfile,
     ...recipes["linux-test"].attributes,
+  ]);
+  assert.deepEqual(recipes["linux-test-xtask-part"].attributes, [
+    ...optimizedProfile,
+    ...recipes["linux-test"].attributes,
+  ]);
+  assert.deepEqual(
+    recipes["gate-test-diff-linux"].attributes,
+    optimizedProfile,
+  );
+  assert.deepEqual(names(recipes["linux-test-part"]).slice(0, 2), [
+    "check-node",
+    "require-base-node",
   ]);
   assert.deepEqual(
     recipes["gate-macos"].attributes,
@@ -412,7 +420,19 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
       kind: "nextest",
       macosOnly: "no",
       linuxXtask: "yes",
+      linuxTest: "no",
       partition: "hash:1/2",
+    },
+  );
+  assert.deepEqual(
+    parseInvocation(["b", "nextest", LINUX_TEST, "--partition=hash:2/3"]),
+    {
+      selector: "b",
+      kind: "nextest",
+      macosOnly: "no",
+      linuxXtask: "no",
+      linuxTest: "yes",
+      partition: "hash:2/3",
     },
   );
   assert.deepEqual(runnableRustTestArgs(repoRoot, "darwin"), [
@@ -479,6 +499,68 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
     linuxXtaskUnrelated.args.join(" ").includes("store-sqlite"),
     false,
   );
+  const linuxExcluded = [
+    ...exclusions.crates.map((entry) => entry.name),
+    "xtask",
+  ];
+  const linuxTestSlow = realManifest.nextest.filter(
+    (entry) => !linuxExcluded.includes(entry.binary.split("::")[0]),
+  );
+  assert.equal(linuxTestSlow.length, 4);
+  const linuxTestUnrelated = nextestArguments(
+    realManifest,
+    { kind: "gate", changed: ["docs/design.md"] },
+    linuxFilter,
+    undefined,
+    "hash:3/3",
+    linuxExcluded,
+  );
+  assert.deepEqual(
+    linuxTestUnrelated.args.slice(0, 4 + linuxExcluded.length * 2),
+    [
+      "nextest",
+      "run",
+      "--workspace",
+      "--locked",
+      ...linuxExcluded.flatMap((name) => ["--exclude", name]),
+    ],
+  );
+  assert.deepEqual(linuxTestUnrelated.args.slice(-2), [
+    "--partition",
+    "hash:3/3",
+  ]);
+  const linuxTestFilter =
+    linuxTestUnrelated.args[linuxTestUnrelated.args.indexOf("-E") + 1];
+  for (const entry of linuxTestSlow) {
+    assert.ok(
+      linuxTestUnrelated.deferred.some((item) => item.name === entry.name),
+      entry.name,
+    );
+    assert.ok(
+      linuxTestFilter.includes(
+        `binary_id(${entry.binary}) & test(=${entry.name})`,
+      ),
+      entry.name,
+    );
+  }
+  assert.equal(linuxTestFilter.includes("binary_id(store-sqlite)"), false);
+  assert.equal(linuxTestFilter.includes("binary_id(xtask::bin/xtask)"), false);
+  const linuxTestDomain = nextestArguments(
+    realManifest,
+    { kind: "gate", changed: ["crates/domain/src/lib.rs"] },
+    linuxFilter,
+    undefined,
+    "hash:3/3",
+    linuxExcluded,
+  );
+  assert.deepEqual(linuxTestDomain.deferred, []);
+  assert.equal(linuxTestDomain.run.length, linuxTestSlow.length);
+  assert.deepEqual(linuxTestDomain.args.slice(-4), [
+    "-E",
+    linuxFilter,
+    "--partition",
+    "hash:3/3",
+  ]);
   const walkRust = (directory) =>
     readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
       const full = join(directory, entry.name);
@@ -578,7 +660,7 @@ test("앱 테스트 조각은 같은 글롭을 1부터 N까지 나눠 모두 돈
     Array.from(
       { length: LINUX_TEST_PARTS },
       (_, index) =>
-        `node harness/ci/linux/offline.mjs just linux-test-part ${index + 1}/${LINUX_TEST_PARTS}`,
+        `node harness/ci/linux/offline.mjs just base="$BASE" linux-test-part ${index + 1}/${LINUX_TEST_PARTS}`,
     ),
   );
   assert.deepEqual(
