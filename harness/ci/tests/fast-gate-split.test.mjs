@@ -43,6 +43,7 @@ import { WORKFLOWS } from "../remote-check.mjs";
 import {
   LINUX_HOOKS,
   LINUX_TEST,
+  LINUX_TEST_OPTIMIZED_PACKAGES,
   LINUX_XTASK,
   MACOS_APP_TESTS_FILE,
   MACOS_HOOK_TESTS_FILE,
@@ -53,6 +54,7 @@ import {
   PLATFORM_NEUTRAL,
   SCREEN_AUDIT,
   SCREEN_AUDIT_TESTS_FILE,
+  linuxTestCargoConfigArgs,
   nextestArguments,
   nodeArguments,
   parseInvocation,
@@ -244,17 +246,43 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
     { env: ["CARGO_PROFILE_TEST_OPT_LEVEL", "1"] },
     { env: ["CARGO_PROFILE_TEST_OVERFLOW_CHECKS", "true"] },
   ];
-  assert.deepEqual(recipes["linux-test-part"].attributes, [
-    ...optimizedProfile,
-    ...recipes["linux-test"].attributes,
-  ]);
+  assert.deepEqual(
+    recipes["linux-test-part"].attributes,
+    recipes["linux-test"].attributes,
+  );
   assert.deepEqual(recipes["linux-test-xtask-part"].attributes, [
     ...optimizedProfile,
     ...recipes["linux-test"].attributes,
   ]);
-  assert.deepEqual(
-    recipes["gate-test-diff-linux"].attributes,
-    optimizedProfile,
+  assert.deepEqual(recipes["gate-test-diff-linux"].attributes, []);
+  assert.deepEqual(LINUX_TEST_OPTIMIZED_PACKAGES, [
+    "domain",
+    "rust_decimal",
+    "time",
+  ]);
+  assert.deepEqual(linuxTestCargoConfigArgs(), [
+    "--config",
+    "profile.dev.package.domain.opt-level=1",
+    "--config",
+    "profile.dev.package.domain.debug-assertions=true",
+    "--config",
+    "profile.dev.package.domain.overflow-checks=true",
+    "--config",
+    "profile.dev.package.rust_decimal.opt-level=1",
+    "--config",
+    "profile.dev.package.rust_decimal.debug-assertions=true",
+    "--config",
+    "profile.dev.package.rust_decimal.overflow-checks=true",
+    "--config",
+    "profile.dev.package.time.opt-level=1",
+    "--config",
+    "profile.dev.package.time.debug-assertions=true",
+    "--config",
+    "profile.dev.package.time.overflow-checks=true",
+  ]);
+  assert.equal(
+    linuxTestCargoConfigArgs().some((arg) => arg.includes("profile.test.")),
+    false,
   );
   assert.deepEqual(names(recipes["linux-test-part"]).slice(0, 2), [
     "check-node",
@@ -507,6 +535,7 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
     (entry) => !linuxExcluded.includes(entry.binary.split("::")[0]),
   );
   assert.equal(linuxTestSlow.length, 4);
+  const linuxTestConfigArgs = linuxTestCargoConfigArgs();
   const linuxTestUnrelated = nextestArguments(
     realManifest,
     { kind: "gate", changed: ["docs/design.md"] },
@@ -514,15 +543,20 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
     undefined,
     "hash:3/3",
     linuxExcluded,
+    linuxTestConfigArgs,
   );
   assert.deepEqual(
-    linuxTestUnrelated.args.slice(0, 4 + linuxExcluded.length * 2),
+    linuxTestUnrelated.args.slice(
+      0,
+      4 + linuxExcluded.length * 2 + linuxTestConfigArgs.length,
+    ),
     [
       "nextest",
       "run",
       "--workspace",
       "--locked",
       ...linuxExcluded.flatMap((name) => ["--exclude", name]),
+      ...linuxTestConfigArgs,
     ],
   );
   assert.deepEqual(linuxTestUnrelated.args.slice(-2), [
@@ -1116,6 +1150,13 @@ test("빌드 캐시는 master 푸시에서만 저장하고 복원은 출처 확�
       .filter(({ step }) => step.uses.startsWith("actions/cache/save@"))
       .map(({ step }) => step.with.key.split("-${{")[0]),
   );
+  const linuxTestKey =
+    "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-${{ github.sha }}";
+  for (const { name, step } of [...cacheSteps(ci), ...cacheSteps(gate)].filter(
+    ({ step }) => step.with.key.startsWith("linux-test-${{"),
+  )) {
+    assert.equal(step.with.key, linuxTestKey, name);
+  }
   assert.deepEqual([...restoredFlavors].sort(), [...savedFlavors].sort());
   const loosenedMacosSave = structuredClone(ci);
   const macosSaveStep = loosenedMacosSave.jobs.macos.steps.find((step) =>

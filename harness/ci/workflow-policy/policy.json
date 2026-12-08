@@ -313,7 +313,7 @@
     ],
     "key": [
       "linux-static-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-      "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
+      "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-${{ github.sha }}",
       "linux-coverage-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
       "macos-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
       "linux-test-xtask-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
@@ -321,7 +321,7 @@
     ],
     "restore-keys": [
       "linux-static-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-",
-      "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-",
+      "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-",
       "linux-coverage-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-",
       "macos-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-",
       "linux-test-xtask-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-",
@@ -720,8 +720,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-                "restore-keys": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-${{ github.sha }}",
+                "restore-keys": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-"
               }
             },
             {
@@ -771,7 +771,7 @@
               "uses": "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}"
+                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-${{ github.sha }}"
               }
             },
             {
@@ -846,8 +846,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-                "restore-keys": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-${{ github.sha }}",
+                "restore-keys": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-"
               }
             },
             {
@@ -958,8 +958,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-                "restore-keys": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-${{ github.sha }}",
+                "restore-keys": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-"
               }
             },
             {
@@ -2768,8 +2768,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-                "restore-keys": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-${{ github.sha }}",
+                "restore-keys": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-"
               }
             },
             {

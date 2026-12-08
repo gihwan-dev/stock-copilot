@@ -184,12 +184,6 @@ gate-static: check-node require-base check-pnpm
     "{{just_executable()}}" disable-report-since {{quote(base)}}
     "{{just_executable()}}" hooks-installed
 
-[env("CARGO_PROFILE_DEV_OPT_LEVEL", "1")]
-[env("CARGO_PROFILE_TEST_OPT_LEVEL", "1")]
-[env("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "true")]
-[env("CARGO_PROFILE_TEST_DEBUG_ASSERTIONS", "true")]
-[env("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "true")]
-[env("CARGO_PROFILE_TEST_OVERFLOW_CHECKS", "true")]
 gate-test-diff-linux: check-node require-base-node
     "{{just_executable()}}" test-diff-linux {{quote(base)}}
 
@@ -380,12 +374,6 @@ linux-test:
     cargo nextest run --workspace --locked $(node harness/ci/linux/exclusions.mjs cargo) -E "$(node harness/ci/linux/exclusions.mjs filter)"
 
 [env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
-[env("CARGO_PROFILE_DEV_OPT_LEVEL", "1")]
-[env("CARGO_PROFILE_TEST_OPT_LEVEL", "1")]
-[env("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "true")]
-[env("CARGO_PROFILE_TEST_DEBUG_ASSERTIONS", "true")]
-[env("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "true")]
-[env("CARGO_PROFILE_TEST_OVERFLOW_CHECKS", "true")]
 linux-test-part part: check-node require-base-node
     node harness/ci/slow-tests.mjs {{quote(base)}} nextest --linux-test "--partition=hash:$1"
 

@@ -32,6 +32,20 @@ export const LINUX_XTASK = "--linux-xtask";
 
 export const LINUX_TEST = "--linux-test";
 
+export const LINUX_TEST_OPTIMIZED_PACKAGES = ["domain", "rust_decimal", "time"];
+
+export const linuxTestCargoConfigArgs = (
+  packages = LINUX_TEST_OPTIMIZED_PACKAGES,
+) =>
+  packages.flatMap((name) => [
+    "--config",
+    `profile.dev.package.${name}.opt-level=1`,
+    "--config",
+    `profile.dev.package.${name}.debug-assertions=true`,
+    "--config",
+    `profile.dev.package.${name}.overflow-checks=true`,
+  ]);
+
 export const MACOS_APP_TESTS_FILE = "harness/ci/macos-app-tests.json";
 
 export const MACOS_RUST_APP_TESTS_FILE = "harness/ci/macos-rust-app-tests.json";
@@ -130,11 +144,17 @@ const rustTestExists = (root, entry) => {
   const last = entry.name.split("::").at(-1);
   const pattern = new RegExp(`#\\[test\\]\\s*fn ${escaped(last)}\\(\\)`, "u");
   if (target !== undefined && !target.startsWith("bin/")) {
-    const candidates = [
-      join(directory, "tests", `${target}.rs`),
-      join(directory, "tests", target, "main.rs"),
-    ].filter((file) => existsSync(file));
-    return candidates.some((file) => pattern.test(readFileSync(file, "utf8")));
+    const rootFile = join(directory, "tests", `${target}.rs`);
+    const targetDir = join(directory, "tests", target);
+    const mainFile = join(targetDir, "main.rs");
+    if (!existsSync(rootFile) && !existsSync(mainFile)) return false;
+    const files = [
+      ...(existsSync(rootFile) ? [rootFile] : []),
+      ...(existsSync(targetDir) && statSync(targetDir).isDirectory()
+        ? rustFiles(targetDir)
+        : []),
+    ];
+    return files.some((file) => pattern.test(readFileSync(file, "utf8")));
   }
   const folders = ["src", "tests"]
     .map((sub) => join(directory, sub))
@@ -537,6 +557,7 @@ export const nextestArguments = (
   packageNames = undefined,
   partition = undefined,
   excludedPackages = undefined,
+  cargoConfigArgs = [],
 ) => {
   const packages =
     packageNames === undefined
@@ -567,8 +588,8 @@ export const nextestArguments = (
           }
         : manifest;
   const { run, deferred } = selection(scopedManifest, "nextest", mode);
-  const base =
-    packages !== undefined
+  const base = [
+    ...(packages !== undefined
       ? [
           "nextest",
           "run",
@@ -583,7 +604,9 @@ export const nextestArguments = (
             "--locked",
             ...excluded.flatMap((name) => ["--exclude", name]),
           ]
-        : ["nextest", "run", "--workspace", "--locked"];
+        : ["nextest", "run", "--workspace", "--locked"]),
+    ...cargoConfigArgs,
+  ];
   if (mode.kind === "only-slow")
     return {
       run,
@@ -770,6 +793,7 @@ const main = (root, argv) => {
           linuxTest === "yes"
             ? [...exclusions.crates.map((entry) => entry.name), "xtask"]
             : undefined,
+          linuxTest === "yes" ? linuxTestCargoConfigArgs() : [],
         );
   report(mode, planned);
   if (planned.args === undefined) return 0;

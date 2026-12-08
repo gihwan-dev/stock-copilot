@@ -128,6 +128,72 @@ test("manifest problems name missing tests, unknown groups, empty triggers and d
   ]);
 });
 
+test("manifest problems resolve submodule integration tests and reject non-entry helper folders", () => {
+  const folder = mkdtempSync(join(tmpdir(), "slow-tests-integration-"));
+  const put = (path, text) => {
+    mkdirSync(join(folder, path, ".."), { recursive: true });
+    writeFileSync(join(folder, path), text);
+  };
+  put("Cargo.toml", '[workspace]\nmembers = ["crates/sample"]\n');
+  put("crates/sample/Cargo.toml", '[package]\nname = "sample"\n');
+  put("crates/sample/tests/single.rs", "#[test]\nfn in_single_file() {}\n");
+  put("crates/sample/tests/dir_suite/main.rs", "mod sub;\n");
+  put(
+    "crates/sample/tests/dir_suite/sub/cases.rs",
+    "#[test]\nfn in_dir_submodule() {}\n",
+  );
+  put("crates/sample/tests/file_suite.rs", "mod sub;\n");
+  put(
+    "crates/sample/tests/file_suite/sub.rs",
+    "#[test]\nfn in_file_submodule() {}\n",
+  );
+  put(
+    "crates/sample/tests/helpers/util.rs",
+    "#[test]\nfn in_helper_without_entry() {}\n",
+  );
+  const entry = (binary, name) => ({
+    binary,
+    name,
+    triggers: ["crates/sample/"],
+    reason: "r",
+  });
+  assert.deepEqual(
+    manifestProblems(
+      {
+        groups: {},
+        node: [],
+        nextest: [
+          entry("sample::single", "in_single_file"),
+          entry("sample::dir_suite", "sub::cases::in_dir_submodule"),
+          entry("sample::file_suite", "sub::in_file_submodule"),
+        ],
+      },
+      folder,
+    ),
+    [],
+  );
+  const problems = manifestProblems(
+    {
+      groups: {},
+      node: [],
+      nextest: [
+        entry("sample::helpers", "util::in_helper_without_entry"),
+        entry("sample::missing", "in_single_file"),
+        entry("sample::single", "absent_fn"),
+      ],
+    },
+    folder,
+  );
+  assert.equal(problems.length, 3);
+  assert.ok(
+    problems.some((problem) => problem.includes("sample::helpers에 테스트")),
+  );
+  assert.ok(
+    problems.some((problem) => problem.includes("sample::missing에 테스트")),
+  );
+  assert.ok(problems.some((problem) => problem.includes("absent_fn가 없다")));
+});
+
 test("a slow test runs in the gate only when its file, a trigger, a group path or the selection itself changed", () => {
   const [entry] = sample.node;
   assert.equal(triggered(sample, entry, []), false);
