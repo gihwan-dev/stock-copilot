@@ -31,6 +31,31 @@ export const researchText = {
     "종목 경고를 확인하지 못해 미국 후보를 이번에 뺐어요." as UiText,
   aiSummaryWithheld:
     "AI 요약이 확인된 수치와 맞지 않아 이번에는 보여 드리지 않아요. 아래 수치와 근거 자료를 직접 확인해 주세요." as UiText,
+  partialAccountSync:
+    "일부 계좌의 동기화가 끝나지 않아 확인된 보유 내역 기준으로 먼저 계산했어요." as UiText,
+  aiSummaryUnavailable:
+    "AI 요약을 만들지 못해 정량 지표와 비교표만 먼저 보여 드려요." as UiText,
+  reasonNoConnectorOrAccount:
+    "토스증권 계좌를 연결하면 조사 결과를 보여 드려요." as UiText,
+  reasonNoHoldings:
+    "현재 보유 중인 종목이 없어 평가할 대상이 없어요." as UiText,
+  reasonNoHoldingsCandidates:
+    "보유 종목이 없어도 시장 후보를 확인할 수 있도록 다음 조사에서 후보를 추려요." as UiText,
+  reasonNoQualifiedCandidates:
+    "이번 조사에서 기준을 통과한 새 종목 후보가 없어요." as UiText,
+  reasonNotRunYet: "아직 완료된 조사 결과가 없어요." as UiText,
+  reasonAccountSyncPending:
+    "토스증권 보유 내역을 아직 불러오지 못해 조사하지 못했어요. 계좌 동기화 뒤 자동으로 다시 확인해요." as UiText,
+  reasonAccountSyncFailed:
+    "토스증권 계좌 동기화에 실패해 조사하지 못했어요. 계좌 동기화 뒤 자동으로 다시 확인해요." as UiText,
+  reasonMarketDataUnavailable:
+    "시세·업종 데이터를 가져오지 못해 이번 조사를 마치지 못했어요. 잠시 뒤 자동으로 다시 시도해요." as UiText,
+  reasonAiUnavailable:
+    "AI를 쓸 수 없어 이번 조사 요약을 만들지 못했어요." as UiText,
+  reasonTimedOut:
+    "조사 시간이 초과되어 결과를 끝까지 만들지 못했어요. 다음 갱신 때 다시 시도해요." as UiText,
+  reasonStorageUnavailable:
+    "앱에서 조사 데이터를 읽는 중 문제가 생겼어요. 잠시 뒤 다시 불러와요." as UiText,
   comparisonCaption:
     "보유 종목과 새 후보의 4대 핵심 지표 비교표 (100점 만점)" as UiText,
   colInstrument: "종목·구분" as UiText,

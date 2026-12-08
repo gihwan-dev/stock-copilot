@@ -1,6 +1,7 @@
 use super::{
-    AppHandle, DashboardCacheKey, PortTypes, Ports, ResearchEntry, ResearchNotice, ResearchSection,
-    ResearchSource, ResearchStatus, Runtime, UiResearchLayerCard, deterministic, inputs, kst_iso,
+    AppHandle, DashboardCacheKey, PortTypes, Ports, ResearchEntry, ResearchNotice, ResearchReason,
+    ResearchSection, ResearchSource, ResearchStatus, Runtime, UiResearchLayerCard, deterministic,
+    inputs, kst_iso,
 };
 use application::{
     AuditedResearchRequest, AuditedResearchText, BriefingOutcome, BriefingSource, Clock,
@@ -12,6 +13,7 @@ use tauri::Manager;
 fn comparison_only_section(as_of: Option<String>) -> ResearchSection {
     ResearchSection {
         status: ResearchStatus::Ready,
+        reason: None,
         as_of,
         entries: Vec::new(),
         sources: Vec::new(),
@@ -19,6 +21,78 @@ fn comparison_only_section(as_of: Option<String>) -> ResearchSection {
         comparison_rows: Vec::new(),
         layer_cards: Vec::new(),
     }
+}
+
+const fn collect_failure_reason(failure: inputs::CollectFailure) -> ResearchReason {
+    match failure {
+        inputs::CollectFailure::MarketDataUnavailable => ResearchReason::MarketDataUnavailable,
+        inputs::CollectFailure::StorageUnavailable => ResearchReason::StorageUnavailable,
+    }
+}
+
+fn empty_reason(key: DashboardCacheKey, book: Option<&inputs::Book>) -> ResearchReason {
+    match (key, book) {
+        (DashboardCacheKey::Holdings | DashboardCacheKey::Candidates, None) => {
+            ResearchReason::NoConnectorOrAccount
+        }
+        (DashboardCacheKey::Holdings, Some(current)) if !current.has_holdings() => {
+            ResearchReason::NoHoldings
+        }
+        (DashboardCacheKey::Holdings | DashboardCacheKey::Economy, _) => ResearchReason::NotRunYet,
+        (DashboardCacheKey::Candidates, Some(_)) => ResearchReason::NoQualifiedCandidates,
+    }
+}
+
+fn attach_notices(
+    section: &mut ResearchSection,
+    key: DashboardCacheKey,
+    book: Option<&inputs::Book>,
+    unread: Vec<KnownMarket>,
+) {
+    let account_scoped = match key {
+        DashboardCacheKey::Holdings | DashboardCacheKey::Candidates => true,
+        DashboardCacheKey::Economy => false,
+    };
+    if account_scoped
+        && book.is_some_and(|current| current.coverage == inputs::AccountSyncCoverage::Partial)
+    {
+        section.push_notice(ResearchNotice::PartialAccountSync);
+    }
+    for market in unread {
+        section.push_notice(match market {
+            KnownMarket::Kr => ResearchNotice::KrWarningsUnread,
+            KnownMarket::Us => ResearchNotice::UsWarningsUnread,
+        });
+    }
+}
+
+fn finalize_section(
+    composed: Option<(ResearchSection, Vec<inputs::Route>)>,
+    comparison_rows: Vec<super::UiQuantComparisonRow>,
+    key: DashboardCacheKey,
+    book: Option<&inputs::Book>,
+    as_of: Option<String>,
+) -> (ResearchSection, Vec<inputs::Route>) {
+    let (mut section, routes) = match composed {
+        Some((mut written, routes)) => {
+            if written.status == ResearchStatus::Failed && !comparison_rows.is_empty() {
+                written.status = ResearchStatus::Ready;
+                written.reason = None;
+                written.as_of = as_of;
+                written.push_notice(ResearchNotice::AiSummaryUnavailable);
+                (written, Vec::new())
+            } else {
+                (written, routes)
+            }
+        }
+        None if !comparison_rows.is_empty() => (comparison_only_section(as_of), Vec::new()),
+        None => (
+            ResearchSection::with_reason(ResearchStatus::Empty, empty_reason(key, book)),
+            Vec::new(),
+        ),
+    };
+    section.comparison_rows = comparison_rows;
+    (section, routes)
 }
 
 pub(super) async fn generate<R: Runtime, P: PortTypes>(
@@ -36,8 +110,17 @@ pub(super) async fn generate<R: Runtime, P: PortTypes>(
                 .map(|gathered| (inputs::Collected::plain(gathered), Vec::new()))
         }
     };
-    let Ok((collected, candidate_pool)) = found else {
-        return (ResearchSection::status(ResearchStatus::Failed), Vec::new());
+    let (collected, candidate_pool) = match found {
+        Ok(pair) => pair,
+        Err(failure) => {
+            return (
+                ResearchSection::with_reason(
+                    ResearchStatus::Failed,
+                    collect_failure_reason(failure),
+                ),
+                Vec::new(),
+            );
+        }
     };
     let inputs::Collected { gathered, unread } = collected;
     let comparison = async {
@@ -67,21 +150,14 @@ pub(super) async fn generate<R: Runtime, P: PortTypes>(
         }
     };
     let (comparison_rows, composed) = tokio::join!(comparison, summary);
-    let (mut section, routes) = match composed {
-        Some(written) => written,
-        None if !comparison_rows.is_empty() => (
-            comparison_only_section(kst_iso(ports.clock.now())),
-            Vec::new(),
-        ),
-        None => (ResearchSection::status(ResearchStatus::Empty), Vec::new()),
-    };
-    section.comparison_rows = comparison_rows;
-    section
-        .notices
-        .extend(unread.into_iter().map(|market| match market {
-            KnownMarket::Kr => ResearchNotice::KrWarningsUnread,
-            KnownMarket::Us => ResearchNotice::UsWarningsUnread,
-        }));
+    let (mut section, routes) = finalize_section(
+        composed,
+        comparison_rows,
+        key,
+        book,
+        kst_iso(ports.clock.now()),
+    );
+    attach_notices(&mut section, key, book, unread);
     (section, routes)
 }
 
@@ -96,7 +172,7 @@ fn map_sources(cited: Vec<BriefingSource>) -> Vec<ResearchSource> {
         .collect()
 }
 
-enum DeterministicSupport {
+pub(super) enum DeterministicSupport {
     Audited {
         cards: Vec<UiResearchLayerCard>,
         tokens: Vec<AllowedDisplayToken>,
@@ -157,9 +233,13 @@ async fn compose_audited<P: PortTypes>(
             Vec::new(),
         ),
         AuditedResearchText::Withheld => (Vec::new(), vec![ResearchNotice::AiSummaryWithheld]),
+        AuditedResearchText::Unavailable => {
+            (Vec::new(), vec![ResearchNotice::AiSummaryUnavailable])
+        }
     };
     ResearchSection {
         status: ResearchStatus::Ready,
+        reason: None,
         as_of: kst_iso(ports.clock.now()),
         entries,
         sources: map_sources(cited),
@@ -169,7 +249,7 @@ async fn compose_audited<P: PortTypes>(
     }
 }
 
-async fn compose<P: PortTypes>(
+pub(super) async fn compose<P: PortTypes>(
     ports: &Ports<P>,
     subject: &DashboardSubject,
     evidence: &[BriefingSource],
@@ -185,6 +265,7 @@ async fn compose<P: PortTypes>(
             sources: cited,
         } => ResearchSection {
             status: ResearchStatus::Ready,
+            reason: None,
             as_of: kst_iso(ports.clock.now()),
             entries: vec![ResearchEntry {
                 symbol: match subject {
@@ -203,6 +284,9 @@ async fn compose<P: PortTypes>(
             comparison_rows: Vec::new(),
             layer_cards: Vec::new(),
         },
-        BriefingOutcome::Failed(_) => ResearchSection::status(ResearchStatus::Failed),
+        BriefingOutcome::Failed(_) => ResearchSection {
+            sources: map_sources(evidence.to_vec()),
+            ..ResearchSection::with_reason(ResearchStatus::Failed, ResearchReason::AiUnavailable)
+        },
     }
 }

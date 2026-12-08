@@ -982,13 +982,30 @@ export type ResearchEntry_Serialize = {
 };
 
 export type ResearchNotice =
-  "krWarningsUnread" | "usWarningsUnread" | "aiSummaryWithheld";
+  | "krWarningsUnread"
+  | "usWarningsUnread"
+  | "aiSummaryWithheld"
+  | "partialAccountSync"
+  | "aiSummaryUnavailable";
+
+export type ResearchReason =
+  | "noConnectorOrAccount"
+  | "noHoldings"
+  | "noQualifiedCandidates"
+  | "notRunYet"
+  | "accountSyncPending"
+  | "accountSyncFailed"
+  | "marketDataUnavailable"
+  | "aiUnavailable"
+  | "timedOut"
+  | "storageUnavailable";
 
 export type ResearchSection =
   ResearchSection_Serialize | ResearchSection_Deserialize;
 
 export type ResearchSection_Deserialize = {
   status: ResearchStatus;
+  reason?: ResearchReason | null;
   asOf?: string | null;
   entries: ResearchEntry_Deserialize[];
   sources: ResearchSource_Deserialize[];
@@ -999,6 +1016,7 @@ export type ResearchSection_Deserialize = {
 
 export type ResearchSection_Serialize = {
   status: ResearchStatus;
+  reason?: ResearchReason;
   asOf: string | null;
   entries: ResearchEntry_Serialize[];
   sources: ResearchSource_Serialize[];

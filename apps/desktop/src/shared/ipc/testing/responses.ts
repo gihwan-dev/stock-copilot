@@ -236,8 +236,20 @@ export const responses = {
     session_id: "session-ipc-1",
   },
   getDashboardResearch: {
-    candidates: { asOf: null, entries: [], sources: [], status: "empty" },
-    economy: { asOf: null, entries: [], sources: [], status: "failed" },
+    candidates: {
+      asOf: null,
+      entries: [],
+      reason: "noQualifiedCandidates",
+      sources: [],
+      status: "empty",
+    },
+    economy: {
+      asOf: null,
+      entries: [],
+      reason: "marketDataUnavailable",
+      sources: [],
+      status: "failed",
+    },
     holdings: {
       asOf: "2026-11-25T08:20:00+09:00",
       entries: [

@@ -61,7 +61,7 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
     market: &BrokerMarketTools,
     held: &BTreeSet<Symbol>,
     now: Timestamp,
-) -> Result<(Collected, Vec<Symbol>), ()> {
+) -> Result<(Collected, Vec<Symbol>), super::CollectFailure> {
     let store = app.try_state::<Arc<SqliteRepositories>>();
     let client = app.try_state::<Arc<sources::SourceHttpClient>>();
     let directory = app
@@ -72,9 +72,11 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
     let database = store.as_deref().map(Arc::as_ref);
     let records = headlines::Archive::load(database, now).await;
     if records.failed {
-        return Err(());
+        return Err(super::CollectFailure::StorageUnavailable);
     }
-    let shown = crate::ipc::dashboard_research::shown_recently(database, now).await?;
+    let shown = crate::ipc::dashboard_research::shown_recently(database, now)
+        .await
+        .map_err(|()| super::CollectFailure::StorageUnavailable)?;
     let mut skip = pool::skipped(held, shown, &directory);
     skip.extend(pool::cautioned(records.items(), &directory));
     let classes = app.try_state::<Arc<SectorClasses>>();
@@ -82,7 +84,9 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
         source: market.market_source(),
         sectors: classes.as_deref().map(Arc::as_ref),
     };
-    let entrants = ranked(&lists, &records, &directory, &skip, now).await?;
+    let entrants = ranked(&lists, &records, &directory, &skip, now)
+        .await
+        .map_err(|()| super::CollectFailure::MarketDataUnavailable)?;
     let pool_symbols: Vec<Symbol> = entrants
         .iter()
         .take(COMPARISON_POOL)

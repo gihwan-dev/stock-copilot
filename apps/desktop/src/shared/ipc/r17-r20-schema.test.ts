@@ -136,3 +136,79 @@ test("dashboard research keeps missing data rows and macro states without invent
   expect(result.value.economy.layerCards?.[0]?.status).toBe("macroKeyMissing");
   expect(result.value.economy.layerCards?.[0]?.factors).toStrictEqual([]);
 });
+
+test("dashboard research parses structured reasons and partial/AI notices", async () => {
+  mockCommands({
+    getDashboardResearch: () => ({
+      holdings: {
+        ...plain,
+        status: "empty" as const,
+        reason: "noHoldings" as const,
+        notices: ["partialAccountSync" as const],
+      },
+      candidates: {
+        ...plain,
+        status: "ready" as const,
+        asOf: "2026-12-08T09:00:00+09:00",
+        notices: [
+          "partialAccountSync" as const,
+          "aiSummaryUnavailable" as const,
+        ],
+        comparisonRows: [
+          {
+            symbol: "000660",
+            displayName: "SK hynix",
+            role: "candidate" as const,
+            detail: "available" as const,
+            data: "keyMissing" as const,
+            scores: null,
+          },
+        ],
+      },
+      economy: {
+        ...plain,
+        status: "failed" as const,
+        reason: "marketDataUnavailable" as const,
+      },
+    }),
+  });
+  const parsed = await getDashboardResearch();
+  expect(parsed.kind).toBe("ok");
+  if (parsed.kind !== "ok") return;
+  expect(parsed.value.holdings.reason).toBe("noHoldings");
+  expect(parsed.value.holdings.notices).toStrictEqual(["partialAccountSync"]);
+  expect(parsed.value.candidates.reason).toBeUndefined();
+  expect(parsed.value.candidates.notices).toStrictEqual([
+    "partialAccountSync",
+    "aiSummaryUnavailable",
+  ]);
+  expect(parsed.value.economy.reason).toBe("marketDataUnavailable");
+});
+
+test("dashboard research parses failure reason variants", async () => {
+  mockCommands({
+    getDashboardResearch: () => ({
+      holdings: {
+        ...plain,
+        status: "failed" as const,
+        reason: "accountSyncPending" as const,
+      },
+      candidates: {
+        ...plain,
+        status: "failed" as const,
+        reason: "timedOut" as const,
+      },
+      economy: {
+        ...plain,
+        status: "failed" as const,
+        reason: "aiUnavailable" as const,
+      },
+    }),
+  });
+  const failed = await getDashboardResearch();
+  expect(failed.kind).toBe("ok");
+  if (failed.kind !== "ok") return;
+  expect(failed.value.holdings.reason).toBe("accountSyncPending");
+  expect(failed.value.candidates.reason).toBe("timedOut");
+  expect(failed.value.economy.reason).toBe("aiUnavailable");
+});

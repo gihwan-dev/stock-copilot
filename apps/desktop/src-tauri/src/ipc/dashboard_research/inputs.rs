@@ -14,9 +14,29 @@ use domain::{
 use std::{collections::BTreeSet, sync::Arc};
 use tauri::{AppHandle, Manager, Runtime};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AccountSyncCoverage {
+    Complete,
+    Partial,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InventoryFailure {
+    SyncPending,
+    SyncFailed,
+    StorageFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CollectFailure {
+    MarketDataUnavailable,
+    StorageUnavailable,
+}
+
 pub(super) struct Book {
     pub(super) holdings_scope: String,
     pub(super) candidates_scope: String,
+    pub(super) coverage: AccountSyncCoverage,
     held: BTreeSet<Symbol>,
     evidence: Vec<BriefingSource>,
 }
@@ -24,6 +44,10 @@ pub(super) struct Book {
 impl Book {
     pub(super) fn held_symbols(&self) -> Vec<Symbol> {
         self.held.iter().cloned().collect()
+    }
+
+    pub(super) fn has_holdings(&self) -> bool {
+        !self.held.is_empty()
     }
 }
 
@@ -36,44 +60,129 @@ fn fact(title: impl AsRef<str>, observed_at: Timestamp) -> Option<BriefingSource
     })
 }
 
-pub(super) async fn holdings<P: PortTypes>(ports: &Ports<P>) -> Result<Option<Arc<Book>>, ()> {
+#[derive(Default)]
+struct AccountScan {
+    held: BTreeSet<Symbol>,
+    evidence: Vec<BriefingSource>,
+    account_ids: Vec<i64>,
+    readable_complete: usize,
+    readable_partial: usize,
+    incomplete_accounts: usize,
+    sync_failed_accounts: usize,
+    storage_failed_accounts: usize,
+}
+
+impl AccountScan {
+    fn record(
+        &mut self,
+        account: &domain::AccountId,
+        outcome: Result<
+            application::StoredView<domain::PortfolioValuation>,
+            application::SystemPortError,
+        >,
+    ) -> Result<(), InventoryFailure> {
+        match outcome {
+            Ok(application::StoredView::Recorded(snapshot)) => match snapshot.outcome() {
+                SyncOutcome::Complete(portfolio) => {
+                    self.readable_complete = self.readable_complete.saturating_add(1);
+                    self.account_ids.push(account.as_i64());
+                    append_holdings(
+                        portfolio,
+                        snapshot.recorded_at(),
+                        &mut self.held,
+                        &mut self.evidence,
+                    )
+                    .map_err(|()| InventoryFailure::StorageFailed)
+                }
+                SyncOutcome::Partial(portfolio) => {
+                    self.incomplete_accounts = self.incomplete_accounts.saturating_add(1);
+                    if portfolio.holdings().is_empty() {
+                        self.sync_failed_accounts = self.sync_failed_accounts.saturating_add(1);
+                        Ok(())
+                    } else {
+                        self.readable_partial = self.readable_partial.saturating_add(1);
+                        self.account_ids.push(account.as_i64());
+                        append_holdings(
+                            portfolio,
+                            snapshot.recorded_at(),
+                            &mut self.held,
+                            &mut self.evidence,
+                        )
+                        .map_err(|()| InventoryFailure::StorageFailed)
+                    }
+                }
+                SyncOutcome::Failed | SyncOutcome::AccessBlocked => {
+                    self.incomplete_accounts = self.incomplete_accounts.saturating_add(1);
+                    self.sync_failed_accounts = self.sync_failed_accounts.saturating_add(1);
+                    Ok(())
+                }
+            },
+            Ok(application::StoredView::Missing) => {
+                self.incomplete_accounts = self.incomplete_accounts.saturating_add(1);
+                Ok(())
+            }
+            Err(_error) => {
+                self.incomplete_accounts = self.incomplete_accounts.saturating_add(1);
+                self.storage_failed_accounts = self.storage_failed_accounts.saturating_add(1);
+                Ok(())
+            }
+        }
+    }
+
+    fn finish(self) -> Result<Arc<Book>, InventoryFailure> {
+        if self.readable_complete == 0 && self.readable_partial == 0 {
+            return Err(if self.sync_failed_accounts > 0 {
+                InventoryFailure::SyncFailed
+            } else if self.storage_failed_accounts > 0 {
+                InventoryFailure::StorageFailed
+            } else {
+                InventoryFailure::SyncPending
+            });
+        }
+        let coverage = if self.incomplete_accounts == 0 {
+            AccountSyncCoverage::Complete
+        } else {
+            AccountSyncCoverage::Partial
+        };
+        let symbols = self.held.iter().map(Symbol::as_str).collect::<Vec<_>>();
+        let candidates_scope = match coverage {
+            AccountSyncCoverage::Complete => serde_json::to_string(&(self.account_ids, symbols)),
+            AccountSyncCoverage::Partial => {
+                serde_json::to_string(&(self.account_ids, symbols, "partial"))
+            }
+        }
+        .map_err(|_error| InventoryFailure::StorageFailed)?;
+        let holdings_scope = valuation_scope(&candidates_scope, &self.evidence)
+            .map_err(|()| InventoryFailure::StorageFailed)?;
+        Ok(Arc::new(Book {
+            holdings_scope,
+            candidates_scope,
+            coverage,
+            held: self.held,
+            evidence: self.evidence,
+        }))
+    }
+}
+
+pub(super) async fn holdings<P: PortTypes>(
+    ports: &Ports<P>,
+) -> Result<Option<Arc<Book>>, InventoryFailure> {
     let mut accounts = ports.saved_accounts.current();
     if accounts.is_empty() {
         return Ok(None);
     }
     accounts.sort();
-    let mut held = BTreeSet::new();
-    let mut evidence = Vec::new();
-    let mut account_ids = Vec::new();
+    let mut scan = AccountScan::default();
     for account in accounts {
         let view = application::GetPortfolioView::new(
             ports.portfolios.as_ref(),
             ports.market_data.as_ref(),
         )
         .execute(&account)
-        .await
-        .map_err(|_error| ())?;
-        let application::StoredView::Recorded(snapshot) = view else {
-            return Err(());
-        };
-        let SyncOutcome::Complete(portfolio) = snapshot.outcome() else {
-            return Err(());
-        };
-        account_ids.push(account.as_i64());
-        append_holdings(portfolio, snapshot.recorded_at(), &mut held, &mut evidence)?;
+        .await;
+        scan.record(&account, view)?;
     }
-    let candidates_scope = serde_json::to_string(&(
-        account_ids,
-        held.iter().map(Symbol::as_str).collect::<Vec<_>>(),
-    ))
-    .map_err(|_error| ())?;
-    let holdings_scope = valuation_scope(&candidates_scope, &evidence)?;
-    Ok(Some(Arc::new(Book {
-        holdings_scope,
-        candidates_scope,
-        held,
-        evidence,
-    })))
+    scan.finish().map(Some)
 }
 
 pub(super) fn valuation_scope(inventory: &str, evidence: &[BriefingSource]) -> Result<String, ()> {
@@ -153,7 +262,7 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
     key: DashboardCacheKey,
     book: Option<&Book>,
     now: Timestamp,
-) -> Result<Option<Gathered>, ()> {
+) -> Result<Option<Gathered>, CollectFailure> {
     match key {
         DashboardCacheKey::Holdings => Ok(holdings_report(app, book, now).await),
         DashboardCacheKey::Economy => {
@@ -161,7 +270,8 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
                 return Ok(None);
             };
             Ok(economy(market.inner())
-                .await?
+                .await
+                .map_err(|()| CollectFailure::MarketDataUnavailable)?
                 .map(|(subject, evidence)| Gathered {
                     subject,
                     evidence,
@@ -177,7 +287,7 @@ pub(super) async fn candidates<R: Runtime, P: PortTypes>(
     ports: &Ports<P>,
     book: Option<&Book>,
     now: Timestamp,
-) -> Result<(Collected, Vec<Symbol>), ()> {
+) -> Result<(Collected, Vec<Symbol>), CollectFailure> {
     let (Some(market), Some(value)) = (
         app.try_state::<BrokerMarketTools>()
             .map(|market| market.inner().clone()),
