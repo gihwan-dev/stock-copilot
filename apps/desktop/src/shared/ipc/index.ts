@@ -213,12 +213,8 @@ export { getWeeklyReview } from "./weekly-review-call";
 export type {
   WeeklyFindingKind,
   WeeklyFindingView,
-} from "./weekly-review-call";
-export type {
   WeeklyNarrativeStatus,
   WeeklySecurityType,
-} from "./weekly-review-call";
-export type {
   WeeklyReviewCardView,
   WeeklyReviewView,
 } from "./weekly-review-call";

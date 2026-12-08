@@ -755,18 +755,20 @@ impl TossWsClient {
 
     pub async fn disconnect(&self) {
         let previous = self.session.lock().await.take();
-        let _dropped_rx = self.inbound.lock().await.take();
         if let Some(active) = previous {
             let _signal = active.shutdown_tx.send(true);
+            active.keepalive_task.abort();
+            active.reader_task.abort();
+            let _keepalive_done = active.keepalive_task.await;
+            let _reader_done = active.reader_task.await;
             let mask = next_mask(&self.sequence);
             {
                 let mut locked_writer = active.writer.lock().await;
                 let _close = write_client_close(&mut *locked_writer, 1000, mask).await;
             }
-            active.keepalive_task.abort();
-            active.reader_task.abort();
             self.slot_pool.release(active.connection_id).await;
         }
+        let _dropped_rx = self.inbound.lock().await.take();
     }
 
     pub async fn connect(&self, token: &SecretValue) -> Result<(), WsClientError> {

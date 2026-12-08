@@ -17,7 +17,9 @@ export const useOrders = (
   const query = useQuery({ queryKey: screenKeys.orders, queryFn: load });
   return {
     view: toScreenState(query.data, (data) =>
-      data.rows.length === 0 ? "empty" : "filled",
+      data.rows.length === 0 && data.refresh !== "partial-failure"
+        ? "empty"
+        : "filled",
     ),
     retry: (): void => {
       detach({

@@ -1,5 +1,7 @@
-import { expect, test } from "vitest";
-import { Badge, Card, Stack, Table, Text } from "../../../shared/ds";
+import { act } from "react";
+import { expect, test, vi } from "vitest";
+import { builtinEnvironments } from "vitest/runtime";
+import { Badge, Card, Stack, Table } from "../../../shared/ds";
 import type {
   OrderReconciliationStatus,
   OrderReconciliationView,
@@ -10,14 +12,35 @@ import {
   parseTimestamp,
   text,
 } from "../../../shared/lib";
+import { mountApp } from "../../../shared/platform";
 import { statusText, type StatusMessageKey } from "../messages";
 import { OrderReconciliationCard } from "./StatusTables";
+
+type OnFinished = (cleanup: () => PromiseLike<void> | void) => void;
 
 const must = <T,>(
   parsed: { readonly kind: "ok"; readonly value: T } | { readonly kind: "err" },
 ): T => {
   if (parsed.kind !== "ok") return expect.unreachable();
   return parsed.value;
+};
+
+const setupHost = async (onFinished: OnFinished): Promise<void> => {
+  const sandbox = {};
+  const environment = await builtinEnvironments.jsdom.setup(sandbox, {
+    jsdom: {
+      html: '<!doctype html><html><body><div id="root"></div></body></html>',
+    },
+  });
+  expect.assert("document" in sandbox);
+  expect.assert("Node" in sandbox);
+  const stubbed = vi
+    .stubGlobal("window", sandbox)
+    .stubGlobal("document", sandbox.document)
+    .stubGlobal("Node", sandbox.Node)
+    .stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  expect(stubbed).toBeDefined();
+  onFinished(() => environment.teardown(sandbox));
 };
 
 const sampleView = (
@@ -43,10 +66,9 @@ type ReconciliationCase = {
   readonly status: OrderReconciliationStatus;
   readonly tone: "neutral" | "primary" | "alert";
   readonly badgeKey: StatusMessageKey;
-  readonly summaryKey: StatusMessageKey;
 };
 
-test("shows empty table when no reconciliation has run yet", () => {
+test("shows empty placeholder when no reconciliation has run yet", () => {
   const card = OrderReconciliationCard({ reconciliation: undefined });
   expect(card).toMatchObject({
     type: Card,
@@ -65,28 +87,24 @@ test.each<ReconciliationCase>([
     status: "consistent",
     tone: "primary",
     badgeKey: "reconciliationBadgeConsistent",
-    summaryKey: "reconciliationConsistent",
   },
   {
     status: "mismatched",
     tone: "alert",
     badgeKey: "reconciliationBadgeMismatched",
-    summaryKey: "reconciliationMismatched",
   },
   {
     status: "incomplete",
     tone: "neutral",
     badgeKey: "reconciliationBadgeIncomplete",
-    summaryKey: "reconciliationIncomplete",
   },
   {
     status: "failed",
     tone: "alert",
     badgeKey: "reconciliationBadgeFailed",
-    summaryKey: "reconciliationFailed",
   },
 ])(
-  "renders $status reconciliation state with expected badge and plain summary",
+  "renders $status reconciliation state with expected badge and omits ghost issue stack when empty",
   (entry) => {
     const view = sampleView(
       entry.status,
@@ -116,11 +134,10 @@ test.each<ReconciliationCase>([
                   ],
                 },
               },
-              {
-                type: Text,
-                props: { children: statusText(entry.summaryKey, "ko") },
-              },
-              expect.anything(),
+              { props: { status: entry.status } },
+              entry.status === "mismatched"
+                ? { props: { issues: view.issues } }
+                : [],
             ],
           },
         },
@@ -128,3 +145,29 @@ test.each<ReconciliationCase>([
     });
   },
 );
+
+test("mounts all reconciliation states into DOM cleanly", async ({
+  onTestFinished,
+}) => {
+  await setupHost(onTestFinished);
+  const cases: readonly (OrderReconciliationView | undefined)[] = [
+    undefined,
+    sampleView("consistent", "no-issue"),
+    sampleView("mismatched", "with-issue"),
+    sampleView("incomplete", "no-issue"),
+    sampleView("failed", "no-issue"),
+  ];
+  act(() => {
+    mountApp(
+      <Stack gap="space-2">
+        {cases.map((reconciliation) => (
+          <OrderReconciliationCard
+            key={reconciliation?.status ?? "empty"}
+            reconciliation={reconciliation}
+          />
+        ))}
+      </Stack>,
+    );
+  });
+  expect(cases).toHaveLength(5);
+});

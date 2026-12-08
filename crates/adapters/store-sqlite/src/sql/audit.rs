@@ -8,3 +8,5 @@ pub(crate) const ALL: &str =
 pub(crate) const HASH_AT: &str = "SELECT hash FROM audit_log WHERE seq = ?1";
 pub(crate) const PREPARED_SUBMISSIONS: &str =
     "SELECT at_payload, payload FROM audit_log WHERE kind = 'submission_prepared' ORDER BY seq";
+pub(crate) const SUBMISSION_OUTCOMES: &str =
+    "SELECT payload FROM audit_log WHERE kind = 'submission_outcome' ORDER BY seq";

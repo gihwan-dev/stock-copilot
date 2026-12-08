@@ -118,11 +118,16 @@ impl OrderSubmissionJournal {
     }
 
     #[must_use]
-    pub fn submissions_between(&self, window: TimeInterval) -> Vec<LocalSubmission> {
+    pub fn submissions_between(
+        &self,
+        account: &AccountId,
+        window: TimeInterval,
+    ) -> Vec<LocalSubmission> {
         let read = |map: &BTreeMap<ClientOrderId, JournalEntry>| {
             map.values()
                 .filter(|entry| {
-                    entry.submission.prepared_at >= window.start()
+                    &entry.account_id == account
+                        && entry.submission.prepared_at >= window.start()
                         && entry.submission.prepared_at <= window.end()
                 })
                 .map(|entry| entry.submission.clone())
@@ -142,25 +147,36 @@ pub struct PreparedSubmission {
     pub instrument: ResolvedOrderInstrument,
     pub terms: OrderTerms,
     pub prepared_at: Timestamp,
+    pub result: LocalSubmissionResult,
 }
 
 pub trait PreparedSubmissionReader: Send + Sync {
-    fn load_prepared(
-        &self,
+    fn load_prepared<'a>(
+        &'a self,
+        account: &'a AccountId,
         window: TimeInterval,
-    ) -> BoxFuture<'_, Result<Vec<PreparedSubmission>, SystemPortError>>;
+    ) -> BoxFuture<'a, Result<Vec<PreparedSubmission>, SystemPortError>>;
 }
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EmptyPreparedReader;
 
 impl PreparedSubmissionReader for EmptyPreparedReader {
-    fn load_prepared(
-        &self,
+    fn load_prepared<'a>(
+        &'a self,
+        _account: &'a AccountId,
         _window: TimeInterval,
-    ) -> BoxFuture<'_, Result<Vec<PreparedSubmission>, SystemPortError>> {
+    ) -> BoxFuture<'a, Result<Vec<PreparedSubmission>, SystemPortError>> {
         Box::pin(std::future::ready(Ok(Vec::new())))
     }
+}
+
+pub trait AccountSubmissionLedger: Send + Sync {
+    fn submissions_for_account<'a>(
+        &'a self,
+        account: &'a AccountId,
+        window: TimeInterval,
+    ) -> BoxFuture<'a, Result<Vec<LocalSubmission>, SystemPortError>>;
 }
 
 pub struct HybridSubmissionLedger {
@@ -184,33 +200,68 @@ impl HybridSubmissionLedger {
     }
 }
 
-impl SubmissionLedger for HybridSubmissionLedger {
+fn merge_account_submissions(
+    stored_rows: Vec<PreparedSubmission>,
+    journal: &OrderSubmissionJournal,
+    account: &AccountId,
+    window: TimeInterval,
+) -> Vec<LocalSubmission> {
+    let mut by_id: BTreeMap<ClientOrderId, LocalSubmission> = BTreeMap::new();
+    for row in stored_rows
+        .into_iter()
+        .filter(|item| &item.account_id == account)
+    {
+        let result = journal
+            .outcome_of(&row.client_order_id)
+            .unwrap_or(row.result);
+        let _prev = by_id.insert(
+            row.client_order_id.clone(),
+            LocalSubmission {
+                client_order_id: row.client_order_id,
+                instrument: row.instrument,
+                terms: row.terms,
+                prepared_at: row.prepared_at,
+                result,
+            },
+        );
+    }
+    for entry in journal.submissions_between(account, window) {
+        let _prev = by_id.insert(entry.client_order_id.clone(), entry);
+    }
+    by_id.into_values().collect()
+}
+
+impl AccountSubmissionLedger for HybridSubmissionLedger {
+    fn submissions_for_account<'a>(
+        &'a self,
+        account: &'a AccountId,
+        window: TimeInterval,
+    ) -> BoxFuture<'a, Result<Vec<LocalSubmission>, SystemPortError>> {
+        Box::pin(async move {
+            let stored_rows = self.stored.load_prepared(account, window).await?;
+            Ok(merge_account_submissions(
+                stored_rows,
+                self.journal.as_ref(),
+                account,
+                window,
+            ))
+        })
+    }
+}
+
+struct ScopedLedger<'a, L> {
+    ledger: &'a L,
+    account: &'a AccountId,
+}
+
+impl<L: AccountSubmissionLedger> SubmissionLedger for ScopedLedger<'_, L> {
     async fn submissions_between(
         &self,
         window: TimeInterval,
     ) -> Result<Vec<LocalSubmission>, SystemPortError> {
-        let stored_rows = self.stored.load_prepared(window).await?;
-        let mut by_id: BTreeMap<ClientOrderId, LocalSubmission> = BTreeMap::new();
-        for row in stored_rows {
-            let result = self
-                .journal
-                .outcome_of(&row.client_order_id)
-                .unwrap_or(LocalSubmissionResult::Unknown);
-            let _prev = by_id.insert(
-                row.client_order_id.clone(),
-                LocalSubmission {
-                    client_order_id: row.client_order_id,
-                    instrument: row.instrument,
-                    terms: row.terms,
-                    prepared_at: row.prepared_at,
-                    result,
-                },
-            );
-        }
-        for entry in self.journal.submissions_between(window) {
-            let _prev = by_id.insert(entry.client_order_id.clone(), entry);
-        }
-        Ok(by_id.into_values().collect())
+        self.ledger
+            .submissions_for_account(self.account, window)
+            .await
     }
 }
 
@@ -293,6 +344,38 @@ impl OrderTrackingSlot {
             Ok(guard) => guard.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
         }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct HoldingsSyncSlot(Arc<RwLock<Option<Arc<dyn HoldingsSync>>>>);
+
+impl fmt::Debug for HoldingsSyncSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HoldingsSyncSlot")
+    }
+}
+
+impl HoldingsSyncSlot {
+    pub fn bind(&self, sync: Arc<dyn HoldingsSync>) {
+        match self.0.write() {
+            Ok(mut guard) => *guard = Some(sync),
+            Err(poisoned) => *poisoned.into_inner() = Some(sync),
+        }
+    }
+}
+
+impl HoldingsSync for HoldingsSyncSlot {
+    fn sync(&self) -> BoxFuture<'_, ()> {
+        let bound = match self.0.read() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        Box::pin(async move {
+            if let Some(target) = bound {
+                target.sync().await;
+            }
+        })
     }
 }
 
@@ -392,10 +475,27 @@ fn record_history_update(
     }
 }
 
+const fn combine_refresh_health(
+    open: domain::OpenOrderCoverage,
+    closed: domain::ClosedOrderCompleteness,
+    batch: RefreshHealth,
+) -> RefreshHealth {
+    match (open, closed, batch) {
+        (
+            domain::OpenOrderCoverage::Complete,
+            domain::ClosedOrderCompleteness::Complete,
+            RefreshHealth::Complete,
+        ) => RefreshHealth::Complete,
+        (domain::OpenOrderCoverage::Incomplete, _, _)
+        | (_, domain::ClosedOrderCompleteness::Incomplete(_), _)
+        | (_, _, RefreshHealth::PartialFailure) => RefreshHealth::PartialFailure,
+    }
+}
+
 impl<B, L, C> OrderTrackingService<B, L, C>
 where
     B: BrokerRead + 'static,
-    L: SubmissionLedger + 'static,
+    L: AccountSubmissionLedger + 'static,
     C: Clock + 'static,
 {
     #[must_use]
@@ -470,13 +570,14 @@ where
         let account = self.accounts.current().into_iter().next()?;
         let now = self.clock.now();
         let window = lookback_window(now)?;
-        let outcome = ReconcileSubmittedOrders::new(
-            self.ledger.as_ref(),
-            self.broker.as_ref(),
-            self.clock.as_ref(),
-        )
-        .execute(&account, window)
-        .await;
+        let scoped = ScopedLedger {
+            ledger: self.ledger.as_ref(),
+            account: &account,
+        };
+        let outcome =
+            ReconcileSubmittedOrders::new(&scoped, self.broker.as_ref(), self.clock.as_ref())
+                .execute(&account, window)
+                .await;
         let observed = match outcome {
             Ok(report) => ObservedReconciliation::Checked(report),
             Err(ReconcileOrdersError::Ledger(_) | ReconcileOrdersError::Broker(_)) => {
@@ -571,9 +672,14 @@ where
         }
         let open_ids: Vec<BrokerOrderId> = open.orders().keys().cloned().collect();
         let tracked_batch = self.collect_tracked_for_account(&account, &open_ids).await;
-        let refresh = self
+        let batch_refresh = self
             .refresh_history_batch(&tracked_batch, &mut merged)
             .await;
+        let refresh = combine_refresh_health(
+            open.coverage(),
+            closed.orders().completeness(),
+            batch_refresh,
+        );
         let mut rows: Vec<OrderHistoryRow> = merged
             .into_values()
             .map(OrderHistoryRow::from_order)
@@ -596,7 +702,7 @@ where
 impl<B, L, C> OrderTrackingBackend for OrderTrackingService<B, L, C>
 where
     B: BrokerRead + 'static,
-    L: SubmissionLedger + 'static,
+    L: AccountSubmissionLedger + 'static,
     C: Clock + 'static,
 {
     fn track_order(&self, account: AccountId, order_id: BrokerOrderId) -> BoxFuture<'_, ()> {
@@ -637,11 +743,11 @@ where
     fn latest_reconciliation(&self) -> BoxFuture<'_, Option<ObservedReconciliation>> {
         Box::pin(async move {
             let cached = self.state.lock().await.last_reconciliation.clone();
-            if cached.is_some() {
-                return cached;
+            if let Some(ObservedReconciliation::Checked(report)) = cached {
+                return Some(ObservedReconciliation::Checked(report));
             }
             if self.stopped.load(Ordering::SeqCst) {
-                return None;
+                return cached;
             }
             self.run_reconcile().await
         })

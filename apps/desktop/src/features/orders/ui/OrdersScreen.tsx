@@ -17,7 +17,6 @@ export const OrdersScreen = (props: {
   readonly onBack: () => void;
 }): ReactElement => (
   <Page
-    layout="fill"
     title={ordersText("title", "ko")}
     actions={{
       label: ordersText("backToHome", "ko"),

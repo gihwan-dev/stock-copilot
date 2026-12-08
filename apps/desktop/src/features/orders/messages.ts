@@ -35,6 +35,9 @@ const catalog = {
     ko: "토스증권 계좌로 주문을 넣으면 접수부터 체결까지 진행 상태가 여기에 보여요." as UiText,
   },
   errorTitle: { ko: "주문 내역을 불러오지 못했어요" as UiText },
+  errorBody: {
+    ko: "잠시 뒤 다시 시도하거나 토스증권 연결 상태를 확인해 주세요." as UiText,
+  },
   retry: { ko: "다시 시도" as UiText },
 } as const;
 

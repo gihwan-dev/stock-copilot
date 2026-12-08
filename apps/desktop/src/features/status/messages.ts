@@ -4,7 +4,7 @@ const catalog = {
   title: { ko: "상태" as UiText },
   backToSettings: { ko: "설정으로" as UiText },
   intro: {
-    ko: "앱이 스스로 점검한 기록이에요. 여기 있는 항목은 사용자가 따로 할 일이 없어요." as UiText,
+    ko: "앱이 스스로 점검한 기록이에요. 평소에는 따로 할 일이 없지만, 주문 대조 불일치 같은 경고가 보이면 안내에 따라 확인해 주세요." as UiText,
   },
   aiSection: { ko: "AI" as UiText },
   runtimeTitle: { ko: "AI 실행 환경" as UiText },
@@ -99,6 +99,7 @@ const catalog = {
   reconciliationBadgeFailed: { ko: "확인 실패" as UiText },
   reconciliationEmpty: { ko: "아직 주문 대조 기록이 없어요" as UiText },
   reconciliationCheckedAt: { ko: "마지막 대조" as UiText },
+  reconciliationIssuesCaption: { ko: "차이가 발견된 주문 목록" as UiText },
   reconciliationOrderId: { ko: "주문 번호" as UiText },
   reconciliationDetail: { ko: "차이 내용" as UiText },
   loadingTitle: { ko: "상태를 불러오는 중이에요" as UiText },

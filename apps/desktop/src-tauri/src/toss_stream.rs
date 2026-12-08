@@ -78,7 +78,6 @@ struct ActivePump {
 
 struct RuntimeControl {
     pump: Option<ActivePump>,
-    token: Option<SecretValue>,
 }
 
 pub struct TossStreamRuntime {
@@ -208,10 +207,7 @@ impl TossStreamRuntime {
             accounts,
             targets,
             state: RwLock::new(StreamRuntimeState::Idle),
-            control: Mutex::new(RuntimeControl {
-                pump: None,
-                token: None,
-            }),
+            control: Mutex::new(RuntimeControl { pump: None }),
             subscribe_lock: Mutex::new(()),
         }
     }
@@ -271,7 +267,6 @@ impl TossStreamRuntime {
             run_event_pump(runner, cloned, stop_rx).await;
         });
         let mut control = self.control.lock().await;
-        control.token = Some(clone_secret(token));
         control.pump = Some(ActivePump { stop_tx, task });
     }
 
@@ -286,6 +281,7 @@ impl TossStreamRuntime {
         let accounts = self.accounts.current();
         let symbols = self.targets.symbols().await;
         if self.ws.sync_subscriptions(&accounts, &symbols).await == StreamCallOutcome::Failed {
+            self.stop_pump().await;
             self.ws.disconnect().await;
             self.mark_fallback_unless_shutdown();
         }
@@ -309,6 +305,7 @@ impl TossStreamRuntime {
                 self.start_pump(token).await;
             }
             StreamCallOutcome::Failed => {
+                self.stop_pump().await;
                 self.ws.disconnect().await;
                 self.mark_fallback_unless_shutdown();
             }
@@ -327,6 +324,8 @@ impl TossStreamRuntime {
             return;
         }
         if self.ws.reconcile_orders(token).await == StreamCallOutcome::Failed {
+            self.stop_pump().await;
+            self.ws.disconnect().await;
             self.mark_fallback_unless_shutdown();
         }
     }
@@ -335,7 +334,6 @@ impl TossStreamRuntime {
         self.set_state(StreamRuntimeState::Shutdown);
         self.stop_pump().await;
         self.ws.disconnect().await;
-        self.control.lock().await.token = None;
     }
 
     pub async fn is_connected(&self) -> bool {

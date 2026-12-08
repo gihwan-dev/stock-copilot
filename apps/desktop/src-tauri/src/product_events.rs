@@ -1,6 +1,6 @@
 use crate::audit_queue::AuditEventQueue;
 use crate::ipc::event_bridge::UiEventBridge;
-use crate::order_tracking::OrderTrackingSlot;
+use crate::order_tracking::{HoldingsSyncSlot, OrderTrackingSlot};
 use crate::platform::notifier::{DisclosureUrgency, DisclosureUrgencyLookup};
 use crate::toss_stream::TossStreamSlot;
 use application::{AuditEntry, AuditEventSink, AuditLog, EventSubscriber, SubscriberFailure};
@@ -61,6 +61,7 @@ pub struct UiEventSlot<R: Runtime> {
     bridge: OnceLock<UiEventBridge<R>>,
     stream: TossStreamSlot,
     tracking: OrderTrackingSlot,
+    holdings_sync: HoldingsSyncSlot,
 }
 
 impl<R: Runtime> Default for UiEventSlot<R> {
@@ -69,6 +70,7 @@ impl<R: Runtime> Default for UiEventSlot<R> {
             bridge: OnceLock::new(),
             stream: TossStreamSlot::default(),
             tracking: OrderTrackingSlot::default(),
+            holdings_sync: HoldingsSyncSlot::default(),
         }
     }
 }
@@ -95,6 +97,11 @@ impl<R: Runtime> UiEventSlot<R> {
     #[must_use]
     pub fn tracking_slot(&self) -> OrderTrackingSlot {
         self.tracking.clone()
+    }
+
+    #[must_use]
+    pub fn holdings_sync_slot(&self) -> HoldingsSyncSlot {
+        self.holdings_sync.clone()
     }
 }
 

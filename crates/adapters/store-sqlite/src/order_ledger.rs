@@ -1,13 +1,15 @@
+use std::collections::BTreeMap;
+
 use application::{
     AuditEntry, AuditKind, ConsumptionOutcome, ConsumptionStatus, OrderRateRepository,
     ProposalConsumptionRepository, ProposalStanding, SystemFailure, SystemPort, SystemPortError,
     ValidationReportRepository, WriteCompleted,
 };
 use domain::{
-    AccountId, ClientOrderId, Currency, HistoricalOrderTerms, HourlyOrderLimit, InstrumentId,
-    Money, NumericInput, OrderTerms, ProposalId, Quantity, ResolvedOrderInstrument,
-    SellOrderQuantity, TimeInterval, Timestamp, UsdOrderAmount, ValidationReport,
-    WholeOrderQuantity,
+    AccountId, BrokerOrderId, ClientOrderId, Currency, HistoricalOrderTerms, HourlyOrderLimit,
+    InstrumentId, LocalSubmissionResult, Money, NumericInput, OrderTerms, ProposalId, Quantity,
+    ResolvedOrderInstrument, SellOrderQuantity, TimeInterval, Timestamp, UsdOrderAmount,
+    ValidationReport, WholeOrderQuantity,
 };
 use rusqlite::OptionalExtension;
 
@@ -173,6 +175,23 @@ pub async fn proposal_standing(
     }
 }
 
+pub async fn record_submission_outcome(
+    repositories: &SqliteRepositories,
+    client_order_id: &ClientOrderId,
+    recorded_at: Timestamp,
+    result: &LocalSubmissionResult,
+) -> Result<WriteCompleted, SystemPortError> {
+    let guard = repositories.shared().read().await;
+    let database = opened(guard.as_ref(), SystemPort::AuditLog)?;
+    let encoded = crate::audit::encode_submission_outcome(recorded_at, client_order_id, result);
+    database
+        .write(move |transaction| {
+            let _audit = crate::audit::append(transaction, &encoded)?;
+            Ok(WriteCompleted)
+        })
+        .await
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredPreparedSubmission {
     pub client_order_id: ClientOrderId,
@@ -180,6 +199,7 @@ pub struct StoredPreparedSubmission {
     pub instrument: ResolvedOrderInstrument,
     pub terms: OrderTerms,
     pub prepared_at: Timestamp,
+    pub result: LocalSubmissionResult,
 }
 
 fn parse_whole(text: &str) -> rusqlite::Result<WholeOrderQuantity> {
@@ -250,11 +270,44 @@ fn decode_prepared_audit_row(
     Ok((prepared_at, client_order_id))
 }
 
+fn decode_submission_outcome_row(
+    payload: &str,
+) -> rusqlite::Result<(ClientOrderId, LocalSubmissionResult)> {
+    let mut dec = Decoder::new(payload);
+    let client_order_id = ClientOrderId::try_new(dec.next()?).map_err(invalid)?;
+    let result = match dec.next()? {
+        "accepted" => {
+            LocalSubmissionResult::Accepted(BrokerOrderId::try_new(dec.next()?).map_err(invalid)?)
+        }
+        "rejected" => LocalSubmissionResult::Rejected,
+        "unknown" => LocalSubmissionResult::Unknown,
+        _ => return Err(invalid("unknown submission outcome")),
+    };
+    dec.finish()?;
+    Ok((client_order_id, result))
+}
+
+fn read_submission_outcomes(
+    connection: &rusqlite::Connection,
+) -> rusqlite::Result<BTreeMap<ClientOrderId, LocalSubmissionResult>> {
+    let mut statement = connection.prepare(audit_sql::SUBMISSION_OUTCOMES)?;
+    let mut rows = statement.query([])?;
+    let mut out = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        let payload: String = row.get(0)?;
+        let (client_order_id, result) = decode_submission_outcome_row(&payload)?;
+        let _prev = out.insert(client_order_id, result);
+    }
+    Ok(out)
+}
+
 fn read_prepared_submissions(
     connection: &rusqlite::Connection,
+    account: &AccountId,
     window: TimeInterval,
 ) -> rusqlite::Result<Vec<StoredPreparedSubmission>> {
     let masters = all_masters(connection)?;
+    let outcomes = read_submission_outcomes(connection)?;
     let mut statement = connection.prepare(audit_sql::PREPARED_SUBMISSIONS)?;
     let mut rows = statement.query([])?;
     let mut out = Vec::new();
@@ -272,26 +325,31 @@ fn read_prepared_submissions(
                 |record| Ok((record.get(0)?, record.get(1)?)),
             )
             .optional()?;
-        let Some((instrument_raw, evidence_raw)) = draft_row else {
-            continue;
-        };
+        let (instrument_raw, evidence_raw) =
+            draft_row.ok_or_else(|| invalid("missing proposal draft"))?;
         let instrument_id = InstrumentId::try_new(&instrument_raw).map_err(invalid)?;
         let evidence = decode_draft_evidence(&evidence_raw)?;
-        let Some(master) = masters
+        let master = masters
             .iter()
             .find(|entry| entry.row().instrument_id == instrument_id)
-        else {
-            continue;
-        };
+            .ok_or_else(|| invalid("missing signal master"))?;
         let proposal = evidence.restore(master).map_err(invalid)?;
         let intent = proposal.intent();
+        if intent.account_id() != account {
+            continue;
+        }
         let terms = order_terms_from_historical(intent.terms())?;
+        let result = outcomes
+            .get(&client_order_id)
+            .cloned()
+            .unwrap_or(LocalSubmissionResult::Unknown);
         out.push(StoredPreparedSubmission {
             client_order_id,
             account_id: intent.account_id().clone(),
             instrument: intent.instrument().clone(),
             terms,
             prepared_at,
+            result,
         });
     }
     Ok(out)
@@ -299,12 +357,14 @@ fn read_prepared_submissions(
 
 pub async fn load_prepared_submissions(
     repositories: &SqliteRepositories,
+    account: &AccountId,
     window: TimeInterval,
 ) -> Result<Vec<StoredPreparedSubmission>, SystemPortError> {
     let guard = repositories.shared().read().await;
     let database = opened(guard.as_ref(), REPOSITORY)?;
+    let target = account.clone();
     database
-        .read(move |connection| read_prepared_submissions(connection, window))
+        .read(move |connection| read_prepared_submissions(connection, &target, window))
         .await
         .map_err(|_error| SystemPortError::new(REPOSITORY, SystemFailure::InvalidData))
 }

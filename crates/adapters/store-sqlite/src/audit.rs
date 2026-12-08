@@ -39,6 +39,28 @@ pub(crate) fn encode(entry: &AuditEntry) -> EncodedEntry {
     }
 }
 
+pub(crate) fn encode_submission_outcome(
+    recorded_at: domain::Timestamp,
+    client_order_id: &domain::ClientOrderId,
+    result: &domain::LocalSubmissionResult,
+) -> EncodedEntry {
+    let mut out = Encoder::new();
+    out.push(client_order_id.as_str());
+    match result {
+        domain::LocalSubmissionResult::Accepted(broker_order_id) => {
+            out.push("accepted");
+            out.push(broker_order_id.as_str());
+        }
+        domain::LocalSubmissionResult::Rejected => out.push("rejected"),
+        domain::LocalSubmissionResult::Unknown => out.push("unknown"),
+    }
+    EncodedEntry {
+        at: codec::encode_timestamp(recorded_at),
+        kind: "submission_outcome",
+        payload: out.finish(),
+    }
+}
+
 pub(crate) fn chain_hash(seq: i64, at: &str, kind: &str, payload: &str, prev: &str) -> String {
     let mut input = Encoder::new();
     input.push(&seq.to_string());

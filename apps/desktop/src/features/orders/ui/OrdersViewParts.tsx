@@ -4,8 +4,6 @@ import {
   Card,
   DataText,
   EmptyState,
-  Grid,
-  GridItem,
   Inline,
   Money,
   Quantity,
@@ -51,12 +49,12 @@ const statusKeys = {
 const statusTone = (status: OrderStatus): "neutral" | "primary" | "alert" => {
   switch (status) {
     case "filled":
+    case "pending":
+    case "partial-filled":
       return "primary";
     case "rejected":
     case "unknown":
       return "alert";
-    case "pending":
-    case "partial-filled":
     case "canceled":
     case "replaced":
       return "neutral";
@@ -103,6 +101,36 @@ const Row = (props: { readonly row: OrderHistoryRow }): ReactElement => (
   </TableRow>
 );
 
+const OrdersTable = (props: {
+  readonly rows: readonly OrderHistoryRow[];
+}): ReactElement => (
+  <TableRoot caption={ordersText("tableCaption", "ko")}>
+    <TableHead>
+      <TableRow>
+        <TableHeader>{ordersText("orderedAtColumn", "ko")}</TableHeader>
+        <TableHeader>{ordersText("nameColumn", "ko")}</TableHeader>
+        <TableHeader>{ordersText("sideColumn", "ko")}</TableHeader>
+        <TableHeader align="end">
+          {ordersText("quantityColumn", "ko")}
+        </TableHeader>
+        <TableHeader align="end">
+          {ordersText("filledQuantityColumn", "ko")}
+        </TableHeader>
+        <TableHeader align="end">{ordersText("priceColumn", "ko")}</TableHeader>
+        <TableHeader align="end">
+          {ordersText("amountColumn", "ko")}
+        </TableHeader>
+        <TableHeader>{ordersText("statusColumn", "ko")}</TableHeader>
+      </TableRow>
+    </TableHead>
+    <TableBody>
+      {props.rows.map((row): ReactElement => (
+        <Row key={row.id} row={row} />
+      ))}
+    </TableBody>
+  </TableRoot>
+);
+
 const ordersContent = (view: OrderHistoryView): ReactElement => (
   <Stack gap="space-3">
     <Inline gap="space-2" align="center" wrap="wrap">
@@ -116,35 +144,15 @@ const ordersContent = (view: OrderHistoryView): ReactElement => (
         {ordersText("partialRefreshNotice", "ko")}
       </StatusBar>
     ) : (
-      <Stack gap="space-1">{[]}</Stack>
+      []
     )}
-    <TableRoot caption={ordersText("tableCaption", "ko")}>
-      <TableHead>
-        <TableRow>
-          <TableHeader>{ordersText("orderedAtColumn", "ko")}</TableHeader>
-          <TableHeader>{ordersText("nameColumn", "ko")}</TableHeader>
-          <TableHeader>{ordersText("sideColumn", "ko")}</TableHeader>
-          <TableHeader align="end">
-            {ordersText("quantityColumn", "ko")}
-          </TableHeader>
-          <TableHeader align="end">
-            {ordersText("filledQuantityColumn", "ko")}
-          </TableHeader>
-          <TableHeader align="end">
-            {ordersText("priceColumn", "ko")}
-          </TableHeader>
-          <TableHeader align="end">
-            {ordersText("amountColumn", "ko")}
-          </TableHeader>
-          <TableHeader>{ordersText("statusColumn", "ko")}</TableHeader>
-        </TableRow>
-      </TableHead>
-      <TableBody>
-        {view.rows.map((row): ReactElement => (
-          <Row key={row.id} row={row} />
-        ))}
-      </TableBody>
-    </TableRoot>
+    {view.rows.length === 0 ? (
+      <EmptyState title={ordersText("emptyTitle", "ko")}>
+        {ordersText("emptyBody", "ko")}
+      </EmptyState>
+    ) : (
+      <OrdersTable rows={view.rows} />
+    )}
     <Text variant="caption" tone="ink-muted">
       {ordersText("readOnlyNotice", "ko")}
     </Text>
@@ -176,15 +184,11 @@ export const OrdersStateBody = (props: {
             label: ordersText("retry", "ko"),
             onPress: props.retry,
           }}
-        />
+        >
+          {ordersText("errorBody", "ko")}
+        </EmptyState>
       );
     case "ready":
-      return (
-        <Grid layout="fill-row">
-          <GridItem span={12}>
-            <Card layout="fill">{ordersContent(props.view.data)}</Card>
-          </GridItem>
-        </Grid>
-      );
+      return ordersContent(props.view.data);
   }
 };

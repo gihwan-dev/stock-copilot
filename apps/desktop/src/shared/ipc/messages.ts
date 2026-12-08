@@ -108,7 +108,7 @@ const catalog = {
     ko: "접수된 주문이 토스 내역에 보이지 않아요." as UiText,
   },
   "reconciliation.content-mismatch": {
-    ko: "주문 종목·방향·수량이나 가격 정보가 서로 달라요." as UiText,
+    ko: "주문 종목·방향·수량 정보가 서로 달라요." as UiText,
   },
   "reconciliation.unknown-without-broker-order": {
     ko: "결과가 확인되지 않은 주문이 토스 내역에 없어요." as UiText,

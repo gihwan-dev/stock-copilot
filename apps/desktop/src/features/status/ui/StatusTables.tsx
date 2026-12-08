@@ -6,6 +6,7 @@ import {
   DataText,
   Inline,
   Stack,
+  StatusBar,
   Table,
   Text,
   TimestampText,
@@ -168,7 +169,10 @@ const reconciliationTone = (
 const ReconciliationIssuesTable = (props: {
   readonly issues: readonly OrderReconciliationIssue[];
 }): ReactElement => (
-  <TableRoot dense="dense">
+  <TableRoot
+    dense="dense"
+    caption={statusText("reconciliationIssuesCaption", "ko")}
+  >
     <TableHead>
       <TableRow>
         <TableHeader>{statusText("reconciliationOrderId", "ko")}</TableHeader>
@@ -189,6 +193,17 @@ const ReconciliationIssuesTable = (props: {
     </TableBody>
   </TableRoot>
 );
+
+const ReconciliationSummary = (props: {
+  readonly status: OrderReconciliationStatus;
+}): ReactElement => {
+  const copy = statusText(reconciliationSummaryKeys[props.status], "ko");
+  if (props.status === "mismatched")
+    return <StatusBar tone="error">{copy}</StatusBar>;
+  if (props.status === "failed")
+    return <StatusBar tone="warning">{copy}</StatusBar>;
+  return <Text variant="body-sm">{copy}</Text>;
+};
 
 export const OrderReconciliationCard = (props: {
   readonly reconciliation: OrderReconciliationView | undefined;
@@ -213,14 +228,9 @@ export const OrderReconciliationCard = (props: {
             variant="body-sm"
           />
         </Inline>
-        <Text variant="body-sm">
-          {statusText(
-            reconciliationSummaryKeys[props.reconciliation.status],
-            "ko",
-          )}
-        </Text>
+        <ReconciliationSummary status={props.reconciliation.status} />
         {props.reconciliation.issues.length === 0 ? (
-          <Stack gap="space-1">{[]}</Stack>
+          []
         ) : (
           <ReconciliationIssuesTable issues={props.reconciliation.issues} />
         )}

@@ -96,6 +96,11 @@ test("parses order_reconciliation issues and localized check record", () => {
               client_order_id: "cli-001",
               broker_order_id: "ord-999",
             },
+            {
+              kind: "content-mismatch",
+              client_order_id: "cli-002",
+              broker_order_id: "ord-998",
+            },
           ],
         },
       },
@@ -103,10 +108,15 @@ test("parses order_reconciliation issues and localized check record", () => {
   );
   expect(settled.kind).toBe("ok");
   if (settled.kind !== "ok") return;
-  expect(settled.value.orderReconciliation?.status).toBe("mismatched");
-  expect(settled.value.orderReconciliation?.issues).toHaveLength(1);
-  expect(settled.value.orderReconciliation?.issues[0]?.orderId).toBe("ord-999");
-  expect(settled.value.records[0]?.check).toBe(
-    statusIpcText("check.order-reconciliation", "ko"),
-  );
+  const rec = settled.value.orderReconciliation;
+  expect(rec).toMatchObject({
+    status: "mismatched",
+    issues: [
+      { orderId: "ord-999" },
+      { detail: statusIpcText("reconciliation.content-mismatch", "ko") },
+    ],
+  });
+  expect(settled.value.records).toMatchObject([
+    { check: statusIpcText("check.order-reconciliation", "ko") },
+  ]);
 });

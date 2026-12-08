@@ -14,6 +14,7 @@ import { repoRoot } from "./paths.mjs";
 
 const scenarios = [
   "home-ready",
+  "orders-ready",
   "transactions-ready",
   "status-ready",
   "instrument-detail",
