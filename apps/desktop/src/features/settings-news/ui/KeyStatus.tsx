@@ -34,7 +34,7 @@ export const ConnectionStatus = (props: {
             <Text variant="caption" as="span">
               {newsText("news.check.lastChecked", "ko")}
             </Text>
-            <TimestampText value={props.line.checkedAt} />
+            <TimestampText value={props.line.checkedAt} freshness="record" />
           </Inline>
         </Stack>
       );

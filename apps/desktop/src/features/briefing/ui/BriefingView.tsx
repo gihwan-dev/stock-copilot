@@ -60,7 +60,7 @@ type BriefingViewProps = {
 export const BriefingView = (props: BriefingViewProps): ReactElement => {
   const activity = props.activity ?? "idle";
   const phase: BriefingRefetchPhase =
-    activity === "updating" || props.refetchPhase === "fetching"
+    activity !== "updating" && props.refetchPhase === "fetching"
       ? "fetching"
       : "idle";
   return (
@@ -69,10 +69,7 @@ export const BriefingView = (props: BriefingViewProps): ReactElement => {
       layout={props.layout ?? "flow"}
       activity={{
         phase,
-        label: briefingText(
-          activity === "updating" ? "updating" : "refreshing",
-          "ko",
-        ),
+        label: briefingText("refreshing", "ko"),
       }}
     >
       <Stack gap="space-3">

@@ -23,6 +23,7 @@ use super::signals::SignalsIpcState;
 use super::state::{ScreenState, SecretPresence};
 use crate::holdings_link::InstrumentDirectory;
 use crate::platform::job_settings::ScheduleIpcState;
+use crate::toss_link::{TossConnectionState, TossLinkState};
 use crate::toss_stream::{StreamRuntimeState, TossStreamRuntime};
 
 #[cfg(test)]
@@ -515,33 +516,77 @@ const AI_JOBS: [ScheduledJobId; 9] = [
     ScheduledJobId::UsSignalJudgment,
 ];
 
+const fn task_detail_for_job(id: ScheduledJobId) -> Option<&'static str> {
+    match id {
+        ScheduledJobId::PortfolioSync
+        | ScheduledJobId::TransactionsSync
+        | ScheduledJobId::InstrumentEstimate
+        | ScheduledJobId::DailyBackup
+        | ScheduledJobId::IntradayCompaction
+        | ScheduledJobId::NewsRetention
+        | ScheduledJobId::TossSpecWatch => None,
+        ScheduledJobId::DailyValuationSnapshot => Some("일일 평가 기록"),
+        ScheduledJobId::MorningBriefing => Some("아침 브리핑"),
+        ScheduledJobId::ClosingReview => Some("장 마감 브리핑"),
+        ScheduledJobId::PreUsMarketCheck => Some("미국장 전 브리핑"),
+        ScheduledJobId::WeeklyReview => Some("주간 점검"),
+        ScheduledJobId::CandidateDiscovery => Some("새 종목 후보"),
+        ScheduledJobId::EstimateCycle => Some("전체 종목"),
+        ScheduledJobId::EstimateResolution | ScheduledJobId::RuleSignalResolution => Some("한국장"),
+        ScheduledJobId::UsEstimateResolution | ScheduledJobId::UsRuleSignalResolution => {
+            Some("미국장")
+        }
+        ScheduledJobId::NewsCollection => Some("공시·뉴스 수집"),
+        ScheduledJobId::IntradayWatch => Some("장중 시세 확인"),
+        ScheduledJobId::SignalJudgment => Some("한국장 신호 점검"),
+        ScheduledJobId::UsSignalJudgment => Some("미국장 신호 점검"),
+    }
+}
+
+fn push_unique_task(tasks: &mut Vec<UiTelemetryTask>, candidate: UiTelemetryTask) {
+    if !tasks.contains(&candidate) {
+        tasks.push(candidate);
+    }
+}
+
 fn collect_active_tasks(inputs: &TelemetryInputs) -> Vec<UiTelemetryTask> {
     let mut tasks = Vec::new();
     for (id, activity) in &inputs.job_activity {
         if is_active_job(*activity) {
-            tasks.push(UiTelemetryTask {
-                kind: task_kind_for_job(*id),
-                detail: Some(String::from(id.as_code())),
-            });
+            push_unique_task(
+                &mut tasks,
+                UiTelemetryTask {
+                    kind: task_kind_for_job(*id),
+                    detail: task_detail_for_job(*id).map(String::from),
+                },
+            );
         }
     }
     for work in &inputs.active_research {
         let (kind, detail) = match work {
-            ActiveResearchWork::Holdings => (UiTelemetryTaskKind::Research, "holdings"),
-            ActiveResearchWork::Candidates => (UiTelemetryTaskKind::Research, "candidates"),
-            ActiveResearchWork::Economy => (UiTelemetryTaskKind::Research, "economy"),
-            ActiveResearchWork::Backfill => (UiTelemetryTaskKind::Backfill, "candidates"),
+            ActiveResearchWork::Holdings => (UiTelemetryTaskKind::Research, Some("보유 자산 평가")),
+            ActiveResearchWork::Candidates => (UiTelemetryTaskKind::Research, Some("새 종목 후보")),
+            ActiveResearchWork::Economy => {
+                (UiTelemetryTaskKind::Research, Some("경제와 산업 동향"))
+            }
+            ActiveResearchWork::Backfill => (UiTelemetryTaskKind::Backfill, None),
         };
-        tasks.push(UiTelemetryTask {
-            kind,
-            detail: Some(String::from(detail)),
-        });
+        push_unique_task(
+            &mut tasks,
+            UiTelemetryTask {
+                kind,
+                detail: detail.map(String::from),
+            },
+        );
     }
     for symbol in &inputs.active_estimates {
-        tasks.push(UiTelemetryTask {
-            kind: UiTelemetryTaskKind::Estimate,
-            detail: Some(symbol.clone()),
-        });
+        push_unique_task(
+            &mut tasks,
+            UiTelemetryTask {
+                kind: UiTelemetryTaskKind::Estimate,
+                detail: Some(symbol.clone()),
+            },
+        );
     }
     tasks
 }
@@ -888,21 +933,35 @@ async fn read_self_check_inputs<R: Runtime>(
     (toss_detail, Vec::new())
 }
 
-async fn read_screen_inputs<R: Runtime>(
-    app: &AppHandle<R>,
-) -> (Option<SecretPresence>, PortfolioTimestamps) {
-    let screen = app.try_state::<ScreenState>();
-    let toss_keys = match screen.as_ref() {
-        Some(state) => state
-            .backend()
-            .load_settings()
-            .await
-            .ok()
-            .map(|loaded| loaded.toss_connected),
-        None => None,
-    };
-    let portfolio = read_portfolio_timestamps(screen.as_deref()).await;
-    (toss_keys, portfolio)
+fn infer_toss_keys(
+    stream: Option<StreamLinkObservation>,
+    toss_link: Option<TossConnectionState>,
+    account_count: usize,
+    portfolio: &PortfolioTimestamps,
+) -> Option<SecretPresence> {
+    if let Some(cached) = toss_link {
+        return Some(match cached {
+            TossConnectionState::Connected => SecretPresence::Configured,
+            TossConnectionState::NeedsKeys
+            | TossConnectionState::IpNotAllowed
+            | TossConnectionState::InvalidKey
+            | TossConnectionState::Forbidden
+            | TossConnectionState::AccountNotFound
+            | TossConnectionState::KeyInUse => SecretPresence::NotConfigured,
+        });
+    }
+    match stream {
+        Some(StreamLinkObservation::Connected | StreamLinkObservation::Reconnecting) => {
+            Some(SecretPresence::Configured)
+        }
+        Some(
+            StreamLinkObservation::FallbackRest
+            | StreamLinkObservation::Idle
+            | StreamLinkObservation::Shutdown,
+        )
+        | None => (account_count > 0 || portfolio.portfolio_recorded.is_some())
+            .then_some(SecretPresence::Configured),
+    }
 }
 
 pub async fn load_live_telemetry<R: Runtime>(
@@ -914,11 +973,20 @@ pub async fn load_live_telemetry<R: Runtime>(
         .ok_or(IpcError {
             kind: IpcErrorKind::NoData,
         })?;
-    let stream = app
+    let stream_runtime = app
         .try_state::<Arc<TossStreamRuntime>>()
-        .map(|runtime| stream_observation(runtime.inner().as_ref()));
+        .map(|runtime| Arc::clone(runtime.inner()));
+    let stream = stream_runtime.as_deref().map(stream_observation);
+    let account_count = stream_runtime
+        .as_deref()
+        .map_or(0, TossStreamRuntime::account_count);
+    let toss_link = app
+        .try_state::<TossLinkState>()
+        .and_then(|link| link.cached_state());
     let (toss_detail, source_statuses) = read_self_check_inputs(app).await;
-    let (toss_keys, portfolio) = read_screen_inputs(app).await;
+    let screen = app.try_state::<ScreenState>();
+    let portfolio = read_portfolio_timestamps(screen.as_deref()).await;
+    let toss_keys = infer_toss_keys(stream, toss_link, account_count, &portfolio);
     let signals = app.try_state::<SignalsIpcState>();
     let cached_kr_open = signals
         .as_ref()

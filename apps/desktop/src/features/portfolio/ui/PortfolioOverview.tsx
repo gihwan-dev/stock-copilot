@@ -15,7 +15,8 @@ import type {
 import { text, type EntityId, type UiText } from "../../../shared/lib";
 import { portfolioText, type PortfolioMessageKey } from "../messages";
 import {
-  useHoldingStopsWithPhase,
+  useHoldingStops,
+  useHoldingStopsPhase,
   usePortfolio,
   type RefetchPhase,
 } from "../model/portfolio";
@@ -57,6 +58,7 @@ const failureBody = (failure: IpcFailure): PortfolioMessageKey => {
 
 type HeaderOverlay = {
   readonly label: UiText;
+  readonly icon?: "plug" | "refresh-cw" | "clock" | "circle-alert" | undefined;
   readonly trigger: ReactElement;
   readonly content: ReactElement;
   readonly visibility: "open" | "closed";
@@ -86,15 +88,16 @@ const Positions = (props: {
   readonly onOpenInstrument: (symbol: EntityId) => void;
   readonly onOpenTransactions: () => void;
 }): ReactElement => {
-  const stops = useHoldingStopsWithPhase(props.load);
+  const stops = useHoldingStops(props.load);
+  const stopsPhase = useHoldingStopsPhase(stops.status);
   const phase: RefetchPhase =
-    props.portfolioPhase === "fetching" || stops.phase === "fetching"
+    props.portfolioPhase === "fetching" || stopsPhase === "fetching"
       ? "fetching"
       : "idle";
   return (
     <HoldingsCard
       holdings={props.view.holdings}
-      stops={stops.state}
+      stops={stops}
       recordedAt={props.view.recordedAt}
       refetchPhase={phase}
       onOpenInstrument={props.onOpenInstrument}

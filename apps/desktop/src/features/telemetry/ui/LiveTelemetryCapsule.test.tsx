@@ -201,7 +201,7 @@ test.for<
   async ([link, key, mode], ctx) => {
     const tasks: readonly TelemetryTask[] =
       mode === "task"
-        ? [{ kind: "research", detail: must(parseFreeText("candidates")) }]
+        ? [{ kind: "research", detail: must(parseFreeText("005930")) }]
         : [];
     const { has } = await mountHarness(
       ctx.onTestFinished,

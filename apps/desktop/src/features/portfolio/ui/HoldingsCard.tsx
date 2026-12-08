@@ -140,14 +140,31 @@ const PositionTables = (props: PositionsProps): ReactElement => {
     </TableRoot>
   );
 };
-const latestObservedAt = (
+const oldestObservedAt = (
+  holdings: readonly HoldingRow[],
+  recordedAt: Timestamp | undefined,
+): Timestamp | undefined =>
+  holdings.reduce<Timestamp | undefined>((oldest, row) => {
+    if (row.observedAt === undefined) return oldest;
+    return oldest === undefined || row.observedAt < oldest
+      ? row.observedAt
+      : oldest;
+  }, undefined) ?? recordedAt;
+
+const cardTimestamp = (
   holdings: readonly HoldingRow[],
   stops: HoldingStopsState,
   recordedAt: Timestamp | undefined,
-): Timestamp | undefined =>
-  holdings.find((row) => row.observedAt !== undefined)?.observedAt ??
-  (stops.status === "ready" ? stops.data.checkedAt : undefined) ??
-  recordedAt;
+): ReactElement | undefined => {
+  const observedAt = oldestObservedAt(holdings, recordedAt);
+  if (observedAt !== undefined) {
+    return <TimestampText value={observedAt} />;
+  }
+  const checkedAt = stops.status === "ready" ? stops.data.checkedAt : undefined;
+  return checkedAt === undefined ? undefined : (
+    <TimestampText value={checkedAt} freshness="record" />
+  );
+};
 
 export const HoldingsCard = (props: {
   readonly holdings: readonly HoldingRow[];
@@ -156,42 +173,31 @@ export const HoldingsCard = (props: {
   readonly refetchPhase?: RefetchPhase | undefined;
   readonly onOpenInstrument: (symbol: EntityId) => void;
   readonly onOpenTransactions: () => void;
-}): ReactElement => {
-  const observedAt = latestObservedAt(
-    props.holdings,
-    props.stops,
-    props.recordedAt,
-  );
-  return (
-    <Card
-      title={portfolioText("holdingsTitle", "ko")}
-      layout="flow"
-      meta={
-        observedAt === undefined ? undefined : (
-          <TimestampText value={observedAt} />
-        )
-      }
-      activity={{
-        phase: props.refetchPhase ?? "idle",
-        label: portfolioText("refreshingStops", "ko"),
-      }}
-      actions={{
-        label: portfolioText("openTransactions", "ko"),
-        onPress: props.onOpenTransactions,
-      }}
-    >
-      {props.holdings.length === 0 ? (
-        <TableRoot
-          frame="embedded"
-          empty={portfolioText("holdingsEmpty", "ko")}
-        />
-      ) : (
-        <PositionTables
-          holdings={props.holdings}
-          open={props.onOpenInstrument}
-          stops={props.stops}
-        />
-      )}
-    </Card>
-  );
-};
+}): ReactElement => (
+  <Card
+    title={portfolioText("holdingsTitle", "ko")}
+    layout="flow"
+    meta={cardTimestamp(props.holdings, props.stops, props.recordedAt)}
+    activity={{
+      phase: props.refetchPhase ?? "idle",
+      label: portfolioText("refreshingStops", "ko"),
+    }}
+    actions={{
+      label: portfolioText("openTransactions", "ko"),
+      onPress: props.onOpenTransactions,
+    }}
+  >
+    {props.holdings.length === 0 ? (
+      <TableRoot
+        frame="embedded"
+        empty={portfolioText("holdingsEmpty", "ko")}
+      />
+    ) : (
+      <PositionTables
+        holdings={props.holdings}
+        open={props.onOpenInstrument}
+        stops={props.stops}
+      />
+    )}
+  </Card>
+);

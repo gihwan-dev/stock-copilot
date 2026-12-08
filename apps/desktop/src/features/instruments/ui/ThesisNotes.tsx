@@ -40,7 +40,11 @@ const ThesisReady = (props: { readonly view: ThesisView }): ReactElement => (
               {instrumentsText("thesisTimeUnknown", "ko")}
             </Text>
           ) : (
-            <TimestampText value={revision.at} variant="caption" />
+            <TimestampText
+              value={revision.at}
+              variant="caption"
+              freshness="record"
+            />
           )}
           <DataText value={revision.summary} variant="body-sm" />
         </Inline>

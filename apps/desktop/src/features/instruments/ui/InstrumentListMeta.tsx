@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { Badge, Icon, Inline, Text, TimestampText } from "../../../shared/ds";
+import { Badge, Inline, Text, TimestampText } from "../../../shared/ds";
 import type { Timestamp } from "../../../shared/lib";
 import { instrumentsText } from "../messages";
 import type { InstrumentsRefetchPhase } from "../model/instruments";
@@ -21,10 +21,7 @@ export const InstrumentListMeta = (props: {
         </Inline>
       )}
       {props.phase === "fetching" ? (
-        <Inline gap="space-1" align="center">
-          <Icon name="refresh-cw" size="icon-sm" />
-          <Badge tone="primary">{instrumentsText("refreshing", "ko")}</Badge>
-        </Inline>
+        <Badge tone="primary">{instrumentsText("refreshing", "ko")}</Badge>
       ) : (
         []
       )}

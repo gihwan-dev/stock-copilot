@@ -934,6 +934,25 @@ fn managed<R: Runtime>(
     Ok((state, directory))
 }
 
+async fn portfolio_reference_at(screen: Option<&ScreenState>) -> Option<Timestamp> {
+    let Ok(application::StoredView::Recorded(recorded)) =
+        screen?.backend().load_portfolio_view().await
+    else {
+        return None;
+    };
+    let oldest_holding = match recorded.outcome() {
+        domain::SyncOutcome::Complete(valuation) | domain::SyncOutcome::Partial(valuation) => {
+            valuation
+                .holdings()
+                .iter()
+                .map(|holding| holding.holding().observed_at())
+                .min()
+        }
+        domain::SyncOutcome::Failed | domain::SyncOutcome::AccessBlocked => None,
+    };
+    oldest_holding.or_else(|| Some(recorded.recorded_at()))
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_signals<R: Runtime>(
@@ -956,7 +975,15 @@ pub async fn get_signals<R: Runtime>(
         &directory,
     )
     .await?;
-    view.evaluated_at = managed_now_kst(&app);
+    let clock_now = managed_now_kst(&app);
+    view.evaluated_at = if clock_now.is_some() {
+        portfolio_reference_at(screen.as_ref().map(tauri::State::inner))
+            .await
+            .and_then(super::briefing::kst_iso)
+            .or(clock_now)
+    } else {
+        None
+    };
     Ok(view)
 }
 

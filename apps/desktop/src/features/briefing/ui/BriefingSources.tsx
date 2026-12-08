@@ -92,6 +92,7 @@ export const SourceRow = (props: {
               key="time"
               value={props.source.observedAt}
               variant="caption"
+              freshness="record"
             />,
           ]),
     ]}

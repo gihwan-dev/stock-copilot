@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   retryableRefetchMs,
   toScreenState,
@@ -90,24 +90,25 @@ const holdingStopsPolling = (
     : "settled";
 };
 
-export const useHoldingStopsWithPhase = (
+export const useHoldingStops = (
   load: ScreenSources["holdingStops"],
-): { readonly state: HoldingStopsState; readonly phase: RefetchPhase } => {
+): HoldingStopsState => {
   const query = useQuery({
     queryKey: screenKeys.holdingStops,
     queryFn: load,
     refetchInterval: (state) =>
       holdingStopsPolling(state.state.data) === "retry" ? 15_000 : false,
   });
-  return {
-    state: toScreenState(query.data, () => "filled"),
-    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
-  };
+  return toScreenState(query.data, () => "filled");
 };
 
-export const useHoldingStops = (
-  load: ScreenSources["holdingStops"],
-): HoldingStopsState => useHoldingStopsWithPhase(load).state;
+export const useHoldingStopsPhase = (
+  status: HoldingStopsState["status"],
+): RefetchPhase =>
+  useIsFetching({ queryKey: screenKeys.holdingStops }) > 0 &&
+  status !== "loading"
+    ? "fetching"
+    : "idle";
 
 export type StopCellState =
   | HoldingStopReading

@@ -166,6 +166,21 @@ async fn attempt_reconnect(
     ReconnectResult::Fallback
 }
 
+struct ReconnectGuard<'a>(&'a AtomicBool);
+
+impl<'a> ReconnectGuard<'a> {
+    fn acquire(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self(flag)
+    }
+}
+
+impl Drop for ReconnectGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 async fn run_event_pump(
     runtime: Arc<TossStreamRuntime>,
     token: SecretValue,
@@ -183,9 +198,10 @@ async fn run_event_pump(
                 break;
             }
             StreamStep::TransientDisconnect => {
-                runtime.reconnecting.store(true, Ordering::SeqCst);
-                let result = attempt_reconnect(runtime.ws.as_ref(), &token, &mut stop_rx).await;
-                runtime.reconnecting.store(false, Ordering::SeqCst);
+                let result = {
+                    let _guard = ReconnectGuard::acquire(&runtime.reconnecting);
+                    attempt_reconnect(runtime.ws.as_ref(), &token, &mut stop_rx).await
+                };
                 match result {
                     ReconnectResult::Reconnected => {}
                     ReconnectResult::Stopped => break,
@@ -221,6 +237,11 @@ impl TossStreamRuntime {
     #[must_use]
     pub fn is_reconnecting(&self) -> bool {
         self.reconnecting.load(Ordering::SeqCst)
+    }
+
+    #[must_use]
+    pub fn account_count(&self) -> usize {
+        self.accounts.current().len()
     }
 
     #[must_use]
@@ -264,6 +285,7 @@ impl TossStreamRuntime {
             let _stopped = pump.stop_tx.send(true);
             finish_task(pump.task, Duration::from_millis(STOP_GRACE_MS)).await;
         }
+        self.reconnecting.store(false, Ordering::SeqCst);
     }
 
     async fn start_pump(self: &Arc<Self>, token: &SecretValue) {
@@ -344,6 +366,7 @@ impl TossStreamRuntime {
     pub async fn shutdown(&self) {
         self.set_state(StreamRuntimeState::Shutdown);
         self.stop_pump().await;
+        self.reconnecting.store(false, Ordering::SeqCst);
         self.ws.disconnect().await;
     }
 

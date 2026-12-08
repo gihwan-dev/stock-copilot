@@ -1,17 +1,22 @@
-import { expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test } from "vitest";
 import { settleDataStatus } from "./data-status-call";
 import { settleImportantDisclosures } from "./disclosures-schema";
 import { settleHoldingStops } from "./holding-stops-schema";
 import { settleInstruments } from "./instruments-schema";
-import { settleLiveTelemetry } from "./live-telemetry";
+import { getLiveTelemetry } from "./live-telemetry";
 import { settleAllocation, settlePortfolio } from "./portfolio-schema";
 import { settleRuleScorecard } from "./rule-scorecard-schema";
 import { wire } from "./schema";
 import { settleScorecard } from "./scorecard-schema";
 import { settleSignals } from "./signals-schema";
 import { settleStatus } from "./status-schema";
+import { installCommandWindow, resetCommands } from "./testing/fakes";
+import { mockCommands } from "./testing/mockBindings";
 import { responses } from "./testing/responses";
 import { settleWeeklyReview } from "./weekly-review-schema";
+
+beforeEach(installCommandWindow);
+afterEach(resetCommands);
 
 const stamp = "2026-04-20T09:15:00+09:00";
 
@@ -21,7 +26,7 @@ const sampleTelemetry = {
   kr_market: "open",
   us_market: "closed",
   last_checked_at: "2026-04-20T09:14:30+09:00",
-  active_tasks: [{ kind: "research", detail: "holding_analysis" }],
+  active_tasks: [{ kind: "estimate", detail: "005930" }],
   channels: [
     {
       id: "toss-quote",
@@ -48,11 +53,22 @@ const sampleTelemetry = {
   ],
 } as const;
 
-test("settleLiveTelemetry parses all six channels and active tasks", () => {
-  const result = settleLiveTelemetry({
-    status: "ok",
-    data: wire({ jobs: [], checked_at: stamp, telemetry: sampleTelemetry }),
+test("getLiveTelemetry parses all six channels and active tasks", async () => {
+  mockCommands({
+    getDataStatus: (args) => {
+      expect(args).toStrictEqual({ request: { scope: "telemetry" } });
+      return {
+        jobs: [],
+        checked_at: stamp,
+        telemetry: {
+          ...sampleTelemetry,
+          active_tasks: [...sampleTelemetry.active_tasks],
+          channels: [...sampleTelemetry.channels],
+        },
+      };
+    },
   });
+  const result = await getLiveTelemetry();
   expect(result.kind).toBe("ok");
   if (result.kind !== "ok") return;
   expect(result.value.serverNow).toBe(stamp);
@@ -61,7 +77,7 @@ test("settleLiveTelemetry parses all six channels and active tasks", () => {
   expect(result.value.usMarket).toBe("closed");
   expect(result.value.lastCheckedAt).toBe("2026-04-20T09:14:30+09:00");
   expect(result.value.activeTasks).toStrictEqual([
-    { kind: "research", detail: "holding_analysis" },
+    { kind: "estimate", detail: "005930" },
   ]);
   expect(result.value.channels.map((ch) => ch.id)).toStrictEqual([
     "toss-quote",
@@ -76,19 +92,21 @@ test("settleLiveTelemetry parses all six channels and active tasks", () => {
   );
 });
 
-test("settleLiveTelemetry rejects missing telemetry or invalid link state", () => {
-  expect(
-    settleLiveTelemetry({ status: "ok", data: wire({ jobs: [] }) }).kind,
-  ).toBe("err");
-  expect(
-    settleLiveTelemetry({
-      status: "ok",
-      data: wire({
-        jobs: [],
-        telemetry: { ...sampleTelemetry, market_link: "unknown-state" },
-      }),
-    }).kind,
-  ).toBe("err");
+test("getLiveTelemetry rejects missing telemetry or invalid server timestamp", async () => {
+  mockCommands({ getDataStatus: () => ({ jobs: [] }) });
+  expect((await getLiveTelemetry()).kind).toBe("err");
+  mockCommands({
+    getDataStatus: () => ({
+      jobs: [],
+      telemetry: {
+        ...sampleTelemetry,
+        server_now: "not-a-timestamp",
+        active_tasks: [...sampleTelemetry.active_tasks],
+        channels: [...sampleTelemetry.channels],
+      },
+    }),
+  });
+  expect((await getLiveTelemetry()).kind).toBe("err");
 });
 
 test("portfolio, allocation, instruments, and holding stops parse timestamps", () => {

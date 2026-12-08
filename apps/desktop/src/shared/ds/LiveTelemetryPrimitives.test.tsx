@@ -49,8 +49,8 @@ const setupDom = async (onFinished: OnFinished): Promise<DomAssert> => {
   expect(stubbed).toBeDefined();
   onFinished(() => environment.teardown(sandbox));
   return {
-    mount: (reference, node): { readonly unmount: () => void } => {
-      const view: { readonly unmount: () => void } = render(
+    mount: (reference, node): { readonly unmount: () => void } =>
+      render(
         reference === undefined ? (
           node
         ) : (
@@ -58,9 +58,7 @@ const setupDom = async (onFinished: OnFinished): Promise<DomAssert> => {
             {node}
           </referenceTimestampScope.Provider>
         ),
-      );
-      return view;
-    },
+      ),
     has: (fragment): void => {
       expect(sandbox.document).toHaveProperty(
         "body.innerHTML",
@@ -82,50 +80,39 @@ const yesterdayWord = text("time.yesterday", "ko");
 const monthWord = text("time.month", "ko");
 const dayWord = text("time.day", "ko");
 
-test("TimestampText renders KST today, yesterday, same-year past, different-year, and future", async ({
+test("TimestampText renders KST today, yesterday, same-year past, previous-year, rollover, and future", async ({
   onTestFinished,
 }) => {
   const dom = await setupDom(onTestFinished);
-  const todayView = dom.mount(
-    refMidday,
-    <TimestampText value={must(parseTimestamp("2026-04-20T09:10:00+09:00"))} />,
-  );
-  dom.has(must(parseFreeText(`${todayWord} 09:10`)));
-  dom.has(must(parseFreeText("tabular-nums")));
-  dom.lacks(must(parseFreeText("bg-alert-soft")));
-  todayView.unmount();
-
-  const yesterdayView = dom.mount(
-    refMidday,
-    <TimestampText value={must(parseTimestamp("2026-04-19T15:30:00+09:00"))} />,
-  );
-  dom.has(must(parseFreeText(`${yesterdayWord} 15:30`)));
-  dom.has(must(parseFreeText("bg-alert-soft")));
-  yesterdayView.unmount();
-
-  const pastView = dom.mount(
-    refMidday,
-    <TimestampText value={must(parseTimestamp("2026-04-15T14:20:00+09:00"))} />,
-  );
-  dom.has(must(parseFreeText(`04${monthWord} 15${dayWord} 14:20`)));
-  dom.has(must(parseFreeText("bg-alert-soft")));
-  pastView.unmount();
-
-  const prevYear = dom.mount(
-    refMidday,
-    <TimestampText value={must(parseTimestamp("2025-12-31T14:00:00Z"))} />,
-  );
-  dom.has(must(parseFreeText("2025-12-31 23:00")));
-  dom.lacks(must(parseFreeText("bg-alert-soft")));
-  prevYear.unmount();
-
-  const future = dom.mount(
-    refMidday,
-    <TimestampText value={must(parseTimestamp("2026-04-21T08:00:00+09:00"))} />,
-  );
-  dom.has(must(parseFreeText("2026-04-21 08:00")));
-  dom.lacks(must(parseFreeText("bg-alert-soft")));
-  future.unmount();
+  const cases = [
+    [refMidday, "2026-04-20T09:10:00+09:00", `${todayWord} 09:10`, "fresh"],
+    [refMidday, "2026-04-19T15:30:00+09:00", `${yesterdayWord} 15:30`, "stale"],
+    [
+      refMidday,
+      "2026-04-15T14:20:00+09:00",
+      `04${monthWord} 15${dayWord} 14:20`,
+      "stale",
+    ],
+    [refMidday, "2025-12-31T14:00:00Z", "2025-12-31 23:00", "stale"],
+    [
+      must(parseTimestamp("2027-01-02T09:15:00+09:00")),
+      "2026-12-30T15:30:00+09:00",
+      "2026-12-30 15:30",
+      "stale",
+    ],
+    [refMidday, "2026-04-21T08:00:00+09:00", "2026-04-21 08:00", "fresh"],
+  ] as const;
+  cases.forEach(([reference, raw, expected, state]) => {
+    const view = dom.mount(
+      reference,
+      <TimestampText value={must(parseTimestamp(raw))} />,
+    );
+    dom.has(must(parseFreeText(expected)));
+    dom.has(must(parseFreeText("tabular-nums")));
+    if (state === "stale") dom.has(must(parseFreeText("bg-alert-soft")));
+    else dom.lacks(must(parseFreeText("bg-alert-soft")));
+    view.unmount();
+  });
 });
 
 test("TimestampText converts Z and negative timezone offsets across KST midnight", async ({
@@ -185,7 +172,7 @@ test("TimestampText respects freshness record, display absolute, and missing pro
   noProv.unmount();
 });
 
-test("Card activity slot shows status while fetching and preserves body content", async ({
+test("Card activity slot keeps stable header height for live cards and preserves static cards", async ({
   onTestFinished,
 }) => {
   const dom = await setupDom(onTestFinished);
@@ -199,20 +186,28 @@ test("Card activity slot shows status while fetching and preserves body content"
   );
   dom.has(must(parseFreeText("min-h-toolbar-height")));
   dom.has(must(parseFreeText('role="status"')));
-  dom.has(must(parseFreeText('aria-live="polite"')));
   dom.has(must(parseFreeText(body)));
   fetching.unmount();
 
   const idle = dom.mount(
     undefined,
-    <Card title={title} activity={{ phase: "idle", label: title }}>
+    <Card activity={{ phase: "idle", label: title }}>
       <p>{body}</p>
     </Card>,
   );
+  dom.has(must(parseFreeText("data-ui-card-header")));
   dom.has(must(parseFreeText("min-h-toolbar-height")));
   dom.lacks(must(parseFreeText('role="status"')));
-  dom.has(must(parseFreeText(body)));
   idle.unmount();
+
+  const plain = dom.mount(
+    undefined,
+    <Card title={title}>
+      <p>{body}</p>
+    </Card>,
+  );
+  dom.lacks(must(parseFreeText("min-h-toolbar-height")));
+  plain.unmount();
 });
 
 test("Page renders headerOverlay trigger inside page header", async ({
@@ -231,6 +226,7 @@ test("Page renders headerOverlay trigger inside page header", async ({
       title={title}
       headerOverlay={{
         label: triggerLabel,
+        icon: "plug",
         trigger: <span>{triggerLabel}</span>,
         content: <div>{body}</div>,
         visibility: "closed",

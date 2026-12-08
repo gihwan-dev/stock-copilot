@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use application::{
     AccessDenial, Clock, SecretKey, SecretStore, SecretValue, SystemPortError, WriteCompleted,
@@ -76,6 +76,9 @@ impl ConnectionListener for NoListener {
 pub trait TossLinkBackend: Send + Sync {
     fn check(&self) -> BoxFuture<'_, TossLinkResult>;
     fn submit(&self, keys: TossKeys) -> BoxFuture<'_, TossLinkResult>;
+    fn cached_state(&self) -> Option<TossConnectionState> {
+        None
+    }
 }
 
 pub struct TossKeys {
@@ -159,6 +162,7 @@ pub struct TossLink<S> {
     listener: Arc<dyn ConnectionListener>,
     clock: Arc<dyn Clock>,
     recent: Mutex<Option<Recent>>,
+    last_state: RwLock<Option<TossConnectionState>>,
 }
 
 impl<S> std::fmt::Debug for TossLink<S> {
@@ -185,6 +189,21 @@ impl<S: SecretStore + 'static> TossLink<S> {
             listener,
             clock,
             recent: Mutex::new(None),
+            last_state: RwLock::new(None),
+        }
+    }
+
+    fn record_state(&self, state: TossConnectionState) {
+        match self.last_state.write() {
+            Ok(mut guard) => *guard = Some(state),
+            Err(poisoned) => *poisoned.into_inner() = Some(state),
+        }
+    }
+
+    fn read_cached_state(&self) -> Option<TossConnectionState> {
+        match self.last_state.read() {
+            Ok(guard) => *guard,
+            Err(poisoned) => *poisoned.into_inner(),
         }
     }
 
@@ -210,6 +229,9 @@ impl<S: SecretStore + 'static> TossLink<S> {
     }
 
     async fn settle(&self, result: TossLinkResult) -> TossLinkResult {
+        if let Ok(state) = result {
+            self.record_state(state);
+        }
         *self.recent.lock().await = Some(Recent {
             at: self.clock.now(),
             result,
@@ -222,6 +244,7 @@ impl<S: SecretStore + 'static> TossLink<S> {
 
     async fn run_check(&self) -> TossLinkResult {
         if self.has_keys().await? == KeyPresence::Missing {
+            self.record_state(TossConnectionState::NeedsKeys);
             return Ok(TossConnectionState::NeedsKeys);
         }
         {
@@ -272,6 +295,10 @@ impl<S: SecretStore + 'static> TossLinkBackend for TossLink<S> {
     fn submit(&self, keys: TossKeys) -> BoxFuture<'_, TossLinkResult> {
         Box::pin(self.run_submit(keys))
     }
+
+    fn cached_state(&self) -> Option<TossConnectionState> {
+        self.read_cached_state()
+    }
 }
 
 #[derive(Clone)]
@@ -292,6 +319,11 @@ impl TossLinkState {
     #[must_use]
     pub fn backend(&self) -> &dyn TossLinkBackend {
         self.0.as_ref()
+    }
+
+    #[must_use]
+    pub fn cached_state(&self) -> Option<TossConnectionState> {
+        self.0.cached_state()
     }
 }
 

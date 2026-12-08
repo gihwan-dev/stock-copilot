@@ -181,6 +181,8 @@ export const TransactionsScreen = (props: {
   readonly headerOverlay?:
     | {
         readonly label: UiText;
+        readonly icon?:
+          "plug" | "refresh-cw" | "clock" | "circle-alert" | undefined;
         readonly trigger: ReactElement;
         readonly content: ReactElement;
         readonly visibility: "open" | "closed";

@@ -20,7 +20,11 @@ const Headline = (props: {
     <DataText value={props.line.title} variant="body-sm" />
     <Inline gap="space-2" align="center" wrap="wrap">
       <DataText value={props.line.source} variant="caption" />
-      <TimestampText value={props.line.publishedAt} variant="caption" />
+      <TimestampText
+        value={props.line.publishedAt}
+        variant="caption"
+        freshness="record"
+      />
     </Inline>
   </Stack>
 );

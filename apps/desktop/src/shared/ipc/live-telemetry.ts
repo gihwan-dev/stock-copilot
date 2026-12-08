@@ -22,9 +22,9 @@ export type MarketLinkState =
   | "market-closed"
   | "disconnected";
 
-export type MarketOpenState = "open" | "closed";
+type MarketOpenState = "open" | "closed";
 
-export type TelemetryTaskKind =
+type TelemetryTaskKind =
   | "holdings-sync"
   | "transactions-sync"
   | "briefing"
@@ -48,8 +48,7 @@ export type TelemetryChannelId =
   | "fundamentals-macro"
   | "ai-jobs";
 
-export type TelemetryTransport =
-  "socket" | "polling" | "scheduled" | "on-demand";
+type TelemetryTransport = "socket" | "polling" | "scheduled" | "on-demand";
 
 export type TelemetryHealth = "live" | "active" | "idle" | "closed" | "error";
 
@@ -156,7 +155,7 @@ const envelopeSchema = z
   })
   .transform((raw): LiveTelemetryView => raw.telemetry);
 
-export const settleLiveTelemetry = (
+const settleLiveTelemetry = (
   outcome: WireOutcome,
 ): Result<LiveTelemetryView, IpcFailure> =>
   settleWithSchema(outcome, envelopeSchema);

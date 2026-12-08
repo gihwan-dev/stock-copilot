@@ -22,6 +22,9 @@ use crate::ipc::dashboard_research::{
 use crate::ipc::data_status::{DataStatusScope, GetDataStatusRequest, get_data_status};
 use crate::ipc::self_check::UiCheckDetail;
 use crate::ipc::state::SecretPresence;
+use crate::toss_link::{
+    TossConnectionState, TossKeys, TossLinkBackend, TossLinkResult, TossLinkState,
+};
 
 fn at(seconds: i64) -> Timestamp {
     Timestamp::from_parts(
@@ -318,6 +321,63 @@ fn active_tasks_reflect_jobs_research_backfill_and_estimates() {
             UiTelemetryTaskKind::Estimate,
         ]
     );
+    let details: Vec<Option<&str>> = view
+        .active_tasks
+        .iter()
+        .map(|task| task.detail.as_deref())
+        .collect();
+    assert_eq!(
+        details,
+        vec![
+            None,
+            Some("전체 종목"),
+            Some("새 종목 후보"),
+            None,
+            Some("005930"),
+        ]
+    );
+}
+
+struct CachedTossLink(Option<TossConnectionState>);
+
+impl TossLinkBackend for CachedTossLink {
+    fn check(&self) -> crate::ipc::state::BoxFuture<'_, TossLinkResult> {
+        Box::pin(std::future::ready(Ok(TossConnectionState::NeedsKeys)))
+    }
+
+    fn submit(&self, _keys: TossKeys) -> crate::ipc::state::BoxFuture<'_, TossLinkResult> {
+        Box::pin(std::future::ready(Ok(TossConnectionState::NeedsKeys)))
+    }
+
+    fn cached_state(&self) -> Option<TossConnectionState> {
+        self.0
+    }
+}
+
+#[test]
+fn telemetry_reads_cached_toss_link_state_without_touching_settings() {
+    let app = mock_builder()
+        .build(mock_context(noop_assets()))
+        .expect("mock app");
+    let _clock = tauri::Manager::manage(
+        &app,
+        LiveTelemetryClock::new(Arc::new(FixedClock(at(1_795_568_400)))),
+    );
+    let _link = tauri::Manager::manage(
+        &app,
+        TossLinkState::new(Arc::new(CachedTossLink(Some(
+            TossConnectionState::NeedsKeys,
+        )))),
+    );
+    let view = tauri::async_runtime::block_on(get_data_status(
+        app.handle().clone(),
+        GetDataStatusRequest {
+            scope: DataStatusScope::Telemetry,
+        },
+    ))
+    .expect("텔레메트리 응답");
+    let telemetry = view.telemetry.expect("텔레메트리");
+    assert_eq!(telemetry.market_link, UiMarketLinkState::Disconnected);
 }
 
 #[test]

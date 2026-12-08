@@ -5,11 +5,15 @@ import { Button } from "./Button";
 import type { Action } from "./control-types";
 import { ChatBody } from "./ShellFloat";
 import { Heading } from "./Heading";
+import { Icon } from "./Icon";
 import type { LayoutChildren } from "./layout-children";
 import { Popover } from "./Popover";
 
+type HeaderOverlayIcon = "plug" | "refresh-cw" | "clock" | "circle-alert";
+
 type HeaderOverlay = {
   readonly label: UiText;
+  readonly icon?: HeaderOverlayIcon | undefined;
   readonly trigger: ReactElement;
   readonly content: ReactElement;
   readonly visibility: "open" | "closed";
@@ -96,7 +100,13 @@ const PageHeader = (props: {
             type="button"
             className="inline-flex flex-none items-center justify-center gap-space-1 px-space-2 py-space-1 rounded-sm border-hairline border-solid border-line-strong bg-surface text-label text-ink cursor-pointer hover:bg-surface-sunken focus-visible:outline-focus"
           >
+            {props.headerOverlay.icon === undefined ? null : (
+              <Icon name={props.headerOverlay.icon} size="icon-sm" />
+            )}
             {props.headerOverlay.trigger}
+            {props.headerOverlay.icon === undefined ? null : (
+              <Icon name="chevron-down" size="icon-sm" />
+            )}
           </button>
         }
         visibility={props.headerOverlay.visibility}

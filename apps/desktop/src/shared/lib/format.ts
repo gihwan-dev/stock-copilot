@@ -235,9 +235,12 @@ export const formatRelativeTimestamp = (
   if (diff === 0) return rel("today", `${text("time.today", "ko")} ${t[4]}`);
   if (diff === -1)
     return rel("yesterday", `${text("time.yesterday", "ko")} ${t[4]}`);
-  if (diff <= -2 && t[1] === r[1]) {
-    const md = `${pad2(t[2])}${text("time.month", "ko")} ${pad2(t[3])}${text("time.day", "ko")}`;
-    return rel("past", `${md} ${t[4]}`);
+  if (diff <= -2) {
+    const shown =
+      t[1] === r[1]
+        ? `${pad2(t[2])}${text("time.month", "ko")} ${pad2(t[3])}${text("time.day", "ko")} ${t[4]}`
+        : `${String(t[1]).padStart(4, "0")}-${pad2(t[2])}-${pad2(t[3])} ${t[4]}`;
+    return rel("past", shown);
   }
   return rel(
     "other",

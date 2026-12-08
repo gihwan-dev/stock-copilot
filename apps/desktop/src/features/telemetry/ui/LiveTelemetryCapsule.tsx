@@ -1,5 +1,5 @@
 import { useState, type ReactElement } from "react";
-import { Icon, Text } from "../../../shared/ds";
+import { Text } from "../../../shared/ds";
 import type { MarketLinkState } from "../../../shared/ipc";
 import type { Timestamp, UiText } from "../../../shared/lib";
 import { telemetryText } from "../messages";
@@ -15,6 +15,7 @@ import {
 
 export type LiveTelemetryHeaderOverlay = {
   readonly label: UiText;
+  readonly icon?: "plug" | "refresh-cw" | "clock" | "circle-alert" | undefined;
   readonly trigger: ReactElement;
   readonly content: ReactElement<TelemetryOverlayProps>;
   readonly visibility: "open" | "closed";
@@ -87,13 +88,9 @@ const resolveVisual = (state: LiveTelemetryState): TriggerVisual => {
 const TriggerBody = (props: {
   readonly visual: TriggerVisual;
 }): ReactElement => (
-  <>
-    <Icon name={props.visual.icon} size="icon-sm" />
-    <Text as="span" variant="label" tone={props.visual.tone}>
-      {props.visual.label}
-    </Text>
-    <Icon name="chevron-down" size="icon-sm" />
-  </>
+  <Text as="span" variant="label" tone={props.visual.tone}>
+    {props.visual.label}
+  </Text>
 );
 
 export const useLiveTelemetryHeaderOverlay = (
@@ -114,6 +111,7 @@ export const useLiveTelemetryHeaderOverlay = (
     serverNow: telemetry.serverNow,
     headerOverlay: {
       label: telemetryText("overlayLabel", "ko"),
+      icon: visual.icon,
       trigger: <TriggerBody visual={visual} />,
       content: (
         <TelemetryOverlayContent

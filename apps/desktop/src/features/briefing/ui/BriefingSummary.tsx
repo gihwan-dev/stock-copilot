@@ -53,7 +53,7 @@ export const Empty = (props: {
     ({ run }) => runVisibility(run) === "shown",
   );
   const phase: BriefingRefetchPhase =
-    props.activity === "updating" || props.refetchPhase === "fetching"
+    props.activity !== "updating" && props.refetchPhase === "fetching"
       ? "fetching"
       : "idle";
   return (
@@ -63,10 +63,7 @@ export const Empty = (props: {
       meta={props.activity === "updating" ? <Updating /> : undefined}
       activity={{
         phase,
-        label: briefingText(
-          props.activity === "updating" ? "updating" : "refreshing",
-          "ko",
-        ),
+        label: briefingText("refreshing", "ko"),
       }}
     >
       <Stack gap="space-3">
@@ -130,13 +127,10 @@ export const Summary = (props: {
     meta={<Stamp briefing={props.latest} activity={props.activity} />}
     activity={{
       phase:
-        props.activity === "updating" || props.refetchPhase === "fetching"
+        props.activity !== "updating" && props.refetchPhase === "fetching"
           ? "fetching"
           : "idle",
-      label: briefingText(
-        props.activity === "updating" ? "updating" : "refreshing",
-        "ko",
-      ),
+      label: briefingText("refreshing", "ko"),
     }}
     layout={props.layout}
     actions={{
