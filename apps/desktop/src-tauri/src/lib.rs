@@ -59,6 +59,7 @@ pub fn build_app<R: Runtime, P: PortTypes>(
         .invoke_handler(ipc::registry::specta_builder::<R>().invoke_handler())
         .setup(move |app| {
             ipc::registry::specta_builder::<R>().mount_events(app);
+            security::create_windows(app)?;
             let opened = open_product_database(app, &ports);
             let status = opened.status();
             let (shared_database, database) = share_database(app, opened);
@@ -73,7 +74,6 @@ pub fn build_app<R: Runtime, P: PortTypes>(
             ));
             app.manage(status);
             ensure_default_runtimes(app);
-            security::create_windows(app)?;
             let _policy = platform::residency::apply_residency_policy(
                 app,
                 platform::tray::TrayIconState::Hidden,
