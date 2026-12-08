@@ -18,10 +18,10 @@ mod tests {
         preferred_issuer_stems, resolve_korean_parent_common_share,
     };
     use sources::{
-        CorpCodeResolution, CorpNameCodeResolver, DartCorpCode, DartCorpCodeMap, DartCorpRecord,
-        DartFundamentalsClient, DartKeySource, DartLatestFeed, KindMarket, MatchDictionaryEntry,
-        MatchNameAmbiguity, MatchNameKind, NewsLinkHints, SecretFuture, SourceEndpoint,
-        SourceHttpClient, SourceWait, StockMatcher,
+        CorpCodeResolution, CorpMapFuture, CorpNameCodeResolver, DartCorpCode, DartCorpCodeMap,
+        DartCorpMapSource, DartCorpRecord, DartFundamentalsClient, DartKeySource, DartLatestFeed,
+        KindMarket, MatchDictionaryEntry, MatchNameAmbiguity, MatchNameKind, NewsLinkHints,
+        SecretFuture, SourceEndpoint, SourceHttpClient, SourceWait, StockMatcher,
     };
     use testkit::{ConnectionObservation, ConnectionProbe, serve_sequence};
 
@@ -444,5 +444,55 @@ mod tests {
             .match_title(&UntrustedText::try_new("LG이노텍 카메라 모듈 공급").expect("제목"));
         let longer_ids: Vec<&str> = longer.matched().iter().map(InstrumentId::as_str).collect();
         assert_eq!(longer_ids, vec!["011070"]);
+    }
+
+    struct DynamicCorpMap(Arc<DartCorpCodeMap>);
+
+    impl DartCorpMapSource for DynamicCorpMap {
+        fn corp_map(&self) -> CorpMapFuture<'_> {
+            let map = Arc::clone(&self.0);
+            Box::pin(ready(Some(map)))
+        }
+    }
+
+    #[test]
+    fn dart_latest_feed_links_preferred_share_via_dynamic_corp_map_source() {
+        let master = MasterInstrumentFacts::try_new(vec![
+            kr_common("kr-hmc", "005380", "현대차"),
+            kr_preferred("kr-hmc-p2", "005387", "현대차2우B"),
+        ])
+        .expect("마스터");
+        let corp_map = Arc::new(
+            DartCorpCodeMap::from_records(vec![hyundai_record()], 0)
+                .with_preferred_shares_from_master(&master),
+        );
+        let dart_list = r#"{"status":"000","page_no":1,"total_page":1,"total_count":1,"list":[{"corp_cls":"Y","corp_name":"현대자동차","corp_code":"00164742","stock_code":"005380","report_nm":"주요사항보고서","rcept_no":"20261112000019","flr_nm":"현대자동차","rcept_dt":"20261112","rm":""}]}"#;
+        let feed_server = serve_sequence(vec![json_response(dart_list)]).expect("공시서버");
+        let hints = NewsLinkHints::default();
+        let feed = DartLatestFeed::new(
+            client(feed_server.port()),
+            Arc::new(StaticKey("0123456789abcdef0123456789abcdef01234567")),
+            hints.clone(),
+        )
+        .with_corp_map_source(Arc::new(DynamicCorpMap(corp_map)));
+        let found = runtime()
+            .block_on(feed.new_items(FeedCursor::Start))
+            .expect("수집");
+        match found {
+            DataAvailability::Available((items, _cursor)) => assert_eq!(items.len(), 1),
+            DataAvailability::NoData | DataAvailability::NotConfigured => {
+                panic!("공시가 있어야 한다");
+            }
+        }
+        let url =
+            NormalizedUrl::try_new("https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20261112000019")
+                .expect("주소");
+        let linked: Vec<String> = hints
+            .take(&url)
+            .into_iter()
+            .map(|id| id.as_str().to_owned())
+            .collect();
+        assert_eq!(linked, vec![String::from("005380"), String::from("005387")]);
+        let _captured = feed_server.finish().expect("요청");
     }
 }

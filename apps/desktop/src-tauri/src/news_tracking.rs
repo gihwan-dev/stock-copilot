@@ -271,8 +271,9 @@ fn push_parent_names(
     instrument: &InstrumentId,
     directory: &InstrumentDirectory,
 ) {
-    if item.market != KnownMarket::Kr {
-        return;
+    match item.market {
+        KnownMarket::Kr => {}
+        KnownMarket::Us => return,
     }
     let Some(parent) = directory.parent_common_share(&item.symbol) else {
         return;
@@ -317,8 +318,9 @@ pub fn preferred_parent_links(
 ) -> BTreeMap<InstrumentId, Vec<InstrumentId>> {
     let mut links: BTreeMap<InstrumentId, Vec<InstrumentId>> = BTreeMap::new();
     for item in tracked {
-        if item.market != KnownMarket::Kr {
-            continue;
+        match item.market {
+            KnownMarket::Kr => {}
+            KnownMarket::Us => continue,
         }
         let Some(preferred_id) = item.link_id() else {
             continue;

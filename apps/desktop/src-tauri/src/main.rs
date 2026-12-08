@@ -124,14 +124,20 @@ fn attach_research_flows(
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let context = product_context();
-    let shared_clock = Arc::new(
-        platform_macos::SystemClock::new()
-            .map_err(|error| std::io::Error::other(format!("{error:?}")))?,
-    );
-    let diagnostics = product_diagnostics(&context.config().identifier, &shared_clock);
-    let repositories = Arc::new(SqliteRepositories::new(SharedDatabase::new()));
+struct EventSlots {
+    notification_handle: Arc<NotificationHandleSlot<tauri::Wry>>,
+    notifier: Arc<ProductNotifier>,
+    ui_events: Arc<UiEventSlot<tauri::Wry>>,
+    intraday: Arc<IntradayWatchSlot>,
+    signals: Arc<SignalPipelineSlot>,
+    events: Arc<application::EventBus>,
+    scheduler_events: Arc<scheduler::SchedulerEventBridge>,
+}
+
+fn product_event_slots(
+    repositories: &Arc<SqliteRepositories>,
+    clock: &Arc<platform_macos::SystemClock>,
+) -> EventSlots {
     let notification_handle = Arc::new(NotificationHandleSlot::<tauri::Wry>::default());
     let notifier = product_notifier(&notification_handle);
     let ui_events = Arc::new(UiEventSlot::<tauri::Wry>::default());
@@ -139,18 +145,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let signals = Arc::new(SignalPipelineSlot::default());
     let (events, scheduler_events) = product_event_bus(ProductSubscribers {
         notifier: Arc::clone(&notifier),
-        audit: Arc::clone(&repositories),
-        clock: Arc::clone(&shared_clock),
+        audit: Arc::clone(repositories),
+        clock: Arc::clone(clock),
         ui_events: Arc::clone(&ui_events),
         intraday: Arc::clone(&intraday),
         signals: Arc::clone(&signals),
     });
-    let toss = product_toss(&shared_clock, &events, &repositories)?;
+    EventSlots {
+        notification_handle,
+        notifier,
+        ui_events,
+        intraday,
+        signals,
+        events,
+        scheduler_events,
+    }
+}
+
+fn system_clock() -> Result<Arc<platform_macos::SystemClock>, std::io::Error> {
+    platform_macos::SystemClock::new()
+        .map(Arc::new)
+        .map_err(|error| std::io::Error::other(format!("{error:?}")))
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let context = product_context();
+    let shared_clock = system_clock()?;
+    let diagnostics = product_diagnostics(&context.config().identifier, &shared_clock);
+    let repositories = Arc::new(SqliteRepositories::new(SharedDatabase::new()));
+    let slots = product_event_slots(&repositories, &shared_clock);
+    let toss = product_toss(&shared_clock, &slots.events, &repositories)?;
     let (turns, app_commands) = (ChatTurnBook::new(), Arc::new(AppCommandSlot::default()));
     let (directory, estimate_runs) = (InstrumentDirectory::default(), EstimateRunBook::new());
     let ai = product_ai(
         &context.config().identifier,
-        (&toss, &shared_clock, &events, &repositories),
+        (&toss, &shared_clock, &slots.events, &repositories),
         (&directory, &estimate_runs, &turns, &app_commands),
     )?;
     let (self_check, web_model, board) = (
@@ -158,28 +187,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ai.web_model.clone(),
         ai.self_check_board.clone(),
     );
-    let ports = product_ports(&repositories, (notifier, &toss), &shared_clock, events, ai);
+    let ports = product_ports(
+        &repositories,
+        (slots.notifier, &toss),
+        &shared_clock,
+        slots.events,
+        ai,
+    );
     ports.fundamentals.inner().bind_directory(directory.clone());
     let holdings = holdings_listener(&ports, &toss, &repositories, &directory, &shared_clock);
+    let builder = product_builder(
+        (slots.scheduler_events, slots.ui_events),
+        &repositories,
+        &shared_clock,
+        &ports.fundamentals,
+    );
     let app = build_app(
         attach_research_flows(
-            product_builder(scheduler_events, &repositories, ui_events, &shared_clock),
+            builder,
             &ports,
             &toss,
             (&directory, estimate_runs, &shared_clock),
-            (&signals, &board),
+            (&slots.signals, &board),
         )
-        .manage(notification_handle)
+        .manage(slots.notification_handle)
         .manage(diagnostics)
-        .manage(market_tools(&toss, &shared_clock, &directory))
-        .manage(directory)
-        .manage(intraday)
+        .manage(slots.intraday)
         .manage(turns)
         .manage(app_commands)
         .manage(toss_link_state(&toss, holdings.clone(), &shared_clock))
         .manage(holdings)
         .manage(self_check)
-        .manage_screens(&toss, &repositories, &shared_clock, (&ports, &web_model)),
+        .manage_screens(
+            &toss,
+            &repositories,
+            &shared_clock,
+            (&ports, &web_model, directory),
+        ),
         ports,
         context,
     )?;
@@ -243,7 +287,7 @@ trait ManageScreens {
         toss: &ProductToss,
         repositories: &Arc<SqliteRepositories>,
         clock: &Arc<platform_macos::SystemClock>,
-        screens: (&Ports<AppPortTypes>, &WebModelParts),
+        screens: (&Ports<AppPortTypes>, &WebModelParts, InstrumentDirectory),
     ) -> Self;
 }
 
@@ -279,54 +323,57 @@ impl ManageScreens for tauri::Builder<tauri::Wry> {
         toss: &ProductToss,
         repositories: &Arc<SqliteRepositories>,
         clock: &Arc<platform_macos::SystemClock>,
-        screens: (&Ports<AppPortTypes>, &WebModelParts),
+        screens: (&Ports<AppPortTypes>, &WebModelParts, InstrumentDirectory),
     ) -> Self {
-        let (ports, web_model) = screens;
+        let (ports, web_model, directory) = screens;
         let events = &ports.events;
-        self.manage(
-            AiSettingsIpcState::new(
-                Arc::clone(repositories),
-                Arc::clone(events),
-                Arc::new(QueueControls(Arc::clone(&ports.chat_queue))),
+        self.manage(market_tools(toss, clock, &directory))
+            .manage(
+                AiSettingsIpcState::new(
+                    Arc::clone(repositories),
+                    Arc::clone(events),
+                    Arc::new(QueueControls(Arc::clone(&ports.chat_queue))),
+                )
+                .with_web_model(web_model.board.clone()),
             )
-            .with_web_model(web_model.board.clone()),
-        )
-        .manage(web_model.clone())
-        .manage(InstrumentsIpcState::new(
-            Arc::<ProductBroker>::clone(&toss.broker),
-            Arc::clone(repositories),
-            Arc::<platform_macos::SystemClock>::clone(clock),
-            Arc::clone(events),
-        ))
-        .manage(Arc::clone(&toss.sectors))
-        .manage(Arc::clone(&toss.performance))
-        .manage(ThesisIpcState::from_repository(Arc::clone(repositories)))
-        .manage(WeeklyReviewIpcState::from_repository(Arc::clone(
-            repositories,
-        )))
-        .manage(
-            SignalsIpcState::new(
+            .manage(web_model.clone())
+            .manage(InstrumentsIpcState::new(
+                Arc::<ProductBroker>::clone(&toss.broker),
                 Arc::clone(repositories),
-                Arc::new(TossResolutionSource(Arc::<ProductBroker>::clone(
-                    &toss.broker,
-                ))),
                 Arc::<platform_macos::SystemClock>::clone(clock),
-            )
-            .with_proposals(Arc::new(StoredCurrentProposals {
-                repositories: Arc::clone(repositories),
-                broker: Arc::<ProductBroker>::clone(&toss.broker),
-            })),
-        )
-        .manage(
-            NewsSettingsIpcState::new(
-                Arc::clone(repositories),
-                Arc::clone(&toss.secrets),
                 Arc::clone(events),
+            ))
+            .manage(Arc::clone(&toss.sectors))
+            .manage(Arc::clone(&toss.performance))
+            .manage(ThesisIpcState::from_repository(Arc::clone(repositories)))
+            .manage(WeeklyReviewIpcState::from_repository(Arc::clone(
+                repositories,
+            )))
+            .manage(
+                SignalsIpcState::new_with_directory(
+                    Arc::clone(repositories),
+                    Arc::new(TossResolutionSource(Arc::<ProductBroker>::clone(
+                        &toss.broker,
+                    ))),
+                    Arc::<platform_macos::SystemClock>::clone(clock),
+                    directory.clone(),
+                )
+                .with_proposals(Arc::new(StoredCurrentProposals {
+                    repositories: Arc::clone(repositories),
+                    broker: Arc::<ProductBroker>::clone(&toss.broker),
+                })),
             )
-            .with_routes(Arc::new(StoredRoutes(Arc::clone(repositories))))
-            .with_key_probe(Arc::new(SourceKeyProbe::new(clock))),
-        )
-        .manage(build_system_data_state(toss, repositories, clock, events))
+            .manage(directory)
+            .manage(
+                NewsSettingsIpcState::new(
+                    Arc::clone(repositories),
+                    Arc::clone(&toss.secrets),
+                    Arc::clone(events),
+                )
+                .with_routes(Arc::new(StoredRoutes(Arc::clone(repositories))))
+                .with_key_probe(Arc::new(SourceKeyProbe::new(clock))),
+            )
+            .manage(build_system_data_state(toss, repositories, clock, events))
     }
 }
 
@@ -1686,10 +1733,13 @@ fn start_updates(handle: &tauri::AppHandle<tauri::Wry>) {
 }
 
 fn product_builder(
-    scheduler_events: Arc<scheduler::SchedulerEventBridge>,
+    (scheduler_events, ui_events): (
+        Arc<scheduler::SchedulerEventBridge>,
+        Arc<UiEventSlot<tauri::Wry>>,
+    ),
     repositories: &Arc<SqliteRepositories>,
-    ui_events: Arc<UiEventSlot<tauri::Wry>>,
     clock: &Arc<platform_macos::SystemClock>,
+    fundamentals: &Arc<RememberedFundamentals<ProductFundamentals<ProductSecrets>>>,
 ) -> tauri::Builder<tauri::Wry> {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1724,7 +1774,10 @@ fn product_builder(
         .manage(public_ip_runtime(clock));
     let tracking = src_tauri::news_tracking::NewsTracking::default();
     let hints = sources::NewsLinkHints::default();
-    let (feeds, http) = collector_sources(clock, &tracking, &hints);
+    let dart_corp_map: Arc<dyn sources::DartCorpMapSource> =
+        Arc::new(SharedDartCorpMapSource(Arc::clone(fundamentals)));
+    let (feeds, http) =
+        collector_sources_with_dart_map(clock, &tracking, &hints, Some(dart_corp_map));
     let sources_builder = match http.client {
         Some(client) => builder.manage(client),
         None => builder,
@@ -1765,16 +1818,22 @@ fn disclosure_feeds(
     clock: &Arc<platform_macos::SystemClock>,
     tracking: &src_tauri::news_tracking::NewsTracking,
     hints: &sources::NewsLinkHints,
+    dart_corp_map: Option<Arc<dyn sources::DartCorpMapSource>>,
 ) -> [CollectorFeed; 2] {
+    let base_dart = sources::DartLatestFeed::new(
+        Arc::clone(client),
+        Arc::new(tracking.clone()),
+        hints.clone(),
+    );
+    let dart_feed = match dart_corp_map {
+        Some(source) => base_dart.with_corp_map_source(source),
+        None => base_dart,
+    };
     [
         CollectorFeed {
             target: application::CollectionTarget::DartList,
             startup: None,
-            regular: SharedFeed::new(sources::DartLatestFeed::new(
-                Arc::clone(client),
-                Arc::new(tracking.clone()),
-                hints.clone(),
-            )),
+            regular: SharedFeed::new(dart_feed),
         },
         CollectorFeed {
             target: application::CollectionTarget::SecEdgar,
@@ -1799,14 +1858,25 @@ struct CollectorHttp {
     dart_usage: Arc<DartUsageMeter>,
 }
 
+#[cfg(test)]
 fn collector_sources(
     clock: &Arc<platform_macos::SystemClock>,
     tracking: &src_tauri::news_tracking::NewsTracking,
     hints: &sources::NewsLinkHints,
 ) -> (CollectorFeeds, CollectorHttp) {
+    collector_sources_with_dart_map(clock, tracking, hints, None)
+}
+
+fn collector_sources_with_dart_map(
+    clock: &Arc<platform_macos::SystemClock>,
+    tracking: &src_tauri::news_tracking::NewsTracking,
+    hints: &sources::NewsLinkHints,
+    dart_corp_map: Option<Arc<dyn sources::DartCorpMapSource>>,
+) -> (CollectorFeeds, CollectorHttp) {
     let shared: Arc<dyn application::Clock> = Arc::<platform_macos::SystemClock>::clone(clock);
     let dart_usage = Arc::new(DartUsageMeter::new(shared, Arc::new(LoggedSourceCalls)));
-    let (feeds, client) = metered_collector_sources(clock, tracking, hints, &dart_usage);
+    let (feeds, client) =
+        metered_collector_sources(clock, tracking, hints, &dart_usage, dart_corp_map);
     (feeds, CollectorHttp { client, dart_usage })
 }
 
@@ -1815,6 +1885,7 @@ fn metered_collector_sources(
     tracking: &src_tauri::news_tracking::NewsTracking,
     hints: &sources::NewsLinkHints,
     dart_usage: &Arc<DartUsageMeter>,
+    dart_corp_map: Option<Arc<dyn sources::DartCorpMapSource>>,
 ) -> (CollectorFeeds, Option<Arc<sources::SourceHttpClient>>) {
     let shared: Arc<dyn application::Clock> = Arc::<platform_macos::SystemClock>::clone(clock);
     let Ok(http) = sources::SourceHttpClient::new(
@@ -1827,7 +1898,7 @@ fn metered_collector_sources(
     };
     let sink: Arc<dyn application::DiagnosticsSink> = Arc::<DartUsageMeter>::clone(dart_usage);
     let client = Arc::new(http.with_diagnostics(sink));
-    let disclosure_feeds = disclosure_feeds(&client, clock, tracking, hints);
+    let disclosure_feeds = disclosure_feeds(&client, clock, tracking, hints, dart_corp_map);
     let mut feeds: Vec<CollectorFeed> = sources::PressMacroSource::ALL
         .into_iter()
         .filter(|source| !matches_unreachable_press(*source))
@@ -2743,7 +2814,22 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
     }
 
     fn bind_directory(&self, directory: InstrumentDirectory) {
-        let _bound = self.directory.set(directory);
+        self.directory.get_or_init(|| directory);
+    }
+
+    async fn current_corp_map(&self) -> Option<Arc<sources::DartCorpCodeMap>> {
+        let client = self.client.as_ref()?;
+        let secret = self
+            .secrets
+            .load(application::SecretKey::DartApiKey)
+            .await
+            .ok()
+            .flatten()?;
+        let shared_secret = Arc::new(secret);
+        self.ensure_corp_map(client, &shared_secret)
+            .await
+            .ok()
+            .flatten()
     }
 
     async fn enrich_corp_map(
@@ -2847,6 +2933,16 @@ impl<S: application::SecretStore + 'static> application::Fundamentals for Produc
             DartReady::NotConfigured => Ok(application::DataAvailability::NotConfigured),
             DartReady::NoCorpMap => Ok(application::DataAvailability::NoData),
         }
+    }
+}
+
+struct SharedDartCorpMapSource<S>(Arc<RememberedFundamentals<ProductFundamentals<S>>>);
+
+impl<S: application::SecretStore + 'static> sources::DartCorpMapSource
+    for SharedDartCorpMapSource<S>
+{
+    fn corp_map(&self) -> sources::CorpMapFuture<'_> {
+        Box::pin(async move { self.0.inner().current_corp_map().await })
     }
 }
 
@@ -9034,6 +9130,58 @@ mod preferred_share_composition_tests {
         assert_eq!(
             store.linked("20261112000021"),
             vec![String::from("005380"), String::from("005387")]
+        );
+    }
+
+    #[test]
+    fn shared_dart_corp_map_source_reuses_fundamentals_enriched_map_for_preferred_shares() {
+        use sources::DartCorpMapSource as _;
+        use std::sync::Arc;
+        use testkit_ports::memory::MemoryReply;
+        use testkit_ports::system_fakes::MemorySecretStore;
+
+        let (directory, _tracked) = preferred_fixture();
+        let secrets = Arc::new(MemorySecretStore::default());
+        secrets.script_store().push(MemoryReply::Memory);
+        secrets.script_load().push(MemoryReply::Memory);
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        let fundamentals = super::ProductFundamentals::new(&clock, Arc::clone(&secrets));
+        fundamentals.bind_directory(directory);
+        let modify_date = domain::CalendarDate::from_parts(
+            domain::CalendarYear::new(2026_i32),
+            domain::MonthNumber::new(11_u8),
+            domain::DayNumber::new(12_u8),
+        )
+        .expect("날짜");
+        let base_map = Arc::new(sources::DartCorpCodeMap::from_records(
+            vec![sources::DartCorpRecord {
+                corp_code: sources::DartCorpCode::try_new("00164742").expect("고유번호"),
+                corp_name: UntrustedText::try_new("현대자동차").expect("법인명"),
+                corp_eng_name: Some(UntrustedText::try_new("Hyundai Motor").expect("영문명")),
+                stock_code: Some(Symbol::try_new("005380").expect("종목코드")),
+                modify_date,
+            }],
+            0_usize,
+        ));
+        tauri::async_runtime::block_on(async {
+            let WriteCompleted = application::SecretStore::store(
+                secrets.as_ref(),
+                application::SecretKey::DartApiKey,
+                application::SecretValue::new(b"test-dart-key".to_vec()),
+            )
+            .await
+            .expect("키 저장");
+            *fundamentals.corp_map.write().await = Some(base_map);
+        });
+        let remembered =
+            Arc::new(src_tauri::remembered_fundamentals::RememberedFundamentals::new(fundamentals));
+        let source = super::SharedDartCorpMapSource(Arc::clone(&remembered));
+        let resolved = tauri::async_runtime::block_on(source.corp_map()).expect("공유 고유번호 맵");
+        let corp_code = sources::DartCorpCode::try_new("00164742").expect("고유번호");
+        assert_eq!(
+            resolved.preferred_symbols_for_corp_code(&corp_code),
+            vec![Symbol::try_new("005387").expect("우선주")],
+            "공유 DartCorpMapSource는 마스터로 보강된 우선주 매핑을 반환해야 한다",
         );
     }
 }

@@ -49,15 +49,12 @@ fn symbols_of(item: &ObservedCollectedItem) -> Vec<Symbol> {
 fn matches(
     item: &ObservedCollectedItem,
     query: &CollectedItemQuery,
-    directory: Option<&InstrumentDirectory>,
+    parent: Option<&Symbol>,
 ) -> bool {
     let symbol_ok = query.symbol.as_ref().is_none_or(|symbol| {
-        let parent = directory.and_then(|dir| dir.parent_common_symbol(symbol));
         item.instruments.iter().any(|instrument| {
             instrument.as_str() == symbol.as_str()
-                || parent
-                    .as_ref()
-                    .is_some_and(|common| instrument.as_str() == common.as_str())
+                || parent.is_some_and(|common| instrument.as_str() == common.as_str())
         })
     });
     let keyword_ok = query.keyword.as_ref().is_none_or(|keyword| {
@@ -120,12 +117,16 @@ impl<S: CollectedItemReads, C: Clock> StoredNews<S, C> {
         query: &CollectedItemQuery,
     ) -> Result<Vec<ObservedCollectedItem>, SystemPortError> {
         let from = since(self.clock.now(), query)?;
+        let parent = query
+            .symbol
+            .as_ref()
+            .and_then(|symbol| self.directory.as_ref()?.parent_common_symbol(symbol));
         Ok(self
             .store
             .collected_since(kind, from)
             .await?
             .into_iter()
-            .filter(|item| matches(item, query, self.directory.as_ref()))
+            .filter(|item| matches(item, query, parent.as_ref()))
             .collect())
     }
 }

@@ -37,10 +37,14 @@ use store_sqlite::SqliteRepositories;
 use tokio::sync::Mutex;
 
 use crate::broker_link::{AccountSlot, BrokerMarketTools};
+use crate::collected_links::linked_instrument_ids;
 use crate::estimate_flow::{BackgroundQuota, ProductMaterials, QueueBudget};
 use crate::holdings_link::InstrumentDirectory;
 use crate::ipc::state::BoxFuture;
 use crate::sector_classes::SectorClasses;
+
+#[cfg(test)]
+mod tests;
 
 const KST_OFFSET_SECONDS: i32 = 32_400;
 const NIGHT_SESSION_SHIFT_SECONDS: u64 = 21_600;
@@ -656,25 +660,14 @@ where
         spec: CollectedSpec,
         items: &mut Vec<EvidenceItem>,
     ) -> Result<(), SystemPortError> {
-        let parent_id = self
-            .directory
-            .by_instrument(instrument)
-            .and_then(|entry| {
-                self.directory
-                    .parent_common_symbol(&entry.master.row().symbol)
-            })
-            .or_else(|| {
-                let symbol = domain::Symbol::try_new(instrument.as_str()).ok()?;
-                self.directory.parent_common_symbol(&symbol)
-            })
-            .and_then(|symbol| InstrumentId::try_new(symbol.as_str()).ok());
+        let target_ids = linked_instrument_ids(self.directory, instrument);
         let rows = self.store.collected_since(spec.kind, since).await?;
         let mut count = 0_u32;
         for row in rows {
-            let linked = row.instruments.contains(instrument)
-                || parent_id
-                    .as_ref()
-                    .is_some_and(|parent| row.instruments.contains(parent));
+            let linked = row
+                .instruments
+                .iter()
+                .any(|candidate| target_ids.contains(candidate));
             if !linked {
                 continue;
             }

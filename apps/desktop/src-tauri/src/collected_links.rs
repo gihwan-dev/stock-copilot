@@ -1,3 +1,4 @@
+use crate::holdings_link::InstrumentDirectory;
 use crate::news_tracking::MatchName;
 use application::{
     CollectedCount, CollectedEntry, CollectedItemReads, CollectedKind, CollectedTimes,
@@ -177,6 +178,30 @@ const fn url_of(entry: &CollectedEntry) -> &NormalizedUrl {
         CollectedEntry::News(item) => item.collected().url(),
         CollectedEntry::Disclosure(item) => item.collected().url(),
     }
+}
+
+#[must_use]
+pub fn linked_instrument_ids(
+    directory: &InstrumentDirectory,
+    instrument: &InstrumentId,
+) -> BTreeSet<InstrumentId> {
+    let mut ids = BTreeSet::new();
+    let _inserted_self = ids.insert(instrument.clone());
+    let own_symbol = directory
+        .by_instrument(instrument)
+        .map(|entry| entry.master.row().symbol.clone())
+        .or_else(|| domain::Symbol::try_new(instrument.as_str()).ok());
+    if let Some(symbol) = own_symbol {
+        if let Ok(own_id) = InstrumentId::try_new(symbol.as_str()) {
+            let _inserted_own = ids.insert(own_id);
+        }
+        if let Some(parent) = directory.parent_common_symbol(&symbol)
+            && let Ok(parent_id) = InstrumentId::try_new(parent.as_str())
+        {
+            let _inserted_parent = ids.insert(parent_id);
+        }
+    }
+    ids
 }
 
 fn expand_preferred_parents(

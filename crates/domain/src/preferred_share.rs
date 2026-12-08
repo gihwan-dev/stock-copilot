@@ -57,11 +57,26 @@ enum KoreanStockKind {
 fn korean_stock_kind(instrument: &MasterInstrument) -> KoreanStockKind {
     let is_kr = instrument
         .quote_instrument()
-        .is_ok_and(|quote| *quote.market() == KnownMarket::Kr);
-    if is_kr && instrument.row().security_type.known() == Some(ExcludedSecurityType::Stock) {
-        KoreanStockKind::Stock
-    } else {
-        KoreanStockKind::Other
+        .is_ok_and(|quote| match quote.market() {
+            KnownMarket::Kr => true,
+            KnownMarket::Us => false,
+        });
+    if !is_kr {
+        return KoreanStockKind::Other;
+    }
+    match instrument.row().security_type.known() {
+        Some(ExcludedSecurityType::Stock) => KoreanStockKind::Stock,
+        Some(
+            ExcludedSecurityType::ForeignStock
+            | ExcludedSecurityType::DepositaryReceipt
+            | ExcludedSecurityType::InfrastructureFund
+            | ExcludedSecurityType::Reit
+            | ExcludedSecurityType::Etf
+            | ExcludedSecurityType::ForeignEtf
+            | ExcludedSecurityType::Etn
+            | ExcludedSecurityType::StockWarrants,
+        )
+        | None => KoreanStockKind::Other,
     }
 }
 
@@ -124,11 +139,16 @@ fn select_common_for_stem<'a>(
     if let [single] = by_prefix.as_slice() {
         return Some(*single);
     }
-    if by_prefix.len() > 1_usize || prefix_ownership == PrefixOwnership::Occupied {
+    let prefix_occupied = match prefix_ownership {
+        PrefixOwnership::Occupied => true,
+        PrefixOwnership::Free => false,
+    };
+    if by_prefix.len() > 1_usize || prefix_occupied {
         return None;
     }
-    if stem.length_kind() == StemLength::Short {
-        return None;
+    match stem.length_kind() {
+        StemLength::Short => return None,
+        StemLength::Distinct => {}
     }
     match matched {
         [single] => Some(*single),
@@ -141,10 +161,10 @@ pub fn resolve_korean_parent_common_share<'a>(
     preferred: &MasterInstrument,
     instruments: &'a [MasterInstrument],
 ) -> Option<&'a MasterInstrument> {
-    if korean_stock_kind(preferred) != KoreanStockKind::Stock
-        || preferred.row().common_share != CommonShare::Other
-    {
-        return None;
+    match (korean_stock_kind(preferred), preferred.row().common_share) {
+        (KoreanStockKind::Stock, CommonShare::Other) => {}
+        (KoreanStockKind::Other, CommonShare::Common | CommonShare::Other)
+        | (KoreanStockKind::Stock, CommonShare::Common) => return None,
     }
     let stems = preferred_issuer_stems(&preferred.row().name);
     if stems.is_empty() {
@@ -155,10 +175,29 @@ pub fn resolve_korean_parent_common_share<'a>(
     let common_stocks: Vec<&'a MasterInstrument> = instruments
         .iter()
         .filter(|candidate| {
-            korean_stock_kind(candidate) == KoreanStockKind::Stock
-                && candidate.row().common_share == CommonShare::Common
-                && candidate.row().listing_status != ListingStatus::Delisted
-                && candidate.row().symbol != *pref_symbol
+            let is_common = match (
+                korean_stock_kind(candidate),
+                candidate.row().common_share,
+                candidate.row().listing_status,
+            ) {
+                (
+                    KoreanStockKind::Stock,
+                    CommonShare::Common,
+                    ListingStatus::Scheduled | ListingStatus::Active,
+                ) => true,
+                (
+                    KoreanStockKind::Other,
+                    CommonShare::Common | CommonShare::Other,
+                    ListingStatus::Scheduled | ListingStatus::Active | ListingStatus::Delisted,
+                )
+                | (
+                    KoreanStockKind::Stock,
+                    CommonShare::Other,
+                    ListingStatus::Scheduled | ListingStatus::Active | ListingStatus::Delisted,
+                )
+                | (KoreanStockKind::Stock, CommonShare::Common, ListingStatus::Delisted) => false,
+            };
+            is_common && candidate.row().symbol != *pref_symbol
         })
         .collect();
     let prefix_ownership = if common_stocks
