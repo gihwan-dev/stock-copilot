@@ -257,16 +257,10 @@ impl AccountName {
     fn strip_leading_footnote(&self) -> Option<Self> {
         for (open, close) in [('(', ')'), ('[', ']')] {
             if let Some(after_open) = self.0.strip_prefix(open)
-                && let Some(end_idx) = after_open.find(close)
-                && after_open
-                    .get(..end_idx)
-                    .is_some_and(|inner| inner.starts_with('주'))
+                && let Some((inner, rest)) = after_open.split_once(close)
+                && inner.starts_with('주')
             {
-                return Some(Self::new(
-                    after_open
-                        .get(end_idx.saturating_add(close.len_utf8())..)
-                        .unwrap_or(""),
-                ));
+                return Some(Self::new(rest));
             }
         }
         None
@@ -275,18 +269,17 @@ impl AccountName {
     fn strip_footnotes(&self) -> Self {
         let mut out = String::with_capacity(self.0.len());
         let mut rest = self.clone();
-        while !rest.0.is_empty() {
+        loop {
             if let Some(after) = rest.strip_leading_footnote() {
                 rest = after;
                 continue;
             }
             let mut chars = rest.0.chars();
-            if let Some(ch) = chars.next() {
-                out.push(ch);
-                rest = Self::new(chars.as_str());
-            } else {
+            let Some(ch) = chars.next() else {
                 break;
-            }
+            };
+            out.push(ch);
+            rest = Self::new(chars.as_str());
         }
         Self(out)
     }
@@ -297,8 +290,7 @@ impl AccountName {
             BracketPair::Square => ('[', ']'),
         };
         let after_open = self.0.strip_prefix(open)?;
-        let end_idx = after_open.find(close)?;
-        let inner = after_open.get(..end_idx)?;
+        let (inner, rest) = after_open.split_once(close)?;
         let valid_number = !inner.is_empty() && inner.chars().all(|ch| ch.is_ascii_digit());
         let upper = inner.to_ascii_uppercase();
         let valid_roman = (upper.starts_with(['I', 'V', 'X'])
@@ -313,13 +305,7 @@ impl AccountName {
             && inner
                 .chars()
                 .all(|ch| classify_hangul_marker(AccountChar(ch)) == MarkerMatch::Matched);
-        if valid_number || valid_roman || valid_hangul {
-            after_open
-                .get(end_idx.saturating_add(close.len_utf8())..)
-                .map(Self::new)
-        } else {
-            None
-        }
+        (valid_number || valid_roman || valid_hangul).then(|| Self::new(rest))
     }
 
     fn strip_leading_marker(&self) -> Option<Self> {
@@ -333,31 +319,27 @@ impl AccountName {
         if let Some(rest) = self.strip_enclosed_prefix(BracketPair::Square) {
             return Some(rest);
         }
-        if let Some(first) = self.0.chars().next()
+        let mut unicode_chars = self.0.chars();
+        if let Some(first) = unicode_chars.next()
             && classify_unicode_roman(AccountChar(first)) == MarkerMatch::Matched
         {
-            let after = self.0.get(first.len_utf8()..)?;
-            return Some(Self::new(after.trim_start_matches(['.', ')', '·'])));
+            return Some(Self::new(
+                unicode_chars.as_str().trim_start_matches(['.', ')', '·']),
+            ));
         }
         if let Some(rest) = self.strip_ascii_roman_prefix() {
             return Some(rest);
         }
-        let digits_end = self
-            .0
-            .char_indices()
-            .take_while(|(_, ch)| ch.is_ascii_digit())
-            .map(|(idx, ch)| idx.saturating_add(ch.len_utf8()))
-            .last();
-        if let Some(end) = digits_end
-            && let Some(rest) = self.0.get(end..)
-            && let Some(after_sep) = rest.strip_prefix(['.', ')'])
+        let after_digits = self.0.trim_start_matches(|ch: char| ch.is_ascii_digit());
+        if after_digits.len() < self.0.len()
+            && let Some(after_sep) = after_digits.strip_prefix(['.', ')'])
         {
             return Some(Self::new(after_sep));
         }
-        if let Some(first) = self.0.chars().next()
+        let mut hangul_chars = self.0.chars();
+        if let Some(first) = hangul_chars.next()
             && classify_hangul_marker(AccountChar(first)) == MarkerMatch::Matched
-            && let Some(rest) = self.0.get(first.len_utf8()..)
-            && let Some(after_sep) = rest.strip_prefix(['.', ')'])
+            && let Some(after_sep) = hangul_chars.as_str().strip_prefix(['.', ')'])
         {
             return Some(Self::new(after_sep));
         }
@@ -372,7 +354,7 @@ impl AccountName {
         let compact: String = body.chars().filter(|ch| !ch.is_whitespace()).collect();
         let mut current = Self(compact).strip_footnotes();
         while let Some(next) = current.strip_leading_marker() {
-            if next.0.is_empty() || next.0.len() == current.0.len() {
+            if next.0.is_empty() {
                 break;
             }
             current = next;
@@ -463,10 +445,7 @@ fn apply_sign(amount: Amount, pattern: &AccountPattern, policy: LossSignPolicy) 
         }
         (AccountPattern::Loss(_), LossSignPolicy::NegatePositive) => {
             if amount.as_decimal() > Decimal::ZERO {
-                let negated = Decimal::ZERO
-                    .checked_sub(amount.as_decimal())
-                    .unwrap_or_else(|| amount.as_decimal());
-                Amount::new(negated)
+                saturating_difference(ZERO_AMT, amount)
             } else {
                 amount
             }
@@ -1104,13 +1083,20 @@ mod normalization_tests {
             line("IS: 지배기업의 소유주에게 귀속되는 당기순손실", 90),
             line("CF: 영업활동순현금유출", 45),
         ];
-        let FinancialsExtraction::Complete(negated) = extract_annual_financials(&positive_loss)
-        else {
-            panic!("손실 계정 정규화 성공 기대");
-        };
-        assert_eq!(negated.operating_income, amt(-75));
-        assert_eq!(negated.net_income, amt(-90));
-        assert_eq!(negated.operating_cash_flow, amt(-45));
+        assert_eq!(
+            extract_annual_financials(&positive_loss),
+            FinancialsExtraction::Complete(AnnualFinancials {
+                revenue: amt(600),
+                operating_income: amt(-75),
+                net_income: amt(-90),
+                total_assets: amt(800),
+                equity: amt(400),
+                cash_and_short_inv: amt(50),
+                total_debt: amt(0),
+                operating_cash_flow: amt(-45),
+                capital_expenditure: amt(0),
+            })
+        );
 
         let already_negative = vec![
             line("BS: 총자산", 800),
@@ -1121,13 +1107,20 @@ mod normalization_tests {
             line("IS: 당기순손실", -90),
             line("CF: 영업활동순현금유출", -45),
         ];
-        let FinancialsExtraction::Complete(kept) = extract_annual_financials(&already_negative)
-        else {
-            panic!("음수 손실 유지 기대");
-        };
-        assert_eq!(kept.operating_income, amt(-75));
-        assert_eq!(kept.net_income, amt(-90));
-        assert_eq!(kept.operating_cash_flow, amt(-45));
+        assert_eq!(
+            extract_annual_financials(&already_negative),
+            FinancialsExtraction::Complete(AnnualFinancials {
+                revenue: amt(600),
+                operating_income: amt(-75),
+                net_income: amt(-90),
+                total_assets: amt(800),
+                equity: amt(400),
+                cash_and_short_inv: amt(50),
+                total_debt: amt(0),
+                operating_cash_flow: amt(-45),
+                capital_expenditure: amt(0),
+            })
+        );
     }
 
     #[test]
@@ -1141,10 +1134,20 @@ mod normalization_tests {
             line("CF: 영업활동현금흐름", 150),
             line("CF: 기말의 현금 및 현금성자산", 85),
         ];
-        let FinancialsExtraction::Complete(with_cf) = extract_annual_financials(&cf_cash) else {
-            panic!("현금흐름표 기말현금 폴백 기대");
-        };
-        assert_eq!(with_cf.cash_and_short_inv, amt(85));
+        assert_eq!(
+            extract_annual_financials(&cf_cash),
+            FinancialsExtraction::Complete(AnnualFinancials {
+                revenue: amt(1_000),
+                operating_income: amt(120),
+                net_income: amt(90),
+                total_assets: amt(900),
+                equity: amt(500),
+                cash_and_short_inv: amt(85),
+                total_debt: amt(0),
+                operating_cash_flow: amt(150),
+                capital_expenditure: amt(0),
+            })
+        );
 
         let no_cash = vec![
             line("BS: 자산총계", 900),
@@ -1158,12 +1161,20 @@ mod normalization_tests {
             extract_annual_financials(&no_cash),
             FinancialsExtraction::MissingCoreAccount
         );
-        let FinancialsExtraction::Complete(zeroed) =
-            extract_annual_financials_or_zero_cash(&no_cash)
-        else {
-            panic!("자산과 자본이 있으면 현금 0 폴백 기대");
-        };
-        assert_eq!(zeroed.cash_and_short_inv, amt(0));
+        assert_eq!(
+            extract_annual_financials_or_zero_cash(&no_cash),
+            FinancialsExtraction::Complete(AnnualFinancials {
+                revenue: amt(1_000),
+                operating_income: amt(120),
+                net_income: amt(90),
+                total_assets: amt(900),
+                equity: amt(500),
+                cash_and_short_inv: amt(0),
+                total_debt: amt(0),
+                operating_cash_flow: amt(150),
+                capital_expenditure: amt(0),
+            })
+        );
     }
 
     #[test]
@@ -1179,21 +1190,50 @@ mod normalization_tests {
             line("CF: OperatingCashFlow", 140_000),
             line("CF: CapitalExpenditures", 25_000),
         ];
-        let FinancialsExtraction::Complete(parsed) = extract_annual_financials(&lines) else {
-            panic!("영문 표준 라벨 추출 기대");
-        };
-        assert_eq!(parsed.revenue, amt(410_000));
-        assert_eq!(parsed.total_debt, amt(80_000));
-        assert_eq!(parsed.capital_expenditure, amt(25_000));
+        assert_eq!(
+            extract_annual_financials(&lines),
+            FinancialsExtraction::Complete(AnnualFinancials {
+                revenue: amt(410_000),
+                operating_income: amt(130_000),
+                net_income: amt(105_000),
+                total_assets: amt(500_000),
+                equity: amt(220_000),
+                cash_and_short_inv: amt(95_000),
+                total_debt: amt(80_000),
+                operating_cash_flow: amt(140_000),
+                capital_expenditure: amt(25_000),
+            })
+        );
+    }
+
+    fn standard_complete(cash: i64, total_debt: i64) -> FinancialsExtraction {
+        FinancialsExtraction::Complete(AnnualFinancials {
+            revenue: amt(1_000),
+            operating_income: amt(120),
+            net_income: amt(90),
+            total_assets: amt(900),
+            equity: amt(500),
+            cash_and_short_inv: amt(cash),
+            total_debt: amt(total_debt),
+            operating_cash_flow: amt(150),
+            capital_expenditure: amt(0),
+        })
     }
 
     #[test]
     fn debt_buckets_prevent_double_counting_ignore_financial_liabilities_and_fallback_when_zero() {
-        let with_summary_and_details = vec![
+        let base = vec![
             line("BS: 자산총계", 900),
             line("BS: 자본총계", 500),
             line("BS: 현금및현금성자산", 100),
             line("BS: 금융부채", 700),
+            line("IS: 매출액", 1_000),
+            line("IS: 영업이익", 120),
+            line("IS: 당기순이익", 90),
+            line("CF: 영업활동현금흐름", 150),
+        ];
+        let mut with_summary_and_details = base.clone();
+        with_summary_and_details.extend([
             line("BS: 총차입금", 150),
             line("BS: 차입금", 150),
             line("BS: 단기차입금", 10),
@@ -1203,52 +1243,20 @@ mod normalization_tests {
             line("BS: 유동성사채", 35),
             line("BS: 장기차입금", 40),
             line("BS: 사채", 50),
-            line("IS: 매출액", 1_000),
-            line("IS: 영업이익", 120),
-            line("IS: 당기순이익", 90),
-            line("CF: 영업활동현금흐름", 150),
-        ];
-        let FinancialsExtraction::Complete(detailed) =
-            extract_annual_financials(&with_summary_and_details)
-        else {
-            panic!("세부 버킷 차입금 추출 기대");
-        };
-        assert_eq!(detailed.total_debt, amt(150));
+        ]);
+        assert_eq!(
+            extract_annual_financials(&with_summary_and_details),
+            standard_complete(100, 150)
+        );
 
-        let fallback_only = vec![
-            line("BS: 자산총계", 900),
-            line("BS: 자본총계", 500),
-            line("BS: 현금및현금성자산", 100),
-            line("BS: 금융부채", 700),
-            line("BS: 장단기차입금", 210),
-            line("BS: 차입금", 210),
-            line("IS: 매출액", 1_000),
-            line("IS: 영업이익", 120),
-            line("IS: 당기순이익", 90),
-            line("CF: 영업활동현금흐름", 150),
-        ];
-        let FinancialsExtraction::Complete(unified) = extract_annual_financials(&fallback_only)
-        else {
-            panic!("통합 차입금 폴백 추출 기대");
-        };
-        assert_eq!(unified.total_debt, amt(210));
+        let mut fallback_only = base.clone();
+        fallback_only.extend([line("BS: 장단기차입금", 210), line("BS: 차입금", 210)]);
+        assert_eq!(
+            extract_annual_financials(&fallback_only),
+            standard_complete(100, 210)
+        );
 
-        let financial_liability_only = vec![
-            line("BS: 자산총계", 900),
-            line("BS: 자본총계", 500),
-            line("BS: 현금및현금성자산", 100),
-            line("BS: 금융부채", 700),
-            line("IS: 매출액", 1_000),
-            line("IS: 영업이익", 120),
-            line("IS: 당기순이익", 90),
-            line("CF: 영업활동현금흐름", 150),
-        ];
-        let FinancialsExtraction::Complete(no_debt) =
-            extract_annual_financials(&financial_liability_only)
-        else {
-            panic!("금융부채 제외 추출 기대");
-        };
-        assert_eq!(no_debt.total_debt, amt(0));
+        assert_eq!(extract_annual_financials(&base), standard_complete(100, 0));
     }
 
     #[test]
@@ -1262,13 +1270,20 @@ mod normalization_tests {
             line("IS: XI. 당기순이익", 90),
             line("CF: XX. 영업활동현금흐름", 150),
         ];
-        let FinancialsExtraction::Complete(ascii) = extract_annual_financials(&ascii_lines) else {
-            panic!("ASCII 로마자 XI~XX 정규화 기대");
-        };
-        assert_eq!(ascii.revenue, amt(1_000));
-        assert_eq!(ascii.operating_income, amt(120));
-        assert_eq!(ascii.net_income, amt(90));
-        assert_eq!(ascii.operating_cash_flow, amt(150));
+        assert_eq!(
+            extract_annual_financials(&ascii_lines),
+            FinancialsExtraction::Complete(AnnualFinancials {
+                revenue: amt(1_000),
+                operating_income: amt(120),
+                net_income: amt(90),
+                total_assets: amt(900),
+                equity: amt(500),
+                cash_and_short_inv: amt(100),
+                total_debt: amt(0),
+                operating_cash_flow: amt(150),
+                capital_expenditure: amt(0),
+            })
+        );
 
         let unicode_lines = vec![
             line("BS: 자산총계", 900),
@@ -1279,12 +1294,49 @@ mod normalization_tests {
             line("IS: (Ⅻ) 당기순이익", 95),
             line("CF: 영업활동현금흐름", 160),
         ];
-        let FinancialsExtraction::Complete(unicode) = extract_annual_financials(&unicode_lines)
-        else {
-            panic!("유니코드 로마자 Ⅺ~Ⅻ 정규화 기대");
-        };
-        assert_eq!(unicode.revenue, amt(1_100));
-        assert_eq!(unicode.operating_income, amt(130));
-        assert_eq!(unicode.net_income, amt(95));
+        assert_eq!(
+            extract_annual_financials(&unicode_lines),
+            FinancialsExtraction::Complete(AnnualFinancials {
+                revenue: amt(1_100),
+                operating_income: amt(130),
+                net_income: amt(95),
+                total_assets: amt(900),
+                equity: amt(500),
+                cash_and_short_inv: amt(100),
+                total_debt: amt(0),
+                operating_cash_flow: amt(160),
+                capital_expenditure: amt(0),
+            })
+        );
+    }
+
+    #[test]
+    fn normalizes_square_brackets_hangul_enclosed_and_preserves_unmatched_prefixes() {
+        let lines = vec![
+            line("BS: [1] 자산총계", 900),
+            line("BS: (가) 자본총계", 500),
+            line("BS: [나] 현금및현금성자산", 100),
+            line("IS: (연결) 기타항목", 50),
+            line("IS: (미닫힘 기타항목", 40),
+            line("IS: -", 10),
+            line("IS: 매출액", 1_000),
+            line("IS: 영업이익", 120),
+            line("IS: 당기순이익", 90),
+            line("CF: 영업활동현금흐름", 150),
+        ];
+        assert_eq!(
+            extract_annual_financials(&lines),
+            FinancialsExtraction::Complete(AnnualFinancials {
+                revenue: amt(1_000),
+                operating_income: amt(120),
+                net_income: amt(90),
+                total_assets: amt(900),
+                equity: amt(500),
+                cash_and_short_inv: amt(100),
+                total_debt: amt(0),
+                operating_cash_flow: amt(150),
+                capital_expenditure: amt(0),
+            })
+        );
     }
 }

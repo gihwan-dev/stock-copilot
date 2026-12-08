@@ -496,7 +496,7 @@ fn take_market_diversified(
     for band in [CapBand::Large, CapBand::Mid, CapBand::Small] {
         let mut remaining = usize::from(*quota.slots(band).as_u8());
         for entry in &pool {
-            if remaining == 0 || chosen.len() >= total_limit {
+            if remaining == 0 {
                 break;
             }
             if entry.candidate.band == band
@@ -962,5 +962,130 @@ mod diversification_tests {
         assert_eq!(kr_count, 8);
         assert_eq!(us_count, 6);
         assert_eq!(chosen.len(), 14);
+    }
+
+    #[test]
+    fn market_cap_band_classifies_krw_mid_and_small_thresholds() {
+        assert_eq!(
+            CapBand::of_market(Some(money("9999999999999", Currency::Krw))),
+            CapBand::Mid
+        );
+        assert_eq!(
+            CapBand::of_market(Some(money("1000000000000", Currency::Krw))),
+            CapBand::Mid
+        );
+        assert_eq!(
+            CapBand::of_market(Some(money("999999999999", Currency::Krw))),
+            CapBand::Small
+        );
+    }
+
+    fn div_input(
+        code: &str,
+        market: KnownMarket,
+        source: DiscoverySource,
+        cap: Option<(&str, Currency)>,
+        sec: Option<&str>,
+    ) -> DiversifiedDiscoveryInput {
+        DiversifiedDiscoveryInput {
+            symbol: sym(code),
+            market,
+            source,
+            market_cap: cap.map(|(raw, currency)| money(raw, currency)),
+            sector: sec.map(sector),
+        }
+    }
+
+    fn sample_merge_and_us_excess_inputs() -> Vec<DiversifiedDiscoveryInput> {
+        vec![
+            div_input(
+                "005930",
+                KnownMarket::Kr,
+                DiscoverySource::Supply,
+                Some(("400000000000000", Currency::Krw)),
+                None,
+            ),
+            div_input(
+                "SKIPME",
+                KnownMarket::Us,
+                DiscoverySource::Supply,
+                Some(("500000000000", Currency::Usd)),
+                None,
+            ),
+            div_input(
+                "SMALL1",
+                KnownMarket::Us,
+                DiscoverySource::Supply,
+                None,
+                None,
+            ),
+            div_input(
+                "SMALL1",
+                KnownMarket::Us,
+                DiscoverySource::Disclosure,
+                None,
+                None,
+            ),
+            div_input("NVDA", KnownMarket::Us, DiscoverySource::Supply, None, None),
+            div_input(
+                "NVDA",
+                KnownMarket::Us,
+                DiscoverySource::News,
+                Some(("3000000000000", Currency::Usd)),
+                Some("us-semis"),
+            ),
+            div_input(
+                "NVDA",
+                KnownMarket::Us,
+                DiscoverySource::News,
+                Some(("1000000000", Currency::Usd)),
+                Some("us-other"),
+            ),
+            div_input(
+                "AAPL",
+                KnownMarket::Us,
+                DiscoverySource::Sector(sector("us-hw")),
+                Some(("3500000000000", Currency::Usd)),
+                None,
+            ),
+            div_input(
+                "MSFT",
+                KnownMarket::Us,
+                DiscoverySource::Sector(sector("us-sw")),
+                Some(("3100000000000", Currency::Usd)),
+                Some("us-sw"),
+            ),
+        ]
+    }
+
+    #[test]
+    fn diversified_selection_merges_duplicates_skips_excluded_and_fills_us_excess() {
+        let inputs = sample_merge_and_us_excess_inputs();
+        let config = DiversifiedDiscoveryConfig {
+            kr_quota: super::DiscoveryQuota {
+                large: super::DiscoverySlots::new(1),
+                mid: super::DiscoverySlots::new(0),
+                small: super::DiscoverySlots::new(0),
+            },
+            us_quota: super::DiscoveryQuota {
+                large: super::DiscoverySlots::new(1),
+                mid: super::DiscoverySlots::new(1),
+                small: super::DiscoverySlots::new(0),
+            },
+            max_per_sector: super::SectorCapLimit::new(1),
+        };
+        let skip = BTreeSet::from([sym("SKIPME")]);
+        let chosen = select_diversified_candidates(&inputs, &skip, config, DiscoverySeed::new(7));
+        assert_eq!(chosen.len(), 3);
+        assert_eq!(chosen[0].symbol(), &sym("005930"));
+        assert_eq!(chosen[1].symbol(), &sym("NVDA"));
+        assert_eq!(
+            chosen[1].sources(),
+            &[DiscoverySource::Supply, DiscoverySource::News]
+        );
+        assert_eq!(chosen[1].band(), CapBand::Large);
+        assert!(chosen.iter().all(|item| item.symbol() != &sym("SKIPME")));
+        assert!(chosen.iter().all(|item| item.symbol() != &sym("SMALL1")));
+        assert_eq!(count_sector_hits(&chosen).values().sum::<usize>(), 1);
     }
 }
