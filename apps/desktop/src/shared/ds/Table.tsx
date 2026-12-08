@@ -58,7 +58,7 @@ const Root = (props: RootProps): ReactElement => {
     <DensityContext value={props.dense ?? "normal"}>
       <FrameContext value={frame}>
         <TableSurface mode={widget === undefined ? surface : "widget"}>
-          {useScrollOwner() === "card" ? (
+          {useScrollOwner() === "card" && widget === undefined ? (
             renderedTable
           ) : (
             <ScrollArea direction="horizontal">{renderedTable}</ScrollArea>
