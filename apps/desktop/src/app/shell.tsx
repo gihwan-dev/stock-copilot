@@ -68,7 +68,6 @@ const mainLayout = (
   instrument === undefined &&
   (match({ to: "/" }) !== false ||
     match({ to: "/chat" }) !== false ||
-    match({ to: "/orders" }) !== false ||
     match({ to: "/transactions" }) !== false)
     ? "fill"
     : "scroll";

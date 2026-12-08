@@ -1,7 +1,15 @@
 import { act } from "react";
 import { expect, test, vi } from "vitest";
 import { builtinEnvironments } from "vitest/runtime";
-import { Badge, Card, Stack, Table } from "../../../shared/ds";
+import {
+  Badge,
+  Card,
+  DataText,
+  Stack,
+  StatusBar,
+  Table,
+  Text,
+} from "../../../shared/ds";
 import type {
   OrderReconciliationStatus,
   OrderReconciliationView,
@@ -17,13 +25,9 @@ import { statusText, type StatusMessageKey } from "../messages";
 import { OrderReconciliationCard } from "./StatusTables";
 
 type OnFinished = (cleanup: () => PromiseLike<void> | void) => void;
-
 const must = <T,>(
   parsed: { readonly kind: "ok"; readonly value: T } | { readonly kind: "err" },
-): T => {
-  if (parsed.kind !== "ok") return expect.unreachable();
-  return parsed.value;
-};
+): T => (parsed.kind === "ok" ? parsed.value : expect.unreachable());
 
 const setupHost = async (onFinished: OnFinished): Promise<void> => {
   const sandbox = {};
@@ -66,6 +70,62 @@ type ReconciliationCase = {
   readonly status: OrderReconciliationStatus;
   readonly tone: "neutral" | "primary" | "alert";
   readonly badgeKey: StatusMessageKey;
+  readonly summaryKey: StatusMessageKey;
+  readonly barTone: "error" | "warning" | "none";
+};
+
+const assertCard = (entry: ReconciliationCase): void => {
+  const view = sampleView(
+    entry.status,
+    entry.status === "mismatched" ? "with-issue" : "no-issue",
+  );
+  const card = OrderReconciliationCard({ reconciliation: view });
+  expect(card.type).toBe(Card);
+  expect(card.props).toHaveProperty(
+    "title",
+    statusText("reconciliationTitle", "ko"),
+  );
+  expect(card.props).not.toHaveProperty("actions");
+  expect(card.props).toHaveProperty("children.type", Stack);
+  const badgePath = "children.props.children.0.props.children.0";
+  expect(card.props).toHaveProperty(`${badgePath}.type`, Badge);
+  expect(card.props).toHaveProperty(`${badgePath}.props.tone`, entry.tone);
+  expect(card.props).toHaveProperty(
+    `${badgePath}.props.children`,
+    statusText(entry.badgeKey, "ko"),
+  );
+  const summaryPath = "children.props.children.1";
+  expect(card.props).toHaveProperty(
+    `${summaryPath}.type`,
+    entry.barTone === "none" ? Text : StatusBar,
+  );
+  expect(card.props).toHaveProperty(
+    `${summaryPath}.props.children`,
+    statusText(entry.summaryKey, "ko"),
+  );
+  if (entry.barTone !== "none") {
+    expect(card.props).toHaveProperty(
+      `${summaryPath}.props.tone`,
+      entry.barTone,
+    );
+    expect(card.props).not.toHaveProperty(`${summaryPath}.props.action`);
+  }
+  const issuesPath = "children.props.children.2";
+  if (entry.status === "mismatched") {
+    expect(card.props).toHaveProperty(`${issuesPath}.type`, Table.Root);
+    expect(card.props).toHaveProperty(
+      `${issuesPath}.props.caption`,
+      statusText("reconciliationIssuesCaption", "ko"),
+    );
+    const cellPath = `${issuesPath}.props.children.1.props.children.0.props.children.0.props.children`;
+    expect(card.props).toHaveProperty(`${cellPath}.type`, DataText);
+    expect(card.props).toHaveProperty(
+      `${cellPath}.props.value`,
+      view.issues[0]?.orderId,
+    );
+  } else {
+    expect(card.props).toHaveProperty(issuesPath, []);
+  }
 };
 
 test("shows empty placeholder when no reconciliation has run yet", () => {
@@ -80,6 +140,7 @@ test("shows empty placeholder when no reconciliation has run yet", () => {
       },
     },
   });
+  expect(card.props).not.toHaveProperty("actions");
 });
 
 test.each<ReconciliationCase>([
@@ -87,62 +148,34 @@ test.each<ReconciliationCase>([
     status: "consistent",
     tone: "primary",
     badgeKey: "reconciliationBadgeConsistent",
+    summaryKey: "reconciliationConsistent",
+    barTone: "none",
   },
   {
     status: "mismatched",
     tone: "alert",
     badgeKey: "reconciliationBadgeMismatched",
+    summaryKey: "reconciliationMismatched",
+    barTone: "error",
   },
   {
     status: "incomplete",
     tone: "neutral",
     badgeKey: "reconciliationBadgeIncomplete",
+    summaryKey: "reconciliationIncomplete",
+    barTone: "none",
   },
   {
     status: "failed",
     tone: "alert",
     badgeKey: "reconciliationBadgeFailed",
+    summaryKey: "reconciliationFailed",
+    barTone: "warning",
   },
 ])(
   "renders $status reconciliation state with expected badge and omits ghost issue stack when empty",
   (entry) => {
-    const view = sampleView(
-      entry.status,
-      entry.status === "mismatched" ? "with-issue" : "no-issue",
-    );
-    const card = OrderReconciliationCard({ reconciliation: view });
-    expect(card).toMatchObject({
-      type: Card,
-      props: {
-        title: statusText("reconciliationTitle", "ko"),
-        children: {
-          type: Stack,
-          props: {
-            children: [
-              {
-                props: {
-                  children: [
-                    {
-                      type: Badge,
-                      props: {
-                        tone: entry.tone,
-                        children: statusText(entry.badgeKey, "ko"),
-                      },
-                    },
-                    expect.anything(),
-                    expect.anything(),
-                  ],
-                },
-              },
-              { props: { status: entry.status } },
-              entry.status === "mismatched"
-                ? { props: { issues: view.issues } }
-                : [],
-            ],
-          },
-        },
-      },
-    });
+    assertCard(entry);
   },
 );
 
@@ -170,4 +203,18 @@ test("mounts all reconciliation states into DOM cleanly", async ({
     );
   });
   expect(cases).toHaveLength(5);
+  assertCard({
+    status: "mismatched",
+    tone: "alert",
+    badgeKey: "reconciliationBadgeMismatched",
+    summaryKey: "reconciliationMismatched",
+    barTone: "error",
+  });
+  assertCard({
+    status: "failed",
+    tone: "alert",
+    badgeKey: "reconciliationBadgeFailed",
+    summaryKey: "reconciliationFailed",
+    barTone: "warning",
+  });
 });

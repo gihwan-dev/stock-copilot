@@ -61,49 +61,47 @@ const statusTone = (status: OrderStatus): "neutral" | "primary" | "alert" => {
   }
 };
 
-const Row = (props: { readonly row: OrderHistoryRow }): ReactElement => (
-  <TableRow>
+const orderRow = (row: OrderHistoryRow): ReactElement => (
+  <TableRow key={row.id}>
     <TableRowHeader>
-      <TimestampText value={props.row.orderedAt} variant="body-sm" />
+      <TimestampText value={row.orderedAt} variant="body-sm" />
     </TableRowHeader>
     <TableCell>
       <Inline gap="space-2" align="center" wrap="wrap">
-        <DataText value={props.row.name} variant="body-sm" />
-        <DataText value={props.row.symbol} variant="code" />
+        <DataText value={row.name} variant="body-sm" />
+        <DataText value={row.symbol} variant="code" />
       </Inline>
     </TableCell>
-    <TableCell>{ordersText(sideKeys[props.row.side], "ko")}</TableCell>
+    <TableCell>{ordersText(sideKeys[row.side], "ko")}</TableCell>
     <TableCell align="end">
-      <Quantity value={props.row.quantity} />
+      <Quantity value={row.quantity} />
     </TableCell>
     <TableCell align="end">
-      <Quantity value={props.row.filledQuantity} />
+      <Quantity value={row.filledQuantity} />
     </TableCell>
     <TableCell align="end">
-      {props.row.price === undefined ? (
+      {row.price === undefined ? (
         ordersText("noValue", "ko")
       ) : (
-        <Money value={props.row.price} />
+        <Money value={row.price} />
       )}
     </TableCell>
     <TableCell align="end">
-      {props.row.filledAmount === undefined ? (
+      {row.filledAmount === undefined ? (
         ordersText("noValue", "ko")
       ) : (
-        <Money value={props.row.filledAmount} />
+        <Money value={row.filledAmount} />
       )}
     </TableCell>
     <TableCell>
-      <Badge tone={statusTone(props.row.status)}>
-        {ordersText(statusKeys[props.row.status], "ko")}
+      <Badge tone={statusTone(row.status)}>
+        {ordersText(statusKeys[row.status], "ko")}
       </Badge>
     </TableCell>
   </TableRow>
 );
 
-const OrdersTable = (props: {
-  readonly rows: readonly OrderHistoryRow[];
-}): ReactElement => (
+const ordersGrid = (rows: readonly OrderHistoryRow[]): ReactElement => (
   <TableRoot caption={ordersText("tableCaption", "ko")}>
     <TableHead>
       <TableRow>
@@ -123,11 +121,7 @@ const OrdersTable = (props: {
         <TableHeader>{ordersText("statusColumn", "ko")}</TableHeader>
       </TableRow>
     </TableHead>
-    <TableBody>
-      {props.rows.map((row): ReactElement => (
-        <Row key={row.id} row={row} />
-      ))}
-    </TableBody>
+    <TableBody>{rows.map(orderRow)}</TableBody>
   </TableRoot>
 );
 
@@ -151,7 +145,7 @@ const ordersContent = (view: OrderHistoryView): ReactElement => (
         {ordersText("emptyBody", "ko")}
       </EmptyState>
     ) : (
-      <OrdersTable rows={view.rows} />
+      ordersGrid(view.rows)
     )}
     <Text variant="caption" tone="ink-muted">
       {ordersText("readOnlyNotice", "ko")}

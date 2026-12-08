@@ -1,4 +1,4 @@
-use application::{ProposalRepository, SystemFailure};
+use application::{ProposalRepository, RetryDelay, SystemFailure};
 use domain::{
     AccountId, AdjustmentBasis, BrokerOrderId, Candle, CandleObservation, CandlePeriod,
     CandleStatus, CandleTime, ClientOrderId, CommonShare, Currency, DisplayInstrumentName, Draft,
@@ -330,5 +330,62 @@ fn load_prepared_submissions_filters_by_account_and_restores_persisted_outcomes(
                 .await
                 .expect_err("마스터 유실은 InvalidData 오류여야 한다");
         assert_eq!(missing_master.failure(), SystemFailure::InvalidData);
+    });
+}
+
+#[test]
+fn load_prepared_submissions_preserves_database_read_error_classification() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    let window = TimeInterval::try_new(ts(100), ts(200)).expect("구간");
+    let account = AccountId::new(7);
+
+    let auth_fixture = Fixture::new();
+    let auth_shared = SharedDatabase::new();
+    let auth_repos = SqliteRepositories::new(auth_shared.clone());
+    runtime().block_on(async {
+        let database = Database::open(&DatabasePath::new(auth_fixture.path()), &key(), &clock())
+            .expect("열기");
+        database
+            .reader
+            .lock()
+            .await
+            .authorizer(Some(|context: AuthContext<'_>| match context.action {
+                AuthAction::Read {
+                    table_name: "signal_masters",
+                    ..
+                } => Authorization::Deny,
+                _ => Authorization::Allow,
+            }))
+            .expect("권한 훅 설치");
+        assert!(auth_shared.install(database).await.is_none());
+
+        let denied = crate::load_prepared_submissions(&auth_repos, &account, window)
+            .await
+            .expect_err("SQLITE_AUTH는 PermissionDenied로 보존되어야 한다");
+        assert_eq!(denied.failure(), SystemFailure::PermissionDenied);
+    });
+
+    let busy_fixture = Fixture::new();
+    let busy_shared = SharedDatabase::new();
+    let busy_repos = SqliteRepositories::new(busy_shared.clone());
+    runtime().block_on(async {
+        let database = Database::open(&DatabasePath::new(busy_fixture.path()), &key(), &clock())
+            .expect("열기");
+        database
+            .reader
+            .lock()
+            .await
+            .progress_handler(1, Some(|| true))
+            .expect("중단 훅 설치");
+        assert!(busy_shared.install(database).await.is_none());
+
+        let unavailable = crate::load_prepared_submissions(&busy_repos, &account, window)
+            .await
+            .expect_err("SQLITE_INTERRUPT는 Unavailable로 보존되어야 한다");
+        assert_eq!(
+            unavailable.failure(),
+            SystemFailure::Unavailable(RetryDelay::Unknown)
+        );
     });
 }

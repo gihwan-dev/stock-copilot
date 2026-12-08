@@ -10,12 +10,14 @@ import { act, type ReactElement } from "react";
 import { expect, test, vi } from "vitest";
 import { builtinEnvironments } from "vitest/runtime";
 import {
+  Badge,
   Card,
   EmptyState,
   Page,
   Skeleton,
   Stack,
   StatusBar,
+  Table,
   Text,
 } from "../../../shared/ds";
 import type {
@@ -33,22 +35,22 @@ import {
   parseTicker,
   parseTimestamp,
   text,
+  type UiText,
 } from "../../../shared/lib";
 import { mountApp } from "../../../shared/platform";
-import { ordersText } from "../messages";
+import { ordersText, type OrdersMessageKey } from "../messages";
 import { useOrders, type OrdersScreenState } from "../model/orders";
 import { OrdersScreen } from "./OrdersScreen";
 import { OrdersStateBody } from "./OrdersViewParts";
 
 type OnFinished = (cleanup: () => PromiseLike<void> | void) => void;
-
+const noop = (): void => undefined;
+const t = (key: OrdersMessageKey): UiText => ordersText(key, "ko");
+const body = (view: OrdersScreenState): ReactElement =>
+  OrdersStateBody({ view, retry: noop });
 const must = <T,>(
   parsed: { readonly kind: "ok"; readonly value: T } | { readonly kind: "err" },
-): T => {
-  if (parsed.kind !== "ok") return expect.unreachable();
-  return parsed.value;
-};
-
+): T => (parsed.kind === "ok" ? parsed.value : expect.unreachable());
 const makeRow = (
   id: "ord-1" | "ord-2" | "ord-3" | "ord-4" | "ord-5",
   status: OrderStatus,
@@ -66,7 +68,6 @@ const makeRow = (
   progress: "unfilled",
   filledAt: undefined,
 });
-
 const sampleView = (
   refresh: OrderHistoryView["refresh"],
   rows: readonly OrderHistoryRow[],
@@ -75,7 +76,6 @@ const sampleView = (
   refresh,
   rows,
 });
-
 const testClient = (onFinished: OnFinished): QueryClient => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, networkMode: "always" } },
@@ -85,7 +85,6 @@ const testClient = (onFinished: OnFinished): QueryClient => {
   });
   return client;
 };
-
 const setupHost = async (onFinished: OnFinished): Promise<void> => {
   const sandbox = {};
   const env = await builtinEnvironments.jsdom.setup(sandbox, {
@@ -123,7 +122,6 @@ const setupHost = async (onFinished: OnFinished): Promise<void> => {
     expect(timers.useRealTimers()).toBeDefined();
   });
 };
-
 const OrdersProbe = (props: {
   readonly load: ScreenSources["orders"];
   readonly onState: (state: OrdersScreenState) => void;
@@ -132,79 +130,82 @@ const OrdersProbe = (props: {
   props.onState(result.view);
   return <OrdersStateBody view={result.view} retry={result.retry} />;
 };
-
-const noop = (): void => undefined;
-
-const body = (view: OrdersScreenState): ReactElement =>
-  OrdersStateBody({ view, retry: noop });
+const badgeExpectations = [
+  ["0", "primary", "statusPending"],
+  ["1", "primary", "statusPartialFilled"],
+  ["2", "neutral", "statusCanceled"],
+  ["3", "neutral", "statusReplaced"],
+  ["4", "alert", "statusRejected"],
+] as const;
+const warn = t("partialRefreshNotice");
+const assertFullPartial = (data: OrderHistoryView): void => {
+  const tree = body({ status: "ready", data });
+  const r = tree.props;
+  expect(tree.type).toBe(Stack);
+  expect(r).toHaveProperty("children.1.type", StatusBar);
+  expect(r).toHaveProperty("children.1.props.tone", "warning");
+  expect(r).toHaveProperty("children.1.props.children", warn);
+  expect(r).not.toHaveProperty("children.1.props.action");
+  expect(r).toHaveProperty("children.2.type", Table.Root);
+  expect(r).toHaveProperty("children.2.props.caption", t("tableCaption"));
+  badgeExpectations.forEach(([idx, tone, key]) => {
+    const p = `children.2.props.children.1.props.children.${idx}.props.children.7.props.children`;
+    expect(r).toHaveProperty(`${p}.type`, Badge);
+    expect(r).toHaveProperty(`${p}.props.tone`, tone);
+    expect(r).toHaveProperty(`${p}.props.children`, t(key));
+  });
+  expect(r).toHaveProperty("children.3.type", Text);
+  expect(r).toHaveProperty("children.3.props.children", t("readOnlyNotice"));
+};
 
 test("OrdersScreen uses scroll layout and covers loading, empty, and error states", () => {
-  const load = (): ReturnType<ScreenSources["orders"]> =>
-    Promise.resolve(ok(sampleView("complete", [])));
-  expect(OrdersScreen({ load, onBack: noop })).toMatchObject({
-    type: Page,
-    props: {
-      title: ordersText("title", "ko"),
-      actions: { label: ordersText("backToHome", "ko"), onPress: noop },
-    },
+  const s = OrdersScreen({
+    load: () => Promise.resolve(ok(sampleView("complete", []))),
+    onBack: noop,
   });
-  expect(body({ status: "loading" })).toMatchObject({
-    type: Card,
-    props: {
-      title: ordersText("loadingTitle", "ko"),
-      children: { type: Skeleton },
-    },
+  expect(s.type).toBe(Page);
+  expect(s.props).toHaveProperty("title", t("title"));
+  expect(s.props).toHaveProperty("actions.label", t("backToHome"));
+  expect(s.props).toHaveProperty("actions.onPress", noop);
+  const l = body({ status: "loading" });
+  expect(l.type).toBe(Card);
+  expect(l.props).toHaveProperty("title", t("loadingTitle"));
+  expect(l.props).toHaveProperty("children.type", Skeleton);
+  const e = body({ status: "empty" });
+  expect(e.type).toBe(EmptyState);
+  expect(e.props).toHaveProperty("title", t("emptyTitle"));
+  expect(e.props).toHaveProperty("children", t("emptyBody"));
+  const f = body({
+    status: "error",
+    failure: { kind: "command", error: { kind: "retryable" } },
   });
-  expect(body({ status: "empty" })).toMatchObject({
-    type: EmptyState,
-    props: {
-      title: ordersText("emptyTitle", "ko"),
-      children: ordersText("emptyBody", "ko"),
-    },
-  });
-  expect(
-    body({
-      status: "error",
-      failure: { kind: "command", error: { kind: "retryable" } },
-    }),
-  ).toMatchObject({
-    type: EmptyState,
-    props: {
-      title: ordersText("errorTitle", "ko"),
-      children: ordersText("errorBody", "ko"),
-      action: { label: ordersText("retry", "ko"), onPress: noop },
-    },
-  });
+  expect(f.type).toBe(EmptyState);
+  expect(f.props).toHaveProperty("title", t("errorTitle"));
+  expect(f.props).toHaveProperty("children", t("errorBody"));
+  expect(f.props).toHaveProperty("action.label", t("retry"));
+  expect(f.props).toHaveProperty("action.onPress", noop);
 });
 
 test("OrdersStateBody omits ghost stack when complete and keeps warning on empty partial failure", () => {
-  const notice = {
-    type: Text,
-    props: { children: ordersText("readOnlyNotice", "ko") },
-  };
-  const complete = sampleView("complete", [makeRow("ord-1", "pending")]);
-  expect(body({ status: "ready", data: complete })).toMatchObject({
-    type: Stack,
-    props: { children: [expect.anything(), [], expect.anything(), notice] },
+  const c = body({
+    status: "ready",
+    data: sampleView("complete", [makeRow("ord-1", "pending")]),
   });
-  const partial = sampleView("partial-failure", []);
-  expect(body({ status: "ready", data: partial })).toMatchObject({
-    type: Stack,
-    props: {
-      children: [
-        expect.anything(),
-        {
-          type: StatusBar,
-          props: {
-            tone: "warning",
-            children: ordersText("partialRefreshNotice", "ko"),
-          },
-        },
-        { type: EmptyState, props: { title: ordersText("emptyTitle", "ko") } },
-        notice,
-      ],
-    },
-  });
+  const cp = c.props;
+  expect(c.type).toBe(Stack);
+  expect(cp).toHaveProperty("children.1", []);
+  expect(cp).toHaveProperty("children.2.type", Table.Root);
+  expect(cp).toHaveProperty("children.2.props.caption", t("tableCaption"));
+  expect(cp).toHaveProperty("children.3.props.children", t("readOnlyNotice"));
+  const p = body({ status: "ready", data: sampleView("partial-failure", []) });
+  const pp = p.props;
+  expect(p.type).toBe(Stack);
+  expect(pp).toHaveProperty("children.1.type", StatusBar);
+  expect(pp).toHaveProperty("children.1.props.tone", "warning");
+  expect(pp).toHaveProperty("children.1.props.children", warn);
+  expect(pp).toHaveProperty("children.2.type", EmptyState);
+  expect(pp).toHaveProperty("children.2.props.title", t("emptyTitle"));
+  expect(pp).not.toHaveProperty("children.2.props.action");
 });
 
 test("OrdersScreen mounts into DOM with empty partial-failure ready and all badge variants", async ({
@@ -212,25 +213,22 @@ test("OrdersScreen mounts into DOM with empty partial-failure ready and all badg
 }) => {
   await setupHost(onTestFinished);
   const seen = vi.fn<(state: OrdersScreenState) => void>();
-  const emptyPartial = sampleView("partial-failure", []);
-  const rows = [
+  const empty = sampleView("partial-failure", []);
+  const full = sampleView("partial-failure", [
     makeRow("ord-1", "pending"),
     makeRow("ord-2", "partial-filled"),
     makeRow("ord-3", "canceled"),
     makeRow("ord-4", "replaced"),
     makeRow("ord-5", "rejected"),
-  ];
-  const loadEmpty = vi
-    .fn<ScreenSources["orders"]>()
-    .mockResolvedValueOnce(ok(emptyPartial));
+  ]);
   const loadFull = vi
     .fn<ScreenSources["orders"]>()
-    .mockResolvedValueOnce(ok(sampleView("partial-failure", rows)));
+    .mockResolvedValueOnce(ok(full));
   act(() => {
     mountApp(
       <Stack gap="space-2">
         <QueryClientProvider client={testClient(onTestFinished)}>
-          <OrdersProbe load={loadEmpty} onState={seen} />
+          <OrdersProbe load={() => Promise.resolve(ok(empty))} onState={seen} />
         </QueryClientProvider>
         <QueryClientProvider client={testClient(onTestFinished)}>
           <OrdersScreen load={loadFull} onBack={noop} />
@@ -243,7 +241,8 @@ test("OrdersScreen mounts into DOM with empty partial-failure ready and all badg
   });
   expect(seen.mock.lastCall?.[0]).toStrictEqual({
     status: "ready",
-    data: emptyPartial,
+    data: empty,
   });
+  assertFullPartial(full);
   expect(loadFull).toHaveBeenCalledTimes(1);
 });

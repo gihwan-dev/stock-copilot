@@ -154,7 +154,7 @@ pub(super) fn encode_master(master: &MasterInstrument) -> String {
     out.finish()
 }
 
-pub(super) fn decode_master(payload: &str) -> rusqlite::Result<MasterInstrument> {
+pub(crate) fn decode_master(payload: &str) -> rusqlite::Result<MasterInstrument> {
     let mut input = Decoder::new(payload);
     if input.next()? != "master_v1" {
         return Err(invalid(()));

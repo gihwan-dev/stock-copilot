@@ -166,9 +166,9 @@ const reconciliationTone = (
   }
 };
 
-const ReconciliationIssuesTable = (props: {
-  readonly issues: readonly OrderReconciliationIssue[];
-}): ReactElement => (
+const reconciliationIssues = (
+  issues: readonly OrderReconciliationIssue[],
+): ReactElement => (
   <TableRoot
     dense="dense"
     caption={statusText("reconciliationIssuesCaption", "ko")}
@@ -180,7 +180,7 @@ const ReconciliationIssuesTable = (props: {
       </TableRow>
     </TableHead>
     <TableBody>
-      {props.issues.map((issue): ReactElement => (
+      {issues.map((issue): ReactElement => (
         <TableRow key={issue.id}>
           <TableRowHeader>
             <DataText value={issue.orderId} variant="code" />
@@ -194,14 +194,13 @@ const ReconciliationIssuesTable = (props: {
   </TableRoot>
 );
 
-const ReconciliationSummary = (props: {
-  readonly status: OrderReconciliationStatus;
-}): ReactElement => {
-  const copy = statusText(reconciliationSummaryKeys[props.status], "ko");
-  if (props.status === "mismatched")
+const reconciliationSummary = (
+  status: OrderReconciliationStatus,
+): ReactElement => {
+  const copy = statusText(reconciliationSummaryKeys[status], "ko");
+  if (status === "mismatched")
     return <StatusBar tone="error">{copy}</StatusBar>;
-  if (props.status === "failed")
-    return <StatusBar tone="warning">{copy}</StatusBar>;
+  if (status === "failed") return <StatusBar tone="warning">{copy}</StatusBar>;
   return <Text variant="body-sm">{copy}</Text>;
 };
 
@@ -228,12 +227,10 @@ export const OrderReconciliationCard = (props: {
             variant="body-sm"
           />
         </Inline>
-        <ReconciliationSummary status={props.reconciliation.status} />
-        {props.reconciliation.issues.length === 0 ? (
-          []
-        ) : (
-          <ReconciliationIssuesTable issues={props.reconciliation.issues} />
-        )}
+        {reconciliationSummary(props.reconciliation.status)}
+        {props.reconciliation.issues.length === 0
+          ? []
+          : reconciliationIssues(props.reconciliation.issues)}
       </Stack>
     )}
   </Card>
