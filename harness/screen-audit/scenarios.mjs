@@ -183,6 +183,37 @@ export const scenarios = {
       }),
     act: (helpers) => helpers.waitText("예시바이오"),
   },
+  "home-research-stress": {
+    path: "/",
+    setup: () =>
+      base({
+        sources: {
+          ...filled(),
+          instrumentDetail: (symbol) =>
+            fx.ok({
+              ...data.instrumentDetail(),
+              id: fx.id(symbol),
+              name: fx.free(
+                symbol === "207945"
+                  ? "삼성바이오로직스우선주"
+                  : symbol === "BRK.B"
+                    ? "Berkshire Hathaway Inc. Class B"
+                    : "한국전력기술주식회사",
+              ),
+              ticker: fx.ticker(symbol),
+              holding: undefined,
+            }),
+        },
+        commands: {
+          getDashboardResearch: data.researchStress,
+        },
+      }),
+    act: async (helpers) => {
+      await helpers.waitText("예시바이오");
+      await helpers.click("새 종목 후보");
+      await helpers.waitText("삼성바이오로직스우선주");
+    },
+  },
   "home-unrealized-missing-fx": {
     path: "/",
     setup: () =>
@@ -427,6 +458,17 @@ export const scenarios = {
     path: "/transactions",
     setup: () => base({ sources: filled() }),
   },
+  "transactions-stress": {
+    path: "/transactions",
+    setup: () =>
+      base({
+        sources: {
+          ...filled(),
+          transactions: () => fx.ok(data.transactionsStress()),
+        },
+      }),
+    act: (helpers) => helpers.waitText("토스에서 사라짐"),
+  },
   "transactions-empty": {
     path: "/transactions",
     setup: () =>
@@ -467,6 +509,24 @@ export const scenarios = {
   "status-ready": {
     path: "/settings/status",
     setup: () => base({ sources: filled() }),
+  },
+  "status-stress": {
+    path: "/settings/status",
+    setup: () =>
+      base({
+        sources: {
+          ...filled(),
+          status: () => fx.ok(data.statusStress()),
+        },
+        commands: {
+          getDataStatus: data.dataStatusStress,
+          getJobActivity: data.jobActivityStress,
+        },
+      }),
+    act: async (helpers) => {
+      await helpers.waitText("데이터 파싱 누락 기록");
+      await helpers.waitText("지금 업데이트");
+    },
   },
   "status-waiting": {
     path: "/settings/status",

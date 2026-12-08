@@ -8,6 +8,7 @@
     "apps/desktop/tests/dock-float-groups.test.mjs",
     "apps/desktop/tests/dock-float-insert.test.mjs",
     "apps/desktop/tests/screen-dashboard-fill.test.mjs",
+    "apps/desktop/tests/screen-stress-audit.test.mjs",
     "apps/desktop/tests/screen-window-fill.test.mjs"
   ],
   "weights": {
@@ -19,6 +20,7 @@
     "apps/desktop/tests/dock-float-groups.test.mjs": 5,
     "apps/desktop/tests/dock-float-insert.test.mjs": 54,
     "apps/desktop/tests/screen-dashboard-fill.test.mjs": 12,
+    "apps/desktop/tests/screen-stress-audit.test.mjs": 35,
     "apps/desktop/tests/screen-window-fill.test.mjs": 175
   }
 }

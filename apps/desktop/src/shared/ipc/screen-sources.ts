@@ -179,6 +179,7 @@ export type ParseDropRow = {
   readonly source: FreeText;
   readonly stage: FreeText;
   readonly reason: FreeText;
+  readonly detail?: FreeText | undefined;
   readonly droppedCount: ChartDecimal;
   readonly lastSeenAt: Timestamp;
 };
@@ -189,7 +190,7 @@ export type StatusView = {
   readonly aiLimit: AiLimitState;
   readonly sources: readonly SourceStatus[];
   readonly aiUsage: readonly AiUsageRow[];
-  readonly parseDrops: readonly ParseDropRow[];
+  readonly parseDrops?: readonly ParseDropRow[] | undefined;
   readonly webModel?: { readonly kind: "blocked" | "retrying" };
   readonly orderReconciliation?: OrderReconciliationView | undefined;
   readonly checkedAt?: Timestamp | undefined;

@@ -24,6 +24,7 @@ const makeDrop = (): ParseDropRow => {
   const source = parseFreeText(text("source.dart-fundamentals", "ko"));
   const stage = parseFreeText(statusText("parseDropStage", "ko"));
   const reason = parseFreeText(statusText("parseDropReason", "ko"));
+  const detail = parseFreeText(statusText("parseDropDetail", "ko"));
   const droppedCount = parseChartDecimal("4");
   const lastSeenAt = parseTimestamp("2026-12-09T09:15:00+09:00");
   if (
@@ -31,6 +32,7 @@ const makeDrop = (): ParseDropRow => {
     source.kind === "err" ||
     stage.kind === "err" ||
     reason.kind === "err" ||
+    detail.kind === "err" ||
     droppedCount.kind === "err" ||
     lastSeenAt.kind === "err"
   ) {
@@ -41,6 +43,7 @@ const makeDrop = (): ParseDropRow => {
     source: source.value,
     stage: stage.value,
     reason: reason.value,
+    detail: detail.value,
     droppedCount: droppedCount.value,
     lastSeenAt: lastSeenAt.value,
   };
@@ -50,10 +53,13 @@ type ExpectedCell = {
   readonly type: typeof Table.RowHeader | typeof Table.Cell;
   readonly props: {
     readonly align?: "end";
+    readonly wrap?: "wrap" | "nowrap";
     readonly children:
       | {
           readonly type: typeof DataText;
-          readonly props: { readonly value: ParseDropRow["source"] };
+          readonly props: {
+            readonly value: ParseDropRow["source"] | ParseDropRow["detail"];
+          };
         }
       | {
           readonly type: typeof ChartNumber;
@@ -80,26 +86,45 @@ const expectedDropRow = (
     children: [
       {
         type: Table.RowHeader,
-        props: { children: { type: DataText, props: { value: drop.source } } },
+        props: {
+          wrap: "wrap",
+          children: { type: DataText, props: { value: drop.source } },
+        },
       },
       {
         type: Table.Cell,
-        props: { children: { type: DataText, props: { value: drop.stage } } },
+        props: {
+          wrap: "wrap",
+          children: { type: DataText, props: { value: drop.stage } },
+        },
       },
       {
         type: Table.Cell,
-        props: { children: { type: DataText, props: { value: drop.reason } } },
+        props: {
+          wrap: "wrap",
+          children: { type: DataText, props: { value: drop.reason } },
+        },
+      },
+      {
+        type: Table.Cell,
+        props: {
+          wrap: "wrap",
+          children: { type: DataText, props: { value: drop.detail } },
+        },
       },
       {
         type: Table.Cell,
         props: {
           align: "end",
+          wrap: "nowrap",
           children: { type: ChartNumber, props: { value: drop.droppedCount } },
         },
       },
       {
         type: Table.Cell,
         props: {
+          align: "end",
+          wrap: "nowrap",
           children: {
             type: TimestampText,
             props: { value: drop.lastSeenAt, freshness: "record" },

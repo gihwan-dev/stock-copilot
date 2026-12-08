@@ -49,17 +49,19 @@ const kindKeys = {
 
 const Row = (props: { readonly row: TransactionRow }): ReactElement => (
   <TableRow context={{ label: props.row.name, scopeKind: "item" }}>
-    <TableRowHeader>
+    <TableRowHeader wrap="nowrap">
       <TimestampText
         value={props.row.settledAt}
         variant="body-sm"
         freshness="record"
       />
     </TableRowHeader>
-    <TableCell>
+    <TableCell wrap="wrap">
       <DataText value={props.row.name} variant="body-sm" />
     </TableCell>
-    <TableCell>{transactionsText(kindKeys[props.row.kind], "ko")}</TableCell>
+    <TableCell wrap="nowrap">
+      {transactionsText(kindKeys[props.row.kind], "ko")}
+    </TableCell>
     <TableCell align="end">
       {props.row.quantity === undefined ? (
         transactionsText("noQuantity", "ko")
@@ -70,7 +72,7 @@ const Row = (props: { readonly row: TransactionRow }): ReactElement => (
     <TableCell align="end">
       <Money value={props.row.amount} />
     </TableCell>
-    <TableCell>
+    <TableCell wrap="nowrap">
       {props.row.presence === "vanished" ? (
         <Badge tone="alert">{transactionsText("vanished", "ko")}</Badge>
       ) : (

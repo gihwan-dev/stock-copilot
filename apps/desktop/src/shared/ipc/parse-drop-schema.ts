@@ -57,11 +57,15 @@ export const parseDropRowSchema = z
       context.addIssue({ code: "custom", message: "parseDropRow" });
       return z.NEVER;
     }
+    const trimmedDetail = raw.detail.trim();
+    const detail =
+      trimmedDetail.length === 0 ? undefined : parseFreeText(trimmedDetail);
     return {
       id: id.value,
       source: asFreeText(resolveParseDropSource(raw.source)),
       stage: asFreeText(statusIpcText(parseDropStageKeys[raw.stage], "ko")),
       reason: asFreeText(statusIpcText(parseDropReasonKeys[raw.reason], "ko")),
+      ...(detail?.kind === "ok" ? { detail: detail.value } : {}),
       droppedCount: count.value,
       lastSeenAt: raw.last_seen_at,
     };

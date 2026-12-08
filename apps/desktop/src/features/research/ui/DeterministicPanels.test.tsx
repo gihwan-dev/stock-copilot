@@ -78,11 +78,11 @@ const emptyCell = {
 const deferredReviewCell = {
   type: Table.Cell,
   props: {
-    wrap: "nowrap",
+    wrap: "wrap",
     children: {
       type: Inline,
       props: {
-        wrap: "nowrap",
+        wrap: "wrap",
         children: [
           {
             type: Badge,
@@ -110,11 +110,11 @@ const deferredRow = makeRow({
 const deferredHeaderCell = {
   type: Table.RowHeader,
   props: {
-    wrap: "nowrap",
+    wrap: "wrap",
     children: {
       type: Inline,
       props: {
-        wrap: "nowrap",
+        wrap: "wrap",
         children: [
           {
             type: Badge,
@@ -142,7 +142,7 @@ const deferredHeaderCell = {
   },
 };
 
-test("ComparisonTable places dashes in numeric columns and keeps missing status single-line in review column", () => {
+test("ComparisonTable places dashes in numeric columns and wraps missing status in review column", () => {
   const open = vi.fn<(symbol: EntityId) => void>();
   expect(ComparisonTable({ rows: [deferredRow], open })).toMatchObject({
     type: Table.Root,
@@ -177,7 +177,7 @@ test("ComparisonTable places dashes in numeric columns and keeps missing status 
   });
 });
 
-test("ComparisonTable renders scored rows with right-aligned numeric scores and nowrap review cell", () => {
+test("ComparisonTable renders scored rows with right-aligned numeric scores and wrapped instrument/review cells", () => {
   const open = vi.fn<(symbol: EntityId) => void>();
   const scores = sampleScores();
   const scoredRow = makeRow({
@@ -202,7 +202,7 @@ test("ComparisonTable renders scored rows with right-aligned numeric scores and 
                 type: Table.Row,
                 props: {
                   children: [
-                    { type: Table.RowHeader, props: { wrap: "nowrap" } },
+                    { type: Table.RowHeader, props: { wrap: "wrap" } },
                     {
                       type: Table.Cell,
                       props: {
@@ -217,7 +217,7 @@ test("ComparisonTable renders scored rows with right-aligned numeric scores and 
                     { type: Table.Cell, props: { align: "end" } },
                     { type: Table.Cell, props: { align: "end" } },
                     { type: Table.Cell, props: { align: "end" } },
-                    { type: Table.Cell, props: { wrap: "nowrap" } },
+                    { type: Table.Cell, props: { wrap: "wrap" } },
                   ],
                 },
               },

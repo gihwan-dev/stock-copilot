@@ -4,6 +4,7 @@ import {
   ChartNumber,
   DataText,
   Table,
+  Text,
   TimestampText,
 } from "../../../shared/ds";
 import type { ParseDropRow } from "../../../shared/ipc";
@@ -30,28 +31,40 @@ export const ParseDropsCard = (props: {
             <TableHeader>{statusText("parseDropSource", "ko")}</TableHeader>
             <TableHeader>{statusText("parseDropStage", "ko")}</TableHeader>
             <TableHeader>{statusText("parseDropReason", "ko")}</TableHeader>
+            <TableHeader>{statusText("parseDropDetail", "ko")}</TableHeader>
             <TableHeader align="end">
               {statusText("parseDropCount", "ko")}
             </TableHeader>
-            <TableHeader>{statusText("parseDropLastSeen", "ko")}</TableHeader>
+            <TableHeader align="end">
+              {statusText("parseDropLastSeen", "ko")}
+            </TableHeader>
           </TableRow>
         </TableHead>
         <TableBody>
           {props.parseDrops.map((row): ReactElement => (
             <TableRow key={row.id}>
-              <TableRowHeader>
+              <TableRowHeader wrap="wrap">
                 <DataText value={row.source} variant="body-sm" />
               </TableRowHeader>
-              <TableCell>
+              <TableCell wrap="wrap">
                 <DataText value={row.stage} variant="body-sm" />
               </TableCell>
-              <TableCell>
+              <TableCell wrap="wrap">
                 <DataText value={row.reason} variant="body-sm" />
               </TableCell>
-              <TableCell align="end">
+              <TableCell wrap="wrap">
+                {row.detail === undefined ? (
+                  <Text as="span" variant="body-sm" tone="ink-muted">
+                    {statusText("parseDropDetailEmpty", "ko")}
+                  </Text>
+                ) : (
+                  <DataText value={row.detail} variant="caption" />
+                )}
+              </TableCell>
+              <TableCell align="end" wrap="nowrap">
                 <ChartNumber value={row.droppedCount} />
               </TableCell>
-              <TableCell>
+              <TableCell align="end" wrap="nowrap">
                 <TimestampText
                   value={row.lastSeenAt}
                   variant="body-sm"

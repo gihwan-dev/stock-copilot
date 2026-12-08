@@ -47,17 +47,17 @@ export const RecordsCard = (props: {
         <TableBody>
           {props.records.map((record): ReactElement => (
             <TableRow key={record.id}>
-              <TableRowHeader>
+              <TableRowHeader wrap="nowrap">
                 <TimestampText
                   value={record.at}
                   variant="body-sm"
                   freshness="record"
                 />
               </TableRowHeader>
-              <TableCell>
+              <TableCell wrap="wrap">
                 <DataText value={record.check} variant="body-sm" />
               </TableCell>
-              <TableCell>
+              <TableCell wrap="wrap">
                 <DataText value={record.detail} variant="body-sm" />
               </TableCell>
             </TableRow>
@@ -151,10 +151,10 @@ const reconciliationIssues = (
     <TableBody>
       {issues.map((issue): ReactElement => (
         <TableRow key={issue.id}>
-          <TableRowHeader>
+          <TableRowHeader wrap="wrap">
             <DataText value={issue.orderId} variant="code" />
           </TableRowHeader>
-          <TableCell>
+          <TableCell wrap="wrap">
             <DataText value={issue.detail} variant="body-sm" />
           </TableCell>
         </TableRow>

@@ -54,12 +54,14 @@ test("settleStatus maps populated parse drop rows to localized labels", () => {
   });
   expect(populated.kind).toBe("ok");
   if (populated.kind !== "ok") return;
+  expect.assert(populated.value.parseDrops !== undefined);
   expect(
     populated.value.parseDrops.map((row) => [
       row.id,
       row.source,
       row.stage,
       row.reason,
+      row.detail,
       row.droppedCount,
       row.lastSeenAt,
     ]),
@@ -69,6 +71,7 @@ test("settleStatus maps populated parse drop rows to localized labels", () => {
       text("source.dart-fundamentals", "ko"),
       statusIpcText("parseDropStage.dart-fundamentals", "ko"),
       statusIpcText("parseDropReason.unmapped-account-label", "ko"),
+      "dart-missing-core-accounts",
       "3",
       "2026-12-09T09:15:00+09:00",
     ],
@@ -77,6 +80,7 @@ test("settleStatus maps populated parse drop rows to localized labels", () => {
       statusIpcText("parseDropSource.toss-broker", "ko"),
       statusIpcText("parseDropStage.market-candles", "ko"),
       statusIpcText("parseDropReason.invalid-row-timestamp", "ko"),
+      "history-skipped future=2",
       "2",
       "2026-12-09T09:10:00+09:00",
     ],
@@ -85,6 +89,7 @@ test("settleStatus maps populated parse drop rows to localized labels", () => {
       statusIpcText("parseDropSource.ai-analysis", "ko"),
       statusIpcText("parseDropStage.ai-output-verification", "ko"),
       statusIpcText("parseDropReason.claim-verification-rejected", "ko"),
+      "dashboard-research-audit-withheld",
       "1",
       "2026-12-09T09:05:00+09:00",
     ],

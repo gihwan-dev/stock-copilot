@@ -94,7 +94,7 @@ const relativeStrengthNote = (
   scores: QuantScoresView,
 ): ReactElement =>
   role === "held" || scores.vsWeakestHolding === null ? (
-    <Inline gap="space-1" align="center" wrap="nowrap">
+    <Inline gap="space-1" align="center" wrap="wrap">
       <Text as="span" variant="caption" tone="ink-muted">
         {researchText.percentilePrefix}
       </Text>
@@ -104,7 +104,7 @@ const relativeStrengthNote = (
       </Text>
     </Inline>
   ) : (
-    <Inline gap="space-1" align="center" wrap="nowrap">
+    <Inline gap="space-1" align="center" wrap="wrap">
       <Text as="span" variant="caption" tone="ink-muted">
         {researchText.vsWeakestPrefix}
       </Text>
@@ -120,8 +120,8 @@ export const ScoredReviewCell = (props: {
   readonly scores: QuantScoresView;
 }): ReactElement => (
   <Stack gap="space-1">
-    <Inline gap="space-2" align="center" wrap="nowrap">
-      <Inline gap="space-1" align="center" wrap="nowrap">
+    <Inline gap="space-2" align="center" wrap="wrap">
+      <Inline gap="space-1" align="center" wrap="wrap">
         <GradeBadge grade={props.scores.grade} />
         <Text as="span" variant="caption" tone="ink-muted">
           {tierLabel(props.scores.tier)}
@@ -134,17 +134,17 @@ export const ScoredReviewCell = (props: {
       )}
       {relativeStrengthNote(props.role, props.scores)}
     </Inline>
-    <Inline gap="space-2" align="center" wrap="nowrap">
+    <Inline gap="space-2" align="center" wrap="wrap">
       {props.scores.caution === null ? (
         []
       ) : (
-        <Inline gap="space-1" align="center" wrap="nowrap">
+        <Inline gap="space-1" align="center" wrap="wrap">
           <Text as="span" variant="body-sm">
             {cautionLabels[props.scores.caution]}
           </Text>
         </Inline>
       )}
-      <Inline gap="space-1" align="center" wrap="nowrap">
+      <Inline gap="space-1" align="center" wrap="wrap">
         <Text as="span" variant="caption" tone="ink-muted">
           {researchText.fiscalYearPrefix}
         </Text>

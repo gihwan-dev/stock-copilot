@@ -46,8 +46,8 @@ const rowHeader = (
   row: QuantComparisonRowView,
   open: (symbol: EntityId) => void,
 ): ReactElement => (
-  <TableRowHeader key="instrument" wrap="nowrap">
-    <Inline gap="space-2" align="center" wrap="nowrap">
+  <TableRowHeader key="instrument" wrap="wrap">
+    <Inline gap="space-2" align="center" wrap="wrap">
       <Badge tone={row.role === "held" ? "neutral" : "primary"}>
         {row.role === "held"
           ? researchText.roleHeld
@@ -84,7 +84,7 @@ const scoredCells = (
   <TableCell key="momentum" align="end">
     <DataText value={scores.momentumScore} />
   </TableCell>,
-  <TableCell key="review" wrap="nowrap">
+  <TableCell key="review" wrap="wrap">
     <ScoredReviewCell role={role} scores={scores} />
   </TableCell>,
 ];
@@ -105,8 +105,8 @@ const missingCells = (data: ComparisonDataView): readonly ReactElement[] => [
   emptyScoreCell("value"),
   emptyScoreCell("growth"),
   emptyScoreCell("momentum"),
-  <TableCell key="review" wrap="nowrap">
-    <Inline gap="space-2" align="center" wrap="nowrap">
+  <TableCell key="review" wrap="wrap">
+    <Inline gap="space-2" align="center" wrap="wrap">
       <Badge tone="neutral">{researchText.noData}</Badge>
       <Text as="span" variant="body-sm" tone="ink-muted">
         {missingDataLabels[data]}

@@ -47,17 +47,19 @@ const JobRow = (props: {
   readonly onCancel: () => void;
 }): ReactElement => (
   <TableRow>
-    <TableRowHeader>{statusText(`job.${props.row.job}`, "ko")}</TableRowHeader>
-    <TableCell>
+    <TableRowHeader wrap="wrap">
+      {statusText(`job.${props.row.job}`, "ko")}
+    </TableRowHeader>
+    <TableCell wrap="nowrap">
       <When at={props.row.lastSuccess} missing="dataNever" />
     </TableCell>
-    <TableCell>
+    <TableCell wrap="nowrap">
       <When at={props.row.nextRun} missing="dataNoSchedule" />
     </TableCell>
-    <TableCell>
+    <TableCell wrap="wrap">
       <RunState row={props.row} state={props.state} />
     </TableCell>
-    <TableCell>
+    <TableCell align="end" wrap="nowrap">
       <RunAction
         state={props.state}
         onRun={props.onRun}
@@ -81,7 +83,9 @@ const JobTable = (props: {
           <TableHeader>{statusText("dataLastSuccess", "ko")}</TableHeader>
           <TableHeader>{statusText("dataNextRun", "ko")}</TableHeader>
           <TableHeader>{statusText("dataLastRun", "ko")}</TableHeader>
-          <TableHeader>{statusText("dataRunColumn", "ko")}</TableHeader>
+          <TableHeader align="end">
+            {statusText("dataRunColumn", "ko")}
+          </TableHeader>
         </TableRow>
       </TableHead>
       <TableBody>

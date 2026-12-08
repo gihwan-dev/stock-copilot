@@ -127,7 +127,7 @@ const StatusReady = (props: {
       checkedAt={props.view.checkedAt}
       refetchPhase={props.refetchPhase}
     />
-    <ParseDropsCard parseDrops={props.view.parseDrops} />
+    <ParseDropsCard parseDrops={props.view.parseDrops ?? []} />
     <RecordsCard records={props.view.records} />
   </Stack>
 );

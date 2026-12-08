@@ -109,6 +109,8 @@ const catalog = {
   parseDropSource: { ko: "출처" as UiText },
   parseDropStage: { ko: "단계" as UiText },
   parseDropReason: { ko: "사유" as UiText },
+  parseDropDetail: { ko: "설명" as UiText },
+  parseDropDetailEmpty: { ko: "—" as UiText },
   parseDropCount: { ko: "누락 건수" as UiText },
   parseDropLastSeen: { ko: "최근 시각" as UiText },
   loadingTitle: { ko: "상태를 불러오는 중이에요" as UiText },
