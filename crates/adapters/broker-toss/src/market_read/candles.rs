@@ -156,11 +156,39 @@ impl HistorySkips {
         })
     }
 
-    fn record(&self) {
+    fn record(&self, kept: usize) {
+        let dropped = self
+            .unreadable
+            .saturating_add(self.future)
+            .saturating_add(self.candle);
         if let Some(detail) = self.summary() {
             crate::diagnostics::validation_failed(ENDPOINT, &detail);
+            let reason = if self.future > 0 && self.unreadable == 0 && self.candle == 0 {
+                application::ParseDropReason::InvalidRowTimestamp
+            } else {
+                application::ParseDropReason::PartialBatchDropped
+            };
+            let dropped_count = saturating_u32(dropped);
+            let kept_count = saturating_u32(kept);
+            crate::diagnostics::record_diagnostic(&application::DiagnosticEvent::ParseDrop(
+                application::ParseDropDiagnosis {
+                    source: domain::DataSource::KindCorpList,
+                    stage: application::ParseDropStage::MarketCandles,
+                    reason,
+                    dropped: application::CollectedCount::new(dropped_count),
+                    kept: application::CollectedCount::new(kept_count),
+                    detail: application::DiagnosticText::new(&detail),
+                },
+            ));
         }
     }
+}
+
+fn saturating_u32(value: usize) -> u32 {
+    let Ok(converted) = u32::try_from(value) else {
+        return u32::MAX;
+    };
+    converted
 }
 
 fn local_midnight(at: Timestamp) -> Option<(Timestamp, Option<String>)> {
@@ -287,19 +315,19 @@ pub(crate) async fn history<S: SecretStore, T: Clock, R: TokenRenewal>(
         }
         let reached = oldest.is_none_or(|at| at <= window.start());
         let Some(next) = decoded.next_before.filter(|_more| !reached) else {
-            skips.record();
+            skips.record(result.len());
             return Ok(result.into_values().collect());
         };
         let next_time = timestamp(&next, ENDPOINT)?;
         if next_time >= boundary {
             crate::diagnostics::validation_failed(ENDPOINT, "history-cursor-not-older");
-            skips.record();
+            skips.record(result.len());
             return Ok(result.into_values().collect());
         }
         before = next;
         boundary = next_time;
     }
-    skips.record();
+    skips.record(result.len());
     Ok(result.into_values().collect())
 }
 

@@ -3,13 +3,15 @@ use std::fmt;
 use std::sync::Arc;
 
 use application::{
-    CredentialSource, DataAvailability, FinancialFact, FinancialLine, FinancialSource,
-    FinancialStatement, FinancialUnit, Fundamentals, InformationError, MetricValue,
-    ResponseMismatch, SecretValue,
+    CollectedCount, CredentialSource, DataAvailability, DiagnosticEvent, DiagnosticText,
+    DiagnosticsSink, FinancialFact, FinancialLine, FinancialSource, FinancialStatement,
+    FinancialUnit, Fundamentals, InformationError, MetricValue, ParseDropDiagnosis,
+    ParseDropReason, ParseDropStage, ResponseMismatch, SecretValue,
 };
 use domain::{
-    Amount, AmountInput, CalendarDate, CalendarYear, Currency, DayNumber, FinancialsExtraction,
-    MonthNumber, Symbol, UntrustedText, extract_annual_financials_or_zero_cash,
+    Amount, AmountInput, CalendarDate, CalendarYear, Currency, DataSource, DayNumber,
+    FinancialsExtraction, MonthNumber, Symbol, UntrustedText,
+    extract_annual_financials_or_zero_cash,
 };
 use serde::Deserialize;
 use tokio::sync::Mutex;
@@ -220,25 +222,80 @@ fn format_line_label(
     UntrustedText::try_new(&text).map_err(|_error| schema_error())
 }
 
-fn build_dart_statements(
+fn saturating_u32(value: usize) -> u32 {
+    let Ok(converted) = u32::try_from(value) else {
+        return u32::MAX;
+    };
+    converted
+}
+
+fn emit_dart_drop(
+    sink: Option<&dyn DiagnosticsSink>,
+    reason: ParseDropReason,
+    dropped: u32,
+    kept: u32,
+    detail: &str,
+) {
+    if dropped == 0_u32 {
+        return;
+    }
+    if let Some(target) = sink {
+        target.record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
+            source: DataSource::DartFundamentals,
+            stage: ParseDropStage::DartFundamentals,
+            reason,
+            dropped: CollectedCount::new(dropped),
+            kept: CollectedCount::new(kept),
+            detail: DiagnosticText::new(detail),
+        }));
+    }
+}
+
+#[derive(Default)]
+struct DartBuildStats {
+    unsupported_currency: u32,
+    kept_lines: u32,
+}
+
+fn build_dart_statements_with_stats(
     symbol: &Symbol,
     period_end: CalendarDate,
     rows: &[WireDartFinancialRow],
     column: DartAmountColumn,
-) -> Result<Vec<FinancialStatement>, InformationError> {
+    sink: Option<&dyn DiagnosticsSink>,
+) -> Result<(Vec<FinancialStatement>, DartBuildStats), InformationError> {
     let sign_style = income_sign_style(rows);
     let mut section_order: Vec<String> = Vec::new();
     let mut grouped: BTreeMap<String, Vec<FinancialLine>> = BTreeMap::new();
+    let mut stats = DartBuildStats::default();
     for row in rows {
-        let Some(amount) = parse_dart_amount(column.raw(row))? else {
-            continue;
+        let parsed_amount = match parse_dart_amount(column.raw(row)) {
+            Ok(Some(amount)) => amount,
+            Ok(None) => continue,
+            Err(error) => {
+                emit_dart_drop(
+                    sink,
+                    ParseDropReason::UnparseableAmount,
+                    1_u32,
+                    stats.kept_lines,
+                    "dart-amount-parse-failed",
+                );
+                return Err(error);
+            }
         };
         let Some(currency) = parse_dart_currency(&row.currency) else {
+            stats.unsupported_currency = stats.unsupported_currency.saturating_add(1_u32);
             continue;
         };
-        let label = format_line_label(&row.sj_div, &row.account_nm, amount, column, sign_style)?;
+        let label = format_line_label(
+            &row.sj_div,
+            &row.account_nm,
+            parsed_amount,
+            column,
+            sign_style,
+        )?;
         let fact = FinancialFact::new(
-            MetricValue::new(amount),
+            MetricValue::new(parsed_amount),
             FinancialUnit::Currency(currency),
             period_end,
             FinancialSource::Dart,
@@ -251,6 +308,7 @@ fn build_dart_statements(
             .entry(section_key)
             .or_default()
             .push(FinancialLine::new(label, fact));
+        stats.kept_lines = stats.kept_lines.saturating_add(1_u32);
     }
     let mut statements = Vec::with_capacity(section_order.len());
     for section in section_order {
@@ -260,7 +318,17 @@ fn build_dart_statements(
             statements.push(FinancialStatement::new(symbol.clone(), period_end, lines));
         }
     }
-    Ok(statements)
+    Ok((statements, stats))
+}
+
+fn build_dart_statements(
+    symbol: &Symbol,
+    period_end: CalendarDate,
+    rows: &[WireDartFinancialRow],
+    column: DartAmountColumn,
+) -> Result<Vec<FinancialStatement>, InformationError> {
+    build_dart_statements_with_stats(symbol, period_end, rows, column, None)
+        .map(|(statements, _stats)| statements)
 }
 
 struct PriorAnnualStatements {
@@ -306,11 +374,68 @@ fn parse_prior_annual_statements(
     }
 }
 
-fn parse_dart_financial_response(
+fn has_complete_core_accounts(statements: &[FinancialStatement]) -> bool {
+    for currency in [Currency::Krw, Currency::Usd] {
+        let lines: Vec<(UntrustedText, Amount)> = statements
+            .iter()
+            .flat_map(FinancialStatement::lines)
+            .filter(|line| line.fact().unit() == FinancialUnit::Currency(currency))
+            .map(|line| (line.label().clone(), *line.fact().value().amount()))
+            .collect();
+        if !lines.is_empty() {
+            match extract_annual_financials_or_zero_cash(&lines) {
+                FinancialsExtraction::Complete(_) => return true,
+                FinancialsExtraction::MissingCoreAccount => {}
+            }
+        }
+    }
+    false
+}
+
+fn record_dart_statement_drops(
+    list_len: usize,
+    statements: &[FinancialStatement],
+    stats: &DartBuildStats,
+    sink: Option<&dyn DiagnosticsSink>,
+) {
+    if stats.unsupported_currency > 0_u32 {
+        emit_dart_drop(
+            sink,
+            ParseDropReason::CurrencyOrPeriodMismatch,
+            stats.unsupported_currency,
+            stats.kept_lines,
+            "dart-unsupported-currency-rows",
+        );
+    }
+    if statements.is_empty() {
+        if stats.unsupported_currency == 0_u32 {
+            emit_dart_drop(
+                sink,
+                ParseDropReason::MissingRequiredField,
+                saturating_u32(list_len),
+                0_u32,
+                "dart-nonempty-list-yielded-no-lines",
+            );
+        }
+        return;
+    }
+    if !has_complete_core_accounts(statements) {
+        emit_dart_drop(
+            sink,
+            ParseDropReason::UnmappedAccountLabel,
+            1_u32,
+            stats.kept_lines,
+            "dart-missing-core-accounts",
+        );
+    }
+}
+
+fn parse_dart_financial_response_with_diagnostics(
     symbol: &Symbol,
     period_end: CalendarDate,
     report_code: Option<DartReportCode>,
     body: &[u8],
+    sink: Option<&dyn DiagnosticsSink>,
 ) -> Result<ParsedFinancialResponse, InformationError> {
     let parsed: WireDartFinancialResponse =
         serde_json::from_slice(body).map_err(|_error| schema_error())?;
@@ -335,8 +460,14 @@ fn parse_dart_financial_response(
             prior: None,
         });
     }
-    let statements =
-        build_dart_statements(symbol, period_end, &parsed.list, DartAmountColumn::Current)?;
+    let (statements, stats) = build_dart_statements_with_stats(
+        symbol,
+        period_end,
+        &parsed.list,
+        DartAmountColumn::Current,
+        sink,
+    )?;
+    record_dart_statement_drops(parsed.list.len(), &statements, &stats, sink);
     if statements.is_empty() {
         return Ok(ParsedFinancialResponse {
             current: DataAvailability::NoData,
@@ -349,6 +480,15 @@ fn parse_dart_financial_response(
         current: DataAvailability::Available(statements),
         prior,
     })
+}
+
+fn parse_dart_financial_response(
+    symbol: &Symbol,
+    period_end: CalendarDate,
+    report_code: Option<DartReportCode>,
+    body: &[u8],
+) -> Result<ParsedFinancialResponse, InformationError> {
+    parse_dart_financial_response_with_diagnostics(symbol, period_end, report_code, body, None)
 }
 
 pub fn parse_dart_financial_statements(
@@ -394,9 +534,44 @@ fn positive_count(value: &Amount) -> bool {
     raw.is_sign_positive() && !raw.is_zero()
 }
 
-pub fn parse_dart_share_count(
+fn parse_share_amount_or_drop(
+    raw: &str,
+    detail: &str,
+    sink: Option<&dyn DiagnosticsSink>,
+) -> Result<Option<Amount>, InformationError> {
+    match parse_dart_amount(raw) {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            emit_dart_drop(
+                sink,
+                ParseDropReason::UnparseableAmount,
+                1_u32,
+                0_u32,
+                detail,
+            );
+            Err(error)
+        }
+    }
+}
+
+fn find_common_share_row(rows: &[WireDartShareRow]) -> Option<&WireDartShareRow> {
+    rows.iter()
+        .find(|row| {
+            let label = collapse_whitespace(&row.se);
+            ["보통주", "보통주식"].contains(&label.as_str())
+        })
+        .or_else(|| {
+            rows.iter().find(|row| {
+                let label = collapse_whitespace(&row.se);
+                ["합계", "계"].contains(&label.as_str())
+            })
+        })
+}
+
+fn parse_dart_share_count_with_diagnostics(
     period_end: CalendarDate,
     body: &[u8],
+    sink: Option<&dyn DiagnosticsSink>,
 ) -> Result<DataAvailability<FinancialFact>, InformationError> {
     let parsed: WireDartShareResponse =
         serde_json::from_slice(body).map_err(|_error| schema_error())?;
@@ -405,28 +580,40 @@ pub fn parse_dart_share_count(
         DataAvailability::NoData => return Ok(DataAvailability::NoData),
         DataAvailability::NotConfigured => return Ok(DataAvailability::NotConfigured),
     }
-    let matched = parsed
-        .list
-        .iter()
-        .find(|row| {
-            let label = collapse_whitespace(&row.se);
-            ["보통주", "보통주식"].contains(&label.as_str())
-        })
-        .or_else(|| {
-            parsed.list.iter().find(|row| {
-                let label = collapse_whitespace(&row.se);
-                ["합계", "계"].contains(&label.as_str())
-            })
-        });
-    let Some(common) = matched else {
+    if parsed.list.is_empty() {
+        return Ok(DataAvailability::NoData);
+    }
+    let Some(common) = find_common_share_row(&parsed.list) else {
+        emit_dart_drop(
+            sink,
+            ParseDropReason::UnmappedAccountLabel,
+            saturating_u32(parsed.list.len()),
+            0_u32,
+            "dart-share-count-row-unmapped",
+        );
         return Ok(DataAvailability::NoData);
     };
-    let floating = parse_dart_amount(&common.distb_stock_co)?;
-    let issued = parse_dart_amount(&common.istc_totqy)?;
+    let floating = parse_share_amount_or_drop(
+        &common.distb_stock_co,
+        "dart-share-count-floating-unparseable",
+        sink,
+    )?;
+    let issued = parse_share_amount_or_drop(
+        &common.istc_totqy,
+        "dart-share-count-issued-unparseable",
+        sink,
+    )?;
     let Some(count) = floating
         .filter(positive_count)
         .or_else(|| issued.filter(positive_count))
     else {
+        emit_dart_drop(
+            sink,
+            ParseDropReason::UnparseableAmount,
+            1_u32,
+            0_u32,
+            "dart-share-count-non-positive",
+        );
         return Ok(DataAvailability::NoData);
     };
     Ok(DataAvailability::Available(FinancialFact::new(
@@ -435,6 +622,13 @@ pub fn parse_dart_share_count(
         period_end,
         FinancialSource::Dart,
     )))
+}
+
+pub fn parse_dart_share_count(
+    period_end: CalendarDate,
+    body: &[u8],
+) -> Result<DataAvailability<FinancialFact>, InformationError> {
+    parse_dart_share_count_with_diagnostics(period_end, body, None)
 }
 
 const MAX_PRIOR_CACHE_ENTRIES: usize = 512;
@@ -504,6 +698,7 @@ pub struct DartFundamentalsClient {
     api_key: Option<Arc<SecretValue>>,
     corp_map: Arc<DartCorpCodeMap>,
     prior_cache: Arc<DartPriorStatementsCache>,
+    diagnostics: Option<Arc<dyn DiagnosticsSink>>,
 }
 
 impl fmt::Debug for DartFundamentalsClient {
@@ -527,6 +722,7 @@ impl DartFundamentalsClient {
             api_key,
             corp_map,
             prior_cache: Arc::new(DartPriorStatementsCache::default()),
+            diagnostics: None,
         }
     }
 
@@ -534,6 +730,18 @@ impl DartFundamentalsClient {
     pub fn with_prior_cache(mut self, prior_cache: Arc<DartPriorStatementsCache>) -> Self {
         self.prior_cache = prior_cache;
         self
+    }
+
+    #[must_use]
+    pub fn with_diagnostics(mut self, sink: Arc<dyn DiagnosticsSink>) -> Self {
+        self.diagnostics = Some(sink);
+        self
+    }
+
+    fn diagnostics_sink(&self) -> Option<&dyn DiagnosticsSink> {
+        self.diagnostics
+            .as_deref()
+            .or_else(|| self.client.diagnostics_sink().map(Arc::as_ref))
     }
 
     async fn recall_prior(&self, key: &PriorStatementKey) -> Option<Vec<FinancialStatement>> {
@@ -582,8 +790,13 @@ impl DartFundamentalsClient {
                 ));
             }
         };
-        let parsed =
-            parse_dart_financial_response(symbol, period_end, Some(report_code), payload.body())?;
+        let parsed = parse_dart_financial_response_with_diagnostics(
+            symbol,
+            period_end,
+            Some(report_code),
+            payload.body(),
+            self.diagnostics_sink(),
+        )?;
         if let Some(prior) = parsed.prior {
             let prior_key = (symbol.clone(), prior.period_end, report_code, scope);
             self.remember_prior(prior_key, prior.statements).await;
@@ -614,7 +827,11 @@ impl DartFundamentalsClient {
                 http_error_to_information(HttpDataSource::DartFundamentals, error)
             })?;
         match outcome {
-            SourceFetchOutcome::Modified(data) => parse_dart_share_count(period_end, data.body()),
+            SourceFetchOutcome::Modified(data) => parse_dart_share_count_with_diagnostics(
+                period_end,
+                data.body(),
+                self.diagnostics_sink(),
+            ),
             SourceFetchOutcome::NotModified => Ok(DataAvailability::NoData),
             SourceFetchOutcome::HttpFailure { status, .. } => Err(http_status_to_error(
                 HttpDataSource::DartFundamentals,

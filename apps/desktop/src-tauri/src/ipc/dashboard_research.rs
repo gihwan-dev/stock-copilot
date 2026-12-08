@@ -1,7 +1,7 @@
-mod deterministic;
+pub(crate) mod deterministic;
 mod generate;
 mod history;
-mod inputs;
+pub(crate) mod inputs;
 use super::{
     briefing::kst_iso,
     error::{IpcError, IpcErrorKind},
@@ -1550,6 +1550,20 @@ async fn persist_refreshed_section(
     }
 }
 
+pub(crate) fn merge_withheld_fallback(
+    mut fresh: ResearchSection,
+    previous: Option<&ResearchSection>,
+) -> ResearchSection {
+    if fresh.entries.is_empty()
+        && fresh.notices.contains(&ResearchNotice::AiSummaryWithheld)
+        && let Some(prev) = previous
+        && !prev.entries.is_empty()
+    {
+        fresh.entries.clone_from(&prev.entries);
+    }
+    fresh
+}
+
 async fn refresh<R: Runtime, P: PortTypes>(
     handle: AppHandle<R>,
     key: DashboardCacheKey,
@@ -1563,6 +1577,14 @@ async fn refresh<R: Runtime, P: PortTypes>(
     let Some(rows) = handle.try_state::<Arc<SqliteRepositories>>() else {
         return;
     };
+    let previous = rows
+        .dashboard_section(key)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|doc| {
+            stale_ready_section(Some(doc.as_str()), key, book.as_deref(), ports.clock.now())
+        });
     let trail = match key {
         DashboardCacheKey::Candidates => {
             history::kept(rows.inner().as_ref(), ports.clock.now()).await
@@ -1593,10 +1615,11 @@ async fn refresh<R: Runtime, P: PortTypes>(
             Vec::new(),
         ),
     };
+    let section = merge_withheld_fallback(result, previous.as_ref());
     let cached = Cached {
         scope,
         at: *ports.clock.now().utc_seconds().as_i64(),
-        section: result,
+        section,
     };
     if is_failed_status(cached.section.status) {
         *slot = Some(cached);

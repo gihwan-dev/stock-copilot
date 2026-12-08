@@ -5,9 +5,9 @@ use std::sync::Arc;
 use application::{
     AiEnvironmentProblem, AiJobFinishRecord, AiJobRecordStore, AiPreferencesRepository, AiUsage,
     CheckState, ClassifiedError, ClaudeInstallProblem, ClaudeLoginProblem, Clock,
-    DuplicateKeyProblem, IpProblem, ListAiJobUsage, ListAiJobUsageError, RunPurpose,
-    SelfCheckAction, SelfCheckInput, SettingsRepository, SourceStatus, SourceStatusRepository,
-    SystemPortError, TossKeyProblem, evaluate_self_check,
+    DuplicateKeyProblem, IpProblem, ListAiJobUsage, ListAiJobUsageError, ParseDropReason,
+    ParseDropStage, RunPurpose, SelfCheckAction, SelfCheckInput, SettingsRepository, SourceStatus,
+    SourceStatusRepository, SystemPortError, TossKeyProblem, evaluate_self_check,
 };
 use domain::{DataSource, Nanosecond, OrderPermission, SpanSeconds, TimeSpan, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -423,6 +423,58 @@ pub struct UiOrderReconciliation {
     pub issues: Vec<UiOrderReconciliationIssue>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiParseDropStage {
+    #[serde(rename = "dart-fundamentals")]
+    DartFundamentals,
+    #[serde(rename = "sec-fundamentals")]
+    SecFundamentals,
+    #[serde(rename = "quant-inputs")]
+    QuantInputs,
+    #[serde(rename = "research-inputs")]
+    ResearchInputs,
+    #[serde(rename = "disclosures")]
+    Disclosures,
+    #[serde(rename = "news")]
+    News,
+    #[serde(rename = "market-candles")]
+    MarketCandles,
+    #[serde(rename = "order-history")]
+    Orders,
+    #[serde(rename = "ai-output-verification")]
+    AiOutputVerification,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiParseDropReason {
+    #[serde(rename = "unmapped-account-label")]
+    UnmappedAccountLabel,
+    #[serde(rename = "unparseable-amount")]
+    UnparseableAmount,
+    #[serde(rename = "currency-or-period-mismatch")]
+    CurrencyOrPeriodMismatch,
+    #[serde(rename = "invalid-row-timestamp")]
+    InvalidRowTimestamp,
+    #[serde(rename = "unlinked-issuer")]
+    UnlinkedIssuer,
+    #[serde(rename = "missing-required-field")]
+    MissingRequiredField,
+    #[serde(rename = "claim-verification-rejected")]
+    ClaimVerificationRejected,
+    #[serde(rename = "partial-batch-dropped")]
+    PartialBatchDropped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct UiParseDropRow {
+    pub source: String,
+    pub stage: UiParseDropStage,
+    pub reason: UiParseDropReason,
+    pub dropped_count: u32,
+    pub last_seen_at: String,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiStatusView {
     pub ai_runtime: UiAiRuntime,
@@ -438,6 +490,9 @@ pub struct UiStatusView {
     pub ai_usage: Vec<UiAiUsageRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order_reconciliation: Option<UiOrderReconciliation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub parse_drops: Vec<UiParseDropRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub checked_at: Option<String>,
@@ -684,6 +739,65 @@ const fn source_code(source: DataSource) -> &'static str {
     }
 }
 
+const fn ui_parse_drop_stage(stage: ParseDropStage) -> UiParseDropStage {
+    match stage {
+        ParseDropStage::DartFundamentals => UiParseDropStage::DartFundamentals,
+        ParseDropStage::SecFundamentals => UiParseDropStage::SecFundamentals,
+        ParseDropStage::QuantInputs => UiParseDropStage::QuantInputs,
+        ParseDropStage::ResearchInputs => UiParseDropStage::ResearchInputs,
+        ParseDropStage::Disclosures => UiParseDropStage::Disclosures,
+        ParseDropStage::News => UiParseDropStage::News,
+        ParseDropStage::MarketCandles => UiParseDropStage::MarketCandles,
+        ParseDropStage::Orders => UiParseDropStage::Orders,
+        ParseDropStage::AiOutputVerification => UiParseDropStage::AiOutputVerification,
+    }
+}
+
+const fn ui_parse_drop_reason(reason: ParseDropReason) -> UiParseDropReason {
+    match reason {
+        ParseDropReason::UnmappedAccountLabel => UiParseDropReason::UnmappedAccountLabel,
+        ParseDropReason::UnparseableAmount => UiParseDropReason::UnparseableAmount,
+        ParseDropReason::CurrencyOrPeriodMismatch => UiParseDropReason::CurrencyOrPeriodMismatch,
+        ParseDropReason::InvalidRowTimestamp => UiParseDropReason::InvalidRowTimestamp,
+        ParseDropReason::UnlinkedIssuer => UiParseDropReason::UnlinkedIssuer,
+        ParseDropReason::MissingRequiredField => UiParseDropReason::MissingRequiredField,
+        ParseDropReason::ClaimVerificationRejected => UiParseDropReason::ClaimVerificationRejected,
+        ParseDropReason::PartialBatchDropped => UiParseDropReason::PartialBatchDropped,
+    }
+}
+
+const fn parse_drop_source_code(stage: ParseDropStage, source: DataSource) -> &'static str {
+    match stage {
+        ParseDropStage::MarketCandles | ParseDropStage::Orders => "toss-broker",
+        ParseDropStage::AiOutputVerification => "ai-analysis",
+        ParseDropStage::DartFundamentals
+        | ParseDropStage::SecFundamentals
+        | ParseDropStage::QuantInputs
+        | ParseDropStage::ResearchInputs
+        | ParseDropStage::Disclosures
+        | ParseDropStage::News => source_code(source),
+    }
+}
+
+#[must_use]
+pub fn parse_drop_rows(
+    summaries: &[crate::diagnostics_log::ParseDropSummary],
+) -> Vec<UiParseDropRow> {
+    summaries
+        .iter()
+        .filter_map(|summary| {
+            Some(UiParseDropRow {
+                source: String::from(parse_drop_source_code(summary.stage, summary.source)),
+                stage: ui_parse_drop_stage(summary.stage),
+                reason: ui_parse_drop_reason(summary.reason),
+                dropped_count: summary.dropped_count,
+                last_seen_at: kst_iso(summary.last_seen_at)?,
+                detail: summary.detail.clone(),
+            })
+        })
+        .collect()
+}
+
 #[must_use]
 pub fn status_view(
     claude: ClaudeInstall,
@@ -713,6 +827,7 @@ pub fn status_view(
         records: Vec::new(),
         ai_usage: Vec::new(),
         order_reconciliation: None,
+        parse_drops: Vec::new(),
         checked_at: None,
     }
 }
@@ -827,6 +942,16 @@ pub async fn get_self_check<R: Runtime>(
     ))
 }
 
+fn current_parse_drops<R: Runtime>(app: &AppHandle<R>) -> Vec<UiParseDropRow> {
+    match app.try_state::<Option<Arc<crate::diagnostics_log::DiagnosticsLog>>>() {
+        Some(managed_log) => managed_log
+            .inner()
+            .as_ref()
+            .map_or_else(Vec::new, |log| parse_drop_rows(&log.parse_drops())),
+        None => parse_drop_rows(&crate::diagnostics_log::parse_drops()),
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_status<R: Runtime>(
@@ -885,6 +1010,7 @@ pub async fn get_status<R: Runtime>(
         records: state.board.records(),
         ai_usage: aggregate_ai_usage(&usage_records),
         order_reconciliation,
+        parse_drops: current_parse_drops(&app),
         checked_at: managed_now_kst(&app),
         ..status_view(claude, limit, &statuses)
     })

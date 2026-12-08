@@ -5,9 +5,11 @@ use super::{
 };
 use application::{
     AuditedResearchRequest, AuditedResearchText, BriefingOutcome, BriefingSource, Clock,
-    DashboardSubject, research_dashboard_subject, research_dashboard_subject_audited,
+    CollectedCount, DashboardSubject, DiagnosticEvent, DiagnosticText, ParseDropDiagnosis,
+    ParseDropReason, ParseDropStage, research_dashboard_subject,
+    research_dashboard_subject_audited,
 };
-use domain::{AllowedDisplayToken, KnownMarket, Timestamp};
+use domain::{AllowedDisplayToken, DataSource, KnownMarket, Timestamp};
 use tauri::Manager;
 
 fn comparison_only_section(as_of: Option<String>) -> ResearchSection {
@@ -310,7 +312,17 @@ async fn compose_audited<P: PortTypes>(
             }],
             Vec::new(),
         ),
-        AuditedResearchText::Withheld => (Vec::new(), vec![ResearchNotice::AiSummaryWithheld]),
+        AuditedResearchText::Withheld => {
+            crate::diagnostics_log::record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
+                source: DataSource::WebSearch,
+                stage: ParseDropStage::AiOutputVerification,
+                reason: ParseDropReason::ClaimVerificationRejected,
+                dropped: CollectedCount::new(1_u32),
+                kept: CollectedCount::new(0_u32),
+                detail: DiagnosticText::new("dashboard-research-audit-withheld"),
+            }));
+            (Vec::new(), vec![ResearchNotice::AiSummaryWithheld])
+        }
         AuditedResearchText::Unavailable => {
             (Vec::new(), vec![ResearchNotice::AiSummaryUnavailable])
         }

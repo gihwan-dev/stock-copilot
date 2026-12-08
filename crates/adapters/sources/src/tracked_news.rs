@@ -5,12 +5,14 @@ use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 
 use application::{
-    AiReadPolicy, CollectedEntry, CollectedObservation, DataAvailability, FeedCursor, FeedSource,
-    InformationError, NewsFeed, NewsMetadata, PublicationTime, Retention, TrackedInstrument,
+    AiReadPolicy, CollectedCount, CollectedEntry, CollectedObservation, DataAvailability,
+    DiagnosticText, FeedCursor, FeedSource, InformationError, NewsFeed, NewsMetadata,
+    ParseDropDiagnosis, ParseDropReason, ParseDropStage, PublicationTime, Retention,
+    TrackedInstrument,
 };
 use domain::{
-    ApprovedWebSearchQuery, InstrumentId, KnownMarket, Nanosecond, NewsSource, NormalizedUrl,
-    SpanSeconds, TimeSpan, Timestamp, WebSearchCandidateQuery, WebSearchInspection,
+    ApprovedWebSearchQuery, DataSource, InstrumentId, KnownMarket, Nanosecond, NewsSource,
+    NormalizedUrl, SpanSeconds, TimeSpan, Timestamp, WebSearchCandidateQuery, WebSearchInspection,
     WebSearchSensitiveContext, inspect_web_search_query,
 };
 use tokio::sync::Mutex;
@@ -64,6 +66,13 @@ pub enum TrackedSearch {
 }
 
 impl TrackedSearch {
+    const fn data_source(self) -> DataSource {
+        match self {
+            Self::GoogleNews => DataSource::GoogleNews,
+            Self::YahooFinance => DataSource::YahooFinance,
+        }
+    }
+
     const fn news_source(self) -> NewsSource {
         match self {
             Self::GoogleNews => NewsSource::GoogleNews,
@@ -287,6 +296,7 @@ impl TrackedNewsFeed {
         found.sort_by_key(|observation| std::cmp::Reverse(sort_key(observation)));
         let mut seen = self.seen.lock().await;
         let mut kept = Vec::new();
+        let mut unlinked = 0_u32;
         for observation in found {
             if kept.len() >= MAX_ITEMS_PER_TARGET {
                 break;
@@ -294,15 +304,43 @@ impl TrackedNewsFeed {
             if !seen.insert(url_of(&observation)) {
                 continue;
             }
-            if self.links_directly(target)
-                && let Some(instrument) = target.link_id()
-            {
-                self.hints.remember(url_of(&observation), instrument);
+            if self.links_directly(target) {
+                unlinked = unlinked.saturating_add(self.remember_direct_link(target, &observation));
             }
             kept.push(observation);
         }
+        if unlinked > 0_u32 {
+            self.client.record_parse_drop(ParseDropDiagnosis {
+                source: self.search.data_source(),
+                stage: ParseDropStage::News,
+                reason: ParseDropReason::UnlinkedIssuer,
+                dropped: CollectedCount::new(unlinked),
+                kept: CollectedCount::new(saturating_u32(kept.len())),
+                detail: DiagnosticText::new("tracked-news-target-missing-link-id"),
+            });
+        }
         kept
     }
+
+    fn remember_direct_link(
+        &self,
+        target: &TrackedInstrument,
+        observation: &CollectedObservation,
+    ) -> u32 {
+        if let Some(instrument) = target.link_id() {
+            self.hints.remember(url_of(observation), instrument);
+            0_u32
+        } else {
+            1_u32
+        }
+    }
+}
+
+fn saturating_u32(value: usize) -> u32 {
+    let Ok(converted) = u32::try_from(value) else {
+        return u32::MAX;
+    };
+    converted
 }
 
 impl NewsFeed for TrackedNewsFeed {

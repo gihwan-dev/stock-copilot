@@ -20,6 +20,7 @@ mod responsiveness;
 mod restart;
 mod scheduled_research_wiring;
 mod scheduling;
+mod silent_drop_corpus;
 mod startup;
 mod startup_persistence;
 mod valuation_backfill;

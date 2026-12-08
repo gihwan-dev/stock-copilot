@@ -158,6 +158,34 @@ fn parse_open_page(body: &[u8]) -> Result<(OrderPage, OpenPageStatus), PortError
     Ok((page, status))
 }
 
+fn saturating_u32(value: usize) -> u32 {
+    let Ok(converted) = u32::try_from(value) else {
+        return u32::MAX;
+    };
+    converted
+}
+
+fn emit_order_parse_drop(
+    reason: application::ParseDropReason,
+    dropped: u32,
+    kept: usize,
+    detail: &str,
+) {
+    if dropped == 0_u32 {
+        return;
+    }
+    crate::diagnostics::record_diagnostic(&application::DiagnosticEvent::ParseDrop(
+        application::ParseDropDiagnosis {
+            source: domain::DataSource::KindCorpList,
+            stage: application::ParseDropStage::Orders,
+            reason,
+            dropped: application::CollectedCount::new(dropped),
+            kept: application::CollectedCount::new(saturating_u32(kept)),
+            detail: application::DiagnosticText::new(detail),
+        },
+    ));
+}
+
 fn build_open_set(
     page: OrderPage,
     mut status: OpenPageStatus,
@@ -167,6 +195,8 @@ fn build_open_set(
 ) -> Result<BrokerOrderSet, PortError> {
     let mut parsed_rows = Vec::new();
     let mut quality = OpenRowQuality::Clean;
+    let mut dropped_schema = 0_u32;
+    let mut dropped_unidentified = 0_u32;
     for (seen_rows, raw) in page.orders.into_iter().enumerate() {
         if seen_rows >= MAX_ORDER_ROWS {
             status = OpenPageStatus::Truncated;
@@ -174,13 +204,35 @@ fn build_open_set(
         }
         match row::parse_raw(raw.get(), master) {
             Ok(parsed) => parsed_rows.push(parsed),
-            Err(RowFailure::Schema) => quality = OpenRowQuality::SchemaError,
+            Err(RowFailure::Schema) => {
+                quality = OpenRowQuality::SchemaError;
+                dropped_schema = dropped_schema.saturating_add(1_u32);
+            }
             Err(RowFailure::MissingMaster | RowFailure::Unidentifiable) => {
+                dropped_unidentified = dropped_unidentified.saturating_add(1_u32);
                 if quality == OpenRowQuality::Clean {
                     quality = OpenRowQuality::Unidentified;
                 }
             }
         }
+    }
+    let dropped_total = dropped_schema.saturating_add(dropped_unidentified);
+    if dropped_total > 0_u32 {
+        let reason = if dropped_schema > 0_u32 && dropped_unidentified == 0_u32 {
+            application::ParseDropReason::MissingRequiredField
+        } else if dropped_unidentified > 0_u32 && dropped_schema == 0_u32 {
+            application::ParseDropReason::UnlinkedIssuer
+        } else {
+            application::ParseDropReason::PartialBatchDropped
+        };
+        emit_order_parse_drop(
+            reason,
+            dropped_total,
+            parsed_rows.len(),
+            &format!(
+                "open-orders-dropped schema={dropped_schema} unidentified={dropped_unidentified}"
+            ),
+        );
     }
     if parsed_rows.is_empty() && quality == OpenRowQuality::SchemaError {
         return Err(invalid(ReadEndpoint::OpenOrders, ResponseMismatch::Schema));
@@ -247,6 +299,8 @@ struct ClosedPages {
     seen_rows: usize,
     valid_rows: Vec<ParsedOrder>,
     quality: ClosedRowQuality,
+    dropped_schema: u32,
+    dropped_unidentified: u32,
     terminal: ClosedTerminal,
 }
 
@@ -290,11 +344,13 @@ impl ClosedPages {
                 self.valid_rows.push(parsed);
             }
             Ok(_) | Err(RowFailure::MissingMaster | RowFailure::Unidentifiable) => {
+                self.dropped_unidentified = self.dropped_unidentified.saturating_add(1_u32);
                 if self.quality == ClosedRowQuality::Clean {
                     self.quality = ClosedRowQuality::Unidentified;
                 }
             }
             Err(RowFailure::Schema) => {
+                self.dropped_schema = self.dropped_schema.saturating_add(1_u32);
                 self.quality = ClosedRowQuality::SchemaError;
             }
         }
@@ -344,6 +400,27 @@ impl ClosedPages {
         evaluation_window: TimeInterval,
         observed: Timestamp,
     ) -> Result<ProvenClosedOrderSet, PortError> {
+        let dropped_total = self
+            .dropped_schema
+            .saturating_add(self.dropped_unidentified);
+        if dropped_total > 0_u32 {
+            let reason = if self.dropped_schema > 0_u32 && self.dropped_unidentified == 0_u32 {
+                application::ParseDropReason::MissingRequiredField
+            } else if self.dropped_unidentified > 0_u32 && self.dropped_schema == 0_u32 {
+                application::ParseDropReason::UnlinkedIssuer
+            } else {
+                application::ParseDropReason::PartialBatchDropped
+            };
+            emit_order_parse_drop(
+                reason,
+                dropped_total,
+                self.valid_rows.len(),
+                &format!(
+                    "closed-orders-dropped schema={} unidentified={}",
+                    self.dropped_schema, self.dropped_unidentified
+                ),
+            );
+        }
         let mut collector = ClosedOrderPageCollector::start(ClosedOrderQueryScope::unfiltered(
             account.clone(),
             evaluation_window,

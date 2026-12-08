@@ -204,6 +204,41 @@ pub struct ToolReadDiagnosis {
     pub result: ToolReadResult,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ParseDropStage {
+    DartFundamentals,
+    SecFundamentals,
+    QuantInputs,
+    ResearchInputs,
+    Disclosures,
+    News,
+    MarketCandles,
+    Orders,
+    AiOutputVerification,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ParseDropReason {
+    UnmappedAccountLabel,
+    UnparseableAmount,
+    CurrencyOrPeriodMismatch,
+    InvalidRowTimestamp,
+    UnlinkedIssuer,
+    MissingRequiredField,
+    ClaimVerificationRejected,
+    PartialBatchDropped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseDropDiagnosis {
+    pub source: DataSource,
+    pub stage: ParseDropStage,
+    pub reason: ParseDropReason,
+    pub dropped: CollectedCount,
+    pub kept: CollectedCount,
+    pub detail: DiagnosticText,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiagnosticEvent {
     BrokerCall(BrokerCall),
@@ -234,6 +269,7 @@ pub enum DiagnosticEvent {
     WakeTriggerFailed(crate::SystemFailure),
     WakeArrivalsDropped(CollectedCount),
     ChatTurnFailed(ChatFailureDiagnosis),
+    ParseDrop(ParseDropDiagnosis),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

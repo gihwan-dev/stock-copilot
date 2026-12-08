@@ -1,6 +1,8 @@
 use application::{
-    BriefingSource, BrokerRead, FundamentalsReading, MacroFactorKind, MacroFactorLevel,
-    MacroFactorReading, read_annual_fundamentals, read_macro_factors,
+    BriefingSource, BrokerRead, CollectedCount, DiagnosticEvent, DiagnosticText,
+    FundamentalsReading, MacroFactorKind, MacroFactorLevel, MacroFactorReading, ParseDropDiagnosis,
+    ParseDropReason, ParseDropStage, read_annual_fundamentals_with_diagnostics,
+    read_macro_factors_with_diagnostics,
 };
 use domain::{
     AllowedDisplayToken, Amount, CalendarDate, CandlePeriod, CautionReason, Currency,
@@ -230,7 +232,12 @@ pub(super) async fn build_economy_card<P: PortTypes>(
     directory: Option<&InstrumentDirectory>,
     now: Timestamp,
 ) -> (Vec<UiResearchLayerCard>, Vec<AllowedDisplayToken>) {
-    let reading = read_macro_factors(ports.macro_series.as_ref(), now).await;
+    let reading = read_macro_factors_with_diagnostics(
+        ports.macro_series.as_ref(),
+        now,
+        Some(&crate::diagnostics_log::GlobalDiagnostics),
+    )
+    .await;
     (
         vec![economy_card(reading, evidence, held_symbols, directory)],
         tokens_from_evidence(evidence),
@@ -535,9 +542,9 @@ fn price_window(now: Timestamp) -> Option<TimeInterval> {
     TimeInterval::try_new(start, now).ok()
 }
 
-pub(super) struct ScoredTarget {
-    input: QuantStockInput,
-    fiscal_year: String,
+pub(crate) struct ScoredTarget {
+    pub(crate) input: QuantStockInput,
+    pub(crate) fiscal_year: String,
 }
 
 async fn fetch_daily_candles<B: BrokerRead>(
@@ -583,7 +590,32 @@ const fn expected_currency_for_market(market: KnownMarket) -> Currency {
     }
 }
 
-pub(super) async fn gather_target_parts<F: application::Fundamentals, B: BrokerRead>(
+const fn quant_source_for_market(market: KnownMarket) -> domain::DataSource {
+    match market {
+        KnownMarket::Kr => domain::DataSource::DartFundamentals,
+        KnownMarket::Us => domain::DataSource::SecEdgar,
+    }
+}
+
+fn saturating_u32(value: usize) -> u32 {
+    let Ok(converted) = u32::try_from(value) else {
+        return u32::MAX;
+    };
+    converted
+}
+
+fn record_quant_drop(market: KnownMarket, reason: ParseDropReason, dropped: u32, detail: &str) {
+    crate::diagnostics_log::record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
+        source: quant_source_for_market(market),
+        stage: ParseDropStage::QuantInputs,
+        reason,
+        dropped: CollectedCount::new(dropped),
+        kept: CollectedCount::new(0_u32),
+        detail: DiagnosticText::new(detail),
+    }));
+}
+
+pub(crate) async fn gather_target_parts<F: application::Fundamentals, B: BrokerRead>(
     fundamentals: &F,
     broker_read: &B,
     entry: &DirectoryEntry,
@@ -591,14 +623,36 @@ pub(super) async fn gather_target_parts<F: application::Fundamentals, B: BrokerR
     now: Timestamp,
 ) -> Result<ScoredTarget, UiComparisonData> {
     let symbol = &entry.master.row().symbol;
-    let reading = read_annual_fundamentals(fundamentals, symbol, now).await;
+    let reading = read_annual_fundamentals_with_diagnostics(
+        fundamentals,
+        symbol,
+        now,
+        Some(&crate::diagnostics_log::GlobalDiagnostics),
+    )
+    .await;
     let annual = unwrap_annual_reading_for_market(reading, entry.market)?;
     if annual.currency != expected_currency_for_market(entry.market) {
+        record_quant_drop(
+            entry.market,
+            ParseDropReason::CurrencyOrPeriodMismatch,
+            1_u32,
+            &format!("quant-currency-mismatch symbol={}", symbol.as_str()),
+        );
         return Err(UiComparisonData::NoFinancials);
     }
     let bars = fetch_daily_candles(broker_read, entry, now).await?;
-    let prices = summarize_daily_prices(&bars).ok_or(UiComparisonData::ShortHistory)?;
-    let input = assemble_quant_stock_input(&QuantStockSources {
+    let Some(prices) = summarize_daily_prices(&bars) else {
+        if !bars.is_empty() {
+            record_quant_drop(
+                entry.market,
+                ParseDropReason::MissingRequiredField,
+                saturating_u32(bars.len()),
+                &format!("quant-candles-no-daily-bars symbol={}", symbol.as_str()),
+            );
+        }
+        return Err(UiComparisonData::ShortHistory);
+    };
+    let mut input = assemble_quant_stock_input(&QuantStockSources {
         symbol: symbol.clone(),
         market: entry.market,
         role,
@@ -612,6 +666,7 @@ pub(super) async fn gather_target_parts<F: application::Fundamentals, B: BrokerR
         latest_year: annual.latest,
         previous_year: annual.previous,
     });
+    input.treasury_stock_abs = annual.treasury_stock_abs;
     Ok(ScoredTarget {
         input,
         fiscal_year: annual.fiscal_year.as_i32().to_string(),
@@ -689,7 +744,7 @@ fn score_multi_market_inputs(scored_inputs: &[(QuantStockInput, String)]) -> Vec
     scored
 }
 
-pub(super) fn comparison_rows(
+pub(crate) fn comparison_rows(
     directory: &InstrumentDirectory,
     scored_inputs: &[(QuantStockInput, String)],
     missing: Vec<UiQuantComparisonRow>,

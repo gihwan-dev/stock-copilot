@@ -191,3 +191,60 @@ export const aiTaskCodes = [
   "claim-verification",
   "paired-comparison",
 ] as const;
+
+export const parseDropExtraSourceKeys = {
+  "toss-broker": "parseDropSource.toss-broker",
+  "ai-analysis": "parseDropSource.ai-analysis",
+} as const;
+
+export const parseDropSourceCodes = [
+  ...sourceCodes,
+  "toss-broker",
+  "ai-analysis",
+] as const;
+
+export const parseDropStageKeys = {
+  "dart-fundamentals": "parseDropStage.dart-fundamentals",
+  "sec-fundamentals": "parseDropStage.sec-fundamentals",
+  "quant-inputs": "parseDropStage.quant-inputs",
+  "research-inputs": "parseDropStage.research-inputs",
+  disclosures: "parseDropStage.disclosures",
+  news: "parseDropStage.news",
+  "market-candles": "parseDropStage.market-candles",
+  "order-history": "parseDropStage.order-history",
+  "ai-output-verification": "parseDropStage.ai-output-verification",
+} as const;
+
+export const parseDropStageCodes = [
+  "dart-fundamentals",
+  "sec-fundamentals",
+  "quant-inputs",
+  "research-inputs",
+  "disclosures",
+  "news",
+  "market-candles",
+  "order-history",
+  "ai-output-verification",
+] as const;
+
+export const parseDropReasonKeys = {
+  "unmapped-account-label": "parseDropReason.unmapped-account-label",
+  "unparseable-amount": "parseDropReason.unparseable-amount",
+  "currency-or-period-mismatch": "parseDropReason.currency-or-period-mismatch",
+  "invalid-row-timestamp": "parseDropReason.invalid-row-timestamp",
+  "unlinked-issuer": "parseDropReason.unlinked-issuer",
+  "missing-required-field": "parseDropReason.missing-required-field",
+  "claim-verification-rejected": "parseDropReason.claim-verification-rejected",
+  "partial-batch-dropped": "parseDropReason.partial-batch-dropped",
+} as const;
+
+export const parseDropReasonCodes = [
+  "unmapped-account-label",
+  "unparseable-amount",
+  "currency-or-period-mismatch",
+  "invalid-row-timestamp",
+  "unlinked-issuer",
+  "missing-required-field",
+  "claim-verification-rejected",
+  "partial-batch-dropped",
+] as const;

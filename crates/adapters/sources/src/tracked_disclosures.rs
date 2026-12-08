@@ -5,13 +5,14 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use application::{
-    Clock, CollectedEntry, CollectedObservation, DataAvailability, DiagnosticsSink, FeedCursor,
-    FeedSource, InformationError, NewsFeed, NewsMetadata, PublicationTime, SecretValue,
-    TrackedInstrument,
+    Clock, CollectedCount, CollectedEntry, CollectedObservation, DataAvailability, DiagnosticEvent,
+    DiagnosticText, DiagnosticsSink, FeedCursor, FeedSource, InformationError, NewsFeed,
+    NewsMetadata, ParseDropDiagnosis, ParseDropReason, ParseDropStage, PublicationTime,
+    SecretValue, TrackedInstrument,
 };
 use domain::{
-    CalendarDate, DisclosureSource, InstrumentId, KnownMarket, Nanosecond, OffsetSeconds,
-    SpanSeconds, TimeSpan, Timestamp,
+    CalendarDate, DataSource, DisclosureSource, InstrumentId, KnownMarket, Nanosecond,
+    OffsetSeconds, SpanSeconds, TimeSpan, Timestamp,
 };
 use tokio::sync::Mutex;
 
@@ -154,6 +155,21 @@ impl DartLatestFeed {
         }
     }
 
+    fn remember_stock_hint(&self, url: &domain::NormalizedUrl, code: &domain::Symbol) {
+        if let Ok(instrument) = InstrumentId::try_new(code.as_str()) {
+            self.hints.remember(url, instrument);
+        } else {
+            self.client.record_parse_drop(ParseDropDiagnosis {
+                source: DataSource::DartDisclosureApi,
+                stage: ParseDropStage::Disclosures,
+                reason: ParseDropReason::MissingRequiredField,
+                dropped: CollectedCount::new(1_u32),
+                kept: CollectedCount::new(0_u32),
+                detail: DiagnosticText::new("dart-invalid-stock-code"),
+            });
+        }
+    }
+
     async fn take_new(
         &self,
         page: &crate::DartDisclosurePage,
@@ -169,11 +185,8 @@ impl DartLatestFeed {
             if !seen.insert(url.as_str()) {
                 continue;
             }
-            if let Some(instrument) = entry
-                .stock_code()
-                .and_then(|code| InstrumentId::try_new(code.as_str()).ok())
-            {
-                self.hints.remember(&url, instrument);
+            if let Some(code) = entry.stock_code() {
+                self.remember_stock_hint(&url, code);
             }
             self.remember_preferred(&url, entry.corp_code(), corp_map);
             observations.push(CollectedObservation::new(
@@ -353,6 +366,7 @@ impl SecTrackedFeed {
         now: Timestamp,
     ) -> Vec<CollectedObservation> {
         let mut kept = Vec::new();
+        let mut missing_key = 0_u32;
         for observation in found {
             if kept.len() >= SEC_FILINGS_PER_COMPANY {
                 break;
@@ -362,6 +376,7 @@ impl SecTrackedFeed {
                 PublicationTime::NotProvided => true,
             };
             let Some(url) = disclosure_key(&observation).cloned() else {
+                missing_key = missing_key.saturating_add(1_u32);
                 continue;
             };
             if !recent || !state.seen.insert(url.as_str()) {
@@ -372,8 +387,42 @@ impl SecTrackedFeed {
             }
             kept.push(observation);
         }
+        if missing_key > 0_u32
+            && let Some(sink) = self.parts.diagnostics.as_ref()
+        {
+            sink.record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
+                source: DataSource::SecEdgar,
+                stage: ParseDropStage::Disclosures,
+                reason: ParseDropReason::MissingRequiredField,
+                dropped: CollectedCount::new(missing_key),
+                kept: CollectedCount::new(saturating_u32(kept.len())),
+                detail: DiagnosticText::new("sec-disclosure-missing-url"),
+            }));
+        }
         kept
     }
+
+    fn record_unmapped_ciks(&self, unmapped_ciks: u32, answered: usize) {
+        if unmapped_ciks > 0_u32
+            && let Some(sink) = self.parts.diagnostics.as_ref()
+        {
+            sink.record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
+                source: DataSource::SecEdgar,
+                stage: ParseDropStage::Disclosures,
+                reason: ParseDropReason::UnlinkedIssuer,
+                dropped: CollectedCount::new(unmapped_ciks),
+                kept: CollectedCount::new(saturating_u32(answered)),
+                detail: DiagnosticText::new("sec-tracked-target-missing-cik"),
+            }));
+        }
+    }
+}
+
+fn saturating_u32(value: usize) -> u32 {
+    let Ok(converted) = u32::try_from(value) else {
+        return u32::MAX;
+    };
+    converted
 }
 
 fn sec_cik(map: &SecTickerCikMap, target: &TrackedInstrument) -> Option<SecCik> {
@@ -424,8 +473,10 @@ impl NewsFeed for SecTrackedFeed {
         let mut observations = Vec::new();
         let mut failure = None;
         let mut answered = 0_usize;
+        let mut unmapped_ciks = 0_u32;
         for target in &targets {
             let Some(cik) = sec_cik(&map, target) else {
+                unmapped_ciks = unmapped_ciks.saturating_add(1_u32);
                 continue;
             };
             let feed = SecEdgarSubmissionsFeed::new(client.clone(), cik);
@@ -442,6 +493,7 @@ impl NewsFeed for SecTrackedFeed {
                 Err(error) => failure = failure.or(Some(error)),
             }
         }
+        self.record_unmapped_ciks(unmapped_ciks, answered);
         match (observations.is_empty(), failure, answered) {
             (true, Some(error), 0) => Err(error),
             (true, Some(_) | None, _) => Ok(DataAvailability::NoData),

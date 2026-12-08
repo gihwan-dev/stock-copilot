@@ -7,11 +7,11 @@ use std::sync::{Arc, OnceLock, RwLock};
 use application::{
     BrokerCall, CallMethod, CallResult, ChatFailureDiagnosis, Clock, DiagnosticEvent,
     DiagnosticsSink, FeedDiagnosis, FeedFailure, FeedRunResult, JobDiagnosis, JobRunNote,
-    MarketToolName, SourceCall, StreamFailureKind, SyncDiagnosis, SyncFailureReason, SyncJob,
-    SyncResult, TokenIssue, ToolReadDiagnosis, ToolReadResult, TransportFailure,
-    sync_failure_reason,
+    MarketToolName, ParseDropDiagnosis, ParseDropReason, ParseDropStage, SourceCall,
+    StreamFailureKind, SyncDiagnosis, SyncFailureReason, SyncJob, SyncResult, TokenIssue,
+    ToolReadDiagnosis, ToolReadResult, TransportFailure, sync_failure_reason,
 };
-use domain::{TimeSpan, Timestamp};
+use domain::{DataSource, TimeSpan, Timestamp};
 
 use crate::ipc::briefing::kst_iso;
 
@@ -31,6 +31,25 @@ pub fn record(event: &DiagnosticEvent) {
     }
 }
 
+#[must_use]
+pub fn parse_drops() -> Vec<ParseDropSummary> {
+    LOG.get().map_or_else(Vec::new, |log| log.parse_drops())
+}
+
+pub const PARSE_DROP_LIMIT: usize = 32;
+
+type ParseDropKey = (DataSource, ParseDropStage, ParseDropReason);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseDropSummary {
+    pub source: DataSource,
+    pub stage: ParseDropStage,
+    pub reason: ParseDropReason,
+    pub dropped_count: u32,
+    pub last_seen_at: Timestamp,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct GlobalDiagnostics;
 
@@ -45,6 +64,7 @@ pub struct DiagnosticsLog {
     lines: Option<Sender<String>>,
     portfolio: RwLock<Option<SyncFailureReason>>,
     calls: RwLock<CallTally>,
+    parse_drops: RwLock<std::collections::BTreeMap<ParseDropKey, ParseDropSummary>>,
     writer: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -146,8 +166,63 @@ impl DiagnosticsLog {
             lines: Some(lines),
             portfolio: RwLock::new(None),
             calls: RwLock::new(CallTally::default()),
+            parse_drops: RwLock::new(std::collections::BTreeMap::new()),
             writer,
         })
+    }
+
+    #[must_use]
+    pub fn parse_drops(&self) -> Vec<ParseDropSummary> {
+        let mut rows: Vec<ParseDropSummary> = match self.parse_drops.read() {
+            Ok(guard) => guard.values().cloned().collect(),
+            Err(poisoned) => poisoned.into_inner().values().cloned().collect(),
+        };
+        rows.sort_by(|left, right| {
+            right
+                .last_seen_at
+                .cmp(&left.last_seen_at)
+                .then_with(|| left.source.cmp(&right.source))
+                .then_with(|| left.stage.cmp(&right.stage))
+                .then_with(|| left.reason.cmp(&right.reason))
+        });
+        rows
+    }
+
+    fn remember_parse_drop(&self, at: Timestamp, diagnosis: &ParseDropDiagnosis) {
+        let count = *diagnosis.dropped.as_u32();
+        if count == 0_u32 {
+            return;
+        }
+        let key = (diagnosis.source, diagnosis.stage, diagnosis.reason);
+        let mut guard = match self.parse_drops.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(existing) = guard.get_mut(&key) {
+            existing.dropped_count = existing.dropped_count.saturating_add(count);
+            existing.last_seen_at = at;
+            diagnosis.detail.as_str().clone_into(&mut existing.detail);
+            return;
+        }
+        if guard.len() >= PARSE_DROP_LIMIT
+            && let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(candidate_key, summary)| (summary.last_seen_at, *candidate_key))
+                .map(|(candidate_key, _)| *candidate_key)
+        {
+            let _evicted = guard.remove(&oldest_key);
+        }
+        let _inserted = guard.insert(
+            key,
+            ParseDropSummary {
+                source: diagnosis.source,
+                stage: diagnosis.stage,
+                reason: diagnosis.reason,
+                dropped_count: count,
+                last_seen_at: at,
+                detail: diagnosis.detail.as_str().to_owned(),
+            },
+        );
     }
 
     #[must_use]
@@ -192,10 +267,25 @@ impl Drop for DiagnosticsLog {
 
 impl DiagnosticsSink for DiagnosticsLog {
     fn record(&self, event: &DiagnosticEvent) {
-        if let DiagnosticEvent::Sync(diagnosis) = event {
-            self.remember(diagnosis);
-        }
         let now = self.clock.now();
+        match event {
+            DiagnosticEvent::Sync(diagnosis) => self.remember(diagnosis),
+            DiagnosticEvent::ParseDrop(diagnosis) => self.remember_parse_drop(now, diagnosis),
+            DiagnosticEvent::BrokerCall(_)
+            | DiagnosticEvent::ResponseRejected { .. }
+            | DiagnosticEvent::TokenIssue(_)
+            | DiagnosticEvent::AiCommandApplied { .. }
+            | DiagnosticEvent::Job(_)
+            | DiagnosticEvent::Feed(_)
+            | DiagnosticEvent::SourceCall(_)
+            | DiagnosticEvent::SourceRejected { .. }
+            | DiagnosticEvent::Relinked { .. }
+            | DiagnosticEvent::ToolRead(_)
+            | DiagnosticEvent::SettingsRewriteFailed(_)
+            | DiagnosticEvent::WakeTriggerFailed(_)
+            | DiagnosticEvent::WakeArrivalsDropped(_)
+            | DiagnosticEvent::ChatTurnFailed(_) => {}
+        }
         let (routing, summary) = match self.calls.write() {
             Ok(mut tally) => tally.observe(now, event),
             Err(poisoned) => poisoned.into_inner().observe(now, event),
@@ -279,7 +369,47 @@ fn describe(event: &DiagnosticEvent) -> String {
             format!("wake-trigger dropped={}", count.as_u32())
         }
         DiagnosticEvent::ChatTurnFailed(diagnosis) => describe_chat_turn(diagnosis),
+        DiagnosticEvent::ParseDrop(diagnosis) => describe_parse_drop(diagnosis),
     }
+}
+
+const fn parse_drop_stage_name(stage: ParseDropStage) -> &'static str {
+    match stage {
+        ParseDropStage::DartFundamentals => "dart-fundamentals",
+        ParseDropStage::SecFundamentals => "sec-fundamentals",
+        ParseDropStage::QuantInputs => "quant-inputs",
+        ParseDropStage::ResearchInputs => "research-inputs",
+        ParseDropStage::Disclosures => "disclosures",
+        ParseDropStage::News => "news",
+        ParseDropStage::MarketCandles => "market-candles",
+        ParseDropStage::Orders => "order-history",
+        ParseDropStage::AiOutputVerification => "ai-output-verification",
+    }
+}
+
+const fn parse_drop_reason_name(reason: ParseDropReason) -> &'static str {
+    match reason {
+        ParseDropReason::UnmappedAccountLabel => "unmapped-account-label",
+        ParseDropReason::UnparseableAmount => "unparseable-amount",
+        ParseDropReason::CurrencyOrPeriodMismatch => "currency-or-period-mismatch",
+        ParseDropReason::InvalidRowTimestamp => "invalid-row-timestamp",
+        ParseDropReason::UnlinkedIssuer => "unlinked-issuer",
+        ParseDropReason::MissingRequiredField => "missing-required-field",
+        ParseDropReason::ClaimVerificationRejected => "claim-verification-rejected",
+        ParseDropReason::PartialBatchDropped => "partial-batch-dropped",
+    }
+}
+
+fn describe_parse_drop(diagnosis: &ParseDropDiagnosis) -> String {
+    format!(
+        "parse_drop source={:?} stage={} reason={} dropped={} kept={} detail=\"{}\"",
+        diagnosis.source,
+        parse_drop_stage_name(diagnosis.stage),
+        parse_drop_reason_name(diagnosis.reason),
+        diagnosis.dropped.as_u32(),
+        diagnosis.kept.as_u32(),
+        diagnosis.detail.as_str()
+    )
 }
 
 const fn stream_kind_name(kind: StreamFailureKind) -> &'static str {

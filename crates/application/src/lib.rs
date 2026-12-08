@@ -275,9 +275,9 @@ mod diagnostics;
 pub use diagnostics::{
     BrokerCall, CallMethod, CallResult, ChatFailureDiagnosis, DiagnosticEvent, DiagnosticText,
     DiagnosticsSink, FeedDiagnosis, FeedFailure, FeedRunResult, HttpStatusCode, JobDiagnosis,
-    JobRunNote, LinkProbe, SourceCall, SyncDiagnosis, SyncFailureReason, SyncJob, SyncResult,
-    TokenIssue, ToolReadDiagnosis, ToolReadResult, TransportFailure, failure_reason,
-    sync_failure_reason,
+    JobRunNote, LinkProbe, ParseDropDiagnosis, ParseDropReason, ParseDropStage, SourceCall,
+    SyncDiagnosis, SyncFailureReason, SyncJob, SyncResult, TokenIssue, ToolReadDiagnosis,
+    ToolReadResult, TransportFailure, failure_reason, sync_failure_reason,
 };
 mod notifier;
 pub use notifier::{Notification, Notifier};
@@ -352,7 +352,8 @@ pub use macro_series::{
 mod research_inputs;
 pub use research_inputs::{
     AnnualFundamentals, FundamentalsReading, MacroFactorKind, MacroFactorLevel, MacroFactorReading,
-    read_annual_fundamentals, read_macro_factors,
+    read_annual_fundamentals, read_annual_fundamentals_with_diagnostics, read_macro_factors,
+    read_macro_factors_with_diagnostics,
 };
 
 mod ai_request;

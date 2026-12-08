@@ -174,12 +174,22 @@ export type AiUsageRow = {
   readonly seconds: ChartDecimal;
 };
 
+export type ParseDropRow = {
+  readonly id: EntityId;
+  readonly source: FreeText;
+  readonly stage: FreeText;
+  readonly reason: FreeText;
+  readonly droppedCount: ChartDecimal;
+  readonly lastSeenAt: Timestamp;
+};
+
 export type StatusView = {
   readonly records: readonly CheckRecord[];
   readonly aiRuntime: AiRuntimeState;
   readonly aiLimit: AiLimitState;
   readonly sources: readonly SourceStatus[];
   readonly aiUsage: readonly AiUsageRow[];
+  readonly parseDrops: readonly ParseDropRow[];
   readonly webModel?: { readonly kind: "blocked" | "retrying" };
   readonly orderReconciliation?: OrderReconciliationView | undefined;
   readonly checkedAt?: Timestamp | undefined;

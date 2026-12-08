@@ -1,11 +1,11 @@
 use application::{
     CollectedCount, CollectedEntry, CollectedObservation, CollectedPresence,
-    CollectedPresenceCheck, DataAvailability, DiagnosticEvent, FeedCursor, FeedDiagnosis,
-    FeedFailure, FeedRound, FeedRoundOutcome, FeedRunResult, FeedSource, HeadlineAdmission,
-    InformationError, LinkProbe, NewsFeed, NewsMetadata, RecentHeadlines, SystemPortError,
-    feed_data_source,
+    CollectedPresenceCheck, DataAvailability, DiagnosticEvent, DiagnosticText, DiagnosticsSink,
+    FeedCursor, FeedDiagnosis, FeedFailure, FeedRound, FeedRoundOutcome, FeedRunResult, FeedSource,
+    HeadlineAdmission, InformationError, LinkProbe, NewsFeed, NewsMetadata, ParseDropDiagnosis,
+    ParseDropReason, ParseDropStage, RecentHeadlines, SystemPortError, feed_data_source,
 };
-use domain::{InformationSource, NewsSource};
+use domain::{DataSource, InformationSource, NewsSource};
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -188,8 +188,52 @@ impl<'a, F: NewsFeed, K: CollectedPresenceCheck> WatchedFeed<'a, F, K> {
     }
 }
 
+const fn parse_drop_stage_for_feed(source: DataSource) -> ParseDropStage {
+    match source {
+        DataSource::KindDisclosure
+        | DataSource::DartDisclosureApi
+        | DataSource::DartDisclosureRss
+        | DataSource::SecEdgar => ParseDropStage::Disclosures,
+        DataSource::DartFundamentals => ParseDropStage::DartFundamentals,
+        DataSource::KindCorpList
+        | DataSource::Hankyung
+        | DataSource::Maekyung
+        | DataSource::Yonhap
+        | DataSource::Edaily
+        | DataSource::SegyeFinance
+        | DataSource::GoogleNews
+        | DataSource::WebSearch
+        | DataSource::YahooFinance
+        | DataSource::BankOfKorea
+        | DataSource::FederalReserve
+        | DataSource::UsTreasury
+        | DataSource::Fred => ParseDropStage::News,
+    }
+}
+
+pub fn record_feed_with(sink: &dyn DiagnosticsSink, diagnosis: FeedDiagnosis) {
+    let fetched = *diagnosis.fetched.as_u32();
+    let stored = *diagnosis.stored.as_u32();
+    let linked = *diagnosis.linked.as_u32();
+    let unlinked = stored.saturating_sub(linked);
+    let source = diagnosis.source;
+    let should_report_drop =
+        diagnosis.result == FeedRunResult::Collected && fetched > 0_u32 && unlinked > 0_u32;
+    sink.record(&DiagnosticEvent::Feed(diagnosis));
+    if should_report_drop {
+        sink.record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
+            source,
+            stage: parse_drop_stage_for_feed(source),
+            reason: ParseDropReason::UnlinkedIssuer,
+            dropped: CollectedCount::new(unlinked),
+            kept: CollectedCount::new(linked),
+            detail: DiagnosticText::new("feed-stored-items-unlinked"),
+        }));
+    }
+}
+
 pub fn record_feed(diagnosis: FeedDiagnosis) {
-    crate::diagnostics_log::record(&DiagnosticEvent::Feed(diagnosis));
+    record_feed_with(&crate::diagnostics_log::GlobalDiagnostics, diagnosis);
 }
 
 fn count(items: &[CollectedObservation]) -> u32 {

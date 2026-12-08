@@ -32,6 +32,7 @@ export type {
   HoldingRow,
   HoldingStopReading,
   HoldingStopsView,
+  ParseDropRow,
   PortfolioView,
   ScreenSources,
   SelfCheckProblem,

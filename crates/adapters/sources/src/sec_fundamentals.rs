@@ -3,12 +3,14 @@ use std::fmt;
 use std::sync::Arc;
 
 use application::{
-    DataAvailability, FinancialFact, FinancialLine, FinancialSource, FinancialStatement,
-    FinancialUnit, Fundamentals, InformationError, MetricValue, ResponseMismatch,
+    CollectedCount, DataAvailability, DiagnosticEvent, DiagnosticText, DiagnosticsSink,
+    FinancialFact, FinancialLine, FinancialSource, FinancialStatement, FinancialUnit, Fundamentals,
+    InformationError, MetricValue, ParseDropDiagnosis, ParseDropReason, ParseDropStage,
+    ResponseMismatch,
 };
 use domain::{
-    Amount, AmountInput, CalendarDate, CalendarYear, Currency, DayNumber, Money, MonthNumber,
-    Nanosecond, NumericInput, SpanSeconds, Symbol, TimeSpan, Timestamp, UntrustedText,
+    Amount, AmountInput, CalendarDate, CalendarYear, Currency, DataSource, DayNumber, Money,
+    MonthNumber, Nanosecond, NumericInput, SpanSeconds, Symbol, TimeSpan, Timestamp, UntrustedText,
 };
 use serde::Deserialize;
 use tokio::sync::Mutex;
@@ -72,11 +74,47 @@ pub struct SecAnnualRecord {
     pub net_income: Amount,
     pub total_assets: Amount,
     pub equity: Amount,
+    pub treasury_stock_abs: Option<Amount>,
     pub cash_and_short_inv: Amount,
     pub total_debt: Amount,
     pub operating_cash_flow: Amount,
     pub capital_expenditure: Amount,
     pub shares_outstanding: Option<Amount>,
+}
+
+#[derive(Default)]
+struct SecParseDrops {
+    invalid_dates: u32,
+    unparseable_amounts: u32,
+}
+
+fn saturating_u32(value: usize) -> u32 {
+    let Ok(converted) = u32::try_from(value) else {
+        return u32::MAX;
+    };
+    converted
+}
+
+fn emit_sec_drop(
+    sink: Option<&dyn DiagnosticsSink>,
+    reason: ParseDropReason,
+    dropped: u32,
+    kept: u32,
+    detail: &str,
+) {
+    if dropped == 0_u32 {
+        return;
+    }
+    if let Some(target) = sink {
+        target.record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
+            source: DataSource::SecEdgar,
+            stage: ParseDropStage::SecFundamentals,
+            reason,
+            dropped: CollectedCount::new(dropped),
+            kept: CollectedCount::new(kept),
+            detail: DiagnosticText::new(detail),
+        }));
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -267,6 +305,7 @@ fn extract_duration_by_year(
     taxonomy: &str,
     concept: &str,
     unit_key: &str,
+    drops: &mut SecParseDrops,
 ) -> BTreeMap<i32, DurationValue> {
     let mut by_year: BTreeMap<i32, DurationValue> = BTreeMap::new();
     let Some(items) = root
@@ -285,6 +324,9 @@ fn extract_duration_by_year(
             continue;
         }
         let Some(end) = item.end.as_deref().and_then(parse_iso_date) else {
+            if item.end.is_some() {
+                drops.invalid_dates = drops.invalid_dates.saturating_add(1_u32);
+            }
             continue;
         };
         if !is_annual_duration(item, end) {
@@ -296,6 +338,7 @@ fn extract_duration_by_year(
             .and_then(parse_iso_date)
             .unwrap_or(default_filed);
         let Some(amount) = parse_sec_amount(&item.val) else {
+            drops.unparseable_amounts = drops.unparseable_amounts.saturating_add(1_u32);
             continue;
         };
         let target_year = fiscal_year_for_annual_end(end);
@@ -320,6 +363,7 @@ fn extract_instant_facts(
     taxonomy: &str,
     concept: &str,
     unit_key: &str,
+    drops: &mut SecParseDrops,
 ) -> Vec<InstantFact> {
     let Some(items) = root
         .facts
@@ -338,6 +382,9 @@ fn extract_instant_facts(
             continue;
         }
         let Some(end) = item.end.as_deref().and_then(parse_iso_date) else {
+            if item.end.is_some() {
+                drops.invalid_dates = drops.invalid_dates.saturating_add(1_u32);
+            }
             continue;
         };
         let filed = item
@@ -346,6 +393,7 @@ fn extract_instant_facts(
             .and_then(parse_iso_date)
             .unwrap_or(default_filed);
         let Some(amount) = parse_sec_amount(&item.val) else {
+            drops.unparseable_amounts = drops.unparseable_amounts.saturating_add(1_u32);
             continue;
         };
         out.push(InstantFact {
@@ -363,6 +411,7 @@ fn extract_share_facts(
     taxonomy: &str,
     concept: &str,
     unit_key: &str,
+    drops: &mut SecParseDrops,
 ) -> Vec<ShareFact> {
     let Some(items) = root
         .facts
@@ -381,9 +430,13 @@ fn extract_share_facts(
             continue;
         }
         let Some(end) = item.end.as_deref().and_then(parse_iso_date) else {
+            if item.end.is_some() {
+                drops.invalid_dates = drops.invalid_dates.saturating_add(1_u32);
+            }
             continue;
         };
         let Some(amount) = parse_sec_amount(&item.val) else {
+            drops.unparseable_amounts = drops.unparseable_amounts.saturating_add(1_u32);
             continue;
         };
         if amount.as_decimal().is_sign_negative() || amount.as_decimal().is_zero() {
@@ -500,9 +553,12 @@ fn collect_duration_maps(
     root: &RawCompanyFacts,
     tags: &[(&str, &str)],
     unit_key: &str,
+    drops: &mut SecParseDrops,
 ) -> Vec<BTreeMap<i32, DurationValue>> {
     tags.iter()
-        .map(|(taxonomy, concept)| extract_duration_by_year(root, taxonomy, concept, unit_key))
+        .map(|(taxonomy, concept)| {
+            extract_duration_by_year(root, taxonomy, concept, unit_key, drops)
+        })
         .collect()
 }
 
@@ -510,9 +566,10 @@ fn collect_instant_series(
     root: &RawCompanyFacts,
     tags: &[(&str, &str)],
     unit_key: &str,
+    drops: &mut SecParseDrops,
 ) -> Vec<Vec<InstantFact>> {
     tags.iter()
-        .map(|(taxonomy, concept)| extract_instant_facts(root, taxonomy, concept, unit_key))
+        .map(|(taxonomy, concept)| extract_instant_facts(root, taxonomy, concept, unit_key, drops))
         .collect()
 }
 
@@ -520,9 +577,10 @@ fn collect_share_series(
     root: &RawCompanyFacts,
     tags: &[(&str, &str)],
     unit_key: &str,
+    drops: &mut SecParseDrops,
 ) -> Vec<Vec<ShareFact>> {
     tags.iter()
-        .map(|(taxonomy, concept)| extract_share_facts(root, taxonomy, concept, unit_key))
+        .map(|(taxonomy, concept)| extract_share_facts(root, taxonomy, concept, unit_key, drops))
         .collect()
 }
 
@@ -568,6 +626,13 @@ const EQUITY_TAGS: &[(&str, &str)] = &[
     ),
     ("ifrs-full", "EquityAttributableToOwnersOfParent"),
     ("ifrs-full", "Equity"),
+];
+
+const TREASURY_STOCK_TAGS: &[(&str, &str)] = &[
+    ("us-gaap", "TreasuryStockValue"),
+    ("us-gaap", "TreasuryStockCommonValue"),
+    ("us-gaap", "TreasuryStockValueAcquiredCostMethod"),
+    ("ifrs-full", "TreasuryShares"),
 ];
 
 const OCF_TAGS: &[(&str, &str)] = &[
@@ -621,6 +686,7 @@ struct SecFactTables {
     net_income: DurationSeries,
     assets: InstantSeries,
     equity: InstantSeries,
+    treasury_stock: InstantSeries,
     ocf: DurationSeries,
     capex: DurationSeries,
     shares: ShareSeries,
@@ -628,17 +694,19 @@ struct SecFactTables {
     debt: SecDebtTables,
 }
 
-fn load_sec_cash_tables(root: &RawCompanyFacts) -> SecCashTables {
+fn load_sec_cash_tables(root: &RawCompanyFacts, drops: &mut SecParseDrops) -> SecCashTables {
     SecCashTables {
         combined: collect_instant_series(
             root,
             &[("us-gaap", "CashCashEquivalentsAndShortTermInvestments")],
             "USD",
+            drops,
         ),
         cash_only: collect_instant_series(
             root,
             &[("us-gaap", "CashAndCashEquivalentsAtCarryingValue")],
             "USD",
+            drops,
         ),
         short_inv: collect_instant_series(
             root,
@@ -647,6 +715,7 @@ fn load_sec_cash_tables(root: &RawCompanyFacts) -> SecCashTables {
                 ("us-gaap", "MarketableSecuritiesCurrent"),
             ],
             "USD",
+            drops,
         ),
         fallback: collect_instant_series(
             root,
@@ -655,12 +724,13 @@ fn load_sec_cash_tables(root: &RawCompanyFacts) -> SecCashTables {
                 ("ifrs-full", "CashAndCashEquivalents"),
             ],
             "USD",
+            drops,
         ),
     }
 }
 
-fn load_sec_debt_tables(root: &RawCompanyFacts) -> SecDebtTables {
-    let load = |concept: &str| extract_instant_facts(root, "us-gaap", concept, "USD");
+fn load_sec_debt_tables(root: &RawCompanyFacts, drops: &mut SecParseDrops) -> SecDebtTables {
+    let mut load = |concept: &str| extract_instant_facts(root, "us-gaap", concept, "USD", drops);
     SecDebtTables {
         long_and_lease: load("LongTermDebtAndCapitalLeaseObligations"),
         debt_current: load("DebtCurrent"),
@@ -671,18 +741,19 @@ fn load_sec_debt_tables(root: &RawCompanyFacts) -> SecDebtTables {
     }
 }
 
-fn load_sec_fact_tables(root: &RawCompanyFacts) -> SecFactTables {
+fn load_sec_fact_tables(root: &RawCompanyFacts, drops: &mut SecParseDrops) -> SecFactTables {
     SecFactTables {
-        revenue: collect_duration_maps(root, REVENUE_TAGS, "USD"),
-        ebit: collect_duration_maps(root, EBIT_TAGS, "USD"),
-        net_income: collect_duration_maps(root, NET_INCOME_TAGS, "USD"),
-        assets: collect_instant_series(root, ASSET_TAGS, "USD"),
-        equity: collect_instant_series(root, EQUITY_TAGS, "USD"),
-        ocf: collect_duration_maps(root, OCF_TAGS, "USD"),
-        capex: collect_duration_maps(root, CAPEX_TAGS, "USD"),
-        shares: collect_share_series(root, SHARE_TAGS, "shares"),
-        cash: load_sec_cash_tables(root),
-        debt: load_sec_debt_tables(root),
+        revenue: collect_duration_maps(root, REVENUE_TAGS, "USD", drops),
+        ebit: collect_duration_maps(root, EBIT_TAGS, "USD", drops),
+        net_income: collect_duration_maps(root, NET_INCOME_TAGS, "USD", drops),
+        assets: collect_instant_series(root, ASSET_TAGS, "USD", drops),
+        equity: collect_instant_series(root, EQUITY_TAGS, "USD", drops),
+        treasury_stock: collect_instant_series(root, TREASURY_STOCK_TAGS, "USD", drops),
+        ocf: collect_duration_maps(root, OCF_TAGS, "USD", drops),
+        capex: collect_duration_maps(root, CAPEX_TAGS, "USD", drops),
+        shares: collect_share_series(root, SHARE_TAGS, "shares", drops),
+        cash: load_sec_cash_tables(root, drops),
+        debt: load_sec_debt_tables(root, drops),
     }
 }
 
@@ -731,6 +802,9 @@ fn build_annual_record(tables: &SecFactTables, year: i32) -> Option<SecAnnualRec
     let capex = first_duration_for_year(&tables.capex, year)
         .map_or(Amount::ZERO, |item| abs_amount(item.amount));
     let shares = first_share_for_record(&tables.shares, annual_end, rev.accn.as_deref());
+    let treasury_stock_abs = first_instant_for_end(&tables.treasury_stock, annual_end)
+        .map(|item| abs_amount(item.amount))
+        .filter(|amount| !amount.as_decimal().is_zero());
     Some(SecAnnualRecord {
         fiscal_year: year,
         fiscal_end: annual_end,
@@ -739,6 +813,7 @@ fn build_annual_record(tables: &SecFactTables, year: i32) -> Option<SecAnnualRec
         net_income: net.amount,
         total_assets: assets.amount,
         equity: equity.amount,
+        treasury_stock_abs,
         cash_and_short_inv: resolve_cash_for_end(&tables.cash, annual_end),
         total_debt: resolve_debt_for_end(&tables.debt, annual_end),
         operating_cash_flow: ocf.amount,
@@ -747,22 +822,69 @@ fn build_annual_record(tables: &SecFactTables, year: i32) -> Option<SecAnnualRec
     })
 }
 
-pub fn parse_sec_company_facts(
+fn parse_sec_company_facts_with_diagnostics(
     body: &[u8],
+    sink: Option<&dyn DiagnosticsSink>,
 ) -> Result<BTreeMap<i32, SecAnnualRecord>, InformationError> {
     let root: RawCompanyFacts = serde_json::from_slice(body).map_err(|_error| schema_error())?;
-    let tables = load_sec_fact_tables(&root);
+    let mut drops = SecParseDrops::default();
+    let tables = load_sec_fact_tables(&root, &mut drops);
     let mut years: BTreeSet<i32> = BTreeSet::new();
     for map in &tables.revenue {
         years.extend(map.keys().copied());
     }
     let mut out = BTreeMap::new();
-    for year in years {
-        if let Some(record) = build_annual_record(&tables, year) {
-            let _prev = out.insert(year, record);
+    let mut incomplete_years = 0_u32;
+    for year in &years {
+        if let Some(record) = build_annual_record(&tables, *year) {
+            let _prev = out.insert(*year, record);
+        } else {
+            incomplete_years = incomplete_years.saturating_add(1_u32);
         }
     }
+    let kept = saturating_u32(out.len());
+    if drops.invalid_dates > 0_u32 {
+        emit_sec_drop(
+            sink,
+            ParseDropReason::InvalidRowTimestamp,
+            drops.invalid_dates,
+            kept,
+            "sec-invalid-end-date",
+        );
+    }
+    if drops.unparseable_amounts > 0_u32 {
+        emit_sec_drop(
+            sink,
+            ParseDropReason::UnparseableAmount,
+            drops.unparseable_amounts,
+            kept,
+            "sec-unparseable-amount",
+        );
+    }
+    if incomplete_years > 0_u32 {
+        emit_sec_drop(
+            sink,
+            ParseDropReason::MissingRequiredField,
+            incomplete_years,
+            kept,
+            "sec-annual-record-incomplete",
+        );
+    } else if !root.facts.is_empty() && out.is_empty() {
+        emit_sec_drop(
+            sink,
+            ParseDropReason::UnmappedAccountLabel,
+            1_u32,
+            0_u32,
+            "sec-facts-no-mapped-annual-records",
+        );
+    }
     Ok(out)
+}
+
+pub fn parse_sec_company_facts(
+    body: &[u8],
+) -> Result<BTreeMap<i32, SecAnnualRecord>, InformationError> {
+    parse_sec_company_facts_with_diagnostics(body, None)
 }
 
 fn usd_line(
@@ -793,7 +915,7 @@ fn record_to_statements(
         usd_line("IS: OperatingIncome", record.operating_income, as_of)?,
         usd_line("IS: NetIncome", record.net_income, as_of)?,
     ];
-    let balance = vec![
+    let mut balance = vec![
         usd_line("BS: TotalAssets", record.total_assets, as_of)?,
         usd_line("BS: StockholdersEquity", record.equity, as_of)?,
         usd_line(
@@ -803,6 +925,9 @@ fn record_to_statements(
         )?,
         usd_line("BS: TotalDebt", record.total_debt, as_of)?,
     ];
+    if let Some(treasury) = record.treasury_stock_abs {
+        balance.push(usd_line("BS: TreasuryStock", treasury, as_of)?);
+    }
     let cash_flow = vec![
         usd_line("CF: OperatingCashFlow", record.operating_cash_flow, as_of)?,
         usd_line("CF: CapitalExpenditures", record.capital_expenditure, as_of)?,
@@ -897,6 +1022,7 @@ pub struct SecFundamentalsClient {
     client: Arc<SourceHttpClient>,
     cache: Arc<SecFundamentalsCache>,
     fixed_map: Option<Arc<SecTickerCikMap>>,
+    diagnostics: Option<Arc<dyn DiagnosticsSink>>,
 }
 
 impl fmt::Debug for SecFundamentalsClient {
@@ -913,6 +1039,7 @@ impl SecFundamentalsClient {
             client,
             cache: Arc::new(SecFundamentalsCache::default()),
             fixed_map: None,
+            diagnostics: None,
         }
     }
 
@@ -926,6 +1053,18 @@ impl SecFundamentalsClient {
     pub fn with_ticker_map(mut self, map: Arc<SecTickerCikMap>) -> Self {
         self.fixed_map = Some(map);
         self
+    }
+
+    #[must_use]
+    pub fn with_diagnostics(mut self, sink: Arc<dyn DiagnosticsSink>) -> Self {
+        self.diagnostics = Some(sink);
+        self
+    }
+
+    fn diagnostics_sink(&self) -> Option<&dyn DiagnosticsSink> {
+        self.diagnostics
+            .as_deref()
+            .or_else(|| self.client.diagnostics_sink().map(Arc::as_ref))
     }
 
     async fn resolve_cik(
@@ -985,7 +1124,8 @@ impl SecFundamentalsClient {
                 return Err(http_status_to_error(HttpDataSource::SecEdgar, status));
             }
         };
-        let records = parse_sec_company_facts(payload.body())?;
+        let records =
+            parse_sec_company_facts_with_diagnostics(payload.body(), self.diagnostics_sink())?;
         self.cache.remember_company(cik, records.clone()).await;
         Ok(DataAvailability::Available(records))
     }

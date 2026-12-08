@@ -17,6 +17,7 @@ import type {
   OrderReconciliationIssue,
   OrderReconciliationView,
 } from "./order-views";
+import { parseDropRowSchema } from "./parse-drop-schema";
 import type {
   AiUsageRow,
   CheckRecord,
@@ -193,6 +194,7 @@ const rawStatusSchema = z.strictObject({
   records: z.array(checkRecordSchema).optional(),
   ai_usage: z.array(aiUsageRowSchema).optional(),
   order_reconciliation: orderReconciliationSchema.optional(),
+  parse_drops: z.array(parseDropRowSchema).optional(),
   checked_at: timestampSchema.optional(),
 });
 
@@ -229,6 +231,7 @@ const statusSchema = rawStatusSchema.transform((raw, context): StatusView => {
     ...buildAiState(raw),
     sources,
     aiUsage: raw.ai_usage ?? [],
+    parseDrops: raw.parse_drops ?? [],
     ...(raw.order_reconciliation === undefined
       ? {}
       : { orderReconciliation: raw.order_reconciliation }),

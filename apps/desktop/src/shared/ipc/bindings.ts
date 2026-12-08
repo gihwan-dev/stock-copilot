@@ -3325,6 +3325,36 @@ export type UiOrderSwitchOutcome = {
 export type UiOrderSwitchOutcomeKind =
   "changed" | "unchanged" | "denied" | "unavailable";
 
+export type UiParseDropReason =
+  | "unmapped-account-label"
+  | "unparseable-amount"
+  | "currency-or-period-mismatch"
+  | "invalid-row-timestamp"
+  | "unlinked-issuer"
+  | "missing-required-field"
+  | "claim-verification-rejected"
+  | "partial-batch-dropped";
+
+export type UiParseDropRow = {
+  source: string;
+  stage: UiParseDropStage;
+  reason: UiParseDropReason;
+  dropped_count: number;
+  last_seen_at: string;
+  detail: string;
+};
+
+export type UiParseDropStage =
+  | "dart-fundamentals"
+  | "sec-fundamentals"
+  | "quant-inputs"
+  | "research-inputs"
+  | "disclosures"
+  | "news"
+  | "market-candles"
+  | "order-history"
+  | "ai-output-verification";
+
 export type UiPerformanceLine =
   UiPerformanceLine_Serialize | UiPerformanceLine_Deserialize;
 
@@ -4032,6 +4062,7 @@ export type UiStatusView_Deserialize = {
   records?: UiCheckRecord[];
   ai_usage?: UiAiUsageRow[];
   order_reconciliation?: UiOrderReconciliation_Deserialize | null;
+  parse_drops?: UiParseDropRow[];
   checked_at?: string | null;
 };
 
@@ -4044,6 +4075,7 @@ export type UiStatusView_Serialize = {
   records?: UiCheckRecord[];
   ai_usage?: UiAiUsageRow[];
   order_reconciliation?: UiOrderReconciliation_Serialize;
+  parse_drops?: UiParseDropRow[];
   checked_at?: string;
 };
 

@@ -128,6 +128,31 @@ const catalog = {
   "task.thesis-review": { ko: "논거 노트 점검" as UiText },
   "task.claim-verification": { ko: "근거 검증" as UiText },
   "task.paired-comparison": { ko: "종목 비교" as UiText },
+  "parseDropSource.toss-broker": { ko: "토스증권" as UiText },
+  "parseDropSource.ai-analysis": { ko: "AI 분석" as UiText },
+  "parseDropStage.dart-fundamentals": { ko: "DART 재무 파싱" as UiText },
+  "parseDropStage.sec-fundamentals": { ko: "SEC 재무 파싱" as UiText },
+  "parseDropStage.quant-inputs": { ko: "정량 지표 입력" as UiText },
+  "parseDropStage.research-inputs": { ko: "리서치 입력 변환" as UiText },
+  "parseDropStage.disclosures": { ko: "공시 수집·연결" as UiText },
+  "parseDropStage.news": { ko: "뉴스 수집·연결" as UiText },
+  "parseDropStage.market-candles": { ko: "시세 캔들 읽기" as UiText },
+  "parseDropStage.order-history": { ko: "주문 내역 읽기" as UiText },
+  "parseDropStage.ai-output-verification": { ko: "AI 출력 검증" as UiText },
+  "parseDropReason.unmapped-account-label": {
+    ko: "계정과목 미매핑" as UiText,
+  },
+  "parseDropReason.unparseable-amount": { ko: "금액 형식 오류" as UiText },
+  "parseDropReason.currency-or-period-mismatch": {
+    ko: "통화·결산기간 불일치" as UiText,
+  },
+  "parseDropReason.invalid-row-timestamp": { ko: "시각 형식 오류" as UiText },
+  "parseDropReason.unlinked-issuer": { ko: "발행체 미연결" as UiText },
+  "parseDropReason.missing-required-field": { ko: "필수 항목 누락" as UiText },
+  "parseDropReason.claim-verification-rejected": {
+    ko: "근거·수치 검증 거절" as UiText,
+  },
+  "parseDropReason.partial-batch-dropped": { ko: "일부 행 누락" as UiText },
 } as const;
 
 export type StatusIpcMessageKey = keyof typeof catalog;

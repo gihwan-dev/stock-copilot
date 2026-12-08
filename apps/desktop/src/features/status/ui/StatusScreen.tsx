@@ -24,6 +24,7 @@ import { DataStatusCard } from "./DataStatusCard";
 import { SourcesCard } from "./SourcesCard";
 import {
   OrderReconciliationCard,
+  ParseDropsCard,
   RecordsCard,
   UsageCard,
 } from "./StatusTables";
@@ -126,6 +127,7 @@ const StatusReady = (props: {
       checkedAt={props.view.checkedAt}
       refetchPhase={props.refetchPhase}
     />
+    <ParseDropsCard parseDrops={props.view.parseDrops} />
     <RecordsCard records={props.view.records} />
   </Stack>
 );

@@ -115,6 +115,26 @@ pub(crate) async fn load_important_disclosures(
     }
 }
 
+pub(crate) fn expand_held_names(
+    held: Vec<HeldName>,
+    directory: &InstrumentDirectory,
+) -> Vec<HeldName> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut expanded = Vec::with_capacity(held.len());
+    for entry in held {
+        for linked in crate::collected_links::linked_instrument_ids(directory, &entry.instrument) {
+            if seen.insert(linked.clone()) {
+                expanded.push(HeldName {
+                    instrument: linked,
+                    symbol: entry.symbol.clone(),
+                    name: entry.name.clone(),
+                });
+            }
+        }
+    }
+    expanded
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_important_disclosures<R: Runtime>(
@@ -132,7 +152,10 @@ pub async fn get_important_disclosures<R: Runtime>(
         .try_state::<InstrumentDirectory>()
         .map_or_else(InstrumentDirectory::default, |names| names.inner().clone());
     let screen = app.try_state::<ScreenState>();
-    let held = held_names(screen.as_ref().map(tauri::State::inner), &directory).await;
+    let held = expand_held_names(
+        held_names(screen.as_ref().map(tauri::State::inner), &directory).await,
+        &directory,
+    );
     let mut view = load_important_disclosures(&state, &held).await?;
     view.checked_at = managed_now_kst(&app);
     Ok(view)

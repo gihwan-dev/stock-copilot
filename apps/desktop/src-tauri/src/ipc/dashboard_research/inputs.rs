@@ -18,13 +18,13 @@ use std::{
 use tauri::{AppHandle, Manager, Runtime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum AccountSyncCoverage {
+pub(crate) enum AccountSyncCoverage {
     Complete,
     Partial,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum InventoryFailure {
+pub(crate) enum InventoryFailure {
     SyncPending,
     SyncFailed,
     StorageFailed,
@@ -36,17 +36,17 @@ pub(super) enum CollectFailure {
     StorageUnavailable,
 }
 
-pub(super) struct Book {
+pub(crate) struct Book {
     pub(super) holdings_scope: String,
     pub(super) candidates_scope: String,
-    pub(super) coverage: AccountSyncCoverage,
+    pub(crate) coverage: AccountSyncCoverage,
     selected_accounts: Vec<i64>,
     held: BTreeSet<Symbol>,
     evidence: Vec<BriefingSource>,
 }
 
 impl Book {
-    pub(super) fn held_symbols(&self) -> Vec<Symbol> {
+    pub(crate) fn held_symbols(&self) -> Vec<Symbol> {
         self.held.iter().cloned().collect()
     }
 
@@ -217,7 +217,7 @@ pub(super) async fn holdings<P: PortTypes>(
     holdings_for(ports, &accounts).await
 }
 
-pub(super) async fn holdings_for<P: PortTypes>(
+pub(crate) async fn holdings_for<P: PortTypes>(
     ports: &Ports<P>,
     accounts: &[domain::AccountId],
 ) -> Result<Option<Arc<Book>>, InventoryFailure> {
@@ -429,10 +429,12 @@ async fn holdings_report<R: Runtime>(
         let ids = value
             .held
             .iter()
-            .filter_map(|symbol| {
-                directory
-                    .entry(symbol)
-                    .map(|entry| entry.master.row().instrument_id.clone())
+            .filter_map(|symbol| directory.entry(symbol))
+            .flat_map(|entry| {
+                crate::collected_links::linked_instrument_ids(
+                    directory.inner(),
+                    &entry.master.row().instrument_id,
+                )
             })
             .collect::<BTreeSet<_>>();
         if !ids.is_empty() {

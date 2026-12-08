@@ -891,7 +891,7 @@ mod quant_inputs;
 pub use quant_inputs::{
     AnnualFinancials, DailyPriceFeatures, FinancialsExtraction, QuantStockSources,
     assemble_quant_stock_input, extract_annual_financials, extract_annual_financials_or_zero_cash,
-    summarize_daily_prices,
+    extract_treasury_stock_abs, summarize_daily_prices,
 };
 mod quant_score;
 pub use quant_score::{

@@ -326,11 +326,32 @@ impl<A: AiProvider> ResearchAnalyst for AiResearchAnalyst<'_, A> {
             RunPurpose::DeepResearch,
         )
         .await?;
-        let parsed: DraftWire = serde_json::from_str(strip_code_fence(&output.text))
-            .map_err(|_error| AnalysisFailure::Rejected)?;
-        let claims = parse_draft_claims(parsed.claims)?;
-        ResearchDraft::try_new(stance, claims).map_err(|_error| AnalysisFailure::Rejected)
+        let parsed: DraftWire =
+            serde_json::from_str(strip_code_fence(&output.text)).map_err(|_error| {
+                record_ai_verification_drop("deep-research-draft-invalid-json");
+                AnalysisFailure::Rejected
+            })?;
+        let claims = parse_draft_claims(parsed.claims).inspect_err(|_error| {
+            record_ai_verification_drop("deep-research-draft-invalid-claims");
+        })?;
+        ResearchDraft::try_new(stance, claims).map_err(|_error| {
+            record_ai_verification_drop("deep-research-draft-empty-or-invalid");
+            AnalysisFailure::Rejected
+        })
     }
+}
+
+fn record_ai_verification_drop(detail: &str) {
+    crate::diagnostics_log::record(&application::DiagnosticEvent::ParseDrop(
+        application::ParseDropDiagnosis {
+            source: domain::DataSource::WebSearch,
+            stage: application::ParseDropStage::AiOutputVerification,
+            reason: application::ParseDropReason::ClaimVerificationRejected,
+            dropped: application::CollectedCount::new(1_u32),
+            kept: application::CollectedCount::new(0_u32),
+            detail: application::DiagnosticText::new(detail),
+        },
+    ));
 }
 
 #[derive(Deserialize)]
@@ -373,13 +394,25 @@ impl<A: AiProvider> ClaimVerifier for AiClaimVerifier<'_, A> {
             RunPurpose::ClaimVerification,
         )
         .await?;
-        let parsed: VerifyWire = serde_json::from_str(strip_code_fence(&output.text))
-            .map_err(|_error| AnalysisFailure::Rejected)?;
+        let parsed: VerifyWire =
+            serde_json::from_str(strip_code_fence(&output.text)).map_err(|_error| {
+                record_ai_verification_drop("deep-research-verify-invalid-json");
+                AnalysisFailure::Rejected
+            })?;
         match parsed.support.trim().to_ascii_lowercase().as_str() {
             "supported" => Ok(ClaimSupport::Supported),
-            "unsupported" => Ok(ClaimSupport::Unsupported),
-            "contradicted" => Ok(ClaimSupport::Contradicted),
-            _ => Err(AnalysisFailure::Rejected),
+            "unsupported" => {
+                record_ai_verification_drop("deep-research-claim-unsupported");
+                Ok(ClaimSupport::Unsupported)
+            }
+            "contradicted" => {
+                record_ai_verification_drop("deep-research-claim-contradicted");
+                Ok(ClaimSupport::Contradicted)
+            }
+            _ => {
+                record_ai_verification_drop("deep-research-verify-unknown-verdict");
+                Err(AnalysisFailure::Rejected)
+            }
         }
     }
 }
@@ -528,8 +561,11 @@ impl<A: AiProvider> ResearchConcluder for AiResearchConcluder<'_, A> {
             RunPurpose::DeepResearch,
         )
         .await?;
-        let parsed: ConclusionWire = serde_json::from_str(strip_code_fence(&output.text))
-            .map_err(|_error| AnalysisFailure::Rejected)?;
+        let parsed: ConclusionWire =
+            serde_json::from_str(strip_code_fence(&output.text)).map_err(|_error| {
+                record_ai_verification_drop("deep-research-conclusion-invalid-json");
+                AnalysisFailure::Rejected
+            })?;
         let estimates = match &self.prepared {
             Some(issued) => build_estimate_input(
                 issued,
@@ -537,7 +573,10 @@ impl<A: AiProvider> ResearchConcluder for AiResearchConcluder<'_, A> {
                 self.identity,
                 output.actual_model.as_deref(),
                 (self.base_run, self.now),
-            )?
+            )
+            .inspect_err(|_error| {
+                record_ai_verification_drop("deep-research-conclusion-rejected");
+            })?
             .into_iter()
             .collect(),
             None => Vec::new(),

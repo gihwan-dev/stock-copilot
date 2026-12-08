@@ -19,6 +19,7 @@ import type {
   OrderReconciliationView,
 } from "../../../shared/ipc";
 import { statusText, type StatusMessageKey } from "../messages";
+export { ParseDropsCard } from "./ParseDropsCard";
 
 const TableRoot = Table.Root;
 const TableHead = Table.Head;

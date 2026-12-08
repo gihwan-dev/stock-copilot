@@ -501,49 +501,81 @@ fn income_sign_policy(parsed: &[ParsedLine<'_>]) -> LossSignPolicy {
     }
 }
 
-fn income_accounts(parsed: &[ParsedLine<'_>]) -> Option<(Amount, Amount, Amount)> {
-    let sales = [
+fn sales_patterns() -> [AccountPattern; 15] {
+    [
         "매출액",
         "수익(매출액)",
         "매출액(수익)",
         "영업수익",
+        "순영업수익",
+        "총영업수익",
         "매출",
         "매출총액",
         "상품매출및제품매출",
         "수익",
         "이자수익",
+        "순이자수익",
+        "이자수익및수수료수익",
+        "보험수익",
         "Revenue",
     ]
     .map(AccountName::new)
-    .map(AccountPattern::normal);
-    let operating = [
+    .map(AccountPattern::normal)
+}
+
+fn operating_patterns() -> [AccountPattern; 14] {
+    [
         AccountPattern::normal(AccountName::new("영업이익")),
         AccountPattern::normal(AccountName::new("영업이익(손실)")),
         AccountPattern::normal(AccountName::new("영업이익(영업손실)")),
+        AccountPattern::normal(AccountName::new("영업이익(손실)합계")),
         AccountPattern::normal(AccountName::new("영업손익")),
+        AccountPattern::normal(AccountName::new("영업손실(이익)")),
+        AccountPattern::normal(AccountName::new("연결영업이익")),
+        AccountPattern::normal(AccountName::new("연결영업이익(손실)")),
+        AccountPattern::normal(AccountName::new("연결영업손익")),
         AccountPattern::loss(AccountName::new("영업손실")),
+        AccountPattern::loss(AccountName::new("연결영업손실")),
         AccountPattern::normal(AccountName::new("계속영업이익(손실)")),
+        AccountPattern::loss(AccountName::new("계속영업손실")),
         AccountPattern::normal(AccountName::new("OperatingIncome")),
-    ];
-    let net = [
+    ]
+}
+
+fn net_income_patterns() -> [AccountPattern; 23] {
+    [
         AccountPattern::normal(AccountName::new("지배기업의소유주에게귀속되는당기순이익")),
         AccountPattern::normal(AccountName::new(
             "지배기업의소유주에게귀속되는당기순이익(손실)",
         )),
+        AccountPattern::normal(AccountName::new("지배기업의소유주에게귀속되는당기순손익")),
         AccountPattern::loss(AccountName::new("지배기업의소유주에게귀속되는당기순손실")),
         AccountPattern::normal(AccountName::new("지배기업소유주지분순이익")),
         AccountPattern::normal(AccountName::new("지배기업소유주지분순이익(손실)")),
+        AccountPattern::normal(AccountName::new("지배기업소유주지분순손익")),
         AccountPattern::loss(AccountName::new("지배기업소유주지분순손실")),
+        AccountPattern::normal(AccountName::new("지배기업소유주지분당기순이익")),
+        AccountPattern::normal(AccountName::new("지배기업소유주지분당기순이익(손실)")),
+        AccountPattern::loss(AccountName::new("지배기업소유주지분당기순손실")),
         AccountPattern::normal(AccountName::new("당기순이익")),
         AccountPattern::normal(AccountName::new("당기순이익(손실)")),
+        AccountPattern::normal(AccountName::new("당기순이익(당기순손실)")),
+        AccountPattern::normal(AccountName::new("당기순손익")),
         AccountPattern::normal(AccountName::new("연결당기순이익")),
         AccountPattern::normal(AccountName::new("연결당기순이익(손실)")),
+        AccountPattern::normal(AccountName::new("연결당기순손익")),
         AccountPattern::loss(AccountName::new("당기순손실")),
         AccountPattern::loss(AccountName::new("연결당기순손실")),
         AccountPattern::normal(AccountName::new("반기순이익(손실)")),
         AccountPattern::normal(AccountName::new("분기순이익(손실)")),
         AccountPattern::normal(AccountName::new("NetIncome")),
-    ];
+    ]
+}
+
+fn income_accounts(parsed: &[ParsedLine<'_>]) -> Option<(Amount, Amount, Amount)> {
+    let sales = sales_patterns();
+    let operating = operating_patterns();
+    let net = net_income_patterns();
     let income = StatementSection::Income;
     let sign_policy = income_sign_policy(parsed);
     Some((
@@ -706,6 +738,24 @@ pub fn extract_annual_financials_or_zero_cash(
     lines: &[(UntrustedText, Amount)],
 ) -> FinancialsExtraction {
     extract_with_cash_requirement(lines, CashRequirement::ZeroFallback)
+}
+
+#[must_use]
+pub fn extract_treasury_stock_abs(lines: &[(UntrustedText, Amount)]) -> Option<Amount> {
+    let parsed: Vec<ParsedLine<'_>> = lines
+        .iter()
+        .map(|(label, amount)| ParsedLine {
+            section: section_of(label),
+            account: label,
+            amount: *amount,
+        })
+        .collect();
+    let patterns = ["TreasuryStock", "자기주식", "자기주식(차감)"]
+        .map(AccountName::new)
+        .map(AccountPattern::normal);
+    first_match(&parsed, StatementSection::BalanceSheet, &patterns)
+        .map(|amount| Amount::new(amount.as_decimal().abs()))
+        .filter(|amount| amount.as_decimal() > Decimal::ZERO)
 }
 
 #[must_use]

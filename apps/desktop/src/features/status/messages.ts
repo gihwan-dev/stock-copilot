@@ -102,6 +102,15 @@ const catalog = {
   reconciliationIssuesCaption: { ko: "차이가 발견된 주문 목록" as UiText },
   reconciliationOrderId: { ko: "주문 번호" as UiText },
   reconciliationDetail: { ko: "차이 내용" as UiText },
+  parseDropsTitle: { ko: "데이터 파싱 누락 기록" as UiText },
+  parseDropsEmpty: {
+    ko: "수신된 데이터 중 파싱 과정에서 누락된 항목이 없어요." as UiText,
+  },
+  parseDropSource: { ko: "출처" as UiText },
+  parseDropStage: { ko: "단계" as UiText },
+  parseDropReason: { ko: "사유" as UiText },
+  parseDropCount: { ko: "누락 건수" as UiText },
+  parseDropLastSeen: { ko: "최근 시각" as UiText },
   loadingTitle: { ko: "상태를 불러오는 중이에요" as UiText },
   emptyTitle: { ko: "아직 점검 기록이 없어요" as UiText },
   emptyBody: {

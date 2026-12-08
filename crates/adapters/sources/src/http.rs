@@ -412,6 +412,20 @@ impl SourceHttpClient {
     }
 
     #[must_use]
+    pub const fn diagnostics_sink(&self) -> Option<&Arc<dyn DiagnosticsSink>> {
+        self.diagnostics.as_ref()
+    }
+
+    pub fn record_parse_drop(&self, diagnosis: application::ParseDropDiagnosis) {
+        if *diagnosis.dropped.as_u32() == 0_u32 {
+            return;
+        }
+        if let Some(sink) = self.diagnostics.as_ref() {
+            sink.record(&DiagnosticEvent::ParseDrop(diagnosis));
+        }
+    }
+
+    #[must_use]
     pub fn now(&self) -> domain::Timestamp {
         self.limiter.current_timestamp()
     }

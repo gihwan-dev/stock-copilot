@@ -152,7 +152,12 @@ fn directory<R: Runtime>(app: &AppHandle<R>) -> InstrumentDirectory {
 
 pub async fn held_instruments<R: Runtime>(app: &AppHandle<R>) -> BTreeSet<InstrumentId> {
     let screen = app.try_state::<ScreenState>();
-    held_instrument_ids(screen.as_ref().map(tauri::State::inner), &directory(app)).await
+    let dir = directory(app);
+    held_instrument_ids(screen.as_ref().map(tauri::State::inner), &dir)
+        .await
+        .into_iter()
+        .flat_map(|id| crate::collected_links::linked_instrument_ids(&dir, &id))
+        .collect()
 }
 
 pub async fn record_app_arrivals<R: Runtime, P: PortTypes>(
