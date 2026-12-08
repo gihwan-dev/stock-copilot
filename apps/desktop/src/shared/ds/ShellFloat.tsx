@@ -6,6 +6,7 @@ import {
   type GroupImperativeHandle,
 } from "react-resizable-panels";
 import {
+  floatDrag,
   floatTools,
   layoutPercent,
   panelShareText,
@@ -20,6 +21,7 @@ import {
   sheetLimits,
   useFollowEnd,
 } from "../platform/input";
+import { ChatScrollSlot } from "./ChatInput";
 import {
   ChatFooter,
   ChatHead,
@@ -44,19 +46,24 @@ const resizeLabels = {
   top: "shell.resizeChatHeight",
   bottom: "shell.resizeChatBottom",
 } as const;
-const ResizeHandle = (props: {
-  readonly edge: ResizeEdge;
-  readonly onReset?: (() => void) | undefined;
-}): ReactElement => {
-  const orientation = resizeOrientations[props.edge];
+type SheetRect = ReturnType<typeof sheetLimits.readRect>;
+const resizeHandle = (
+  edge: ResizeEdge,
+  rect: SheetRect,
+  onReset?: () => void,
+): ReactElement => {
+  const orientation = resizeOrientations[edge];
   return (
     <div
       role="separator"
       tabIndex={0}
       aria-orientation={orientation}
-      aria-label={text(resizeLabels[props.edge], "ko")}
-      data-assistant-resize={props.edge}
-      onDoubleClick={props.onReset}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={floatDrag.edgeValue(rect, edge)}
+      aria-label={text(resizeLabels[edge], "ko")}
+      data-assistant-resize={edge}
+      onDoubleClick={onReset}
       className={
         orientation === "vertical"
           ? "flex-none px-gap-hairline cursor-pointer hover:bg-primary focus-visible:bg-primary focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-focus-ring"
@@ -65,31 +72,30 @@ const ResizeHandle = (props: {
     />
   );
 };
-const AssistantSheet = (props: {
+const assistantSheet = (props: {
   readonly state: PanelState;
   readonly resizable: "yes" | "no";
+  readonly rect: SheetRect;
   readonly onReset?: () => void;
   readonly children: AppShellProps["assistant"];
-}): ReactElement => (
-  <div data-assistant-window="" className={sheetClasses[props.state]}>
-    {props.resizable === "yes" ? (
-      <ResizeHandle edge="left" onReset={props.onReset} />
-    ) : null}
-    <div className="flex flex-col flex-1 scroll-flex">
-      {props.resizable === "yes" ? (
-        <ResizeHandle edge="top" onReset={props.onReset} />
-      ) : null}
-      <ChatDragHandle onReset={props.onReset} />
-      <div className="flex flex-col flex-1 scroll-flex">{props.children}</div>
-      {props.resizable === "yes" ? (
-        <ResizeHandle edge="bottom" onReset={props.onReset} />
-      ) : null}
+}): ReactElement => {
+  const edge = (side: ResizeEdge): ReactElement | null =>
+    props.resizable === "yes"
+      ? resizeHandle(side, props.rect, props.onReset)
+      : null;
+  return (
+    <div data-assistant-window="" className={sheetClasses[props.state]}>
+      {edge("left")}
+      <div className="flex flex-col flex-1 scroll-flex">
+        {edge("top")}
+        <ChatDragHandle onReset={props.onReset} />
+        <div className="flex flex-col flex-1 scroll-flex">{props.children}</div>
+        {edge("bottom")}
+      </div>
+      {edge("right")}
     </div>
-    {props.resizable === "yes" ? (
-      <ResizeHandle edge="right" onReset={props.onReset} />
-    ) : null}
-  </div>
-);
+  );
+};
 type SpacerId =
   "assistant-left" | "assistant-right" | "assistant-top" | "assistant-bottom";
 type AxisArgs = {
@@ -103,12 +109,14 @@ type AxisArgs = {
   readonly minMid: typeof sheetLimits.minSize | typeof sheetLimits.minHeight;
   readonly maxMid: typeof sheetLimits.maxSize | PanelShare;
   readonly setGroup: (handle: Readonly<GroupImperativeHandle> | null) => void;
+  readonly onSync: () => void;
   readonly content: ReactElement;
 };
 const axisGroup = (args: AxisArgs): ReactElement => (
   <Group
     groupRef={args.setGroup}
     orientation={args.axis}
+    onLayoutChange={args.onSync}
     className="flex flex-1 scroll-flex pointer-pass"
   >
     <Panel
@@ -141,14 +149,16 @@ const ResizableSheet = (props: {
   readonly children: AppShellProps["assistant"];
 }): ReactElement => {
   const [initial] = useState(readInitialRect);
+  const [rect, setRect] = useState(initial);
   const [hGroup, setHGroup] = useGroupCallbackRef();
   const [vGroup, setVGroup] = useGroupCallbackRef();
-  useFollowEnd(useId(), "none", { state: props.state, hGroup, vGroup });
+  const host = { state: props.state, hGroup, vGroup };
+  useFollowEnd(useId(), "none", host);
+  const sync = (): void => {
+    setRect((cur) => floatDrag.syncHost(host, cur));
+  };
   const reset = (): void => {
-    saveSheetShare({
-      rect: floatTools.defaultRect,
-      host: { state: props.state, hGroup, vGroup },
-    });
+    saveSheetShare({ rect: floatTools.defaultRect, host });
   };
   return axisGroup({
     axis: "horizontal",
@@ -157,6 +167,7 @@ const ResizableSheet = (props: {
     minMid: sheetLimits.minSize,
     maxMid: sheetLimits.maxSize,
     setGroup: setHGroup,
+    onSync: sync,
     content: axisGroup({
       axis: "vertical",
       ids: ["assistant-top", "assistant-window", "assistant-bottom"],
@@ -164,11 +175,14 @@ const ResizableSheet = (props: {
       minMid: sheetLimits.minHeight,
       maxMid: panelShareText(layoutPercent(100)),
       setGroup: setVGroup,
-      content: (
-        <AssistantSheet state={props.state} resizable="yes" onReset={reset}>
-          {props.children}
-        </AssistantSheet>
-      ),
+      onSync: sync,
+      content: assistantSheet({
+        state: props.state,
+        resizable: "yes",
+        rect,
+        onReset: reset,
+        children: props.children,
+      }),
     }),
   });
 };
@@ -179,9 +193,12 @@ export const AssistantHost = (props: {
   panelSupport() === "resizable" ? (
     <ResizableSheet state={props.state}>{props.children}</ResizableSheet>
   ) : (
-    <AssistantSheet state={props.state} resizable="no">
-      {props.children}
-    </AssistantSheet>
+    assistantSheet({
+      state: props.state,
+      resizable: "no",
+      rect: floatTools.defaultRect,
+      children: props.children,
+    })
   );
 export const ChatBody = (props: {
   readonly chat: ReactElement;
@@ -191,9 +208,11 @@ export const ChatBody = (props: {
   useFollowEnd(followId, props.composer === null ? "none" : "end");
   return (
     <>
-      <div id={followId} className="flex flex-col flex-1 scroll-flex">
-        <ChatScroll chat={props.chat} />
-      </div>
+      <ChatScrollSlot>
+        <div id={followId} className="flex flex-col flex-1 scroll-flex">
+          <ChatScroll chat={props.chat} />
+        </div>
+      </ChatScrollSlot>
       <ChatFooter composer={props.composer} />
     </>
   );

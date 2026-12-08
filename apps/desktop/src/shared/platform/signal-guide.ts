@@ -21,6 +21,9 @@ import {
   useSignalDockState,
   useSpotlightState,
 } from "./useCoreEvent";
+type ME = Readonly<MouseEvent>;
+type AC = Readonly<AbortController>;
+type Guard = "suppress" | "none";
 const showEvent = "stock-copilot:show-signals";
 const eventTokens = new WeakMap<Event, EntityId>();
 const store = new QueryClient({
@@ -129,30 +132,22 @@ const isPickerCombo = (e: Readonly<KeyboardEvent>): "yes" | "no" => {
   const a = k.kind === "ok" ? k.value : emptyFreeText;
   return contextTools.isPickerKey(a, c.kind === "ok" ? c.value : emptyFreeText);
 };
-const setGuard = (v: "suppress" | "none"): void => {
-  store.setQueryData<"suppress" | "none">(guardKey, v);
+const guard = (): Guard | undefined => store.getQueryData<Guard>(guardKey);
+const setGuard = (v: Guard): void => {
+  store.setQueryData<Guard>(guardKey, v);
 };
-const enterPicker = (
-  e: Readonly<MouseEvent>,
-  cfg: {
-    readonly sup: "suppress" | "keep";
-    readonly mode: "idle" | "picking";
-    readonly set: ContextPickerSetter;
-  },
-): void => {
-  if (
-    !e.ctrlKey ||
-    e.metaKey ||
-    e.altKey ||
-    hitSel(e.target, blockSel) === "yes"
-  )
-    return;
+const pointOf = (e: ME): InspectorPoint => {
+  const [x, y] = [screenPx(e.clientX), screenPx(e.clientY)];
+  return { x, y };
+};
+const isCtrlOnly = (e: ME): "yes" | "no" =>
+  e.ctrlKey && !e.metaKey && !e.altKey ? "yes" : "no";
+const enterPicker = (e: ME, set: ContextPickerSetter): void => {
+  if (isCtrlOnly(e) === "no" || hitSel(e.target, blockSel) === "yes") return;
   stopEvt(e);
-  if (cfg.sup === "suppress") setGuard("suppress");
-  if (cfg.mode !== "idle") return;
-  const pt = { x: screenPx(e.clientX), y: screenPx(e.clientY) };
-  store.setQueryData<InspectorPoint>(pointerKey, pt);
-  cfg.set({ mode: "picking", preview: undefined });
+  if (e.type !== "contextmenu") setGuard("suppress");
+  store.setQueryData<InspectorPoint>(pointerKey, pointOf(e));
+  set({ mode: "picking", preview: undefined });
 };
 export const attachGlobalPicker = (
   mode: "idle" | "picking",
@@ -160,15 +155,12 @@ export const attachGlobalPicker = (
 ): (() => void) => {
   const c = new AbortController();
   const o = { capture: true, signal: c.signal };
-  const onDown = (e: Readonly<MouseEvent>): void => {
-    if (e.button === 0) enterPicker(e, { sup: "suppress", mode, set });
+  const onDown = (e: ME): void => {
+    if (mode === "idle" && (e.type === "contextmenu" || e.button === 0))
+      enterPicker(e, set);
   };
-  const onMenu = (e: Readonly<MouseEvent>): void => {
-    enterPicker(e, { sup: "keep", mode, set });
-  };
-  const onClick = (e: Readonly<MouseEvent>): void => {
-    if (store.getQueryData<"suppress" | "none">(guardKey) !== "suppress")
-      return;
+  const onClick = (e: ME): void => {
+    if (guard() !== "suppress") return;
     stopEvt(e);
     setGuard("none");
   };
@@ -182,23 +174,31 @@ export const attachGlobalPicker = (
         : idleContextPicker,
     );
   };
-  (["pointerdown", "mousedown"] as const).forEach((t) => {
+  (["pointerdown", "mousedown", "contextmenu"] as const).forEach((t) => {
     document.addEventListener(t, onDown, o);
   });
-  document.addEventListener("contextmenu", onMenu, o);
   document.addEventListener("click", onClick, o);
   document.addEventListener("keydown", onKey, o);
   return abortOf(c);
 };
-const onPickClick = (
-  e: Readonly<MouseEvent>,
-  h: ContextPickerHandlers,
-): void => {
+const onPickClick = (e: ME, h: ContextPickerHandlers, c: AC): void => {
   if (hitSel(e.target, cancelSel) === "yes") return;
   stopEvt(e);
-  const q = h.quote({ x: screenPx(e.clientX), y: screenPx(e.clientY) });
+  c.abort();
+  const q = h.quote(pointOf(e));
   if (q !== undefined) h.announce(q);
   h.onPickerChange(idleContextPicker);
+};
+const pickEvts = ["pointerdown", "mousedown", "contextmenu", "click"] as const;
+const onActiveEvt = (e: ME, h: ContextPickerHandlers, c: AC): void => {
+  if (e.type === "pointerdown") setGuard("none");
+  if (e.type === "click") onPickClick(e, h, c);
+  else if (e.type === "contextmenu" && isCtrlOnly(e) === "yes") {
+    if (guard() === "suppress") {
+      setGuard("none");
+      stopEvt(e);
+    } else onPickClick(e, h, c);
+  } else if (hitSel(e.target, cancelSel) === "no") stopEvt(e);
 };
 export const attachActivePicker = (h: ContextPickerHandlers): (() => void) => {
   const c = new AbortController();
@@ -209,27 +209,24 @@ export const attachActivePicker = (h: ContextPickerHandlers): (() => void) => {
     paintInspectorCanvas({ pointer: pt, box: hit?.box });
     h.onPickerChange((cur) => nextPickerPreview(cur, hit?.preview));
   };
-  const onMove = (e: Readonly<MouseEvent>): void => {
-    const pt = { x: screenPx(e.clientX), y: screenPx(e.clientY) };
+  const onMove = (e: ME): void => {
+    const pt = pointOf(e);
     const prev = store.getQueryData<InspectorPoint>(pointerKey);
     if (prev?.x !== pt.x || prev.y !== pt.y) hover(pt);
   };
-  const onDown = (e: Readonly<PointerEvent>): void => {
-    setGuard("none");
-    if (hitSel(e.target, cancelSel) === "no") stopEvt(e);
+  const onEvt = (e: ME): void => {
+    onActiveEvt(e, h, c);
   };
   const repaint = (): void => {
     const p = store.getQueryData<InspectorPoint>(pointerKey);
     if (p !== undefined) hover(p);
   };
-  const onClick = (e: Readonly<MouseEvent>): void => {
-    onPickClick(e, h);
-  };
   (["pointermove", "mousemove"] as const).forEach((t) => {
     document.addEventListener(t, onMove, o);
   });
-  document.addEventListener("pointerdown", onDown, o);
-  document.addEventListener("click", onClick, o);
+  pickEvts.forEach((t) => {
+    document.addEventListener(t, onEvt, o);
+  });
   document.addEventListener("scroll", repaint, o);
   const ro =
     typeof ResizeObserver === "function"

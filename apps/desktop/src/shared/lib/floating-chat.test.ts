@@ -8,6 +8,7 @@ import {
   screenPx,
   type FreeText,
 } from "./brand";
+import { floatDrag } from "./float-drag";
 import { floatTools } from "./floating-chat";
 import { gestureRect, keyResizeRect } from "./floating-resize";
 
@@ -157,4 +158,17 @@ test("keyResizeRect responds to Arrow, Home, and End keys per edge axis", () => 
       bounds,
     }),
   ).toBeUndefined();
+});
+
+test("edgeValue maps floating rect coordinates to integer ARIA valuenow percentages", () => {
+  const rect = {
+    left: layoutPercent(12.4),
+    width: layoutPercent(54.6),
+    top: layoutPercent(8.5),
+    height: layoutPercent(77.2),
+  };
+  expect(floatDrag.edgeValue(rect, "left")).toBe(12);
+  expect(floatDrag.edgeValue(rect, "right")).toBe(55);
+  expect(floatDrag.edgeValue(rect, "top")).toBe(9);
+  expect(floatDrag.edgeValue(rect, "bottom")).toBe(77);
 });

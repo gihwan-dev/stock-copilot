@@ -15,6 +15,7 @@ import {
   gestureRect,
   keyResizeRect,
   parseResizeEdge,
+  type ResizeEdge,
   type ResizeGesture,
 } from "./floating-resize";
 import { err, type Result } from "./result";
@@ -56,6 +57,26 @@ const readAxis = (
 ): LayoutPercent | undefined => {
   const value = new Map(Object.entries(group?.getLayout() ?? {})).get(key);
   return value === undefined ? undefined : layoutPercent(value);
+};
+
+const syncHost = (
+  host: FloatHostControl,
+  cur: FloatingChatRect,
+): FloatingChatRect => {
+  const next = readRectFromHost(host, cur);
+  return next.left === cur.left &&
+    next.width === cur.width &&
+    next.top === cur.top &&
+    next.height === cur.height
+    ? cur
+    : next;
+};
+
+const edgeValue = (rect: FloatingChatRect, edge: ResizeEdge): LayoutPercent => {
+  if (edge === "left") return layoutPercent(Math.round(rect.left));
+  if (edge === "right") return layoutPercent(Math.round(rect.width));
+  if (edge === "top") return layoutPercent(Math.round(rect.top));
+  return layoutPercent(Math.round(rect.height));
 };
 
 const clipErr: {
@@ -177,6 +198,8 @@ export const floatDrag = {
   followState: (gap: ScreenPx): "pinned" | "free" =>
     gap <= 48 ? "pinned" : "free",
   readRect: readRectFromHost,
+  syncHost,
+  edgeValue,
   parseEdge: parseResizeEdge,
   stepMove: (
     start: FloatingChatRect,

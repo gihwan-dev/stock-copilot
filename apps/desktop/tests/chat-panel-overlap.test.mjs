@@ -396,6 +396,35 @@ test("the sheet width is saved only by the user's drag, keys or double-click res
       await page.waitForTimeout(200);
       assert.ok(Math.abs((await panelBox(page)).width - sheetMinimum) <= 1);
       assert.equal(await stored(), dragged);
+      const storedLayoutBeforeClick = await page.evaluate(() =>
+        globalThis.localStorage.getItem("stock-copilot.chat-float-layout"),
+      );
+      const narrowHandle = await sheetHandle(page).boundingBox();
+      await page.mouse.click(
+        narrowHandle.x + narrowHandle.width / 2,
+        narrowHandle.y + narrowHandle.height / 2,
+      );
+      const focusedEdge = await page.evaluate(
+        () =>
+          globalThis.document.activeElement?.getAttribute(
+            "data-assistant-resize",
+          ) ?? null,
+      );
+      assert.equal(focusedEdge, "left");
+      const dragHandleBox = await page
+        .locator("[data-chat-drag-handle]")
+        .boundingBox();
+      await page.mouse.click(
+        dragHandleBox.x + dragHandleBox.width / 2,
+        dragHandleBox.y + dragHandleBox.height / 2,
+      );
+      assert.equal(await stored(), dragged);
+      assert.equal(
+        await page.evaluate(() =>
+          globalThis.localStorage.getItem("stock-copilot.chat-float-layout"),
+        ),
+        storedLayoutBeforeClick,
+      );
       await page.reload();
       await page.waitForFunction(() => globalThis.auditState === "ready");
       await openChat(page);
@@ -661,6 +690,30 @@ test("floating chat window drags freely in 2D, resizes vertically, persists acro
       const resized = await windowBox(page);
       assert.ok(resized.height < moved.height - 60);
       assert.ok(resized.y > moved.y + 60);
+      const ariaState = await page.evaluate(() =>
+        [
+          ...globalThis.document.querySelectorAll("[data-assistant-resize]"),
+        ].map((el) => ({
+          edge: el.getAttribute("data-assistant-resize"),
+          min: el.getAttribute("aria-valuemin"),
+          max: el.getAttribute("aria-valuemax"),
+          now: el.getAttribute("aria-valuenow"),
+        })),
+      );
+      assert.equal(ariaState.length, 4);
+      for (const item of ariaState) {
+        assert.equal(item.min, "0", JSON.stringify(item));
+        assert.equal(item.max, "100", JSON.stringify(item));
+        const numeric = Number(item.now);
+        assert.ok(
+          Number.isInteger(numeric) && numeric >= 0 && numeric <= 100,
+          JSON.stringify(item),
+        );
+      }
+      const topNow = Number(
+        ariaState.find((item) => item.edge === "top")?.now ?? "0",
+      );
+      assert.ok(topNow > 3, JSON.stringify(ariaState));
       const storedLayout = await page.evaluate(() =>
         globalThis.localStorage.getItem("stock-copilot.chat-float-layout"),
       );
@@ -806,6 +859,7 @@ test("minimum-height floating chat keeps composer and send button inside bounds 
             "예시전자 005930 첫 번째 인용 항목입니다",
             "예시바이오 207940 두 번째 인용 항목입니다",
             "예시금융 105560 세 번째 인용 항목입니다",
+            "예시반도체 000660 네 번째 인용 항목입니다",
           ]) {
             const dt = new globalThis.DataTransfer();
             dt.setData("text/plain", sample);
@@ -822,9 +876,13 @@ test("minimum-height floating chat keeps composer and send button inside bounds 
           () =>
             globalThis.document.querySelectorAll(
               'aside[aria-label="AI 채팅"] button[aria-label="인용 지우기"]',
-            ).length >= 3,
+            ).length >= 4,
         );
         const win = await windowBox(page);
+        const scrollBox = await page
+          .locator("[data-assistant-window] [data-scroll-viewport]")
+          .first()
+          .boundingBox();
         const textarea = page.locator("aside textarea").last();
         const send = page
           .locator("[data-assistant-window]")
@@ -832,7 +890,14 @@ test("minimum-height floating chat keeps composer and send button inside bounds 
         await textarea.fill("최소 높이 전송 확인");
         const inputBox = await textarea.boundingBox();
         const sendBox = await send.boundingBox();
-        const diag = JSON.stringify({ size, win, inputBox, sendBox });
+        const diag = JSON.stringify({
+          size,
+          win,
+          scrollBox,
+          inputBox,
+          sendBox,
+        });
+        assert.ok(scrollBox.height >= 80, diag);
         assert.ok(inputBox.y >= win.y, diag);
         assert.ok(inputBox.y + inputBox.height <= win.y + win.height + 1, diag);
         assert.ok(sendBox.y >= win.y, diag);
@@ -861,10 +926,15 @@ test("Korean IME Ctrl+Shift+C enters context picker and HUD stays within 960x640
           }),
         );
       });
+      const hudCard = page.locator("[data-context-picker-hud] > div");
       const hudStatus = page.locator(
         '[data-context-picker-hud] [role="status"][aria-live="polite"]',
       );
       await hudStatus.waitFor();
+      assert.equal(
+        await hudStatus.locator("[data-context-picker-cancel]").count(),
+        0,
+      );
       await page.locator("[data-context-picker-canvas]").waitFor();
       const scopeCard = page.locator('[data-context-scope="card"]').first();
       await scopeCard.waitFor();
@@ -873,7 +943,7 @@ test("Korean IME Ctrl+Shift+C enters context picker and HUD stays within 960x640
         cardBox.x + cardBox.width / 2,
         cardBox.y + cardBox.height / 2,
       );
-      const hudBox = await hudStatus.boundingBox();
+      const hudBox = await hudCard.boundingBox();
       const cancelBox = await page
         .locator("[data-context-picker-cancel]")
         .boundingBox();
@@ -931,6 +1001,16 @@ test("crosshair context picker highlights hovered scopes, blocks underlying clic
         (await clickableInScope.count()) > 0
           ? await clickableInScope.boundingBox()
           : itemBox;
+      await page.evaluate(() => {
+        globalThis.__pickerMousedownCount = 0;
+        const target =
+          globalThis.document.querySelector(
+            '[data-context-scope="item"] button',
+          ) ?? globalThis.document.querySelector('[data-context-scope="item"]');
+        target?.addEventListener("mousedown", () => {
+          globalThis.__pickerMousedownCount += 1;
+        });
+      });
       await page.mouse.move(
         clickBox.x + clickBox.width / 2,
         clickBox.y + clickBox.height / 2,
@@ -942,6 +1022,10 @@ test("crosshair context picker highlights hovered scopes, blocks underlying clic
       await page
         .locator("[data-context-picker-canvas]")
         .waitFor({ state: "detached" });
+      assert.equal(
+        await page.evaluate(() => globalThis.__pickerMousedownCount),
+        0,
+      );
       await page.locator("aside textarea").last().waitFor();
       assert.equal(await page.getByRole("button", { name: "닫기" }).count(), 0);
       await page.waitForFunction(() =>
@@ -949,6 +1033,46 @@ test("crosshair context picker highlights hovered scopes, blocks underlying clic
           globalThis.document.querySelector('aside[aria-label="AI 채팅"]')
             ?.textContent ?? ""
         ).includes("›"),
+      );
+      await page
+        .locator("aside")
+        .getByRole("button", { name: "화면 요소 선택" })
+        .click();
+      await page.locator("[data-context-picker-hud]").waitFor();
+      const secondTarget = await page.evaluate(() => {
+        const win = globalThis.document
+          .querySelector("[data-assistant-window]")
+          ?.getBoundingClientRect();
+        const items = [
+          ...globalThis.document.querySelectorAll(
+            '[data-context-scope="item"]',
+          ),
+        ];
+        const candidate = items.slice(1).find((el) => {
+          const r = el.getBoundingClientRect();
+          return (
+            r.width > 0 &&
+            r.height > 0 &&
+            (win === undefined || r.left + r.width / 2 < win.left - 8)
+          );
+        });
+        if (candidate === undefined) return null;
+        const r = candidate.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      });
+      assert.notEqual(secondTarget, null);
+      await page.mouse.move(secondTarget.x, secondTarget.y);
+      await page.keyboard.down("Control");
+      await page.mouse.click(secondTarget.x, secondTarget.y);
+      await page.keyboard.up("Control");
+      await page
+        .locator("[data-context-picker-canvas]")
+        .waitFor({ state: "detached" });
+      await page.waitForFunction(
+        () =>
+          globalThis.document.querySelectorAll(
+            'aside[aria-label="AI 채팅"] button[aria-label="인용 지우기"]',
+          ).length >= 2,
       );
       await page
         .locator("aside")

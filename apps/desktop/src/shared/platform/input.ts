@@ -23,13 +23,12 @@ type Size = { readonly asPercentage: number | PanelShare };
 type SheetArg =
   Size | { readonly rect: ReturnType<typeof D.readRect>; readonly host?: Host };
 type RK<T> = Readonly<RKey<T>>;
-type RKIn = RK<HTMLInputElement>;
-type RKTa = RK<HTMLTextAreaElement>;
+type KIn = RK<HTMLInputElement>;
+type KTa = RK<HTMLTextAreaElement>;
 type PE = Readonly<PointerEvent>;
 type G = readonly [Host, Edge, Readonly<AbortSignal>];
 type Stop = (() => void) | undefined;
 type Fol = "pinned" | "free";
-type Entry = readonly [string, string | undefined];
 const { keys: K, selectors: S, tools: T } = D;
 const abortOf =
   (c: Readonly<AbortController>): (() => void) =>
@@ -49,7 +48,7 @@ const safely = (fn: () => void): void => {
   }).catch((): void => undefined);
 };
 const ck = (
-  e: RKIn | RKTa,
+  e: KIn | KTa,
   c: Comp,
   k: "input" | "chat",
 ): "commit" | "ignore" => {
@@ -65,7 +64,7 @@ const ck = (
 export const inputEventValue = (
   e: Readonly<Evt<HTMLInputElement | HTMLSelectElement>>,
 ): ReturnType<typeof parseInputValue> => parseInputValue(e.currentTarget.value);
-export const inputCommit = (e: RKIn, c: Comp = "idle"): "commit" | "ignore" =>
+export const inputCommit = (e: KIn, c: Comp = "idle"): "commit" | "ignore" =>
   ck(e, c, "input");
 export const pasteInputValue = (fn: (r: Clip) => void): void => {
   const s = ((): Clipboard | undefined => navigator.clipboard)();
@@ -98,7 +97,7 @@ export const chartNavigation = (
 export const chatEventValue = (
   e: Readonly<Evt<HTMLTextAreaElement>>,
 ): ReturnType<typeof parseFreeText> => parseFreeText(e.currentTarget.value);
-export const chatCommit = (e: RKTa, c: Comp): "commit" | "ignore" =>
+export const chatCommit = (e: KTa, c: Comp): "commit" | "ignore" =>
   ck(e, c, "chat");
 export const shellDismiss = (e: RK<HTMLDivElement>): "dismiss" | "ignore" => {
   if (e.key !== "Escape") return "ignore";
@@ -123,7 +122,7 @@ export const useShellResize = (): "resizable" | "static" =>
   useSyncExternalStore(subWide, readWide, (): "static" => "static");
 export const initialChatShare = (): PanelShare =>
   D.initialShare(px(doc()?.documentElement.clientWidth ?? 232));
-const write = (entries: readonly Entry[]): void => {
+const write: Parameters<typeof D.makeStore>[0]["write"] = (entries) => {
   safely(() => {
     entries.forEach(([k, v]) => {
       if (v === undefined) localStorage.removeItem(k);
@@ -187,9 +186,10 @@ const run = (e: PE, b: Readonly<DOMRect>, g: G): void => {
   const [host, edge, parent] = g;
   const [bw, bh] = [px(b.width), px(b.height)];
   const start = D.readRect(host, st.readRect());
-  const ac = new AbortController();
+  const [ac, moved] = [new AbortController(), new AbortController()];
   const o = { signal: ac.signal };
   const cap = e.target instanceof Element ? e.target : null;
+  if (edge !== "move" && cap instanceof HTMLElement) cap.focus();
   safely(() => {
     cap?.setPointerCapture(e.pointerId);
   });
@@ -199,12 +199,13 @@ const run = (e: PE, b: Readonly<DOMRect>, g: G): void => {
     safely(() => {
       cap?.releasePointerCapture(e.pointerId);
     });
-    st.saveRect(D.readRect(host, st.readRect()));
+    if (moved.signal.aborted) st.saveRect(D.readRect(host, st.readRect()));
   };
   const onMove = (m: PE): void => {
+    const [dx, dy] = [px(m.clientX - e.clientX), px(m.clientY - e.clientY)];
     if (m.buttons === 0) end();
-    else {
-      const [dx, dy] = [px(m.clientX - e.clientX), px(m.clientY - e.clientY)];
+    else if (dx !== 0 || dy !== 0) {
+      moved.abort();
       setAxes(host, D.stepMove(start, edge, [dx, dy, bw, bh]));
     }
   };
@@ -243,7 +244,6 @@ const drag = (hGroup: Host["hGroup"], vGroup: Host["vGroup"]): Stop => {
 export const useFollowEnd = (id: string, m: "end" | "none", o?: Host): void => {
   const [f, setF] = useState<Fol>("pinned");
   useEffect(() => (m === "end" ? vp(id, f, setF) : undefined), [id, m, f]);
-  const h = o?.state === "open" ? o.hGroup : null;
-  const v = o?.state === "open" ? o.vGroup : null;
+  const [h, v] = o?.state === "open" ? [o.hGroup, o.vGroup] : [null, null];
   useEffect(() => (h !== null && v !== null ? drag(h, v) : undefined), [h, v]);
 };

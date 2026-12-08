@@ -25,7 +25,7 @@ const sheetLimits = {
   id: "assistant-column",
   minSize: 448,
   maxSize: "85",
-  minHeight: 440,
+  minHeight: 480,
 } as const;
 const sheetMinPx = {
   width: screenPx(sheetLimits.minSize),

@@ -98,10 +98,17 @@ const AttachmentTray = (props: {
   readonly attachments: ReactElement | undefined;
 }): ReactElement | null =>
   props.attachments === undefined ? null : (
-    <div className="flex flex-col max-h-chat-input-max scroll-flex">
+    <div className="flex flex-col h-toolbar-height scroll-flex">
       <ScrollArea direction="vertical">{props.attachments}</ScrollArea>
     </div>
   );
+export const ChatScrollSlot = (props: {
+  readonly children: ReactElement;
+}): ReactElement => (
+  <div className="flex flex-col flex-1 min-h-chat-input-min status-sentence">
+    {props.children}
+  </div>
+);
 const StackedBody = (props: {
   readonly field: ReactElement;
   readonly button: ReactElement;
