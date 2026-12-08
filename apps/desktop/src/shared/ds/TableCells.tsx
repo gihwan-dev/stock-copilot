@@ -16,12 +16,19 @@ export const StickyHeader = (props: {
     </span>
   </th>
 );
-export const PositionCell = (props: Content): ReactElement => (
-  <td className="px-space-3 py-space-1 border-t-hairline border-line text-right text-body-sm text-ink-muted">
-    <div className="h-full flex flex-col justify-center items-end">
-      {props.children}
-    </div>
-  </td>
+const surfaceClasses = {
+  standalone:
+    "bg-surface border-hairline border-solid border-line rounded-lg max-w-full scroll-flex",
+  embedded: "bg-surface max-w-full scroll-flex",
+  widget: "flex flex-col flex-1 bg-surface w-full max-w-full",
+} as const;
+export const TableSurface = (props: {
+  readonly mode: "embedded" | "standalone" | "widget";
+  readonly children: ReactElement;
+}): ReactElement => (
+  <div data-widget-table="" className={surfaceClasses[props.mode]}>
+    {props.children}
+  </div>
 );
 export const PositionRowHeader = (props: Content): ReactElement => (
   <th

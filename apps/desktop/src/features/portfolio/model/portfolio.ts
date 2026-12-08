@@ -4,11 +4,17 @@ import {
   type AllocationView,
   type HoldingStopReading,
   type HoldingStopsView,
+  type IpcFailure,
   type PortfolioView,
   type ScreenSources,
   type ScreenState,
 } from "../../../shared/ipc";
-import { queryKeys, screenKeys, type EntityId } from "../../../shared/lib";
+import {
+  queryKeys,
+  screenKeys,
+  type EntityId,
+  type Result,
+} from "../../../shared/lib";
 import { detach } from "../../../shared/platform";
 
 export type PortfolioScreenState = ScreenState<PortfolioView>;
@@ -57,10 +63,27 @@ export const useAllocation = (
 
 export type HoldingStopsState = ScreenState<HoldingStopsView>;
 
+type HoldingStopsPolling = "retry" | "settled";
+
+const holdingStopsPolling = (
+  reply: Result<HoldingStopsView, IpcFailure> | undefined,
+): HoldingStopsPolling => {
+  if (reply === undefined) return "settled";
+  if (reply.kind === "err") return "retry";
+  return reply.value.rows.some((row) => row.reading.kind === "delayed")
+    ? "retry"
+    : "settled";
+};
+
 export const useHoldingStops = (
   load: ScreenSources["holdingStops"],
 ): HoldingStopsState => {
-  const query = useQuery({ queryKey: screenKeys.holdingStops, queryFn: load });
+  const query = useQuery({
+    queryKey: screenKeys.holdingStops,
+    queryFn: load,
+    refetchInterval: (state) =>
+      holdingStopsPolling(state.state.data) === "retry" ? 15_000 : false,
+  });
   return toScreenState(query.data, () => "filled");
 };
 

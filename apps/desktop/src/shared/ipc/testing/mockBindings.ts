@@ -2731,6 +2731,7 @@ export type UiHoldingStopRow_Deserialize = {
   status: UiHoldingStopStatus;
   stop?: UiStopPreview | null;
   stored_price_at?: string | null;
+  unavailable_reason?: UiHoldingStopUnavailableReason | null;
 };
 
 export type UiHoldingStopRow_Serialize = {
@@ -2738,9 +2739,12 @@ export type UiHoldingStopRow_Serialize = {
   status: UiHoldingStopStatus;
   stop: UiStopPreview | null;
   stored_price_at: string | null;
+  unavailable_reason?: UiHoldingStopUnavailableReason;
 };
 
 export type UiHoldingStopStatus = "ready" | "no-entry" | "unavailable";
+
+export type UiHoldingStopUnavailableReason = "delayed" | "uncomputable";
 
 export type UiHoldingStops =
   UiHoldingStops_Serialize | UiHoldingStops_Deserialize;

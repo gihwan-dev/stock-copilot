@@ -40,7 +40,7 @@ const STOP_LOOKBACK_DAYS: u64 = 400;
 
 pub use holding_stops::{
     GetHoldingStopsRequest, HoldingStopsScope, UiHoldingStopRow, UiHoldingStopStatus,
-    UiHoldingStops, load_holding_stops,
+    UiHoldingStopUnavailableReason, UiHoldingStops, load_holding_stops,
 };
 
 fn candles_unavailable() -> PortError {
@@ -175,10 +175,22 @@ struct CachedClose {
     close: Price,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BarFailure {
+    Delayed,
+    Uncomputable,
+}
+
 #[derive(Debug, Clone)]
-struct CachedBars {
-    fetched: Timestamp,
-    bars: Arc<[Candle]>,
+enum CachedBars {
+    Ready {
+        fetched: Timestamp,
+        bars: Arc<[Candle]>,
+    },
+    Cooldown {
+        failed_at: Timestamp,
+        failure: BarFailure,
+    },
 }
 
 #[derive(Clone)]
@@ -748,14 +760,22 @@ pub(crate) async fn settled_rows(screen: Option<&ScreenState>) -> Vec<domain::Tr
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum StopBars<'a> {
+    Ready(&'a [Candle]),
+    Delayed,
+    Uncomputable,
+}
+
 pub(super) enum StopReading {
     Ready(UiStopPreview),
     NoEntry,
-    Unavailable,
+    Delayed,
+    Uncomputable,
 }
 
 pub(super) fn read_stop(
-    bars: Option<&[Candle]>,
+    bars: StopBars<'_>,
     rows: &[domain::Transaction],
     holding: &ValuedHolding,
     current: Option<Price>,
@@ -763,14 +783,19 @@ pub(super) fn read_stop(
     let Ok(paid) = Price::try_new(holding.holding().acquisition_price().money()) else {
         return StopReading::NoEntry;
     };
-    let (Some(candles), Some(price)) = (bars, current) else {
-        return StopReading::Unavailable;
+    let candles = match bars {
+        StopBars::Ready(candles) => candles,
+        StopBars::Delayed => return StopReading::Delayed,
+        StopBars::Uncomputable => return StopReading::Uncomputable,
+    };
+    let Some(price) = current else {
+        return StopReading::Delayed;
     };
     let market = holding.instrument().market();
     let Some(entry) = holding_entry(rows.iter(), (&market, holding.instrument().symbol()), paid)
         .or_else(|| estimated_entry(candles, paid))
     else {
-        return StopReading::Unavailable;
+        return StopReading::Uncomputable;
     };
     stop_preview(assess_trailing_stop(candles, &entry), price)
         .and_then(|preview| {
@@ -784,7 +809,7 @@ pub(super) fn read_stop(
                 },
             })
         })
-        .map_or(StopReading::Unavailable, StopReading::Ready)
+        .map_or(StopReading::Uncomputable, StopReading::Ready)
 }
 
 async fn stop_view(
@@ -799,9 +824,13 @@ async fn stop_view(
         state.market.adjusted_daily(instrument, window),
         settled_rows(screen)
     );
-    match read_stop(fetched.ok().as_deref(), &rows, holding, Some(current)) {
+    let bars = match fetched.as_deref() {
+        Ok(candles) => StopBars::Ready(candles),
+        Err(_) => StopBars::Delayed,
+    };
+    match read_stop(bars, &rows, holding, Some(current)) {
         StopReading::Ready(preview) => Some(preview),
-        StopReading::NoEntry | StopReading::Unavailable => None,
+        StopReading::NoEntry | StopReading::Delayed | StopReading::Uncomputable => None,
     }
 }
 
