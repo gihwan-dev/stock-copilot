@@ -1685,10 +1685,23 @@
       ],
       "body": [
         [
-          "cargo nextest run --workspace --locked $(node harness/ci/linux/exclusions.mjs cargo) --exclude xtask -E \"$(node harness/ci/linux/exclusions.mjs filter)\" --partition \"hash:$1\""
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " nextest --linux-test \"--partition=hash:$1\""
         ]
       ],
-      "dependencies": [],
+      "dependencies": [
+        {
+          "arguments": [],
+          "recipe": "check-node",
+          "star": null
+        },
+        {
+          "arguments": [],
+          "recipe": "require-base-node",
+          "star": null
+        }
+      ],
       "doc": null,
       "name": "linux-test-part",
       "parameters": [
@@ -1708,7 +1721,7 @@
           "value": null
         }
       ],
-      "priors": 0,
+      "priors": 2,
       "private": false,
       "quiet": false,
       "namepath": "linux-test-part",
