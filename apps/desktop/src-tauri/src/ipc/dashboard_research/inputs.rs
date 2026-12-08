@@ -238,7 +238,6 @@ pub(super) async fn holdings_for<P: PortTypes>(
     scan.finish().map(Some)
 }
 
-#[cfg(test)]
 pub(super) fn valuation_scope(inventory: &str, evidence: &[BriefingSource]) -> Result<String, ()> {
     serde_json::to_string(&(
         inventory,
@@ -259,7 +258,25 @@ pub(super) fn stable_holdings_scope(
     inventory: &str,
     items: &[(String, String, Option<u32>)],
 ) -> Result<String, ()> {
-    serde_json::to_string(&(inventory, items)).map_err(|_error| ())
+    let fixed_at = Timestamp::from_parts(
+        domain::UnixSeconds::new(0_i64),
+        domain::Nanosecond::new(0_u32),
+        domain::OffsetSeconds::new(0_i32),
+    )
+    .map_err(|_error| ())?;
+    let mut entries = Vec::with_capacity(items.len());
+    for (symbol, quantity, bucket) in items {
+        let bucket_label = bucket.map_or_else(|| String::from("none"), |value| value.to_string());
+        let label = format!("{symbol}|{quantity}|{bucket_label}");
+        let title = UntrustedText::try_new(&label).map_err(|_error| ())?;
+        entries.push(BriefingSource {
+            title,
+            url: None,
+            origin: InformationSource::Web,
+            observed_at: fixed_at,
+        });
+    }
+    valuation_scope(inventory, &entries)
 }
 
 fn append_holdings(

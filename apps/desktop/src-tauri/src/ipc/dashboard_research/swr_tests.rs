@@ -1,8 +1,8 @@
 use super::{
-    Cached, DashboardCacheKey, READY_TTL_SECONDS, ResearchDetail, ResearchEntry, ResearchReason,
-    ResearchSection, ResearchStatus, STALE_READY_TTL_SECONDS, SectionResolution, UiComparisonData,
-    UiQuantComparisonRow, UiQuantRole, fallback_with_cache, inputs, refreshing_with_stale,
-    resolve_section_with_store,
+    Cached, DashboardCacheKey, READY_TTL_SECONDS, ResearchDetail, ResearchEntry, ResearchNotice,
+    ResearchReason, ResearchSection, ResearchStatus, STALE_READY_TTL_SECONDS, SectionResolution,
+    UiComparisonData, UiQuantComparisonRow, UiQuantRole, fallback_with_cache, inputs,
+    recent_ready_section, refreshing_with_stale, resolve_section_with_store, stale_ready_section,
 };
 use crate::tests::support::{TestPorts, ports};
 use application::{
@@ -390,5 +390,231 @@ fn expired_ready_cache_within_seven_days_serves_swr_content_and_respects_account
 
         assert_swr_and_concurrent_polling(app.handle(), &store, &book_a).await;
         assert_isolation_and_seven_day_expiry(app.handle(), &store, &book_a, &book_b, now).await;
+    });
+}
+
+#[test]
+fn weight_bucket_rounding_boundaries_and_stable_holdings_scope_serialization_are_exact() {
+    let encoded = inputs::stable_holdings_scope(
+        "inv",
+        &[
+            (String::from("005930"), String::from("10"), Some(10_u32)),
+            (String::from("000660"), String::from("5"), None),
+        ],
+    )
+    .expect("직렬화");
+    assert_eq!(
+        encoded,
+        r#"["inv",[["005930|10|10",0],["000660|5|none",0]]]"#
+    );
+
+    let test_ports = ports();
+    let ts = at(1_700_000_000);
+    tauri::async_runtime::block_on(async {
+        let base_50_50 = book_for_portfolio(
+            &test_ports,
+            1,
+            ts,
+            portfolio_with_prices("10", "500000", "10", "500000", ts),
+        )
+        .await;
+        let just_below_shift = book_for_portfolio(
+            &test_ports,
+            1,
+            ts,
+            portfolio_with_prices("10", "524900", "10", "475100", ts),
+        )
+        .await;
+        let exact_upper_shift = book_for_portfolio(
+            &test_ports,
+            1,
+            ts,
+            portfolio_with_prices("10", "525000", "10", "475000", ts),
+        )
+        .await;
+        let exact_lower_shift = book_for_portfolio(
+            &test_ports,
+            1,
+            ts,
+            portfolio_with_prices("10", "525100", "10", "474900", ts),
+        )
+        .await;
+
+        assert_eq!(base_50_50.holdings_scope, just_below_shift.holdings_scope);
+        assert!(base_50_50.holdings_scope.contains("005930|10|10"));
+        assert!(base_50_50.holdings_scope.contains("000660|10|10"));
+        assert_ne!(base_50_50.holdings_scope, exact_upper_shift.holdings_scope);
+        assert!(exact_upper_shift.holdings_scope.contains("005930|10|11"));
+        assert!(exact_upper_shift.holdings_scope.contains("000660|10|10"));
+        assert_ne!(
+            exact_upper_shift.holdings_scope,
+            exact_lower_shift.holdings_scope
+        );
+        assert!(exact_lower_shift.holdings_scope.contains("005930|10|11"));
+        assert!(exact_lower_shift.holdings_scope.contains("000660|10|9"));
+    });
+}
+
+fn encode_cached(scope: &str, cached_at: i64, status: ResearchStatus) -> String {
+    let mut section = ready_section_with_body();
+    section.status = status;
+    serde_json::to_string(&Cached {
+        scope: scope.to_owned(),
+        at: cached_at,
+        section,
+    })
+    .expect("직렬화")
+}
+
+#[test]
+fn stale_ready_section_enforces_seven_day_ttl_clock_rollback_and_economy_scope() {
+    let test_ports = ports();
+    let now = at(1_700_700_000);
+    let now_unix = *now.utc_seconds().as_i64();
+    tauri::async_runtime::block_on(async {
+        let book_a = book_for_portfolio(
+            &test_ports,
+            1,
+            now,
+            portfolio_with_prices("10", "500000", "10", "500000", now),
+        )
+        .await;
+        let check = |offset: i64| {
+            let raw = encode_cached(
+                &book_a.holdings_scope,
+                now_unix.saturating_sub(offset),
+                ResearchStatus::Ready,
+            );
+            stale_ready_section(Some(&raw), DashboardCacheKey::Holdings, Some(&book_a), now)
+                .is_some()
+        };
+        assert!(check(0_i64));
+        assert!(check(STALE_READY_TTL_SECONDS.saturating_sub(1_i64)));
+        assert!(!check(STALE_READY_TTL_SECONDS));
+        assert!(!check(STALE_READY_TTL_SECONDS.saturating_add(1_i64)));
+        assert!(!check(-1_i64));
+
+        let at_zero = encode_cached(&book_a.holdings_scope, now_unix, ResearchStatus::Ready);
+        assert!(
+            stale_ready_section(Some(&at_zero), DashboardCacheKey::Holdings, None, now).is_none()
+        );
+        let econ_ok = encode_cached("market", now_unix, ResearchStatus::Ready);
+        let econ_wrong = encode_cached("other", now_unix, ResearchStatus::Ready);
+        assert!(
+            stale_ready_section(Some(&econ_ok), DashboardCacheKey::Economy, None, now).is_some()
+        );
+        assert!(
+            stale_ready_section(Some(&econ_wrong), DashboardCacheKey::Economy, None, now).is_none()
+        );
+    });
+}
+
+#[test]
+fn recent_ready_section_enforces_seven_day_ttl_empty_accounts_and_ready_status() {
+    let test_ports = ports();
+    let now = at(1_700_700_000);
+    let now_unix = *now.utc_seconds().as_i64();
+    tauri::async_runtime::block_on(async {
+        let book_a = book_for_portfolio(
+            &test_ports,
+            1,
+            now,
+            portfolio_with_prices("10", "500000", "10", "500000", now),
+        )
+        .await;
+        let check = |offset: i64| {
+            let raw = encode_cached(
+                &book_a.holdings_scope,
+                now_unix.saturating_sub(offset),
+                ResearchStatus::Ready,
+            );
+            recent_ready_section(Some(&raw), DashboardCacheKey::Holdings, &[1], now).is_some()
+        };
+        assert!(check(0_i64));
+        assert!(check(STALE_READY_TTL_SECONDS.saturating_sub(1_i64)));
+        assert!(!check(STALE_READY_TTL_SECONDS));
+        assert!(!check(STALE_READY_TTL_SECONDS.saturating_add(1_i64)));
+        assert!(!check(-1_i64));
+
+        let at_zero = encode_cached(&book_a.holdings_scope, now_unix, ResearchStatus::Ready);
+        assert!(
+            recent_ready_section(Some(&at_zero), DashboardCacheKey::Holdings, &[], now).is_none()
+        );
+        for non_ready in [
+            ResearchStatus::Empty,
+            ResearchStatus::Failed,
+            ResearchStatus::Refreshing,
+        ] {
+            let payload = encode_cached(&book_a.holdings_scope, now_unix, non_ready);
+            assert!(
+                stale_ready_section(
+                    Some(&payload),
+                    DashboardCacheKey::Holdings,
+                    Some(&book_a),
+                    now
+                )
+                .is_none()
+            );
+            assert!(
+                recent_ready_section(Some(&payload), DashboardCacheKey::Holdings, &[1], now)
+                    .is_none()
+            );
+        }
+    });
+}
+
+#[test]
+fn fallback_with_cache_separates_storage_failure_from_sync_failures() {
+    let test_ports = ports();
+    let now = at(1_700_700_000);
+    let now_unix = *now.utc_seconds().as_i64();
+    tauri::async_runtime::block_on(async {
+        let book_a = book_for_portfolio(
+            &test_ports,
+            1,
+            now,
+            portfolio_with_prices("10", "500000", "10", "500000", now),
+        )
+        .await;
+        let at_max_valid = encode_cached(
+            &book_a.holdings_scope,
+            now_unix.saturating_sub(STALE_READY_TTL_SECONDS.saturating_sub(1_i64)),
+            ResearchStatus::Ready,
+        );
+        let store = StubStore::default();
+        store
+            .save_dashboard_section(
+                DashboardCacheKey::Holdings,
+                DashboardCacheDocument::new(at_max_valid),
+            )
+            .await
+            .expect("저장");
+        let storage_failed = fallback_with_cache(
+            Some(&store),
+            now,
+            DashboardCacheKey::Holdings,
+            &[1],
+            inputs::InventoryFailure::StorageFailed,
+        )
+        .await;
+        assert_eq!(storage_failed.status, ResearchStatus::Failed);
+        assert_eq!(
+            storage_failed.reason,
+            Some(ResearchReason::StorageUnavailable)
+        );
+        let sync_failed = fallback_with_cache(
+            Some(&store),
+            now,
+            DashboardCacheKey::Holdings,
+            &[1],
+            inputs::InventoryFailure::SyncFailed,
+        )
+        .await;
+        assert_eq!(sync_failed.status, ResearchStatus::Ready);
+        assert!(
+            sync_failed
+                .notices
+                .contains(&ResearchNotice::PartialAccountSync)
+        );
     });
 }

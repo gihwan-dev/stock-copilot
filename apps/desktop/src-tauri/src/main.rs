@@ -12094,3 +12094,419 @@ mod preferred_share_composition_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod persistence_tests {
+    use application::{
+        DataAvailability, FinancialFact, FinancialLine, FinancialSource, FinancialStatement,
+        FinancialUnit, Fundamentals, InformationError, MetricValue,
+    };
+    use domain::{
+        Amount, AmountInput, CalendarDate, CalendarYear, Currency, DayNumber, MonthNumber,
+        Nanosecond, OffsetSeconds, SpanSeconds, Symbol, TimeSpan, Timestamp, UnixSeconds,
+        UntrustedText,
+    };
+    use src_tauri::{
+        database::{DatabaseFactory, DatabaseStatus},
+        ipc::{dashboard_research::DashboardReader, state::ScreenState},
+        lifecycle::Lifecycle,
+        ports::{PortTypes, Ports},
+        product_events::UiEventSlot,
+        remembered_fundamentals::{
+            FundamentalsAccess, FundamentalsGate, GateClearScope, RememberedFundamentals,
+        },
+        unavailable::{Unavailable, UnavailableFeed},
+    };
+    use std::future::{Future, ready};
+    use std::pin::Pin;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    use store_sqlite::{Database, DatabasePath, SharedDatabase, SqliteRepositories};
+    use tauri::Manager;
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+    use testkit_ports::memory::MemoryReply;
+
+    #[derive(Debug)]
+    struct StartupPersistencePorts;
+
+    impl PortTypes for StartupPersistencePorts {
+        type BrokerRead = testkit_ports::scripted::ScriptedBrokerRead;
+        type MarketInfo = Unavailable;
+        type MacroSeries = Unavailable;
+        type NewsFeed = UnavailableFeed;
+        type Fundamentals = Unavailable;
+        type AiProvider = testkit_ports::chat_fakes::ScriptedAiProvider;
+        type ChatRepository = testkit_ports::chat_fakes::MemoryChatRepository;
+        type ChatRunLedger = testkit_ports::chat_fakes::MemoryChatRunLedger;
+        type ChatQueuePort = testkit_ports::chat_fakes::ScriptedChatQueue;
+        type WarmChatRuntime = testkit_ports::chat_fakes::ScriptedWarmChatRuntime;
+        type AiJobQueue = scheduler::DisabledAiJobQueue;
+        type PortfolioRepository = testkit_ports::memory::MemoryPortfolioRepository;
+        type TransactionRepository = Unavailable;
+        type MarketDataRepository = Unavailable;
+        type NewsRepository = Unavailable;
+        type ThesisRepository = Unavailable;
+        type EstimateRepository = Unavailable;
+        type SignalRepository = Unavailable;
+        type ProposalRepository = Unavailable;
+        type ValuationRepository = Unavailable;
+        type SettingsRepository = testkit_ports::memory::MemorySettingsRepository;
+        type AuditLog = Unavailable;
+        type SecretStore = testkit_ports::system_fakes::MemorySecretStore;
+        type Clock = testkit_ports::SteppedClock;
+        type Notifier = Unavailable;
+        type UserPresence = testkit_ports::ScriptedPresence;
+    }
+
+    fn stamp(seconds: i64) -> Timestamp {
+        Timestamp::from_parts(
+            UnixSeconds::new(seconds),
+            Nanosecond::new(0),
+            OffsetSeconds::new(0),
+        )
+        .expect("시각")
+    }
+
+    fn year_end() -> CalendarDate {
+        CalendarDate::from_parts(
+            CalendarYear::new(2025_i32),
+            MonthNumber::new(12),
+            DayNumber::new(31),
+        )
+        .expect("날짜")
+    }
+
+    fn startup_ports(db_path: std::path::PathBuf) -> Ports<StartupPersistencePorts> {
+        let clock = Arc::new(testkit_ports::SteppedClock::new(stamp(1_700_000_000)));
+        let factory_clock = Arc::clone(&clock);
+        Ports {
+            broker_read: Arc::new(testkit_ports::scripted::ScriptedBrokerRead::default()),
+            market_info: Arc::new(Unavailable),
+            macro_series: Arc::new(Unavailable),
+            news_feeds: Vec::new(),
+            fundamentals: Arc::new(Unavailable),
+            ai_provider: Arc::new(testkit_ports::chat_fakes::ScriptedAiProvider::default()),
+            chat_repository: Arc::new(testkit_ports::chat_fakes::MemoryChatRepository::default()),
+            chat_ledger: Arc::new(testkit_ports::chat_fakes::MemoryChatRunLedger::default()),
+            chat_queue: Arc::new(testkit_ports::chat_fakes::ScriptedChatQueue::default()),
+            warm_chat: Arc::new(testkit_ports::chat_fakes::ScriptedWarmChatRuntime::default()),
+            ai_jobs: Arc::new(scheduler::DisabledAiJobQueue),
+            portfolios: Arc::new(testkit_ports::memory::MemoryPortfolioRepository::default()),
+            transactions: Arc::new(Unavailable),
+            market_data: Arc::new(Unavailable),
+            news: Arc::new(Unavailable),
+            theses: Arc::new(Unavailable),
+            estimates: Arc::new(Unavailable),
+            signals: Arc::new(Unavailable),
+            proposals: Arc::new(Unavailable),
+            valuations: Arc::new(Unavailable),
+            settings: Arc::new(testkit_ports::memory::MemorySettingsRepository::default()),
+            audit: Arc::new(Unavailable),
+            secrets: Arc::new(testkit_ports::system_fakes::MemorySecretStore::default()),
+            clock,
+            notifier: Arc::new(Unavailable),
+            presence: Arc::new(testkit_ports::ScriptedPresence::new([], [])),
+            events: Arc::new(application::EventBusBuilder::default().build()),
+            saved_accounts: src_tauri::broker_link::AccountSlot::default(),
+            database: Arc::new(DatabaseFactory(Box::new(move |_requested, key| {
+                Database::open(
+                    &DatabasePath::new(db_path.clone()),
+                    &key,
+                    factory_clock.as_ref(),
+                )
+            }))),
+        }
+    }
+
+    fn script_ready_startup(test_ports: &Ports<StartupPersistencePorts>) {
+        test_ports
+            .secrets
+            .script_load()
+            .push(MemoryReply::Return(Ok(Some(
+                application::SecretValue::new(vec![0x33_u8; 32]),
+            ))));
+        test_ports
+            .settings
+            .script_profile()
+            .push(MemoryReply::Return(Ok(None)));
+        test_ports
+            .settings
+            .script_risk_settings()
+            .push(MemoryReply::Return(Ok(None)));
+        test_ports
+            .broker_read
+            .script_accounts()
+            .push(Ok(domain::BrokerAccountRows::try_new(vec![]).expect("계좌")));
+    }
+
+    fn verify_ready_startup(
+        handle: &tauri::AppHandle<tauri::test::MockRuntime>,
+        shared: &SharedDatabase,
+    ) {
+        assert_eq!(*handle.state::<DatabaseStatus>(), DatabaseStatus::Ready);
+        assert!(handle.try_state::<ScreenState>().is_some());
+        assert!(handle.try_state::<DashboardReader>().is_some());
+        tauri::async_runtime::block_on(async {
+            assert!(shared.read().await.is_some());
+            handle.state::<Lifecycle>().shutdown().await;
+        });
+        handle
+            .get_webview_window("main")
+            .expect("주 창")
+            .close()
+            .expect("창 닫기");
+    }
+
+    #[test]
+    fn build_app_installs_ready_database_and_screen_states_during_setup() {
+        let dir = std::path::PathBuf::from("../../../target/test-startup-persistence")
+            .join(format!("run-{}", std::process::id()));
+        let _created = std::fs::create_dir_all(&dir);
+        let db_file = dir.join("startup.db");
+        let _removed = std::fs::remove_file(&db_file);
+
+        let test_ports = startup_ports(db_file);
+        script_ready_startup(&test_ports);
+        let shared = SharedDatabase::new();
+        let repositories = Arc::new(SqliteRepositories::new(shared.clone()));
+        let ui_events = Arc::new(UiEventSlot::<tauri::test::MockRuntime>::default());
+
+        let mut context = mock_context(noop_assets());
+        context
+            .config_mut()
+            .app
+            .windows
+            .push(tauri::utils::config::WindowConfig::default());
+
+        let app = src_tauri::build_app(
+            mock_builder()
+                .manage(Arc::clone(&repositories))
+                .manage(Arc::clone(&ui_events)),
+            test_ports,
+            context,
+        )
+        .expect("조립");
+
+        let checked = Arc::new(AtomicBool::new(false));
+        let checked_in_run = Arc::clone(&checked);
+        let code = app.run_return(move |handle, event| match event {
+            tauri::RunEvent::Ready => {
+                verify_ready_startup(handle, &shared);
+                checked_in_run.store(true, Ordering::SeqCst);
+            }
+            tauri::RunEvent::ExitRequested { .. } => {
+                assert!(
+                    handle
+                        .state::<Lifecycle>()
+                        .outcome()
+                        .try_lock()
+                        .expect("종료")
+                        .is_some()
+                );
+            }
+            tauri::RunEvent::Exit
+            | tauri::RunEvent::WindowEvent { .. }
+            | tauri::RunEvent::WebviewEvent { .. }
+            | tauri::RunEvent::Resumed
+            | tauri::RunEvent::MainEventsCleared
+            | tauri::RunEvent::Opened { .. }
+            | tauri::RunEvent::MenuEvent(_)
+            | tauri::RunEvent::Reopen { .. }
+            | _ => {}
+        });
+        assert_eq!(code, 0_i32);
+        assert!(checked.load(Ordering::SeqCst));
+        let _cleaned = std::fs::remove_dir_all(&dir);
+    }
+
+    fn kr_statements(sym: &Symbol) -> Vec<FinancialStatement> {
+        vec![FinancialStatement::new(
+            sym.clone(),
+            year_end(),
+            vec![FinancialLine::new(
+                UntrustedText::try_new("매출액").expect("항목"),
+                FinancialFact::new(
+                    MetricValue::new(Amount::parse(&AmountInput::new("1000000000")).expect("수")),
+                    FinancialUnit::Currency(Currency::Krw),
+                    year_end(),
+                    FinancialSource::Dart,
+                ),
+            )],
+        )]
+    }
+
+    fn us_share_fact() -> FinancialFact {
+        FinancialFact::new(
+            MetricValue::new(Amount::parse(&AmountInput::new("15400000000")).expect("수")),
+            FinancialUnit::Count,
+            year_end(),
+            FinancialSource::SecEdgar,
+        )
+    }
+
+    #[derive(Default)]
+    struct CountingUpstream {
+        statements_calls: AtomicUsize,
+        share_calls: AtomicUsize,
+    }
+
+    impl Fundamentals for CountingUpstream {
+        fn statements(
+            &self,
+            symbol: &Symbol,
+            _period_end: CalendarDate,
+        ) -> impl Future<
+            Output = Result<DataAvailability<Vec<FinancialStatement>>, InformationError>,
+        > + Send {
+            let _count = self.statements_calls.fetch_add(1, Ordering::SeqCst);
+            let reply = match symbol.as_str() {
+                "005930" => Ok(DataAvailability::Available(kr_statements(symbol))),
+                "000660" => Ok(DataAvailability::NoData),
+                _ => Ok(DataAvailability::NotConfigured),
+            };
+            ready(reply)
+        }
+
+        fn share_count(
+            &self,
+            symbol: &Symbol,
+            _period_end: CalendarDate,
+        ) -> impl Future<Output = Result<DataAvailability<FinancialFact>, InformationError>> + Send
+        {
+            let _count = self.share_calls.fetch_add(1, Ordering::SeqCst);
+            let reply = match symbol.as_str() {
+                "AAPL" => Ok(DataAvailability::Available(us_share_fact())),
+                _ => Ok(DataAvailability::NoData),
+            };
+            ready(reply)
+        }
+    }
+
+    struct ToggleGate {
+        allowed: Arc<AtomicBool>,
+    }
+
+    impl FundamentalsGate for ToggleGate {
+        fn check_allowed(
+            &self,
+        ) -> Pin<Box<dyn Future<Output = Result<FundamentalsAccess, InformationError>> + Send + '_>>
+        {
+            let access = if self.allowed.load(Ordering::SeqCst) {
+                FundamentalsAccess::Allowed
+            } else {
+                FundamentalsAccess::Disabled
+            };
+            Box::pin(ready(Ok(access)))
+        }
+
+        fn clear_scope_on_disable(&self) -> GateClearScope {
+            GateClearScope::All
+        }
+    }
+
+    async fn seed_l2_sqlite(
+        repo: &Arc<SqliteRepositories>,
+        clock: &Arc<testkit_ports::SteppedClock>,
+        ttl: TimeSpan,
+    ) {
+        let kr = Symbol::try_new("005930").expect("종목");
+        let missing = Symbol::try_new("000660").expect("종목");
+        let us = Symbol::try_new("AAPL").expect("종목");
+        let first = RememberedFundamentals::with_clock(
+            CountingUpstream::default(),
+            Arc::<testkit_ports::SteppedClock>::clone(clock),
+        )
+        .with_no_data_ttl(ttl)
+        .with_store(Arc::clone(repo));
+        assert_eq!(
+            first.statements(&kr, year_end()).await,
+            Ok(DataAvailability::Available(kr_statements(&kr)))
+        );
+        assert_eq!(
+            first.statements(&missing, year_end()).await,
+            Ok(DataAvailability::NoData)
+        );
+        assert_eq!(
+            first.share_count(&us, year_end()).await,
+            Ok(DataAvailability::Available(us_share_fact()))
+        );
+    }
+
+    async fn verify_l2_sqlite_after_reopen(
+        repo: &Arc<SqliteRepositories>,
+        clock: &Arc<testkit_ports::SteppedClock>,
+        ttl: TimeSpan,
+    ) {
+        let kr = Symbol::try_new("005930").expect("종목");
+        let missing = Symbol::try_new("000660").expect("종목");
+        let us = Symbol::try_new("AAPL").expect("종목");
+        let gate_allowed = Arc::new(AtomicBool::new(true));
+        let restarted = RememberedFundamentals::with_clock(
+            CountingUpstream::default(),
+            Arc::<testkit_ports::SteppedClock>::clone(clock),
+        )
+        .with_no_data_ttl(ttl)
+        .with_gate(Arc::new(ToggleGate {
+            allowed: Arc::clone(&gate_allowed),
+        }))
+        .with_store(Arc::clone(repo));
+        assert_eq!(
+            restarted.statements(&kr, year_end()).await,
+            Ok(DataAvailability::Available(kr_statements(&kr)))
+        );
+        assert_eq!(
+            restarted.statements(&missing, year_end()).await,
+            Ok(DataAvailability::NoData)
+        );
+        assert_eq!(
+            restarted.share_count(&us, year_end()).await,
+            Ok(DataAvailability::Available(us_share_fact()))
+        );
+        assert_eq!(restarted.inner().statements_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(restarted.inner().share_calls.load(Ordering::SeqCst), 0);
+
+        gate_allowed.store(false, Ordering::SeqCst);
+        assert_eq!(
+            restarted.statements(&kr, year_end()).await,
+            Ok(DataAvailability::NotConfigured)
+        );
+        gate_allowed.store(true, Ordering::SeqCst);
+        assert_eq!(
+            restarted.statements(&kr, year_end()).await,
+            Ok(DataAvailability::Available(kr_statements(&kr)))
+        );
+        assert_eq!(restarted.inner().statements_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn l2_sqlite_cache_survives_restart_with_zero_network_calls_and_clears_on_disable() {
+        let dir = std::path::PathBuf::from("../../../target/test-fundamentals-l2")
+            .join(format!("run-{}", std::process::id()));
+        let _created = std::fs::create_dir_all(&dir);
+        let db_path = dir.join("fundamentals.db");
+        let _removed = std::fs::remove_file(&db_path);
+        let path = DatabasePath::new(db_path);
+        let key = application::SecretValue::new(vec![0x5a_u8; 32]);
+        let clock = Arc::new(testkit_ports::SteppedClock::new(stamp(1_700_000_000)));
+        let ttl = TimeSpan::try_new(SpanSeconds::new(3_600), Nanosecond::new(0)).expect("ttl");
+
+        tauri::async_runtime::block_on(async {
+            let shared = SharedDatabase::new();
+            let repo = Arc::new(SqliteRepositories::new(shared.clone()));
+            shared
+                .install(Database::open(&path, &key, clock.as_ref()).expect("DB 열기"))
+                .await;
+            seed_l2_sqlite(&repo, &clock, ttl).await;
+            shared.close().await.expect("닫기");
+
+            shared
+                .install(Database::open(&path, &key, clock.as_ref()).expect("재오픈"))
+                .await;
+            verify_l2_sqlite_after_reopen(&repo, &clock, ttl).await;
+            shared.close().await.expect("종료 닫기");
+        });
+        let _cleaned = std::fs::remove_dir_all(&dir);
+    }
+}

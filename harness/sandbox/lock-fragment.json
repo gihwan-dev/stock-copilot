@@ -40,7 +40,6 @@
         "./apps/desktop/src-tauri/capabilities",
         "./apps/desktop/src-tauri/icons",
         "./apps/desktop/src-tauri/tauri.conf.json",
-        "./apps/desktop/src-tauri/tests",
         "./apps/desktop/tests",
         "./apps/desktop/tsconfig.json",
         "./apps/desktop/vite.config.mjs",

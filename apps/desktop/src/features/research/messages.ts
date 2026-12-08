@@ -12,7 +12,6 @@ export const researchText = {
   economy: "경제와 산업 동향" as UiText,
   empty: "아직 조사 결과가 없어요." as UiText,
   refreshing: "새 자료를 확인하고 있어요." as UiText,
-  refreshingBadge: "새 자료 확인 중" as UiText,
   failed: "이번 조사 결과를 불러오지 못했어요." as UiText,
   countUnit: "건" as UiText,
   cited: "인용" as UiText,

@@ -67,7 +67,7 @@ export const ResearchStatusLine = (props: {
     props.report.status === "refreshing" &&
     hasPreservedContent(props.report) === "yes"
   ) {
-    return <Badge tone="neutral">{researchText.refreshingBadge}</Badge>;
+    return <Badge tone="neutral">{researchText.refreshing}</Badge>;
   }
   const copy = statusMessage(props.report);
   if (copy === undefined) return null;

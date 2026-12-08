@@ -76,7 +76,7 @@ test("ResearchStatusLine shows a calm badge while refreshing with preserved cont
   [withEntry, withRows, withLayer].forEach((report) => {
     expect(ResearchStatusLine({ report })).toMatchObject({
       type: Badge,
-      props: { tone: "neutral", children: researchText.refreshingBadge },
+      props: { tone: "neutral", children: researchText.refreshing },
     });
   });
 

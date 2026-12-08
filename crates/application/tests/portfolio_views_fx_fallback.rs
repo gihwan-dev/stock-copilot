@@ -7,7 +7,7 @@ mod tests {
 
     use application::{
         CacheWriteOutcome, FxRateQuery, GetAllocationView, GetPortfolioView, MarketDataRepository,
-        PortfolioRepository, StoredView, SystemFailure, SystemPort, SystemPortError,
+        PortfolioRepository, RetryDelay, StoredView, SystemFailure, SystemPort, SystemPortError,
         WriteCompleted,
     };
     use domain::{
@@ -328,5 +328,124 @@ mod tests {
         };
         assert_eq!(failed_view.exchange_rate_lookup(), &Err(err));
         assert_eq!(error_market.queries().len(), 1);
+    }
+
+    fn assert_relaxed_completeness(
+        portfolios: &SinglePortfolioRepo,
+        account: &AccountId,
+        replies: Vec<Result<Option<FxRate>, SystemPortError>>,
+        expected: TotalCompleteness,
+        expected_queries: usize,
+    ) {
+        let market = ScriptedFxMarket::with_replies(replies);
+        let StoredView::Recorded(view) = block_on(
+            GetPortfolioView::new(portfolios, &market)
+                .allowing_last_known_fx()
+                .execute(account),
+        )
+        .expect("조회") else {
+            panic!("기록 필요");
+        };
+        let SyncOutcome::Complete(val) = view.outcome() else {
+            panic!("완료 필요");
+        };
+        assert_eq!(val.assets().completeness(), expected);
+        assert_eq!(market.queries().len(), expected_queries);
+    }
+
+    #[test]
+    fn allowing_last_known_fx_accepts_exact_as_of_and_rejects_future_or_mismatched_rates() {
+        let account = AccountId::new(9);
+        let recorded_at = at(200);
+        let portfolios = SinglePortfolioRepo(SyncRecord::new(
+            recorded_at,
+            SyncOutcome::Complete(mixed_portfolio(recorded_at)),
+        ));
+
+        let exact_as_of = fx("1400", FxPair::UsdKrw, FxRateKind::Mid, 200, 250);
+        let future_rate = fx("1400", FxPair::UsdKrw, FxRateKind::Mid, 201, 300);
+        let wrong_pair = fx("1400", FxPair::KrwUsd, FxRateKind::Mid, 100, 150);
+        let wrong_kind = fx("1400", FxPair::UsdKrw, FxRateKind::Buy, 100, 150);
+
+        assert_relaxed_completeness(
+            &portfolios,
+            &account,
+            vec![Ok(Some(exact_as_of))],
+            TotalCompleteness::Complete,
+            1_usize,
+        );
+        for rejected in [future_rate, wrong_pair, wrong_kind] {
+            assert_relaxed_completeness(
+                &portfolios,
+                &account,
+                vec![Ok(Some(rejected))],
+                TotalCompleteness::Incomplete,
+                1_usize,
+            );
+        }
+        for rejected_latest in [wrong_pair, wrong_kind] {
+            assert_relaxed_completeness(
+                &portfolios,
+                &account,
+                vec![Ok(None), Ok(Some(rejected_latest))],
+                TotalCompleteness::Incomplete,
+                2_usize,
+            );
+        }
+    }
+
+    #[test]
+    fn latest_fallback_error_propagates_and_strict_mode_never_queries_latest() {
+        let account = AccountId::new(10);
+        let recorded_at = at(200);
+        let portfolios = SinglePortfolioRepo(SyncRecord::new(
+            recorded_at,
+            SyncOutcome::Complete(mixed_portfolio(recorded_at)),
+        ));
+        let exact_as_of = fx("1400", FxPair::UsdKrw, FxRateKind::Mid, 200, 250);
+        let err = SystemPortError::new(
+            SystemPort::Repository,
+            SystemFailure::Unavailable(RetryDelay::Unknown),
+        );
+
+        let latest_err_market = ScriptedFxMarket::with_replies(vec![Ok(None), Err(err)]);
+        let StoredView::Recorded(latest_err_view) = block_on(
+            GetPortfolioView::new(&portfolios, &latest_err_market)
+                .allowing_last_known_fx()
+                .execute(&account),
+        )
+        .expect("최근 오류 전파") else {
+            panic!("기록 필요");
+        };
+        assert_eq!(latest_err_view.exchange_rate_lookup(), &Err(err));
+        let SyncOutcome::Complete(latest_err_val) = latest_err_view.outcome() else {
+            panic!("완료 필요");
+        };
+        assert_eq!(
+            latest_err_val.assets().completeness(),
+            TotalCompleteness::Incomplete
+        );
+        assert_eq!(latest_err_market.queries().len(), 2_usize);
+
+        let strict_market = ScriptedFxMarket::with_replies(vec![Ok(None), Ok(Some(exact_as_of))]);
+        let StoredView::Recorded(strict_view) =
+            block_on(GetPortfolioView::new(&portfolios, &strict_market).execute(&account))
+                .expect("엄격 미폴백")
+        else {
+            panic!("기록 필요");
+        };
+        assert_eq!(strict_view.exchange_rate_lookup(), &Ok(None));
+        assert_eq!(strict_market.queries().len(), 1_usize);
+
+        let strict_alloc_market =
+            ScriptedFxMarket::with_replies(vec![Ok(None), Ok(Some(exact_as_of))]);
+        let StoredView::Recorded(strict_alloc_view) =
+            block_on(GetAllocationView::new(&portfolios, &strict_alloc_market).execute(&account))
+                .expect("배분 엄격 미폴백")
+        else {
+            panic!("기록 필요");
+        };
+        assert_eq!(strict_alloc_view.exchange_rate_lookup(), &Ok(None));
+        assert_eq!(strict_alloc_market.queries().len(), 1_usize);
     }
 }

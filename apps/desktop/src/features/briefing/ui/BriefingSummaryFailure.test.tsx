@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { Badge, Card, Inline, Stack, Text } from "../../../shared/ds";
+import { Badge, Card, Divider, Inline, Stack, Text } from "../../../shared/ds";
 import type { BriefingSummary } from "../../../shared/ipc";
 import {
   parseEntityId,
@@ -52,6 +52,12 @@ const noop = (): void => undefined;
 
 const availableRun = (): BriefingRun => ({
   state: { manualRun: "available", phase: "idle" },
+  onRun: noop,
+  onCancel: noop,
+});
+
+const hiddenRun = (): BriefingRun => ({
+  state: { manualRun: "unavailable", phase: "idle" },
   onRun: noop,
   onCancel: noop,
 });
@@ -148,6 +154,7 @@ test("Summary renders a top failure notice with retry control above the preserve
                 ],
               },
             },
+            { type: Divider },
             {
               type: Body,
               props: { briefing: previous, presentation: "dashboard" },
@@ -156,5 +163,40 @@ test("Summary renders a top failure notice with retry control above the preserve
         },
       },
     },
+  });
+});
+
+test("Summary omits RunControl wrapper when manual run is hidden and separates notice with Divider", () => {
+  const previous = makeCompleted("morning-2026-12-08", "morning");
+  const failedLatest = makeFailed("pre-us-2026-12-09", "pre-us-market");
+  [undefined, hiddenRun()].forEach((run) => {
+    const card = Summary({
+      latest: previous,
+      failedUpdate: failedLatest,
+      activity: "idle",
+      layout: "flow",
+      openSource: noop,
+      open: noop,
+      run,
+    });
+
+    expect(card).toMatchObject({
+      type: Card,
+      props: {
+        children: {
+          type: Stack,
+          props: {
+            children: [
+              expectedNoticeBody,
+              { type: Divider },
+              {
+                type: Body,
+                props: { briefing: previous, presentation: "dashboard" },
+              },
+            ],
+          },
+        },
+      },
+    });
   });
 });

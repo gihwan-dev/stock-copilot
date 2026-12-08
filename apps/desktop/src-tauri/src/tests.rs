@@ -21,6 +21,7 @@ mod restart;
 mod scheduled_research_wiring;
 mod scheduling;
 mod startup;
+mod startup_persistence;
 mod valuation_backfill;
 
 pub(crate) mod support;

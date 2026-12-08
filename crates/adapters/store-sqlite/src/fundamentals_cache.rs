@@ -38,13 +38,7 @@ fn push_padded_two(out: &mut String, value: u8) {
 }
 
 fn section_key(symbol: &Symbol, period_end: CalendarDate, suffix: &str) -> String {
-    let capacity = KEY_PREFIX
-        .len()
-        .saturating_add(symbol.as_str().len())
-        .saturating_add(12_usize)
-        .saturating_add(suffix.len());
-    let mut key = String::with_capacity(capacity);
-    key.push_str(KEY_PREFIX);
+    let mut key = String::from(KEY_PREFIX);
     key.push_str(symbol.as_str());
     key.push(':');
     push_padded_year(&mut key, *period_end.year().as_i32());
@@ -402,15 +396,20 @@ impl FundamentalsCacheRepository for SqliteRepositories {
 
 #[cfg(test)]
 mod tests {
-    use super::FundamentalsCacheRepository;
+    use super::{
+        FundamentalsCacheRepository, SHARE_COUNT_TAG, STATEMENTS_TAG, decode_share_count,
+        decode_statements, encode_share_count, encode_statements, infer_market_from_symbol,
+        push_padded_two, push_padded_year, section_key, section_matches_market,
+    };
     use crate::{
         Database, DatabasePath, SharedDatabase, SqliteRepositories,
+        estimates::codec::Encoder,
         tests::{Fixture, clock, key, runtime},
     };
     use application::{
         CachedFundamentals, DashboardCache, DashboardCacheDocument, DashboardCacheKey,
         FinancialFact, FinancialLine, FinancialSource, FinancialStatement, FinancialUnit,
-        MetricValue,
+        MetricValue, RetryDelay, SystemFailure, SystemPort, SystemPortError,
     };
     use domain::{
         Amount, AmountInput, CalendarDate, CalendarYear, Currency, DayNumber, KnownMarket,
@@ -614,6 +613,320 @@ mod tests {
             seed_and_reopen(&repo, &shared, &path).await;
             assert_reopened_reads(&repo).await;
             assert_market_and_full_clear(&repo).await;
+        });
+    }
+
+    #[test]
+    fn date_padding_and_section_keys_handle_boundary_values() {
+        let format_year = |year: i32| {
+            let mut buf = String::new();
+            push_padded_year(&mut buf, year);
+            buf
+        };
+        assert_eq!(format_year(-45_i32), "-0045");
+        assert_eq!(format_year(0_i32), "0000");
+        assert_eq!(format_year(99_i32), "0099");
+        assert_eq!(format_year(999_i32), "0999");
+        assert_eq!(format_year(1_000_i32), "1000");
+        assert_eq!(format_year(2_025_i32), "2025");
+
+        let format_two = |value: u8| {
+            let mut buf = String::new();
+            push_padded_two(&mut buf, value);
+            buf
+        };
+        assert_eq!(format_two(1_u8), "01");
+        assert_eq!(format_two(9_u8), "09");
+        assert_eq!(format_two(10_u8), "10");
+        assert_eq!(format_two(31_u8), "31");
+
+        let sym = Symbol::try_new("005930").expect("종목");
+        assert_eq!(
+            section_key(&sym, date(99_i32, 9_u8, 9_u8), "statements"),
+            "fundamentals:v1:005930:0099-09-09:statements"
+        );
+        assert_eq!(
+            section_key(&sym, date(1_000_i32, 10_u8, 10_u8), "share_count"),
+            "fundamentals:v1:005930:1000-10-10:share_count"
+        );
+        assert_eq!(
+            section_key(&sym, date(2_025_i32, 1_u8, 9_u8), "statements"),
+            "fundamentals:v1:005930:2025-01-09:statements"
+        );
+        assert_eq!(
+            section_key(&sym, date(2_025_i32, 10_u8, 1_u8), "statements"),
+            "fundamentals:v1:005930:2025-10-01:statements"
+        );
+    }
+
+    #[test]
+    fn market_inference_and_section_matching_cover_all_symbol_shapes() {
+        assert_eq!(infer_market_from_symbol("005930"), KnownMarket::Kr);
+        assert_eq!(infer_market_from_symbol(" 005930 "), KnownMarket::Kr);
+        assert_eq!(infer_market_from_symbol("00593K"), KnownMarket::Kr);
+        assert_eq!(infer_market_from_symbol("12345"), KnownMarket::Kr);
+        assert_eq!(infer_market_from_symbol("1234567"), KnownMarket::Kr);
+        assert_eq!(infer_market_from_symbol("1234A"), KnownMarket::Us);
+        assert_eq!(infer_market_from_symbol("123456A"), KnownMarket::Us);
+        assert_eq!(infer_market_from_symbol("A05930"), KnownMarket::Us);
+        assert_eq!(infer_market_from_symbol("AAPL"), KnownMarket::Us);
+        assert_eq!(infer_market_from_symbol("BRK.B"), KnownMarket::Us);
+
+        assert!(section_matches_market(
+            "fundamentals:v1:005930:2025-12-31:statements",
+            KnownMarket::Kr
+        ));
+        assert!(!section_matches_market(
+            "fundamentals:v1:005930:2025-12-31:statements",
+            KnownMarket::Us
+        ));
+        assert!(section_matches_market(
+            "fundamentals:v1:AAPL:2025-12-31:share_count",
+            KnownMarket::Us
+        ));
+        assert!(!section_matches_market(
+            "fundamentals:v1:AAPL:2025-12-31:share_count",
+            KnownMarket::Kr
+        ));
+        assert!(!section_matches_market("Holdings", KnownMarket::Kr));
+        assert!(!section_matches_market("Holdings", KnownMarket::Us));
+        assert!(!section_matches_market(
+            "fundamentals:v1:005930",
+            KnownMarket::Kr
+        ));
+        assert!(!section_matches_market(
+            "fundamentals:v1:AAPL",
+            KnownMarket::Us
+        ));
+    }
+
+    async fn assert_no_data_roundtrips(
+        repo: &SqliteRepositories,
+        kr_b: &Symbol,
+        period: CalendarDate,
+    ) {
+        let stmt_some = CachedFundamentals::NoData {
+            recorded_at: Some(stamp(1_700_000_555)),
+        };
+        let stmt_none: CachedFundamentals<Vec<FinancialStatement>> =
+            CachedFundamentals::NoData { recorded_at: None };
+        let share_none = CachedFundamentals::NoData { recorded_at: None };
+
+        repo.save_statements(kr_b, period, &stmt_some)
+            .await
+            .expect("저장");
+        assert_eq!(
+            repo.load_statements(kr_b, period).await.expect("조회"),
+            Some(stmt_some)
+        );
+        repo.save_statements(kr_b, period, &stmt_none)
+            .await
+            .expect("none 저장");
+        assert_eq!(
+            repo.load_statements(kr_b, period).await.expect("none 조회"),
+            Some(stmt_none)
+        );
+        repo.save_share_count(kr_b, period, &share_none)
+            .await
+            .expect("저장");
+        assert_eq!(
+            repo.load_share_count(kr_b, period).await.expect("조회"),
+            Some(share_none)
+        );
+    }
+
+    #[test]
+    fn delete_statements_and_share_count_are_scoped_and_no_data_roundtrips_for_both() {
+        let fixture = Fixture::new();
+        let path = DatabasePath::new(fixture.path());
+        let kr_a = Symbol::try_new("005930").expect("삼성");
+        let kr_b = Symbol::try_new("000660").expect("하이닉스");
+        let period = date(2_025_i32, 12_u8, 31_u8);
+        runtime().block_on(async {
+            let shared = SharedDatabase::new();
+            let repo = SqliteRepositories::new(shared.clone());
+            shared
+                .install(Database::open(&path, &key(), &clock()).expect("열기"))
+                .await;
+
+            let stmt_a = sample_kr_statements(&kr_a, period);
+            let share_a = sample_us_share();
+            repo.save_statements(&kr_a, period, &stmt_a)
+                .await
+                .expect("저장");
+            repo.save_share_count(&kr_a, period, &share_a)
+                .await
+                .expect("저장");
+            assert_no_data_roundtrips(&repo, &kr_b, period).await;
+
+            repo.delete_statements(&kr_a, period)
+                .await
+                .expect("재무 삭제");
+            assert_eq!(
+                repo.load_statements(&kr_a, period).await.expect("삭제됨"),
+                None
+            );
+            assert_eq!(
+                repo.load_share_count(&kr_a, period).await.expect("유지됨"),
+                Some(share_a)
+            );
+            assert_eq!(
+                repo.load_statements(&kr_b, period)
+                    .await
+                    .expect("타종목 유지"),
+                Some(CachedFundamentals::NoData { recorded_at: None })
+            );
+
+            repo.delete_share_count(&kr_a, period)
+                .await
+                .expect("주식수 삭제");
+            assert_eq!(
+                repo.load_share_count(&kr_a, period).await.expect("삭제됨"),
+                None
+            );
+            assert_eq!(
+                repo.load_share_count(&kr_b, period).await.expect("유지됨"),
+                Some(CachedFundamentals::NoData { recorded_at: None })
+            );
+        });
+    }
+
+    #[test]
+    fn decoder_rejects_corrupt_tags_variants_units_sources_and_trailing_bytes() {
+        let mut bad_tag = Encoder::new();
+        bad_tag.push("wrong-tag");
+        decode_statements(&bad_tag.finish()).expect_err("잘못된 태그");
+
+        let mut bad_share_tag = Encoder::new();
+        bad_share_tag.push("wrong-tag");
+        decode_share_count(&bad_share_tag.finish()).expect_err("잘못된 태그");
+
+        let mut bad_stmt_variant = Encoder::new();
+        bad_stmt_variant.push(STATEMENTS_TAG);
+        bad_stmt_variant.push("unknown");
+        decode_statements(&bad_stmt_variant.finish()).expect_err("미지 variant");
+
+        let mut bad_share_variant = Encoder::new();
+        bad_share_variant.push(SHARE_COUNT_TAG);
+        bad_share_variant.push("unknown");
+        decode_share_count(&bad_share_variant.finish()).expect_err("미지 variant");
+
+        let mut bad_stmt_nodata = Encoder::new();
+        bad_stmt_nodata.push(STATEMENTS_TAG);
+        bad_stmt_nodata.push("no_data");
+        bad_stmt_nodata.push("maybe");
+        decode_statements(&bad_stmt_nodata.finish()).expect_err("미지 no_data");
+
+        let mut bad_share_nodata = Encoder::new();
+        bad_share_nodata.push(SHARE_COUNT_TAG);
+        bad_share_nodata.push("no_data");
+        bad_share_nodata.push("maybe");
+        decode_share_count(&bad_share_nodata.finish()).expect_err("미지 no_data");
+
+        let mut bad_unit = Encoder::new();
+        bad_unit.push(SHARE_COUNT_TAG);
+        bad_unit.push("available");
+        bad_unit.push("100");
+        bad_unit.push("bad_unit");
+        decode_share_count(&bad_unit.finish()).expect_err("미지 unit");
+
+        let mut bad_source = Encoder::new();
+        bad_source.push(SHARE_COUNT_TAG);
+        bad_source.push("available");
+        bad_source.push("100");
+        bad_source.push("count");
+        bad_source.push("2025");
+        bad_source.push("12");
+        bad_source.push("31");
+        bad_source.push("unknown_source");
+        decode_share_count(&bad_source.finish()).expect_err("미지 source");
+
+        let mut trailing_share = encode_share_count(&sample_us_share());
+        trailing_share.push_str("1:x");
+        decode_share_count(&trailing_share).expect_err("후행 바이트");
+        let mut trailing_stmt =
+            encode_statements(&CachedFundamentals::NoData { recorded_at: None });
+        trailing_stmt.push_str("1:x");
+        decode_statements(&trailing_stmt).expect_err("후행 바이트");
+    }
+
+    #[test]
+    fn decoder_enforces_exact_statement_and_line_count_limits() {
+        let sym = Symbol::try_new("005930").expect("종목");
+        let period = date(2_025_i32, 12_u8, 31_u8);
+        let max_stmts = CachedFundamentals::Available(vec![
+            FinancialStatement::new(
+                sym.clone(),
+                period,
+                Vec::new()
+            );
+            256_usize
+        ]);
+        let encoded_256 = encode_statements(&max_stmts);
+        assert_eq!(
+            decode_statements(&encoded_256).expect("256 허용"),
+            max_stmts
+        );
+
+        let mut over_stmts = Encoder::new();
+        over_stmts.push(STATEMENTS_TAG);
+        over_stmts.push("available");
+        over_stmts.push_usize(257_usize);
+        decode_statements(&over_stmts.finish()).expect_err("257 거부");
+
+        let single_line = FinancialLine::new(
+            UntrustedText::try_new("매출액").expect("항목"),
+            fact("1", FinancialUnit::Count, FinancialSource::Dart),
+        );
+        let max_lines = CachedFundamentals::Available(vec![FinancialStatement::new(
+            sym,
+            period,
+            vec![single_line; 4_096_usize],
+        )]);
+        let encoded_4096 = encode_statements(&max_lines);
+        assert_eq!(
+            decode_statements(&encoded_4096).expect("4096 허용"),
+            max_lines
+        );
+
+        let mut over_lines = Encoder::new();
+        over_lines.push(STATEMENTS_TAG);
+        over_lines.push("available");
+        over_lines.push_usize(1_usize);
+        over_lines.push("005930");
+        over_lines.push("2025");
+        over_lines.push("12");
+        over_lines.push("31");
+        over_lines.push_usize(4_097_usize);
+        decode_statements(&over_lines.finish()).expect_err("4097 거부");
+    }
+
+    #[test]
+    fn unopened_database_returns_unavailable_for_all_fundamentals_cache_methods() {
+        let expected = SystemPortError::new(
+            SystemPort::Repository,
+            SystemFailure::Unavailable(RetryDelay::Unknown),
+        );
+        let sym = Symbol::try_new("005930").expect("종목");
+        let period = date(2025, 12, 31);
+        runtime().block_on(async {
+            let repo = SqliteRepositories::new(SharedDatabase::new());
+            assert_eq!(repo.load_statements(&sym, period).await, Err(expected));
+            assert_eq!(
+                repo.save_statements(&sym, period, &sample_kr_statements(&sym, period))
+                    .await,
+                Err(expected)
+            );
+            assert_eq!(repo.delete_statements(&sym, period).await, Err(expected));
+            assert_eq!(repo.load_share_count(&sym, period).await, Err(expected));
+            assert_eq!(
+                repo.save_share_count(&sym, period, &sample_us_share())
+                    .await,
+                Err(expected)
+            );
+            assert_eq!(repo.delete_share_count(&sym, period).await, Err(expected));
+            assert_eq!(repo.clear_all().await, Err(expected));
+            assert_eq!(repo.clear_market(KnownMarket::Kr).await, Err(expected));
         });
     }
 }

@@ -275,3 +275,84 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod fx_fallback_tests {
+    use super::{usable_last_known_at, usable_latest};
+    use crate::{SystemFailure, SystemPort, SystemPortError};
+    use domain::{
+        FxPair, FxRate, FxRateKind, FxSource, Nanosecond, NumericInput, OffsetSeconds,
+        TimeInterval, Timestamp, UnixSeconds,
+    };
+
+    fn stamp(seconds: i64) -> Timestamp {
+        Timestamp::from_parts(
+            UnixSeconds::new(seconds),
+            Nanosecond::new(0),
+            OffsetSeconds::new(0),
+        )
+        .expect("시각")
+    }
+
+    fn rate(pair: FxPair, kind: FxRateKind, start: i64, end: i64) -> FxRate {
+        FxRate::parse(
+            &NumericInput::try_new("1350").expect("숫자"),
+            pair,
+            kind,
+            TimeInterval::try_new(stamp(start), stamp(end)).expect("구간"),
+            FxSource::TossOpenApi,
+        )
+        .expect("환율")
+    }
+
+    #[test]
+    fn usable_last_known_at_enforces_pair_kind_and_non_future_as_of_boundary() {
+        let valid = rate(FxPair::UsdKrw, FxRateKind::Mid, 100, 200);
+        assert_eq!(
+            usable_last_known_at(&Ok(Some(valid)), stamp(500)),
+            Some(valid)
+        );
+        assert_eq!(
+            usable_last_known_at(&Ok(Some(valid)), stamp(200)),
+            Some(valid)
+        );
+        assert_eq!(
+            usable_last_known_at(&Ok(Some(valid)), stamp(100)),
+            Some(valid)
+        );
+        assert_eq!(usable_last_known_at(&Ok(Some(valid)), stamp(99)), None);
+
+        for (pair, kind) in [
+            (FxPair::UsdKrw, FxRateKind::Buy),
+            (FxPair::KrwUsd, FxRateKind::Mid),
+            (FxPair::KrwUsd, FxRateKind::Buy),
+        ] {
+            let wrong = rate(pair, kind, 100, 200);
+            assert_eq!(usable_last_known_at(&Ok(Some(wrong)), stamp(100)), None);
+            assert_eq!(usable_last_known_at(&Ok(Some(wrong)), stamp(500)), None);
+        }
+
+        assert_eq!(usable_last_known_at(&Ok(None), stamp(150)), None);
+        let err = SystemPortError::new(SystemPort::Repository, SystemFailure::InvalidData);
+        assert_eq!(usable_last_known_at(&Err(err), stamp(150)), None);
+    }
+
+    #[test]
+    fn usable_latest_accepts_only_mid_usd_krw() {
+        let valid = rate(FxPair::UsdKrw, FxRateKind::Mid, 300, 400);
+        assert_eq!(usable_latest(&Ok(Some(valid))), Some(valid));
+
+        for (pair, kind) in [
+            (FxPair::UsdKrw, FxRateKind::Buy),
+            (FxPair::KrwUsd, FxRateKind::Mid),
+            (FxPair::KrwUsd, FxRateKind::Buy),
+        ] {
+            let wrong = rate(pair, kind, 300, 400);
+            assert_eq!(usable_latest(&Ok(Some(wrong))), None);
+        }
+
+        assert_eq!(usable_latest(&Ok(None)), None);
+        let err = SystemPortError::new(SystemPort::Repository, SystemFailure::InvalidData);
+        assert_eq!(usable_latest(&Err(err)), None);
+    }
+}
