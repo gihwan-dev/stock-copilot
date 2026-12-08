@@ -172,7 +172,7 @@ impl HistorySkips {
             let kept_count = saturating_u32(kept);
             crate::diagnostics::record_diagnostic(&application::DiagnosticEvent::ParseDrop(
                 application::ParseDropDiagnosis {
-                    source: domain::DataSource::KindCorpList,
+                    source: application::ParseDropSource::TossBroker,
                     stage: application::ParseDropStage::MarketCandles,
                     reason,
                     dropped: application::CollectedCount::new(dropped_count),

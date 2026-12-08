@@ -191,6 +191,7 @@ export type StatusView = {
   readonly sources: readonly SourceStatus[];
   readonly aiUsage: readonly AiUsageRow[];
   readonly parseDrops?: readonly ParseDropRow[] | undefined;
+  readonly parseDropsTotal?: ChartDecimal | undefined;
   readonly webModel?: { readonly kind: "blocked" | "retrying" };
   readonly orderReconciliation?: OrderReconciliationView | undefined;
   readonly checkedAt?: Timestamp | undefined;

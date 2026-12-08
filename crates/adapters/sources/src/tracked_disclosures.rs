@@ -7,8 +7,8 @@ use std::sync::Arc;
 use application::{
     Clock, CollectedCount, CollectedEntry, CollectedObservation, DataAvailability, DiagnosticEvent,
     DiagnosticText, DiagnosticsSink, FeedCursor, FeedSource, InformationError, NewsFeed,
-    NewsMetadata, ParseDropDiagnosis, ParseDropReason, ParseDropStage, PublicationTime,
-    SecretValue, TrackedInstrument,
+    NewsMetadata, ParseDropDiagnosis, ParseDropReason, ParseDropSource, ParseDropStage,
+    PublicationTime, SecretValue, TrackedInstrument,
 };
 use domain::{
     CalendarDate, DataSource, DisclosureSource, InstrumentId, KnownMarket, Nanosecond,
@@ -160,7 +160,7 @@ impl DartLatestFeed {
             self.hints.remember(url, instrument);
         } else {
             self.client.record_parse_drop(ParseDropDiagnosis {
-                source: DataSource::DartDisclosureApi,
+                source: ParseDropSource::from_data_source(DataSource::DartDisclosureApi),
                 stage: ParseDropStage::Disclosures,
                 reason: ParseDropReason::MissingRequiredField,
                 dropped: CollectedCount::new(1_u32),
@@ -391,7 +391,7 @@ impl SecTrackedFeed {
             && let Some(sink) = self.parts.diagnostics.as_ref()
         {
             sink.record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
-                source: DataSource::SecEdgar,
+                source: ParseDropSource::from_data_source(DataSource::SecEdgar),
                 stage: ParseDropStage::Disclosures,
                 reason: ParseDropReason::MissingRequiredField,
                 dropped: CollectedCount::new(missing_key),
@@ -407,7 +407,7 @@ impl SecTrackedFeed {
             && let Some(sink) = self.parts.diagnostics.as_ref()
         {
             sink.record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
-                source: DataSource::SecEdgar,
+                source: ParseDropSource::from_data_source(DataSource::SecEdgar),
                 stage: ParseDropStage::Disclosures,
                 reason: ParseDropReason::UnlinkedIssuer,
                 dropped: CollectedCount::new(unmapped_ciks),

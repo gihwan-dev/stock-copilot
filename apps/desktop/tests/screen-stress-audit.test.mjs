@@ -206,11 +206,19 @@ const checkStatusStressLayout = async (page) => {
     const viewportWidth = globalThis.innerWidth;
     const cardRect = card.getBoundingClientRect();
     const grid = card.querySelector("table");
+    const captionText = (
+      grid.querySelector("caption")?.textContent ?? ""
+    ).trim();
+    const badgeText = (
+      card.querySelector("[data-badge]")?.textContent ?? ""
+    ).trim();
     const rows = [...grid.querySelectorAll("tbody tr")];
     return {
       viewportWidth,
       cardRight: cardRect.right,
       tableRight: grid.getBoundingClientRect().right,
+      captionText,
+      badgeText,
       rowCount: rows.length,
       rows: rows.map((row) => {
         const cells = [...row.children];
@@ -236,6 +244,16 @@ const checkStatusStressLayout = async (page) => {
   });
 
   assert.equal(parseDropCheck.rowCount, 6, JSON.stringify(parseDropCheck));
+  assert.equal(
+    parseDropCheck.captionText,
+    "데이터 파싱 누락 기록",
+    JSON.stringify(parseDropCheck),
+  );
+  assert.equal(
+    parseDropCheck.badgeText,
+    "누락 감지",
+    JSON.stringify(parseDropCheck),
+  );
   assert.ok(
     parseDropCheck.tableRight <= sizes.minimum.width + 1 &&
       parseDropCheck.tableRight <= parseDropCheck.cardRight + 1,
@@ -396,11 +414,20 @@ const checkTransactionsStickyLayout = async (page) => {
       };
     });
     const visibleRowCheck = [...tbody.querySelectorAll("tr")]
-      .slice(0, 12)
-      .map((row) => {
+      .map((row, rowIndex) => ({
+        row,
+        rowIndex,
+        rect: row.getBoundingClientRect(),
+      }))
+      .filter(
+        ({ rect }) =>
+          rect.bottom > theadRect.bottom + 1 &&
+          rect.top < viewportRect.bottom - 1,
+      )
+      .map(({ row, rowIndex, rect }) => {
         const rects = [...row.children].map((cell) => {
-          const rect = cell.getBoundingClientRect();
-          return { left: rect.left, right: rect.right };
+          const cellRect = cell.getBoundingClientRect();
+          return { left: cellRect.left, right: cellRect.right };
         });
         const overlaps = [];
         for (let index = 0; index + 1 < rects.length; index += 1) {
@@ -409,7 +436,10 @@ const checkTransactionsStickyLayout = async (page) => {
           }
         }
         return {
-          rowRight: row.getBoundingClientRect().right,
+          rowIndex,
+          rowTop: rect.top,
+          rowBottom: rect.bottom,
+          rowRight: rect.right,
           overlaps,
         };
       });
@@ -452,6 +482,11 @@ const checkTransactionsStickyLayout = async (page) => {
   for (const hit of scrollMetrics.bodyHits) {
     assert.equal(hit.inTbody, true, JSON.stringify(hit));
   }
+  assert.ok(
+    scrollMetrics.visibleRowCheck.length >= 4 &&
+      scrollMetrics.visibleRowCheck[0].rowIndex > 0,
+    JSON.stringify(scrollMetrics.visibleRowCheck),
+  );
   for (const row of scrollMetrics.visibleRowCheck) {
     assert.deepEqual(row.overlaps, [], JSON.stringify(row));
     assert.ok(

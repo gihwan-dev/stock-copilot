@@ -8,18 +8,19 @@ mod tests {
 
     use application::{
         Clock, DataAvailability, DiagnosticEvent, DiagnosticsSink, Fundamentals,
-        FundamentalsReading, InformationError, ParseDropReason, ParseDropStage, SecretValue,
-        read_annual_fundamentals_with_diagnostics,
+        FundamentalsReading, InformationError, ParseDropReason, ParseDropSource, ParseDropStage,
+        SecretValue, read_annual_fundamentals_with_diagnostics,
     };
     use domain::{
-        Amount, AmountInput, CalendarDate, CalendarYear, CommonShare, Currency, DailyPriceFeatures,
-        DataSource, DayNumber, DisplayInstrumentName, HardFilterCode, InstrumentId, KnownMarket,
-        KoreanMasterDetail, LiquidationTrading, ListingStatus, MarketWarningState, MasterCode,
-        MasterInstrument, MasterInstrumentFacts, MasterInstrumentRow, MasterSecurityType,
-        MonthNumber, Nanosecond, NegativeEquityClass, OffsetSeconds, QuantPositionRole,
-        QuantSectorBucket, QuantStockSources, SettledBarCount, Symbol, Timestamp,
-        TradingSuspension, TrendHealth, UnixSeconds, UntrustedText, assemble_quant_stock_input,
-        classify_negative_equity, evaluate_hard_filters, score_market_universe,
+        Amount, AmountInput, CalendarDate, CalendarYear, CautionReason, CommonShare, Currency,
+        DailyPriceFeatures, DataSource, DayNumber, DisplayInstrumentName, HardFilterCode,
+        InstrumentId, KnownMarket, KoreanMasterDetail, LiquidationTrading, ListingStatus,
+        MarketWarningState, MasterCode, MasterInstrument, MasterInstrumentFacts,
+        MasterInstrumentRow, MasterSecurityType, MonthNumber, Nanosecond, NegativeEquityClass,
+        OffsetSeconds, QuantPositionRole, QuantSectorBucket, QuantStockSources, SettledBarCount,
+        Symbol, Timestamp, TradingSuspension, TrendHealth, UnixSeconds, UntrustedText,
+        assemble_quant_stock_input, classify_negative_equity, evaluate_hard_filters,
+        score_market_universe,
     };
     use sources::{
         ContactUserAgent, DartCorpCode, DartCorpCodeMap, DartCorpRecord, DartFundamentalsClient,
@@ -367,7 +368,7 @@ mod tests {
             assert_available(&partial);
             let drops = sink.parse_drops();
             assert!(drops.iter().any(|drop| {
-                drop.source == DataSource::DartFundamentals
+                drop.source == ParseDropSource::from_data_source(DataSource::DartFundamentals)
                     && drop.stage == ParseDropStage::DartFundamentals
                     && drop.reason == ParseDropReason::CurrencyOrPeriodMismatch
                     && *drop.dropped.as_u32() == 1_u32
@@ -430,7 +431,7 @@ mod tests {
             assert_eq!(partial, DataAvailability::NoData);
             let drops = sink.parse_drops();
             assert!(drops.iter().any(|drop| {
-                drop.source == DataSource::SecEdgar
+                drop.source == ParseDropSource::from_data_source(DataSource::SecEdgar)
                     && drop.stage == ParseDropStage::SecFundamentals
                     && drop.reason == ParseDropReason::InvalidRowTimestamp
             }));
@@ -438,6 +439,72 @@ mod tests {
                 drop.stage == ParseDropStage::SecFundamentals
                     && drop.reason == ParseDropReason::MissingRequiredField
             }));
+            assert!(
+                !drops
+                    .iter()
+                    .any(|drop| { drop.reason == ParseDropReason::UnmappedAccountLabel })
+            );
+        });
+        let _calls = server.finish().expect("서버 종료");
+    }
+
+    #[test]
+    fn sec_ignores_incomplete_historical_years_and_counts_missing_end_date_without_duplicate_unmapped()
+     {
+        let mut with_old_incomplete = sec_companyfacts_json(&SecFixtureSpec {
+            latest_start: "2024-09-29",
+            latest_end: "2025-09-27",
+            prev_start: "2023-10-01",
+            prev_end: "2024-09-28",
+            latest_equity: 62_000_000_000,
+            prev_equity: 56_000_000_000,
+            treasury_tag: None,
+        });
+        with_old_incomplete = with_old_incomplete.replacen(
+            r#""Revenues": {"units": {"USD": ["#,
+            r#""Revenues": {"units": {"USD": [{"start":"2015-09-27","end":"2016-09-24","val":20000000000,"fp":"FY","form":"10-K","filed":"2016-11-01"},"#,
+            1,
+        );
+        let missing_end_only = r#"{"facts":{"us-gaap":{"Revenues":{"units":{"USD":[
+            {"val":1000000000,"fp":"FY","form":"10-K","filed":"2025-02-01"}
+        ]}}}}}"#;
+        let server = serve_sequence(vec![
+            json_http(&with_old_incomplete),
+            json_http(missing_end_only),
+        ])
+        .expect("서버");
+        let sink = Arc::new(CaptureSink::default());
+        let ticker_map = Arc::new(SecTickerCikMap::from_records(vec![
+            sec_ticker("0000320193", "AAPL", "Apple Inc."),
+            sec_ticker("0000789019", "MSFT", "Microsoft Corp"),
+        ]));
+        let client = SecFundamentalsClient::new(make_http(
+            server.port(),
+            &sink,
+            Some(ContactUserAgent::try_new("stock-copilot test@example.com").expect("UA")),
+        ))
+        .with_ticker_map(ticker_map);
+        runtime().block_on(async {
+            let aapl = client
+                .statements(&Symbol::try_new("AAPL").expect("심볼"), date(2025, 12, 31))
+                .await
+                .expect("과거 구연도 누락 정상 수집");
+            assert_available(&aapl);
+            assert_eq!(sink.parse_drops().len(), 0_usize);
+
+            let msft = client
+                .statements(&Symbol::try_new("MSFT").expect("심볼"), date(2025, 12, 31))
+                .await
+                .expect("end 누락");
+            assert_eq!(msft, DataAvailability::NoData);
+            let drops = sink.parse_drops();
+            assert_eq!(drops.len(), 1_usize);
+            assert_eq!(
+                drops[0].source,
+                ParseDropSource::from_data_source(DataSource::SecEdgar)
+            );
+            assert_eq!(drops[0].reason, ParseDropReason::InvalidRowTimestamp);
+            assert_eq!(*drops[0].dropped.as_u32(), 1_u32);
         });
         let _calls = server.finish().expect("서버 종료");
     }
@@ -669,6 +736,69 @@ mod tests {
         input
     }
 
+    fn assert_corpus2_negative_equity_scores(
+        aapl_input: domain::QuantStockInput,
+        nvda_input: domain::QuantStockInput,
+        mcd_input: domain::QuantStockInput,
+        dstr_input: domain::QuantStockInput,
+    ) {
+        assert!(mcd_input.equity.as_decimal().is_sign_negative());
+        assert_eq!(
+            classify_negative_equity(&mcd_input),
+            NegativeEquityClass::BuybackQuality
+        );
+        assert_eq!(evaluate_hard_filters(&mcd_input).len(), 0_usize);
+        assert_eq!(
+            classify_negative_equity(&dstr_input),
+            NegativeEquityClass::DistressedNegative
+        );
+        assert!(evaluate_hard_filters(&dstr_input).contains(&HardFilterCode::H3FinancialDistress));
+        let scored = score_market_universe(&[
+            aapl_input.clone(),
+            nvda_input.clone(),
+            mcd_input.clone(),
+            dstr_input.clone(),
+        ]);
+        assert_eq!(scored.len(), 4_usize);
+        let mcd_row = scored
+            .iter()
+            .find(|row| row.symbol == Symbol::try_new("MCD").expect("심볼"))
+            .expect("MCD 점수");
+        assert!(mcd_row.quality_score.as_decimal() > Amount::ZERO.as_decimal());
+        assert!(mcd_row.value_score.as_decimal() > Amount::ZERO.as_decimal());
+        assert!(mcd_row.total_score.as_decimal() > Amount::ZERO.as_decimal());
+        assert!(
+            !mcd_row
+                .cautions
+                .contains(&CautionReason::HardFilterDisqualified(
+                    HardFilterCode::H3FinancialDistress,
+                ))
+        );
+
+        let mut deeper_neg_mcd = mcd_input;
+        deeper_neg_mcd.equity = amt("-12000000000");
+        let rescored = score_market_universe(&[aapl_input, nvda_input, deeper_neg_mcd, dstr_input]);
+        let mcd_deeper_row = rescored
+            .iter()
+            .find(|row| row.symbol == Symbol::try_new("MCD").expect("심볼"))
+            .expect("MCD 재채점");
+        assert_eq!(mcd_deeper_row.value_score, mcd_row.value_score);
+
+        let dstr_row = scored
+            .iter()
+            .find(|row| row.symbol == Symbol::try_new("DSTR").expect("심볼"))
+            .expect("DSTR 점수");
+        assert!(
+            dstr_row
+                .cautions
+                .contains(&CautionReason::HardFilterDisqualified(
+                    HardFilterCode::H3FinancialDistress,
+                ))
+        );
+        assert!(dstr_row.quality_score.as_decimal() < mcd_row.quality_score.as_decimal());
+        assert!(dstr_row.total_score.as_decimal() < mcd_row.total_score.as_decimal());
+    }
+
     #[test]
     fn corpus2_sec_non_december_fy_and_negative_equity_variants_penetrate_to_domain_scoring() {
         let server = serve_sequence(corpus2_responses()).expect("서버");
@@ -692,32 +822,24 @@ mod tests {
         )
         .expect("시각");
         runtime().block_on(async {
-            for ticker in ["AAPL", "NVDA"] {
-                let annual = read_ready(&client, ticker, now, sink.as_ref()).await;
-                assert_eq!(annual.currency, Currency::Usd);
-            }
+            let aapl_data = read_ready(&client, "AAPL", now, sink.as_ref()).await;
+            assert_eq!(aapl_data.currency, Currency::Usd);
+            let aapl_input = us_quant_input("AAPL", QuantPositionRole::Candidate, &aapl_data);
+
+            let nvda_data = read_ready(&client, "NVDA", now, sink.as_ref()).await;
+            assert_eq!(nvda_data.currency, Currency::Usd);
+            let nvda_input = us_quant_input("NVDA", QuantPositionRole::Candidate, &nvda_data);
+
             let mcd_data = read_ready(&client, "MCD", now, sink.as_ref()).await;
             assert_eq!(mcd_data.treasury_stock_abs, Some(amt("75000000000")));
             let mcd_input = us_quant_input("MCD", QuantPositionRole::Candidate, &mcd_data);
-            assert_eq!(
-                classify_negative_equity(&mcd_input),
-                NegativeEquityClass::BuybackQuality
-            );
-            assert_eq!(evaluate_hard_filters(&mcd_input).len(), 0_usize);
 
             let dstr_data = read_ready(&client, "DSTR", now, sink.as_ref()).await;
             let mut dstr_input = us_quant_input("DSTR", QuantPositionRole::Held, &dstr_data);
             dstr_input.ebit_ttm = amt("-500000000");
             dstr_input.net_income_ttm = amt("-1200000000");
-            assert_eq!(
-                classify_negative_equity(&dstr_input),
-                NegativeEquityClass::DistressedNegative
-            );
-            assert!(
-                evaluate_hard_filters(&dstr_input).contains(&HardFilterCode::H3FinancialDistress)
-            );
-            let scored = score_market_universe(&[mcd_input, dstr_input]);
-            assert_eq!(scored.len(), 2_usize);
+
+            assert_corpus2_negative_equity_scores(aapl_input, nvda_input, mcd_input, dstr_input);
             assert_eq!(sink.parse_drops().len(), 0_usize);
         });
         let _calls = server.finish().expect("서버 종료");

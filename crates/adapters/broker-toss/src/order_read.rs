@@ -176,7 +176,7 @@ fn emit_order_parse_drop(
     }
     crate::diagnostics::record_diagnostic(&application::DiagnosticEvent::ParseDrop(
         application::ParseDropDiagnosis {
-            source: domain::DataSource::KindCorpList,
+            source: application::ParseDropSource::TossBroker,
             stage: application::ParseDropStage::Orders,
             reason,
             dropped: application::CollectedCount::new(dropped),
@@ -343,7 +343,12 @@ impl ClosedPages {
             {
                 self.valid_rows.push(parsed);
             }
-            Ok(_) | Err(RowFailure::MissingMaster | RowFailure::Unidentifiable) => {
+            Ok(_) => {
+                if self.quality == ClosedRowQuality::Clean {
+                    self.quality = ClosedRowQuality::Unidentified;
+                }
+            }
+            Err(RowFailure::MissingMaster | RowFailure::Unidentifiable) => {
                 self.dropped_unidentified = self.dropped_unidentified.saturating_add(1_u32);
                 if self.quality == ClosedRowQuality::Clean {
                     self.quality = ClosedRowQuality::Unidentified;

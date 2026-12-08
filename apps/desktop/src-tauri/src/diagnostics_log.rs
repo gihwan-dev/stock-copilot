@@ -7,11 +7,11 @@ use std::sync::{Arc, OnceLock, RwLock};
 use application::{
     BrokerCall, CallMethod, CallResult, ChatFailureDiagnosis, Clock, DiagnosticEvent,
     DiagnosticsSink, FeedDiagnosis, FeedFailure, FeedRunResult, JobDiagnosis, JobRunNote,
-    MarketToolName, ParseDropDiagnosis, ParseDropReason, ParseDropStage, SourceCall,
-    StreamFailureKind, SyncDiagnosis, SyncFailureReason, SyncJob, SyncResult, TokenIssue,
-    ToolReadDiagnosis, ToolReadResult, TransportFailure, sync_failure_reason,
+    MarketToolName, ParseDropDiagnosis, ParseDropReason, ParseDropSource, ParseDropStage,
+    SourceCall, StreamFailureKind, SyncDiagnosis, SyncFailureReason, SyncJob, SyncResult,
+    TokenIssue, ToolReadDiagnosis, ToolReadResult, TransportFailure, sync_failure_reason,
 };
-use domain::{DataSource, TimeSpan, Timestamp};
+use domain::{TimeSpan, Timestamp};
 
 use crate::ipc::briefing::kst_iso;
 
@@ -38,11 +38,11 @@ pub fn parse_drops() -> Vec<ParseDropSummary> {
 
 pub const PARSE_DROP_LIMIT: usize = 32;
 
-type ParseDropKey = (DataSource, ParseDropStage, ParseDropReason);
+type ParseDropKey = (ParseDropSource, ParseDropStage, ParseDropReason);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseDropSummary {
-    pub source: DataSource,
+    pub source: ParseDropSource,
     pub stage: ParseDropStage,
     pub reason: ParseDropReason,
     pub dropped_count: u32,
@@ -400,10 +400,20 @@ const fn parse_drop_reason_name(reason: ParseDropReason) -> &'static str {
     }
 }
 
+pub(crate) const fn parse_drop_source_code(source: ParseDropSource) -> &'static str {
+    match source {
+        ParseDropSource::DataSource(data_source) => {
+            crate::ipc::self_check::source_code(data_source)
+        }
+        ParseDropSource::TossBroker => "toss-broker",
+        ParseDropSource::AiAnalysis => "ai-analysis",
+    }
+}
+
 fn describe_parse_drop(diagnosis: &ParseDropDiagnosis) -> String {
     format!(
-        "parse_drop source={:?} stage={} reason={} dropped={} kept={} detail=\"{}\"",
-        diagnosis.source,
+        "parse_drop source={} stage={} reason={} dropped={} kept={} detail=\"{}\"",
+        parse_drop_source_code(diagnosis.source),
         parse_drop_stage_name(diagnosis.stage),
         parse_drop_reason_name(diagnosis.reason),
         diagnosis.dropped.as_u32(),

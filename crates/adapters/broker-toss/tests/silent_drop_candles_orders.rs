@@ -4,8 +4,8 @@ mod support;
 mod tests {
     use application::{
         BrokerRead, Clock, DiagnosticEvent, DiagnosticsSink, EventBus, ParseDropDiagnosis,
-        ParseDropReason, ParseDropStage, SecretKey, SecretStore, SecretValue, SystemPortError,
-        WriteCompleted,
+        ParseDropReason, ParseDropSource, ParseDropStage, SecretKey, SecretStore, SecretValue,
+        SystemPortError, WriteCompleted,
     };
     use broker_toss::{
         TokenError, TokenManager, TokenRenewal, TossAccountRead, TossEndpoint, TossHttpClient,
@@ -243,23 +243,27 @@ mod tests {
         }))
     }
 
-    #[test]
-    fn skipped_candle_history_and_malformed_open_order_rows_emit_parse_drops() {
-        install_capture();
-        let clock_now = crate::support::time().now();
+    fn recent_iso_day(clock_now: Timestamp, days_ago: i64) -> String {
         let valid_day_unix = clock_now
             .utc_seconds()
             .as_i64()
             .div_euclid(86_400_i64)
-            .saturating_sub(5_i64)
+            .saturating_sub(days_ago)
             .saturating_mul(86_400_i64);
         let valid_dt = time::OffsetDateTime::from_unix_timestamp(valid_day_unix).expect("dt");
-        let valid_iso = format!(
+        format!(
             "{:04}-{:02}-{:02}T00:00:00Z",
             valid_dt.year(),
             u8::from(valid_dt.month()),
             valid_dt.day()
-        );
+        )
+    }
+
+    #[test]
+    fn skipped_candle_history_and_malformed_open_order_rows_emit_parse_drops() {
+        install_capture();
+        let clock_now = crate::support::time().now();
+        let valid_iso = recent_iso_day(clock_now, 5_i64);
         let master = samsung_master(clock_now);
         let quote = master.quote_instrument().expect("quote");
         let server = ScriptedHttpServer::start(vec![
@@ -292,16 +296,97 @@ mod tests {
         });
         let drops = DROPS.read().expect("drops").clone();
         assert!(drops.iter().any(|drop| {
-            drop.stage == ParseDropStage::MarketCandles
+            drop.source == ParseDropSource::TossBroker
+                && drop.stage == ParseDropStage::MarketCandles
                 && drop.reason == ParseDropReason::InvalidRowTimestamp
                 && *drop.dropped.as_u32() == 1_u32
                 && *drop.kept.as_u32() == 1_u32
         }));
         assert!(drops.iter().any(|drop| {
-            drop.stage == ParseDropStage::Orders
+            drop.source == ParseDropSource::TossBroker
+                && drop.stage == ParseDropStage::Orders
                 && drop.reason == ParseDropReason::MissingRequiredField
                 && *drop.dropped.as_u32() == 1_u32
                 && *drop.kept.as_u32() == 1_u32
         }));
+    }
+
+    fn closed_order_row(order_id: &str, valid_iso: &str) -> Value {
+        json!({
+            "orderId": order_id,
+            "symbol": "005930",
+            "side": "BUY",
+            "orderType": "LIMIT",
+            "timeInForce": "DAY",
+            "status": "FILLED",
+            "price": "70000",
+            "quantity": "10",
+            "orderAmount": null,
+            "currency": "KRW",
+            "orderedAt": valid_iso,
+            "canceledAt": null,
+            "execution": {
+                "filledQuantity": "10",
+                "averageFilledPrice": "70000",
+                "filledAmount": "700000",
+                "commission": null,
+                "tax": null,
+                "filledAt": valid_iso,
+                "settlementDate": null
+            }
+        })
+    }
+
+    #[test]
+    fn paginated_closed_order_duplicates_do_not_emit_parse_drops() {
+        install_capture();
+        let clock_now = crate::support::time().now();
+        let valid_iso = recent_iso_day(clock_now, 2_i64);
+        let page1 = ok_json(&json!({
+            "result": {
+                "orders": [closed_order_row("ord-dup-1", &valid_iso)],
+                "hasNext": true,
+                "nextCursor": "cursor-page-2"
+            },
+            "error": null
+        }));
+        let page2 = ok_json(&json!({
+            "result": {
+                "orders": [
+                    closed_order_row("ord-dup-1", &valid_iso),
+                    closed_order_row("ord-unique-2", &valid_iso)
+                ],
+                "hasNext": false,
+                "nextCursor": null
+            },
+            "error": null
+        }));
+        let master = samsung_master(clock_now);
+        let server = ScriptedHttpServer::start(vec![token_reply(), page1, page2]).expect("server");
+        let (reader, now) = make_reader(&server, master);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        rt.block_on(async {
+            let start = ts(now
+                .utc_seconds()
+                .as_i64()
+                .saturating_sub(7_i64.saturating_mul(86_400_i64)));
+            let window = TimeInterval::try_new(start, now).expect("window");
+            let closed = reader
+                .closed_orders(&AccountId::new(101), window)
+                .await
+                .expect("closed orders");
+            assert_eq!(closed.orders().orders().len(), 2_usize);
+        });
+        let drops = DROPS.read().expect("drops");
+        assert_eq!(
+            drops
+                .iter()
+                .filter(|drop| drop.detail.as_str().starts_with("closed-orders-dropped"))
+                .count(),
+            0_usize
+        );
     }
 }

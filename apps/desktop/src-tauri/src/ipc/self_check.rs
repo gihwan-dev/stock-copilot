@@ -716,7 +716,7 @@ pub fn aggregate_ai_usage(records: &[AiJobFinishRecord]) -> Vec<UiAiUsageRow> {
         .collect()
 }
 
-const fn source_code(source: DataSource) -> &'static str {
+pub(crate) const fn source_code(source: DataSource) -> &'static str {
     match source {
         DataSource::KindDisclosure => "kind-disclosure",
         DataSource::DartDisclosureApi => "dart-disclosure-api",
@@ -766,19 +766,6 @@ const fn ui_parse_drop_reason(reason: ParseDropReason) -> UiParseDropReason {
     }
 }
 
-const fn parse_drop_source_code(stage: ParseDropStage, source: DataSource) -> &'static str {
-    match stage {
-        ParseDropStage::MarketCandles | ParseDropStage::Orders => "toss-broker",
-        ParseDropStage::AiOutputVerification => "ai-analysis",
-        ParseDropStage::DartFundamentals
-        | ParseDropStage::SecFundamentals
-        | ParseDropStage::QuantInputs
-        | ParseDropStage::ResearchInputs
-        | ParseDropStage::Disclosures
-        | ParseDropStage::News => source_code(source),
-    }
-}
-
 #[must_use]
 pub fn parse_drop_rows(
     summaries: &[crate::diagnostics_log::ParseDropSummary],
@@ -787,7 +774,9 @@ pub fn parse_drop_rows(
         .iter()
         .filter_map(|summary| {
             Some(UiParseDropRow {
-                source: String::from(parse_drop_source_code(summary.stage, summary.source)),
+                source: String::from(crate::diagnostics_log::parse_drop_source_code(
+                    summary.source,
+                )),
                 stage: ui_parse_drop_stage(summary.stage),
                 reason: ui_parse_drop_reason(summary.reason),
                 dropped_count: summary.dropped_count,

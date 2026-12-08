@@ -116,23 +116,38 @@ pub(crate) async fn load_important_disclosures(
 }
 
 pub(crate) fn expand_held_names(
-    held: Vec<HeldName>,
+    held: &[HeldName],
     directory: &InstrumentDirectory,
 ) -> Vec<HeldName> {
-    let mut seen = std::collections::BTreeSet::new();
-    let mut expanded = Vec::with_capacity(held.len());
+    let mut resolved: BTreeMap<InstrumentId, HeldName> = BTreeMap::new();
     for entry in held {
-        for linked in crate::collected_links::linked_instrument_ids(directory, &entry.instrument) {
-            if seen.insert(linked.clone()) {
-                expanded.push(HeldName {
-                    instrument: linked,
+        let _by_id = resolved
+            .entry(entry.instrument.clone())
+            .or_insert_with(|| HeldName {
+                instrument: entry.instrument.clone(),
+                symbol: entry.symbol.clone(),
+                name: entry.name.clone(),
+            });
+        if let Ok(symbol_id) = InstrumentId::try_new(entry.symbol.as_str()) {
+            let _by_symbol = resolved
+                .entry(symbol_id.clone())
+                .or_insert_with(|| HeldName {
+                    instrument: symbol_id,
                     symbol: entry.symbol.clone(),
                     name: entry.name.clone(),
                 });
-            }
         }
     }
-    expanded
+    for entry in held {
+        for linked in crate::collected_links::linked_instrument_ids(directory, &entry.instrument) {
+            let _by_linked = resolved.entry(linked.clone()).or_insert_with(|| HeldName {
+                instrument: linked,
+                symbol: entry.symbol.clone(),
+                name: entry.name.clone(),
+            });
+        }
+    }
+    resolved.into_values().collect()
 }
 
 #[tauri::command]
@@ -152,10 +167,8 @@ pub async fn get_important_disclosures<R: Runtime>(
         .try_state::<InstrumentDirectory>()
         .map_or_else(InstrumentDirectory::default, |names| names.inner().clone());
     let screen = app.try_state::<ScreenState>();
-    let held = expand_held_names(
-        held_names(screen.as_ref().map(tauri::State::inner), &directory).await,
-        &directory,
-    );
+    let direct = held_names(screen.as_ref().map(tauri::State::inner), &directory).await;
+    let held = expand_held_names(&direct, &directory);
     let mut view = load_important_disclosures(&state, &held).await?;
     view.checked_at = managed_now_kst(&app);
     Ok(view)

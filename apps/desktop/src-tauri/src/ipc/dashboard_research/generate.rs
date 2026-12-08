@@ -5,11 +5,11 @@ use super::{
 };
 use application::{
     AuditedResearchRequest, AuditedResearchText, BriefingOutcome, BriefingSource, Clock,
-    CollectedCount, DashboardSubject, DiagnosticEvent, DiagnosticText, ParseDropDiagnosis,
-    ParseDropReason, ParseDropStage, research_dashboard_subject,
-    research_dashboard_subject_audited,
+    CollectedCount, DashboardSubject, DiagnosticEvent, DiagnosticText, DiagnosticsSink,
+    ParseDropDiagnosis, ParseDropReason, ParseDropSource, ParseDropStage,
+    research_dashboard_subject, research_dashboard_subject_audited,
 };
-use domain::{AllowedDisplayToken, DataSource, KnownMarket, Timestamp};
+use domain::{AllowedDisplayToken, KnownMarket, Timestamp};
 use tauri::Manager;
 
 fn comparison_only_section(as_of: Option<String>) -> ResearchSection {
@@ -285,12 +285,12 @@ async fn prepare_deterministic<R: Runtime, P: PortTypes>(
     }
 }
 
-async fn compose_audited<P: PortTypes>(
+pub(crate) async fn compose_audited_with_diagnostics<P: PortTypes>(
     ports: &Ports<P>,
     subject: &DashboardSubject,
     evidence: &[BriefingSource],
     (cards, tokens): (Vec<UiResearchLayerCard>, Vec<AllowedDisplayToken>),
-    now: Timestamp,
+    (now, diagnostics): (Timestamp, &dyn DiagnosticsSink),
 ) -> ResearchSection {
     let (audited, cited) = research_dashboard_subject_audited(
         ports.ai_provider.as_ref(),
@@ -313,8 +313,8 @@ async fn compose_audited<P: PortTypes>(
             Vec::new(),
         ),
         AuditedResearchText::Withheld => {
-            crate::diagnostics_log::record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
-                source: DataSource::WebSearch,
+            diagnostics.record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
+                source: ParseDropSource::AiAnalysis,
                 stage: ParseDropStage::AiOutputVerification,
                 reason: ParseDropReason::ClaimVerificationRejected,
                 dropped: CollectedCount::new(1_u32),
@@ -337,6 +337,23 @@ async fn compose_audited<P: PortTypes>(
         comparison_rows: Vec::new(),
         layer_cards: cards,
     }
+}
+
+async fn compose_audited<P: PortTypes>(
+    ports: &Ports<P>,
+    subject: &DashboardSubject,
+    evidence: &[BriefingSource],
+    audited_support: (Vec<UiResearchLayerCard>, Vec<AllowedDisplayToken>),
+    now: Timestamp,
+) -> ResearchSection {
+    compose_audited_with_diagnostics(
+        ports,
+        subject,
+        evidence,
+        audited_support,
+        (now, &crate::diagnostics_log::GlobalDiagnostics),
+    )
+    .await
 }
 
 pub(super) async fn compose<P: PortTypes>(

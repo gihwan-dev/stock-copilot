@@ -1,7 +1,7 @@
 use crate::{
     CollectedCount, DataAvailability, DiagnosticEvent, DiagnosticText, DiagnosticsSink,
     FinancialSource, FinancialStatement, FinancialUnit, Fundamentals, IdentifierError, MacroSeries,
-    MacroSeriesId, ParseDropDiagnosis, ParseDropReason, ParseDropStage,
+    MacroSeriesId, ParseDropDiagnosis, ParseDropReason, ParseDropSource, ParseDropStage,
 };
 use domain::{
     Amount, AnnualFinancials, CalendarDate, CalendarYear, Currency, DataSource, DayNumber,
@@ -78,9 +78,6 @@ const fn data_source_for_macro(kind: MacroFactorKind) -> DataSource {
 }
 
 fn emit_research_drop(diagnostics: Option<&dyn DiagnosticsSink>, diagnosis: ParseDropDiagnosis) {
-    if diagnosis.dropped == CollectedCount::new(0_u32) {
-        return;
-    }
     if let Some(sink) = diagnostics {
         sink.record(&DiagnosticEvent::ParseDrop(diagnosis));
     }
@@ -93,7 +90,7 @@ fn research_drop(
     detail: DiagnosticText,
 ) -> ParseDropDiagnosis {
     ParseDropDiagnosis {
-        source,
+        source: ParseDropSource::from_data_source(source),
         stage: ParseDropStage::ResearchInputs,
         reason,
         dropped,
@@ -342,10 +339,9 @@ fn extract_year_from_statements(
     required_currency: Option<Currency>,
     diagnostics: Option<&dyn DiagnosticsSink>,
 ) -> YearRead {
-    let line_count = statements
+    let has_lines = statements
         .iter()
-        .map(|statement| statement.lines().len())
-        .sum::<usize>();
+        .any(|statement| !statement.lines().is_empty());
     let source = statement_data_source(statements);
     if let Some(currency) = required_currency {
         if let (FinancialsExtraction::Complete(found), treasury) =
@@ -353,7 +349,7 @@ fn extract_year_from_statements(
         {
             return YearRead::Found(currency, found, treasury);
         }
-        if line_count > 0_usize {
+        if has_lines {
             let reason = if currency_lines(statements, currency).is_empty() {
                 ParseDropReason::CurrencyOrPeriodMismatch
             } else {
@@ -374,7 +370,7 @@ fn extract_year_from_statements(
     if let Some((currency, found, treasury)) = extract_single_currency(statements) {
         return YearRead::Found(currency, found, treasury);
     }
-    if line_count > 0_usize {
+    if has_lines {
         emit_research_drop(
             diagnostics,
             research_drop(
@@ -435,25 +431,7 @@ async fn read_pair<F: Fundamentals>(
     )
     .await
     {
-        YearRead::Found(prev_currency, previous, _) if prev_currency == currency => {
-            Ok((currency, latest, previous, treasury))
-        }
-        YearRead::Found(_, _, _) => {
-            let source = match currency {
-                Currency::Krw => DataSource::DartFundamentals,
-                Currency::Usd => DataSource::SecEdgar,
-            };
-            emit_research_drop(
-                diagnostics,
-                research_drop(
-                    source,
-                    ParseDropReason::CurrencyOrPeriodMismatch,
-                    CollectedCount::new(1_u32),
-                    DiagnosticText::new("prior-year-currency-mismatch"),
-                ),
-            );
-            Err(Shortfall::NoData)
-        }
+        YearRead::Found(_, previous, _) => Ok((currency, latest, previous, treasury)),
         YearRead::NoData => Err(Shortfall::NoData),
         YearRead::NotConfigured => Err(Shortfall::NotConfigured),
         YearRead::Unavailable => Err(Shortfall::Unavailable),

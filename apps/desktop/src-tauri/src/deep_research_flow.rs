@@ -344,7 +344,7 @@ impl<A: AiProvider> ResearchAnalyst for AiResearchAnalyst<'_, A> {
 fn record_ai_verification_drop(detail: &str) {
     crate::diagnostics_log::record(&application::DiagnosticEvent::ParseDrop(
         application::ParseDropDiagnosis {
-            source: domain::DataSource::WebSearch,
+            source: application::ParseDropSource::AiAnalysis,
             stage: application::ParseDropStage::AiOutputVerification,
             reason: application::ParseDropReason::ClaimVerificationRejected,
             dropped: application::CollectedCount::new(1_u32),

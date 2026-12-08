@@ -114,23 +114,38 @@ const deferredHeaderCell = {
     children: {
       type: Inline,
       props: {
+        justify: "between",
         wrap: "wrap",
         children: [
           {
-            type: Badge,
-            props: { tone: "primary", children: researchText.roleCandidate },
-          },
-          {
-            type: Badge,
-            props: { tone: "neutral", children: researchText.marketKr },
-          },
-          {
-            type: DataText,
-            props: { value: deferredRow.displayName, variant: "emphasis" },
-          },
-          {
-            type: DataText,
-            props: { value: deferredRow.symbol, variant: "code" },
+            type: Inline,
+            props: {
+              wrap: "wrap",
+              children: [
+                {
+                  type: Badge,
+                  props: {
+                    tone: "primary",
+                    children: researchText.roleCandidate,
+                  },
+                },
+                {
+                  type: Badge,
+                  props: { tone: "neutral", children: researchText.marketKr },
+                },
+                {
+                  type: DataText,
+                  props: {
+                    value: deferredRow.displayName,
+                    variant: "emphasis",
+                  },
+                },
+                {
+                  type: DataText,
+                  props: { value: deferredRow.symbol, variant: "code" },
+                },
+              ],
+            },
           },
           {
             type: ResearchInstrumentAction,

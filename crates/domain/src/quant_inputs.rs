@@ -1390,3 +1390,152 @@ mod normalization_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod treasury_and_label_tests {
+    use rust_decimal::Decimal;
+
+    use super::{
+        AnnualFinancials, FinancialsExtraction, extract_annual_financials,
+        extract_treasury_stock_abs,
+    };
+    use crate::{Amount, UntrustedText};
+
+    fn amt(value: i64) -> Amount {
+        Amount::new(Decimal::from(value))
+    }
+
+    fn line(label: &str, value: i64) -> (UntrustedText, Amount) {
+        (UntrustedText::try_new(label).expect("계정"), amt(value))
+    }
+
+    #[test]
+    fn extracts_treasury_stock_abs_across_signs_sections_zero_and_pattern_priority() {
+        assert_eq!(extract_treasury_stock_abs(&[]), None);
+        assert_eq!(
+            extract_treasury_stock_abs(&[line("BS: 자본잉여금", 500)]),
+            None
+        );
+        assert_eq!(
+            extract_treasury_stock_abs(&[
+                line("IS: TreasuryStock", 700),
+                line("CF: 자기주식", -800),
+                line("XX: 자기주식(차감)", -900),
+            ]),
+            None
+        );
+        assert_eq!(
+            extract_treasury_stock_abs(&[line("BS: TreasuryStock", 0)]),
+            None
+        );
+        assert_eq!(
+            extract_treasury_stock_abs(&[line("BS: TreasuryStock", 75_000)]),
+            Some(amt(75_000))
+        );
+        assert_eq!(
+            extract_treasury_stock_abs(&[line("BS: 자기주식", -12_500)]),
+            Some(amt(12_500))
+        );
+        assert_eq!(
+            extract_treasury_stock_abs(&[line("BS: 자기주식(차감)", -4_200)]),
+            Some(amt(4_200))
+        );
+        assert_eq!(
+            extract_treasury_stock_abs(&[
+                line("BS: 자기주식", -10_000),
+                line("BS: TreasuryStock", -25_000),
+            ]),
+            Some(amt(25_000))
+        );
+        assert_eq!(
+            extract_treasury_stock_abs(&[
+                line("BS: 자기주식", -10_000),
+                line("BS: 자기주식", -99_000),
+            ]),
+            Some(amt(10_000))
+        );
+    }
+
+    const EXTENDED_INCOME_CASES: [(&str, &str, &str, i64, i64); 8] = [
+        (
+            "IS: 순영업수익",
+            "IS: 영업이익(손실)합계",
+            "IS: 지배기업의소유주에게귀속되는당기순손익",
+            300,
+            200,
+        ),
+        (
+            "IS: 총영업수익",
+            "IS: 영업손실(이익)",
+            "IS: 지배기업소유주지분순손익",
+            300,
+            200,
+        ),
+        (
+            "IS: 순이자수익",
+            "IS: 연결영업이익",
+            "IS: 지배기업소유주지분당기순이익",
+            300,
+            200,
+        ),
+        (
+            "IS: 이자수익및수수료수익",
+            "IS: 연결영업이익(손실)",
+            "IS: 지배기업소유주지분당기순이익(손실)",
+            300,
+            200,
+        ),
+        (
+            "IS: 보험수익",
+            "IS: 연결영업손익",
+            "IS: 당기순이익(당기순손실)",
+            300,
+            200,
+        ),
+        (
+            "IS: 매출액",
+            "IS: 연결영업손실",
+            "IS: 지배기업소유주지분당기순손실",
+            -300,
+            -200,
+        ),
+        (
+            "IS: 매출액",
+            "IS: 계속영업손실",
+            "IS: 당기순손익",
+            -300,
+            200,
+        ),
+        ("IS: 매출액", "IS: 영업이익", "IS: 연결당기순손익", 300, 200),
+    ];
+
+    #[test]
+    fn maps_extended_financial_and_loss_income_statement_labels() {
+        for (rev_label, op_label, ni_label, expected_op, expected_ni) in EXTENDED_INCOME_CASES {
+            let lines = vec![
+                line("BS: 자산총계", 900),
+                line("BS: 자본총계", 500),
+                line("BS: 현금및현금성자산", 100),
+                line(rev_label, 1_000),
+                line(op_label, 300),
+                line(ni_label, 200),
+                line("CF: 영업활동현금흐름", 150),
+            ];
+            assert_eq!(
+                extract_annual_financials(&lines),
+                FinancialsExtraction::Complete(AnnualFinancials {
+                    revenue: amt(1_000),
+                    operating_income: amt(expected_op),
+                    net_income: amt(expected_ni),
+                    total_assets: amt(900),
+                    equity: amt(500),
+                    cash_and_short_inv: amt(100),
+                    total_debt: amt(0),
+                    operating_cash_flow: amt(150),
+                    capital_expenditure: amt(0),
+                }),
+                "{rev_label} / {op_label} / {ni_label}"
+            );
+        }
+    }
+}

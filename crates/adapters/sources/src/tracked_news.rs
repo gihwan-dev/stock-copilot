@@ -7,8 +7,8 @@ use std::sync::{Arc, RwLock};
 use application::{
     AiReadPolicy, CollectedCount, CollectedEntry, CollectedObservation, DataAvailability,
     DiagnosticText, FeedCursor, FeedSource, InformationError, NewsFeed, NewsMetadata,
-    ParseDropDiagnosis, ParseDropReason, ParseDropStage, PublicationTime, Retention,
-    TrackedInstrument,
+    ParseDropDiagnosis, ParseDropReason, ParseDropSource, ParseDropStage, PublicationTime,
+    Retention, TrackedInstrument,
 };
 use domain::{
     ApprovedWebSearchQuery, DataSource, InstrumentId, KnownMarket, Nanosecond, NewsSource,
@@ -311,7 +311,7 @@ impl TrackedNewsFeed {
         }
         if unlinked > 0_u32 {
             self.client.record_parse_drop(ParseDropDiagnosis {
-                source: self.search.data_source(),
+                source: ParseDropSource::from_data_source(self.search.data_source()),
                 stage: ParseDropStage::News,
                 reason: ParseDropReason::UnlinkedIssuer,
                 dropped: CollectedCount::new(unlinked),

@@ -6,7 +6,7 @@ use application::{
     CollectedCount, CredentialSource, DataAvailability, DiagnosticEvent, DiagnosticText,
     DiagnosticsSink, FinancialFact, FinancialLine, FinancialSource, FinancialStatement,
     FinancialUnit, Fundamentals, InformationError, MetricValue, ParseDropDiagnosis,
-    ParseDropReason, ParseDropStage, ResponseMismatch, SecretValue,
+    ParseDropReason, ParseDropSource, ParseDropStage, ResponseMismatch, SecretValue,
 };
 use domain::{
     Amount, AmountInput, CalendarDate, CalendarYear, Currency, DataSource, DayNumber,
@@ -241,7 +241,7 @@ fn emit_dart_drop(
     }
     if let Some(target) = sink {
         target.record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
-            source: DataSource::DartFundamentals,
+            source: ParseDropSource::from_data_source(DataSource::DartFundamentals),
             stage: ParseDropStage::DartFundamentals,
             reason,
             dropped: CollectedCount::new(dropped),
@@ -394,6 +394,7 @@ fn has_complete_core_accounts(statements: &[FinancialStatement]) -> bool {
 
 fn record_dart_statement_drops(
     list_len: usize,
+    report_code: Option<DartReportCode>,
     statements: &[FinancialStatement],
     stats: &DartBuildStats,
     sink: Option<&dyn DiagnosticsSink>,
@@ -419,7 +420,11 @@ fn record_dart_statement_drops(
         }
         return;
     }
-    if !has_complete_core_accounts(statements) {
+    let expects_annual_core = match report_code {
+        None | Some(DartReportCode::Annual) => true,
+        Some(DartReportCode::Q1 | DartReportCode::HalfYear | DartReportCode::Q3) => false,
+    };
+    if expects_annual_core && !has_complete_core_accounts(statements) {
         emit_dart_drop(
             sink,
             ParseDropReason::UnmappedAccountLabel,
@@ -467,7 +472,7 @@ fn parse_dart_financial_response_with_diagnostics(
         DartAmountColumn::Current,
         sink,
     )?;
-    record_dart_statement_drops(parsed.list.len(), &statements, &stats, sink);
+    record_dart_statement_drops(parsed.list.len(), report_code, &statements, &stats, sink);
     if statements.is_empty() {
         return Ok(ParsedFinancialResponse {
             current: DataAvailability::NoData,

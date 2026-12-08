@@ -47,15 +47,17 @@ const rowHeader = (
   open: (symbol: EntityId) => void,
 ): ReactElement => (
   <TableRowHeader key="instrument" wrap="wrap">
-    <Inline gap="space-2" align="center" wrap="wrap">
-      <Badge tone={row.role === "held" ? "neutral" : "primary"}>
-        {row.role === "held"
-          ? researchText.roleHeld
-          : researchText.roleCandidate}
-      </Badge>
-      <Badge tone="neutral">{marketBadgeLabel(row.market)}</Badge>
-      <DataText value={row.displayName} variant="emphasis" />
-      <DataText value={row.symbol} variant="code" />
+    <Inline gap="space-2" align="center" justify="between" wrap="wrap">
+      <Inline gap="space-2" align="center" wrap="wrap">
+        <Badge tone={row.role === "held" ? "neutral" : "primary"}>
+          {row.role === "held"
+            ? researchText.roleHeld
+            : researchText.roleCandidate}
+        </Badge>
+        <Badge tone="neutral">{marketBadgeLabel(row.market)}</Badge>
+        <DataText value={row.displayName} variant="emphasis" />
+        <DataText value={row.symbol} variant="code" />
+      </Inline>
       {row.detail === "available" ? (
         <ResearchInstrumentAction symbol={row.symbol} open={open} />
       ) : (

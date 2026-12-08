@@ -3,14 +3,12 @@ use std::future::Future;
 use std::sync::{Arc, RwLock};
 
 use application::{
-    AiEvent, AuditedResearchRequest, AuditedResearchText, BriefingSource, CollectedCount,
-    DataAvailability, DiagnosticEvent, DiagnosticText, DiagnosticsSink, DisclosureCardFact,
-    DisclosureTriggerLog, FeedDiagnosis, FeedRunResult, FinancialFact, FinancialLine,
-    FinancialSource, FinancialStatement, FinancialUnit, Fundamentals, GetImportantDisclosureCards,
-    ImportantDisclosureCard, InformationError, IsolationCheck, LinkProbe, MetricValue,
-    ParseDropDiagnosis, ParseDropReason, ParseDropStage, SourceStatus, SystemPortError,
-    TrackedInstrument, read_annual_fundamentals_with_diagnostics,
-    research_dashboard_subject_audited,
+    AiEvent, BriefingSource, CollectedCount, DataAvailability, DiagnosticEvent, DiagnosticText,
+    DiagnosticsSink, DisclosureCardFact, DisclosureTriggerLog, FeedDiagnosis, FeedRunResult,
+    FinancialFact, FinancialLine, FinancialSource, FinancialStatement, FinancialUnit, Fundamentals,
+    GetImportantDisclosureCards, ImportantDisclosureCard, InformationError, IsolationCheck,
+    LinkProbe, MetricValue, ParseDropDiagnosis, ParseDropReason, ParseDropSource, ParseDropStage,
+    SourceStatus, SystemPortError, TrackedInstrument, read_annual_fundamentals_with_diagnostics,
 };
 use domain::{
     AccountId, AcquisitionPrice, AllowedDisplayToken, Amount, AmountInput, BrokerOrder,
@@ -27,10 +25,10 @@ use domain::{
     QuantPositionRole, Quantity, Ratio, ReceiptNo, ReportedHolding, ResolvedOrderInstrument,
     Symbol, SyncOutcome, SyncRecord, Timestamp, TradingSuspension, UnixSeconds, UntrustedText,
     WholeOrderQuantity, classify_negative_equity, evaluate_hard_filters,
-    extract_annual_financials_or_zero_cash, reconcile_orders,
+    extract_annual_financials_or_zero_cash, reconcile_orders, score_market_universe,
 };
 use tauri::test::{mock_builder, mock_context, noop_assets};
-use testkit_ports::chat_fakes::{ScriptedAiEventStream, ScriptedAiProvider};
+use testkit_ports::chat_fakes::ScriptedAiEventStream;
 use testkit_ports::memory::MemoryReply;
 use testkit_ports::scripted::ScriptedBrokerRead;
 
@@ -38,8 +36,8 @@ use crate::collected_links::linked_instrument_ids;
 use crate::diagnostics_log::{DiagnosticsLog, PARSE_DROP_LIMIT, format_line};
 use crate::holdings_link::InstrumentDirectory;
 use crate::ipc::dashboard_research::{
-    ResearchDetail, ResearchEntry, ResearchNotice, ResearchSection, ResearchStatus, UiCautionCode,
-    UiComparisonData, UiQuantRole, deterministic, inputs, merge_withheld_fallback,
+    ResearchNotice, UiCautionCode, UiComparisonData, UiQuantRole, deterministic, generate, inputs,
+    merge_withheld_fallback,
 };
 use crate::ipc::important_disclosures::{
     DisclosureCardSource, ImportantDisclosureIpcState, UiDisclosureLevel, expand_held_names,
@@ -249,7 +247,7 @@ impl Fundamentals for MapFundamentals {
 
 fn record_p0_drops(log: &DiagnosticsLog, clock: &testkit_ports::SteppedClock) {
     let dart_drop = ParseDropDiagnosis {
-        source: DataSource::DartFundamentals,
+        source: ParseDropSource::from_data_source(DataSource::DartFundamentals),
         stage: ParseDropStage::DartFundamentals,
         reason: ParseDropReason::UnmappedAccountLabel,
         dropped: CollectedCount::new(2_u32),
@@ -258,7 +256,31 @@ fn record_p0_drops(log: &DiagnosticsLog, clock: &testkit_ports::SteppedClock) {
     };
     assert_eq!(
         format_line(at(NOW_UNIX), &DiagnosticEvent::ParseDrop(dart_drop.clone())),
-        "2026-12-09T21:00:00+09:00 parse_drop source=DartFundamentals stage=dart-fundamentals reason=unmapped-account-label dropped=2 kept=10 detail=\"dart-missing-core-accounts\""
+        "2026-12-09T21:00:00+09:00 parse_drop source=dart-fundamentals stage=dart-fundamentals reason=unmapped-account-label dropped=2 kept=10 detail=\"dart-missing-core-accounts\""
+    );
+    let toss_drop = ParseDropDiagnosis {
+        source: ParseDropSource::TossBroker,
+        stage: ParseDropStage::MarketCandles,
+        reason: ParseDropReason::InvalidRowTimestamp,
+        dropped: CollectedCount::new(1_u32),
+        kept: CollectedCount::new(10_u32),
+        detail: DiagnosticText::new("history-skipped unreadable=0 future=1 candle=0"),
+    };
+    assert!(
+        format_line(at(NOW_UNIX), &DiagnosticEvent::ParseDrop(toss_drop))
+            .contains("parse_drop source=toss-broker stage=market-candles")
+    );
+    let ai_drop = ParseDropDiagnosis {
+        source: ParseDropSource::AiAnalysis,
+        stage: ParseDropStage::AiOutputVerification,
+        reason: ParseDropReason::ClaimVerificationRejected,
+        dropped: CollectedCount::new(1_u32),
+        kept: CollectedCount::new(0_u32),
+        detail: DiagnosticText::new("dashboard-research-audit-withheld"),
+    };
+    assert!(
+        format_line(at(NOW_UNIX), &DiagnosticEvent::ParseDrop(ai_drop))
+            .contains("parse_drop source=ai-analysis stage=ai-output-verification")
     );
     log.record(&DiagnosticEvent::ParseDrop(dart_drop.clone()));
     clock
@@ -270,7 +292,7 @@ fn record_p0_drops(log: &DiagnosticsLog, clock: &testkit_ports::SteppedClock) {
         ..dart_drop
     }));
     log.record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
-        source: DataSource::WebSearch,
+        source: ParseDropSource::AiAnalysis,
         stage: ParseDropStage::AiOutputVerification,
         reason: ParseDropReason::ClaimVerificationRejected,
         dropped: CollectedCount::new(0_u32),
@@ -336,6 +358,84 @@ fn p0_parse_drop_logs_structured_line_aggregates_with_cap_and_reaches_status_vie
     let _removed = std::fs::remove_dir_all(&directory);
 }
 
+const CAP_TEST_SOURCES: [ParseDropSource; 5] = [
+    ParseDropSource::from_data_source(DataSource::DartFundamentals),
+    ParseDropSource::from_data_source(DataSource::SecEdgar),
+    ParseDropSource::from_data_source(DataSource::KindDisclosure),
+    ParseDropSource::TossBroker,
+    ParseDropSource::AiAnalysis,
+];
+
+const CAP_TEST_REASONS: [ParseDropReason; 7] = [
+    ParseDropReason::UnmappedAccountLabel,
+    ParseDropReason::UnparseableAmount,
+    ParseDropReason::CurrencyOrPeriodMismatch,
+    ParseDropReason::InvalidRowTimestamp,
+    ParseDropReason::UnlinkedIssuer,
+    ParseDropReason::MissingRequiredField,
+    ParseDropReason::PartialBatchDropped,
+];
+
+fn run_parse_drop_eviction_check(directory: &std::path::Path) {
+    let clock = Arc::new(testkit_ports::SteppedClock::new(at(NOW_UNIX)));
+    let log = DiagnosticsLog::start(
+        directory.to_path_buf(),
+        Arc::<testkit_ports::SteppedClock>::clone(&clock),
+    );
+    let mut keys = Vec::new();
+    for (source_idx, source) in CAP_TEST_SOURCES.iter().enumerate() {
+        for (reason_idx, reason) in CAP_TEST_REASONS.iter().enumerate() {
+            let step = i64::try_from(
+                source_idx
+                    .saturating_mul(CAP_TEST_REASONS.len())
+                    .saturating_add(reason_idx),
+            )
+            .expect("step");
+            clock
+                .advance_to(at(NOW_UNIX.saturating_add(step)))
+                .expect("시각");
+            let detail = format!("cap-key-{step}");
+            log.record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
+                source: *source,
+                stage: ParseDropStage::QuantInputs,
+                reason: *reason,
+                dropped: CollectedCount::new(1_u32),
+                kept: CollectedCount::new(0_u32),
+                detail: DiagnosticText::new(&detail),
+            }));
+            keys.push((*source, *reason, detail));
+        }
+    }
+    assert_eq!(keys.len(), 35_usize);
+    let summaries = log.parse_drops();
+    assert_eq!(summaries.len(), PARSE_DROP_LIMIT);
+    for (evicted_source, evicted_reason, _) in &keys[..3] {
+        assert!(
+            !summaries
+                .iter()
+                .any(|row| { row.source == *evicted_source && row.reason == *evicted_reason })
+        );
+    }
+    for (kept_source, kept_reason, _) in &keys[3..] {
+        assert!(
+            summaries
+                .iter()
+                .any(|row| { row.source == *kept_source && row.reason == *kept_reason })
+        );
+    }
+    assert_eq!(summaries[0].detail, "cap-key-34");
+}
+
+#[test]
+fn p0_parse_drop_evicts_oldest_entries_when_recording_35_distinct_keys() {
+    let directory = testkit::canonical_temp_dir()
+        .expect("temp")
+        .join(format!("sc-parse-drop-cap-{}", std::process::id()));
+    let _cleared = std::fs::remove_dir_all(&directory);
+    run_parse_drop_eviction_check(&directory);
+    let _removed = std::fs::remove_dir_all(&directory);
+}
+
 fn domestic_corpus_fundamentals() -> MapFundamentals {
     let profitable_rows: &[(&str, &str)] = &[
         ("BS: 자산총계", "450000000000000"),
@@ -372,6 +472,7 @@ fn domestic_corpus_fundamentals() -> MapFundamentals {
         ("005930", profitable_rows),
         ("035720", loss_making_rows),
         ("105560", financial_holding_rows),
+        ("005387", profitable_rows),
     ] {
         for year in [2024_i32, 2025_i32] {
             let spec = StatementSpec {
@@ -387,6 +488,7 @@ fn domestic_corpus_fundamentals() -> MapFundamentals {
     shares.insert(sym("005930"), amt("5969782550"));
     shares.insert(sym("035720"), amt("444000000"));
     shares.insert(sym("105560"), amt("390000000"));
+    shares.insert(sym("005387"), amt("209000000"));
     MapFundamentals {
         statements,
         shares,
@@ -410,10 +512,7 @@ fn assert_domestic_loss_extraction(fundamentals: &MapFundamentals) {
     assert_eq!(loss_fin.net_income, amt("-300000000000"));
 }
 
-#[test]
-fn corpus1_domestic_financials_variants_penetrate_adapter_domain_and_comparison_viewmodel() {
-    let fundamentals = domestic_corpus_fundamentals();
-    assert_domestic_loss_extraction(&fundamentals);
+fn corpus1_directory_and_broker() -> (InstrumentDirectory, ScriptedBrokerRead) {
     let directory = InstrumentDirectory::default();
     directory.replace(&[
         kr_master("KR7005930003", "005930", "삼성전자", CommonShare::Common),
@@ -427,6 +526,7 @@ fn corpus1_domestic_financials_variants_penetrate_adapter_domain_and_comparison_
         ("KR7005930003", "72000", "15000000"),
         ("KR7035720002", "42000", "2500000"),
         ("KR7105560007", "88000", "1800000"),
+        ("KR7005382007", "165000", "650000"),
     ] {
         broker.script_candles().push(Ok(make_daily_candles(
             inst_id,
@@ -436,12 +536,21 @@ fn corpus1_domestic_financials_variants_penetrate_adapter_domain_and_comparison_
             260_i64,
         )));
     }
+    (directory, broker)
+}
+
+#[test]
+fn corpus1_domestic_financials_variants_penetrate_adapter_domain_and_comparison_viewmodel() {
+    let fundamentals = domestic_corpus_fundamentals();
+    assert_domestic_loss_extraction(&fundamentals);
+    let (directory, broker) = corpus1_directory_and_broker();
     tauri::async_runtime::block_on(async {
         let mut scored_inputs = Vec::new();
         for (code, role) in [
             ("005930", QuantPositionRole::Held),
             ("035720", QuantPositionRole::Held),
             ("105560", QuantPositionRole::Candidate),
+            ("005387", QuantPositionRole::Held),
         ] {
             let entry = directory.entry(&sym(code)).expect("엔트리");
             let target = deterministic::gather_target_parts(
@@ -462,8 +571,8 @@ fn corpus1_domestic_financials_variants_penetrate_adapter_domain_and_comparison_
             .0;
         assert!(loss_input.ebit_ttm.as_decimal().is_sign_negative());
         let rows = deterministic::comparison_rows(&directory, &scored_inputs, Vec::new());
-        assert_eq!(rows.len(), 3_usize);
-        for code in ["005930", "035720", "105560"] {
+        assert_eq!(rows.len(), 4_usize);
+        for code in ["005930", "035720", "105560", "005387"] {
             let row = rows
                 .iter()
                 .find(|item| item.symbol == code)
@@ -471,6 +580,11 @@ fn corpus1_domestic_financials_variants_penetrate_adapter_domain_and_comparison_
             assert_eq!(row.data, UiComparisonData::Scored);
             assert!(row.scores.is_some());
         }
+        let pref_row = rows
+            .iter()
+            .find(|item| item.symbol == "005387")
+            .expect("우선주 행");
+        assert_eq!(pref_row.display_name, "현대차2우B");
     });
 }
 
@@ -598,6 +712,42 @@ fn us_corpus_fundamentals() -> MapFundamentals {
     }
 }
 
+fn assert_us_negative_equity_domain_invariance(
+    scored_inputs: &[(domain::QuantStockInput, String)],
+) {
+    let raw_inputs: Vec<domain::QuantStockInput> = scored_inputs
+        .iter()
+        .map(|(input, _)| input.clone())
+        .collect();
+    let baseline_scored = score_market_universe(&raw_inputs);
+    let mcd_domain = baseline_scored
+        .iter()
+        .find(|row| row.symbol == sym("MCD"))
+        .expect("MCD 도메인 점수");
+    assert!(mcd_domain.quality_score.as_decimal() > Amount::ZERO.as_decimal());
+    assert!(mcd_domain.value_score.as_decimal() > Amount::ZERO.as_decimal());
+    assert!(mcd_domain.total_score.as_decimal() > Amount::ZERO.as_decimal());
+    let mut deeper_inputs = raw_inputs;
+    for item in &mut deeper_inputs {
+        if item.symbol == sym("MCD") {
+            item.equity = amt("-14000000000");
+        }
+    }
+    let deeper_scored = score_market_universe(&deeper_inputs);
+    let mcd_deeper = deeper_scored
+        .iter()
+        .find(|row| row.symbol == sym("MCD"))
+        .expect("MCD 음수자본 불변 점수");
+    assert_eq!(mcd_deeper.value_score, mcd_domain.value_score);
+
+    let dist_domain = baseline_scored
+        .iter()
+        .find(|row| row.symbol == sym("DIST"))
+        .expect("DIST 도메인 점수");
+    assert!(dist_domain.quality_score.as_decimal() < mcd_domain.quality_score.as_decimal());
+    assert!(dist_domain.total_score.as_decimal() < mcd_domain.total_score.as_decimal());
+}
+
 fn assert_us_negative_equity_rows(
     directory: &InstrumentDirectory,
     scored_inputs: &[(domain::QuantStockInput, String)],
@@ -625,23 +775,24 @@ fn assert_us_negative_equity_rows(
         NegativeEquityClass::DistressedNegative
     );
     assert!(evaluate_hard_filters(dist).contains(&HardFilterCode::H3FinancialDistress));
+    assert_us_negative_equity_domain_invariance(scored_inputs);
 
     let rows = deterministic::comparison_rows(directory, scored_inputs, Vec::new());
     assert_eq!(rows.len(), 4_usize);
     let mcd_row = rows.iter().find(|row| row.symbol == "MCD").expect("MCD 행");
     assert_eq!(mcd_row.data, UiComparisonData::Scored);
     assert_eq!(mcd_row.role, UiQuantRole::Candidate);
-    assert_eq!(mcd_row.scores.as_ref().expect("점수").caution, None);
+    let mcd_scores = mcd_row.scores.as_ref().expect("점수");
+    assert_eq!(mcd_scores.caution, None);
+    assert_ne!(mcd_scores.total_score, "0.0");
 
     let dist_row = rows
         .iter()
         .find(|row| row.symbol == "DIST")
         .expect("DIST 행");
     assert_eq!(dist_row.data, UiComparisonData::Scored);
-    assert_eq!(
-        dist_row.scores.as_ref().expect("점수").caution,
-        Some(UiCautionCode::FinancialDistress)
-    );
+    let dist_scores = dist_row.scores.as_ref().expect("점수");
+    assert_eq!(dist_scores.caution, Some(UiCautionCode::FinancialDistress));
 }
 
 #[test]
@@ -722,10 +873,26 @@ fn run_unlinked_feed_check(dir: &std::path::Path) {
         dir.to_path_buf(),
         Arc::new(testkit_ports::SteppedClock::new(at(NOW_UNIX))),
     );
+    for non_issuer_source in [DataSource::BankOfKorea, DataSource::Yonhap] {
+        record_feed_with(
+            log.as_ref(),
+            FeedDiagnosis {
+                source: non_issuer_source,
+                result: FeedRunResult::Collected,
+                fetched: CollectedCount::new(4_u32),
+                duplicates: CollectedCount::new(0_u32),
+                known: CollectedCount::new(0_u32),
+                stored: CollectedCount::new(4_u32),
+                linked: CollectedCount::new(0_u32),
+                probe: LinkProbe::default(),
+            },
+        );
+    }
+    assert_eq!(log.parse_drops().len(), 0_usize);
     record_feed_with(
         log.as_ref(),
         FeedDiagnosis {
-            source: DataSource::Yonhap,
+            source: DataSource::DartDisclosureApi,
             result: FeedRunResult::Collected,
             fetched: CollectedCount::new(3_u32),
             duplicates: CollectedCount::new(0_u32),
@@ -737,8 +904,11 @@ fn run_unlinked_feed_check(dir: &std::path::Path) {
     );
     let drops = log.parse_drops();
     assert_eq!(drops.len(), 1_usize);
-    assert_eq!(drops[0].source, DataSource::Yonhap);
-    assert_eq!(drops[0].stage, ParseDropStage::News);
+    assert_eq!(
+        drops[0].source,
+        ParseDropSource::from_data_source(DataSource::DartDisclosureApi)
+    );
+    assert_eq!(drops[0].stage, ParseDropStage::Disclosures);
     assert_eq!(drops[0].reason, ParseDropReason::UnlinkedIssuer);
     assert_eq!(drops[0].dropped_count, 1_u32);
 }
@@ -789,7 +959,7 @@ fn corpus3_disclosure_and_news_issuer_linking_reaches_ipc_and_records_unlinked_p
     assert!(linked_for_opaque.contains(&id("005930")));
 
     let held_expanded = expand_held_names(
-        vec![HeldName {
+        &[HeldName {
             instrument: id("KR7005930003"),
             symbol: sym("005930"),
             name: String::from("삼성전자"),
@@ -816,28 +986,52 @@ fn corpus3_disclosure_and_news_issuer_linking_reaches_ipc_and_records_unlinked_p
     assert_unlinked_feed_parse_drop();
 }
 
-fn ready_section_with_body(
-    as_of: &str,
-    body: Option<String>,
-    notices: Vec<ResearchNotice>,
-) -> ResearchSection {
-    let entries = body.map_or_else(Vec::new, |text| {
-        vec![ResearchEntry {
-            symbol: None,
-            body: text,
-            display_name: None,
-            detail: ResearchDetail::Unavailable,
-        }]
-    });
-    ResearchSection {
-        status: ResearchStatus::Ready,
-        reason: None,
-        as_of: Some(String::from(as_of)),
-        entries,
-        sources: Vec::new(),
-        notices,
-        comparison_rows: Vec::new(),
-        layer_cards: Vec::new(),
+#[test]
+fn expand_held_names_preserves_common_share_name_regardless_of_preferred_order() {
+    let directory = InstrumentDirectory::default();
+    directory.replace(&[
+        kr_master("KR7005380001", "005380", "현대차", CommonShare::Common),
+        kr_master("KR7005382007", "005387", "현대차2우B", CommonShare::Other),
+    ]);
+    let preferred = || HeldName {
+        instrument: id("KR7005382007"),
+        symbol: sym("005387"),
+        name: String::from("현대차2우B"),
+    };
+    let common = || HeldName {
+        instrument: id("KR7005380001"),
+        symbol: sym("005380"),
+        name: String::from("현대차"),
+    };
+    for pair in [[preferred(), common()], [common(), preferred()]] {
+        let expanded = expand_held_names(&pair, &directory);
+        let by_id: BTreeMap<InstrumentId, HeldName> = expanded
+            .into_iter()
+            .map(|entry| (entry.instrument.clone(), entry))
+            .collect();
+        assert_eq!(by_id[&id("005380")].name, "현대차");
+        assert_eq!(by_id[&id("005380")].symbol, sym("005380"));
+        assert_eq!(by_id[&id("KR7005380001")].name, "현대차");
+        assert_eq!(by_id[&id("005387")].name, "현대차2우B");
+        assert_eq!(by_id[&id("KR7005382007")].name, "현대차2우B");
+    }
+    let pref_only = expand_held_names(&[preferred()], &directory);
+    let pref_map: BTreeMap<InstrumentId, HeldName> = pref_only
+        .into_iter()
+        .map(|entry| (entry.instrument.clone(), entry))
+        .collect();
+    assert_eq!(pref_map[&id("005380")].name, "현대차2우B");
+    assert_eq!(pref_map[&id("005380")].symbol, sym("005387"));
+}
+
+#[derive(Default)]
+struct CaptureDrops(RwLock<Vec<ParseDropDiagnosis>>);
+
+impl DiagnosticsSink for CaptureDrops {
+    fn record(&self, event: &DiagnosticEvent) {
+        if let DiagnosticEvent::ParseDrop(drop) = event {
+            self.0.write().expect("잠금").push(drop.clone());
+        }
     }
 }
 
@@ -852,42 +1046,51 @@ fn corpus4_ai_verification_passes_grounded_and_preserves_prior_body_on_hallucina
     let allowed = vec![AllowedDisplayToken::new(
         "시장 지표 · 코스피 2,650.00 (+1.2%)",
     )];
-    let ai = ScriptedAiProvider::default();
+    let test_ports = support::ports();
     for line in [
         "코스피가 2,650.00으로 1.2% 상승했어요 [1]",
         "영업이익이 99.9% 급증했어요 [1]",
     ] {
-        ai.script_run()
+        test_ports
+            .ai_provider
+            .script_run()
             .push(Ok(ScriptedAiEventStream::from_events(vec![
                 AiEvent::IsolationChecked(IsolationCheck::Passed),
                 AiEvent::TextDelta(UntrustedText::try_new(line).expect("본문")),
             ])));
     }
-    let request = AuditedResearchRequest {
-        subject: &application::DashboardSubject::Economy,
-        evidence: &evidence,
-        allowed_tokens: &allowed,
-        at: at(NOW_UNIX),
-    };
-    let (verified, _sources) =
-        tauri::async_runtime::block_on(research_dashboard_subject_audited(&ai, &request));
-    let AuditedResearchText::AiVerified(body) = verified else {
-        panic!("정상 인용 통과 기대");
-    };
-    let previous_ready = ready_section_with_body(
-        "2026-12-09T20:00:00+09:00",
-        Some(body.as_untrusted_str().to_owned()),
-        Vec::new(),
-    );
-    let (withheld, _sources2) =
-        tauri::async_runtime::block_on(research_dashboard_subject_audited(&ai, &request));
-    assert_eq!(withheld, AuditedResearchText::Withheld);
+    let capture = CaptureDrops::default();
+    let previous_ready =
+        tauri::async_runtime::block_on(generate::compose_audited_with_diagnostics(
+            &test_ports,
+            &application::DashboardSubject::Economy,
+            &evidence,
+            (Vec::new(), allowed.clone()),
+            (at(NOW_UNIX), &capture),
+        ));
+    assert_eq!(previous_ready.entries.len(), 1_usize);
+    assert_eq!(previous_ready.notices.len(), 0_usize);
+    assert_eq!(capture.0.read().expect("잠금").len(), 0_usize);
 
-    let withheld_section = ready_section_with_body(
-        "2026-12-09T21:00:00+09:00",
-        None,
-        vec![ResearchNotice::AiSummaryWithheld],
+    let withheld_section =
+        tauri::async_runtime::block_on(generate::compose_audited_with_diagnostics(
+            &test_ports,
+            &application::DashboardSubject::Economy,
+            &evidence,
+            (Vec::new(), allowed),
+            (at(NOW_UNIX), &capture),
+        ));
+    assert_eq!(withheld_section.entries.len(), 0_usize);
+    assert_eq!(
+        withheld_section.notices,
+        vec![ResearchNotice::AiSummaryWithheld]
     );
+    let drops = capture.0.read().expect("잠금").clone();
+    assert_eq!(drops.len(), 1_usize);
+    assert_eq!(drops[0].source, ParseDropSource::AiAnalysis);
+    assert_eq!(drops[0].stage, ParseDropStage::AiOutputVerification);
+    assert_eq!(drops[0].reason, ParseDropReason::ClaimVerificationRejected);
+
     let merged = merge_withheld_fallback(withheld_section, Some(&previous_ready));
     assert_eq!(merged.entries.len(), 1_usize);
     assert_eq!(merged.entries[0].body, previous_ready.entries[0].body);
@@ -1073,7 +1276,7 @@ fn run_reconciliation_status_check(dir: &std::path::Path, report: domain::Reconc
         Arc::new(testkit_ports::SteppedClock::new(at(NOW_UNIX))),
     );
     log.record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
-        source: DataSource::KindCorpList,
+        source: ParseDropSource::TossBroker,
         stage: ParseDropStage::Orders,
         reason: ParseDropReason::PartialBatchDropped,
         dropped: CollectedCount::new(1_u32),

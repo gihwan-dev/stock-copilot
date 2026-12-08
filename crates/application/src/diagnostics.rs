@@ -205,6 +205,20 @@ pub struct ToolReadDiagnosis {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ParseDropSource {
+    DataSource(DataSource),
+    TossBroker,
+    AiAnalysis,
+}
+
+impl ParseDropSource {
+    #[must_use]
+    pub const fn from_data_source(source: DataSource) -> Self {
+        Self::DataSource(source)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ParseDropStage {
     DartFundamentals,
     SecFundamentals,
@@ -231,7 +245,7 @@ pub enum ParseDropReason {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseDropDiagnosis {
-    pub source: DataSource,
+    pub source: ParseDropSource,
     pub stage: ParseDropStage,
     pub reason: ParseDropReason,
     pub dropped: CollectedCount,

@@ -738,6 +738,7 @@ export const statusStress = () => ({
       seconds: fx.dec("96"),
     },
   ],
+  parseDropsTotal: fx.dec("41"),
   parseDrops: [
     {
       id: fx.id("dart-fundamentals:dart-fundamentals:unmapped-account-label"),
@@ -745,7 +746,7 @@ export const statusStress = () => ({
       stage: fx.free("DART 재무 파싱"),
       reason: fx.free("계정과목 미매핑"),
       detail: fx.free(
-        "dart-missing-core-accounts: 연결영업손실·지배기업소유주귀속순이익 계정 매핑 실패 (corp_code=00126380, bsns_year=2025, reprt_code=11011)",
+        "매출·영업이익·순이익·자본 등 핵심 계정과목이 누락돼 연간 재무를 구성하지 못했어요.",
       ),
       droppedCount: fx.dec("14"),
       lastSeenAt: fx.at("2026-12-09T09:24:00+09:00"),
@@ -756,7 +757,7 @@ export const statusStress = () => ({
       stage: fx.free("SEC 재무 파싱"),
       reason: fx.free("통화·결산기간 불일치"),
       detail: fx.free(
-        "sec-companyfacts-period-mismatch: non-USD currency=EUR 및 365일 미만 단기 회계연도 필터 제외 (cik=0000320193, form=10-K)",
+        "연간 재무제표에서 핵심 계정 또는 일치하는 통화를 찾지 못했어요.",
       ),
       droppedCount: fx.dec("7"),
       lastSeenAt: fx.at("2026-12-09T09:21:00+09:00"),
@@ -767,7 +768,7 @@ export const statusStress = () => ({
       stage: fx.free("시세 캔들 읽기"),
       reason: fx.free("시각 형식 오류"),
       detail: fx.free(
-        "candles-history-skipped: malformed_timestamp=3, future_dated=2, non_monotonic_bar=1 (symbol=207945)",
+        "시각이 미래이거나 읽을 수 없는 시세 캔들 행을 건너뛰었어요.",
       ),
       droppedCount: fx.dec("6"),
       lastSeenAt: fx.at("2026-12-09T09:18:00+09:00"),
@@ -778,7 +779,7 @@ export const statusStress = () => ({
       stage: fx.free("주문 내역 읽기"),
       reason: fx.free("필수 항목 누락"),
       detail: fx.free(
-        "open-order-missing-broker-id: 체결 수량 또는 주문 번호 필드가 비어 있어 대조 후보에서 제외 (account=0731)",
+        "필수 항목이 빠졌거나 종목을 확인할 수 없는 주문 행을 제외했어요.",
       ),
       droppedCount: fx.dec("3"),
       lastSeenAt: fx.at("2026-12-09T09:14:00+09:00"),
@@ -788,9 +789,7 @@ export const statusStress = () => ({
       source: fx.free("OpenDART 공시 API"),
       stage: fx.free("공시 수집·연결"),
       reason: fx.free("발행체 미연결"),
-      detail: fx.free(
-        "issuer-match-failed: 우선주·지주사 약칭 불일치로 9건 미연결 (rcept_no=20261209000481)",
-      ),
+      detail: fx.free("공시 항목 중 종목과 연결되지 않은 건이 있었어요."),
       droppedCount: fx.dec("9"),
       lastSeenAt: fx.at("2026-12-09T09:11:00+09:00"),
     },
@@ -802,7 +801,7 @@ export const statusStress = () => ({
       stage: fx.free("AI 출력 검증"),
       reason: fx.free("근거·수치 검증 거절"),
       detail: fx.free(
-        "dashboard-research-audit-withheld: 인용 수치 불일치 감지 후 직전 검증 본문으로 안전 복구 완료",
+        "인용 수치 불일치를 감지해 새 요약을 보류하고 직전 검증 본문을 유지했어요.",
       ),
       droppedCount: fx.dec("2"),
       lastSeenAt: fx.at("2026-12-09T09:06:00+09:00"),

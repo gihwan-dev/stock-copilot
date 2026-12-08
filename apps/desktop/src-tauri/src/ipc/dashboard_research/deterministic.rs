@@ -1,7 +1,7 @@
 use application::{
     BriefingSource, BrokerRead, CollectedCount, DiagnosticEvent, DiagnosticText,
     FundamentalsReading, MacroFactorKind, MacroFactorLevel, MacroFactorReading, ParseDropDiagnosis,
-    ParseDropReason, ParseDropStage, read_annual_fundamentals_with_diagnostics,
+    ParseDropReason, ParseDropSource, ParseDropStage, read_annual_fundamentals_with_diagnostics,
     read_macro_factors_with_diagnostics,
 };
 use domain::{
@@ -606,7 +606,7 @@ fn saturating_u32(value: usize) -> u32 {
 
 fn record_quant_drop(market: KnownMarket, reason: ParseDropReason, dropped: u32, detail: &str) {
     crate::diagnostics_log::record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
-        source: quant_source_for_market(market),
+        source: ParseDropSource::from_data_source(quant_source_for_market(market)),
         stage: ParseDropStage::QuantInputs,
         reason,
         dropped: CollectedCount::new(dropped),

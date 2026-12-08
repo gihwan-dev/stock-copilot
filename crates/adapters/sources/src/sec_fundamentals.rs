@@ -5,8 +5,8 @@ use std::sync::Arc;
 use application::{
     CollectedCount, DataAvailability, DiagnosticEvent, DiagnosticText, DiagnosticsSink,
     FinancialFact, FinancialLine, FinancialSource, FinancialStatement, FinancialUnit, Fundamentals,
-    InformationError, MetricValue, ParseDropDiagnosis, ParseDropReason, ParseDropStage,
-    ResponseMismatch,
+    InformationError, MetricValue, ParseDropDiagnosis, ParseDropReason, ParseDropSource,
+    ParseDropStage, ResponseMismatch,
 };
 use domain::{
     Amount, AmountInput, CalendarDate, CalendarYear, Currency, DataSource, DayNumber, Money,
@@ -107,7 +107,7 @@ fn emit_sec_drop(
     }
     if let Some(target) = sink {
         target.record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
-            source: DataSource::SecEdgar,
+            source: ParseDropSource::from_data_source(DataSource::SecEdgar),
             stage: ParseDropStage::SecFundamentals,
             reason,
             dropped: CollectedCount::new(dropped),
@@ -324,9 +324,7 @@ fn extract_duration_by_year(
             continue;
         }
         let Some(end) = item.end.as_deref().and_then(parse_iso_date) else {
-            if item.end.is_some() {
-                drops.invalid_dates = drops.invalid_dates.saturating_add(1_u32);
-            }
+            drops.invalid_dates = drops.invalid_dates.saturating_add(1_u32);
             continue;
         };
         if !is_annual_duration(item, end) {
@@ -382,9 +380,7 @@ fn extract_instant_facts(
             continue;
         }
         let Some(end) = item.end.as_deref().and_then(parse_iso_date) else {
-            if item.end.is_some() {
-                drops.invalid_dates = drops.invalid_dates.saturating_add(1_u32);
-            }
+            drops.invalid_dates = drops.invalid_dates.saturating_add(1_u32);
             continue;
         };
         let filed = item
@@ -430,9 +426,7 @@ fn extract_share_facts(
             continue;
         }
         let Some(end) = item.end.as_deref().and_then(parse_iso_date) else {
-            if item.end.is_some() {
-                drops.invalid_dates = drops.invalid_dates.saturating_add(1_u32);
-            }
+            drops.invalid_dates = drops.invalid_dates.saturating_add(1_u32);
             continue;
         };
         let Some(amount) = parse_sec_amount(&item.val) else {
@@ -822,6 +816,73 @@ fn build_annual_record(tables: &SecFactTables, year: i32) -> Option<SecAnnualRec
     })
 }
 
+fn root_has_fact_items(root: &RawCompanyFacts) -> bool {
+    root.facts.values().any(|concepts| {
+        concepts
+            .values()
+            .any(|entry| entry.units.values().any(|items| !items.is_empty()))
+    })
+}
+
+struct SecBuildSummary {
+    kept: u32,
+    incomplete_years: u32,
+    latest_incomplete: bool,
+    has_fact_items: bool,
+}
+
+fn record_sec_parse_drops(
+    drops: &SecParseDrops,
+    summary: &SecBuildSummary,
+    sink: Option<&dyn DiagnosticsSink>,
+) {
+    if drops.invalid_dates > 0_u32 {
+        emit_sec_drop(
+            sink,
+            ParseDropReason::InvalidRowTimestamp,
+            drops.invalid_dates,
+            summary.kept,
+            "sec-invalid-end-date",
+        );
+    }
+    if drops.unparseable_amounts > 0_u32 {
+        emit_sec_drop(
+            sink,
+            ParseDropReason::UnparseableAmount,
+            drops.unparseable_amounts,
+            summary.kept,
+            "sec-unparseable-amount",
+        );
+    }
+    let has_parse_failure = drops.invalid_dates > 0_u32 || drops.unparseable_amounts > 0_u32;
+    if summary.incomplete_years > 0_u32 && (summary.kept == 0_u32 || summary.latest_incomplete) {
+        let reported = if summary.kept == 0_u32 {
+            summary.incomplete_years
+        } else {
+            1_u32
+        };
+        emit_sec_drop(
+            sink,
+            ParseDropReason::MissingRequiredField,
+            reported,
+            summary.kept,
+            "sec-annual-record-incomplete",
+        );
+    } else if summary.has_fact_items
+        && summary.kept == 0_u32
+        && !has_parse_failure
+        && summary.incomplete_years == 0_u32
+    {
+        emit_sec_drop(
+            sink,
+            ParseDropReason::UnmappedAccountLabel,
+            1_u32,
+            0_u32,
+            "sec-facts-no-mapped-annual-records",
+        );
+    }
+}
+
 fn parse_sec_company_facts_with_diagnostics(
     body: &[u8],
     sink: Option<&dyn DiagnosticsSink>,
@@ -833,51 +894,30 @@ fn parse_sec_company_facts_with_diagnostics(
     for map in &tables.revenue {
         years.extend(map.keys().copied());
     }
+    let latest_year = years.iter().next_back().copied();
     let mut out = BTreeMap::new();
     let mut incomplete_years = 0_u32;
+    let mut latest_incomplete = false;
     for year in &years {
         if let Some(record) = build_annual_record(&tables, *year) {
             let _prev = out.insert(*year, record);
         } else {
             incomplete_years = incomplete_years.saturating_add(1_u32);
+            if latest_year == Some(*year) {
+                latest_incomplete = true;
+            }
         }
     }
-    let kept = saturating_u32(out.len());
-    if drops.invalid_dates > 0_u32 {
-        emit_sec_drop(
-            sink,
-            ParseDropReason::InvalidRowTimestamp,
-            drops.invalid_dates,
-            kept,
-            "sec-invalid-end-date",
-        );
-    }
-    if drops.unparseable_amounts > 0_u32 {
-        emit_sec_drop(
-            sink,
-            ParseDropReason::UnparseableAmount,
-            drops.unparseable_amounts,
-            kept,
-            "sec-unparseable-amount",
-        );
-    }
-    if incomplete_years > 0_u32 {
-        emit_sec_drop(
-            sink,
-            ParseDropReason::MissingRequiredField,
+    record_sec_parse_drops(
+        &drops,
+        &SecBuildSummary {
+            kept: saturating_u32(out.len()),
             incomplete_years,
-            kept,
-            "sec-annual-record-incomplete",
-        );
-    } else if !root.facts.is_empty() && out.is_empty() {
-        emit_sec_drop(
-            sink,
-            ParseDropReason::UnmappedAccountLabel,
-            1_u32,
-            0_u32,
-            "sec-facts-no-mapped-annual-records",
-        );
-    }
+            latest_incomplete,
+            has_fact_items: root_has_fact_items(&root),
+        },
+        sink,
+    );
     Ok(out)
 }
 

@@ -1,5 +1,5 @@
 pub(crate) mod deterministic;
-mod generate;
+pub(crate) mod generate;
 mod history;
 pub(crate) mod inputs;
 use super::{

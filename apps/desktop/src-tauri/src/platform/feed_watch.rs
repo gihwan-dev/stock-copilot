@@ -3,7 +3,8 @@ use application::{
     CollectedPresenceCheck, DataAvailability, DiagnosticEvent, DiagnosticText, DiagnosticsSink,
     FeedCursor, FeedDiagnosis, FeedFailure, FeedRound, FeedRoundOutcome, FeedRunResult, FeedSource,
     HeadlineAdmission, InformationError, LinkProbe, NewsFeed, NewsMetadata, ParseDropDiagnosis,
-    ParseDropReason, ParseDropStage, RecentHeadlines, SystemPortError, feed_data_source,
+    ParseDropReason, ParseDropSource, ParseDropStage, RecentHeadlines, SystemPortError,
+    feed_data_source,
 };
 use domain::{DataSource, InformationSource, NewsSource};
 use std::fmt;
@@ -188,14 +189,14 @@ impl<'a, F: NewsFeed, K: CollectedPresenceCheck> WatchedFeed<'a, F, K> {
     }
 }
 
-const fn parse_drop_stage_for_feed(source: DataSource) -> ParseDropStage {
+const fn issuer_disclosure_stage(source: DataSource) -> Option<ParseDropStage> {
     match source {
         DataSource::KindDisclosure
         | DataSource::DartDisclosureApi
         | DataSource::DartDisclosureRss
-        | DataSource::SecEdgar => ParseDropStage::Disclosures,
-        DataSource::DartFundamentals => ParseDropStage::DartFundamentals,
-        DataSource::KindCorpList
+        | DataSource::SecEdgar => Some(ParseDropStage::Disclosures),
+        DataSource::DartFundamentals
+        | DataSource::KindCorpList
         | DataSource::Hankyung
         | DataSource::Maekyung
         | DataSource::Yonhap
@@ -207,7 +208,7 @@ const fn parse_drop_stage_for_feed(source: DataSource) -> ParseDropStage {
         | DataSource::BankOfKorea
         | DataSource::FederalReserve
         | DataSource::UsTreasury
-        | DataSource::Fred => ParseDropStage::News,
+        | DataSource::Fred => None,
     }
 }
 
@@ -217,13 +218,15 @@ pub fn record_feed_with(sink: &dyn DiagnosticsSink, diagnosis: FeedDiagnosis) {
     let linked = *diagnosis.linked.as_u32();
     let unlinked = stored.saturating_sub(linked);
     let source = diagnosis.source;
-    let should_report_drop =
-        diagnosis.result == FeedRunResult::Collected && fetched > 0_u32 && unlinked > 0_u32;
+    let drop_stage =
+        (diagnosis.result == FeedRunResult::Collected && fetched > 0_u32 && unlinked > 0_u32)
+            .then(|| issuer_disclosure_stage(source))
+            .flatten();
     sink.record(&DiagnosticEvent::Feed(diagnosis));
-    if should_report_drop {
+    if let Some(stage) = drop_stage {
         sink.record(&DiagnosticEvent::ParseDrop(ParseDropDiagnosis {
-            source,
-            stage: parse_drop_stage_for_feed(source),
+            source: ParseDropSource::from_data_source(source),
+            stage,
             reason: ParseDropReason::UnlinkedIssuer,
             dropped: CollectedCount::new(unlinked),
             kept: CollectedCount::new(linked),
