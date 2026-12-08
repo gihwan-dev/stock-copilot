@@ -32,8 +32,9 @@ pub use dart_disclosures::{
     group_dart_amendments, parse_correction_info,
 };
 pub use dart_fundamentals::{
-    DartFundamentalsClient, DartReportCode, DartStatementScope, build_dart_fundamentals_url,
-    build_dart_share_count_url, parse_dart_financial_statements, parse_dart_share_count,
+    DartFundamentalsClient, DartPriorStatementsCache, DartReportCode, DartStatementScope,
+    build_dart_fundamentals_url, build_dart_share_count_url, parse_dart_financial_statements,
+    parse_dart_share_count,
 };
 pub use ecos_series::{
     EcosCycle, EcosMacroClient, EcosSeries, build_ecos_statistic_url, check_ecos_key,

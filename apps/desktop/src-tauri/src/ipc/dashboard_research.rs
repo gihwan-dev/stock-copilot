@@ -335,6 +335,7 @@ impl std::fmt::Debug for DashboardReader {
 async fn read_dashboard<R: Runtime, P: PortTypes>(
     handle: AppHandle<R>,
     locks: [Arc<Mutex<Option<Cached>>>; 3],
+    backfill: Arc<Mutex<DeferredBackfillTracker>>,
 ) -> Result<DashboardResearch, IpcError> {
     let [hold_lock, candidate_lock, economy_lock] = locks;
     let ports = handle.try_state::<Ports<P>>().ok_or(IpcError {
@@ -344,16 +345,31 @@ async fn read_dashboard<R: Runtime, P: PortTypes>(
     let account_ids = inputs::account_ids(&accounts);
     let inventory = inputs::holdings_for(&ports, &accounts).await;
     let (holdings, mut candidates) = match inventory {
-        Ok(book) => (
-            section::<R, P>(
+        Ok(book) => {
+            let holdings = section::<R, P>(
                 &handle,
                 DashboardCacheKey::Holdings,
                 book.clone(),
                 hold_lock,
             )
-            .await,
-            section::<R, P>(&handle, DashboardCacheKey::Candidates, book, candidate_lock).await,
-        ),
+            .await;
+            let candidates = section::<R, P>(
+                &handle,
+                DashboardCacheKey::Candidates,
+                book.clone(),
+                Arc::clone(&candidate_lock),
+            )
+            .await;
+            schedule_deferred_backfill_if_needed::<R, P>(
+                &handle,
+                book,
+                &candidates,
+                candidate_lock,
+                backfill,
+            )
+            .await;
+            (holdings, candidates)
+        }
         Err(failure) => (
             fallback_on_inventory_failure::<R, P>(
                 &handle,
@@ -388,13 +404,17 @@ impl DashboardReader {
             Arc::new(Mutex::new(None)),
             Arc::new(Mutex::new(None)),
         ];
+        let backfill = Arc::new(Mutex::new(DeferredBackfillTracker::default()));
         let scheduled_app = app.clone();
         let scheduled_lock = Arc::clone(&locks[1]);
         Self {
             read: Box::new(move || {
                 let handle = app.clone();
                 let locks_copy = locks.clone();
-                Box::pin(async move { read_dashboard::<R, P>(handle, locks_copy).await })
+                let backfill_copy = Arc::clone(&backfill);
+                Box::pin(
+                    async move { read_dashboard::<R, P>(handle, locks_copy, backfill_copy).await },
+                )
             }),
             discover: Box::new(move |now| {
                 let handle = scheduled_app.clone();
@@ -426,6 +446,269 @@ fn same_kst_day(stored_unix: i64, now: domain::Timestamp) -> bool {
         .ok()
         .zip(now.date_at_offset(kst).ok())
         .is_some_and(|(stored_day, current_day)| stored_day == current_day)
+}
+
+const READY_TTL_SECONDS: i64 = 21_600;
+const RETRY_TTL_SECONDS: i64 = 300;
+const DEFERRED_BACKFILL_INTERVAL_SECONDS: i64 = 60;
+const MAX_DEFERRED_BACKFILL_ATTEMPTS: u8 = 3;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum BackfillFlight {
+    #[default]
+    Idle,
+    Running,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackfillClaim {
+    Claimed,
+    Skipped,
+}
+
+#[derive(Debug, Default)]
+struct DeferredBackfillTracker {
+    report_key: Option<(String, i64)>,
+    attempts: u8,
+    last_attempt_at: Option<i64>,
+    in_flight: BackfillFlight,
+}
+
+impl DeferredBackfillTracker {
+    fn try_claim(&mut self, scope: &str, report_at: i64, now_unix: i64) -> BackfillClaim {
+        match self.in_flight {
+            BackfillFlight::Running => return BackfillClaim::Skipped,
+            BackfillFlight::Idle => {}
+        }
+        let same_report = self
+            .report_key
+            .as_ref()
+            .is_some_and(|(stored_scope, stored_at)| {
+                stored_scope == scope && *stored_at == report_at
+            });
+        if !same_report {
+            self.report_key = Some((scope.to_owned(), report_at));
+            self.attempts = 0_u8;
+            self.last_attempt_at = None;
+        }
+        if self.attempts >= MAX_DEFERRED_BACKFILL_ATTEMPTS {
+            return BackfillClaim::Skipped;
+        }
+        let anchor = self.last_attempt_at.unwrap_or(report_at);
+        let ready = now_unix
+            .checked_sub(anchor)
+            .is_some_and(|elapsed| elapsed >= DEFERRED_BACKFILL_INTERVAL_SECONDS);
+        if !ready {
+            return BackfillClaim::Skipped;
+        }
+        self.attempts = self.attempts.saturating_add(1_u8);
+        self.last_attempt_at = Some(now_unix);
+        self.in_flight = BackfillFlight::Running;
+        BackfillClaim::Claimed
+    }
+
+    fn finish(&mut self, finished_unix: i64) {
+        self.in_flight = BackfillFlight::Idle;
+        self.last_attempt_at = Some(
+            self.last_attempt_at
+                .map_or(finished_unix, |prev| prev.max(finished_unix)),
+        );
+    }
+}
+
+struct DeferredBackfillTarget {
+    scope: String,
+    at: i64,
+    candidate_pool: Vec<domain::Symbol>,
+}
+
+fn has_deferred_comparison_rows(section: &ResearchSection) -> bool {
+    section.comparison_rows.iter().any(|row| match row.data {
+        UiComparisonData::Deferred => true,
+        UiComparisonData::Scored
+        | UiComparisonData::KeyMissing
+        | UiComparisonData::NoFinancials
+        | UiComparisonData::NotCollected
+        | UiComparisonData::ShortHistory
+        | UiComparisonData::FetchFailed => false,
+    })
+}
+
+fn deferred_candidate_pool(section: &ResearchSection) -> Vec<domain::Symbol> {
+    section
+        .comparison_rows
+        .iter()
+        .filter(|row| match row.role {
+            UiQuantRole::Candidate => true,
+            UiQuantRole::Held => false,
+        })
+        .filter_map(|row| domain::Symbol::try_new(&row.symbol).ok())
+        .collect()
+}
+
+async fn persist_backfilled_rows<Rows: DashboardCache>(
+    rows: &Rows,
+    candidate_lock: &Mutex<Option<Cached>>,
+    target: &DeferredBackfillTarget,
+    updated_rows: Vec<UiQuantComparisonRow>,
+    now: domain::Timestamp,
+) {
+    let has_candidate = updated_rows.iter().any(|row| match row.role {
+        UiQuantRole::Candidate => true,
+        UiQuantRole::Held => false,
+    });
+    if !has_candidate {
+        return;
+    }
+    let _guard = candidate_lock.lock().await;
+    let Ok(payload) = rows.dashboard_section(DashboardCacheKey::Candidates).await else {
+        return;
+    };
+    let document = payload.as_ref().map(DashboardCacheDocument::as_str);
+    let Some(mut latest) = document.and_then(|raw| serde_json::from_str::<Cached>(raw).ok()) else {
+        return;
+    };
+    if latest.scope != target.scope
+        || latest.at != target.at
+        || latest.section.status != ResearchStatus::Ready
+    {
+        return;
+    }
+    let preserved_shown = history::trail(document, now);
+    latest.section.comparison_rows = updated_rows;
+    let stored = history::Stored {
+        shown: preserved_shown,
+        cached: &latest,
+    };
+    if let Ok(encoded) = serde_json::to_string(&stored) {
+        let _saved = rows
+            .save_dashboard_section(
+                DashboardCacheKey::Candidates,
+                DashboardCacheDocument::new(encoded),
+            )
+            .await;
+    }
+}
+
+async fn backfill_deferred_with_store<R: Runtime, P: PortTypes, Rows: DashboardCache>(
+    handle: &AppHandle<R>,
+    rows: &Rows,
+    book: Option<&inputs::Book>,
+    candidate_lock: &Mutex<Option<Cached>>,
+    target: &DeferredBackfillTarget,
+) {
+    let Some(ports) = handle.try_state::<Ports<P>>() else {
+        return;
+    };
+    let now = ports.clock.now();
+    let Ok(updated_rows) = tokio::time::timeout(
+        std::time::Duration::from_secs(150),
+        deterministic::build_candidate_comparison_rows(
+            handle,
+            &ports,
+            book,
+            &target.candidate_pool,
+            now,
+        ),
+    )
+    .await
+    else {
+        return;
+    };
+    persist_backfilled_rows(
+        rows,
+        candidate_lock,
+        target,
+        updated_rows,
+        ports.clock.now(),
+    )
+    .await;
+}
+
+async fn load_deferred_backfill_target<Rows: DashboardCache>(
+    rows: &Rows,
+    scope: &str,
+    resolved: &ResearchSection,
+) -> Option<DeferredBackfillTarget> {
+    let candidate_pool = deferred_candidate_pool(resolved);
+    if candidate_pool.is_empty() {
+        return None;
+    }
+    let payload = rows
+        .dashboard_section(DashboardCacheKey::Candidates)
+        .await
+        .ok()?;
+    let cached: Cached = payload
+        .as_ref()
+        .map(DashboardCacheDocument::as_str)
+        .and_then(|raw| serde_json::from_str(raw).ok())?;
+    if cached.scope != scope
+        || cached.section.status != ResearchStatus::Ready
+        || !has_deferred_comparison_rows(&cached.section)
+    {
+        return None;
+    }
+    Some(DeferredBackfillTarget {
+        scope: cached.scope,
+        at: cached.at,
+        candidate_pool,
+    })
+}
+
+async fn schedule_deferred_backfill_if_needed<R: Runtime, P: PortTypes>(
+    app: &AppHandle<R>,
+    book: Option<Arc<inputs::Book>>,
+    resolved: &ResearchSection,
+    candidate_lock: Arc<Mutex<Option<Cached>>>,
+    backfill: Arc<Mutex<DeferredBackfillTracker>>,
+) {
+    if resolved.status != ResearchStatus::Ready || !has_deferred_comparison_rows(resolved) {
+        return;
+    }
+    let Some(current_book) = book else {
+        return;
+    };
+    let Some(ports) = app.try_state::<Ports<P>>() else {
+        return;
+    };
+    let Some(rows) = app.try_state::<Arc<SqliteRepositories>>() else {
+        return;
+    };
+    let Some(target) = load_deferred_backfill_target(
+        rows.inner().as_ref(),
+        &current_book.candidates_scope,
+        resolved,
+    )
+    .await
+    else {
+        return;
+    };
+    let now_unix = *ports.clock.now().utc_seconds().as_i64();
+    let claim = backfill
+        .lock()
+        .await
+        .try_claim(&target.scope, target.at, now_unix);
+    match claim {
+        BackfillClaim::Skipped => return,
+        BackfillClaim::Claimed => {}
+    }
+    let handle = app.clone();
+    let _task = tauri::async_runtime::spawn(async move {
+        if let Some(store) = handle.try_state::<Arc<SqliteRepositories>>() {
+            backfill_deferred_with_store::<R, P, SqliteRepositories>(
+                &handle,
+                store.inner().as_ref(),
+                Some(current_book.as_ref()),
+                &candidate_lock,
+                &target,
+            )
+            .await;
+        }
+        let finished_unix = handle
+            .try_state::<Ports<P>>()
+            .map_or(now_unix, |state| *state.clock.now().utc_seconds().as_i64());
+        backfill.lock().await.finish(finished_unix);
+    });
 }
 
 fn already_discovered_today(payload: Option<&str>, scope: &str, now: domain::Timestamp) -> bool {
@@ -628,8 +911,8 @@ fn current_section(
 
 fn fresh(cached: &Cached, scope: &str, now: domain::Timestamp) -> Option<ResearchSection> {
     let ttl = match cached.section.status {
-        ResearchStatus::Ready => 21_600,
-        ResearchStatus::Failed | ResearchStatus::Empty => 300,
+        ResearchStatus::Ready => READY_TTL_SECONDS,
+        ResearchStatus::Failed | ResearchStatus::Empty => RETRY_TTL_SECONDS,
         ResearchStatus::Refreshing => return None,
     };
     let age = now.utc_seconds().as_i64().checked_sub(cached.at)?;
@@ -1033,3 +1316,6 @@ mod deadline_tests;
 
 #[cfg(test)]
 mod reason_tests;
+
+#[cfg(test)]
+mod throughput_tests;
