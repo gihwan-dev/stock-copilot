@@ -29,8 +29,6 @@ const ECOS_MAX_ROWS: u16 = 1_000_u16;
 const ECOS_PROBE_ROWS: u16 = 5_u16;
 const ECOS_PROBE_LOOKBACK_DAYS: u64 = 14_u64;
 const DAY_SECONDS: u64 = 86_400_u64;
-const STATISTIC_SEARCH_PREFIX: &str = "/StatisticSearch/";
-const REDACTED_SEGMENT: &str = "<REDACTED>";
 
 fn schema_error() -> InformationError {
     InformationError::InvalidResponse(ResponseMismatch::Schema)
@@ -179,27 +177,6 @@ pub fn build_ecos_statistic_url(
     ))
 }
 
-#[must_use]
-pub fn redact_ecos_url(raw: &str) -> String {
-    let Some(start) = raw.find(STATISTIC_SEARCH_PREFIX) else {
-        return raw.to_owned();
-    };
-    let key_start = start.saturating_add(STATISTIC_SEARCH_PREFIX.len());
-    let Some(prefix) = raw.get(..key_start) else {
-        return raw.to_owned();
-    };
-    let Some(after) = raw.get(key_start..) else {
-        return raw.to_owned();
-    };
-    match after.find('/') {
-        Some(slash) => {
-            let tail = after.get(slash..).unwrap_or("");
-            format!("{prefix}{REDACTED_SEGMENT}{tail}")
-        }
-        None => format!("{prefix}{REDACTED_SEGMENT}"),
-    }
-}
-
 #[derive(Deserialize)]
 struct WireEcosResponse {
     #[serde(rename = "StatisticSearch")]
@@ -296,8 +273,19 @@ fn map_ecos_result_code(code: &str) -> Result<DataAvailability<()>, InformationE
     }
 }
 
-fn within(date: CalendarDate, from: CalendarDate, through: CalendarDate) -> bool {
-    from <= date && date <= through
+fn within_window(
+    date: CalendarDate,
+    cycle: EcosCycle,
+    from: CalendarDate,
+    through: CalendarDate,
+) -> bool {
+    match cycle {
+        EcosCycle::Daily => from <= date && date <= through,
+        EcosCycle::Monthly => {
+            let ym = |item: CalendarDate| (*item.year().as_i32(), *item.month().as_u8());
+            ym(from) <= ym(date) && ym(date) <= ym(through)
+        }
+    }
 }
 
 pub fn parse_ecos_statistic_search_json(
@@ -321,7 +309,7 @@ pub fn parse_ecos_statistic_search_json(
     let mut observations = Vec::new();
     for row in search.row {
         let date = parse_ecos_time(&row.time, series.cycle()).ok_or_else(schema_error)?;
-        if !within(date, from, through) {
+        if !within_window(date, series.cycle(), from, through) {
             continue;
         }
         let Some(amount) = parse_ecos_value(&row.data_value)? else {
@@ -423,6 +411,19 @@ impl EcosMacroClient {
     pub fn with_diagnostics(mut self, sink: Arc<dyn DiagnosticsSink>) -> Self {
         self.diagnostics = Some(sink);
         self
+    }
+
+    #[must_use]
+    pub fn with_api_key(&self, api_key: Option<Arc<SecretValue>>) -> Self {
+        Self {
+            client: self.client.clone(),
+            endpoint: self.endpoint,
+            clock: Arc::clone(&self.clock),
+            wait: Arc::clone(&self.wait),
+            last_call: Arc::clone(&self.last_call),
+            diagnostics: self.diagnostics.clone(),
+            api_key,
+        }
     }
 
     fn observe(&self, started: Timestamp, result: CallResult) {

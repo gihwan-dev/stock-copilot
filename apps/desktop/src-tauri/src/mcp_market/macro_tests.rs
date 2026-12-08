@@ -45,15 +45,15 @@ fn ratio(raw: &str) -> Ratio {
     Ratio::parse(&number(raw)).expect("ratio")
 }
 
-fn yield_obs(series: &str, as_of: CalendarDate, raw: &str) -> MacroObservation {
+fn obs(series: &str, day: u8, raw: &str, unit: MacroUnit, source: MacroSource) -> MacroObservation {
     let amount = Amount::parse(&AmountInput::new(raw)).expect("amount");
     MacroObservation::new(
         MacroSeriesId::try_new(series).expect("id"),
         MacroFact::new(
             MetricValue::new(amount),
-            MacroUnit::Percent,
-            as_of,
-            MacroSource::UsTreasury,
+            unit,
+            date(2026_i32, 12, day),
+            source,
         ),
     )
 }
@@ -67,15 +67,46 @@ impl ToolMacroSource for ScriptedMacro {
         _from: CalendarDate,
         _through: CalendarDate,
     ) -> BoxFuture<'_, Result<DataAvailability<Vec<MacroObservation>>, InformationError>> {
+        let pct = MacroUnit::Percent;
         let rows = match series.as_str() {
             "UST_2Y" => vec![
-                yield_obs("UST_2Y", date(2026_i32, 12, 3), "4.00"),
-                yield_obs("UST_2Y", date(2026_i32, 12, 4), "4.20"),
+                obs("UST_2Y", 3, "4.00", pct, MacroSource::UsTreasury),
+                obs("UST_2Y", 4, "4.20", pct, MacroSource::UsTreasury),
             ],
             "UST_10Y" => vec![
-                yield_obs("UST_10Y", date(2026_i32, 12, 3), "4.50"),
-                yield_obs("UST_10Y", date(2026_i32, 12, 4), "4.41"),
+                obs("UST_10Y", 3, "4.50", pct, MacroSource::UsTreasury),
+                obs("UST_10Y", 4, "4.41", pct, MacroSource::UsTreasury),
             ],
+            "ECOS_817Y002_01020000" => vec![
+                obs(
+                    "ECOS_817Y002_01020000",
+                    3,
+                    "2.80",
+                    pct,
+                    MacroSource::BokEcos,
+                ),
+                obs(
+                    "ECOS_817Y002_01020000",
+                    4,
+                    "2.94",
+                    pct,
+                    MacroSource::BokEcos,
+                ),
+            ],
+            "ECOS_817Y002_01021000" => vec![obs(
+                "ECOS_817Y002_01021000",
+                4,
+                "3.15",
+                pct,
+                MacroSource::BokEcos,
+            )],
+            "ECOS_731Y001_0000001" => vec![obs(
+                "ECOS_731Y001_0000001",
+                4,
+                "1395.5",
+                MacroUnit::KrwPerUsd,
+                MacroSource::BokEcos,
+            )],
             _ => return Box::pin(std::future::ready(Ok(DataAvailability::NotConfigured))),
         };
         Box::pin(std::future::ready(Ok(DataAvailability::Available(rows))))
@@ -156,6 +187,31 @@ fn market_overview_fetches_live_us_treasury_2y_and_10y_with_change_rates() {
     assert_eq!(ust_10y.provenance, ValueProvenance::Official);
     assert_eq!(ust_10y.value, ratio("4.41"));
     assert_eq!(ust_10y.change_rate, Some(ratio("-0.02")));
+
+    let kr_3y = view
+        .lines
+        .iter()
+        .find(|line| line.item == OverviewItem::KrBond3Y)
+        .expect("kr3y");
+    assert_eq!(kr_3y.unit, OverviewUnit::YieldPercent);
+    assert_eq!(kr_3y.provenance, ValueProvenance::Official);
+    assert_eq!(kr_3y.value, ratio("2.94"));
+    assert_eq!(kr_3y.change_rate, Some(ratio("0.05")));
+
+    let kr_10y = view
+        .lines
+        .iter()
+        .find(|line| line.item == OverviewItem::KrBond10Y)
+        .expect("kr10y");
+    assert_eq!(kr_10y.value, ratio("3.15"));
+
+    let usd_krw = view
+        .lines
+        .iter()
+        .find(|line| line.item == OverviewItem::UsdKrw)
+        .expect("usdkrw");
+    assert_eq!(usd_krw.unit, OverviewUnit::KrwPerUsd);
+    assert_eq!(usd_krw.value, ratio("1395.5"));
 }
 
 #[test]

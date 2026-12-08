@@ -2,6 +2,7 @@ import { useState, type ReactElement } from "react";
 import {
   Button,
   Card,
+  Divider,
   Inline,
   Stack,
   Text,
@@ -26,6 +27,7 @@ const KeyInput = (props: {
   readonly value: InputValue;
   readonly onChange: (value: InputValue) => void;
   readonly invalid: "valid" | "invalid";
+  readonly disabled: "enabled" | "disabled";
 }): ReactElement =>
   props.invalid === "invalid" ? (
     <TextField
@@ -33,6 +35,7 @@ const KeyInput = (props: {
       type="secret"
       value={props.value}
       onChange={props.onChange}
+      disabled={props.disabled}
       error={newsText("news.keyInvalid", "ko")}
     />
   ) : (
@@ -41,6 +44,7 @@ const KeyInput = (props: {
       type="secret"
       value={props.value}
       onChange={props.onChange}
+      disabled={props.disabled}
     />
   );
 
@@ -115,6 +119,7 @@ const KeyRow = (props: {
         value={value}
         onChange={setValue}
         invalid={invalid}
+        disabled={saver.state === "pending" ? "disabled" : "enabled"}
       />
       <ConnectionStatus
         line={connectionLine(props.presence, props.check, saver.state)}
@@ -153,11 +158,13 @@ export const KeysCard = (props: {
           route={props.routes.dart}
         />
       )}
+      <Divider />
       <KeyRow
         name="fred"
         presence={props.keys.fred}
         check={props.checks?.fred}
       />
+      <Divider />
       <KeyRow
         name="ecos"
         presence={props.keys.ecos}

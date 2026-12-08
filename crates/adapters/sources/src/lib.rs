@@ -37,7 +37,7 @@ pub use dart_fundamentals::{
 };
 pub use ecos_series::{
     EcosCycle, EcosMacroClient, EcosSeries, build_ecos_statistic_url, check_ecos_key,
-    parse_ecos_statistic_search_json, redact_ecos_url,
+    parse_ecos_statistic_search_json,
 };
 pub use endpoint::SourceEndpoint;
 pub use google_news::{

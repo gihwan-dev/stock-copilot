@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
     use tokio::sync::mpsc;
 
@@ -16,7 +17,6 @@ mod tests {
     use sources::{
         EcosMacroClient, EcosSeries, SourceEndpoint, SourceHttpError, SourceWait,
         build_ecos_statistic_url, check_ecos_key, parse_ecos_statistic_search_json,
-        redact_ecos_url,
     };
     use testkit::serve_sequence;
 
@@ -89,8 +89,21 @@ mod tests {
             .into_bytes()
     }
 
+    struct RecordingWait(AtomicU64);
+
+    impl SourceWait for RecordingWait {
+        fn wait(
+            &self,
+            duration: Duration,
+        ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            let millis = u64::try_from(duration.as_millis()).expect("ms");
+            self.0.fetch_add(millis, Ordering::SeqCst);
+            Box::pin(std::future::ready(()))
+        }
+    }
+
     #[test]
-    fn url_builder_formats_daily_and_monthly_paths_and_redacts_secret_segment() {
+    fn url_builder_formats_daily_and_monthly_paths_and_rejects_unsafe_keys() {
         let key = SecretValue::new(b"FAKEECOSKEY12345".to_vec());
         let daily = build_ecos_statistic_url(
             EcosSeries::BokBaseRate,
@@ -103,12 +116,6 @@ mod tests {
         assert_eq!(
             daily,
             "https://ecos.bok.or.kr/api/StatisticSearch/FAKEECOSKEY12345/json/kr/1/100/722Y001/D/20261101/20261206/0101000"
-        );
-        let masked = redact_ecos_url(&daily);
-        assert!(!masked.contains("FAKEECOSKEY12345"));
-        assert_eq!(
-            masked,
-            "https://ecos.bok.or.kr/api/StatisticSearch/<REDACTED>/json/kr/1/100/722Y001/D/20261101/20261206/0101000"
         );
         let monthly = build_ecos_statistic_url(
             EcosSeries::KrExportIndex,
@@ -157,21 +164,65 @@ mod tests {
         assert_eq!(rows[1].fact().as_of(), date(2026_i32, 12, 4));
         assert_eq!(rows[1].fact().value().amount(), &amount("3.00"));
 
-        let monthly_json = br#"{"StatisticSearch":{"list_total_count":1,"row":[
-            {"TIME":"202611","DATA_VALUE":"142.8","UNIT_NAME":"2020=100"}
+        let monthly_json = br#"{"StatisticSearch":{"list_total_count":2,"row":[
+            {"TIME":"202611","DATA_VALUE":"142.8","UNIT_NAME":"2020=100"},
+            {"TIME":"202612","DATA_VALUE":"146.1","UNIT_NAME":"2020=100"}
         ]}}"#;
         let monthly = parse_ecos_statistic_search_json(
             monthly_json,
             EcosSeries::KrExportIndex,
-            date(2026_i32, 10, 1),
-            date(2026_i32, 12, 31),
+            date(2026_i32, 11, 15),
+            date(2026_i32, 12, 6),
         )
         .expect("monthly");
         let DataAvailability::Available(m_rows) = monthly else {
             panic!("expected monthly");
         };
+        assert_eq!(m_rows.len(), 2);
         assert_eq!(m_rows[0].fact().as_of(), date(2026_i32, 11, 30));
         assert_eq!(m_rows[0].fact().value().amount(), &amount("142.8"));
+        assert_eq!(m_rows[1].fact().as_of(), date(2026_i32, 12, 31));
+        assert_eq!(m_rows[1].fact().value().amount(), &amount("146.1"));
+    }
+
+    #[test]
+    fn with_api_key_shares_rate_limiter_across_consecutive_calls() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let body = r#"{"StatisticSearch":{"list_total_count":1,"row":[{"TIME":"20261204","DATA_VALUE":"3.00"}]}}"#;
+        let server = serve_sequence(vec![ok_json(body), ok_json(body)]).expect("server");
+        let wait = Arc::new(RecordingWait(AtomicU64::new(0)));
+        let base = EcosMacroClient::new(
+            SourceEndpoint::local(server.port()).expect("local"),
+            Arc::new(FixedClock(at_2026_12_06())),
+            Arc::<RecordingWait>::clone(&wait),
+            None,
+        )
+        .expect("base");
+        let key = Arc::new(SecretValue::new(b"SHAREDPACERKEY".to_vec()));
+        let first = base.with_api_key(Some(Arc::clone(&key)));
+        let second = base.with_api_key(Some(key));
+        let series = MacroSeriesId::try_new(EcosSeries::BokBaseRate.series_id()).expect("id");
+        let (from, through) = (date(2026_i32, 12, 1), date(2026_i32, 12, 6));
+        let DataAvailability::Available(first_rows) = rt
+            .block_on(first.daily_values(&series, from, through))
+            .expect("first")
+        else {
+            panic!("expected available");
+        };
+        assert_eq!(first_rows.len(), 1);
+        assert_eq!(wait.0.load(Ordering::SeqCst), 0);
+        let DataAvailability::Available(second_rows) = rt
+            .block_on(second.daily_values(&series, from, through))
+            .expect("second")
+        else {
+            panic!("expected available");
+        };
+        assert_eq!(second_rows.len(), 1);
+        assert_eq!(wait.0.load(Ordering::SeqCst), 1_000);
+        assert_eq!(server.finish().expect("finish").len(), 2);
     }
 
     #[test]

@@ -97,7 +97,7 @@ test("PR-5: ECOS optional key row saves, checks, and never leaks secret to DOM o
   await until(w, "한국은행 ECOS 키");
   assert.ok(
     w.document.body.textContent.includes(
-      "한국은행 ECOS 키가 있으면 기준금리·국고채·수출·물가 지표를 직접 받아요.",
+      "한국은행 ECOS 키가 있으면 국고채 3년·10년 금리, 원/달러 환율, 한국 수출 지표를 직접 받아요.",
     ),
   );
   const ecosField = input(w, "한국은행 ECOS 키");
@@ -105,6 +105,10 @@ test("PR-5: ECOS optional key row saves, checks, and never leaks secret to DOM o
   w.fireEvent.change(ecosField, { target: { value: FAKE_ECOS } });
   w.fireEvent.click(buttonIn(keyBlock(w, "한국은행 ECOS 키"), "저장"));
   await until(w, "연결 확인됨: 이 키로 응답을 받았어요.");
+  const statusRegion = keyBlock(w, "한국은행 ECOS 키").querySelector(
+    '[role="status"][aria-live="polite"]',
+  );
+  assert.ok(statusRegion !== null);
   assert.deepEqual(
     Array.from(calls(w, "setOptionalKey"), (call) =>
       JSON.parse(call.args).slice(0, 2),

@@ -279,9 +279,35 @@ const ETF_PROXIES: [(&str, OverviewItem); 5] = [
     ("UUP", OverviewItem::DollarIndex),
 ];
 
-const TREASURY_OVERVIEW: [(&str, OverviewItem); 2] = [
-    ("UST_2Y", OverviewItem::UsTreasury2Y),
-    ("UST_10Y", OverviewItem::UsTreasury10Y),
+const TREASURY_OVERVIEW: [(&str, OverviewItem, OverviewUnit); 2] = [
+    (
+        "UST_2Y",
+        OverviewItem::UsTreasury2Y,
+        OverviewUnit::YieldPercent,
+    ),
+    (
+        "UST_10Y",
+        OverviewItem::UsTreasury10Y,
+        OverviewUnit::YieldPercent,
+    ),
+];
+
+const ECOS_FALLBACK_OVERVIEW: [(&str, OverviewItem, OverviewUnit); 3] = [
+    (
+        "ECOS_817Y002_01020000",
+        OverviewItem::KrBond3Y,
+        OverviewUnit::YieldPercent,
+    ),
+    (
+        "ECOS_817Y002_01021000",
+        OverviewItem::KrBond10Y,
+        OverviewUnit::YieldPercent,
+    ),
+    (
+        "ECOS_731Y001_0000001",
+        OverviewItem::UsdKrw,
+        OverviewUnit::KrwPerUsd,
+    ),
 ];
 
 fn record(tool: MarketToolName, result: ToolReadResult) {
@@ -480,8 +506,9 @@ async fn overview_etf_lines(
     Ok(lines)
 }
 
-fn treasury_line(
+fn macro_overview_line(
     item: OverviewItem,
+    unit: OverviewUnit,
     observations: &[MacroObservation],
     collected_at: Timestamp,
 ) -> Option<OverviewToolLine> {
@@ -497,7 +524,7 @@ fn treasury_line(
     let change_rate = previous.and_then(|prior| value.relative_change_from(prior));
     Some(OverviewToolLine {
         item,
-        unit: OverviewUnit::YieldPercent,
+        unit,
         value,
         change_rate,
         provenance: ValueProvenance::Official,
@@ -505,23 +532,45 @@ fn treasury_line(
     })
 }
 
-async fn overview_treasury_lines(
+async fn fetch_macro_overview_item(
+    macro_series: &dyn ToolMacroSource,
+    series_code: &str,
+    item: OverviewItem,
+    unit: OverviewUnit,
+    (from, through, now): (CalendarDate, CalendarDate, Timestamp),
+) -> Option<OverviewToolLine> {
+    let series = MacroSeriesId::try_new(series_code).ok()?;
+    let Ok(DataAvailability::Available(observations)) =
+        macro_series.daily_values(series, from, through).await
+    else {
+        return None;
+    };
+    macro_overview_line(item, unit, &observations, now)
+}
+
+async fn overview_macro_lines(
     macro_series: &dyn ToolMacroSource,
     now: Timestamp,
+    existing: &[OverviewToolLine],
 ) -> Vec<OverviewToolLine> {
     let through = now.offset_calendar_date();
     let from = lookback(now, HOLIDAY_MARGIN_DAYS)
         .map_or(through, |window| window.start().offset_calendar_date());
     let mut lines = Vec::new();
-    for (series_code, item) in TREASURY_OVERVIEW {
-        let Ok(series) = MacroSeriesId::try_new(series_code) else {
+    for (series_code, item, unit) in TREASURY_OVERVIEW {
+        lines.extend(
+            fetch_macro_overview_item(macro_series, series_code, item, unit, (from, through, now))
+                .await,
+        );
+    }
+    for (series_code, item, unit) in ECOS_FALLBACK_OVERVIEW {
+        if existing.iter().any(|line| line.item == item) {
             continue;
-        };
-        if let Ok(DataAvailability::Available(observations)) =
-            macro_series.daily_values(series, from, through).await
-        {
-            lines.extend(treasury_line(item, &observations, now));
         }
+        lines.extend(
+            fetch_macro_overview_item(macro_series, series_code, item, unit, (from, through, now))
+                .await,
+        );
     }
     lines
 }
@@ -887,7 +936,8 @@ impl BrokerMarketTools {
             Err(error) => note(error),
         }
         if let Some(macro_series) = self.macro_series.as_ref() {
-            lines.extend(overview_treasury_lines(macro_series.as_ref(), now).await);
+            let macro_lines = overview_macro_lines(macro_series.as_ref(), now, &lines).await;
+            lines.extend(macro_lines);
         }
         for known in [KnownMarket::Kr, KnownMarket::Us] {
             match market.calendar(known).await {

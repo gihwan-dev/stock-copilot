@@ -59,7 +59,9 @@ use src_tauri::platform::system_notification::{
     NotificationHandleSlot, SystemNotificationDelivery,
 };
 use src_tauri::product_events::{BridgedUiEvents, FlushingAuditSink, UiEventSlot, ui_event_kinds};
-use src_tauri::remembered_fundamentals::RememberedFundamentals;
+use src_tauri::remembered_fundamentals::{
+    FundamentalsAccess, FundamentalsGate, RememberedFundamentals,
+};
 use src_tauri::signal_flow::{
     BridgedSignalPipeline, FlowReestimate, OrderContexts, ProductSignalData, ProductSignalPipeline,
     ProposalInstruments, SignalDataParts, SignalPipelineSlot,
@@ -230,6 +232,7 @@ fn prepare_collector(
     let hints = sources::NewsLinkHints::default();
     let (feeds, http) = collector_sources(clock, &tracking, &hints);
     toss.dart_usage = Arc::clone(&http.dart_usage);
+    toss.dart_http.clone_from(&http.client);
     (feeds, http, tracking, hints)
 }
 
@@ -312,6 +315,7 @@ impl ManageScreens for tauri::Builder<tauri::Wry> {
                 Arc::new(ProductDataCare {
                     repositories: Arc::clone(repositories),
                     secrets: Arc::clone(&toss.secrets),
+                    fundamentals: Arc::clone(&ports.fundamentals),
                     clock: Arc::<platform_macos::SystemClock>::clone(clock),
                     events: Arc::clone(events),
                 }),
@@ -341,6 +345,7 @@ const WIPED_SECRETS: [application::SecretKey; 7] = [
 struct ProductDataCare {
     repositories: Arc<SqliteRepositories>,
     secrets: Arc<ProductSecrets>,
+    fundamentals: Arc<RememberedFundamentals<ProductFundamentals<ProductSecrets>>>,
     clock: Arc<platform_macos::SystemClock>,
     events: Arc<application::EventBus>,
 }
@@ -441,6 +446,8 @@ impl DataCare for ProductDataCare {
                 application::OptionalMacroSecret::BokEcosApiKey,
             )
             .await?;
+            self.fundamentals.clear();
+            self.fundamentals.inner().clear_corp_map().await;
             let _delivery = self.events.publish(domain::DomainEvent::StoredDataChanged);
             Ok(())
         })
@@ -1319,6 +1326,7 @@ struct ProductToss {
     performance: Arc<src_tauri::performance_book::PerformanceBook>,
     macro_series: Arc<ProductMacroSeries<ProductSecrets>>,
     dart_usage: Arc<DartUsageMeter>,
+    dart_http: Option<Arc<sources::SourceHttpClient>>,
 }
 
 fn catalog_portfolio(
@@ -1442,6 +1450,7 @@ fn product_toss(
         performance,
         macro_series,
         dart_usage,
+        dart_http: None,
         broker: shared_broker,
         portfolios: Arc::new(store_sqlite::SqlitePortfolioStore::new(
             repositories.as_ref().clone(),
@@ -1457,16 +1466,23 @@ fn product_ports(
     events: Arc<application::EventBus>,
     ai: ProductAiParts,
 ) -> Ports<AppPortTypes> {
-    let fundamentals = Arc::new(RememberedFundamentals::with_clock(
-        product_fundamentals(
-            shared_clock,
-            &toss.secrets,
-            repositories,
-            &events,
-            &toss.dart_usage,
-        ),
-        Arc::<platform_macos::SystemClock>::clone(shared_clock),
-    ));
+    let fundamentals_gate: Arc<dyn FundamentalsGate> = Arc::new(DartFundamentalsGate {
+        switches: Arc::new(RepositorySourceSwitches(Arc::clone(repositories))),
+        secrets: Arc::clone(&toss.secrets),
+    });
+    let fundamentals = Arc::new(
+        RememberedFundamentals::with_clock(
+            product_fundamentals(
+                shared_clock,
+                &toss.secrets,
+                repositories,
+                &events,
+                (&toss.dart_usage, toss.dart_http.clone()),
+            ),
+            Arc::<platform_macos::SystemClock>::clone(shared_clock),
+        )
+        .with_gate(fundamentals_gate),
+    );
     Ports::<AppPortTypes> {
         broker_read: Arc::clone(&toss.broker),
         market_info: Arc::clone(&toss.broker),
@@ -2652,8 +2668,15 @@ fn build_sources_http_client_at<C: application::Clock + 'static>(
     Some(Arc::new(configured))
 }
 
+const fn unavailable_source() -> InformationError {
+    InformationError::Unavailable(application::ResetTime::NotProvided)
+}
+
 trait SourceSwitchLookup: Send + Sync {
-    fn is_enabled(&self, source: domain::DataSource) -> BoxFuture<'_, bool>;
+    fn is_enabled(
+        &self,
+        source: domain::DataSource,
+    ) -> BoxFuture<'_, Result<bool, InformationError>>;
 }
 
 struct RepositorySourceSwitches<R>(Arc<R>);
@@ -2661,14 +2684,49 @@ struct RepositorySourceSwitches<R>(Arc<R>);
 impl<R: application::NewsDataSettingsRepository + 'static> SourceSwitchLookup
     for RepositorySourceSwitches<R>
 {
-    fn is_enabled(&self, source: domain::DataSource) -> BoxFuture<'_, bool> {
+    fn is_enabled(
+        &self,
+        source: domain::DataSource,
+    ) -> BoxFuture<'_, Result<bool, InformationError>> {
         Box::pin(async move {
             match self.0.load().await {
                 Ok(Some(settings)) => {
-                    settings.source_switch(source) == application::SourceSwitch::On
+                    Ok(settings.source_switch(source) == application::SourceSwitch::On)
                 }
-                Ok(None) | Err(_) => true,
+                Ok(None) => Ok(
+                    application::NewsDataSettings::initial().source_switch(source)
+                        == application::SourceSwitch::On,
+                ),
+                Err(_error) => Err(unavailable_source()),
             }
+        })
+    }
+}
+
+struct DartFundamentalsGate<S> {
+    switches: Arc<dyn SourceSwitchLookup>,
+    secrets: Arc<S>,
+}
+
+impl<S: application::SecretStore + 'static> FundamentalsGate for DartFundamentalsGate<S> {
+    fn check_allowed(&self) -> BoxFuture<'_, Result<FundamentalsAccess, InformationError>> {
+        Box::pin(async move {
+            if !self
+                .switches
+                .is_enabled(domain::DataSource::DartFundamentals)
+                .await?
+            {
+                return Ok(FundamentalsAccess::Disabled);
+            }
+            let key = self
+                .secrets
+                .load(application::SecretKey::DartApiKey)
+                .await
+                .map_err(|_error| unavailable_source())?;
+            Ok(match key {
+                Some(_) => FundamentalsAccess::Allowed,
+                None => FundamentalsAccess::Disabled,
+            })
         })
     }
 }
@@ -2696,13 +2754,24 @@ impl<R: application::SourceStatusRepository + 'static, C: application::Clock + '
         outcome: application::SourceAttemptOutcome,
     ) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            let _recorded = application::RecordSourceStatus::new(
+            if let Err(error) = application::RecordSourceStatus::new(
                 self.repository.as_ref(),
                 self.clock.as_ref(),
                 &self.events,
             )
             .record(source, outcome)
-            .await;
+            .await
+            {
+                let detail = format!(
+                    "status-record-failed:{:?}:{:?}",
+                    error.port(),
+                    error.failure()
+                );
+                src_tauri::diagnostics_log::record(&application::DiagnosticEvent::SourceRejected {
+                    source,
+                    detail: application::DiagnosticText::new(&detail),
+                });
+            }
         })
     }
 }
@@ -2767,12 +2836,23 @@ fn macro_route(series: &application::MacroSeriesId) -> MacroRoute {
     }
 }
 
-struct ProductMacroSeries<S> {
-    client: Option<Arc<sources::SourceHttpClient>>,
+fn build_ecos_client_at<C: application::Clock + 'static>(
     endpoint: sources::SourceEndpoint,
-    clock: Arc<dyn application::Clock>,
+    clock: &Arc<C>,
     wait: Arc<dyn sources::SourceWait>,
     diagnostics: Option<Arc<dyn application::DiagnosticsSink>>,
+) -> Option<sources::EcosMacroClient> {
+    let shared: Arc<dyn application::Clock> = Arc::<C>::clone(clock);
+    let client = sources::EcosMacroClient::new(endpoint, shared, wait, None).ok()?;
+    Some(match diagnostics {
+        Some(sink) => client.with_diagnostics(sink),
+        None => client,
+    })
+}
+
+struct ProductMacroSeries<S> {
+    client: Option<Arc<sources::SourceHttpClient>>,
+    ecos_client: Option<sources::EcosMacroClient>,
     secrets: Arc<S>,
     ecos_secrets: Option<Arc<dyn EcosSecretLookup>>,
     switches: Option<Arc<dyn SourceSwitchLookup>>,
@@ -2783,19 +2863,17 @@ impl<S> std::fmt::Debug for ProductMacroSeries<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProductMacroSeries")
             .field("http_ready", &self.client.is_some())
+            .field("ecos_ready", &self.ecos_client.is_some())
             .finish_non_exhaustive()
     }
 }
 
 impl<S: application::SecretStore + 'static> ProductMacroSeries<S> {
     fn new<C: application::Clock + 'static>(clock: &Arc<C>, secrets: Arc<S>) -> Self {
-        let shared: Arc<dyn application::Clock> = Arc::<C>::clone(clock);
+        let wait: Arc<dyn sources::SourceWait> = Arc::new(sources::TokioSourceWait);
         Self {
             client: build_sources_http_client(clock),
-            endpoint: sources::SourceEndpoint::live(),
-            clock: shared,
-            wait: Arc::new(sources::TokioSourceWait),
-            diagnostics: None,
+            ecos_client: build_ecos_client_at(sources::SourceEndpoint::live(), clock, wait, None),
             secrets,
             ecos_secrets: None,
             switches: None,
@@ -2812,9 +2890,7 @@ impl<S: application::SecretStore + 'static> ProductMacroSeries<S> {
     ) -> Self {
         self.client =
             build_sources_http_client_at(endpoint, clock, Arc::clone(&wait), diagnostics.clone());
-        self.endpoint = endpoint;
-        self.wait = wait;
-        self.diagnostics = diagnostics;
+        self.ecos_client = build_ecos_client_at(endpoint, clock, wait, diagnostics);
         self
     }
 
@@ -2851,10 +2927,10 @@ impl<S: application::SecretStore + 'static> ProductMacroSeries<S> {
         self
     }
 
-    async fn source_enabled(&self, source: domain::DataSource) -> bool {
+    async fn source_enabled(&self, source: domain::DataSource) -> Result<bool, InformationError> {
         match self.switches.as_ref() {
             Some(lookup) => lookup.is_enabled(source).await,
-            None => true,
+            None => Ok(true),
         }
     }
 
@@ -2875,12 +2951,10 @@ impl<S: application::SecretStore + 'static> ProductMacroSeries<S> {
         through: domain::CalendarDate,
     ) -> Result<application::DataAvailability<Vec<application::MacroObservation>>, InformationError>
     {
-        if !self.source_enabled(domain::DataSource::UsTreasury).await {
+        if !self.source_enabled(domain::DataSource::UsTreasury).await? {
             return Ok(application::DataAvailability::NotConfigured);
         }
-        let Some(client) = self.client.as_ref() else {
-            return Ok(application::DataAvailability::NotConfigured);
-        };
+        let client = self.client.as_ref().ok_or_else(unavailable_source)?;
         let us_macro = sources::UsMacroClient::new(Arc::clone(client), None);
         let result = application::MacroSeries::daily_values(&us_macro, series, from, through).await;
         self.note_attempt(
@@ -2898,18 +2972,15 @@ impl<S: application::SecretStore + 'static> ProductMacroSeries<S> {
         through: domain::CalendarDate,
     ) -> Result<application::DataAvailability<Vec<application::MacroObservation>>, InformationError>
     {
-        if !self.source_enabled(domain::DataSource::Fred).await {
+        if !self.source_enabled(domain::DataSource::Fred).await? {
             return Ok(application::DataAvailability::NotConfigured);
         }
-        let Some(client) = self.client.as_ref() else {
-            return Ok(application::DataAvailability::NotConfigured);
-        };
+        let client = self.client.as_ref().ok_or_else(unavailable_source)?;
         let Some(fred_key) = self
             .secrets
             .load(application::SecretKey::FredApiKey)
             .await
-            .ok()
-            .flatten()
+            .map_err(|_error| unavailable_source())?
             .map(Arc::new)
         else {
             return Ok(application::DataAvailability::NotConfigured);
@@ -2928,26 +2999,22 @@ impl<S: application::SecretStore + 'static> ProductMacroSeries<S> {
         through: domain::CalendarDate,
     ) -> Result<application::DataAvailability<Vec<application::MacroObservation>>, InformationError>
     {
-        if !self.source_enabled(domain::DataSource::BankOfKorea).await {
+        if !self.source_enabled(domain::DataSource::BankOfKorea).await? {
             return Ok(application::DataAvailability::NotConfigured);
         }
         let Some(lookup) = self.ecos_secrets.as_ref() else {
             return Ok(application::DataAvailability::NotConfigured);
         };
-        let Some(ecos_key) = lookup.load_ecos_key().await.ok().flatten().map(Arc::new) else {
+        let Some(ecos_key) = lookup
+            .load_ecos_key()
+            .await
+            .map_err(|_error| unavailable_source())?
+            .map(Arc::new)
+        else {
             return Ok(application::DataAvailability::NotConfigured);
         };
-        let Ok(mut ecos_client) = sources::EcosMacroClient::new(
-            self.endpoint,
-            Arc::clone(&self.clock),
-            Arc::clone(&self.wait),
-            Some(ecos_key),
-        ) else {
-            return Ok(application::DataAvailability::NotConfigured);
-        };
-        if let Some(sink) = self.diagnostics.as_ref() {
-            ecos_client = ecos_client.with_diagnostics(Arc::clone(sink));
-        }
+        let ecos_base = self.ecos_client.as_ref().ok_or_else(unavailable_source)?;
+        let ecos_client = ecos_base.with_api_key(Some(ecos_key));
         let result =
             application::MacroSeries::daily_values(&ecos_client, series, from, through).await;
         self.note_attempt(
@@ -3031,6 +3098,20 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
         }
     }
 
+    fn with_shared_client(client: Option<Arc<sources::SourceHttpClient>>, secrets: Arc<S>) -> Self {
+        Self {
+            client,
+            secrets,
+            corp_map: tokio::sync::RwLock::new(None),
+            switches: None,
+            status: None,
+        }
+    }
+
+    async fn clear_corp_map(&self) {
+        *self.corp_map.write().await = None;
+    }
+
     fn with_endpoint<C: application::Clock + 'static>(
         mut self,
         endpoint: sources::SourceEndpoint,
@@ -3067,14 +3148,14 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
         self
     }
 
-    async fn enabled(&self) -> bool {
+    async fn enabled(&self) -> Result<bool, InformationError> {
         match self.switches.as_ref() {
             Some(lookup) => {
                 lookup
                     .is_enabled(domain::DataSource::DartFundamentals)
                     .await
             }
-            None => true,
+            None => Ok(true),
         }
     }
 
@@ -3115,18 +3196,15 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
     }
 
     async fn dart_client(&self) -> Result<DartReady, InformationError> {
-        if !self.enabled().await {
+        if !self.enabled().await? {
             return Ok(DartReady::NotConfigured);
         }
-        let Some(client) = self.client.as_ref() else {
-            return Ok(DartReady::NotConfigured);
-        };
+        let client = self.client.as_ref().ok_or_else(unavailable_source)?;
         let Some(secret) = self
             .secrets
             .load(application::SecretKey::DartApiKey)
             .await
-            .ok()
-            .flatten()
+            .map_err(|_error| unavailable_source())?
         else {
             return Ok(DartReady::NotConfigured);
         };
@@ -3147,22 +3225,24 @@ fn product_fundamentals(
     secrets: &Arc<ProductSecrets>,
     repositories: &Arc<SqliteRepositories>,
     events: &Arc<application::EventBus>,
-    dart_usage: &Arc<DartUsageMeter>,
+    (dart_usage, shared_http): (&Arc<DartUsageMeter>, Option<Arc<sources::SourceHttpClient>>),
 ) -> ProductFundamentals<ProductSecrets> {
-    let sink: Arc<dyn application::DiagnosticsSink> = Arc::<DartUsageMeter>::clone(dart_usage);
-    ProductFundamentals::new(clock, Arc::clone(secrets))
-        .with_endpoint(
+    let base = if let Some(client) = shared_http {
+        ProductFundamentals::with_shared_client(Some(client), Arc::clone(secrets))
+    } else {
+        let sink: Arc<dyn application::DiagnosticsSink> = Arc::<DartUsageMeter>::clone(dart_usage);
+        ProductFundamentals::new(clock, Arc::clone(secrets)).with_endpoint(
             sources::SourceEndpoint::live(),
             clock,
             Arc::new(sources::TokioSourceWait),
             Some(sink),
         )
-        .with_switches(Arc::clone(repositories))
-        .with_status(
-            Arc::clone(repositories),
-            Arc::clone(clock),
-            Arc::clone(events),
-        )
+    };
+    base.with_switches(Arc::clone(repositories)).with_status(
+        Arc::clone(repositories),
+        Arc::clone(clock),
+        Arc::clone(events),
+    )
 }
 
 impl<S: application::SecretStore + 'static> application::Fundamentals for ProductFundamentals<S> {
@@ -8255,7 +8335,7 @@ mod pr5_live_sources_tests {
     };
     use src_tauri::broker_link::BrokerMarketTools;
     use src_tauri::platform::dart_usage::DartUsageMeter;
-    use src_tauri::remembered_fundamentals::RememberedFundamentals;
+    use src_tauri::remembered_fundamentals::{FundamentalsGate, RememberedFundamentals};
     use std::collections::BTreeMap;
     use std::future::Future;
     use std::pin::Pin;
@@ -8683,8 +8763,13 @@ mod pr5_live_sources_tests {
                 Arc::clone(&clk),
                 Arc::new(EventBus::default()),
             );
+        let gate: Arc<dyn FundamentalsGate> = Arc::new(super::DartFundamentalsGate {
+            switches: Arc::new(super::RepositorySourceSwitches(Arc::clone(&switches))),
+            secrets: Arc::clone(&secrets),
+        });
         DartFixture {
-            remembered: RememberedFundamentals::with_clock(dart, Arc::<AutoClock>::clone(&clk)),
+            remembered: RememberedFundamentals::with_clock(dart, Arc::<AutoClock>::clone(&clk))
+                .with_gate(gate),
             switches,
             statuses,
             meter,
@@ -8736,17 +8821,167 @@ mod pr5_live_sources_tests {
                 DartDailyUsage::new(DartCallCount::new(4_u32), DART_DAILY_CALL_LIMIT)
             );
             assert_healthy(&fx.statuses, DataSource::DartFundamentals).await;
+            let cached = expect_available(
+                fx.remembered
+                    .statements(&symbol, date(2025_i32, 12, 31))
+                    .await
+                    .expect("cached hit"),
+            );
+            assert_ne!(cached.len(), 0);
             fx.switches.disable(DataSource::DartFundamentals);
-            let other = Symbol::try_new("000660").expect("other");
             assert_eq!(
                 fx.remembered
-                    .statements(&other, date(2025_i32, 12, 31))
+                    .statements(&symbol, date(2025_i32, 12, 31))
                     .await
-                    .expect("disabled"),
+                    .expect("cached symbol disabled"),
+                DataAvailability::NotConfigured
+            );
+            assert_eq!(
+                fx.remembered
+                    .share_count(&symbol, date(2025_i32, 12, 31))
+                    .await
+                    .expect("cached shares disabled"),
                 DataAvailability::NotConfigured
             );
         });
         assert_eq!(server.finish().expect("finish").len(), 4);
+    }
+
+    fn ecos_row_json(val: &str) -> Vec<u8> {
+        let body = format!(
+            r#"{{"StatisticSearch":{{"list_total_count":1,"row":[{{"TIME":"20261204","DATA_VALUE":"{val}"}}]}}}}"#
+        );
+        ok_body("application/json", body.as_bytes())
+    }
+
+    struct FailingNewsRepo;
+
+    impl NewsDataSettingsRepository for FailingNewsRepo {
+        fn load(
+            &self,
+        ) -> impl Future<Output = Result<Option<NewsDataSettings>, SystemPortError>> + Send
+        {
+            std::future::ready(Err(super::storage_failure()))
+        }
+
+        fn store(
+            &self,
+            _settings: &NewsDataSettings,
+        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+            std::future::ready(Err(super::storage_failure()))
+        }
+    }
+
+    struct FailingSecrets;
+
+    impl SecretStore for FailingSecrets {
+        fn load(
+            &self,
+            _key: SecretKey,
+        ) -> impl Future<Output = Result<Option<SecretValue>, SystemPortError>> + Send {
+            std::future::ready(Err(super::storage_failure()))
+        }
+
+        fn store(
+            &self,
+            _key: SecretKey,
+            _value: SecretValue,
+        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+            std::future::ready(Err(super::storage_failure()))
+        }
+
+        fn remove(
+            &self,
+            _key: SecretKey,
+        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+            std::future::ready(Err(super::storage_failure()))
+        }
+    }
+
+    impl OptionalSecretStore for FailingSecrets {
+        fn load_optional(
+            &self,
+            _key: OptionalMacroSecret,
+        ) -> impl Future<Output = Result<Option<SecretValue>, SystemPortError>> + Send {
+            std::future::ready(Err(super::storage_failure()))
+        }
+
+        fn store_optional(
+            &self,
+            _key: OptionalMacroSecret,
+            _value: SecretValue,
+        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+            std::future::ready(Err(super::storage_failure()))
+        }
+
+        fn remove_optional(
+            &self,
+            _key: OptionalMacroSecret,
+        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+            std::future::ready(Err(super::storage_failure()))
+        }
+    }
+
+    #[test]
+    fn settings_and_keychain_errors_fail_closed_and_propagate() {
+        let clk = Arc::new(AutoClock::new(now()));
+        let secrets = Arc::new(MemorySecrets::default());
+        secrets.put(SecretKey::FredApiKey, "KEY");
+        secrets.put_ecos("KEY");
+        let db_broken = super::ProductMacroSeries::new(&clk, Arc::clone(&secrets))
+            .with_ecos_secrets(Arc::clone(&secrets))
+            .with_switches(Arc::new(FailingNewsRepo));
+        let key_broken = super::ProductMacroSeries::new(&clk, Arc::new(FailingSecrets))
+            .with_ecos_secrets(Arc::new(FailingSecrets))
+            .with_switches(Arc::new(MemoryNewsRepo::default()));
+        let dart_db_broken = super::ProductFundamentals::new(&clk, Arc::clone(&secrets))
+            .with_switches(Arc::new(FailingNewsRepo));
+        let dart_key_broken = super::ProductFundamentals::new(&clk, Arc::new(FailingSecrets))
+            .with_switches(Arc::new(MemoryNewsRepo::default()));
+        let (from, through) = (date(2026_i32, 12, 1), date(2026_i32, 12, 6));
+        let expected_err =
+            application::InformationError::Unavailable(application::ResetTime::NotProvided);
+        tauri::async_runtime::block_on(async {
+            for code in ["UST_10Y", "DCOILWTICO", "ECOS_722Y001_0101000"] {
+                let id = MacroSeriesId::try_new(code).expect("id");
+                assert_eq!(
+                    db_broken.daily_values(&id, from, through).await,
+                    Err(expected_err)
+                );
+            }
+            for code in ["DCOILWTICO", "ECOS_722Y001_0101000"] {
+                let id = MacroSeriesId::try_new(code).expect("id");
+                assert_eq!(
+                    key_broken.daily_values(&id, from, through).await,
+                    Err(expected_err)
+                );
+            }
+            let sym = Symbol::try_new("005930").expect("sym");
+            assert_eq!(
+                dart_db_broken.statements(&sym, through).await,
+                Err(expected_err)
+            );
+            assert_eq!(
+                dart_key_broken.statements(&sym, through).await,
+                Err(expected_err)
+            );
+        });
+    }
+
+    #[test]
+    fn prepare_collector_shares_single_source_http_client_with_product_toss() {
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("clock"));
+        let repos = Arc::new(store_sqlite::SqliteRepositories::new(
+            store_sqlite::SharedDatabase::new(),
+        ));
+        let events = Arc::new(EventBus::default());
+        let mut toss = super::product_toss(&clock, &events, &repos).expect("toss");
+        assert!(toss.dart_http.is_none());
+        let (_feeds, http, _tracking, _hints) = super::prepare_collector(&clock, &mut toss);
+        let shared = toss.dart_http.as_ref().expect("shared dart http");
+        let collector_client = http.client.as_ref().expect("collector http");
+        assert!(Arc::ptr_eq(shared, collector_client));
+        assert!(Arc::ptr_eq(&toss.dart_usage, &http.dart_usage));
     }
 
     fn overview_treasury_xml() -> Vec<u8> {
@@ -8788,8 +9023,14 @@ mod pr5_live_sources_tests {
 
     #[test]
     fn market_overview_reads_live_us_treasury_2y_and_10y_over_product_macro_series() {
-        let server =
-            serve_sequence(vec![overview_treasury_xml(), overview_treasury_xml()]).expect("server");
+        let server = serve_sequence(vec![
+            overview_treasury_xml(),
+            overview_treasury_xml(),
+            ecos_row_json("2.94"),
+            ecos_row_json("3.15"),
+            ecos_row_json("1395.5"),
+        ])
+        .expect("server");
         let fx = build_macro_fixture(server.port());
         let broker = Arc::new(ScriptedBrokerRead::default());
         let market = Arc::new(ScriptedMarketInfo::default());
@@ -8801,26 +9042,32 @@ mod pr5_live_sources_tests {
         let view = tauri::async_runtime::block_on(tools.market_overview())
             .expect("overview")
             .expect("view");
-        let ust_2y = view
-            .lines
-            .iter()
-            .find(|line| line.item == OverviewItem::UsTreasury2Y)
-            .expect("2y");
-        let ust_10y = view
-            .lines
-            .iter()
-            .find(|line| line.item == OverviewItem::UsTreasury10Y)
-            .expect("10y");
-        assert_eq!(ust_2y.unit, OverviewUnit::YieldPercent);
-        assert_eq!(ust_2y.provenance, ValueProvenance::Official);
-        assert_eq!(
-            ust_2y.value,
-            Ratio::parse(&NumericInput::try_new("4.20").expect("r")).expect("r")
+        let expect_val = |item: OverviewItem, unit: OverviewUnit, raw: &str| {
+            let line = view
+                .lines
+                .iter()
+                .find(|entry| entry.item == item)
+                .expect("item");
+            assert_eq!(line.unit, unit);
+            assert_eq!(line.provenance, ValueProvenance::Official);
+            assert_eq!(
+                line.value,
+                Ratio::parse(&NumericInput::try_new(raw).expect("r")).expect("r")
+            );
+        };
+        expect_val(
+            OverviewItem::UsTreasury2Y,
+            OverviewUnit::YieldPercent,
+            "4.20",
         );
-        assert_eq!(
-            ust_10y.value,
-            Ratio::parse(&NumericInput::try_new("4.41").expect("r")).expect("r")
+        expect_val(
+            OverviewItem::UsTreasury10Y,
+            OverviewUnit::YieldPercent,
+            "4.41",
         );
-        assert_eq!(server.finish().expect("finish").len(), 2);
+        expect_val(OverviewItem::KrBond3Y, OverviewUnit::YieldPercent, "2.94");
+        expect_val(OverviewItem::KrBond10Y, OverviewUnit::YieldPercent, "3.15");
+        expect_val(OverviewItem::UsdKrw, OverviewUnit::KrwPerUsd, "1395.5");
+        assert_eq!(server.finish().expect("finish").len(), 5);
     }
 }
