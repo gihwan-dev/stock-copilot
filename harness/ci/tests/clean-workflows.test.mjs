@@ -52,7 +52,7 @@ const workflows = [
     ".github/workflows/ci.yml",
     name,
     "ubuntu-24.04-arm",
-    `node harness/ci/linux/offline.mjs just linux-test-part ${index + 1}/${LINUX_TEST_JOBS.length}`,
+    `node harness/ci/linux/offline.mjs just base="$BASE" linux-test-part ${index + 1}/${LINUX_TEST_JOBS.length}`,
   ]),
   ...LINUX_XTASK_JOBS.map((name, index) => [
     ".github/workflows/ci.yml",

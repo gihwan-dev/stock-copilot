@@ -18,6 +18,7 @@ mod process_cleanup;
 mod residency;
 mod responsiveness;
 mod restart;
+mod scheduled_research_wiring;
 mod scheduling;
 mod startup;
 mod valuation_backfill;
