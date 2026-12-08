@@ -1774,10 +1774,12 @@ fn product_builder(
         .manage(public_ip_runtime(clock));
     let tracking = src_tauri::news_tracking::NewsTracking::default();
     let hints = sources::NewsLinkHints::default();
-    let dart_corp_map: Arc<dyn sources::DartCorpMapSource> =
-        Arc::new(SharedDartCorpMapSource(Arc::clone(fundamentals)));
-    let (feeds, http) =
-        collector_sources_with_dart_map(clock, &tracking, &hints, Some(dart_corp_map));
+    let (mut feeds, http) = collector_sources(clock, &tracking, &hints);
+    if let Some(client) = &http.client {
+        let dart_corp_map: Arc<dyn sources::DartCorpMapSource> =
+            Arc::new(SharedDartCorpMapSource(Arc::clone(fundamentals)));
+        attach_dart_corp_map(&mut feeds, client, &tracking, &hints, dart_corp_map);
+    }
     let sources_builder = match http.client {
         Some(client) => builder.manage(client),
         None => builder,
@@ -1818,22 +1820,16 @@ fn disclosure_feeds(
     clock: &Arc<platform_macos::SystemClock>,
     tracking: &src_tauri::news_tracking::NewsTracking,
     hints: &sources::NewsLinkHints,
-    dart_corp_map: Option<Arc<dyn sources::DartCorpMapSource>>,
 ) -> [CollectorFeed; 2] {
-    let base_dart = sources::DartLatestFeed::new(
-        Arc::clone(client),
-        Arc::new(tracking.clone()),
-        hints.clone(),
-    );
-    let dart_feed = match dart_corp_map {
-        Some(source) => base_dart.with_corp_map_source(source),
-        None => base_dart,
-    };
     [
         CollectorFeed {
             target: application::CollectionTarget::DartList,
             startup: None,
-            regular: SharedFeed::new(dart_feed),
+            regular: SharedFeed::new(sources::DartLatestFeed::new(
+                Arc::clone(client),
+                Arc::new(tracking.clone()),
+                hints.clone(),
+            )),
         },
         CollectorFeed {
             target: application::CollectionTarget::SecEdgar,
@@ -1858,25 +1854,37 @@ struct CollectorHttp {
     dart_usage: Arc<DartUsageMeter>,
 }
 
-#[cfg(test)]
+fn attach_dart_corp_map(
+    feeds: &mut CollectorFeeds,
+    client: &Arc<sources::SourceHttpClient>,
+    tracking: &src_tauri::news_tracking::NewsTracking,
+    hints: &sources::NewsLinkHints,
+    dart_corp_map: Arc<dyn sources::DartCorpMapSource>,
+) {
+    if let Some(feed) = feeds
+        .0
+        .iter_mut()
+        .find(|feed| feed.target == application::CollectionTarget::DartList)
+    {
+        feed.regular = SharedFeed::new(
+            sources::DartLatestFeed::new(
+                Arc::clone(client),
+                Arc::new(tracking.clone()),
+                hints.clone(),
+            )
+            .with_corp_map_source(dart_corp_map),
+        );
+    }
+}
+
 fn collector_sources(
     clock: &Arc<platform_macos::SystemClock>,
     tracking: &src_tauri::news_tracking::NewsTracking,
     hints: &sources::NewsLinkHints,
 ) -> (CollectorFeeds, CollectorHttp) {
-    collector_sources_with_dart_map(clock, tracking, hints, None)
-}
-
-fn collector_sources_with_dart_map(
-    clock: &Arc<platform_macos::SystemClock>,
-    tracking: &src_tauri::news_tracking::NewsTracking,
-    hints: &sources::NewsLinkHints,
-    dart_corp_map: Option<Arc<dyn sources::DartCorpMapSource>>,
-) -> (CollectorFeeds, CollectorHttp) {
     let shared: Arc<dyn application::Clock> = Arc::<platform_macos::SystemClock>::clone(clock);
     let dart_usage = Arc::new(DartUsageMeter::new(shared, Arc::new(LoggedSourceCalls)));
-    let (feeds, client) =
-        metered_collector_sources(clock, tracking, hints, &dart_usage, dart_corp_map);
+    let (feeds, client) = metered_collector_sources(clock, tracking, hints, &dart_usage);
     (feeds, CollectorHttp { client, dart_usage })
 }
 
@@ -1885,7 +1893,6 @@ fn metered_collector_sources(
     tracking: &src_tauri::news_tracking::NewsTracking,
     hints: &sources::NewsLinkHints,
     dart_usage: &Arc<DartUsageMeter>,
-    dart_corp_map: Option<Arc<dyn sources::DartCorpMapSource>>,
 ) -> (CollectorFeeds, Option<Arc<sources::SourceHttpClient>>) {
     let shared: Arc<dyn application::Clock> = Arc::<platform_macos::SystemClock>::clone(clock);
     let Ok(http) = sources::SourceHttpClient::new(
@@ -1898,7 +1905,7 @@ fn metered_collector_sources(
     };
     let sink: Arc<dyn application::DiagnosticsSink> = Arc::<DartUsageMeter>::clone(dart_usage);
     let client = Arc::new(http.with_diagnostics(sink));
-    let disclosure_feeds = disclosure_feeds(&client, clock, tracking, hints, dart_corp_map);
+    let disclosure_feeds = disclosure_feeds(&client, clock, tracking, hints);
     let mut feeds: Vec<CollectorFeed> = sources::PressMacroSource::ALL
         .into_iter()
         .filter(|source| !matches_unreachable_press(*source))

@@ -195,10 +195,15 @@ pub fn linked_instrument_ids(
         if let Ok(own_id) = InstrumentId::try_new(symbol.as_str()) {
             let _inserted_own = ids.insert(own_id);
         }
-        if let Some(parent) = directory.parent_common_symbol(&symbol)
-            && let Ok(parent_id) = InstrumentId::try_new(parent.as_str())
-        {
-            let _inserted_parent = ids.insert(parent_id);
+        if let Some(parent) = directory.parent_common_symbol(&symbol) {
+            if let Ok(parent_id) = InstrumentId::try_new(parent.as_str()) {
+                let _inserted_parent = ids.insert(parent_id);
+            }
+            if let Some(parent_instrument) =
+                directory.instrument_of(domain::KnownMarket::Kr, &parent)
+            {
+                let _inserted_parent_opaque = ids.insert(parent_instrument);
+            }
         }
     }
     ids

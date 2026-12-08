@@ -148,3 +148,63 @@ fn nothing_is_linked_before_alias_settings_exist() {
     record(&store, Some(&ContainsAlias), "삼성전자 반도체");
     assert_eq!(store.links.read().expect("연결").len(), 0_usize);
 }
+
+#[test]
+fn linked_instrument_ids_includes_parent_common_opaque_instrument_id() {
+    use crate::holdings_link::InstrumentDirectory;
+    use domain::{
+        CommonShare, Currency, DisplayInstrumentName, KoreanMasterDetail, LiquidationTrading,
+        ListingStatus, MasterCode, MasterInstrument, MasterInstrumentRow, MasterSecurityType,
+        NxtTrading, Symbol, TradingSuspension,
+    };
+    use std::collections::BTreeSet;
+
+    let make_master = |instrument_id: &str, symbol: &str, name: &str, common_share: CommonShare| {
+        MasterInstrument::try_new(MasterInstrumentRow {
+            listing_market: MasterCode::try_new("KOSPI").expect("시장"),
+            symbol: Symbol::try_new(symbol).expect("종목코드"),
+            instrument_id: InstrumentId::try_new(instrument_id).expect("종목식별자"),
+            name: DisplayInstrumentName::try_new(name).expect("이름"),
+            security_type: MasterSecurityType::from_code(
+                MasterCode::try_new("STOCK").expect("유형"),
+            ),
+            currency: Currency::Krw,
+            listing_status: ListingStatus::Active,
+            common_share,
+            korean_detail: Some(KoreanMasterDetail {
+                liquidation: LiquidationTrading::Regular,
+                krx: TradingSuspension::Clear,
+                nxt: NxtTrading::Unsupported,
+            }),
+            observed_at: at(),
+        })
+        .expect("마스터")
+    };
+
+    let directory = InstrumentDirectory::default();
+    directory.replace(&[
+        make_master("KR7005380001", "005380", "현대차", CommonShare::Common),
+        make_master("KR7005382007", "005387", "현대차2우B", CommonShare::Other),
+    ]);
+
+    let preferred_opaque = InstrumentId::try_new("KR7005382007").expect("우선주");
+    let preferred_symbol = InstrumentId::try_new("005387").expect("우선주 코드");
+    let common_symbol = InstrumentId::try_new("005380").expect("본주 코드");
+    let common_opaque = InstrumentId::try_new("KR7005380001").expect("본주");
+
+    assert_eq!(
+        super::linked_instrument_ids(&directory, &preferred_opaque),
+        BTreeSet::from([
+            preferred_opaque,
+            preferred_symbol.clone(),
+            common_symbol.clone(),
+            common_opaque.clone(),
+        ]),
+        "우선주 불투명 식별자 조회 시 자기 코드와 본주 코드·본주 불투명 식별자를 모두 포함해야 한다",
+    );
+    assert_eq!(
+        super::linked_instrument_ids(&directory, &preferred_symbol),
+        BTreeSet::from([preferred_symbol, common_symbol, common_opaque]),
+        "우선주 6자리 코드 조회 시에도 본주 코드와 본주 불투명 식별자를 함께 포함해야 한다",
+    );
+}
