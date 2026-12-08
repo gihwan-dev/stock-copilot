@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { Card, Inline, Stack, Text } from "../../../shared/ds";
+import { Badge, Card, Inline, Stack, Text } from "../../../shared/ds";
 import type { BriefingKind, BriefingSummary } from "../../../shared/ipc";
 import type { ExternalUrl } from "../../../shared/lib";
 import { briefingText } from "../messages";
@@ -70,8 +70,35 @@ export const Empty = (props: {
   );
 };
 
+const failedUpdateNotice = (
+  failedUpdate: BriefingSummary,
+  run: BriefingRun | undefined,
+): ReactElement => {
+  const reason =
+    failedUpdate.outcome.kind === "failed"
+      ? briefingText(failedUpdate.outcome.reason, "ko")
+      : briefingText("failedTitle", "ko");
+  return (
+    <Inline gap="space-2" justify="between" align="center" wrap="wrap">
+      <Stack gap="space-1">
+        <Inline gap="space-2" align="center" wrap="wrap">
+          <Badge tone="alert">{briefingText("updateFailed", "ko")}</Badge>
+          <Text variant="caption" tone="ink-muted">
+            {briefingText(failedUpdate.kind, "ko")}
+          </Text>
+        </Inline>
+        <Text variant="caption" tone="ink-muted">
+          {reason}
+        </Text>
+      </Stack>
+      <RunControl run={run} />
+    </Inline>
+  );
+};
+
 export const Summary = (props: {
   readonly latest: BriefingSummary;
+  readonly failedUpdate?: BriefingSummary | undefined;
   readonly activity: BriefingActivity;
   readonly layout: BriefingLayout;
   readonly openSource: (url: ExternalUrl) => void;
@@ -87,16 +114,27 @@ export const Summary = (props: {
       onPress: props.open,
     }}
   >
-    <WithRun run={props.run}>
-      {props.latest.outcome.kind === "failed" ? (
-        <Text>{briefingText(props.latest.outcome.reason, "ko")}</Text>
-      ) : (
+    {props.failedUpdate === undefined ? (
+      <WithRun run={props.run}>
+        {props.latest.outcome.kind === "failed" ? (
+          <Text>{briefingText(props.latest.outcome.reason, "ko")}</Text>
+        ) : (
+          <Body
+            briefing={props.latest}
+            onOpenSource={props.openSource}
+            presentation="dashboard"
+          />
+        )}
+      </WithRun>
+    ) : (
+      <Stack gap="space-3">
+        {failedUpdateNotice(props.failedUpdate, props.run)}
         <Body
           briefing={props.latest}
           onOpenSource={props.openSource}
           presentation="dashboard"
         />
-      )}
-    </WithRun>
+      </Stack>
+    )}
   </Card>
 );

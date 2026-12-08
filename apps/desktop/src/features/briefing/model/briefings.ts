@@ -2,11 +2,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   activityRefreshMs,
   openExternal,
+  retryableRefetchMs,
   toScreenState,
   type ActivityRefreshMs,
   type BriefingSummary,
   type BriefingsView,
   type JobRunClient,
+  type RetryableRefetchMs,
   type ScreenSources,
   type ScreenState,
 } from "../../../shared/ipc";
@@ -30,6 +32,25 @@ export const linkVerdict = (
     : "deny";
 };
 
+export type SummaryBriefingSelection = {
+  readonly display: BriefingSummary;
+  readonly failedUpdate: BriefingSummary | undefined;
+};
+
+export const selectSummaryBriefing = (
+  latest: BriefingSummary,
+  past: readonly BriefingSummary[],
+): SummaryBriefingSelection => {
+  if (latest.outcome.kind !== "failed") {
+    return { display: latest, failedUpdate: undefined };
+  }
+  const previous = past.find((briefing) => briefing.outcome.kind !== "failed");
+  if (previous === undefined) {
+    return { display: latest, failedUpdate: undefined };
+  }
+  return { display: previous, failedUpdate: latest };
+};
+
 type BriefingScope = "latest" | "past";
 
 const fill = (
@@ -48,7 +69,12 @@ export const useBriefings = (
   readonly retry: () => void;
 } => {
   const client = useQueryClient();
-  const query = useQuery({ queryKey: screenKeys.briefings, queryFn: load });
+  const query = useQuery({
+    queryKey: screenKeys.briefings,
+    queryFn: load,
+    refetchInterval: (current): RetryableRefetchMs =>
+      retryableRefetchMs(current.state.data),
+  });
   return {
     view: toScreenState(query.data, (data) => fill(data, scope)),
     retry: (): void => {

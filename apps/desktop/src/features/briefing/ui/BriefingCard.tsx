@@ -10,6 +10,7 @@ import type { EntityId } from "../../../shared/lib";
 import { briefingText } from "../messages";
 import type { ActivityScope, BriefingActivity } from "../model/activity";
 import {
+  selectSummaryBriefing,
   useBriefingActivity,
   useBriefings,
   useOpenSource,
@@ -99,6 +100,30 @@ const SessionCards = ({
   );
 };
 
+const SummaryCard = (props: {
+  readonly latest: BriefingSummary;
+  readonly past: readonly BriefingSummary[];
+  readonly activity: (scope: ActivityScope) => BriefingActivity;
+  readonly runOf: (kind: BriefingKind) => BriefingRun;
+  readonly layout: BriefingLayout;
+  readonly openSource: ReturnType<typeof useOpenSource>;
+  readonly open: () => void;
+}): ReactElement => {
+  const selected = selectSummaryBriefing(props.latest, props.past);
+  const activeKind = (selected.failedUpdate ?? selected.display).kind;
+  return (
+    <Summary
+      latest={selected.display}
+      failedUpdate={selected.failedUpdate}
+      activity={props.activity(activeKind)}
+      run={props.runOf(activeKind)}
+      layout={props.layout}
+      openSource={props.openSource}
+      open={props.open}
+    />
+  );
+};
+
 export const BriefingCard = (props: {
   readonly load: Load;
   readonly jobs: JobRunClient;
@@ -133,10 +158,11 @@ export const BriefingCard = (props: {
         );
       if (props.presentation === "summary")
         return (
-          <Summary
+          <SummaryCard
             latest={latest}
-            activity={activity(latest.kind)}
-            run={runOf(latest.kind)}
+            past={briefings.view.data.past}
+            activity={activity}
+            runOf={runOf}
             layout={layout}
             openSource={openSource}
             open={props.onOpenHistory}

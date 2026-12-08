@@ -549,6 +549,7 @@ fn same_kst_day(stored_unix: i64, now: domain::Timestamp) -> bool {
 }
 
 const READY_TTL_SECONDS: i64 = 21_600;
+const STALE_READY_TTL_SECONDS: i64 = 604_800;
 const RETRY_TTL_SECONDS: i64 = 300;
 const DEFERRED_BACKFILL_INTERVAL_SECONDS: i64 = 60;
 const MAX_DEFERRED_BACKFILL_ATTEMPTS: u8 = 3;
@@ -1047,7 +1048,49 @@ fn recent_ready_section(
         return None;
     }
     let age = now.utc_seconds().as_i64().checked_sub(cached.at)?;
-    (0..21_600).contains(&age).then_some(cached.section)
+    (0..STALE_READY_TTL_SECONDS)
+        .contains(&age)
+        .then_some(cached.section)
+}
+
+fn stale_ready_section(
+    payload: Option<&str>,
+    key: DashboardCacheKey,
+    book: Option<&inputs::Book>,
+    now: domain::Timestamp,
+) -> Option<ResearchSection> {
+    let cached: Cached = serde_json::from_str(payload?).ok()?;
+    match cached.section.status {
+        ResearchStatus::Ready => {}
+        ResearchStatus::Empty | ResearchStatus::Failed | ResearchStatus::Refreshing => return None,
+    }
+    let scope_matches = match key {
+        DashboardCacheKey::Economy => cached.scope == "market",
+        DashboardCacheKey::Holdings | DashboardCacheKey::Candidates => {
+            let accounts = book.map_or(&[][..], inputs::Book::account_ids);
+            !accounts.is_empty()
+                && inputs::scope_accounts(key, &cached.scope)
+                    .is_some_and(|cached_accounts| cached_accounts.as_slice() == accounts)
+        }
+    };
+    if !scope_matches {
+        return None;
+    }
+    let age = now.utc_seconds().as_i64().checked_sub(cached.at)?;
+    (0..STALE_READY_TTL_SECONDS)
+        .contains(&age)
+        .then_some(cached.section)
+}
+
+fn refreshing_with_stale(stale: Option<ResearchSection>) -> ResearchSection {
+    match stale {
+        Some(previous) => ResearchSection {
+            status: ResearchStatus::Refreshing,
+            reason: None,
+            ..previous
+        },
+        None => ResearchSection::status(ResearchStatus::Refreshing),
+    }
 }
 
 async fn fallback_with_cache<Rows: DashboardCache>(
@@ -1222,7 +1265,34 @@ enum SectionResolution {
     NeedsRefresh {
         scope: String,
         guard: tokio::sync::OwnedMutexGuard<Option<Cached>>,
+        stale: Option<ResearchSection>,
     },
+}
+
+async fn resolve_while_refreshing<R: Runtime, P: PortTypes, Rows: DashboardCache>(
+    app: &AppHandle<R>,
+    rows: Option<&Rows>,
+    key: DashboardCacheKey,
+    book: Option<&inputs::Book>,
+) -> ResearchSection {
+    let Some(store) = rows else {
+        return ResearchSection::status(ResearchStatus::Refreshing);
+    };
+    let Ok(payload) = store.dashboard_section(key).await else {
+        return ResearchSection::with_reason(
+            ResearchStatus::Failed,
+            ResearchReason::StorageUnavailable,
+        );
+    };
+    let stale = app.try_state::<Ports<P>>().and_then(|ports| {
+        stale_ready_section(
+            payload.as_ref().map(DashboardCacheDocument::as_str),
+            key,
+            book,
+            ports.clock.now(),
+        )
+    });
+    refreshing_with_stale(stale)
 }
 
 async fn resolve_section_with_store<R: Runtime, P: PortTypes, Rows: DashboardCache>(
@@ -1248,7 +1318,9 @@ async fn resolve_section_with_store<R: Runtime, P: PortTypes, Rows: DashboardCac
         }
     };
     let Ok(guard) = lock.try_lock_owned() else {
-        return SectionResolution::Done(ResearchSection::status(ResearchStatus::Refreshing));
+        return SectionResolution::Done(
+            resolve_while_refreshing::<R, P, Rows>(app, rows, key, book).await,
+        );
     };
     let Some(store) = rows else {
         return SectionResolution::Done(ResearchSection::with_reason(
@@ -1278,7 +1350,12 @@ async fn resolve_section_with_store<R: Runtime, P: PortTypes, Rows: DashboardCac
     {
         return SectionResolution::Done(found);
     }
-    SectionResolution::NeedsRefresh { scope, guard }
+    let stale = stale_ready_section(document, key, book, now);
+    SectionResolution::NeedsRefresh {
+        scope,
+        guard,
+        stale,
+    }
 }
 
 async fn section<R: Runtime, P: PortTypes>(
@@ -1298,13 +1375,17 @@ async fn section<R: Runtime, P: PortTypes>(
     .await
     {
         SectionResolution::Done(resolved) => resolved,
-        SectionResolution::NeedsRefresh { scope, guard } => {
+        SectionResolution::NeedsRefresh {
+            scope,
+            guard,
+            stale,
+        } => {
             let handle = app.clone();
             let _task = tauri::async_runtime::spawn(async move {
                 let mut slot = guard;
                 refresh::<R, P>(handle, key, book, scope, &mut slot).await;
             });
-            ResearchSection::status(ResearchStatus::Refreshing)
+            refreshing_with_stale(stale)
         }
     }
 }
@@ -1423,3 +1504,6 @@ mod throughput_tests;
 
 #[cfg(test)]
 mod multi_market_tests;
+
+#[cfg(test)]
+mod swr_tests;

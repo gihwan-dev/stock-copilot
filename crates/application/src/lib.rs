@@ -340,8 +340,8 @@ pub use news_source::{
 
 mod fundamentals;
 pub use fundamentals::{
-    FinancialFact, FinancialLine, FinancialSource, FinancialStatement, FinancialUnit, Fundamentals,
-    MetricValue,
+    CachedFundamentals, FinancialFact, FinancialLine, FinancialSource, FinancialStatement,
+    FinancialUnit, Fundamentals, FundamentalsCacheRepository, MetricValue,
 };
 
 mod macro_series;

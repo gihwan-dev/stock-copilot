@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { Text } from "../../../shared/ds";
+import { Badge, Text } from "../../../shared/ds";
 import type {
   ResearchNoticeView,
   ResearchReasonView,
@@ -53,9 +53,22 @@ const statusMessage = (report: ResearchSection): UiText | undefined => {
   return researchText[report.status];
 };
 
+const hasPreservedContent = (report: ResearchSection): "yes" | "no" =>
+  report.entries.length > 0 ||
+  (report.comparisonRows?.length ?? 0) > 0 ||
+  (report.layerCards?.length ?? 0) > 0
+    ? "yes"
+    : "no";
+
 export const ResearchStatusLine = (props: {
   readonly report: ResearchSection;
 }): ReactElement | null => {
+  if (
+    props.report.status === "refreshing" &&
+    hasPreservedContent(props.report) === "yes"
+  ) {
+    return <Badge tone="neutral">{researchText.refreshingBadge}</Badge>;
+  }
   const copy = statusMessage(props.report);
   if (copy === undefined) return null;
   return (

@@ -1,5 +1,5 @@
-use crate::{DataAvailability, InformationError};
-use domain::{Amount, CalendarDate, Currency, Symbol};
+use crate::{DataAvailability, InformationError, SystemPortError, WriteCompleted};
+use domain::{Amount, CalendarDate, Currency, KnownMarket, Symbol, Timestamp};
 use std::future::Future;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FinancialUnit {
@@ -127,4 +127,59 @@ pub trait Fundamentals: Send + Sync {
     {
         std::future::ready(Ok(DataAvailability::NoData))
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CachedFundamentals<T> {
+    Available(T),
+    NoData { recorded_at: Option<Timestamp> },
+}
+
+pub trait FundamentalsCacheRepository: Send + Sync {
+    fn load_statements(
+        &self,
+        symbol: &Symbol,
+        period_end: CalendarDate,
+    ) -> impl Future<
+        Output = Result<Option<CachedFundamentals<Vec<FinancialStatement>>>, SystemPortError>,
+    > + Send;
+
+    fn save_statements(
+        &self,
+        symbol: &Symbol,
+        period_end: CalendarDate,
+        entry: &CachedFundamentals<Vec<FinancialStatement>>,
+    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send;
+
+    fn delete_statements(
+        &self,
+        symbol: &Symbol,
+        period_end: CalendarDate,
+    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send;
+
+    fn load_share_count(
+        &self,
+        symbol: &Symbol,
+        period_end: CalendarDate,
+    ) -> impl Future<Output = Result<Option<CachedFundamentals<FinancialFact>>, SystemPortError>> + Send;
+
+    fn save_share_count(
+        &self,
+        symbol: &Symbol,
+        period_end: CalendarDate,
+        entry: &CachedFundamentals<FinancialFact>,
+    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send;
+
+    fn delete_share_count(
+        &self,
+        symbol: &Symbol,
+        period_end: CalendarDate,
+    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send;
+
+    fn clear_all(&self) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send;
+
+    fn clear_market(
+        &self,
+        market: KnownMarket,
+    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send;
 }

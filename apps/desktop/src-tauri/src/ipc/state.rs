@@ -174,6 +174,7 @@ impl<P: PortTypes> ScreenBackend for PortsBackend<P> {
                 return Ok(application::StoredView::Missing);
             };
             application::GetPortfolioView::new(self.portfolios.as_ref(), self.market_data.as_ref())
+                .allowing_last_known_fx()
                 .execute(account)
                 .await
         })
@@ -188,6 +189,7 @@ impl<P: PortTypes> ScreenBackend for PortsBackend<P> {
                 return Ok(application::StoredView::Missing);
             };
             application::GetAllocationView::new(self.portfolios.as_ref(), self.market_data.as_ref())
+                .allowing_last_known_fx()
                 .execute(account)
                 .await
         })

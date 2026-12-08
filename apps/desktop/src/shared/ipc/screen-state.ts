@@ -9,6 +9,26 @@ export type ScreenState<T> =
 
 export type Fill = "empty" | "filled";
 
+const retryRefreshMs = 2000;
+const stoppedRefreshMs = 0;
+
+export type RetryableRefetchMs =
+  typeof retryRefreshMs | typeof stoppedRefreshMs;
+
+export const retryableRefetchMs = <T>(
+  result: Result<T, IpcFailure> | undefined,
+): RetryableRefetchMs => {
+  if (result?.kind !== "err") return stoppedRefreshMs;
+  const failure = result.error;
+  if (failure.kind === "timeout" || failure.kind === "framework") {
+    return retryRefreshMs;
+  }
+  if (failure.kind === "command" && failure.error.kind === "retryable") {
+    return retryRefreshMs;
+  }
+  return stoppedRefreshMs;
+};
+
 export const toScreenState = <T>(
   result: Result<T, IpcFailure> | undefined,
   fill: (data: T) => Fill,

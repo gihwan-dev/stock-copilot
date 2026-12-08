@@ -11,7 +11,10 @@ use domain::{
     DisplayPrecision, InformationSource, KnownMarket, Symbol, SyncOutcome, Timestamp,
     UntrustedText, display_percent,
 };
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 use tauri::{AppHandle, Manager, Runtime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +40,7 @@ pub(super) struct Book {
     pub(super) holdings_scope: String,
     pub(super) candidates_scope: String,
     pub(super) coverage: AccountSyncCoverage,
+    selected_accounts: Vec<i64>,
     held: BTreeSet<Symbol>,
     evidence: Vec<BriefingSource>,
 }
@@ -48,6 +52,10 @@ impl Book {
 
     pub(super) fn has_holdings(&self) -> bool {
         !self.held.is_empty()
+    }
+
+    pub(super) fn account_ids(&self) -> &[i64] {
+        &self.selected_accounts
     }
 }
 
@@ -63,6 +71,7 @@ fn fact(title: impl AsRef<str>, observed_at: Timestamp) -> Option<BriefingSource
 struct AccountScan {
     held: BTreeSet<Symbol>,
     evidence: Vec<BriefingSource>,
+    stable_items: Vec<(String, String, Option<u32>)>,
     selected_accounts: Vec<i64>,
     readable_accounts: Vec<i64>,
     incomplete_accounts: usize,
@@ -74,6 +83,7 @@ impl AccountScan {
         Self {
             held: BTreeSet::new(),
             evidence: Vec::new(),
+            stable_items: Vec::new(),
             selected_accounts: account_ids(accounts),
             readable_accounts: Vec::new(),
             incomplete_accounts: 0,
@@ -98,6 +108,7 @@ impl AccountScan {
                         snapshot.recorded_at(),
                         &mut self.held,
                         &mut self.evidence,
+                        &mut self.stable_items,
                     )
                     .map_err(|()| InventoryFailure::StorageFailed)
                 }
@@ -113,6 +124,7 @@ impl AccountScan {
                             snapshot.recorded_at(),
                             &mut self.held,
                             &mut self.evidence,
+                            &mut self.stable_items,
                         )
                         .map_err(|()| InventoryFailure::StorageFailed)
                     }
@@ -157,12 +169,15 @@ impl AccountScan {
             )),
         }
         .map_err(|_error| InventoryFailure::StorageFailed)?;
-        let holdings_scope = valuation_scope(&candidates_scope, &self.evidence)
+        let mut stable_items = self.stable_items;
+        stable_items.sort();
+        let holdings_scope = stable_holdings_scope(&candidates_scope, &stable_items)
             .map_err(|()| InventoryFailure::StorageFailed)?;
         Ok(Arc::new(Book {
             holdings_scope,
             candidates_scope,
             coverage,
+            selected_accounts: self.selected_accounts,
             held: self.held,
             evidence: self.evidence,
         }))
@@ -215,6 +230,7 @@ pub(super) async fn holdings_for<P: PortTypes>(
             ports.portfolios.as_ref(),
             ports.market_data.as_ref(),
         )
+        .allowing_last_known_fx()
         .execute(account)
         .await;
         scan.record(account, view)?;
@@ -222,6 +238,7 @@ pub(super) async fn holdings_for<P: PortTypes>(
     scan.finish().map(Some)
 }
 
+#[cfg(test)]
 pub(super) fn valuation_scope(inventory: &str, evidence: &[BriefingSource]) -> Result<String, ()> {
     serde_json::to_string(&(
         inventory,
@@ -238,15 +255,32 @@ pub(super) fn valuation_scope(inventory: &str, evidence: &[BriefingSource]) -> R
     .map_err(|_error| ())
 }
 
+pub(super) fn stable_holdings_scope(
+    inventory: &str,
+    items: &[(String, String, Option<u32>)],
+) -> Result<String, ()> {
+    serde_json::to_string(&(inventory, items)).map_err(|_error| ())
+}
+
 fn append_holdings(
     portfolio: &domain::PortfolioValuation,
     recorded_at: Timestamp,
     held: &mut BTreeSet<Symbol>,
     evidence: &mut Vec<BriefingSource>,
+    stable_items: &mut Vec<(String, String, Option<u32>)>,
 ) -> Result<(), ()> {
     let allocation = domain::Allocation::new(portfolio, &domain::SectorAssignments::default());
+    let mut weight_buckets = BTreeMap::<Symbol, u32>::new();
     if let Ok(weights) = allocation.holdings().instruments() {
         for entry in weights.entries() {
+            let symbol = entry.key().symbol();
+            let bucket = entry
+                .display()
+                .units()
+                .as_u32()
+                .saturating_add(250_u32)
+                .div_euclid(500_u32);
+            let _prev = weight_buckets.insert(symbol.clone(), bucket);
             let weight = super::super::portfolio::weight_text(entry.display());
             let qualifier = match entry.display().range() {
                 domain::AllocationDisplayRange::BelowUnit => " 미만",
@@ -256,7 +290,7 @@ fn append_holdings(
             if let Some(source) = fact(
                 format!(
                     "토스증권 계좌 내 보유 평가액 비중 · {} {}%{}",
-                    entry.key().symbol().as_str(),
+                    symbol.as_str(),
                     weight,
                     qualifier
                 ),
@@ -270,6 +304,11 @@ fn append_holdings(
         let holding = valued.holding();
         let symbol = holding.instrument().symbol();
         held.insert(symbol.clone());
+        stable_items.push((
+            symbol.as_str().to_owned(),
+            holding.quantity().as_decimal().normalize().to_string(),
+            weight_buckets.get(symbol).copied(),
+        ));
         let mut title = format!("토스증권 보유 내역 {}", symbol.as_str());
         if let Some(report) = holding.reported() {
             let precision = DisplayPrecision::try_new(2).map_err(|_error| ())?;

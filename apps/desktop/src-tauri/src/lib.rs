@@ -59,38 +59,42 @@ pub fn build_app<R: Runtime, P: PortTypes>(
         .invoke_handler(ipc::registry::specta_builder::<R>().invoke_handler())
         .setup(move |app| {
             ipc::registry::specta_builder::<R>().mount_events(app);
+            let opened = open_product_database(app, &ports);
+            let status = opened.status();
+            let (shared_database, database) = share_database(app, opened);
+            app.manage(ipc::state::ScreenState::from_ports(&ports));
+            let chat_state = ipc::chat_hub::ChatIpcState::from_ports(&ports).with_turns(
+                app.try_state::<ai_runtime::ChatTurnBook>()
+                    .map(|book| book.inner().clone()),
+            );
+            app.manage(chat_state);
+            app.manage(ipc::dashboard_research::DashboardReader::new::<R, P>(
+                app.handle().clone(),
+            ));
+            app.manage(status);
+            ensure_default_runtimes(app);
             security::create_windows(app)?;
             let _policy = platform::residency::apply_residency_policy(
                 app,
                 platform::tray::TrayIconState::Hidden,
             );
             app.manage(platform::residency::ResidencyState::new());
-            let opened = open_product_database(app, &ports);
-            let status = opened.status();
-            let (shared_database, database) = share_database(app, opened);
             let refresh = tauri::async_runtime::block_on(startup::start(&ports, |data| {
                 publish_main(app.handle(), data)
             }))?;
-            app.manage(ipc::state::ScreenState::from_ports(&ports));
-            let chat_state = ipc::chat_hub::ChatIpcState::from_ports(&ports).with_turns(
-                app.try_state::<ai_runtime::ChatTurnBook>()
-                    .map(|book| book.inner().clone()),
-            );
             let _login_items = platform::autostart::install(app, &ports.events);
-            app.manage(ipc::dashboard_research::DashboardReader::new::<R, P>(
-                app.handle().clone(),
-            ));
             app.manage(ports);
+            if status == database::DatabaseStatus::Ready {
+                let _emitted = ipc::event_bridge::UiEventBridge::new(app.handle().clone())
+                    .emit_ui_event(&ipc::event::UiEvent::StoredDataChanged);
+            }
             let _scheduling = platform::scheduling::start_background::<R, P>(app);
             let shutdown_hook = database_shutdown_hook(app, shared_database);
-            app.manage(status);
-            app.manage(chat_state);
             app.manage(Lifecycle::with_shutdown_hook(
                 refresh,
                 database,
                 shutdown_hook,
             ));
-            ensure_default_runtimes(app);
             Ok(())
         })
         .build(context)

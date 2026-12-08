@@ -27,6 +27,7 @@ export const queryKeys = {
   ruleScorecard: ["rule-scorecard"] as const,
   instruments: ["instruments"] as const,
   briefings: ["briefings"] as const,
+  dashboardResearch: ["dashboard-research"] as const,
   thesis: ["thesis"] as const,
   weeklyReview: ["weekly-review"] as const,
 } as const;
@@ -69,6 +70,7 @@ export const coreInvalidationPlans = {
       queryKeys.portfolio,
       queryKeys.allocation,
       queryKeys.importantDisclosures,
+      queryKeys.dashboardResearch,
     ],
   },
   transactions: {
@@ -87,12 +89,20 @@ export const coreInvalidationPlans = {
   },
   jobs: {
     scope: "keys",
-    keys: [queryKeys.status, queryKeys.weeklyReview, queryKeys.briefings],
+    keys: [
+      queryKeys.status,
+      queryKeys.weeklyReview,
+      queryKeys.briefings,
+      queryKeys.dashboardResearch,
+    ],
   },
   activity: {
     scope: "keys",
     keys: [queryKeys.importantDisclosures, queryKeys.orders, queryKeys.status],
   },
-  briefing: { scope: "keys", keys: [queryKeys.briefings] },
+  briefing: {
+    scope: "keys",
+    keys: [queryKeys.briefings, queryKeys.dashboardResearch],
+  },
   navigation: { scope: "keys", keys: [] },
 } as const;

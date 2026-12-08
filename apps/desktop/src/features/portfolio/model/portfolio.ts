@@ -1,11 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  retryableRefetchMs,
   toScreenState,
   type AllocationView,
   type HoldingStopReading,
   type HoldingStopsView,
   type IpcFailure,
   type PortfolioView,
+  type RetryableRefetchMs,
   type ScreenSources,
   type ScreenState,
 } from "../../../shared/ipc";
@@ -30,6 +32,8 @@ export const usePortfolio = (
     queryKey: screenKeys.portfolio,
     queryFn: load,
     enabled: availability === "enabled",
+    refetchInterval: (current): RetryableRefetchMs =>
+      retryableRefetchMs(current.state.data),
   });
   return {
     view: toScreenState(query.data, () => "filled"),
@@ -49,11 +53,12 @@ export const useAllocation = (
   const query = useQuery({
     queryKey: screenKeys.allocation,
     queryFn: load,
-    refetchInterval: (state) => {
+    refetchInterval: (state): RetryableRefetchMs => {
       const reply = state.state.data;
-      return reply?.kind === "ok" && reply.value.sectorRefresh === "pending"
-        ? 2_000
-        : false;
+      if (reply?.kind === "ok" && reply.value.sectorRefresh === "pending") {
+        return 2000;
+      }
+      return retryableRefetchMs(reply);
     },
   });
   return toScreenState(query.data, (data) =>

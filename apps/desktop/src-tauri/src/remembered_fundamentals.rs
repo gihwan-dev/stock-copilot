@@ -4,7 +4,8 @@ use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 
 use application::{
-    Clock, DataAvailability, FinancialFact, FinancialStatement, Fundamentals, InformationError,
+    CachedFundamentals, Clock, DataAvailability, FinancialFact, FinancialStatement, Fundamentals,
+    FundamentalsCacheRepository, InformationError, SystemPortError, WriteCompleted,
 };
 use domain::{CalendarDate, KnownMarket, Nanosecond, SpanSeconds, Symbol, TimeSpan, Timestamp};
 
@@ -79,11 +80,122 @@ enum Entry<T> {
     NoData { recorded_at: Option<Timestamp> },
 }
 
+type CacheFut<'a, T> = Pin<Box<dyn Future<Output = Result<T, SystemPortError>> + Send + 'a>>;
+type CachedStatements = Option<CachedFundamentals<Vec<FinancialStatement>>>;
+type CachedShareCount = Option<CachedFundamentals<FinancialFact>>;
+
+trait DynFundamentalsCache: Send + Sync {
+    fn load_statements<'a>(
+        &'a self,
+        symbol: &'a Symbol,
+        period_end: CalendarDate,
+    ) -> CacheFut<'a, CachedStatements>;
+
+    fn save_statements<'a>(
+        &'a self,
+        symbol: &'a Symbol,
+        period_end: CalendarDate,
+        entry: &'a CachedFundamentals<Vec<FinancialStatement>>,
+    ) -> CacheFut<'a, WriteCompleted>;
+
+    fn delete_statements<'a>(
+        &'a self,
+        symbol: &'a Symbol,
+        period_end: CalendarDate,
+    ) -> CacheFut<'a, WriteCompleted>;
+
+    fn load_share_count<'a>(
+        &'a self,
+        symbol: &'a Symbol,
+        period_end: CalendarDate,
+    ) -> CacheFut<'a, CachedShareCount>;
+
+    fn save_share_count<'a>(
+        &'a self,
+        symbol: &'a Symbol,
+        period_end: CalendarDate,
+        entry: &'a CachedFundamentals<FinancialFact>,
+    ) -> CacheFut<'a, WriteCompleted>;
+
+    fn delete_share_count<'a>(
+        &'a self,
+        symbol: &'a Symbol,
+        period_end: CalendarDate,
+    ) -> CacheFut<'a, WriteCompleted>;
+
+    fn clear_all(&self) -> CacheFut<'_, WriteCompleted>;
+
+    fn clear_market(&self, market: KnownMarket) -> CacheFut<'_, WriteCompleted>;
+}
+
+struct StoreAdapter<S>(Arc<S>);
+
+impl<S: FundamentalsCacheRepository> DynFundamentalsCache for StoreAdapter<S> {
+    fn load_statements<'a>(
+        &'a self,
+        symbol: &'a Symbol,
+        period_end: CalendarDate,
+    ) -> CacheFut<'a, CachedStatements> {
+        Box::pin(self.0.load_statements(symbol, period_end))
+    }
+
+    fn save_statements<'a>(
+        &'a self,
+        symbol: &'a Symbol,
+        period_end: CalendarDate,
+        entry: &'a CachedFundamentals<Vec<FinancialStatement>>,
+    ) -> CacheFut<'a, WriteCompleted> {
+        Box::pin(self.0.save_statements(symbol, period_end, entry))
+    }
+
+    fn delete_statements<'a>(
+        &'a self,
+        symbol: &'a Symbol,
+        period_end: CalendarDate,
+    ) -> CacheFut<'a, WriteCompleted> {
+        Box::pin(self.0.delete_statements(symbol, period_end))
+    }
+
+    fn load_share_count<'a>(
+        &'a self,
+        symbol: &'a Symbol,
+        period_end: CalendarDate,
+    ) -> CacheFut<'a, CachedShareCount> {
+        Box::pin(self.0.load_share_count(symbol, period_end))
+    }
+
+    fn save_share_count<'a>(
+        &'a self,
+        symbol: &'a Symbol,
+        period_end: CalendarDate,
+        entry: &'a CachedFundamentals<FinancialFact>,
+    ) -> CacheFut<'a, WriteCompleted> {
+        Box::pin(self.0.save_share_count(symbol, period_end, entry))
+    }
+
+    fn delete_share_count<'a>(
+        &'a self,
+        symbol: &'a Symbol,
+        period_end: CalendarDate,
+    ) -> CacheFut<'a, WriteCompleted> {
+        Box::pin(self.0.delete_share_count(symbol, period_end))
+    }
+
+    fn clear_all(&self) -> CacheFut<'_, WriteCompleted> {
+        Box::pin(self.0.clear_all())
+    }
+
+    fn clear_market(&self, market: KnownMarket) -> CacheFut<'_, WriteCompleted> {
+        Box::pin(self.0.clear_market(market))
+    }
+}
+
 pub struct RememberedFundamentals<F> {
     inner: F,
     clock: Option<Arc<dyn Clock>>,
     no_data_ttl: TimeSpan,
     gate: Option<Arc<dyn FundamentalsGate>>,
+    store: Option<Arc<dyn DynFundamentalsCache>>,
     statements: RwLock<BTreeMap<Key, Entry<Vec<FinancialStatement>>>>,
     shares: RwLock<BTreeMap<Key, Entry<FinancialFact>>>,
 }
@@ -104,6 +216,7 @@ impl<F> RememberedFundamentals<F> {
             clock: None,
             no_data_ttl: default_no_data_ttl(),
             gate: None,
+            store: None,
             statements: RwLock::new(BTreeMap::new()),
             shares: RwLock::new(BTreeMap::new()),
         }
@@ -116,6 +229,7 @@ impl<F> RememberedFundamentals<F> {
             clock: Some(clock),
             no_data_ttl: default_no_data_ttl(),
             gate: None,
+            store: None,
             statements: RwLock::new(BTreeMap::new()),
             shares: RwLock::new(BTreeMap::new()),
         }
@@ -134,6 +248,12 @@ impl<F> RememberedFundamentals<F> {
     }
 
     #[must_use]
+    pub fn with_store<S: FundamentalsCacheRepository + 'static>(mut self, store: Arc<S>) -> Self {
+        self.store = Some(Arc::new(StoreAdapter(store)));
+        self
+    }
+
+    #[must_use]
     pub const fn inner(&self) -> &F {
         &self.inner
     }
@@ -145,6 +265,25 @@ impl<F> RememberedFundamentals<F> {
 }
 
 impl<F: Sync> RememberedFundamentals<F> {
+    async fn clear_on_disable(&self, scope: GateClearScope, symbol: &Symbol) {
+        match scope {
+            GateClearScope::All => {
+                self.clear();
+                if let Some(store) = self.store.as_ref() {
+                    let _cleared = store.clear_all().await;
+                }
+            }
+            GateClearScope::SameMarket => {
+                let target_market = infer_symbol_market(symbol.as_str());
+                clear_market_book(&self.statements, target_market);
+                clear_market_book(&self.shares, target_market);
+                if let Some(store) = self.store.as_ref() {
+                    let _cleared = store.clear_market(target_market).await;
+                }
+            }
+        }
+    }
+
     async fn check_access_for(
         &self,
         symbol: &Symbol,
@@ -154,14 +293,8 @@ impl<F: Sync> RememberedFundamentals<F> {
         };
         let access = gate.check_symbol_allowed(symbol).await?;
         if access == FundamentalsAccess::Disabled {
-            match gate.clear_scope_on_disable() {
-                GateClearScope::All => self.clear(),
-                GateClearScope::SameMarket => {
-                    let target_market = infer_symbol_market(symbol.as_str());
-                    clear_market_book(&self.statements, target_market);
-                    clear_market_book(&self.shares, target_market);
-                }
-            }
+            self.clear_on_disable(gate.clear_scope_on_disable(), symbol)
+                .await;
         }
         Ok(access)
     }
@@ -190,6 +323,42 @@ fn forget<T>(book: &RwLock<BTreeMap<Key, Entry<T>>>, key: &Key) {
     };
 }
 
+enum CacheRead<T> {
+    Hit(DataAvailability<T>),
+    Expired,
+}
+
+fn evaluate_entry<T>(
+    entry: Entry<T>,
+    clock: Option<&Arc<dyn Clock>>,
+    no_data_ttl: TimeSpan,
+) -> CacheRead<T> {
+    match entry {
+        Entry::Available(found) => CacheRead::Hit(DataAvailability::Available(found)),
+        Entry::NoData { recorded_at } => match (clock, recorded_at) {
+            (Some(source), Some(at)) => match at.elapsed_until(source.now()) {
+                Ok(elapsed) if elapsed < no_data_ttl => CacheRead::Hit(DataAvailability::NoData),
+                Ok(_) | Err(_) => CacheRead::Expired,
+            },
+            (Some(_) | None, None) | (None, Some(_)) => CacheRead::Hit(DataAvailability::NoData),
+        },
+    }
+}
+
+fn insert_entry<T>(book: &RwLock<BTreeMap<Key, Entry<T>>>, key: Key, entry: Entry<T>) {
+    let _previous = match book.write() {
+        Ok(mut guard) => guard.insert(key, entry),
+        Err(poisoned) => poisoned.into_inner().insert(key, entry),
+    };
+}
+
+fn entry_from_cached<T>(cached: CachedFundamentals<T>) -> Entry<T> {
+    match cached {
+        CachedFundamentals::Available(found) => Entry::Available(found),
+        CachedFundamentals::NoData { recorded_at } => Entry::NoData { recorded_at },
+    }
+}
+
 fn recall<T: Clone>(
     book: &RwLock<BTreeMap<Key, Entry<T>>>,
     key: &Key,
@@ -200,18 +369,12 @@ fn recall<T: Clone>(
         Ok(guard) => guard.get(key).cloned(),
         Err(poisoned) => poisoned.into_inner().get(key).cloned(),
     }?;
-    match entry {
-        Entry::Available(found) => Some(DataAvailability::Available(found)),
-        Entry::NoData { recorded_at } => match (clock, recorded_at) {
-            (Some(source), Some(at)) => match at.elapsed_until(source.now()) {
-                Ok(elapsed) if elapsed < no_data_ttl => Some(DataAvailability::NoData),
-                Ok(_) | Err(_) => {
-                    forget(book, key);
-                    None
-                }
-            },
-            (Some(_) | None, None) | (None, Some(_)) => Some(DataAvailability::NoData),
-        },
+    match evaluate_entry(entry, clock, no_data_ttl) {
+        CacheRead::Hit(found) => Some(found),
+        CacheRead::Expired => {
+            forget(book, key);
+            None
+        }
     }
 }
 
@@ -220,21 +383,19 @@ fn keep<T: Clone>(
     key: Key,
     read: &DataAvailability<T>,
     clock: Option<&Arc<dyn Clock>>,
-) {
-    let entry = match read {
-        DataAvailability::Available(found) => Entry::Available(found.clone()),
-        DataAvailability::NoData => Entry::NoData {
+) -> Option<CachedFundamentals<T>> {
+    let cached = match read {
+        DataAvailability::Available(found) => CachedFundamentals::Available(found.clone()),
+        DataAvailability::NoData => CachedFundamentals::NoData {
             recorded_at: clock.map(|source| source.now()),
         },
         DataAvailability::NotConfigured => {
             forget(book, &key);
-            return;
+            return None;
         }
     };
-    let _previous = match book.write() {
-        Ok(mut guard) => guard.insert(key, entry),
-        Err(poisoned) => poisoned.into_inner().insert(key, entry),
-    };
+    insert_entry(book, key, entry_from_cached(cached.clone()));
+    Some(cached)
 }
 
 impl<F: Fundamentals> Fundamentals for RememberedFundamentals<F> {
@@ -255,8 +416,32 @@ impl<F: Fundamentals> Fundamentals for RememberedFundamentals<F> {
         ) {
             return Ok(found);
         }
+        if let Some(store) = self.store.as_ref()
+            && let Ok(Some(cached)) = store.load_statements(symbol, period_end).await
+        {
+            let entry = entry_from_cached(cached);
+            match evaluate_entry(entry.clone(), self.clock.as_ref(), self.no_data_ttl) {
+                CacheRead::Hit(found) => {
+                    insert_entry(&self.statements, key, entry);
+                    return Ok(found);
+                }
+                CacheRead::Expired => {
+                    let _deleted = store.delete_statements(symbol, period_end).await;
+                }
+            }
+        }
         let read = self.inner.statements(symbol, period_end).await?;
-        keep(&self.statements, key, &read, self.clock.as_ref());
+        let kept = keep(&self.statements, key, &read, self.clock.as_ref());
+        if let Some(store) = self.store.as_ref() {
+            match kept {
+                Some(cached) => {
+                    let _saved = store.save_statements(symbol, period_end, &cached).await;
+                }
+                None => {
+                    let _deleted = store.delete_statements(symbol, period_end).await;
+                }
+            }
+        }
         Ok(read)
     }
 
@@ -272,8 +457,32 @@ impl<F: Fundamentals> Fundamentals for RememberedFundamentals<F> {
         if let Some(found) = recall(&self.shares, &key, self.clock.as_ref(), self.no_data_ttl) {
             return Ok(found);
         }
+        if let Some(store) = self.store.as_ref()
+            && let Ok(Some(cached)) = store.load_share_count(symbol, period_end).await
+        {
+            let entry = entry_from_cached(cached);
+            match evaluate_entry(entry.clone(), self.clock.as_ref(), self.no_data_ttl) {
+                CacheRead::Hit(found) => {
+                    insert_entry(&self.shares, key, entry);
+                    return Ok(found);
+                }
+                CacheRead::Expired => {
+                    let _deleted = store.delete_share_count(symbol, period_end).await;
+                }
+            }
+        }
         let read = self.inner.share_count(symbol, period_end).await?;
-        keep(&self.shares, key, &read, self.clock.as_ref());
+        let kept = keep(&self.shares, key, &read, self.clock.as_ref());
+        if let Some(store) = self.store.as_ref() {
+            match kept {
+                Some(cached) => {
+                    let _saved = store.save_share_count(symbol, period_end, &cached).await;
+                }
+                None => {
+                    let _deleted = store.delete_share_count(symbol, period_end).await;
+                }
+            }
+        }
         Ok(read)
     }
 }

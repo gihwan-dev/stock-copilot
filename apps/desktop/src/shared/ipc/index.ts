@@ -28,29 +28,26 @@ export type {
   AllocationRow,
   AllocationView,
   CheckRecord,
-} from "./screen-sources";
-export type {
   CurrencyValue,
   HoldingRow,
   HoldingStopReading,
-} from "./screen-sources";
-export type {
   HoldingStopsView,
   PortfolioView,
   ScreenSources,
-} from "./screen-sources";
-export type {
   SelfCheckProblem,
   SelfCheckView,
   SourceStatus,
-} from "./screen-sources";
-export type {
   StatusView,
   TransactionKind,
   TransactionRow,
+  TransactionsView,
 } from "./screen-sources";
-export type { TransactionsView } from "./screen-sources";
-export { toScreenState, type ScreenState } from "./screen-state";
+export {
+  retryableRefetchMs,
+  toScreenState,
+  type RetryableRefetchMs,
+  type ScreenState,
+} from "./screen-state";
 export {
   cardExpiries,
   defaultOrderSettings,

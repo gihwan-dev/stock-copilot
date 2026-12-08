@@ -23,6 +23,7 @@ const catalog = {
     ko: "AI가 모은 자료를 요약한 글이에요. 매매 권유가 아니에요." as UiText,
   },
   failedTitle: { ko: "이번 브리핑은 만들지 못했어요" as UiText },
+  updateFailed: { ko: "갱신 실패" as UiText },
   "ai-unavailable": {
     ko: "AI를 쓸 수 없어 건너뛰었어요. 다음 예약 시각에 다시 만들어요." as UiText,
   },

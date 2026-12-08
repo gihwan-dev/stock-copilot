@@ -248,6 +248,7 @@ mod watchlist_tests;
 
 mod briefing;
 mod dashboard_research;
+mod fundamentals_cache;
 mod weekly_review;
 pub use briefing::BriefingStore;
 

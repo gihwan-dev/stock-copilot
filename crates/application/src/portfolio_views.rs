@@ -40,17 +40,68 @@ impl<Value> RecordedView<Value> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FxLookupPolicy {
+    StrictValidOnly,
+    AllowLastKnown,
+}
+
 #[derive(Debug)]
 pub struct GetPortfolioView<'a, Repository, Market> {
     repository: &'a Repository,
     market: &'a Market,
+    fx_policy: FxLookupPolicy,
 }
 impl<'a, Repository: PortfolioRepository, Market: MarketDataRepository>
     GetPortfolioView<'a, Repository, Market>
 {
     #[must_use]
     pub const fn new(repository: &'a Repository, market: &'a Market) -> Self {
-        Self { repository, market }
+        Self {
+            repository,
+            market,
+            fx_policy: FxLookupPolicy::StrictValidOnly,
+        }
+    }
+    #[must_use]
+    pub const fn allowing_last_known_fx(mut self) -> Self {
+        self.fx_policy = FxLookupPolicy::AllowLastKnown;
+        self
+    }
+    async fn resolve_fx_rate(
+        &self,
+        recorded_at: Timestamp,
+    ) -> (Result<Option<FxRate>, SystemPortError>, Option<FxRate>) {
+        let at_recorded = self
+            .market
+            .fx_rate(
+                FxPair::UsdKrw,
+                FxRateKind::Mid,
+                FxRateQuery::At(recorded_at),
+            )
+            .await;
+        match self.fx_policy {
+            FxLookupPolicy::StrictValidOnly => {
+                let rate = usable_rate(&at_recorded, recorded_at);
+                (at_recorded, rate)
+            }
+            FxLookupPolicy::AllowLastKnown => match at_recorded {
+                Ok(Some(found)) => {
+                    let lookup = Ok(Some(found));
+                    let rate = usable_last_known_at(&lookup, recorded_at);
+                    (lookup, rate)
+                }
+                Ok(None) => {
+                    let latest = self
+                        .market
+                        .fx_rate(FxPair::UsdKrw, FxRateKind::Mid, FxRateQuery::Latest)
+                        .await;
+                    let rate = usable_latest(&latest);
+                    (latest, rate)
+                }
+                Err(error) => (Err(error), None),
+            },
+        }
     }
     pub async fn execute(
         &self,
@@ -59,19 +110,12 @@ impl<'a, Repository: PortfolioRepository, Market: MarketDataRepository>
         let Some(record) = self.repository.latest(account).await? else {
             return Ok(StoredView::Missing);
         };
-        let exchange_rate_lookup = match record.outcome() {
+        let (exchange_rate_lookup, rate) = match record.outcome() {
             SyncOutcome::Complete(_) | SyncOutcome::Partial(_) => {
-                self.market
-                    .fx_rate(
-                        FxPair::UsdKrw,
-                        FxRateKind::Mid,
-                        FxRateQuery::At(record.recorded_at()),
-                    )
-                    .await
+                self.resolve_fx_rate(record.recorded_at()).await
             }
-            SyncOutcome::Failed | SyncOutcome::AccessBlocked => Ok(None),
+            SyncOutcome::Failed | SyncOutcome::AccessBlocked => (Ok(None), None),
         };
-        let rate = usable_rate(&exchange_rate_lookup, record.recorded_at());
         let outcome = match record.outcome() {
             SyncOutcome::Complete(value) => SyncOutcome::Complete(value.evaluate(rate)),
             SyncOutcome::Partial(value) => SyncOutcome::Partial(value.evaluate(rate)),
@@ -109,6 +153,13 @@ impl<'a, Repository: PortfolioRepository, Market: MarketDataRepository>
             assignments,
         }
     }
+    #[must_use]
+    pub fn allowing_last_known_fx(self) -> Self {
+        Self {
+            portfolio: self.portfolio.allowing_last_known_fx(),
+            assignments: self.assignments,
+        }
+    }
     pub async fn execute(
         &self,
         account: &AccountId,
@@ -143,6 +194,24 @@ fn usable_rate(lookup: &Result<Option<FxRate>, SystemPortError>, at: Timestamp) 
             && rate.kind() == FxRateKind::Mid
             && rate.validity_at(at) == FxValidity::Valid
     })
+}
+
+fn usable_last_known_at(
+    lookup: &Result<Option<FxRate>, SystemPortError>,
+    at: Timestamp,
+) -> Option<FxRate> {
+    lookup.as_ref().ok().copied().flatten().filter(|rate| {
+        rate.pair() == FxPair::UsdKrw && rate.kind() == FxRateKind::Mid && rate.as_of() <= at
+    })
+}
+
+fn usable_latest(lookup: &Result<Option<FxRate>, SystemPortError>) -> Option<FxRate> {
+    lookup
+        .as_ref()
+        .ok()
+        .copied()
+        .flatten()
+        .filter(|rate| rate.pair() == FxPair::UsdKrw && rate.kind() == FxRateKind::Mid)
 }
 
 #[cfg(test)]

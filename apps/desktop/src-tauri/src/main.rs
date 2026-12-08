@@ -1970,7 +1970,8 @@ fn product_ports(
             ),
             Arc::<platform_macos::SystemClock>::clone(shared_clock),
         )
-        .with_gate(fundamentals_gate),
+        .with_gate(fundamentals_gate)
+        .with_store(Arc::clone(repositories)),
     );
     Ports::<AppPortTypes> {
         broker_read: Arc::clone(&toss.broker),

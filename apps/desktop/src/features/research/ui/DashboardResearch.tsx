@@ -11,11 +11,16 @@ import {
 import {
   getDashboardResearch,
   openExternal,
+  retryableRefetchMs,
   type ResearchEntryView,
   type ResearchSection,
   type ResearchSource,
 } from "../../../shared/ipc";
-import type { EntityId, ExternalUrl } from "../../../shared/lib";
+import {
+  queryKeys,
+  type EntityId,
+  type ExternalUrl,
+} from "../../../shared/lib";
 import { focusResearchSection } from "../../../shared/platform";
 import { ComparisonPanel, type MarketFilter } from "./ComparisonGridPanel";
 import { ResearchInstrumentAction } from "./DeterministicPanels";
@@ -145,10 +150,14 @@ export const useDashboardResearch = (
   open: (symbol: EntityId) => void,
 ): ((topic: Topic) => ReactElement) => {
   const query = useQuery({
-    queryKey: ["dashboard-research"],
+    queryKey: queryKeys.dashboardResearch,
     queryFn: getDashboardResearch,
     refetchInterval: (current) => {
       const result = current.state.data;
+      if (result?.kind === "err") {
+        const retry = retryableRefetchMs(result);
+        return retry === 0 ? 300_000 : retry;
+      }
       if (result?.kind !== "ok") return 300_000;
       if (topics.some((topic) => result.value[topic].status === "refreshing"))
         return 5000;
