@@ -132,11 +132,20 @@ fn attach_research_flows(
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let context = product_context();
-    let shared_clock = boot_product_clock()?;
-    let diagnostics = product_diagnostics(&context.config().identifier, &shared_clock);
-    let repositories = Arc::new(SqliteRepositories::new(SharedDatabase::new()));
+struct EventSlots {
+    notification_handle: Arc<NotificationHandleSlot<tauri::Wry>>,
+    notifier: Arc<ProductNotifier>,
+    ui_events: Arc<UiEventSlot<tauri::Wry>>,
+    intraday: Arc<IntradayWatchSlot>,
+    signals: Arc<SignalPipelineSlot>,
+    events: Arc<application::EventBus>,
+    scheduler_events: Arc<scheduler::SchedulerEventBridge>,
+}
+
+fn product_event_slots(
+    repositories: &Arc<SqliteRepositories>,
+    clock: &Arc<platform_macos::SystemClock>,
+) -> EventSlots {
     let notification_handle = Arc::new(NotificationHandleSlot::<tauri::Wry>::default());
     let notifier = product_notifier(&notification_handle);
     let ui_events = Arc::new(UiEventSlot::<tauri::Wry>::default());
@@ -144,50 +153,79 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let signals = Arc::new(SignalPipelineSlot::default());
     let (events, scheduler_events) = product_event_bus(ProductSubscribers {
         notifier: Arc::clone(&notifier),
-        audit: Arc::clone(&repositories),
-        clock: Arc::clone(&shared_clock),
+        audit: Arc::clone(repositories),
+        clock: Arc::clone(clock),
         ui_events: Arc::clone(&ui_events),
         intraday: Arc::clone(&intraday),
         signals: Arc::clone(&signals),
     });
-    let mut toss = product_toss(&shared_clock, &events, &repositories)?;
+    EventSlots {
+        notification_handle,
+        notifier,
+        ui_events,
+        intraday,
+        signals,
+        events,
+        scheduler_events,
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let context = product_context();
+    let shared_clock = boot_product_clock()?;
+    let diagnostics = product_diagnostics(&context.config().identifier, &shared_clock);
+    let repositories = Arc::new(SqliteRepositories::new(SharedDatabase::new()));
+    let slots = product_event_slots(&repositories, &shared_clock);
+    let mut toss = product_toss(&shared_clock, &slots.events, &repositories)?;
     let collector_parts = prepare_collector(&shared_clock, &mut toss);
     let (turns, app_commands) = (ChatTurnBook::new(), Arc::new(AppCommandSlot::default()));
     let (directory, estimate_runs) = (InstrumentDirectory::default(), EstimateRunBook::new());
     let ai = product_ai(
         &context.config().identifier,
-        (&toss, &shared_clock, &events, &repositories),
+        (&toss, &shared_clock, &slots.events, &repositories),
         (&directory, &estimate_runs, &turns, &app_commands),
     )?;
-    let self_check = product_self_check(&ai, &repositories, &shared_clock);
-    let (web_model, board) = (ai.web_model.clone(), ai.self_check_board.clone());
-    let ports = product_ports(&repositories, (notifier, &toss), &shared_clock, events, ai);
-    let holdings = holdings_listener(&ports, &toss, &repositories, &directory, &shared_clock);
-    let base = product_builder(
-        scheduler_events,
-        &repositories,
-        ui_events,
-        &shared_clock,
-        collector_parts,
+    let (self_check, web_model, board) = (
+        product_self_check(&ai, &repositories, &shared_clock),
+        ai.web_model.clone(),
+        ai.self_check_board.clone(),
     );
+    let ports = product_ports(
+        &repositories,
+        (slots.notifier, &toss),
+        &shared_clock,
+        slots.events,
+        ai,
+    );
+    ports.fundamentals.inner().bind_directory(directory.clone());
+    let holdings = holdings_listener(&ports, &toss, &repositories, &directory, &shared_clock);
     let builder = attach_research_flows(
-        base,
+        product_builder(
+            (slots.scheduler_events, slots.ui_events),
+            &repositories,
+            &shared_clock,
+            collector_parts,
+            &ports.fundamentals,
+        ),
         &ports,
         &toss,
         (&directory, estimate_runs, &shared_clock),
-        (&signals, &board),
+        (&slots.signals, &board),
     )
-    .manage(notification_handle)
+    .manage(slots.notification_handle)
     .manage(diagnostics)
-    .manage(market_tools(&toss, &shared_clock, &directory))
-    .manage(directory)
-    .manage(intraday)
+    .manage(slots.intraday)
     .manage(turns)
     .manage(app_commands)
     .manage(toss_link_state(&toss, holdings.clone(), &shared_clock))
     .manage(holdings)
     .manage(self_check)
-    .manage_screens(&toss, &repositories, &shared_clock, (&ports, &web_model));
+    .manage_screens(
+        &toss,
+        &repositories,
+        &shared_clock,
+        (&ports, &web_model, directory),
+    );
     run_primary(build_app(builder, ports, context)?)
 }
 
@@ -283,7 +321,7 @@ trait ManageScreens {
         toss: &ProductToss,
         repositories: &Arc<SqliteRepositories>,
         clock: &Arc<platform_macos::SystemClock>,
-        screens: (&Ports<AppPortTypes>, &WebModelParts),
+        screens: (&Ports<AppPortTypes>, &WebModelParts, InstrumentDirectory),
     ) -> Self;
 }
 
@@ -321,46 +359,49 @@ impl ManageScreens for tauri::Builder<tauri::Wry> {
         toss: &ProductToss,
         repositories: &Arc<SqliteRepositories>,
         clock: &Arc<platform_macos::SystemClock>,
-        screens: (&Ports<AppPortTypes>, &WebModelParts),
+        screens: (&Ports<AppPortTypes>, &WebModelParts, InstrumentDirectory),
     ) -> Self {
-        let (ports, web_model) = screens;
+        let (ports, web_model, directory) = screens;
         let events = &ports.events;
-        self.manage(
-            AiSettingsIpcState::new(
-                Arc::clone(repositories),
-                Arc::clone(events),
-                Arc::new(QueueControls(Arc::clone(&ports.chat_queue))),
+        self.manage(market_tools(toss, clock, &directory))
+            .manage(
+                AiSettingsIpcState::new(
+                    Arc::clone(repositories),
+                    Arc::clone(events),
+                    Arc::new(QueueControls(Arc::clone(&ports.chat_queue))),
+                )
+                .with_web_model(web_model.board.clone()),
             )
-            .with_web_model(web_model.board.clone()),
-        )
-        .manage(web_model.clone())
-        .manage(InstrumentsIpcState::new(
-            Arc::<ProductBroker>::clone(&toss.broker),
-            Arc::clone(repositories),
-            Arc::<platform_macos::SystemClock>::clone(clock),
-            Arc::clone(events),
-        ))
-        .manage(Arc::clone(&toss.sectors))
-        .manage(Arc::clone(&toss.performance))
-        .manage(ThesisIpcState::from_repository(Arc::clone(repositories)))
-        .manage(WeeklyReviewIpcState::from_repository(Arc::clone(
-            repositories,
-        )))
-        .manage(
-            SignalsIpcState::new(
+            .manage(web_model.clone())
+            .manage(InstrumentsIpcState::new(
+                Arc::<ProductBroker>::clone(&toss.broker),
                 Arc::clone(repositories),
-                Arc::new(TossResolutionSource(Arc::<ProductBroker>::clone(
-                    &toss.broker,
-                ))),
                 Arc::<platform_macos::SystemClock>::clone(clock),
+                Arc::clone(events),
+            ))
+            .manage(Arc::clone(&toss.sectors))
+            .manage(Arc::clone(&toss.performance))
+            .manage(ThesisIpcState::from_repository(Arc::clone(repositories)))
+            .manage(WeeklyReviewIpcState::from_repository(Arc::clone(
+                repositories,
+            )))
+            .manage(
+                SignalsIpcState::new_with_directory(
+                    Arc::clone(repositories),
+                    Arc::new(TossResolutionSource(Arc::<ProductBroker>::clone(
+                        &toss.broker,
+                    ))),
+                    Arc::<platform_macos::SystemClock>::clone(clock),
+                    directory.clone(),
+                )
+                .with_proposals(Arc::new(StoredCurrentProposals {
+                    repositories: Arc::clone(repositories),
+                    broker: Arc::<ProductBroker>::clone(&toss.broker),
+                })),
             )
-            .with_proposals(Arc::new(StoredCurrentProposals {
-                repositories: Arc::clone(repositories),
-                broker: Arc::<ProductBroker>::clone(&toss.broker),
-            })),
-        )
-        .manage(news_settings_state(toss, repositories, clock, events))
-        .manage(build_system_data_state(toss, repositories, clock, ports))
+            .manage(directory)
+            .manage(news_settings_state(toss, repositories, clock, events))
+            .manage(build_system_data_state(toss, repositories, clock, ports))
     }
 }
 
@@ -673,10 +714,13 @@ fn product_estimate_flow(
             directory: directory.clone(),
             accounts: toss.accounts.clone(),
             days,
-            rules: Arc::new(src_tauri::signal_flow::StoredRuleSources::new(
-                Arc::clone(&ports.settings),
-                Arc::clone(&ports.clock),
-            )),
+            rules: Arc::new(
+                src_tauri::signal_flow::StoredRuleSources::new(
+                    Arc::clone(&ports.settings),
+                    Arc::clone(&ports.clock),
+                )
+                .with_directory(directory.clone()),
+            ),
         }),
         store: Arc::clone(&ports.settings),
         clock: Arc::clone(&ports.clock),
@@ -1752,16 +1796,14 @@ fn start_updates(handle: &tauri::AppHandle<tauri::Wry>) {
 }
 
 fn product_builder(
-    scheduler_events: Arc<scheduler::SchedulerEventBridge>,
-    repositories: &Arc<SqliteRepositories>,
-    ui_events: Arc<UiEventSlot<tauri::Wry>>,
-    clock: &Arc<platform_macos::SystemClock>,
-    (feeds, http, tracking, hints): (
-        CollectorFeeds,
-        CollectorHttp,
-        src_tauri::news_tracking::NewsTracking,
-        sources::NewsLinkHints,
+    (scheduler_events, ui_events): (
+        Arc<scheduler::SchedulerEventBridge>,
+        Arc<UiEventSlot<tauri::Wry>>,
     ),
+    repositories: &Arc<SqliteRepositories>,
+    clock: &Arc<platform_macos::SystemClock>,
+    (mut feeds, http, tracking, hints): CollectorParts,
+    fundamentals: &Arc<RememberedFundamentals<ProductFundamentals<ProductSecrets>>>,
 ) -> tauri::Builder<tauri::Wry> {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1794,6 +1836,11 @@ fn product_builder(
             Arc::clone(repositories),
         ))))
         .manage(public_ip_runtime(clock));
+    if let Some(client) = &http.client {
+        let dart_corp_map: Arc<dyn sources::DartCorpMapSource> =
+            Arc::new(SharedDartCorpMapSource(Arc::clone(fundamentals)));
+        attach_dart_corp_map(&mut feeds, client, &tracking, &hints, dart_corp_map);
+    }
     let sources_builder = match http.client {
         Some(client) => builder.manage(client),
         None => builder,
@@ -1866,6 +1913,29 @@ fn disclosure_feeds(
 struct CollectorHttp {
     client: Option<Arc<sources::SourceHttpClient>>,
     dart_usage: Arc<DartUsageMeter>,
+}
+
+fn attach_dart_corp_map(
+    feeds: &mut CollectorFeeds,
+    client: &Arc<sources::SourceHttpClient>,
+    tracking: &src_tauri::news_tracking::NewsTracking,
+    hints: &sources::NewsLinkHints,
+    dart_corp_map: Arc<dyn sources::DartCorpMapSource>,
+) {
+    if let Some(feed) = feeds
+        .0
+        .iter_mut()
+        .find(|feed| feed.target == application::CollectionTarget::DartList)
+    {
+        feed.regular = SharedFeed::new(
+            sources::DartLatestFeed::new(
+                Arc::clone(client),
+                Arc::new(tracking.clone()),
+                hints.clone(),
+            )
+            .with_corp_map_source(dart_corp_map),
+        );
+    }
 }
 
 fn collector_sources(
@@ -3158,10 +3228,17 @@ enum DartReady {
     NoCorpMap,
 }
 
+struct CachedCorpMap {
+    generation: u64,
+    map: Arc<sources::DartCorpCodeMap>,
+}
+
 struct ProductFundamentals<S> {
     client: Option<Arc<sources::SourceHttpClient>>,
     secrets: Arc<S>,
+    directory: std::sync::OnceLock<InstrumentDirectory>,
     corp_map: tokio::sync::RwLock<Option<Arc<sources::DartCorpCodeMap>>>,
+    enriched_map: tokio::sync::RwLock<Option<CachedCorpMap>>,
     switches: Option<Arc<dyn SourceSwitchLookup>>,
     status: Option<Arc<dyn SourceStatusTrack>>,
 }
@@ -3179,7 +3256,9 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
         Self {
             client: build_sources_http_client(clock),
             secrets,
+            directory: std::sync::OnceLock::new(),
             corp_map: tokio::sync::RwLock::new(None),
+            enriched_map: tokio::sync::RwLock::new(None),
             switches: None,
             status: None,
         }
@@ -3189,7 +3268,9 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
         Self {
             client,
             secrets,
+            directory: std::sync::OnceLock::new(),
             corp_map: tokio::sync::RwLock::new(None),
+            enriched_map: tokio::sync::RwLock::new(None),
             switches: None,
             status: None,
         }
@@ -3197,6 +3278,7 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
 
     async fn clear_corp_map(&self) {
         *self.corp_map.write().await = None;
+        *self.enriched_map.write().await = None;
     }
 
     fn with_endpoint<C: application::Clock + 'static>(
@@ -3254,6 +3336,49 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
         }
     }
 
+    fn bind_directory(&self, directory: InstrumentDirectory) {
+        self.directory.get_or_init(|| directory);
+    }
+
+    async fn current_corp_map(&self) -> Option<Arc<sources::DartCorpCodeMap>> {
+        let client = self.client.as_ref()?;
+        let secret = self
+            .secrets
+            .load(application::SecretKey::DartApiKey)
+            .await
+            .ok()
+            .flatten()?;
+        let shared_secret = Arc::new(secret);
+        self.ensure_corp_map(client, &shared_secret)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    async fn enrich_corp_map(
+        &self,
+        base: Arc<sources::DartCorpCodeMap>,
+    ) -> Arc<sources::DartCorpCodeMap> {
+        let Some(directory) = self.directory.get() else {
+            return base;
+        };
+        let generation = directory.generation();
+        if let Some(cached) = self.enriched_map.read().await.as_ref()
+            && cached.generation == generation
+        {
+            return Arc::clone(&cached.map);
+        }
+        let enriched = match directory.master_facts() {
+            Some(facts) => Arc::new((*base).clone().with_preferred_shares_from_master(&facts)),
+            None => base,
+        };
+        *self.enriched_map.write().await = Some(CachedCorpMap {
+            generation,
+            map: Arc::clone(&enriched),
+        });
+        enriched
+    }
+
     async fn ensure_corp_map(
         &self,
         client: &Arc<sources::SourceHttpClient>,
@@ -3261,7 +3386,7 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
     ) -> Result<Option<Arc<sources::DartCorpCodeMap>>, InformationError> {
         let cached_map = self.corp_map.read().await.clone();
         if let Some(cached) = cached_map {
-            return Ok(Some(cached));
+            return Ok(Some(self.enrich_corp_map(cached).await));
         }
         let fetched = sources::DartCorpMapClient::new(
             Arc::clone(client),
@@ -3275,7 +3400,7 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
             application::DataAvailability::Available(map) => {
                 let shared = Arc::new(map);
                 *self.corp_map.write().await = Some(Arc::clone(&shared));
-                Ok(Some(shared))
+                Ok(Some(self.enrich_corp_map(shared).await))
             }
             application::DataAvailability::NoData
             | application::DataAvailability::NotConfigured => Ok(None),
@@ -3366,6 +3491,16 @@ impl<S: application::SecretStore + 'static> application::Fundamentals for Produc
         };
         self.note_attempt(attempt_from_availability(&result)).await;
         result
+    }
+}
+
+struct SharedDartCorpMapSource<S>(Arc<RememberedFundamentals<ProductFundamentals<S>>>);
+
+impl<S: application::SecretStore + 'static> sources::DartCorpMapSource
+    for SharedDartCorpMapSource<S>
+{
+    fn corp_map(&self) -> sources::CorpMapFuture<'_> {
+        Box::pin(async move { self.0.inner().current_corp_map().await })
     }
 }
 
@@ -10092,5 +10227,274 @@ mod scheduled_research_wiring_tests {
                 })
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod preferred_share_composition_tests {
+    use super::AliasTitleLinker;
+    use application::{
+        AliasName, CollectedEntry, CollectedTimes, InformationKey, InformationLinks,
+        NewsDataSettings, NewsDataSettingsRepository, PublicationTime, SystemPortError,
+        TrackedInstrument, WriteCompleted,
+    };
+    use domain::{
+        CommonShare, Currency, DartReceiptNo, Disclosure, DisplayInstrumentName, InstrumentId,
+        KnownMarket, KoreanMasterDetail, LiquidationTrading, ListingStatus, MasterCode,
+        MasterInstrument, MasterInstrumentRow, MasterSecurityType, Nanosecond, NewsItem,
+        NewsSource, NormalizedUrl, NxtTrading, OffsetSeconds, ReceiptNo, Symbol, Timestamp,
+        TradingSuspension, UnixSeconds, UntrustedText,
+    };
+    use src_tauri::collected_links::LinkingTimes;
+    use src_tauri::holdings_link::InstrumentDirectory;
+    use src_tauri::news_tracking::{match_names, preferred_parent_links};
+    use std::collections::BTreeMap;
+    use std::future::{Future, ready};
+    use std::sync::RwLock;
+
+    const NOW: i64 = 1_795_000_000;
+
+    fn at(seconds: i64) -> Timestamp {
+        Timestamp::from_parts(
+            UnixSeconds::new(seconds),
+            Nanosecond::new(0),
+            OffsetSeconds::new(0),
+        )
+        .expect("시각")
+    }
+
+    fn id(code: &str) -> InstrumentId {
+        InstrumentId::try_new(code).expect("종목")
+    }
+
+    fn kr_master(
+        instrument_id: &str,
+        symbol: &str,
+        name: &str,
+        common_share: CommonShare,
+    ) -> MasterInstrument {
+        MasterInstrument::try_new(MasterInstrumentRow {
+            listing_market: MasterCode::try_new("KOSPI").expect("시장"),
+            symbol: Symbol::try_new(symbol).expect("종목코드"),
+            instrument_id: id(instrument_id),
+            name: DisplayInstrumentName::try_new(name).expect("이름"),
+            security_type: MasterSecurityType::from_code(
+                MasterCode::try_new("STOCK").expect("유형"),
+            ),
+            currency: Currency::Krw,
+            listing_status: ListingStatus::Active,
+            common_share,
+            korean_detail: Some(KoreanMasterDetail {
+                liquidation: LiquidationTrading::Regular,
+                krx: TradingSuspension::Clear,
+                nxt: NxtTrading::Unsupported,
+            }),
+            observed_at: at(NOW),
+        })
+        .expect("마스터")
+    }
+
+    #[derive(Default)]
+    struct MemoryLinks {
+        links: RwLock<BTreeMap<String, Vec<String>>>,
+    }
+
+    impl MemoryLinks {
+        fn linked(&self, key: &str) -> Vec<String> {
+            self.links
+                .read()
+                .expect("잠금")
+                .get(key)
+                .map_or_else(Vec::new, Clone::clone)
+        }
+    }
+
+    impl CollectedTimes for MemoryLinks {
+        fn record_times(
+            &self,
+            _entry: &CollectedEntry,
+            _published_at: PublicationTime,
+            _collected_at: Timestamp,
+        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+            ready(Ok(WriteCompleted))
+        }
+    }
+
+    impl InformationLinks for MemoryLinks {
+        fn set_instruments(
+            &self,
+            item: &InformationKey,
+            instruments: &[InstrumentId],
+        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+            let key = match item {
+                InformationKey::News(_, url) => url.as_str().to_owned(),
+                InformationKey::Disclosure(disclosure) => match disclosure.receipt_no() {
+                    ReceiptNo::Dart(no) => no.as_str().to_owned(),
+                    ReceiptNo::Kind(no) => no.as_str().to_owned(),
+                    ReceiptNo::SecEdgar(no) => no.as_str().to_owned(),
+                },
+            };
+            let _previous = self.links.write().expect("잠금").insert(
+                key,
+                instruments
+                    .iter()
+                    .map(|instrument| instrument.as_str().to_owned())
+                    .collect(),
+            );
+            ready(Ok(WriteCompleted))
+        }
+    }
+
+    impl NewsDataSettingsRepository for MemoryLinks {
+        fn load(
+            &self,
+        ) -> impl Future<Output = Result<Option<NewsDataSettings>, SystemPortError>> + Send
+        {
+            ready(Ok(None))
+        }
+
+        fn store(
+            &self,
+            _settings: &NewsDataSettings,
+        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+            ready(Ok(WriteCompleted))
+        }
+    }
+
+    fn preferred_fixture() -> (InstrumentDirectory, Vec<TrackedInstrument>) {
+        let directory = InstrumentDirectory::default();
+        directory.replace(&[
+            kr_master("KR7005380001", "005380", "현대차", CommonShare::Common),
+            kr_master("KR7005382007", "005387", "현대차2우B", CommonShare::Other),
+            kr_master("KR7001680005", "001680", "대상", CommonShare::Common),
+            kr_master("KR7001681003", "001685", "대상우", CommonShare::Other),
+        ]);
+        let tracked = vec![
+            TrackedInstrument {
+                symbol: Symbol::try_new("005380").expect("종목코드"),
+                market: KnownMarket::Kr,
+                name: DisplayInstrumentName::try_new("현대차").expect("이름"),
+                aliases: Vec::new(),
+            },
+            TrackedInstrument {
+                symbol: Symbol::try_new("005387").expect("종목코드"),
+                market: KnownMarket::Kr,
+                name: DisplayInstrumentName::try_new("현대차2우B").expect("이름"),
+                aliases: vec![AliasName::try_new("현대차").expect("별칭")],
+            },
+            TrackedInstrument {
+                symbol: Symbol::try_new("001685").expect("종목코드"),
+                market: KnownMarket::Kr,
+                name: DisplayInstrumentName::try_new("대상우").expect("이름"),
+                aliases: vec![AliasName::try_new("대상").expect("별칭")],
+            },
+        ];
+        (directory, tracked)
+    }
+
+    #[test]
+    fn composition_root_links_preferred_and_common_news_and_dart_hints_together() {
+        let (directory, tracked) = preferred_fixture();
+        let searches = sources::with_alias_searches(tracked.clone());
+        let search_names: Vec<&str> = searches.iter().map(|item| item.name.as_str()).collect();
+        assert!(search_names.contains(&"현대차"));
+        assert!(search_names.contains(&"대상"));
+
+        let names = match_names(&tracked, &[], &directory);
+        let parent_links = preferred_parent_links(&tracked, &directory);
+        let store = MemoryLinks::default();
+        let hints = sources::NewsLinkHints::default();
+        let dart_url =
+            NormalizedUrl::try_new("https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20261112000021")
+                .expect("주소");
+        hints.remember(&dart_url, id("005380"));
+        let news_url =
+            NormalizedUrl::try_new("https://www.hankyung.com/article/hmc-1").expect("주소");
+        let news = CollectedEntry::News(NewsItem::new(
+            NewsSource::Hankyung,
+            news_url.clone(),
+            UntrustedText::try_new("현대차, 북미 하이브리드 판매 사상 최대").expect("제목"),
+            None,
+        ));
+        let filing = CollectedEntry::Disclosure(Disclosure::new(
+            ReceiptNo::Dart(DartReceiptNo::try_new("20261112000021").expect("접수")),
+            dart_url,
+            UntrustedText::try_new("현대자동차 - 주요사항보고서").expect("제목"),
+            None,
+        ));
+        let times = LinkingTimes::new(&store, Some(&AliasTitleLinker))
+            .with_names(&names, Some(&hints))
+            .with_parent_links(&parent_links);
+        tauri::async_runtime::block_on(async {
+            let WriteCompleted = times
+                .record_times(&news, PublicationTime::Known(at(NOW - 10)), at(NOW))
+                .await
+                .expect("뉴스");
+            let WriteCompleted = times
+                .record_times(&filing, PublicationTime::NotProvided, at(NOW))
+                .await
+                .expect("공시");
+        });
+        assert_eq!(
+            store.linked(news_url.as_str()),
+            vec![String::from("005380"), String::from("005387")]
+        );
+        assert_eq!(
+            store.linked("20261112000021"),
+            vec![String::from("005380"), String::from("005387")]
+        );
+    }
+
+    #[test]
+    fn shared_dart_corp_map_source_reuses_fundamentals_enriched_map_for_preferred_shares() {
+        use std::sync::Arc;
+        use testkit_ports::memory::MemoryReply;
+        use testkit_ports::system_fakes::MemorySecretStore;
+
+        let (directory, _tracked) = preferred_fixture();
+        let secrets = Arc::new(MemorySecretStore::default());
+        secrets.script_store().push(MemoryReply::Memory);
+        secrets.script_load().push(MemoryReply::Memory);
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        let fundamentals = super::ProductFundamentals::new(&clock, Arc::clone(&secrets));
+        fundamentals.bind_directory(directory);
+        let modify_date = domain::CalendarDate::from_parts(
+            domain::CalendarYear::new(2026_i32),
+            domain::MonthNumber::new(11_u8),
+            domain::DayNumber::new(12_u8),
+        )
+        .expect("날짜");
+        let base_map = Arc::new(sources::DartCorpCodeMap::from_records(
+            vec![sources::DartCorpRecord {
+                corp_code: sources::DartCorpCode::try_new("00164742").expect("고유번호"),
+                corp_name: UntrustedText::try_new("현대자동차").expect("법인명"),
+                corp_eng_name: Some(UntrustedText::try_new("Hyundai Motor").expect("영문명")),
+                stock_code: Some(Symbol::try_new("005380").expect("종목코드")),
+                modify_date,
+            }],
+            0_usize,
+        ));
+        tauri::async_runtime::block_on(async {
+            let WriteCompleted = application::SecretStore::store(
+                secrets.as_ref(),
+                application::SecretKey::DartApiKey,
+                application::SecretValue::new(b"test-dart-key".to_vec()),
+            )
+            .await
+            .expect("키 저장");
+            *fundamentals.corp_map.write().await = Some(base_map);
+        });
+        let remembered =
+            Arc::new(src_tauri::remembered_fundamentals::RememberedFundamentals::new(fundamentals));
+        let source = super::SharedDartCorpMapSource(Arc::clone(&remembered));
+        let resolved =
+            tauri::async_runtime::block_on(sources::DartCorpMapSource::corp_map(&source))
+                .expect("공유 고유번호 맵");
+        let corp_code = sources::DartCorpCode::try_new("00164742").expect("고유번호");
+        assert_eq!(
+            resolved.preferred_symbols_for_corp_code(&corp_code),
+            vec![Symbol::try_new("005387").expect("우선주")],
+            "공유 DartCorpMapSource는 마스터로 보강된 우선주 매핑을 반환해야 한다",
+        );
     }
 }

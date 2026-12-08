@@ -1,6 +1,6 @@
 use crate::collected_links::{CollectedLinker, LinkingTimes};
 use crate::holdings_link::InstrumentDirectory;
-use crate::news_tracking::{MatchName, NewsTracking, match_names};
+use crate::news_tracking::{MatchName, NewsTracking, match_names, preferred_parent_links};
 use crate::platform::background::{CollectorFuture, CollectorWorker};
 use crate::platform::dart_usage::DartUsageMeter;
 use crate::platform::feed_watch::{SharedHeadlines, WatchedFeed, record_feed};
@@ -18,7 +18,7 @@ use application::{SecretStore, SourceState, SourceStatusRepository};
 use domain::{DataSource, Timestamp};
 use scheduler::LoopControl;
 use sources::{NewsLinkHints, TrackedTargets};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Formatter};
 use std::marker::PhantomData;
 use std::pin::Pin;
@@ -489,17 +489,21 @@ fn application_window(now: Timestamp) -> Option<Timestamp> {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct RelinkMemory(Arc<Mutex<BTreeSet<domain::InstrumentId>>>);
+pub struct RelinkMemory(Arc<Mutex<BTreeSet<(domain::InstrumentId, String)>>>);
 
 impl RelinkMemory {
     pub async fn newly_tracked(&self, names: &[MatchName]) -> Vec<MatchName> {
         let mut known = self.0.lock().await;
         let fresh: Vec<MatchName> = names
             .iter()
-            .filter(|name| !known.contains(&name.instrument))
+            .filter(|name| !known.contains(&(name.instrument.clone(), name.name.clone())))
             .cloned()
             .collect();
-        known.extend(names.iter().map(|name| name.instrument.clone()));
+        known.extend(
+            names
+                .iter()
+                .map(|name| (name.instrument.clone(), name.name.clone())),
+        );
         fresh
     }
 }
@@ -508,6 +512,11 @@ impl<R: Runtime, P: PortTypes, F> Debug for AppFeedRunner<R, P, F> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AppFeedRunner").finish_non_exhaustive()
     }
+}
+
+struct TrackedLinkInputs {
+    names: Vec<MatchName>,
+    parent_links: BTreeMap<domain::InstrumentId, Vec<domain::InstrumentId>>,
 }
 
 impl<R: Runtime, P: PortTypes, F: NewsFeed> AppFeedRunner<R, P, F> {
@@ -537,11 +546,11 @@ impl<R: Runtime, P: PortTypes, F: NewsFeed> AppFeedRunner<R, P, F> {
 
     async fn relink_new_names(
         &self,
-        names: &[MatchName],
+        inputs: &TrackedLinkInputs,
         title_linker: Option<&dyn crate::collected_links::TitleLinker>,
         now: Timestamp,
     ) {
-        let fresh = self.relinked.newly_tracked(names).await;
+        let fresh = self.relinked.newly_tracked(&inputs.names).await;
         let Some(linker) = title_linker else {
             return;
         };
@@ -551,8 +560,14 @@ impl<R: Runtime, P: PortTypes, F: NewsFeed> AppFeedRunner<R, P, F> {
         let Some(since) = application_window(now) else {
             return;
         };
-        let Ok(items) =
-            crate::collected_links::relink_recent(&self.repositories, linker, &fresh, since).await
+        let Ok(items) = crate::collected_links::relink_recent_with_parents(
+            &self.repositories,
+            linker,
+            &fresh,
+            Some(&inputs.parent_links),
+            since,
+        )
+        .await
         else {
             return;
         };
@@ -575,7 +590,7 @@ impl<R: Runtime, P: PortTypes, F: NewsFeed> AppFeedRunner<R, P, F> {
         }
     }
 
-    async fn tracked_names(&self) -> Option<Vec<MatchName>> {
+    async fn tracked_links(&self) -> Option<TrackedLinkInputs> {
         let tracking = self.app.try_state::<NewsTracking>()?;
         let directory = self
             .app
@@ -583,7 +598,10 @@ impl<R: Runtime, P: PortTypes, F: NewsFeed> AppFeedRunner<R, P, F> {
             .map_or_else(InstrumentDirectory::default, |names| names.inner().clone());
         let tracked = tracking.tracked().await;
         let settings = self.settings().await;
-        Some(match_names(&tracked, settings.aliases(), &directory))
+        Some(TrackedLinkInputs {
+            names: match_names(&tracked, settings.aliases(), &directory),
+            parent_links: preferred_parent_links(&tracked, &directory),
+        })
     }
 }
 
@@ -600,21 +618,23 @@ impl<R: Runtime, P: PortTypes, F: NewsFeed + 'static> FeedRunner for AppFeedRunn
                 return Err(unopened());
             }
             let ports = self.app.try_state::<Ports<P>>().ok_or_else(unopened)?;
-            let names = self.tracked_names().await;
+            let links = self.tracked_links().await;
             let hints = self.app.try_state::<NewsLinkHints>();
             let linker = self
                 .app
                 .try_state::<CollectedLinker>()
                 .map(|state| Arc::clone(&state.0));
-            if let Some(found) = names.as_deref() {
+            if let Some(found) = links.as_ref() {
                 self.relink_new_names(found, linker.as_deref(), ports.clock.now())
                     .await;
             }
             let arrivals = crate::wake_triggers::ArrivalLog::default();
             let plain =
                 LinkingTimes::new(&self.repositories, linker.as_deref()).recording(&arrivals);
-            let times = match names.as_deref() {
-                Some(found) => plain.with_names(found, hints.as_ref().map(tauri::State::inner)),
+            let times = match links.as_ref() {
+                Some(found) => plain
+                    .with_names(&found.names, hints.as_ref().map(tauri::State::inner))
+                    .with_parent_links(&found.parent_links),
                 None => plain,
             };
             let watched =

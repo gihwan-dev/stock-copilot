@@ -36,7 +36,7 @@
   ".claude/hooks/post-edit.mjs": "620d7f27a8ef4aa5b5fe994ecf9c38a68a0ab8957956554dc4344539ca402b7e",
   ".claude/hooks/reviewer-stop.mjs": "3e0938a7a570e6962b964a0f85fe97df5733f49585a852296851355f23dc82b9",
   ".claude/hooks/subagent-start.mjs": "1a7e0742a7bdafcd8c576fe5e00fab4514a7a175b99d93c8f9706e3c6378eeea",
-  ".codex/config.toml": "29e37a59c7fad44756d86ecc5c0bf63c5b830b1e58565beae801a8dfe5f0eb06",
+  ".codex/config.toml": "34363d043cdefeac37f665f85fbe0a1a8bfdfe188bd365060e2efdec2982ea7d",
   ".codex/hooks.json": "1f46f13202edd74c43db270d4f14dd160ec96c8c5374a77f1c967813e991aa76",
   "crates/testkit-ports/src/lib.rs": "793bfb67364d6b88e768b8f087a04e0e6352680b51feb9ccbe0d2ea30737241a",
   "crates/testkit-ports/src/script.rs": "d0d8ac1f007d6b7ed2564cf78f6d2e9ed510e8f6dc908855546d35265b32aa08",

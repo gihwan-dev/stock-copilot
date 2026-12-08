@@ -79,8 +79,8 @@ pub use stock_matching::{
     MatchDictionaryEntry, MatchNameAmbiguity, MatchNameKind, StockMatcher, TitleMatch,
 };
 pub use tracked_disclosures::{
-    ContactFuture, DartKeySource, DartLatestFeed, MAX_DART_PAGES, SecClientParts, SecContactSource,
-    SecTrackedFeed, SecretFuture, kst_date, sec_contact_header,
+    ContactFuture, CorpMapFuture, DartCorpMapSource, DartKeySource, DartLatestFeed, MAX_DART_PAGES,
+    SecClientParts, SecContactSource, SecTrackedFeed, SecretFuture, kst_date, sec_contact_header,
 };
 pub use tracked_news::{
     MAX_GOOGLE_SEARCHES, MAX_ITEMS_PER_TARGET, MAX_TRACKED_TARGETS, NewsLinkHints,

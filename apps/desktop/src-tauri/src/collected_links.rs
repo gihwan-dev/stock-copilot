@@ -1,3 +1,4 @@
+use crate::holdings_link::InstrumentDirectory;
 use crate::news_tracking::MatchName;
 use application::{
     CollectedCount, CollectedEntry, CollectedItemReads, CollectedKind, CollectedTimes,
@@ -6,7 +7,7 @@ use application::{
 };
 use domain::{InformationSource, InstrumentId, NormalizedUrl, Timestamp, UntrustedText};
 use sources::NewsLinkHints;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -66,6 +67,7 @@ pub struct LinkingTimes<'a, S> {
     linker: Option<&'a dyn TitleLinker>,
     names: Option<&'a [MatchName]>,
     hints: Option<&'a NewsLinkHints>,
+    parent_links: Option<&'a BTreeMap<InstrumentId, Vec<InstrumentId>>>,
     arrivals: Option<&'a crate::wake_triggers::ArrivalLog>,
     linked: AtomicU32,
     probe: ProbeCounts,
@@ -87,6 +89,7 @@ impl<'a, S> LinkingTimes<'a, S> {
             linker,
             names: None,
             hints: None,
+            parent_links: None,
             arrivals: None,
             linked: AtomicU32::new(0),
             probe: ProbeCounts {
@@ -107,6 +110,15 @@ impl<'a, S> LinkingTimes<'a, S> {
     ) -> Self {
         self.names = Some(names);
         self.hints = hints;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_parent_links(
+        mut self,
+        parent_links: &'a BTreeMap<InstrumentId, Vec<InstrumentId>>,
+    ) -> Self {
+        self.parent_links = Some(parent_links);
         self
     }
 
@@ -168,13 +180,69 @@ const fn url_of(entry: &CollectedEntry) -> &NormalizedUrl {
     }
 }
 
+#[must_use]
+pub fn linked_instrument_ids(
+    directory: &InstrumentDirectory,
+    instrument: &InstrumentId,
+) -> BTreeSet<InstrumentId> {
+    let mut ids = BTreeSet::new();
+    let _inserted_self = ids.insert(instrument.clone());
+    let own_symbol = directory
+        .by_instrument(instrument)
+        .map(|entry| entry.master.row().symbol.clone())
+        .or_else(|| domain::Symbol::try_new(instrument.as_str()).ok());
+    if let Some(symbol) = own_symbol {
+        if let Ok(own_id) = InstrumentId::try_new(symbol.as_str()) {
+            let _inserted_own = ids.insert(own_id);
+        }
+        if let Some(parent) = directory.parent_common_symbol(&symbol) {
+            if let Ok(parent_id) = InstrumentId::try_new(parent.as_str()) {
+                let _inserted_parent = ids.insert(parent_id);
+            }
+            if let Some(parent_instrument) =
+                directory.instrument_of(domain::KnownMarket::Kr, &parent)
+            {
+                let _inserted_parent_opaque = ids.insert(parent_instrument);
+            }
+        }
+    }
+    ids
+}
+
+fn expand_preferred_parents(
+    found: &mut BTreeSet<InstrumentId>,
+    parent_links: Option<&BTreeMap<InstrumentId, Vec<InstrumentId>>>,
+) {
+    let Some(links) = parent_links else {
+        return;
+    };
+    let extra: Vec<InstrumentId> = found
+        .iter()
+        .filter_map(|instrument| links.get(instrument))
+        .flatten()
+        .cloned()
+        .collect();
+    found.extend(extra);
+}
+
 pub async fn relink_recent<S: CollectedItemReads + InformationLinks>(
     store: &S,
     linker: &dyn TitleLinker,
     names: &[MatchName],
     since: Timestamp,
 ) -> Result<u32, SystemPortError> {
-    if names.is_empty() {
+    relink_recent_with_parents(store, linker, names, None, since).await
+}
+
+pub async fn relink_recent_with_parents<S: CollectedItemReads + InformationLinks>(
+    store: &S,
+    linker: &dyn TitleLinker,
+    names: &[MatchName],
+    parent_links: Option<&BTreeMap<InstrumentId, Vec<InstrumentId>>>,
+    since: Timestamp,
+) -> Result<u32, SystemPortError> {
+    let has_parents = parent_links.is_some_and(|links| !links.is_empty());
+    if names.is_empty() && !has_parents {
         return Ok(0);
     }
     let mut changed = 0_u32;
@@ -184,6 +252,7 @@ pub async fn relink_recent<S: CollectedItemReads + InformationLinks>(
             let mut merged: BTreeSet<InstrumentId> = item.instruments.iter().cloned().collect();
             let before = merged.len();
             merged.extend(found);
+            expand_preferred_parents(&mut merged, parent_links);
             let Some(key) = key_of(&item.entry) else {
                 continue;
             };
@@ -223,6 +292,7 @@ fn named(
     entry: &CollectedEntry,
     names: &[MatchName],
     hints: Option<&NewsLinkHints>,
+    parent_links: Option<&BTreeMap<InstrumentId, Vec<InstrumentId>>>,
 ) -> Vec<InstrumentId> {
     let mut found: BTreeSet<InstrumentId> = linker
         .instruments_named(title_of(entry), names)
@@ -231,6 +301,7 @@ fn named(
     if let Some(known) = hints {
         found.extend(known.take(url_of(entry)));
     }
+    expand_preferred_parents(&mut found, parent_links);
     found.into_iter().collect()
 }
 
@@ -248,7 +319,7 @@ where
             return Ok(());
         };
         let instruments = if let Some(names) = self.names {
-            named(linker, entry, names, self.hints)
+            named(linker, entry, names, self.hints, self.parent_links)
         } else {
             let settings = self
                 .store
