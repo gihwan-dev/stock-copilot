@@ -49,8 +49,14 @@ const reachable = (page, label) =>
 
 const sheetHandle = (page) =>
   page.getByRole("separator", { name: "채팅 너비 조절" });
+const rightSheetHandle = (page) =>
+  page.getByRole("separator", { name: "채팅 오른쪽 너비 조절" });
+const topSheetHandle = (page) =>
+  page.getByRole("separator", { name: "채팅 높이 조절" });
 const panelBox = (page) =>
   sheetHandle(page).locator("xpath=following-sibling::*[1]").boundingBox();
+const windowBox = (page) =>
+  page.locator("[data-assistant-window]").boundingBox();
 const frameBox = (page) =>
   page.locator('aside[aria-label="AI 채팅"]').boundingBox();
 const sheetMinimum = 448;
@@ -64,7 +70,11 @@ const setWidth = async (page, width) => {
 const widthHolds = async (page, width) => {
   const panel = await panelBox(page);
   const frame = await frameBox(page);
-  const widest = Math.max(sheetMinimum, frame.width * sheetMaximum);
+  const leftSep = await sheetHandle(page).boundingBox();
+  const rightSep = await rightSheetHandle(page).boundingBox();
+  const available =
+    frame.width - (leftSep?.width ?? 0) - (rightSep?.width ?? 0);
+  const widest = Math.max(sheetMinimum, available * sheetMaximum);
   if (width === "narrowest") return Math.abs(panel.width - sheetMinimum) <= 1;
   if (width === "widest") return Math.abs(panel.width - widest) <= 2;
   return panel.width >= sheetMinimum - 1 && panel.width <= widest + 2;
@@ -137,7 +147,7 @@ test("the closed chat launcher covers no page button when the page is scrolled t
         });
         await page.waitForTimeout(100);
         const launcher = await page
-          .locator("[data-chat-launcher]")
+          .locator("[data-chat-launcher-bar]")
           .boundingBox();
         const covered = await page.evaluate((box) => {
           const inside = (item) => {
@@ -279,7 +289,7 @@ const passThrough = (page, limit) =>
     );
     const top = frame.getBoundingClientRect().top;
     const launcher = globalThis.document
-      .querySelector("[data-chat-launcher]")
+      .querySelector("[data-chat-launcher-bar]")
       ?.getBoundingClientRect();
     const apart = (rect) =>
       launcher === undefined ||
@@ -609,6 +619,148 @@ test("clicking show signal cards after the 4s spotlight fades still re-lights an
       } finally {
         await context.close();
       }
+    }
+  });
+});
+
+test("floating chat window drags freely in 2D, resizes vertically, persists across reload, and resets on double-click", async () => {
+  await withAuditServer(async (target) => {
+    const { context, page } = await openPage(target, "home-ready", "wide");
+    try {
+      await openChat(page);
+      await page.locator("aside textarea").last().fill("drag-keeps-draft");
+      const before = await windowBox(page);
+      const handle = await page
+        .locator("[data-chat-drag-handle]")
+        .boundingBox();
+      await page.mouse.move(
+        handle.x + handle.width / 2,
+        handle.y + handle.height / 2,
+      );
+      await page.mouse.down();
+      await page.mouse.move(
+        handle.x + handle.width / 2 - 220,
+        handle.y + handle.height / 2 + 48,
+        { steps: 8 },
+      );
+      await page.mouse.up();
+      await page.waitForTimeout(100);
+      const moved = await windowBox(page);
+      assert.ok(moved.x < before.x - 100);
+      assert.ok(Math.abs(moved.width - before.width) <= 8);
+      assert.equal(
+        await page.locator("aside textarea").last().inputValue(),
+        "drag-keeps-draft",
+      );
+      const topSep = await topSheetHandle(page).boundingBox();
+      await page.mouse.move(
+        topSep.x + topSep.width / 2,
+        topSep.y + topSep.height / 2,
+      );
+      await page.mouse.down();
+      await page.mouse.move(
+        topSep.x + topSep.width / 2,
+        topSep.y + topSep.height / 2 + 120,
+        { steps: 8 },
+      );
+      await page.mouse.up();
+      await page.waitForTimeout(100);
+      const resized = await windowBox(page);
+      assert.ok(resized.height < moved.height - 60);
+      assert.ok(resized.y > moved.y + 60);
+      const storedLayout = await page.evaluate(() =>
+        globalThis.localStorage.getItem("stock-copilot.chat-float-layout"),
+      );
+      assert.notEqual(storedLayout, null);
+      await page.reload();
+      await page.waitForFunction(() => globalThis.auditState === "ready");
+      await openChat(page);
+      const restored = await windowBox(page);
+      assert.ok(Math.abs(restored.x - resized.x) <= 8);
+      assert.ok(Math.abs(restored.y - resized.y) <= 8);
+      assert.ok(Math.abs(restored.height - resized.height) <= 8);
+      await page.locator("[data-chat-drag-handle]").dblclick();
+      await page.waitForTimeout(100);
+      const reset = await windowBox(page);
+      assert.ok(Math.abs(reset.x - before.x) <= 4);
+      assert.ok(Math.abs(reset.width - before.width) <= 4);
+      assert.ok(Math.abs(reset.height - before.height) <= 6);
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+test("crosshair context picker highlights hovered scopes, blocks underlying clicks, delivers hierarchical quotes to chat, and exits on Escape or cancel", async () => {
+  await withAuditServer(async (target) => {
+    const { context, page } = await openPage(target, "home-ready", "wide");
+    try {
+      const scopeItem = page.locator('[data-context-scope="item"]').first();
+      await scopeItem.waitFor();
+      const itemBox = await scopeItem.boundingBox();
+      await page.click("[data-context-picker-trigger]");
+      await page.locator("[data-context-picker-canvas]").waitFor();
+      await page.locator("[data-context-picker-hud]").waitFor();
+      await page.mouse.move(
+        itemBox.x + itemBox.width / 2,
+        itemBox.y + itemBox.height / 2,
+      );
+      await page.waitForFunction(() =>
+        (
+          globalThis.document.querySelector("[data-context-picker-hud]")
+            ?.textContent ?? ""
+        ).includes("›"),
+      );
+      await page.keyboard.press("Escape");
+      await page
+        .locator("[data-context-picker-canvas]")
+        .waitFor({ state: "detached" });
+      assert.equal(
+        await page.locator("aside textarea").last().isVisible(),
+        false,
+      );
+      const card = page.locator('[data-context-scope="card"]').first();
+      const cardBox = await card.boundingBox();
+      await page.mouse.move(cardBox.x + 24, cardBox.y + 24);
+      await page.keyboard.down("Control");
+      await page.mouse.click(cardBox.x + 24, cardBox.y + 24);
+      await page.keyboard.up("Control");
+      await page.locator("[data-context-picker-canvas]").waitFor();
+      const clickableInScope = scopeItem.locator("button").first();
+      const clickBox =
+        (await clickableInScope.count()) > 0
+          ? await clickableInScope.boundingBox()
+          : itemBox;
+      await page.mouse.move(
+        clickBox.x + clickBox.width / 2,
+        clickBox.y + clickBox.height / 2,
+      );
+      await page.mouse.click(
+        clickBox.x + clickBox.width / 2,
+        clickBox.y + clickBox.height / 2,
+      );
+      await page
+        .locator("[data-context-picker-canvas]")
+        .waitFor({ state: "detached" });
+      await page.locator("aside textarea").last().waitFor();
+      assert.equal(await page.getByRole("button", { name: "닫기" }).count(), 0);
+      await page.waitForFunction(() =>
+        (
+          globalThis.document.querySelector('aside[aria-label="AI 채팅"]')
+            ?.textContent ?? ""
+        ).includes("›"),
+      );
+      await page
+        .locator("aside")
+        .getByRole("button", { name: "화면 요소 선택" })
+        .click();
+      await page.locator("[data-context-picker-hud]").waitFor();
+      await page.click("[data-context-picker-cancel]");
+      await page
+        .locator("[data-context-picker-hud]")
+        .waitFor({ state: "detached" });
+    } finally {
+      await context.close();
     }
   });
 });

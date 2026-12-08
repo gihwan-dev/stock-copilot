@@ -53,3 +53,31 @@ export const settingsKeys = {
 } as const;
 
 export type AppQueryKey = (typeof queryKeys)[keyof typeof queryKeys];
+
+export const coreInvalidationPlans = {
+  all: { scope: "all" },
+  settings: {
+    scope: "keys",
+    keys: [queryKeys.settings, queryKeys.allocation, queryKeys.selfCheck],
+  },
+  portfolio: {
+    scope: "keys",
+    keys: [
+      queryKeys.portfolio,
+      queryKeys.allocation,
+      queryKeys.importantDisclosures,
+    ],
+  },
+  transactions: {
+    scope: "keys",
+    keys: [queryKeys.transactions, queryKeys.portfolio, queryKeys.allocation],
+  },
+  status: {
+    scope: "keys",
+    keys: [queryKeys.selfCheck, queryKeys.status, queryKeys.settings],
+  },
+  jobs: { scope: "keys", keys: [queryKeys.status, queryKeys.weeklyReview] },
+  activity: { scope: "keys", keys: [queryKeys.importantDisclosures] },
+  briefing: { scope: "keys", keys: [queryKeys.briefings] },
+  navigation: { scope: "keys", keys: [] },
+} as const;

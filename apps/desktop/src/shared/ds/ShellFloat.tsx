@@ -1,106 +1,222 @@
 import { useId, useState, type ReactElement } from "react";
-import { Group, Panel, Separator } from "react-resizable-panels";
-import { text } from "../lib";
 import {
+  Group,
+  Panel,
+  Separator,
+  useGroupCallbackRef,
+  type GroupImperativeHandle,
+} from "react-resizable-panels";
+import {
+  floatTools,
+  layoutPercent,
+  panelShareText,
+  text,
+  type LayoutPercent,
+  type PanelShare,
+  type UiText,
+} from "../lib";
+import {
+  panelSupport,
   readSheetShare,
   saveSheetShare,
   sheetLimits,
   useFollowEnd,
 } from "../platform/input";
-import { Icon } from "./Icon";
-import { ScrollArea } from "./ScrollArea";
 import {
   ChatFooter,
-  ShellChatBar,
-  usePanelState,
+  ChatHead,
   type AppShellProps,
+  type ChatProps,
   type PanelState,
 } from "./ShellParts";
-
-export const AssistantLauncher = (props: {
-  readonly onChange: AppShellProps["onAssistantOpenChange"];
-}): ReactElement => (
-  <button
-    type="button"
-    data-chat-launcher=""
-    title={text("shell.chatDropHint", "ko")}
-    onClick={(): void => {
-      if (props.onChange !== undefined) props.onChange("open");
-    }}
-    className="inline-flex items-center gap-space-2 px-space-4 py-space-3 rounded-md cursor-pointer bg-primary text-on-primary text-body-sm font-semibold hover:bg-primary-hover focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-focus-ring focus-visible:outline-offset-focus"
-  >
-    <Icon name="message-square" size="icon-md" />
-    {text("nav.chat", "ko")}
-  </button>
-);
-
+import { ChatDragHandle, ChatScroll } from "./ShellPicker";
 const sheetClasses = {
   open: "flex flex-col flex-1 bg-surface shadow-popover rounded-md border-hairline border-solid border-line scroll-flex pointer-catch",
   closed: "hidden",
 } as const;
-
-export const AssistantSheet = (props: {
+const handleHidden = { open: undefined, closed: "true" } as const;
+const hHandleClasses = {
+  open: "flex-none pl-gap-hairline pointer-catch hover:bg-primary focus-visible:bg-primary focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-focus-ring",
+  closed: "flex-none pl-gap-hairline pointer-pass",
+} as const;
+const vHandleClasses = {
+  open: "flex-none pt-gap-hairline pointer-catch hover:bg-primary focus-visible:bg-primary focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-focus-ring",
+  closed: "flex-none pt-gap-hairline pointer-pass",
+} as const;
+const AssistantSheet = (props: {
   readonly state: PanelState;
+  readonly onReset?: () => void;
   readonly children: AppShellProps["assistant"];
 }): ReactElement => (
-  <div className={sheetClasses[props.state]}>{props.children}</div>
+  <div data-assistant-window="" className={sheetClasses[props.state]}>
+    <ChatDragHandle onReset={props.onReset} />
+    <div className="flex flex-col flex-1 scroll-flex">{props.children}</div>
+  </div>
 );
-
-const handleHidden = { open: undefined, closed: "true" } as const;
-
-const sheetHandleClasses = {
-  open: "flex-none pl-gap-hairline pointer-catch hover:bg-primary focus-visible:bg-primary focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-focus-ring",
-  closed: "flex-none pl-gap-hairline",
-} as const;
-
-export const ResizableSheet = (props: {
+type SpacerId =
+  "assistant-left" | "assistant-right" | "assistant-top" | "assistant-bottom";
+type AxisArgs = {
+  readonly axis: "horizontal" | "vertical";
+  readonly resetKey?: "a" | "b";
+  readonly ids: readonly [
+    SpacerId,
+    typeof sheetLimits.id | "assistant-window",
+    SpacerId,
+  ];
+  readonly shares: ReturnType<typeof floatTools.horizontal>;
+  readonly minMid: typeof sheetLimits.minSize | typeof sheetLimits.minHeight;
+  readonly maxMid: typeof sheetLimits.maxSize | PanelShare;
+  readonly labels: readonly [UiText, UiText];
   readonly state: PanelState;
-  readonly children: ReactElement;
-}): ReactElement => {
-  const [share] = useState(readSheetShare);
-  return (
-    <Group
-      orientation="horizontal"
-      onLayoutChanged={(layout, meta): void => {
-        if (meta.isUserInteraction)
-          saveSheetShare({
-            asPercentage:
-              new Map(Object.entries(meta.requestedLayout ?? layout)).get(
-                sheetLimits.id,
-              ) ?? 0,
-          });
-      }}
-      className="flex flex-1 scroll-flex"
-    >
-      <Panel id="assistant-gap" className="flex" />
-      <Separator
-        aria-label={text("shell.resizeChat", "ko")}
-        disabled={props.state === "closed"}
-        aria-hidden={handleHidden[props.state]}
-        onDoubleClick={(): void => {
-          saveSheetShare({ asPercentage: share });
-        }}
-        className={sheetHandleClasses[props.state]}
-      />
-      <Panel
-        id={sheetLimits.id}
-        defaultSize={share}
-        minSize={sheetLimits.minSize}
-        maxSize={sheetLimits.maxSize}
-        className="flex flex-col scroll-flex"
-      >
-        {props.children}
-      </Panel>
-    </Group>
-  );
+  readonly setGroup: (handle: Readonly<GroupImperativeHandle> | null) => void;
+  readonly onReset: () => void;
+  readonly onSave: (
+    start: LayoutPercent | undefined,
+    mid: LayoutPercent | undefined,
+  ) => void;
+  readonly content: ReactElement;
 };
-
-const ChatScroll = (props: { readonly chat: ReactElement }): ReactElement => (
-  <ScrollArea direction="vertical">
-    <div className="p-space-4 flex flex-col gap-space-3">{props.chat}</div>
-  </ScrollArea>
+const sheetHandle = (args: {
+  readonly axis: "horizontal" | "vertical";
+  readonly state: PanelState;
+  readonly label: UiText;
+  readonly onReset: () => void;
+}): ReactElement => (
+  <Separator
+    aria-label={args.label}
+    disableDoubleClick
+    disabled={args.state === "closed"}
+    aria-hidden={handleHidden[args.state]}
+    onDoubleClick={args.onReset}
+    className={
+      args.axis === "horizontal"
+        ? hHandleClasses[args.state]
+        : vHandleClasses[args.state]
+    }
+  />
 );
-
+const axisGroup = (args: AxisArgs): ReactElement => (
+  <Group
+    key={args.resetKey}
+    groupRef={args.setGroup}
+    orientation={args.axis}
+    onLayoutChanged={(layout, meta): void => {
+      if (!meta.isUserInteraction) return;
+      const m = new Map(Object.entries(meta.requestedLayout ?? layout));
+      const start = m.get(args.ids[0]);
+      const mid = m.get(args.ids[1]);
+      args.onSave(
+        start === undefined ? undefined : layoutPercent(start),
+        mid === undefined ? undefined : layoutPercent(mid),
+      );
+    }}
+    className="flex flex-1 scroll-flex pointer-pass"
+  >
+    <Panel
+      id={args.ids[0]}
+      defaultSize={panelShareText(args.shares.start)}
+      minSize="0"
+      className="flex pointer-pass"
+    />
+    {sheetHandle({
+      axis: args.axis,
+      state: args.state,
+      label: args.labels[0],
+      onReset: args.onReset,
+    })}
+    <Panel
+      id={args.ids[1]}
+      defaultSize={panelShareText(args.shares.middle)}
+      minSize={args.minMid}
+      maxSize={args.maxMid}
+      className="flex flex-col scroll-flex pointer-pass"
+    >
+      {args.content}
+    </Panel>
+    {sheetHandle({
+      axis: args.axis,
+      state: args.state,
+      label: args.labels[1],
+      onReset: args.onReset,
+    })}
+    <Panel
+      id={args.ids[2]}
+      defaultSize={panelShareText(args.shares.end)}
+      minSize="0"
+      className="flex pointer-pass"
+    />
+  </Group>
+);
+const readInitialRect = (): ReturnType<typeof sheetLimits.readRect> =>
+  floatTools.nextWidth(sheetLimits.readRect(), readSheetShare());
+const ResizableSheet = (props: {
+  readonly state: PanelState;
+  readonly children: AppShellProps["assistant"];
+}): ReactElement => {
+  const [initial, setInitial] = useState(readInitialRect);
+  const [resetKey, setResetKey] = useState<"a" | "b">("a");
+  const [hGroup, setHGroup] = useGroupCallbackRef();
+  const [vGroup, setVGroup] = useGroupCallbackRef();
+  useFollowEnd(useId(), "none", { state: props.state, hGroup, vGroup });
+  const reset = (): void => {
+    saveSheetShare({ rect: floatTools.defaultRect });
+    setInitial(floatTools.defaultRect);
+    setResetKey((k) => (k === "a" ? "b" : "a"));
+  };
+  return axisGroup({
+    axis: "horizontal",
+    resetKey,
+    ids: ["assistant-left", sheetLimits.id, "assistant-right"],
+    shares: floatTools.horizontal(initial),
+    minMid: sheetLimits.minSize,
+    maxMid: sheetLimits.maxSize,
+    labels: [
+      text("shell.resizeChat", "ko"),
+      text("shell.resizeChatRight", "ko"),
+    ],
+    state: props.state,
+    setGroup: setHGroup,
+    onReset: reset,
+    onSave: (left, width): void => {
+      saveSheetShare({
+        rect: floatTools.merge(sheetLimits.readRect(), { left, width }),
+      });
+    },
+    content: axisGroup({
+      axis: "vertical",
+      ids: ["assistant-top", "assistant-window", "assistant-bottom"],
+      shares: floatTools.vertical(initial),
+      minMid: sheetLimits.minHeight,
+      maxMid: panelShareText(layoutPercent(100)),
+      labels: [
+        text("shell.resizeChatHeight", "ko"),
+        text("shell.resizeChatBottom", "ko"),
+      ],
+      state: props.state,
+      setGroup: setVGroup,
+      onReset: reset,
+      onSave: (top, height): void => {
+        saveSheetShare({
+          rect: floatTools.merge(sheetLimits.readRect(), { top, height }),
+        });
+      },
+      content: (
+        <AssistantSheet state={props.state} onReset={reset}>
+          {props.children}
+        </AssistantSheet>
+      ),
+    }),
+  });
+};
+export const AssistantHost = (props: {
+  readonly state: PanelState;
+  readonly children: AppShellProps["assistant"];
+}): ReactElement =>
+  panelSupport() === "resizable" ? (
+    <ResizableSheet state={props.state}>{props.children}</ResizableSheet>
+  ) : (
+    <AssistantSheet state={props.state}>{props.children}</AssistantSheet>
+  );
 export const ChatBody = (props: {
   readonly chat: ReactElement;
   readonly composer: ReactElement | null;
@@ -116,41 +232,18 @@ export const ChatBody = (props: {
     </>
   );
 };
-
-export const ShellMain = (props: {
-  readonly shell: AppShellProps;
-  readonly state: PanelState;
-  readonly onChange: (next: PanelState) => void;
-}): ReactElement => (
-  <main className="relative flex-1 flex flex-col scroll-flex">
-    <ShellChatBar
-      chat={props.shell.chat ?? null}
+export const ChatContent = (props: ChatProps): ReactElement => (
+  <>
+    <ChatHead
+      notice={props.notice ?? null}
       state={props.state}
       onChange={props.onChange}
     />
-    {props.shell.main === "fill" ? (
-      <div className="flex-1 flex flex-col scroll-flex">
-        {props.shell.children}
-      </div>
-    ) : (
-      <ScrollArea direction="vertical">{props.shell.children}</ScrollArea>
-    )}
-  </main>
+    <ChatBody chat={props.chat} composer={props.composer ?? null} />
+  </>
 );
-
-type PanelPair = readonly [PanelState, (next: PanelState) => void];
-
-export const useShellPanels = (
-  shell: AppShellProps,
-): { readonly chat: PanelPair; readonly list: PanelPair } => ({
-  chat: usePanelState(
-    shell.chatOpen,
-    shell.defaultChatOpen,
-    shell.onChatOpenChange,
-  ),
-  list: usePanelState(
-    shell.listOpen,
-    shell.defaultListOpen,
-    shell.onListOpenChange,
-  ),
-});
+export const PanelLayout = (props: {
+  readonly fallback: ReactElement;
+  readonly children: ReactElement;
+}): ReactElement =>
+  panelSupport() === "resizable" ? props.children : props.fallback;

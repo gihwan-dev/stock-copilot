@@ -1,54 +1,72 @@
 import {
   clampPanelShare,
-  parseInputValue,
-  parseFreeText,
+  emptyFreeText,
   err,
-  type InputValue,
-  type FreeText,
+  floatTools,
+  panelShareText,
+  parseFreeText,
+  parseInputValue,
   type BrandError,
-  type PanelBounds,
+  type ClipboardResult,
+  type FloatHostControl,
+  type FloatingChatRect,
+  type FreeText,
+  type InputValue,
   type PanelShare,
   type Result,
 } from "../lib";
 import {
-  useEffect,
-  useState,
   useSyncExternalStore,
   type ChangeEvent,
   type KeyboardEvent,
   type RefObject,
 } from "react";
+import { attachFloatWindowDrag } from "./canvasTheme";
+import { pinViewport } from "./signal-guide";
+import { useFlagEffect, useFollowEffect } from "./useCoreEvent";
 
 export const inputEventValue = (
-  event: Readonly<ChangeEvent<HTMLInputElement | HTMLSelectElement>>,
-): Result<InputValue, BrandError> => parseInputValue(event.currentTarget.value);
-export const inputCommit = (
-  event: Readonly<KeyboardEvent<HTMLInputElement>>,
-  composition: "idle" | "composing" | "ending" = "idle",
+  e: Readonly<ChangeEvent<HTMLInputElement | HTMLSelectElement>>,
+): Result<InputValue, BrandError> => parseInputValue(e.currentTarget.value);
+const legacyComp = (e: {
+  readonly keyCode: KeyboardEvent["keyCode"];
+}): "yes" | "no" => (e.keyCode === 229 ? "yes" : "no");
+const isComp = (
+  e: Readonly<KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>>,
+  c: "idle" | "composing" | "ending",
+): "yes" | "no" =>
+  e.nativeEvent.isComposing ||
+  legacyComp(e.nativeEvent) === "yes" ||
+  c !== "idle"
+    ? "yes"
+    : "no";
+const commitKey = (
+  e: Readonly<KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>>,
+  c: "idle" | "composing" | "ending",
+  kind: "input" | "chat",
 ): "commit" | "ignore" => {
-  if (event.key !== "Enter") return "ignore";
-  if (
-    event.nativeEvent.isComposing ||
-    legacyComposition(event.nativeEvent) === "composing" ||
-    composition !== "idle"
-  ) {
-    event.preventDefault();
+  if (e.key !== "Enter" || (kind === "chat" && e.shiftKey)) return "ignore";
+  if (isComp(e, c) === "yes") {
+    if (kind === "input" || c === "ending") e.preventDefault();
     return "ignore";
   }
+  if (kind === "chat") e.preventDefault();
   return "commit";
 };
-const legacyComposition = (event: {
-  readonly keyCode: KeyboardEvent["keyCode"];
-}): "composing" | "idle" => (event.keyCode === 229 ? "composing" : "idle");
+export const inputCommit = (
+  e: Readonly<KeyboardEvent<HTMLInputElement>>,
+  c: "idle" | "composing" | "ending" = "idle",
+): "commit" | "ignore" => commitKey(e, c, "input");
+const clip = (): Clipboard | undefined => navigator.clipboard;
 export const pasteInputValue = (
-  receive: (result: Result<InputValue, BrandError | ClipboardError>) => void,
+  receive: (r: ClipboardResult) => void,
 ): void => {
-  const source = clipboard();
-  if (source === undefined) {
+  const s = clip();
+  if (s === undefined) {
     receive(err({ kind: "clipboard-unavailable" }));
     return;
   }
-  source.readText().then(
+  s.readText().then(
     (raw): void => {
       receive(parseInputValue(raw.trim()));
     },
@@ -57,97 +75,53 @@ export const pasteInputValue = (
     },
   );
 };
-type ClipboardError = {
-  readonly kind: "clipboard-unavailable" | "clipboard-denied";
-};
-
-const clipboard = (): Clipboard | undefined => navigator.clipboard;
-
 export const focusDialogInput = (
   ref: Readonly<RefObject<HTMLDivElement | null>>,
 ): void => {
-  const popup = ref.current;
-  const target =
-    popup?.querySelector<HTMLElement>(
-      'input:not([type="hidden"]):not([disabled]),select:not([disabled]),textarea:not([disabled])',
-    ) ??
-    popup?.querySelector<HTMLElement>("button:not([disabled])") ??
-    popup;
-  target?.focus();
+  const p = ref.current;
+  const sel =
+    'input:not([type="hidden"]):not([disabled]),select:not([disabled]),textarea:not([disabled])';
+  (
+    p?.querySelector<HTMLElement>(sel) ??
+    p?.querySelector<HTMLElement>("button:not([disabled])") ??
+    p
+  )?.focus();
 };
-
-const chartMoves = new Map<string, "next" | "previous" | "first" | "last">([
-  ["ArrowRight", "next"],
-  ["ArrowDown", "next"],
-  ["ArrowLeft", "previous"],
-  ["ArrowUp", "previous"],
-  ["Home", "first"],
-  ["End", "last"],
-]);
 export const chartNavigation = (
-  event: Readonly<KeyboardEvent<HTMLButtonElement>>,
+  e: Readonly<KeyboardEvent<HTMLButtonElement>>,
 ): "next" | "previous" | "first" | "last" | "ignore" => {
-  const move = chartMoves.get(event.key);
-  if (move === undefined) return "ignore";
-  event.preventDefault();
-  return move;
+  const k = parseFreeText(e.key);
+  const m = k.kind === "ok" ? floatTools.chartMove(k.value) : undefined;
+  if (m === undefined) return "ignore";
+  e.preventDefault();
+  return m;
 };
-
 export const chatEventValue = (
-  event: Readonly<ChangeEvent<HTMLTextAreaElement>>,
-): Result<FreeText, BrandError> => parseFreeText(event.currentTarget.value);
+  e: Readonly<ChangeEvent<HTMLTextAreaElement>>,
+): Result<FreeText, BrandError> => parseFreeText(e.currentTarget.value);
 export const chatCommit = (
-  event: Readonly<KeyboardEvent<HTMLTextAreaElement>>,
-  composition: "idle" | "composing" | "ending",
-): "commit" | "ignore" => {
-  if (event.key !== "Enter" || event.shiftKey) return "ignore";
-  if (
-    event.nativeEvent.isComposing ||
-    legacyComposition(event.nativeEvent) === "composing" ||
-    composition !== "idle"
-  ) {
-    if (composition === "ending") event.preventDefault();
-    return "ignore";
-  }
-  event.preventDefault();
-  return "commit";
-};
-
+  e: Readonly<KeyboardEvent<HTMLTextAreaElement>>,
+  c: "idle" | "composing" | "ending",
+): "commit" | "ignore" => commitKey(e, c, "chat");
 export const shellDismiss = (
-  event: Readonly<KeyboardEvent<HTMLDivElement>>,
+  e: Readonly<KeyboardEvent<HTMLDivElement>>,
 ): "dismiss" | "ignore" => {
-  if (event.key !== "Escape") return "ignore";
-  event.preventDefault();
+  if (e.key !== "Escape") return "ignore";
+  e.preventDefault();
   return "dismiss";
 };
-
-const chatWidthKey = "stock-copilot.chat-share";
-const sheetWidthKey = "stock-copilot.chat-sheet-share";
-const wideQuery = "(min-width: 80rem)";
-const chatPixels = 384;
-const sidebarPixels = 232;
-const fallbackShare = 33;
-
-const viewportShare = (): number => {
-  const width =
-    typeof document === "undefined"
-      ? 0
-      : document.documentElement.clientWidth - sidebarPixels;
-  return width > 0 ? (chatPixels / width) * 100 : fallbackShare;
-};
-const chatBounds: PanelBounds = { min: 25, max: 50, initial: fallbackShare };
-
-export const chatPanelLimits = {
-  min: clampPanelShare(25, chatBounds),
-  max: clampPanelShare(50, chatBounds),
+const K = {
+  chat: "stock-copilot.chat-share",
+  sheet: "stock-copilot.chat-sheet-share",
+  rect: "stock-copilot.chat-float-layout",
+  wide: "(min-width: 80rem)",
 } as const;
-
-const subscribeWide = (onChange: () => void): (() => void) => {
-  const media =
-    typeof matchMedia === "function" ? matchMedia(wideQuery) : undefined;
-  media?.addEventListener("change", onChange);
+export const chatPanelLimits = floatTools.chatLimits;
+const subWide = (fn: () => void): (() => void) => {
+  const m = typeof matchMedia === "function" ? matchMedia(K.wide) : undefined;
+  m?.addEventListener("change", fn);
   return (): void => {
-    media?.removeEventListener("change", onChange);
+    m?.removeEventListener("change", fn);
   };
 };
 export const panelSupport = (): "resizable" | "static" =>
@@ -155,95 +129,122 @@ export const panelSupport = (): "resizable" | "static" =>
 const readWide = (): "resizable" | "static" =>
   panelSupport() === "resizable" &&
   typeof matchMedia === "function" &&
-  matchMedia(wideQuery).matches
+  matchMedia(K.wide).matches
     ? "resizable"
     : "static";
 export const useShellResize = (): "resizable" | "static" =>
-  useSyncExternalStore(subscribeWide, readWide, (): "static" => "static");
-
-export const initialChatShare = (): PanelShare =>
-  clampPanelShare(viewportShare(), chatBounds);
-const writeStorage = (write: (storage: Storage) => void): void => {
-  if (typeof localStorage === "undefined") return;
-  new Promise<void>((resolve) => {
-    write(localStorage);
-    resolve();
-  }).catch((): void => undefined);
+  useSyncExternalStore(subWide, readWide, (): "static" => "static");
+export const initialChatShare = (): PanelShare => {
+  const w =
+    typeof document === "undefined"
+      ? 0
+      : document.documentElement.clientWidth - 232;
+  return clampPanelShare(w > 0 ? (384 / w) * 100 : 33, floatTools.chatBounds);
 };
-const storedShare = (key: string): string | null =>
-  typeof localStorage === "undefined" ? null : localStorage.getItem(key);
-type SaveShare = (size: { readonly asPercentage: number | PanelShare }) => void;
-const storeShare =
-  (key: string, bounds: PanelBounds): SaveShare =>
-  (size): void => {
-    if (typeof size.asPercentage === "string" || size.asPercentage > 0)
-      writeStorage((storage): void => {
-        storage.setItem(key, clampPanelShare(size.asPercentage, bounds));
-      });
-  };
+const writeStore = (fn: (s: Storage) => void): void => {
+  if (typeof localStorage !== "undefined")
+    new Promise<void>((r) => {
+      fn(localStorage);
+      r();
+    }).catch((): void => undefined);
+};
+const getItem = (k: string): string | null =>
+  typeof localStorage === "undefined" ? null : localStorage.getItem(k);
 export const readChatShare = (): PanelShare =>
-  clampPanelShare(storedShare(chatWidthKey) ?? initialChatShare(), chatBounds);
-export const saveChatShare = storeShare(chatWidthKey, chatBounds);
-const sheetBounds: PanelBounds = { min: 20, max: 85, initial: 50 };
-export const sheetLimits = {
-  id: "assistant-sheet",
-  minSize: 448,
-  maxSize: "85",
-} as const;
+  clampPanelShare(getItem(K.chat) ?? initialChatShare(), floatTools.chatBounds);
+export const saveChatShare = (size: {
+  readonly asPercentage: number | PanelShare;
+}): void => {
+  if (typeof size.asPercentage === "string" || size.asPercentage > 0)
+    writeStore((s) => {
+      s.setItem(
+        K.chat,
+        clampPanelShare(size.asPercentage, floatTools.chatBounds),
+      );
+    });
+};
+const readRect = (): FloatingChatRect => {
+  const r = parseFreeText(getItem(K.rect));
+  const w = getItem(K.sheet);
+  return floatTools.decode(
+    r.kind === "ok" ? r.value : undefined,
+    w === null ? undefined : clampPanelShare(w, floatTools.sheetBounds),
+  );
+};
+export const sheetLimits = { ...floatTools.limits, readRect } as const;
 export const readSheetShare = (): PanelShare =>
-  clampPanelShare(storedShare(sheetWidthKey), sheetBounds);
-export const saveSheetShare = storeShare(sheetWidthKey, sheetBounds);
-export const clearChatShare = (): void => {
-  writeStorage((storage): void => {
-    storage.removeItem(chatWidthKey);
+  panelShareText(readRect().width);
+export const saveSheetShare = (
+  size:
+    | { readonly asPercentage: number | PanelShare }
+    | { readonly rect: FloatingChatRect },
+): void => {
+  const next =
+    "rect" in size
+      ? floatTools.clamp(size.rect)
+      : floatTools.nextWidth(
+          readRect(),
+          clampPanelShare(size.asPercentage, floatTools.sheetBounds),
+        );
+  writeStore((s) => {
+    s.setItem(K.rect, floatTools.encode(next));
+    s.setItem(K.sheet, panelShareText(next.width));
   });
 };
-
-const followThreshold = 48;
-const followState = (viewport: Readonly<HTMLElement>): "pinned" | "free" =>
-  viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <=
-  followThreshold
-    ? "pinned"
-    : "free";
-const scrollViewport = (id: string): HTMLElement | null =>
-  typeof document === "undefined"
-    ? null
-    : (document
-        .getElementById(id)
-        ?.querySelector<HTMLElement>("[data-scroll-viewport]") ?? null);
-export const useFollowEnd = (id: string, mode: "end" | "none"): void => {
-  const [follow, setFollow] = useState<"pinned" | "free">("pinned");
-  useEffect(() => {
-    const viewport = scrollViewport(id);
-    if (mode !== "end" || viewport === null) return undefined;
-    const onScroll = (): void => {
-      setFollow(followState(viewport));
-    };
-    viewport.addEventListener("scroll", onScroll, { passive: true });
-    return (): void => {
-      viewport.removeEventListener("scroll", onScroll);
-    };
-  }, [id, mode]);
-  useEffect(() => {
-    const viewport = scrollViewport(id);
-    if (mode !== "end" || viewport === null || follow === "free")
-      return undefined;
-    const toEnd = (): void => {
-      if ("scrollTo" in viewport)
-        viewport.scrollTo({ top: viewport.scrollHeight });
-    };
-    const observer =
-      typeof MutationObserver === "function"
-        ? new MutationObserver(toEnd)
-        : undefined;
-    observer?.observe(viewport, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-    });
-    toEnd();
-    return (): void => {
-      observer?.disconnect();
-    };
-  }, [id, mode, follow]);
+export const clearChatShare = (): void => {
+  writeStore((s) => {
+    s.removeItem(K.chat);
+  });
+};
+const attachVp = (
+  id: string,
+  follow: "pinned" | "free",
+  set: (next: "pinned" | "free") => void,
+): (() => void) | undefined => {
+  const vp =
+    typeof document === "undefined"
+      ? null
+      : (document
+          .getElementById(id)
+          ?.querySelector<HTMLElement>("[data-scroll-viewport]") ?? null);
+  if (vp === null) return undefined;
+  const c = new AbortController();
+  const on = (): void => {
+    set(
+      vp.scrollHeight - vp.scrollTop - vp.clientHeight <= 48
+        ? "pinned"
+        : "free",
+    );
+  };
+  vp.addEventListener("scroll", on, { passive: true, signal: c.signal });
+  const stopPin = follow === "pinned" ? pinViewport(vp) : undefined;
+  return (): void => {
+    c.abort();
+    stopPin?.();
+  };
+};
+const commitRect = (rect: FloatingChatRect): void => {
+  saveSheetShare({ rect });
+};
+export const useFollowEnd = (
+  id: string,
+  mode: "end" | "none",
+  host?: FloatHostControl,
+): void => {
+  const p = parseFreeText(id);
+  const key = p.kind === "ok" ? p.value : emptyFreeText;
+  useFollowEffect(key, (f, set) =>
+    mode === "end" ? attachVp(id, f, set) : undefined,
+  );
+  const open =
+    host?.state === "open" && host.hGroup !== null && host.vGroup !== null;
+  useFlagEffect(open ? "yes" : "no", key, () =>
+    host === undefined
+      ? undefined
+      : attachFloatWindowDrag({
+          ...host,
+          fallback: readRect,
+          commit: commitRect,
+        }),
+  );
 };

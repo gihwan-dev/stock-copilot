@@ -45,8 +45,7 @@ export type {
   FreeText,
   FreeTextFold,
   ExternalUrl,
-  CanvasColor,
-  PanelBounds,
+  LayoutPercent,
   PanelShare,
 } from "./brand";
 export {
@@ -54,16 +53,20 @@ export {
   foldFreeText,
   clampPanelShare,
   emptyFreeText,
-  parseCanvasColor,
+  layoutPercent,
+  panelShareText,
   parseExternalUrl,
   parseFreeText,
+  screenPx,
 } from "./brand";
-export type {
-  CandleThemePalette,
-  CanvasCandleMark,
-  CandleCanvasScene,
+export {
+  candleTools,
+  type CandleThemePalette,
+  type CanvasCandleMark,
+  type CandleCanvasScene,
 } from "./canvas-chart";
 export {
+  coreInvalidationPlans,
   queryKeys,
   screenKeys,
   settingsKeys,
@@ -104,4 +107,29 @@ export { measureDockArea } from "./brand";
 
 export type { DockSnapshot } from "./widget-layout";
 export { addQuote, makeQuote, quotePreview, type Quote } from "./quote";
-export { quoteTargetScope, type QuoteTarget } from "./quote-target";
+export {
+  idleContextPicker,
+  nextPickerPreview,
+  quoteTargetScope,
+  type ClipboardResult,
+  type ContextAttrName,
+  type ContextPickerControl,
+  type ContextPickerHandlers,
+  type ContextPickerSetter,
+  type ContextPickerSnapshot,
+  type ContextScopeHit,
+  type FloatDragHost,
+  type FloatHostControl,
+  type InspectorScene,
+  type QuoteBusMessage,
+  type QuoteRequestHooks,
+  type QuoteTarget,
+} from "./quote-target";
+export { spotlightScrollDelta, type CanvasSegment } from "./inspector-geometry";
+export {
+  contextTools,
+  type ContextScopeData,
+  type ContextScopeKind,
+  type InspectorPoint,
+} from "./context-scope";
+export { floatTools, type FloatingChatRect } from "./floating-chat";

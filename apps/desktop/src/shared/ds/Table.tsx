@@ -1,9 +1,16 @@
 import { createContext, use, type ReactElement } from "react";
-import { text, type UiText } from "../lib";
+import type { ContextScopeData, UiText } from "../lib";
 import { ScrollArea } from "./ScrollArea";
 import { useWidgetTitle } from "./WidgetFrame";
 import { useScrollOwner } from "./scroll-owner";
-import { PositionCell, PositionRowHeader, StickyHeader } from "./TableCells";
+import {
+  EmptyTableBody,
+  PositionCell,
+  PositionRowHeader,
+  RowGroupCell,
+  StickyHeader,
+  TableRow,
+} from "./TableCells";
 type Children = { readonly children?: ReactElement | readonly ReactElement[] };
 
 type Density = "normal" | "dense" | "compact";
@@ -38,15 +45,7 @@ const tableElement = (
         {props.caption}
       </caption>
     )}
-    {props.children ?? (
-      <tbody>
-        <tr>
-          <td className="py-space-8 px-space-3 text-center text-ink-muted">
-            {props.empty ?? text("ds.tableEmpty", "ko")}
-          </td>
-        </tr>
-      </tbody>
-    )}
+    {props.children ?? <EmptyTableBody empty={props.empty} />}
   </table>
 );
 const surfaceClasses = {
@@ -99,24 +98,22 @@ const body = (
   <tbody>
     {props.group === undefined ? null : (
       <tr className="h-control-height-sm">
-        <th
-          scope="rowgroup"
-          colSpan={4}
-          className="text-left px-space-3 py-space-2 border-t-hairline border-b-hairline border-line-strong text-label text-ink-muted bg-surface-sunken"
-        >
-          {props.group}
-        </th>
+        <RowGroupCell label={props.group} />
       </tr>
     )}
     {props.children}
   </tbody>
 );
-const Row = (props: Children): ReactElement =>
-  use(FrameContext) === "embedded" ? (
-    <tr>{props.children}</tr>
-  ) : (
-    <tr className="hover:bg-surface-sunken">{props.children}</tr>
-  );
+const Row = (
+  props: Children & { readonly context?: ContextScopeData | undefined },
+): ReactElement => (
+  <TableRow
+    embedded={use(FrameContext) === "embedded" ? "yes" : "no"}
+    context={props.context}
+  >
+    {props.children}
+  </TableRow>
+);
 type CellProps = {
   readonly children?: UiText | ReactElement;
   readonly align?: "start" | "end";

@@ -19,11 +19,14 @@ type Props = {
 };
 const FrameBody = (props: {
   readonly panel: DockPanel;
+  readonly title: UiText;
   readonly inset: "0" | "4" | "8" | "16";
   readonly children: ReactElement;
 }): ReactElement => (
   <div
     data-widget-frame={props.panel}
+    data-context-scope="frame"
+    data-context-label={props.title}
     className={frameClasses[props.inset]}
     id={props.panel === "briefing" ? "daily-briefing" : props.panel}
     tabIndex={-1}
@@ -35,7 +38,11 @@ export const WidgetFrame = (props: Props): ReactElement => {
   const appearance = useWidgetAppearance();
   return (
     <WidgetContext value={props.title}>
-      <FrameBody panel={props.panel} inset={appearance.padding}>
+      <FrameBody
+        panel={props.panel}
+        title={props.title}
+        inset={appearance.padding}
+      >
         {props.children}
       </FrameBody>
     </WidgetContext>

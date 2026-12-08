@@ -69,6 +69,8 @@ function StaticWorkspace({
             <section
               key={panel}
               data-tab-id={panel}
+              data-context-scope="frame"
+              data-context-label={dockTitle[panel]}
               tabIndex={-1}
               aria-label={dockTitle[panel]}
             >

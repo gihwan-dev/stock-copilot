@@ -5,31 +5,29 @@ import {
   chatPanelLimits,
   clearChatShare,
   initialChatShare,
-  panelSupport,
   readChatShare,
   saveChatShare,
   shellDismiss,
   useShellResize,
 } from "../platform/input";
 import { Divider } from "./Divider";
+import { AssistantHost, ChatContent } from "./ShellFloat";
 import {
-  AssistantSheet,
-  AssistantLauncher,
-  ChatBody,
-  ResizableSheet,
+  AssistantLauncherBar,
+  ContextPickerHud,
   ShellMain,
   useShellPanels,
-} from "./ShellFloat";
+} from "./ShellPicker";
 import {
   ChatDivider,
   ShellNavigation,
-  ChatHead,
   ListBody,
   RailContent,
   type AppShellProps,
   type ChatProps,
   type PanelState,
 } from "./ShellParts";
+export { PanelLayout } from "./ShellFloat";
 export type { PanelState } from "./ShellParts";
 const listSlotClasses = {
   closed: "hidden window-md:flex relative flex-none w-sidebar-width",
@@ -115,18 +113,16 @@ const ResizableArea = (props: {
 const ShellChat = (
   props: ChatProps & { readonly main: ReactElement },
 ): ReactElement => {
-  const layout = useShellResize();
   const inner = (
-    <>
-      <ChatHead
-        notice={props.notice ?? null}
-        state={props.state}
-        onChange={props.onChange}
-      />
-      <ChatBody chat={props.chat} composer={props.composer ?? null} />
-    </>
+    <ChatContent
+      chat={props.chat}
+      composer={props.composer}
+      notice={props.notice}
+      state={props.state}
+      onChange={props.onChange}
+    />
   );
-  if (layout === "resizable")
+  if (useShellResize() === "resizable")
     return (
       <ResizableArea
         main={props.main}
@@ -158,25 +154,47 @@ const ShellAssistant = (props: {
   readonly state: PanelState;
 }): ReactElement => {
   const target = quoteTargetScope.useTarget();
-  const sheet = (
-    <AssistantSheet state={props.state}>{props.shell.assistant}</AssistantSheet>
-  );
   return (
     <aside
+      data-assistant-shell=""
       aria-label={text("shell.chat", "ko")}
       className="absolute top-below-header mt-space-1 bottom-space-1 left-space-1 right-space-2 z-panel flex pointer-pass"
       onDragOver={target?.over}
       onDrop={target?.drop}
     >
-      <PanelLayout fallback={sheet}>
-        <ResizableSheet state={props.state}>{sheet}</ResizableSheet>
-      </PanelLayout>
+      <AssistantHost state={props.state}>{props.shell.assistant}</AssistantHost>
       {props.state === "open" ? null : (
-        <div className="absolute bottom-space-6 right-space-6 flex pointer-catch">
-          <AssistantLauncher onChange={props.shell.onAssistantOpenChange} />
+        <div
+          data-chat-launcher-bar=""
+          className="absolute bottom-space-6 right-space-6 flex items-center gap-space-2 pointer-catch"
+        >
+          <AssistantLauncherBar
+            picker={target?.picker}
+            onChange={props.shell.onAssistantOpenChange}
+          />
         </div>
       )}
     </aside>
+  );
+};
+const PickerOverlay = (): ReactElement | null => {
+  const picker = quoteTargetScope.useTarget()?.picker;
+  if (picker?.state.mode !== "picking") return null;
+  return (
+    <>
+      <div className="dialog-overlay z-modal pointer-pass">
+        <canvas
+          data-context-picker-canvas=""
+          className="block w-full h-full pointer-pass"
+        />
+      </div>
+      <div
+        data-context-picker-hud=""
+        className="dialog-overlay z-modal flex items-start justify-center p-space-3 pointer-pass"
+      >
+        <ContextPickerHud picker={picker} />
+      </div>
+    </>
   );
 };
 export const AppShell = (props: AppShellProps): ReactElement => {
@@ -225,12 +243,7 @@ export const AppShell = (props: AppShellProps): ReactElement => {
           onChange={updateList}
         />
       </div>
+      <PickerOverlay />
     </div>
   );
 };
-
-export const PanelLayout = (props: {
-  readonly fallback: ReactElement;
-  readonly children: ReactElement;
-}): ReactElement =>
-  panelSupport() === "resizable" ? props.children : props.fallback;

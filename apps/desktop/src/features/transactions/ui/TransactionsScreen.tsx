@@ -44,7 +44,7 @@ const kindKeys = {
 } as const satisfies Record<TransactionKind, TransactionsMessageKey>;
 
 const Row = (props: { readonly row: TransactionRow }): ReactElement => (
-  <TableRow>
+  <TableRow context={{ label: props.row.name, scopeKind: "item" }}>
     <TableRowHeader>
       <TimestampText value={props.row.settledAt} variant="body-sm" />
     </TableRowHeader>

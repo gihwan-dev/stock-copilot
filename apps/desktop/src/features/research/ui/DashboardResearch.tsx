@@ -37,7 +37,13 @@ const ReportEntryRow = (props: {
   readonly reveal: (number: EntityId) => void;
   readonly onOpenLink: (url: ExternalUrl) => void;
 }): ReactElement => (
-  <Stack gap="space-1">
+  <Stack
+    gap="space-1"
+    context={{
+      label: props.entry.displayName ?? researchText[props.topic],
+      scopeKind: "item",
+    }}
+  >
     {props.entry.symbol === null ? (
       []
     ) : (

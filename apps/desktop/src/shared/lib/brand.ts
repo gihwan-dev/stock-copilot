@@ -31,15 +31,12 @@ export type BrandError = { readonly kind: "invalid-brand" };
 const entityIdSchema = z.string().min(1).brand<"EntityId">();
 const timestampSchema = z.iso.datetime({ offset: true }).brand<"Timestamp">();
 export const countSchema = z.number().int().nonnegative().brand<"Count">();
-
 const fromParse = <T>(
   parsed: Readonly<z.ZodSafeParseResult<T>>,
 ): Result<T, BrandError> =>
   parsed.success ? ok(parsed.data) : err({ kind: "invalid-brand" });
-
 export const parseEntityId = (input: unknown): Result<EntityId, BrandError> =>
   fromParse(entityIdSchema.safeParse(input));
-
 type TickerParser = (input: unknown) => Result<Ticker, BrandError>;
 const tickerParser =
   (pattern: Readonly<RegExp>): TickerParser =>
@@ -47,13 +44,10 @@ const tickerParser =
     fromParse(z.string().regex(pattern).brand<"Ticker">().safeParse(input));
 export const parseTicker = tickerParser(/^[0-9A-Z]{6}$/u);
 export const parseCoreTicker = tickerParser(/^[\dA-Za-z][\dA-Za-z.-]{0,31}$/u);
-
 export const parseTimestamp = (input: unknown): Result<Timestamp, BrandError> =>
   fromParse(timestampSchema.safeParse(input));
-
 export const parseCount = (input: unknown): Result<Count, BrandError> =>
   fromParse(countSchema.safeParse(input));
-
 export type InputValue = string & Brand<"InputValue">;
 const inputValueSchema = z.string().brand<"InputValue">();
 export const emptyInputValue = "" as InputValue;
@@ -130,6 +124,12 @@ export type PanelBounds = {
 const panelShareSchema = z.coerce.number().positive();
 const shareText = (share: number): PanelShare =>
   share.toFixed(1).replace(/\.0$/u, "") as PanelShare;
+export type LayoutPercent = number & Brand<"LayoutPercent">;
+export type ScreenPx = number & Brand<"ScreenPx">;
+export const layoutPercent = (value: number): LayoutPercent =>
+  value as LayoutPercent;
+export const screenPx = (value: number): ScreenPx => value as ScreenPx;
+export const panelShareText: (value: LayoutPercent) => PanelShare = shareText;
 export const clampPanelShare = (
   input: unknown,
   bounds: PanelBounds,

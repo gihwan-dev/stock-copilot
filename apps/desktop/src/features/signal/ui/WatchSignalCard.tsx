@@ -201,7 +201,10 @@ export const WatchSignalCard = (props: {
     </Stack>
   );
   return (
-    <Stack gap="space-2">
+    <Stack
+      gap="space-2"
+      context={{ label: props.card.name, scopeKind: "item" }}
+    >
       <Inline gap="space-2" align="center" wrap="wrap">
         <Badge tone={badge.tone}>{badge.label}</Badge>
         <Badge tone="neutral">
