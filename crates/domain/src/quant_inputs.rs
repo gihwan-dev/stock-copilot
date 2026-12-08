@@ -234,6 +234,26 @@ impl AccountName {
         &self.0
     }
 
+    fn ascii_roman_numerals() -> [Self; 20] {
+        [
+            "XVIII", "XIII", "XVII", "VIII", "XII", "XIV", "XVI", "XIX", "III", "VII", "XI", "XV",
+            "XX", "II", "IV", "VI", "IX", "I", "V", "X",
+        ]
+        .map(Self::new)
+    }
+
+    fn strip_ascii_roman_prefix(&self) -> Option<Self> {
+        if !self.0.starts_with(['I', 'V', 'X']) {
+            return None;
+        }
+        Self::ascii_roman_numerals().into_iter().find_map(|roman| {
+            self.0
+                .strip_prefix(roman.as_str())
+                .and_then(|rest| rest.strip_prefix(['.', ')']))
+                .map(Self::new)
+        })
+    }
+
     fn strip_leading_footnote(&self) -> Option<Self> {
         for (open, close) in [('(', ')'), ('[', ']')] {
             if let Some(after_open) = self.0.strip_prefix(open)
@@ -281,7 +301,10 @@ impl AccountName {
         let inner = after_open.get(..end_idx)?;
         let valid_number = !inner.is_empty() && inner.chars().all(|ch| ch.is_ascii_digit());
         let upper = inner.to_ascii_uppercase();
-        let valid_roman = ASCII_ROMAN_NUMERALS.contains(&upper.as_str())
+        let valid_roman = (upper.starts_with(['I', 'V', 'X'])
+            && Self::ascii_roman_numerals()
+                .iter()
+                .any(|roman| roman.as_str() == upper.as_str()))
             || (inner.chars().count() == 1
                 && inner
                     .chars()
@@ -316,12 +339,8 @@ impl AccountName {
             let after = self.0.get(first.len_utf8()..)?;
             return Some(Self::new(after.trim_start_matches(['.', ')', '·'])));
         }
-        for roman in ASCII_ROMAN_NUMERALS {
-            if let Some(rest) = self.0.strip_prefix(roman)
-                && let Some(after_sep) = rest.strip_prefix(['.', ')'])
-            {
-                return Some(Self::new(after_sep));
-            }
+        if let Some(rest) = self.strip_ascii_roman_prefix() {
+            return Some(rest);
         }
         let digits_end = self
             .0
@@ -411,11 +430,6 @@ fn section_of(label: &UntrustedText) -> StatementSection {
         _ => StatementSection::Other,
     }
 }
-
-const ASCII_ROMAN_NUMERALS: [&str; 20] = [
-    "XVIII", "XIII", "XVII", "VIII", "XII", "XIV", "XVI", "XIX", "III", "VII", "XI", "XV", "XX",
-    "II", "IV", "VI", "IX", "I", "V", "X",
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LossSignPolicy {

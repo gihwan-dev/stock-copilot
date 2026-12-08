@@ -515,7 +515,13 @@ pub(super) const fn fundamentals_gap_for_market(
         (KnownMarket::Us, FundamentalsReading::NotConfigured) => {
             Some(UiComparisonData::SecContactMissing)
         }
-        _ => fundamentals_gap(reading),
+        (KnownMarket::Kr, FundamentalsReading::NotConfigured)
+        | (
+            KnownMarket::Kr | KnownMarket::Us,
+            FundamentalsReading::Ready(_)
+            | FundamentalsReading::NoData
+            | FundamentalsReading::Unavailable,
+        ) => fundamentals_gap(reading),
     }
 }
 
