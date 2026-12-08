@@ -68,6 +68,7 @@ import {
 import {
   APP_LINUX_JOBS,
   APP_LINUX_SHARDS,
+  GATE_APPROVAL_SKIPPED_JOBS,
   GATE_MACOS_SCOPE_CONDITION,
   GATE_NEEDS,
   GATE_PARTS,
@@ -152,6 +153,7 @@ const placements = () => {
     "merge-gate-static": lines("gate-static"),
     "merge-gate-test-diff": lines("gate-test-diff-linux"),
     "merge-gate-macos": lines("gate-macos"),
+    "merge-gate-macos-check": lines("gate-macos-check"),
     "merge-gate-screen": lines("gate-screen"),
     "merge-gate-app-linux": lines("gate-app-linux"),
     "merge-gate-hooks-linux-1": lines("gate-hooks-linux-1"),
@@ -181,20 +183,23 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
   const checkLines = [...lines("check-ts"), ...lines("check-rust-body")];
   const { found } = placements();
   const expectedMultiple = new Map([
-    [CLIPPY, ["merge-gate-macos", "linux-static"]],
-    [TEST_DIFF, ["merge-gate-test-diff", "merge-gate-macos"]],
+    [CLIPPY, ["merge-gate-macos-check", "linux-static"]],
+    [TEST_DIFF, ["merge-gate-test-diff", "merge-gate-macos-check"]],
     [NEXTEST, ["merge-gate-macos", "linux-test", "linux-test-xtask"]],
     [
       APP_TESTS,
       [
-        "merge-gate-macos",
-        "merge-gate-macos",
+        "merge-gate-macos-check",
+        "merge-gate-macos-check",
         "merge-gate-screen",
         "merge-gate-app-linux",
       ],
     ],
-    [CLAUDE_HOOKS_TESTS, ["merge-gate-macos", "merge-gate-hooks-linux-1"]],
-    [SQLCIPHER_CHECK, ["merge-gate-macos", "linux-arch"]],
+    [
+      CLAUDE_HOOKS_TESTS,
+      ["merge-gate-macos-check", "merge-gate-hooks-linux-1"],
+    ],
+    [SQLCIPHER_CHECK, ["merge-gate-macos-check", "linux-arch"]],
   ]);
   for (const command of checkLines) {
     if (PREPARATION.has(command)) {
@@ -216,11 +221,39 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
     );
   }
   assert.deepEqual(found.get("node harness/tsc-violations/check.mjs"), [
-    "merge-gate-macos",
+    "merge-gate-macos-check",
   ]);
   assert.deepEqual(found.get("node harness/generated-files/check.mjs"), [
-    "merge-gate-macos",
+    "merge-gate-macos-check",
   ]);
+  assert.deepEqual(lines("gate-macos"), [`${NEXTEST} ${MACOS_ONLY}`]);
+  assert.deepEqual(lines("gate-macos-check"), [
+    '"{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)',
+    SQLCIPHER_CHECK,
+    "node harness/generated-files/check.mjs",
+    '"{{just_executable()}}" test-diff-macos {{quote(base)}}',
+    "node harness/tsc-violations/check.mjs",
+    `${APP_TESTS} ${MACOS_RUST_APP}`,
+    `${APP_TESTS} ${MACOS_ONLY}`,
+    `${CLAUDE_HOOKS_TESTS} ${MACOS_HOOKS}`,
+  ]);
+  assert.deepEqual(
+    lines("gate-macos").filter((step) =>
+      lines("gate-macos-check").includes(step),
+    ),
+    [],
+  );
+  assert.deepEqual(names(recipes["gate-macos"]), [
+    "check-node",
+    "require-base-node",
+    "check-rust-setup",
+  ]);
+  assert.deepEqual(names(recipes["gate-macos-check"]), [
+    "check-node",
+    "require-base-node",
+    "check-rust-setup",
+  ]);
+  assert.deepEqual(recipes["gate-macos-check"].attributes, []);
   const extra = [...found.keys()].filter(
     (command) => !checkLines.includes(command),
   );
@@ -726,6 +759,7 @@ test("check-gate는 just check와 같은 임시 폴더 감사 아래에서 조�
   for (const name of [
     "gate-test-diff-linux",
     "gate-macos",
+    "gate-macos-check",
     "gate-screen",
     "gate-app-linux",
     "gate-hooks-linux-1",
@@ -759,6 +793,7 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     "merge-gate-static": "ubuntu-24.04-arm",
     "merge-gate-test-diff": "ubuntu-24.04-arm",
     "merge-gate-macos": "macos-15",
+    "merge-gate-macos-check": "macos-15",
     ...Object.fromEntries(SCREEN_JOBS.map((name) => [name, "ubuntu-24.04"])),
     ...Object.fromEntries(
       APP_LINUX_JOBS.map((name) => [name, "ubuntu-24.04-arm"]),
@@ -771,7 +806,7 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
   assert.equal(
     GATE_PARTS.filter((name) => gate.jobs[name]["runs-on"] === "macos-15")
       .length,
-    1,
+    2,
   );
   for (const name of GATE_PARTS) {
     const main = gate.jobs[name].steps.at(-2);
@@ -791,6 +826,10 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
   assert.equal(
     runOf(gate.jobs["merge-gate-macos"], "just check-gate macos"),
     'just base="$BASE" check-gate macos',
+  );
+  assert.equal(
+    runOf(gate.jobs["merge-gate-macos-check"], "just check-gate macos-check"),
+    'just base="$BASE" check-gate macos-check',
   );
   assert.equal(
     runOf(
@@ -888,7 +927,10 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
         "node harness/ci/merge-gate-verdict.mjs checked",
       );
       assert.equal(job.steps.at(-1).if, undefined);
-      if (file === "merge-gate.yml" && name === "merge-gate-macos") {
+      if (
+        file === "merge-gate.yml" &&
+        GATE_APPROVAL_SKIPPED_JOBS.includes(name)
+      ) {
         assert.equal(job.if, GATE_MACOS_SCOPE_CONDITION, name);
         assert.deepEqual(job.needs, [GATE_SCOPE_JOB], name);
       } else {
@@ -1024,7 +1066,7 @@ test("판정 스크립트는 워크플로 파일의 needs로 기대 작업을 �
         Object.fromEntries(
           GATE_NEEDS.map((name) => [
             name,
-            name === "merge-gate-macos"
+            GATE_APPROVAL_SKIPPED_JOBS.includes(name)
               ? { result: "skipped", outputs: {} }
               : approval,
           ]),
@@ -1033,16 +1075,19 @@ test("판정 스크립트는 워크플로 파일의 needs로 기대 작업을 �
     }).status,
     0,
   );
-  assert.equal(
-    run(["verdict", "merge-gate.yml", "merge-gate"], {
-      NEEDS: JSON.stringify(
-        needsOf(GATE_NEEDS, {
-          "merge-gate-macos": { result: "skipped", outputs: {} },
-        }),
-      ),
-    }).status,
-    1,
-  );
+  for (const macosJob of GATE_APPROVAL_SKIPPED_JOBS) {
+    assert.equal(
+      run(["verdict", "merge-gate.yml", "merge-gate"], {
+        NEEDS: JSON.stringify(
+          needsOf(GATE_NEEDS, {
+            [macosJob]: { result: "skipped", outputs: {} },
+          }),
+        ),
+      }).status,
+      1,
+      macosJob,
+    );
+  }
   assert.equal(
     run(["verdict", "ci.yml", "linux"], {
       NEEDS: JSON.stringify(needsOf(LINUX_PARTS)),

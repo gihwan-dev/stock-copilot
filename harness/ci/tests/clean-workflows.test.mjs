@@ -85,6 +85,12 @@ const workflows = [
     "macos-15",
     'just base="$BASE" check-gate macos',
   ],
+  [
+    ".github/workflows/merge-gate.yml",
+    "merge-gate-macos-check",
+    "macos-15",
+    'just base="$BASE" check-gate macos-check',
+  ],
   ...SCREEN_JOBS.map((name, index) => [
     ".github/workflows/merge-gate.yml",
     name,

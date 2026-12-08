@@ -192,6 +192,46 @@ test("manifest problems resolve submodule integration tests and reject non-entry
     problems.some((problem) => problem.includes("sample::missing에 테스트")),
   );
   assert.ok(problems.some((problem) => problem.includes("absent_fn가 없다")));
+  put(
+    "harness/claude-hooks/tests/sample-sandbox.test.mjs",
+    'sandboxTest(\n  "wrapped sandbox case",\n  () => {},\n);\n',
+  );
+  assert.deepEqual(
+    manifestProblems(
+      {
+        groups: {},
+        node: [
+          {
+            file: "harness/claude-hooks/tests/sample-sandbox.test.mjs",
+            name: "wrapped sandbox case",
+            triggers: ["harness/claude-hooks/"],
+            reason: "r",
+          },
+        ],
+        nextest: [],
+      },
+      folder,
+    ),
+    [],
+  );
+  assert.equal(
+    manifestProblems(
+      {
+        groups: {},
+        node: [
+          {
+            file: "harness/claude-hooks/tests/sample-sandbox.test.mjs",
+            name: "missing sandbox case",
+            triggers: ["harness/claude-hooks/"],
+            reason: "r",
+          },
+        ],
+        nextest: [],
+      },
+      folder,
+    ).length,
+    1,
+  );
 });
 
 test("a slow test runs in the gate only when its file, a trigger, a group path or the selection itself changed", () => {
@@ -436,6 +476,78 @@ test("a helper module imported by a slow test selects that test although no list
     chosenNames(manifest, "node", ["crates/domain/src/lib.rs"], imports),
     [],
   );
+  const numberWidthSlow = [
+    "number widths: every number in the built app is tabular in Chromium and in the system WKWebView",
+  ];
+  const agentStopSlow = manifest.node
+    .filter(
+      (entry) =>
+        entry.file === "harness/claude-hooks/tests/agent-stop.test.mjs",
+    )
+    .map((entry) => entry.name);
+  assert.equal(agentStopSlow.length, 10);
+  for (const uiPath of [
+    "apps/desktop/src/shared/ds/tokens.css",
+    "apps/desktop/design-tokens/tokens.json",
+    "design/fonts/IBMPlexSansKR-Regular.woff2",
+    "harness/screen-audit/wk-numbers.swift",
+    "harness/screen-audit/number-width.mjs",
+    "apps/desktop/package.json",
+    "pnpm-lock.yaml",
+    "apps/desktop/tests/screen-number-width.test.mjs",
+  ]) {
+    assert.ok(
+      chosenNames(manifest, "node", [uiPath], imports).includes(
+        numberWidthSlow[0],
+      ),
+      uiPath,
+    );
+  }
+  for (const unrelatedToNumberWidth of [
+    "crates/domain/src/weekly_review.rs",
+    "crates/adapters/store-sqlite/src/weekly_review.rs",
+    ".github/workflows/merge-gate.yml",
+    "harness/claude-hooks/agent-rules.json",
+  ]) {
+    assert.equal(
+      chosenNames(manifest, "node", [unrelatedToNumberWidth], imports).includes(
+        numberWidthSlow[0],
+      ),
+      false,
+      unrelatedToNumberWidth,
+    );
+  }
+  for (const hookPath of [
+    ".claude/hooks/lib/check-sandbox.mjs",
+    "harness/claude-hooks/agent-rules.json",
+    "harness/sandbox/fragment.json",
+    "harness/agent-writable.txt",
+    "justfile",
+    "harness/ci/index-clone.mjs",
+    "harness/claude-hooks/tests/agent-stop.test.mjs",
+  ]) {
+    const selected = chosenNames(manifest, "node", [hookPath], imports);
+    for (const name of agentStopSlow)
+      assert.ok(selected.includes(name), `${hookPath} -> ${name}`);
+  }
+  assert.ok(
+    chosenNames(manifest, "node", ["pnpm-lock.yaml"], imports).includes(
+      "a postinstall script is skipped by the hook's offline install and cannot read secrets",
+    ),
+  );
+  for (const unrelatedToHooks of [
+    "crates/domain/src/weekly_review.rs",
+    "apps/desktop/src/app/App.tsx",
+    ".github/workflows/merge-gate.yml",
+  ]) {
+    const selected = chosenNames(manifest, "node", [unrelatedToHooks], imports);
+    for (const name of agentStopSlow)
+      assert.equal(
+        selected.includes(name),
+        false,
+        `${unrelatedToHooks} -> ${name}`,
+      );
+  }
   const storeMappingSlow = [
     "instrument_mapping_correction_tests::domain_memory_and_sqlite_match_across_state_machine_differential_sequences",
     "instrument_mapping_contract_tests::sqlite_store_passes_shared_concurrency_contracts_across_two_connections",
@@ -473,16 +585,33 @@ test("a helper module imported by a slow test selects that test although no list
     "crates/adapters/sources/src/lib.rs",
     "crates/mcp-server/src/lib.rs",
     "crates/adapters/platform-macos/src/lib.rs",
+    "crates/adapters/store-sqlite/src/weekly_review.rs",
+    "crates/adapters/store-sqlite/src/briefing.rs",
+    "crates/adapters/store-sqlite/src/chat.rs",
+    "crates/testkit-ports/src/chat_fakes.rs",
   ])
     assert.deepEqual(
       chosenNames(manifest, "nextest", [unrelated]),
       [],
       unrelated,
     );
+  for (const unrelatedSibling of [
+    "crates/domain/src/weekly_review.rs",
+    "crates/application/src/weekly_review.rs",
+  ]) {
+    const selected = chosenNames(manifest, "nextest", [unrelatedSibling]);
+    for (const name of allStoreSlow)
+      assert.equal(
+        selected.includes(name),
+        false,
+        `${unrelatedSibling} -> ${name}`,
+      );
+  }
   for (const sharedPath of [
     "crates/domain/src/lib.rs",
-    "crates/domain/src/instrument_mapping.rs",
-    "crates/application/src/instrument_mapping.rs",
+    "crates/domain/Cargo.toml",
+    "crates/application/src/lib.rs",
+    "crates/application/Cargo.toml",
     "Cargo.lock",
     "Cargo.toml",
     ".cargo/config.toml",
@@ -493,9 +622,63 @@ test("a helper module imported by a slow test selects that test although no list
     for (const name of [...allStoreSlow, ...linuxCompileBoundarySlow])
       assert.ok(selected.includes(name), `${sharedPath} -> ${name}`);
   }
+  for (const storeCorePath of [
+    "crates/adapters/store-sqlite/src/shared.rs",
+    "crates/adapters/store-sqlite/src/worker.rs",
+    "crates/adapters/store-sqlite/src/migration.rs",
+    "crates/adapters/store-sqlite/migrations/0009_instrument_mapping_history.sql",
+  ]) {
+    assert.deepEqual(
+      chosenNames(manifest, "nextest", [storeCorePath]),
+      [
+        "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
+        ...storeMappingSlow,
+      ],
+      storeCorePath,
+    );
+  }
+  for (const storeAllPath of [
+    "crates/adapters/store-sqlite/Cargo.toml",
+    "crates/adapters/store-sqlite/src/lib.rs",
+    "crates/adapters/store-sqlite/src/tests.rs",
+  ]) {
+    assert.deepEqual(
+      chosenNames(manifest, "nextest", [storeAllPath]),
+      allStoreSlow,
+      storeAllPath,
+    );
+  }
   assert.deepEqual(
     chosenNames(manifest, "nextest", ["crates/domain/src/lib.rs"]),
     [...allStoreSlow, ...linuxCompileBoundarySlow],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", ["crates/domain/src/proposal.rs"]),
+    [...storeBoundarySlow, ...linuxCompileBoundarySlow],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
+      "crates/application/src/storage_ports.rs",
+    ]),
+    [...storeBoundarySlow, ...linuxCompileBoundarySlow],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
+      "crates/domain/src/instrument_mapping.rs",
+    ]),
+    [...storeMappingSlow, ...linuxCompileBoundarySlow],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
+      "crates/domain/src/instrument_mapping_change/history_cases.rs",
+    ]),
+    [...storeMappingSlow, ...linuxCompileBoundarySlow],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
+      "crates/application/src/instrument_mapping.rs",
+    ]),
+    [...storeMappingSlow, ...linuxCompileBoundarySlow],
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", ["crates/testkit/src/lib.rs"]),
@@ -533,36 +716,46 @@ test("a helper module imported by a slow test selects that test although no list
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
+      "crates/testkit-ports/src/contracts/instrument_mapping_correction.rs",
+    ]),
+    [
+      "instrument_mapping_correction_tests::domain_memory_and_sqlite_match_across_state_machine_differential_sequences",
+      "instrument_mapping_correction_tests::sqlite_store_passes_all_seven_two_connection_correction_races_and_reopen",
+    ],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
       "crates/adapters/store-sqlite/src/signals.rs",
     ]),
     [
       "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
-      ...storeMappingSlow,
+    ],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
+      "crates/adapters/store-sqlite/src/signals/draft_ops.rs",
+    ]),
+    [
+      "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
     ],
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
       "crates/adapters/store-sqlite/src/instrument_mapping.rs",
     ]),
-    [
-      "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
-      ...storeMappingSlow,
-    ],
+    storeMappingSlow,
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
-      "crates/adapters/store-sqlite/migrations/0009_instrument_mapping_history.sql",
+      "crates/adapters/store-sqlite/src/sql/instrument_mapping.rs",
     ]),
-    [
-      "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
-      ...storeMappingSlow,
-    ],
+    storeMappingSlow,
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
       "crates/adapters/store-sqlite/tests/proposal-boundaries/draft.txt",
     ]),
-    allStoreSlow,
+    storeBoundarySlow,
   );
   assert.equal(
     chosenNames(manifest, "nextest", ["crates/xtask/src/main.rs"]).some(

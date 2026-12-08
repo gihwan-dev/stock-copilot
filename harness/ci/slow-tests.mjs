@@ -167,9 +167,10 @@ const rustTestExists = (root, entry) => {
 
 const nodeTestExists = (root, entry) =>
   existsSync(join(root, entry.file)) &&
-  readFileSync(join(root, entry.file), "utf8").includes(
-    `test(${JSON.stringify(entry.name)}`,
-  );
+  new RegExp(
+    `(?:^|[^A-Za-z0-9_])(?:test|sandboxTest)\\(\\s*${escaped(JSON.stringify(entry.name))}`,
+    "u",
+  ).test(readFileSync(join(root, entry.file), "utf8"));
 
 export const manifestProblems = (manifest, root) => {
   if (

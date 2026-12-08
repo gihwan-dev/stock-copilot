@@ -31,6 +31,116 @@
       "Cargo.lock",
       "Cargo.toml",
       "rust-toolchain.toml"
+    ],
+    "claude-hooks": [
+      ".claude/",
+      "harness/agent-writable.txt",
+      "harness/claude-hooks/",
+      "harness/sandbox/",
+      "justfile"
+    ],
+    "store-sqlite-core": [
+      "crates/adapters/store-sqlite/Cargo.toml",
+      "crates/adapters/store-sqlite/migrations.lock",
+      "crates/adapters/store-sqlite/migrations/",
+      "crates/adapters/store-sqlite/schema.snapshot.sql",
+      "crates/adapters/store-sqlite/src/connection.rs",
+      "crates/adapters/store-sqlite/src/failure.rs",
+      "crates/adapters/store-sqlite/src/lib.rs",
+      "crates/adapters/store-sqlite/src/migration.rs",
+      "crates/adapters/store-sqlite/src/schema.rs",
+      "crates/adapters/store-sqlite/src/shared.rs",
+      "crates/adapters/store-sqlite/src/sql.rs",
+      "crates/adapters/store-sqlite/src/sql/connection.rs",
+      "crates/adapters/store-sqlite/src/sql/migration.rs",
+      "crates/adapters/store-sqlite/src/tests.rs",
+      "crates/adapters/store-sqlite/src/tests/",
+      "crates/adapters/store-sqlite/src/worker.rs",
+      "crates/application/Cargo.toml",
+      "crates/application/src/clock.rs",
+      "crates/application/src/lib.rs",
+      "crates/application/src/secret_store.rs",
+      "crates/application/src/system_port_error.rs",
+      "crates/domain/Cargo.toml",
+      "crates/domain/src/domain_time.rs",
+      "crates/domain/src/lib.rs"
+    ],
+    "proposal-boundary": [
+      "crates/adapters/store-sqlite/Cargo.toml",
+      "crates/adapters/store-sqlite/src/lib.rs",
+      "crates/adapters/store-sqlite/src/tests.rs",
+      "crates/adapters/store-sqlite/src/tests/",
+      "crates/adapters/store-sqlite/tests/proposal-boundaries/",
+      "crates/application/Cargo.toml",
+      "crates/application/src/lib.rs",
+      "crates/application/src/proposal_storage.rs",
+      "crates/application/src/storage_ports.rs",
+      "crates/application/src/system_port_error.rs",
+      "crates/domain/Cargo.toml",
+      "crates/domain/src/account_id.rs",
+      "crates/domain/src/allocation.rs",
+      "crates/domain/src/client_order_id.rs",
+      "crates/domain/src/domain_time.rs",
+      "crates/domain/src/draft_restore.rs",
+      "crates/domain/src/estimate_restore.rs",
+      "crates/domain/src/exclusions.rs",
+      "crates/domain/src/instrument_id.rs",
+      "crates/domain/src/known_market.rs",
+      "crates/domain/src/lib.rs",
+      "crates/domain/src/master_instrument.rs",
+      "crates/domain/src/master_order_gate.rs",
+      "crates/domain/src/money.rs",
+      "crates/domain/src/numeric_input.rs",
+      "crates/domain/src/order_amount.rs",
+      "crates/domain/src/order_intent.rs",
+      "crates/domain/src/order_price.rs",
+      "crates/domain/src/order_quantity.rs",
+      "crates/domain/src/order_summary_facts.rs",
+      "crates/domain/src/policy_settings.rs",
+      "crates/domain/src/price.rs",
+      "crates/domain/src/proposal.rs",
+      "crates/domain/src/proposal_facts.rs",
+      "crates/domain/src/proposal_id.rs",
+      "crates/domain/src/proposal_range.rs",
+      "crates/domain/src/quantity.rs",
+      "crates/domain/src/ratio.rs",
+      "crates/domain/src/signal_restore.rs",
+      "crates/domain/src/symbol.rs",
+      "crates/domain/src/volatility.rs",
+      "crates/domain/src/volatility_arithmetic.rs",
+      "crates/testkit/"
+    ],
+    "instrument-mapping-core": [
+      "crates/adapters/store-sqlite/src/instrument_mapping.rs",
+      "crates/adapters/store-sqlite/src/shared_master.rs",
+      "crates/adapters/store-sqlite/src/sql/instrument_mapping.rs",
+      "crates/adapters/store-sqlite/src/sql/instrument_mapping_history_tests.rs",
+      "crates/adapters/store-sqlite/src/sql/instrument_mapping_tests.rs",
+      "crates/application/src/confirm_instrument_identity.rs",
+      "crates/application/src/identity_confirmation_prompt.rs",
+      "crates/application/src/instrument_mapping.rs",
+      "crates/application/src/port_error.rs",
+      "crates/domain/src/collected_item.rs",
+      "crates/domain/src/corporate_action.rs",
+      "crates/domain/src/disclosure.rs",
+      "crates/domain/src/instrument_id.rs",
+      "crates/domain/src/instrument_issuer.rs",
+      "crates/domain/src/instrument_mapping.rs",
+      "crates/domain/src/instrument_mapping_change.rs",
+      "crates/domain/src/instrument_mapping_change/",
+      "crates/domain/src/known_market.rs",
+      "crates/domain/src/lot.rs",
+      "crates/domain/src/master_instrument.rs",
+      "crates/domain/src/money.rs",
+      "crates/domain/src/news_item.rs",
+      "crates/domain/src/numeric_input.rs",
+      "crates/domain/src/quantity.rs",
+      "crates/domain/src/ratio.rs",
+      "crates/domain/src/symbol.rs",
+      "crates/domain/src/thesis.rs",
+      "crates/domain/src/thesis/",
+      "crates/domain/src/transaction.rs",
+      "crates/domain/src/transaction_kind.rs"
     ]
   },
   "node": [
@@ -125,6 +235,88 @@
       "name": "removing any rules.json element outside paths breaks some bash case",
       "triggers": [".claude/hooks/", "harness/claude-hooks/"],
       "reason": "셸 훅 규칙 자기 검사. 규칙 원소를 하나씩 빼며 모든 사례를 다시 판정한다"
+    },
+    {
+      "file": "apps/desktop/tests/screen-number-width.test.mjs",
+      "name": "number widths: every number in the built app is tabular in Chromium and in the system WKWebView",
+      "triggers": [
+        "apps/desktop/design-tokens/",
+        "apps/desktop/index.html",
+        "apps/desktop/package.json",
+        "apps/desktop/src/",
+        "apps/desktop/vite.config.mjs",
+        "design/fonts/",
+        "harness/screen-audit/",
+        "package.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml"
+      ],
+      "reason": "앱을 다시 빌드해 4개 장면을 Chromium과 macOS WKWebView에서 열어 번들 폰트와 고정폭 숫자를 검증한다"
+    },
+    {
+      "file": "harness/claude-hooks/tests/agent-stop.test.mjs",
+      "name": "real Claude guard entries treat linked top-level sessions as main",
+      "triggers": ["@claude-hooks"],
+      "reason": "임시 Git 작업 사본에서 실제 Claude 훅 진입 스크립트 3종을 자식 프로세스로 실행해 세션 역할을 검증한다"
+    },
+    {
+      "file": "harness/claude-hooks/tests/agent-stop.test.mjs",
+      "name": "reviewer hook entries pin the brief target across parallel checkouts",
+      "triggers": ["@claude-hooks"],
+      "reason": "임시 Git 작업 사본과 병렬 워크트리를 만들고 실제 리뷰어 훅 진입 스크립트를 반복 실행해 대상 고정을 검증한다"
+    },
+    {
+      "file": "harness/claude-hooks/tests/agent-stop.test.mjs",
+      "name": "reviewer stops protect the fixed target while parallel worktrees change",
+      "triggers": ["@claude-hooks"],
+      "reason": "임시 Git 작업 사본에서 파일 수정·추가·이동마다 트리 스냅숏을 다시 계산해 리뷰어 오염 차단을 검증한다"
+    },
+    {
+      "file": "harness/claude-hooks/tests/agent-stop.test.mjs",
+      "name": "reviewer snapshots block target HEAD and reference moves but ignore other refs",
+      "triggers": ["@claude-hooks"],
+      "reason": "임시 Git 작업 사본에서 브랜치·HEAD 이동과 빈 커밋을 실행하며 리뷰어 스냅숏 경계를 검증한다"
+    },
+    {
+      "file": "harness/claude-hooks/tests/agent-stop.test.mjs",
+      "name": "the stop hook refuses a worktree whose files differ from its commit",
+      "triggers": ["@claude-hooks"],
+      "reason": "임시 Git 작업 사본에서 스테이징·추적 제외·assume-unchanged 상태를 만들며 종료 훅 차단을 검증한다"
+    },
+    {
+      "file": "harness/claude-hooks/tests/agent-stop.test.mjs",
+      "name": "the hook check runs the offline fresh steps first and then just base=<SHA> check",
+      "triggers": ["@claude-hooks"],
+      "reason": "macOS sandbox-exec 안에서 오프라인 정리 단계와 just check 실행 순서를 실제로 검증한다"
+    },
+    {
+      "file": "harness/claude-hooks/tests/agent-stop.test.mjs",
+      "name": "code run by the hook check cannot write the state or hooks, read secrets or reach the network",
+      "triggers": ["@claude-hooks"],
+      "reason": "macOS sandbox-exec 안에서 상태·훅 쓰기, 비밀 읽기, 외부 네트워크 차단을 실제로 검증한다"
+    },
+    {
+      "file": "harness/claude-hooks/tests/agent-stop.test.mjs",
+      "name": "a postinstall script is skipped by the hook's offline install and cannot read secrets",
+      "triggers": [
+        "@claude-hooks",
+        "package.json",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml"
+      ],
+      "reason": "macOS sandbox-exec 안에서 pnpm 오프라인 설치의 postinstall 스크립트 생략과 비밀 읽기를 검증한다"
+    },
+    {
+      "file": "harness/claude-hooks/tests/agent-stop.test.mjs",
+      "name": "with the lock on the hook check cannot write the fragment's protected paths",
+      "triggers": ["@claude-hooks"],
+      "reason": "macOS sandbox-exec 안에서 잠금 활성 시 보호 경로 쓰기 차단을 실제로 검증한다"
+    },
+    {
+      "file": "harness/claude-hooks/tests/agent-stop.test.mjs",
+      "name": "hook entry scripts record a start and leave an unrecorded stop unchecked",
+      "triggers": ["@claude-hooks"],
+      "reason": "실제 Claude 훅 진입 스크립트 4종을 정상·손상 입력으로 여러 번 자식 프로세스 실행해 기록과 실패를 검증한다"
     }
   ],
   "nextest": [
@@ -241,12 +433,8 @@
       "name": "proposal_boundary_tests::proposal_repository_never_accepts_or_returns_validated_proposals",
       "triggers": [
         "@cargo",
-        "crates/domain/",
-        "crates/application/",
-        "crates/testkit/",
-        "crates/adapters/store-sqlite/src/proposal_boundary_tests.rs",
-        "crates/adapters/store-sqlite/src/tests.rs",
-        "crates/adapters/store-sqlite/tests/proposal-boundaries/"
+        "@proposal-boundary",
+        "crates/adapters/store-sqlite/src/proposal_boundary_tests.rs"
       ],
       "reason": "임시 대상 폴더에서 domain·application을 처음부터 6회 cargo check 해 제안 경계 컴파일 거부를 검증한다"
     },
@@ -255,10 +443,16 @@
       "name": "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
       "triggers": [
         "@cargo",
-        "crates/domain/",
-        "crates/application/",
-        "crates/testkit/",
-        "crates/adapters/store-sqlite/"
+        "@store-sqlite-core",
+        "@proposal-boundary",
+        "crates/adapters/store-sqlite/src/proposal_consumption.rs",
+        "crates/adapters/store-sqlite/src/signal_store_boundary_tests.rs",
+        "crates/adapters/store-sqlite/src/signals.rs",
+        "crates/adapters/store-sqlite/src/signals/",
+        "crates/adapters/store-sqlite/src/sql/proposal.rs",
+        "crates/adapters/store-sqlite/src/sql/signals.rs",
+        "crates/adapters/store-sqlite/src/validation_report.rs",
+        "crates/application/src/signal_ports.rs"
       ],
       "reason": "임시 대상 폴더에서 store-sqlite·SQLCipher를 처음부터 2회 cargo check 해 신호 저장소 경계 컴파일 거부를 검증한다"
     },
@@ -267,11 +461,19 @@
       "name": "instrument_mapping_correction_tests::domain_memory_and_sqlite_match_across_state_machine_differential_sequences",
       "triggers": [
         "@cargo",
-        "crates/domain/",
-        "crates/application/",
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/adapters/store-sqlite/src/instrument_mapping_correction_tests.rs",
         "crates/testkit/",
-        "crates/testkit-ports/",
-        "crates/adapters/store-sqlite/"
+        "crates/testkit-ports/Cargo.toml",
+        "crates/testkit-ports/src/contracts.rs",
+        "crates/testkit-ports/src/contracts/instrument_mapping.rs",
+        "crates/testkit-ports/src/contracts/instrument_mapping_correction.rs",
+        "crates/testkit-ports/src/lib.rs",
+        "crates/testkit-ports/src/memory.rs",
+        "crates/testkit-ports/src/script.rs",
+        "crates/testkit-ports/src/scripted_identity_confirmation.rs",
+        "crates/testkit-ports/src/stepped_clock.rs"
       ],
       "reason": "최대 48개 상태 머신 차분 시퀀스마다 SQLCipher DB를 열고 재오픈하며 메모리 저장소와 전 연산 결과를 대조한다"
     },
@@ -280,10 +482,13 @@
       "name": "instrument_mapping_contract_tests::sqlite_store_passes_shared_concurrency_contracts_across_two_connections",
       "triggers": [
         "@cargo",
-        "crates/domain/",
-        "crates/application/",
-        "crates/testkit-ports/",
-        "crates/adapters/store-sqlite/"
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/adapters/store-sqlite/src/instrument_mapping_contract_tests.rs",
+        "crates/testkit-ports/Cargo.toml",
+        "crates/testkit-ports/src/contracts.rs",
+        "crates/testkit-ports/src/contracts/instrument_mapping.rs",
+        "crates/testkit-ports/src/lib.rs"
       ],
       "reason": "종목 매핑 동시성 계약 5종을 4회 반복해 20개 독립 SQLCipher DB의 2연결 경합을 검증한다"
     },
@@ -292,9 +497,9 @@
       "name": "instrument_mapping_tests::validate_ledger_accepts_valid_unindexed_rows_and_rejects_duplicate_overlap_or_shared_id",
       "triggers": [
         "@cargo",
-        "crates/domain/",
-        "crates/application/",
-        "crates/adapters/store-sqlite/"
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/adapters/store-sqlite/src/instrument_mapping_tests.rs"
       ],
       "reason": "정상 1건과 13종 손상 원장 세트를 독립 SQLCipher DB로 생성·재오픈하며 무결성 거부를 반복 검증한다"
     },
@@ -303,9 +508,9 @@
       "name": "instrument_mapping_tests::open_rejects_tampered_mapping_schema_objects",
       "triggers": [
         "@cargo",
-        "crates/domain/",
-        "crates/application/",
-        "crates/adapters/store-sqlite/"
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/adapters/store-sqlite/src/instrument_mapping_tests.rs"
       ],
       "reason": "15종 종목 매핑 스키마·인덱스·트리거 변조 사례마다 SQLCipher DB를 열고 재오픈하며 거부를 검증한다"
     },
@@ -314,10 +519,13 @@
       "name": "instrument_mapping_history_tests::open_and_history_reads_reject_extra_action_and_next_columns_on_events",
       "triggers": [
         "@cargo",
-        "crates/domain/",
-        "crates/application/",
-        "crates/testkit-ports/",
-        "crates/adapters/store-sqlite/"
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/adapters/store-sqlite/src/instrument_mapping_history_tests.rs",
+        "crates/testkit-ports/Cargo.toml",
+        "crates/testkit-ports/src/contracts.rs",
+        "crates/testkit-ports/src/contracts/instrument_mapping.rs",
+        "crates/testkit-ports/src/lib.rs"
       ],
       "reason": "8종 이벤트 잉여 컬럼 변조 사례마다 SQLCipher DB를 시드·재오픈하며 이력 읽기·열기 거부를 검증한다"
     },
@@ -326,10 +534,13 @@
       "name": "instrument_mapping_history_tests::open_and_history_reads_reject_cross_kind_action_columns_and_plus_share_count",
       "triggers": [
         "@cargo",
-        "crates/domain/",
-        "crates/application/",
-        "crates/testkit-ports/",
-        "crates/adapters/store-sqlite/"
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/adapters/store-sqlite/src/instrument_mapping_history_tests.rs",
+        "crates/testkit-ports/Cargo.toml",
+        "crates/testkit-ports/src/contracts.rs",
+        "crates/testkit-ports/src/contracts/instrument_mapping.rs",
+        "crates/testkit-ports/src/lib.rs"
       ],
       "reason": "8종 교차 이벤트 액션 컬럼·부호 주식수 변조 사례마다 SQLCipher DB를 시드·재오픈하며 거부를 검증한다"
     },
@@ -338,10 +549,13 @@
       "name": "instrument_mapping_history_tests::open_and_history_reads_reject_tampered_event_overflow_date_disclosure_note_and_time",
       "triggers": [
         "@cargo",
-        "crates/domain/",
-        "crates/application/",
-        "crates/testkit-ports/",
-        "crates/adapters/store-sqlite/"
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/adapters/store-sqlite/src/instrument_mapping_history_tests.rs",
+        "crates/testkit-ports/Cargo.toml",
+        "crates/testkit-ports/src/contracts.rs",
+        "crates/testkit-ports/src/contracts/instrument_mapping.rs",
+        "crates/testkit-ports/src/lib.rs"
       ],
       "reason": "6종 이벤트 오버플로·날짜·공시·사유·시각 변조 사례마다 SQLCipher DB를 시드·재오픈하며 거부를 검증한다"
     },
@@ -350,10 +564,17 @@
       "name": "instrument_mapping_correction_tests::sqlite_store_passes_all_seven_two_connection_correction_races_and_reopen",
       "triggers": [
         "@cargo",
-        "crates/domain/",
-        "crates/application/",
-        "crates/testkit-ports/",
-        "crates/adapters/store-sqlite/"
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/adapters/store-sqlite/src/instrument_mapping_correction_tests.rs",
+        "crates/testkit-ports/Cargo.toml",
+        "crates/testkit-ports/src/contracts.rs",
+        "crates/testkit-ports/src/contracts/instrument_mapping.rs",
+        "crates/testkit-ports/src/contracts/instrument_mapping_correction.rs",
+        "crates/testkit-ports/src/lib.rs",
+        "crates/testkit-ports/src/script.rs",
+        "crates/testkit-ports/src/scripted_identity_confirmation.rs",
+        "crates/testkit-ports/src/stepped_clock.rs"
       ],
       "reason": "7종 정정·연결 2연결 경합 계약마다 SQLCipher DB 2연결 실행과 재오픈 무결성을 검증한다"
     },
@@ -362,9 +583,9 @@
       "name": "instrument_mapping_history_tests::open_rejects_tampered_0009_schema_objects",
       "triggers": [
         "@cargo",
-        "crates/domain/",
-        "crates/application/",
-        "crates/adapters/store-sqlite/"
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/adapters/store-sqlite/src/instrument_mapping_history_tests.rs"
       ],
       "reason": "8종 0009 마이그레이션 인덱스·트리거 변조 사례마다 SQLCipher DB를 열고 재오픈하며 거부를 검증한다"
     },
