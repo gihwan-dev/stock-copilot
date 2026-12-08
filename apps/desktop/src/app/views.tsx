@@ -39,6 +39,7 @@ import {
   useSources,
   useSettingsOrigin,
   useSystemSettings,
+  useTelemetryOverlay,
 } from "./context";
 import { SettingsSections } from "./settings";
 import { describeIpcFailure, useAppVersion } from "./query";
@@ -47,8 +48,9 @@ export const LatestBriefingView = (): ReactElement => {
   const sources = useSources();
   const go = useNavigate();
   const open = useInstrumentSelection();
+  const headerOverlay = useTelemetryOverlay();
   return (
-    <Page title={text("nav.briefing", "ko")}>
+    <Page title={text("nav.briefing", "ko")} headerOverlay={headerOverlay}>
       <BriefingCard
         load={sources.briefings}
         jobs={coreJobRuns}
@@ -130,6 +132,7 @@ const DashboardView = ({
   const go = useNavigate();
   const sources = useSources();
   const open = useInstrumentSelection();
+  const headerOverlay = useTelemetryOverlay();
   const research = useDashboardResearch(open);
   const view = useAppVersion();
   const dock = useDockPreferences(preferences, {
@@ -152,6 +155,7 @@ const DashboardView = ({
     <DockPreferences value={dock}>
       <PortfolioOverview
         sources={sources}
+        headerOverlay={headerOverlay}
         startup={
           view.status === "ready" ? undefined : (
             <StartupNotice view={view} retry={retry} />
@@ -213,11 +217,13 @@ export const SettingsRouteView = (): ReactElement => {
 export const StatusView = (): ReactElement => {
   const go = useNavigate();
   const sources = useSources();
+  const headerOverlay = useTelemetryOverlay();
   return (
     <StatusScreen
       load={sources.status}
       loadData={getDataStatus}
       jobs={coreJobRuns}
+      headerOverlay={headerOverlay}
       onBack={(): void => {
         go("/settings");
       }}

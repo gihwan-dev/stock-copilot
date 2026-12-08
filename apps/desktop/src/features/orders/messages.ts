@@ -39,6 +39,7 @@ const catalog = {
     ko: "잠시 뒤 다시 시도하거나 토스증권 연결 상태를 확인해 주세요." as UiText,
   },
   retry: { ko: "다시 시도" as UiText },
+  refreshing: { ko: "주문 확인 중" as UiText },
 } as const;
 
 export type OrdersMessageKey = keyof typeof catalog;

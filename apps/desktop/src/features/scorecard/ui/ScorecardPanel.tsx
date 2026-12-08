@@ -9,6 +9,7 @@ import {
   Skeleton,
   Stack,
   Text,
+  TimestampText,
 } from "../../../shared/ds";
 import {
   toScreenState,
@@ -47,6 +48,16 @@ const kinds = [
 
 const Ready = (props: { readonly view: ScorecardScreenView }): ReactElement => (
   <Stack gap="space-6">
+    {props.view.asOf === undefined ? (
+      []
+    ) : (
+      <Inline gap="space-1" align="center">
+        <Text variant="caption" tone="ink-muted">
+          {scorecardText("scorecard.asOf", "ko")}
+        </Text>
+        <TimestampText value={props.view.asOf} freshness="record" />
+      </Inline>
+    )}
     {props.view.combinations.map((combination): ReactElement => (
       <Stack key={combination.id} gap="space-3">
         <Inline gap="space-2" align="center" wrap="wrap">

@@ -10,6 +10,7 @@ import {
   StatusBar,
   Table,
   Text,
+  TimestampText,
 } from "../../../shared/ds";
 import type {
   AllocationRow,
@@ -17,7 +18,7 @@ import type {
   ScreenSources,
 } from "../../../shared/ipc";
 import { portfolioText, type PortfolioMessageKey } from "../messages";
-import { useAllocation } from "../model/portfolio";
+import { useAllocation, type AllocationScreenState } from "../model/portfolio";
 
 const TableRoot = Table.Root;
 const TableHead = Table.Head;
@@ -193,11 +194,10 @@ const AllocationReady = (props: {
 );
 
 const AllocationBody = (props: {
-  readonly load: ScreenSources["allocation"];
+  readonly view: AllocationScreenState;
   readonly retry: () => void;
 }): ReactElement => {
-  const view = useAllocation(props.load);
-  switch (view.status) {
+  switch (props.view.status) {
     case "loading":
       return <Skeleton variant="block" />;
     case "empty":
@@ -210,15 +210,38 @@ const AllocationBody = (props: {
         />
       );
     case "ready":
-      return <AllocationReady view={view.data} />;
+      return <AllocationReady view={props.view.data} />;
   }
 };
 
 export const AllocationSection = (props: {
   readonly load: ScreenSources["allocation"];
   readonly retry: () => void;
-}): ReactElement => (
-  <Card title={portfolioText("allocationSection", "ko")} layout="flow">
-    <AllocationBody load={props.load} retry={props.retry} />
-  </Card>
-);
+}): ReactElement => {
+  const allocation = useAllocation(props.load);
+  const ready =
+    allocation.view.status === "ready" ? allocation.view.data : undefined;
+  const sectorPending = ready?.sectorRefresh === "pending";
+  const phase =
+    sectorPending || allocation.phase === "fetching" ? "fetching" : "idle";
+  return (
+    <Card
+      title={portfolioText("allocationSection", "ko")}
+      layout="flow"
+      meta={
+        ready?.recordedAt === undefined ? undefined : (
+          <TimestampText value={ready.recordedAt} />
+        )
+      }
+      activity={{
+        phase,
+        label: portfolioText(
+          sectorPending ? "sectorPendingShort" : "refreshing",
+          "ko",
+        ),
+      }}
+    >
+      <AllocationBody view={allocation.view} retry={props.retry} />
+    </Card>
+  );
+};

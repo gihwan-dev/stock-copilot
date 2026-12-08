@@ -12,6 +12,7 @@ import {
   screenKeys,
   type EntityId,
   type InputValue,
+  type Timestamp,
 } from "../../../shared/lib";
 import { detach } from "../../../shared/platform";
 
@@ -56,10 +57,14 @@ export const cardAction = (card: SignalCardView): CardAction => {
   return { kind: "order", proposal: card.proposal };
 };
 
+export type SignalRefetchPhase = "idle" | "fetching";
+
 export const useSignals = (
   load: ScreenSources["signals"],
 ): {
   readonly view: ScreenState<SignalsView>;
+  readonly evaluatedAt: Timestamp | undefined;
+  readonly phase: SignalRefetchPhase;
   readonly retry: () => void;
 } => {
   const client = useQueryClient();
@@ -71,6 +76,9 @@ export const useSignals = (
         ? "empty"
         : "filled",
     ),
+    evaluatedAt:
+      query.data?.kind === "ok" ? query.data.value.evaluatedAt : undefined,
+    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
     retry: (): void => {
       detach({
         kind: "invalidate-queries",

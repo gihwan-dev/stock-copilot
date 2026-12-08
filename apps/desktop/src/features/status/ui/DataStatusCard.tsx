@@ -15,7 +15,7 @@ import type {
 } from "../../../shared/ipc";
 import type { Result, Timestamp } from "../../../shared/lib";
 import { statusText } from "../messages";
-import { useDataStatus } from "../model/data-status";
+import { useDataStatus, type DataStatusState } from "../model/data-status";
 import { useJobRuns, type JobRunControl } from "../model/job-activity";
 import type { JobRowState } from "../model/job-rows";
 import { RunAction, RunState } from "./JobRunCells";
@@ -37,7 +37,7 @@ const When = (props: {
       {statusText(props.missing, "ko")}
     </Text>
   ) : (
-    <TimestampText value={props.at} variant="body-sm" />
+    <TimestampText value={props.at} variant="body-sm" freshness="record" />
   );
 
 const JobRow = (props: {
@@ -103,12 +103,11 @@ const JobTable = (props: {
   );
 
 const Body = (props: {
-  readonly load: () => Promise<Result<DataStatusView, IpcFailure>>;
+  readonly state: DataStatusState;
   readonly jobs: JobRunClient;
 }): ReactElement => {
-  const state = useDataStatus(props.load);
   const runs = useJobRuns(props.jobs);
-  switch (state.status) {
+  switch (props.state.status) {
     case "loading":
       return <Skeleton variant="text" lines={3} />;
     case "error":
@@ -118,20 +117,32 @@ const Body = (props: {
         </Text>
       );
     case "ready":
-      return <JobTable view={state.data} runs={runs} />;
+      return <JobTable view={props.state.data} runs={runs} />;
   }
 };
 
 export const DataStatusCard = (props: {
   readonly load: () => Promise<Result<DataStatusView, IpcFailure>>;
   readonly jobs: JobRunClient;
-}): ReactElement => (
-  <Card title={statusText("dataTitle", "ko")}>
-    <Stack gap="space-3">
-      <Text variant="caption" tone="ink-muted">
-        {statusText("dataIntro", "ko")}
-      </Text>
-      <Body load={props.load} jobs={props.jobs} />
-    </Stack>
-  </Card>
-);
+}): ReactElement => {
+  const { state, phase } = useDataStatus(props.load);
+  const checkedAt = state.status === "ready" ? state.data.checkedAt : undefined;
+  return (
+    <Card
+      title={statusText("dataTitle", "ko")}
+      meta={
+        checkedAt === undefined ? undefined : (
+          <TimestampText value={checkedAt} freshness="record" />
+        )
+      }
+      activity={{ phase, label: statusText("refreshing", "ko") }}
+    >
+      <Stack gap="space-3">
+        <Text variant="caption" tone="ink-muted">
+          {statusText("dataIntro", "ko")}
+        </Text>
+        <Body state={state} jobs={props.jobs} />
+      </Stack>
+    </Card>
+  );
+};

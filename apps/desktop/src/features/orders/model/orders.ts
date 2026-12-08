@@ -9,10 +9,15 @@ import { queryKeys, screenKeys } from "../../../shared/lib";
 import { detach } from "../../../shared/platform";
 
 export type OrdersScreenState = ScreenState<OrderHistoryView>;
+export type OrdersRefetchPhase = "idle" | "fetching";
 
 export const useOrders = (
   load: ScreenSources["orders"],
-): { readonly view: OrdersScreenState; readonly retry: () => void } => {
+): {
+  readonly view: OrdersScreenState;
+  readonly phase: OrdersRefetchPhase;
+  readonly retry: () => void;
+} => {
   const client = useQueryClient();
   const query = useQuery({ queryKey: screenKeys.orders, queryFn: load });
   return {
@@ -21,6 +26,7 @@ export const useOrders = (
         ? "empty"
         : "filled",
     ),
+    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
     retry: (): void => {
       detach({
         kind: "invalidate-queries",

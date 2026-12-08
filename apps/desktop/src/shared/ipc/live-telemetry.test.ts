@@ -99,7 +99,7 @@ test("portfolio, allocation, instruments, and holding stops parse timestamps", (
   expect(portfolio).toMatchObject({ kind: "ok" });
   if (portfolio.kind === "ok") {
     expect(portfolio.value.holdings[0]?.observedAt).toBe(
-      "2026-11-24T09:00:00+09:00",
+      "2026-11-25T09:00:00+09:00",
     );
   }
 
@@ -109,7 +109,7 @@ test("portfolio, allocation, instruments, and holding stops parse timestamps", (
   });
   expect(allocation).toMatchObject({ kind: "ok" });
   if (allocation.kind === "ok") {
-    expect(allocation.value.recordedAt).toBe("2026-11-24T09:00:00+09:00");
+    expect(allocation.value.recordedAt).toBe("2026-11-25T09:00:00+09:00");
   }
 
   const instruments = settleInstruments({
@@ -118,9 +118,9 @@ test("portfolio, allocation, instruments, and holding stops parse timestamps", (
   });
   expect(instruments).toMatchObject({ kind: "ok" });
   if (instruments.kind === "ok") {
-    expect(instruments.value.asOf).toBe("2026-11-24T09:00:00+09:00");
+    expect(instruments.value.asOf).toBe("2026-11-25T10:00:00+09:00");
     expect(instruments.value.rows[0]?.quotedAt).toBe(
-      "2026-11-24T09:00:00+09:00",
+      "2026-11-25T10:00:00+09:00",
     );
   }
 

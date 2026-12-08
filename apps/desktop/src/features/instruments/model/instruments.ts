@@ -38,10 +38,13 @@ const useRefresh = (): (() => void) => {
   };
 };
 
+export type InstrumentsRefetchPhase = "idle" | "fetching";
+
 export const useInstrumentList = (
   load: ScreenSources["instruments"],
 ): {
   readonly view: ScreenState<InstrumentListView>;
+  readonly phase: InstrumentsRefetchPhase;
   readonly retry: () => void;
 } => {
   const query = useQuery({ queryKey: screenKeys.instruments, queryFn: load });
@@ -49,6 +52,7 @@ export const useInstrumentList = (
     view: toScreenState(query.data, (data) =>
       data.rows.length === 0 ? "empty" : "filled",
     ),
+    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
     retry: useRefresh(),
   };
 };
@@ -58,6 +62,7 @@ export const useInstrumentDetail = (
   id: EntityId,
 ): {
   readonly view: ScreenState<InstrumentDetailView>;
+  readonly phase: InstrumentsRefetchPhase;
   readonly retry: () => void;
 } => {
   const query = useQuery({
@@ -66,6 +71,7 @@ export const useInstrumentDetail = (
   });
   return {
     view: toScreenState(query.data, () => "filled"),
+    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
     retry: useRefresh(),
   };
 };

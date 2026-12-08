@@ -24,6 +24,8 @@ const catalog = {
   today: { ko: "오늘 등락" as UiText },
   todayUnknown: { ko: "등락 정보 없음" as UiText },
   quotedAt: { ko: "시세 시각" as UiText },
+  asOf: { ko: "시세 기준" as UiText },
+  refreshing: { ko: "갱신 중" as UiText },
   chartTitle: { ko: "일봉 차트" as UiText },
   chartLabel: { ko: "일봉 차트" as UiText },
   chartEmpty: { ko: "차트로 그릴 일봉이 없어요" as UiText },

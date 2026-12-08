@@ -64,7 +64,11 @@ const statusTone = (status: OrderStatus): "neutral" | "primary" | "alert" => {
 const orderRow = (row: OrderHistoryRow): ReactElement => (
   <TableRow key={row.id}>
     <TableRowHeader>
-      <TimestampText value={row.orderedAt} variant="body-sm" />
+      <TimestampText
+        value={row.orderedAt}
+        variant="body-sm"
+        freshness="record"
+      />
     </TableRowHeader>
     <TableCell>
       <Inline gap="space-2" align="center" wrap="wrap">

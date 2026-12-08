@@ -61,12 +61,15 @@ const fill = (
   return view.past.length === 0 ? "empty" : "filled";
 };
 
+export type BriefingRefetchPhase = "idle" | "fetching";
+
 export const useBriefings = (
   load: ScreenSources["briefings"],
   scope: BriefingScope,
 ): {
   readonly view: ScreenState<BriefingsView>;
   readonly retry: () => void;
+  readonly phase: BriefingRefetchPhase;
 } => {
   const client = useQueryClient();
   const query = useQuery({
@@ -77,6 +80,7 @@ export const useBriefings = (
   });
   return {
     view: toScreenState(query.data, (data) => fill(data, scope)),
+    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
     retry: (): void => {
       detach({
         kind: "invalidate-queries",

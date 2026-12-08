@@ -104,13 +104,18 @@ export const Updating = (): ReactElement => (
 export const Stamp = (props: {
   readonly briefing: BriefingSummary;
   readonly activity?: BriefingActivity;
+  readonly freshness?: "market" | "record" | undefined;
 }): ReactElement => (
   <Inline gap="space-2" align="center" wrap="wrap">
     {[
       <Text key="label" variant="caption" tone="ink-muted">
         {briefingText("finishedAt", "ko")}
       </Text>,
-      <TimestampText key="at" value={props.briefing.finishedAt} />,
+      <TimestampText
+        key="at"
+        value={props.briefing.finishedAt}
+        freshness={props.freshness ?? "market"}
+      />,
       ...(props.activity === "updating" ? [<Updating key="updating" />] : []),
     ]}
   </Inline>

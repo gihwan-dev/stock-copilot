@@ -10,10 +10,13 @@ import {
 import { queryKeys, screenKeys } from "../../../shared/lib";
 import { detach } from "../../../shared/platform";
 
+export type WeeklyReviewRefetchPhase = "idle" | "fetching";
+
 export const useWeeklyReview = (
   load: ScreenSources["weeklyReview"],
 ): {
   readonly view: ScreenState<WeeklyReviewView>;
+  readonly phase: WeeklyReviewRefetchPhase;
   readonly retry: () => void;
 } => {
   const client = useQueryClient();
@@ -27,6 +30,7 @@ export const useWeeklyReview = (
     view: toScreenState(query.data, (data) =>
       data.status === "empty" ? "empty" : "filled",
     ),
+    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
     retry: (): void => {
       detach({
         kind: "invalidate-queries",

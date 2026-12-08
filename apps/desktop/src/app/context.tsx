@@ -1,6 +1,21 @@
 import { createContext, use, type ReactElement } from "react";
+import type { LiveTelemetryHeaderOverlay } from "../features/telemetry";
 import { pendingScreenSources, type ScreenSources } from "../shared/ipc";
 import type { AppRoutePath, EntityId } from "../shared/lib";
+
+const TelemetryOverlayContext = createContext<
+  LiveTelemetryHeaderOverlay | undefined
+>(undefined);
+export const useTelemetryOverlay = (): LiveTelemetryHeaderOverlay | undefined =>
+  use(TelemetryOverlayContext);
+export const TelemetryOverlayScope = (props: {
+  readonly value: LiveTelemetryHeaderOverlay | undefined;
+  readonly children: ReactElement;
+}): ReactElement => (
+  <TelemetryOverlayContext value={props.value}>
+    {props.children}
+  </TelemetryOverlayContext>
+);
 
 const InstrumentSelectionContext = createContext<
   (instrument: EntityId) => void

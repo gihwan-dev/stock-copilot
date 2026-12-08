@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { Card, EmptyState, Page, Skeleton, Stack } from "../../../shared/ds";
+import { Card, Skeleton, Stack } from "../../../shared/ds";
 import type {
   BriefingKind,
   BriefingSummary,
@@ -14,6 +14,7 @@ import {
   useBriefingActivity,
   useBriefings,
   useOpenSource,
+  type BriefingRefetchPhase,
 } from "../model/briefings";
 import { useBriefingRuns, type BriefingRun } from "../model/runs";
 import { Empty, Summary, type KindRun } from "./BriefingSummary";
@@ -60,6 +61,7 @@ const SessionCards = ({
   past,
   layout,
   activity,
+  refetchPhase,
   runOf,
   openSource,
   openHistory,
@@ -67,43 +69,45 @@ const SessionCards = ({
 }: {
   readonly latest: BriefingSummary;
   readonly activity: (scope: ActivityScope) => BriefingActivity;
+  readonly refetchPhase: BriefingRefetchPhase;
   readonly runOf: (kind: BriefingKind) => BriefingRun;
   readonly past: readonly BriefingSummary[];
   readonly layout: BriefingLayout;
   readonly openSource: ReturnType<typeof useOpenSource>;
   readonly openHistory: () => void;
   readonly openInstrument: ((symbol: EntityId) => void) | undefined;
-}): ReactElement => {
-  return (
-    <Stack gap="space-4">
+}): ReactElement => (
+  <Stack gap="space-4">
+    <BriefingView
+      layout={layout}
+      briefing={latest}
+      activity={activity(latest.kind)}
+      refetchPhase={refetchPhase}
+      run={runOf(latest.kind)}
+      onOpenSource={openSource}
+      onOpenHistory={past.length === 0 ? undefined : openHistory}
+      onOpenInstrument={openInstrument}
+    />
+    {otherSessions(latest, past).map((briefing) => (
       <BriefingView
-        layout={layout}
-        briefing={latest}
-        activity={activity(latest.kind)}
-        run={runOf(latest.kind)}
+        key={briefing.id}
+        briefing={briefing}
+        activity={activity(briefing.kind)}
+        refetchPhase={refetchPhase}
+        run={runOf(briefing.kind)}
         onOpenSource={openSource}
-        onOpenHistory={past.length === 0 ? undefined : openHistory}
+        onOpenHistory={undefined}
         onOpenInstrument={openInstrument}
       />
-      {otherSessions(latest, past).map((briefing) => (
-        <BriefingView
-          key={briefing.id}
-          briefing={briefing}
-          activity={activity(briefing.kind)}
-          run={runOf(briefing.kind)}
-          onOpenSource={openSource}
-          onOpenHistory={undefined}
-          onOpenInstrument={openInstrument}
-        />
-      ))}
-    </Stack>
-  );
-};
+    ))}
+  </Stack>
+);
 
 const SummaryCard = (props: {
   readonly latest: BriefingSummary;
   readonly past: readonly BriefingSummary[];
   readonly activity: (scope: ActivityScope) => BriefingActivity;
+  readonly refetchPhase: BriefingRefetchPhase;
   readonly runOf: (kind: BriefingKind) => BriefingRun;
   readonly layout: BriefingLayout;
   readonly openSource: ReturnType<typeof useOpenSource>;
@@ -116,6 +120,7 @@ const SummaryCard = (props: {
       latest={selected.display}
       failedUpdate={selected.failedUpdate}
       activity={props.activity(activeKind)}
+      refetchPhase={props.refetchPhase}
       run={props.runOf(activeKind)}
       layout={props.layout}
       openSource={props.openSource}
@@ -123,6 +128,43 @@ const SummaryCard = (props: {
     />
   );
 };
+
+const ReadyBriefing = (props: {
+  readonly latest: BriefingSummary;
+  readonly past: readonly BriefingSummary[];
+  readonly presentation: "summary" | "full" | undefined;
+  readonly activity: (scope: ActivityScope) => BriefingActivity;
+  readonly refetchPhase: BriefingRefetchPhase;
+  readonly runOf: (kind: BriefingKind) => BriefingRun;
+  readonly layout: BriefingLayout;
+  readonly openSource: ReturnType<typeof useOpenSource>;
+  readonly openHistory: () => void;
+  readonly openInstrument: ((symbol: EntityId) => void) | undefined;
+}): ReactElement =>
+  props.presentation === "summary" ? (
+    <SummaryCard
+      latest={props.latest}
+      past={props.past}
+      activity={props.activity}
+      refetchPhase={props.refetchPhase}
+      runOf={props.runOf}
+      layout={props.layout}
+      openSource={props.openSource}
+      open={props.openHistory}
+    />
+  ) : (
+    <SessionCards
+      latest={props.latest}
+      past={props.past}
+      layout={props.layout}
+      activity={props.activity}
+      refetchPhase={props.refetchPhase}
+      runOf={props.runOf}
+      openSource={props.openSource}
+      openHistory={props.openHistory}
+      openInstrument={props.openInstrument}
+    />
+  );
 
 export const BriefingCard = (props: {
   readonly load: Load;
@@ -146,7 +188,12 @@ export const BriefingCard = (props: {
       return <Loading layout={layout} />;
     case "empty":
       return (
-        <Empty layout={layout} activity={activity("any")} runs={emptyRuns} />
+        <Empty
+          layout={layout}
+          activity={activity("any")}
+          refetchPhase={briefings.phase}
+          runs={emptyRuns}
+        />
       );
     case "error":
       return <Failed retry={briefings.retry} layout={layout} />;
@@ -154,27 +201,22 @@ export const BriefingCard = (props: {
       const latest = briefings.view.data.latest;
       if (latest === undefined)
         return (
-          <Empty layout={layout} activity={activity("any")} runs={emptyRuns} />
-        );
-      if (props.presentation === "summary")
-        return (
-          <SummaryCard
-            latest={latest}
-            past={briefings.view.data.past}
-            activity={activity}
-            runOf={runOf}
+          <Empty
             layout={layout}
-            openSource={openSource}
-            open={props.onOpenHistory}
+            activity={activity("any")}
+            refetchPhase={briefings.phase}
+            runs={emptyRuns}
           />
         );
       return (
-        <SessionCards
+        <ReadyBriefing
           latest={latest}
           past={briefings.view.data.past}
-          layout={layout}
+          presentation={props.presentation}
           activity={activity}
+          refetchPhase={briefings.phase}
           runOf={runOf}
+          layout={layout}
           openSource={openSource}
           openHistory={props.onOpenHistory}
           openInstrument={props.onOpenInstrument}
@@ -183,53 +225,3 @@ export const BriefingCard = (props: {
     }
   }
 };
-
-const HistoryBody = (props: {
-  readonly load: Load;
-  readonly onOpenInstrument: ((symbol: EntityId) => void) | undefined;
-}): ReactElement => {
-  const briefings = useBriefings(props.load, "past");
-  const openSource = useOpenSource();
-  switch (briefings.view.status) {
-    case "loading":
-      return <Loading />;
-    case "empty":
-      return (
-        <EmptyState title={briefingText("historyEmptyTitle", "ko")}>
-          {briefingText("historyEmptyBody", "ko")}
-        </EmptyState>
-      );
-    case "error":
-      return <Failed retry={briefings.retry} />;
-    case "ready":
-      return (
-        <Stack gap="space-4">
-          {briefings.view.data.past.map((briefing): ReactElement => (
-            <BriefingView
-              key={briefing.id}
-              briefing={briefing}
-              onOpenSource={openSource}
-              onOpenHistory={undefined}
-              onOpenInstrument={props.onOpenInstrument}
-            />
-          ))}
-        </Stack>
-      );
-  }
-};
-
-export const BriefingHistoryScreen = (props: {
-  readonly load: Load;
-  readonly onBack: () => void;
-  readonly onOpenInstrument?: (symbol: EntityId) => void;
-}): ReactElement => (
-  <Page
-    title={briefingText("historyTitle", "ko")}
-    actions={{
-      label: briefingText("backToHome", "ko"),
-      onPress: props.onBack,
-    }}
-  >
-    <HistoryBody load={props.load} onOpenInstrument={props.onOpenInstrument} />
-  </Page>
-);

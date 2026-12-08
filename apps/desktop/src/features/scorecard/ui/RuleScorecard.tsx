@@ -9,6 +9,7 @@ import {
   Skeleton,
   Stack,
   Text,
+  TimestampText,
 } from "../../../shared/ds";
 import {
   toScreenState,
@@ -153,6 +154,16 @@ const Horizon = (props: {
 
 const Ready = (props: { readonly view: RuleScorecardView }): ReactElement => (
   <Stack gap="space-6">
+    {props.view.asOf === undefined ? (
+      []
+    ) : (
+      <Inline gap="space-1" align="center">
+        <Text variant="caption" tone="ink-muted">
+          {scorecardText("scorecard.asOf", "ko")}
+        </Text>
+        <TimestampText value={props.view.asOf} freshness="record" />
+      </Inline>
+    )}
     {props.view.version === "older-excluded" ? (
       <Count
         label={scorecardText("scorecard.ruleOlder", "ko")}

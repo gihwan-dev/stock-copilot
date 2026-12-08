@@ -10,6 +10,7 @@ const catalog = {
   },
   errorTitle: { ko: "신호를 불러오지 못했어요" as UiText },
   retry: { ko: "다시 시도" as UiText },
+  refreshing: { ko: "신호 확인 중" as UiText },
   buy: { ko: "매수 신호" as UiText },
   sell: { ko: "매도 신호" as UiText },
   factsTitle: { ko: "앱이 계산한 값" as UiText },

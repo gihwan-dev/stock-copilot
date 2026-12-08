@@ -24,7 +24,11 @@ import type { EntityId } from "../../../shared/lib";
 import { useCanvasChartTheme, useColorScheme } from "../../../shared/platform";
 import { instrumentsText } from "../messages";
 import { useEstimateRuns } from "../model/estimate-runs";
-import { useInstrumentDetail, useWatchlistActions } from "../model/instruments";
+import {
+  useInstrumentDetail,
+  useWatchlistActions,
+  type InstrumentsRefetchPhase,
+} from "../model/instruments";
 import { EstimateRun } from "./EstimateRun";
 import { DetailLine as Line } from "./DetailLine";
 import { HoldingStop } from "./HoldingStop";
@@ -109,47 +113,65 @@ const Estimate = (props: {
   );
 };
 
+const QuoteCard = (props: {
+  readonly view: InstrumentDetailView;
+  readonly refetchPhase: InstrumentsRefetchPhase;
+  readonly onClose: () => void;
+}): ReactElement => (
+  <Card
+    title={instrumentsText("quoteTitle", "ko")}
+    meta={<TimestampText value={props.view.quotedAt} />}
+    activity={{
+      phase: props.refetchPhase,
+      label: instrumentsText("refreshing", "ko"),
+    }}
+    actions={{
+      label: instrumentsText("close", "ko"),
+      onPress: props.onClose,
+    }}
+  >
+    <Stack gap="space-1">
+      <Inline gap="space-2" align="center" wrap="wrap">
+        <DataText value={props.view.name} />
+        <DataText value={props.view.ticker} variant="code" />
+      </Inline>
+      <Line label={instrumentsText("price", "ko")}>
+        <Money value={props.view.price} />
+      </Line>
+      <Line label={instrumentsText("today", "ko")}>
+        {props.view.todayRate === undefined ? (
+          <Text variant="caption" tone="ink-muted">
+            {instrumentsText("todayUnknown", "ko")}
+          </Text>
+        ) : (
+          <Percent
+            value={props.view.todayRate}
+            direction={props.view.direction}
+          />
+        )}
+      </Line>
+      <Line label={instrumentsText("quotedAt", "ko")}>
+        <TimestampText value={props.view.quotedAt} variant="caption" />
+      </Line>
+    </Stack>
+  </Card>
+);
+
 const Ready = (props: {
   readonly view: InstrumentDetailView;
   readonly sources: DetailSources;
   readonly estimates: EstimateRunClient;
+  readonly refetchPhase: InstrumentsRefetchPhase;
   readonly onClose: () => void;
 }): ReactElement => {
   const actions = useWatchlistActions(props.sources);
   return (
     <Stack gap="space-4">
-      <Card
-        title={instrumentsText("quoteTitle", "ko")}
-        actions={{
-          label: instrumentsText("close", "ko"),
-          onPress: props.onClose,
-        }}
-      >
-        <Stack gap="space-1">
-          <Inline gap="space-2" align="center" wrap="wrap">
-            <DataText value={props.view.name} />
-            <DataText value={props.view.ticker} variant="code" />
-          </Inline>
-          <Line label={instrumentsText("price", "ko")}>
-            <Money value={props.view.price} />
-          </Line>
-          <Line label={instrumentsText("today", "ko")}>
-            {props.view.todayRate === undefined ? (
-              <Text variant="caption" tone="ink-muted">
-                {instrumentsText("todayUnknown", "ko")}
-              </Text>
-            ) : (
-              <Percent
-                value={props.view.todayRate}
-                direction={props.view.direction}
-              />
-            )}
-          </Line>
-          <Line label={instrumentsText("quotedAt", "ko")}>
-            <TimestampText value={props.view.quotedAt} variant="caption" />
-          </Line>
-        </Stack>
-      </Card>
+      <QuoteCard
+        view={props.view}
+        refetchPhase={props.refetchPhase}
+        onClose={props.onClose}
+      />
       <Estimate instrument={props.view.id} estimates={props.estimates} />
       <Chart view={props.view} />
       <Holding view={props.view} />
@@ -211,6 +233,7 @@ export const InstrumentDetail = (props: {
           view={detail.view.data}
           sources={props.sources}
           estimates={props.estimates}
+          refetchPhase={detail.phase}
           onClose={props.onClose}
         />
       );

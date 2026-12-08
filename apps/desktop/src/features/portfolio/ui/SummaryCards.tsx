@@ -13,6 +13,7 @@ import {
 import type { PortfolioView } from "../../../shared/ipc";
 import { useRevealDockWidget } from "../../../shared/lib";
 import { portfolioText } from "../messages";
+import type { RefetchPhase } from "../model/portfolio";
 import { PerformanceSummary } from "./PerformanceCard";
 import { CurrencyTable } from "./CurrencyTable";
 import { unrealizedNotes } from "./UnrealizedPnl";
@@ -109,8 +110,16 @@ const ValuationNotes = (props: {
 
 export const SummaryCard = (props: {
   readonly view: PortfolioView;
+  readonly refetchPhase?: RefetchPhase | undefined;
 }): ReactElement => (
-  <Card title={portfolioText("totalTitle", "ko")}>
+  <Card
+    title={portfolioText("totalTitle", "ko")}
+    meta={<TimestampText value={props.view.recordedAt} />}
+    activity={{
+      phase: props.refetchPhase ?? "idle",
+      label: portfolioText("refreshing", "ko"),
+    }}
+  >
     <Split
       size="chat-width"
       secondaryFooter={<ValuationNotes view={props.view} />}

@@ -19,6 +19,8 @@ import {
 } from "../../../shared/lib";
 import { detach } from "../../../shared/platform";
 
+export type RefetchPhase = "idle" | "fetching";
+
 export type PortfolioScreenState = ScreenState<PortfolioView>;
 
 export type AllocationScreenState = ScreenState<AllocationView>;
@@ -26,7 +28,11 @@ export type AllocationScreenState = ScreenState<AllocationView>;
 export const usePortfolio = (
   load: ScreenSources["portfolio"],
   availability: "enabled" | "waiting",
-): { readonly view: PortfolioScreenState; readonly retry: () => void } => {
+): {
+  readonly view: PortfolioScreenState;
+  readonly retry: () => void;
+  readonly phase: RefetchPhase;
+} => {
   const client = useQueryClient();
   const query = useQuery({
     queryKey: screenKeys.portfolio,
@@ -37,6 +43,7 @@ export const usePortfolio = (
   });
   return {
     view: toScreenState(query.data, () => "filled"),
+    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
     retry: (): void => {
       detach({
         kind: "invalidate-queries",
@@ -49,7 +56,7 @@ export const usePortfolio = (
 
 export const useAllocation = (
   load: ScreenSources["allocation"],
-): AllocationScreenState => {
+): { readonly view: AllocationScreenState; readonly phase: RefetchPhase } => {
   const query = useQuery({
     queryKey: screenKeys.allocation,
     queryFn: load,
@@ -61,9 +68,12 @@ export const useAllocation = (
       return retryableRefetchMs(reply);
     },
   });
-  return toScreenState(query.data, (data) =>
-    data.instruments.length === 0 ? "empty" : "filled",
-  );
+  return {
+    view: toScreenState(query.data, (data) =>
+      data.instruments.length === 0 ? "empty" : "filled",
+    ),
+    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
+  };
 };
 
 export type HoldingStopsState = ScreenState<HoldingStopsView>;
@@ -80,17 +90,24 @@ const holdingStopsPolling = (
     : "settled";
 };
 
-export const useHoldingStops = (
+export const useHoldingStopsWithPhase = (
   load: ScreenSources["holdingStops"],
-): HoldingStopsState => {
+): { readonly state: HoldingStopsState; readonly phase: RefetchPhase } => {
   const query = useQuery({
     queryKey: screenKeys.holdingStops,
     queryFn: load,
     refetchInterval: (state) =>
       holdingStopsPolling(state.state.data) === "retry" ? 15_000 : false,
   });
-  return toScreenState(query.data, () => "filled");
+  return {
+    state: toScreenState(query.data, () => "filled"),
+    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
+  };
 };
+
+export const useHoldingStops = (
+  load: ScreenSources["holdingStops"],
+): HoldingStopsState => useHoldingStopsWithPhase(load).state;
 
 export type StopCellState =
   | HoldingStopReading

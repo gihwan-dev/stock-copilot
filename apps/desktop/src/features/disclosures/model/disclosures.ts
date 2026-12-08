@@ -6,15 +6,25 @@ import {
   type ScreenSources,
   type ScreenState,
 } from "../../../shared/ipc";
-import { queryKeys, screenKeys, type ExternalUrl } from "../../../shared/lib";
+import {
+  queryKeys,
+  screenKeys,
+  type ExternalUrl,
+  type Timestamp,
+} from "../../../shared/lib";
 import { detach } from "../../../shared/platform";
+
+export type DisclosuresRefetchPhase = "idle" | "fetching";
 
 export const useImportantDisclosures = (
   load: ScreenSources["importantDisclosures"],
 ): {
   readonly view: ScreenState<{
     readonly cards: readonly ImportantDisclosureLine[];
+    readonly checkedAt?: Timestamp | undefined;
   }>;
+  readonly checkedAt: Timestamp | undefined;
+  readonly phase: DisclosuresRefetchPhase;
   readonly retry: () => void;
 } => {
   const client = useQueryClient();
@@ -26,6 +36,9 @@ export const useImportantDisclosures = (
     view: toScreenState(query.data, (data) =>
       data.cards.length === 0 ? "empty" : "filled",
     ),
+    checkedAt:
+      query.data?.kind === "ok" ? query.data.value.checkedAt : undefined,
+    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
     retry: (): void => {
       detach({
         kind: "invalidate-queries",

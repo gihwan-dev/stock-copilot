@@ -10,6 +10,7 @@ const catalog = {
   backToHome: { ko: "현황으로" as UiText },
   finishedAt: { ko: "만든 시각" as UiText },
   updating: { ko: "새 브리핑 만드는 중" as UiText },
+  refreshing: { ko: "새로 확인하는 중" as UiText },
   sourceDetails: { ko: "브리핑 근거 자료" as UiText },
   sources: { ko: "출처" as UiText },
   observedAt: { ko: "자료 확인 시각" as UiText },

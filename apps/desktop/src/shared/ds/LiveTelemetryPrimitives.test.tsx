@@ -32,12 +32,20 @@ const must = <T,>(
 const setupDom = async (onFinished: OnFinished): Promise<DomAssert> => {
   const sandbox = {};
   const environment = await builtinEnvironments.jsdom.setup(sandbox, {});
-  expect.assert("document" in sandbox);
-  expect.assert("Node" in sandbox);
+  expect.assert(
+    "document" in sandbox &&
+      "Node" in sandbox &&
+      "Element" in sandbox &&
+      "HTMLElement" in sandbox &&
+      "SVGElement" in sandbox,
+  );
   const stubbed = vi
     .stubGlobal("window", sandbox)
     .stubGlobal("document", sandbox.document)
-    .stubGlobal("Node", sandbox.Node);
+    .stubGlobal("Node", sandbox.Node)
+    .stubGlobal("Element", sandbox.Element)
+    .stubGlobal("HTMLElement", sandbox.HTMLElement)
+    .stubGlobal("SVGElement", sandbox.SVGElement);
   expect(stubbed).toBeDefined();
   onFinished(() => environment.teardown(sandbox));
   return {

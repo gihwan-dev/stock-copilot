@@ -6,6 +6,7 @@ const catalog = {
   "scorecard.empty": { ko: "아직 판정된 추정이 없어요" as UiText },
   "scorecard.error": { ko: "성적표를 불러오지 못했어요" as UiText },
   "scorecard.retry": { ko: "다시 시도" as UiText },
+  "scorecard.asOf": { ko: "집계 기준" as UiText },
   "scorecard.combination": { ko: "모델·기간" as UiText },
   "scorecard.judged": { ko: "판정 건수" as UiText },
   "scorecard.pending": {

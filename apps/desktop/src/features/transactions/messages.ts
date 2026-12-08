@@ -30,6 +30,7 @@ const catalog = {
   },
   errorTitle: { ko: "거래내역을 불러오지 못했어요" as UiText },
   retry: { ko: "다시 시도" as UiText },
+  refreshing: { ko: "거래내역 확인 중" as UiText },
 } as const;
 
 export type TransactionsMessageKey = keyof typeof catalog;

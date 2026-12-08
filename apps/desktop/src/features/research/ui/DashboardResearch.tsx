@@ -1,13 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useCallback, useState, type ReactElement } from "react";
-import {
-  Card,
-  DataText,
-  Inline,
-  Stack,
-  Text,
-  TimestampText,
-} from "../../../shared/ds";
+import { Card, DataText, Inline, Stack, Text } from "../../../shared/ds";
 import {
   getDashboardResearch,
   openExternal,
@@ -26,6 +19,7 @@ import { ComparisonPanel, type MarketFilter } from "./ComparisonGridPanel";
 import { ResearchInstrumentAction } from "./DeterministicPanels";
 import { LayerCards } from "./LayerCards";
 import { ReportBody } from "./ReportBody";
+import { researchCardActivity, researchCardMeta } from "./ResearchCardHeader";
 import {
   ResearchStatusLine,
   researchNoticeMessage,
@@ -146,49 +140,65 @@ const hasDeferredRows = (section: ResearchSection): "yes" | "no" =>
     ? "yes"
     : "no";
 
+const researchRefetchMs = (
+  result: Awaited<ReturnType<typeof getDashboardResearch>> | undefined,
+): 5000 | 60_000 | 300_000 | ReturnType<typeof retryableRefetchMs> => {
+  if (result?.kind === "err") {
+    const retry = retryableRefetchMs(result);
+    return retry === 0 ? 300_000 : retry;
+  }
+  if (result?.kind !== "ok") return 300_000;
+  if (topics.some((topic) => result.value[topic].status === "refreshing"))
+    return 5000;
+  return hasDeferredRows(result.value.candidates) === "yes" ? 60_000 : 300_000;
+};
+
+const ResearchCardView = (props: {
+  readonly topic: Topic;
+  readonly section: ResearchSection | undefined;
+  readonly pending: "yes" | "no";
+  readonly refetching: "yes" | "no";
+  readonly open: (symbol: EntityId) => void;
+}): ReactElement => (
+  <Card
+    title={researchText[props.topic]}
+    meta={researchCardMeta(
+      props.section?.asOf ?? null,
+      props.section?.progress,
+    )}
+    activity={researchCardActivity(props.section, props.refetching)}
+  >
+    {props.section === undefined ? (
+      <Text tone={props.pending === "yes" ? "ink-muted" : "alert"}>
+        {props.pending === "yes"
+          ? researchText.loading
+          : researchText.loadFailed}
+      </Text>
+    ) : (
+      <Report topic={props.topic} open={props.open} report={props.section} />
+    )}
+  </Card>
+);
+
 export const useDashboardResearch = (
   open: (symbol: EntityId) => void,
 ): ((topic: Topic) => ReactElement) => {
   const query = useQuery({
     queryKey: queryKeys.dashboardResearch,
     queryFn: getDashboardResearch,
-    refetchInterval: (current) => {
-      const result = current.state.data;
-      if (result?.kind === "err") {
-        const retry = retryableRefetchMs(result);
-        return retry === 0 ? 300_000 : retry;
-      }
-      if (result?.kind !== "ok") return 300_000;
-      if (topics.some((topic) => result.value[topic].status === "refreshing"))
-        return 5000;
-      return hasDeferredRows(result.value.candidates) === "yes"
-        ? 60_000
-        : 300_000;
-    },
+    refetchInterval: (current) => researchRefetchMs(current.state.data),
   });
   const result = query.data;
-  return (topic): ReactElement => {
-    const at = result?.kind === "ok" ? result.value[topic].asOf : null;
-    return (
-      <Card
-        title={researchText[topic]}
-        meta={
-          at === null ? undefined : (
-            <Inline gap="space-1">
-              <Text variant="caption">{researchText.asOf}</Text>
-              <TimestampText value={at} />
-            </Inline>
-          )
-        }
-      >
-        {result?.kind === "ok" ? (
-          <Report topic={topic} open={open} report={result.value[topic]} />
-        ) : (
-          <Text tone={query.isPending ? "ink-muted" : "alert"}>
-            {query.isPending ? researchText.loading : researchText.loadFailed}
-          </Text>
-        )}
-      </Card>
-    );
-  };
+  const refetching: "yes" | "no" =
+    query.isFetching && result !== undefined ? "yes" : "no";
+  const pending: "yes" | "no" = query.isPending ? "yes" : "no";
+  return (topic): ReactElement => (
+    <ResearchCardView
+      topic={topic}
+      section={result?.kind === "ok" ? result.value[topic] : undefined}
+      pending={pending}
+      refetching={refetching}
+      open={open}
+    />
+  );
 };

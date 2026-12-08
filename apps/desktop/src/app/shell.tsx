@@ -2,18 +2,22 @@ import { Outlet, useMatchRoute } from "@tanstack/react-router";
 import { useCallback, useState, type ReactElement } from "react";
 import { InstrumentDetail, InstrumentList } from "../features/instruments";
 import { SelfCheckBar } from "../features/self-check";
+import { useLiveTelemetryHeaderOverlay } from "../features/telemetry";
 import { UpdateBar } from "../features/updates";
 import { AppShell, IconButton, type PanelState } from "../shared/ds";
 import { coreEstimateRuns, coreUpdateClient } from "../shared/ipc";
-import { text, type EntityId } from "../shared/lib";
+import { referenceTimestampScope, text, type EntityId } from "../shared/lib";
 import { useSignalCardRequests } from "../shared/platform";
 import { QuoteTargets, useAssistant } from "./assistant";
 import {
   InstrumentSelection,
+  TelemetryOverlayScope,
   useNavigate,
   useSources,
   type NavigateFn,
 } from "./context";
+
+const ReferenceTimestamp = referenceTimestampScope.Provider;
 
 const destinations = [
   { path: "/", also: "/chat", label: "nav.dashboard", icon: "chart-pie" },
@@ -109,6 +113,25 @@ const StatusBars = (props: {
   );
 };
 
+const ShellPage = (props: {
+  readonly shown: EntityId | undefined;
+  readonly settings: "yes" | "no";
+  readonly onSelect: (id: EntityId | undefined) => void;
+}): ReactElement =>
+  props.shown === undefined || props.settings === "yes" ? (
+    <InstrumentSelection value={props.onSelect}>
+      <Outlet />
+    </InstrumentSelection>
+  ) : (
+    <ShownInstrument
+      key={props.shown}
+      instrument={props.shown}
+      onClose={(): void => {
+        props.onSelect(undefined);
+      }}
+    />
+  );
+
 const Shell = (): ReactElement => {
   const go = useNavigate();
   const [shown, setShown] = useState<EntityId | undefined>(undefined);
@@ -126,47 +149,46 @@ const Shell = (): ReactElement => {
       if (!dashboard) go("/");
     }, [closeAssistant, dashboard, go]),
   );
-  const openSettings = (): void => {
+  const navigateTo: NavigateFn = (path) => {
     setShown(undefined);
-    go("/settings");
+    setListState("closed");
+    go(path);
   };
-  const page =
-    shown === undefined || settings ? (
-      <InstrumentSelection value={setShown}>
-        <Outlet />
-      </InstrumentSelection>
-    ) : (
-      <ShownInstrument
-        key={shown}
-        instrument={shown}
-        onClose={(): void => {
-          setShown(undefined);
-        }}
-      />
-    );
+  const telemetry = useLiveTelemetryHeaderOverlay((): void => {
+    navigateTo("/settings/status");
+  });
+  const nav = (
+    <Destinations shown={settings ? undefined : shown} open={navigateTo} />
+  );
+  const bars = settings ? null : (
+    <StatusBars
+      onOpenSettings={(): void => {
+        navigateTo("/settings");
+      }}
+    />
+  );
   return (
-    <AppShell
-      assistant={assistant.panel}
-      assistantOpen={assistant.state}
-      onAssistantOpenChange={assistant.change}
-      navigation={
-        <Destinations
-          shown={settings ? undefined : shown}
-          open={(path): void => {
-            setShown(undefined);
-            setListState("closed");
-            go(path);
-          }}
-        />
-      }
-      main={mainLayout(matchRoute, shown)}
-      listOpen={listState}
-      onListOpenChange={setListState}
-      list={settings ? null : <TrackedList onSelect={setShown} />}
-      status={settings ? null : <StatusBars onOpenSettings={openSettings} />}
-    >
-      {page}
-    </AppShell>
+    <ReferenceTimestamp value={telemetry.serverNow}>
+      <TelemetryOverlayScope value={telemetry.headerOverlay}>
+        <AppShell
+          assistant={assistant.panel}
+          assistantOpen={assistant.state}
+          onAssistantOpenChange={assistant.change}
+          navigation={nav}
+          main={mainLayout(matchRoute, shown)}
+          listOpen={listState}
+          onListOpenChange={setListState}
+          list={settings ? null : <TrackedList onSelect={setShown} />}
+          status={bars}
+        >
+          <ShellPage
+            shown={shown}
+            settings={settings ? "yes" : "no"}
+            onSelect={setShown}
+          />
+        </AppShell>
+      </TelemetryOverlayScope>
+    </ReferenceTimestamp>
   );
 };
 

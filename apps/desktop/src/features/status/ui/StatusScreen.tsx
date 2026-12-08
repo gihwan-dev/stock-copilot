@@ -17,14 +17,14 @@ import type {
   ScreenSources,
   StatusView,
 } from "../../../shared/ipc";
-import type { Result } from "../../../shared/lib";
+import type { Result, UiText } from "../../../shared/lib";
 import { statusText } from "../messages";
-import { useStatus } from "../model/status";
+import { useStatus, type StatusRefetchPhase } from "../model/status";
 import { DataStatusCard } from "./DataStatusCard";
+import { SourcesCard } from "./SourcesCard";
 import {
   OrderReconciliationCard,
   RecordsCard,
-  SourcesCard,
   UsageCard,
 } from "./StatusTables";
 
@@ -46,7 +46,11 @@ const LimitLine = (props: { readonly view: StatusView }): ReactElement =>
   ) : (
     <Inline gap="space-2" align="center" wrap="wrap">
       <Text variant="body-sm">{statusText("limitWaiting", "ko")}</Text>
-      <TimestampText value={props.view.aiLimit.resumesAt} variant="body-sm" />
+      <TimestampText
+        value={props.view.aiLimit.resumesAt}
+        variant="body-sm"
+        freshness="record"
+      />
     </Inline>
   );
 
@@ -69,8 +73,22 @@ const WebModelLine = (props: {
     </Stack>
   );
 
-const AiCard = (props: { readonly view: StatusView }): ReactElement => (
-  <Card title={statusText("aiSection", "ko")}>
+const AiCard = (props: {
+  readonly view: StatusView;
+  readonly refetchPhase: StatusRefetchPhase;
+}): ReactElement => (
+  <Card
+    title={statusText("aiSection", "ko")}
+    meta={
+      props.view.checkedAt === undefined ? undefined : (
+        <TimestampText value={props.view.checkedAt} freshness="record" />
+      )
+    }
+    activity={{
+      phase: props.refetchPhase,
+      label: statusText("refreshing", "ko"),
+    }}
+  >
     <Stack gap="space-3">
       <Stack gap="space-1">
         <Text variant="caption" tone="ink-muted">
@@ -91,6 +109,7 @@ const AiCard = (props: { readonly view: StatusView }): ReactElement => (
 
 const StatusReady = (props: {
   readonly view: StatusView;
+  readonly refetchPhase: StatusRefetchPhase;
   readonly loadData: LoadData;
   readonly jobs: JobRunClient;
 }): ReactElement => (
@@ -100,9 +119,13 @@ const StatusReady = (props: {
     </Text>
     <DataStatusCard load={props.loadData} jobs={props.jobs} />
     <OrderReconciliationCard reconciliation={props.view.orderReconciliation} />
-    <AiCard view={props.view} />
+    <AiCard view={props.view} refetchPhase={props.refetchPhase} />
     <UsageCard usage={props.view.aiUsage} />
-    <SourcesCard sources={props.view.sources} />
+    <SourcesCard
+      sources={props.view.sources}
+      checkedAt={props.view.checkedAt}
+      refetchPhase={props.refetchPhase}
+    />
     <RecordsCard records={props.view.records} />
   </Stack>
 );
@@ -137,6 +160,7 @@ const StatusBody = (props: {
       return (
         <StatusReady
           view={status.view.data}
+          refetchPhase={status.phase}
           loadData={props.loadData}
           jobs={props.jobs}
         />
@@ -148,10 +172,20 @@ export const StatusScreen = (props: {
   readonly load: ScreenSources["status"];
   readonly loadData: LoadData;
   readonly jobs: JobRunClient;
+  readonly headerOverlay?:
+    | {
+        readonly label: UiText;
+        readonly trigger: ReactElement;
+        readonly content: ReactElement;
+        readonly visibility: "open" | "closed";
+        readonly onChange: (value: "open" | "closed") => void;
+      }
+    | undefined;
   readonly onBack: () => void;
 }): ReactElement => (
   <Page
     title={statusText("title", "ko")}
+    headerOverlay={props.headerOverlay}
     actions={{
       label: statusText("backToSettings", "ko"),
       onPress: props.onBack,

@@ -22,8 +22,12 @@ import type {
   TransactionRow,
   TransactionsView,
 } from "../../../shared/ipc";
+import type { UiText } from "../../../shared/lib";
 import { transactionsText, type TransactionsMessageKey } from "../messages";
-import { useTransactions } from "../model/transactions";
+import {
+  useTransactions,
+  type TransactionsRefetchPhase,
+} from "../model/transactions";
 
 const TableRoot = Table.Root;
 const TableHead = Table.Head;
@@ -46,7 +50,11 @@ const kindKeys = {
 const Row = (props: { readonly row: TransactionRow }): ReactElement => (
   <TableRow context={{ label: props.row.name, scopeKind: "item" }}>
     <TableRowHeader>
-      <TimestampText value={props.row.settledAt} variant="body-sm" />
+      <TimestampText
+        value={props.row.settledAt}
+        variant="body-sm"
+        freshness="record"
+      />
     </TableRowHeader>
     <TableCell>
       <DataText value={props.row.name} variant="body-sm" />
@@ -74,10 +82,26 @@ const Row = (props: { readonly row: TransactionRow }): ReactElement => (
 
 const TransactionsTable = (props: {
   readonly view: TransactionsView;
+  readonly refetchPhase: TransactionsRefetchPhase;
 }): ReactElement => (
   <Grid layout="fill-row">
     <GridItem span={12}>
-      <Card layout="fill">
+      <Card
+        layout="fill"
+        title={transactionsText("tableCaption", "ko")}
+        meta={
+          <Inline gap="space-1" align="center">
+            <Text variant="caption" tone="ink-muted">
+              {transactionsText("recordedAt", "ko")}
+            </Text>
+            <TimestampText value={props.view.recordedAt} freshness="market" />
+          </Inline>
+        }
+        activity={{
+          phase: props.refetchPhase,
+          label: transactionsText("refreshing", "ko"),
+        }}
+      >
         <TransactionsContent view={props.view} />
       </Card>
     </GridItem>
@@ -88,12 +112,6 @@ const TransactionsContent = (props: {
   readonly view: TransactionsView;
 }): ReactElement => (
   <Stack gap="space-3">
-    <Inline gap="space-2" align="center" wrap="wrap">
-      <Text variant="caption" tone="ink-muted">
-        {transactionsText("recordedAt", "ko")}
-      </Text>
-      <TimestampText value={props.view.recordedAt} />
-    </Inline>
     <TableRoot caption={transactionsText("tableCaption", "ko")}>
       <TableHead>
         <TableRow>
@@ -149,16 +167,31 @@ const TransactionsBody = (props: {
         />
       );
     case "ready":
-      return <TransactionsTable view={transactions.view.data} />;
+      return (
+        <TransactionsTable
+          view={transactions.view.data}
+          refetchPhase={transactions.phase}
+        />
+      );
   }
 };
 
 export const TransactionsScreen = (props: {
   readonly load: ScreenSources["transactions"];
+  readonly headerOverlay?:
+    | {
+        readonly label: UiText;
+        readonly trigger: ReactElement;
+        readonly content: ReactElement;
+        readonly visibility: "open" | "closed";
+        readonly onChange: (value: "open" | "closed") => void;
+      }
+    | undefined;
   readonly onBack: () => void;
 }): ReactElement => (
   <Page
     title={transactionsText("title", "ko")}
+    headerOverlay={props.headerOverlay}
     layout="fill"
     actions={{
       label: transactionsText("backToHome", "ko"),

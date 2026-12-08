@@ -10,6 +10,7 @@ const catalog = {
     ko: "주간 점검을 불러오지 못했어요" as UiText,
   },
   "weeklyReview.retry": { ko: "다시 시도" as UiText },
+  "weeklyReview.refreshing": { ko: "점검 확인 중" as UiText },
   "weeklyReview.weekLabel": { ko: "기준일" as UiText },
   "weeklyReview.clearBadge": { ko: "이상 없음" as UiText },
   "weeklyReview.attentionBadge": { ko: "확인 필요" as UiText },

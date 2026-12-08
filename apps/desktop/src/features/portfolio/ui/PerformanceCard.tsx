@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { Percent, PriceChange, Table, Text } from "../../../shared/ds";
+import { Badge, Percent, PriceChange, Table, Text } from "../../../shared/ds";
 import {
   getPerformance,
   type PerformanceLine,
@@ -43,14 +43,23 @@ const statusKeys = {
 const Rate = (props: {
   readonly status: PerformanceLine["status"];
   readonly value: SignedRate | undefined;
-}): ReactElement =>
-  props.value === undefined ? (
+}): ReactElement => {
+  if (props.value !== undefined)
+    return (
+      <Percent value={props.value.rate} direction={props.value.direction} />
+    );
+  if (props.status === "calculating" || props.status === "waiting")
+    return (
+      <Badge tone={props.status === "calculating" ? "primary" : "neutral"}>
+        {portfolioText(statusKeys[props.status], "ko")}
+      </Badge>
+    );
+  return (
     <Text variant="caption" tone="ink-muted">
       {portfolioText(statusKeys[props.status], "ko")}
     </Text>
-  ) : (
-    <Percent value={props.value.rate} direction={props.value.direction} />
   );
+};
 
 const MetricRow = (props: {
   readonly label: UiText;

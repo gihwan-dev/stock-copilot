@@ -2,24 +2,22 @@ import type { ReactElement } from "react";
 import {
   Card,
   DataText,
-  Inline,
   Money,
-  Percent,
   PriceChange,
   Quantity,
   Stack,
   Table,
-  Text,
   TimestampText,
 } from "../../../shared/ds";
-import type { HoldingRow, HoldingStopView } from "../../../shared/ipc";
-import type { EntityId, UiText } from "../../../shared/lib";
-import { portfolioText, type PortfolioMessageKey } from "../messages";
+import type { HoldingRow } from "../../../shared/ipc";
+import type { EntityId, Timestamp, UiText } from "../../../shared/lib";
+import { portfolioText } from "../messages";
 import {
   stopOf,
   type HoldingStopsState,
-  type StopCellState,
+  type RefetchPhase,
 } from "../model/portfolio";
+import { HoldingStopCell } from "./HoldingStopCell";
 
 const TableRoot = Table.Root;
 const TableHead = Table.Head;
@@ -28,68 +26,6 @@ const TableRow = Table.Row;
 const TableHeader = Table.Header;
 const TableRowHeader = Table.RowHeader;
 const TableCell = Table.Cell;
-
-const standingKeys = {
-  holding: "stopGapLabel",
-  "price-below": "stopPriceBelow",
-  breached: "stopBreached",
-} as const satisfies Record<HoldingStopView["standing"], PortfolioMessageKey>;
-
-const storedStandingKeys = {
-  holding: "stopStoredGapLabel",
-  "price-below": "stopStoredPriceBelow",
-  breached: "stopBreached",
-} as const satisfies Record<HoldingStopView["standing"], PortfolioMessageKey>;
-
-const pendingKeys = {
-  loading: "stopLoading",
-  failed: "stopLoadFailed",
-  "no-entry": "stopNoEntry",
-  delayed: "stopDelayed",
-  unavailable: "stopUnavailable",
-} as const satisfies Record<
-  Exclude<StopCellState["kind"], "ready">,
-  PortfolioMessageKey
->;
-
-const StopCell = (props: { readonly state: StopCellState }): ReactElement => {
-  if (props.state.kind !== "ready") {
-    return (
-      <Text variant="caption" tone="ink-muted">
-        {portfolioText(pendingKeys[props.state.kind], "ko")}
-      </Text>
-    );
-  }
-  const { stop, storedAt } = props.state;
-  const labels = storedAt === undefined ? standingKeys : storedStandingKeys;
-  const stamp =
-    storedAt === undefined
-      ? []
-      : [
-          <Inline key="stored" gap="space-1" align="center" justify="end">
-            <Text variant="caption" tone="ink-muted">
-              {portfolioText("stopStoredAt", "ko")}
-            </Text>
-            <TimestampText value={storedAt} />
-          </Inline>,
-        ];
-  return (
-    <Stack gap="space-1">
-      {[
-        <Money key="line" value={stop.line} />,
-        <Percent key="gap" value={stop.gapRate} />,
-        <Text
-          key="standing"
-          variant="caption"
-          tone={stop.standing === "holding" ? "ink-muted" : "alert"}
-        >
-          {portfolioText(labels[stop.standing], "ko")}
-        </Text>,
-        ...stamp,
-      ]}
-    </Stack>
-  );
-};
 
 const Row = (props: {
   readonly open: (symbol: EntityId) => void;
@@ -112,6 +48,11 @@ const Row = (props: {
           }}
         />
         <DataText value={props.row.ticker} variant="code" />
+        {props.row.observedAt === undefined ? (
+          []
+        ) : (
+          <TimestampText value={props.row.observedAt} variant="caption" />
+        )}
       </Stack>
     </TableRowHeader>
     <TableCell align="end">
@@ -129,7 +70,7 @@ const Row = (props: {
       />
     </TableCell>
     <TableCell align="end">
-      <StopCell state={stopOf(props.stops, props.row.id)} />
+      <HoldingStopCell state={stopOf(props.stops, props.row.id)} />
     </TableCell>
   </TableRow>
 );
@@ -199,31 +140,58 @@ const PositionTables = (props: PositionsProps): ReactElement => {
     </TableRoot>
   );
 };
+const latestObservedAt = (
+  holdings: readonly HoldingRow[],
+  stops: HoldingStopsState,
+  recordedAt: Timestamp | undefined,
+): Timestamp | undefined =>
+  holdings.find((row) => row.observedAt !== undefined)?.observedAt ??
+  (stops.status === "ready" ? stops.data.checkedAt : undefined) ??
+  recordedAt;
+
 export const HoldingsCard = (props: {
   readonly holdings: readonly HoldingRow[];
   readonly stops: HoldingStopsState;
+  readonly recordedAt?: Timestamp | undefined;
+  readonly refetchPhase?: RefetchPhase | undefined;
   readonly onOpenInstrument: (symbol: EntityId) => void;
   readonly onOpenTransactions: () => void;
-}): ReactElement => (
-  <Card
-    title={portfolioText("holdingsTitle", "ko")}
-    layout="flow"
-    actions={{
-      label: portfolioText("openTransactions", "ko"),
-      onPress: props.onOpenTransactions,
-    }}
-  >
-    {props.holdings.length === 0 ? (
-      <TableRoot
-        frame="embedded"
-        empty={portfolioText("holdingsEmpty", "ko")}
-      />
-    ) : (
-      <PositionTables
-        holdings={props.holdings}
-        open={props.onOpenInstrument}
-        stops={props.stops}
-      />
-    )}
-  </Card>
-);
+}): ReactElement => {
+  const observedAt = latestObservedAt(
+    props.holdings,
+    props.stops,
+    props.recordedAt,
+  );
+  return (
+    <Card
+      title={portfolioText("holdingsTitle", "ko")}
+      layout="flow"
+      meta={
+        observedAt === undefined ? undefined : (
+          <TimestampText value={observedAt} />
+        )
+      }
+      activity={{
+        phase: props.refetchPhase ?? "idle",
+        label: portfolioText("refreshingStops", "ko"),
+      }}
+      actions={{
+        label: portfolioText("openTransactions", "ko"),
+        onPress: props.onOpenTransactions,
+      }}
+    >
+      {props.holdings.length === 0 ? (
+        <TableRoot
+          frame="embedded"
+          empty={portfolioText("holdingsEmpty", "ko")}
+        />
+      ) : (
+        <PositionTables
+          holdings={props.holdings}
+          open={props.onOpenInstrument}
+          stops={props.stops}
+        />
+      )}
+    </Card>
+  );
+};

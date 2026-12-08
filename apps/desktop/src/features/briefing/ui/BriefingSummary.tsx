@@ -4,6 +4,7 @@ import type { BriefingKind, BriefingSummary } from "../../../shared/ipc";
 import type { ExternalUrl } from "../../../shared/lib";
 import { briefingText } from "../messages";
 import type { BriefingActivity } from "../model/activity";
+import type { BriefingRefetchPhase } from "../model/briefings";
 import type { BriefingRun } from "../model/runs";
 import { Body, Stamp, Updating } from "./BriefingReader";
 import { RunControl, runVisibility } from "./BriefingRun";
@@ -45,16 +46,28 @@ const KindRow = (props: { readonly offered: KindRun }): ReactElement => (
 export const Empty = (props: {
   readonly layout: BriefingLayout;
   readonly activity: BriefingActivity;
+  readonly refetchPhase?: BriefingRefetchPhase | undefined;
   readonly runs?: readonly KindRun[];
 }): ReactElement => {
   const offered = (props.runs ?? []).filter(
     ({ run }) => runVisibility(run) === "shown",
   );
+  const phase: BriefingRefetchPhase =
+    props.activity === "updating" || props.refetchPhase === "fetching"
+      ? "fetching"
+      : "idle";
   return (
     <Card
       title={briefingText("emptyTitle", "ko")}
       layout={props.layout}
       meta={props.activity === "updating" ? <Updating /> : undefined}
+      activity={{
+        phase,
+        label: briefingText(
+          props.activity === "updating" ? "updating" : "refreshing",
+          "ko",
+        ),
+      }}
     >
       <Stack gap="space-3">
         {[
@@ -106,6 +119,7 @@ export const Summary = (props: {
   readonly latest: BriefingSummary;
   readonly failedUpdate?: BriefingSummary | undefined;
   readonly activity: BriefingActivity;
+  readonly refetchPhase?: BriefingRefetchPhase | undefined;
   readonly layout: BriefingLayout;
   readonly openSource: (url: ExternalUrl) => void;
   readonly open: () => void;
@@ -114,6 +128,16 @@ export const Summary = (props: {
   <Card
     title={briefingText(props.latest.kind, "ko")}
     meta={<Stamp briefing={props.latest} activity={props.activity} />}
+    activity={{
+      phase:
+        props.activity === "updating" || props.refetchPhase === "fetching"
+          ? "fetching"
+          : "idle",
+      label: briefingText(
+        props.activity === "updating" ? "updating" : "refreshing",
+        "ko",
+      ),
+    }}
     layout={props.layout}
     actions={{
       label: briefingText("openBriefing", "ko"),

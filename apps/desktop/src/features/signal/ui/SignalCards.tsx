@@ -9,6 +9,7 @@ import {
   Skeleton,
   Stack,
   Text,
+  TimestampText,
 } from "../../../shared/ds";
 import type {
   OrderRequestOutcome,
@@ -114,26 +115,36 @@ export const SignalCards = (props: {
   readonly sources: SignalActions;
   readonly footer: ReactElement;
   readonly onOpenOrders?: (() => void) | undefined;
-}): ReactElement => (
-  <Card
-    title={signalText("title", "ko")}
-    layout="flow"
-    actions={
-      props.onOpenOrders === undefined
-        ? undefined
-        : {
-            label: signalText("openOrders", "ko"),
-            onPress: props.onOpenOrders,
-          }
-    }
-  >
-    <SignalList
-      load={props.sources.signals}
-      handlers={useHandlers(props.sources)}
-    />
-    {props.footer}
-  </Card>
-);
+}): ReactElement => {
+  const signals = useSignals(props.sources.signals);
+  const handlers = useHandlers(props.sources);
+  return (
+    <Card
+      title={signalText("title", "ko")}
+      layout="flow"
+      meta={
+        signals.evaluatedAt === undefined ? undefined : (
+          <TimestampText value={signals.evaluatedAt} />
+        )
+      }
+      activity={{
+        phase: signals.phase,
+        label: signalText("refreshing", "ko"),
+      }}
+      actions={
+        props.onOpenOrders === undefined
+          ? undefined
+          : {
+              label: signalText("openOrders", "ko"),
+              onPress: props.onOpenOrders,
+            }
+      }
+    >
+      <SignalList signals={signals} handlers={handlers} />
+      {props.footer}
+    </Card>
+  );
+};
 
 const SignalItems = (props: {
   readonly cards: readonly SignalCardView[];
@@ -163,10 +174,10 @@ const SignalItems = (props: {
 };
 
 const SignalList = (props: {
-  readonly load: ScreenSources["signals"];
+  readonly signals: ReturnType<typeof useSignals>;
   readonly handlers: SignalHandlers;
 }): ReactElement => {
-  const signals = useSignals(props.load);
+  const signals = props.signals;
   switch (signals.view.status) {
     case "loading":
       return (

@@ -11,6 +11,7 @@ import {
   Stack,
   Text,
   TextField,
+  TimestampText,
 } from "../../../shared/ds";
 import type {
   EstimateRunClient,
@@ -21,15 +22,18 @@ import {
   emptyInputValue,
   type EntityId,
   type InputValue,
+  type Timestamp,
 } from "../../../shared/lib";
 import { instrumentsText } from "../messages";
 import { useEstimateRuns, type EstimatePhase } from "../model/estimate-runs";
 import {
   useInstrumentList,
   useWatchlistActions,
+  type InstrumentsRefetchPhase,
   type WatchlistNotice,
 } from "../model/instruments";
 import { RowActivity } from "./EstimateRun";
+import { InstrumentListMeta } from "./InstrumentListMeta";
 
 type ListSources = Pick<
   ScreenSources,
@@ -53,13 +57,23 @@ const Row = (props: {
         </Badge>
         <RowActivity phase={props.phase} />
       </Inline>
-      {props.row.todayRate === undefined ? (
-        <Text variant="caption" tone="ink-muted">
-          {instrumentsText("todayUnknown", "ko")}
-        </Text>
-      ) : (
-        <Percent value={props.row.todayRate} direction={props.row.direction} />
-      )}
+      <Inline gap="space-2" align="center" wrap="wrap">
+        {props.row.todayRate === undefined ? (
+          <Text variant="caption" tone="ink-muted">
+            {instrumentsText("todayUnknown", "ko")}
+          </Text>
+        ) : (
+          <Percent
+            value={props.row.todayRate}
+            direction={props.row.direction}
+          />
+        )}
+        {props.row.quotedAt === undefined ? (
+          []
+        ) : (
+          <TimestampText value={props.row.quotedAt} variant="caption" />
+        )}
+      </Inline>
     </Stack>
     <IconButton
       icon="chevron-right"
@@ -117,6 +131,35 @@ const AddForm = (props: { readonly sources: ListSources }): ReactElement => {
   );
 };
 
+const ReadyRows = (props: {
+  readonly asOf: Timestamp | undefined;
+  readonly rows: readonly InstrumentListRow[];
+  readonly phase: InstrumentsRefetchPhase;
+  readonly runs: ReturnType<typeof useEstimateRuns>;
+  readonly onSelect: (id: EntityId) => void;
+}): ReactElement => {
+  const stampedAt =
+    props.asOf ??
+    props.rows.find((row) => row.quotedAt !== undefined)?.quotedAt;
+  return (
+    <Stack gap="space-3">
+      {stampedAt === undefined && props.phase === "idle" ? (
+        []
+      ) : (
+        <InstrumentListMeta asOf={stampedAt} phase={props.phase} />
+      )}
+      {props.rows.map((row): ReactElement => (
+        <Row
+          key={row.id}
+          row={row}
+          phase={props.runs.phaseOf(row.id)}
+          onSelect={props.onSelect}
+        />
+      ))}
+    </Stack>
+  );
+};
+
 const ListBody = (props: {
   readonly sources: ListSources;
   readonly estimates: EstimateRunClient;
@@ -145,16 +188,13 @@ const ListBody = (props: {
       );
     case "ready":
       return (
-        <Stack gap="space-3">
-          {list.view.data.rows.map((row): ReactElement => (
-            <Row
-              key={row.id}
-              row={row}
-              phase={runs.phaseOf(row.id)}
-              onSelect={props.onSelect}
-            />
-          ))}
-        </Stack>
+        <ReadyRows
+          asOf={list.view.data.asOf}
+          rows={list.view.data.rows}
+          phase={list.phase}
+          runs={runs}
+          onSelect={props.onSelect}
+        />
       );
   }
 };

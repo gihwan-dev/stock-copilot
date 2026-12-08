@@ -145,6 +145,9 @@ const catalog = {
   allocationErrorTitle: { ko: "자산배분을 불러오지 못했어요" as UiText },
   retry: { ko: "다시 시도" as UiText },
   openTransactions: { ko: "거래내역" as UiText },
+  refreshing: { ko: "갱신 중" as UiText },
+  refreshingStops: { ko: "손절선 확인 중" as UiText },
+  sectorPendingShort: { ko: "업종 확인 중" as UiText },
 } as const;
 
 export type PortfolioMessageKey = keyof typeof catalog;

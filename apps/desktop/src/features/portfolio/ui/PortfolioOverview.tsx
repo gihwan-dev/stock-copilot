@@ -12,9 +12,13 @@ import type {
   PortfolioView,
   ScreenSources,
 } from "../../../shared/ipc";
-import { text, type EntityId } from "../../../shared/lib";
+import { text, type EntityId, type UiText } from "../../../shared/lib";
 import { portfolioText, type PortfolioMessageKey } from "../messages";
-import { useHoldingStops, usePortfolio } from "../model/portfolio";
+import {
+  useHoldingStopsWithPhase,
+  usePortfolio,
+  type RefetchPhase,
+} from "../model/portfolio";
 import { AllocationSection } from "./AllocationSection";
 import { HoldingsCard } from "./HoldingsCard";
 import { SummaryCard } from "./SummaryCards";
@@ -51,11 +55,20 @@ const failureBody = (failure: IpcFailure): PortfolioMessageKey => {
   }
 };
 
+type HeaderOverlay = {
+  readonly label: UiText;
+  readonly trigger: ReactElement;
+  readonly content: ReactElement;
+  readonly visibility: "open" | "closed";
+  readonly onChange: (value: "open" | "closed") => void;
+};
+
 type Props = {
   readonly sources: Pick<
     ScreenSources,
     "portfolio" | "allocation" | "holdingStops"
   >;
+  readonly headerOverlay?: HeaderOverlay | undefined;
   readonly onOpenInstrument: (symbol: EntityId) => void;
   readonly onOpenTransactions: () => void;
   readonly reports: Readonly<
@@ -69,33 +82,47 @@ type Props = {
 const Positions = (props: {
   readonly view: PortfolioView;
   readonly load: ScreenSources["holdingStops"];
+  readonly portfolioPhase: RefetchPhase;
   readonly onOpenInstrument: (symbol: EntityId) => void;
   readonly onOpenTransactions: () => void;
-}): ReactElement => (
-  <HoldingsCard
-    holdings={props.view.holdings}
-    stops={useHoldingStops(props.load)}
-    onOpenInstrument={props.onOpenInstrument}
-    onOpenTransactions={props.onOpenTransactions}
-  />
-);
+}): ReactElement => {
+  const stops = useHoldingStopsWithPhase(props.load);
+  const phase: RefetchPhase =
+    props.portfolioPhase === "fetching" || stops.phase === "fetching"
+      ? "fetching"
+      : "idle";
+  return (
+    <HoldingsCard
+      holdings={props.view.holdings}
+      stops={stops.state}
+      recordedAt={props.view.recordedAt}
+      refetchPhase={phase}
+      onOpenInstrument={props.onOpenInstrument}
+      onOpenTransactions={props.onOpenTransactions}
+    />
+  );
+};
 
 const accountSections = (
-  view: PortfolioView,
+  ready: {
+    readonly view: PortfolioView;
+    readonly retry: () => void;
+    readonly phase: RefetchPhase;
+  },
   props: Props,
-  retry: () => void,
 ): Readonly<Record<"overview" | "positions" | "allocation", ReactElement>> => ({
-  overview: <SummaryCard view={view} />,
+  overview: <SummaryCard view={ready.view} refetchPhase={ready.phase} />,
   positions: (
     <Positions
-      view={view}
+      view={ready.view}
       load={props.sources.holdingStops}
+      portfolioPhase={ready.phase}
       onOpenInstrument={props.onOpenInstrument}
       onOpenTransactions={props.onOpenTransactions}
     />
   ),
   allocation: (
-    <AllocationSection load={props.sources.allocation} retry={retry} />
+    <AllocationSection load={props.sources.allocation} retry={ready.retry} />
   ),
 });
 
@@ -141,14 +168,25 @@ export const PortfolioOverview = (props: Props): ReactElement => {
   );
   const view = portfolio.view;
   if (props.startup !== undefined)
-    return <Page title={text("app.homeTitle", "ko")}>{props.startup}</Page>;
+    return (
+      <Page
+        title={text("app.homeTitle", "ko")}
+        headerOverlay={props.headerOverlay}
+      >
+        {props.startup}
+      </Page>
+    );
   const sections =
     view.status === "ready"
-      ? accountSections(view.data, props, portfolio.retry)
+      ? accountSections(
+          { view: view.data, retry: portfolio.retry, phase: portfolio.phase },
+          props,
+        )
       : unavailableSections(view);
   return (
     <Page
       layout="workspace"
+      headerOverlay={props.headerOverlay}
       actions={
         view.status === "error"
           ? { label: portfolioText("retry", "ko"), onPress: portfolio.retry }

@@ -8,6 +8,7 @@ const catalog = {
   "disclosures.urgent": { ko: "긴급" as UiText },
   "disclosures.high": { ko: "높음" as UiText },
   "disclosures.open": { ko: "공시 원문 열기" as UiText },
+  "disclosures.refreshing": { ko: "공시 확인 중" as UiText },
 } as const;
 
 export type DisclosuresMessageKey = keyof typeof catalog;

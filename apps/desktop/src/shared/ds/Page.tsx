@@ -91,7 +91,14 @@ const PageHeader = (props: {
     {props.headerOverlay === undefined ? null : (
       <Popover
         label={props.headerOverlay.label}
-        trigger={props.headerOverlay.trigger}
+        trigger={
+          <button
+            type="button"
+            className="inline-flex flex-none items-center justify-center gap-space-1 px-space-2 py-space-1 rounded-sm border-hairline border-solid border-line-strong bg-surface text-label text-ink cursor-pointer hover:bg-surface-sunken focus-visible:outline-focus"
+          >
+            {props.headerOverlay.trigger}
+          </button>
+        }
         visibility={props.headerOverlay.visibility}
         onChange={props.headerOverlay.onChange}
       >

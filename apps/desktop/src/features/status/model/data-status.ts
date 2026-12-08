@@ -2,7 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import type { DataStatusView, IpcFailure } from "../../../shared/ipc";
 import { queryKeys, type Result } from "../../../shared/lib";
 
-const refreshMs = 60_000;
+const refreshMs = 30_000;
+
+export type DataStatusRefetchPhase = "idle" | "fetching";
 
 export type DataStatusState =
   | { readonly status: "loading" }
@@ -11,14 +13,19 @@ export type DataStatusState =
 
 export const useDataStatus = (
   load: () => Promise<Result<DataStatusView, IpcFailure>>,
-): DataStatusState => {
+): {
+  readonly state: DataStatusState;
+  readonly phase: DataStatusRefetchPhase;
+} => {
   const query = useQuery({
     queryKey: [...queryKeys.status, "data"],
     queryFn: load,
     refetchInterval: refreshMs,
   });
+  const phase: DataStatusRefetchPhase =
+    query.isFetching && query.data !== undefined ? "fetching" : "idle";
   const reply = query.data;
-  if (reply === undefined) return { status: "loading" };
-  if (reply.kind === "err") return { status: "error" };
-  return { status: "ready", data: reply.value };
+  if (reply === undefined) return { state: { status: "loading" }, phase };
+  if (reply.kind === "err") return { state: { status: "error" }, phase };
+  return { state: { status: "ready", data: reply.value }, phase };
 };

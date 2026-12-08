@@ -109,6 +109,7 @@ const catalog = {
   },
   errorTitle: { ko: "상태를 불러오지 못했어요" as UiText },
   retry: { ko: "다시 시도" as UiText },
+  refreshing: { ko: "상태 확인 중" as UiText },
 } as const;
 
 export type StatusMessageKey = keyof typeof catalog;

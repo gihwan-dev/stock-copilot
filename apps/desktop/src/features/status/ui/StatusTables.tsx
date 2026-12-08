@@ -17,7 +17,6 @@ import type {
   OrderReconciliationIssue,
   OrderReconciliationStatus,
   OrderReconciliationView,
-  SourceStatus,
 } from "../../../shared/ipc";
 import { statusText, type StatusMessageKey } from "../messages";
 
@@ -48,48 +47,17 @@ export const RecordsCard = (props: {
           {props.records.map((record): ReactElement => (
             <TableRow key={record.id}>
               <TableRowHeader>
-                <TimestampText value={record.at} variant="body-sm" />
+                <TimestampText
+                  value={record.at}
+                  variant="body-sm"
+                  freshness="record"
+                />
               </TableRowHeader>
               <TableCell>
                 <DataText value={record.check} variant="body-sm" />
               </TableCell>
               <TableCell>
                 <DataText value={record.detail} variant="body-sm" />
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </TableRoot>
-    )}
-  </Card>
-);
-
-export const SourcesCard = (props: {
-  readonly sources: readonly SourceStatus[];
-}): ReactElement => (
-  <Card title={statusText("sourcesTitle", "ko")}>
-    {props.sources.length === 0 ? (
-      <TableRoot empty={statusText("sourcesEmpty", "ko")} />
-    ) : (
-      <TableRoot dense="dense">
-        <TableHead>
-          <TableRow>
-            <TableHeader>{statusText("sourceName", "ko")}</TableHeader>
-            <TableHeader>{statusText("sourceLastSuccess", "ko")}</TableHeader>
-          </TableRow>
-        </TableHead>
-        <TableBody>
-          {props.sources.map((source): ReactElement => (
-            <TableRow key={source.id}>
-              <TableRowHeader>
-                <DataText value={source.name} variant="body-sm" />
-              </TableRowHeader>
-              <TableCell>
-                {source.lastSuccess === undefined ? (
-                  statusText("sourceNever", "ko")
-                ) : (
-                  <TimestampText value={source.lastSuccess} variant="body-sm" />
-                )}
               </TableCell>
             </TableRow>
           ))}
@@ -225,6 +193,7 @@ export const OrderReconciliationCard = (props: {
           <TimestampText
             value={props.reconciliation.checkedAt}
             variant="body-sm"
+            freshness="record"
           />
         </Inline>
         {reconciliationSummary(props.reconciliation.status)}

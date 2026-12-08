@@ -49,6 +49,7 @@ const Line = (props: {
       key="recorded"
       value={props.line.recordedAt}
       variant="caption"
+      freshness="record"
     />,
     ...(url === undefined
       ? []
@@ -76,52 +77,73 @@ const Line = (props: {
   );
 };
 
+const DisclosuresBody = (props: {
+  readonly view: ReturnType<typeof useImportantDisclosures>["view"];
+  readonly retry: () => void;
+  readonly onOpenInstrument: (symbol: EntityId) => void;
+  readonly onOpenDisclosure: ReturnType<typeof useOpenDisclosure>;
+}): ReactElement => {
+  switch (props.view.status) {
+    case "loading":
+      return <Skeleton variant="text" lines={3} />;
+    case "empty":
+      return <EmptyState title={disclosuresText("disclosures.empty", "ko")} />;
+    case "error":
+      return (
+        <EmptyState
+          title={disclosuresText("disclosures.error", "ko")}
+          action={{
+            label: disclosuresText("disclosures.retry", "ko"),
+            onPress: props.retry,
+          }}
+        />
+      );
+    case "ready":
+      return (
+        <Stack gap="space-3">
+          {props.view.data.cards.map((line): ReactElement => (
+            <Line
+              key={line.id}
+              line={line}
+              onOpenInstrument={props.onOpenInstrument}
+              onOpenDisclosure={props.onOpenDisclosure}
+            />
+          ))}
+        </Stack>
+      );
+  }
+};
+
 export const ImportantDisclosureCards = (props: {
   readonly load: ScreenSources["importantDisclosures"];
   readonly onOpenInstrument: (symbol: EntityId) => void;
 }): ReactElement => {
   const disclosures = useImportantDisclosures(props.load);
   const open = useOpenDisclosure();
-  const view = disclosures.view;
-  switch (view.status) {
-    case "loading":
-      return (
-        <Card title={disclosuresText("disclosures.title", "ko")}>
-          <Skeleton variant="text" lines={3} />
-        </Card>
-      );
-    case "empty":
-      return (
-        <Card title={disclosuresText("disclosures.title", "ko")}>
-          <EmptyState title={disclosuresText("disclosures.empty", "ko")} />
-        </Card>
-      );
-    case "error":
-      return (
-        <Card title={disclosuresText("disclosures.title", "ko")}>
-          <EmptyState
-            title={disclosuresText("disclosures.error", "ko")}
-            action={{
-              label: disclosuresText("disclosures.retry", "ko"),
-              onPress: disclosures.retry,
-            }}
-          />
-        </Card>
-      );
-    case "ready":
-      return (
-        <Card title={disclosuresText("disclosures.title", "ko")}>
-          <Stack gap="space-3">
-            {view.data.cards.map((line): ReactElement => (
-              <Line
-                key={line.id}
-                line={line}
-                onOpenInstrument={props.onOpenInstrument}
-                onOpenDisclosure={open}
-              />
-            ))}
-          </Stack>
-        </Card>
-      );
-  }
+  const loading = disclosures.view.status === "loading";
+  return (
+    <Card
+      title={disclosuresText("disclosures.title", "ko")}
+      meta={
+        loading || disclosures.checkedAt === undefined ? undefined : (
+          <TimestampText value={disclosures.checkedAt} freshness="record" />
+        )
+      }
+      activity={
+        loading
+          ? undefined
+          : {
+              phase: disclosures.phase,
+              label: disclosuresText("disclosures.refreshing", "ko"),
+            }
+      }
+    >
+      <DisclosuresBody
+        view={disclosures.view}
+        retry={disclosures.retry}
+        onOpenInstrument={props.onOpenInstrument}
+        onOpenDisclosure={open}
+      />
+    </Card>
+  );
 };

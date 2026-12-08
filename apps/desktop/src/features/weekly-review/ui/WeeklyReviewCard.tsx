@@ -8,6 +8,7 @@ import {
   Skeleton,
   Stack,
   Text,
+  TimestampText,
 } from "../../../shared/ds";
 import type {
   ScreenSources,
@@ -15,7 +16,10 @@ import type {
   WeeklyReviewCardView,
 } from "../../../shared/ipc";
 import { weeklyReviewText, type WeeklyReviewMessageKey } from "../messages";
-import { useWeeklyReview } from "../model/weekly-review";
+import {
+  useWeeklyReview,
+  type WeeklyReviewRefetchPhase,
+} from "../model/weekly-review";
 import { FindingLine, type OpenInstrument } from "./FindingLine";
 
 const missingNarrativeKeys = {
@@ -103,8 +107,16 @@ const ReadyBody = (props: {
   </Stack>
 );
 
-const EmptyCard = (): ReactElement => (
-  <Card title={weeklyReviewText("weeklyReview.title", "ko")}>
+const EmptyCard = (props: {
+  readonly refetchPhase: WeeklyReviewRefetchPhase;
+}): ReactElement => (
+  <Card
+    title={weeklyReviewText("weeklyReview.title", "ko")}
+    activity={{
+      phase: props.refetchPhase,
+      label: weeklyReviewText("weeklyReview.refreshing", "ko"),
+    }}
+  >
     <Stack gap="space-1">
       <Text variant="body-sm" tone="ink-muted">
         {weeklyReviewText("weeklyReview.emptyTitle", "ko")}
@@ -118,16 +130,28 @@ const EmptyCard = (): ReactElement => (
 
 const ReadyWeeklyReviewCard = (props: {
   readonly card: WeeklyReviewCardView;
+  readonly refetchPhase: WeeklyReviewRefetchPhase;
   readonly onOpenInstrument?: OpenInstrument;
 }): ReactElement => (
   <Card
     title={weeklyReviewText("weeklyReview.title", "ko")}
+    activity={{
+      phase: props.refetchPhase,
+      label: weeklyReviewText("weeklyReview.refreshing", "ko"),
+    }}
     meta={
-      <Inline gap="space-1" align="center">
-        <Text variant="caption">
-          {weeklyReviewText("weeklyReview.weekLabel", "ko")}
-        </Text>
-        <DataText value={props.card.week} variant="caption" />
+      <Inline gap="space-2" align="center" wrap="wrap">
+        <Inline gap="space-1" align="center">
+          <Text variant="caption">
+            {weeklyReviewText("weeklyReview.weekLabel", "ko")}
+          </Text>
+          <DataText value={props.card.week} variant="caption" />
+        </Inline>
+        {props.card.checkedAt === undefined ? (
+          []
+        ) : (
+          <TimestampText value={props.card.checkedAt} freshness="record" />
+        )}
       </Inline>
     }
   >
@@ -150,10 +174,16 @@ export const WeeklyReviewCard = (props: {
         </Card>
       );
     case "empty":
-      return <EmptyCard />;
+      return <EmptyCard refetchPhase={review.phase} />;
     case "error":
       return (
-        <Card title={title}>
+        <Card
+          title={title}
+          activity={{
+            phase: review.phase,
+            label: weeklyReviewText("weeklyReview.refreshing", "ko"),
+          }}
+        >
           <EmptyState
             title={weeklyReviewText("weeklyReview.errorTitle", "ko")}
             action={{
@@ -165,10 +195,11 @@ export const WeeklyReviewCard = (props: {
       );
     case "ready":
       return view.data.status === "empty" ? (
-        <EmptyCard />
+        <EmptyCard refetchPhase={review.phase} />
       ) : (
         <ReadyWeeklyReviewCard
           card={view.data.card}
+          refetchPhase={review.phase}
           onOpenInstrument={props.onOpenInstrument}
         />
       );
