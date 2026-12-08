@@ -16,7 +16,7 @@ use domain::{
 use tokio::sync::Mutex;
 
 use crate::{
-    ContactUserAgent, DartDisclosureClient, NewsLinkHints, SecCik, SecEdgarClient,
+    ContactUserAgent, DartCorpCodeMap, DartDisclosureClient, NewsLinkHints, SecCik, SecEdgarClient,
     SecEdgarSubmissionsFeed, SecTickerCikMap, SourceEndpoint, SourceHttpClient, SourceWait,
     TrackedTargets,
 };
@@ -78,6 +78,7 @@ pub struct DartLatestFeed {
     client: Arc<SourceHttpClient>,
     keys: Arc<dyn DartKeySource>,
     hints: NewsLinkHints,
+    corp_map: Option<Arc<DartCorpCodeMap>>,
     seen: Mutex<SeenKeys>,
 }
 
@@ -98,7 +99,25 @@ impl DartLatestFeed {
             client,
             keys,
             hints,
+            corp_map: None,
             seen: Mutex::new(SeenKeys::default()),
+        }
+    }
+
+    #[must_use]
+    pub fn with_corp_map(mut self, corp_map: Arc<DartCorpCodeMap>) -> Self {
+        self.corp_map = Some(corp_map);
+        self
+    }
+
+    fn remember_preferred(&self, url: &domain::NormalizedUrl, corp_code: &crate::DartCorpCode) {
+        let Some(corp_map) = &self.corp_map else {
+            return;
+        };
+        for preferred in corp_map.preferred_symbols_for_corp_code(corp_code) {
+            if let Ok(instrument) = InstrumentId::try_new(preferred.as_str()) {
+                self.hints.remember(url, instrument);
+            }
         }
     }
 
@@ -122,6 +141,7 @@ impl DartLatestFeed {
             {
                 self.hints.remember(&url, instrument);
             }
+            self.remember_preferred(&url, entry.corp_code());
             observations.push(CollectedObservation::new(
                 CollectedEntry::Disclosure(disclosure),
                 PublicationTime::NotProvided,

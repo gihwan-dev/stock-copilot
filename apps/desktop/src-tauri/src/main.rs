@@ -159,6 +159,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ai.self_check_board.clone(),
     );
     let ports = product_ports(&repositories, (notifier, &toss), &shared_clock, events, ai);
+    ports.fundamentals.inner().bind_directory(directory.clone());
     let holdings = holdings_listener(&ports, &toss, &repositories, &directory, &shared_clock);
     let app = build_app(
         attach_research_flows(
@@ -627,10 +628,13 @@ fn product_estimate_flow(
             directory: directory.clone(),
             accounts: toss.accounts.clone(),
             days,
-            rules: Arc::new(src_tauri::signal_flow::StoredRuleSources::new(
-                Arc::clone(&ports.settings),
-                Arc::clone(&ports.clock),
-            )),
+            rules: Arc::new(
+                src_tauri::signal_flow::StoredRuleSources::new(
+                    Arc::clone(&ports.settings),
+                    Arc::clone(&ports.clock),
+                )
+                .with_directory(directory.clone()),
+            ),
         }),
         store: Arc::clone(&ports.settings),
         clock: Arc::clone(&ports.clock),
@@ -2706,10 +2710,17 @@ enum DartReady {
     NoCorpMap,
 }
 
+struct CachedCorpMap {
+    generation: u64,
+    map: Arc<sources::DartCorpCodeMap>,
+}
+
 struct ProductFundamentals<S> {
     client: Option<Arc<sources::SourceHttpClient>>,
     secrets: Arc<S>,
+    directory: std::sync::OnceLock<InstrumentDirectory>,
     corp_map: tokio::sync::RwLock<Option<Arc<sources::DartCorpCodeMap>>>,
+    enriched_map: tokio::sync::RwLock<Option<CachedCorpMap>>,
 }
 
 impl<S> std::fmt::Debug for ProductFundamentals<S> {
@@ -2725,8 +2736,38 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
         Self {
             client: build_sources_http_client(clock),
             secrets,
+            directory: std::sync::OnceLock::new(),
             corp_map: tokio::sync::RwLock::new(None),
+            enriched_map: tokio::sync::RwLock::new(None),
         }
+    }
+
+    fn bind_directory(&self, directory: InstrumentDirectory) {
+        let _bound = self.directory.set(directory);
+    }
+
+    async fn enrich_corp_map(
+        &self,
+        base: Arc<sources::DartCorpCodeMap>,
+    ) -> Arc<sources::DartCorpCodeMap> {
+        let Some(directory) = self.directory.get() else {
+            return base;
+        };
+        let generation = directory.generation();
+        if let Some(cached) = self.enriched_map.read().await.as_ref()
+            && cached.generation == generation
+        {
+            return Arc::clone(&cached.map);
+        }
+        let enriched = match directory.master_facts() {
+            Some(facts) => Arc::new((*base).clone().with_preferred_shares_from_master(&facts)),
+            None => base,
+        };
+        *self.enriched_map.write().await = Some(CachedCorpMap {
+            generation,
+            map: Arc::clone(&enriched),
+        });
+        enriched
     }
 
     async fn ensure_corp_map(
@@ -2736,7 +2777,7 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
     ) -> Result<Option<Arc<sources::DartCorpCodeMap>>, InformationError> {
         let cached_map = self.corp_map.read().await.clone();
         if let Some(cached) = cached_map {
-            return Ok(Some(cached));
+            return Ok(Some(self.enrich_corp_map(cached).await));
         }
         let fetched = sources::DartCorpMapClient::new(
             Arc::clone(client),
@@ -2750,7 +2791,7 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
             application::DataAvailability::Available(map) => {
                 let shared = Arc::new(map);
                 *self.corp_map.write().await = Some(Arc::clone(&shared));
-                Ok(Some(shared))
+                Ok(Some(self.enrich_corp_map(shared).await))
             }
             application::DataAvailability::NoData
             | application::DataAvailability::NotConfigured => Ok(None),

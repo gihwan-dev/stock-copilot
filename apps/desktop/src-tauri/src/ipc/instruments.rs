@@ -951,9 +951,11 @@ pub async fn get_instrument_detail<R: Runtime>(
     )
     .await?;
     if let Some(store) = app.try_state::<Arc<store_sqlite::SqliteRepositories>>() {
-        detail.news = crate::ipc::instrument_news::recent_news(
+        let parent = directory.parent_common_symbol(&symbol);
+        detail.news = crate::ipc::instrument_news::recent_news_with_parent(
             store.inner().as_ref(),
             &symbol,
+            parent.as_ref(),
             state.clock.now(),
         )
         .await;

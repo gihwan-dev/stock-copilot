@@ -52,6 +52,11 @@ impl<F> RememberedFundamentals<F> {
     }
 
     #[must_use]
+    pub const fn inner(&self) -> &F {
+        &self.inner
+    }
+
+    #[must_use]
     pub fn with_clock(inner: F, clock: Arc<dyn Clock>) -> Self {
         Self {
             inner,

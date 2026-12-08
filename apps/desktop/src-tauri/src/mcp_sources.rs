@@ -1,4 +1,5 @@
 use crate::ai_runtime::RunMetadataBook;
+use crate::holdings_link::InstrumentDirectory;
 use application::{
     AiRunId, ArticleBody, ArticleFetchFailure, ArticleLocation, ArticleToolPort,
     BodyReadingSetting, Clock, CollectedEntry, CollectedItemHandle, CollectedItemQuery,
@@ -45,11 +46,19 @@ fn symbols_of(item: &ObservedCollectedItem) -> Vec<Symbol> {
         .collect()
 }
 
-fn matches(item: &ObservedCollectedItem, query: &CollectedItemQuery) -> bool {
+fn matches(
+    item: &ObservedCollectedItem,
+    query: &CollectedItemQuery,
+    directory: Option<&InstrumentDirectory>,
+) -> bool {
     let symbol_ok = query.symbol.as_ref().is_none_or(|symbol| {
-        item.instruments
-            .iter()
-            .any(|instrument| instrument.as_str() == symbol.as_str())
+        let parent = directory.and_then(|dir| dir.parent_common_symbol(symbol));
+        item.instruments.iter().any(|instrument| {
+            instrument.as_str() == symbol.as_str()
+                || parent
+                    .as_ref()
+                    .is_some_and(|common| instrument.as_str() == common.as_str())
+        })
     });
     let keyword_ok = query.keyword.as_ref().is_none_or(|keyword| {
         let needle = keyword.as_str().to_lowercase();
@@ -84,12 +93,23 @@ const fn published_or_collected(item: &ObservedCollectedItem) -> Timestamp {
 pub struct StoredNews<S, C> {
     store: Arc<S>,
     clock: Arc<C>,
+    directory: Option<InstrumentDirectory>,
 }
 
 impl<S, C> StoredNews<S, C> {
     #[must_use]
     pub const fn new(store: Arc<S>, clock: Arc<C>) -> Self {
-        Self { store, clock }
+        Self {
+            store,
+            clock,
+            directory: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_directory(mut self, directory: InstrumentDirectory) -> Self {
+        self.directory = Some(directory);
+        self
     }
 }
 
@@ -105,7 +125,7 @@ impl<S: CollectedItemReads, C: Clock> StoredNews<S, C> {
             .collected_since(kind, from)
             .await?
             .into_iter()
-            .filter(|item| matches(item, query))
+            .filter(|item| matches(item, query, self.directory.as_ref()))
             .collect())
     }
 }

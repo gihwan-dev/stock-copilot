@@ -58,6 +58,12 @@ impl<S, C> StoredRuleSources<S, C> {
             store,
         }
     }
+
+    #[must_use]
+    pub fn with_directory(mut self, directory: crate::holdings_link::InstrumentDirectory) -> Self {
+        self.news = self.news.with_directory(directory);
+        self
+    }
 }
 
 impl<S, C> RuleSources for StoredRuleSources<S, C>
