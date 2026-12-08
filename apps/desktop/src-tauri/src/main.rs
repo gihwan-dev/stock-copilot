@@ -64,7 +64,8 @@ use src_tauri::platform::system_notification::{
 };
 use src_tauri::product_events::{BridgedUiEvents, FlushingAuditSink, UiEventSlot, ui_event_kinds};
 use src_tauri::remembered_fundamentals::{
-    FundamentalsAccess, FundamentalsGate, RememberedFundamentals,
+    FundamentalsAccess, FundamentalsGate, GateClearScope, RememberedFundamentals,
+    classify_symbol_market, infer_symbol_market,
 };
 use src_tauri::signal_flow::{
     BridgedSignalPipeline, FlowReestimate, OrderContexts, ProductSignalData, ProductSignalPipeline,
@@ -1597,9 +1598,11 @@ fn product_ports(
     events: Arc<application::EventBus>,
     ai: ProductAiParts,
 ) -> Ports<AppPortTypes> {
-    let fundamentals_gate: Arc<dyn FundamentalsGate> = Arc::new(DartFundamentalsGate {
-        switches: Arc::new(RepositorySourceSwitches(Arc::clone(repositories))),
-        secrets: Arc::clone(&toss.secrets),
+    let fundamentals_gate: Arc<dyn FundamentalsGate> = Arc::new(MultiMarketFundamentalsGate {
+        dart: DartFundamentalsGate {
+            switches: Arc::new(RepositorySourceSwitches(Arc::clone(repositories))),
+            secrets: Arc::clone(&toss.secrets),
+        },
     });
     let fundamentals = Arc::new(
         RememberedFundamentals::with_clock(
@@ -2834,6 +2837,10 @@ trait SourceSwitchLookup: Send + Sync {
         &self,
         source: domain::DataSource,
     ) -> BoxFuture<'_, Result<bool, InformationError>>;
+
+    fn sec_contact(&self) -> BoxFuture<'_, Result<Option<String>, InformationError>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 struct RepositorySourceSwitches<R>(Arc<R>);
@@ -2854,6 +2861,19 @@ impl<R: application::NewsDataSettingsRepository + 'static> SourceSwitchLookup
                     application::NewsDataSettings::initial().source_switch(source)
                         == application::SourceSwitch::On,
                 ),
+                Err(_error) => Err(unavailable_source()),
+            }
+        })
+    }
+
+    fn sec_contact(&self) -> BoxFuture<'_, Result<Option<String>, InformationError>> {
+        Box::pin(async move {
+            match self.0.load().await {
+                Ok(Some(settings)) => Ok(settings
+                    .sec_contact()
+                    .map(|contact| contact.as_str().to_owned())
+                    .filter(|raw| !raw.trim().is_empty())),
+                Ok(None) => Ok(None),
                 Err(_error) => Err(unavailable_source()),
             }
         })
@@ -2885,6 +2905,64 @@ impl<S: application::SecretStore + 'static> FundamentalsGate for DartFundamental
                 None => FundamentalsAccess::Disabled,
             })
         })
+    }
+}
+
+struct MultiMarketFundamentalsGate<S> {
+    dart: DartFundamentalsGate<S>,
+}
+
+impl<S: application::SecretStore + 'static> MultiMarketFundamentalsGate<S> {
+    async fn dart_allowed(&self) -> Result<FundamentalsAccess, InformationError> {
+        self.dart.check_allowed().await
+    }
+
+    async fn sec_allowed(&self) -> Result<FundamentalsAccess, InformationError> {
+        if !self
+            .dart
+            .switches
+            .is_enabled(domain::DataSource::SecEdgar)
+            .await?
+        {
+            return Ok(FundamentalsAccess::Disabled);
+        }
+        let contact = self.dart.switches.sec_contact().await?;
+        Ok(
+            match contact.as_deref().and_then(sources::sec_contact_header) {
+                Some(_) => FundamentalsAccess::Allowed,
+                None => FundamentalsAccess::Disabled,
+            },
+        )
+    }
+}
+
+impl<S: application::SecretStore + 'static> FundamentalsGate for MultiMarketFundamentalsGate<S> {
+    fn check_allowed(&self) -> BoxFuture<'_, Result<FundamentalsAccess, InformationError>> {
+        Box::pin(async move {
+            if self.dart_allowed().await? == FundamentalsAccess::Allowed
+                || self.sec_allowed().await? == FundamentalsAccess::Allowed
+            {
+                Ok(FundamentalsAccess::Allowed)
+            } else {
+                Ok(FundamentalsAccess::Disabled)
+            }
+        })
+    }
+
+    fn check_symbol_allowed<'a>(
+        &'a self,
+        symbol: &'a domain::Symbol,
+    ) -> BoxFuture<'a, Result<FundamentalsAccess, InformationError>> {
+        Box::pin(async move {
+            match infer_symbol_market(symbol.as_str()) {
+                domain::KnownMarket::Kr => self.dart_allowed().await,
+                domain::KnownMarket::Us => self.sec_allowed().await,
+            }
+        })
+    }
+
+    fn clear_scope_on_disable(&self) -> GateClearScope {
+        GateClearScope::SameMarket
     }
 }
 
@@ -3240,6 +3318,9 @@ struct ProductFundamentals<S> {
     corp_map: tokio::sync::RwLock<Option<Arc<sources::DartCorpCodeMap>>>,
     enriched_map: tokio::sync::RwLock<Option<CachedCorpMap>>,
     prior_cache: Arc<sources::DartPriorStatementsCache>,
+    sec_parts: Option<sources::SecClientParts>,
+    sec_cache: Arc<sources::SecFundamentalsCache>,
+    sec_client: tokio::sync::Mutex<Option<(String, sources::SecFundamentalsClient)>>,
     switches: Option<Arc<dyn SourceSwitchLookup>>,
     status: Option<Arc<dyn SourceStatusTrack>>,
 }
@@ -3254,6 +3335,7 @@ impl<S> std::fmt::Debug for ProductFundamentals<S> {
 
 impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
     fn new<C: application::Clock + 'static>(clock: &Arc<C>, secrets: Arc<S>) -> Self {
+        let shared_clock: Arc<dyn application::Clock> = Arc::<C>::clone(clock);
         Self {
             client: build_sources_http_client(clock),
             secrets,
@@ -3261,6 +3343,14 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
             corp_map: tokio::sync::RwLock::new(None),
             enriched_map: tokio::sync::RwLock::new(None),
             prior_cache: Arc::new(sources::DartPriorStatementsCache::default()),
+            sec_parts: Some(sources::SecClientParts {
+                endpoint: sources::SourceEndpoint::live(),
+                clock: shared_clock,
+                wait: Arc::new(sources::TokioSourceWait),
+                diagnostics: None,
+            }),
+            sec_cache: Arc::new(sources::SecFundamentalsCache::default()),
+            sec_client: tokio::sync::Mutex::new(None),
             switches: None,
             status: None,
         }
@@ -3274,9 +3364,17 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
             corp_map: tokio::sync::RwLock::new(None),
             enriched_map: tokio::sync::RwLock::new(None),
             prior_cache: Arc::new(sources::DartPriorStatementsCache::default()),
+            sec_parts: None,
+            sec_cache: Arc::new(sources::SecFundamentalsCache::default()),
+            sec_client: tokio::sync::Mutex::new(None),
             switches: None,
             status: None,
         }
+    }
+
+    fn with_sec_parts(mut self, parts: sources::SecClientParts) -> Self {
+        self.sec_parts = Some(parts);
+        self
     }
 
     async fn clear_corp_map(&self) {
@@ -3292,7 +3390,14 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
         wait: Arc<dyn sources::SourceWait>,
         diagnostics: Option<Arc<dyn application::DiagnosticsSink>>,
     ) -> Self {
-        self.client = build_sources_http_client_at(endpoint, clock, wait, diagnostics);
+        self.client =
+            build_sources_http_client_at(endpoint, clock, Arc::clone(&wait), diagnostics.clone());
+        self.sec_parts = Some(sources::SecClientParts {
+            endpoint,
+            clock: Arc::<C>::clone(clock),
+            wait,
+            diagnostics,
+        });
         self
     }
 
@@ -3333,11 +3438,55 @@ impl<S: application::SecretStore + 'static> ProductFundamentals<S> {
     }
 
     async fn note_attempt(&self, outcome: application::SourceAttemptOutcome) {
+        self.note_attempt_for(domain::DataSource::DartFundamentals, outcome)
+            .await;
+    }
+
+    async fn note_attempt_for(
+        &self,
+        source: domain::DataSource,
+        outcome: application::SourceAttemptOutcome,
+    ) {
         if let Some(tracker) = self.status.as_ref() {
-            tracker
-                .record_attempt(domain::DataSource::DartFundamentals, outcome)
-                .await;
+            tracker.record_attempt(source, outcome).await;
         }
+    }
+
+    async fn sec_client(&self) -> Result<Option<sources::SecFundamentalsClient>, InformationError> {
+        let Some(lookup) = self.switches.as_ref() else {
+            return Ok(None);
+        };
+        if !lookup.is_enabled(domain::DataSource::SecEdgar).await? {
+            return Ok(None);
+        }
+        let Some(contact) = lookup.sec_contact().await? else {
+            return Ok(None);
+        };
+        let Some(header) = sources::sec_contact_header(&contact) else {
+            return Ok(None);
+        };
+        let mut guard = self.sec_client.lock().await;
+        if let Some((known, client)) = guard.as_ref()
+            && *known == contact
+        {
+            return Ok(Some(client.clone()));
+        }
+        let parts = self.sec_parts.as_ref().ok_or_else(unavailable_source)?;
+        let http = sources::SourceHttpClient::new(
+            parts.endpoint,
+            Arc::clone(&parts.clock),
+            Arc::clone(&parts.wait),
+            Some(header),
+        )
+        .map_err(|_error| unavailable_source())?;
+        let observed = match &parts.diagnostics {
+            Some(sink) => http.with_diagnostics(Arc::clone(sink)),
+            None => http,
+        };
+        let fresh = sources::SecFundamentalsClient::new(Arc::new(observed))
+            .with_cache(Arc::clone(&self.sec_cache));
+        *guard = Some((contact, fresh.clone()));
+        Ok(Some(fresh))
     }
 
     fn bind_directory(&self, directory: InstrumentDirectory) {
@@ -3443,7 +3592,14 @@ fn product_fundamentals(
     (dart_usage, shared_http): (&Arc<DartUsageMeter>, Option<Arc<sources::SourceHttpClient>>),
 ) -> ProductFundamentals<ProductSecrets> {
     let base = if let Some(client) = shared_http {
-        ProductFundamentals::with_shared_client(Some(client), Arc::clone(secrets))
+        ProductFundamentals::with_shared_client(Some(client), Arc::clone(secrets)).with_sec_parts(
+            sources::SecClientParts {
+                endpoint: sources::SourceEndpoint::live(),
+                clock: Arc::<platform_macos::SystemClock>::clone(clock),
+                wait: Arc::new(sources::TokioSourceWait),
+                diagnostics: None,
+            },
+        )
     } else {
         let sink: Arc<dyn application::DiagnosticsSink> = Arc::<DartUsageMeter>::clone(dart_usage);
         ProductFundamentals::new(clock, Arc::clone(secrets)).with_endpoint(
@@ -3467,6 +3623,19 @@ impl<S: application::SecretStore + 'static> application::Fundamentals for Produc
         period_end: domain::CalendarDate,
     ) -> Result<application::DataAvailability<Vec<application::FinancialStatement>>, InformationError>
     {
+        if classify_symbol_market(symbol, self.directory.get()) == domain::KnownMarket::Us {
+            let result = match self.sec_client().await {
+                Ok(Some(sec)) => sec.statements(symbol, period_end).await,
+                Ok(None) => Ok(application::DataAvailability::NotConfigured),
+                Err(error) => Err(error),
+            };
+            self.note_attempt_for(
+                domain::DataSource::SecEdgar,
+                attempt_from_availability(&result),
+            )
+            .await;
+            return result;
+        }
         let result = match self.dart_client().await {
             Ok(DartReady::Client(dart)) => dart.statements(symbol, period_end).await,
             Ok(DartReady::NotConfigured) => {
@@ -3484,6 +3653,19 @@ impl<S: application::SecretStore + 'static> application::Fundamentals for Produc
         symbol: &domain::Symbol,
         period_end: domain::CalendarDate,
     ) -> Result<application::DataAvailability<application::FinancialFact>, InformationError> {
+        if classify_symbol_market(symbol, self.directory.get()) == domain::KnownMarket::Us {
+            let result = match self.sec_client().await {
+                Ok(Some(sec)) => sec.share_count(symbol, period_end).await,
+                Ok(None) => Ok(application::DataAvailability::NotConfigured),
+                Err(error) => Err(error),
+            };
+            self.note_attempt_for(
+                domain::DataSource::SecEdgar,
+                attempt_from_availability(&result),
+            )
+            .await;
+            return result;
+        }
         let result = match self.dart_client().await {
             Ok(DartReady::Client(dart)) => dart.fetch_share_count(symbol, period_end).await,
             Ok(DartReady::NotConfigured) => {

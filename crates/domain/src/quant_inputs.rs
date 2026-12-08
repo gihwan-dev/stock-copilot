@@ -216,6 +216,12 @@ pub fn summarize_daily_prices(candles: &[Candle]) -> Option<DailyPriceFeatures> 
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CashRequirement {
+    Required,
+    ZeroFallback,
+}
+
 #[derive(Debug, Clone)]
 struct AccountName(String);
 
@@ -226,6 +232,167 @@ impl AccountName {
 
     fn as_str(&self) -> &str {
         &self.0
+    }
+
+    fn strip_leading_footnote(&self) -> Option<Self> {
+        for (open, close) in [('(', ')'), ('[', ']')] {
+            if let Some(after_open) = self.0.strip_prefix(open)
+                && let Some(end_idx) = after_open.find(close)
+                && after_open
+                    .get(..end_idx)
+                    .is_some_and(|inner| inner.starts_with('주'))
+            {
+                return Some(Self::new(
+                    after_open
+                        .get(end_idx.saturating_add(close.len_utf8())..)
+                        .unwrap_or(""),
+                ));
+            }
+        }
+        None
+    }
+
+    fn strip_footnotes(&self) -> Self {
+        let mut out = String::with_capacity(self.0.len());
+        let mut rest = self.clone();
+        while !rest.0.is_empty() {
+            if let Some(after) = rest.strip_leading_footnote() {
+                rest = after;
+                continue;
+            }
+            let mut chars = rest.0.chars();
+            if let Some(ch) = chars.next() {
+                out.push(ch);
+                rest = Self::new(chars.as_str());
+            } else {
+                break;
+            }
+        }
+        Self(out)
+    }
+
+    fn strip_enclosed_prefix(&self, pair: BracketPair) -> Option<Self> {
+        let (open, close) = match pair {
+            BracketPair::Parens => ('(', ')'),
+            BracketPair::Square => ('[', ']'),
+        };
+        let roman_numerals = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
+        let after_open = self.0.strip_prefix(open)?;
+        let end_idx = after_open.find(close)?;
+        let inner = after_open.get(..end_idx)?;
+        let valid_number = !inner.is_empty() && inner.chars().all(|ch| ch.is_ascii_digit());
+        let upper = inner.to_ascii_uppercase();
+        let valid_roman = roman_numerals.contains(&upper.as_str());
+        let valid_hangul = inner.chars().count() == 1
+            && inner
+                .chars()
+                .all(|ch| classify_hangul_marker(AccountChar(ch)) == MarkerMatch::Matched);
+        if valid_number || valid_roman || valid_hangul {
+            after_open
+                .get(end_idx.saturating_add(close.len_utf8())..)
+                .map(Self::new)
+        } else {
+            None
+        }
+    }
+
+    fn strip_leading_marker(&self) -> Option<Self> {
+        let bullets = ['-', '–', '—', '•', '·', '▪', '□', '○', '*'];
+        if let Some(rest) = self.0.strip_prefix(|ch| bullets.contains(&ch)) {
+            return Some(Self::new(rest));
+        }
+        if let Some(rest) = self.strip_enclosed_prefix(BracketPair::Parens) {
+            return Some(rest);
+        }
+        if let Some(rest) = self.strip_enclosed_prefix(BracketPair::Square) {
+            return Some(rest);
+        }
+        if let Some(first) = self.0.chars().next()
+            && classify_unicode_roman(AccountChar(first)) == MarkerMatch::Matched
+        {
+            let after = self.0.get(first.len_utf8()..)?;
+            return Some(Self::new(after.trim_start_matches(['.', ')', '·'])));
+        }
+        for roman in ["VIII", "III", "VII", "II", "IV", "VI", "IX", "I", "V", "X"] {
+            if let Some(rest) = self.0.strip_prefix(roman)
+                && let Some(after_sep) = rest.strip_prefix(['.', ')'])
+            {
+                return Some(Self::new(after_sep));
+            }
+        }
+        let digits_end = self
+            .0
+            .char_indices()
+            .take_while(|(_, ch)| ch.is_ascii_digit())
+            .map(|(idx, ch)| idx.saturating_add(ch.len_utf8()))
+            .last();
+        if let Some(end) = digits_end
+            && let Some(rest) = self.0.get(end..)
+            && let Some(after_sep) = rest.strip_prefix(['.', ')'])
+        {
+            return Some(Self::new(after_sep));
+        }
+        if let Some(first) = self.0.chars().next()
+            && classify_hangul_marker(AccountChar(first)) == MarkerMatch::Matched
+            && let Some(rest) = self.0.get(first.len_utf8()..)
+            && let Some(after_sep) = rest.strip_prefix(['.', ')'])
+        {
+            return Some(Self::new(after_sep));
+        }
+        None
+    }
+
+    fn normalize(&self) -> Self {
+        let body = self
+            .0
+            .split_once(':')
+            .map_or(self.0.as_str(), |(_, rest)| rest);
+        let compact: String = body.chars().filter(|ch| !ch.is_whitespace()).collect();
+        let mut current = Self(compact).strip_footnotes();
+        while let Some(next) = current.strip_leading_marker() {
+            if next.0.is_empty() || next.0.len() == current.0.len() {
+                break;
+            }
+            current = next;
+        }
+        current
+    }
+}
+
+#[derive(Debug, Clone)]
+enum AccountPattern {
+    Normal(AccountName),
+    Loss(AccountName),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AccountChar(char);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkerMatch {
+    Matched,
+    Unmatched,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum BracketPair {
+    Parens,
+    Square,
+}
+
+impl AccountPattern {
+    const fn normal(name: AccountName) -> Self {
+        Self::Normal(name)
+    }
+
+    const fn loss(name: AccountName) -> Self {
+        Self::Loss(name)
+    }
+
+    const fn name(&self) -> &AccountName {
+        match self {
+            Self::Normal(name) | Self::Loss(name) => name,
+        }
     }
 }
 
@@ -242,57 +409,123 @@ fn section_of(label: &UntrustedText) -> StatementSection {
     }
 }
 
+fn classify_unicode_roman(ch: AccountChar) -> MarkerMatch {
+    if ('\u{2160}'..='\u{2169}').contains(&ch.0) || ('\u{2170}'..='\u{2179}').contains(&ch.0) {
+        MarkerMatch::Matched
+    } else {
+        MarkerMatch::Unmatched
+    }
+}
+
+fn classify_hangul_marker(ch: AccountChar) -> MarkerMatch {
+    let hangul_markers = [
+        '가', '나', '다', '라', '마', '바', '사', '아', '자', '차', '카', '타', '파', '하',
+    ];
+    if hangul_markers.contains(&ch.0) {
+        MarkerMatch::Matched
+    } else {
+        MarkerMatch::Unmatched
+    }
+}
+
+fn apply_sign(amount: Amount, pattern: &AccountPattern) -> Amount {
+    match pattern {
+        AccountPattern::Normal(_) => amount,
+        AccountPattern::Loss(_) => {
+            if amount.as_decimal() > Decimal::ZERO {
+                let negated = Decimal::ZERO
+                    .checked_sub(amount.as_decimal())
+                    .unwrap_or_else(|| amount.as_decimal());
+                Amount::new(negated)
+            } else {
+                amount
+            }
+        }
+    }
+}
+
 fn matching_amount(
     line: &ParsedLine<'_>,
     section: StatementSection,
-    name: &AccountName,
+    pattern: &AccountPattern,
 ) -> Option<Amount> {
     if line.section != section {
         return None;
     }
-    let raw = line.account.as_untrusted_str();
-    let account = raw.split_once(':').map_or(raw, |(_, rest)| rest);
-    account
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .eq(name.as_str().chars())
-        .then_some(line.amount)
+    let normalized = AccountName::new(line.account.as_untrusted_str()).normalize();
+    normalized
+        .as_str()
+        .eq_ignore_ascii_case(pattern.name().as_str())
+        .then(|| apply_sign(line.amount, pattern))
 }
 
 fn first_match(
     lines: &[ParsedLine<'_>],
     section: StatementSection,
-    names: &[AccountName],
+    patterns: &[AccountPattern],
 ) -> Option<Amount> {
-    names.iter().find_map(|name| {
+    patterns.iter().find_map(|pattern| {
         lines
             .iter()
-            .find_map(|line| matching_amount(line, section, name))
+            .find_map(|line| matching_amount(line, section, pattern))
     })
 }
 
 fn sum_matches(
     lines: &[ParsedLine<'_>],
     section: StatementSection,
-    names: &[AccountName],
+    patterns: &[AccountPattern],
 ) -> Amount {
-    names
+    patterns
         .iter()
-        .filter_map(|name| first_match(lines, section, std::slice::from_ref(name)))
+        .filter_map(|pattern| first_match(lines, section, std::slice::from_ref(pattern)))
         .fold(ZERO_AMT, saturating_sum)
 }
 
 fn income_accounts(parsed: &[ParsedLine<'_>]) -> Option<(Amount, Amount, Amount)> {
-    let income = StatementSection::Income;
-    let sales = ["매출액", "수익(매출액)", "영업수익", "매출"].map(AccountName::new);
-    let operating = ["영업이익", "영업이익(손실)"].map(AccountName::new);
-    let net = [
-        "지배기업의소유주에게귀속되는당기순이익",
-        "지배기업의소유주에게귀속되는당기순이익(손실)",
-        "당기순이익",
-        "당기순이익(손실)",
+    let sales = [
+        "매출액",
+        "수익(매출액)",
+        "매출액(수익)",
+        "영업수익",
+        "매출",
+        "매출총액",
+        "상품매출및제품매출",
+        "수익",
+        "이자수익",
+        "Revenue",
     ]
-    .map(AccountName::new);
+    .map(AccountName::new)
+    .map(AccountPattern::normal);
+    let operating = [
+        AccountPattern::normal(AccountName::new("영업이익")),
+        AccountPattern::normal(AccountName::new("영업이익(손실)")),
+        AccountPattern::normal(AccountName::new("영업이익(영업손실)")),
+        AccountPattern::normal(AccountName::new("영업손익")),
+        AccountPattern::loss(AccountName::new("영업손실")),
+        AccountPattern::normal(AccountName::new("계속영업이익(손실)")),
+        AccountPattern::normal(AccountName::new("OperatingIncome")),
+    ];
+    let net = [
+        AccountPattern::normal(AccountName::new("지배기업의소유주에게귀속되는당기순이익")),
+        AccountPattern::normal(AccountName::new(
+            "지배기업의소유주에게귀속되는당기순이익(손실)",
+        )),
+        AccountPattern::loss(AccountName::new("지배기업의소유주에게귀속되는당기순손실")),
+        AccountPattern::normal(AccountName::new("지배기업소유주지분순이익")),
+        AccountPattern::normal(AccountName::new("지배기업소유주지분순이익(손실)")),
+        AccountPattern::loss(AccountName::new("지배기업소유주지분순손실")),
+        AccountPattern::normal(AccountName::new("당기순이익")),
+        AccountPattern::normal(AccountName::new("당기순이익(손실)")),
+        AccountPattern::normal(AccountName::new("연결당기순이익")),
+        AccountPattern::normal(AccountName::new("연결당기순이익(손실)")),
+        AccountPattern::loss(AccountName::new("당기순손실")),
+        AccountPattern::loss(AccountName::new("연결당기순손실")),
+        AccountPattern::normal(AccountName::new("반기순이익(손실)")),
+        AccountPattern::normal(AccountName::new("분기순이익(손실)")),
+        AccountPattern::normal(AccountName::new("NetIncome")),
+    ];
+    let income = StatementSection::Income;
     Some((
         first_match(parsed, income, &sales)?,
         first_match(parsed, income, &operating)?,
@@ -300,39 +533,90 @@ fn income_accounts(parsed: &[ParsedLine<'_>]) -> Option<(Amount, Amount, Amount)
     ))
 }
 
-fn balance_accounts(parsed: &[ParsedLine<'_>]) -> Option<(Amount, Amount, Amount, Amount)> {
-    let balance = StatementSection::BalanceSheet;
-    let assets = ["자산총계"].map(AccountName::new);
-    let parent_equity = [
+fn balance_accounts(
+    parsed: &[ParsedLine<'_>],
+    cash_requirement: CashRequirement,
+) -> Option<(Amount, Amount, Amount, Amount)> {
+    let assets_patterns = ["자산총계", "총자산", "자산합계", "TotalAssets"]
+        .map(AccountName::new)
+        .map(AccountPattern::normal);
+    let equity_patterns = [
         "지배기업의소유주에게귀속되는자본",
         "지배기업소유주지분",
+        "지배기업의소유주지분",
+        "지배주주지분",
         "자본총계",
+        "총자본",
+        "자본합계",
+        "StockholdersEquity",
     ]
-    .map(AccountName::new);
-    let cash_names = ["현금및현금성자산"].map(AccountName::new);
-    let deposits = ["단기금융상품"].map(AccountName::new);
+    .map(AccountName::new)
+    .map(AccountPattern::normal);
+    let cash_bs = [
+        "현금및현금성자산",
+        "현금및현금성자산등",
+        "현금및예치금",
+        "현금및유가증권",
+        "CashAndCashEquivalents",
+    ]
+    .map(AccountName::new)
+    .map(AccountPattern::normal);
+    let cash_cf_fallback = ["기말의현금및현금성자산", "기말현금및현금성자산"]
+        .map(AccountName::new)
+        .map(AccountPattern::normal);
+    let deposits = ["단기금융상품", "단기투자자산"]
+        .map(AccountName::new)
+        .map(AccountPattern::normal);
+    let total_debt = [AccountPattern::normal(AccountName::new("TotalDebt"))];
     let borrowings = [
         "단기차입금",
         "유동성장기부채",
         "유동성장기차입금",
         "장기차입금",
         "사채",
+        "단기사채",
+        "유동성사채",
+        "차입금",
+        "금융부채",
+        "장단기차입금",
     ]
-    .map(AccountName::new);
-    let cash = first_match(parsed, balance, &cash_names)?;
+    .map(AccountName::new)
+    .map(AccountPattern::normal);
+    let balance = StatementSection::BalanceSheet;
+    let assets = first_match(parsed, balance, &assets_patterns)?;
+    let equity = first_match(parsed, balance, &equity_patterns)?;
+    let cash_opt = first_match(parsed, balance, &cash_bs)
+        .or_else(|| first_match(parsed, StatementSection::CashFlow, &cash_cf_fallback));
+    let cash = match (cash_opt, cash_requirement) {
+        (Some(found), _) => found,
+        (None, CashRequirement::Required) => return None,
+        (None, CashRequirement::ZeroFallback) => ZERO_AMT,
+    };
     let short_term = first_match(parsed, balance, &deposits).unwrap_or(ZERO_AMT);
-    Some((
-        first_match(parsed, balance, &assets)?,
-        first_match(parsed, balance, &parent_equity)?,
-        saturating_sum(cash, short_term),
-        sum_matches(parsed, balance, &borrowings),
-    ))
+    let debt = first_match(parsed, balance, &total_debt)
+        .unwrap_or_else(|| sum_matches(parsed, balance, &borrowings));
+    Some((assets, equity, saturating_sum(cash, short_term), debt))
 }
 
 fn cash_flow_accounts(parsed: &[ParsedLine<'_>]) -> Option<(Amount, Amount)> {
+    let operating = [
+        AccountPattern::normal(AccountName::new("영업활동현금흐름")),
+        AccountPattern::normal(AccountName::new("영업활동으로인한현금흐름")),
+        AccountPattern::normal(AccountName::new("영업활동순현금흐름")),
+        AccountPattern::normal(AccountName::new("영업활동으로인한순현금흐름")),
+        AccountPattern::loss(AccountName::new("영업활동순현금유출")),
+        AccountPattern::loss(AccountName::new("영업활동으로인한순현금유출")),
+        AccountPattern::normal(AccountName::new("OperatingCashFlow")),
+    ];
+    let capex = [
+        "유형자산의취득",
+        "유형자산취득",
+        "유무형자산의취득",
+        "CapitalExpenditures",
+    ]
+    .map(AccountName::new)
+    .map(AccountPattern::normal);
     let cash_flow = StatementSection::CashFlow;
-    let operating = ["영업활동현금흐름", "영업활동으로인한현금흐름"].map(AccountName::new);
-    let capex = ["유형자산의취득"].map(AccountName::new);
     Some((
         first_match(parsed, cash_flow, &operating)?,
         first_match(parsed, cash_flow, &capex)
@@ -340,8 +624,10 @@ fn cash_flow_accounts(parsed: &[ParsedLine<'_>]) -> Option<(Amount, Amount)> {
     ))
 }
 
-#[must_use]
-pub fn extract_annual_financials(lines: &[(UntrustedText, Amount)]) -> FinancialsExtraction {
+fn extract_with_cash_requirement(
+    lines: &[(UntrustedText, Amount)],
+    cash_requirement: CashRequirement,
+) -> FinancialsExtraction {
     let parsed: Vec<ParsedLine<'_>> = lines
         .iter()
         .map(|(label, amount)| ParsedLine {
@@ -352,7 +638,7 @@ pub fn extract_annual_financials(lines: &[(UntrustedText, Amount)]) -> Financial
         .collect();
     let found = (
         income_accounts(&parsed),
-        balance_accounts(&parsed),
+        balance_accounts(&parsed, cash_requirement),
         cash_flow_accounts(&parsed),
     );
     let (Some((revenue, ebit, net)), Some((assets, equity, cash, debt)), Some((ocf, capex))) =
@@ -371,6 +657,18 @@ pub fn extract_annual_financials(lines: &[(UntrustedText, Amount)]) -> Financial
         operating_cash_flow: ocf,
         capital_expenditure: capex,
     })
+}
+
+#[must_use]
+pub fn extract_annual_financials(lines: &[(UntrustedText, Amount)]) -> FinancialsExtraction {
+    extract_with_cash_requirement(lines, CashRequirement::Required)
+}
+
+#[must_use]
+pub fn extract_annual_financials_or_zero_cash(
+    lines: &[(UntrustedText, Amount)],
+) -> FinancialsExtraction {
+    extract_with_cash_requirement(lines, CashRequirement::ZeroFallback)
 }
 
 #[must_use]
@@ -686,5 +984,149 @@ mod tests {
             previous_year: loss,
         });
         assert_eq!(input.consecutive_loss, ConsecutiveOperatingLoss::Clear);
+    }
+}
+
+#[cfg(test)]
+mod normalization_tests {
+    use rust_decimal::Decimal;
+
+    use super::{
+        AnnualFinancials, FinancialsExtraction, extract_annual_financials,
+        extract_annual_financials_or_zero_cash,
+    };
+    use crate::{Amount, UntrustedText};
+
+    fn amt(value: i64) -> Amount {
+        Amount::new(Decimal::from(value))
+    }
+
+    fn line(label: &str, value: i64) -> (UntrustedText, Amount) {
+        (UntrustedText::try_new(label).expect("계정"), amt(value))
+    }
+
+    #[test]
+    fn normalizes_roman_arabic_hangul_prefixes_footnotes_and_cis_split() {
+        let lines = vec![
+            line("BS: Ⅰ. 자산총계 (주1)", 1_200),
+            line("BS: Ⅱ. 지배기업 소유주지분 [주2]", 700),
+            line("BS: (1) 현금 및 현금성자산 등", 110),
+            line("BS: 1. 단기사채", 40),
+            line("BS: 2. 유동성사채", 60),
+            line("IS: Ⅰ. 수익(매출액) (주3)", 2_000),
+            line("IS: Ⅳ. 영업이익(영업손실)", 250),
+            line("CIS: Ⅴ. 연결당기순이익(손실)", 180),
+            line("CF: 가. 영업활동으로 인한 순현금흐름", 300),
+            line("CF: - 유무형자산의 취득", -90),
+        ];
+        assert_eq!(
+            extract_annual_financials(&lines),
+            FinancialsExtraction::Complete(AnnualFinancials {
+                revenue: amt(2_000),
+                operating_income: amt(250),
+                net_income: amt(180),
+                total_assets: amt(1_200),
+                equity: amt(700),
+                cash_and_short_inv: amt(110),
+                total_debt: amt(100),
+                operating_cash_flow: amt(300),
+                capital_expenditure: amt(90),
+            })
+        );
+    }
+
+    #[test]
+    fn negates_positive_pure_loss_accounts_and_preserves_already_negative_losses() {
+        let positive_loss = vec![
+            line("BS: 총자산", 800),
+            line("BS: 총자본", 400),
+            line("BS: 현금및예치금", 50),
+            line("IS: 영업수익", 600),
+            line("IS: II. 영업손실", 75),
+            line("IS: 지배기업의 소유주에게 귀속되는 당기순손실", 90),
+            line("CF: 영업활동순현금유출", 45),
+        ];
+        let FinancialsExtraction::Complete(negated) = extract_annual_financials(&positive_loss)
+        else {
+            panic!("손실 계정 정규화 성공 기대");
+        };
+        assert_eq!(negated.operating_income, amt(-75));
+        assert_eq!(negated.net_income, amt(-90));
+        assert_eq!(negated.operating_cash_flow, amt(-45));
+
+        let already_negative = vec![
+            line("BS: 총자산", 800),
+            line("BS: 총자본", 400),
+            line("BS: 현금및예치금", 50),
+            line("IS: 영업수익", 600),
+            line("IS: 영업손실", -75),
+            line("IS: 당기순손실", -90),
+            line("CF: 영업활동순현금유출", -45),
+        ];
+        let FinancialsExtraction::Complete(kept) = extract_annual_financials(&already_negative)
+        else {
+            panic!("음수 손실 유지 기대");
+        };
+        assert_eq!(kept.operating_income, amt(-75));
+        assert_eq!(kept.net_income, amt(-90));
+        assert_eq!(kept.operating_cash_flow, amt(-45));
+    }
+
+    #[test]
+    fn falls_back_to_cf_ending_cash_and_zero_cash_when_requested() {
+        let cf_cash = vec![
+            line("BS: 자산총계", 900),
+            line("BS: 자본총계", 500),
+            line("IS: 매출액", 1_000),
+            line("IS: 영업이익", 120),
+            line("IS: 당기순이익", 90),
+            line("CF: 영업활동현금흐름", 150),
+            line("CF: 기말의 현금 및 현금성자산", 85),
+        ];
+        let FinancialsExtraction::Complete(with_cf) = extract_annual_financials(&cf_cash) else {
+            panic!("현금흐름표 기말현금 폴백 기대");
+        };
+        assert_eq!(with_cf.cash_and_short_inv, amt(85));
+
+        let no_cash = vec![
+            line("BS: 자산총계", 900),
+            line("BS: 자본총계", 500),
+            line("IS: 매출액", 1_000),
+            line("IS: 영업이익", 120),
+            line("IS: 당기순이익", 90),
+            line("CF: 영업활동현금흐름", 150),
+        ];
+        assert_eq!(
+            extract_annual_financials(&no_cash),
+            FinancialsExtraction::MissingCoreAccount
+        );
+        let FinancialsExtraction::Complete(zeroed) =
+            extract_annual_financials_or_zero_cash(&no_cash)
+        else {
+            panic!("자산과 자본이 있으면 현금 0 폴백 기대");
+        };
+        assert_eq!(zeroed.cash_and_short_inv, amt(0));
+    }
+
+    #[test]
+    fn parses_english_sec_labels_and_avoids_double_counting_total_debt() {
+        let lines = vec![
+            line("BS: TotalAssets", 500_000),
+            line("BS: StockholdersEquity", 220_000),
+            line("BS: CashAndCashEquivalents", 95_000),
+            line("BS: TotalDebt", 80_000),
+            line("BS: 단기차입금", 30_000),
+            line("IS: Revenue", 410_000),
+            line("IS: OperatingIncome", 130_000),
+            line("IS: NetIncome", 105_000),
+            line("CF: OperatingCashFlow", 140_000),
+            line("CF: CapitalExpenditures", 25_000),
+        ];
+        let FinancialsExtraction::Complete(parsed) = extract_annual_financials(&lines) else {
+            panic!("영문 표준 라벨 추출 기대");
+        };
+        assert_eq!(parsed.revenue, amt(410_000));
+        assert_eq!(parsed.total_debt, amt(80_000));
+        assert_eq!(parsed.capital_expenditure, amt(25_000));
     }
 }

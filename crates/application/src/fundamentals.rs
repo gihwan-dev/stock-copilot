@@ -11,6 +11,7 @@ pub enum FinancialUnit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FinancialSource {
     Dart,
+    SecEdgar,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MetricValue(Amount);

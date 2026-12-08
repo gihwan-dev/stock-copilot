@@ -38,7 +38,6 @@ const Root = (props: RootProps): ReactElement => {
           dense={props.dense}
           surface={frame === "standalone" ? "standalone" : "embedded"}
           inWidget={widget === undefined ? "no" : "yes"}
-          cardScroll={useScrollOwner() === "card" ? "yes" : "no"}
         >
           {props.children}
         </TableFrame>

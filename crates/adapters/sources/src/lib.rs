@@ -14,6 +14,7 @@ mod public_ip;
 mod rate_limiter;
 mod registry;
 mod rss;
+mod sec_fundamentals;
 mod stock_matching;
 mod tracked_disclosures;
 mod tracked_news;
@@ -75,6 +76,10 @@ pub use registry::{
 pub use rss::{
     ParsedFeedItem, collapse_whitespace, feed_body_shape, parse_feed, parse_feed_timestamp,
     strip_html_tags,
+};
+pub use sec_fundamentals::{
+    SecAnnualRecord, SecFundamentalsCache, SecFundamentalsClient, build_sec_company_facts_url,
+    parse_sec_company_facts,
 };
 pub use stock_matching::{
     MatchDictionaryEntry, MatchNameAmbiguity, MatchNameKind, StockMatcher, TitleMatch,

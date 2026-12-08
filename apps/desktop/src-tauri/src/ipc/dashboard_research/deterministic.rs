@@ -6,14 +6,16 @@ use domain::{
     AllowedDisplayToken, Amount, CalendarDate, CandlePeriod, CautionReason, DisplayPrecision,
     ExcludedSecurityType, HardFilterCode, HoldingMacroExposure, KnownMarket, MacroStance,
     MarketWarningState, MasterTradingState, MemberCount, Money, NewsNoiseVerdict, PriceAdjustment,
-    QuantPositionRole, QuantScoredRow, QuantSectorBucket, QuantStockInput, QuantStockSources,
-    ReplacementHint, ReviewTier, SectorTurnoverVerdict, SimHashSignature, StandardIndustryGroup,
-    Symbol, TimeInterval, TimeSpan, Timestamp, assemble_quant_stock_input,
+    QuantPositionRole, QuantScore, QuantScoredRow, QuantSectorBucket, QuantStockInput,
+    QuantStockSources, RecommendationGrade, ReviewTier, SectorTurnoverVerdict, SimHashSignature,
+    StandardIndustryGroup, Symbol, TimeInterval, TimeSpan, Timestamp, assemble_quant_stock_input,
     classify_news_headline_noise, classify_sector_turnover, compute_simhash64, display_amount,
     equal_portfolio_weight, evaluate_portfolio_macro_fit, is_near_duplicate_simhash,
     score_market_universe, summarize_daily_prices,
 };
 use std::future::Future;
+use std::pin::Pin;
+use std::task::Poll;
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager, Runtime};
@@ -21,11 +23,15 @@ use tauri::{AppHandle, Manager, Runtime};
 use super::{
     PortTypes, Ports, ResearchDetail, UiCautionCode, UiComparisonData, UiLayerStatus,
     UiMacroFactor, UiMacroFactorKind, UiQuantComparisonRow, UiQuantRole, UiQuantScores,
-    UiResearchLayerCard, UiReviewTier, UiSwapHint, inputs,
+    UiRecommendationGrade, UiResearchLayerCard, UiReviewTier, UiSwapHint, inputs,
 };
 use crate::holdings_link::{DirectoryEntry, InstrumentDirectory};
 
 const COMPARISON_BUDGET: Duration = Duration::from_secs(140);
+const MAX_CONCURRENT_GATHERS: usize = 6;
+const MAX_SCORED_CANDIDATES: usize = 12;
+const SUFFICIENT_SCORED_PER_MARKET: usize = 4;
+const MAX_NO_FINANCIALS_WHEN_SPARSE: usize = 2;
 
 const NOISY_SECTOR_KEYWORDS: [&str; 10] = [
     "버스",
@@ -280,14 +286,56 @@ const fn ui_role(role: QuantPositionRole) -> UiQuantRole {
     }
 }
 
-fn score_text(score: domain::QuantScore) -> String {
+fn score_text(score: QuantScore) -> String {
     DisplayPrecision::try_new(1).map_or_else(
         |_error| score.as_decimal().to_string(),
         |precision| score.display(precision).as_str().to_owned(),
     )
 }
 
-fn scores_of(row: &QuantScoredRow, fiscal_year: &str) -> UiQuantScores {
+const fn ui_grade(grade: RecommendationGrade) -> UiRecommendationGrade {
+    match grade {
+        RecommendationGrade::StrongRecommend => UiRecommendationGrade::StrongRecommend,
+        RecommendationGrade::PositiveReview => UiRecommendationGrade::PositiveReview,
+        RecommendationGrade::NeutralWatch => UiRecommendationGrade::NeutralWatch,
+        RecommendationGrade::CautiousHold => UiRecommendationGrade::CautiousHold,
+        RecommendationGrade::Avoid => UiRecommendationGrade::Avoid,
+    }
+}
+
+fn vs_weakest_text(total: QuantScore, weakest_held: Option<QuantScore>) -> Option<String> {
+    let weak = weakest_held?;
+    let diff_dec = total.as_decimal().checked_sub(weak.as_decimal())?;
+    let rounded = domain::AmountInput::new(&diff_dec.to_string());
+    let amount = Amount::parse(&rounded).ok()?;
+    let formatted = digits(amount, 1);
+    if diff_dec.is_sign_negative() {
+        Some(formatted)
+    } else {
+        Some(format!("+{formatted}"))
+    }
+}
+
+fn swap_hint_for(row: &QuantScoredRow, weakest_held: Option<QuantScore>) -> UiSwapHint {
+    let (QuantPositionRole::Candidate, ReviewTier::PriorityReview, Some(weak)) =
+        (row.role, row.tier, weakest_held)
+    else {
+        return UiSwapHint::None;
+    };
+    let diff = row.total_score.as_decimal().checked_sub(weak.as_decimal());
+    let threshold = domain::AmountInput::new("15");
+    let min_gap = Amount::parse(&threshold).ok().map(|val| val.as_decimal());
+    match (diff, min_gap) {
+        (Some(gap), Some(required)) if gap >= required => UiSwapHint::ConsiderSwap,
+        _ => UiSwapHint::None,
+    }
+}
+
+fn scores_of(
+    row: &QuantScoredRow,
+    fiscal_year: &str,
+    weakest_held: Option<QuantScore>,
+) -> UiQuantScores {
     UiQuantScores {
         total_score: score_text(row.total_score),
         percentile_rank: score_text(row.percentile_rank),
@@ -300,10 +348,9 @@ fn scores_of(row: &QuantScoredRow, fiscal_year: &str) -> UiQuantScores {
             ReviewTier::WatchPending => UiReviewTier::WatchPending,
             ReviewTier::CautionNeeded => UiReviewTier::CautionNeeded,
         },
-        swap_hint: match row.replacement {
-            ReplacementHint::ConsiderSwapOverWeakestHolding => UiSwapHint::ConsiderSwap,
-            ReplacementHint::None => UiSwapHint::None,
-        },
+        grade: ui_grade(row.grade),
+        vs_weakest_holding: vs_weakest_text(row.total_score, weakest_held),
+        swap_hint: swap_hint_for(row, weakest_held),
         caution: row.cautions.first().copied().map(caution_code),
         fiscal_year: fiscal_year.to_owned(),
     }
@@ -381,12 +428,98 @@ pub(super) fn select_comparison_targets(
     targets
 }
 
+fn is_multi_market_stock(entry: &DirectoryEntry) -> bool {
+    match entry.market {
+        KnownMarket::Kr => is_kr_stock(entry),
+        KnownMarket::Us => match entry.master.row().security_type.known() {
+            Some(
+                ExcludedSecurityType::Stock
+                | ExcludedSecurityType::ForeignStock
+                | ExcludedSecurityType::DepositaryReceipt,
+            ) => true,
+            Some(
+                ExcludedSecurityType::InfrastructureFund
+                | ExcludedSecurityType::Reit
+                | ExcludedSecurityType::Etf
+                | ExcludedSecurityType::ForeignEtf
+                | ExcludedSecurityType::Etn
+                | ExcludedSecurityType::StockWarrants,
+            )
+            | None => false,
+        },
+    }
+}
+
+fn has_us_entry(
+    directory: &InstrumentDirectory,
+    held_symbols: &[Symbol],
+    candidate_pool: &[Symbol],
+) -> bool {
+    candidate_pool
+        .iter()
+        .chain(held_symbols.iter())
+        .filter_map(|sym| directory.entry(sym))
+        .any(|entry| entry.market == KnownMarket::Us)
+}
+
+pub(super) fn select_multi_market_comparison_targets(
+    directory: &InstrumentDirectory,
+    held_symbols: &[Symbol],
+    candidate_pool: &[Symbol],
+) -> Vec<(DirectoryEntry, QuantPositionRole)> {
+    if !has_us_entry(directory, held_symbols, candidate_pool) {
+        return select_comparison_targets(directory, held_symbols, candidate_pool);
+    }
+    let mut targets: Vec<(DirectoryEntry, QuantPositionRole)> = Vec::new();
+    for entry in candidate_pool
+        .iter()
+        .filter(|sym| !held_symbols.contains(sym))
+        .filter_map(|sym| directory.entry(sym))
+        .filter(is_multi_market_stock)
+    {
+        let seen = targets
+            .iter()
+            .any(|(existing, _)| existing.master.row().symbol == entry.master.row().symbol);
+        if !seen {
+            targets.push((entry, QuantPositionRole::Candidate));
+        }
+    }
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    for entry in held_symbols
+        .iter()
+        .filter_map(|sym| directory.entry(sym))
+        .filter(is_multi_market_stock)
+    {
+        let seen = targets
+            .iter()
+            .any(|(existing, _)| existing.master.row().symbol == entry.master.row().symbol);
+        if !seen {
+            targets.push((entry, QuantPositionRole::Held));
+        }
+    }
+    targets
+}
+
 pub(super) const fn fundamentals_gap(reading: &FundamentalsReading) -> Option<UiComparisonData> {
     match reading {
         FundamentalsReading::Ready(_) => None,
         FundamentalsReading::NotConfigured => Some(UiComparisonData::KeyMissing),
         FundamentalsReading::NoData => Some(UiComparisonData::NoFinancials),
         FundamentalsReading::Unavailable => Some(UiComparisonData::FetchFailed),
+    }
+}
+
+pub(super) const fn fundamentals_gap_for_market(
+    reading: &FundamentalsReading,
+    market: KnownMarket,
+) -> Option<UiComparisonData> {
+    match (market, reading) {
+        (KnownMarket::Us, FundamentalsReading::NotConfigured) => {
+            Some(UiComparisonData::SecContactMissing)
+        }
+        _ => fundamentals_gap(reading),
     }
 }
 
@@ -426,15 +559,17 @@ async fn fetch_daily_candles<B: BrokerRead>(
         .map_err(|_error| UiComparisonData::FetchFailed)
 }
 
-fn unwrap_annual_reading(
+fn unwrap_annual_reading_for_market(
     reading: FundamentalsReading,
+    market: KnownMarket,
 ) -> Result<Box<application::AnnualFundamentals>, UiComparisonData> {
     match reading {
         FundamentalsReading::Ready(annual) => Ok(annual),
         other @ (FundamentalsReading::NotConfigured
         | FundamentalsReading::NoData
         | FundamentalsReading::Unavailable) => {
-            Err(fundamentals_gap(&other).unwrap_or(UiComparisonData::FetchFailed))
+            Err(fundamentals_gap_for_market(&other, market)
+                .unwrap_or(UiComparisonData::FetchFailed))
         }
     }
 }
@@ -446,13 +581,9 @@ pub(super) async fn gather_target_parts<F: application::Fundamentals, B: BrokerR
     role: QuantPositionRole,
     now: Timestamp,
 ) -> Result<ScoredTarget, UiComparisonData> {
-    match entry.market {
-        KnownMarket::Kr => {}
-        KnownMarket::Us => return Err(UiComparisonData::NotCollected),
-    }
     let symbol = &entry.master.row().symbol;
     let reading = read_annual_fundamentals(fundamentals, symbol, now).await;
-    let annual = unwrap_annual_reading(reading)?;
+    let annual = unwrap_annual_reading_for_market(reading, entry.market)?;
     let bars = fetch_daily_candles(broker_read, entry, now).await?;
     let prices = summarize_daily_prices(&bars).ok_or(UiComparisonData::ShortHistory)?;
     let input = assemble_quant_stock_input(&QuantStockSources {
@@ -491,31 +622,107 @@ async fn gather_target<P: PortTypes>(
     .await
 }
 
+fn is_candidate_no_financials(row: &UiQuantComparisonRow) -> bool {
+    row.role == UiQuantRole::Candidate && row.data == UiComparisonData::NoFinancials
+}
+
+fn filter_missing_rows(
+    missing: Vec<UiQuantComparisonRow>,
+    scored_kr_candidates: usize,
+    scored_us_candidates: usize,
+) -> Vec<UiQuantComparisonRow> {
+    let mut kept = Vec::with_capacity(missing.len());
+    let mut kr_no_fin = 0_usize;
+    let mut us_no_fin = 0_usize;
+    for row in missing {
+        if !is_candidate_no_financials(&row) {
+            kept.push(row);
+            continue;
+        }
+        let market = crate::remembered_fundamentals::infer_symbol_market(&row.symbol);
+        let (scored_count, seen_count) = match market {
+            KnownMarket::Kr => (scored_kr_candidates, &mut kr_no_fin),
+            KnownMarket::Us => (scored_us_candidates, &mut us_no_fin),
+        };
+        if scored_count >= SUFFICIENT_SCORED_PER_MARKET
+            || *seen_count >= MAX_NO_FINANCIALS_WHEN_SPARSE
+        {
+            continue;
+        }
+        *seen_count = seen_count.saturating_add(1);
+        kept.push(row);
+    }
+    kept
+}
+
+fn score_multi_market_inputs(scored_inputs: &[(QuantStockInput, String)]) -> Vec<QuantScoredRow> {
+    let kr_inputs: Vec<QuantStockInput> = scored_inputs
+        .iter()
+        .filter(|(input, _)| input.market == KnownMarket::Kr)
+        .map(|(input, _)| input.clone())
+        .collect();
+    let us_inputs: Vec<QuantStockInput> = scored_inputs
+        .iter()
+        .filter(|(input, _)| input.market == KnownMarket::Us)
+        .map(|(input, _)| input.clone())
+        .collect();
+    let mut scored = Vec::new();
+    if !kr_inputs.is_empty() {
+        scored.extend(score_market_universe(&kr_inputs));
+    }
+    if !us_inputs.is_empty() {
+        scored.extend(score_market_universe(&us_inputs));
+    }
+    scored.sort_by_key(|row| std::cmp::Reverse(row.total_score));
+    scored
+}
+
 pub(super) fn comparison_rows(
     directory: &InstrumentDirectory,
     scored_inputs: &[(QuantStockInput, String)],
     missing: Vec<UiQuantComparisonRow>,
 ) -> Vec<UiQuantComparisonRow> {
-    let inputs_only: Vec<QuantStockInput> = scored_inputs
+    let scored = score_multi_market_inputs(scored_inputs);
+    let weakest_held = scored
         .iter()
-        .map(|(input, _)| input.clone())
-        .collect();
-    let mut scored = score_market_universe(&inputs_only);
-    scored.sort_by_key(|row| std::cmp::Reverse(row.total_score));
-    let mut rows: Vec<UiQuantComparisonRow> = scored
-        .iter()
-        .filter_map(|row| {
-            let entry = directory.entry(&row.symbol)?;
-            let year = scored_inputs
-                .iter()
-                .find(|(input, _)| input.symbol == row.symbol)
-                .map_or("", |(_, year)| year.as_str());
-            let mut ui_row = base_row(&entry, row.role, UiComparisonData::Scored);
-            ui_row.scores = Some(scores_of(row, year));
-            Some(ui_row)
-        })
-        .collect();
-    rows.extend(missing);
+        .filter(|row| row.role == QuantPositionRole::Held)
+        .map(|row| row.total_score)
+        .min();
+    let mut scored_kr_candidates = 0_usize;
+    let mut scored_us_candidates = 0_usize;
+    let mut kept_candidates = 0_usize;
+    let mut rows: Vec<UiQuantComparisonRow> = Vec::new();
+    for row in &scored {
+        if row.role == QuantPositionRole::Candidate {
+            if kept_candidates >= MAX_SCORED_CANDIDATES {
+                continue;
+            }
+            kept_candidates = kept_candidates.saturating_add(1);
+            match row.market {
+                KnownMarket::Kr => {
+                    scored_kr_candidates = scored_kr_candidates.saturating_add(1);
+                }
+                KnownMarket::Us => {
+                    scored_us_candidates = scored_us_candidates.saturating_add(1);
+                }
+            }
+        }
+        let Some(entry) = directory.entry(&row.symbol) else {
+            continue;
+        };
+        let year = scored_inputs
+            .iter()
+            .find(|(input, _)| input.symbol == row.symbol)
+            .map_or("", |(_, year)| year.as_str());
+        let mut ui_row = base_row(&entry, row.role, UiComparisonData::Scored);
+        ui_row.scores = Some(scores_of(row, year, weakest_held));
+        rows.push(ui_row);
+    }
+    rows.extend(filter_missing_rows(
+        missing,
+        scored_kr_candidates,
+        scored_us_candidates,
+    ));
     rows
 }
 
@@ -538,6 +745,92 @@ where
     out
 }
 
+fn record_completed_slot<O>(
+    slots: &mut [Option<Result<O, UiComparisonData>>],
+    slot_index: usize,
+    result: Result<O, UiComparisonData>,
+) {
+    if let Some(slot) = slots.get_mut(slot_index) {
+        *slot = Some(result);
+    }
+}
+
+fn poll_active_batch<O, Fut>(
+    cx: &mut std::task::Context<'_>,
+    queue: &mut std::collections::VecDeque<(usize, Pin<Box<Fut>>)>,
+    active: &mut Vec<(usize, Pin<Box<Fut>>)>,
+    slots: &mut [Option<Result<O, UiComparisonData>>],
+    limit: usize,
+) -> Poll<()>
+where
+    Fut: Future<Output = Result<O, UiComparisonData>>,
+{
+    loop {
+        while active.len() < limit {
+            let Some(next) = queue.pop_front() else {
+                break;
+            };
+            active.push(next);
+        }
+        if active.is_empty() {
+            return Poll::Ready(());
+        }
+        let mut still_active = Vec::with_capacity(active.len());
+        let mut completed = false;
+        while let Some((slot_index, mut fut)) = active.pop() {
+            match fut.as_mut().poll(cx) {
+                Poll::Ready(result) => {
+                    completed = true;
+                    record_completed_slot(slots, slot_index, result);
+                }
+                Poll::Pending => still_active.push((slot_index, fut)),
+            }
+        }
+        *active = still_active;
+        if !completed || queue.is_empty() {
+            break;
+        }
+    }
+    if active.is_empty() && queue.is_empty() {
+        Poll::Ready(())
+    } else {
+        Poll::Pending
+    }
+}
+
+pub(super) async fn gather_concurrent_within<O, Fut>(
+    pending: Vec<Fut>,
+    budget: Duration,
+    max_concurrency: usize,
+) -> Vec<Result<O, UiComparisonData>>
+where
+    Fut: Future<Output = Result<O, UiComparisonData>>,
+{
+    if max_concurrency <= 1 {
+        return gather_within(pending, budget).await;
+    }
+    let total = pending.len();
+    let limit = max_concurrency;
+    let mut queue: std::collections::VecDeque<(usize, Pin<Box<Fut>>)> = pending
+        .into_iter()
+        .enumerate()
+        .map(|(idx, fut)| (idx, Box::pin(fut)))
+        .collect();
+    let mut active: Vec<(usize, Pin<Box<Fut>>)> = Vec::with_capacity(limit.min(total));
+    let mut slots: Vec<Option<Result<O, UiComparisonData>>> = (0..total).map(|_| None).collect();
+    let _finished_or_late = tokio::time::timeout(
+        budget,
+        std::future::poll_fn(|cx| {
+            poll_active_batch(cx, &mut queue, &mut active, &mut slots, limit)
+        }),
+    )
+    .await;
+    slots
+        .into_iter()
+        .map(|slot| slot.unwrap_or(Err(UiComparisonData::Deferred)))
+        .collect()
+}
+
 pub(super) async fn build_candidate_comparison_rows<R: Runtime, P: PortTypes>(
     app: &AppHandle<R>,
     ports: &Ports<P>,
@@ -549,12 +842,14 @@ pub(super) async fn build_candidate_comparison_rows<R: Runtime, P: PortTypes>(
         return Vec::new();
     };
     let held_vec = book.map_or_else(Vec::new, inputs::Book::held_symbols);
-    let targets = select_comparison_targets(directory.inner(), &held_vec, candidate_pool);
+    let targets =
+        select_multi_market_comparison_targets(directory.inner(), &held_vec, candidate_pool);
     let mut pending = Vec::new();
     for (entry, role) in &targets {
         pending.push(gather_target(ports, entry, *role, now));
     }
-    let gathered = gather_within(pending, COMPARISON_BUDGET).await;
+    let gathered =
+        gather_concurrent_within(pending, COMPARISON_BUDGET, MAX_CONCURRENT_GATHERS).await;
     let mut scored_inputs: Vec<(QuantStockInput, String)> = Vec::new();
     let mut missing: Vec<UiQuantComparisonRow> = Vec::new();
     for ((entry, role), result) in targets.iter().zip(gathered) {

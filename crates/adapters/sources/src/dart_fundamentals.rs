@@ -9,7 +9,7 @@ use application::{
 };
 use domain::{
     Amount, AmountInput, CalendarDate, CalendarYear, Currency, DayNumber, FinancialsExtraction,
-    MonthNumber, Symbol, UntrustedText, extract_annual_financials,
+    MonthNumber, Symbol, UntrustedText, extract_annual_financials_or_zero_cash,
 };
 use serde::Deserialize;
 use tokio::sync::Mutex;
@@ -238,7 +238,7 @@ fn parse_prior_annual_statements(
         .filter(|line| line.fact().unit() == FinancialUnit::Currency(Currency::Krw))
         .map(|line| (line.label().clone(), *line.fact().value().amount()))
         .collect();
-    match extract_annual_financials(&krw_lines) {
+    match extract_annual_financials_or_zero_cash(&krw_lines) {
         FinancialsExtraction::Complete(_) => Some(PriorAnnualStatements {
             period_end: prior_end,
             statements,
@@ -346,11 +346,20 @@ pub fn parse_dart_share_count(
         DataAvailability::NoData => return Ok(DataAvailability::NoData),
         DataAvailability::NotConfigured => return Ok(DataAvailability::NotConfigured),
     }
-    let Some(common) = parsed
+    let matched = parsed
         .list
         .iter()
-        .find(|row| collapse_whitespace(&row.se) == "보통주")
-    else {
+        .find(|row| {
+            let label = collapse_whitespace(&row.se);
+            ["보통주", "보통주식"].contains(&label.as_str())
+        })
+        .or_else(|| {
+            parsed.list.iter().find(|row| {
+                let label = collapse_whitespace(&row.se);
+                ["합계", "계"].contains(&label.as_str())
+            })
+        });
+    let Some(common) = matched else {
         return Ok(DataAvailability::NoData);
     };
     let floating = parse_dart_amount(&common.distb_stock_co)?;

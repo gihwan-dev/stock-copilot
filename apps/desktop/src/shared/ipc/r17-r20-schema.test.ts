@@ -107,6 +107,7 @@ test("dashboard research keeps missing data rows and macro states without invent
           {
             symbol: "005930",
             displayName: "Samsung Electronics",
+            market: "kr" as const,
             role: "held" as const,
             detail: "available" as const,
             data: "keyMissing" as const,
@@ -115,6 +116,7 @@ test("dashboard research keeps missing data rows and macro states without invent
           {
             symbol: "000660",
             displayName: "SK hynix",
+            market: "kr" as const,
             role: "candidate" as const,
             detail: "available" as const,
             data: "scored" as const,
@@ -158,6 +160,7 @@ test("dashboard research parses structured reasons and partial/AI notices", asyn
           {
             symbol: "000660",
             displayName: "SK hynix",
+            market: "kr" as const,
             role: "candidate" as const,
             detail: "available" as const,
             data: "keyMissing" as const,

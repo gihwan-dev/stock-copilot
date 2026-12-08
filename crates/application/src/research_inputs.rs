@@ -5,8 +5,8 @@ use crate::{
 use domain::{
     Amount, AnnualFinancials, CalendarDate, CalendarYear, Currency, DayNumber,
     FinancialsExtraction, MacroFactorZScores, MacroSeriesShape, MonthNumber, Nanosecond,
-    SpanSeconds, Symbol, TimeSpan, Timestamp, UntrustedText, extract_annual_financials,
-    macro_factor_z_score, monthly_macro_factor_z_score,
+    SpanSeconds, Symbol, TimeSpan, Timestamp, UntrustedText,
+    extract_annual_financials_or_zero_cash, macro_factor_z_score, monthly_macro_factor_z_score,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,13 +225,31 @@ fn year_end(year: CalendarYear) -> Option<CalendarDate> {
     CalendarDate::from_parts(year, MonthNumber::new(12), DayNumber::new(31)).ok()
 }
 
-fn krw_lines(statements: &[FinancialStatement]) -> Vec<(UntrustedText, Amount)> {
+fn currency_lines(
+    statements: &[FinancialStatement],
+    currency: Currency,
+) -> Vec<(UntrustedText, Amount)> {
     statements
         .iter()
         .flat_map(FinancialStatement::lines)
-        .filter(|line| line.fact().unit() == FinancialUnit::Currency(Currency::Krw))
+        .filter(|line| line.fact().unit() == FinancialUnit::Currency(currency))
         .map(|line| (line.label().clone(), *line.fact().value().amount()))
         .collect()
+}
+
+fn extract_single_currency(statements: &[FinancialStatement]) -> FinancialsExtraction {
+    for currency in [Currency::Krw, Currency::Usd] {
+        let lines = currency_lines(statements, currency);
+        if lines.is_empty() {
+            continue;
+        }
+        if let FinancialsExtraction::Complete(found) =
+            extract_annual_financials_or_zero_cash(&lines)
+        {
+            return FinancialsExtraction::Complete(found);
+        }
+    }
+    FinancialsExtraction::MissingCoreAccount
 }
 
 async fn read_year<F: Fundamentals>(
@@ -240,12 +258,10 @@ async fn read_year<F: Fundamentals>(
     period_end: CalendarDate,
 ) -> YearRead {
     match fundamentals.statements(symbol, period_end).await {
-        Ok(DataAvailability::Available(statements)) => {
-            match extract_annual_financials(&krw_lines(&statements)) {
-                FinancialsExtraction::Complete(found) => YearRead::Found(found),
-                FinancialsExtraction::MissingCoreAccount => YearRead::NoData,
-            }
-        }
+        Ok(DataAvailability::Available(statements)) => match extract_single_currency(&statements) {
+            FinancialsExtraction::Complete(found) => YearRead::Found(found),
+            FinancialsExtraction::MissingCoreAccount => YearRead::NoData,
+        },
         Ok(DataAvailability::NotConfigured) => YearRead::NotConfigured,
         Ok(DataAvailability::NoData) => YearRead::NoData,
         Err(_) => YearRead::Unavailable,

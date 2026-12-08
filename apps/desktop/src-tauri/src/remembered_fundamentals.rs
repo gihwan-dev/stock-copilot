@@ -6,7 +6,31 @@ use std::sync::{Arc, RwLock};
 use application::{
     Clock, DataAvailability, FinancialFact, FinancialStatement, Fundamentals, InformationError,
 };
-use domain::{CalendarDate, Nanosecond, SpanSeconds, Symbol, TimeSpan, Timestamp};
+use domain::{CalendarDate, KnownMarket, Nanosecond, SpanSeconds, Symbol, TimeSpan, Timestamp};
+
+#[must_use]
+pub fn infer_symbol_market(symbol: &str) -> KnownMarket {
+    let trimmed = symbol.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 6_usize && bytes.first().is_some_and(u8::is_ascii_digit) {
+        return KnownMarket::Kr;
+    }
+    if bytes.iter().any(u8::is_ascii_alphabetic) {
+        return KnownMarket::Us;
+    }
+    KnownMarket::Kr
+}
+
+#[must_use]
+pub fn classify_symbol_market(
+    symbol: &Symbol,
+    directory: Option<&crate::holdings_link::InstrumentDirectory>,
+) -> KnownMarket {
+    directory.and_then(|dir| dir.entry(symbol)).map_or_else(
+        || infer_symbol_market(symbol.as_str()),
+        |entry| entry.market,
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FundamentalsAccess {
@@ -14,10 +38,28 @@ pub enum FundamentalsAccess {
     Disabled,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateClearScope {
+    All,
+    SameMarket,
+}
+
 pub trait FundamentalsGate: Send + Sync {
     fn check_allowed(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<FundamentalsAccess, InformationError>> + Send + '_>>;
+
+    fn check_symbol_allowed<'a>(
+        &'a self,
+        _symbol: &'a Symbol,
+    ) -> Pin<Box<dyn Future<Output = Result<FundamentalsAccess, InformationError>> + Send + 'a>>
+    {
+        self.check_allowed()
+    }
+
+    fn clear_scope_on_disable(&self) -> GateClearScope {
+        GateClearScope::All
+    }
 }
 
 type Key = (Symbol, CalendarDate);
@@ -103,13 +145,23 @@ impl<F> RememberedFundamentals<F> {
 }
 
 impl<F: Sync> RememberedFundamentals<F> {
-    async fn check_access(&self) -> Result<FundamentalsAccess, InformationError> {
+    async fn check_access_for(
+        &self,
+        symbol: &Symbol,
+    ) -> Result<FundamentalsAccess, InformationError> {
         let Some(gate) = self.gate.as_ref() else {
             return Ok(FundamentalsAccess::Allowed);
         };
-        let access = gate.check_allowed().await?;
+        let access = gate.check_symbol_allowed(symbol).await?;
         if access == FundamentalsAccess::Disabled {
-            self.clear();
+            match gate.clear_scope_on_disable() {
+                GateClearScope::All => self.clear(),
+                GateClearScope::SameMarket => {
+                    let target_market = infer_symbol_market(symbol.as_str());
+                    clear_market_book(&self.statements, target_market);
+                    clear_market_book(&self.shares, target_market);
+                }
+            }
         }
         Ok(access)
     }
@@ -119,6 +171,15 @@ fn clear_book<T>(book: &RwLock<BTreeMap<Key, Entry<T>>>) {
     match book.write() {
         Ok(mut guard) => guard.clear(),
         Err(poisoned) => poisoned.into_inner().clear(),
+    }
+}
+
+fn clear_market_book<T>(book: &RwLock<BTreeMap<Key, Entry<T>>>, market: KnownMarket) {
+    match book.write() {
+        Ok(mut guard) => guard.retain(|(sym, _), _| infer_symbol_market(sym.as_str()) != market),
+        Err(poisoned) => poisoned
+            .into_inner()
+            .retain(|(sym, _), _| infer_symbol_market(sym.as_str()) != market),
     }
 }
 
@@ -182,7 +243,7 @@ impl<F: Fundamentals> Fundamentals for RememberedFundamentals<F> {
         symbol: &Symbol,
         period_end: CalendarDate,
     ) -> Result<DataAvailability<Vec<FinancialStatement>>, InformationError> {
-        if self.check_access().await? == FundamentalsAccess::Disabled {
+        if self.check_access_for(symbol).await? == FundamentalsAccess::Disabled {
             return Ok(DataAvailability::NotConfigured);
         }
         let key = (symbol.clone(), period_end);
@@ -204,7 +265,7 @@ impl<F: Fundamentals> Fundamentals for RememberedFundamentals<F> {
         symbol: &Symbol,
         period_end: CalendarDate,
     ) -> Result<DataAvailability<FinancialFact>, InformationError> {
-        if self.check_access().await? == FundamentalsAccess::Disabled {
+        if self.check_access_for(symbol).await? == FundamentalsAccess::Disabled {
             return Ok(DataAvailability::NotConfigured);
         }
         let key = (symbol.clone(), period_end);

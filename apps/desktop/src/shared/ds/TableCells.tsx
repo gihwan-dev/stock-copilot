@@ -54,7 +54,6 @@ export const TableFrame = (props: {
   readonly dense?: "normal" | "dense" | "compact" | undefined;
   readonly surface: "embedded" | "standalone";
   readonly inWidget: "yes" | "no";
-  readonly cardScroll: "yes" | "no";
   readonly children?: ReactElement | readonly ReactElement[] | undefined;
 }): ReactElement => {
   const renderedTable = (
@@ -69,11 +68,7 @@ export const TableFrame = (props: {
   );
   return (
     <TableSurface mode={props.inWidget === "no" ? props.surface : "widget"}>
-      {props.cardScroll === "yes" && props.inWidget === "no" ? (
-        renderedTable
-      ) : (
-        <ScrollArea direction="horizontal">{renderedTable}</ScrollArea>
-      )}
+      <ScrollArea direction="horizontal">{renderedTable}</ScrollArea>
     </TableSurface>
   );
 };

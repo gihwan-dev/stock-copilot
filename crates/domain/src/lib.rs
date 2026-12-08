@@ -801,8 +801,9 @@ pub use deep_research_window::{DeepResearchWindow, deep_research_window};
 mod candidate_discovery;
 pub use candidate_discovery::{
     CapBand, DiscoveryCandidate, DiscoveryExclusion, DiscoveryInput, DiscoveryQuota, DiscoverySeed,
-    DiscoverySlots, DiscoverySource, EvidenceGrounds, discovery_exclusion,
-    select_discovery_candidates, warning_exclusion,
+    DiscoverySlots, DiscoverySource, DiversifiedDiscoveryConfig, DiversifiedDiscoveryInput,
+    EvidenceGrounds, SectorCapLimit, discovery_exclusion, select_discovery_candidates,
+    select_diversified_candidates, warning_exclusion,
 };
 
 mod weekly_review;
@@ -889,15 +890,17 @@ pub use macro_regime::{
 mod quant_inputs;
 pub use quant_inputs::{
     AnnualFinancials, DailyPriceFeatures, FinancialsExtraction, QuantStockSources,
-    assemble_quant_stock_input, extract_annual_financials, summarize_daily_prices,
+    assemble_quant_stock_input, extract_annual_financials, extract_annual_financials_or_zero_cash,
+    summarize_daily_prices,
 };
 mod quant_score;
 pub use quant_score::{
     CautionReason, ConsecutiveOperatingLoss, CrossSectionSampleBasis, FactorZScore, HardFilterCode,
     KrFlowInputs, MarketWarningState, MetricDirection, NegativeEquityClass, QuantPositionRole,
-    QuantScore, QuantScoredRow, QuantSectorBucket, QuantStockInput, ReplacementHint, ReviewTier,
-    SecurityEligibility, SettledBarCount, TrendHealth, classify_negative_equity,
-    evaluate_hard_filters, robust_standardize, score_market_universe, vecdeque_median,
+    QuantScore, QuantScoredRow, QuantSectorBucket, QuantStockInput, RecommendationGrade,
+    ReplacementHint, ReviewTier, SecurityEligibility, SettledBarCount, TrendHealth,
+    classify_negative_equity, evaluate_hard_filters, robust_standardize, score_market_universe,
+    vecdeque_median,
 };
 mod event_priced_in;
 pub use event_priced_in::{
