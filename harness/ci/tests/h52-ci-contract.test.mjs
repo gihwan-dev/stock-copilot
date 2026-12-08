@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { join } from "node:path";
 import { repoRoot } from "./signature-repo.mjs";
 import {
+  GATE_APPROVAL_SKIPPED_JOBS,
   GATE_MACOS_SCOPE_CONDITION,
   GATE_NEEDS,
   GATE_PARTS,
@@ -32,7 +33,7 @@ test("master와 merge/** 푸시는 macOS 전체 검사와 변경분 변이를 �
   for (const name of GATE_PARTS) {
     const part = gate.jobs[name];
     const main = part.steps.at(-2);
-    if (name === "merge-gate-macos") {
+    if (GATE_APPROVAL_SKIPPED_JOBS.includes(name)) {
       assert.deepEqual(part.needs, [GATE_SCOPE_JOB]);
       assert.equal(part.if, GATE_MACOS_SCOPE_CONDITION);
     } else {
@@ -41,7 +42,7 @@ test("master와 merge/** 푸시는 macOS 전체 검사와 변경분 변이를 �
     }
     assert.equal(
       part["runs-on"],
-      name === "merge-gate-macos"
+      GATE_APPROVAL_SKIPPED_JOBS.includes(name)
         ? "macos-15"
         : name.startsWith("merge-gate-screen-") ||
             name === "merge-gate-hooks-linux-2"

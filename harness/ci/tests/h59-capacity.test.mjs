@@ -67,6 +67,7 @@ test("일간과 주간 변이 matrix는 각각 1 또는 2개의 러너로 제한
 
 test("CI는 같은 브랜치의 구형 실행을 취소해 러너 적체를 막고 master macOS는 단일 슬롯으로 직렬화하며 서명 워크플로는 취소하지 않는다", () => {
   const workflow = read("ci.yml");
+  const gate = read("merge-gate.yml");
   const signatures = read("signatures.yml");
   const singleSlot = {
     group: "macos-mutants-slot-0",
@@ -74,9 +75,22 @@ test("CI는 같은 브랜치의 구형 실행을 취소해 러너 적체를 막�
     "cancel-in-progress": false,
   };
   assert.deepEqual(workflow.concurrency, ciConcurrency);
+  assert.equal(workflow.concurrency["cancel-in-progress"], true);
+  assert.equal(
+    workflow.concurrency.group,
+    "${{ github.workflow }}-${{ github.ref }}",
+  );
   assert.equal(signatures.concurrency, undefined);
   assert.deepEqual(workflow.jobs.macos.concurrency, singleSlot);
   assert.deepEqual(workflow.jobs["diff-mutants-macos"].concurrency, singleSlot);
+  const gateMacosJobs = Object.entries(gate.jobs)
+    .filter(([, job]) => job["runs-on"] === "macos-15")
+    .map(([name]) => name);
+  assert.deepEqual(gateMacosJobs, [
+    "merge-gate-macos",
+    "merge-gate-macos-check",
+  ]);
+  assert.ok(1 + gateMacosJobs.length <= 5);
   assert.deepEqual(check(ciPath, workflow), []);
   for (const changedMacos of [
     undefined,
