@@ -87,7 +87,8 @@
   ],
   "keys": {
     "dart": "set",
-    "fred": "unset"
+    "fred": "unset",
+    "ecos": "unset"
   },
   "sec_contact": null,
   "wake": {
@@ -105,6 +106,7 @@
       "result": "confirmed",
       "checked_at": "2026-12-06T15:10:00+09:00"
     },
-    "fred": null
+    "fred": null,
+    "ecos": null
   }
 }

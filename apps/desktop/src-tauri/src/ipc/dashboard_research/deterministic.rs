@@ -329,24 +329,32 @@ pub(super) fn select_comparison_targets(
     held_symbols: &[Symbol],
     candidate_pool: &[Symbol],
 ) -> Vec<(DirectoryEntry, QuantPositionRole)> {
-    let mut targets: Vec<(DirectoryEntry, QuantPositionRole)> = Vec::new();
-    let held = held_symbols
-        .iter()
-        .filter_map(|sym| directory.entry(sym))
-        .map(|entry| (entry, QuantPositionRole::Held));
-    let candidates = candidate_pool
+    let mut candidates: Vec<(DirectoryEntry, QuantPositionRole)> = Vec::new();
+    for entry in candidate_pool
         .iter()
         .filter(|sym| !held_symbols.contains(sym))
         .filter_map(|sym| directory.entry(sym))
-        .map(|entry| (entry, QuantPositionRole::Candidate));
-    for (entry, role) in held.chain(candidates) {
+    {
+        let seen = candidates
+            .iter()
+            .any(|(existing, _)| existing.master.row().symbol == entry.master.row().symbol);
+        if !seen {
+            candidates.push((entry, QuantPositionRole::Candidate));
+        }
+    }
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let mut targets: Vec<(DirectoryEntry, QuantPositionRole)> = Vec::new();
+    for entry in held_symbols.iter().filter_map(|sym| directory.entry(sym)) {
         let seen = targets
             .iter()
             .any(|(existing, _)| existing.master.row().symbol == entry.master.row().symbol);
         if !seen {
-            targets.push((entry, role));
+            targets.push((entry, QuantPositionRole::Held));
         }
     }
+    targets.extend(candidates);
     targets
 }
 

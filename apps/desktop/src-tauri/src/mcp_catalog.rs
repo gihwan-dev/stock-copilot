@@ -78,10 +78,10 @@ where
     let ports = AnalysisCatalogPorts {
         portfolio: Arc::new(stores.portfolio.clone()),
         market: Arc::new(stores.market),
-        news: Arc::new(StoredNews::new(
-            Arc::clone(&stores.estimates),
-            Arc::clone(clock),
-        )),
+        news: Arc::new(
+            StoredNews::new(Arc::clone(&stores.estimates), Arc::clone(clock))
+                .with_directory(stores.portfolio.directory()),
+        ),
         research: Arc::new(
             AppWebResearch::new(
                 Arc::clone(&stores.estimates),

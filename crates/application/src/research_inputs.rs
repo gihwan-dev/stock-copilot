@@ -6,7 +6,7 @@ use domain::{
     Amount, AnnualFinancials, CalendarDate, CalendarYear, Currency, DayNumber,
     FinancialsExtraction, MacroFactorZScores, MacroSeriesShape, MonthNumber, Nanosecond,
     SpanSeconds, Symbol, TimeSpan, Timestamp, UntrustedText, extract_annual_financials,
-    macro_factor_z_score,
+    macro_factor_z_score, monthly_macro_factor_z_score,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +106,32 @@ fn lookback_start(now: Timestamp) -> Option<CalendarDate> {
         .map(Timestamp::offset_calendar_date)
 }
 
+fn monthly_lookback_start(now: Timestamp) -> Option<CalendarDate> {
+    let span = TimeSpan::try_new(SpanSeconds::new(1_825 * 86_400), Nanosecond::new(0)).ok()?;
+    now.checked_sub(span)
+        .ok()
+        .map(Timestamp::offset_calendar_date)
+}
+
+async fn read_kr_exports<M: MacroSeries>(
+    series: &M,
+    now: Timestamp,
+    through: CalendarDate,
+) -> Option<Amount> {
+    let from = monthly_lookback_start(now)?;
+    let id = MacroSeriesId::try_new("ECOS_403Y001_T").ok()?;
+    let Ok(DataAvailability::Available(observations)) =
+        series.daily_values(&id, from, through).await
+    else {
+        return None;
+    };
+    let values: Vec<Amount> = observations
+        .iter()
+        .map(|item| *item.fact().value().amount())
+        .collect();
+    monthly_macro_factor_z_score(&values, MacroSeriesShape::PositivePrice)
+}
+
 fn z_of(levels: &[MacroFactorLevel], kind: MacroFactorKind) -> Option<Amount> {
     levels
         .iter()
@@ -139,12 +165,13 @@ pub async fn read_macro_factors<M: MacroSeries>(series: &M, now: Timestamp) -> M
     );
     match found {
         (Some(long_rate), Some(usd_krw), Some(oil_price), Some(credit_vix)) if !failed => {
+            let kr_exports = read_kr_exports(series, now, through).await;
             MacroFactorReading::Ready {
                 factors: MacroFactorZScores {
                     long_rate,
                     usd_krw,
                     oil_price,
-                    kr_exports: None,
+                    kr_exports,
                     credit_vix,
                 },
                 levels,

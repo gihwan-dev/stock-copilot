@@ -64,7 +64,10 @@ const Line = (props: {
         ]),
   ];
   return (
-    <Stack gap="space-1">
+    <Stack
+      gap="space-1"
+      context={{ label: props.line.name, scopeKind: "item" }}
+    >
       <Inline gap="space-2" align="center" wrap="wrap">
         {headerItems}
       </Inline>

@@ -893,11 +893,21 @@ impl<
     async fn resolve_attached(&self, spec: &RunSpec) -> Result<AiProviderKind, InformationError> {
         for _route in 0..ROUTE_ATTEMPTS {
             let round = self.gate.turn();
-            let provider = self.resolve(spec).await;
-            if provider != AiProviderKind::Antigravity {
-                return Ok(provider);
-            }
-            match self.gate.checked(Some(spec.id()), round).await {
+            let answer = match (self.resolve(spec).await, spec.kind()) {
+                (AiProviderKind::Claude, RunKind::Analysis | RunKind::Collection) => {
+                    return Ok(AiProviderKind::Claude);
+                }
+                (AiProviderKind::Codex, RunKind::Analysis | RunKind::Collection) => {
+                    return Ok(AiProviderKind::Codex);
+                }
+                (AiProviderKind::Antigravity, RunKind::Analysis) => {
+                    return Ok(AiProviderKind::Antigravity);
+                }
+                (AiProviderKind::Antigravity, RunKind::Collection) => {
+                    self.gate.checked(Some(spec.id()), round).await
+                }
+            };
+            match answer {
                 GateAnswer::Known(WebModelCheck::Verified) => {
                     return Ok(AiProviderKind::Antigravity);
                 }

@@ -218,3 +218,44 @@ fn reply_schema_names_only_values_the_reader_accepts() {
         Some(&serde_json::Value::Bool(false))
     );
 }
+
+#[test]
+fn fenced_json_blocks_with_surrounding_braces_and_prose_are_read() {
+    let cases = [
+        format!("안내 {{참고}}:\n```json\n{FULL}\n```\n마무리 {{끝}}"),
+        format!("요약 결과입니다.\r\n```\r\n{FULL}\r\n```\r\n참고: {{예시}}"),
+        format!("  ```JSON\n{FULL}\n  ```\n"),
+    ];
+    for raw in cases {
+        assert_eq!(read(&raw), Ok(full()), "{raw}");
+    }
+}
+
+#[test]
+fn bare_json_with_surrounding_braces_and_escaped_quotes_is_read() {
+    let payload =
+        r#"{"instruments":[{"symbol":"005930","summary":"요약 \"중괄호 } 포함\""}],"market":[]}"#;
+    let wrapped = format!(r#"참고 {{주의}} "안내: {payload} 완료 {{끝}}"#);
+    let parsed = read(&wrapped).expect("wrapped");
+    assert_eq!(parsed.instruments.len(), 1_usize);
+    assert_eq!(
+        parsed.instruments[0].symbol,
+        Symbol::try_new("005930").expect("symbol")
+    );
+    assert_eq!(
+        parsed.instruments[0].summary,
+        text(r#"요약 "중괄호 } 포함""#)
+    );
+}
+
+#[test]
+fn nested_or_fenced_schema_violations_stay_unreadable() {
+    let invalid_cases = [
+        r#"{"wrapper":{"instruments":[],"market":[]}}"#,
+        "```json\n{\"instruments\":[{\"symbol\":\"AAPL\",\"summary\":\"요약\",\"extra\":1}]}\n```",
+        "```yaml\n{\"instruments\":[],\"market\":[]}\n```\n{\"bad\":true}",
+    ];
+    for raw in invalid_cases {
+        assert_eq!(read(raw), Err(ReplyRejection::Unreadable), "{raw}");
+    }
+}

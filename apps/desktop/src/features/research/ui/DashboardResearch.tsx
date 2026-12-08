@@ -23,11 +23,16 @@ import {
 } from "./DeterministicPanels";
 import { LayerCards } from "./LayerCards";
 import { ReportBody } from "./ReportBody";
+import {
+  ResearchStatusLine,
+  researchNoticeMessage,
+  type ResearchTopic,
+} from "./ResearchStatusLine";
 import { Sources, type ListState } from "./Sources";
 import { researchText } from "../messages";
 
 const topics = ["holdings", "candidates", "economy"] as const;
-type Topic = "holdings" | "candidates" | "economy";
+type Topic = ResearchTopic;
 
 const ReportEntryRow = (props: {
   readonly entry: ResearchEntryView;
@@ -37,7 +42,13 @@ const ReportEntryRow = (props: {
   readonly reveal: (number: EntityId) => void;
   readonly onOpenLink: (url: ExternalUrl) => void;
 }): ReactElement => (
-  <Stack gap="space-1">
+  <Stack
+    gap="space-1"
+    context={{
+      label: props.entry.displayName ?? researchText[props.topic],
+      scopeKind: "item",
+    }}
+  >
     {props.entry.symbol === null ? (
       []
     ) : (
@@ -88,14 +99,10 @@ const Report = ({ report, topic, open }: ReportProps): ReactElement => {
   const rows = report.comparisonRows ?? [];
   return (
     <Stack gap="space-2">
-      {report.status === "ready" ? (
-        []
-      ) : (
-        <Text tone="ink-muted">{researchText[report.status]}</Text>
-      )}
+      <ResearchStatusLine report={report} />
       {report.notices.map((notice) => (
         <Text key={notice} tone="ink-muted">
-          {researchText[notice]}
+          {researchNoticeMessage(topic, report, notice)}
         </Text>
       ))}
       {layers.length === 0 ? [] : <LayerCards cards={layers} />}
@@ -157,8 +164,8 @@ export const useDashboardResearch = (
         {result?.kind === "ok" ? (
           <Report topic={topic} open={open} report={result.value[topic]} />
         ) : (
-          <Text>
-            {query.isPending ? researchText.loading : researchText.failed}
+          <Text tone={query.isPending ? "ink-muted" : "alert"}>
+            {query.isPending ? researchText.loading : researchText.loadFailed}
           </Text>
         )}
       </Card>

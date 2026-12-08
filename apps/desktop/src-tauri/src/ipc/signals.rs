@@ -29,6 +29,8 @@ use crate::signal_flow::{RuleSources, StoredRuleSources};
 
 #[cfg(test)]
 mod occurrence_tests;
+#[cfg(test)]
+mod preferred_tests;
 mod sizing;
 #[cfg(test)]
 mod tests;
@@ -258,13 +260,60 @@ impl SignalsIpcState {
             + 'static,
         C: Clock + 'static,
     {
+        Self::build(repository, calendars, clock, None)
+    }
+
+    #[must_use]
+    pub fn new_with_directory<R, C>(
+        repository: Arc<R>,
+        calendars: Arc<dyn MarketCalendars>,
+        clock: Arc<C>,
+        directory: InstrumentDirectory,
+    ) -> Self
+    where
+        R: SignalRepository
+            + EstimateSubmissionRepository
+            + SignalSkipRepository
+            + SignalSkipHistory
+            + ScorecardObservationRepository
+            + SignalResponseRepository
+            + CollectedItemReads
+            + TransactionRepository
+            + WatchlistRepository
+            + 'static,
+        C: Clock + 'static,
+    {
+        Self::build(repository, calendars, clock, Some(directory))
+    }
+
+    fn build<R, C>(
+        repository: Arc<R>,
+        calendars: Arc<dyn MarketCalendars>,
+        clock: Arc<C>,
+        directory: Option<InstrumentDirectory>,
+    ) -> Self
+    where
+        R: SignalRepository
+            + EstimateSubmissionRepository
+            + SignalSkipRepository
+            + SignalSkipHistory
+            + ScorecardObservationRepository
+            + SignalResponseRepository
+            + CollectedItemReads
+            + TransactionRepository
+            + WatchlistRepository
+            + 'static,
+        C: Clock + 'static,
+    {
+        let base_rules = StoredRuleSources::new(Arc::clone(&repository), Arc::clone(&clock));
+        let rules = match directory {
+            Some(dir) => base_rules.with_directory(dir),
+            None => base_rules,
+        };
         Self {
             proposals: None,
             board: Arc::new(StoredBoard {
-                rules: Arc::new(StoredRuleSources::new(
-                    Arc::clone(&repository),
-                    Arc::clone(&clock),
-                )),
+                rules: Arc::new(rules),
                 repository,
                 clock: Arc::clone(&clock),
             }),

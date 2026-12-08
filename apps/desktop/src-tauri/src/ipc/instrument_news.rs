@@ -36,12 +36,15 @@ fn window_start(now: Timestamp) -> Option<Timestamp> {
     now.checked_sub(span).ok()
 }
 
-fn headline(item: application::ObservedCollectedItem, symbol: &Symbol) -> Option<Headline> {
-    if !item
-        .instruments
-        .iter()
-        .any(|instrument| instrument.as_str() == symbol.as_str())
-    {
+fn headline(
+    item: application::ObservedCollectedItem,
+    symbol: &Symbol,
+    parent: Option<&Symbol>,
+) -> Option<Headline> {
+    if !item.instruments.iter().any(|instrument| {
+        instrument.as_str() == symbol.as_str()
+            || parent.is_some_and(|common| instrument.as_str() == common.as_str())
+    }) {
         return None;
     }
     let CollectedEntry::News(news) = item.entry else {
@@ -67,6 +70,15 @@ pub async fn recent_news<S: CollectedItemReads>(
     symbol: &Symbol,
     now: Timestamp,
 ) -> Vec<UiInstrumentNews> {
+    recent_news_with_parent(store, symbol, None, now).await
+}
+
+pub async fn recent_news_with_parent<S: CollectedItemReads>(
+    store: &S,
+    symbol: &Symbol,
+    parent: Option<&Symbol>,
+    now: Timestamp,
+) -> Vec<UiInstrumentNews> {
     let Some(since) = window_start(now) else {
         return Vec::new();
     };
@@ -75,7 +87,7 @@ pub async fn recent_news<S: CollectedItemReads>(
     };
     let mut headlines: Vec<Headline> = items
         .into_iter()
-        .filter_map(|item| headline(item, symbol))
+        .filter_map(|item| headline(item, symbol, parent))
         .collect();
     headlines.sort_by_key(|line| std::cmp::Reverse(line.at));
     group_same_story(headlines, |line| &line.title, |line| line.at)

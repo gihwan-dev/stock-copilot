@@ -188,7 +188,7 @@ const ComparisonRowItem = (props: {
   readonly row: QuantComparisonRowView;
   readonly open: (symbol: EntityId) => void;
 }): ReactElement => (
-  <TableRow>
+  <TableRow context={{ label: props.row.displayName, scopeKind: "item" }}>
     <RowHeader row={props.row} open={props.open} />
     {props.row.scores === null ? (
       <MissingCells data={props.row.data} />

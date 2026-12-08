@@ -20,12 +20,14 @@
   },
   "candidates": {
     "status": "empty",
+    "reason": "noQualifiedCandidates",
     "asOf": null,
     "entries": [],
     "sources": []
   },
   "economy": {
     "status": "failed",
+    "reason": "marketDataUnavailable",
     "asOf": null,
     "entries": [],
     "sources": []

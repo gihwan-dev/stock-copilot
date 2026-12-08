@@ -983,13 +983,30 @@ export type ResearchEntry_Serialize = {
 };
 
 export type ResearchNotice =
-  "krWarningsUnread" | "usWarningsUnread" | "aiSummaryWithheld";
+  | "krWarningsUnread"
+  | "usWarningsUnread"
+  | "aiSummaryWithheld"
+  | "partialAccountSync"
+  | "aiSummaryUnavailable";
+
+export type ResearchReason =
+  | "noConnectorOrAccount"
+  | "noHoldings"
+  | "noQualifiedCandidates"
+  | "notRunYet"
+  | "accountSyncPending"
+  | "accountSyncFailed"
+  | "marketDataUnavailable"
+  | "aiUnavailable"
+  | "timedOut"
+  | "storageUnavailable";
 
 export type ResearchSection =
   ResearchSection_Serialize | ResearchSection_Deserialize;
 
 export type ResearchSection_Deserialize = {
   status: ResearchStatus;
+  reason?: ResearchReason | null;
   asOf?: string | null;
   entries: ResearchEntry_Deserialize[];
   sources: ResearchSource_Deserialize[];
@@ -1000,6 +1017,7 @@ export type ResearchSection_Deserialize = {
 
 export type ResearchSection_Serialize = {
   status: ResearchStatus;
+  reason?: ResearchReason;
   asOf: string | null;
   entries: ResearchEntry_Serialize[];
   sources: ResearchSource_Serialize[];
@@ -2731,6 +2749,7 @@ export type UiHoldingStopRow_Deserialize = {
   status: UiHoldingStopStatus;
   stop?: UiStopPreview | null;
   stored_price_at?: string | null;
+  unavailable_reason?: UiHoldingStopUnavailableReason | null;
 };
 
 export type UiHoldingStopRow_Serialize = {
@@ -2738,9 +2757,12 @@ export type UiHoldingStopRow_Serialize = {
   status: UiHoldingStopStatus;
   stop: UiStopPreview | null;
   stored_price_at: string | null;
+  unavailable_reason?: UiHoldingStopUnavailableReason;
 };
 
 export type UiHoldingStopStatus = "ready" | "no-entry" | "unavailable";
+
+export type UiHoldingStopUnavailableReason = "delayed" | "uncomputable";
 
 export type UiHoldingStops =
   UiHoldingStops_Serialize | UiHoldingStops_Deserialize;
@@ -2984,11 +3006,13 @@ export type UiKeyChecks = UiKeyChecks_Serialize | UiKeyChecks_Deserialize;
 export type UiKeyChecks_Deserialize = {
   dart?: UiKeyCheck | null;
   fred?: UiKeyCheck | null;
+  ecos?: UiKeyCheck | null;
 };
 
 export type UiKeyChecks_Serialize = {
   dart: UiKeyCheck | null;
   fred: UiKeyCheck | null;
+  ecos: UiKeyCheck | null;
 };
 
 export type UiKeyPresence = "set" | "unset";
@@ -2996,6 +3020,7 @@ export type UiKeyPresence = "set" | "unset";
 export type UiKeys = {
   dart: UiKeyPresence;
   fred: UiKeyPresence;
+  ecos: UiKeyPresence;
 };
 
 export type UiKstTime = {
@@ -3101,7 +3126,7 @@ export type UiNewsSource =
   | "GoogleNews"
   | "YahooFinance";
 
-export type UiOptionalKey = "dart" | "fred";
+export type UiOptionalKey = "dart" | "fred" | "ecos";
 
 export type UiOptionalKeyState = "configured" | "unconfigured";
 

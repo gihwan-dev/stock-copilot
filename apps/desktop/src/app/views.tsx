@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { AboutSection } from "../features/about";
 import { BriefingCard, BriefingHistoryScreen } from "../features/briefing";
+import { ContextScope } from "../features/chat";
 import { ImportantDisclosureCards } from "../features/disclosures";
 import { useDashboardResearch } from "../features/research";
 import { PortfolioOverview } from "../features/portfolio";
@@ -66,7 +67,7 @@ const HomeBriefing = (): ReactElement => {
   const sources = useSources();
   const open = useInstrumentSelection();
   return (
-    <Stack gap="space-4">
+    <ContextScope gap="space-4" label={text("nav.briefing", "ko")} kind="frame">
       <BriefingCard
         presentation="summary"
         load={sources.briefings}
@@ -80,7 +81,7 @@ const HomeBriefing = (): ReactElement => {
         onOpenInstrument={open}
       />
       <WeeklyReviewCard load={sources.weeklyReview} onOpenInstrument={open} />
-    </Stack>
+    </ContextScope>
   );
 };
 

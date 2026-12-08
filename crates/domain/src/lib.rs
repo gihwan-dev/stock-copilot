@@ -884,6 +884,7 @@ pub use macro_regime::{
     HoldingMacroExposure, MacroFactorZScores, MacroSeriesShape, MacroStance, MemberCount,
     PortfolioMacroFit, SectorTurnoverVerdict, StandardIndustryGroup, classify_sector_turnover,
     equal_portfolio_weight, evaluate_portfolio_macro_fit, macro_factor_z_score,
+    monthly_macro_factor_z_score,
 };
 mod quant_inputs;
 pub use quant_inputs::{
@@ -934,5 +935,10 @@ pub use rule_signal_scorecard::{
 };
 mod unrealized_pnl;
 pub use unrealized_pnl::{UnrealizedGap, UnrealizedPnl, UnrealizedSummary, unrealized_summary};
+mod preferred_share;
+pub use preferred_share::{
+    IssuerStem, korean_preferred_parent_map, preferred_issuer_stems,
+    resolve_korean_parent_common_share,
+};
 #[cfg(test)]
 mod non_common_tests;

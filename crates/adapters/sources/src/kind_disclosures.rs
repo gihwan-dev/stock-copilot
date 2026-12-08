@@ -214,7 +214,7 @@ impl CorpNameCodeResolver {
             }
         }
         for (symbol, (instrument_id, market)) in master_by_symbol {
-            if let Some(corp_code) = map.corp_code_for_symbol(&symbol)
+            if let Some(corp_code) = map.direct_corp_code_for_symbol(&symbol)
                 && let Some(record) = map.record_for_corp_code(corp_code)
             {
                 let dart_name = record.corp_name.as_untrusted_str();

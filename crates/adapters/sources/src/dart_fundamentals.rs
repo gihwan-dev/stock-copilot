@@ -339,7 +339,7 @@ impl DartFundamentalsClient {
         let Some(secret) = self.api_key.as_deref() else {
             return Ok(DataAvailability::NotConfigured);
         };
-        let Some(corp_code) = self.corp_map.corp_code_for_symbol(symbol) else {
+        let Some(corp_code) = self.corp_map.direct_corp_code_for_symbol(symbol) else {
             return Ok(DataAvailability::NoData);
         };
         let Some(report_code) = DartReportCode::from_period_end(period_end) else {
