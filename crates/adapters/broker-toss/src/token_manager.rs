@@ -255,6 +255,9 @@ impl<Store: SecretStore, Time: Clock, Renewal: TokenRenewal> TokenManager<Store,
     fn transition(&self, state: &mut State, connection: BrokerConnection) {
         change_connection(state, &self.bus, connection);
     }
+    pub const fn renewal(&self) -> &Renewal {
+        &self.renewal
+    }
     pub async fn connection(&self) -> BrokerConnection {
         self.state.lock().await.connection
     }

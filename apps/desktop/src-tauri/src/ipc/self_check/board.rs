@@ -127,6 +127,8 @@ pub enum UiCheckKind {
     WebModel,
     #[serde(rename = "order-prerequisite")]
     OrderPrerequisite,
+    #[serde(rename = "order-reconciliation")]
+    OrderReconciliation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -177,6 +179,12 @@ pub enum UiCheckDetail {
     OrderExchangeSetting,
     #[serde(rename = "order-dollar-shortage")]
     OrderDollarShortage,
+    #[serde(rename = "order-reconciliation-mismatched")]
+    OrderReconciliationMismatched,
+    #[serde(rename = "order-reconciliation-incomplete")]
+    OrderReconciliationIncomplete,
+    #[serde(rename = "order-reconciliation-failed")]
+    OrderReconciliationFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -622,6 +630,41 @@ impl SelfCheckBoard {
         self.write_inner(|inner| {
             inner.push_if_changed(UiCheckKind::WebModel, None, detail, at);
         });
+    }
+
+    pub fn record_order_reconciliation(
+        &self,
+        observed: &crate::order_tracking::ObservedReconciliation,
+    ) {
+        let detail = match observed {
+            crate::order_tracking::ObservedReconciliation::Checked(report) => match report.status()
+            {
+                domain::ReconciliationStatus::Consistent => UiCheckDetail::Healthy,
+                domain::ReconciliationStatus::Mismatched => {
+                    UiCheckDetail::OrderReconciliationMismatched
+                }
+                domain::ReconciliationStatus::Incomplete => {
+                    UiCheckDetail::OrderReconciliationIncomplete
+                }
+            },
+            crate::order_tracking::ObservedReconciliation::Failed { .. } => {
+                UiCheckDetail::OrderReconciliationFailed
+            }
+        };
+        let at = self.now();
+        let changed = self.write_inner(|inner| {
+            let previous = inner
+                .last_detail
+                .get(&(UiCheckKind::OrderReconciliation, None))
+                .copied();
+            inner.push_if_changed(UiCheckKind::OrderReconciliation, None, detail, at);
+            if previous == Some(detail) {
+                StateChange::Unchanged
+            } else {
+                StateChange::Changed
+            }
+        });
+        self.notify(changed);
     }
 
     #[must_use]

@@ -382,6 +382,42 @@ pub struct UiSourceStatus {
     pub last_success: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiOrderReconciliationStatus {
+    #[serde(rename = "consistent")]
+    Consistent,
+    #[serde(rename = "mismatched")]
+    Mismatched,
+    #[serde(rename = "incomplete")]
+    Incomplete,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiOrderReconciliationIssueKind {
+    #[serde(rename = "accepted-but-missing")]
+    AcceptedButMissing,
+    #[serde(rename = "content-mismatch")]
+    ContentMismatch,
+    #[serde(rename = "unknown-without-broker-order")]
+    UnknownWithoutBrokerOrder,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct UiOrderReconciliationIssue {
+    pub kind: UiOrderReconciliationIssueKind,
+    pub client_order_id: String,
+    pub broker_order_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct UiOrderReconciliation {
+    pub status: UiOrderReconciliationStatus,
+    pub checked_at: String,
+    pub issues: Vec<UiOrderReconciliationIssue>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiStatusView {
     pub ai_runtime: UiAiRuntime,
@@ -395,6 +431,8 @@ pub struct UiStatusView {
     pub records: Vec<UiCheckRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ai_usage: Vec<UiAiUsageRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_reconciliation: Option<UiOrderReconciliation>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -666,6 +704,63 @@ pub fn status_view(
         web_model: None,
         records: Vec::new(),
         ai_usage: Vec::new(),
+        order_reconciliation: None,
+    }
+}
+
+#[must_use]
+pub fn order_reconciliation_view(
+    observed: &crate::order_tracking::ObservedReconciliation,
+) -> Option<UiOrderReconciliation> {
+    match observed {
+        crate::order_tracking::ObservedReconciliation::Checked(report) => {
+            let status = match report.status() {
+                domain::ReconciliationStatus::Consistent => UiOrderReconciliationStatus::Consistent,
+                domain::ReconciliationStatus::Mismatched => UiOrderReconciliationStatus::Mismatched,
+                domain::ReconciliationStatus::Incomplete => UiOrderReconciliationStatus::Incomplete,
+            };
+            let issues = report
+                .issues()
+                .iter()
+                .map(|issue| match issue {
+                    domain::ReconciliationIssue::AcceptedButMissing {
+                        client_order_id,
+                        broker_order_id,
+                    } => UiOrderReconciliationIssue {
+                        kind: UiOrderReconciliationIssueKind::AcceptedButMissing,
+                        client_order_id: client_order_id.as_str().to_owned(),
+                        broker_order_id: Some(broker_order_id.as_str().to_owned()),
+                    },
+                    domain::ReconciliationIssue::ContentMismatch {
+                        client_order_id,
+                        broker_order_id,
+                    } => UiOrderReconciliationIssue {
+                        kind: UiOrderReconciliationIssueKind::ContentMismatch,
+                        client_order_id: client_order_id.as_str().to_owned(),
+                        broker_order_id: Some(broker_order_id.as_str().to_owned()),
+                    },
+                    domain::ReconciliationIssue::UnknownWithoutBrokerOrder { client_order_id } => {
+                        UiOrderReconciliationIssue {
+                            kind: UiOrderReconciliationIssueKind::UnknownWithoutBrokerOrder,
+                            client_order_id: client_order_id.as_str().to_owned(),
+                            broker_order_id: None,
+                        }
+                    }
+                })
+                .collect();
+            Some(UiOrderReconciliation {
+                status,
+                checked_at: kst_iso(report.checked_at())?,
+                issues,
+            })
+        }
+        crate::order_tracking::ObservedReconciliation::Failed { checked_at } => {
+            Some(UiOrderReconciliation {
+                status: UiOrderReconciliationStatus::Failed,
+                checked_at: kst_iso(*checked_at)?,
+                issues: Vec::new(),
+            })
+        }
     }
 }
 
@@ -760,6 +855,18 @@ pub async fn get_status<R: Runtime>(
     state.board.record_claude_install(claude);
     state.board.record_ai_limit(limit);
     state.board.record_web_model(web_check);
+    let order_reconciliation = match app
+        .try_state::<crate::order_tracking::OrderTrackingState>()
+        .map(|managed| managed.inner().clone())
+    {
+        Some(tracking) => tracking
+            .backend()
+            .latest_reconciliation()
+            .await
+            .as_ref()
+            .and_then(order_reconciliation_view),
+        None => None,
+    };
     let active = active_providers(&state).await;
     let (ai_runtime, ai_runtime_problem) = state.board.runtime_state_for(claude, active);
     Ok(UiStatusView {
@@ -768,6 +875,7 @@ pub async fn get_status<R: Runtime>(
         web_model: web_model_view(web_check),
         records: state.board.records(),
         ai_usage: aggregate_ai_usage(&usage_records),
+        order_reconciliation,
         ..status_view(claude, limit, &statuses)
     })
 }

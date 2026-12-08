@@ -28,6 +28,8 @@ pub struct GetTransactionsRequest {
 pub enum TransactionsScope {
     #[serde(rename = "recent")]
     Recent,
+    #[serde(rename = "orders")]
+    Orders,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -73,6 +75,8 @@ pub struct UiTransactionRow {
 pub struct UiTransactionsView {
     pub recorded_at: String,
     pub rows: Vec<UiTransactionRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_history: Option<super::orders::UiOrderHistoryView>,
 }
 
 const fn kind(value: &TransactionKind) -> UiTransactionKind {
@@ -171,6 +175,7 @@ pub fn to_transactions_view(
     Some(UiTransactionsView {
         recorded_at: kst_iso(record.recorded_at())?,
         rows: converted,
+        order_history: None,
     })
 }
 
@@ -210,14 +215,23 @@ pub async fn get_transactions<R: Runtime>(
     app: AppHandle<R>,
     request: GetTransactionsRequest,
 ) -> Result<UiTransactionsView, IpcError> {
-    let GetTransactionsRequest {
-        scope: TransactionsScope::Recent,
-    } = request;
-    let screen = app.try_state::<ScreenState>().ok_or(IpcError {
-        kind: IpcErrorKind::NoData,
-    })?;
-    let directory = app
-        .try_state::<InstrumentDirectory>()
-        .map_or_else(InstrumentDirectory::default, |state| state.inner().clone());
-    load_transactions(screen.inner(), &directory).await
+    match request.scope {
+        TransactionsScope::Recent => {
+            let screen = app.try_state::<ScreenState>().ok_or(IpcError {
+                kind: IpcErrorKind::NoData,
+            })?;
+            let directory = app
+                .try_state::<InstrumentDirectory>()
+                .map_or_else(InstrumentDirectory::default, |state| state.inner().clone());
+            load_transactions(screen.inner(), &directory).await
+        }
+        TransactionsScope::Orders => {
+            let history = super::orders::load_order_history(&app).await?;
+            Ok(UiTransactionsView {
+                recorded_at: history.recorded_at.clone(),
+                rows: Vec::new(),
+                order_history: Some(history),
+            })
+        }
+    }
 }

@@ -1,0 +1,32 @@
+{
+  "result": {
+    "orders": [
+      {
+        "orderId": "ord-ws-1",
+        "symbol": "005930",
+        "side": "BUY",
+        "orderType": "LIMIT",
+        "timeInForce": "DAY",
+        "status": "FILLED",
+        "price": "71200",
+        "quantity": "10",
+        "orderAmount": null,
+        "currency": "KRW",
+        "orderedAt": "2026-11-25T09:30:00+09:00",
+        "canceledAt": null,
+        "execution": {
+          "filledQuantity": "10",
+          "averageFilledPrice": "71200",
+          "filledAmount": "712000",
+          "commission": null,
+          "tax": null,
+          "filledAt": "2026-11-25T09:31:00+09:00",
+          "settlementDate": null
+        }
+      }
+    ],
+    "hasNext": false,
+    "nextCursor": null
+  },
+  "error": null
+}

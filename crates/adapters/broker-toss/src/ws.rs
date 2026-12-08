@@ -288,7 +288,7 @@ pub struct TossWsClient {
     http: TossHttpClient,
     clock: Arc<dyn Clock>,
     wait: Arc<dyn RequestWait>,
-    master: Arc<MasterInstrumentFacts>,
+    master: std::sync::RwLock<Arc<MasterInstrumentFacts>>,
     bus: Arc<EventBus>,
     slot_pool: Arc<WsAccountSlotPool>,
     config: WsConfig,
@@ -718,7 +718,7 @@ impl TossWsClient {
             http: deps.http,
             clock: deps.clock,
             wait: deps.wait,
-            master: deps.master,
+            master: std::sync::RwLock::new(deps.master),
             bus: deps.bus,
             slot_pool: deps.slot_pool,
             config,
@@ -727,6 +727,21 @@ impl TossWsClient {
             subscriptions: Mutex::new(SubscriptionState::default()),
             orders: Mutex::new(BTreeMap::new()),
             sequence: AtomicU64::new(1),
+        }
+    }
+
+    pub fn replace_market_master(&self, master: MasterInstrumentFacts) {
+        let replacement = Arc::new(master);
+        match self.master.write() {
+            Ok(mut guard) => *guard = replacement,
+            Err(poisoned) => *poisoned.into_inner() = replacement,
+        }
+    }
+
+    fn current_master(&self) -> Arc<MasterInstrumentFacts> {
+        match self.master.read() {
+            Ok(guard) => Arc::clone(&guard),
+            Err(poisoned) => Arc::clone(&poisoned.into_inner()),
         }
     }
 
@@ -740,18 +755,20 @@ impl TossWsClient {
 
     pub async fn disconnect(&self) {
         let previous = self.session.lock().await.take();
-        let _dropped_rx = self.inbound.lock().await.take();
         if let Some(active) = previous {
             let _signal = active.shutdown_tx.send(true);
+            active.keepalive_task.abort();
+            active.reader_task.abort();
+            let _keepalive_done = active.keepalive_task.await;
+            let _reader_done = active.reader_task.await;
             let mask = next_mask(&self.sequence);
             {
                 let mut locked_writer = active.writer.lock().await;
                 let _close = write_client_close(&mut *locked_writer, 1000, mask).await;
             }
-            active.keepalive_task.abort();
-            active.reader_task.abort();
             self.slot_pool.release(active.connection_id).await;
         }
+        let _dropped_rx = self.inbound.lock().await.take();
     }
 
     pub async fn connect(&self, token: &SecretValue) -> Result<(), WsClientError> {
@@ -915,10 +932,9 @@ impl TossWsClient {
             if !(200..300).contains(&closed_resp.status()) {
                 return Err(WsClientError::ReconcileFailed);
             }
-            let (closed_rows, next_cursor) = parse_order_page_rows(
-                closed_resp.body().as_exposed_secret(),
-                self.master.as_ref(),
-            )?;
+            let master = self.current_master();
+            let (closed_rows, next_cursor) =
+                parse_order_page_rows(closed_resp.body().as_exposed_secret(), master.as_ref())?;
             for parsed in closed_rows {
                 fetched.insert(parsed.order_id.clone(), snapshot_from_parsed(&parsed));
             }
@@ -947,8 +963,9 @@ impl TossWsClient {
         if !(200..300).contains(&open_resp.status()) {
             return Err(WsClientError::ReconcileFailed);
         }
+        let master = self.current_master();
         let (open_rows, _ignored_cursor) =
-            parse_order_page_rows(open_resp.body().as_exposed_secret(), self.master.as_ref())?;
+            parse_order_page_rows(open_resp.body().as_exposed_secret(), master.as_ref())?;
         for parsed in open_rows {
             fetched.insert(parsed.order_id.clone(), snapshot_from_parsed(&parsed));
         }
@@ -1029,7 +1046,8 @@ impl TossWsClient {
         symbol: &Symbol,
         event: WsServerEvent,
     ) -> WsDispatchedEvent {
-        let instrument_id = lookup_instrument_id(&self.master, market, symbol);
+        let master = self.current_master();
+        let instrument_id = lookup_instrument_id(master.as_ref(), market, symbol);
         if let Some(id) = &instrument_id {
             let _delivery = self.bus.publish(DomainEvent::PriceUpdated(id.clone()));
         }

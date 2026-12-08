@@ -1,6 +1,8 @@
 use crate::audit_queue::AuditEventQueue;
 use crate::ipc::event_bridge::UiEventBridge;
+use crate::order_tracking::{HoldingsSyncSlot, OrderTrackingSlot};
 use crate::platform::notifier::{DisclosureUrgency, DisclosureUrgencyLookup};
+use crate::toss_stream::TossStreamSlot;
 use application::{AuditEntry, AuditEventSink, AuditLog, EventSubscriber, SubscriberFailure};
 use domain::{DisclosureKey, DomainEvent, DomainEventKind};
 use std::collections::BTreeSet;
@@ -55,11 +57,21 @@ pub fn ui_event_kinds() -> BTreeSet<DomainEventKind> {
 }
 
 #[derive(Debug)]
-pub struct UiEventSlot<R: Runtime>(OnceLock<UiEventBridge<R>>);
+pub struct UiEventSlot<R: Runtime> {
+    bridge: OnceLock<UiEventBridge<R>>,
+    stream: TossStreamSlot,
+    tracking: OrderTrackingSlot,
+    holdings_sync: HoldingsSyncSlot,
+}
 
 impl<R: Runtime> Default for UiEventSlot<R> {
     fn default() -> Self {
-        Self(OnceLock::new())
+        Self {
+            bridge: OnceLock::new(),
+            stream: TossStreamSlot::default(),
+            tracking: OrderTrackingSlot::default(),
+            holdings_sync: HoldingsSyncSlot::default(),
+        }
     }
 }
 
@@ -71,10 +83,25 @@ pub enum UiEventBinding {
 
 impl<R: Runtime> UiEventSlot<R> {
     pub fn bind(&self, bridge: UiEventBridge<R>) -> UiEventBinding {
-        match self.0.set(bridge) {
+        match self.bridge.set(bridge) {
             Ok(()) => UiEventBinding::Bound,
             Err(_existing) => UiEventBinding::AlreadyBound,
         }
+    }
+
+    #[must_use]
+    pub fn stream_slot(&self) -> TossStreamSlot {
+        self.stream.clone()
+    }
+
+    #[must_use]
+    pub fn tracking_slot(&self) -> OrderTrackingSlot {
+        self.tracking.clone()
+    }
+
+    #[must_use]
+    pub fn holdings_sync_slot(&self) -> HoldingsSyncSlot {
+        self.holdings_sync.clone()
     }
 }
 
@@ -83,7 +110,7 @@ pub struct BridgedUiEvents<R: Runtime>(pub Arc<UiEventSlot<R>>);
 
 impl<R: Runtime> EventSubscriber for BridgedUiEvents<R> {
     fn on_event(&self, event: &DomainEvent) -> Result<(), SubscriberFailure> {
-        match self.0.0.get() {
+        match self.0.bridge.get() {
             Some(bridge) => bridge.on_event(event),
             None => Ok(()),
         }

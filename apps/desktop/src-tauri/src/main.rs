@@ -46,6 +46,11 @@ use src_tauri::mcp_catalog::{
 use src_tauri::mcp_portfolio::{CatalogPortfolio, StoredPortfolioTools};
 use src_tauri::mcp_sources::ArticleBodies;
 use src_tauri::order_runtime::{LedgerTxPort, SubmissionLedger, forwarding_bus};
+use src_tauri::order_tracking::{
+    HoldingsSyncSlot, HybridSubmissionLedger, OrderSubmissionJournal, OrderTrackingBackend,
+    OrderTrackingService, OrderTrackingSlot, OrderTrackingState, OrderTrackingSubscriber,
+    PreparedSubmission, PreparedSubmissionReader, order_tracking_event_kinds,
+};
 use src_tauri::platform::collector::{CollectorFeed, CollectorFeeds, SharedFeed};
 use src_tauri::platform::dart_usage::DartUsageMeter;
 use src_tauri::platform::intraday::{BridgedIntradayWatch, IntradayWatchSlot};
@@ -72,6 +77,10 @@ use src_tauri::signal_flow::{
 };
 use src_tauri::toss_link::{
     ProbeFailure, ProbeResult, SharedClock, SharedSecrets, TossLink, TossLinkState, TossProbe,
+};
+use src_tauri::toss_stream::{
+    StreamCallOutcome, StreamClient, StreamStep, StreamSubscriptionSubscriber, StreamSymbolTargets,
+    TossStreamRuntime, TossStreamSlot, stream_subscription_event_kinds,
 };
 use src_tauri::updates;
 use src_tauri::updates::tauri_source::{TauriUpdateSource, configured_pubkey};
@@ -113,17 +122,17 @@ fn boot_product_clock() -> Result<Arc<platform_macos::SystemClock>, std::io::Err
 
 fn attach_research_flows(
     builder: tauri::Builder<tauri::Wry>,
-    ports: &Ports<AppPortTypes>,
-    toss: &ProductToss,
-    resources: (
+    (ports, toss): (&Ports<AppPortTypes>, &ProductToss),
+    (directory, estimate_runs, clock): (
         &InstrumentDirectory,
         EstimateRunBook,
         &Arc<platform_macos::SystemClock>,
     ),
     flows: (&Arc<SignalPipelineSlot>, &SelfCheckBoard),
+    order_slots: (&Arc<OrderSubmissionJournal>, &OrderTrackingSlot),
 ) -> tauri::Builder<tauri::Wry> {
-    let (directory, estimate_runs, clock) = resources;
-    let estimates = product_estimate_flow(ports, toss, (directory, estimate_runs), flows);
+    let estimates =
+        product_estimate_flow(ports, toss, (directory, estimate_runs), flows, order_slots);
     let calendars = Arc::clone(&estimates.1);
     let with_est = with_estimates(builder, estimates);
     match product_deep_research_flow(ports, toss, directory, clock, calendars) {
@@ -133,6 +142,7 @@ fn attach_research_flows(
 }
 
 struct EventSlots {
+    journal: Arc<OrderSubmissionJournal>,
     notification_handle: Arc<NotificationHandleSlot<tauri::Wry>>,
     notifier: Arc<ProductNotifier>,
     ui_events: Arc<UiEventSlot<tauri::Wry>>,
@@ -146,6 +156,7 @@ fn product_event_slots(
     repositories: &Arc<SqliteRepositories>,
     clock: &Arc<platform_macos::SystemClock>,
 ) -> EventSlots {
+    let journal = Arc::new(OrderSubmissionJournal::new());
     let notification_handle = Arc::new(NotificationHandleSlot::<tauri::Wry>::default());
     let notifier = product_notifier(&notification_handle);
     let ui_events = Arc::new(UiEventSlot::<tauri::Wry>::default());
@@ -160,6 +171,7 @@ fn product_event_slots(
         signals: Arc::clone(&signals),
     });
     EventSlots {
+        journal,
         notification_handle,
         notifier,
         ui_events,
@@ -170,6 +182,94 @@ fn product_event_slots(
     }
 }
 
+fn bind_stream_and_tracking(
+    ui_events: &UiEventSlot<tauri::Wry>,
+    stream: &Arc<TossStreamRuntime>,
+) -> (OrderTrackingSlot, HoldingsSyncSlot) {
+    ui_events.stream_slot().bind(Arc::clone(stream));
+    (ui_events.tracking_slot(), ui_events.holdings_sync_slot())
+}
+
+fn product_holdings_and_tracking(
+    ports: &Ports<AppPortTypes>,
+    toss: &ProductToss,
+    (repositories, board, clock): (
+        &Arc<SqliteRepositories>,
+        &SelfCheckBoard,
+        &Arc<platform_macos::SystemClock>,
+    ),
+    directory: &InstrumentDirectory,
+    tracking_slots: (
+        (&Arc<OrderSubmissionJournal>, &OrderTrackingSlot),
+        &HoldingsSyncSlot,
+    ),
+) -> (HoldingsListener, OrderTrackingState) {
+    ports.fundamentals.inner().bind_directory(directory.clone());
+    let holdings = holdings_listener(ports, toss, repositories, directory, clock);
+    let order_tracking = product_order_tracking(ports, toss, (repositories, board), tracking_slots);
+    (holdings, order_tracking)
+}
+
+fn manage_tracking_states(
+    builder: tauri::Builder<tauri::Wry>,
+    toss: &ProductToss,
+    clock: &Arc<platform_macos::SystemClock>,
+    (diagnostics, turns, app_commands): (
+        Option<Arc<src_tauri::diagnostics_log::DiagnosticsLog>>,
+        ChatTurnBook,
+        Arc<AppCommandSlot<tauri::Wry>>,
+    ),
+    (holdings, self_check, order_tracking): (
+        HoldingsListener,
+        SelfCheckIpcState,
+        OrderTrackingState,
+    ),
+) -> tauri::Builder<tauri::Wry> {
+    builder
+        .manage(diagnostics)
+        .manage(turns)
+        .manage(app_commands)
+        .manage(toss_link_state(toss, holdings.clone(), clock))
+        .manage(holdings)
+        .manage(self_check)
+        .manage(order_tracking)
+        .manage(Arc::clone(&toss.stream))
+}
+
+fn boot_ai_and_ports(
+    identifier: &str,
+    (toss, clock, repositories): (
+        &ProductToss,
+        &Arc<platform_macos::SystemClock>,
+        &Arc<SqliteRepositories>,
+    ),
+    (notifier, events): (Arc<ProductNotifier>, Arc<application::EventBus>),
+    (directory, estimate_runs, turns, app_commands): (
+        &InstrumentDirectory,
+        &EstimateRunBook,
+        &ChatTurnBook,
+        &Arc<AppCommandSlot<tauri::Wry>>,
+    ),
+) -> Result<
+    (
+        Ports<AppPortTypes>,
+        SelfCheckIpcState,
+        WebModelParts,
+        SelfCheckBoard,
+    ),
+    std::io::Error,
+> {
+    let ai = product_ai(
+        identifier,
+        (toss, clock, &events, repositories),
+        (directory, estimate_runs, turns, app_commands),
+    )?;
+    let self_check = product_self_check(&ai, repositories, clock);
+    let (web_model, board) = (ai.web_model.clone(), ai.self_check_board.clone());
+    let ports = product_ports(repositories, (notifier, toss), clock, events, ai);
+    Ok((ports, self_check, web_model, board))
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let context = product_context();
     let shared_clock = boot_product_clock()?;
@@ -178,48 +278,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let slots = product_event_slots(&repositories, &shared_clock);
     let mut toss = product_toss(&shared_clock, &slots.events, &repositories)?;
     let collector_parts = prepare_collector(&shared_clock, &mut toss);
+    let (tracking_slot, holdings_sync_slot) =
+        bind_stream_and_tracking(&slots.ui_events, &toss.stream);
     let (turns, app_commands) = (ChatTurnBook::new(), Arc::new(AppCommandSlot::default()));
-    let (directory, estimate_runs) = (InstrumentDirectory::default(), EstimateRunBook::new());
-    let ai = product_ai(
+    let (directory, estimate_runs) = (toss.directory.clone(), EstimateRunBook::new());
+    let (ports, self_check, web_model, board) = boot_ai_and_ports(
         &context.config().identifier,
-        (&toss, &shared_clock, &slots.events, &repositories),
+        (&toss, &shared_clock, &repositories),
+        (slots.notifier, slots.events),
         (&directory, &estimate_runs, &turns, &app_commands),
     )?;
-    let (self_check, web_model, board) = (
-        product_self_check(&ai, &repositories, &shared_clock),
-        ai.web_model.clone(),
-        ai.self_check_board.clone(),
-    );
-    let ports = product_ports(
-        &repositories,
-        (slots.notifier, &toss),
-        &shared_clock,
-        slots.events,
-        ai,
-    );
-    ports.fundamentals.inner().bind_directory(directory.clone());
-    let holdings = holdings_listener(&ports, &toss, &repositories, &directory, &shared_clock);
-    let builder = attach_research_flows(
-        product_builder(
-            (slots.scheduler_events, slots.ui_events),
-            &repositories,
-            &shared_clock,
-            collector_parts,
-            &ports.fundamentals,
-        ),
+    let order_slots = (&slots.journal, &tracking_slot);
+    let (holdings, order_tracking) = product_holdings_and_tracking(
         &ports,
         &toss,
+        (&repositories, &board, &shared_clock),
+        &directory,
+        (order_slots, &holdings_sync_slot),
+    );
+    let base = product_builder(
+        (slots.scheduler_events, slots.ui_events),
+        &repositories,
+        &shared_clock,
+        collector_parts,
+        &ports.fundamentals,
+    );
+    let with_flows = attach_research_flows(
+        base,
+        (&ports, &toss),
         (&directory, estimate_runs, &shared_clock),
         (&slots.signals, &board),
+        order_slots,
     )
     .manage(slots.notification_handle)
-    .manage(diagnostics)
-    .manage(slots.intraday)
-    .manage(turns)
-    .manage(app_commands)
-    .manage(toss_link_state(&toss, holdings.clone(), &shared_clock))
-    .manage(holdings)
-    .manage(self_check)
+    .manage(slots.intraday);
+    let builder = manage_tracking_states(
+        with_flows,
+        &toss,
+        &shared_clock,
+        (diagnostics, turns, app_commands),
+        (holdings, self_check, order_tracking),
+    )
     .manage_screens(
         &toss,
         &repositories,
@@ -668,11 +767,43 @@ fn product_calendars(toss: &ProductToss) -> Arc<ProductCalendars> {
     ))))
 }
 
+fn build_signal_pipeline(
+    ports: &Ports<AppPortTypes>,
+    toss: &ProductToss,
+    directory: &InstrumentDirectory,
+    days: Arc<dyn CalendarDays>,
+    flow: &Arc<dyn EstimateFlow>,
+) -> Arc<ProductPipeline> {
+    let rules = Arc::new(
+        src_tauri::signal_flow::StoredRuleSources::new(
+            Arc::clone(&ports.settings),
+            Arc::clone(&ports.clock),
+        )
+        .with_directory(directory.clone()),
+    );
+    Arc::new(ProductSignalPipeline {
+        data: ProductSignalData::new(SignalDataParts {
+            broker: Arc::clone(&toss.broker),
+            store: Arc::clone(&ports.settings),
+            portfolios: Arc::clone(&ports.portfolios),
+            directory: directory.clone(),
+            accounts: toss.accounts.clone(),
+            days,
+            rules,
+        }),
+        store: Arc::clone(&ports.settings),
+        clock: Arc::clone(&ports.clock),
+        events: Arc::clone(&ports.events),
+        reestimate: FlowReestimate(Arc::clone(flow)),
+    })
+}
+
 fn product_estimate_flow(
     ports: &Ports<AppPortTypes>,
     toss: &ProductToss,
     (directory, runs): (&InstrumentDirectory, EstimateRunBook),
     (signals, self_check_board): (&Arc<SignalPipelineSlot>, &SelfCheckBoard),
+    (journal, tracking): (&Arc<OrderSubmissionJournal>, &OrderTrackingSlot),
 ) -> (
     EstimateFlowSlot,
     Arc<ProductCalendars>,
@@ -706,29 +837,15 @@ fn product_estimate_flow(
         runs,
         identity,
     }));
-    let pipeline = Arc::new(ProductSignalPipeline {
-        data: ProductSignalData::new(SignalDataParts {
-            broker: Arc::clone(&toss.broker),
-            store: Arc::clone(&ports.settings),
-            portfolios: Arc::clone(&ports.portfolios),
-            directory: directory.clone(),
-            accounts: toss.accounts.clone(),
-            days,
-            rules: Arc::new(
-                src_tauri::signal_flow::StoredRuleSources::new(
-                    Arc::clone(&ports.settings),
-                    Arc::clone(&ports.clock),
-                )
-                .with_directory(directory.clone()),
-            ),
-        }),
-        store: Arc::clone(&ports.settings),
-        clock: Arc::clone(&ports.clock),
-        events: Arc::clone(&ports.events),
-        reestimate: FlowReestimate(Arc::clone(&flow)),
-    });
+    let pipeline = build_signal_pipeline(ports, toss, directory, days, &flow);
     signals.bind(Arc::<ProductPipeline>::clone(&pipeline));
-    let orders = order_approval_runtime(ports, toss, Some(pipeline), directory, self_check_board);
+    let orders = order_approval_runtime(
+        ports,
+        toss,
+        Some(pipeline),
+        (directory, self_check_board),
+        (journal, tracking),
+    );
     (
         EstimateFlowSlot(flow),
         calendars,
@@ -857,7 +974,23 @@ impl CurrentProposalCheck for StoredProposalStanding {
     }
 }
 
-struct StoredSubmissionLedger(Arc<SqliteRepositories>);
+struct StoredSubmissionLedger {
+    repositories: Arc<SqliteRepositories>,
+    journal: Arc<OrderSubmissionJournal>,
+    tracking: OrderTrackingSlot,
+}
+
+fn spawn_order_tracking(
+    tracking: &OrderTrackingSlot,
+    accepted: Option<(domain::AccountId, domain::BrokerOrderId)>,
+) {
+    let (Some((account, order_id)), Some(backend)) = (accepted, tracking.get()) else {
+        return;
+    };
+    let _task = tauri::async_runtime::spawn(async move {
+        backend.track_order(account, order_id).await;
+    });
+}
 
 impl SubmissionLedger for StoredSubmissionLedger {
     fn commit_prepared<'a>(
@@ -867,12 +1000,106 @@ impl SubmissionLedger for StoredSubmissionLedger {
         prepared_at: domain::Timestamp,
     ) -> BoxFuture<'a, Result<application::ConsumptionOutcome, application::SystemPortError>> {
         Box::pin(store_sqlite::commit_prepared_submission(
-            self.0.as_ref(),
+            self.repositories.as_ref(),
             proposal,
             client_order_id,
             prepared_at,
         ))
     }
+
+    fn note_prepared<'a>(
+        &'a self,
+        record: &'a approval_command::ports::PreparedSubmissionRecord,
+    ) -> BoxFuture<'a, ()> {
+        self.journal.record_prepared(record);
+        Box::pin(std::future::ready(()))
+    }
+
+    fn record_outcome<'a>(
+        &'a self,
+        record: &'a approval_command::ports::SubmissionResponseRecord,
+    ) -> BoxFuture<'a, Result<application::WriteCompleted, application::SystemPortError>> {
+        let mapped = match &record.status {
+            approval_command::ports::SubmissionResponseStatus::Accepted { broker_order_id } => {
+                domain::LocalSubmissionResult::Accepted(broker_order_id.clone())
+            }
+            approval_command::ports::SubmissionResponseStatus::Rejected { .. } => {
+                domain::LocalSubmissionResult::Rejected
+            }
+            approval_command::ports::SubmissionResponseStatus::Unknown { .. } => {
+                domain::LocalSubmissionResult::Unknown
+            }
+        };
+        Box::pin(async move {
+            let written = store_sqlite::record_submission_outcome(
+                self.repositories.as_ref(),
+                &record.client_order_id,
+                record.recorded_at,
+                &mapped,
+            )
+            .await?;
+            spawn_order_tracking(&self.tracking, self.journal.record_outcome(record));
+            Ok(written)
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SqlitePreparedReader(Arc<SqliteRepositories>);
+
+impl PreparedSubmissionReader for SqlitePreparedReader {
+    fn load_prepared<'a>(
+        &'a self,
+        account: &'a domain::AccountId,
+        window: domain::TimeInterval,
+    ) -> BoxFuture<'a, Result<Vec<PreparedSubmission>, application::SystemPortError>> {
+        Box::pin(async move {
+            let rows =
+                store_sqlite::load_prepared_submissions(self.0.as_ref(), account, window).await?;
+            Ok(rows
+                .into_iter()
+                .map(|row| PreparedSubmission {
+                    client_order_id: row.client_order_id,
+                    account_id: row.account_id,
+                    instrument: row.instrument,
+                    terms: row.terms,
+                    prepared_at: row.prepared_at,
+                    result: row.result,
+                })
+                .collect())
+        })
+    }
+}
+
+fn product_order_tracking(
+    ports: &Ports<AppPortTypes>,
+    toss: &ProductToss,
+    (repositories, board): (&Arc<SqliteRepositories>, &SelfCheckBoard),
+    ((journal, tracking_slot), holdings_sync_slot): (
+        (&Arc<OrderSubmissionJournal>, &OrderTrackingSlot),
+        &HoldingsSyncSlot,
+    ),
+) -> OrderTrackingState {
+    let ledger = Arc::new(HybridSubmissionLedger::new(
+        Arc::new(SqlitePreparedReader(Arc::clone(repositories))),
+        Arc::clone(journal),
+    ));
+    let holdings_sync: Arc<dyn src_tauri::holdings_link::HoldingsSync> =
+        Arc::new(PortsHoldingsSync::from_ports(ports));
+    holdings_sync_slot.bind(Arc::clone(&holdings_sync));
+    let service: Arc<dyn OrderTrackingBackend> = Arc::new(
+        OrderTrackingService::new(
+            Arc::clone(&toss.broker),
+            ledger,
+            Arc::clone(&ports.clock),
+            Arc::clone(&ports.events),
+            toss.accounts.clone(),
+        )
+        .with_board(board.clone())
+        .with_holdings_sync(holdings_sync),
+    );
+    tracking_slot.bind(Arc::clone(&service));
+    OrderTrackingState::new(service)
 }
 
 type ProductOrderContexts = OrderContexts<
@@ -1004,8 +1231,8 @@ fn order_approval_runtime(
     ports: &Ports<AppPortTypes>,
     toss: &ProductToss,
     built: Option<Arc<ProductPipeline>>,
-    directory: &InstrumentDirectory,
-    self_check_board: &SelfCheckBoard,
+    (directory, self_check_board): (&InstrumentDirectory, &SelfCheckBoard),
+    (journal, tracking): (&Arc<OrderSubmissionJournal>, &OrderTrackingSlot),
 ) -> Option<OrderApprovalRuntime> {
     let pipeline = built?;
     let trade = broker_toss_trade::TossBrokerTrade::new(
@@ -1032,9 +1259,11 @@ fn order_approval_runtime(
             freeze: Arc::new(approval_command::ports::NeverFrozen),
             clock: Arc::clone(&ports.clock),
             presence: Arc::clone(&ports.presence),
-            tx_port: Arc::new(LedgerTxPort(Arc::new(StoredSubmissionLedger(Arc::clone(
-                &ports.settings,
-            ))))),
+            tx_port: Arc::new(LedgerTxPort(Arc::new(StoredSubmissionLedger {
+                repositories: Arc::clone(&ports.settings),
+                journal: Arc::clone(journal),
+                tracking: tracking.clone(),
+            }))),
             trade: Arc::new(trade),
             events: forwarding_bus(&ports.events),
         },
@@ -1286,6 +1515,13 @@ async fn restore_saved_holdings<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
+async fn refresh_order_tracking(handle: &tauri::AppHandle<tauri::Wry>) {
+    if let Some(tracking) = tauri::Manager::try_state::<OrderTrackingState>(handle) {
+        let _summary = tracking.backend().refresh_tracked().await;
+        let _reconciled = tracking.backend().reconcile_now().await;
+    }
+}
+
 fn start_toss_check(app: &tauri::AppHandle<tauri::Wry>) {
     if let Some(state) = tauri::Manager::try_state::<TossLinkState>(app) {
         let link = state.inner().clone();
@@ -1295,6 +1531,7 @@ fn start_toss_check(app: &tauri::AppHandle<tauri::Wry>) {
             restore_saved_holdings(&handle).await;
             loop {
                 let _state = link.backend().check().await;
+                refresh_order_tracking(&handle).await;
                 tokio::time::sleep(std::time::Duration::from_secs(TOSS_RECHECK_SECONDS)).await;
             }
         });
@@ -1352,6 +1589,33 @@ impl<S: application::SecretStore + 'static> InstrumentMasterFeed for ProductMast
     }
 }
 
+struct StreamMasterFeed {
+    inner: ProductMasterFeed,
+    stream: Arc<TossStreamRuntime>,
+}
+
+impl InstrumentMasterFeed for StreamMasterFeed {
+    fn fetch(
+        &self,
+        market: domain::KnownMarket,
+    ) -> BoxFuture<'_, Result<domain::InstrumentMaster, application::PortError>> {
+        self.inner.fetch(market)
+    }
+
+    fn install(&self, facts: domain::MasterInstrumentFacts) {
+        self.stream.replace_market_master(facts.clone());
+        self.inner.install(facts);
+    }
+
+    fn save(&self, master: SavedMaster) -> BoxFuture<'_, ()> {
+        self.inner.save(master)
+    }
+
+    fn saved(&self) -> BoxFuture<'_, Vec<SavedMaster>> {
+        self.inner.saved()
+    }
+}
+
 fn holdings_listener(
     ports: &Ports<AppPortTypes>,
     toss: &ProductToss,
@@ -1362,9 +1626,12 @@ fn holdings_listener(
     let shared_clock: Arc<dyn application::Clock> =
         Arc::<platform_macos::SystemClock>::clone(clock);
     let refresh = MasterRefresh::new(
-        Arc::new(ProductMasterFeed {
-            broker: Arc::clone(&toss.broker),
-            store: Arc::clone(repositories),
+        Arc::new(StreamMasterFeed {
+            inner: ProductMasterFeed {
+                broker: Arc::clone(&toss.broker),
+                store: Arc::clone(repositories),
+            },
+            stream: Arc::clone(&toss.stream),
         }),
         directory.clone(),
         shared_clock,
@@ -1451,6 +1718,8 @@ fn run_primary(app: tauri::App<tauri::Wry>) -> Result<(), Box<dyn std::error::Er
 struct ProductToss {
     secrets: Arc<ProductSecrets>,
     broker: Arc<ProductBroker>,
+    stream: Arc<TossStreamRuntime>,
+    directory: InstrumentDirectory,
     portfolios: Arc<store_sqlite::SqlitePortfolioStore>,
     accounts: src_tauri::broker_link::AccountSlot,
     sectors: Arc<src_tauri::sector_classes::SectorClasses>,
@@ -1458,6 +1727,72 @@ struct ProductToss {
     macro_series: Arc<ProductMacroSeries<ProductSecrets>>,
     dart_usage: Arc<DartUsageMeter>,
     dart_http: Option<Arc<sources::SourceHttpClient>>,
+}
+
+struct ProductStreamTargets {
+    portfolios: Arc<store_sqlite::SqlitePortfolioStore>,
+    repositories: Arc<SqliteRepositories>,
+    accounts: src_tauri::broker_link::AccountSlot,
+    directory: InstrumentDirectory,
+}
+
+fn append_portfolio_symbols(
+    found: &mut Vec<(domain::KnownMarket, domain::Symbol)>,
+    record: &domain::SyncRecord<domain::Portfolio>,
+) {
+    let portfolio = match record.outcome() {
+        domain::SyncOutcome::Complete(value) | domain::SyncOutcome::Partial(value) => value,
+        domain::SyncOutcome::Failed | domain::SyncOutcome::AccessBlocked => return,
+    };
+    for holding in portfolio.holdings() {
+        let market = match holding.instrument().market() {
+            domain::Market::Kr => domain::KnownMarket::Kr,
+            domain::Market::Us => domain::KnownMarket::Us,
+            domain::Market::Unknown(_) => continue,
+        };
+        found.push((market, holding.instrument().symbol().clone()));
+    }
+}
+
+fn append_watchlist_symbols(
+    found: &mut Vec<(domain::KnownMarket, domain::Symbol)>,
+    directory: &InstrumentDirectory,
+    watchlist: &application::Watchlist,
+) {
+    for instrument_id in watchlist.instruments() {
+        if let Some(master) = directory.master(&instrument_id) {
+            let market = match master.row().currency {
+                domain::Currency::Krw => domain::KnownMarket::Kr,
+                domain::Currency::Usd => domain::KnownMarket::Us,
+            };
+            found.push((market, master.row().symbol.clone()));
+        }
+    }
+}
+
+impl ProductStreamTargets {
+    async fn collect_symbols(&self) -> Vec<(domain::KnownMarket, domain::Symbol)> {
+        let mut found = Vec::new();
+        for account in self.accounts.current() {
+            if let Ok(Some(record)) =
+                application::PortfolioRepository::latest(self.portfolios.as_ref(), &account).await
+            {
+                append_portfolio_symbols(&mut found, &record);
+            }
+        }
+        if let Ok(watchlist) =
+            application::WatchlistRepository::load(self.repositories.as_ref()).await
+        {
+            append_watchlist_symbols(&mut found, &self.directory, &watchlist);
+        }
+        found
+    }
+}
+
+impl StreamSymbolTargets for ProductStreamTargets {
+    fn symbols(&self) -> BoxFuture<'_, Vec<(domain::KnownMarket, domain::Symbol)>> {
+        Box::pin(self.collect_symbols())
+    }
 }
 
 fn catalog_portfolio(
@@ -1553,13 +1888,33 @@ fn product_toss(
     repositories: &Arc<SqliteRepositories>,
 ) -> Result<ProductToss, std::io::Error> {
     let secrets = Arc::new(product_secrets());
+    let portfolios = Arc::new(store_sqlite::SqlitePortfolioStore::new(
+        repositories.as_ref().clone(),
+    ));
+    let accounts = src_tauri::broker_link::AccountSlot::default();
+    let directory = InstrumentDirectory::default();
+    let targets: Arc<dyn StreamSymbolTargets> = Arc::new(ProductStreamTargets {
+        portfolios: Arc::clone(&portfolios),
+        repositories: Arc::clone(repositories),
+        accounts: accounts.clone(),
+        directory: directory.clone(),
+    });
+    let endpoint = broker_toss::TossEndpoint::production();
     let broker = live_toss_read(
-        &broker_toss::TossEndpoint::production(),
+        &endpoint,
         Arc::clone(&secrets),
         Arc::clone(clock),
         Arc::clone(events),
     )
     .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+    let stream = product_toss_stream(
+        (&endpoint, &broker_toss::TossWsEndpoint::production()),
+        clock,
+        Arc::clone(events),
+        (accounts.clone(), targets),
+    )
+    .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+    broker.tokens().renewal().bind(Arc::clone(&stream));
     let shared_broker = Arc::new(broker);
     let sectors = Arc::new(src_tauri::sector_classes::SectorClasses::new(
         Arc::new(src_tauri::sector_classes::MarketSectorFeed(Arc::clone(
@@ -1577,16 +1932,16 @@ fn product_toss(
     ));
     Ok(ProductToss {
         secrets,
+        stream,
+        directory,
         sectors,
         performance,
         macro_series,
         dart_usage,
         dart_http: None,
         broker: shared_broker,
-        portfolios: Arc::new(store_sqlite::SqlitePortfolioStore::new(
-            repositories.as_ref().clone(),
-        )),
-        accounts: src_tauri::broker_link::AccountSlot::default(),
+        portfolios,
+        accounts,
     })
 }
 
@@ -1656,35 +2011,194 @@ type ProductSecrets = secrets_keychain::KeychainSecretStore<secrets_keychain::Sy
 type ProductBrokerFor<S> = LiveTossRead<S, platform_macos::SystemClock>;
 type ProductBroker = ProductBrokerFor<ProductSecrets>;
 
-#[derive(Debug, Default, Clone, Copy)]
-struct NoStreamRenewal;
+#[derive(Debug, Clone, Default)]
+struct TossStreamRenewal {
+    slot: TossStreamSlot,
+}
 
-impl broker_toss::TokenRenewal for NoStreamRenewal {
-    fn close(&self) -> impl Future<Output = Result<(), broker_toss::TokenError>> + Send {
-        std::future::ready(Ok(()))
+impl TossStreamRenewal {
+    fn bind(&self, runtime: Arc<TossStreamRuntime>) {
+        self.slot.bind(runtime);
+    }
+}
+
+impl broker_toss::TokenRenewal for TossStreamRenewal {
+    async fn close(&self) -> Result<(), broker_toss::TokenError> {
+        if let Some(runtime) = self.slot.get() {
+            runtime.handle_close().await;
+        }
+        Ok(())
     }
 
-    fn reconnect(
+    async fn reconnect(
         &self,
-        _token: &application::SecretValue,
-    ) -> impl Future<Output = Result<(), broker_toss::TokenError>> + Send {
-        std::future::ready(Ok(()))
+        token: &application::SecretValue,
+    ) -> Result<(), broker_toss::TokenError> {
+        if let Some(runtime) = self.slot.get() {
+            runtime.handle_reconnect(token).await;
+        }
+        Ok(())
     }
 
-    fn resubscribe(&self) -> impl Future<Output = Result<(), broker_toss::TokenError>> + Send {
-        std::future::ready(Ok(()))
+    async fn resubscribe(&self) -> Result<(), broker_toss::TokenError> {
+        if let Some(runtime) = self.slot.get() {
+            runtime.handle_resubscribe().await;
+        }
+        Ok(())
     }
 
-    fn reconcile_orders(
+    async fn reconcile_orders(
         &self,
-        _token: &application::SecretValue,
-    ) -> impl Future<Output = Result<(), broker_toss::TokenError>> + Send {
-        std::future::ready(Ok(()))
+        token: &application::SecretValue,
+    ) -> Result<(), broker_toss::TokenError> {
+        if let Some(runtime) = self.slot.get() {
+            runtime.handle_reconcile_orders(token).await;
+        }
+        Ok(())
+    }
+}
+
+fn build_ws_subscriptions(
+    accounts: &[domain::AccountId],
+    symbols: &[(domain::KnownMarket, domain::Symbol)],
+) -> broker_toss::WsSubscriptionSet {
+    let mut set = broker_toss::WsSubscriptionSet::new();
+    for account in accounts {
+        let _added = set.insert(broker_toss::WsTopic::personal_order(account));
+    }
+    let mut seen = BTreeSet::new();
+    for (market, symbol) in symbols {
+        if set.len() >= broker_toss::MAX_TOPICS_PER_CONNECTION {
+            break;
+        }
+        if seen.insert((*market, symbol.clone())) {
+            let _added = set.insert(broker_toss::WsTopic::trade(*market, symbol));
+        }
+    }
+    set
+}
+
+struct TossWsBridge(Arc<broker_toss::TossWsClient>);
+
+fn map_ws_step(
+    next: &Result<broker_toss::WsDispatchedEvent, broker_toss::WsClientError>,
+) -> StreamStep {
+    match next {
+        Ok(
+            broker_toss::WsDispatchedEvent::QuoteUpdated { .. }
+            | broker_toss::WsDispatchedEvent::OrderReconciled { .. }
+            | broker_toss::WsDispatchedEvent::SubscriptionsAck { .. }
+            | broker_toss::WsDispatchedEvent::Pong
+            | broker_toss::WsDispatchedEvent::RateLimited { .. }
+            | broker_toss::WsDispatchedEvent::ProtocolErrorFrame { .. }
+            | broker_toss::WsDispatchedEvent::IgnoredTopic { .. },
+        ) => StreamStep::Active,
+        Ok(broker_toss::WsDispatchedEvent::Disconnected(
+            broker_toss::WsDisconnectCause::AuthRevoked
+            | broker_toss::WsDisconnectCause::ClientClosed,
+        ))
+        | Err(
+            broker_toss::WsClientError::NotConnected
+            | broker_toss::WsClientError::Unauthorized
+            | broker_toss::WsClientError::Forbidden,
+        ) => StreamStep::AuthLost,
+        Ok(broker_toss::WsDispatchedEvent::Disconnected(
+            broker_toss::WsDisconnectCause::ServerShutdown
+            | broker_toss::WsDisconnectCause::ServerClosed(_)
+            | broker_toss::WsDisconnectCause::AccountConnectionLimitEvicted
+            | broker_toss::WsDisconnectCause::TransportError,
+        ))
+        | Err(
+            broker_toss::WsClientError::ServiceUnavailable
+            | broker_toss::WsClientError::UnexpectedUpgradeStatus(_)
+            | broker_toss::WsClientError::Transport(_)
+            | broker_toss::WsClientError::Frame
+            | broker_toss::WsClientError::Protocol(_)
+            | broker_toss::WsClientError::ReconcileFailed,
+        ) => StreamStep::TransientDisconnect,
+    }
+}
+
+impl StreamClient for TossWsBridge {
+    fn connect<'a>(
+        &'a self,
+        token: &'a application::SecretValue,
+    ) -> BoxFuture<'a, StreamCallOutcome> {
+        Box::pin(async move {
+            match self.0.connect(token).await {
+                Ok(()) => StreamCallOutcome::Ok,
+                Err(_) => StreamCallOutcome::Failed,
+            }
+        })
+    }
+
+    fn disconnect(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.0.disconnect())
+    }
+
+    fn sync_subscriptions<'a>(
+        &'a self,
+        accounts: &'a [domain::AccountId],
+        symbols: &'a [(domain::KnownMarket, domain::Symbol)],
+    ) -> BoxFuture<'a, StreamCallOutcome> {
+        let desired = build_ws_subscriptions(accounts, symbols);
+        Box::pin(async move {
+            let existing = self.0.desired_subscriptions().await;
+            if desired.is_empty() && existing.is_empty() {
+                return StreamCallOutcome::Ok;
+            }
+            let result = if desired == existing {
+                self.0.redeclare_subscriptions().await
+            } else {
+                self.0.declare_subscriptions(desired).await
+            };
+            match result {
+                Ok(()) => StreamCallOutcome::Ok,
+                Err(_) => StreamCallOutcome::Failed,
+            }
+        })
+    }
+
+    fn reconcile_orders<'a>(
+        &'a self,
+        token: &'a application::SecretValue,
+    ) -> BoxFuture<'a, StreamCallOutcome> {
+        Box::pin(async move {
+            match self.0.reconcile_orders_with_token(token).await {
+                Ok(_) => StreamCallOutcome::Ok,
+                Err(_) => StreamCallOutcome::Failed,
+            }
+        })
+    }
+
+    fn reconnect_attempt<'a>(
+        &'a self,
+        token: &'a application::SecretValue,
+        attempt: u32,
+    ) -> BoxFuture<'a, StreamCallOutcome> {
+        Box::pin(async move {
+            match self.0.reconnect_with_backoff(token, attempt).await {
+                Ok(_) => StreamCallOutcome::Ok,
+                Err(_) => StreamCallOutcome::Failed,
+            }
+        })
+    }
+
+    fn next_step<'a>(&'a self, token: &'a application::SecretValue) -> BoxFuture<'a, StreamStep> {
+        Box::pin(async move { map_ws_step(&self.0.next_event(token).await) })
+    }
+
+    fn replace_market_master(&self, master: domain::MasterInstrumentFacts) {
+        self.0.replace_market_master(master);
+    }
+
+    fn is_connected(&self) -> BoxFuture<'_, bool> {
+        Box::pin(self.0.is_connected())
     }
 }
 
 type LiveTossRead<S, C> =
-    broker_toss::TossAccountRead<SharedSecrets<S>, SharedClock<C>, NoStreamRenewal>;
+    broker_toss::TossAccountRead<SharedSecrets<S>, SharedClock<C>, TossStreamRenewal>;
 
 fn live_toss_read<S, C>(
     endpoint: &broker_toss::TossEndpoint,
@@ -1706,7 +2220,7 @@ where
         client,
         SharedSecrets(secrets),
         SharedClock(Arc::clone(&clock)),
-        NoStreamRenewal,
+        TossStreamRenewal::default(),
         events,
     );
     let master = domain::MasterInstrumentFacts::try_new(Vec::new())
@@ -1718,21 +2232,64 @@ where
     )
 }
 
+fn product_toss_stream<C>(
+    (endpoint, ws_endpoint): (&broker_toss::TossEndpoint, &broker_toss::TossWsEndpoint),
+    clock: &Arc<C>,
+    events: Arc<application::EventBus>,
+    (accounts, targets): (
+        src_tauri::broker_link::AccountSlot,
+        Arc<dyn StreamSymbolTargets>,
+    ),
+) -> Result<Arc<TossStreamRuntime>, broker_toss::TossHttpError>
+where
+    C: application::Clock + 'static,
+{
+    let shared_clock: Arc<dyn application::Clock> = Arc::<C>::clone(clock);
+    let ws_http = broker_toss::TossHttpClient::new(
+        endpoint,
+        Arc::clone(&shared_clock),
+        Arc::new(broker_toss::TokioRequestWait),
+    )?;
+    let connector = broker_toss::TossWsConnector::new(ws_endpoint)?;
+    let master = domain::MasterInstrumentFacts::try_new(Vec::new())
+        .map_err(|_error| broker_toss::TossHttpError::Configuration)?;
+    let ws = Arc::new(broker_toss::TossWsClient::new(
+        broker_toss::TossWsDeps {
+            connector,
+            http: ws_http,
+            clock: shared_clock,
+            wait: Arc::new(broker_toss::TokioRequestWait),
+            master: Arc::new(master),
+            bus: events,
+            slot_pool: Arc::new(broker_toss::WsAccountSlotPool::new(2)),
+        },
+        broker_toss::WsConfig::default(),
+    ));
+    Ok(Arc::new(TossStreamRuntime::new(
+        Arc::new(TossWsBridge(ws)),
+        accounts,
+        targets,
+    )))
+}
+
 const fn probe_failure(error: broker_toss::TokenError) -> ProbeFailure {
     use application::PortErrorKind;
-    use broker_toss::{TokenError, TossHttpError};
     match error {
-        TokenError::MissingCredentials => ProbeFailure::MissingKeys,
-        TokenError::Rejected(PortErrorKind::AccessDenied(denial)) => ProbeFailure::Denied(denial),
-        TokenError::Rejected(PortErrorKind::InvalidRequest(_))
-        | TokenError::Http(TossHttpError::InvalidCredential) => ProbeFailure::RejectedKey,
-        TokenError::RevokedRepeated => ProbeFailure::KeyInUse,
-        TokenError::Store(failure) => ProbeFailure::Store(failure),
-        TokenError::Rejected(_)
-        | TokenError::Http(_)
-        | TokenError::InvalidResponse
-        | TokenError::Renewal
-        | TokenError::Superseded => ProbeFailure::Unavailable,
+        broker_toss::TokenError::MissingCredentials => ProbeFailure::MissingKeys,
+        broker_toss::TokenError::Rejected(PortErrorKind::AccessDenied(denial)) => {
+            ProbeFailure::Denied(denial)
+        }
+        broker_toss::TokenError::Rejected(PortErrorKind::InvalidRequest(_))
+        | broker_toss::TokenError::Http(broker_toss::TossHttpError::InvalidCredential) => {
+            ProbeFailure::RejectedKey
+        }
+        broker_toss::TokenError::RevokedRepeated => ProbeFailure::KeyInUse,
+        broker_toss::TokenError::Store(failure) => ProbeFailure::Store(failure),
+        broker_toss::TokenError::Rejected(_)
+        | broker_toss::TokenError::Http(_)
+        | broker_toss::TokenError::InvalidResponse
+        | broker_toss::TokenError::Renewal
+        | broker_toss::TokenError::Superseded => ProbeFailure::Unavailable,
     }
 }
 
@@ -3991,6 +4548,9 @@ fn product_event_bus<D: NotificationDelivery + 'static>(
     Arc<application::EventBus>,
     Arc<scheduler::SchedulerEventBridge>,
 ) {
+    let stream_slot = subscribers.ui_events.stream_slot();
+    let tracking_slot = subscribers.ui_events.tracking_slot();
+    let holdings_sync_slot = subscribers.ui_events.holdings_sync_slot();
     let bridge = Arc::new(scheduler::SchedulerEventBridge::new());
     let mut builder = application::EventBusBuilder::default();
     builder.subscribe(
@@ -4005,6 +4565,15 @@ fn product_event_bus<D: NotificationDelivery + 'static>(
     builder.subscribe(
         SignalPipelineSlot::subscribed_kinds(),
         BridgedSignalPipeline(subscribers.signals),
+    );
+    builder.subscribe(
+        stream_subscription_event_kinds(),
+        StreamSubscriptionSubscriber(stream_slot),
+    );
+    builder.subscribe(
+        order_tracking_event_kinds(),
+        OrderTrackingSubscriber::new(tracking_slot)
+            .with_holdings_sync(Arc::new(holdings_sync_slot)),
     );
     builder.subscribe(
         NotificationEventSubscriber::<
@@ -8539,6 +9108,740 @@ mod wake_trigger_retry_tests {
             assert_eq!(store.counts(), (2, 2));
             assert_eq!(store.settle(&hub, &[]).await, Some(Vec::new()));
             let _closed = store.shared.close().await;
+        });
+    }
+}
+
+#[cfg(test)]
+mod t17_o11_o25_tests {
+    use std::collections::BTreeSet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, RwLock};
+    use std::time::Duration;
+
+    use application::{
+        EventBus, EventBusBuilder, EventSubscriber, SecretKey, SecretStore, SecretValue,
+        SubscriberFailure, SystemPortError, WriteCompleted,
+    };
+    use approval_command::ports::{
+        PreparedSubmissionRecord, SubmissionResponseRecord, SubmissionResponseStatus,
+    };
+    use domain::{
+        AccountId, BrokerOrderId, ClientOrderId, CommonShare, Currency, DisplayInstrumentName,
+        DomainEvent, DomainEventKind, InstrumentId, KnownMarket, KoreanMasterDetail,
+        LargeOrderConfirmation, LiquidationTrading, ListingStatus, MasterCode, MasterInstrument,
+        MasterInstrumentFacts, MasterInstrumentRow, MasterSecurityType, Nanosecond, NumericInput,
+        NxtTrading, OffsetSeconds, OrderSide, OrderTerms, Price, ProposalId, Quantity,
+        ReconciliationIssue, ReconciliationStatus, SpanSeconds, Symbol, TimeSpan, Timestamp,
+        TradingSuspension, UnixSeconds, WholeOrderQuantity,
+    };
+    use src_tauri::broker_link::AccountSlot;
+    use src_tauri::holdings_link::HoldingsSync;
+    use src_tauri::ipc::self_check::{SelfCheckBoard, UiCheckDetail, UiCheckKind};
+    use src_tauri::ipc::state::BoxFuture;
+    use src_tauri::order_tracking::{
+        EmptyPreparedReader, HybridSubmissionLedger, ObservedReconciliation,
+        OrderSubmissionJournal, OrderTrackingBackend, OrderTrackingService, RefreshHealth,
+    };
+    use src_tauri::toss_link::SharedClock;
+    use src_tauri::toss_stream::{
+        NoSymbolTargets, StreamRuntimeState, StreamSymbolTargets, TossStreamRuntime,
+    };
+    use testkit::{FakeWsServer, FakeWsSessionPlan, FakeWsStep, WsUpgradeReply, serve_sequence};
+    use testkit_ports::SteppedClock;
+    use tokio::sync::mpsc;
+
+    use super::{TossStreamRenewal, TossWsBridge};
+
+    #[derive(Debug, Default)]
+    struct InMemorySecrets(tokio::sync::Mutex<Vec<(SecretKey, Vec<u8>)>>);
+
+    impl SecretStore for InMemorySecrets {
+        async fn load(&self, key: SecretKey) -> Result<Option<SecretValue>, SystemPortError> {
+            let value = self
+                .0
+                .lock()
+                .await
+                .iter()
+                .find(|(stored, _)| *stored == key)
+                .map(|(_, bytes)| SecretValue::new(bytes.clone()));
+            Ok(value)
+        }
+
+        async fn store(
+            &self,
+            key: SecretKey,
+            value: SecretValue,
+        ) -> Result<WriteCompleted, SystemPortError> {
+            let mut guard = self.0.lock().await;
+            guard.retain(|(stored, _)| *stored != key);
+            guard.push((key, value.as_exposed_secret().to_vec()));
+            Ok(WriteCompleted)
+        }
+
+        async fn remove(&self, key: SecretKey) -> Result<WriteCompleted, SystemPortError> {
+            self.0.lock().await.retain(|(stored, _)| *stored != key);
+            Ok(WriteCompleted)
+        }
+    }
+
+    #[derive(Debug)]
+    struct ClockAdvancingWait(Arc<SteppedClock>);
+
+    impl broker_toss::RequestWait for ClockAdvancingWait {
+        fn wait(&self, duration: Duration) -> BoxFuture<'_, ()> {
+            let secs = duration.as_secs().max(1);
+            if let Ok(span) = TimeSpan::try_new(SpanSeconds::new(secs), Nanosecond::new(0)) {
+                let _advanced = self.0.advance_by(span);
+            }
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    struct EventCollector(mpsc::UnboundedSender<DomainEvent>);
+
+    impl EventSubscriber for EventCollector {
+        fn on_event(&self, event: &DomainEvent) -> Result<(), SubscriberFailure> {
+            let _sent = self.0.send(event.clone());
+            Ok(())
+        }
+    }
+
+    struct EventLog(Arc<RwLock<Vec<DomainEvent>>>);
+
+    impl EventSubscriber for EventLog {
+        fn on_event(&self, event: &DomainEvent) -> Result<(), SubscriberFailure> {
+            match self.0.write() {
+                Ok(mut guard) => {
+                    guard.push(event.clone());
+                    Ok(())
+                }
+                Err(_) => Err(SubscriberFailure::Unavailable),
+            }
+        }
+    }
+
+    struct CountingHoldingsSync(AtomicUsize);
+
+    impl HoldingsSync for CountingHoldingsSync {
+        fn sync(&self) -> BoxFuture<'_, ()> {
+            let _prev = self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    struct FixedTargets(Vec<(KnownMarket, Symbol)>);
+
+    impl StreamSymbolTargets for FixedTargets {
+        fn symbols(&self) -> BoxFuture<'_, Vec<(KnownMarket, Symbol)>> {
+            let list = self.0.clone();
+            Box::pin(std::future::ready(list))
+        }
+    }
+
+    fn at(seconds: i64) -> Timestamp {
+        Timestamp::from_parts(
+            UnixSeconds::new(seconds),
+            Nanosecond::new(0),
+            OffsetSeconds::new(0),
+        )
+        .expect("시각")
+    }
+
+    fn samsung_master() -> MasterInstrument {
+        MasterInstrument::try_new(MasterInstrumentRow {
+            listing_market: MasterCode::try_new("KOSPI").expect("시장"),
+            symbol: Symbol::try_new("005930").expect("종목"),
+            instrument_id: InstrumentId::try_new("kr-005930").expect("내부ID"),
+            name: DisplayInstrumentName::try_new("예시전자").expect("종목명"),
+            security_type: MasterSecurityType::from_code(
+                MasterCode::try_new("STOCK").expect("유형"),
+            ),
+            currency: Currency::Krw,
+            listing_status: ListingStatus::Active,
+            common_share: CommonShare::Common,
+            korean_detail: Some(KoreanMasterDetail {
+                liquidation: LiquidationTrading::Regular,
+                krx: TradingSuspension::Clear,
+                nxt: NxtTrading::Supported(TradingSuspension::Clear),
+            }),
+            observed_at: at(1_795_566_000),
+        })
+        .expect("마스터")
+    }
+
+    fn http_json(status: u16, reason: &str, body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    fn token_ok(value: &str) -> Vec<u8> {
+        http_json(
+            200,
+            "OK",
+            &format!(r#"{{"access_token":"{value}","token_type":"Bearer","expires_in":3600}}"#),
+        )
+    }
+
+    fn fixture_response(name: &str) -> Vec<u8> {
+        let path = std::path::Path::new("src/order_tracking/fixtures").join(name);
+        let body = std::fs::read_to_string(path).expect("fixture json");
+        http_json(200, "OK", &body)
+    }
+
+    fn order_detail(row: &serde_json::Value) -> Vec<u8> {
+        http_json(
+            200,
+            "OK",
+            &serde_json::json!({ "result": row, "error": null }).to_string(),
+        )
+    }
+
+    fn kr_order(order_id: &str, status: &str, qty: &str, filled_qty: &str) -> serde_json::Value {
+        let filled = filled_qty != "0";
+        serde_json::json!({
+            "orderId": order_id,
+            "symbol": "005930",
+            "side": "BUY",
+            "orderType": "LIMIT",
+            "timeInForce": "DAY",
+            "status": status,
+            "price": "71200",
+            "quantity": qty,
+            "orderAmount": null,
+            "currency": "KRW",
+            "orderedAt": "2026-11-25T09:30:00+09:00",
+            "canceledAt": null,
+            "execution": {
+                "filledQuantity": filled_qty,
+                "averageFilledPrice": if filled { serde_json::json!("71200") } else { serde_json::Value::Null },
+                "filledAmount": if filled { serde_json::json!("213600") } else { serde_json::Value::Null },
+                "commission": null,
+                "tax": null,
+                "filledAt": if filled { serde_json::json!("2026-11-25T09:31:00+09:00") } else { serde_json::Value::Null },
+                "settlementDate": null
+            }
+        })
+    }
+
+    async fn seeded_secrets() -> InMemorySecrets {
+        let store = InMemorySecrets::default();
+        store
+            .store(SecretKey::TossClientId, SecretValue::new(b"cid".to_vec()))
+            .await
+            .expect("id");
+        store
+            .store(
+                SecretKey::TossClientSecret,
+                SecretValue::new(b"csec".to_vec()),
+            )
+            .await
+            .expect("sec");
+        store
+    }
+
+    fn fast_ws_config() -> broker_toss::WsConfig {
+        broker_toss::WsConfig {
+            keepalive_interval: Duration::from_secs(3600),
+            idle_timeout: Duration::from_secs(7200),
+            max_connections_per_account: 2,
+            initial_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(10),
+            reader_queue_capacity: 64,
+        }
+    }
+
+    fn ws_bus() -> (Arc<EventBus>, mpsc::UnboundedReceiver<DomainEvent>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut builder = EventBusBuilder::default();
+        builder.subscribe(
+            BTreeSet::from([
+                DomainEventKind::PriceUpdated,
+                DomainEventKind::OrderFilled,
+                DomainEventKind::OrderCancelled,
+                DomainEventKind::OrderModified,
+                DomainEventKind::BrokerConnectionChanged,
+            ]),
+            EventCollector(tx),
+        );
+        (Arc::new(builder.build()), rx)
+    }
+
+    async fn recv_matching(
+        rx: &mut mpsc::UnboundedReceiver<DomainEvent>,
+        expected: &DomainEvent,
+    ) -> bool {
+        while let Some(seen) = rx.recv().await {
+            if &seen == expected {
+                return true;
+            }
+        }
+        false
+    }
+
+    async fn wait_for_event(
+        rx: &mut mpsc::UnboundedReceiver<DomainEvent>,
+        expected: &DomainEvent,
+    ) -> bool {
+        tokio::time::timeout(Duration::from_secs(3), recv_matching(rx, expected)).await == Ok(true)
+    }
+
+    fn build_stream_runtime(
+        (http_port, ws_port): (u16, u16),
+        clock: &Arc<SteppedClock>,
+        bus: &Arc<EventBus>,
+        accounts: AccountSlot,
+        targets: Arc<dyn StreamSymbolTargets>,
+    ) -> (Arc<TossStreamRuntime>, broker_toss::TossHttpClient) {
+        let http_ep = broker_toss::TossEndpoint::local(http_port).expect("http ep");
+        let ws_ep = broker_toss::TossWsEndpoint::local(ws_port).expect("ws ep");
+        let empty_master = Arc::new(MasterInstrumentFacts::try_new(Vec::new()).expect("empty"));
+        let ws_http = broker_toss::TossHttpClient::new(
+            &http_ep,
+            Arc::<SteppedClock>::clone(clock),
+            Arc::new(ClockAdvancingWait(Arc::clone(clock))),
+        )
+        .expect("ws http");
+        let ws_client = Arc::new(broker_toss::TossWsClient::new(
+            broker_toss::TossWsDeps {
+                connector: broker_toss::TossWsConnector::new(&ws_ep).expect("connector"),
+                http: ws_http,
+                clock: Arc::<SteppedClock>::clone(clock),
+                wait: Arc::new(broker_toss::TokioRequestWait),
+                master: empty_master,
+                bus: Arc::clone(bus),
+                slot_pool: Arc::new(broker_toss::WsAccountSlotPool::new(2)),
+            },
+            fast_ws_config(),
+        ));
+        let token_http = broker_toss::TossHttpClient::new(
+            &http_ep,
+            Arc::<SteppedClock>::clone(clock),
+            Arc::new(ClockAdvancingWait(Arc::clone(clock))),
+        )
+        .expect("token http");
+        (
+            Arc::new(TossStreamRuntime::new(
+                Arc::new(TossWsBridge(ws_client)),
+                accounts,
+                targets,
+            )),
+            token_http,
+        )
+    }
+
+    fn live_ws_server() -> FakeWsServer {
+        let trade_frame = serde_json::json!({
+            "type": "message",
+            "topic": "trade:kr:005930",
+            "data": {"price": "72600", "volume": "5"}
+        })
+        .to_string();
+        let order_notice = serde_json::json!({
+            "type": "message",
+            "topic": "personal:order:21",
+            "data": {"eventType": "FILL", "order": {"id": "ord-ws-1"}}
+        })
+        .to_string();
+        FakeWsServer::start(vec![FakeWsSessionPlan {
+            upgrade: WsUpgradeReply::Accept,
+            steps: vec![
+                FakeWsStep::ExpectText,
+                FakeWsStep::SendText(trade_frame),
+                FakeWsStep::SendText(order_notice),
+                FakeWsStep::WaitClientClose,
+            ],
+        }])
+        .expect("ws")
+    }
+
+    fn live_renewal(runtime: Arc<TossStreamRuntime>) -> TossStreamRenewal {
+        let renewal = TossStreamRenewal::default();
+        renewal.bind(runtime);
+        renewal
+    }
+
+    #[test]
+    fn t17_live_stream_delivers_quotes_and_fills_and_shuts_down_cleanly() {
+        tauri::async_runtime::block_on(async {
+            let empty_page = fixture_response("empty_page.json");
+            let filled_page = fixture_response("ws_filled_page.json");
+            let http_server = serve_sequence(vec![
+                token_ok("tok-live-ws"),
+                empty_page.clone(),
+                empty_page.clone(),
+                empty_page,
+                filled_page,
+            ])
+            .expect("http");
+            let ws_server = live_ws_server();
+            let clock = Arc::new(SteppedClock::new(at(1_800_000_000)));
+            let (bus, mut events) = ws_bus();
+            let account = AccountId::new(21);
+            let targets = Arc::new(FixedTargets(vec![(
+                KnownMarket::Kr,
+                Symbol::try_new("005930").expect("sym"),
+            )]));
+            let (runtime, token_http) = build_stream_runtime(
+                (http_server.port(), ws_server.port()),
+                &clock,
+                &bus,
+                AccountSlot::with(vec![account.clone()]),
+                targets,
+            );
+            runtime.replace_market_master(
+                MasterInstrumentFacts::try_new(vec![samsung_master()]).expect("facts"),
+            );
+            let manager = broker_toss::TokenManager::new(
+                token_http,
+                seeded_secrets().await,
+                SharedClock(Arc::clone(&clock)),
+                live_renewal(Arc::clone(&runtime)),
+                bus,
+            );
+            let lease = manager.token().await.expect("token");
+            assert_eq!(lease.secret().as_exposed_secret(), b"tok-live-ws");
+            assert_eq!(runtime.state(), StreamRuntimeState::Connected);
+            assert!(runtime.is_connected().await);
+            let expected_price =
+                DomainEvent::PriceUpdated(InstrumentId::try_new("kr-005930").expect("id"));
+            assert!(wait_for_event(&mut events, &expected_price).await);
+            assert!(wait_for_event(&mut events, &DomainEvent::OrderFilled(account)).await);
+            runtime.shutdown().await;
+            assert_eq!(runtime.state(), StreamRuntimeState::Shutdown);
+            assert!(!runtime.is_connected().await);
+            assert_eq!(ws_server.finish().expect("ws").len(), 1);
+            assert_eq!(http_server.finish().expect("http").len(), 5);
+        });
+    }
+
+    #[test]
+    fn t17_upgrade_failure_and_missing_keys_fall_back_safely() {
+        tauri::async_runtime::block_on(async {
+            let http_server = serve_sequence(vec![token_ok("tok-rest-fallback")]).expect("http");
+            let ws_server = FakeWsServer::start(vec![FakeWsSessionPlan {
+                upgrade: WsUpgradeReply::Reject {
+                    status: 503,
+                    reason: "Service Unavailable",
+                    body: String::new(),
+                },
+                steps: Vec::new(),
+            }])
+            .expect("ws");
+            let clock = Arc::new(SteppedClock::new(at(1_800_000_000)));
+            let (bus, _events) = ws_bus();
+            let (runtime, token_http) = build_stream_runtime(
+                (http_server.port(), ws_server.port()),
+                &clock,
+                &bus,
+                AccountSlot::default(),
+                Arc::new(NoSymbolTargets),
+            );
+            let manager = broker_toss::TokenManager::new(
+                token_http,
+                seeded_secrets().await,
+                SharedClock(Arc::clone(&clock)),
+                live_renewal(Arc::clone(&runtime)),
+                Arc::clone(&bus),
+            );
+            let lease = manager.token().await.expect("rest token succeeds");
+            assert_eq!(lease.secret().as_exposed_secret(), b"tok-rest-fallback");
+            assert_eq!(runtime.state(), StreamRuntimeState::FallbackRest);
+            assert!(!runtime.is_connected().await);
+            runtime.shutdown().await;
+            assert_eq!(ws_server.finish().expect("ws").len(), 1);
+            assert_eq!(http_server.finish().expect("http").len(), 1);
+
+            let idle_http = serve_sequence(Vec::new()).expect("idle http");
+            let idle_ws = FakeWsServer::start(Vec::new()).expect("idle ws");
+            let (idle_rt, idle_token_http) = build_stream_runtime(
+                (idle_http.port(), idle_ws.port()),
+                &clock,
+                &bus,
+                AccountSlot::default(),
+                Arc::new(NoSymbolTargets),
+            );
+            let idle_mgr = broker_toss::TokenManager::new(
+                idle_token_http,
+                InMemorySecrets::default(),
+                SharedClock(clock),
+                live_renewal(Arc::clone(&idle_rt)),
+                bus,
+            );
+            assert_eq!(
+                idle_mgr.token().await.err(),
+                Some(broker_toss::TokenError::MissingCredentials)
+            );
+            assert_eq!(idle_rt.state(), StreamRuntimeState::Idle);
+            idle_rt.shutdown().await;
+        });
+    }
+
+    type TestService = OrderTrackingService<
+        broker_toss::TossAccountRead<InMemorySecrets, SharedClock<SteppedClock>, TossStreamRenewal>,
+        HybridSubmissionLedger,
+        SteppedClock,
+    >;
+
+    struct OrderTrackingHarness {
+        service: TestService,
+        journal: Arc<OrderSubmissionJournal>,
+        board: SelfCheckBoard,
+        sync: Arc<CountingHoldingsSync>,
+        seen: Arc<RwLock<Vec<DomainEvent>>>,
+    }
+
+    fn prepared_record(
+        client_id: &str,
+        qty: &str,
+        prepared_at: Timestamp,
+    ) -> PreparedSubmissionRecord {
+        let client_order_id = ClientOrderId::try_new(client_id).expect("cid");
+        let quantity = WholeOrderQuantity::try_new(
+            Quantity::parse(&NumericInput::try_new(qty).expect("q")).expect("qty"),
+        )
+        .expect("whole");
+        let price = domain::KrOrderPrice::try_new(
+            Price::parse(&NumericInput::try_new("71200").expect("p"), Currency::Krw)
+                .expect("price"),
+        )
+        .expect("kr price");
+        PreparedSubmissionRecord {
+            proposal_id: ProposalId::new(client_order_id.clone()),
+            client_order_id,
+            account_id: AccountId::new(7),
+            instrument: samsung_master().order_instrument().expect("inst"),
+            terms: OrderTerms::KrLimit {
+                side: OrderSide::Buy,
+                quantity,
+                price,
+            },
+            large_order: LargeOrderConfirmation::NotRequired,
+            prepared_at,
+        }
+    }
+
+    fn record_accepted(
+        journal: &OrderSubmissionJournal,
+        client_id: &str,
+        broker_id: &str,
+        qty: &str,
+        prepared_at: Timestamp,
+    ) -> Option<(AccountId, BrokerOrderId)> {
+        journal.record_prepared(&prepared_record(client_id, qty, prepared_at));
+        journal.record_outcome(&SubmissionResponseRecord {
+            client_order_id: ClientOrderId::try_new(client_id).expect("cid"),
+            recorded_at: at(prepared_at.utc_seconds().as_i64().saturating_add(10)),
+            status: SubmissionResponseStatus::Accepted {
+                broker_order_id: BrokerOrderId::try_new(broker_id).expect("bid"),
+            },
+        })
+    }
+
+    async fn setup_tracking(port: u16) -> OrderTrackingHarness {
+        let clock = Arc::new(SteppedClock::new(at(1_795_570_000)));
+        let seen = Arc::new(RwLock::new(Vec::new()));
+        let mut builder = EventBusBuilder::default();
+        builder.subscribe(
+            BTreeSet::from([
+                DomainEventKind::OrderFilled,
+                DomainEventKind::OrderCancelled,
+                DomainEventKind::SelfCheckChanged,
+            ]),
+            EventLog(Arc::clone(&seen)),
+        );
+        let bus = Arc::new(builder.build());
+        let http = broker_toss::TossHttpClient::new(
+            &broker_toss::TossEndpoint::local(port).expect("ep"),
+            Arc::<SteppedClock>::clone(&clock),
+            Arc::new(ClockAdvancingWait(Arc::clone(&clock))),
+        )
+        .expect("http");
+        let tokens = broker_toss::TokenManager::new(
+            http,
+            seeded_secrets().await,
+            SharedClock(Arc::clone(&clock)),
+            TossStreamRenewal::default(),
+            Arc::clone(&bus),
+        );
+        let master = MasterInstrumentFacts::try_new(vec![samsung_master()]).expect("master");
+        let broker = Arc::new(broker_toss::TossAccountRead::new(
+            tokens,
+            SharedClock(Arc::clone(&clock)),
+            master,
+        ));
+        let journal = Arc::new(OrderSubmissionJournal::new());
+        let ledger = Arc::new(HybridSubmissionLedger::new(
+            Arc::new(EmptyPreparedReader),
+            Arc::clone(&journal),
+        ));
+        let board = SelfCheckBoard::new(Arc::<SteppedClock>::clone(&clock), Arc::clone(&bus));
+        let sync = Arc::new(CountingHoldingsSync(AtomicUsize::new(0)));
+        let service = OrderTrackingService::new(
+            broker,
+            ledger,
+            clock,
+            Arc::clone(&bus),
+            AccountSlot::with(vec![AccountId::new(7)]),
+        )
+        .with_board(board.clone())
+        .with_holdings_sync(Arc::<CountingHoldingsSync>::clone(&sync));
+        OrderTrackingHarness {
+            service,
+            journal,
+            board,
+            sync,
+            seen,
+        }
+    }
+
+    async fn assert_mismatch_detected(harness: &OrderTrackingHarness) {
+        let _missing = record_accepted(
+            &harness.journal,
+            "cli-missing",
+            "ord-missing",
+            "5",
+            at(1_795_566_600),
+        );
+        let ObservedReconciliation::Checked(mismatch) =
+            harness.service.reconcile_now().await.expect("mismatch")
+        else {
+            panic!("expected mismatch report");
+        };
+        assert_eq!(mismatch.status(), ReconciliationStatus::Mismatched);
+        assert_eq!(
+            mismatch.issues(),
+            &[ReconciliationIssue::AcceptedButMissing {
+                client_order_id: ClientOrderId::try_new("cli-missing").expect("cid"),
+                broker_order_id: BrokerOrderId::try_new("ord-missing").expect("bid"),
+            }]
+        );
+        assert!(harness.board.records().iter().any(|rec| {
+            rec.check == UiCheckKind::OrderReconciliation
+                && rec.detail == UiCheckDetail::OrderReconciliationMismatched
+        }));
+    }
+
+    #[test]
+    fn o11_o25_track_orders_and_reconcile_mismatches_end_to_end() {
+        tauri::async_runtime::block_on(async {
+            let filled = kr_order("ord-100", "FILLED", "3", "3");
+            let empty_page = fixture_response("empty_page.json");
+            let filled_page = fixture_response("filled_kr_page.json");
+            let server = serve_sequence(vec![
+                token_ok("tok-track"),
+                order_detail(&filled),
+                empty_page.clone(),
+                filled_page.clone(),
+                empty_page,
+                filled_page,
+            ])
+            .expect("server");
+            let harness = setup_tracking(server.port()).await;
+            let tracked = record_accepted(
+                &harness.journal,
+                "cli-100",
+                "ord-100",
+                "3",
+                at(1_795_566_500),
+            );
+            assert_eq!(
+                tracked,
+                Some((
+                    AccountId::new(7),
+                    BrokerOrderId::try_new("ord-100").expect("bid")
+                ))
+            );
+            harness
+                .service
+                .track_order(
+                    AccountId::new(7),
+                    BrokerOrderId::try_new("ord-100").expect("bid"),
+                )
+                .await;
+            assert!(harness.sync.0.load(Ordering::SeqCst) >= 1);
+            assert!(
+                harness
+                    .seen
+                    .read()
+                    .expect("lock")
+                    .contains(&DomainEvent::OrderFilled(AccountId::new(7)))
+            );
+            let ObservedReconciliation::Checked(consistent) = harness
+                .service
+                .latest_reconciliation()
+                .await
+                .expect("reconciled")
+            else {
+                panic!("expected checked report");
+            };
+            assert_eq!(consistent.status(), ReconciliationStatus::Consistent);
+            assert_eq!(consistent.issues(), []);
+            assert_mismatch_detected(&harness).await;
+            assert_eq!(server.finish().expect("server").len(), 6);
+        });
+    }
+
+    #[test]
+    fn o11_load_order_history_surfaces_partial_refresh_failure() {
+        tauri::async_runtime::block_on(async {
+            let server = serve_sequence(vec![
+                token_ok("tok-history"),
+                fixture_response("pending_kr_page.json"),
+                fixture_response("empty_page.json"),
+                http_json(
+                    400,
+                    "Bad Request",
+                    r#"{"error":{"code":"invalid-request"}}"#,
+                ),
+            ])
+            .expect("server");
+            let harness = setup_tracking(server.port()).await;
+            let history = harness.service.load_order_history().await.expect("history");
+            assert_eq!(history.rows.len(), 1);
+            assert_eq!(history.refresh, RefreshHealth::PartialFailure);
+            assert_eq!(server.finish().expect("server").len(), 4);
+        });
+    }
+
+    #[test]
+    fn o25_latest_reconciliation_retries_immediately_after_failed_cache() {
+        tauri::async_runtime::block_on(async {
+            let empty_page = fixture_response("empty_page.json");
+            let server = serve_sequence(vec![
+                token_ok("tok-retry"),
+                http_json(
+                    400,
+                    "Bad Request",
+                    r#"{"error":{"code":"invalid-request"}}"#,
+                ),
+                empty_page.clone(),
+                empty_page,
+            ])
+            .expect("server");
+            let harness = setup_tracking(server.port()).await;
+            let first = harness
+                .service
+                .latest_reconciliation()
+                .await
+                .expect("failed");
+            match first {
+                ObservedReconciliation::Failed { .. } => {}
+                ObservedReconciliation::Checked(_) => panic!("expected failed reconciliation"),
+            }
+            let ObservedReconciliation::Checked(recovered) = harness
+                .service
+                .latest_reconciliation()
+                .await
+                .expect("recovered")
+            else {
+                panic!("expected recovered reconciliation");
+            };
+            assert_eq!(recovered.status(), ReconciliationStatus::Consistent);
+            assert_eq!(server.finish().expect("server").len(), 4);
         });
     }
 }

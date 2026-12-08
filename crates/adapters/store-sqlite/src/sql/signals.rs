@@ -92,3 +92,4 @@ pub(crate) const INSERT_DRAFT: &str = "INSERT INTO proposal_drafts(proposal_id, 
 pub(crate) const DRAFT_INSTRUMENT_BY_ID: &str =
     "SELECT instrument FROM proposal_drafts WHERE proposal_id = ?1 ORDER BY id DESC LIMIT 1";
 pub(crate) const CURRENT_UNCONSUMED_DRAFT: &str = "SELECT d.proposal_id FROM proposal_drafts AS d WHERE d.instrument = ?1 AND d.state = 'current' AND NOT EXISTS (SELECT 1 FROM proposal_consumptions AS c WHERE c.proposal_id = d.proposal_id) ORDER BY d.id DESC LIMIT 1";
+pub(crate) const LATEST_DRAFT_EVIDENCE_BY_ID: &str = "SELECT instrument, evidence_payload FROM proposal_drafts WHERE proposal_id = ?1 ORDER BY id DESC LIMIT 1";

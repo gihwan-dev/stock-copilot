@@ -225,7 +225,8 @@ mod order_rate;
 pub use order_rate::OrderRateStore;
 mod order_ledger;
 pub use order_ledger::{
-    commit_prepared_submission, current_proposal, proposal_instrument, proposal_standing,
+    StoredPreparedSubmission, commit_prepared_submission, current_proposal,
+    load_prepared_submissions, proposal_instrument, proposal_standing, record_submission_outcome,
 };
 #[cfg(test)]
 mod order_rate_tests;

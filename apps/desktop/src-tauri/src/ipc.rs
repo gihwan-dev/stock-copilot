@@ -19,6 +19,7 @@ pub mod job_activity;
 pub mod news_settings;
 pub mod open_external;
 pub mod order_approval;
+pub mod orders;
 pub mod performance;
 pub mod portfolio;
 pub mod public_ip;

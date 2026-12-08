@@ -17,13 +17,12 @@ import {
   type SystemSettingsPresence,
 } from "./context";
 import { ShellLayout } from "./shell";
+import { BriefingsRouteView, OrdersView, TransactionsView } from "./aux-views";
 import {
-  BriefingsRouteView,
   LatestBriefingView,
   HomeView,
   SettingsRouteView,
   StatusView,
-  TransactionsView,
 } from "./views";
 
 const rootRoute = createRootRoute({
@@ -40,6 +39,12 @@ const homeRoute = createRoute({
   getParentRoute: () => shellLayoutRoute,
   path: "/",
   component: HomeView,
+});
+
+const ordersRoute = createRoute({
+  getParentRoute: () => shellLayoutRoute,
+  path: "/orders",
+  component: OrdersView,
 });
 
 const transactionsRoute = createRoute({
@@ -81,6 +86,7 @@ const statusRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   shellLayoutRoute.addChildren([
     homeRoute,
+    ordersRoute,
     transactionsRoute,
     latestBriefingRoute,
     briefingsRoute,
@@ -113,6 +119,7 @@ export const AppRouter = (props: {
         (current === "/" ||
           current === "/briefing" ||
           current === "/briefings" ||
+          current === "/orders" ||
           current === "/transactions" ||
           current === "/chat")
       )

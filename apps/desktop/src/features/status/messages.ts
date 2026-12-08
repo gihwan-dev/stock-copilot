@@ -4,7 +4,7 @@ const catalog = {
   title: { ko: "상태" as UiText },
   backToSettings: { ko: "설정으로" as UiText },
   intro: {
-    ko: "앱이 스스로 점검한 기록이에요. 여기 있는 항목은 사용자가 따로 할 일이 없어요." as UiText,
+    ko: "앱이 스스로 점검한 기록이에요. 평소에는 따로 할 일이 없지만, 주문 대조 불일치 같은 경고가 보이면 안내에 따라 확인해 주세요." as UiText,
   },
   aiSection: { ko: "AI" as UiText },
   runtimeTitle: { ko: "AI 실행 환경" as UiText },
@@ -80,6 +80,28 @@ const catalog = {
   recordCheck: { ko: "점검" as UiText },
   recordDetail: { ko: "사유" as UiText },
   recordsEmpty: { ko: "아직 점검 기록이 없어요" as UiText },
+  reconciliationTitle: { ko: "토스 주문 대조" as UiText },
+  reconciliationConsistent: {
+    ko: "앱 주문 기록과 토스 주문 내역이 일치해요." as UiText,
+  },
+  reconciliationMismatched: {
+    ko: "앱 주문 기록과 토스 주문 내역에 차이가 있어요. 토스증권 앱에서 실제 주문 상태를 확인해 주세요." as UiText,
+  },
+  reconciliationIncomplete: {
+    ko: "토스 주문 내역 일부를 확인하지 못해 대조를 끝내지 못했어요. 잠시 뒤 다시 확인해요." as UiText,
+  },
+  reconciliationFailed: {
+    ko: "토스 주문 내역을 불러오지 못해 대조하지 못했어요." as UiText,
+  },
+  reconciliationBadgeConsistent: { ko: "일치" as UiText },
+  reconciliationBadgeMismatched: { ko: "불일치" as UiText },
+  reconciliationBadgeIncomplete: { ko: "일부 미확인" as UiText },
+  reconciliationBadgeFailed: { ko: "확인 실패" as UiText },
+  reconciliationEmpty: { ko: "아직 주문 대조 기록이 없어요" as UiText },
+  reconciliationCheckedAt: { ko: "마지막 대조" as UiText },
+  reconciliationIssuesCaption: { ko: "차이가 발견된 주문 목록" as UiText },
+  reconciliationOrderId: { ko: "주문 번호" as UiText },
+  reconciliationDetail: { ko: "차이 내용" as UiText },
   loadingTitle: { ko: "상태를 불러오는 중이에요" as UiText },
   emptyTitle: { ko: "아직 점검 기록이 없어요" as UiText },
   emptyBody: {

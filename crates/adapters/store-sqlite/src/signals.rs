@@ -11,7 +11,7 @@ use application::{
     SignalInvalidationRepository, SignalMutation, SignalRepository, SignalSnapshot,
     SignalSourceFacts, SystemPortError, WriteCompleted,
 };
-pub(crate) use codec::encode_sources;
+pub(crate) use codec::{decode_draft_evidence, decode_master, encode_sources};
 use codec::{decode_sources, encode_master};
 use domain::{
     AccountId, Draft, DraftRestoreEvidence, HistoricalSignal, HistoricalSignalOccurrence,

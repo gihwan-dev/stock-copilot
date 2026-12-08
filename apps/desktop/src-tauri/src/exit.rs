@@ -1,4 +1,6 @@
 use crate::lifecycle::{ExitDecision, Lifecycle};
+use crate::order_tracking::OrderTrackingState;
+use crate::toss_stream::TossStreamRuntime;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -45,6 +47,13 @@ pub(crate) fn request<R, Request, Finish>(
             api.prevent();
             let exiting = handle.clone();
             tauri::async_runtime::spawn(async move {
+                if let Some(tracking) = exiting.try_state::<OrderTrackingState>() {
+                    tracking.backend().shutdown();
+                }
+                if let Some(stream) = exiting.try_state::<Arc<TossStreamRuntime>>() {
+                    let runtime = Arc::clone(stream.inner());
+                    runtime.shutdown().await;
+                }
                 exiting.state::<Lifecycle>().shutdown().await;
                 finish(&exiting, code);
             });

@@ -9,6 +9,7 @@ import {
 const headed = [
   ["settings-basic", "현황으로"],
   ["briefings-ready", "현황으로"],
+  ["orders-ready", "현황으로"],
   ["transactions-ready", "현황으로"],
   ["status-ready", "설정으로"],
   ["instrument-detail", "닫기"],
@@ -593,6 +594,7 @@ test("clicking show signal cards from another screen opens the signals dock tab 
     "settings-basic",
     "instrument-detail",
     "briefing-latest",
+    "orders-ready",
     "transactions-ready",
   ];
   await withAuditServer(async (target) => {

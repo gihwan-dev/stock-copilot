@@ -2,6 +2,7 @@ export type AppRoutePath =
   | "/"
   | "/briefing"
   | "/chat"
+  | "/orders"
   | "/transactions"
   | "/briefings"
   | "/settings"
@@ -15,6 +16,7 @@ export const queryKeys = {
   chatResume: ["chat-resume"] as const,
   portfolio: ["portfolio"] as const,
   allocation: ["allocation"] as const,
+  orders: ["orders"] as const,
   transactions: ["transactions"] as const,
   settings: ["settings"] as const,
   selfCheck: ["self-check"] as const,
@@ -33,6 +35,7 @@ export const screenKeys = {
   portfolio: [...queryKeys.portfolio, "view"] as const,
   allocation: [...queryKeys.allocation, "view"] as const,
   holdingStops: [...queryKeys.portfolio, "stops"] as const,
+  orders: [...queryKeys.orders, "view"] as const,
   transactions: [...queryKeys.transactions, "view"] as const,
   selfCheck: [...queryKeys.selfCheck, "view"] as const,
   status: [...queryKeys.status, "view"] as const,
@@ -70,7 +73,13 @@ export const coreInvalidationPlans = {
   },
   transactions: {
     scope: "keys",
-    keys: [queryKeys.transactions, queryKeys.portfolio, queryKeys.allocation],
+    keys: [
+      queryKeys.transactions,
+      queryKeys.orders,
+      queryKeys.status,
+      queryKeys.portfolio,
+      queryKeys.allocation,
+    ],
   },
   status: {
     scope: "keys",
@@ -80,7 +89,10 @@ export const coreInvalidationPlans = {
     scope: "keys",
     keys: [queryKeys.status, queryKeys.weeklyReview, queryKeys.briefings],
   },
-  activity: { scope: "keys", keys: [queryKeys.importantDisclosures] },
+  activity: {
+    scope: "keys",
+    keys: [queryKeys.importantDisclosures, queryKeys.orders, queryKeys.status],
+  },
   briefing: { scope: "keys", keys: [queryKeys.briefings] },
   navigation: { scope: "keys", keys: [] },
 } as const;

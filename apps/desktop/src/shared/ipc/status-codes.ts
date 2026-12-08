@@ -72,6 +72,7 @@ export const checkKindKeys = {
   "ai-limit": "check.ai-limit",
   "web-model": "check.web-model",
   "order-prerequisite": "check.order-prerequisite",
+  "order-reconciliation": "check.order-reconciliation",
 } as const;
 
 export const checkKindCodes = [
@@ -82,6 +83,7 @@ export const checkKindCodes = [
   "ai-limit",
   "web-model",
   "order-prerequisite",
+  "order-reconciliation",
 ] as const;
 
 export const checkDetailKeys = {
@@ -108,6 +110,9 @@ export const checkDetailKeys = {
   "order-risk-notice": "detail.order-risk-notice",
   "order-exchange-setting": "detail.order-exchange-setting",
   "order-dollar-shortage": "detail.order-dollar-shortage",
+  "order-reconciliation-mismatched": "detail.order-reconciliation-mismatched",
+  "order-reconciliation-incomplete": "detail.order-reconciliation-incomplete",
+  "order-reconciliation-failed": "detail.order-reconciliation-failed",
 } as const;
 
 export const checkDetailCodes = [
@@ -134,6 +139,21 @@ export const checkDetailCodes = [
   "order-risk-notice",
   "order-exchange-setting",
   "order-dollar-shortage",
+  "order-reconciliation-mismatched",
+  "order-reconciliation-incomplete",
+  "order-reconciliation-failed",
+] as const;
+
+export const reconciliationIssueKeys = {
+  "accepted-but-missing": "reconciliation.accepted-but-missing",
+  "content-mismatch": "reconciliation.content-mismatch",
+  "unknown-without-broker-order": "reconciliation.unknown-without-broker-order",
+} as const;
+
+export const reconciliationIssueCodes = [
+  "accepted-but-missing",
+  "content-mismatch",
+  "unknown-without-broker-order",
 ] as const;
 
 export const aiTaskKeys = {
