@@ -11,19 +11,19 @@ export const ConnectionStatus = (props: {
       return null;
     case "checking":
       return (
-        <Text variant="body-sm" tone="ink-muted">
+        <Text variant="body-sm" tone="ink-muted" live="polite">
           {newsText("news.check.checking", "ko")}
         </Text>
       );
     case "unchecked":
       return (
-        <Text variant="body-sm" tone="ink-muted">
+        <Text variant="body-sm" tone="ink-muted" live="polite">
           {newsText("news.check.unchecked", "ko")}
         </Text>
       );
     case "result":
       return (
-        <Stack gap="space-1">
+        <Stack gap="space-1" live="polite">
           <Text
             variant="body-sm"
             tone={props.line.result === "confirmed" ? "primary" : "alert"}

@@ -5,203 +5,244 @@ import {
 } from "flexlayout-react";
 import {
   useEffect,
+  useEffectEvent,
   type DragEvent as ReactDragEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
-  makeQuote,
+  contextTools,
   parseDockPanel,
   parseFreeText,
+  screenPx,
   text,
-  type BrandError,
+  type ContextAttrName,
+  type ContextScopeHit,
   type DockPanel,
   type FreeText,
+  type InspectorPoint,
   type Quote,
-  type Result,
-  type UiText,
+  type QuoteBusMessage,
+  type QuoteRequestHooks,
 } from "../lib";
-
+import { attachActivePicker, attachGlobalPicker } from "./signal-guide";
+import { usePickerHost } from "./useCoreEvent";
 const quoteEvent = "stock-copilot:quote";
-const frameEvent = "stock-copilot:ask-frame";
-const separator = " › ";
-const quotePayloads = new WeakMap<Event, Quote>();
-const framePayloads = new WeakMap<Event, DockPanel>();
-
-const elementOf = (
-  node: Readonly<Node> | null | undefined,
-): Element | undefined => {
-  if (node instanceof Element) return node;
-  return node?.parentElement ?? undefined;
+const payloads = new WeakMap<Event, QuoteBusMessage>();
+const sendMsg = (msg: QuoteBusMessage): void => {
+  const e = new Event(quoteEvent);
+  payloads.set(e, msg);
+  document.dispatchEvent(e);
 };
-
 const selected = (): Selection | undefined => {
-  const selection = document.getSelection();
-  return selection === null ||
-    selection.isCollapsed ||
-    selection.toString().trim() === ""
+  const s = document.getSelection();
+  return s === null || s.isCollapsed || s.toString().trim() === ""
     ? undefined
-    : selection;
+    : s;
 };
-
-const labelOf = (label: Result<FreeText, BrandError>): readonly FreeText[] =>
-  label.kind === "ok" && label.value.trim() !== "" ? [label.value] : [];
-
-const pageOf = (start: Readonly<Element> | undefined): readonly FreeText[] => {
-  const panel = start?.closest("aside[aria-label]") ?? undefined;
-  return labelOf(
-    parseFreeText(
-      panel === undefined
-        ? document.querySelector("main h1")?.textContent.trim()
-        : panel.getAttribute("aria-label")?.trim(),
-    ),
+const readText = (
+  el: Readonly<Element> | null | undefined,
+  name?: ContextAttrName,
+): FreeText | undefined => {
+  const p = parseFreeText(
+    (name === undefined ? el?.textContent : el?.getAttribute(name))?.trim(),
   );
+  return p.kind === "ok" && p.value !== "" ? p.value : undefined;
 };
-
-const frameOf = (start: Readonly<Element> | undefined): readonly FreeText[] =>
-  labelOf(
-    parseFreeText(
-      start?.closest("[data-dock-content]")?.getAttribute("aria-label")?.trim(),
-    ),
-  );
-
-const cardOf = (start: Readonly<Element> | undefined): readonly FreeText[] =>
-  labelOf(
-    parseFreeText(
-      start
-        ?.closest("[data-ui-card], [data-widget-card], section, [role=dialog]")
-        ?.querySelector("h1, h2, h3, h4")
-        ?.textContent.trim(),
-    ),
-  );
-
-const originOf = (start: Readonly<Element> | undefined): FreeText | UiText => {
-  const parts = [...pageOf(start), ...frameOf(start), ...cardOf(start)].filter(
-    (part, index, all) => all.indexOf(part) === index,
-  );
-  const joined = parseFreeText(parts.join(separator));
-  return joined.kind === "ok" && joined.value !== ""
-    ? joined.value
-    : text("quote.originScreen", "ko");
+const pageLabel = (el: Readonly<Element> | undefined): FreeText | undefined =>
+  readText(el?.closest("aside[aria-label]"), "aria-label") ??
+  readText(el?.closest("[data-context-page]"), "data-context-page") ??
+  readText(document.querySelector("main h1"));
+const scopeAncestors = (
+  node: Readonly<Element> | null | undefined,
+): readonly FreeText[] => {
+  const scope = node?.closest("[data-context-scope]");
+  if (scope === null || scope === undefined) return [];
+  const label = readText(scope, "data-context-label");
+  return [
+    ...scopeAncestors(scope.parentElement),
+    ...(label === undefined ? [] : [label]),
+  ];
 };
-
-const announceQuote = (quote: Quote): void => {
-  const event = new Event(quoteEvent);
-  quotePayloads.set(event, quote);
-  document.dispatchEvent(event);
+const scopeLabels = (
+  el: Readonly<Element> | undefined,
+): readonly FreeText[] => {
+  const page = pageLabel(el);
+  const scopes = scopeAncestors(el);
+  const fb =
+    scopes.length > 0
+      ? undefined
+      : readText(el?.closest("[data-dock-content]"), "aria-label");
+  const rest = fb === undefined ? scopes : [fb];
+  return page === undefined ? rest : [page, ...rest];
 };
-
-const announceFrame = (panel: DockPanel): void => {
-  const event = new Event(frameEvent);
-  framePayloads.set(event, panel);
-  document.dispatchEvent(event);
-};
-
-const draggedType = "text/plain";
-const dockDrag = "--flexlayout--";
-
-const intoField = (
-  event: Readonly<ReactDragEvent<HTMLElement>>,
-): Element | null =>
-  event.target instanceof Element
-    ? event.target.closest("textarea, input")
-    : null;
-
-export const allowQuoteDrop = (
-  event: Readonly<ReactDragEvent<HTMLElement>>,
-): void => {
-  if (!event.dataTransfer.types.includes(draggedType)) return;
-  if (intoField(event) !== null) return;
-  event.preventDefault();
-};
-
-const draggedFrom = (dragged: FreeText): Element | undefined => {
-  const selection = selected();
-  return selection?.toString().trim() === dragged.trim()
-    ? elementOf(selection.anchorNode)
+const inField = (e: Readonly<ReactDragEvent<HTMLElement>>): Element | null =>
+  e.target instanceof Element ? e.target.closest("textarea, input") : null;
+const dropText = (
+  e: Readonly<ReactDragEvent<HTMLElement>>,
+): FreeText | undefined => {
+  if (inField(e) !== null) return undefined;
+  const p = parseFreeText(e.dataTransfer.getData("text/plain"));
+  return p.kind === "ok" &&
+    p.value.trim() !== "" &&
+    p.value !== "--flexlayout--"
+    ? p.value
     : undefined;
 };
-
-export const receiveQuoteDrop = (
-  event: Readonly<ReactDragEvent<HTMLElement>>,
+export const allowQuoteDrop = (
+  e: Readonly<ReactDragEvent<HTMLElement>>,
 ): void => {
-  if (intoField(event) !== null) return;
-  const body = parseFreeText(event.dataTransfer.getData(draggedType));
-  if (body.kind !== "ok" || body.value.trim() === "") return;
-  if (body.value === dockDrag) return;
-  event.preventDefault();
-  const quote = makeQuote(originOf(draggedFrom(body.value)), body.value);
-  if (quote !== undefined) announceQuote(quote);
+  if (e.dataTransfer.types.includes("text/plain") && inField(e) === null)
+    e.preventDefault();
 };
-
+export const receiveQuoteDrop = (
+  e: Readonly<ReactDragEvent<HTMLElement>>,
+): void => {
+  const value = dropText(e);
+  if (value === undefined) return;
+  e.preventDefault();
+  const s = selected();
+  const a = s?.toString().trim() === value.trim() ? s.anchorNode : undefined;
+  const el = a instanceof Element ? a : (a?.parentElement ?? undefined);
+  const q = contextTools.makeQuote(
+    contextTools.composePath(scopeLabels(el)),
+    value,
+  );
+  if (q !== undefined) sendMsg({ kind: "quote", quote: q });
+};
 const askItem = (
   panel: DockPanel,
 ): Parameters<ContextMenuBuilder["addCustom"]>[0] => ({
   key: "ask-about-frame",
   label: text("quote.askFrame", "ko"),
   onSelect: (): void => {
-    announceFrame(panel);
+    sendMsg({ kind: "frame", panel });
   },
 });
-
+const noop = (): void => undefined;
 export const showDockMenu: NonNullable<ILayoutProps["onContextMenu"]> = (
   node,
-  event,
+  e,
 ) => {
-  event.preventDefault();
-  event.stopPropagation();
+  e.preventDefault();
+  e.stopPropagation();
   const container = node.getLayoutRef();
   if (container === null) return;
   const panel = parseDockPanel(node.getId());
-  const standard = new ContextMenuBuilder(node).addStandard();
+  const std = new ContextMenuBuilder(node).addStandard();
+  const items = (
+    panel === undefined ? std : std.addDivider().addCustom(askItem(panel))
+  ).build();
   showPopupMenu({
     container,
-    anchor: { x: event.clientX, y: event.clientY },
-    items: (panel === undefined
-      ? standard
-      : standard.addDivider().addCustom(askItem(panel))
-    ).build(),
-    onClose: (): void => undefined,
+    anchor: { x: e.clientX, y: e.clientY },
+    items,
+    onClose: noop,
   });
 };
-
 export const showFrameMenu = (
-  event: Readonly<ReactMouseEvent<HTMLElement>>,
+  e: Readonly<ReactMouseEvent<HTMLElement>>,
 ): void => {
-  const target = event.target instanceof Element ? event.target : undefined;
+  if (e.ctrlKey || selected() !== undefined) return;
+  const el = e.target instanceof Element ? e.target : undefined;
   const panel = parseDockPanel(
-    target?.closest("[data-dock-content]")?.getAttribute("data-dock-content"),
+    el?.closest("[data-dock-content]")?.getAttribute("data-dock-content"),
   );
-  if (panel === undefined || selected() !== undefined) return;
-  event.preventDefault();
+  if (panel === undefined) return;
+  e.preventDefault();
   showPopupMenu({
-    container: event.currentTarget,
-    anchor: { x: event.clientX, y: event.clientY },
+    container: e.currentTarget,
+    anchor: { x: e.clientX, y: e.clientY },
     items: [askItem(panel)],
-    onClose: (): void => undefined,
+    onClose: noop,
   });
 };
-
-type QuoteRequests = {
-  readonly onQuote: (quote: Quote) => void;
-  readonly onFrame: (panel: DockPanel) => void;
+const elementTag = (node: Readonly<Node>): FreeText | undefined => {
+  if (
+    !(node instanceof Element) ||
+    node.getAttribute("aria-hidden") === "true" ||
+    node.hasAttribute("hidden")
+  )
+    return undefined;
+  const tag = parseFreeText(node.tagName);
+  return tag.kind === "ok" && contextTools.isSkippedTag(tag.value) === "keep"
+    ? tag.value
+    : undefined;
 };
-
-export const useQuoteRequests = (requests: QuoteRequests): void => {
-  const { onQuote, onFrame } = requests;
+const nodeText = (node: Readonly<Node>): FreeText | undefined => {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const p = parseFreeText(node.textContent ?? "");
+    return p.kind === "ok" ? p.value : undefined;
+  }
+  const tag = elementTag(node);
+  if (tag === undefined) return undefined;
+  const kids = Array.from(node.childNodes).flatMap((c) => {
+    const t = nodeText(c);
+    return t === undefined ? [] : [t];
+  });
+  return contextTools.joinText(tag, kids);
+};
+const scopeAt = (pt: InspectorPoint): Element | undefined => {
+  const hit = document.elementFromPoint(pt.x, pt.y);
+  if (hit === null) return undefined;
+  return hit.closest("[data-assistant-shell], [data-context-picker-hud]") !==
+    null
+    ? undefined
+    : (hit.closest("[data-context-scope]") ?? undefined);
+};
+const scopeBody = (scope: Readonly<Element>): FreeText | undefined =>
+  readText(scope, "data-context-summary") ?? nodeText(scope);
+const inspectScopeAt = (pt: InspectorPoint): ContextScopeHit | undefined => {
+  const scope = scopeAt(pt);
+  if (scope === undefined) return undefined;
+  const r = scope.getBoundingClientRect();
+  return contextTools.makeHit(scopeLabels(scope), scopeBody(scope), [
+    screenPx(r.left),
+    screenPx(r.top),
+    screenPx(r.width),
+    screenPx(r.height),
+  ]);
+};
+const quoteScopeAt = (pt: InspectorPoint): Quote | undefined => {
+  const scope = scopeAt(pt);
+  const body = scope === undefined ? undefined : scopeBody(scope);
+  return body === undefined
+    ? undefined
+    : contextTools.buildQuote(scopeLabels(scope), body);
+};
+export const useQuoteRequests = (r: QuoteRequestHooks): void => {
+  const set = r.onPickerChange;
+  const onQuote = useEffectEvent((e: Readonly<Event>): void => {
+    const m = payloads.get(e);
+    if (m?.kind === "quote") r.onQuote(m.quote);
+    else if (m?.kind === "frame") r.onFrame(m.panel);
+  });
+  const global = (): (() => void) | undefined =>
+    set === undefined
+      ? undefined
+      : attachGlobalPicker(r.pickerMode ?? "idle", set);
+  const active = (): (() => void) | undefined =>
+    set === undefined
+      ? undefined
+      : attachActivePicker({
+          inspect: inspectScopeAt,
+          quote: quoteScopeAt,
+          announce: (quote): void => {
+            sendMsg({ kind: "quote", quote });
+          },
+          onPickerChange: set,
+        });
+  usePickerHost(r.pickerMode, global, active);
   useEffect(() => {
-    const quoted = (event: Readonly<Event>): void => {
-      const quote = quotePayloads.get(event);
-      if (quote !== undefined) onQuote(quote);
-    };
-    const asked = (event: Readonly<Event>): void => {
-      const panel = framePayloads.get(event);
-      if (panel !== undefined) onFrame(panel);
-    };
-    document.addEventListener(quoteEvent, quoted);
-    document.addEventListener(frameEvent, asked);
+    const c = new AbortController();
+    document.addEventListener(
+      quoteEvent,
+      (e): void => {
+        onQuote(e);
+      },
+      { signal: c.signal },
+    );
     return (): void => {
-      document.removeEventListener(quoteEvent, quoted);
-      document.removeEventListener(frameEvent, asked);
+      c.abort();
     };
-  }, [onQuote, onFrame]);
+  }, []);
 };

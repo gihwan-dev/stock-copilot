@@ -117,19 +117,139 @@ fn instrument(dto: &InstrumentDto) -> Result<ReplyInstrument, ReplyRejection> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FenceKind {
+    Json,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FenceState {
+    Outside,
+    Inside(FenceKind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuoteState {
+    Outside,
+    Inside,
+    Escaped,
+}
+
+fn try_parse(raw: &str) -> Option<ReplyDto> {
+    serde_json::from_str(raw.trim()).ok()
+}
+
+fn outer_object(raw: &str) -> Option<&str> {
+    let (start, end) = raw.find('{').zip(raw.rfind('}'))?;
+    raw.get(start..=end)
+}
+
+fn parse_fence_block(kind: FenceKind, block: &str) -> Option<ReplyDto> {
+    match kind {
+        FenceKind::Json => try_parse(block).or_else(|| outer_object(block).and_then(try_parse)),
+        FenceKind::Other => None,
+    }
+}
+
+fn parse_fenced_and_outside(raw: &str) -> (Option<ReplyDto>, String) {
+    let mut state = FenceState::Outside;
+    let mut block = String::new();
+    let mut outside = String::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        match (state, trimmed.strip_prefix("```")) {
+            (FenceState::Outside, Some(info)) => {
+                let tag = info.trim();
+                let kind = if tag.is_empty() || tag.eq_ignore_ascii_case("json") {
+                    FenceKind::Json
+                } else {
+                    FenceKind::Other
+                };
+                block.clear();
+                state = FenceState::Inside(kind);
+            }
+            (FenceState::Inside(kind), Some(info)) if info.trim().is_empty() => {
+                if let Some(dto) = parse_fence_block(kind, &block) {
+                    return (Some(dto), outside);
+                }
+                block.clear();
+                state = FenceState::Outside;
+            }
+            (FenceState::Inside(_), Some(_) | None) => {
+                block.push_str(line);
+                block.push('\n');
+            }
+            (FenceState::Outside, None) => {
+                outside.push_str(line);
+                outside.push('\n');
+            }
+        }
+    }
+    let trailing = match state {
+        FenceState::Inside(kind) => parse_fence_block(kind, &block),
+        FenceState::Outside => None,
+    };
+    (trailing, outside)
+}
+
+const fn next_quote_state(state: QuoteState, ch: char) -> QuoteState {
+    match (state, ch) {
+        (QuoteState::Outside, '"') => QuoteState::Inside,
+        (QuoteState::Outside, _) | (QuoteState::Inside, '"') => QuoteState::Outside,
+        (QuoteState::Inside, '\\') => QuoteState::Escaped,
+        (QuoteState::Inside | QuoteState::Escaped, _) => QuoteState::Inside,
+    }
+}
+
+fn parse_top_level_objects(raw: &str) -> Option<ReplyDto> {
+    let mut quote = QuoteState::Outside;
+    let mut depth = 0_usize;
+    let mut start = None;
+    for (index, ch) in raw.char_indices() {
+        if depth == 0_usize {
+            if ch == '{' {
+                start = Some(index);
+                depth = 1_usize;
+                quote = QuoteState::Outside;
+            }
+            continue;
+        }
+        quote = next_quote_state(quote, ch);
+        match (quote, ch) {
+            (QuoteState::Outside, '{') => depth = depth.saturating_add(1_usize),
+            (QuoteState::Outside, '}') => {
+                depth = depth.saturating_sub(1_usize);
+                if depth == 0_usize
+                    && let Some(begin) = start.take()
+                    && let Some(dto) = raw.get(begin..=index).and_then(try_parse)
+                {
+                    return Some(dto);
+                }
+            }
+            (QuoteState::Outside | QuoteState::Inside | QuoteState::Escaped, _) => {}
+        }
+    }
+    None
+}
+
+fn parse_dto(raw: &str) -> Result<ReplyDto, ReplyRejection> {
+    if let Some(dto) = try_parse(raw) {
+        return Ok(dto);
+    }
+    let (fenced, outside) = parse_fenced_and_outside(raw);
+    fenced
+        .or_else(|| outer_object(&outside).and_then(try_parse))
+        .or_else(|| parse_top_level_objects(&outside))
+        .ok_or(ReplyRejection::Unreadable)
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct JsonBriefingReplyReader;
 
 impl BriefingReplyReader for JsonBriefingReplyReader {
     fn read(&self, reply: &UntrustedText) -> Result<BriefingReply, ReplyRejection> {
-        let raw = reply.as_untrusted_str();
-        let body = raw
-            .find('{')
-            .zip(raw.rfind('}'))
-            .and_then(|(start, end)| raw.get(start..=end))
-            .ok_or(ReplyRejection::Unreadable)?;
-        let dto: ReplyDto =
-            serde_json::from_str(body).map_err(|_error| ReplyRejection::Unreadable)?;
+        let dto = parse_dto(reply.as_untrusted_str())?;
         Ok(BriefingReply {
             instruments: dto
                 .instruments

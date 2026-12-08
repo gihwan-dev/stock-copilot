@@ -52,13 +52,24 @@ const SourceRow = (props: {
           ]
         : []}
       <Inline gap="space-4" align="center" wrap="wrap">
-        <Switch
-          label={newsText("news.sourceOn", "ko")}
-          checked={props.row.state}
-          onChange={(state): void => {
-            props.save({ kind: "source", setting: { ...props.row, state } });
-          }}
-        />
+        {props.row.source === "BankOfKorea" ? (
+          <Switch
+            label={newsText("news.sourceOn", "ko")}
+            description={newsText("news.sourceHint.BankOfKorea", "ko")}
+            checked={props.row.state}
+            onChange={(state): void => {
+              props.save({ kind: "source", setting: { ...props.row, state } });
+            }}
+          />
+        ) : (
+          <Switch
+            label={newsText("news.sourceOn", "ko")}
+            checked={props.row.state}
+            onChange={(state): void => {
+              props.save({ kind: "source", setting: { ...props.row, state } });
+            }}
+          />
+        )}
         <BodySwitch row={props.row} save={props.save} />
         <Select
           label={newsText("news.interval", "ko")}

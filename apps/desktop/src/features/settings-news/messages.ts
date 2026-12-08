@@ -35,6 +35,9 @@ const catalog = {
   "news.source.YahooFinance": { ko: "Yahoo Finance" as UiText },
   "news.source.SecEdgar": { ko: "SEC EDGAR" as UiText },
   "news.source.BankOfKorea": { ko: "한국은행" as UiText },
+  "news.sourceHint.BankOfKorea": {
+    ko: "한국은행 보도자료와 선택 ECOS 지표 수집을 함께 켜거나 꺼요." as UiText,
+  },
   "news.source.FederalReserve": { ko: "미국 연준" as UiText },
   "news.source.UsTreasury": { ko: "미국 재무부 금리" as UiText },
   "news.source.Fred": { ko: "FRED" as UiText },
@@ -48,6 +51,7 @@ const catalog = {
   "news.keysTitle": { ko: "선택 키" as UiText },
   "news.key.dart": { ko: "DART 키" as UiText },
   "news.key.fred": { ko: "FRED 키" as UiText },
+  "news.key.ecos": { ko: "한국은행 ECOS 키" as UiText },
   "news.keyUnset": { ko: "키를 넣으면 켜집니다" as UiText },
   "news.keySet": { ko: "키가 저장돼 있어요" as UiText },
   "news.keyBenefit.dart": {
@@ -55,6 +59,9 @@ const catalog = {
   },
   "news.keyBenefit.fred": {
     ko: "FRED 키가 있으면 지수·원자재·달러·변동성 일별 값을 직접 받아요." as UiText,
+  },
+  "news.keyBenefit.ecos": {
+    ko: "한국은행 ECOS 키가 있으면 국고채 3년·10년 금리, 원/달러 환율, 한국 수출 지표를 직접 받아요." as UiText,
   },
   "news.route.dart.unset": { ko: "지금은 KIND 공시로 받고 있어요." as UiText },
   "news.route.dart.waiting": {

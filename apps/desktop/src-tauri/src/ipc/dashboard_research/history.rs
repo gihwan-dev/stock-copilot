@@ -3,7 +3,6 @@ use application::{DashboardCache, DashboardCacheDocument, DashboardCacheKey};
 use domain::{Symbol, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use store_sqlite::SqliteRepositories;
 
 const KEEP_SECONDS: i64 = 604_800;
 const EMPTY_REST_SECONDS: i64 = 3_600;
@@ -105,8 +104,8 @@ pub(super) async fn kept<Rows: DashboardCache>(
     ))
 }
 
-pub(super) async fn shown_recently(
-    database: Option<&SqliteRepositories>,
+pub(super) async fn shown_recently<Rows: DashboardCache>(
+    database: Option<&Rows>,
     now: Timestamp,
 ) -> Result<BTreeSet<Symbol>, ()> {
     match database {

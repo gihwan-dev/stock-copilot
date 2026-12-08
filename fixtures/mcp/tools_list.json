@@ -157,7 +157,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "KOSPI, KOSDAQ, Korean 3Y and 10Y government bond yields, USD/KRW and KR/US market session status, plus S&P 500, Nasdaq 100, gold, crude oil and the dollar approximated by US ETF prices in USD. Each value states whether it is official or an ETF-based approximation and when it was collected. Values that could not be read are left out. US Treasury yields have no source and are listed under not_provided instead of a value.",
+    "description": "KOSPI, KOSDAQ, Korean 3Y and 10Y government bond yields, US Treasury 2Y and 10Y yields, USD/KRW and KR/US market session status, plus S&P 500, Nasdaq 100, gold, crude oil and the dollar approximated by US ETF prices in USD. Each value states whether it is official or an ETF-based approximation and when it was collected. Values that could not be read are left out. US Treasury yields that are disabled or unavailable are listed under not_provided instead of a value.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},

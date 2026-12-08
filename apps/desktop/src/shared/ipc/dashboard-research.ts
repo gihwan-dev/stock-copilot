@@ -19,8 +19,45 @@ import {
 } from "./dashboard-research-rows";
 import { wireTimestamp } from "./wire-values";
 
-type ResearchNoticeView =
-  "krWarningsUnread" | "usWarningsUnread" | "aiSummaryWithheld";
+export type ResearchNoticeView =
+  | "krWarningsUnread"
+  | "usWarningsUnread"
+  | "aiSummaryWithheld"
+  | "partialAccountSync"
+  | "aiSummaryUnavailable";
+
+export type ResearchReasonView =
+  | "noConnectorOrAccount"
+  | "noHoldings"
+  | "noQualifiedCandidates"
+  | "notRunYet"
+  | "accountSyncPending"
+  | "accountSyncFailed"
+  | "marketDataUnavailable"
+  | "aiUnavailable"
+  | "timedOut"
+  | "storageUnavailable";
+
+const researchNoticeSchema = z.enum([
+  "krWarningsUnread",
+  "usWarningsUnread",
+  "aiSummaryWithheld",
+  "partialAccountSync",
+  "aiSummaryUnavailable",
+]);
+
+const researchReasonSchema = z.enum([
+  "noConnectorOrAccount",
+  "noHoldings",
+  "noQualifiedCandidates",
+  "notRunYet",
+  "accountSyncPending",
+  "accountSyncFailed",
+  "marketDataUnavailable",
+  "aiUnavailable",
+  "timedOut",
+  "storageUnavailable",
+]);
 
 const source = z.object({
   title: freeTextSchema,
@@ -36,11 +73,8 @@ const source = z.object({
 
 const rawSection = z.object({
   status: z.enum(["ready", "empty", "failed", "refreshing"]),
-  notices: z
-    .array(
-      z.enum(["krWarningsUnread", "usWarningsUnread", "aiSummaryWithheld"]),
-    )
-    .default([]),
+  reason: researchReasonSchema.nullable().optional().default(null),
+  notices: z.array(researchNoticeSchema).default([]),
   asOf: wireTimestamp.nullable(),
   entries: z.array(
     z.object({
@@ -83,6 +117,7 @@ export type ResearchEntryView = {
 
 export type ResearchSection = {
   readonly status: "ready" | "empty" | "failed" | "refreshing";
+  readonly reason?: ResearchReasonView;
   readonly notices: readonly ResearchNoticeView[];
   readonly asOf: z.infer<typeof wireTimestamp> | null;
   readonly entries: readonly ResearchEntryView[];
@@ -93,6 +128,7 @@ export type ResearchSection = {
 
 const section = rawSection.transform((parsed): ResearchSection => ({
   status: parsed.status,
+  ...(parsed.reason === null ? {} : { reason: parsed.reason }),
   notices: parsed.notices,
   asOf: parsed.asOf,
   entries: parsed.entries,

@@ -61,6 +61,7 @@ export type HoldingStopReading =
       readonly storedAt: Timestamp | undefined;
     }
   | { readonly kind: "no-entry" }
+  | { readonly kind: "delayed" }
   | { readonly kind: "unavailable" };
 
 export type HoldingStopsView = {

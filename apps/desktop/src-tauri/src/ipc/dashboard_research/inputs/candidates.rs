@@ -28,7 +28,6 @@ use domain::{
 pub(in crate::ipc::dashboard_research) use pool::Route;
 use sources::TargetedHeadlines;
 use std::{collections::BTreeSet, sync::Arc};
-use store_sqlite::SqliteRepositories;
 use tauri::{AppHandle, Manager, Runtime};
 
 const COMPARISON_POOL: usize = 8;
@@ -55,26 +54,42 @@ impl Collected {
     }
 }
 
-pub(super) async fn collect<R: Runtime, P: PortTypes>(
-    app: &AppHandle<R>,
-    ports: &Ports<P>,
-    market: &BrokerMarketTools,
+pub(super) struct CollectContext<'a, R: Runtime, P: PortTypes, Store> {
+    pub(super) app: &'a AppHandle<R>,
+    pub(super) ports: &'a Ports<P>,
+    pub(super) market: &'a BrokerMarketTools,
+    pub(super) database: Option<&'a Store>,
+}
+
+pub(super) async fn collect<R: Runtime, P: PortTypes, Store>(
+    context: &CollectContext<'_, R, P, Store>,
     held: &BTreeSet<Symbol>,
     now: Timestamp,
-) -> Result<(Collected, Vec<Symbol>), ()> {
-    let store = app.try_state::<Arc<SqliteRepositories>>();
+) -> Result<(Collected, Vec<Symbol>), super::CollectFailure>
+where
+    Store: application::CollectedItemReads
+        + application::NewsDataSettingsRepository
+        + application::DashboardCache
+        + CandidateNewsRepository
+        + Sync,
+{
+    let app = context.app;
+    let ports = context.ports;
+    let market = context.market;
+    let database = context.database;
     let client = app.try_state::<Arc<sources::SourceHttpClient>>();
     let directory = app
         .try_state::<InstrumentDirectory>()
         .as_deref()
         .map_or_else(InstrumentDirectory::default, Clone::clone);
     let linker = app.try_state::<crate::collected_links::CollectedLinker>();
-    let database = store.as_deref().map(Arc::as_ref);
     let records = headlines::Archive::load(database, now).await;
     if records.failed {
-        return Err(());
+        return Err(super::CollectFailure::StorageUnavailable);
     }
-    let shown = crate::ipc::dashboard_research::shown_recently(database, now).await?;
+    let shown = crate::ipc::dashboard_research::shown_recently(database, now)
+        .await
+        .map_err(|()| super::CollectFailure::StorageUnavailable)?;
     let mut skip = pool::skipped(held, shown, &directory);
     skip.extend(pool::cautioned(records.items(), &directory));
     let classes = app.try_state::<Arc<SectorClasses>>();
@@ -82,7 +97,9 @@ pub(super) async fn collect<R: Runtime, P: PortTypes>(
         source: market.market_source(),
         sectors: classes.as_deref().map(Arc::as_ref),
     };
-    let entrants = ranked(&lists, &records, &directory, &skip, now).await?;
+    let entrants = ranked(&lists, &records, &directory, &skip, now)
+        .await
+        .map_err(|()| super::CollectFailure::MarketDataUnavailable)?;
     let pool_symbols: Vec<Symbol> = entrants
         .iter()
         .take(COMPARISON_POOL)

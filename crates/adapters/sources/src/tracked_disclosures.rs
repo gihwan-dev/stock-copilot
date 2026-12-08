@@ -16,7 +16,7 @@ use domain::{
 use tokio::sync::Mutex;
 
 use crate::{
-    ContactUserAgent, DartDisclosureClient, NewsLinkHints, SecCik, SecEdgarClient,
+    ContactUserAgent, DartCorpCodeMap, DartDisclosureClient, NewsLinkHints, SecCik, SecEdgarClient,
     SecEdgarSubmissionsFeed, SecTickerCikMap, SourceEndpoint, SourceHttpClient, SourceWait,
     TrackedTargets,
 };
@@ -31,9 +31,24 @@ const SEC_MAX_COMPANIES: usize = 20;
 
 pub type SecretFuture<'a> = Pin<Box<dyn Future<Output = Option<SecretValue>> + Send + 'a>>;
 pub type ContactFuture<'a> = Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>>;
+pub type CorpMapFuture<'a> =
+    Pin<Box<dyn Future<Output = Option<Arc<DartCorpCodeMap>>> + Send + 'a>>;
 
 pub trait DartKeySource: Send + Sync {
     fn dart_key(&self) -> SecretFuture<'_>;
+}
+
+pub trait DartCorpMapSource: Send + Sync {
+    fn corp_map(&self) -> CorpMapFuture<'_>;
+}
+
+struct StaticCorpMap(Arc<DartCorpCodeMap>);
+
+impl DartCorpMapSource for StaticCorpMap {
+    fn corp_map(&self) -> CorpMapFuture<'_> {
+        let map = Arc::clone(&self.0);
+        Box::pin(std::future::ready(Some(map)))
+    }
 }
 
 pub trait SecContactSource: Send + Sync {
@@ -78,6 +93,7 @@ pub struct DartLatestFeed {
     client: Arc<SourceHttpClient>,
     keys: Arc<dyn DartKeySource>,
     hints: NewsLinkHints,
+    corp_map: Option<Arc<dyn DartCorpMapSource>>,
     seen: Mutex<SeenKeys>,
 }
 
@@ -98,13 +114,50 @@ impl DartLatestFeed {
             client,
             keys,
             hints,
+            corp_map: None,
             seen: Mutex::new(SeenKeys::default()),
+        }
+    }
+
+    #[must_use]
+    pub fn with_corp_map(mut self, corp_map: Arc<DartCorpCodeMap>) -> Self {
+        self.corp_map = Some(Arc::new(StaticCorpMap(corp_map)));
+        self
+    }
+
+    #[must_use]
+    pub fn with_corp_map_source(mut self, source: Arc<dyn DartCorpMapSource>) -> Self {
+        self.corp_map = Some(source);
+        self
+    }
+
+    fn remember_preferred(
+        &self,
+        url: &domain::NormalizedUrl,
+        corp_code: &crate::DartCorpCode,
+        corp_map: Option<&DartCorpCodeMap>,
+    ) {
+        let Some(map) = corp_map else {
+            return;
+        };
+        for preferred in map.preferred_symbols_for_corp_code(corp_code) {
+            if let Ok(instrument) = InstrumentId::try_new(preferred.as_str()) {
+                self.hints.remember(url, instrument);
+            }
+        }
+    }
+
+    async fn resolve_corp_map(&self) -> Option<Arc<DartCorpCodeMap>> {
+        match &self.corp_map {
+            Some(source) => source.corp_map().await,
+            None => None,
         }
     }
 
     async fn take_new(
         &self,
         page: &crate::DartDisclosurePage,
+        corp_map: Option<&DartCorpCodeMap>,
         observations: &mut Vec<CollectedObservation>,
     ) -> usize {
         let collected_at = self.client.now();
@@ -122,6 +175,7 @@ impl DartLatestFeed {
             {
                 self.hints.remember(&url, instrument);
             }
+            self.remember_preferred(&url, entry.corp_code(), corp_map);
             observations.push(CollectedObservation::new(
                 CollectedEntry::Disclosure(disclosure),
                 PublicationTime::NotProvided,
@@ -153,6 +207,7 @@ impl NewsFeed for DartLatestFeed {
         };
         let dart = DartDisclosureClient::new(Arc::clone(&self.client), Some(Arc::new(key)));
         let mut observations = Vec::new();
+        let mut resolved_corp_map: Option<Option<Arc<DartCorpCodeMap>>> = None;
         let mut page_no = 1_u32;
         loop {
             let page = match dart.fetch_page(today, today, page_no).await {
@@ -164,7 +219,11 @@ impl NewsFeed for DartLatestFeed {
                 Err(error) if page_no == 1 => return Err(error),
                 Err(_later_page) => break,
             };
-            let fresh = self.take_new(&page, &mut observations).await;
+            if resolved_corp_map.is_none() {
+                resolved_corp_map = Some(self.resolve_corp_map().await);
+            }
+            let current_map = resolved_corp_map.as_ref().and_then(Option::as_deref);
+            let fresh = self.take_new(&page, current_map, &mut observations).await;
             if fresh == 0 || page_no >= page.total_page() || page_no >= MAX_DART_PAGES {
                 break;
             }

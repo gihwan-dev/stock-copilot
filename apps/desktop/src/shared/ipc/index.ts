@@ -230,7 +230,12 @@ export type { RuleParts, RuleScorecardView } from "./rule-views";
 export { addWatchlist, removeWatchlist } from "./instruments-call";
 export { getInstrumentDetail, getInstruments } from "./instruments-call";
 export { getDashboardResearch } from "./dashboard-research";
-export type { ResearchEntryView, ResearchSection } from "./dashboard-research";
+export type {
+  ResearchEntryView,
+  ResearchNoticeView,
+  ResearchReasonView,
+  ResearchSection,
+} from "./dashboard-research";
 export type { ResearchSource } from "./dashboard-research";
 export type {
   CautionCodeView,

@@ -35,7 +35,11 @@ const SignalCard = (props: {
     props.card.proposal !== undefined &&
     props.card.proposal === props.spotlight;
   return (
-    <Stack gap="space-3" emphasis={lit ? "spotlight" : "plain"}>
+    <Stack
+      gap="space-3"
+      emphasis={lit ? "spotlight" : "plain"}
+      context={{ label: props.card.name, scopeKind: "item" }}
+    >
       <Text variant="label">
         {props.card.market === "closed"
           ? signalText("marketClosed", "ko")
