@@ -41,13 +41,7 @@ export { emptyInputValue, parseInputValue } from "./brand";
 
 export type { ChartDecimal, ChartCoordinate, ChartPath } from "./brand";
 export { parseChartDecimal, chartCoordinate, chartPath } from "./brand";
-export type {
-  FreeText,
-  FreeTextFold,
-  ExternalUrl,
-  LayoutPercent,
-  PanelShare,
-} from "./brand";
+export type { FreeText, FreeTextFold, ExternalUrl, PanelShare } from "./brand";
 export {
   appendFreeText,
   foldFreeText,
@@ -108,19 +102,17 @@ export { measureDockArea } from "./brand";
 
 export type { DockSnapshot } from "./widget-layout";
 export { addQuote, makeQuote, quotePreview, type Quote } from "./quote";
+export { floatDrag, type ClipboardResult } from "./float-drag";
 export {
-  floatDrag,
   idleContextPicker,
   nextPickerPreview,
   quoteTargetScope,
-  type ClipboardResult,
   type ContextAttrName,
   type ContextPickerControl,
   type ContextPickerHandlers,
   type ContextPickerSetter,
   type ContextPickerSnapshot,
   type ContextScopeHit,
-  type FloatHostControl,
   type InspectorScene,
   type QuoteBusMessage,
   type QuoteRequestHooks,
@@ -133,4 +125,5 @@ export {
   type ContextScopeKind,
   type InspectorPoint,
 } from "./context-scope";
-export { floatTools, type FloatingChatRect } from "./floating-chat";
+export { floatTools } from "./floating-chat";
+export type { ResizeEdge } from "./floating-resize";

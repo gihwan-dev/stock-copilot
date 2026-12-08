@@ -1,9 +1,12 @@
 import { QueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import {
+  contextTools,
+  emptyFreeText,
   idleContextPicker,
   nextPickerPreview,
   parseEntityId,
+  parseFreeText,
   screenPx,
   spotlightScrollDelta,
   type ContextPickerHandlers,
@@ -26,25 +29,27 @@ const store = new QueryClient({
 const pointerKey = ["picker-pointer"] as const;
 const guardKey = ["picker-guard"] as const;
 const seqKey = ["signal-seq"] as const;
-const abortOf = (c: Readonly<AbortController>): (() => void) => {
-  return (): void => {
+const abortOf =
+  (c: Readonly<AbortController>): (() => void) =>
+  (): void => {
     c.abort();
   };
-};
 const nextToken = (): EntityId | undefined => {
   const n = (store.getQueryData<EntityId>(seqKey)?.length ?? 0) + 1;
   const p = parseEntityId(`sig-${n.toString()}`);
-  if (p.kind !== "ok") return undefined;
-  store.setQueryData<EntityId>(seqKey, p.value);
-  return p.value;
+  if (p.kind === "ok") store.setQueryData<EntityId>(seqKey, p.value);
+  return p.kind === "ok" ? p.value : undefined;
 };
 const subscribeShow = (onToken: (token: EntityId) => void): (() => void) => {
   const c = new AbortController();
-  const on = (e: Readonly<Event>): void => {
-    const t = eventTokens.get(e) ?? nextToken();
-    if (t !== undefined) onToken(t);
-  };
-  document.addEventListener(showEvent, on, { signal: c.signal });
+  document.addEventListener(
+    showEvent,
+    (e: Readonly<Event>): void => {
+      const t = eventTokens.get(e) ?? nextToken();
+      if (t !== undefined) onToken(t);
+    },
+    { signal: c.signal },
+  );
   return abortOf(c);
 };
 export const showSignalCards = (): void => {
@@ -71,14 +76,11 @@ export const useApprovalRequestMemory = (): void => {
 };
 const revealSpotlight = (): void => {
   const card = document.querySelector("[data-spotlight]");
-  const all =
-    card === null
-      ? []
-      : Array.from(document.querySelectorAll("[data-scroll-viewport]"));
-  const scroller = all.findLast(
-    (n) => card !== null && n.contains(card) && n.scrollHeight > n.clientHeight,
-  );
-  if (card === null || scroller === undefined) return;
+  if (card === null) return;
+  const scroller = Array.from(
+    document.querySelectorAll("[data-scroll-viewport]"),
+  ).findLast((n) => n.contains(card) && n.scrollHeight > n.clientHeight);
+  if (scroller === undefined) return;
   const v = scroller.getBoundingClientRect();
   const act = card.querySelector("button:not([aria-expanded])");
   scroller.scrollBy({
@@ -119,11 +121,21 @@ const hitSel = (
 const stopEvt = (e: Readonly<Event>): void => {
   e.preventDefault();
   e.stopPropagation();
+  e.stopImmediatePropagation();
+};
+const isPickerCombo = (e: Readonly<KeyboardEvent>): "yes" | "no" => {
+  if (!e.ctrlKey || !e.shiftKey || e.metaKey || e.altKey) return "no";
+  const [k, c] = [parseFreeText(e.key), parseFreeText(e.code)];
+  const a = k.kind === "ok" ? k.value : emptyFreeText;
+  return contextTools.isPickerKey(a, c.kind === "ok" ? c.value : emptyFreeText);
+};
+const setGuard = (v: "suppress" | "none"): void => {
+  store.setQueryData<"suppress" | "none">(guardKey, v);
 };
 const enterPicker = (
   e: Readonly<MouseEvent>,
   cfg: {
-    readonly sup: "suppress" | "none";
+    readonly sup: "suppress" | "keep";
     readonly mode: "idle" | "picking";
     readonly set: ContextPickerSetter;
   },
@@ -136,12 +148,10 @@ const enterPicker = (
   )
     return;
   stopEvt(e);
+  if (cfg.sup === "suppress") setGuard("suppress");
   if (cfg.mode !== "idle") return;
-  store.setQueryData<"suppress" | "none">(guardKey, cfg.sup);
-  store.setQueryData<InspectorPoint>(pointerKey, {
-    x: screenPx(e.clientX),
-    y: screenPx(e.clientY),
-  });
+  const pt = { x: screenPx(e.clientX), y: screenPx(e.clientY) };
+  store.setQueryData<InspectorPoint>(pointerKey, pt);
   cfg.set({ mode: "picking", preview: undefined });
 };
 export const attachGlobalPicker = (
@@ -154,15 +164,16 @@ export const attachGlobalPicker = (
     if (e.button === 0) enterPicker(e, { sup: "suppress", mode, set });
   };
   const onMenu = (e: Readonly<MouseEvent>): void => {
-    enterPicker(e, { sup: "none", mode, set });
+    enterPicker(e, { sup: "keep", mode, set });
+  };
+  const onClick = (e: Readonly<MouseEvent>): void => {
+    if (store.getQueryData<"suppress" | "none">(guardKey) !== "suppress")
+      return;
+    stopEvt(e);
+    setGuard("none");
   };
   const onKey = (e: Readonly<KeyboardEvent>): void => {
-    const combo =
-      e.ctrlKey &&
-      e.shiftKey &&
-      !e.metaKey &&
-      !e.altKey &&
-      e.key.toLowerCase() === "c";
+    const combo = isPickerCombo(e) === "yes";
     if (!combo && !(mode === "picking" && e.key === "Escape")) return;
     stopEvt(e);
     set((cur) =>
@@ -171,8 +182,11 @@ export const attachGlobalPicker = (
         : idleContextPicker,
     );
   };
-  document.addEventListener("mousedown", onDown, o);
+  (["pointerdown", "mousedown"] as const).forEach((t) => {
+    document.addEventListener(t, onDown, o);
+  });
   document.addEventListener("contextmenu", onMenu, o);
+  document.addEventListener("click", onClick, o);
   document.addEventListener("keydown", onKey, o);
   return abortOf(c);
 };
@@ -182,10 +196,6 @@ const onPickClick = (
 ): void => {
   if (hitSel(e.target, cancelSel) === "yes") return;
   stopEvt(e);
-  if (store.getQueryData<"suppress" | "none">(guardKey) === "suppress") {
-    store.setQueryData<"suppress" | "none">(guardKey, "none");
-    return;
-  }
   const q = h.quote({ x: screenPx(e.clientX), y: screenPx(e.clientY) });
   if (q !== undefined) h.announce(q);
   h.onPickerChange(idleContextPicker);
@@ -200,35 +210,38 @@ export const attachActivePicker = (h: ContextPickerHandlers): (() => void) => {
     h.onPickerChange((cur) => nextPickerPreview(cur, hit?.preview));
   };
   const onMove = (e: Readonly<MouseEvent>): void => {
-    hover({ x: screenPx(e.clientX), y: screenPx(e.clientY) });
+    const pt = { x: screenPx(e.clientX), y: screenPx(e.clientY) };
+    const prev = store.getQueryData<InspectorPoint>(pointerKey);
+    if (prev?.x !== pt.x || prev.y !== pt.y) hover(pt);
   };
   const onDown = (e: Readonly<PointerEvent>): void => {
-    store.setQueryData<"suppress" | "none">(guardKey, "none");
+    setGuard("none");
     if (hitSel(e.target, cancelSel) === "no") stopEvt(e);
-  };
-  const onClick = (e: Readonly<MouseEvent>): void => {
-    onPickClick(e, h);
   };
   const repaint = (): void => {
     const p = store.getQueryData<InspectorPoint>(pointerKey);
     if (p !== undefined) hover(p);
   };
-  document.addEventListener("pointermove", onMove, o);
-  document.addEventListener("mousemove", onMove, o);
+  const onClick = (e: Readonly<MouseEvent>): void => {
+    onPickClick(e, h);
+  };
+  (["pointermove", "mousemove"] as const).forEach((t) => {
+    document.addEventListener(t, onMove, o);
+  });
   document.addEventListener("pointerdown", onDown, o);
   document.addEventListener("click", onClick, o);
   document.addEventListener("scroll", repaint, o);
-  const resize =
+  const ro =
     typeof ResizeObserver === "function"
       ? new ResizeObserver(repaint)
       : undefined;
-  resize?.observe(document.documentElement);
+  ro?.observe(document.documentElement);
   const frame = requestAnimationFrame(repaint);
   return (): void => {
     cancelAnimationFrame(frame);
     c.abort();
-    resize?.disconnect();
-    store.setQueryData<"suppress" | "none">(guardKey, "none");
+    ro?.disconnect();
+    setGuard("none");
     store.setQueryData<InspectorPoint | undefined>(pointerKey, undefined);
     paintInspectorCanvas({});
   };

@@ -168,16 +168,6 @@ export const useCanvasEffect = (
   }, []);
 };
 
-export const useMountEffect = (
-  attach: () => (() => void) | undefined,
-): void => {
-  const start = useEffectEvent(attach);
-  useEffect(() => {
-    const cleanup = start();
-    return cleanup;
-  }, []);
-};
-
 export const useCoreEvent = (): void => {
   const client = useQueryClient();
   useEffect(

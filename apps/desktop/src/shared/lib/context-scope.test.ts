@@ -55,3 +55,23 @@ test("contextSnippet flattens multiline text and clips long previews", () => {
   expect(Array.from(clipped ?? "")).toHaveLength(64);
   expect(clipped?.endsWith("…")).toBe(true);
 });
+
+test("isPickerKey matches both Latin c/C and Korean IME KeyC", () => {
+  expect(contextTools.isPickerKey(words("c"), words("KeyC"))).toBe("yes");
+  expect(contextTools.isPickerKey(words("C"), words("KeyC"))).toBe("yes");
+  expect(
+    contextTools.isPickerKey(
+      words(String.fromCodePoint(0x314a)),
+      words("KeyC"),
+    ),
+  ).toBe("yes");
+  expect(contextTools.isPickerKey(words("Process"), words("KeyC"))).toBe("yes");
+  expect(contextTools.isPickerKey(words("c"), words(""))).toBe("yes");
+  expect(contextTools.isPickerKey(words("v"), words("KeyV"))).toBe("no");
+  expect(
+    contextTools.isPickerKey(
+      words(String.fromCodePoint(0x314d)),
+      words("KeyV"),
+    ),
+  ).toBe("no");
+});

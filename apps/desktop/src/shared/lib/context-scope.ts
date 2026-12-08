@@ -130,6 +130,9 @@ const makeContextHit = (
   },
 });
 
+const isPickerShortcutKey = (key: FreeText, code: FreeText): "yes" | "no" =>
+  code === "KeyC" || key.toLowerCase() === "c" ? "yes" : "no";
+
 export const contextTools = {
   composePath: composeContextPath,
   normalizeBody: normalizeContextBody,
@@ -139,4 +142,5 @@ export const contextTools = {
   snippet: contextSnippet,
   isSkippedTag: isSkippedContextTag,
   joinText: joinContextElementText,
+  isPickerKey: isPickerShortcutKey,
 } as const;

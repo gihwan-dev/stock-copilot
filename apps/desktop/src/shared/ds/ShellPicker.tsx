@@ -76,23 +76,31 @@ export const ContextPickerHud = (props: {
 }): ReactElement => {
   const preview = props.picker.state.preview;
   return (
-    <div className="pointer-catch inline-flex items-center gap-space-2 max-w-full px-space-3 py-space-2 rounded-md bg-surface-raised border-hairline border-solid border-line-strong shadow-popover text-body-sm text-ink">
-      <Icon name="target" size="icon-sm" />
-      <span className="font-semibold text-ink">
-        {preview === undefined ? (
-          text("shell.pickContextHint", "ko")
-        ) : (
-          <DataText value={asDataText(preview.path)} variant="emphasis" />
-        )}
+    <div
+      role="status"
+      aria-live="polite"
+      className="pointer-catch flex items-center gap-space-2 max-w-full scroll-flex px-space-3 py-space-2 rounded-md bg-surface-raised border-hairline border-solid border-line-strong shadow-popover text-body-sm text-ink"
+    >
+      <span className="inline-flex flex-none">
+        <Icon name="target" size="icon-sm" />
       </span>
-      {preview?.snippet === undefined ? null : (
-        <DataText value={preview.snippet} variant="caption" />
-      )}
+      <div className="flex flex-wrap items-center gap-x-space-2 gap-y-gap-hairline flex-1 scroll-flex status-sentence">
+        <span className="font-semibold text-ink status-sentence">
+          {preview === undefined ? (
+            text("shell.pickContextHint", "ko")
+          ) : (
+            <DataText value={asDataText(preview.path)} variant="emphasis" />
+          )}
+        </span>
+        {preview?.snippet === undefined ? null : (
+          <DataText value={preview.snippet} variant="caption" />
+        )}
+      </div>
       <button
         type="button"
         data-context-picker-cancel=""
         onClick={props.picker.cancel}
-        className="inline-flex items-center px-space-2 py-space-1 rounded-sm cursor-pointer bg-surface-sunken text-body-sm font-semibold text-ink hover:bg-surface focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-focus-ring"
+        className="inline-flex flex-none items-center px-space-2 py-space-1 rounded-sm cursor-pointer bg-surface-sunken text-body-sm font-semibold text-ink hover:bg-surface focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-focus-ring"
       >
         {text("shell.pickContextCancel", "ko")}
       </button>
@@ -139,6 +147,7 @@ export const ChatDragHandle = (props: {
   readonly onReset?: (() => void) | undefined;
 }): ReactElement => (
   <div
+    role="region"
     data-chat-drag-handle=""
     aria-label={text("shell.dragChat", "ko")}
     title={text("shell.dragChatHint", "ko")}

@@ -49,14 +49,11 @@ const reachable = (page, label) =>
 
 const sheetHandle = (page) =>
   page.getByRole("separator", { name: "채팅 너비 조절" });
-const rightSheetHandle = (page) =>
-  page.getByRole("separator", { name: "채팅 오른쪽 너비 조절" });
 const topSheetHandle = (page) =>
   page.getByRole("separator", { name: "채팅 높이 조절" });
 const panelBox = (page) =>
-  sheetHandle(page).locator("xpath=following-sibling::*[1]").boundingBox();
-const windowBox = (page) =>
   page.locator("[data-assistant-window]").boundingBox();
+const windowBox = panelBox;
 const frameBox = (page) =>
   page.locator('aside[aria-label="AI 채팅"]').boundingBox();
 const sheetMinimum = 448;
@@ -70,11 +67,7 @@ const setWidth = async (page, width) => {
 const widthHolds = async (page, width) => {
   const panel = await panelBox(page);
   const frame = await frameBox(page);
-  const leftSep = await sheetHandle(page).boundingBox();
-  const rightSep = await rightSheetHandle(page).boundingBox();
-  const available =
-    frame.width - (leftSep?.width ?? 0) - (rightSep?.width ?? 0);
-  const widest = Math.max(sheetMinimum, available * sheetMaximum);
+  const widest = Math.max(sheetMinimum, frame.width * sheetMaximum);
   if (width === "narrowest") return Math.abs(panel.width - sheetMinimum) <= 1;
   if (width === "widest") return Math.abs(panel.width - widest) <= 2;
   return panel.width >= sheetMinimum - 1 && panel.width <= widest + 2;
@@ -679,12 +672,219 @@ test("floating chat window drags freely in 2D, resizes vertically, persists acro
       assert.ok(Math.abs(restored.x - resized.x) <= 8);
       assert.ok(Math.abs(restored.y - resized.y) <= 8);
       assert.ok(Math.abs(restored.height - resized.height) <= 8);
+      await page.locator("aside textarea").last().fill("draft-survives-reset");
       await page.locator("[data-chat-drag-handle]").dblclick();
       await page.waitForTimeout(100);
       const reset = await windowBox(page);
       assert.ok(Math.abs(reset.x - before.x) <= 4);
       assert.ok(Math.abs(reset.width - before.width) <= 4);
       assert.ok(Math.abs(reset.height - before.height) <= 6);
+      assert.equal(
+        await page.locator("aside textarea").last().inputValue(),
+        "draft-survives-reset",
+      );
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+test("shortened floating chat leaves empty background above its edges clickable and releases drag on window blur", async () => {
+  await withAuditServer(async (target) => {
+    const { context, page } = await openPage(target, "home-ready", "wide");
+    try {
+      await openChat(page);
+      await topSheetHandle(page).press("End");
+      await page.waitForTimeout(100);
+      const win = await windowBox(page);
+      const frame = await frameBox(page);
+      assert.ok(win.y > frame.y + 80);
+      const hitAboveEdges = await page.evaluate(
+        ({ xLeft, xRight, yAbove }) => {
+          const aside = globalThis.document.querySelector(
+            'aside[aria-label="AI 채팅"]',
+          );
+          const leftHit = globalThis.document.elementFromPoint(xLeft, yAbove);
+          const rightHit = globalThis.document.elementFromPoint(xRight, yAbove);
+          return {
+            leftBlocked: leftHit !== null && aside.contains(leftHit),
+            rightBlocked: rightHit !== null && aside.contains(rightHit),
+          };
+        },
+        {
+          xLeft: Math.round(win.x),
+          xRight: Math.round(win.x + win.width - 1),
+          yAbove: Math.round(win.y - 24),
+        },
+      );
+      assert.deepEqual(hitAboveEdges, {
+        leftBlocked: false,
+        rightBlocked: false,
+      });
+      const aboveTarget = await page.evaluate((chatTop) => {
+        const aside = globalThis.document.querySelector(
+          'aside[aria-label="AI 채팅"]',
+        );
+        const tab = [
+          ...globalThis.document.querySelectorAll(
+            'main [role="tab"], main button',
+          ),
+        ].find((el) => {
+          const r = el.getBoundingClientRect();
+          return (
+            r.width > 0 &&
+            r.height > 0 &&
+            r.bottom < chatTop - 20 &&
+            r.top > 60 &&
+            r.right > 600
+          );
+        });
+        if (tab === undefined) return null;
+        const r = tab.getBoundingClientRect();
+        const hit = globalThis.document.elementFromPoint(
+          r.left + r.width / 2,
+          r.top + r.height / 2,
+        );
+        return {
+          x: r.left + r.width / 2,
+          y: r.top + r.height / 2,
+          blocked: hit !== null && aside.contains(hit),
+        };
+      }, win.y);
+      assert.notEqual(aboveTarget, null);
+      assert.equal(aboveTarget.blocked, false);
+      await page.mouse.click(aboveTarget.x, aboveTarget.y);
+
+      const handle = await page
+        .locator("[data-chat-drag-handle]")
+        .boundingBox();
+      await page.mouse.move(
+        handle.x + handle.width / 2,
+        handle.y + handle.height / 2,
+      );
+      await page.mouse.down();
+      await page.mouse.move(
+        handle.x + handle.width / 2 - 80,
+        handle.y + handle.height / 2,
+        { steps: 4 },
+      );
+      await page.evaluate(() => {
+        globalThis.dispatchEvent(new globalThis.Event("blur"));
+      });
+      const afterBlur = await windowBox(page);
+      await page.mouse.move(
+        handle.x + handle.width / 2 - 260,
+        handle.y + handle.height / 2,
+        { steps: 4 },
+      );
+      await page.mouse.up();
+      const afterMove = await windowBox(page);
+      assert.ok(Math.abs(afterMove.x - afterBlur.x) <= 2);
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+test("minimum-height floating chat keeps composer and send button inside bounds with multiple quotes and expanded notice", async () => {
+  await withAuditServer(async (target) => {
+    for (const size of ["minimum", "wide"]) {
+      const { context, page } = await openPage(target, "home-ready", size);
+      try {
+        await openChat(page);
+        await topSheetHandle(page).press("End");
+        await page.waitForTimeout(100);
+        const noticeToggle = page
+          .locator("[data-assistant-window]")
+          .getByRole("button", { name: /투자 자료/ });
+        if ((await noticeToggle.count()) > 0) await noticeToggle.click();
+        await page.evaluate(() => {
+          const targetNode = globalThis.document.querySelector(
+            "[data-assistant-shell]",
+          );
+          for (const sample of [
+            "예시전자 005930 첫 번째 인용 항목입니다",
+            "예시바이오 207940 두 번째 인용 항목입니다",
+            "예시금융 105560 세 번째 인용 항목입니다",
+          ]) {
+            const dt = new globalThis.DataTransfer();
+            dt.setData("text/plain", sample);
+            targetNode.dispatchEvent(
+              new globalThis.DragEvent("drop", {
+                bubbles: true,
+                cancelable: true,
+                dataTransfer: dt,
+              }),
+            );
+          }
+        });
+        await page.waitForFunction(
+          () =>
+            globalThis.document.querySelectorAll(
+              'aside[aria-label="AI 채팅"] button[aria-label="인용 지우기"]',
+            ).length >= 3,
+        );
+        const win = await windowBox(page);
+        const textarea = page.locator("aside textarea").last();
+        const send = page
+          .locator("[data-assistant-window]")
+          .getByRole("button", { name: "보내기" });
+        await textarea.fill("최소 높이 전송 확인");
+        const inputBox = await textarea.boundingBox();
+        const sendBox = await send.boundingBox();
+        const diag = JSON.stringify({ size, win, inputBox, sendBox });
+        assert.ok(inputBox.y >= win.y, diag);
+        assert.ok(inputBox.y + inputBox.height <= win.y + win.height + 1, diag);
+        assert.ok(sendBox.y >= win.y, diag);
+        assert.ok(sendBox.y + sendBox.height <= win.y + win.height + 1, diag);
+        await send.click({ trial: true });
+      } finally {
+        await context.close();
+      }
+    }
+  });
+});
+
+test("Korean IME Ctrl+Shift+C enters context picker and HUD stays within 960x640 viewport", async () => {
+  await withAuditServer(async (target) => {
+    const { context, page } = await openPage(target, "home-ready", "minimum");
+    try {
+      await page.evaluate(() => {
+        globalThis.document.dispatchEvent(
+          new globalThis.KeyboardEvent("keydown", {
+            key: "ㅊ",
+            code: "KeyC",
+            ctrlKey: true,
+            shiftKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      const hudStatus = page.locator(
+        '[data-context-picker-hud] [role="status"][aria-live="polite"]',
+      );
+      await hudStatus.waitFor();
+      await page.locator("[data-context-picker-canvas]").waitFor();
+      const scopeCard = page.locator('[data-context-scope="card"]').first();
+      await scopeCard.waitFor();
+      const cardBox = await scopeCard.boundingBox();
+      await page.mouse.move(
+        cardBox.x + cardBox.width / 2,
+        cardBox.y + cardBox.height / 2,
+      );
+      const hudBox = await hudStatus.boundingBox();
+      const cancelBox = await page
+        .locator("[data-context-picker-cancel]")
+        .boundingBox();
+      assert.ok(hudBox.x >= 0);
+      assert.ok(hudBox.x + hudBox.width <= sizes.minimum.width + 1);
+      assert.ok(cancelBox.width >= 32);
+      assert.ok(cancelBox.x + cancelBox.width <= hudBox.x + hudBox.width + 1);
+      await page.click("[data-context-picker-cancel]");
+      await page
+        .locator("[data-context-picker-canvas]")
+        .waitFor({ state: "detached" });
     } finally {
       await context.close();
     }

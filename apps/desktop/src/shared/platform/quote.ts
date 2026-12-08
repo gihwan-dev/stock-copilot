@@ -3,9 +3,11 @@ import {
   showPopupMenu,
   type ILayoutProps,
 } from "flexlayout-react";
-import type {
-  DragEvent as ReactDragEvent,
-  MouseEvent as ReactMouseEvent,
+import {
+  useEffect,
+  useEffectEvent,
+  type DragEvent as ReactDragEvent,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
   contextTools,
@@ -23,8 +25,7 @@ import {
   type QuoteRequestHooks,
 } from "../lib";
 import { attachActivePicker, attachGlobalPicker } from "./signal-guide";
-import { useMountEffect, usePickerHost } from "./useCoreEvent";
-
+import { usePickerHost } from "./useCoreEvent";
 const quoteEvent = "stock-copilot:quote";
 const payloads = new WeakMap<Event, QuoteBusMessage>();
 const sendMsg = (msg: QuoteBusMessage): void => {
@@ -42,8 +43,9 @@ const readText = (
   el: Readonly<Element> | null | undefined,
   name?: ContextAttrName,
 ): FreeText | undefined => {
-  const raw = name === undefined ? el?.textContent : el?.getAttribute(name);
-  const p = parseFreeText(raw?.trim());
+  const p = parseFreeText(
+    (name === undefined ? el?.textContent : el?.getAttribute(name))?.trim(),
+  );
   return p.kind === "ok" && p.value !== "" ? p.value : undefined;
 };
 const pageLabel = (el: Readonly<Element> | undefined): FreeText | undefined =>
@@ -127,12 +129,13 @@ export const showDockMenu: NonNullable<ILayoutProps["onContextMenu"]> = (
   if (container === null) return;
   const panel = parseDockPanel(node.getId());
   const std = new ContextMenuBuilder(node).addStandard();
-  const menu =
-    panel === undefined ? std : std.addDivider().addCustom(askItem(panel));
+  const items = (
+    panel === undefined ? std : std.addDivider().addCustom(askItem(panel))
+  ).build();
   showPopupMenu({
     container,
     anchor: { x: e.clientX, y: e.clientY },
-    items: menu.build(),
+    items,
     onClose: noop,
   });
 };
@@ -171,19 +174,17 @@ const nodeText = (node: Readonly<Node>): FreeText | undefined => {
     return p.kind === "ok" ? p.value : undefined;
   }
   const tag = elementTag(node);
-  return tag === undefined
-    ? undefined
-    : contextTools.joinText(
-        tag,
-        Array.from(node.childNodes).flatMap((c) => {
-          const t = nodeText(c);
-          return t === undefined ? [] : [t];
-        }),
-      );
+  if (tag === undefined) return undefined;
+  const kids = Array.from(node.childNodes).flatMap((c) => {
+    const t = nodeText(c);
+    return t === undefined ? [] : [t];
+  });
+  return contextTools.joinText(tag, kids);
 };
 const scopeAt = (pt: InspectorPoint): Element | undefined => {
   const hit = document.elementFromPoint(pt.x, pt.y);
-  return hit?.closest("[data-assistant-shell], [data-context-picker-hud]") !==
+  if (hit === null) return undefined;
+  return hit.closest("[data-assistant-shell], [data-context-picker-hud]") !==
     null
     ? undefined
     : (hit.closest("[data-context-scope]") ?? undefined);
@@ -208,37 +209,40 @@ const quoteScopeAt = (pt: InspectorPoint): Quote | undefined => {
     ? undefined
     : contextTools.buildQuote(scopeLabels(scope), body);
 };
-const announce = (quote: Quote): void => {
-  sendMsg({ kind: "quote", quote });
-};
 export const useQuoteRequests = (r: QuoteRequestHooks): void => {
   const set = r.onPickerChange;
-  usePickerHost(
-    r.pickerMode,
-    () =>
-      set === undefined
-        ? undefined
-        : attachGlobalPicker(r.pickerMode ?? "idle", set),
-    () =>
-      set === undefined
-        ? undefined
-        : attachActivePicker({
-            inspect: inspectScopeAt,
-            quote: quoteScopeAt,
-            announce,
-            onPickerChange: set,
-          }),
-  );
-  useMountEffect(() => {
+  const onQuote = useEffectEvent((e: Readonly<Event>): void => {
+    const m = payloads.get(e);
+    if (m?.kind === "quote") r.onQuote(m.quote);
+    else if (m?.kind === "frame") r.onFrame(m.panel);
+  });
+  const global = (): (() => void) | undefined =>
+    set === undefined
+      ? undefined
+      : attachGlobalPicker(r.pickerMode ?? "idle", set);
+  const active = (): (() => void) | undefined =>
+    set === undefined
+      ? undefined
+      : attachActivePicker({
+          inspect: inspectScopeAt,
+          quote: quoteScopeAt,
+          announce: (quote): void => {
+            sendMsg({ kind: "quote", quote });
+          },
+          onPickerChange: set,
+        });
+  usePickerHost(r.pickerMode, global, active);
+  useEffect(() => {
     const c = new AbortController();
-    const on = (e: Readonly<Event>): void => {
-      const m = payloads.get(e);
-      if (m?.kind === "quote") r.onQuote(m.quote);
-      else if (m?.kind === "frame") r.onFrame(m.panel);
-    };
-    document.addEventListener(quoteEvent, on, { signal: c.signal });
+    document.addEventListener(
+      quoteEvent,
+      (e): void => {
+        onQuote(e);
+      },
+      { signal: c.signal },
+    );
     return (): void => {
       c.abort();
     };
-  });
+  }, []);
 };

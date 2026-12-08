@@ -2,12 +2,14 @@ import { useState, type ReactElement } from "react";
 import { chatCommit, chatEventValue } from "../platform/input";
 import { emptyFreeText, parseFreeText, text, type FreeText } from "../lib";
 import { Button } from "./Button";
+import { ScrollArea } from "./ScrollArea";
 type Props = {
   readonly onSend: (value: FreeText) => void;
   readonly status?: "ready" | "sending";
   readonly draft?: FreeText;
   readonly onDraftChange?: (value: FreeText) => void;
   readonly secondaryAction?: ReactElement | undefined;
+  readonly attachments?: ReactElement | undefined;
   readonly layout?: "stacked" | "compact";
 };
 type EditorProps = {
@@ -17,6 +19,7 @@ type EditorProps = {
   readonly draft?: FreeText | undefined;
   readonly onDraftChange?: ((value: FreeText) => void) | undefined;
   readonly secondaryAction?: ReactElement | undefined;
+  readonly attachments?: ReactElement | undefined;
   readonly layout?: "stacked" | "compact" | undefined;
 };
 const useDraft = (
@@ -91,6 +94,26 @@ const CompactActions = (props: {
     </div>
   </div>
 );
+const AttachmentTray = (props: {
+  readonly attachments: ReactElement | undefined;
+}): ReactElement | null =>
+  props.attachments === undefined ? null : (
+    <div className="flex flex-col max-h-chat-input-max scroll-flex">
+      <ScrollArea direction="vertical">{props.attachments}</ScrollArea>
+    </div>
+  );
+const StackedBody = (props: {
+  readonly field: ReactElement;
+  readonly button: ReactElement;
+}): ReactElement => (
+  <>
+    <label className="flex flex-none status-sentence flex-col gap-space-1 text-label">
+      {text("chat.label", "ko")}
+      {props.field}
+    </label>
+    <div className="flex flex-none flex-col">{props.button}</div>
+  </>
+);
 const ChatEditor = (props: EditorProps): ReactElement => {
   const [value, setValue] = useDraft(props);
   const status = props.status ?? "ready";
@@ -129,22 +152,21 @@ const ChatEditor = (props: EditorProps): ReactElement => {
       {text(status === "sending" ? "chat.sending" : "chat.send", "ko")}
     </Button>
   );
-  return compact === "compact" ? (
-    <div className="flex status-sentence flex-col gap-space-2 text-ink">
-      {field}
-      <CompactActions
-        status={status}
-        secondaryAction={props.secondaryAction}
-        send={button}
-      />
-    </div>
-  ) : (
-    <div className="flex status-sentence flex-col gap-space-2 text-ink">
-      <label className="flex status-sentence flex-col gap-space-1 text-label">
-        {text("chat.label", "ko")}
-        {field}
-      </label>
-      {button}
+  return (
+    <div className="flex status-sentence flex-col gap-space-2 text-ink scroll-flex">
+      <AttachmentTray attachments={props.attachments} />
+      {compact === "compact" ? (
+        <div className="flex flex-none flex-col gap-space-2">
+          {field}
+          <CompactActions
+            status={status}
+            secondaryAction={props.secondaryAction}
+            send={button}
+          />
+        </div>
+      ) : (
+        <StackedBody field={field} button={button} />
+      )}
     </div>
   );
 };
@@ -157,6 +179,7 @@ export const ChatInput = (props: Props): ReactElement => (
     draft={props.draft}
     onDraftChange={props.onDraftChange}
     secondaryAction={props.secondaryAction}
+    attachments={props.attachments}
     layout={props.layout}
   />
 );

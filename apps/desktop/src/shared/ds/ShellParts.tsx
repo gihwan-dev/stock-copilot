@@ -103,7 +103,7 @@ export const ChatFooter = (props: {
   readonly composer: ReactElement | null;
 }): ReactElement | null =>
   props.composer === null ? null : (
-    <div className="flex-none px-space-4 pt-space-3 pb-space-4 border-t-hairline border-solid border-line bg-surface">
+    <div className="flex flex-col scroll-flex px-space-4 pt-space-3 pb-space-4 border-t-hairline border-solid border-line bg-surface">
       {props.composer}
     </div>
   );

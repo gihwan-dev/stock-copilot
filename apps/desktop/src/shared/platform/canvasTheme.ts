@@ -97,8 +97,10 @@ export const useCandleCanvas = (
     const canvas = ref.current;
     if (canvas === null) return;
     const b = canvas.getBoundingClientRect();
-    canvas.width = Math.round(b.width * devicePixelRatio);
-    canvas.height = Math.round(b.height * devicePixelRatio);
+    const w = Math.round(b.width * devicePixelRatio);
+    const h = Math.round(b.height * devicePixelRatio);
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
     const pal =
       scene.palette ??
       candleTools.paletteFromJoined(tokensKey(themeHost(canvas), "p"));
@@ -129,52 +131,83 @@ export const useCandleCanvas = (
     };
   });
 };
+const drawInspectorFill = (
+  fill: Readonly<HTMLCanvasElement> | null,
+  plan: ReturnType<typeof candleTools.inspectorPlan>,
+  pri: string,
+): void => {
+  const ctx = fill?.getContext("2d") ?? null;
+  if (fill === null || ctx === null) return;
+  ctx.clearRect(0, 0, fill.width, fill.height);
+  if (plan.box === undefined || pri === "") return;
+  ctx.fillStyle = pri;
+  ctx.fillRect(plan.box.left, plan.box.top, plan.box.width, plan.box.height);
+};
 const drawInspector = (
   canvas: Readonly<HTMLCanvasElement>,
   plan: ReturnType<typeof candleTools.inspectorPlan>,
-  d: number,
+  cfg: {
+    readonly d: number;
+    readonly pri: string;
+    readonly halo: string;
+  },
 ): void => {
   const ctx = canvas.getContext("2d");
   if (ctx === null) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  const css = getComputedStyle(document.documentElement);
-  const p = parseCanvasColor(css.getPropertyValue("--color-primary"));
-  const h = parseCanvasColor(css.getPropertyValue("--color-surface-raised"));
-  const pri = p.kind === "ok" ? p.value : "";
-  const halo = h.kind === "ok" ? h.value : "";
   const st = (c: string, lw: number, ls: readonly CanvasSegment[]): void => {
     ctx.strokeStyle = c;
     ctx.lineWidth = lw;
     segs(ctx, ls);
   };
-  if (plan.box !== undefined) {
-    ctx.fillStyle = pri.length === 7 ? [pri, "24"].join("") : pri;
-    ctx.fillRect(plan.box.left, plan.box.top, plan.box.width, plan.box.height);
-  }
-  st(halo, 4 * d, plan.lines);
-  st(pri, 2 * d, plan.lines);
-  if (plan.corners.length > 0) st(pri, 3 * d, plan.corners);
+  st(cfg.halo, 4 * cfg.d, plan.lines);
+  st(cfg.pri, 2 * cfg.d, plan.lines);
+  if (plan.corners.length > 0) st(cfg.pri, 3 * cfg.d, plan.corners);
   if (plan.dot !== undefined) {
-    ctx.fillStyle = pri;
+    ctx.fillStyle = cfg.pri;
     ctx.beginPath();
-    ctx.arc(plan.dot.x, plan.dot.y, 2 * d, 0, Math.PI * 2);
+    ctx.arc(plan.dot.x, plan.dot.y, 2 * cfg.d, 0, Math.PI * 2);
     ctx.fill();
   }
+};
+const sizedCanvas = (
+  sel: string,
+  w: number,
+  h: number,
+): HTMLCanvasElement | null => {
+  const canvas = document.querySelector<HTMLCanvasElement>(sel);
+  if (canvas === null) return null;
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
+  return canvas;
+};
+const readTokenColor = (name: string): string => {
+  const p = parseCanvasColor(
+    getComputedStyle(document.documentElement).getPropertyValue(name),
+  );
+  return p.kind === "ok" ? p.value : "";
 };
 export const paintInspectorCanvas = (scene: InspectorScene): void => {
   if (typeof document === "undefined" || typeof getComputedStyle !== "function")
     return;
-  const sel = "[data-context-picker-canvas]";
-  const canvas = document.querySelector<HTMLCanvasElement>(sel);
-  if (canvas === null) return;
+  const host = document.querySelector<HTMLCanvasElement>(
+    "[data-context-picker-canvas]",
+  );
+  if (host === null) return;
   const d = devicePixelRatio;
-  const b = canvas.getBoundingClientRect();
-  canvas.width = Math.round(b.width * d);
-  canvas.height = Math.round(b.height * d);
+  const b = host.getBoundingClientRect();
+  const w = Math.round(b.width * d);
+  const h = Math.round(b.height * d);
+  const canvas = sizedCanvas("[data-context-picker-canvas]", w, h);
+  const fill = sizedCanvas("[data-context-picker-fill]", w, h);
+  if (canvas === null || w <= 0 || h <= 0) return;
   const plan = candleTools.inspectorPlan(
     { x: screenPx(b.left), y: screenPx(b.top) },
     screenPx(d),
     scene,
   );
-  if (canvas.width > 0 && canvas.height > 0) drawInspector(canvas, plan, d);
+  const pri = readTokenColor("--color-primary");
+  const halo = readTokenColor("--color-surface-raised");
+  drawInspectorFill(fill, plan, pri);
+  drawInspector(canvas, plan, { d, pri, halo });
 };

@@ -4,11 +4,12 @@ import {
   layoutPercent,
   panelShareText,
   parseFreeText,
+  screenPx,
   type FreeText,
+  type LayoutDelta,
   type LayoutPercent,
   type PanelShare,
 } from "./brand";
-
 export type FloatingChatRect = {
   readonly left: LayoutPercent;
   readonly width: LayoutPercent;
@@ -24,10 +25,22 @@ const sheetLimits = {
   id: "assistant-column",
   minSize: 448,
   maxSize: "85",
-  minHeight: 280,
+  minHeight: 440,
+} as const;
+const sheetMinPx = {
+  width: screenPx(sheetLimits.minSize),
+  height: screenPx(sheetLimits.minHeight),
 } as const;
 const chatShareBounds = { min: 25, max: 50, initial: 33 } as const;
 const sheetShareBounds = { min: 20, max: 85, initial: 50 } as const;
+const heightShareBounds = {
+  min: layoutPercent(35),
+  max: layoutPercent(100),
+} as const;
+const widthShareBounds = {
+  min: layoutPercent(20),
+  max: layoutPercent(85),
+} as const;
 const chatLimits = {
   min: clampPanelShare(25, chatShareBounds),
   max: clampPanelShare(50, chatShareBounds),
@@ -65,14 +78,8 @@ const bound = (
   return roundTenth(value);
 };
 const clampFloatingRect = (rect: FloatingChatRect): FloatingChatRect => {
-  const width = bound(rect.width, {
-    min: layoutPercent(limits.minWidth),
-    max: layoutPercent(limits.maxWidth),
-  });
-  const height = bound(rect.height, {
-    min: layoutPercent(limits.minHeight),
-    max: layoutPercent(limits.maxHeight),
-  });
+  const width = bound(rect.width, widthShareBounds);
+  const height = bound(rect.height, heightShareBounds);
   return {
     left: bound(rect.left, {
       min: layoutPercent(0),
@@ -134,8 +141,8 @@ const toFloatLayouts = (
 const shiftFloatingRect = (
   rect: FloatingChatRect,
   delta: {
-    readonly dxPercent: LayoutPercent;
-    readonly dyPercent: LayoutPercent;
+    readonly dxPercent: LayoutDelta;
+    readonly dyPercent: LayoutDelta;
   },
 ): FloatingChatRect =>
   clampFloatingRect({
@@ -215,20 +222,14 @@ const nextSheetRect = (
   width: PanelShare,
 ): FloatingChatRect =>
   clampFloatingRect({ ...base, width: layoutPercent(Number(width)) });
-const shiftByRatio = (
-  rect: FloatingChatRect,
-  dx: LayoutPercent,
-  dy: LayoutPercent,
-): FloatingChatRect =>
-  shiftFloatingRect(rect, {
-    dxPercent: layoutPercent(dx * 100),
-    dyPercent: layoutPercent(dy * 100),
-  });
 export const floatTools = {
   limits: sheetLimits,
+  minPx: sheetMinPx,
   chatLimits,
   chatBounds: chatShareBounds,
   sheetBounds: sheetShareBounds,
+  widthBounds: widthShareBounds,
+  heightBounds: heightShareBounds,
   chartMove: chartMoveFor,
   defaultRect: defaultFloatingRect,
   clamp: clampFloatingRect,
@@ -236,7 +237,6 @@ export const floatTools = {
   vertical: verticalAxis,
   toAxes: toFloatLayouts,
   shift: shiftFloatingRect,
-  shiftRatio: shiftByRatio,
   encode: encodeFloatingRect,
   decode: decodeFloatingRect,
   merge: mergeFloatingRect,

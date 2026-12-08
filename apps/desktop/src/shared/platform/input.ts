@@ -1,12 +1,10 @@
 import {
   clampPanelShare,
   floatDrag as D,
-  layoutPercent,
   parseFreeText,
   parseInputValue,
-  type ClipboardResult,
-  type FloatHostControl,
-  type FloatingChatRect,
+  screenPx as px,
+  type ClipboardResult as Clip,
   type FreeText,
   type PanelShare,
 } from "../lib";
@@ -14,52 +12,68 @@ import {
   useEffect,
   useState,
   useSyncExternalStore,
-  type ChangeEvent,
-  type KeyboardEvent,
+  type ChangeEvent as Evt,
+  type KeyboardEvent as RKey,
   type RefObject,
 } from "react";
 type Comp = "idle" | "composing" | "ending";
-type Follow = "pinned" | "free";
+type Host = Parameters<typeof D.readRect>[0];
+type Edge = Parameters<typeof D.stepMove>[1];
 type Size = { readonly asPercentage: number | PanelShare };
-type KeyEvt = Readonly<KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>>;
-type Cleanup = (() => void) | undefined;
+type SheetArg =
+  Size | { readonly rect: ReturnType<typeof D.readRect>; readonly host?: Host };
+type RK<T> = Readonly<RKey<T>>;
+type RKIn = RK<HTMLInputElement>;
+type RKTa = RK<HTMLTextAreaElement>;
+type PE = Readonly<PointerEvent>;
+type G = readonly [Host, Edge, Readonly<AbortSignal>];
+type Stop = (() => void) | undefined;
+type Fol = "pinned" | "free";
+type Entry = readonly [string, string | undefined];
 const { keys: K, selectors: S, tools: T } = D;
+const abortOf =
+  (c: Readonly<AbortController>): (() => void) =>
+  (): void => {
+    c.abort();
+  };
 const doc = (): Document | undefined =>
   typeof document === "undefined" ? undefined : document;
-const optText = (v: string | null): FreeText | undefined => {
+const opt = (v: string | null | undefined): FreeText | undefined => {
   const p = parseFreeText(v);
   return p.kind === "ok" ? p.value : undefined;
 };
-const keyFlag = (e: KeyEvt): "other" | "comp" | "shift" | "enter" => {
-  if (e.key !== "Enter") return "other";
-  const raw: { readonly keyCode: KeyboardEvent["keyCode"] } = e.nativeEvent;
-  if (e.nativeEvent.isComposing || raw.keyCode === 229) return "comp";
-  return e.shiftKey ? "shift" : "enter";
+const safely = (fn: () => void): void => {
+  new Promise<void>((r) => {
+    fn();
+    r();
+  }).catch((): void => undefined);
 };
-const commitKey = (
-  e: KeyEvt,
+const ck = (
+  e: RKIn | RKTa,
   c: Comp,
   k: "input" | "chat",
 ): "commit" | "ignore" => {
-  const r = D.decideKey(k, c, keyFlag(e));
+  const raw: { readonly keyCode: RKey["keyCode"] } = e.nativeEvent;
+  const r = D.keyDecision(k, c, [
+    e.key === "Enter" ? "yes" : "no",
+    e.nativeEvent.isComposing || raw.keyCode === 229 ? "yes" : "no",
+    e.shiftKey ? "yes" : "no",
+  ]);
   if (r.prevent === "yes") e.preventDefault();
   return r.action;
 };
 export const inputEventValue = (
-  e: Readonly<ChangeEvent<HTMLInputElement | HTMLSelectElement>>,
+  e: Readonly<Evt<HTMLInputElement | HTMLSelectElement>>,
 ): ReturnType<typeof parseInputValue> => parseInputValue(e.currentTarget.value);
-export const inputCommit = (
-  e: Readonly<KeyboardEvent<HTMLInputElement>>,
-  c: Comp = "idle",
-): "commit" | "ignore" => commitKey(e, c, "input");
-const clip = (): Clipboard | undefined => navigator.clipboard;
-export const pasteInputValue = (fn: (r: ClipboardResult) => void): void => {
-  const s = clip();
+export const inputCommit = (e: RKIn, c: Comp = "idle"): "commit" | "ignore" =>
+  ck(e, c, "input");
+export const pasteInputValue = (fn: (r: Clip) => void): void => {
+  const s = ((): Clipboard | undefined => navigator.clipboard)();
   if (s === undefined) fn(D.clipErr.unavailable);
   else
     s.readText().then(
-      (raw): void => {
-        fn(parseInputValue(raw.trim()));
+      (v): void => {
+        fn(parseInputValue(v.trim()));
       },
       (): void => {
         fn(D.clipErr.denied);
@@ -67,182 +81,169 @@ export const pasteInputValue = (fn: (r: ClipboardResult) => void): void => {
     );
 };
 export const focusDialogInput = (
-  ref: Readonly<RefObject<HTMLDivElement | null>>,
+  r: Readonly<RefObject<HTMLDivElement | null>>,
 ): void => {
-  const p = ref.current;
-  (
-    p?.querySelector<HTMLElement>(S.focus) ??
-    p?.querySelector<HTMLElement>(S.button) ??
-    p
-  )?.focus();
+  const p = r.current;
+  const f = p?.querySelector<HTMLElement>(S.focus);
+  (f ?? p?.querySelector<HTMLElement>(S.button) ?? p)?.focus();
 };
 export const chartNavigation = (
-  e: Readonly<KeyboardEvent<HTMLButtonElement>>,
+  e: RK<HTMLButtonElement>,
 ): "next" | "previous" | "first" | "last" | "ignore" => {
-  const m = D.chartMove(optText(e.key));
+  const m = D.chartMove(opt(e.key));
   if (m === undefined) return "ignore";
   e.preventDefault();
   return m;
 };
 export const chatEventValue = (
-  e: Readonly<ChangeEvent<HTMLTextAreaElement>>,
+  e: Readonly<Evt<HTMLTextAreaElement>>,
 ): ReturnType<typeof parseFreeText> => parseFreeText(e.currentTarget.value);
-export const chatCommit = (
-  e: Readonly<KeyboardEvent<HTMLTextAreaElement>>,
-  c: Comp,
-): "commit" | "ignore" => commitKey(e, c, "chat");
-export const shellDismiss = (
-  e: Readonly<KeyboardEvent<HTMLDivElement>>,
-): "dismiss" | "ignore" => {
+export const chatCommit = (e: RKTa, c: Comp): "commit" | "ignore" =>
+  ck(e, c, "chat");
+export const shellDismiss = (e: RK<HTMLDivElement>): "dismiss" | "ignore" => {
   if (e.key !== "Escape") return "ignore";
   e.preventDefault();
   return "dismiss";
 };
 export const chatPanelLimits = T.chatLimits;
-const wide = (): MediaQueryList | undefined =>
+const mq = (): MediaQueryList | undefined =>
   typeof matchMedia === "function" ? matchMedia(K.wide) : undefined;
 const subWide = (fn: () => void): (() => void) => {
-  const m = wide();
-  m?.addEventListener("change", fn);
-  return (): void => {
-    m?.removeEventListener("change", fn);
-  };
+  const c = new AbortController();
+  mq()?.addEventListener("change", fn, { signal: c.signal });
+  return abortOf(c);
 };
 export const panelSupport = (): "resizable" | "static" =>
   typeof ResizeObserver === "function" ? "resizable" : "static";
 const readWide = (): "resizable" | "static" =>
-  panelSupport() === "resizable" && wide()?.matches === true
+  panelSupport() === "resizable" && mq()?.matches === true
     ? "resizable"
     : "static";
 export const useShellResize = (): "resizable" | "static" =>
   useSyncExternalStore(subWide, readWide, (): "static" => "static");
-export const initialChatShare = (): PanelShare => {
-  const w = (doc()?.documentElement.clientWidth ?? 232) - 232;
-  return clampPanelShare(w > 0 ? (384 / w) * 100 : 33, T.chatBounds);
+export const initialChatShare = (): PanelShare =>
+  D.initialShare(px(doc()?.documentElement.clientWidth ?? 232));
+const write = (entries: readonly Entry[]): void => {
+  safely(() => {
+    entries.forEach(([k, v]) => {
+      if (v === undefined) localStorage.removeItem(k);
+      else localStorage.setItem(k, v);
+    });
+  });
 };
-const write = (entries: readonly (readonly [string, string?])[]): void => {
-  if (typeof localStorage !== "undefined")
-    new Promise<void>((r) => {
-      entries.forEach(([k, v]) => {
-        if (v === undefined) localStorage.removeItem(k);
-        else localStorage.setItem(k, v);
-      });
-      r();
-    }).catch((): void => undefined);
-};
-const getItem = (k: string): string | null =>
-  typeof localStorage === "undefined" ? null : localStorage.getItem(k);
-export const readChatShare = (): PanelShare =>
-  clampPanelShare(getItem(K.chat) ?? initialChatShare(), T.chatBounds);
+const get = (k: string): FreeText | undefined =>
+  opt(typeof localStorage === "undefined" ? null : localStorage.getItem(k));
+const st = D.makeStore({ get, write, initialChat: initialChatShare });
+export const readChatShare = st.readChat;
 export const saveChatShare = (s: Size): void => {
   if (typeof s.asPercentage === "string" || s.asPercentage > 0)
     write([[K.chat, clampPanelShare(s.asPercentage, T.chatBounds)]]);
 };
-const readRect = (): FloatingChatRect =>
-  D.decodeStored(optText(getItem(K.rect)), optText(getItem(K.sheet)));
-export const sheetLimits = { ...T.limits, readRect } as const;
-export const readSheetShare = (): PanelShare => D.shareText(readRect().width);
-export const saveSheetShare = (
-  s: Size | { readonly rect: FloatingChatRect },
-): void => {
-  const n =
-    "rect" in s
-      ? T.clamp(s.rect)
-      : T.nextWidth(readRect(), clampPanelShare(s.asPercentage, T.sheetBounds));
-  write(D.sheetEntries(n));
+export const sheetLimits = { ...T.limits, readRect: st.readRect } as const;
+export const readSheetShare = st.readSheet;
+const setAxes = (h: Host, a: ReturnType<typeof T.toAxes>): void => {
+  h.hGroup?.setLayout(a.h);
+  h.vGroup?.setLayout(a.v);
 };
-export const clearChatShare = (): void => {
-  write([[K.chat]]);
+export const saveSheetShare = (s: SheetArg): void => {
+  if ("rect" in s) {
+    if (s.host !== undefined) setAxes(s.host, T.toAxes(s.rect));
+    st.saveRect(s.rect);
+  } else st.saveWidth(clampPanelShare(s.asPercentage, T.sheetBounds));
 };
-const pinVp = (vp: Readonly<HTMLElement>): (() => void) => {
+export const clearChatShare = st.clearChat;
+const vp = (id: string, f: Fol, set: (n: Fol) => void): Stop => {
+  const el = doc()?.getElementById(id)?.querySelector<HTMLElement>(S.viewport);
+  if (el === null || el === undefined) return undefined;
+  const c = new AbortController();
+  const on = (): void => {
+    set(D.followState(px(el.scrollHeight - el.scrollTop - el.clientHeight)));
+  };
+  el.addEventListener("scroll", on, { passive: true, signal: c.signal });
+  if (f !== "pinned") return abortOf(c);
   const end = (): void => {
-    if ("scrollTo" in vp) vp.scrollTo({ top: vp.scrollHeight });
+    if ("scrollTo" in el) el.scrollTo({ top: el.scrollHeight });
   };
   const mo =
-    typeof MutationObserver === "function"
-      ? new MutationObserver(end)
-      : undefined;
-  mo?.observe(vp, { childList: true, subtree: true, characterData: true });
+    typeof MutationObserver === "function" ? new MutationObserver(end) : null;
+  mo?.observe(el, { childList: true, subtree: true, characterData: true });
   end();
   return (): void => {
+    c.abort();
     mo?.disconnect();
   };
 };
-const attachVp = (id: string, f: Follow, set: (n: Follow) => void): Cleanup => {
-  const vp = doc()?.getElementById(id)?.querySelector<HTMLElement>(S.viewport);
-  if (vp === null || vp === undefined) return undefined;
-  const c = new AbortController();
-  const on = (): void => {
-    const gap = vp.scrollHeight - vp.scrollTop - vp.clientHeight;
-    set(gap <= 48 ? "pinned" : "free");
-  };
-  vp.addEventListener("scroll", on, { passive: true, signal: c.signal });
-  const stop = f === "pinned" ? pinVp(vp) : undefined;
-  return (): void => {
-    c.abort();
-    stop?.();
-  };
+const ed = (t: Readonly<EventTarget> | null, d?: "d"): Edge | undefined => {
+  if (!(t instanceof Element)) return undefined;
+  const attr = t.closest(S.resizeHandle)?.getAttribute(S.resizeAttr);
+  const e = D.parseEdge(opt(attr));
+  if (e !== undefined || d !== "d") return e;
+  return t.closest(S.skipDrag) === null && t.closest(S.dragHandle) !== null
+    ? "move"
+    : undefined;
 };
-const runDrag = (
-  e: Readonly<PointerEvent>,
-  b: Readonly<DOMRect>,
-  host: FloatHostControl,
-): void => {
+const run = (e: PE, b: Readonly<DOMRect>, g: G): void => {
   e.preventDefault();
-  const start = D.readRect(host, readRect());
+  const [host, edge, parent] = g;
+  const [bw, bh] = [px(b.width), px(b.height)];
+  const start = D.readRect(host, st.readRect());
   const ac = new AbortController();
-  const sig = { signal: ac.signal };
+  const o = { signal: ac.signal };
+  const cap = e.target instanceof Element ? e.target : null;
+  safely(() => {
+    cap?.setPointerCapture(e.pointerId);
+  });
   const end = (): void => {
+    if (ac.signal.aborted) return;
     ac.abort();
-    saveSheetShare({ rect: D.readRect(host, readRect()) });
+    safely(() => {
+      cap?.releasePointerCapture(e.pointerId);
+    });
+    st.saveRect(D.readRect(host, st.readRect()));
   };
-  const move = (m: Readonly<PointerEvent>): void => {
-    const l = D.nextAxes(
-      start,
-      layoutPercent((m.clientX - e.clientX) / b.width),
-      layoutPercent((m.clientY - e.clientY) / b.height),
-    );
-    host.hGroup?.setLayout(l.h);
-    host.vGroup?.setLayout(l.v);
+  const onMove = (m: PE): void => {
+    if (m.buttons === 0) end();
+    else {
+      const [dx, dy] = [px(m.clientX - e.clientX), px(m.clientY - e.clientY)];
+      setAxes(host, D.stepMove(start, edge, [dx, dy, bw, bh]));
+    }
   };
-  document.addEventListener("pointermove", move, sig);
-  document.addEventListener("pointerup", end, sig);
-  document.addEventListener("pointercancel", end, sig);
+  document.addEventListener("pointermove", onMove, o);
+  D.endEvents.forEach((t) => {
+    document.addEventListener(t, end, o);
+  });
+  if (typeof addEventListener === "function") addEventListener("blur", end, o);
+  parent.addEventListener("abort", end, o);
 };
-const attachDrag = (host: FloatHostControl): Cleanup => {
+const drag = (hGroup: Host["hGroup"], vGroup: Host["vGroup"]): Stop => {
   const win = doc()?.querySelector<HTMLElement>(S.win) ?? null;
   const frame = win?.closest<HTMLElement>(S.shell) ?? null;
   if (frame === null || win === null) return undefined;
+  const host: Host = { state: "open", hGroup, vGroup };
   const ac = new AbortController();
-  const onDown = (e: Readonly<PointerEvent>): void => {
+  const o = { signal: ac.signal };
+  const onDown = (e: PE): void => {
     const b = frame.getBoundingClientRect();
-    if (b.width <= 0 || b.height <= 0 || e.button !== 0) return;
-    const el = e.target instanceof Element ? e.target : null;
-    if (el?.closest(S.skipDrag) === null && el.closest(S.dragHandle) !== null)
-      runDrag(e, b, host);
+    if (e.button !== 0 || b.width <= 0 || b.height <= 0) return;
+    const edge = ed(e.target, "d");
+    if (edge !== undefined) run(e, b, [host, edge, ac.signal]);
   };
-  win.addEventListener("pointerdown", onDown, { signal: ac.signal });
-  return (): void => {
-    ac.abort();
+  const onKey = (e: Readonly<KeyboardEvent>): void => {
+    const b = frame.getBoundingClientRect();
+    const [w, h, k] = [px(b.width), px(b.height), opt(e.key)];
+    const next = D.keyStep(host, st.readRect(), [ed(e.target), k, w, h]);
+    if (next === undefined) return;
+    e.preventDefault();
+    saveSheetShare({ rect: next, host });
   };
+  win.addEventListener("pointerdown", onDown, o);
+  win.addEventListener("keydown", onKey, o);
+  return abortOf(ac);
 };
-export const useFollowEnd = (
-  id: string,
-  mode: "end" | "none",
-  host?: FloatHostControl,
-): void => {
-  const [follow, setFollow] = useState<Follow>("pinned");
-  useEffect(
-    () => (mode === "end" ? attachVp(id, follow, setFollow) : undefined),
-    [id, mode, follow],
-  );
-  const h = host?.state === "open" ? host.hGroup : null;
-  const v = host?.state === "open" ? host.vGroup : null;
-  useEffect(
-    () =>
-      h !== null && v !== null
-        ? attachDrag({ state: "open", hGroup: h, vGroup: v })
-        : undefined,
-    [h, v],
-  );
+export const useFollowEnd = (id: string, m: "end" | "none", o?: Host): void => {
+  const [f, setF] = useState<Fol>("pinned");
+  useEffect(() => (m === "end" ? vp(id, f, setF) : undefined), [id, m, f]);
+  const h = o?.state === "open" ? o.hGroup : null;
+  const v = o?.state === "open" ? o.vGroup : null;
+  useEffect(() => (h !== null && v !== null ? drag(h, v) : undefined), [h, v]);
 };

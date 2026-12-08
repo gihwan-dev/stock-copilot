@@ -45,6 +45,9 @@ const ShellSidebar = (props: {
   readonly onChange: (next: PanelState) => void;
 }): ReactElement | null => {
   if (props.list === undefined || props.list === null) return null;
+  const close = (): void => {
+    props.onChange("closed");
+  };
   return (
     <>
       <Divider direction="vertical" />
@@ -63,13 +66,7 @@ const ShellSidebar = (props: {
           aria-label={text("shell.stockList", "ko")}
           className="absolute w-full top-space-1 bottom-space-1 z-panel flex flex-col bg-surface scroll-flex shadow-popover rounded-md window-md:static window-md:z-auto window-md:shadow-none"
         >
-          <ListBody
-            list={props.list}
-            state={props.state}
-            onClose={(): void => {
-              props.onChange("closed");
-            }}
-          />
+          <ListBody list={props.list} state={props.state} onClose={close} />
         </aside>
       </div>
     </>
@@ -182,12 +179,14 @@ const PickerOverlay = (): ReactElement | null => {
   if (picker?.state.mode !== "picking") return null;
   return (
     <>
-      <div className="dialog-overlay z-modal pointer-pass">
-        <canvas
-          data-context-picker-canvas=""
-          className="block w-full h-full pointer-pass"
-        />
-      </div>
+      <canvas
+        data-context-picker-fill=""
+        className="dialog-overlay z-modal block w-full h-full opacity-area pointer-pass"
+      />
+      <canvas
+        data-context-picker-canvas=""
+        className="dialog-overlay z-modal block w-full h-full pointer-pass"
+      />
       <div
         data-context-picker-hud=""
         className="dialog-overlay z-modal flex items-start justify-center p-space-3 pointer-pass"
