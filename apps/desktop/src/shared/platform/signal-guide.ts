@@ -233,17 +233,3 @@ export const attachActivePicker = (h: ContextPickerHandlers): (() => void) => {
     paintInspectorCanvas({});
   };
 };
-export const pinViewport = (vp: Readonly<HTMLElement>): (() => void) => {
-  const end = (): void => {
-    if ("scrollTo" in vp) vp.scrollTo({ top: vp.scrollHeight });
-  };
-  const mo =
-    typeof MutationObserver === "function"
-      ? new MutationObserver(end)
-      : undefined;
-  mo?.observe(vp, { childList: true, subtree: true, characterData: true });
-  end();
-  return (): void => {
-    mo?.disconnect();
-  };
-};

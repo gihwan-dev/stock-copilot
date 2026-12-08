@@ -4,12 +4,11 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent } from "react";
 import {
   coreInvalidationPlans,
   type CandleCanvasScene,
   type EntityId,
-  type FreeText,
 } from "../lib";
 import {
   detach,
@@ -140,27 +139,6 @@ export const useSpotlightState = (
     });
   }, [client, data, present, hooks]);
   return proposal;
-};
-
-export const useFollowEffect = (
-  key: FreeText,
-  attach: (
-    mode: "pinned" | "free",
-    setMode: (next: "pinned" | "free") => void,
-  ) => (() => void) | undefined,
-): void => {
-  const [follow, setFollow] = useState<"pinned" | "free">("pinned");
-  const start = useEffectEvent(attach);
-  useEffect(() => start(follow, setFollow), [key, follow]);
-};
-
-export const useFlagEffect = (
-  enabled: "yes" | "no",
-  key: FreeText,
-  attach: () => (() => void) | undefined,
-): void => {
-  const start = useEffectEvent(attach);
-  useEffect(() => (enabled === "yes" ? start() : undefined), [enabled, key]);
 };
 
 export const usePickerHost = (

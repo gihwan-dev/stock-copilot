@@ -1,19 +1,14 @@
 import type { RefObject } from "react";
 import {
   candleTools,
-  floatTools,
-  layoutPercent,
   parseCanvasColor,
   parseFreeText,
   screenPx,
   type CandleCanvasScene,
   type CandleThemePalette,
   type CanvasSegment,
-  type FloatDragHost,
-  type FloatingChatRect,
   type FreeText,
   type InspectorScene,
-  type LayoutPercent,
 } from "../lib";
 import { useCanvasEffect } from "./useCoreEvent";
 const tokensKey = (el: Readonly<Element>, pre: string): FreeText | "empty" => {
@@ -182,69 +177,4 @@ export const paintInspectorCanvas = (scene: InspectorScene): void => {
     scene,
   );
   if (canvas.width > 0 && canvas.height > 0) drawInspector(canvas, plan, d);
-};
-const readAxis = (
-  g: FloatDragHost["hGroup"],
-  k: string,
-): LayoutPercent | undefined => {
-  const v = new Map(Object.entries(g?.getLayout() ?? {})).get(k);
-  return v === undefined ? undefined : layoutPercent(v);
-};
-const liveRect = (h: FloatDragHost): FloatingChatRect =>
-  floatTools.merge(h.fallback(), {
-    left: readAxis(h.hGroup, "assistant-left"),
-    width: readAxis(h.hGroup, "assistant-column"),
-    top: readAxis(h.vGroup, "assistant-top"),
-    height: readAxis(h.vGroup, "assistant-window"),
-  });
-const runDrag = (
-  e: Readonly<PointerEvent>,
-  b: Readonly<DOMRect>,
-  host: FloatDragHost,
-): void => {
-  e.preventDefault();
-  const start = liveRect(host);
-  const ac = new AbortController();
-  const sig = { signal: ac.signal };
-  const onMove = (m: Readonly<PointerEvent>): void => {
-    const dx = layoutPercent((m.clientX - e.clientX) / b.width);
-    const dy = layoutPercent((m.clientY - e.clientY) / b.height);
-    const l = floatTools.toAxes(floatTools.shiftRatio(start, dx, dy));
-    host.hGroup?.setLayout(l.h);
-    host.vGroup?.setLayout(l.v);
-  };
-  const end = (): void => {
-    ac.abort();
-    host.commit(liveRect(host));
-  };
-  document.addEventListener("pointermove", onMove, sig);
-  document.addEventListener("pointerup", end, sig);
-  document.addEventListener("pointercancel", end, sig);
-};
-const canDrag = (e: Readonly<PointerEvent>): "yes" | "no" => {
-  const el = e.target instanceof Element ? e.target : null;
-  return e.button === 0 &&
-    el?.closest("button, input, textarea, a, [role='button']") === null &&
-    el.closest("[data-chat-drag-handle], header") !== null
-    ? "yes"
-    : "no";
-};
-export const attachFloatWindowDrag = (
-  host: FloatDragHost,
-): (() => void) | undefined => {
-  if (typeof document === "undefined") return undefined;
-  const sel = "[data-assistant-shell] [data-assistant-window]";
-  const win = document.querySelector<HTMLElement>(sel);
-  const frame = win?.closest<HTMLElement>("[data-assistant-shell]") ?? null;
-  if (frame === null || win === null) return undefined;
-  const ac = new AbortController();
-  const onDown = (e: Readonly<PointerEvent>): void => {
-    const b = frame.getBoundingClientRect();
-    if (b.width > 0 && b.height > 0 && canDrag(e) === "yes")
-      runDrag(e, b, host);
-  };
-  win.addEventListener("pointerdown", onDown, { signal: ac.signal });
-  return (): void => {
-    ac.abort();
-  };
 };

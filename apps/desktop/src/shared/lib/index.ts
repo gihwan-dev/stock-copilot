@@ -109,6 +109,7 @@ export { measureDockArea } from "./brand";
 export type { DockSnapshot } from "./widget-layout";
 export { addQuote, makeQuote, quotePreview, type Quote } from "./quote";
 export {
+  floatDrag,
   idleContextPicker,
   nextPickerPreview,
   quoteTargetScope,
@@ -119,7 +120,6 @@ export {
   type ContextPickerSetter,
   type ContextPickerSnapshot,
   type ContextScopeHit,
-  type FloatDragHost,
   type FloatHostControl,
   type InspectorScene,
   type QuoteBusMessage,
