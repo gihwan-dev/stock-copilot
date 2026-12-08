@@ -2,6 +2,7 @@ mod article_reader;
 mod dart_corp_map;
 mod dart_disclosures;
 mod dart_fundamentals;
+mod ecos_series;
 mod endpoint;
 mod google_news;
 mod headers;
@@ -33,6 +34,10 @@ pub use dart_disclosures::{
 pub use dart_fundamentals::{
     DartFundamentalsClient, DartReportCode, DartStatementScope, build_dart_fundamentals_url,
     build_dart_share_count_url, parse_dart_financial_statements, parse_dart_share_count,
+};
+pub use ecos_series::{
+    EcosCycle, EcosMacroClient, EcosSeries, build_ecos_statistic_url, check_ecos_key,
+    parse_ecos_statistic_search_json,
 };
 pub use endpoint::SourceEndpoint;
 pub use google_news::{

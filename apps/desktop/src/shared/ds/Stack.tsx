@@ -21,6 +21,7 @@ type Props = LayoutChildren & {
   readonly position?: SectionPosition;
   readonly gap?: SpacingToken;
   readonly emphasis?: "plain" | "spotlight";
+  readonly live?: "polite";
 };
 
 const stackClasses = {
@@ -41,12 +42,18 @@ const stackClasses = {
 const StackBox = (
   props: LayoutChildren & {
     readonly track: GapKey;
+    readonly live: "polite" | "off";
   },
-): ReactElement => (
-  <div className={stackClasses[props.track]}>
-    <LayoutItems mode="block">{props.children}</LayoutItems>
-  </div>
-);
+): ReactElement =>
+  props.live === "polite" ? (
+    <div role="status" aria-live="polite" className={stackClasses[props.track]}>
+      <LayoutItems mode="block">{props.children}</LayoutItems>
+    </div>
+  ) : (
+    <div className={stackClasses[props.track]}>
+      <LayoutItems mode="block">{props.children}</LayoutItems>
+    </div>
+  );
 
 const Spotlight = (props: {
   readonly emphasis: Props["emphasis"];
@@ -66,7 +73,9 @@ const Spotlight = (props: {
 export const Stack = (props: Props): ReactElement => (
   <SectionTarget position={props.position}>
     <Spotlight emphasis={props.emphasis}>
-      <StackBox track={props.gap ?? "space-4"}>{props.children}</StackBox>
+      <StackBox track={props.gap ?? "space-4"} live={props.live ?? "off"}>
+        {props.children}
+      </StackBox>
     </Spotlight>
   </SectionTarget>
 );

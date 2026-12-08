@@ -7,9 +7,9 @@ use application::{
     AliasName, CollectionCadence, CollectionConditions, CollectionMinutes, CollectionPhase,
     CollectionTarget, DartCallCount, DartDailyUsage, DartKeyState, EventBus, FomcDay,
     GetNewsDataSettings, KeyCheckOutcome, NewsDataSettings, NewsDataSettingsChange,
-    NewsDataSettingsError, NewsDataSettingsRepository, SecContactSetting, SecretKey, SecretStore,
-    SecretValue, SourceState, SourceStatus, SourceSwitch, StockAlias, SystemPortError,
-    UpdateNewsDataSettings, collection_cadence,
+    NewsDataSettingsError, NewsDataSettingsRepository, OptionalMacroSecret, OptionalSecretStore,
+    SecContactSetting, SecretKey, SecretStore, SecretValue, SourceState, SourceStatus,
+    SourceSwitch, StockAlias, SystemPortError, UpdateNewsDataSettings, collection_cadence,
 };
 use domain::{
     AiBodyReadToggle, DataSource, MovePercent, NewsBurstCount, NewsSource, Symbol, Timestamp,
@@ -32,6 +32,9 @@ mod reach_tests;
 
 #[cfg(test)]
 mod key_check_tests;
+
+#[cfg(test)]
+mod ecos_tests;
 
 pub trait NewsBook: Send + Sync {
     fn load(&self) -> BoxFuture<'_, Result<NewsDataSettings, SystemPortError>>;
@@ -118,8 +121,57 @@ impl<R: NewsDataSettingsRepository + 'static, S: SecretStore + 'static> NewsBook
     }
 }
 
+pub trait EcosSecretBook: Send + Sync {
+    fn key_present(&self) -> BoxFuture<'_, Result<SecretPresence, SystemPortError>>;
+    fn store_key(&self, value: SecretValue) -> BoxFuture<'_, Result<(), SystemPortError>>;
+    fn stored_key(&self) -> BoxFuture<'_, Result<Option<SecretValue>, SystemPortError>>;
+}
+
+struct StoredEcos<S> {
+    secrets: Arc<S>,
+    events: Arc<EventBus>,
+}
+
+impl<S: OptionalSecretStore + 'static> EcosSecretBook for StoredEcos<S> {
+    fn key_present(&self) -> BoxFuture<'_, Result<SecretPresence, SystemPortError>> {
+        Box::pin(async move {
+            Ok(
+                match self
+                    .secrets
+                    .load_optional(OptionalMacroSecret::BokEcosApiKey)
+                    .await?
+                {
+                    Some(_) => SecretPresence::Configured,
+                    None => SecretPresence::NotConfigured,
+                },
+            )
+        })
+    }
+
+    fn store_key(&self, value: SecretValue) -> BoxFuture<'_, Result<(), SystemPortError>> {
+        Box::pin(async move {
+            self.secrets
+                .store_optional(OptionalMacroSecret::BokEcosApiKey, value)
+                .await?;
+            let _delivery = self.events.publish(domain::DomainEvent::SettingsChanged);
+            Ok(())
+        })
+    }
+
+    fn stored_key(&self) -> BoxFuture<'_, Result<Option<SecretValue>, SystemPortError>> {
+        Box::pin(async move {
+            self.secrets
+                .load_optional(OptionalMacroSecret::BokEcosApiKey)
+                .await
+        })
+    }
+}
+
 pub trait KeyProbe: Send + Sync {
     fn check(&self, key: SecretKey, value: SecretValue) -> BoxFuture<'_, KeyCheckOutcome>;
+    fn check_ecos(&self, _value: SecretValue) -> BoxFuture<'_, KeyCheckOutcome> {
+        Box::pin(std::future::ready(KeyCheckOutcome::ServiceTrouble))
+    }
     fn now(&self) -> Timestamp;
 }
 
@@ -139,6 +191,7 @@ struct KeyCheckSlot {
 struct KeyCheckBook {
     dart: KeyCheckSlot,
     fred: KeyCheckSlot,
+    ecos: KeyCheckSlot,
 }
 
 impl KeyCheckBook {
@@ -146,6 +199,7 @@ impl KeyCheckBook {
         match key {
             UiOptionalKey::Dart => &mut self.dart,
             UiOptionalKey::Fred => &mut self.fred,
+            UiOptionalKey::Ecos => &mut self.ecos,
         }
     }
 }
@@ -195,6 +249,7 @@ impl KeyChecks {
         UiKeyChecks {
             dart: shown(book.dart.record),
             fred: shown(book.fred.record),
+            ecos: shown(book.ecos.record),
         }
     }
 }
@@ -221,6 +276,7 @@ pub struct NewsSettingsIpcState(
     Arc<dyn NewsBook>,
     Option<Arc<dyn RouteLookup>>,
     Option<Arc<KeyChecks>>,
+    Option<Arc<dyn EcosSecretBook>>,
 );
 
 impl fmt::Debug for NewsSettingsIpcState {
@@ -244,7 +300,18 @@ impl NewsSettingsIpcState {
             }),
             None,
             None,
+            None,
         )
+    }
+
+    #[must_use]
+    pub fn with_ecos_secrets<S: OptionalSecretStore + 'static>(
+        mut self,
+        secrets: Arc<S>,
+        events: Arc<EventBus>,
+    ) -> Self {
+        self.3 = Some(Arc::new(StoredEcos { secrets, events }));
+        self
     }
 
     #[must_use]
@@ -478,6 +545,7 @@ pub struct UiKeyCheck {
 pub struct UiKeyChecks {
     pub dart: Option<UiKeyCheck>,
     pub fred: Option<UiKeyCheck>,
+    pub ecos: Option<UiKeyCheck>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
@@ -486,6 +554,8 @@ pub enum UiOptionalKey {
     Dart,
     #[serde(rename = "fred")]
     Fred,
+    #[serde(rename = "ecos")]
+    Ecos,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -510,6 +580,7 @@ pub struct UiSourceSettingInput {
 pub struct UiKeys {
     pub dart: UiKeyPresence,
     pub fred: UiKeyPresence,
+    pub ecos: UiKeyPresence,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -828,9 +899,17 @@ async fn keys(state: &NewsSettingsIpcState) -> Result<UiKeys, IpcError> {
         .key_present(SecretKey::FredApiKey)
         .await
         .map_err(|failure| storage(&failure))?;
+    let ecos = match state.3.as_ref() {
+        Some(book) => book
+            .key_present()
+            .await
+            .map_err(|failure| storage(&failure))?,
+        None => SecretPresence::NotConfigured,
+    };
     Ok(UiKeys {
         dart: presence(dart),
         fred: presence(fred),
+        ecos: presence(ecos),
     })
 }
 
@@ -915,28 +994,39 @@ pub async fn store_optional_key(
     if trimmed.is_empty() || trimmed.len() > 256 {
         return Err(error(IpcErrorKind::UserFixable));
     }
-    let slot = secret_slot(key);
-    state
-        .0
-        .store_key(slot, SecretValue::new(trimmed.as_bytes().to_vec()))
-        .await
-        .map_err(|failure| storage(&failure))?;
+    let value = SecretValue::new(trimmed.as_bytes().to_vec());
+    if let Some(slot) = secret_slot(key) {
+        state
+            .0
+            .store_key(slot, value)
+            .await
+            .map_err(|failure| storage(&failure))?;
+    } else {
+        let book = state.3.as_ref().ok_or(error(IpcErrorKind::NoData))?;
+        book.store_key(value)
+            .await
+            .map_err(|failure| storage(&failure))?;
+    }
     if let Some(checks) = state.2.as_ref() {
         checks.forget(key).await;
     }
     load_news(state, directory).await
 }
 
-const fn secret_slot(key: UiOptionalKey) -> SecretKey {
+const fn secret_slot(key: UiOptionalKey) -> Option<SecretKey> {
     match key {
-        UiOptionalKey::Dart => SecretKey::DartApiKey,
-        UiOptionalKey::Fred => SecretKey::FredApiKey,
+        UiOptionalKey::Dart => Some(SecretKey::DartApiKey),
+        UiOptionalKey::Fred => Some(SecretKey::FredApiKey),
+        UiOptionalKey::Ecos => None,
     }
 }
 
 async fn run_check(checks: &KeyChecks, key: UiOptionalKey, value: SecretValue) {
     let token = checks.begin(key).await;
-    let outcome = checks.probe.check(secret_slot(key), value).await;
+    let outcome = match secret_slot(key) {
+        Some(slot) => checks.probe.check(slot, value).await,
+        None => checks.probe.check_ecos(value).await,
+    };
     let record = KeyCheckRecord {
         outcome,
         checked_at: checks.probe.now(),
@@ -950,11 +1040,20 @@ pub async fn recheck_optional_key(
     key: UiOptionalKey,
 ) -> Result<UiNewsSettings, IpcError> {
     let checks = state.2.as_ref().ok_or(error(IpcErrorKind::NoData))?;
-    let stored = state
-        .0
-        .stored_key(secret_slot(key))
-        .await
-        .map_err(|failure| storage(&failure))?;
+    let stored = match secret_slot(key) {
+        Some(slot) => state
+            .0
+            .stored_key(slot)
+            .await
+            .map_err(|failure| storage(&failure))?,
+        None => match state.3.as_ref() {
+            Some(book) => book
+                .stored_key()
+                .await
+                .map_err(|failure| storage(&failure))?,
+            None => None,
+        },
+    };
     match stored {
         Some(value) => run_check(checks, key, value).await,
         None => checks.forget(key).await,

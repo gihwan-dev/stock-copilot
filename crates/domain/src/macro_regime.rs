@@ -176,6 +176,8 @@ struct ChangeHorizon(usize);
 
 const FACTOR_HORIZON: ChangeHorizon = ChangeHorizon(21);
 const FACTOR_MIN_CHANGES: ChangeHorizon = ChangeHorizon(120);
+const MONTHLY_FACTOR_HORIZON: ChangeHorizon = ChangeHorizon(12);
+const MONTHLY_FACTOR_MIN_CHANGES: ChangeHorizon = ChangeHorizon(12);
 
 fn horizon_change(earlier: Amount, later: Amount, shape: MacroSeriesShape) -> Option<Amount> {
     match shape {
@@ -192,14 +194,18 @@ fn horizon_change(earlier: Amount, later: Amount, shape: MacroSeriesShape) -> Op
     }
 }
 
-#[must_use]
-pub fn macro_factor_z_score(values: &[Amount], shape: MacroSeriesShape) -> Option<Amount> {
+fn z_score_with_horizon(
+    values: &[Amount],
+    shape: MacroSeriesShape,
+    horizon: ChangeHorizon,
+    min_changes: ChangeHorizon,
+) -> Option<Amount> {
     let changes: Vec<Amount> = values
         .iter()
-        .zip(values.iter().skip(FACTOR_HORIZON.0))
+        .zip(values.iter().skip(horizon.0))
         .filter_map(|(earlier, later)| horizon_change(*earlier, *later, shape))
         .collect();
-    if changes.len() < FACTOR_MIN_CHANGES.0 {
+    if changes.len() < min_changes.0 {
         return None;
     }
     let latest = changes.last().copied().unwrap_or(ZERO_AMT);
@@ -224,6 +230,21 @@ pub fn macro_factor_z_score(values: &[Amount], shape: MacroSeriesShape) -> Optio
         ZERO_AMT,
     );
     Some(round_banker(z_value, RoundPlaces::new(4)))
+}
+
+#[must_use]
+pub fn macro_factor_z_score(values: &[Amount], shape: MacroSeriesShape) -> Option<Amount> {
+    z_score_with_horizon(values, shape, FACTOR_HORIZON, FACTOR_MIN_CHANGES)
+}
+
+#[must_use]
+pub fn monthly_macro_factor_z_score(values: &[Amount], shape: MacroSeriesShape) -> Option<Amount> {
+    z_score_with_horizon(
+        values,
+        shape,
+        MONTHLY_FACTOR_HORIZON,
+        MONTHLY_FACTOR_MIN_CHANGES,
+    )
 }
 
 #[must_use]

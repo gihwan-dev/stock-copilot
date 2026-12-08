@@ -23,6 +23,7 @@ test("the recorded check reply keeps each key's result and time", () => {
   ).toStrictEqual({
     dart: { result: "confirmed", checked_at: "2026-12-06T15:10:00+09:00" },
     fred: null,
+    ecos: null,
   });
 });
 
@@ -38,7 +39,7 @@ test("a reply without checks stays valid and an unknown result or time is refuse
         status: "ok",
         data: wire({
           ...responses.checkOptionalKey,
-          checks: { dart, fred: null },
+          checks: { dart, fred: null, ecos: null },
         }),
       },
       newsSettingsSchema,

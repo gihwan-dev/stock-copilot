@@ -884,6 +884,7 @@ pub use macro_regime::{
     HoldingMacroExposure, MacroFactorZScores, MacroSeriesShape, MacroStance, MemberCount,
     PortfolioMacroFit, SectorTurnoverVerdict, StandardIndustryGroup, classify_sector_turnover,
     equal_portfolio_weight, evaluate_portfolio_macro_fit, macro_factor_z_score,
+    monthly_macro_factor_z_score,
 };
 mod quant_inputs;
 pub use quant_inputs::{

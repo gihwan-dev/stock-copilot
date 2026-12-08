@@ -284,7 +284,9 @@ pub use notifier::{Notification, Notifier};
 mod secret_store;
 pub use secret_store::SecretValue;
 mod secret_port;
-pub use secret_port::{KeyCheckOutcome, SecretKey, SecretStore};
+pub use secret_port::{
+    KeyCheckOutcome, OptionalMacroSecret, OptionalSecretStore, SecretKey, SecretStore,
+};
 pub mod user_presence;
 pub use user_presence::{OrderConfirmation, RiskChangeConfirmation};
 pub mod identity_confirmation_prompt;

@@ -27,7 +27,7 @@ export const dailyMovePercents = ["3", "5", "7", "10"] as const;
 export type DailyMovePercent = "3" | "5" | "7" | "10";
 export const newsPerHourCounts = ["3", "5", "10", "20"] as const;
 export type NewsPerHour = "3" | "5" | "10" | "20";
-export type OptionalKey = "dart" | "fred";
+export type OptionalKey = "dart" | "fred" | "ecos";
 
 const sourceSchema = z
   .object({
@@ -82,7 +82,11 @@ const keyCheckSchema = z
   .readonly();
 export type KeyCheck = z.infer<typeof keyCheckSchema>;
 const keyChecksSchema = z
-  .object({ dart: keyCheckSchema.nullable(), fred: keyCheckSchema.nullable() })
+  .object({
+    dart: keyCheckSchema.nullable(),
+    fred: keyCheckSchema.nullable(),
+    ecos: keyCheckSchema.nullable(),
+  })
   .strict()
   .readonly();
 const wakeSchema = z
@@ -97,7 +101,11 @@ export const newsSettingsSchema = z
   .object({
     sources: z.array(sourceSchema).readonly(),
     keys: z
-      .object({ dart: presenceSchema, fred: presenceSchema })
+      .object({
+        dart: presenceSchema,
+        fred: presenceSchema,
+        ecos: presenceSchema,
+      })
       .strict()
       .readonly(),
     sec_contact: contactSchema.nullable(),
