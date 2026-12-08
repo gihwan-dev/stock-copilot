@@ -187,6 +187,12 @@ test("운영 해시 라우터에서 조사 이동·설정 왕복·새로고침�
       await expect(quote.getByText("005930", { exact: true })).toBeVisible();
       await close.press("Enter");
       await activate(page, "allocation");
+      const allocationTables = page.locator(
+        '[data-widget-frame="allocation"] table',
+      );
+      await expect(allocationTables).toHaveCount(2);
+      await expect(allocationTables.nth(0)).toBeVisible();
+      await expect(allocationTables.nth(1)).toBeVisible();
       const allocationBounds = await page.evaluate(() => {
         const panel = globalThis.document.querySelector(
           '[data-widget-frame="allocation"]',
