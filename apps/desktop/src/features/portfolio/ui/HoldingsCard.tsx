@@ -96,7 +96,7 @@ const Row = (props: {
   readonly row: HoldingRow;
   readonly stops: HoldingStopsState;
 }): ReactElement => (
-  <TableRow>
+  <TableRow context={{ label: props.row.name, scopeKind: "item" }}>
     <TableRowHeader>
       <Stack gap="space-1">
         <DataText

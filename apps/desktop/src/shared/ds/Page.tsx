@@ -96,7 +96,12 @@ const PageHeader = (props: {
 export const Page = (props: Props): ReactElement => {
   const layout = props.layout ?? "scroll";
   return (
-    <div className={rootClasses[layout]}>
+    <div
+      data-context-page={
+        props.conversation === undefined ? props.title : undefined
+      }
+      className={rootClasses[layout]}
+    >
       <PageHeader
         kind={props.conversation === undefined ? "page" : "conversation"}
         title={props.title}

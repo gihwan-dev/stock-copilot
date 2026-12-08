@@ -92,6 +92,18 @@ const catalog = {
   "shell.openChat": { ko: "채팅 열기" as UiText },
   "shell.closeChat": { ko: "채팅 닫기" as UiText },
   "shell.resizeChat": { ko: "채팅 너비 조절" as UiText },
+  "shell.resizeChatRight": { ko: "채팅 오른쪽 너비 조절" as UiText },
+  "shell.resizeChatHeight": { ko: "채팅 높이 조절" as UiText },
+  "shell.resizeChatBottom": { ko: "채팅 아래 높이 조절" as UiText },
+  "shell.dragChat": { ko: "채팅 창 이동" as UiText },
+  "shell.dragChatHint": {
+    ko: "끌어서 이동 · 더블클릭 위치 초기화" as UiText,
+  },
+  "shell.pickContext": { ko: "화면 요소 선택" as UiText },
+  "shell.pickContextHint": {
+    ko: "영역을 클릭해 채팅에 전달 · Esc 취소" as UiText,
+  },
+  "shell.pickContextCancel": { ko: "취소" as UiText },
   "shell.minimizeChat": { ko: "채팅 작게 접기" as UiText },
   "shell.chatDropHint": {
     ko: "글을 끌어다 놓으면 인용으로 붙어요" as UiText,

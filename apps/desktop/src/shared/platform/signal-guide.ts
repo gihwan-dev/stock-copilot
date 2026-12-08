@@ -1,195 +1,245 @@
-import {
-  QueryClient,
-  queryOptions,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
-import type { EntityId } from "../lib";
-import { subscribeApprovalRequests } from "./detach";
-
-const showSignalsEvent = "stock-copilot:show-signals";
-const spotlightMillis = 4000;
-const revealMargin = 16;
-
-type DockPending = "idle" | "pending";
-
-type Spotlight =
-  | { readonly kind: "none" }
-  | { readonly kind: "lit"; readonly proposal: EntityId }
-  | { readonly kind: "remembered"; readonly proposal: EntityId };
-
-type SignalCardProposal = {
-  readonly proposal?: EntityId | undefined;
-};
-
-const unlit: Spotlight = { kind: "none" };
-const lit = (proposal: EntityId): Spotlight => ({ kind: "lit", proposal });
-const remembered = (proposal: EntityId): Spotlight => ({
-  kind: "remembered",
-  proposal,
-});
-
-const dockRequestOptions = queryOptions({
-  queryKey: ["signal-dock-request"],
-  queryFn: (): Promise<DockPending> => Promise.resolve("idle"),
-  enabled: false,
-  staleTime: Infinity,
-  gcTime: Infinity,
-});
-
-const spotlightOptions = queryOptions({
-  queryKey: ["signal-spotlight"],
-  queryFn: (): Promise<Spotlight> => Promise.resolve(unlit),
-  enabled: false,
-  staleTime: Infinity,
-  gcTime: Infinity,
-  structuralSharing: false,
-});
-
-const guideStore = new QueryClient({
+import {
+  contextTools,
+  emptyFreeText,
+  idleContextPicker,
+  nextPickerPreview,
+  parseEntityId,
+  parseFreeText,
+  screenPx,
+  spotlightScrollDelta,
+  type ContextPickerHandlers,
+  type ContextPickerSetter,
+  type EntityId,
+  type InspectorPoint,
+} from "../lib";
+import { paintInspectorCanvas } from "./canvasTheme";
+import {
+  markFallbackIfUnhandled,
+  useApprovalMemoryState,
+  useSignalDockState,
+  useSpotlightState,
+} from "./useCoreEvent";
+type ME = Readonly<MouseEvent>;
+type AC = Readonly<AbortController>;
+type Guard = "suppress" | "none";
+const showEvent = "stock-copilot:show-signals";
+const eventTokens = new WeakMap<Event, EntityId>();
+const store = new QueryClient({
   defaultOptions: { queries: { gcTime: Infinity } },
 });
-const fallbackDockKey = ["signal-dock-fallback"] as const;
-const handledEventKey = ["signal-dock-handled"] as const;
-const recordedEventKey = ["signal-dock-recorded"] as const;
-
-const clearDockPending = (client: Readonly<QueryClient>): void => {
-  guideStore.setQueryData<DockPending>(fallbackDockKey, "idle");
-  client.setQueryData<DockPending>(dockRequestOptions.queryKey, "idle");
+const pointerKey = ["picker-pointer"] as const;
+const guardKey = ["picker-guard"] as const;
+const seqKey = ["signal-seq"] as const;
+const abortOf =
+  (c: Readonly<AbortController>): (() => void) =>
+  (): void => {
+    c.abort();
+  };
+const nextToken = (): EntityId | undefined => {
+  const n = (store.getQueryData<EntityId>(seqKey)?.length ?? 0) + 1;
+  const p = parseEntityId(`sig-${n.toString()}`);
+  if (p.kind === "ok") store.setQueryData<EntityId>(seqKey, p.value);
+  return p.kind === "ok" ? p.value : undefined;
 };
-
-const relight = (current: Spotlight | undefined): Spotlight =>
-  current !== undefined && current.kind !== "none"
-    ? lit(current.proposal)
-    : unlit;
-
-const hasTarget = (
-  cards: readonly SignalCardProposal[] | undefined,
-  proposal: EntityId,
-): "present" | "absent" =>
-  cards === undefined || cards.some((card) => card.proposal === proposal)
-    ? "present"
-    : "absent";
-
+const subscribeShow = (onToken: (token: EntityId) => void): (() => void) => {
+  const c = new AbortController();
+  document.addEventListener(
+    showEvent,
+    (e: Readonly<Event>): void => {
+      const t = eventTokens.get(e) ?? nextToken();
+      if (t !== undefined) onToken(t);
+    },
+    { signal: c.signal },
+  );
+  return abortOf(c);
+};
 export const showSignalCards = (): void => {
-  const request = new Event(showSignalsEvent);
-  document.dispatchEvent(request);
-  if (
-    guideStore.getQueryData<Readonly<Event>>(handledEventKey) !== request &&
-    guideStore.getQueryData<Readonly<Event>>(recordedEventKey) !== request
-  ) {
-    guideStore.setQueryData<DockPending>(fallbackDockKey, "pending");
-  }
+  const req = new Event(showEvent);
+  const t = nextToken();
+  if (t !== undefined) eventTokens.set(req, t);
+  document.dispatchEvent(req);
+  if (t !== undefined) markFallbackIfUnhandled(t);
 };
-
 export const useSignalCardRequests = (onShow: () => void): void => {
   useEffect(() => {
-    document.addEventListener(showSignalsEvent, onShow);
-    return (): void => {
-      document.removeEventListener(showSignalsEvent, onShow);
-    };
+    const c = new AbortController();
+    document.addEventListener(showEvent, onShow, { signal: c.signal });
+    return abortOf(c);
   }, [onShow]);
 };
-
 export const useSignalDockRequests = (
   show: ((panel: "signals") => void) | undefined,
 ): void => {
-  const client = useQueryClient();
-  const { data: appPending } = useQuery(dockRequestOptions);
-  useEffect(() => {
-    if (show === undefined) return undefined;
-    const consume = (): void => {
-      clearDockPending(client);
-      show("signals");
-    };
-    const onShow = (event: Readonly<Event>): void => {
-      guideStore.setQueryData<Readonly<Event>>(handledEventKey, event);
-      consume();
-    };
-    if (
-      appPending === "pending" ||
-      guideStore.getQueryData<DockPending>(fallbackDockKey) === "pending"
-    ) {
-      consume();
-    }
-    document.addEventListener(showSignalsEvent, onShow);
-    return (): void => {
-      document.removeEventListener(showSignalsEvent, onShow);
-    };
-  }, [appPending, client, show]);
+  useSignalDockState(show, subscribeShow);
 };
-
-const scrollerOf = (target: Readonly<Element>): Element | undefined =>
-  Array.from(document.querySelectorAll("[data-scroll-viewport]")).findLast(
-    (node) => node.contains(target) && node.scrollHeight > node.clientHeight,
-  );
-
+export const useApprovalRequestMemory = (): void => {
+  useApprovalMemoryState(subscribeShow);
+};
 const revealSpotlight = (): void => {
   const card = document.querySelector("[data-spotlight]");
-  const scroller = card === null ? undefined : scrollerOf(card);
-  if (card === null || scroller === undefined) return;
-  const view = scroller.getBoundingClientRect();
-  const top = card.getBoundingClientRect().top - view.top - revealMargin;
-  const action = card.querySelector("button:not([aria-expanded])");
-  const overflow =
-    action === null
-      ? Math.min(0, top)
-      : action.getBoundingClientRect().bottom - view.bottom + revealMargin;
+  if (card === null) return;
+  const scroller = Array.from(
+    document.querySelectorAll("[data-scroll-viewport]"),
+  ).findLast((n) => n.contains(card) && n.scrollHeight > n.clientHeight);
+  if (scroller === undefined) return;
+  const v = scroller.getBoundingClientRect();
+  const act = card.querySelector("button:not([aria-expanded])");
   scroller.scrollBy({
-    top: overflow > top ? overflow : Math.min(Math.max(0, overflow), top),
+    top: spotlightScrollDelta({
+      viewTop: screenPx(v.top),
+      viewBottom: screenPx(v.bottom),
+      cardTop: screenPx(card.getBoundingClientRect().top),
+      actionBottom:
+        act === null ? undefined : screenPx(act.getBoundingClientRect().bottom),
+    }),
   });
 };
-
-export const useApprovalRequestMemory = (): void => {
-  const client = useQueryClient();
-  useEffect(() => {
-    const unsubscribe = subscribeApprovalRequests((proposal): void => {
-      client.setQueryData<Spotlight>(spotlightOptions.queryKey, lit(proposal));
-    });
-    const onShow = (event: Readonly<Event>): void => {
-      client.setQueryData<Spotlight>(spotlightOptions.queryKey, relight);
-      if (guideStore.getQueryData<Readonly<Event>>(handledEventKey) !== event) {
-        guideStore.setQueryData<Readonly<Event>>(recordedEventKey, event);
-        client.setQueryData<DockPending>(
-          dockRequestOptions.queryKey,
-          "pending",
-        );
-      }
-    };
-    document.addEventListener(showSignalsEvent, onShow);
+const spotlightHooks = {
+  reveal: (): (() => void) => {
+    const f = requestAnimationFrame(revealSpotlight);
     return (): void => {
-      unsubscribe();
-      document.removeEventListener(showSignalsEvent, onShow);
+      cancelAnimationFrame(f);
     };
-  }, [client]);
+  },
+  afterFade: (onDone: () => void): (() => void) => {
+    const t = setTimeout(onDone, 4000);
+    return (): void => {
+      clearTimeout(t);
+    };
+  },
 };
-
 export const useSignalSpotlight = (
-  cards?: readonly SignalCardProposal[],
-): EntityId | undefined => {
-  const client = useQueryClient();
-  const { data } = useQuery(spotlightOptions);
-  const proposal = data?.kind === "lit" ? data.proposal : undefined;
-  const present =
-    proposal === undefined ? "absent" : hasTarget(cards, proposal);
-  useEffect(() => {
-    if (proposal === undefined || present === "absent") return undefined;
-    const frame = requestAnimationFrame(revealSpotlight);
-    return (): void => {
-      cancelAnimationFrame(frame);
-    };
-  }, [cards, data, present, proposal]);
-  useEffect(() => {
-    if (data?.kind !== "lit" || present === "absent") return undefined;
-    const timer = setTimeout((): void => {
-      client.setQueryData<Spotlight>(spotlightOptions.queryKey, (current) =>
-        current === data ? remembered(data.proposal) : (current ?? unlit),
-      );
-    }, spotlightMillis);
-    return (): void => {
-      clearTimeout(timer);
-    };
-  }, [client, data, present]);
-  return proposal;
+  cards?: readonly { readonly proposal?: EntityId | undefined }[],
+): EntityId | undefined => useSpotlightState(cards, spotlightHooks);
+const cancelSel = "[data-context-picker-cancel]";
+const blockSel =
+  "[data-assistant-shell], [data-context-picker-hud], input, textarea, [contenteditable='true']";
+const hitSel = (
+  t: Readonly<EventTarget> | null,
+  sel: typeof cancelSel | typeof blockSel,
+): "yes" | "no" =>
+  t instanceof Element && t.closest(sel) !== null ? "yes" : "no";
+const stopEvt = (e: Readonly<Event>): void => {
+  e.preventDefault();
+  e.stopPropagation();
+  e.stopImmediatePropagation();
+};
+const isPickerCombo = (e: Readonly<KeyboardEvent>): "yes" | "no" => {
+  if (!e.ctrlKey || !e.shiftKey || e.metaKey || e.altKey) return "no";
+  const [k, c] = [parseFreeText(e.key), parseFreeText(e.code)];
+  const a = k.kind === "ok" ? k.value : emptyFreeText;
+  return contextTools.isPickerKey(a, c.kind === "ok" ? c.value : emptyFreeText);
+};
+const guard = (): Guard | undefined => store.getQueryData<Guard>(guardKey);
+const setGuard = (v: Guard): void => {
+  store.setQueryData<Guard>(guardKey, v);
+};
+const pointOf = (e: ME): InspectorPoint => {
+  const [x, y] = [screenPx(e.clientX), screenPx(e.clientY)];
+  return { x, y };
+};
+const isCtrlOnly = (e: ME): "yes" | "no" =>
+  e.ctrlKey && !e.metaKey && !e.altKey ? "yes" : "no";
+const enterPicker = (e: ME, set: ContextPickerSetter): void => {
+  if (isCtrlOnly(e) === "no" || hitSel(e.target, blockSel) === "yes") return;
+  stopEvt(e);
+  if (e.type !== "contextmenu") setGuard("suppress");
+  store.setQueryData<InspectorPoint>(pointerKey, pointOf(e));
+  set({ mode: "picking", preview: undefined });
+};
+export const attachGlobalPicker = (
+  mode: "idle" | "picking",
+  set: ContextPickerSetter,
+): (() => void) => {
+  const c = new AbortController();
+  const o = { capture: true, signal: c.signal };
+  const onDown = (e: ME): void => {
+    if (mode === "idle" && (e.type === "contextmenu" || e.button === 0))
+      enterPicker(e, set);
+  };
+  const onClick = (e: ME): void => {
+    if (guard() !== "suppress") return;
+    stopEvt(e);
+    setGuard("none");
+  };
+  const onKey = (e: Readonly<KeyboardEvent>): void => {
+    const combo = isPickerCombo(e) === "yes";
+    if (!combo && !(mode === "picking" && e.key === "Escape")) return;
+    stopEvt(e);
+    set((cur) =>
+      combo && cur.mode === "idle"
+        ? { mode: "picking", preview: undefined }
+        : idleContextPicker,
+    );
+  };
+  (["pointerdown", "mousedown", "contextmenu"] as const).forEach((t) => {
+    document.addEventListener(t, onDown, o);
+  });
+  document.addEventListener("click", onClick, o);
+  document.addEventListener("keydown", onKey, o);
+  return abortOf(c);
+};
+const onPickClick = (e: ME, h: ContextPickerHandlers, c: AC): void => {
+  if (hitSel(e.target, cancelSel) === "yes") return;
+  stopEvt(e);
+  c.abort();
+  const q = h.quote(pointOf(e));
+  if (q !== undefined) h.announce(q);
+  h.onPickerChange(idleContextPicker);
+};
+const pickEvts = ["pointerdown", "mousedown", "contextmenu", "click"] as const;
+const onActiveEvt = (e: ME, h: ContextPickerHandlers, c: AC): void => {
+  if (e.type === "pointerdown") setGuard("none");
+  if (e.type === "click") onPickClick(e, h, c);
+  else if (e.type === "contextmenu" && isCtrlOnly(e) === "yes") {
+    if (guard() === "suppress") {
+      setGuard("none");
+      stopEvt(e);
+    } else onPickClick(e, h, c);
+  } else if (hitSel(e.target, cancelSel) === "no") stopEvt(e);
+};
+export const attachActivePicker = (h: ContextPickerHandlers): (() => void) => {
+  const c = new AbortController();
+  const o = { capture: true, signal: c.signal };
+  const hover = (pt: InspectorPoint): void => {
+    store.setQueryData<InspectorPoint>(pointerKey, pt);
+    const hit = h.inspect(pt);
+    paintInspectorCanvas({ pointer: pt, box: hit?.box });
+    h.onPickerChange((cur) => nextPickerPreview(cur, hit?.preview));
+  };
+  const onMove = (e: ME): void => {
+    const pt = pointOf(e);
+    const prev = store.getQueryData<InspectorPoint>(pointerKey);
+    if (prev?.x !== pt.x || prev.y !== pt.y) hover(pt);
+  };
+  const onEvt = (e: ME): void => {
+    onActiveEvt(e, h, c);
+  };
+  const repaint = (): void => {
+    const p = store.getQueryData<InspectorPoint>(pointerKey);
+    if (p !== undefined) hover(p);
+  };
+  (["pointermove", "mousemove"] as const).forEach((t) => {
+    document.addEventListener(t, onMove, o);
+  });
+  pickEvts.forEach((t) => {
+    document.addEventListener(t, onEvt, o);
+  });
+  document.addEventListener("scroll", repaint, o);
+  const ro =
+    typeof ResizeObserver === "function"
+      ? new ResizeObserver(repaint)
+      : undefined;
+  ro?.observe(document.documentElement);
+  const frame = requestAnimationFrame(repaint);
+  return (): void => {
+    cancelAnimationFrame(frame);
+    c.abort();
+    ro?.disconnect();
+    setGuard("none");
+    store.setQueryData<InspectorPoint | undefined>(pointerKey, undefined);
+    paintInspectorCanvas({});
+  };
 };

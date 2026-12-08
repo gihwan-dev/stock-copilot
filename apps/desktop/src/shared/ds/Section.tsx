@@ -8,7 +8,11 @@ type Props = LayoutChildren & {
 };
 
 export const Section = (props: Props): ReactElement => (
-  <section className="flex flex-col gap-space-3 w-full max-w-full scroll-flex">
+  <section
+    data-context-scope="frame"
+    data-context-label={props.title}
+    className="flex flex-col gap-space-3 w-full max-w-full scroll-flex"
+  >
     <Heading level={2}>{props.title}</Heading>
     {props.children}
   </section>
