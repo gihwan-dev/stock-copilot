@@ -288,6 +288,24 @@ pub(super) async fn candidates<R: Runtime, P: PortTypes>(
     book: Option<&Book>,
     now: Timestamp,
 ) -> Result<(Collected, Vec<Symbol>), CollectFailure> {
+    let store = app.try_state::<Arc<store_sqlite::SqliteRepositories>>();
+    candidates_with_store(app, ports, store.as_deref().map(Arc::as_ref), book, now).await
+}
+
+pub(super) async fn candidates_with_store<R: Runtime, P: PortTypes, Store>(
+    app: &AppHandle<R>,
+    ports: &Ports<P>,
+    database: Option<&Store>,
+    book: Option<&Book>,
+    now: Timestamp,
+) -> Result<(Collected, Vec<Symbol>), CollectFailure>
+where
+    Store: application::CollectedItemReads
+        + application::NewsDataSettingsRepository
+        + application::DashboardCache
+        + application::CandidateNewsRepository
+        + Sync,
+{
     let (Some(market), Some(value)) = (
         app.try_state::<BrokerMarketTools>()
             .map(|market| market.inner().clone()),
@@ -295,7 +313,13 @@ pub(super) async fn candidates<R: Runtime, P: PortTypes>(
     ) else {
         return Ok((Collected::plain(None), Vec::new()));
     };
-    candidates::collect(app, ports, &market, &value.held, now).await
+    let context = candidates::CollectContext {
+        app,
+        ports,
+        market: &market,
+        database,
+    };
+    candidates::collect(&context, &value.held, now).await
 }
 
 async fn holdings_report<R: Runtime>(

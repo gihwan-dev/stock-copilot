@@ -634,19 +634,16 @@ fn recent_ready_section(payload: Option<&str>, now: domain::Timestamp) -> Option
     (0..21_600).contains(&age).then_some(cached.section)
 }
 
-async fn fallback_on_inventory_failure<R: Runtime, P: PortTypes>(
-    app: &AppHandle<R>,
+async fn fallback_with_cache<Rows: DashboardCache>(
+    rows: Option<&Rows>,
+    now: domain::Timestamp,
     key: DashboardCacheKey,
     failure: inputs::InventoryFailure,
 ) -> ResearchSection {
-    if let (Some(rows), Some(ports)) = (
-        app.try_state::<Arc<SqliteRepositories>>(),
-        app.try_state::<Ports<P>>(),
-    ) && let Ok(payload) = rows.dashboard_section(key).await
-        && let Some(mut cached) = recent_ready_section(
-            payload.as_ref().map(DashboardCacheDocument::as_str),
-            ports.clock.now(),
-        )
+    if let Some(store) = rows
+        && let Ok(payload) = store.dashboard_section(key).await
+        && let Some(mut cached) =
+            recent_ready_section(payload.as_ref().map(DashboardCacheDocument::as_str), now)
     {
         match failure {
             inputs::InventoryFailure::SyncPending | inputs::InventoryFailure::SyncFailed => {
@@ -657,6 +654,27 @@ async fn fallback_on_inventory_failure<R: Runtime, P: PortTypes>(
         return cached;
     }
     ResearchSection::with_reason(ResearchStatus::Failed, inventory_failure_reason(failure))
+}
+
+async fn fallback_on_inventory_failure<R: Runtime, P: PortTypes>(
+    app: &AppHandle<R>,
+    key: DashboardCacheKey,
+    failure: inputs::InventoryFailure,
+) -> ResearchSection {
+    let Some(ports) = app.try_state::<Ports<P>>() else {
+        return ResearchSection::with_reason(
+            ResearchStatus::Failed,
+            inventory_failure_reason(failure),
+        );
+    };
+    let rows = app.try_state::<Arc<SqliteRepositories>>();
+    fallback_with_cache(
+        rows.as_deref().map(Arc::as_ref),
+        ports.clock.now(),
+        key,
+        failure,
+    )
+    .await
 }
 
 enum SectionScope {

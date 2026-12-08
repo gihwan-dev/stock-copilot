@@ -1,6 +1,6 @@
 use super::{
     Cached, DashboardCacheKey, ResearchNotice, ResearchReason, ResearchSection, ResearchStatus,
-    fallback_on_inventory_failure, generate, inputs, section,
+    fallback_on_inventory_failure, fallback_with_cache, generate, inputs, section,
 };
 use crate::broker_link::BrokerMarketTools;
 use crate::holdings_link::InstrumentDirectory;
@@ -8,55 +8,136 @@ use crate::ipc::state::BoxFuture;
 use crate::mcp_market::ToolMarketSource;
 use crate::tests::support::{TestPorts, ports};
 use application::{
-    AiEvent, BriefingSource, CandidateNewsRepository, Clock, DashboardCache,
-    DashboardCacheDocument, DashboardSubject, InformationError, IsolationCheck, PortError,
-    PortErrorKind, RankingQuery, ReadEndpoint, ResetTime, RetryDelay, SecretValue,
-    SectorRankingQuery, SystemFailure, SystemPort, SystemPortError, UnavailableCause,
+    AiEvent, BriefingSource, CandidateNewsRepository, Clock, CollectedEntry, CollectedItemHandle,
+    CollectedItemReads, CollectedKind, DashboardCache, DashboardCacheDocument, DashboardSubject,
+    InformationError, IsolationCheck, NewsDataSettings, NewsDataSettingsRepository,
+    ObservedCollectedItem, PortError, PortErrorKind, PublicationTime, RankingQuery, ReadEndpoint,
+    ResetTime, RetryDelay, SectorRankingQuery, SystemFailure, SystemPort, SystemPortError,
+    UnavailableCause, WriteCompleted,
 };
 use domain::{
     AccountId, AcquisitionPrice, BuyingPower, CalendarDate, Currency, DisplayInstrumentName,
-    Holding, HoldingObservation, InformationSource, KnownMarket, Money, Nanosecond, NewsItem,
-    NewsSource, NormalizedUrl, NumericInput, OffsetSeconds, Portfolio, Quantity, QuoteInstrument,
-    RankingCautionFilter, RankingLimit, RankingOrdinal, RankingRow, ReportedHolding,
-    ResolvedOrderInstrument, StockRanking, StockWarnings, Symbol, SyncOutcome, SyncRecord,
-    Timestamp, UnixSeconds, UntrustedText,
+    Holding, HoldingObservation, InformationSource, InstrumentId, KnownMarket, Money, Nanosecond,
+    NewsItem, NewsSource, NormalizedUrl, NumericInput, OffsetSeconds, Portfolio, Quantity,
+    QuoteInstrument, RankingCautionFilter, RankingLimit, RankingOrdinal, RankingRow,
+    ReportedHolding, ResolvedOrderInstrument, StockRanking, StockWarnings, Symbol, SyncOutcome,
+    SyncRecord, Timestamp, UnixSeconds, UntrustedText,
 };
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use store_sqlite::{Database, DatabasePath, SharedDatabase, SqliteRepositories};
 use tauri::test::{mock_builder, mock_context, noop_assets};
 use testkit_ports::chat_fakes::ScriptedAiEventStream;
 use testkit_ports::memory::MemoryReply;
 use tokio::sync::Mutex;
 
-static DIR_SEQ: AtomicUsize = AtomicUsize::new(0);
+#[derive(Default)]
+struct MemoryDashboardStore {
+    sections: Mutex<Vec<(DashboardCacheKey, DashboardCacheDocument)>>,
+    news: Mutex<Vec<ObservedCollectedItem>>,
+}
 
-struct TempDbDir(PathBuf);
+impl DashboardCache for MemoryDashboardStore {
+    async fn dashboard_section(
+        &self,
+        key: DashboardCacheKey,
+    ) -> Result<Option<DashboardCacheDocument>, SystemPortError> {
+        Ok(self
+            .sections
+            .lock()
+            .await
+            .iter()
+            .find(|(stored_key, _)| *stored_key == key)
+            .map(|(_, payload)| payload.clone()))
+    }
 
-impl TempDbDir {
-    fn new(label: &str) -> Self {
-        let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = PathBuf::from("../../../target/dashboard-research-reason-tests")
-            .join(format!("{label}-{}-{seq}", std::process::id()));
-        std::fs::create_dir_all(&path).expect("임시 폴더 생성");
-        Self(path)
+    async fn save_dashboard_section(
+        &self,
+        key: DashboardCacheKey,
+        payload: DashboardCacheDocument,
+    ) -> Result<WriteCompleted, SystemPortError> {
+        let mut sections = self.sections.lock().await;
+        if let Some((_, existing)) = sections
+            .iter_mut()
+            .find(|(stored_key, _)| *stored_key == key)
+        {
+            *existing = payload;
+        } else {
+            sections.push((key, payload));
+        }
+        Ok(WriteCompleted)
     }
 }
 
-impl Drop for TempDbDir {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
+impl CollectedItemReads for MemoryDashboardStore {
+    async fn collected_since(
+        &self,
+        kind: CollectedKind,
+        since: Timestamp,
+    ) -> Result<Vec<ObservedCollectedItem>, SystemPortError> {
+        if kind != CollectedKind::News {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .news
+            .lock()
+            .await
+            .iter()
+            .filter(|item| item.collected_at >= since)
+            .cloned()
+            .collect())
+    }
+
+    async fn collected_item(
+        &self,
+        handle: &CollectedItemHandle,
+    ) -> Result<Option<ObservedCollectedItem>, SystemPortError> {
+        Ok(self
+            .news
+            .lock()
+            .await
+            .iter()
+            .find(|item| &item.handle == handle)
+            .cloned())
     }
 }
 
-async fn open_store(label: &str, clock: &dyn Clock) -> (TempDbDir, Arc<SqliteRepositories>) {
-    let dir = TempDbDir::new(label);
-    let path = DatabasePath::new(dir.0.join("store.db"));
-    let shared = SharedDatabase::new();
-    let db = Database::open(&path, &SecretValue::new(vec![73_u8; 32]), clock).expect("열기");
-    let _prev = shared.install(db).await;
-    (dir, Arc::new(SqliteRepositories::new(shared)))
+impl NewsDataSettingsRepository for MemoryDashboardStore {
+    fn load(
+        &self,
+    ) -> impl Future<Output = Result<Option<NewsDataSettings>, SystemPortError>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    fn store(
+        &self,
+        _settings: &NewsDataSettings,
+    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+        std::future::ready(Ok(WriteCompleted))
+    }
+}
+
+impl CandidateNewsRepository for MemoryDashboardStore {
+    async fn retain_candidate_news(
+        &self,
+        item: &NewsItem,
+        instrument: &InstrumentId,
+        published_at: Timestamp,
+        collected_at: Timestamp,
+    ) -> Result<ObservedCollectedItem, SystemPortError> {
+        let mut items = self.news.lock().await;
+        let record = ObservedCollectedItem {
+            handle: CollectedItemHandle::try_new(&format!(
+                "candidate-news-{}",
+                items.len().saturating_add(1)
+            ))
+            .expect("핸들"),
+            entry: CollectedEntry::News(item.clone()),
+            published_at: PublicationTime::Known(published_at),
+            collected_at,
+            instruments: vec![instrument.clone()],
+        };
+        items.push(record.clone());
+        Ok(record)
+    }
 }
 
 fn at(seconds: i64) -> Timestamp {
@@ -187,7 +268,7 @@ fn master_for(code: &str, name: &str, now: Timestamp) -> domain::MasterInstrumen
     domain::MasterInstrument::try_new(domain::MasterInstrumentRow {
         listing_market: domain::MasterCode::try_new("KOSPI").expect("시장"),
         symbol: Symbol::try_new(code).expect("종목"),
-        instrument_id: domain::InstrumentId::try_new(&format!("inst-{code}")).expect("식별자"),
+        instrument_id: InstrumentId::try_new(&format!("inst-{code}")).expect("식별자"),
         name: DisplayInstrumentName::try_new(name).expect("이름"),
         security_type: domain::MasterSecurityType::from_code(
             domain::MasterCode::try_new("STOCK").expect("유형"),
@@ -230,8 +311,8 @@ async fn make_partial_book(
 }
 
 async fn seed_candidate_news(
-    store: &SqliteRepositories,
-    instrument_id: &domain::InstrumentId,
+    store: &impl CandidateNewsRepository,
+    instrument_id: &InstrumentId,
     now: Timestamp,
 ) {
     let news = NewsItem::new(
@@ -463,32 +544,40 @@ fn transient_inventory_failure_preserves_recent_ready_cache_and_falls_back_to_re
     let ports = ports();
     let now = ports.clock.now();
     tauri::async_runtime::block_on(async {
-        let (_dir, store) = open_store("fallback", ports.clock.as_ref()).await;
+        let store = MemoryDashboardStore::default();
         let app = mock_builder()
             .manage(ports)
-            .manage(Arc::clone(&store))
             .build(mock_context(noop_assets()))
             .expect("시험 앱");
-        let handle = app.handle();
-
-        let pending = fallback_on_inventory_failure::<_, TestPorts>(
-            handle,
+        let without_store = fallback_on_inventory_failure::<_, TestPorts>(
+            app.handle(),
+            DashboardCacheKey::Holdings,
+            inputs::InventoryFailure::SyncPending,
+        )
+        .await;
+        assert_eq!(without_store.status, ResearchStatus::Failed);
+        assert_eq!(
+            without_store.reason,
+            Some(ResearchReason::AccountSyncPending)
+        );
+        let pending = fallback_with_cache(
+            Some(&store),
+            now,
             DashboardCacheKey::Holdings,
             inputs::InventoryFailure::SyncPending,
         )
         .await;
         assert_eq!(pending.status, ResearchStatus::Failed);
         assert_eq!(pending.reason, Some(ResearchReason::AccountSyncPending));
-
-        let failed = fallback_on_inventory_failure::<_, TestPorts>(
-            handle,
+        let failed = fallback_with_cache(
+            Some(&store),
+            now,
             DashboardCacheKey::Candidates,
             inputs::InventoryFailure::SyncFailed,
         )
         .await;
         assert_eq!(failed.status, ResearchStatus::Failed);
         assert_eq!(failed.reason, Some(ResearchReason::AccountSyncFailed));
-
         let cached = Cached {
             scope: String::from("이전 범위"),
             at: now.utc_seconds().as_i64().saturating_sub(120),
@@ -501,9 +590,9 @@ fn transient_inventory_failure_preserves_recent_ready_cache_and_falls_back_to_re
             )
             .await
             .expect("저장");
-
-        let preserved = fallback_on_inventory_failure::<_, TestPorts>(
-            handle,
+        let preserved = fallback_with_cache(
+            Some(&store),
+            now,
             DashboardCacheKey::Holdings,
             inputs::InventoryFailure::SyncFailed,
         )
@@ -521,7 +610,7 @@ fn candidates_preserve_comparison_rows_when_ai_fails() {
     let candidate_master = master_for("000660", "SK하이닉스", now);
     let candidate_symbol = candidate_master.row().symbol.clone();
     tauri::async_runtime::block_on(async {
-        let (_dir, store) = open_store("candidates-ai-fail", test_ports.clock.as_ref()).await;
+        let store = MemoryDashboardStore::default();
         seed_candidate_news(&store, &candidate_master.row().instrument_id, now).await;
         let directory = InstrumentDirectory::default();
         directory.replace(std::slice::from_ref(&candidate_master));
@@ -547,17 +636,19 @@ fn candidates_preserve_comparison_rows_when_ai_fails() {
             .script_run()
             .push(Err(InformationError::Unavailable(ResetTime::NotProvided)));
         let app = mock_builder()
-            .manage(store)
             .manage(directory)
             .manage(market)
             .build(mock_context(noop_assets()))
             .expect("시험 앱");
-        let (result, routes) = generate::generate(
+        let (result, routes) = generate::generate_with_store(
             app.handle(),
             &test_ports,
-            DashboardCacheKey::Candidates,
-            Some(&partial_book),
-            now,
+            generate::GenerateRequest {
+                database: Some(&store),
+                key: DashboardCacheKey::Candidates,
+                book: Some(&partial_book),
+                now,
+            },
         )
         .await;
         assert_eq!(result.status, ResearchStatus::Ready);
@@ -674,7 +765,7 @@ fn economy_and_candidates_map_market_and_no_qualified_reasons() {
     let now = test_ports.clock.now();
     let candidate_master = master_for("000660", "SK하이닉스", now);
     tauri::async_runtime::block_on(async {
-        let (_dir, store) = open_store("reasons-matrix", test_ports.clock.as_ref()).await;
+        let store = MemoryDashboardStore::default();
         let partial_book = make_partial_book(&test_ports, now).await;
         let directory = InstrumentDirectory::default();
         directory.replace(std::slice::from_ref(&candidate_master));
@@ -683,17 +774,19 @@ fn economy_and_candidates_map_market_and_no_qualified_reasons() {
             now,
         };
         let app = mock_builder()
-            .manage(store)
             .manage(directory)
             .manage(BrokerMarketTools::unconnected().with_market(Arc::new(empty_board)))
             .build(mock_context(noop_assets()))
             .expect("시험 앱");
-        let (economy_failed, _) = generate::generate(
+        let (economy_failed, _) = generate::generate_with_store(
             app.handle(),
             &test_ports,
-            DashboardCacheKey::Economy,
-            None,
-            now,
+            generate::GenerateRequest {
+                database: Some(&store),
+                key: DashboardCacheKey::Economy,
+                book: None,
+                now,
+            },
         )
         .await;
         assert_eq!(economy_failed.status, ResearchStatus::Failed);
@@ -701,12 +794,15 @@ fn economy_and_candidates_map_market_and_no_qualified_reasons() {
             economy_failed.reason,
             Some(ResearchReason::MarketDataUnavailable)
         );
-        let (no_qualified, _) = generate::generate(
+        let (no_qualified, _) = generate::generate_with_store(
             app.handle(),
             &test_ports,
-            DashboardCacheKey::Candidates,
-            Some(&partial_book),
-            now,
+            generate::GenerateRequest {
+                database: Some(&store),
+                key: DashboardCacheKey::Candidates,
+                book: Some(&partial_book),
+                now,
+            },
         )
         .await;
         assert_eq!(no_qualified.status, ResearchStatus::Empty);

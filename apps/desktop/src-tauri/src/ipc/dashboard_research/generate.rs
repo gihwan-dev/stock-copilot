@@ -95,6 +95,13 @@ fn finalize_section(
     (section, routes)
 }
 
+pub(super) struct GenerateRequest<'a, Store> {
+    pub(super) database: Option<&'a Store>,
+    pub(super) key: DashboardCacheKey,
+    pub(super) book: Option<&'a inputs::Book>,
+    pub(super) now: Timestamp,
+}
+
 pub(super) async fn generate<R: Runtime, P: PortTypes>(
     handle: &AppHandle<R>,
     ports: &Ports<P>,
@@ -102,15 +109,64 @@ pub(super) async fn generate<R: Runtime, P: PortTypes>(
     book: Option<&inputs::Book>,
     now: Timestamp,
 ) -> (ResearchSection, Vec<inputs::Route>) {
-    let found = match key {
-        DashboardCacheKey::Candidates => inputs::candidates(handle, ports, book, now).await,
+    let store = handle.try_state::<std::sync::Arc<store_sqlite::SqliteRepositories>>();
+    generate_with_store(
+        handle,
+        ports,
+        GenerateRequest {
+            database: store.as_deref().map(std::sync::Arc::as_ref),
+            key,
+            book,
+            now,
+        },
+    )
+    .await
+}
+
+async fn gather_inputs<R: Runtime, P: PortTypes, Store>(
+    handle: &AppHandle<R>,
+    ports: &Ports<P>,
+    request: &GenerateRequest<'_, Store>,
+) -> Result<(inputs::Collected, Vec<domain::Symbol>), inputs::CollectFailure>
+where
+    Store: application::CollectedItemReads
+        + application::NewsDataSettingsRepository
+        + application::DashboardCache
+        + application::CandidateNewsRepository
+        + Sync,
+{
+    match request.key {
+        DashboardCacheKey::Candidates => {
+            inputs::candidates_with_store(
+                handle,
+                ports,
+                request.database,
+                request.book,
+                request.now,
+            )
+            .await
+        }
         DashboardCacheKey::Holdings | DashboardCacheKey::Economy => {
-            inputs::collect(handle, ports, key, book, now)
+            inputs::collect(handle, ports, request.key, request.book, request.now)
                 .await
                 .map(|gathered| (inputs::Collected::plain(gathered), Vec::new()))
         }
-    };
-    let (collected, candidate_pool) = match found {
+    }
+}
+
+pub(super) async fn generate_with_store<R: Runtime, P: PortTypes, Store>(
+    handle: &AppHandle<R>,
+    ports: &Ports<P>,
+    request: GenerateRequest<'_, Store>,
+) -> (ResearchSection, Vec<inputs::Route>)
+where
+    Store: application::CollectedItemReads
+        + application::NewsDataSettingsRepository
+        + application::DashboardCache
+        + application::CandidateNewsRepository
+        + Sync,
+{
+    let (collected, candidate_pool) = match gather_inputs(handle, ports, &request).await {
         Ok(pair) => pair,
         Err(failure) => {
             return (
@@ -122,6 +178,7 @@ pub(super) async fn generate<R: Runtime, P: PortTypes>(
             );
         }
     };
+    let GenerateRequest { key, book, now, .. } = request;
     let inputs::Collected { gathered, unread } = collected;
     let comparison = async {
         if key == DashboardCacheKey::Candidates {
