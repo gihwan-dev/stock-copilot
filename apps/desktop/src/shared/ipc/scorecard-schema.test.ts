@@ -95,6 +95,7 @@ test("settleScorecard parses optional return and interval percentages", () => {
           benchmark_return: "1.5",
           interval_low: "-0.8",
           interval_high: "5.6",
+          interval_edge: "unconfirmed",
           bins: [],
         },
       ],
@@ -105,6 +106,7 @@ test("settleScorecard parses optional return and interval percentages", () => {
   expect(returnNumbers(ready.value.combinations[0])).toStrictEqual(
     percents(["4.2", "1.5", "-0.8", "5.6"]),
   );
+  expect(ready.value.combinations[0]?.intervalEdge).toBe("unconfirmed");
 });
 
 test("settleScorecard treats omitted returns as empty and rejects invalid percent strings", () => {
@@ -127,6 +129,7 @@ test("settleScorecard treats omitted returns as empty and rejects invalid percen
   expect(pending.kind).toBe("ok");
   if (pending.kind === "ok") {
     expect(returnNumbers(pending.value.combinations[0])).toStrictEqual([]);
+    expect(pending.value.combinations[0]?.intervalEdge).toBeUndefined();
   }
   const malformed = settleScorecard({
     status: "ok",
@@ -146,4 +149,22 @@ test("settleScorecard treats omitted returns as empty and rejects invalid percen
     }),
   });
   expect(malformed.kind).toBe("err");
+  const malformedEdge = settleScorecard({
+    status: "ok",
+    data: wire({
+      combinations: [
+        {
+          model: "claude-opus",
+          horizon: "few-days",
+          judged: "31",
+          verdict: "ready",
+          brier: "0.2100",
+          comparisons: "2",
+          interval_edge: "unknown",
+          bins: [],
+        },
+      ],
+    }),
+  });
+  expect(malformedEdge.kind).toBe("err");
 });

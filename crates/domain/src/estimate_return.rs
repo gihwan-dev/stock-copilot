@@ -240,7 +240,7 @@ fn validated_outcome<'a>(
             facts.adjustment,
             facts.candles,
             facts.now,
-        ) != *outcome
+        ) != outcome.without_return_summary()
     {
         return Err(EstimateReturnError::OutcomeMismatch);
     }
@@ -250,12 +250,12 @@ fn validated_outcome<'a>(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum MinuteBarMatch {
+pub(crate) enum MinuteBarMatch {
     Matched,
     Mismatched,
 }
 
-fn minute_bar_match(
+pub(crate) fn minute_bar_match(
     moment: crate::VirtualExitMoment,
     evidence_at: crate::Timestamp,
 ) -> MinuteBarMatch {
@@ -4321,6 +4321,63 @@ mod tests {
                 },
             )
             .expect("모호 실패 속성");
+    }
+
+    #[test]
+    fn estimate_return_accepts_outcome_with_attached_return_summary() {
+        use crate::signal_return_contract::tests::{
+            adjustment, benchmark, calendars, candle, cost, entry_bars, instant,
+        };
+        let entry = return_fixture("100");
+        let task = entry.submission().task_key().task();
+        let (calendar, adj, now) = (calendars(), adjustment(), instant(66, 4));
+        let (zero_cost, bench) = (cost("0", "0", "0"), benchmark());
+        let summary = crate::OutcomeReturnSummary::new(
+            ratio("0.05"),
+            ratio("0.01"),
+            ratio("0.04"),
+            instant(61, 1).offset_calendar_date(),
+        );
+        let mut target_bars = entry_bars();
+        target_bars.push(candle(
+            62,
+            0,
+            crate::CandlePeriod::Daily,
+            ["100", "200", "100", "150"],
+        ));
+        let success = crate::EstimateOutcome::evaluate_with_complete_data(
+            task,
+            &calendar,
+            &adj,
+            &target_bars,
+            now,
+        )
+        .with_return_summary(summary)
+        .expect("성공 수익 요약 첨부");
+        let target_facts = crate::EstimateReturnFacts::new(&calendar, &adj, &[], &target_bars, now);
+        let success_return =
+            crate::estimate_return(&entry, &success, &target_facts, &zero_cost, &bench)
+                .expect("수익 요약이 첨부된 성공 판정 허용");
+        assert_eq!(success_return.exit_kind(), crate::EstimateExitKind::Target);
+        assert_eq!(success_return.outcome().return_summary(), Some(summary));
+
+        let expired_bars = maturity_bars("100");
+        let failed = crate::EstimateOutcome::evaluate_with_complete_data(
+            task,
+            &calendar,
+            &adj,
+            &expired_bars,
+            now,
+        )
+        .with_return_summary(summary)
+        .expect("실패 수익 요약 첨부");
+        let failed_facts =
+            crate::EstimateReturnFacts::new(&calendar, &adj, &[], &expired_bars, now);
+        let failed_return =
+            crate::estimate_return(&entry, &failed, &failed_facts, &zero_cost, &bench)
+                .expect("수익 요약이 첨부된 만기 실패 판정 허용");
+        assert_eq!(failed_return.exit_kind(), crate::EstimateExitKind::Maturity);
+        assert_eq!(failed_return.outcome().return_summary(), Some(summary));
     }
 }
 

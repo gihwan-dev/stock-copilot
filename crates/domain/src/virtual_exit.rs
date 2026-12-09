@@ -17,6 +17,7 @@ pub struct VirtualExitSignal {
     target: Price,
     stop: Price,
     origin: Option<crate::ScorecardSignalRecord>,
+    direction: crate::ScorecardSignalDirection,
     anchor: ExitAnchor,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,8 +47,35 @@ impl VirtualExitSignal {
             target,
             stop,
             origin: None,
+            direction: crate::ScorecardSignalDirection::Buy,
             anchor: ExitAnchor::Estimate,
         })
+    }
+    pub(crate) fn for_estimate_with_direction(
+        task: &EstimateTask,
+        maturity: Timestamp,
+        direction: crate::ScorecardSignalDirection,
+    ) -> Result<Self, VirtualExitSignalError> {
+        match direction {
+            crate::ScorecardSignalDirection::Buy => Self::for_estimate(task, maturity),
+            crate::ScorecardSignalDirection::SellAvoidance => {
+                let entry = task.reference().clone();
+                if maturity <= entry.observed_at() {
+                    return Err(VirtualExitSignalError::InvalidEntry);
+                }
+                let price = entry.price();
+                Ok(Self {
+                    task: task.clone(),
+                    entry,
+                    maturity,
+                    target: price,
+                    stop: price,
+                    origin: None,
+                    direction,
+                    anchor: ExitAnchor::Estimate,
+                })
+            }
+        }
     }
     pub fn from_record(
         record: &crate::ScorecardSignalRecord,
@@ -65,6 +93,7 @@ impl VirtualExitSignal {
                 entry,
                 maturity,
                 origin: None,
+                direction: crate::ScorecardSignalDirection::SellAvoidance,
                 anchor: ExitAnchor::Recorded,
             }),
         }
@@ -73,11 +102,8 @@ impl VirtualExitSignal {
             result
         })
     }
-    pub(crate) fn direction(&self) -> crate::ScorecardSignalDirection {
-        self.origin.as_ref().map_or(
-            crate::ScorecardSignalDirection::Buy,
-            crate::ScorecardSignalRecord::direction,
-        )
+    pub(crate) const fn direction(&self) -> crate::ScorecardSignalDirection {
+        self.direction
     }
     pub(crate) fn from_entry(
         task: EstimateTask,
@@ -112,6 +138,7 @@ impl VirtualExitSignal {
             target,
             stop,
             origin: None,
+            direction: crate::ScorecardSignalDirection::Buy,
             anchor: ExitAnchor::Recorded,
         })
     }
@@ -327,6 +354,16 @@ struct ExitContext<'a> {
     exit_close: crate::CheckResult,
 }
 impl ExitContext<'_> {
+    fn direction(&self) -> crate::ScorecardSignalDirection {
+        if self.origin.is_some_and(|record| {
+            record.direction() == crate::ScorecardSignalDirection::SellAvoidance
+        }) || self.prices.target == self.prices.stop
+        {
+            crate::ScorecardSignalDirection::SellAvoidance
+        } else {
+            crate::ScorecardSignalDirection::Buy
+        }
+    }
     fn fill(self, price: Price, at: Timestamp) -> VirtualExitFill {
         VirtualExitFill {
             task: self.task.clone(),
@@ -537,10 +574,7 @@ fn daily_exit(
     let maturity = context.interval.end();
     let bar = daily.ok_or(OutcomeUnavailable::MissingCandles)?;
     let values = bar.values();
-    if context
-        .origin
-        .is_some_and(|record| record.direction() == crate::ScorecardSignalDirection::SellAvoidance)
-    {
+    if context.direction() == crate::ScorecardSignalDirection::SellAvoidance {
         return Ok((session.end() == maturity)
             .then(|| VirtualExit::Maturity(MaturityExit(context.fill(values.close(), maturity)))));
     }
@@ -639,9 +673,7 @@ fn scan_minutes(
             return Ok(None);
         };
         let values = bar.values();
-        if context.origin.is_some_and(|record| {
-            record.direction() == crate::ScorecardSignalDirection::SellAvoidance
-        }) {
+        if context.direction() == crate::ScorecardSignalDirection::SellAvoidance {
             if next == end && end == context.interval.end() {
                 return Ok(Some(VirtualExit::Maturity(MaturityExit(
                     context.fill(values.close(), end),

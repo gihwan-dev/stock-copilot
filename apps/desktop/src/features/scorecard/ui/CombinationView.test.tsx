@@ -1,5 +1,12 @@
 import { expect, test } from "vitest";
-import { DataText, Stack, Text } from "../../../shared/ds";
+import {
+  Badge,
+  DataText,
+  Inline,
+  Percent,
+  Stack,
+  Text,
+} from "../../../shared/ds";
 import type { ScorecardCombination } from "../../../shared/ipc";
 import {
   emptyFreeText,
@@ -24,84 +31,204 @@ const asFreeText = (value: UiText): FreeText => {
   return parsed.kind === "ok" ? parsed.value : emptyFreeText;
 };
 
-const percent = (raw: "4.2" | "1.5" | "-0.8" | "5.6"): PercentDisplay =>
+const pct = (raw: "4.2" | "1.5" | "1.2" | "-0.8" | "5.6"): PercentDisplay =>
   okValue(parsePercentDisplay(raw));
 
-const combination = (
-  returns: { readonly kind: "ready" } | { readonly kind: "pending" },
-): ScorecardCombination => ({
+const baseCombo = (): ScorecardCombination => ({
   id: okValue(parseEntityId("claude-opus:few-days")),
   model: okValue(parseFreeText("claude-opus")),
   horizon: asFreeText(text("horizon.few-days", "ko")),
-  judged: okValue(parseChartDecimal(returns.kind === "ready" ? "31" : "29")),
-  verdict: returns.kind,
-  brier:
-    returns.kind === "ready" ? okValue(parseChartDecimal("0.2100")) : undefined,
+  judged: okValue(parseChartDecimal("31")),
+  verdict: "ready",
+  brier: okValue(parseChartDecimal("0.2100")),
   bins: [],
-  signalReturn: returns.kind === "ready" ? percent("4.2") : undefined,
-  benchmarkReturn: returns.kind === "ready" ? percent("1.5") : undefined,
-  intervalLow: returns.kind === "ready" ? percent("-0.8") : undefined,
-  intervalHigh: returns.kind === "ready" ? percent("5.6") : undefined,
+  signalReturn: pct("4.2"),
+  benchmarkReturn: pct("1.5"),
+  intervalLow: undefined,
+  intervalHigh: undefined,
+  intervalEdge: undefined,
   comparisons: okValue(parseChartDecimal("2")),
 });
 
-test("CombinationView passes all four ready return percentages to Returns and hides pending notice", () => {
-  const ready = combination({ kind: "ready" });
+type TextNode = {
+  readonly type: typeof Text;
+  readonly props: { readonly children: UiText };
+};
+type PctNode = {
+  readonly type: typeof Percent;
+  readonly props: { readonly value: PercentDisplay };
+};
+type LineNode<T> = {
+  readonly type: typeof Inline;
+  readonly props: { readonly children: readonly [TextNode, T] };
+};
+type RangeNode = {
+  readonly type: typeof Inline;
+  readonly props: {
+    readonly wrap: "wrap";
+    readonly children: readonly [PctNode, TextNode, PctNode];
+  };
+};
+type ReturnsNode<S, B, I> = {
+  readonly type: typeof Stack;
+  readonly props: {
+    readonly children: readonly [LineNode<S>, LineNode<B>, LineNode<I>];
+  };
+};
+
+const lineOf = <T,>(label: UiText, child: T): LineNode<T> => ({
+  type: Inline,
+  props: { children: [{ type: Text, props: { children: label } }, child] },
+});
+
+const notYet: TextNode = {
+  type: Text,
+  props: { children: scorecardText("scorecard.notYet", "ko") },
+};
+
+const pctNode = (value: PercentDisplay): PctNode => ({
+  type: Percent,
+  props: { value },
+});
+
+const rangeNode = (low: PercentDisplay, high: PercentDisplay): RangeNode => ({
+  type: Inline,
+  props: {
+    wrap: "wrap",
+    children: [
+      pctNode(low),
+      {
+        type: Text,
+        props: { children: scorecardText("scorecard.intervalTo", "ko") },
+      },
+      pctNode(high),
+    ],
+  },
+});
+
+const returnsOf = <S, B, I>(
+  signal: S,
+  bench: B,
+  interval: I,
+): ReturnsNode<S, B, I> => ({
+  type: Stack,
+  props: {
+    children: [
+      lineOf(scorecardText("scorecard.signalReturn", "ko"), signal),
+      lineOf(scorecardText("scorecard.benchmark", "ko"), bench),
+      lineOf(scorecardText("scorecard.interval", "ko"), interval),
+    ],
+  },
+});
+
+test("CombinationView renders 95% excess return interval, unconfirmed badge, and omits empty pending stack", () => {
+  const low = pct("-0.8");
+  const high = pct("5.6");
+  const ready: ScorecardCombination = {
+    ...baseCombo(),
+    intervalLow: low,
+    intervalHigh: high,
+    intervalEdge: "unconfirmed",
+  };
+  const badge = {
+    type: Badge,
+    props: {
+      tone: "neutral",
+      children: scorecardText("scorecard.edgeUnconfirmed", "ko"),
+    },
+  };
   expect(CombinationView({ combination: ready })).toMatchObject({
     type: Stack,
     props: {
       children: [
-        {
-          props: {
-            label: scorecardText("scorecard.judged", "ko"),
-            children: { type: DataText, props: { value: ready.judged } },
-          },
-        },
-        { type: Stack, props: { children: [] } },
-        {
-          props: {
-            label: scorecardText("scorecard.brier", "ko"),
-            children: { type: DataText, props: { value: ready.brier } },
-          },
-        },
+        lineOf(scorecardText("scorecard.judged", "ko"), {
+          type: DataText,
+          props: { value: ready.judged },
+        }),
+        lineOf(scorecardText("scorecard.brier", "ko"), {
+          type: DataText,
+          props: { value: ready.brier },
+        }),
         { props: { data: [] } },
         { props: { combination: ready } },
-        { props: { combination: ready } },
-        {
-          props: {
-            label: scorecardText("scorecard.comparisons", "ko"),
-            children: { type: DataText, props: { value: ready.comparisons } },
-          },
-        },
+        returnsOf(pctNode(pct("4.2")), pctNode(pct("1.5")), {
+          type: Inline,
+          props: { wrap: "wrap", children: [rangeNode(low, high), badge] },
+        }),
+        lineOf(scorecardText("scorecard.comparisons", "ko"), {
+          type: DataText,
+          props: { value: ready.comparisons },
+        }),
       ],
     },
   });
 });
 
-test("CombinationView shows pending notice and not-yet brier when return fields are absent", () => {
-  const pending = combination({ kind: "pending" });
+test("CombinationView hides unconfirmed badge when excess return interval is strictly positive", () => {
+  const low = pct("1.2");
+  const high = pct("5.6");
+  const positive: ScorecardCombination = {
+    ...baseCombo(),
+    intervalLow: low,
+    intervalHigh: high,
+    intervalEdge: "positive",
+  };
+  expect(CombinationView({ combination: positive })).toMatchObject({
+    type: Stack,
+    props: {
+      children: [
+        { type: Inline },
+        { type: Inline },
+        { props: { data: [] } },
+        { props: { combination: positive } },
+        returnsOf(pctNode(pct("4.2")), pctNode(pct("1.5")), {
+          type: Inline,
+          props: { wrap: "wrap", children: [rangeNode(low, high)] },
+        }),
+        { type: Inline },
+      ],
+    },
+  });
+});
+
+test("CombinationView renders single not-yet message without tilde and pending notice when unavailable", () => {
+  const singleCluster = baseCombo();
+  expect(CombinationView({ combination: singleCluster })).toMatchObject({
+    type: Stack,
+    props: {
+      children: [
+        { type: Inline },
+        { type: Inline },
+        { props: { data: [] } },
+        { props: { combination: singleCluster } },
+        returnsOf(pctNode(pct("4.2")), pctNode(pct("1.5")), notYet),
+        { type: Inline },
+      ],
+    },
+  });
+
+  const pending: ScorecardCombination = {
+    ...baseCombo(),
+    judged: okValue(parseChartDecimal("29")),
+    verdict: "pending",
+    brier: undefined,
+    signalReturn: undefined,
+    benchmarkReturn: undefined,
+  };
   expect(CombinationView({ combination: pending })).toMatchObject({
     type: Stack,
     props: {
       children: [
-        { props: { label: scorecardText("scorecard.judged", "ko") } },
+        { type: Inline },
         {
           type: Text,
           props: { children: scorecardText("scorecard.pending", "ko") },
         },
-        {
-          props: {
-            label: scorecardText("scorecard.brier", "ko"),
-            children: {
-              type: Text,
-              props: { children: scorecardText("scorecard.notYet", "ko") },
-            },
-          },
-        },
+        lineOf(scorecardText("scorecard.brier", "ko"), notYet),
         { props: { data: [] } },
         { props: { combination: pending } },
-        { props: { combination: pending } },
-        { props: { label: scorecardText("scorecard.comparisons", "ko") } },
+        returnsOf(notYet, notYet, notYet),
+        { type: Inline },
       ],
     },
   });

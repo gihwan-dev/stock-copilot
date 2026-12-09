@@ -53,6 +53,9 @@ const binSchema = z.strictObject({
 });
 
 const optionalPercent = z.union([wirePercent, z.null()]).optional();
+const optionalEdge = z
+  .union([z.enum(["positive", "negative", "unconfirmed"]), z.null()])
+  .optional();
 
 const combinationSchema = z.strictObject({
   model: freeTextSchema,
@@ -70,6 +73,7 @@ const combinationSchema = z.strictObject({
   benchmark_return: optionalPercent,
   interval_low: optionalPercent,
   interval_high: optionalPercent,
+  interval_edge: optionalEdge,
   comparisons: decimal,
 });
 
@@ -115,6 +119,7 @@ const toCombination = (
           benchmarkReturn: row.benchmark_return ?? undefined,
           intervalLow: row.interval_low ?? undefined,
           intervalHigh: row.interval_high ?? undefined,
+          intervalEdge: row.interval_edge ?? undefined,
           comparisons: row.comparisons,
         },
       ];

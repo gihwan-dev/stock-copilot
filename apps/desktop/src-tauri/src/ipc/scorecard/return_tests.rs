@@ -9,7 +9,9 @@ use domain::{
     ScorecardPromptId, Scorecards, TimeInterval, Timestamp, UnixSeconds,
 };
 
-use super::{ScorecardIpcState, ScorecardSource, UiScorecardVerdict, load_scorecard_view};
+use super::{
+    ScorecardIpcState, ScorecardSource, UiScorecardEdge, UiScorecardVerdict, load_scorecard_view,
+};
 use crate::ipc::state::BoxFuture;
 
 fn ts(day: i64) -> Timestamp {
@@ -34,7 +36,35 @@ enum ClusterDays {
     Single,
 }
 
-fn observations(count: i64, cluster_days: ClusterDays) -> Vec<ScorecardObservation> {
+#[derive(Clone, Copy)]
+enum ReturnProfile {
+    Positive,
+    Negative,
+    Unconfirmed,
+}
+
+fn profile_returns(
+    profile: ReturnProfile,
+    index: i64,
+) -> (&'static str, &'static str, &'static str) {
+    match profile {
+        ReturnProfile::Positive => ("0.042", "0.015", "0.027"),
+        ReturnProfile::Negative => ("-0.025", "0.015", "-0.040"),
+        ReturnProfile::Unconfirmed => {
+            if index.rem_euclid(2) == 0 {
+                ("0.060", "0.010", "0.050")
+            } else {
+                ("-0.020", "0.010", "-0.030")
+            }
+        }
+    }
+}
+
+fn observations(
+    count: i64,
+    cluster_days: ClusterDays,
+    profile: ReturnProfile,
+) -> Vec<ScorecardObservation> {
     let key = CalibrationKey::new(
         CalibrationModel::new(
             ModelIdentityPart::try_new("anthropic").expect("제공자"),
@@ -54,6 +84,7 @@ fn observations(count: i64, cluster_days: ClusterDays) -> Vec<ScorecardObservati
                 ClusterDays::Distinct => start.offset_calendar_date(),
                 ClusterDays::Single => ts(10).offset_calendar_date(),
             };
+            let (signal_str, bench_str, excess_str) = profile_returns(profile, index);
             let outcome = EstimateOutcome::restore_from_saved_state(SavedEstimateOutcome::Success(
                 SavedOutcomeEvidence {
                     instrument: InstrumentId::try_new(&format!("kr-{index}")).expect("종목"),
@@ -71,9 +102,9 @@ fn observations(count: i64, cluster_days: ClusterDays) -> Vec<ScorecardObservati
             ))
             .expect("복원")
             .with_return_summary(OutcomeReturnSummary::new(
-                ratio("0.042"),
-                ratio("0.015"),
-                ratio("0.027"),
+                ratio(signal_str),
+                ratio(bench_str),
+                ratio(excess_str),
                 cluster_day,
             ))
             .expect("수익 첨부");
@@ -99,24 +130,61 @@ impl ScorecardSource for ReadySource {
 }
 
 #[test]
-fn ready_combination_with_thirty_days_exposes_all_four_return_fields() {
-    let cards =
-        Scorecards::calculate(&observations(30, ClusterDays::Distinct), ts(200)).expect("계산");
-    let state = ScorecardIpcState(Arc::new(ReadySource(cards)));
-    let view = tauri::async_runtime::block_on(load_scorecard_view(&state)).expect("로드");
-    assert_eq!(view.combinations.len(), 1);
-    let combo = &view.combinations[0];
+fn ready_combination_with_thirty_days_exposes_return_fields_and_edge_direction() {
+    let positive_cards = Scorecards::calculate(
+        &observations(30, ClusterDays::Distinct, ReturnProfile::Positive),
+        ts(200),
+    )
+    .expect("우위 계산");
+    let positive_view = tauri::async_runtime::block_on(load_scorecard_view(&ScorecardIpcState(
+        Arc::new(ReadySource(positive_cards)),
+    )))
+    .expect("우위 로드");
+    assert_eq!(positive_view.combinations.len(), 1);
+    let combo = &positive_view.combinations[0];
     assert_eq!(combo.verdict, UiScorecardVerdict::Ready);
     assert_eq!(combo.signal_return.as_deref(), Some("4.2"));
     assert_eq!(combo.benchmark_return.as_deref(), Some("1.5"));
     assert_eq!(combo.interval_low.as_deref(), Some("2.7"));
     assert_eq!(combo.interval_high.as_deref(), Some("2.7"));
+    assert_eq!(combo.interval_edge, Some(UiScorecardEdge::Positive));
+
+    let unconfirmed_cards = Scorecards::calculate(
+        &observations(30, ClusterDays::Distinct, ReturnProfile::Unconfirmed),
+        ts(200),
+    )
+    .expect("미확인 계산");
+    let unconfirmed_view = tauri::async_runtime::block_on(load_scorecard_view(&ScorecardIpcState(
+        Arc::new(ReadySource(unconfirmed_cards)),
+    )))
+    .expect("미확인 로드");
+    assert_eq!(
+        unconfirmed_view.combinations[0].interval_edge,
+        Some(UiScorecardEdge::Unconfirmed)
+    );
+
+    let negative_cards = Scorecards::calculate(
+        &observations(30, ClusterDays::Distinct, ReturnProfile::Negative),
+        ts(200),
+    )
+    .expect("열위 계산");
+    let negative_view = tauri::async_runtime::block_on(load_scorecard_view(&ScorecardIpcState(
+        Arc::new(ReadySource(negative_cards)),
+    )))
+    .expect("열위 로드");
+    assert_eq!(
+        negative_view.combinations[0].interval_edge,
+        Some(UiScorecardEdge::Negative)
+    );
 }
 
 #[test]
-fn pending_combination_below_thirty_omits_all_four_return_fields() {
-    let cards =
-        Scorecards::calculate(&observations(29, ClusterDays::Distinct), ts(200)).expect("계산");
+fn pending_combination_below_thirty_omits_all_return_and_edge_fields() {
+    let cards = Scorecards::calculate(
+        &observations(29, ClusterDays::Distinct, ReturnProfile::Positive),
+        ts(200),
+    )
+    .expect("계산");
     let state = ScorecardIpcState(Arc::new(ReadySource(cards)));
     let view = tauri::async_runtime::block_on(load_scorecard_view(&state)).expect("로드");
     assert_eq!(view.combinations.len(), 1);
@@ -126,17 +194,22 @@ fn pending_combination_below_thirty_omits_all_four_return_fields() {
     assert_eq!(combo.benchmark_return, None);
     assert_eq!(combo.interval_low, None);
     assert_eq!(combo.interval_high, None);
+    assert_eq!(combo.interval_edge, None);
     let serialized = serde_json::to_value(combo).expect("직렬화");
     assert!(serialized.get("signal_return").is_none());
     assert!(serialized.get("benchmark_return").is_none());
     assert!(serialized.get("interval_low").is_none());
     assert!(serialized.get("interval_high").is_none());
+    assert!(serialized.get("interval_edge").is_none());
 }
 
 #[test]
-fn ready_combination_with_single_cluster_day_exposes_means_but_omits_interval() {
-    let cards =
-        Scorecards::calculate(&observations(30, ClusterDays::Single), ts(200)).expect("계산");
+fn ready_combination_with_single_cluster_day_exposes_means_but_omits_interval_and_edge() {
+    let cards = Scorecards::calculate(
+        &observations(30, ClusterDays::Single, ReturnProfile::Positive),
+        ts(200),
+    )
+    .expect("계산");
     let state = ScorecardIpcState(Arc::new(ReadySource(cards)));
     let view = tauri::async_runtime::block_on(load_scorecard_view(&state)).expect("로드");
     let combo = &view.combinations[0];
@@ -145,4 +218,5 @@ fn ready_combination_with_single_cluster_day_exposes_means_but_omits_interval() 
     assert_eq!(combo.benchmark_return.as_deref(), Some("1.5"));
     assert_eq!(combo.interval_low, None);
     assert_eq!(combo.interval_high, None);
+    assert_eq!(combo.interval_edge, None);
 }

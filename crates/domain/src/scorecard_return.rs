@@ -1,11 +1,13 @@
 use rust_decimal::Decimal;
 
+use crate::estimate_return::{MinuteBarMatch, minute_bar_match};
 use crate::performance_arithmetic::Number;
 use crate::{
     AiProbability, Amount, BootstrapInterval, BootstrapSeed, CalendarDate, Candle, CandlePeriod,
-    CandleStatus, Currency, EstimateOutcome, EstimateTask, KnownMarket, MarketCalendar,
-    OutcomeAdjustment, OutcomeFailure, OutcomeState, PerformanceValue, Ratio, ScorecardError,
-    ScorecardSignalDirection, Timestamp, VirtualExit, VirtualExitSignal,
+    CandleStatus, Currency, EdgeDirection, EstimateOutcome, EstimateTask, InstrumentId,
+    KnownMarket, MarketCalendar, OutcomeAdjustment, OutcomeEvidence, OutcomeFailure, OutcomeState,
+    PerformanceValue, Ratio, ScorecardError, ScorecardSignalDirection, Timestamp, VirtualExit,
+    VirtualExitFill, VirtualExitSignal,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -65,6 +67,7 @@ pub struct ScorecardReturnSummary {
     benchmark_return: Ratio,
     interval_low: Option<Ratio>,
     interval_high: Option<Ratio>,
+    edge_direction: Option<EdgeDirection>,
 }
 
 impl ScorecardReturnSummary {
@@ -86,6 +89,11 @@ impl ScorecardReturnSummary {
     #[must_use]
     pub const fn interval_high(self) -> Option<Ratio> {
         self.interval_high
+    }
+
+    #[must_use]
+    pub const fn edge_direction(self) -> Option<EdgeDirection> {
+        self.edge_direction
     }
 }
 
@@ -146,8 +154,12 @@ fn negate_ratio(value: Ratio) -> Ratio {
     }
 }
 
-fn benchmark_close(candles: &[Candle], day: CalendarDate, currency: Currency) -> Option<Amount> {
-    let mut found: Option<Amount> = None;
+fn benchmark_close(
+    candles: &[Candle],
+    day: CalendarDate,
+    currency: Currency,
+) -> Option<(&InstrumentId, Amount)> {
+    let mut found: Option<(&InstrumentId, Amount)> = None;
     for candle in candles {
         if candle.time().period() != CandlePeriod::Daily
             || candle.status() != CandleStatus::Finalized
@@ -159,10 +171,20 @@ fn benchmark_close(candles: &[Candle], day: CalendarDate, currency: Currency) ->
             if found.is_some() {
                 return None;
             }
-            found = Some(candle.values().close().as_money().amount());
+            found = Some((
+                candle.instrument(),
+                candle.values().close().as_money().amount(),
+            ));
         }
     }
     found
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DirectionalOutcome {
+    signal: Ratio,
+    benchmark: Ratio,
+    excess: Ratio,
 }
 
 fn directional_returns(
@@ -170,21 +192,36 @@ fn directional_returns(
     market: KnownMarket,
     entry: Amount,
     exit: Amount,
-    benchmark_return: Ratio,
-) -> Option<(Ratio, Ratio)> {
-    let bench_num = Number::new(benchmark_return.as_decimal());
-    match direction {
-        ScorecardSignalDirection::Buy => {
-            let net = net_buy_return(entry, exit, cost_factors(market))?;
-            let excess = Number::new(net.as_decimal()).sub(bench_num).ok()?;
-            Some((net, Ratio::new(excess.as_decimal())))
-        }
-        ScorecardSignalDirection::SellAvoidance => {
-            let asset = gross_return(entry, exit)?;
-            let avoided = negate_ratio(asset);
-            let excess = bench_num.sub(Number::new(asset.as_decimal())).ok()?;
-            Some((avoided, Ratio::new(excess.as_decimal())))
-        }
+    raw_benchmark_return: Ratio,
+) -> Option<DirectionalOutcome> {
+    let (signal, benchmark) = match direction {
+        ScorecardSignalDirection::Buy => (
+            net_buy_return(entry, exit, cost_factors(market))?,
+            raw_benchmark_return,
+        ),
+        ScorecardSignalDirection::SellAvoidance => (
+            negate_ratio(gross_return(entry, exit)?),
+            negate_ratio(raw_benchmark_return),
+        ),
+    };
+    let excess = Number::new(signal.as_decimal())
+        .sub(Number::new(benchmark.as_decimal()))
+        .ok()?;
+    Some(DirectionalOutcome {
+        signal,
+        benchmark,
+        excess: Ratio::new(excess.as_decimal()),
+    })
+}
+
+fn direction_from_probabilities(
+    probability: Ratio,
+    base_probability: Ratio,
+) -> ScorecardSignalDirection {
+    if probability.as_decimal() >= base_probability.as_decimal() {
+        ScorecardSignalDirection::Buy
+    } else {
+        ScorecardSignalDirection::SellAvoidance
     }
 }
 
@@ -193,10 +230,67 @@ pub fn estimate_outcome_direction(
     task: &EstimateTask,
     probability: AiProbability,
 ) -> ScorecardSignalDirection {
-    if probability.into_probability().as_decimal() >= task.base_probability().as_decimal() {
-        ScorecardSignalDirection::Buy
-    } else {
-        ScorecardSignalDirection::SellAvoidance
+    direction_from_probabilities(
+        Ratio::new(probability.into_probability().as_decimal()),
+        Ratio::new(task.base_probability().as_decimal()),
+    )
+}
+
+fn resolve_exit_fill(
+    direction: ScorecardSignalDirection,
+    outcome: &EstimateOutcome,
+    evidence: &OutcomeEvidence,
+    exit: VirtualExit,
+) -> Option<VirtualExitFill> {
+    match direction {
+        ScorecardSignalDirection::Buy => {
+            let fill = match (outcome.state(), exit) {
+                (OutcomeState::Success, VirtualExit::Target(value)) => value.into_fill(),
+                (
+                    OutcomeState::Failure(OutcomeFailure::Stop | OutcomeFailure::Ambiguous),
+                    VirtualExit::Stop(value),
+                ) => value.into_fill(),
+                (OutcomeState::Failure(OutcomeFailure::Expired), VirtualExit::Maturity(value)) => {
+                    value.into_fill()
+                }
+                (
+                    OutcomeState::Success
+                    | OutcomeState::Failure(_)
+                    | OutcomeState::Ongoing
+                    | OutcomeState::Unavailable(_),
+                    VirtualExit::Ongoing
+                    | VirtualExit::Unavailable(_)
+                    | VirtualExit::Target(_)
+                    | VirtualExit::Stop(_)
+                    | VirtualExit::Maturity(_),
+                ) => return None,
+            };
+            match evidence.period() {
+                Some(CandlePeriod::Minute) => {
+                    match minute_bar_match(fill.moment(), evidence.at()) {
+                        MinuteBarMatch::Matched => Some(fill),
+                        MinuteBarMatch::Mismatched => None,
+                    }
+                }
+                Some(CandlePeriod::Daily) | None => Some(fill),
+            }
+        }
+        ScorecardSignalDirection::SellAvoidance => match (outcome.state(), exit) {
+            (OutcomeState::Success | OutcomeState::Failure(_), VirtualExit::Maturity(value)) => {
+                Some(value.into_fill())
+            }
+            (
+                OutcomeState::Success
+                | OutcomeState::Failure(_)
+                | OutcomeState::Ongoing
+                | OutcomeState::Unavailable(_),
+                VirtualExit::Ongoing
+                | VirtualExit::Unavailable(_)
+                | VirtualExit::Target(_)
+                | VirtualExit::Stop(_)
+                | VirtualExit::Maturity(_),
+            ) => None,
+        },
     }
 }
 
@@ -205,7 +299,15 @@ pub fn estimate_outcome_return_summary(
     input: &EstimateOutcomeReturnInput<'_>,
 ) -> Option<OutcomeReturnSummary> {
     let evidence = input.outcome.evidence()?;
-    let signal = VirtualExitSignal::for_estimate(input.task, evidence.interval().end()).ok()?;
+    if evidence.instrument() != input.task.volatility().instrument() {
+        return None;
+    }
+    let signal = VirtualExitSignal::for_estimate_with_direction(
+        input.task,
+        evidence.interval().end(),
+        input.direction,
+    )
+    .ok()?;
     let exit = crate::virtual_exit(
         &signal,
         input.calendars,
@@ -213,27 +315,7 @@ pub fn estimate_outcome_return_summary(
         input.candles,
         input.now,
     );
-    let fill = match (input.outcome.state(), exit) {
-        (OutcomeState::Success, VirtualExit::Target(value)) => value.into_fill(),
-        (
-            OutcomeState::Failure(OutcomeFailure::Stop | OutcomeFailure::Ambiguous),
-            VirtualExit::Stop(value),
-        ) => value.into_fill(),
-        (OutcomeState::Failure(OutcomeFailure::Expired), VirtualExit::Maturity(value)) => {
-            value.into_fill()
-        }
-        (
-            OutcomeState::Success
-            | OutcomeState::Failure(_)
-            | OutcomeState::Ongoing
-            | OutcomeState::Unavailable(_),
-            VirtualExit::Ongoing
-            | VirtualExit::Unavailable(_)
-            | VirtualExit::Target(_)
-            | VirtualExit::Stop(_)
-            | VirtualExit::Maturity(_),
-        ) => return None,
-    };
+    let fill = resolve_exit_fill(input.direction, input.outcome, evidence, exit)?;
     let currency = fill.entry().as_money().currency();
     let market = match currency {
         Currency::Krw => KnownMarket::Kr,
@@ -241,11 +323,16 @@ pub fn estimate_outcome_return_summary(
     };
     let entry_day = fill.entry_day();
     let exit_day = fill.exit_day();
-    let bench_entry = benchmark_close(input.benchmark_candles, entry_day, currency)?;
-    let benchmark_return = if entry_day == exit_day {
+    let (entry_bench_id, bench_entry) =
+        benchmark_close(input.benchmark_candles, entry_day, currency)?;
+    let raw_benchmark_return = if entry_day == exit_day {
         Ratio::new(Decimal::ZERO)
     } else {
-        let bench_exit = benchmark_close(input.benchmark_candles, exit_day, currency)?;
+        let (exit_bench_id, bench_exit) =
+            benchmark_close(input.benchmark_candles, exit_day, currency)?;
+        if entry_bench_id != exit_bench_id {
+            return None;
+        }
         gross_return(bench_entry, bench_exit)?
     };
     directional_returns(
@@ -253,12 +340,12 @@ pub fn estimate_outcome_return_summary(
         market,
         fill.entry().as_money().amount(),
         fill.price().as_money().amount(),
-        benchmark_return,
+        raw_benchmark_return,
     )
-    .map(|(signal_return, excess_return)| OutcomeReturnSummary {
-        signal_return,
-        benchmark_return,
-        excess_return,
+    .map(|resolved| OutcomeReturnSummary {
+        signal_return: resolved.signal,
+        benchmark_return: resolved.benchmark,
+        excess_return: resolved.excess,
         cluster_day: entry_day,
     })
 }
@@ -298,20 +385,25 @@ pub fn summarize_scorecard_returns(
             )
         })
         .collect();
-    let (interval_low, interval_high) = match crate::bootstrap::interval(&points, seed)
-        .map_err(|_error| ScorecardError::Calculation)?
-    {
-        BootstrapInterval::Ready(edge) => (
-            Some(Ratio::new(edge.lower().number().as_decimal())),
-            Some(Ratio::new(edge.upper().number().as_decimal())),
-        ),
-        BootstrapInterval::InsufficientSamples | BootstrapInterval::Withheld(_, _) => (None, None),
-    };
+    let (interval_low, interval_high, edge_direction) =
+        match crate::bootstrap::interval(&points, seed)
+            .map_err(|_error| ScorecardError::Calculation)?
+        {
+            BootstrapInterval::Ready(edge) => (
+                Some(Ratio::new(edge.lower().number().as_decimal())),
+                Some(Ratio::new(edge.upper().number().as_decimal())),
+                Some(edge.direction()),
+            ),
+            BootstrapInterval::InsufficientSamples | BootstrapInterval::Withheld(_, _) => {
+                (None, None, None)
+            }
+        };
     Ok(Some(ScorecardReturnSummary {
         signal_return,
         benchmark_return,
         interval_low,
         interval_high,
+        edge_direction,
     }))
 }
 
@@ -320,10 +412,10 @@ mod tests {
     use rust_decimal::Decimal;
 
     use super::{
-        CostFactors, EstimateOutcomeReturnInput, OutcomeReturnSummary, ReturnSampleCount,
-        benchmark_close, cost_factors, directional_returns, estimate_outcome_direction,
-        estimate_outcome_return_summary, gross_return, mean, negate_ratio, net_buy_return,
-        summarize_scorecard_returns,
+        CostFactors, DirectionalOutcome, EstimateOutcomeReturnInput, OutcomeReturnSummary,
+        ReturnSampleCount, benchmark_close, cost_factors, direction_from_probabilities,
+        directional_returns, estimate_outcome_direction, estimate_outcome_return_summary,
+        gross_return, mean, negate_ratio, net_buy_return, summarize_scorecard_returns,
     };
     use crate::candle::tests::price;
     use crate::performance_arithmetic::Number;
@@ -334,14 +426,14 @@ mod tests {
         AdjustmentBasis, AiProbability, AiProbabilityInput, Amount, BootstrapSeed, CalendarDate,
         CalendarYear, Calibration, CalibrationEstimateId, CalibrationKey, CalibrationModel, Candle,
         CandleObservation, CandlePeriod, CandleStatus, CandleTime, Currency, DayNumber,
-        EstimateContext, EstimateOutcome, EstimateTask, Horizon, HorizonSelection, HoursPermission,
-        InstrumentId, KnownMarket, Market, MarketCalendar, MarketSession, ModelIdentityPart,
-        MonthNumber, Nanosecond, NumericInput, OffsetSeconds, Ohlcv, OutcomeAdjustment,
-        OutcomeFailure, OutcomeState, OutcomeUnavailable, Price, PriceAdjustment, PriceObservation,
-        Quantity, Ratio, ResolvedOrderInstrument, RiskAppetite, SavedEstimateOutcome,
-        SavedOutcomeAdjustment, SavedOutcomeEvidence, Scorecard, ScorecardError,
-        ScorecardObservation, ScorecardPromptId, ScorecardSignalDirection, Scorecards, SessionData,
-        SessionInformation, Symbol, TimeInterval, Timestamp,
+        EdgeDirection, EstimateContext, EstimateOutcome, EstimateTask, Horizon, HorizonSelection,
+        HoursPermission, InstrumentId, KnownMarket, Market, MarketCalendar, MarketSession,
+        ModelIdentityPart, MonthNumber, Nanosecond, NumericInput, OffsetSeconds, Ohlcv,
+        OutcomeAdjustment, OutcomeFailure, OutcomeState, OutcomeUnavailable, Price,
+        PriceAdjustment, PriceObservation, Quantity, Ratio, ResolvedOrderInstrument, RiskAppetite,
+        SavedEstimateOutcome, SavedOutcomeAdjustment, SavedOutcomeEvidence, Scorecard,
+        ScorecardError, ScorecardObservation, ScorecardPromptId, ScorecardSignalDirection,
+        Scorecards, SessionData, SessionInformation, Symbol, TimeInterval, Timestamp,
     };
 
     fn date(day: u8) -> CalendarDate {
@@ -386,13 +478,14 @@ mod tests {
         .expect("미국 타임스탬프")
     }
 
-    fn bench_bar(
+    fn bench_bar_for(
+        instrument: &str,
         day: i64,
         close: &str,
         currency: Currency,
-        period: CandlePeriod,
-        status: CandleStatus,
+        meta: (CandlePeriod, CandleStatus),
     ) -> Candle {
+        let (period, status) = meta;
         let at = match (currency, period) {
             (Currency::Krw, CandlePeriod::Daily) => instant(day, -540),
             (Currency::Usd, CandlePeriod::Daily) => us_midnight(day),
@@ -400,7 +493,7 @@ mod tests {
         };
         let px = price(close, currency);
         Candle::try_new(
-            InstrumentId::try_new("bench").expect("지수 ID"),
+            InstrumentId::try_new(instrument).expect("지수 ID"),
             CandleTime::try_new(at, period).expect("봉 시각"),
             PriceAdjustment::Adjusted(AdjustmentBasis::new(at)),
             Ohlcv::try_new(
@@ -414,6 +507,16 @@ mod tests {
             CandleObservation::new(at, status),
         )
         .expect("벤치마크 봉")
+    }
+
+    fn bench_bar(
+        day: i64,
+        close: &str,
+        currency: Currency,
+        period: CandlePeriod,
+        status: CandleStatus,
+    ) -> Candle {
+        bench_bar_for("bench", day, close, currency, (period, status))
     }
 
     fn us_calendar(day: i64) -> MarketCalendar {
@@ -527,7 +630,7 @@ mod tests {
         source: &EstimateTask,
         basis: AdjustmentBasis,
         day63_ohlc: (&str, &str, &str, &str),
-        day67_close: &str,
+        day67_ohlc: (&str, &str, &str, &str),
     ) -> Vec<Candle> {
         let id = source.volatility().instrument();
         let mut candles = (1_i64..=4)
@@ -537,13 +640,7 @@ mod tests {
         for day in 64_i64..=66 {
             candles.push(kr_bar(id, basis, day, 0, ("100", "100", "100", "100")));
         }
-        candles.push(kr_bar(
-            id,
-            basis,
-            67,
-            0,
-            ("100", day67_close, "100", day67_close),
-        ));
+        candles.push(kr_bar(id, basis, 67, 0, day67_ohlc));
         candles
     }
 
@@ -569,7 +666,7 @@ mod tests {
             ),
             bench_bar(
                 67,
-                "105",
+                "110",
                 Currency::Krw,
                 CandlePeriod::Daily,
                 CandleStatus::Finalized,
@@ -578,7 +675,7 @@ mod tests {
     }
 
     #[test]
-    fn direction_uses_base_probability_boundary() {
+    fn direction_uses_exact_base_probability_boundary() {
         let source = task(0);
         let base_percent = source.base_probability().as_decimal();
         assert!(base_percent > Decimal::ZERO && base_percent < Decimal::ONE);
@@ -588,6 +685,14 @@ mod tests {
         );
         assert_eq!(
             estimate_outcome_direction(&source, prob("10")),
+            ScorecardSignalDirection::SellAvoidance
+        );
+        assert_eq!(
+            direction_from_probabilities(ratio("0.35"), ratio("0.35")),
+            ScorecardSignalDirection::Buy
+        );
+        assert_eq!(
+            direction_from_probabilities(ratio("0.3499"), ratio("0.35")),
             ScorecardSignalDirection::SellAvoidance
         );
     }
@@ -646,12 +751,16 @@ mod tests {
     }
 
     #[test]
-    fn target_and_maturity_returns_match_buy_cost_and_benchmark_excess() {
+    fn target_and_maturity_returns_match_exact_kr_cost_and_benchmark_excess() {
         let fixture = KrFixture::new();
         let basis = fixture.adjustment.basis();
         let benchmarks = kr_benchmarks();
-        let target_candles =
-            kr_scenario_candles(&fixture.task, basis, ("100", "120", "100", "110"), "100");
+        let target_candles = kr_scenario_candles(
+            &fixture.task,
+            basis,
+            ("120.018", "120.018", "120.018", "120.018"),
+            ("100", "100", "100", "100"),
+        );
         let success = fixture.evaluate(&target_candles, fixture.now);
         assert_eq!(success.state(), OutcomeState::Success);
         let buy_target = fixture
@@ -662,19 +771,17 @@ mod tests {
                 &benchmarks,
             )
             .expect("목표 수익 요약");
-        assert!(buy_target.signal_return().as_decimal() > Decimal::ZERO);
+        assert_eq!(buy_target.signal_return(), ratio("0.19742"));
         assert_eq!(buy_target.benchmark_return(), ratio("0.02"));
-        assert_eq!(
-            buy_target.excess_return().as_decimal(),
-            Number::new(buy_target.signal_return().as_decimal())
-                .sub(Number::new(buy_target.benchmark_return().as_decimal()))
-                .expect("초과")
-                .as_decimal()
-        );
+        assert_eq!(buy_target.excess_return(), ratio("0.17742"));
         assert_eq!(buy_target.cluster_day(), row(62).date());
 
-        let maturity_candles =
-            kr_scenario_candles(&fixture.task, basis, ("100", "100", "100", "100"), "100.1");
+        let maturity_candles = kr_scenario_candles(
+            &fixture.task,
+            basis,
+            ("100", "100", "100", "100"),
+            ("100", "100.015", "100", "100.015"),
+        );
         let expired = fixture.evaluate(&maturity_candles, fixture.now);
         assert_eq!(
             expired.state(),
@@ -688,19 +795,20 @@ mod tests {
                 &benchmarks,
             )
             .expect("만기 수익 요약");
-        assert_eq!(buy_maturity.benchmark_return(), ratio("0.05"));
-        assert!(buy_maturity.excess_return().as_decimal() < Decimal::ZERO);
+        assert_eq!(buy_maturity.signal_return(), ratio("-0.00215"));
+        assert_eq!(buy_maturity.benchmark_return(), ratio("0.1"));
+        assert_eq!(buy_maturity.excess_return(), ratio("-0.10215"));
     }
 
     #[test]
-    fn stop_returns_preserve_sign_for_buy_and_sell_avoidance() {
+    fn buy_stop_and_sell_avoidance_maturity_preserve_exact_cost_and_identity() {
         let fixture = KrFixture::new();
         let benchmarks = kr_benchmarks();
         let stop_candles = kr_scenario_candles(
             &fixture.task,
             fixture.adjustment.basis(),
-            ("100", "100", "80", "90"),
-            "100",
+            ("80.012", "80.012", "80.012", "80.012"),
+            ("100", "105", "100", "105"),
         );
         let stopped = fixture.evaluate(&stop_candles, fixture.now);
         assert_eq!(stopped.state(), OutcomeState::Failure(OutcomeFailure::Stop));
@@ -712,20 +820,33 @@ mod tests {
                 &benchmarks,
             )
             .expect("손절 수익 요약");
-        assert!(buy_stop.signal_return().as_decimal() < Decimal::ZERO);
-        assert!(buy_stop.excess_return().as_decimal() < buy_stop.signal_return().as_decimal());
+        assert_eq!(buy_stop.signal_return(), ratio("-0.20172"));
+        assert_eq!(buy_stop.benchmark_return(), ratio("0.02"));
+        assert_eq!(buy_stop.excess_return(), ratio("-0.22172"));
 
-        let sell_stop = fixture
+        let sell_maturity = fixture
             .summary(
                 ScorecardSignalDirection::SellAvoidance,
                 &stopped,
                 &stop_candles,
                 &benchmarks,
             )
-            .expect("매도 하락 수익 요약");
-        assert!(sell_stop.signal_return().as_decimal() > Decimal::ZERO);
-        assert_eq!(sell_stop.benchmark_return(), ratio("0.02"));
-        assert!(sell_stop.excess_return().as_decimal() > sell_stop.signal_return().as_decimal());
+            .expect("매도 회피 만기 종가 수익 요약");
+        assert_eq!(sell_maturity.signal_return(), ratio("-0.05"));
+        assert_eq!(sell_maturity.benchmark_return(), ratio("-0.1"));
+        assert_eq!(sell_maturity.excess_return(), ratio("0.05"));
+
+        let early_before_maturity = estimate_outcome_return_summary(&EstimateOutcomeReturnInput {
+            task: &fixture.task,
+            direction: ScorecardSignalDirection::SellAvoidance,
+            outcome: &stopped,
+            calendars: &fixture.calendars,
+            adjustment: &fixture.adjustment,
+            candles: &stop_candles[..5],
+            benchmark_candles: &benchmarks,
+            now: instant(63, 4),
+        });
+        assert_eq!(early_before_maturity, None);
     }
 
     fn final_daily_bench(day: i64, close: &str, currency: Currency) -> Candle {
@@ -760,7 +881,7 @@ mod tests {
     }
 
     #[test]
-    fn us_same_day_exit_and_missing_benchmarks_behave_safely() {
+    fn us_same_day_exit_and_missing_benchmarks_match_exact_us_cost() {
         let source = us_task();
         let calendars = (61_i64..=67).map(us_calendar).collect::<Vec<_>>();
         let now = us_at(67, 4);
@@ -768,8 +889,8 @@ mod tests {
         let adjustment = OutcomeAdjustment::from_actions(&source, basis, &[]).expect("조정");
         let id = source.volatility().instrument();
         let same_day_candles = vec![
-            us_bar(id, basis, 61, 1, ("100", "125", "100", "120")),
-            us_bar(id, basis, 61, 2, ("120", "120", "120", "120")),
+            us_bar(id, basis, 61, 1, ("120.12", "120.12", "120.12", "120.12")),
+            us_bar(id, basis, 61, 2, ("120.12", "120.12", "120.12", "120.12")),
         ];
         let same_day_outcome = EstimateOutcome::evaluate_with_complete_data(
             &source,
@@ -791,8 +912,9 @@ mod tests {
             now,
         })
         .expect("당일 미국 청산");
+        assert_eq!(same_day.signal_return(), ratio("0.19856"));
         assert_eq!(same_day.benchmark_return(), ratio("0"));
-        assert!(same_day.signal_return().as_decimal() > Decimal::ZERO);
+        assert_eq!(same_day.excess_return(), ratio("0.19856"));
         assert_eq!(
             estimate_outcome_return_summary(&EstimateOutcomeReturnInput {
                 task: &source,
@@ -804,6 +926,105 @@ mod tests {
                 benchmark_candles: &[],
                 now,
             }),
+            None
+        );
+    }
+
+    #[test]
+    fn minute_bar_mismatch_returns_none() {
+        let fixture = KrFixture::new();
+        let basis = fixture.adjustment.basis();
+        let id = fixture.task.volatility().instrument();
+        let mut contradictory = (1_i64..=4)
+            .map(|minute| kr_bar(id, basis, 62, minute, ("100", "100", "100", "100")))
+            .collect::<Vec<_>>();
+        contradictory.push(kr_bar(id, basis, 63, 0, ("100", "120", "80", "100")));
+        contradictory.extend(
+            (1_i64..=4).map(|minute| kr_bar(id, basis, 63, minute, ("100", "100", "100", "100"))),
+        );
+        contradictory.push(kr_bar(id, basis, 64, 0, ("100", "100", "80", "90")));
+        for day in 65_i64..=67 {
+            contradictory.push(kr_bar(id, basis, day, 0, ("100", "100", "100", "100")));
+        }
+        let mismatched_outcome =
+            EstimateOutcome::restore_from_saved_state(SavedEstimateOutcome::Failure {
+                evidence: SavedOutcomeEvidence {
+                    instrument: id.clone(),
+                    interval: TimeInterval::try_new(instant(62, 0), instant(67, 4)).expect("구간"),
+                    horizon: Horizon::new(HorizonSelection::FewDays),
+                    at: instant(63, 4),
+                    period: Some(CandlePeriod::Minute),
+                    adjustment: SavedOutcomeAdjustment {
+                        instrument: id.clone(),
+                        reference_at: instant(62, 0),
+                        basis,
+                        ratios: Vec::new(),
+                    },
+                },
+                reason: OutcomeFailure::Stop,
+            })
+            .expect("모순 판정");
+        assert_eq!(
+            fixture.summary(
+                ScorecardSignalDirection::Buy,
+                &mismatched_outcome,
+                &contradictory,
+                &kr_benchmarks(),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn wrong_outcome_instrument_and_mismatched_benchmarks_return_none() {
+        let fixture = KrFixture::new();
+        let basis = fixture.adjustment.basis();
+        let target_candles = kr_scenario_candles(
+            &fixture.task,
+            basis,
+            ("120.018", "120.018", "120.018", "120.018"),
+            ("100", "100", "100", "100"),
+        );
+        let wrong_id = InstrumentId::try_new("other-instrument").expect("다른 종목");
+        let wrong_outcome = EstimateOutcome::restore_from_saved_state(
+            SavedEstimateOutcome::Success(SavedOutcomeEvidence {
+                instrument: wrong_id.clone(),
+                interval: TimeInterval::try_new(instant(62, 0), instant(67, 4)).expect("구간"),
+                horizon: Horizon::new(HorizonSelection::FewDays),
+                at: instant(63, 4),
+                period: Some(CandlePeriod::Daily),
+                adjustment: SavedOutcomeAdjustment {
+                    instrument: wrong_id,
+                    reference_at: instant(62, 0),
+                    basis,
+                    ratios: Vec::new(),
+                },
+            }),
+        )
+        .expect("다른 종목 판정");
+        assert_eq!(
+            fixture.summary(
+                ScorecardSignalDirection::Buy,
+                &wrong_outcome,
+                &target_candles,
+                &kr_benchmarks(),
+            ),
+            None
+        );
+
+        let success = fixture.evaluate(&target_candles, fixture.now);
+        let daily_final = (CandlePeriod::Daily, CandleStatus::Finalized);
+        let mixed_benchmarks = vec![
+            bench_bar_for("bench-a", 62, "100", Currency::Krw, daily_final),
+            bench_bar_for("bench-b", 63, "102", Currency::Krw, daily_final),
+        ];
+        assert_eq!(
+            fixture.summary(
+                ScorecardSignalDirection::Buy,
+                &success,
+                &target_candles,
+                &mixed_benchmarks,
+            ),
             None
         );
     }
@@ -827,7 +1048,7 @@ mod tests {
             &fixture.task,
             fixture.adjustment.basis(),
             ("100", "120", "100", "110"),
-            "100",
+            ("100", "100", "100", "100"),
         );
         let success = fixture.evaluate(&candles, fixture.now);
         let only_entry_bench = vec![bench_bar(
@@ -874,15 +1095,14 @@ mod tests {
     }
 
     #[test]
-    fn invalid_signal_and_overflow_benchmark_or_return_yield_none() {
+    fn invalid_signal_and_overflow_benchmark_yield_none() {
         let fixture = KrFixture::new();
         let candles = kr_scenario_candles(
             &fixture.task,
             fixture.adjustment.basis(),
             ("100", "120", "100", "110"),
-            "100",
+            ("100", "100", "100", "100"),
         );
-        let success = fixture.evaluate(&candles, fixture.now);
         let instrument = fixture.task.volatility().instrument().clone();
         let invalid_signal = EstimateOutcome::restore_from_saved_state(
             SavedEstimateOutcome::Success(SavedOutcomeEvidence {
@@ -900,30 +1120,19 @@ mod tests {
             }),
         )
         .expect("복원");
-        assert_eq!(
-            fixture.summary(
-                ScorecardSignalDirection::Buy,
-                &invalid_signal,
-                &candles,
-                &kr_benchmarks(),
-            ),
-            None
-        );
+        for direction in [
+            ScorecardSignalDirection::Buy,
+            ScorecardSignalDirection::SellAvoidance,
+        ] {
+            assert_eq!(
+                fixture.summary(direction, &invalid_signal, &candles, &kr_benchmarks()),
+                None
+            );
+        }
+        let success = fixture.evaluate(&candles, fixture.now);
         let extreme_bench = vec![
-            bench_bar(
-                62,
-                "0.0000000000000000000000000001",
-                Currency::Krw,
-                CandlePeriod::Daily,
-                CandleStatus::Finalized,
-            ),
-            bench_bar(
-                63,
-                "79228162514264337593543950335",
-                Currency::Krw,
-                CandlePeriod::Daily,
-                CandleStatus::Finalized,
-            ),
+            final_daily_bench(62, "0.0000000000000000000000000001", Currency::Krw),
+            final_daily_bench(63, "79228162514264337593543950335", Currency::Krw),
         ];
         assert_eq!(
             fixture.summary(
@@ -996,17 +1205,42 @@ mod tests {
     }
 
     #[test]
-    fn negate_gross_and_net_helpers_cover_zero_and_overflow_edges() {
-        assert_eq!(
-            negate_ratio(Ratio::new(Decimal::ZERO)),
-            Ratio::new(Decimal::ZERO)
-        );
+    fn negate_and_exact_market_cost_helpers_match_expected_values() {
+        let zero = negate_ratio(Ratio::new(Decimal::ZERO));
+        assert_eq!(zero, Ratio::new(Decimal::ZERO));
+        assert!(!zero.as_decimal().is_sign_negative());
+        let mut negative_zero = Decimal::ZERO;
+        negative_zero.set_sign_negative(true);
+        let normalized_zero = negate_ratio(Ratio::new(negative_zero));
+        assert_eq!(normalized_zero, Ratio::new(Decimal::ZERO));
+        assert!(!normalized_zero.as_decimal().is_sign_negative());
+
         assert_eq!(negate_ratio(ratio("0.15")), ratio("-0.15"));
         assert_eq!(negate_ratio(ratio("-0.15")), ratio("0.15"));
         assert_eq!(
             negate_ratio(Ratio::new(Decimal::MIN)),
             Ratio::new(Decimal::MAX)
         );
+        assert_eq!(
+            net_buy_return(
+                Amount::new(Decimal::from(100_000_u32)),
+                Amount::new(Decimal::from(100_015_u32)),
+                cost_factors(KnownMarket::Kr),
+            ),
+            Some(ratio("-0.00215"))
+        );
+        assert_eq!(
+            net_buy_return(
+                Amount::new(Decimal::from(1_000_u32)),
+                Amount::new(Decimal::from(1_001_u32)),
+                cost_factors(KnownMarket::Us),
+            ),
+            Some(ratio("-0.0012"))
+        );
+    }
+
+    #[test]
+    fn gross_net_and_mean_helpers_reject_zero_divisor_and_overflow() {
         assert_eq!(
             gross_return(Amount::new(Decimal::ZERO), Amount::new(Decimal::ONE)),
             None
@@ -1042,7 +1276,7 @@ mod tests {
     }
 
     #[test]
-    fn directional_returns_cover_overflow_and_zero_sell_edges() {
+    fn directional_returns_reject_zero_and_overflow_inputs() {
         assert_eq!(
             directional_returns(
                 ScorecardSignalDirection::Buy,
@@ -1077,11 +1311,31 @@ mod tests {
             directional_returns(
                 ScorecardSignalDirection::SellAvoidance,
                 KnownMarket::Us,
-                Amount::new(Decimal::ONE),
                 Amount::new(Decimal::from(2_u32)),
-                Ratio::new(Decimal::MIN),
+                Amount::new(Decimal::ONE),
+                Ratio::new(Decimal::MAX),
             ),
             None
+        );
+    }
+
+    #[test]
+    fn directional_returns_preserve_sell_avoidance_identity() {
+        let sell_example = directional_returns(
+            ScorecardSignalDirection::SellAvoidance,
+            KnownMarket::Us,
+            Amount::new(Decimal::from(100_u32)),
+            Amount::new(Decimal::from(105_u32)),
+            ratio("0.10"),
+        )
+        .expect("하락 회피 예시");
+        assert_eq!(
+            sell_example,
+            DirectionalOutcome {
+                signal: ratio("-0.05"),
+                benchmark: ratio("-0.10"),
+                excess: ratio("0.05"),
+            }
         );
         let zero_sell = directional_returns(
             ScorecardSignalDirection::SellAvoidance,
@@ -1091,11 +1345,18 @@ mod tests {
             ratio("0.02"),
         )
         .expect("0 수익 매도");
-        assert_eq!(zero_sell, (ratio("0"), ratio("0.02")));
+        assert_eq!(
+            zero_sell,
+            DirectionalOutcome {
+                signal: ratio("0"),
+                benchmark: ratio("-0.02"),
+                excess: ratio("0.02"),
+            }
+        );
     }
 
     #[test]
-    fn summarize_scorecard_returns_enforces_sample_threshold_and_date_clusters() {
+    fn summarize_scorecard_returns_enforces_sample_threshold_date_clusters_and_edge_directions() {
         assert_eq!(
             summarize_scorecard_returns(&[], BootstrapSeed::new(7)),
             Ok(None)
@@ -1118,26 +1379,47 @@ mod tests {
         assert_eq!(single_summary.benchmark_return(), ratio("0.01"));
         assert_eq!(single_summary.interval_low(), None);
         assert_eq!(single_summary.interval_high(), None);
+        assert_eq!(single_summary.edge_direction(), None);
 
-        let thirty_clusters: Vec<_> = (1_u8..=30)
+        let unconfirmed_clusters: Vec<_> = (1_u8..=30)
             .map(|day| {
                 let signal = if day % 2 == 0 { "0.06" } else { "-0.02" };
                 let excess = if day % 2 == 0 { "0.05" } else { "-0.03" };
                 make_summary(signal, "0.01", excess, day)
             })
             .collect();
-        let first = summarize_scorecard_returns(&thirty_clusters, BootstrapSeed::new(42))
+        let first = summarize_scorecard_returns(&unconfirmed_clusters, BootstrapSeed::new(42))
             .expect("다중 날짜 집계")
             .expect("요약 존재");
-        let second = summarize_scorecard_returns(&thirty_clusters, BootstrapSeed::new(42))
+        let second = summarize_scorecard_returns(&unconfirmed_clusters, BootstrapSeed::new(42))
             .expect("결정론 재계산")
             .expect("요약 존재");
         assert_eq!(first, second);
         assert_eq!(first.signal_return(), ratio("0.02"));
         assert_eq!(first.benchmark_return(), ratio("0.01"));
+        assert_eq!(
+            first.edge_direction(),
+            Some(EdgeDirection::EdgeNotConfirmed)
+        );
         let low = first.interval_low().expect("하한");
         let high = first.interval_high().expect("상한");
-        assert!(low.as_decimal() <= high.as_decimal());
+        assert!(low.as_decimal() <= Decimal::ZERO && high.as_decimal() >= Decimal::ZERO);
+
+        let superior_clusters: Vec<_> = (1_u8..=30)
+            .map(|day| make_summary("0.05", "0.01", "0.04", day))
+            .collect();
+        let superior = summarize_scorecard_returns(&superior_clusters, BootstrapSeed::new(42))
+            .expect("우위 집계")
+            .expect("요약 존재");
+        assert_eq!(superior.edge_direction(), Some(EdgeDirection::Superior));
+
+        let inferior_clusters: Vec<_> = (1_u8..=30)
+            .map(|day| make_summary("-0.03", "0.01", "-0.04", day))
+            .collect();
+        let inferior = summarize_scorecard_returns(&inferior_clusters, BootstrapSeed::new(42))
+            .expect("열위 집계")
+            .expect("요약 존재");
+        assert_eq!(inferior.edge_direction(), Some(EdgeDirection::Inferior));
     }
 
     #[test]
@@ -1197,22 +1479,23 @@ mod tests {
         )
     }
 
-    fn observation_on(
+    fn observation_for(
         key: &CalibrationKey,
-        day: i64,
+        id: &str,
+        instrument: &str,
+        span: (Timestamp, Timestamp),
         summary: Option<OutcomeReturnSummary>,
     ) -> ScorecardObservation {
-        let start = instant(day, 0);
-        let end = instant(day.checked_add(1).expect("끝"), 0);
+        let (start, end) = span;
         let base_outcome = EstimateOutcome::restore_from_saved_state(
             SavedEstimateOutcome::Success(SavedOutcomeEvidence {
-                instrument: InstrumentId::try_new(&format!("stock-{day}")).expect("종목"),
+                instrument: InstrumentId::try_new(instrument).expect("종목"),
                 interval: TimeInterval::try_new(start, end).expect("구간"),
                 horizon: Horizon::new(HorizonSelection::FewDays),
                 at: end,
                 period: Some(CandlePeriod::Daily),
                 adjustment: SavedOutcomeAdjustment {
-                    instrument: InstrumentId::try_new(&format!("stock-{day}")).expect("종목"),
+                    instrument: InstrumentId::try_new(instrument).expect("종목"),
                     reference_at: start,
                     basis: AdjustmentBasis::new(end),
                     ratios: Vec::new(),
@@ -1225,7 +1508,7 @@ mod tests {
             None => base_outcome,
         };
         ScorecardObservation::try_new(
-            CalibrationEstimateId::try_new(&format!("est-{day}")).expect("ID"),
+            CalibrationEstimateId::try_new(id).expect("ID"),
             key.clone(),
             ScorecardPromptId::try_new("p1").expect("프롬프트"),
             prob("65"),
@@ -1234,24 +1517,43 @@ mod tests {
         .expect("관측")
     }
 
-    #[test]
-    fn scorecards_calculate_populates_returns_for_ready_combination_and_withholds_for_pending() {
-        let key = test_combination_key();
-        let ready_returns = |card: Option<&Scorecard>| match card {
+    fn observation_on(
+        key: &CalibrationKey,
+        day: i64,
+        summary: Option<OutcomeReturnSummary>,
+    ) -> ScorecardObservation {
+        observation_for(
+            key,
+            &format!("est-{day}"),
+            &format!("stock-{day}"),
+            (instant(day, 0), instant(day.checked_add(1).expect("끝"), 0)),
+            summary,
+        )
+    }
+
+    fn ready_returns(card: Option<&Scorecard>) -> Option<super::ScorecardReturnSummary> {
+        match card {
             Some(Scorecard::Ready(metrics)) => metrics.returns(),
             Some(Scorecard::Pending(_)) | None => None,
-        };
-        let summary_for = |day: i64| {
-            Some(OutcomeReturnSummary::new(
-                ratio("0.05"),
-                ratio("0.01"),
-                ratio("0.04"),
-                instant(day, 0).offset_calendar_date(),
-            ))
-        };
+        }
+    }
 
+    #[test]
+    fn scorecards_calculate_withholds_returns_for_pending_and_legacy_combinations() {
+        let key = test_combination_key();
         let pending_obs: Vec<_> = (10_i64..39)
-            .map(|day| observation_on(&key, day, summary_for(day)))
+            .map(|day| {
+                observation_on(
+                    &key,
+                    day,
+                    Some(OutcomeReturnSummary::new(
+                        ratio("0.05"),
+                        ratio("0.01"),
+                        ratio("0.04"),
+                        instant(day, 0).offset_calendar_date(),
+                    )),
+                )
+            })
             .collect();
         let pending_cards = Scorecards::calculate(&pending_obs, instant(200, 0)).expect("보류");
         assert_eq!(
@@ -1265,21 +1567,56 @@ mod tests {
         );
         assert_eq!(ready_returns(pending_cards.select(&key)), None);
 
-        let ready_obs: Vec<_> = (10_i64..40)
-            .map(|day| observation_on(&key, day, summary_for(day)))
-            .collect();
-        let ready_cards = Scorecards::calculate(&ready_obs, instant(200, 0)).expect("준비");
-        let ready_summary = ready_returns(ready_cards.select(&key)).expect("수익 요약");
-        assert_eq!(ready_summary.signal_return(), ratio("0.05"));
-        assert_eq!(ready_summary.benchmark_return(), ratio("0.01"));
-        assert_eq!(ready_summary.interval_low(), Some(ratio("0.04")));
-        assert_eq!(ready_summary.interval_high(), Some(ratio("0.04")));
-
         let legacy_obs: Vec<_> = (10_i64..40)
             .map(|day| observation_on(&key, day, None))
             .collect();
         let legacy_cards = Scorecards::calculate(&legacy_obs, instant(200, 0)).expect("레거시");
         assert_eq!(ready_returns(legacy_cards.select(&key)), None);
+    }
+
+    #[test]
+    fn scorecards_calculate_excludes_overlapping_observation_from_returns() {
+        let key = test_combination_key();
+        let mut ready_with_overlap: Vec<_> = (10_i64..40)
+            .map(|day| {
+                observation_on(
+                    &key,
+                    day,
+                    Some(OutcomeReturnSummary::new(
+                        ratio("0.05"),
+                        ratio("0.01"),
+                        ratio("0.04"),
+                        instant(day, 0).offset_calendar_date(),
+                    )),
+                )
+            })
+            .collect();
+        ready_with_overlap.push(observation_for(
+            &key,
+            "est-overlap",
+            "stock-10",
+            (instant(10, 1), instant(12, 0)),
+            Some(OutcomeReturnSummary::new(
+                ratio("0.95"),
+                ratio("0.01"),
+                ratio("0.94"),
+                instant(10, 1).offset_calendar_date(),
+            )),
+        ));
+        let ready_cards =
+            Scorecards::calculate(&ready_with_overlap, instant(200, 0)).expect("준비");
+        let ready_card = ready_cards.select(&key).expect("조합");
+        assert_eq!(ready_card.counts().judged().as_usize(), 30);
+        assert_eq!(ready_card.counts().overlapping().as_usize(), 1);
+        let ready_summary = ready_returns(Some(ready_card)).expect("수익 요약");
+        assert_eq!(ready_summary.signal_return(), ratio("0.05"));
+        assert_eq!(ready_summary.benchmark_return(), ratio("0.01"));
+        assert_eq!(ready_summary.interval_low(), Some(ratio("0.04")));
+        assert_eq!(ready_summary.interval_high(), Some(ratio("0.04")));
+        assert_eq!(
+            ready_summary.edge_direction(),
+            Some(EdgeDirection::Superior)
+        );
     }
 
     #[test]
@@ -1317,7 +1654,7 @@ mod tests {
     }
 
     #[test]
-    fn outcome_return_summary_attachment_respects_outcome_state() {
+    fn outcome_return_summary_attachment_and_stripping_respect_all_outcome_states() {
         let sample = make_summary("0.01", "0.01", "0", 1);
         let saved_evidence = SavedOutcomeEvidence {
             instrument: InstrumentId::try_new("stock-fail").expect("종목"),
@@ -1332,32 +1669,49 @@ mod tests {
                 ratios: Vec::new(),
             },
         };
-        let failed = EstimateOutcome::restore_from_saved_state(SavedEstimateOutcome::Failure {
+        let mut success = EstimateOutcome::restore_from_saved_state(SavedEstimateOutcome::Success(
+            saved_evidence.clone(),
+        ))
+        .expect("성공 복원");
+        success.attach_return_summary(sample);
+        assert_eq!(success.return_summary(), Some(sample));
+        assert_eq!(success.without_return_summary().return_summary(), None);
+
+        let mut failed = EstimateOutcome::restore_from_saved_state(SavedEstimateOutcome::Failure {
             evidence: saved_evidence.clone(),
             reason: OutcomeFailure::Stop,
         })
         .expect("실패 복원");
         assert_eq!(failed.return_summary(), None);
-        let failed_with_summary = failed.with_return_summary(sample).expect("실패 첨부");
+        failed.attach_return_summary(sample);
+        assert_eq!(failed.return_summary(), Some(sample));
+        assert_eq!(failed.without_return_summary().return_summary(), None);
+        let failed_with_summary = failed
+            .without_return_summary()
+            .with_return_summary(sample)
+            .expect("실패 첨부");
         assert_eq!(failed_with_summary.return_summary(), Some(sample));
 
-        let ongoing = EstimateOutcome::restore_from_saved_state(SavedEstimateOutcome::Ongoing(
+        let mut ongoing = EstimateOutcome::restore_from_saved_state(SavedEstimateOutcome::Ongoing(
             saved_evidence,
         ))
         .expect("진행 중 복원");
         assert_eq!(ongoing.return_summary(), None);
+        ongoing.attach_return_summary(sample);
+        assert_eq!(ongoing.return_summary(), None);
+        assert_eq!(ongoing.without_return_summary(), ongoing);
         assert_eq!(
             ongoing.with_return_summary(sample),
             Err(OutcomeUnavailable::MissingCandles)
         );
+
+        let mut unavailable = EstimateOutcome::Unavailable(OutcomeUnavailable::MissingCandles);
+        unavailable.attach_return_summary(sample);
+        assert_eq!(unavailable.return_summary(), None);
+        assert_eq!(unavailable.without_return_summary(), unavailable);
         assert_eq!(
-            EstimateOutcome::Unavailable(OutcomeUnavailable::MissingCandles)
-                .with_return_summary(sample),
+            unavailable.with_return_summary(sample),
             Err(OutcomeUnavailable::MissingCandles)
-        );
-        assert_eq!(
-            EstimateOutcome::Unavailable(OutcomeUnavailable::MissingCandles).return_summary(),
-            None
         );
     }
 }

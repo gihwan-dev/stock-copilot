@@ -1213,5 +1213,31 @@ mod return_summary_tests {
         let mut invalid_tag = base;
         invalid_tag.push_str(&unknown.finish());
         let _tag_error = decode_outcome(&invalid_tag).expect_err("거부");
+
+        let success =
+            EstimateOutcome::restore_from_saved_state(SavedEstimateOutcome::Success(evidence()))
+                .expect("성공");
+        let success_base = encode_outcome(&success);
+
+        let mut unknown_on_success = Encoder::new();
+        unknown_on_success.push("unknown_tail_v9");
+        let mut bad_success_tag = success_base.clone();
+        bad_success_tag.push_str(&unknown_on_success.finish());
+        let _success_tag_error = decode_outcome(&bad_success_tag).expect_err("성공 미지 태그 거부");
+
+        let mut truncated_tag_only = Encoder::new();
+        truncated_tag_only.push("outcome_return_v1");
+        let mut only_tag_payload = success_base.clone();
+        only_tag_payload.push_str(&truncated_tag_only.finish());
+        let _only_tag_error =
+            decode_outcome(&only_tag_payload).expect_err("태그만 있는 페이로드 거부");
+
+        let mut truncated_partial = Encoder::new();
+        truncated_partial.push("outcome_return_v1");
+        truncated_partial.push("0.04");
+        truncated_partial.push("0.01");
+        let mut partial_payload = success_base;
+        partial_payload.push_str(&truncated_partial.finish());
+        let _partial_error = decode_outcome(&partial_payload).expect_err("잘린 수익 페이로드 거부");
     }
 }

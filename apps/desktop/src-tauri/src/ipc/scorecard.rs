@@ -6,7 +6,8 @@ use application::{
     ScorecardView,
 };
 use domain::{
-    CalibrationBin, CalibrationKey, HorizonSelection, Ratio, Scorecard, ScorecardBin, Scorecards,
+    CalibrationBin, CalibrationKey, EdgeDirection, HorizonSelection, Ratio, Scorecard,
+    ScorecardBin, Scorecards,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -111,6 +112,16 @@ pub struct UiScorecardBinRow {
     pub hit_rate: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiScorecardEdge {
+    #[serde(rename = "positive")]
+    Positive,
+    #[serde(rename = "negative")]
+    Negative,
+    #[serde(rename = "unconfirmed")]
+    Unconfirmed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiScorecardCombination {
     pub model: String,
@@ -131,6 +142,9 @@ pub struct UiScorecardCombination {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub interval_high: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub interval_edge: Option<UiScorecardEdge>,
     pub comparisons: String,
 }
 
@@ -160,6 +174,14 @@ const fn horizon(selection: HorizonSelection) -> UiScorecardHorizon {
     }
 }
 
+const fn edge(direction: EdgeDirection) -> UiScorecardEdge {
+    match direction {
+        EdgeDirection::Superior => UiScorecardEdge::Positive,
+        EdgeDirection::Inferior => UiScorecardEdge::Negative,
+        EdgeDirection::EdgeNotConfirmed => UiScorecardEdge::Unconfirmed,
+    }
+}
+
 fn model_name(key: &CalibrationKey) -> String {
     String::from(key.model().name().as_str())
 }
@@ -185,6 +207,7 @@ fn combination(card: &Scorecard, comparisons: usize) -> UiScorecardCombination {
             benchmark_return: None,
             interval_low: None,
             interval_high: None,
+            interval_edge: None,
             comparisons: comparisons.to_string(),
         },
         Scorecard::Ready(metrics) => {
@@ -221,6 +244,9 @@ fn combination(card: &Scorecard, comparisons: usize) -> UiScorecardCombination {
                 interval_high: returns
                     .and_then(domain::ScorecardReturnSummary::interval_high)
                     .and_then(|ratio| percent(&ratio)),
+                interval_edge: returns
+                    .and_then(domain::ScorecardReturnSummary::edge_direction)
+                    .map(edge),
                 comparisons: comparisons.to_string(),
             }
         }

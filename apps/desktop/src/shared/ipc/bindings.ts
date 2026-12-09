@@ -3726,6 +3726,7 @@ export type UiScorecardCombination_Deserialize = {
   benchmark_return?: string | null;
   interval_low?: string | null;
   interval_high?: string | null;
+  interval_edge?: UiScorecardEdge | null;
   comparisons: string;
 };
 
@@ -3740,8 +3741,11 @@ export type UiScorecardCombination_Serialize = {
   benchmark_return?: string;
   interval_low?: string;
   interval_high?: string;
+  interval_edge?: UiScorecardEdge;
   comparisons: string;
 };
+
+export type UiScorecardEdge = "positive" | "negative" | "unconfirmed";
 
 export type UiScorecardHorizon =
   "hours" | "few-days" | "weeks-to-months" | "half-year-or-more";

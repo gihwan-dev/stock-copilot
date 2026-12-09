@@ -218,7 +218,7 @@ impl<'a, Repository: EstimateResolutionRepository, Data: ResolutionMarketData>
         &self,
         record: &EstimateSubmissionRecord<AiRunId, ReasoningEffort>,
         input: &ResolutionInputs,
-        outcome: EstimateOutcome,
+        mut outcome: EstimateOutcome,
         now: Timestamp,
     ) -> EstimateOutcome {
         let Some(benchmark_candles) = self.data.benchmark_candles(record, now).await else {
@@ -239,10 +239,8 @@ impl<'a, Repository: EstimateResolutionRepository, Data: ResolutionMarketData>
         }) else {
             return outcome;
         };
-        match outcome.clone().with_return_summary(summary) {
-            Ok(updated) => updated,
-            Err(_) => outcome,
-        }
+        outcome.attach_return_summary(summary);
+        outcome
     }
 
     async fn current_calibration(
@@ -697,6 +695,7 @@ mod tests {
         record: &EstimateSubmissionRecord<AiRunId, ReasoningEffort>,
         now: Timestamp,
         day61_ohlc: (&str, &str, &str, &str),
+        day65_ohlc: (&str, &str, &str, &str),
     ) -> ResolutionInputs {
         let task = record.submission().task_key().task();
         let basis = AdjustmentBasis::new(now);
@@ -706,9 +705,11 @@ mod tests {
             .map(|minute| bar(id, basis, 60, minute, ("100", "100", "100", "100")))
             .collect();
         candles.push(bar(id, basis, 61, 0, day61_ohlc));
-        for day in 62_i64..=66 {
+        for day in 62_i64..=64 {
             candles.push(bar(id, basis, day, 0, ("100", "100", "100", "100")));
         }
+        candles.push(bar(id, basis, 65, 0, day65_ohlc));
+        candles.push(bar(id, basis, 66, 0, ("100", "100", "100", "100")));
         ResolutionInputs {
             calendars: calendars(),
             adjustment,
@@ -719,18 +720,23 @@ mod tests {
     #[test]
     fn resolve_estimates_attaches_return_summary_when_benchmark_is_available() {
         let now = kst(68, 4);
-        let zero = ratio("0");
         let basis = AdjustmentBasis::new(now);
         let bench_id = InstrumentId::try_new("kr-benchmark-069500").expect("지수");
         let bench = vec![
             bar(&bench_id, basis, 60, 0, ("100", "100", "100", "100")),
             bar(&bench_id, basis, 61, 0, ("100", "102", "100", "102")),
+            bar(&bench_id, basis, 65, 0, ("100", "105", "100", "105")),
         ];
 
         let buy_record = sample_record("70");
         let buy_repo = MemoryRepo::new(buy_record.clone());
         let buy_market = FakeMarket {
-            inputs: resolved_inputs(&buy_record, now, ("100", "130", "100", "120")),
+            inputs: resolved_inputs(
+                &buy_record,
+                now,
+                ("120.018", "120.018", "120.018", "120.018"),
+                ("100", "100", "100", "100"),
+            ),
             benchmark: Some(bench.clone()),
         };
         let bus = EventBusBuilder::default().build();
@@ -742,13 +748,19 @@ mod tests {
             .first_committed()
             .return_summary()
             .expect("매수 수익 요약");
-        assert!(summary.signal_return().as_decimal() > zero.as_decimal());
+        assert_eq!(summary.signal_return(), ratio("0.19742"));
         assert_eq!(summary.benchmark_return(), ratio("0.02"));
+        assert_eq!(summary.excess_return(), ratio("0.17742"));
 
         let sell_record = sample_record("15");
         let sell_repo = MemoryRepo::new(sell_record.clone());
         let sell_market = FakeMarket {
-            inputs: resolved_inputs(&sell_record, now, ("100", "100", "70", "80")),
+            inputs: resolved_inputs(
+                &sell_record,
+                now,
+                ("100", "100", "70", "80"),
+                ("100", "100", "90", "90"),
+            ),
             benchmark: Some(bench),
         };
         let sell_reports =
@@ -759,10 +771,9 @@ mod tests {
             .first_committed()
             .return_summary()
             .expect("매도 수익 요약");
-        assert!(sell_summary.signal_return().as_decimal() > zero.as_decimal());
-        assert!(
-            sell_summary.excess_return().as_decimal() > sell_summary.signal_return().as_decimal()
-        );
+        assert_eq!(sell_summary.signal_return(), ratio("0.1"));
+        assert_eq!(sell_summary.benchmark_return(), ratio("-0.05"));
+        assert_eq!(sell_summary.excess_return(), ratio("0.15"));
     }
 
     #[test]
@@ -772,8 +783,16 @@ mod tests {
         let bus = EventBusBuilder::default().build();
 
         let default_repo = MemoryRepo::new(record.clone());
-        let default_market =
-            DefaultMarket(resolved_inputs(&record, now, ("100", "130", "100", "120")));
+        let default_market = DefaultMarket(resolved_inputs(
+            &record,
+            now,
+            ("100", "130", "100", "120"),
+            ("100", "100", "100", "100"),
+        ));
+        assert_eq!(
+            block_on(default_market.benchmark_candles(&record, now)),
+            None
+        );
         let default_reports =
             block_on(ResolveEstimates::new(&default_repo, &default_market, &bus).execute(now))
                 .expect("기본 실행");
@@ -782,7 +801,12 @@ mod tests {
 
         let empty_repo = MemoryRepo::new(record.clone());
         let empty_market = FakeMarket {
-            inputs: resolved_inputs(&record, now, ("100", "130", "100", "120")),
+            inputs: resolved_inputs(
+                &record,
+                now,
+                ("100", "130", "100", "120"),
+                ("100", "100", "100", "100"),
+            ),
             benchmark: Some(Vec::new()),
         };
         let empty_reports =

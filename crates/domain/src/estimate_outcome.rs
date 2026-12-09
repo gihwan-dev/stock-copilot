@@ -251,6 +251,29 @@ impl EstimateOutcome {
             Self::Ongoing(_) | Self::Unavailable(_) => Err(OutcomeUnavailable::MissingCandles),
         }
     }
+    pub fn attach_return_summary(&mut self, summary: crate::OutcomeReturnSummary) {
+        match self {
+            Self::Success(value) => value.return_summary = Some(Box::new(summary)),
+            Self::Failure(value) => value.return_summary = Some(Box::new(summary)),
+            Self::Ongoing(_) | Self::Unavailable(_) => {}
+        }
+    }
+    #[must_use]
+    pub fn without_return_summary(&self) -> Self {
+        match self {
+            Self::Success(value) => Self::Success(OutcomeSuccess {
+                evidence: value.evidence.clone(),
+                return_summary: None,
+            }),
+            Self::Failure(value) => Self::Failure(OutcomeFailed {
+                evidence: value.evidence.clone(),
+                reason: value.reason,
+                return_summary: None,
+            }),
+            Self::Ongoing(value) => Self::Ongoing(value.clone()),
+            Self::Unavailable(reason) => Self::Unavailable(*reason),
+        }
+    }
     #[must_use]
     pub fn calibration_fact(
         &self,

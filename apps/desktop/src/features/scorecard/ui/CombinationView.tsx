@@ -1,5 +1,6 @@
 import type { ReactElement } from "react";
 import {
+  Badge,
   DataText,
   Inline,
   LineChart,
@@ -33,25 +34,24 @@ const TableHeader = Table.Header;
 const TableRowHeader = Table.RowHeader;
 const TableCell = Table.Cell;
 
-const Line = (props: {
-  readonly label: UiText;
-  readonly children: ReactElement;
-}): ReactElement => (
-  <Inline gap="space-2" align="center" wrap="wrap">
+const line = (
+  label: UiText,
+  child: Readonly<ReactElement>,
+  key?: UiText,
+): ReactElement => (
+  <Inline key={key} gap="space-2" align="center" wrap="wrap">
     <Text variant="caption" tone="ink-muted">
-      {props.label}
+      {label}
     </Text>
-    {props.children}
+    {child}
   </Inline>
 );
 
-const MaybePercent = (props: {
-  readonly value: PercentDisplay | undefined;
-}): ReactElement =>
-  props.value === undefined ? (
+const maybePercent = (value: PercentDisplay | undefined): ReactElement =>
+  value === undefined ? (
     <Text variant="body-sm">{scorecardText("scorecard.notYet", "ko")}</Text>
   ) : (
-    <Percent value={props.value} />
+    <Percent value={value} />
   );
 
 const Bins = (props: {
@@ -93,25 +93,48 @@ const Bins = (props: {
   </TableRoot>
 );
 
-const Returns = (props: {
-  readonly combination: ScorecardCombination;
-}): ReactElement => (
-  <Stack gap="space-1">
-    <Line label={scorecardText("scorecard.signalReturn", "ko")}>
-      <MaybePercent value={props.combination.signalReturn} />
-    </Line>
-    <Line label={scorecardText("scorecard.benchmark", "ko")}>
-      <MaybePercent value={props.combination.benchmarkReturn} />
-    </Line>
-    <Line label={scorecardText("scorecard.interval", "ko")}>
-      <Inline gap="space-1" align="center">
-        <MaybePercent value={props.combination.intervalLow} />
-        <Text variant="body-sm">
-          {scorecardText("scorecard.intervalTo", "ko")}
-        </Text>
-        <MaybePercent value={props.combination.intervalHigh} />
-      </Inline>
-    </Line>
+const intervalValue = (combination: ScorecardCombination): ReactElement => {
+  const { intervalLow, intervalHigh, intervalEdge } = combination;
+  if (intervalLow === undefined || intervalHigh === undefined)
+    return (
+      <Text variant="body-sm">{scorecardText("scorecard.notYet", "ko")}</Text>
+    );
+  return (
+    <Inline gap="space-2" align="center" wrap="wrap">
+      {[
+        <Inline key="range" gap="space-1" align="center" wrap="wrap">
+          <Percent value={intervalLow} />
+          <Text variant="body-sm">
+            {scorecardText("scorecard.intervalTo", "ko")}
+          </Text>
+          <Percent value={intervalHigh} />
+        </Inline>,
+        ...(intervalEdge === "unconfirmed"
+          ? [
+              <Badge key="edge" tone="neutral">
+                {scorecardText("scorecard.edgeUnconfirmed", "ko")}
+              </Badge>,
+            ]
+          : []),
+      ]}
+    </Inline>
+  );
+};
+
+const returnsSection = (combination: ScorecardCombination): ReactElement => (
+  <Stack key="returns" gap="space-1">
+    {line(
+      scorecardText("scorecard.signalReturn", "ko"),
+      maybePercent(combination.signalReturn),
+    )}
+    {line(
+      scorecardText("scorecard.benchmark", "ko"),
+      maybePercent(combination.benchmarkReturn),
+    )}
+    {line(
+      scorecardText("scorecard.interval", "ko"),
+      intervalValue(combination),
+    )}
   </Stack>
 );
 
@@ -123,31 +146,39 @@ export const CombinationView = (props: {
   );
   return (
     <Stack gap="space-4">
-      <Line label={scorecardText("scorecard.judged", "ko")}>
-        <DataText value={props.combination.judged} variant="body-sm" />
-      </Line>
-      {props.combination.verdict === "pending" ? (
-        <Text variant="body-sm" tone="alert">
-          {scorecardText("scorecard.pending", "ko")}
-        </Text>
-      ) : (
-        <Stack gap="space-1">{[]}</Stack>
-      )}
-      <Line label={scorecardText("scorecard.brier", "ko")}>
-        {props.combination.brier === undefined ? (
-          <Text variant="body-sm">
-            {scorecardText("scorecard.notYet", "ko")}
-          </Text>
-        ) : (
-          <DataText value={props.combination.brier} variant="body-sm" />
-        )}
-      </Line>
-      <ReliabilityChart data={points} />
-      <Bins combination={props.combination} />
-      <Returns combination={props.combination} />
-      <Line label={scorecardText("scorecard.comparisons", "ko")}>
-        <DataText value={props.combination.comparisons} variant="body-sm" />
-      </Line>
+      {[
+        line(
+          scorecardText("scorecard.judged", "ko"),
+          <DataText value={props.combination.judged} variant="body-sm" />,
+          scorecardText("scorecard.judged", "ko"),
+        ),
+        ...(props.combination.verdict === "pending"
+          ? [
+              <Text key="pending" variant="body-sm" tone="alert">
+                {scorecardText("scorecard.pending", "ko")}
+              </Text>,
+            ]
+          : []),
+        line(
+          scorecardText("scorecard.brier", "ko"),
+          props.combination.brier === undefined ? (
+            <Text variant="body-sm">
+              {scorecardText("scorecard.notYet", "ko")}
+            </Text>
+          ) : (
+            <DataText value={props.combination.brier} variant="body-sm" />
+          ),
+          scorecardText("scorecard.brier", "ko"),
+        ),
+        <ReliabilityChart key="chart" data={points} />,
+        <Bins key="bins" combination={props.combination} />,
+        returnsSection(props.combination),
+        line(
+          scorecardText("scorecard.comparisons", "ko"),
+          <DataText value={props.combination.comparisons} variant="body-sm" />,
+          scorecardText("scorecard.comparisons", "ko"),
+        ),
+      ]}
     </Stack>
   );
 };
