@@ -1,8 +1,8 @@
 use crate::registry::{JobFuture, ScheduledJob};
 use crate::schedule_time::kst_time_of_day;
 use crate::types::{
-    JobConfig, JobEnablement, JobError, JobKind, JobRunDetail, KstTimeOfDay, MissedPolicy,
-    ScheduleRule, ScheduledJobId, StartupPolicy,
+    JobConfig, JobEnablement, JobError, JobKind, JobRunDetail, KstTimeOfDay, KstWeekday,
+    MissedPolicy, ScheduleRule, ScheduledJobId, StartupPolicy,
 };
 use application::resolve_estimates::{
     EstimateResolutionRepository, ResolutionMarketData, ResolutionStatus, ResolveEstimates,
@@ -551,4 +551,50 @@ pub async fn resolve_rule_signals<R: RuleSignalSnapshotRepository, D: RuleOutcom
         )));
     }
     Ok(tally)
+}
+
+pub const WEEKLY_RULE_SIGNAL_EXPORT_HOUR_KST: u8 = 21;
+pub const WEEKLY_RULE_SIGNAL_EXPORT_MINUTE_KST: u8 = 0;
+
+pub trait WeeklyRuleSignalExportPort: Send + Sync {
+    fn export(&self, now: Timestamp) -> impl Future<Output = Result<u32, JobError>> + Send;
+}
+
+#[derive(Debug)]
+pub struct WeeklyRuleSignalExportJob<P> {
+    port: Arc<P>,
+}
+
+impl<P: WeeklyRuleSignalExportPort> WeeklyRuleSignalExportJob<P> {
+    #[must_use]
+    pub const fn new(port: Arc<P>) -> Self {
+        Self { port }
+    }
+}
+
+impl<P: WeeklyRuleSignalExportPort> ScheduledJob for WeeklyRuleSignalExportJob<P> {
+    fn id(&self) -> ScheduledJobId {
+        ScheduledJobId::WeeklyRuleSignalExport
+    }
+
+    fn default_config(&self) -> JobConfig {
+        let schedule = match KstTimeOfDay::try_new(
+            WEEKLY_RULE_SIGNAL_EXPORT_HOUR_KST,
+            WEEKLY_RULE_SIGNAL_EXPORT_MINUTE_KST,
+        ) {
+            Ok(time) => ScheduleRule::WeeklyKst {
+                weekday: KstWeekday::Sunday,
+                time,
+            },
+            Err(_) => ScheduleRule::EventTriggered,
+        };
+        code_job(schedule)
+    }
+
+    fn run(&self, now: Timestamp) -> JobFuture<'_> {
+        Box::pin(async move {
+            let exported = self.port.export(now).await?;
+            Ok(JobRunDetail::new("rule_signal_exported", exported))
+        })
+    }
 }

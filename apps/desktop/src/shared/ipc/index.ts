@@ -205,8 +205,16 @@ export type { WeeklyReviewView } from "./weekly-review-call";
 export { getTransactions } from "./transactions-call";
 export { getThesis } from "./thesis-call";
 export { getSignals, requestOrderApproval, skipSignal } from "./signals-call";
-export { getRuleScorecard, skipSignalOccurrence } from "./rule-calls";
-export type { RuleParts, RuleScorecardView } from "./rule-views";
+export {
+  exportRuleSignals,
+  getRuleScorecard,
+  skipSignalOccurrence,
+} from "./rule-calls";
+export type {
+  RuleParts,
+  RuleScorecardView,
+  RuleSignalExportSummaryView,
+} from "./rule-views";
 export { addWatchlist, removeWatchlist } from "./instruments-call";
 export { getInstrumentDetail, getInstruments } from "./instruments-call";
 export { getDashboardResearch } from "./dashboard-research";

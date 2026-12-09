@@ -300,5 +300,9 @@ pub use rule_signal_outcomes::RuleSignalOutcomeStore;
 mod rule_signal_outcomes_tests;
 mod signal_responses;
 pub use signal_responses::SignalResponseStore;
+mod rule_signal_export;
 #[cfg(test)]
 mod signal_responses_tests;
+pub use rule_signal_export::RuleSignalExportStore;
+#[cfg(test)]
+mod rule_signal_export_tests;

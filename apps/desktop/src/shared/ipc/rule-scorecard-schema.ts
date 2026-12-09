@@ -1,8 +1,12 @@
 import { z } from "zod";
 import {
+  err,
+  ok,
   parseChartDecimal,
   parseEntityId,
+  parseFreeText,
   type ChartDecimal,
+  type FreeText,
   type Result,
 } from "../lib";
 import type {
@@ -10,6 +14,7 @@ import type {
   RuleResponseView,
   RuleScoreView,
   RuleScorecardView,
+  RuleSignalExportSummaryView,
   RuleSummaryView,
 } from "./rule-views";
 import { settleWithSchema, type IpcFailure, type WireOutcome } from "./schema";
@@ -21,6 +26,25 @@ const count = z.unknown().transform((value, context): ChartDecimal => {
   context.addIssue({ code: "custom", message: "count" });
   return z.NEVER;
 });
+
+const savedPath = z.unknown().transform((value, context): FreeText => {
+  const parsed = parseFreeText(value);
+  if (parsed.kind === "ok") return parsed.value;
+  context.addIssue({ code: "custom", message: "saved-path" });
+  return z.NEVER;
+});
+
+const exportSummarySchema = z
+  .strictObject({
+    exported_count: count,
+    saved_path: savedPath,
+    exported_at: wireTimestamp,
+  })
+  .transform((raw): RuleSignalExportSummaryView => ({
+    exportedCount: raw.exported_count,
+    savedPath: raw.saved_path,
+    exportedAt: raw.exported_at,
+  }));
 
 const summarySchema = z
   .strictObject({
@@ -142,6 +166,7 @@ const viewSchema = z
     minimum: count,
     rules: z.array(ruleSchema),
     as_of: wireTimestamp.optional(),
+    export_summary: exportSummarySchema.optional(),
   })
   .transform((raw): RuleScorecardView => ({
     status: raw.status,
@@ -150,9 +175,22 @@ const viewSchema = z
     minimum: raw.minimum,
     rules: raw.rules.flatMap(toRule),
     ...(raw.as_of === undefined ? {} : { asOf: raw.as_of }),
+    ...(raw.export_summary === undefined
+      ? {}
+      : { exportSummary: raw.export_summary }),
   }));
 
 export const settleRuleScorecard = (
   outcome: WireOutcome,
 ): Result<RuleScorecardView, IpcFailure> =>
   settleWithSchema(outcome, viewSchema);
+
+export const settleRuleSignalExport = (
+  outcome: WireOutcome,
+): Result<RuleSignalExportSummaryView, IpcFailure> => {
+  const settled = settleWithSchema(outcome, viewSchema);
+  if (settled.kind === "err") return settled;
+  if (settled.value.exportSummary === undefined)
+    return err({ kind: "command", error: { kind: "bug" } });
+  return ok(settled.value.exportSummary);
+};

@@ -88,6 +88,20 @@ const catalog = {
   "scorecard.ruleExecuted": { ko: "주문한 신호" as UiText },
   "scorecard.ruleSkipped": { ko: "건너뛴 신호" as UiText },
   "scorecard.ruleUnanswered": { ko: "반응하지 않은 신호" as UiText },
+  "scorecard.ruleExport": { ko: "평가용 기록 내보내기" as UiText },
+  "scorecard.ruleExporting": {
+    ko: "평가용 기록을 저장하는 중이에요" as UiText,
+  },
+  "scorecard.ruleExportHint": {
+    ko: "매주 자동으로 최신 기록을 저장해요. 지금 바로 다시 저장할 수도 있어요." as UiText,
+  },
+  "scorecard.ruleExportDone": { ko: "평가용 기록을 저장했어요" as UiText },
+  "scorecard.ruleExportCount": { ko: "저장한 기록 수" as UiText },
+  "scorecard.ruleExportPath": { ko: "저장 위치" as UiText },
+  "scorecard.ruleExportAt": { ko: "저장 시각" as UiText },
+  "scorecard.ruleExportFailed": {
+    ko: "평가용 기록을 내보내지 못했어요" as UiText,
+  },
 } as const;
 
 export type ScorecardMessageKey = keyof typeof catalog;

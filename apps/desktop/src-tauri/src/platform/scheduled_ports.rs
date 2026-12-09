@@ -645,6 +645,28 @@ impl<R: Runtime, P: PortTypes> scheduler::RuleSignalResolutionPort for AppStored
     }
 }
 
+impl<R: Runtime, P: PortTypes> scheduler::WeeklyRuleSignalExportPort for AppStoredJobs<R, P> {
+    async fn export(&self, _now: Timestamp) -> Result<u32, JobError> {
+        let ports = self.ports()?;
+        let data_dir = self
+            .app
+            .path()
+            .app_data_dir()
+            .map_err(|_error| JobError::PortUnavailable(String::from("app-data-dir")))?;
+        let writer =
+            crate::platform::rule_signal_export::AtomicRuleSignalExporter::from_app_data_dir(
+                &data_dir,
+            );
+        let receipt =
+            application::ExportRuleSignals::new(&self.repositories, &writer, ports.clock.as_ref())
+                .execute()
+                .await
+                .map_err(storage)?;
+        u32::try_from(*receipt.entry_count().as_usize())
+            .map_err(|_error| JobError::ExecutionFailed(String::from("export-count-overflow")))
+    }
+}
+
 impl<R: Runtime, P: PortTypes> scheduler::InstrumentEstimatePort for AppStoredJobs<R, P> {
     async fn estimate(
         &self,
