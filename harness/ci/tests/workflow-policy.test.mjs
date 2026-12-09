@@ -314,3 +314,81 @@ test("every workflow file must equal the protected expectation exactly", () => {
     [],
   );
 });
+
+test("linuxSaveTrusted rejects injecting CHECK_OUTCOME env into a Linux build cache prune step", () => {
+  const ciPath = ".github/workflows/ci.yml";
+  const workflow = JSON.parse(readFileSync(join(repoRoot, ciPath), "utf8"));
+  const saveIndex = workflow.jobs["linux-static"].steps.findIndex((step) =>
+    String(step.uses ?? "").startsWith("actions/cache/save@"),
+  );
+  assert.ok(saveIndex > 0);
+  workflow.jobs["linux-static"].steps[saveIndex - 1].env = {
+    CHECK_OUTCOME: "${{ steps.check.outcome }}",
+  };
+  const found = workflowFindings(
+    ciPath,
+    `${JSON.stringify(workflow, undefined, 2)}\n`,
+    policy,
+    toolSpec,
+  );
+  assert.ok(
+    found.includes("cache:linux-static"),
+    `expected cache:linux-static in ${JSON.stringify(found)}`,
+  );
+});
+
+test("cache trust checks reject cross-wired step output references in restore and save keys", () => {
+  const ciPath = ".github/workflows/ci.yml";
+  const baseWorkflow = JSON.parse(readFileSync(join(repoRoot, ciPath), "utf8"));
+
+  const restoreSwapped = structuredClone(baseWorkflow);
+  const restoreStep = restoreSwapped.jobs["linux-static"].steps.find((step) =>
+    String(step.uses ?? "").startsWith("actions/cache/restore@"),
+  );
+  restoreStep.with.key = restoreStep.with.key.replace(
+    "steps.cache-guard.outputs.",
+    "steps.cache-prune.outputs.",
+  );
+  assert.ok(
+    workflowFindings(
+      ciPath,
+      `${JSON.stringify(restoreSwapped, undefined, 2)}\n`,
+      policy,
+      toolSpec,
+    ).includes("cache:linux-static"),
+  );
+
+  const linuxSaveSwapped = structuredClone(baseWorkflow);
+  const linuxSaveStep = linuxSaveSwapped.jobs["linux-static"].steps.find(
+    (step) => String(step.uses ?? "").startsWith("actions/cache/save@"),
+  );
+  linuxSaveStep.with.key = linuxSaveStep.with.key.replace(
+    "steps.cache-prune.outputs.",
+    "steps.cache-guard.outputs.",
+  );
+  assert.ok(
+    workflowFindings(
+      ciPath,
+      `${JSON.stringify(linuxSaveSwapped, undefined, 2)}\n`,
+      policy,
+      toolSpec,
+    ).includes("cache:linux-static"),
+  );
+
+  const macosSaveSwapped = structuredClone(baseWorkflow);
+  const macosSaveStep = macosSaveSwapped.jobs.macos.steps.find((step) =>
+    String(step.uses ?? "").startsWith("actions/cache/save@"),
+  );
+  macosSaveStep.with.key = macosSaveStep.with.key.replace(
+    "steps.cache-prune.outputs.",
+    "steps.cache-guard.outputs.",
+  );
+  assert.ok(
+    workflowFindings(
+      ciPath,
+      `${JSON.stringify(macosSaveSwapped, undefined, 2)}\n`,
+      policy,
+      toolSpec,
+    ).includes("cache:macos"),
+  );
+});

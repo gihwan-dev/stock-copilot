@@ -798,6 +798,32 @@ test("a helper module imported by a slow test selects that test although no list
   assert.deepEqual(chosenNames(manifest, "nextest", [".gitignore"]), [
     "git_hooks::tests::commit_guard_ignores_build_outputs_listed_in_the_real_gitignore",
   ]);
+  const sandboxBypassTest =
+    "network_sandbox_tests::cargo_run_does_not_use_the_sandbox";
+  for (const sandboxPath of [
+    ".cargo/config.toml",
+    ".config/nextest.toml",
+    "crates/toss-smoke/src/main.rs",
+    "crates/xtask/src/network_sandbox_tests.rs",
+    "harness/sandbox/network.sb",
+    "rust-toolchain.toml",
+  ]) {
+    assert.ok(
+      chosenNames(manifest, "nextest", [sandboxPath]).includes(
+        sandboxBypassTest,
+      ),
+      sandboxPath,
+    );
+  }
+  for (const releasePath of ["Cargo.toml", "Cargo.lock"]) {
+    assert.equal(
+      chosenNames(manifest, "nextest", [releasePath]).includes(
+        sandboxBypassTest,
+      ),
+      false,
+      releasePath,
+    );
+  }
   assert.deepEqual(chosenNames(manifest, "nextest", ["lefthook.yml"]), [
     "git_hooks::tests::commit_guard_ignores_build_outputs_listed_in_the_real_gitignore",
     "git_hooks::tests::commit_guard_refuses_content_that_lives_only_in_the_index",

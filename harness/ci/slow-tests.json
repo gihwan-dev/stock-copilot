@@ -373,7 +373,14 @@
     {
       "binary": "xtask::bin/xtask",
       "name": "network_sandbox_tests::cargo_run_does_not_use_the_sandbox",
-      "triggers": ["@rust", "crates/toss-smoke/", "harness/sandbox/"],
+      "triggers": [
+        ".cargo/",
+        ".config/nextest.toml",
+        "crates/toss-smoke/",
+        "crates/xtask/",
+        "harness/sandbox/",
+        "rust-toolchain.toml"
+      ],
       "reason": "toss-smoke를 처음부터 빌드해 실행기 설정을 확인한다"
     },
     {

@@ -295,7 +295,7 @@ test-diff-linux commit:
     cargo run --locked --quiet --package xtask -- test-diff "$1" --linux-only
 
 test-diff-macos commit:
-    cargo run --locked --quiet --package xtask -- test-diff "$1" --macos-only
+    cargo run --locked --quiet --package xtask -- test-diff-selected "$1" $(node harness/ci/linux/exclusions.mjs macos-packages)
 
 test-diff-bundle-draft task base target mode="":
     if [ -n "$4" ]; then cargo run --locked --quiet --package xtask -- test-diff-bundle draft "$1" "$2" "$3" --mode "$4"; else cargo run --locked --quiet --package xtask -- test-diff-bundle draft "$1" "$2" "$3"; fi

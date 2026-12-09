@@ -248,7 +248,7 @@ test("tool versions are pinned exactly and match the harness pins and this machi
   });
 });
 
-test("fetch-cargo tries offline verification first and falls back to network fetch only on miss", () => {
+test("fetch-cargo tries offline verification first for the full lockfile and falls back to network fetch only on miss", () => {
   const warmCalls = [];
   assert.equal(
     fetchCargo("/tmp/warm", (command, args) => {

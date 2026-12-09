@@ -5,6 +5,8 @@ pub(crate) mod shard;
 mod source_role;
 
 #[cfg(test)]
+mod external_opt_tests;
+#[cfg(test)]
 mod guard_tests;
 #[cfg(test)]
 mod role_tests;
@@ -36,6 +38,15 @@ const REGION_FILE: &str = "target/coverage/regions.json";
 const RELAXED_PERCENT: u32 = 95;
 const DOMAIN_ROOT: &str = "crates/domain/src";
 const FULL_PERCENT: u32 = 100;
+pub(crate) const COVERAGE_OPTIMIZED_EXTERNAL_PACKAGES: [&str; 7] = [
+    "arrayvec",
+    "deranged",
+    "num-traits",
+    "proptest",
+    "rand_xorshift",
+    "rust_decimal",
+    "time",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Rule {
@@ -320,6 +331,49 @@ pub(crate) fn evaluate(
     findings
 }
 
+pub(crate) fn coverage_cargo_config_args(workspace: &Path) -> Vec<String> {
+    let Ok(lock_text) = fs::read_to_string(workspace.join("Cargo.lock")) else {
+        return Vec::new();
+    };
+    let Ok(table) = lock_text.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    let Some(entries) = table.get("package").and_then(toml::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut versions: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut external: BTreeSet<&str> = BTreeSet::new();
+    for entry in entries {
+        let Some(name) = entry.get("name").and_then(toml::Value::as_str) else {
+            continue;
+        };
+        if !COVERAGE_OPTIMIZED_EXTERNAL_PACKAGES.contains(&name) {
+            continue;
+        }
+        let count = versions.entry(name).or_insert(0);
+        *count = count.saturating_add(1);
+        if entry.get("source").is_some() {
+            external.insert(name);
+        }
+    }
+    let mut args = Vec::new();
+    for name in COVERAGE_OPTIMIZED_EXTERNAL_PACKAGES {
+        if external.contains(name) && versions.get(name) == Some(&1) {
+            args.push(String::from("--config"));
+            args.push(format!("profile.dev.package.\"{name}\".opt-level=1"));
+            args.push(String::from("--config"));
+            args.push(format!(
+                "profile.dev.package.\"{name}\".debug-assertions=true"
+            ));
+            args.push(String::from("--config"));
+            args.push(format!(
+                "profile.dev.package.\"{name}\".overflow-checks=true"
+            ));
+        }
+    }
+    args
+}
+
 fn run_llvm_cov_status(
     workspace: &Path,
     arguments: &[&str],
@@ -377,7 +431,11 @@ pub(crate) fn measure_partition(
     let lines = fresh_report(workspace, REPORT_FILE)?;
     let regions = fresh_report(workspace, REGION_FILE)?;
     run_llvm_cov(workspace, &["clean", "--workspace", "--locked"], &[])?;
-    let mut nextest_args = vec!["nextest", "--locked", "--no-report", "--no-tests=fail"];
+    let config_args = coverage_cargo_config_args(workspace);
+    let mut nextest_args: Vec<&str> = vec!["nextest", "--locked", "--no-report", "--no-tests=fail"];
+    for arg in &config_args {
+        nextest_args.push(arg.as_str());
+    }
     if let Some(spec) = partition {
         nextest_args.push("--partition");
         nextest_args.push(spec);
@@ -415,11 +473,12 @@ pub(crate) fn measure(workspace: &Path, packages: &[String]) -> Result<(String, 
     let lines = fresh_report(workspace, REPORT_FILE)?;
     let regions = fresh_report(workspace, REGION_FILE)?;
     run_llvm_cov(workspace, &["clean", "--workspace", "--locked"], &[])?;
-    run_llvm_cov(
-        workspace,
-        &["nextest", "--locked", "--no-report", "--no-tests=fail"],
-        packages,
-    )?;
+    let config_args = coverage_cargo_config_args(workspace);
+    let mut nextest_args: Vec<&str> = vec!["nextest", "--locked", "--no-report", "--no-tests=fail"];
+    for arg in &config_args {
+        nextest_args.push(arg.as_str());
+    }
+    run_llvm_cov(workspace, &nextest_args, packages)?;
     run_llvm_cov(
         workspace,
         &["report", "--lcov", "--output-path", &lines],

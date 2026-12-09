@@ -102,15 +102,18 @@ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크�
     scopeJob.steps.map((entry) => [entry.name, entry.if]),
     [
       ["checkout", undefined],
-      ["node", undefined],
       ["scope", undefined],
       ["checked", undefined],
     ],
   );
   assert.equal(scopeJob.steps[0].with["fetch-depth"], 0);
-  assert.deepEqual(scopeJob.steps[2], SCOPE_STEP);
   assert.equal(
-    scopeJob.steps[3].run,
+    scopeJob.steps[0].with["sparse-checkout"],
+    ".github/workflows\nharness/ci\nharness/coverage",
+  );
+  assert.deepEqual(scopeJob.steps[1], SCOPE_STEP);
+  assert.equal(
+    scopeJob.steps[2].run,
     "node harness/ci/merge-gate-verdict.mjs checked",
   );
   const recipes = {

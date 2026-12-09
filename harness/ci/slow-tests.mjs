@@ -52,6 +52,8 @@ export const MACOS_RUST_APP_TESTS_FILE = "harness/ci/macos-rust-app-tests.json";
 
 export const SCREEN_AUDIT_TESTS_FILE = "harness/ci/screen-audit-tests.json";
 
+export const APP_LINUX_WEIGHTS_FILE = "harness/ci/app-linux-weights.json";
+
 export const MACOS_HOOK_TESTS_FILE = "harness/ci/macos-hook-tests.json";
 
 export const readMacosAppTests = (root) =>
@@ -65,6 +67,9 @@ export const readScreenAuditTests = (root) =>
 
 export const readScreenAuditWeights = (root) =>
   JSON.parse(readFileSync(join(root, SCREEN_AUDIT_TESTS_FILE), "utf8")).weights;
+
+export const readAppLinuxWeights = (root) =>
+  JSON.parse(readFileSync(join(root, APP_LINUX_WEIGHTS_FILE), "utf8")).weights;
 
 export const DEFAULT_SHARD_WEIGHT = 10;
 
@@ -823,7 +828,9 @@ const main = (root, argv) => {
   const nodeWeights =
     kind === "node" && platform === SCREEN_AUDIT
       ? readScreenAuditWeights(root)
-      : undefined;
+      : kind === "node" && platform === PLATFORM_NEUTRAL
+        ? readAppLinuxWeights(root)
+        : undefined;
   const exclusions =
     kind === "nextest" &&
     (macosOnly === "yes" || linuxXtask === "yes" || linuxTest === "yes")

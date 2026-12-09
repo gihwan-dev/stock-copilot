@@ -2620,7 +2620,7 @@
       "attributes": [],
       "body": [
         [
-          "cargo run --locked --quiet --package xtask -- test-diff \"$1\" --macos-only"
+          "cargo run --locked --quiet --package xtask -- test-diff-selected \"$1\" $(node harness/ci/linux/exclusions.mjs macos-packages)"
         ]
       ],
       "dependencies": [],
