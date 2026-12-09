@@ -32,12 +32,14 @@ import type { ImportantDisclosuresView } from "./disclosure-views";
 import type { OrderHistoryView, OrderReconciliationView } from "./order-views";
 import type { HoldingStopsView, UnrealizedPnl } from "./portfolio-views";
 export type { HoldingStopReading, HoldingStopsView } from "./portfolio-views";
-import type { RuleScorecardView } from "./rule-views";
+import type {
+  RuleScorecardView,
+  RuleSignalExportSummaryView,
+} from "./rule-views";
 import type { IpcFailure } from "./schema";
 import type { WeeklyReviewView } from "./weekly-review-views";
 
 type PriceDirection = "up" | "down" | "flat";
-
 type SignedAmount = {
   readonly amount: Money;
   readonly rate: PercentDisplay;
@@ -210,17 +212,18 @@ export type ScreenSources = EstimateSources &
     readonly selfCheck: Load<SelfCheckView>;
     readonly status: Load<StatusView>;
     readonly weeklyReview: Load<WeeklyReviewView>;
+    readonly exportRuleSignals: Load<RuleSignalExportSummaryView>;
   };
 
 const pending = <T>(): Load<T> => {
   const noData: IpcFailure = { kind: "command", error: { kind: "no-data" } };
   return (): Promise<Result<T, IpcFailure>> => Promise.resolve(err(noData));
 };
-
 export const pendingScreenSources: ScreenSources = {
   signals: pending<SignalsView>(),
   scorecard: pending<ScorecardScreenView>(),
   ruleScorecard: pending<RuleScorecardView>(),
+  exportRuleSignals: pending<RuleSignalExportSummaryView>(),
   instruments: pending<InstrumentListView>(),
   instrumentDetail: pending<InstrumentDetailView>(),
   briefings: pending<BriefingsView>(),

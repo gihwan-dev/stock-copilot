@@ -13,6 +13,7 @@ pub mod peer_process;
 pub mod process_cleanup;
 pub mod residency;
 pub mod resolution;
+pub mod rule_signal_export;
 pub mod scheduled_ports;
 pub mod scheduling;
 pub mod single_instance;

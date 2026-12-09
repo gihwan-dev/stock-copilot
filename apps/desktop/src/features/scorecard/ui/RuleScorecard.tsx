@@ -25,6 +25,7 @@ import {
 } from "../../../shared/lib";
 import { detach } from "../../../shared/platform";
 import { scorecardText } from "../messages";
+import { RuleExportAction } from "./RuleExportAction";
 import {
   directionText,
   groupText,
@@ -152,7 +153,10 @@ const Horizon = (props: {
   </Stack>
 );
 
-const Ready = (props: { readonly view: RuleScorecardView }): ReactElement => (
+const Ready = (props: {
+  readonly view: RuleScorecardView;
+  readonly exportSignals: ScreenSources["exportRuleSignals"];
+}): ReactElement => (
   <Stack gap="space-6">
     {props.view.asOf === undefined ? (
       []
@@ -170,7 +174,7 @@ const Ready = (props: { readonly view: RuleScorecardView }): ReactElement => (
         value={props.view.older}
       />
     ) : (
-      <Stack gap="space-1">{[]}</Stack>
+      []
     )}
     {props.view.rules.map((rule): ReactElement => (
       <Stack key={rule.id} gap="space-4">
@@ -191,11 +195,13 @@ const Ready = (props: { readonly view: RuleScorecardView }): ReactElement => (
         ))}
       </Stack>
     ))}
+    <RuleExportAction exportSignals={props.exportSignals} />
   </Stack>
 );
 
 export const RuleScorecard = (props: {
   readonly load: ScreenSources["ruleScorecard"];
+  readonly exportSignals: ScreenSources["exportRuleSignals"];
 }): ReactElement => {
   const client = useQueryClient();
   const query = useQuery({
@@ -227,6 +233,6 @@ export const RuleScorecard = (props: {
         />
       );
     case "ready":
-      return <Ready view={view.data} />;
+      return <Ready view={view.data} exportSignals={props.exportSignals} />;
   }
 };

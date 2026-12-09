@@ -1063,7 +1063,7 @@ export type ResubscribeChatTurnResponse = {
 
 export type RiskSettingsScope = "current";
 
-export type RuleScorecardScope = "all";
+export type RuleScorecardScope = "all" | "export-rule-signals";
 
 export type RunDataJobRequest = {
   job: UiDataJob;
@@ -3648,6 +3648,7 @@ export type UiRuleScorecard_Deserialize = {
   minimum: string;
   rules: UiRuleScore_Deserialize[];
   as_of?: string | null;
+  export_summary?: UiRuleSignalExportSummary | null;
 };
 
 export type UiRuleScorecard_Serialize = {
@@ -3657,6 +3658,13 @@ export type UiRuleScorecard_Serialize = {
   minimum: string;
   rules: UiRuleScore_Serialize[];
   as_of?: string;
+  export_summary?: UiRuleSignalExportSummary;
+};
+
+export type UiRuleSignalExportSummary = {
+  exported_count: string;
+  saved_path: string;
+  exported_at: string;
 };
 
 export type UiRuleSummary = UiRuleSummary_Serialize | UiRuleSummary_Deserialize;

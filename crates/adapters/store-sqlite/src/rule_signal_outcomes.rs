@@ -24,7 +24,7 @@ const fn market_code(market: KnownMarket) -> &'static str {
     }
 }
 
-fn decode_market(code: &str) -> rusqlite::Result<KnownMarket> {
+pub(crate) fn decode_market(code: &str) -> rusqlite::Result<KnownMarket> {
     match code {
         "kr" => Ok(KnownMarket::Kr),
         "us" => Ok(KnownMarket::Us),
@@ -169,12 +169,12 @@ fn encode_snapshot_payload(snapshot: &RuleSignalSnapshot) -> String {
     out.finish()
 }
 
-struct DecodedSnapshotPayload {
-    buy_verdict: BuyRuleVerdict,
-    checks: Vec<ConditionCheck>,
-    volume: VolumeOutcome,
-    stop_state: RuleStopState,
-    measurements: RuleMeasurements,
+pub(crate) struct DecodedSnapshotPayload {
+    pub(crate) buy_verdict: BuyRuleVerdict,
+    pub(crate) checks: Vec<ConditionCheck>,
+    pub(crate) volume: VolumeOutcome,
+    pub(crate) stop_state: RuleStopState,
+    pub(crate) measurements: RuleMeasurements,
 }
 
 fn decode_checks(input: &mut Decoder<'_>) -> rusqlite::Result<Vec<ConditionCheck>> {
@@ -193,7 +193,7 @@ fn decode_checks(input: &mut Decoder<'_>) -> rusqlite::Result<Vec<ConditionCheck
     Ok(checks)
 }
 
-fn decode_snapshot_payload(raw: &str) -> rusqlite::Result<DecodedSnapshotPayload> {
+pub(crate) fn decode_snapshot_payload(raw: &str) -> rusqlite::Result<DecodedSnapshotPayload> {
     let mut input = Decoder::new(raw);
     if !input.take_tag(SNAPSHOT_TAG)? {
         return Err(invalid(()));
@@ -334,7 +334,11 @@ pub(crate) fn decode_outcome_payload(
     Ok(state)
 }
 
-fn decode_timestamp(seconds: i64, raw_nanos: i64, raw_offset: i64) -> rusqlite::Result<Timestamp> {
+pub(crate) fn decode_timestamp(
+    seconds: i64,
+    raw_nanos: i64,
+    raw_offset: i64,
+) -> rusqlite::Result<Timestamp> {
     Timestamp::from_parts(
         UnixSeconds::new(seconds),
         Nanosecond::new(u32::try_from(raw_nanos).map_err(invalid)?),

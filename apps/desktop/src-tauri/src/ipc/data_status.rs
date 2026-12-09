@@ -92,7 +92,8 @@ pub const fn data_job(id: ScheduledJobId) -> Option<UiDataJob> {
         | ScheduledJobId::SignalJudgment
         | ScheduledJobId::UsSignalJudgment
         | ScheduledJobId::RuleSignalResolution
-        | ScheduledJobId::UsRuleSignalResolution => None,
+        | ScheduledJobId::UsRuleSignalResolution
+        | ScheduledJobId::WeeklyRuleSignalExport => None,
     }
 }
 

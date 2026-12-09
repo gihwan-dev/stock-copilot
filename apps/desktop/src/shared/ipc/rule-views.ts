@@ -1,4 +1,10 @@
-import type { ChartDecimal, EntityId, PercentDisplay, Timestamp } from "../lib";
+import type {
+  ChartDecimal,
+  EntityId,
+  FreeText,
+  PercentDisplay,
+  Timestamp,
+} from "../lib";
 
 type RuleIntervalView = {
   readonly low: PercentDisplay;
@@ -40,6 +46,12 @@ export type RuleScoreView = {
   readonly horizons: readonly RuleHorizonView[];
 };
 
+export type RuleSignalExportSummaryView = {
+  readonly exportedCount: ChartDecimal;
+  readonly savedPath: FreeText;
+  readonly exportedAt: Timestamp;
+};
+
 export type RuleScorecardView = {
   readonly status: "empty" | "ready";
   readonly version: "current-only" | "older-excluded";
@@ -47,6 +59,7 @@ export type RuleScorecardView = {
   readonly minimum: ChartDecimal;
   readonly rules: readonly RuleScoreView[];
   readonly asOf?: Timestamp | undefined;
+  readonly exportSummary?: RuleSignalExportSummaryView | undefined;
 };
 
 export type RuleParts = {

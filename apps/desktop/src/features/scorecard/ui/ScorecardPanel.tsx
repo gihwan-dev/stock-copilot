@@ -113,6 +113,7 @@ const Body = (props: {
 export const ScorecardPanel = (props: {
   readonly load: ScreenSources["scorecard"];
   readonly ruleLoad: ScreenSources["ruleScorecard"];
+  readonly ruleExport: ScreenSources["exportRuleSignals"];
 }): ReactElement => {
   const [kind, setKind] = useState<InputValue>(() => kindValue("estimate"));
   return (
@@ -125,7 +126,10 @@ export const ScorecardPanel = (props: {
           onChange={setKind}
         />
         {kind === kindValue("rule") ? (
-          <RuleScorecard load={props.ruleLoad} />
+          <RuleScorecard
+            load={props.ruleLoad}
+            exportSignals={props.ruleExport}
+          />
         ) : (
           <Body load={props.load} />
         )}

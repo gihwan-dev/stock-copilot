@@ -368,7 +368,8 @@ const fn task_kind_for_job(id: ScheduledJobId) -> UiTelemetryTaskKind {
         | ScheduledJobId::TossSpecWatch
         | ScheduledJobId::IntradayWatch
         | ScheduledJobId::SignalJudgment
-        | ScheduledJobId::UsSignalJudgment => UiTelemetryTaskKind::OtherJob,
+        | ScheduledJobId::UsSignalJudgment
+        | ScheduledJobId::WeeklyRuleSignalExport => UiTelemetryTaskKind::OtherJob,
     }
 }
 
@@ -524,7 +525,8 @@ const fn task_detail_for_job(id: ScheduledJobId) -> Option<&'static str> {
         | ScheduledJobId::DailyBackup
         | ScheduledJobId::IntradayCompaction
         | ScheduledJobId::NewsRetention
-        | ScheduledJobId::TossSpecWatch => None,
+        | ScheduledJobId::TossSpecWatch
+        | ScheduledJobId::WeeklyRuleSignalExport => None,
         ScheduledJobId::DailyValuationSnapshot => Some("일일 평가 기록"),
         ScheduledJobId::MorningBriefing => Some("아침 브리핑"),
         ScheduledJobId::ClosingReview => Some("장 마감 브리핑"),

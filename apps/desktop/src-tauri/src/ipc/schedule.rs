@@ -146,7 +146,8 @@ const fn ui_job(id: ScheduledJobId) -> Option<UiScheduledJob> {
         | ScheduledJobId::SignalJudgment
         | ScheduledJobId::UsSignalJudgment
         | ScheduledJobId::RuleSignalResolution
-        | ScheduledJobId::UsRuleSignalResolution => None,
+        | ScheduledJobId::UsRuleSignalResolution
+        | ScheduledJobId::WeeklyRuleSignalExport => None,
     }
 }
 
