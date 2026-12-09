@@ -1,0 +1,18 @@
+task = "TRAIN-24"
+base_commit = "1908488eb924fb74aa8265d15f04f42ed9a8ae4b"
+merge_head = "7ef997fb00d9ae0a8732560afb5c2d5ca05b3a94"
+reason = "crates.io에서 yank된 serde/serde_core 1.0.229를 1.0.230으로 갱신함에 따른 컴파일 경계 테스트 2건(compile_boundary.rs, secret_protection.rs)의 버전 핀 문자열 동기화(독립 리뷰 통과)"
+findings = [
+  "test-diff:modified:application::secret_protection tests::secrecy_manifest_keeps_default_only_and_serialization_probe_is_dev_only",
+  "test-diff:modified:order-execution::compile_boundary tests::sealed_order_types_cannot_be_forged_cloned_serialized_or_reused",
+]
+
+[[file]]
+path = "crates/application/tests/secret_protection.rs"
+before_sha256 = "e0501f2a5d5bf485533177344d99d59f656652ae423946810123543321d9078f"
+after_sha256 = "2ae771b2385d71759e4a43008194b22b4cdfb7c76adc286802bd7af54e7e1c1f"
+
+[[file]]
+path = "crates/order-execution/tests/compile_boundary.rs"
+before_sha256 = "b502fbc6285019051805c07407be7556156b40bc735c764176adc60bf09278ab"
+after_sha256 = "7935e2ecb1d28b735c02e78b9fb03aff617b55e5c5cf4ea0db35718fc334f297"
