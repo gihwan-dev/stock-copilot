@@ -124,7 +124,7 @@ const WidgetCard = (props: Props): ReactElement => {
         data-context-scope={scopeKind(scope)}
         data-context-label={scope?.label}
         data-context-summary={scope?.summary}
-        className="flex flex-col flex-1 w-full max-w-full gap-space-1"
+        className="flex flex-none flex-col w-full max-w-full gap-space-1"
       >
         {hasCardHeader(props) === "show" ? (
           <CardHeader
@@ -138,7 +138,7 @@ const WidgetCard = (props: Props): ReactElement => {
         <ScrollOwnerScope owner="card">
           <div
             data-widget-body=""
-            className="flex flex-1 flex-col gap-space-2 w-full max-w-full"
+            className="flex flex-none flex-col gap-space-2 w-full max-w-full"
           >
             {props.children}
           </div>

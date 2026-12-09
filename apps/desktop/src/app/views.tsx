@@ -99,6 +99,7 @@ const HomeSignals = (): ReactElement => {
         <ScorecardPanel
           load={sources.scorecard}
           ruleLoad={sources.ruleScorecard}
+          ruleExport={sources.exportRuleSignals}
         />
       }
     />

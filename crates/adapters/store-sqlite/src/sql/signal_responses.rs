@@ -5,3 +5,5 @@ pub(crate) const SNAPSHOT_HEADS: &str = "SELECT snapshot_id, occurrence_id, dire
 pub(crate) const SCORECARD_SNAPSHOTS: &str = "SELECT s.snapshot_id, s.direction, s.rule_version, s.signal_year, s.signal_month, s.signal_day, r.response FROM rule_signal_snapshots s LEFT JOIN signal_responses r ON r.snapshot_id = s.snapshot_id ORDER BY s.id";
 pub(crate) const SCORECARD_OUTCOMES: &str =
     "SELECT snapshot_id, horizon, status, outcome_payload FROM rule_signal_outcomes ORDER BY id";
+pub(crate) const EXPORT_SNAPSHOTS: &str = "SELECT s.snapshot_id, s.market, s.symbol, s.direction, s.signal_year, s.signal_month, s.signal_day, s.raised_seconds, s.raised_nanos, s.raised_offset, s.rule_version, s.snapshot_payload, r.response FROM rule_signal_snapshots s LEFT JOIN signal_responses r ON r.snapshot_id = s.snapshot_id ORDER BY s.raised_seconds ASC, s.raised_nanos ASC, s.symbol ASC, s.direction ASC, s.id ASC";
+pub(crate) const EXPORT_OUTCOMES: &str = "SELECT snapshot_id, horizon, status, outcome_payload FROM rule_signal_outcomes ORDER BY snapshot_id ASC, horizon ASC, id ASC";

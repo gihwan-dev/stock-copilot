@@ -28,7 +28,9 @@ pub use code_jobs::{
     EstimateResolutionPort, INTRADAY_RETENTION_DAYS, IntradayCompactionJob, IntradayCompactionPort,
     NewsRetentionJob, NewsRetentionPort, ResolutionTally, ResolveEstimatesRunner,
     RuleSignalResolutionJob, RuleSignalResolutionPort, RuleSignalResolutionTally, SpecWatchPort,
-    SpecWatchResult, TossSpecWatchJob, resolve_rule_signals,
+    SpecWatchResult, TossSpecWatchJob, WEEKLY_RULE_SIGNAL_EXPORT_HOUR_KST,
+    WEEKLY_RULE_SIGNAL_EXPORT_MINUTE_KST, WeeklyRuleSignalExportJob, WeeklyRuleSignalExportPort,
+    resolve_rule_signals,
 };
 pub use engine::{
     DEFAULT_TICK_INTERVAL_SECONDS, DiscardJobRecords, JobRecordSink, JobTriggers, Scheduler,
@@ -105,3 +107,5 @@ mod signal_judgment_tests;
 mod sync_jobs_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod weekly_rule_signal_export_tests;

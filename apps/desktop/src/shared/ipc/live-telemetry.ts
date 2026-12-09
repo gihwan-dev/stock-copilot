@@ -1,12 +1,14 @@
 import { z } from "zod";
 import {
   freeTextSchema,
+  parseFreeText,
   type FreeText,
   type Result,
   type Timestamp,
 } from "../lib";
 import { commands } from "./bindings";
 import { settleCall } from "./call";
+import { statusIpcText } from "./messages";
 import {
   settleWithSchema,
   wireOutcome,
@@ -166,3 +168,21 @@ export const getLiveTelemetry = (): Promise<
   settleCall(commands.getDataStatus({ scope: "telemetry" }), (outcome) =>
     settleLiveTelemetry(wireOutcome(outcome)),
   );
+
+const weeklyReviewDetail = parseFreeText(
+  statusIpcText("task.weekly-review", "ko"),
+);
+
+export const weeklyReviewActivity = (
+  telemetry: Result<LiveTelemetryView, IpcFailure> | undefined,
+): "running" | "idle" => {
+  if (telemetry?.kind !== "ok" || weeklyReviewDetail.kind !== "ok") {
+    return "idle";
+  }
+  return telemetry.value.activeTasks.some(
+    (task) =>
+      task.kind === "briefing" && task.detail === weeklyReviewDetail.value,
+  )
+    ? "running"
+    : "idle";
+};

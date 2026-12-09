@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   openExternal,
+  retryRefetchPhase,
   toScreenState,
   type ImportantDisclosureLine,
   type ScreenSources,
@@ -38,7 +39,7 @@ export const useImportantDisclosures = (
     ),
     checkedAt:
       query.data?.kind === "ok" ? query.data.value.checkedAt : undefined,
-    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
+    phase: retryRefetchPhase(query.fetchStatus, query.data),
     retry: (): void => {
       detach({
         kind: "invalidate-queries",

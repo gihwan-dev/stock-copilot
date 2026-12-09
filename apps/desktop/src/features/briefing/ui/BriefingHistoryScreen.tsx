@@ -40,6 +40,10 @@ const HistoryBody = (props: {
       return (
         <Card
           title={briefingText("errorTitle", "ko")}
+          activity={{
+            phase: briefings.phase,
+            label: briefingText("refreshing", "ko"),
+          }}
           actions={{
             label: briefingText("retry", "ko"),
             onPress: briefings.retry,

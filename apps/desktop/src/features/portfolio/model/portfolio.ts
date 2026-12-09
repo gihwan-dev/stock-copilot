@@ -1,5 +1,6 @@
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  retryRefetchPhase,
   retryableRefetchMs,
   toScreenState,
   type AllocationView,
@@ -43,7 +44,7 @@ export const usePortfolio = (
   });
   return {
     view: toScreenState(query.data, () => "filled"),
-    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
+    phase: retryRefetchPhase(query.fetchStatus, query.data),
     retry: (): void => {
       detach({
         kind: "invalidate-queries",
@@ -72,7 +73,7 @@ export const useAllocation = (
     view: toScreenState(query.data, (data) =>
       data.instruments.length === 0 ? "empty" : "filled",
     ),
-    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
+    phase: retryRefetchPhase(query.fetchStatus, query.data),
   };
 };
 
@@ -102,11 +103,16 @@ export const useHoldingStops = (
   return toScreenState(query.data, () => "filled");
 };
 
-export const useHoldingStopsPhase = (
-  status: HoldingStopsState["status"],
-): RefetchPhase =>
+const stopsNeedRetry = (stops: HoldingStopsState): "yes" | "no" =>
+  stops.status === "error" ||
+  (stops.status === "ready" &&
+    stops.data.rows.some((row) => row.reading.kind === "delayed"))
+    ? "yes"
+    : "no";
+
+export const useHoldingStopsPhase = (stops: HoldingStopsState): RefetchPhase =>
   useIsFetching({ queryKey: screenKeys.holdingStops }) > 0 &&
-  status !== "loading"
+  stopsNeedRetry(stops) === "yes"
     ? "fetching"
     : "idle";
 

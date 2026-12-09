@@ -22,7 +22,11 @@ import {
 } from "../../../shared/lib";
 import { researchText } from "../messages";
 import { ComparisonPanel, type MarketFilter } from "./ComparisonGridPanel";
-import { ScoredReviewCell, missingDataLabels } from "./ComparisonReviewCells";
+import {
+  GradeBadge,
+  ScoredReviewCell,
+  missingDataLabels,
+} from "./ComparisonReviewCells";
 
 const textVal = (
   raw: "82.4" | "91" | "+14.2" | "-6.5" | "2025",
@@ -124,7 +128,7 @@ const expectedFilterBar = {
   },
 };
 
-test("ComparisonPanel renders SegmentedControl with marketFilterLabel and filters rows", () => {
+test("ComparisonPanel renders SegmentedControl with marketFilterLabel and separates filtered views", () => {
   const open = vi.fn<(symbol: EntityId) => void>();
   const onSelectMarket = vi.fn<(market: MarketFilter) => void>();
   const usOnly = rows.filter((row) => row.market === "us");
@@ -133,13 +137,15 @@ test("ComparisonPanel renders SegmentedControl with marketFilterLabel and filter
     ComparisonPanel({ rows, selectedMarket: "all", onSelectMarket, open }),
   ).toMatchObject({
     type: Stack,
-    props: { children: [expectedFilterBar, { props: { rows } }] },
+    props: { children: [expectedFilterBar, { props: { visibleRows: rows } }] },
   });
   expect(
     ComparisonPanel({ rows, selectedMarket: "us", onSelectMarket, open }),
   ).toMatchObject({
     type: Stack,
-    props: { children: [{ type: Inline }, { props: { rows: usOnly } }] },
+    props: {
+      children: [{ type: Inline }, { props: { visibleRows: usOnly } }],
+    },
   });
   expect(
     ComparisonPanel({
@@ -151,62 +157,64 @@ test("ComparisonPanel renders SegmentedControl with marketFilterLabel and filter
   ).toMatchObject({
     type: Stack,
     props: {
-      children: [
-        { type: Inline },
-        { type: Text, props: { children: researchText.filteredMarketEmpty } },
-      ],
+      children: [{ type: Inline }, { props: { visibleRows: [] } }],
     },
   });
 });
 
-test("ScoredReviewCell renders candidate grade and weakest-holding delta", () => {
+test("ScoredReviewCell renders compact dot-free grade and candidate advantage", () => {
+  expect(GradeBadge({ grade: "strongRecommend" })).toMatchObject({
+    type: Badge,
+    props: { tone: "primary", children: researchText.gradeStrongRecommend },
+  });
+  expect(researchText.gradeStrongRecommend).not.toContain("●");
+  expect(researchText.gradePositiveReview).not.toContain("●");
+  expect(researchText.gradeNeutralWatch).not.toContain("●");
   expect(
     ScoredReviewCell({
       role: "candidate",
       scores: makeScores("strongRecommend", textVal("+14.2")),
     }),
   ).toMatchObject({
-    type: Stack,
+    type: Inline,
     props: {
       children: [
+        { type: GradeBadge, props: { grade: "strongRecommend" } },
+        {
+          type: Badge,
+          props: { tone: "primary", children: researchText.swapHintBadge },
+        },
+      ],
+    },
+  });
+  expect(
+    ScoredReviewCell({
+      role: "candidate",
+      scores: makeScores("positiveReview", textVal("+14.2")),
+    }),
+  ).toMatchObject({
+    type: Inline,
+    props: {
+      children: [
+        { type: GradeBadge, props: { grade: "positiveReview" } },
         {
           type: Inline,
           props: {
             children: [
+              { type: DataText, props: { value: textVal("+14.2") } },
               {
-                props: {
-                  children: [
-                    { props: { grade: "strongRecommend" } },
-                    { props: { children: researchText.tierPriorityReview } },
-                  ],
-                },
-              },
-              {
-                type: Badge,
-                props: {
-                  tone: "primary",
-                  children: researchText.swapHintBadge,
-                },
-              },
-              {
-                props: {
-                  children: [
-                    { props: { children: researchText.vsWeakestPrefix } },
-                    { type: DataText, props: { value: textVal("+14.2") } },
-                    { props: { children: researchText.vsWeakestSuffix } },
-                  ],
-                },
+                type: Text,
+                props: { children: researchText.vsWeakestShortSuffix },
               },
             ],
           },
         },
-        { type: Inline },
       ],
     },
   });
 });
 
-test("ScoredReviewCell hides weakest-holding delta for held rows and maps secContactMissing", () => {
+test("ScoredReviewCell hides candidate delta for held rows, stacks caution on line 2, and maps secContactMissing", () => {
   expect(
     ScoredReviewCell({
       role: "held",
@@ -219,26 +227,16 @@ test("ScoredReviewCell hides weakest-holding delta for held rows and maps secCon
         {
           type: Inline,
           props: {
-            children: [
-              {
-                props: {
-                  children: [{ props: { grade: "avoid" } }, { type: Text }],
-                },
-              },
-              [],
-              {
-                props: {
-                  children: [
-                    { props: { children: researchText.percentilePrefix } },
-                    { type: DataText, props: { value: textVal("91") } },
-                    { props: { children: researchText.percentileSuffix } },
-                  ],
-                },
-              },
-            ],
+            children: [{ type: GradeBadge, props: { grade: "avoid" } }, []],
           },
         },
-        { type: Inline },
+        {
+          type: Text,
+          props: {
+            tone: "alert",
+            children: researchText.cautionOperatingCashLoss,
+          },
+        },
       ],
     },
   });

@@ -942,6 +942,12 @@ pub use rule_signal_scorecard::{
     RuleSignalScorecard, RuleSnapshotHead, RuleSummary, RuleVersionMix, SignalResponse,
     SignalResponseKind, link_current_snapshot, rule_signal_scorecard,
 };
+mod rule_signal_export;
+pub use rule_signal_export::{
+    ExportHorizonOutcome, RuleSignalExportBundle, RuleSignalExportCount, RuleSignalExportEntry,
+    RuleSignalExportEntryParts, RuleSignalExportEvidence, RuleSignalExportEvidenceParts,
+    RuleSignalExportHorizon, RuleSignalExportJson, RuleSignalExportSchema, RuleSignalKind,
+};
 mod unrealized_pnl;
 pub use unrealized_pnl::{UnrealizedGap, UnrealizedPnl, UnrealizedSummary, unrealized_summary};
 mod preferred_share;

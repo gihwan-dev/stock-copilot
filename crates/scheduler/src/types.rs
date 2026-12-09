@@ -24,6 +24,7 @@ pub enum ScheduledJobId {
     UsSignalJudgment,
     RuleSignalResolution,
     UsRuleSignalResolution,
+    WeeklyRuleSignalExport,
 }
 
 impl ScheduledJobId {
@@ -52,6 +53,7 @@ impl ScheduledJobId {
             Self::UsSignalJudgment => "us_signal_judgment",
             Self::RuleSignalResolution => "rule_signal_resolution",
             Self::UsRuleSignalResolution => "us_rule_signal_resolution",
+            Self::WeeklyRuleSignalExport => "weekly_rule_signal_export",
         }
     }
 
@@ -80,6 +82,7 @@ impl ScheduledJobId {
             "us_signal_judgment" => Some(Self::UsSignalJudgment),
             "rule_signal_resolution" => Some(Self::RuleSignalResolution),
             "us_rule_signal_resolution" => Some(Self::UsRuleSignalResolution),
+            "weekly_rule_signal_export" => Some(Self::WeeklyRuleSignalExport),
             _ => None,
         }
     }

@@ -18,7 +18,7 @@ const fn response_code(kind: SignalResponseKind) -> &'static str {
     }
 }
 
-fn decode_response(code: &str) -> rusqlite::Result<SignalResponseKind> {
+pub(crate) fn decode_response(code: &str) -> rusqlite::Result<SignalResponseKind> {
     match code {
         "executed" => Ok(SignalResponseKind::Executed),
         "skipped" => Ok(SignalResponseKind::Skipped),

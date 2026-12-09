@@ -36,7 +36,7 @@ use src_tauri::ipc::news_settings::NewsSettingsIpcState;
 use src_tauri::ipc::open_external::ExternalLinkRuntime;
 use src_tauri::ipc::order_approval::OrderApprovalRuntime;
 use src_tauri::ipc::public_ip::{LookupFailed, PublicIpLookup, PublicIpRuntime, TextClipboard};
-use src_tauri::ipc::rule_scorecard::RuleScorecardIpcState;
+use src_tauri::ipc::rule_scorecard::{RuleScorecardIpcState, RuleSignalExportIpcState};
 use src_tauri::ipc::scorecard::ScorecardIpcState;
 use src_tauri::ipc::self_check::{
     AiLimit, AiStatusProbe, ClaudeInstall, SelfCheckBoard, SelfCheckIpcState,
@@ -2576,6 +2576,10 @@ fn product_builder(
         .manage(RuleScorecardIpcState::from_repository(Arc::clone(
             repositories,
         )))
+        .manage(RuleSignalExportIpcState::from_repository(
+            Arc::clone(repositories),
+            Arc::<platform_macos::SystemClock>::clone(clock),
+        ))
         .manage(ProposalCheckState::new(Arc::new(StoredProposalStanding(
             Arc::clone(repositories),
         ))))

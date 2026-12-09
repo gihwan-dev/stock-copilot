@@ -1,5 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import type { DataStatusView, IpcFailure } from "../../../shared/ipc";
+import {
+  retryRefetchPhase,
+  type DataStatusView,
+  type IpcFailure,
+} from "../../../shared/ipc";
 import { queryKeys, type Result } from "../../../shared/lib";
 
 const refreshMs = 30_000;
@@ -22,8 +26,10 @@ export const useDataStatus = (
     queryFn: load,
     refetchInterval: refreshMs,
   });
-  const phase: DataStatusRefetchPhase =
-    query.isFetching && query.data !== undefined ? "fetching" : "idle";
+  const phase: DataStatusRefetchPhase = retryRefetchPhase(
+    query.fetchStatus,
+    query.data,
+  );
   const reply = query.data;
   if (reply === undefined) return { state: { status: "loading" }, phase };
   if (reply.kind === "err") return { state: { status: "error" }, phase };

@@ -1,9 +1,11 @@
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use application::{
-    ClassifiedError, GetRuleSignalScorecard, RuleScorecardError, RuleScorecardView,
-    SignalResponseRepository,
+    ClassifiedError, Clock, ExportRuleSignals, GetRuleSignalScorecard, RuleScorecardError,
+    RuleScorecardView, RuleSignalExportReceipt, RuleSignalExportRepository,
+    SignalResponseRepository, SystemPortError,
 };
 use domain::{
     OutcomeHorizon, Ratio, RuleDirectionScore, RuleHorizonScore, RuleInterval, RuleResponseGroup,
@@ -14,11 +16,15 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager, Runtime};
 
+use super::briefing::kst_iso;
 use super::error::{IpcError, IpcErrorKind};
 use super::live_telemetry::managed_now_kst;
 use super::portfolio::precision;
 use super::state::BoxFuture;
+use crate::platform::rule_signal_export::{AtomicRuleSignalExporter, export_directory};
 
+#[cfg(test)]
+mod export_tests;
 #[cfg(test)]
 mod tests;
 
@@ -55,10 +61,64 @@ impl RuleScorecardIpcState {
     }
 }
 
+pub trait RuleSignalExportSource: Send + Sync {
+    fn export(
+        &self,
+        export_dir: PathBuf,
+    ) -> BoxFuture<'_, Result<RuleSignalExportReceipt, SystemPortError>>;
+}
+
+struct RepositoryRuleSignalExport<R, C> {
+    repository: Arc<R>,
+    clock: Arc<C>,
+}
+
+impl<R: RuleSignalExportRepository + 'static, C: Clock + 'static> RuleSignalExportSource
+    for RepositoryRuleSignalExport<R, C>
+{
+    fn export(
+        &self,
+        export_dir: PathBuf,
+    ) -> BoxFuture<'_, Result<RuleSignalExportReceipt, SystemPortError>> {
+        Box::pin(async move {
+            let writer = AtomicRuleSignalExporter::new(export_dir);
+            ExportRuleSignals::new(self.repository.as_ref(), &writer, self.clock.as_ref())
+                .execute()
+                .await
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct RuleSignalExportIpcState(Arc<dyn RuleSignalExportSource>);
+
+impl fmt::Debug for RuleSignalExportIpcState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RuleSignalExportIpcState")
+    }
+}
+
+impl RuleSignalExportIpcState {
+    #[must_use]
+    pub fn from_repository<R: RuleSignalExportRepository + 'static, C: Clock + 'static>(
+        repository: Arc<R>,
+        clock: Arc<C>,
+    ) -> Self {
+        Self(Arc::new(RepositoryRuleSignalExport { repository, clock }))
+    }
+
+    #[must_use]
+    pub fn from_source(source: Arc<dyn RuleSignalExportSource>) -> Self {
+        Self(source)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
 pub enum RuleScorecardScope {
     #[serde(rename = "all")]
     All,
+    #[serde(rename = "export-rule-signals")]
+    ExportRuleSignals,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
@@ -161,6 +221,13 @@ pub struct UiRuleScore {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct UiRuleSignalExportSummary {
+    pub exported_count: String,
+    pub saved_path: String,
+    pub exported_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiRuleScorecard {
     pub status: UiRuleScorecardStatus,
     pub version: UiRuleVersionNote,
@@ -170,6 +237,9 @@ pub struct UiRuleScorecard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub as_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub export_summary: Option<UiRuleSignalExportSummary>,
 }
 
 fn percent(ratio: &Ratio) -> Option<String> {
@@ -273,6 +343,7 @@ fn empty() -> UiRuleScorecard {
         minimum: count(domain::RULE_SCORECARD_MIN_SAMPLES),
         rules: Vec::new(),
         as_of: None,
+        export_summary: None,
     }
 }
 
@@ -292,6 +363,7 @@ fn ready(card: &RuleSignalScorecard) -> Option<UiRuleScorecard> {
             .map(rule)
             .collect::<Option<Vec<_>>>()?,
         as_of: None,
+        export_summary: None,
     })
 }
 
@@ -310,22 +382,63 @@ pub fn to_rule_scorecard(
     }
 }
 
+fn to_export_summary(
+    receipt: &RuleSignalExportReceipt,
+) -> Result<UiRuleSignalExportSummary, IpcError> {
+    let exported_at = kst_iso(receipt.exported_at()).ok_or(IpcError {
+        kind: IpcErrorKind::Bug,
+    })?;
+    Ok(UiRuleSignalExportSummary {
+        exported_count: receipt.entry_count().as_usize().to_string(),
+        saved_path: receipt.latest_path().as_path().display().to_string(),
+        exported_at,
+    })
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_rule_signal_scorecard<R: Runtime>(
     app: AppHandle<R>,
     request: GetRuleSignalScorecardRequest,
 ) -> Result<UiRuleScorecard, IpcError> {
-    let GetRuleSignalScorecardRequest {
-        scope: RuleScorecardScope::All,
-    } = request;
-    let state = app
-        .try_state::<RuleScorecardIpcState>()
-        .map(|managed| managed.inner().clone())
-        .ok_or(IpcError {
-            kind: IpcErrorKind::NoData,
-        })?;
-    let mut view = to_rule_scorecard(state.0.load().await)?;
-    view.as_of = managed_now_kst(&app);
-    Ok(view)
+    match request.scope {
+        RuleScorecardScope::All => {
+            let state = app
+                .try_state::<RuleScorecardIpcState>()
+                .map(|managed| managed.inner().clone())
+                .ok_or(IpcError {
+                    kind: IpcErrorKind::NoData,
+                })?;
+            let mut view = to_rule_scorecard(state.0.load().await)?;
+            view.as_of = managed_now_kst(&app);
+            Ok(view)
+        }
+        RuleScorecardScope::ExportRuleSignals => {
+            let export_state = app
+                .try_state::<RuleSignalExportIpcState>()
+                .map(|managed| managed.inner().clone())
+                .ok_or(IpcError {
+                    kind: IpcErrorKind::NoData,
+                })?;
+            let data_dir = app.path().app_data_dir().map_err(|_error| IpcError {
+                kind: IpcErrorKind::NoData,
+            })?;
+            let receipt = export_state
+                .0
+                .export(export_directory(&data_dir))
+                .await
+                .map_err(|failure| IpcError::from(failure.class()))?;
+            let summary = to_export_summary(&receipt)?;
+            let mut view = match app
+                .try_state::<RuleScorecardIpcState>()
+                .map(|managed| managed.inner().clone())
+            {
+                Some(state) => to_rule_scorecard(state.0.load().await)?,
+                None => empty(),
+            };
+            view.as_of = managed_now_kst(&app);
+            view.export_summary = Some(summary);
+            Ok(view)
+        }
+    }
 }

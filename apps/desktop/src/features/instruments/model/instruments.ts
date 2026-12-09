@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   openExternal,
   parseInputTicker,
+  retryRefetchPhase,
   toScreenState,
   type InstrumentDetailView,
   type InstrumentListView,
@@ -52,7 +53,7 @@ export const useInstrumentList = (
     view: toScreenState(query.data, (data) =>
       data.rows.length === 0 ? "empty" : "filled",
     ),
-    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
+    phase: retryRefetchPhase(query.fetchStatus, query.data),
     retry: useRefresh(),
   };
 };
@@ -71,7 +72,7 @@ export const useInstrumentDetail = (
   });
   return {
     view: toScreenState(query.data, () => "filled"),
-    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
+    phase: retryRefetchPhase(query.fetchStatus, query.data),
     retry: useRefresh(),
   };
 };
