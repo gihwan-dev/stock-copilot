@@ -24,8 +24,13 @@
 | `Card` 헤더에 허용된 `min-h-toolbar-height`와 `activity?: { phase: "idle" \| "fetching"; label: UiText }` 인라인 배지(`role="status"` `aria-live="polite"`)를 추가하고, `Popover`를 `<ScrollArea direction="both">`로 감싸며, `Page`에 선택적 `headerOverlay` 슬롯을 추가해 `PageHeader` 안에서 네이티브 `<button type="button">` 트리거로 `./Popover`를 렌더링한다                                                                                                                                              | `theme.css`·`shared/ds/index.ts` 보호 파일을 건드리지 않고 카드 갱신 중 수직 CLS 0px, Base UI `Popover.Trigger` 키보드·포커스·앵커 포지셔닝, 작은 창(`960x640`) 팝오버 스크롤 안전성을 보장한다 | `theme.css` 키프레임 추가(`agent-writable.txt` 보호 경로 및 `ds-generation.test.mjs` 원문 단언 충돌), `ButtonVariant`를 `Popover.Trigger` `render`에 직접 전달(`ref`·이벤트 미전달로 앵커 유실) |
 | 2단계에서 `features/telemetry`를 신설하고 `src/app/shell.tsx`에서만 호출해 `referenceTimestampScope.Provider`와 `TelemetryOverlayScope`(`src/app/context.tsx`)를 전역 주입한다. 대시보드 전 위젯·우측 시세 레일·종목 상세·`/orders`·`/transactions`·`/settings/status`에 기준 시각과 무변위 `Card.activity`를 연결하며, 실시간 시세·계좌 동기화 시각은 `freshness="market"`(비당일 주황 강조), 공시 발표·주문/체결 기록·주간 점검·성적표·지난 브리핑·상태 점검 이력은 `freshness="record"`(차분한 톤)로 구분한다 | feature 간 직접 import 금지(`boundaries/dependencies`)와 UX-6 내부 용어 금지를 지키면서 앱 전체에서 15초 단일 폴링으로 KST 오늘/어제 시각과 백그라운드 갱신 상태를 일관되게 제공한다            | 각 화면에서 개별 텔레메트리 폴링(중복 호출·상태 불일치), 과거 거래·주문·공시 이력에 `freshness="market"` 일괄 적용(정상 이력의 불필요한 경고 과다)                                              |
 
+공시·뉴스 채널은 앱에 등록된 `CollectorTelemetryBoard`에서 피드 수집 상태와 다음 확인 시각을 읽는다. 수집 중에는 활성 작업에 “공시·뉴스 수집”을 한 번 표시하고, 수집이 끝나거나 취소되면 활성 표시를 해제한다. 다음 확인 시각은 활성 피드별 마지막 시도와 실패 후 대기 시간을 반영한다. 바로 확인할 피드가 남으면 다음 틱 시각을 사용한다. `NewsCollection` 예약 작업도 있으면 두 경로 중 이른 예정 시각을 표시한다.
+
+수집 중에는 채널 상태를 `Active`로 표시한다. 대기 중에는 예약 작업이 실패했거나, 수집을 시도한 공시·뉴스 원천이 하나 이상이고 해당 `SourceStatus`가 모두 `Failed`일 때 `Error`를 표시한다. 일부 원천이 정상인 경우에는 채널 전체를 실패로 표시하지 않는다.
+
 ## 검증
 
+- `apps/desktop/src-tauri/src/ipc/live_telemetry/collector_tests.rs`는 예약 작업 없이 수집 중인 채널과 활성 작업, 수집 취소 후 대기 복귀, 비활성 원천을 제외한 다음 예정 시각, 라운드 종료 때 이미 기한이 지난 피드의 재시도 시각, 관측된 원천의 전체·부분 실패를 검증한다.
 - `apps/desktop/src-tauri/src/ipc/live_telemetry/tests.rs`: `StreamConnected`·`StreamReconnecting`·`Polling`·`MarketClosed`·`Disconnected`, 미국 DST·캐시 캘린더 우선, 6개 채널 전송 방식·건강도·시각, `active_tasks`, `get_data_status(Telemetry)`, `ResearchSection` `progress` 직렬화 유무를 검증한다.
 - `apps/desktop/src/shared/ds/LiveTelemetryPrimitives.test.tsx`: `TimestampText` KST 자정 경계·UTC(`Z`)/오프셋 변환·오늘/어제/같은 해 과거/다른 해/미래·`freshness="record"`·`display="absolute"`·기준 시각 없음 폴백, `Card` `activity` 슬롯(`idle`/`fetching`)과 `Page` `headerOverlay` 팝오버를 검증한다.
 - `apps/desktop/src/shared/ipc/live-telemetry.test.ts`: `settleLiveTelemetry` 정상/거부 케이스와 신규 선택적 타임스탬프·`progress` 파싱을 검증한다.
