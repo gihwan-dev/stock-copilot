@@ -342,6 +342,17 @@ impl RuleSignalExportBundle {
     }
 }
 
+fn stock_return_for_kind(signal_kind: RuleSignalKind, net_return: Ratio) -> Ratio {
+    match signal_kind {
+        RuleSignalKind::B1 => net_return,
+        RuleSignalKind::S2 => {
+            let mut decimal = net_return.as_decimal();
+            decimal.set_sign_negative(!decimal.is_zero() && !decimal.is_sign_negative());
+            Ratio::new(decimal)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Separator {
     First,
@@ -580,7 +591,7 @@ impl JsonWriter {
         }
     }
 
-    fn outcome(&mut self, outcome: ExportHorizonOutcome) {
+    fn outcome(&mut self, signal_kind: RuleSignalKind, outcome: ExportHorizonOutcome) {
         match outcome {
             ExportHorizonOutcome::Pending => {
                 self.0.push_str(
@@ -607,7 +618,10 @@ impl JsonWriter {
                 self.0.push_str(",\"exit_kind\":");
                 self.exit_kind(resolved.exit_kind());
                 self.0.push_str(",\"stock_return\":");
-                self.opt_ratio(Some(resolved.net_return()));
+                self.opt_ratio(Some(stock_return_for_kind(
+                    signal_kind,
+                    resolved.net_return(),
+                )));
                 self.0.push_str(",\"benchmark_return\":");
                 self.opt_ratio(Some(resolved.benchmark_return()));
                 self.0.push_str(",\"excess_return\":");
@@ -665,7 +679,7 @@ impl JsonWriter {
                 Separator::Next => self.0.push(','),
             }
             self.horizon_key(horizon.horizon());
-            self.outcome(horizon.outcome());
+            self.outcome(entry.signal_kind(), horizon.outcome());
         }
         self.0.push_str("}}");
     }

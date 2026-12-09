@@ -80,9 +80,9 @@ fn ts(seconds: i64) -> Timestamp {
     .expect("시각")
 }
 
-fn sample_entry() -> RuleSignalExportEntry {
+fn sample_entry(symbol: &str, raised_seconds: i64) -> RuleSignalExportEntry {
     RuleSignalExportEntry::from_parts(RuleSignalExportEntryParts {
-        symbol: Symbol::try_new("005930").expect("심볼"),
+        symbol: Symbol::try_new(symbol).expect("심볼"),
         market: KnownMarket::Kr,
         signal_kind: RuleSignalKind::B1,
         rule_version: RuleVersion::current(),
@@ -92,7 +92,7 @@ fn sample_entry() -> RuleSignalExportEntry {
             DayNumber::new(1),
         )
         .expect("날짜"),
-        raised_at: ts(1_790_836_800),
+        raised_at: ts(raised_seconds),
         evidence: RuleSignalExportEvidence::from_parts(RuleSignalExportEvidenceParts {
             buy_verdict: BuyRuleVerdict::Met,
             checks: Vec::new(),
@@ -119,14 +119,17 @@ fn storage_error() -> SystemPortError {
 #[test]
 fn export_rule_signals_reads_builds_bundle_and_returns_receipt() {
     let clock = FixedClock(ts(1_791_000_000));
-    let repo = StubRepository(Ok(vec![sample_entry()]));
+    let later = sample_entry("005930", 1_790_836_900);
+    let earlier = sample_entry("000660", 1_790_836_800);
+    let repo = StubRepository(Ok(vec![later.clone(), earlier.clone()]));
     let writer = RecordingWriter {
         fail: None,
         written: RwLock::new(Vec::new()),
     };
     let receipt =
         block_on(ExportRuleSignals::new(&repo, &writer, &clock).execute()).expect("내보내기 성공");
-    assert_eq!(receipt.entry_count(), RuleSignalExportCount::new(1));
+    assert_eq!(receipt.entry_count(), RuleSignalExportCount::new(2));
+    assert_eq!(*receipt.entry_count().as_usize(), 2);
     assert_eq!(receipt.exported_at(), ts(1_791_000_000));
     assert_eq!(
         receipt.latest_path().as_path(),
@@ -136,7 +139,11 @@ fn export_rule_signals_reads_builds_bundle_and_returns_receipt() {
         receipt.dated_path().as_path(),
         PathBuf::from("/tmp/rule-signals-2026-10-03.json").as_path()
     );
-    assert_eq!(writer.written.read().expect("잠금").len(), 1);
+    let written = writer.written.read().expect("잠금");
+    assert_eq!(written.len(), 1);
+    let bundle = written.first().expect("번들");
+    assert_eq!(bundle.generated_at(), ts(1_791_000_000));
+    assert_eq!(bundle.entries(), &[earlier, later]);
 }
 
 #[test]
@@ -151,6 +158,7 @@ fn export_rule_signals_propagates_repository_and_writer_errors() {
         block_on(ExportRuleSignals::new(&failing_repo, &writer, &clock).execute()),
         Err(storage_error())
     );
+    assert!(writer.written.read().expect("잠금").is_empty());
 
     let ok_repo = StubRepository(Ok(Vec::new()));
     let failing_writer = RecordingWriter {

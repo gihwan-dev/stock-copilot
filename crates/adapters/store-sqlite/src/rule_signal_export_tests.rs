@@ -93,7 +93,9 @@ fn resolved(excess: &str) -> ResolvedRuleOutcome {
     })
 }
 
-async fn seed_snapshots(repos: &SqliteRepositories) -> RuleSignalSnapshotId {
+async fn seed_snapshots(
+    repos: &SqliteRepositories,
+) -> (RuleSignalSnapshotId, RuleSignalSnapshotId) {
     let later = snapshot(&SnapshotSpec {
         id: "snap-later-secret",
         instrument: "inst-kr-secret-1",
@@ -101,6 +103,14 @@ async fn seed_snapshots(repos: &SqliteRepositories) -> RuleSignalSnapshotId {
         symbol: "005930",
         direction: RuleSignalDirection::Buy,
         raised_at: ts(1_793_664_000, 32_400),
+    });
+    let skipped = snapshot(&SnapshotSpec {
+        id: "snap-skipped-secret",
+        instrument: "inst-kr-secret-3",
+        market: KnownMarket::Kr,
+        symbol: "000660",
+        direction: RuleSignalDirection::Buy,
+        raised_at: ts(1_793_620_800, 32_400),
     });
     let earlier = snapshot(&SnapshotSpec {
         id: "snap-earlier-secret",
@@ -115,14 +125,18 @@ async fn seed_snapshots(repos: &SqliteRepositories) -> RuleSignalSnapshotId {
         RecordOutcome::Recorded
     );
     assert_eq!(
-        repos.record_snapshot(&earlier).await.expect("저장2"),
+        repos.record_snapshot(&skipped).await.expect("저장2"),
         RecordOutcome::Recorded
     );
-    later.snapshot_id().clone()
+    assert_eq!(
+        repos.record_snapshot(&earlier).await.expect("저장3"),
+        RecordOutcome::Recorded
+    );
+    (later.snapshot_id().clone(), skipped.snapshot_id().clone())
 }
 
 async fn seed_records(repos: &SqliteRepositories) {
-    let later_id = seed_snapshots(repos).await;
+    let (later_id, skipped_id) = seed_snapshots(repos).await;
     let proposal = ProposalId::new(ClientOrderId::try_new("prop-secret-999").expect("주문"));
     assert_eq!(
         repos
@@ -134,6 +148,18 @@ async fn seed_records(repos: &SqliteRepositories) {
             ))
             .await
             .expect("반응1"),
+        RecordOutcome::Recorded
+    );
+    assert_eq!(
+        repos
+            .record_response(&SignalResponse::new(
+                skipped_id,
+                SignalResponseKind::Skipped,
+                None,
+                ts(1_793_620_900, 32_400),
+            ))
+            .await
+            .expect("반응2"),
         RecordOutcome::Recorded
     );
     assert_eq!(
@@ -163,9 +189,10 @@ async fn seed_records(repos: &SqliteRepositories) {
 }
 
 fn assert_exported_entries(entries: Vec<RuleSignalExportEntry>) {
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 3);
     let first = entries.first().expect("첫 번째");
     let second = entries.get(1).expect("두 번째");
+    let third = entries.get(2).expect("세 번째");
     assert_eq!(first.symbol().as_str(), "AAPL");
     assert_eq!(first.market(), KnownMarket::Us);
     assert_eq!(first.signal_kind(), RuleSignalKind::S2);
@@ -177,11 +204,22 @@ fn assert_exported_entries(entries: Vec<RuleSignalExportEntry>) {
             .all(|item| item.outcome() == ExportHorizonOutcome::Pending)
     );
 
-    assert_eq!(second.symbol().as_str(), "005930");
+    assert_eq!(second.symbol().as_str(), "000660");
     assert_eq!(second.market(), KnownMarket::Kr);
     assert_eq!(second.signal_kind(), RuleSignalKind::B1);
-    assert_eq!(second.response(), RuleResponseGroup::Executed);
-    let [five, twenty, sixty] = second.outcomes();
+    assert_eq!(second.response(), RuleResponseGroup::Skipped);
+    assert!(
+        second
+            .outcomes()
+            .iter()
+            .all(|item| item.outcome() == ExportHorizonOutcome::Pending)
+    );
+
+    assert_eq!(third.symbol().as_str(), "005930");
+    assert_eq!(third.market(), KnownMarket::Kr);
+    assert_eq!(third.signal_kind(), RuleSignalKind::B1);
+    assert_eq!(third.response(), RuleResponseGroup::Executed);
+    let [five, twenty, sixty] = third.outcomes();
     assert_eq!(
         five.outcome(),
         ExportHorizonOutcome::Resolved(resolved("0.025"))
@@ -196,9 +234,11 @@ fn assert_exported_entries(entries: Vec<RuleSignalExportEntry>) {
     let json = bundle.to_json();
     for forbidden in [
         "snap-later-secret",
+        "snap-skipped-secret",
         "snap-earlier-secret",
         "inst-kr-secret-1",
         "inst-us-secret-2",
+        "inst-kr-secret-3",
         "occ-private-7",
         "prop-secret-999",
         "proposal_id",

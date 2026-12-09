@@ -1,6 +1,6 @@
-use std::fs::{self, OpenOptions};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -29,6 +29,10 @@ pub fn export_directory(app_data_dir: &Path) -> PathBuf {
         .join(RULE_SIGNAL_EXPORTS_SUBDIR)
 }
 
+const fn permission_denied() -> SystemPortError {
+    SystemPortError::new(SystemPort::Repository, SystemFailure::PermissionDenied)
+}
+
 fn map_io_error(error: &std::io::Error) -> SystemPortError {
     let failure = if error.kind() == ErrorKind::PermissionDenied {
         SystemFailure::PermissionDenied
@@ -38,18 +42,83 @@ fn map_io_error(error: &std::io::Error) -> SystemPortError {
     SystemPortError::new(SystemPort::Repository, failure)
 }
 
+fn verify_and_lock_directory(path: &Path) -> Result<(), SystemPortError> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| map_io_error(&error))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(permission_denied());
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(DIR_MODE))
+        .map_err(|error| map_io_error(&error))
+}
+
+fn ensure_single_private_dir(path: &Path) -> Result<(), SystemPortError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(permission_denied());
+            }
+            fs::set_permissions(path, fs::Permissions::from_mode(DIR_MODE))
+                .map_err(|error| map_io_error(&error))
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            match DirBuilder::new().mode(DIR_MODE).create(path) {
+                Ok(()) => fs::set_permissions(path, fs::Permissions::from_mode(DIR_MODE))
+                    .map_err(|create_error| map_io_error(&create_error)),
+                Err(create_error) if create_error.kind() == ErrorKind::AlreadyExists => {
+                    verify_and_lock_directory(path)
+                }
+                Err(create_error) => Err(map_io_error(&create_error)),
+            }
+        }
+        Err(error) => Err(map_io_error(&error)),
+    }
+}
+
+fn ensure_ancestor_exists(path: &Path) -> Result<(), SystemPortError> {
+    if path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    DirBuilder::new()
+        .recursive(true)
+        .mode(DIR_MODE)
+        .create(path)
+        .map_err(|error| map_io_error(&error))
+}
+
 fn ensure_private_directory(dir: &Path) -> Result<(), SystemPortError> {
-    fs::create_dir_all(dir).map_err(|error| map_io_error(&error))?;
-    if let Some(parent) = dir.parent()
-        && parent
+    if let Some(parent) = dir.parent() {
+        if parent
             .file_name()
             .is_some_and(|name| name == RULE_SIGNAL_EXPORTS_PARENT)
-    {
-        fs::set_permissions(parent, fs::Permissions::from_mode(DIR_MODE))
-            .map_err(|error| map_io_error(&error))?;
+        {
+            if let Some(app_data) = parent.parent() {
+                ensure_ancestor_exists(app_data)?;
+            }
+            ensure_single_private_dir(parent)?;
+        } else {
+            ensure_ancestor_exists(parent)?;
+        }
     }
-    fs::set_permissions(dir, fs::Permissions::from_mode(DIR_MODE))
-        .map_err(|error| map_io_error(&error))
+    ensure_single_private_dir(dir)
+}
+
+fn reject_symlink_target(target_path: &Path) -> Result<(), SystemPortError> {
+    match fs::symlink_metadata(target_path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                Err(permission_denied())
+            } else {
+                Ok(())
+            }
+        }
+        Err(error) => {
+            if error.kind() == ErrorKind::NotFound {
+                Ok(())
+            } else {
+                Err(map_io_error(&error))
+            }
+        }
+    }
 }
 
 fn write_atomic_private(
@@ -67,7 +136,7 @@ fn write_atomic_private(
             .create_new(true)
             .mode(FILE_MODE)
             .open(&temp_path)?;
-        fs::set_permissions(&temp_path, fs::Permissions::from_mode(FILE_MODE))?;
+        file.set_permissions(fs::Permissions::from_mode(FILE_MODE))?;
         file.write_all(contents)?;
         file.sync_all()?;
         Ok(())
@@ -75,6 +144,10 @@ fn write_atomic_private(
     if let Err(error) = write_result {
         let _removed = fs::remove_file(&temp_path);
         return Err(map_io_error(&error));
+    }
+    if let Err(error) = reject_symlink_target(&target_path) {
+        let _removed = fs::remove_file(&temp_path);
+        return Err(error);
     }
     if let Err(error) = fs::rename(&temp_path, &target_path) {
         let _removed = fs::remove_file(&temp_path);
