@@ -111,6 +111,7 @@ export type ScorecardCombination = {
   readonly benchmarkReturn: PercentDisplay | undefined;
   readonly intervalLow: PercentDisplay | undefined;
   readonly intervalHigh: PercentDisplay | undefined;
+  readonly intervalEdge?: "positive" | "negative" | "unconfirmed" | undefined;
   readonly comparisons: ChartDecimal;
 };
 

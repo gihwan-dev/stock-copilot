@@ -17,7 +17,7 @@ import type {
   ScorecardScreenView,
 } from "./estimate-views";
 import { settleWithSchema, type IpcFailure, type WireOutcome } from "./schema";
-import { wireTimestamp } from "./wire-values";
+import { wirePercent, wireTimestamp } from "./wire-values";
 
 const asFreeText = (value: UiText): FreeText => {
   const parsed = parseFreeText(value);
@@ -52,6 +52,11 @@ const binSchema = z.strictObject({
   hit_rate: z.union([decimal, z.null()]),
 });
 
+const optionalPercent = z.union([wirePercent, z.null()]).optional();
+const optionalEdge = z
+  .union([z.enum(["positive", "negative", "unconfirmed"]), z.null()])
+  .optional();
+
 const combinationSchema = z.strictObject({
   model: freeTextSchema,
   horizon: z.enum([
@@ -64,6 +69,11 @@ const combinationSchema = z.strictObject({
   verdict: z.enum(["pending", "ready"]),
   brier: z.union([decimal, z.null()]),
   bins: z.array(binSchema),
+  signal_return: optionalPercent,
+  benchmark_return: optionalPercent,
+  interval_low: optionalPercent,
+  interval_high: optionalPercent,
+  interval_edge: optionalEdge,
   comparisons: decimal,
 });
 
@@ -105,10 +115,11 @@ const toCombination = (
           verdict: row.verdict,
           brier: row.brier ?? undefined,
           bins: row.bins.flatMap((point) => toBin(row, point)),
-          signalReturn: undefined,
-          benchmarkReturn: undefined,
-          intervalLow: undefined,
-          intervalHigh: undefined,
+          signalReturn: row.signal_return ?? undefined,
+          benchmarkReturn: row.benchmark_return ?? undefined,
+          intervalLow: row.interval_low ?? undefined,
+          intervalHigh: row.interval_high ?? undefined,
+          intervalEdge: row.interval_edge ?? undefined,
           comparisons: row.comparisons,
         },
       ];

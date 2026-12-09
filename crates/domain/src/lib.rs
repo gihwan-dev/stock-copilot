@@ -626,6 +626,12 @@ pub use signal_return::ScorecardReturnObservation;
 
 mod signal_return_boundaries;
 
+mod scorecard_return;
+pub use scorecard_return::{
+    EstimateOutcomeReturnInput, OutcomeReturnSummary, ScorecardReturnSummary,
+    estimate_outcome_direction, estimate_outcome_return_summary, summarize_scorecard_returns,
+};
+
 pub use bootstrap::BootstrapValue;
 
 pub use bootstrap::{WithheldCount, WithheldReason};

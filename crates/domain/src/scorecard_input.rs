@@ -1,10 +1,11 @@
 use crate::scorecard::{
     Scorecard, ScorecardComparisonCount, ScorecardComparisons, ScorecardError, ScorecardTrial,
-    scorecard_calculate,
+    scorecard_calculate_with_returns,
 };
 use crate::{
     AiProbability, Calibration, CalibrationCount, CalibrationError, CalibrationEstimateId,
-    CalibrationFact, CalibrationKey, EstimateOutcome, HorizonSelection, OutcomeState, Timestamp,
+    CalibrationFact, CalibrationKey, CalibrationReadiness, EstimateOutcome, HorizonSelection,
+    OutcomeReturnSummary, OutcomeState, Timestamp,
 };
 use std::{cmp::Ordering, collections::BTreeMap};
 
@@ -289,7 +290,26 @@ fn single(
             overlapping,
             judged: table.judgment_count(),
         });
-    scorecard_calculate(&calibration, comparisons, counts)
+    let returns = match table.readiness() {
+        CalibrationReadiness::Conservative => Ok(None),
+        CalibrationReadiness::MinimumReached => {
+            let selected_ids: std::collections::BTreeSet<&CalibrationEstimateId> = table
+                .selected_facts()
+                .iter()
+                .map(|fact| fact.estimate().id())
+                .collect();
+            let return_samples: Vec<OutcomeReturnSummary> = records
+                .iter()
+                .filter(|record| selected_ids.contains(&record.id))
+                .filter_map(|record| record.outcome.return_summary())
+                .collect();
+            crate::scorecard_return::summarize_scorecard_returns(
+                &return_samples,
+                crate::scorecard_return::ESTIMATE_SCORECARD_SEED,
+            )
+        }
+    };
+    scorecard_calculate_with_returns(&calibration, comparisons, counts, returns)
 }
 fn calibration_error(_error: CalibrationError) -> ScorecardError {
     ScorecardError::InvalidCalibration
