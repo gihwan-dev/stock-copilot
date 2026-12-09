@@ -1,7 +1,7 @@
 use application::{
     ChatChunk, ChatChunkSink, ChatRepository, ChatSessionId, ChatSessionRecord, ChatSessionSummary,
     ChatSignalState, ChatSinkClosed, ChatStopSignal, ClassifiedError, Clock, SendChatMessage,
-    SendChatOutcome, SendChatRequest, SendWarmChatMessage, SystemPortError,
+    SendChatOutcome, SendChatRequest, SendWarmChatMessage, SystemPortError, WarmChatRuntime,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -285,6 +285,39 @@ pub trait ChatBackend: Send + Sync {
     ) -> BoxFuture<'_, Result<Option<ChatSessionRecord>, SystemPortError>>;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefillOnDropMode {
+    Armed,
+    Disarmed,
+}
+
+struct CancelledTurnRefill<W: WarmChatRuntime> {
+    warm_chat: Arc<W>,
+    mode: RefillOnDropMode,
+}
+
+impl<W: WarmChatRuntime> CancelledTurnRefill<W> {
+    const fn armed(warm_chat: Arc<W>) -> Self {
+        Self {
+            warm_chat,
+            mode: RefillOnDropMode::Armed,
+        }
+    }
+
+    const fn disarm(&mut self) {
+        self.mode = RefillOnDropMode::Disarmed;
+    }
+}
+
+impl<W: WarmChatRuntime> Drop for CancelledTurnRefill<W> {
+    fn drop(&mut self) {
+        match self.mode {
+            RefillOnDropMode::Armed => self.warm_chat.on_turn_finished(),
+            RefillOnDropMode::Disarmed => {}
+        }
+    }
+}
+
 pub struct PortsChatBackend<P: PortTypes> {
     ai_provider: Arc<P::AiProvider>,
     chat_repository: Arc<P::ChatRepository>,
@@ -337,6 +370,7 @@ impl<P: PortTypes> ChatBackend for PortsChatBackend<P> {
         stop: Arc<TurnStopSignal>,
     ) -> BoxFuture<'_, SendChatOutcome> {
         Box::pin(async move {
+            let mut drop_refill = CancelledTurnRefill::armed(Arc::clone(&self.warm_chat));
             let sender = SendChatMessage::new(
                 self.ai_provider.as_ref(),
                 self.chat_repository.as_ref(),
@@ -348,7 +382,9 @@ impl<P: PortTypes> ChatBackend for PortsChatBackend<P> {
             .with_diagnostics(&crate::diagnostics_log::GlobalDiagnostics);
             let use_case =
                 SendWarmChatMessage::with_default_max_age(sender, self.warm_chat.as_ref());
-            use_case.execute(request, &mut sink, stop.as_ref()).await
+            let outcome = use_case.execute(request, &mut sink, stop.as_ref()).await;
+            drop_refill.disarm();
+            outcome
         })
     }
 

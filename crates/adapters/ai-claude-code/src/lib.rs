@@ -48,7 +48,8 @@ pub use process::{
 };
 pub use provider::{
     CLAUDE_WARM_MAX_AGE_SECONDS, ClaudeCodeConfig, ClaudeCodeProvider, ClaudeEventStream,
-    ClaudeWarmLiveness, ClaudeWarmOutcome, ClaudeWarmSession, ModelDefaults, PREFLIGHT_MESSAGE,
+    ClaudePreflightCancel, ClaudeWarmLiveness, ClaudeWarmOutcome, ClaudeWarmSession, ModelDefaults,
+    PREFLIGHT_MESSAGE,
 };
 pub use queue::{
     AiRunnerQueue, ChatSlotAdmission, ChatSlotGrant, QueueSnapshot, RunCredentials,

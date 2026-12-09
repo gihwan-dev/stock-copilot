@@ -2,7 +2,9 @@ use crate::ai_runtime::{
     AiAvailability, AiRunObserver, AttachedStream, McpRunLink, McpRunSession, RunEntry, RunMcpHost,
     RunMetadataBook, RunMeter,
 };
-use crate::task_models::{ResolvedChatSettings, resolve_chat_settings};
+use crate::task_models::{
+    ResolvedChatSettings, apply_resolved_chat_settings, resolve_chat_settings,
+};
 use application::{
     AiEventStream, AiPreferences, AiPreferencesRepository, AiProviderKind, AiRunId, AnalysisPrompt,
     ChatHistory, ChatModelConfig, Clock, EventSubscriber, InformationError, IsolationCheck,
@@ -16,8 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, RwLock, RwLockWriteGuard};
 use tokio::sync::Mutex;
 
 pub type WarmBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -30,6 +32,129 @@ const PREWARM_PROMPT_SEED: &str = "prewarm";
 
 static WARM_SESSION_SEQ: AtomicU64 = AtomicU64::new(1_u64);
 static PREWARM_RUN_SEQ: AtomicU64 = AtomicU64::new(1_u64);
+static INFLIGHT_PREWARM_SEQ: AtomicU64 = AtomicU64::new(1_u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CancelState {
+    Active,
+    Cancelled,
+}
+
+struct CancelSlot {
+    state: CancelState,
+    hook: Option<Box<dyn FnOnce() + Send + Sync>>,
+}
+
+#[derive(Clone)]
+pub struct WarmPrewarmCancel {
+    slot: Arc<RwLock<CancelSlot>>,
+}
+
+impl Default for WarmPrewarmCancel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for WarmPrewarmCancel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WarmPrewarmCancel")
+            .field("cancelled", &self.is_cancelled())
+            .finish()
+    }
+}
+
+impl WarmPrewarmCancel {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            slot: Arc::new(RwLock::new(CancelSlot {
+                state: CancelState::Active,
+                hook: None,
+            })),
+        }
+    }
+
+    fn lock_slot(&self) -> RwLockWriteGuard<'_, CancelSlot> {
+        match self.slot.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        let guard = match self.slot.read() {
+            Ok(locked) => locked,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match guard.state {
+            CancelState::Cancelled => true,
+            CancelState::Active => false,
+        }
+    }
+
+    pub fn on_cancel<F>(&self, hook: F)
+    where
+        F: FnOnce() + Send + Sync + 'static,
+    {
+        let immediate: Option<F> = {
+            let mut guard = self.lock_slot();
+            match guard.state {
+                CancelState::Cancelled => Some(hook),
+                CancelState::Active => {
+                    guard.hook = Some(Box::new(hook));
+                    None
+                }
+            }
+        };
+        if let Some(callback) = immediate {
+            callback();
+        }
+    }
+
+    pub fn cancel(&self) {
+        let hook = {
+            let mut guard = self.lock_slot();
+            guard.state = CancelState::Cancelled;
+            guard.hook.take()
+        };
+        if let Some(callback) = hook {
+            callback();
+        }
+    }
+}
+
+pub struct WarmStreamGuard {
+    on_close: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl fmt::Debug for WarmStreamGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WarmStreamGuard")
+            .field("armed", &self.on_close.is_some())
+            .finish()
+    }
+}
+
+impl WarmStreamGuard {
+    fn new<F>(on_close: F) -> Self
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        Self {
+            on_close: Some(Box::new(on_close)),
+        }
+    }
+}
+
+impl Drop for WarmStreamGuard {
+    fn drop(&mut self) {
+        if let Some(callback) = self.on_close.take() {
+            callback();
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WarmLiveness {
@@ -65,6 +190,7 @@ pub trait WarmProviderBackend: Send + Sync + 'static {
         spec: RunSpec,
         settings: ResolvedChatSettings,
         link: McpRunLink,
+        cancel: WarmPrewarmCancel,
     ) -> WarmBoxFuture<'_, Result<WarmPrewarmProbe<Self::Handle>, InformationError>>;
 
     fn send_on_warm(
@@ -178,7 +304,7 @@ impl EventSubscriber for WarmChatSettingsSubscriber {
 
 struct HeldWarm<Handle, Session> {
     handle: Handle,
-    mcp_session: Session,
+    mcp_session: Arc<Session>,
     settings: ResolvedChatSettings,
     generation: u64,
 }
@@ -188,6 +314,44 @@ impl<Handle: WarmHandle, Session: McpRunSession> HeldWarm<Handle, Session> {
         self.mcp_session.revoke();
         self.handle.shutdown().await;
         let _closed_mcp = self.mcp_session;
+    }
+}
+
+struct InflightPrewarm<Session> {
+    cancel: WarmPrewarmCancel,
+    mcp_session: Arc<Session>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InflightGuardMode {
+    Armed,
+    Disarmed,
+}
+
+struct InflightPrewarmGuard<B: WarmProviderBackend, H: RunMcpHost, R, C> {
+    pool: WarmChatPool<B, H, R, C>,
+    id: u64,
+    mode: InflightGuardMode,
+}
+
+impl<B: WarmProviderBackend, H: RunMcpHost, R, C> InflightPrewarmGuard<B, H, R, C> {
+    fn disarm(mut self) {
+        self.mode = InflightGuardMode::Disarmed;
+        let _removed = self.pool.remove_inflight(self.id);
+    }
+}
+
+impl<B: WarmProviderBackend, H: RunMcpHost, R, C> Drop for InflightPrewarmGuard<B, H, R, C> {
+    fn drop(&mut self) {
+        match self.mode {
+            InflightGuardMode::Armed => {
+                if let Some(entry) = self.pool.remove_inflight(self.id) {
+                    entry.mcp_session.revoke();
+                    entry.cancel.cancel();
+                }
+            }
+            InflightGuardMode::Disarmed => {}
+        }
     }
 }
 
@@ -223,12 +387,105 @@ struct WarmChatPoolInner<B: WarmProviderBackend, H: RunMcpHost, R, C> {
     pool_state: AtomicU8,
     generation: AtomicU64,
     refill_rerun: AtomicU8,
+    active_warm_streams: AtomicUsize,
     refill_lock: Mutex<()>,
+    inflight: RwLock<BTreeMap<u64, InflightPrewarm<H::Session>>>,
     slots: Mutex<PoolSlots<B::Handle, H::Session>>,
+}
+
+pub struct WarmChatPoolBuilder<B: WarmProviderBackend, H: RunMcpHost, R, C> {
+    backend: Arc<B>,
+    host: Arc<H>,
+    preferences: Arc<R>,
+    clock: Arc<C>,
+    runs: RunMetadataBook,
+    observer: Option<Arc<dyn AiRunObserver>>,
+    refill_mode: WarmRefillMode,
+}
+
+impl<B: WarmProviderBackend, H: RunMcpHost, R, C> fmt::Debug for WarmChatPoolBuilder<B, H, R, C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WarmChatPoolBuilder")
+            .field("refill_mode", &self.refill_mode)
+            .field("has_observer", &self.observer.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<B, H, R, C> WarmChatPoolBuilder<B, H, R, C>
+where
+    B: WarmProviderBackend,
+    H: RunMcpHost + 'static,
+    R: AiPreferencesRepository + Send + Sync + 'static,
+    C: Clock + 'static,
+{
+    #[must_use]
+    pub fn with_runs(mut self, runs: RunMetadataBook) -> Self {
+        self.runs = runs;
+        self
+    }
+
+    #[must_use]
+    pub fn with_observer(mut self, observer: Arc<dyn AiRunObserver>) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_refill_mode(mut self, refill_mode: WarmRefillMode) -> Self {
+        self.refill_mode = refill_mode;
+        self
+    }
+
+    #[must_use]
+    pub fn build(self) -> WarmChatPool<B, H, R, C> {
+        WarmChatPool {
+            inner: Arc::new(WarmChatPoolInner {
+                backend: self.backend,
+                host: self.host,
+                preferences: self.preferences,
+                clock: self.clock,
+                runs: self.runs,
+                observer: self.observer,
+                refill_mode: self.refill_mode,
+                pool_state: AtomicU8::new(POOL_STATE_ACTIVE),
+                generation: AtomicU64::new(1_u64),
+                refill_rerun: AtomicU8::new(RERUN_IDLE),
+                active_warm_streams: AtomicUsize::new(0_usize),
+                refill_lock: Mutex::new(()),
+                inflight: RwLock::new(BTreeMap::new()),
+                slots: Mutex::new(PoolSlots::default()),
+            }),
+        }
+    }
 }
 
 pub struct WarmChatPool<B: WarmProviderBackend, H: RunMcpHost, R, C> {
     inner: Arc<WarmChatPoolInner<B, H, R, C>>,
+}
+
+impl<B: WarmProviderBackend, H: RunMcpHost, R, C> WarmChatPool<B, H, R, C> {
+    fn lock_inflight(&self) -> RwLockWriteGuard<'_, BTreeMap<u64, InflightPrewarm<H::Session>>> {
+        match self.inner.inflight.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn remove_inflight(&self, id: u64) -> Option<InflightPrewarm<H::Session>> {
+        self.lock_inflight().remove(&id)
+    }
+
+    fn cancel_all_inflight(&self) {
+        let entries = {
+            let mut guard = self.lock_inflight();
+            pop_all_values(&mut guard)
+        };
+        for entry in entries {
+            entry.mcp_session.revoke();
+            entry.cancel.cancel();
+        }
+    }
 }
 
 impl<B: WarmProviderBackend, H: RunMcpHost, R, C> Clone for WarmChatPool<B, H, R, C> {
@@ -309,6 +566,11 @@ fn next_prewarm_run_id() -> Result<AiRunId, InformationError> {
     AiRunId::try_new(&format!("warm-prewarm-{seq}")).map_err(|_error| unavailable())
 }
 
+enum StoreReadyOutcome<Handle, Session> {
+    Stale(HeldWarm<Handle, Session>),
+    Stored(Option<ReadySlot<Handle, Session>>),
+}
+
 impl<B, H, R, C> WarmChatPool<B, H, R, C>
 where
     B: WarmProviderBackend,
@@ -317,62 +579,26 @@ where
     C: Clock + 'static,
 {
     #[must_use]
+    pub fn builder(
+        backend: Arc<B>,
+        host: Arc<H>,
+        preferences: Arc<R>,
+        clock: Arc<C>,
+    ) -> WarmChatPoolBuilder<B, H, R, C> {
+        WarmChatPoolBuilder {
+            backend,
+            host,
+            preferences,
+            clock,
+            runs: RunMetadataBook::new(),
+            observer: None,
+            refill_mode: WarmRefillMode::Manual,
+        }
+    }
+
+    #[must_use]
     pub fn new(backend: Arc<B>, host: Arc<H>, preferences: Arc<R>, clock: Arc<C>) -> Self {
-        Self {
-            inner: Arc::new(WarmChatPoolInner {
-                backend,
-                host,
-                preferences,
-                clock,
-                runs: RunMetadataBook::new(),
-                observer: None,
-                refill_mode: WarmRefillMode::Manual,
-                pool_state: AtomicU8::new(POOL_STATE_ACTIVE),
-                generation: AtomicU64::new(1_u64),
-                refill_rerun: AtomicU8::new(RERUN_IDLE),
-                refill_lock: Mutex::new(()),
-                slots: Mutex::new(PoolSlots::default()),
-            }),
-        }
-    }
-
-    #[must_use]
-    pub fn with_runs(self, runs: RunMetadataBook) -> Self {
-        match Arc::try_unwrap(self.inner) {
-            Ok(mut inner) => {
-                inner.runs = runs;
-                Self {
-                    inner: Arc::new(inner),
-                }
-            }
-            Err(shared) => Self { inner: shared },
-        }
-    }
-
-    #[must_use]
-    pub fn with_observer(self, observer: Arc<dyn AiRunObserver>) -> Self {
-        match Arc::try_unwrap(self.inner) {
-            Ok(mut inner) => {
-                inner.observer = Some(observer);
-                Self {
-                    inner: Arc::new(inner),
-                }
-            }
-            Err(shared) => Self { inner: shared },
-        }
-    }
-
-    #[must_use]
-    pub fn with_refill_mode(self, refill_mode: WarmRefillMode) -> Self {
-        match Arc::try_unwrap(self.inner) {
-            Ok(mut inner) => {
-                inner.refill_mode = refill_mode;
-                Self {
-                    inner: Arc::new(inner),
-                }
-            }
-            Err(shared) => Self { inner: shared },
-        }
+        Self::builder(backend, host, preferences, clock).build()
     }
 
     fn is_shutting_down(&self) -> bool {
@@ -383,16 +609,25 @@ where
         self.inner.generation.load(Ordering::Acquire)
     }
 
+    fn has_active_warm_streams(&self) -> bool {
+        self.inner.active_warm_streams.load(Ordering::Acquire) > 0_usize
+    }
+
     async fn resolve_settings(
         &self,
         requested_model: &ModelSelection,
         requested_effort: ReasoningEffort,
-    ) -> ResolvedChatSettings {
+    ) -> Result<ResolvedChatSettings, InformationError> {
         let stored = match self.inner.preferences.load_ai_preferences().await {
             Ok(Some(preferences)) => preferences,
-            Ok(None) | Err(_) => AiPreferences::initial(),
+            Ok(None) => AiPreferences::initial(),
+            Err(_error) => return Err(unavailable()),
         };
-        resolve_chat_settings(&stored, requested_model, requested_effort)
+        Ok(resolve_chat_settings(
+            &stored,
+            requested_model,
+            requested_effort,
+        ))
     }
 
     fn start_meter(&self, spec: &RunSpec, provider: AiProviderKind) -> Option<RunMeter> {
@@ -408,6 +643,9 @@ where
     }
 
     fn maybe_schedule_refill(&self) {
+        if self.has_active_warm_streams() {
+            return;
+        }
         match self.inner.refill_mode {
             WarmRefillMode::Auto => self.schedule_prewarm_now(),
             WarmRefillMode::Manual => {}
@@ -415,7 +653,7 @@ where
     }
 
     fn schedule_prewarm_now(&self) {
-        if self.is_shutting_down() {
+        if self.is_shutting_down() || self.has_active_warm_streams() {
             return;
         }
         self.inner
@@ -430,9 +668,12 @@ where
     }
 
     async fn has_matching_fresh_ready(&self) -> bool {
-        let current_settings = self
+        let Ok(current_settings) = self
             .resolve_settings(&ModelSelection::Default, ReasoningEffort::Default)
-            .await;
+            .await
+        else {
+            return false;
+        };
         let now = self.inner.clock.now();
         let current_gen = self.current_generation();
         let guard = self.inner.slots.lock().await;
@@ -450,7 +691,7 @@ where
         };
         loop {
             self.inner.refill_rerun.store(RERUN_IDLE, Ordering::SeqCst);
-            if self.is_shutting_down() {
+            if self.is_shutting_down() || self.has_active_warm_streams() {
                 break;
             }
             if self.has_matching_fresh_ready().await {
@@ -479,16 +720,20 @@ where
         if self.is_shutting_down() {
             return;
         }
-        let current_settings = self
+        let resolved = self
             .resolve_settings(&ModelSelection::Default, ReasoningEffort::Default)
             .await;
         let to_shutdown = {
             let mut guard = self.inner.slots.lock().await;
-            let ready_matches = guard
-                .ready
-                .as_ref()
-                .is_some_and(|slot| slot.held.settings == current_settings);
-            if ready_matches && guard.staged.is_empty() {
+            let ready_matches = match &resolved {
+                Ok(current_settings) => guard
+                    .ready
+                    .as_ref()
+                    .is_some_and(|slot| slot.held.settings == *current_settings),
+                Err(_) => false,
+            };
+            let has_inflight = !self.lock_inflight().is_empty();
+            if ready_matches && guard.staged.is_empty() && !has_inflight {
                 return;
             }
             self.inner.generation.fetch_add(1_u64, Ordering::SeqCst);
@@ -499,18 +744,40 @@ where
             discarded.extend(pop_all_values(&mut guard.staged));
             discarded
         };
+        self.cancel_all_inflight();
         for held in to_shutdown {
             held.shutdown().await;
         }
-        self.maybe_schedule_refill();
+        if resolved.is_ok() {
+            self.maybe_schedule_refill();
+        }
+    }
+
+    fn drain_locked(
+        guard: &mut PoolSlots<B::Handle, H::Session>,
+    ) -> Vec<HeldWarm<B::Handle, H::Session>> {
+        let mut drained = Vec::new();
+        if let Some(slot) = guard.ready.take() {
+            drained.push(slot.held);
+        }
+        drained.extend(pop_all_values(&mut guard.staged));
+        drained.extend(pop_all_values(&mut guard.taken));
+        drained
     }
 
     pub async fn shutdown_pool(&self) {
-        self.inner
-            .pool_state
-            .store(POOL_STATE_SHUTTING_DOWN, Ordering::SeqCst);
-        self.inner.generation.fetch_add(1_u64, Ordering::SeqCst);
-        self.drain_all_slots().await;
+        let to_shutdown = {
+            let mut guard = self.inner.slots.lock().await;
+            self.inner
+                .pool_state
+                .store(POOL_STATE_SHUTTING_DOWN, Ordering::SeqCst);
+            self.inner.generation.fetch_add(1_u64, Ordering::SeqCst);
+            Self::drain_locked(&mut guard)
+        };
+        self.cancel_all_inflight();
+        for held in to_shutdown {
+            held.shutdown().await;
+        }
         let _settled = self.inner.refill_lock.lock().await;
         self.drain_all_slots().await;
     }
@@ -518,13 +785,7 @@ where
     async fn drain_all_slots(&self) {
         let to_shutdown = {
             let mut guard = self.inner.slots.lock().await;
-            let mut drained = Vec::new();
-            if let Some(slot) = guard.ready.take() {
-                drained.push(slot.held);
-            }
-            drained.extend(pop_all_values(&mut guard.staged));
-            drained.extend(pop_all_values(&mut guard.taken));
-            drained
+            Self::drain_locked(&mut guard)
         };
         for held in to_shutdown {
             held.shutdown().await;
@@ -535,6 +796,65 @@ where
         self.inner.slots.lock().await.ready.is_some()
     }
 
+    fn register_inflight(
+        &self,
+        generation: u64,
+        cancel: &WarmPrewarmCancel,
+        mcp_session: &Arc<H::Session>,
+    ) -> Result<InflightPrewarmGuard<B, H, R, C>, InformationError> {
+        let inflight_id = INFLIGHT_PREWARM_SEQ.fetch_add(1_u64, Ordering::Relaxed);
+        let mut inflight = self.lock_inflight();
+        if self.is_shutting_down() || self.current_generation() != generation {
+            mcp_session.revoke();
+            return Err(unavailable());
+        }
+        let _prev = inflight.insert(
+            inflight_id,
+            InflightPrewarm {
+                cancel: cancel.clone(),
+                mcp_session: Arc::clone(mcp_session),
+            },
+        );
+        Ok(InflightPrewarmGuard {
+            pool: self.clone(),
+            id: inflight_id,
+            mode: InflightGuardMode::Armed,
+        })
+    }
+
+    async fn take_valid_held_for_send(
+        &self,
+        session: &WarmChatSession,
+        spec: &RunSpec,
+    ) -> Result<HeldWarm<B::Handle, H::Session>, InformationError> {
+        let taken_held = {
+            let mut guard = self.inner.slots.lock().await;
+            guard.taken.remove(session.id())
+        };
+        let Some(held) = taken_held else {
+            return Err(unavailable());
+        };
+        let Ok(current_settings) = self.resolve_settings(spec.model(), spec.effort()).await else {
+            held.shutdown().await;
+            return Err(unavailable());
+        };
+        let now = self.inner.clock.now();
+        let valid = !self.is_shutting_down()
+            && held.generation == self.current_generation()
+            && current_settings == held.settings
+            && session.freshness(now, held.handle.max_age()) == WarmFreshness::Fresh
+            && held.handle.liveness().await == WarmLiveness::Alive;
+        if !valid {
+            held.shutdown().await;
+            return Err(unavailable());
+        }
+        if held.mcp_session.bind_active_run_id(spec.id()).is_err() {
+            held.shutdown().await;
+            return Err(unavailable());
+        }
+        Ok(held)
+    }
+
     async fn stage_ready_handle(
         &self,
         id: WarmChatId,
@@ -542,26 +862,34 @@ where
         requested_config: ChatModelConfig,
     ) -> Result<WarmChatProbe, InformationError> {
         self.notify_isolation(held.settings.provider, IsolationCheck::Passed);
-        if self.is_shutting_down() || self.current_generation() != held.generation {
-            held.shutdown().await;
-            return Err(unavailable());
-        }
-        let stale_staged: Vec<_> = {
+        let staged_outcome = {
             let mut guard = self.inner.slots.lock().await;
-            let old = pop_all_values(&mut guard.staged);
-            let _prev = guard.staged.insert(id.clone(), held);
-            old
+            if self.is_shutting_down() || self.current_generation() != held.generation {
+                Err(held)
+            } else {
+                let old = pop_all_values(&mut guard.staged);
+                let _prev = guard.staged.insert(id.clone(), held);
+                Ok(old)
+            }
         };
-        for old in stale_staged {
-            old.shutdown().await;
+        match staged_outcome {
+            Ok(stale_staged) => {
+                for old in stale_staged {
+                    old.shutdown().await;
+                }
+                Ok(WarmChatProbe::new(
+                    id,
+                    RunKind::Analysis,
+                    IsolationCheck::Passed,
+                    McpConnectionState::Connected,
+                    requested_config,
+                ))
+            }
+            Err(rejected) => {
+                rejected.shutdown().await;
+                Err(unavailable())
+            }
         }
-        Ok(WarmChatProbe::new(
-            id,
-            RunKind::Analysis,
-            IsolationCheck::Passed,
-            McpConnectionState::Connected,
-            requested_config,
-        ))
     }
 }
 
@@ -602,7 +930,7 @@ where
     R: AiPreferencesRepository + Send + Sync + 'static,
     C: Clock + 'static,
 {
-    type Stream = AttachedStream<B::Stream, (H::Session, RunEntry)>;
+    type Stream = AttachedStream<B::Stream, (Arc<H::Session>, RunEntry, WarmStreamGuard)>;
 
     async fn prewarm(&self, request: WarmChatRequest) -> Result<WarmChatProbe, InformationError> {
         if self.is_shutting_down() {
@@ -611,20 +939,23 @@ where
         let generation = self.current_generation();
         let settings = self
             .resolve_settings(request.model(), request.effort())
-            .await;
+            .await?;
         match settings.provider {
             AiProviderKind::Antigravity => return Err(unavailable()),
             AiProviderKind::Claude | AiProviderKind::Codex => {}
         }
-        let mcp_session = self.inner.host.open(request.run_id())?;
+        let mcp_session = Arc::new(self.inner.host.open(request.run_id())?);
         let link = mcp_session.link()?;
         let spec = build_prewarm_spec(request.run_id(), &settings)?;
-        let probe = match self
+        let cancel = WarmPrewarmCancel::new();
+        let inflight_guard = self.register_inflight(generation, &cancel, &mcp_session)?;
+        let probe_result = self
             .inner
             .backend
-            .prewarm_with_mcp(spec, settings.clone(), link)
-            .await
-        {
+            .prewarm_with_mcp(spec, settings.clone(), link, cancel)
+            .await;
+        inflight_guard.disarm();
+        let probe = match probe_result {
             Ok(outcome) => outcome,
             Err(error) => {
                 mcp_session.revoke();
@@ -666,25 +997,30 @@ where
         &self,
         session: WarmChatSession,
     ) -> Result<WriteCompleted, SystemPortError> {
-        let staged = {
+        let outcome = {
             let mut guard = self.inner.slots.lock().await;
-            guard.staged.remove(session.id())
+            let Some(held) = guard.staged.remove(session.id()) else {
+                return Err(storage_unavailable());
+            };
+            if self.is_shutting_down() || held.generation != self.current_generation() {
+                StoreReadyOutcome::Stale(held)
+            } else {
+                let replaced = guard.ready.replace(ReadySlot { session, held });
+                StoreReadyOutcome::Stored(replaced)
+            }
         };
-        let Some(held) = staged else {
-            return Err(storage_unavailable());
-        };
-        if self.is_shutting_down() || held.generation != self.current_generation() {
-            held.shutdown().await;
-            return Err(storage_unavailable());
+        match outcome {
+            StoreReadyOutcome::Stale(held) => {
+                held.shutdown().await;
+                Err(storage_unavailable())
+            }
+            StoreReadyOutcome::Stored(replaced) => {
+                if let Some(old) = replaced {
+                    old.held.shutdown().await;
+                }
+                Ok(WriteCompleted)
+            }
         }
-        let replaced = {
-            let mut guard = self.inner.slots.lock().await;
-            guard.ready.replace(ReadySlot { session, held })
-        };
-        if let Some(old) = replaced {
-            old.held.shutdown().await;
-        }
-        Ok(WriteCompleted)
     }
 
     async fn take_ready(&self) -> Result<Option<WarmChatSession>, SystemPortError> {
@@ -704,9 +1040,13 @@ where
             slot.held.shutdown().await;
             return Ok(None);
         }
-        let current_settings = self
+        let Ok(current_settings) = self
             .resolve_settings(slot.session.model(), slot.session.effort())
-            .await;
+            .await
+        else {
+            slot.held.shutdown().await;
+            return Ok(None);
+        };
         if current_settings != slot.held.settings {
             slot.held.shutdown().await;
             return Ok(None);
@@ -715,15 +1055,22 @@ where
             slot.held.shutdown().await;
             return Ok(None);
         }
-        let session = slot.session;
-        let _prev = self
-            .inner
-            .slots
-            .lock()
-            .await
-            .taken
-            .insert(session.id().clone(), slot.held);
-        Ok(Some(session))
+        let inserted = {
+            let mut guard = self.inner.slots.lock().await;
+            if self.is_shutting_down() || slot.held.generation != self.current_generation() {
+                Err(slot.held)
+            } else {
+                let _prev = guard.taken.insert(slot.session.id().clone(), slot.held);
+                Ok(slot.session)
+            }
+        };
+        match inserted {
+            Ok(session) => Ok(Some(session)),
+            Err(stale) => {
+                stale.shutdown().await;
+                Ok(None)
+            }
+        }
     }
 
     async fn send_on_warm(
@@ -733,33 +1080,11 @@ where
         history: ChatHistory,
         message: UntrustedText,
     ) -> Result<Self::Stream, InformationError> {
-        let taken_held = {
-            let mut guard = self.inner.slots.lock().await;
-            guard.taken.remove(session.id())
-        };
-        let Some(held) = taken_held else {
-            return Err(unavailable());
-        };
-        let current_settings = self.resolve_settings(spec.model(), spec.effort()).await;
-        let now = self.inner.clock.now();
-        let valid = !self.is_shutting_down()
-            && held.generation == self.current_generation()
-            && current_settings == held.settings
-            && session.freshness(now, held.handle.max_age()) == WarmFreshness::Fresh
-            && held.handle.liveness().await == WarmLiveness::Alive;
-        if !valid {
-            held.shutdown().await;
-            self.maybe_schedule_refill();
-            return Err(unavailable());
-        }
-        if held.mcp_session.bind_active_run_id(spec.id()).is_err() {
-            held.shutdown().await;
-            self.maybe_schedule_refill();
-            return Err(unavailable());
-        }
+        let held = self.take_valid_held_for_send(&session, &spec).await?;
         let provider = held.settings.provider;
-        let entry = self.inner.runs.record(&spec);
-        let meter = self.start_meter(&spec, provider);
+        let resolved_spec = apply_resolved_chat_settings(&held.settings, &spec);
+        let entry = self.inner.runs.record(&resolved_spec);
+        let meter = self.start_meter(&resolved_spec, provider);
         let HeldWarm {
             handle,
             mcp_session,
@@ -768,14 +1093,24 @@ where
         match self
             .inner
             .backend
-            .send_on_warm(handle, spec, history, message)
+            .send_on_warm(handle, resolved_spec, history, message)
             .await
         {
             Ok(stream) => {
-                self.maybe_schedule_refill();
+                self.inner
+                    .active_warm_streams
+                    .fetch_add(1_usize, Ordering::SeqCst);
+                let pool_for_refill = self.clone();
+                let stream_guard = WarmStreamGuard::new(move || {
+                    let _prev = pool_for_refill
+                        .inner
+                        .active_warm_streams
+                        .fetch_sub(1_usize, Ordering::SeqCst);
+                    pool_for_refill.maybe_schedule_refill();
+                });
                 Ok(AttachedStream::new(
                     stream,
-                    Some((mcp_session, entry)),
+                    Some((mcp_session, entry, stream_guard)),
                     meter,
                 ))
             }
@@ -785,7 +1120,6 @@ where
                     let _closed_mcp = mcp_session;
                     let _closed_entry = entry;
                 }
-                self.maybe_schedule_refill();
                 Err(error)
             }
         }
@@ -812,6 +1146,10 @@ where
             held.shutdown().await;
         }
         Ok(())
+    }
+
+    fn on_turn_finished(&self) {
+        self.maybe_schedule_refill();
     }
 }
 
@@ -859,6 +1197,13 @@ impl<W: WarmChatRuntime> WarmChatRuntime for AiAvailability<W> {
         match self {
             Self::Ready(inner) => inner.discard(id).await,
             Self::Missing => Ok(()),
+        }
+    }
+
+    fn on_turn_finished(&self) {
+        match self {
+            Self::Ready(inner) => inner.on_turn_finished(),
+            Self::Missing => {}
         }
     }
 }

@@ -1,8 +1,8 @@
 use super::{
     AiAvailability, AiRunObserver, BridgeLocation, ChatTurnBook, ChatTurnRef, McpRunLink,
     McpServerHost, McpServerHostParts, RunMetadataBook, WarmBoxFuture, WarmChatPool,
-    WarmChatSettingsSubscriber, WarmChatSlot, WarmHandle, WarmLiveness, WarmPrewarmProbe,
-    WarmProviderBackend, WarmRefillMode, warm_chat_event_kinds,
+    WarmChatSettingsSubscriber, WarmChatSlot, WarmHandle, WarmLiveness, WarmPrewarmCancel,
+    WarmPrewarmProbe, WarmProviderBackend, WarmRefillMode, warm_chat_event_kinds,
 };
 use crate::exit::{ExitCode, ExitRequest};
 use crate::lifecycle::Lifecycle;
@@ -50,8 +50,8 @@ static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1_u64);
 fn temp_mcp_dir(label: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let seq = TEST_DIR_SEQ.fetch_add(1_u64, Ordering::Relaxed);
-    let root = std::fs::canonicalize(PathBuf::from("/private/tmp")).expect("canonical tmp");
-    let dir = root.join(format!("sc-wc-{}-{seq}-{label}", std::process::id()));
+    let root = testkit::canonical_temp_dir().expect("canonical tmp");
+    let dir = root.join(format!("wc-{label}-{seq}"));
     std::fs::create_dir_all(&dir).expect("temp dir");
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700_u32)).expect("chmod");
     dir
@@ -75,15 +75,31 @@ fn text(raw: &str) -> UntrustedText {
 }
 
 #[derive(Clone)]
-struct MutablePreferences(Arc<RwLock<AiPreferences>>);
+struct MutablePreferences {
+    prefs: Arc<RwLock<AiPreferences>>,
+    fail_reads: Arc<RwLock<PrefsReadMode>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrefsReadMode {
+    Ok,
+    Error,
+}
 
 impl MutablePreferences {
     fn new(prefs: AiPreferences) -> Self {
-        Self(Arc::new(RwLock::new(prefs)))
+        Self {
+            prefs: Arc::new(RwLock::new(prefs)),
+            fail_reads: Arc::new(RwLock::new(PrefsReadMode::Ok)),
+        }
     }
 
     fn set(&self, next: AiPreferences) {
-        *self.0.write().expect("prefs write") = next;
+        *self.prefs.write().expect("prefs write") = next;
+    }
+
+    fn set_read_mode(&self, mode: PrefsReadMode) {
+        *self.fail_reads.write().expect("mode write") = mode;
     }
 }
 
@@ -91,7 +107,16 @@ impl AiPreferencesRepository for MutablePreferences {
     fn load_ai_preferences(
         &self,
     ) -> impl Future<Output = Result<Option<AiPreferences>, SystemPortError>> + Send {
-        std::future::ready(Ok(Some(self.0.read().expect("prefs read").clone())))
+        let mode = *self.fail_reads.read().expect("mode read");
+        match mode {
+            PrefsReadMode::Ok => {
+                std::future::ready(Ok(Some(self.prefs.read().expect("prefs read").clone())))
+            }
+            PrefsReadMode::Error => std::future::ready(Err(SystemPortError::new(
+                application::SystemPort::Repository,
+                application::SystemFailure::Unavailable(application::RetryDelay::Unknown),
+            ))),
+        }
     }
 
     fn store_ai_preferences(
@@ -220,11 +245,36 @@ impl WarmHandle for FakeWarmHandle {
     }
 }
 
-struct VecEventStream(VecDeque<AiEvent>);
+struct VecEventStream {
+    events: VecDeque<AiEvent>,
+    end_gate: Option<Arc<tokio::sync::Notify>>,
+}
+
+impl VecEventStream {
+    fn immediate(events: VecDeque<AiEvent>) -> Self {
+        Self {
+            events,
+            end_gate: None,
+        }
+    }
+
+    fn gated(events: VecDeque<AiEvent>, gate: Arc<tokio::sync::Notify>) -> Self {
+        Self {
+            events,
+            end_gate: Some(gate),
+        }
+    }
+}
 
 impl AiEventStream for VecEventStream {
-    fn next(&mut self) -> impl Future<Output = Result<Option<AiEvent>, InformationError>> + Send {
-        std::future::ready(Ok(self.0.pop_front()))
+    async fn next(&mut self) -> Result<Option<AiEvent>, InformationError> {
+        if let Some(event) = self.events.pop_front() {
+            return Ok(Some(event));
+        }
+        if let Some(gate) = self.end_gate.take() {
+            gate.notified().await;
+        }
+        Ok(None)
     }
 }
 
@@ -233,11 +283,13 @@ enum PrewarmScript {
     Ready,
     Rejected(IsolationFailure),
     Error,
+    HangUntilCancel,
 }
 
 #[derive(Clone, Copy)]
 enum SendScript {
     Reply(Option<&'static str>),
+    GatedReply(&'static str),
     CallPortfolioAndReply(&'static str),
     Fail,
 }
@@ -245,9 +297,12 @@ enum SendScript {
 struct FakeWarmBackend {
     prewarm_calls: AtomicUsize,
     send_calls: AtomicUsize,
+    cancel_calls: Arc<AtomicUsize>,
     shutdown_count: Arc<AtomicUsize>,
     prewarm_mode: RwLock<PrewarmScript>,
     send_mode: RwLock<SendScript>,
+    stream_end_gate: Arc<tokio::sync::Notify>,
+    last_send_spec: RwLock<Option<RunSpec>>,
     next_alive: Arc<RwLock<WarmLiveness>>,
     claude_max_age: u64,
     codex_max_age: u64,
@@ -258,9 +313,12 @@ impl FakeWarmBackend {
         Self {
             prewarm_calls: AtomicUsize::new(0_usize),
             send_calls: AtomicUsize::new(0_usize),
+            cancel_calls: Arc::new(AtomicUsize::new(0_usize)),
             shutdown_count: Arc::new(AtomicUsize::new(0_usize)),
             prewarm_mode: RwLock::new(PrewarmScript::Ready),
             send_mode: RwLock::new(SendScript::Reply(Some("예열 응답입니다."))),
+            stream_end_gate: Arc::new(tokio::sync::Notify::new()),
+            last_send_spec: RwLock::new(None),
             next_alive: Arc::new(RwLock::new(WarmLiveness::Alive)),
             claude_max_age: 600_u64,
             codex_max_age: 240_u64,
@@ -324,6 +382,20 @@ async fn call_mcp_get_portfolio(socket_path: &PathBuf, token_bytes: &[u8]) {
     assert!(line.contains("1234567"), "mcp tool reply: {line}");
 }
 
+async fn wait_for_prewarm_cancel(
+    cancel: WarmPrewarmCancel,
+    cancel_calls: Arc<AtomicUsize>,
+) -> Result<WarmPrewarmProbe<FakeWarmHandle>, InformationError> {
+    let wake = Arc::new(tokio::sync::Notify::new());
+    let wake_on_cancel = Arc::clone(&wake);
+    cancel.on_cancel(move || {
+        cancel_calls.fetch_add(1_usize, Ordering::SeqCst);
+        wake_on_cancel.notify_one();
+    });
+    wake.notified().await;
+    Err(InformationError::Unavailable(ResetTime::NotProvided))
+}
+
 impl WarmProviderBackend for FakeWarmBackend {
     type Handle = FakeWarmHandle;
     type Stream = VecEventStream;
@@ -333,6 +405,7 @@ impl WarmProviderBackend for FakeWarmBackend {
         _spec: RunSpec,
         settings: ResolvedChatSettings,
         link: McpRunLink,
+        cancel: WarmPrewarmCancel,
     ) -> WarmBoxFuture<'_, Result<WarmPrewarmProbe<Self::Handle>, InformationError>> {
         Box::pin(async move {
             self.prewarm_calls.fetch_add(1_usize, Ordering::SeqCst);
@@ -342,6 +415,9 @@ impl WarmProviderBackend for FakeWarmBackend {
                 PrewarmScript::Rejected(failure) => Ok(WarmPrewarmProbe::Rejected(
                     IsolationCheck::Rejected(failure),
                 )),
+                PrewarmScript::HangUntilCancel => {
+                    wait_for_prewarm_cancel(cancel, Arc::clone(&self.cancel_calls)).await
+                }
                 PrewarmScript::Ready => {
                     link.binder
                         .bind(ProcessId::try_new(std::process::id()).ok());
@@ -366,12 +442,13 @@ impl WarmProviderBackend for FakeWarmBackend {
     fn send_on_warm(
         &self,
         handle: Self::Handle,
-        _spec: RunSpec,
+        spec: RunSpec,
         _history: ChatHistory,
         _message: UntrustedText,
     ) -> WarmBoxFuture<'_, Result<Self::Stream, InformationError>> {
         Box::pin(async move {
             self.send_calls.fetch_add(1_usize, Ordering::SeqCst);
+            *self.last_send_spec.write().expect("last spec") = Some(spec);
             let mode = *self.send_mode.read().expect("send mode");
             match mode {
                 SendScript::Fail => Err(InformationError::Unavailable(ResetTime::NotProvided)),
@@ -380,13 +457,17 @@ impl WarmProviderBackend for FakeWarmBackend {
                         .into_iter()
                         .map(|body| AiEvent::TextDelta(text(body)))
                         .collect();
-                    Ok(VecEventStream(events))
+                    Ok(VecEventStream::immediate(events))
                 }
+                SendScript::GatedReply(body) => Ok(VecEventStream::gated(
+                    VecDeque::from([AiEvent::TextDelta(text(body))]),
+                    Arc::clone(&self.stream_end_gate),
+                )),
                 SendScript::CallPortfolioAndReply(body) => {
                     call_mcp_get_portfolio(&handle.socket_path, &handle.token_bytes).await;
-                    Ok(VecEventStream(VecDeque::from([AiEvent::TextDelta(text(
-                        body,
-                    ))])))
+                    Ok(VecEventStream::immediate(VecDeque::from([
+                        AiEvent::TextDelta(text(body)),
+                    ])))
                 }
             }
         })
@@ -479,13 +560,14 @@ fn build_test_pool(
         Arc::new(MemoryToolLedger::default()),
     );
     let backend = Arc::new(FakeWarmBackend::new());
-    let pool = WarmChatPool::new(
+    let pool = WarmChatPool::builder(
         Arc::clone(&backend),
         host,
         Arc::clone(prefs),
         Arc::clone(clock),
     )
-    .with_refill_mode(refill);
+    .with_refill_mode(refill)
+    .build();
     (backend, pool)
 }
 
@@ -567,10 +649,11 @@ fn setup_e2e_pool(
         SendScript::CallPortfolioAndReply("현재 보유 현금은 1,234,567원입니다.");
     let observer = Arc::new(TestObserver::default());
     let observer_dyn: Arc<dyn AiRunObserver> = Arc::<TestObserver>::clone(&observer);
-    let pool = WarmChatPool::new(Arc::clone(&backend), host, prefs, Arc::clone(clock))
+    let pool = WarmChatPool::builder(Arc::clone(&backend), host, prefs, Arc::clone(clock))
         .with_runs(runs)
         .with_observer(observer_dyn)
-        .with_refill_mode(WarmRefillMode::Manual);
+        .with_refill_mode(WarmRefillMode::Manual)
+        .build();
     E2ePoolHarness {
         pool,
         backend,
@@ -906,5 +989,223 @@ fn resolve_chat_settings_and_missing_availability_cover_all_providers() {
             .discard(&WarmChatId::try_new("missing-id").expect("id"))
             .await
             .expect("discard ok");
+    });
+}
+
+#[test]
+fn shutdown_and_settings_change_cancel_inflight_hung_prewarm_immediately() {
+    block_on_test(async {
+        let base_dir = temp_mcp_dir("hang");
+        let clock = Arc::new(SteppedClock::new(at(1_700_000_000_i64)));
+        let prefs = Arc::new(MutablePreferences::new(AiPreferences::initial()));
+        let (backend, pool) = build_test_pool(&base_dir, &clock, &prefs, WarmRefillMode::Auto);
+        *backend.prewarm_mode.write().expect("mode") = PrewarmScript::HangUntilCancel;
+
+        let slot = WarmChatSlot::default();
+        slot.bind(Arc::new(pool.clone()));
+        slot.schedule_prewarm();
+        tokio::time::sleep(Duration::from_millis(40_u64)).await;
+        assert_eq!(
+            backend.prewarm_calls.load(Ordering::SeqCst),
+            1_usize,
+            "inflight prewarm started"
+        );
+
+        let mut changed = AiPreferences::initial();
+        changed.set_task(AiTaskPreference {
+            task: AiTask::Chat,
+            model: AiModelChoice::Sonnet,
+            effort: AiEffortChoice::Medium,
+        });
+        prefs.set(changed);
+        tokio::time::timeout(
+            Duration::from_secs(2_u64),
+            pool.invalidate_for_settings_change(),
+        )
+        .await
+        .expect("settings invalidation unblocks hung prewarm");
+        assert!(
+            backend.cancel_calls.load(Ordering::SeqCst) >= 1_usize,
+            "settings change cancelled inflight prewarm"
+        );
+
+        tokio::time::sleep(Duration::from_millis(40_u64)).await;
+        tokio::time::timeout(Duration::from_secs(2_u64), pool.shutdown_pool())
+            .await
+            .expect("shutdown_pool must not deadlock on hung prewarm");
+        assert!(
+            backend.cancel_calls.load(Ordering::SeqCst) >= 2_usize,
+            "shutdown cancelled second inflight prewarm"
+        );
+        assert!(
+            !pool.has_ready_session().await,
+            "no ready session after shutdown"
+        );
+        let _removed = std::fs::remove_dir_all(&base_dir);
+    });
+}
+
+fn default_chat_spec(run_id: &str, prompt: &str) -> RunSpec {
+    RunSpec::new(
+        AiRunId::try_new(run_id).expect("id"),
+        application::RunInput::Analysis(
+            application::AnalysisPrompt::try_new(prompt).expect("prompt"),
+        ),
+        ModelSelection::Default,
+        ReasoningEffort::Default,
+        application::RunPurpose::Chat,
+    )
+}
+
+#[test]
+fn refill_waits_for_active_warm_stream_close_and_early_drop() {
+    block_on_test(async {
+        let base_dir = temp_mcp_dir("no-dup");
+        let clock = Arc::new(SteppedClock::new(at(1_700_000_000_i64)));
+        let prefs = Arc::new(MutablePreferences::new(AiPreferences::initial()));
+        let (backend, pool) = build_test_pool(&base_dir, &clock, &prefs, WarmRefillMode::Auto);
+        *backend.send_mode.write().expect("send mode") = SendScript::GatedReply("스트리밍 중");
+
+        let _ready = prewarm_default(&pool, clock.as_ref(), "pw-nodup-1").await;
+        let session = pool
+            .take_ready()
+            .await
+            .expect("take")
+            .expect("ready session");
+        let mut stream = pool
+            .send_on_warm(
+                session,
+                default_chat_spec("turn-nodup-1", "질문"),
+                ChatHistory::new(Vec::new()),
+                text("질문"),
+            )
+            .await
+            .expect("warm stream");
+        assert!(stream.next().await.expect("first").is_some(), "got delta");
+        tokio::time::sleep(Duration::from_millis(60_u64)).await;
+        assert_eq!(
+            backend.prewarm_calls.load(Ordering::SeqCst),
+            1_usize,
+            "no concurrent prewarm spawn while active warm stream is open"
+        );
+        backend.stream_end_gate.notify_one();
+        assert!(stream.next().await.expect("end").is_none(), "stream ended");
+        tokio::time::sleep(Duration::from_millis(60_u64)).await;
+        assert_eq!(backend.prewarm_calls.load(Ordering::SeqCst), 2_usize);
+        assert!(pool.has_ready_session().await);
+
+        let drop_session = pool.take_ready().await.expect("take").expect("ready");
+        let drop_stream = pool
+            .send_on_warm(
+                drop_session,
+                default_chat_spec("turn-drop-refill", "중단"),
+                ChatHistory::new(Vec::new()),
+                text("중단"),
+            )
+            .await
+            .expect("drop warm stream");
+        tokio::time::sleep(Duration::from_millis(40_u64)).await;
+        assert_eq!(backend.prewarm_calls.load(Ordering::SeqCst), 2_usize);
+        {
+            let _dropped = drop_stream;
+        }
+        tokio::time::sleep(Duration::from_millis(60_u64)).await;
+        assert_eq!(backend.prewarm_calls.load(Ordering::SeqCst), 3_usize);
+        assert!(pool.has_ready_session().await);
+
+        pool.shutdown_pool().await;
+        let _removed = std::fs::remove_dir_all(&base_dir);
+    });
+}
+
+#[test]
+fn cold_fallback_after_expiry_recovers_warm_pool_refill() {
+    block_on_test(async {
+        let base_dir = temp_mcp_dir("cold-rec");
+        let clock = Arc::new(SteppedClock::new(at(1_700_000_000_i64)));
+        let prefs = Arc::new(MutablePreferences::new(AiPreferences::initial()));
+        let (backend, pool) = build_test_pool(&base_dir, &clock, &prefs, WarmRefillMode::Auto);
+
+        let _ready = prewarm_default(&pool, clock.as_ref(), "pw-exp-1").await;
+        assert_eq!(backend.prewarm_calls.load(Ordering::SeqCst), 1_usize);
+        clock.advance_by(span_secs(601_u64)).expect("expire");
+        let cold_out =
+            run_cold_fallback_turn(&pool, clock.as_ref(), "turn-cold-recover", "콜드 답변").await;
+        let SendChatOutcome::Completed(summary) = cold_out else {
+            panic!("expected cold fallback completion");
+        };
+        assert_eq!(summary.mode(), ChatExecutionMode::FreshAnalysis);
+        tokio::time::sleep(Duration::from_millis(60_u64)).await;
+        assert_eq!(
+            backend.prewarm_calls.load(Ordering::SeqCst),
+            2_usize,
+            "cold fallback turn completion schedules refill"
+        );
+        assert!(
+            pool.has_ready_session().await,
+            "pool recovered ready session after cold fallback"
+        );
+
+        pool.shutdown_pool().await;
+        let _removed = std::fs::remove_dir_all(&base_dir);
+    });
+}
+
+#[test]
+fn db_preferences_error_refuses_prewarm_and_send_on_warm_passes_resolved_settings() {
+    block_on_test(async {
+        let base_dir = temp_mcp_dir("db-err");
+        let clock = Arc::new(SteppedClock::new(at(1_700_000_000_i64)));
+        let mut codex_prefs = AiPreferences::initial();
+        codex_prefs.set_task(AiTaskPreference {
+            task: AiTask::Chat,
+            model: AiModelChoice::GptSol,
+            effort: AiEffortChoice::High,
+        });
+        let prefs = Arc::new(MutablePreferences::new(codex_prefs));
+        let (backend, pool) = build_test_pool(&base_dir, &clock, &prefs, WarmRefillMode::Auto);
+
+        prefs.set_read_mode(PrefsReadMode::Error);
+        let PrewarmChatOutcome::Rejected(WarmChatRejection::ProviderError(
+            InformationError::Unavailable(_),
+        )) = prewarm_default(&pool, clock.as_ref(), "pw-db-err").await
+        else {
+            panic!("db error must fail prewarm conservatively");
+        };
+        assert_eq!(backend.prewarm_calls.load(Ordering::SeqCst), 0_usize);
+
+        prefs.set_read_mode(PrefsReadMode::Ok);
+        let _ready = prewarm_default(&pool, clock.as_ref(), "pw-codex-ok").await;
+        let session = pool.take_ready().await.expect("take").expect("ready");
+        let mut stream = pool
+            .send_on_warm(
+                session,
+                default_chat_spec("turn-codex-resolved", "질문"),
+                ChatHistory::new(Vec::new()),
+                text("질문"),
+            )
+            .await
+            .expect("send on warm");
+        while stream.next().await.expect("next").is_some() {}
+        let sent_spec = backend
+            .last_send_spec
+            .read()
+            .expect("spec")
+            .clone()
+            .expect("recorded spec");
+        assert_eq!(
+            sent_spec.model(),
+            &ModelSelection::Named(ModelName::try_new("gpt-6.1-sol").expect("model")),
+            "send_on_warm passes resolved model from matched settings"
+        );
+        assert_eq!(sent_spec.effort(), ReasoningEffort::High);
+
+        tokio::time::sleep(Duration::from_millis(60_u64)).await;
+        assert!(pool.has_ready_session().await);
+        prefs.set_read_mode(PrefsReadMode::Error);
+        assert!(pool.take_ready().await.expect("take").is_none());
+
+        pool.shutdown_pool().await;
+        let _removed = std::fs::remove_dir_all(&base_dir);
     });
 }

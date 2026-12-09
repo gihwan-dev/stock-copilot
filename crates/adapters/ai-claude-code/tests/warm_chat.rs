@@ -1,9 +1,9 @@
 #[cfg(test)]
 mod tests {
     use ai_claude_code::{
-        CLAUDE_WARM_MAX_AGE_SECONDS, ClaudeCodeConfig, ClaudeCodeProvider, ClaudeWarmLiveness,
-        ClaudeWarmOutcome, HostEnvironment, McpBridgeConfig, RunMcpAttachment, SpawnedPidNotice,
-        encode_claude_project_dir_name,
+        CLAUDE_WARM_MAX_AGE_SECONDS, ClaudeCodeConfig, ClaudeCodeProvider, ClaudePreflightCancel,
+        ClaudeWarmLiveness, ClaudeWarmOutcome, HostEnvironment, McpBridgeConfig, RunMcpAttachment,
+        SpawnedPidNotice, encode_claude_project_dir_name,
     };
     use application::{
         AiEvent, AiEventStream, AiProvider, AiRunId, AnalysisPrompt, ChatHistory, ChatMessage,
@@ -189,7 +189,7 @@ mod tests {
             let session =
                 prewarm_ready(&provider, dir.path(), "prewarm-1", Arc::clone(&pids)).await;
             assert_eq!(pids.read().expect("pids").len(), 1_usize);
-            assert_eq!(session.liveness().await, ClaudeWarmLiveness::Alive);
+            assert_eq!(session.liveness(), ClaudeWarmLiveness::Alive);
             let work_dir = session.work_dir().expect("work dir").to_path_buf();
             assert_eq!(
                 fs::metadata(&work_dir).expect("meta").permissions().mode() & 0o777_u32,
@@ -219,10 +219,18 @@ mod tests {
             let spawns = fs::read_to_string(&spawns_file).expect("spawns");
             assert_eq!(spawns.lines().count(), 1_usize);
             let stdin_captured = fs::read_to_string(&stdin_log).expect("stdin");
-            assert!(stdin_captured.contains("/usage"));
-            assert!(stdin_captured.contains("<conversation_history>"));
-            assert!(!work_dir.exists());
-            assert!(!project_trace.exists());
+            assert!(stdin_captured.contains("/usage"), "preflight prompt sent");
+            assert!(
+                stdin_captured.contains("<conversation_history>"),
+                "history wrapper present"
+            );
+            assert!(stdin_captured.contains("이전 대화"), "prior turn sent");
+            assert!(
+                stdin_captured.contains("지금 잔고 알려줘"),
+                "user message sent"
+            );
+            assert!(!work_dir.exists(), "work dir cleaned");
+            assert!(!project_trace.exists(), "project trace cleaned");
         });
     }
 
@@ -303,7 +311,7 @@ mod tests {
             };
             let dying_dir = session.work_dir().expect("work dir").to_path_buf();
             tokio::time::sleep(std::time::Duration::from_millis(120_u64)).await;
-            assert_eq!(session.liveness().await, ClaudeWarmLiveness::Exited);
+            assert_eq!(session.liveness(), ClaudeWarmLiveness::Exited);
             let send_err = provider
                 .send_on_warm(
                     session,
@@ -377,6 +385,332 @@ mod tests {
             shutdown_session.shutdown().await;
             assert!(!shutdown_dir.exists(), "shutdown removes 0700 work dir");
             assert!(!project_trace.exists(), "shutdown removes project trace");
+        });
+    }
+
+    fn pid_is_alive_or_zombie(pid: u32) -> bool {
+        std::process::Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    #[test]
+    fn claude_warm_explicit_shutdown_sends_sigterm_and_drop_kills_and_reaps_without_sigterm() {
+        block_on_test(async {
+            let dir = TempDirGuard::new("sigterm-drop");
+            let projects_dir = dir.path().join("claude-projects");
+            let term_marker = dir.path().join("got-term");
+            let wait_body = format!(
+                "#!/bin/sh\ntrap 'touch \"{}\"; exit 0' TERM\nIFS= read -r first\nprintf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nsleep 30 &\nwait $!\n",
+                term_marker.display(),
+                init_line("connected"),
+                preflight_result_line(),
+            );
+            let script = write_script(dir.path(), "term-trap.sh", &wait_body);
+            let provider = make_provider(dir.path(), &script, &projects_dir);
+
+            let shutdown_pids = Arc::new(RwLock::new(Vec::new()));
+            let shutdown_session =
+                prewarm_ready(&provider, dir.path(), "pw-term", Arc::clone(&shutdown_pids)).await;
+            let shutdown_pid = *shutdown_pids
+                .read()
+                .expect("pids")
+                .first()
+                .expect("spawned pid");
+            let shutdown_dir = shutdown_session.work_dir().expect("dir").to_path_buf();
+            let shutdown_trace = projects_dir.join(encode_claude_project_dir_name(&shutdown_dir));
+            fs::create_dir_all(&shutdown_trace).expect("trace");
+            shutdown_session.shutdown().await;
+            assert!(term_marker.exists(), "explicit shutdown must send SIGTERM");
+            assert!(!shutdown_dir.exists(), "shutdown cleans work dir");
+            assert!(!shutdown_trace.exists(), "shutdown cleans project trace");
+            assert!(
+                !pid_is_alive_or_zombie(shutdown_pid),
+                "shutdown reaps child process"
+            );
+
+            let _removed = fs::remove_file(&term_marker);
+            let drop_pids = Arc::new(RwLock::new(Vec::new()));
+            let drop_session =
+                prewarm_ready(&provider, dir.path(), "pw-drop", Arc::clone(&drop_pids)).await;
+            let drop_pid = *drop_pids
+                .read()
+                .expect("pids")
+                .first()
+                .expect("spawned pid");
+            let drop_dir = drop_session.work_dir().expect("dir").to_path_buf();
+            let drop_trace = projects_dir.join(encode_claude_project_dir_name(&drop_dir));
+            fs::create_dir_all(&drop_trace).expect("trace");
+            {
+                let _dropped = drop_session;
+            }
+            assert!(!term_marker.exists(), "drop uses SIGKILL not SIGTERM");
+            assert!(!drop_dir.exists(), "drop cleans work dir");
+            assert!(!drop_trace.exists(), "drop cleans project trace");
+            assert!(
+                !pid_is_alive_or_zombie(drop_pid),
+                "drop reaps child without leaving zombie"
+            );
+        });
+    }
+
+    fn make_provider_with_timeout(
+        dir: &Path,
+        script: &Path,
+        projects_dir: &Path,
+        timeout: std::time::Duration,
+    ) -> ClaudeCodeProvider {
+        let work_root = dir.join("work");
+        fs::create_dir_all(&work_root).expect("work root");
+        fs::create_dir_all(projects_dir).expect("projects dir");
+        let tools = BTreeSet::from([String::from("mcp__stock__get_portfolio")]);
+        let plugins = BTreeSet::from([String::from("cc-plugin-privacy")]);
+        let host_env = HostEnvironment::new_clean(
+            dir.to_string_lossy().into_owned(),
+            String::from("/usr/bin:/bin"),
+            String::from("tester"),
+            Some(String::from("tester")),
+            dir.to_string_lossy().into_owned(),
+        );
+        let config = ClaudeCodeConfig::new(
+            script.to_path_buf(),
+            work_root,
+            String::from("stock"),
+            tools,
+            plugins,
+        )
+        .expect("config")
+        .with_host_environment(host_env)
+        .with_cli_projects_dir(projects_dir.to_path_buf())
+        .with_preflight_reap_grace_ms(100_u64)
+        .with_preflight_timeout(timeout);
+        ClaudeCodeProvider::new(config)
+    }
+
+    #[test]
+    fn claude_prewarm_rejects_nonzero_turns_and_early_eof() {
+        block_on_test(async {
+            let dir = TempDirGuard::new("abnormal-pf");
+            let projects_dir = dir.path().join("claude-projects");
+            let nonzero_body = format!(
+                "#!/bin/sh\nIFS= read -r first\nprintf '%s\\n' '{}'\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1,\"result\":\"bad\"}}'\nsleep 5\n",
+                init_line("connected"),
+            );
+            let nonzero_provider = make_provider(
+                dir.path(),
+                &write_script(dir.path(), "nonzero.sh", &nonzero_body),
+                &projects_dir,
+            );
+            let Err(InformationError::InvalidResponse(_)) = nonzero_provider
+                .prewarm_chat_attached(
+                    &chat_spec("pw-nonzero", "prewarm"),
+                    attachment(dir.path(), Arc::new(RwLock::new(Vec::new()))),
+                )
+                .await
+            else {
+                panic!("expected InvalidResponse for nonzero preflight num_turns");
+            };
+
+            let eof_body = format!(
+                "#!/bin/sh\nIFS= read -r first\nprintf '%s\\n' '{}'\nexit 0\n",
+                init_line("connected"),
+            );
+            let eof_provider = make_provider(
+                dir.path(),
+                &write_script(dir.path(), "eof.sh", &eof_body),
+                &projects_dir,
+            );
+            let Err(InformationError::InvalidResponse(_)) = eof_provider
+                .prewarm_chat_attached(
+                    &chat_spec("pw-eof", "prewarm"),
+                    attachment(dir.path(), Arc::new(RwLock::new(Vec::new()))),
+                )
+                .await
+            else {
+                panic!("expected InvalidResponse for early EOF in preflight drain");
+            };
+            assert_eq!(
+                fs::read_dir(dir.path().join("work"))
+                    .expect("work dir")
+                    .count(),
+                0_usize,
+                "failed preflights clean all workspaces"
+            );
+        });
+    }
+
+    #[test]
+    fn claude_prewarm_rejects_immediate_exit_after_preflight() {
+        block_on_test(async {
+            let dir = TempDirGuard::new("immediate-exit");
+            let projects_dir = dir.path().join("claude-projects");
+            let immediate_exit_body = format!(
+                "#!/bin/sh\nIFS= read -r first\nprintf '%s\\n' '{}'\n(sleep 0.05; printf '%s\\n' '{}') &\nexit 0\n",
+                init_line("connected"),
+                preflight_result_line(),
+            );
+            let exit_provider = make_provider(
+                dir.path(),
+                &write_script(dir.path(), "exit-fast.sh", &immediate_exit_body),
+                &projects_dir,
+            );
+            let Err(InformationError::Unavailable(_)) = exit_provider
+                .prewarm_chat_attached(
+                    &chat_spec("pw-exit-fast", "prewarm"),
+                    attachment(dir.path(), Arc::new(RwLock::new(Vec::new()))),
+                )
+                .await
+            else {
+                panic!("expected Unavailable when child exits before liveness check");
+            };
+            assert_eq!(
+                fs::read_dir(dir.path().join("work"))
+                    .expect("work dir")
+                    .count(),
+                0_usize,
+                "failed preflight cleans workspace"
+            );
+        });
+    }
+
+    #[test]
+    fn claude_send_on_warm_empty_history_sends_plain_prompt_without_history_wrapper() {
+        block_on_test(async {
+            let dir = TempDirGuard::new("empty-hist");
+            let spawns_file = dir.path().join("spawns.log");
+            let stdin_log = dir.path().join("stdin.log");
+            let projects_dir = dir.path().join("claude-projects");
+            let script = write_script(
+                dir.path(),
+                "fake-claude-empty.sh",
+                &reuse_script_body(&spawns_file, &stdin_log),
+            );
+            let provider = make_provider(dir.path(), &script, &projects_dir);
+            let session = prewarm_ready(
+                &provider,
+                dir.path(),
+                "pw-empty",
+                Arc::new(RwLock::new(Vec::new())),
+            )
+            .await;
+            let prompt = "빈 이력 단일 질문";
+            let mut stream = provider
+                .send_on_warm(
+                    session,
+                    &chat_spec("turn-empty-hist", prompt),
+                    &ChatHistory::new(Vec::new()),
+                    &UntrustedText::try_new(prompt).expect("msg"),
+                )
+                .await
+                .expect("send on warm");
+            let (texts, _iso) = collect_stream(&mut stream).await;
+            assert_eq!(texts, vec![String::from("따뜻한 즉시 응답")]);
+            let stdin_captured = fs::read_to_string(&stdin_log).expect("stdin");
+            assert!(
+                stdin_captured.contains(prompt),
+                "empty history sends direct spec prompt"
+            );
+            assert!(
+                !stdin_captured.contains("<conversation_history>"),
+                "empty history omits conversation_history tag"
+            );
+        });
+    }
+
+    #[test]
+    fn claude_prewarm_enforces_finite_timeout_on_hung_cli() {
+        block_on_test(async {
+            let dir = TempDirGuard::new("hang-timeout");
+            let projects_dir = dir.path().join("claude-projects");
+            let hang_script = write_script(
+                dir.path(),
+                "hang.sh",
+                "#!/bin/sh\nIFS= read -r first\nsleep 30\n",
+            );
+            let timeout_provider = make_provider_with_timeout(
+                dir.path(),
+                &hang_script,
+                &projects_dir,
+                std::time::Duration::from_millis(120_u64),
+            );
+            let timeout_pids = Arc::new(RwLock::new(Vec::new()));
+            let timeout_res = tokio::time::timeout(
+                std::time::Duration::from_secs(3_u64),
+                timeout_provider.prewarm_chat_attached(
+                    &chat_spec("pw-timeout", "prewarm"),
+                    attachment(dir.path(), Arc::clone(&timeout_pids)),
+                ),
+            )
+            .await
+            .expect("timeout must return promptly");
+            let Err(InformationError::Unavailable(_)) = timeout_res else {
+                panic!("expected Unavailable on preflight timeout");
+            };
+            let timeout_pid = *timeout_pids
+                .read()
+                .expect("pids")
+                .first()
+                .expect("timeout pid");
+            assert!(
+                !pid_is_alive_or_zombie(timeout_pid),
+                "timed out child reaped"
+            );
+        });
+    }
+
+    #[test]
+    fn claude_prewarm_unblocks_on_external_cancel_for_hung_cli() {
+        block_on_test(async {
+            let dir = TempDirGuard::new("hang-cancel");
+            let projects_dir = dir.path().join("claude-projects");
+            let hang_script = write_script(
+                dir.path(),
+                "hang.sh",
+                "#!/bin/sh\nIFS= read -r first\nsleep 30\n",
+            );
+            let cancel_provider = Arc::new(make_provider_with_timeout(
+                dir.path(),
+                &hang_script,
+                &projects_dir,
+                std::time::Duration::from_secs(20_u64),
+            ));
+            let cancel = ClaudePreflightCancel::new();
+            let cancel_trigger = cancel.clone();
+            let cancel_pids = Arc::new(RwLock::new(Vec::new()));
+            let provider_ref = Arc::clone(&cancel_provider);
+            let dir_buf = dir.path().to_path_buf();
+            let pids_ref = Arc::clone(&cancel_pids);
+            let prewarm_task = tokio::spawn(async move {
+                provider_ref
+                    .prewarm_chat_attached_with_cancel(
+                        &chat_spec("pw-cancel", "prewarm"),
+                        attachment(&dir_buf, pids_ref),
+                        cancel,
+                    )
+                    .await
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(60_u64)).await;
+            cancel_trigger.cancel();
+            let cancel_res =
+                tokio::time::timeout(std::time::Duration::from_secs(3_u64), prewarm_task)
+                    .await
+                    .expect("cancel must unblock immediately")
+                    .expect("join");
+            let Err(InformationError::Unavailable(_)) = cancel_res else {
+                panic!("expected Unavailable on external preflight cancel");
+            };
+            let cancelled_pid = cancel_pids.read().expect("pids").first().copied();
+            if let Some(pid) = cancelled_pid {
+                assert!(!pid_is_alive_or_zombie(pid), "cancelled child reaped");
+            }
+            assert_eq!(
+                fs::read_dir(dir.path().join("work")).expect("work").count(),
+                0_usize,
+                "cancelled preflight cleans work root"
+            );
         });
     }
 }

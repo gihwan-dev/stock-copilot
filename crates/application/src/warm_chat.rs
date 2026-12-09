@@ -299,6 +299,8 @@ pub trait WarmChatRuntime: Send + Sync {
 
     fn discard(&self, id: &WarmChatId)
     -> impl Future<Output = Result<(), InformationError>> + Send;
+
+    fn on_turn_finished(&self) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -350,6 +352,12 @@ impl<'a, Runtime: WarmChatRuntime, Time: Clock> PrewarmChat<'a, Runtime, Time> {
             }
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnRefillNeed {
+    Schedule,
+    HandledByWarmStream,
 }
 
 struct WarmTurnInput<'a> {
@@ -422,7 +430,7 @@ where
                     .await;
             }
         };
-        let outcome = match self.take_usable_warm(&request, started_at).await {
+        let (outcome, refill_need) = match self.take_usable_warm(&request, started_at).await {
             Some(warm_session) => {
                 self.run_warm(
                     WarmTurnInput {
@@ -435,9 +443,16 @@ where
                 )
                 .await
             }
-            None => self.run_cold(&request, prepared, sink, stop).await,
+            None => (
+                self.run_cold(&request, prepared, sink, stop).await,
+                TurnRefillNeed::Schedule,
+            ),
         };
         let _released = self.sender.queue().release_chat(request.run_id()).await;
+        match refill_need {
+            TurnRefillNeed::Schedule => self.warm.on_turn_finished(),
+            TurnRefillNeed::HandledByWarmStream => {}
+        }
         outcome
     }
 
@@ -466,7 +481,7 @@ where
         input: WarmTurnInput<'_>,
         sink: &mut Sink,
         stop: &Stop,
-    ) -> SendChatOutcome {
+    ) -> (SendChatOutcome, TurnRefillNeed) {
         let session_id = input.session.id().clone();
         let stream_result = self
             .warm
@@ -486,14 +501,18 @@ where
                     mode: ChatExecutionMode::WarmPreverified,
                     initial_isolation: IsolationPhase::Verified,
                 };
-                self.sender
+                let outcome = self
+                    .sender
                     .run_opened_stream(Ok(stream), context, sink, stop)
-                    .await
+                    .await;
+                (outcome, TurnRefillNeed::HandledByWarmStream)
             }
             Err(_warm_failed) => {
                 let _discarded = self.warm.discard(&session_id).await;
-                self.run_cold(input.request, input.prepared, sink, stop)
-                    .await
+                let outcome = self
+                    .run_cold(input.request, input.prepared, sink, stop)
+                    .await;
+                (outcome, TurnRefillNeed::Schedule)
             }
         }
     }

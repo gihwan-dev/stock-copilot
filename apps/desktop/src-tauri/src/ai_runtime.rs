@@ -20,9 +20,9 @@ mod routing_tests;
 pub mod warm_chat;
 mod web_model;
 pub use warm_chat::{
-    WarmBoxFuture, WarmChatLifecycle, WarmChatPool, WarmChatSettingsSubscriber, WarmChatSlot,
-    WarmHandle, WarmLiveness, WarmPrewarmProbe, WarmProviderBackend, WarmRefillMode,
-    warm_chat_event_kinds,
+    WarmBoxFuture, WarmChatLifecycle, WarmChatPool, WarmChatPoolBuilder,
+    WarmChatSettingsSubscriber, WarmChatSlot, WarmHandle, WarmLiveness, WarmPrewarmCancel,
+    WarmPrewarmProbe, WarmProviderBackend, WarmRefillMode, warm_chat_event_kinds,
 };
 use web_model::{GateAnswer, WebModelGate};
 pub use web_model::{RetryWhen, WebModelBoard, WebModelCheck};

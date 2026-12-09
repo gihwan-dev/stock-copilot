@@ -4,9 +4,8 @@ use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::sync::Mutex;
+use std::sync::{Arc, RwLock, RwLockWriteGuard};
 
 pub const MAX_STREAM_LINE_BYTES: usize = *application::StreamLineBytes::AI_CLI_LIMIT.as_usize();
 
@@ -62,7 +61,7 @@ enum ChildState {
 pub(crate) struct SharedChild {
     cancel_requested: AtomicBool,
     interrupted: AtomicBool,
-    state: Mutex<ChildState>,
+    state: RwLock<ChildState>,
 }
 
 impl fmt::Debug for SharedChild {
@@ -83,7 +82,7 @@ impl SharedChild {
         Arc::new(Self {
             cancel_requested: AtomicBool::new(false),
             interrupted: AtomicBool::new(false),
-            state: Mutex::new(ChildState::Running { child, pgid }),
+            state: RwLock::new(ChildState::Running { child, pgid }),
         })
     }
 
@@ -95,8 +94,15 @@ impl SharedChild {
         self.interrupted.load(Ordering::Acquire)
     }
 
-    pub(crate) async fn send_interrupt(&self) -> bool {
-        let guard = self.state.lock().await;
+    fn lock_state(&self) -> RwLockWriteGuard<'_, ChildState> {
+        match self.state.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    pub(crate) fn send_interrupt(&self) -> bool {
+        let guard = self.lock_state();
         match &*guard {
             ChildState::Running { pgid, .. } => {
                 self.interrupted.store(true, Ordering::Release);
@@ -109,9 +115,8 @@ impl SharedChild {
 
     pub(crate) fn cancel_and_kill_nonblocking(&self) {
         self.cancel_requested.store(true, Ordering::Release);
-        if let Ok(mut guard) = self.state.try_lock()
-            && let ChildState::Running { child, pgid } = &mut *guard
-        {
+        let mut guard = self.lock_state();
+        if let ChildState::Running { child, pgid } = &mut *guard {
             send_signal_to_process_group(*pgid, ProcessSignal::Kill);
             match child.kill() {
                 Ok(()) | Err(_) => {}
@@ -119,25 +124,13 @@ impl SharedChild {
         }
     }
 
-    pub(crate) async fn check_liveness(&self) -> ChildLiveness {
-        let mut guard = self.state.lock().await;
-        match &mut *guard {
-            ChildState::Running { child, .. } => match child.try_wait() {
-                Ok(Some(status)) => {
-                    *guard = ChildState::Reaped(status);
-                    ChildLiveness::Exited
-                }
-                Ok(None) => ChildLiveness::Alive,
-                Err(_) => {
-                    *guard = ChildState::ReapFailed;
-                    ChildLiveness::Exited
-                }
-            },
-            ChildState::Reaped(_) | ChildState::ReapFailed => ChildLiveness::Exited,
-        }
+    pub(crate) fn kill_and_reap_blocking(&self) -> Option<ExitStatus> {
+        self.cancel_requested.store(true, Ordering::Release);
+        let mut guard = self.lock_state();
+        reap_guard_killed(&mut guard)
     }
 
-    pub(crate) fn check_liveness_blocking(&self) -> ChildLiveness {
+    pub(crate) fn check_liveness(&self) -> ChildLiveness {
         match self.try_reap_if_exited() {
             TryReapOutcome::StillRunning => ChildLiveness::Alive,
             TryReapOutcome::Exited(_) | TryReapOutcome::Failed => ChildLiveness::Exited,
@@ -145,7 +138,7 @@ impl SharedChild {
     }
 
     pub(crate) fn send_terminate_blocking(&self) {
-        let guard = self.state.blocking_lock();
+        let guard = self.lock_state();
         if let ChildState::Running { pgid, .. } = &*guard {
             send_signal_to_process_group(*pgid, ProcessSignal::Terminate);
         }
@@ -172,7 +165,7 @@ impl SharedChild {
     }
 
     fn try_reap_if_exited(&self) -> TryReapOutcome {
-        let mut guard = self.state.blocking_lock();
+        let mut guard = self.lock_state();
         match &mut *guard {
             ChildState::Running { child, .. } => match child.try_wait() {
                 Ok(Some(status)) => {
@@ -191,13 +184,31 @@ impl SharedChild {
     }
 
     pub(crate) fn force_kill_and_reap_blocking(&self) -> Option<ExitStatus> {
-        let mut guard = self.state.blocking_lock();
+        let mut guard = self.lock_state();
         reap_guard_forced(&mut guard)
     }
+}
 
-    pub(crate) async fn force_kill_and_reap(&self) -> Option<ExitStatus> {
-        let mut guard = self.state.lock().await;
-        reap_guard_forced(&mut guard)
+fn reap_guard_killed(guard: &mut ChildState) -> Option<ExitStatus> {
+    match guard {
+        ChildState::Running { child, pgid } => {
+            let target_pgid = *pgid;
+            send_signal_to_process_group(target_pgid, ProcessSignal::Kill);
+            match child.kill() {
+                Ok(()) | Err(_) => {}
+            }
+            let waited = child.wait();
+            send_signal_to_process_group(target_pgid, ProcessSignal::Kill);
+            if let Ok(status) = waited {
+                *guard = ChildState::Reaped(status);
+                Some(status)
+            } else {
+                *guard = ChildState::ReapFailed;
+                None
+            }
+        }
+        ChildState::Reaped(status) => Some(*status),
+        ChildState::ReapFailed => None,
     }
 }
 
@@ -434,7 +445,7 @@ pub(crate) fn map_line_read_failure(
 }
 
 pub(crate) struct ActiveRunRegistry {
-    runs: Mutex<BTreeMap<String, Arc<SharedChild>>>,
+    runs: tokio::sync::Mutex<BTreeMap<String, Arc<SharedChild>>>,
 }
 
 impl fmt::Debug for ActiveRunRegistry {
@@ -446,7 +457,7 @@ impl fmt::Debug for ActiveRunRegistry {
 impl ActiveRunRegistry {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
-            runs: Mutex::new(BTreeMap::new()),
+            runs: tokio::sync::Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -471,7 +482,7 @@ impl ActiveRunRegistry {
             guard.get(run_id).cloned()
         };
         match target {
-            Some(child) => child.send_interrupt().await,
+            Some(child) => child.send_interrupt(),
             None => false,
         }
     }

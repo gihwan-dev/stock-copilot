@@ -126,7 +126,7 @@ mod tests {
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         let manifest = format!(
-            "[package]\nname = \"o03-boundary\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n[dependencies]\norder-execution = {{ path = \"{order_exec_path}\" }}\ndomain = {{ path = \"{domain_path}\" }}\nserde_core = {{ version = \"=1.0.229\", default-features = false }}\n"
+            "[package]\nname = \"o03-boundary\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n[dependencies]\norder-execution = {{ path = \"{order_exec_path}\" }}\ndomain = {{ path = \"{domain_path}\" }}\nserde_core = {{ version = \"=1.0.230\", default-features = false }}\n"
         );
         fs::write(directory.join("Cargo.toml"), manifest).expect("명세 쓰기");
         for (name, source, expected) in seal_cases()

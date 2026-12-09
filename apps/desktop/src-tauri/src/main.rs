@@ -7,7 +7,8 @@ use src_tauri::ai_runtime::{
     AiAvailability, AttachableAi, BridgeLocation, ChatTurnBook, LateAi, McpAttachedAi, McpRunLink,
     McpServerHost, McpServerHostParts, RoutedAi, RunMetadataBook, WarmBoxFuture, WarmChatLifecycle,
     WarmChatPool, WarmChatSettingsSubscriber, WarmChatSlot, WarmHandle, WarmLiveness,
-    WarmPrewarmProbe, WarmProviderBackend, WarmRefillMode, WebModelBoard, warm_chat_event_kinds,
+    WarmPrewarmCancel, WarmPrewarmProbe, WarmProviderBackend, WarmRefillMode, WebModelBoard,
+    warm_chat_event_kinds,
 };
 use src_tauri::antigravity::{AntigravityConfig, AntigravityHostEnvironment, AntigravityProvider};
 use src_tauri::audit_queue::AuditEventQueue;
@@ -1706,8 +1707,18 @@ fn start_warm_chat(app: &tauri::AppHandle<tauri::Wry>) {
         let warm_chat = slot.inner().clone();
         let handle = app.clone();
         let _started = tauri::async_runtime::spawn(async move {
-            let _setup = src_tauri::database::wait_for_setup(&handle).await;
-            warm_chat.schedule_prewarm();
+            match src_tauri::database::wait_for_setup(&handle).await {
+                src_tauri::database::SetupWait::Settled(
+                    src_tauri::database::DatabaseStatus::Ready,
+                ) => {
+                    warm_chat.schedule_prewarm();
+                }
+                src_tauri::database::SetupWait::Settled(
+                    src_tauri::database::DatabaseStatus::NotConfigured
+                    | src_tauri::database::DatabaseStatus::Failed(_),
+                )
+                | src_tauri::database::SetupWait::TimedOut => {}
+            }
         });
     }
 }
@@ -3195,7 +3206,7 @@ impl WarmHandle for ProductWarmHandle {
     fn liveness(&self) -> WarmBoxFuture<'_, WarmLiveness> {
         Box::pin(async move {
             match self {
-                Self::Claude(session) => match session.liveness().await {
+                Self::Claude(session) => match session.liveness() {
                     ai_claude_code::ClaudeWarmLiveness::Alive => WarmLiveness::Alive,
                     ai_claude_code::ClaudeWarmLiveness::Exited => WarmLiveness::Exited,
                 },
@@ -3277,13 +3288,17 @@ impl ProductWarmBackend {
         spec: RunSpec,
         settings: ResolvedChatSettings,
         link: McpRunLink,
+        cancel: WarmPrewarmCancel,
     ) -> Result<WarmPrewarmProbe<ProductWarmHandle>, InformationError> {
         let claude = self.claude.as_ref().ok_or_else(Self::unavailable)?;
         claude.config_dir.set(settings.config_dir.as_deref());
         let attachment = claude.attachment(link)?;
+        let claude_cancel = ai_claude_code::ClaudePreflightCancel::new();
+        let trigger = claude_cancel.clone();
+        cancel.on_cancel(move || trigger.cancel());
         let outcome = claude
             .provider
-            .prewarm_chat_attached(&spec, attachment)
+            .prewarm_chat_attached_with_cancel(&spec, attachment, claude_cancel)
             .await?;
         match outcome {
             ai_claude_code::ClaudeWarmOutcome::Ready(session) => {
@@ -3299,12 +3314,16 @@ impl ProductWarmBackend {
         &self,
         spec: RunSpec,
         link: McpRunLink,
+        cancel: WarmPrewarmCancel,
     ) -> Result<WarmPrewarmProbe<ProductWarmHandle>, InformationError> {
         let codex = self.codex.as_ref().ok_or_else(Self::unavailable)?;
         let attachment = codex.attachment(link)?;
+        let codex_cancel = ai_codex::CodexPreflightCancel::new();
+        let trigger = codex_cancel.clone();
+        cancel.on_cancel(move || trigger.cancel());
         let provider = Arc::clone(&codex.provider);
         let outcome = tauri::async_runtime::spawn_blocking(move || {
-            provider.prewarm_chat_attached(&spec, attachment)
+            provider.prewarm_chat_attached_with_cancel(&spec, attachment, &codex_cancel)
         })
         .await
         .map_err(|_join| Self::unavailable())??;
@@ -3324,10 +3343,9 @@ impl ProductWarmBackend {
         message: domain::UntrustedText,
     ) -> Result<ProductWarmStream, InformationError> {
         let codex = self.codex.as_ref().ok_or_else(Self::unavailable)?;
-        let tuned = codex.prepare(spec).await;
         let provider = Arc::clone(&codex.provider);
         let stream = tauri::async_runtime::spawn_blocking(move || {
-            provider.send_on_warm(session, &tuned, &history, &message)
+            provider.send_on_warm(session, &spec, &history, &message)
         })
         .await
         .map_err(|_join| Self::unavailable())??;
@@ -3344,13 +3362,14 @@ impl WarmProviderBackend for ProductWarmBackend {
         spec: RunSpec,
         settings: ResolvedChatSettings,
         link: McpRunLink,
+        cancel: WarmPrewarmCancel,
     ) -> WarmBoxFuture<'_, Result<WarmPrewarmProbe<Self::Handle>, InformationError>> {
         Box::pin(async move {
             match settings.provider {
                 application::AiProviderKind::Claude => {
-                    self.prewarm_claude(spec, settings, link).await
+                    self.prewarm_claude(spec, settings, link, cancel).await
                 }
-                application::AiProviderKind::Codex => self.prewarm_codex(spec, link).await,
+                application::AiProviderKind::Codex => self.prewarm_codex(spec, link, cancel).await,
                 application::AiProviderKind::Antigravity => Err(Self::unavailable()),
             }
         })
@@ -4849,15 +4868,8 @@ fn routed_ai(
         repositories: Arc::clone(repositories),
         events: Arc::clone(events),
     });
-    let warm_pool = WarmChatPool::new(
-        warm_backend,
-        Arc::clone(&host),
-        Arc::clone(repositories),
-        Arc::clone(clock),
-    )
-    .with_runs(runs.clone())
-    .with_observer(Arc::clone(&observer))
-    .with_refill_mode(WarmRefillMode::Auto);
+    let warm_pool =
+        build_product_warm_pool(warm_backend, &host, repositories, clock, (&runs, &observer));
     let shared_clock: Arc<dyn application::Clock> =
         Arc::<platform_macos::SystemClock>::clone(clock);
     Some((
@@ -4867,6 +4879,28 @@ fn routed_ai(
         warm_pool,
         web_model,
     ))
+}
+
+fn build_product_warm_pool(
+    backend: Arc<ProductWarmBackend>,
+    host: &Arc<ProductMcpHost>,
+    repositories: &Arc<SqliteRepositories>,
+    clock: &Arc<platform_macos::SystemClock>,
+    telemetry: (
+        &RunMetadataBook,
+        &Arc<dyn src_tauri::ai_runtime::AiRunObserver>,
+    ),
+) -> ProductWarmPool {
+    WarmChatPool::builder(
+        backend,
+        Arc::clone(host),
+        Arc::clone(repositories),
+        Arc::clone(clock),
+    )
+    .with_runs(telemetry.0.clone())
+    .with_observer(Arc::clone(telemetry.1))
+    .with_refill_mode(WarmRefillMode::Auto)
+    .build()
 }
 
 fn web_model_parts(

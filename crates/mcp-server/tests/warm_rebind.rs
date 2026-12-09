@@ -1,7 +1,6 @@
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, RwLock};
     use std::time::Duration;
 
@@ -22,13 +21,13 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixStream;
 
-    static DIR_SEQ: AtomicU64 = AtomicU64::new(1_u64);
-
     fn temp_base(label: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let seq = DIR_SEQ.fetch_add(1_u64, Ordering::Relaxed);
-        let root = std::fs::canonicalize(PathBuf::from("/private/tmp")).expect("canonical tmp");
-        let dir = root.join(format!("sc-r-{}-{seq}-{label}", std::process::id()));
+        let mut raw = [0_u8; 4];
+        getrandom::fill(&mut raw).expect("temp dir entropy");
+        let hex = format!("{:08x}", u32::from_be_bytes(raw));
+        let root = testkit::canonical_temp_dir().expect("canonical tmp");
+        let dir = root.join(format!("wr-{label}-{hex}"));
         std::fs::create_dir_all(&dir).expect("temp base");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700_u32)).expect("chmod");
         dir
@@ -207,7 +206,7 @@ mod tests {
             .build()
             .expect("runtime");
         runtime.block_on(async {
-            let base = temp_base("rebind");
+            let base = temp_base("rb");
             let clock = Arc::new(SteppedClock::new(timestamp_at(1_700_000_000_i64)));
             let initial_run = AiRunId::try_new("warm-prewarm-1").expect("initial id");
             let turn_run = AiRunId::try_new("chat-turn-42").expect("turn id");
@@ -274,7 +273,7 @@ mod tests {
             .build()
             .expect("runtime");
         runtime.block_on(async {
-            let base = temp_base("inactive");
+            let base = temp_base("in");
             let clock = Arc::new(SteppedClock::new(timestamp_at(1_700_000_000_i64)));
             let initial_run = AiRunId::try_new("warm-revoked-1").expect("initial");
             let next_run = AiRunId::try_new("turn-after-revoke").expect("next");

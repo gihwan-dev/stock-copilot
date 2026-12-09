@@ -25,12 +25,15 @@ const CODEX_HOME_ENV_KEY: &str = "CODEX_HOME";
 const MAX_LINE_BYTES: usize = 1_048_576_usize;
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 const WARM_SHUTDOWN_GRACE_MS: u64 = 150_u64;
+const DEFAULT_PREFLIGHT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const STREAM_IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 pub const CODEX_WARM_MAX_AGE_SECONDS: u64 = 240_u64;
 const MAX_WARM_HANDSHAKE_LINES: usize = 64_usize;
 
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod warm_chat_unit_tests;
 
 static WORKSPACE_SEQUENCE: AtomicU64 = AtomicU64::new(1_u64);
 
@@ -193,6 +196,7 @@ pub struct CodexProviderConfig {
     allowed_cli_versions: Option<BTreeSet<String>>,
     codex_home: Option<PathBuf>,
     initialize_handshake: InitializeHandshake,
+    preflight_timeout: std::time::Duration,
 }
 
 impl fmt::Debug for CodexProviderConfig {
@@ -228,6 +232,7 @@ impl CodexProviderConfig {
             allowed_cli_versions: None,
             codex_home: None,
             initialize_handshake: InitializeHandshake::Skip,
+            preflight_timeout: DEFAULT_PREFLIGHT_TIMEOUT,
         }
     }
 
@@ -252,6 +257,12 @@ impl CodexProviderConfig {
     #[must_use]
     pub const fn with_initialize_handshake(mut self) -> Self {
         self.initialize_handshake = InitializeHandshake::Send;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_preflight_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.preflight_timeout = timeout;
         self
     }
 
@@ -516,6 +527,101 @@ impl Drop for RunGuard {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodexCancelState {
+    Active,
+    Cancelled,
+}
+
+struct CodexCancelSlot {
+    state: CodexCancelState,
+    target: Option<Arc<RunProcess>>,
+}
+
+#[derive(Clone)]
+pub struct CodexPreflightCancel {
+    slot: Arc<RwLock<CodexCancelSlot>>,
+}
+
+impl Default for CodexPreflightCancel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for CodexPreflightCancel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodexPreflightCancel")
+            .field("cancelled", &self.is_cancelled())
+            .finish()
+    }
+}
+
+impl CodexPreflightCancel {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            slot: Arc::new(RwLock::new(CodexCancelSlot {
+                state: CodexCancelState::Active,
+                target: None,
+            })),
+        }
+    }
+
+    fn lock_slot(&self) -> RwLockWriteGuard<'_, CodexCancelSlot> {
+        match self.slot.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        let guard = match self.slot.read() {
+            Ok(locked) => locked,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match guard.state {
+            CodexCancelState::Cancelled => true,
+            CodexCancelState::Active => false,
+        }
+    }
+
+    pub fn cancel(&self) {
+        let target = {
+            let mut guard = self.lock_slot();
+            guard.state = CodexCancelState::Cancelled;
+            guard.target.take()
+        };
+        if let Some(process) = target {
+            let _outcome = process.kill();
+        }
+    }
+
+    fn attach(&self, process: &Arc<RunProcess>) -> CodexCancelState {
+        let state = {
+            let mut guard = self.lock_slot();
+            match guard.state {
+                CodexCancelState::Cancelled => CodexCancelState::Cancelled,
+                CodexCancelState::Active => {
+                    guard.target = Some(Arc::clone(process));
+                    CodexCancelState::Active
+                }
+            }
+        };
+        if state == CodexCancelState::Cancelled {
+            let _outcome = process.kill();
+        }
+        state
+    }
+
+    fn finish_if_active(&self) -> CodexCancelState {
+        let mut guard = self.lock_slot();
+        guard.target = None;
+        guard.state
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexWarmLiveness {
     Alive,
     Exited,
@@ -526,8 +632,6 @@ struct CodexWarmInner {
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
     decoder: CodexAppServerDecoder,
-    model: ModelName,
-    effort: ReasoningEffort,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -728,18 +832,19 @@ impl CodexProvider {
     pub fn prewarm_chat_attached(
         &self,
         spec: &RunSpec,
-        mut attachment: CodexMcpAttachment,
+        attachment: CodexMcpAttachment,
     ) -> Result<CodexWarmOutcome, InformationError> {
-        if spec.kind() != RunKind::Analysis {
-            return Err(invalid());
-        }
-        if self.config.activation == CodexActivation::LockedUntilS09
-            || self.config.host_env.api_key == CodexApiKeyEnv::Present
-        {
-            return Err(unavailable());
-        }
+        self.prewarm_chat_attached_with_cancel(spec, attachment, &CodexPreflightCancel::new())
+    }
+
+    fn spawn_warm_codex_child(
+        &self,
+        spec: &RunSpec,
+        attachment: &mut CodexMcpAttachment,
+        cancel: &CodexPreflightCancel,
+    ) -> Result<CodexHandshakeInput, InformationError> {
         let work_dir = create_work_dir(&self.config.work_root).map_err(|_error| unavailable())?;
-        let Ok(mut command) = self.build_command(RunKind::Analysis, &work_dir, Some(&attachment))
+        let Ok(mut command) = self.build_command(RunKind::Analysis, &work_dir, Some(attachment))
         else {
             remove_dir(&work_dir);
             return Err(unavailable());
@@ -758,8 +863,14 @@ impl CodexProvider {
         if let Some(notice) = attachment.take_notice() {
             notice.notify(ProcessId::try_new(pid).ok());
         }
+        if cancel.attach(&guard.process) == CodexCancelState::Cancelled {
+            let _stop = guard.finish();
+            return Err(unavailable());
+        }
         let (Some(stdin), Some(stdout)) = (guard.child.stdin.take(), guard.child.stdout.take())
         else {
+            let _state = cancel.finish_if_active();
+            let _stop = guard.finish();
             return Err(unavailable());
         };
         let model = self.config.resolve_model(spec.model());
@@ -769,19 +880,38 @@ impl CodexProvider {
             &model,
             Some(&attachment.mcp_server_config),
         );
-        self.complete_codex_warm_handshake(CodexHandshakeInput {
+        Ok(CodexHandshakeInput {
             guard,
             stdin,
             stdout,
             thread_start,
-            model,
-            effort: spec.effort(),
         })
+    }
+
+    pub fn prewarm_chat_attached_with_cancel(
+        &self,
+        spec: &RunSpec,
+        mut attachment: CodexMcpAttachment,
+        cancel: &CodexPreflightCancel,
+    ) -> Result<CodexWarmOutcome, InformationError> {
+        match spec.kind() {
+            RunKind::Analysis => {}
+            RunKind::Collection => return Err(invalid()),
+        }
+        if self.config.activation == CodexActivation::LockedUntilS09
+            || self.config.host_env.api_key == CodexApiKeyEnv::Present
+            || cancel.is_cancelled()
+        {
+            return Err(unavailable());
+        }
+        let input = self.spawn_warm_codex_child(spec, &mut attachment, cancel)?;
+        self.complete_codex_warm_handshake(input, cancel)
     }
 
     fn complete_codex_warm_handshake(
         &self,
         mut input: CodexHandshakeInput,
+        cancel: &CodexPreflightCancel,
     ) -> Result<CodexWarmOutcome, InformationError> {
         let handshake = self.config.initialize_handshake;
         let opening = opening_requests(handshake, &input.thread_start);
@@ -789,13 +919,28 @@ impl CodexProvider {
             .iter()
             .any(|request| write_request(Some(&mut input.stdin), request).is_err())
         {
+            let _state = cancel.finish_if_active();
             return Err(unavailable());
         }
         let mut reader = BufReader::new(input.stdout);
         let mut decoder =
             CodexAppServerDecoder::new(self.config.expectation_for(RunKind::Analysis));
-        let check = read_warm_isolation_check(&mut reader, &mut decoder, handshake)?;
-        match check {
+        let check_result = read_warm_isolation_with_timeout(
+            &mut reader,
+            &mut decoder,
+            handshake,
+            self.config.preflight_timeout,
+            cancel,
+        );
+        if cancel.finish_if_active() == CodexCancelState::Cancelled {
+            {
+                let _closed_stdin = input.stdin;
+                let _closed_reader = reader;
+            }
+            let _stop = input.guard.finish();
+            return Err(unavailable());
+        }
+        match check_result? {
             IsolationCheck::Passed => {
                 if !child_is_alive(&mut input.guard.child) {
                     return Err(unavailable());
@@ -806,8 +951,6 @@ impl CodexProvider {
                         stdin: input.stdin,
                         reader,
                         decoder,
-                        model: input.model,
-                        effort: input.effort,
                     },
                 )))
             }
@@ -868,9 +1011,7 @@ impl CodexProvider {
             decoder: inner.decoder,
             initialize_handshake: self.config.initialize_handshake,
             thread_start: Value::Null,
-            prompt: None,
-            model: inner.model,
-            effort: inner.effort,
+            pending_turn: None,
             turn: TurnProgress::Asked,
             tx,
         };
@@ -958,9 +1099,11 @@ impl CodexProvider {
             decoder: CodexAppServerDecoder::new(self.config.expectation_for(request.kind)),
             initialize_handshake: self.config.initialize_handshake,
             thread_start,
-            prompt: request.prompt,
-            model: request.model,
-            effort: request.effort,
+            pending_turn: request.prompt.map(|prompt| PendingTurn {
+                prompt,
+                model: request.model,
+                effort: request.effort,
+            }),
             turn: TurnProgress::NotAsked,
             tx,
         }
@@ -1157,13 +1300,17 @@ impl CodexEventStream {
     }
 }
 
+struct PendingTurn {
+    prompt: String,
+    model: ModelName,
+    effort: ReasoningEffort,
+}
+
 struct ReaderSession {
     decoder: CodexAppServerDecoder,
     initialize_handshake: InitializeHandshake,
     thread_start: Value,
-    prompt: Option<String>,
-    model: ModelName,
-    effort: ReasoningEffort,
+    pending_turn: Option<PendingTurn>,
     turn: TurnProgress,
     tx: mpsc::SyncSender<ReaderMessage>,
 }
@@ -1367,10 +1514,10 @@ impl ReaderSession {
     }
 
     fn send_turn(&mut self, held: &mut Option<ChildStdin>) -> TurnRequest {
-        let Some(prompt) = self.prompt.take() else {
+        let Some(turn) = self.pending_turn.take() else {
             return TurnRequest::NothingToAsk;
         };
-        let request = turn_start_request(&prompt, &self.model, self.effort);
+        let request = turn_start_request(&turn.prompt, &turn.model, turn.effort);
         match write_request(held.as_mut(), &request) {
             Ok(()) => TurnRequest::Written,
             Err(_error) => TurnRequest::WriteFailed,
@@ -1383,8 +1530,30 @@ struct CodexHandshakeInput {
     stdin: ChildStdin,
     stdout: ChildStdout,
     thread_start: Value,
-    model: ModelName,
-    effort: ReasoningEffort,
+}
+
+fn read_warm_isolation_with_timeout(
+    reader: &mut BufReader<ChildStdout>,
+    decoder: &mut CodexAppServerDecoder,
+    handshake: InitializeHandshake,
+    timeout: std::time::Duration,
+    cancel: &CodexPreflightCancel,
+) -> Result<IsolationCheck, InformationError> {
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let cancel_for_timer = cancel.clone();
+    let Ok(timer_thread) = std::thread::Builder::new()
+        .name(String::from("codex-preflight-timeout"))
+        .spawn(move || match done_rx.recv_timeout(timeout) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => cancel_for_timer.cancel(),
+        })
+    else {
+        return Err(unavailable());
+    };
+    let result = read_warm_isolation_check(reader, decoder, handshake);
+    let _signaled = done_tx.send(());
+    let _joined = timer_thread.join();
+    result
 }
 
 fn read_warm_isolation_check(

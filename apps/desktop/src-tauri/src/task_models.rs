@@ -113,6 +113,18 @@ pub fn resolve_chat_settings(
 }
 
 #[must_use]
+pub fn apply_resolved_chat_settings(settings: &ResolvedChatSettings, spec: &RunSpec) -> RunSpec {
+    RunSpec::new(
+        spec.id().clone(),
+        spec.input().clone(),
+        settings.model.clone(),
+        settings.effort,
+        spec.purpose(),
+    )
+    .with_reply_shape(spec.reply_shape())
+}
+
+#[must_use]
 pub fn tuned(preferences: &AiPreferences, spec: RunSpec) -> RunSpec {
     let task = AiTask::for_purpose(spec.purpose());
     let Some(chosen) = preferences.chosen(task) else {

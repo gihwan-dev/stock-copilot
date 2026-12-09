@@ -12,6 +12,6 @@ pub use isolation::CodexIsolationExpectation;
 pub use provider::{
     CODEX_ALLOWED_ENV_KEYS, CODEX_FORBIDDEN_ENV_KEYS, CODEX_WARM_MAX_AGE_SECONDS, CodexActivation,
     CodexAnalysisProfile, CodexApiKeyEnv, CodexEventStream, CodexHostEnvironment,
-    CodexMcpAttachment, CodexProvider, CodexProviderConfig, CodexSpawnedPidNotice,
-    CodexWarmLiveness, CodexWarmOutcome, CodexWarmSession,
+    CodexMcpAttachment, CodexPreflightCancel, CodexProvider, CodexProviderConfig,
+    CodexSpawnedPidNotice, CodexWarmLiveness, CodexWarmOutcome, CodexWarmSession,
 };

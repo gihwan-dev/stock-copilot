@@ -2,8 +2,8 @@
 mod tests {
     use ai_codex::{
         CODEX_WARM_MAX_AGE_SECONDS, CodexActivation, CodexAnalysisProfile, CodexApiKeyEnv,
-        CodexHostEnvironment, CodexMcpAttachment, CodexProvider, CodexProviderConfig,
-        CodexSpawnedPidNotice, CodexWarmLiveness, CodexWarmOutcome,
+        CodexHostEnvironment, CodexMcpAttachment, CodexPreflightCancel, CodexProvider,
+        CodexProviderConfig, CodexSpawnedPidNotice, CodexWarmLiveness, CodexWarmOutcome,
     };
     use application::{
         AiEvent, AiEventStream, AiProvider, AiRunId, AnalysisPrompt, ChatHistory, ChatMessage,
@@ -170,6 +170,35 @@ mod tests {
         )
     }
 
+    fn assert_codex_stdin_with_history(stdin_log: &Path) {
+        let stdin_captured = fs::read_to_string(stdin_log).expect("stdin");
+        assert!(
+            stdin_captured.contains("\"method\":\"initialize\""),
+            "initialize sent"
+        );
+        assert!(
+            stdin_captured.contains("\"method\":\"thread/start\""),
+            "thread/start sent"
+        );
+        assert!(
+            stdin_captured.contains("\"method\":\"mcpServerStatus/list\""),
+            "mcpServerStatus/list sent"
+        );
+        assert!(
+            stdin_captured.contains("\"method\":\"turn/start\""),
+            "turn/start sent"
+        );
+        assert!(
+            stdin_captured.contains("<conversation_history>"),
+            "history wrapper present"
+        );
+        assert!(stdin_captured.contains("이전 답변"), "prior turn sent");
+        assert!(
+            stdin_captured.contains("오늘 시장 어때"),
+            "user message sent"
+        );
+    }
+
     #[test]
     fn codex_prewarm_reuses_app_server_handles_initialize_and_cleans_work_dir() {
         const {
@@ -178,8 +207,11 @@ mod tests {
         let dir = TempDirGuard::new("reuse");
         let spawns_file = dir.path().join("spawns.log");
         let stdin_log = dir.path().join("stdin.log");
-        let script_body = reuse_script_body(&spawns_file, &stdin_log);
-        let script = write_script(dir.path(), "fake-codex.sh", &script_body);
+        let script = write_script(
+            dir.path(),
+            "fake-codex.sh",
+            &reuse_script_body(&spawns_file, &stdin_log),
+        );
         let provider = make_provider(dir.path(), &script);
         let pids = Arc::new(RwLock::new(Vec::new()));
         let CodexWarmOutcome::Ready(session) = provider
@@ -221,12 +253,7 @@ mod tests {
                 .count(),
             1_usize
         );
-        let stdin_captured = fs::read_to_string(&stdin_log).expect("stdin");
-        assert!(stdin_captured.contains("\"method\":\"initialize\""));
-        assert!(stdin_captured.contains("\"method\":\"thread/start\""));
-        assert!(stdin_captured.contains("\"method\":\"mcpServerStatus/list\""));
-        assert!(stdin_captured.contains("\"method\":\"turn/start\""));
-        assert!(stdin_captured.contains("<conversation_history>"));
+        assert_codex_stdin_with_history(&stdin_log);
         assert!(!work_dir.exists(), "0700 work dir removed after completion");
     }
 
@@ -358,5 +385,311 @@ mod tests {
             panic!("expected unavailable on dead codex session");
         };
         assert!(!dying_dir.exists(), "dead session work dir cleaned");
+    }
+
+    fn pid_is_alive_or_zombie(pid: u32) -> bool {
+        std::process::Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    fn make_provider_with_security(
+        dir: &Path,
+        script: &Path,
+        activation: CodexActivation,
+        api_key: CodexApiKeyEnv,
+    ) -> CodexProvider {
+        let work_root = dir.join("work");
+        fs::create_dir_all(&work_root).expect("work root");
+        let env = CodexHostEnvironment::new(
+            dir.to_string_lossy().into_owned(),
+            String::from("/usr/bin:/bin"),
+            String::from("tester"),
+            api_key,
+        );
+        let profile = CodexAnalysisProfile {
+            expected_mcp_server: String::from("stock"),
+            analysis_tools: BTreeSet::from([String::from("get_portfolio")]),
+            mcp_server_config: json!({}),
+        };
+        let config = CodexProviderConfig::new(
+            script.to_path_buf(),
+            work_root,
+            env,
+            profile,
+            ModelName::try_new("gpt-6.1-sol").expect("model"),
+        )
+        .with_activation(activation)
+        .with_initialize_handshake();
+        CodexProvider::new(config)
+    }
+
+    #[test]
+    fn codex_prewarm_rejects_locked_until_s09_alone_and_api_key_present_alone() {
+        let dir = TempDirGuard::new("sec-gate");
+        let spawn_marker = dir.path().join("spawned");
+        let script = write_script(
+            dir.path(),
+            "should-not-run.sh",
+            &format!("#!/bin/sh\ntouch \"{}\"\n", spawn_marker.display()),
+        );
+
+        let locked_provider = make_provider_with_security(
+            dir.path(),
+            &script,
+            CodexActivation::LockedUntilS09,
+            CodexApiKeyEnv::Absent,
+        );
+        let locked_res = locked_provider.prewarm_chat_attached(
+            &chat_spec("codex-locked", "prewarm"),
+            attachment(Arc::new(RwLock::new(Vec::new()))),
+        );
+        let Err(InformationError::Unavailable(_)) = locked_res else {
+            panic!("expected Unavailable when LockedUntilS09 alone");
+        };
+        assert!(!spawn_marker.exists(), "locked gate must not spawn CLI");
+
+        let api_key_provider = make_provider_with_security(
+            dir.path(),
+            &script,
+            CodexActivation::S09Passed,
+            CodexApiKeyEnv::Present,
+        );
+        let api_key_res = api_key_provider.prewarm_chat_attached(
+            &chat_spec("codex-apikey", "prewarm"),
+            attachment(Arc::new(RwLock::new(Vec::new()))),
+        );
+        let Err(InformationError::Unavailable(_)) = api_key_res else {
+            panic!("expected Unavailable when ApiKeyPresent alone");
+        };
+        assert!(!spawn_marker.exists(), "api key gate must not spawn CLI");
+    }
+
+    #[test]
+    fn codex_warm_explicit_shutdown_sends_sigterm_and_drop_kills_without_sigterm() {
+        let dir = TempDirGuard::new("sigterm-drop");
+        let term_marker = dir.path().join("got-term");
+        let wait_body = format!(
+            "#!/bin/sh\ntrap 'touch \"{}\"; exit 0' TERM\nIFS= read -r l1\nprintf '%s\\n' '{}'\nIFS= read -r l2\nIFS= read -r l3\nprintf '%s\\n' '{}'\nIFS= read -r l4\nprintf '%s\\n' '{}'\nsleep 30 &\nwait $!\n",
+            term_marker.display(),
+            init_result_line(),
+            thread_start_result_line(),
+            mcp_status_line("connected"),
+        );
+        let script = write_script(dir.path(), "term-codex.sh", &wait_body);
+        let provider = make_provider(dir.path(), &script);
+
+        let shut_pids = Arc::new(RwLock::new(Vec::new()));
+        let CodexWarmOutcome::Ready(shut_session) = provider
+            .prewarm_chat_attached(
+                &chat_spec("codex-term-pw", "prewarm"),
+                attachment(Arc::clone(&shut_pids)),
+            )
+            .expect("prewarm")
+        else {
+            panic!("ready");
+        };
+        let shut_pid = *shut_pids.read().expect("pids").first().expect("pid");
+        let shut_dir = shut_session.work_dir().expect("dir");
+        shut_session.shutdown();
+        assert!(term_marker.exists(), "explicit shutdown must send SIGTERM");
+        assert!(!shut_dir.exists(), "shutdown removes work dir");
+        assert!(
+            !pid_is_alive_or_zombie(shut_pid),
+            "shutdown reaps codex child"
+        );
+
+        let _removed = fs::remove_file(&term_marker);
+        let drop_pids = Arc::new(RwLock::new(Vec::new()));
+        let CodexWarmOutcome::Ready(drop_session) = provider
+            .prewarm_chat_attached(
+                &chat_spec("codex-drop-pw", "prewarm"),
+                attachment(Arc::clone(&drop_pids)),
+            )
+            .expect("prewarm")
+        else {
+            panic!("ready");
+        };
+        let drop_pid = *drop_pids.read().expect("pids").first().expect("pid");
+        let drop_dir = drop_session.work_dir().expect("dir");
+        {
+            let _dropped = drop_session;
+        }
+        assert!(!term_marker.exists(), "drop uses SIGKILL not SIGTERM");
+        assert!(!drop_dir.exists(), "drop removes work dir");
+        assert!(
+            !pid_is_alive_or_zombie(drop_pid),
+            "drop reaps codex child without zombie"
+        );
+    }
+
+    #[test]
+    fn codex_send_on_warm_empty_history_sends_direct_prompt_without_history_tag() {
+        let dir = TempDirGuard::new("empty-hist");
+        let spawns_file = dir.path().join("spawns.log");
+        let stdin_log = dir.path().join("stdin.log");
+        let script = write_script(
+            dir.path(),
+            "fake-codex-empty.sh",
+            &reuse_script_body(&spawns_file, &stdin_log),
+        );
+        let provider = make_provider(dir.path(), &script);
+        let CodexWarmOutcome::Ready(session) = provider
+            .prewarm_chat_attached(
+                &chat_spec("codex-empty-pw", "prewarm"),
+                attachment(Arc::new(RwLock::new(Vec::new()))),
+            )
+            .expect("prewarm")
+        else {
+            panic!("ready");
+        };
+        let prompt = "코덱스 빈 이력 질문";
+        let mut stream = provider
+            .send_on_warm(
+                session,
+                &chat_spec("codex-empty-turn", prompt),
+                &ChatHistory::new(Vec::new()),
+                &UntrustedText::try_new(prompt).expect("msg"),
+            )
+            .expect("send on warm");
+        let (texts, _iso) = collect_warm_stream(&mut stream);
+        assert_eq!(texts, vec![String::from("코덱스 예열 응답")]);
+        let stdin_captured = fs::read_to_string(&stdin_log).expect("stdin");
+        assert!(
+            stdin_captured.contains(prompt),
+            "empty history sends direct spec prompt"
+        );
+        assert!(
+            !stdin_captured.contains("<conversation_history>"),
+            "empty history omits conversation_history tag"
+        );
+    }
+
+    fn make_timed_provider(
+        dir: &Path,
+        script: &Path,
+        work_root: &Path,
+        timeout: std::time::Duration,
+    ) -> CodexProvider {
+        let env = CodexHostEnvironment::new(
+            dir.to_string_lossy().into_owned(),
+            String::from("/usr/bin:/bin"),
+            String::from("tester"),
+            CodexApiKeyEnv::Absent,
+        );
+        let profile = CodexAnalysisProfile {
+            expected_mcp_server: String::from("stock"),
+            analysis_tools: BTreeSet::from([String::from("get_portfolio")]),
+            mcp_server_config: json!({}),
+        };
+        CodexProvider::new(
+            CodexProviderConfig::new(
+                script.to_path_buf(),
+                work_root.to_path_buf(),
+                env,
+                profile,
+                ModelName::try_new("gpt-6.1-sol").expect("model"),
+            )
+            .with_activation(CodexActivation::S09Passed)
+            .with_initialize_handshake()
+            .with_preflight_timeout(timeout),
+        )
+    }
+
+    #[test]
+    fn codex_prewarm_enforces_finite_timeout_on_hung_cli() {
+        let dir = TempDirGuard::new("hang-timeout");
+        let hang_script = write_script(
+            dir.path(),
+            "hang-codex.sh",
+            "#!/bin/sh\nIFS= read -r l1\nsleep 30\n",
+        );
+        let work_root = dir.path().join("work");
+        fs::create_dir_all(&work_root).expect("work root");
+        let timeout_provider = Arc::new(make_timed_provider(
+            dir.path(),
+            &hang_script,
+            &work_root,
+            std::time::Duration::from_millis(120_u64),
+        ));
+        let timeout_pids = Arc::new(RwLock::new(Vec::new()));
+        let (timeout_tx, timeout_rx) = std::sync::mpsc::channel();
+        let timeout_worker = {
+            let provider_ref = Arc::clone(&timeout_provider);
+            let pids_ref = Arc::clone(&timeout_pids);
+            std::thread::spawn(move || {
+                let result = provider_ref.prewarm_chat_attached(
+                    &chat_spec("codex-timeout", "prewarm"),
+                    attachment(pids_ref),
+                );
+                let _sent = timeout_tx.send(result);
+            })
+        };
+        let timeout_res = timeout_rx
+            .recv_timeout(std::time::Duration::from_secs(3_u64))
+            .expect("codex preflight timeout must return promptly");
+        timeout_worker.join().expect("timeout worker join");
+        let Err(InformationError::Unavailable(_)) = timeout_res else {
+            panic!("expected Unavailable on codex preflight timeout");
+        };
+        let timed_out_pid = timeout_pids.read().expect("pids").first().copied();
+        if let Some(pid) = timed_out_pid {
+            assert!(!pid_is_alive_or_zombie(pid), "timed out codex child reaped");
+        }
+    }
+
+    #[test]
+    fn codex_prewarm_unblocks_on_external_cancel_for_hung_cli() {
+        let dir = TempDirGuard::new("hang-cancel");
+        let hang_script = write_script(
+            dir.path(),
+            "hang-codex.sh",
+            "#!/bin/sh\nIFS= read -r l1\nsleep 30\n",
+        );
+        let work_root = dir.path().join("work");
+        fs::create_dir_all(&work_root).expect("work root");
+        let cancel_provider = Arc::new(make_timed_provider(
+            dir.path(),
+            &hang_script,
+            &work_root,
+            std::time::Duration::from_secs(20_u64),
+        ));
+        let cancel = CodexPreflightCancel::new();
+        let cancel_trigger = cancel.clone();
+        let cancel_pids = Arc::new(RwLock::new(Vec::new()));
+        let (cancel_tx, cancel_rx) = std::sync::mpsc::channel();
+        let worker = {
+            let provider_ref = Arc::clone(&cancel_provider);
+            let pids_ref = Arc::clone(&cancel_pids);
+            std::thread::spawn(move || {
+                let result = provider_ref.prewarm_chat_attached_with_cancel(
+                    &chat_spec("codex-cancel", "prewarm"),
+                    attachment(pids_ref),
+                    &cancel,
+                );
+                let _sent = cancel_tx.send(result);
+            })
+        };
+        pause_ms(60_u64);
+        cancel_trigger.cancel();
+        let cancel_res = cancel_rx
+            .recv_timeout(std::time::Duration::from_secs(3_u64))
+            .expect("codex cancel must unblock immediately");
+        worker.join().expect("join");
+        let Err(InformationError::Unavailable(_)) = cancel_res else {
+            panic!("expected Unavailable on codex external cancel");
+        };
+        let cancelled_pid = cancel_pids.read().expect("pids").first().copied();
+        if let Some(pid) = cancelled_pid {
+            assert!(!pid_is_alive_or_zombie(pid), "cancelled codex child reaped");
+        }
+        assert_eq!(
+            fs::read_dir(&work_root).expect("work").count(),
+            0_usize,
+            "cancelled codex preflight cleans work root"
+        );
     }
 }
