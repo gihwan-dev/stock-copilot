@@ -57,7 +57,9 @@ use src_tauri::order_tracking::{
     OrderTrackingService, OrderTrackingSlot, OrderTrackingState, OrderTrackingSubscriber,
     PreparedSubmission, PreparedSubmissionReader, order_tracking_event_kinds,
 };
-use src_tauri::platform::collector::{CollectorFeed, CollectorFeeds, SharedFeed};
+use src_tauri::platform::collector::{
+    CollectorFeed, CollectorFeeds, CollectorTelemetryBoard, SharedFeed,
+};
 use src_tauri::platform::dart_usage::DartUsageMeter;
 use src_tauri::platform::intraday::{BridgedIntradayWatch, IntradayWatchSlot};
 use src_tauri::platform::notifier::{
@@ -2683,6 +2685,7 @@ fn product_builder(
     };
     let with_feeds = sources_builder
         .manage(feeds)
+        .manage(CollectorTelemetryBoard::default())
         .manage(tracking)
         .manage(hints)
         .manage(http.dart_usage);

@@ -15,7 +15,7 @@ use application::{
 };
 use application::{DART_DAILY_CALL_LIMIT, fomc_day};
 use application::{SecretStore, SourceState, SourceStatusRepository};
-use domain::{DataSource, Timestamp};
+use domain::{DataSource, Nanosecond, SpanSeconds, TimeSpan, Timestamp};
 use scheduler::LoopControl;
 use sources::{NewsLinkHints, TrackedTargets};
 use std::collections::{BTreeMap, BTreeSet};
@@ -199,6 +199,10 @@ fn reusable(at: Timestamp, now: Timestamp, plan: &CollectionPlan) -> Option<Coll
 }
 
 impl CollectionPlanner for ReusedPlan {
+    fn disabled(&self) -> SwitchFuture<'_> {
+        self.inner.disabled()
+    }
+
     fn plan(&self) -> PlanFuture<'_> {
         Box::pin(async move {
             let now = self.clock.now();
@@ -323,6 +327,20 @@ impl ScheduledFeed {
         self.startup = Some(startup);
         self
     }
+
+    fn due(
+        &self,
+        plan: &CollectionPlan,
+        disabled: &BTreeSet<DataSource>,
+        state: &FeedState,
+        now: Timestamp,
+    ) -> CollectionDue {
+        if self.source.is_some_and(|source| disabled.contains(&source)) {
+            return CollectionDue::Off;
+        }
+        let cadence = effective_cadence(plan.cadence(self.target), state.failures);
+        collection_due(cadence, state.last_attempt, now)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -353,6 +371,61 @@ pub struct CollectorRoundReport {
     pub failed: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum CollectorActivityState {
+    #[default]
+    Idle,
+    Running {
+        started_at: Timestamp,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct CollectorTelemetrySnapshot {
+    activity: CollectorActivityState,
+    next_check_at: Option<Timestamp>,
+}
+
+impl CollectorTelemetrySnapshot {
+    pub(crate) const fn activity(self) -> CollectorActivityState {
+        self.activity
+    }
+
+    pub(crate) const fn next_check_at(self) -> Option<Timestamp> {
+        self.next_check_at
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CollectorTelemetryBoard(watch::Sender<CollectorTelemetrySnapshot>);
+
+impl CollectorTelemetryBoard {
+    pub(crate) fn snapshot(&self) -> CollectorTelemetrySnapshot {
+        *self.0.borrow()
+    }
+
+    fn set_activity(&self, activity: CollectorActivityState) {
+        self.0.send_modify(|snapshot| snapshot.activity = activity);
+    }
+
+    fn set_next_check(&self, next: Option<Timestamp>) {
+        self.0.send_modify(|snapshot| snapshot.next_check_at = next);
+    }
+
+    fn start(&self, started_at: Timestamp) -> CollectorActivityGuard<'_> {
+        self.set_activity(CollectorActivityState::Running { started_at });
+        CollectorActivityGuard(self)
+    }
+}
+
+struct CollectorActivityGuard<'a>(&'a CollectorTelemetryBoard);
+
+impl Drop for CollectorActivityGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set_activity(CollectorActivityState::Idle);
+    }
+}
+
 struct CollectorInner {
     feeds: Vec<ScheduledFeed>,
     planner: Arc<dyn CollectionPlanner>,
@@ -364,6 +437,7 @@ struct CollectorInner {
 #[derive(Clone)]
 pub struct FeedCollectorWorker {
     inner: Arc<CollectorInner>,
+    telemetry: Option<CollectorTelemetryBoard>,
 }
 
 impl Debug for FeedCollectorWorker {
@@ -391,6 +465,7 @@ impl FeedCollectorWorker {
             })
             .collect();
         Self {
+            telemetry: None,
             inner: Arc::new(CollectorInner {
                 feeds,
                 planner,
@@ -401,18 +476,48 @@ impl FeedCollectorWorker {
         }
     }
 
+    #[must_use]
+    pub fn with_telemetry(mut self, board: CollectorTelemetryBoard) -> Self {
+        self.telemetry = Some(board);
+        self
+    }
+
+    fn next_check_at(
+        &self,
+        plan: &CollectionPlan,
+        disabled: &BTreeSet<DataSource>,
+        states: &[FeedState],
+    ) -> Option<Timestamp> {
+        let now = self.inner.clock.now();
+        let mut earliest = None;
+        for (feed, state) in self.inner.feeds.iter().zip(states) {
+            match feed.due(plan, disabled, state, now) {
+                CollectionDue::Off => {}
+                CollectionDue::At(at) => {
+                    earliest = Some(earliest.map_or(at, |current: Timestamp| current.min(at)));
+                }
+                CollectionDue::Now => {
+                    let tick = self.inner.tick;
+                    let span = TimeSpan::try_new(
+                        SpanSeconds::new(tick.as_secs()),
+                        Nanosecond::new(tick.subsec_nanos()),
+                    )
+                    .ok()?;
+                    return now.checked_add(span).ok();
+                }
+            }
+        }
+        earliest
+    }
+
     pub async fn collect_due(&self) -> CollectorRoundReport {
         let plan = self.inner.planner.plan().await;
         let disabled = self.inner.planner.disabled().await;
         let mut states = self.inner.states.lock().await;
         let mut report = CollectorRoundReport::default();
         for (feed, state) in self.inner.feeds.iter().zip(states.iter_mut()) {
-            if feed.source.is_some_and(|source| disabled.contains(&source)) {
-                continue;
-            }
             let now = self.inner.clock.now();
-            let cadence = effective_cadence(plan.cadence(feed.target), state.failures);
-            match collection_due(cadence, state.last_attempt, now) {
+            match feed.due(&plan, &disabled, state, now) {
                 CollectionDue::Now => {}
                 CollectionDue::At(_) | CollectionDue::Off => continue,
             }
@@ -425,7 +530,11 @@ impl FeedCollectorWorker {
             }
             report.attempted = report.attempted.saturating_add(1);
             state.last_attempt = Some(now);
-            match runner.collect(state.cursor.clone()).await {
+            let result = {
+                let _activity = self.telemetry.as_ref().map(|board| board.start(now));
+                runner.collect(state.cursor.clone()).await
+            };
+            match result {
                 Ok(round) => {
                     state.failures = match round.outcome {
                         FeedRoundOutcome::SourceFailed => state.failures.saturating_add(1),
@@ -440,6 +549,10 @@ impl FeedCollectorWorker {
                     report.failed = report.failed.saturating_add(1);
                 }
             }
+        }
+        if let Some(board) = &self.telemetry {
+            let next = self.next_check_at(&plan, &disabled, &states);
+            board.set_next_check(next);
         }
         report
     }
@@ -480,9 +593,9 @@ pub struct AppFeedRunner<R: Runtime, P: PortTypes, F> {
 pub const RELINK_DAYS: u64 = 14;
 
 fn application_window(now: Timestamp) -> Option<Timestamp> {
-    let span = domain::TimeSpan::try_new(
-        domain::SpanSeconds::new(RELINK_DAYS.saturating_mul(86_400)),
-        domain::Nanosecond::new(0),
+    let span = TimeSpan::try_new(
+        SpanSeconds::new(RELINK_DAYS.saturating_mul(86_400)),
+        Nanosecond::new(0),
     )
     .ok()?;
     now.checked_sub(span).ok()
@@ -835,7 +948,7 @@ pub fn app_collector<R: Runtime, P: PortTypes>(
             }
         })
         .collect();
-    FeedCollectorWorker::new(
+    let worker = FeedCollectorWorker::new(
         scheduled,
         Arc::new(ReusedPlan::new(
             Arc::new(AppCollectionPlanner::<R, P>::new(app.clone())),
@@ -843,5 +956,9 @@ pub fn app_collector<R: Runtime, P: PortTypes>(
         )),
         clock,
         Duration::from_secs(COLLECTOR_TICK_SECONDS),
-    )
+    );
+    match app.try_state::<CollectorTelemetryBoard>() {
+        Some(board) => worker.with_telemetry(board.inner().clone()),
+        None => worker,
+    }
 }

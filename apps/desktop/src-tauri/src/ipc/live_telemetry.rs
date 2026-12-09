@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use application::{Clock, SourceStatus, StoredView};
+use application::{Clock, SourceState, SourceStatus, StoredView};
 use domain::{
     DataSource, FxPair, FxRateKind, KnownMarket, PortfolioValuation, SyncOutcome, Timestamp, Total,
 };
@@ -22,10 +22,15 @@ use super::self_check::{SelfCheckIpcState, UiCheckDetail};
 use super::signals::SignalsIpcState;
 use super::state::{ScreenState, SecretPresence};
 use crate::holdings_link::InstrumentDirectory;
+use crate::platform::collector::{
+    CollectorActivityState, CollectorTelemetryBoard, CollectorTelemetrySnapshot,
+};
 use crate::platform::job_settings::ScheduleIpcState;
 use crate::toss_link::{TossConnectionState, TossLinkState};
 use crate::toss_stream::{StreamRuntimeState, TossStreamRuntime};
 
+#[cfg(test)]
+mod collector_tests;
 #[cfg(test)]
 mod tests;
 
@@ -551,15 +556,29 @@ fn push_unique_task(tasks: &mut Vec<UiTelemetryTask>, candidate: UiTelemetryTask
     }
 }
 
-fn collect_active_tasks(inputs: &TelemetryInputs) -> Vec<UiTelemetryTask> {
+const fn collector_running(collector: CollectorTelemetrySnapshot) -> bool {
+    match collector.activity() {
+        CollectorActivityState::Idle => false,
+        CollectorActivityState::Running {
+            started_at: _started_at,
+        } => true,
+    }
+}
+
+fn collect_active_tasks(
+    inputs: &TelemetryInputs,
+    collector: CollectorTelemetrySnapshot,
+) -> Vec<UiTelemetryTask> {
     let mut tasks = Vec::new();
-    for (id, activity) in &inputs.job_activity {
-        if is_active_job(*activity) {
+    let collector_job = collector_running(collector)
+        .then_some((ScheduledJobId::NewsCollection, JobActivity::Running));
+    for (id, activity) in inputs.job_activity.iter().copied().chain(collector_job) {
+        if is_active_job(activity) {
             push_unique_task(
                 &mut tasks,
                 UiTelemetryTask {
-                    kind: task_kind_for_job(*id),
-                    detail: task_detail_for_job(*id).map(String::from),
+                    kind: task_kind_for_job(id),
+                    detail: task_detail_for_job(id).map(String::from),
                 },
             );
         }
@@ -719,11 +738,28 @@ fn build_exchange_rate_channel(
 
 fn build_disclosures_news_channel(
     inputs: &TelemetryInputs,
+    collector: CollectorTelemetrySnapshot,
 ) -> (UiTelemetryChannel, Option<Timestamp>) {
-    let active = any_job_active(&inputs.job_activity, &[ScheduledJobId::NewsCollection]);
+    let active = collector_running(collector)
+        || any_job_active(&inputs.job_activity, &[ScheduledJobId::NewsCollection]);
+    let mut observed = inputs
+        .source_statuses
+        .iter()
+        .filter(|status| {
+            is_disclosure_or_news_source(status.source()) && status.last_attempt_at().is_some()
+        })
+        .peekable();
+    let all_failed = observed.peek().is_some()
+        && observed.all(|status| match status.state() {
+            SourceState::Failed(_error) => true,
+            SourceState::Healthy
+            | SourceState::NoData
+            | SourceState::NeverRun
+            | SourceState::NotConfigured => false,
+        });
     let health = if active {
         UiTelemetryHealth::Active
-    } else if any_job_failed(&inputs.jobs, &[ScheduledJobId::NewsCollection]) {
+    } else if all_failed || any_job_failed(&inputs.jobs, &[ScheduledJobId::NewsCollection]) {
         UiTelemetryHealth::Error
     } else {
         UiTelemetryHealth::Idle
@@ -735,7 +771,10 @@ fn build_disclosures_news_channel(
             &[ScheduledJobId::NewsCollection],
         ))
         .max();
-    let next_check = min_job_next_due(&inputs.jobs, &[ScheduledJobId::NewsCollection]);
+    let next_check = min_job_next_due(&inputs.jobs, &[ScheduledJobId::NewsCollection])
+        .into_iter()
+        .chain(collector.next_check_at())
+        .min();
     channel(
         UiTelemetryChannelId::DisclosuresNews,
         UiTelemetryTransport::Scheduled,
@@ -790,6 +829,7 @@ fn build_ai_jobs_channel(inputs: &TelemetryInputs) -> (UiTelemetryChannel, Optio
 
 fn build_channels(
     inputs: &TelemetryInputs,
+    collector: CollectorTelemetrySnapshot,
     market_link: UiMarketLinkState,
     broker_health: BrokerLinkHealth,
 ) -> (Vec<UiTelemetryChannel>, Option<Timestamp>) {
@@ -797,7 +837,7 @@ fn build_channels(
         build_toss_quote_channel(inputs, market_link),
         build_account_sync_channel(inputs, broker_health),
         build_exchange_rate_channel(inputs),
-        build_disclosures_news_channel(inputs),
+        build_disclosures_news_channel(inputs, collector),
         build_fundamentals_macro_channel(inputs),
         build_ai_jobs_channel(inputs),
     ];
@@ -808,13 +848,20 @@ fn build_channels(
 
 #[must_use]
 pub fn assemble_live_telemetry(inputs: &TelemetryInputs) -> Option<UiLiveTelemetry> {
+    assemble_with_collector(inputs, CollectorTelemetrySnapshot::default())
+}
+
+fn assemble_with_collector(
+    inputs: &TelemetryInputs,
+    collector: CollectorTelemetrySnapshot,
+) -> Option<UiLiveTelemetry> {
     let server_now = kst_iso(inputs.now)?;
     let kr_market = resolve_market_open(inputs.now, KnownMarket::Kr, inputs.cached_kr_open);
     let us_market = resolve_market_open(inputs.now, KnownMarket::Us, inputs.cached_us_open);
     let broker_health = broker_link_health(inputs.toss_detail, inputs.toss_keys);
     let market_link = resolve_market_link(inputs.stream, broker_health, kr_market, us_market);
-    let active_tasks = collect_active_tasks(inputs);
-    let (channels, latest_received) = build_channels(inputs, market_link, broker_health);
+    let active_tasks = collect_active_tasks(inputs, collector);
+    let (channels, latest_received) = build_channels(inputs, collector, market_link, broker_health);
     let last_checked_at = latest_received
         .and_then(kst_iso)
         .or_else(|| Some(server_now.clone()));
@@ -966,9 +1013,7 @@ fn infer_toss_keys(
     }
 }
 
-pub async fn load_live_telemetry<R: Runtime>(
-    app: &AppHandle<R>,
-) -> Result<UiLiveTelemetry, IpcError> {
+async fn read_inputs<R: Runtime>(app: &AppHandle<R>) -> Result<TelemetryInputs, IpcError> {
     let now = app
         .try_state::<LiveTelemetryClock>()
         .map(|clock| clock.now())
@@ -1007,7 +1052,7 @@ pub async fn load_live_telemetry<R: Runtime>(
         .try_state::<DashboardReader>()
         .map_or_else(Vec::new, |reader| reader.active_work());
     let active_estimates = collect_active_estimates(app);
-    assemble_live_telemetry(&TelemetryInputs {
+    Ok(TelemetryInputs {
         now,
         stream,
         toss_detail,
@@ -1021,7 +1066,18 @@ pub async fn load_live_telemetry<R: Runtime>(
         active_research,
         active_estimates,
     })
-    .ok_or(IpcError {
+}
+
+pub async fn load_live_telemetry<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<UiLiveTelemetry, IpcError> {
+    let inputs = read_inputs(app).await?;
+    let collector = app
+        .try_state::<CollectorTelemetryBoard>()
+        .map_or_else(CollectorTelemetrySnapshot::default, |board| {
+            board.snapshot()
+        });
+    assemble_with_collector(&inputs, collector).ok_or(IpcError {
         kind: IpcErrorKind::Bug,
     })
 }
