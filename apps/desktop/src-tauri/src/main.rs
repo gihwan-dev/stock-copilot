@@ -66,6 +66,7 @@ use src_tauri::platform::notifier::{
 };
 use src_tauri::platform::peer_process::PsPeerInspector;
 use src_tauri::platform::resolution::{ResolutionData, ResolutionDataSlot, ResolutionSource};
+use src_tauri::platform::rule_signal_export::RULE_SIGNAL_EXPORTS_PARENT;
 use src_tauri::platform::scheduling::SpecWatchInputs;
 use src_tauri::platform::single_instance::{
     ActivationSlot, InstanceAcquisition, InstanceSlot, SingleInstanceGuard, SocketPath,
@@ -635,10 +636,10 @@ const WIPED_SECRETS: [application::SecretKey; 7] = [
     application::SecretKey::FredApiKey,
 ];
 
-struct ProductDataCare {
+struct ProductDataCare<S> {
     repositories: Arc<SqliteRepositories>,
-    secrets: Arc<ProductSecrets>,
-    fundamentals: Arc<RememberedFundamentals<ProductFundamentals<ProductSecrets>>>,
+    secrets: Arc<S>,
+    fundamentals: Arc<RememberedFundamentals<ProductFundamentals<S>>>,
     clock: Arc<platform_macos::SystemClock>,
     events: Arc<application::EventBus>,
 }
@@ -663,7 +664,17 @@ fn remove_stored_files(data_directory: &Path) -> Result<(), application::SystemP
     if cli_versions.exists() {
         std::fs::remove_file(&cli_versions).map_err(|_locked| storage_failure())?;
     }
-    Ok(())
+    let exports = data_directory.join(RULE_SIGNAL_EXPORTS_PARENT);
+    match std::fs::symlink_metadata(&exports) {
+        Ok(meta) if meta.file_type().is_symlink() || meta.is_file() => {
+            std::fs::remove_file(&exports).map_err(|_locked| storage_failure())
+        }
+        Ok(meta) if meta.is_dir() => {
+            std::fs::remove_dir_all(&exports).map_err(|_locked| storage_failure())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) | Err(_) => Err(storage_failure()),
+    }
 }
 
 const EXPORT_FILE_NAME: &str = "stock-copilot-backup.db";
@@ -694,7 +705,9 @@ fn copy_staged_backup(staging: &Path, target: &Path) -> Result<(), application::
     std::fs::remove_dir_all(staging).map_err(|_locked| storage_failure())
 }
 
-impl DataCare for ProductDataCare {
+impl<S: application::SecretStore + application::OptionalSecretStore + 'static> DataCare
+    for ProductDataCare<S>
+{
     fn export_to(
         &self,
         staging: PathBuf,
@@ -714,7 +727,6 @@ impl DataCare for ProductDataCare {
         directory: PathBuf,
     ) -> BoxFuture<'_, Result<(), application::SystemPortError>> {
         Box::pin(async move {
-            use application::SecretStore as _;
             let key = self
                 .secrets
                 .load(application::SecretKey::DatabaseEncryptionKey)
@@ -732,7 +744,6 @@ impl DataCare for ProductDataCare {
         data_directory: PathBuf,
     ) -> BoxFuture<'_, Result<(), application::SystemPortError>> {
         Box::pin(async move {
-            use application::SecretStore as _;
             let _closed = self.repositories.shared().close().await?;
             remove_stored_files(&data_directory)?;
             for key in WIPED_SECRETS {
@@ -11130,6 +11141,41 @@ mod pr5_live_sources_tests {
         }
     }
 
+    #[test]
+    fn wipe_removes_rule_signal_exports_directory() {
+        use super::DataCare as _;
+
+        let data = std::path::PathBuf::from("../../../target/wipe-exports")
+            .join(std::process::id().to_string());
+        let exports = data.join("exports");
+        let signals = exports.join("rule-signals");
+        std::fs::create_dir_all(&signals).expect("내보내기 폴더");
+        for name in ["rule-signals-2026-12-09.json", "rule-signals-latest.json"] {
+            std::fs::write(signals.join(name), b"{}").expect("내보내기 파일");
+        }
+
+        let secrets = Arc::new(MemorySecrets::default());
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        let fundamentals = super::ProductFundamentals::new(&clock, Arc::clone(&secrets));
+        let care = super::ProductDataCare {
+            repositories: Arc::new(store_sqlite::SqliteRepositories::new(
+                store_sqlite::SharedDatabase::new(),
+            )),
+            secrets,
+            fundamentals: Arc::new(RememberedFundamentals::new(fundamentals)),
+            clock,
+            events: Arc::new(EventBus::default()),
+        };
+        tauri::async_runtime::block_on(care.wipe(data.clone())).expect("전체 삭제");
+        assert_eq!(
+            std::fs::symlink_metadata(&exports)
+                .expect_err("내보내기 폴더 삭제")
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+        std::fs::remove_dir(data).expect("빈 데이터 폴더 정리");
+    }
+
     fn now() -> Timestamp {
         broker_toss::TossTimestamp::try_from("2026-12-06T00:00:00Z")
             .expect("clock")
@@ -13436,6 +13482,53 @@ mod pr7a_runtime_wiring_tests {
         fn drop(&mut self) {
             let _cleaned = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn wipe_unlinks_exports_without_removing_external_files() {
+        let data = TempDir::new("wipe-data");
+        let external = TempDir::new("wipe-external");
+        let record = external.path().join("rule-signals-latest.json");
+        std::fs::write(&record, b"{}").expect("외부 파일");
+        let exports = data.path().join("exports");
+        std::os::unix::fs::symlink(external.path(), &exports).expect("외부 폴더 링크");
+
+        super::remove_stored_files(data.path()).expect("파일 삭제");
+        assert_eq!(
+            std::fs::symlink_metadata(exports)
+                .expect_err("링크 삭제")
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(std::fs::read(record).expect("외부 파일 보존"), b"{}");
+    }
+
+    #[test]
+    fn wipe_removes_a_regular_exports_file_and_allows_repeated_cleanup() {
+        let data = TempDir::new("wipe-file");
+        let exports = data.path().join("exports");
+        std::fs::write(&exports, b"{}").expect("내보내기 파일");
+
+        super::remove_stored_files(data.path()).expect("파일 삭제");
+        assert_eq!(
+            std::fs::symlink_metadata(exports)
+                .expect_err("파일 삭제")
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+        super::remove_stored_files(data.path()).expect("빈 폴더 재삭제");
+    }
+
+    #[test]
+    fn wipe_reports_exports_metadata_failure() {
+        let data = TempDir::new("wipe-metadata");
+        let file = data.path().join("file");
+        std::fs::write(&file, b"{}").expect("일반 파일");
+
+        assert_eq!(
+            super::remove_stored_files(&file),
+            Err(super::storage_failure())
+        );
     }
 
     struct WiringTestPorts;
