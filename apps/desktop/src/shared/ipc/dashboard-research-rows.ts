@@ -10,8 +10,7 @@ import {
 
 type QuantRoleView = "held" | "candidate";
 export type CandidateMarketView = "kr" | "us";
-export type ReviewTierView =
-  "priorityReview" | "watchPending" | "cautionNeeded";
+type ReviewTierView = "priorityReview" | "watchPending" | "cautionNeeded";
 export type RecommendationGradeView =
   | "strongRecommend"
   | "positiveReview"

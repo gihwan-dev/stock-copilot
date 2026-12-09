@@ -48,11 +48,12 @@ test("DashboardResearch shows real scores, data-missing rows and macro key state
   );
   const bundle = await screenDom(`
     import {createElement as h} from "react";
-    import {render,cleanup} from "@testing-library/react";
+    import {render,fireEvent,cleanup} from "@testing-library/react";
     import {QueryClientProvider} from "@tanstack/react-query";
     import {createAppQueryClient} from QUERY_ENTRY;
     import {mockCommands} from MOCK_IPC_ENTRY;
     import {useDashboardResearch} from ${JSON.stringify(research)};
+    window.click = fireEvent.click;
     window.cleanup = cleanup;
     window.showTopic = (topic, section) => {
       const plain = {status:"empty",asOf:null,entries:[],sources:[]};
@@ -99,9 +100,20 @@ test("DashboardResearch shows real scores, data-missing rows and macro key state
         },
       ],
     });
-    assert.ok(await candidates.findByText("82.4", { exact: true }));
-    assert.ok(candidates.getByText("지금 우선 검토", { exact: true }));
-    assert.ok(candidates.getByText("단기 급등 과열", { exact: true }));
+    assert.ok(
+      (await candidates.findAllByText("82.4", { exact: true })).length >= 1,
+    );
+    assert.ok(
+      candidates.getAllByText("우선 추천", { exact: true }).length >= 1,
+    );
+    assert.ok(
+      candidates.getAllByText("단기 급등 과열", { exact: true }).length >= 1,
+    );
+    w.click(
+      candidates
+        .getByText("보유 종목과 비교 보기", { exact: true })
+        .closest("button"),
+    );
     assert.ok(candidates.getByText("데이터 없음", { exact: true }));
     assert.ok(
       candidates.getByText("DART 키가 없어 재무를 읽지 못했어요", {

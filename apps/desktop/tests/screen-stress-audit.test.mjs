@@ -56,87 +56,102 @@ const assertNoWindowFillIssues = async (page, errors, label) => {
 const checkComparisonLayout = async (page) => {
   const candidates = page.locator("#candidates");
   await expect(candidates).toBeVisible();
+  await expect(
+    candidates.getByRole("heading", { name: "주목할 새 후보", exact: true }),
+  ).toBeVisible();
   const table = candidates.locator("table").first();
   await expect(table).toBeVisible();
 
-  const metrics = await page.evaluate(() => {
-    const panel = globalThis.document.querySelector("#candidates");
-    const panelRect = panel.getBoundingClientRect();
-    const grid = panel.querySelector("table");
-    const rows = [...grid.querySelectorAll("tbody tr")];
-    const rowChecks = rows.map((row) => {
-      const cells = [...row.children];
-      const cellRects = cells.map((cell) => {
-        const rect = cell.getBoundingClientRect();
+  const inspectTable = (tableIndex) =>
+    page.evaluate((index) => {
+      const panel = globalThis.document.querySelector("#candidates");
+      const panelRect = panel.getBoundingClientRect();
+      const grid = panel.querySelectorAll("table")[index];
+      const rows = [...grid.querySelectorAll("tbody tr")];
+      const rowChecks = rows.map((row) => {
+        const cells = [...row.children];
+        const cellRects = cells.map((cell) => {
+          const rect = cell.getBoundingClientRect();
+          return {
+            left: rect.left,
+            right: rect.right,
+            top: rect.top,
+            bottom: rect.bottom,
+            width: rect.width,
+            height: rect.height,
+          };
+        });
+        const overlaps = [];
+        for (
+          let cellIndex = 0;
+          cellIndex + 1 < cellRects.length;
+          cellIndex += 1
+        ) {
+          if (cellRects[cellIndex].right > cellRects[cellIndex + 1].left + 1) {
+            overlaps.push({
+              index: cellIndex,
+              leftCellRight: cellRects[cellIndex].right,
+              rightCellLeft: cellRects[cellIndex + 1].left,
+            });
+          }
+        }
+        const button = row.querySelector("button");
+        const buttonRect = button?.getBoundingClientRect() ?? null;
         return {
-          left: rect.left,
-          right: rect.right,
-          top: rect.top,
-          bottom: rect.bottom,
-          width: rect.width,
-          height: rect.height,
+          text: (row.textContent ?? "").slice(0, 80),
+          cellCount: cells.length,
+          zeroSizedCells: cellRects.filter(
+            (rect) => rect.width <= 0 || rect.height <= 0,
+          ).length,
+          overlaps,
+          rowRight: row.getBoundingClientRect().right,
+          buttonRect:
+            buttonRect === null
+              ? null
+              : {
+                  left: buttonRect.left,
+                  right: buttonRect.right,
+                  width: buttonRect.width,
+                  height: buttonRect.height,
+                },
         };
       });
-      const overlaps = [];
-      for (let index = 0; index + 1 < cellRects.length; index += 1) {
-        if (cellRects[index].right > cellRects[index + 1].left + 1) {
-          overlaps.push({
-            index,
-            leftCellRight: cellRects[index].right,
-            rightCellLeft: cellRects[index + 1].left,
-          });
-        }
-      }
-      const button = row.querySelector("button");
-      const buttonRect = button?.getBoundingClientRect() ?? null;
       return {
-        text: (row.textContent ?? "").slice(0, 80),
-        cellCount: cells.length,
-        zeroSizedCells: cellRects.filter(
-          (rect) => rect.width <= 0 || rect.height <= 0,
-        ).length,
-        overlaps,
-        rowRight: row.getBoundingClientRect().right,
-        buttonRect:
-          buttonRect === null
-            ? null
-            : {
-                left: buttonRect.left,
-                right: buttonRect.right,
-                width: buttonRect.width,
-                height: buttonRect.height,
-              },
+        panelRight: panelRect.right,
+        viewportWidth: globalThis.innerWidth,
+        tableRight: grid.getBoundingClientRect().right,
+        rowCount: rows.length,
+        hasDotGlyph: (panel.textContent ?? "").includes("●"),
+        rowChecks,
       };
-    });
-    return {
-      panelRight: panelRect.right,
-      viewportWidth: globalThis.innerWidth,
-      tableRight: grid.getBoundingClientRect().right,
-      rowCount: rows.length,
-      rowChecks,
-    };
-  });
+    }, tableIndex);
 
-  assert.equal(metrics.rowCount, 10, JSON.stringify(metrics));
-  for (const row of metrics.rowChecks) {
-    assert.equal(row.cellCount, 7, JSON.stringify(row));
-    assert.equal(row.zeroSizedCells, 0, JSON.stringify(row));
-    assert.deepEqual(row.overlaps, [], JSON.stringify(row));
-    assert.ok(
-      row.rowRight <= metrics.panelRight + 1 &&
-        row.rowRight <= metrics.viewportWidth + 1,
-      JSON.stringify({ row, panelRight: metrics.panelRight }),
-    );
-    if (row.buttonRect !== null) {
+  const assertTableMetrics = (metrics, expectedRows) => {
+    assert.equal(metrics.hasDotGlyph, false, JSON.stringify(metrics));
+    assert.equal(metrics.rowCount, expectedRows, JSON.stringify(metrics));
+    for (const row of metrics.rowChecks) {
+      assert.equal(row.cellCount, 7, JSON.stringify(row));
+      assert.equal(row.zeroSizedCells, 0, JSON.stringify(row));
+      assert.deepEqual(row.overlaps, [], JSON.stringify(row));
       assert.ok(
-        row.buttonRect.width > 0 &&
-          row.buttonRect.height > 0 &&
-          row.buttonRect.right <= metrics.panelRight + 1 &&
-          row.buttonRect.right <= metrics.viewportWidth + 1,
+        row.rowRight <= metrics.panelRight + 1 &&
+          row.rowRight <= metrics.viewportWidth + 1,
         JSON.stringify({ row, panelRight: metrics.panelRight }),
       );
+      if (row.buttonRect !== null) {
+        assert.ok(
+          row.buttonRect.width > 0 &&
+            row.buttonRect.height > 0 &&
+            row.buttonRect.right <= metrics.panelRight + 1 &&
+            row.buttonRect.right <= metrics.viewportWidth + 1,
+          JSON.stringify({ row, panelRight: metrics.panelRight }),
+        );
+      }
     }
-  }
+  };
+
+  const metrics = await inspectTable(0);
+  assertTableMetrics(metrics, 8);
 
   for (const notice of [
     "종목 경고를 확인하지 못해 국내 후보를 이번에 뺐어요.",
@@ -157,8 +172,9 @@ const checkComparisonLayout = async (page) => {
   for (const needle of [
     "삼성바이오로직스우선주",
     "Berkshire Hathaway Inc. Class B",
-    "우선 추천 ●●●●●",
-    "긍정 검토 ●●●●○",
+    "우선 추천",
+    "긍정 검토",
+    "교체 검토",
     "공시된 연간 재무가 없어요",
     "DART 키가 없어 재무를 읽지 못했어요",
     "설정 > 뉴스·데이터에 SEC 연락처를 넣으면 미국 재무를 채점해요",
@@ -179,10 +195,23 @@ const checkComparisonLayout = async (page) => {
     );
   }
 
+  const heldToggle = candidates.getByRole("button", {
+    name: /보유 종목과 비교 보기/u,
+  });
+  await heldToggle.scrollIntoViewIfNeeded();
+  await heldToggle.click();
+  const heldTable = candidates.locator("table").nth(1);
+  await expect(heldTable).toBeVisible();
+  const heldMetrics = await inspectTable(1);
+  assertTableMetrics(heldMetrics, 2);
+  await heldToggle.click();
+
   const samsungRow = table.locator("tbody tr", {
     hasText: "삼성바이오로직스우선주",
   });
-  const detailButton = samsungRow.getByRole("button", { name: "종목 상세" });
+  const detailButton = samsungRow.getByRole("button", {
+    name: "삼성바이오로직스우선주",
+  });
   await detailButton.scrollIntoViewIfNeeded();
   await detailButton.click({ trial: true });
   await detailButton.click();

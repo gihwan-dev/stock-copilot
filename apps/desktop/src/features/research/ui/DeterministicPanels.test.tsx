@@ -1,5 +1,12 @@
 import { expect, test, vi } from "vitest";
-import { Badge, DataText, Inline, Table, Text } from "../../../shared/ds";
+import {
+  Badge,
+  DataText,
+  Inline,
+  Stack,
+  Table,
+  Text,
+} from "../../../shared/ds";
 import type {
   CandidateMarketView,
   QuantComparisonRowView,
@@ -11,10 +18,8 @@ import {
   type EntityId,
 } from "../../../shared/lib";
 import { researchText } from "../messages";
-import {
-  ComparisonTable,
-  ResearchInstrumentAction,
-} from "./DeterministicPanels";
+import { formatSymbolWithMarket } from "./CandidateFocusPanel";
+import { ComparisonTable, FiscalFootnote } from "./DeterministicPanels";
 
 const makeScore = (
   raw: "82.4" | "91" | "85" | "78" | "80" | "88" | "2025",
@@ -112,44 +117,23 @@ const deferredHeaderCell = {
   props: {
     wrap: "wrap",
     children: {
-      type: Inline,
+      type: Stack,
       props: {
-        justify: "between",
-        wrap: "wrap",
+        gap: "space-1",
         children: [
           {
-            type: Inline,
+            type: DataText,
             props: {
-              wrap: "wrap",
-              children: [
-                {
-                  type: Badge,
-                  props: {
-                    tone: "primary",
-                    children: researchText.roleCandidate,
-                  },
-                },
-                {
-                  type: Badge,
-                  props: { tone: "neutral", children: researchText.marketKr },
-                },
-                {
-                  type: DataText,
-                  props: {
-                    value: deferredRow.displayName,
-                    variant: "emphasis",
-                  },
-                },
-                {
-                  type: DataText,
-                  props: { value: deferredRow.symbol, variant: "code" },
-                },
-              ],
+              value: deferredRow.displayName,
+              variant: "emphasis",
             },
           },
           {
-            type: ResearchInstrumentAction,
-            props: { symbol: deferredRow.symbol },
+            type: DataText,
+            props: {
+              value: formatSymbolWithMarket(deferredRow),
+              variant: "code",
+            },
           },
         ],
       },
@@ -157,7 +141,7 @@ const deferredHeaderCell = {
   },
 };
 
-test("ComparisonTable places dashes in numeric columns and wraps missing status in review column", () => {
+test("ComparisonTable places dashes in numeric columns and renders streamlined instrument header", () => {
   const open = vi.fn<(symbol: EntityId) => void>();
   expect(ComparisonTable({ rows: [deferredRow], open })).toMatchObject({
     type: Table.Root,
@@ -192,21 +176,27 @@ test("ComparisonTable places dashes in numeric columns and wraps missing status 
   });
 });
 
-test("ComparisonTable renders scored rows with right-aligned numeric scores and wrapped instrument/review cells", () => {
+const scoredRow = makeRow({
+  code: "005930",
+  name: "Samsung",
+  market: "kr",
+  role: "held",
+  data: "scored",
+  scores: sampleScores(),
+});
+
+test("ComparisonTable renders scored rows with custom caption", () => {
   const open = vi.fn<(symbol: EntityId) => void>();
-  const scores = sampleScores();
-  const scoredRow = makeRow({
-    code: "005930",
-    name: "Samsung",
-    market: "kr",
-    role: "held",
-    data: "scored",
-    scores,
-  });
-  expect(ComparisonTable({ rows: [scoredRow], open })).toMatchObject({
+  expect(
+    ComparisonTable({
+      rows: [scoredRow],
+      caption: researchText.heldComparisonCaption,
+      open,
+    }),
+  ).toMatchObject({
     type: Table.Root,
     props: {
-      caption: researchText.comparisonCaption,
+      caption: researchText.heldComparisonCaption,
       children: [
         { type: Table.Head },
         {
@@ -224,7 +214,7 @@ test("ComparisonTable renders scored rows with right-aligned numeric scores and 
                         align: "end",
                         children: {
                           type: DataText,
-                          props: { value: scores.totalScore },
+                          props: { value: sampleScores().totalScore },
                         },
                       },
                     },
@@ -241,5 +231,16 @@ test("ComparisonTable renders scored rows with right-aligned numeric scores and 
         },
       ],
     },
+  });
+});
+
+test("FiscalFootnote consolidates annual report year or falls back to generic label", () => {
+  expect(FiscalFootnote({ rows: [scoredRow] })).toMatchObject({
+    type: DataText,
+    props: { variant: "caption" },
+  });
+  expect(FiscalFootnote({ rows: [deferredRow] })).toMatchObject({
+    type: Text,
+    props: { children: researchText.fiscalFootnoteGeneric },
   });
 });
