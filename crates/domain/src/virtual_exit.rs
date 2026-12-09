@@ -354,16 +354,6 @@ struct ExitContext<'a> {
     exit_close: crate::CheckResult,
 }
 impl ExitContext<'_> {
-    fn direction(&self) -> crate::ScorecardSignalDirection {
-        if self.origin.is_some_and(|record| {
-            record.direction() == crate::ScorecardSignalDirection::SellAvoidance
-        }) || self.prices.target == self.prices.stop
-        {
-            crate::ScorecardSignalDirection::SellAvoidance
-        } else {
-            crate::ScorecardSignalDirection::Buy
-        }
-    }
     fn fill(self, price: Price, at: Timestamp) -> VirtualExitFill {
         VirtualExitFill {
             task: self.task.clone(),
@@ -377,6 +367,20 @@ impl ExitContext<'_> {
             entry: self.prices.entry,
             price,
         }
+    }
+}
+#[derive(Clone, Copy)]
+struct DirectedExitContext<'a> {
+    context: ExitContext<'a>,
+    direction: crate::ScorecardSignalDirection,
+}
+impl<'a> From<ExitContext<'a>> for DirectedExitContext<'a> {
+    fn from(context: ExitContext<'a>) -> Self {
+        let direction = context.origin.map_or(
+            crate::ScorecardSignalDirection::Buy,
+            crate::ScorecardSignalRecord::direction,
+        );
+        Self { context, direction }
     }
 }
 
@@ -434,14 +438,17 @@ fn evaluate(
         ExitAnchor::Estimate => estimate_dates(&rows),
     };
     date_result.map_or_else(Err, |dates| {
-        let context = ExitContext {
-            task,
-            interval,
-            prices,
-            dates,
-            origin: signal.origin.as_ref(),
-            entry_close: entry_close(signal.entry().observed_at(), calendars),
-            exit_close: crate::CheckResult::Failed,
+        let context = DirectedExitContext {
+            context: ExitContext {
+                task,
+                interval,
+                prices,
+                dates,
+                origin: signal.origin.as_ref(),
+                entry_close: entry_close(signal.entry().observed_at(), calendars),
+                exit_close: crate::CheckResult::Failed,
+            },
+            direction: signal.direction,
         };
         evaluate_rows(context, minute_scan, rows, &bars, now)
     })
@@ -461,29 +468,32 @@ fn estimate_dates(rows: &[VirtualExitSession]) -> Result<ExitDates, OutcomeUnava
     })
 }
 fn evaluate_rows(
-    context: ExitContext<'_>,
+    directed: DirectedExitContext<'_>,
     minute_scan: MinuteScanMode,
     rows: Vec<VirtualExitSession>,
     bars: &[&Candle],
     now: Timestamp,
 ) -> Result<VirtualExit, OutcomeUnavailable> {
-    let interval = context.interval;
+    let interval = directed.context.interval;
     let mut result = VirtualExit::Ongoing;
     for row in rows {
         let session = row.interval;
         let end = session.end().min(interval.end());
         let start = session.start().max(interval.start());
-        let row_context = ExitContext {
-            dates: ExitDates {
-                entry: context.dates.entry,
-                exit: row.date,
+        let row_context = DirectedExitContext {
+            context: ExitContext {
+                dates: ExitDates {
+                    entry: directed.context.dates.entry,
+                    exit: row.date,
+                },
+                exit_close: if end == session.end() {
+                    crate::CheckResult::Passed
+                } else {
+                    crate::CheckResult::Failed
+                },
+                ..directed.context
             },
-            exit_close: if end == session.end() {
-                crate::CheckResult::Passed
-            } else {
-                crate::CheckResult::Failed
-            },
-            ..context
+            direction: directed.direction,
         };
         let daily = bars.iter().copied().find(|bar| {
             bar.time().period() == CandlePeriod::Daily && bar.time().date() == row.date
@@ -491,7 +501,7 @@ fn evaluate_rows(
         let step = match minute_scan {
             MinuteScanMode::AllSessions => minutes(bars, start, end, now, row_context)?,
             MinuteScanMode::EntryOrPartialSession
-                if row.date == context.dates.entry
+                if row.date == directed.context.dates.entry
                     || now < session.end()
                     || end < session.end() =>
             {
@@ -564,17 +574,19 @@ pub(crate) fn entry_close(at: Timestamp, calendars: &[MarketCalendar]) -> crate:
         crate::CheckResult::Failed
     }
 }
-fn daily_exit(
+fn daily_exit<'a>(
     daily: Option<&Candle>,
     bars: &[&Candle],
     session: crate::TimeInterval,
     now: Timestamp,
-    context: ExitContext<'_>,
+    input: impl Into<DirectedExitContext<'a>>,
 ) -> Result<Option<VirtualExit>, OutcomeUnavailable> {
+    let directed = input.into();
+    let context = directed.context;
     let maturity = context.interval.end();
     let bar = daily.ok_or(OutcomeUnavailable::MissingCandles)?;
     let values = bar.values();
-    if context.direction() == crate::ScorecardSignalDirection::SellAvoidance {
+    if directed.direction == crate::ScorecardSignalDirection::SellAvoidance {
         return Ok((session.end() == maturity)
             .then(|| VirtualExit::Maturity(MaturityExit(context.fill(values.close(), maturity)))));
     }
@@ -586,7 +598,7 @@ fn daily_exit(
     let stop = values.low().as_money().amount().as_decimal()
         <= context.prices.stop.as_money().amount().as_decimal();
     if target && stop {
-        return minutes(bars, session.start(), session.end(), now, context);
+        return minutes(bars, session.start(), session.end(), now, directed);
     }
     if stop {
         return Ok(Some(VirtualExit::Stop(StopExit(
@@ -619,15 +631,20 @@ fn opening(price: Price, at: Timestamp, context: ExitContext<'_>) -> Option<Virt
         None
     }
 }
-fn minutes(
+fn minutes<'a>(
     bars: &[&Candle],
     start: Timestamp,
     end: Timestamp,
     now: Timestamp,
-    context: ExitContext<'_>,
+    directed: impl Into<DirectedExitContext<'a>>,
 ) -> Result<Option<VirtualExit>, OutcomeUnavailable> {
     let cursor = crate::domain_time::virtual_exit_minute_start(start);
-    scan_minutes(bars, MinuteWindow { start, end, now }, cursor, context)
+    scan_minutes(
+        bars,
+        MinuteWindow { start, end, now },
+        cursor,
+        directed.into(),
+    )
 }
 #[derive(Clone, Copy)]
 struct MinuteWindow {
@@ -665,15 +682,16 @@ fn scan_minutes(
     bars: &[&Candle],
     window: MinuteWindow,
     mut cursor: Timestamp,
-    context: ExitContext<'_>,
+    directed: DirectedExitContext<'_>,
 ) -> Result<Option<VirtualExit>, OutcomeUnavailable> {
+    let context = directed.context;
     let MinuteWindow { start, end, .. } = window;
     loop {
         let MinuteStep::Observed(next, bar) = minute_step(bars, cursor, window)? else {
             return Ok(None);
         };
         let values = bar.values();
-        if context.direction() == crate::ScorecardSignalDirection::SellAvoidance {
+        if directed.direction == crate::ScorecardSignalDirection::SellAvoidance {
             if next == end && end == context.interval.end() {
                 return Ok(Some(VirtualExit::Maturity(MaturityExit(
                     context.fill(values.close(), end),
@@ -1475,5 +1493,128 @@ mod d42_tests {
         let value = exit.into_fill().expect("기록된 만기에만 청산");
         assert_eq!(value.price(), price("107", Currency::Krw));
         assert_eq!(value.moment(), super::VirtualExitMoment::At(instant(67, 4)));
+    }
+}
+
+#[cfg(test)]
+mod estimate_direction_tests {
+    use super::{
+        DirectedExitContext, ExitContext, ExitDates, ExitPrices, VirtualExitSignal,
+        VirtualExitSignalError, daily_exit,
+    };
+    use crate::candle::tests::price;
+    use crate::signal_return_contract::tests::{candle, exit_summary, instant};
+    use crate::{
+        CandlePeriod, Currency, Nanosecond, ScorecardSignalDirection, SpanSeconds, TimeInterval,
+        TimeSpan, Timestamp, UnixSeconds,
+    };
+
+    #[test]
+    fn sell_avoidance_estimate_signal_enforces_strict_maturity_after_entry_boundary() {
+        let source = crate::signal_return_scenarios::tests::task(0);
+        let entry_at = source.reference().observed_at();
+        let before = Timestamp::from_parts(
+            UnixSeconds::new(
+                entry_at
+                    .utc_seconds()
+                    .as_i64()
+                    .checked_sub(1)
+                    .expect("이전 초"),
+            ),
+            entry_at.nanosecond(),
+            entry_at.offset_seconds(),
+        )
+        .expect("이전 시각");
+        let one_second = TimeSpan::try_new(SpanSeconds::new(1), Nanosecond::new(0)).expect("1초");
+        let after = entry_at.checked_add(one_second).expect("직후 시각");
+
+        assert_eq!(
+            VirtualExitSignal::for_estimate_with_direction(
+                &source,
+                entry_at,
+                ScorecardSignalDirection::SellAvoidance,
+            ),
+            Err(VirtualExitSignalError::InvalidEntry)
+        );
+        assert_eq!(
+            VirtualExitSignal::for_estimate_with_direction(
+                &source,
+                before,
+                ScorecardSignalDirection::SellAvoidance,
+            ),
+            Err(VirtualExitSignalError::InvalidEntry)
+        );
+
+        let signal = VirtualExitSignal::for_estimate_with_direction(
+            &source,
+            after,
+            ScorecardSignalDirection::SellAvoidance,
+        )
+        .expect("직후 시각 매도 회피 신호");
+        assert_eq!(signal.direction(), ScorecardSignalDirection::SellAvoidance);
+        assert_eq!(signal.maturity(), after);
+        assert_eq!(signal.entry(), source.reference());
+        assert_eq!(signal.target(), None);
+        assert_eq!(signal.stop(), None);
+    }
+
+    #[test]
+    fn directed_exit_context_uses_explicit_direction_without_price_equality_sentinel() {
+        let source = crate::signal_return_scenarios::tests::task(0);
+        let end = instant(62, 4);
+        let session = TimeInterval::try_new(instant(62, 0), end).expect("장");
+        let daily = candle(62, 0, CandlePeriod::Daily, ["100", "130", "70", "105"]);
+        let base_context = ExitContext {
+            task: &source,
+            interval: TimeInterval::try_new(source.reference().observed_at(), end).expect("구간"),
+            prices: ExitPrices {
+                entry: price("100", Currency::Krw),
+                target: price("110", Currency::Krw),
+                stop: price("90", Currency::Krw),
+            },
+            dates: ExitDates {
+                entry: source.reference().observed_at().offset_calendar_date(),
+                exit: end.offset_calendar_date(),
+            },
+            origin: None,
+            entry_close: crate::CheckResult::Failed,
+            exit_close: crate::CheckResult::Failed,
+        };
+        let sell_exit = daily_exit(
+            Some(&daily),
+            &[],
+            session,
+            end,
+            DirectedExitContext {
+                context: base_context,
+                direction: ScorecardSignalDirection::SellAvoidance,
+            },
+        )
+        .expect("매도 회피 일봉")
+        .expect("만기 종가 청산");
+        assert_eq!(exit_summary(&sell_exit).0, "maturity");
+        assert_eq!(
+            sell_exit.into_fill().expect("청산").price(),
+            price("105", Currency::Krw)
+        );
+        let equal_bound = DirectedExitContext {
+            context: ExitContext {
+                prices: ExitPrices {
+                    entry: price("100", Currency::Krw),
+                    target: price("100", Currency::Krw),
+                    stop: price("100", Currency::Krw),
+                },
+                ..base_context
+            },
+            direction: ScorecardSignalDirection::Buy,
+        };
+        let buy_exit = daily_exit(Some(&daily), &[], session, end, equal_bound)
+            .expect("매수 일봉")
+            .expect("손절 우선 청산");
+        assert_eq!(exit_summary(&buy_exit).0, "stop");
+        assert_eq!(
+            buy_exit.into_fill().expect("청산").price(),
+            price("100", Currency::Krw)
+        );
     }
 }

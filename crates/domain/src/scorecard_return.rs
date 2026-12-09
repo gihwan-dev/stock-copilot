@@ -434,6 +434,7 @@ mod tests {
         SavedEstimateOutcome, SavedOutcomeAdjustment, SavedOutcomeEvidence, Scorecard,
         ScorecardError, ScorecardObservation, ScorecardPromptId, ScorecardSignalDirection,
         Scorecards, SessionData, SessionInformation, Symbol, TimeInterval, Timestamp,
+        VirtualExitSignal,
     };
 
     fn date(day: u8) -> CalendarDate {
@@ -847,6 +848,93 @@ mod tests {
             now: instant(63, 4),
         });
         assert_eq!(early_before_maturity, None);
+    }
+
+    #[test]
+    fn buy_ambiguous_uses_stop_fill_and_matches_kr_cost() {
+        let fixture = KrFixture::new();
+        let basis = fixture.adjustment.basis();
+        let benchmarks = kr_benchmarks();
+        let id = fixture.task.volatility().instrument();
+        let mut ambiguous_candles = (1_i64..=4)
+            .map(|minute| kr_bar(id, basis, 62, minute, ("100", "100", "100", "100")))
+            .collect::<Vec<_>>();
+        ambiguous_candles.push(kr_bar(id, basis, 63, 0, ("100", "130", "70", "100")));
+        ambiguous_candles.push(kr_bar(id, basis, 63, 1, ("100", "130", "70", "100")));
+        for minute in 2_i64..=4 {
+            ambiguous_candles.push(kr_bar(id, basis, 63, minute, ("100", "100", "100", "100")));
+        }
+        for day in 64_i64..=67 {
+            ambiguous_candles.push(kr_bar(id, basis, day, 0, ("100", "100", "100", "100")));
+        }
+        let ambiguous = fixture.evaluate(&ambiguous_candles, fixture.now);
+        assert_eq!(
+            ambiguous.state(),
+            OutcomeState::Failure(OutcomeFailure::Ambiguous)
+        );
+        assert_eq!(
+            ambiguous.evidence().expect("근거").period(),
+            Some(CandlePeriod::Minute)
+        );
+        let buy_ambiguous = fixture
+            .summary(
+                ScorecardSignalDirection::Buy,
+                &ambiguous,
+                &ambiguous_candles,
+                &benchmarks,
+            )
+            .expect("모호 실패 손절 수익 요약");
+        let stop_price = VirtualExitSignal::for_estimate_with_direction(
+            &fixture.task,
+            fixture.now,
+            ScorecardSignalDirection::Buy,
+        )
+        .expect("매수 신호")
+        .stop()
+        .expect("손절가");
+        let expected_signal = net_buy_return(
+            fixture.task.reference().price().as_money().amount(),
+            stop_price.as_money().amount(),
+            cost_factors(KnownMarket::Kr),
+        )
+        .expect("손절 순수익");
+        let expected_excess = Ratio::new(
+            Number::new(expected_signal.as_decimal())
+                .sub(Number::new(ratio("0.02").as_decimal()))
+                .expect("초과")
+                .as_decimal(),
+        );
+        assert!(expected_signal.as_decimal() < Decimal::ZERO);
+        assert_eq!(buy_ambiguous.signal_return(), expected_signal);
+        assert_eq!(buy_ambiguous.benchmark_return(), ratio("0.02"));
+        assert_eq!(buy_ambiguous.excess_return(), expected_excess);
+        assert_eq!(buy_ambiguous.cluster_day(), row(62).date());
+    }
+
+    #[test]
+    fn sell_avoidance_with_success_outcome_waits_for_maturity_close() {
+        let fixture = KrFixture::new();
+        let benchmarks = kr_benchmarks();
+        let success_candles = kr_scenario_candles(
+            &fixture.task,
+            fixture.adjustment.basis(),
+            ("120.018", "120.018", "120.018", "120.018"),
+            ("100", "115", "100", "115"),
+        );
+        let success = fixture.evaluate(&success_candles, fixture.now);
+        assert_eq!(success.state(), OutcomeState::Success);
+        let sell_on_success = fixture
+            .summary(
+                ScorecardSignalDirection::SellAvoidance,
+                &success,
+                &success_candles,
+                &benchmarks,
+            )
+            .expect("성공 판정 매도 회피 만기 수익 요약");
+        assert_eq!(sell_on_success.signal_return(), ratio("-0.15"));
+        assert_eq!(sell_on_success.benchmark_return(), ratio("-0.1"));
+        assert_eq!(sell_on_success.excess_return(), ratio("-0.05"));
+        assert_eq!(sell_on_success.cluster_day(), row(62).date());
     }
 
     fn final_daily_bench(day: i64, close: &str, currency: Currency) -> Candle {
