@@ -1,13 +1,14 @@
 use super::{
-    AiRunObserver, AttachableAi, McpAttachedAi, McpRunLink, McpRunSession, ObserverFuture,
-    ParentPidBinder, RoutedAi, RunMcpHost, ScheduledRunTracker, ScheduledSlotDisposition,
+    AiRunObserver, AttachableAi, LateAi, McpAttachedAi, McpRunLink, McpRunSession, ObservedAi,
+    ObserverFuture, ParentPidBinder, RoutedAi, RunMcpHost, ScheduledRunTracker,
+    ScheduledSlotDisposition,
 };
 use application::{
-    AiEvent, AiEventStream, AiPreferences, AiPreferencesRepository, AiProvider, AiProviderKind,
-    AiRunId, AiUsage, AnalysisPrompt, ChatHistory, CliVersion, CliVersionSource, Clock,
-    CollectionQuery, CollectionTopic, InformationError, IsolationCheck, ModelSelection,
+    AiEvent, AiEventStream, AiJobFinishRecord, AiPreferences, AiPreferencesRepository, AiProvider,
+    AiProviderKind, AiRunId, AiUsage, AnalysisPrompt, ChatHistory, CliVersion, CliVersionSource,
+    Clock, CollectionQuery, CollectionTopic, InformationError, IsolationCheck, ModelSelection,
     ReasoningEffort, ResetTime, RunInput, RunKind, RunPurpose, RunSpec, SecretValue,
-    SystemPortError, Utilization, WriteCompleted,
+    SystemPortError, TokenCount, TokenUsage, Utilization, WriteCompleted,
 };
 use domain::{
     Amount, AmountInput, Nanosecond, OffsetSeconds, Probability, Symbol, Timestamp, UnixSeconds,
@@ -193,12 +194,15 @@ struct RecordingObserver {
     events: RwLock<Vec<AiEvent>>,
     usages: RwLock<Vec<AiUsage>>,
     rate_limits: RwLock<Vec<ResetTime>>,
+    finished: RwLock<Vec<AiJobFinishRecord>>,
 }
 
 impl AiRunObserver for RecordingObserver {
     fn on_isolation(&self, _provider: AiProviderKind, _check: IsolationCheck) {}
 
-    fn on_finished(&self, _record: application::AiJobFinishRecord) {}
+    fn on_finished(&self, record: AiJobFinishRecord) {
+        self.finished.write().expect("finished").push(record);
+    }
 
     fn on_ai_event<'a>(&'a self, event: &'a AiEvent) -> ObserverFuture<'a> {
         let cloned = event.clone();
@@ -378,4 +382,117 @@ fn stream_events_usage_and_rate_limits_notify_observer() {
             &[polled_usage]
         );
     });
+}
+
+#[test]
+fn preempt_arriving_before_begin_slot_still_blocks_scheduled_run_and_marks_preempted() {
+    let claude = Arc::new(RecordingProvider::new());
+    let codex = Arc::new(RecordingProvider::new());
+    let agy = Arc::new(RecordingProvider::new());
+    let tracker = ScheduledRunTracker::new();
+    let router = Arc::new(
+        RoutedAi::new(
+            Arc::clone(&claude),
+            Arc::clone(&codex),
+            Arc::clone(&agy),
+            Arc::new(DefaultPrefs),
+        )
+        .with_scheduled_tracker(tracker.clone()),
+    );
+    let ai = Arc::new(McpAttachedAi::new(router, Arc::new(NoopHost)));
+
+    tauri::async_runtime::block_on(async {
+        let raced_slot = AiRunId::try_new("scheduled-raced-1").expect("slot id");
+        ai.interrupt(&raced_slot)
+            .await
+            .expect("preempt arrives before begin_slot");
+
+        tracker.begin_slot(raced_slot.clone());
+
+        let blocked = ai
+            .run(spec("briefing-raced-1", RunPurpose::MorningBriefing))
+            .await;
+        assert_eq!(
+            blocked.expect_err("raced preempt must block scheduled run"),
+            InformationError::Unavailable(ResetTime::NotProvided)
+        );
+        assert_eq!(
+            tracker.end_slot(&raced_slot),
+            ScheduledSlotDisposition::Preempted
+        );
+
+        let next_slot = AiRunId::try_new("scheduled-clean-2").expect("slot 2");
+        tracker.begin_slot(next_slot.clone());
+        let _clean = ai
+            .run(spec("briefing-clean-2", RunPurpose::MorningBriefing))
+            .await
+            .expect("fresh slot starts running");
+        assert_eq!(
+            tracker.end_slot(&next_slot),
+            ScheduledSlotDisposition::Running
+        );
+    });
+}
+
+#[test]
+fn observed_late_ai_forwards_nested_web_collection_quota_rate_limit_and_tokens() {
+    let claude = Arc::new(RecordingProvider::new());
+    let codex = Arc::new(RecordingProvider::new());
+    let agy = Arc::new(RecordingProvider::new());
+    let router = Arc::new(RoutedAi::new(
+        Arc::clone(&claude),
+        Arc::clone(&codex),
+        Arc::clone(&agy),
+        Arc::new(DefaultPrefs),
+    ));
+    let clock: Arc<dyn Clock> = Arc::new(FixedClock(1_800_000_000_i64));
+    let observer = Arc::new(RecordingObserver::default());
+    let observer_dyn: Arc<dyn AiRunObserver> = Arc::<RecordingObserver>::clone(&observer);
+    let collector = LateAi::new();
+    collector
+        .bind(Arc::new(ObservedAi::new(router, clock, observer_dyn)))
+        .expect("bind");
+
+    let resumes = Timestamp::from_parts(
+        UnixSeconds::new(1_800_007_200_i64),
+        Nanosecond::new(0_u32),
+        OffsetSeconds::new(0_i32),
+    )
+    .expect("ts");
+    let quota = AiUsage::Available(utilization("0.65"));
+    let tokens = TokenUsage::new(
+        TokenCount::new(120_u64),
+        TokenCount::new(45_u64),
+        TokenCount::new(0_u64),
+        TokenCount::new(0_u64),
+    );
+
+    tauri::async_runtime::block_on(async {
+        claude.push_events(vec![
+            Ok(AiEvent::Quota(quota)),
+            Ok(AiEvent::TokenUsage(tokens.clone())),
+            Ok(AiEvent::RateLimited {
+                resets_at: ResetTime::Known(resumes),
+            }),
+        ]);
+        let mut stream = collector
+            .run(spec("wr-obs-1", RunPurpose::WebCollection))
+            .await
+            .expect("nested collection run");
+        while let Ok(Some(_event)) = stream.next().await {}
+    });
+
+    assert_eq!(
+        observer.events.read().expect("events").as_slice(),
+        &[
+            AiEvent::Quota(quota),
+            AiEvent::TokenUsage(tokens.clone()),
+            AiEvent::RateLimited {
+                resets_at: ResetTime::Known(resumes),
+            },
+        ]
+    );
+    let finished = observer.finished.read().expect("finished");
+    assert_eq!(finished.len(), 1_usize);
+    assert_eq!(finished.first().expect("record").tokens(), &tokens);
 }

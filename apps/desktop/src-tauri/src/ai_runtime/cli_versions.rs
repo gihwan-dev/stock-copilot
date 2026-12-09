@@ -2,11 +2,11 @@ use crate::ai_runtime::{AttachableAi, McpRunLink, McpRunSession, RunMcpHost};
 use crate::ipc::self_check::SelfCheckBoard;
 use application::{
     AiCheckObservation, AiEnvironmentProblem, AiEvent, AiEventStream, AiGate, AiProvider,
-    AiProviderKind, AiRunId, AiUsage, ChatHistory, CliVersion, CliVersionGateOutcome,
-    CliVersionSource, DiagnosticEvent, DiagnosticText, EnsureVerifiedCliVersion, EventBus,
-    InformationError, IsolationCheck, IsolationFailure, JobDiagnosis, JobItemCount, JobRunNote,
-    ResetTime, RunKind, RunSpec, SystemFailure, SystemPort, SystemPortError, VerifiedCliVersions,
-    WriteCompleted,
+    AiProviderKind, AiRunId, AiUsage, ChatHistory, ClaudeInstallProblem, ClaudeLoginProblem,
+    CliVersion, CliVersionGateOutcome, CliVersionSource, DiagnosticEvent, DiagnosticText,
+    EnsureVerifiedCliVersion, EventBus, InformationError, IsolationCheck, IsolationFailure,
+    JobDiagnosis, JobItemCount, JobRunNote, ResetTime, RunKind, RunSpec, SystemFailure, SystemPort,
+    SystemPortError, VerifiedCliVersions, WriteCompleted,
 };
 use domain::UntrustedText;
 use serde::{Deserialize, Serialize};
@@ -65,18 +65,72 @@ fn storage_unavailable() -> SystemPortError {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetFilePresence {
+    Present,
+    Missing,
+}
+
+fn reject_symlink_parent(path: &Path) -> Result<(), SystemPortError> {
+    let parent = path.parent().ok_or_else(storage_unavailable)?;
+    match fs::symlink_metadata(parent) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(storage_unavailable());
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(_error) => Err(storage_unavailable()),
+    }
+}
+
+fn check_target_file(path: &Path) -> Result<TargetFilePresence, SystemPortError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(storage_unavailable());
+            }
+            Ok(TargetFilePresence::Present)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(TargetFilePresence::Missing),
+        Err(_error) => Err(storage_unavailable()),
+    }
+}
+
 fn ensure_private_parent(path: &Path) -> Result<(), SystemPortError> {
     let parent = path.parent().ok_or_else(storage_unavailable)?;
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700_u32)
-        .create(parent)
-        .map_err(|_error| storage_unavailable())?;
+    match fs::symlink_metadata(parent) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(storage_unavailable());
+            }
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            let mut builder = DirBuilder::new();
+            builder.recursive(true);
+            builder.mode(0o700_u32);
+            builder
+                .create(parent)
+                .map_err(|_error| storage_unavailable())?;
+            let created = fs::symlink_metadata(parent).map_err(|_error| storage_unavailable())?;
+            if created.file_type().is_symlink() || !created.file_type().is_dir() {
+                return Err(storage_unavailable());
+            }
+        }
+        Err(_error) => return Err(storage_unavailable()),
+    }
     fs::set_permissions(parent, fs::Permissions::from_mode(0o700_u32))
-        .map_err(|_error| storage_unavailable())
+        .map_err(|_error| storage_unavailable())?;
+    Ok(())
 }
 
 fn read_stored(path: &Path) -> Result<StoredCliVersions, SystemPortError> {
+    reject_symlink_parent(path)?;
+    match check_target_file(path)? {
+        TargetFilePresence::Missing => return Ok(StoredCliVersions::default()),
+        TargetFilePresence::Present => {}
+    }
     match fs::read_to_string(path) {
         Ok(raw) => serde_json::from_str(&raw).map_err(|_error| storage_invalid()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(StoredCliVersions::default()),
@@ -84,8 +138,19 @@ fn read_stored(path: &Path) -> Result<StoredCliVersions, SystemPortError> {
     }
 }
 
+fn write_private_temp_file(temp: &Path, payload: &[u8]) -> std::io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    options.mode(0o600_u32);
+    let mut file = options.open(temp)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600_u32))?;
+    file.write_all(payload)?;
+    file.sync_all()
+}
+
 fn write_atomic_private(path: &Path, payload: &[u8]) -> Result<(), SystemPortError> {
     ensure_private_parent(path)?;
+    let _presence = check_target_file(path)?;
     let parent = path.parent().ok_or_else(storage_unavailable)?;
     let file_name = path
         .file_name()
@@ -94,14 +159,18 @@ fn write_atomic_private(path: &Path, payload: &[u8]) -> Result<(), SystemPortErr
     let seq = TEMP_FILE_SEQ.fetch_add(1_u64, Ordering::Relaxed);
     let temp = parent.join(format!("{file_name}.tmp-{}-{seq}", std::process::id()));
     let write_result = (|| -> std::io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600_u32)
-            .open(&temp)?;
-        file.write_all(payload)?;
-        file.sync_all()?;
-        fs::set_permissions(&temp, fs::Permissions::from_mode(0o600_u32))?;
+        write_private_temp_file(&temp, payload)?;
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+                return Err(std::io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    "refusing symlink target",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         fs::rename(&temp, path)?;
         Ok(())
     })();
@@ -167,7 +236,7 @@ impl FileVerifiedCliVersions {
         let inserted = stored
             .bucket_mut(provider)
             .insert(String::from(version.as_str()));
-        if !inserted && self.path.exists() {
+        if !inserted && check_target_file(&self.path)? == TargetFilePresence::Present {
             return Ok(WriteCompleted);
         }
         let encoded = serde_json::to_vec_pretty(&stored).map_err(|_error| storage_invalid())?;
@@ -287,10 +356,14 @@ const fn provider_label(provider: AiProviderKind) -> &'static str {
     }
 }
 
-const fn failure_from_observation(observation: AiCheckObservation) -> IsolationFailure {
+pub(crate) const fn failure_from_observation(observation: AiCheckObservation) -> IsolationFailure {
     match observation {
-        AiCheckObservation::Install(_) => IsolationFailure::CliVersion,
-        AiCheckObservation::Login(_) => IsolationFailure::ApiKeySource,
+        AiCheckObservation::Install(ClaudeInstallProblem::NotInstalled) => {
+            IsolationFailure::NotInstalled
+        }
+        AiCheckObservation::Login(ClaudeLoginProblem::LoginRequired) => {
+            IsolationFailure::LoginRequired
+        }
         AiCheckObservation::Environment(problem) => match problem {
             AiEnvironmentProblem::Tools => IsolationFailure::Tools,
             AiEnvironmentProblem::McpServers => IsolationFailure::McpServers,
@@ -301,6 +374,20 @@ const fn failure_from_observation(observation: AiCheckObservation) -> IsolationF
             AiEnvironmentProblem::ApiKeySource => IsolationFailure::ApiKeySource,
             AiEnvironmentProblem::CliVersion => IsolationFailure::CliVersion,
         },
+    }
+}
+
+const fn rejected_from_outcome(outcome: &CliVersionGateOutcome) -> Option<IsolationCheck> {
+    match outcome {
+        CliVersionGateOutcome::AlreadyVerified(_) | CliVersionGateOutcome::NewlyVerified(_) => None,
+        CliVersionGateOutcome::Disabled(observation) => Some(IsolationCheck::Rejected(
+            failure_from_observation(*observation),
+        )),
+        CliVersionGateOutcome::ProbeFailed
+        | CliVersionGateOutcome::VersionUnknown
+        | CliVersionGateOutcome::Storage(_) => {
+            Some(IsolationCheck::Rejected(IsolationFailure::CliVersion))
+        }
     }
 }
 
@@ -549,10 +636,12 @@ impl<P: AttachableAi + CliVersionSource, H: RunMcpHost> AiProvider for VersionPr
 enum StreamVersionCheck {
     Pending,
     Checked,
+    Blocked,
 }
 
 pub struct VersionGuardedStream<S, P, H> {
-    inner: S,
+    inner: Option<S>,
+    provider: AiProviderKind,
     gate: Option<CliVersionGate>,
     probe: VersionProbeAdapter<P, H>,
     version_check: StreamVersionCheck,
@@ -566,6 +655,51 @@ impl<S, P, H> std::fmt::Debug for VersionGuardedStream<S, P, H> {
     }
 }
 
+impl<S, P, H> VersionGuardedStream<S, P, H>
+where
+    P: AttachableAi + CliVersionSource + 'static,
+    H: RunMcpHost + 'static,
+{
+    async fn check_version_after_event(
+        &mut self,
+        next: &Result<Option<AiEvent>, InformationError>,
+    ) -> Result<(), InformationError> {
+        if self.version_check != StreamVersionCheck::Pending {
+            return Ok(());
+        }
+        let Some(gate) = self.gate.as_ref() else {
+            return Ok(());
+        };
+        match next {
+            Ok(Some(AiEvent::IsolationChecked(IsolationCheck::Passed)) | None) => {
+                self.version_check = StreamVersionCheck::Checked;
+                if let Some(outcome) = gate.observe_after_run(&self.probe).await
+                    && outcome.ai_enabled() == AiGate::Disabled
+                {
+                    self.version_check = StreamVersionCheck::Blocked;
+                    self.inner = None;
+                    return Err(InformationError::Unavailable(ResetTime::NotProvided));
+                }
+            }
+            Ok(Some(
+                AiEvent::IsolationChecked(IsolationCheck::Rejected(_))
+                | AiEvent::TextDelta(_)
+                | AiEvent::ToolCall { .. }
+                | AiEvent::WebSearch { .. }
+                | AiEvent::TokenUsage(_)
+                | AiEvent::Quota(_)
+                | AiEvent::RateLimited { .. }
+                | AiEvent::ModelRerouted(_)
+                | AiEvent::ActualModel(_)
+                | AiEvent::McpUnavailable
+                | AiEvent::Unknown(_),
+            ))
+            | Err(_) => {}
+        }
+        Ok(())
+    }
+}
+
 impl<S, P, H> AiEventStream for VersionGuardedStream<S, P, H>
 where
     S: AiEventStream,
@@ -573,37 +707,28 @@ where
     H: RunMcpHost + 'static,
 {
     fn stream_failure(&self) -> Option<application::StreamFailure> {
-        self.inner.stream_failure()
+        self.inner.as_ref().and_then(AiEventStream::stream_failure)
     }
 
     fn search_observations(&self) -> &[application::SearchObservation] {
-        self.inner.search_observations()
+        self.inner
+            .as_ref()
+            .map_or(&[], AiEventStream::search_observations)
     }
 
     async fn next(&mut self) -> Result<Option<AiEvent>, InformationError> {
-        let next = self.inner.next().await;
-        if self.version_check == StreamVersionCheck::Pending
-            && let Some(gate) = self.gate.as_ref()
-        {
-            match &next {
-                Ok(Some(AiEvent::IsolationChecked(IsolationCheck::Passed)) | None) => {
-                    self.version_check = StreamVersionCheck::Checked;
-                    let _checked = gate.observe_after_run(&self.probe).await;
-                }
-                Ok(Some(
-                    AiEvent::IsolationChecked(IsolationCheck::Rejected(_))
-                    | AiEvent::TextDelta(_)
-                    | AiEvent::ToolCall { .. }
-                    | AiEvent::WebSearch { .. }
-                    | AiEvent::TokenUsage(_)
-                    | AiEvent::Quota(_)
-                    | AiEvent::RateLimited { .. }
-                    | AiEvent::ModelRerouted(_)
-                    | AiEvent::ActualModel(_)
-                    | AiEvent::McpUnavailable
-                    | AiEvent::Unknown(_),
-                ))
-                | Err(_) => {}
+        if self.version_check == StreamVersionCheck::Blocked {
+            return Ok(None);
+        }
+        let Some(inner) = self.inner.as_mut() else {
+            return Ok(None);
+        };
+        let next = inner.next().await;
+        self.check_version_after_event(&next).await?;
+        match &next {
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => {
+                self.inner = None;
             }
         }
         next
@@ -653,6 +778,18 @@ impl<P, H> VersionGuardedAi<P, H> {
         }
     }
 
+    #[must_use]
+    pub fn inner(&self) -> &Arc<P> {
+        &self.inner
+    }
+
+    #[must_use]
+    pub fn gate_standing(&self) -> ProviderGateStanding {
+        self.gate
+            .as_ref()
+            .map_or(ProviderGateStanding::Allowed, CliVersionGate::standing)
+    }
+
     fn probe(&self) -> VersionProbeAdapter<P, H> {
         VersionProbeAdapter {
             inner: Arc::clone(&self.inner),
@@ -667,6 +804,19 @@ impl<P: AttachableAi + CliVersionSource + 'static, H: RunMcpHost + 'static> Vers
         Some(gate.ensure_verified(&self.probe()).await)
     }
 
+    pub async fn ensure_allowed_for_run(&self) -> Result<(), InformationError> {
+        self.check_before_run().await
+    }
+
+    pub async fn observe_after_run(&self) -> Option<CliVersionGateOutcome> {
+        let gate = self.gate.as_ref()?;
+        gate.observe_after_run(&self.probe()).await
+    }
+
+    pub fn wrap_stream(&self, stream: P::Stream) -> VersionGuardedStream<P::Stream, P, H> {
+        self.wrap(stream)
+    }
+
     async fn check_before_run(&self) -> Result<(), InformationError> {
         if let Some(gate) = self.gate.as_ref() {
             gate.ensure_allowed_for_run(&self.probe()).await?;
@@ -675,8 +825,10 @@ impl<P: AttachableAi + CliVersionSource + 'static, H: RunMcpHost + 'static> Vers
     }
 
     fn wrap(&self, stream: P::Stream) -> VersionGuardedStream<P::Stream, P, H> {
+        let provider = P::stream_provider(&stream);
         VersionGuardedStream {
-            inner: stream,
+            inner: Some(stream),
+            provider,
             gate: self.gate.clone(),
             probe: self.probe(),
             version_check: StreamVersionCheck::Pending,
@@ -727,8 +879,10 @@ impl<P: AttachableAi + CliVersionSource + 'static, H: RunMcpHost + 'static> AiPr
         let check = self.inner.verify_isolation(kind).await?;
         if check == IsolationCheck::Passed
             && let Some(gate) = self.gate.as_ref()
+            && let Some(outcome) = gate.observe_after_run(&self.probe()).await
+            && let Some(rejected) = rejected_from_outcome(&outcome)
         {
-            let _observed = gate.observe_after_run(&self.probe()).await;
+            return Ok(rejected);
         }
         Ok(check)
     }
@@ -767,13 +921,15 @@ impl<P: AttachableAi + CliVersionSource + 'static, H: RunMcpHost + 'static> Atta
         let check = self.inner.verify_with_mcp(link).await?;
         if check == IsolationCheck::Passed
             && let Some(gate) = self.gate.as_ref()
+            && let Some(outcome) = gate.observe_after_run(&self.probe()).await
+            && let Some(rejected) = rejected_from_outcome(&outcome)
         {
-            let _observed = gate.observe_after_run(&self.probe()).await;
+            return Ok(rejected);
         }
         Ok(check)
     }
 
     fn stream_provider(stream: &Self::Stream) -> AiProviderKind {
-        P::stream_provider(&stream.inner)
+        stream.provider
     }
 }

@@ -1,11 +1,17 @@
-use super::{CliVersionGate, FileVerifiedCliVersions, ProviderGateStanding, VersionGuardedAi};
-use crate::ai_runtime::{AttachableAi, McpRunLink, McpRunSession, RunMcpHost};
+use super::{
+    CliVersionGate, FileVerifiedCliVersions, ProviderGateStanding, VersionGuardedAi,
+    failure_from_observation,
+};
+use crate::ai_runtime::{
+    AiRunObserver, AttachableAi, McpAttachedAi, McpRunLink, McpRunSession, RunMcpHost,
+};
 use crate::ipc::self_check::{ActiveProviders, SelfCheckBoard, UiCheckDetail, UiCheckKind};
 use application::{
     AiEvent, AiEventStream, AiProvider, AiProviderKind, AiRunId, AiUsage, AnalysisPrompt,
-    ChatHistory, CheckState, CliVersion, CliVersionGateOutcome, CliVersionSource, Clock, EventBus,
-    InformationError, IsolationCheck, IsolationFailure, ModelSelection, ReasoningEffort, ResetTime,
-    RunInput, RunKind, RunPurpose, RunSpec, SecretValue, VerifiedCliVersions,
+    ChatHistory, CheckState, ClaudeLoginProblem, CliVersion, CliVersionGateOutcome,
+    CliVersionSource, Clock, EventBus, InformationError, IsolationCheck, IsolationFailure,
+    ModelSelection, ReasoningEffort, ResetTime, RunInput, RunKind, RunPurpose, RunSpec,
+    SecretValue, VerifiedCliVersions, isolation_check_observation,
 };
 use domain::{Nanosecond, OffsetSeconds, Timestamp, UnixSeconds, UntrustedText};
 use std::collections::VecDeque;
@@ -108,6 +114,10 @@ impl ScriptedProvider {
         *self.version.write().expect("ver") = Some(String::from(version));
     }
 
+    fn set_analysis_check(&self, check: IsolationCheck) {
+        *self.analysis_check.write().expect("ana") = check;
+    }
+
     fn set_collection_check(&self, check: IsolationCheck) {
         *self.collection_check.write().expect("col") = check;
     }
@@ -153,9 +163,10 @@ impl AiProvider for ScriptedProvider {
         if let Some(next_version) = pending {
             *self.version.write().expect("ver") = Some(next_version);
         }
-        std::future::ready(Ok(VecStream(VecDeque::from([AiEvent::IsolationChecked(
-            IsolationCheck::Passed,
-        )]))))
+        std::future::ready(Ok(VecStream(VecDeque::from([
+            AiEvent::IsolationChecked(IsolationCheck::Passed),
+            AiEvent::TextDelta(UntrustedText::try_new("response-body").expect("delta")),
+        ]))))
     }
 
     async fn resume(
@@ -381,7 +392,11 @@ fn version_guarded_ai_detects_mid_session_upgrade_and_blocks_on_failure() {
             .run_with_mcp(analysis_spec("run-3"), DummySession.link().expect("link"))
             .await
             .expect("run-3 starts before upgrade observed");
-        while let Ok(Some(_event)) = stream.next().await {}
+        assert_eq!(
+            stream.next().await,
+            Err(InformationError::Unavailable(ResetTime::NotProvided))
+        );
+        assert_eq!(stream.next().await, Ok(None));
         assert_eq!(gate.standing(), ProviderGateStanding::Blocked);
         let blocked = guarded
             .run_with_mcp(analysis_spec("run-4"), DummySession.link().expect("link"))
@@ -415,4 +430,151 @@ fn version_guarded_ai_detects_mid_session_upgrade_and_blocks_on_failure() {
             .expect("read");
     assert_eq!(persisted, vec![CliVersion::try_new("2.1.10").expect("v")]);
     provider.set_version("2.1.10");
+}
+
+struct BoardObserver(SelfCheckBoard);
+
+impl AiRunObserver for BoardObserver {
+    fn on_isolation(&self, provider: AiProviderKind, check: IsolationCheck) {
+        self.0.observe_isolation(provider, check);
+    }
+
+    fn on_finished(&self, _record: application::AiJobFinishRecord) {}
+}
+
+#[test]
+fn version_guarded_stream_aborts_fail_closed_without_overwriting_self_check_board() {
+    let dir = TempDir::new("stream-abort");
+    let file = dir.path().join("verified-cli-versions.json");
+    let events = Arc::new(EventBus::default());
+    let clock: Arc<dyn Clock> = Arc::new(FixedClock);
+    let board = SelfCheckBoard::new(Arc::clone(&clock), Arc::clone(&events));
+    let host = Arc::new(DummyMcpHost);
+    let provider = Arc::new(ScriptedProvider::new("2.1.10"));
+    let (gate, guarded) = make_guarded(&file, &provider, &events, &board, &host);
+
+    tauri::async_runtime::block_on(async {
+        let _initial = guarded.ensure_verified().await.expect("initial");
+    });
+    provider.set_version_on_run("2.2.0");
+    provider.set_collection_check(IsolationCheck::Rejected(IsolationFailure::Tools));
+
+    let observer: Arc<dyn AiRunObserver> = Arc::new(BoardObserver(board.clone()));
+    let attached = McpAttachedAi::new(Arc::new(guarded), host).with_observer(clock, observer);
+
+    tauri::async_runtime::block_on(async {
+        let mut stream = attached
+            .run(analysis_spec("run-abort-1"))
+            .await
+            .expect("run starts before upgrade observed");
+        assert_eq!(
+            stream.next().await,
+            Err(InformationError::Unavailable(ResetTime::NotProvided))
+        );
+        assert_eq!(stream.next().await, Ok(None));
+    });
+
+    assert_eq!(gate.standing(), ProviderGateStanding::Blocked);
+    let snapshot = board.observed_for(ActiveProviders::claude_only());
+    assert_eq!(
+        snapshot.ai_environment,
+        CheckState::Problem(application::AiEnvironmentProblem::Tools)
+    );
+}
+
+#[test]
+fn failure_from_observation_maps_install_and_login_accurately() {
+    let all = [
+        IsolationFailure::NotInstalled,
+        IsolationFailure::LoginRequired,
+        IsolationFailure::Tools,
+        IsolationFailure::McpServers,
+        IsolationFailure::Plugins,
+        IsolationFailure::Skills,
+        IsolationFailure::SlashCommands,
+        IsolationFailure::PermissionMode,
+        IsolationFailure::ApiKeySource,
+        IsolationFailure::CliVersion,
+    ];
+    for failure in all {
+        let observation = isolation_check_observation(failure);
+        assert_eq!(failure_from_observation(observation), failure);
+    }
+
+    let dir = TempDir::new("install-login");
+    let file = dir.path().join("verified-cli-versions.json");
+    let events = Arc::new(EventBus::default());
+    let clock: Arc<dyn Clock> = Arc::new(FixedClock);
+    let board = SelfCheckBoard::new(clock, Arc::clone(&events));
+    let host = Arc::new(DummyMcpHost);
+    let provider = Arc::new(ScriptedProvider::new("2.1.10"));
+    let (_gate, guarded) = make_guarded(&file, &provider, &events, &board, &host);
+
+    provider.set_analysis_check(IsolationCheck::Rejected(IsolationFailure::NotInstalled));
+    tauri::async_runtime::block_on(async {
+        let _outcome = guarded.ensure_verified().await.expect("outcome");
+    });
+    assert!(board.records().iter().any(|record| {
+        record.check == UiCheckKind::ClaudeInstall && record.detail == UiCheckDetail::ClaudeMissing
+    }));
+
+    provider.set_analysis_check(IsolationCheck::Rejected(IsolationFailure::LoginRequired));
+    tauri::async_runtime::block_on(async {
+        let _outcome = guarded.ensure_verified().await.expect("outcome");
+    });
+    assert_eq!(
+        board
+            .observed_for(ActiveProviders::claude_only())
+            .claude_login,
+        CheckState::Problem(ClaudeLoginProblem::LoginRequired)
+    );
+    assert!(board.records().iter().any(|record| {
+        record.check == UiCheckKind::ClaudeLogin && record.detail == UiCheckDetail::ClaudeSignedOut
+    }));
+}
+
+#[test]
+fn file_verified_cli_versions_rejects_symlink_target_and_symlink_parent() {
+    let dir = TempDir::new("symlink");
+    let real_file = dir.path().join("real.json");
+    fs::write(&real_file, "{\"claude\":[\"2.1.10\"]}").expect("real");
+    let linked_file = dir.path().join("verified-cli-versions.json");
+    std::os::unix::fs::symlink(&real_file, &linked_file).expect("symlink file");
+
+    let target_store = FileVerifiedCliVersions::new(linked_file);
+    let target_ledger = target_store.for_provider(AiProviderKind::Claude);
+    let next_ver = CliVersion::try_new("2.1.11").expect("v");
+    tauri::async_runtime::block_on(async {
+        let _read_err = target_ledger
+            .verified()
+            .await
+            .expect_err("symlink target read rejected");
+        let _write_err = target_ledger
+            .record_verified(&next_ver)
+            .await
+            .expect_err("symlink target write rejected");
+    });
+    assert_eq!(
+        fs::read_to_string(&real_file).expect("unchanged"),
+        "{\"claude\":[\"2.1.10\"]}"
+    );
+
+    let real_parent = dir.path().join("real-parent");
+    fs::create_dir_all(&real_parent).expect("parent");
+    let linked_parent = dir.path().join("linked-parent");
+    std::os::unix::fs::symlink(&real_parent, &linked_parent).expect("symlink parent");
+    let parent_file = linked_parent.join("verified-cli-versions.json");
+    let parent_store = FileVerifiedCliVersions::new(parent_file);
+    let parent_ledger = parent_store.for_provider(AiProviderKind::Claude);
+    tauri::async_runtime::block_on(async {
+        let _read_err = parent_ledger
+            .verified()
+            .await
+            .expect_err("symlink parent read rejected");
+        let _write_err = parent_ledger
+            .record_verified(&next_ver)
+            .await
+            .expect_err("symlink parent write rejected");
+    });
+    assert!(!real_parent.join("verified-cli-versions.json").exists());
 }

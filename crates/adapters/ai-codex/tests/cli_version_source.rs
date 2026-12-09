@@ -1,11 +1,14 @@
 #[cfg(test)]
 mod tests {
     use ai_codex::{
-        CodexActivation, CodexAnalysisProfile, CodexApiKeyEnv, CodexHostEnvironment, CodexProvider,
-        CodexProviderConfig,
+        CodexActivation, CodexAnalysisProfile, CodexApiKeyEnv, CodexHostEnvironment,
+        CodexMcpAttachment, CodexPreflightCancel, CodexProvider, CodexProviderConfig,
+        CodexWarmOutcome,
     };
     use application::{
-        AiProvider, CliVersion, CliVersionSource, IsolationCheck, ModelName, RunKind,
+        AiProvider, AiRunId, AnalysisPrompt, CliVersion, CliVersionSource, IsolationCheck,
+        ModelName, ModelSelection, ReasoningEffort, RunInput, RunKind, RunPurpose, RunSpec,
+        SecretValue,
     };
     use serde_json::json;
     use std::collections::BTreeSet;
@@ -106,5 +109,46 @@ mod tests {
             run_ready(provider.observed_version()),
             Some(CliVersion::try_new("0.167.1").expect("version"))
         );
+    }
+
+    #[test]
+    fn codex_provider_records_cli_version_from_warm_prewarm_handshake() {
+        let dir = TempDirGuard::new("warm-capture");
+        let script = write_script(
+            dir.path(),
+            "fake-codex-warm.sh",
+            concat!(
+                "#!/bin/sh\n",
+                "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"userAgent\":\"codex/0.168.0\"}}'\n",
+                "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"sandbox\":{\"type\":\"readOnly\",\"networkAccess\":false},\"instructionSources\":[],\"multiAgentMode\":false,\"cliVersion\":\"0.168.0\",\"model\":\"gpt-6.1-sol\"}}'\n",
+                "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"data\":[{\"name\":\"stock\",\"runtimeStatus\":\"connected\",\"tools\":[{\"name\":\"get_portfolio\"}]}]}}'\n",
+                "IFS= read -r _hold\n",
+            ),
+        );
+        let provider = make_provider(dir.path(), &script);
+        assert_eq!(run_ready(provider.observed_version()), None);
+
+        let spec = RunSpec::new(
+            AiRunId::try_new("codex-warm-ver-1").expect("run id"),
+            RunInput::Analysis(AnalysisPrompt::try_new("prewarm").expect("prompt")),
+            ModelSelection::Default,
+            ReasoningEffort::High,
+            RunPurpose::Chat,
+        );
+        let attachment = CodexMcpAttachment::new(
+            json!({"command": "/tmp/mcp-bridge", "args": ["--socket", "/tmp/fake.sock"]}),
+            SecretValue::new(b"test-codex-token-secret".to_vec()),
+        );
+        let outcome = provider
+            .prewarm_chat_attached_with_cancel(&spec, attachment, &CodexPreflightCancel::new())
+            .expect("warm prewarm");
+        let CodexWarmOutcome::Ready(session) = outcome else {
+            panic!("expected ready warm session");
+        };
+        assert_eq!(
+            run_ready(provider.observed_version()),
+            Some(CliVersion::try_new("0.168.0").expect("version"))
+        );
+        session.shutdown();
     }
 }

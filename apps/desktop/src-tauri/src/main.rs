@@ -6,10 +6,11 @@ use src_tauri::ai_commands::{
 use src_tauri::ai_runtime::{
     AiAvailability, AttachableAi, BridgeLocation, ChatTurnBook, CliVersionGate,
     FileVerifiedCliVersions, LateAi, McpAttachedAi, McpRunLink, McpServerHost, McpServerHostParts,
-    ObserverFuture, RoutedAi, RunMetadataBook, ScheduledRunTracker, ScheduledSlotDisposition,
-    VersionGuardedAi, WarmBoxFuture, WarmChatLifecycle, WarmChatPool, WarmChatSettingsSubscriber,
-    WarmChatSlot, WarmHandle, WarmLiveness, WarmPrewarmCancel, WarmPrewarmProbe,
-    WarmProviderBackend, WarmRefillMode, WebModelBoard, warm_chat_event_kinds,
+    ObservedAi, ObserverFuture, ProviderGateStanding, RoutedAi, RunMetadataBook,
+    ScheduledRunTracker, ScheduledSlotDisposition, VersionGuardedAi, VersionGuardedStream,
+    WarmBoxFuture, WarmChatLifecycle, WarmChatPool, WarmChatSettingsSubscriber, WarmChatSlot,
+    WarmHandle, WarmLiveness, WarmPrewarmCancel, WarmPrewarmProbe, WarmProviderBackend,
+    WarmRefillMode, WebModelBoard, warm_chat_event_kinds,
 };
 use src_tauri::antigravity::{AntigravityConfig, AntigravityHostEnvironment, AntigravityProvider};
 use src_tauri::audit_queue::AuditEventQueue;
@@ -3474,8 +3475,8 @@ async fn shutdown_codex_warm(session: ai_codex::CodexWarmSession) {
 
 #[derive(Debug)]
 enum ProductWarmStream {
-    Claude(ai_claude_code::ClaudeEventStream),
-    Codex(ai_codex::CodexEventStream),
+    Claude(VersionGuardedStream<ai_claude_code::ClaudeEventStream, ProductClaude, ProductMcpHost>),
+    Codex(VersionGuardedStream<ai_codex::CodexEventStream, ProductCodex, ProductMcpHost>),
 }
 
 impl application::AiEventStream for ProductWarmStream {
@@ -3502,8 +3503,8 @@ impl application::AiEventStream for ProductWarmStream {
 }
 
 struct ProductWarmBackend {
-    claude: Option<ProductClaude>,
-    codex: Option<ProductCodex>,
+    claude: Option<GuardedClaude>,
+    codex: Option<GuardedCodex>,
 }
 
 impl std::fmt::Debug for ProductWarmBackend {
@@ -3527,8 +3528,10 @@ impl ProductWarmBackend {
         link: McpRunLink,
         cancel: WarmPrewarmCancel,
     ) -> Result<WarmPrewarmProbe<ProductWarmHandle>, InformationError> {
-        let claude = self.claude.as_ref().ok_or_else(Self::unavailable)?;
+        let guarded = self.claude.as_ref().ok_or_else(Self::unavailable)?;
+        let claude = guarded.inner();
         claude.config_dir.set(settings.config_dir.as_deref());
+        guarded.ensure_allowed_for_run().await?;
         let attachment = claude.attachment(link)?;
         let claude_cancel = ai_claude_code::ClaudePreflightCancel::new();
         let trigger = claude_cancel.clone();
@@ -3539,6 +3542,12 @@ impl ProductWarmBackend {
             .await?;
         match outcome {
             ai_claude_code::ClaudeWarmOutcome::Ready(session) => {
+                if let Some(gate_outcome) = guarded.observe_after_run().await
+                    && gate_outcome.ai_enabled() == application::AiGate::Disabled
+                {
+                    session.shutdown().await;
+                    return Err(Self::unavailable());
+                }
                 Ok(WarmPrewarmProbe::Ready(ProductWarmHandle::Claude(session)))
             }
             ai_claude_code::ClaudeWarmOutcome::Rejected(check) => {
@@ -3553,7 +3562,9 @@ impl ProductWarmBackend {
         link: McpRunLink,
         cancel: WarmPrewarmCancel,
     ) -> Result<WarmPrewarmProbe<ProductWarmHandle>, InformationError> {
-        let codex = self.codex.as_ref().ok_or_else(Self::unavailable)?;
+        let guarded = self.codex.as_ref().ok_or_else(Self::unavailable)?;
+        guarded.ensure_allowed_for_run().await?;
+        let codex = guarded.inner();
         let attachment = codex.attachment(link)?;
         let codex_cancel = ai_codex::CodexPreflightCancel::new();
         let trigger = codex_cancel.clone();
@@ -3566,10 +3577,39 @@ impl ProductWarmBackend {
         .map_err(|_join| Self::unavailable())??;
         match outcome {
             ai_codex::CodexWarmOutcome::Ready(session) => {
+                if let Some(gate_outcome) = guarded.observe_after_run().await
+                    && gate_outcome.ai_enabled() == application::AiGate::Disabled
+                {
+                    shutdown_codex_warm(session).await;
+                    return Err(Self::unavailable());
+                }
                 Ok(WarmPrewarmProbe::Ready(ProductWarmHandle::Codex(session)))
             }
             ai_codex::CodexWarmOutcome::Rejected(check) => Ok(WarmPrewarmProbe::Rejected(check)),
         }
+    }
+
+    async fn send_claude_warm(
+        &self,
+        session: ai_claude_code::ClaudeWarmSession,
+        spec: RunSpec,
+        history: ChatHistory,
+        message: domain::UntrustedText,
+    ) -> Result<ProductWarmStream, InformationError> {
+        let Some(guarded) = self.claude.as_ref() else {
+            session.shutdown().await;
+            return Err(Self::unavailable());
+        };
+        if let Err(error) = guarded.ensure_allowed_for_run().await {
+            session.shutdown().await;
+            return Err(error);
+        }
+        guarded
+            .inner()
+            .provider
+            .send_on_warm(session, &spec, &history, &message)
+            .await
+            .map(|stream| ProductWarmStream::Claude(guarded.wrap_stream(stream)))
     }
 
     async fn send_codex_warm(
@@ -3579,14 +3619,21 @@ impl ProductWarmBackend {
         history: ChatHistory,
         message: domain::UntrustedText,
     ) -> Result<ProductWarmStream, InformationError> {
-        let codex = self.codex.as_ref().ok_or_else(Self::unavailable)?;
-        let provider = Arc::clone(&codex.provider);
+        let Some(guarded) = self.codex.as_ref() else {
+            shutdown_codex_warm(session).await;
+            return Err(Self::unavailable());
+        };
+        if let Err(error) = guarded.ensure_allowed_for_run().await {
+            shutdown_codex_warm(session).await;
+            return Err(error);
+        }
+        let provider = Arc::clone(&guarded.inner().provider);
         let stream = tauri::async_runtime::spawn_blocking(move || {
             provider.send_on_warm(session, &spec, &history, &message)
         })
         .await
         .map_err(|_join| Self::unavailable())??;
-        Ok(ProductWarmStream::Codex(stream))
+        Ok(ProductWarmStream::Codex(guarded.wrap_stream(stream)))
     }
 }
 
@@ -3622,18 +3669,27 @@ impl WarmProviderBackend for ProductWarmBackend {
         Box::pin(async move {
             match handle {
                 ProductWarmHandle::Claude(session) => {
-                    let claude = self.claude.as_ref().ok_or_else(Self::unavailable)?;
-                    claude
-                        .provider
-                        .send_on_warm(session, &spec, &history, &message)
-                        .await
-                        .map(ProductWarmStream::Claude)
+                    self.send_claude_warm(session, spec, history, message).await
                 }
                 ProductWarmHandle::Codex(session) => {
                     self.send_codex_warm(session, spec, history, message).await
                 }
             }
         })
+    }
+
+    fn gate_standing(&self, provider: application::AiProviderKind) -> ProviderGateStanding {
+        match provider {
+            application::AiProviderKind::Claude => self.claude.as_ref().map_or(
+                ProviderGateStanding::Blocked,
+                VersionGuardedAi::gate_standing,
+            ),
+            application::AiProviderKind::Codex => self.codex.as_ref().map_or(
+                ProviderGateStanding::Blocked,
+                VersionGuardedAi::gate_standing,
+            ),
+            application::AiProviderKind::Antigravity => ProviderGateStanding::Blocked,
+        }
     }
 }
 
@@ -4890,7 +4946,7 @@ fn product_catalog(
     clock: &Arc<platform_macos::SystemClock>,
     events: &Arc<application::EventBus>,
     repositories: &Arc<SqliteRepositories>,
-    (runs, collector): (&RunMetadataBook, &LateAi<ProductRouter>),
+    (runs, collector): (&RunMetadataBook, &LateAi<ObservedAi<ProductRouter>>),
 ) -> Option<mcp_server::ToolRegistry> {
     let registry = analysis_catalog(
         clock,
@@ -5112,32 +5168,26 @@ struct VersionGuardContext<'a> {
 }
 
 fn wrap_guarded_provider<P>(
-    provider: Option<P>,
+    inner: P,
     kind: application::AiProviderKind,
     context: &VersionGuardContext<'_>,
-) -> AiAvailability<VersionGuardedAi<P, ProductMcpHost>> {
-    match provider {
-        None => AiAvailability::Missing,
-        Some(inner) => {
-            let wrapped = match context.verified_versions {
-                Some(store) => VersionGuardedAi::guarded(
-                    Arc::new(inner),
-                    CliVersionGate::new(
-                        kind,
-                        store.for_provider(kind),
-                        Arc::clone(context.events),
-                        context.board.clone(),
-                    ),
-                    Some(Arc::clone(context.host)),
-                ),
-                None => VersionGuardedAi::unguarded(Arc::new(inner)),
-            };
-            AiAvailability::Ready(wrapped)
-        }
+) -> VersionGuardedAi<P, ProductMcpHost> {
+    match context.verified_versions {
+        Some(store) => VersionGuardedAi::guarded(
+            Arc::new(inner),
+            CliVersionGate::new(
+                kind,
+                store.for_provider(kind),
+                Arc::clone(context.events),
+                context.board.clone(),
+            ),
+            Some(Arc::clone(context.host)),
+        ),
+        None => VersionGuardedAi::unguarded(Arc::new(inner)),
     }
 }
 
-fn build_product_router(
+fn build_guarded_router_and_warm_backend(
     providers: (
         Option<ProductClaude>,
         Option<ProductCodex>,
@@ -5146,14 +5196,18 @@ fn build_product_router(
     repositories: &Arc<SqliteRepositories>,
     context: &VersionGuardContext<'_>,
     scheduled_tracker: ScheduledRunTracker,
-) -> Arc<ProductRouter> {
+) -> (Arc<ProductRouter>, Arc<ProductWarmBackend>) {
     let (claude_provider, codex_provider, antigravity_provider) = providers;
-    let claude = wrap_guarded_provider(
-        claude_provider,
-        application::AiProviderKind::Claude,
-        context,
-    );
-    let codex = wrap_guarded_provider(codex_provider, application::AiProviderKind::Codex, context);
+    let claude_guarded = claude_provider
+        .map(|inner| wrap_guarded_provider(inner, application::AiProviderKind::Claude, context));
+    let codex_guarded = codex_provider
+        .map(|inner| wrap_guarded_provider(inner, application::AiProviderKind::Codex, context));
+    let warm_backend = Arc::new(ProductWarmBackend {
+        claude: claude_guarded.clone(),
+        codex: codex_guarded.clone(),
+    });
+    let claude = claude_guarded.map_or(AiAvailability::Missing, AiAvailability::Ready);
+    let codex = codex_guarded.map_or(AiAvailability::Missing, AiAvailability::Ready);
     let base_router = RoutedAi::new(
         Arc::new(claude),
         Arc::new(codex),
@@ -5162,11 +5216,12 @@ fn build_product_router(
     )
     .with_events(Arc::clone(context.events))
     .with_scheduled_tracker(scheduled_tracker);
-    Arc::new(match context.verified_versions {
+    let router = Arc::new(match context.verified_versions {
         Some(store) => base_router
             .with_verified_versions(store.for_provider(application::AiProviderKind::Antigravity)),
         None => base_router,
-    })
+    });
+    (router, warm_backend)
 }
 
 fn routed_ai(
@@ -5181,7 +5236,7 @@ fn routed_ai(
     WebModelParts,
 )> {
     let runs = RunMetadataBook::new().with_hasher(Arc::new(store_sqlite::Sha256PromptHasher));
-    let collector = LateAi::<ProductRouter>::new();
+    let collector = LateAi::<ObservedAi<ProductRouter>>::new();
     let registry = product_catalog(&setup, clock, events, repositories, (&runs, &collector))?;
     let codex_provider = build_codex(&setup, repositories, &registry);
     let antigravity_provider = build_antigravity(&setup, repositories, &registry);
@@ -5189,10 +5244,6 @@ fn routed_ai(
     if claude_provider.is_none() && codex_provider.is_none() && antigravity_provider.is_none() {
         return None;
     }
-    let warm_backend = Arc::new(ProductWarmBackend {
-        claude: claude_provider.clone(),
-        codex: codex_provider.clone(),
-    });
     let host = Arc::new(McpServerHost::new(McpServerHostParts {
         clock: Arc::clone(clock),
         inspector: mcp_server::PeerInspectorMode::Configured(Arc::new(PsPeerInspector::default())),
@@ -5211,7 +5262,7 @@ fn routed_ai(
         board: wiring.board,
         host: &host,
     };
-    let router = build_product_router(
+    let (router, warm_backend) = build_guarded_router_and_warm_backend(
         (claude_provider, codex_provider, antigravity_provider),
         repositories,
         &guard_context,
@@ -5219,17 +5270,21 @@ fn routed_ai(
     );
     let web_model = web_model_parts(&router, antigravity_cli);
     start_web_model_check(&router);
-    let _bound = collector.bind(Arc::clone(&router));
     let observer: Arc<dyn src_tauri::ai_runtime::AiRunObserver> = Arc::new(ProductAiRunObserver {
         board: wiring.board.clone(),
         repositories: Arc::clone(repositories),
         events: Arc::clone(events),
         queue: wiring.queue_slot,
     });
-    let warm_pool =
-        build_product_warm_pool(warm_backend, &host, repositories, clock, (&runs, &observer));
     let shared_clock: Arc<dyn application::Clock> =
         Arc::<platform_macos::SystemClock>::clone(clock);
+    let _bound = collector.bind(Arc::new(ObservedAi::new(
+        Arc::clone(&router),
+        Arc::clone(&shared_clock),
+        Arc::clone(&observer),
+    )));
+    let warm_pool =
+        build_product_warm_pool(warm_backend, &host, repositories, clock, (&runs, &observer));
     Some((
         McpAttachedAi::new(router, host)
             .with_runs(runs)
@@ -14029,6 +14084,175 @@ mod pr7a_runtime_wiring_tests {
             second.self_check_board.observed().ai_environment,
             application::CheckState::Problem(application::AiEnvironmentProblem::Tools)
         );
+    }
+
+    fn setup_warm_gate_parts(
+        dir: &Path,
+        clock: &Arc<platform_macos::SystemClock>,
+        version_file: &Path,
+    ) -> (SharedDatabase, PathBuf, ProductAiParts) {
+        let tools_json = serde_json::to_string(&analysis_tools()).expect("tools");
+        let script_path = dir.join("versioned-warm-claude.sh");
+        write_versioned_claude_script(&script_path, version_file, &tools_json);
+        let persisted_path = dir.join("app-data").join("verified-cli-versions.json");
+        let events = Arc::new(EventBusBuilder::default().build());
+        let shared = SharedDatabase::new();
+        let db_key = SecretValue::new(vec![0x5a_u8; 32]);
+        let db = Database::open(
+            &DatabasePath::new(dir.join("warm-gate.db")),
+            &db_key,
+            clock.as_ref(),
+        )
+        .expect("DB");
+        tauri::async_runtime::block_on(async {
+            let _prev = shared.install(db).await;
+        });
+        let repositories = Arc::new(SqliteRepositories::new(shared.clone()));
+        let store = FileVerifiedCliVersions::new(persisted_path.clone());
+        let parts = assemble_ai_with_versions(
+            make_setup(Some(script_path), dir),
+            clock,
+            &events,
+            &repositories,
+            Some(&store),
+        )
+        .expect("조립");
+        (shared, persisted_path, parts)
+    }
+
+    async fn prewarm_and_take_ready(
+        composed: &ProductAiParts,
+        config: &application::ChatModelConfig,
+        clock: &platform_macos::SystemClock,
+    ) -> application::WarmChatSession {
+        use application::{WarmChatReadiness, WarmChatRequest, WarmChatRuntime, WarmChatSession};
+        let probe = composed
+            .warm_chat
+            .prewarm(WarmChatRequest::new(
+                AiRunId::try_new("warm-v1").expect("id"),
+                config.clone(),
+            ))
+            .await
+            .expect("v1 prewarm passes");
+        let readiness = WarmChatReadiness::try_verify(&probe).expect("verify");
+        let session =
+            WarmChatSession::new(probe.id().clone(), readiness, config.clone(), clock.now());
+        let _stored = composed
+            .warm_chat
+            .store_ready(session)
+            .await
+            .expect("store ready");
+        composed
+            .warm_chat
+            .take_ready()
+            .await
+            .expect("take ready")
+            .expect("ready session")
+    }
+
+    #[test]
+    fn rel8_warm_chat_rejects_corrupted_ledger_on_send_and_prewarm() {
+        use application::{
+            ChatHistory, ChatModelConfig, InformationError, WarmChatRequest, WarmChatRuntime,
+        };
+
+        let dir = TempDir::new("rel8-warm-corrupt");
+        let version_file = dir.path().join("version.txt");
+        std::fs::write(&version_file, "2.1.10").expect("v1");
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        let (shared, persisted_path, composed) =
+            setup_warm_gate_parts(dir.path(), &clock, &version_file);
+        let config = ChatModelConfig {
+            model: ModelSelection::Default,
+            effort: ReasoningEffort::Default,
+        };
+
+        tauri::async_runtime::block_on(async {
+            let ready = prewarm_and_take_ready(&composed, &config, clock.as_ref()).await;
+            std::fs::write(&persisted_path, "{corrupted-json").expect("corrupt ledger");
+            let send_err = composed
+                .warm_chat
+                .send_on_warm(
+                    ready,
+                    run_spec("warm-send-corrupt", RunPurpose::Chat),
+                    ChatHistory::new(Vec::new()),
+                    domain::UntrustedText::try_new("질문").expect("msg"),
+                )
+                .await
+                .expect_err("corrupted ledger must reject send_on_warm");
+            assert_eq!(
+                send_err,
+                InformationError::Unavailable(ResetTime::NotProvided)
+            );
+            assert_eq!(
+                composed.self_check_board.observed().ai_environment,
+                application::CheckState::Problem(application::AiEnvironmentProblem::CliVersion)
+            );
+            let blocked_prewarm = composed
+                .warm_chat
+                .prewarm(WarmChatRequest::new(
+                    AiRunId::try_new("warm-corrupt-prewarm").expect("id"),
+                    config,
+                ))
+                .await
+                .expect_err("corrupted ledger must reject prewarm");
+            assert_eq!(
+                blocked_prewarm,
+                InformationError::Unavailable(ResetTime::NotProvided)
+            );
+            assert_eq!(
+                composed.self_check_board.observed().ai_environment,
+                application::CheckState::Problem(application::AiEnvironmentProblem::CliVersion)
+            );
+            shared.close().await.expect("닫기");
+        });
+    }
+
+    #[test]
+    fn rel8_warm_chat_prewarm_rejects_upgraded_cli_and_keeps_self_check_blocked() {
+        use application::{ChatModelConfig, InformationError, WarmChatRequest, WarmChatRuntime};
+
+        let dir = TempDir::new("rel8-warm-upgrade");
+        let version_file = dir.path().join("version.txt");
+        std::fs::write(&version_file, "2.1.10").expect("v1");
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        let (shared, _persisted_path, upgraded) =
+            setup_warm_gate_parts(dir.path(), &clock, &version_file);
+        let config = ChatModelConfig {
+            model: ModelSelection::Default,
+            effort: ReasoningEffort::Default,
+        };
+
+        tauri::async_runtime::block_on(async {
+            let probe = upgraded
+                .warm_chat
+                .prewarm(WarmChatRequest::new(
+                    AiRunId::try_new("warm-up-v1").expect("id"),
+                    config.clone(),
+                ))
+                .await
+                .expect("v1 prewarm");
+            let _discard = upgraded.warm_chat.discard(probe.id()).await;
+
+            std::fs::write(&version_file, "2.2.0").expect("upgrade to v2");
+            let upgrade_err = upgraded
+                .warm_chat
+                .prewarm(WarmChatRequest::new(
+                    AiRunId::try_new("warm-up-v2").expect("id"),
+                    config,
+                ))
+                .await
+                .expect_err("upgraded CLI failing collection must reject warm prewarm");
+            assert_eq!(
+                upgrade_err,
+                InformationError::Unavailable(ResetTime::NotProvided)
+            );
+            assert_eq!(
+                upgraded.self_check_board.observed().ai_environment,
+                application::CheckState::Problem(application::AiEnvironmentProblem::Tools)
+            );
+            shared.close().await.expect("닫기");
+        });
     }
 
     #[test]

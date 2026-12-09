@@ -10,7 +10,7 @@ use mcp_server::{
     McpServerConfig, McpServerHandle, PeerInspectorMode, PeerProcessTarget, RunIdentity,
     RunServerDeps, RunServerRequest, RunSocketSpec, ToolLedgerMode, ToolRegistry,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -162,6 +162,8 @@ pub trait AiRunObserver: Send + Sync {
     }
 }
 
+const MAX_PENDING_PREEMPTED: usize = 64_usize;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScheduledSlotDisposition {
     Running,
@@ -175,8 +177,25 @@ struct ScheduledSlotState {
     active_runs: BTreeSet<String>,
 }
 
+#[derive(Debug, Default)]
+struct ScheduledTrackerState {
+    slot: Option<ScheduledSlotState>,
+    pending_preempted: VecDeque<String>,
+}
+
+fn take_pending_disposition(
+    pending: &mut VecDeque<String>,
+    slot_run: &AiRunId,
+) -> ScheduledSlotDisposition {
+    if let Some(position) = pending.iter().position(|id| id == slot_run.as_str()) {
+        let _removed = pending.remove(position);
+        return ScheduledSlotDisposition::Preempted;
+    }
+    ScheduledSlotDisposition::Running
+}
+
 #[derive(Debug, Clone, Default)]
-pub struct ScheduledRunTracker(Arc<RwLock<Option<ScheduledSlotState>>>);
+pub struct ScheduledRunTracker(Arc<RwLock<ScheduledTrackerState>>);
 
 #[derive(Debug)]
 pub struct TrackedScheduledRun {
@@ -191,6 +210,7 @@ impl TrackedScheduledRun {
             Err(poisoned) => poisoned.into_inner(),
         };
         guard
+            .slot
             .as_ref()
             .is_some_and(|slot| slot.disposition == ScheduledSlotDisposition::Preempted)
     }
@@ -202,7 +222,7 @@ impl Drop for TrackedScheduledRun {
             Ok(locked) => locked,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if let Some(slot) = guard.as_mut() {
+        if let Some(slot) = guard.slot.as_mut() {
             let _removed = slot.active_runs.remove(&self.run);
         }
     }
@@ -219,9 +239,10 @@ impl ScheduledRunTracker {
             Ok(locked) => locked,
             Err(poisoned) => poisoned.into_inner(),
         };
-        *guard = Some(ScheduledSlotState {
+        let disposition = take_pending_disposition(&mut guard.pending_preempted, &slot_run);
+        guard.slot = Some(ScheduledSlotState {
             slot_run,
-            disposition: ScheduledSlotDisposition::Running,
+            disposition,
             active_runs: BTreeSet::new(),
         });
     }
@@ -232,10 +253,12 @@ impl ScheduledRunTracker {
             Ok(locked) => locked,
             Err(poisoned) => poisoned.into_inner(),
         };
+        let _drained = take_pending_disposition(&mut guard.pending_preempted, slot_run);
         if guard
+            .slot
             .as_ref()
             .is_some_and(|slot| &slot.slot_run == slot_run)
-            && let Some(finished) = guard.take()
+            && let Some(finished) = guard.slot.take()
         {
             return finished.disposition;
         }
@@ -253,7 +276,7 @@ impl ScheduledRunTracker {
                     Ok(locked) => locked,
                     Err(poisoned) => poisoned.into_inner(),
                 };
-                let Some(slot) = guard.as_mut() else {
+                let Some(slot) = guard.slot.as_mut() else {
                     return Ok(None);
                 };
                 match slot.disposition {
@@ -286,7 +309,7 @@ impl ScheduledRunTracker {
             Ok(locked) => locked,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let Some(slot) = guard.as_mut() else {
+        let Some(slot) = guard.slot.as_mut() else {
             return Ok(None);
         };
         match slot.disposition {
@@ -308,17 +331,29 @@ impl ScheduledRunTracker {
             Ok(locked) => locked,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let Some(slot) = guard.as_mut() else {
-            return Vec::new();
-        };
-        if &slot.slot_run != target {
-            return Vec::new();
+        if let Some(slot) = guard.slot.as_mut()
+            && &slot.slot_run == target
+        {
+            slot.disposition = ScheduledSlotDisposition::Preempted;
+            return slot
+                .active_runs
+                .iter()
+                .filter_map(|run| AiRunId::try_new(run).ok())
+                .collect();
         }
-        slot.disposition = ScheduledSlotDisposition::Preempted;
-        slot.active_runs
+        if !guard
+            .pending_preempted
             .iter()
-            .filter_map(|run| AiRunId::try_new(run).ok())
-            .collect()
+            .any(|id| id == target.as_str())
+        {
+            if guard.pending_preempted.len() >= MAX_PENDING_PREEMPTED {
+                let _oldest = guard.pending_preempted.pop_front();
+            }
+            guard
+                .pending_preempted
+                .push_back(String::from(target.as_str()));
+        }
+        Vec::new()
     }
 }
 
@@ -1582,6 +1617,103 @@ impl<
             ));
         }
         Ok(checks)
+    }
+}
+
+pub struct ObservedAi<A> {
+    inner: Arc<A>,
+    clock: Arc<dyn Clock>,
+    observer: Arc<dyn AiRunObserver>,
+}
+
+impl<A> fmt::Debug for ObservedAi<A> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ObservedAi")
+    }
+}
+
+impl<A> ObservedAi<A> {
+    #[must_use]
+    pub fn new(inner: Arc<A>, clock: Arc<dyn Clock>, observer: Arc<dyn AiRunObserver>) -> Self {
+        Self {
+            inner,
+            clock,
+            observer,
+        }
+    }
+}
+
+impl<A: AttachableAi> AiProvider for ObservedAi<A> {
+    type Stream = AttachedStream<A::Stream, ()>;
+
+    async fn run(&self, spec: RunSpec) -> Result<Self::Stream, InformationError> {
+        let meter = RunMeter::start(&spec, &self.clock, &self.observer);
+        let inner = match self.inner.run(spec).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                observe_rate_limit_error(Some(&self.observer), &error).await;
+                return Err(error);
+            }
+        };
+        let provider = A::stream_provider(&inner);
+        Ok(AttachedStream::new(
+            inner,
+            None,
+            meter.map(|track| track.with_provider(provider)),
+        ))
+    }
+
+    async fn resume(
+        &self,
+        spec: RunSpec,
+        history: ChatHistory,
+        message: UntrustedText,
+    ) -> Result<Self::Stream, InformationError> {
+        let meter = RunMeter::start(&spec, &self.clock, &self.observer);
+        let inner = match self.inner.resume(spec, history, message).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                observe_rate_limit_error(Some(&self.observer), &error).await;
+                return Err(error);
+            }
+        };
+        let provider = A::stream_provider(&inner);
+        Ok(AttachedStream::new(
+            inner,
+            None,
+            meter.map(|track| track.with_provider(provider)),
+        ))
+    }
+
+    async fn usage(&self) -> Result<AiUsage, InformationError> {
+        match self.inner.usage().await {
+            Ok(usage) => {
+                self.observer.on_usage(usage).await;
+                Ok(usage)
+            }
+            Err(error) => {
+                observe_rate_limit_error(Some(&self.observer), &error).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn interrupt(&self, run: &AiRunId) -> Result<(), InformationError> {
+        self.inner.interrupt(run).await
+    }
+
+    async fn verify_isolation(&self, kind: RunKind) -> Result<IsolationCheck, InformationError> {
+        let checks = self.inner.verify_isolation_by_provider(kind).await?;
+        for (provider, check) in &checks {
+            self.observer.on_isolation(*provider, *check);
+        }
+        Ok(checks
+            .into_iter()
+            .find_map(|(_provider, check)| match check {
+                IsolationCheck::Passed => None,
+                IsolationCheck::Rejected(failure) => Some(IsolationCheck::Rejected(failure)),
+            })
+            .unwrap_or(IsolationCheck::Passed))
     }
 }
 
