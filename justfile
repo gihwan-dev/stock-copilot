@@ -189,12 +189,10 @@ gate-test-diff-linux: check-node require-base-node
 
 [env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
 gate-macos: check-node require-base-node check-rust-setup
-    node harness/ci/slow-tests.mjs {{quote(base)}} nextest --macos-only
-
-gate-macos-check: check-node require-base-node check-rust-setup
     "{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)
     node harness/sqlcipher/check.mjs
     node harness/generated-files/check.mjs
+    node harness/ci/slow-tests.mjs {{quote(base)}} nextest --macos-only
     "{{just_executable()}}" test-diff-macos {{quote(base)}}
     node harness/tsc-violations/check.mjs
     node harness/ci/slow-tests.mjs {{quote(base)}} node 'apps/desktop/tests/*.test.mjs' --macos-rust-app

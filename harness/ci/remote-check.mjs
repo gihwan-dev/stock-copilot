@@ -122,7 +122,7 @@ const masterAt = (root) => {
 };
 const REQUIRED_STEPS = {
   ...PART_STEPS,
-  macos: ["just check"],
+  macos: ["just check-gate macos"],
   "diff-mutants-plan": ["range", "diff mutants plan"],
   "diff-mutants-verdict": ["diff mutants aggregate"],
   signatures: ["signatures from the base checkout"],

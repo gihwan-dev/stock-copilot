@@ -25,7 +25,7 @@ test("master와 merge/** 푸시는 macOS 전체 검사와 변경분 변이를 �
   assert.deepEqual(ci.on.push.branches, ["master", "merge/**"]);
   assert.deepEqual(signatures.on.push.branches, ["**"]);
   assert.deepEqual(gate.on, { push: { branches: ["merge/**"] } });
-  assert.equal(ci.jobs.macos["timeout-minutes"], 180);
+  assert.equal(ci.jobs.macos["timeout-minutes"], 60);
   assert.equal(gate.jobs[GATE_SCOPE_JOB]["runs-on"], "ubuntu-24.04-arm");
   assert.equal(gate.jobs[GATE_SCOPE_JOB]["timeout-minutes"], 10);
   assert.equal(gate.jobs[GATE_SCOPE_JOB].if, undefined);

@@ -66,7 +66,12 @@ const workflows = [
     "ubuntu-24.04-arm",
     `node harness/ci/linux/offline.mjs just coverage-check --shard ${index + 1}/${LINUX_COVERAGE_JOBS.length} --write target/coverage/shard.json`,
   ]),
-  [".github/workflows/ci.yml", "macos", "macos-15", 'just base="$BASE" check'],
+  [
+    ".github/workflows/ci.yml",
+    "macos",
+    "macos-15",
+    'just base="$BASE" check-gate macos',
+  ],
   [
     ".github/workflows/merge-gate.yml",
     "merge-gate-static",
@@ -84,12 +89,6 @@ const workflows = [
     "merge-gate-macos",
     "macos-15",
     'just base="$BASE" check-gate macos',
-  ],
-  [
-    ".github/workflows/merge-gate.yml",
-    "merge-gate-macos-check",
-    "macos-15",
-    'just base="$BASE" check-gate macos-check',
   ],
   ...SCREEN_JOBS.map((name, index) => [
     ".github/workflows/merge-gate.yml",

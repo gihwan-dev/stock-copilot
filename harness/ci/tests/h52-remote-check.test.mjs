@@ -34,7 +34,7 @@ const run = {
 };
 const stepMap = {
   ...PART_STEPS,
-  macos: ["just check"],
+  macos: ["just check-gate macos"],
   "diff-mutants-plan": ["range", "diff mutants plan"],
   "diff-mutants-verdict": ["diff mutants aggregate"],
 };
@@ -424,7 +424,7 @@ test("러너 미배정·취소·시간 초과는 통과가 아닌 재시도 대�
           runner_name: "hosted",
           steps: [
             {
-              name: "just check",
+              name: "just check-gate macos",
               status: "completed",
               conclusion: "timed_out",
             },
