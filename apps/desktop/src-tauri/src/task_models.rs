@@ -69,6 +69,65 @@ const fn effort(choice: AiEffortChoice) -> ReasoningEffort {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedChatSettings {
+    pub provider: AiProviderKind,
+    pub model: ModelSelection,
+    pub effort: ReasoningEffort,
+    pub config_dir: Option<std::path::PathBuf>,
+}
+
+#[must_use]
+pub fn resolve_chat_settings(
+    preferences: &AiPreferences,
+    requested_model: &ModelSelection,
+    requested_effort: ReasoningEffort,
+) -> ResolvedChatSettings {
+    let chosen = preferences.chosen(AiTask::Chat);
+    let provider = provider_for_model(requested_model)
+        .unwrap_or_else(|| chosen.map_or(AiProviderKind::Claude, |item| item.model.provider()));
+    let resolved_model = match requested_model {
+        ModelSelection::Default => chosen
+            .and_then(|item| model(item.model))
+            .unwrap_or_else(|| requested_model.clone()),
+        ModelSelection::Highest | ModelSelection::Fast | ModelSelection::Named(_) => {
+            requested_model.clone()
+        }
+    };
+    let resolved_effort = match requested_effort {
+        ReasoningEffort::Default => chosen.map_or(requested_effort, |item| effort(item.effort)),
+        ReasoningEffort::Low
+        | ReasoningEffort::Medium
+        | ReasoningEffort::High
+        | ReasoningEffort::XHigh
+        | ReasoningEffort::Max => requested_effort,
+    };
+    let config_dir = match provider {
+        AiProviderKind::Claude => preferences
+            .config_dir()
+            .map(|dir| std::path::PathBuf::from(dir.as_str())),
+        AiProviderKind::Codex | AiProviderKind::Antigravity => None,
+    };
+    ResolvedChatSettings {
+        provider,
+        model: resolved_model,
+        effort: resolved_effort,
+        config_dir,
+    }
+}
+
+#[must_use]
+pub fn apply_resolved_chat_settings(settings: &ResolvedChatSettings, spec: &RunSpec) -> RunSpec {
+    RunSpec::new(
+        spec.id().clone(),
+        spec.input().clone(),
+        settings.model.clone(),
+        settings.effort,
+        spec.purpose(),
+    )
+    .with_reply_shape(spec.reply_shape())
+}
+
 #[must_use]
 pub fn tuned(preferences: &AiPreferences, spec: RunSpec) -> RunSpec {
     let task = AiTask::for_purpose(spec.purpose());

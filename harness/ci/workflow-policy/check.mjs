@@ -44,11 +44,15 @@ const PINNED_ACTION = /^([^@\s]+)@([0-9a-f]{40})$/u;
 export const CACHE_SAVE_CONDITION =
   "github.event_name == 'push' && github.ref == 'refs/heads/master'";
 
+export const MACOS_CACHE_PRUNE_CONDITION =
+  "(success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.scope.outputs.heavy != 'no'";
+
 export const MACOS_CACHE_SAVE_CONDITION =
-  "github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.scope.outputs.heavy != 'no'";
+  "(success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.scope.outputs.heavy != 'no' && steps.cache-prune.outputs.ready == 'yes'";
 
 export const CACHE_TRUST_STEP = "node harness/ci/build-cache.mjs restore";
 export const CACHE_GUARD_STEP = "node harness/ci/build-cache.mjs guard";
+export const CACHE_PRUNE_STEP = "node harness/ci/build-cache.mjs prune";
 const CACHE_GUARD_ALLOWED = (id) => `steps.${id}.outputs.allowed == 'yes'`;
 
 const guardedCondition = (guard) =>
@@ -81,14 +85,30 @@ const restoreTrusted = (steps, index) => {
 
 const actionName = (step) => String(step?.uses ?? "").split("@")[0];
 
+const macosSaveTrusted = (steps, index) => {
+  const save = steps[index];
+  const prune = steps[index - 1];
+  return (
+    save.if === MACOS_CACHE_SAVE_CONDITION &&
+    prune?.id === "cache-prune" &&
+    prune.run === CACHE_PRUNE_STEP &&
+    prune.if === MACOS_CACHE_PRUNE_CONDITION &&
+    isDeepStrictEqual(prune.env, {
+      CHECK_OUTCOME: "${{ steps.check.outcome }}",
+    }) &&
+    steps.slice(0, index - 1).some((earlier) => earlier?.id === "check")
+  );
+};
+
 const cacheFindings = (path, name, job) => {
   const steps = Array.isArray(job.steps) ? job.steps : [];
   return steps.flatMap((step, index) => {
     const action = actionName(step);
     if (action === "actions/cache/save")
       return path === ".github/workflows/ci.yml" &&
-        step.if ===
-          (name === "macos" ? MACOS_CACHE_SAVE_CONDITION : CACHE_SAVE_CONDITION)
+        (name === "macos"
+          ? macosSaveTrusted(steps, index)
+          : step.if === CACHE_SAVE_CONDITION)
         ? []
         : [finding("cache", name)];
     if (action === "actions/cache/restore")

@@ -2,13 +2,13 @@ export const LINUX_TEST_PARTS = 3;
 
 export const LINUX_XTASK_PARTS = 2;
 
-export const LINUX_COVERAGE_PARTS = 3;
+export const LINUX_COVERAGE_PARTS = 4;
 
 export const SCREEN_SHARDS = 2;
 
 export const APP_LINUX_SHARDS = 2;
 
-export const HOOKS_LINUX_PARTS = 2;
+export const HOOKS_LINUX_PARTS = 1;
 
 const numbered = (prefix, count) =>
   Array.from({ length: count }, (_, index) => `${prefix}-${index + 1}`);
@@ -48,16 +48,12 @@ export const GATE_SCOPE_JOB = "merge-gate-scope";
 export const GATE_MACOS_SCOPE_CONDITION =
   "needs.merge-gate-scope.outputs.heavy != 'no'";
 
-export const GATE_APPROVAL_SKIPPED_JOBS = [
-  "merge-gate-macos",
-  "merge-gate-macos-check",
-];
+export const GATE_APPROVAL_SKIPPED_JOBS = ["merge-gate-macos"];
 
 export const GATE_PARTS = [
   "merge-gate-static",
   "merge-gate-test-diff",
   "merge-gate-macos",
-  "merge-gate-macos-check",
   ...SCREEN_JOBS,
   ...APP_LINUX_JOBS,
   ...HOOKS_LINUX_JOBS,
@@ -96,11 +92,6 @@ export const PART_STEPS = {
     "checked",
   ],
   "merge-gate-macos": ["branch checkout", "just check-gate macos", "checked"],
-  "merge-gate-macos-check": [
-    "branch checkout",
-    "just check-gate macos-check",
-    "checked",
-  ],
   ...Object.fromEntries(
     SCREEN_JOBS.map((job) => [
       job,
@@ -116,11 +107,6 @@ export const PART_STEPS = {
   "merge-gate-hooks-linux-1": [
     "branch checkout",
     "just check-gate hooks-linux-1",
-    "checked",
-  ],
-  "merge-gate-hooks-linux-2": [
-    "branch checkout",
-    "just check-gate hooks-linux-2",
     "checked",
   ],
   "merge-gate": ["verdict"],
@@ -147,5 +133,43 @@ export const PR_PARTS = {
   ),
   ...Object.fromEntries(
     PR_HOOKS_LINUX_JOBS.map((job, index) => [job, HOOKS_LINUX_JOBS[index]]),
+  ),
+};
+
+export const MASTER_SCREEN_JOBS = numbered("master-screen", SCREEN_SHARDS);
+
+export const MASTER_APP_LINUX_JOBS = numbered(
+  "master-app-linux",
+  APP_LINUX_SHARDS,
+);
+
+export const MASTER_HOOKS_LINUX_JOBS = numbered(
+  "master-hooks-linux",
+  HOOKS_LINUX_PARTS,
+);
+
+export const MASTER_EXTRA_JOBS = [
+  "master-static",
+  ...MASTER_SCREEN_JOBS,
+  ...MASTER_APP_LINUX_JOBS,
+  ...MASTER_HOOKS_LINUX_JOBS,
+];
+
+export const MASTER_EXTRA_STEPS = {
+  "master-static": [
+    "just check-gate static",
+    "just check-gate test-diff-linux",
+  ],
+  ...Object.fromEntries(
+    MASTER_SCREEN_JOBS.map((job) => [job, ["just check-gate screen"]]),
+  ),
+  ...Object.fromEntries(
+    MASTER_APP_LINUX_JOBS.map((job) => [job, ["just check-gate app-linux"]]),
+  ),
+  ...Object.fromEntries(
+    MASTER_HOOKS_LINUX_JOBS.map((job, index) => [
+      job,
+      [`just check-gate hooks-linux-${index + 1}`],
+    ]),
   ),
 };

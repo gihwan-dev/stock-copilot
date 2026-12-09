@@ -1,3 +1,4 @@
+use crate::ai_runtime::WarmChatSlot;
 use crate::lifecycle::{ExitDecision, Lifecycle};
 use crate::order_tracking::OrderTrackingState;
 use crate::toss_stream::TossStreamRuntime;
@@ -53,6 +54,9 @@ pub(crate) fn request<R, Request, Finish>(
                 if let Some(stream) = exiting.try_state::<Arc<TossStreamRuntime>>() {
                     let runtime = Arc::clone(stream.inner());
                     runtime.shutdown().await;
+                }
+                if let Some(warm_chat) = exiting.try_state::<WarmChatSlot>() {
+                    warm_chat.inner().shutdown().await;
                 }
                 exiting.state::<Lifecycle>().shutdown().await;
                 finish(&exiting, code);

@@ -30,9 +30,18 @@ const PAGE_SIZE = 100;
 
 const filled = (value) => typeof value === "string" && value !== "";
 
-export const PRUNED_NAMES = new Set(["incremental", "tmp", "coverage"]);
+export const PRUNED_NAMES = new Set([
+  "incremental",
+  "tmp",
+  "coverage",
+  "S-01",
+  "mutants.out",
+  "mutants.out.old",
+]);
 
 export const PRUNED_SUFFIXES = [".profraw", ".profdata"];
+
+const COMPILED_ARTIFACT_SUFFIXES = [".rlib", ".rmeta"];
 
 export const TRUSTED_REF = "refs/heads/master";
 
@@ -274,28 +283,114 @@ export const restore = (root, key, environment, listing = cacheListing) => {
   return 0;
 };
 
-export const prunable = (name, isDirectory) =>
+export const prunable = (name, isDirectory, { dropLlvmCov = false } = {}) =>
   isDirectory
-    ? PRUNED_NAMES.has(name) || name.startsWith("screen-audit-")
+    ? PRUNED_NAMES.has(name) ||
+      name.startsWith("screen-audit-") ||
+      name.endsWith(".dSYM") ||
+      (dropLlvmCov && name === "llvm-cov-target")
     : PRUNED_SUFFIXES.some((suffix) => name.endsWith(suffix));
 
-const pruneUnder = (directory, depth) =>
+const pruneUnder = (directory, depth, options) =>
   readdirSync(directory, { withFileTypes: true }).reduce((count, entry) => {
     const full = join(directory, entry.name);
     if (entry.isSymbolicLink()) return count;
-    if (prunable(entry.name, entry.isDirectory())) {
+    if (prunable(entry.name, entry.isDirectory(), options)) {
       rmSync(full, { recursive: true, force: true });
       return count + 1;
     }
     return entry.isDirectory() && depth > 0
-      ? count + pruneUnder(full, depth - 1)
+      ? count + pruneUnder(full, depth - 1, options)
       : count;
   }, 0);
 
-export const prune = (root) => {
+export const hasCompiledDependencies = (root) => {
+  const deps = join(root, "target", "debug", "deps");
+  if (!existsSync(deps)) return false;
+  try {
+    return readdirSync(deps, { withFileTypes: true }).some(
+      (entry) =>
+        !entry.isDirectory() &&
+        !entry.isSymbolicLink() &&
+        COMPILED_ARTIFACT_SUFFIXES.some((suffix) =>
+          entry.name.endsWith(suffix),
+        ),
+    );
+  } catch {
+    return false;
+  }
+};
+
+const cleanWorkspaceCrates = (root) => {
+  const run = spawnSync(
+    "cargo",
+    ["clean", "--locked", "--offline", "--workspace"],
+    { cwd: root, stdio: "inherit" },
+  );
+  return run.status ?? 1;
+};
+
+const writeReady = (environment, ready) => {
+  if (filled(environment.GITHUB_OUTPUT))
+    appendFileSync(environment.GITHUB_OUTPUT, `ready=${ready}\n`);
+};
+
+export const prune = (
+  root,
+  environment = {},
+  runClean = cleanWorkspaceCrates,
+) => {
   const target = join(root, "target");
-  const removed = existsSync(target) ? pruneUnder(target, 3) : 0;
-  process.stdout.write(`build-cache: 저장 전에 ${removed}개를 지웠다\n`);
+  const hasOutcome = Object.hasOwn(environment, "CHECK_OUTCOME");
+  const dropLlvmCov = hasOutcome || environment.DROP_LLVM_COV === "yes";
+  if (!hasOutcome) {
+    const removed = existsSync(target)
+      ? pruneUnder(target, 3, { dropLlvmCov })
+      : 0;
+    process.stdout.write(`build-cache: 저장 전에 ${removed}개를 지웠다\n`);
+    return 0;
+  }
+  const outcome = environment.CHECK_OUTCOME;
+  if (outcome !== "success" && outcome !== "failure") {
+    writeReady(environment, "no");
+    process.stdout.write(
+      `build-cache: 검사 단계 결과(${outcome || "없음"})로 캐시를 저장하지 않는다\n`,
+    );
+    return 0;
+  }
+  if (!hasCompiledDependencies(root)) {
+    writeReady(environment, "no");
+    process.stdout.write(
+      "build-cache: 외부 의존성 빌드 산출물이 없어 캐시를 저장하지 않는다\n",
+    );
+    return 0;
+  }
+  if (outcome === "failure") {
+    const status = runClean(root);
+    if (status !== 0) {
+      writeReady(environment, "no");
+      process.stdout.write(
+        "build-cache: 작업 공간 크레이트 정리에 실패해 실패 후 캐시를 저장하지 않는다\n",
+      );
+      return 0;
+    }
+  }
+  const removed = existsSync(target)
+    ? pruneUnder(target, 3, { dropLlvmCov })
+    : 0;
+  if (!hasCompiledDependencies(root)) {
+    writeReady(environment, "no");
+    process.stdout.write(
+      "build-cache: 정리 후 외부 의존성 빌드 산출물이 남아 있지 않아 캐시를 저장하지 않는다\n",
+    );
+    return 0;
+  }
+  writeReady(environment, "yes");
+  process.stdout.write(
+    outcome === "failure"
+      ? `build-cache: 검사 실패 후 작업 공간 크레이트를 비우고 외부 의존성 캐시 저장을 준비했다(불필요 항목 ${removed}개 삭제)\n`
+      : `build-cache: 저장 전에 ${removed}개를 지웠다\n`,
+  );
   return 0;
 };
 
@@ -309,7 +404,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       : mode === "guard" && rest.length === 0
         ? guard(process.env)
         : mode === "prune" && rest.length === 0
-          ? prune(repoRoot)
+          ? prune(repoRoot, process.env)
           : (process.stderr.write(
               "사용법: node harness/ci/build-cache.mjs guard|restore|prune (guard는 GITHUB_REF·GITHUB_SHA·GITHUB_OUTPUT, restore는 CACHE_KEY, 둘 다 GH_TOKEN·GITHUB_REPOSITORY 환경 변수)\n",
             ),

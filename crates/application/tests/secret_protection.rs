@@ -220,7 +220,7 @@ mod tests {
             .expect("개발 의존성");
         assert!(normal.contains("secrecy=\"=0.10.3\""));
         assert!(!normal.contains("serde"));
-        assert!(dev.contains("serde_core={version=\"=1.0.229\",default-features=false}"));
+        assert!(dev.contains("serde_core={version=\"=1.0.230\",default-features=false}"));
         assert!(!compact.contains("secrecy/serde"));
         assert!(!compact.contains("zeroize_derive"));
     }

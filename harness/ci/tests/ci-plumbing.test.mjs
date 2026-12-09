@@ -398,8 +398,7 @@ test("the workflows run full CI on master and merge pushes, signatures on every 
       ),
     ),
   );
-  assert.ok(runs(ci.jobs.macos).includes("lefthook install"));
-  assert.ok(runs(ci.jobs.macos).includes('just base="$BASE" check'));
+  assert.ok(runs(ci.jobs.macos).includes('just base="$BASE" check-gate macos'));
   const signatures = workflow("signatures.yml");
   assert.deepEqual(signatures.on, {
     push: { branches: ["**"] },
@@ -473,7 +472,6 @@ test("the workflows run full CI on master and merge pushes, signatures on every 
   [
     ci.jobs["linux-static"],
     ...LINUX_XTASK_JOBS.map((name) => ci.jobs[name]),
-    ci.jobs.macos,
     nightly.jobs.linux,
     nightly.jobs.macos,
   ].forEach((job) => {

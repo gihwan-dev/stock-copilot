@@ -41,7 +41,7 @@ const SETUP_FOR = {
     "range",
     "branch checkout",
   ],
-  "pr-hooks-linux-2": [
+  "pr-hooks-linux-1": [
     "checkout",
     "node",
     "pnpm",
@@ -146,7 +146,18 @@ test("PR 작업은 필수 검사 linux 집계 밖에 있고 macOS 러너를 쓰�
     assert.ok(!Object.values(PR_PARTS).includes(macosJob), macosJob);
   assert.ok(!Object.values(PR_PARTS).includes("merge-gate-test-diff"));
   for (const [name, job] of Object.entries(ci.jobs)) {
-    for (const step of job.steps) {
+    const runsTestDiff = job.steps.some((step) =>
+      /test-diff/u.test(String(step.run ?? "")),
+    );
+    if (!runsTestDiff) continue;
+    assert.equal(
+      job.if,
+      "github.event_name == 'push' && github.ref == 'refs/heads/master'",
+      `${name}: test-diff must never run on pull_request`,
+    );
+  }
+  for (const name of [...prJobs, ...LINUX_PARTS]) {
+    for (const step of ci.jobs[name].steps) {
       assert.doesNotMatch(
         String(step.run ?? ""),
         /test-diff/u,

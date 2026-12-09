@@ -128,6 +128,7 @@ pub struct ScorecardMetrics {
     metadata: Metadata,
     brier: ScorecardDisplay,
     reliability: Vec<ScorecardBin>,
+    returns: Option<Box<crate::ScorecardReturnSummary>>,
 }
 impl ScorecardMetrics {
     #[must_use]
@@ -153,6 +154,10 @@ impl ScorecardMetrics {
     #[must_use]
     pub fn reliability(&self) -> &[ScorecardBin] {
         &self.reliability
+    }
+    #[must_use]
+    pub fn returns(&self) -> Option<crate::ScorecardReturnSummary> {
+        self.returns.as_deref().copied()
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,6 +253,22 @@ pub(crate) fn scorecard_calculate(
         }
     }
 }
+pub(crate) fn scorecard_calculate_with_returns(
+    calibration: &Calibration,
+    comparisons: &ScorecardComparisons,
+    counts: Result<ScorecardCounts, ScorecardError>,
+    returns: Result<Option<crate::ScorecardReturnSummary>, ScorecardError>,
+) -> Result<Scorecard, ScorecardError> {
+    let scorecard = scorecard_calculate(calibration, comparisons, counts)?;
+    let summary = returns?;
+    Ok(match scorecard {
+        Scorecard::Pending(pending) => Scorecard::Pending(pending),
+        Scorecard::Ready(mut metrics) => {
+            metrics.returns = summary.map(Box::new);
+            Scorecard::Ready(metrics)
+        }
+    })
+}
 fn assemble_pending(
     metadata: Metadata,
     score: Result<Option<ScorecardDisplay>, ScorecardError>,
@@ -269,6 +290,7 @@ fn assemble(
         metadata,
         brier: score?,
         reliability: points?,
+        returns: None,
     }))
 }
 

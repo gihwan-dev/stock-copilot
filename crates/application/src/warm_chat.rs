@@ -274,6 +274,7 @@ impl WarmChatRequest {
 
 pub trait WarmChatRuntime: Send + Sync {
     type Stream: AiEventStream;
+    type TurnGuard: Send;
 
     fn prewarm(
         &self,
@@ -299,6 +300,8 @@ pub trait WarmChatRuntime: Send + Sync {
 
     fn discard(&self, id: &WarmChatId)
     -> impl Future<Output = Result<(), InformationError>> + Send;
+
+    fn begin_turn(&self) -> Self::TurnGuard;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -412,6 +415,7 @@ where
         sink: &mut Sink,
         stop: &Stop,
     ) -> SendChatOutcome {
+        let _active_turn = self.warm.begin_turn();
         let started_at = self.sender.clock().now();
         let prepared = match self.sender.prepare_turn(&request, started_at).await {
             Ok(prepared) => prepared,
@@ -467,25 +471,35 @@ where
         sink: &mut Sink,
         stop: &Stop,
     ) -> SendChatOutcome {
+        let session_id = input.session.id().clone();
         let stream_result = self
             .warm
             .send_on_warm(
                 input.session,
-                input.prepared.spec,
-                input.prepared.prior_history,
-                input.prepared.message,
+                input.prepared.spec.clone(),
+                input.prepared.prior_history.clone(),
+                input.prepared.message.clone(),
             )
             .await;
-        let context = StreamExecutionContext {
-            request: input.request,
-            started_at: input.prepared.started_at,
-            assistant_seq: input.prepared.assistant_seq,
-            mode: ChatExecutionMode::WarmPreverified,
-            initial_isolation: IsolationPhase::Verified,
-        };
-        self.sender
-            .run_opened_stream(stream_result, context, sink, stop)
-            .await
+        match stream_result {
+            Ok(stream) => {
+                let context = StreamExecutionContext {
+                    request: input.request,
+                    started_at: input.prepared.started_at,
+                    assistant_seq: input.prepared.assistant_seq,
+                    mode: ChatExecutionMode::WarmPreverified,
+                    initial_isolation: IsolationPhase::Verified,
+                };
+                self.sender
+                    .run_opened_stream(Ok(stream), context, sink, stop)
+                    .await
+            }
+            Err(_warm_failed) => {
+                let _discarded = self.warm.discard(&session_id).await;
+                self.run_cold(input.request, input.prepared, sink, stop)
+                    .await
+            }
+        }
     }
 
     async fn run_cold<Sink: ChatChunkSink, Stop: ChatStopSignal>(

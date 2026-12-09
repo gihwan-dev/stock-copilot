@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,8 +25,10 @@ import {
   commitFromKey,
   guard,
   guardProblem,
+  hasCompiledDependencies,
   provenanceProblem,
   prunable,
+  prune,
   restore,
 } from "../build-cache.mjs";
 import {
@@ -67,6 +70,8 @@ import {
   readScreenAuditWeights,
   shardFiles,
 } from "../slow-tests.mjs";
+import { darwinBuildArgs } from "../../sqlcipher/check.mjs";
+import { genBindingsBuildArgs } from "../../generated-files/generated.mjs";
 import {
   APP_LINUX_JOBS,
   APP_LINUX_SHARDS,
@@ -76,6 +81,7 @@ import {
   GATE_PARTS,
   GATE_SCOPE_JOB,
   HOOKS_LINUX_JOBS,
+  HOOKS_LINUX_PARTS,
   LINUX_COVERAGE_JOBS,
   LINUX_COVERAGE_PARTS,
   LINUX_PARTS,
@@ -83,6 +89,10 @@ import {
   LINUX_TEST_PARTS,
   LINUX_XTASK_JOBS,
   LINUX_XTASK_PARTS,
+  MASTER_APP_LINUX_JOBS,
+  MASTER_EXTRA_JOBS,
+  MASTER_HOOKS_LINUX_JOBS,
+  MASTER_SCREEN_JOBS,
   PART_STEPS,
   PR_PARTS,
   SCREEN_JOBS,
@@ -94,7 +104,12 @@ import {
   installActionX64MutantsSpec,
   readTools,
 } from "../tools.mjs";
-import { readPolicy, workflowFindings } from "../workflow-policy/check.mjs";
+import {
+  MACOS_CACHE_PRUNE_CONDITION,
+  MACOS_CACHE_SAVE_CONDITION,
+  readPolicy,
+  workflowFindings,
+} from "../workflow-policy/check.mjs";
 import { repoRoot } from "./signature-repo.mjs";
 
 const CI_PATH = ".github/workflows/ci.yml";
@@ -155,11 +170,9 @@ const placements = () => {
     "merge-gate-static": lines("gate-static"),
     "merge-gate-test-diff": lines("gate-test-diff-linux"),
     "merge-gate-macos": lines("gate-macos"),
-    "merge-gate-macos-check": lines("gate-macos-check"),
     "merge-gate-screen": lines("gate-screen"),
     "merge-gate-app-linux": lines("gate-app-linux"),
     "merge-gate-hooks-linux-1": lines("gate-hooks-linux-1"),
-    "merge-gate-hooks-linux-2": lines("gate-hooks-linux-2"),
     "linux-static": [
       ...lines("linux-clippy-check"),
       ...lines("hook-config-check"),
@@ -185,23 +198,20 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
   const checkLines = [...lines("check-ts"), ...lines("check-rust-body")];
   const { found } = placements();
   const expectedMultiple = new Map([
-    [CLIPPY, ["merge-gate-macos-check", "linux-static"]],
-    [TEST_DIFF, ["merge-gate-test-diff", "merge-gate-macos-check"]],
+    [CLIPPY, ["merge-gate-macos", "linux-static"]],
+    [TEST_DIFF, ["merge-gate-test-diff", "merge-gate-macos"]],
     [NEXTEST, ["merge-gate-macos", "linux-test", "linux-test-xtask"]],
     [
       APP_TESTS,
       [
-        "merge-gate-macos-check",
-        "merge-gate-macos-check",
+        "merge-gate-macos",
+        "merge-gate-macos",
         "merge-gate-screen",
         "merge-gate-app-linux",
       ],
     ],
-    [
-      CLAUDE_HOOKS_TESTS,
-      ["merge-gate-macos-check", "merge-gate-hooks-linux-1"],
-    ],
-    [SQLCIPHER_CHECK, ["merge-gate-macos-check", "linux-arch"]],
+    [CLAUDE_HOOKS_TESTS, ["merge-gate-macos", "merge-gate-hooks-linux-1"]],
+    [SQLCIPHER_CHECK, ["merge-gate-macos", "linux-arch"]],
   ]);
   for (const command of checkLines) {
     if (PREPARATION.has(command)) {
@@ -223,14 +233,14 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
     );
   }
   assert.deepEqual(found.get("node harness/tsc-violations/check.mjs"), [
-    "merge-gate-macos-check",
+    "merge-gate-macos",
   ]);
   assert.deepEqual(found.get("node harness/generated-files/check.mjs"), [
-    "merge-gate-macos-check",
+    "merge-gate-macos",
   ]);
-  assert.deepEqual(lines("gate-macos"), [`${NEXTEST} ${MACOS_ONLY}`]);
-  assert.deepEqual(lines("gate-macos-check"), [
+  assert.deepEqual(lines("gate-macos"), [
     '"{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)',
+    `${NEXTEST} ${MACOS_ONLY}`,
     SQLCIPHER_CHECK,
     "node harness/generated-files/check.mjs",
     '"{{just_executable()}}" test-diff-macos {{quote(base)}}',
@@ -239,23 +249,254 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
     `${APP_TESTS} ${MACOS_ONLY}`,
     `${CLAUDE_HOOKS_TESTS} ${MACOS_HOOKS}`,
   ]);
-  assert.deepEqual(
-    lines("gate-macos").filter((step) =>
-      lines("gate-macos-check").includes(step),
-    ),
-    [],
+  assert.equal("gate-macos-check" in recipes, false);
+  assert.equal("gate-hooks-linux-2" in recipes, false);
+  assert.deepEqual(lines("test-diff-macos"), [
+    'cargo run --locked --quiet --package xtask -- test-diff "$1" --macos-only',
+  ]);
+  const offendingRecipeLines = Object.entries(recipes).flatMap(
+    ([name, recipe]) =>
+      recipe.body
+        .map(renderLine)
+        .filter((line) => line.includes("target/") || line.includes("{{path}}"))
+        .map((line) => `${name}: ${line}`),
   );
+  assert.deepEqual(offendingRecipeLines, []);
+  const distSandbox = mkdtempSync(join(tmpdir(), "sqlcipher-dist-"));
+  try {
+    assert.deepEqual(darwinBuildArgs(distSandbox, exclusions), [
+      "build",
+      "--locked",
+      "-p",
+      "store-sqlite",
+      "--message-format=json",
+    ]);
+    assert.deepEqual(genBindingsBuildArgs(distSandbox, exclusions), [
+      "build",
+      "--locked",
+      "--quiet",
+      "--package",
+      "src-tauri",
+      "--bin",
+      "gen-bindings",
+    ]);
+    mkdirSync(join(distSandbox, "apps", "desktop", "dist"), {
+      recursive: true,
+    });
+    assert.deepEqual(darwinBuildArgs(distSandbox, exclusions), [
+      "build",
+      "--locked",
+      "--lib",
+      "--tests",
+      ...macosClippyArgs(exclusions),
+      "--message-format=json",
+    ]);
+    assert.deepEqual(genBindingsBuildArgs(distSandbox, exclusions), [
+      "build",
+      "--locked",
+      "--quiet",
+      "--bins",
+      "--tests",
+      ...macosClippyArgs(exclusions),
+    ]);
+  } finally {
+    rmSync(distSandbox, { recursive: true, force: true });
+  }
+  const masterPushCondition =
+    "github.event_name == 'push' && github.ref == 'refs/heads/master'";
+  const masterPushJobs = Object.entries(ci.jobs).filter(
+    ([name, job]) =>
+      job.if === undefined ||
+      job.if === masterPushCondition ||
+      name === "linux",
+  );
+  const masterDirectCommands = new Map();
+  const masterShards = new Map();
+  const recordMasterCommand = (command, jobName) => {
+    if (PREPARATION.has(command)) return;
+    masterDirectCommands.set(command, [
+      ...(masterDirectCommands.get(command) ?? []),
+      jobName,
+    ]);
+  };
+  const recordMasterShard = (kind, shard, jobName) => {
+    masterShards.set(kind, [
+      ...(masterShards.get(kind) ?? []),
+      { shard, jobName },
+    ]);
+  };
+  for (const [jobName, job] of masterPushJobs) {
+    for (const step of job.steps) {
+      const command = String(step.run ?? "");
+      if (command === "just linux-clippy-check") {
+        for (const item of lines("linux-clippy-check"))
+          recordMasterCommand(item, jobName);
+      } else if (command === "just hook-config-check") {
+        for (const item of lines("hook-config-check"))
+          recordMasterCommand(item, jobName);
+      } else if (command === "just linux-arch-check") {
+        for (const item of lines("linux-arch-check"))
+          recordMasterCommand(item, jobName);
+      } else if (command === "node harness/ci/coverage-shard.mjs merge") {
+        recordMasterShard("coverage-merge", "merge", jobName);
+      } else {
+        const gateMatch =
+          /^just base="\$BASE" check-gate ([a-z0-9-]+)(?: ([0-9]+\/[0-9]+))?$/u.exec(
+            command,
+          );
+        if (gateMatch) {
+          const [, part, shard] = gateMatch;
+          for (const item of lines(`gate-${part}`))
+            recordMasterCommand(item, jobName);
+          if (shard) recordMasterShard(`gate-${part}`, shard, jobName);
+          continue;
+        }
+        const testMatch =
+          /^node harness\/ci\/linux\/offline\.mjs just base="\$BASE" (linux-test(?:-xtask)?-part) ([0-9]+\/[0-9]+)$/u.exec(
+            command,
+          );
+        if (testMatch) {
+          const [, recipeName, shard] = testMatch;
+          for (const item of lines(recipeName))
+            recordMasterCommand(item, jobName);
+          recordMasterShard(recipeName, shard, jobName);
+          continue;
+        }
+        const coverageMatch =
+          /^node harness\/ci\/linux\/offline\.mjs just coverage-check --shard ([0-9]+\/[0-9]+) --write target\/coverage\/shard\.json$/u.exec(
+            command,
+          );
+        if (coverageMatch) {
+          recordMasterCommand(COVERAGE, jobName);
+          recordMasterShard("coverage-check", coverageMatch[1], jobName);
+        }
+      }
+    }
+  }
+  const splitCommands = new Set([
+    CLIPPY,
+    TEST_DIFF,
+    NEXTEST,
+    COVERAGE,
+    SQLCIPHER_CHECK,
+    APP_TESTS,
+    CLAUDE_HOOKS_TESTS,
+  ]);
+  const masterMissingNonSplit = checkLines
+    .filter(
+      (command) => !PREPARATION.has(command) && !splitCommands.has(command),
+    )
+    .filter((command) => !masterDirectCommands.has(command));
+  assert.deepEqual(masterMissingNonSplit, []);
+  assert.deepEqual(
+    masterDirectCommands.get(
+      '"{{just_executable()}}" clippy Cargo.toml $(node harness/ci/linux/exclusions.mjs cargo)',
+    ),
+    ["linux-static"],
+  );
+  assert.deepEqual(
+    masterDirectCommands.get(
+      '"{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)',
+    ),
+    ["macos"],
+  );
+  assert.deepEqual(
+    masterDirectCommands.get(
+      '"{{just_executable()}}" test-diff-linux {{quote(base)}}',
+    ),
+    ["master-static"],
+  );
+  assert.deepEqual(
+    masterDirectCommands.get(
+      '"{{just_executable()}}" test-diff-macos {{quote(base)}}',
+    ),
+    ["macos"],
+  );
+  assert.deepEqual(masterDirectCommands.get(`${NEXTEST} ${MACOS_ONLY}`), [
+    "macos",
+  ]);
+  assert.deepEqual(
+    (masterShards.get("linux-test-part") ?? []).map((entry) => entry.shard),
+    Array.from(
+      { length: LINUX_TEST_PARTS },
+      (_, index) => `${index + 1}/${LINUX_TEST_PARTS}`,
+    ),
+  );
+  assert.deepEqual(
+    (masterShards.get("linux-test-xtask-part") ?? []).map(
+      (entry) => entry.shard,
+    ),
+    Array.from(
+      { length: LINUX_XTASK_PARTS },
+      (_, index) => `${index + 1}/${LINUX_XTASK_PARTS}`,
+    ),
+  );
+  assert.deepEqual(
+    (masterShards.get("coverage-check") ?? []).map((entry) => entry.shard),
+    Array.from(
+      { length: LINUX_COVERAGE_PARTS },
+      (_, index) => `${index + 1}/${LINUX_COVERAGE_PARTS}`,
+    ),
+  );
+  assert.deepEqual(masterShards.get("coverage-merge"), [
+    { shard: "merge", jobName: "linux" },
+  ]);
+  assert.deepEqual(masterDirectCommands.get(SQLCIPHER_CHECK), [
+    "linux-arch",
+    "macos",
+  ]);
+  assert.deepEqual(masterDirectCommands.get(`${APP_TESTS} ${MACOS_RUST_APP}`), [
+    "macos",
+  ]);
+  assert.deepEqual(masterDirectCommands.get(`${APP_TESTS} ${MACOS_ONLY}`), [
+    "macos",
+  ]);
+  assert.deepEqual(
+    (masterShards.get("gate-screen") ?? []).map((entry) => entry.shard),
+    Array.from(
+      { length: SCREEN_SHARDS },
+      (_, index) => `${index + 1}/${SCREEN_SHARDS}`,
+    ),
+  );
+  assert.deepEqual(
+    (masterShards.get("gate-app-linux") ?? []).map((entry) => entry.shard),
+    Array.from(
+      { length: APP_LINUX_SHARDS },
+      (_, index) => `${index + 1}/${APP_LINUX_SHARDS}`,
+    ),
+  );
+  assert.deepEqual(
+    masterDirectCommands.get(`${CLAUDE_HOOKS_TESTS} ${MACOS_HOOKS}`),
+    ["macos"],
+  );
+  assert.deepEqual(
+    masterDirectCommands.get(`${CLAUDE_HOOKS_TESTS} ${LINUX_HOOKS}`),
+    MASTER_HOOKS_LINUX_JOBS,
+  );
+  assert.deepEqual(
+    masterDirectCommands.get(
+      "node --test 'harness/codex-hooks/tests/*.test.mjs'",
+    ),
+    MASTER_HOOKS_LINUX_JOBS,
+  );
+  assert.deepEqual(
+    masterDirectCommands.get(
+      "node --test 'harness/antigravity-hooks/tests/*.test.mjs'",
+    ),
+    MASTER_HOOKS_LINUX_JOBS,
+  );
+  assert.deepEqual(
+    masterDirectCommands.get(
+      "node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/ci/tests/*.test.mjs'",
+    ),
+    MASTER_HOOKS_LINUX_JOBS,
+  );
+  assert.equal(LINUX_PARTS.length + MASTER_EXTRA_JOBS.length, 18);
   assert.deepEqual(names(recipes["gate-macos"]), [
     "check-node",
     "require-base-node",
     "check-rust-setup",
   ]);
-  assert.deepEqual(names(recipes["gate-macos-check"]), [
-    "check-node",
-    "require-base-node",
-    "check-rust-setup",
-  ]);
-  assert.deepEqual(recipes["gate-macos-check"].attributes, []);
   const extra = [...found.keys()].filter(
     (command) => !checkLines.includes(command),
   );
@@ -761,11 +1002,9 @@ test("check-gate는 just check와 같은 임시 폴더 감사 아래에서 조�
   for (const name of [
     "gate-test-diff-linux",
     "gate-macos",
-    "gate-macos-check",
     "gate-screen",
     "gate-app-linux",
     "gate-hooks-linux-1",
-    "gate-hooks-linux-2",
   ])
     assert.deepEqual(names(recipes[name]).slice(0, 2), [
       "check-node",
@@ -795,20 +1034,18 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     "merge-gate-static": "ubuntu-24.04-arm",
     "merge-gate-test-diff": "ubuntu-24.04-arm",
     "merge-gate-macos": "macos-15",
-    "merge-gate-macos-check": "macos-15",
     ...Object.fromEntries(SCREEN_JOBS.map((name) => [name, "ubuntu-24.04"])),
     ...Object.fromEntries(
       APP_LINUX_JOBS.map((name) => [name, "ubuntu-24.04-arm"]),
     ),
-    "merge-gate-hooks-linux-1": "ubuntu-24.04-arm",
-    "merge-gate-hooks-linux-2": "ubuntu-24.04",
+    "merge-gate-hooks-linux-1": "ubuntu-24.04",
   };
   for (const name of GATE_NEEDS)
     assert.equal(gate.jobs[name]["runs-on"], runners[name], name);
   assert.equal(
     GATE_PARTS.filter((name) => gate.jobs[name]["runs-on"] === "macos-15")
       .length,
-    2,
+    1,
   );
   for (const name of GATE_PARTS) {
     const main = gate.jobs[name].steps.at(-2);
@@ -829,10 +1066,9 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     runOf(gate.jobs["merge-gate-macos"], "just check-gate macos"),
     'just base="$BASE" check-gate macos',
   );
-  assert.equal(
-    runOf(gate.jobs["merge-gate-macos-check"], "just check-gate macos-check"),
-    'just base="$BASE" check-gate macos-check',
-  );
+  assert.equal(APP_LINUX_SHARDS, 2);
+  assert.equal(HOOKS_LINUX_PARTS, 1);
+  assert.equal(LINUX_COVERAGE_PARTS, 4);
   assert.equal(
     runOf(
       gate.jobs["merge-gate-hooks-linux-1"],
@@ -840,13 +1076,51 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     ),
     'just base="$BASE" check-gate hooks-linux-1',
   );
+  for (const name of ["macos", ...MASTER_EXTRA_JOBS]) {
+    assert.equal(
+      ci.jobs[name].if,
+      "github.event_name == 'push' && github.ref == 'refs/heads/master'",
+      name,
+    );
+    assert.ok(
+      ci.jobs[name].steps.every(
+        (step) =>
+          step.name !== "branch checkout" &&
+          !String(step.run ?? "").includes("branch-checkout.mjs"),
+      ),
+      `${name}: master push jobs must not invoke branch-checkout.mjs`,
+    );
+  }
+  assert.equal(ci.jobs["master-static"]["runs-on"], "ubuntu-24.04-arm");
   assert.equal(
-    runOf(
-      gate.jobs["merge-gate-hooks-linux-2"],
-      "just check-gate hooks-linux-2",
-    ),
-    'just base="$BASE" check-gate hooks-linux-2',
+    runOf(ci.jobs["master-static"], "just check-gate static"),
+    'just base="$BASE" check-gate static',
   );
+  assert.equal(
+    runOf(ci.jobs["master-static"], "just check-gate test-diff-linux"),
+    'just base="$BASE" check-gate test-diff-linux',
+  );
+  for (const [index, name] of MASTER_SCREEN_JOBS.entries()) {
+    assert.equal(ci.jobs[name]["runs-on"], "ubuntu-24.04", name);
+    assert.equal(
+      runOf(ci.jobs[name], "just check-gate screen"),
+      `just base="$BASE" check-gate screen ${index + 1}/${SCREEN_SHARDS}`,
+    );
+  }
+  for (const [index, name] of MASTER_APP_LINUX_JOBS.entries()) {
+    assert.equal(ci.jobs[name]["runs-on"], "ubuntu-24.04-arm", name);
+    assert.equal(
+      runOf(ci.jobs[name], "just check-gate app-linux"),
+      `just base="$BASE" check-gate app-linux ${index + 1}/${APP_LINUX_SHARDS}`,
+    );
+  }
+  for (const [index, name] of MASTER_HOOKS_LINUX_JOBS.entries()) {
+    assert.equal(ci.jobs[name]["runs-on"], "ubuntu-24.04", name);
+    assert.equal(
+      runOf(ci.jobs[name], `just check-gate hooks-linux-${index + 1}`),
+      `just base="$BASE" check-gate hooks-linux-${index + 1}`,
+    );
+  }
   for (const name of LINUX_XTASK_JOBS) {
     assert.equal(ci.jobs[name]["runs-on"], "ubuntu-24.04", name);
     assert.equal(
@@ -855,9 +1129,9 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
       name,
     );
   }
-  assert.ok(LINUX_PARTS.length + Object.keys(PR_PARTS).length <= 18);
+  assert.equal(LINUX_PARTS.length + Object.keys(PR_PARTS).length, 18);
   assert.equal(
-    gate.jobs["merge-gate-hooks-linux-2"].steps.find(
+    gate.jobs["merge-gate-hooks-linux-1"].steps.find(
       (step) => step.name === "tools",
     ).with.tool,
     installActionX64MutantsSpec(readTools(repoRoot)),
@@ -976,6 +1250,7 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
   assert.deepEqual(ci.jobs.notify.needs, [
     "linux",
     "macos",
+    ...MASTER_EXTRA_JOBS,
     "diff-mutants-verdict",
   ]);
 });
@@ -1128,7 +1403,6 @@ const cacheSteps = (workflow) =>
 test("빌드 캐시는 master 푸시에서만 저장하고 복원은 출처 확인과 시각 맞춤을 거친다", () => {
   const MASTER =
     "github.event_name == 'push' && github.ref == 'refs/heads/master'";
-  const MASTER_MACOS = `${MASTER} && steps.scope.outputs.heavy != 'no'`;
   assert.deepEqual(
     cacheSteps(gate).filter(({ step }) =>
       step.uses.startsWith("actions/cache/save@"),
@@ -1141,13 +1415,23 @@ test("빌드 캐시는 master 푸시에서만 저장하고 복원은 출처 확�
       assert.ok(step.with.key.endsWith("-${{ github.sha }}"), name);
       assert.deepEqual(job.permissions, { contents: "read", actions: "read" });
       if (step.uses.startsWith("actions/cache/save@")) {
-        const expectedSaveIf = name === "macos" ? MASTER_MACOS : MASTER;
+        const expectedSaveIf =
+          name === "macos" ? MACOS_CACHE_SAVE_CONDITION : MASTER;
+        const expectedPruneIf =
+          name === "macos" ? MACOS_CACHE_PRUNE_CONDITION : MASTER;
         assert.equal(step.if, expectedSaveIf, name);
-        assert.equal(
-          job.steps[index - 1].run,
-          "node harness/ci/build-cache.mjs prune",
-        );
-        assert.equal(job.steps[index - 1].if, expectedSaveIf);
+        const pruneStep = job.steps[index - 1];
+        assert.equal(pruneStep.run, "node harness/ci/build-cache.mjs prune");
+        assert.equal(pruneStep.if, expectedPruneIf);
+        if (name === "macos") {
+          assert.equal(pruneStep.id, "cache-prune");
+          assert.deepEqual(pruneStep.env, {
+            CHECK_OUTCOME: "${{ steps.check.outcome }}",
+          });
+          assert.ok(
+            job.steps.slice(0, index - 1).some((entry) => entry.id === "check"),
+          );
+        }
       } else {
         assert.equal(
           step.with["restore-keys"],
@@ -1205,12 +1489,35 @@ test("빌드 캐시는 master 푸시에서만 저장하고 복원은 출처 확�
     assert.equal(step.with.key, linuxTestKey, name);
   }
   assert.deepEqual([...restoredFlavors].sort(), [...savedFlavors].sort());
-  const loosenedMacosSave = structuredClone(ci);
-  const macosSaveStep = loosenedMacosSave.jobs.macos.steps.find((step) =>
-    String(step.uses ?? "").startsWith("actions/cache/save@"),
-  );
-  macosSaveStep.if = MASTER;
-  assert.ok(findings(CI_PATH, loosenedMacosSave).includes("cache:macos"));
+  for (const mutate of [
+    (steps, saveIndex) => {
+      steps[saveIndex].if = MASTER;
+    },
+    (steps, saveIndex) => {
+      steps[saveIndex].if = MACOS_CACHE_PRUNE_CONDITION;
+    },
+    (steps, saveIndex) => {
+      steps[saveIndex].if =
+        "always() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.scope.outputs.heavy != 'no' && steps.cache-prune.outputs.ready == 'yes'";
+    },
+    (steps, saveIndex) => {
+      delete steps[saveIndex - 1].env;
+    },
+    (steps, saveIndex) => {
+      delete steps[saveIndex - 1].id;
+    },
+    (steps) => {
+      const checkStep = steps.find((step) => step.id === "check");
+      delete checkStep.id;
+    },
+  ]) {
+    const tampered = structuredClone(ci);
+    const saveIndex = tampered.jobs.macos.steps.findIndex((step) =>
+      String(step.uses ?? "").startsWith("actions/cache/save@"),
+    );
+    mutate(tampered.jobs.macos.steps, saveIndex);
+    assert.ok(findings(CI_PATH, tampered).includes("cache:macos"));
+  }
 });
 
 test("캐시 키의 커밋과 바뀐 경로로 옛 시각을 줄 파일과 폴더를 고른다", () => {
@@ -1249,9 +1556,126 @@ test("캐시 키의 커밋과 바뀐 경로로 옛 시각을 줄 파일과 폴�
     { files: ["a/d.rs", "e/f.rs", "top.toml"], directories: ["e"] },
   );
   assert.ok(prunable("incremental", true));
+  assert.ok(prunable("S-01", true));
+  assert.ok(prunable("mutants.out", true));
+  assert.ok(prunable("mutants.out.old", true));
+  assert.ok(prunable("test-abc.dSYM", true));
+  assert.ok(!prunable("test-abc.dSYM", false));
+  assert.ok(!prunable("llvm-cov-target", true));
+  assert.ok(prunable("llvm-cov-target", true, { dropLlvmCov: true }));
   assert.ok(prunable("x.profraw", false));
   assert.ok(!prunable("deps", true));
   assert.ok(!prunable("lib.rlib", false));
+});
+
+test("build-cache prune은 macOS 후행 검사 실패 시 작업 공간 크레이트를 비우고 외부 의존성 캐시만 저장 가능으로 표시한다", () => {
+  const makeTarget = (withDeps = true) => {
+    const root = mkdtempSync(join(tmpdir(), "build-cache-prune-"));
+    const deps = join(root, "target", "debug", "deps");
+    mkdirSync(deps, { recursive: true });
+    mkdirSync(join(root, "target", "debug", "incremental"), {
+      recursive: true,
+    });
+    mkdirSync(join(root, "target", "debug", "deps", "bin-123.dSYM"), {
+      recursive: true,
+    });
+    mkdirSync(join(root, "target", "S-01"), { recursive: true });
+    mkdirSync(join(root, "target", "mutants.out"), { recursive: true });
+    mkdirSync(join(root, "target", "llvm-cov-target", "debug"), {
+      recursive: true,
+    });
+    if (withDeps) writeFileSync(join(deps, "libserde-1234.rlib"), "rlib");
+    writeFileSync(join(deps, "sample.profraw"), "prof");
+    return root;
+  };
+  const runPrune = (root, environment, runClean) => {
+    const output = join(root, "github-output");
+    writeFileSync(output, "");
+    const status = prune(
+      root,
+      { ...environment, GITHUB_OUTPUT: output },
+      runClean,
+    );
+    return { status, output: readFileSync(output, "utf8") };
+  };
+
+  const linuxRoot = makeTarget(true);
+  assert.equal(prune(linuxRoot, {}), 0);
+  assert.equal(existsSync(join(linuxRoot, "target", "llvm-cov-target")), true);
+  assert.equal(existsSync(join(linuxRoot, "target", "S-01")), false);
+  assert.equal(existsSync(join(linuxRoot, "target", "mutants.out")), false);
+  assert.equal(
+    existsSync(join(linuxRoot, "target", "debug", "deps", "bin-123.dSYM")),
+    false,
+  );
+
+  const successRoot = makeTarget(true);
+  let cleanCalls = 0;
+  const success = runPrune(successRoot, { CHECK_OUTCOME: "success" }, () => {
+    cleanCalls += 1;
+    return 0;
+  });
+  assert.deepEqual(success, { status: 0, output: "ready=yes\n" });
+  assert.equal(cleanCalls, 0);
+  assert.equal(
+    existsSync(join(successRoot, "target", "llvm-cov-target")),
+    false,
+  );
+  assert.equal(hasCompiledDependencies(successRoot), true);
+
+  const failureRoot = makeTarget(true);
+  const cleaned = [];
+  const failure = runPrune(failureRoot, { CHECK_OUTCOME: "failure" }, (cwd) => {
+    cleaned.push(cwd);
+    return 0;
+  });
+  assert.deepEqual(failure, { status: 0, output: "ready=yes\n" });
+  assert.deepEqual(cleaned, [failureRoot]);
+  assert.equal(
+    existsSync(join(failureRoot, "target", "llvm-cov-target")),
+    false,
+  );
+
+  const cleanFailedRoot = makeTarget(true);
+  assert.deepEqual(
+    runPrune(cleanFailedRoot, { CHECK_OUTCOME: "failure" }, () => 1),
+    { status: 0, output: "ready=no\n" },
+  );
+
+  const wipedByCleanRoot = makeTarget(true);
+  assert.deepEqual(
+    runPrune(wipedByCleanRoot, { CHECK_OUTCOME: "failure" }, (cwd) => {
+      rmSync(join(cwd, "target", "debug", "deps", "libserde-1234.rlib"));
+      return 0;
+    }),
+    { status: 0, output: "ready=no\n" },
+  );
+
+  const noDepsRoot = makeTarget(false);
+  let noDepsClean = 0;
+  assert.deepEqual(
+    runPrune(noDepsRoot, { CHECK_OUTCOME: "failure" }, () => {
+      noDepsClean += 1;
+      return 0;
+    }),
+    { status: 0, output: "ready=no\n" },
+  );
+  assert.equal(noDepsClean, 0);
+  assert.equal(hasCompiledDependencies(noDepsRoot), false);
+
+  for (const outcome of ["skipped", "cancelled", ""]) {
+    const root = makeTarget(true);
+    let called = 0;
+    assert.deepEqual(
+      runPrune(root, { CHECK_OUTCOME: outcome }, () => {
+        called += 1;
+        return 0;
+      }),
+      { status: 0, output: "ready=no\n" },
+      outcome,
+    );
+    assert.equal(called, 0, outcome);
+  }
 });
 
 const cacheFixture = () => {

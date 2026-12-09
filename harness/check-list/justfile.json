@@ -1182,7 +1182,12 @@
           " node 'harness/claude-hooks/tests/*.test.mjs' --linux-hooks"
         ],
         ["node --test 'harness/codex-hooks/tests/*.test.mjs'"],
-        ["node --test 'harness/antigravity-hooks/tests/*.test.mjs'"]
+        ["node --test 'harness/antigravity-hooks/tests/*.test.mjs'"],
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " node 'harness/ci/tests/*.test.mjs'"
+        ]
       ],
       "dependencies": [
         {
@@ -1210,42 +1215,6 @@
       "namepath": "gate-hooks-linux-1",
       "shebang": false
     },
-    "gate-hooks-linux-2": {
-      "attributes": [],
-      "body": [
-        ["pnpm install --frozen-lockfile --ignore-scripts"],
-        [
-          "node harness/ci/slow-tests.mjs ",
-          [["call", "quote", ["variable", "base"]]],
-          " node 'harness/ci/tests/*.test.mjs'"
-        ]
-      ],
-      "dependencies": [
-        {
-          "arguments": [],
-          "recipe": "check-node",
-          "star": null
-        },
-        {
-          "arguments": [],
-          "recipe": "require-base-node",
-          "star": null
-        },
-        {
-          "arguments": [],
-          "recipe": "check-pnpm",
-          "star": null
-        }
-      ],
-      "doc": null,
-      "name": "gate-hooks-linux-2",
-      "parameters": [],
-      "priors": 3,
-      "private": false,
-      "quiet": false,
-      "namepath": "gate-hooks-linux-2",
-      "shebang": false
-    },
     "gate-macos": {
       "attributes": [
         {
@@ -1254,44 +1223,14 @@
       ],
       "body": [
         [
-          "node harness/ci/slow-tests.mjs ",
-          [["call", "quote", ["variable", "base"]]],
-          " nextest --macos-only"
-        ]
-      ],
-      "dependencies": [
-        {
-          "arguments": [],
-          "recipe": "check-node",
-          "star": null
-        },
-        {
-          "arguments": [],
-          "recipe": "require-base-node",
-          "star": null
-        },
-        {
-          "arguments": [],
-          "recipe": "check-rust-setup",
-          "star": null
-        }
-      ],
-      "doc": null,
-      "name": "gate-macos",
-      "parameters": [],
-      "priors": 3,
-      "private": false,
-      "quiet": false,
-      "namepath": "gate-macos",
-      "shebang": false
-    },
-    "gate-macos-check": {
-      "attributes": [],
-      "body": [
-        [
           "\"",
           [["call", "just_executable"]],
           "\" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)"
+        ],
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " nextest --macos-only"
         ],
         ["node harness/sqlcipher/check.mjs"],
         ["node harness/generated-files/check.mjs"],
@@ -1336,12 +1275,12 @@
         }
       ],
       "doc": null,
-      "name": "gate-macos-check",
+      "name": "gate-macos",
       "parameters": [],
       "priors": 3,
       "private": false,
       "quiet": false,
-      "namepath": "gate-macos-check",
+      "namepath": "gate-macos",
       "shebang": false
     },
     "gate-screen": {

@@ -1,3 +1,4 @@
+use crate::ai_runtime::WarmChatSlot;
 use crate::audit_queue::AuditEventQueue;
 use crate::ipc::event_bridge::UiEventBridge;
 use crate::order_tracking::{HoldingsSyncSlot, OrderTrackingSlot};
@@ -62,6 +63,7 @@ pub struct UiEventSlot<R: Runtime> {
     stream: TossStreamSlot,
     tracking: OrderTrackingSlot,
     holdings_sync: HoldingsSyncSlot,
+    warm_chat: WarmChatSlot,
 }
 
 impl<R: Runtime> Default for UiEventSlot<R> {
@@ -71,6 +73,7 @@ impl<R: Runtime> Default for UiEventSlot<R> {
             stream: TossStreamSlot::default(),
             tracking: OrderTrackingSlot::default(),
             holdings_sync: HoldingsSyncSlot::default(),
+            warm_chat: WarmChatSlot::default(),
         }
     }
 }
@@ -102,6 +105,11 @@ impl<R: Runtime> UiEventSlot<R> {
     #[must_use]
     pub fn holdings_sync_slot(&self) -> HoldingsSyncSlot {
         self.holdings_sync.clone()
+    }
+
+    #[must_use]
+    pub fn warm_chat_slot(&self) -> WarmChatSlot {
+        self.warm_chat.clone()
     }
 }
 

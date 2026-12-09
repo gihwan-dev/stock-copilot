@@ -3722,6 +3722,11 @@ export type UiScorecardCombination_Deserialize = {
   verdict: UiScorecardVerdict;
   brier?: string | null;
   bins: UiScorecardBinRow_Deserialize[];
+  signal_return?: string | null;
+  benchmark_return?: string | null;
+  interval_low?: string | null;
+  interval_high?: string | null;
+  interval_edge?: UiScorecardEdge | null;
   comparisons: string;
 };
 
@@ -3732,8 +3737,15 @@ export type UiScorecardCombination_Serialize = {
   verdict: UiScorecardVerdict;
   brier: string | null;
   bins: UiScorecardBinRow_Serialize[];
+  signal_return?: string;
+  benchmark_return?: string;
+  interval_low?: string;
+  interval_high?: string;
+  interval_edge?: UiScorecardEdge;
   comparisons: string;
 };
+
+export type UiScorecardEdge = "positive" | "negative" | "unconfirmed";
 
 export type UiScorecardHorizon =
   "hours" | "few-days" | "weeks-to-months" | "half-year-or-more";

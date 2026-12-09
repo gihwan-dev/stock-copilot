@@ -252,7 +252,7 @@ impl PersistentChatSession {
             guard.as_ref().map(|proc_ref| Arc::clone(&proc_ref.shared))
         };
         if let Some(shared) = target {
-            let _signaled = shared.send_interrupt().await;
+            let _signaled = shared.send_interrupt();
         }
     }
 
@@ -313,7 +313,7 @@ impl PersistentChatSession {
             .name(String::from("claude-chat-session"))
             .spawn(move || run_chat_worker(worker_ctx));
         if spawned_thread.is_err() {
-            let _reaped = shared_for_fallback.force_kill_and_reap().await;
+            let _reaped = shared_for_fallback.force_kill_and_reap_blocking();
             return Err(InformationError::Unavailable(ResetTime::NotProvided));
         }
         let preflight = preflight_rx

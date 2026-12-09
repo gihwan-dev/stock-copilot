@@ -657,6 +657,7 @@ impl ScriptedWarmChatRuntime {
 
 impl WarmChatRuntime for ScriptedWarmChatRuntime {
     type Stream = ScriptedAiEventStream;
+    type TurnGuard = ();
 
     async fn prewarm(&self, request: WarmChatRequest) -> Result<WarmChatProbe, InformationError> {
         self.slot
@@ -720,4 +721,6 @@ impl WarmChatRuntime for ScriptedWarmChatRuntime {
             .push(WarmChatRuntimeCall::Discard(id.clone()));
         self.discard.run(id.clone()).await
     }
+
+    fn begin_turn(&self) -> Self::TurnGuard {}
 }

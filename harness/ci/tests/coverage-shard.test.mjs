@@ -14,7 +14,14 @@ import {
   policyDigest,
   policyDigestFromTexts,
 } from "../coverage-shard.mjs";
-import { LINUX_COVERAGE_JOBS } from "../split-jobs.mjs";
+import {
+  APP_LINUX_SHARDS,
+  HOOKS_LINUX_PARTS,
+  LINUX_COVERAGE_JOBS,
+  LINUX_COVERAGE_PARTS,
+  LINUX_PARTS,
+  PR_PARTS,
+} from "../split-jobs.mjs";
 import { repoRoot, scratch } from "./signature-repo.mjs";
 
 const sampleDigest = policyDigest(repoRoot);
@@ -292,4 +299,107 @@ test("coverage-shard 압축·CLI는 250개 파일 규모의 조각도 상한 안
     env: { PATH: process.env.PATH, NEEDS: JSON.stringify(needs) },
   });
   assert.equal(merged.status, 0, merged.stderr);
+});
+
+test("coverage-shard 4분할 병합은 모든 정책 크레이트 합집합을 보존하고 샤드 누락·중복·불일치를 거부한다", () => {
+  assert.equal(LINUX_COVERAGE_PARTS, 4);
+  assert.equal(LINUX_COVERAGE_JOBS.length, 4);
+  assert.equal(APP_LINUX_SHARDS, 2);
+  assert.equal(HOOKS_LINUX_PARTS, 1);
+  assert.equal(LINUX_PARTS.length + Object.keys(PR_PARTS).length, 18);
+  const policyText = readFileSync(
+    join(repoRoot, "harness/coverage/policy.toml"),
+    "utf8",
+  );
+  const policyPackages = [
+    ...(policyText
+      .match(/^packages\s*=\s*\[([^\]]+)\]/mu)?.[1]
+      .matchAll(/"([^"]+)"/gu) ?? []),
+  ].map((match) => match[1]);
+  assert.deepEqual(policyPackages, [
+    "domain",
+    "order-execution",
+    "application",
+    "testkit-ports",
+  ]);
+  const policyFiles = policyPackages.map(
+    (name, index) => `crates/${name}/src/f${index}.rs`,
+  );
+  const shardFile = (file, index, coveredShard) => [
+    file,
+    100,
+    4,
+    1,
+    `deadbeef0000000${index}`,
+    4,
+    coveredShard === index ? [1, 4] : [0, 4],
+    4,
+    coveredShard === index ? [1, 4] : [0, 4],
+  ];
+  const fourShards = Array.from({ length: 4 }, (_, index) =>
+    makeShard({
+      shard: `${index + 1}/4`,
+      policy_files: policyFiles,
+      files: policyFiles.map((file, fileIndex) =>
+        shardFile(file, fileIndex, index),
+      ),
+    }),
+  );
+  assert.deepEqual(mergeCoverageShards(fourShards, sampleDigest), []);
+
+  const fourNeeds = Object.fromEntries(
+    LINUX_COVERAGE_JOBS.map((job, index) => [
+      job,
+      {
+        result: "success",
+        outputs: {
+          heavy: "",
+          checked: "yes",
+          coverage: encodeShardPayload(fourShards[index]),
+        },
+      },
+    ]),
+  );
+  assert.deepEqual(mergeFromNeeds(repoRoot, fourNeeds), {
+    skipped: "no",
+    problems: [],
+  });
+
+  const missingFourth = { ...fourNeeds };
+  delete missingFourth[LINUX_COVERAGE_JOBS[3]];
+  assert.equal(mergeFromNeeds(repoRoot, missingFourth).problems.length, 1);
+
+  const duplicateFirst = {
+    ...fourNeeds,
+    [LINUX_COVERAGE_JOBS[3]]: fourNeeds[LINUX_COVERAGE_JOBS[0]],
+  };
+  assert.equal(mergeFromNeeds(repoRoot, duplicateFirst).problems.length, 1);
+
+  const wrongTotal = makeShard({
+    ...fourShards[3],
+    shard: "3/3",
+  });
+  assert.equal(
+    mergeCoverageShards([...fourShards.slice(0, 3), wrongTotal], sampleDigest)
+      .length,
+    1,
+  );
+
+  const uncoveredFourth = makeShard({
+    ...fourShards[3],
+    files: policyFiles.map((file, fileIndex) =>
+      fileIndex === 3
+        ? [file, 100, 4, 1, "deadbeef00000003", 4, [1, 3, 1], 4, [1, 4]]
+        : shardFile(file, fileIndex, 3),
+    ),
+  });
+  assert.deepEqual(
+    mergeCoverageShards(
+      [...fourShards.slice(0, 3), uncoveredFourth],
+      sampleDigest,
+    ),
+    [
+      "crates/testkit-ports/src/f3.rs: coverage:uncovered-line (1 line(s) uncovered)",
+    ],
+  );
 });

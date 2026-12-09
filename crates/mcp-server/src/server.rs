@@ -25,7 +25,9 @@ use crate::peer::{
     UserId, verify_peer,
 };
 use crate::socket::{BoundRunSocket, RunSocketSpec, SocketCleanupGuard, SocketSetupError};
-use crate::token::{AuthLineLimit, RunAuthBinding, RunAuthToken, TokenError, TokenTtl};
+use crate::token::{
+    ActiveRunBindError, AuthLineLimit, RunAuthBinding, RunAuthToken, TokenError, TokenTtl,
+};
 use crate::tools::{ToolLedgerMode, ToolRegistry, ToolRuntime, UnconfiguredToolLedger};
 
 pub const DEFAULT_AUTH_TIMEOUT_SECS: u64 = 5_u64;
@@ -48,6 +50,8 @@ pub enum McpServerError {
     InvalidPeerInspectionTimeout,
     InvalidConcurrencyLimit,
     ParentPidAlreadyBound,
+    ActiveRunIdAlreadyBound,
+    RunSessionInactive,
     Token(TokenError),
     Socket(SocketSetupError),
 }
@@ -355,9 +359,23 @@ impl<C: Clock + 'static> McpServerHandle<C> {
             .map_err(|_existing| McpServerError::ParentPidAlreadyBound)
     }
 
+    pub fn bind_active_run_id(&self, run_id: AiRunId) -> Result<(), McpServerError> {
+        self.auth
+            .bind_active_run_id(run_id)
+            .map_err(|error| match error {
+                ActiveRunBindError::AlreadyBound => McpServerError::ActiveRunIdAlreadyBound,
+                ActiveRunBindError::SessionInactive => McpServerError::RunSessionInactive,
+            })
+    }
+
     #[must_use]
     pub fn run_id(&self) -> &AiRunId {
         self.auth.run_id()
+    }
+
+    #[must_use]
+    pub fn active_run_id(&self) -> &AiRunId {
+        self.auth.active_run_id()
     }
 
     #[must_use]
