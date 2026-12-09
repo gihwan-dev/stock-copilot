@@ -7,7 +7,17 @@ import {
   feedbackOf,
   RuleExportStatus,
   type RuleExportFeedback,
+  type RuleExportPhase,
 } from "./RuleExportStatus";
+
+const exportPhase = (
+  pending: "pending" | "idle",
+  errored: "failed" | "ok",
+): RuleExportPhase => {
+  if (pending === "pending") return "pending";
+  if (errored === "failed") return "failed";
+  return "idle";
+};
 
 export const RuleExportAction = (props: {
   readonly exportSignals: ScreenSources["exportRuleSignals"];
@@ -16,11 +26,15 @@ export const RuleExportAction = (props: {
     mutationFn: props.exportSignals,
   });
   const feedback: RuleExportFeedback = feedbackOf(
-    mutation.isPending ? "pending" : "idle",
+    exportPhase(
+      mutation.isPending ? "pending" : "idle",
+      mutation.isError ? "failed" : "ok",
+    ),
     mutation.data,
   );
   return (
     <Stack gap="space-2">
+      <Divider />
       <Inline gap="space-2" align="center" wrap="wrap">
         <Button
           variant="secondary"
@@ -34,7 +48,6 @@ export const RuleExportAction = (props: {
         </Button>
       </Inline>
       <RuleExportStatus feedback={feedback} />
-      <Divider />
     </Stack>
   );
 };

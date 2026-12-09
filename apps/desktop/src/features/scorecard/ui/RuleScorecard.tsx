@@ -168,14 +168,13 @@ const Ready = (props: {
         <TimestampText value={props.view.asOf} freshness="record" />
       </Inline>
     )}
-    <RuleExportAction exportSignals={props.exportSignals} />
     {props.view.version === "older-excluded" ? (
       <Count
         label={scorecardText("scorecard.ruleOlder", "ko")}
         value={props.view.older}
       />
     ) : (
-      <Stack gap="space-1">{[]}</Stack>
+      []
     )}
     {props.view.rules.map((rule): ReactElement => (
       <Stack key={rule.id} gap="space-4">
@@ -196,6 +195,7 @@ const Ready = (props: {
         ))}
       </Stack>
     ))}
+    <RuleExportAction exportSignals={props.exportSignals} />
   </Stack>
 );
 

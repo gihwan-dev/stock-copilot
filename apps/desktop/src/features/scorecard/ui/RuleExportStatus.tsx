@@ -13,6 +13,8 @@ import type {
 import type { ChartDecimal, Result, UiText } from "../../../shared/lib";
 import { scorecardText } from "../messages";
 
+export type RuleExportPhase = "idle" | "pending" | "failed";
+
 export type RuleExportFeedback =
   | { readonly status: "idle" }
   | { readonly status: "pending" }
@@ -41,57 +43,71 @@ const Count = (props: {
 );
 
 export const feedbackOf = (
-  pending: "pending" | "idle",
+  phase: RuleExportPhase,
   reply: Result<RuleSignalExportSummaryView, IpcFailure> | undefined,
 ): RuleExportFeedback => {
-  if (pending === "pending") return { status: "pending" };
+  if (phase === "pending") return { status: "pending" };
+  if (phase === "failed") return { status: "failed" };
   if (reply === undefined) return { status: "idle" };
   if (reply.kind === "ok") return { status: "done", summary: reply.value };
   return { status: "failed" };
 };
 
-export const RuleExportStatus = (props: {
+const StatusContent = (props: {
   readonly feedback: RuleExportFeedback;
 }): ReactElement => {
   switch (props.feedback.status) {
     case "idle":
       return (
-        <Text variant="caption" tone="ink-muted" live="polite">
+        <Text variant="caption" tone="ink-muted">
           {scorecardText("scorecard.ruleExportHint", "ko")}
         </Text>
       );
     case "pending":
       return (
-        <Text variant="caption" tone="ink-muted" live="polite">
+        <Text variant="caption" tone="ink-muted">
           {scorecardText("scorecard.ruleExporting", "ko")}
         </Text>
       );
     case "failed":
       return (
-        <Text variant="caption" tone="alert" live="polite">
+        <Text variant="caption" tone="alert">
           {scorecardText("scorecard.ruleExportFailed", "ko")}
         </Text>
       );
     case "done":
       return (
         <Stack gap="space-1">
-          <Text variant="caption" tone="ink-muted" live="polite">
+          <Text variant="caption" tone="ink-muted">
             {scorecardText("scorecard.ruleExportDone", "ko")}
           </Text>
-          <Line label={scorecardText("scorecard.ruleExportAt", "ko")}>
-            <TimestampText
-              value={props.feedback.summary.exportedAt}
-              freshness="record"
+          <Inline wrap="metadata">
+            <Line label={scorecardText("scorecard.ruleExportAt", "ko")}>
+              <TimestampText
+                value={props.feedback.summary.exportedAt}
+                freshness="record"
+              />
+            </Line>
+            <Count
+              label={scorecardText("scorecard.ruleExportCount", "ko")}
+              value={props.feedback.summary.exportedCount}
             />
-          </Line>
-          <Count
-            label={scorecardText("scorecard.ruleExportCount", "ko")}
-            value={props.feedback.summary.exportedCount}
-          />
-          <Line label={scorecardText("scorecard.ruleExportPath", "ko")}>
+          </Inline>
+          <Stack gap="space-1">
+            <Text variant="caption" tone="ink-muted">
+              {scorecardText("scorecard.ruleExportPath", "ko")}
+            </Text>
             <DataText value={props.feedback.summary.savedPath} variant="code" />
-          </Line>
+          </Stack>
         </Stack>
       );
   }
 };
+
+export const RuleExportStatus = (props: {
+  readonly feedback: RuleExportFeedback;
+}): ReactElement => (
+  <Stack gap="space-1" live="polite">
+    <StatusContent feedback={props.feedback} />
+  </Stack>
+);

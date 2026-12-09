@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { Stack, Text } from "../../../shared/ds";
+import { Stack } from "../../../shared/ds";
 import type { RuleSignalExportSummaryView } from "../../../shared/ipc";
 import {
   err,
@@ -9,8 +9,11 @@ import {
   parseTimestamp,
   type Result,
 } from "../../../shared/lib";
-import { scorecardText } from "../messages";
-import { feedbackOf, RuleExportStatus } from "./RuleExportStatus";
+import {
+  feedbackOf,
+  RuleExportStatus,
+  type RuleExportFeedback,
+} from "./RuleExportStatus";
 
 const okValue = <T, E>(result: Result<T, E>): T =>
   result.kind === "ok" ? result.value : expect.unreachable();
@@ -18,15 +21,20 @@ const okValue = <T, E>(result: Result<T, E>): T =>
 const summary = (): RuleSignalExportSummaryView => ({
   exportedCount: okValue(parseChartDecimal("14")),
   savedPath: okValue(
-    parseFreeText("/tmp/exports/rule-signals/rule-signals-latest.json"),
+    parseFreeText(
+      "/Users/example/Library/Application Support/com.stockcopilot.desktop/exports/rule-signals/rule-signals-latest.json",
+    ),
   ),
   exportedAt: okValue(parseTimestamp("2026-12-06T21:00:00+09:00")),
 });
 
-test("feedbackOf maps idle, pending, ok, and err states deterministically", () => {
+test("feedbackOf maps idle, pending, mutation error, ok, and err states deterministically", () => {
   const item = summary();
   expect(feedbackOf("idle", undefined)).toEqual({ status: "idle" });
   expect(feedbackOf("pending", undefined)).toEqual({ status: "pending" });
+  expect(feedbackOf("pending", ok(item))).toEqual({ status: "pending" });
+  expect(feedbackOf("failed", undefined)).toEqual({ status: "failed" });
+  expect(feedbackOf("failed", ok(item))).toEqual({ status: "failed" });
   expect(feedbackOf("idle", ok(item))).toEqual({
     status: "done",
     summary: item,
@@ -36,31 +44,19 @@ test("feedbackOf maps idle, pending, ok, and err states deterministically", () =
   ).toEqual({ status: "failed" });
 });
 
-test("RuleExportStatus renders polite status elements for every state", () => {
-  const idle = RuleExportStatus({ feedback: { status: "idle" } });
-  expect(idle.type).toBe(Text);
-  expect(idle.props).toMatchObject({
-    live: "polite",
-    children: scorecardText("scorecard.ruleExportHint", "ko"),
+test("RuleExportStatus keeps a persistent polite Stack container across every state", () => {
+  const states: readonly RuleExportFeedback[] = [
+    { status: "idle" },
+    { status: "pending" },
+    { status: "failed" },
+    { status: "done", summary: summary() },
+  ];
+  states.forEach((feedback) => {
+    const node = RuleExportStatus({ feedback });
+    expect(node.type).toBe(Stack);
+    expect(node.props).toMatchObject({
+      gap: "space-1",
+      live: "polite",
+    });
   });
-
-  const pending = RuleExportStatus({ feedback: { status: "pending" } });
-  expect(pending.type).toBe(Text);
-  expect(pending.props).toMatchObject({
-    live: "polite",
-    children: scorecardText("scorecard.ruleExporting", "ko"),
-  });
-
-  const failed = RuleExportStatus({ feedback: { status: "failed" } });
-  expect(failed.type).toBe(Text);
-  expect(failed.props).toMatchObject({
-    tone: "alert",
-    live: "polite",
-    children: scorecardText("scorecard.ruleExportFailed", "ko"),
-  });
-
-  const done = RuleExportStatus({
-    feedback: { status: "done", summary: summary() },
-  });
-  expect(done.type).toBe(Stack);
 });

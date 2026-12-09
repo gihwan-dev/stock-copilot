@@ -37,6 +37,12 @@ def make_outcome(status, stock=None, bench=None, excess=None, mae=None, unavaila
     }
 
 
+def _stock_for_direction(signal_kind, bench, excess):
+    if signal_kind.startswith("B"):
+        return round(bench + excess, 6)
+    return round(bench - excess, 6)
+
+
 def make_entry(
     day_index,
     symbol="005930",
@@ -83,14 +89,32 @@ def make_entry(
         },
         "response": response,
         "outcomes": {
-            "5": make_outcome("resolved", excess_5 + 0.005, 0.005, excess_5, 0.015),
+            "5": make_outcome(
+                "resolved",
+                _stock_for_direction(signal_kind, 0.005, excess_5),
+                0.005,
+                excess_5,
+                0.015,
+            ),
             "20": (
-                make_outcome("resolved", excess_20 + 0.01, 0.01, excess_20, 0.025)
+                make_outcome(
+                    "resolved",
+                    _stock_for_direction(signal_kind, 0.01, excess_20),
+                    0.01,
+                    excess_20,
+                    0.025,
+                )
                 if status_20 == "resolved"
                 else make_outcome(status_20, unavailable_reason="missing_bars" if status_20 == "unavailable" else None)
             ),
             "60": (
-                make_outcome("resolved", excess_60 + 0.015, 0.015, excess_60, 0.04)
+                make_outcome(
+                    "resolved",
+                    _stock_for_direction(signal_kind, 0.015, excess_60),
+                    0.015,
+                    excess_60,
+                    0.04,
+                )
                 if status_60 == "resolved"
                 else make_outcome(status_60)
             ),
@@ -133,6 +157,70 @@ class LiveEvalValidationTests(unittest.TestCase):
         bad_count["entry_count"] = 2
         with self.assertRaises(live_eval.ExportValidationError):
             live_eval.validate_export_bundle(bad_count)
+
+    def test_strict_key_allowlist_rejects_unknown_keys_at_every_level(self):
+        root_extra = make_bundle([make_entry(0)])
+        root_extra["extra_meta"] = "unexpected"
+        with self.assertRaises(live_eval.ExportValidationError):
+            live_eval.validate_export_bundle(root_extra)
+
+        entry_extra = make_bundle([make_entry(0)])
+        entry_extra["entries"][0]["user_note"] = "unexpected"
+        with self.assertRaises(live_eval.ExportValidationError):
+            live_eval.validate_export_bundle(entry_extra)
+
+        evidence_extra = make_bundle([make_entry(0)])
+        evidence_extra["entries"][0]["evidence"]["extra_flag"] = "unexpected"
+        with self.assertRaises(live_eval.ExportValidationError):
+            live_eval.validate_export_bundle(evidence_extra)
+
+        outcome_extra = make_bundle([make_entry(0)])
+        outcome_extra["entries"][0]["outcomes"]["5"]["debug_tag"] = "unexpected"
+        with self.assertRaises(live_eval.ExportValidationError):
+            live_eval.validate_export_bundle(outcome_extra)
+
+        horizon_extra = make_bundle([make_entry(0)])
+        horizon_extra["entries"][0]["outcomes"]["10"] = make_outcome("pending")
+        with self.assertRaises(live_eval.ExportValidationError):
+            live_eval.validate_export_bundle(horizon_extra)
+
+    def test_directional_excess_return_consistency_for_buy_and_sell(self):
+        buy_entry = make_entry(0, signal_kind="B1")
+        buy_entry["outcomes"]["5"] = make_outcome("resolved", 0.04, 0.01, 0.03, 0.01)
+        live_eval.validate_export_bundle(make_bundle([buy_entry]))
+
+        sell_entry = make_entry(1, symbol="AAPL", market="us", signal_kind="S2")
+        sell_entry["outcomes"]["5"] = make_outcome("resolved", -0.04, 0.01, 0.05, 0.02)
+        live_eval.validate_export_bundle(make_bundle([sell_entry]))
+
+        bad_buy = make_entry(0, signal_kind="B1")
+        bad_buy["outcomes"]["5"] = make_outcome("resolved", 0.04, 0.01, -0.03, 0.01)
+        with self.assertRaises(ValueError):
+            live_eval.validate_export_bundle(make_bundle([bad_buy]))
+
+        bad_sell_negated_stock = make_entry(1, symbol="AAPL", market="us", signal_kind="S2")
+        bad_sell_negated_stock["outcomes"]["5"] = make_outcome("resolved", 0.04, 0.01, 0.05, 0.02)
+        with self.assertRaises(ValueError):
+            live_eval.validate_export_bundle(make_bundle([bad_sell_negated_stock]))
+
+    def test_candidate_spec_bounds_reject_bool_nan_inf_and_non_numeric(self):
+        entries = [make_entry(0)]
+        invalid_bounds = (True, False, float("nan"), float("inf"), float("-inf"), "2.0")
+        for bad_bound in invalid_bounds:
+            with self.assertRaises(ValueError):
+                live_eval.filter_entries_by_candidate_spec(
+                    entries,
+                    {"min_measurements": {"volume_ratio_5_to_60": bad_bound}},
+                )
+            with self.assertRaises(ValueError):
+                live_eval.filter_entries_by_candidate_spec(
+                    [],
+                    {"max_measurements": {"volume_ratio_5_to_60": bad_bound}},
+                )
+        with self.assertRaises(ValueError):
+            live_eval.filter_entries_by_candidate_spec(entries, {"min_met_conditions": True})
+        with self.assertRaises(ValueError):
+            live_eval.filter_entries_by_candidate_spec(entries, {"unknown_option": 1})
 
 
 class LiveEvalSummaryAndPromotionTests(unittest.TestCase):
@@ -216,6 +304,48 @@ class LiveEvalSummaryAndPromotionTests(unittest.TestCase):
             baseline_bundle, make_bundle(small_entries), candidate_label="small-sample", replicates=200, seed=7
         )
         self.assertEqual(insuff_cmp["comparison"]["B1"]["20"]["verdict"], "insufficient_sample")
+
+        single_day_entries = [
+            make_entry(0, symbol=f"00{idx:04d}", signal_kind="B1", excess_20=0.05)
+            for idx in range(35)
+        ]
+        single_day_cmp = live_eval.compare_rules(
+            baseline_bundle,
+            make_bundle(single_day_entries),
+            candidate_label="single-day-cluster",
+            replicates=200,
+            seed=7,
+        )
+        self.assertEqual(single_day_cmp["comparison"]["B1"]["20"]["candidate"]["unique_days"], 1)
+        self.assertEqual(single_day_cmp["comparison"]["B1"]["20"]["verdict"], "insufficient_sample")
+
+        four_day_entries = [
+            make_entry(idx % 4, symbol=f"01{idx:04d}", signal_kind="B1", excess_20=0.05)
+            for idx in range(32)
+        ]
+        four_day_cmp = live_eval.compare_rules(
+            baseline_bundle,
+            make_bundle(four_day_entries),
+            candidate_label="four-day-cluster",
+            replicates=200,
+            seed=7,
+        )
+        self.assertEqual(four_day_cmp["comparison"]["B1"]["20"]["candidate"]["unique_days"], 4)
+        self.assertEqual(four_day_cmp["comparison"]["B1"]["20"]["verdict"], "insufficient_sample")
+
+        five_day_entries = [
+            make_entry(idx % 5, symbol=f"02{idx:04d}", signal_kind="B1", excess_20=0.05)
+            for idx in range(30)
+        ]
+        five_day_cmp = live_eval.compare_rules(
+            baseline_bundle,
+            make_bundle(five_day_entries),
+            candidate_label="five-day-cluster",
+            replicates=200,
+            seed=7,
+        )
+        self.assertEqual(five_day_cmp["comparison"]["B1"]["20"]["candidate"]["unique_days"], 5)
+        self.assertEqual(five_day_cmp["comparison"]["B1"]["20"]["verdict"], "promote")
 
     def test_cli_writes_json_and_markdown_reports(self):
         entries = [make_entry(idx, excess_20=0.03, volume_ratio="1.1") for idx in range(32)]

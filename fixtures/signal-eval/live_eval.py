@@ -19,8 +19,67 @@ BLOCK_LENGTH = 8
 BLOCK_BOOTSTRAP = 500
 SEED = 20261202
 PROMOTE_MIN_SAMPLES = 30
+PROMOTE_MIN_UNIQUE_DAYS = 5
+EXCESS_RETURN_TOLERANCE = 1e-6
 HEX16_RE = re.compile(r"^[0-9a-f]{16}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+BUNDLE_KEYS = frozenset({"schema_version", "generated_at", "entry_count", "entries"})
+ENTRY_KEYS = frozenset(
+    {
+        "symbol",
+        "market",
+        "signal_kind",
+        "rule_version",
+        "signal_date",
+        "raised_at",
+        "evidence",
+        "response",
+        "outcomes",
+    }
+)
+EVIDENCE_KEYS = frozenset({"buy_verdict", "checks", "volume", "stop_state", "measurements"})
+CHECK_KEYS = frozenset({"kind", "outcome", "shortfall"})
+VOLUME_KEYS = frozenset({"status", "shortfall"})
+MEASUREMENT_KEYS = frozenset(
+    {
+        "close_to_ma60",
+        "ma20_to_ma60",
+        "close_to_year_high",
+        "relative_strength_20d",
+        "close_to_prior_20d_high",
+        "volume_ratio_5_to_60",
+        "stop_to_close",
+    }
+)
+OUTCOME_KEYS = frozenset(
+    {
+        "status",
+        "unavailable_reason",
+        "entry_date",
+        "exit_date",
+        "entry_basis",
+        "exit_kind",
+        "stock_return",
+        "benchmark_return",
+        "excess_return",
+        "mae",
+    }
+)
+CANDIDATE_SPEC_KEYS = frozenset(
+    {
+        "name",
+        "markets",
+        "signal_kinds",
+        "rule_versions",
+        "min_met_conditions",
+        "require_volume_normal",
+        "min_measurements",
+        "max_measurements",
+    }
+)
+BUY_VERDICTS = frozenset({"met", "unmet"})
+STOP_STATES = frozenset({"breached", "holding", "unavailable"})
 
 FORBIDDEN_KEYS = frozenset(
     {
@@ -58,6 +117,31 @@ def _scan_forbidden_keys(node, path="root"):
             _scan_forbidden_keys(item, f"{path}[{index}]")
 
 
+def _validate_allowed_keys(
+    obj,
+    allowed,
+    path,
+    error_cls=ExportValidationError,
+    require_all=False,
+):
+    unknown = sorted(set(obj.keys()) - allowed)
+    if unknown:
+        raise error_cls(f"unknown key(s) at {path}: {', '.join(unknown)}")
+    if require_all:
+        missing = sorted(allowed - set(obj.keys()))
+        if missing:
+            raise error_cls(f"missing required key(s) at {path}: {', '.join(missing)}")
+
+
+def _parse_finite_number(value, field_name):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field_name} must be a finite int or float: {value!r}")
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError(f"{field_name} must be finite: {value!r}")
+    return parsed
+
+
 def _parse_optional_float(value, field_name):
     if value is None:
         return None
@@ -76,6 +160,7 @@ def validate_export_bundle(payload):
     if not isinstance(payload, dict):
         raise ExportValidationError("export payload must be a JSON object")
     _scan_forbidden_keys(payload)
+    _validate_allowed_keys(payload, BUNDLE_KEYS, "root", require_all=True)
     if payload.get("schema_version") != SCHEMA_VERSION:
         raise ExportValidationError(
             f"unsupported schema_version: {payload.get('schema_version')!r}"
@@ -93,13 +178,15 @@ def validate_export_bundle(payload):
         prefix = f"entries[{idx}]"
         if not isinstance(entry, dict):
             raise ExportValidationError(f"{prefix} must be an object")
+        _validate_allowed_keys(entry, ENTRY_KEYS, prefix, require_all=True)
         if not isinstance(entry.get("symbol"), str) or not entry["symbol"]:
             raise ExportValidationError(f"{prefix}.symbol must be a non-empty string")
         if entry.get("market") not in MARKETS:
             raise ExportValidationError(f"{prefix}.market invalid: {entry.get('market')!r}")
-        if entry.get("signal_kind") not in SIGNAL_KINDS:
+        signal_kind = entry.get("signal_kind")
+        if signal_kind not in SIGNAL_KINDS:
             raise ExportValidationError(
-                f"{prefix}.signal_kind invalid: {entry.get('signal_kind')!r}"
+                f"{prefix}.signal_kind invalid: {signal_kind!r}"
             )
         rule_version = entry.get("rule_version")
         if not isinstance(rule_version, str) or not HEX16_RE.match(rule_version):
@@ -112,23 +199,77 @@ def validate_export_bundle(payload):
         if entry.get("response") not in RESPONSES:
             raise ExportValidationError(f"{prefix}.response invalid: {entry.get('response')!r}")
         evidence = entry.get("evidence")
-        if not isinstance(evidence, dict) or not isinstance(evidence.get("measurements"), dict):
-            raise ExportValidationError(f"{prefix}.evidence must include measurements object")
-        for key, raw in evidence["measurements"].items():
+        if not isinstance(evidence, dict):
+            raise ExportValidationError(f"{prefix}.evidence must be an object")
+        _validate_allowed_keys(evidence, EVIDENCE_KEYS, f"{prefix}.evidence", require_all=True)
+        if evidence.get("buy_verdict") not in BUY_VERDICTS:
+            raise ExportValidationError(
+                f"{prefix}.evidence.buy_verdict invalid: {evidence.get('buy_verdict')!r}"
+            )
+        checks = evidence.get("checks")
+        if not isinstance(checks, list):
+            raise ExportValidationError(f"{prefix}.evidence.checks must be a list")
+        for check_idx, check in enumerate(checks):
+            if not isinstance(check, dict):
+                raise ExportValidationError(
+                    f"{prefix}.evidence.checks[{check_idx}] must be an object"
+                )
+            _validate_allowed_keys(
+                check,
+                CHECK_KEYS,
+                f"{prefix}.evidence.checks[{check_idx}]",
+                require_all=True,
+            )
+        volume = evidence.get("volume")
+        if not isinstance(volume, dict):
+            raise ExportValidationError(f"{prefix}.evidence.volume must be an object")
+        _validate_allowed_keys(
+            volume,
+            VOLUME_KEYS,
+            f"{prefix}.evidence.volume",
+            require_all=True,
+        )
+        if evidence.get("stop_state") not in STOP_STATES:
+            raise ExportValidationError(
+                f"{prefix}.evidence.stop_state invalid: {evidence.get('stop_state')!r}"
+            )
+        measurements = evidence.get("measurements")
+        if not isinstance(measurements, dict):
+            raise ExportValidationError(f"{prefix}.evidence.measurements must be an object")
+        _validate_allowed_keys(
+            measurements,
+            MEASUREMENT_KEYS,
+            f"{prefix}.evidence.measurements",
+            require_all=True,
+        )
+        for key, raw in measurements.items():
             _parse_optional_float(raw, f"{prefix}.evidence.measurements.{key}")
         outcomes = entry.get("outcomes")
         if not isinstance(outcomes, dict):
             raise ExportValidationError(f"{prefix}.outcomes must be an object")
+        _validate_allowed_keys(
+            outcomes,
+            frozenset(HORIZONS),
+            f"{prefix}.outcomes",
+            require_all=True,
+        )
         for horizon in HORIZONS:
             outcome = outcomes.get(horizon)
             if not isinstance(outcome, dict):
                 raise ExportValidationError(f"{prefix}.outcomes.{horizon} missing")
+            _validate_allowed_keys(
+                outcome,
+                OUTCOME_KEYS,
+                f"{prefix}.outcomes.{horizon}",
+                require_all=True,
+            )
             status = outcome.get("status")
             if status not in OUTCOME_STATUSES:
                 raise ExportValidationError(
                     f"{prefix}.outcomes.{horizon}.status invalid: {status!r}"
                 )
             if status == "resolved":
+                parsed_metrics = {}
                 for metric in ("stock_return", "benchmark_return", "excess_return", "mae"):
                     parsed = _parse_optional_float(
                         outcome.get(metric), f"{prefix}.outcomes.{horizon}.{metric}"
@@ -137,6 +278,22 @@ def validate_export_bundle(payload):
                         raise ExportValidationError(
                             f"{prefix}.outcomes.{horizon}.{metric} required when resolved"
                         )
+                    parsed_metrics[metric] = parsed
+                stock_ret = parsed_metrics["stock_return"]
+                bench_ret = parsed_metrics["benchmark_return"]
+                excess_ret = parsed_metrics["excess_return"]
+                expected_excess = (
+                    stock_ret - bench_ret
+                    if signal_kind.startswith("B")
+                    else bench_ret - stock_ret
+                )
+                if abs(expected_excess - excess_ret) > EXCESS_RETURN_TOLERANCE:
+                    raise ExportValidationError(
+                        f"{prefix}.outcomes.{horizon}.excess_return inconsistent with "
+                        f"{signal_kind} stock_return={stock_ret} and "
+                        f"benchmark_return={bench_ret}: expected {expected_excess}, "
+                        f"got {excess_ret}"
+                    )
     return payload
 
 
@@ -324,13 +481,36 @@ def summarize_live_export(
 def filter_entries_by_candidate_spec(entries, spec):
     if not isinstance(spec, dict):
         raise ValueError("candidate spec must be a JSON object")
+    _validate_allowed_keys(spec, CANDIDATE_SPEC_KEYS, "candidate_spec", error_cls=ValueError)
     markets = set(spec["markets"]) if "markets" in spec else None
     signal_kinds = set(spec["signal_kinds"]) if "signal_kinds" in spec else None
     rule_versions = set(spec["rule_versions"]) if "rule_versions" in spec else None
     min_met = spec.get("min_met_conditions")
+    if min_met is not None and (isinstance(min_met, bool) or not isinstance(min_met, int) or min_met < 0):
+        raise ValueError(f"min_met_conditions must be a non-negative integer: {min_met!r}")
     require_volume_normal = spec.get("require_volume_normal")
-    min_thresholds = spec.get("min_measurements", {})
-    max_thresholds = spec.get("max_measurements", {})
+    if require_volume_normal is not None and not isinstance(require_volume_normal, bool):
+        raise ValueError(f"require_volume_normal must be a boolean: {require_volume_normal!r}")
+    raw_min_thresholds = spec.get("min_measurements", {})
+    raw_max_thresholds = spec.get("max_measurements", {})
+    if not isinstance(raw_min_thresholds, dict):
+        raise ValueError("min_measurements must be an object")
+    if not isinstance(raw_max_thresholds, dict):
+        raise ValueError("max_measurements must be an object")
+    _validate_allowed_keys(
+        raw_min_thresholds, MEASUREMENT_KEYS, "candidate_spec.min_measurements", error_cls=ValueError
+    )
+    _validate_allowed_keys(
+        raw_max_thresholds, MEASUREMENT_KEYS, "candidate_spec.max_measurements", error_cls=ValueError
+    )
+    min_thresholds = {
+        key: _parse_finite_number(bound, f"candidate_spec.min_measurements.{key}")
+        for key, bound in raw_min_thresholds.items()
+    }
+    max_thresholds = {
+        key: _parse_finite_number(bound, f"candidate_spec.max_measurements.{key}")
+        for key, bound in raw_max_thresholds.items()
+    }
 
     kept = []
     for entry in entries:
@@ -345,7 +525,7 @@ def filter_entries_by_candidate_spec(entries, spec):
             met_count = sum(
                 1 for check in evidence.get("checks", []) if check.get("outcome") == "met"
             )
-            if met_count < int(min_met):
+            if met_count < min_met:
                 continue
         if require_volume_normal is True:
             volume_info = evidence.get("volume", {})
@@ -356,7 +536,7 @@ def filter_entries_by_candidate_spec(entries, spec):
         for key, bound in min_thresholds.items():
             raw = measurements.get(key)
             val = _parse_optional_float(raw, f"measurements.{key}")
-            if val is None or val < float(bound):
+            if val is None or val < bound:
                 passed = False
                 break
         if not passed:
@@ -364,7 +544,7 @@ def filter_entries_by_candidate_spec(entries, spec):
         for key, bound in max_thresholds.items():
             raw = measurements.get(key)
             val = _parse_optional_float(raw, f"measurements.{key}")
-            if val is None or val > float(bound):
+            if val is None or val > bound:
                 passed = False
                 break
         if passed:
@@ -372,12 +552,23 @@ def filter_entries_by_candidate_spec(entries, spec):
     return kept
 
 
-def judge_promotion(baseline_summary, candidate_summary, min_samples=PROMOTE_MIN_SAMPLES):
+def judge_promotion(
+    baseline_summary,
+    candidate_summary,
+    min_samples=PROMOTE_MIN_SAMPLES,
+    min_unique_days=PROMOTE_MIN_UNIQUE_DAYS,
+):
     resolved = candidate_summary["resolved"]
     if resolved < min_samples:
         return {
             "decision": "insufficient_sample",
             "reason": f"resolved_samples ({resolved}) < minimum ({min_samples})",
+        }
+    unique_days = candidate_summary["unique_days"]
+    if unique_days < min_unique_days:
+        return {
+            "decision": "insufficient_sample",
+            "reason": f"unique_days ({unique_days}) < minimum ({min_unique_days})",
         }
     ci = candidate_summary["excess_return_ci_95"]
     cand_excess = candidate_summary["mean_excess_return"]
@@ -394,6 +585,7 @@ def judge_promotion(baseline_summary, candidate_summary, min_samples=PROMOTE_MIN
             "decision": "promote",
             "reason": (
                 f"resolved={resolved} >= {min_samples}, "
+                f"unique_days={unique_days} >= {min_unique_days}, "
                 f"ci_low={ci_low:.6f} >= 0, improved={improved}"
             ),
         }
@@ -416,6 +608,7 @@ def compare_rules(
     block_length=BLOCK_LENGTH,
     seed=SEED,
     min_samples=PROMOTE_MIN_SAMPLES,
+    min_unique_days=PROMOTE_MIN_UNIQUE_DAYS,
 ):
     baseline_report = summarize_live_export(
         baseline_bundle,
@@ -446,7 +639,12 @@ def compare_rules(
                 if cand["mean_mae"] is not None and base["mean_mae"] is not None
                 else None
             )
-            verdict = judge_promotion(base, cand, min_samples=min_samples)
+            verdict = judge_promotion(
+                base,
+                cand,
+                min_samples=min_samples,
+                min_unique_days=min_unique_days,
+            )
             kind_cmp[horizon] = {
                 "baseline": base,
                 "candidate": cand,
@@ -464,6 +662,7 @@ def compare_rules(
         ),
         "candidate_label": candidate_label,
         "promotion_min_samples": min_samples,
+        "promotion_min_unique_days": min_unique_days,
         "bootstrap": {
             "method": "date_clustered_moving_block",
             "block_length": block_length,
@@ -495,7 +694,7 @@ def render_markdown(report):
         f"- 스키마: `{report['schema_version']}`",
         f"- 기준 번들 시각: `{report['baseline']['generated_at']}` (총 {report['baseline']['entry_count']}건)",
         f"- 부트스트랩: 날짜 클러스터 이동 블록 (블록={report['bootstrap']['block_length']}, 반복={report['bootstrap']['replicates']}, 시드={report['bootstrap']['seed']})",
-        f"- 승격 기준: 판정 표본 >= {report['promotion_min_samples']}건 & 95% CI 하한 >= 0 & 현행 대비 초과수익률 개선",
+        f"- 승격 기준: 판정 표본 >= {report['promotion_min_samples']}건 & 고유 거래일 >= {report['promotion_min_unique_days']}일 & 95% CI 하한 >= 0 & 현행 대비 초과수익률 개선",
         "",
         "## 현행 규칙 성과 요약 (규칙별 · 기간별)",
         "",
@@ -564,6 +763,7 @@ def build_report(
     block_length=BLOCK_LENGTH,
     seed=SEED,
     min_samples=PROMOTE_MIN_SAMPLES,
+    min_unique_days=PROMOTE_MIN_UNIQUE_DAYS,
 ):
     baseline_bundle = load_export(export_path)
     if candidate_spec_path and candidate_export_path:
@@ -593,6 +793,7 @@ def build_report(
         block_length=block_length,
         seed=seed,
         min_samples=min_samples,
+        min_unique_days=min_unique_days,
     )
 
 
@@ -609,6 +810,7 @@ def main(argv=None):
     parser.add_argument("--block-length", type=int, default=BLOCK_LENGTH)
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--min-samples", type=int, default=PROMOTE_MIN_SAMPLES)
+    parser.add_argument("--min-unique-days", type=int, default=PROMOTE_MIN_UNIQUE_DAYS)
     args = parser.parse_args(argv)
 
     report = build_report(
@@ -619,6 +821,7 @@ def main(argv=None):
         block_length=args.block_length,
         seed=args.seed,
         min_samples=args.min_samples,
+        min_unique_days=args.min_unique_days,
     )
     markdown = render_markdown(report)
     if args.out_json:
