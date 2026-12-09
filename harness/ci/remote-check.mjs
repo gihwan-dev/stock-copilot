@@ -123,6 +123,7 @@ const masterAt = (root) => {
 const REQUIRED_STEPS = {
   ...PART_STEPS,
   macos: ["just check-gate macos"],
+  "master-static": ["branch checkout", "just check-gate static"],
   "diff-mutants-plan": ["range", "diff mutants plan"],
   "diff-mutants-verdict": ["diff mutants aggregate"],
   signatures: ["signatures from the base checkout"],
@@ -205,7 +206,7 @@ const invalidRun = (sha, run, workflow) =>
 
 const requiredJobs = (run, workflow) =>
   workflow.file === "ci.yml" && run.head_branch === "master"
-    ? [...workflow.jobs, "macos"]
+    ? [...workflow.jobs, "macos", "master-static"]
     : workflow.jobs;
 
 const completeJob = (sha, run, jobs, name) => {

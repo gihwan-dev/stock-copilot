@@ -119,9 +119,9 @@ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크�
     "merge-gate-macos": "check-gate macos",
     "merge-gate-screen-1": "check-gate screen 1/2",
     "merge-gate-screen-2": "check-gate screen 2/2",
-    "merge-gate-app-linux-1": "check-gate app-linux 1/1",
+    "merge-gate-app-linux-1": "check-gate app-linux 1/2",
+    "merge-gate-app-linux-2": "check-gate app-linux 2/2",
     "merge-gate-hooks-linux-1": "check-gate hooks-linux-1",
-    "merge-gate-hooks-linux-2": "check-gate hooks-linux-2",
   };
   assert.deepEqual(Object.keys(recipes), GATE_PARTS);
   for (const [name, recipe] of Object.entries(recipes)) {
@@ -138,7 +138,7 @@ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크�
       GATE_APPROVAL_SKIPPED_JOBS.includes(name)
         ? "macos-15"
         : name.startsWith("merge-gate-screen-") ||
-            name === "merge-gate-hooks-linux-2"
+            name === "merge-gate-hooks-linux-1"
           ? "ubuntu-24.04"
           : "ubuntu-24.04-arm",
     );

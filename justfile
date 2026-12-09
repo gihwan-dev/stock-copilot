@@ -190,9 +190,9 @@ gate-test-diff-linux: check-node require-base-node
 [env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
 gate-macos: check-node require-base-node check-rust-setup
     "{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)
+    node harness/ci/slow-tests.mjs {{quote(base)}} nextest --macos-only
     node harness/sqlcipher/check.mjs
     node harness/generated-files/check.mjs
-    node harness/ci/slow-tests.mjs {{quote(base)}} nextest --macos-only
     "{{just_executable()}}" test-diff-macos {{quote(base)}}
     node harness/tsc-violations/check.mjs
     node harness/ci/slow-tests.mjs {{quote(base)}} node 'apps/desktop/tests/*.test.mjs' --macos-rust-app
@@ -210,9 +210,6 @@ gate-hooks-linux-1: check-node require-base-node check-pnpm
     node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/claude-hooks/tests/*.test.mjs' --linux-hooks
     node --test 'harness/codex-hooks/tests/*.test.mjs'
     node --test 'harness/antigravity-hooks/tests/*.test.mjs'
-
-gate-hooks-linux-2: check-node require-base-node check-pnpm
-    pnpm install --frozen-lockfile --ignore-scripts
     node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/ci/tests/*.test.mjs'
 
 clippy manifest *flags:
@@ -298,7 +295,8 @@ test-diff-linux commit:
     cargo run --locked --quiet --package xtask -- test-diff "$1" --linux-only
 
 test-diff-macos commit:
-    cargo run --locked --quiet --package xtask -- test-diff "$1" --macos-only
+    cargo build --locked --quiet --bins --tests $(node harness/ci/linux/exclusions.mjs macos-clippy)
+    ./target/debug/xtask test-diff "$1" --macos-only
 
 test-diff-bundle-draft task base target mode="":
     if [ -n "$4" ]; then cargo run --locked --quiet --package xtask -- test-diff-bundle draft "$1" "$2" "$3" --mode "$4"; else cargo run --locked --quiet --package xtask -- test-diff-bundle draft "$1" "$2" "$3"; fi

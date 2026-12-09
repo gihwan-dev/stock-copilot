@@ -45,7 +45,7 @@ test("master와 merge/** 푸시는 macOS 전체 검사와 변경분 변이를 �
       GATE_APPROVAL_SKIPPED_JOBS.includes(name)
         ? "macos-15"
         : name.startsWith("merge-gate-screen-") ||
-            name === "merge-gate-hooks-linux-2"
+            name === "merge-gate-hooks-linux-1"
           ? "ubuntu-24.04"
           : "ubuntu-24.04-arm",
     );

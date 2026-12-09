@@ -17,6 +17,7 @@ const required = [
   ...LINUX_PARTS,
   "linux",
   "macos",
+  "master-static",
   "diff-mutants-plan",
   "diff-mutants-verdict",
 ];
@@ -35,6 +36,7 @@ const run = {
 const stepMap = {
   ...PART_STEPS,
   macos: ["just check-gate macos"],
+  "master-static": ["branch checkout", "just check-gate static"],
   "diff-mutants-plan": ["range", "diff mutants plan"],
   "diff-mutants-verdict": ["diff mutants aggregate"],
 };
@@ -274,9 +276,24 @@ test("실행 출처와 이벤트가 다르면 같은 SHA의 성공도 거부한�
     false,
   );
   assert.equal(check({ ...run, head_branch: "" }), false);
-  const withoutMacos = jobs.filter((entry) => entry.name !== "macos");
-  assert.equal(check({ ...run, head_branch: "master" }, withoutMacos), false);
-  assert.equal(check({ ...run, head_branch: "merge/x" }, withoutMacos), true);
+  const withoutMasterOnly = jobs.filter(
+    (entry) => entry.name !== "macos" && entry.name !== "master-static",
+  );
+  assert.equal(
+    check({ ...run, head_branch: "master" }, withoutMasterOnly),
+    false,
+  );
+  assert.equal(
+    check(
+      { ...run, head_branch: "master" },
+      jobs.filter((entry) => entry.name !== "master-static"),
+    ),
+    false,
+  );
+  assert.equal(
+    check({ ...run, head_branch: "merge/x" }, withoutMasterOnly),
+    true,
+  );
 });
 
 test("영수증의 주장만으로는 성공을 만들 수 없다", () => {

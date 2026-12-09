@@ -1182,7 +1182,12 @@
           " node 'harness/claude-hooks/tests/*.test.mjs' --linux-hooks"
         ],
         ["node --test 'harness/codex-hooks/tests/*.test.mjs'"],
-        ["node --test 'harness/antigravity-hooks/tests/*.test.mjs'"]
+        ["node --test 'harness/antigravity-hooks/tests/*.test.mjs'"],
+        [
+          "node harness/ci/slow-tests.mjs ",
+          [["call", "quote", ["variable", "base"]]],
+          " node 'harness/ci/tests/*.test.mjs'"
+        ]
       ],
       "dependencies": [
         {
@@ -1210,42 +1215,6 @@
       "namepath": "gate-hooks-linux-1",
       "shebang": false
     },
-    "gate-hooks-linux-2": {
-      "attributes": [],
-      "body": [
-        ["pnpm install --frozen-lockfile --ignore-scripts"],
-        [
-          "node harness/ci/slow-tests.mjs ",
-          [["call", "quote", ["variable", "base"]]],
-          " node 'harness/ci/tests/*.test.mjs'"
-        ]
-      ],
-      "dependencies": [
-        {
-          "arguments": [],
-          "recipe": "check-node",
-          "star": null
-        },
-        {
-          "arguments": [],
-          "recipe": "require-base-node",
-          "star": null
-        },
-        {
-          "arguments": [],
-          "recipe": "check-pnpm",
-          "star": null
-        }
-      ],
-      "doc": null,
-      "name": "gate-hooks-linux-2",
-      "parameters": [],
-      "priors": 3,
-      "private": false,
-      "quiet": false,
-      "namepath": "gate-hooks-linux-2",
-      "shebang": false
-    },
     "gate-macos": {
       "attributes": [
         {
@@ -1258,13 +1227,13 @@
           [["call", "just_executable"]],
           "\" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)"
         ],
-        ["node harness/sqlcipher/check.mjs"],
-        ["node harness/generated-files/check.mjs"],
         [
           "node harness/ci/slow-tests.mjs ",
           [["call", "quote", ["variable", "base"]]],
           " nextest --macos-only"
         ],
+        ["node harness/sqlcipher/check.mjs"],
+        ["node harness/generated-files/check.mjs"],
         [
           "\"",
           [["call", "just_executable"]],
@@ -2651,8 +2620,9 @@
       "attributes": [],
       "body": [
         [
-          "cargo run --locked --quiet --package xtask -- test-diff \"$1\" --macos-only"
-        ]
+          "cargo build --locked --quiet --bins --tests $(node harness/ci/linux/exclusions.mjs macos-clippy)"
+        ],
+        ["./target/debug/xtask test-diff \"$1\" --macos-only"]
       ],
       "dependencies": [],
       "doc": null,

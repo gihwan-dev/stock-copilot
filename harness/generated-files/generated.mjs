@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { macosClippyArgs, readExclusions } from "../ci/linux/exclusions.mjs";
 
 export const repoRoot = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -38,7 +39,11 @@ export const desktopTypeScriptPaths = (list = readList()) =>
     .map((path) => path.slice(desktopPrefix.length));
 
 const run = (command, args, cwd) => {
-  const result = spawnSync(command, args, { cwd, encoding: "utf8" });
+  const result = spawnSync(command, args, {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
   return {
     ok: result.status === 0,
     output: `${result.stdout ?? ""}${result.stderr ?? ""}`,
@@ -59,10 +64,9 @@ export const generateInto = (outRoot, list = readList()) => {
       "build",
       "--locked",
       "--quiet",
-      "--package",
-      "src-tauri",
-      "--bin",
-      "gen-bindings",
+      "--bins",
+      "--tests",
+      ...macosClippyArgs(readExclusions(repoRoot)),
     ],
     repoRoot,
   );

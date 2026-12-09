@@ -1,6 +1,11 @@
 import { graphProblems, linkProblems } from "./rules.mjs";
 import { mkdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { macosClippyArgs, readExclusions } from "../ci/linux/exclusions.mjs";
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 const graph = execFileSync(
   "cargo",
@@ -25,8 +30,15 @@ if (process.platform === "darwin") {
   mkdirSync("target/S-01", { recursive: true });
   const artifacts = execFileSync(
     "cargo",
-    ["build", "--locked", "-p", "store-sqlite", "--message-format=json"],
-    { encoding: "utf8" },
+    [
+      "build",
+      "--locked",
+      "--lib",
+      "--tests",
+      ...macosClippyArgs(readExclusions(repoRoot)),
+      "--message-format=json",
+    ],
+    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   )
     .trim()
     .split("\n")
@@ -35,7 +47,10 @@ if (process.platform === "darwin") {
     artifacts
       .find(
         (item) =>
-          item.reason === "compiler-artifact" && item.target.name === name,
+          item.reason === "compiler-artifact" &&
+          item.target.name === name &&
+          item.profile?.test === false &&
+          item.filenames.some((file) => file.endsWith(".rlib")),
       )
       .filenames.find((file) => file.endsWith(".rlib"));
   execFileSync("rustc", [

@@ -41,7 +41,7 @@ const SETUP_FOR = {
     "range",
     "branch checkout",
   ],
-  "pr-hooks-linux-2": [
+  "pr-hooks-linux-1": [
     "checkout",
     "node",
     "pnpm",

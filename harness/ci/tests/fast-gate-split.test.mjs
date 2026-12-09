@@ -79,6 +79,7 @@ import {
   GATE_PARTS,
   GATE_SCOPE_JOB,
   HOOKS_LINUX_JOBS,
+  HOOKS_LINUX_PARTS,
   LINUX_COVERAGE_JOBS,
   LINUX_COVERAGE_PARTS,
   LINUX_PARTS,
@@ -166,7 +167,6 @@ const placements = () => {
     "merge-gate-screen": lines("gate-screen"),
     "merge-gate-app-linux": lines("gate-app-linux"),
     "merge-gate-hooks-linux-1": lines("gate-hooks-linux-1"),
-    "merge-gate-hooks-linux-2": lines("gate-hooks-linux-2"),
     "linux-static": [
       ...lines("linux-clippy-check"),
       ...lines("hook-config-check"),
@@ -234,9 +234,9 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
   ]);
   assert.deepEqual(lines("gate-macos"), [
     '"{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)',
+    `${NEXTEST} ${MACOS_ONLY}`,
     SQLCIPHER_CHECK,
     "node harness/generated-files/check.mjs",
-    `${NEXTEST} ${MACOS_ONLY}`,
     '"{{just_executable()}}" test-diff-macos {{quote(base)}}',
     "node harness/tsc-violations/check.mjs",
     `${APP_TESTS} ${MACOS_RUST_APP}`,
@@ -244,6 +244,52 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
     `${CLAUDE_HOOKS_TESTS} ${MACOS_HOOKS}`,
   ]);
   assert.equal("gate-macos-check" in recipes, false);
+  assert.equal("gate-hooks-linux-2" in recipes, false);
+  assert.deepEqual(lines("test-diff-macos"), [
+    "cargo build --locked --quiet --bins --tests $(node harness/ci/linux/exclusions.mjs macos-clippy)",
+    './target/debug/xtask test-diff "$1" --macos-only',
+  ]);
+  const sqlcipherSource = readFileSync(
+    join(repoRoot, "harness/sqlcipher/check.mjs"),
+    "utf8",
+  );
+  assert.ok(sqlcipherSource.includes("macosClippyArgs"));
+  assert.ok(sqlcipherSource.includes('"--lib"'));
+  assert.ok(sqlcipherSource.includes('"--tests"'));
+  const generatedSource = readFileSync(
+    join(repoRoot, "harness/generated-files/generated.mjs"),
+    "utf8",
+  );
+  assert.ok(generatedSource.includes("macosClippyArgs"));
+  assert.ok(generatedSource.includes('"--bins"'));
+  assert.ok(generatedSource.includes('"--tests"'));
+  const masterCommands = new Set(
+    [
+      ...lines("linux-clippy-check"),
+      ...lines("hook-config-check"),
+      ...lines("linux-arch-check"),
+      ...lines("linux-test-part"),
+      ...lines("linux-test-xtask-part"),
+      COVERAGE,
+      ...lines("gate-static"),
+      ...lines("gate-macos"),
+    ]
+      .filter((command) => !PREPARATION.has(command))
+      .map((command) => SAME_FORM[command] ?? command),
+  );
+  const masterOnlyDeferredToMergeAndNightly = new Set([
+    "node --test 'harness/codex-hooks/tests/*.test.mjs'",
+    "node --test 'harness/antigravity-hooks/tests/*.test.mjs'",
+    "node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/ci/tests/*.test.mjs'",
+  ]);
+  const masterMissing = checkLines
+    .filter((command) => !PREPARATION.has(command))
+    .filter(
+      (command) =>
+        !masterCommands.has(command) &&
+        !masterOnlyDeferredToMergeAndNightly.has(command),
+    );
+  assert.deepEqual(masterMissing, []);
   assert.deepEqual(names(recipes["gate-macos"]), [
     "check-node",
     "require-base-node",
@@ -757,7 +803,6 @@ test("check-gate는 just check와 같은 임시 폴더 감사 아래에서 조�
     "gate-screen",
     "gate-app-linux",
     "gate-hooks-linux-1",
-    "gate-hooks-linux-2",
   ])
     assert.deepEqual(names(recipes[name]).slice(0, 2), [
       "check-node",
@@ -791,8 +836,7 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     ...Object.fromEntries(
       APP_LINUX_JOBS.map((name) => [name, "ubuntu-24.04-arm"]),
     ),
-    "merge-gate-hooks-linux-1": "ubuntu-24.04-arm",
-    "merge-gate-hooks-linux-2": "ubuntu-24.04",
+    "merge-gate-hooks-linux-1": "ubuntu-24.04",
   };
   for (const name of GATE_NEEDS)
     assert.equal(gate.jobs[name]["runs-on"], runners[name], name);
@@ -820,7 +864,8 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     runOf(gate.jobs["merge-gate-macos"], "just check-gate macos"),
     'just base="$BASE" check-gate macos',
   );
-  assert.equal(APP_LINUX_SHARDS, 1);
+  assert.equal(APP_LINUX_SHARDS, 2);
+  assert.equal(HOOKS_LINUX_PARTS, 1);
   assert.equal(LINUX_COVERAGE_PARTS, 4);
   assert.equal(
     runOf(
@@ -830,11 +875,13 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     'just base="$BASE" check-gate hooks-linux-1',
   );
   assert.equal(
-    runOf(
-      gate.jobs["merge-gate-hooks-linux-2"],
-      "just check-gate hooks-linux-2",
-    ),
-    'just base="$BASE" check-gate hooks-linux-2',
+    ci.jobs["master-static"].if,
+    "github.event_name == 'push' && github.ref == 'refs/heads/master'",
+  );
+  assert.equal(ci.jobs["master-static"]["runs-on"], "ubuntu-24.04-arm");
+  assert.equal(
+    runOf(ci.jobs["master-static"], "just check-gate static"),
+    'just base="$BASE" check-gate static',
   );
   for (const name of LINUX_XTASK_JOBS) {
     assert.equal(ci.jobs[name]["runs-on"], "ubuntu-24.04", name);
@@ -844,9 +891,9 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
       name,
     );
   }
-  assert.ok(LINUX_PARTS.length + Object.keys(PR_PARTS).length <= 18);
+  assert.equal(LINUX_PARTS.length + Object.keys(PR_PARTS).length, 18);
   assert.equal(
-    gate.jobs["merge-gate-hooks-linux-2"].steps.find(
+    gate.jobs["merge-gate-hooks-linux-1"].steps.find(
       (step) => step.name === "tools",
     ).with.tool,
     installActionX64MutantsSpec(readTools(repoRoot)),
@@ -965,6 +1012,7 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
   assert.deepEqual(ci.jobs.notify.needs, [
     "linux",
     "macos",
+    "master-static",
     "diff-mutants-verdict",
   ]);
 });

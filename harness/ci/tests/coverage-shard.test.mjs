@@ -14,7 +14,14 @@ import {
   policyDigest,
   policyDigestFromTexts,
 } from "../coverage-shard.mjs";
-import { LINUX_COVERAGE_JOBS } from "../split-jobs.mjs";
+import {
+  APP_LINUX_SHARDS,
+  HOOKS_LINUX_PARTS,
+  LINUX_COVERAGE_JOBS,
+  LINUX_COVERAGE_PARTS,
+  LINUX_PARTS,
+  PR_PARTS,
+} from "../split-jobs.mjs";
 import { repoRoot, scratch } from "./signature-repo.mjs";
 
 const sampleDigest = policyDigest(repoRoot);
@@ -295,13 +302,29 @@ test("coverage-shard 압축·CLI는 250개 파일 규모의 조각도 상한 안
 });
 
 test("coverage-shard 4분할 병합은 모든 정책 크레이트 합집합을 보존하고 샤드 누락·중복·불일치를 거부한다", () => {
+  assert.equal(LINUX_COVERAGE_PARTS, 4);
   assert.equal(LINUX_COVERAGE_JOBS.length, 4);
-  const policyFiles = [
-    "crates/domain/src/a.rs",
-    "crates/order-execution/src/b.rs",
-    "crates/application/src/c.rs",
-    "crates/testkit-ports/src/d.rs",
-  ];
+  assert.equal(APP_LINUX_SHARDS, 2);
+  assert.equal(HOOKS_LINUX_PARTS, 1);
+  assert.equal(LINUX_PARTS.length + Object.keys(PR_PARTS).length, 18);
+  const policyText = readFileSync(
+    join(repoRoot, "harness/coverage/policy.toml"),
+    "utf8",
+  );
+  const policyPackages = [
+    ...(policyText
+      .match(/^packages\s*=\s*\[([^\]]+)\]/mu)?.[1]
+      .matchAll(/"([^"]+)"/gu) ?? []),
+  ].map((match) => match[1]);
+  assert.deepEqual(policyPackages, [
+    "domain",
+    "order-execution",
+    "application",
+    "testkit-ports",
+  ]);
+  const policyFiles = policyPackages.map(
+    (name, index) => `crates/${name}/src/f${index}.rs`,
+  );
   const shardFile = (file, index, coveredShard) => [
     file,
     100,
@@ -376,7 +399,7 @@ test("coverage-shard 4분할 병합은 모든 정책 크레이트 합집합을 �
       sampleDigest,
     ),
     [
-      "crates/testkit-ports/src/d.rs: coverage:uncovered-line (1 line(s) uncovered)",
+      "crates/testkit-ports/src/f3.rs: coverage:uncovered-line (1 line(s) uncovered)",
     ],
   );
 });

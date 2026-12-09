@@ -68,6 +68,12 @@ const workflows = [
   ]),
   [
     ".github/workflows/ci.yml",
+    "master-static",
+    "ubuntu-24.04-arm",
+    'just base="$BASE" check-gate static',
+  ],
+  [
+    ".github/workflows/ci.yml",
     "macos",
     "macos-15",
     'just base="$BASE" check-gate macos',
@@ -105,7 +111,7 @@ const workflows = [
   ...HOOKS_LINUX_JOBS.map((name, index) => [
     ".github/workflows/merge-gate.yml",
     name,
-    index === 0 ? "ubuntu-24.04-arm" : "ubuntu-24.04",
+    "ubuntu-24.04",
     `just base="$BASE" check-gate hooks-linux-${index + 1}`,
   ]),
   [

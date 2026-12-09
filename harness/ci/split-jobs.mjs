@@ -6,9 +6,9 @@ export const LINUX_COVERAGE_PARTS = 4;
 
 export const SCREEN_SHARDS = 2;
 
-export const APP_LINUX_SHARDS = 1;
+export const APP_LINUX_SHARDS = 2;
 
-export const HOOKS_LINUX_PARTS = 2;
+export const HOOKS_LINUX_PARTS = 1;
 
 const numbered = (prefix, count) =>
   Array.from({ length: count }, (_, index) => `${prefix}-${index + 1}`);
@@ -107,11 +107,6 @@ export const PART_STEPS = {
   "merge-gate-hooks-linux-1": [
     "branch checkout",
     "just check-gate hooks-linux-1",
-    "checked",
-  ],
-  "merge-gate-hooks-linux-2": [
-    "branch checkout",
-    "just check-gate hooks-linux-2",
     "checked",
   ],
   "merge-gate": ["verdict"],
