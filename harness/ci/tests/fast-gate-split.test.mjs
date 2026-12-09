@@ -2178,6 +2178,32 @@ test("build-cache lock 해시는 워크스페이스 버전 범프에서 유지�
     ),
   );
   assert.throws(() => extractLinuxTestProfileFlags(""));
+  assert.throws(() =>
+    extractJustfileCompileFlags(realJustfile, "missing-recipe"),
+  );
+  assert.throws(() =>
+    extractJustfileCompileFlags(realJustfile, [
+      "linux-clippy-check",
+      "missing-recipe",
+    ]),
+  );
+  assert.equal(
+    extractJustfileCompileFlags(
+      "[env('RUSTFLAGS', '-C debuginfo=1')]\ncheck:\n  echo ok\n",
+      "check",
+    ),
+    extractJustfileCompileFlags(
+      '[env("RUSTFLAGS", "-C debuginfo=1")]\ncheck:\n  echo ok\n',
+      "check",
+    ),
+  );
+  assert.equal(
+    extractJustfileCompileFlags(
+      "[private, env('CARGO_PROFILE_DEV_OPT_LEVEL', '2')]\ncheck:\n  echo ok\n",
+      "check",
+    ),
+    "check:CARGO_PROFILE_DEV_OPT_LEVEL=2",
+  );
 
   const hashes = lockHashes(repoRoot);
   assert.deepEqual(Object.keys(hashes).sort(), [
@@ -2260,10 +2286,57 @@ test("build-cache lock 해시는 워크스페이스 버전 범프에서 유지�
     writeFileSync(join(tempRepo, "Cargo.toml"), realCargoToml);
 
     writeFileSync(
+      join(tempRepo, "Cargo.toml"),
+      realCargoToml.replace("members = [", "default-members = []\nmembers = ["),
+    );
+    assert.deepEqual(readWorkspaceMemberNames(tempRepo), workspaceMembers);
+    writeFileSync(
+      join(tempRepo, "Cargo.toml"),
+      realCargoToml.replace(
+        "members = [",
+        'default-members = ["crates/domain"]\nmembers = [',
+      ),
+    );
+    assert.deepEqual(readWorkspaceMemberNames(tempRepo), workspaceMembers);
+    writeFileSync(
+      join(tempRepo, "Cargo.toml"),
+      realCargoToml.replace(
+        "members = [",
+        '# members = ["crates/nonexistent"]\nmembers = [',
+      ),
+    );
+    assert.deepEqual(readWorkspaceMemberNames(tempRepo), workspaceMembers);
+    writeFileSync(join(tempRepo, "Cargo.toml"), realCargoToml);
+
+    writeFileSync(
       join(tempRepo, "justfile"),
       realJustfile.replace(
         "linux-clippy-check: check-node",
         '[env("CARGO_PROFILE_DEV_OPT_LEVEL", "2")]\nlinux-clippy-check: check-node',
+      ),
+    );
+    assert.notEqual(lockHashes(tempRepo).hash, hashes.hash);
+    writeFileSync(
+      join(tempRepo, "justfile"),
+      realJustfile.replace(
+        "linux-clippy-check: check-node",
+        "[env('CARGO_PROFILE_DEV_OPT_LEVEL', '2')]\nlinux-clippy-check: check-node",
+      ),
+    );
+    assert.notEqual(lockHashes(tempRepo).hash, hashes.hash);
+    writeFileSync(
+      join(tempRepo, "justfile"),
+      realJustfile.replace(
+        "linux-clippy-check: check-node",
+        '[private, env("CARGO_PROFILE_DEV_OPT_LEVEL", "2")]\nlinux-clippy-check: check-node',
+      ),
+    );
+    assert.notEqual(lockHashes(tempRepo).hash, hashes.hash);
+    writeFileSync(
+      join(tempRepo, "justfile"),
+      realJustfile.replace(
+        "linux-clippy-check: check-node",
+        "[private, env('CARGO_PROFILE_DEV_OPT_LEVEL', '2')]\nlinux-clippy-check: check-node",
       ),
     );
     assert.notEqual(lockHashes(tempRepo).hash, hashes.hash);

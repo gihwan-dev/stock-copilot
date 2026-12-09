@@ -62,6 +62,15 @@ const guardedCondition = (guard) =>
       : `${guard.if} && ${CACHE_GUARD_ALLOWED(guard.id)}`
     : undefined;
 
+const textUsesStepOutput = (value, stepId) => {
+  if (typeof value !== "string" || typeof stepId !== "string") return false;
+  const escaped = stepId.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(
+    `\\$\\{\\{\\s*steps\\.${escaped}\\.outputs\\.[a-z0-9_-]+\\s*\\}\\}`,
+    "u",
+  ).test(value);
+};
+
 const restoreTrusted = (steps, index) => {
   const restore = steps[index];
   const guard = steps[index - 1];
@@ -72,6 +81,9 @@ const restoreTrusted = (steps, index) => {
     Object.keys(guard.env ?? {}).every((name) => name === "GH_TOKEN") &&
     condition !== undefined &&
     restore.if === condition &&
+    textUsesStepOutput(restore.with?.key, guard.id) &&
+    (restore.with?.["restore-keys"] === undefined ||
+      textUsesStepOutput(restore.with["restore-keys"], guard.id)) &&
     times?.run === CACHE_TRUST_STEP &&
     times.if === condition &&
     typeof restore.id === "string" &&
@@ -93,6 +105,7 @@ const macosSaveTrusted = (steps, index) => {
     prune?.id === "cache-prune" &&
     prune.run === CACHE_PRUNE_STEP &&
     prune.if === MACOS_CACHE_PRUNE_CONDITION &&
+    textUsesStepOutput(save.with?.key, prune.id) &&
     isDeepStrictEqual(prune.env, {
       CHECK_OUTCOME: "${{ steps.check.outcome }}",
     }) &&
@@ -108,6 +121,7 @@ const linuxSaveTrusted = (steps, index) => {
     prune?.id === "cache-prune" &&
     prune.run === CACHE_PRUNE_STEP &&
     prune.if === CACHE_SAVE_CONDITION &&
+    textUsesStepOutput(save.with?.key, prune.id) &&
     prune.env === undefined
   );
 };

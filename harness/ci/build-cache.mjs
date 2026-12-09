@@ -66,6 +66,11 @@ const splitTomlSections = (text) =>
     .replace(/\r\n/gu, "\n")
     .split(/(?=^\[[^\n]*\]\s*$)/mu);
 
+const stripTomlComments = (text) =>
+  String(text ?? "").replace(/"(?:\\.|[^"\\])*"|#[^\n]*/gu, (match) =>
+    match.startsWith("#") ? "" : match,
+  );
+
 export const readWorkspaceMemberNames = (root) => {
   const rootManifest = readFileSync(join(root, "Cargo.toml"), "utf8");
   const workspaceSection = splitTomlSections(rootManifest).find((section) =>
@@ -74,7 +79,9 @@ export const readWorkspaceMemberNames = (root) => {
   if (workspaceSection === undefined) {
     throw new Error("Cargo.toml에 [workspace] 섹션이 없다");
   }
-  const membersMatch = /members\s*=\s*\[([\s\S]*?)\]/u.exec(workspaceSection);
+  const membersMatch = /^\s*members\s*=\s*\[([\s\S]*?)\]/mu.exec(
+    stripTomlComments(workspaceSection),
+  );
   if (membersMatch === null) {
     throw new Error("Cargo.toml에 [workspace].members 목록이 없다");
   }
@@ -94,7 +101,9 @@ export const readWorkspaceMemberNames = (root) => {
     const nameMatch =
       packageSection === undefined
         ? null
-        : /^name\s*=\s*"([^"]+)"$/mu.exec(packageSection);
+        : /^\s*name\s*=\s*"([^"]+)"\s*$/mu.exec(
+            stripTomlComments(packageSection),
+          );
     if (nameMatch === null) {
       throw new Error(`${directory}/Cargo.toml에 [package].name이 없다`);
     }
@@ -173,6 +182,16 @@ export const extractProfileEnvFlags = (environment = {}) =>
     .map(([key, value]) => `${key}=${value}`)
     .join("\n");
 
+const envAttributeAssignments = (line) => {
+  const pattern =
+    /\benv\(\s*(?:"(RUSTFLAGS|CARGO_PROFILE_[^"]+)"|'(RUSTFLAGS|CARGO_PROFILE_[^']+)')\s*,\s*(?:"([^"]*)"|'([^']*)')\s*\)/gu;
+  return [...line.matchAll(pattern)].map((match) => {
+    const key = match[1] ?? match[2];
+    const value = match[3] ?? match[4];
+    return `${key}=${value}`;
+  });
+};
+
 export const extractJustfileCompileFlags = (
   justfileText,
   recipeNames = undefined,
@@ -191,19 +210,22 @@ export const extractJustfileCompileFlags = (
       : [];
   const recipeFlags = [];
   for (const recipeName of targets) {
-    const headerPattern = new RegExp(`^${recipeName}(?:\\s|:)`, "u");
+    const escaped = recipeName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    const headerPattern = new RegExp(`^@?${escaped}(?:\\s|:)`, "u");
     const recipeIndex = lines.findIndex((line) => headerPattern.test(line));
-    if (recipeIndex > 0) {
-      const own = [];
-      for (let cursor = recipeIndex - 1; cursor >= 0; cursor -= 1) {
-        const trimmed = lines[cursor].trim();
-        if (!trimmed.startsWith("[")) break;
-        if (/^\[env\("(?:RUSTFLAGS|CARGO_PROFILE_[^"]+)"/u.test(trimmed)) {
-          own.unshift(`${recipeName}:${trimmed}`);
-        }
-      }
-      recipeFlags.push(...own);
+    if (recipeIndex < 0) {
+      throw new Error(`justfile에서 레시피 ${recipeName}을 찾지 못했다`);
     }
+    const own = [];
+    for (let cursor = recipeIndex - 1; cursor >= 0; cursor -= 1) {
+      const trimmed = lines[cursor].trim();
+      if (!trimmed.startsWith("[")) break;
+      const entries = envAttributeAssignments(trimmed).map(
+        (assignment) => `${recipeName}:${assignment}`,
+      );
+      if (entries.length > 0) own.unshift(...entries);
+    }
+    recipeFlags.push(...own);
   }
   return [...globals, ...recipeFlags].join("\n");
 };
