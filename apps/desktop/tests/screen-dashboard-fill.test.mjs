@@ -242,10 +242,13 @@ import { BriefingCard } from "./src/features/briefing";
 import { ContextScope } from "./src/features/chat";
 import { ImportantDisclosureCards } from "./src/features/disclosures";
 import { HoldingsCard } from "./src/features/portfolio/ui/HoldingsCard";
+import { ScorecardPanel } from "./src/features/scorecard";
+import { SignalCards } from "./src/features/signal";
 import { WeeklyReviewCard } from "./src/features/weekly-review";
 import { ScrollArea } from "./src/shared/ds/ScrollArea";
 import { WidgetFrame } from "./src/shared/ds/WidgetFrame";
 import {
+  parseChartDecimal,
   parseEntityId,
   parseFreeText,
   parseMoney,
@@ -261,6 +264,7 @@ const must = (result) => {
   return result.value;
 };
 const id = (v) => must(parseEntityId(v));
+const dec = (v) => must(parseChartDecimal(v));
 const free = (v) => must(parseFreeText(v));
 const krw = (v) => must(parseMoney(v, "KRW"));
 const pct = (v) => must(parsePercentDisplay(v));
@@ -330,6 +334,60 @@ const idleJobs = {
   load: () => Promise.resolve({ kind: "ok", value: { jobs: [] } }),
   run: () => Promise.resolve({ kind: "ok", value: { job: "morning-briefing", outcome: "accepted" } }),
   cancel: () => Promise.resolve({ kind: "ok", value: { job: "morning-briefing", outcome: "not-waiting" } }),
+};
+
+const signalsView = {
+  evaluatedAt: ts("2026-12-09T09:10:00+09:00"),
+  cards: [
+    {
+      id: id("sig-1"),
+      name: free("NAVER"),
+      ticker: ticker("035420"),
+      direction: "buy",
+      market: "open",
+      orderSwitch: "off",
+      proposal: undefined,
+      price: krw("215000"),
+      sizing: { kind: "unavailable", reason: "no-proposal" },
+      aiProbability: pct("68.0"),
+      trackedProbability: pct("64.5"),
+      threshold: pct("60.0"),
+      binHitRate: pct("63.2"),
+      binCount: dec("19"),
+      rationale: free("광고와 커머스 수익성 개선이 확인되었고 최근 실적 가이던스가 상향되었습니다."),
+      counterargument: free("단기 거시 변동성과 경쟁 비용 확대 가능성을 함께 점검해야 합니다."),
+      sources: [],
+    },
+  ],
+  watchCards: [],
+};
+
+const scorecardView = {
+  asOf: ts("2026-12-09T09:00:00+09:00"),
+  combinations: [
+    {
+      id: id("comb-1"),
+      model: free("model-a"),
+      horizon: free("20d"),
+      judged: dec("24"),
+      verdict: "ready",
+      brier: dec("0.21"),
+      bins: [],
+      signalReturn: pct("4.2"),
+      benchmarkReturn: pct("1.8"),
+      intervalLow: pct("1.1"),
+      intervalHigh: pct("7.3"),
+      intervalEdge: "confirmed",
+      comparisons: dec("2"),
+    },
+  ],
+};
+
+const signalSources = {
+  signals: () => Promise.resolve({ kind: "ok", value: signalsView }),
+  requestOrderApproval: () => Promise.resolve({ kind: "ok", value: "other" }),
+  skipSignal: () => Promise.resolve({ kind: "ok", value: undefined }),
+  skipSignalOccurrence: () => Promise.resolve({ kind: "ok", value: undefined }),
 };
 
 const holdings = Array.from({ length: 8 }, (_, index) => {
@@ -467,6 +525,35 @@ const renderBody = () => {
           </ContextScope>
         </WidgetFrame>
       </div>
+    );
+  }
+  if (mode === "signals") {
+    return (
+      <ScrollArea direction="both" dockPanel="signals" label={free("신호")}>
+        <WidgetFrame panel="signals" title={free("신호")}>
+          <SignalCards
+            sources={signalSources}
+            footer={
+              <ScorecardPanel
+                load={() => Promise.resolve({ kind: "ok", value: scorecardView })}
+                ruleLoad={() => Promise.resolve({ kind: "ok", value: { groups: [] } })}
+              />
+            }
+          />
+        </WidgetFrame>
+      </ScrollArea>
+    );
+  }
+  if (mode === "short-widget") {
+    return (
+      <ScrollArea direction="both" dockPanel="briefing" label={free("오늘 브리핑")}>
+        <WidgetFrame panel="briefing" title={free("오늘 브리핑")}>
+          <WeeklyReviewCard
+            load={() => Promise.resolve({ kind: "ok", value: weeklyReviewView })}
+            onOpenInstrument={() => {}}
+          />
+        </WidgetFrame>
+      </ScrollArea>
     );
   }
   return (
@@ -894,6 +981,89 @@ test("좁은 대시보드 위젯에서 다행 보유 표는 세로 잘림 없이
       } finally {
         await briefingPage.close();
       }
+    }
+
+    const signalsPage = await mountTableWidget(browser, output, "signals", {
+      width: 460,
+      height: 260,
+    });
+    try {
+      await signalsPage.getByText("NAVER", { exact: true }).waitFor();
+      const scorecardToggle = signalsPage.getByRole("button", {
+        name: "성적표",
+      });
+      await scorecardToggle.click();
+      await signalsPage.getByText("model-a", { exact: true }).waitFor();
+      const metrics = await signalsPage.evaluate(() => {
+        const dock = globalThis.document.querySelector(
+          '[data-dock-content="signals"]',
+        );
+        const body = globalThis.document.querySelector(
+          '[data-widget-frame="signals"] [data-widget-body]',
+        );
+        const blocks = [...body.children].map((node) => {
+          const rect = node.getBoundingClientRect();
+          return { top: rect.top, bottom: rect.bottom, height: rect.height };
+        });
+        const before = {
+          blockCount: blocks.length,
+          blocks,
+          dockClientHeight: dock.clientHeight,
+          dockScrollHeight: dock.scrollHeight,
+        };
+        dock.scrollTop = dock.scrollHeight;
+        const dockRect = dock.getBoundingClientRect();
+        const lastRect = body.lastElementChild.getBoundingClientRect();
+        return {
+          before,
+          after: {
+            scrollTop: dock.scrollTop,
+            dockBottom: dockRect.bottom,
+            lastBottom: lastRect.bottom,
+          },
+        };
+      });
+      assert.equal(metrics.before.blockCount, 2, JSON.stringify(metrics));
+      assert.ok(
+        metrics.before.blocks[0].bottom <= metrics.before.blocks[1].top + 0.5,
+        JSON.stringify(metrics),
+      );
+      assert.ok(
+        metrics.before.dockScrollHeight > metrics.before.dockClientHeight &&
+          metrics.after.scrollTop > 0 &&
+          metrics.after.lastBottom <= metrics.after.dockBottom + 1,
+        JSON.stringify(metrics),
+      );
+    } finally {
+      await signalsPage.close();
+    }
+
+    const shortPage = await mountTableWidget(browser, output, "short-widget", {
+      width: 460,
+      height: 560,
+    });
+    try {
+      await shortPage.getByText("주간 점검", { exact: true }).waitFor();
+      const fill = await shortPage.evaluate(() => {
+        const dock = globalThis.document.querySelector(
+          '[data-dock-content="briefing"]',
+        );
+        const frame = globalThis.document.querySelector(
+          '[data-widget-frame="briefing"]',
+        );
+        return {
+          dockHeight: dock.getBoundingClientRect().height,
+          frameHeight: frame.getBoundingClientRect().height,
+          dockBg: globalThis.getComputedStyle(dock).backgroundColor,
+          frameBg: globalThis.getComputedStyle(frame).backgroundColor,
+        };
+      });
+      assert.ok(fill.dockHeight >= 559, JSON.stringify(fill));
+      assert.ok(fill.frameHeight < fill.dockHeight, JSON.stringify(fill));
+      assert.notEqual(fill.dockBg, "rgba(0, 0, 0, 0)", JSON.stringify(fill));
+      assert.equal(fill.dockBg, fill.frameBg, JSON.stringify(fill));
+    } finally {
+      await shortPage.close();
     }
   } finally {
     await browser.close();

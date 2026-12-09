@@ -31,11 +31,26 @@ export const retryableRefetchMs = <T>(
 
 type BackgroundRefetchPhase = "idle" | "fetching";
 
+const isErrorResult = <T>(
+  result: Result<T, IpcFailure> | undefined,
+): "yes" | "no" => {
+  if (result?.kind !== "err") return "no";
+  if (
+    result.error.kind === "command" &&
+    result.error.error.kind === "no-data"
+  ) {
+    return "no";
+  }
+  return "yes";
+};
+
 export const retryRefetchPhase = <T>(
   fetchStatus: "fetching" | "paused" | "idle",
   result: Result<T, IpcFailure> | undefined,
 ): BackgroundRefetchPhase =>
-  fetchStatus === "fetching" && result?.kind === "err" ? "fetching" : "idle";
+  fetchStatus === "fetching" && isErrorResult(result) === "yes"
+    ? "fetching"
+    : "idle";
 
 export const toScreenState = <T>(
   result: Result<T, IpcFailure> | undefined,
