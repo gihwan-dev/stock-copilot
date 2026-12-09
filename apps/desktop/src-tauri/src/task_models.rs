@@ -86,17 +86,21 @@ pub fn resolve_chat_settings(
     let chosen = preferences.chosen(AiTask::Chat);
     let provider = provider_for_model(requested_model)
         .unwrap_or_else(|| chosen.map_or(AiProviderKind::Claude, |item| item.model.provider()));
-    let resolved_model = if *requested_model == ModelSelection::Default {
-        chosen
+    let resolved_model = match requested_model {
+        ModelSelection::Default => chosen
             .and_then(|item| model(item.model))
-            .unwrap_or_else(|| requested_model.clone())
-    } else {
-        requested_model.clone()
+            .unwrap_or_else(|| requested_model.clone()),
+        ModelSelection::Highest | ModelSelection::Fast | ModelSelection::Named(_) => {
+            requested_model.clone()
+        }
     };
-    let resolved_effort = if requested_effort == ReasoningEffort::Default {
-        chosen.map_or(requested_effort, |item| effort(item.effort))
-    } else {
-        requested_effort
+    let resolved_effort = match requested_effort {
+        ReasoningEffort::Default => chosen.map_or(requested_effort, |item| effort(item.effort)),
+        ReasoningEffort::Low
+        | ReasoningEffort::Medium
+        | ReasoningEffort::High
+        | ReasoningEffort::XHigh
+        | ReasoningEffort::Max => requested_effort,
     };
     let config_dir = match provider {
         AiProviderKind::Claude => preferences

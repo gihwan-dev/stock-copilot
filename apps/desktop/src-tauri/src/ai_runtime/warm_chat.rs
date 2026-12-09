@@ -156,6 +156,37 @@ impl Drop for WarmStreamGuard {
     }
 }
 
+pub struct WarmTurnGuard {
+    on_finish: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl fmt::Debug for WarmTurnGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WarmTurnGuard")
+            .field("armed", &self.on_finish.is_some())
+            .finish()
+    }
+}
+
+impl WarmTurnGuard {
+    fn new<F>(on_finish: F) -> Self
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        Self {
+            on_finish: Some(Box::new(on_finish)),
+        }
+    }
+}
+
+impl Drop for WarmTurnGuard {
+    fn drop(&mut self) {
+        if let Some(callback) = self.on_finish.take() {
+            callback();
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WarmLiveness {
     Alive,
@@ -388,6 +419,7 @@ struct WarmChatPoolInner<B: WarmProviderBackend, H: RunMcpHost, R, C> {
     generation: AtomicU64,
     refill_rerun: AtomicU8,
     active_warm_streams: AtomicUsize,
+    active_chat_turns: AtomicUsize,
     refill_lock: Mutex<()>,
     inflight: RwLock<BTreeMap<u64, InflightPrewarm<H::Session>>>,
     slots: Mutex<PoolSlots<B::Handle, H::Session>>,
@@ -452,6 +484,7 @@ where
                 generation: AtomicU64::new(1_u64),
                 refill_rerun: AtomicU8::new(RERUN_IDLE),
                 active_warm_streams: AtomicUsize::new(0_usize),
+                active_chat_turns: AtomicUsize::new(0_usize),
                 refill_lock: Mutex::new(()),
                 inflight: RwLock::new(BTreeMap::new()),
                 slots: Mutex::new(PoolSlots::default()),
@@ -566,6 +599,12 @@ fn next_prewarm_run_id() -> Result<AiRunId, InformationError> {
     AiRunId::try_new(&format!("warm-prewarm-{seq}")).map_err(|_error| unavailable())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefillLockOutcome {
+    Acquired,
+    Busy,
+}
+
 enum StoreReadyOutcome<Handle, Session> {
     Stale(HeldWarm<Handle, Session>),
     Stored(Option<ReadySlot<Handle, Session>>),
@@ -609,8 +648,9 @@ where
         self.inner.generation.load(Ordering::Acquire)
     }
 
-    fn has_active_warm_streams(&self) -> bool {
+    fn has_active_chat(&self) -> bool {
         self.inner.active_warm_streams.load(Ordering::Acquire) > 0_usize
+            || self.inner.active_chat_turns.load(Ordering::Acquire) > 0_usize
     }
 
     async fn resolve_settings(
@@ -643,7 +683,7 @@ where
     }
 
     fn maybe_schedule_refill(&self) {
-        if self.has_active_warm_streams() {
+        if self.has_active_chat() {
             return;
         }
         match self.inner.refill_mode {
@@ -653,7 +693,7 @@ where
     }
 
     fn schedule_prewarm_now(&self) {
-        if self.is_shutting_down() || self.has_active_warm_streams() {
+        if self.is_shutting_down() || self.has_active_chat() {
             return;
         }
         self.inner
@@ -680,21 +720,46 @@ where
         let Some(slot) = guard.ready.as_ref() else {
             return false;
         };
-        slot.held.generation == current_gen
-            && slot.held.settings == current_settings
-            && slot.session.freshness(now, slot.held.handle.max_age()) == WarmFreshness::Fresh
+        let fresh = match slot.session.freshness(now, slot.held.handle.max_age()) {
+            WarmFreshness::Fresh => true,
+            WarmFreshness::Stale => false,
+        };
+        slot.held.generation == current_gen && slot.held.settings == current_settings && fresh
     }
 
     async fn run_refill_loop(&self) {
+        loop {
+            match self.try_drain_refill_once().await {
+                RefillLockOutcome::Busy => return,
+                RefillLockOutcome::Acquired => {}
+            }
+            if self.is_shutting_down()
+                || self.has_active_chat()
+                || self.inner.refill_rerun.load(Ordering::SeqCst) == RERUN_IDLE
+            {
+                return;
+            }
+        }
+    }
+
+    async fn try_drain_refill_once(&self) -> RefillLockOutcome {
         let Ok(_lock) = self.inner.refill_lock.try_lock() else {
-            return;
+            return RefillLockOutcome::Busy;
         };
+        self.drain_refill_under_lock().await;
+        RefillLockOutcome::Acquired
+    }
+
+    async fn drain_refill_under_lock(&self) {
         loop {
             self.inner.refill_rerun.store(RERUN_IDLE, Ordering::SeqCst);
-            if self.is_shutting_down() || self.has_active_warm_streams() {
+            if self.is_shutting_down() || self.has_active_chat() {
                 break;
             }
             if self.has_matching_fresh_ready().await {
+                break;
+            }
+            if self.is_shutting_down() || self.has_active_chat() {
                 break;
             }
             let Ok(run_id) = next_prewarm_run_id() else {
@@ -839,11 +904,19 @@ where
             return Err(unavailable());
         };
         let now = self.inner.clock.now();
+        let fresh = match session.freshness(now, held.handle.max_age()) {
+            WarmFreshness::Fresh => true,
+            WarmFreshness::Stale => false,
+        };
+        let alive = match held.handle.liveness().await {
+            WarmLiveness::Alive => true,
+            WarmLiveness::Exited => false,
+        };
         let valid = !self.is_shutting_down()
             && held.generation == self.current_generation()
             && current_settings == held.settings
-            && session.freshness(now, held.handle.max_age()) == WarmFreshness::Fresh
-            && held.handle.liveness().await == WarmLiveness::Alive;
+            && fresh
+            && alive;
         if !valid {
             held.shutdown().await;
             return Err(unavailable());
@@ -931,6 +1004,7 @@ where
     C: Clock + 'static,
 {
     type Stream = AttachedStream<B::Stream, (Arc<H::Session>, RunEntry, WarmStreamGuard)>;
+    type TurnGuard = WarmTurnGuard;
 
     async fn prewarm(&self, request: WarmChatRequest) -> Result<WarmChatProbe, InformationError> {
         if self.is_shutting_down() {
@@ -1036,9 +1110,12 @@ where
             return Ok(None);
         }
         let now = self.inner.clock.now();
-        if slot.session.freshness(now, slot.held.handle.max_age()) != WarmFreshness::Fresh {
-            slot.held.shutdown().await;
-            return Ok(None);
+        match slot.session.freshness(now, slot.held.handle.max_age()) {
+            WarmFreshness::Fresh => {}
+            WarmFreshness::Stale => {
+                slot.held.shutdown().await;
+                return Ok(None);
+            }
         }
         let Ok(current_settings) = self
             .resolve_settings(slot.session.model(), slot.session.effort())
@@ -1051,9 +1128,12 @@ where
             slot.held.shutdown().await;
             return Ok(None);
         }
-        if slot.held.handle.liveness().await != WarmLiveness::Alive {
-            slot.held.shutdown().await;
-            return Ok(None);
+        match slot.held.handle.liveness().await {
+            WarmLiveness::Alive => {}
+            WarmLiveness::Exited => {
+                slot.held.shutdown().await;
+                return Ok(None);
+            }
         }
         let inserted = {
             let mut guard = self.inner.slots.lock().await;
@@ -1148,13 +1228,24 @@ where
         Ok(())
     }
 
-    fn on_turn_finished(&self) {
-        self.maybe_schedule_refill();
+    fn begin_turn(&self) -> Self::TurnGuard {
+        self.inner
+            .active_chat_turns
+            .fetch_add(1_usize, Ordering::SeqCst);
+        let pool = self.clone();
+        WarmTurnGuard::new(move || {
+            let _prev = pool
+                .inner
+                .active_chat_turns
+                .fetch_sub(1_usize, Ordering::SeqCst);
+            pool.maybe_schedule_refill();
+        })
     }
 }
 
 impl<W: WarmChatRuntime> WarmChatRuntime for AiAvailability<W> {
     type Stream = W::Stream;
+    type TurnGuard = Option<W::TurnGuard>;
 
     async fn prewarm(&self, request: WarmChatRequest) -> Result<WarmChatProbe, InformationError> {
         match self {
@@ -1200,10 +1291,10 @@ impl<W: WarmChatRuntime> WarmChatRuntime for AiAvailability<W> {
         }
     }
 
-    fn on_turn_finished(&self) {
+    fn begin_turn(&self) -> Self::TurnGuard {
         match self {
-            Self::Ready(inner) => inner.on_turn_finished(),
-            Self::Missing => {}
+            Self::Ready(inner) => Some(inner.begin_turn()),
+            Self::Missing => None,
         }
     }
 }

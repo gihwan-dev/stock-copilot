@@ -21,16 +21,31 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixStream;
 
-    fn temp_base(label: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let mut raw = [0_u8; 4];
-        getrandom::fill(&mut raw).expect("temp dir entropy");
-        let hex = format!("{:08x}", u32::from_be_bytes(raw));
-        let root = testkit::canonical_temp_dir().expect("canonical tmp");
-        let dir = root.join(format!("wr-{label}-{hex}"));
-        std::fs::create_dir_all(&dir).expect("temp base");
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700_u32)).expect("chmod");
-        dir
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(label: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let mut raw = [0_u8; 4];
+            getrandom::fill(&mut raw).expect("temp dir entropy");
+            let hex = format!("{:08x}", u32::from_be_bytes(raw));
+            let root = testkit::canonical_temp_dir().expect("canonical tmp");
+            let dir = root.join(format!("wr-{label}-{hex}"));
+            std::fs::create_dir_all(&dir).expect("temp base");
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700_u32))
+                .expect("chmod");
+            Self(dir)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _removed = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     fn timestamp_at(seconds: i64) -> Timestamp {
@@ -206,7 +221,7 @@ mod tests {
             .build()
             .expect("runtime");
         runtime.block_on(async {
-            let base = temp_base("rb");
+            let base = TempDirGuard::new("rb");
             let clock = Arc::new(SteppedClock::new(timestamp_at(1_700_000_000_i64)));
             let initial_run = AiRunId::try_new("warm-prewarm-1").expect("initial id");
             let turn_run = AiRunId::try_new("chat-turn-42").expect("turn id");
@@ -214,7 +229,7 @@ mod tests {
             let seen_runs = Arc::new(RwLock::new(Vec::new()));
             let ledger = Arc::new(RecordingLedger::default());
             let handle = start_rebind_server(
-                &base,
+                base.path(),
                 clock,
                 initial_run.clone(),
                 Arc::clone(&seen_runs),
@@ -262,7 +277,6 @@ mod tests {
                 let _closed_reader = reader;
             }
             let _events = handle.shutdown().await;
-            let _removed = std::fs::remove_dir_all(&base);
         });
     }
 
@@ -273,7 +287,7 @@ mod tests {
             .build()
             .expect("runtime");
         runtime.block_on(async {
-            let base = temp_base("in");
+            let base = TempDirGuard::new("in");
             let clock = Arc::new(SteppedClock::new(timestamp_at(1_700_000_000_i64)));
             let initial_run = AiRunId::try_new("warm-revoked-1").expect("initial");
             let next_run = AiRunId::try_new("turn-after-revoke").expect("next");
@@ -281,7 +295,7 @@ mod tests {
 
             let revoked_handle = McpServerHandle::start(RunServerRequest::new(
                 RunIdentity::new(initial_run.clone(), RunKind::Analysis),
-                RunSocketSpec::generate_under(&base).expect("socket"),
+                RunSocketSpec::generate_under(base.path()).expect("socket"),
                 PeerProcessTarget::pending_parent(bridge.clone()),
                 RunServerDeps::new(
                     Arc::clone(&clock),
@@ -300,7 +314,7 @@ mod tests {
 
             let expired_handle = McpServerHandle::start(RunServerRequest::new(
                 RunIdentity::new(initial_run.clone(), RunKind::Analysis),
-                RunSocketSpec::generate_under(&base).expect("socket"),
+                RunSocketSpec::generate_under(base.path()).expect("socket"),
                 PeerProcessTarget::pending_parent(bridge),
                 RunServerDeps::new(
                     Arc::clone(&clock),
@@ -318,7 +332,6 @@ mod tests {
             );
             assert_eq!(expired_handle.active_run_id(), &initial_run);
             let _expired_events = expired_handle.shutdown().await;
-            let _removed = std::fs::remove_dir_all(&base);
         });
     }
 }

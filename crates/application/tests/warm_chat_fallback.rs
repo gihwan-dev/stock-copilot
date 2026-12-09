@@ -124,6 +124,7 @@ mod tests {
 
     impl WarmChatRuntime for FailingSendWarmRuntime {
         type Stream = MemoryStream;
+        type TurnGuard = ();
 
         fn prewarm(
             &self,
@@ -172,6 +173,8 @@ mod tests {
             self.discarded.write().expect("lock").push(id.clone());
             std::future::ready(Ok(()))
         }
+
+        fn begin_turn(&self) -> Self::TurnGuard {}
     }
 
     struct StoredSession {

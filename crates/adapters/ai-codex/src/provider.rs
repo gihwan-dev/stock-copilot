@@ -608,8 +608,11 @@ impl CodexPreflightCancel {
                 }
             }
         };
-        if state == CodexCancelState::Cancelled {
-            let _outcome = process.kill();
+        match state {
+            CodexCancelState::Cancelled => {
+                let _outcome = process.kill();
+            }
+            CodexCancelState::Active => {}
         }
         state
     }
@@ -863,9 +866,12 @@ impl CodexProvider {
         if let Some(notice) = attachment.take_notice() {
             notice.notify(ProcessId::try_new(pid).ok());
         }
-        if cancel.attach(&guard.process) == CodexCancelState::Cancelled {
-            let _stop = guard.finish();
-            return Err(unavailable());
+        match cancel.attach(&guard.process) {
+            CodexCancelState::Active => {}
+            CodexCancelState::Cancelled => {
+                let _stop = guard.finish();
+                return Err(unavailable());
+            }
         }
         let (Some(stdin), Some(stdout)) = (guard.child.stdin.take(), guard.child.stdout.take())
         else {
@@ -898,10 +904,15 @@ impl CodexProvider {
             RunKind::Analysis => {}
             RunKind::Collection => return Err(invalid()),
         }
-        if self.config.activation == CodexActivation::LockedUntilS09
-            || self.config.host_env.api_key == CodexApiKeyEnv::Present
-            || cancel.is_cancelled()
-        {
+        match self.config.activation {
+            CodexActivation::S09Passed => {}
+            CodexActivation::LockedUntilS09 => return Err(unavailable()),
+        }
+        match self.config.host_env.api_key {
+            CodexApiKeyEnv::Absent => {}
+            CodexApiKeyEnv::Present => return Err(unavailable()),
+        }
+        if cancel.is_cancelled() {
             return Err(unavailable());
         }
         let input = self.spawn_warm_codex_child(spec, &mut attachment, cancel)?;
@@ -932,13 +943,16 @@ impl CodexProvider {
             self.config.preflight_timeout,
             cancel,
         );
-        if cancel.finish_if_active() == CodexCancelState::Cancelled {
-            {
-                let _closed_stdin = input.stdin;
-                let _closed_reader = reader;
+        match cancel.finish_if_active() {
+            CodexCancelState::Active => {}
+            CodexCancelState::Cancelled => {
+                {
+                    let _closed_stdin = input.stdin;
+                    let _closed_reader = reader;
+                }
+                let _stop = input.guard.finish();
+                return Err(unavailable());
             }
-            let _stop = input.guard.finish();
-            return Err(unavailable());
         }
         match check_result? {
             IsolationCheck::Passed => {
@@ -1457,11 +1471,16 @@ impl ReaderSession {
             Ok(_) => {}
             Err(_error) => return LineStep::OutputEnded(Some(unavailable())),
         }
-        if self.initialize_handshake == InitializeHandshake::Send
-            && *phase == Phase::AwaitingIsolation
-            && is_initialize_result(&line)
-        {
-            return LineStep::Continue;
+        match (self.initialize_handshake, *phase) {
+            (InitializeHandshake::Send, Phase::AwaitingIsolation)
+                if is_initialize_result(&line) =>
+            {
+                return LineStep::Continue;
+            }
+            (
+                InitializeHandshake::Send | InitializeHandshake::Skip,
+                Phase::AwaitingIsolation | Phase::Streaming,
+            ) => {}
         }
         let Ok(events) = self.decoder.decode_line(&line) else {
             return LineStep::Stop(Some(invalid()));
@@ -1569,8 +1588,9 @@ fn read_warm_isolation_check(
             Ok(_) => {}
             Err(_error) => return Err(unavailable()),
         }
-        if handshake == InitializeHandshake::Send && is_initialize_result(&line) {
-            continue;
+        match handshake {
+            InitializeHandshake::Send if is_initialize_result(&line) => continue,
+            InitializeHandshake::Send | InitializeHandshake::Skip => {}
         }
         let Ok(events) = decoder.decode_line(&line) else {
             return Err(invalid());

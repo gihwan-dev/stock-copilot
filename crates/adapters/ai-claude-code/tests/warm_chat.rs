@@ -713,4 +713,62 @@ mod tests {
             );
         });
     }
+
+    async fn wait_until_cleaned(child_pid: u32, work_dir: &Path, project_trace: &Path) {
+        for _attempt in 0_usize..100_usize {
+            let cleaned =
+                !pid_is_alive_or_zombie(child_pid) && !work_dir.exists() && !project_trace.exists();
+            if cleaned {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20_u64)).await;
+        }
+    }
+
+    #[test]
+    fn claude_send_on_warm_cancelled_mid_flight_cleans_child_workspace_and_project_trace() {
+        block_on_test(async {
+            let dir = TempDirGuard::new("send-cancel");
+            let projects_dir = dir.path().join("claude-projects");
+            let wait_body = format!(
+                "#!/bin/sh\nIFS= read -r first\nprintf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nsleep 30\n",
+                init_line("connected"),
+                preflight_result_line(),
+            );
+            let script = write_script(dir.path(), "send-cancel.sh", &wait_body);
+            let provider = make_provider(dir.path(), &script, &projects_dir);
+            let pids = Arc::new(RwLock::new(Vec::new()));
+            let session =
+                prewarm_ready(&provider, dir.path(), "pw-send-cancel", Arc::clone(&pids)).await;
+            let child_pid = *pids.read().expect("pids").first().expect("spawned pid");
+            let work_dir = session.work_dir().expect("work dir").to_path_buf();
+            let project_trace = projects_dir.join(encode_claude_project_dir_name(&work_dir));
+            fs::create_dir_all(&project_trace).expect("project trace");
+
+            let spec = chat_spec("turn-send-cancel", "취소 테스트");
+            let history = ChatHistory::new(Vec::new());
+            let message = UntrustedText::try_new("취소 테스트").expect("msg");
+            {
+                let mut send_future =
+                    std::pin::pin!(provider.send_on_warm(session, &spec, &history, &message));
+                let waker = std::task::Waker::noop();
+                let mut cx = std::task::Context::from_waker(waker);
+                let _first_poll = send_future.as_mut().poll(&mut cx);
+            }
+
+            wait_until_cleaned(child_pid, &work_dir, &project_trace).await;
+            assert!(
+                !pid_is_alive_or_zombie(child_pid),
+                "cancelled send_on_warm must kill and reap child"
+            );
+            assert!(
+                !work_dir.exists(),
+                "cancelled send_on_warm must clean 0700 work dir"
+            );
+            assert!(
+                !project_trace.exists(),
+                "cancelled send_on_warm must clean project trace"
+            );
+        });
+    }
 }
