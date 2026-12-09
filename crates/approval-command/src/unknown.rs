@@ -206,6 +206,17 @@ impl UnconfirmedOrderFreeze {
         state.retain(|(_, _, key)| key != client_order_id);
     }
 
+    #[must_use]
+    pub fn pending(&self) -> Vec<ClientOrderId> {
+        match self.frozen.read() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+        .iter()
+        .map(|(_, _, key)| key.clone())
+        .collect()
+    }
+
     fn status(
         &self,
         account: &AccountId,

@@ -1,5 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactElement } from "react";
+import type { ReactElement } from "react";
 import {
   Button,
   Card,
@@ -11,27 +10,24 @@ import {
   Text,
   TimestampText,
 } from "../../../shared/ds";
-import type {
-  OrderRequestOutcome,
-  ScreenSources,
-  SignalCardView,
-  SignalWatchCardView,
-} from "../../../shared/ipc";
-import { queryKeys, type EntityId, type InputValue } from "../../../shared/lib";
-import { detach, useSignalSpotlight } from "../../../shared/platform";
+import type { SignalCardView, SignalWatchCardView } from "../../../shared/ipc";
+import type { EntityId } from "../../../shared/lib";
+import { useSignalSpotlight } from "../../../shared/platform";
 import { signalText } from "../messages";
 import { OutcomeNotice } from "./OutcomeNotice";
-import { skipCard, useSignals } from "../model/signals";
+import { useSignals } from "../model/signals";
 import { Facts, KeyFacts, Reasons } from "./SignalDetails";
 import { WatchSignalCard } from "./WatchSignalCard";
 import { Actions, type SignalHandlers } from "./SignalActions";
+
+import { useHandlers, type SignalActions } from "./useSignalHandlers";
 
 const SignalCard = (props: {
   readonly card: SignalCardView;
   readonly handlers: SignalHandlers;
   readonly spotlight: EntityId | undefined;
 }): ReactElement => {
-  const outcome = props.handlers.outcomeOf(props.card.id);
+  const outcome = props.handlers.outcomeOf(props.card);
   const lit =
     props.card.proposal !== undefined &&
     props.card.proposal === props.spotlight;
@@ -61,54 +57,11 @@ const SignalCard = (props: {
         <KeyFacts card={props.card} />
         <Reasons card={props.card} />
         <Actions card={props.card} handlers={props.handlers} />
-        {outcome === undefined ? [] : <OutcomeNotice outcome={outcome} />}
         <Facts card={props.card} />
+        <OutcomeNotice outcome={outcome} />
       </Stack>
     </Stack>
   );
-};
-
-type SignalActions = Pick<
-  ScreenSources,
-  "signals" | "requestOrderApproval" | "skipSignal" | "skipSignalOccurrence"
->;
-
-const useHandlers = (sources: SignalActions): SignalHandlers => {
-  const client = useQueryClient();
-  const refresh = (): void => {
-    detach({ kind: "invalidate-queries", client, keys: [queryKeys.signals] });
-  };
-  const [outcomes, setOutcomes] = useState<
-    ReadonlyMap<EntityId, OrderRequestOutcome>
-  >(() => new Map());
-  const approval = useMutation({
-    mutationFn: (input: {
-      readonly card: EntityId;
-      readonly proposal: EntityId;
-    }) => sources.requestOrderApproval(input.proposal),
-    onSuccess: (result, input): void => {
-      const outcome: OrderRequestOutcome =
-        result.kind === "ok" ? result.value : "other";
-      setOutcomes((previous) => new Map([...previous, [input.card, outcome]]));
-    },
-    onSettled: refresh,
-  });
-  const skip = useMutation({
-    mutationFn: (input: {
-      readonly card: SignalCardView;
-      readonly reason: InputValue;
-    }) => skipCard(sources, input.card, input.reason),
-    onSettled: refresh,
-  });
-  return {
-    outcomeOf: (card) => outcomes.get(card),
-    onRequestApproval: (card, proposal): void => {
-      approval.mutate({ card, proposal });
-    },
-    onSkip: (card, reason): void => {
-      skip.mutate({ card, reason });
-    },
-  };
 };
 
 export const SignalCards = (props: {

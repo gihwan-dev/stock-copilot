@@ -1280,15 +1280,19 @@ mod cache_and_budget {
 
     #[test]
     fn concurrent_late_failure_does_not_overwrite_ready_cache() {
-        let barrier = Arc::new(Barrier::new(2));
-        let market = Arc::new(BudgetMarket::new(Vec::new()));
+        let both_fetching = Arc::new(Notify::new());
+        let ready = Arc::new(Barrier::new(2));
+        let fail = Arc::new(Barrier::new(2));
+        let market = Arc::new(
+            BudgetMarket::new(Vec::new()).with_saturation_signal(2, Arc::clone(&both_fetching)),
+        );
         market.enqueue(
             "005930",
             vec![
-                FetchReply::ReadyAfterBarrier(Arc::clone(&barrier)),
+                FetchReply::ReadyAfterBarrier(Arc::clone(&ready)),
                 FetchReply::FailAfterBarrierAndWait(
-                    barrier,
-                    Duration::from_millis(40),
+                    Arc::clone(&fail),
+                    Duration::ZERO,
                     rate_limited(),
                 ),
             ],
@@ -1302,42 +1306,38 @@ mod cache_and_budget {
             )])))))
         };
         let names = directory();
-        let (first, second, third) = tauri::async_runtime::block_on(async {
-            let screen_one = make_screen();
-            let screen_two = make_screen();
-            let (one, two) = tokio::join!(
-                load_holding_stops_with_budgets(
-                    &state,
-                    Some(&screen_one),
-                    &names,
-                    StopBudgets::DEFAULT,
-                ),
-                load_holding_stops_with_budgets(
-                    &state,
-                    Some(&screen_two),
-                    &names,
-                    StopBudgets::DEFAULT,
-                ),
-            );
-            let screen_three = make_screen();
-            let three = load_holding_stops_with_budgets(
+        let load = async || {
+            let screen = make_screen();
+            let result = load_holding_stops_with_budgets(
                 &state,
-                Some(&screen_three),
+                Some(&screen),
                 &names,
                 StopBudgets::DEFAULT,
             )
-            .await;
-            (
-                one.expect("선행 성공"),
-                two.expect("후행 실패"),
-                three.expect("캐시 재사용"),
-            )
+            .await
+            .expect("조회");
+            if row_of(&result, "005930").status == UiHoldingStopStatus::Ready {
+                let _release = fail.wait().await;
+            }
+            result
+        };
+        let (first, second, third) = tauri::async_runtime::block_on(async {
+            let (one, two, ()) = tokio::join!(load(), load(), async {
+                both_fetching.notified().await;
+                let _release = ready.wait().await;
+            });
+            let screen = make_screen();
+            let budgets = StopBudgets::DEFAULT;
+            let three =
+                load_holding_stops_with_budgets(&state, Some(&screen), &names, budgets).await;
+            (one, two, three.expect("캐시 재사용"))
         });
-        assert_eq!(row_of(&first, "005930").status, UiHoldingStopStatus::Ready);
-        assert_eq!(
+        let statuses = [
+            row_of(&first, "005930").status,
             row_of(&second, "005930").status,
-            UiHoldingStopStatus::Unavailable
-        );
+        ];
+        assert!(statuses.contains(&UiHoldingStopStatus::Ready));
+        assert!(statuses.contains(&UiHoldingStopStatus::Unavailable));
         assert_eq!(row_of(&third, "005930").status, UiHoldingStopStatus::Ready);
         assert_eq!(market.calls.load(Ordering::SeqCst), 2);
     }

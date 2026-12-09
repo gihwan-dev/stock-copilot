@@ -355,7 +355,7 @@ const fn budget(value: UiBudgetPercent) -> ScheduledBudgetPercent {
     }
 }
 
-const fn ui_budget(value: ScheduledBudgetPercent) -> UiBudgetPercent {
+pub(super) const fn ui_budget(value: ScheduledBudgetPercent) -> UiBudgetPercent {
     match value {
         ScheduledBudgetPercent::Fifty => UiBudgetPercent::Fifty,
         ScheduledBudgetPercent::Sixty => UiBudgetPercent::Sixty,

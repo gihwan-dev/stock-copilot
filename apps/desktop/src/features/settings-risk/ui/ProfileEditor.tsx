@@ -4,7 +4,6 @@ import {
   Card,
   Checkbox,
   EmptyState,
-  Section,
   Select,
   Skeleton,
   Stack,
@@ -29,6 +28,7 @@ import {
   useDraftSource,
   useSave,
 } from "../model/risk";
+import { SectorFields } from "./SectorFields";
 import { SaveNotice } from "./SaveNotice";
 
 type Sources = Pick<ScreenSources, "investorProfile" | "saveInvestorProfile">;
@@ -116,7 +116,8 @@ const editableExcludableTypes = excludableTypes.filter(
 );
 
 const ExclusionFields = (props: Edit): ReactElement => (
-  <Section title={riskText("risk.excluded", "ko")}>
+  <Stack gap="space-2">
+    <Text variant="label">{riskText("risk.excluded", "ko")}</Text>
     <Stack gap="space-2">
       {editableExcludableTypes.map((type): ReactElement => (
         <Checkbox
@@ -134,7 +135,7 @@ const ExclusionFields = (props: Edit): ReactElement => (
         {riskText("risk.excludedHint", "ko")}
       </Text>
     </Stack>
-  </Section>
+  </Stack>
 );
 
 const Form = (props: {
@@ -156,6 +157,11 @@ const Form = (props: {
       <StyleFields draft={draft} change={setDraft} />
       <CapFields draft={draft} change={setDraft} />
       <ExclusionFields draft={draft} change={setDraft} />
+      {(draft.availableSectors?.length ?? 0) > 0 ? (
+        <SectorFields draft={draft} change={setDraft} />
+      ) : (
+        []
+      )}
       <Text variant="caption" tone="ink-muted">
         {riskText("risk.confirmNote", "ko")}
       </Text>

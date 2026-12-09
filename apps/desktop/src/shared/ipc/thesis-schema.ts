@@ -38,10 +38,14 @@ const claimSchema = z
   .strictObject({
     id: entityId,
     text: freeTextSchema,
+    pending_sequence: entityId.nullish(),
     status: z.enum(["confirmed", "needs-review"]),
   })
   .transform((raw): ThesisClaim => ({
     id: raw.id,
+    ...(raw.pending_sequence === undefined || raw.pending_sequence === null
+      ? {}
+      : { pendingSequence: raw.pending_sequence }),
     text: raw.text,
     status: raw.status,
   }));
@@ -79,10 +83,12 @@ const revisionSchema = z
 
 const viewSchema = z
   .strictObject({
+    version: entityId,
     claims: z.array(claimSchema),
     history: z.array(revisionSchema),
   })
   .transform((raw): ThesisView => ({
+    version: raw.version,
     claims: raw.claims,
     history: raw.history,
   }));

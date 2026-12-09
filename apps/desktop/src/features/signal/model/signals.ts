@@ -50,7 +50,14 @@ export type CardAction =
   | { readonly kind: "switch-off" }
   | { readonly kind: "order"; readonly proposal: EntityId };
 
-export const cardAction = (card: SignalCardView): CardAction => {
+export const cardAction = (
+  card: SignalCardView,
+  pending?: EntityId,
+): CardAction => {
+  if (pending !== undefined)
+    return card.orderSwitch === "off"
+      ? { kind: "switch-off" }
+      : { kind: "order", proposal: pending };
   if (card.market === "closed") return { kind: "market-closed" };
   if (card.sizing.kind === "zero") return { kind: "zero-quantity" };
   if (card.proposal === undefined) return { kind: "no-order" };

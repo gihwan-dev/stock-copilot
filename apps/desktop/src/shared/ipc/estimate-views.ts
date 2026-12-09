@@ -70,6 +70,7 @@ export type SignalCardView = {
   readonly direction: "buy" | "sell";
   readonly market: "open" | "closed";
   readonly orderSwitch: "on" | "off";
+  readonly unknownProposal?: EntityId | null;
   readonly proposal: EntityId | undefined;
   readonly price: Money | undefined;
   readonly sizing: SignalSizing;
@@ -179,25 +180,11 @@ export type HoldingStopView = {
   readonly standing: "holding" | "price-below" | "breached";
 };
 
-export type ThesisClaim = {
-  readonly id: EntityId;
-  readonly text: FreeText;
-  readonly status: "confirmed" | "needs-review";
-};
-
-export type ThesisRevision = {
-  readonly id: EntityId;
-  readonly at: Timestamp | undefined;
-  readonly summary: FreeText;
-};
-
-export type ThesisView = {
-  readonly claims: readonly ThesisClaim[];
-  readonly history: readonly ThesisRevision[];
-};
-
+export type { ThesisView, ThesisClaim, ThesisRevision } from "./thesis-view";
+import type { ThesisView } from "./thesis-view";
 export type OrderRequestOutcome =
   | "requested"
+  | "symbol-frozen"
   | "outcome-unknown"
   | "presence-denied"
   | "switch-off"
@@ -227,9 +214,17 @@ export type EstimateSources = {
   readonly instruments: Load<InstrumentListView>;
   readonly instrumentDetail: LoadFor<InstrumentDetailView>;
   readonly briefings: Load<BriefingsView>;
-  readonly thesis: LoadFor<ThesisView>;
+  readonly thesis: (
+    id: EntityId,
+    decision?: {
+      readonly base_version: EntityId;
+      readonly sequence: EntityId;
+      readonly action: "confirm" | "reject";
+    },
+  ) => Promise<Result<ThesisView, IpcFailure>>;
   readonly requestOrderApproval: (
     proposal: EntityId,
+    action?: "approve" | "retry-unknown",
   ) => Promise<Result<OrderRequestOutcome, IpcFailure>>;
   readonly addWatchlist: (
     ticker: Ticker,

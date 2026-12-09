@@ -34,6 +34,9 @@ const catalog = {
   "risk.type.preferred": { ko: "우선주" as UiText },
   "risk.type.spac": { ko: "스팩" as UiText },
   "risk.type.reit": { ko: "리츠" as UiText },
+  "risk.excludeSector": { ko: "제외" as UiText },
+  "risk.excludedSectors": { ko: "제외할 섹터" as UiText },
+  "risk.unknownSector": { ko: "이전에 선택한 섹터" as UiText },
   "risk.excludedHint": {
     ko: "ETF·ETN·우선주·리츠를 신호 대상에서 뺄 수 있어요." as UiText,
   },
