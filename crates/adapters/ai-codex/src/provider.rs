@@ -1,9 +1,10 @@
 use crate::app_server::CodexAppServerDecoder;
 use crate::isolation::CodexIsolationExpectation;
 use application::{
-    AiEvent, AiEventStream, AiProvider, AiRunId, AiUsage, ChatHistory, ChatRole, CollectionQuery,
-    InformationError, IsolationCheck, ModelName, ModelSelection, ProcessId, ReasoningEffort,
-    ResetTime, ResponseMismatch, RunInput, RunKind, RunSpec, SecretValue,
+    AiEvent, AiEventStream, AiProvider, AiRunId, AiUsage, ChatHistory, ChatRole, CliVersion,
+    CliVersionSource, CollectionQuery, InformationError, IsolationCheck, ModelName, ModelSelection,
+    ProcessId, ReasoningEffort, ResetTime, ResponseMismatch, RunInput, RunKind, RunSpec,
+    SecretValue,
 };
 use domain::UntrustedText;
 use serde_json::{Value, json};
@@ -762,6 +763,7 @@ pub enum CodexWarmOutcome {
 pub struct CodexProvider {
     config: CodexProviderConfig,
     active: ActiveRuns,
+    last_cli_version: Arc<RwLock<Option<String>>>,
 }
 
 struct StartRequest {
@@ -779,7 +781,17 @@ impl CodexProvider {
         Self {
             config,
             active: ActiveRuns::default(),
+            last_cli_version: Arc::new(RwLock::new(None)),
         }
+    }
+
+    #[must_use]
+    pub fn last_cli_version(&self) -> Option<String> {
+        let guard = match self.last_cli_version.read() {
+            Ok(locked) => locked,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.clone()
     }
 
     #[must_use]
@@ -943,6 +955,9 @@ impl CodexProvider {
             self.config.preflight_timeout,
             cancel,
         );
+        if let Some(version) = decoder.last_cli_version() {
+            record_cli_version(&self.last_cli_version, version);
+        }
         match cancel.finish_if_active() {
             CodexCancelState::Active => {}
             CodexCancelState::Cancelled => {
@@ -1028,6 +1043,7 @@ impl CodexProvider {
             pending_turn: None,
             turn: TurnProgress::Asked,
             tx,
+            last_cli_version: Arc::clone(&self.last_cli_version),
         };
         let stdin = inner.stdin;
         let reader = inner.reader;
@@ -1120,6 +1136,7 @@ impl CodexProvider {
             }),
             turn: TurnProgress::NotAsked,
             tx,
+            last_cli_version: Arc::clone(&self.last_cli_version),
         }
     }
 
@@ -1238,6 +1255,23 @@ impl AiProvider for CodexProvider {
     }
 }
 
+impl CliVersionSource for CodexProvider {
+    fn observed_version(&self) -> impl Future<Output = Option<CliVersion>> + Send {
+        let observed = self
+            .last_cli_version()
+            .and_then(|version| CliVersion::try_new(&version).ok());
+        std::future::ready(observed)
+    }
+}
+
+fn record_cli_version(slot: &RwLock<Option<String>>, version: &str) {
+    let mut guard = match slot.write() {
+        Ok(locked) => locked,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *guard = Some(String::from(version));
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StreamClosed {
     No,
@@ -1327,6 +1361,7 @@ struct ReaderSession {
     pending_turn: Option<PendingTurn>,
     turn: TurnProgress,
     tx: mpsc::SyncSender<ReaderMessage>,
+    last_cli_version: Arc<RwLock<Option<String>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1485,6 +1520,9 @@ impl ReaderSession {
         let Ok(events) = self.decoder.decode_line(&line) else {
             return LineStep::Stop(Some(invalid()));
         };
+        if let Some(version) = self.decoder.last_cli_version() {
+            record_cli_version(&self.last_cli_version, version);
+        }
         for event in events {
             let step = self.forward(event, phase, held);
             if step != LineStep::Continue {

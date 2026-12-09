@@ -4,11 +4,13 @@ use src_tauri::ai_commands::{
     register_app_commands,
 };
 use src_tauri::ai_runtime::{
-    AiAvailability, AttachableAi, BridgeLocation, ChatTurnBook, LateAi, McpAttachedAi, McpRunLink,
-    McpServerHost, McpServerHostParts, RoutedAi, RunMetadataBook, WarmBoxFuture, WarmChatLifecycle,
-    WarmChatPool, WarmChatSettingsSubscriber, WarmChatSlot, WarmHandle, WarmLiveness,
-    WarmPrewarmCancel, WarmPrewarmProbe, WarmProviderBackend, WarmRefillMode, WebModelBoard,
-    warm_chat_event_kinds,
+    AiAvailability, AttachableAi, BridgeLocation, ChatTurnBook, CliVersionGate,
+    FileVerifiedCliVersions, LateAi, McpAttachedAi, McpRunLink, McpServerHost, McpServerHostParts,
+    ObservedAi, ObserverFuture, ProviderGateStanding, RoutedAi, RunMetadataBook,
+    ScheduledRunTracker, ScheduledSlotDisposition, VersionGuardedAi, VersionGuardedStream,
+    WarmBoxFuture, WarmChatLifecycle, WarmChatPool, WarmChatSettingsSubscriber, WarmChatSlot,
+    WarmHandle, WarmLiveness, WarmPrewarmCancel, WarmPrewarmProbe, WarmProviderBackend,
+    WarmRefillMode, WebModelBoard, warm_chat_event_kinds,
 };
 use src_tauri::antigravity::{AntigravityConfig, AntigravityHostEnvironment, AntigravityProvider};
 use src_tauri::audit_queue::AuditEventQueue;
@@ -66,7 +68,8 @@ use src_tauri::platform::peer_process::PsPeerInspector;
 use src_tauri::platform::resolution::{ResolutionData, ResolutionDataSlot, ResolutionSource};
 use src_tauri::platform::scheduling::SpecWatchInputs;
 use src_tauri::platform::single_instance::{
-    InstanceAcquisition, InstanceSlot, SocketPath, attach_to_app,
+    ActivationSlot, InstanceAcquisition, InstanceSlot, SingleInstanceGuard, SocketPath,
+    acquire_deferred, attach_to_app,
 };
 use src_tauri::platform::system_notification::{
     NotificationHandleSlot, SystemNotificationDelivery,
@@ -282,10 +285,85 @@ fn boot_ai_and_ports(
     Ok((ports, self_check, web_model, board))
 }
 
+const VERIFIED_CLI_VERSIONS_FILE: &str = "verified-cli-versions.json";
+
+fn app_data_directory_in(home: Option<&Path>, identifier: &str) -> Option<PathBuf> {
+    Some(
+        home?
+            .join("Library")
+            .join("Application Support")
+            .join(identifier),
+    )
+}
+
+fn app_data_directory(identifier: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    app_data_directory_in(home.as_deref(), identifier)
+}
+
+enum EarlyInstance {
+    Primary {
+        guard: SingleInstanceGuard,
+        activation: ActivationSlot<tauri::Wry>,
+    },
+    SecondaryNotified,
+    Deferred,
+}
+
+fn acquire_early_instance(
+    app_data: Option<&Path>,
+) -> Result<EarlyInstance, Box<dyn std::error::Error>> {
+    let Some(directory) = app_data else {
+        return Ok(EarlyInstance::Deferred);
+    };
+    let socket_path = SocketPath::try_new(directory.join("instance.sock"))
+        .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+    let (acquisition, activation) = acquire_deferred::<tauri::Wry>(socket_path)
+        .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+    Ok(match acquisition {
+        InstanceAcquisition::Primary(guard) => EarlyInstance::Primary { guard, activation },
+        InstanceAcquisition::SecondaryNotified => EarlyInstance::SecondaryNotified,
+    })
+}
+
+fn attach_startup_states(
+    builder: tauri::Builder<tauri::Wry>,
+    app_data: Option<PathBuf>,
+    early_guard: Option<SingleInstanceGuard>,
+) -> tauri::Builder<tauri::Wry> {
+    let login_start = login_start_inputs(
+        tauri::Env::default().args_os,
+        std::env::var_os("HOME").map(PathBuf::from),
+        installed_bundle(),
+        app_data,
+    );
+    let with_login = manage_login_start(builder, login_start);
+    match early_guard {
+        Some(guard) => with_login.manage(InstanceSlot::holding(guard)),
+        None => with_login,
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let context = product_context();
+    let app_data = app_data_directory(&context.config().identifier);
+    let (early_guard, early_activation) = match acquire_early_instance(app_data.as_deref())? {
+        EarlyInstance::Primary { guard, activation } => (Some(guard), Some(activation)),
+        EarlyInstance::SecondaryNotified => return Ok(()),
+        EarlyInstance::Deferred => (None, None),
+    };
+    boot_and_run_product(context, app_data, early_guard, early_activation)
+}
+
+fn boot_and_run_product(
+    context: tauri::Context<tauri::Wry>,
+    app_data: Option<PathBuf>,
+    early_guard: Option<SingleInstanceGuard>,
+    early_activation: Option<ActivationSlot<tauri::Wry>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let identifier = context.config().identifier.clone();
     let shared_clock = boot_product_clock()?;
-    let diagnostics = product_diagnostics(&context.config().identifier, &shared_clock);
+    let diagnostics = product_diagnostics(&identifier, &shared_clock);
     let repositories = Arc::new(SqliteRepositories::new(SharedDatabase::new()));
     let slots = product_event_slots(&repositories, &shared_clock);
     let mut toss = product_toss(&shared_clock, &slots.events, &repositories)?;
@@ -296,7 +374,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (turns, app_commands) = (ChatTurnBook::new(), Arc::new(AppCommandSlot::default()));
     let (directory, estimate_runs) = (toss.directory.clone(), EstimateRunBook::new());
     let (ports, self_check, web_model, board) = boot_ai_and_ports(
-        &context.config().identifier,
+        &identifier,
         (&toss, &shared_clock, &repositories),
         (slots.notifier, slots.events),
         (&directory, &estimate_runs, &turns, &app_commands),
@@ -327,7 +405,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .manage(slots.notification_handle)
     .manage(slots.intraday)
     .manage(warm_chat_slot);
-    let builder = manage_tracking_states(
+    let tracked = manage_tracking_states(
         with_flows,
         &toss,
         &shared_clock,
@@ -340,7 +418,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &shared_clock,
         (&ports, &web_model, directory),
     );
-    run_primary(build_app(builder, ports, context)?)
+    let builder = attach_startup_states(tracked, app_data, early_guard);
+    run_primary(build_app(builder, ports, context)?, early_activation)
 }
 
 fn product_ai(
@@ -366,8 +445,14 @@ fn product_ai(
     .with_market(market_tools(toss, clock, directory))
     .with_portfolio(catalog_portfolio(toss, repositories, directory))
     .with_estimate_runs(estimate_runs.clone());
-    assemble_ai(setup, clock, events, repositories)
-        .map_err(|error| std::io::Error::other(format!("{error:?}")))
+    let assembled = match app_data_directory(identifier) {
+        Some(dir) => {
+            let store = FileVerifiedCliVersions::new(dir.join(VERIFIED_CLI_VERSIONS_FILE));
+            assemble_ai_with_versions(setup, clock, events, repositories, Some(&store))
+        }
+        None => assemble_ai(setup, clock, events, repositories),
+    };
+    assembled.map_err(|error| std::io::Error::other(format!("{error:?}")))
 }
 
 fn product_diagnostics(
@@ -558,6 +643,10 @@ fn remove_stored_files(data_directory: &Path) -> Result<(), application::SystemP
     let backups = data_directory.join("backups");
     if backups.exists() {
         std::fs::remove_dir_all(&backups).map_err(|_locked| storage_failure())?;
+    }
+    let cli_versions = data_directory.join(VERIFIED_CLI_VERSIONS_FILE);
+    if cli_versions.exists() {
+        std::fs::remove_file(&cli_versions).map_err(|_locked| storage_failure())?;
     }
     Ok(())
 }
@@ -1305,6 +1394,35 @@ struct ProductAiStatus {
     queue: Arc<ProductQueue>,
 }
 
+impl ProductAiStatus {
+    async fn resolved_usage(&self) -> application::AiUsage {
+        match self.queue.current_usage().await {
+            application::AiUsage::Waiting(application::ResetTime::NotProvided) => {
+                self.fallback_rate_limit_usage().await
+            }
+            application::AiUsage::Available(utilization) => {
+                application::AiUsage::Available(utilization)
+            }
+            application::AiUsage::Waiting(application::ResetTime::Known(resumes_at)) => {
+                application::AiUsage::Waiting(application::ResetTime::Known(resumes_at))
+            }
+            application::AiUsage::Unknown => application::AiUsage::Unknown,
+        }
+    }
+
+    async fn fallback_rate_limit_usage(&self) -> application::AiUsage {
+        match self.queue.evaluate_chat_quota().await {
+            ai_claude_code::QuotaDecision::WaitRateLimit { resumes_at, .. } => {
+                application::AiUsage::Waiting(application::ResetTime::Known(resumes_at))
+            }
+            ai_claude_code::QuotaDecision::Allowed
+            | ai_claude_code::QuotaDecision::WaitScheduledBudget { .. } => {
+                application::AiUsage::Unknown
+            }
+        }
+    }
+}
+
 impl AiStatusProbe for ProductAiStatus {
     fn install(&self) -> ClaudeInstall {
         self.install
@@ -1323,17 +1441,7 @@ impl AiStatusProbe for ProductAiStatus {
     }
 
     fn usage(&self) -> BoxFuture<'_, application::AiUsage> {
-        Box::pin(async move {
-            match self.queue.evaluate_chat_quota().await {
-                ai_claude_code::QuotaDecision::WaitRateLimit { resumes_at, .. } => {
-                    application::AiUsage::Waiting(application::ResetTime::Known(resumes_at))
-                }
-                ai_claude_code::QuotaDecision::Allowed
-                | ai_claude_code::QuotaDecision::WaitScheduledBudget { .. } => {
-                    application::AiUsage::Unknown
-                }
-            }
-        })
+        Box::pin(self.resolved_usage())
     }
 }
 
@@ -1662,8 +1770,12 @@ fn holdings_listener(
     )
 }
 
-fn installed_bundle() -> Option<PathBuf> {
-    let executable = std::env::current_exe().ok()?;
+struct LoginStartInputs {
+    mode: src_tauri::platform::autostart::LaunchMode,
+    setup: Option<src_tauri::platform::autostart::LoginItemsSetup>,
+}
+
+fn installed_bundle_from(executable: &Path) -> Option<PathBuf> {
     let bundle = executable.parent()?.parent()?.parent()?;
     bundle
         .extension()
@@ -1671,85 +1783,120 @@ fn installed_bundle() -> Option<PathBuf> {
         .map(|_app| bundle.to_path_buf())
 }
 
-fn prepare_login_start(app: &tauri::App<tauri::Wry>) {
-    use src_tauri::platform::autostart::{
-        LOGIN_ARGUMENT, LaunchAgentAutostart, LaunchMode, LoginItemsSetup,
-    };
-    let launched = tauri::Manager::env(app);
-    let mode = if launched
-        .args_os
-        .iter()
-        .any(|argument| argument == LOGIN_ARGUMENT)
+fn installed_bundle() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    installed_bundle_from(&executable)
+}
+
+fn launch_mode_from_args<I, S>(args: I) -> src_tauri::platform::autostart::LaunchMode
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    use src_tauri::platform::autostart::{LOGIN_ARGUMENT, LaunchMode};
+    if args
+        .into_iter()
+        .any(|argument| argument.as_ref() == std::ffi::OsStr::new(LOGIN_ARGUMENT))
     {
         LaunchMode::LoginBackground
     } else {
         LaunchMode::Interactive
+    }
+}
+
+fn login_start_inputs<I, S>(
+    args: I,
+    home: Option<PathBuf>,
+    bundle: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+) -> LoginStartInputs
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    use src_tauri::platform::autostart::{LaunchAgentAutostart, LoginItemsSetup};
+    let mode = launch_mode_from_args(args);
+    let setup = match (home, bundle, data_dir) {
+        (Some(home_dir), Some(bundle_path), Some(dir)) => Some(LoginItemsSetup {
+            port: LaunchAgentAutostart::in_home(&home_dir, bundle_path),
+            data_dir: dir,
+        }),
+        (None, _, _) | (Some(_), None, _) | (Some(_), Some(_), None) => None,
     };
-    let _mode = tauri::Manager::manage(app, mode);
-    let found = (
-        std::env::var_os("HOME").map(PathBuf::from),
-        installed_bundle(),
-        tauri::Manager::path(app).app_data_dir().ok(),
-    );
-    if let (Some(home), Some(bundle), Some(data_dir)) = found {
-        let _setup = tauri::Manager::manage(
-            app,
-            LoginItemsSetup {
-                port: LaunchAgentAutostart::in_home(&home, bundle),
-                data_dir,
-            },
-        );
+    LoginStartInputs { mode, setup }
+}
+
+fn manage_login_start<R: tauri::Runtime>(
+    builder: tauri::Builder<R>,
+    inputs: LoginStartInputs,
+) -> tauri::Builder<R> {
+    let with_mode = builder.manage(inputs.mode);
+    match inputs.setup {
+        Some(setup) => with_mode.manage(setup),
+        None => with_mode,
     }
 }
 
 fn start_warm_chat(app: &tauri::AppHandle<tauri::Wry>) {
-    if let Some(slot) = tauri::Manager::try_state::<WarmChatSlot>(app) {
-        let warm_chat = slot.inner().clone();
-        let handle = app.clone();
-        let _started = tauri::async_runtime::spawn(async move {
-            match src_tauri::database::wait_for_setup(&handle).await {
-                src_tauri::database::SetupWait::Settled(
-                    src_tauri::database::DatabaseStatus::Ready,
-                ) => {
-                    warm_chat.schedule_prewarm();
-                }
-                src_tauri::database::SetupWait::Settled(
-                    src_tauri::database::DatabaseStatus::NotConfigured
-                    | src_tauri::database::DatabaseStatus::Failed(_),
-                )
-                | src_tauri::database::SetupWait::TimedOut => {}
-            }
-        });
+    let warm_chat = tauri::Manager::try_state::<WarmChatSlot>(app).map(|slot| slot.inner().clone());
+    let ai_settings =
+        tauri::Manager::try_state::<AiSettingsIpcState>(app).map(|state| state.inner().clone());
+    if warm_chat.is_none() && ai_settings.is_none() {
+        return;
     }
+    let handle = app.clone();
+    let _started = tauri::async_runtime::spawn(async move {
+        match src_tauri::database::wait_for_setup(&handle).await {
+            src_tauri::database::SetupWait::Settled(src_tauri::database::DatabaseStatus::Ready) => {
+                if let Some(settings) = ai_settings {
+                    let _applied = settings.sync_budget().await;
+                }
+                if let Some(slot) = warm_chat {
+                    slot.schedule_prewarm();
+                }
+            }
+            src_tauri::database::SetupWait::Settled(
+                src_tauri::database::DatabaseStatus::NotConfigured
+                | src_tauri::database::DatabaseStatus::Failed(_),
+            )
+            | src_tauri::database::SetupWait::TimedOut => {}
+        }
+    });
 }
 
-fn run_primary(app: tauri::App<tauri::Wry>) -> Result<(), Box<dyn std::error::Error>> {
-    let socket_path = SocketPath::try_new(
-        tauri::Manager::path(&app)
-            .app_data_dir()?
-            .join("instance.sock"),
-    )
-    .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
-    let single_instance = attach_to_app(app.handle(), socket_path)
+fn run_primary(
+    app: tauri::App<tauri::Wry>,
+    early_activation: Option<ActivationSlot<tauri::Wry>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(activation) = early_activation {
+        activation.bind(app.handle());
+    } else {
+        let socket_path = SocketPath::try_new(
+            tauri::Manager::path(&app)
+                .app_data_dir()?
+                .join("instance.sock"),
+        )
         .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
-    match single_instance {
-        InstanceAcquisition::Primary(guard) => {
-            let _managed = tauri::Manager::manage(&app, InstanceSlot::holding(guard));
-            let _reload = src_tauri::platform::app_menu::install(&app);
-            let tray = src_tauri::platform::menu_bar::install(&app);
-            src_tauri::platform::residency::settle_menu_bar(app.handle(), tray);
-            prepare_login_start(&app);
-            start_updates(app.handle());
-            start_toss_check(app.handle());
-            start_warm_chat(app.handle());
-            run_app(app, |handle, code| {
-                stop_web_model(handle);
-                handle.exit(code.as_i32());
-            });
-            Ok(())
+        let single_instance = attach_to_app(app.handle(), socket_path)
+            .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+        match single_instance {
+            InstanceAcquisition::Primary(guard) => {
+                let _managed = tauri::Manager::manage(&app, InstanceSlot::holding(guard));
+            }
+            InstanceAcquisition::SecondaryNotified => return Ok(()),
         }
-        InstanceAcquisition::SecondaryNotified => Ok(()),
     }
+    let _reload = src_tauri::platform::app_menu::install(&app);
+    let tray = src_tauri::platform::menu_bar::install(&app);
+    src_tauri::platform::residency::settle_menu_bar(app.handle(), tray);
+    start_updates(app.handle());
+    start_toss_check(app.handle());
+    start_warm_chat(app.handle());
+    run_app(app, |handle, code| {
+        stop_web_model(handle);
+        handle.exit(code.as_i32());
+    });
+    Ok(())
 }
 
 struct ProductToss {
@@ -2441,6 +2588,9 @@ fn product_builder(
         let dart_corp_map: Arc<dyn sources::DartCorpMapSource> =
             Arc::new(SharedDartCorpMapSource(Arc::clone(fundamentals)));
         attach_dart_corp_map(&mut feeds, client, &tracking, &hints, dart_corp_map);
+        let dart_rss_switch: Arc<dyn sources::DartRssSwitch> =
+            Arc::new(RepositorySourceSwitches(Arc::clone(repositories)));
+        attach_dart_rss_switch(&mut feeds, client, &dart_rss_switch);
     }
     let sources_builder = match http.client {
         Some(client) => builder.manage(client),
@@ -2536,6 +2686,30 @@ fn attach_dart_corp_map(
             )
             .with_corp_map_source(dart_corp_map),
         );
+    }
+}
+
+fn attach_dart_rss_switch(
+    feeds: &mut CollectorFeeds,
+    client: &Arc<sources::SourceHttpClient>,
+    dart_rss: &Arc<dyn sources::DartRssSwitch>,
+) {
+    if let Some(feed) = feeds
+        .0
+        .iter_mut()
+        .find(|feed| feed.target == application::CollectionTarget::KindDisclosure)
+    {
+        let make = |window| {
+            SharedFeed::new(
+                sources::KindDisclosureFeed::new(
+                    sources::KindDisclosureClient::new(Arc::clone(client)),
+                    window,
+                )
+                .with_dart_rss_switch(Arc::clone(dart_rss)),
+            )
+        };
+        feed.startup = Some(make(sources::KindFetchWindow::StartupCatchUp));
+        feed.regular = make(sources::KindFetchWindow::Regular);
     }
 }
 
@@ -2643,9 +2817,11 @@ fn spec_watch_inputs(clock: &Arc<platform_macos::SystemClock>) -> Option<SpecWat
 
 type ProductMcpHost =
     McpServerHost<platform_macos::SystemClock, PsPeerInspector, SqliteRepositories>;
+type GuardedClaude = VersionGuardedAi<ProductClaude, ProductMcpHost>;
+type GuardedCodex = VersionGuardedAi<ProductCodex, ProductMcpHost>;
 type ProductRouter = RoutedAi<
-    AiAvailability<ProductClaude>,
-    AiAvailability<ProductCodex>,
+    AiAvailability<GuardedClaude>,
+    AiAvailability<GuardedCodex>,
     AiAvailability<ProductAntigravity>,
     SqliteRepositories,
 >;
@@ -2757,6 +2933,12 @@ impl ProductClaude {
                 ai_claude_code::SpawnedPidNotice::new(move |pid| binder.bind(pid)),
             ),
         )
+    }
+}
+
+impl application::CliVersionSource for ProductClaude {
+    async fn observed_version(&self) -> Option<application::CliVersion> {
+        application::CliVersionSource::observed_version(self.provider.as_ref()).await
     }
 }
 
@@ -2875,6 +3057,12 @@ impl ProductCodex {
                 ai_codex::CodexSpawnedPidNotice::new(move |pid| binder.bind(pid)),
             ),
         )
+    }
+}
+
+impl application::CliVersionSource for ProductCodex {
+    async fn observed_version(&self) -> Option<application::CliVersion> {
+        application::CliVersionSource::observed_version(self.provider.as_ref()).await
     }
 }
 
@@ -3042,6 +3230,7 @@ impl AttachableAi for ProductAntigravity {
 struct ProductAiJobs {
     queue: Arc<ProductQueue>,
     grants: tokio::sync::Mutex<BTreeMap<scheduler::ScheduledJobId, AiRunId>>,
+    tracker: ScheduledRunTracker,
 }
 
 impl std::fmt::Debug for ProductAiJobs {
@@ -3065,6 +3254,7 @@ impl scheduler::AiJobQueue for ProductAiJobs {
         Ok(match admission {
             Slot::Admitted(grant) => {
                 let (run, _session, _token) = grant.credentials.into_parts();
+                self.tracker.begin_slot(run.clone());
                 let _previous = self.grants.lock().await.insert(job, run);
                 scheduler::AiQueueAdmission::Admitted
             }
@@ -3086,8 +3276,14 @@ impl scheduler::AiJobQueue for ProductAiJobs {
         let Some(run) = self.grants.lock().await.remove(&job) else {
             return Ok(());
         };
+        let outcome = match self.tracker.end_slot(&run) {
+            ScheduledSlotDisposition::Running => ai_claude_code::ScheduledReleaseOutcome::Completed,
+            ScheduledSlotDisposition::Preempted => {
+                ai_claude_code::ScheduledReleaseOutcome::PausedAtStepBoundary
+            }
+        };
         self.queue
-            .release_scheduled_slot(&run, ai_claude_code::ScheduledReleaseOutcome::Completed)
+            .release_scheduled_slot(&run, outcome)
             .await
             .map(|_written| ())
             .map_err(|_error| scheduler::AiQueueError::Unavailable)
@@ -3135,10 +3331,28 @@ impl std::fmt::Debug for AiSetup {
     }
 }
 
+#[derive(Clone, Default)]
+struct QueueObserverSlot(Arc<std::sync::OnceLock<std::sync::Weak<ProductQueue>>>);
+
+impl QueueObserverSlot {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn bind(&self, queue: &Arc<ProductQueue>) {
+        let _bound = self.0.set(Arc::downgrade(queue));
+    }
+
+    fn upgrade(&self) -> Option<Arc<ProductQueue>> {
+        self.0.get()?.upgrade()
+    }
+}
+
 struct ProductAiRunObserver {
     board: SelfCheckBoard,
     repositories: Arc<SqliteRepositories>,
     events: Arc<application::EventBus>,
+    queue: QueueObserverSlot,
 }
 
 async fn record_ai_job_finished(
@@ -3177,6 +3391,30 @@ impl src_tauri::ai_runtime::AiRunObserver for ProductAiRunObserver {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let _task = handle.spawn(record_ai_job_finished(repositories, events, record));
         }
+    }
+
+    fn on_ai_event<'a>(&'a self, event: &'a application::AiEvent) -> ObserverFuture<'a> {
+        Box::pin(async move {
+            if let Some(queue) = self.queue.upgrade() {
+                let _transition = queue.observe_ai_event(event).await;
+            }
+        })
+    }
+
+    fn on_usage(&self, usage: application::AiUsage) -> ObserverFuture<'_> {
+        Box::pin(async move {
+            if let Some(queue) = self.queue.upgrade() {
+                let _transition = queue.observe_usage(usage).await;
+            }
+        })
+    }
+
+    fn on_rate_limited(&self, resets_at: application::ResetTime) -> ObserverFuture<'_> {
+        Box::pin(async move {
+            if let Some(queue) = self.queue.upgrade() {
+                let _transition = queue.observe_rate_limited(resets_at).await;
+            }
+        })
     }
 }
 
@@ -3241,8 +3479,8 @@ async fn shutdown_codex_warm(session: ai_codex::CodexWarmSession) {
 
 #[derive(Debug)]
 enum ProductWarmStream {
-    Claude(ai_claude_code::ClaudeEventStream),
-    Codex(ai_codex::CodexEventStream),
+    Claude(VersionGuardedStream<ai_claude_code::ClaudeEventStream, ProductClaude, ProductMcpHost>),
+    Codex(VersionGuardedStream<ai_codex::CodexEventStream, ProductCodex, ProductMcpHost>),
 }
 
 impl application::AiEventStream for ProductWarmStream {
@@ -3269,8 +3507,8 @@ impl application::AiEventStream for ProductWarmStream {
 }
 
 struct ProductWarmBackend {
-    claude: Option<ProductClaude>,
-    codex: Option<ProductCodex>,
+    claude: Option<GuardedClaude>,
+    codex: Option<GuardedCodex>,
 }
 
 impl std::fmt::Debug for ProductWarmBackend {
@@ -3294,8 +3532,10 @@ impl ProductWarmBackend {
         link: McpRunLink,
         cancel: WarmPrewarmCancel,
     ) -> Result<WarmPrewarmProbe<ProductWarmHandle>, InformationError> {
-        let claude = self.claude.as_ref().ok_or_else(Self::unavailable)?;
+        let guarded = self.claude.as_ref().ok_or_else(Self::unavailable)?;
+        let claude = guarded.inner();
         claude.config_dir.set(settings.config_dir.as_deref());
+        guarded.ensure_allowed_for_run().await?;
         let attachment = claude.attachment(link)?;
         let claude_cancel = ai_claude_code::ClaudePreflightCancel::new();
         let trigger = claude_cancel.clone();
@@ -3306,6 +3546,12 @@ impl ProductWarmBackend {
             .await?;
         match outcome {
             ai_claude_code::ClaudeWarmOutcome::Ready(session) => {
+                if let Some(gate_outcome) = guarded.observe_after_run().await
+                    && gate_outcome.ai_enabled() == application::AiGate::Disabled
+                {
+                    session.shutdown().await;
+                    return Err(Self::unavailable());
+                }
                 Ok(WarmPrewarmProbe::Ready(ProductWarmHandle::Claude(session)))
             }
             ai_claude_code::ClaudeWarmOutcome::Rejected(check) => {
@@ -3320,7 +3566,9 @@ impl ProductWarmBackend {
         link: McpRunLink,
         cancel: WarmPrewarmCancel,
     ) -> Result<WarmPrewarmProbe<ProductWarmHandle>, InformationError> {
-        let codex = self.codex.as_ref().ok_or_else(Self::unavailable)?;
+        let guarded = self.codex.as_ref().ok_or_else(Self::unavailable)?;
+        guarded.ensure_allowed_for_run().await?;
+        let codex = guarded.inner();
         let attachment = codex.attachment(link)?;
         let codex_cancel = ai_codex::CodexPreflightCancel::new();
         let trigger = codex_cancel.clone();
@@ -3333,10 +3581,39 @@ impl ProductWarmBackend {
         .map_err(|_join| Self::unavailable())??;
         match outcome {
             ai_codex::CodexWarmOutcome::Ready(session) => {
+                if let Some(gate_outcome) = guarded.observe_after_run().await
+                    && gate_outcome.ai_enabled() == application::AiGate::Disabled
+                {
+                    shutdown_codex_warm(session).await;
+                    return Err(Self::unavailable());
+                }
                 Ok(WarmPrewarmProbe::Ready(ProductWarmHandle::Codex(session)))
             }
             ai_codex::CodexWarmOutcome::Rejected(check) => Ok(WarmPrewarmProbe::Rejected(check)),
         }
+    }
+
+    async fn send_claude_warm(
+        &self,
+        session: ai_claude_code::ClaudeWarmSession,
+        spec: RunSpec,
+        history: ChatHistory,
+        message: domain::UntrustedText,
+    ) -> Result<ProductWarmStream, InformationError> {
+        let Some(guarded) = self.claude.as_ref() else {
+            session.shutdown().await;
+            return Err(Self::unavailable());
+        };
+        if let Err(error) = guarded.ensure_allowed_for_run().await {
+            session.shutdown().await;
+            return Err(error);
+        }
+        guarded
+            .inner()
+            .provider
+            .send_on_warm(session, &spec, &history, &message)
+            .await
+            .map(|stream| ProductWarmStream::Claude(guarded.wrap_stream(stream)))
     }
 
     async fn send_codex_warm(
@@ -3346,14 +3623,21 @@ impl ProductWarmBackend {
         history: ChatHistory,
         message: domain::UntrustedText,
     ) -> Result<ProductWarmStream, InformationError> {
-        let codex = self.codex.as_ref().ok_or_else(Self::unavailable)?;
-        let provider = Arc::clone(&codex.provider);
+        let Some(guarded) = self.codex.as_ref() else {
+            shutdown_codex_warm(session).await;
+            return Err(Self::unavailable());
+        };
+        if let Err(error) = guarded.ensure_allowed_for_run().await {
+            shutdown_codex_warm(session).await;
+            return Err(error);
+        }
+        let provider = Arc::clone(&guarded.inner().provider);
         let stream = tauri::async_runtime::spawn_blocking(move || {
             provider.send_on_warm(session, &spec, &history, &message)
         })
         .await
         .map_err(|_join| Self::unavailable())??;
-        Ok(ProductWarmStream::Codex(stream))
+        Ok(ProductWarmStream::Codex(guarded.wrap_stream(stream)))
     }
 }
 
@@ -3389,18 +3673,27 @@ impl WarmProviderBackend for ProductWarmBackend {
         Box::pin(async move {
             match handle {
                 ProductWarmHandle::Claude(session) => {
-                    let claude = self.claude.as_ref().ok_or_else(Self::unavailable)?;
-                    claude
-                        .provider
-                        .send_on_warm(session, &spec, &history, &message)
-                        .await
-                        .map(ProductWarmStream::Claude)
+                    self.send_claude_warm(session, spec, history, message).await
                 }
                 ProductWarmHandle::Codex(session) => {
                     self.send_codex_warm(session, spec, history, message).await
                 }
             }
         })
+    }
+
+    fn gate_standing(&self, provider: application::AiProviderKind) -> ProviderGateStanding {
+        match provider {
+            application::AiProviderKind::Claude => self.claude.as_ref().map_or(
+                ProviderGateStanding::Blocked,
+                VersionGuardedAi::gate_standing,
+            ),
+            application::AiProviderKind::Codex => self.codex.as_ref().map_or(
+                ProviderGateStanding::Blocked,
+                VersionGuardedAi::gate_standing,
+            ),
+            application::AiProviderKind::Antigravity => ProviderGateStanding::Blocked,
+        }
     }
 }
 
@@ -3442,6 +3735,16 @@ fn assemble_ai(
     events: &Arc<application::EventBus>,
     repositories: &Arc<SqliteRepositories>,
 ) -> Result<ProductAiParts, ai_claude_code::QuotaConfigError> {
+    assemble_ai_with_versions(setup, clock, events, repositories, None)
+}
+
+fn assemble_ai_with_versions(
+    setup: AiSetup,
+    clock: &Arc<platform_macos::SystemClock>,
+    events: &Arc<application::EventBus>,
+    repositories: &Arc<SqliteRepositories>,
+    verified_versions: Option<&FileVerifiedCliVersions>,
+) -> Result<ProductAiParts, ai_claude_code::QuotaConfigError> {
     let claude_installed = if setup.executable.is_some() {
         ClaudeInstall::Installed
     } else {
@@ -3450,7 +3753,15 @@ fn assemble_ai(
     let shared_clock: Arc<dyn application::Clock> =
         Arc::<platform_macos::SystemClock>::clone(clock);
     let self_check_board = SelfCheckBoard::new(Arc::clone(&shared_clock), Arc::clone(events));
-    let routed = routed_ai(setup, clock, events, repositories, &self_check_board);
+    let queue_slot = QueueObserverSlot::new();
+    let scheduled_tracker = ScheduledRunTracker::new();
+    let wiring = AiRuntimeWiring {
+        board: &self_check_board,
+        queue_slot: queue_slot.clone(),
+        scheduled_tracker: scheduled_tracker.clone(),
+        verified_versions,
+    };
+    let routed = routed_ai(setup, clock, events, repositories, wiring);
     let (ai, warm_chat, warm_chat_lifecycle, web_model) = match routed {
         Some((attached, warm_pool, parts)) => {
             let lifecycle: Arc<dyn WarmChatLifecycle> = Arc::new(warm_pool.clone());
@@ -3473,9 +3784,11 @@ fn assemble_ai(
         shared_clock,
         Arc::clone(events),
     )?);
+    queue_slot.bind(&queue);
     let jobs = Arc::new(ProductAiJobs {
         queue: Arc::clone(&queue),
         grants: tokio::sync::Mutex::new(BTreeMap::new()),
+        tracker: scheduled_tracker,
     });
     Ok(ProductAiParts {
         ai,
@@ -4156,6 +4469,31 @@ struct CachedCorpMap {
     map: Arc<sources::DartCorpCodeMap>,
 }
 
+impl<R: application::NewsDataSettingsRepository + 'static> sources::DartRssSwitch
+    for RepositorySourceSwitches<R>
+{
+    fn dart_rss_fallback(&self) -> sources::DartRssFallbackFuture<'_> {
+        Box::pin(async move {
+            let enabled = match self.0.load().await {
+                Ok(Some(settings)) => {
+                    settings.source_switch(domain::DataSource::DartDisclosureRss)
+                        == application::SourceSwitch::On
+                }
+                Ok(None) | Err(_) => {
+                    application::NewsDataSettings::initial()
+                        .source_switch(domain::DataSource::DartDisclosureRss)
+                        == application::SourceSwitch::On
+                }
+            };
+            if enabled {
+                sources::DartRssFallback::Allowed
+            } else {
+                sources::DartRssFallback::Disabled
+            }
+        })
+    }
+}
+
 struct ProductFundamentals<S> {
     client: Option<Arc<sources::SourceHttpClient>>,
     secrets: Arc<S>,
@@ -4612,7 +4950,7 @@ fn product_catalog(
     clock: &Arc<platform_macos::SystemClock>,
     events: &Arc<application::EventBus>,
     repositories: &Arc<SqliteRepositories>,
-    (runs, collector): (&RunMetadataBook, &LateAi<ProductRouter>),
+    (runs, collector): (&RunMetadataBook, &LateAi<ObservedAi<ProductRouter>>),
 ) -> Option<mcp_server::ToolRegistry> {
     let registry = analysis_catalog(
         clock,
@@ -4819,19 +5157,90 @@ fn build_antigravity(
     })
 }
 
+struct AiRuntimeWiring<'a> {
+    board: &'a SelfCheckBoard,
+    queue_slot: QueueObserverSlot,
+    scheduled_tracker: ScheduledRunTracker,
+    verified_versions: Option<&'a FileVerifiedCliVersions>,
+}
+
+struct VersionGuardContext<'a> {
+    verified_versions: Option<&'a FileVerifiedCliVersions>,
+    events: &'a Arc<application::EventBus>,
+    board: &'a SelfCheckBoard,
+    host: &'a Arc<ProductMcpHost>,
+}
+
+fn wrap_guarded_provider<P>(
+    inner: P,
+    kind: application::AiProviderKind,
+    context: &VersionGuardContext<'_>,
+) -> VersionGuardedAi<P, ProductMcpHost> {
+    match context.verified_versions {
+        Some(store) => VersionGuardedAi::guarded(
+            Arc::new(inner),
+            CliVersionGate::new(
+                kind,
+                store.for_provider(kind),
+                Arc::clone(context.events),
+                context.board.clone(),
+            ),
+            Some(Arc::clone(context.host)),
+        ),
+        None => VersionGuardedAi::unguarded(Arc::new(inner)),
+    }
+}
+
+fn build_guarded_router_and_warm_backend(
+    providers: (
+        Option<ProductClaude>,
+        Option<ProductCodex>,
+        Option<ProductAntigravity>,
+    ),
+    repositories: &Arc<SqliteRepositories>,
+    context: &VersionGuardContext<'_>,
+    scheduled_tracker: ScheduledRunTracker,
+) -> (Arc<ProductRouter>, Arc<ProductWarmBackend>) {
+    let (claude_provider, codex_provider, antigravity_provider) = providers;
+    let claude_guarded = claude_provider
+        .map(|inner| wrap_guarded_provider(inner, application::AiProviderKind::Claude, context));
+    let codex_guarded = codex_provider
+        .map(|inner| wrap_guarded_provider(inner, application::AiProviderKind::Codex, context));
+    let warm_backend = Arc::new(ProductWarmBackend {
+        claude: claude_guarded.clone(),
+        codex: codex_guarded.clone(),
+    });
+    let claude = claude_guarded.map_or(AiAvailability::Missing, AiAvailability::Ready);
+    let codex = codex_guarded.map_or(AiAvailability::Missing, AiAvailability::Ready);
+    let base_router = RoutedAi::new(
+        Arc::new(claude),
+        Arc::new(codex),
+        Arc::new(antigravity_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
+        Arc::clone(repositories),
+    )
+    .with_events(Arc::clone(context.events))
+    .with_scheduled_tracker(scheduled_tracker);
+    let router = Arc::new(match context.verified_versions {
+        Some(store) => base_router
+            .with_verified_versions(store.for_provider(application::AiProviderKind::Antigravity)),
+        None => base_router,
+    });
+    (router, warm_backend)
+}
+
 fn routed_ai(
     mut setup: AiSetup,
     clock: &Arc<platform_macos::SystemClock>,
     events: &Arc<application::EventBus>,
     repositories: &Arc<SqliteRepositories>,
-    self_check_board: &SelfCheckBoard,
+    wiring: AiRuntimeWiring<'_>,
 ) -> Option<(
     McpAttachedAi<ProductRouter, ProductMcpHost>,
     ProductWarmPool,
     WebModelParts,
 )> {
     let runs = RunMetadataBook::new().with_hasher(Arc::new(store_sqlite::Sha256PromptHasher));
-    let collector = LateAi::<ProductRouter>::new();
+    let collector = LateAi::<ObservedAi<ProductRouter>>::new();
     let registry = product_catalog(&setup, clock, events, repositories, (&runs, &collector))?;
     let codex_provider = build_codex(&setup, repositories, &registry);
     let antigravity_provider = build_antigravity(&setup, repositories, &registry);
@@ -4839,25 +5248,6 @@ fn routed_ai(
     if claude_provider.is_none() && codex_provider.is_none() && antigravity_provider.is_none() {
         return None;
     }
-    let warm_backend = Arc::new(ProductWarmBackend {
-        claude: claude_provider.clone(),
-        codex: codex_provider.clone(),
-    });
-    let antigravity_cli = antigravity_provider
-        .as_ref()
-        .map(|antigravity| Arc::clone(&antigravity.provider));
-    let router = Arc::new(
-        RoutedAi::new(
-            Arc::new(claude_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
-            Arc::new(codex_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
-            Arc::new(antigravity_provider.map_or(AiAvailability::Missing, AiAvailability::Ready)),
-            Arc::clone(repositories),
-        )
-        .with_events(Arc::clone(events)),
-    );
-    let web_model = web_model_parts(&router, antigravity_cli);
-    start_web_model_check(&router);
-    let _bound = collector.bind(Arc::clone(&router));
     let host = Arc::new(McpServerHost::new(McpServerHostParts {
         clock: Arc::clone(clock),
         inspector: mcp_server::PeerInspectorMode::Configured(Arc::new(PsPeerInspector::default())),
@@ -4867,15 +5257,38 @@ fn routed_ai(
         base_dir: setup.mcp_base,
         bridge: setup.bridge,
     }));
+    let antigravity_cli = antigravity_provider
+        .as_ref()
+        .map(|antigravity| Arc::clone(&antigravity.provider));
+    let guard_context = VersionGuardContext {
+        verified_versions: wiring.verified_versions,
+        events,
+        board: wiring.board,
+        host: &host,
+    };
+    let (router, warm_backend) = build_guarded_router_and_warm_backend(
+        (claude_provider, codex_provider, antigravity_provider),
+        repositories,
+        &guard_context,
+        wiring.scheduled_tracker,
+    );
+    let web_model = web_model_parts(&router, antigravity_cli);
+    start_web_model_check(&router);
     let observer: Arc<dyn src_tauri::ai_runtime::AiRunObserver> = Arc::new(ProductAiRunObserver {
-        board: self_check_board.clone(),
+        board: wiring.board.clone(),
         repositories: Arc::clone(repositories),
         events: Arc::clone(events),
+        queue: wiring.queue_slot,
     });
-    let warm_pool =
-        build_product_warm_pool(warm_backend, &host, repositories, clock, (&runs, &observer));
     let shared_clock: Arc<dyn application::Clock> =
         Arc::<platform_macos::SystemClock>::clone(clock);
+    let _bound = collector.bind(Arc::new(ObservedAi::new(
+        Arc::clone(&router),
+        Arc::clone(&shared_clock),
+        Arc::clone(&observer),
+    )));
+    let warm_pool =
+        build_product_warm_pool(warm_backend, &host, repositories, clock, (&runs, &observer));
     Some((
         McpAttachedAi::new(router, host)
             .with_runs(runs)
@@ -12833,5 +13246,1063 @@ mod persistence_tests {
             shared.close().await.expect("종료 닫기");
         });
         let _cleaned = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod pr7a_runtime_wiring_tests {
+    use super::{
+        ANALYSIS_MCP_SERVER, AiSetup, EarlyInstance, ProductAiParts, ProductAiStatus, ProductQueue,
+        QueueControls, RepositorySourceSwitches, acquire_early_instance, assemble_ai,
+        assemble_ai_with_versions, installed_bundle_from, login_start_inputs, manage_login_start,
+    };
+    use ai_claude_code::{HostEnvironment, QuotaDecision};
+    use application::{
+        AiEvent, AiEventStream, AiPreferences, AiPreferencesRepository, AiProvider, AiRunId,
+        AiUsage, AnalysisPrompt, ChatQueueAcquisition, ChatQueuePort, Clock, EventBusBuilder,
+        ModelSelection, NewsDataSettings, NewsDataSettingsChange, NewsDataSettingsRepository,
+        ReasoningEffort, ResetTime, RunInput, RunPurpose, RunSpec, ScheduledBudgetPercent,
+        SecretValue, SourceSwitch, UpdateNewsDataSettings, Utilization,
+    };
+    use domain::{
+        Amount, AmountInput, DataSource, Nanosecond, OffsetSeconds, Probability, Timestamp,
+        UnixSeconds,
+    };
+    use scheduler::{AiJobQueue, AiQueueAdmission, ScheduledJobId};
+    use serde_json::{Value, json};
+    use sources::{DartRssFallback, DartRssSwitch};
+    use src_tauri::ai_runtime::{BridgeLocation, ChatTurnBook, FileVerifiedCliVersions};
+    use src_tauri::database::DatabaseFactory;
+    use src_tauri::ipc::ai_settings::{AiControls, AiSettingsIpcState};
+    use src_tauri::ipc::autostart::{SetAutoStartRequest, UiAutoStartChoice, set_auto_start};
+    use src_tauri::ipc::self_check::{AiLimit, AiStatusProbe, ClaudeInstall};
+    use src_tauri::ipc::settings::UiToggleState;
+    use src_tauri::platform::autostart::{AGENT_LABEL, LOGIN_ARGUMENT, LaunchMode};
+    use src_tauri::platform::residency::{MainWindowVisibility, ResidencyState};
+    use src_tauri::ports::{PortTypes, Ports};
+    use src_tauri::unavailable::{Unavailable, UnavailableFeed};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use store_sqlite::{Database, DatabasePath, SharedDatabase, SqliteRepositories};
+    use tauri::Manager as _;
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+    use testkit::fake_ai_cli::{
+        FakeAiMode, FakeAiScenario, PreparedFakeAiCli, ReplayScenario, ReplayTurn, TurnStop,
+    };
+    use testkit_ports::memory::MemoryReply;
+
+    static SEQ: AtomicU64 = AtomicU64::new(1_u64);
+    const BRIDGE: &str = "/Applications/Stock Copilot.app/Contents/Resources/mcp-bridge";
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let seq = SEQ.fetch_add(1_u64, Ordering::Relaxed);
+            let path = PathBuf::from("/private/tmp")
+                .join(format!("sc-pr7a-{}-{seq}-{label}", std::process::id()));
+            std::fs::create_dir_all(&path).expect("임시 폴더");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _cleaned = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct WiringTestPorts;
+
+    impl PortTypes for WiringTestPorts {
+        type BrokerRead = testkit_ports::scripted::ScriptedBrokerRead;
+        type MarketInfo = Unavailable;
+        type MacroSeries = Unavailable;
+        type NewsFeed = UnavailableFeed;
+        type Fundamentals = Unavailable;
+        type AiProvider = testkit_ports::chat_fakes::ScriptedAiProvider;
+        type ChatRepository = testkit_ports::chat_fakes::MemoryChatRepository;
+        type ChatRunLedger = testkit_ports::chat_fakes::MemoryChatRunLedger;
+        type ChatQueuePort = testkit_ports::chat_fakes::ScriptedChatQueue;
+        type WarmChatRuntime = testkit_ports::chat_fakes::ScriptedWarmChatRuntime;
+        type AiJobQueue = scheduler::DisabledAiJobQueue;
+        type PortfolioRepository = testkit_ports::memory::MemoryPortfolioRepository;
+        type TransactionRepository = Unavailable;
+        type MarketDataRepository = Unavailable;
+        type NewsRepository = Unavailable;
+        type ThesisRepository = Unavailable;
+        type EstimateRepository = Unavailable;
+        type SignalRepository = Unavailable;
+        type ProposalRepository = Unavailable;
+        type ValuationRepository = Unavailable;
+        type SettingsRepository = testkit_ports::memory::MemorySettingsRepository;
+        type AuditLog = Unavailable;
+        type SecretStore = testkit_ports::system_fakes::MemorySecretStore;
+        type Clock = testkit_ports::SteppedClock;
+        type Notifier = Unavailable;
+        type UserPresence = testkit_ports::ScriptedPresence;
+    }
+
+    fn fixed_timestamp(seconds: i64) -> Timestamp {
+        Timestamp::from_parts(
+            UnixSeconds::new(seconds),
+            Nanosecond::new(0_u32),
+            OffsetSeconds::new(0_i32),
+        )
+        .expect("시각")
+    }
+
+    fn startup_ports(db_path: PathBuf) -> Ports<WiringTestPorts> {
+        let clock = Arc::new(testkit_ports::SteppedClock::new(fixed_timestamp(
+            1_800_000_000_i64,
+        )));
+        let factory_clock = Arc::clone(&clock);
+        let ports: Ports<WiringTestPorts> = Ports {
+            broker_read: Arc::new(testkit_ports::scripted::ScriptedBrokerRead::default()),
+            market_info: Arc::new(Unavailable),
+            macro_series: Arc::new(Unavailable),
+            news_feeds: Vec::new(),
+            fundamentals: Arc::new(Unavailable),
+            ai_provider: Arc::new(testkit_ports::chat_fakes::ScriptedAiProvider::default()),
+            chat_repository: Arc::new(testkit_ports::chat_fakes::MemoryChatRepository::default()),
+            chat_ledger: Arc::new(testkit_ports::chat_fakes::MemoryChatRunLedger::default()),
+            chat_queue: Arc::new(testkit_ports::chat_fakes::ScriptedChatQueue::default()),
+            warm_chat: Arc::new(testkit_ports::chat_fakes::ScriptedWarmChatRuntime::default()),
+            ai_jobs: Arc::new(scheduler::DisabledAiJobQueue),
+            portfolios: Arc::new(testkit_ports::memory::MemoryPortfolioRepository::default()),
+            transactions: Arc::new(Unavailable),
+            market_data: Arc::new(Unavailable),
+            news: Arc::new(Unavailable),
+            theses: Arc::new(Unavailable),
+            estimates: Arc::new(Unavailable),
+            signals: Arc::new(Unavailable),
+            proposals: Arc::new(Unavailable),
+            valuations: Arc::new(Unavailable),
+            settings: Arc::new(testkit_ports::memory::MemorySettingsRepository::default()),
+            audit: Arc::new(Unavailable),
+            secrets: Arc::new(testkit_ports::system_fakes::MemorySecretStore::default()),
+            clock,
+            notifier: Arc::new(Unavailable),
+            presence: Arc::new(testkit_ports::ScriptedPresence::new([], [])),
+            events: Arc::new(EventBusBuilder::default().build()),
+            saved_accounts: src_tauri::broker_link::AccountSlot::default(),
+            database: Arc::new(DatabaseFactory(Box::new(move |_requested, key| {
+                Database::open(
+                    &DatabasePath::new(db_path.clone()),
+                    &key,
+                    factory_clock.as_ref(),
+                )
+            }))),
+        };
+        ports
+            .secrets
+            .script_load()
+            .push(MemoryReply::Return(Ok(Some(SecretValue::new(vec![
+                0x3c_u8;
+                32
+            ])))));
+        ports
+            .settings
+            .script_profile()
+            .push(MemoryReply::Return(Ok(None)));
+        ports
+            .settings
+            .script_risk_settings()
+            .push(MemoryReply::Return(Ok(None)));
+        ports
+    }
+
+    fn analysis_tools() -> Vec<String> {
+        let golden: Value = serde_json::from_str(
+            &std::fs::read_to_string("../../../fixtures/mcp/tools_list.json").expect("골든"),
+        )
+        .expect("골든 JSON");
+        golden
+            .as_array()
+            .expect("도구 배열")
+            .iter()
+            .map(|tool| format!("mcp__stock__{}", tool["name"].as_str().expect("이름")))
+            .chain(
+                src_tauri::ai_commands::COMMAND_POLICIES
+                    .iter()
+                    .filter(|entry| entry.policy != src_tauri::ai_commands::AiPolicy::Never)
+                    .map(|entry| {
+                        format!(
+                            "mcp__stock__{}",
+                            src_tauri::ai_commands::tool_name_of(entry.ipc)
+                        )
+                    }),
+            )
+            .collect()
+    }
+
+    fn init_line_version(version: &str, tools: &[String], servers: &Value) -> String {
+        json!({
+            "type": "system",
+            "subtype": "init",
+            "tools": tools,
+            "mcp_servers": servers,
+            "model": "claude-opus-5-5",
+            "permissionMode": "dontAsk",
+            "slash_commands": [],
+            "skills": [],
+            "plugins": ["cc-plugin-privacy"],
+            "apiKeySource": "none",
+            "claude_code_version": version
+        })
+        .to_string()
+    }
+
+    fn make_setup(executable: Option<PathBuf>, root: &Path) -> AiSetup {
+        let bridge = BridgeLocation::new();
+        assert_eq!(bridge.set(PathBuf::from(BRIDGE)), Ok(()));
+        AiSetup {
+            executable,
+            host_env: HostEnvironment::new_clean(
+                String::from("/private/tmp/fake-home"),
+                String::from("/usr/bin:/bin"),
+                String::from("tester"),
+                Some(String::from("tester")),
+                String::from("/private/tmp"),
+            ),
+            work_root: root.join("w"),
+            mcp_base: root.join("m"),
+            bridge,
+            sandbox: None,
+            cli_projects_dir: Some(root.join("projects")),
+            turns: ChatTurnBook::new(),
+            market: src_tauri::broker_link::BrokerMarketTools::unconnected(),
+            portfolio: src_tauri::mcp_portfolio::CatalogPortfolio::default(),
+            estimate_runs: src_tauri::estimate_flow::EstimateRunBook::new(),
+            app_commands: Arc::default(),
+        }
+    }
+
+    fn run_spec(id: &str, purpose: RunPurpose) -> RunSpec {
+        RunSpec::new(
+            AiRunId::try_new(id).expect("id"),
+            RunInput::Analysis(AnalysisPrompt::try_new("요약").expect("prompt")),
+            ModelSelection::Default,
+            ReasoningEffort::Default,
+            purpose,
+        )
+    }
+
+    fn utilization(raw: &str) -> Utilization {
+        let amount = Amount::parse(&AmountInput::new(raw)).expect("amount");
+        Utilization::new(Probability::try_new(amount.as_decimal()).expect("prob"))
+    }
+
+    fn write_executable_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        std::fs::write(path, body).expect("write script");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755_u32)).expect("chmod");
+    }
+
+    fn mock_window_context() -> tauri::Context<tauri::test::MockRuntime> {
+        let mut context = mock_context(noop_assets());
+        context
+            .config_mut()
+            .app
+            .windows
+            .push(tauri::utils::config::WindowConfig::default());
+        context
+    }
+
+    fn assert_rel7_ready_state(handle: &tauri::AppHandle<tauri::test::MockRuntime>, plist: &Path) {
+        assert_eq!(
+            src_tauri::platform::autostart::launch_mode(handle),
+            LaunchMode::LoginBackground
+        );
+        assert_eq!(
+            handle.state::<ResidencyState>().main_visibility(),
+            MainWindowVisibility::Hidden
+        );
+        assert!(plist.exists());
+
+        let disabled = tauri::async_runtime::block_on(set_auto_start(
+            handle.clone(),
+            SetAutoStartRequest {
+                state: UiAutoStartChoice::Off,
+            },
+        ))
+        .expect("set_auto_start off");
+        assert_eq!(disabled.auto_start_at_login, UiToggleState::Off);
+        assert!(!plist.exists());
+
+        let enabled = tauri::async_runtime::block_on(set_auto_start(
+            handle.clone(),
+            SetAutoStartRequest {
+                state: UiAutoStartChoice::On,
+            },
+        ))
+        .expect("set_auto_start on");
+        assert_eq!(enabled.auto_start_at_login, UiToggleState::On);
+        assert!(plist.exists());
+    }
+
+    fn close_mock_app(handle: &tauri::AppHandle<tauri::test::MockRuntime>) {
+        tauri::async_runtime::block_on(
+            handle.state::<src_tauri::lifecycle::Lifecycle>().shutdown(),
+        );
+        handle
+            .get_webview_window("main")
+            .expect("주 창")
+            .close()
+            .expect("창 닫기");
+    }
+
+    #[derive(PartialEq, Eq)]
+    enum MockRunPhase {
+        Ready,
+        Other,
+    }
+
+    const fn classify_mock_event(event: &tauri::RunEvent) -> MockRunPhase {
+        match event {
+            tauri::RunEvent::Ready => MockRunPhase::Ready,
+            tauri::RunEvent::ExitRequested { .. }
+            | tauri::RunEvent::Exit
+            | tauri::RunEvent::WindowEvent { .. }
+            | tauri::RunEvent::WebviewEvent { .. }
+            | tauri::RunEvent::Resumed
+            | tauri::RunEvent::MainEventsCleared
+            | tauri::RunEvent::Opened { .. }
+            | tauri::RunEvent::MenuEvent(_)
+            | tauri::RunEvent::Reopen { .. }
+            | _ => MockRunPhase::Other,
+        }
+    }
+
+    fn run_mock_on_ready(
+        app: tauri::App<tauri::test::MockRuntime>,
+        mut on_ready: impl FnMut(&tauri::AppHandle<tauri::test::MockRuntime>) + 'static,
+    ) {
+        let checked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let checked_in_run = Arc::clone(&checked);
+        let _code = app.run_return(move |handle, event| {
+            if classify_mock_event(&event) == MockRunPhase::Ready {
+                on_ready(handle);
+                checked_in_run.store(true, Ordering::SeqCst);
+                close_mock_app(handle);
+            }
+        });
+        assert!(checked.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn rel7_login_start_hides_window_and_wires_autostart_set_auto_start() {
+        let dir = TempDir::new("rel7");
+        let home = dir.path().join("home");
+        let data_dir = dir.path().join("app-data");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&data_dir).expect("data");
+        let bundle = installed_bundle_from(Path::new(
+            "/Applications/Stock Copilot.app/Contents/MacOS/stock-copilot",
+        ))
+        .expect("installed bundle");
+        assert_eq!(bundle, PathBuf::from("/Applications/Stock Copilot.app"));
+
+        let inputs = login_start_inputs(
+            ["stock-copilot", LOGIN_ARGUMENT],
+            Some(home.clone()),
+            Some(bundle),
+            Some(data_dir.clone()),
+        );
+        assert_eq!(inputs.mode, LaunchMode::LoginBackground);
+        assert!(inputs.setup.is_some());
+
+        let ports = startup_ports(data_dir.join("stock-copilot.db"));
+        let builder = manage_login_start(mock_builder(), inputs);
+        let app = src_tauri::build_app(builder, ports, mock_window_context()).expect("build_app");
+        let plist = home
+            .join("Library")
+            .join("LaunchAgents")
+            .join(format!("{AGENT_LABEL}.plist"));
+        run_mock_on_ready(app, move |handle| assert_rel7_ready_state(handle, &plist));
+    }
+
+    #[test]
+    fn rel7_early_single_instance_notifies_primary_before_boot() {
+        let dir = TempDir::new("single-inst");
+        let first = acquire_early_instance(Some(dir.path())).expect("primary");
+        let _guard = match first {
+            EarlyInstance::Primary { guard, .. } => guard,
+            EarlyInstance::SecondaryNotified | EarlyInstance::Deferred => {
+                panic!("첫 번째 인스턴스는 Primary여야 한다")
+            }
+        };
+        let second = acquire_early_instance(Some(dir.path())).expect("secondary");
+        match second {
+            EarlyInstance::SecondaryNotified => {}
+            EarlyInstance::Primary { .. } | EarlyInstance::Deferred => {
+                panic!("두 번째 인스턴스는 SecondaryNotified여야 한다")
+            }
+        }
+    }
+
+    fn seed_budget_fifty(db_file: &Path, clock: &platform_macos::SystemClock) {
+        let key = SecretValue::new(vec![0x3c_u8; 32]);
+        let seeded_shared = SharedDatabase::new();
+        let seeded_repo = SqliteRepositories::new(seeded_shared.clone());
+        tauri::async_runtime::block_on(async {
+            let db = Database::open(&DatabasePath::new(db_file.to_path_buf()), &key, clock)
+                .expect("DB 열기");
+            let _prev = seeded_shared.install(db).await;
+            let mut prefs = AiPreferences::initial();
+            prefs.set_budget(ScheduledBudgetPercent::Fifty);
+            let _written = seeded_repo
+                .store_ai_preferences(&prefs)
+                .await
+                .expect("저장");
+            seeded_shared.close().await.expect("닫기");
+        });
+    }
+
+    fn assert_scheduled_budget_waits(queue: &ProductQueue) {
+        tauri::async_runtime::block_on(async {
+            let _transition = queue
+                .observe_usage(AiUsage::Available(utilization("0.55")))
+                .await;
+            match queue.evaluate_scheduled_quota().await {
+                QuotaDecision::WaitScheduledBudget { .. } => {}
+                QuotaDecision::Allowed | QuotaDecision::WaitRateLimit { .. } => {
+                    panic!("예약 한도 50% 복원 시 55% 사용량은 대기해야 한다")
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn ai2_startup_restores_saved_budget_cap_into_queue_during_build_app() {
+        let dir = TempDir::new("budget-restore");
+        let db_file = dir.path().join("stock-copilot.db");
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        seed_budget_fifty(&db_file, clock.as_ref());
+
+        let events = Arc::new(EventBusBuilder::default().build());
+        let repositories = Arc::new(SqliteRepositories::new(SharedDatabase::new()));
+        let ai_parts = assemble_ai(make_setup(None, dir.path()), &clock, &events, &repositories)
+            .expect("AI 조립");
+        let queue = Arc::clone(&ai_parts.queue);
+        let ai_settings = AiSettingsIpcState::new(
+            Arc::clone(&repositories),
+            Arc::clone(&events),
+            Arc::new(QueueControls(Arc::clone(&queue))),
+        );
+
+        let ports = startup_ports(db_file);
+        let app = src_tauri::build_app(
+            mock_builder()
+                .manage(Arc::clone(&repositories))
+                .manage(ai_settings),
+            ports,
+            mock_window_context(),
+        )
+        .expect("build_app");
+
+        run_mock_on_ready(app, move |_handle| assert_scheduled_budget_waits(&queue));
+    }
+
+    fn quota_and_rate_limit_scenario(init: String, future_reset: i64) -> FakeAiScenario {
+        FakeAiScenario {
+            mode: FakeAiMode::Replay(ReplayScenario {
+                immediate_lines: Vec::new(),
+                turns: vec![
+                    ReplayTurn {
+                        stdout_lines: vec![
+                            init,
+                            json!({"type": "result", "subtype": "success", "is_error": false, "num_turns": 0_i32})
+                                .to_string(),
+                        ],
+                        stderr_lines: Vec::new(),
+                        stop_after: TurnStop::Continue,
+                    },
+                    ReplayTurn {
+                        stdout_lines: vec![
+                            json!({
+                                "type": "rate_limit_event",
+                                "rate_limit_info": {
+                                    "status": "allowed",
+                                    "utilization": 0.78_f64
+                                }
+                            })
+                            .to_string(),
+                            json!({
+                                "type": "rate_limit_event",
+                                "rate_limit_info": {
+                                    "status": "rejected",
+                                    "resetsAt": future_reset
+                                }
+                            })
+                            .to_string(),
+                            json!({"type": "result", "subtype": "success", "is_error": false, "num_turns": 1_i32})
+                                .to_string(),
+                        ],
+                        stderr_lines: Vec::new(),
+                        stop_after: TurnStop::Continue,
+                    },
+                ],
+                final_stderr_lines: Vec::new(),
+                trailing_without_newline: None,
+                exit_code: 0_u8,
+            }),
+            capture_path: None,
+        }
+    }
+
+    fn assert_rate_limited_state(
+        admission: &AiQueueAdmission,
+        limit: &AiLimit,
+        probe_usage: &AiUsage,
+        controls_usage: &AiUsage,
+    ) {
+        match admission {
+            AiQueueAdmission::RateLimited {
+                resumes_at: Some(_),
+            } => {}
+            AiQueueAdmission::Admitted
+            | AiQueueAdmission::PausedForChat
+            | AiQueueAdmission::BudgetReached { .. }
+            | AiQueueAdmission::RateLimited { resumes_at: None } => {
+                panic!("한도 초과 시 재개 시각과 함께 차단되어야 한다")
+            }
+        }
+        match limit {
+            AiLimit::Waiting(_) => {}
+            AiLimit::Available => panic!("상태 프로브는 Waiting이어야 한다"),
+        }
+        match probe_usage {
+            AiUsage::Waiting(ResetTime::Known(_)) => {}
+            AiUsage::Available(_) | AiUsage::Waiting(ResetTime::NotProvided) | AiUsage::Unknown => {
+                panic!("프로브 사용량은 Waiting(Known)이어야 한다")
+            }
+        }
+        match controls_usage {
+            AiUsage::Waiting(ResetTime::Known(_)) => {}
+            AiUsage::Available(_) | AiUsage::Waiting(ResetTime::NotProvided) | AiUsage::Unknown => {
+                panic!("설정 사용량은 Waiting(Known)이어야 한다")
+            }
+        }
+    }
+
+    async fn drain_quota_and_rate_limit(stream: &mut impl AiEventStream) -> (bool, bool) {
+        let mut saw_quota = false;
+        let mut saw_rate_limit = false;
+        while let Ok(Some(event)) = stream.next().await {
+            match event {
+                AiEvent::Quota(AiUsage::Available(_)) => saw_quota = true,
+                AiEvent::RateLimited { .. } => saw_rate_limit = true,
+                AiEvent::Quota(AiUsage::Waiting(_) | AiUsage::Unknown)
+                | AiEvent::IsolationChecked(_)
+                | AiEvent::TextDelta(_)
+                | AiEvent::ToolCall { .. }
+                | AiEvent::WebSearch { .. }
+                | AiEvent::TokenUsage(_)
+                | AiEvent::ModelRerouted(_)
+                | AiEvent::ActualModel(_)
+                | AiEvent::McpUnavailable
+                | AiEvent::Unknown(_) => {}
+            }
+        }
+        (saw_quota, saw_rate_limit)
+    }
+
+    async fn drain_stream(stream: &mut impl AiEventStream) {
+        while let Ok(Some(_event)) = stream.next().await {}
+    }
+
+    #[test]
+    fn ai2_rel4_stream_quota_and_rate_limit_update_queue_and_status_probe() {
+        let dir = TempDir::new("ai2-stream");
+        let tools = analysis_tools();
+        let init = init_line_version(
+            "2.1.322",
+            &tools,
+            &json!([{"name": ANALYSIS_MCP_SERVER, "status": "connected"}]),
+        );
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        let future_reset = clock.now().utc_seconds().as_i64().saturating_add(1_800);
+        let scenario = quota_and_rate_limit_scenario(init, future_reset);
+        let prepared =
+            PreparedFakeAiCli::prepare(dir.path(), "fake-claude-quota", &scenario).expect("cli");
+        let events = Arc::new(EventBusBuilder::default().build());
+        let repositories = Arc::new(SqliteRepositories::new(SharedDatabase::new()));
+        let composed: ProductAiParts = assemble_ai(
+            make_setup(Some(prepared.executable_path().to_path_buf()), dir.path()),
+            &clock,
+            &events,
+            &repositories,
+        )
+        .expect("조립");
+
+        let status_probe = ProductAiStatus {
+            install: ClaudeInstall::Installed,
+            queue: Arc::clone(&composed.queue),
+        };
+        let controls = QueueControls(Arc::clone(&composed.queue));
+
+        tauri::async_runtime::block_on(async {
+            let mut stream = composed
+                .ai
+                .run(run_spec("chat-quota-obs", RunPurpose::Chat))
+                .await
+                .expect("실행");
+            let (saw_quota, saw_rate_limit) = drain_quota_and_rate_limit(&mut stream).await;
+            assert!(saw_quota);
+            assert!(saw_rate_limit);
+
+            let admission = composed
+                .jobs
+                .request_background_slot(ScheduledJobId::MorningBriefing, clock.now())
+                .await
+                .expect("slot");
+            let limit = status_probe.limit().await;
+            let probe_usage = status_probe.usage().await;
+            let controls_usage = controls.usage().await;
+            assert_rate_limited_state(&admission, &limit, &probe_usage, &controls_usage);
+        });
+    }
+
+    fn write_blocking_sigint_script(
+        script_path: &Path,
+        sigint_marker: &Path,
+        ready_marker: &Path,
+        init: &str,
+    ) {
+        let script = format!(
+            concat!(
+                "#!/bin/sh\n",
+                "trap 'printf interrupted > \"{}\"; exit 130' INT\n",
+                "IFS= read -r _first\n",
+                "printf '%s\\n' '{}'\n",
+                "printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":0}}'\n",
+                "IFS= read -r _second\n",
+                "printf ready > \"{}\"\n",
+                "while true; do sleep 1; done\n",
+            ),
+            sigint_marker.display(),
+            init.replace('\'', "'\\''"),
+            ready_marker.display(),
+        );
+        write_executable_script(script_path, &script);
+    }
+
+    async fn wait_for_marker(marker: &Path) {
+        for _step in 0..250_u32 {
+            if marker.exists() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("scheduled CLI did not reach wait loop");
+    }
+
+    async fn verify_preemption_delivers_sigint(
+        composed: &ProductAiParts,
+        clock: &platform_macos::SystemClock,
+        ready_marker: &Path,
+        sigint_marker: &Path,
+    ) {
+        let admitted = composed
+            .jobs
+            .request_background_slot(ScheduledJobId::MorningBriefing, clock.now())
+            .await
+            .expect("slot");
+        assert_eq!(admitted, AiQueueAdmission::Admitted);
+
+        let mut bg_stream = composed
+            .ai
+            .run(run_spec(
+                "briefing-morning-live",
+                RunPurpose::MorningBriefing,
+            ))
+            .await
+            .expect("scheduled run starts");
+        wait_for_marker(ready_marker).await;
+
+        let chat_id = AiRunId::try_new("chat-preempt-live").expect("chat id");
+        let acquired = composed
+            .queue
+            .acquire_chat(&chat_id)
+            .await
+            .expect("acquire chat");
+        assert_eq!(
+            acquired,
+            ChatQueueAcquisition::Acquired {
+                preempted_background: application::BackgroundPreemption::SignaledPause,
+            }
+        );
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            drain_stream(&mut bg_stream),
+        )
+        .await
+        .expect("preempted scheduled stream must terminate promptly");
+        assert!(
+            sigint_marker.exists(),
+            "SIGINT must reach scheduled CLI process"
+        );
+
+        composed
+            .jobs
+            .release_background_slot(ScheduledJobId::MorningBriefing, clock.now())
+            .await
+            .expect("release");
+        let snap = composed.queue.snapshot().await;
+        assert_eq!(
+            snap.pending_resume_job.as_deref(),
+            Some(ScheduledJobId::MorningBriefing.as_code())
+        );
+    }
+
+    #[test]
+    fn ai1_user_chat_preempts_live_scheduled_claude_cli_process_with_sigint() {
+        let dir = TempDir::new("ai1-sigint");
+        let tools = analysis_tools();
+        let init = init_line_version(
+            "2.1.322",
+            &tools,
+            &json!([{"name": ANALYSIS_MCP_SERVER, "status": "connected"}]),
+        );
+        let sigint_marker = dir.path().join("sigint-received");
+        let ready_marker = dir.path().join("cli-ready");
+        let script_path = dir.path().join("blocking-claude.sh");
+        write_blocking_sigint_script(&script_path, &sigint_marker, &ready_marker, &init);
+
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        let events = Arc::new(EventBusBuilder::default().build());
+        let repositories = Arc::new(SqliteRepositories::new(SharedDatabase::new()));
+        let composed = assemble_ai(
+            make_setup(Some(script_path), dir.path()),
+            &clock,
+            &events,
+            &repositories,
+        )
+        .expect("조립");
+
+        tauri::async_runtime::block_on(verify_preemption_delivers_sigint(
+            &composed,
+            clock.as_ref(),
+            &ready_marker,
+            &sigint_marker,
+        ));
+    }
+
+    fn write_versioned_claude_script(script_path: &Path, version_file: &Path, tools_json: &str) {
+        let script = format!(
+            concat!(
+                "#!/bin/sh\n",
+                "VER=$(cat \"{}\")\n",
+                "IS_COL=0\n",
+                "for arg in \"$@\"; do\n",
+                "  if [ \"$arg\" = \"WebSearch\" ]; then IS_COL=1; fi\n",
+                "done\n",
+                "IFS= read -r _first\n",
+                "if [ \"$IS_COL\" = \"1\" ]; then\n",
+                "  if [ \"$VER\" = \"2.2.0\" ]; then\n",
+                "    printf '{{\"type\":\"system\",\"subtype\":\"init\",\"tools\":[\"Bash\"],\"mcp_servers\":[],\"model\":\"claude-opus-5-5\",\"permissionMode\":\"dontAsk\",\"slash_commands\":[],\"skills\":[],\"plugins\":[\"cc-plugin-privacy\"],\"apiKeySource\":\"none\",\"claude_code_version\":\"%s\"}}\\n' \"$VER\"\n",
+                "  else\n",
+                "    printf '{{\"type\":\"system\",\"subtype\":\"init\",\"tools\":[\"WebSearch\"],\"mcp_servers\":[],\"model\":\"claude-opus-5-5\",\"permissionMode\":\"dontAsk\",\"slash_commands\":[],\"skills\":[],\"plugins\":[\"cc-plugin-privacy\"],\"apiKeySource\":\"none\",\"claude_code_version\":\"%s\"}}\\n' \"$VER\"\n",
+                "  fi\n",
+                "else\n",
+                "  printf '{{\"type\":\"system\",\"subtype\":\"init\",\"tools\":{},\"mcp_servers\":[{{\"name\":\"{}\",\"status\":\"connected\"}}],\"model\":\"claude-opus-5-5\",\"permissionMode\":\"dontAsk\",\"slash_commands\":[],\"skills\":[],\"plugins\":[\"cc-plugin-privacy\"],\"apiKeySource\":\"none\",\"claude_code_version\":\"%s\"}}\\n' \"$VER\"\n",
+                "fi\n",
+                "printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":0}}'\n",
+                "if IFS= read -r _second; then\n",
+                "  printf '%s\\n' '{{\"type\":\"assistant\",\"message\":{{\"model\":\"claude-opus-5-5\",\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}'\n",
+                "  printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1}}'\n",
+                "fi\n",
+            ),
+            version_file.display(),
+            tools_json,
+            ANALYSIS_MCP_SERVER,
+        );
+        write_executable_script(script_path, &script);
+    }
+
+    #[test]
+    fn rel8_persisted_verified_cli_versions_wires_into_product_ai_and_detects_upgrade() {
+        let dir = TempDir::new("rel8-product");
+        let tools = analysis_tools();
+        let version_file = dir.path().join("version.txt");
+        std::fs::write(&version_file, "2.1.10").expect("v1");
+        let script_path = dir.path().join("versioned-claude.sh");
+        let tools_json = serde_json::to_string(&tools).expect("tools");
+        write_versioned_claude_script(&script_path, &version_file, &tools_json);
+
+        let persisted_path = dir
+            .path()
+            .join("app-data")
+            .join("verified-cli-versions.json");
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        let events = Arc::new(EventBusBuilder::default().build());
+        let repositories = Arc::new(SqliteRepositories::new(SharedDatabase::new()));
+        let store = FileVerifiedCliVersions::new(persisted_path.clone());
+
+        let first = assemble_ai_with_versions(
+            make_setup(Some(script_path.clone()), dir.path()),
+            &clock,
+            &events,
+            &repositories,
+            Some(&store),
+        )
+        .expect("조립 1");
+
+        tauri::async_runtime::block_on(async {
+            let mut stream = first
+                .ai
+                .run(run_spec("chat-v1", RunPurpose::Chat))
+                .await
+                .expect("v1 passes");
+            while let Ok(Some(_event)) = stream.next().await {}
+        });
+        assert!(persisted_path.exists());
+
+        std::fs::write(&version_file, "2.2.0").expect("upgrade to v2");
+        let second_store = FileVerifiedCliVersions::new(persisted_path);
+        let second = assemble_ai_with_versions(
+            make_setup(Some(script_path), dir.path()),
+            &clock,
+            &events,
+            &repositories,
+            Some(&second_store),
+        )
+        .expect("조립 2");
+
+        tauri::async_runtime::block_on(async {
+            let _err = second
+                .ai
+                .run(run_spec("chat-v2", RunPurpose::Chat))
+                .await
+                .expect_err("failed collection isolation on v2 must block AI");
+        });
+        assert_eq!(
+            second.self_check_board.observed().ai_environment,
+            application::CheckState::Problem(application::AiEnvironmentProblem::Tools)
+        );
+    }
+
+    fn setup_warm_gate_parts(
+        dir: &Path,
+        clock: &Arc<platform_macos::SystemClock>,
+        version_file: &Path,
+    ) -> (SharedDatabase, PathBuf, ProductAiParts) {
+        let tools_json = serde_json::to_string(&analysis_tools()).expect("tools");
+        let script_path = dir.join("versioned-warm-claude.sh");
+        write_versioned_claude_script(&script_path, version_file, &tools_json);
+        let persisted_path = dir.join("app-data").join("verified-cli-versions.json");
+        let events = Arc::new(EventBusBuilder::default().build());
+        let shared = SharedDatabase::new();
+        let db_key = SecretValue::new(vec![0x5a_u8; 32]);
+        let db = Database::open(
+            &DatabasePath::new(dir.join("warm-gate.db")),
+            &db_key,
+            clock.as_ref(),
+        )
+        .expect("DB");
+        tauri::async_runtime::block_on(async {
+            let _prev = shared.install(db).await;
+        });
+        let repositories = Arc::new(SqliteRepositories::new(shared.clone()));
+        let store = FileVerifiedCliVersions::new(persisted_path.clone());
+        let parts = assemble_ai_with_versions(
+            make_setup(Some(script_path), dir),
+            clock,
+            &events,
+            &repositories,
+            Some(&store),
+        )
+        .expect("조립");
+        (shared, persisted_path, parts)
+    }
+
+    async fn prewarm_and_take_ready(
+        composed: &ProductAiParts,
+        config: &application::ChatModelConfig,
+        clock: &platform_macos::SystemClock,
+    ) -> application::WarmChatSession {
+        use application::{WarmChatReadiness, WarmChatRequest, WarmChatRuntime, WarmChatSession};
+        let probe = composed
+            .warm_chat
+            .prewarm(WarmChatRequest::new(
+                AiRunId::try_new("warm-v1").expect("id"),
+                config.clone(),
+            ))
+            .await
+            .expect("v1 prewarm passes");
+        let readiness = WarmChatReadiness::try_verify(&probe).expect("verify");
+        let session =
+            WarmChatSession::new(probe.id().clone(), readiness, config.clone(), clock.now());
+        let _stored = composed
+            .warm_chat
+            .store_ready(session)
+            .await
+            .expect("store ready");
+        composed
+            .warm_chat
+            .take_ready()
+            .await
+            .expect("take ready")
+            .expect("ready session")
+    }
+
+    #[test]
+    fn rel8_warm_chat_rejects_corrupted_ledger_on_send_and_prewarm() {
+        use application::{
+            ChatHistory, ChatModelConfig, InformationError, WarmChatRequest, WarmChatRuntime,
+        };
+
+        let dir = TempDir::new("rel8-warm-corrupt");
+        let version_file = dir.path().join("version.txt");
+        std::fs::write(&version_file, "2.1.10").expect("v1");
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        let (shared, persisted_path, composed) =
+            setup_warm_gate_parts(dir.path(), &clock, &version_file);
+        let config = ChatModelConfig {
+            model: ModelSelection::Default,
+            effort: ReasoningEffort::Default,
+        };
+
+        tauri::async_runtime::block_on(async {
+            let ready = prewarm_and_take_ready(&composed, &config, clock.as_ref()).await;
+            std::fs::write(&persisted_path, "{corrupted-json").expect("corrupt ledger");
+            let send_err = composed
+                .warm_chat
+                .send_on_warm(
+                    ready,
+                    run_spec("warm-send-corrupt", RunPurpose::Chat),
+                    ChatHistory::new(Vec::new()),
+                    domain::UntrustedText::try_new("질문").expect("msg"),
+                )
+                .await
+                .expect_err("corrupted ledger must reject send_on_warm");
+            assert_eq!(
+                send_err,
+                InformationError::Unavailable(ResetTime::NotProvided)
+            );
+            assert_eq!(
+                composed.self_check_board.observed().ai_environment,
+                application::CheckState::Problem(application::AiEnvironmentProblem::CliVersion)
+            );
+            let blocked_prewarm = composed
+                .warm_chat
+                .prewarm(WarmChatRequest::new(
+                    AiRunId::try_new("warm-corrupt-prewarm").expect("id"),
+                    config,
+                ))
+                .await
+                .expect_err("corrupted ledger must reject prewarm");
+            assert_eq!(
+                blocked_prewarm,
+                InformationError::Unavailable(ResetTime::NotProvided)
+            );
+            assert_eq!(
+                composed.self_check_board.observed().ai_environment,
+                application::CheckState::Problem(application::AiEnvironmentProblem::CliVersion)
+            );
+            shared.close().await.expect("닫기");
+        });
+    }
+
+    #[test]
+    fn rel8_warm_chat_prewarm_rejects_upgraded_cli_and_keeps_self_check_blocked() {
+        use application::{ChatModelConfig, InformationError, WarmChatRequest, WarmChatRuntime};
+
+        let dir = TempDir::new("rel8-warm-upgrade");
+        let version_file = dir.path().join("version.txt");
+        std::fs::write(&version_file, "2.1.10").expect("v1");
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        let (shared, _persisted_path, upgraded) =
+            setup_warm_gate_parts(dir.path(), &clock, &version_file);
+        let config = ChatModelConfig {
+            model: ModelSelection::Default,
+            effort: ReasoningEffort::Default,
+        };
+
+        tauri::async_runtime::block_on(async {
+            let probe = upgraded
+                .warm_chat
+                .prewarm(WarmChatRequest::new(
+                    AiRunId::try_new("warm-up-v1").expect("id"),
+                    config.clone(),
+                ))
+                .await
+                .expect("v1 prewarm");
+            let _discard = upgraded.warm_chat.discard(probe.id()).await;
+
+            std::fs::write(&version_file, "2.2.0").expect("upgrade to v2");
+            let upgrade_err = upgraded
+                .warm_chat
+                .prewarm(WarmChatRequest::new(
+                    AiRunId::try_new("warm-up-v2").expect("id"),
+                    config,
+                ))
+                .await
+                .expect_err("upgraded CLI failing collection must reject warm prewarm");
+            assert_eq!(
+                upgrade_err,
+                InformationError::Unavailable(ResetTime::NotProvided)
+            );
+            assert_eq!(
+                upgraded.self_check_board.observed().ai_environment,
+                application::CheckState::Problem(application::AiEnvironmentProblem::Tools)
+            );
+            shared.close().await.expect("닫기");
+        });
+    }
+
+    #[test]
+    fn dart_rss_switch_reads_news_settings_repository() {
+        let dir = TempDir::new("dart-rss-switch");
+        let db_file = dir.path().join("settings.db");
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        let key = SecretValue::new(vec![0x5a_u8; 32]);
+        let shared = SharedDatabase::new();
+        let repo = Arc::new(SqliteRepositories::new(shared.clone()));
+        let events = EventBusBuilder::default().build();
+        let switch = RepositorySourceSwitches(Arc::clone(&repo));
+
+        tauri::async_runtime::block_on(async {
+            let db = Database::open(&DatabasePath::new(db_file), &key, clock.as_ref()).expect("DB");
+            let _prev = shared.install(db).await;
+            assert_eq!(switch.dart_rss_fallback().await, DartRssFallback::Allowed);
+
+            let _written = repo
+                .store(&NewsDataSettings::initial())
+                .await
+                .expect("초기 설정");
+            let _disabled = UpdateNewsDataSettings {
+                repository: repo.as_ref(),
+                events: &events,
+            }
+            .execute(NewsDataSettingsChange::Source(
+                DataSource::DartDisclosureRss,
+                SourceSwitch::Off,
+            ))
+            .await
+            .expect("끄기");
+            assert_eq!(switch.dart_rss_fallback().await, DartRssFallback::Disabled);
+
+            let _restored = UpdateNewsDataSettings {
+                repository: repo.as_ref(),
+                events: &events,
+            }
+            .execute(NewsDataSettingsChange::Source(
+                DataSource::DartDisclosureRss,
+                SourceSwitch::On,
+            ))
+            .await
+            .expect("켜기");
+            assert_eq!(switch.dart_rss_fallback().await, DartRssFallback::Allowed);
+            shared.close().await.expect("닫기");
+        });
     }
 }

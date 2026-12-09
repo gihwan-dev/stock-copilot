@@ -59,12 +59,12 @@ pub use http::{
 pub use key_check::{check_dart_key, check_fred_key};
 pub use kind_disclosures::{
     CorpCodeCandidate, CorpCodeResolution, CorpNameCodeResolver, DartFallbackCoverage,
-    DartRssClient, DomesticDisclosureBatch, DomesticDisclosureCollector, DomesticDisclosureRoute,
-    KindCorpMatchFailureReason, KindCorpResolutionReport, KindDisclosureClient,
-    KindDisclosureEntry, KindDisclosureFeed, KindFetchWindow, KindMarket, KindParseReport,
-    KindRejection, MatchedKindDisclosure, ReceiptCorrespondence, UnmatchedKindDisclosure,
-    escape_url, explain_kind_rss, kind_dart_receipt_correspondence, link_shape,
-    normalize_corp_name, parse_kind_rss,
+    DartRssClient, DartRssFallback, DartRssFallbackFuture, DartRssSwitch, DomesticDisclosureBatch,
+    DomesticDisclosureCollector, DomesticDisclosureRoute, KindCorpMatchFailureReason,
+    KindCorpResolutionReport, KindDisclosureClient, KindDisclosureEntry, KindDisclosureFeed,
+    KindFetchWindow, KindMarket, KindParseReport, KindRejection, MatchedKindDisclosure,
+    ReceiptCorrespondence, UnmatchedKindDisclosure, escape_url, explain_kind_rss,
+    kind_dart_receipt_correspondence, link_shape, normalize_corp_name, parse_kind_rss,
 };
 pub use news_rss::{PressMacroSource, RssNewsFeed};
 pub use public_ip::{PublicIpAddress, PublicIpClient, PublicIpEndpoint, PublicIpError};

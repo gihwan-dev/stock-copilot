@@ -650,16 +650,49 @@ fn encode_seen_receipts(latest: Vec<String>, previous: Vec<String>) -> Option<Fe
         .map(|text| FeedCursor::Continue(FeedPosition::new(text)))
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DartRssFallback {
+    Allowed,
+    Disabled,
+}
+
+pub type DartRssFallbackFuture<'a> =
+    std::pin::Pin<Box<dyn Future<Output = DartRssFallback> + Send + 'a>>;
+
+pub trait DartRssSwitch: Send + Sync {
+    fn dart_rss_fallback(&self) -> DartRssFallbackFuture<'_>;
+}
+
 pub struct KindDisclosureFeed {
     kind: KindDisclosureClient,
     window: KindFetchWindow,
+    dart_rss: Option<Arc<dyn DartRssSwitch>>,
+}
+
+impl std::fmt::Debug for KindDisclosureFeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KindDisclosureFeed")
+            .field("kind", &self.kind)
+            .field("window", &self.window)
+            .field("has_dart_rss_switch", &self.dart_rss.is_some())
+            .finish()
+    }
 }
 
 impl KindDisclosureFeed {
     #[must_use]
     pub const fn new(kind: KindDisclosureClient, window: KindFetchWindow) -> Self {
-        Self { kind, window }
+        Self {
+            kind,
+            window,
+            dart_rss: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_dart_rss_switch(mut self, switch: Arc<dyn DartRssSwitch>) -> Self {
+        self.dart_rss = Some(switch);
+        self
     }
 
     async fn dart_rss_instead(
@@ -667,6 +700,11 @@ impl KindDisclosureFeed {
         kind_error: InformationError,
         since: FeedCursor,
     ) -> Result<DataAvailability<(Vec<CollectedObservation>, FeedCursor)>, InformationError> {
+        if let Some(switch) = self.dart_rss.as_ref()
+            && switch.dart_rss_fallback().await == DartRssFallback::Disabled
+        {
+            return Err(kind_error);
+        }
         let client = &self.kind.client;
         match DartRssClient::new(Arc::clone(client)).fetch_today().await {
             Ok(observations) => {

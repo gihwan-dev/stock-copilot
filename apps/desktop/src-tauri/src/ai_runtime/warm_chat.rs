@@ -1,6 +1,6 @@
 use crate::ai_runtime::{
-    AiAvailability, AiRunObserver, AttachedStream, McpRunLink, McpRunSession, RunEntry, RunMcpHost,
-    RunMetadataBook, RunMeter,
+    AiAvailability, AiRunObserver, AttachedStream, McpRunLink, McpRunSession, ProviderGateStanding,
+    RunEntry, RunMcpHost, RunMetadataBook, RunMeter,
 };
 use crate::task_models::{
     ResolvedChatSettings, apply_resolved_chat_settings, resolve_chat_settings,
@@ -231,6 +231,10 @@ pub trait WarmProviderBackend: Send + Sync + 'static {
         history: ChatHistory,
         message: UntrustedText,
     ) -> WarmBoxFuture<'_, Result<Self::Stream, InformationError>>;
+
+    fn gate_standing(&self, _provider: AiProviderKind) -> ProviderGateStanding {
+        ProviderGateStanding::Allowed
+    }
 }
 
 pub trait WarmChatLifecycle: Send + Sync + 'static {
@@ -960,12 +964,13 @@ where
         held: HeldWarm<B::Handle, H::Session>,
         requested_config: ChatModelConfig,
     ) -> Result<WarmChatProbe, InformationError> {
-        self.notify_isolation(held.settings.provider, IsolationCheck::Passed);
+        let provider = held.settings.provider;
         let staged_outcome = {
             let mut guard = self.inner.slots.lock().await;
             if self.is_shutting_down()
                 || self.has_active_chat()
                 || self.current_generation() != held.generation
+                || self.inner.backend.gate_standing(provider) == ProviderGateStanding::Blocked
             {
                 Err(held)
             } else {
@@ -976,6 +981,9 @@ where
         };
         match staged_outcome {
             Ok(stale_staged) => {
+                if self.inner.backend.gate_standing(provider) != ProviderGateStanding::Blocked {
+                    self.notify_isolation(provider, IsolationCheck::Passed);
+                }
                 for old in stale_staged {
                     old.shutdown().await;
                 }
@@ -1217,6 +1225,11 @@ where
                 ))
             }
             Err(error) => {
+                if let (InformationError::Unavailable(ResetTime::Known(at)), Some(observer)) =
+                    (&error, self.inner.observer.as_ref())
+                {
+                    observer.on_rate_limited(ResetTime::Known(*at)).await;
+                }
                 mcp_session.revoke();
                 {
                     let _closed_mcp = mcp_session;

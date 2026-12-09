@@ -101,6 +101,14 @@ impl AiSettingsIpcState {
         self
     }
 
+    pub async fn sync_budget(&self) -> BudgetApplied {
+        let preferences = match self.book.load().await {
+            Ok(Some(stored)) => stored,
+            Ok(None) | Err(_) => AiPreferences::initial(),
+        };
+        self.controls.apply_budget(preferences.budget()).await
+    }
+
     fn rewrite_due(&self) -> bool {
         self.rewrite
             .read()

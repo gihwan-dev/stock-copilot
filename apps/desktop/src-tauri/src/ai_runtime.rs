@@ -2,23 +2,32 @@ use application::{
     AiEvent, AiEventStream, AiPreferences, AiPreferencesRepository, AiProvider, AiProviderKind,
     AiRunId, AiTask, AiUsage, ChatHistory, CliVersion, CliVersionSource, Clock, EventBus,
     ExecutablePath, InformationError, IsolationCheck, ModelSelection, PeerProcessInspector,
-    ProcessId, ResetTime, RunKind, RunSpec, SecretValue, ThesisRunMetadata, ToolCallLedger,
+    ProcessId, ResetTime, RunKind, RunPurpose, RunSpec, SecretValue, ThesisRunMetadata,
+    ToolCallLedger,
 };
 use domain::UntrustedText;
 use mcp_server::{
     McpServerConfig, McpServerHandle, PeerInspectorMode, PeerProcessTarget, RunIdentity,
     RunServerDeps, RunServerRequest, RunSocketSpec, ToolLedgerMode, ToolRegistry,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 
+pub mod cli_versions;
 #[cfg(test)]
 mod routing_tests;
+#[cfg(test)]
+mod runtime_wiring_tests;
 pub mod warm_chat;
 mod web_model;
+pub use cli_versions::{
+    CliVersionGate, CliVersionLedger, FileVerifiedCliVersions, ProviderGateStanding,
+    VersionGuardedAi, VersionGuardedStream,
+};
 pub use warm_chat::{
     WarmBoxFuture, WarmChatLifecycle, WarmChatPool, WarmChatPoolBuilder,
     WarmChatSettingsSubscriber, WarmChatSlot, WarmHandle, WarmLiveness, WarmPrewarmCancel,
@@ -134,9 +143,218 @@ pub trait RunMcpHost: Send + Sync {
     fn open(&self, run: &AiRunId) -> Result<Self::Session, InformationError>;
 }
 
+pub type ObserverFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
 pub trait AiRunObserver: Send + Sync {
     fn on_isolation(&self, provider: AiProviderKind, check: IsolationCheck);
     fn on_finished(&self, record: application::AiJobFinishRecord);
+
+    fn on_ai_event<'a>(&'a self, _event: &'a AiEvent) -> ObserverFuture<'a> {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn on_usage(&self, _usage: AiUsage) -> ObserverFuture<'_> {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn on_rate_limited(&self, _resets_at: ResetTime) -> ObserverFuture<'_> {
+        Box::pin(std::future::ready(()))
+    }
+}
+
+const MAX_PENDING_PREEMPTED: usize = 64_usize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduledSlotDisposition {
+    Running,
+    Preempted,
+}
+
+#[derive(Debug)]
+struct ScheduledSlotState {
+    slot_run: AiRunId,
+    disposition: ScheduledSlotDisposition,
+    active_runs: BTreeSet<String>,
+}
+
+#[derive(Debug, Default)]
+struct ScheduledTrackerState {
+    slot: Option<ScheduledSlotState>,
+    pending_preempted: VecDeque<String>,
+}
+
+fn take_pending_disposition(
+    pending: &mut VecDeque<String>,
+    slot_run: &AiRunId,
+) -> ScheduledSlotDisposition {
+    if let Some(position) = pending.iter().position(|id| id == slot_run.as_str()) {
+        let _removed = pending.remove(position);
+        return ScheduledSlotDisposition::Preempted;
+    }
+    ScheduledSlotDisposition::Running
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ScheduledRunTracker(Arc<RwLock<ScheduledTrackerState>>);
+
+#[derive(Debug)]
+pub struct TrackedScheduledRun {
+    tracker: ScheduledRunTracker,
+    run: String,
+}
+
+impl TrackedScheduledRun {
+    fn is_preempted(&self) -> bool {
+        let guard = match self.tracker.0.read() {
+            Ok(locked) => locked,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard
+            .slot
+            .as_ref()
+            .is_some_and(|slot| slot.disposition == ScheduledSlotDisposition::Preempted)
+    }
+}
+
+impl Drop for TrackedScheduledRun {
+    fn drop(&mut self) {
+        let mut guard = match self.tracker.0.write() {
+            Ok(locked) => locked,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(slot) = guard.slot.as_mut() {
+            let _removed = slot.active_runs.remove(&self.run);
+        }
+    }
+}
+
+impl ScheduledRunTracker {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn begin_slot(&self, slot_run: AiRunId) {
+        let mut guard = match self.0.write() {
+            Ok(locked) => locked,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let disposition = take_pending_disposition(&mut guard.pending_preempted, &slot_run);
+        guard.slot = Some(ScheduledSlotState {
+            slot_run,
+            disposition,
+            active_runs: BTreeSet::new(),
+        });
+    }
+
+    #[must_use]
+    pub fn end_slot(&self, slot_run: &AiRunId) -> ScheduledSlotDisposition {
+        let mut guard = match self.0.write() {
+            Ok(locked) => locked,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let _drained = take_pending_disposition(&mut guard.pending_preempted, slot_run);
+        if guard
+            .slot
+            .as_ref()
+            .is_some_and(|slot| &slot.slot_run == slot_run)
+            && let Some(finished) = guard.slot.take()
+        {
+            return finished.disposition;
+        }
+        ScheduledSlotDisposition::Running
+    }
+
+    pub fn track_run(
+        &self,
+        spec: &RunSpec,
+    ) -> Result<Option<TrackedScheduledRun>, InformationError> {
+        match spec.purpose() {
+            RunPurpose::Chat => return Ok(None),
+            RunPurpose::WebCollection => {
+                let mut guard = match self.0.write() {
+                    Ok(locked) => locked,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                let Some(slot) = guard.slot.as_mut() else {
+                    return Ok(None);
+                };
+                match slot.disposition {
+                    ScheduledSlotDisposition::Running => {
+                        let key = String::from(spec.id().as_str());
+                        let _inserted = slot.active_runs.insert(key.clone());
+                        return Ok(Some(TrackedScheduledRun {
+                            tracker: self.clone(),
+                            run: key,
+                        }));
+                    }
+                    ScheduledSlotDisposition::Preempted => return Ok(None),
+                }
+            }
+            RunPurpose::MorningBriefing
+            | RunPurpose::IntradayMonitoring
+            | RunPurpose::ClosingReview
+            | RunPurpose::UsMarketCheck
+            | RunPurpose::Estimate
+            | RunPurpose::DeepResearch
+            | RunPurpose::CandidateDiscovery
+            | RunPurpose::WeeklyReview
+            | RunPurpose::NewsClassification
+            | RunPurpose::NewsSummary
+            | RunPurpose::ThesisReview
+            | RunPurpose::ClaimVerification
+            | RunPurpose::PairedComparison => {}
+        }
+        let mut guard = match self.0.write() {
+            Ok(locked) => locked,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let Some(slot) = guard.slot.as_mut() else {
+            return Ok(None);
+        };
+        match slot.disposition {
+            ScheduledSlotDisposition::Preempted => Err(missing()),
+            ScheduledSlotDisposition::Running => {
+                let key = String::from(spec.id().as_str());
+                let _inserted = slot.active_runs.insert(key.clone());
+                Ok(Some(TrackedScheduledRun {
+                    tracker: self.clone(),
+                    run: key,
+                }))
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn preempt(&self, target: &AiRunId) -> Vec<AiRunId> {
+        let mut guard = match self.0.write() {
+            Ok(locked) => locked,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(slot) = guard.slot.as_mut()
+            && &slot.slot_run == target
+        {
+            slot.disposition = ScheduledSlotDisposition::Preempted;
+            return slot
+                .active_runs
+                .iter()
+                .filter_map(|run| AiRunId::try_new(run).ok())
+                .collect();
+        }
+        if !guard
+            .pending_preempted
+            .iter()
+            .any(|id| id == target.as_str())
+        {
+            if guard.pending_preempted.len() >= MAX_PENDING_PREEMPTED {
+                let _oldest = guard.pending_preempted.pop_front();
+            }
+            guard
+                .pending_preempted
+                .push_back(String::from(target.as_str()));
+        }
+        Vec::new()
+    }
 }
 
 pub(crate) struct RunMeter {
@@ -173,7 +391,7 @@ impl RunMeter {
         self
     }
 
-    fn observe(&mut self, event: &AiEvent) {
+    async fn observe(&mut self, event: &AiEvent) {
         self.meter.observe(event);
         match event {
             AiEvent::IsolationChecked(check) => {
@@ -199,6 +417,28 @@ impl RunMeter {
             | AiEvent::ActualModel(_)
             | AiEvent::McpUnavailable
             | AiEvent::Unknown(_) => {}
+        }
+        self.observer.on_ai_event(event).await;
+    }
+
+    async fn observe_rate_limited(&mut self, resets_at: ResetTime) {
+        if self.outcome == application::AiJobOutcome::Completed {
+            self.outcome = application::AiJobOutcome::Waiting;
+        }
+        self.observer.on_rate_limited(resets_at).await;
+    }
+
+    async fn finish_on_error(mut self, error: &InformationError) {
+        match error {
+            InformationError::Unavailable(ResetTime::Known(at)) => {
+                self.observe_rate_limited(ResetTime::Known(*at)).await;
+                self.finish(Some(application::AiJobOutcome::Waiting));
+            }
+            InformationError::Unavailable(ResetTime::NotProvided)
+            | InformationError::InvalidResponse(_)
+            | InformationError::InvalidCredential(_) => {
+                self.finish(Some(application::AiJobOutcome::Failed));
+            }
         }
     }
 
@@ -273,7 +513,7 @@ impl<S: AiEventStream, M: Send> AiEventStream for AttachedStream<S, M> {
         match &next {
             Ok(Some(event)) => {
                 if let Some(track) = self.meter.as_mut() {
-                    track.observe(event);
+                    track.observe(event).await;
                 }
             }
             Ok(None) => {
@@ -282,10 +522,10 @@ impl<S: AiEventStream, M: Send> AiEventStream for AttachedStream<S, M> {
                     track.finish(None);
                 }
             }
-            Err(_) => {
+            Err(error) => {
                 self.session = None;
                 if let Some(track) = self.meter.take() {
-                    track.finish(Some(application::AiJobOutcome::Failed));
+                    track.finish_on_error(error).await;
                 }
             }
         }
@@ -429,6 +669,21 @@ impl<A, H> McpAttachedAi<A, H> {
     }
 }
 
+async fn observe_rate_limit_error(
+    observer: Option<&Arc<dyn AiRunObserver>>,
+    error: &InformationError,
+) {
+    if let (InformationError::Unavailable(ResetTime::Known(at)), Some(sink)) = (error, observer) {
+        sink.on_rate_limited(ResetTime::Known(*at)).await;
+    }
+}
+
+impl<A: AttachableAi, H: RunMcpHost> McpAttachedAi<A, H> {
+    fn observer_sink(&self) -> Option<&Arc<dyn AiRunObserver>> {
+        self.observer.as_ref().map(|(_clock, sink)| sink)
+    }
+}
+
 impl<A: AttachableAi, H: RunMcpHost> AiProvider for McpAttachedAi<A, H> {
     type Stream = AttachedStream<A::Stream, (H::Session, RunEntry)>;
 
@@ -436,7 +691,13 @@ impl<A: AttachableAi, H: RunMcpHost> AiProvider for McpAttachedAi<A, H> {
         let meter = self.start_meter(&spec);
         match spec.kind() {
             RunKind::Collection => {
-                let inner = self.inner.run(spec).await?;
+                let inner = match self.inner.run(spec).await {
+                    Ok(stream) => stream,
+                    Err(error) => {
+                        observe_rate_limit_error(self.observer_sink(), &error).await;
+                        return Err(error);
+                    }
+                };
                 let provider = A::stream_provider(&inner);
                 Ok(AttachedStream {
                     inner,
@@ -447,7 +708,13 @@ impl<A: AttachableAi, H: RunMcpHost> AiProvider for McpAttachedAi<A, H> {
             RunKind::Analysis => {
                 let session = self.host.open(spec.id())?;
                 let entry = self.runs.record(&spec);
-                let inner = self.inner.run_with_mcp(spec, session.link()?).await?;
+                let inner = match self.inner.run_with_mcp(spec, session.link()?).await {
+                    Ok(stream) => stream,
+                    Err(error) => {
+                        observe_rate_limit_error(self.observer_sink(), &error).await;
+                        return Err(error);
+                    }
+                };
                 let provider = A::stream_provider(&inner);
                 Ok(AttachedStream {
                     inner,
@@ -467,7 +734,13 @@ impl<A: AttachableAi, H: RunMcpHost> AiProvider for McpAttachedAi<A, H> {
         let meter = self.start_meter(&spec);
         match spec.kind() {
             RunKind::Collection => {
-                let inner = self.inner.resume(spec, history, message).await?;
+                let inner = match self.inner.resume(spec, history, message).await {
+                    Ok(stream) => stream,
+                    Err(error) => {
+                        observe_rate_limit_error(self.observer_sink(), &error).await;
+                        return Err(error);
+                    }
+                };
                 let provider = A::stream_provider(&inner);
                 Ok(AttachedStream {
                     inner,
@@ -478,10 +751,17 @@ impl<A: AttachableAi, H: RunMcpHost> AiProvider for McpAttachedAi<A, H> {
             RunKind::Analysis => {
                 let session = self.host.open(spec.id())?;
                 let entry = self.runs.record(&spec);
-                let inner = self
+                let inner = match self
                     .inner
                     .resume_with_mcp(spec, history, message, session.link()?)
-                    .await?;
+                    .await
+                {
+                    Ok(stream) => stream,
+                    Err(error) => {
+                        observe_rate_limit_error(self.observer_sink(), &error).await;
+                        return Err(error);
+                    }
+                };
                 let provider = A::stream_provider(&inner);
                 Ok(AttachedStream {
                     inner,
@@ -493,7 +773,18 @@ impl<A: AttachableAi, H: RunMcpHost> AiProvider for McpAttachedAi<A, H> {
     }
 
     async fn usage(&self) -> Result<AiUsage, InformationError> {
-        self.inner.usage().await
+        match self.inner.usage().await {
+            Ok(usage) => {
+                if let Some((_clock, observer)) = self.observer.as_ref() {
+                    observer.on_usage(usage).await;
+                }
+                Ok(usage)
+            }
+            Err(error) => {
+                observe_rate_limit_error(self.observer_sink(), &error).await;
+                Err(error)
+            }
+        }
     }
 
     async fn interrupt(&self, run: &AiRunId) -> Result<(), InformationError> {
@@ -850,12 +1141,42 @@ impl<C: AiEventStream, G: AiEventStream, A: AiEventStream> AiEventStream for Rou
     }
 }
 
+#[derive(Debug)]
+pub struct TrackedStream<S> {
+    inner: S,
+    tracked: Option<TrackedScheduledRun>,
+}
+
+impl<S> TrackedStream<S> {
+    const fn new(inner: S, tracked: Option<TrackedScheduledRun>) -> Self {
+        Self { inner, tracked }
+    }
+}
+
+impl<S: AiEventStream> AiEventStream for TrackedStream<S> {
+    fn stream_failure(&self) -> Option<application::StreamFailure> {
+        self.inner.stream_failure()
+    }
+    fn search_observations(&self) -> &[application::SearchObservation] {
+        self.inner.search_observations()
+    }
+    async fn next(&mut self) -> Result<Option<AiEvent>, InformationError> {
+        let next = self.inner.next().await;
+        match &next {
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => self.tracked = None,
+        }
+        next
+    }
+}
+
 pub struct RoutedAi<C, G, A, R> {
     claude: Arc<C>,
     codex: Arc<G>,
     antigravity: Arc<A>,
     preferences: Arc<R>,
     gate: WebModelGate<A>,
+    scheduled: Option<ScheduledRunTracker>,
 }
 
 impl<C, G, A, R> fmt::Debug for RoutedAi<C, G, A, R> {
@@ -873,6 +1194,7 @@ impl<C, G, A, R> RoutedAi<C, G, A, R> {
             gate: WebModelGate::new(Arc::clone(&antigravity)),
             antigravity,
             preferences,
+            scheduled: None,
         }
     }
 
@@ -883,9 +1205,31 @@ impl<C, G, A, R> RoutedAi<C, G, A, R> {
     }
 
     #[must_use]
+    pub fn with_verified_versions(mut self, ledger: CliVersionLedger) -> Self {
+        self.gate = self.gate.with_verified_versions(ledger);
+        self
+    }
+
+    #[must_use]
+    pub fn with_scheduled_tracker(mut self, tracker: ScheduledRunTracker) -> Self {
+        self.scheduled = Some(tracker);
+        self
+    }
+
+    #[must_use]
     pub fn with_web_model_retry_delay(mut self, delay: std::time::Duration) -> Self {
         self.gate = self.gate.with_retry_delay(delay);
         self
+    }
+
+    fn track_scheduled(
+        &self,
+        spec: &RunSpec,
+    ) -> Result<Option<TrackedScheduledRun>, InformationError> {
+        match self.scheduled.as_ref() {
+            Some(tracker) => tracker.track_run(spec),
+            None => Ok(None),
+        }
     }
 
     pub fn stop_web_model_checks<Stop: FnOnce()>(&self, stop_cli: Stop) {
@@ -1024,19 +1368,56 @@ impl<
     G: AiProvider,
     A: AiProvider + CliVersionSource + 'static,
     R: AiPreferencesRepository + Send + Sync,
+> RoutedAi<C, G, A, R>
+{
+    async fn interrupt_single(&self, run: &AiRunId) {
+        self.gate.stop(run);
+        let _claude = self.claude.interrupt(run).await;
+        let _codex = self.codex.interrupt(run).await;
+        let _antigravity = self.antigravity.interrupt(run).await;
+    }
+
+    async fn finish_tracked(
+        &self,
+        run_id: &AiRunId,
+        stream: RoutedStream<C::Stream, G::Stream, A::Stream>,
+        tracked: Option<TrackedScheduledRun>,
+    ) -> Result<TrackedStream<RoutedStream<C::Stream, G::Stream, A::Stream>>, InformationError>
+    {
+        if tracked
+            .as_ref()
+            .is_some_and(TrackedScheduledRun::is_preempted)
+        {
+            self.interrupt_single(run_id).await;
+            let _closed = stream;
+            return Err(missing());
+        }
+        Ok(TrackedStream::new(stream, tracked))
+    }
+}
+
+impl<
+    C: AiProvider,
+    G: AiProvider,
+    A: AiProvider + CliVersionSource + 'static,
+    R: AiPreferencesRepository + Send + Sync,
 > AiProvider for RoutedAi<C, G, A, R>
 {
-    type Stream = RoutedStream<C::Stream, G::Stream, A::Stream>;
+    type Stream = TrackedStream<RoutedStream<C::Stream, G::Stream, A::Stream>>;
 
     async fn run(&self, spec: RunSpec) -> Result<Self::Stream, InformationError> {
+        let tracked = self.track_scheduled(&spec)?;
+        let run_id = spec.id().clone();
         for _route in 0..ROUTE_ATTEMPTS {
             let round = self.gate.turn();
             let answer = match (self.resolve(&spec).await, spec.kind()) {
                 (AiProviderKind::Claude, _) => {
-                    return self.claude.run(spec).await.map(RoutedStream::Claude);
+                    let stream = self.claude.run(spec).await.map(RoutedStream::Claude)?;
+                    return self.finish_tracked(&run_id, stream, tracked).await;
                 }
                 (AiProviderKind::Codex, _) => {
-                    return self.codex.run(spec).await.map(RoutedStream::Codex);
+                    let stream = self.codex.run(spec).await.map(RoutedStream::Codex)?;
+                    return self.finish_tracked(&run_id, stream, tracked).await;
                 }
                 (AiProviderKind::Antigravity, RunKind::Analysis) => {
                     GateAnswer::Known(WebModelCheck::Verified)
@@ -1047,11 +1428,12 @@ impl<
             };
             match answer {
                 GateAnswer::Known(WebModelCheck::Verified) => {
-                    return self
+                    let stream = self
                         .antigravity
                         .run(spec)
                         .await
-                        .map(RoutedStream::Antigravity);
+                        .map(RoutedStream::Antigravity)?;
+                    return self.finish_tracked(&run_id, stream, tracked).await;
                 }
                 GateAnswer::Known(
                     WebModelCheck::Unchecked
@@ -1071,23 +1453,26 @@ impl<
         history: ChatHistory,
         message: UntrustedText,
     ) -> Result<Self::Stream, InformationError> {
-        match self.resolve(&spec).await {
+        let tracked = self.track_scheduled(&spec)?;
+        let run_id = spec.id().clone();
+        let stream = match self.resolve(&spec).await {
             AiProviderKind::Claude => self
                 .claude
                 .resume(spec, history, message)
                 .await
-                .map(RoutedStream::Claude),
+                .map(RoutedStream::Claude)?,
             AiProviderKind::Codex => self
                 .codex
                 .resume(spec, history, message)
                 .await
-                .map(RoutedStream::Codex),
+                .map(RoutedStream::Codex)?,
             AiProviderKind::Antigravity => self
                 .antigravity
                 .resume(spec, history, message)
                 .await
-                .map(RoutedStream::Antigravity),
-        }
+                .map(RoutedStream::Antigravity)?,
+        };
+        self.finish_tracked(&run_id, stream, tracked).await
     }
 
     async fn usage(&self) -> Result<AiUsage, InformationError> {
@@ -1095,10 +1480,16 @@ impl<
     }
 
     async fn interrupt(&self, run: &AiRunId) -> Result<(), InformationError> {
-        self.gate.stop(run);
-        let _claude = self.claude.interrupt(run).await;
-        let _codex = self.codex.interrupt(run).await;
-        let _antigravity = self.antigravity.interrupt(run).await;
+        let targets = self
+            .scheduled
+            .as_ref()
+            .map_or_else(Vec::new, |tracker| tracker.preempt(run));
+        self.interrupt_single(run).await;
+        for active in targets {
+            if &active != run {
+                self.interrupt_single(&active).await;
+            }
+        }
         Ok(())
     }
 
@@ -1125,23 +1516,26 @@ impl<
         spec: RunSpec,
         link: McpRunLink,
     ) -> Result<Self::Stream, InformationError> {
-        match self.resolve_attached(&spec).await? {
+        let tracked = self.track_scheduled(&spec)?;
+        let run_id = spec.id().clone();
+        let stream = match self.resolve_attached(&spec).await? {
             AiProviderKind::Claude => self
                 .claude
                 .run_with_mcp(spec, link)
                 .await
-                .map(RoutedStream::Claude),
+                .map(RoutedStream::Claude)?,
             AiProviderKind::Codex => self
                 .codex
                 .run_with_mcp(spec, link)
                 .await
-                .map(RoutedStream::Codex),
+                .map(RoutedStream::Codex)?,
             AiProviderKind::Antigravity => self
                 .antigravity
                 .run_with_mcp(spec, link)
                 .await
-                .map(RoutedStream::Antigravity),
-        }
+                .map(RoutedStream::Antigravity)?,
+        };
+        self.finish_tracked(&run_id, stream, tracked).await
     }
 
     async fn resume_with_mcp(
@@ -1151,23 +1545,26 @@ impl<
         message: UntrustedText,
         link: McpRunLink,
     ) -> Result<Self::Stream, InformationError> {
-        match self.resolve_attached(&spec).await? {
+        let tracked = self.track_scheduled(&spec)?;
+        let run_id = spec.id().clone();
+        let stream = match self.resolve_attached(&spec).await? {
             AiProviderKind::Claude => self
                 .claude
                 .resume_with_mcp(spec, history, message, link)
                 .await
-                .map(RoutedStream::Claude),
+                .map(RoutedStream::Claude)?,
             AiProviderKind::Codex => self
                 .codex
                 .resume_with_mcp(spec, history, message, link)
                 .await
-                .map(RoutedStream::Codex),
+                .map(RoutedStream::Codex)?,
             AiProviderKind::Antigravity => self
                 .antigravity
                 .resume_with_mcp(spec, history, message, link)
                 .await
-                .map(RoutedStream::Antigravity),
-        }
+                .map(RoutedStream::Antigravity)?,
+        };
+        self.finish_tracked(&run_id, stream, tracked).await
     }
 
     async fn verify_with_mcp(&self, link: McpRunLink) -> Result<IsolationCheck, InformationError> {
@@ -1181,7 +1578,7 @@ impl<
     }
 
     fn stream_provider(stream: &Self::Stream) -> AiProviderKind {
-        match stream {
+        match &stream.inner {
             RoutedStream::Claude(_) => AiProviderKind::Claude,
             RoutedStream::Codex(_) => AiProviderKind::Codex,
             RoutedStream::Antigravity(_) => AiProviderKind::Antigravity,
@@ -1220,6 +1617,103 @@ impl<
             ));
         }
         Ok(checks)
+    }
+}
+
+pub struct ObservedAi<A> {
+    inner: Arc<A>,
+    clock: Arc<dyn Clock>,
+    observer: Arc<dyn AiRunObserver>,
+}
+
+impl<A> fmt::Debug for ObservedAi<A> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ObservedAi")
+    }
+}
+
+impl<A> ObservedAi<A> {
+    #[must_use]
+    pub fn new(inner: Arc<A>, clock: Arc<dyn Clock>, observer: Arc<dyn AiRunObserver>) -> Self {
+        Self {
+            inner,
+            clock,
+            observer,
+        }
+    }
+}
+
+impl<A: AttachableAi> AiProvider for ObservedAi<A> {
+    type Stream = AttachedStream<A::Stream, ()>;
+
+    async fn run(&self, spec: RunSpec) -> Result<Self::Stream, InformationError> {
+        let meter = RunMeter::start(&spec, &self.clock, &self.observer);
+        let inner = match self.inner.run(spec).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                observe_rate_limit_error(Some(&self.observer), &error).await;
+                return Err(error);
+            }
+        };
+        let provider = A::stream_provider(&inner);
+        Ok(AttachedStream::new(
+            inner,
+            None,
+            meter.map(|track| track.with_provider(provider)),
+        ))
+    }
+
+    async fn resume(
+        &self,
+        spec: RunSpec,
+        history: ChatHistory,
+        message: UntrustedText,
+    ) -> Result<Self::Stream, InformationError> {
+        let meter = RunMeter::start(&spec, &self.clock, &self.observer);
+        let inner = match self.inner.resume(spec, history, message).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                observe_rate_limit_error(Some(&self.observer), &error).await;
+                return Err(error);
+            }
+        };
+        let provider = A::stream_provider(&inner);
+        Ok(AttachedStream::new(
+            inner,
+            None,
+            meter.map(|track| track.with_provider(provider)),
+        ))
+    }
+
+    async fn usage(&self) -> Result<AiUsage, InformationError> {
+        match self.inner.usage().await {
+            Ok(usage) => {
+                self.observer.on_usage(usage).await;
+                Ok(usage)
+            }
+            Err(error) => {
+                observe_rate_limit_error(Some(&self.observer), &error).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn interrupt(&self, run: &AiRunId) -> Result<(), InformationError> {
+        self.inner.interrupt(run).await
+    }
+
+    async fn verify_isolation(&self, kind: RunKind) -> Result<IsolationCheck, InformationError> {
+        let checks = self.inner.verify_isolation_by_provider(kind).await?;
+        for (provider, check) in &checks {
+            self.observer.on_isolation(*provider, *check);
+        }
+        Ok(checks
+            .into_iter()
+            .find_map(|(_provider, check)| match check {
+                IsolationCheck::Passed => None,
+                IsolationCheck::Rejected(failure) => Some(IsolationCheck::Rejected(failure)),
+            })
+            .unwrap_or(IsolationCheck::Passed))
     }
 }
 
