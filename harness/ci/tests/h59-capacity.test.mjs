@@ -86,10 +86,7 @@ test("CI는 같은 브랜치의 구형 실행을 취소해 러너 적체를 막�
   const gateMacosJobs = Object.entries(gate.jobs)
     .filter(([, job]) => job["runs-on"] === "macos-15")
     .map(([name]) => name);
-  assert.deepEqual(gateMacosJobs, [
-    "merge-gate-macos",
-    "merge-gate-macos-check",
-  ]);
+  assert.deepEqual(gateMacosJobs, ["merge-gate-macos"]);
   assert.ok(1 + gateMacosJobs.length <= 5);
   assert.deepEqual(check(ciPath, workflow), []);
   for (const changedMacos of [

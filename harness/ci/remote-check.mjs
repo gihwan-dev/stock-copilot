@@ -8,7 +8,13 @@ import {
   isWritable,
   parseAllowlist,
 } from "../../.claude/hooks/lib/allowlist.mjs";
-import { GATE_NEEDS, LINUX_PARTS, PART_STEPS } from "./split-jobs.mjs";
+import {
+  GATE_NEEDS,
+  LINUX_PARTS,
+  MASTER_EXTRA_JOBS,
+  MASTER_EXTRA_STEPS,
+  PART_STEPS,
+} from "./split-jobs.mjs";
 
 export const REPOSITORY = "gihwan-dev/stock-copilot";
 export const COMMIT = /^[0-9a-f]{40}$/u;
@@ -122,7 +128,8 @@ const masterAt = (root) => {
 };
 const REQUIRED_STEPS = {
   ...PART_STEPS,
-  macos: ["just check"],
+  macos: ["just check-gate macos"],
+  ...MASTER_EXTRA_STEPS,
   "diff-mutants-plan": ["range", "diff mutants plan"],
   "diff-mutants-verdict": ["diff mutants aggregate"],
   signatures: ["signatures from the base checkout"],
@@ -205,7 +212,7 @@ const invalidRun = (sha, run, workflow) =>
 
 const requiredJobs = (run, workflow) =>
   workflow.file === "ci.yml" && run.head_branch === "master"
-    ? [...workflow.jobs, "macos"]
+    ? [...workflow.jobs, "macos", ...MASTER_EXTRA_JOBS]
     : workflow.jobs;
 
 const completeJob = (sha, run, jobs, name) => {

@@ -117,13 +117,11 @@ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크�
     "merge-gate-static": "check-gate static",
     "merge-gate-test-diff": "check-gate test-diff-linux",
     "merge-gate-macos": "check-gate macos",
-    "merge-gate-macos-check": "check-gate macos-check",
     "merge-gate-screen-1": "check-gate screen 1/2",
     "merge-gate-screen-2": "check-gate screen 2/2",
     "merge-gate-app-linux-1": "check-gate app-linux 1/2",
     "merge-gate-app-linux-2": "check-gate app-linux 2/2",
     "merge-gate-hooks-linux-1": "check-gate hooks-linux-1",
-    "merge-gate-hooks-linux-2": "check-gate hooks-linux-2",
   };
   assert.deepEqual(Object.keys(recipes), GATE_PARTS);
   for (const [name, recipe] of Object.entries(recipes)) {
@@ -140,7 +138,7 @@ test("macOS 전체 검사는 merge/** 푸시에서만 도는 merge-gate 워크�
       GATE_APPROVAL_SKIPPED_JOBS.includes(name)
         ? "macos-15"
         : name.startsWith("merge-gate-screen-") ||
-            name === "merge-gate-hooks-linux-2"
+            name === "merge-gate-hooks-linux-1"
           ? "ubuntu-24.04"
           : "ubuntu-24.04-arm",
     );
@@ -835,14 +833,17 @@ test("master macOS 작업은 승인 기록만 바꾼 단일 부모 전진 푸시
       SHA: "${{ github.sha }}",
     },
   });
-  const masterCacheCondition =
-    "github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.scope.outputs.heavy != 'no'";
+  const masterCachePruneCondition =
+    "(success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.scope.outputs.heavy != 'no'";
+  const masterCacheSaveCondition = `${masterCachePruneCondition} && steps.cache-prune.outputs.ready == 'yes'`;
   for (const step of macosSteps.slice(3)) {
     const expected = CACHE_RESTORE.includes(step.name)
       ? HEAVY_GUARDED
-      : CACHE_SAVE.name.includes(step.name)
-        ? masterCacheCondition
-        : HEAVY;
+      : step.name === "build cache prune"
+        ? masterCachePruneCondition
+        : step.name === "build cache save"
+          ? masterCacheSaveCondition
+          : HEAVY;
     assert.equal(step.if, expected, step.name);
   }
   const { directory, base } = makeRepository();
@@ -885,10 +886,7 @@ test("master macOS 작업은 승인 기록만 바꾼 단일 부모 전진 푸시
 
 test("merge-gate 집계는 merge-gate-scope가 heavy=no로 성공한 경우에만 macOS 작업들의 skipped를 허용하고 나머지는 닫힌 실패한다", () => {
   const expected = [...GATE_NEEDS].sort();
-  assert.deepEqual(GATE_APPROVAL_SKIPPED_JOBS, [
-    "merge-gate-macos",
-    "merge-gate-macos-check",
-  ]);
+  assert.deepEqual(GATE_APPROVAL_SKIPPED_JOBS, ["merge-gate-macos"]);
   const scopePolicy = {
     scopeJob: GATE_SCOPE_JOB,
     approvalSkippedJobs: GATE_APPROVAL_SKIPPED_JOBS,

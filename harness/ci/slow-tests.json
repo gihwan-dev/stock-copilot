@@ -35,7 +35,9 @@
     "claude-hooks": [
       ".claude/",
       "harness/agent-writable.txt",
-      "harness/claude-hooks/",
+      "harness/claude-hooks/agent-rules.json",
+      "harness/claude-hooks/lock.txt",
+      "harness/claude-hooks/rules.json",
       "harness/sandbox/",
       "justfile"
     ],
@@ -115,6 +117,17 @@
       "reason": "게이트의 node harness/generated-files/check.mjs 단계가 같은 재생성과 비교를 한다"
     },
     {
+      "file": "apps/desktop/tests/check-list.test.mjs",
+      "name": "a tsc violation case that stops failing makes the tsc-violations check fail",
+      "triggers": [
+        "apps/desktop/package.json",
+        "apps/desktop/tsconfig.json",
+        "harness/tsc-violations/",
+        "pnpm-lock.yaml"
+      ],
+      "reason": "게이트의 node harness/tsc-violations/check.mjs 단계가 같은 TypeScript 위반 사례를 검사한다. 자기 검사는 tsc와 tsc6을 두 번 더 실행한다"
+    },
+    {
       "file": "apps/desktop/tests/screen-window-fill.test.mjs",
       "name": "screen audit: every route and state fills the window at every size and theme",
       "triggers": [
@@ -185,7 +198,12 @@
     {
       "file": "harness/claude-hooks/tests/bash-guard.test.mjs",
       "name": "removing any rules.json element outside paths breaks some bash case",
-      "triggers": [".claude/hooks/", "harness/claude-hooks/"],
+      "triggers": [
+        ".claude/hooks/",
+        "harness/agent-writable.txt",
+        "harness/claude-hooks/bash-cases.json",
+        "harness/claude-hooks/rules.json"
+      ],
       "reason": "셸 훅 규칙 자기 검사. 규칙 원소를 하나씩 빼며 모든 사례를 다시 판정한다"
     },
     {

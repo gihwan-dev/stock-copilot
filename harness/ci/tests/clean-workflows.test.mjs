@@ -23,6 +23,9 @@ import {
   LINUX_COVERAGE_JOBS,
   LINUX_TEST_JOBS,
   LINUX_XTASK_JOBS,
+  MASTER_APP_LINUX_JOBS,
+  MASTER_HOOKS_LINUX_JOBS,
+  MASTER_SCREEN_JOBS,
   SCREEN_JOBS,
 } from "../split-jobs.mjs";
 import { installActionSpec, readTools } from "../tools.mjs";
@@ -66,7 +69,36 @@ const workflows = [
     "ubuntu-24.04-arm",
     `node harness/ci/linux/offline.mjs just coverage-check --shard ${index + 1}/${LINUX_COVERAGE_JOBS.length} --write target/coverage/shard.json`,
   ]),
-  [".github/workflows/ci.yml", "macos", "macos-15", 'just base="$BASE" check'],
+  [
+    ".github/workflows/ci.yml",
+    "master-static",
+    "ubuntu-24.04-arm",
+    'just base="$BASE" check-gate static',
+  ],
+  ...MASTER_SCREEN_JOBS.map((name, index) => [
+    ".github/workflows/ci.yml",
+    name,
+    "ubuntu-24.04",
+    `just base="$BASE" check-gate screen ${index + 1}/${MASTER_SCREEN_JOBS.length}`,
+  ]),
+  ...MASTER_APP_LINUX_JOBS.map((name, index) => [
+    ".github/workflows/ci.yml",
+    name,
+    "ubuntu-24.04-arm",
+    `just base="$BASE" check-gate app-linux ${index + 1}/${MASTER_APP_LINUX_JOBS.length}`,
+  ]),
+  ...MASTER_HOOKS_LINUX_JOBS.map((name, index) => [
+    ".github/workflows/ci.yml",
+    name,
+    "ubuntu-24.04",
+    `just base="$BASE" check-gate hooks-linux-${index + 1}`,
+  ]),
+  [
+    ".github/workflows/ci.yml",
+    "macos",
+    "macos-15",
+    'just base="$BASE" check-gate macos',
+  ],
   [
     ".github/workflows/merge-gate.yml",
     "merge-gate-static",
@@ -85,12 +117,6 @@ const workflows = [
     "macos-15",
     'just base="$BASE" check-gate macos',
   ],
-  [
-    ".github/workflows/merge-gate.yml",
-    "merge-gate-macos-check",
-    "macos-15",
-    'just base="$BASE" check-gate macos-check',
-  ],
   ...SCREEN_JOBS.map((name, index) => [
     ".github/workflows/merge-gate.yml",
     name,
@@ -106,7 +132,7 @@ const workflows = [
   ...HOOKS_LINUX_JOBS.map((name, index) => [
     ".github/workflows/merge-gate.yml",
     name,
-    index === 0 ? "ubuntu-24.04-arm" : "ubuntu-24.04",
+    "ubuntu-24.04",
     `just base="$BASE" check-gate hooks-linux-${index + 1}`,
   ]),
   [

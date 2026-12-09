@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { recordProblems, tierProblems } from "../review-records/check.mjs";
 import { recordedCommits } from "../merge-gate.mjs";
 import { failureCode, remoteCheckFrom } from "../remote-check.mjs";
-import { LINUX_PARTS } from "../split-jobs.mjs";
+import { LINUX_PARTS, MASTER_EXTRA_JOBS } from "../split-jobs.mjs";
 import { repoRoot } from "./signature-repo.mjs";
 
 const record = (rows, headings, measured) => `# 리뷰 기록 X-999
@@ -303,8 +303,16 @@ test("미배정 정황에 단계가 null이면 원인을 확정하지 않는다"
     steps: [],
   };
   const parts = LINUX_PARTS.map((name) => ({ ...linux, name }));
+  const masterExtras = MASTER_EXTRA_JOBS.map((name) => ({ ...linux, name }));
   assert.equal(
-    failureCode(sha, run, [...parts, linux, unknown, plan, verdict]),
+    failureCode(sha, run, [
+      ...parts,
+      linux,
+      unknown,
+      ...masterExtras,
+      plan,
+      verdict,
+    ]),
     "INVALID_EVIDENCE",
   );
   assert.equal(
@@ -312,6 +320,7 @@ test("미배정 정황에 단계가 null이면 원인을 확정하지 않는다"
       ...parts,
       { ...linux, conclusion: "failure", steps: [{ conclusion: "failure" }] },
       unknown,
+      ...masterExtras,
       plan,
       verdict,
     ]),

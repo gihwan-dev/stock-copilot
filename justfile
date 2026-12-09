@@ -189,10 +189,8 @@ gate-test-diff-linux: check-node require-base-node
 
 [env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
 gate-macos: check-node require-base-node check-rust-setup
-    node harness/ci/slow-tests.mjs {{quote(base)}} nextest --macos-only
-
-gate-macos-check: check-node require-base-node check-rust-setup
     "{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)
+    node harness/ci/slow-tests.mjs {{quote(base)}} nextest --macos-only
     node harness/sqlcipher/check.mjs
     node harness/generated-files/check.mjs
     "{{just_executable()}}" test-diff-macos {{quote(base)}}
@@ -212,9 +210,6 @@ gate-hooks-linux-1: check-node require-base-node check-pnpm
     node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/claude-hooks/tests/*.test.mjs' --linux-hooks
     node --test 'harness/codex-hooks/tests/*.test.mjs'
     node --test 'harness/antigravity-hooks/tests/*.test.mjs'
-
-gate-hooks-linux-2: check-node require-base-node check-pnpm
-    pnpm install --frozen-lockfile --ignore-scripts
     node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/ci/tests/*.test.mjs'
 
 clippy manifest *flags:
