@@ -54,11 +54,14 @@ export const cardAction = (
   card: SignalCardView,
   pending?: EntityId,
 ): CardAction => {
-  if (card.orderSwitch === "off") return { kind: "switch-off" };
-  if (pending !== undefined) return { kind: "order", proposal: pending };
+  if (pending !== undefined)
+    return card.orderSwitch === "off"
+      ? { kind: "switch-off" }
+      : { kind: "order", proposal: pending };
   if (card.market === "closed") return { kind: "market-closed" };
   if (card.sizing.kind === "zero") return { kind: "zero-quantity" };
   if (card.proposal === undefined) return { kind: "no-order" };
+  if (card.orderSwitch === "off") return { kind: "switch-off" };
   return { kind: "order", proposal: card.proposal };
 };
 

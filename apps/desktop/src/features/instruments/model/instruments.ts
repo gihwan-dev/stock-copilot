@@ -91,16 +91,21 @@ export const useThesis = (
     queryKey: [...queryKeys.thesis, id],
     queryFn: () => load(id),
   });
+  const refresh = (): void => {
+    detach({ kind: "invalidate-queries", client, keys: [queryKeys.thesis] });
+  };
   const mutation = useMutation({
     mutationFn: (decision: {
       readonly base_version: EntityId;
       readonly sequence: EntityId;
       readonly action: "confirm" | "reject";
     }) => load(id, decision),
-    onSuccess: (result) =>
-      result.kind === "ok"
-        ? client.setQueryData([...queryKeys.thesis, id], result)
-        : undefined,
+    onSuccess: (result) => {
+      if (result.kind === "ok")
+        return client.setQueryData([...queryKeys.thesis, id], result);
+      refresh();
+      return undefined;
+    },
   });
   const settled =
     mutation.isError || mutation.data?.kind === "err" ? "failed" : "idle";
@@ -119,9 +124,7 @@ export const useThesis = (
         ? "empty"
         : "filled",
     ),
-    retry: (): void => {
-      detach({ kind: "invalidate-queries", client, keys: [queryKeys.thesis] });
-    },
+    retry: refresh,
   };
 };
 

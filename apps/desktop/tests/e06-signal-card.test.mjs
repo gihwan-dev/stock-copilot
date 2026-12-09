@@ -177,6 +177,32 @@ test("E-06 order buttons appear only when the switch is on, the market is open, 
   }
 });
 
+test("ineligible cards do not suggest enabling orders", async () => {
+  const bundle = await screenDom(bundleSource);
+  try {
+    const w = bundle.open();
+    for (const overrides of [
+      { market: "closed" },
+      {
+        sizing: { kind: "zero", reason: w.fx.free("주문 가능 수량이 없어요") },
+      },
+      { proposal: undefined },
+    ]) {
+      const view = w.mount([w.card({ ...overrides, orderSwitch: "off" })]);
+      const text = await w.waitText(view, "예시전자");
+      assert.equal(
+        text.includes("주문 켜기"),
+        false,
+        JSON.stringify(overrides),
+      );
+      assert.equal(orderButtons(view), 0);
+      w.cleanup();
+    }
+  } finally {
+    bundle.close();
+  }
+});
+
 test("fin-gaps: a stored proposal with sizing still pending offers the order button and orders off explain how to turn them on", async () => {
   const bundle = await screenDom(bundleSource);
   try {
@@ -325,7 +351,14 @@ test("a remounted signal retries its journal proposal only while orders are enab
     for (const orderSwitch of ["off", "on"]) {
       const calls = [];
       const view = w.mount(
-        [w.card({ orderSwitch, unknownProposal: w.fx.id("original") })],
+        [
+          w.card({
+            orderSwitch,
+            market: "closed",
+            proposal: undefined,
+            unknownProposal: w.fx.id("original"),
+          }),
+        ],
         {
           requestOrderApproval: (...args) => {
             calls.push(args);
