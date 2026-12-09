@@ -1,6 +1,6 @@
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use application::{AiRunId, Clock, RunKind, SecretValue};
@@ -29,6 +29,12 @@ pub enum TokenError {
     InvalidAuthLineLimit,
     ExpirationOverflow,
     CollectionRunNotAllowed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActiveRunBindError {
+    SessionInactive,
+    AlreadyBound,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +177,7 @@ impl AuthenticatedRun {
 
 pub(crate) struct RunAuthBinding<C: Clock> {
     run_id: AiRunId,
+    active_run_id: OnceLock<AiRunId>,
     run_kind: RunKind,
     token: RunAuthToken,
     issued_at: Timestamp,
@@ -212,6 +219,7 @@ impl<C: Clock> RunAuthBinding<C> {
         let (revoke_tx, _revoke_rx) = watch::channel(TokenStatus::Active);
         Ok(Self {
             run_id,
+            active_run_id: OnceLock::new(),
             run_kind,
             token,
             issued_at,
@@ -225,6 +233,20 @@ impl<C: Clock> RunAuthBinding<C> {
     #[must_use]
     pub(crate) const fn run_id(&self) -> &AiRunId {
         &self.run_id
+    }
+
+    #[must_use]
+    pub(crate) fn active_run_id(&self) -> &AiRunId {
+        self.active_run_id.get().unwrap_or(&self.run_id)
+    }
+
+    pub(crate) fn bind_active_run_id(&self, next: AiRunId) -> Result<(), ActiveRunBindError> {
+        if self.ensure_active().is_err() {
+            return Err(ActiveRunBindError::SessionInactive);
+        }
+        self.active_run_id
+            .set(next)
+            .map_err(|_existing| ActiveRunBindError::AlreadyBound)
     }
 
     #[must_use]

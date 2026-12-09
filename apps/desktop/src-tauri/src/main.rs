@@ -5,7 +5,9 @@ use src_tauri::ai_commands::{
 };
 use src_tauri::ai_runtime::{
     AiAvailability, AttachableAi, BridgeLocation, ChatTurnBook, LateAi, McpAttachedAi, McpRunLink,
-    McpServerHost, McpServerHostParts, RoutedAi, RunMetadataBook, WebModelBoard,
+    McpServerHost, McpServerHostParts, RoutedAi, RunMetadataBook, WarmBoxFuture, WarmChatLifecycle,
+    WarmChatPool, WarmChatSettingsSubscriber, WarmChatSlot, WarmHandle, WarmLiveness,
+    WarmPrewarmProbe, WarmProviderBackend, WarmRefillMode, WebModelBoard, warm_chat_event_kinds,
 };
 use src_tauri::antigravity::{AntigravityConfig, AntigravityHostEnvironment, AntigravityProvider};
 use src_tauri::audit_queue::AuditEventQueue;
@@ -77,6 +79,7 @@ use src_tauri::signal_flow::{
     BridgedSignalPipeline, FlowReestimate, OrderContexts, ProductSignalData, ProductSignalPipeline,
     ProposalInstruments, SignalDataParts, SignalPipelineSlot,
 };
+use src_tauri::task_models::ResolvedChatSettings;
 use src_tauri::toss_link::{
     ProbeFailure, ProbeResult, SharedClock, SharedSecrets, TossLink, TossLinkState, TossProbe,
 };
@@ -92,7 +95,6 @@ use src_tauri::{
     database::{DatabaseFactory, DatabaseKeyProvision},
     ports::Ports,
     product_ports::ProductPorts,
-    unavailable::Unavailable,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -255,6 +257,7 @@ fn boot_ai_and_ports(
         &ChatTurnBook,
         &Arc<AppCommandSlot<tauri::Wry>>,
     ),
+    warm_chat_slot: &WarmChatSlot,
 ) -> Result<
     (
         Ports<AppPortTypes>,
@@ -269,6 +272,9 @@ fn boot_ai_and_ports(
         (toss, clock, &events, repositories),
         (directory, estimate_runs, turns, app_commands),
     )?;
+    if let Some(lifecycle) = ai.warm_chat_lifecycle.as_ref() {
+        warm_chat_slot.bind(Arc::clone(lifecycle));
+    }
     let self_check = product_self_check(&ai, repositories, clock);
     let (web_model, board) = (ai.web_model.clone(), ai.self_check_board.clone());
     let ports = product_ports(repositories, (notifier, toss), clock, events, ai);
@@ -285,6 +291,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let collector_parts = prepare_collector(&shared_clock, &mut toss);
     let (tracking_slot, holdings_sync_slot) =
         bind_stream_and_tracking(&slots.ui_events, &toss.stream);
+    let warm_chat_slot = slots.ui_events.warm_chat_slot();
     let (turns, app_commands) = (ChatTurnBook::new(), Arc::new(AppCommandSlot::default()));
     let (directory, estimate_runs) = (toss.directory.clone(), EstimateRunBook::new());
     let (ports, self_check, web_model, board) = boot_ai_and_ports(
@@ -292,6 +299,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (&toss, &shared_clock, &repositories),
         (slots.notifier, slots.events),
         (&directory, &estimate_runs, &turns, &app_commands),
+        &warm_chat_slot,
     )?;
     let order_slots = (&slots.journal, &tracking_slot);
     let (holdings, order_tracking) = product_holdings_and_tracking(
@@ -316,7 +324,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         order_slots,
     )
     .manage(slots.notification_handle)
-    .manage(slots.intraday);
+    .manage(slots.intraday)
+    .manage(warm_chat_slot);
     let builder = manage_tracking_states(
         with_flows,
         &toss,
@@ -1692,6 +1701,17 @@ fn prepare_login_start(app: &tauri::App<tauri::Wry>) {
     }
 }
 
+fn start_warm_chat(app: &tauri::AppHandle<tauri::Wry>) {
+    if let Some(slot) = tauri::Manager::try_state::<WarmChatSlot>(app) {
+        let warm_chat = slot.inner().clone();
+        let handle = app.clone();
+        let _started = tauri::async_runtime::spawn(async move {
+            let _setup = src_tauri::database::wait_for_setup(&handle).await;
+            warm_chat.schedule_prewarm();
+        });
+    }
+}
+
 fn run_primary(app: tauri::App<tauri::Wry>) -> Result<(), Box<dyn std::error::Error>> {
     let socket_path = SocketPath::try_new(
         tauri::Manager::path(&app)
@@ -1710,6 +1730,7 @@ fn run_primary(app: tauri::App<tauri::Wry>) -> Result<(), Box<dyn std::error::Er
             prepare_login_start(&app);
             start_updates(app.handle());
             start_toss_check(app.handle());
+            start_warm_chat(app.handle());
             run_app(app, |handle, code| {
                 stop_web_model(handle);
                 handle.exit(code.as_i32());
@@ -1986,7 +2007,7 @@ fn product_ports(
         chat_repository: Arc::clone(repositories),
         chat_ledger: Arc::clone(repositories),
         chat_queue: ai.queue,
-        warm_chat: Arc::new(Unavailable),
+        warm_chat: ai.warm_chat,
         ai_jobs: ai.jobs,
         portfolios: Arc::clone(&toss.portfolios),
         transactions: Arc::clone(repositories),
@@ -2614,6 +2635,13 @@ type ProductRouter = RoutedAi<
     SqliteRepositories,
 >;
 type ProductAi = AiAvailability<McpAttachedAi<ProductRouter, ProductMcpHost>>;
+type ProductWarmPool = WarmChatPool<
+    ProductWarmBackend,
+    ProductMcpHost,
+    SqliteRepositories,
+    platform_macos::SystemClock,
+>;
+type ProductWarmChat = AiAvailability<ProductWarmPool>;
 type ProductQueue = ai_claude_code::AiRunnerQueue<ProductAi>;
 #[derive(Debug)]
 struct LiveSourcePorts;
@@ -2632,6 +2660,7 @@ type AppPortTypes = ProductPorts<
     ProductBroker,
     store_sqlite::SqlitePortfolioStore,
     LiveSourcePorts,
+    ProductWarmChat,
 >;
 
 const ALLOWED_BUILTIN_PLUGINS: [&str; 4] = [
@@ -2649,6 +2678,7 @@ const DEFAULT_ANTIGRAVITY_MODEL: &str = "gemini-4-neon";
 const CODEX_HOME_OVERRIDE_ENV: &str = "STOCK_COPILOT_CODEX_HOME";
 const GEMINI_API_KEY_ENV: &str = "GEMINI_API_KEY";
 
+#[derive(Clone)]
 struct ProductClaude {
     provider: Arc<ai_claude_code::ClaudeCodeProvider>,
     bridge: BridgeLocation,
@@ -2784,6 +2814,7 @@ impl AttachableAi for ProductClaude {
     }
 }
 
+#[derive(Clone)]
 struct ProductCodex {
     provider: Arc<ai_codex::CodexProvider>,
     bridge: BridgeLocation,
@@ -3134,8 +3165,226 @@ impl src_tauri::ai_runtime::AiRunObserver for ProductAiRunObserver {
     }
 }
 
+enum ProductWarmHandle {
+    Claude(ai_claude_code::ClaudeWarmSession),
+    Codex(ai_codex::CodexWarmSession),
+}
+
+impl WarmHandle for ProductWarmHandle {
+    fn provider(&self) -> application::AiProviderKind {
+        match self {
+            Self::Claude(_) => application::AiProviderKind::Claude,
+            Self::Codex(_) => application::AiProviderKind::Codex,
+        }
+    }
+
+    fn max_age(&self) -> domain::TimeSpan {
+        let seconds = match self {
+            Self::Claude(_) => ai_claude_code::CLAUDE_WARM_MAX_AGE_SECONDS,
+            Self::Codex(_) => ai_codex::CODEX_WARM_MAX_AGE_SECONDS,
+        };
+        match domain::TimeSpan::try_new(
+            domain::SpanSeconds::new(seconds),
+            domain::Nanosecond::new(0_u32),
+        ) {
+            Ok(span) => span,
+            Err(_) => domain::TimeSpan::DAY,
+        }
+    }
+
+    fn liveness(&self) -> WarmBoxFuture<'_, WarmLiveness> {
+        Box::pin(async move {
+            match self {
+                Self::Claude(session) => match session.liveness().await {
+                    ai_claude_code::ClaudeWarmLiveness::Alive => WarmLiveness::Alive,
+                    ai_claude_code::ClaudeWarmLiveness::Exited => WarmLiveness::Exited,
+                },
+                Self::Codex(session) => match session.liveness() {
+                    ai_codex::CodexWarmLiveness::Alive => WarmLiveness::Alive,
+                    ai_codex::CodexWarmLiveness::Exited => WarmLiveness::Exited,
+                },
+            }
+        })
+    }
+
+    fn shutdown(self) -> WarmBoxFuture<'static, ()> {
+        Box::pin(async move {
+            match self {
+                Self::Claude(session) => session.shutdown().await,
+                Self::Codex(session) => shutdown_codex_warm(session).await,
+            }
+        })
+    }
+}
+
+async fn shutdown_codex_warm(session: ai_codex::CodexWarmSession) {
+    let _done = tauri::async_runtime::spawn_blocking(move || {
+        session.shutdown();
+    })
+    .await;
+}
+
+#[derive(Debug)]
+enum ProductWarmStream {
+    Claude(ai_claude_code::ClaudeEventStream),
+    Codex(ai_codex::CodexEventStream),
+}
+
+impl application::AiEventStream for ProductWarmStream {
+    fn stream_failure(&self) -> Option<application::StreamFailure> {
+        match self {
+            Self::Claude(stream) => stream.stream_failure(),
+            Self::Codex(stream) => stream.stream_failure(),
+        }
+    }
+
+    fn search_observations(&self) -> &[application::SearchObservation] {
+        match self {
+            Self::Claude(stream) => stream.search_observations(),
+            Self::Codex(stream) => stream.search_observations(),
+        }
+    }
+
+    async fn next(&mut self) -> Result<Option<application::AiEvent>, InformationError> {
+        match self {
+            Self::Claude(stream) => stream.next().await,
+            Self::Codex(stream) => stream.next().await,
+        }
+    }
+}
+
+struct ProductWarmBackend {
+    claude: Option<ProductClaude>,
+    codex: Option<ProductCodex>,
+}
+
+impl std::fmt::Debug for ProductWarmBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProductWarmBackend")
+            .field("has_claude", &self.claude.is_some())
+            .field("has_codex", &self.codex.is_some())
+            .finish()
+    }
+}
+
+impl ProductWarmBackend {
+    const fn unavailable() -> InformationError {
+        InformationError::Unavailable(application::ResetTime::NotProvided)
+    }
+
+    async fn prewarm_claude(
+        &self,
+        spec: RunSpec,
+        settings: ResolvedChatSettings,
+        link: McpRunLink,
+    ) -> Result<WarmPrewarmProbe<ProductWarmHandle>, InformationError> {
+        let claude = self.claude.as_ref().ok_or_else(Self::unavailable)?;
+        claude.config_dir.set(settings.config_dir.as_deref());
+        let attachment = claude.attachment(link)?;
+        let outcome = claude
+            .provider
+            .prewarm_chat_attached(&spec, attachment)
+            .await?;
+        match outcome {
+            ai_claude_code::ClaudeWarmOutcome::Ready(session) => {
+                Ok(WarmPrewarmProbe::Ready(ProductWarmHandle::Claude(session)))
+            }
+            ai_claude_code::ClaudeWarmOutcome::Rejected(check) => {
+                Ok(WarmPrewarmProbe::Rejected(check))
+            }
+        }
+    }
+
+    async fn prewarm_codex(
+        &self,
+        spec: RunSpec,
+        link: McpRunLink,
+    ) -> Result<WarmPrewarmProbe<ProductWarmHandle>, InformationError> {
+        let codex = self.codex.as_ref().ok_or_else(Self::unavailable)?;
+        let attachment = codex.attachment(link)?;
+        let provider = Arc::clone(&codex.provider);
+        let outcome = tauri::async_runtime::spawn_blocking(move || {
+            provider.prewarm_chat_attached(&spec, attachment)
+        })
+        .await
+        .map_err(|_join| Self::unavailable())??;
+        match outcome {
+            ai_codex::CodexWarmOutcome::Ready(session) => {
+                Ok(WarmPrewarmProbe::Ready(ProductWarmHandle::Codex(session)))
+            }
+            ai_codex::CodexWarmOutcome::Rejected(check) => Ok(WarmPrewarmProbe::Rejected(check)),
+        }
+    }
+
+    async fn send_codex_warm(
+        &self,
+        session: ai_codex::CodexWarmSession,
+        spec: RunSpec,
+        history: ChatHistory,
+        message: domain::UntrustedText,
+    ) -> Result<ProductWarmStream, InformationError> {
+        let codex = self.codex.as_ref().ok_or_else(Self::unavailable)?;
+        let tuned = codex.prepare(spec).await;
+        let provider = Arc::clone(&codex.provider);
+        let stream = tauri::async_runtime::spawn_blocking(move || {
+            provider.send_on_warm(session, &tuned, &history, &message)
+        })
+        .await
+        .map_err(|_join| Self::unavailable())??;
+        Ok(ProductWarmStream::Codex(stream))
+    }
+}
+
+impl WarmProviderBackend for ProductWarmBackend {
+    type Handle = ProductWarmHandle;
+    type Stream = ProductWarmStream;
+
+    fn prewarm_with_mcp(
+        &self,
+        spec: RunSpec,
+        settings: ResolvedChatSettings,
+        link: McpRunLink,
+    ) -> WarmBoxFuture<'_, Result<WarmPrewarmProbe<Self::Handle>, InformationError>> {
+        Box::pin(async move {
+            match settings.provider {
+                application::AiProviderKind::Claude => {
+                    self.prewarm_claude(spec, settings, link).await
+                }
+                application::AiProviderKind::Codex => self.prewarm_codex(spec, link).await,
+                application::AiProviderKind::Antigravity => Err(Self::unavailable()),
+            }
+        })
+    }
+
+    fn send_on_warm(
+        &self,
+        handle: Self::Handle,
+        spec: RunSpec,
+        history: ChatHistory,
+        message: domain::UntrustedText,
+    ) -> WarmBoxFuture<'_, Result<Self::Stream, InformationError>> {
+        Box::pin(async move {
+            match handle {
+                ProductWarmHandle::Claude(session) => {
+                    let claude = self.claude.as_ref().ok_or_else(Self::unavailable)?;
+                    claude
+                        .provider
+                        .send_on_warm(session, &spec, &history, &message)
+                        .await
+                        .map(ProductWarmStream::Claude)
+                }
+                ProductWarmHandle::Codex(session) => {
+                    self.send_codex_warm(session, spec, history, message).await
+                }
+            }
+        })
+    }
+}
+
 struct ProductAiParts {
     ai: Arc<ProductAi>,
+    warm_chat: Arc<ProductWarmChat>,
+    warm_chat_lifecycle: Option<Arc<dyn WarmChatLifecycle>>,
     queue: Arc<ProductQueue>,
     jobs: Arc<ProductAiJobs>,
     claude_installed: ClaudeInstall,
@@ -3179,14 +3428,23 @@ fn assemble_ai(
         Arc::<platform_macos::SystemClock>::clone(clock);
     let self_check_board = SelfCheckBoard::new(Arc::clone(&shared_clock), Arc::clone(events));
     let routed = routed_ai(setup, clock, events, repositories, &self_check_board);
-    let web_model = routed
-        .as_ref()
-        .map_or_else(WebModelParts::default, |(_attached, parts)| parts.clone());
-    let ai = Arc::new(
-        routed.map_or(AiAvailability::Missing, |(attached, _board)| {
-            AiAvailability::Ready(attached)
-        }),
-    );
+    let (ai, warm_chat, warm_chat_lifecycle, web_model) = match routed {
+        Some((attached, warm_pool, parts)) => {
+            let lifecycle: Arc<dyn WarmChatLifecycle> = Arc::new(warm_pool.clone());
+            (
+                Arc::new(AiAvailability::Ready(attached)),
+                Arc::new(AiAvailability::Ready(warm_pool)),
+                Some(lifecycle),
+                parts,
+            )
+        }
+        None => (
+            Arc::new(AiAvailability::Missing),
+            Arc::new(AiAvailability::Missing),
+            None,
+            WebModelParts::default(),
+        ),
+    };
     let queue = Arc::new(ai_claude_code::AiRunnerQueue::with_default_policy(
         Arc::clone(&ai),
         shared_clock,
@@ -3198,6 +3456,8 @@ fn assemble_ai(
     });
     Ok(ProductAiParts {
         ai,
+        warm_chat,
+        warm_chat_lifecycle,
         queue,
         jobs,
         claude_installed,
@@ -4542,7 +4802,11 @@ fn routed_ai(
     events: &Arc<application::EventBus>,
     repositories: &Arc<SqliteRepositories>,
     self_check_board: &SelfCheckBoard,
-) -> Option<(McpAttachedAi<ProductRouter, ProductMcpHost>, WebModelParts)> {
+) -> Option<(
+    McpAttachedAi<ProductRouter, ProductMcpHost>,
+    ProductWarmPool,
+    WebModelParts,
+)> {
     let runs = RunMetadataBook::new().with_hasher(Arc::new(store_sqlite::Sha256PromptHasher));
     let collector = LateAi::<ProductRouter>::new();
     let registry = product_catalog(&setup, clock, events, repositories, (&runs, &collector))?;
@@ -4552,6 +4816,10 @@ fn routed_ai(
     if claude_provider.is_none() && codex_provider.is_none() && antigravity_provider.is_none() {
         return None;
     }
+    let warm_backend = Arc::new(ProductWarmBackend {
+        claude: claude_provider.clone(),
+        codex: codex_provider.clone(),
+    });
     let antigravity_cli = antigravity_provider
         .as_ref()
         .map(|antigravity| Arc::clone(&antigravity.provider));
@@ -4567,7 +4835,7 @@ fn routed_ai(
     let web_model = web_model_parts(&router, antigravity_cli);
     start_web_model_check(&router);
     let _bound = collector.bind(Arc::clone(&router));
-    let host = McpServerHost::new(McpServerHostParts {
+    let host = Arc::new(McpServerHost::new(McpServerHostParts {
         clock: Arc::clone(clock),
         inspector: mcp_server::PeerInspectorMode::Configured(Arc::new(PsPeerInspector::default())),
         config: mcp_server::McpServerConfig::default_config().ok()?,
@@ -4575,18 +4843,28 @@ fn routed_ai(
         ledger: mcp_server::ToolLedgerMode::Configured(Arc::clone(repositories)),
         base_dir: setup.mcp_base,
         bridge: setup.bridge,
-    });
-    let observer = Arc::new(ProductAiRunObserver {
+    }));
+    let observer: Arc<dyn src_tauri::ai_runtime::AiRunObserver> = Arc::new(ProductAiRunObserver {
         board: self_check_board.clone(),
         repositories: Arc::clone(repositories),
         events: Arc::clone(events),
     });
+    let warm_pool = WarmChatPool::new(
+        warm_backend,
+        Arc::clone(&host),
+        Arc::clone(repositories),
+        Arc::clone(clock),
+    )
+    .with_runs(runs.clone())
+    .with_observer(Arc::clone(&observer))
+    .with_refill_mode(WarmRefillMode::Auto);
     let shared_clock: Arc<dyn application::Clock> =
         Arc::<platform_macos::SystemClock>::clone(clock);
     Some((
-        McpAttachedAi::new(router, Arc::new(host))
+        McpAttachedAi::new(router, host)
             .with_runs(runs)
             .with_observer(shared_clock, observer),
+        warm_pool,
         web_model,
     ))
 }
@@ -4751,6 +5029,7 @@ fn product_event_bus<D: NotificationDelivery + 'static>(
     let stream_slot = subscribers.ui_events.stream_slot();
     let tracking_slot = subscribers.ui_events.tracking_slot();
     let holdings_sync_slot = subscribers.ui_events.holdings_sync_slot();
+    let warm_chat_slot = subscribers.ui_events.warm_chat_slot();
     let bridge = Arc::new(scheduler::SchedulerEventBridge::new());
     let mut builder = application::EventBusBuilder::default();
     builder.subscribe(
@@ -4758,6 +5037,10 @@ fn product_event_bus<D: NotificationDelivery + 'static>(
         scheduler::BridgedSchedulerEvents(Arc::clone(&bridge)),
     );
     builder.subscribe(ui_event_kinds(), BridgedUiEvents(subscribers.ui_events));
+    builder.subscribe(
+        warm_chat_event_kinds(),
+        WarmChatSettingsSubscriber(warm_chat_slot),
+    );
     builder.subscribe(
         IntradayWatchSlot::subscribed_kinds(),
         BridgedIntradayWatch(subscribers.intraday),

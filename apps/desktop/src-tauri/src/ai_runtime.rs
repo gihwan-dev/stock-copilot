@@ -17,11 +17,19 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 #[cfg(test)]
 mod routing_tests;
+pub mod warm_chat;
 mod web_model;
+pub use warm_chat::{
+    WarmBoxFuture, WarmChatLifecycle, WarmChatPool, WarmChatSettingsSubscriber, WarmChatSlot,
+    WarmHandle, WarmLiveness, WarmPrewarmProbe, WarmProviderBackend, WarmRefillMode,
+    warm_chat_event_kinds,
+};
 use web_model::{GateAnswer, WebModelGate};
 pub use web_model::{RetryWhen, WebModelBoard, WebModelCheck};
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod warm_chat_tests;
 #[cfg(test)]
 mod web_model_tests;
 
@@ -112,6 +120,12 @@ pub trait AttachableAi: AiProvider {
 
 pub trait McpRunSession: Send + Sync + 'static {
     fn link(&self) -> Result<McpRunLink, InformationError>;
+
+    fn bind_active_run_id(&self, _run: &AiRunId) -> Result<(), InformationError> {
+        Ok(())
+    }
+
+    fn revoke(&self) {}
 }
 
 pub trait RunMcpHost: Send + Sync {
@@ -125,7 +139,7 @@ pub trait AiRunObserver: Send + Sync {
     fn on_finished(&self, record: application::AiJobFinishRecord);
 }
 
-struct RunMeter {
+pub(crate) struct RunMeter {
     provider: AiProviderKind,
     run: application::AiJobRun,
     started_at: domain::Timestamp,
@@ -136,7 +150,7 @@ struct RunMeter {
 }
 
 impl RunMeter {
-    fn start(
+    pub(crate) fn start(
         spec: &RunSpec,
         clock: &Arc<dyn Clock>,
         observer: &Arc<dyn AiRunObserver>,
@@ -154,7 +168,7 @@ impl RunMeter {
         })
     }
 
-    const fn with_provider(mut self, provider: AiProviderKind) -> Self {
+    pub(crate) const fn with_provider(mut self, provider: AiProviderKind) -> Self {
         self.provider = provider;
         self
     }
@@ -219,6 +233,16 @@ pub struct AttachedStream<S, M> {
     inner: S,
     session: Option<M>,
     meter: Option<RunMeter>,
+}
+
+impl<S, M> AttachedStream<S, M> {
+    pub(crate) const fn new(inner: S, session: Option<M>, meter: Option<RunMeter>) -> Self {
+        Self {
+            inner,
+            session,
+            meter,
+        }
+    }
 }
 
 impl<S, M> fmt::Debug for AttachedStream<S, M> {
@@ -322,7 +346,7 @@ impl RunMetadataBook {
         }
     }
 
-    fn record(&self, spec: &RunSpec) -> RunEntry {
+    pub(crate) fn record(&self, spec: &RunSpec) -> RunEntry {
         let metadata = UntrustedText::try_new(model_label(spec.model()))
             .ok()
             .zip(UntrustedText::try_new(&self.prompt_version(spec)).ok())
@@ -558,6 +582,16 @@ impl<C: Clock + 'static> McpRunSession for McpServerSession<C> {
             token: SecretValue::new(self.handle.token().as_exposed_bytes().to_vec()),
             binder: ParentPidBinder::new(move |pid| bind_parent(&weak, pid)),
         })
+    }
+
+    fn bind_active_run_id(&self, run: &AiRunId) -> Result<(), InformationError> {
+        self.handle
+            .bind_active_run_id(run.clone())
+            .map_err(|_error| missing())
+    }
+
+    fn revoke(&self) {
+        self.handle.revoke_token();
     }
 }
 

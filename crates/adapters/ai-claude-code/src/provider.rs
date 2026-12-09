@@ -7,8 +7,8 @@ use crate::decoder::{ClaudeEventDecoder, DecodedLineKind};
 use crate::error::unreadable_stream_error;
 use crate::isolation::IsolationExpectation;
 use crate::process::{
-    ActiveRunRegistry, ChildCancelGuard, SharedChild, SpawnSpec, map_line_read_failure,
-    read_bounded_line, spawn_isolated_child, write_user_message_line,
+    ActiveRunRegistry, ChildCancelGuard, ChildLiveness, SharedChild, SpawnSpec,
+    map_line_read_failure, read_bounded_line, spawn_isolated_child, write_user_message_line,
 };
 use crate::quota::{QuotaPolicy, QuotaTracker};
 use application::{
@@ -330,9 +330,120 @@ impl ClaudeCodeConfig {
 }
 
 pub const PREFLIGHT_MESSAGE: &str = "/usage";
+pub const CLAUDE_WARM_MAX_AGE_SECONDS: u64 = 600_u64;
 const PREFLIGHT_REAP_GRACE_MS: u64 = 250_u64;
 const NATURAL_EOF_REAP_GRACE_MS: u64 = 500_u64;
 const MAX_BUFFERED_ECHO_EVENTS: usize = 8_usize;
+const MAX_PREFLIGHT_DRAIN_LINES: usize = 16_usize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaudeWarmLiveness {
+    Alive,
+    Exited,
+}
+
+struct ClaudeWarmInner {
+    shared: Arc<SharedChild>,
+    stdin: std::process::ChildStdin,
+    reader: BufReader<std::process::ChildStdout>,
+    decoder: ClaudeEventDecoder,
+    workspace: RunWorkspace,
+    record_cleanup: RecordCleanup,
+    preflight_reap_grace_ms: u64,
+}
+
+impl ClaudeWarmInner {
+    fn shutdown_blocking(self) {
+        let Self {
+            shared,
+            stdin,
+            reader,
+            workspace,
+            record_cleanup,
+            preflight_reap_grace_ms,
+            ..
+        } = self;
+        {
+            let _closed_stdin = stdin;
+            let _closed_reader = reader;
+        }
+        shared.send_terminate_blocking();
+        let _reaped = shared.reap_with_grace_blocking(preflight_reap_grace_ms);
+        workspace.cleanup();
+        record_cleanup.run();
+    }
+
+    fn shutdown_nonblocking(self) {
+        let Self {
+            shared,
+            stdin,
+            reader,
+            workspace,
+            record_cleanup,
+            ..
+        } = self;
+        {
+            let _closed_stdin = stdin;
+            let _closed_reader = reader;
+        }
+        shared.cancel_and_kill_nonblocking();
+        workspace.cleanup();
+        record_cleanup.run();
+    }
+}
+
+pub struct ClaudeWarmSession {
+    inner: Option<Box<ClaudeWarmInner>>,
+}
+
+impl fmt::Debug for ClaudeWarmSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClaudeWarmSession")
+            .field("active", &self.inner.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ClaudeWarmSession {
+    #[must_use]
+    pub fn work_dir(&self) -> Option<&Path> {
+        self.inner.as_ref().map(|inner| inner.workspace.work_dir())
+    }
+
+    pub async fn liveness(&self) -> ClaudeWarmLiveness {
+        let Some(inner) = &self.inner else {
+            return ClaudeWarmLiveness::Exited;
+        };
+        match inner.shared.check_liveness().await {
+            ChildLiveness::Alive => ClaudeWarmLiveness::Alive,
+            ChildLiveness::Exited => ClaudeWarmLiveness::Exited,
+        }
+    }
+
+    pub async fn shutdown(mut self) {
+        let Some(inner) = self.inner.take() else {
+            return;
+        };
+        if tokio::task::spawn_blocking(move || inner.shutdown_blocking())
+            .await
+            .is_err()
+        {}
+    }
+}
+
+impl Drop for ClaudeWarmSession {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.take() {
+            inner.shutdown_nonblocking();
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum ClaudeWarmOutcome {
+    Ready(ClaudeWarmSession),
+    Rejected(IsolationCheck),
+}
 
 static PROBE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_u64);
 
@@ -532,6 +643,115 @@ impl ClaudeCodeProvider {
     ) -> Result<IsolationCheck, InformationError> {
         self.probe_isolation(RunKind::Analysis, Some(attachment))
             .await
+    }
+
+    pub async fn prewarm_chat_attached(
+        &self,
+        spec: &RunSpec,
+        mut attachment: RunMcpAttachment,
+    ) -> Result<ClaudeWarmOutcome, InformationError> {
+        if spec.kind() != RunKind::Analysis {
+            return Err(InformationError::InvalidResponse(
+                ResponseMismatch::Validation,
+            ));
+        }
+        let (workspace, spawn_spec, token_inclusion) = self
+            .prepare_spawn_with(spec, Some(&attachment))
+            .map_err(CommandBuildError::to_information_error)?;
+        let token_for_child = match token_inclusion {
+            TokenEnvInclusion::Included => Some(attachment.token()),
+            TokenEnvInclusion::Omitted => None,
+        };
+        let spawned = spawn_isolated_child(&spawn_spec, token_for_child)
+            .map_err(|_error| InformationError::Unavailable(ResetTime::NotProvided))?;
+        if let Some(notice) = attachment.take_notice() {
+            notice.notify(spawned.pid);
+        }
+        let expectation = self.config.expectation_for(RunKind::Analysis);
+        let record_cleanup = RecordCleanup::new(self.config.cli_projects_dir(), &workspace);
+        let last_cli_version = Arc::clone(&self.last_cli_version);
+        let preflight_reap_grace_ms = self.config.preflight_reap_grace_ms;
+        tokio::task::spawn_blocking(move || {
+            complete_warm_preflight(WarmPreflightInput {
+                shared: spawned.shared,
+                stdin: spawned.stdin,
+                stdout: spawned.stdout,
+                expectation,
+                workspace,
+                record_cleanup,
+                last_cli_version,
+                preflight_reap_grace_ms,
+            })
+        })
+        .await
+        .map_err(|_join| InformationError::Unavailable(ResetTime::NotProvided))?
+    }
+
+    pub async fn send_on_warm(
+        &self,
+        mut warm: ClaudeWarmSession,
+        spec: &RunSpec,
+        history: &ChatHistory,
+        message: &UntrustedText,
+    ) -> Result<ClaudeEventStream, InformationError> {
+        let Some(inner) = warm.inner.take().map(|boxed| *boxed) else {
+            return Err(InformationError::Unavailable(ResetTime::NotProvided));
+        };
+        if inner.shared.check_liveness().await != ChildLiveness::Alive {
+            let _done = tokio::task::spawn_blocking(move || inner.shutdown_blocking()).await;
+            return Err(InformationError::Unavailable(ResetTime::NotProvided));
+        }
+        let prompt_text = if history.messages().is_empty() {
+            format_run_input(spec.input())
+        } else {
+            format_resumed_prompt(history, message)
+        };
+        let written = tokio::task::spawn_blocking(move || {
+            let mut held = inner;
+            if write_user_message_line(&mut held.stdin, &prompt_text).is_err() {
+                held.shutdown_blocking();
+                return Err(InformationError::Unavailable(ResetTime::NotProvided));
+            }
+            Ok(held)
+        })
+        .await
+        .map_err(|_join| InformationError::Unavailable(ResetTime::NotProvided))??;
+        let run_id_key = String::from(spec.id().as_str());
+        self.active_runs
+            .register(run_id_key.clone(), Arc::clone(&written.shared))
+            .await;
+        let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+        let cancel_guard = ChildCancelGuard::new(Arc::clone(&written.shared));
+        let shared_for_fallback = Arc::clone(&written.shared);
+        let warm_ctx = WarmReaderContext {
+            run_id: run_id_key,
+            inner: written,
+            active_runs: Arc::clone(&self.active_runs),
+            last_usage: Arc::clone(&self.last_usage),
+            quota_tracker: self.quota_tracker.as_ref().map(Arc::clone),
+            clock: self.clock.as_ref().map(Arc::clone),
+            tx,
+        };
+        let spawned_thread = std::thread::Builder::new()
+            .name(String::from("claude-warm-stream-reader"))
+            .spawn(move || run_warm_reader_loop(warm_ctx));
+        if spawned_thread.is_err() {
+            let _reaped = shared_for_fallback.force_kill_and_reap().await;
+            self.active_runs.unregister(spec.id().as_str()).await;
+            return Err(InformationError::Unavailable(ResetTime::NotProvided));
+        }
+        Ok(ClaudeEventStream {
+            rx,
+            finished: StreamState::Open,
+            reply: match self.config.briefing_schema_for(spec) {
+                Some(_) => ReplyShape::Schema(String::new()),
+                None => ReplyShape::Streamed,
+            },
+            structured_output: None,
+            observations: Vec::new(),
+            failure: None,
+            _cancel_guard: cancel_guard,
+        })
     }
 
     async fn probe_isolation(
@@ -1013,15 +1233,207 @@ fn continue_after_preflight(
     decode_stdout_loop(Some(stdin), reader, decoder, sinks)
 }
 
+struct WarmPreflightInput {
+    shared: Arc<SharedChild>,
+    stdin: std::process::ChildStdin,
+    stdout: std::process::ChildStdout,
+    expectation: IsolationExpectation,
+    workspace: RunWorkspace,
+    record_cleanup: RecordCleanup,
+    last_cli_version: Arc<Mutex<Option<String>>>,
+    preflight_reap_grace_ms: u64,
+}
+
+fn complete_warm_preflight(
+    input: WarmPreflightInput,
+) -> Result<ClaudeWarmOutcome, InformationError> {
+    let mut inner = ClaudeWarmInner {
+        shared: input.shared,
+        stdin: input.stdin,
+        reader: BufReader::new(input.stdout),
+        decoder: ClaudeEventDecoder::new(input.expectation),
+        workspace: input.workspace,
+        record_cleanup: input.record_cleanup,
+        preflight_reap_grace_ms: input.preflight_reap_grace_ms,
+    };
+    if write_user_message_line(&mut inner.stdin, PREFLIGHT_MESSAGE).is_err() {
+        inner.shutdown_blocking();
+        return Err(InformationError::Unavailable(ResetTime::NotProvided));
+    }
+    let Ok(Some(init_line)) = map_line_read_failure(read_bounded_line(&mut inner.reader)) else {
+        inner.shutdown_blocking();
+        return Err(InformationError::InvalidResponse(
+            ResponseMismatch::Validation,
+        ));
+    };
+    let init_events = match inner.decoder.decode_line(&init_line) {
+        Ok(events) => events,
+        Err(error) => {
+            inner.shutdown_blocking();
+            return Err(error.to_information_error());
+        }
+    };
+    if let Some(version) = inner.decoder.last_cli_version() {
+        *input.last_cli_version.blocking_lock() = Some(String::from(version));
+    }
+    let Some(AiEvent::IsolationChecked(check)) = init_events.into_iter().next() else {
+        inner.shutdown_blocking();
+        return Err(InformationError::InvalidResponse(
+            ResponseMismatch::Validation,
+        ));
+    };
+    match check {
+        IsolationCheck::Passed => {}
+        IsolationCheck::Rejected(failure) => {
+            inner.shutdown_blocking();
+            return Ok(ClaudeWarmOutcome::Rejected(IsolationCheck::Rejected(
+                failure,
+            )));
+        }
+    }
+    if drain_warm_preflight_zero_result(&mut inner.reader, &mut inner.decoder).is_err() {
+        inner.shutdown_blocking();
+        return Err(InformationError::InvalidResponse(
+            ResponseMismatch::Validation,
+        ));
+    }
+    if inner.shared.check_liveness_blocking() != ChildLiveness::Alive {
+        inner.shutdown_blocking();
+        return Err(InformationError::Unavailable(ResetTime::NotProvided));
+    }
+    Ok(ClaudeWarmOutcome::Ready(ClaudeWarmSession {
+        inner: Some(Box::new(inner)),
+    }))
+}
+
+fn drain_warm_preflight_zero_result(
+    reader: &mut BufReader<std::process::ChildStdout>,
+    decoder: &mut ClaudeEventDecoder,
+) -> Result<(), InformationError> {
+    for _step in 0_usize..MAX_PREFLIGHT_DRAIN_LINES {
+        let line = map_line_read_failure(read_bounded_line(reader))
+            .map_err(|error| error.to_information_error())?
+            .ok_or(InformationError::InvalidResponse(
+                ResponseMismatch::Validation,
+            ))?;
+        let events = decoder
+            .decode_line(&line)
+            .map_err(|error| error.to_information_error())?;
+        if decoder.last_line_kind() == DecodedLineKind::Result {
+            return if is_zero_preflight_result(
+                decoder.last_line_kind(),
+                decoder.last_result_num_turns(),
+                &events,
+            ) {
+                Ok(())
+            } else {
+                Err(InformationError::InvalidResponse(
+                    ResponseMismatch::Validation,
+                ))
+            };
+        }
+    }
+    Err(InformationError::InvalidResponse(
+        ResponseMismatch::Validation,
+    ))
+}
+
+struct WarmReaderContext {
+    run_id: String,
+    inner: ClaudeWarmInner,
+    active_runs: Arc<ActiveRunRegistry>,
+    last_usage: Arc<Mutex<AiUsage>>,
+    quota_tracker: Option<Arc<Mutex<QuotaTracker>>>,
+    clock: Option<Arc<dyn Clock>>,
+    tx: mpsc::Sender<ChannelMessage>,
+}
+
+fn run_warm_reader_loop(ctx: WarmReaderContext) {
+    let WarmReaderContext {
+        run_id,
+        inner:
+            ClaudeWarmInner {
+                shared,
+                stdin,
+                mut reader,
+                mut decoder,
+                workspace,
+                record_cleanup,
+                preflight_reap_grace_ms,
+            },
+        active_runs,
+        last_usage,
+        quota_tracker,
+        clock,
+        tx,
+    } = ctx;
+    let mut rate_limit_seen = RateLimitSeen::No;
+    let mut sinks = StreamSinks {
+        shared: &shared,
+        last_usage: &last_usage,
+        quota_tracker: quota_tracker.as_deref(),
+        clock: clock.as_deref(),
+        tx: &tx,
+        rate_limit_seen: &mut rate_limit_seen,
+    };
+    let stop = decode_stdout_loop_with_filter(
+        Some(stdin),
+        &mut reader,
+        &mut decoder,
+        &mut sinks,
+        EchoFilterState::PassedThrough {
+            saw_preflight_zero: PreflightZeroSeen::Yes,
+            real_turn: RealTurnSeen::No,
+        },
+    );
+    {
+        let _closed_reader = reader;
+    }
+    let exit_status = reap_for_stop(&shared, stop, preflight_reap_grace_ms);
+    let interrupted = if shared.was_interrupted() {
+        InterruptState::Interrupted
+    } else {
+        InterruptState::NotInterrupted
+    };
+    active_runs.unregister_blocking(&run_id);
+    workspace.cleanup();
+    record_cleanup.run();
+    finalize_stream(
+        stop,
+        decoder,
+        FinalizeStatus {
+            exit_status,
+            rate_limit_seen,
+            interrupted,
+        },
+        &tx,
+    );
+}
+
 fn decode_stdout_loop(
-    mut held_stdin: Option<std::process::ChildStdin>,
+    held_stdin: Option<std::process::ChildStdin>,
     reader: &mut BufReader<std::process::ChildStdout>,
     decoder: &mut ClaudeEventDecoder,
     sinks: &mut StreamSinks<'_>,
 ) -> StopReason {
-    let mut filter = EchoFilterState::Watching {
-        buffered: Vec::new(),
-    };
+    decode_stdout_loop_with_filter(
+        held_stdin,
+        reader,
+        decoder,
+        sinks,
+        EchoFilterState::Watching {
+            buffered: Vec::new(),
+        },
+    )
+}
+
+fn decode_stdout_loop_with_filter(
+    mut held_stdin: Option<std::process::ChildStdin>,
+    reader: &mut BufReader<std::process::ChildStdout>,
+    decoder: &mut ClaudeEventDecoder,
+    sinks: &mut StreamSinks<'_>,
+    mut filter: EchoFilterState,
+) -> StopReason {
     loop {
         let maybe_line = match map_line_read_failure(read_bounded_line(reader)) {
             Ok(line) => line,

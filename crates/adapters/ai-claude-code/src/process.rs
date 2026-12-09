@@ -46,6 +46,12 @@ pub fn send_signal_to_process_group(pgid: u32, signal: ProcessSignal) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChildLiveness {
+    Alive,
+    Exited,
+}
+
 #[derive(Debug)]
 enum ChildState {
     Running { child: Child, pgid: u32 },
@@ -110,6 +116,38 @@ impl SharedChild {
             match child.kill() {
                 Ok(()) | Err(_) => {}
             }
+        }
+    }
+
+    pub(crate) async fn check_liveness(&self) -> ChildLiveness {
+        let mut guard = self.state.lock().await;
+        match &mut *guard {
+            ChildState::Running { child, .. } => match child.try_wait() {
+                Ok(Some(status)) => {
+                    *guard = ChildState::Reaped(status);
+                    ChildLiveness::Exited
+                }
+                Ok(None) => ChildLiveness::Alive,
+                Err(_) => {
+                    *guard = ChildState::ReapFailed;
+                    ChildLiveness::Exited
+                }
+            },
+            ChildState::Reaped(_) | ChildState::ReapFailed => ChildLiveness::Exited,
+        }
+    }
+
+    pub(crate) fn check_liveness_blocking(&self) -> ChildLiveness {
+        match self.try_reap_if_exited() {
+            TryReapOutcome::StillRunning => ChildLiveness::Alive,
+            TryReapOutcome::Exited(_) | TryReapOutcome::Failed => ChildLiveness::Exited,
+        }
+    }
+
+    pub(crate) fn send_terminate_blocking(&self) {
+        let guard = self.state.blocking_lock();
+        if let ChildState::Running { pgid, .. } = &*guard {
+            send_signal_to_process_group(*pgid, ProcessSignal::Terminate);
         }
     }
 

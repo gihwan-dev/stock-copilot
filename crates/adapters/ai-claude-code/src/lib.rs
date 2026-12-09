@@ -47,7 +47,8 @@ pub use process::{
     MAX_STREAM_LINE_BYTES, MAX_TOOL_RESULT_LINE_BYTES, ProcessSignal, send_signal_to_process_group,
 };
 pub use provider::{
-    ClaudeCodeConfig, ClaudeCodeProvider, ClaudeEventStream, ModelDefaults, PREFLIGHT_MESSAGE,
+    CLAUDE_WARM_MAX_AGE_SECONDS, ClaudeCodeConfig, ClaudeCodeProvider, ClaudeEventStream,
+    ClaudeWarmLiveness, ClaudeWarmOutcome, ClaudeWarmSession, ModelDefaults, PREFLIGHT_MESSAGE,
 };
 pub use queue::{
     AiRunnerQueue, ChatSlotAdmission, ChatSlotGrant, QueueSnapshot, RunCredentials,

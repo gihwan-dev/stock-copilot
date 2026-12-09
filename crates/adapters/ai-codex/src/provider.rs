@@ -24,7 +24,10 @@ const MCP_TOKEN_ENV_KEY: &str = "STOCK_MCP_TOKEN";
 const CODEX_HOME_ENV_KEY: &str = "CODEX_HOME";
 const MAX_LINE_BYTES: usize = 1_048_576_usize;
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+const WARM_SHUTDOWN_GRACE_MS: u64 = 150_u64;
 const STREAM_IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
+pub const CODEX_WARM_MAX_AGE_SECONDS: u64 = 240_u64;
+const MAX_WARM_HANDSHAKE_LINES: usize = 64_usize;
 
 #[cfg(test)]
 mod lifecycle_tests;
@@ -189,7 +192,7 @@ pub struct CodexProviderConfig {
     model: ModelName,
     allowed_cli_versions: Option<BTreeSet<String>>,
     codex_home: Option<PathBuf>,
-    initialize_handshake: bool,
+    initialize_handshake: InitializeHandshake,
 }
 
 impl fmt::Debug for CodexProviderConfig {
@@ -224,7 +227,7 @@ impl CodexProviderConfig {
             model,
             allowed_cli_versions: None,
             codex_home: None,
-            initialize_handshake: false,
+            initialize_handshake: InitializeHandshake::Skip,
         }
     }
 
@@ -248,7 +251,7 @@ impl CodexProviderConfig {
 
     #[must_use]
     pub const fn with_initialize_handshake(mut self) -> Self {
-        self.initialize_handshake = true;
+        self.initialize_handshake = InitializeHandshake::Send;
         self
     }
 
@@ -512,6 +515,142 @@ impl Drop for RunGuard {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodexWarmLiveness {
+    Alive,
+    Exited,
+}
+
+struct CodexWarmInner {
+    guard: RunGuard,
+    stdin: ChildStdin,
+    reader: BufReader<ChildStdout>,
+    decoder: CodexAppServerDecoder,
+    model: ModelName,
+    effort: ReasoningEffort,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InitializeHandshake {
+    Skip,
+    Send,
+}
+
+fn child_is_alive(child: &mut Child) -> bool {
+    match child.try_wait() {
+        Ok(None) => true,
+        Ok(Some(_)) | Err(_) => false,
+    }
+}
+
+impl CodexWarmInner {
+    fn shutdown_gracefully(mut self) {
+        {
+            let _closed_stdin = self.stdin;
+            let _closed_reader = self.reader;
+        }
+        send_signal(self.guard.process.pgid, "TERM");
+        let mut waited_ms = 0_u64;
+        let step_ms = 10_u64;
+        let (_wait_tx, wait_rx) = mpsc::channel::<()>();
+        while waited_ms < WARM_SHUTDOWN_GRACE_MS {
+            if !child_is_alive(&mut self.guard.child) {
+                break;
+            }
+            match wait_rx.recv_timeout(std::time::Duration::from_millis(step_ms)) {
+                Ok(()) | Err(_) => {}
+            }
+            waited_ms = waited_ms.saturating_add(step_ms);
+        }
+        let _stop = self.guard.finish();
+    }
+}
+
+pub struct CodexWarmSession {
+    inner: RwLock<Option<Box<CodexWarmInner>>>,
+}
+
+impl fmt::Debug for CodexWarmSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let active = match self.inner.read() {
+            Ok(guard) => guard.is_some(),
+            Err(poisoned) => poisoned.into_inner().is_some(),
+        };
+        f.debug_struct("CodexWarmSession")
+            .field("active", &active)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CodexWarmSession {
+    fn new(inner: CodexWarmInner) -> Self {
+        Self {
+            inner: RwLock::new(Some(Box::new(inner))),
+        }
+    }
+
+    fn take_inner(&self) -> Option<CodexWarmInner> {
+        let boxed = match self.inner.write() {
+            Ok(mut guard) => guard.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        boxed.map(|inner| *inner)
+    }
+
+    fn into_inner(self) -> Option<CodexWarmInner> {
+        self.take_inner()
+    }
+
+    #[must_use]
+    pub fn work_dir(&self) -> Option<PathBuf> {
+        let guard = match self.inner.read() {
+            Ok(locked) => locked,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.as_ref().map(|inner| inner.guard.work_dir.clone())
+    }
+
+    #[must_use]
+    pub fn liveness(&self) -> CodexWarmLiveness {
+        let mut guard = match self.inner.write() {
+            Ok(locked) => locked,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let Some(inner) = guard.as_mut() else {
+            return CodexWarmLiveness::Exited;
+        };
+        if child_is_alive(&mut inner.guard.child) {
+            CodexWarmLiveness::Alive
+        } else {
+            CodexWarmLiveness::Exited
+        }
+    }
+
+    pub fn shutdown(self) {
+        if let Some(inner) = self.into_inner() {
+            inner.shutdown_gracefully();
+        }
+    }
+}
+
+impl Drop for CodexWarmSession {
+    fn drop(&mut self) {
+        if let Some(mut inner) = self.take_inner() {
+            {
+                let _closed_stdin = inner.stdin;
+                let _closed_reader = inner.reader;
+            }
+            let _stop = inner.guard.finish();
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum CodexWarmOutcome {
+    Ready(CodexWarmSession),
+    Rejected(IsolationCheck),
+}
+
 #[derive(Debug)]
 pub struct CodexProvider {
     config: CodexProviderConfig,
@@ -584,6 +723,171 @@ impl CodexProvider {
         attachment: CodexMcpAttachment,
     ) -> impl Future<Output = Result<IsolationCheck, InformationError>> + Send {
         std::future::ready(self.verify_now(RunKind::Analysis, Some(attachment)))
+    }
+
+    pub fn prewarm_chat_attached(
+        &self,
+        spec: &RunSpec,
+        mut attachment: CodexMcpAttachment,
+    ) -> Result<CodexWarmOutcome, InformationError> {
+        if spec.kind() != RunKind::Analysis {
+            return Err(invalid());
+        }
+        if self.config.activation == CodexActivation::LockedUntilS09
+            || self.config.host_env.api_key == CodexApiKeyEnv::Present
+        {
+            return Err(unavailable());
+        }
+        let work_dir = create_work_dir(&self.config.work_root).map_err(|_error| unavailable())?;
+        let Ok(mut command) = self.build_command(RunKind::Analysis, &work_dir, Some(&attachment))
+        else {
+            remove_dir(&work_dir);
+            return Err(unavailable());
+        };
+        let Ok(child) = command.spawn() else {
+            remove_dir(&work_dir);
+            return Err(unavailable());
+        };
+        let pid = child.id();
+        let mut guard = RunGuard {
+            child,
+            process: RunProcess::new(pid),
+            registration: None,
+            work_dir,
+        };
+        if let Some(notice) = attachment.take_notice() {
+            notice.notify(ProcessId::try_new(pid).ok());
+        }
+        let (Some(stdin), Some(stdout)) = (guard.child.stdin.take(), guard.child.stdout.take())
+        else {
+            return Err(unavailable());
+        };
+        let model = self.config.resolve_model(spec.model());
+        let thread_start = self.config.thread_start_request(
+            RunKind::Analysis,
+            &guard.work_dir,
+            &model,
+            Some(&attachment.mcp_server_config),
+        );
+        self.complete_codex_warm_handshake(CodexHandshakeInput {
+            guard,
+            stdin,
+            stdout,
+            thread_start,
+            model,
+            effort: spec.effort(),
+        })
+    }
+
+    fn complete_codex_warm_handshake(
+        &self,
+        mut input: CodexHandshakeInput,
+    ) -> Result<CodexWarmOutcome, InformationError> {
+        let handshake = self.config.initialize_handshake;
+        let opening = opening_requests(handshake, &input.thread_start);
+        if opening
+            .iter()
+            .any(|request| write_request(Some(&mut input.stdin), request).is_err())
+        {
+            return Err(unavailable());
+        }
+        let mut reader = BufReader::new(input.stdout);
+        let mut decoder =
+            CodexAppServerDecoder::new(self.config.expectation_for(RunKind::Analysis));
+        let check = read_warm_isolation_check(&mut reader, &mut decoder, handshake)?;
+        match check {
+            IsolationCheck::Passed => {
+                if !child_is_alive(&mut input.guard.child) {
+                    return Err(unavailable());
+                }
+                Ok(CodexWarmOutcome::Ready(CodexWarmSession::new(
+                    CodexWarmInner {
+                        guard: input.guard,
+                        stdin: input.stdin,
+                        reader,
+                        decoder,
+                        model: input.model,
+                        effort: input.effort,
+                    },
+                )))
+            }
+            IsolationCheck::Rejected(failure) => {
+                {
+                    let _closed_stdin = input.stdin;
+                    let _closed_reader = reader;
+                }
+                let _stop = input.guard.finish();
+                Ok(CodexWarmOutcome::Rejected(IsolationCheck::Rejected(
+                    failure,
+                )))
+            }
+        }
+    }
+
+    pub fn send_on_warm(
+        &self,
+        warm: CodexWarmSession,
+        spec: &RunSpec,
+        history: &ChatHistory,
+        message: &UntrustedText,
+    ) -> Result<CodexEventStream, InformationError> {
+        let Some(mut inner) = warm.into_inner() else {
+            return Err(unavailable());
+        };
+        if !child_is_alive(&mut inner.guard.child) {
+            {
+                let _closed_stdin = inner.stdin;
+                let _closed_reader = inner.reader;
+            }
+            let _stop = inner.guard.finish();
+            return Err(unavailable());
+        }
+        let prompt = if history.messages().is_empty() {
+            match spec.input() {
+                RunInput::Analysis(text) => String::from(text.as_str()),
+                RunInput::Collection(query) => collection_prompt(query),
+            }
+        } else {
+            resumed_prompt(history, message)
+        };
+        let model = self.config.resolve_model(spec.model());
+        let effort = spec.effort();
+        let request = turn_start_request(&prompt, &model, effort);
+        if write_request(Some(&mut inner.stdin), &request).is_err() {
+            {
+                let _closed_stdin = inner.stdin;
+                let _closed_reader = inner.reader;
+            }
+            let _stop = inner.guard.finish();
+            return Err(unavailable());
+        }
+        let process = Arc::clone(&inner.guard.process);
+        inner.guard.registration = Some(self.active.register(spec.id(), &process));
+        let (tx, rx) = mpsc::sync_channel(64_usize);
+        let session = ReaderSession {
+            decoder: inner.decoder,
+            initialize_handshake: self.config.initialize_handshake,
+            thread_start: Value::Null,
+            prompt: None,
+            model: inner.model,
+            effort: inner.effort,
+            turn: TurnProgress::Asked,
+            tx,
+        };
+        let stdin = inner.stdin;
+        let reader = inner.reader;
+        let guard = inner.guard;
+        let thread = std::thread::Builder::new()
+            .name(String::from("codex-warm-app-server-reader"))
+            .spawn(move || finish_warm_session(session, stdin, reader, guard));
+        if thread.is_err() {
+            return Err(unavailable());
+        }
+        Ok(CodexEventStream {
+            rx,
+            process,
+            closed: StreamClosed::No,
+        })
     }
 
     fn verify_now(
@@ -855,7 +1159,7 @@ impl CodexEventStream {
 
 struct ReaderSession {
     decoder: CodexAppServerDecoder,
-    initialize_handshake: bool,
+    initialize_handshake: InitializeHandshake,
     thread_start: Value,
     prompt: Option<String>,
     model: ModelName,
@@ -938,20 +1242,7 @@ const fn unavailable() -> InformationError {
 impl ReaderSession {
     fn run(mut self, stdin: ChildStdin, reader: &mut BufReader<ChildStdout>) -> SessionEnd {
         let mut held = Some(stdin);
-        let mut opening = Vec::new();
-        if self.initialize_handshake {
-            opening.push(json!({
-                "jsonrpc": "2.0",
-                "id": 0_i32,
-                "method": "initialize",
-                "params": {"clientInfo": {"name": "stock-copilot", "version": "0.5.22"}}
-            }));
-            opening.push(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
-        }
-        opening.push(self.thread_start.clone());
-        opening.push(
-            json!({"jsonrpc": "2.0", "id": 2_i32, "method": "mcpServerStatus/list", "params": {}}),
-        );
+        let opening = opening_requests(self.initialize_handshake, &self.thread_start);
         if opening
             .iter()
             .any(|request| write_request(held.as_mut(), request).is_err())
@@ -962,28 +1253,40 @@ impl ReaderSession {
                 output: CliOutput::Open,
             };
         }
-        let mut phase = Phase::AwaitingIsolation;
+        self.drive_loop(held, reader, Phase::AwaitingIsolation)
+    }
+
+    fn run_warm(mut self, stdin: ChildStdin, reader: &mut BufReader<ChildStdout>) -> SessionEnd {
+        self.drive_loop(Some(stdin), reader, Phase::Streaming)
+    }
+
+    fn drive_loop(
+        &mut self,
+        mut held: Option<ChildStdin>,
+        reader: &mut BufReader<ChildStdout>,
+        mut phase: Phase,
+    ) -> SessionEnd {
         loop {
             let step = self.read_one(reader, &mut phase, &mut held);
             match step {
                 LineStep::Continue => {}
                 LineStep::Stop(failure) => {
                     return SessionEnd {
-                        sender: self.tx,
+                        sender: self.tx.clone(),
                         last: Some(last_message(failure)),
                         output: CliOutput::Open,
                     };
                 }
                 LineStep::OutputEnded(failure) => {
                     return SessionEnd {
-                        sender: self.tx,
+                        sender: self.tx.clone(),
                         last: Some(last_message(failure)),
                         output: CliOutput::Ended,
                     };
                 }
                 LineStep::ReceiverGone => {
                     return SessionEnd {
-                        sender: self.tx,
+                        sender: self.tx.clone(),
                         last: None,
                         output: CliOutput::Open,
                     };
@@ -1006,6 +1309,12 @@ impl ReaderSession {
             Ok(_) if line.len() > MAX_LINE_BYTES => return LineStep::Stop(Some(invalid())),
             Ok(_) => {}
             Err(_error) => return LineStep::OutputEnded(Some(unavailable())),
+        }
+        if self.initialize_handshake == InitializeHandshake::Send
+            && *phase == Phase::AwaitingIsolation
+            && is_initialize_result(&line)
+        {
+            return LineStep::Continue;
         }
         let Ok(events) = self.decoder.decode_line(&line) else {
             return LineStep::Stop(Some(invalid()));
@@ -1061,32 +1370,107 @@ impl ReaderSession {
         let Some(prompt) = self.prompt.take() else {
             return TurnRequest::NothingToAsk;
         };
-        let mut params = serde_json::Map::new();
-        params.insert(
-            String::from("input"),
-            json!([{"type": "text", "text": prompt}]),
-        );
-        params.insert(
-            String::from("model"),
-            Value::String(String::from(self.model.as_str())),
-        );
-        if let Some(effort_value) = effort_label(self.effort) {
-            params.insert(
-                String::from("effort"),
-                Value::String(String::from(effort_value)),
-            );
-        }
-        let request = json!({
-            "jsonrpc": "2.0",
-            "id": 3_i32,
-            "method": "turn/start",
-            "params": Value::Object(params)
-        });
+        let request = turn_start_request(&prompt, &self.model, self.effort);
         match write_request(held.as_mut(), &request) {
             Ok(()) => TurnRequest::Written,
             Err(_error) => TurnRequest::WriteFailed,
         }
     }
+}
+
+struct CodexHandshakeInput {
+    guard: RunGuard,
+    stdin: ChildStdin,
+    stdout: ChildStdout,
+    thread_start: Value,
+    model: ModelName,
+    effort: ReasoningEffort,
+}
+
+fn read_warm_isolation_check(
+    reader: &mut BufReader<ChildStdout>,
+    decoder: &mut CodexAppServerDecoder,
+    handshake: InitializeHandshake,
+) -> Result<IsolationCheck, InformationError> {
+    for _step in 0_usize..MAX_WARM_HANDSHAKE_LINES {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0_usize) => return Err(invalid()),
+            Ok(_) if line.len() > MAX_LINE_BYTES => return Err(invalid()),
+            Ok(_) => {}
+            Err(_error) => return Err(unavailable()),
+        }
+        if handshake == InitializeHandshake::Send && is_initialize_result(&line) {
+            continue;
+        }
+        let Ok(events) = decoder.decode_line(&line) else {
+            return Err(invalid());
+        };
+        if let Some(check) = events.iter().find_map(isolation_of) {
+            return Ok(check);
+        }
+    }
+    Err(invalid())
+}
+
+fn opening_requests(handshake: InitializeHandshake, thread_start: &Value) -> Vec<Value> {
+    let mut opening = Vec::new();
+    match handshake {
+        InitializeHandshake::Send => {
+            opening.push(json!({
+                "jsonrpc": "2.0",
+                "id": 0_i32,
+                "method": "initialize",
+                "params": {"clientInfo": {"name": "stock-copilot", "version": "0.5.22"}}
+            }));
+            opening.push(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
+        }
+        InitializeHandshake::Skip => {}
+    }
+    opening.push(thread_start.clone());
+    opening.push(
+        json!({"jsonrpc": "2.0", "id": 2_i32, "method": "mcpServerStatus/list", "params": {}}),
+    );
+    opening
+}
+
+fn turn_start_request(prompt: &str, model: &ModelName, effort: ReasoningEffort) -> Value {
+    let mut params = serde_json::Map::new();
+    params.insert(
+        String::from("input"),
+        json!([{"type": "text", "text": prompt}]),
+    );
+    params.insert(
+        String::from("model"),
+        Value::String(String::from(model.as_str())),
+    );
+    if let Some(effort_value) = effort_label(effort) {
+        params.insert(
+            String::from("effort"),
+            Value::String(String::from(effort_value)),
+        );
+    }
+    json!({
+        "jsonrpc": "2.0",
+        "id": 3_i32,
+        "method": "turn/start",
+        "params": Value::Object(params)
+    })
+}
+
+fn is_initialize_result(line: &str) -> bool {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+        .is_some_and(|object| {
+            object.get("id").and_then(Value::as_i64) == Some(0_i64)
+                && object
+                    .get("result")
+                    .and_then(Value::as_object)
+                    .is_some_and(|result| {
+                        !result.contains_key("sandbox") && !result.contains_key("data")
+                    })
+        })
 }
 
 const fn effort_label(effort: ReasoningEffort) -> Option<&'static str> {
@@ -1158,6 +1542,24 @@ fn finish_session(
 ) {
     let mut reader = BufReader::new(stdout);
     let ended = session.run(stdin, &mut reader);
+    complete_finished_session(ended, reader, &mut guard);
+}
+
+fn finish_warm_session(
+    session: ReaderSession,
+    stdin: ChildStdin,
+    mut reader: BufReader<ChildStdout>,
+    mut guard: RunGuard,
+) {
+    let ended = session.run_warm(stdin, &mut reader);
+    complete_finished_session(ended, reader, &mut guard);
+}
+
+fn complete_finished_session(
+    ended: SessionEnd,
+    reader: BufReader<ChildStdout>,
+    guard: &mut RunGuard,
+) {
     match ended.output {
         CliOutput::Open => await_exit(reader),
         CliOutput::Ended => {}

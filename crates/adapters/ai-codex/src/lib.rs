@@ -10,7 +10,8 @@ pub use error::{FieldName, SchemaFailure, StreamDecodeError, StreamOrderError, V
 pub use exec_jsonl::{CodexExecDecoder, decode_exec_lines, decode_exec_text};
 pub use isolation::CodexIsolationExpectation;
 pub use provider::{
-    CODEX_ALLOWED_ENV_KEYS, CODEX_FORBIDDEN_ENV_KEYS, CodexActivation, CodexAnalysisProfile,
-    CodexApiKeyEnv, CodexEventStream, CodexHostEnvironment, CodexMcpAttachment, CodexProvider,
-    CodexProviderConfig, CodexSpawnedPidNotice,
+    CODEX_ALLOWED_ENV_KEYS, CODEX_FORBIDDEN_ENV_KEYS, CODEX_WARM_MAX_AGE_SECONDS, CodexActivation,
+    CodexAnalysisProfile, CodexApiKeyEnv, CodexEventStream, CodexHostEnvironment,
+    CodexMcpAttachment, CodexProvider, CodexProviderConfig, CodexSpawnedPidNotice,
+    CodexWarmLiveness, CodexWarmOutcome, CodexWarmSession,
 };
