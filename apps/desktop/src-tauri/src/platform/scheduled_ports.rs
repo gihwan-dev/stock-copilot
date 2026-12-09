@@ -583,7 +583,15 @@ impl<R: Runtime, P: PortTypes> EstimateResolutionPort for AppStoredJobs<R, P> {
             .try_state::<crate::platform::resolution::ResolutionDataSlot>()
             .map(|state| state.inner().clone())
             .ok_or_else(|| JobError::PortUnavailable(String::from("resolution-data")))?;
-        let data = crate::platform::resolution::SlotData(slot.0.as_ref());
+        let directory = self
+            .app
+            .try_state::<crate::holdings_link::InstrumentDirectory>()
+            .map_or_else(
+                crate::holdings_link::InstrumentDirectory::default,
+                |state| state.inner().clone(),
+            );
+        let data =
+            crate::platform::resolution::EstimateResolutionData::new(slot.0.as_ref(), directory);
         let reports = ResolveEstimates::new(&self.repositories, &data, &ports.events)
             .execute(now)
             .await

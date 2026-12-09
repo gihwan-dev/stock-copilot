@@ -1,8 +1,30 @@
 import { expect, test } from "vitest";
-import { text } from "../lib";
+import { parsePercentDisplay, text, type PercentDisplay } from "../lib";
+import type { ScorecardCombination } from "./estimate-views";
 import { wire } from "./schema";
 import { settleScorecard } from "./scorecard-schema";
 import { responses } from "./testing/responses";
+
+const percents = (
+  values: readonly ("4.2" | "1.5" | "-0.8" | "5.6")[],
+): readonly PercentDisplay[] =>
+  values
+    .map(parsePercentDisplay)
+    .flatMap((parsed): readonly PercentDisplay[] =>
+      parsed.kind === "ok" ? [parsed.value] : [],
+    );
+
+const returnNumbers = (
+  card: ScorecardCombination | undefined,
+): readonly PercentDisplay[] =>
+  card === undefined
+    ? []
+    : [
+        ...(card.signalReturn === undefined ? [] : [card.signalReturn]),
+        ...(card.benchmarkReturn === undefined ? [] : [card.benchmarkReturn]),
+        ...(card.intervalLow === undefined ? [] : [card.intervalLow]),
+        ...(card.intervalHigh === undefined ? [] : [card.intervalHigh]),
+      ];
 
 test("settleScorecard reads an empty scorecard", () => {
   expect(
@@ -55,4 +77,73 @@ test("settleScorecard labels horizons and bins from messages and drops empty bin
       data: wire({ combinations: [{ model: "m", horizon: "years" }] }),
     }).kind,
   ).toBe("err");
+});
+
+test("settleScorecard parses optional return and interval percentages", () => {
+  const ready = settleScorecard({
+    status: "ok",
+    data: wire({
+      combinations: [
+        {
+          model: "claude-opus",
+          horizon: "few-days",
+          judged: "31",
+          verdict: "ready",
+          brier: "0.2100",
+          comparisons: "2",
+          signal_return: "4.2",
+          benchmark_return: "1.5",
+          interval_low: "-0.8",
+          interval_high: "5.6",
+          bins: [],
+        },
+      ],
+    }),
+  });
+  expect(ready.kind).toBe("ok");
+  if (ready.kind !== "ok") return;
+  expect(returnNumbers(ready.value.combinations[0])).toStrictEqual(
+    percents(["4.2", "1.5", "-0.8", "5.6"]),
+  );
+});
+
+test("settleScorecard treats omitted returns as empty and rejects invalid percent strings", () => {
+  const pending = settleScorecard({
+    status: "ok",
+    data: wire({
+      combinations: [
+        {
+          model: "claude-opus",
+          horizon: "few-days",
+          judged: "29",
+          verdict: "pending",
+          brier: null,
+          comparisons: "1",
+          bins: [],
+        },
+      ],
+    }),
+  });
+  expect(pending.kind).toBe("ok");
+  if (pending.kind === "ok") {
+    expect(returnNumbers(pending.value.combinations[0])).toStrictEqual([]);
+  }
+  const malformed = settleScorecard({
+    status: "ok",
+    data: wire({
+      combinations: [
+        {
+          model: "claude-opus",
+          horizon: "few-days",
+          judged: "31",
+          verdict: "ready",
+          brier: "0.2100",
+          comparisons: "2",
+          signal_return: "invalid-percent",
+          bins: [],
+        },
+      ],
+    }),
+  });
+  expect(malformed.kind).toBe("err");
 });

@@ -3723,6 +3723,10 @@ export type UiScorecardCombination_Deserialize = {
   verdict: UiScorecardVerdict;
   brier?: string | null;
   bins: UiScorecardBinRow_Deserialize[];
+  signal_return?: string | null;
+  benchmark_return?: string | null;
+  interval_low?: string | null;
+  interval_high?: string | null;
   comparisons: string;
 };
 
@@ -3733,6 +3737,10 @@ export type UiScorecardCombination_Serialize = {
   verdict: UiScorecardVerdict;
   brier: string | null;
   bins: UiScorecardBinRow_Serialize[];
+  signal_return?: string;
+  benchmark_return?: string;
+  interval_low?: string;
+  interval_high?: string;
   comparisons: string;
 };
 

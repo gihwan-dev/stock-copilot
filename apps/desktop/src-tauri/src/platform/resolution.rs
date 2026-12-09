@@ -86,6 +86,100 @@ impl ResolutionMarketData for SlotData<'_> {
     ) -> Result<ResolutionInputs, ResolutionDataIssue> {
         self.0.inputs(record, now).await
     }
+
+    async fn benchmark_candles(
+        &self,
+        record: &EstimateSubmissionRecord<AiRunId, ReasoningEffort>,
+        now: Timestamp,
+    ) -> Option<Vec<Candle>> {
+        let directory = InstrumentDirectory::default();
+        let (_market, quote, window, adjustment) =
+            estimate_benchmark_query(record.submission().task_key().task(), now, &directory)?;
+        self.0.daily_candles(&quote, window, adjustment).await.ok()
+    }
+}
+
+pub struct EstimateResolutionData<'a> {
+    reads: &'a dyn ResolutionReads,
+    directory: InstrumentDirectory,
+    benchmarks: Mutex<BenchmarkCache>,
+}
+
+impl std::fmt::Debug for EstimateResolutionData<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EstimateResolutionData")
+    }
+}
+
+impl<'a> EstimateResolutionData<'a> {
+    #[must_use]
+    pub fn new(reads: &'a dyn ResolutionReads, directory: InstrumentDirectory) -> Self {
+        Self {
+            reads,
+            directory,
+            benchmarks: Mutex::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl ResolutionMarketData for EstimateResolutionData<'_> {
+    async fn inputs(
+        &self,
+        record: &EstimateSubmissionRecord<AiRunId, ReasoningEffort>,
+        now: Timestamp,
+    ) -> Result<ResolutionInputs, ResolutionDataIssue> {
+        self.reads.inputs(record, now).await
+    }
+
+    async fn benchmark_candles(
+        &self,
+        record: &EstimateSubmissionRecord<AiRunId, ReasoningEffort>,
+        now: Timestamp,
+    ) -> Option<Vec<Candle>> {
+        let task = record.submission().task_key().task();
+        let (market, quote, window, adjustment) =
+            estimate_benchmark_query(task, now, &self.directory)?;
+        let key = (
+            market,
+            task.reference().observed_at().offset_calendar_date(),
+        );
+        if let Some(found) = self.benchmarks.lock().await.get(&key) {
+            return Some(found.clone());
+        }
+        let fetched = self
+            .reads
+            .daily_candles(&quote, window, adjustment)
+            .await
+            .ok()?;
+        let _previous = self.benchmarks.lock().await.insert(key, fetched.clone());
+        Some(fetched)
+    }
+}
+
+fn estimate_benchmark_query(
+    task: &EstimateTask,
+    now: Timestamp,
+    directory: &InstrumentDirectory,
+) -> Option<(KnownMarket, QuoteInstrument, TimeInterval, PriceAdjustment)> {
+    let market = KnownMarket::try_from_market(&task.reference().instrument().market()).ok()?;
+    let quote = benchmark_quote(market, directory).ok()?;
+    let start = task.reference().observed_at();
+    let basis_at = Timestamp::from_parts(
+        now.utc_seconds(),
+        Nanosecond::new(0),
+        start.offset_seconds(),
+    )
+    .and_then(|at| at.in_exchange_zone(market))
+    .ok()?;
+    let day = TimeSpan::try_new(SpanSeconds::new(DAY_SECONDS), Nanosecond::new(0)).ok()?;
+    let begin = start.checked_sub(day).ok()?;
+    let window = TimeInterval::try_new(begin, now).ok()?;
+    Some((
+        market,
+        quote,
+        window,
+        PriceAdjustment::Adjusted(AdjustmentBasis::new(basis_at)),
+    ))
 }
 
 type CalendarCache = BTreeMap<(KnownMarket, CalendarDate), MarketCalendar>;
@@ -483,6 +577,8 @@ impl<S: ResolutionSource> crate::estimate_flow::CalendarDays for ResolutionData<
     }
 }
 
+#[cfg(test)]
+mod benchmark_tests;
 #[cfg(test)]
 mod rule_outcome_tests;
 #[cfg(test)]

@@ -189,11 +189,15 @@ pub enum SavedEstimateOutcome {
     Unavailable(OutcomeUnavailable),
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OutcomeSuccess(OutcomeEvidence);
+pub struct OutcomeSuccess {
+    evidence: OutcomeEvidence,
+    return_summary: Option<Box<crate::OutcomeReturnSummary>>,
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutcomeFailed {
     evidence: OutcomeEvidence,
     reason: OutcomeFailure,
+    return_summary: Option<Box<crate::OutcomeReturnSummary>>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutcomePending(OutcomeEvidence);
@@ -217,10 +221,34 @@ impl EstimateOutcome {
     #[must_use]
     pub fn evidence(&self) -> Option<&OutcomeEvidence> {
         match self {
-            Self::Success(value) => Some(&value.0),
+            Self::Success(value) => Some(&value.evidence),
             Self::Failure(value) => Some(&value.evidence),
             Self::Ongoing(value) => Some(&value.0),
             Self::Unavailable(_) => None,
+        }
+    }
+    #[must_use]
+    pub fn return_summary(&self) -> Option<crate::OutcomeReturnSummary> {
+        match self {
+            Self::Success(value) => value.return_summary.as_deref().copied(),
+            Self::Failure(value) => value.return_summary.as_deref().copied(),
+            Self::Ongoing(_) | Self::Unavailable(_) => None,
+        }
+    }
+    pub fn with_return_summary(
+        self,
+        summary: crate::OutcomeReturnSummary,
+    ) -> Result<Self, OutcomeUnavailable> {
+        match self {
+            Self::Success(mut value) => {
+                value.return_summary = Some(Box::new(summary));
+                Ok(Self::Success(value))
+            }
+            Self::Failure(mut value) => {
+                value.return_summary = Some(Box::new(summary));
+                Ok(Self::Failure(value))
+            }
+            Self::Ongoing(_) | Self::Unavailable(_) => Err(OutcomeUnavailable::MissingCandles),
         }
     }
     #[must_use]
@@ -231,7 +259,7 @@ impl EstimateOutcome {
         probability: AiProbability,
     ) -> Option<CalibrationFact> {
         let (evidence, outcome) = match self {
-            Self::Success(value) => (&value.0, CalibrationOutcome::Hit),
+            Self::Success(value) => (&value.evidence, CalibrationOutcome::Hit),
             Self::Failure(value) => (&value.evidence, CalibrationOutcome::Miss),
             Self::Ongoing(_) | Self::Unavailable(_) => return None,
         };
@@ -284,7 +312,7 @@ impl EstimateOutcome {
             },
         };
         match self {
-            Self::Success(value) => SavedEstimateOutcome::Success(save_evidence(&value.0)),
+            Self::Success(value) => SavedEstimateOutcome::Success(save_evidence(&value.evidence)),
             Self::Failure(value) => SavedEstimateOutcome::Failure {
                 evidence: save_evidence(&value.evidence),
                 reason: value.reason,
@@ -317,13 +345,15 @@ impl EstimateOutcome {
             })
         };
         match saved {
-            SavedEstimateOutcome::Success(evidence) => {
-                Ok(Self::Success(OutcomeSuccess(restore_evidence(evidence)?)))
-            }
+            SavedEstimateOutcome::Success(evidence) => Ok(Self::Success(OutcomeSuccess {
+                evidence: restore_evidence(evidence)?,
+                return_summary: None,
+            })),
             SavedEstimateOutcome::Failure { evidence, reason } => {
                 Ok(Self::Failure(OutcomeFailed {
                     evidence: restore_evidence(evidence)?,
                     reason,
+                    return_summary: None,
                 }))
             }
             SavedEstimateOutcome::Ongoing(evidence) => {
@@ -469,8 +499,15 @@ fn resolved(
     evidence.at = at;
     evidence.period = period;
     match state {
-        Resolution::Success => EstimateOutcome::Success(OutcomeSuccess(evidence)),
-        Resolution::Failure(reason) => EstimateOutcome::Failure(OutcomeFailed { evidence, reason }),
+        Resolution::Success => EstimateOutcome::Success(OutcomeSuccess {
+            evidence,
+            return_summary: None,
+        }),
+        Resolution::Failure(reason) => EstimateOutcome::Failure(OutcomeFailed {
+            evidence,
+            reason,
+            return_summary: None,
+        }),
     }
 }
 

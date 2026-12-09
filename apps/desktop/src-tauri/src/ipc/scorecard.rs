@@ -6,7 +6,7 @@ use application::{
     ScorecardView,
 };
 use domain::{
-    CalibrationBin, CalibrationKey, HorizonSelection, Scorecard, ScorecardBin, Scorecards,
+    CalibrationBin, CalibrationKey, HorizonSelection, Ratio, Scorecard, ScorecardBin, Scorecards,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -14,6 +14,7 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use super::error::{IpcError, IpcErrorKind};
 use super::live_telemetry::managed_now_kst;
+use super::portfolio::precision;
 use super::state::BoxFuture;
 use application::ClassifiedError;
 
@@ -118,6 +119,18 @@ pub struct UiScorecardCombination {
     pub verdict: UiScorecardVerdict,
     pub brier: Option<String>,
     pub bins: Vec<UiScorecardBinRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub signal_return: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub benchmark_return: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub interval_low: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub interval_high: Option<String>,
     pub comparisons: String,
 }
 
@@ -151,6 +164,14 @@ fn model_name(key: &CalibrationKey) -> String {
     String::from(key.model().name().as_str())
 }
 
+fn percent(ratio: &Ratio) -> Option<String> {
+    Some(
+        domain::display_percent(ratio, precision(1)?)
+            .as_str()
+            .to_owned(),
+    )
+}
+
 fn combination(card: &Scorecard, comparisons: usize) -> UiScorecardCombination {
     match card {
         Scorecard::Pending(pending) => UiScorecardCombination {
@@ -160,34 +181,49 @@ fn combination(card: &Scorecard, comparisons: usize) -> UiScorecardCombination {
             verdict: UiScorecardVerdict::Pending,
             brier: None,
             bins: Vec::new(),
+            signal_return: None,
+            benchmark_return: None,
+            interval_low: None,
+            interval_high: None,
             comparisons: comparisons.to_string(),
         },
-        Scorecard::Ready(metrics) => UiScorecardCombination {
-            model: model_name(metrics.key()),
-            horizon: horizon(metrics.key().horizon().selection()),
-            judged: metrics.judgment_count().as_usize().to_string(),
-            verdict: UiScorecardVerdict::Ready,
-            brier: Some(String::from(metrics.brier().as_str())),
-            bins: metrics
-                .reliability()
-                .iter()
-                .map(|row| match row {
-                    ScorecardBin::NoData(empty) => UiScorecardBinRow {
-                        bin: bin(*empty),
-                        count: String::from("0"),
-                        mean_prediction: None,
-                        hit_rate: None,
-                    },
-                    ScorecardBin::Observed(point) => UiScorecardBinRow {
-                        bin: bin(point.bin()),
-                        count: point.count().as_usize().to_string(),
-                        mean_prediction: Some(String::from(point.mean_prediction().as_str())),
-                        hit_rate: Some(String::from(point.hit_rate().as_str())),
-                    },
-                })
-                .collect(),
-            comparisons: comparisons.to_string(),
-        },
+        Scorecard::Ready(metrics) => {
+            let returns = metrics.returns();
+            UiScorecardCombination {
+                model: model_name(metrics.key()),
+                horizon: horizon(metrics.key().horizon().selection()),
+                judged: metrics.judgment_count().as_usize().to_string(),
+                verdict: UiScorecardVerdict::Ready,
+                brier: Some(String::from(metrics.brier().as_str())),
+                bins: metrics
+                    .reliability()
+                    .iter()
+                    .map(|row| match row {
+                        ScorecardBin::NoData(empty) => UiScorecardBinRow {
+                            bin: bin(*empty),
+                            count: String::from("0"),
+                            mean_prediction: None,
+                            hit_rate: None,
+                        },
+                        ScorecardBin::Observed(point) => UiScorecardBinRow {
+                            bin: bin(point.bin()),
+                            count: point.count().as_usize().to_string(),
+                            mean_prediction: Some(String::from(point.mean_prediction().as_str())),
+                            hit_rate: Some(String::from(point.hit_rate().as_str())),
+                        },
+                    })
+                    .collect(),
+                signal_return: returns.and_then(|summary| percent(&summary.signal_return())),
+                benchmark_return: returns.and_then(|summary| percent(&summary.benchmark_return())),
+                interval_low: returns
+                    .and_then(domain::ScorecardReturnSummary::interval_low)
+                    .and_then(|ratio| percent(&ratio)),
+                interval_high: returns
+                    .and_then(domain::ScorecardReturnSummary::interval_high)
+                    .and_then(|ratio| percent(&ratio)),
+                comparisons: comparisons.to_string(),
+            }
+        }
     }
 }
 
@@ -248,5 +284,7 @@ pub async fn get_scorecard<R: Runtime>(
     }
 }
 
+#[cfg(test)]
+mod return_tests;
 #[cfg(test)]
 mod tests;

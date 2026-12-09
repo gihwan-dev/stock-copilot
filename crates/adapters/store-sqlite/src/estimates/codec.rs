@@ -12,12 +12,13 @@ use domain::{
     EstimateMetadata, EstimateNarrative, EstimateOutcome, EstimatePrompt, EstimateTask, Evidence,
     EvidenceBundleId, EvidenceRef, EvidenceUrl, Horizon, HorizonSelection, InstrumentId,
     KindReceiptNo, KnownMarket, ModelIdentityPart, Money, MonthNumber, Nanosecond, NewsSource,
-    NormalizedUrl, NumericInput, OffsetSeconds, OutcomeFailure, OutcomeUnavailable, Price,
-    PromptHash, Quantity, Ratio, ReceiptNo, RiskAppetite, SavedCalibrationFact,
-    SavedCostEligibleTask, SavedEstimateOutcome, SavedEstimateTask, SavedOutcomeAdjustment,
-    SavedOutcomeEvidence, SavedVolatility, ScorecardPromptId, SecEdgarReceiptNo, ShareCount,
-    ShareRatio, SignalSubmission, SignalTaskKey, SpanSeconds, Symbol, TimeInterval, TimeSpan,
-    Timestamp, ToolReference, UnixSeconds, UntrustedText, Volatility, VolatilitySamples,
+    NormalizedUrl, NumericInput, OffsetSeconds, OutcomeFailure, OutcomeReturnSummary,
+    OutcomeUnavailable, Price, PromptHash, Quantity, Ratio, ReceiptNo, RiskAppetite,
+    SavedCalibrationFact, SavedCostEligibleTask, SavedEstimateOutcome, SavedEstimateTask,
+    SavedOutcomeAdjustment, SavedOutcomeEvidence, SavedVolatility, ScorecardPromptId,
+    SecEdgarReceiptNo, ShareCount, ShareRatio, SignalSubmission, SignalTaskKey, SpanSeconds,
+    Symbol, TimeInterval, TimeSpan, Timestamp, ToolReference, UnixSeconds, UntrustedText,
+    Volatility, VolatilitySamples,
 };
 
 pub(crate) fn invalid<E>(_error: E) -> rusqlite::Error {
@@ -716,6 +717,24 @@ fn take_outcome_unavailable(input: &mut Decoder<'_>) -> rusqlite::Result<Outcome
         _ => Err(invalid(())),
     }
 }
+fn put_outcome_return_summary(out: &mut Encoder, value: OutcomeReturnSummary) {
+    put_ratio(out, value.signal_return());
+    put_ratio(out, value.benchmark_return());
+    put_ratio(out, value.excess_return());
+    put_date(out, value.cluster_day());
+}
+fn take_outcome_return_summary(input: &mut Decoder<'_>) -> rusqlite::Result<OutcomeReturnSummary> {
+    let signal_return = take_ratio(input)?;
+    let benchmark_return = take_ratio(input)?;
+    let excess_return = take_ratio(input)?;
+    let cluster_day = take_date(input)?;
+    Ok(OutcomeReturnSummary::new(
+        signal_return,
+        benchmark_return,
+        excess_return,
+        cluster_day,
+    ))
+}
 pub(super) fn encode_outcome(outcome: &EstimateOutcome) -> String {
     let mut out = Encoder::new();
     out.push("outcome-v1");
@@ -738,6 +757,10 @@ pub(super) fn encode_outcome(outcome: &EstimateOutcome) -> String {
             put_outcome_unavailable(&mut out, reason);
         }
     }
+    if let Some(summary) = outcome.return_summary() {
+        out.push("outcome_return_v1");
+        put_outcome_return_summary(&mut out, summary);
+    }
     out.finish()
 }
 pub(crate) fn decode_outcome(payload: &str) -> rusqlite::Result<EstimateOutcome> {
@@ -756,8 +779,17 @@ pub(crate) fn decode_outcome(payload: &str) -> rusqlite::Result<EstimateOutcome>
         "unavailable" => SavedEstimateOutcome::Unavailable(take_outcome_unavailable(&mut input)?),
         _ => return Err(invalid(())),
     };
+    let summary = if !input.is_finished() && input.take_tag("outcome_return_v1")? {
+        Some(take_outcome_return_summary(&mut input)?)
+    } else {
+        None
+    };
     input.finish()?;
-    EstimateOutcome::restore_from_saved_state(saved).map_err(invalid)
+    let restored = EstimateOutcome::restore_from_saved_state(saved).map_err(invalid)?;
+    match summary {
+        Some(value) => restored.with_return_summary(value).map_err(invalid),
+        None => Ok(restored),
+    }
 }
 pub(crate) fn encode_calibration(calibration: &Calibration) -> String {
     let mut out = Encoder::new();
@@ -1067,4 +1099,119 @@ pub(super) fn encode_resolution_issue(issue: ResolutionDataIssue) -> String {
     }
     let _check_span = TimeSpan::try_new(SpanSeconds::new(0), Nanosecond::new(0));
     out.finish()
+}
+
+#[cfg(test)]
+mod return_summary_tests {
+    use super::{Encoder, decode_outcome, encode_outcome, put_outcome_return_summary};
+    use domain::{
+        AdjustmentBasis, CalendarDate, CalendarYear, CandlePeriod, DayNumber, EstimateOutcome,
+        Horizon, HorizonSelection, InstrumentId, MonthNumber, Nanosecond, NumericInput,
+        OffsetSeconds, OutcomeFailure, OutcomeReturnSummary, OutcomeUnavailable, Ratio,
+        SavedEstimateOutcome, SavedOutcomeAdjustment, SavedOutcomeEvidence, TimeInterval,
+        Timestamp, UnixSeconds,
+    };
+
+    fn ts(seconds: i64) -> Timestamp {
+        Timestamp::from_parts(
+            UnixSeconds::new(seconds),
+            Nanosecond::new(0),
+            OffsetSeconds::new(32_400),
+        )
+        .expect("시각")
+    }
+
+    fn ratio(raw: &str) -> Ratio {
+        Ratio::parse(&NumericInput::try_new(raw).expect("입력")).expect("비율")
+    }
+
+    fn evidence() -> SavedOutcomeEvidence {
+        let start = ts(1_767_225_600);
+        let end = ts(1_767_312_000);
+        let instrument = InstrumentId::try_new("kr-005930").expect("종목");
+        SavedOutcomeEvidence {
+            instrument: instrument.clone(),
+            interval: TimeInterval::try_new(start, end).expect("구간"),
+            horizon: Horizon::new(HorizonSelection::FewDays),
+            at: end,
+            period: Some(CandlePeriod::Daily),
+            adjustment: SavedOutcomeAdjustment {
+                instrument,
+                reference_at: start,
+                basis: AdjustmentBasis::new(end),
+                ratios: Vec::new(),
+            },
+        }
+    }
+
+    fn summary() -> OutcomeReturnSummary {
+        OutcomeReturnSummary::new(
+            ratio("-0.0325"),
+            ratio("0.015"),
+            ratio("-0.0475"),
+            CalendarDate::from_parts(
+                CalendarYear::new(2026),
+                MonthNumber::new(5),
+                DayNumber::new(12),
+            )
+            .expect("날짜"),
+        )
+    }
+
+    #[test]
+    fn legacy_outcome_v1_payload_decodes_with_none_return_summary() {
+        let legacy =
+            EstimateOutcome::restore_from_saved_state(SavedEstimateOutcome::Success(evidence()))
+                .expect("복원");
+        let payload = encode_outcome(&legacy);
+        assert!(!payload.contains("outcome_return_v1"));
+        let decoded = decode_outcome(&payload).expect("레거시 디코드");
+        assert_eq!(decoded, legacy);
+        assert_eq!(decoded.return_summary(), None);
+    }
+
+    #[test]
+    fn outcome_with_return_summary_round_trips_for_success_and_failure() {
+        let returns = summary();
+        let success =
+            EstimateOutcome::restore_from_saved_state(SavedEstimateOutcome::Success(evidence()))
+                .expect("성공")
+                .with_return_summary(returns)
+                .expect("수익 첨부");
+        let encoded_success = encode_outcome(&success);
+        assert!(encoded_success.contains("outcome_return_v1"));
+        let decoded_success = decode_outcome(&encoded_success).expect("성공 디코드");
+        assert_eq!(decoded_success, success);
+        assert_eq!(decoded_success.return_summary(), Some(returns));
+
+        let failure = EstimateOutcome::restore_from_saved_state(SavedEstimateOutcome::Failure {
+            evidence: evidence(),
+            reason: OutcomeFailure::Stop,
+        })
+        .expect("실패")
+        .with_return_summary(returns)
+        .expect("수익 첨부");
+        let encoded_failure = encode_outcome(&failure);
+        let decoded_failure = decode_outcome(&encoded_failure).expect("실패 디코드");
+        assert_eq!(decoded_failure, failure);
+        assert_eq!(decoded_failure.return_summary(), Some(returns));
+    }
+
+    #[test]
+    fn decode_rejects_return_summary_on_unavailable_or_unknown_trailing_tag() {
+        let unavailable = EstimateOutcome::Unavailable(OutcomeUnavailable::MissingCandles);
+        let base = encode_outcome(&unavailable);
+        let mut suffix = Encoder::new();
+        suffix.push("outcome_return_v1");
+        put_outcome_return_summary(&mut suffix, summary());
+        let mut invalid_attached = base.clone();
+        invalid_attached.push_str(&suffix.finish());
+        let _attached_error = decode_outcome(&invalid_attached).expect_err("거부");
+
+        let mut unknown = Encoder::new();
+        unknown.push("unknown_tail_v9");
+        let mut invalid_tag = base;
+        invalid_tag.push_str(&unknown.finish());
+        let _tag_error = decode_outcome(&invalid_tag).expect_err("거부");
+    }
 }
