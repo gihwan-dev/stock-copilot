@@ -63,6 +63,7 @@ pub fn build_app<R: Runtime, P: PortTypes>(
             let opened = open_product_database(app, &ports);
             let status = opened.status();
             let (shared_database, database) = share_database(app, opened);
+            sync_ai_budget(app);
             app.manage(ipc::state::ScreenState::from_ports(&ports));
             let chat_state = ipc::chat_hub::ChatIpcState::from_ports(&ports).with_turns(
                 app.try_state::<ai_runtime::ChatTurnBook>()
@@ -188,6 +189,12 @@ fn prepare_process_shutdown_hook<R: Runtime>(
         background,
         runtime.shutdown_hook(),
     ))
+}
+
+fn sync_ai_budget<R: Runtime>(app: &App<R>) {
+    if let Some(settings) = app.try_state::<ipc::ai_settings::AiSettingsIpcState>() {
+        let _applied = tauri::async_runtime::block_on(settings.sync_budget());
+    }
 }
 
 fn ensure_default_runtimes<R: Runtime>(app: &App<R>) {

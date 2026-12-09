@@ -1,10 +1,9 @@
+use super::cli_versions::CliVersionLedger;
 use application::{
-    AiProvider, AiRunId, CliVersion, CliVersionGateOutcome, CliVersionSource,
-    EnsureVerifiedCliVersion, EventBus, SystemFailure, SystemPort, SystemPortError,
-    VerifiedCliVersions, WriteCompleted,
+    AiProvider, AiRunId, CliVersionGateOutcome, CliVersionSource, EnsureVerifiedCliVersion,
+    EventBus,
 };
 use std::collections::BTreeSet;
-use std::future::Future;
 use std::sync::{Arc, RwLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -181,35 +180,6 @@ impl WebModelBoard {
 }
 
 #[derive(Debug, Default)]
-struct VerifiedThisLaunch(RwLock<Vec<CliVersion>>);
-
-fn ledger_broken() -> SystemPortError {
-    SystemPortError::new(SystemPort::Repository, SystemFailure::InvalidData)
-}
-
-impl VerifiedCliVersions for VerifiedThisLaunch {
-    fn verified(&self) -> impl Future<Output = Result<Vec<CliVersion>, SystemPortError>> + Send {
-        std::future::ready(match self.0.read() {
-            Ok(list) => Ok(list.clone()),
-            Err(_poisoned) => Err(ledger_broken()),
-        })
-    }
-
-    fn record_verified(
-        &self,
-        version: &CliVersion,
-    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
-        std::future::ready(match self.0.write() {
-            Ok(mut list) => {
-                list.push(version.clone());
-                Ok(WriteCompleted)
-            }
-            Err(_poisoned) => Err(ledger_broken()),
-        })
-    }
-}
-
-#[derive(Debug, Default)]
 struct Waiters {
     waiting: BTreeSet<String>,
     stopped: BTreeSet<String>,
@@ -260,7 +230,7 @@ impl Drop for Unfinished {
 pub(super) struct WebModelGate<A> {
     cli: Arc<A>,
     board: WebModelBoard,
-    verified: Arc<VerifiedThisLaunch>,
+    verified: CliVersionLedger,
     events: Arc<EventBus>,
     retry_delay: Duration,
     waiters: Arc<RwLock<Waiters>>,
@@ -272,7 +242,7 @@ impl<A> Clone for WebModelGate<A> {
         Self {
             cli: Arc::clone(&self.cli),
             board: self.board.clone(),
-            verified: Arc::clone(&self.verified),
+            verified: self.verified.clone(),
             events: Arc::clone(&self.events),
             retry_delay: self.retry_delay,
             waiters: Arc::clone(&self.waiters),
@@ -286,7 +256,7 @@ impl<A> WebModelGate<A> {
         Self {
             cli,
             board: WebModelBoard::default(),
-            verified: Arc::new(VerifiedThisLaunch::default()),
+            verified: CliVersionLedger::in_memory(),
             events: Arc::new(EventBus::default()),
             retry_delay: WEB_MODEL_RETRY_DELAY,
             waiters: Arc::new(RwLock::new(Waiters::default())),
@@ -296,6 +266,11 @@ impl<A> WebModelGate<A> {
 
     pub(super) fn with_events(mut self, events: Arc<EventBus>) -> Self {
         self.events = events;
+        self
+    }
+
+    pub(super) fn with_verified_versions(mut self, ledger: CliVersionLedger) -> Self {
+        self.verified = ledger;
         self
     }
 
@@ -420,7 +395,7 @@ impl<A: AiProvider + CliVersionSource + 'static> WebModelGate<A> {
         let report = EnsureVerifiedCliVersion {
             provider: self.cli.as_ref(),
             source: self.cli.as_ref(),
-            ledger: self.verified.as_ref(),
+            ledger: &self.verified,
             events: self.events.as_ref(),
         }
         .execute(&CliVersionGateOutcome::VersionUnknown)

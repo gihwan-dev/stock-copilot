@@ -1217,6 +1217,11 @@ where
                 ))
             }
             Err(error) => {
+                if let (InformationError::Unavailable(ResetTime::Known(at)), Some(observer)) =
+                    (&error, self.inner.observer.as_ref())
+                {
+                    observer.on_rate_limited(ResetTime::Known(*at)).await;
+                }
                 mcp_session.revoke();
                 {
                     let _closed_mcp = mcp_session;
