@@ -1,4 +1,4 @@
-# ADR 0254: AI 성적표 조합별 수익률 4필드(`signalReturn`·`benchmarkReturn`·`intervalLow`·`intervalHigh`) 산출·영속화·실배선
+# ADR 0256: AI 성적표 조합별 수익률 4필드(`signalReturn`·`benchmarkReturn`·`intervalLow`·`intervalHigh`) 산출·영속화·실배선
 
 - 상태: 제안
 - 날짜: 2026-12-09
