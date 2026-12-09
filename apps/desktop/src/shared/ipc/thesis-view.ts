@@ -13,6 +13,7 @@ export type ThesisRevision = {
 };
 
 export type ThesisView = {
+  readonly version: EntityId;
   readonly claims: readonly ThesisClaim[];
   readonly history: readonly ThesisRevision[];
 };

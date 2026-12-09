@@ -265,6 +265,7 @@ test("a failed review stays actionable and a successful decision replaces the no
       w.scenarios.ready(true, (_id, decision) => {
         if (decision === undefined)
           return w.fx.ok({
+            version: w.fx.id("9"),
             claims: [
               {
                 id: w.fx.id("c"),
@@ -275,7 +276,11 @@ test("a failed review stays actionable and a successful decision replaces the no
             ],
             history: [],
           });
-        actions.push([decision.sequence, decision.action]);
+        actions.push([
+          decision.sequence,
+          decision.action,
+          decision.base_version,
+        ]);
         return decision.action === "confirm"
           ? w.fx.fail("retryable")
           : w.fx.ok({ claims: [], history: [] });
@@ -283,13 +288,13 @@ test("a failed review stays actionable and a successful decision replaces the no
     );
     await w.waitText(view, "예시바이오");
     w.click(view.getAllByRole("button", { name: "상세 보기" })[0]);
-    w.click(await view.findByRole("button", { name: "확인", exact: true }));
+    w.click(await view.findByRole("button", { name: "반영", exact: true }));
     await w.waitText(view, "검토 결과를 저장하지 못했어요");
     w.click(view.getByRole("button", { name: "제외", exact: true }));
     await w.waitText(view, "아직 적힌 논거가 없어요");
     assert.deepEqual(actions, [
-      ["7", "confirm"],
-      ["7", "reject"],
+      ["7", "confirm", "9"],
+      ["7", "reject", "9"],
     ]);
     w.cleanup();
   } finally {

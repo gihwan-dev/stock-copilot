@@ -870,12 +870,12 @@ export type GetThesisInput =
 
 export type GetThesisInput_Deserialize = {
   symbol: string;
-  decision?: UiThesisDecisionRequest | null;
+  decision?: UiThesisDecisionRequest_Deserialize | null;
 };
 
 export type GetThesisInput_Serialize = {
   symbol: string;
-  decision?: UiThesisDecisionRequest | null;
+  decision?: UiThesisDecisionRequest_Serialize | null;
 };
 
 export type GetTransactionsRequest = {
@@ -3896,6 +3896,7 @@ export type UiSignalCard_Deserialize = {
   counterargument: string;
   sources: UiSignalSource[];
   proposal?: string | null;
+  unknown_proposal_id?: string | null;
   basis: UiSignalBasis_Deserialize;
   sizing: UiSignalSizing_Deserialize;
   snapshot?: string | null;
@@ -3917,6 +3918,7 @@ export type UiSignalCard_Serialize = {
   counterargument: string;
   sources: UiSignalSource[];
   proposal: string | null;
+  unknown_proposal_id?: string;
   basis: UiSignalBasis_Serialize;
   sizing: UiSignalSizing_Serialize;
   snapshot?: string;
@@ -4254,7 +4256,17 @@ export type UiThesisClaim_Serialize = {
 
 export type UiThesisDecisionAction = "confirm" | "reject";
 
-export type UiThesisDecisionRequest = {
+export type UiThesisDecisionRequest =
+  UiThesisDecisionRequest_Serialize | UiThesisDecisionRequest_Deserialize;
+
+export type UiThesisDecisionRequest_Deserialize = {
+  base_version?: string | null;
+  sequence: string;
+  action: UiThesisDecisionAction;
+};
+
+export type UiThesisDecisionRequest_Serialize = {
+  base_version?: string | null;
   sequence: string;
   action: UiThesisDecisionAction;
 };
@@ -4281,11 +4293,13 @@ export type UiThesisRevision_Serialize = {
 export type UiThesisView = UiThesisView_Serialize | UiThesisView_Deserialize;
 
 export type UiThesisView_Deserialize = {
+  version: string;
   claims: UiThesisClaim_Deserialize[];
   history: UiThesisRevision_Deserialize[];
 };
 
 export type UiThesisView_Serialize = {
+  version: string;
   claims: UiThesisClaim_Serialize[];
   history: UiThesisRevision_Serialize[];
 };

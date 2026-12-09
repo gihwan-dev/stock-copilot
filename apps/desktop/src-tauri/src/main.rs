@@ -32,7 +32,7 @@ use src_tauri::ipc::instruments::InstrumentsIpcState;
 use src_tauri::ipc::live_telemetry::LiveTelemetryClock;
 use src_tauri::ipc::news_settings::NewsSettingsIpcState;
 use src_tauri::ipc::open_external::ExternalLinkRuntime;
-use src_tauri::ipc::order_approval::OrderApprovalRuntime;
+use src_tauri::ipc::order_approval::{OrderApprovalRuntime, SubmissionCompletion};
 use src_tauri::ipc::public_ip::{LookupFailed, PublicIpLookup, PublicIpRuntime, TextClipboard};
 use src_tauri::ipc::rule_scorecard::{RuleScorecardIpcState, RuleSignalExportIpcState};
 use src_tauri::ipc::scorecard::ScorecardIpcState;
@@ -133,13 +133,17 @@ fn attach_research_flows(
         EstimateRunBook,
         &Arc<platform_macos::SystemClock>,
     ),
-    flows: (&Arc<SignalPipelineSlot>, &SelfCheckBoard),
+    flows: (&Arc<SignalPipelineSlot>, SubmissionCompletion),
     order_slots: (&Arc<OrderSubmissionJournal>, &OrderTrackingSlot),
 ) -> tauri::Builder<tauri::Wry> {
     let estimates =
         product_estimate_flow(ports, toss, (directory, estimate_runs), flows, order_slots);
     let calendars = Arc::clone(&estimates.1);
-    let with_est = with_estimates(builder, estimates);
+    let with_est =
+        with_estimates(builder, estimates).manage(src_tauri::ipc::signals::PendingSignalOrders {
+            journal: Arc::clone(order_slots.0),
+            accounts: toss.accounts.clone(),
+        });
     match product_deep_research_flow(ports, toss, directory, clock, calendars) {
         Some(slot) => with_est.manage(slot),
         None => with_est,
@@ -198,10 +202,11 @@ fn bind_stream_and_tracking(
 fn product_holdings_and_tracking(
     ports: &Ports<AppPortTypes>,
     toss: &ProductToss,
-    (repositories, board, clock): (
+    (repositories, board, clock, completion): (
         &Arc<SqliteRepositories>,
         &SelfCheckBoard,
         &Arc<platform_macos::SystemClock>,
+        SubmissionCompletion,
     ),
     directory: &InstrumentDirectory,
     tracking_slots: (
@@ -211,7 +216,12 @@ fn product_holdings_and_tracking(
 ) -> (HoldingsListener, OrderTrackingState) {
     ports.fundamentals.inner().bind_directory(directory.clone());
     let holdings = holdings_listener(ports, toss, repositories, directory, clock);
-    let order_tracking = product_order_tracking(ports, toss, (repositories, board), tracking_slots);
+    let order_tracking = product_order_tracking(
+        ports,
+        toss,
+        (repositories, board, completion),
+        tracking_slots,
+    );
     (holdings, order_tracking)
 }
 
@@ -303,10 +313,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &warm_chat_slot,
     )?;
     let order_slots = (&slots.journal, &tracking_slot);
+    let completion = product_submission_completion(&ports, &directory, &board);
     let (holdings, order_tracking) = product_holdings_and_tracking(
         &ports,
         &toss,
-        (&repositories, &board, &shared_clock),
+        (&repositories, &board, &shared_clock, completion.clone()),
         &directory,
         (order_slots, &holdings_sync_slot),
     );
@@ -321,7 +332,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         base,
         (&ports, &toss),
         (&directory, estimate_runs, &shared_clock),
-        (&slots.signals, &board),
+        (&slots.signals, completion),
         order_slots,
     )
     .manage(slots.notification_handle)
@@ -821,7 +832,7 @@ fn product_estimate_flow(
     ports: &Ports<AppPortTypes>,
     toss: &ProductToss,
     (directory, runs): (&InstrumentDirectory, EstimateRunBook),
-    (signals, self_check_board): (&Arc<SignalPipelineSlot>, &SelfCheckBoard),
+    (signals, completion): (&Arc<SignalPipelineSlot>, SubmissionCompletion),
     (journal, tracking): (&Arc<OrderSubmissionJournal>, &OrderTrackingSlot),
 ) -> (
     EstimateFlowSlot,
@@ -858,13 +869,8 @@ fn product_estimate_flow(
     }));
     let pipeline = build_signal_pipeline(ports, toss, directory, days, &flow);
     signals.bind(Arc::<ProductPipeline>::clone(&pipeline));
-    let orders = order_approval_runtime(
-        ports,
-        toss,
-        Some(pipeline),
-        (directory, self_check_board),
-        (journal, tracking),
-    );
+    let orders =
+        order_approval_runtime(ports, toss, Some(pipeline), completion, (journal, tracking));
     (
         EstimateFlowSlot(flow),
         calendars,
@@ -1090,38 +1096,53 @@ impl PreparedSubmissionReader for SqlitePreparedReader {
     }
 }
 
-struct ProductUnknownOrders {
+struct ProductUnknownOrders<B> {
+    completion: SubmissionCompletion,
     journal: Arc<OrderSubmissionJournal>,
-    broker: Arc<ProductBroker>,
+    broker: Arc<B>,
     tx: LedgerTxPort,
     repositories: Arc<SqliteRepositories>,
     clock: Arc<platform_macos::SystemClock>,
     events: Arc<application::EventBus>,
 }
 
-impl src_tauri::order_tracking::ReconcileUnknownOrders for ProductUnknownOrders {
+impl<B: application::BrokerRead> src_tauri::order_tracking::ReconcileUnknownOrders
+    for ProductUnknownOrders<B>
+{
     fn reconcile(&self, window: domain::TimeInterval) -> BoxFuture<'_, ()> {
-        Box::pin(async move {
-            let _guard = self.journal.settlement().await;
-            let reconciler = approval_command::unknown::UnknownOrderReconciler {
-                broker: self.broker.as_ref(),
-                tx_port: &self.tx,
-                audit: self.repositories.as_ref(),
-                clock: self.clock.as_ref(),
-                events: self.events.as_ref(),
-                freeze: self.journal.freeze().as_ref(),
-            };
-            for (account, id, facts) in self.journal.pending() {
-                let _result = reconciler.reconcile(&account, &id, &facts, window).await;
+        Box::pin(self.reconcile_pending(window))
+    }
+}
+
+impl<B: application::BrokerRead> ProductUnknownOrders<B> {
+    async fn reconcile_pending(&self, window: domain::TimeInterval) {
+        let _guard = self.journal.settlement().await;
+        let reconciler = approval_command::unknown::UnknownOrderReconciler {
+            broker: self.broker.as_ref(),
+            tx_port: &self.tx,
+            audit: self.repositories.as_ref(),
+            clock: self.clock.as_ref(),
+            events: self.events.as_ref(),
+            freeze: self.journal.freeze().as_ref(),
+        };
+        for (account, id, facts) in self.journal.pending() {
+            if let Ok(approval_command::unknown::UnknownReconcileOutcome::Resolved { .. }) =
+                reconciler.reconcile(&account, &id, &facts, window).await
+            {
+                self.completion.submitted(domain::ProposalId::new(id)).await;
             }
-        })
+        }
     }
 }
 
 fn product_order_tracking(
     ports: &Ports<AppPortTypes>,
     toss: &ProductToss,
-    (repositories, board): (&Arc<SqliteRepositories>, &SelfCheckBoard),
+    (repositories, board, completion): (
+        &Arc<SqliteRepositories>,
+        &SelfCheckBoard,
+        SubmissionCompletion,
+    ),
     ((journal, tracking_slot), holdings_sync_slot): (
         (&Arc<OrderSubmissionJournal>, &OrderTrackingSlot),
         &HoldingsSyncSlot,
@@ -1143,6 +1164,7 @@ fn product_order_tracking(
             toss.accounts.clone(),
         )
         .with_unknown_orders(Arc::new(ProductUnknownOrders {
+            completion,
             journal: Arc::clone(journal),
             broker: Arc::clone(&toss.broker),
             repositories: Arc::clone(repositories),
@@ -1290,7 +1312,7 @@ fn order_approval_runtime(
     ports: &Ports<AppPortTypes>,
     toss: &ProductToss,
     built: Option<Arc<ProductPipeline>>,
-    (directory, self_check_board): (&InstrumentDirectory, &SelfCheckBoard),
+    completion: SubmissionCompletion,
     (journal, tracking): (&Arc<OrderSubmissionJournal>, &OrderTrackingSlot),
 ) -> Option<OrderApprovalRuntime> {
     let pipeline = built?;
@@ -1327,6 +1349,18 @@ fn order_approval_runtime(
             events: forwarding_bus(&ports.events),
         },
     );
+    Some(
+        OrderApprovalRuntime::new(Arc::new(service))
+            .with_journal(Arc::clone(journal))
+            .with_completion(completion),
+    )
+}
+
+fn product_submission_completion(
+    ports: &Ports<AppPortTypes>,
+    directory: &InstrumentDirectory,
+    self_check_board: &SelfCheckBoard,
+) -> SubmissionCompletion {
     let recorder = src_tauri::signal_response::SignalExecutionRecorder::new(
         Arc::clone(&ports.settings),
         Arc::clone(&ports.clock),
@@ -1337,12 +1371,7 @@ fn order_approval_runtime(
         repositories: Arc::clone(&ports.settings),
         directory: directory.clone(),
     });
-    Some(
-        OrderApprovalRuntime::new(Arc::new(service))
-            .with_journal(Arc::clone(journal))
-            .with_follow_up(Arc::new(recorder))
-            .with_prerequisite_observer(prerequisites),
-    )
+    SubmissionCompletion::new(Arc::new(recorder), prerequisites)
 }
 
 struct ProductAiStatus {
@@ -9680,6 +9709,8 @@ mod wake_trigger_retry_tests {
 
 #[cfg(test)]
 mod t17_o11_o25_tests {
+    mod unknown_orders;
+
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, RwLock};
@@ -9718,6 +9749,51 @@ mod t17_o11_o25_tests {
     use tokio::sync::mpsc;
 
     use super::{TossStreamRenewal, TossWsBridge};
+
+    async fn unknown_test_broker(port: u16) -> Arc<impl application::BrokerRead> {
+        let clock = Arc::new(SteppedClock::new(at(1_795_570_000)));
+        let bus = Arc::new(EventBusBuilder::default().build());
+        let http = broker_toss::TossHttpClient::new(
+            &broker_toss::TossEndpoint::local(port).expect("ep"),
+            Arc::<SteppedClock>::clone(&clock),
+            Arc::new(ClockAdvancingWait(Arc::clone(&clock))),
+        )
+        .expect("http");
+        let tokens = broker_toss::TokenManager::new(
+            http,
+            seeded_secrets().await,
+            SharedClock(Arc::clone(&clock)),
+            TossStreamRenewal::default(),
+            Arc::clone(&bus),
+        );
+        let master = MasterInstrumentFacts::try_new(vec![samsung_master()]).expect("master");
+        Arc::new(broker_toss::TossAccountRead::new(
+            tokens,
+            SharedClock(Arc::clone(&clock)),
+            master,
+        ))
+    }
+
+    async fn unknown_test_store() -> (
+        Arc<store_sqlite::SqliteRepositories>,
+        Arc<platform_macos::SystemClock>,
+    ) {
+        let shared = store_sqlite::SharedDatabase::new();
+        let path = store_sqlite::DatabasePath::new(
+            std::path::PathBuf::from("../../../target/pr7b-unknown")
+                .join(std::process::id().to_string())
+                .join("test.db"),
+        );
+        src_tauri::database::prepare_directory(&path).expect("테스트 폴더");
+        let clock = platform_macos::SystemClock::new().expect("시계");
+        let db = store_sqlite::Database::open(&path, &SecretValue::new(vec![87_u8; 32]), &clock)
+            .expect("테스트 DB");
+        assert!(shared.install(db).await.is_none());
+        (
+            Arc::new(store_sqlite::SqliteRepositories::new(shared)),
+            Arc::new(clock),
+        )
+    }
 
     #[derive(Debug, Default)]
     struct InMemorySecrets(tokio::sync::Mutex<Vec<(SecretKey, Vec<u8>)>>);

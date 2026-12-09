@@ -10,8 +10,8 @@ import { signalText } from "../messages";
 import { cardAction } from "../model/signals";
 
 export type SignalHandlers = {
-  readonly pendingProposal: (card: EntityId) => EntityId | undefined;
-  readonly outcomeOf: (card: EntityId) => OrderRequestOutcome | undefined;
+  readonly pendingProposal: (card: SignalCardView) => EntityId | undefined;
+  readonly outcomeOf: (card: SignalCardView) => OrderRequestOutcome | undefined;
   readonly onRequestApproval: (
     card: EntityId,
     proposal: EntityId,
@@ -51,11 +51,8 @@ export const Actions = (props: {
   readonly card: SignalCardView;
   readonly handlers: SignalHandlers;
 }): ReactElement => {
-  const pending = props.handlers.pendingProposal(props.card.id);
-  const action =
-    pending === undefined
-      ? cardAction(props.card)
-      : { kind: "order" as const, proposal: pending };
+  const pending = props.handlers.pendingProposal(props.card);
+  const action = cardAction(props.card, pending);
   const skip = <Skip card={props.card} handlers={props.handlers} />;
   switch (action.kind) {
     case "order":

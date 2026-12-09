@@ -1,13 +1,11 @@
 import { useState, type ReactElement } from "react";
 import { Checkbox as Base } from "@base-ui/react/checkbox";
-import type { UiText, FreeText } from "../lib";
+import type { UiText } from "../lib";
 import type { Availability } from "./control-types";
-import { DataText } from "./Numbers";
 import { CheckMark } from "./Icon";
 type State = "unchecked" | "checked";
 type Props = {
   readonly label: UiText;
-  readonly dataLabel?: FreeText | undefined;
   readonly description?: UiText;
   readonly checked?: State;
   readonly defaultChecked?: State;
@@ -27,9 +25,7 @@ const control = (data: Control): ReactElement => {
         nativeButton
         checked={true}
         disabled={data.props.disabled === "disabled"}
-        aria-label={
-          data.props.dataLabel === undefined ? data.props.label : undefined
-        }
+        aria-label={data.props.label}
         aria-description={data.props.description}
         onCheckedChange={(next): void => {
           data.change(next ? "checked" : "unchecked");
@@ -47,9 +43,7 @@ const control = (data: Control): ReactElement => {
       nativeButton
       checked={false}
       disabled={data.props.disabled === "disabled"}
-      aria-label={
-        data.props.dataLabel === undefined ? data.props.label : undefined
-      }
+      aria-label={data.props.label}
       aria-description={data.props.description}
       onCheckedChange={(next): void => {
         data.change(next ? "checked" : "unchecked");
@@ -77,13 +71,7 @@ export const Checkbox = (props: Props): ReactElement => {
     <label className="flex items-start gap-space-3 cursor-pointer text-ink">
       <span>{control({ props, state, change })}</span>
       <span className="status-sentence flex flex-col gap-space-1">
-        <span className="text-label">
-          {props.dataLabel === undefined ? (
-            props.label
-          ) : (
-            <DataText value={props.dataLabel} variant="body-sm" />
-          )}
-        </span>
+        <span className="text-label">{props.label}</span>
         <span className="text-caption text-ink-subtle">
           {props.description}
         </span>

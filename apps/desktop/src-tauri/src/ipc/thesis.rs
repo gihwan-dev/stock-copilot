@@ -185,6 +185,7 @@ pub struct UiThesisRevision {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiThesisView {
+    pub version: String,
     pub claims: Vec<UiThesisClaim>,
     pub history: Vec<UiThesisRevision>,
 }
@@ -339,6 +340,7 @@ pub fn to_thesis_view(thesis: &Thesis, times: &[ThesisEntryTime]) -> UiThesisVie
         })
         .collect();
     UiThesisView {
+        version: thesis.version().as_usize().to_string(),
         claims: claims(thesis),
         history,
     }
@@ -366,6 +368,7 @@ pub async fn load_thesis(
         .map_err(|failure| storage(&failure))?
     else {
         return Ok(UiThesisView {
+            version: String::from("0"),
             claims: Vec::new(),
             history: Vec::new(),
         });
@@ -411,6 +414,9 @@ pub mod wire {
     #[serde(deny_unknown_fields)]
     #[specta(skip_attr = "serde")]
     pub struct UiThesisDecisionRequest {
+        #[serde(default)]
+        #[specta(optional)]
+        pub base_version: Option<String>,
         pub sequence: String,
         pub action: UiThesisDecisionAction,
     }
@@ -420,6 +426,11 @@ pub mod wire {
             let sequence =
                 ThesisVersion::try_new(self.sequence.parse().map_err(|_invalid| invalid)?)
                     .map_err(|_invalid| invalid)?;
+            let base = match &self.base_version {
+                None => thesis.version(),
+                Some(value) => ThesisVersion::try_new(value.parse().map_err(|_invalid| invalid)?)
+                    .map_err(|_invalid| invalid)?,
+            };
             let label = match self.action {
                 UiThesisDecisionAction::Confirm => "사용자 검토 확인",
                 UiThesisDecisionAction::Reject => "사용자 검토 제외",
@@ -429,12 +440,8 @@ pub mod wire {
             )
             .map_err(|_invalid| invalid)?;
             match self.action {
-                UiThesisDecisionAction::Confirm => {
-                    thesis.confirm_by_user(thesis.version(), sequence, reason)
-                }
-                UiThesisDecisionAction::Reject => {
-                    thesis.reject_by_user(thesis.version(), sequence, reason)
-                }
+                UiThesisDecisionAction::Confirm => thesis.confirm_by_user(base, sequence, reason),
+                UiThesisDecisionAction::Reject => thesis.reject_by_user(base, sequence, reason),
             }
             .map_err(|_invalid| invalid)?;
             Ok(())

@@ -8,6 +8,7 @@ import { settleThesis } from "./thesis-schema";
 export const getThesis = (
   instrument: EntityId,
   decision?: {
+    readonly base_version: EntityId;
     readonly sequence: EntityId;
     readonly action: "confirm" | "reject";
   },

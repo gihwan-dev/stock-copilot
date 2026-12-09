@@ -105,7 +105,7 @@ const catalog = {
   },
   retryReceipt: { ko: "접수 다시 확인" as UiText },
   outcomeFrozen: {
-    ko: "직전 주문의 접수 여부를 확인하는 중이라 같은 종목은 잠시 새 주문을 막아 두었어요." as UiText,
+    ko: "직전 주문의 접수 여부가 확인될 때까지 같은 종목의 새 주문을 막아 두었어요." as UiText,
   },
   outcomeUnknown: {
     ko: "주문 결과를 아직 확인하지 못했어요. 토스증권 앱의 주문 내역을 확인해 주세요." as UiText,

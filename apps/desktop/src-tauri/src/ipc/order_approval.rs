@@ -86,12 +86,14 @@ pub struct OrderApprovalResponse {
     pub reason: OrderApprovalReason,
 }
 
+mod completion;
+pub use completion::SubmissionCompletion;
+
 #[derive(Clone)]
 pub struct OrderApprovalRuntime {
     journal: Option<Arc<crate::order_tracking::OrderSubmissionJournal>>,
     handler: Arc<dyn OrderApprovalHandler>,
-    follow_up: Option<Arc<dyn SubmittedProposalFollowUp>>,
-    prerequisites: Option<Arc<dyn OrderPrerequisiteObserver>>,
+    completion: SubmissionCompletion,
 }
 
 impl fmt::Debug for OrderApprovalRuntime {
@@ -106,8 +108,7 @@ impl OrderApprovalRuntime {
         Self {
             journal: None,
             handler,
-            follow_up: None,
-            prerequisites: None,
+            completion: SubmissionCompletion::default(),
         }
     }
 
@@ -121,22 +122,22 @@ impl OrderApprovalRuntime {
     }
 
     #[must_use]
-    pub fn with_follow_up(self, follow_up: Arc<dyn SubmittedProposalFollowUp>) -> Self {
-        Self {
-            follow_up: Some(follow_up),
-            ..self
-        }
+    pub fn with_follow_up(mut self, follow_up: Arc<dyn SubmittedProposalFollowUp>) -> Self {
+        self.completion.follow_up = Some(follow_up);
+        self
+    }
+    #[must_use]
+    pub fn with_prerequisite_observer(
+        mut self,
+        observer: Arc<dyn OrderPrerequisiteObserver>,
+    ) -> Self {
+        self.completion.prerequisites = Some(observer);
+        self
     }
 
     #[must_use]
-    pub fn with_prerequisite_observer(
-        self,
-        prerequisites: Arc<dyn OrderPrerequisiteObserver>,
-    ) -> Self {
-        Self {
-            prerequisites: Some(prerequisites),
-            ..self
-        }
+    pub fn with_completion(self, completion: SubmissionCompletion) -> Self {
+        Self { completion, ..self }
     }
 
     async fn notify_prerequisites(
@@ -144,27 +145,27 @@ impl OrderApprovalRuntime {
         proposal_id: ProposalId,
         outcome: &ApprovalCommandOutcome,
     ) {
-        let Some(observer) = self.prerequisites.as_ref() else {
+        let Some(observer) = self.completion.prerequisites.as_ref() else {
             return;
         };
         match outcome {
             ApprovalCommandOutcome::BrokerRejected { reason, .. } => {
                 observer.on_broker_rejected(proposal_id, *reason).await;
             }
-            ApprovalCommandOutcome::Submitted { .. }
-            | ApprovalCommandOutcome::OutcomeUnknown { .. }
+            ApprovalCommandOutcome::OutcomeUnknown { .. }
             | ApprovalCommandOutcome::Rejected(
                 ApprovalCommandRejection::OrdersDisabled
                 | ApprovalCommandRejection::Prepare(PrepareRejection::OrdersDisabled),
             ) => {
                 observer.on_cleared().await;
             }
-            ApprovalCommandOutcome::Rejected(_) => {}
+            ApprovalCommandOutcome::Submitted { .. } | ApprovalCommandOutcome::Rejected(_) => {}
         }
     }
 
-    async fn retry(
+    async fn retry<S: application::SettingsRepository>(
         &self,
+        settings: Option<&S>,
         request: &OrderApprovalRequest,
     ) -> Result<OrderApprovalResponse, IpcError> {
         use approval_command::unknown::UnknownRetryOutcome;
@@ -176,34 +177,29 @@ impl OrderApprovalRuntime {
             kind: IpcErrorKind::UserFixable,
         })?;
         let proposal = ProposalId::new(id.clone());
+        let _guard = match &self.journal {
+            Some(journal) => Some(journal.settlement().await),
+            None => None,
+        };
+        if retry_permission(settings).await != Some(domain::OrderPermission::Enabled) {
+            return Ok(response(
+                OrderApprovalStatus::Rejected,
+                OrderApprovalReason::SwitchOff,
+            ));
+        }
         let Some(journal) = &self.journal else {
             return Ok(unknown);
         };
-        let _guard = journal.settlement().await;
         if !journal.freeze().pending().contains(&id) {
-            return Ok(match journal.outcome_of(&id) {
-                Some(domain::LocalSubmissionResult::Accepted(_)) => {
-                    response(OrderApprovalStatus::Submitted, OrderApprovalReason::None)
-                }
-                Some(domain::LocalSubmissionResult::Rejected) => response(
-                    OrderApprovalStatus::BrokerRejected,
-                    OrderApprovalReason::Other,
-                ),
-                Some(domain::LocalSubmissionResult::Unknown) | None => unknown,
-            });
+            return Ok(self.settled_retry(journal, proposal, unknown).await);
         }
         Ok(match self.handler.retry_unknown_order(&id).await {
             UnknownRetryOutcome::Resolved { .. } => {
-                if let Some(follow) = &self.follow_up {
-                    follow.submitted(proposal).await;
-                }
-                if let Some(observer) = &self.prerequisites {
-                    observer.on_cleared().await;
-                }
+                self.completion.submitted(proposal).await;
                 response(OrderApprovalStatus::Submitted, OrderApprovalReason::None)
             }
             UnknownRetryOutcome::Rejected { reason, .. } => {
-                if let Some(observer) = &self.prerequisites {
+                if let Some(observer) = &self.completion.prerequisites {
                     observer.on_broker_rejected(proposal, reason).await;
                 }
                 response(
@@ -216,6 +212,25 @@ impl OrderApprovalRuntime {
             | UnknownRetryOutcome::NotRetryable
             | UnknownRetryOutcome::ClockRollback => unknown,
         })
+    }
+
+    async fn settled_retry(
+        &self,
+        journal: &crate::order_tracking::OrderSubmissionJournal,
+        proposal: ProposalId,
+        unknown: OrderApprovalResponse,
+    ) -> OrderApprovalResponse {
+        match journal.outcome_of(proposal.as_client_order_id()) {
+            Some(domain::LocalSubmissionResult::Accepted(_)) => {
+                self.completion.submitted(proposal).await;
+                response(OrderApprovalStatus::Submitted, OrderApprovalReason::None)
+            }
+            Some(domain::LocalSubmissionResult::Rejected) => response(
+                OrderApprovalStatus::BrokerRejected,
+                OrderApprovalReason::Other,
+            ),
+            Some(domain::LocalSubmissionResult::Unknown) | None => unknown,
+        }
     }
 
     pub async fn request(
@@ -231,10 +246,8 @@ impl OrderApprovalRuntime {
         let proposal_id = ProposalId::new(client_order_id);
         match self.handler.request_order_approval(&proposal_id).await {
             Ok(outcome) => {
-                if let (ApprovalCommandOutcome::Submitted { .. }, Some(follow_up)) =
-                    (&outcome, &self.follow_up)
-                {
-                    follow_up.submitted(proposal_id.clone()).await;
+                if let ApprovalCommandOutcome::Submitted { .. } = &outcome {
+                    self.completion.submitted(proposal_id.clone()).await;
                 }
                 self.notify_prerequisites(proposal_id, &outcome).await;
                 Ok(map_outcome(&outcome))
@@ -242,6 +255,17 @@ impl OrderApprovalRuntime {
             Err(error) => Err(map_error(&error)),
         }
     }
+}
+
+async fn retry_permission<S: application::SettingsRepository>(
+    settings: Option<&S>,
+) -> Option<domain::OrderPermission> {
+    settings?
+        .risk_settings()
+        .await
+        .ok()
+        .flatten()
+        .map(domain::RiskSettings::orders)
 }
 
 const fn response(
@@ -378,7 +402,6 @@ pub mod wire {
     };
 
     #[derive(Debug, Default, Deserialize, Type)]
-
     pub enum OrderApprovalAction {
         #[default]
         #[serde(rename = "approve")]
@@ -409,7 +432,16 @@ pub mod wire {
         match request.action {
             OrderApprovalAction::Approve => super::request_order_approval(app, input).await,
             OrderApprovalAction::RetryUnknown => match app.try_state::<OrderApprovalRuntime>() {
-                Some(runtime) => runtime.retry(&input).await,
+                Some(runtime) => {
+                    runtime
+                        .retry(
+                            app.try_state::<std::sync::Arc<store_sqlite::SqliteRepositories>>()
+                                .as_ref()
+                                .map(|repo| repo.inner().as_ref()),
+                            &input,
+                        )
+                        .await
+                }
                 None => Ok(response(
                     OrderApprovalStatus::Unavailable,
                     OrderApprovalReason::SwitchOff,
@@ -443,5 +475,7 @@ pub fn parse_order_approval_args(
 
 #[cfg(test)]
 mod follow_up_tests;
+#[cfg(test)]
+mod retry_tests;
 #[cfg(test)]
 mod tests;

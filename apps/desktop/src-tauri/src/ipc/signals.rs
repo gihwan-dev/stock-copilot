@@ -222,6 +222,12 @@ pub trait CurrentProposals: Send + Sync {
     }
 }
 
+#[derive(Debug)]
+pub struct PendingSignalOrders {
+    pub journal: Arc<crate::order_tracking::OrderSubmissionJournal>,
+    pub accounts: crate::broker_link::AccountSlot,
+}
+
 #[derive(Clone)]
 pub struct SignalsIpcState {
     proposals: Option<Arc<dyn CurrentProposals>>,
@@ -431,6 +437,8 @@ pub struct UiSignalCard {
     pub counterargument: String,
     pub sources: Vec<UiSignalSource>,
     pub proposal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown_proposal_id: Option<String>,
     pub basis: UiSignalBasis,
     pub sizing: UiSignalSizing,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -692,6 +700,7 @@ fn card(
         direction,
         market: inputs.market,
         order_switch: inputs.switch,
+        unknown_proposal_id: None,
         price: match inputs.price {
             Some(value) => Some(ui_money(&value.as_money())?),
             None => None,
@@ -975,6 +984,19 @@ pub async fn get_signals<R: Runtime>(
         &directory,
     )
     .await?;
+    if let Some(orders) = app.try_state::<PendingSignalOrders>() {
+        let accounts = orders.accounts.current();
+        let pending = orders.journal.pending();
+        for card in &mut view.cards {
+            card.unknown_proposal_id = pending
+                .iter()
+                .find(|(account, _, facts)| {
+                    accounts.first() == Some(account)
+                        && facts.instrument.symbol().as_str() == card.symbol
+                })
+                .map(|(_, id, _)| id.as_str().to_owned());
+        }
+    }
     let clock_now = managed_now_kst(&app);
     view.evaluated_at = if clock_now.is_some() {
         portfolio_reference_at(screen.as_ref().map(tauri::State::inner))

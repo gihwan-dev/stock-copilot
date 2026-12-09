@@ -317,3 +317,36 @@ test("an unknown receipt retries the original order after the current proposal c
     bundle.close();
   }
 });
+
+test("a remounted signal retries its journal proposal only while orders are enabled", async () => {
+  const bundle = await screenDom(bundleSource);
+  try {
+    const w = bundle.open();
+    for (const orderSwitch of ["off", "on"]) {
+      const calls = [];
+      const view = w.mount(
+        [w.card({ orderSwitch, unknownProposal: w.fx.id("original") })],
+        {
+          requestOrderApproval: (...args) => {
+            calls.push(args);
+            return w.fx.ok("requested");
+          },
+        },
+      );
+      await w.waitText(view, "토스증권 앱의 주문 내역");
+      const retry = view.queryByRole("button", { name: "접수 다시 확인" });
+      if (orderSwitch === "off") {
+        assert.equal(retry, null);
+        assert.deepEqual(calls, []);
+      } else {
+        assert.ok(retry);
+        w.click(retry);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.deepEqual(calls, [["original", "retry-unknown"]]);
+      }
+      w.cleanup();
+    }
+  } finally {
+    bundle.close();
+  }
+});

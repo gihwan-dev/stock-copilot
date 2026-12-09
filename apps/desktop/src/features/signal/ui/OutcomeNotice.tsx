@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { ReservedNotice } from "../../../shared/ds";
+import { Stack, Text } from "../../../shared/ds";
 import type { OrderRequestOutcome } from "../../../shared/ipc";
 import { signalText, type SignalMessageKey } from "../messages";
 
@@ -25,12 +25,16 @@ const outcomeKeys = {
 export const OutcomeNotice = (props: {
   readonly outcome: OrderRequestOutcome | undefined;
 }): ReactElement => (
-  <ReservedNotice
-    message={
-      props.outcome === undefined
-        ? undefined
-        : signalText(outcomeKeys[props.outcome], "ko")
-    }
-    tone={props.outcome === "requested" ? "ink" : "alert"}
-  />
+  <Stack gap="space-1" live="polite">
+    {props.outcome === undefined ? (
+      []
+    ) : (
+      <Text
+        variant="caption"
+        tone={props.outcome === "requested" ? "ink" : "alert"}
+      >
+        {signalText(outcomeKeys[props.outcome], "ko")}
+      </Text>
+    )}
+  </Stack>
 );

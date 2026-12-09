@@ -93,6 +93,7 @@ export const useThesis = (
   });
   const mutation = useMutation({
     mutationFn: (decision: {
+      readonly base_version: EntityId;
       readonly sequence: EntityId;
       readonly action: "confirm" | "reject";
     }) => load(id, decision),
@@ -105,7 +106,12 @@ export const useThesis = (
     mutation.isError || mutation.data?.kind === "err" ? "failed" : "idle";
   return {
     decide: (sequence, action): void => {
-      mutation.mutate({ sequence, action });
+      if (query.data?.kind === "ok")
+        mutation.mutate({
+          sequence,
+          action,
+          base_version: query.data.value.version,
+        });
     },
     decisionState: mutation.isPending ? "saving" : settled,
     view: toScreenState(query.data, (data) =>

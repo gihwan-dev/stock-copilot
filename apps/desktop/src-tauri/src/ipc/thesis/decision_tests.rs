@@ -40,9 +40,11 @@ fn pending_criterion_and_judgment_can_be_decided_once_by_sequence() {
     assert_eq!(pending.claims[0].status, UiClaimStatus::NeedsReview);
     assert_eq!(pending.claims[0].pending_sequence.as_deref(), Some("1"));
     let confirm = UiThesisDecisionRequest {
+        base_version: None,
         sequence: String::from("1"),
         action: UiThesisDecisionAction::Confirm,
     };
+    assert_stale_rejected(&mut thesis);
     confirm.apply(&mut thesis).expect("조건 확인");
     assert_eq!(
         confirm.apply(&mut thesis).expect_err("이미 처리").kind,
@@ -56,6 +58,7 @@ fn pending_criterion_and_judgment_can_be_decided_once_by_sequence() {
     assert_eq!(judgment.claims[0].text, "계약이 해지된다");
     assert_eq!(judgment.claims[0].pending_sequence.as_deref(), Some("3"));
     UiThesisDecisionRequest {
+        base_version: None,
         sequence: String::from("3"),
         action: UiThesisDecisionAction::Reject,
     }
@@ -74,11 +77,24 @@ fn pending_criterion_and_judgment_can_be_decided_once_by_sequence() {
         Some("계약이 해지된다")
     );
     let invalid = UiThesisDecisionRequest {
+        base_version: None,
         sequence: String::from("-1"),
         action: UiThesisDecisionAction::Confirm,
     };
     assert_eq!(
         invalid.apply(&mut thesis).expect_err("잘못된 번호").kind,
+        IpcErrorKind::UserFixable
+    );
+}
+
+fn assert_stale_rejected(thesis: &mut Thesis) {
+    let stale = UiThesisDecisionRequest {
+        base_version: Some(String::from("0")),
+        sequence: String::from("1"),
+        action: UiThesisDecisionAction::Confirm,
+    };
+    assert_eq!(
+        stale.apply(thesis).expect_err("이전 버전").kind,
         IpcErrorKind::UserFixable
     );
 }

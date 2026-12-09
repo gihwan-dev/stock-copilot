@@ -70,6 +70,7 @@ export type SignalCardView = {
   readonly direction: "buy" | "sell";
   readonly market: "open" | "closed";
   readonly orderSwitch: "on" | "off";
+  readonly unknownProposal?: EntityId | null;
   readonly proposal: EntityId | undefined;
   readonly price: Money | undefined;
   readonly sizing: SignalSizing;
@@ -216,6 +217,7 @@ export type EstimateSources = {
   readonly thesis: (
     id: EntityId,
     decision?: {
+      readonly base_version: EntityId;
       readonly sequence: EntityId;
       readonly action: "confirm" | "reject";
     },

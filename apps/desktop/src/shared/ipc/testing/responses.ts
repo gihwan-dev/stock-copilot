@@ -1012,6 +1012,7 @@ export const responses = {
         verdict: null,
       },
     ],
+    version: "3",
   },
   getTransactions: {
     recorded_at: "2026-11-25T09:00:00+09:00",

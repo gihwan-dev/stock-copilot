@@ -1,5 +1,4 @@
 export { Icon } from "./Icon";
-export { ReservedNotice } from "./ReservedNotice";
 export { Text } from "./Text";
 export { Heading } from "./Heading";
 export { Button } from "./Button";

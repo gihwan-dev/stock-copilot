@@ -83,10 +83,12 @@ const revisionSchema = z
 
 const viewSchema = z
   .strictObject({
+    version: entityId,
     claims: z.array(claimSchema),
     history: z.array(revisionSchema),
   })
   .transform((raw): ThesisView => ({
+    version: raw.version,
     claims: raw.claims,
     history: raw.history,
   }));

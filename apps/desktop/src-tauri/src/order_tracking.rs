@@ -28,7 +28,7 @@ use crate::ipc::state::BoxFuture;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod unknown_tests;
+pub(crate) mod unknown_tests;
 
 const LOOKBACK_DAYS: u64 = 30;
 const SECONDS_PER_DAY: u64 = 86_400;

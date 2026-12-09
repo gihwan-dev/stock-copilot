@@ -95,3 +95,18 @@ fn only_unknown_responses_lock_the_account_symbol_until_settlement() {
         );
     }
 }
+
+pub(crate) fn pending_order(journal: &OrderSubmissionJournal) -> PreparedSubmissionRecord {
+    let order = prepared();
+    journal.record_prepared(&order);
+    let tracked = journal.record_outcome(&SubmissionResponseRecord {
+        client_order_id: order.client_order_id.clone(),
+        recorded_at: order.prepared_at,
+        status: SubmissionResponseStatus::Unknown {
+            cause: UnknownOrderCause::Transport,
+            retry: UnknownOrderRetryStatus::Eligible,
+        },
+    });
+    assert_eq!(tracked, None);
+    order
+}

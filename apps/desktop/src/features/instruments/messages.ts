@@ -60,7 +60,7 @@ const catalog = {
   thesisHistory: { ko: "바뀐 기록" as UiText },
   thesisTimeUnknown: { ko: "시각 기록 전" as UiText },
   confirmed: { ko: "확인됨" as UiText },
-  confirmClaim: { ko: "확인" as UiText },
+  confirmClaim: { ko: "반영" as UiText },
   rejectClaim: { ko: "제외" as UiText },
   decisionError: {
     ko: "검토 결과를 저장하지 못했어요. 다시 확인해 주세요." as UiText,

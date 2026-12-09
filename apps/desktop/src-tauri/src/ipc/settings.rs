@@ -323,6 +323,15 @@ pub async fn apply_order_permission(
     Ok(result)
 }
 
+fn saved_budget(
+    saved: Result<Option<application::AiPreferences>, SystemPortError>,
+) -> super::ai_settings::UiBudgetPercent {
+    saved.ok().flatten().map_or(
+        super::ai_settings::UiBudgetPercent::Seventy,
+        |preferences| super::ai_settings::ui_budget(preferences.budget()),
+    )
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_settings<R: Runtime>(
@@ -334,21 +343,13 @@ pub async fn get_settings<R: Runtime>(
     } = request;
     let mut view = load_settings_view(app.state::<ScreenState>().inner()).await?;
     if let Some(repository) = app.try_state::<std::sync::Arc<store_sqlite::SqliteRepositories>>() {
-        let saved = repository
-            .load_ai_preferences()
-            .await
-            .map_err(|failure| map_system_error(&failure))?;
-        view.ai_budget_percent = super::ai_settings::ui_budget(
-            saved
-                .unwrap_or_else(application::AiPreferences::initial)
-                .budget(),
-        );
+        view.ai_budget_percent = saved_budget(repository.load_ai_preferences().await);
     }
     if let Some(setup) = app.try_state::<LoginItemsSetup>() {
-        view.auto_start_at_login =
-            super::autostart::toggle(setup.port.current().map_err(|_invalid| IpcError {
-                kind: super::error::IpcErrorKind::Retryable,
-            })?);
+        view.auto_start_at_login = setup
+            .port
+            .current()
+            .map_or(UiToggleState::Off, super::autostart::toggle);
         return Ok(view);
     }
     Ok(
@@ -370,3 +371,6 @@ pub async fn set_order_permission<R: Runtime>(
 ) -> Result<UiOrderSwitchOutcome, IpcError> {
     apply_order_permission(app.state::<ScreenState>().inner(), request.permission).await
 }
+
+#[cfg(test)]
+mod metadata_tests;
