@@ -3,10 +3,10 @@ import type { DockPanel, UiText } from "../lib";
 import { useWidgetAppearance } from "./AppFrame";
 
 const frameClasses = {
-  "0": "flex flex-col h-full w-full bg-surface",
-  "4": "flex flex-col h-full w-full bg-surface p-space-1",
-  "8": "flex flex-col h-full w-full bg-surface p-space-2",
-  "16": "flex flex-col h-full w-full bg-surface p-space-4",
+  "0": "flex flex-col w-full bg-surface",
+  "4": "flex flex-col w-full bg-surface p-space-1",
+  "8": "flex flex-col w-full bg-surface p-space-2",
+  "16": "flex flex-col w-full bg-surface p-space-4",
 } as const;
 
 const WidgetContext = createContext<UiText | undefined>(undefined);

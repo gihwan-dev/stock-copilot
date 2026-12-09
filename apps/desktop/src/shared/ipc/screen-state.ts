@@ -29,6 +29,14 @@ export const retryableRefetchMs = <T>(
   return stoppedRefreshMs;
 };
 
+type BackgroundRefetchPhase = "idle" | "fetching";
+
+export const retryRefetchPhase = <T>(
+  fetchStatus: "fetching" | "paused" | "idle",
+  result: Result<T, IpcFailure> | undefined,
+): BackgroundRefetchPhase =>
+  fetchStatus === "fetching" && result?.kind === "err" ? "fetching" : "idle";
+
 export const toScreenState = <T>(
   result: Result<T, IpcFailure> | undefined,
   fill: (data: T) => Fill,

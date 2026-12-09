@@ -79,14 +79,14 @@ export const ScrollArea = (props: Props): ReactElement => (
       className={
         props.dockPanel === undefined
           ? viewportClasses[props.direction]
-          : "scroll-viewport-both flex-1 scroll-flex w-full max-w-full focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-focus-ring focus-visible:scroll-outline-inset"
+          : "scroll-viewport-both flex-1 scroll-flex w-full max-w-full bg-surface focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-focus-ring focus-visible:scroll-outline-inset"
       }
     >
       <BaseScrollArea.Content
         className={
           props.dockPanel === undefined
             ? contentClasses[props.direction]
-            : "h-full w-full"
+            : "w-full"
         }
       >
         {props.children}

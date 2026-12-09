@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   activityRefreshMs,
   openExternal,
+  retryRefetchPhase,
   retryableRefetchMs,
   toScreenState,
   type ActivityRefreshMs,
@@ -80,7 +81,7 @@ export const useBriefings = (
   });
   return {
     view: toScreenState(query.data, (data) => fill(data, scope)),
-    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
+    phase: retryRefetchPhase(query.fetchStatus, query.data),
     retry: (): void => {
       detach({
         kind: "invalidate-queries",

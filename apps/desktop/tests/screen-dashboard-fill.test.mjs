@@ -238,7 +238,11 @@ import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createAppQueryClient } from "./src/app/query";
 import { AllocationSection } from "./src/features/portfolio/ui/AllocationSection";
+import { BriefingCard } from "./src/features/briefing";
+import { ContextScope } from "./src/features/chat";
+import { ImportantDisclosureCards } from "./src/features/disclosures";
 import { HoldingsCard } from "./src/features/portfolio/ui/HoldingsCard";
+import { WeeklyReviewCard } from "./src/features/weekly-review";
 import { ScrollArea } from "./src/shared/ds/ScrollArea";
 import { WidgetFrame } from "./src/shared/ds/WidgetFrame";
 import {
@@ -248,6 +252,7 @@ import {
   parsePercentDisplay,
   parseQuantity,
   parseTicker,
+  parseTimestamp,
 } from "./src/shared/lib";
 import "./src/shared/ds/theme.css";
 
@@ -261,6 +266,71 @@ const krw = (v) => must(parseMoney(v, "KRW"));
 const pct = (v) => must(parsePercentDisplay(v));
 const qty = (v) => must(parseQuantity(v));
 const ticker = (v) => must(parseTicker(v));
+const ts = (v) => must(parseTimestamp(v));
+
+const longBriefingMarkdown = [
+  "## 오늘 시장 핵심 요약",
+  "",
+  "### 보유 종목 점검",
+  "",
+  "**NAVER (035420)** — 광고와 커머스 부문의 수익성 개선 흐름이 이어지는 가운데 검색 개편 이후 체류 시간과 클릭률 변화, AI 브리핑 서비스 도입에 따른 비용 구조를 함께 점검해야 합니다. 단기 등락보다 분기 영업이익률과 현금흐름 추이를 기준으로 대응합니다.",
+  "",
+  "**KB금융 (105560)** — 금리 인하 기대와 주주환원 확대 정책이 동시에 작용하고 있습니다. 보통주자본비율(CET1) 유지 여부와 분기 배당·자사주 소각 실행 속도를 우선 확인합니다.",
+  "",
+  "**삼성전자 (005930)** — 메모리 업황 회복과 고대역폭메모리(HBM) 납품 일정, 파운드리 가동률 추이를 함께 살펴야 합니다. 환율 변동과 글로벌 반도체 수요 지표를 같이 점검합니다.",
+  "",
+  "- 장 시작 전 원·달러 환율과 미국 국채 금리 변화를 확인합니다.",
+  "- 주요 공시와 실적 가이던스 변경 여부를 확인한 뒤 비중을 점검합니다.",
+  "- 장중 변동성이 확대되더라도 미리 정한 손절선과 현금 비중 원칙을 지킵니다.",
+].join("\\n");
+
+const briefingsView = {
+  latest: {
+    id: id("morning-2026-12-09"),
+    kind: "morning",
+    finishedAt: ts("2026-12-09T08:15:00+09:00"),
+    outcome: {
+      kind: "completed",
+      body: free(longBriefingMarkdown),
+      sources: [],
+    },
+  },
+  past: [],
+};
+
+const disclosuresView = {
+  checkedAt: ts("2026-12-09T08:20:00+09:00"),
+  cards: [
+    {
+      id: id("disc-1"),
+      url: undefined,
+      symbol: id("035420"),
+      name: free("NAVER"),
+      title: free("자기주식 취득 신탁계약 체결 결정"),
+      level: "high",
+      recordedAt: ts("2026-12-09T08:10:00+09:00"),
+    },
+  ],
+};
+
+const weeklyReviewView = {
+  status: "ready",
+  card: {
+    week: free("2026-12-07"),
+    findingsStatus: "checked",
+    findings: [],
+    scorecard: "refreshed",
+    narrativeStatus: "written",
+    narrative: free("지난주 보유 종목과 현금 비중이 정해 둔 기준 안에서 안정적으로 유지되었습니다."),
+    checkedAt: ts("2026-12-07T07:30:00+09:00"),
+  },
+};
+
+const idleJobs = {
+  load: () => Promise.resolve({ kind: "ok", value: { jobs: [] } }),
+  run: () => Promise.resolve({ kind: "ok", value: { job: "morning-briefing", outcome: "accepted" } }),
+  cancel: () => Promise.resolve({ kind: "ok", value: { job: "morning-briefing", outcome: "not-waiting" } }),
+};
 
 const holdings = Array.from({ length: 8 }, (_, index) => {
   const code = String(100000 + index).padStart(6, "0");
@@ -344,6 +414,57 @@ const renderBody = () => {
             onOpenInstrument={() => {}}
             onOpenTransactions={() => {}}
           />
+        </WidgetFrame>
+      </div>
+    );
+  }
+  if (mode === "briefing") {
+    return (
+      <ScrollArea direction="both" dockPanel="briefing" label={free("오늘 브리핑")}>
+        <WidgetFrame panel="briefing" title={free("오늘 브리핑")}>
+          <ContextScope gap="space-4" label={free("오늘 브리핑")} kind="frame">
+            <BriefingCard
+              presentation="summary"
+              load={() => Promise.resolve({ kind: "ok", value: briefingsView })}
+              jobs={idleJobs}
+              onOpenHistory={() => {}}
+            />
+            <ImportantDisclosureCards
+              load={() => Promise.resolve({ kind: "ok", value: disclosuresView })}
+              onOpenInstrument={() => {}}
+            />
+            <WeeklyReviewCard
+              load={() => Promise.resolve({ kind: "ok", value: weeklyReviewView })}
+              onOpenInstrument={() => {}}
+            />
+          </ContextScope>
+        </WidgetFrame>
+      </ScrollArea>
+    );
+  }
+  if (mode === "briefing-clamped") {
+    return (
+      <div
+        data-clamped-host=""
+        style={{ height: "100%", width: "100%", overflowY: "auto", overflowX: "hidden" }}
+      >
+        <WidgetFrame panel="briefing" title={free("오늘 브리핑")}>
+          <ContextScope gap="space-4" label={free("오늘 브리핑")} kind="frame">
+            <BriefingCard
+              presentation="summary"
+              load={() => Promise.resolve({ kind: "ok", value: briefingsView })}
+              jobs={idleJobs}
+              onOpenHistory={() => {}}
+            />
+            <ImportantDisclosureCards
+              load={() => Promise.resolve({ kind: "ok", value: disclosuresView })}
+              onOpenInstrument={() => {}}
+            />
+            <WeeklyReviewCard
+              load={() => Promise.resolve({ kind: "ok", value: weeklyReviewView })}
+              onOpenInstrument={() => {}}
+            />
+          </ContextScope>
         </WidgetFrame>
       </div>
     );
@@ -688,6 +809,91 @@ test("좁은 대시보드 위젯에서 다행 보유 표는 세로 잘림 없이
       );
     } finally {
       await allocationPage.close();
+    }
+
+    for (const [mode, scrollerSelector] of [
+      ["briefing", '[data-dock-content="briefing"]'],
+      ["briefing-clamped", "[data-clamped-host]"],
+    ]) {
+      const briefingPage = await mountTableWidget(browser, output, mode, {
+        width: 460,
+        height: 300,
+      });
+      try {
+        await briefingPage.getByText("주간 점검", { exact: true }).waitFor();
+        await briefingPage
+          .getByText(
+            "지난주 보유 종목과 현금 비중이 정해 둔 기준 안에서 안정적으로 유지되었습니다.",
+            { exact: true },
+          )
+          .waitFor();
+        const metrics = await briefingPage.evaluate((selector) => {
+          const scroller = globalThis.document.querySelector(selector);
+          const frame = globalThis.document.querySelector(
+            '[data-widget-frame="briefing"]',
+          );
+          const cards = [...frame.querySelectorAll("[data-widget-card]")];
+          const markdown = frame.querySelector(".markdown-content");
+          const initial = {
+            cardCount: cards.length,
+            cards: cards.map((card) => {
+              const rect = card.getBoundingClientRect();
+              return {
+                top: rect.top,
+                bottom: rect.bottom,
+                height: rect.height,
+              };
+            }),
+            markdownBottom: markdown?.getBoundingClientRect().bottom ?? -1,
+            scrollerClientHeight: scroller.clientHeight,
+            scrollerScrollHeight: scroller.scrollHeight,
+            frameHeight: frame.getBoundingClientRect().height,
+          };
+          scroller.scrollTop = scroller.scrollHeight;
+          const scrollerRect = scroller.getBoundingClientRect();
+          const lastCardRect = cards.at(-1).getBoundingClientRect();
+          return {
+            initial,
+            scrolled: {
+              scrollTop: scroller.scrollTop,
+              scrollerTop: scrollerRect.top,
+              scrollerBottom: scrollerRect.bottom,
+              lastCardTop: lastCardRect.top,
+              lastCardBottom: lastCardRect.bottom,
+            },
+          };
+        }, scrollerSelector);
+        assert.equal(metrics.initial.cardCount, 3, JSON.stringify(metrics));
+        for (const card of metrics.initial.cards) {
+          assert.ok(card.height > 40, JSON.stringify(metrics));
+        }
+        assert.ok(
+          metrics.initial.cards[0].bottom <= metrics.initial.cards[1].top + 0.5,
+          `${mode}: ${JSON.stringify(metrics)}`,
+        );
+        assert.ok(
+          metrics.initial.cards[1].bottom <= metrics.initial.cards[2].top + 0.5,
+          `${mode}: ${JSON.stringify(metrics)}`,
+        );
+        assert.ok(
+          metrics.initial.markdownBottom <= metrics.initial.cards[1].top + 0.5,
+          `${mode}: ${JSON.stringify(metrics)}`,
+        );
+        assert.ok(
+          metrics.initial.scrollerScrollHeight >
+            metrics.initial.scrollerClientHeight,
+          `${mode}: ${JSON.stringify(metrics)}`,
+        );
+        assert.ok(
+          metrics.scrolled.scrollTop > 0 &&
+            metrics.scrolled.lastCardTop >= metrics.scrolled.scrollerTop - 1 &&
+            metrics.scrolled.lastCardBottom <=
+              metrics.scrolled.scrollerBottom + 1,
+          `${mode}: ${JSON.stringify(metrics)}`,
+        );
+      } finally {
+        await briefingPage.close();
+      }
     }
   } finally {
     await browser.close();

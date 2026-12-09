@@ -99,8 +99,6 @@ export const coreInvalidationPlans = {
     scope: "keys",
     keys: [
       queryKeys.status,
-      queryKeys.weeklyReview,
-      queryKeys.briefings,
       queryKeys.dashboardResearch,
       queryKeys.liveTelemetry,
     ],
@@ -118,6 +116,7 @@ export const coreInvalidationPlans = {
     scope: "keys",
     keys: [
       queryKeys.briefings,
+      queryKeys.weeklyReview,
       queryKeys.dashboardResearch,
       queryKeys.liveTelemetry,
     ],

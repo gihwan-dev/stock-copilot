@@ -27,18 +27,30 @@ type Props = LayoutChildren & {
 };
 
 const stackClasses = {
-  "space-1": "flex flex-col gap-space-1 w-full max-w-full scroll-flex",
-  "space-2": "flex flex-col gap-space-2 w-full max-w-full scroll-flex",
-  "space-3": "flex flex-col gap-space-3 w-full max-w-full scroll-flex",
-  "space-4": "flex flex-col gap-space-4 w-full max-w-full scroll-flex",
-  "space-5": "flex flex-col gap-space-5 w-full max-w-full scroll-flex",
-  "space-6": "flex flex-col gap-space-6 w-full max-w-full scroll-flex",
-  "space-7": "flex flex-col gap-space-7 w-full max-w-full scroll-flex",
-  "space-8": "flex flex-col gap-space-8 w-full max-w-full scroll-flex",
-  "space-9": "flex flex-col gap-space-9 w-full max-w-full scroll-flex",
-  "space-10": "flex flex-col gap-space-10 w-full max-w-full scroll-flex",
-  "space-11": "flex flex-col gap-space-11 w-full max-w-full scroll-flex",
-  "space-12": "flex flex-col gap-space-12 w-full max-w-full scroll-flex",
+  "space-1":
+    "flex flex-none flex-col gap-space-1 w-full max-w-full scroll-flex",
+  "space-2":
+    "flex flex-none flex-col gap-space-2 w-full max-w-full scroll-flex",
+  "space-3":
+    "flex flex-none flex-col gap-space-3 w-full max-w-full scroll-flex",
+  "space-4":
+    "flex flex-none flex-col gap-space-4 w-full max-w-full scroll-flex",
+  "space-5":
+    "flex flex-none flex-col gap-space-5 w-full max-w-full scroll-flex",
+  "space-6":
+    "flex flex-none flex-col gap-space-6 w-full max-w-full scroll-flex",
+  "space-7":
+    "flex flex-none flex-col gap-space-7 w-full max-w-full scroll-flex",
+  "space-8":
+    "flex flex-none flex-col gap-space-8 w-full max-w-full scroll-flex",
+  "space-9":
+    "flex flex-none flex-col gap-space-9 w-full max-w-full scroll-flex",
+  "space-10":
+    "flex flex-none flex-col gap-space-10 w-full max-w-full scroll-flex",
+  "space-11":
+    "flex flex-none flex-col gap-space-11 w-full max-w-full scroll-flex",
+  "space-12":
+    "flex flex-none flex-col gap-space-12 w-full max-w-full scroll-flex",
 } as const;
 
 const StackBox = (

@@ -4,6 +4,7 @@ import { Card, DataText, Inline, Stack, Text } from "../../../shared/ds";
 import {
   getDashboardResearch,
   openExternal,
+  retryRefetchPhase,
   retryableRefetchMs,
   type ResearchEntryView,
   type ResearchSection,
@@ -190,7 +191,7 @@ export const useDashboardResearch = (
   });
   const result = query.data;
   const refetching: "yes" | "no" =
-    query.isFetching && result !== undefined ? "yes" : "no";
+    retryRefetchPhase(query.fetchStatus, result) === "fetching" ? "yes" : "no";
   const pending: "yes" | "no" = query.isPending ? "yes" : "no";
   return (topic): ReactElement => (
     <ResearchCardView

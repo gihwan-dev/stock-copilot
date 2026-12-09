@@ -44,6 +44,7 @@ export type {
   TransactionsView,
 } from "./screen-sources";
 export {
+  retryRefetchPhase,
   retryableRefetchMs,
   toScreenState,
   type RetryableRefetchMs,
