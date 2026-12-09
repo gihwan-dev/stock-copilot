@@ -114,7 +114,7 @@ export const ScoredReviewCell = (props: {
   return (
     <Stack gap="space-1">
       {head}
-      <Text as="span" variant="caption" tone="ink-muted">
+      <Text as="span" variant="caption" tone="alert">
         {cautionLabels[props.scores.caution]}
       </Text>
     </Stack>

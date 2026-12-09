@@ -5,7 +5,6 @@ import {
   Disclosure,
   Divider,
   Inline,
-  Section,
   Stack,
   Text,
 } from "../../../shared/ds";
@@ -26,7 +25,7 @@ import { researchText } from "../messages";
 import {
   hasPositiveDelta,
   matchEntryForRow,
-  selectFocusCandidates,
+  type selectFocusCandidates,
   topTwoFactors,
   type FactorKey,
   type FactorReading,
@@ -91,7 +90,7 @@ const FocusHeader = (props: {
       </Inline>
       <Inline gap="space-2" align="center" wrap="wrap">
         {row.scores.swapHint === "considerSwap" ? (
-          <Badge tone="primary">{researchText.swapHintFocusBadge}</Badge>
+          <Badge tone="neutral">{researchText.swapHintBadge}</Badge>
         ) : (
           []
         )}
@@ -162,7 +161,10 @@ const FocusCandidateBlock = (props: {
     {props.entry === undefined ? (
       []
     ) : (
-      <Disclosure title={researchText.focusSummaryToggle}>
+      <Disclosure
+        title={researchText.focusSummaryToggle}
+        detail={props.row.displayName}
+      >
         <ReportBody
           body={props.entry.body}
           citations={props.citations}
@@ -175,14 +177,14 @@ const FocusCandidateBlock = (props: {
 );
 
 export const CandidateFocusPanel = (props: {
-  readonly candidateRows: readonly QuantComparisonRowView[];
+  readonly focus: ReturnType<typeof selectFocusCandidates>;
   readonly entries: readonly ResearchEntryView[];
   readonly citations: readonly ResearchSource[];
   readonly open: (symbol: EntityId) => void;
   readonly reveal: (number: EntityId) => void;
   readonly onOpenLink: (url: ExternalUrl) => void;
 }): ReactElement => {
-  const focus = selectFocusCandidates(props.candidateRows);
+  const { focus } = props;
   if (focus.kind === "unscored")
     return (
       <Text variant="body-sm" tone="ink-muted">
@@ -196,21 +198,25 @@ export const CandidateFocusPanel = (props: {
       </Text>
     );
   return (
-    <Section title={researchText.focusHeading}>
-      <Stack gap="space-2">
-        {focus.items.flatMap((row, index) => [
-          ...(index === 0 ? [] : [<Divider key={`sep-${row.symbol}`} />]),
-          <FocusCandidateBlock
-            key={row.symbol}
-            row={row}
-            entry={matchEntryForRow(props.entries, row)}
-            citations={props.citations}
-            open={props.open}
-            reveal={props.reveal}
-            onOpenLink={props.onOpenLink}
-          />,
-        ])}
-      </Stack>
-    </Section>
+    <Stack
+      gap="space-2"
+      context={{ label: researchText.focusHeading, scopeKind: "item" }}
+    >
+      <Text variant="label" tone="ink">
+        {researchText.focusHeading}
+      </Text>
+      {focus.items.flatMap((row, index) => [
+        ...(index === 0 ? [] : [<Divider key={`sep-${row.symbol}`} />]),
+        <FocusCandidateBlock
+          key={row.symbol}
+          row={row}
+          entry={matchEntryForRow(props.entries, row)}
+          citations={props.citations}
+          open={props.open}
+          reveal={props.reveal}
+          onOpenLink={props.onOpenLink}
+        />,
+      ])}
+    </Stack>
   );
 };

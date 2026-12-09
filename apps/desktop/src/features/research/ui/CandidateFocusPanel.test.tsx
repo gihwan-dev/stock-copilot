@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import { Section, Stack, Text } from "../../../shared/ds";
+import { Stack, Text } from "../../../shared/ds";
 import type {
   CandidateMarketView,
   QuantComparisonRowView,
@@ -16,6 +16,7 @@ import {
 import { researchText } from "../messages";
 import {
   filterUnmatchedEntries,
+  hasPositiveDelta,
   partitionComparisonRows,
   selectFocusCandidates,
   topTwoFactors,
@@ -24,7 +25,19 @@ import {
 import { CandidateFocusPanel } from "./CandidateFocusPanel";
 
 const textVal = (
-  raw: "82.4" | "91" | "100.0" | "96" | "71" | "9.5" | "+14.2" | "2025",
+  raw:
+    | "82.4"
+    | "91"
+    | "100.0"
+    | "96"
+    | "71"
+    | "9.5"
+    | "+14.2"
+    | "2025"
+    | "+0.0"
+    | " +0.1 "
+    | ""
+    | "  ",
 ): QuantScoresView["totalScore"] => {
   const parsed = parseFreeText(raw);
   return parsed.kind === "err" ? expect.unreachable() : parsed.value;
@@ -148,29 +161,35 @@ test("candidate view model separates candidates before held rows, ranks top fact
 });
 
 test("CandidateFocusPanel shows recommended section or single-line watch and unscored verdicts", () => {
-  const open = vi.fn<(symbol: EntityId) => void>();
-  const reveal = vi.fn<(number: EntityId) => void>();
-  const onOpenLink = vi.fn<(url: ExternalUrl) => void>();
+  const props = {
+    entries: [],
+    citations: [],
+    open: vi.fn<(symbol: EntityId) => void>(),
+    reveal: vi.fn<(number: EntityId) => void>(),
+    onOpenLink: vi.fn<(url: ExternalUrl) => void>(),
+  };
   const { candidateRows } = partitionComparisonRows(sampleRows);
   expect(
     CandidateFocusPanel({
-      candidateRows,
-      entries: [],
-      citations: [],
-      open,
-      reveal,
-      onOpenLink,
+      focus: selectFocusCandidates(candidateRows),
+      ...props,
     }),
   ).toMatchObject({
-    type: Section,
+    type: Stack,
     props: {
-      title: researchText.focusHeading,
-      children: { type: Stack },
+      context: { label: researchText.focusHeading, scopeKind: "item" },
+      children: [
+        {
+          type: Text,
+          props: { children: researchText.focusHeading, variant: "label" },
+        },
+        expect.any(Array),
+      ],
     },
   });
   expect(
     CandidateFocusPanel({
-      candidateRows: [
+      focus: selectFocusCandidates([
         makeRow({
           code: "MSFT",
           name: "Microsoft",
@@ -179,12 +198,8 @@ test("CandidateFocusPanel shows recommended section or single-line watch and uns
           data: "scored",
           scores: makeScores("neutralWatch", null),
         }),
-      ],
-      entries: [],
-      citations: [],
-      open,
-      reveal,
-      onOpenLink,
+      ]),
+      ...props,
     }),
   ).toMatchObject({
     type: Text,
@@ -192,15 +207,28 @@ test("CandidateFocusPanel shows recommended section or single-line watch and uns
   });
   expect(
     CandidateFocusPanel({
-      candidateRows: candidateRows.filter((row) => row.scores === null),
-      entries: [],
-      citations: [],
-      open,
-      reveal,
-      onOpenLink,
+      focus: selectFocusCandidates(
+        candidateRows.filter((row) => row.scores === null),
+      ),
+      ...props,
     }),
   ).toMatchObject({
     type: Text,
     props: { children: researchText.focusUnscoredVerdict },
   });
+});
+
+test("tied scores have no advantage and blank fiscal years are excluded", () => {
+  expect(hasPositiveDelta(textVal("+0.0"))).toBe("no");
+  expect(hasPositiveDelta(textVal(" +0.1 "))).toBe("yes");
+  const emptyYears = sampleRows.map((row, index) => ({
+    ...row,
+    scores: {
+      ...makeScores("positiveReview", null),
+      fiscalYear: textVal(index === 0 ? "" : "  "),
+    },
+  }));
+  expect(uniqueFiscalYears([...emptyYears, ...sampleRows])).toEqual([
+    textVal("2025"),
+  ]);
 });

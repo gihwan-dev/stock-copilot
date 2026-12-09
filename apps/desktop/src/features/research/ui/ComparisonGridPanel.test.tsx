@@ -232,7 +232,10 @@ test("ScoredReviewCell hides candidate delta for held rows, stacks caution on li
         },
         {
           type: Text,
-          props: { children: researchText.cautionOperatingCashLoss },
+          props: {
+            tone: "alert",
+            children: researchText.cautionOperatingCashLoss,
+          },
         },
       ],
     },

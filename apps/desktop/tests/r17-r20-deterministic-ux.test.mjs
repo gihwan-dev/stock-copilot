@@ -59,16 +59,39 @@ test("DashboardResearch shows real scores, data-missing rows and macro key state
       const plain = {status:"empty",asOf:null,entries:[],sources:[]};
       const all = {holdings:plain,candidates:plain,economy:plain};
       mockCommands({getDashboardResearch:()=>({...all,[topic]:section})});
-      const Report = () => useDashboardResearch(()=>{})(topic);
+      const Report = () => useDashboardResearch(symbol => { window.openedSymbol = symbol; })(topic);
       return render(h(QueryClientProvider,{client:createAppQueryClient()},h(Report)));
     };
   `);
   try {
     const w = bundle.open();
+    const scores = {
+      totalScore: "82.4",
+      percentileRank: "91",
+      qualityScore: "85",
+      valueScore: "78",
+      growthScore: "80",
+      momentumScore: "88",
+      tier: "priorityReview",
+      swapHint: "considerSwap",
+      caution: "shortTermOverheated",
+      fiscalYear: "2025",
+    };
     const candidates = w.showTopic("candidates", {
       status: "ready",
       asOf: "2026-12-06T09:00:00+09:00",
-      entries: [],
+      entries: [
+        { symbol: "000660", body: "후보 요약" },
+        { symbol: "005380", body: "두 번째 후보 요약" },
+        {
+          symbol: "0123A0",
+          displayName: "국내 분석 종목",
+          detail: "available",
+          body: "국내 추가 분석",
+        },
+        { symbol: "NVDA", detail: "available", body: "미국 보유 분석" },
+        { symbol: null, body: "공통 분석" },
+      ],
       sources: [],
       comparisonRows: [
         {
@@ -77,18 +100,15 @@ test("DashboardResearch shows real scores, data-missing rows and macro key state
           role: "candidate",
           detail: "available",
           data: "scored",
-          scores: {
-            totalScore: "82.4",
-            percentileRank: "91",
-            qualityScore: "85",
-            valueScore: "78",
-            growthScore: "80",
-            momentumScore: "88",
-            tier: "priorityReview",
-            swapHint: "considerSwap",
-            caution: "shortTermOverheated",
-            fiscalYear: "2025",
-          },
+          scores,
+        },
+        {
+          symbol: "005380",
+          displayName: "현대차",
+          role: "candidate",
+          detail: "available",
+          data: "scored",
+          scores,
         },
         {
           symbol: "005930",
@@ -97,6 +117,15 @@ test("DashboardResearch shows real scores, data-missing rows and macro key state
           detail: "available",
           data: "keyMissing",
           scores: null,
+        },
+        {
+          market: "us",
+          symbol: "NVDA",
+          displayName: "엔비디아",
+          role: "held",
+          detail: "available",
+          data: "scored",
+          scores,
         },
       ],
     });
@@ -109,6 +138,9 @@ test("DashboardResearch shows real scores, data-missing rows and macro key state
     assert.ok(
       candidates.getAllByText("단기 급등 과열", { exact: true }).length >= 1,
     );
+    assert.ok(
+      candidates.getByText("재무 지표는 최근 연간 사업보고서(2025년) 기준"),
+    );
     w.click(
       candidates
         .getByText("보유 종목과 비교 보기", { exact: true })
@@ -120,6 +152,42 @@ test("DashboardResearch shows real scores, data-missing rows and macro key state
         exact: true,
       }),
     );
+    for (const [market, included, excluded] of [
+      ["국내", "국내 추가 분석", "미국 보유 분석"],
+      ["미국", "미국 보유 분석", "국내 추가 분석"],
+    ]) {
+      w.click(candidates.getByRole("button", { name: market, exact: true }));
+      const extra = candidates
+        .getByText("종목별 AI 분석 보기", { exact: true })
+        .closest("button");
+      w.click(extra);
+      assert.ok(await candidates.findByText(included));
+      assert.ok(candidates.getByText("공통 분석"));
+      assert.equal(candidates.queryByText(excluded), null);
+      if (market === "국내") {
+        assert.deepEqual(
+          Array.from(
+            candidates.getAllByText("AI 요약 보기", { exact: true }),
+          ).map((label) => label.closest("button").textContent.trim()),
+          ["AI 요약 보기SK하이닉스", "AI 요약 보기현대차"],
+        );
+        assert.equal(
+          candidates.queryByRole("button", { name: "종목 상세" }),
+          null,
+        );
+        w.click(candidates.getByRole("button", { name: "국내 분석 종목" }));
+        assert.equal(w.openedSymbol, "0123A0");
+      } else {
+        assert.ok(
+          candidates.getByText(
+            "선택한 시장에 새 후보가 없어요. 보유 종목 기준선만 보여 드려요.",
+          ),
+        );
+        w.click(candidates.getByRole("button", { name: "종목 상세" }));
+        assert.equal(w.openedSymbol, "NVDA");
+      }
+      w.click(extra);
+    }
     w.cleanup();
     const economy = w.showTopic("economy", {
       status: "ready",

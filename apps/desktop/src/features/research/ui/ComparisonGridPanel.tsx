@@ -24,6 +24,7 @@ import {
 } from "../../../shared/lib";
 import { researchText } from "../messages";
 import {
+  filterEntriesByMarket,
   filterUnmatchedEntries,
   partitionComparisonRows,
   selectFocusCandidates,
@@ -99,7 +100,7 @@ const CandidateTablesSection = (
   return (
     <Stack gap="space-3">
       <CandidateFocusPanel
-        candidateRows={props.candidateRows}
+        focus={focus}
         entries={props.entries}
         citations={props.citations}
         open={props.open}
@@ -215,12 +216,17 @@ export const ComparisonPanel = (props: {
     props.selectedMarket === "all"
       ? props.rows
       : props.rows.filter((row) => row.market === props.selectedMarket);
+  const visibleEntries = filterEntriesByMarket(
+    props.entries ?? [],
+    props.rows,
+    props.selectedMarket,
+  );
   return (
     <Stack gap="space-3">
       {marketFilterBar(props.selectedMarket, props.onSelectMarket)}
       <ComparisonBody
         visibleRows={visibleRows}
-        entries={props.entries ?? []}
+        entries={visibleEntries}
         citations={props.citations ?? []}
         open={props.open}
         reveal={props.reveal ?? noop}

@@ -57,8 +57,22 @@ const checkComparisonLayout = async (page) => {
   const candidates = page.locator("#candidates");
   await expect(candidates).toBeVisible();
   await expect(
-    candidates.getByRole("heading", { name: "주목할 새 후보", exact: true }),
+    candidates.getByText("주목할 새 후보", { exact: true }),
   ).toBeVisible();
+  await expect(
+    candidates.getByRole("heading", { name: "주목할 새 후보" }),
+  ).toHaveCount(0);
+  const focus = candidates.locator('[data-context-label="주목할 새 후보"]');
+  await expect(focus.getByText("교체 검토", { exact: true })).toHaveCount(2);
+  const summary = candidates.getByRole("button", {
+    name: "AI 요약 보기 삼성바이오로직스우선주",
+    exact: true,
+  });
+  await summary.click();
+  await expect(
+    candidates.getByText(/연결 재무와 수주 잔고를 기준으로/u),
+  ).toBeVisible();
+  await summary.click();
   const table = candidates.locator("table").first();
   await expect(table).toBeVisible();
 

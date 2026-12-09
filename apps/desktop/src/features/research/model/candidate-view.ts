@@ -1,4 +1,5 @@
 import type {
+  CandidateMarketView,
   QuantComparisonRowView,
   QuantScoresView,
   RecommendationGradeView,
@@ -17,7 +18,7 @@ export type FactorReading = {
   readonly score: FreeText;
 };
 
-export type TopTwoFactors = {
+type TopTwoFactors = {
   readonly first: FactorReading;
   readonly second: FactorReading;
 };
@@ -127,8 +128,10 @@ export const topTwoFactors = (scores: QuantScoresView): TopTwoFactors => {
   return { first, second };
 };
 
-export const hasPositiveDelta = (delta: FreeText | null): "yes" | "no" =>
-  delta?.trim().startsWith("+") === true ? "yes" : "no";
+export const hasPositiveDelta = (delta: FreeText | null): "yes" | "no" => {
+  const trimmed = delta?.trim() ?? "";
+  return trimmed.startsWith("+") && /[1-9]/u.test(trimmed) ? "yes" : "no";
+};
 
 export const uniqueFiscalYears = (
   rows: readonly QuantComparisonRowView[],
@@ -136,7 +139,10 @@ export const uniqueFiscalYears = (
   rows
     .flatMap(isScoredRow)
     .map((row) => row.scores.fiscalYear)
-    .filter((year, index, all) => all.indexOf(year) === index);
+    .filter(
+      (year, index, all) =>
+        year.trim().length > 0 && all.indexOf(year) === index,
+    );
 
 export const matchEntryForRow = (
   entries: readonly ResearchEntryView[],
@@ -152,4 +158,19 @@ export const filterUnmatchedEntries = (
   return entries.filter(
     (entry) => entry.symbol === null || !focusSymbols.includes(entry.symbol),
   );
+};
+
+export const filterEntriesByMarket = (
+  entries: readonly ResearchEntryView[],
+  allRows: readonly QuantComparisonRowView[],
+  selectedMarket: "all" | CandidateMarketView,
+): readonly ResearchEntryView[] => {
+  if (selectedMarket === "all") return entries;
+  return entries.filter(({ symbol }) => {
+    if (symbol === null) return true;
+    const market =
+      allRows.find((row) => row.symbol === symbol)?.market ??
+      (/^[0-9A-Z]{6}$/u.test(symbol) && /\d/u.test(symbol) ? "kr" : "us");
+    return market === selectedMarket;
+  });
 };

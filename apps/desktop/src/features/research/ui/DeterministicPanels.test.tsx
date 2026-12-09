@@ -237,7 +237,10 @@ test("ComparisonTable renders scored rows with custom caption", () => {
 test("FiscalFootnote consolidates annual report year or falls back to generic label", () => {
   expect(FiscalFootnote({ rows: [scoredRow] })).toMatchObject({
     type: DataText,
-    props: { variant: "caption" },
+    props: {
+      variant: "caption",
+      value: `${researchText.fiscalFootnotePrefix}2025${researchText.fiscalFootnoteSuffix}`,
+    },
   });
   expect(FiscalFootnote({ rows: [deferredRow] })).toMatchObject({
     type: Text,

@@ -26,48 +26,63 @@ const formatEntryCount = (
   return parsed.kind === "ok" ? parsed.value : undefined;
 };
 
+const entryName = (
+  entry: ResearchEntryView,
+  open: (symbol: EntityId) => void,
+): ReactElement | readonly ReactElement[] => {
+  const { displayName, symbol } = entry;
+  if (displayName === null || symbol === null) return [];
+  if (entry.detail === "available")
+    return (
+      <DataText
+        value={displayName}
+        variant="emphasis"
+        onPress={(): void => {
+          open(symbol);
+        }}
+      />
+    );
+  return <DataText value={displayName} variant="emphasis" />;
+};
+
 const ExtraEntryBlock = (props: {
   readonly entry: ResearchEntryView;
   readonly citations: readonly ResearchSource[];
   readonly open: (symbol: EntityId) => void;
   readonly reveal: (number: EntityId) => void;
   readonly onOpenLink: (url: ExternalUrl) => void;
-}): ReactElement => (
-  <Stack
-    gap="space-1"
-    context={{
-      label: props.entry.displayName ?? researchText.candidates,
-      scopeKind: "item",
-    }}
-  >
-    {props.entry.symbol === null ? (
-      []
-    ) : (
-      <Inline gap="space-2" align="center" wrap="wrap">
-        {props.entry.displayName === null ? (
-          []
-        ) : (
-          <DataText value={props.entry.displayName} variant="emphasis" />
-        )}
-        <DataText value={props.entry.symbol} variant="code" />
-        {props.entry.detail === "available" ? (
-          <ResearchInstrumentAction
-            symbol={props.entry.symbol}
-            open={props.open}
-          />
-        ) : (
-          []
-        )}
-      </Inline>
-    )}
-    <ReportBody
-      body={props.entry.body}
-      citations={props.citations}
-      onLocalCitation={props.reveal}
-      onOpenLink={props.onOpenLink}
-    />
-  </Stack>
-);
+}): ReactElement => {
+  const { symbol, displayName, detail } = props.entry;
+  return (
+    <Stack
+      gap="space-1"
+      context={{
+        label: displayName ?? researchText.candidates,
+        scopeKind: "item",
+      }}
+    >
+      {symbol === null ? (
+        []
+      ) : (
+        <Inline gap="space-2" align="center" wrap="wrap">
+          {entryName(props.entry, props.open)}
+          <DataText value={symbol} variant="code" />
+          {displayName === null && detail === "available" ? (
+            <ResearchInstrumentAction symbol={symbol} open={props.open} />
+          ) : (
+            []
+          )}
+        </Inline>
+      )}
+      <ReportBody
+        body={props.entry.body}
+        citations={props.citations}
+        onLocalCitation={props.reveal}
+        onOpenLink={props.onOpenLink}
+      />
+    </Stack>
+  );
+};
 
 export const CandidateExtraEntries = (props: {
   readonly entries: readonly ResearchEntryView[];
