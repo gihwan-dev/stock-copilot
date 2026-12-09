@@ -25,8 +25,11 @@ import {
   allPages,
   commitFromKey,
   computeLockHash,
+  extractCargoProfileConfig,
   extractCoverageProfileFlags,
   extractJustfileCompileFlags,
+  extractLinuxTestProfileFlags,
+  extractProfileEnvFlags,
   guard,
   guardProblem,
   hasCompiledDependencies,
@@ -35,6 +38,7 @@ import {
   provenanceProblem,
   prunable,
   prune,
+  readWorkspaceMemberNames,
   restore,
 } from "../build-cache.mjs";
 import {
@@ -50,6 +54,8 @@ import {
 import { expectedParts, partProblems } from "../merge-gate-verdict.mjs";
 import { WORKFLOWS } from "../remote-check.mjs";
 import {
+  APP_LINUX_WEIGHTS_FILE,
+  DEFAULT_SHARD_WEIGHT,
   LINUX_HOOKS,
   LINUX_TEST,
   LINUX_TEST_OPTIMIZED_PACKAGES,
@@ -68,6 +74,7 @@ import {
   nodeArguments,
   parseInvocation,
   platformFiles,
+  readAppLinuxWeights,
   readMacosAppTests,
   readMacosHookTests,
   readMacosRustAppTests,
@@ -633,13 +640,70 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
         .filter((line) => line !== "" && !line.includes(`(${repoRoot}/`)),
     );
   };
+  const extractPackageArgs = (args) => {
+    const picked = [];
+    for (let index = 0; index < args.length; index += 1) {
+      if (args[index] === "--package" || args[index] === "-p") {
+        picked.push("--package", args[index + 1]);
+        index += 1;
+      }
+    }
+    return picked;
+  };
   const macosFeatures = resolvedFeatures(macosClippyArgs(exclusions));
   assert.ok(macosFeatures.size > 0);
-  const macosPackageFlags = macosPackages(exclusions).flatMap((name) => [
-    "--package",
-    name,
-  ]);
-  assert.deepEqual(resolvedFeatures(macosPackageFlags), macosFeatures);
+  const distRoot = mkdtempSync(join(tmpdir(), "macos-features-dist-"));
+  try {
+    mkdirSync(join(distRoot, "apps", "desktop", "dist"), { recursive: true });
+    const stepPackageArgs = {
+      sqlcipher: extractPackageArgs(darwinBuildArgs(distRoot, exclusions)),
+      genBindings: extractPackageArgs(
+        genBindingsBuildArgs(distRoot, exclusions),
+      ),
+      checkList: extractPackageArgs(runnableRustTestArgs(repoRoot, "darwin")),
+      nextest: extractPackageArgs(
+        nextestArguments(
+          { groups: {}, node: [], nextest: [] },
+          { kind: "gate", changed: [] },
+          macosOnlyFilter(exclusions),
+          macosUnifiedPackages(exclusions),
+        ).args,
+      ),
+    };
+    for (const [label, pkgArgs] of Object.entries(stepPackageArgs)) {
+      assert.ok(pkgArgs.length > 0, label);
+      assert.deepEqual(resolvedFeatures(pkgArgs), macosFeatures, label);
+    }
+    assert.ok(
+      lines("test-diff-macos").some((line) =>
+        line.includes(
+          'test-diff-selected "$1" $(node harness/ci/linux/exclusions.mjs macos-packages)',
+        ),
+      ),
+    );
+    const cliMacosPackages = spawnSync(
+      process.execPath,
+      ["harness/ci/linux/exclusions.mjs", "macos-packages"],
+      { cwd: repoRoot, encoding: "utf8" },
+    );
+    assert.equal(cliMacosPackages.status, 0, cliMacosPackages.stderr);
+    const cliPackageArgs = cliMacosPackages.stdout
+      .trim()
+      .split(/\s+/u)
+      .filter((name) => name !== "")
+      .flatMap((name) => ["--package", name]);
+    assert.deepEqual(resolvedFeatures(cliPackageArgs), macosFeatures);
+    assert.notDeepEqual(
+      resolvedFeatures(["--package", "store-sqlite"]),
+      macosFeatures,
+    );
+    assert.notDeepEqual(
+      resolvedFeatures(["--package", "src-tauri"]),
+      macosFeatures,
+    );
+  } finally {
+    rmSync(distRoot, { recursive: true, force: true });
+  }
   const darwinMetadata = spawnSync(
     "cargo",
     [
@@ -1844,8 +1908,14 @@ test("복원 전 확인은 master와 이름이 커밋 SHA 앞 12자로 끝나는
   );
 });
 
-test("build-cache lock 해시는 워크스페이스 버전 범프에서 유지되고 외부 의존성·툴체인·컴파일 플래그·스키마 변경에서 달라진다", () => {
+test("build-cache lock 해시는 워크스페이스 버전 범프에서 유지되고 외부 의존성·비워크스페이스 path·프로파일·툴체인·컴파일 플래그·스키마 변경에서 달라진다", () => {
   const realLock = readFileSync(join(repoRoot, "Cargo.lock"), "utf8");
+  const realCargoToml = readFileSync(join(repoRoot, "Cargo.toml"), "utf8");
+  const workspaceMembers = readWorkspaceMemberNames(repoRoot);
+  assert.ok(workspaceMembers.has("domain"));
+  assert.ok(workspaceMembers.has("application"));
+  assert.ok(workspaceMembers.has("src-tauri"));
+  assert.ok(workspaceMembers.has("xtask"));
   const realToolchain = readFileSync(
     join(repoRoot, "rust-toolchain.toml"),
     "utf8",
@@ -1859,9 +1929,7 @@ test("build-cache lock 해시는 워크스페이스 버전 범프에서 유지�
     join(repoRoot, "crates/xtask/src/coverage_check.rs"),
     "utf8",
   );
-  const currentVersion = /^version = "([^"]+)"$/mu.exec(
-    readFileSync(join(repoRoot, "Cargo.toml"), "utf8"),
-  )[1];
+  const currentVersion = /^version = "([^"]+)"$/mu.exec(realCargoToml)[1];
   const bumpedLock = realLock
     .split(/(?=^\[\[package\]\]$)/mu)
     .map((block) =>
@@ -1874,12 +1942,17 @@ test("build-cache lock 해시는 워크스페이스 버전 범프에서 유지�
     )
     .join("");
   assert.notEqual(bumpedLock, realLock);
-  assert.equal(normalizeCargoLock(bumpedLock), normalizeCargoLock(realLock));
+  assert.equal(
+    normalizeCargoLock(bumpedLock, workspaceMembers),
+    normalizeCargoLock(realLock, workspaceMembers),
+  );
 
   const baseInput = {
     lockText: realLock,
+    workspaceMembers,
     toolchainText: realToolchain,
     toolsText: realTools,
+    profileConfig: extractCargoProfileConfig(realCargoToml),
     compileFlags: extractJustfileCompileFlags(realJustfile, "coverage-check"),
     extra: extractCoverageProfileFlags(realCoverage),
   };
@@ -1921,11 +1994,91 @@ test("build-cache lock 해시는 워크스페이스 버전 범프에서 유지�
     'checksum = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"',
     "",
   ].join("\n");
+  const sampleMembers = new Set(["domain", "application"]);
   const sampleBumped = sampleLock.replaceAll("0.5.31", "0.5.32");
-  const sampleBase = computeLockHash({ ...baseInput, lockText: sampleLock });
+  const sampleBase = computeLockHash({
+    ...baseInput,
+    workspaceMembers: sampleMembers,
+    lockText: sampleLock,
+  });
   assert.equal(
-    computeLockHash({ ...baseInput, lockText: sampleBumped }),
+    computeLockHash({
+      ...baseInput,
+      workspaceMembers: sampleMembers,
+      lockText: sampleBumped,
+    }),
     sampleBase,
+  );
+
+  const vendorPathLock = `${sampleLock}\n[[package]]\nname = "vendor-helper"\nversion = "0.1.0"\n`;
+  const vendorPathBumped = vendorPathLock.replace(
+    'version = "0.1.0"',
+    'version = "0.1.1"',
+  );
+  assert.notEqual(
+    computeLockHash({
+      ...baseInput,
+      workspaceMembers: sampleMembers,
+      lockText: vendorPathBumped,
+    }),
+    computeLockHash({
+      ...baseInput,
+      workspaceMembers: sampleMembers,
+      lockText: vendorPathLock,
+    }),
+    "non-workspace path dependency bump must invalidate lock hash",
+  );
+
+  const trailingPatchLock = [
+    "version = 4",
+    "",
+    "[[package]]",
+    'name = "domain"',
+    'version = "0.5.31"',
+    "",
+    "[[patch.unused]]",
+    'name = "unused-crate"',
+    'version = "1.0.0"',
+    'source = "registry+https://github.com/rust-lang/crates.io-index"',
+    "",
+    "[metadata]",
+    'source = "kept"',
+    "",
+  ].join("\n");
+  const trailingPatchBumped = trailingPatchLock.replace(
+    'version = "0.5.31"',
+    'version = "0.5.32"',
+  );
+  assert.equal(
+    normalizeCargoLock(trailingPatchBumped, sampleMembers),
+    normalizeCargoLock(trailingPatchLock, sampleMembers),
+  );
+  assert.equal(
+    computeLockHash({
+      ...baseInput,
+      workspaceMembers: sampleMembers,
+      lockText: trailingPatchBumped,
+    }),
+    computeLockHash({
+      ...baseInput,
+      workspaceMembers: sampleMembers,
+      lockText: trailingPatchLock,
+    }),
+  );
+  assert.notEqual(
+    computeLockHash({
+      ...baseInput,
+      workspaceMembers: sampleMembers,
+      lockText: trailingPatchLock.replace(
+        'version = "1.0.0"',
+        'version = "1.0.1"',
+      ),
+    }),
+    computeLockHash({
+      ...baseInput,
+      workspaceMembers: sampleMembers,
+      lockText: trailingPatchLock,
+    }),
   );
 
   const mutatingCases = [
@@ -2002,11 +2155,29 @@ test("build-cache lock 해시는 워크스페이스 버전 범프에서 유지�
   ];
   for (const [label, override] of mutatingCases) {
     assert.notEqual(
-      computeLockHash({ ...baseInput, lockText: sampleLock, ...override }),
+      computeLockHash({
+        ...baseInput,
+        workspaceMembers: sampleMembers,
+        lockText: sampleLock,
+        ...override,
+      }),
       sampleBase,
       label,
     );
   }
+
+  assert.throws(() => extractCoverageProfileFlags(""));
+  assert.throws(() =>
+    extractCoverageProfileFlags(
+      'pub(crate) const COVERAGE_OPTIMIZED_EXTERNAL_PACKAGES: [&str; 1] = ["time"];',
+    ),
+  );
+  assert.throws(() =>
+    extractCoverageProfileFlags(
+      'let flag = "profile.dev.package.time.opt-level=1";',
+    ),
+  );
+  assert.throws(() => extractLinuxTestProfileFlags(""));
 
   const hashes = lockHashes(repoRoot);
   assert.deepEqual(Object.keys(hashes).sort(), [
@@ -2027,8 +2198,107 @@ test("build-cache lock 해시는 워크스페이스 버전 범프에서 유지�
     lockHashes(repoRoot, { RUSTFLAGS: "-C target-cpu=native" }).hash,
     hashes.hash,
   );
+  assert.notEqual(
+    lockHashes(repoRoot, { CARGO_PROFILE_DEV_DEBUG: "true" }).hash,
+    hashes.hash,
+  );
+  assert.notEqual(
+    lockHashes(repoRoot, { CARGO_PROFILE_TEST_OPT_LEVEL: "2" }).linux_test_hash,
+    hashes.linux_test_hash,
+  );
+  assert.equal(
+    extractProfileEnvFlags({
+      RUSTFLAGS: "-C debuginfo=1",
+      CARGO_PROFILE_DEV_LTO: "off",
+      IGNORED: "1",
+    }),
+    extractProfileEnvFlags({
+      CARGO_PROFILE_DEV_LTO: "off",
+      RUSTFLAGS: "-C debuginfo=1",
+    }),
+  );
   assert.ok(extractCoverageProfileFlags(realCoverage).includes("rust_decimal"));
   assert.ok(extractCoverageProfileFlags(realCoverage).includes("opt-level=1"));
+
+  const tempRepo = mkdtempSync(join(tmpdir(), "build-cache-lock-root-"));
+  try {
+    const copyRepoFile = (relPath) => {
+      const dest = join(tempRepo, relPath);
+      mkdirSync(join(dest, ".."), { recursive: true });
+      writeFileSync(dest, readFileSync(join(repoRoot, relPath), "utf8"));
+    };
+    for (const relPath of [
+      "Cargo.toml",
+      "Cargo.lock",
+      "rust-toolchain.toml",
+      "justfile",
+      "harness/ci/tools.json",
+      "harness/ci/slow-tests.mjs",
+      "harness/ci/linux/exclusions.json",
+      "crates/xtask/src/coverage_check.rs",
+    ]) {
+      copyRepoFile(relPath);
+    }
+    const membersMatch = /members\s*=\s*\[([\s\S]*?)\]/u.exec(realCargoToml);
+    for (const match of membersMatch[1].matchAll(/"([^"]+)"/gu)) {
+      copyRepoFile(join(match[1], "Cargo.toml"));
+    }
+    assert.deepEqual(lockHashes(tempRepo), hashes);
+
+    writeFileSync(
+      join(tempRepo, "Cargo.toml"),
+      `${realCargoToml}\n[profile.dev]\nopt-level = 1\n`,
+    );
+    const profileChanged = lockHashes(tempRepo);
+    for (const key of Object.keys(hashes)) {
+      assert.notEqual(
+        profileChanged[key],
+        hashes[key],
+        `Cargo.toml profile ${key}`,
+      );
+    }
+    writeFileSync(join(tempRepo, "Cargo.toml"), realCargoToml);
+
+    writeFileSync(
+      join(tempRepo, "justfile"),
+      realJustfile.replace(
+        "linux-clippy-check: check-node",
+        '[env("CARGO_PROFILE_DEV_OPT_LEVEL", "2")]\nlinux-clippy-check: check-node',
+      ),
+    );
+    assert.notEqual(lockHashes(tempRepo).hash, hashes.hash);
+    writeFileSync(
+      join(tempRepo, "justfile"),
+      realJustfile.replace(
+        "linux-arch-check: check-node",
+        '[env("CARGO_PROFILE_DEV_OPT_LEVEL", "2")]\nlinux-arch-check: check-node',
+      ),
+    );
+    assert.notEqual(lockHashes(tempRepo).hash, hashes.hash);
+    writeFileSync(join(tempRepo, "justfile"), realJustfile);
+
+    const realSlowTests = readFileSync(
+      join(repoRoot, "harness/ci/slow-tests.mjs"),
+      "utf8",
+    );
+    writeFileSync(
+      join(tempRepo, "harness/ci/slow-tests.mjs"),
+      realSlowTests.replace(
+        '["domain", "rust_decimal", "time"]',
+        '["domain", "rust_decimal", "time", "serde"]',
+      ),
+    );
+    assert.notEqual(
+      lockHashes(tempRepo).linux_test_hash,
+      hashes.linux_test_hash,
+    );
+    writeFileSync(join(tempRepo, "harness/ci/slow-tests.mjs"), realSlowTests);
+
+    rmSync(join(tempRepo, "crates/xtask/src/coverage_check.rs"));
+    assert.throws(() => lockHashes(tempRepo));
+  } finally {
+    rmSync(tempRepo, { recursive: true, force: true });
+  }
 
   const pruneTarget = mkdtempSync(join(tmpdir(), "build-cache-prune-hashes-"));
   try {
@@ -2261,6 +2531,58 @@ test("앱·훅 테스트는 macOS·화면 감사·플랫폼 중립으로 겹치�
     PLATFORM_NEUTRAL,
     screenListed,
     macosRustListed,
+  );
+  const appLinuxWeights = readAppLinuxWeights(repoRoot);
+  const appLinuxWeightKeys = Object.keys(appLinuxWeights);
+  assert.deepEqual(
+    appLinuxWeightKeys,
+    [...appLinuxWeightKeys].sort(),
+    APP_LINUX_WEIGHTS_FILE,
+  );
+  for (const file of appLinuxWeightKeys) {
+    assert.ok(neutral.includes(file), file);
+    assert.ok(
+      Number.isInteger(appLinuxWeights[file]) && appLinuxWeights[file] > 0,
+      file,
+    );
+  }
+  const appShard1 = shardFiles(neutral, "1/2", appLinuxWeights);
+  const appShard2 = shardFiles(neutral, "2/2", appLinuxWeights);
+  assert.deepEqual([...appShard1, ...appShard2].sort(), neutral);
+  assert.deepEqual(
+    appShard1.filter((file) => appShard2.includes(file)),
+    [],
+  );
+  const appWeightSum = (list) =>
+    list.reduce(
+      (total, file) => total + (appLinuxWeights[file] ?? DEFAULT_SHARD_WEIGHT),
+      0,
+    );
+  assert.ok(Math.abs(appWeightSum(appShard1) - appWeightSum(appShard2)) <= 20);
+  assert.notEqual(
+    appShard1.includes("apps/desktop/tests/boundaries.test.mjs"),
+    appShard1.includes("apps/desktop/tests/o12-approval-guide.test.mjs"),
+  );
+  const neutralWithExtra = [...neutral, "apps/desktop/tests/extra.test.mjs"];
+  assert.deepEqual(
+    [
+      ...shardFiles(neutralWithExtra, "1/2", appLinuxWeights),
+      ...shardFiles(neutralWithExtra, "2/2", appLinuxWeights),
+    ].sort(),
+    [...neutralWithExtra].sort(),
+  );
+  const appWeightedArgs = nodeArguments(
+    { groups: {}, node: [], nextest: [] },
+    { kind: "gate", changed: [] },
+    "apps/desktop/tests/*.test.mjs",
+    "1/2",
+    neutral,
+    appLinuxWeights,
+  ).args;
+  assert.deepEqual(appWeightedArgs, ["--test", ...appShard1]);
+  assert.equal(
+    appWeightedArgs.some((arg) => arg.startsWith("--test-shard=")),
+    false,
   );
   assert.deepEqual(macos, macosListed);
   assert.deepEqual(macosRust, macosRustListed);

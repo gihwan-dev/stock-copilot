@@ -27,7 +27,6 @@ import {
 } from "../signatures/owner-keys.mjs";
 import {
   fetchCargo,
-  hostRustTarget,
   installActionSpec,
   lefthookAsset,
   prefetchDependencies,
@@ -249,75 +248,31 @@ test("tool versions are pinned exactly and match the harness pins and this machi
   });
 });
 
-test("fetch-cargo tries offline verification first with host target and falls back to network fetch only on miss", () => {
-  assert.equal(hostRustTarget("darwin", "arm64"), "aarch64-apple-darwin");
-  assert.equal(hostRustTarget("darwin", "x64"), "x86_64-apple-darwin");
-  assert.equal(hostRustTarget("linux", "arm64"), "aarch64-unknown-linux-gnu");
-  assert.equal(hostRustTarget("linux", "x64"), "x86_64-unknown-linux-gnu");
-  assert.equal(hostRustTarget("win32", "x64"), undefined);
+test("fetch-cargo tries offline verification first for the full lockfile and falls back to network fetch only on miss", () => {
   const warmCalls = [];
   assert.equal(
-    fetchCargo(
-      "/tmp/warm",
-      (command, args) => {
-        warmCalls.push([command, args]);
-        return 0;
-      },
-      "aarch64-apple-darwin",
-    ),
+    fetchCargo("/tmp/warm", (command, args) => {
+      warmCalls.push([command, args]);
+      return 0;
+    }),
     0,
   );
-  assert.deepEqual(warmCalls, [
-    [
-      "cargo",
-      ["fetch", "--locked", "--offline", "--target", "aarch64-apple-darwin"],
-    ],
-  ]);
+  assert.deepEqual(warmCalls, [["cargo", ["fetch", "--locked", "--offline"]]]);
   const coldCalls = [];
   assert.equal(
-    fetchCargo(
-      "/tmp/cold",
-      (command, args) => {
-        coldCalls.push([command, args]);
-        return args.includes("--offline") ? 101 : 0;
-      },
-      "aarch64-unknown-linux-gnu",
-    ),
+    fetchCargo("/tmp/cold", (command, args) => {
+      coldCalls.push([command, args]);
+      return args.includes("--offline") ? 101 : 0;
+    }),
     0,
   );
   assert.deepEqual(coldCalls, [
-    [
-      "cargo",
-      [
-        "fetch",
-        "--locked",
-        "--offline",
-        "--target",
-        "aarch64-unknown-linux-gnu",
-      ],
-    ],
-    ["cargo", ["fetch", "--locked", "--target", "aarch64-unknown-linux-gnu"]],
-  ]);
-  const untargetedCalls = [];
-  assert.equal(
-    fetchCargo(
-      "/tmp/untargeted",
-      (command, args) => {
-        untargetedCalls.push([command, args]);
-        return 0;
-      },
-      null,
-    ),
-    0,
-  );
-  assert.deepEqual(untargetedCalls, [
     ["cargo", ["fetch", "--locked", "--offline"]],
+    ["cargo", ["fetch", "--locked"]],
   ]);
   assert.equal(
-    fetchCargo(
-      "/tmp/fail",
-      (_command, args) => (args.includes("--offline") ? 101 : 1),
-      "aarch64-apple-darwin",
+    fetchCargo("/tmp/fail", (_command, args) =>
+      args.includes("--offline") ? 101 : 1,
     ),
     1,
   );

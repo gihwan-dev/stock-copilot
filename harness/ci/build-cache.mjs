@@ -12,7 +12,6 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { macosUnifiedPackages, readExclusions } from "./linux/exclusions.mjs";
-import { linuxTestCargoConfigArgs } from "./slow-tests.mjs";
 
 export const OLD_TIME = new Date("2001-01-01T00:00:00Z");
 
@@ -62,27 +61,80 @@ export const CACHE_PATHS = [
   "apps/desktop/src-tauri/gen",
 ];
 
-export const normalizeCargoLock = (lockText) => {
+const splitTomlSections = (text) =>
+  String(text ?? "")
+    .replace(/\r\n/gu, "\n")
+    .split(/(?=^\[[^\n]*\]\s*$)/mu);
+
+export const readWorkspaceMemberNames = (root) => {
+  const rootManifest = readFileSync(join(root, "Cargo.toml"), "utf8");
+  const workspaceSection = splitTomlSections(rootManifest).find((section) =>
+    /^\[workspace\]\s*(?:\n|$)/u.test(section),
+  );
+  if (workspaceSection === undefined) {
+    throw new Error("Cargo.toml에 [workspace] 섹션이 없다");
+  }
+  const membersMatch = /members\s*=\s*\[([\s\S]*?)\]/u.exec(workspaceSection);
+  if (membersMatch === null) {
+    throw new Error("Cargo.toml에 [workspace].members 목록이 없다");
+  }
+  const memberDirs = [...membersMatch[1].matchAll(/"([^"]+)"/gu)].map(
+    (match) => match[1],
+  );
+  if (memberDirs.length === 0) {
+    throw new Error("Cargo.toml의 [workspace].members가 비어 있다");
+  }
+  const names = new Set();
+  for (const directory of memberDirs) {
+    const manifestPath = join(root, directory, "Cargo.toml");
+    const manifestText = readFileSync(manifestPath, "utf8");
+    const packageSection = splitTomlSections(manifestText).find((section) =>
+      /^\[package\]\s*(?:\n|$)/u.test(section),
+    );
+    const nameMatch =
+      packageSection === undefined
+        ? null
+        : /^name\s*=\s*"([^"]+)"$/mu.exec(packageSection);
+    if (nameMatch === null) {
+      throw new Error(`${directory}/Cargo.toml에 [package].name이 없다`);
+    }
+    names.add(nameMatch[1]);
+  }
+  return names;
+};
+
+export const normalizeCargoLock = (lockText, workspaceMembers = new Set()) => {
   if (typeof lockText !== "string") return "";
   const normalized = lockText.replace(/\r\n/gu, "\n");
-  const parts = normalized.split(/(?=^\[\[package\]\]$)/mu);
-  if (parts.length < 2) return normalized;
-  const [preamble, ...blocks] = parts;
+  const members =
+    workspaceMembers instanceof Set
+      ? workspaceMembers
+      : new Set(workspaceMembers ?? []);
+  const sections = splitTomlSections(normalized);
+  if (sections.length < 2) return normalized;
   const localVersions = new Map();
-  const parsed = blocks.map((block) => {
+  const parsed = sections.map((block) => {
+    const isPackage = /^\[\[package\]\]\s*\n/u.test(block);
+    if (!isPackage) {
+      return { block, isPackage: false, isLocal: false };
+    }
     const nameMatch = /^name = "([^"]+)"$/mu.exec(block);
     const versionMatch = /^version = "([^"]+)"$/mu.exec(block);
     const hasSource = /^source = /mu.test(block);
     const hasChecksum = /^checksum = /mu.test(block);
     const isLocal =
-      nameMatch !== null && versionMatch !== null && !hasSource && !hasChecksum;
+      nameMatch !== null &&
+      versionMatch !== null &&
+      !hasSource &&
+      !hasChecksum &&
+      members.has(nameMatch[1]);
     if (isLocal) {
       const name = nameMatch[1];
       const versions = localVersions.get(name) ?? new Set();
       versions.add(versionMatch[1]);
       localVersions.set(name, versions);
     }
-    return { block, isLocal };
+    return { block, isPackage: true, isLocal };
   });
   const rewriteDependencies = (block) =>
     block.replace(
@@ -92,20 +144,38 @@ export const normalizeCargoLock = (lockText) => {
           ? ` "${name} <workspace>"${comma}`
           : full,
     );
-  return [
-    preamble,
-    ...parsed.map(({ block, isLocal }) => {
+  return parsed
+    .map(({ block, isPackage, isLocal }) => {
+      if (!isPackage) return block;
       const own = isLocal
         ? block.replace(/^version = "[^"]+"$/mu, 'version = "<workspace>"')
         : block;
       return rewriteDependencies(own);
-    }),
-  ].join("");
+    })
+    .join("");
 };
+
+export const extractCargoProfileConfig = (cargoTomlText) =>
+  splitTomlSections(cargoTomlText)
+    .filter((section) => /^\[profile(?:\.[^\]]+)?\]\s*(?:\n|$)/u.test(section))
+    .map((section) => section.trim())
+    .join("\n\n");
+
+export const extractProfileEnvFlags = (environment = {}) =>
+  Object.entries(environment ?? {})
+    .filter(
+      ([key, value]) =>
+        (key === "RUSTFLAGS" || key.startsWith("CARGO_PROFILE_")) &&
+        typeof value === "string" &&
+        value !== "",
+    )
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, value]) => `${key}=${value}`)
+    .join("\n");
 
 export const extractJustfileCompileFlags = (
   justfileText,
-  recipeName = undefined,
+  recipeNames = undefined,
 ) => {
   const text = String(justfileText ?? "").replace(/\r\n/gu, "\n");
   const lines = text.split("\n");
@@ -114,46 +184,47 @@ export const extractJustfileCompileFlags = (
     .filter((line) =>
       /^export (?:RUSTFLAGS|CARGO_PROFILE_[A-Z0-9_]+)\s*:=/u.test(line),
     );
+  const targets = Array.isArray(recipeNames)
+    ? recipeNames.filter((name) => typeof name === "string" && name !== "")
+    : typeof recipeNames === "string" && recipeNames !== ""
+      ? [recipeNames]
+      : [];
   const recipeFlags = [];
-  if (typeof recipeName === "string" && recipeName !== "") {
+  for (const recipeName of targets) {
     const headerPattern = new RegExp(`^${recipeName}(?:\\s|:)`, "u");
     const recipeIndex = lines.findIndex((line) => headerPattern.test(line));
     if (recipeIndex > 0) {
+      const own = [];
       for (let cursor = recipeIndex - 1; cursor >= 0; cursor -= 1) {
         const trimmed = lines[cursor].trim();
         if (!trimmed.startsWith("[")) break;
         if (/^\[env\("(?:RUSTFLAGS|CARGO_PROFILE_[^"]+)"/u.test(trimmed)) {
-          recipeFlags.unshift(trimmed);
+          own.unshift(`${recipeName}:${trimmed}`);
         }
       }
+      recipeFlags.push(...own);
     }
   }
   return [...globals, ...recipeFlags].join("\n");
 };
 
-export const computeLockHash = ({
-  lockText,
-  toolchainText,
-  toolsText,
-  compileFlags = "",
-  schemaVersion = CACHE_SCHEMA_VERSION,
-  paths = CACHE_PATHS,
-  extra = "",
-}) =>
-  createHash("sha256")
-    .update(
-      JSON.stringify([
-        schemaVersion,
-        [...paths],
-        normalizeCargoLock(lockText),
-        toolchainText,
-        toolsText,
-        compileFlags,
-        extra,
-      ]),
-      "utf8",
-    )
-    .digest("hex");
+export const extractLinuxTestProfileFlags = (slowTestsSource) => {
+  const text = String(slowTestsSource ?? "").replace(/\r\n/gu, "\n");
+  const packagesBlock =
+    /export const LINUX_TEST_OPTIMIZED_PACKAGES\s*=\s*\[[\s\S]*?\];/u.exec(
+      text,
+    )?.[0] ?? "";
+  const profileLines = text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.includes("profile.dev.package."));
+  if (packagesBlock === "" || profileLines.length === 0) {
+    throw new Error(
+      "slow-tests.mjs에서 Linux 테스트 프로파일 최적화 설정을 찾지 못했다",
+    );
+  }
+  return [packagesBlock, ...profileLines].join("\n");
+};
 
 export const extractCoverageProfileFlags = (coverageSource) => {
   const text = String(coverageSource ?? "").replace(/\r\n/gu, "\n");
@@ -165,36 +236,78 @@ export const extractCoverageProfileFlags = (coverageSource) => {
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.includes("profile.dev.package."));
-  return [packagesBlock, ...profileLines]
-    .filter((item) => item !== "")
-    .join("\n");
+  if (packagesBlock === "" || profileLines.length === 0) {
+    throw new Error(
+      "coverage_check.rs에서 커버리지 외부 최적화 설정을 찾지 못했다",
+    );
+  }
+  return [packagesBlock, ...profileLines].join("\n");
 };
+
+export const computeLockHash = ({
+  lockText,
+  workspaceMembers = new Set(),
+  toolchainText,
+  toolsText,
+  profileConfig = "",
+  compileFlags = "",
+  schemaVersion = CACHE_SCHEMA_VERSION,
+  paths = CACHE_PATHS,
+  extra = "",
+}) =>
+  createHash("sha256")
+    .update(
+      JSON.stringify([
+        schemaVersion,
+        [...paths],
+        normalizeCargoLock(lockText, workspaceMembers),
+        toolchainText,
+        toolsText,
+        profileConfig,
+        compileFlags,
+        extra,
+      ]),
+      "utf8",
+    )
+    .digest("hex");
 
 export const lockHashes = (root, environment = {}) => {
   const lockText = readFileSync(join(root, "Cargo.lock"), "utf8");
+  const cargoTomlText = readFileSync(join(root, "Cargo.toml"), "utf8");
+  const workspaceMembers = readWorkspaceMemberNames(root);
   const toolchainText = readFileSync(join(root, "rust-toolchain.toml"), "utf8");
   const toolsText = readFileSync(join(root, "harness/ci/tools.json"), "utf8");
   const justfileText = readFileSync(join(root, "justfile"), "utf8");
-  const coveragePath = join(root, "crates/xtask/src/coverage_check.rs");
-  const coverageSource = existsSync(coveragePath)
-    ? readFileSync(coveragePath, "utf8")
-    : "";
-  const rustflagsEnv =
-    typeof environment.RUSTFLAGS === "string" ? environment.RUSTFLAGS : "";
-  const flagsFor = (recipeName) =>
-    [extractJustfileCompileFlags(justfileText, recipeName), rustflagsEnv]
+  const slowTestsSource = readFileSync(
+    join(root, "harness/ci/slow-tests.mjs"),
+    "utf8",
+  );
+  const coverageSource = readFileSync(
+    join(root, "crates/xtask/src/coverage_check.rs"),
+    "utf8",
+  );
+  const profileConfig = extractCargoProfileConfig(cargoTomlText);
+  const envFlags = extractProfileEnvFlags(environment);
+  const flagsFor = (recipeNames) =>
+    [extractJustfileCompileFlags(justfileText, recipeNames), envFlags]
       .filter((item) => item !== "")
       .join("\n");
-  const base = { lockText, toolchainText, toolsText };
+  const base = {
+    lockText,
+    workspaceMembers,
+    toolchainText,
+    toolsText,
+    profileConfig,
+  };
   return {
     hash: computeLockHash({
       ...base,
-      compileFlags: flagsFor(undefined),
+      compileFlags: flagsFor(["linux-clippy-check", "linux-arch-check"]),
     }),
     linux_test_hash: computeLockHash({
       ...base,
       compileFlags: flagsFor("linux-test-part"),
-      extra: linuxTestCargoConfigArgs().join("\n"),
+      extra: extractLinuxTestProfileFlags(slowTestsSource),
     }),
     linux_test_xtask_hash: computeLockHash({
       ...base,

@@ -107,7 +107,8 @@ const linuxSaveTrusted = (steps, index) => {
     save.if === CACHE_SAVE_CONDITION &&
     prune?.id === "cache-prune" &&
     prune.run === CACHE_PRUNE_STEP &&
-    prune.if === CACHE_SAVE_CONDITION
+    prune.if === CACHE_SAVE_CONDITION &&
+    prune.env === undefined
   );
 };
 
