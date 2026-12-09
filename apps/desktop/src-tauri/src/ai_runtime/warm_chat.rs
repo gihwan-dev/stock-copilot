@@ -869,7 +869,10 @@ where
     ) -> Result<InflightPrewarmGuard<B, H, R, C>, InformationError> {
         let inflight_id = INFLIGHT_PREWARM_SEQ.fetch_add(1_u64, Ordering::Relaxed);
         let mut inflight = self.lock_inflight();
-        if self.is_shutting_down() || self.current_generation() != generation {
+        if self.is_shutting_down()
+            || self.has_active_chat()
+            || self.current_generation() != generation
+        {
             mcp_session.revoke();
             return Err(unavailable());
         }
@@ -928,6 +931,29 @@ where
         Ok(held)
     }
 
+    async fn resolve_prewarm_settings(
+        &self,
+        request: &WarmChatRequest,
+    ) -> Result<(u64, ResolvedChatSettings), InformationError> {
+        if self.is_shutting_down() || self.has_active_chat() {
+            return Err(unavailable());
+        }
+        let generation = self.current_generation();
+        let settings = self
+            .resolve_settings(request.model(), request.effort())
+            .await?;
+        if self.is_shutting_down()
+            || self.has_active_chat()
+            || self.current_generation() != generation
+        {
+            return Err(unavailable());
+        }
+        match settings.provider {
+            AiProviderKind::Antigravity => Err(unavailable()),
+            AiProviderKind::Claude | AiProviderKind::Codex => Ok((generation, settings)),
+        }
+    }
+
     async fn stage_ready_handle(
         &self,
         id: WarmChatId,
@@ -937,7 +963,10 @@ where
         self.notify_isolation(held.settings.provider, IsolationCheck::Passed);
         let staged_outcome = {
             let mut guard = self.inner.slots.lock().await;
-            if self.is_shutting_down() || self.current_generation() != held.generation {
+            if self.is_shutting_down()
+                || self.has_active_chat()
+                || self.current_generation() != held.generation
+            {
                 Err(held)
             } else {
                 let old = pop_all_values(&mut guard.staged);
@@ -1007,17 +1036,7 @@ where
     type TurnGuard = WarmTurnGuard;
 
     async fn prewarm(&self, request: WarmChatRequest) -> Result<WarmChatProbe, InformationError> {
-        if self.is_shutting_down() {
-            return Err(unavailable());
-        }
-        let generation = self.current_generation();
-        let settings = self
-            .resolve_settings(request.model(), request.effort())
-            .await?;
-        match settings.provider {
-            AiProviderKind::Antigravity => return Err(unavailable()),
-            AiProviderKind::Claude | AiProviderKind::Codex => {}
-        }
+        let (generation, settings) = self.resolve_prewarm_settings(&request).await?;
         let mcp_session = Arc::new(self.inner.host.open(request.run_id())?);
         let link = mcp_session.link()?;
         let spec = build_prewarm_spec(request.run_id(), &settings)?;
@@ -1076,7 +1095,10 @@ where
             let Some(held) = guard.staged.remove(session.id()) else {
                 return Err(storage_unavailable());
             };
-            if self.is_shutting_down() || held.generation != self.current_generation() {
+            if self.is_shutting_down()
+                || self.has_active_chat()
+                || held.generation != self.current_generation()
+            {
                 StoreReadyOutcome::Stale(held)
             } else {
                 let replaced = guard.ready.replace(ReadySlot { session, held });
@@ -1232,6 +1254,7 @@ where
         self.inner
             .active_chat_turns
             .fetch_add(1_usize, Ordering::SeqCst);
+        self.cancel_all_inflight();
         let pool = self.clone();
         WarmTurnGuard::new(move || {
             let _prev = pool

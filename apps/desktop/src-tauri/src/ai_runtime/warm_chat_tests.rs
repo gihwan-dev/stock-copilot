@@ -1,8 +1,9 @@
 use super::{
     AiAvailability, AiRunObserver, BridgeLocation, ChatTurnBook, ChatTurnRef, McpRunLink,
-    McpServerHost, McpServerHostParts, RunMetadataBook, WarmBoxFuture, WarmChatPool,
-    WarmChatSettingsSubscriber, WarmChatSlot, WarmHandle, WarmLiveness, WarmPrewarmCancel,
-    WarmPrewarmProbe, WarmProviderBackend, WarmRefillMode, warm_chat_event_kinds,
+    McpRunSession, McpServerHost, McpServerHostParts, RunMcpHost, RunMetadataBook, WarmBoxFuture,
+    WarmChatPool, WarmChatSettingsSubscriber, WarmChatSlot, WarmHandle, WarmLiveness,
+    WarmPrewarmCancel, WarmPrewarmProbe, WarmProviderBackend, WarmRefillMode,
+    warm_chat_event_kinds,
 };
 use crate::exit::{ExitCode, ExitRequest};
 use crate::lifecycle::Lifecycle;
@@ -11,13 +12,14 @@ use application::{
     AiEffortChoice, AiEvent, AiEventStream, AiJobFinishRecord, AiModelChoice, AiPreferences,
     AiPreferencesRepository, AiProvider, AiProviderKind, AiRunId, AiTask, AiTaskPreference,
     AiUsage, ChatExecutionMode, ChatHistory, ChatModelConfig, ChatNumberCheck, ChatNumberEvidence,
-    ChatNumberEvidenceSet, ChatSessionId, ChatTurnId, ChatTurnIdentity, ClaudeConfigDir,
+    ChatNumberEvidenceSet, ChatSessionId, ChatTurnId, ChatTurnIdentity, ClaudeConfigDir, Clock,
     EventBusBuilder, ExecutablePath, InformationError, IsolationCheck, IsolationFailure, ModelName,
     ModelSelection, PeerProcessInfo, PeerProcessInspector, PeerProcessLookupError, PrewarmChat,
     PrewarmChatOutcome, ProcessId, ReasoningEffort, RecordOutcome, ResetTime, RunKind, RunSpec,
     SendChatMessage, SendChatOutcome, SendChatRequest, SendWarmChatMessage, SystemPortError,
     ToolCallLedger, ToolCallRecord, ToolName, ToolPayloadJson, UserMessageId, WarmChatId,
-    WarmChatRejection, WarmChatRequest, WarmChatRuntime, WriteCompleted,
+    WarmChatReadiness, WarmChatRejection, WarmChatRequest, WarmChatRuntime, WarmChatSession,
+    WriteCompleted,
 };
 use domain::{
     DomainEvent, Nanosecond, OffsetSeconds, SpanSeconds, TimeSpan, Timestamp, UnixSeconds,
@@ -298,6 +300,7 @@ enum PrewarmScript {
     Rejected(IsolationFailure),
     Error,
     HangUntilCancel,
+    ReadyAfterGate,
 }
 
 #[derive(Clone, Copy)]
@@ -315,6 +318,8 @@ struct FakeWarmBackend {
     shutdown_count: Arc<AtomicUsize>,
     prewarm_mode: RwLock<PrewarmScript>,
     send_mode: RwLock<SendScript>,
+    prewarm_entered: Arc<tokio::sync::Notify>,
+    prewarm_release: Arc<tokio::sync::Notify>,
     stream_end_gate: Arc<tokio::sync::Notify>,
     last_prewarm_settings: RwLock<Option<ResolvedChatSettings>>,
     last_send_spec: RwLock<Option<RunSpec>>,
@@ -332,12 +337,36 @@ impl FakeWarmBackend {
             shutdown_count: Arc::new(AtomicUsize::new(0_usize)),
             prewarm_mode: RwLock::new(PrewarmScript::Ready),
             send_mode: RwLock::new(SendScript::Reply(Some("예열 응답입니다."))),
+            prewarm_entered: Arc::new(tokio::sync::Notify::new()),
+            prewarm_release: Arc::new(tokio::sync::Notify::new()),
             stream_end_gate: Arc::new(tokio::sync::Notify::new()),
             last_prewarm_settings: RwLock::new(None),
             last_send_spec: RwLock::new(None),
             next_alive: Arc::new(RwLock::new(WarmLiveness::Alive)),
             claude_max_age: 600_u64,
             codex_max_age: 240_u64,
+        }
+    }
+
+    fn build_ready_handle(
+        &self,
+        settings: &ResolvedChatSettings,
+        link: McpRunLink,
+    ) -> FakeWarmHandle {
+        link.binder
+            .bind(ProcessId::try_new(std::process::id()).ok());
+        let max_age_secs = match settings.provider {
+            AiProviderKind::Claude => self.claude_max_age,
+            AiProviderKind::Codex => self.codex_max_age,
+            AiProviderKind::Antigravity => 60_u64,
+        };
+        FakeWarmHandle {
+            provider: settings.provider,
+            max_age_secs,
+            alive: Arc::clone(&self.next_alive),
+            shutdown_count: Arc::clone(&self.shutdown_count),
+            socket_path: link.socket_path,
+            token_bytes: link.token.as_exposed_secret().to_vec(),
         }
     }
 }
@@ -401,6 +430,7 @@ async fn call_mcp_get_portfolio(socket_path: &PathBuf, token_bytes: &[u8]) {
 async fn wait_for_prewarm_cancel(
     cancel: WarmPrewarmCancel,
     cancel_calls: Arc<AtomicUsize>,
+    entered: Arc<tokio::sync::Notify>,
 ) -> Result<WarmPrewarmProbe<FakeWarmHandle>, InformationError> {
     let wake = Arc::new(tokio::sync::Notify::new());
     let wake_on_cancel = Arc::clone(&wake);
@@ -408,6 +438,7 @@ async fn wait_for_prewarm_cancel(
         cancel_calls.fetch_add(1_usize, Ordering::SeqCst);
         wake_on_cancel.notify_one();
     });
+    entered.notify_one();
     wake.notified().await;
     Err(InformationError::Unavailable(ResetTime::NotProvided))
 }
@@ -436,25 +467,23 @@ impl WarmProviderBackend for FakeWarmBackend {
                     IsolationCheck::Rejected(failure),
                 )),
                 PrewarmScript::HangUntilCancel => {
-                    wait_for_prewarm_cancel(cancel, Arc::clone(&self.cancel_calls)).await
+                    wait_for_prewarm_cancel(
+                        cancel,
+                        Arc::clone(&self.cancel_calls),
+                        Arc::clone(&self.prewarm_entered),
+                    )
+                    .await
                 }
-                PrewarmScript::Ready => {
-                    link.binder
-                        .bind(ProcessId::try_new(std::process::id()).ok());
-                    let max_age_secs = match settings.provider {
-                        AiProviderKind::Claude => self.claude_max_age,
-                        AiProviderKind::Codex => self.codex_max_age,
-                        AiProviderKind::Antigravity => 60_u64,
-                    };
-                    Ok(WarmPrewarmProbe::Ready(FakeWarmHandle {
-                        provider: settings.provider,
-                        max_age_secs,
-                        alive: Arc::clone(&self.next_alive),
-                        shutdown_count: Arc::clone(&self.shutdown_count),
-                        socket_path: link.socket_path,
-                        token_bytes: link.token.as_exposed_secret().to_vec(),
-                    }))
+                PrewarmScript::ReadyAfterGate => {
+                    self.prewarm_entered.notify_one();
+                    self.prewarm_release.notified().await;
+                    Ok(WarmPrewarmProbe::Ready(
+                        self.build_ready_handle(&settings, link),
+                    ))
                 }
+                PrewarmScript::Ready => Ok(WarmPrewarmProbe::Ready(
+                    self.build_ready_handle(&settings, link),
+                )),
             }
         })
     }
@@ -1433,6 +1462,349 @@ fn settings_change_during_cold_turn_defers_prewarm_until_drop() {
                 ReasoningEffort::Default
             ))
         );
+        pool.shutdown_pool().await;
+    });
+}
+
+struct TrackingMcpSession<S> {
+    inner: S,
+    revoked_count: Arc<AtomicUsize>,
+}
+
+impl<S: McpRunSession> McpRunSession for TrackingMcpSession<S> {
+    fn link(&self) -> Result<McpRunLink, InformationError> {
+        self.inner.link()
+    }
+
+    fn bind_active_run_id(&self, run: &AiRunId) -> Result<(), InformationError> {
+        self.inner.bind_active_run_id(run)
+    }
+
+    fn revoke(&self) {
+        self.revoked_count.fetch_add(1_usize, Ordering::SeqCst);
+        self.inner.revoke();
+    }
+}
+
+struct TrackingMcpHost {
+    inner: Arc<TestMcpHost>,
+    opened_count: Arc<AtomicUsize>,
+    revoked_count: Arc<AtomicUsize>,
+}
+
+impl TrackingMcpHost {
+    fn new(inner: Arc<TestMcpHost>) -> Self {
+        Self {
+            inner,
+            opened_count: Arc::new(AtomicUsize::new(0_usize)),
+            revoked_count: Arc::new(AtomicUsize::new(0_usize)),
+        }
+    }
+}
+
+impl RunMcpHost for TrackingMcpHost {
+    type Session = TrackingMcpSession<<TestMcpHost as RunMcpHost>::Session>;
+
+    fn open(&self, run: &AiRunId) -> Result<Self::Session, InformationError> {
+        let inner = self.inner.open(run)?;
+        self.opened_count.fetch_add(1_usize, Ordering::SeqCst);
+        Ok(TrackingMcpSession {
+            inner,
+            revoked_count: Arc::clone(&self.revoked_count),
+        })
+    }
+}
+
+struct GatedPreferences {
+    prefs: AiPreferences,
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl AiPreferencesRepository for GatedPreferences {
+    fn load_ai_preferences(
+        &self,
+    ) -> impl Future<Output = Result<Option<AiPreferences>, SystemPortError>> + Send {
+        let prefs = self.prefs.clone();
+        let entered = Arc::clone(&self.entered);
+        let release = Arc::clone(&self.release);
+        async move {
+            entered.notify_one();
+            release.notified().await;
+            Ok(Some(prefs))
+        }
+    }
+
+    fn store_ai_preferences(
+        &self,
+        _preferences: &AiPreferences,
+    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+        std::future::ready(Ok(WriteCompleted))
+    }
+}
+
+type TrackingWarmPool<R> = WarmChatPool<FakeWarmBackend, TrackingMcpHost, R, SteppedClock>;
+
+fn build_tracking_pool<R>(
+    base_dir: &std::path::Path,
+    clock: &Arc<SteppedClock>,
+    prefs: &Arc<R>,
+    refill: WarmRefillMode,
+) -> (
+    Arc<FakeWarmBackend>,
+    Arc<TrackingMcpHost>,
+    TrackingWarmPool<R>,
+)
+where
+    R: AiPreferencesRepository + Send + Sync + 'static,
+{
+    let inner_host = build_mcp_host(
+        base_dir.to_path_buf(),
+        Arc::clone(clock),
+        Arc::new(ToolRegistry::new()),
+        Arc::new(MemoryToolLedger::default()),
+    );
+    let host = Arc::new(TrackingMcpHost::new(inner_host));
+    let backend = Arc::new(FakeWarmBackend::new());
+    let pool = WarmChatPool::builder(
+        Arc::clone(&backend),
+        Arc::clone(&host),
+        Arc::clone(prefs),
+        Arc::clone(clock),
+    )
+    .with_refill_mode(refill)
+    .build();
+    (backend, host, pool)
+}
+
+async fn wait_for_ready_session<R>(pool: &TrackingWarmPool<R>)
+where
+    R: AiPreferencesRepository + Send + Sync + 'static,
+{
+    for _attempt in 0_usize..100_usize {
+        if pool.has_ready_session().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20_u64)).await;
+    }
+}
+
+#[test]
+fn begin_turn_cancels_inflight_prewarm_revokes_mcp_and_refills_on_drop() {
+    block_on_test(async {
+        let base_dir = TempMcpDir::new("turn-cancel-inflight");
+        let clock = Arc::new(SteppedClock::new(at(1_700_000_000_i64)));
+        let prefs = Arc::new(MutablePreferences::new(AiPreferences::initial()));
+        let (backend, host, pool) =
+            build_tracking_pool(base_dir.path(), &clock, &prefs, WarmRefillMode::Auto);
+        *backend.prewarm_mode.write().expect("mode") = PrewarmScript::HangUntilCancel;
+
+        let slot = WarmChatSlot::default();
+        slot.bind(Arc::new(pool.clone()));
+        slot.schedule_prewarm();
+        tokio::time::timeout(
+            Duration::from_secs(2_u64),
+            backend.prewarm_entered.notified(),
+        )
+        .await
+        .expect("inflight prewarm entered");
+        assert_eq!(backend.prewarm_calls.load(Ordering::SeqCst), 1_usize);
+        assert_eq!(host.opened_count.load(Ordering::SeqCst), 1_usize);
+        assert_eq!(host.revoked_count.load(Ordering::SeqCst), 0_usize);
+
+        *backend.prewarm_mode.write().expect("mode") = PrewarmScript::Ready;
+        let turn_guard = pool.begin_turn();
+        assert_eq!(
+            backend.cancel_calls.load(Ordering::SeqCst),
+            1_usize,
+            "begin_turn must cancel inflight prewarm immediately"
+        );
+        assert!(
+            host.revoked_count.load(Ordering::SeqCst) >= 1_usize,
+            "begin_turn must revoke inflight MCP session immediately"
+        );
+        tokio::time::sleep(Duration::from_millis(50_u64)).await;
+        assert_eq!(backend.prewarm_calls.load(Ordering::SeqCst), 1_usize);
+        assert!(!pool.has_ready_session().await);
+        {
+            let _ended = turn_guard;
+        }
+
+        wait_for_ready_session(&pool).await;
+        assert!(
+            pool.has_ready_session().await,
+            "auto refill should repopulate ready slot after turn guard drop"
+        );
+        assert_eq!(backend.prewarm_calls.load(Ordering::SeqCst), 2_usize);
+
+        let reuse_turn_guard = pool.begin_turn();
+        assert!(
+            pool.has_ready_session().await,
+            "begin_turn must preserve already ready warm session"
+        );
+        {
+            let _ended = reuse_turn_guard;
+        }
+
+        pool.shutdown_pool().await;
+    });
+}
+
+#[test]
+fn active_chat_turn_blocks_direct_prewarm_and_store_ready() {
+    block_on_test(async {
+        let base_dir = TempMcpDir::new("turn-blocks-prewarm");
+        let clock = Arc::new(SteppedClock::new(at(1_700_000_000_i64)));
+        let prefs = Arc::new(MutablePreferences::new(AiPreferences::initial()));
+        let (backend, host, pool) =
+            build_tracking_pool(base_dir.path(), &clock, &prefs, WarmRefillMode::Manual);
+
+        let direct_turn = pool.begin_turn();
+        let direct_outcome = PrewarmChat::new(&pool, clock.as_ref())
+            .execute(WarmChatRequest::new(
+                AiRunId::try_new("pw-direct-blocked").expect("id"),
+                default_chat_config(),
+            ))
+            .await;
+        let PrewarmChatOutcome::Rejected(WarmChatRejection::ProviderError(
+            InformationError::Unavailable(_),
+        )) = direct_outcome
+        else {
+            panic!("direct prewarm during active turn must be rejected: {direct_outcome:?}");
+        };
+        assert_eq!(backend.prewarm_calls.load(Ordering::SeqCst), 0_usize);
+        assert_eq!(host.opened_count.load(Ordering::SeqCst), 0_usize);
+        assert!(!pool.has_ready_session().await);
+        {
+            let _ended = direct_turn;
+        }
+
+        let probe = pool
+            .prewarm(WarmChatRequest::new(
+                AiRunId::try_new("pw-staged-before-turn").expect("id"),
+                default_chat_config(),
+            ))
+            .await
+            .expect("prewarm staged");
+        let readiness = WarmChatReadiness::try_verify(&probe).expect("verified");
+        let session = WarmChatSession::new(
+            probe.id().clone(),
+            readiness,
+            probe.model_config(),
+            clock.now(),
+        );
+        let store_turn = pool.begin_turn();
+        assert!(
+            pool.store_ready(session).await.is_err(),
+            "store_ready must reject while chat turn is active"
+        );
+        assert_eq!(backend.shutdown_count.load(Ordering::SeqCst), 1_usize);
+        assert!(host.revoked_count.load(Ordering::SeqCst) >= 1_usize);
+        assert!(!pool.has_ready_session().await);
+        {
+            let _ended = store_turn;
+        }
+
+        pool.shutdown_pool().await;
+    });
+}
+
+#[test]
+fn active_chat_turn_blocks_stage_ready_handle_after_prewarm_returns() {
+    block_on_test(async {
+        let base_dir = TempMcpDir::new("turn-blocks-stage");
+        let clock = Arc::new(SteppedClock::new(at(1_700_000_000_i64)));
+        let prefs = Arc::new(MutablePreferences::new(AiPreferences::initial()));
+        let (backend, _host, pool) =
+            build_tracking_pool(base_dir.path(), &clock, &prefs, WarmRefillMode::Manual);
+        *backend.prewarm_mode.write().expect("mode") = PrewarmScript::ReadyAfterGate;
+
+        let pool_for_stage = pool.clone();
+        let stage_task = tokio::spawn(async move {
+            pool_for_stage
+                .prewarm(WarmChatRequest::new(
+                    AiRunId::try_new("pw-stage-race").expect("id"),
+                    default_chat_config(),
+                ))
+                .await
+        });
+        tokio::time::timeout(
+            Duration::from_secs(2_u64),
+            backend.prewarm_entered.notified(),
+        )
+        .await
+        .expect("stage race entered");
+        let stage_turn = pool.begin_turn();
+        backend.prewarm_release.notify_one();
+        let stage_res = tokio::time::timeout(Duration::from_secs(2_u64), stage_task)
+            .await
+            .expect("stage task joined")
+            .expect("stage join ok");
+        let Err(InformationError::Unavailable(_)) = stage_res else {
+            panic!("stage_ready_handle must reject when chat turn became active: {stage_res:?}");
+        };
+        assert_eq!(backend.shutdown_count.load(Ordering::SeqCst), 1_usize);
+        assert!(!pool.has_ready_session().await);
+        {
+            let _ended = stage_turn;
+        }
+
+        pool.shutdown_pool().await;
+    });
+}
+
+#[test]
+fn begin_turn_during_resolve_settings_blocks_prewarm_spawn() {
+    block_on_test(async {
+        let base_dir = TempMcpDir::new("turn-resolve-race");
+        let clock = Arc::new(SteppedClock::new(at(1_700_000_000_i64)));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let prefs = Arc::new(GatedPreferences {
+            prefs: AiPreferences::initial(),
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        });
+        let (backend, host, pool) =
+            build_tracking_pool(base_dir.path(), &clock, &prefs, WarmRefillMode::Manual);
+
+        let pool_for_prewarm = pool.clone();
+        let prewarm_task = tokio::spawn(async move {
+            pool_for_prewarm
+                .prewarm(WarmChatRequest::new(
+                    AiRunId::try_new("pw-resolve-race").expect("id"),
+                    default_chat_config(),
+                ))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(2_u64), entered.notified())
+            .await
+            .expect("resolve_settings entered");
+
+        let turn_guard = pool.begin_turn();
+        release.notify_one();
+        let result = tokio::time::timeout(Duration::from_secs(2_u64), prewarm_task)
+            .await
+            .expect("prewarm task joined")
+            .expect("prewarm join ok");
+        let Err(InformationError::Unavailable(_)) = result else {
+            panic!("prewarm must abort after resolve_settings when chat turn started: {result:?}");
+        };
+        assert_eq!(
+            backend.prewarm_calls.load(Ordering::SeqCst),
+            0_usize,
+            "no prewarm CLI spawn after turn starts during resolve_settings"
+        );
+        assert_eq!(
+            host.opened_count.load(Ordering::SeqCst),
+            0_usize,
+            "no MCP session opened after turn starts during resolve_settings"
+        );
+        assert!(!pool.has_ready_session().await);
+        {
+            let _ended = turn_guard;
+        }
+
         pool.shutdown_pool().await;
     });
 }

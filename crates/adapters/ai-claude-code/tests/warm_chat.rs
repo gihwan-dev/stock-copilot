@@ -748,13 +748,17 @@ mod tests {
             let spec = chat_spec("turn-send-cancel", "취소 테스트");
             let history = ChatHistory::new(Vec::new());
             let message = UntrustedText::try_new("취소 테스트").expect("msg");
-            {
+            let first_poll = {
                 let mut send_future =
                     std::pin::pin!(provider.send_on_warm(session, &spec, &history, &message));
                 let waker = std::task::Waker::noop();
                 let mut cx = std::task::Context::from_waker(waker);
-                let _first_poll = send_future.as_mut().poll(&mut cx);
-            }
+                send_future.as_mut().poll(&mut cx)
+            };
+            assert!(
+                first_poll.is_pending(),
+                "send_on_warm should suspend in flight before cancellation"
+            );
 
             wait_until_cleaned(child_pid, &work_dir, &project_trace).await;
             assert!(
