@@ -1,3 +1,5 @@
+use crate::platform::autostart::{AutostartPort as _, LoginItemsSetup};
+use application::AiPreferencesRepository as _;
 use application::{ClassifiedError, RiskSettingsChangeOutcome, SystemPortError};
 use domain::{
     ExcludedSecurityType, Exclusions, HorizonSelection, HoursPermissionState, InvestorProfile,
@@ -95,7 +97,7 @@ pub struct UiSettingsView {
     pub excluded_sector_count: u16,
     pub excluded_security_type_count: u16,
     pub order_enabled: UiOrderPermission,
-    pub ai_budget_percent: String,
+    pub ai_budget_percent: super::ai_settings::UiBudgetPercent,
     pub dart_key: UiOptionalKeyState,
     pub fred_key: UiOptionalKeyState,
     pub allow_market_orders: UiToggleState,
@@ -229,7 +231,7 @@ fn to_settings_view(loaded: &LoadedSettings) -> UiSettingsView {
         excluded_sector_count: saturating_count(profile.exclusions().sectors().len()),
         excluded_security_type_count: excluded_type_count(profile.exclusions()),
         order_enabled: map_order_permission(risk.orders()),
-        ai_budget_percent: String::from("70"),
+        ai_budget_percent: super::ai_settings::UiBudgetPercent::Seventy,
         dart_key: map_optional_key(loaded.dart_key),
         fred_key: map_optional_key(loaded.fred_key),
         allow_market_orders: match risk.market_orders() {
@@ -330,7 +332,25 @@ pub async fn get_settings<R: Runtime>(
     let GetSettingsRequest {
         scope: SettingsQueryScope::All,
     } = request;
-    let view = load_settings_view(app.state::<ScreenState>().inner()).await?;
+    let mut view = load_settings_view(app.state::<ScreenState>().inner()).await?;
+    if let Some(repository) = app.try_state::<std::sync::Arc<store_sqlite::SqliteRepositories>>() {
+        let saved = repository
+            .load_ai_preferences()
+            .await
+            .map_err(|failure| map_system_error(&failure))?;
+        view.ai_budget_percent = super::ai_settings::ui_budget(
+            saved
+                .unwrap_or_else(application::AiPreferences::initial)
+                .budget(),
+        );
+    }
+    if let Some(setup) = app.try_state::<LoginItemsSetup>() {
+        view.auto_start_at_login =
+            super::autostart::toggle(setup.port.current().map_err(|_invalid| IpcError {
+                kind: super::error::IpcErrorKind::Retryable,
+            })?);
+        return Ok(view);
+    }
     Ok(
         match app.try_state::<crate::platform::autostart::LoginItemsState>() {
             Some(login) => UiSettingsView {

@@ -10,18 +10,22 @@ import { signalText } from "../messages";
 import { cardAction } from "../model/signals";
 
 export type SignalHandlers = {
+  readonly pendingProposal: (card: EntityId) => EntityId | undefined;
   readonly outcomeOf: (card: EntityId) => OrderRequestOutcome | undefined;
-  readonly onRequestApproval: (card: EntityId, proposal: EntityId) => void;
+  readonly onRequestApproval: (
+    card: EntityId,
+    proposal: EntityId,
+    action?: "retry-unknown",
+  ) => void;
   readonly onSkip: (card: SignalCardView, reason: InputValue) => void;
 };
 
-export const Actions = (props: {
+const Skip = (props: {
   readonly card: SignalCardView;
   readonly handlers: SignalHandlers;
 }): ReactElement => {
   const [reason, setReason] = useState<InputValue>(emptyInputValue);
-  const action = cardAction(props.card);
-  const skip = (
+  return (
     <Disclosure title={signalText("skip", "ko")}>
       <Stack gap="space-2">
         <TextField
@@ -41,6 +45,18 @@ export const Actions = (props: {
       </Stack>
     </Disclosure>
   );
+};
+
+export const Actions = (props: {
+  readonly card: SignalCardView;
+  readonly handlers: SignalHandlers;
+}): ReactElement => {
+  const pending = props.handlers.pendingProposal(props.card.id);
+  const action =
+    pending === undefined
+      ? cardAction(props.card)
+      : { kind: "order" as const, proposal: pending };
+  const skip = <Skip card={props.card} handlers={props.handlers} />;
   switch (action.kind) {
     case "order":
       return (
@@ -48,10 +64,14 @@ export const Actions = (props: {
           <Button
             variant="primary"
             onClick={(): void => {
-              props.handlers.onRequestApproval(props.card.id, action.proposal);
+              props.handlers.onRequestApproval(
+                props.card.id,
+                action.proposal,
+                pending !== undefined ? "retry-unknown" : undefined,
+              );
             }}
           >
-            {signalText("order", "ko")}
+            {signalText(pending !== undefined ? "retryReceipt" : "order", "ko")}
           </Button>
           {skip}
         </Stack>

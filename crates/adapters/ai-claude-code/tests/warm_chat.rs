@@ -727,7 +727,10 @@ mod tests {
 
     #[test]
     fn claude_send_on_warm_cancelled_mid_flight_cleans_child_workspace_and_project_trace() {
-        block_on_test(async {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build().expect("runtime").block_on(async {
             let dir = TempDirGuard::new("send-cancel");
             let projects_dir = dir.path().join("claude-projects");
             let wait_body = format!(
@@ -748,6 +751,13 @@ mod tests {
             let spec = chat_spec("turn-send-cancel", "취소 테스트");
             let history = ChatHistory::new(Vec::new());
             let message = UntrustedText::try_new("취소 테스트").expect("msg");
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let worker = Arc::clone(&barrier);
+            let blocked = tokio::task::spawn_blocking(move || {
+                worker.wait();
+                worker.wait();
+            });
+            barrier.wait();
             let first_poll = {
                 let mut send_future =
                     std::pin::pin!(provider.send_on_warm(session, &spec, &history, &message));
@@ -755,6 +765,8 @@ mod tests {
                 let mut cx = std::task::Context::from_waker(waker);
                 send_future.as_mut().poll(&mut cx)
             };
+            barrier.wait();
+            blocked.await.expect("worker");
             assert!(
                 first_poll.is_pending(),
                 "send_on_warm should suspend in flight before cancellation"

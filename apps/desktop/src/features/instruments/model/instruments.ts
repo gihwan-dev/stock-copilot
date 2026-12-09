@@ -82,6 +82,8 @@ export const useThesis = (
   id: EntityId,
 ): {
   readonly view: ScreenState<ThesisView>;
+  readonly decide: (sequence: EntityId, action: "confirm" | "reject") => void;
+  readonly decisionState: "idle" | "saving" | "failed";
   readonly retry: () => void;
 } => {
   const client = useQueryClient();
@@ -89,7 +91,23 @@ export const useThesis = (
     queryKey: [...queryKeys.thesis, id],
     queryFn: () => load(id),
   });
+  const mutation = useMutation({
+    mutationFn: (decision: {
+      readonly sequence: EntityId;
+      readonly action: "confirm" | "reject";
+    }) => load(id, decision),
+    onSuccess: (result) =>
+      result.kind === "ok"
+        ? client.setQueryData([...queryKeys.thesis, id], result)
+        : undefined,
+  });
+  const settled =
+    mutation.isError || mutation.data?.kind === "err" ? "failed" : "idle";
   return {
+    decide: (sequence, action): void => {
+      mutation.mutate({ sequence, action });
+    },
+    decisionState: mutation.isPending ? "saving" : settled,
     view: toScreenState(query.data, (data) =>
       data.claims.length === 0 && data.history.length === 0
         ? "empty"

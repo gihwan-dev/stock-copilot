@@ -1,9 +1,10 @@
 import type { ReactElement } from "react";
-import { Text } from "../../../shared/ds";
+import { ReservedNotice } from "../../../shared/ds";
 import type { OrderRequestOutcome } from "../../../shared/ipc";
 import { signalText, type SignalMessageKey } from "../messages";
 
 const outcomeKeys = {
+  "symbol-frozen": "outcomeFrozen",
   requested: "outcomeRequested",
   "outcome-unknown": "outcomeUnknown",
   "presence-denied": "outcomeDenied",
@@ -22,12 +23,14 @@ const outcomeKeys = {
 } as const satisfies Record<OrderRequestOutcome, SignalMessageKey>;
 
 export const OutcomeNotice = (props: {
-  readonly outcome: OrderRequestOutcome;
+  readonly outcome: OrderRequestOutcome | undefined;
 }): ReactElement => (
-  <Text
-    variant="body-sm"
+  <ReservedNotice
+    message={
+      props.outcome === undefined
+        ? undefined
+        : signalText(outcomeKeys[props.outcome], "ko")
+    }
     tone={props.outcome === "requested" ? "ink" : "alert"}
-  >
-    {signalText(outcomeKeys[props.outcome], "ko")}
-  </Text>
+  />
 );

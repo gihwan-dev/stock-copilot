@@ -255,3 +255,44 @@ test("J-09 watchlist add validates the code, sends only the ticker and shows the
     bundle.close();
   }
 });
+
+test("a failed review stays actionable and a successful decision replaces the note", async () => {
+  const bundle = await screenDom(bundleSource);
+  try {
+    const w = bundle.open();
+    const actions = [];
+    const view = w.mount(
+      w.scenarios.ready(true, (_id, decision) => {
+        if (decision === undefined)
+          return w.fx.ok({
+            claims: [
+              {
+                id: w.fx.id("c"),
+                text: w.fx.free("검토할 주장"),
+                status: "needs-review",
+                pendingSequence: w.fx.id("7"),
+              },
+            ],
+            history: [],
+          });
+        actions.push([decision.sequence, decision.action]);
+        return decision.action === "confirm"
+          ? w.fx.fail("retryable")
+          : w.fx.ok({ claims: [], history: [] });
+      }),
+    );
+    await w.waitText(view, "예시바이오");
+    w.click(view.getAllByRole("button", { name: "상세 보기" })[0]);
+    w.click(await view.findByRole("button", { name: "확인", exact: true }));
+    await w.waitText(view, "검토 결과를 저장하지 못했어요");
+    w.click(view.getByRole("button", { name: "제외", exact: true }));
+    await w.waitText(view, "아직 적힌 논거가 없어요");
+    assert.deepEqual(actions, [
+      ["7", "confirm"],
+      ["7", "reject"],
+    ]);
+    w.cleanup();
+  } finally {
+    bundle.close();
+  }
+});

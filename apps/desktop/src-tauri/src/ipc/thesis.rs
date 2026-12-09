@@ -17,9 +17,18 @@ use super::state::BoxFuture;
 use crate::holdings_link::InstrumentDirectory;
 
 #[cfg(test)]
+mod decision_tests;
+#[cfg(test)]
 mod tests;
 
 pub trait ThesisNotes: Send + Sync {
+    fn save_decision(
+        &self,
+        _instrument: InstrumentId,
+        _decision: wire::UiThesisDecisionRequest,
+    ) -> BoxFuture<'_, Result<(), IpcError>> {
+        Box::pin(std::future::ready(Err(error(IpcErrorKind::NoData))))
+    }
     fn thesis(
         &self,
         instrument: InstrumentId,
@@ -30,21 +39,58 @@ pub trait ThesisNotes: Send + Sync {
     ) -> BoxFuture<'_, Result<Vec<ThesisEntryTime>, SystemPortError>>;
 }
 
-struct StoredNotes<R>(Arc<R>);
+struct StoredNotes<R, C> {
+    writer: tokio::sync::Mutex<()>,
+    repository: Arc<R>,
+    clock: Arc<C>,
+    events: Arc<application::EventBus>,
+}
 
-impl<R: ThesisRepository + ThesisHistoryTimes + 'static> ThesisNotes for StoredNotes<R> {
+impl<R: ThesisRepository + ThesisHistoryTimes + 'static, C: application::Clock + 'static>
+    ThesisNotes for StoredNotes<R, C>
+{
+    fn save_decision(
+        &self,
+        instrument: InstrumentId,
+        decision: wire::UiThesisDecisionRequest,
+    ) -> BoxFuture<'_, Result<(), IpcError>> {
+        Box::pin(async move {
+            let _writer = self.writer.lock().await;
+            let mut thesis = self
+                .repository
+                .load(&instrument)
+                .await
+                .map_err(|failure| storage(&failure))?
+                .ok_or(error(IpcErrorKind::UserFixable))?;
+            decision.apply(&mut thesis)?;
+            self.repository
+                .store(&instrument, &thesis)
+                .await
+                .map_err(|failure| storage(&failure))?;
+            let recorded = self
+                .repository
+                .record_times(&instrument, &[thesis.version()], self.clock.now())
+                .await;
+            let _delivery = self
+                .events
+                .publish(domain::DomainEvent::ThesisUpdated(instrument));
+            recorded.map_err(|failure| storage(&failure))?;
+            Ok(())
+        })
+    }
+
     fn thesis(
         &self,
         instrument: InstrumentId,
     ) -> BoxFuture<'_, Result<Option<Thesis>, SystemPortError>> {
-        Box::pin(async move { ThesisRepository::load(self.0.as_ref(), &instrument).await })
+        Box::pin(async move { ThesisRepository::load(self.repository.as_ref(), &instrument).await })
     }
 
     fn times(
         &self,
         instrument: InstrumentId,
     ) -> BoxFuture<'_, Result<Vec<ThesisEntryTime>, SystemPortError>> {
-        Box::pin(async move { self.0.entry_times(&instrument).await })
+        Box::pin(async move { self.repository.entry_times(&instrument).await })
     }
 }
 
@@ -59,10 +105,20 @@ impl fmt::Debug for ThesisIpcState {
 
 impl ThesisIpcState {
     #[must_use]
-    pub fn from_repository<R: ThesisRepository + ThesisHistoryTimes + 'static>(
+    pub fn from_repository<
+        R: ThesisRepository + ThesisHistoryTimes + 'static,
+        C: application::Clock + 'static,
+    >(
         repository: Arc<R>,
+        clock: Arc<C>,
+        events: Arc<application::EventBus>,
     ) -> Self {
-        Self(Arc::new(StoredNotes(repository)))
+        Self(Arc::new(StoredNotes {
+            writer: tokio::sync::Mutex::new(()),
+            repository,
+            clock,
+            events,
+        }))
     }
 }
 
@@ -114,6 +170,8 @@ pub struct UiThesisClaim {
     pub id: String,
     pub text: String,
     pub status: UiClaimStatus,
+    #[serde(default)]
+    pub pending_sequence: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -140,21 +198,6 @@ const fn verdict(value: ClaimVerdict) -> UiClaimVerdict {
     }
 }
 
-fn pending_targets(thesis: &Thesis) -> Vec<ClaimId> {
-    thesis
-        .pending()
-        .iter()
-        .filter_map(|entry| match entry.action() {
-            HistoryAction::Change(change) => match change.operation() {
-                ThesisOperation::AddClaim(claim) => Some(claim.id().clone()),
-                ThesisOperation::Judge(id, _) => Some(id.clone()),
-                ThesisOperation::AddKillCriterion(_) | ThesisOperation::JudgeCriterion(..) => None,
-            },
-            HistoryAction::Decision(..) => None,
-        })
-        .collect()
-}
-
 fn statements(thesis: &Thesis) -> BTreeMap<ClaimId, String> {
     let mut known = BTreeMap::new();
     for entry in thesis.history() {
@@ -171,41 +214,59 @@ fn statements(thesis: &Thesis) -> BTreeMap<ClaimId, String> {
 }
 
 fn claims(thesis: &Thesis) -> Vec<UiThesisClaim> {
-    let pending = pending_targets(thesis);
-    let status = |id: &ClaimId| {
-        if pending.contains(id) {
-            UiClaimStatus::NeedsReview
-        } else {
-            UiClaimStatus::Confirmed
-        }
-    };
     let mut rows: Vec<UiThesisClaim> = thesis
         .claims()
         .iter()
         .map(|judged| UiThesisClaim {
             id: judged.claim().id().as_str().to_owned(),
             text: judged.claim().statement().as_untrusted_str().to_owned(),
-            status: status(judged.claim().id()),
+            status: UiClaimStatus::Confirmed,
+            pending_sequence: None,
         })
         .collect();
+    let known = statements(thesis);
     for entry in thesis.pending() {
-        if let HistoryAction::Change(change) = entry.action()
-            && let ThesisOperation::AddClaim(claim) = change.operation()
-            && !rows.iter().any(|row| row.id == claim.id().as_str())
+        let HistoryAction::Change(change) = entry.action() else {
+            continue;
+        };
+        let sequence = entry.sequence().as_usize().to_string();
+        let subject = revision(entry.action(), &known, thesis).1;
+        if let ThesisOperation::Judge(id, _) = change.operation()
+            && let Some(row) = rows
+                .iter_mut()
+                .find(|row| row.id == id.as_str() && row.pending_sequence.is_none())
         {
+            row.status = UiClaimStatus::NeedsReview;
+            row.pending_sequence = Some(sequence);
+        } else {
+            let id = match change.operation() {
+                ThesisOperation::AddClaim(claim) => claim.id().as_str().to_owned(),
+                ThesisOperation::Judge(..)
+                | ThesisOperation::AddKillCriterion(_)
+                | ThesisOperation::JudgeCriterion(..) => format!("pending-{sequence}"),
+            };
             rows.push(UiThesisClaim {
-                id: claim.id().as_str().to_owned(),
-                text: claim.statement().as_untrusted_str().to_owned(),
+                id,
+                text: subject.as_deref().unwrap_or("").to_owned(),
                 status: UiClaimStatus::NeedsReview,
+                pending_sequence: Some(sequence),
             });
         }
     }
     rows
 }
 
+fn criterion_subject(criterion: &domain::KillCriterion) -> Option<String> {
+    match criterion.kind() {
+        domain::CriterionKind::Narrative(text) => Some(text.as_untrusted_str().to_owned()),
+        domain::CriterionKind::Machine(_) => None,
+    }
+}
+
 fn revision(
     action: &HistoryAction,
     known: &BTreeMap<ClaimId, String>,
+    thesis: &Thesis,
 ) -> (UiThesisChange, Option<String>, Option<UiClaimVerdict>) {
     match action {
         HistoryAction::Change(change) => match change.operation() {
@@ -219,14 +280,38 @@ fn revision(
                 known.get(id).cloned(),
                 Some(verdict(*judged)),
             ),
-            ThesisOperation::AddKillCriterion(_) => (UiThesisChange::CriterionAdded, None, None),
-            ThesisOperation::JudgeCriterion(..) => (UiThesisChange::CriterionJudged, None, None),
+            ThesisOperation::AddKillCriterion(criterion) => (
+                UiThesisChange::CriterionAdded,
+                criterion_subject(criterion),
+                None,
+            ),
+            ThesisOperation::JudgeCriterion(id, _) => (
+                UiThesisChange::CriterionJudged,
+                thesis
+                    .kill_criteria()
+                    .iter()
+                    .find(|item| item.criterion().id() == id)
+                    .and_then(|item| criterion_subject(item.criterion())),
+                None,
+            ),
         },
-        HistoryAction::Decision(_, UserDecision::Confirm, _) => {
-            (UiThesisChange::UserConfirmed, None, None)
-        }
-        HistoryAction::Decision(_, UserDecision::Reject, _) => {
-            (UiThesisChange::UserRejected, None, None)
+        HistoryAction::Decision(target, decision, _) => {
+            let subject = thesis
+                .history()
+                .iter()
+                .find(|entry| entry.sequence() == *target)
+                .and_then(|entry| match entry.action() {
+                    HistoryAction::Change(_) => revision(entry.action(), known, thesis).1,
+                    HistoryAction::Decision(..) => None,
+                });
+            (
+                match decision {
+                    UserDecision::Confirm => UiThesisChange::UserConfirmed,
+                    UserDecision::Reject => UiThesisChange::UserRejected,
+                },
+                subject,
+                None,
+            )
         }
     }
 }
@@ -243,7 +328,7 @@ pub fn to_thesis_view(thesis: &Thesis, times: &[ThesisEntryTime]) -> UiThesisVie
         .iter()
         .rev()
         .map(|entry| {
-            let (change, subject, judged) = revision(entry.action(), &known);
+            let (change, subject, judged) = revision(entry.action(), &known, thesis);
             UiThesisRevision {
                 sequence: entry.sequence().as_usize().to_string(),
                 at: recorded.get(&entry.sequence()).copied().and_then(kst_iso),
@@ -293,8 +378,6 @@ pub async fn load_thesis(
     Ok(to_thesis_view(&thesis, &times))
 }
 
-#[tauri::command]
-#[specta::specta]
 pub async fn get_thesis<R: Runtime>(
     app: AppHandle<R>,
     request: GetThesisRequest,
@@ -309,4 +392,93 @@ pub async fn get_thesis<R: Runtime>(
         .try_state::<InstrumentDirectory>()
         .map_or_else(InstrumentDirectory::default, |names| names.inner().clone());
     load_thesis(&state, &directory, &symbol).await
+}
+
+pub mod wire {
+    use super::{
+        AppHandle, Deserialize, GetThesisRequest, InstrumentDirectory, IpcError, IpcErrorKind,
+        Manager, Runtime, Symbol, ThesisIpcState, ThesisVersion, Type, UiThesisView, error,
+    };
+
+    #[derive(Debug, Deserialize, Type)]
+    pub enum UiThesisDecisionAction {
+        #[serde(rename = "confirm")]
+        Confirm,
+        #[serde(rename = "reject")]
+        Reject,
+    }
+    #[derive(Debug, Deserialize, Type)]
+    #[serde(deny_unknown_fields)]
+    #[specta(skip_attr = "serde")]
+    pub struct UiThesisDecisionRequest {
+        pub sequence: String,
+        pub action: UiThesisDecisionAction,
+    }
+    impl UiThesisDecisionRequest {
+        pub(super) fn apply(&self, thesis: &mut domain::Thesis) -> Result<(), IpcError> {
+            let invalid = error(IpcErrorKind::UserFixable);
+            let sequence =
+                ThesisVersion::try_new(self.sequence.parse().map_err(|_invalid| invalid)?)
+                    .map_err(|_invalid| invalid)?;
+            let label = match self.action {
+                UiThesisDecisionAction::Confirm => "사용자 검토 확인",
+                UiThesisDecisionAction::Reject => "사용자 검토 제외",
+            };
+            let reason = domain::UserReason::try_new(
+                domain::UntrustedText::try_new(label).map_err(|_invalid| invalid)?,
+            )
+            .map_err(|_invalid| invalid)?;
+            match self.action {
+                UiThesisDecisionAction::Confirm => {
+                    thesis.confirm_by_user(thesis.version(), sequence, reason)
+                }
+                UiThesisDecisionAction::Reject => {
+                    thesis.reject_by_user(thesis.version(), sequence, reason)
+                }
+            }
+            .map_err(|_invalid| invalid)?;
+            Ok(())
+        }
+    }
+
+    #[derive(Debug, Deserialize, Type)]
+    #[serde(deny_unknown_fields)]
+    #[specta(skip_attr = "serde")]
+    pub struct GetThesisInput {
+        pub symbol: String,
+        #[serde(default)]
+        #[specta(optional)]
+        pub decision: Option<UiThesisDecisionRequest>,
+    }
+
+    #[tauri::command]
+    #[specta::specta]
+    pub async fn get_thesis<R: Runtime>(
+        app: AppHandle<R>,
+        request: GetThesisInput,
+    ) -> Result<UiThesisView, IpcError> {
+        if let Some(decision) = request.decision {
+            let invalid = error(IpcErrorKind::UserFixable);
+            let symbol = Symbol::try_new(&request.symbol).map_err(|_invalid| invalid)?;
+            let instrument = app
+                .try_state::<InstrumentDirectory>()
+                .and_then(|names| names.entry(&symbol))
+                .ok_or(invalid)?
+                .master
+                .row()
+                .instrument_id
+                .clone();
+            let state = app
+                .try_state::<ThesisIpcState>()
+                .ok_or(error(IpcErrorKind::NoData))?;
+            state.0.save_decision(instrument, decision).await?;
+        }
+        super::get_thesis(
+            app,
+            GetThesisRequest {
+                symbol: request.symbol,
+            },
+        )
+        .await
+    }
 }

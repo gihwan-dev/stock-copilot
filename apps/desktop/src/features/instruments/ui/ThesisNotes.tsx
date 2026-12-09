@@ -1,21 +1,54 @@
 import type { ReactElement } from "react";
 import {
   Badge,
+  Button,
   Card,
   DataText,
   EmptyState,
   Inline,
   Skeleton,
+  ReservedNotice,
   Stack,
   Text,
   TimestampText,
 } from "../../../shared/ds";
 import type { ScreenSources, ThesisView } from "../../../shared/ipc";
-import type { EntityId } from "../../../shared/lib";
+import { emptyFreeText, type EntityId } from "../../../shared/lib";
 import { instrumentsText } from "../messages";
 import { useThesis } from "../model/instruments";
 
-const ThesisReady = (props: { readonly view: ThesisView }): ReactElement => (
+const DecisionActions = (props: {
+  readonly sequence: EntityId | undefined;
+  readonly decision: ReturnType<typeof useThesis>;
+}): ReactElement => (
+  <Inline gap="space-1">
+    {props.sequence === undefined
+      ? []
+      : (["confirm", "reject"] as const).map((action) => (
+          <Button
+            key={action}
+            size="control-height-sm"
+            disabled={
+              props.decision.decisionState === "saving" ? "disabled" : "enabled"
+            }
+            onClick={(): void => {
+              if (props.sequence !== undefined)
+                props.decision.decide(props.sequence, action);
+            }}
+          >
+            {instrumentsText(
+              action === "confirm" ? "confirmClaim" : "rejectClaim",
+              "ko",
+            )}
+          </Button>
+        ))}
+  </Inline>
+);
+
+const ThesisReady = (props: {
+  readonly view: ThesisView;
+  readonly decision: ReturnType<typeof useThesis>;
+}): ReactElement => (
   <Stack gap="space-3">
     <Text variant="label">{instrumentsText("thesisCurrent", "ko")}</Text>
     <Stack gap="space-2">
@@ -27,10 +60,28 @@ const ThesisReady = (props: { readonly view: ThesisView }): ReactElement => (
               "ko",
             )}
           </Badge>
-          <DataText value={claim.text} variant="body-sm" />
+          {claim.text === emptyFreeText ? (
+            <Text variant="body-sm">
+              {instrumentsText("criterionFallback", "ko")}
+            </Text>
+          ) : (
+            <DataText value={claim.text} variant="body-sm" />
+          )}
+          <DecisionActions
+            decision={props.decision}
+            sequence={claim.pendingSequence}
+          />
         </Inline>
       ))}
     </Stack>
+    <ReservedNotice
+      tone="alert"
+      message={
+        props.decision.decisionState === "failed"
+          ? instrumentsText("decisionError", "ko")
+          : undefined
+      }
+    />
     <Text variant="label">{instrumentsText("thesisHistory", "ko")}</Text>
     <Stack gap="space-2">
       {props.view.history.map((revision): ReactElement => (
@@ -85,7 +136,7 @@ const ThesisBody = (props: {
         />
       );
     case "ready":
-      return <ThesisReady view={thesis.view.data} />;
+      return <ThesisReady view={thesis.view.data} decision={thesis} />;
   }
 };
 
@@ -94,6 +145,10 @@ export const ThesisNotes = (props: {
   readonly instrument: EntityId;
 }): ReactElement => (
   <Card title={instrumentsText("thesisTitle", "ko")}>
-    <ThesisBody load={props.load} instrument={props.instrument} />
+    <ThesisBody
+      key={props.instrument}
+      load={props.load}
+      instrument={props.instrument}
+    />
   </Card>
 );

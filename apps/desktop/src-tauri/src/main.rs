@@ -495,7 +495,11 @@ impl ManageScreens for tauri::Builder<tauri::Wry> {
             ))
             .manage(Arc::clone(&toss.sectors))
             .manage(Arc::clone(&toss.performance))
-            .manage(ThesisIpcState::from_repository(Arc::clone(repositories)))
+            .manage(ThesisIpcState::from_repository(
+                Arc::clone(repositories),
+                Arc::clone(clock),
+                Arc::clone(events),
+            ))
             .manage(WeeklyReviewIpcState::from_repository(Arc::clone(
                 repositories,
             )))
@@ -1052,9 +1056,9 @@ impl SubmissionLedger for StoredSubmissionLedger {
                 record.recorded_at,
                 &mapped,
             )
-            .await?;
+            .await;
             spawn_order_tracking(&self.tracking, self.journal.record_outcome(record));
-            Ok(written)
+            written
         })
     }
 }
@@ -1086,6 +1090,34 @@ impl PreparedSubmissionReader for SqlitePreparedReader {
     }
 }
 
+struct ProductUnknownOrders {
+    journal: Arc<OrderSubmissionJournal>,
+    broker: Arc<ProductBroker>,
+    tx: LedgerTxPort,
+    repositories: Arc<SqliteRepositories>,
+    clock: Arc<platform_macos::SystemClock>,
+    events: Arc<application::EventBus>,
+}
+
+impl src_tauri::order_tracking::ReconcileUnknownOrders for ProductUnknownOrders {
+    fn reconcile(&self, window: domain::TimeInterval) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let _guard = self.journal.settlement().await;
+            let reconciler = approval_command::unknown::UnknownOrderReconciler {
+                broker: self.broker.as_ref(),
+                tx_port: &self.tx,
+                audit: self.repositories.as_ref(),
+                clock: self.clock.as_ref(),
+                events: self.events.as_ref(),
+                freeze: self.journal.freeze().as_ref(),
+            };
+            for (account, id, facts) in self.journal.pending() {
+                let _result = reconciler.reconcile(&account, &id, &facts, window).await;
+            }
+        })
+    }
+}
+
 fn product_order_tracking(
     ports: &Ports<AppPortTypes>,
     toss: &ProductToss,
@@ -1110,6 +1142,18 @@ fn product_order_tracking(
             Arc::clone(&ports.events),
             toss.accounts.clone(),
         )
+        .with_unknown_orders(Arc::new(ProductUnknownOrders {
+            journal: Arc::clone(journal),
+            broker: Arc::clone(&toss.broker),
+            repositories: Arc::clone(repositories),
+            clock: Arc::clone(&ports.clock),
+            events: Arc::clone(&ports.events),
+            tx: LedgerTxPort(Arc::new(StoredSubmissionLedger {
+                repositories: Arc::clone(repositories),
+                journal: Arc::clone(journal),
+                tracking: tracking_slot.clone(),
+            })),
+        }))
         .with_board(board.clone())
         .with_holdings_sync(holdings_sync),
     );
@@ -1140,7 +1184,7 @@ impl approval_command::service::ApprovalServiceTypes for ProductApprovalTypes {
     type Audit = SqliteRepositories;
     type Contexts = ProductOrderContexts;
     type Redrafter = ProductOrderContexts;
-    type Freeze = approval_command::ports::NeverFrozen;
+    type Freeze = approval_command::unknown::UnconfirmedOrderFreeze;
     type Clock = platform_macos::SystemClock;
     type Presence = ProductPresence;
     type TxPort = LedgerTxPort;
@@ -1271,7 +1315,7 @@ fn order_approval_runtime(
             audit: Arc::clone(&ports.settings),
             contexts: Arc::clone(&contexts),
             redrafter: contexts,
-            freeze: Arc::new(approval_command::ports::NeverFrozen),
+            freeze: Arc::clone(journal.freeze()),
             clock: Arc::clone(&ports.clock),
             presence: Arc::clone(&ports.presence),
             tx_port: Arc::new(LedgerTxPort(Arc::new(StoredSubmissionLedger {
@@ -1295,6 +1339,7 @@ fn order_approval_runtime(
     });
     Some(
         OrderApprovalRuntime::new(Arc::new(service))
+            .with_journal(Arc::clone(journal))
             .with_follow_up(Arc::new(recorder))
             .with_prerequisite_observer(prerequisites),
     )

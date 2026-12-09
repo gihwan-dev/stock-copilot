@@ -61,7 +61,7 @@ const SignalCard = (props: {
         <KeyFacts card={props.card} />
         <Reasons card={props.card} />
         <Actions card={props.card} handlers={props.handlers} />
-        {outcome === undefined ? [] : <OutcomeNotice outcome={outcome} />}
+        <OutcomeNotice outcome={outcome} />
         <Facts card={props.card} />
       </Stack>
     </Stack>
@@ -73,23 +73,40 @@ type SignalActions = Pick<
   "signals" | "requestOrderApproval" | "skipSignal" | "skipSignalOccurrence"
 >;
 
+type CardOutcome = {
+  readonly outcome: OrderRequestOutcome;
+  readonly proposal: EntityId;
+};
+
 const useHandlers = (sources: SignalActions): SignalHandlers => {
   const client = useQueryClient();
   const refresh = (): void => {
     detach({ kind: "invalidate-queries", client, keys: [queryKeys.signals] });
   };
-  const [outcomes, setOutcomes] = useState<
-    ReadonlyMap<EntityId, OrderRequestOutcome>
-  >(() => new Map());
+  const [outcomes, setOutcomes] = useState<ReadonlyMap<EntityId, CardOutcome>>(
+    () => new Map(),
+  );
   const approval = useMutation({
     mutationFn: (input: {
       readonly card: EntityId;
       readonly proposal: EntityId;
-    }) => sources.requestOrderApproval(input.proposal),
+      readonly action?: "retry-unknown";
+    }) =>
+      input.action === undefined
+        ? sources.requestOrderApproval(input.proposal)
+        : sources.requestOrderApproval(input.proposal, input.action),
     onSuccess: (result, input): void => {
+      const failure =
+        input.action === "retry-unknown" ? "outcome-unknown" : "other";
       const outcome: OrderRequestOutcome =
-        result.kind === "ok" ? result.value : "other";
-      setOutcomes((previous) => new Map([...previous, [input.card, outcome]]));
+        result.kind === "ok" ? result.value : failure;
+      setOutcomes(
+        (previous) =>
+          new Map([
+            ...previous,
+            [input.card, { outcome, proposal: input.proposal }],
+          ]),
+      );
     },
     onSettled: refresh,
   });
@@ -101,9 +118,19 @@ const useHandlers = (sources: SignalActions): SignalHandlers => {
     onSettled: refresh,
   });
   return {
-    outcomeOf: (card) => outcomes.get(card),
-    onRequestApproval: (card, proposal): void => {
-      approval.mutate({ card, proposal });
+    outcomeOf: (card) => outcomes.get(card)?.outcome,
+    pendingProposal: (card): EntityId | undefined => {
+      const result = outcomes.get(card);
+      return result?.outcome === "outcome-unknown"
+        ? result.proposal
+        : undefined;
+    },
+    onRequestApproval: (card, proposal, action): void => {
+      approval.mutate({
+        card,
+        proposal,
+        ...(action === undefined ? {} : { action }),
+      });
     },
     onSkip: (card, reason): void => {
       skip.mutate({ card, reason });

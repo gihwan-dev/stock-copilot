@@ -7,7 +7,15 @@ import { settleThesis } from "./thesis-schema";
 
 export const getThesis = (
   instrument: EntityId,
+  decision?: {
+    readonly sequence: EntityId;
+    readonly action: "confirm" | "reject";
+  },
 ): Promise<Result<ThesisView, IpcFailure>> =>
-  settleCall(commands.getThesis({ symbol: instrument }), (outcome) =>
-    settleThesis(wireOutcome(outcome)),
+  settleCall(
+    commands.getThesis({
+      symbol: instrument,
+      ...(decision === undefined ? {} : { decision }),
+    }),
+    (outcome) => settleThesis(wireOutcome(outcome)),
   );

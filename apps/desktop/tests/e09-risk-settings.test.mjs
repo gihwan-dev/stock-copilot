@@ -190,3 +190,33 @@ test("O-14 saving order settings reports the core's outcome", async () => {
     bundle.close();
   }
 });
+
+test("the profile editor sends an explicit empty selection after the last sector is cleared", async () => {
+  const bundle = await screenDom(bundleSource);
+  try {
+    const w = bundle.open();
+    const view = w.mount(
+      {
+        investorProfile: async () => {
+          const profile = await w.stored.profile();
+          return w.fx.ok({
+            ...profile.value,
+            availableSectors: [{ id: "chip", name: "반도체" }],
+            excludedSectors: ["chip"],
+          });
+        },
+      },
+      { kind: "saved" },
+    );
+    await open(w, view);
+    const sector = await view.findByRole("checkbox", { name: "반도체" });
+    assert.equal(sector.getAttribute("aria-checked"), "true");
+    w.click(sector);
+    w.click(view.getAllByRole("button", { name: "저장" })[0]);
+    await w.waitText(view, "저장했어요");
+    assert.deepEqual(Array.from(w.saved.profile[0][0].excludedSectors), []);
+    w.cleanup();
+  } finally {
+    bundle.close();
+  }
+});

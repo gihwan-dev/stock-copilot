@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   emptyFreeText,
+  freeTextSchema,
   parseFreeText,
   text,
   type FreeText,
@@ -8,11 +9,12 @@ import {
   type UiText,
 } from "../lib";
 import type {
+  ExcludableType,
   OrderSettingsDraft,
   ProfileDraft,
   RiskSaveOutcome,
 } from "./risk-editor";
-import type { UiOrderSettingsDraft, UiProfileDraft } from "./bindings";
+import type { UiOrderSettingsDraft } from "./bindings";
 import { settleWithSchema, type IpcFailure, type WireOutcome } from "./schema";
 
 const toggle = z.enum(["off", "on"]);
@@ -27,6 +29,7 @@ const profileSchema = z.strictObject({
   risk_appetite: z.enum(["conservative", "neutral", "aggressive"]),
   instrument_cap: z.enum(["10", "15", "20", "25", "30"]),
   sector_cap: z.enum(["30", "40", "50"]),
+  excluded_sectors: z.array(freeTextSchema).nullish(),
   excluded_types: z.array(z.enum(["etf", "etn", "preferred", "spac", "reit"])),
 });
 
@@ -43,13 +46,33 @@ export type RiskSettingsView = {
 };
 
 const viewSchema = z
-  .strictObject({ profile: profileSchema, order: orderSchema })
-  .transform(({ profile, order }): RiskSettingsView => ({
+  .strictObject({
+    profile: profileSchema,
+    order: orderSchema,
+    available_sectors: z
+      .array(
+        z.strictObject({
+          id: freeTextSchema,
+          name: freeTextSchema.transform((name) =>
+            name === emptyFreeText ? null : name,
+          ),
+        }),
+      )
+      .optional(),
+  })
+  .transform(({ profile, order, available_sectors }): RiskSettingsView => ({
     profile: {
       horizon: profile.horizon,
       riskAppetite: profile.risk_appetite,
       instrumentCap: profile.instrument_cap,
       sectorCap: profile.sector_cap,
+      ...(profile.excluded_sectors === undefined ||
+      profile.excluded_sectors === null
+        ? {}
+        : { excludedSectors: profile.excluded_sectors }),
+      ...(available_sectors === undefined
+        ? {}
+        : { availableSectors: available_sectors }),
       excludedTypes: [...profile.excluded_types],
     },
     order: {
@@ -100,12 +123,24 @@ export const settleRiskSave = (
   outcome: WireOutcome,
 ): Result<RiskSaveOutcome, IpcFailure> => settleWithSchema(outcome, saveSchema);
 
-export const profileRequest = (draft: ProfileDraft): UiProfileDraft => ({
+export const profileRequest = (
+  draft: ProfileDraft,
+): {
+  horizon: ProfileDraft["horizon"];
+  risk_appetite: ProfileDraft["riskAppetite"];
+  instrument_cap: ProfileDraft["instrumentCap"];
+  sector_cap: ProfileDraft["sectorCap"];
+  excluded_types: ExcludableType[];
+  excluded_sectors?: FreeText[];
+} => ({
   horizon: draft.horizon,
   risk_appetite: draft.riskAppetite,
   instrument_cap: draft.instrumentCap,
   sector_cap: draft.sectorCap,
   excluded_types: [...draft.excludedTypes],
+  ...(draft.excludedSectors === undefined
+    ? {}
+    : { excluded_sectors: [...draft.excludedSectors] }),
 });
 
 export const orderRequest = (

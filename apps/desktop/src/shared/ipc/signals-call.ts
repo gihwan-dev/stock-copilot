@@ -20,8 +20,12 @@ export const skipSignal = (
 
 export const requestOrderApproval = (
   proposal: EntityId,
+  action?: "approve" | "retry-unknown",
 ): Promise<Result<OrderRequestOutcome, IpcFailure>> =>
   settleCall(
-    commands.requestOrderApproval({ proposal_id: proposal }),
+    commands.requestOrderApproval({
+      proposal_id: proposal,
+      ...(action === undefined ? {} : { action }),
+    }),
     (outcome) => settleApproval(wireOutcome(outcome)),
   );

@@ -5,6 +5,7 @@ import { settleWithSchema, type IpcFailure, type WireOutcome } from "./schema";
 
 const rejectionReasons = {
   none: "other",
+  "symbol-frozen": "symbol-frozen",
   "presence-denied": "presence-denied",
   "switch-off": "switch-off",
   "hourly-limit": "hourly-limit",
@@ -20,6 +21,7 @@ const rejectionReasons = {
 
 const approvalReason = z.enum([
   "none",
+  "symbol-frozen",
   "presence-denied",
   "switch-off",
   "hourly-limit",

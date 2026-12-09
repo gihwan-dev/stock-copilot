@@ -292,3 +292,28 @@ test("E-10 skip records a one-line reason through the skip action only", async (
     bundle.close();
   }
 });
+
+test("an unknown receipt retries the original order after the current proposal changes", async () => {
+  const bundle = await screenDom(bundleSource);
+  try {
+    const w = bundle.open();
+    let proposal = "proposal-1";
+    const calls = [];
+    const view = w.mount([], {
+      signals: () =>
+        w.fx.ok({ cards: [w.card({ proposal: w.fx.id(proposal) })] }),
+      requestOrderApproval: (...args) => {
+        calls.push(args);
+        proposal = "proposal-2";
+        return w.fx.ok(calls.length === 1 ? "outcome-unknown" : "requested");
+      },
+    });
+    w.click(await view.findByRole("button", { name: "주문", exact: true }));
+    w.click(await view.findByRole("button", { name: "접수 다시 확인" }));
+    await w.waitText(view, "주문을 보냈어요");
+    assert.deepEqual(calls, [["proposal-1"], ["proposal-1", "retry-unknown"]]);
+    w.cleanup();
+  } finally {
+    bundle.close();
+  }
+});

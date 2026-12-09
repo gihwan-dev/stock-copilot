@@ -74,6 +74,8 @@ pub enum OrderApprovalReason {
     ConditionsChanged,
     #[serde(rename = "high-value-rejected")]
     HighValueRejected,
+    #[serde(rename = "symbol-frozen")]
+    SymbolFrozen,
     #[serde(rename = "other")]
     Other,
 }
@@ -86,6 +88,7 @@ pub struct OrderApprovalResponse {
 
 #[derive(Clone)]
 pub struct OrderApprovalRuntime {
+    journal: Option<Arc<crate::order_tracking::OrderSubmissionJournal>>,
     handler: Arc<dyn OrderApprovalHandler>,
     follow_up: Option<Arc<dyn SubmittedProposalFollowUp>>,
     prerequisites: Option<Arc<dyn OrderPrerequisiteObserver>>,
@@ -101,10 +104,20 @@ impl OrderApprovalRuntime {
     #[must_use]
     pub fn new(handler: Arc<dyn OrderApprovalHandler>) -> Self {
         Self {
+            journal: None,
             handler,
             follow_up: None,
             prerequisites: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_journal(
+        mut self,
+        journal: Arc<crate::order_tracking::OrderSubmissionJournal>,
+    ) -> Self {
+        self.journal = Some(journal);
+        self
     }
 
     #[must_use]
@@ -148,6 +161,61 @@ impl OrderApprovalRuntime {
             }
             ApprovalCommandOutcome::Rejected(_) => {}
         }
+    }
+
+    async fn retry(
+        &self,
+        request: &OrderApprovalRequest,
+    ) -> Result<OrderApprovalResponse, IpcError> {
+        use approval_command::unknown::UnknownRetryOutcome;
+        let unknown = response(
+            OrderApprovalStatus::OutcomeUnknown,
+            OrderApprovalReason::None,
+        );
+        let id = ClientOrderId::try_new(&request.proposal_id).map_err(|_invalid| IpcError {
+            kind: IpcErrorKind::UserFixable,
+        })?;
+        let proposal = ProposalId::new(id.clone());
+        let Some(journal) = &self.journal else {
+            return Ok(unknown);
+        };
+        let _guard = journal.settlement().await;
+        if !journal.freeze().pending().contains(&id) {
+            return Ok(match journal.outcome_of(&id) {
+                Some(domain::LocalSubmissionResult::Accepted(_)) => {
+                    response(OrderApprovalStatus::Submitted, OrderApprovalReason::None)
+                }
+                Some(domain::LocalSubmissionResult::Rejected) => response(
+                    OrderApprovalStatus::BrokerRejected,
+                    OrderApprovalReason::Other,
+                ),
+                Some(domain::LocalSubmissionResult::Unknown) | None => unknown,
+            });
+        }
+        Ok(match self.handler.retry_unknown_order(&id).await {
+            UnknownRetryOutcome::Resolved { .. } => {
+                if let Some(follow) = &self.follow_up {
+                    follow.submitted(proposal).await;
+                }
+                if let Some(observer) = &self.prerequisites {
+                    observer.on_cleared().await;
+                }
+                response(OrderApprovalStatus::Submitted, OrderApprovalReason::None)
+            }
+            UnknownRetryOutcome::Rejected { reason, .. } => {
+                if let Some(observer) = &self.prerequisites {
+                    observer.on_broker_rejected(proposal, reason).await;
+                }
+                response(
+                    OrderApprovalStatus::BrokerRejected,
+                    map_broker_rejection(reason),
+                )
+            }
+            UnknownRetryOutcome::StillUnknown { .. }
+            | UnknownRetryOutcome::WindowExpired
+            | UnknownRetryOutcome::NotRetryable
+            | UnknownRetryOutcome::ClockRollback => unknown,
+        })
     }
 
     pub async fn request(
@@ -243,9 +311,10 @@ const fn map_rejection(rejection: &ApprovalCommandRejection) -> OrderApprovalRea
         | ApprovalCommandRejection::PostPresenceRecheckFailed(_) => {
             OrderApprovalReason::ConditionsChanged
         }
-        ApprovalCommandRejection::SymbolFrozen
-        | ApprovalCommandRejection::ClockRollback
-        | ApprovalCommandRejection::OrderKeyMismatch => OrderApprovalReason::Other,
+        ApprovalCommandRejection::SymbolFrozen => OrderApprovalReason::SymbolFrozen,
+        ApprovalCommandRejection::ClockRollback | ApprovalCommandRejection::OrderKeyMismatch => {
+            OrderApprovalReason::Other
+        }
     }
 }
 
@@ -263,9 +332,10 @@ const fn map_prepare_rejection(rejection: &PrepareRejection) -> OrderApprovalRea
         PrepareRejection::GateRejected(_)
         | PrepareRejection::ExecutionCheckFailed(_)
         | PrepareRejection::ObservationInvalid => OrderApprovalReason::ConditionsChanged,
-        PrepareRejection::ClockRollback
-        | PrepareRejection::SymbolFrozen
-        | PrepareRejection::SummaryFailed(_) => OrderApprovalReason::Other,
+        PrepareRejection::SymbolFrozen => OrderApprovalReason::SymbolFrozen,
+        PrepareRejection::ClockRollback | PrepareRejection::SummaryFailed(_) => {
+            OrderApprovalReason::Other
+        }
     }
 }
 
@@ -285,8 +355,6 @@ fn map_error(error: &ApprovalCommandError) -> IpcError {
     }
 }
 
-#[tauri::command]
-#[specta::specta]
 pub async fn request_order_approval<R: Runtime>(
     app: AppHandle<R>,
     request: OrderApprovalRequest,
@@ -300,6 +368,54 @@ pub async fn request_order_approval<R: Runtime>(
             OrderApprovalStatus::Unavailable,
             OrderApprovalReason::SwitchOff,
         )),
+    }
+}
+
+pub mod wire {
+    use super::{
+        AppHandle, Deserialize, IpcError, Manager, OrderApprovalReason, OrderApprovalRequest,
+        OrderApprovalResponse, OrderApprovalRuntime, OrderApprovalStatus, Runtime, Type, response,
+    };
+
+    #[derive(Debug, Default, Deserialize, Type)]
+
+    pub enum OrderApprovalAction {
+        #[default]
+        #[serde(rename = "approve")]
+        Approve,
+        #[serde(rename = "retry-unknown")]
+        RetryUnknown,
+    }
+
+    #[derive(Debug, Deserialize, Type)]
+    #[serde(deny_unknown_fields)]
+    #[specta(skip_attr = "serde")]
+    pub struct OrderApprovalInput {
+        pub proposal_id: String,
+        #[serde(default)]
+        #[specta(optional)]
+        pub action: OrderApprovalAction,
+    }
+
+    #[tauri::command]
+    #[specta::specta]
+    pub async fn request_order_approval<R: Runtime>(
+        app: AppHandle<R>,
+        request: OrderApprovalInput,
+    ) -> Result<OrderApprovalResponse, IpcError> {
+        let input = OrderApprovalRequest {
+            proposal_id: request.proposal_id,
+        };
+        match request.action {
+            OrderApprovalAction::Approve => super::request_order_approval(app, input).await,
+            OrderApprovalAction::RetryUnknown => match app.try_state::<OrderApprovalRuntime>() {
+                Some(runtime) => runtime.retry(&input).await,
+                None => Ok(response(
+                    OrderApprovalStatus::Unavailable,
+                    OrderApprovalReason::SwitchOff,
+                )),
+            },
+        }
     }
 }
 

@@ -27,6 +27,8 @@ use crate::ipc::state::BoxFuture;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unknown_tests;
 
 const LOOKBACK_DAYS: u64 = 30;
 const SECONDS_PER_DAY: u64 = 86_400;
@@ -39,6 +41,8 @@ struct JournalEntry {
 
 #[derive(Debug, Default)]
 pub struct OrderSubmissionJournal {
+    freeze: Arc<approval_command::unknown::UnconfirmedOrderFreeze>,
+    settlement: Mutex<()>,
     entries: RwLock<BTreeMap<ClientOrderId, JournalEntry>>,
 }
 
@@ -58,6 +62,14 @@ fn apply_outcome_entry(
 }
 
 impl OrderSubmissionJournal {
+    #[must_use]
+    pub const fn freeze(&self) -> &Arc<approval_command::unknown::UnconfirmedOrderFreeze> {
+        &self.freeze
+    }
+    pub async fn settlement(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.settlement.lock().await
+    }
+
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -97,12 +109,46 @@ impl OrderSubmissionJournal {
             SubmissionResponseStatus::Rejected { .. } => LocalSubmissionResult::Rejected,
             SubmissionResponseStatus::Unknown { .. } => LocalSubmissionResult::Unknown,
         };
-        match self.entries.write() {
-            Ok(mut guard) => apply_outcome_entry(&mut guard, &record.client_order_id, &mapped),
-            Err(poisoned) => {
-                apply_outcome_entry(&mut poisoned.into_inner(), &record.client_order_id, &mapped)
+        let mut guard = match self.entries.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let entry = guard.get(&record.client_order_id)?;
+        match &mapped {
+            LocalSubmissionResult::Unknown => self.freeze.freeze(
+                entry.account_id.clone(),
+                entry.submission.instrument.clone(),
+                record.client_order_id.clone(),
+            ),
+            LocalSubmissionResult::Accepted(_) | LocalSubmissionResult::Rejected => {
+                self.freeze.release(&record.client_order_id);
             }
         }
+        apply_outcome_entry(&mut guard, &record.client_order_id, &mapped)
+    }
+
+    #[must_use]
+    pub fn pending(&self) -> Vec<(AccountId, ClientOrderId, domain::UnknownOrderFacts)> {
+        let guard = match self.entries.read() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        self.freeze
+            .pending()
+            .into_iter()
+            .filter_map(|id| {
+                let entry = guard.get(&id)?;
+                Some((
+                    entry.account_id.clone(),
+                    id,
+                    domain::UnknownOrderFacts {
+                        instrument: entry.submission.instrument.clone(),
+                        terms: entry.submission.terms,
+                        sent_at: entry.submission.prepared_at,
+                    },
+                ))
+            })
+            .collect()
     }
 
     #[must_use]
@@ -385,7 +431,12 @@ struct TrackingInner {
     last_reconciliation: Option<ObservedReconciliation>,
 }
 
+pub trait ReconcileUnknownOrders: Send + Sync {
+    fn reconcile(&self, window: TimeInterval) -> BoxFuture<'_, ()>;
+}
+
 pub struct OrderTrackingService<B, L, C> {
+    unknown: Option<Arc<dyn ReconcileUnknownOrders>>,
     broker: Arc<B>,
     ledger: Arc<L>,
     clock: Arc<C>,
@@ -509,6 +560,7 @@ where
         Self {
             broker,
             ledger,
+            unknown: None,
             clock,
             events,
             accounts,
@@ -517,6 +569,12 @@ where
             state: Mutex::new(TrackingInner::default()),
             stopped: AtomicBool::new(false),
         }
+    }
+
+    #[must_use]
+    pub fn with_unknown_orders(mut self, unknown: Arc<dyn ReconcileUnknownOrders>) -> Self {
+        self.unknown = Some(unknown);
+        self
     }
 
     #[must_use]
@@ -567,9 +625,12 @@ where
     }
 
     async fn run_reconcile(&self) -> Option<ObservedReconciliation> {
-        let account = self.accounts.current().into_iter().next()?;
         let now = self.clock.now();
         let window = lookback_window(now)?;
+        if let Some(unknown) = &self.unknown {
+            unknown.reconcile(window).await;
+        }
+        let account = self.accounts.current().into_iter().next()?;
         let scoped = ScopedLedger {
             ledger: self.ledger.as_ref(),
             account: &account,
