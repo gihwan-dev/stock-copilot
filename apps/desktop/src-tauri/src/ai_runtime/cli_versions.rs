@@ -633,9 +633,10 @@ impl<P: AttachableAi + CliVersionSource, H: RunMcpHost> AiProvider for VersionPr
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StreamVersionCheck {
-    Pending,
-    Checked,
+enum StreamRunState {
+    PendingVersionCheck,
+    VersionChecked,
+    Drained,
     Blocked,
 }
 
@@ -644,7 +645,9 @@ pub struct VersionGuardedStream<S, P, H> {
     provider: AiProviderKind,
     gate: Option<CliVersionGate>,
     probe: VersionProbeAdapter<P, H>,
-    version_check: StreamVersionCheck,
+    run_state: StreamRunState,
+    retained_observations: Vec<application::SearchObservation>,
+    blocked_failure: Option<application::StreamFailure>,
 }
 
 impl<S, P, H> std::fmt::Debug for VersionGuardedStream<S, P, H> {
@@ -657,6 +660,7 @@ impl<S, P, H> std::fmt::Debug for VersionGuardedStream<S, P, H> {
 
 impl<S, P, H> VersionGuardedStream<S, P, H>
 where
+    S: AiEventStream,
     P: AttachableAi + CliVersionSource + 'static,
     H: RunMcpHost + 'static,
 {
@@ -664,7 +668,7 @@ where
         &mut self,
         next: &Result<Option<AiEvent>, InformationError>,
     ) -> Result<(), InformationError> {
-        if self.version_check != StreamVersionCheck::Pending {
+        if self.run_state != StreamRunState::PendingVersionCheck {
             return Ok(());
         }
         let Some(gate) = self.gate.as_ref() else {
@@ -672,12 +676,16 @@ where
         };
         match next {
             Ok(Some(AiEvent::IsolationChecked(IsolationCheck::Passed)) | None) => {
-                self.version_check = StreamVersionCheck::Checked;
+                self.run_state = StreamRunState::VersionChecked;
                 if let Some(outcome) = gate.observe_after_run(&self.probe).await
                     && outcome.ai_enabled() == AiGate::Disabled
                 {
-                    self.version_check = StreamVersionCheck::Blocked;
+                    self.retained_observations = self.search_observations().to_vec();
                     self.inner = None;
+                    self.blocked_failure = Some(application::StreamFailure::new(
+                        application::StreamFailureKind::IsolationRegressed,
+                    ));
+                    self.run_state = StreamRunState::Blocked;
                     return Err(InformationError::Unavailable(ResetTime::NotProvided));
                 }
             }
@@ -707,18 +715,21 @@ where
     H: RunMcpHost + 'static,
 {
     fn stream_failure(&self) -> Option<application::StreamFailure> {
-        self.inner.as_ref().and_then(AiEventStream::stream_failure)
+        self.blocked_failure
+            .or_else(|| self.inner.as_ref().and_then(AiEventStream::stream_failure))
     }
 
     fn search_observations(&self) -> &[application::SearchObservation] {
-        self.inner
-            .as_ref()
-            .map_or(&[], AiEventStream::search_observations)
+        self.inner.as_ref().map_or(
+            self.retained_observations.as_slice(),
+            AiEventStream::search_observations,
+        )
     }
 
     async fn next(&mut self) -> Result<Option<AiEvent>, InformationError> {
-        if self.version_check == StreamVersionCheck::Blocked {
-            return Ok(None);
+        match self.run_state {
+            StreamRunState::Drained | StreamRunState::Blocked => return Ok(None),
+            StreamRunState::PendingVersionCheck | StreamRunState::VersionChecked => {}
         }
         let Some(inner) = self.inner.as_mut() else {
             return Ok(None);
@@ -728,7 +739,7 @@ where
         match &next {
             Ok(Some(_)) => {}
             Ok(None) | Err(_) => {
-                self.inner = None;
+                self.run_state = StreamRunState::Drained;
             }
         }
         next
@@ -831,7 +842,9 @@ impl<P: AttachableAi + CliVersionSource + 'static, H: RunMcpHost + 'static> Vers
             provider,
             gate: self.gate.clone(),
             probe: self.probe(),
-            version_check: StreamVersionCheck::Pending,
+            run_state: StreamRunState::PendingVersionCheck,
+            retained_observations: Vec::new(),
+            blocked_failure: None,
         }
     }
 }

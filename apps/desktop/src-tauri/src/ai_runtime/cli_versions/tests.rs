@@ -81,11 +81,27 @@ impl RunMcpHost for DummyMcpHost {
     }
 }
 
-struct VecStream(VecDeque<AiEvent>);
+#[derive(Default)]
+struct VecStream {
+    events: VecDeque<AiEvent>,
+    observations: Vec<application::SearchObservation>,
+    failure: Option<application::StreamFailure>,
+}
 
 impl AiEventStream for VecStream {
     fn next(&mut self) -> impl Future<Output = Result<Option<AiEvent>, InformationError>> {
-        std::future::ready(Ok(self.0.pop_front()))
+        std::future::ready(match self.failure {
+            Some(_) => Err(InformationError::Unavailable(ResetTime::NotProvided)),
+            None => Ok(self.events.pop_front()),
+        })
+    }
+
+    fn search_observations(&self) -> &[application::SearchObservation] {
+        &self.observations
+    }
+
+    fn stream_failure(&self) -> Option<application::StreamFailure> {
+        self.failure
     }
 }
 
@@ -163,10 +179,13 @@ impl AiProvider for ScriptedProvider {
         if let Some(next_version) = pending {
             *self.version.write().expect("ver") = Some(next_version);
         }
-        std::future::ready(Ok(VecStream(VecDeque::from([
-            AiEvent::IsolationChecked(IsolationCheck::Passed),
-            AiEvent::TextDelta(UntrustedText::try_new("response-body").expect("delta")),
-        ]))))
+        std::future::ready(Ok(VecStream {
+            events: VecDeque::from([
+                AiEvent::IsolationChecked(IsolationCheck::Passed),
+                AiEvent::TextDelta(UntrustedText::try_new("response-body").expect("delta")),
+            ]),
+            ..VecStream::default()
+        }))
     }
 
     async fn resume(
@@ -577,4 +596,90 @@ fn file_verified_cli_versions_rejects_symlink_target_and_symlink_parent() {
             .expect_err("symlink parent write rejected");
     });
     assert!(!real_parent.join("verified-cli-versions.json").exists());
+}
+
+fn search_record(query: &str) -> application::SearchObservation {
+    application::SearchObservation {
+        query: UntrustedText::try_new(query).expect("query"),
+        source_date: None,
+        url: domain::NormalizedUrl::try_new("https://example.com/report").expect("url"),
+        title: UntrustedText::try_new("report").expect("title"),
+    }
+}
+
+#[test]
+fn terminal_metadata_after_normal_exhaustion_keeps_search_records() {
+    let provider = Arc::new(ScriptedProvider::new("2.1.10"));
+    let guarded = VersionGuardedAi::<_, DummyMcpHost>::unguarded(provider);
+    let observations = vec![search_record("first"), search_record("second")];
+    let mut stream = guarded.wrap_stream(VecStream {
+        observations: observations.clone(),
+        ..VecStream::default()
+    });
+    tauri::async_runtime::block_on(async {
+        assert_eq!(stream.next().await, Ok(None));
+        assert_eq!(stream.search_observations(), observations);
+        assert_eq!(stream.stream_failure(), None);
+    });
+}
+
+#[test]
+fn terminal_metadata_after_inner_error_keeps_provider_failure() {
+    let provider = Arc::new(ScriptedProvider::new("2.1.10"));
+    let guarded = VersionGuardedAi::<_, DummyMcpHost>::unguarded(provider);
+    let failure = application::StreamFailure::new(application::StreamFailureKind::MalformedJson);
+    let mut stream = guarded.wrap_stream(VecStream {
+        failure: Some(failure),
+        ..VecStream::default()
+    });
+    tauri::async_runtime::block_on(async {
+        assert_eq!(
+            stream.next().await,
+            Err(InformationError::Unavailable(ResetTime::NotProvided))
+        );
+        assert_eq!(stream.stream_failure(), Some(failure));
+        assert_eq!(stream.next().await, Ok(None));
+    });
+}
+
+#[test]
+fn terminal_metadata_after_version_block_preserves_search_and_reports_isolation_regression() {
+    let dir = TempDir::new("blocked-metadata");
+    let events = Arc::new(EventBus::default());
+    let board = SelfCheckBoard::new(Arc::new(FixedClock), Arc::clone(&events));
+    let provider = Arc::new(ScriptedProvider::new("2.1.10"));
+    let (_gate, guarded) = make_guarded(
+        &dir.path().join("ledger.json"),
+        &provider,
+        &events,
+        &board,
+        &Arc::new(DummyMcpHost),
+    );
+    let observations = vec![search_record("before upgrade")];
+    tauri::async_runtime::block_on(async {
+        guarded
+            .ensure_allowed_for_run()
+            .await
+            .expect("initial version allowed");
+        let mut stream = guarded.wrap_stream(VecStream {
+            events: VecDeque::from([AiEvent::IsolationChecked(IsolationCheck::Passed)]),
+            observations: observations.clone(),
+            ..VecStream::default()
+        });
+        provider.set_version("2.2.0");
+        provider.set_collection_check(IsolationCheck::Rejected(IsolationFailure::Tools));
+        assert_eq!(
+            stream.next().await,
+            Err(InformationError::Unavailable(ResetTime::NotProvided))
+        );
+        assert_eq!(
+            stream.stream_failure(),
+            Some(application::StreamFailure::new(
+                application::StreamFailureKind::IsolationRegressed
+            ))
+        );
+        assert_eq!(stream.search_observations(), observations);
+        assert!(stream.inner.is_none());
+        assert_eq!(stream.next().await, Ok(None));
+    });
 }

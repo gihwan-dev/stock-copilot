@@ -981,7 +981,9 @@ where
         };
         match staged_outcome {
             Ok(stale_staged) => {
-                self.notify_isolation(provider, IsolationCheck::Passed);
+                if self.inner.backend.gate_standing(provider) != ProviderGateStanding::Blocked {
+                    self.notify_isolation(provider, IsolationCheck::Passed);
+                }
                 for old in stale_staged {
                     old.shutdown().await;
                 }
