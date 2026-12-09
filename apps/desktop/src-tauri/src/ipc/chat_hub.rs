@@ -488,3 +488,348 @@ impl ChatIpcState {
         Ok(self.hub.cancel(&request.turn_id).await)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ChatBackend, ChatStreamHub, HubChunkSink, PortsChatBackend, TurnStopSignal};
+    use crate::ports::{PortTypes, Ports};
+    use crate::unavailable::{Unavailable, UnavailableFeed};
+    use application::{
+        AiEvent, AiEventStream, AiProvider, AiRunId, AiUsage, ChatExecutionMode, ChatHistory,
+        ChatModelConfig, ChatSessionId, ChatTurnId, ChatTurnIdentity, EventBusBuilder,
+        InformationError, IsolationCheck, ModelSelection, ReasoningEffort, ResetTime, RunKind,
+        RunSpec, SendChatOutcome, SendChatRequest, SystemPortError, UserMessageId, WarmChatId,
+        WarmChatProbe, WarmChatRequest, WarmChatRuntime, WarmChatSession, WriteCompleted,
+    };
+    use domain::{Nanosecond, OffsetSeconds, Timestamp, UnixSeconds, UntrustedText};
+    use std::collections::VecDeque;
+    use std::future::Future;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    struct GatedColdStream {
+        events: VecDeque<AiEvent>,
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+
+    impl AiEventStream for GatedColdStream {
+        async fn next(&mut self) -> Result<Option<AiEvent>, InformationError> {
+            if let Some(event) = self.events.pop_front() {
+                return Ok(Some(event));
+            }
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok(None)
+        }
+    }
+
+    struct GatedColdProvider {
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+
+    impl AiProvider for GatedColdProvider {
+        type Stream = GatedColdStream;
+
+        fn run(
+            &self,
+            _spec: RunSpec,
+        ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
+            std::future::ready(Ok(GatedColdStream {
+                events: VecDeque::from([
+                    AiEvent::IsolationChecked(IsolationCheck::Passed),
+                    AiEvent::TextDelta(UntrustedText::try_new("콜드 응답").expect("text")),
+                ]),
+                started: Arc::clone(&self.started),
+                release: Arc::clone(&self.release),
+            }))
+        }
+
+        fn resume(
+            &self,
+            spec: RunSpec,
+            _history: ChatHistory,
+            _message: UntrustedText,
+        ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
+            self.run(spec)
+        }
+
+        fn usage(&self) -> impl Future<Output = Result<AiUsage, InformationError>> + Send {
+            std::future::ready(Ok(AiUsage::Unknown))
+        }
+
+        fn interrupt(
+            &self,
+            _run: &AiRunId,
+        ) -> impl Future<Output = Result<(), InformationError>> + Send {
+            std::future::ready(Ok(()))
+        }
+
+        fn verify_isolation(
+            &self,
+            _kind: RunKind,
+        ) -> impl Future<Output = Result<IsolationCheck, InformationError>> + Send {
+            std::future::ready(Ok(IsolationCheck::Passed))
+        }
+    }
+
+    struct TrackingTurnGuard {
+        active_turns: Arc<AtomicUsize>,
+        finished_calls: Arc<AtomicUsize>,
+    }
+
+    impl Drop for TrackingTurnGuard {
+        fn drop(&mut self) {
+            let _prev = self.active_turns.fetch_sub(1_usize, Ordering::SeqCst);
+            self.finished_calls.fetch_add(1_usize, Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Default)]
+    struct TrackingWarmRuntime {
+        active_turns: Arc<AtomicUsize>,
+        started_calls: Arc<AtomicUsize>,
+        finished_calls: Arc<AtomicUsize>,
+    }
+
+    impl WarmChatRuntime for TrackingWarmRuntime {
+        type Stream = GatedColdStream;
+        type TurnGuard = TrackingTurnGuard;
+
+        fn prewarm(
+            &self,
+            _request: WarmChatRequest,
+        ) -> impl Future<Output = Result<WarmChatProbe, InformationError>> + Send {
+            std::future::ready(Err(InformationError::Unavailable(ResetTime::NotProvided)))
+        }
+
+        fn store_ready(
+            &self,
+            _session: WarmChatSession,
+        ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+            std::future::ready(Ok(WriteCompleted))
+        }
+
+        fn take_ready(
+            &self,
+        ) -> impl Future<Output = Result<Option<WarmChatSession>, SystemPortError>> + Send {
+            std::future::ready(Ok(None))
+        }
+
+        fn send_on_warm(
+            &self,
+            _session: WarmChatSession,
+            _spec: RunSpec,
+            _history: ChatHistory,
+            _message: UntrustedText,
+        ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
+            std::future::ready(Err(InformationError::Unavailable(ResetTime::NotProvided)))
+        }
+
+        fn discard(
+            &self,
+            _id: &WarmChatId,
+        ) -> impl Future<Output = Result<(), InformationError>> + Send {
+            std::future::ready(Ok(()))
+        }
+
+        fn begin_turn(&self) -> Self::TurnGuard {
+            self.active_turns.fetch_add(1_usize, Ordering::SeqCst);
+            self.started_calls.fetch_add(1_usize, Ordering::SeqCst);
+            TrackingTurnGuard {
+                active_turns: Arc::clone(&self.active_turns),
+                finished_calls: Arc::clone(&self.finished_calls),
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    struct GatedHubPorts;
+
+    impl PortTypes for GatedHubPorts {
+        type BrokerRead = testkit_ports::scripted::ScriptedBrokerRead;
+        type MarketInfo = Unavailable;
+        type MacroSeries = Unavailable;
+        type NewsFeed = UnavailableFeed;
+        type Fundamentals = Unavailable;
+        type AiProvider = GatedColdProvider;
+        type ChatRepository = testkit_ports::chat_fakes::MemoryChatRepository;
+        type ChatRunLedger = testkit_ports::chat_fakes::MemoryChatRunLedger;
+        type ChatQueuePort = testkit_ports::chat_fakes::ScriptedChatQueue;
+        type WarmChatRuntime = TrackingWarmRuntime;
+        type AiJobQueue = scheduler::DisabledAiJobQueue;
+        type PortfolioRepository = testkit_ports::memory::MemoryPortfolioRepository;
+        type TransactionRepository = Unavailable;
+        type MarketDataRepository = Unavailable;
+        type NewsRepository = Unavailable;
+        type ThesisRepository = Unavailable;
+        type EstimateRepository = Unavailable;
+        type SignalRepository = Unavailable;
+        type ProposalRepository = Unavailable;
+        type ValuationRepository = Unavailable;
+        type SettingsRepository = testkit_ports::memory::MemorySettingsRepository;
+        type AuditLog = Unavailable;
+        type SecretStore = testkit_ports::system_fakes::MemorySecretStore;
+        type Clock = testkit_ports::SteppedClock;
+        type Notifier = Unavailable;
+        type UserPresence = testkit_ports::ScriptedPresence;
+    }
+
+    fn build_ports(
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+        warm_chat: Arc<TrackingWarmRuntime>,
+    ) -> Ports<GatedHubPorts> {
+        let now = Timestamp::from_parts(
+            UnixSeconds::new(1_700_000_000_i64),
+            Nanosecond::new(0_u32),
+            OffsetSeconds::new(0_i32),
+        )
+        .expect("timestamp");
+        Ports {
+            broker_read: Arc::new(testkit_ports::scripted::ScriptedBrokerRead::default()),
+            market_info: Arc::new(Unavailable),
+            macro_series: Arc::new(Unavailable),
+            news_feeds: Vec::new(),
+            fundamentals: Arc::new(Unavailable),
+            ai_provider: Arc::new(GatedColdProvider { started, release }),
+            chat_repository: Arc::new(testkit_ports::chat_fakes::MemoryChatRepository::default()),
+            chat_ledger: Arc::new(testkit_ports::chat_fakes::MemoryChatRunLedger::default()),
+            chat_queue: Arc::new(testkit_ports::chat_fakes::ScriptedChatQueue::default()),
+            warm_chat,
+            ai_jobs: Arc::new(scheduler::DisabledAiJobQueue),
+            portfolios: Arc::new(testkit_ports::memory::MemoryPortfolioRepository::default()),
+            transactions: Arc::new(Unavailable),
+            market_data: Arc::new(Unavailable),
+            news: Arc::new(Unavailable),
+            theses: Arc::new(Unavailable),
+            estimates: Arc::new(Unavailable),
+            signals: Arc::new(Unavailable),
+            proposals: Arc::new(Unavailable),
+            valuations: Arc::new(Unavailable),
+            settings: Arc::new(testkit_ports::memory::MemorySettingsRepository::default()),
+            audit: Arc::new(Unavailable),
+            secrets: Arc::new(testkit_ports::system_fakes::MemorySecretStore::default()),
+            clock: Arc::new(testkit_ports::SteppedClock::new(now)),
+            notifier: Arc::new(Unavailable),
+            presence: Arc::new(testkit_ports::ScriptedPresence::new([], [])),
+            events: Arc::new(EventBusBuilder::default().build()),
+            saved_accounts: crate::broker_link::AccountSlot::default(),
+            database: Arc::new(crate::database::DatabaseFactory(Box::new(|_path, _key| {
+                Err(SystemPortError::new(
+                    application::SystemPort::Repository,
+                    application::SystemFailure::InvalidData,
+                ))
+            }))),
+        }
+    }
+
+    fn chat_request(turn: &str, run: &str, msg: &str) -> SendChatRequest {
+        SendChatRequest::new(
+            ChatTurnIdentity {
+                session: ChatSessionId::try_new("hub-cold-session").expect("session"),
+                turn: ChatTurnId::try_new(turn).expect("turn"),
+                run: AiRunId::try_new(run).expect("run"),
+            },
+            UserMessageId::try_new(msg).expect("msg"),
+            UntrustedText::try_new("콜드 턴 확인").expect("text"),
+            None,
+            ChatModelConfig {
+                model: ModelSelection::Default,
+                effort: ReasoningEffort::Default,
+            },
+        )
+    }
+
+    fn block_on_hub_test<F: Future<Output = ()>>(future: F) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt")
+            .block_on(future);
+    }
+
+    #[test]
+    fn ports_chat_backend_tracks_cold_turn_lifecycle_on_completion() {
+        block_on_hub_test(async {
+            let started = Arc::new(Notify::new());
+            let release = Arc::new(Notify::new());
+            let warm = Arc::new(TrackingWarmRuntime::default());
+            let ports = build_ports(
+                Arc::clone(&started),
+                Arc::clone(&release),
+                Arc::clone(&warm),
+            );
+            let backend = Arc::new(PortsChatBackend::from_ports(&ports));
+            let hub = Arc::new(ChatStreamHub::default());
+            let turn = tokio::spawn(async move {
+                backend
+                    .send_turn(
+                        chat_request("turn-1", "run-1", "msg-1"),
+                        HubChunkSink::new(String::from("turn-1"), hub),
+                        Arc::new(TurnStopSignal::new()),
+                    )
+                    .await
+            });
+            tokio::time::timeout(Duration::from_secs(2_u64), started.notified())
+                .await
+                .expect("cold turn started");
+            assert_eq!(warm.active_turns.load(Ordering::SeqCst), 1_usize);
+            assert_eq!(warm.started_calls.load(Ordering::SeqCst), 1_usize);
+            assert_eq!(warm.finished_calls.load(Ordering::SeqCst), 0_usize);
+
+            release.notify_one();
+            let outcome = tokio::time::timeout(Duration::from_secs(2_u64), turn)
+                .await
+                .expect("turn joined")
+                .expect("task ok");
+            let SendChatOutcome::Completed(summary) = outcome else {
+                panic!("expected cold completion: {outcome:?}");
+            };
+            assert_eq!(summary.mode(), ChatExecutionMode::FreshAnalysis);
+            assert_eq!(warm.active_turns.load(Ordering::SeqCst), 0_usize);
+            assert_eq!(warm.started_calls.load(Ordering::SeqCst), 1_usize);
+            assert_eq!(warm.finished_calls.load(Ordering::SeqCst), 1_usize);
+        });
+    }
+
+    #[test]
+    fn ports_chat_backend_tracks_cold_turn_lifecycle_on_cancel_drop() {
+        block_on_hub_test(async {
+            let started = Arc::new(Notify::new());
+            let release = Arc::new(Notify::new());
+            let warm = Arc::new(TrackingWarmRuntime::default());
+            let ports = build_ports(
+                Arc::clone(&started),
+                Arc::clone(&release),
+                Arc::clone(&warm),
+            );
+            let backend = Arc::new(PortsChatBackend::from_ports(&ports));
+            let hub = Arc::new(ChatStreamHub::default());
+            let turn = tokio::spawn(async move {
+                backend
+                    .send_turn(
+                        chat_request("turn-2", "run-2", "msg-2"),
+                        HubChunkSink::new(String::from("turn-2"), hub),
+                        Arc::new(TurnStopSignal::new()),
+                    )
+                    .await
+            });
+            tokio::time::timeout(Duration::from_secs(2_u64), started.notified())
+                .await
+                .expect("cold turn started");
+            assert_eq!(warm.active_turns.load(Ordering::SeqCst), 1_usize);
+            assert_eq!(warm.started_calls.load(Ordering::SeqCst), 1_usize);
+            assert_eq!(warm.finished_calls.load(Ordering::SeqCst), 0_usize);
+
+            turn.abort();
+            let _aborted = turn.await;
+            assert_eq!(warm.active_turns.load(Ordering::SeqCst), 0_usize);
+            assert_eq!(warm.started_calls.load(Ordering::SeqCst), 1_usize);
+            assert_eq!(warm.finished_calls.load(Ordering::SeqCst), 1_usize);
+        });
+    }
+}

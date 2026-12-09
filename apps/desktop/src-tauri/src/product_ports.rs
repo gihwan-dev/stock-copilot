@@ -6,7 +6,7 @@ use application::{
     AiProvider, AuditLog, ChatNumberEvidence, ChatQueuePort, ChatRepository, ChatRunLedger,
     EstimateRepository, Fundamentals, MacroSeries, MarketDataRepository, NewsRepository,
     ProposalRepository, SettingsRepository, SignalRepository, ThesisRepository,
-    TransactionRepository, ValuationRepository,
+    TransactionRepository, ValuationRepository, WarmChatRuntime,
 };
 use std::marker::PhantomData;
 
@@ -21,20 +21,32 @@ impl ExternalSourcePorts for Unavailable {
 }
 
 type CoreMarker<Store, Secrets, Ai, Queue> = fn() -> (Store, Secrets, Ai, Queue);
-type MarketMarker<Jobs, Broker, Holdings, Sources> = fn() -> (Jobs, Broker, Holdings, Sources);
+type MarketMarker<Jobs, Broker, Holdings, Sources, Warm> =
+    fn() -> (Jobs, Broker, Holdings, Sources, Warm);
 
 #[derive(Debug)]
-pub struct ProductPorts<Store, Secrets, Ai, Queue, Jobs, Broker, Holdings, Sources = Unavailable>(
+pub struct ProductPorts<
+    Store,
+    Secrets,
+    Ai,
+    Queue,
+    Jobs,
+    Broker,
+    Holdings,
+    Sources = Unavailable,
+    Warm = Unavailable,
+>(
     PhantomData<CoreMarker<Store, Secrets, Ai, Queue>>,
-    PhantomData<MarketMarker<Jobs, Broker, Holdings, Sources>>,
+    PhantomData<MarketMarker<Jobs, Broker, Holdings, Sources, Warm>>,
 );
 
-impl<Store, Secrets, Ai, Queue, Jobs, Broker, Holdings, Sources> PortTypes
-    for ProductPorts<Store, Secrets, Ai, Queue, Jobs, Broker, Holdings, Sources>
+impl<Store, Secrets, Ai, Queue, Jobs, Broker, Holdings, Sources, Warm> PortTypes
+    for ProductPorts<Store, Secrets, Ai, Queue, Jobs, Broker, Holdings, Sources, Warm>
 where
     Holdings: application::PortfolioRepository + 'static,
     Broker: application::BrokerRead + application::MarketInfo + 'static,
     Sources: ExternalSourcePorts + 'static,
+    Warm: WarmChatRuntime + 'static,
     Ai: AiProvider + 'static,
     Queue: ChatQueuePort + 'static,
     Jobs: scheduler::AiJobQueue + 'static,
@@ -63,7 +75,7 @@ where
     type ChatRepository = Store;
     type ChatRunLedger = Store;
     type ChatQueuePort = Queue;
-    type WarmChatRuntime = Unavailable;
+    type WarmChatRuntime = Warm;
     type AiJobQueue = Jobs;
     type PortfolioRepository = Holdings;
     type TransactionRepository = Store;

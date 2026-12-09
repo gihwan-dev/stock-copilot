@@ -849,9 +849,10 @@ pub(crate) async fn dispatch_tool_call<C: Clock, L: ToolCallLedger>(
     input: DispatchCallInput<'_>,
 ) -> CallToolResult {
     let started_at = auth.clock().now();
+    let active_run_id = auth.active_run_id().clone();
     let (result, outcome, result_text, recorded_name_result) = execute_registered_tool(
         &runtime.registry,
-        auth.run_id(),
+        &active_run_id,
         input.raw_tool_name,
         input.arguments,
     )
@@ -871,7 +872,7 @@ pub(crate) async fn dispatch_tool_call<C: Clock, L: ToolCallLedger>(
     let redacted_result = auth.redact_token(&ledger_result);
     let record_build = (|| -> Result<ToolCallRecord, ToolErrorPayload> {
         Ok(ToolCallRecord::new(ToolCallRecordInput {
-            run_id: auth.run_id().clone(),
+            run_id: active_run_id,
             request_id: sanitize_request_id(input.request_id_raw)?,
             tool_name: recorded_name_result?,
             arguments_json: bound_ledger_payload(&args_text)?,

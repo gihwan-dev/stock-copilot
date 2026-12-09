@@ -976,6 +976,7 @@ impl ChatQueuePort for Unavailable {
 }
 impl WarmChatRuntime for Unavailable {
     type Stream = UnavailableStream;
+    type TurnGuard = ();
     fn prewarm(
         &self,
         _request: WarmChatRequest,
@@ -1011,6 +1012,7 @@ impl WarmChatRuntime for Unavailable {
     ) -> impl Future<Output = Result<(), InformationError>> + Send {
         std::future::ready(Ok(()))
     }
+    fn begin_turn(&self) -> Self::TurnGuard {}
 }
 impl application::CollectedUrlCatalog for Unavailable {
     fn find_collected(
