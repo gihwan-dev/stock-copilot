@@ -96,6 +96,7 @@ const Report = ({ report, topic, open }: ReportProps): ReactElement => {
   );
   const layers = report.layerCards ?? [];
   const rows = report.comparisonRows ?? [];
+  const hasCandidateTable = topic === "candidates" && rows.length > 0;
   return (
     <Stack gap="space-2">
       <ResearchStatusLine report={report} />
@@ -105,27 +106,30 @@ const Report = ({ report, topic, open }: ReportProps): ReactElement => {
         </Text>
       ))}
       {layers.length === 0 ? [] : <LayerCards cards={layers} />}
-      {topic === "candidates" && rows.length > 0 ? (
+      {hasCandidateTable ? (
         <ComparisonPanel
           rows={rows}
           selectedMarket={selectedMarket}
           onSelectMarket={setSelectedMarket}
           open={open}
-        />
-      ) : (
-        []
-      )}
-      {report.entries.map((entry) => (
-        <ReportEntryRow
-          key={entry.symbol ?? entry.body}
-          entry={entry}
-          topic={topic}
+          entries={report.entries}
           citations={report.sources}
-          open={open}
           reveal={reveal}
           onOpenLink={link.mutate}
         />
-      ))}
+      ) : (
+        report.entries.map((entry) => (
+          <ReportEntryRow
+            key={entry.symbol ?? entry.body}
+            entry={entry}
+            topic={topic}
+            citations={report.sources}
+            open={open}
+            reveal={reveal}
+            onOpenLink={link.mutate}
+          />
+        ))
+      )}
       <Sources
         report={report}
         topic={topic}

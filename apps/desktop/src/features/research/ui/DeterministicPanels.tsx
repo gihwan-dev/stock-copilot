@@ -4,17 +4,19 @@ import {
   Button,
   DataText,
   Inline,
+  Stack,
   Table,
   Text,
 } from "../../../shared/ds";
 import type {
-  CandidateMarketView,
   ComparisonDataView,
   QuantComparisonRowView,
   QuantScoresView,
 } from "../../../shared/ipc";
-import type { EntityId, UiText } from "../../../shared/lib";
+import { parseFreeText, type EntityId, type UiText } from "../../../shared/lib";
 import { researchText } from "../messages";
+import { uniqueFiscalYears } from "../model/candidate-view";
+import { formatSymbolWithMarket } from "./CandidateFocusPanel";
 import { ScoredReviewCell, missingDataLabels } from "./ComparisonReviewCells";
 
 const TableRoot = Table.Root;
@@ -39,31 +41,25 @@ export const ResearchInstrumentAction = (props: {
   </Button>
 );
 
-const marketBadgeLabel = (market: CandidateMarketView): UiText =>
-  market === "us" ? researchText.marketUs : researchText.marketKr;
-
 const rowHeader = (
   row: QuantComparisonRowView,
   open: (symbol: EntityId) => void,
 ): ReactElement => (
   <TableRowHeader key="instrument" wrap="wrap">
-    <Inline gap="space-2" align="center" justify="between" wrap="wrap">
-      <Inline gap="space-2" align="center" wrap="wrap">
-        <Badge tone={row.role === "held" ? "neutral" : "primary"}>
-          {row.role === "held"
-            ? researchText.roleHeld
-            : researchText.roleCandidate}
-        </Badge>
-        <Badge tone="neutral">{marketBadgeLabel(row.market)}</Badge>
-        <DataText value={row.displayName} variant="emphasis" />
-        <DataText value={row.symbol} variant="code" />
-      </Inline>
+    <Stack gap="space-1">
       {row.detail === "available" ? (
-        <ResearchInstrumentAction symbol={row.symbol} open={open} />
+        <DataText
+          value={row.displayName}
+          variant="emphasis"
+          onPress={(): void => {
+            open(row.symbol);
+          }}
+        />
       ) : (
-        []
+        <DataText value={row.displayName} variant="emphasis" />
       )}
-    </Inline>
+      <DataText value={formatSymbolWithMarket(row)} variant="code" />
+    </Stack>
   </TableRowHeader>
 );
 
@@ -108,9 +104,9 @@ const missingCells = (data: ComparisonDataView): readonly ReactElement[] => [
   emptyScoreCell("growth"),
   emptyScoreCell("momentum"),
   <TableCell key="review" wrap="wrap">
-    <Inline gap="space-2" align="center" wrap="wrap">
+    <Inline gap="space-1" align="center" wrap="wrap">
       <Badge tone="neutral">{researchText.noData}</Badge>
-      <Text as="span" variant="body-sm" tone="ink-muted">
+      <Text as="span" variant="caption" tone="ink-muted">
         {missingDataLabels[data]}
       </Text>
     </Inline>
@@ -119,9 +115,13 @@ const missingCells = (data: ComparisonDataView): readonly ReactElement[] => [
 
 export const ComparisonTable = (props: {
   readonly rows: readonly QuantComparisonRowView[];
+  readonly caption?: UiText;
   readonly open: (symbol: EntityId) => void;
 }): ReactElement => (
-  <TableRoot caption={researchText.comparisonCaption} dense="dense">
+  <TableRoot
+    caption={props.caption ?? researchText.comparisonCaption}
+    dense="dense"
+  >
     <TableHead>
       <TableRow>
         <TableHeader>{researchText.colInstrument}</TableHeader>
@@ -150,3 +150,22 @@ export const ComparisonTable = (props: {
     </TableBody>
   </TableRoot>
 );
+
+export const FiscalFootnote = (props: {
+  readonly rows: readonly QuantComparisonRowView[];
+}): ReactElement => {
+  const years = uniqueFiscalYears(props.rows);
+  const parsed =
+    years.length === 0
+      ? undefined
+      : parseFreeText(
+          `${researchText.fiscalFootnotePrefix}${years.join("·")}${researchText.fiscalFootnoteSuffix}`,
+        );
+  return parsed?.kind === "ok" ? (
+    <DataText value={parsed.value} variant="caption" />
+  ) : (
+    <Text variant="caption" tone="ink-muted">
+      {researchText.fiscalFootnoteGeneric}
+    </Text>
+  );
+};

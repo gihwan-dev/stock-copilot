@@ -7,12 +7,12 @@ import type {
   QuantComparisonRowView,
   QuantScoresView,
   RecommendationGradeView,
-  ReviewTierView,
 } from "../../../shared/ipc";
 import type { UiText } from "../../../shared/lib";
 import { researchText } from "../messages";
+import { hasPositiveDelta } from "../model/candidate-view";
 
-const cautionLabels = {
+export const cautionLabels = {
   insufficientData: researchText.cautionInsufficientData,
   marketWarning: researchText.cautionMarketWarning,
   lowLiquidity: researchText.cautionLowLiquidity,
@@ -40,17 +40,6 @@ export const missingDataLabels = {
   deferred: researchText.dataDeferred,
 } as const satisfies Record<ComparisonDataView, UiText>;
 
-const tierLabel = (tier: ReviewTierView): UiText => {
-  switch (tier) {
-    case "priorityReview":
-      return researchText.tierPriorityReview;
-    case "watchPending":
-      return researchText.tierWatchPending;
-    case "cautionNeeded":
-      return researchText.tierCautionNeeded;
-  }
-};
-
 const gradeBadgeProps = (
   grade: RecommendationGradeView,
 ): {
@@ -76,7 +65,7 @@ const gradeBadgeProps = (
   }
 };
 
-const GradeBadge = (props: {
+export const GradeBadge = (props: {
   readonly grade: RecommendationGradeView;
 }): ReactElement => {
   const info = gradeBadgeProps(props.grade);
@@ -89,70 +78,45 @@ const GradeBadge = (props: {
   );
 };
 
-const relativeStrengthNote = (
+const candidateComparisonSignal = (
   role: QuantComparisonRowView["role"],
   scores: QuantScoresView,
-): ReactElement =>
-  role === "held" || scores.vsWeakestHolding === null ? (
-    <Inline gap="space-1" align="center" wrap="wrap">
-      <Text as="span" variant="caption" tone="ink-muted">
-        {researchText.percentilePrefix}
-      </Text>
-      <DataText value={scores.percentileRank} variant="caption" />
-      <Text as="span" variant="caption" tone="ink-muted">
-        {researchText.percentileSuffix}
-      </Text>
-    </Inline>
-  ) : (
-    <Inline gap="space-1" align="center" wrap="wrap">
-      <Text as="span" variant="caption" tone="ink-muted">
-        {researchText.vsWeakestPrefix}
-      </Text>
-      <DataText value={scores.vsWeakestHolding} variant="caption" />
-      <Text as="span" variant="caption" tone="ink-muted">
-        {researchText.vsWeakestSuffix}
-      </Text>
-    </Inline>
-  );
+): ReactElement | readonly ReactElement[] => {
+  if (role !== "candidate") return [];
+  if (scores.swapHint === "considerSwap")
+    return <Badge tone="primary">{researchText.swapHintBadge}</Badge>;
+  if (
+    scores.vsWeakestHolding !== null &&
+    hasPositiveDelta(scores.vsWeakestHolding) === "yes"
+  )
+    return (
+      <Inline gap="space-1" align="center">
+        <DataText value={scores.vsWeakestHolding} variant="caption" />
+        <Text as="span" variant="caption" tone="ink-muted">
+          {researchText.vsWeakestShortSuffix}
+        </Text>
+      </Inline>
+    );
+  return [];
+};
 
 export const ScoredReviewCell = (props: {
   readonly role: QuantComparisonRowView["role"];
   readonly scores: QuantScoresView;
-}): ReactElement => (
-  <Stack gap="space-1">
-    <Inline gap="space-2" align="center" wrap="wrap">
-      <Inline gap="space-1" align="center" wrap="wrap">
-        <GradeBadge grade={props.scores.grade} />
-        <Text as="span" variant="caption" tone="ink-muted">
-          {tierLabel(props.scores.tier)}
-        </Text>
-      </Inline>
-      {props.scores.swapHint === "considerSwap" ? (
-        <Badge tone="primary">{researchText.swapHintBadge}</Badge>
-      ) : (
-        []
-      )}
-      {relativeStrengthNote(props.role, props.scores)}
+}): ReactElement => {
+  const head = (
+    <Inline gap="space-1" align="center" wrap="wrap">
+      <GradeBadge grade={props.scores.grade} />
+      {candidateComparisonSignal(props.role, props.scores)}
     </Inline>
-    <Inline gap="space-2" align="center" wrap="wrap">
-      {props.scores.caution === null ? (
-        []
-      ) : (
-        <Inline gap="space-1" align="center" wrap="wrap">
-          <Text as="span" variant="body-sm">
-            {cautionLabels[props.scores.caution]}
-          </Text>
-        </Inline>
-      )}
-      <Inline gap="space-1" align="center" wrap="wrap">
-        <Text as="span" variant="caption" tone="ink-muted">
-          {researchText.fiscalYearPrefix}
-        </Text>
-        <DataText value={props.scores.fiscalYear} variant="caption" />
-        <Text as="span" variant="caption" tone="ink-muted">
-          {researchText.fiscalYearSuffix}
-        </Text>
-      </Inline>
-    </Inline>
-  </Stack>
-);
+  );
+  if (props.scores.caution === null) return head;
+  return (
+    <Stack gap="space-1">
+      {head}
+      <Text as="span" variant="caption" tone="alert">
+        {cautionLabels[props.scores.caution]}
+      </Text>
+    </Stack>
+  );
+};

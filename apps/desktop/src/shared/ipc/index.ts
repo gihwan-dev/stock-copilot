@@ -234,5 +234,4 @@ export type { QuantComparisonRowView } from "./dashboard-research-rows";
 export type { QuantScoresView } from "./dashboard-research-rows";
 export type { RecommendationGradeView } from "./dashboard-research-rows";
 export type { ResearchLayerCardView } from "./dashboard-research-rows";
-export type { ReviewTierView } from "./dashboard-research-rows";
 export { parseInputTicker } from "./input-ticker";
