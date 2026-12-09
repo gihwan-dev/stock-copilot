@@ -89,7 +89,7 @@ const Positions = (props: {
   readonly onOpenTransactions: () => void;
 }): ReactElement => {
   const stops = useHoldingStops(props.load);
-  const stopsPhase = useHoldingStopsPhase(stops.status);
+  const stopsPhase = useHoldingStopsPhase(stops);
   const phase: RefetchPhase =
     props.portfolioPhase === "fetching" || stopsPhase === "fetching"
       ? "fetching"

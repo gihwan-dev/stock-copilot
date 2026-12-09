@@ -33,11 +33,16 @@ const Loading = (props: { readonly layout?: BriefingLayout }): ReactElement => (
 
 const Failed = (props: {
   readonly retry: () => void;
+  readonly refetchPhase: BriefingRefetchPhase;
   readonly layout?: BriefingLayout;
 }): ReactElement => (
   <Card
     title={briefingText("errorTitle", "ko")}
     layout={props.layout ?? "flow"}
+    activity={{
+      phase: props.refetchPhase,
+      label: briefingText("refreshing", "ko"),
+    }}
     actions={{ label: briefingText("retry", "ko"), onPress: props.retry }}
   >
     <Stack gap="space-1">{[]}</Stack>
@@ -183,31 +188,30 @@ export const BriefingCard = (props: {
   }));
   const openSource = useOpenSource();
   const layout = props.layout ?? "flow";
+  const emptyCard = (
+    <Empty
+      layout={layout}
+      activity={activity("any")}
+      refetchPhase={briefings.phase}
+      runs={emptyRuns}
+    />
+  );
   switch (briefings.view.status) {
     case "loading":
       return <Loading layout={layout} />;
     case "empty":
+      return emptyCard;
+    case "error":
       return (
-        <Empty
-          layout={layout}
-          activity={activity("any")}
+        <Failed
+          retry={briefings.retry}
           refetchPhase={briefings.phase}
-          runs={emptyRuns}
+          layout={layout}
         />
       );
-    case "error":
-      return <Failed retry={briefings.retry} layout={layout} />;
     case "ready": {
       const latest = briefings.view.data.latest;
-      if (latest === undefined)
-        return (
-          <Empty
-            layout={layout}
-            activity={activity("any")}
-            refetchPhase={briefings.phase}
-            runs={emptyRuns}
-          />
-        );
+      if (latest === undefined) return emptyCard;
       return (
         <ReadyBriefing
           latest={latest}

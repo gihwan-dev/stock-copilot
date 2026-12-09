@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  retryRefetchPhase,
   toScreenState,
   type ScreenSources,
   type ScreenState,
@@ -78,7 +79,7 @@ export const useSignals = (
     ),
     evaluatedAt:
       query.data?.kind === "ok" ? query.data.value.evaluatedAt : undefined,
-    phase: query.isFetching && query.data !== undefined ? "fetching" : "idle",
+    phase: retryRefetchPhase(query.fetchStatus, query.data),
     retry: (): void => {
       detach({
         kind: "invalidate-queries",

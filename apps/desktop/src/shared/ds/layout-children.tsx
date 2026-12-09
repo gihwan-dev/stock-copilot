@@ -34,7 +34,7 @@ const UnkeyedWrappers = (props: {
       <div
         className={
           props.mode === "block"
-            ? "scroll-flex w-full max-w-full"
+            ? "flex-none scroll-flex w-full max-w-full"
             : "scroll-flex max-w-full"
         }
       >
@@ -57,7 +57,7 @@ export const LayoutItems = (
             key={child.key}
             className={
               props.mode === "block"
-                ? "scroll-flex w-full max-w-full"
+                ? "flex-none scroll-flex w-full max-w-full"
                 : "scroll-flex max-w-full"
             }
           >

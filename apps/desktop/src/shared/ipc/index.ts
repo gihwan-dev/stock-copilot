@@ -44,6 +44,7 @@ export type {
   TransactionsView,
 } from "./screen-sources";
 export {
+  retryRefetchPhase,
   retryableRefetchMs,
   toScreenState,
   type RetryableRefetchMs,
@@ -170,7 +171,7 @@ export type { PerformanceLine, PerformanceSpan } from "./performance-call";
 export { getDataStatus, type DataJob } from "./data-status-call";
 export type { DataJobStatus, DataRunOutcome } from "./data-status-call";
 export type { DataStatusView } from "./data-status-call";
-export { getLiveTelemetry } from "./live-telemetry";
+export { getLiveTelemetry, weeklyReviewActivity } from "./live-telemetry";
 export type { LiveTelemetryView, MarketLinkState } from "./live-telemetry";
 export type { TelemetryChannel, TelemetryChannelId } from "./live-telemetry";
 export type { TelemetryHealth, TelemetryTask } from "./live-telemetry";
