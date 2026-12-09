@@ -17,7 +17,10 @@ test("settleRiskSettings turns the recorded defaults into the editor drafts", ()
   });
   expect(result).toStrictEqual({
     kind: "ok",
-    value: { profile: defaultProfile, order: defaultOrderSettings },
+    value: {
+      profile: { ...defaultProfile, excludedSectors: [], availableSectors: [] },
+      order: defaultOrderSettings,
+    },
   });
 });
 
@@ -69,4 +72,34 @@ test("draft requests use the snake case wire names", () => {
     card_expiry: "10",
     order_count_limit: "off",
   });
+});
+
+test("a saved sector outside the catalog is preserved and can be cleared", () => {
+  const view = settleRiskSettings({
+    status: "ok",
+    data: wire({
+      ...responses.getRiskSettings,
+      profile: {
+        ...responses.getRiskSettings.profile,
+        excluded_sectors: ["old"],
+      },
+      available_sectors: [
+        { id: "old", name: "" },
+        { id: "chip", name: "Semiconductors" },
+      ],
+    }),
+  });
+  expect(view.kind).toBe("ok");
+  if (view.kind !== "ok") return;
+  expect(view.value.profile.availableSectors).toStrictEqual([
+    { id: "old", name: null },
+    { id: "chip", name: "Semiconductors" },
+  ]);
+  expect(profileRequest(view.value.profile).excluded_sectors).toStrictEqual([
+    "old",
+  ]);
+  expect(
+    profileRequest({ ...view.value.profile, excludedSectors: [] })
+      .excluded_sectors,
+  ).toStrictEqual([]);
 });

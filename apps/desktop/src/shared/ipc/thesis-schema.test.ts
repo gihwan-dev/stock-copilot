@@ -17,7 +17,10 @@ test("settleThesis keeps claim review states and composes history summaries from
   const [latest, decision, first] = result.value.history;
   expect(latest?.at === undefined).toBe(true);
   expect(first?.at === undefined).toBe(false);
-  expect(decision?.summary).toBe(text("thesis.user-confirmed", "ko"));
+  expect(decision?.summary).toBe(
+    `${text("thesis.user-confirmed", "ko")} — ${recorded.claims[0].text}`,
+  );
+  expect(result.value.claims[1]?.pendingSequence).toBe("3");
   expect(first?.summary.startsWith(text("thesis.claim-added", "ko"))).toBe(
     true,
   );

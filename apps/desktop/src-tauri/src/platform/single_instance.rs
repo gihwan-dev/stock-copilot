@@ -158,17 +158,107 @@ where
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingActivation {
+    None,
+    Requested,
+}
+
+struct ActivationState<R: Runtime> {
+    handle: Option<AppHandle<R>>,
+    pending: PendingActivation,
+}
+
+pub struct ActivationSlot<R: Runtime>(Arc<std::sync::RwLock<ActivationState<R>>>);
+
+impl<R: Runtime> Clone for ActivationSlot<R> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<R: Runtime> std::fmt::Debug for ActivationSlot<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActivationSlot").finish_non_exhaustive()
+    }
+}
+
+impl<R: Runtime> Default for ActivationSlot<R> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<R: Runtime> ActivationSlot<R> {
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Arc::new(std::sync::RwLock::new(ActivationState {
+            handle: None,
+            pending: PendingActivation::None,
+        })))
+    }
+
+    pub fn bind(&self, handle: &AppHandle<R>) {
+        let should_activate = {
+            let mut guard = match self.0.write() {
+                Ok(locked) => locked,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.handle = Some(handle.clone());
+            match guard.pending {
+                PendingActivation::Requested => {
+                    guard.pending = PendingActivation::None;
+                    PendingActivation::Requested
+                }
+                PendingActivation::None => PendingActivation::None,
+            }
+        };
+        if should_activate == PendingActivation::Requested {
+            activate_main(handle);
+        }
+    }
+
+    fn notify(&self) {
+        let bound = {
+            let mut guard = match self.0.write() {
+                Ok(locked) => locked,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if let Some(handle) = guard.handle.clone() {
+                Some(handle)
+            } else {
+                guard.pending = PendingActivation::Requested;
+                None
+            }
+        };
+        if let Some(handle) = bound {
+            activate_main(&handle);
+        }
+    }
+}
+
+fn activate_main<R: Runtime>(handle: &AppHandle<R>) {
+    let target = handle.clone();
+    if let Err(_error) = handle.run_on_main_thread(move || {
+        if let Err(_show_error) = super::residency::show_and_focus_main(&target) {}
+    }) {}
+}
+
+pub fn acquire_deferred<R: Runtime>(
+    socket_path: SocketPath,
+) -> Result<(InstanceAcquisition, ActivationSlot<R>), SingleInstanceError> {
+    let slot = ActivationSlot::new();
+    let notifier = slot.clone();
+    let acquisition = acquire(socket_path, move || notifier.notify())?;
+    Ok((acquisition, slot))
+}
+
 pub fn attach_to_app<R: Runtime>(
     app: &AppHandle<R>,
     socket_path: SocketPath,
 ) -> Result<InstanceAcquisition, SingleInstanceError> {
     let handle = app.clone();
-    acquire(socket_path, move || {
-        let target = handle.clone();
-        if let Err(_error) = handle.run_on_main_thread(move || {
-            if let Err(_show_error) = super::residency::show_and_focus_main(&target) {}
-        }) {}
-    })
+    acquire(socket_path, move || activate_main(&handle))
 }
 
 fn try_notify_existing(path: &Path) -> Result<bool, SingleInstanceError> {

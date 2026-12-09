@@ -1,14 +1,17 @@
 {
+  "version": "3",
   "claims": [
     {
       "id": "claim-1",
       "text": "메모리 가격이 반등한다",
-      "status": "confirmed"
+      "status": "confirmed",
+      "pending_sequence": null
     },
     {
       "id": "claim-2",
       "text": "파운드리 적자가 줄어든다",
-      "status": "needs-review"
+      "status": "needs-review",
+      "pending_sequence": "3"
     }
   ],
   "history": [
@@ -23,7 +26,7 @@
       "sequence": "2",
       "at": null,
       "change": "user-confirmed",
-      "subject": null,
+      "subject": "메모리 가격이 반등한다",
       "verdict": null
     },
     {

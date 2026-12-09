@@ -82,6 +82,8 @@ export const useThesis = (
   id: EntityId,
 ): {
   readonly view: ScreenState<ThesisView>;
+  readonly decide: (sequence: EntityId, action: "confirm" | "reject") => void;
+  readonly decisionState: "idle" | "saving" | "failed";
   readonly retry: () => void;
 } => {
   const client = useQueryClient();
@@ -89,15 +91,40 @@ export const useThesis = (
     queryKey: [...queryKeys.thesis, id],
     queryFn: () => load(id),
   });
+  const refresh = (): void => {
+    detach({ kind: "invalidate-queries", client, keys: [queryKeys.thesis] });
+  };
+  const mutation = useMutation({
+    mutationFn: (decision: {
+      readonly base_version: EntityId;
+      readonly sequence: EntityId;
+      readonly action: "confirm" | "reject";
+    }) => load(id, decision),
+    onSuccess: (result) => {
+      if (result.kind === "ok")
+        return client.setQueryData([...queryKeys.thesis, id], result);
+      refresh();
+      return undefined;
+    },
+  });
+  const settled =
+    mutation.isError || mutation.data?.kind === "err" ? "failed" : "idle";
   return {
+    decide: (sequence, action): void => {
+      if (query.data?.kind === "ok")
+        mutation.mutate({
+          sequence,
+          action,
+          base_version: query.data.value.version,
+        });
+    },
+    decisionState: mutation.isPending ? "saving" : settled,
     view: toScreenState(query.data, (data) =>
       data.claims.length === 0 && data.history.length === 0
         ? "empty"
         : "filled",
     ),
-    retry: (): void => {
-      detach({ kind: "invalidate-queries", client, keys: [queryKeys.thesis] });
-    },
+    retry: refresh,
   };
 };
 

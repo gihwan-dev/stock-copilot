@@ -71,6 +71,12 @@ impl CodexAppServerDecoder {
         }
     }
 
+    #[must_use]
+    pub fn last_cli_version(&self) -> Option<&str> {
+        let snapshot = self.thread_snapshot.as_ref()?;
+        snapshot.cli_version.as_deref()
+    }
+
     pub fn decode_line(&mut self, line: &str) -> Result<Vec<AiEvent>, StreamDecodeError> {
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.trim().is_empty() {

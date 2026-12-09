@@ -35,6 +35,11 @@ export type ProfileDraft = {
   readonly riskAppetite: RiskAppetiteOption;
   readonly instrumentCap: InstrumentCap;
   readonly sectorCap: SectorCap;
+  readonly excludedSectors?: readonly FreeText[];
+  readonly availableSectors?: readonly {
+    readonly id: FreeText;
+    readonly name: FreeText | null;
+  }[];
   readonly excludedTypes: readonly ExcludableType[];
 };
 

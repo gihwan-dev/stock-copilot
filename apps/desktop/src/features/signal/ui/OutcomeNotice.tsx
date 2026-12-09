@@ -1,9 +1,10 @@
 import type { ReactElement } from "react";
-import { Text } from "../../../shared/ds";
+import { Stack, Text } from "../../../shared/ds";
 import type { OrderRequestOutcome } from "../../../shared/ipc";
 import { signalText, type SignalMessageKey } from "../messages";
 
 const outcomeKeys = {
+  "symbol-frozen": "outcomeFrozen",
   requested: "outcomeRequested",
   "outcome-unknown": "outcomeUnknown",
   "presence-denied": "outcomeDenied",
@@ -22,12 +23,18 @@ const outcomeKeys = {
 } as const satisfies Record<OrderRequestOutcome, SignalMessageKey>;
 
 export const OutcomeNotice = (props: {
-  readonly outcome: OrderRequestOutcome;
+  readonly outcome: OrderRequestOutcome | undefined;
 }): ReactElement => (
-  <Text
-    variant="body-sm"
-    tone={props.outcome === "requested" ? "ink" : "alert"}
-  >
-    {signalText(outcomeKeys[props.outcome], "ko")}
-  </Text>
+  <Stack gap="space-1" live="polite">
+    {props.outcome === undefined ? (
+      []
+    ) : (
+      <Text
+        variant="caption"
+        tone={props.outcome === "requested" ? "ink" : "alert"}
+      >
+        {signalText(outcomeKeys[props.outcome], "ko")}
+      </Text>
+    )}
+  </Stack>
 );

@@ -64,6 +64,13 @@ impl<T: ApprovalServiceTypes> fmt::Debug for ApprovalServiceParts<T> {
 }
 
 pub trait OrderApprovalHandler: Send + Sync {
+    fn retry_unknown_order<'a>(
+        &'a self,
+        _client_order_id: &'a ClientOrderId,
+    ) -> Pin<Box<dyn Future<Output = UnknownRetryOutcome> + Send + 'a>> {
+        Box::pin(std::future::ready(UnknownRetryOutcome::NotRetryable))
+    }
+
     fn request_order_approval<'a>(
         &'a self,
         proposal_id: &'a ProposalId,
@@ -155,6 +162,13 @@ impl<T: ApprovalServiceTypes> ApprovalService<T> {
 }
 
 impl<T: ApprovalServiceTypes> OrderApprovalHandler for ApprovalService<T> {
+    fn retry_unknown_order<'a>(
+        &'a self,
+        client_order_id: &'a ClientOrderId,
+    ) -> Pin<Box<dyn Future<Output = UnknownRetryOutcome> + Send + 'a>> {
+        Box::pin(self.retry_unknown(client_order_id))
+    }
+
     fn request_order_approval<'a>(
         &'a self,
         proposal_id: &'a ProposalId,

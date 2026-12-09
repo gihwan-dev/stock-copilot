@@ -595,6 +595,7 @@ export const responses = {
   },
   getPublicIp: { address: "203.0.113.10" },
   getRiskSettings: {
+    available_sectors: [],
     order: {
       card_expiry: "10",
       hours_horizon: "off",
@@ -602,6 +603,7 @@ export const responses = {
       order_count_limit: "off",
     },
     profile: {
+      excluded_sectors: [],
       excluded_types: [],
       horizon: "weeks-to-months",
       instrument_cap: "20",
@@ -974,9 +976,15 @@ export const responses = {
   },
   getThesis: {
     claims: [
-      { id: "claim-1", status: "confirmed", text: "메모리 가격이 반등한다" },
+      {
+        id: "claim-1",
+        pending_sequence: null,
+        status: "confirmed",
+        text: "메모리 가격이 반등한다",
+      },
       {
         id: "claim-2",
+        pending_sequence: "3",
         status: "needs-review",
         text: "파운드리 적자가 줄어든다",
       },
@@ -993,7 +1001,7 @@ export const responses = {
         at: null,
         change: "user-confirmed",
         sequence: "2",
-        subject: null,
+        subject: "메모리 가격이 반등한다",
         verdict: null,
       },
       {
@@ -1004,6 +1012,7 @@ export const responses = {
         verdict: null,
       },
     ],
+    version: "3",
   },
   getTransactions: {
     recorded_at: "2026-11-25T09:00:00+09:00",

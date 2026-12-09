@@ -136,6 +136,44 @@ pub struct UiProfileDraft {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 #[specta(skip_attr = "serde")]
+pub struct UiSectorProfileDraft {
+    pub horizon: UiProfileHorizon,
+    pub risk_appetite: UiProfileRiskAppetite,
+    pub instrument_cap: UiInstrumentCap,
+    pub sector_cap: UiSectorCap,
+    pub excluded_types: Vec<UiExcludableType>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub excluded_sectors: Option<Vec<String>>,
+}
+
+impl UiSectorProfileDraft {
+    fn profile(&self) -> UiProfileDraft {
+        UiProfileDraft {
+            horizon: self.horizon,
+            risk_appetite: self.risk_appetite,
+            instrument_cap: self.instrument_cap,
+            sector_cap: self.sector_cap,
+            excluded_types: self.excluded_types.clone(),
+        }
+    }
+}
+
+impl PartialEq<UiProfileDraft> for UiSectorProfileDraft {
+    fn eq(&self, other: &UiProfileDraft) -> bool {
+        self.profile() == *other && self.excluded_sectors.as_ref().is_none_or(Vec::is_empty)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct UiSectorOption {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+#[specta(skip_attr = "serde")]
 pub struct UiOrderSettingsDraft {
     pub market_orders: UiSwitch,
     pub hours_horizon: UiSwitch,
@@ -145,7 +183,9 @@ pub struct UiOrderSettingsDraft {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiRiskSettingsView {
-    pub profile: UiProfileDraft,
+    pub profile: UiSectorProfileDraft,
+    #[serde(default)]
+    pub available_sectors: Vec<UiSectorOption>,
     pub order: UiOrderSettingsDraft,
 }
 
@@ -153,7 +193,7 @@ pub struct UiRiskSettingsView {
 #[serde(deny_unknown_fields)]
 #[specta(skip_attr = "serde")]
 pub struct SaveInvestorProfileRequest {
-    pub draft: UiProfileDraft,
+    pub draft: UiSectorProfileDraft,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
@@ -426,7 +466,16 @@ pub fn to_risk_view(loaded: &LoadedSettings) -> UiRiskSettingsView {
     let risk = current_risk(loaded, profile);
     let caps = profile.weight_caps();
     UiRiskSettingsView {
-        profile: UiProfileDraft {
+        available_sectors: Vec::new(),
+        profile: UiSectorProfileDraft {
+            excluded_sectors: Some(
+                profile
+                    .exclusions()
+                    .sectors()
+                    .iter()
+                    .map(|id| id.as_str().to_owned())
+                    .collect(),
+            ),
             horizon: ui_horizon(profile.horizon().selection()),
             risk_appetite: ui_appetite(profile.risk_appetite()),
             instrument_cap: ui_instrument_cap(caps.instrument_cap().as_ratio()),
@@ -445,15 +494,21 @@ pub fn to_risk_view(loaded: &LoadedSettings) -> UiRiskSettingsView {
 fn profile_request(
     draft: &UiProfileDraft,
     current: &InvestorProfile,
+    sectors: Option<&[String]>,
 ) -> Result<InvestorProfileRequest, UiRiskRejection> {
     let mapped =
         map_exclusions(&draft.excluded_types).ok_or(UiRiskRejection::UnsupportedExclusion)?;
-    let exclusions = Exclusions::try_new(
-        current.exclusions().sectors().to_vec(),
-        mapped.security_types,
-    )
-    .map_err(|_error| UiRiskRejection::InvalidProfile)?
-    .with_non_common_shares(mapped.non_common_shares);
+    let selected = match sectors {
+        None => current.exclusions().sectors().to_vec(),
+        Some(ids) => ids
+            .iter()
+            .map(|id| domain::SectorId::try_new(id))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_invalid| UiRiskRejection::InvalidProfile)?,
+    };
+    let exclusions = Exclusions::try_new(selected, mapped.security_types)
+        .map_err(|_error| UiRiskRejection::InvalidProfile)?
+        .with_non_common_shares(mapped.non_common_shares);
     let cap = percent_weight(instrument_cap_text(draft.instrument_cap))
         .ok_or(UiRiskRejection::InvalidProfile)?;
     let current_warning = current.weight_caps().instrument_warning();
@@ -491,6 +546,14 @@ pub async fn save_profile(
     state: &ScreenState,
     draft: &UiProfileDraft,
 ) -> Result<UiRiskSaveOutcome, IpcError> {
+    save_profile_sectors(state, draft, None).await
+}
+
+async fn save_profile_sectors(
+    state: &ScreenState,
+    draft: &UiProfileDraft,
+    sectors: Option<&[String]>,
+) -> Result<UiRiskSaveOutcome, IpcError> {
     let loaded = state
         .backend()
         .load_settings()
@@ -498,7 +561,7 @@ pub async fn save_profile(
         .map_err(|error| map_error(&error))?;
     let fallback = InvestorProfile::default();
     let current = loaded.profile.as_ref().unwrap_or(&fallback);
-    let request = match profile_request(draft, current) {
+    let request = match profile_request(draft, current, sectors) {
         Ok(request) => request,
         Err(rejection) => return Ok(rejected(rejection)),
     };
@@ -599,7 +662,25 @@ pub async fn get_risk_settings<R: Runtime>(
     let GetRiskSettingsRequest {
         scope: RiskSettingsScope::Current,
     } = request;
-    load_risk_view(screen_state(&app)?).await
+    let mut view = load_risk_view(screen_state(&app)?).await?;
+    let catalog = match app.try_state::<Arc<crate::sector_classes::SectorClasses>>() {
+        Some(classes) => classes.sector_names().await,
+        None => std::collections::BTreeMap::new(),
+    };
+    let mut options: std::collections::BTreeMap<_, _> = catalog
+        .into_iter()
+        .map(|(id, name)| (id.as_str().to_owned(), name.as_str().to_owned()))
+        .collect();
+    for id in view.profile.excluded_sectors.iter().flatten() {
+        let _entry = options.entry(id.clone()).or_default();
+    }
+    view.available_sectors = options
+        .into_iter()
+        .map(|(id, name)| UiSectorOption { id, name })
+        .collect();
+    view.available_sectors
+        .sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
+    Ok(view)
 }
 
 #[tauri::command]
@@ -608,7 +689,12 @@ pub async fn save_investor_profile<R: Runtime>(
     app: AppHandle<R>,
     request: SaveInvestorProfileRequest,
 ) -> Result<UiRiskSaveOutcome, IpcError> {
-    save_profile(screen_state(&app)?, &request.draft).await
+    save_profile_sectors(
+        screen_state(&app)?,
+        &request.draft.profile(),
+        request.draft.excluded_sectors.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]

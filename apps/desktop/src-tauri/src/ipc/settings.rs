@@ -1,3 +1,5 @@
+use crate::platform::autostart::{AutostartPort as _, LoginItemsSetup};
+use application::AiPreferencesRepository as _;
 use application::{ClassifiedError, RiskSettingsChangeOutcome, SystemPortError};
 use domain::{
     ExcludedSecurityType, Exclusions, HorizonSelection, HoursPermissionState, InvestorProfile,
@@ -95,7 +97,7 @@ pub struct UiSettingsView {
     pub excluded_sector_count: u16,
     pub excluded_security_type_count: u16,
     pub order_enabled: UiOrderPermission,
-    pub ai_budget_percent: String,
+    pub ai_budget_percent: super::ai_settings::UiBudgetPercent,
     pub dart_key: UiOptionalKeyState,
     pub fred_key: UiOptionalKeyState,
     pub allow_market_orders: UiToggleState,
@@ -229,7 +231,7 @@ fn to_settings_view(loaded: &LoadedSettings) -> UiSettingsView {
         excluded_sector_count: saturating_count(profile.exclusions().sectors().len()),
         excluded_security_type_count: excluded_type_count(profile.exclusions()),
         order_enabled: map_order_permission(risk.orders()),
-        ai_budget_percent: String::from("70"),
+        ai_budget_percent: super::ai_settings::UiBudgetPercent::Seventy,
         dart_key: map_optional_key(loaded.dart_key),
         fred_key: map_optional_key(loaded.fred_key),
         allow_market_orders: match risk.market_orders() {
@@ -321,6 +323,15 @@ pub async fn apply_order_permission(
     Ok(result)
 }
 
+fn saved_budget(
+    saved: Result<Option<application::AiPreferences>, SystemPortError>,
+) -> super::ai_settings::UiBudgetPercent {
+    saved.ok().flatten().map_or(
+        super::ai_settings::UiBudgetPercent::Seventy,
+        |preferences| super::ai_settings::ui_budget(preferences.budget()),
+    )
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_settings<R: Runtime>(
@@ -330,7 +341,17 @@ pub async fn get_settings<R: Runtime>(
     let GetSettingsRequest {
         scope: SettingsQueryScope::All,
     } = request;
-    let view = load_settings_view(app.state::<ScreenState>().inner()).await?;
+    let mut view = load_settings_view(app.state::<ScreenState>().inner()).await?;
+    if let Some(repository) = app.try_state::<std::sync::Arc<store_sqlite::SqliteRepositories>>() {
+        view.ai_budget_percent = saved_budget(repository.load_ai_preferences().await);
+    }
+    if let Some(setup) = app.try_state::<LoginItemsSetup>() {
+        view.auto_start_at_login = setup
+            .port
+            .current()
+            .map_or(UiToggleState::Off, super::autostart::toggle);
+        return Ok(view);
+    }
     Ok(
         match app.try_state::<crate::platform::autostart::LoginItemsState>() {
             Some(login) => UiSettingsView {
@@ -350,3 +371,6 @@ pub async fn set_order_permission<R: Runtime>(
 ) -> Result<UiOrderSwitchOutcome, IpcError> {
     apply_order_permission(app.state::<ScreenState>().inner(), request.permission).await
 }
+
+#[cfg(test)]
+mod metadata_tests;

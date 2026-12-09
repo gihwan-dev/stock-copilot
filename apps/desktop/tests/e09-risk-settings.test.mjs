@@ -190,3 +190,78 @@ test("O-14 saving order settings reports the core's outcome", async () => {
     bundle.close();
   }
 });
+
+test("the profile editor sends an explicit empty selection after the last sector is cleared", async () => {
+  const bundle = await screenDom(bundleSource);
+  try {
+    const w = bundle.open();
+    const view = w.mount(
+      {
+        investorProfile: async () => {
+          const profile = await w.stored.profile();
+          return w.fx.ok({
+            ...profile.value,
+            availableSectors: [{ id: "chip", name: "반도체" }],
+            excludedSectors: ["chip"],
+          });
+        },
+      },
+      { kind: "saved" },
+    );
+    await open(w, view);
+    w.click((await view.findByText("제외할 섹터")).closest("button"));
+    const sector = await view.findByRole("checkbox", { name: "제외" });
+    assert.equal(
+      sector.closest('[data-context-scope="item"]').dataset.contextLabel,
+      "반도체",
+    );
+    assert.equal(sector.getAttribute("aria-checked"), "true");
+    w.click(sector);
+    w.click(view.getAllByRole("button", { name: "저장" })[0]);
+    await w.waitText(view, "저장했어요");
+    assert.deepEqual(Array.from(w.saved.profile[0][0].excludedSectors), []);
+    w.cleanup();
+  } finally {
+    bundle.close();
+  }
+});
+
+test("unlisted sectors keep distinct Korean item labels and the disclosure shows the selection count", async () => {
+  const bundle = await screenDom(bundleSource);
+  try {
+    const w = bundle.open();
+    const view = w.mount(
+      {
+        investorProfile: async () => {
+          const profile = await w.stored.profile();
+          return w.fx.ok({
+            ...profile.value,
+            availableSectors: [
+              { id: "old-a", name: null },
+              { id: "old-b", name: null },
+            ],
+            excludedSectors: ["old-a", "old-b"],
+          });
+        },
+      },
+      { kind: "saved" },
+    );
+    await open(w, view);
+    const disclosure = (await view.findByText("제외할 섹터")).closest("button");
+    assert.ok(disclosure.textContent.includes("2"));
+    assert.equal(view.queryAllByRole("checkbox", { name: "제외" }).length, 0);
+    w.click(disclosure);
+    const choices = await view.findAllByRole("checkbox", { name: "제외" });
+    assert.deepEqual(
+      Array.from(
+        choices,
+        (choice) =>
+          choice.closest('[data-context-scope="item"]').dataset.contextLabel,
+      ),
+      ["이전에 선택한 섹터 1", "이전에 선택한 섹터 2"],
+    );
+    w.cleanup();
+  } finally {
+    bundle.close();
+  }
+});

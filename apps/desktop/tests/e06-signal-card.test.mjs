@@ -177,6 +177,32 @@ test("E-06 order buttons appear only when the switch is on, the market is open, 
   }
 });
 
+test("ineligible cards do not suggest enabling orders", async () => {
+  const bundle = await screenDom(bundleSource);
+  try {
+    const w = bundle.open();
+    for (const overrides of [
+      { market: "closed" },
+      {
+        sizing: { kind: "zero", reason: w.fx.free("주문 가능 수량이 없어요") },
+      },
+      { proposal: undefined },
+    ]) {
+      const view = w.mount([w.card({ ...overrides, orderSwitch: "off" })]);
+      const text = await w.waitText(view, "예시전자");
+      assert.equal(
+        text.includes("주문 켜기"),
+        false,
+        JSON.stringify(overrides),
+      );
+      assert.equal(orderButtons(view), 0);
+      w.cleanup();
+    }
+  } finally {
+    bundle.close();
+  }
+});
+
 test("fin-gaps: a stored proposal with sizing still pending offers the order button and orders off explain how to turn them on", async () => {
   const bundle = await screenDom(bundleSource);
   try {
@@ -288,6 +314,71 @@ test("E-10 skip records a one-line reason through the skip action only", async (
     assert.equal(String(w.calls.skipped[0][1]), "지금은 비싸다");
     assert.equal(w.calls.approval.length, 0);
     w.cleanup();
+  } finally {
+    bundle.close();
+  }
+});
+
+test("an unknown receipt retries the original order after the current proposal changes", async () => {
+  const bundle = await screenDom(bundleSource);
+  try {
+    const w = bundle.open();
+    let proposal = "proposal-1";
+    const calls = [];
+    const view = w.mount([], {
+      signals: () =>
+        w.fx.ok({ cards: [w.card({ proposal: w.fx.id(proposal) })] }),
+      requestOrderApproval: (...args) => {
+        calls.push(args);
+        proposal = "proposal-2";
+        return w.fx.ok(calls.length === 1 ? "outcome-unknown" : "requested");
+      },
+    });
+    w.click(await view.findByRole("button", { name: "주문", exact: true }));
+    w.click(await view.findByRole("button", { name: "접수 다시 확인" }));
+    await w.waitText(view, "주문을 보냈어요");
+    assert.deepEqual(calls, [["proposal-1"], ["proposal-1", "retry-unknown"]]);
+    w.cleanup();
+  } finally {
+    bundle.close();
+  }
+});
+
+test("a remounted signal retries its journal proposal only while orders are enabled", async () => {
+  const bundle = await screenDom(bundleSource);
+  try {
+    const w = bundle.open();
+    for (const orderSwitch of ["off", "on"]) {
+      const calls = [];
+      const view = w.mount(
+        [
+          w.card({
+            orderSwitch,
+            market: "closed",
+            proposal: undefined,
+            unknownProposal: w.fx.id("original"),
+          }),
+        ],
+        {
+          requestOrderApproval: (...args) => {
+            calls.push(args);
+            return w.fx.ok("requested");
+          },
+        },
+      );
+      await w.waitText(view, "토스증권 앱의 주문 내역");
+      const retry = view.queryByRole("button", { name: "접수 다시 확인" });
+      if (orderSwitch === "off") {
+        assert.equal(retry, null);
+        assert.deepEqual(calls, []);
+      } else {
+        assert.ok(retry);
+        w.click(retry);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.deepEqual(calls, [["original", "retry-unknown"]]);
+      }
+      w.cleanup();
+    }
   } finally {
     bundle.close();
   }

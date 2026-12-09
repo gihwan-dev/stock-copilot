@@ -55,7 +55,7 @@ export const commands = {
     typedError<OpenExternalResponse, IpcError>(
       __TAURI_INVOKE("open_external", { request }),
     ),
-  requestOrderApproval: (request: OrderApprovalRequest) =>
+  requestOrderApproval: (request: OrderApprovalInput) =>
     typedError<OrderApprovalResponse, IpcError>(
       __TAURI_INVOKE("request_order_approval", { request }),
     ),
@@ -120,10 +120,10 @@ export const commands = {
       __TAURI_INVOKE("restart_to_update", { request }),
     ),
   getRiskSettings: (request: GetRiskSettingsRequest) =>
-    typedError<UiRiskSettingsView, IpcError>(
+    typedError<UiRiskSettingsView_Serialize, IpcError>(
       __TAURI_INVOKE("get_risk_settings", { request }),
     ),
-  saveInvestorProfile: (request: SaveInvestorProfileRequest) =>
+  saveInvestorProfile: (request: SaveInvestorProfileRequest_Deserialize) =>
     typedError<UiRiskSaveOutcome, IpcError>(
       __TAURI_INVOKE("save_investor_profile", { request }),
     ),
@@ -203,7 +203,7 @@ export const commands = {
     typedError<UiInstrumentCancelReceipt, IpcError>(
       __TAURI_INVOKE("cancel_instrument_estimate", { request }),
     ),
-  getThesis: (request: GetThesisRequest) =>
+  getThesis: (request: GetThesisInput_Deserialize) =>
     typedError<UiThesisView_Serialize, IpcError>(
       __TAURI_INVOKE("get_thesis", { request }),
     ),
@@ -864,8 +864,17 @@ export type GetStatusRequest = {
   scope: SelfCheckScope;
 };
 
-export type GetThesisRequest = {
+export type GetThesisInput =
+  GetThesisInput_Serialize | GetThesisInput_Deserialize;
+
+export type GetThesisInput_Deserialize = {
   symbol: string;
+  decision?: UiThesisDecisionRequest_Deserialize | null;
+};
+
+export type GetThesisInput_Serialize = {
+  symbol: string;
+  decision?: UiThesisDecisionRequest_Serialize | null;
 };
 
 export type GetTransactionsRequest = {
@@ -927,6 +936,13 @@ export type OpenExternalResponse = {
 
 export type OpenExternalStatus = "opened";
 
+export type OrderApprovalAction = "approve" | "retry-unknown";
+
+export type OrderApprovalInput = {
+  proposal_id: string;
+  action?: OrderApprovalAction;
+};
+
 export type OrderApprovalReason =
   | "none"
   | "presence-denied"
@@ -939,11 +955,8 @@ export type OrderApprovalReason =
   | "market-closed"
   | "conditions-changed"
   | "high-value-rejected"
+  | "symbol-frozen"
   | "other";
-
-export type OrderApprovalRequest = {
-  proposal_id: string;
-};
 
 export type OrderApprovalResponse = {
   status: OrderApprovalStatus;
@@ -1073,8 +1086,15 @@ export type RunInstrumentEstimateRequest = {
   symbol: string;
 };
 
-export type SaveInvestorProfileRequest = {
-  draft: UiProfileDraft;
+export type SaveInvestorProfileRequest =
+  SaveInvestorProfileRequest_Serialize | SaveInvestorProfileRequest_Deserialize;
+
+export type SaveInvestorProfileRequest_Deserialize = {
+  draft: UiSectorProfileDraft_Deserialize;
+};
+
+export type SaveInvestorProfileRequest_Serialize = {
+  draft: UiSectorProfileDraft_Serialize;
 };
 
 export type SaveOrderSettingsRequest = {
@@ -3455,14 +3475,6 @@ export type UiPrinciplesInput = {
 
 export type UiProbabilityCapFlag = "within_scale" | "capped_seventy";
 
-export type UiProfileDraft = {
-  horizon: UiProfileHorizon;
-  risk_appetite: UiProfileRiskAppetite;
-  instrument_cap: UiInstrumentCap;
-  sector_cap: UiSectorCap;
-  excluded_types: UiExcludableType[];
-};
-
 export type UiProfileHorizon =
   "hours" | "few-days" | "weeks-to-months" | "half-year-or-more";
 
@@ -3566,8 +3578,18 @@ export type UiRiskSaveOutcome = {
   rejection: UiRiskRejection;
 };
 
-export type UiRiskSettingsView = {
-  profile: UiProfileDraft;
+export type UiRiskSettingsView =
+  UiRiskSettingsView_Serialize | UiRiskSettingsView_Deserialize;
+
+export type UiRiskSettingsView_Deserialize = {
+  profile: UiSectorProfileDraft_Deserialize;
+  available_sectors?: UiSectorOption[];
+  order: UiOrderSettingsDraft;
+};
+
+export type UiRiskSettingsView_Serialize = {
+  profile: UiSectorProfileDraft_Serialize;
+  available_sectors: UiSectorOption[];
   order: UiOrderSettingsDraft;
 };
 
@@ -3775,6 +3797,32 @@ export type UiScorecardView_Serialize = {
 
 export type UiSectorCap = "30" | "40" | "50";
 
+export type UiSectorOption = {
+  id: string;
+  name: string;
+};
+
+export type UiSectorProfileDraft =
+  UiSectorProfileDraft_Serialize | UiSectorProfileDraft_Deserialize;
+
+export type UiSectorProfileDraft_Deserialize = {
+  horizon: UiProfileHorizon;
+  risk_appetite: UiProfileRiskAppetite;
+  instrument_cap: UiInstrumentCap;
+  sector_cap: UiSectorCap;
+  excluded_types: UiExcludableType[];
+  excluded_sectors?: string[] | null;
+};
+
+export type UiSectorProfileDraft_Serialize = {
+  horizon: UiProfileHorizon;
+  risk_appetite: UiProfileRiskAppetite;
+  instrument_cap: UiInstrumentCap;
+  sector_cap: UiSectorCap;
+  excluded_types: UiExcludableType[];
+  excluded_sectors?: string[] | null;
+};
+
 export type UiSelfCheckProblem =
   | "none"
   | "toss-key-invalid"
@@ -3802,7 +3850,7 @@ export type UiSettingsView = {
   excluded_sector_count: number;
   excluded_security_type_count: number;
   order_enabled: UiOrderPermission;
-  ai_budget_percent: string;
+  ai_budget_percent: UiBudgetPercent;
   dart_key: UiOptionalKeyState;
   fred_key: UiOptionalKeyState;
   allow_market_orders: UiToggleState;
@@ -3847,6 +3895,7 @@ export type UiSignalCard_Deserialize = {
   counterargument: string;
   sources: UiSignalSource[];
   proposal?: string | null;
+  unknown_proposal_id?: string | null;
   basis: UiSignalBasis_Deserialize;
   sizing: UiSignalSizing_Deserialize;
   snapshot?: string | null;
@@ -3868,6 +3917,7 @@ export type UiSignalCard_Serialize = {
   counterargument: string;
   sources: UiSignalSource[];
   proposal: string | null;
+  unknown_proposal_id?: string;
   basis: UiSignalBasis_Serialize;
   sizing: UiSignalSizing_Serialize;
   snapshot?: string;
@@ -4187,10 +4237,37 @@ export type UiThesisChange =
   | "user-confirmed"
   | "user-rejected";
 
-export type UiThesisClaim = {
+export type UiThesisClaim = UiThesisClaim_Serialize | UiThesisClaim_Deserialize;
+
+export type UiThesisClaim_Deserialize = {
   id: string;
   text: string;
   status: UiClaimStatus;
+  pending_sequence?: string | null;
+};
+
+export type UiThesisClaim_Serialize = {
+  id: string;
+  text: string;
+  status: UiClaimStatus;
+  pending_sequence: string | null;
+};
+
+export type UiThesisDecisionAction = "confirm" | "reject";
+
+export type UiThesisDecisionRequest =
+  UiThesisDecisionRequest_Serialize | UiThesisDecisionRequest_Deserialize;
+
+export type UiThesisDecisionRequest_Deserialize = {
+  base_version?: string | null;
+  sequence: string;
+  action: UiThesisDecisionAction;
+};
+
+export type UiThesisDecisionRequest_Serialize = {
+  base_version?: string | null;
+  sequence: string;
+  action: UiThesisDecisionAction;
 };
 
 export type UiThesisRevision =
@@ -4215,12 +4292,14 @@ export type UiThesisRevision_Serialize = {
 export type UiThesisView = UiThesisView_Serialize | UiThesisView_Deserialize;
 
 export type UiThesisView_Deserialize = {
-  claims: UiThesisClaim[];
+  version: string;
+  claims: UiThesisClaim_Deserialize[];
   history: UiThesisRevision_Deserialize[];
 };
 
 export type UiThesisView_Serialize = {
-  claims: UiThesisClaim[];
+  version: string;
+  claims: UiThesisClaim_Serialize[];
   history: UiThesisRevision_Serialize[];
 };
 
