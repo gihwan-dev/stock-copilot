@@ -2620,9 +2620,8 @@
       "attributes": [],
       "body": [
         [
-          "cargo build --locked --quiet --bins --tests $(node harness/ci/linux/exclusions.mjs macos-clippy)"
-        ],
-        ["./target/debug/xtask test-diff \"$1\" --macos-only"]
+          "cargo run --locked --quiet --package xtask -- test-diff \"$1\" --macos-only"
+        ]
       ],
       "dependencies": [],
       "doc": null,

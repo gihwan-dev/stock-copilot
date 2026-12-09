@@ -84,6 +84,7 @@ test("the policy is an allowlist that pins the reviewed actions and grants issue
       ...LINUX_TEST_JOBS,
       ...LINUX_XTASK_JOBS,
       ...LINUX_COVERAGE_JOBS,
+      "master-static",
       "macos",
     ].map((name) => `.github/workflows/ci.yml#${name}`),
     ...["merge-gate-static", "merge-gate-test-diff", "merge-gate-macos"].map(

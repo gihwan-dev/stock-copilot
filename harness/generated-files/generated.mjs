@@ -50,6 +50,29 @@ const run = (command, args, cwd) => {
   };
 };
 
+export const genBindingsBuildArgs = (
+  root = repoRoot,
+  exclusions = readExclusions(root),
+) =>
+  existsSync(join(root, "apps", "desktop", "dist"))
+    ? [
+        "build",
+        "--locked",
+        "--quiet",
+        "--bins",
+        "--tests",
+        ...macosClippyArgs(exclusions),
+      ]
+    : [
+        "build",
+        "--locked",
+        "--quiet",
+        "--package",
+        "src-tauri",
+        "--bin",
+        "gen-bindings",
+      ];
+
 export const generateInto = (outRoot, list = readList()) => {
   rmSync(outRoot, { recursive: true, force: true });
   for (const path of generatedPaths(list)) {
@@ -58,18 +81,7 @@ export const generateInto = (outRoot, list = readList()) => {
   cpSync(join(repoRoot, recordedResponses), join(outRoot, recordedResponses), {
     recursive: true,
   });
-  const built = run(
-    "cargo",
-    [
-      "build",
-      "--locked",
-      "--quiet",
-      "--bins",
-      "--tests",
-      ...macosClippyArgs(readExclusions(repoRoot)),
-    ],
-    repoRoot,
-  );
+  const built = run("cargo", genBindingsBuildArgs(repoRoot), repoRoot);
   if (!built.ok) return [`gen-bindings build failed: ${built.output}`];
   const generated = run(
     join(repoRoot, "target", "debug", "gen-bindings"),

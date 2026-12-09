@@ -9,7 +9,13 @@ import {
   remoteLinuxCheckFrom,
   failureCode,
 } from "../remote-check.mjs";
-import { GATE_NEEDS, LINUX_PARTS, PART_STEPS } from "../split-jobs.mjs";
+import {
+  GATE_NEEDS,
+  LINUX_PARTS,
+  MASTER_EXTRA_JOBS,
+  MASTER_EXTRA_STEPS,
+  PART_STEPS,
+} from "../split-jobs.mjs";
 
 const sha = "a".repeat(40);
 const other = "b".repeat(40);
@@ -17,7 +23,7 @@ const required = [
   ...LINUX_PARTS,
   "linux",
   "macos",
-  "master-static",
+  ...MASTER_EXTRA_JOBS,
   "diff-mutants-plan",
   "diff-mutants-verdict",
 ];
@@ -36,7 +42,7 @@ const run = {
 const stepMap = {
   ...PART_STEPS,
   macos: ["just check-gate macos"],
-  "master-static": ["branch checkout", "just check-gate static"],
+  ...MASTER_EXTRA_STEPS,
   "diff-mutants-plan": ["range", "diff mutants plan"],
   "diff-mutants-verdict": ["diff mutants aggregate"],
 };
@@ -276,20 +282,22 @@ test("실행 출처와 이벤트가 다르면 같은 SHA의 성공도 거부한�
     false,
   );
   assert.equal(check({ ...run, head_branch: "" }), false);
-  const withoutMasterOnly = jobs.filter(
-    (entry) => entry.name !== "macos" && entry.name !== "master-static",
-  );
+  const masterOnly = new Set(["macos", ...MASTER_EXTRA_JOBS]);
+  const withoutMasterOnly = jobs.filter((entry) => !masterOnly.has(entry.name));
   assert.equal(
     check({ ...run, head_branch: "master" }, withoutMasterOnly),
     false,
   );
-  assert.equal(
-    check(
-      { ...run, head_branch: "master" },
-      jobs.filter((entry) => entry.name !== "master-static"),
-    ),
-    false,
-  );
+  for (const name of MASTER_EXTRA_JOBS) {
+    assert.equal(
+      check(
+        { ...run, head_branch: "master" },
+        jobs.filter((entry) => entry.name !== name),
+      ),
+      false,
+      name,
+    );
+  }
   assert.equal(
     check({ ...run, head_branch: "merge/x" }, withoutMasterOnly),
     true,

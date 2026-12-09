@@ -70,6 +70,8 @@ import {
   readScreenAuditWeights,
   shardFiles,
 } from "../slow-tests.mjs";
+import { darwinBuildArgs } from "../../sqlcipher/check.mjs";
+import { genBindingsBuildArgs } from "../../generated-files/generated.mjs";
 import {
   APP_LINUX_JOBS,
   APP_LINUX_SHARDS,
@@ -87,6 +89,10 @@ import {
   LINUX_TEST_PARTS,
   LINUX_XTASK_JOBS,
   LINUX_XTASK_PARTS,
+  MASTER_APP_LINUX_JOBS,
+  MASTER_EXTRA_JOBS,
+  MASTER_HOOKS_LINUX_JOBS,
+  MASTER_SCREEN_JOBS,
   PART_STEPS,
   PR_PARTS,
   SCREEN_JOBS,
@@ -246,50 +252,246 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
   assert.equal("gate-macos-check" in recipes, false);
   assert.equal("gate-hooks-linux-2" in recipes, false);
   assert.deepEqual(lines("test-diff-macos"), [
-    "cargo build --locked --quiet --bins --tests $(node harness/ci/linux/exclusions.mjs macos-clippy)",
-    './target/debug/xtask test-diff "$1" --macos-only',
+    'cargo run --locked --quiet --package xtask -- test-diff "$1" --macos-only',
   ]);
-  const sqlcipherSource = readFileSync(
-    join(repoRoot, "harness/sqlcipher/check.mjs"),
-    "utf8",
+  const offendingRecipeLines = Object.entries(recipes).flatMap(
+    ([name, recipe]) =>
+      recipe.body
+        .map(renderLine)
+        .filter((line) => line.includes("target/") || line.includes("{{path}}"))
+        .map((line) => `${name}: ${line}`),
   );
-  assert.ok(sqlcipherSource.includes("macosClippyArgs"));
-  assert.ok(sqlcipherSource.includes('"--lib"'));
-  assert.ok(sqlcipherSource.includes('"--tests"'));
-  const generatedSource = readFileSync(
-    join(repoRoot, "harness/generated-files/generated.mjs"),
-    "utf8",
+  assert.deepEqual(offendingRecipeLines, []);
+  const distSandbox = mkdtempSync(join(tmpdir(), "sqlcipher-dist-"));
+  try {
+    assert.deepEqual(darwinBuildArgs(distSandbox, exclusions), [
+      "build",
+      "--locked",
+      "-p",
+      "store-sqlite",
+      "--message-format=json",
+    ]);
+    assert.deepEqual(genBindingsBuildArgs(distSandbox, exclusions), [
+      "build",
+      "--locked",
+      "--quiet",
+      "--package",
+      "src-tauri",
+      "--bin",
+      "gen-bindings",
+    ]);
+    mkdirSync(join(distSandbox, "apps", "desktop", "dist"), {
+      recursive: true,
+    });
+    assert.deepEqual(darwinBuildArgs(distSandbox, exclusions), [
+      "build",
+      "--locked",
+      "--lib",
+      "--tests",
+      ...macosClippyArgs(exclusions),
+      "--message-format=json",
+    ]);
+    assert.deepEqual(genBindingsBuildArgs(distSandbox, exclusions), [
+      "build",
+      "--locked",
+      "--quiet",
+      "--bins",
+      "--tests",
+      ...macosClippyArgs(exclusions),
+    ]);
+  } finally {
+    rmSync(distSandbox, { recursive: true, force: true });
+  }
+  const masterPushCondition =
+    "github.event_name == 'push' && github.ref == 'refs/heads/master'";
+  const masterPushJobs = Object.entries(ci.jobs).filter(
+    ([name, job]) =>
+      job.if === undefined ||
+      job.if === masterPushCondition ||
+      name === "linux",
   );
-  assert.ok(generatedSource.includes("macosClippyArgs"));
-  assert.ok(generatedSource.includes('"--bins"'));
-  assert.ok(generatedSource.includes('"--tests"'));
-  const masterCommands = new Set(
-    [
-      ...lines("linux-clippy-check"),
-      ...lines("hook-config-check"),
-      ...lines("linux-arch-check"),
-      ...lines("linux-test-part"),
-      ...lines("linux-test-xtask-part"),
-      COVERAGE,
-      ...lines("gate-static"),
-      ...lines("gate-macos"),
-    ]
-      .filter((command) => !PREPARATION.has(command))
-      .map((command) => SAME_FORM[command] ?? command),
-  );
-  const masterOnlyDeferredToMergeAndNightly = new Set([
-    "node --test 'harness/codex-hooks/tests/*.test.mjs'",
-    "node --test 'harness/antigravity-hooks/tests/*.test.mjs'",
-    "node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/ci/tests/*.test.mjs'",
+  const masterDirectCommands = new Map();
+  const masterShards = new Map();
+  const recordMasterCommand = (command, jobName) => {
+    if (PREPARATION.has(command)) return;
+    masterDirectCommands.set(command, [
+      ...(masterDirectCommands.get(command) ?? []),
+      jobName,
+    ]);
+  };
+  const recordMasterShard = (kind, shard, jobName) => {
+    masterShards.set(kind, [
+      ...(masterShards.get(kind) ?? []),
+      { shard, jobName },
+    ]);
+  };
+  for (const [jobName, job] of masterPushJobs) {
+    for (const step of job.steps) {
+      const command = String(step.run ?? "");
+      if (command === "just linux-clippy-check") {
+        for (const item of lines("linux-clippy-check"))
+          recordMasterCommand(item, jobName);
+      } else if (command === "just hook-config-check") {
+        for (const item of lines("hook-config-check"))
+          recordMasterCommand(item, jobName);
+      } else if (command === "just linux-arch-check") {
+        for (const item of lines("linux-arch-check"))
+          recordMasterCommand(item, jobName);
+      } else if (command === "node harness/ci/coverage-shard.mjs merge") {
+        recordMasterShard("coverage-merge", "merge", jobName);
+      } else {
+        const gateMatch =
+          /^just base="\$BASE" check-gate ([a-z0-9-]+)(?: ([0-9]+\/[0-9]+))?$/u.exec(
+            command,
+          );
+        if (gateMatch) {
+          const [, part, shard] = gateMatch;
+          for (const item of lines(`gate-${part}`))
+            recordMasterCommand(item, jobName);
+          if (shard) recordMasterShard(`gate-${part}`, shard, jobName);
+          continue;
+        }
+        const testMatch =
+          /^node harness\/ci\/linux\/offline\.mjs just base="\$BASE" (linux-test(?:-xtask)?-part) ([0-9]+\/[0-9]+)$/u.exec(
+            command,
+          );
+        if (testMatch) {
+          const [, recipeName, shard] = testMatch;
+          for (const item of lines(recipeName))
+            recordMasterCommand(item, jobName);
+          recordMasterShard(recipeName, shard, jobName);
+          continue;
+        }
+        const coverageMatch =
+          /^node harness\/ci\/linux\/offline\.mjs just coverage-check --shard ([0-9]+\/[0-9]+) --write target\/coverage\/shard\.json$/u.exec(
+            command,
+          );
+        if (coverageMatch) {
+          recordMasterCommand(COVERAGE, jobName);
+          recordMasterShard("coverage-check", coverageMatch[1], jobName);
+        }
+      }
+    }
+  }
+  const splitCommands = new Set([
+    CLIPPY,
+    TEST_DIFF,
+    NEXTEST,
+    COVERAGE,
+    SQLCIPHER_CHECK,
+    APP_TESTS,
+    CLAUDE_HOOKS_TESTS,
   ]);
-  const masterMissing = checkLines
-    .filter((command) => !PREPARATION.has(command))
+  const masterMissingNonSplit = checkLines
     .filter(
-      (command) =>
-        !masterCommands.has(command) &&
-        !masterOnlyDeferredToMergeAndNightly.has(command),
-    );
-  assert.deepEqual(masterMissing, []);
+      (command) => !PREPARATION.has(command) && !splitCommands.has(command),
+    )
+    .filter((command) => !masterDirectCommands.has(command));
+  assert.deepEqual(masterMissingNonSplit, []);
+  assert.deepEqual(
+    masterDirectCommands.get(
+      '"{{just_executable()}}" clippy Cargo.toml $(node harness/ci/linux/exclusions.mjs cargo)',
+    ),
+    ["linux-static"],
+  );
+  assert.deepEqual(
+    masterDirectCommands.get(
+      '"{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)',
+    ),
+    ["macos"],
+  );
+  assert.deepEqual(
+    masterDirectCommands.get(
+      '"{{just_executable()}}" test-diff-linux {{quote(base)}}',
+    ),
+    ["master-static"],
+  );
+  assert.deepEqual(
+    masterDirectCommands.get(
+      '"{{just_executable()}}" test-diff-macos {{quote(base)}}',
+    ),
+    ["macos"],
+  );
+  assert.deepEqual(masterDirectCommands.get(`${NEXTEST} ${MACOS_ONLY}`), [
+    "macos",
+  ]);
+  assert.deepEqual(
+    (masterShards.get("linux-test-part") ?? []).map((entry) => entry.shard),
+    Array.from(
+      { length: LINUX_TEST_PARTS },
+      (_, index) => `${index + 1}/${LINUX_TEST_PARTS}`,
+    ),
+  );
+  assert.deepEqual(
+    (masterShards.get("linux-test-xtask-part") ?? []).map(
+      (entry) => entry.shard,
+    ),
+    Array.from(
+      { length: LINUX_XTASK_PARTS },
+      (_, index) => `${index + 1}/${LINUX_XTASK_PARTS}`,
+    ),
+  );
+  assert.deepEqual(
+    (masterShards.get("coverage-check") ?? []).map((entry) => entry.shard),
+    Array.from(
+      { length: LINUX_COVERAGE_PARTS },
+      (_, index) => `${index + 1}/${LINUX_COVERAGE_PARTS}`,
+    ),
+  );
+  assert.deepEqual(masterShards.get("coverage-merge"), [
+    { shard: "merge", jobName: "linux" },
+  ]);
+  assert.deepEqual(masterDirectCommands.get(SQLCIPHER_CHECK), [
+    "linux-arch",
+    "macos",
+  ]);
+  assert.deepEqual(masterDirectCommands.get(`${APP_TESTS} ${MACOS_RUST_APP}`), [
+    "macos",
+  ]);
+  assert.deepEqual(masterDirectCommands.get(`${APP_TESTS} ${MACOS_ONLY}`), [
+    "macos",
+  ]);
+  assert.deepEqual(
+    (masterShards.get("gate-screen") ?? []).map((entry) => entry.shard),
+    Array.from(
+      { length: SCREEN_SHARDS },
+      (_, index) => `${index + 1}/${SCREEN_SHARDS}`,
+    ),
+  );
+  assert.deepEqual(
+    (masterShards.get("gate-app-linux") ?? []).map((entry) => entry.shard),
+    Array.from(
+      { length: APP_LINUX_SHARDS },
+      (_, index) => `${index + 1}/${APP_LINUX_SHARDS}`,
+    ),
+  );
+  assert.deepEqual(
+    masterDirectCommands.get(`${CLAUDE_HOOKS_TESTS} ${MACOS_HOOKS}`),
+    ["macos"],
+  );
+  assert.deepEqual(
+    masterDirectCommands.get(`${CLAUDE_HOOKS_TESTS} ${LINUX_HOOKS}`),
+    MASTER_HOOKS_LINUX_JOBS,
+  );
+  assert.deepEqual(
+    masterDirectCommands.get(
+      "node --test 'harness/codex-hooks/tests/*.test.mjs'",
+    ),
+    MASTER_HOOKS_LINUX_JOBS,
+  );
+  assert.deepEqual(
+    masterDirectCommands.get(
+      "node --test 'harness/antigravity-hooks/tests/*.test.mjs'",
+    ),
+    MASTER_HOOKS_LINUX_JOBS,
+  );
+  assert.deepEqual(
+    masterDirectCommands.get(
+      "node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/ci/tests/*.test.mjs'",
+    ),
+    MASTER_HOOKS_LINUX_JOBS,
+  );
+  assert.equal(LINUX_PARTS.length + MASTER_EXTRA_JOBS.length, 18);
   assert.deepEqual(names(recipes["gate-macos"]), [
     "check-node",
     "require-base-node",
@@ -874,15 +1076,51 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     ),
     'just base="$BASE" check-gate hooks-linux-1',
   );
-  assert.equal(
-    ci.jobs["master-static"].if,
-    "github.event_name == 'push' && github.ref == 'refs/heads/master'",
-  );
+  for (const name of ["macos", ...MASTER_EXTRA_JOBS]) {
+    assert.equal(
+      ci.jobs[name].if,
+      "github.event_name == 'push' && github.ref == 'refs/heads/master'",
+      name,
+    );
+    assert.ok(
+      ci.jobs[name].steps.every(
+        (step) =>
+          step.name !== "branch checkout" &&
+          !String(step.run ?? "").includes("branch-checkout.mjs"),
+      ),
+      `${name}: master push jobs must not invoke branch-checkout.mjs`,
+    );
+  }
   assert.equal(ci.jobs["master-static"]["runs-on"], "ubuntu-24.04-arm");
   assert.equal(
     runOf(ci.jobs["master-static"], "just check-gate static"),
     'just base="$BASE" check-gate static',
   );
+  assert.equal(
+    runOf(ci.jobs["master-static"], "just check-gate test-diff-linux"),
+    'just base="$BASE" check-gate test-diff-linux',
+  );
+  for (const [index, name] of MASTER_SCREEN_JOBS.entries()) {
+    assert.equal(ci.jobs[name]["runs-on"], "ubuntu-24.04", name);
+    assert.equal(
+      runOf(ci.jobs[name], "just check-gate screen"),
+      `just base="$BASE" check-gate screen ${index + 1}/${SCREEN_SHARDS}`,
+    );
+  }
+  for (const [index, name] of MASTER_APP_LINUX_JOBS.entries()) {
+    assert.equal(ci.jobs[name]["runs-on"], "ubuntu-24.04-arm", name);
+    assert.equal(
+      runOf(ci.jobs[name], "just check-gate app-linux"),
+      `just base="$BASE" check-gate app-linux ${index + 1}/${APP_LINUX_SHARDS}`,
+    );
+  }
+  for (const [index, name] of MASTER_HOOKS_LINUX_JOBS.entries()) {
+    assert.equal(ci.jobs[name]["runs-on"], "ubuntu-24.04", name);
+    assert.equal(
+      runOf(ci.jobs[name], `just check-gate hooks-linux-${index + 1}`),
+      `just base="$BASE" check-gate hooks-linux-${index + 1}`,
+    );
+  }
   for (const name of LINUX_XTASK_JOBS) {
     assert.equal(ci.jobs[name]["runs-on"], "ubuntu-24.04", name);
     assert.equal(
@@ -1012,7 +1250,7 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
   assert.deepEqual(ci.jobs.notify.needs, [
     "linux",
     "macos",
-    "master-static",
+    ...MASTER_EXTRA_JOBS,
     "diff-mutants-verdict",
   ]);
 });
