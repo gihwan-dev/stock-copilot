@@ -161,13 +161,31 @@ const installLefthookOnPath = (root, tools) => {
   return status;
 };
 
-export const fetchCargo = (root, invoke = run) => {
-  const offline = invoke("cargo", ["fetch", "--locked", "--offline"], {
-    cwd: root,
-  });
+export const hostRustTarget = (
+  platform = process.platform,
+  arch = process.arch,
+) => {
+  if (platform === "darwin" && arch === "arm64") return "aarch64-apple-darwin";
+  if (platform === "darwin" && arch === "x64") return "x86_64-apple-darwin";
+  if (platform === "linux" && arch === "arm64")
+    return "aarch64-unknown-linux-gnu";
+  if (platform === "linux" && arch === "x64") return "x86_64-unknown-linux-gnu";
+  return undefined;
+};
+
+export const fetchCargo = (root, invoke = run, target = hostRustTarget()) => {
+  const targetArgs =
+    typeof target === "string" && target !== "" ? ["--target", target] : [];
+  const offline = invoke(
+    "cargo",
+    ["fetch", "--locked", "--offline", ...targetArgs],
+    {
+      cwd: root,
+    },
+  );
   return offline === 0
     ? 0
-    : invoke("cargo", ["fetch", "--locked"], { cwd: root });
+    : invoke("cargo", ["fetch", "--locked", ...targetArgs], { cwd: root });
 };
 
 const fetchRust = (root, tools) =>

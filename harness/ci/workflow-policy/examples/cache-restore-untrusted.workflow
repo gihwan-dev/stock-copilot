@@ -36,8 +36,8 @@
           "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
           "with": {
             "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-            "key": "linux-static-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-            "restore-keys": "linux-static-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+            "key": "linux-static-${{ steps.cache-guard.outputs.hash }}-${{ github.sha }}",
+            "restore-keys": "linux-static-${{ steps.cache-guard.outputs.hash }}-"
           }
         },
         {

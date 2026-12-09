@@ -100,6 +100,17 @@ const macosSaveTrusted = (steps, index) => {
   );
 };
 
+const linuxSaveTrusted = (steps, index) => {
+  const save = steps[index];
+  const prune = steps[index - 1];
+  return (
+    save.if === CACHE_SAVE_CONDITION &&
+    prune?.id === "cache-prune" &&
+    prune.run === CACHE_PRUNE_STEP &&
+    prune.if === CACHE_SAVE_CONDITION
+  );
+};
+
 const cacheFindings = (path, name, job) => {
   const steps = Array.isArray(job.steps) ? job.steps : [];
   return steps.flatMap((step, index) => {
@@ -108,7 +119,7 @@ const cacheFindings = (path, name, job) => {
       return path === ".github/workflows/ci.yml" &&
         (name === "macos"
           ? macosSaveTrusted(steps, index)
-          : step.if === CACHE_SAVE_CONDITION)
+          : linuxSaveTrusted(steps, index))
         ? []
         : [finding("cache", name)];
     if (action === "actions/cache/restore")

@@ -23,7 +23,7 @@ export const readMetadata = (root) => {
     : { problem: run.stderr.trim() };
 };
 
-export const MACOS_CACHE_ANCHOR_PACKAGES = ["domain"];
+export const MACOS_CACHE_ANCHOR_PACKAGES = [];
 
 export const cargoArgs = (exclusions) =>
   exclusions.crates.flatMap((entry) => ["--exclude", entry.name]);

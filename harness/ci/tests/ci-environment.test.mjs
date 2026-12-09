@@ -78,16 +78,16 @@ test("CI installs the pinned pnpm as corepack's global default before any pnpm s
     ["corepack", ["enable"]],
     ["corepack", ["install", "--global", pinned]],
   ]);
-  ["ci.yml", "nightly.yml"].forEach((name) => {
+  const needsPnpm = (command) =>
+    /\bpnpm\b|tools\.mjs fetch$|ci\/visual\.mjs|check-gate (?:static|macos|screen|app-linux|hooks-linux)|base=HEAD check|just slow-tests|just mutants/u.test(
+      command ?? "",
+    );
+  ["ci.yml", "merge-gate.yml", "nightly.yml"].forEach((name) => {
     const workflow = JSON.parse(
       readFileSync(join(root, ".github", "workflows", name), "utf8"),
     );
     Object.entries(workflow.jobs)
-      .filter(([, job]) =>
-        job.steps.some((step) =>
-          /pnpm|just |tools\.mjs fetch/u.test(step.run ?? ""),
-        ),
-      )
+      .filter(([, job]) => job.steps.some((step) => needsPnpm(step.run)))
       .forEach(([job, { steps }]) => {
         const setup = steps.findIndex(
           (step) => step.run === "node harness/ci/tools.mjs pnpm",
@@ -96,13 +96,33 @@ test("CI installs the pinned pnpm as corepack's global default before any pnpm s
           (step) =>
             step.run !== undefined &&
             step.run !== "node harness/ci/tools.mjs pnpm" &&
-            /pnpm|^just |tools\.mjs (fetch|cargo-install)|ci\/visual\.mjs/u.test(
-              step.run,
-            ),
+            needsPnpm(step.run),
         );
         assert.ok(setup !== -1 && setup < first, `${name} ${job}`);
       });
   });
+  const ciWorkflow = JSON.parse(
+    readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8"),
+  );
+  for (const rustOnlyJob of [
+    "linux-static",
+    "linux-arch",
+    "linux-test-1",
+    "linux-test-2",
+    "linux-test-3",
+    "linux-coverage-1",
+    "linux-coverage-2",
+    "linux-coverage-3",
+    "linux-coverage-4",
+  ]) {
+    assert.equal(
+      ciWorkflow.jobs[rustOnlyJob].steps.some(
+        (step) => step.run === "node harness/ci/tools.mjs pnpm",
+      ),
+      false,
+      rustOnlyJob,
+    );
+  }
 });
 
 test("runner variables, a BASH_ENV and a hostile shell profile do not change the base step's verdict", async () => {

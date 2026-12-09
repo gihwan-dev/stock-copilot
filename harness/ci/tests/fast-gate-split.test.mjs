@@ -19,13 +19,19 @@ import {
 } from "../../check-list/list.mjs";
 import {
   CACHE_PATHS,
+  CACHE_SCHEMA_VERSION,
   TRUSTED_REF,
   agedPaths,
   allPages,
   commitFromKey,
+  computeLockHash,
+  extractCoverageProfileFlags,
+  extractJustfileCompileFlags,
   guard,
   guardProblem,
   hasCompiledDependencies,
+  lockHashes,
+  normalizeCargoLock,
   provenanceProblem,
   prunable,
   prune,
@@ -252,7 +258,7 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
   assert.equal("gate-macos-check" in recipes, false);
   assert.equal("gate-hooks-linux-2" in recipes, false);
   assert.deepEqual(lines("test-diff-macos"), [
-    'cargo run --locked --quiet --package xtask -- test-diff "$1" --macos-only',
+    'cargo run --locked --quiet --package xtask -- test-diff-selected "$1" $(node harness/ci/linux/exclusions.mjs macos-packages)',
   ]);
   const offendingRecipeLines = Object.entries(recipes).flatMap(
     ([name, recipe]) =>
@@ -592,6 +598,7 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
       ]),
     ].sort(),
   );
+  assert.deepEqual(MACOS_CACHE_ANCHOR_PACKAGES, []);
   assert.deepEqual(
     macosUnifiedPackages(exclusions),
     [
@@ -601,6 +608,7 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
       ]),
     ].sort(),
   );
+  assert.equal(macosUnifiedPackages(exclusions).includes("domain"), false);
   const resolvedFeatures = (args) => {
     const result = spawnSync(
       "cargo",
@@ -625,13 +633,13 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
         .filter((line) => line !== "" && !line.includes(`(${repoRoot}/`)),
     );
   };
-  const workspaceFeatures = resolvedFeatures(["--workspace"]);
   const macosFeatures = resolvedFeatures(macosClippyArgs(exclusions));
   assert.ok(macosFeatures.size > 0);
-  assert.deepEqual(
-    [...macosFeatures].filter((entry) => !workspaceFeatures.has(entry)),
-    [],
-  );
+  const macosPackageFlags = macosPackages(exclusions).flatMap((name) => [
+    "--package",
+    name,
+  ]);
+  assert.deepEqual(resolvedFeatures(macosPackageFlags), macosFeatures);
   const darwinMetadata = spawnSync(
     "cargo",
     [
@@ -1224,6 +1232,18 @@ test("워크플로는 나눈 작업을 정해진 러너에서 돌리고 닫힌 �
     const verdict = workflow.jobs[aggregate];
     assert.deepEqual(verdict.needs, parts);
     assert.equal(verdict.if, "always()");
+    assert.equal(
+      verdict.steps[0].with["sparse-checkout"],
+      ".github/workflows\nharness/ci\nharness/coverage",
+      aggregate,
+    );
+    assert.equal(
+      verdict.steps.some((step) =>
+        String(step.uses ?? "").startsWith("actions/setup-node@"),
+      ),
+      false,
+      aggregate,
+    );
     const verdictStep = verdict.steps.find((step) => step.name === "verdict");
     assert.equal(
       verdictStep.run,
@@ -1421,10 +1441,15 @@ test("빌드 캐시는 master 푸시에서만 저장하고 복원은 출처 확�
           name === "macos" ? MACOS_CACHE_PRUNE_CONDITION : MASTER;
         assert.equal(step.if, expectedSaveIf, name);
         const pruneStep = job.steps[index - 1];
+        assert.equal(pruneStep.id, "cache-prune", name);
         assert.equal(pruneStep.run, "node harness/ci/build-cache.mjs prune");
         assert.equal(pruneStep.if, expectedPruneIf);
+        assert.match(
+          step.with.key,
+          /^[a-z0-9-]+-\$\{\{ steps\.cache-prune\.outputs\.[a-z_]+ \}\}-\$\{\{ github\.sha \}\}$/u,
+          name,
+        );
         if (name === "macos") {
-          assert.equal(pruneStep.id, "cache-prune");
           assert.deepEqual(pruneStep.env, {
             CHECK_OUTCOME: "${{ steps.check.outcome }}",
           });
@@ -1433,6 +1458,11 @@ test("빌드 캐시는 master 푸시에서만 저장하고 복원은 출처 확�
           );
         }
       } else {
+        assert.match(
+          step.with.key,
+          /^[a-z0-9-]+-\$\{\{ steps\.cache-guard\.outputs\.[a-z_]+ \}\}-\$\{\{ github\.sha \}\}$/u,
+          name,
+        );
         assert.equal(
           step.with["restore-keys"],
           step.with.key.replace("${{ github.sha }}", ""),
@@ -1471,24 +1501,27 @@ test("빌드 캐시는 master 푸시에서만 저장하고 복원은 출처 확�
       }
     }
   }
+  const flavorKeySpec = (step) =>
+    step.with.key
+      .replace("steps.cache-guard.outputs.", "HASH.")
+      .replace("steps.cache-prune.outputs.", "HASH.");
   const restoredFlavors = new Set(
     [...cacheSteps(gate), ...cacheSteps(ci)]
       .filter(({ step }) => step.uses.startsWith("actions/cache/restore@"))
-      .map(({ step }) => step.with.key.split("-${{")[0]),
+      .map(({ step }) => flavorKeySpec(step)),
   );
   const savedFlavors = new Set(
     cacheSteps(ci)
       .filter(({ step }) => step.uses.startsWith("actions/cache/save@"))
-      .map(({ step }) => step.with.key.split("-${{")[0]),
+      .map(({ step }) => flavorKeySpec(step)),
   );
-  const linuxTestKey =
-    "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-${{ github.sha }}";
-  for (const { name, step } of [...cacheSteps(ci), ...cacheSteps(gate)].filter(
-    ({ step }) => step.with.key.startsWith("linux-test-${{"),
-  )) {
-    assert.equal(step.with.key, linuxTestKey, name);
-  }
   assert.deepEqual([...restoredFlavors].sort(), [...savedFlavors].sort());
+  const linuxTampered = structuredClone(ci);
+  const linuxSaveIndex = linuxTampered.jobs["linux-static"].steps.findIndex(
+    (step) => String(step.uses ?? "").startsWith("actions/cache/save@"),
+  );
+  delete linuxTampered.jobs["linux-static"].steps[linuxSaveIndex - 1].id;
+  assert.ok(findings(CI_PATH, linuxTampered).includes("cache:linux-static"));
   for (const mutate of [
     (steps, saveIndex) => {
       steps[saveIndex].if = MASTER;
@@ -1774,23 +1807,248 @@ test("복원 전 확인은 master와 이름이 커밋 SHA 앞 12자로 끝나는
     }
     return { written: readFileSync(output, "utf8"), asked, printed };
   };
+  const parseOutputs = (text) =>
+    Object.fromEntries(
+      text
+        .trim()
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => line.split("=")),
+    );
+  const expectedHashes = lockHashes(repoRoot);
   const allowed = run(bound, empty);
-  assert.deepEqual(
-    [allowed.written, allowed.asked],
-    ["allowed=yes\n", [["o/r", `ref=${bound}`]]],
-  );
+  assert.deepEqual(parseOutputs(allowed.written), {
+    allowed: "yes",
+    ...expectedHashes,
+  });
+  assert.deepEqual(allowed.asked, [["o/r", `ref=${bound}`]]);
   assert.equal(
-    run(bound, { actions_caches: [{ ref: bound, key: "x" }] }).written,
-    "allowed=no\n",
+    parseOutputs(
+      run(bound, { actions_caches: [{ ref: bound, key: "x" }] }).written,
+    ).allowed,
+    "no",
   );
-  assert.equal(run(bound, undefined).written, "allowed=no\n");
+  assert.equal(parseOutputs(run(bound, undefined).written).allowed, "no");
   for (const ref of ["refs/pull/1/merge", "refs/heads/merge/train-1"]) {
     const refused = run(ref, empty);
-    assert.deepEqual([refused.written, refused.asked], ["allowed=no\n", []]);
+    assert.deepEqual(
+      [parseOutputs(refused.written).allowed, refused.asked],
+      ["no", []],
+    );
     assert.match(refused.printed.join(""), /캐시 없이 돈다/u);
   }
   const trusted = run(TRUSTED_REF, undefined);
-  assert.deepEqual([trusted.written, trusted.asked], ["allowed=yes\n", []]);
+  assert.deepEqual(
+    [parseOutputs(trusted.written), trusted.asked],
+    [{ allowed: "yes", ...expectedHashes }, []],
+  );
+});
+
+test("build-cache lock 해시는 워크스페이스 버전 범프에서 유지되고 외부 의존성·툴체인·컴파일 플래그·스키마 변경에서 달라진다", () => {
+  const realLock = readFileSync(join(repoRoot, "Cargo.lock"), "utf8");
+  const realToolchain = readFileSync(
+    join(repoRoot, "rust-toolchain.toml"),
+    "utf8",
+  );
+  const realTools = readFileSync(
+    join(repoRoot, "harness/ci/tools.json"),
+    "utf8",
+  );
+  const realJustfile = readFileSync(join(repoRoot, "justfile"), "utf8");
+  const realCoverage = readFileSync(
+    join(repoRoot, "crates/xtask/src/coverage_check.rs"),
+    "utf8",
+  );
+  const currentVersion = /^version = "([^"]+)"$/mu.exec(
+    readFileSync(join(repoRoot, "Cargo.toml"), "utf8"),
+  )[1];
+  const bumpedLock = realLock
+    .split(/(?=^\[\[package\]\]$)/mu)
+    .map((block) =>
+      !block.includes("\nsource = ") && !block.includes("\nchecksum = ")
+        ? block.replace(
+            `version = "${currentVersion}"`,
+            'version = "9.9.9-release-test"',
+          )
+        : block,
+    )
+    .join("");
+  assert.notEqual(bumpedLock, realLock);
+  assert.equal(normalizeCargoLock(bumpedLock), normalizeCargoLock(realLock));
+
+  const baseInput = {
+    lockText: realLock,
+    toolchainText: realToolchain,
+    toolsText: realTools,
+    compileFlags: extractJustfileCompileFlags(realJustfile, "coverage-check"),
+    extra: extractCoverageProfileFlags(realCoverage),
+  };
+  const baseHash = computeLockHash(baseInput);
+  assert.match(baseHash, /^[0-9a-f]{64}$/u);
+  assert.equal(
+    computeLockHash({ ...baseInput, lockText: bumpedLock }),
+    baseHash,
+  );
+
+  const sampleLock = [
+    "version = 4",
+    "",
+    "[[package]]",
+    'name = "domain"',
+    'version = "0.5.31"',
+    "dependencies = [",
+    ' "rust_decimal",',
+    "]",
+    "",
+    "[[package]]",
+    'name = "application"',
+    'version = "0.5.31"',
+    "dependencies = [",
+    ' "domain 0.5.31",',
+    ' "serde",',
+    "]",
+    "",
+    "[[package]]",
+    'name = "rust_decimal"',
+    'version = "1.43.0"',
+    'source = "registry+https://github.com/rust-lang/crates.io-index"',
+    'checksum = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"',
+    "",
+    "[[package]]",
+    'name = "serde"',
+    'version = "1.0.230"',
+    'source = "registry+https://github.com/rust-lang/crates.io-index"',
+    'checksum = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"',
+    "",
+  ].join("\n");
+  const sampleBumped = sampleLock.replaceAll("0.5.31", "0.5.32");
+  const sampleBase = computeLockHash({ ...baseInput, lockText: sampleLock });
+  assert.equal(
+    computeLockHash({ ...baseInput, lockText: sampleBumped }),
+    sampleBase,
+  );
+
+  const mutatingCases = [
+    [
+      "external dep added",
+      {
+        lockText: `${sampleLock}\n[[package]]\nname = "extra"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"\n`,
+      },
+    ],
+    [
+      "external dep removed",
+      {
+        lockText: sampleLock.split('[[package]]\nname = "serde"')[0],
+      },
+    ],
+    [
+      "external dep version changed",
+      {
+        lockText: sampleLock.replace(
+          'version = "1.0.230"',
+          'version = "1.0.231"',
+        ),
+      },
+    ],
+    [
+      "external dep checksum changed",
+      {
+        lockText: sampleLock.replace(
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        ),
+      },
+    ],
+    [
+      "external dep source changed",
+      {
+        lockText: sampleLock.replace(
+          'source = "registry+https://github.com/rust-lang/crates.io-index"',
+          'source = "git+https://example.invalid/repo#abc"',
+        ),
+      },
+    ],
+    [
+      "workspace dependency edge changed",
+      {
+        lockText: sampleLock.replace(
+          ' "rust_decimal",',
+          ' "rust_decimal",\n "serde",',
+        ),
+      },
+    ],
+    [
+      "rust-toolchain changed",
+      { toolchainText: `${realToolchain}# changed\n` },
+    ],
+    ["tools.json changed", { toolsText: `${realTools}\n` }],
+    [
+      "RUSTFLAGS / compileFlags changed",
+      { compileFlags: `${baseInput.compileFlags}\nRUSTFLAGS=-C debuginfo=2` },
+    ],
+    [
+      "coverage external opt changed",
+      {
+        extra: extractCoverageProfileFlags(
+          realCoverage.replace("opt-level=1", "opt-level=2"),
+        ),
+      },
+    ],
+    [
+      "cache schema version changed",
+      { schemaVersion: `${CACHE_SCHEMA_VERSION}-next` },
+    ],
+    ["cache paths changed", { paths: [...CACHE_PATHS, "extra-dir"] }],
+  ];
+  for (const [label, override] of mutatingCases) {
+    assert.notEqual(
+      computeLockHash({ ...baseInput, lockText: sampleLock, ...override }),
+      sampleBase,
+      label,
+    );
+  }
+
+  const hashes = lockHashes(repoRoot);
+  assert.deepEqual(Object.keys(hashes).sort(), [
+    "hash",
+    "linux_coverage_hash",
+    "linux_test_hash",
+    "linux_test_xtask_hash",
+    "macos_hash",
+  ]);
+  for (const [name, value] of Object.entries(hashes)) {
+    assert.match(value, /^[0-9a-f]{64}$/u, name);
+  }
+  assert.notEqual(hashes.hash, hashes.linux_test_hash);
+  assert.notEqual(hashes.hash, hashes.linux_test_xtask_hash);
+  assert.notEqual(hashes.hash, hashes.linux_coverage_hash);
+  assert.notEqual(hashes.hash, hashes.macos_hash);
+  assert.notEqual(
+    lockHashes(repoRoot, { RUSTFLAGS: "-C target-cpu=native" }).hash,
+    hashes.hash,
+  );
+  assert.ok(extractCoverageProfileFlags(realCoverage).includes("rust_decimal"));
+  assert.ok(extractCoverageProfileFlags(realCoverage).includes("opt-level=1"));
+
+  const pruneTarget = mkdtempSync(join(tmpdir(), "build-cache-prune-hashes-"));
+  try {
+    const outFile = join(pruneTarget, "github-output");
+    writeFileSync(outFile, "");
+    assert.equal(
+      prune(pruneTarget, { GITHUB_OUTPUT: outFile }, undefined, repoRoot),
+      0,
+    );
+    const parsed = Object.fromEntries(
+      readFileSync(outFile, "utf8")
+        .trim()
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => line.split("=")),
+    );
+    assert.deepEqual(parsed, hashes);
+  } finally {
+    rmSync(pruneTarget, { recursive: true, force: true });
+  }
 });
 
 test("캐시 목록은 마지막 쪽까지 모두 읽고 한 쪽이라도 못 읽으면 읽지 못한 것으로 본다", () => {

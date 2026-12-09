@@ -1,16 +1,22 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   appendFileSync,
   existsSync,
   lstatSync,
+  readFileSync,
   readdirSync,
   rmSync,
   utimesSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { macosUnifiedPackages, readExclusions } from "./linux/exclusions.mjs";
+import { linuxTestCargoConfigArgs } from "./slow-tests.mjs";
 
 export const OLD_TIME = new Date("2001-01-01T00:00:00Z");
+
+export const CACHE_SCHEMA_VERSION = "v2";
 
 export const CACHE_FLAVORS = [
   "linux-static",
@@ -55,6 +61,165 @@ export const CACHE_PATHS = [
   "target",
   "apps/desktop/src-tauri/gen",
 ];
+
+export const normalizeCargoLock = (lockText) => {
+  if (typeof lockText !== "string") return "";
+  const normalized = lockText.replace(/\r\n/gu, "\n");
+  const parts = normalized.split(/(?=^\[\[package\]\]$)/mu);
+  if (parts.length < 2) return normalized;
+  const [preamble, ...blocks] = parts;
+  const localVersions = new Map();
+  const parsed = blocks.map((block) => {
+    const nameMatch = /^name = "([^"]+)"$/mu.exec(block);
+    const versionMatch = /^version = "([^"]+)"$/mu.exec(block);
+    const hasSource = /^source = /mu.test(block);
+    const hasChecksum = /^checksum = /mu.test(block);
+    const isLocal =
+      nameMatch !== null && versionMatch !== null && !hasSource && !hasChecksum;
+    if (isLocal) {
+      const name = nameMatch[1];
+      const versions = localVersions.get(name) ?? new Set();
+      versions.add(versionMatch[1]);
+      localVersions.set(name, versions);
+    }
+    return { block, isLocal };
+  });
+  const rewriteDependencies = (block) =>
+    block.replace(
+      /^ "([^" ]+) ([^" ]+)"(,?)$/gmu,
+      (full, name, version, comma) =>
+        localVersions.get(name)?.has(version)
+          ? ` "${name} <workspace>"${comma}`
+          : full,
+    );
+  return [
+    preamble,
+    ...parsed.map(({ block, isLocal }) => {
+      const own = isLocal
+        ? block.replace(/^version = "[^"]+"$/mu, 'version = "<workspace>"')
+        : block;
+      return rewriteDependencies(own);
+    }),
+  ].join("");
+};
+
+export const extractJustfileCompileFlags = (
+  justfileText,
+  recipeName = undefined,
+) => {
+  const text = String(justfileText ?? "").replace(/\r\n/gu, "\n");
+  const lines = text.split("\n");
+  const globals = lines
+    .map((line) => line.trim())
+    .filter((line) =>
+      /^export (?:RUSTFLAGS|CARGO_PROFILE_[A-Z0-9_]+)\s*:=/u.test(line),
+    );
+  const recipeFlags = [];
+  if (typeof recipeName === "string" && recipeName !== "") {
+    const headerPattern = new RegExp(`^${recipeName}(?:\\s|:)`, "u");
+    const recipeIndex = lines.findIndex((line) => headerPattern.test(line));
+    if (recipeIndex > 0) {
+      for (let cursor = recipeIndex - 1; cursor >= 0; cursor -= 1) {
+        const trimmed = lines[cursor].trim();
+        if (!trimmed.startsWith("[")) break;
+        if (/^\[env\("(?:RUSTFLAGS|CARGO_PROFILE_[^"]+)"/u.test(trimmed)) {
+          recipeFlags.unshift(trimmed);
+        }
+      }
+    }
+  }
+  return [...globals, ...recipeFlags].join("\n");
+};
+
+export const computeLockHash = ({
+  lockText,
+  toolchainText,
+  toolsText,
+  compileFlags = "",
+  schemaVersion = CACHE_SCHEMA_VERSION,
+  paths = CACHE_PATHS,
+  extra = "",
+}) =>
+  createHash("sha256")
+    .update(
+      JSON.stringify([
+        schemaVersion,
+        [...paths],
+        normalizeCargoLock(lockText),
+        toolchainText,
+        toolsText,
+        compileFlags,
+        extra,
+      ]),
+      "utf8",
+    )
+    .digest("hex");
+
+export const extractCoverageProfileFlags = (coverageSource) => {
+  const text = String(coverageSource ?? "").replace(/\r\n/gu, "\n");
+  const packagesBlock =
+    /pub\(crate\)\s+const\s+COVERAGE_OPTIMIZED_EXTERNAL_PACKAGES[\s\S]*?\];/u.exec(
+      text,
+    )?.[0] ?? "";
+  const profileLines = text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.includes("profile.dev.package."));
+  return [packagesBlock, ...profileLines]
+    .filter((item) => item !== "")
+    .join("\n");
+};
+
+export const lockHashes = (root, environment = {}) => {
+  const lockText = readFileSync(join(root, "Cargo.lock"), "utf8");
+  const toolchainText = readFileSync(join(root, "rust-toolchain.toml"), "utf8");
+  const toolsText = readFileSync(join(root, "harness/ci/tools.json"), "utf8");
+  const justfileText = readFileSync(join(root, "justfile"), "utf8");
+  const coveragePath = join(root, "crates/xtask/src/coverage_check.rs");
+  const coverageSource = existsSync(coveragePath)
+    ? readFileSync(coveragePath, "utf8")
+    : "";
+  const rustflagsEnv =
+    typeof environment.RUSTFLAGS === "string" ? environment.RUSTFLAGS : "";
+  const flagsFor = (recipeName) =>
+    [extractJustfileCompileFlags(justfileText, recipeName), rustflagsEnv]
+      .filter((item) => item !== "")
+      .join("\n");
+  const base = { lockText, toolchainText, toolsText };
+  return {
+    hash: computeLockHash({
+      ...base,
+      compileFlags: flagsFor(undefined),
+    }),
+    linux_test_hash: computeLockHash({
+      ...base,
+      compileFlags: flagsFor("linux-test-part"),
+      extra: linuxTestCargoConfigArgs().join("\n"),
+    }),
+    linux_test_xtask_hash: computeLockHash({
+      ...base,
+      compileFlags: flagsFor("linux-test-xtask-part"),
+    }),
+    linux_coverage_hash: computeLockHash({
+      ...base,
+      compileFlags: flagsFor("coverage-check"),
+      extra: extractCoverageProfileFlags(coverageSource),
+    }),
+    macos_hash: computeLockHash({
+      ...base,
+      compileFlags: flagsFor("gate-macos"),
+      extra: macosUnifiedPackages(readExclusions(root)).join(","),
+    }),
+  };
+};
+
+const writeLockHashes = (root, environment) => {
+  if (!filled(environment.GITHUB_OUTPUT)) return;
+  const hashes = lockHashes(root, environment);
+  for (const [name, value] of Object.entries(hashes)) {
+    appendFileSync(environment.GITHUB_OUTPUT, `${name}=${value}\n`);
+  }
+};
 
 export const commitFromKey = (key) => KEY_FORMAT.exec(key ?? "")?.[1];
 
@@ -147,7 +312,7 @@ export const guardProblem = (ref, sha, listing) => {
     : `현재 ref ${ref}에 캐시 ${own.length}개가 있다. master 밖에는 저장 단계가 없다`;
 };
 
-export const guard = (environment, listing = cacheListing) => {
+export const guard = (environment, listing = cacheListing, root = repoRoot) => {
   const ref = environment.GITHUB_REF;
   const sha = environment.GITHUB_SHA;
   const problem = guardProblem(
@@ -158,8 +323,10 @@ export const guard = (environment, listing = cacheListing) => {
       : undefined,
   );
   const allowed = problem === undefined ? "yes" : "no";
-  if (filled(environment.GITHUB_OUTPUT))
+  if (filled(environment.GITHUB_OUTPUT)) {
     appendFileSync(environment.GITHUB_OUTPUT, `allowed=${allowed}\n`);
+    writeLockHashes(root, environment);
+  }
   process.stdout.write(
     problem === undefined
       ? "build-cache: 현재 ref에서 빌드 캐시를 복원한다\n"
@@ -339,6 +506,7 @@ export const prune = (
   root,
   environment = {},
   runClean = cleanWorkspaceCrates,
+  hashRoot = existsSync(join(root, "Cargo.lock")) ? root : undefined,
 ) => {
   const target = join(root, "target");
   const hasOutcome = Object.hasOwn(environment, "CHECK_OUTCOME");
@@ -347,6 +515,7 @@ export const prune = (
     const removed = existsSync(target)
       ? pruneUnder(target, 3, { dropLlvmCov })
       : 0;
+    if (hashRoot !== undefined) writeLockHashes(hashRoot, environment);
     process.stdout.write(`build-cache: 저장 전에 ${removed}개를 지웠다\n`);
     return 0;
   }
@@ -386,6 +555,7 @@ export const prune = (
     return 0;
   }
   writeReady(environment, "yes");
+  if (hashRoot !== undefined) writeLockHashes(hashRoot, environment);
   process.stdout.write(
     outcome === "failure"
       ? `build-cache: 검사 실패 후 작업 공간 크레이트를 비우고 외부 의존성 캐시 저장을 준비했다(불필요 항목 ${removed}개 삭제)\n`

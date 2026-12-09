@@ -320,27 +320,40 @@
       "base-tools",
       "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen"
     ],
+    "sparse-checkout": [".github/workflows\nharness/ci\nharness/coverage"],
     "key": [
-      "linux-static-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-      "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-${{ github.sha }}",
-      "linux-coverage-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-      "macos-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-      "linux-test-xtask-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-      "linux-arch-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}"
+      "linux-static-${{ steps.cache-guard.outputs.hash }}-${{ github.sha }}",
+      "linux-static-${{ steps.cache-prune.outputs.hash }}-${{ github.sha }}",
+      "linux-test-${{ steps.cache-guard.outputs.linux_test_hash }}-${{ github.sha }}",
+      "linux-test-${{ steps.cache-prune.outputs.linux_test_hash }}-${{ github.sha }}",
+      "linux-coverage-${{ steps.cache-guard.outputs.linux_coverage_hash }}-${{ github.sha }}",
+      "linux-coverage-${{ steps.cache-prune.outputs.linux_coverage_hash }}-${{ github.sha }}",
+      "macos-${{ steps.cache-guard.outputs.macos_hash }}-${{ github.sha }}",
+      "macos-${{ steps.cache-prune.outputs.macos_hash }}-${{ github.sha }}",
+      "linux-test-xtask-${{ steps.cache-guard.outputs.linux_test_xtask_hash }}-${{ github.sha }}",
+      "linux-test-xtask-${{ steps.cache-prune.outputs.linux_test_xtask_hash }}-${{ github.sha }}",
+      "linux-arch-${{ steps.cache-guard.outputs.hash }}-${{ github.sha }}",
+      "linux-arch-${{ steps.cache-prune.outputs.hash }}-${{ github.sha }}"
     ],
     "restore-keys": [
-      "linux-static-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-",
-      "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-",
-      "linux-coverage-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-",
-      "macos-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-",
-      "linux-test-xtask-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-",
-      "linux-arch-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+      "linux-static-${{ steps.cache-guard.outputs.hash }}-",
+      "linux-test-${{ steps.cache-guard.outputs.linux_test_hash }}-",
+      "linux-coverage-${{ steps.cache-guard.outputs.linux_coverage_hash }}-",
+      "macos-${{ steps.cache-guard.outputs.macos_hash }}-",
+      "linux-test-xtask-${{ steps.cache-guard.outputs.linux_test_xtask_hash }}-",
+      "linux-arch-${{ steps.cache-guard.outputs.hash }}-"
     ]
   },
   "actions": {
     "actions/checkout": {
       "sha": "3d3c42e5aac5ba805825da76410c181273ba90b1",
-      "inputs": ["fetch-depth", "persist-credentials", "ref", "path"]
+      "inputs": [
+        "fetch-depth",
+        "persist-credentials",
+        "ref",
+        "path",
+        "sparse-checkout"
+      ]
     },
     "actions/setup-node": {
       "sha": "949feb2413d6458794dcd2491c4babbbce0c15c1",
@@ -418,11 +431,6 @@
               }
             },
             {
-              "name": "pnpm",
-              "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "node harness/ci/tools.mjs pnpm"
-            },
-            {
               "name": "tools",
               "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
               "with": {
@@ -445,8 +453,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-static-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-                "restore-keys": "linux-static-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+                "key": "linux-static-${{ steps.cache-guard.outputs.hash }}-${{ github.sha }}",
+                "restore-keys": "linux-static-${{ steps.cache-guard.outputs.hash }}-"
               }
             },
             {
@@ -479,6 +487,7 @@
             },
             {
               "name": "build cache prune",
+              "id": "cache-prune",
               "if": "github.event_name == 'push' && github.ref == 'refs/heads/master'",
               "run": "node harness/ci/build-cache.mjs prune"
             },
@@ -488,7 +497,7 @@
               "uses": "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-static-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}"
+                "key": "linux-static-${{ steps.cache-prune.outputs.hash }}-${{ github.sha }}"
               }
             },
             {
@@ -536,11 +545,6 @@
               }
             },
             {
-              "name": "pnpm",
-              "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "node harness/ci/tools.mjs pnpm"
-            },
-            {
               "name": "tools",
               "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
               "with": {
@@ -563,8 +567,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-arch-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-                "restore-keys": "linux-arch-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+                "key": "linux-arch-${{ steps.cache-guard.outputs.hash }}-${{ github.sha }}",
+                "restore-keys": "linux-arch-${{ steps.cache-guard.outputs.hash }}-"
               }
             },
             {
@@ -588,6 +592,7 @@
             },
             {
               "name": "build cache prune",
+              "id": "cache-prune",
               "if": "github.event_name == 'push' && github.ref == 'refs/heads/master'",
               "run": "node harness/ci/build-cache.mjs prune"
             },
@@ -597,7 +602,7 @@
               "uses": "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-arch-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}"
+                "key": "linux-arch-${{ steps.cache-prune.outputs.hash }}-${{ github.sha }}"
               }
             },
             {
@@ -702,11 +707,6 @@
               }
             },
             {
-              "name": "pnpm",
-              "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "node harness/ci/tools.mjs pnpm"
-            },
-            {
               "name": "tools",
               "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
               "with": {
@@ -729,8 +729,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-${{ github.sha }}",
-                "restore-keys": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-"
+                "key": "linux-test-${{ steps.cache-guard.outputs.linux_test_hash }}-${{ github.sha }}",
+                "restore-keys": "linux-test-${{ steps.cache-guard.outputs.linux_test_hash }}-"
               }
             },
             {
@@ -771,6 +771,7 @@
             },
             {
               "name": "build cache prune",
+              "id": "cache-prune",
               "if": "github.event_name == 'push' && github.ref == 'refs/heads/master'",
               "run": "node harness/ci/build-cache.mjs prune"
             },
@@ -780,7 +781,7 @@
               "uses": "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-${{ github.sha }}"
+                "key": "linux-test-${{ steps.cache-prune.outputs.linux_test_hash }}-${{ github.sha }}"
               }
             },
             {
@@ -828,11 +829,6 @@
               }
             },
             {
-              "name": "pnpm",
-              "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "node harness/ci/tools.mjs pnpm"
-            },
-            {
               "name": "tools",
               "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
               "with": {
@@ -855,8 +851,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-${{ github.sha }}",
-                "restore-keys": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-"
+                "key": "linux-test-${{ steps.cache-guard.outputs.linux_test_hash }}-${{ github.sha }}",
+                "restore-keys": "linux-test-${{ steps.cache-guard.outputs.linux_test_hash }}-"
               }
             },
             {
@@ -940,11 +936,6 @@
               }
             },
             {
-              "name": "pnpm",
-              "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "node harness/ci/tools.mjs pnpm"
-            },
-            {
               "name": "tools",
               "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
               "with": {
@@ -967,8 +958,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-${{ github.sha }}",
-                "restore-keys": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-"
+                "key": "linux-test-${{ steps.cache-guard.outputs.linux_test_hash }}-${{ github.sha }}",
+                "restore-keys": "linux-test-${{ steps.cache-guard.outputs.linux_test_hash }}-"
               }
             },
             {
@@ -1079,8 +1070,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-test-xtask-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-                "restore-keys": "linux-test-xtask-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+                "key": "linux-test-xtask-${{ steps.cache-guard.outputs.linux_test_xtask_hash }}-${{ github.sha }}",
+                "restore-keys": "linux-test-xtask-${{ steps.cache-guard.outputs.linux_test_xtask_hash }}-"
               }
             },
             {
@@ -1131,6 +1122,7 @@
             },
             {
               "name": "build cache prune",
+              "id": "cache-prune",
               "if": "github.event_name == 'push' && github.ref == 'refs/heads/master'",
               "run": "node harness/ci/build-cache.mjs prune"
             },
@@ -1140,7 +1132,7 @@
               "uses": "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-test-xtask-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}"
+                "key": "linux-test-xtask-${{ steps.cache-prune.outputs.linux_test_xtask_hash }}-${{ github.sha }}"
               }
             },
             {
@@ -1215,8 +1207,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-test-xtask-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-                "restore-keys": "linux-test-xtask-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+                "key": "linux-test-xtask-${{ steps.cache-guard.outputs.linux_test_xtask_hash }}-${{ github.sha }}",
+                "restore-keys": "linux-test-xtask-${{ steps.cache-guard.outputs.linux_test_xtask_hash }}-"
               }
             },
             {
@@ -1311,11 +1303,6 @@
               }
             },
             {
-              "name": "pnpm",
-              "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "node harness/ci/tools.mjs pnpm"
-            },
-            {
               "name": "tools",
               "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
               "with": {
@@ -1338,8 +1325,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-coverage-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-                "restore-keys": "linux-coverage-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+                "key": "linux-coverage-${{ steps.cache-guard.outputs.linux_coverage_hash }}-${{ github.sha }}",
+                "restore-keys": "linux-coverage-${{ steps.cache-guard.outputs.linux_coverage_hash }}-"
               }
             },
             {
@@ -1369,6 +1356,7 @@
             },
             {
               "name": "build cache prune",
+              "id": "cache-prune",
               "if": "github.event_name == 'push' && github.ref == 'refs/heads/master'",
               "run": "node harness/ci/build-cache.mjs prune"
             },
@@ -1378,7 +1366,7 @@
               "uses": "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-coverage-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}"
+                "key": "linux-coverage-${{ steps.cache-prune.outputs.linux_coverage_hash }}-${{ github.sha }}"
               }
             },
             {
@@ -1427,11 +1415,6 @@
               }
             },
             {
-              "name": "pnpm",
-              "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "node harness/ci/tools.mjs pnpm"
-            },
-            {
               "name": "tools",
               "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
               "with": {
@@ -1454,8 +1437,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-coverage-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-                "restore-keys": "linux-coverage-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+                "key": "linux-coverage-${{ steps.cache-guard.outputs.linux_coverage_hash }}-${{ github.sha }}",
+                "restore-keys": "linux-coverage-${{ steps.cache-guard.outputs.linux_coverage_hash }}-"
               }
             },
             {
@@ -1529,11 +1512,6 @@
               }
             },
             {
-              "name": "pnpm",
-              "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "node harness/ci/tools.mjs pnpm"
-            },
-            {
               "name": "tools",
               "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
               "with": {
@@ -1556,8 +1534,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-coverage-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-                "restore-keys": "linux-coverage-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+                "key": "linux-coverage-${{ steps.cache-guard.outputs.linux_coverage_hash }}-${{ github.sha }}",
+                "restore-keys": "linux-coverage-${{ steps.cache-guard.outputs.linux_coverage_hash }}-"
               }
             },
             {
@@ -1631,11 +1609,6 @@
               }
             },
             {
-              "name": "pnpm",
-              "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "node harness/ci/tools.mjs pnpm"
-            },
-            {
               "name": "tools",
               "uses": "taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
               "with": {
@@ -1658,8 +1631,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-coverage-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-                "restore-keys": "linux-coverage-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+                "key": "linux-coverage-${{ steps.cache-guard.outputs.linux_coverage_hash }}-${{ github.sha }}",
+                "restore-keys": "linux-coverage-${{ steps.cache-guard.outputs.linux_coverage_hash }}-"
               }
             },
             {
@@ -1718,14 +1691,8 @@
               "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
               "with": {
                 "fetch-depth": 1,
-                "persist-credentials": false
-              }
-            },
-            {
-              "name": "node",
-              "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
-              "with": {
-                "node-version-file": ".node-version"
+                "persist-credentials": false,
+                "sparse-checkout": ".github/workflows\nharness/ci\nharness/coverage"
               }
             },
             {
@@ -2152,8 +2119,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-${{ github.sha }}",
-                "restore-keys": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-"
+                "key": "linux-test-${{ steps.cache-guard.outputs.linux_test_hash }}-${{ github.sha }}",
+                "restore-keys": "linux-test-${{ steps.cache-guard.outputs.linux_test_hash }}-"
               }
             },
             {
@@ -2544,8 +2511,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "macos-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-                "restore-keys": "macos-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+                "key": "macos-${{ steps.cache-guard.outputs.macos_hash }}-${{ github.sha }}",
+                "restore-keys": "macos-${{ steps.cache-guard.outputs.macos_hash }}-"
               }
             },
             {
@@ -2600,7 +2567,7 @@
               "uses": "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "macos-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}"
+                "key": "macos-${{ steps.cache-prune.outputs.macos_hash }}-${{ github.sha }}"
               }
             }
           ],
@@ -2979,14 +2946,8 @@
               "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
               "with": {
                 "fetch-depth": 0,
-                "persist-credentials": false
-              }
-            },
-            {
-              "name": "node",
-              "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
-              "with": {
-                "node-version-file": ".node-version"
+                "persist-credentials": false,
+                "sparse-checkout": ".github/workflows\nharness/ci\nharness/coverage"
               }
             },
             {
@@ -3072,8 +3033,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-arch-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-                "restore-keys": "linux-arch-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+                "key": "linux-arch-${{ steps.cache-guard.outputs.hash }}-${{ github.sha }}",
+                "restore-keys": "linux-arch-${{ steps.cache-guard.outputs.hash }}-"
               }
             },
             {
@@ -3195,8 +3156,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-${{ github.sha }}",
-                "restore-keys": "linux-test-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json', 'harness/ci/slow-tests.mjs') }}-"
+                "key": "linux-test-${{ steps.cache-guard.outputs.linux_test_hash }}-${{ github.sha }}",
+                "restore-keys": "linux-test-${{ steps.cache-guard.outputs.linux_test_hash }}-"
               }
             },
             {
@@ -3315,8 +3276,8 @@
               "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
               "with": {
                 "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n~/.cargo/bin/cargo-mutants\n~/.cargo/.crates.toml\n~/.cargo/.crates2.json\ntarget\napps/desktop/src-tauri/gen",
-                "key": "macos-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-${{ github.sha }}",
-                "restore-keys": "macos-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'harness/ci/tools.json') }}-"
+                "key": "macos-${{ steps.cache-guard.outputs.macos_hash }}-${{ github.sha }}",
+                "restore-keys": "macos-${{ steps.cache-guard.outputs.macos_hash }}-"
               }
             },
             {
@@ -3798,14 +3759,8 @@
               "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
               "with": {
                 "fetch-depth": 1,
-                "persist-credentials": false
-              }
-            },
-            {
-              "name": "node",
-              "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
-              "with": {
-                "node-version-file": ".node-version"
+                "persist-credentials": false,
+                "sparse-checkout": ".github/workflows\nharness/ci\nharness/coverage"
               }
             },
             {
