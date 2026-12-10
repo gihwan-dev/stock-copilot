@@ -430,7 +430,12 @@ fn record_dart_statement_drops(
             ParseDropReason::UnmappedAccountLabel,
             1_u32,
             stats.kept_lines,
-            "dart-missing-core-accounts",
+            &format!(
+                "dart-missing-core-accounts symbol={}",
+                statements
+                    .first()
+                    .map_or("", |statement| statement.symbol().as_str())
+            ),
         );
     }
 }

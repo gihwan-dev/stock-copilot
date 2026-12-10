@@ -1,19 +1,21 @@
 use application::{
     BriefingSource, BrokerRead, CollectedCount, DiagnosticEvent, DiagnosticText,
-    FundamentalsReading, MacroFactorKind, MacroFactorLevel, MacroFactorReading, ParseDropDiagnosis,
-    ParseDropReason, ParseDropSource, ParseDropStage, read_annual_fundamentals_with_diagnostics,
+    ExplainedFundamentals, FundamentalsGap, FundamentalsOutage, FundamentalsReading,
+    MacroFactorKind, MacroFactorLevel, MacroFactorReading, ParseDropDiagnosis, ParseDropReason,
+    ParseDropSource, ParseDropStage, read_annual_fundamentals_explained,
     read_macro_factors_with_diagnostics,
 };
 use domain::{
-    AllowedDisplayToken, Amount, CalendarDate, CandlePeriod, CautionReason, Currency,
+    AllowedDisplayToken, Amount, CalendarDate, CandlePeriod, CautionReason, CommonShare, Currency,
     DisplayPrecision, ExcludedSecurityType, HardFilterCode, HoldingMacroExposure, KnownMarket,
     MacroStance, MarketWarningState, MasterTradingState, MemberCount, Money, NewsNoiseVerdict,
     PriceAdjustment, QuantPositionRole, QuantScore, QuantScoredRow, QuantSectorBucket,
     QuantStockInput, QuantStockSources, RecommendationGrade, ReplacementHint, ReviewTier,
-    SectorTurnoverVerdict, SimHashSignature, StandardIndustryGroup, Symbol, TimeInterval, TimeSpan,
-    Timestamp, assemble_quant_stock_input, classify_news_headline_noise, classify_sector_turnover,
-    compute_simhash64, display_amount, equal_portfolio_weight, evaluate_portfolio_macro_fit,
-    is_near_duplicate_simhash, score_market_universe, summarize_daily_prices,
+    SectorTurnoverVerdict, SecurityEligibility, SimHashSignature, StandardIndustryGroup,
+    StatementLayout, Symbol, TimeInterval, TimeSpan, Timestamp, assemble_quant_stock_input,
+    classify_news_headline_noise, classify_sector_turnover, compute_simhash64, display_amount,
+    equal_portfolio_weight, evaluate_portfolio_macro_fit, is_near_duplicate_simhash,
+    score_market_universe, summarize_daily_prices,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -88,7 +90,43 @@ fn infer_industry_group(name: &str, market: KnownMarket) -> StandardIndustryGrou
     }
 }
 
-fn infer_quant_sector(name: &str) -> QuantSectorBucket {
+const FINANCIAL_NAME_KEYWORDS: [&str; 15] = [
+    "금융",
+    "은행",
+    "뱅크",
+    "뱅코프",
+    "증권",
+    "보험",
+    "인슈어런스",
+    "파이낸셜",
+    "화재",
+    "해상",
+    "손해",
+    "카드",
+    "캐피탈",
+    "캐피털",
+    "생명",
+];
+
+fn is_financial_name(name: &str) -> bool {
+    !name.contains("생명과학")
+        && FINANCIAL_NAME_KEYWORDS
+            .iter()
+            .any(|keyword| name.contains(keyword))
+}
+
+pub(super) const fn is_financial_layout(layout: StatementLayout) -> bool {
+    match layout {
+        StatementLayout::Financial => true,
+        StatementLayout::General => false,
+    }
+}
+
+pub(super) fn is_financial_issuer(name: &str, layout: StatementLayout) -> bool {
+    is_financial_layout(layout) || is_financial_name(name)
+}
+
+pub(super) fn infer_quant_sector(name: &str) -> QuantSectorBucket {
     if name.contains("금융")
         || name.contains("은행")
         || name.contains("증권")
@@ -532,6 +570,64 @@ pub(super) const fn fundamentals_gap_for_market(
     }
 }
 
+pub(super) fn missing_fundamentals_gap(gap: FundamentalsGap, name: &str) -> UiComparisonData {
+    match gap {
+        FundamentalsGap::NoStatements | FundamentalsGap::CurrencyMismatch => {
+            UiComparisonData::NoFinancials
+        }
+        FundamentalsGap::NoShareCount => UiComparisonData::NoShareCount,
+        FundamentalsGap::CoreAccountsMissing(layout) => {
+            if is_financial_issuer(name, layout) {
+                UiComparisonData::FinancialFormat
+            } else {
+                UiComparisonData::UnreadableStatements
+            }
+        }
+    }
+}
+
+pub(super) fn unwrap_explained_for_market(
+    explained: ExplainedFundamentals,
+    market: KnownMarket,
+    name: &str,
+) -> Result<(Box<application::AnnualFundamentals>, StatementLayout), UiComparisonData> {
+    match explained {
+        ExplainedFundamentals::Ready(annual, layout) => Ok((annual, layout)),
+        ExplainedFundamentals::Missing(gap) => Err(missing_fundamentals_gap(gap, name)),
+        ExplainedFundamentals::Unavailable(FundamentalsOutage::Transient) => {
+            Err(UiComparisonData::Deferred)
+        }
+        other @ (ExplainedFundamentals::NotConfigured
+        | ExplainedFundamentals::Unavailable(FundamentalsOutage::Persistent)) => {
+            Err(fundamentals_gap_for_market(&other.reading(), market)
+                .unwrap_or(UiComparisonData::FetchFailed))
+        }
+    }
+}
+
+pub(super) const fn share_class_eligibility(entry: &DirectoryEntry) -> SecurityEligibility {
+    match (entry.market, entry.master.row().common_share) {
+        (KnownMarket::Kr, CommonShare::Other) => SecurityEligibility::ExcludedType,
+        (KnownMarket::Kr | KnownMarket::Us, CommonShare::Common)
+        | (KnownMarket::Us, CommonShare::Other) => SecurityEligibility::CommonOrReit,
+    }
+}
+
+pub(super) fn eligible_candidate_pool(
+    directory: &InstrumentDirectory,
+    candidate_pool: &[Symbol],
+) -> Vec<Symbol> {
+    candidate_pool
+        .iter()
+        .filter(|symbol| {
+            directory.entry(symbol).is_none_or(|entry| {
+                share_class_eligibility(&entry) == SecurityEligibility::CommonOrReit
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 fn price_window(now: Timestamp) -> Option<TimeInterval> {
     let span = TimeSpan::try_new(
         domain::SpanSeconds::new(400_u64.saturating_mul(86_400)),
@@ -565,21 +661,18 @@ async fn fetch_daily_candles<B: BrokerRead>(
             PriceAdjustment::Adjusted(domain::AdjustmentBasis::new(now)),
         )
         .await
-        .map_err(|_error| UiComparisonData::FetchFailed)
+        .map_err(candle_gap)
 }
 
-fn unwrap_annual_reading_for_market(
-    reading: FundamentalsReading,
-    market: KnownMarket,
-) -> Result<Box<application::AnnualFundamentals>, UiComparisonData> {
-    match reading {
-        FundamentalsReading::Ready(annual) => Ok(annual),
-        other @ (FundamentalsReading::NotConfigured
-        | FundamentalsReading::NoData
-        | FundamentalsReading::Unavailable) => {
-            Err(fundamentals_gap_for_market(&other, market)
-                .unwrap_or(UiComparisonData::FetchFailed))
-        }
+pub(super) const fn candle_gap(failure: application::PortError) -> UiComparisonData {
+    match failure.kind() {
+        application::PortErrorKind::Unavailable { .. }
+        | application::PortErrorKind::MasterNotReady(_) => UiComparisonData::Deferred,
+        application::PortErrorKind::AccessDenied(_)
+        | application::PortErrorKind::NotFound(_)
+        | application::PortErrorKind::InvalidResponse(_)
+        | application::PortErrorKind::Unsupported(_)
+        | application::PortErrorKind::InvalidRequest(_) => UiComparisonData::FetchFailed,
     }
 }
 
@@ -623,14 +716,16 @@ pub(crate) async fn gather_target_parts<F: application::Fundamentals, B: BrokerR
     now: Timestamp,
 ) -> Result<ScoredTarget, UiComparisonData> {
     let symbol = &entry.master.row().symbol;
-    let reading = read_annual_fundamentals_with_diagnostics(
+    let explained = read_annual_fundamentals_explained(
         fundamentals,
         symbol,
         now,
         Some(&crate::diagnostics_log::GlobalDiagnostics),
     )
     .await;
-    let annual = unwrap_annual_reading_for_market(reading, entry.market)?;
+    let (annual, _layout) =
+        unwrap_explained_for_market(explained, entry.market, entry.name.as_str())?;
+    let sector = infer_quant_sector(entry.name.as_str());
     if annual.currency != expected_currency_for_market(entry.market) {
         record_quant_drop(
             entry.market,
@@ -656,7 +751,7 @@ pub(crate) async fn gather_target_parts<F: application::Fundamentals, B: BrokerR
         symbol: symbol.clone(),
         market: entry.market,
         role,
-        sector: infer_quant_sector(entry.name.as_str()),
+        sector,
         warning: match entry.trading {
             MasterTradingState::Trading => MarketWarningState::Clear,
             MasterTradingState::Suspended => MarketWarningState::WarnedOrHalted,
@@ -673,24 +768,22 @@ pub(crate) async fn gather_target_parts<F: application::Fundamentals, B: BrokerR
     })
 }
 
-async fn gather_target<P: PortTypes>(
-    ports: &Ports<P>,
-    entry: &DirectoryEntry,
-    role: QuantPositionRole,
-    now: Timestamp,
-) -> Result<ScoredTarget, UiComparisonData> {
-    gather_target_parts(
-        ports.fundamentals.as_ref(),
-        ports.broker_read.as_ref(),
-        entry,
-        role,
-        now,
-    )
-    .await
-}
-
 fn is_candidate_no_financials(row: &UiQuantComparisonRow) -> bool {
-    row.role == UiQuantRole::Candidate && row.data == UiComparisonData::NoFinancials
+    let missing_financials = match row.data {
+        UiComparisonData::NoFinancials
+        | UiComparisonData::FinancialFormat
+        | UiComparisonData::UnreadableStatements
+        | UiComparisonData::NoShareCount
+        | UiComparisonData::NotCommonShare => true,
+        UiComparisonData::Scored
+        | UiComparisonData::KeyMissing
+        | UiComparisonData::SecContactMissing
+        | UiComparisonData::NotCollected
+        | UiComparisonData::ShortHistory
+        | UiComparisonData::FetchFailed
+        | UiComparisonData::Deferred => false,
+    };
+    row.role == UiQuantRole::Candidate && missing_financials
 }
 
 fn filter_missing_rows(
@@ -898,6 +991,219 @@ where
         .collect()
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct GatheredTarget {
+    symbol: Symbol,
+    role: QuantPositionRole,
+    gathered_at: Timestamp,
+    outcome: Result<(QuantStockInput, String), UiComparisonData>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReportKey {
+    pub(crate) scope: String,
+    pub(crate) at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MemoryReport {
+    Unsealed,
+    Sealed(ReportKey),
+}
+
+#[derive(Debug, Clone)]
+struct Remembered {
+    report: MemoryReport,
+    entries: Vec<GatheredTarget>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ComparisonMemory(tokio::sync::Mutex<Option<Remembered>>);
+
+impl ComparisonMemory {
+    async fn remember_fresh(&self, entries: Vec<GatheredTarget>) {
+        *self.0.lock().await = Some(Remembered {
+            report: MemoryReport::Unsealed,
+            entries,
+        });
+    }
+
+    pub(crate) async fn seal(&self, report: ReportKey) {
+        let mut kept = self.0.lock().await;
+        if let Some(found) = kept.as_mut()
+            && found.report == MemoryReport::Unsealed
+        {
+            found.report = MemoryReport::Sealed(report);
+        }
+    }
+
+    pub(crate) async fn forget_unsealed(&self) {
+        let mut kept = self.0.lock().await;
+        let unsealed = kept
+            .as_ref()
+            .is_some_and(|found| found.report == MemoryReport::Unsealed);
+        if unsealed {
+            *kept = None;
+        }
+    }
+
+    async fn recall(&self, report: &ReportKey) -> Vec<GatheredTarget> {
+        match self.0.lock().await.as_ref() {
+            Some(found) if found.report == MemoryReport::Sealed(report.clone()) => {
+                found.entries.clone()
+            }
+            Some(_) | None => Vec::new(),
+        }
+    }
+
+    async fn refresh(&self, report: &ReportKey, entries: Vec<GatheredTarget>) {
+        let mut kept = self.0.lock().await;
+        let replace = match kept.as_ref().map(|found| &found.report) {
+            None => true,
+            Some(MemoryReport::Unsealed) => false,
+            Some(MemoryReport::Sealed(sealed)) => {
+                sealed == report || (sealed.scope == report.scope && sealed.at < report.at)
+            }
+        };
+        if replace {
+            *kept = Some(Remembered {
+                report: MemoryReport::Sealed(report.clone()),
+                entries,
+            });
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GatherMode {
+    Fresh,
+    RetryDeferred,
+}
+
+const MEMORY_REUSE_SECONDS: i64 = 21_600;
+
+fn still_pending(outcome: &Result<(QuantStockInput, String), UiComparisonData>) -> bool {
+    match outcome {
+        Err(UiComparisonData::Deferred) => true,
+        Ok(_)
+        | Err(
+            UiComparisonData::Scored
+            | UiComparisonData::KeyMissing
+            | UiComparisonData::SecContactMissing
+            | UiComparisonData::NoFinancials
+            | UiComparisonData::FinancialFormat
+            | UiComparisonData::UnreadableStatements
+            | UiComparisonData::NoShareCount
+            | UiComparisonData::NotCommonShare
+            | UiComparisonData::NotCollected
+            | UiComparisonData::ShortHistory
+            | UiComparisonData::FetchFailed,
+        ) => false,
+    }
+}
+
+fn reusable(
+    remembered: &[GatheredTarget],
+    symbol: &Symbol,
+    role: QuantPositionRole,
+    now: Timestamp,
+) -> Option<GatheredTarget> {
+    let now_seconds = *now.utc_seconds().as_i64();
+    remembered
+        .iter()
+        .find(|item| {
+            item.symbol == *symbol
+                && item.role == role
+                && !still_pending(&item.outcome)
+                && now_seconds.saturating_sub(*item.gathered_at.utc_seconds().as_i64())
+                    <= MEMORY_REUSE_SECONDS
+        })
+        .cloned()
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GatherPlan<'a> {
+    pub(crate) mode: GatherMode,
+    pub(crate) remembered: &'a [GatheredTarget],
+    pub(crate) now: Timestamp,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ComparisonScope<'a> {
+    pub(super) book: Option<&'a inputs::Book>,
+    pub(super) candidate_pool: &'a [Symbol],
+    pub(super) now: Timestamp,
+}
+
+pub(crate) async fn gather_comparison<F: application::Fundamentals, B: BrokerRead>(
+    fundamentals: &F,
+    broker_read: &B,
+    targets: &[(DirectoryEntry, QuantPositionRole)],
+    plan: GatherPlan<'_>,
+) -> Vec<GatheredTarget> {
+    let mut settled: Vec<Option<GatheredTarget>> = Vec::with_capacity(targets.len());
+    let mut pending = Vec::new();
+    let mut pending_slots = Vec::new();
+    for (index, (entry, role)) in targets.iter().enumerate() {
+        let symbol = entry.master.row().symbol.clone();
+        if share_class_eligibility(entry) == SecurityEligibility::ExcludedType {
+            settled.push(Some(GatheredTarget {
+                symbol,
+                role: *role,
+                gathered_at: plan.now,
+                outcome: Err(UiComparisonData::NotCommonShare),
+            }));
+            continue;
+        }
+        let reused = match plan.mode {
+            GatherMode::Fresh => None,
+            GatherMode::RetryDeferred => reusable(plan.remembered, &symbol, *role, plan.now),
+        };
+        if let Some(found) = reused {
+            settled.push(Some(found));
+            continue;
+        }
+        settled.push(None);
+        pending_slots.push(index);
+        pending.push(gather_target_parts(
+            fundamentals,
+            broker_read,
+            entry,
+            *role,
+            plan.now,
+        ));
+    }
+    let gathered =
+        gather_concurrent_within(pending, COMPARISON_BUDGET, MAX_CONCURRENT_GATHERS).await;
+    for (index, result) in pending_slots.into_iter().zip(gathered) {
+        if let (Some(slot), Some((entry, role))) = (settled.get_mut(index), targets.get(index)) {
+            *slot = Some(GatheredTarget {
+                symbol: entry.master.row().symbol.clone(),
+                role: *role,
+                gathered_at: plan.now,
+                outcome: result.map(|found| (found.input, found.fiscal_year)),
+            });
+        }
+    }
+    settled.into_iter().flatten().collect()
+}
+
+pub(crate) fn rows_from_gathered(
+    directory: &InstrumentDirectory,
+    targets: &[(DirectoryEntry, QuantPositionRole)],
+    gathered: &[GatheredTarget],
+) -> Vec<UiQuantComparisonRow> {
+    let mut scored_inputs: Vec<(QuantStockInput, String)> = Vec::new();
+    let mut missing: Vec<UiQuantComparisonRow> = Vec::new();
+    for ((entry, role), item) in targets.iter().zip(gathered) {
+        match &item.outcome {
+            Ok((input, year)) => scored_inputs.push((input.clone(), year.clone())),
+            Err(data) => missing.push(base_row(entry, *role, *data)),
+        }
+    }
+    comparison_rows(directory, &scored_inputs, missing)
+}
+
 pub(super) async fn build_candidate_comparison_rows<R: Runtime, P: PortTypes>(
     app: &AppHandle<R>,
     ports: &Ports<P>,
@@ -905,25 +1211,92 @@ pub(super) async fn build_candidate_comparison_rows<R: Runtime, P: PortTypes>(
     candidate_pool: &[Symbol],
     now: Timestamp,
 ) -> Vec<UiQuantComparisonRow> {
+    let scope = ComparisonScope {
+        book,
+        candidate_pool,
+        now,
+    };
+    build_comparison_rows_in(app, ports, scope, None).await
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RowsRequest<'a> {
+    pub(crate) held: &'a [Symbol],
+    pub(crate) candidate_pool: &'a [Symbol],
+    pub(crate) now: Timestamp,
+    pub(crate) report: Option<&'a ReportKey>,
+}
+
+pub(crate) async fn rows_with_memory<F: application::Fundamentals, B: BrokerRead>(
+    memory: Option<&ComparisonMemory>,
+    fundamentals: &F,
+    broker_read: &B,
+    directory: &InstrumentDirectory,
+    request: RowsRequest<'_>,
+) -> Vec<UiQuantComparisonRow> {
+    let pool = eligible_candidate_pool(directory, request.candidate_pool);
+    let targets = select_multi_market_comparison_targets(directory, request.held, &pool);
+    let remembered = match (memory, request.report) {
+        (Some(kept), Some(report)) => kept.recall(report).await,
+        (Some(_) | None, None) | (None, Some(_)) => Vec::new(),
+    };
+    let mode = request
+        .report
+        .map_or(GatherMode::Fresh, |_report| GatherMode::RetryDeferred);
+    let gathered = gather_comparison(
+        fundamentals,
+        broker_read,
+        &targets,
+        GatherPlan {
+            mode,
+            remembered: &remembered,
+            now: request.now,
+        },
+    )
+    .await;
+    let rows = rows_from_gathered(directory, &targets, &gathered);
+    match (memory, request.report) {
+        (Some(kept), Some(report)) => kept.refresh(report, gathered).await,
+        (Some(kept), None) => kept.remember_fresh(gathered).await,
+        (None, Some(_) | None) => {}
+    }
+    rows
+}
+
+pub(super) async fn build_comparison_rows_in<R: Runtime, P: PortTypes>(
+    app: &AppHandle<R>,
+    ports: &Ports<P>,
+    scope: ComparisonScope<'_>,
+    report: Option<&ReportKey>,
+) -> Vec<UiQuantComparisonRow> {
     let Some(directory) = app.try_state::<InstrumentDirectory>() else {
         return Vec::new();
     };
-    let held_vec = book.map_or_else(Vec::new, inputs::Book::held_symbols);
-    let targets =
-        select_multi_market_comparison_targets(directory.inner(), &held_vec, candidate_pool);
-    let mut pending = Vec::new();
-    for (entry, role) in &targets {
-        pending.push(gather_target(ports, entry, *role, now));
+    let held_vec = scope.book.map_or_else(Vec::new, inputs::Book::held_symbols);
+    let memory = app.try_state::<ComparisonMemory>();
+    rows_with_memory(
+        memory.as_ref().map(tauri::State::inner),
+        ports.fundamentals.as_ref(),
+        ports.broker_read.as_ref(),
+        directory.inner(),
+        RowsRequest {
+            held: &held_vec,
+            candidate_pool: scope.candidate_pool,
+            now: scope.now,
+            report,
+        },
+    )
+    .await
+}
+
+pub(super) async fn forget_unsealed_comparison<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(memory) = app.try_state::<ComparisonMemory>() {
+        memory.forget_unsealed().await;
     }
-    let gathered =
-        gather_concurrent_within(pending, COMPARISON_BUDGET, MAX_CONCURRENT_GATHERS).await;
-    let mut scored_inputs: Vec<(QuantStockInput, String)> = Vec::new();
-    let mut missing: Vec<UiQuantComparisonRow> = Vec::new();
-    for ((entry, role), result) in targets.iter().zip(gathered) {
-        match result {
-            Ok(found) => scored_inputs.push((found.input, found.fiscal_year)),
-            Err(data) => missing.push(base_row(entry, *role, data)),
-        }
+}
+
+pub(super) async fn seal_comparison_memory<R: Runtime>(app: &AppHandle<R>, report: ReportKey) {
+    if let Some(memory) = app.try_state::<ComparisonMemory>() {
+        memory.seal(report).await;
     }
-    comparison_rows(directory.inner(), &scored_inputs, missing)
 }

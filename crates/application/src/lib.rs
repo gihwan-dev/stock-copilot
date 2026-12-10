@@ -351,8 +351,10 @@ pub use macro_series::{
 
 mod research_inputs;
 pub use research_inputs::{
-    AnnualFundamentals, FundamentalsReading, MacroFactorKind, MacroFactorLevel, MacroFactorReading,
-    read_annual_fundamentals, read_annual_fundamentals_with_diagnostics, read_macro_factors,
+    AnnualFundamentals, ExplainedFundamentals, FundamentalsGap, FundamentalsOutage,
+    FundamentalsReading, MacroFactorKind, MacroFactorLevel, MacroFactorReading,
+    read_annual_fundamentals, read_annual_fundamentals_explained,
+    read_annual_fundamentals_with_diagnostics, read_macro_factors,
     read_macro_factors_with_diagnostics,
 };
 

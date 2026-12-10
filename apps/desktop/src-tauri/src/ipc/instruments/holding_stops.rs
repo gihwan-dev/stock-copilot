@@ -388,7 +388,16 @@ async fn fetch_single_bars(context: Arc<BarFetchContext>, instrument: QuoteInstr
             }
             CooldownPolicy::RetryImmediately => BarOutcome::Delayed,
         },
-        Err(_elapsed) => BarOutcome::Delayed,
+        Err(_elapsed) => {
+            remember_cooldown(
+                &context.state,
+                instrument.symbol(),
+                completed_at,
+                BarFailure::Delayed,
+            )
+            .await;
+            BarOutcome::Delayed
+        }
     };
     let _previous = context
         .fetched
@@ -407,6 +416,11 @@ async fn bars_within_budget(
     if plan.pending.is_empty() {
         return plan.resolved;
     }
+    let requested: Vec<Symbol> = plan
+        .pending
+        .iter()
+        .map(|instrument| instrument.symbol().clone())
+        .collect();
     let fetched = Arc::new(Mutex::new(BTreeMap::new()));
     let context = Arc::new(BarFetchContext {
         state: state.clone(),
@@ -429,7 +443,13 @@ async fn bars_within_budget(
     };
     match tokio::time::timeout(budgets.bars, run).await {
         Ok(()) => {}
-        Err(_elapsed) => {}
+        Err(_elapsed) => {
+            let abandoned_at = state.clock.now();
+            let finished = fetched.lock().await.keys().cloned().collect::<Vec<_>>();
+            for symbol in requested.iter().filter(|symbol| !finished.contains(symbol)) {
+                remember_cooldown(state, symbol, abandoned_at, BarFailure::Delayed).await;
+            }
+        }
     }
     let completed = fetched.lock().await;
     for (symbol, outcome) in completed.iter() {

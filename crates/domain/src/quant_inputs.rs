@@ -740,6 +740,54 @@ pub fn extract_annual_financials_or_zero_cash(
     extract_with_cash_requirement(lines, CashRequirement::ZeroFallback)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatementLayout {
+    General,
+    Financial,
+}
+
+fn financial_layout_markers() -> [(StatementSection, AccountPattern); 14] {
+    let income = StatementSection::Income;
+    let balance = StatementSection::BalanceSheet;
+    [
+        (income, "순이자이익"),
+        (income, "이자이익"),
+        (income, "순수수료이익"),
+        (income, "보험서비스결과"),
+        (income, "보험영업수익"),
+        (income, "보험수익"),
+        (income, "수입수수료"),
+        (balance, "예수부채"),
+        (balance, "고객예수금"),
+        (balance, "보험계약부채"),
+        (balance, "책임준비금"),
+        (balance, "투자계약부채"),
+        (balance, "대출채권"),
+        (balance, "신용카드자산"),
+    ]
+    .map(|(section, name)| (section, AccountPattern::normal(AccountName::new(name))))
+}
+
+#[must_use]
+pub fn statement_layout(lines: &[(UntrustedText, Amount)]) -> StatementLayout {
+    let parsed: Vec<ParsedLine<'_>> = lines
+        .iter()
+        .map(|(label, amount)| ParsedLine {
+            section: section_of(label),
+            account: label,
+            amount: *amount,
+        })
+        .collect();
+    let financial = financial_layout_markers().iter().any(|(section, pattern)| {
+        first_match(&parsed, *section, std::slice::from_ref(pattern)).is_some()
+    });
+    if financial {
+        StatementLayout::Financial
+    } else {
+        StatementLayout::General
+    }
+}
+
 #[must_use]
 pub fn extract_treasury_stock_abs(lines: &[(UntrustedText, Amount)]) -> Option<Amount> {
     let parsed: Vec<ParsedLine<'_>> = lines
@@ -1539,3 +1587,6 @@ mod treasury_and_label_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod layout_tests;

@@ -20,15 +20,22 @@ export type RecommendationGradeView =
 type SwapHintView = "considerSwap" | "none";
 export type LayerBadgeToneView = "primary" | "neutral" | "alert";
 
-export type ComparisonDataView =
-  | "scored"
-  | "keyMissing"
-  | "secContactMissing"
-  | "noFinancials"
-  | "notCollected"
-  | "shortHistory"
-  | "fetchFailed"
-  | "deferred";
+const comparisonData = z.enum([
+  "scored",
+  "keyMissing",
+  "secContactMissing",
+  "noFinancials",
+  "financialFormat",
+  "unreadableStatements",
+  "noShareCount",
+  "notCommonShare",
+  "notCollected",
+  "shortHistory",
+  "fetchFailed",
+  "deferred",
+]);
+
+export type ComparisonDataView = z.infer<typeof comparisonData>;
 
 export type CautionCodeView =
   | "insufficientData"
@@ -180,16 +187,7 @@ export const comparisonRow = z
     market: z.enum(["kr", "us"]).optional(),
     role: z.enum(["held", "candidate"]),
     detail: z.enum(["available", "unavailable"]).default("unavailable"),
-    data: z.enum([
-      "scored",
-      "keyMissing",
-      "secContactMissing",
-      "noFinancials",
-      "notCollected",
-      "shortHistory",
-      "fetchFailed",
-      "deferred",
-    ]),
+    data: comparisonData,
     scores: quantScores.nullable().default(null),
   })
   .transform((row): QuantComparisonRowView => {

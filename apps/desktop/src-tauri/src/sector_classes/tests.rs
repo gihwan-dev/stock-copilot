@@ -253,3 +253,63 @@ fn dashboard_reads_fund_and_unknown_while_the_shared_catalog_is_pending() {
     );
     assert_eq!(feed.inner.calls.load(Ordering::SeqCst), 1);
 }
+
+struct MovableClock(std::sync::atomic::AtomicI64);
+
+impl Clock for MovableClock {
+    fn now(&self) -> Timestamp {
+        at(self.0.load(Ordering::SeqCst))
+    }
+}
+
+struct PartialFeed {
+    inner: Feed,
+    compositions: AtomicUsize,
+}
+
+impl SectorFeed for PartialFeed {
+    fn catalog(&self) -> BoxFuture<'_, Result<SectorCatalog, PortError>> {
+        self.inner.catalog()
+    }
+
+    fn composition<'a>(
+        &'a self,
+        _sector: &'a SectorId,
+        _market: KnownMarket,
+    ) -> BoxFuture<'a, Result<SectorComposition, PortError>> {
+        let _seen = self.compositions.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(Err(denied(
+            ReadEndpoint::SectorComposition,
+        ))))
+    }
+}
+
+#[test]
+fn a_partial_catalog_is_reused_for_fifteen_minutes_before_refetching_every_sector() {
+    let start = 1_790_000_000;
+    let feed = Arc::new(PartialFeed {
+        inner: Feed::new(Catalog::Answers),
+        compositions: AtomicUsize::new(0),
+    });
+    let clock = Arc::new(MovableClock(std::sync::atomic::AtomicI64::new(start)));
+    let classes = SectorClasses::new(
+        Arc::<PartialFeed>::clone(&feed),
+        Arc::<MovableClock>::clone(&clock),
+    );
+    let masters = [master("005930", "STOCK")];
+    let _first = classification(&classes, &masters);
+    assert_eq!(feed.inner.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(feed.compositions.load(Ordering::SeqCst), 1);
+
+    for minute in 1..15 {
+        clock.0.store(start + minute * 60, Ordering::SeqCst);
+        let _again = classification(&classes, &masters);
+    }
+    assert_eq!(feed.inner.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(feed.compositions.load(Ordering::SeqCst), 1);
+
+    clock.0.store(start + 900, Ordering::SeqCst);
+    let _refreshed = classification(&classes, &masters);
+    assert_eq!(feed.inner.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(feed.compositions.load(Ordering::SeqCst), 2);
+}
