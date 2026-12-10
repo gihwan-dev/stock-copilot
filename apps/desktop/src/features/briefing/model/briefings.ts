@@ -9,12 +9,15 @@ import {
   type BriefingSummary,
   type BriefingsView,
   type JobRunClient,
-  type RetryableRefetchMs,
   type ScreenSources,
   type ScreenState,
 } from "../../../shared/ipc";
 import { queryKeys, screenKeys, type ExternalUrl } from "../../../shared/lib";
-import { detach } from "../../../shared/platform";
+import {
+  detach,
+  pacedRefetchMs,
+  type PacedRefetchMs,
+} from "../../../shared/platform";
 import {
   briefingActivity,
   type BriefingActivity,
@@ -76,8 +79,12 @@ export const useBriefings = (
   const query = useQuery({
     queryKey: screenKeys.briefings,
     queryFn: load,
-    refetchInterval: (current): RetryableRefetchMs =>
-      retryableRefetchMs(current.state.data),
+    refetchInterval: (current): PacedRefetchMs =>
+      pacedRefetchMs(
+        current,
+        retryableRefetchMs(current.state.data),
+        "failure",
+      ),
   });
   return {
     view: toScreenState(query.data, (data) => fill(data, scope)),

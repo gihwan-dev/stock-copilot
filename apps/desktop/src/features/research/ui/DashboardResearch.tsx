@@ -15,7 +15,11 @@ import {
   type EntityId,
   type ExternalUrl,
 } from "../../../shared/lib";
-import { focusResearchSection } from "../../../shared/platform";
+import {
+  focusResearchSection,
+  pacedRefetchMs,
+  type PacedRefetchMs,
+} from "../../../shared/platform";
 import { ComparisonPanel, type MarketFilter } from "./ComparisonGridPanel";
 import { ResearchInstrumentAction } from "./DeterministicPanels";
 import { LayerCards } from "./LayerCards";
@@ -145,17 +149,29 @@ const hasDeferredRows = (section: ResearchSection): "yes" | "no" =>
     ? "yes"
     : "no";
 
+type ResearchReply = Awaited<ReturnType<typeof getDashboardResearch>>;
+
+const researchPace = (
+  current: Parameters<typeof pacedRefetchMs>[0],
+  result: ResearchReply | undefined,
+): PacedRefetchMs => {
+  if (result?.kind === "err")
+    return pacedRefetchMs(current, retryableRefetchMs(result), "failure");
+  const refreshing =
+    result?.kind === "ok" &&
+    topics.some((topic) => result.value[topic].status === "refreshing");
+  return pacedRefetchMs(current, refreshing ? 5000 : 0, "pending");
+};
+
 const researchRefetchMs = (
-  result: Awaited<ReturnType<typeof getDashboardResearch>> | undefined,
-): 5000 | 60_000 | 300_000 | ReturnType<typeof retryableRefetchMs> => {
-  if (result?.kind === "err") {
-    const retry = retryableRefetchMs(result);
-    return retry === 0 ? 300_000 : retry;
-  }
-  if (result?.kind !== "ok") return 300_000;
-  if (topics.some((topic) => result.value[topic].status === "refreshing"))
-    return 5000;
-  return hasDeferredRows(result.value.candidates) === "yes" ? 60_000 : 300_000;
+  paced: PacedRefetchMs,
+  result: ResearchReply | undefined,
+): PacedRefetchMs | 60_000 | 300_000 => {
+  if (paced !== 0) return paced;
+  return result?.kind === "ok" &&
+    hasDeferredRows(result.value.candidates) === "yes"
+    ? 60_000
+    : 300_000;
 };
 
 const ResearchCardView = (props: {
@@ -186,7 +202,11 @@ export const useDashboardResearch = (
   const query = useQuery({
     queryKey: queryKeys.dashboardResearch,
     queryFn: getDashboardResearch,
-    refetchInterval: (current) => researchRefetchMs(current.state.data),
+    refetchInterval: (current) =>
+      researchRefetchMs(
+        researchPace(current, current.state.data),
+        current.state.data,
+      ),
   });
   const result = query.data;
   return (topic): DockWidgetSlot => {

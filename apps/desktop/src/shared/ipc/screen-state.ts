@@ -12,8 +12,7 @@ export type Fill = "empty" | "filled";
 const retryRefreshMs = 2000;
 const stoppedRefreshMs = 0;
 
-export type RetryableRefetchMs =
-  typeof retryRefreshMs | typeof stoppedRefreshMs;
+type RetryableRefetchMs = typeof retryRefreshMs | typeof stoppedRefreshMs;
 
 export const retryableRefetchMs = <T>(
   result: Result<T, IpcFailure> | undefined,

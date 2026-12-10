@@ -7,13 +7,16 @@ import {
   weeklyReviewActivity,
   type IpcFailure,
   type LiveTelemetryView,
-  type RetryableRefetchMs,
   type ScreenSources,
   type ScreenState,
   type WeeklyReviewView,
 } from "../../../shared/ipc";
 import { queryKeys, screenKeys, type Result } from "../../../shared/lib";
-import { detach } from "../../../shared/platform";
+import {
+  detach,
+  pacedRefetchMs,
+  type PacedRefetchMs,
+} from "../../../shared/platform";
 
 export type WeeklyReviewRefetchPhase = "idle" | "fetching";
 
@@ -39,8 +42,12 @@ export const useWeeklyReview = (
   const query = useQuery({
     queryKey: screenKeys.weeklyReview,
     queryFn: load,
-    refetchInterval: (current): RetryableRefetchMs =>
-      retryableRefetchMs(current.state.data),
+    refetchInterval: (current): PacedRefetchMs =>
+      pacedRefetchMs(
+        current,
+        retryableRefetchMs(current.state.data),
+        "failure",
+      ),
   });
   const taskRunning = useWeeklyReviewActivity();
   const retryPhase = retryRefetchPhase(query.fetchStatus, query.data);

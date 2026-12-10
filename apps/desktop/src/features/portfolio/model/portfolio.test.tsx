@@ -164,7 +164,7 @@ const pollingViews = ():
   };
 };
 
-test("useHoldingStops retries every 15 seconds on failure or delayed rows and stops once settled even with uncomputable rows", async ({
+test("useHoldingStops retries after 15 seconds, doubles the wait on consecutive failures, returns to 15 seconds for delayed rows, and stops once settled even with uncomputable rows", async ({
   onTestFinished,
 }) => {
   const views = pollingViews();
@@ -198,6 +198,9 @@ test("useHoldingStops retries every 15 seconds on failure or delayed rows and st
     status: "error",
     failure: retryable,
   });
+
+  await advance("interval");
+  expect(load).toHaveBeenCalledTimes(2);
 
   await advance("interval");
   expect(load).toHaveBeenCalledTimes(3);

@@ -43,6 +43,7 @@ export {
   showFrameMenu,
   useQuoteRequests,
 } from "./quote";
+export { pacedRefetchMs, type PacedRefetchMs } from "./refetch-pace";
 export const mountApp = (app: Readonly<ReactElement>): void => {
   const container = document.getElementById("root");
   if (container !== null) createRoot(container).render(app);

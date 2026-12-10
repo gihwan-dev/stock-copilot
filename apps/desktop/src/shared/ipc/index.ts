@@ -47,7 +47,6 @@ export {
   retryRefetchPhase,
   retryableRefetchMs,
   toScreenState,
-  type RetryableRefetchMs,
   type ScreenState,
 } from "./screen-state";
 export {

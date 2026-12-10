@@ -7,7 +7,6 @@ import {
   type HoldingStopsView,
   type IpcFailure,
   type PortfolioView,
-  type RetryableRefetchMs,
   type ScreenSources,
   type ScreenState,
 } from "../../../shared/ipc";
@@ -17,7 +16,11 @@ import {
   type EntityId,
   type Result,
 } from "../../../shared/lib";
-import { detach } from "../../../shared/platform";
+import {
+  detach,
+  pacedRefetchMs,
+  type PacedRefetchMs,
+} from "../../../shared/platform";
 
 export type RefetchPhase = "idle" | "fetching";
 
@@ -38,8 +41,12 @@ export const usePortfolio = (
     queryKey: screenKeys.portfolio,
     queryFn: load,
     enabled: availability === "enabled",
-    refetchInterval: (current): RetryableRefetchMs =>
-      retryableRefetchMs(current.state.data),
+    refetchInterval: (current): PacedRefetchMs =>
+      pacedRefetchMs(
+        current,
+        retryableRefetchMs(current.state.data),
+        "failure",
+      ),
   });
   return {
     view: toScreenState(query.data, () => "filled"),
@@ -54,12 +61,12 @@ export const usePortfolio = (
   };
 };
 
-const allocationRefetchMs = (
+const sectorPending = (
   reply: Result<AllocationView, IpcFailure> | undefined,
-): RetryableRefetchMs =>
+): "yes" | "no" =>
   reply?.kind === "ok" && reply.value.sectorRefresh === "pending"
-    ? 2000
-    : retryableRefetchMs(reply);
+    ? "yes"
+    : "no";
 
 export const useAllocation = (
   load: ScreenSources["allocation"],
@@ -67,8 +74,14 @@ export const useAllocation = (
   const query = useQuery({
     queryKey: screenKeys.allocation,
     queryFn: load,
-    refetchInterval: (state): RetryableRefetchMs =>
-      allocationRefetchMs(state.state.data),
+    refetchInterval: (current): PacedRefetchMs =>
+      sectorPending(current.state.data) === "yes"
+        ? pacedRefetchMs(current, 2000, "pending")
+        : pacedRefetchMs(
+            current,
+            retryableRefetchMs(current.state.data),
+            "failure",
+          ),
   });
   return toScreenState(query.data, (data) =>
     data.instruments.length === 0 ? "empty" : "filled",
@@ -96,17 +109,25 @@ export const useAllocationActivity = (
 
 export type HoldingStopsState = ScreenState<HoldingStopsView>;
 
-type HoldingStopsPolling = "retry" | "settled";
+type HoldingStopsPolling = "failure" | "pending" | "settled";
 
 const holdingStopsPolling = (
   reply: Result<HoldingStopsView, IpcFailure> | undefined,
 ): HoldingStopsPolling => {
   if (reply === undefined) return "settled";
-  if (reply.kind === "err") return "retry";
+  if (reply.kind === "err") return "failure";
   return reply.value.rows.some((row) => row.reading.kind === "delayed")
-    ? "retry"
+    ? "pending"
     : "settled";
 };
+
+const holdingStopsRefetchMs = (
+  current: Parameters<typeof pacedRefetchMs>[0],
+  polling: HoldingStopsPolling,
+): PacedRefetchMs =>
+  polling === "settled"
+    ? pacedRefetchMs(current, 0, "pending")
+    : pacedRefetchMs(current, 15_000, polling);
 
 export const useHoldingStops = (
   load: ScreenSources["holdingStops"],
@@ -114,8 +135,8 @@ export const useHoldingStops = (
   const query = useQuery({
     queryKey: screenKeys.holdingStops,
     queryFn: load,
-    refetchInterval: (state) =>
-      holdingStopsPolling(state.state.data) === "retry" ? 15_000 : false,
+    refetchInterval: (current): PacedRefetchMs =>
+      holdingStopsRefetchMs(current, holdingStopsPolling(current.state.data)),
   });
   return toScreenState(query.data, () => "filled");
 };
