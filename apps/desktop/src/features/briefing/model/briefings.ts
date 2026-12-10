@@ -94,10 +94,12 @@ export const useBriefings = (
 
 export const useBriefingActivity = (
   load: JobRunClient["load"],
+  mode: "load" | "observe" = "load",
 ): ((scope: ActivityScope) => BriefingActivity) => {
   const query = useQuery({
     queryKey: [...queryKeys.status, "activity"],
     queryFn: load,
+    enabled: mode === "load",
     refetchInterval: (current): ActivityRefreshMs =>
       activityRefreshMs(current.state.data),
   });

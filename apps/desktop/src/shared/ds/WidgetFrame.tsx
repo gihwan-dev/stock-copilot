@@ -1,5 +1,5 @@
-import { createContext, use, type ReactElement } from "react";
-import type { DockPanel, UiText } from "../lib";
+import { createContext, use, useMemo, type ReactElement } from "react";
+import type { DockPanel, DockWidgetLoading, UiText } from "../lib";
 import { useWidgetAppearance } from "./AppFrame";
 
 const frameClasses = {
@@ -9,15 +9,26 @@ const frameClasses = {
   "16": "flex flex-col w-full bg-surface p-space-4",
 } as const;
 
-const WidgetContext = createContext<UiText | undefined>(undefined);
-export const useWidgetTitle = (): UiText | undefined => use(WidgetContext);
+type Widget = {
+  readonly title: UiText;
+  readonly presentation: "static" | "tab";
+};
+const WidgetContext = createContext<Widget | undefined>(undefined);
+export const useWidgetContext = (): Widget | undefined => use(WidgetContext);
+export const useWidgetTitle = (): UiText | undefined => {
+  const widget = useWidgetContext();
+  return widget?.presentation === "tab" ? widget.title : undefined;
+};
 
 type Props = {
+  readonly presentation?: "static" | "tab";
+  readonly loading: DockWidgetLoading;
   readonly panel: DockPanel;
   readonly title: UiText;
   readonly children: ReactElement;
 };
 const FrameBody = (props: {
+  readonly loading: DockWidgetLoading;
   readonly panel: DockPanel;
   readonly title: UiText;
   readonly inset: "0" | "4" | "8" | "16";
@@ -25,6 +36,7 @@ const FrameBody = (props: {
 }): ReactElement => (
   <div
     data-widget-frame={props.panel}
+    data-widget-loading={props.loading.phase}
     data-context-scope="frame"
     data-context-label={props.title}
     className={frameClasses[props.inset]}
@@ -36,9 +48,14 @@ const FrameBody = (props: {
 );
 export const WidgetFrame = (props: Props): ReactElement => {
   const appearance = useWidgetAppearance();
+  const widget = useMemo<Widget>(
+    () => ({ title: props.title, presentation: props.presentation ?? "tab" }),
+    [props.title, props.presentation],
+  );
   return (
-    <WidgetContext value={props.title}>
+    <WidgetContext value={widget}>
       <FrameBody
+        loading={props.loading}
         panel={props.panel}
         title={props.title}
         inset={appearance.padding}

@@ -122,6 +122,14 @@ test("U-09 home overview shows loading, empty, error and ready states with appro
 
     const loading = w.mount(w.scenarios.loading());
     await w.waitText(loading, "현황을 불러오는 중이에요");
+    for (const panel of ["overview", "positions", "allocation"]) {
+      const bar = loading.container.querySelector(
+        `[data-tab-id="${panel}"] button`,
+      ).parentElement;
+      assert.ok(
+        bar.querySelector(`[data-dock-loading="${panel}"][role="status"]`),
+      );
+    }
     w.cleanup();
 
     const empty = w.mount(w.scenarios.empty());
@@ -212,6 +220,14 @@ test("U-10 allocation and concentration show loading, empty, error and ready sta
 
     const updating = w.mount(w.scenarios.sectorRefresh());
     const initial = await w.waitText(updating, "업종을 확인하고 있어요");
+    const frame = updating.container.querySelector(
+      '[data-tab-id="allocation"]',
+    );
+    assert.ok(frame.querySelector('[data-dock-loading="allocation"]'));
+    assert.equal(
+      frame.querySelector('[data-ui-card-header] [role="status"]'),
+      null,
+    );
     for (const label of [
       "예시바이오",
       "ETF·펀드",
@@ -227,6 +243,7 @@ test("U-10 allocation and concentration show loading, empty, error and ready sta
       false,
     );
     await w.awaitSector(updating);
+    assert.equal(frame.querySelector("[data-dock-loading]"), null);
     assert.ok(
       updating.container.textContent.includes("원화로 합산한 총액 기준"),
     );

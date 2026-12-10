@@ -1,4 +1,16 @@
+import type { ReactElement } from "react";
 import type { TabNode, WorkspaceModel } from "react-resizable-panels";
+import type { FreeText, UiText } from "./brand";
+
+export type DockWidgetLoading = {
+  readonly phase: "idle" | "fetching";
+  readonly label: UiText;
+  readonly detail?: FreeText;
+};
+export type DockWidgetSlot = {
+  readonly content: ReactElement;
+  readonly loading: DockWidgetLoading;
+};
 
 export const dockPanels = [
   "overview",

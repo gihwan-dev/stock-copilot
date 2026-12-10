@@ -125,7 +125,10 @@ test("한 조사가 실패해도 보관된 분석과 근거는 열리고 갱신 
 
       await activate(page, "economy");
       const economy = report(page, "economy");
-      const updating = economy.getByText("새 자료를 확인하고 있어요.");
+      const updating = page.locator('[data-dock-loading="economy"]');
+      await expect(economy.getByText("새 자료를 확인하고 있어요.")).toHaveCount(
+        0,
+      );
       await expect(updating).toBeVisible();
       await evidence(economy).press("Enter");
       await page.clock.fastForward(5100);
@@ -141,6 +144,114 @@ test("한 조사가 실패해도 보관된 분석과 근거는 열리고 갱신 
       ).toHaveCount(0);
       await activate(page, "holdings");
       await expect(failed).toHaveCount(0);
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+test("새 후보 조회와 조사 진행 중에도 탭과 보존된 본문은 0px 이동한다", async () => {
+  await withAuditServer(async (target) => {
+    const page = await open(target, "home-research-stress", "fake");
+    try {
+      await activate(page, "candidates");
+      const body = report(page, "candidates");
+      const badge = page.locator(
+        '.flexlayout__tab_toolbar [data-dock-loading="candidates"]',
+      );
+      const points = [
+        ...["분석 기준", "시장별 비교 보기", "주목할 새 후보"].map((name) =>
+          body.getByText(name, { exact: true }),
+        ),
+        body
+          .locator("table")
+          .filter({
+            has: page.getByText("새 후보 정량 비교 (100점 만점)", {
+              exact: true,
+            }),
+          })
+          .locator("thead"),
+      ];
+      const geometry = async () => ({
+        tabs: await page
+          .locator(".flexlayout__tab_button")
+          .evaluateAll((tabs) =>
+            tabs.map((tab) => {
+              const { x, width } = tab.getBoundingClientRect();
+              return [x, width];
+            }),
+          ),
+        top: await Promise.all(
+          points.map((point) =>
+            point.evaluate((el) => el.getBoundingClientRect().top),
+          ),
+        ),
+      });
+      await expect(points[2]).toBeAttached();
+      await expect(badge).toHaveCount(0);
+      const before = await geometry();
+      const stamp = body.locator("[data-ui-card-header]").first();
+      const previousStamp = await stamp.innerText();
+      await page.evaluate(() => {
+        const ipc = globalThis.__TAURI_INTERNALS__;
+        const invoke = ipc.invoke.bind(ipc);
+        let first = true;
+        ipc.invoke = async (command, ...args) => {
+          const value = await invoke(command, ...args);
+          if (command !== "get_dashboard_research") return value;
+          if (first) {
+            first = false;
+            await new Promise((resolve) => {
+              globalThis.finishCandidateFetch = resolve;
+            });
+            return {
+              ...value,
+              candidates: {
+                ...value.candidates,
+                status: "refreshing",
+                progress: { completed: "3", total: "8" },
+              },
+            };
+          }
+          return {
+            ...value,
+            candidates: {
+              ...value.candidates,
+              asOf: "2026-12-10T09:35:00+09:00",
+            },
+          };
+        };
+      });
+      await page.clock.fastForward(300100);
+      await expect(badge).toHaveText("갱신 중");
+      assert.deepEqual(await geometry(), before);
+      await page.evaluate(() => globalThis.finishCandidateFetch());
+      await expect(badge).toHaveAccessibleName("재무 보충");
+      assert.deepEqual(await geometry(), before);
+      await expect(page.locator('[data-dock-loading="holdings"]')).toHaveCount(
+        0,
+      );
+      await activate(page, "holdings");
+      await expect(badge).toHaveCount(0);
+      await activate(page, "candidates");
+      await expect(badge).toBeVisible();
+      const toolbar = badge.locator("..");
+      const right = await badge.evaluate(
+        (el) => el.getBoundingClientRect().right,
+      );
+      for (const path of ["popout-float", "max"]) {
+        const control = toolbar.locator(
+          `button[data-layout-path$="/button/${path}"]`,
+        );
+        await expect(control).toBeVisible();
+        assert.ok(right <= (await control.boundingBox()).x);
+      }
+      assert.deepEqual(await geometry(), before);
+      await page.clock.fastForward(5100);
+      await expect(badge).toHaveCount(0);
+      await expect(body).toHaveAttribute("data-widget-loading", "idle");
+      await expect(stamp).not.toHaveText(previousStamp);
+      assert.deepEqual(await geometry(), before);
     } finally {
       await page.close();
     }
@@ -448,7 +559,7 @@ const renderBody = () => {
   if (mode === "positions") {
     return (
       <ScrollArea direction="both" dockPanel="positions" label={free("보유 종목")}>
-        <WidgetFrame panel="positions" title={free("보유 종목")}>
+        <WidgetFrame panel="positions" title={free("보유 종목")} loading={{phase:"idle",label:free("갱신 중")}}>
           <HoldingsCard
             holdings={holdings}
             stops={stops}
@@ -465,7 +576,7 @@ const renderBody = () => {
         data-clamped-host=""
         style={{ height: "100%", width: "100%", overflowY: "auto", overflowX: "hidden" }}
       >
-        <WidgetFrame panel="positions" title={free("보유 종목")}>
+        <WidgetFrame panel="positions" title={free("보유 종목")} loading={{phase:"idle",label:free("갱신 중")}}>
           <HoldingsCard
             holdings={holdings}
             stops={stops}
@@ -479,7 +590,7 @@ const renderBody = () => {
   if (mode === "briefing") {
     return (
       <ScrollArea direction="both" dockPanel="briefing" label={free("오늘 브리핑")}>
-        <WidgetFrame panel="briefing" title={free("오늘 브리핑")}>
+        <WidgetFrame panel="briefing" title={free("오늘 브리핑")} loading={{phase:"idle",label:free("갱신 중")}}>
           <ContextScope gap="space-4" label={free("오늘 브리핑")} kind="frame">
             <BriefingCard
               presentation="summary"
@@ -506,7 +617,7 @@ const renderBody = () => {
         data-clamped-host=""
         style={{ height: "100%", width: "100%", overflowY: "auto", overflowX: "hidden" }}
       >
-        <WidgetFrame panel="briefing" title={free("오늘 브리핑")}>
+        <WidgetFrame panel="briefing" title={free("오늘 브리핑")} loading={{phase:"idle",label:free("갱신 중")}}>
           <ContextScope gap="space-4" label={free("오늘 브리핑")} kind="frame">
             <BriefingCard
               presentation="summary"
@@ -530,7 +641,7 @@ const renderBody = () => {
   if (mode === "signals") {
     return (
       <ScrollArea direction="both" dockPanel="signals" label={free("신호")}>
-        <WidgetFrame panel="signals" title={free("신호")}>
+        <WidgetFrame panel="signals" title={free("신호")} loading={{phase:"idle",label:free("갱신 중")}}>
           <SignalCards
             sources={signalSources}
             footer={
@@ -547,7 +658,7 @@ const renderBody = () => {
   if (mode === "short-widget") {
     return (
       <ScrollArea direction="both" dockPanel="briefing" label={free("오늘 브리핑")}>
-        <WidgetFrame panel="briefing" title={free("오늘 브리핑")}>
+        <WidgetFrame panel="briefing" title={free("오늘 브리핑")} loading={{phase:"idle",label:free("갱신 중")}}>
           <WeeklyReviewCard
             load={() => Promise.resolve({ kind: "ok", value: weeklyReviewView })}
             onOpenInstrument={() => {}}
@@ -558,9 +669,9 @@ const renderBody = () => {
   }
   return (
     <ScrollArea direction="both" dockPanel="allocation" label={free("자산배분과 쏠림")}>
-      <WidgetFrame panel="allocation" title={free("자산배분과 쏠림")}>
+      <WidgetFrame panel="allocation" title={free("자산배분과 쏠림")} loading={{phase:"idle",label:free("갱신 중")}}>
         <AllocationSection
-          load={() => Promise.resolve({ kind: "ok", value: allocationView })}
+          view={{status:"ready", data:allocationView}}
           retry={() => {}}
         />
       </WidgetFrame>

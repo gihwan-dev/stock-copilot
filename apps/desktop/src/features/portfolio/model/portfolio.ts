@@ -1,6 +1,5 @@
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  retryRefetchPhase,
   retryableRefetchMs,
   toScreenState,
   type AllocationView,
@@ -44,7 +43,7 @@ export const usePortfolio = (
   });
   return {
     view: toScreenState(query.data, () => "filled"),
-    phase: retryRefetchPhase(query.fetchStatus, query.data),
+    phase: query.isFetching ? "fetching" : "idle",
     retry: (): void => {
       detach({
         kind: "invalidate-queries",
@@ -57,9 +56,11 @@ export const usePortfolio = (
 
 export const useAllocation = (
   load: ScreenSources["allocation"],
+  availability: "enabled" | "waiting",
 ): { readonly view: AllocationScreenState; readonly phase: RefetchPhase } => {
   const query = useQuery({
     queryKey: screenKeys.allocation,
+    enabled: availability === "enabled",
     queryFn: load,
     refetchInterval: (state): RetryableRefetchMs => {
       const reply = state.state.data;
@@ -73,7 +74,7 @@ export const useAllocation = (
     view: toScreenState(query.data, (data) =>
       data.instruments.length === 0 ? "empty" : "filled",
     ),
-    phase: retryRefetchPhase(query.fetchStatus, query.data),
+    phase: query.isFetching ? "fetching" : "idle",
   };
 };
 
@@ -93,9 +94,11 @@ const holdingStopsPolling = (
 
 export const useHoldingStops = (
   load: ScreenSources["holdingStops"],
+  availability: "enabled" | "waiting" = "enabled",
 ): HoldingStopsState => {
   const query = useQuery({
     queryKey: screenKeys.holdingStops,
+    enabled: availability === "enabled",
     queryFn: load,
     refetchInterval: (state) =>
       holdingStopsPolling(state.state.data) === "retry" ? 15_000 : false,
@@ -103,16 +106,8 @@ export const useHoldingStops = (
   return toScreenState(query.data, () => "filled");
 };
 
-const stopsNeedRetry = (stops: HoldingStopsState): "yes" | "no" =>
-  stops.status === "error" ||
-  (stops.status === "ready" &&
-    stops.data.rows.some((row) => row.reading.kind === "delayed"))
-    ? "yes"
-    : "no";
-
-export const useHoldingStopsPhase = (stops: HoldingStopsState): RefetchPhase =>
-  useIsFetching({ queryKey: screenKeys.holdingStops }) > 0 &&
-  stopsNeedRetry(stops) === "yes"
+export const useHoldingStopsPhase = (): RefetchPhase =>
+  useIsFetching({ queryKey: screenKeys.holdingStops }) > 0
     ? "fetching"
     : "idle";
 

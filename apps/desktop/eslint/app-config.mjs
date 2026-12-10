@@ -460,6 +460,28 @@ export const appConfig = (
         "functional/no-expression-statements",
       ]),
     }),
+    {
+      files: ["src/shared/ds/docking/DockWorkspace.tsx"],
+      rules: {
+        "functional/immutable-data": [
+          "error",
+          {
+            ignoreClasses: false,
+            ignoreImmediateMutation: false,
+            ignoreAccessorPattern: ["renderValues.buttons"],
+          },
+        ],
+        "functional/no-expression-statements": [
+          "error",
+          {
+            ignoreVoid: true,
+            ignoreSelfReturning: false,
+            ignoreCodePattern:
+              "^renderValues\\.buttons\\.push\\(indicator\\);$",
+          },
+        ],
+      },
+    },
     ...PLATFORM_FILE_ALLOWLIST.map((file) => ({
       files: [file],
       rules: {

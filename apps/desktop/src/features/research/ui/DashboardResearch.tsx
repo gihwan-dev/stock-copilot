@@ -4,7 +4,6 @@ import { Card, DataText, Inline, Stack, Text } from "../../../shared/ds";
 import {
   getDashboardResearch,
   openExternal,
-  retryRefetchPhase,
   retryableRefetchMs,
   type ResearchEntryView,
   type ResearchSection,
@@ -12,6 +11,7 @@ import {
 } from "../../../shared/ipc";
 import {
   queryKeys,
+  type DockWidgetSlot,
   type EntityId,
   type ExternalUrl,
 } from "../../../shared/lib";
@@ -162,16 +162,11 @@ const ResearchCardView = (props: {
   readonly topic: Topic;
   readonly section: ResearchSection | undefined;
   readonly pending: "yes" | "no";
-  readonly refetching: "yes" | "no";
   readonly open: (symbol: EntityId) => void;
 }): ReactElement => (
   <Card
     title={researchText[props.topic]}
-    meta={researchCardMeta(
-      props.section?.asOf ?? null,
-      props.section?.progress,
-    )}
-    activity={researchCardActivity(props.section, props.refetching)}
+    meta={researchCardMeta(props.section?.asOf ?? null)}
   >
     {props.section === undefined ? (
       <Text tone={props.pending === "yes" ? "ink-muted" : "alert"}>
@@ -187,23 +182,25 @@ const ResearchCardView = (props: {
 
 export const useDashboardResearch = (
   open: (symbol: EntityId) => void,
-): ((topic: Topic) => ReactElement) => {
+): ((topic: Topic) => DockWidgetSlot) => {
   const query = useQuery({
     queryKey: queryKeys.dashboardResearch,
     queryFn: getDashboardResearch,
     refetchInterval: (current) => researchRefetchMs(current.state.data),
   });
   const result = query.data;
-  const refetching: "yes" | "no" =
-    retryRefetchPhase(query.fetchStatus, result) === "fetching" ? "yes" : "no";
-  const pending: "yes" | "no" = query.isPending ? "yes" : "no";
-  return (topic): ReactElement => (
-    <ResearchCardView
-      topic={topic}
-      section={result?.kind === "ok" ? result.value[topic] : undefined}
-      pending={pending}
-      refetching={refetching}
-      open={open}
-    />
-  );
+  return (topic): DockWidgetSlot => {
+    const section = result?.kind === "ok" ? result.value[topic] : undefined;
+    return {
+      loading: researchCardActivity(section, query.isFetching ? "yes" : "no"),
+      content: (
+        <ResearchCardView
+          topic={topic}
+          section={section}
+          pending={query.isPending ? "yes" : "no"}
+          open={open}
+        />
+      ),
+    };
+  };
 };

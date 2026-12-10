@@ -446,3 +446,42 @@ test("just check lints test and harness scripts", () => {
     /^ {4}apps\/desktop\/node_modules\/\.bin\/eslint --max-warnings 0 --config apps\/desktop\/eslint\.scripts\.config\.mjs apps\/desktop\/tests apps\/desktop\/eslint apps\/desktop\/eslint\.config\.mjs apps\/desktop\/eslint\.scripts\.config\.mjs harness$/m,
   );
 });
+
+test("FlexLayout can append its loading indicator only in the workspace toolbar callback", async () => {
+  const dock = "src/shared/ds/docking/DockWorkspace.tsx";
+  const sibling = "src/shared/ds/docking/DockLoading.tsx";
+  const check = async (file, statement) => {
+    const [result] = await appLinter.lintText(
+      `import type { ITabSetRenderValues } from "flexlayout-react";
+       import type { ReactElement } from "react";
+       export function probe(renderValues: ITabSetRenderValues, indicator: ReactElement): void {
+         ${statement}
+       }`,
+      { filePath: join(desktopRoot, file) },
+    );
+    assert.equal(result.fatalErrorCount, 0);
+    return result.messages
+      .map(({ ruleId }) => ruleId)
+      .filter((id) =>
+        [
+          "functional/immutable-data",
+          "functional/no-expression-statements",
+        ].includes(id),
+      )
+      .sort();
+  };
+  const append = "renderValues.buttons.push(indicator);";
+  const both = [
+    "functional/immutable-data",
+    "functional/no-expression-statements",
+  ];
+  assert.deepEqual(await check(dock, append), []);
+  assert.deepEqual(await check(sibling, append), both);
+  assert.deepEqual(
+    await check(dock, "renderValues.stickyButtons.push(indicator);"),
+    both,
+  );
+  assert.deepEqual(await check(dock, "renderValues.buttons.splice(0, 1);"), [
+    "functional/no-expression-statements",
+  ]);
+});

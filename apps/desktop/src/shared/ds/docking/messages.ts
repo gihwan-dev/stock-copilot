@@ -11,6 +11,7 @@ export const dockTitle = {
   economy: "경제와 산업 동향" as UiText,
 } as const;
 export const dockText = {
+  refreshing: "갱신 중" as UiText,
   workspace: "대시보드 위젯" as UiText,
   add: "위젯 추가" as UiText,
   open: "열림" as UiText,

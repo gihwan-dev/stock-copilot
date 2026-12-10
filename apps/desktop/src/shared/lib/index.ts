@@ -74,6 +74,7 @@ export {
   externalUrlSchema,
   freeTextSchema,
 } from "./brand";
+export type { DockWidgetSlot, DockWidgetLoading } from "./dock-panels";
 export {
   defaultDock,
   dockPanels,

@@ -52,6 +52,7 @@ export const DS_KEYWORDS = [
   "grid",
   "inline-grid",
   "hidden",
+  "invisible",
   "relative",
   "static",
   "z-auto",

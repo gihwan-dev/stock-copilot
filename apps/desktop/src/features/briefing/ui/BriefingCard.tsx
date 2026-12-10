@@ -137,7 +137,7 @@ const SummaryCard = (props: {
 const ReadyBriefing = (props: {
   readonly latest: BriefingSummary;
   readonly past: readonly BriefingSummary[];
-  readonly presentation: "summary" | "full" | undefined;
+  readonly presentation: "summary" | "dock-summary" | "full" | undefined;
   readonly activity: (scope: ActivityScope) => BriefingActivity;
   readonly refetchPhase: BriefingRefetchPhase;
   readonly runOf: (kind: BriefingKind) => BriefingRun;
@@ -146,7 +146,7 @@ const ReadyBriefing = (props: {
   readonly openHistory: () => void;
   readonly openInstrument: ((symbol: EntityId) => void) | undefined;
 }): ReactElement =>
-  props.presentation === "summary" ? (
+  props.presentation === "summary" || props.presentation === "dock-summary" ? (
     <SummaryCard
       latest={props.latest}
       past={props.past}
@@ -171,16 +171,20 @@ const ReadyBriefing = (props: {
     />
   );
 
+const idleActivity = (): BriefingActivity => "idle";
+
 export const BriefingCard = (props: {
   readonly load: Load;
   readonly jobs: JobRunClient;
-  readonly presentation?: "summary" | "full";
+  readonly presentation?: "summary" | "dock-summary" | "full";
   readonly onOpenHistory: () => void;
   readonly onOpenInstrument?: (symbol: EntityId) => void;
   readonly layout?: BriefingLayout;
 }): ReactElement => {
   const briefings = useBriefings(props.load, "latest");
-  const activity = useBriefingActivity(props.jobs.load);
+  const trackedActivity = useBriefingActivity(props.jobs.load);
+  const activity =
+    props.presentation === "dock-summary" ? idleActivity : trackedActivity;
   const runOf = useBriefingRuns(props.jobs);
   const emptyRuns = sessionKinds.map((kind): KindRun => ({
     kind,

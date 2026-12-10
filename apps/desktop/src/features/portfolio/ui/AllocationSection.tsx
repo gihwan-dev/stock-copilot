@@ -12,13 +12,9 @@ import {
   Text,
   TimestampText,
 } from "../../../shared/ds";
-import type {
-  AllocationRow,
-  AllocationView,
-  ScreenSources,
-} from "../../../shared/ipc";
+import type { AllocationRow, AllocationView } from "../../../shared/ipc";
 import { portfolioText, type PortfolioMessageKey } from "../messages";
-import { useAllocation, type AllocationScreenState } from "../model/portfolio";
+import type { AllocationScreenState } from "../model/portfolio";
 
 const TableRoot = Table.Root;
 const TableHead = Table.Head;
@@ -215,15 +211,10 @@ const AllocationBody = (props: {
 };
 
 export const AllocationSection = (props: {
-  readonly load: ScreenSources["allocation"];
+  readonly view: AllocationScreenState;
   readonly retry: () => void;
 }): ReactElement => {
-  const allocation = useAllocation(props.load);
-  const ready =
-    allocation.view.status === "ready" ? allocation.view.data : undefined;
-  const sectorPending = ready?.sectorRefresh === "pending";
-  const phase =
-    sectorPending || allocation.phase === "fetching" ? "fetching" : "idle";
+  const ready = props.view.status === "ready" ? props.view.data : undefined;
   return (
     <Card
       title={portfolioText("allocationSection", "ko")}
@@ -233,15 +224,8 @@ export const AllocationSection = (props: {
           <TimestampText value={ready.recordedAt} />
         )
       }
-      activity={{
-        phase,
-        label: portfolioText(
-          sectorPending ? "sectorPendingShort" : "refreshing",
-          "ko",
-        ),
-      }}
     >
-      <AllocationBody view={allocation.view} retry={props.retry} />
+      <AllocationBody view={props.view} retry={props.retry} />
     </Card>
   );
 };

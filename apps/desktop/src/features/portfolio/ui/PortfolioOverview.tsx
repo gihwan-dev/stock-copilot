@@ -9,16 +9,20 @@ import {
 import type {
   CommandFailureReason,
   IpcFailure,
-  PortfolioView,
   ScreenSources,
 } from "../../../shared/ipc";
-import { text, type EntityId, type UiText } from "../../../shared/lib";
+import {
+  text,
+  type EntityId,
+  type DockWidgetSlot,
+  type UiText,
+} from "../../../shared/lib";
 import { portfolioText, type PortfolioMessageKey } from "../messages";
 import {
   useHoldingStops,
   useHoldingStopsPhase,
   usePortfolio,
-  type RefetchPhase,
+  useAllocation,
 } from "../model/portfolio";
 import { AllocationSection } from "./AllocationSection";
 import { HoldingsCard } from "./HoldingsCard";
@@ -74,60 +78,12 @@ type Props = {
   readonly onOpenInstrument: (symbol: EntityId) => void;
   readonly onOpenTransactions: () => void;
   readonly reports: Readonly<
-    Record<"holdings" | "candidates" | "economy", ReactElement>
+    Record<"holdings" | "candidates" | "economy", DockWidgetSlot>
   >;
-  readonly briefing: ReactElement;
-  readonly signals: ReactElement;
+  readonly briefing: DockWidgetSlot;
+  readonly signals: DockWidgetSlot;
   readonly startup: ReactElement | undefined;
 };
-
-const Positions = (props: {
-  readonly view: PortfolioView;
-  readonly load: ScreenSources["holdingStops"];
-  readonly portfolioPhase: RefetchPhase;
-  readonly onOpenInstrument: (symbol: EntityId) => void;
-  readonly onOpenTransactions: () => void;
-}): ReactElement => {
-  const stops = useHoldingStops(props.load);
-  const stopsPhase = useHoldingStopsPhase(stops);
-  const phase: RefetchPhase =
-    props.portfolioPhase === "fetching" || stopsPhase === "fetching"
-      ? "fetching"
-      : "idle";
-  return (
-    <HoldingsCard
-      holdings={props.view.holdings}
-      stops={stops}
-      recordedAt={props.view.recordedAt}
-      refetchPhase={phase}
-      onOpenInstrument={props.onOpenInstrument}
-      onOpenTransactions={props.onOpenTransactions}
-    />
-  );
-};
-
-const accountSections = (
-  ready: {
-    readonly view: PortfolioView;
-    readonly retry: () => void;
-    readonly phase: RefetchPhase;
-  },
-  props: Props,
-): Readonly<Record<"overview" | "positions" | "allocation", ReactElement>> => ({
-  overview: <SummaryCard view={ready.view} refetchPhase={ready.phase} />,
-  positions: (
-    <Positions
-      view={ready.view}
-      load={props.sources.holdingStops}
-      portfolioPhase={ready.phase}
-      onOpenInstrument={props.onOpenInstrument}
-      onOpenTransactions={props.onOpenTransactions}
-    />
-  ),
-  allocation: (
-    <AllocationSection load={props.sources.allocation} retry={ready.retry} />
-  ),
-});
 
 const AccountNotice = (props: {
   readonly state: Exclude<
@@ -157,11 +113,69 @@ const AccountNotice = (props: {
   }
 };
 
-const unavailableSections = (
-  state: Exclude<ReturnType<typeof usePortfolio>["view"], { status: "ready" }>,
-): ReturnType<typeof accountSections> => {
-  const notice = <AccountNotice state={state} />;
-  return { overview: notice, positions: notice, allocation: notice };
+const allocationLoading = (
+  allocation: ReturnType<typeof useAllocation>,
+): DockWidgetSlot["loading"] => {
+  const sectorPending =
+    allocation.view.status === "ready" &&
+    allocation.view.data.sectorRefresh === "pending";
+  return {
+    phase: sectorPending ? "fetching" : allocation.phase,
+    label: portfolioText(
+      sectorPending ? "sectorPendingShort" : "refreshing",
+      "ko",
+    ),
+  };
+};
+
+const useAccountSections = (
+  portfolio: ReturnType<typeof usePortfolio>,
+  props: Props,
+): Readonly<
+  Record<"overview" | "positions" | "allocation", DockWidgetSlot>
+> => {
+  const view = portfolio.view;
+  const availability = view.status === "ready" ? "enabled" : "waiting";
+  const stops = useHoldingStops(props.sources.holdingStops, availability);
+  const stopsPhase = useHoldingStopsPhase();
+  const allocation = useAllocation(props.sources.allocation, availability);
+  const loading = {
+    phase: portfolio.phase,
+    label: portfolioText("refreshing", "ko"),
+  };
+  if (view.status !== "ready") {
+    const notice = { content: <AccountNotice state={view} />, loading };
+    return { overview: notice, positions: notice, allocation: notice };
+  }
+  return {
+    overview: { content: <SummaryCard view={view.data} />, loading },
+    positions: {
+      content: (
+        <HoldingsCard
+          holdings={view.data.holdings}
+          stops={stops}
+          recordedAt={view.data.recordedAt}
+          onOpenInstrument={props.onOpenInstrument}
+          onOpenTransactions={props.onOpenTransactions}
+        />
+      ),
+      loading: {
+        phase: stopsPhase === "fetching" ? stopsPhase : portfolio.phase,
+        label: portfolioText(
+          stopsPhase === "fetching" && portfolio.phase === "idle"
+            ? "refreshingStops"
+            : "refreshing",
+          "ko",
+        ),
+      },
+    },
+    allocation: {
+      content: (
+        <AllocationSection view={allocation.view} retry={portfolio.retry} />
+      ),
+      loading: allocationLoading(allocation),
+    },
+  };
 };
 
 export const PortfolioOverview = (props: Props): ReactElement => {
@@ -170,6 +184,7 @@ export const PortfolioOverview = (props: Props): ReactElement => {
     props.startup === undefined ? "enabled" : "waiting",
   );
   const view = portfolio.view;
+  const sections = useAccountSections(portfolio, props);
   if (props.startup !== undefined)
     return (
       <Page
@@ -179,13 +194,6 @@ export const PortfolioOverview = (props: Props): ReactElement => {
         {props.startup}
       </Page>
     );
-  const sections =
-    view.status === "ready"
-      ? accountSections(
-          { view: view.data, retry: portfolio.retry, phase: portfolio.phase },
-          props,
-        )
-      : unavailableSections(view);
   return (
     <Page
       layout="workspace"

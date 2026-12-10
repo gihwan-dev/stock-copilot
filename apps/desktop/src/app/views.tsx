@@ -2,18 +2,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { AboutSection } from "../features/about";
 import { BriefingCard } from "../features/briefing";
-import { ContextScope } from "../features/chat";
-import { ImportantDisclosureCards } from "../features/disclosures";
 import { useDashboardResearch } from "../features/research";
 import { PortfolioOverview } from "../features/portfolio";
 import { useKeyEntry } from "../features/onboarding";
 import { SettingsScreen } from "../features/settings";
 import { RiskEditors } from "../features/settings-risk";
-import { ScorecardPanel } from "../features/scorecard";
-import { SignalCards } from "../features/signal";
 import { StatusScreen } from "../features/status";
 import { UpdateCard } from "../features/updates";
-import { WeeklyReviewCard } from "../features/weekly-review";
+import { useHomeBriefing, useHomeSignals } from "./dashboard-widgets";
 import { Card, EmptyState, Page, Skeleton, Stack } from "../shared/ds";
 import { coreJobRuns, coreUpdateClient, getDataStatus } from "../shared/ipc";
 import {
@@ -63,49 +59,6 @@ export const LatestBriefingView = (): ReactElement => {
   );
 };
 
-const HomeBriefing = (): ReactElement => {
-  const go = useNavigate();
-  const sources = useSources();
-  const open = useInstrumentSelection();
-  return (
-    <ContextScope gap="space-4" label={text("nav.briefing", "ko")} kind="frame">
-      <BriefingCard
-        presentation="summary"
-        load={sources.briefings}
-        jobs={coreJobRuns}
-        onOpenHistory={(): void => {
-          go("/briefing");
-        }}
-      />
-      <ImportantDisclosureCards
-        load={sources.importantDisclosures}
-        onOpenInstrument={open}
-      />
-      <WeeklyReviewCard load={sources.weeklyReview} onOpenInstrument={open} />
-    </ContextScope>
-  );
-};
-
-const HomeSignals = (): ReactElement => {
-  const go = useNavigate();
-  const sources = useSources();
-  return (
-    <SignalCards
-      sources={sources}
-      onOpenOrders={(): void => {
-        go("/orders");
-      }}
-      footer={
-        <ScorecardPanel
-          load={sources.scorecard}
-          ruleLoad={sources.ruleScorecard}
-          ruleExport={sources.exportRuleSignals}
-        />
-      }
-    />
-  );
-};
-
 const StartupNotice = (props: {
   readonly view: Exclude<ReturnType<typeof useAppVersion>, { status: "ready" }>;
   readonly retry: () => void;
@@ -134,6 +87,8 @@ const DashboardView = ({
   const sources = useSources();
   const open = useInstrumentSelection();
   const headerOverlay = useTelemetryOverlay();
+  const briefing = useHomeBriefing();
+  const signals = useHomeSignals();
   const research = useDashboardResearch(open);
   const view = useAppVersion();
   const dock = useDockPreferences(preferences, {
@@ -171,8 +126,8 @@ const DashboardView = ({
           candidates: research("candidates"),
           economy: research("economy"),
         }}
-        signals={<HomeSignals />}
-        briefing={<HomeBriefing />}
+        signals={signals}
+        briefing={briefing}
       />
     </DockPreferences>
   );

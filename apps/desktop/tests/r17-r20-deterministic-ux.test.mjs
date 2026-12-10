@@ -59,7 +59,7 @@ test("DashboardResearch shows real scores, data-missing rows and macro key state
       const plain = {status:"empty",asOf:null,entries:[],sources:[]};
       const all = {holdings:plain,candidates:plain,economy:plain};
       mockCommands({getDashboardResearch:()=>({...all,[topic]:section})});
-      const Report = () => useDashboardResearch(symbol => { window.openedSymbol = symbol; })(topic);
+      const Report = () => useDashboardResearch(symbol => { window.openedSymbol = symbol; })(topic).content;
       return render(h(QueryClientProvider,{client:createAppQueryClient()},h(Report)));
     };
   `);
