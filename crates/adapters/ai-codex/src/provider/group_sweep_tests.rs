@@ -1,4 +1,5 @@
 use super::{
+    CodexAnalysisProfile, CodexApiKeyEnv, CodexHostEnvironment, CodexProvider, CodexProviderConfig,
     CodexWarmInner, CodexWarmLiveness, CodexWarmSession, LeaderWatch, RunGuard, RunProcess,
     RunState, SignalOutcome, StopRequest,
 };
@@ -8,7 +9,12 @@ use crate::group_sweep::{
     leader_status, probe_group,
 };
 use crate::isolation::CodexIsolationExpectation;
-use application::RunKind;
+use application::{
+    AiRunId, AnalysisPrompt, ChatHistory, InformationError, ModelName, ModelSelection,
+    ReasoningEffort, RunInput, RunKind, RunPurpose, RunSpec,
+};
+use domain::UntrustedText;
+use serde_json::json;
 use std::collections::{BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
@@ -513,4 +519,79 @@ fn the_shutdown_grace_wait_is_bounded_by_wall_time_not_by_check_count() {
     assert_eq!(status, LeaderStatus::Live);
     assert!(checks <= 2_u32, "{checks} checks for a 150ms grace");
     assert_eq!(process.reap(&mut child), StopRequest::NotRequested);
+}
+
+fn wait_for_leader_exit(pid: u32) -> LeaderStatus {
+    let (_keep, wait) = mpsc::channel::<()>();
+    let mut leader = leader_status(pid);
+    for _attempt in 0_u32..400_u32 {
+        if leader == LeaderStatus::Exited {
+            break;
+        }
+        match wait.recv_timeout(Duration::from_millis(25_u64)) {
+            Ok(()) | Err(_) => {}
+        }
+        leader = leader_status(pid);
+    }
+    leader
+}
+
+fn idle_provider() -> CodexProvider {
+    let env = CodexHostEnvironment::new(
+        String::from("/nonexistent/codex-home"),
+        String::from("/usr/bin:/bin"),
+        String::from("tester"),
+        CodexApiKeyEnv::Absent,
+    );
+    let profile = CodexAnalysisProfile {
+        expected_mcp_server: String::from("stock"),
+        analysis_tools: BTreeSet::new(),
+        mcp_server_config: json!({}),
+    };
+    CodexProvider::new(CodexProviderConfig::new(
+        PathBuf::from("/nonexistent/codex"),
+        PathBuf::from("/nonexistent/codex-work"),
+        env,
+        profile,
+        ModelName::try_new("gpt-6.1-sol").expect("model"),
+    ))
+}
+
+#[test]
+fn a_send_after_the_leader_left_a_member_clears_the_group_while_the_watch_still_says_alive() {
+    let mut warm = spawn_warm_child("sleep 30 </dev/null >/dev/null 2>&1 & echo $!");
+    let pid = warm.guard.child.id();
+    let group = GroupTarget::for_spawned_child(pid).expect("child group");
+    let mut line = String::new();
+    let _read = warm.reader.read_line(&mut line).expect("member pid line");
+    let watch = LeaderWatch::start_with(&warm.process, pid, |_pid| LeaderStatus::Live);
+    let session = CodexWarmSession::new(CodexWarmInner {
+        guard: warm.guard,
+        stdin: warm.stdin,
+        reader: warm.reader,
+        decoder: test_decoder(),
+        watch,
+    });
+    assert_eq!(wait_for_leader_exit(pid), LeaderStatus::Exited);
+    assert_eq!(session.liveness(), CodexWarmLiveness::Alive);
+    assert_eq!(probe_group(group), GroupProbe::Occupied, "member remains");
+
+    let spec = RunSpec::new(
+        AiRunId::try_new("codex-send-after-exit").expect("run id"),
+        RunInput::Analysis(AnalysisPrompt::try_new("hi").expect("prompt")),
+        ModelSelection::Default,
+        ReasoningEffort::High,
+        RunPurpose::Chat,
+    );
+    let sent = idle_provider().send_on_warm(
+        session,
+        &spec,
+        &ChatHistory::new(Vec::new()),
+        &UntrustedText::try_new("hi").expect("message"),
+    );
+
+    let Err(InformationError::Unavailable(_)) = sent else {
+        panic!("a send on a session whose leader exited is unavailable");
+    };
+    assert_eq!(probe_group(group), GroupProbe::Vacant);
 }

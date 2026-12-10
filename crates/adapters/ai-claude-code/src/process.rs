@@ -154,16 +154,16 @@ impl SharedChild {
         S: GroupSignals + Send + 'static,
     {
         self.cancel_requested.store(true, Ordering::Release);
-        let TerminationStart::Started(group) = self.begin_termination(&mut signals) else {
+        let TerminationStart::Started(group) = self.begin_termination() else {
             return;
         };
         let owner = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name(String::from("claude-cli-group-sweep"))
-            .spawn(move || owner.finish_termination(&mut signals, group));
+            .spawn(move || owner.kill_group_then_finish(&mut signals, group));
         if spawned.is_err() {
             let mut fallback = OwnedLeaderSignals::new();
-            self.finish_termination(&mut fallback, group);
+            self.kill_group_then_finish(&mut fallback, group);
         }
     }
 
@@ -206,14 +206,14 @@ impl SharedChild {
         &self,
         signals: &mut S,
     ) -> Option<ExitStatus> {
-        match self.begin_termination(signals) {
-            TerminationStart::Started(group) => self.finish_termination(signals, group),
+        match self.begin_termination() {
+            TerminationStart::Started(group) => self.kill_group_then_finish(signals, group),
             TerminationStart::AlreadyInProgress | TerminationStart::AlreadyReaped => {}
         }
         self.await_reaped()
     }
 
-    fn begin_termination<S: GroupSignals>(&self, signals: &mut S) -> TerminationStart {
+    fn begin_termination(&self) -> TerminationStart {
         let mut guard = self.lock_state();
         match &mut *guard {
             ChildState::Running {
@@ -222,9 +222,6 @@ impl SharedChild {
                 termination,
             } => match termination {
                 Termination::NotStarted => {
-                    if let Some(target) = group {
-                        signals.signal(*target, ProcessSignal::Kill);
-                    }
                     match child.kill() {
                         Ok(()) | Err(_) => {}
                     }
@@ -235,6 +232,13 @@ impl SharedChild {
             },
             ChildState::Reaped(_) | ChildState::ReapFailed => TerminationStart::AlreadyReaped,
         }
+    }
+
+    fn kill_group_then_finish<S: GroupSignals>(&self, signals: &mut S, group: Option<GroupTarget>) {
+        if let Some(target) = group {
+            signals.signal(target, ProcessSignal::Kill);
+        }
+        self.finish_termination(signals, group);
     }
 
     fn finish_termination<S: GroupSignals>(&self, signals: &mut S, group: Option<GroupTarget>) {

@@ -31,7 +31,8 @@ const MAX_LINE_BYTES: usize = 1_048_576_usize;
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 const WARM_SHUTDOWN_GRACE_MS: u64 = 150_u64;
 const LEADER_POLL_STEP_MS: u64 = 50_u64;
-const LEADER_WATCH_STEP_MS: u64 = 1_000_u64;
+const LEADER_WATCH_FIRST_MS: u64 = 1_000_u64;
+const LEADER_WATCH_MAX_MS: u64 = 30_000_u64;
 const DEFAULT_PREFLIGHT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const STREAM_IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 pub const CODEX_WARM_MAX_AGE_SECONDS: u64 = 240_u64;
@@ -926,8 +927,11 @@ fn watch_leader<F>(
 ) where
     F: FnMut(u32) -> LeaderStatus,
 {
-    let interval = std::time::Duration::from_millis(LEADER_WATCH_STEP_MS);
-    while stop.recv_timeout(interval) == Err(mpsc::RecvTimeoutError::Timeout) {
+    let mut interval_ms = LEADER_WATCH_FIRST_MS;
+    while stop.recv_timeout(std::time::Duration::from_millis(interval_ms))
+        == Err(mpsc::RecvTimeoutError::Timeout)
+    {
+        interval_ms = next_watch_interval(interval_ms);
         if process.leader_status_with(pid, &mut status_of) == LeaderStatus::Exited {
             let mut guard = match state.write() {
                 Ok(locked) => locked,
@@ -937,6 +941,10 @@ fn watch_leader<F>(
             return;
         }
     }
+}
+
+fn next_watch_interval(current_ms: u64) -> u64 {
+    current_ms.saturating_mul(2_u64).min(LEADER_WATCH_MAX_MS)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

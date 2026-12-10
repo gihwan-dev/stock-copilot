@@ -389,15 +389,8 @@ impl GatedSignals {
             Ok(()) | Err(_) => {}
         }
     }
-}
 
-impl GroupSignals for GatedSignals {
-    fn signal(&mut self, group: GroupTarget, signal: ProcessSignal) {
-        self.record(Event::Signal(group.id(), signal));
-        signal_for_test(group, signal);
-    }
-
-    fn probe(&mut self, group: GroupTarget) -> GroupProbe {
+    fn pass_gate(&mut self) {
         if self.opened == GateState::Closed {
             match self.gate.recv_timeout(GATE_LIMIT) {
                 Ok(()) => {}
@@ -405,6 +398,18 @@ impl GroupSignals for GatedSignals {
             }
             self.opened = GateState::Open;
         }
+    }
+}
+
+impl GroupSignals for GatedSignals {
+    fn signal(&mut self, group: GroupTarget, signal: ProcessSignal) {
+        self.pass_gate();
+        self.record(Event::Signal(group.id(), signal));
+        signal_for_test(group, signal);
+    }
+
+    fn probe(&mut self, group: GroupTarget) -> GroupProbe {
+        self.pass_gate();
         self.record(Event::LeaderAtProbe(self.child.check_liveness()));
         let probe = probe_group(group);
         self.record(Event::Probe(probe));
@@ -466,7 +471,7 @@ fn spawn_sleep() -> Child {
 }
 
 #[test]
-fn cancel_returns_before_the_background_sweep_which_runs_before_the_reap() {
+fn cancel_returns_before_the_first_group_kill_and_the_sweep_which_run_before_the_reap() {
     let child = spawn_sleep();
     let pgid = child.id();
     let shared = SharedChild::new(child);
@@ -496,8 +501,8 @@ fn cancel_returns_before_the_background_sweep_which_runs_before_the_reap() {
         events.get(..3_usize),
         Some(
             &[
-                Event::Signal(pgid, ProcessSignal::Kill),
                 Event::CancelReturned,
+                Event::Signal(pgid, ProcessSignal::Kill),
                 Event::LeaderAtProbe(ChildLiveness::Alive),
             ][..]
         )
