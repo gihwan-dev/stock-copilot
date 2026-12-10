@@ -199,4 +199,67 @@ mod tests {
             FinancialsExtraction::Complete(financial_year(900, 80, -11, -15))
         );
     }
+
+    #[test]
+    fn an_uncoded_payment_company_with_one_fee_line_stays_general() {
+        let payments = lines(&[
+            ("BS: 자산총계", 5_339),
+            ("BS: 자본총계", 1_900),
+            ("BS: 예수부채", 1_690),
+            ("BS: 보험계약부채", 16),
+            ("CIS: 영업수익", 958),
+            ("CIS: 수수료수익", 610),
+            ("CIS: 이자수익", 70),
+            ("CIS: 영업이익(손실)", 50),
+            ("CIS: 당기순손익", 55),
+        ]);
+        assert_eq!(statement_layout(&payments), StatementLayout::Financial);
+        assert_eq!(
+            scoring_statement_layout(&payments),
+            StatementLayout::General
+        );
+    }
+
+    #[test]
+    fn uncoded_names_need_two_financial_income_signals() {
+        let securities = lines(&[
+            ("BS: 자산총계", 1_500),
+            ("BS: 지배주주지분", 133),
+            ("BS: 예수부채", 179),
+            ("CIS: 영업수익", 300),
+            ("CIS: 수수료수익", 25),
+            ("CIS: 신용손실충당금전입액", -2),
+            ("CIS: 영업이익", 19),
+            ("CIS: 당기순이익", 16),
+        ]);
+        assert_eq!(
+            scoring_statement_layout(&securities),
+            StatementLayout::Financial
+        );
+        let separate_bank = lines(&[
+            ("BS: 자산총계", 764),
+            ("BS: 자본총계", 67),
+            ("CIS: I. 영업수익", 30),
+            ("CIS: 2. 수수료수익", 3),
+            ("CIS: Ⅲ. 금융자산신용손실충당금전입액", -1),
+            ("CIS: IV. 영업이익", 6),
+            ("CIS: IX. 당기순이익", 5),
+        ]);
+        assert_eq!(
+            scoring_statement_layout(&separate_bank),
+            StatementLayout::Financial
+        );
+        let single_signal = lines(&[
+            ("BS: 자산총계", 7_000),
+            ("BS: 자본총계", 500),
+            ("BS: 예수부채", 5_000),
+            ("IS: 순이자이익", 120),
+            ("IS: 영업이익", 60),
+            ("IS: 당기순이익", 40),
+        ]);
+        assert_eq!(
+            scoring_statement_layout(&single_signal),
+            StatementLayout::General
+        );
+    }
 }

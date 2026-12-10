@@ -568,12 +568,20 @@ fn parse_share_amount_or_drop(
     }
 }
 
+fn common_share_label(raw: &str) -> String {
+    let compact: String = raw.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let without_issuer = match compact.split_once('(') {
+        Some((head, tail)) if tail.ends_with(')') => head.to_owned(),
+        Some(_) | None => compact,
+    };
+    without_issuer
+        .strip_prefix("의결권있는")
+        .map_or_else(|| without_issuer.clone(), str::to_owned)
+}
+
 fn find_common_share_row(rows: &[WireDartShareRow]) -> Option<&WireDartShareRow> {
     rows.iter()
-        .find(|row| {
-            let label = collapse_whitespace(&row.se);
-            ["보통주", "보통주식"].contains(&label.as_str())
-        })
+        .find(|row| ["보통주", "보통주식"].contains(&common_share_label(&row.se).as_str()))
         .or_else(|| {
             rows.iter().find(|row| {
                 let label = collapse_whitespace(&row.se);

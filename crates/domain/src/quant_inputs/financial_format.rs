@@ -170,20 +170,24 @@ fn coded_or_named(
         .or_else(|| first_match_with_policy(parsed, section, names, policy))
 }
 
-#[must_use]
-pub fn scoring_statement_layout(lines: &[(UntrustedText, Amount)]) -> StatementLayout {
-    let parsed = parse_lines(lines);
+fn credit_loss_names() -> [AccountPattern; 2] {
+    ["신용손실충당금전입액", "금융자산신용손실충당금전입액"]
+        .map(AccountName::new)
+        .map(AccountPattern::normal)
+}
+
+fn coded_layout(parsed: &[ParsedLine<'_>]) -> StatementLayout {
     let income = StatementSection::Income;
     let policy = LossSignPolicy::KeepSigned;
     let financial_item = coded_or_named(
-        &parsed,
+        parsed,
         income,
         &financial_income_codes(),
         &financial_income_names(),
         policy,
     );
     let general_signature = coded_or_named(
-        &parsed,
+        parsed,
         income,
         &general_signature_codes(),
         &general_signature_names(),
@@ -192,6 +196,34 @@ pub fn scoring_statement_layout(lines: &[(UntrustedText, Amount)]) -> StatementL
     match (financial_item, general_signature) {
         (Some(_), None) => StatementLayout::Financial,
         (Some(_) | None, Some(_)) | (None, None) => StatementLayout::General,
+    }
+}
+
+fn named_layout(parsed: &[ParsedLine<'_>]) -> StatementLayout {
+    let income = StatementSection::Income;
+    let policy = LossSignPolicy::KeepSigned;
+    let general_signature =
+        first_match_with_policy(parsed, income, &general_signature_names(), policy);
+    let evidence = financial_income_names()
+        .into_iter()
+        .chain(credit_loss_names())
+        .filter(|pattern| {
+            first_match_with_policy(parsed, income, std::slice::from_ref(pattern), policy).is_some()
+        })
+        .count();
+    match (general_signature, evidence) {
+        (None, 2..) => StatementLayout::Financial,
+        (None, 0 | 1) | (Some(_), _) => StatementLayout::General,
+    }
+}
+
+#[must_use]
+pub fn scoring_statement_layout(lines: &[(UntrustedText, Amount)]) -> StatementLayout {
+    let parsed = parse_lines(lines);
+    if parsed.iter().any(|line| line.standard.is_some()) {
+        coded_layout(&parsed)
+    } else {
+        named_layout(&parsed)
     }
 }
 

@@ -146,7 +146,7 @@ pub(super) fn infer_quant_sector(name: &str) -> QuantSectorBucket {
 
 pub(super) fn scoring_sector(name: &str, layout: StatementLayout) -> QuantSectorBucket {
     match layout {
-        StatementLayout::Financial => QuantSectorBucket::Financials,
+        StatementLayout::Financial => QuantSectorBucket::FinancialsByStatement,
         StatementLayout::General => infer_quant_sector(name),
     }
 }

@@ -10,8 +10,8 @@ use crate::{Amount, KnownMarket, Symbol};
 
 mod sector_scope;
 use sector_scope::{
-    MetricScope, QuarterCoverage, annual_growth_anchor, growth_weights, quality_weights,
-    standardize_scoped, value_weights,
+    MetricScope, QuarterCoverage, annual_growth_anchor, growth_weights, operating_growth_floor,
+    quality_weights, standardize_scoped, value_weights,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -77,6 +77,7 @@ pub enum QuantSectorBucket {
     Utilities,
     Financials,
     EquityReit,
+    FinancialsByStatement,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -393,7 +394,8 @@ fn check_h2_and_h3(input: &QuantStockInput, codes: &mut Vec<HardFilterCode>) {
     {
         codes.push(HardFilterCode::H2LowLiquidityOrPenny);
     }
-    let is_fin = input.sector == QuantSectorBucket::Financials;
+    let is_fin = input.sector == QuantSectorBucket::Financials
+        || input.sector == QuantSectorBucket::FinancialsByStatement;
     let neg_eq = classify_negative_equity(input);
     let ocf_abs_two = saturating_product(Amount::new(input.ocf_ttm.as_decimal().abs()), TWO_AMT);
     let runway_short = input.consecutive_loss == ConsecutiveOperatingLoss::TwoYearsOrMore
@@ -499,7 +501,7 @@ fn quality_metrics(input: &QuantStockInput, avg_ta: Amount, ic: Amount) -> [Amou
     let rev = Amount::new(input.revenue_ttm.as_decimal().max(Decimal::ONE));
     let neg_one = Amount::new(Decimal::NEGATIVE_ONE);
     match input.sector {
-        QuantSectorBucket::Financials => {
+        QuantSectorBucket::Financials | QuantSectorBucket::FinancialsByStatement => {
             let eq_floor = saturating_product(ta, Amount::new(Decimal::new(5, 2)));
             let eq_pos = Amount::new(input.equity.as_decimal().max(eq_floor.as_decimal()));
             [
@@ -549,7 +551,9 @@ fn quality_metrics(input: &QuantStockInput, avg_ta: Amount, ic: Amount) -> [Amou
 
 fn value_metrics(input: &QuantStockInput, ev: Amount, mc: Amount) -> [Amount; 3] {
     let ey = match input.sector {
-        QuantSectorBucket::Financials => round_r4(safe_div(input.net_income_ttm, mc)),
+        QuantSectorBucket::Financials | QuantSectorBucket::FinancialsByStatement => {
+            round_r4(safe_div(input.net_income_ttm, mc))
+        }
         QuantSectorBucket::EquityReit => round_r4(safe_div(input.ocf_ttm, mc)),
         QuantSectorBucket::InformationTech
         | QuantSectorBucket::Communication
@@ -583,7 +587,7 @@ fn growth_metrics(input: &QuantStockInput, avg_ta: Amount) -> [Amount; 2] {
         neg_one,
         three,
     );
-    let ebit_floor = saturating_product(avg_ta, Amount::new(Decimal::new(5, 2)));
+    let ebit_floor = operating_growth_floor(input, avg_ta);
     let ebit_denom = Amount::new(
         input
             .ebit_prev_fy
@@ -751,6 +755,7 @@ fn collect_cautions(
         out.push(CautionReason::WeakQuality);
     }
     if input.sector != QuantSectorBucket::Financials
+        && input.sector != QuantSectorBucket::FinancialsByStatement
         && input.ebit_ttm.as_decimal() < Decimal::ZERO
         && input.ocf_ttm.as_decimal() < Decimal::ZERO
     {
@@ -810,12 +815,12 @@ fn blend_columns(columns: &[Vec<FactorZScore>], idx: SurvivorIndex, weights: &[A
     round_r4(blend_pairs(&pairs))
 }
 
-fn compute_quality_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
+fn quality_columns(survivors: &[SurvivorEntry<'_>]) -> [Vec<FactorZScore>; 5] {
     let up = MetricDirection::HigherIsBetter;
     let down = MetricDirection::LowerIsBetter;
     let every = MetricScope::AllSectors;
-    let non_financial = MetricScope::NonFinancial;
-    let columns = [
+    let standard_only = MetricScope::StandardOnly;
+    [
         standardize_scoped(
             survivors,
             |raw| raw.q_metrics.first().copied().unwrap_or(ZERO_AMT),
@@ -838,15 +843,19 @@ fn compute_quality_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
             survivors,
             |raw| raw.q_metrics.get(3).copied().unwrap_or(ZERO_AMT),
             down,
-            non_financial,
+            standard_only,
         ),
         standardize_scoped(
             survivors,
             |raw| raw.q_metrics.get(4).copied().unwrap_or(ZERO_AMT),
             down,
-            non_financial,
+            standard_only,
         ),
-    ];
+    ]
+}
+
+fn compute_quality_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
+    let columns = quality_columns(survivors);
     let raw_vec: Vec<Amount> = survivors
         .iter()
         .enumerate()
@@ -858,12 +867,12 @@ fn compute_quality_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
             )
         })
         .collect();
-    robust_standardize(&raw_vec, up)
+    robust_standardize(&raw_vec, MetricDirection::HigherIsBetter)
 }
 
-fn compute_value_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
+fn value_columns(survivors: &[SurvivorEntry<'_>]) -> [Vec<FactorZScore>; 3] {
     let up = MetricDirection::HigherIsBetter;
-    let columns = [
+    [
         standardize_scoped(
             survivors,
             |raw| raw.v_metrics.first().copied().unwrap_or(ZERO_AMT),
@@ -874,7 +883,7 @@ fn compute_value_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
             survivors,
             |raw| raw.v_metrics.get(1).copied().unwrap_or(ZERO_AMT),
             up,
-            MetricScope::NonFinancial,
+            MetricScope::StandardOnly,
         ),
         standardize_scoped(
             survivors,
@@ -882,7 +891,11 @@ fn compute_value_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
             up,
             MetricScope::AllSectors,
         ),
-    ];
+    ]
+}
+
+fn compute_value_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
+    let columns = value_columns(survivors);
     let raw_vec: Vec<Amount> = survivors
         .iter()
         .enumerate()
@@ -894,25 +907,17 @@ fn compute_value_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
             )
         })
         .collect();
-    robust_standardize(&raw_vec, up)
+    robust_standardize(&raw_vec, MetricDirection::HigherIsBetter)
 }
 
-fn compute_growth_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
+fn growth_columns(survivors: &[SurvivorEntry<'_>]) -> [Vec<FactorZScore>; 3] {
     let up = MetricDirection::HigherIsBetter;
-    let quarter = if survivors
-        .iter()
-        .all(|entry| entry.pillars.g_quarter.is_some())
-    {
-        QuarterCoverage::Complete
-    } else {
-        QuarterCoverage::Partial
-    };
-    let columns = [
+    [
         standardize_scoped(
             survivors,
             |raw| raw.g_metrics.first().copied().unwrap_or(ZERO_AMT),
             up,
-            MetricScope::NonFinancial,
+            MetricScope::StandardOnly,
         ),
         standardize_scoped(
             survivors,
@@ -926,7 +931,19 @@ fn compute_growth_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
             up,
             MetricScope::AllSectors,
         ),
-    ];
+    ]
+}
+
+fn compute_growth_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
+    let quarter = if survivors
+        .iter()
+        .all(|entry| entry.pillars.g_quarter.is_some())
+    {
+        QuarterCoverage::Complete
+    } else {
+        QuarterCoverage::Partial
+    };
+    let columns = growth_columns(survivors);
     let raw_vec: Vec<Amount> = survivors
         .iter()
         .enumerate()
@@ -938,7 +955,7 @@ fn compute_growth_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
             )
         })
         .collect();
-    robust_standardize(&raw_vec, up)
+    robust_standardize(&raw_vec, MetricDirection::HigherIsBetter)
 }
 
 fn compute_momentum_z(survivors: &[SurvivorEntry<'_>], market: KnownMarket) -> Vec<FactorZScore> {
@@ -1251,6 +1268,8 @@ pub fn score_market_universe(inputs: &[QuantStockInput]) -> Vec<QuantScoredRow> 
 
 #[cfg(test)]
 mod branch_tests;
+#[cfg(test)]
+mod financial_scope_tests;
 #[cfg(test)]
 mod financial_tests;
 #[cfg(test)]

@@ -202,7 +202,11 @@ fn a_financial_statement_format_scores_as_financials_whatever_the_name_says() {
         ("900010", "한빛홀딩스"),
     ] {
         let input = scored_input(&Statements(&BANK_HOLDING_FORMAT), code, name);
-        assert_eq!(input.sector, QuantSectorBucket::Financials, "{name}");
+        assert_eq!(
+            input.sector,
+            QuantSectorBucket::FinancialsByStatement,
+            "{name}"
+        );
         assert_eq!(input.net_income_ttm, amount("4971561000000"), "{name}");
         assert_eq!(input.ebit_ttm, amount("7023357000000"), "{name}");
         assert_eq!(input.equity, amount("57959272000000"), "{name}");
@@ -219,6 +223,16 @@ fn a_general_format_never_turns_financial_from_the_wider_name_keywords() {
         assert_eq!(input.sector, QuantSectorBucket::InformationTech, "{name}");
         assert_eq!(input.revenue_ttm, amount("8099147815086"), "{name}");
     }
+}
+
+#[test]
+fn a_general_format_named_financial_keeps_the_previous_scoring_bucket() {
     let named_financial = scored_input(&Statements(&PLATFORM_FORMAT), "105560", "KB금융");
     assert_eq!(named_financial.sector, QuantSectorBucket::Financials);
+    assert_ne!(
+        named_financial.sector,
+        QuantSectorBucket::FinancialsByStatement
+    );
+    assert_eq!(named_financial.revenue_ttm, amount("8099147815086"));
+    assert_eq!(named_financial.ocf_ttm, amount("1404762595727"));
 }

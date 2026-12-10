@@ -70,9 +70,11 @@ mod tests {
     struct Sample {
         symbol: &'static str,
         rows: &'static [SampleRow],
-        floating_shares: &'static str,
+        shares: &'static str,
+        common_shares: &'static str,
     }
 
+    #[derive(Clone, Copy)]
     struct Expected {
         latest: [&'static str; 4],
         previous: [&'static str; 4],
@@ -130,12 +132,6 @@ mod tests {
             })
             .collect();
         format!(r#"{{"status":"000","list":[{}]}}"#, list.join(","))
-    }
-
-    fn share_body(floating: &str) -> String {
-        format!(
-            r#"{{"status":"000","list":[{{"se":"보통주","istc_totqy":"{floating}","distb_stock_co":"{floating}"}}]}}"#
-        )
     }
 
     fn client(port: u16, symbol: &str, sink: &Arc<CaptureSink>) -> DartFundamentalsClient {
@@ -211,12 +207,12 @@ mod tests {
         }
     }
 
-    fn read_consolidated(sample: &Sample, codes: Codes) -> Reading {
+    fn read_consolidated(sample: &Sample, rows: &[SampleRow], codes: Codes) -> Reading {
         read_with(
             sample.symbol,
             vec![
-                json_http(&statement_body(sample.rows, codes)),
-                json_http(&share_body(sample.floating_shares)),
+                json_http(&statement_body(rows, codes)),
+                json_http(sample.shares),
             ],
         )
     }
@@ -245,69 +241,82 @@ mod tests {
     }
 
     fn assert_financial_reading(sample: &Sample, codes: Codes, expected: &Expected) {
-        let reading = read_consolidated(sample, codes);
-        assert_eq!(reading.wires.len(), 2_usize, "{}", sample.symbol);
-        assert_eq!(reading.unmapped, 0_usize, "{}", sample.symbol);
-        let (found, layout) = ready(reading, sample.symbol);
-        assert_eq!(layout, StatementLayout::Financial, "{}", sample.symbol);
-        assert_eq!(
-            found.fiscal_year,
-            CalendarYear::new(2025),
-            "{}",
-            sample.symbol
-        );
-        assert_eq!(
-            found.latest,
-            financial_year(expected.latest),
-            "{}",
-            sample.symbol
-        );
+        let reading = read_consolidated(sample, sample.rows, codes);
+        let symbol = sample.symbol;
+        assert_eq!(reading.wires.len(), 2_usize, "{symbol}");
+        assert_eq!(reading.unmapped, 0_usize, "{symbol}");
+        let (found, layout) = ready(reading, symbol);
+        assert_eq!(layout, StatementLayout::Financial, "{symbol}");
+        assert_eq!(found.fiscal_year, CalendarYear::new(2025), "{symbol}");
+        assert_eq!(found.latest, financial_year(expected.latest), "{symbol}");
         assert_eq!(
             found.previous,
             financial_year(expected.previous),
-            "{}",
-            sample.symbol
+            "{symbol}"
         );
         assert_eq!(
             found.shares_outstanding,
-            amount(sample.floating_shares),
-            "{}",
-            sample.symbol
+            amount(sample.common_shares),
+            "{symbol}"
         );
     }
 
     const KB: Sample = Sample {
         symbol: "105560",
         rows: KB_FINANCIAL,
-        floating_shares: "358587722",
+        shares: KB_FINANCIAL_SHARES,
+        common_shares: "358587722",
     };
     const SHINHAN_GROUP: Sample = Sample {
         symbol: "055550",
         rows: SHINHAN,
-        floating_shares: "477157399",
+        shares: SHINHAN_SHARES,
+        common_shares: "477157399",
     };
     const LIFE: Sample = Sample {
         symbol: "032830",
         rows: SAMSUNG_LIFE,
-        floating_shares: "179574779",
+        shares: SAMSUNG_LIFE_SHARES,
+        common_shares: "179574779",
     };
     const FIRE: Sample = Sample {
         symbol: "000810",
         rows: SAMSUNG_FIRE,
-        floating_shares: "39828296",
+        shares: SAMSUNG_FIRE_SHARES,
+        common_shares: "39828296",
     };
     const SECURITIES: Sample = Sample {
         symbol: "006800",
         rows: MIRAE_ASSET,
-        floating_shares: "436049860",
+        shares: MIRAE_ASSET_SHARES,
+        common_shares: "436049860",
     };
     const CARD: Sample = Sample {
         symbol: "029780",
         rows: SAMSUNG_CARD,
-        floating_shares: "106710695",
+        shares: SAMSUNG_CARD_SHARES,
+        common_shares: "106710695",
+    };
+    const STATE_BANK: Sample = Sample {
+        symbol: "024110",
+        rows: IBK,
+        shares: IBK_SHARES,
+        common_shares: "797425867",
+    };
+    const HOLDING: Sample = Sample {
+        symbol: "071050",
+        rows: KOREA_INVESTMENT,
+        shares: KOREA_INVESTMENT_SHARES,
+        common_shares: "52738513",
+    };
+    const INSURER: Sample = Sample {
+        symbol: "088350",
+        rows: HANWHA_LIFE,
+        shares: HANWHA_LIFE_SHARES,
+        common_shares: "751390250",
     };
 
-    const CODED_EXPECTATIONS: [(&Sample, Expected); 6] = [
+    const CODED_EXPECTATIONS: [(&Sample, Expected); 9] = [
         (
             &KB,
             Expected {
@@ -410,11 +419,61 @@ mod tests {
                 ],
             },
         ),
+        (
+            &STATE_BANK,
+            Expected {
+                latest: [
+                    "500692621000000",
+                    "36454735000000",
+                    "2711103000000",
+                    "3655589000000",
+                ],
+                previous: [
+                    "472219838000000",
+                    "33946719000000",
+                    "2644524000000",
+                    "3594087000000",
+                ],
+            },
+        ),
+        (
+            &HOLDING,
+            Expected {
+                latest: [
+                    "136161928000000",
+                    "12010273000000",
+                    "2020435000000",
+                    "2345329000000",
+                ],
+                previous: [
+                    "109220199000000",
+                    "9650757000000",
+                    "1039738000000",
+                    "1199724000000",
+                ],
+            },
+        ),
+        (
+            &INSURER,
+            Expected {
+                latest: [
+                    "178534378000000",
+                    "13875234000000",
+                    "641310000000",
+                    "1147250000000",
+                ],
+                previous: [
+                    "160146432000000",
+                    "11817571000000",
+                    "737254000000",
+                    "1096965000000",
+                ],
+            },
+        ),
     ];
 
     #[test]
-    fn six_financial_issuers_read_owner_profit_equity_assets_and_operating_profit_from_standard_codes()
-     {
+    fn nine_financial_issuers_read_owner_profit_equity_assets_operating_profit_and_common_shares() {
         for (sample, expected) in CODED_EXPECTATIONS {
             assert_financial_reading(sample, Codes::Kept, &expected);
         }
@@ -440,53 +499,59 @@ mod tests {
 
     #[test]
     fn a_bank_without_consolidated_statements_reads_its_separate_statements_as_financial() {
-        let reading = read_with(
-            "323410",
-            vec![
-                json_http(NO_DATA),
-                json_http(&statement_body(KAKAO_BANK_SEPARATE, Codes::Kept)),
-                json_http(NO_DATA),
-                json_http(&share_body("476479103")),
-            ],
-        );
-        let wires = reading.wires.clone();
-        assert_eq!(wires.len(), 4_usize);
-        assert!(wires[0].contains("bsns_year=2025&reprt_code=11011&fs_div=CFS"));
-        assert!(wires[1].contains("bsns_year=2025&reprt_code=11011&fs_div=OFS"));
-        assert!(wires[2].contains("bsns_year=2024&reprt_code=11011&fs_div=CFS"));
-        assert!(wires[3].contains("stockTotqySttus"));
-        let (found, layout) = ready(reading, "323410");
-        assert_eq!(layout, StatementLayout::Financial);
-        assert_eq!(
-            found.latest,
-            financial_year([
-                "76409775000000",
-                "6749866000000",
-                "480280000000",
-                "649371000000"
-            ])
-        );
-        assert_eq!(
-            found.previous,
-            financial_year([
-                "62805282000000",
-                "6540131000000",
-                "440065000000",
-                "606880000000"
-            ])
-        );
+        for codes in [Codes::Kept, Codes::Dropped] {
+            let reading = read_with(
+                "323410",
+                vec![
+                    json_http(NO_DATA),
+                    json_http(&statement_body(KAKAO_BANK_SEPARATE, codes)),
+                    json_http(NO_DATA),
+                    json_http(KAKAO_BANK_SEPARATE_SHARES),
+                ],
+            );
+            let wires = reading.wires.clone();
+            assert_eq!(wires.len(), 4_usize);
+            assert!(wires[0].contains("bsns_year=2025&reprt_code=11011&fs_div=CFS"));
+            assert!(wires[1].contains("bsns_year=2025&reprt_code=11011&fs_div=OFS"));
+            assert!(wires[2].contains("bsns_year=2024&reprt_code=11011&fs_div=CFS"));
+            assert!(wires[3].contains("stockTotqySttus"));
+            let (found, layout) = ready(reading, "323410");
+            assert_eq!(layout, StatementLayout::Financial);
+            assert_eq!(
+                found.latest,
+                financial_year([
+                    "76409775000000",
+                    "6749866000000",
+                    "480280000000",
+                    "649371000000"
+                ])
+            );
+            assert_eq!(
+                found.previous,
+                financial_year([
+                    "62805282000000",
+                    "6540131000000",
+                    "440065000000",
+                    "606880000000"
+                ])
+            );
+            assert_eq!(found.shares_outstanding, amount("476479103"));
+        }
     }
 
     struct GeneralAnchor {
-        symbol: &'static str,
-        rows: &'static [SampleRow],
+        sample: Sample,
         latest: [&'static str; 6],
     }
 
     const GENERAL_ANCHORS: [GeneralAnchor; 4] = [
         GeneralAnchor {
-            symbol: "005380",
-            rows: HYUNDAI_MOTOR,
+            sample: Sample {
+                symbol: "005380",
+                rows: HYUNDAI_MOTOR,
+                shares: HYUNDAI_MOTOR_SHARES,
+                common_shares: "203109208",
+            },
             latest: [
                 "186254472000000",
                 "11467851000000",
@@ -497,8 +562,12 @@ mod tests {
             ],
         },
         GeneralAnchor {
-            symbol: "035720",
-            rows: KAKAO,
+            sample: Sample {
+                symbol: "035720",
+                rows: KAKAO,
+                shares: KAKAO_SHARES,
+                common_shares: "440054497",
+            },
             latest: [
                 "8099147815086",
                 "732036535379",
@@ -509,8 +578,12 @@ mod tests {
             ],
         },
         GeneralAnchor {
-            symbol: "035420",
-            rows: NAVER,
+            sample: Sample {
+                symbol: "035420",
+                rows: NAVER,
+                shares: NAVER_SHARES,
+                common_shares: "149579777",
+            },
             latest: [
                 "12035007218975",
                 "2208138388720",
@@ -521,8 +594,12 @@ mod tests {
             ],
         },
         GeneralAnchor {
-            symbol: "377300",
-            rows: KAKAO_PAY,
+            sample: Sample {
+                symbol: "377300",
+                rows: KAKAO_PAY,
+                shares: KAKAO_PAY_SHARES,
+                common_shares: "135145150",
+            },
             latest: [
                 "958371073361",
                 "50366676830",
@@ -535,52 +612,56 @@ mod tests {
     ];
 
     fn general_reading(
-        anchor: &GeneralAnchor,
+        sample: &Sample,
+        rows: &[SampleRow],
         codes: Codes,
     ) -> (AnnualFundamentals, StatementLayout) {
-        let reading = read_consolidated(
-            &Sample {
-                symbol: anchor.symbol,
-                rows: anchor.rows,
-                floating_shares: "1000",
-            },
-            codes,
+        let reading = read_consolidated(sample, rows, codes);
+        assert_eq!(reading.wires.len(), 2_usize, "{}", sample.symbol);
+        ready(reading, sample.symbol)
+    }
+
+    fn assert_general_anchor(anchor: &GeneralAnchor, found: &AnnualFundamentals) {
+        let symbol = anchor.sample.symbol;
+        let [revenue, operating, net, assets, equity, cash_flow] = anchor.latest;
+        assert_eq!(found.latest.revenue, amount(revenue), "{symbol}");
+        assert_eq!(found.latest.operating_income, amount(operating), "{symbol}");
+        assert_eq!(found.latest.net_income, amount(net), "{symbol}");
+        assert_eq!(found.latest.total_assets, amount(assets), "{symbol}");
+        assert_eq!(found.latest.equity, amount(equity), "{symbol}");
+        assert_eq!(
+            found.latest.operating_cash_flow,
+            amount(cash_flow),
+            "{symbol}"
         );
-        assert_eq!(reading.wires.len(), 2_usize, "{}", anchor.symbol);
-        ready(reading, anchor.symbol)
+        assert_eq!(
+            found.shares_outstanding,
+            amount(anchor.sample.common_shares),
+            "{symbol}"
+        );
     }
 
     #[test]
     fn general_companies_with_financial_subsidiaries_keep_the_unchanged_general_reading() {
         for anchor in GENERAL_ANCHORS {
-            let (coded, coded_layout) = general_reading(&anchor, Codes::Kept);
-            let (named, named_layout) = general_reading(&anchor, Codes::Dropped);
-            assert_eq!(coded_layout, StatementLayout::General, "{}", anchor.symbol);
-            assert_eq!(named_layout, StatementLayout::General, "{}", anchor.symbol);
-            assert_eq!(coded, named, "{}", anchor.symbol);
-            let [revenue, operating, net, assets, equity, cash_flow] = anchor.latest;
-            assert_eq!(coded.latest.revenue, amount(revenue), "{}", anchor.symbol);
-            assert_eq!(
-                coded.latest.operating_income,
-                amount(operating),
-                "{}",
-                anchor.symbol
-            );
-            assert_eq!(coded.latest.net_income, amount(net), "{}", anchor.symbol);
-            assert_eq!(
-                coded.latest.total_assets,
-                amount(assets),
-                "{}",
-                anchor.symbol
-            );
-            assert_eq!(coded.latest.equity, amount(equity), "{}", anchor.symbol);
-            assert_eq!(
-                coded.latest.operating_cash_flow,
-                amount(cash_flow),
-                "{}",
-                anchor.symbol
-            );
+            let sample = &anchor.sample;
+            let (coded, coded_layout) = general_reading(sample, sample.rows, Codes::Kept);
+            let (named, named_layout) = general_reading(sample, sample.rows, Codes::Dropped);
+            assert_eq!(coded_layout, StatementLayout::General, "{}", sample.symbol);
+            assert_eq!(named_layout, StatementLayout::General, "{}", sample.symbol);
+            assert_eq!(coded, named, "{}", sample.symbol);
+            assert_general_anchor(&anchor, &coded);
         }
+    }
+
+    #[test]
+    fn an_uncoded_payment_company_with_an_added_fee_line_stays_general() {
+        let [_, _, _, pay] = GENERAL_ANCHORS;
+        let mut rows = pay.sample.rows.to_vec();
+        rows.push(("CIS", "", "수수료수익", "610000000000", "540000000000"));
+        let (named, layout) = general_reading(&pay.sample, &rows, Codes::Dropped);
+        assert_eq!(layout, StatementLayout::General);
+        assert_general_anchor(&pay, &named);
     }
 
     const KB_FINANCIAL: &[SampleRow] = &[
@@ -781,6 +862,7 @@ mod tests {
             "5028606000000",
         ),
     ];
+    const KB_FINANCIAL_SHARES: &str = r#"{"status": "000", "list": [{"se": "보통주", "istc_totqy": "381,462,103", "distb_stock_co": "358,587,722"}, {"se": "우선주", "istc_totqy": "-", "distb_stock_co": "-"}, {"se": "합계", "istc_totqy": "381,462,103", "distb_stock_co": "358,587,722"}, {"se": "비고", "istc_totqy": "-", "distb_stock_co": "-"}]}"#;
     const SHINHAN: &[SampleRow] = &[
         (
             "BS",
@@ -858,6 +940,13 @@ mod tests {
             "수수료수익",
             "4564323000000",
             "4295366000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_ImpairmentLossImpairmentGainAndReversalOfImpairmentLossDeterminedInAccordanceWithIFRS9",
+            "신용손실충당금 전입액",
+            "2002965000000",
+            "2013274000000",
         ),
         (
             "CIS",
@@ -965,6 +1054,7 @@ mod tests {
             "4558170000000",
         ),
     ];
+    const SHINHAN_SHARES: &str = r#"{"status": "000", "list": [{"se": "의결권 있는\n보통주", "istc_totqy": "485,494,934", "distb_stock_co": "477,157,399"}, {"se": "의결권 없는\n우선주", "istc_totqy": "-", "distb_stock_co": "-"}, {"se": "합계", "istc_totqy": "485,494,934", "distb_stock_co": "477,157,399"}, {"se": "비고", "istc_totqy": "-", "distb_stock_co": "주7)"}]}"#;
     const SAMSUNG_LIFE: &[SampleRow] = &[
         (
             "BS",
@@ -1093,6 +1183,7 @@ mod tests {
             "2260255000000",
         ),
     ];
+    const SAMSUNG_LIFE_SHARES: &str = r#"{"status": "000", "list": [{"se": "보통주", "istc_totqy": "200,000,000", "distb_stock_co": "179,574,779"}, {"se": "우선주", "istc_totqy": "-", "distb_stock_co": "-"}, {"se": "합계", "istc_totqy": "200,000,000", "distb_stock_co": "179,574,779"}, {"se": "비고", "istc_totqy": "-", "distb_stock_co": "-"}]}"#;
     const SAMSUNG_FIRE: &[SampleRow] = &[
         (
             "BS",
@@ -1128,6 +1219,13 @@ mod tests {
             "보험계약부채",
             "49049916676666",
             "51787661054843",
+        ),
+        (
+            "CIS",
+            "dart_AdditionalImpairmentLossesOfFinancialAssets",
+            "신용손실충당금전입액",
+            "102076454141",
+            "148821986569",
         ),
         (
             "CIS",
@@ -1207,6 +1305,7 @@ mod tests {
             "2076797712983",
         ),
     ];
+    const SAMSUNG_FIRE_SHARES: &str = r#"{"status": "000", "list": [{"se": "보통주", "istc_totqy": "46,011,155", "distb_stock_co": "39,828,296"}, {"se": "우선주", "istc_totqy": "3,099,510", "distb_stock_co": "2,681,220"}, {"se": "합계", "istc_totqy": "49,110,665", "distb_stock_co": "42,509,516"}, {"se": "비고", "istc_totqy": "-", "distb_stock_co": "-"}]}"#;
     const MIRAE_ASSET: &[SampleRow] = &[
         (
             "BS",
@@ -1263,6 +1362,13 @@ mod tests {
             "지배기업의 소유주지분",
             "1411060000000",
             "1252560000000",
+        ),
+        (
+            "CIS",
+            "dart_AdditionalImpairmentLossesOfFinancialAssets",
+            "신용손실충당금전입액",
+            "58769000000",
+            "47689000000",
         ),
         (
             "CIS",
@@ -1335,6 +1441,7 @@ mod tests {
             "925470000000",
         ),
     ];
+    const MIRAE_ASSET_SHARES: &str = r#"{"status": "000", "list": [{"se": "보통주\n(미래에셋증권)", "istc_totqy": "567,085,734", "distb_stock_co": "436,049,860"}, {"se": "1우선주\n(미래에셋증권우)", "istc_totqy": "14,075,750", "distb_stock_co": "9,855,790"}, {"se": "2우선주\n(미래에셋증권2우B)", "istc_totqy": "136,678,482", "distb_stock_co": "135,678,482"}, {"se": "합계", "istc_totqy": "717,839,966", "distb_stock_co": "581,584,132"}, {"se": "비고", "istc_totqy": "-", "distb_stock_co": "-"}]}"#;
     const SAMSUNG_CARD: &[SampleRow] = &[
         (
             "BS",
@@ -1394,6 +1501,13 @@ mod tests {
         ),
         (
             "CIS",
+            "ifrs-full_ImpairmentLossImpairmentGainAndReversalOfImpairmentLossDeterminedInAccordanceWithIFRS9",
+            "신용손실충당금 전입액",
+            "721491000000",
+            "690366000000",
+        ),
+        (
+            "CIS",
             "ifrs-full_InterestRevenueExpense",
             "순이자손익",
             "1431929000000",
@@ -1449,6 +1563,408 @@ mod tests {
             "664593000000",
         ),
     ];
+    const SAMSUNG_CARD_SHARES: &str = r#"{"status": "000", "list": [{"se": "보통주", "istc_totqy": "115,858,891", "distb_stock_co": "106,710,695"}, {"se": "우선주", "istc_totqy": "-", "distb_stock_co": "-"}, {"se": "합계", "istc_totqy": "115,858,891", "distb_stock_co": "106,710,695"}, {"se": "비고", "istc_totqy": "-", "distb_stock_co": "-"}]}"#;
+    const IBK: &[SampleRow] = &[
+        (
+            "BS",
+            "dart_CashAndDuefromBanks",
+            "현금및예치금",
+            "24258895000000",
+            "18083041000000",
+        ),
+        (
+            "BS",
+            "ifrs-full_Assets",
+            "자산총계",
+            "500692621000000",
+            "472219838000000",
+        ),
+        (
+            "BS",
+            "ifrs-full_Equity",
+            "자본총계",
+            "36856024000000",
+            "34231091000000",
+        ),
+        (
+            "BS",
+            "ifrs-full_EquityAttributableToOwnersOfParent",
+            "지배기업 주주지분",
+            "36454735000000",
+            "33946719000000",
+        ),
+        (
+            "BS",
+            "ifrs-full_BondsIssued",
+            "사채",
+            "203390126000000",
+            "193150753000000",
+        ),
+        (
+            "BS",
+            "ifrs-full_DepositsFromCustomers",
+            "예수부채",
+            "168162978000000",
+            "158255737000000",
+        ),
+        (
+            "BS",
+            "ifrs-full_InsuranceContractsIssuedThatAreLiabilities",
+            "보험계약부채",
+            "7959268000000",
+            "7853354000000",
+        ),
+        (
+            "CIS",
+            "dart_NonOperatingProfitLoss",
+            "영업외손익",
+            "9007000000",
+            "-26584000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_ComprehensiveIncomeAttributableToOwnersOfParent",
+            "지배기업주주지분 총포괄이익",
+            "3148466000000",
+            "3063188000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_FeeAndCommissionIncomeExpense",
+            "순수수료손익",
+            "431629000000",
+            "472055000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_FeeAndCommissionIncome",
+            "수수료수익",
+            "840672000000",
+            "863661000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_InsuranceServiceResult",
+            "보험손익",
+            "52376000000",
+            "29554000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_InsuranceRevenue",
+            "보험수익",
+            "117072000000",
+            "93466000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_InterestRevenueExpense",
+            "순이자손익",
+            "7749425000000",
+            "7891889000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_RevenueFromInterest",
+            "이자수익",
+            "17764200000000",
+            "18954860000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_ProfitLoss",
+            "연결당기순이익",
+            "2718868000000",
+            "2654338000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_ProfitLossAttributableToOwnersOfParent",
+            "지배기업주주지분 당기순이익",
+            "2711103000000",
+            "2644524000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_ProfitLossFromOperatingActivities",
+            "영업이익",
+            "3655589000000",
+            "3594087000000",
+        ),
+        (
+            "CF",
+            "ifrs-full_CashAndCashEquivalents",
+            "기말의 현금 및 현금성자산",
+            "22143108000000",
+            "16494623000000",
+        ),
+        (
+            "CF",
+            "ifrs-full_CashFlowsFromUsedInOperatingActivities",
+            "영업활동순현금흐름",
+            "-3022146000000",
+            "-19717432000000",
+        ),
+        (
+            "CF",
+            "ifrs-full_ProfitLoss",
+            "연결당기순이익",
+            "2718868000000",
+            "2654338000000",
+        ),
+    ];
+    const IBK_SHARES: &str = r#"{"status": "000", "list": [{"se": "의결권 있는 보통주", "istc_totqy": "797,425,869", "distb_stock_co": "797,425,867"}, {"se": "의결권 없는 우선주", "istc_totqy": "-", "distb_stock_co": "-"}, {"se": "합계", "istc_totqy": "797,425,869", "distb_stock_co": "797,425,867"}, {"se": "비고", "istc_totqy": "-", "distb_stock_co": "-"}]}"#;
+    const KOREA_INVESTMENT: &[SampleRow] = &[
+        (
+            "BS",
+            "dart_CashAndDuefromBanks",
+            "현금및예치금",
+            "13794085000000",
+            "11178132000000",
+        ),
+        (
+            "BS",
+            "ifrs-full_Assets",
+            "자산총계",
+            "136161928000000",
+            "109220199000000",
+        ),
+        (
+            "BS",
+            "ifrs-full_Equity",
+            "자본총계",
+            "12099491000000",
+            "9734549000000",
+        ),
+        (
+            "BS",
+            "ifrs-full_EquityAttributableToOwnersOfParent",
+            "지배기업주주지분",
+            "12010273000000",
+            "9650757000000",
+        ),
+        (
+            "BS",
+            "ifrs-full_DepositsFromCustomers",
+            "예수부채",
+            "19809117000000",
+            "16138927000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_ComprehensiveIncomeAttributableToOwnersOfParent",
+            "지배기업주주지분총포괄손익",
+            "2100807000000",
+            "1432212000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_ProfitLoss",
+            "당기순이익",
+            "2024352000000",
+            "1045869000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_ProfitLossAttributableToOwnersOfParent",
+            "지배기업주주지분순손익",
+            "2020435000000",
+            "1039738000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_ProfitLossFromOperatingActivities",
+            "영업이익",
+            "2345329000000",
+            "1199724000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_FeeAndCommissionIncomeExpense",
+            "순수수료손익",
+            "1562245000000",
+            "1224875000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_FeeAndCommissionIncome",
+            "수수료수익",
+            "1903313000000",
+            "1497827000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_InterestRevenueExpense",
+            "순이자손익",
+            "1591326000000",
+            "1255267000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_RevenueFromInterest",
+            "이자수익",
+            "4035777000000",
+            "3736051000000",
+        ),
+        (
+            "CF",
+            "ifrs-full_CashAndCashEquivalents",
+            "기말현금및현금성자산",
+            "3286045000000",
+            "3148921000000",
+        ),
+        (
+            "CF",
+            "ifrs-full_PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",
+            "유형자산의 취득",
+            "15666000000",
+            "40453000000",
+        ),
+        (
+            "CF",
+            "ifrs-full_CashFlowsFromUsedInOperatingActivities",
+            "영업활동순현금흐름",
+            "-7607218000000",
+            "-7773511000000",
+        ),
+        (
+            "CF",
+            "ifrs-full_ProfitLoss",
+            "당기순이익",
+            "2024352000000",
+            "1045869000000",
+        ),
+    ];
+    const KOREA_INVESTMENT_SHARES: &str = r#"{"status": "000", "list": [{"se": "보통주", "istc_totqy": "55,725,992", "distb_stock_co": "52,738,513"}, {"se": "1종 종류주식", "istc_totqy": "5,858,251", "distb_stock_co": "5,658,251"}, {"se": "합계", "istc_totqy": "61,584,243", "distb_stock_co": "58,396,764"}, {"se": "비고", "istc_totqy": "-", "distb_stock_co": "-"}]}"#;
+    const HANWHA_LIFE: &[SampleRow] = &[
+        (
+            "BS",
+            "ifrs-full_Assets",
+            "자산총계",
+            "178534378000000",
+            "160146432000000",
+        ),
+        (
+            "BS",
+            "ifrs-full_CashAndCashEquivalents",
+            "현금및현금성자산",
+            "3103115000000",
+            "2438417000000",
+        ),
+        (
+            "BS",
+            "ifrs-full_Equity",
+            "자본총계",
+            "16623385000000",
+            "14300715000000",
+        ),
+        (
+            "BS",
+            "ifrs-full_EquityAttributableToOwnersOfParent",
+            "지배주주지분",
+            "13875234000000",
+            "11817571000000",
+        ),
+        (
+            "BS",
+            "ifrs-full_DepositsFromCustomers",
+            "예수부채",
+            "6537807000000",
+            "2057983000000",
+        ),
+        (
+            "BS",
+            "ifrs-full_InsuranceContractsIssuedThatAreLiabilities",
+            "보험계약부채",
+            "113103080000000",
+            "113097218000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_RevenueFromInterest",
+            "이자수익",
+            "4280514000000",
+            "3639773000000",
+        ),
+        (
+            "CIS",
+            "dart_NonOperatingProfitLoss",
+            "영업외손익",
+            "-14770000000",
+            "76023000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_ComprehensiveIncomeAttributableToOwnersOfParent",
+            "지배기업의 소유주",
+            "306026000000",
+            "-1776869000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_InsuranceServiceResult",
+            "보험손익",
+            "623876000000",
+            "834723000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_InsuranceRevenue",
+            "보험수익",
+            "11509483000000",
+            "10565133000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_ProfitLoss",
+            "당기순이익(손실)",
+            "836319000000",
+            "866001000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_ProfitLossAttributableToOwnersOfParent",
+            "지배기업의 소유주에게 귀속되는 당기순이익(손실)",
+            "641310000000",
+            "737254000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_ProfitLossFromOperatingActivities",
+            "영업이익",
+            "1147250000000",
+            "1096965000000",
+        ),
+        (
+            "CF",
+            "ifrs-full_CashAndCashEquivalents",
+            "현금및현금성자산",
+            "3103115000000",
+            "2438417000000",
+        ),
+        (
+            "CF",
+            "ifrs-full_PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",
+            "유형자산의 취득",
+            "188100000000",
+            "205573000000",
+        ),
+        (
+            "CF",
+            "ifrs-full_CashFlowsFromUsedInOperatingActivities",
+            "영업활동순현금흐름",
+            "4377244000000",
+            "5428575000000",
+        ),
+        (
+            "CF",
+            "ifrs-full_ProfitLoss",
+            "당기순이익(손실)",
+            "836319000000",
+            "866001000000",
+        ),
+    ];
+    const HANWHA_LIFE_SHARES: &str = r#"{"status": "000", "list": [{"se": "보통주", "istc_totqy": "868,530,000", "distb_stock_co": "751,390,250"}, {"se": "우선주", "istc_totqy": "-", "distb_stock_co": "-"}, {"se": "합계", "istc_totqy": "868,530,000", "distb_stock_co": "751,390,250"}, {"se": "비고", "istc_totqy": "-", "distb_stock_co": "-"}]}"#;
     const KAKAO_BANK_SEPARATE: &[SampleRow] = &[
         (
             "BS",
@@ -1484,6 +2000,13 @@ mod tests {
             "2. 수수료수익",
             "310459000000",
             "301780000000",
+        ),
+        (
+            "CIS",
+            "ifrs-full_ImpairmentLossImpairmentGainAndReversalOfImpairmentLossDeterminedInAccordanceWithIFRS9",
+            "Ⅲ. 금융자산신용손실충당금전입액",
+            "243814000000",
+            "270530000000",
         ),
         (
             "CIS",
@@ -1549,6 +2072,7 @@ mod tests {
             "440065000000",
         ),
     ];
+    const KAKAO_BANK_SEPARATE_SHARES: &str = r#"{"status": "000", "list": [{"se": "의결권 있는 주식", "istc_totqy": "477,011,437", "distb_stock_co": "476,479,103"}, {"se": "의결권 없는 주식", "istc_totqy": "-", "distb_stock_co": "-"}, {"se": "합계", "istc_totqy": "477,011,437", "distb_stock_co": "476,479,103"}, {"se": "비고", "istc_totqy": "-", "distb_stock_co": "-"}]}"#;
     const HYUNDAI_MOTOR: &[SampleRow] = &[
         (
             "BS",
@@ -1698,6 +2222,7 @@ mod tests {
             "13229908000000",
         ),
     ];
+    const HYUNDAI_MOTOR_SHARES: &str = r#"{"status": "000", "list": [{"se": "보통주", "istc_totqy": "204,757,766", "distb_stock_co": "203,109,208"}, {"se": "우선주", "istc_totqy": "60,632,342", "distb_stock_co": "59,543,064"}, {"se": "합계", "istc_totqy": "265,390,108", "distb_stock_co": "262,652,272"}, {"se": "비고", "istc_totqy": "-", "distb_stock_co": "-"}]}"#;
     const KAKAO: &[SampleRow] = &[
         (
             "BS",
@@ -1819,6 +2344,7 @@ mod tests {
             "1250459006332",
         ),
     ];
+    const KAKAO_SHARES: &str = r#"{"status": "000", "list": [{"se": "보통주", "istc_totqy": "442,495,220", "distb_stock_co": "440,054,497"}, {"se": "합계", "istc_totqy": "442,495,220", "distb_stock_co": "440,054,497"}, {"se": "비고", "istc_totqy": "-", "distb_stock_co": "-"}]}"#;
     const NAVER: &[SampleRow] = &[
         (
             "BS",
@@ -1947,6 +2473,7 @@ mod tests {
             "2589874337746",
         ),
     ];
+    const NAVER_SHARES: &str = r#"{"status": "000", "list": [{"se": "보통주", "istc_totqy": "156,852,638", "distb_stock_co": "149,579,777"}, {"se": "합계", "istc_totqy": "156,852,638", "distb_stock_co": "149,579,777"}, {"se": "비고", "istc_totqy": "-", "distb_stock_co": "-"}]}"#;
     const KAKAO_PAY: &[SampleRow] = &[
         (
             "BS",
@@ -2061,4 +2588,5 @@ mod tests {
             "127031956693",
         ),
     ];
+    const KAKAO_PAY_SHARES: &str = r#"{"status": "000", "list": [{"se": "의결권 있는 주식", "istc_totqy": "135,145,150", "distb_stock_co": "135,145,150"}, {"se": "의결권 없는 주식", "istc_totqy": "-", "distb_stock_co": "-"}, {"se": "합계", "istc_totqy": "135,145,150", "distb_stock_co": "135,145,150"}, {"se": "비고", "istc_totqy": "-", "distb_stock_co": "-"}]}"#;
 }

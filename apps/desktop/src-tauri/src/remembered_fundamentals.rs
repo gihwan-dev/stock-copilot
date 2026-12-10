@@ -4,8 +4,9 @@ use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 
 use application::{
-    CachedFundamentals, Clock, DataAvailability, FinancialFact, FinancialStatement, Fundamentals,
-    FundamentalsCacheRepository, InformationError, SystemPortError, WriteCompleted,
+    CachedFundamentals, Clock, DataAvailability, FinancialFact, FinancialLine, FinancialSource,
+    FinancialStatement, Fundamentals, FundamentalsCacheRepository, InformationError,
+    SystemPortError, WriteCompleted,
 };
 use domain::{CalendarDate, KnownMarket, Nanosecond, SpanSeconds, Symbol, TimeSpan, Timestamp};
 
@@ -323,6 +324,50 @@ fn forget<T>(book: &RwLock<BTreeMap<Key, Entry<T>>>, key: &Key) {
     };
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LabelFormat {
+    Coded,
+    Uncoded,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodeRefresh {
+    Needed,
+    NotNeeded,
+}
+
+const DART_SECTIONS: [&str; 5] = ["BS", "IS", "CIS", "CF", "SCE"];
+
+fn label_format(line: &FinancialLine) -> LabelFormat {
+    if line.fact().source() != FinancialSource::Dart {
+        return LabelFormat::Other;
+    }
+    let Some((head, _)) = line.label().as_untrusted_str().split_once(':') else {
+        return LabelFormat::Other;
+    };
+    match head.trim().split_once('@') {
+        Some((section, _)) if DART_SECTIONS.contains(&section) => LabelFormat::Coded,
+        None if DART_SECTIONS.contains(&head.trim()) => LabelFormat::Uncoded,
+        Some(_) | None => LabelFormat::Other,
+    }
+}
+
+fn code_refresh(read: &DataAvailability<Vec<FinancialStatement>>) -> CodeRefresh {
+    let DataAvailability::Available(statements) = read else {
+        return CodeRefresh::NotNeeded;
+    };
+    let formats: Vec<LabelFormat> = statements
+        .iter()
+        .flat_map(|statement| statement.lines().iter().map(label_format))
+        .collect();
+    if formats.contains(&LabelFormat::Uncoded) && !formats.contains(&LabelFormat::Coded) {
+        CodeRefresh::Needed
+    } else {
+        CodeRefresh::NotNeeded
+    }
+}
+
 enum CacheRead<T> {
     Hit(DataAvailability<T>),
     Expired,
@@ -398,6 +443,28 @@ fn keep<T: Clone>(
     Some(cached)
 }
 
+impl<F: Fundamentals> RememberedFundamentals<F> {
+    async fn refresh_codes(
+        &self,
+        symbol: &Symbol,
+        period_end: CalendarDate,
+        store: &Arc<dyn DynFundamentalsCache>,
+        old: Entry<Vec<FinancialStatement>>,
+    ) -> Option<DataAvailability<Vec<FinancialStatement>>> {
+        let key = (symbol.clone(), period_end);
+        let Ok(read @ DataAvailability::Available(_)) =
+            self.inner.statements(symbol, period_end).await
+        else {
+            insert_entry(&self.statements, key, old);
+            return None;
+        };
+        if let Some(fresh) = keep(&self.statements, key, &read, self.clock.as_ref()) {
+            let _saved = store.save_statements(symbol, period_end, &fresh).await;
+        }
+        Some(read)
+    }
+}
+
 impl<F: Fundamentals> Fundamentals for RememberedFundamentals<F> {
     async fn statements(
         &self,
@@ -421,6 +488,12 @@ impl<F: Fundamentals> Fundamentals for RememberedFundamentals<F> {
         {
             let entry = entry_from_cached(cached);
             match evaluate_entry(entry.clone(), self.clock.as_ref(), self.no_data_ttl) {
+                CacheRead::Hit(found) if code_refresh(&found) == CodeRefresh::Needed => {
+                    return Ok(self
+                        .refresh_codes(symbol, period_end, store, entry)
+                        .await
+                        .unwrap_or(found));
+                }
                 CacheRead::Hit(found) => {
                     insert_entry(&self.statements, key, entry);
                     return Ok(found);
@@ -492,3 +565,6 @@ mod tests;
 
 #[cfg(test)]
 mod l2_tests;
+
+#[cfg(test)]
+mod legacy_label_tests;

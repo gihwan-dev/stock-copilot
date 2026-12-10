@@ -10,7 +10,7 @@ use crate::Amount;
 
 fn financial(symbol: &str, mult: i64) -> QuantStockInput {
     let mut bank = sample_stock(symbol, QuantPositionRole::Candidate, mult);
-    bank.sector = QuantSectorBucket::Financials;
+    bank.sector = QuantSectorBucket::FinancialsByStatement;
     bank.total_assets_curr = amt(9_000_000_000_000, 0);
     bank.total_assets_prev = amt(8_500_000_000_000, 0);
     bank.equity = amt(
@@ -49,7 +49,7 @@ fn with_unused_columns_scrambled(universe: &[QuantStockInput]) -> Vec<QuantStock
         .zip(1_i64..)
         .map(|(stock, step)| {
             let mut scrambled = stock.clone();
-            if scrambled.sector == QuantSectorBucket::Financials {
+            if scrambled.sector == QuantSectorBucket::FinancialsByStatement {
                 scrambled.revenue_ttm = amt(step.saturating_mul(7_000_000_000_000), 0);
                 scrambled.revenue_prev_fy = amt(step.saturating_mul(900_000_000_000), 0);
                 scrambled.ocf_ttm = amt(step.saturating_mul(-3_000_000_000_000), 0);
@@ -111,8 +111,9 @@ fn a_financial_stock_still_moves_with_its_return_on_equity_and_assets() {
 
 #[test]
 fn financial_pillar_weights_renormalize_over_the_metrics_r18_names() {
-    let bank = QuantSectorBucket::Financials;
+    let bank = QuantSectorBucket::FinancialsByStatement;
     let maker = QuantSectorBucket::InformationTech;
+    let named = QuantSectorBucket::Financials;
     let positive = NegativeEquityClass::PositiveEquity;
     assert_eq!(
         quality_weights(bank).map(|weight| weight.as_decimal()),
@@ -148,6 +149,15 @@ fn financial_pillar_weights_renormalize_over_the_metrics_r18_names() {
     ] {
         assert_eq!(sum(&weights), Decimal::ONE);
     }
+    assert_eq!(quality_weights(named), quality_weights(maker));
+    assert_eq!(
+        value_weights(named, positive),
+        value_weights(maker, positive)
+    );
+    assert_eq!(
+        growth_weights(named, QuarterCoverage::Partial),
+        growth_weights(maker, QuarterCoverage::Partial)
+    );
 }
 
 #[test]
@@ -174,11 +184,11 @@ fn a_small_universe_grows_financials_on_operating_profit_not_revenue() {
     );
     let mut profit_moved = base;
     for stock in &mut profit_moved {
-        stock.ebit_prev_fy = amt(40_000_000_000, 0);
+        stock.ebit_prev_fy = amt(100_000_000_000, 0);
     }
-    let lifted = score_market_universe(&profit_moved);
+    let slowed = score_market_universe(&profit_moved);
     assert!(
-        row_of(&lifted, "105560").growth_score.as_decimal()
-            > row_of(&before, "105560").growth_score.as_decimal()
+        row_of(&slowed, "105560").growth_score.as_decimal()
+            < row_of(&before, "105560").growth_score.as_decimal()
     );
 }
