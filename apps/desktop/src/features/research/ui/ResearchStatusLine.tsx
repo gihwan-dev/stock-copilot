@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { Badge, Text } from "../../../shared/ds";
+import { Text } from "../../../shared/ds";
 import type {
   ResearchNoticeView,
   ResearchReasonView,
@@ -67,7 +67,7 @@ export const ResearchStatusLine = (props: {
     props.report.status === "refreshing" &&
     hasPreservedContent(props.report) === "yes"
   ) {
-    return <Badge tone="neutral">{researchText.refreshing}</Badge>;
+    return null;
   }
   const copy = statusMessage(props.report);
   if (copy === undefined) return null;

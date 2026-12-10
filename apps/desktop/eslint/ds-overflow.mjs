@@ -1,7 +1,10 @@
 import { CHART_TABLE_FILES } from "./ds-allowlists.mjs";
 import { utilityPattern } from "./ds-overflow-utilities.mjs";
 const ds = (names) => names.map((name) => `src/shared/ds/${name}.tsx`);
-export const OVERFLOW_FILES = ds(["ScrollArea", "Text", "Heading"]);
+export const OVERFLOW_FILES = [
+  ...ds(["ScrollArea", "Text", "Heading"]),
+  "src/shared/ds/docking/DockLoading.tsx",
+];
 export const SCROLL_FILES = ds(["ScrollArea"]);
 export const POSITION_FILES = ds([
   "Dialog",
@@ -84,6 +87,10 @@ export const LENGTH_EXCEPTIONS = [
   ],
   ["src/shared/ds/StepScreen.tsx", ["max-w-dialog-width"]],
   ["src/shared/ds/AppFrame.tsx", ["h-screen"]],
+  [
+    "src/shared/ds/docking/DockLoading.tsx",
+    ["w-popover-min-width", "w-control-height", "w-icon-sm"],
+  ],
 ];
 const lengthException = (file) =>
   LENGTH_EXCEPTIONS.find(([path]) => path === file)?.[1] ?? [];

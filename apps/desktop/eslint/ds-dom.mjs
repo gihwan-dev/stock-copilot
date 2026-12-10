@@ -156,6 +156,15 @@ export const noDomValues = {
                     /\/src\/.*$/u,
                     "/src/shared/platform/canvasTheme.ts",
                   ),
+              )) ||
+            (["useTabRoom", "useFocusHandoff"].includes(symbol?.name) &&
+              (symbol?.declarations ?? []).some(
+                (d) =>
+                  d.getSourceFile().fileName ===
+                  ctx.filename.replace(
+                    /\/src\/.*$/u,
+                    "/src/shared/platform/tab-room.ts",
+                  ),
               ))
           )
             return;

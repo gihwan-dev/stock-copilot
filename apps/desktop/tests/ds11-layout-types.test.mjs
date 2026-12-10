@@ -20,6 +20,18 @@ const validExpressions = [
 ];
 
 const invalidCases = [
+  [
+    "Page widget missing loading",
+    "<Page title={label} widgets={{...widgets, candidates: {content: <Text>{label}</Text>}}} />",
+  ],
+  [
+    "DockWorkspace section missing loading",
+    "<DockWorkspace sections={{...widgets, signals: {content: <Text>{label}</Text>}}} />",
+  ],
+  [
+    "WidgetFrame missing loading",
+    '<WidgetFrame panel="signals" title={label}><Text>{label}</Text></WidgetFrame>',
+  ],
   ["GridItem span 0", "<GridItem span={0}><Text>{label}</Text></GridItem>"],
   ["GridItem span 1", "<GridItem span={1}><Text>{label}</Text></GridItem>"],
   ["GridItem span 2", "<GridItem span={2}><Text>{label}</Text></GridItem>"],
@@ -213,6 +225,9 @@ test("DS11 layout component types enforce architecture 5.1 contracts in both tsc
     const header = [
       'import type { ReactElement } from "react";',
       'import { Button, Divider, Grid, GridItem, Inline, Page, Section, Split, Stack, Text, Toolbar } from "./index";',
+      'import { WidgetFrame } from "./WidgetFrame";',
+      'import { DockWorkspace } from "./docking";',
+      'declare const widgets: NonNullable<Parameters<typeof Page>[0]["widgets"]>;',
       'import { text } from "../lib";',
       'const label = text("app.title", "ko");',
       "const action = { label, onPress: (): void => undefined };",

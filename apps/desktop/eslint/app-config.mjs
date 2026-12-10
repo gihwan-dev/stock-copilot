@@ -28,6 +28,8 @@ const SCREEN = ["src/app", "src/features", "src/shared/ds"].flatMap(
   (folder) => [`${folder}/**/*.ts`, `${folder}/**/*.tsx`],
 );
 const IPC_TESTING = ["src/shared/ipc/testing/**"];
+const DOCK_INDICATOR_APPEND =
+  "VariableDeclarator[id.name='renderTabSet'] > ArrowFunctionExpression.init > BlockStatement.body > ExpressionStatement";
 const SHARED = ["src/shared/**"];
 const FORBIDDEN_FILES = [
   "src/**/*.js",
@@ -59,6 +61,7 @@ const UNDISABLEABLE_RULES = [
   "local/no-computed-member",
   "local/test-file-boundary",
   "local/ipc-testing-boundary",
+  "no-restricted-syntax",
   "boundaries/*",
   "guard/no-effect-hooks",
   "guard/no-sync-external-store",
@@ -460,6 +463,41 @@ export const appConfig = (
         "functional/no-expression-statements",
       ]),
     }),
+    {
+      files: ["src/shared/ds/docking/DockWorkspace.tsx"],
+      rules: {
+        "functional/immutable-data": [
+          "error",
+          {
+            ignoreClasses: false,
+            ignoreImmediateMutation: false,
+            ignoreAccessorPattern: ["renderValues.buttons"],
+          },
+        ],
+        "functional/no-expression-statements": [
+          "error",
+          {
+            ignoreVoid: true,
+            ignoreSelfReturning: false,
+            ignoreCodePattern:
+              "^renderValues\\.buttons\\.push\\(indicator\\);$",
+          },
+        ],
+        "no-restricted-syntax": [
+          "error",
+          ...[
+            `Identifier[name='renderValues']:not(MemberExpression > Identifier.object, ArrowFunctionExpression > Identifier.params)`,
+            `MemberExpression[object.name='renderValues']:not(${DOCK_INDICATOR_APPEND} > CallExpression.expression[arguments.length=1] > MemberExpression.callee[computed=false][property.name='push'] > MemberExpression.object[computed=false][property.name='buttons'])`,
+            `${DOCK_INDICATOR_APPEND} ~ ExpressionStatement`,
+            `ExpressionStatement ~ ${DOCK_INDICATOR_APPEND}`,
+          ].map((selector) => ({
+            selector,
+            message:
+              "탭바 렌더 버튼 배열에는 renderTabSet에서 표시 요소 하나를 넣는 한 문장만 쓴다.",
+          })),
+        ],
+      },
+    },
     ...PLATFORM_FILE_ALLOWLIST.map((file) => ({
       files: [file],
       rules: {

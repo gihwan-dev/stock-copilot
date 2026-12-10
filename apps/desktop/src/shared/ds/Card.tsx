@@ -3,7 +3,7 @@ import type { Action } from "./control-types";
 import { Button } from "./Button";
 import type { ReactElement } from "react";
 import { useWidgetAppearance } from "./AppFrame";
-import { useWidgetTitle } from "./WidgetFrame";
+import { useWidgetContext } from "./WidgetFrame";
 import type { ContextScopeData, UiText } from "../lib";
 import { CardBody, type CardInset, type CardLayout } from "./CardBody";
 import { Heading } from "./Heading";
@@ -115,6 +115,8 @@ const hasCardHeader = (props: Props): "show" | "hide" =>
   props.activity !== undefined
     ? "show"
     : "hide";
+const heightOnly = (a: CardActivity | undefined): CardActivity | undefined =>
+  a === undefined ? undefined : { ...a, phase: "idle" };
 const WidgetCard = (props: Props): ReactElement => {
   const scope = cardScope(props.context, props.title);
   return (
@@ -131,7 +133,7 @@ const WidgetCard = (props: Props): ReactElement => {
             inset="0"
             title={props.title}
             meta={props.meta}
-            activity={props.activity}
+            activity={heightOnly(props.activity)}
             actions={props.actions}
           />
         ) : null}
@@ -199,14 +201,18 @@ const CardSurface = (props: {
     </RoundedSurface>
   );
 };
-export const Card = (props: Props): ReactElement => {
-  const widget = useWidgetTitle();
+export const Card = (input: Props): ReactElement => {
+  const widget = useWidgetContext();
+  const props =
+    widget?.presentation === "static"
+      ? { ...input, activity: heightOnly(input.activity) }
+      : input;
   const appearance = useWidgetAppearance();
   const layout = props.layout ?? "flow";
-  if (widget !== undefined)
+  if (widget?.presentation === "tab")
     return (
       <WidgetCard
-        title={props.title === widget ? undefined : props.title}
+        title={props.title === widget.title ? undefined : props.title}
         actions={props.actions}
         meta={props.meta}
         activity={props.activity}

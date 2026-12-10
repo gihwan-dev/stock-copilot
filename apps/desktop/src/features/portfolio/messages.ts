@@ -146,7 +146,11 @@ const catalog = {
   retry: { ko: "다시 시도" as UiText },
   openTransactions: { ko: "거래내역" as UiText },
   refreshing: { ko: "갱신 중" as UiText },
+  refreshingAccount: { ko: "계좌 확인 중" as UiText },
+  refreshingAllocation: { ko: "배분 확인 중" as UiText },
   refreshingStops: { ko: "손절선 확인 중" as UiText },
+  refreshingPerformance: { ko: "수익률 확인 중" as UiText },
+  performanceCalculatingShort: { ko: "수익률 계산 중" as UiText },
   sectorPendingShort: { ko: "업종 확인 중" as UiText },
 } as const;
 

@@ -125,7 +125,10 @@ test("한 조사가 실패해도 보관된 분석과 근거는 열리고 갱신 
 
       await activate(page, "economy");
       const economy = report(page, "economy");
-      const updating = economy.getByText("새 자료를 확인하고 있어요.");
+      const updating = page.locator('[data-dock-loading="economy"]');
+      await expect(economy.getByText("새 자료를 확인하고 있어요.")).toHaveCount(
+        0,
+      );
       await expect(updating).toBeVisible();
       await evidence(economy).press("Enter");
       await page.clock.fastForward(5100);
@@ -141,6 +144,787 @@ test("한 조사가 실패해도 보관된 분석과 근거는 열리고 갱신 
       ).toHaveCount(0);
       await activate(page, "holdings");
       await expect(failed).toHaveCount(0);
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+const planResearch = (page) =>
+  page.evaluate(() => {
+    const ipc = globalThis.__TAURI_INTERNALS__;
+    const invoke = ipc.invoke.bind(ipc);
+    globalThis.researchPlan = [];
+    ipc.invoke = async (command, ...args) => {
+      const value = await invoke(command, ...args);
+      if (command !== "get_dashboard_research") return value;
+      const step = globalThis.researchPlan.shift();
+      if (step === undefined) return value;
+      if (step.hold === "yes")
+        await new Promise((resolve) => {
+          globalThis.releaseResearch = resolve;
+        });
+      return {
+        ...value,
+        candidates: { ...value.candidates, ...step.candidates },
+      };
+    };
+  });
+
+const queueResearch = (page, steps) =>
+  page.evaluate((next) => {
+    globalThis.researchPlan.push(...next);
+  }, steps);
+
+const progressSteps = (asOf) => [
+  {
+    hold: "yes",
+    candidates: {
+      status: "refreshing",
+      progress: { completed: "3", total: "8" },
+    },
+  },
+  {
+    hold: "no",
+    candidates: {
+      status: "refreshing",
+      progress: { completed: "128", total: "1024" },
+    },
+  },
+  { hold: "no", candidates: { asOf } },
+];
+
+const rect = (locator) =>
+  locator.evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return [x, y, width, height];
+    }),
+  );
+
+const tabbarGeometry = (page, scope, points) => async () => ({
+  slot: await rect(scope.locator('[data-dock-slot="candidates"]')),
+  tabs: await scope.locator(".flexlayout__tab_button").evaluateAll((tabs) =>
+    tabs.map((tab) => {
+      const { x, width } = tab.getBoundingClientRect();
+      return [
+        tab.textContent,
+        x,
+        width,
+        globalThis.getComputedStyle(tab).visibility,
+      ];
+    }),
+  ),
+  overflow: await scope
+    .locator(".flexlayout__tab_button_overflow")
+    .evaluateAll((nodes) => nodes.map((node) => node.textContent)),
+  controls: await rect(scope.locator('button[data-layout-path*="/button/"]')),
+  top: await Promise.all(
+    points.map((point) =>
+      point.evaluate((el) => el.getBoundingClientRect().top),
+    ),
+  ),
+});
+
+const candidatePoints = (page, body) => [
+  ...["분석 기준", "시장별 비교 보기", "주목할 새 후보"].map((name) =>
+    body.getByText(name, { exact: true }),
+  ),
+  body
+    .locator("table")
+    .filter({
+      has: page.getByText("새 후보 정량 비교 (100점 만점)", { exact: true }),
+    })
+    .locator("thead"),
+];
+
+const spinMotion = async (page, badge) => {
+  const initial = await page.evaluate(() =>
+    globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "reduce"
+      : "no-preference",
+  );
+  const spinner = badge.locator("svg").locator("xpath=..");
+  const motion = async (reducedMotion) => {
+    await page.emulateMedia({ reducedMotion });
+    return spinner.evaluate((el) => {
+      const style = globalThis.getComputedStyle(el);
+      return [style.animationName, style.animationIterationCount];
+    });
+  };
+  assert.deepEqual(await motion("no-preference"), ["spin", "infinite"]);
+  assert.equal((await motion("reduce"))[0], "none");
+  await page.emulateMedia({ reducedMotion: initial });
+};
+
+const tabTo = async (page, badge) => {
+  await badge.evaluate((target) => {
+    const focusable = [
+      ...globalThis.document.querySelectorAll(
+        "button, [href], input, select, textarea, [tabindex]",
+      ),
+    ].filter(
+      (el) =>
+        el !== target &&
+        el.tabIndex >= 0 &&
+        el.compareDocumentPosition(target) &
+          globalThis.Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    focusable.at(-1)?.focus({ preventScroll: true });
+  });
+  await page.keyboard.press("Tab");
+  assert.ok(
+    await badge.evaluate((el) => el === globalThis.document.activeElement),
+  );
+};
+
+const showsStatus = async (page, badge, room, label, progress) => {
+  const text = badge.locator("[data-truncate]");
+  if (room === "label") {
+    await expect(text).toHaveText(label);
+    await expect(text).toBeVisible();
+    if (progress === undefined) return;
+    const count = badge.getByText(progress, { exact: true });
+    await expect(count).toBeVisible();
+    const words = await text.boundingBox();
+    const after = await count.boundingBox();
+    const slot = await badge.boundingBox();
+    assert.ok(after.x - (words.x + words.width) <= 8);
+    assert.ok(after.x + after.width < slot.x + slot.width - 16);
+    return;
+  }
+  await expect(text).toBeHidden();
+  const tip = progress === undefined ? label : `${label} ${progress}`;
+  await expect(badge).not.toHaveAttribute("title", /./u);
+  await expect(badge).toHaveAttribute("tabindex", "0");
+  await badge.hover();
+  await page.clock.runFor(1000);
+  await expect(page.getByRole("tooltip")).toHaveText(tip);
+  await page.mouse.move(0, 0);
+  await page.clock.runFor(1000);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await tabTo(page, badge);
+  await page.clock.runFor(1000);
+  await expect(page.getByRole("tooltip")).toHaveText(tip);
+  await page.keyboard.press("Escape");
+  await page.clock.runFor(1000);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+};
+
+const walkProgress = async (
+  page,
+  scope,
+  geometry,
+  badge,
+  toolbar = "flexlayout",
+) => {
+  const before = await geometry();
+  assert.equal(before.slot.length, 1);
+  assert.ok(before.slot[0][2] > 0);
+  await expect(badge).toHaveCount(0);
+  await expect(
+    scope.locator('[data-dock-slot="candidates"] [tabindex]'),
+  ).toHaveCount(0);
+  await queueResearch(page, progressSteps("2026-12-10T09:35:00+09:00"));
+  await page.clock.fastForward(300100);
+  const room = await scope
+    .locator('[data-dock-slot="candidates"]')
+    .getAttribute("data-dock-slot-room");
+  await expect(badge).toHaveAccessibleName("새 종목 후보 후보 확인 중");
+  await showsStatus(page, badge, room, "후보 확인 중");
+  const fetching = await geometry();
+  assert.deepEqual(fetching.slot, before.slot);
+  assert.deepEqual(fetching, before);
+  await spinMotion(page, badge);
+  assert.deepEqual(await geometry(), before);
+  await page.evaluate(() => globalThis.releaseResearch());
+  await expect(badge).toHaveAccessibleName("새 종목 후보 재무 보충 3/8");
+  await showsStatus(page, badge, room, "재무 보충", "3/8");
+  assert.deepEqual(await geometry(), before);
+  await page.clock.fastForward(5100);
+  await expect(badge).toHaveAccessibleName("새 종목 후보 재무 보충 128/1024");
+  assert.deepEqual(await geometry(), before);
+  const right = await badge.evaluate((el) => el.getBoundingClientRect().right);
+  const trailing = await rect(
+    scope.locator('[data-dock-slot="candidates"] ~ button[data-layout-path]'),
+  );
+  const shown = trailing.filter(([, , width]) => width > 0);
+  if (toolbar !== "border") {
+    assert.equal(shown.length > 0, toolbar === "flexlayout");
+    for (const [x] of shown) assert.ok(right <= x);
+  }
+  if (room !== "label") await expect(badge).toBeFocused();
+  await page.clock.fastForward(5100);
+  await expect(badge).toHaveCount(0);
+  await expect(
+    scope.locator('[data-dock-slot="candidates"] [tabindex]'),
+  ).toHaveCount(0);
+  if (room !== "label")
+    assert.equal(
+      await scope.evaluate(
+        (node) =>
+          node.contains(globalThis.document.activeElement) &&
+          globalThis.document.activeElement?.tagName === "BUTTON",
+      ),
+      true,
+    );
+  assert.deepEqual(await geometry(), before);
+  return room;
+};
+
+test("새 후보 조회·조사 진행 중에도 고정 슬롯 폭과 탭·우측 버튼·본문은 0px 이동한다", async () => {
+  await withAuditServer(async (target) => {
+    for (const viewport of [sizes.minimum, { width: 1280, height: 700 }]) {
+      const page = await target.browser.newPage({ viewport });
+      page.setDefaultTimeout(5000);
+      await page.clock.install();
+      try {
+        await page.goto(target.url + "?s=home-research-stress");
+        await page.waitForFunction(() => globalThis.auditState === "ready");
+        await activate(page, "candidates");
+        const body = report(page, "candidates");
+        const bar = page
+          .locator(".flexlayout__tabset_tabbar_outer")
+          .filter({ has: page.locator('[data-dock-slot="candidates"]') });
+        const badge = bar.locator('[data-dock-loading="candidates"]');
+        const points = candidatePoints(page, body);
+        await expect(points[2]).toBeAttached();
+        const geometry = tabbarGeometry(page, bar, points);
+        const stamp = body.locator("[data-ui-card-header]").first();
+        const previousStamp = await stamp.innerText();
+        assert.deepEqual((await geometry()).overflow, []);
+        await planResearch(page);
+        assert.equal(
+          await walkProgress(page, bar, geometry, badge),
+          viewport.width === 1280 ? "compact" : "label",
+        );
+        await expect(body).toHaveAttribute("data-widget-loading", "idle");
+        await expect(stamp).not.toHaveText(previousStamp);
+        await activate(page, "holdings");
+        await expect(badge).toHaveCount(0);
+        await activate(page, "candidates");
+      } finally {
+        await page.close();
+      }
+    }
+  });
+});
+
+test("최대화·독립 프레임·정적 배치에서도 로딩 슬롯은 같은 폭을 유지해 0px 이동한다", async () => {
+  await withAuditServer(async (target) => {
+    const page = await open(target, "home-research-stress", "fake");
+    try {
+      await activate(page, "candidates");
+      const body = report(page, "candidates");
+      const points = candidatePoints(page, body);
+      await planResearch(page);
+      const docked = page
+        .locator(".flexlayout__tabset_tabbar_outer")
+        .filter({ has: page.locator('[data-dock-slot="candidates"]') });
+      await docked.locator('button[data-layout-path$="/button/max"]').click();
+      await expect(
+        page.locator(
+          ".flexlayout__tabset-maximized, .flexlayout__tabset_maximized",
+        ),
+      ).toHaveCount(1);
+      await walkProgress(
+        page,
+        docked,
+        tabbarGeometry(page, docked, points),
+        docked.locator('[data-dock-loading="candidates"]'),
+      );
+      await docked.locator('button[data-layout-path$="/button/max"]').click();
+      await tab(page, "candidates").click({ button: "right" });
+      await page.getByText("독립 프레임으로 띄우기", { exact: true }).click();
+      const floating = page.locator(".flexlayout__float_window").filter({
+        has: page.locator('[data-dock-slot="candidates"]'),
+      });
+      await expect(floating).toHaveCount(1);
+      await walkProgress(
+        page,
+        floating,
+        tabbarGeometry(page, floating, candidatePoints(page, floating)),
+        floating.locator('[data-dock-loading="candidates"]'),
+        "floating",
+      );
+    } finally {
+      await page.close();
+    }
+    const fallback = await target.browser.newPage({ viewport: sizes.minimum });
+    fallback.setDefaultTimeout(5000);
+    await fallback.clock.install();
+    await fallback.addInitScript(() => {
+      delete globalThis.ResizeObserver;
+    });
+    try {
+      await fallback.goto(target.url + "?s=home-research-stress");
+      await fallback.waitForFunction(() => globalThis.auditState !== undefined);
+      const section = fallback.locator('section[data-tab-id="candidates"]');
+      await expect(section).toHaveCount(1);
+      await expect(fallback.locator(".flexlayout__tab_button")).toHaveCount(0);
+      const body = report(fallback, "candidates");
+      const points = candidatePoints(fallback, body);
+      await expect(points[2]).toBeAttached();
+      await planResearch(fallback);
+      const geometry = async () => ({
+        ...(await tabbarGeometry(fallback, section, points)()),
+        remove: await rect(section.getByRole("button", { name: "위젯 제거" })),
+      });
+      await walkProgress(
+        fallback,
+        section,
+        geometry,
+        section.locator('[data-dock-loading="candidates"]'),
+        "static",
+      );
+    } finally {
+      await fallback.close();
+    }
+  });
+});
+
+test("넓은·좁은 슬롯 경계를 소수 폭으로 오가도 판정은 한 번씩만 바뀌고 넘침 버튼이 생기지 않는다", async () => {
+  await withAuditServer(async (target) => {
+    const page = await target.browser.newPage({
+      viewport: { width: 1429, height: 700 },
+    });
+    page.setDefaultTimeout(5000);
+    try {
+      await page.goto(target.url + "?s=home-ready");
+      await page.waitForFunction(() => globalThis.auditState === "ready");
+      const slot = page.locator('[data-dock-slot="holdings"]');
+      await expect(slot).toHaveAttribute("data-dock-slot-room", "label");
+      await page.evaluate(() => {
+        globalThis.roomFlips = 0;
+        new globalThis.MutationObserver((records) => {
+          globalThis.roomFlips += records.length;
+        }).observe(globalThis.document.body, {
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["data-dock-slot-room"],
+        });
+      });
+      const flips = () => page.evaluate(() => globalThis.roomFlips);
+      const quarters = Array.from({ length: 41 }, (_, step) => 1428 - step / 4);
+      const seen = [];
+      for (const width of [...quarters, ...quarters.toReversed()]) {
+        await page.evaluate((pad) => {
+          globalThis.document.body.style.paddingRight = `${pad}px`;
+        }, 1429 - width);
+        const before = await flips();
+        await page.evaluate(
+          () =>
+            new Promise((resolve) => {
+              globalThis.requestAnimationFrame(() =>
+                globalThis.requestAnimationFrame(() =>
+                  globalThis.requestAnimationFrame(resolve),
+                ),
+              );
+            }),
+        );
+        assert.ok((await flips()) - before <= 1, String(width));
+        assert.equal(
+          await page.locator(".flexlayout__tab_button_overflow").count(),
+          0,
+          String(width),
+        );
+        const room = await slot.getAttribute("data-dock-slot-room");
+        if (seen.at(-1) !== room) seen.push(room);
+      }
+      assert.deepEqual(seen, ["label", "compact", "label"]);
+      assert.equal(await flips(), 2);
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+test("조회 중 창 폭이 바뀌어 넓은·좁은 슬롯이 바뀌어도 표시의 키보드 초점은 본문으로 빠지지 않고 끝나면 툴바 버튼으로 간다", async () => {
+  await withAuditServer(async (target) => {
+    const page = await target.browser.newPage({
+      viewport: { width: 1280, height: 700 },
+    });
+    page.setDefaultTimeout(5000);
+    await page.clock.install();
+    try {
+      await page.goto(target.url + "?s=home-research-stress");
+      await page.waitForFunction(() => globalThis.auditState === "ready");
+      await activate(page, "candidates");
+      const bar = page
+        .locator(".flexlayout__tabset_tabbar_outer")
+        .filter({ has: page.locator('[data-dock-slot="candidates"]') });
+      const slot = bar.locator('[data-dock-slot="candidates"]');
+      const badge = bar.locator('[data-dock-loading="candidates"]');
+      const resize = async (width, room) => {
+        await page.setViewportSize({ width, height: 700 });
+        await expect(slot).toHaveAttribute("data-dock-slot-room", room);
+      };
+      await planResearch(page);
+      await queueResearch(page, progressSteps("2026-12-10T09:35:00+09:00"));
+      await page.clock.fastForward(300100);
+      await expect(badge).toHaveAccessibleName("새 종목 후보 후보 확인 중");
+      await resize(1440, "label");
+      await resize(1280, "compact");
+      await tabTo(page, badge);
+      await resize(1440, "label");
+      await expect(badge).toBeFocused();
+      await resize(1280, "compact");
+      await expect(badge).toBeFocused();
+      await page.evaluate(() => globalThis.releaseResearch());
+      await expect(badge).toHaveAccessibleName("새 종목 후보 재무 보충 3/8");
+      await expect(badge).toBeFocused();
+      await page.clock.fastForward(5100);
+      await page.clock.fastForward(5100);
+      await expect(badge).toHaveCount(0);
+      assert.equal(
+        await bar.evaluate(
+          (node) =>
+            node.contains(globalThis.document.activeElement) &&
+            globalThis.document.activeElement?.tagName === "BUTTON",
+        ),
+        true,
+      );
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+const dragToBorder = async (page, edge) => {
+  const tab = await page
+    .getByRole("tab", { name: tabs.candidates, exact: true })
+    .boundingBox();
+  const ws = await page.locator("[data-dock-workspace]").boundingBox();
+  const from = [tab.x + tab.width / 2, tab.y + tab.height / 2];
+  const to = {
+    left: [ws.x + 3, ws.y + 120],
+    right: [ws.x + ws.width - 3, ws.y + 120],
+    bottom: [ws.x + 120, ws.y + ws.height - 3],
+  }[edge];
+  await page.mouse.move(...from);
+  await page.mouse.down();
+  for (let step = 1; step <= 20; step += 1)
+    await page.mouse.move(
+      from[0] + ((to[0] - from[0]) * step) / 20,
+      from[1] + ((to[1] - from[1]) * step) / 20,
+    );
+  const strip = page.locator(`.flexlayout__border_${edge}`);
+  await expect(strip).toBeVisible();
+  const box = await strip.boundingBox();
+  await page.mouse.move(
+    box.x + box.width / 2,
+    box.y + Math.min(box.height / 2, 40),
+    { steps: 5 },
+  );
+  await page.mouse.up();
+  return strip;
+};
+
+const borderGeometry = (strip, points) => async () => ({
+  slot: await rect(strip.locator('[data-dock-slot="candidates"]')),
+  bar: await rect(strip),
+  buttons: await rect(
+    strip.locator(
+      ".flexlayout__border_button, .flexlayout__border_toolbar_button",
+    ),
+  ),
+  top: await Promise.all(
+    points.map((point) =>
+      point.evaluate((el) => el.getBoundingClientRect().top),
+    ),
+  ),
+});
+
+test("왼쪽·오른쪽·아래 보더로 옮긴 탭은 스피너만 담는 좁은 슬롯을 쓰고 보더 바 두께와 위치가 그대로다", async () => {
+  await withAuditServer(async (target) => {
+    for (const edge of ["left", "right", "bottom"]) {
+      const page = await target.browser.newPage({ viewport: sizes.minimum });
+      page.setDefaultTimeout(5000);
+      await page.clock.install();
+      try {
+        await page.goto(target.url + "?s=home-research-stress");
+        await page.waitForFunction(() => globalThis.auditState === "ready");
+        const strip = await dragToBorder(page, edge);
+        const slot = strip.locator('[data-dock-slot="candidates"]');
+        await expect(slot).toHaveAttribute("data-dock-slot-room", "icon");
+        const body = report(page, "candidates");
+        const points = candidatePoints(page, body);
+        await expect(points[2]).toBeAttached();
+        const badge = strip.locator('[data-dock-loading="candidates"]');
+        const geometry = borderGeometry(strip, points);
+        const open = await geometry();
+        const thickness = ([[, , width, height]]) =>
+          edge === "bottom" ? height : width;
+        const [[, , slotWidth, slotHeight]] = open.slot;
+        assert.ok(slotWidth <= thickness(open.bar));
+        assert.ok(slotHeight <= thickness(open.bar));
+        await planResearch(page);
+        assert.equal(
+          await walkProgress(page, strip, geometry, badge, "border"),
+          "icon",
+        );
+        await strip
+          .locator(".flexlayout__border_button")
+          .filter({ hasText: tabs.candidates })
+          .click();
+        await expect(slot).toHaveCount(0);
+        assert.equal(thickness(await rect(strip)), thickness(open.bar));
+      } finally {
+        await page.close();
+      }
+    }
+  });
+});
+
+const tabVisibility = (page) =>
+  page.locator(".flexlayout__tabset_tabbar_outer").evaluateAll((bars) =>
+    bars.map((bar) => {
+      const strip = bar
+        .querySelector(".flexlayout__tabset_tabbar_inner")
+        .getBoundingClientRect();
+      return {
+        tabs: [...bar.querySelectorAll(".flexlayout__tab_button")].map(
+          (tab) => {
+            const { left, right } = tab.getBoundingClientRect();
+            return [
+              tab.textContent,
+              left >= strip.left - 1 && right <= strip.right + 1
+                ? "whole"
+                : "cut",
+            ];
+          },
+        ),
+        overflow: [
+          ...bar.querySelectorAll(".flexlayout__tab_button_overflow"),
+        ].map((node) => node.textContent),
+      };
+    }),
+  );
+
+test("쉬는 탭바의 탭 제목은 로딩 슬롯이 없을 때만큼 보이고 여유가 없으면 스피너만 남긴다", async () => {
+  await withAuditServer(async (target) => {
+    for (const viewport of [sizes.minimum, { width: 1280, height: 700 }]) {
+      const page = await target.browser.newPage({ viewport });
+      page.setDefaultTimeout(5000);
+      try {
+        await page.goto(target.url + "?s=home-ready");
+        await page.waitForFunction(() => globalThis.auditState === "ready");
+        const slots = page.locator("[data-dock-slot]");
+        await expect(slots.first()).toBeAttached();
+        await page.waitForTimeout(300);
+        const shown = await tabVisibility(page);
+        const rooms = await slots.evaluateAll((nodes) =>
+          nodes.map((node) => [
+            node.getAttribute("data-dock-slot"),
+            node.getAttribute("data-dock-slot-room"),
+          ]),
+        );
+        assert.ok(shown.length > 1);
+        for (const bar of shown) {
+          assert.deepEqual(bar.overflow, []);
+          for (const [, state] of bar.tabs) assert.equal(state, "whole");
+        }
+        assert.ok(
+          rooms.every(([, room]) => room === "label" || room === "compact"),
+        );
+        if (viewport.width === 1280)
+          assert.ok(rooms.some(([, room]) => room === "compact"));
+        await page.evaluate(() => {
+          globalThis.document
+            .querySelectorAll("[data-dock-slot]")
+            .forEach((node) => {
+              node.remove();
+            });
+        });
+        await page.waitForTimeout(300);
+        assert.deepEqual(await tabVisibility(page), shown);
+      } finally {
+        await page.close();
+      }
+    }
+  });
+});
+
+const steerBriefingJobs = (page) =>
+  page.evaluate(() => {
+    const ipc = globalThis.__TAURI_INTERNALS__;
+    const invoke = ipc.invoke.bind(ipc);
+    globalThis.briefingJob = "idle";
+    ipc.invoke = async (command, args, ...rest) => {
+      if (
+        command === "get_briefings" &&
+        args?.request?.scope === "weekly-review"
+      )
+        return { weekly_review: null };
+      const value = await invoke(command, args, ...rest);
+      const running = globalThis.briefingJob === "running";
+      if (command === "get_job_activity")
+        return {
+          ...value,
+          jobs: value.jobs.map((job) => ({
+            ...job,
+            activity:
+              job.job === "estimates" ||
+              (running && job.job === "morning-briefing")
+                ? "running"
+                : "idle",
+          })),
+        };
+      if (command === "get_data_status" && args?.request?.scope === "telemetry")
+        return {
+          ...value,
+          telemetry: {
+            server_now: "2026-12-10T09:00:00+09:00",
+            market_link: "market-closed",
+            kr_market: "closed",
+            us_market: "closed",
+            active_tasks:
+              running || globalThis.briefingJob === "weekly"
+                ? [{ kind: "briefing", detail: "주간 점검" }]
+                : [],
+            channels: [],
+          },
+        };
+      return value;
+    };
+  });
+
+const briefingCards = (page) =>
+  page
+    .locator(
+      '[data-widget-frame="briefing"] :is([data-widget-card], [data-ui-card])',
+    )
+    .evaluateAll((cards) =>
+      cards.map((card) => {
+        const box = card.getBoundingClientRect();
+        const header = card.querySelector("[data-ui-card-header]");
+        return [
+          card.querySelector("h3")?.textContent ?? "",
+          Math.round(box.top),
+          Math.round(header.getBoundingClientRect().height),
+          Math.round(header.nextElementSibling.getBoundingClientRect().top),
+        ];
+      }),
+    );
+
+const openBriefingLayout = async (target, layout) => {
+  const page = await target.browser.newPage({ viewport: sizes.minimum });
+  page.setDefaultTimeout(5000);
+  await page.clock.install();
+  if (layout === "static")
+    await page.addInitScript(() => {
+      delete globalThis.ResizeObserver;
+    });
+  await page.goto(target.url + "?s=home-empty");
+  await page.waitForFunction(() => globalThis.auditState === "ready");
+  await steerBriefingJobs(page);
+  if (layout === "docked") await activate(page, "briefing");
+  else await expect(page.locator(".flexlayout__tab_button")).toHaveCount(0);
+  return page;
+};
+
+test("브리핑·주간 점검 빈 카드는 도킹·정적 배치에서 작업 시작·종료 때 머리줄에 만드는 중 표시 없이 높이와 본문 위치가 그대로다", async () => {
+  await withAuditServer(async (target) => {
+    for (const layout of ["docked", "static"]) {
+      const page = await openBriefingLayout(target, layout);
+      try {
+        const frame = page.locator('[data-widget-frame="briefing"]');
+        const badge = page.locator('[data-dock-loading="briefing"]');
+        const headers = frame.locator("[data-ui-card-header]");
+        const settle = async (job) => {
+          await page.evaluate((next) => {
+            globalThis.briefingJob = next;
+          }, job);
+          await page.clock.fastForward(65000);
+        };
+        await settle("idle");
+        await expect(frame).toContainText("아직 주간 점검 결과가 없어요");
+        await expect(badge).toHaveCount(0);
+        const idle = await briefingCards(page);
+        assert.ok(idle.length >= 3, JSON.stringify(idle));
+        for (const [job, label] of [
+          ["running", "새 브리핑 만드는 중"],
+          ["weekly", "주간 점검 중"],
+        ]) {
+          await settle(job);
+          await expect(badge).toHaveAccessibleName(
+            new RegExp("오늘 브리핑 " + label, "u"),
+          );
+          await expect(headers.filter({ hasText: "만드는 중" })).toHaveCount(0);
+          assert.deepEqual(await briefingCards(page), idle);
+        }
+        await settle("idle");
+        await expect(badge).toHaveCount(0);
+        assert.deepEqual(await briefingCards(page), idle);
+      } finally {
+        await page.close();
+      }
+    }
+  });
+});
+
+test("총평가 탭바 로딩은 기간 수익률 계산 중에는 계속 켜지고 계산 대기 중의 폴링에는 켜지지 않는다", async () => {
+  await withAuditServer(async (target) => {
+    const page = await open(target, "home-ready", "fake");
+    try {
+      await page.evaluate(() => {
+        const ipc = globalThis.__TAURI_INTERNALS__;
+        const invoke = ipc.invoke.bind(ipc);
+        globalThis.performanceStatus = "ready";
+        globalThis.performanceHold = "no";
+        ipc.invoke = async (command, args, ...rest) => {
+          const value = await invoke(command, args, ...rest);
+          if (command !== "get_performance") return value;
+          globalThis.performanceCalls = (globalThis.performanceCalls ?? 0) + 1;
+          if (globalThis.performanceHold === "yes")
+            await new Promise((resolve) => {
+              globalThis.releasePerformance = resolve;
+            });
+          return {
+            ...value,
+            lines: value.lines.map((line, index) =>
+              index === 2
+                ? { ...line, status: globalThis.performanceStatus }
+                : line,
+            ),
+          };
+        };
+      });
+      const slot = page.locator('[data-dock-slot="overview"]');
+      const badge = slot.locator('[data-dock-loading="overview"]');
+      const calls = () => page.evaluate(() => globalThis.performanceCalls ?? 0);
+      const answer = async (status, hold, wait) => {
+        await page.evaluate(
+          ([next, held]) => {
+            globalThis.performanceStatus = next;
+            globalThis.performanceHold = held;
+          },
+          [status, hold],
+        );
+        const before = await calls();
+        await page.clock.fastForward(wait);
+        await expect.poll(calls).toBeGreaterThan(before);
+      };
+      const release = () =>
+        page.evaluate(() => globalThis.releasePerformance());
+      await expect(slot).toBeAttached();
+      await expect(badge).toHaveCount(0);
+      await answer("calculating", "no", 600_000);
+      await expect(badge).toHaveAccessibleName(/총평가 수익률 계산 중/u);
+      await page.clock.fastForward(1_000);
+      await expect(badge).toHaveAccessibleName(/총평가 수익률 계산 중/u);
+      await answer("waiting", "yes", 2_000);
+      await release();
+      await expect(badge).toHaveCount(0);
+      await page.clock.fastForward(5_000);
+      await expect(badge).toHaveCount(0);
+      await answer("waiting", "yes", 5_000);
+      await page.clock.runFor(500);
+      await expect(badge).toHaveCount(0);
+      await release();
+      await expect(badge).toHaveCount(0);
+      await answer("ready", "no", 10_000);
+      await expect(badge).toHaveCount(0);
     } finally {
       await page.close();
     }
@@ -448,7 +1232,7 @@ const renderBody = () => {
   if (mode === "positions") {
     return (
       <ScrollArea direction="both" dockPanel="positions" label={free("보유 종목")}>
-        <WidgetFrame panel="positions" title={free("보유 종목")}>
+        <WidgetFrame panel="positions" title={free("보유 종목")} loading={{phase:"idle",label:free("갱신 중")}}>
           <HoldingsCard
             holdings={holdings}
             stops={stops}
@@ -465,7 +1249,7 @@ const renderBody = () => {
         data-clamped-host=""
         style={{ height: "100%", width: "100%", overflowY: "auto", overflowX: "hidden" }}
       >
-        <WidgetFrame panel="positions" title={free("보유 종목")}>
+        <WidgetFrame panel="positions" title={free("보유 종목")} loading={{phase:"idle",label:free("갱신 중")}}>
           <HoldingsCard
             holdings={holdings}
             stops={stops}
@@ -479,7 +1263,7 @@ const renderBody = () => {
   if (mode === "briefing") {
     return (
       <ScrollArea direction="both" dockPanel="briefing" label={free("오늘 브리핑")}>
-        <WidgetFrame panel="briefing" title={free("오늘 브리핑")}>
+        <WidgetFrame panel="briefing" title={free("오늘 브리핑")} loading={{phase:"idle",label:free("갱신 중")}}>
           <ContextScope gap="space-4" label={free("오늘 브리핑")} kind="frame">
             <BriefingCard
               presentation="summary"
@@ -506,7 +1290,7 @@ const renderBody = () => {
         data-clamped-host=""
         style={{ height: "100%", width: "100%", overflowY: "auto", overflowX: "hidden" }}
       >
-        <WidgetFrame panel="briefing" title={free("오늘 브리핑")}>
+        <WidgetFrame panel="briefing" title={free("오늘 브리핑")} loading={{phase:"idle",label:free("갱신 중")}}>
           <ContextScope gap="space-4" label={free("오늘 브리핑")} kind="frame">
             <BriefingCard
               presentation="summary"
@@ -530,7 +1314,7 @@ const renderBody = () => {
   if (mode === "signals") {
     return (
       <ScrollArea direction="both" dockPanel="signals" label={free("신호")}>
-        <WidgetFrame panel="signals" title={free("신호")}>
+        <WidgetFrame panel="signals" title={free("신호")} loading={{phase:"idle",label:free("갱신 중")}}>
           <SignalCards
             sources={signalSources}
             footer={
@@ -547,7 +1331,7 @@ const renderBody = () => {
   if (mode === "short-widget") {
     return (
       <ScrollArea direction="both" dockPanel="briefing" label={free("오늘 브리핑")}>
-        <WidgetFrame panel="briefing" title={free("오늘 브리핑")}>
+        <WidgetFrame panel="briefing" title={free("오늘 브리핑")} loading={{phase:"idle",label:free("갱신 중")}}>
           <WeeklyReviewCard
             load={() => Promise.resolve({ kind: "ok", value: weeklyReviewView })}
             onOpenInstrument={() => {}}
@@ -558,9 +1342,9 @@ const renderBody = () => {
   }
   return (
     <ScrollArea direction="both" dockPanel="allocation" label={free("자산배분과 쏠림")}>
-      <WidgetFrame panel="allocation" title={free("자산배분과 쏠림")}>
+      <WidgetFrame panel="allocation" title={free("자산배분과 쏠림")} loading={{phase:"idle",label:free("갱신 중")}}>
         <AllocationSection
-          load={() => Promise.resolve({ kind: "ok", value: allocationView })}
+          view={{status:"ready", data:allocationView}}
           retry={() => {}}
         />
       </WidgetFrame>

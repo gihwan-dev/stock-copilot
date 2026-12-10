@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { Badge, Text } from "../../../shared/ds";
+import { Text } from "../../../shared/ds";
 import type {
   QuantComparisonRowView,
   ResearchEntryView,
@@ -12,6 +12,7 @@ import {
   parseFreeText,
 } from "../../../shared/lib";
 import { researchText } from "../messages";
+import { researchCardActivity } from "./ResearchCardHeader";
 import { ResearchStatusLine } from "./ResearchStatusLine";
 
 const sampleEntry = (): ResearchEntryView => {
@@ -59,7 +60,7 @@ const emptyRefreshing = (): ResearchSection => ({
   notices: [],
 });
 
-test("ResearchStatusLine shows a calm badge while refreshing with preserved content", () => {
+test("ResearchStatusLine keeps the body stable while refreshing with preserved content", () => {
   const withEntry: ResearchSection = {
     ...emptyRefreshing(),
     entries: [sampleEntry()],
@@ -74,10 +75,10 @@ test("ResearchStatusLine shows a calm badge while refreshing with preserved cont
   };
 
   [withEntry, withRows, withLayer].forEach((report) => {
-    expect(ResearchStatusLine({ report })).toMatchObject({
-      type: Badge,
-      props: { tone: "neutral", children: researchText.refreshing },
-    });
+    expect(ResearchStatusLine({ report })).toBeNull();
+    expect(researchCardActivity("candidates", report, "no").phase).toBe(
+      "fetching",
+    );
   });
 
   expect(ResearchStatusLine({ report: emptyRefreshing() })).toMatchObject({

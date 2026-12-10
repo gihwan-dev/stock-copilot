@@ -1,21 +1,27 @@
 import { createContext, use, type ReactElement } from "react";
 import { Layout, type ILayoutProps, type TabNode } from "flexlayout-react";
-import { dockPanels, parseDockPanel, quoteTargetScope } from "../../lib";
+import {
+  dockPanels,
+  parseDockPanel,
+  quoteTargetScope,
+  type DockPanel,
+  type DockWidgetSlot,
+} from "../../lib";
+import { DockLoading, type DockLoadingPlace } from "./DockLoading";
 import { WidgetFrame } from "../WidgetFrame";
 import { ScrollArea } from "../ScrollArea";
 import { useDockSession } from "./controller";
 import { dockText, dockTitle, dockLabels } from "./messages";
 type Sections = {
-  readonly overview: ReactElement;
-  readonly positions: ReactElement;
-  readonly briefing: ReactElement;
-  readonly signals: ReactElement;
-  readonly allocation: ReactElement;
-  readonly holdings: ReactElement;
-  readonly candidates: ReactElement;
-  readonly economy: ReactElement;
+  readonly overview: DockWidgetSlot;
+  readonly positions: DockWidgetSlot;
+  readonly briefing: DockWidgetSlot;
+  readonly signals: DockWidgetSlot;
+  readonly allocation: DockWidgetSlot;
+  readonly holdings: DockWidgetSlot;
+  readonly candidates: DockWidgetSlot;
+  readonly economy: DockWidgetSlot;
 };
-
 const SectionContext = createContext<Sections | undefined>(undefined);
 const Empty = (): ReactElement => (
   <div
@@ -25,18 +31,18 @@ const Empty = (): ReactElement => (
     {dockText.empty}
   </div>
 );
-function Widget({
-  panel,
-}: {
-  readonly panel: keyof Sections;
-}): ReactElement | null {
+function Widget({ panel }: { readonly panel: DockPanel }): ReactElement | null {
   const sections = use(SectionContext);
   if (sections === undefined) return null;
   return (
     <div className="flex flex-col h-full w-full scroll-flex">
       <ScrollArea direction="both" dockPanel={panel} label={dockTitle[panel]}>
-        <WidgetFrame panel={panel} title={dockTitle[panel]}>
-          {sections[panel]}
+        <WidgetFrame
+          panel={panel}
+          title={dockTitle[panel]}
+          loading={sections[panel].loading}
+        >
+          {sections[panel].content}
         </WidgetFrame>
       </ScrollArea>
     </div>
@@ -45,6 +51,37 @@ function Widget({
 const factory = (node: Readonly<TabNode>): ReactElement | null => {
   const panel = parseDockPanel(node.getId());
   return panel === undefined ? null : <Widget panel={panel} />;
+};
+function SelectedLoading({
+  panel,
+  place,
+}: {
+  readonly panel: DockPanel;
+  readonly place: DockLoadingPlace;
+}): ReactElement | null {
+  const sections = use(SectionContext);
+  return sections === undefined ? null : (
+    <DockLoading
+      panel={panel}
+      loading={sections[panel].loading}
+      place={place}
+    />
+  );
+}
+const renderTabSet: NonNullable<ILayoutProps["onRenderTabSet"]> = (
+  node,
+  renderValues,
+) => {
+  const panel = parseDockPanel(node.getSelectedNode()?.getId());
+  if (panel === undefined) return;
+  const indicator = (
+    <SelectedLoading
+      key="loading"
+      panel={panel}
+      place={node.getType() === "border" ? "border" : "tabset"}
+    />
+  );
+  renderValues.buttons.push(indicator);
 };
 const labelByKey = new Map(Object.entries({ ...dockLabels, ...dockTitle }));
 const translateDock: NonNullable<ILayoutProps["i18nTranslator"]> = (key) =>
@@ -74,16 +111,26 @@ function StaticWorkspace({
               tabIndex={-1}
               aria-label={dockTitle[panel]}
             >
-              <button
-                type="button"
-                onClick={(): void => {
-                  session.close(panel);
-                }}
-                className="px-space-2 py-space-1 text-caption text-ink-muted cursor-pointer hover:text-primary"
+              <div className="flex items-center gap-space-2">
+                <button
+                  type="button"
+                  onClick={(): void => {
+                    session.close(panel);
+                  }}
+                  className="px-space-2 py-space-1 text-caption text-ink-muted cursor-pointer hover:text-primary"
+                >
+                  {dockText.remove}
+                </button>
+                <DockLoading panel={panel} loading={sections[panel].loading} />
+              </div>
+              <WidgetFrame
+                presentation="static"
+                panel={panel}
+                title={dockTitle[panel]}
+                loading={sections[panel].loading}
               >
-                {dockText.remove}
-              </button>
-              {sections[panel]}
+                {sections[panel].content}
+              </WidgetFrame>
             </section>
           ))
         )}
@@ -94,7 +141,7 @@ function StaticWorkspace({
 export function DockWorkspace({
   sections,
 }: {
-  readonly sections: Sections;
+  readonly sections: Readonly<Record<DockPanel, DockWidgetSlot>>;
 }): ReactElement | null {
   const session = useDockSession();
   const target = quoteTargetScope.useTarget();
@@ -121,6 +168,7 @@ export function DockWorkspace({
             constrainFloatPanels
             invalidateTabContentOnParentRender={false}
             i18nTranslator={translateDock}
+            onRenderTabSet={renderTabSet}
             onContextMenu={session.menu}
             onTabSetPlaceHolder={Empty}
           />

@@ -1,15 +1,14 @@
-import { useQuery } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { Badge, Percent, PriceChange, Table, Text } from "../../../shared/ds";
-import {
-  getPerformance,
-  type PerformanceLine,
-  type PerformanceSpan,
-  type PortfolioView,
-  type SignedRate,
+import type {
+  PerformanceLine,
+  PerformanceSpan,
+  PortfolioView,
+  SignedRate,
 } from "../../../shared/ipc";
-import { queryKeys, type UiText } from "../../../shared/lib";
+import type { UiText } from "../../../shared/lib";
 import { portfolioText, type PortfolioMessageKey } from "../messages";
+import { usePerformance } from "../model/performance";
 import { UnrealizedRow } from "./UnrealizedPnl";
 
 const TableRoot = Table.Root;
@@ -17,8 +16,6 @@ const TableBody = Table.Body;
 const TableRowHeader = Table.RowHeader;
 const TableCell = Table.Cell;
 const TableRow = Table.Row;
-
-const refreshMs = 600_000;
 
 const spanKeys = {
   "1m": "performanceOneMonth",
@@ -130,20 +127,7 @@ export const PerformanceSummary = (props: {
   readonly today?: PortfolioView["today"];
   readonly unrealized?: PortfolioView["unrealized"];
 }): ReactElement => {
-  const query = useQuery({
-    queryKey: [...queryKeys.portfolio, "performance"],
-    queryFn: getPerformance,
-    refetchInterval: (current) => {
-      const reply = current.state.data;
-      if (reply?.kind !== "ok") return refreshMs;
-      if (reply.value.lines.some((line) => line.status === "calculating"))
-        return 2_000;
-      if (reply.value.lines.some((line) => line.status === "waiting"))
-        return 10_000;
-      return refreshMs;
-    },
-  });
-  const reply = query.data;
+  const reply = usePerformance();
   return (
     <TableRoot
       frame="embedded"

@@ -21,12 +21,12 @@ test("DashboardResearch separates empty, failure, partial sync, and AI-unavailab
       const plain = {status:"empty",asOf:null,entries:[],sources:[]};
       const all = {holdings:plain,candidates:plain,economy:plain};
       mockCommands({getDashboardResearch:()=>({...all,[topic]:section})});
-      const Report = () => useDashboardResearch(()=>{})(topic);
+      const Report = () => useDashboardResearch(()=>{})(topic).content;
       return render(h(QueryClientProvider,{client:createAppQueryClient()},h(Report)));
     };
     window.showIpcError = (topic) => {
       mockCommands({getDashboardResearch:()=>Promise.reject(new Error("ipc down"))});
-      const Report = () => useDashboardResearch(()=>{})(topic);
+      const Report = () => useDashboardResearch(()=>{})(topic).content;
       return render(h(QueryClientProvider,{client:createAppQueryClient()},h(Report)));
     };
   `);

@@ -20,7 +20,7 @@ test("the candidate card says which market was left out when its stock warnings 
     window.show = (candidates) => {
       const plain = {status:"empty",asOf:null,entries:[],sources:[]};
       mockCommands({getDashboardResearch:()=>({holdings:plain,candidates,economy:plain})});
-      const Report = () => useDashboardResearch(()=>{})("candidates");
+      const Report = () => useDashboardResearch(()=>{})("candidates").content;
       return render(h(QueryClientProvider,{client:createAppQueryClient()},h(Report)));
     };
   `);

@@ -141,6 +141,10 @@ export const boundaryPolicies = ({
     from: { file: { path: "src/shared/ds/CandleChart.tsx" } },
     allow: { to: { file: { path: "src/shared/platform/canvasTheme.ts" } } },
   },
+  {
+    from: { file: { path: "src/shared/ds/docking/DockLoading.tsx" } },
+    allow: { to: { file: { path: "src/shared/platform/tab-room.ts" } } },
+  },
   { allow: { to: { module: { origin: "external" } } } },
   ...packagePolicies(locations),
   {

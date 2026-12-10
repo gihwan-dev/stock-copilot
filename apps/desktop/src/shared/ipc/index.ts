@@ -167,7 +167,11 @@ export {
 export { getSelfCheck, getStatus } from "./status-call";
 export { setAutoStart } from "./autostart-call";
 export { getPerformance, type SignedRate } from "./performance-call";
-export type { PerformanceLine, PerformanceSpan } from "./performance-call";
+export type {
+  PerformanceLine,
+  PerformanceSpan,
+  PerformanceView,
+} from "./performance-call";
 export { getDataStatus, type DataJob } from "./data-status-call";
 export type { DataJobStatus, DataRunOutcome } from "./data-status-call";
 export type { DataStatusView } from "./data-status-call";
