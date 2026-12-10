@@ -37,12 +37,17 @@ const filled = (value) => typeof value === "string" && value !== "";
 
 export const PRUNED_NAMES = new Set([
   "incremental",
+  "cargo-timings",
   "tmp",
   "coverage",
   "S-01",
   "mutants.out",
   "mutants.out.old",
 ]);
+
+export const MACOS_INCREMENTAL_PREFIXES = ["src_tauri-"];
+
+const INCREMENTAL_SESSION = /^(s-[a-z0-9]+-[a-z0-9]+)-([a-z0-9]+)$/u;
 
 export const PRUNED_SUFFIXES = [".profraw", ".profdata"];
 
@@ -342,7 +347,11 @@ export const lockHashes = (root, environment = {}) => {
     }),
     macos_hash: computeLockHash({
       ...base,
-      compileFlags: flagsFor("gate-macos"),
+      compileFlags: flagsFor([
+        "gate-macos",
+        "clippy-packages",
+        "test-diff-macos",
+      ]),
       extra: macosUnifiedPackages(readExclusions(root)).join(","),
     }),
   };
@@ -585,13 +594,70 @@ export const restore = (root, key, environment, listing = cacheListing) => {
   return 0;
 };
 
-export const prunable = (name, isDirectory, { dropLlvmCov = false } = {}) =>
+export const prunable = (
+  name,
+  isDirectory,
+  { dropLlvmCov = false, keepIncremental = false } = {},
+) =>
   isDirectory
-    ? PRUNED_NAMES.has(name) ||
+    ? (PRUNED_NAMES.has(name) &&
+        !(keepIncremental && name === "incremental")) ||
       name.startsWith("screen-audit-") ||
       name.endsWith(".dSYM") ||
       (dropLlvmCov && name === "llvm-cov-target")
     : PRUNED_SUFFIXES.some((suffix) => name.endsWith(suffix));
+
+export const pruneIncremental = (
+  incrementalDir,
+  prefixes = MACOS_INCREMENTAL_PREFIXES,
+) => {
+  if (!existsSync(incrementalDir)) return 0;
+  let removed = 0;
+  for (const entry of readdirSync(incrementalDir, { withFileTypes: true })) {
+    const full = join(incrementalDir, entry.name);
+    if (entry.isSymbolicLink()) continue;
+    const retained =
+      entry.isDirectory() &&
+      prefixes.some((prefix) => entry.name.startsWith(prefix));
+    if (!retained) {
+      rmSync(full, { recursive: true, force: true });
+      removed += 1;
+      continue;
+    }
+    const children = readdirSync(full, { withFileTypes: true }).filter(
+      (child) => !child.isSymbolicLink(),
+    );
+    const sessions = children
+      .filter((child) => {
+        if (!child.isDirectory()) return false;
+        const match = INCREMENTAL_SESSION.exec(child.name);
+        return match !== null && match[2] !== "working";
+      })
+      .map((child) => ({
+        name: child.name,
+        lock: `${INCREMENTAL_SESSION.exec(child.name)[1]}.lock`,
+        mtimeMs: lstatSync(join(full, child.name)).mtimeMs,
+      }))
+      .sort(
+        (left, right) =>
+          right.mtimeMs - left.mtimeMs ||
+          (left.name < right.name ? 1 : left.name > right.name ? -1 : 0),
+      );
+    if (sessions.length === 0) {
+      rmSync(full, { recursive: true, force: true });
+      removed += 1;
+      continue;
+    }
+    const keepNames = new Set([sessions[0].name, sessions[0].lock]);
+    for (const child of children) {
+      if (!keepNames.has(child.name)) {
+        rmSync(join(full, child.name), { recursive: true, force: true });
+        removed += 1;
+      }
+    }
+  }
+  return removed;
+};
 
 const pruneUnder = (directory, depth, options) =>
   readdirSync(directory, { withFileTypes: true }).reduce((count, entry) => {
@@ -679,9 +745,13 @@ export const prune = (
       return 0;
     }
   }
-  const removed = existsSync(target)
-    ? pruneUnder(target, 3, { dropLlvmCov })
+  const keepIncremental = outcome === "success";
+  let removed = existsSync(target)
+    ? pruneUnder(target, 3, { dropLlvmCov, keepIncremental })
     : 0;
+  if (keepIncremental) {
+    removed += pruneIncremental(join(target, "debug", "incremental"));
+  }
   if (!hasCompiledDependencies(root)) {
     writeReady(environment, "no");
     process.stdout.write(

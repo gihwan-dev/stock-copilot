@@ -188,16 +188,11 @@ gate-test-diff-linux: check-node require-base-node
     "{{just_executable()}}" test-diff-linux {{quote(base)}}
 
 [env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
+[env("CARGO_PROFILE_DEV_INCREMENTAL", "true")]
 gate-macos: check-node require-base-node check-rust-setup
     "{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)
     node harness/ci/slow-tests.mjs {{quote(base)}} nextest --macos-only
-    node harness/sqlcipher/check.mjs
-    node harness/generated-files/check.mjs
-    "{{just_executable()}}" test-diff-macos {{quote(base)}}
-    node harness/tsc-violations/check.mjs
-    node harness/ci/slow-tests.mjs {{quote(base)}} node 'apps/desktop/tests/*.test.mjs' --macos-rust-app
-    node harness/ci/slow-tests.mjs {{quote(base)}} node 'apps/desktop/tests/*.test.mjs' --macos-only
-    node harness/ci/slow-tests.mjs {{quote(base)}} node 'harness/claude-hooks/tests/*.test.mjs' --macos-hooks
+    node harness/ci/gate-macos-tail.mjs "{{just_executable()}}" {{quote(base)}}
 
 gate-screen shard: check-node require-base-node check-rust-setup
     node harness/ci/slow-tests.mjs {{quote(base)}} node 'apps/desktop/tests/*.test.mjs' --screen-audit "--shard=$1"
@@ -215,6 +210,7 @@ gate-hooks-linux-1: check-node require-base-node check-pnpm
 clippy manifest *flags:
     cargo clippy --manifest-path "$1" --workspace --all-targets --locked "${@:2}" -- -D warnings
 
+[env("CARGO_PROFILE_DEV_INCREMENTAL", "true")]
 clippy-packages manifest *flags:
     cargo clippy --manifest-path "$1" --all-targets --locked "${@:2}" -- -D warnings
 
@@ -294,6 +290,7 @@ test-diff commit:
 test-diff-linux commit:
     cargo run --locked --quiet --package xtask -- test-diff "$1" --linux-only
 
+[env("CARGO_PROFILE_DEV_INCREMENTAL", "true")]
 test-diff-macos commit:
     cargo run --locked --quiet --package xtask -- test-diff-selected "$1" $(node harness/ci/linux/exclusions.mjs macos-packages)
 

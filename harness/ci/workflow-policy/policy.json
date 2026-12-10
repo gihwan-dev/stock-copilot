@@ -198,6 +198,7 @@
     "just base=\"$BASE\" check-gate macos",
     "node harness/ci/merge-gate-verdict.mjs verdict merge-gate.yml merge-gate",
     "node harness/ci/tools.mjs fetch-cargo",
+    "node harness/ci/tools.mjs fetch-macos",
     "just base=\"$BASE\" check-gate screen 1/2",
     "just base=\"$BASE\" check-gate screen 2/2",
     "just base=\"$BASE\" check-gate hooks-linux-1",
@@ -2527,7 +2528,7 @@
             {
               "name": "fetch",
               "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "node harness/ci/tools.mjs fetch-cargo"
+              "run": "node harness/ci/tools.mjs fetch-macos"
             },
             {
               "name": "range",
@@ -3292,7 +3293,7 @@
             {
               "name": "fetch",
               "if": "steps.scope.outputs.heavy != 'no'",
-              "run": "node harness/ci/tools.mjs fetch-cargo"
+              "run": "node harness/ci/tools.mjs fetch-macos"
             },
             {
               "name": "range",

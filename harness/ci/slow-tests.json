@@ -95,6 +95,80 @@
       "crates/domain/src/thesis/",
       "crates/domain/src/transaction.rs",
       "crates/domain/src/transaction_kind.rs"
+    ],
+    "src-tauri-core": [
+      "apps/desktop/src-tauri/Cargo.toml",
+      "apps/desktop/src-tauri/build.rs",
+      "apps/desktop/src-tauri/src/lib.rs",
+      "apps/desktop/src-tauri/tauri.conf.json",
+      "crates/application/Cargo.toml",
+      "crates/application/src/lib.rs",
+      "crates/domain/Cargo.toml",
+      "crates/domain/src/lib.rs"
+    ],
+    "src-tauri-toss-assembly": [
+      "apps/desktop/src-tauri/src/broker_link.rs",
+      "apps/desktop/src-tauri/src/broker_link/",
+      "apps/desktop/src-tauri/src/database.rs",
+      "apps/desktop/src-tauri/src/holdings_link.rs",
+      "apps/desktop/src-tauri/src/holdings_link/",
+      "apps/desktop/src-tauri/src/main.rs",
+      "apps/desktop/src-tauri/src/ports.rs",
+      "apps/desktop/src-tauri/src/product_ports.rs",
+      "apps/desktop/src-tauri/src/sqlite_ports.rs",
+      "apps/desktop/src-tauri/src/toss_link.rs",
+      "apps/desktop/src-tauri/src/toss_link/",
+      "apps/desktop/src-tauri/src/toss_stream.rs",
+      "apps/desktop/src-tauri/src/toss_stream/",
+      "crates/adapters/broker-toss-schema/",
+      "crates/adapters/broker-toss-trade/",
+      "crates/adapters/broker-toss/",
+      "crates/adapters/secrets-keychain/",
+      "crates/adapters/sources/",
+      "crates/application/src/portfolio_views.rs",
+      "crates/application/src/received_portfolios.rs",
+      "crates/application/src/secret_port.rs",
+      "crates/application/src/storage_ports.rs",
+      "crates/application/src/sync_portfolio.rs",
+      "crates/application/src/sync_transactions.rs",
+      "crates/testkit-ports/Cargo.toml",
+      "crates/testkit-ports/src/lib.rs",
+      "crates/trade-fakes/"
+    ],
+    "src-tauri-antigravity": [
+      "apps/desktop/src-tauri/src/ai_runtime.rs",
+      "apps/desktop/src-tauri/src/ai_runtime/",
+      "apps/desktop/src-tauri/src/antigravity.rs",
+      "apps/desktop/src-tauri/src/antigravity/",
+      "apps/desktop/src-tauri/src/mcp_catalog.rs",
+      "apps/desktop/src-tauri/src/mcp_catalog/",
+      "apps/desktop/src-tauri/src/security.rs",
+      "crates/adapters/ai-claude-code/",
+      "crates/adapters/ai-codex/",
+      "crates/application/src/ai_provider.rs",
+      "crates/application/src/ai_request.rs",
+      "crates/application/src/analysis_tools.rs",
+      "crates/application/src/chat_types.rs",
+      "crates/application/src/information_error.rs",
+      "crates/application/src/peer_process.rs",
+      "crates/application/src/secret_port.rs",
+      "crates/domain/src/collected_item.rs",
+      "crates/mcp-server/"
+    ],
+    "src-tauri-web-model": [
+      "apps/desktop/src-tauri/src/ai_commands.rs",
+      "apps/desktop/src-tauri/src/ai_commands/",
+      "apps/desktop/src-tauri/src/ai_runtime.rs",
+      "apps/desktop/src-tauri/src/ai_runtime/",
+      "apps/desktop/src-tauri/src/antigravity.rs",
+      "apps/desktop/src-tauri/src/task_models.rs",
+      "apps/desktop/src-tauri/src/task_models/",
+      "crates/adapters/ai-claude-code/",
+      "crates/adapters/ai-codex/",
+      "crates/adapters/secrets-keychain/",
+      "crates/application/src/ai_provider.rs",
+      "crates/application/src/cli_version_gate.rs",
+      "crates/application/src/event_bus.rs"
     ]
   },
   "node": [
@@ -645,6 +719,158 @@
         "crates/testkit/"
       ],
       "reason": "임시 대상 폴더에서 order-execution·domain을 처음부터 16회 cargo check 해 봉인 주문 타입 위조·복제·직렬화 거부를 검증한다"
+    },
+    {
+      "binary": "src-tauri::bin/src-tauri",
+      "name": "toss_assembly_tests::first_run_with_odd_master_rows_still_shows_every_holding",
+      "triggers": [
+        "@cargo",
+        "@src-tauri-core",
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "@src-tauri-toss-assembly"
+      ],
+      "reason": "전체 앱 조립 경로에서 가짜 토스 서버와 SQLCipher DB를 띄워 마스터 적재와 보유 종목 변환을 끝까지 검증한다"
+    },
+    {
+      "binary": "src-tauri::bin/src-tauri",
+      "name": "toss_assembly_tests::connected_toss_loads_both_masters_then_stores_converted_holdings_and_names",
+      "triggers": [
+        "@cargo",
+        "@src-tauri-core",
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "@src-tauri-toss-assembly"
+      ],
+      "reason": "전체 앱 조립 경로에서 국내·해외 마스터 적재와 보유 종목·종목명 저장을 끝까지 검증한다"
+    },
+    {
+      "binary": "src-tauri::bin/src-tauri",
+      "name": "toss_assembly_tests::pasted_keys_reach_fake_toss_then_ip_retry_connects_and_selects_the_brokerage_account",
+      "triggers": [
+        "@cargo",
+        "@src-tauri-core",
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "@src-tauri-toss-assembly"
+      ],
+      "reason": "전체 앱 조립 경로에서 키 입력·IP 재시도·위탁 계좌 선택을 가짜 토스 서버와 SQLCipher DB로 검증한다"
+    },
+    {
+      "binary": "src-tauri",
+      "name": "tests::residency::second_instance_raises_hidden_main_window_on_primary_app",
+      "triggers": [
+        "@cargo",
+        "@src-tauri-core",
+        "apps/desktop/src-tauri/src/exit.rs",
+        "apps/desktop/src-tauri/src/lifecycle.rs",
+        "apps/desktop/src-tauri/src/lifecycle/",
+        "apps/desktop/src-tauri/src/platform.rs",
+        "apps/desktop/src-tauri/src/platform/",
+        "apps/desktop/src-tauri/src/startup.rs",
+        "apps/desktop/src-tauri/src/tests.rs",
+        "apps/desktop/src-tauri/src/tests/residency.rs",
+        "apps/desktop/src-tauri/src/tests/support.rs",
+        "crates/adapters/platform-macos/",
+        "crates/application/src/port_error.rs",
+        "crates/application/src/system_port_error.rs"
+      ],
+      "reason": "모의 Tauri 앱과 유닉스 소켓으로 단일 인스턴스 창 복원·상주 생명주기를 실측 대기하며 검증한다"
+    },
+    {
+      "binary": "src-tauri",
+      "name": "tests::residency::closing_main_window_hides_and_keeps_running_until_explicit_quit",
+      "triggers": [
+        "@cargo",
+        "@src-tauri-core",
+        "apps/desktop/src-tauri/src/exit.rs",
+        "apps/desktop/src-tauri/src/lifecycle.rs",
+        "apps/desktop/src-tauri/src/lifecycle/",
+        "apps/desktop/src-tauri/src/platform.rs",
+        "apps/desktop/src-tauri/src/platform/",
+        "apps/desktop/src-tauri/src/startup.rs",
+        "apps/desktop/src-tauri/src/tests.rs",
+        "apps/desktop/src-tauri/src/tests/residency.rs",
+        "apps/desktop/src-tauri/src/tests/support.rs",
+        "crates/adapters/platform-macos/",
+        "crates/application/src/port_error.rs",
+        "crates/application/src/system_port_error.rs"
+      ],
+      "reason": "모의 Tauri 앱에서 창 닫기 시 숨김 유지와 명시적 종료까지의 상주 동작을 실측 대기하며 검증한다"
+    },
+    {
+      "binary": "src-tauri",
+      "name": "tests::exit::run_app_dispatches_the_real_mock_exit_event_and_waits_for_cleanup",
+      "triggers": [
+        "@cargo",
+        "@src-tauri-core",
+        "apps/desktop/src-tauri/src/exit.rs",
+        "apps/desktop/src-tauri/src/lifecycle.rs",
+        "apps/desktop/src-tauri/src/lifecycle/",
+        "apps/desktop/src-tauri/src/platform.rs",
+        "apps/desktop/src-tauri/src/platform/",
+        "apps/desktop/src-tauri/src/tests.rs",
+        "apps/desktop/src-tauri/src/tests/exit.rs",
+        "apps/desktop/src-tauri/src/tests/support.rs",
+        "crates/adapters/platform-macos/",
+        "crates/application/src/port_error.rs",
+        "crates/application/src/system_port_error.rs"
+      ],
+      "reason": "모의 Tauri 앱 종료 이벤트와 비동기 정리 완료 대기를 실제 이벤트 루프에서 검증한다"
+    },
+    {
+      "binary": "src-tauri",
+      "name": "antigravity::contract_tests::analysis_allows_denied_foreign_mcp_attempt",
+      "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-antigravity"],
+      "reason": "가짜 Antigravity CLI 프로세스를 띄워 거부된 외부 MCP 시도 허용 계약을 실시간 스트림 대기로 검증한다"
+    },
+    {
+      "binary": "src-tauri",
+      "name": "antigravity::contract_tests::analysis_early_eof_after_text_delta_without_result_fails",
+      "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-antigravity"],
+      "reason": "가짜 Antigravity CLI 프로세스를 띄워 결과 없는 조기 EOF 실패 계약을 실시간 스트림 대기로 검증한다"
+    },
+    {
+      "binary": "src-tauri",
+      "name": "antigravity::contract_tests::analysis_falls_back_to_result_response_when_no_text_delta_was_streamed",
+      "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-antigravity"],
+      "reason": "가짜 Antigravity CLI 프로세스를 띄워 텍스트 델타 누락 시 결과 응답 폴백 계약을 검증한다"
+    },
+    {
+      "binary": "src-tauri",
+      "name": "antigravity::contract_tests::analysis_is_refused_without_spawning",
+      "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-antigravity"],
+      "reason": "가짜 Antigravity CLI 계약 경로에서 스폰 없는 분석 거부 동작을 검증한다"
+    },
+    {
+      "binary": "src-tauri",
+      "name": "antigravity::contract_tests::uninterrupted_slow_run_finishes_with_its_answer",
+      "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-antigravity"],
+      "reason": "가짜 Antigravity CLI의 느린 응답 세션을 수 초 대기하며 정상 완료 계약을 검증한다"
+    },
+    {
+      "binary": "src-tauri",
+      "name": "antigravity::contract_tests::finished_run_does_not_unregister_a_newer_run_with_the_same_id",
+      "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-antigravity"],
+      "reason": "가짜 Antigravity CLI 중복 실행 ID 경합 시 신규 실행 등록 보존을 실시간 대기로 검증한다"
+    },
+    {
+      "binary": "src-tauri",
+      "name": "ai_runtime::web_model_tests::a_transient_failure_is_checked_again_on_a_request_after_the_retry_delay",
+      "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-web-model"],
+      "reason": "웹 모델 준비 검사에서 재시도 지연 경과 후 재검사 전이를 실측 타이머로 검증한다"
+    },
+    {
+      "binary": "src-tauri",
+      "name": "ai_runtime::web_model_tests::a_missing_api_key_is_a_settled_cause_with_its_own_state",
+      "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-web-model"],
+      "reason": "웹 모델 준비 검사에서 API 키 누락 확정 상태 전이를 실측 대기로 검증한다"
+    },
+    {
+      "binary": "src-tauri",
+      "name": "ai_runtime::web_model_tests::a_rejected_init_stays_blocked_until_the_collection_model_is_set_again",
+      "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-web-model"],
+      "reason": "웹 모델 준비 검사에서 초기화 거부 후 모델 재설정까지의 차단 유지를 실측 대기로 검증한다"
     }
   ]
 }

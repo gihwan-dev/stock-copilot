@@ -376,7 +376,7 @@
         {
           "name": "fetch",
           "if": "steps.scope.outputs.heavy != 'no'",
-          "run": "node harness/ci/tools.mjs fetch-cargo"
+          "run": "node harness/ci/tools.mjs fetch-macos"
         },
         {
           "name": "range",

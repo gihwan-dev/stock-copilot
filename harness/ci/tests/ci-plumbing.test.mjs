@@ -27,6 +27,7 @@ import {
 } from "../signatures/owner-keys.mjs";
 import {
   fetchCargo,
+  fetchMacos,
   installActionSpec,
   lefthookAsset,
   prefetchDependencies,
@@ -273,6 +274,48 @@ test("fetch-cargo tries offline verification first for the full lockfile and fal
   assert.equal(
     fetchCargo("/tmp/fail", (_command, args) =>
       args.includes("--offline") ? 101 : 1,
+    ),
+    1,
+  );
+});
+
+test("fetch-macos runs offline-first cargo fetch and frozen pnpm install concurrently and fails closed", async () => {
+  const calls = [];
+  const status = await fetchMacos("/tmp/macos-warm", async (command, args) => {
+    calls.push([command, args]);
+    return 0;
+  });
+  assert.equal(status, 0);
+  assert.deepEqual(calls, [
+    ["cargo", ["fetch", "--locked", "--offline"]],
+    ["pnpm", ["install", "--frozen-lockfile", "--ignore-scripts"]],
+  ]);
+
+  const fallbackCalls = [];
+  const fallbackStatus = await fetchMacos(
+    "/tmp/macos-cold",
+    async (command, args) => {
+      fallbackCalls.push([command, args]);
+      if (command === "cargo" && args.includes("--offline")) return 101;
+      return 0;
+    },
+  );
+  assert.equal(fallbackStatus, 0);
+  assert.deepEqual(fallbackCalls, [
+    ["cargo", ["fetch", "--locked", "--offline"]],
+    ["pnpm", ["install", "--frozen-lockfile", "--ignore-scripts"]],
+    ["cargo", ["fetch", "--locked"]],
+  ]);
+
+  assert.equal(
+    await fetchMacos("/tmp/macos-pnpm-fail", async (command) =>
+      command === "pnpm" ? 1 : 0,
+    ),
+    1,
+  );
+  assert.equal(
+    await fetchMacos("/tmp/macos-cargo-fail", async (command) =>
+      command === "cargo" ? 1 : 0,
     ),
     1,
   );

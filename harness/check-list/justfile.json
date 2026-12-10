@@ -687,7 +687,11 @@
       "shebang": false
     },
     "clippy-packages": {
-      "attributes": [],
+      "attributes": [
+        {
+          "env": ["CARGO_PROFILE_DEV_INCREMENTAL", "true"]
+        }
+      ],
       "body": [
         [
           "cargo clippy --manifest-path \"$1\" --all-targets --locked \"${@:2}\" -- -D warnings"
@@ -1218,6 +1222,9 @@
     "gate-macos": {
       "attributes": [
         {
+          "env": ["CARGO_PROFILE_DEV_INCREMENTAL", "true"]
+        },
+        {
           "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
         }
       ],
@@ -1232,29 +1239,11 @@
           [["call", "quote", ["variable", "base"]]],
           " nextest --macos-only"
         ],
-        ["node harness/sqlcipher/check.mjs"],
-        ["node harness/generated-files/check.mjs"],
         [
-          "\"",
+          "node harness/ci/gate-macos-tail.mjs \"",
           [["call", "just_executable"]],
-          "\" test-diff-macos ",
+          "\" ",
           [["call", "quote", ["variable", "base"]]]
-        ],
-        ["node harness/tsc-violations/check.mjs"],
-        [
-          "node harness/ci/slow-tests.mjs ",
-          [["call", "quote", ["variable", "base"]]],
-          " node 'apps/desktop/tests/*.test.mjs' --macos-rust-app"
-        ],
-        [
-          "node harness/ci/slow-tests.mjs ",
-          [["call", "quote", ["variable", "base"]]],
-          " node 'apps/desktop/tests/*.test.mjs' --macos-only"
-        ],
-        [
-          "node harness/ci/slow-tests.mjs ",
-          [["call", "quote", ["variable", "base"]]],
-          " node 'harness/claude-hooks/tests/*.test.mjs' --macos-hooks"
         ]
       ],
       "dependencies": [
@@ -2617,7 +2606,11 @@
       "shebang": false
     },
     "test-diff-macos": {
-      "attributes": [],
+      "attributes": [
+        {
+          "env": ["CARGO_PROFILE_DEV_INCREMENTAL", "true"]
+        }
+      ],
       "body": [
         [
           "cargo run --locked --quiet --package xtask -- test-diff-selected \"$1\" $(node harness/ci/linux/exclusions.mjs macos-packages)"
