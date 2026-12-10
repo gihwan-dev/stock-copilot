@@ -1,0 +1,58 @@
+import { useLayoutEffect, useState, type RefObject } from "react";
+import {
+  dockTabMeasure,
+  nextDockTabRoom,
+  screenPx as px,
+  type DockTabMeasure,
+  type DockTabRoom,
+} from "../lib";
+
+type Bar = { readonly strip: HTMLElement; readonly tabs: Element };
+const tabBar = ".flexlayout__tabset_tabbar_outer";
+const tabStrip = ".flexlayout__tabset_tabbar_inner";
+
+const findBar = (slot: Readonly<HTMLElement>): Bar | undefined => {
+  const strip = slot.closest(tabBar)?.querySelector<HTMLElement>(tabStrip);
+  const tabs = strip?.firstElementChild;
+  return strip === null ||
+    strip === undefined ||
+    tabs === null ||
+    tabs === undefined
+    ? undefined
+    : { strip, tabs };
+};
+
+const measureRoom = (
+  slot: Readonly<HTMLElement>,
+  bar: Readonly<Bar>,
+  prev: DockTabMeasure,
+): DockTabMeasure =>
+  nextDockTabRoom(
+    prev,
+    px(slot.offsetWidth),
+    px(bar.strip.clientWidth + slot.offsetWidth - bar.tabs.scrollWidth),
+  );
+
+export const useTabRoom = (
+  slotRef: Readonly<RefObject<HTMLElement | null>>,
+): DockTabRoom => {
+  const [measure, setMeasure] = useState<DockTabMeasure>(dockTabMeasure);
+  useLayoutEffect(() => {
+    const slot = slotRef.current;
+    const bar = slot === null ? undefined : findBar(slot);
+    if (slot === null || bar === undefined) return undefined;
+    if (typeof ResizeObserver !== "function") return undefined;
+    const check = (): void => {
+      setMeasure((prev) => measureRoom(slot, bar, prev));
+    };
+    check();
+    const observer = new ResizeObserver(check);
+    [slot.closest(tabBar) ?? bar.strip, bar.strip, bar.tabs].forEach((n) => {
+      observer.observe(n);
+    });
+    return (): void => {
+      observer.disconnect();
+    };
+  }, [slotRef]);
+  return measure.room;
+};

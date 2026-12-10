@@ -7,6 +7,7 @@ export const DOM_ACCESS_FILES = [
   "src/shared/platform/canvasTheme.ts",
   "src/shared/platform/quote.ts",
   "src/shared/platform/signal-guide.ts",
+  "src/shared/platform/tab-room.ts",
   "src/shared/ipc/timer.ts",
   "src/shared/ds/testing/overflow.ts",
   "src/shared/ds/testing/overflow-geometry.ts",

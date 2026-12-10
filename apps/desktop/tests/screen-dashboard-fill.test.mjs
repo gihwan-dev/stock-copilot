@@ -257,6 +257,29 @@ const spinMotion = async (page, badge) => {
   await page.emulateMedia({ reducedMotion: initial });
 };
 
+const showsStatus = async (page, badge, room, label, progress) => {
+  const text = badge.locator("[data-truncate]");
+  if (room === "label") {
+    await expect(text).toHaveText(label);
+    await expect(text).toBeVisible();
+    if (progress !== undefined)
+      await expect(badge.getByText(progress, { exact: true })).toBeVisible();
+    return;
+  }
+  await expect(text).toBeHidden();
+  if (progress === undefined) {
+    await expect(badge).toHaveAttribute("title", label);
+    return;
+  }
+  await expect(badge).not.toHaveAttribute("title", /./u);
+  await badge.hover();
+  await page.clock.runFor(1000);
+  await expect(page.getByRole("tooltip")).toHaveText(`${label} ${progress}`);
+  await page.mouse.move(0, 0);
+  await page.clock.runFor(1000);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+};
+
 const walkProgress = async (
   page,
   scope,
@@ -270,9 +293,11 @@ const walkProgress = async (
   await expect(badge).toHaveCount(0);
   await queueResearch(page, progressSteps("2026-12-10T09:35:00+09:00"));
   await page.clock.fastForward(300100);
+  const room = await scope
+    .locator('[data-dock-slot="candidates"]')
+    .getAttribute("data-dock-slot-room");
   await expect(badge).toHaveAccessibleName("새 종목 후보 후보 확인 중");
-  await expect(badge.locator("[data-truncate]")).toHaveText("후보 확인 중");
-  await expect(badge.locator("[data-truncate]")).toBeVisible();
+  await showsStatus(page, badge, room, "후보 확인 중");
   const fetching = await geometry();
   assert.deepEqual(fetching.slot, before.slot);
   assert.deepEqual(fetching, before);
@@ -280,8 +305,7 @@ const walkProgress = async (
   assert.deepEqual(await geometry(), before);
   await page.evaluate(() => globalThis.releaseResearch());
   await expect(badge).toHaveAccessibleName("새 종목 후보 재무 보충 3/8");
-  await expect(badge.locator("[data-truncate]")).toHaveText("재무 보충");
-  await expect(badge.getByText("3/8", { exact: true })).toBeVisible();
+  await showsStatus(page, badge, room, "재무 보충", "3/8");
   assert.deepEqual(await geometry(), before);
   await page.clock.fastForward(5100);
   await expect(badge).toHaveAccessibleName("새 종목 후보 재무 보충 128/1024");
@@ -296,6 +320,7 @@ const walkProgress = async (
   await page.clock.fastForward(5100);
   await expect(badge).toHaveCount(0);
   assert.deepEqual(await geometry(), before);
+  return room;
 };
 
 test("새 후보 조회·조사 진행 중에도 고정 슬롯 폭과 탭·우측 버튼·본문은 0px 이동한다", async () => {
@@ -318,10 +343,12 @@ test("새 후보 조회·조사 진행 중에도 고정 슬롯 폭과 탭·우�
         const geometry = tabbarGeometry(page, bar, points);
         const stamp = body.locator("[data-ui-card-header]").first();
         const previousStamp = await stamp.innerText();
-        if (viewport.width === 1280)
-          assert.deepEqual((await geometry()).overflow, ["1"]);
+        assert.deepEqual((await geometry()).overflow, []);
         await planResearch(page);
-        await walkProgress(page, bar, geometry, badge);
+        assert.equal(
+          await walkProgress(page, bar, geometry, badge),
+          viewport.width === 1280 ? "compact" : "label",
+        );
         await expect(body).toHaveAttribute("data-widget-loading", "idle");
         await expect(stamp).not.toHaveText(previousStamp);
         await activate(page, "holdings");
@@ -403,6 +430,75 @@ test("최대화·독립 프레임·정적 배치에서도 로딩 슬롯은 같�
       );
     } finally {
       await fallback.close();
+    }
+  });
+});
+
+const tabVisibility = (page) =>
+  page.locator(".flexlayout__tabset_tabbar_outer").evaluateAll((bars) =>
+    bars.map((bar) => {
+      const strip = bar
+        .querySelector(".flexlayout__tabset_tabbar_inner")
+        .getBoundingClientRect();
+      return {
+        tabs: [...bar.querySelectorAll(".flexlayout__tab_button")].map(
+          (tab) => {
+            const { left, right } = tab.getBoundingClientRect();
+            return [
+              tab.textContent,
+              left >= strip.left - 1 && right <= strip.right + 1
+                ? "whole"
+                : "cut",
+            ];
+          },
+        ),
+        overflow: [
+          ...bar.querySelectorAll(".flexlayout__tab_button_overflow"),
+        ].map((node) => node.textContent),
+      };
+    }),
+  );
+
+test("쉬는 탭바의 탭 제목은 로딩 슬롯이 없을 때만큼 보이고 여유가 없으면 스피너만 남긴다", async () => {
+  await withAuditServer(async (target) => {
+    for (const viewport of [sizes.minimum, { width: 1280, height: 700 }]) {
+      const page = await target.browser.newPage({ viewport });
+      page.setDefaultTimeout(5000);
+      try {
+        await page.goto(target.url + "?s=home-ready");
+        await page.waitForFunction(() => globalThis.auditState === "ready");
+        const slots = page.locator("[data-dock-slot]");
+        await expect(slots.first()).toBeAttached();
+        await page.waitForTimeout(300);
+        const shown = await tabVisibility(page);
+        const rooms = await slots.evaluateAll((nodes) =>
+          nodes.map((node) => [
+            node.getAttribute("data-dock-slot"),
+            node.getAttribute("data-dock-slot-room"),
+          ]),
+        );
+        assert.ok(shown.length > 1);
+        for (const bar of shown) {
+          assert.deepEqual(bar.overflow, []);
+          for (const [, state] of bar.tabs) assert.equal(state, "whole");
+        }
+        assert.ok(
+          rooms.every(([, room]) => room === "label" || room === "compact"),
+        );
+        if (viewport.width === 1280)
+          assert.ok(rooms.some(([, room]) => room === "compact"));
+        await page.evaluate(() => {
+          globalThis.document
+            .querySelectorAll("[data-dock-slot]")
+            .forEach((node) => {
+              node.remove();
+            });
+        });
+        await page.waitForTimeout(300);
+        assert.deepEqual(await tabVisibility(page), shown);
+      } finally {
+        await page.close();
+      }
     }
   });
 });

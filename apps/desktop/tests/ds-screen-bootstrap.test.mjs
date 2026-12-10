@@ -192,6 +192,7 @@ test("DS09 review main cannot calculate DOM values and platform exports cannot r
       "src/shared/platform/canvasTheme.ts",
       "src/shared/platform/quote.ts",
       "src/shared/platform/signal-guide.ts",
+      "src/shared/platform/tab-room.ts",
       "src/shared/ipc/timer.ts",
       "src/shared/ds/testing/overflow.ts",
       "src/shared/ds/testing/overflow-geometry.ts",
