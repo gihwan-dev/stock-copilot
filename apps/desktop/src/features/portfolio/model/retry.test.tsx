@@ -10,6 +10,7 @@ import { act, type ReactElement } from "react";
 import { expect, test, vi } from "vitest";
 import { builtinEnvironments } from "vitest/runtime";
 import type {
+  HoldingStopsView,
   IpcFailure,
   PortfolioView,
   ScreenSources,
@@ -20,8 +21,10 @@ import { usePortfolio } from "./portfolio";
 
 type OnFinished = (cleanup: () => PromiseLike<void> | void) => void;
 type Reply = Result<PortfolioView, IpcFailure>;
+type Stops = Result<HoldingStopsView, IpcFailure>;
 
 const failed: Reply = err({ kind: "timeout" });
+const stopsFailed: Stops = err({ kind: "timeout" });
 
 const setupHost = async (onFinished: OnFinished): Promise<void> => {
   const sandbox = {};
@@ -69,13 +72,13 @@ const Probe = (props: {
 const paceNow = (client: QueryClient): ReturnType<typeof pacedRefetchMs> => {
   const query = client
     .getQueryCache()
-    .find<Reply>({ queryKey: screenKeys.portfolio });
+    .find<Stops>({ queryKey: screenKeys.holdingStops });
   return query === undefined
     ? expect.unreachable()
-    : pacedRefetchMs(query, 2000);
+    : pacedRefetchMs(query, 15_000);
 };
 
-test("usePortfolio retry forgets the backoff of its queries so the next failure waits only the base interval", async ({
+test("usePortfolio retry forgets the backoff of the holding stop query under its keys so it restarts from the base interval", async ({
   onTestFinished,
 }) => {
   await setupHost(onTestFinished);
@@ -97,18 +100,18 @@ test("usePortfolio retry forgets the backoff of its queries so the next failure 
   await settle();
   const seeded = Array.from({ length: 3 }, () => {
     act(() => {
-      expect(client.setQueryData(screenKeys.portfolio, failed)).toStrictEqual(
-        failed,
-      );
+      expect(
+        client.setQueryData(screenKeys.holdingStops, stopsFailed),
+      ).toStrictEqual(stopsFailed);
     });
     return paceNow(client);
   });
-  expect(seeded).toStrictEqual([2000, 4000, 8000]);
+  expect(seeded).toStrictEqual([15_000, 30_000, 60_000]);
   const retry = onRetry.mock.lastCall?.[0] ?? expect.unreachable();
   act(() => {
     retry();
   });
   await settle();
   expect(load).toHaveBeenCalledTimes(2);
-  expect(paceNow(client)).toBe(2000);
+  expect(paceNow(client)).toBe(15_000);
 });

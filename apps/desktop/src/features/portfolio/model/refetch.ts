@@ -1,12 +1,13 @@
 import type { QueryState } from "@tanstack/react-query";
-import type {
-  AllocationView,
-  HoldingStopReading,
-  IpcFailure,
-  PerformanceLine,
+import {
+  retryableRefetchMs,
+  type AllocationView,
+  type HoldingStopReading,
+  type IpcFailure,
+  type PerformanceLine,
 } from "../../../shared/ipc";
 import type { Result } from "../../../shared/lib";
-import { pacedRefetchMs, retryPacedRefetchMs } from "../../../shared/platform";
+import { pacedRefetchMs } from "../../../shared/platform";
 
 type PacedRefetchMs = ReturnType<typeof pacedRefetchMs>;
 
@@ -14,11 +15,11 @@ type Paced<T> = { readonly state: QueryState<Result<T, IpcFailure>> };
 
 export const allocationRefetchMs = (
   query: Paced<Pick<AllocationView, "sectorRefresh">>,
-): PacedRefetchMs => {
+): ReturnType<typeof retryableRefetchMs> => {
   const reply = query.state.data;
   return reply?.kind === "ok" && reply.value.sectorRefresh === "pending"
-    ? pacedRefetchMs(query, 2000)
-    : retryPacedRefetchMs(query);
+    ? 2000
+    : retryableRefetchMs(reply);
 };
 
 type StopRows = {

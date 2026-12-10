@@ -46,7 +46,7 @@ type Allocation = Result<Pick<AllocationView, "sectorRefresh">, IpcFailure>;
 const sectors = (sectorRefresh: AllocationView["sectorRefresh"]): Allocation =>
   ok({ sectorRefresh });
 
-test("allocationRefetchMs keeps backing off while sector refresh and failures alternate, and settles to no polling", async () => {
+test("allocationRefetchMs keeps the fixed 2 second poll for sector refresh and retryable failures because the read is local, and stops once settled or on permanent failure", async () => {
   const pending = sectors("pending");
   const failed: Allocation = err(timeout);
   expect(
@@ -65,9 +65,7 @@ test("allocationRefetchMs keeps backing off while sector refresh and failures al
       ],
       allocationRefetchMs,
     ),
-  ).toStrictEqual([
-    2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000, 0, 2000, 0,
-  ]);
+  ).toStrictEqual([2000, 2000, 2000, 2000, 2000, 2000, 2000, 0, 2000, 0]);
 });
 
 type Stops = Result<

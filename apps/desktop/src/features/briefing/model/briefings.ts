@@ -84,7 +84,7 @@ export const useBriefings = (
     phase: retryRefetchPhase(query.fetchStatus, query.data),
     retry: (): void => {
       detach({
-        kind: "retry-queries",
+        kind: "invalidate-queries",
         client,
         keys: [queryKeys.briefings],
       });
