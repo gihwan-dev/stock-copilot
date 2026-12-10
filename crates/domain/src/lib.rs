@@ -896,8 +896,9 @@ pub use macro_regime::{
 mod quant_inputs;
 pub use quant_inputs::{
     AnnualFinancials, DailyPriceFeatures, FinancialsExtraction, QuantStockSources, StatementLayout,
-    assemble_quant_stock_input, extract_annual_financials, extract_annual_financials_or_zero_cash,
-    extract_treasury_stock_abs, statement_layout, summarize_daily_prices,
+    assemble_quant_stock_input, extract_annual_financials, extract_annual_financials_for_layout,
+    extract_annual_financials_or_zero_cash, extract_financial_sector_annuals,
+    extract_treasury_stock_abs, scoring_statement_layout, statement_layout, summarize_daily_prices,
 };
 mod quant_score;
 pub use quant_score::{

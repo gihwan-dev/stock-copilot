@@ -10,8 +10,8 @@ use application::{
 };
 use domain::{
     Amount, AmountInput, CalendarDate, CalendarYear, Currency, DataSource, DayNumber,
-    FinancialsExtraction, MonthNumber, Symbol, UntrustedText,
-    extract_annual_financials_or_zero_cash,
+    FinancialsExtraction, MonthNumber, Symbol, UntrustedText, extract_annual_financials_for_layout,
+    scoring_statement_layout,
 };
 use serde::Deserialize;
 use tokio::sync::Mutex;
@@ -101,6 +101,8 @@ struct WireDartFinancialRow {
     #[serde(default)]
     sj_div: String,
     #[serde(default)]
+    account_id: String,
+    #[serde(default)]
     account_nm: String,
     #[serde(default)]
     thstrm_amount: String,
@@ -183,15 +185,23 @@ fn income_sign_style(rows: &[WireDartFinancialRow]) -> IncomeSignStyle {
     }
 }
 
+fn standard_account_code(account_id: &str) -> Option<&str> {
+    let code = account_id.trim();
+    let well_formed = code.starts_with(|ch: char| ch.is_ascii_alphabetic())
+        && code
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-');
+    well_formed.then_some(code)
+}
+
 fn format_line_label(
-    sj_div: &str,
-    account_nm: &str,
+    row: &WireDartFinancialRow,
     amount: Amount,
     column: DartAmountColumn,
     sign_style: IncomeSignStyle,
 ) -> Result<UntrustedText, InformationError> {
-    let section = collapse_whitespace(sj_div);
-    let raw_account = collapse_whitespace(account_nm);
+    let section = collapse_whitespace(&row.sj_div);
+    let raw_account = collapse_whitespace(&row.account_nm);
     if raw_account.is_empty() {
         return Err(schema_error());
     }
@@ -214,10 +224,10 @@ fn format_line_label(
     } else {
         raw_account
     };
-    let text = if section.is_empty() {
-        account
-    } else {
-        format!("{section}: {account}")
+    let text = match (section.is_empty(), standard_account_code(&row.account_id)) {
+        (true, _) => account,
+        (false, None) => format!("{section}: {account}"),
+        (false, Some(code)) => format!("{section}@{code}: {account}"),
     };
     UntrustedText::try_new(&text).map_err(|_error| schema_error())
 }
@@ -287,13 +297,7 @@ fn build_dart_statements_with_stats(
             stats.unsupported_currency = stats.unsupported_currency.saturating_add(1_u32);
             continue;
         };
-        let label = format_line_label(
-            &row.sj_div,
-            &row.account_nm,
-            parsed_amount,
-            column,
-            sign_style,
-        )?;
+        let label = format_line_label(row, parsed_amount, column, sign_style)?;
         let fact = FinancialFact::new(
             MetricValue::new(parsed_amount),
             FinancialUnit::Currency(currency),
@@ -365,7 +369,7 @@ fn parse_prior_annual_statements(
         .filter(|line| line.fact().unit() == FinancialUnit::Currency(Currency::Krw))
         .map(|line| (line.label().clone(), *line.fact().value().amount()))
         .collect();
-    match extract_annual_financials_or_zero_cash(&krw_lines) {
+    match extract_annual_financials_for_layout(&krw_lines, scoring_statement_layout(&krw_lines)) {
         FinancialsExtraction::Complete(_) => Some(PriorAnnualStatements {
             period_end: prior_end,
             statements,
@@ -383,7 +387,7 @@ fn has_complete_core_accounts(statements: &[FinancialStatement]) -> bool {
             .map(|line| (line.label().clone(), *line.fact().value().amount()))
             .collect();
         if !lines.is_empty() {
-            match extract_annual_financials_or_zero_cash(&lines) {
+            match extract_annual_financials_for_layout(&lines, scoring_statement_layout(&lines)) {
                 FinancialsExtraction::Complete(_) => return true,
                 FinancialsExtraction::MissingCoreAccount => {}
             }
@@ -564,12 +568,20 @@ fn parse_share_amount_or_drop(
     }
 }
 
+fn common_share_label(raw: &str) -> String {
+    let compact: String = raw.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let without_issuer = match compact.split_once('(') {
+        Some((head, tail)) if tail.ends_with(')') => head.to_owned(),
+        Some(_) | None => compact,
+    };
+    without_issuer
+        .strip_prefix("의결권있는")
+        .map_or_else(|| without_issuer.clone(), str::to_owned)
+}
+
 fn find_common_share_row(rows: &[WireDartShareRow]) -> Option<&WireDartShareRow> {
     rows.iter()
-        .find(|row| {
-            let label = collapse_whitespace(&row.se);
-            ["보통주", "보통주식"].contains(&label.as_str())
-        })
+        .find(|row| ["보통주", "보통주식"].contains(&common_share_label(&row.se).as_str()))
         .or_else(|| {
             rows.iter().find(|row| {
                 let label = collapse_whitespace(&row.se);

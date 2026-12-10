@@ -10,6 +10,12 @@ use crate::volatility_arithmetic::{
 };
 use crate::{Amount, Candle, CandlePeriod, KnownMarket, Ratio, Symbol, UntrustedText};
 
+mod financial_format;
+pub use financial_format::{
+    extract_annual_financials_for_layout, extract_financial_sector_annuals,
+    scoring_statement_layout,
+};
+
 const ZERO_AMT: Amount = Amount::new(Decimal::ZERO);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,11 +70,21 @@ enum StatementSection {
     Other,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct ParsedLine<'a> {
     section: StatementSection,
     account: &'a UntrustedText,
+    standard: Option<StandardAccount>,
     amount: Amount,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StandardAccount(String);
+
+impl StandardAccount {
+    fn new(value: &str) -> Self {
+        Self(value.to_owned())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -401,16 +417,38 @@ impl AccountPattern {
 }
 
 fn section_of(label: &UntrustedText) -> StatementSection {
-    let prefix = label
+    let head = label
         .as_untrusted_str()
         .split_once(':')
         .map_or("", |(head, _)| head.trim());
+    let prefix = head.split_once('@').map_or(head, |(section, _)| section);
     match prefix {
         "BS" => StatementSection::BalanceSheet,
         "IS" | "CIS" => StatementSection::Income,
         "CF" => StatementSection::CashFlow,
         _ => StatementSection::Other,
     }
+}
+
+fn standard_account_of(label: &UntrustedText) -> Option<StandardAccount> {
+    label
+        .as_untrusted_str()
+        .split_once(':')
+        .and_then(|(head, _)| head.trim().split_once('@'))
+        .map(|(_, code)| StandardAccount::new(code))
+        .filter(|code| !code.0.is_empty())
+}
+
+fn parse_lines(lines: &[(UntrustedText, Amount)]) -> Vec<ParsedLine<'_>> {
+    lines
+        .iter()
+        .map(|(label, amount)| ParsedLine {
+            section: section_of(label),
+            account: label,
+            standard: standard_account_of(label),
+            amount: *amount,
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -697,14 +735,7 @@ fn extract_with_cash_requirement(
     lines: &[(UntrustedText, Amount)],
     cash_requirement: CashRequirement,
 ) -> FinancialsExtraction {
-    let parsed: Vec<ParsedLine<'_>> = lines
-        .iter()
-        .map(|(label, amount)| ParsedLine {
-            section: section_of(label),
-            account: label,
-            amount: *amount,
-        })
-        .collect();
+    let parsed = parse_lines(lines);
     let found = (
         income_accounts(&parsed),
         balance_accounts(&parsed, cash_requirement),
@@ -770,14 +801,7 @@ fn financial_layout_markers() -> [(StatementSection, AccountPattern); 14] {
 
 #[must_use]
 pub fn statement_layout(lines: &[(UntrustedText, Amount)]) -> StatementLayout {
-    let parsed: Vec<ParsedLine<'_>> = lines
-        .iter()
-        .map(|(label, amount)| ParsedLine {
-            section: section_of(label),
-            account: label,
-            amount: *amount,
-        })
-        .collect();
+    let parsed = parse_lines(lines);
     let financial = financial_layout_markers().iter().any(|(section, pattern)| {
         first_match(&parsed, *section, std::slice::from_ref(pattern)).is_some()
     });
@@ -790,14 +814,7 @@ pub fn statement_layout(lines: &[(UntrustedText, Amount)]) -> StatementLayout {
 
 #[must_use]
 pub fn extract_treasury_stock_abs(lines: &[(UntrustedText, Amount)]) -> Option<Amount> {
-    let parsed: Vec<ParsedLine<'_>> = lines
-        .iter()
-        .map(|(label, amount)| ParsedLine {
-            section: section_of(label),
-            account: label,
-            amount: *amount,
-        })
-        .collect();
+    let parsed = parse_lines(lines);
     let patterns = ["TreasuryStock", "자기주식", "자기주식(차감)"]
         .map(AccountName::new)
         .map(AccountPattern::normal);

@@ -1919,6 +1919,9 @@ mod backfill_round_tests;
 mod ready_sector_tests;
 
 #[cfg(test)]
+mod financial_sector_tests;
+
+#[cfg(test)]
 mod report_memory_tests;
 
 #[cfg(test)]
