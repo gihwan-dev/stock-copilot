@@ -150,110 +150,259 @@ test("한 조사가 실패해도 보관된 분석과 근거는 열리고 갱신 
   });
 });
 
-test("새 후보 조회와 조사 진행 중에도 탭과 보존된 본문은 0px 이동한다", async () => {
+const planResearch = (page) =>
+  page.evaluate(() => {
+    const ipc = globalThis.__TAURI_INTERNALS__;
+    const invoke = ipc.invoke.bind(ipc);
+    globalThis.researchPlan = [];
+    ipc.invoke = async (command, ...args) => {
+      const value = await invoke(command, ...args);
+      if (command !== "get_dashboard_research") return value;
+      const step = globalThis.researchPlan.shift();
+      if (step === undefined) return value;
+      if (step.hold === "yes")
+        await new Promise((resolve) => {
+          globalThis.releaseResearch = resolve;
+        });
+      return {
+        ...value,
+        candidates: { ...value.candidates, ...step.candidates },
+      };
+    };
+  });
+
+const queueResearch = (page, steps) =>
+  page.evaluate((next) => {
+    globalThis.researchPlan.push(...next);
+  }, steps);
+
+const progressSteps = (asOf) => [
+  {
+    hold: "yes",
+    candidates: {
+      status: "refreshing",
+      progress: { completed: "3", total: "8" },
+    },
+  },
+  {
+    hold: "no",
+    candidates: {
+      status: "refreshing",
+      progress: { completed: "128", total: "1024" },
+    },
+  },
+  { hold: "no", candidates: { asOf } },
+];
+
+const rect = (locator) =>
+  locator.evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return [x, y, width, height];
+    }),
+  );
+
+const tabbarGeometry = (page, scope, points) => async () => ({
+  slot: await rect(scope.locator('[data-dock-slot="candidates"]')),
+  tabs: await scope.locator(".flexlayout__tab_button").evaluateAll((tabs) =>
+    tabs.map((tab) => {
+      const { x, width } = tab.getBoundingClientRect();
+      return [
+        tab.textContent,
+        x,
+        width,
+        globalThis.getComputedStyle(tab).visibility,
+      ];
+    }),
+  ),
+  overflow: await scope
+    .locator(".flexlayout__tab_button_overflow")
+    .evaluateAll((nodes) => nodes.map((node) => node.textContent)),
+  controls: await rect(scope.locator('button[data-layout-path*="/button/"]')),
+  top: await Promise.all(
+    points.map((point) =>
+      point.evaluate((el) => el.getBoundingClientRect().top),
+    ),
+  ),
+});
+
+const candidatePoints = (page, body) => [
+  ...["분석 기준", "시장별 비교 보기", "주목할 새 후보"].map((name) =>
+    body.getByText(name, { exact: true }),
+  ),
+  body
+    .locator("table")
+    .filter({
+      has: page.getByText("새 후보 정량 비교 (100점 만점)", { exact: true }),
+    })
+    .locator("thead"),
+];
+
+const spinMotion = async (page, badge) => {
+  const initial = await page.evaluate(() =>
+    globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "reduce"
+      : "no-preference",
+  );
+  const spinner = badge.locator("svg").locator("xpath=..");
+  const motion = async (reducedMotion) => {
+    await page.emulateMedia({ reducedMotion });
+    return spinner.evaluate((el) => {
+      const style = globalThis.getComputedStyle(el);
+      return [style.animationName, style.animationIterationCount];
+    });
+  };
+  assert.deepEqual(await motion("no-preference"), ["spin", "infinite"]);
+  assert.equal((await motion("reduce"))[0], "none");
+  await page.emulateMedia({ reducedMotion: initial });
+};
+
+const walkProgress = async (
+  page,
+  scope,
+  geometry,
+  badge,
+  toolbar = "flexlayout",
+) => {
+  const before = await geometry();
+  assert.equal(before.slot.length, 1);
+  assert.ok(before.slot[0][2] > 0);
+  await expect(badge).toHaveCount(0);
+  await queueResearch(page, progressSteps("2026-12-10T09:35:00+09:00"));
+  await page.clock.fastForward(300100);
+  await expect(badge).toHaveAccessibleName("새 종목 후보 후보 확인 중");
+  await expect(badge.locator("[data-truncate]")).toHaveText("후보 확인 중");
+  await expect(badge.locator("[data-truncate]")).toBeVisible();
+  const fetching = await geometry();
+  assert.deepEqual(fetching.slot, before.slot);
+  assert.deepEqual(fetching, before);
+  await spinMotion(page, badge);
+  assert.deepEqual(await geometry(), before);
+  await page.evaluate(() => globalThis.releaseResearch());
+  await expect(badge).toHaveAccessibleName("새 종목 후보 재무 보충 3/8");
+  await expect(badge.locator("[data-truncate]")).toHaveText("재무 보충");
+  await expect(badge.getByText("3/8", { exact: true })).toBeVisible();
+  assert.deepEqual(await geometry(), before);
+  await page.clock.fastForward(5100);
+  await expect(badge).toHaveAccessibleName("새 종목 후보 재무 보충 128/1024");
+  assert.deepEqual(await geometry(), before);
+  const right = await badge.evaluate((el) => el.getBoundingClientRect().right);
+  const trailing = await rect(
+    scope.locator('[data-dock-slot="candidates"] ~ button[data-layout-path]'),
+  );
+  const shown = trailing.filter(([, , width]) => width > 0);
+  assert.equal(shown.length > 0, toolbar === "flexlayout");
+  for (const [x] of shown) assert.ok(right <= x);
+  await page.clock.fastForward(5100);
+  await expect(badge).toHaveCount(0);
+  assert.deepEqual(await geometry(), before);
+};
+
+test("새 후보 조회·조사 진행 중에도 고정 슬롯 폭과 탭·우측 버튼·본문은 0px 이동한다", async () => {
+  await withAuditServer(async (target) => {
+    for (const viewport of [sizes.minimum, { width: 1280, height: 700 }]) {
+      const page = await target.browser.newPage({ viewport });
+      page.setDefaultTimeout(5000);
+      await page.clock.install();
+      try {
+        await page.goto(target.url + "?s=home-research-stress");
+        await page.waitForFunction(() => globalThis.auditState === "ready");
+        await activate(page, "candidates");
+        const body = report(page, "candidates");
+        const bar = page
+          .locator(".flexlayout__tabset_tabbar_outer")
+          .filter({ has: page.locator('[data-dock-slot="candidates"]') });
+        const badge = bar.locator('[data-dock-loading="candidates"]');
+        const points = candidatePoints(page, body);
+        await expect(points[2]).toBeAttached();
+        const geometry = tabbarGeometry(page, bar, points);
+        const stamp = body.locator("[data-ui-card-header]").first();
+        const previousStamp = await stamp.innerText();
+        if (viewport.width === 1280)
+          assert.deepEqual((await geometry()).overflow, ["1"]);
+        await planResearch(page);
+        await walkProgress(page, bar, geometry, badge);
+        await expect(body).toHaveAttribute("data-widget-loading", "idle");
+        await expect(stamp).not.toHaveText(previousStamp);
+        await activate(page, "holdings");
+        await expect(badge).toHaveCount(0);
+        await activate(page, "candidates");
+      } finally {
+        await page.close();
+      }
+    }
+  });
+});
+
+test("최대화·독립 프레임·정적 배치에서도 로딩 슬롯은 같은 폭을 유지해 0px 이동한다", async () => {
   await withAuditServer(async (target) => {
     const page = await open(target, "home-research-stress", "fake");
     try {
       await activate(page, "candidates");
       const body = report(page, "candidates");
-      const badge = page.locator(
-        '.flexlayout__tab_toolbar [data-dock-loading="candidates"]',
-      );
-      const points = [
-        ...["분석 기준", "시장별 비교 보기", "주목할 새 후보"].map((name) =>
-          body.getByText(name, { exact: true }),
+      const points = candidatePoints(page, body);
+      await planResearch(page);
+      const docked = page
+        .locator(".flexlayout__tabset_tabbar_outer")
+        .filter({ has: page.locator('[data-dock-slot="candidates"]') });
+      await docked.locator('button[data-layout-path$="/button/max"]').click();
+      await expect(
+        page.locator(
+          ".flexlayout__tabset-maximized, .flexlayout__tabset_maximized",
         ),
-        body
-          .locator("table")
-          .filter({
-            has: page.getByText("새 후보 정량 비교 (100점 만점)", {
-              exact: true,
-            }),
-          })
-          .locator("thead"),
-      ];
-      const geometry = async () => ({
-        tabs: await page
-          .locator(".flexlayout__tab_button")
-          .evaluateAll((tabs) =>
-            tabs.map((tab) => {
-              const { x, width } = tab.getBoundingClientRect();
-              return [x, width];
-            }),
-          ),
-        top: await Promise.all(
-          points.map((point) =>
-            point.evaluate((el) => el.getBoundingClientRect().top),
-          ),
-        ),
-      });
-      await expect(points[2]).toBeAttached();
-      await expect(badge).toHaveCount(0);
-      const before = await geometry();
-      const stamp = body.locator("[data-ui-card-header]").first();
-      const previousStamp = await stamp.innerText();
-      await page.evaluate(() => {
-        const ipc = globalThis.__TAURI_INTERNALS__;
-        const invoke = ipc.invoke.bind(ipc);
-        let first = true;
-        ipc.invoke = async (command, ...args) => {
-          const value = await invoke(command, ...args);
-          if (command !== "get_dashboard_research") return value;
-          if (first) {
-            first = false;
-            await new Promise((resolve) => {
-              globalThis.finishCandidateFetch = resolve;
-            });
-            return {
-              ...value,
-              candidates: {
-                ...value.candidates,
-                status: "refreshing",
-                progress: { completed: "3", total: "8" },
-              },
-            };
-          }
-          return {
-            ...value,
-            candidates: {
-              ...value.candidates,
-              asOf: "2026-12-10T09:35:00+09:00",
-            },
-          };
-        };
-      });
-      await page.clock.fastForward(300100);
-      await expect(badge).toHaveText("갱신 중");
-      assert.deepEqual(await geometry(), before);
-      await page.evaluate(() => globalThis.finishCandidateFetch());
-      await expect(badge).toHaveAccessibleName("재무 보충");
-      assert.deepEqual(await geometry(), before);
-      await expect(page.locator('[data-dock-loading="holdings"]')).toHaveCount(
-        0,
+      ).toHaveCount(1);
+      await walkProgress(
+        page,
+        docked,
+        tabbarGeometry(page, docked, points),
+        docked.locator('[data-dock-loading="candidates"]'),
       );
-      await activate(page, "holdings");
-      await expect(badge).toHaveCount(0);
-      await activate(page, "candidates");
-      await expect(badge).toBeVisible();
-      const toolbar = badge.locator("..");
-      const right = await badge.evaluate(
-        (el) => el.getBoundingClientRect().right,
+      await docked.locator('button[data-layout-path$="/button/max"]').click();
+      await tab(page, "candidates").click({ button: "right" });
+      await page.getByText("독립 프레임으로 띄우기", { exact: true }).click();
+      const floating = page.locator(".flexlayout__float_window").filter({
+        has: page.locator('[data-dock-slot="candidates"]'),
+      });
+      await expect(floating).toHaveCount(1);
+      await walkProgress(
+        page,
+        floating,
+        tabbarGeometry(page, floating, candidatePoints(page, floating)),
+        floating.locator('[data-dock-loading="candidates"]'),
+        "floating",
       );
-      for (const path of ["popout-float", "max"]) {
-        const control = toolbar.locator(
-          `button[data-layout-path$="/button/${path}"]`,
-        );
-        await expect(control).toBeVisible();
-        assert.ok(right <= (await control.boundingBox()).x);
-      }
-      assert.deepEqual(await geometry(), before);
-      await page.clock.fastForward(5100);
-      await expect(badge).toHaveCount(0);
-      await expect(body).toHaveAttribute("data-widget-loading", "idle");
-      await expect(stamp).not.toHaveText(previousStamp);
-      assert.deepEqual(await geometry(), before);
     } finally {
       await page.close();
+    }
+    const fallback = await target.browser.newPage({ viewport: sizes.minimum });
+    fallback.setDefaultTimeout(5000);
+    await fallback.clock.install();
+    await fallback.addInitScript(() => {
+      delete globalThis.ResizeObserver;
+    });
+    try {
+      await fallback.goto(target.url + "?s=home-research-stress");
+      await fallback.waitForFunction(() => globalThis.auditState !== undefined);
+      const section = fallback.locator('section[data-tab-id="candidates"]');
+      await expect(section).toHaveCount(1);
+      await expect(fallback.locator(".flexlayout__tab_button")).toHaveCount(0);
+      const body = report(fallback, "candidates");
+      const points = candidatePoints(fallback, body);
+      await expect(points[2]).toBeAttached();
+      await planResearch(fallback);
+      const geometry = async () => ({
+        ...(await tabbarGeometry(fallback, section, points)()),
+        remove: await rect(section.getByRole("button", { name: "위젯 제거" })),
+      });
+      await walkProgress(
+        fallback,
+        section,
+        geometry,
+        section.locator('[data-dock-loading="candidates"]'),
+        "static",
+      );
+    } finally {
+      await fallback.close();
     }
   });
 });

@@ -21,20 +21,27 @@ export const researchCardMeta = (
     </Inline>
   );
 
+const checking = {
+  holdings: researchText.holdingsChecking,
+  candidates: researchText.candidatesChecking,
+  economy: researchText.economyChecking,
+} as const;
+
 const progressActivity = (
   progress: ResearchProgressView,
 ): DockWidgetLoading => {
-  const detail = parseFreeText(
-    `${researchText.progressPrefix} ${progress.completed} ${researchText.progressSep} ${progress.total}`,
+  const count = parseFreeText(
+    `${progress.completed}${researchText.progressSep}${progress.total}`,
   );
   return {
     phase: "fetching",
     label: researchText.progressPrefix,
-    ...(detail.kind === "ok" ? { detail: detail.value } : {}),
+    ...(count.kind === "ok" ? { progress: count.value } : {}),
   };
 };
 
 export const researchCardActivity = (
+  topic: keyof typeof checking,
   section: ResearchSection | undefined,
   refetching: "yes" | "no",
 ): DockWidgetLoading => {
@@ -43,6 +50,6 @@ export const researchCardActivity = (
   const active = section?.status === "refreshing" || refetching === "yes";
   return {
     phase: active ? "fetching" : "idle",
-    label: researchText.updatingBadge,
+    label: checking[topic],
   };
 };

@@ -35,6 +35,12 @@ const catalog = {
   "frame.briefingFailed": { ko: "브리핑을 만들지 못했어요" as UiText },
   "frame.symbol": { ko: "종목 코드" as UiText },
   "frame.empty": { ko: "아직 표시할 내용이 없어요" as UiText },
+  "dock.briefingChecking": { ko: "브리핑 확인 중" as UiText },
+  "dock.disclosuresChecking": { ko: "공시 확인 중" as UiText },
+  "dock.weeklyRunning": { ko: "주간 점검 중" as UiText },
+  "dock.weeklyChecking": { ko: "점검 확인 중" as UiText },
+  "dock.signalsChecking": { ko: "신호 확인 중" as UiText },
+  "dock.scorecardChecking": { ko: "평가표 확인 중" as UiText },
 } as const;
 
 export type AppMessageKey = keyof typeof catalog;

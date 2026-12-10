@@ -30,8 +30,9 @@ test("J-07 briefing card and past briefing screen show loading, empty, error and
     window.waitFor = waitFor;
     window.click = (element) => fireEvent.click(element);
     window.opened = [];
-    window.mount = (briefings, wire, initialPath) => {
+    window.mount = (briefings, wire, initialPath, commands) => {
       mockCommands({
+        ...commands,
         appVersion: () => responses.appVersion,
         openExternal: ({request}) => { window.opened.push(request.url); return {status:"opened"}; },
         getBriefings: () => wire ?? responses.getBriefings,
@@ -65,6 +66,30 @@ test("J-07 briefing card and past briefing screen show loading, empty, error and
       await w.waitText(empty, "아직 브리핑이 없어요");
       w.cleanup();
     }
+
+    const making = w.mount(w.scenarios.empty, undefined, undefined, {
+      getJobActivity: () => ({
+        jobs: [
+          {
+            job: "morning-briefing",
+            activity: "running",
+            manual_run: "available",
+          },
+        ],
+      }),
+    });
+    await w.waitText(making, "아직 브리핑이 없어요");
+    await w.waitFor(
+      () => {
+        const body = making.container.querySelector(
+          '[data-widget-frame="briefing"]',
+        );
+        if (!(body?.textContent ?? "").includes("새 브리핑 만드는 중"))
+          throw new Error("missing first briefing notice in the body");
+      },
+      { timeout: 15000 },
+    );
+    w.cleanup();
 
     const failed = w.mount(w.scenarios.error);
     await w.waitText(failed, "브리핑을 불러오지 못했어요");

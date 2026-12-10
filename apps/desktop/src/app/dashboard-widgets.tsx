@@ -2,7 +2,7 @@ import { useIsFetching } from "@tanstack/react-query";
 import { ContextScope } from "../features/chat";
 import { ImportantDisclosureCards } from "../features/disclosures";
 import { ScorecardPanel } from "../features/scorecard";
-import { SignalCards, signalText } from "../features/signal";
+import { SignalCards } from "../features/signal";
 import {
   BriefingCard,
   briefingText,
@@ -13,33 +13,59 @@ import {
   useWeeklyReviewActivity,
 } from "../features/weekly-review";
 import { coreJobRuns } from "../shared/ipc";
-import { screenKeys, text, type DockWidgetSlot } from "../shared/lib";
+import {
+  screenKeys,
+  text,
+  type DockWidgetSlot,
+  type UiText,
+} from "../shared/lib";
 import { useNavigate, useSources, useInstrumentSelection } from "./context";
+import { appText } from "./messages";
 
-export const useHomeBriefing = (): DockWidgetSlot => {
+type Loading = DockWidgetSlot["loading"];
+
+const firstActive = (
+  candidates: readonly (readonly ["yes" | "no", UiText])[],
+  fallback: UiText,
+): Loading => {
+  const active = candidates.find(([state]) => state === "yes");
+  return active === undefined
+    ? { phase: "idle", label: fallback }
+    : { phase: "fetching", label: active[1] };
+};
+
+const useBriefingLoading = (): Loading => {
   const activity = useBriefingActivity(coreJobRuns.load, "observe")("any");
   const weekly = useWeeklyReviewActivity();
-  const briefings = useIsFetching({ queryKey: screenKeys.briefings });
-  const disclosures = useIsFetching({
-    queryKey: screenKeys.importantDisclosures,
-  });
-  const reviews = useIsFetching({ queryKey: screenKeys.weeklyReview });
+  const briefings =
+    useIsFetching({ queryKey: screenKeys.briefings }) > 0 ? "yes" : "no";
+  const disclosures =
+    useIsFetching({ queryKey: screenKeys.importantDisclosures }) > 0
+      ? "yes"
+      : "no";
+  const reviews =
+    useIsFetching({ queryKey: screenKeys.weeklyReview }) > 0 ? "yes" : "no";
+  return firstActive(
+    [
+      [activity === "updating" ? "yes" : "no", briefingText("updating", "ko")],
+      [
+        weekly === "running" ? "yes" : "no",
+        appText("dock.weeklyRunning", "ko"),
+      ],
+      [briefings, appText("dock.briefingChecking", "ko")],
+      [disclosures, appText("dock.disclosuresChecking", "ko")],
+      [reviews, appText("dock.weeklyChecking", "ko")],
+    ],
+    appText("dock.briefingChecking", "ko"),
+  );
+};
+
+export const useHomeBriefing = (): DockWidgetSlot => {
   const go = useNavigate();
   const sources = useSources();
   const open = useInstrumentSelection();
   return {
-    loading: {
-      phase:
-        activity === "updating" ||
-        weekly === "running" ||
-        briefings + disclosures + reviews > 0
-          ? "fetching"
-          : "idle",
-      label: briefingText(
-        activity === "updating" ? "updating" : "refreshing",
-        "ko",
-      ),
-    },
+    loading: useBriefingLoading(),
     content: (
       <ContextScope
         gap="space-4"
@@ -64,17 +90,28 @@ export const useHomeBriefing = (): DockWidgetSlot => {
   };
 };
 
+const useSignalsLoading = (): Loading => {
+  const signals =
+    useIsFetching({ queryKey: screenKeys.signals }) > 0 ? "yes" : "no";
+  const scores =
+    useIsFetching({ queryKey: screenKeys.scorecard }) > 0 ? "yes" : "no";
+  const rules =
+    useIsFetching({ queryKey: screenKeys.ruleScorecard }) > 0 ? "yes" : "no";
+  return firstActive(
+    [
+      [signals, appText("dock.signalsChecking", "ko")],
+      [scores, appText("dock.scorecardChecking", "ko")],
+      [rules, appText("dock.scorecardChecking", "ko")],
+    ],
+    appText("dock.signalsChecking", "ko"),
+  );
+};
+
 export const useHomeSignals = (): DockWidgetSlot => {
-  const signals = useIsFetching({ queryKey: screenKeys.signals });
-  const scores = useIsFetching({ queryKey: screenKeys.scorecard });
-  const rules = useIsFetching({ queryKey: screenKeys.ruleScorecard });
   const go = useNavigate();
   const sources = useSources();
   return {
-    loading: {
-      phase: signals + scores + rules > 0 ? "fetching" : "idle",
-      label: signalText("refreshing", "ko"),
-    },
+    loading: useSignalsLoading(),
     content: (
       <SignalCards
         sources={sources}

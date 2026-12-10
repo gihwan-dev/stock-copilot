@@ -214,7 +214,13 @@ test("DS19 policy files equal the documented set without adding a new helper", a
   const { OVERFLOW_POLICIES } = await import("../eslint/ds-overflow.mjs");
   const ds = (names) => names.map((name) => `src/shared/ds/${name}.tsx`);
   const expected = [
-    [18, ds(["ScrollArea", "Text", "Heading"])],
+    [
+      18,
+      [
+        ...ds(["ScrollArea", "Text", "Heading"]),
+        "src/shared/ds/docking/DockLoading.tsx",
+      ],
+    ],
     [19, ds(["ScrollArea"])],
     [
       20,
@@ -324,6 +330,10 @@ test("DS19 component dimension exceptions equal the approved exact file token pa
     ],
     ["src/shared/ds/StepScreen.tsx", ["max-w-dialog-width"]],
     ["src/shared/ds/AppFrame.tsx", ["h-screen"]],
+    [
+      "src/shared/ds/docking/DockLoading.tsx",
+      ["w-popover-min-width", "w-control-height"],
+    ],
   ]);
   for (const [file, values] of LENGTH_EXCEPTIONS) {
     for (const value of [...values, ...values.map((v) => `hover:${v}`)]) {

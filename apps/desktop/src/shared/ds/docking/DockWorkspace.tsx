@@ -54,12 +54,14 @@ const factory = (node: Readonly<TabNode>): ReactElement | null => {
 };
 function SelectedLoading({
   panel,
+  room,
 }: {
   readonly panel: DockPanel;
+  readonly room: "label" | "compact";
 }): ReactElement | null {
   const sections = use(SectionContext);
   return sections === undefined ? null : (
-    <DockLoading panel={panel} loading={sections[panel].loading} />
+    <DockLoading panel={panel} loading={sections[panel].loading} room={room} />
   );
 }
 const renderTabSet: NonNullable<ILayoutProps["onRenderTabSet"]> = (
@@ -68,7 +70,8 @@ const renderTabSet: NonNullable<ILayoutProps["onRenderTabSet"]> = (
 ) => {
   const panel = parseDockPanel(node.getSelectedNode()?.getId());
   if (panel === undefined) return;
-  const indicator = <SelectedLoading key="loading" panel={panel} />;
+  const room = node.getRect().width >= 440 ? "label" : "compact";
+  const indicator = <SelectedLoading key="loading" panel={panel} room={room} />;
   renderValues.buttons.push(indicator);
 };
 const labelByKey = new Map(Object.entries({ ...dockLabels, ...dockTitle }));
@@ -109,7 +112,11 @@ function StaticWorkspace({
                 >
                   {dockText.remove}
                 </button>
-                <DockLoading panel={panel} loading={sections[panel].loading} />
+                <DockLoading
+                  panel={panel}
+                  loading={sections[panel].loading}
+                  room="label"
+                />
               </div>
               <WidgetFrame
                 presentation="static"

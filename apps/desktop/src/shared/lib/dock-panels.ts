@@ -5,7 +5,7 @@ import type { FreeText, UiText } from "./brand";
 export type DockWidgetLoading = {
   readonly phase: "idle" | "fetching";
   readonly label: UiText;
-  readonly detail?: FreeText;
+  readonly progress?: FreeText;
 };
 export type DockWidgetSlot = {
   readonly content: ReactElement;

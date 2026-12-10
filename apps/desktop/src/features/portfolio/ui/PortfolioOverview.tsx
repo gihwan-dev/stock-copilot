@@ -9,6 +9,7 @@ import {
 import type {
   CommandFailureReason,
   IpcFailure,
+  PortfolioView,
   ScreenSources,
 } from "../../../shared/ipc";
 import {
@@ -19,10 +20,12 @@ import {
 } from "../../../shared/lib";
 import { portfolioText, type PortfolioMessageKey } from "../messages";
 import {
+  useAllocation,
+  useAllocationActivity,
   useHoldingStops,
   useHoldingStopsPhase,
   usePortfolio,
-  useAllocation,
+  type AllocationActivity,
 } from "../model/portfolio";
 import { AllocationSection } from "./AllocationSection";
 import { HoldingsCard } from "./HoldingsCard";
@@ -113,20 +116,33 @@ const AccountNotice = (props: {
   }
 };
 
-const allocationLoading = (
-  allocation: ReturnType<typeof useAllocation>,
-): DockWidgetSlot["loading"] => {
-  const sectorPending =
-    allocation.view.status === "ready" &&
-    allocation.view.data.sectorRefresh === "pending";
-  return {
-    phase: sectorPending ? "fetching" : allocation.phase,
-    label: portfolioText(
-      sectorPending ? "sectorPendingShort" : "refreshing",
-      "ko",
-    ),
-  };
-};
+const Positions = (props: {
+  readonly view: PortfolioView;
+  readonly load: ScreenSources["holdingStops"];
+  readonly onOpenInstrument: (symbol: EntityId) => void;
+  readonly onOpenTransactions: () => void;
+}): ReactElement => (
+  <HoldingsCard
+    holdings={props.view.holdings}
+    stops={useHoldingStops(props.load)}
+    recordedAt={props.view.recordedAt}
+    onOpenInstrument={props.onOpenInstrument}
+    onOpenTransactions={props.onOpenTransactions}
+  />
+);
+
+const Allocation = (props: {
+  readonly load: ScreenSources["allocation"];
+  readonly retry: () => void;
+}): ReactElement => (
+  <AllocationSection view={useAllocation(props.load)} retry={props.retry} />
+);
+
+const allocationLabels = {
+  idle: "refreshingAllocation",
+  fetching: "refreshingAllocation",
+  "sector-pending": "sectorPendingShort",
+} as const satisfies Readonly<Record<AllocationActivity, PortfolioMessageKey>>;
 
 const useAccountSections = (
   portfolio: ReturnType<typeof usePortfolio>,
@@ -135,45 +151,43 @@ const useAccountSections = (
   Record<"overview" | "positions" | "allocation", DockWidgetSlot>
 > => {
   const view = portfolio.view;
-  const availability = view.status === "ready" ? "enabled" : "waiting";
-  const stops = useHoldingStops(props.sources.holdingStops, availability);
   const stopsPhase = useHoldingStopsPhase();
-  const allocation = useAllocation(props.sources.allocation, availability);
-  const loading = {
+  const allocation = useAllocationActivity(props.sources.allocation);
+  const loading: DockWidgetSlot["loading"] = {
     phase: portfolio.phase,
-    label: portfolioText("refreshing", "ko"),
+    label: portfolioText("refreshingAccount", "ko"),
   };
   if (view.status !== "ready") {
     const notice = { content: <AccountNotice state={view} />, loading };
     return { overview: notice, positions: notice, allocation: notice };
   }
+  const stopsOnly = stopsPhase === "fetching" && portfolio.phase === "idle";
   return {
     overview: { content: <SummaryCard view={view.data} />, loading },
     positions: {
       content: (
-        <HoldingsCard
-          holdings={view.data.holdings}
-          stops={stops}
-          recordedAt={view.data.recordedAt}
+        <Positions
+          view={view.data}
+          load={props.sources.holdingStops}
           onOpenInstrument={props.onOpenInstrument}
           onOpenTransactions={props.onOpenTransactions}
         />
       ),
-      loading: {
-        phase: stopsPhase === "fetching" ? stopsPhase : portfolio.phase,
-        label: portfolioText(
-          stopsPhase === "fetching" && portfolio.phase === "idle"
-            ? "refreshingStops"
-            : "refreshing",
-          "ko",
-        ),
-      },
+      loading: stopsOnly
+        ? {
+            phase: "fetching",
+            label: portfolioText("refreshingStops", "ko"),
+          }
+        : loading,
     },
     allocation: {
       content: (
-        <AllocationSection view={allocation.view} retry={portfolio.retry} />
+        <Allocation load={props.sources.allocation} retry={portfolio.retry} />
       ),
-      loading: allocationLoading(allocation),
+      loading: {
+        phase: allocation === "idle" ? "idle" : "fetching",
+        label: portfolioText(allocationLabels[allocation], "ko"),
+      },
     },
   };
 };

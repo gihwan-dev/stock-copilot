@@ -135,6 +135,12 @@
   height: var(--spacing-space-2);
 }
 
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @utility markdown-bullets {
   list-style-type: disc;
 }
@@ -245,6 +251,10 @@
 
 @utility rotate-disclosure {
   transform: rotate(90deg);
+}
+
+@utility spin-indicator {
+  animation: spin calc(var(--transition-duration-flash) * 2) linear infinite;
 }
 
 @utility w-switch {

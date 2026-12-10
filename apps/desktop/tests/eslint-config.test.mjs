@@ -450,38 +450,61 @@ test("just check lints test and harness scripts", () => {
 test("FlexLayout can append its loading indicator only in the workspace toolbar callback", async () => {
   const dock = "src/shared/ds/docking/DockWorkspace.tsx";
   const sibling = "src/shared/ds/docking/DockLoading.tsx";
-  const check = async (file, statement) => {
+  const watched = [
+    "functional/immutable-data",
+    "functional/no-expression-statements",
+    "no-restricted-syntax",
+  ];
+  const check = async (file, body, name = "renderTabSet") => {
     const [result] = await appLinter.lintText(
-      `import type { ITabSetRenderValues } from "flexlayout-react";
+      `import type { ILayoutProps } from "flexlayout-react";
        import type { ReactElement } from "react";
-       export function probe(renderValues: ITabSetRenderValues, indicator: ReactElement): void {
-         ${statement}
-       }`,
+       export const make = (indicator: ReactElement): NonNullable<ILayoutProps["onRenderTabSet"]> => {
+         const ${name}: NonNullable<ILayoutProps["onRenderTabSet"]> = (node, renderValues) => {
+           ${body}
+         };
+         return ${name};
+       };`,
       { filePath: join(desktopRoot, file) },
     );
     assert.equal(result.fatalErrorCount, 0);
-    return result.messages
-      .map(({ ruleId }) => ruleId)
-      .filter((id) =>
-        [
-          "functional/immutable-data",
-          "functional/no-expression-statements",
-        ].includes(id),
-      )
-      .sort();
+    return [
+      ...new Set(
+        result.messages
+          .map(({ ruleId }) => ruleId)
+          .filter((id) => watched.includes(id)),
+      ),
+    ].sort();
   };
   const append = "renderValues.buttons.push(indicator);";
-  const both = [
+  assert.deepEqual(await check(dock, append), []);
+  assert.deepEqual(await check(sibling, append), [
     "functional/immutable-data",
     "functional/no-expression-statements",
-  ];
-  assert.deepEqual(await check(dock, append), []);
-  assert.deepEqual(await check(sibling, append), both);
-  assert.deepEqual(
-    await check(dock, "renderValues.stickyButtons.push(indicator);"),
-    both,
-  );
-  assert.deepEqual(await check(dock, "renderValues.buttons.splice(0, 1);"), [
-    "functional/no-expression-statements",
   ]);
+  for (const body of [
+    "renderValues.buttons.splice(0, 1);",
+    "const removed = renderValues.buttons.splice(0, 1);",
+    "const reversed = renderValues.buttons.reverse();",
+    "const filled = renderValues.buttons.fill(indicator);",
+    "const sorted = renderValues.buttons.sort();",
+    "const count = renderValues.buttons.push(indicator);",
+    "const count = renderValues.buttons.push(indicator, indicator);",
+    "renderValues.buttons.push(indicator, indicator);",
+    "renderValues.buttons.unshift(indicator);",
+    `${append}\n${append}`,
+    "renderValues.stickyButtons.push(indicator);",
+    "const list = renderValues.buttons;\nlist.push(indicator);",
+    "const { buttons } = renderValues;\nbuttons.push(indicator);",
+    "renderValues.buttons.length = 0;",
+    'renderValues["buttons"].push(indicator);',
+    "const moved = Array.prototype.push.call(renderValues.buttons, indicator);",
+  ]) {
+    assert.ok((await check(dock, body)).includes("no-restricted-syntax"), body);
+  }
+  assert.ok(
+    (await check(dock, append, "otherCallback")).includes(
+      "no-restricted-syntax",
+    ),
+  );
 });

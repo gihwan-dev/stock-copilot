@@ -112,6 +112,18 @@ const bundleSource = `
       fx.sources({
         portfolio: () => fx.ok({ ...portfolio(), connection: "stored" }),
       }),
+    counted: (calls) =>
+      fx.sources({
+        portfolio: () => fx.ok(portfolio()),
+        allocation: () => {
+          calls.allocation += 1;
+          return fx.ok({ ...allocation("balanced"), sectorRefresh: "pending" });
+        },
+        holdingStops: () => {
+          calls.holdingStops += 1;
+          return fx.ok({ rows: [] });
+        },
+      }),
   };
 `;
 
@@ -126,8 +138,19 @@ test("U-09 home overview shows loading, empty, error and ready states with appro
       const bar = loading.container.querySelector(
         `[data-tab-id="${panel}"] button`,
       ).parentElement;
-      assert.ok(
-        bar.querySelector(`[data-dock-loading="${panel}"][role="status"]`),
+      const status = bar.querySelector(`[data-dock-loading="${panel}"]`);
+      assert.equal(status.getAttribute("role"), "img");
+      assert.equal(status.getAttribute("aria-live"), null);
+      assert.equal(
+        status
+          .getAttribute("aria-labelledby")
+          .split(" ")
+          .map(
+            (id) =>
+              loading.container.ownerDocument.getElementById(id).textContent,
+          )
+          .join(" "),
+        `${bar.parentElement.getAttribute("aria-label")} 계좌 확인 중`,
       );
     }
     w.cleanup();
@@ -260,6 +283,45 @@ test("U-10 allocation and concentration show loading, empty, error and ready sta
     const failed = w.mount(w.scenarios.allocationError());
     const failedText = await w.waitText(failed, "자산배분을 불러오지 못했어요");
     assert.ok(failedText.includes("총평가"));
+    w.cleanup();
+  } finally {
+    bundle.close();
+  }
+});
+
+test("닫힌 자산배분·보유 종목 패널은 조회와 폴링을 하지 않는다", async () => {
+  const bundle = await screenDom(bundleSource);
+  try {
+    const w = bundle.open();
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const opened = { allocation: 0, holdingStops: 0 };
+    const view = w.mount(w.scenarios.counted(opened));
+    await w.waitText(view, "업종을 확인하고 있어요");
+    await pause(2600);
+    assert.ok(opened.allocation >= 2, JSON.stringify(opened));
+    assert.ok(opened.holdingStops >= 1, JSON.stringify(opened));
+    for (const panel of ["allocation", "positions"]) {
+      w.click(view.container.querySelector(`[data-tab-id="${panel}"] button`));
+    }
+    await pause(50);
+    assert.equal(
+      view.container.querySelector('[data-tab-id="allocation"]'),
+      null,
+    );
+    const afterClose = { ...opened };
+    await pause(2600);
+    assert.deepEqual(opened, afterClose);
+    w.cleanup();
+
+    const closed = { allocation: 0, holdingStops: 0 };
+    const reopened = w.mount(w.scenarios.counted(closed));
+    await w.waitText(reopened, "총평가");
+    await pause(2600);
+    assert.equal(
+      reopened.container.querySelector('[data-tab-id="allocation"]'),
+      null,
+    );
+    assert.deepEqual(closed, { allocation: 0, holdingStops: 0 });
     w.cleanup();
   } finally {
     bundle.close();

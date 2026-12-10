@@ -76,7 +76,9 @@ test("ResearchStatusLine keeps the body stable while refreshing with preserved c
 
   [withEntry, withRows, withLayer].forEach((report) => {
     expect(ResearchStatusLine({ report })).toBeNull();
-    expect(researchCardActivity(report, "no").phase).toBe("fetching");
+    expect(researchCardActivity("candidates", report, "no").phase).toBe(
+      "fetching",
+    );
   });
 
   expect(ResearchStatusLine({ report: emptyRefreshing() })).toMatchObject({

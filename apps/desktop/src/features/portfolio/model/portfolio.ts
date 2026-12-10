@@ -54,28 +54,44 @@ export const usePortfolio = (
   };
 };
 
+const allocationRefetchMs = (
+  reply: Result<AllocationView, IpcFailure> | undefined,
+): RetryableRefetchMs =>
+  reply?.kind === "ok" && reply.value.sectorRefresh === "pending"
+    ? 2000
+    : retryableRefetchMs(reply);
+
 export const useAllocation = (
   load: ScreenSources["allocation"],
-  availability: "enabled" | "waiting",
-): { readonly view: AllocationScreenState; readonly phase: RefetchPhase } => {
+): AllocationScreenState => {
   const query = useQuery({
     queryKey: screenKeys.allocation,
-    enabled: availability === "enabled",
     queryFn: load,
-    refetchInterval: (state): RetryableRefetchMs => {
-      const reply = state.state.data;
-      if (reply?.kind === "ok" && reply.value.sectorRefresh === "pending") {
-        return 2000;
-      }
-      return retryableRefetchMs(reply);
-    },
+    refetchInterval: (state): RetryableRefetchMs =>
+      allocationRefetchMs(state.state.data),
   });
-  return {
-    view: toScreenState(query.data, (data) =>
-      data.instruments.length === 0 ? "empty" : "filled",
-    ),
-    phase: query.isFetching ? "fetching" : "idle",
-  };
+  return toScreenState(query.data, (data) =>
+    data.instruments.length === 0 ? "empty" : "filled",
+  );
+};
+
+export type AllocationActivity = "idle" | "fetching" | "sector-pending";
+
+export const useAllocationActivity = (
+  load: ScreenSources["allocation"],
+): AllocationActivity => {
+  const observed = useQuery({
+    queryKey: screenKeys.allocation,
+    queryFn: load,
+    enabled: false,
+  });
+  const fetching = useIsFetching({ queryKey: screenKeys.allocation }) > 0;
+  if (
+    observed.data?.kind === "ok" &&
+    observed.data.value.sectorRefresh === "pending"
+  )
+    return "sector-pending";
+  return fetching ? "fetching" : "idle";
 };
 
 export type HoldingStopsState = ScreenState<HoldingStopsView>;
@@ -94,11 +110,9 @@ const holdingStopsPolling = (
 
 export const useHoldingStops = (
   load: ScreenSources["holdingStops"],
-  availability: "enabled" | "waiting" = "enabled",
 ): HoldingStopsState => {
   const query = useQuery({
     queryKey: screenKeys.holdingStops,
-    enabled: availability === "enabled",
     queryFn: load,
     refetchInterval: (state) =>
       holdingStopsPolling(state.state.data) === "retry" ? 15_000 : false,

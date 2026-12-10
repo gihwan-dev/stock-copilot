@@ -109,9 +109,17 @@ const ReadyBody = (props: {
 
 const EmptyCard = (props: {
   readonly refetchPhase: WeeklyReviewRefetchPhase;
+  readonly task: "running" | "idle";
 }): ReactElement => (
   <Card
     title={weeklyReviewText("weeklyReview.title", "ko")}
+    meta={
+      props.task === "running" ? (
+        <Badge tone="primary">
+          {weeklyReviewText("weeklyReview.running", "ko")}
+        </Badge>
+      ) : undefined
+    }
     activity={{
       phase: props.refetchPhase,
       label: weeklyReviewText("weeklyReview.refreshing", "ko"),
@@ -174,7 +182,7 @@ export const WeeklyReviewCard = (props: {
         </Card>
       );
     case "empty":
-      return <EmptyCard refetchPhase={review.phase} />;
+      return <EmptyCard refetchPhase={review.phase} task={review.task} />;
     case "error":
       return (
         <Card
@@ -195,7 +203,7 @@ export const WeeklyReviewCard = (props: {
       );
     case "ready":
       return view.data.status === "empty" ? (
-        <EmptyCard refetchPhase={review.phase} />
+        <EmptyCard refetchPhase={review.phase} task={review.task} />
       ) : (
         <ReadyWeeklyReviewCard
           card={view.data.card}

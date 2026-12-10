@@ -192,7 +192,11 @@ export const useDashboardResearch = (
   return (topic): DockWidgetSlot => {
     const section = result?.kind === "ok" ? result.value[topic] : undefined;
     return {
-      loading: researchCardActivity(section, query.isFetching ? "yes" : "no"),
+      loading: researchCardActivity(
+        topic,
+        section,
+        query.isFetching ? "yes" : "no",
+      ),
       content: (
         <ResearchCardView
           topic={topic}

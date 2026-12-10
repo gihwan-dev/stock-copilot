@@ -33,6 +33,7 @@ export const useWeeklyReview = (
 ): {
   readonly view: ScreenState<WeeklyReviewView>;
   readonly phase: WeeklyReviewRefetchPhase;
+  readonly task: ReturnType<typeof useWeeklyReviewActivity>;
   readonly retry: () => void;
 } => {
   const client = useQueryClient();
@@ -52,6 +53,7 @@ export const useWeeklyReview = (
       taskRunning === "running" || retryPhase === "fetching"
         ? "fetching"
         : "idle",
+    task: taskRunning,
     retry: (): void => {
       detach({
         kind: "invalidate-queries",
