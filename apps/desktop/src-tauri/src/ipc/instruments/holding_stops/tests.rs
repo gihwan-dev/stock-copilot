@@ -888,6 +888,84 @@ mod resilience {
     }
 
     #[test]
+    fn a_timed_out_bar_fetch_cools_down_instead_of_refetching_on_every_tick() {
+        let market = Arc::new(ScriptedMarket::new(
+            None,
+            vec![("000660", SymbolBehavior::Hang)],
+        ));
+        let clock = Arc::new(SteppableClock::new(RECORDED_AT.saturating_add(3_600)));
+        let state = state_with(Arc::clone(&market), Arc::clone(&clock));
+        let budgets = StopBudgets {
+            quotes: Duration::from_millis(200),
+            bars: Duration::from_millis(400),
+            per_symbol: Duration::from_millis(40),
+        };
+        let load = || {
+            let screen = ScreenState::new(Arc::new(held_backend(Some(portfolio(vec![
+                holding(&samsung(), "65000"),
+                holding(&hynix(), "65000"),
+            ])))));
+            tauri::async_runtime::block_on(load_holding_stops_with_budgets(
+                &state,
+                Some(&screen),
+                &directory(),
+                budgets,
+            ))
+            .expect("조회")
+        };
+        let first = load();
+        assert_unavailable(&first, "000660", UiHoldingStopUnavailableReason::Delayed);
+        assert_eq!(market.calls.load(Ordering::SeqCst), 2);
+
+        for _tick in 0_u8..10_u8 {
+            let repeated = load();
+            assert_unavailable(&repeated, "000660", UiHoldingStopUnavailableReason::Delayed);
+        }
+        assert_eq!(market.calls.load(Ordering::SeqCst), 2);
+
+        market.set_behavior("000660", SymbolBehavior::ReadyAfter(Duration::ZERO));
+        clock.advance_by(61);
+        let recovered = load();
+        assert_eq!(market.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            row_of(&recovered, "000660").status,
+            UiHoldingStopStatus::Ready
+        );
+    }
+
+    #[test]
+    fn a_total_budget_timeout_cools_down_the_abandoned_symbols() {
+        let market = Arc::new(ScriptedMarket::new(
+            None,
+            vec![("000660", SymbolBehavior::Hang)],
+        ));
+        let clock = Arc::new(SteppableClock::new(RECORDED_AT.saturating_add(3_600)));
+        let state = state_with(Arc::clone(&market), Arc::clone(&clock));
+        let budgets = StopBudgets {
+            quotes: Duration::from_millis(200),
+            bars: Duration::from_millis(40),
+            per_symbol: Duration::from_secs(2),
+        };
+        let load = || {
+            let screen = ScreenState::new(Arc::new(held_backend(Some(portfolio(vec![holding(
+                &hynix(),
+                "65000",
+            )])))));
+            tauri::async_runtime::block_on(load_holding_stops_with_budgets(
+                &state,
+                Some(&screen),
+                &directory(),
+                budgets,
+            ))
+            .expect("조회")
+        };
+        let first = load();
+        assert_unavailable(&first, "000660", UiHoldingStopUnavailableReason::Delayed);
+        let _second = load();
+        assert_eq!(market.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn unlisted_and_short_history_are_uncomputable_while_missing_quote_or_bar_error_is_delayed() {
         let unlisted = master("009990", "inst-unlisted", "비상장종목");
         let no_price_stock = master("051910", "inst-noprice", "시세지연주");

@@ -170,6 +170,14 @@ pub enum UiComparisonData {
     SecContactMissing,
     #[serde(rename = "noFinancials")]
     NoFinancials,
+    #[serde(rename = "financialFormat")]
+    FinancialFormat,
+    #[serde(rename = "unreadableStatements")]
+    UnreadableStatements,
+    #[serde(rename = "noShareCount")]
+    NoShareCount,
+    #[serde(rename = "notCommonShare")]
+    NotCommonShare,
     #[serde(rename = "notCollected")]
     NotCollected,
     #[serde(rename = "shortHistory")]
@@ -404,6 +412,10 @@ fn section_progress(rows: &[UiQuantComparisonRow]) -> Option<UiResearchProgress>
             | UiComparisonData::KeyMissing
             | UiComparisonData::SecContactMissing
             | UiComparisonData::NoFinancials
+            | UiComparisonData::FinancialFormat
+            | UiComparisonData::UnreadableStatements
+            | UiComparisonData::NoShareCount
+            | UiComparisonData::NotCommonShare
             | UiComparisonData::NotCollected
             | UiComparisonData::ShortHistory
             | UiComparisonData::FetchFailed => false,
@@ -607,6 +619,7 @@ impl DashboardReader {
             Arc::new(Mutex::new(None)),
             Arc::new(Mutex::new(None)),
         ];
+        let _memory_registered = app.manage(deterministic::ComparisonMemory::default());
         let backfill = Arc::new(Mutex::new(DeferredBackfillTracker::default()));
         let scheduled_app = app.clone();
         let scheduled_lock = Arc::clone(&locks[1]);
@@ -737,6 +750,14 @@ impl DeferredBackfillTracker {
         BackfillClaim::Claimed
     }
 
+    const fn pending_round(&self) -> BackfillRound {
+        if self.attempts >= MAX_DEFERRED_BACKFILL_ATTEMPTS {
+            BackfillRound::Final
+        } else {
+            BackfillRound::Retry
+        }
+    }
+
     fn finish(&mut self, finished_unix: i64) {
         self.in_flight = BackfillFlight::Idle;
         self.last_attempt_at = Some(
@@ -759,6 +780,10 @@ fn has_deferred_comparison_rows(section: &ResearchSection) -> bool {
         | UiComparisonData::KeyMissing
         | UiComparisonData::SecContactMissing
         | UiComparisonData::NoFinancials
+        | UiComparisonData::FinancialFormat
+        | UiComparisonData::UnreadableStatements
+        | UiComparisonData::NoShareCount
+        | UiComparisonData::NotCommonShare
         | UiComparisonData::NotCollected
         | UiComparisonData::ShortHistory
         | UiComparisonData::FetchFailed => false,
@@ -777,20 +802,100 @@ fn deferred_candidate_pool(section: &ResearchSection) -> Vec<domain::Symbol> {
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackfillRound {
+    Retry,
+    Final,
+}
+
+#[derive(Clone, Copy)]
+struct BackfillJob<'a> {
+    target: &'a DeferredBackfillTarget,
+    round: BackfillRound,
+}
+
+enum BackfillOutcome {
+    Rows(Vec<UiQuantComparisonRow>),
+    TimedOut,
+}
+
+fn settle_final_round(rows: Vec<UiQuantComparisonRow>) -> Vec<UiQuantComparisonRow> {
+    rows.into_iter()
+        .map(|mut row| {
+            row.data = match row.data {
+                UiComparisonData::Deferred => UiComparisonData::FetchFailed,
+                kept @ (UiComparisonData::Scored
+                | UiComparisonData::KeyMissing
+                | UiComparisonData::SecContactMissing
+                | UiComparisonData::NoFinancials
+                | UiComparisonData::FinancialFormat
+                | UiComparisonData::UnreadableStatements
+                | UiComparisonData::NoShareCount
+                | UiComparisonData::NotCommonShare
+                | UiComparisonData::NotCollected
+                | UiComparisonData::ShortHistory
+                | UiComparisonData::FetchFailed) => kept,
+            };
+            row
+        })
+        .collect()
+}
+
+const fn is_scored(data: UiComparisonData) -> bool {
+    match data {
+        UiComparisonData::Scored => true,
+        UiComparisonData::Deferred
+        | UiComparisonData::KeyMissing
+        | UiComparisonData::SecContactMissing
+        | UiComparisonData::NoFinancials
+        | UiComparisonData::FinancialFormat
+        | UiComparisonData::UnreadableStatements
+        | UiComparisonData::NoShareCount
+        | UiComparisonData::NotCommonShare
+        | UiComparisonData::NotCollected
+        | UiComparisonData::ShortHistory
+        | UiComparisonData::FetchFailed => false,
+    }
+}
+
+fn keeps_every_score(shown: &[UiQuantComparisonRow], next: &[UiQuantComparisonRow]) -> bool {
+    shown.iter().filter(|row| is_scored(row.data)).all(|row| {
+        next.iter()
+            .any(|kept| kept.symbol == row.symbol && kept.role == row.role && is_scored(kept.data))
+    })
+}
+
+fn backfilled_rows(
+    shown: &[UiQuantComparisonRow],
+    outcome: BackfillOutcome,
+    round: BackfillRound,
+) -> Option<Vec<UiQuantComparisonRow>> {
+    let replacement = match outcome {
+        BackfillOutcome::Rows(rows) => Some(rows),
+        BackfillOutcome::TimedOut => None,
+    }
+    .filter(|rows| {
+        rows.iter().any(|row| match row.role {
+            UiQuantRole::Candidate => true,
+            UiQuantRole::Held => false,
+        }) && keeps_every_score(shown, rows)
+    });
+    match (round, replacement) {
+        (BackfillRound::Retry, Some(rows)) => Some(rows),
+        (BackfillRound::Retry, None) => None,
+        (BackfillRound::Final, Some(rows)) => Some(settle_final_round(rows)),
+        (BackfillRound::Final, None) => Some(settle_final_round(shown.to_vec())),
+    }
+}
+
 async fn persist_backfilled_rows<Rows: DashboardCache>(
     rows: &Rows,
     candidate_lock: &Mutex<Option<Cached>>,
-    target: &DeferredBackfillTarget,
-    updated_rows: Vec<UiQuantComparisonRow>,
+    job: BackfillJob<'_>,
+    outcome: BackfillOutcome,
     now: domain::Timestamp,
 ) {
-    let has_candidate = updated_rows.iter().any(|row| match row.role {
-        UiQuantRole::Candidate => true,
-        UiQuantRole::Held => false,
-    });
-    if !has_candidate {
-        return;
-    }
+    let BackfillJob { target, round } = job;
     let _guard = candidate_lock.lock().await;
     let Ok(payload) = rows.dashboard_section(DashboardCacheKey::Candidates).await else {
         return;
@@ -805,8 +910,11 @@ async fn persist_backfilled_rows<Rows: DashboardCache>(
     {
         return;
     }
+    let Some(next_rows) = backfilled_rows(&latest.section.comparison_rows, outcome, round) else {
+        return;
+    };
     let preserved_shown = history::trail(document, now);
-    latest.section.comparison_rows = updated_rows;
+    latest.section.comparison_rows = next_rows;
     let stored = history::Stored {
         shown: preserved_shown,
         cached: &latest,
@@ -828,32 +936,49 @@ async fn backfill_deferred_with_store<R: Runtime, P: PortTypes, Rows: DashboardC
     candidate_lock: &Mutex<Option<Cached>>,
     target: &DeferredBackfillTarget,
 ) {
+    backfill_deferred_round::<R, P, Rows>(
+        handle,
+        rows,
+        book,
+        candidate_lock,
+        BackfillJob {
+            target,
+            round: BackfillRound::Retry,
+        },
+    )
+    .await;
+}
+
+async fn backfill_deferred_round<R: Runtime, P: PortTypes, Rows: DashboardCache>(
+    handle: &AppHandle<R>,
+    rows: &Rows,
+    book: Option<&inputs::Book>,
+    candidate_lock: &Mutex<Option<Cached>>,
+    job: BackfillJob<'_>,
+) {
     let Some(ports) = handle.try_state::<Ports<P>>() else {
         return;
     };
     let now = ports.clock.now();
-    let Ok(updated_rows) = tokio::time::timeout(
+    let outcome = tokio::time::timeout(
         std::time::Duration::from_secs(150),
-        deterministic::build_candidate_comparison_rows(
+        deterministic::build_comparison_rows_in(
             handle,
             &ports,
-            book,
-            &target.candidate_pool,
-            now,
+            deterministic::ComparisonScope {
+                book,
+                candidate_pool: &job.target.candidate_pool,
+                now,
+            },
+            Some(&deterministic::ReportKey {
+                scope: job.target.scope.clone(),
+                at: job.target.at,
+            }),
         ),
     )
     .await
-    else {
-        return;
-    };
-    persist_backfilled_rows(
-        rows,
-        candidate_lock,
-        target,
-        updated_rows,
-        ports.clock.now(),
-    )
-    .await;
+    .map_or(BackfillOutcome::TimedOut, BackfillOutcome::Rows);
+    persist_backfilled_rows(rows, candidate_lock, job, outcome, ports.clock.now()).await;
 }
 
 async fn load_deferred_backfill_target<Rows: DashboardCache>(
@@ -884,6 +1009,30 @@ async fn load_deferred_backfill_target<Rows: DashboardCache>(
         at: cached.at,
         candidate_pool,
     })
+}
+
+async fn run_backfill_round<R: Runtime, P: PortTypes, Rows: DashboardCache>(
+    handle: &AppHandle<R>,
+    store: &Rows,
+    book: Option<&inputs::Book>,
+    candidate_lock: &Mutex<Option<Cached>>,
+    job: BackfillJob<'_>,
+) {
+    match job.round {
+        BackfillRound::Retry => {
+            backfill_deferred_with_store::<R, P, Rows>(
+                handle,
+                store,
+                book,
+                candidate_lock,
+                job.target,
+            )
+            .await;
+        }
+        BackfillRound::Final => {
+            backfill_deferred_round::<R, P, Rows>(handle, store, book, candidate_lock, job).await;
+        }
+    }
 }
 
 async fn schedule_deferred_backfill_if_needed<R: Runtime, P: PortTypes>(
@@ -923,15 +1072,19 @@ async fn schedule_deferred_backfill_if_needed<R: Runtime, P: PortTypes>(
         BackfillClaim::Skipped => return,
         BackfillClaim::Claimed => {}
     }
+    let round = backfill.lock().await.pending_round();
     let handle = app.clone();
     let _task = tauri::async_runtime::spawn(async move {
         if let Some(store) = handle.try_state::<Arc<SqliteRepositories>>() {
-            backfill_deferred_with_store::<R, P, SqliteRepositories>(
+            run_backfill_round::<R, P, SqliteRepositories>(
                 &handle,
                 store.inner().as_ref(),
                 Some(current_book.as_ref()),
                 &candidate_lock,
-                &target,
+                BackfillJob {
+                    target: &target,
+                    round,
+                },
             )
             .await;
         }
@@ -995,6 +1148,32 @@ async fn persist_scheduled_discovery(
     .await
     .map(|_written| ())
     .map_err(|error| scheduler::JobError::StorageFailure(format!("{error:?}")))
+}
+
+async fn generate_candidates_or_forget<R: Runtime, P: PortTypes>(
+    handle: &AppHandle<R>,
+    ports: &Ports<P>,
+    book: &inputs::Book,
+    now: domain::Timestamp,
+) -> Result<(ResearchSection, Vec<inputs::Route>), scheduler::JobError> {
+    forget_when_failed(
+        handle,
+        generate_candidates_with_timeout(handle, ports, book, now).await,
+    )
+    .await
+}
+
+async fn forget_when_failed<R: Runtime>(
+    handle: &AppHandle<R>,
+    generated: Result<(ResearchSection, Vec<inputs::Route>), scheduler::JobError>,
+) -> Result<(ResearchSection, Vec<inputs::Route>), scheduler::JobError> {
+    let failed = generated
+        .as_ref()
+        .map_or(true, |(section, _routes)| is_failed_status(section.status));
+    if failed {
+        deterministic::forget_unsealed_comparison(handle).await;
+    }
+    generated
 }
 
 async fn generate_candidates_with_timeout<R: Runtime, P: PortTypes>(
@@ -1072,8 +1251,7 @@ async fn run_scheduled_discovery<R: Runtime, P: PortTypes>(
     let kept = history::kept(rows.inner().as_ref(), now)
         .await
         .map_err(|()| scheduler::JobError::StorageFailure(String::from("candidate_history")))?;
-    let (result, routes) = match generate_candidates_with_timeout(handle, &ports, &book, now).await
-    {
+    let (result, routes) = match generate_candidates_or_forget(handle, &ports, &book, now).await {
         Ok(generated) => generated,
         Err(error) => {
             store_failed_slot(
@@ -1097,6 +1275,7 @@ async fn run_scheduled_discovery<R: Runtime, P: PortTypes>(
         section: result,
     };
     let outcome = discovery_outcome(&cached.section)?;
+    seal_candidate_report(handle, DashboardCacheKey::Candidates, &cached).await;
     persist_scheduled_discovery(&rows, kept, &cached, &routes).await?;
     *slot = None;
     Ok(outcome)
@@ -1519,8 +1698,8 @@ async fn section<R: Runtime, P: PortTypes>(
     }
 }
 
-async fn persist_refreshed_section(
-    rows: &SqliteRepositories,
+async fn persist_refreshed_section<Store: DashboardCache + Sync>(
+    rows: &Store,
     key: DashboardCacheKey,
     kept: Vec<history::Shown>,
     routes: &[inputs::Route],
@@ -1603,9 +1782,35 @@ async fn refresh<R: Runtime, P: PortTypes>(
         );
         return;
     };
-    let (result, routes) = match tokio::time::timeout(
+    let (result, routes) = generate_or_time_out(&handle, &ports, key, book.as_deref()).await;
+    let section = merge_withheld_fallback(result, previous.as_ref());
+    let cached = Cached {
+        scope,
+        at: *ports.clock.now().utc_seconds().as_i64(),
+        section,
+    };
+    *slot = settle_refreshed(
+        &handle,
+        rows.inner().as_ref(),
+        Refreshed {
+            key,
+            kept,
+            routes,
+            cached,
+        },
+    )
+    .await;
+}
+
+async fn generate_or_time_out<R: Runtime, P: PortTypes>(
+    handle: &AppHandle<R>,
+    ports: &Ports<P>,
+    key: DashboardCacheKey,
+    book: Option<&inputs::Book>,
+) -> (ResearchSection, Vec<inputs::Route>) {
+    match tokio::time::timeout(
         std::time::Duration::from_secs(180),
-        generate::generate(&handle, &ports, key, book.as_deref(), ports.clock.now()),
+        generate::generate(handle, ports, key, book, ports.clock.now()),
     )
     .await
     {
@@ -1614,18 +1819,56 @@ async fn refresh<R: Runtime, P: PortTypes>(
             ResearchSection::with_reason(ResearchStatus::Failed, ResearchReason::TimedOut),
             Vec::new(),
         ),
-    };
-    let section = merge_withheld_fallback(result, previous.as_ref());
-    let cached = Cached {
-        scope,
-        at: *ports.clock.now().utc_seconds().as_i64(),
-        section,
-    };
-    if is_failed_status(cached.section.status) {
-        *slot = Some(cached);
-        return;
     }
-    *slot = persist_refreshed_section(rows.inner().as_ref(), key, kept, &routes, cached).await;
+}
+
+struct Refreshed {
+    key: DashboardCacheKey,
+    kept: Vec<history::Shown>,
+    routes: Vec<inputs::Route>,
+    cached: Cached,
+}
+
+async fn settle_refreshed<R: Runtime, Store: DashboardCache + Sync>(
+    handle: &AppHandle<R>,
+    store: &Store,
+    refreshed: Refreshed,
+) -> Option<Cached> {
+    seal_candidate_report(handle, refreshed.key, &refreshed.cached).await;
+    if is_failed_status(refreshed.cached.section.status) {
+        return Some(refreshed.cached);
+    }
+    persist_refreshed_section(
+        store,
+        refreshed.key,
+        refreshed.kept,
+        &refreshed.routes,
+        refreshed.cached,
+    )
+    .await
+}
+
+async fn seal_candidate_report<R: Runtime>(
+    handle: &AppHandle<R>,
+    key: DashboardCacheKey,
+    cached: &Cached,
+) {
+    match (key, is_failed_status(cached.section.status)) {
+        (DashboardCacheKey::Candidates, false) => {
+            deterministic::seal_comparison_memory(
+                handle,
+                deterministic::ReportKey {
+                    scope: cached.scope.clone(),
+                    at: cached.at,
+                },
+            )
+            .await;
+        }
+        (DashboardCacheKey::Candidates, true) => {
+            deterministic::forget_unsealed_comparison(handle).await;
+        }
+        (DashboardCacheKey::Holdings | DashboardCacheKey::Economy, false | true) => {}
+    }
 }
 
 #[tauri::command]
@@ -1659,3 +1902,24 @@ mod multi_market_tests;
 
 #[cfg(test)]
 mod swr_tests;
+
+#[cfg(test)]
+mod transient_tests;
+
+#[cfg(test)]
+mod financial_gap_tests;
+
+#[cfg(test)]
+mod comparison_memory_tests;
+
+#[cfg(test)]
+mod backfill_round_tests;
+
+#[cfg(test)]
+mod ready_sector_tests;
+
+#[cfg(test)]
+mod report_memory_tests;
+
+#[cfg(test)]
+mod score_keeping_tests;

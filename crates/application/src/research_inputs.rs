@@ -1,14 +1,15 @@
 use crate::{
     CollectedCount, DataAvailability, DiagnosticEvent, DiagnosticText, DiagnosticsSink,
-    FinancialSource, FinancialStatement, FinancialUnit, Fundamentals, IdentifierError, MacroSeries,
-    MacroSeriesId, ParseDropDiagnosis, ParseDropReason, ParseDropSource, ParseDropStage,
+    FinancialSource, FinancialStatement, FinancialUnit, Fundamentals, IdentifierError,
+    InformationError, MacroSeries, MacroSeriesId, ParseDropDiagnosis, ParseDropReason,
+    ParseDropSource, ParseDropStage,
 };
 use domain::{
     Amount, AnnualFinancials, CalendarDate, CalendarYear, Currency, DataSource, DayNumber,
     FinancialsExtraction, MacroFactorZScores, MacroSeriesShape, MonthNumber, Nanosecond,
-    SpanSeconds, Symbol, TimeSpan, Timestamp, UntrustedText,
+    SpanSeconds, StatementLayout, Symbol, TimeSpan, Timestamp, UntrustedText,
     extract_annual_financials_or_zero_cash, extract_treasury_stock_abs, macro_factor_z_score,
-    monthly_macro_factor_z_score,
+    monthly_macro_factor_z_score, statement_layout,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,28 +256,80 @@ pub enum FundamentalsReading {
     Unavailable,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FundamentalsGap {
+    NoStatements,
+    CurrencyMismatch,
+    CoreAccountsMissing(StatementLayout),
+    NoShareCount,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FundamentalsOutage {
+    Transient,
+    Persistent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExplainedFundamentals {
+    Ready(Box<AnnualFundamentals>, StatementLayout),
+    NotConfigured,
+    Missing(FundamentalsGap),
+    Unavailable(FundamentalsOutage),
+}
+
+impl ExplainedFundamentals {
+    #[must_use]
+    pub fn reading(self) -> FundamentalsReading {
+        match self {
+            Self::Ready(found, _layout) => FundamentalsReading::Ready(found),
+            Self::NotConfigured => FundamentalsReading::NotConfigured,
+            Self::Missing(_gap) => FundamentalsReading::NoData,
+            Self::Unavailable(_outage) => FundamentalsReading::Unavailable,
+        }
+    }
+}
+
+const fn outage_of(error: &InformationError) -> FundamentalsOutage {
+    match error {
+        InformationError::Unavailable(_reset) => FundamentalsOutage::Transient,
+        InformationError::InvalidResponse(_) | InformationError::InvalidCredential(_) => {
+            FundamentalsOutage::Persistent
+        }
+    }
+}
+
+const fn more_telling(kept: FundamentalsGap, found: FundamentalsGap) -> FundamentalsGap {
+    match kept {
+        FundamentalsGap::NoStatements => found,
+        FundamentalsGap::CurrencyMismatch
+        | FundamentalsGap::CoreAccountsMissing(_)
+        | FundamentalsGap::NoShareCount => kept,
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Shortfall {
     NotConfigured,
-    NoData,
-    Unavailable,
+    Missing(FundamentalsGap),
+    Unavailable(FundamentalsOutage),
 }
 
 impl Shortfall {
-    const fn reading(self) -> FundamentalsReading {
+    const fn explained(self) -> ExplainedFundamentals {
         match self {
-            Self::NotConfigured => FundamentalsReading::NotConfigured,
-            Self::NoData => FundamentalsReading::NoData,
-            Self::Unavailable => FundamentalsReading::Unavailable,
+            Self::NotConfigured => ExplainedFundamentals::NotConfigured,
+            Self::Missing(gap) => ExplainedFundamentals::Missing(gap),
+            Self::Unavailable(outage) => ExplainedFundamentals::Unavailable(outage),
         }
     }
 }
 
 enum YearRead {
-    Found(Currency, AnnualFinancials, Option<Amount>),
+    Found(Currency, AnnualFinancials, Option<Amount>, StatementLayout),
     NotConfigured,
-    NoData,
-    Unavailable,
+    Missing(FundamentalsGap),
+    Unavailable(FundamentalsOutage),
 }
 
 fn statement_data_source(statements: &[FinancialStatement]) -> DataSource {
@@ -305,6 +358,19 @@ fn currency_lines(
         .filter(|line| line.fact().unit() == FinancialUnit::Currency(currency))
         .map(|line| (line.label().clone(), *line.fact().value().amount()))
         .collect()
+}
+
+fn layout_of(statements: &[FinancialStatement]) -> StatementLayout {
+    let lines: Vec<(UntrustedText, Amount)> = statements
+        .iter()
+        .flat_map(FinancialStatement::lines)
+        .filter(|line| match line.fact().unit() {
+            FinancialUnit::Currency(_) => true,
+            FinancialUnit::Percent | FinancialUnit::Multiple | FinancialUnit::Count => false,
+        })
+        .map(|line| (line.label().clone(), *line.fact().value().amount()))
+        .collect();
+    statement_layout(&lines)
 }
 
 fn extract_for_currency(
@@ -343,17 +409,25 @@ fn extract_year_from_statements(
         .iter()
         .any(|statement| !statement.lines().is_empty());
     let source = statement_data_source(statements);
+    let layout = layout_of(statements);
     if let Some(currency) = required_currency {
         if let (FinancialsExtraction::Complete(found), treasury) =
             extract_for_currency(statements, currency)
         {
-            return YearRead::Found(currency, found, treasury);
+            return YearRead::Found(currency, found, treasury, layout);
         }
         if has_lines {
-            let reason = if currency_lines(statements, currency).is_empty() {
-                ParseDropReason::CurrencyOrPeriodMismatch
+            let mismatch = currency_lines(statements, currency).is_empty();
+            let (reason, gap) = if mismatch {
+                (
+                    ParseDropReason::CurrencyOrPeriodMismatch,
+                    FundamentalsGap::CurrencyMismatch,
+                )
             } else {
-                ParseDropReason::UnmappedAccountLabel
+                (
+                    ParseDropReason::UnmappedAccountLabel,
+                    FundamentalsGap::CoreAccountsMissing(layout),
+                )
             };
             emit_research_drop(
                 diagnostics,
@@ -364,11 +438,12 @@ fn extract_year_from_statements(
                     DiagnosticText::new("annual-statements-unusable"),
                 ),
             );
+            return YearRead::Missing(gap);
         }
-        return YearRead::NoData;
+        return YearRead::Missing(FundamentalsGap::NoStatements);
     }
     if let Some((currency, found, treasury)) = extract_single_currency(statements) {
-        return YearRead::Found(currency, found, treasury);
+        return YearRead::Found(currency, found, treasury, layout);
     }
     if has_lines {
         emit_research_drop(
@@ -380,8 +455,9 @@ fn extract_year_from_statements(
                 DiagnosticText::new("annual-statements-missing-core-accounts"),
             ),
         );
+        return YearRead::Missing(FundamentalsGap::CoreAccountsMissing(layout));
     }
-    YearRead::NoData
+    YearRead::Missing(FundamentalsGap::NoStatements)
 }
 
 async fn read_year<F: Fundamentals>(
@@ -396,8 +472,8 @@ async fn read_year<F: Fundamentals>(
             extract_year_from_statements(&statements, required_currency, diagnostics)
         }
         Ok(DataAvailability::NotConfigured) => YearRead::NotConfigured,
-        Ok(DataAvailability::NoData) => YearRead::NoData,
-        Err(_) => YearRead::Unavailable,
+        Ok(DataAvailability::NoData) => YearRead::Missing(FundamentalsGap::NoStatements),
+        Err(error) => YearRead::Unavailable(outage_of(&error)),
     }
 }
 
@@ -405,22 +481,32 @@ fn previous_year(year: CalendarYear) -> CalendarYear {
     CalendarYear::new(year.as_i32().saturating_sub(1))
 }
 
+struct YearPair {
+    currency: Currency,
+    latest: AnnualFinancials,
+    previous: AnnualFinancials,
+    treasury: Option<Amount>,
+    layout: StatementLayout,
+}
+
 async fn read_pair<F: Fundamentals>(
     fundamentals: &F,
     symbol: &Symbol,
     year: CalendarYear,
     diagnostics: Option<&dyn DiagnosticsSink>,
-) -> Result<(Currency, AnnualFinancials, AnnualFinancials, Option<Amount>), Shortfall> {
+) -> Result<YearPair, Shortfall> {
     let earlier = previous_year(year);
     let (Some(latest_end), Some(earlier_end)) = (year_end(year), year_end(earlier)) else {
-        return Err(Shortfall::Unavailable);
+        return Err(Shortfall::Unavailable(FundamentalsOutage::Persistent));
     };
-    let (currency, latest, treasury) =
+    let (currency, latest, treasury, layout) =
         match read_year(fundamentals, symbol, latest_end, None, diagnostics).await {
-            YearRead::Found(currency, found, treasury) => (currency, found, treasury),
+            YearRead::Found(currency, found, treasury, layout) => {
+                (currency, found, treasury, layout)
+            }
             YearRead::NotConfigured => return Err(Shortfall::NotConfigured),
-            YearRead::NoData => return Err(Shortfall::NoData),
-            YearRead::Unavailable => return Err(Shortfall::Unavailable),
+            YearRead::Missing(gap) => return Err(Shortfall::Missing(gap)),
+            YearRead::Unavailable(outage) => return Err(Shortfall::Unavailable(outage)),
         };
     match read_year(
         fundamentals,
@@ -431,10 +517,16 @@ async fn read_pair<F: Fundamentals>(
     )
     .await
     {
-        YearRead::Found(_, previous, _) => Ok((currency, latest, previous, treasury)),
-        YearRead::NoData => Err(Shortfall::NoData),
+        YearRead::Found(_, previous, _, _) => Ok(YearPair {
+            currency,
+            latest,
+            previous,
+            treasury,
+            layout,
+        }),
+        YearRead::Missing(gap) => Err(Shortfall::Missing(gap)),
         YearRead::NotConfigured => Err(Shortfall::NotConfigured),
-        YearRead::Unavailable => Err(Shortfall::Unavailable),
+        YearRead::Unavailable(outage) => Err(Shortfall::Unavailable(outage)),
     }
 }
 
@@ -452,28 +544,42 @@ pub async fn read_annual_fundamentals_with_diagnostics<F: Fundamentals>(
     now: Timestamp,
     diagnostics: Option<&dyn DiagnosticsSink>,
 ) -> FundamentalsReading {
+    read_annual_fundamentals_explained(fundamentals, symbol, now, diagnostics)
+        .await
+        .reading()
+}
+
+pub async fn read_annual_fundamentals_explained<F: Fundamentals>(
+    fundamentals: &F,
+    symbol: &Symbol,
+    now: Timestamp,
+    diagnostics: Option<&dyn DiagnosticsSink>,
+) -> ExplainedFundamentals {
     let last_closed = previous_year(now.offset_calendar_date().year());
-    let mut outcome = FundamentalsReading::NoData;
+    let mut kept = FundamentalsGap::NoStatements;
     for year in [last_closed, previous_year(last_closed)] {
         match read_pair(fundamentals, symbol, year, diagnostics).await {
-            Ok((currency, latest, previous, treasury_stock_abs)) => {
+            Ok(pair) => {
                 let Some(period_end) = year_end(year) else {
-                    return FundamentalsReading::Unavailable;
+                    return ExplainedFundamentals::Unavailable(FundamentalsOutage::Persistent);
                 };
                 return match fundamentals.share_count(symbol, period_end).await {
                     Ok(DataAvailability::Available(fact))
                         if fact.unit() == FinancialUnit::Count =>
                     {
-                        FundamentalsReading::Ready(Box::new(AnnualFundamentals {
-                            fiscal_year: year,
-                            currency,
-                            latest,
-                            previous,
-                            shares_outstanding: *fact.value().amount(),
-                            treasury_stock_abs,
-                        }))
+                        ExplainedFundamentals::Ready(
+                            Box::new(AnnualFundamentals {
+                                fiscal_year: year,
+                                currency: pair.currency,
+                                latest: pair.latest,
+                                previous: pair.previous,
+                                shares_outstanding: *fact.value().amount(),
+                                treasury_stock_abs: pair.treasury,
+                            }),
+                            pair.layout,
+                        )
                     }
-                    Ok(DataAvailability::NotConfigured) => FundamentalsReading::NotConfigured,
+                    Ok(DataAvailability::NotConfigured) => ExplainedFundamentals::NotConfigured,
                     Ok(DataAvailability::Available(fact)) => {
                         let source = match fact.source() {
                             FinancialSource::Dart => DataSource::DartFundamentals,
@@ -488,15 +594,17 @@ pub async fn read_annual_fundamentals_with_diagnostics<F: Fundamentals>(
                                 DiagnosticText::new("share-count-unit-not-count"),
                             ),
                         );
-                        FundamentalsReading::NoData
+                        ExplainedFundamentals::Missing(FundamentalsGap::NoShareCount)
                     }
-                    Ok(DataAvailability::NoData) => FundamentalsReading::NoData,
-                    Err(_) => FundamentalsReading::Unavailable,
+                    Ok(DataAvailability::NoData) => {
+                        ExplainedFundamentals::Missing(FundamentalsGap::NoShareCount)
+                    }
+                    Err(error) => ExplainedFundamentals::Unavailable(outage_of(&error)),
                 };
             }
-            Err(Shortfall::NoData) => outcome = FundamentalsReading::NoData,
-            Err(other) => return other.reading(),
+            Err(Shortfall::Missing(gap)) => kept = more_telling(kept, gap),
+            Err(other) => return other.explained(),
         }
     }
-    outcome
+    ExplainedFundamentals::Missing(kept)
 }

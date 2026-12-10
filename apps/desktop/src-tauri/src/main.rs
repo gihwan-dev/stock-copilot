@@ -77,7 +77,10 @@ use src_tauri::platform::single_instance::{
 use src_tauri::platform::system_notification::{
     NotificationHandleSlot, SystemNotificationDelivery,
 };
-use src_tauri::product_events::{BridgedUiEvents, FlushingAuditSink, UiEventSlot, ui_event_kinds};
+use src_tauri::product_events::{
+    BridgedUiEvents, FlushingAuditSink, PRICE_TICK_INTERVAL, PriceTickPacing, UiEventSlot,
+    ui_event_kinds,
+};
 use src_tauri::remembered_fundamentals::{
     FundamentalsAccess, FundamentalsGate, GateClearScope, RememberedFundamentals,
     classify_symbol_market, infer_symbol_market,
@@ -175,6 +178,10 @@ fn product_event_slots(
     let notification_handle = Arc::new(NotificationHandleSlot::<tauri::Wry>::default());
     let notifier = product_notifier(&notification_handle);
     let ui_events = Arc::new(UiEventSlot::<tauri::Wry>::default());
+    let _paced = ui_events.pace_price_ticks(PriceTickPacing::new(
+        Arc::<platform_macos::SystemClock>::clone(clock),
+        PRICE_TICK_INTERVAL,
+    ));
     let intraday = Arc::new(IntradayWatchSlot::new());
     let signals = Arc::new(SignalPipelineSlot::default());
     let (events, scheduler_events) = product_event_bus(ProductSubscribers {
@@ -14521,5 +14528,26 @@ mod pr7a_runtime_wiring_tests {
             assert_eq!(switch.dart_rss_fallback().await, DartRssFallback::Allowed);
             shared.close().await.expect("닫기");
         });
+    }
+}
+
+#[cfg(test)]
+mod price_tick_pacing_wiring_tests {
+    use super::product_event_slots;
+    use src_tauri::product_events::{PRICE_TICK_INTERVAL, PriceTickPacing, UiEventBinding};
+    use std::sync::Arc;
+    use store_sqlite::{SharedDatabase, SqliteRepositories};
+
+    #[test]
+    fn product_event_slots_pace_price_ticks_before_anything_else_can() {
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        let repositories = Arc::new(SqliteRepositories::new(SharedDatabase::new()));
+        let slots = product_event_slots(&repositories, &clock);
+        assert_eq!(
+            slots
+                .ui_events
+                .pace_price_ticks(PriceTickPacing::new(clock, PRICE_TICK_INTERVAL)),
+            UiEventBinding::AlreadyBound
+        );
     }
 }
