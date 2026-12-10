@@ -455,11 +455,21 @@ enum ShareRefresh {
     Pending,
 }
 
-fn statement_scope(statements: &[FinancialStatement]) -> StatementScope {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScopeEvidence {
+    NonZeroValue,
+    AnyLine,
+}
+
+fn statement_scope(statements: &[FinancialStatement], evidence: ScopeEvidence) -> StatementScope {
     let consolidated = statements
         .iter()
         .flat_map(FinancialStatement::lines)
-        .any(|line| line.label().as_untrusted_str().contains("비지배"));
+        .filter(|line| line.label().as_untrusted_str().contains("비지배"))
+        .any(|line| match evidence {
+            ScopeEvidence::NonZeroValue => !line.fact().value().amount().as_decimal().is_zero(),
+            ScopeEvidence::AnyLine => true,
+        });
     if consolidated {
         StatementScope::Consolidated
     } else {
@@ -475,10 +485,10 @@ enum ScopeChange {
 
 fn scope_change(old: &Entry<Vec<FinancialStatement>>, fresh: &[FinancialStatement]) -> ScopeChange {
     let old_scope = match old {
-        Entry::Available(kept) => statement_scope(kept),
+        Entry::Available(kept) => statement_scope(kept, ScopeEvidence::NonZeroValue),
         Entry::NoData { .. } => StatementScope::NotShown,
     };
-    match (old_scope, statement_scope(fresh)) {
+    match (old_scope, statement_scope(fresh, ScopeEvidence::AnyLine)) {
         (StatementScope::Consolidated, StatementScope::NotShown) => ScopeChange::Narrowed,
         (StatementScope::Consolidated | StatementScope::NotShown, StatementScope::Consolidated)
         | (StatementScope::NotShown, StatementScope::NotShown) => ScopeChange::Kept,

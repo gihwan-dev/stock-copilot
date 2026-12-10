@@ -535,3 +535,33 @@ fn a_consolidated_entry_is_not_replaced_by_separate_statements() {
     assert_eq!(run.share_calls, 0_usize);
     assert_eq!(stored(&store), Some(CachedFundamentals::Available(old)));
 }
+
+#[test]
+fn a_zero_non_controlling_line_alone_does_not_block_the_refetch() {
+    let old = statements(&UNCODED, FinancialSource::Dart);
+    let zero_minority = FinancialLine::new(
+        UntrustedText::try_new("BS: 비지배지분").expect("계정"),
+        FinancialFact::new(
+            MetricValue::new(Amount::parse(&AmountInput::new("0")).expect("금액")),
+            FinancialUnit::Currency(Currency::Krw),
+            year_end(),
+            FinancialSource::Dart,
+        ),
+    );
+    let mut lines: Vec<FinancialLine> = old
+        .iter()
+        .flat_map(|statement| statement.lines().iter().cloned())
+        .collect();
+    lines.push(zero_minority);
+    let store = Arc::new(MemoryCache::default());
+    let _seeded = store.statements.write().expect("잠금").insert(
+        (bank(), year_end()),
+        CachedFundamentals::Available(vec![FinancialStatement::new(bank(), year_end(), lines)]),
+    );
+    let fresh = statements(&CODED_SEPARATE, FinancialSource::Dart);
+    let (first, second, calls) = read_twice(CountingDart::new(Refetch::CodedSeparate), &store);
+    assert_eq!(first, DataAvailability::Available(fresh.clone()));
+    assert_eq!(second, DataAvailability::Available(fresh.clone()));
+    assert_eq!(calls, 1_usize);
+    assert_eq!(stored(&store), Some(CachedFundamentals::Available(fresh)));
+}
