@@ -841,27 +841,50 @@ fn settle_final_round(rows: Vec<UiQuantComparisonRow>) -> Vec<UiQuantComparisonR
         .collect()
 }
 
+const fn is_scored(data: UiComparisonData) -> bool {
+    match data {
+        UiComparisonData::Scored => true,
+        UiComparisonData::Deferred
+        | UiComparisonData::KeyMissing
+        | UiComparisonData::SecContactMissing
+        | UiComparisonData::NoFinancials
+        | UiComparisonData::FinancialFormat
+        | UiComparisonData::UnreadableStatements
+        | UiComparisonData::NoShareCount
+        | UiComparisonData::NotCommonShare
+        | UiComparisonData::NotCollected
+        | UiComparisonData::ShortHistory
+        | UiComparisonData::FetchFailed => false,
+    }
+}
+
+fn keeps_every_score(shown: &[UiQuantComparisonRow], next: &[UiQuantComparisonRow]) -> bool {
+    shown.iter().filter(|row| is_scored(row.data)).all(|row| {
+        next.iter()
+            .any(|kept| kept.symbol == row.symbol && kept.role == row.role && is_scored(kept.data))
+    })
+}
+
 fn backfilled_rows(
     shown: &[UiQuantComparisonRow],
     outcome: BackfillOutcome,
     round: BackfillRound,
 ) -> Option<Vec<UiQuantComparisonRow>> {
-    let next = match outcome {
-        BackfillOutcome::Rows(rows) => rows,
-        BackfillOutcome::TimedOut => match round {
-            BackfillRound::Retry => return None,
-            BackfillRound::Final => shown.to_vec(),
-        },
-    };
-    let has_candidate = next.iter().any(|row| match row.role {
-        UiQuantRole::Candidate => true,
-        UiQuantRole::Held => false,
+    let replacement = match outcome {
+        BackfillOutcome::Rows(rows) => Some(rows),
+        BackfillOutcome::TimedOut => None,
+    }
+    .filter(|rows| {
+        rows.iter().any(|row| match row.role {
+            UiQuantRole::Candidate => true,
+            UiQuantRole::Held => false,
+        }) && keeps_every_score(shown, rows)
     });
-    match (round, has_candidate) {
-        (BackfillRound::Retry, true) => Some(next),
-        (BackfillRound::Retry, false) => None,
-        (BackfillRound::Final, true) => Some(settle_final_round(next)),
-        (BackfillRound::Final, false) => Some(settle_final_round(shown.to_vec())),
+    match (round, replacement) {
+        (BackfillRound::Retry, Some(rows)) => Some(rows),
+        (BackfillRound::Retry, None) => None,
+        (BackfillRound::Final, Some(rows)) => Some(settle_final_round(rows)),
+        (BackfillRound::Final, None) => Some(settle_final_round(shown.to_vec())),
     }
 }
 
@@ -1127,6 +1150,22 @@ async fn persist_scheduled_discovery(
     .map_err(|error| scheduler::JobError::StorageFailure(format!("{error:?}")))
 }
 
+async fn generate_candidates_or_forget<R: Runtime, P: PortTypes>(
+    handle: &AppHandle<R>,
+    ports: &Ports<P>,
+    book: &inputs::Book,
+    now: domain::Timestamp,
+) -> Result<(ResearchSection, Vec<inputs::Route>), scheduler::JobError> {
+    let generated = generate_candidates_with_timeout(handle, ports, book, now).await;
+    let failed = generated
+        .as_ref()
+        .map_or(true, |(section, _routes)| is_failed_status(section.status));
+    if failed {
+        deterministic::forget_unsealed_comparison(handle).await;
+    }
+    generated
+}
+
 async fn generate_candidates_with_timeout<R: Runtime, P: PortTypes>(
     handle: &AppHandle<R>,
     ports: &Ports<P>,
@@ -1202,8 +1241,7 @@ async fn run_scheduled_discovery<R: Runtime, P: PortTypes>(
     let kept = history::kept(rows.inner().as_ref(), now)
         .await
         .map_err(|()| scheduler::JobError::StorageFailure(String::from("candidate_history")))?;
-    let (result, routes) = match generate_candidates_with_timeout(handle, &ports, &book, now).await
-    {
+    let (result, routes) = match generate_candidates_or_forget(handle, &ports, &book, now).await {
         Ok(generated) => generated,
         Err(error) => {
             store_failed_slot(
@@ -1752,11 +1790,11 @@ async fn refresh<R: Runtime, P: PortTypes>(
         at: *ports.clock.now().utc_seconds().as_i64(),
         section,
     };
+    seal_candidate_report(&handle, key, &cached).await;
     if is_failed_status(cached.section.status) {
         *slot = Some(cached);
         return;
     }
-    seal_candidate_report(&handle, key, &cached).await;
     *slot = persist_refreshed_section(rows.inner().as_ref(), key, kept, &routes, cached).await;
 }
 
@@ -1765,8 +1803,8 @@ async fn seal_candidate_report<R: Runtime>(
     key: DashboardCacheKey,
     cached: &Cached,
 ) {
-    match key {
-        DashboardCacheKey::Candidates => {
+    match (key, is_failed_status(cached.section.status)) {
+        (DashboardCacheKey::Candidates, false) => {
             deterministic::seal_comparison_memory(
                 handle,
                 deterministic::ReportKey {
@@ -1776,7 +1814,10 @@ async fn seal_candidate_report<R: Runtime>(
             )
             .await;
         }
-        DashboardCacheKey::Holdings | DashboardCacheKey::Economy => {}
+        (DashboardCacheKey::Candidates, true) => {
+            deterministic::forget_unsealed_comparison(handle).await;
+        }
+        (DashboardCacheKey::Holdings | DashboardCacheKey::Economy, false | true) => {}
     }
 }
 
@@ -1829,3 +1870,6 @@ mod ready_sector_tests;
 
 #[cfg(test)]
 mod report_memory_tests;
+
+#[cfg(test)]
+mod score_keeping_tests;

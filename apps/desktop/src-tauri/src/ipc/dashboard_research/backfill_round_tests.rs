@@ -122,13 +122,13 @@ fn persist(
 }
 
 #[test]
-fn a_retry_round_saves_the_rescored_table_instead_of_mixing_it_with_the_shown_one() {
+fn a_retry_round_that_keeps_every_score_replaces_the_whole_table() {
     let (store, target) = shown_report();
     persist(
         &store,
         &target,
         BackfillOutcome::Rows(vec![
-            row("000660", UiComparisonData::ShortHistory),
+            row("000660", UiComparisonData::Scored),
             row("089890", UiComparisonData::Scored),
         ]),
         BackfillRound::Retry,
@@ -136,8 +136,55 @@ fn a_retry_round_saves_the_rescored_table_instead_of_mixing_it_with_the_shown_on
     assert_eq!(
         saved_rows(&store),
         vec![
-            (String::from("000660"), UiComparisonData::ShortHistory),
+            (String::from("000660"), UiComparisonData::Scored),
             (String::from("089890"), UiComparisonData::Scored),
+        ]
+    );
+}
+
+#[test]
+fn a_retry_round_that_would_drop_a_score_keeps_the_saved_table() {
+    for rebuilt in [
+        vec![
+            row("000660", UiComparisonData::ShortHistory),
+            row("089890", UiComparisonData::Scored),
+        ],
+        vec![row("089890", UiComparisonData::Scored)],
+    ] {
+        let (store, target) = shown_report();
+        persist(
+            &store,
+            &target,
+            BackfillOutcome::Rows(rebuilt),
+            BackfillRound::Retry,
+        );
+        assert_eq!(
+            saved_rows(&store),
+            vec![
+                (String::from("000660"), UiComparisonData::Scored),
+                (String::from("089890"), UiComparisonData::Deferred),
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_final_round_that_would_drop_a_score_settles_only_the_rows_that_were_waiting() {
+    let (store, target) = shown_report();
+    persist(
+        &store,
+        &target,
+        BackfillOutcome::Rows(vec![
+            row("000660", UiComparisonData::Deferred),
+            row("089890", UiComparisonData::Scored),
+        ]),
+        BackfillRound::Final,
+    );
+    assert_eq!(
+        saved_rows(&store),
+        vec![
+            (String::from("000660"), UiComparisonData::Scored),
+            (String::from("089890"), UiComparisonData::FetchFailed),
         ]
     );
 }

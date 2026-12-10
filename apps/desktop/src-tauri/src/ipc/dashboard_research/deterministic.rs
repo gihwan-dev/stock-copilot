@@ -1037,6 +1037,16 @@ impl ComparisonMemory {
         }
     }
 
+    pub(crate) async fn forget_unsealed(&self) {
+        let mut kept = self.0.lock().await;
+        let unsealed = kept
+            .as_ref()
+            .is_some_and(|found| found.report == MemoryReport::Unsealed);
+        if unsealed {
+            *kept = None;
+        }
+    }
+
     async fn recall(&self, report: &ReportKey) -> Vec<GatheredTarget> {
         match self.0.lock().await.as_ref() {
             Some(found) if found.report == MemoryReport::Sealed(report.clone()) => {
@@ -1277,6 +1287,12 @@ pub(super) async fn build_comparison_rows_in<R: Runtime, P: PortTypes>(
         },
     )
     .await
+}
+
+pub(super) async fn forget_unsealed_comparison<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(memory) = app.try_state::<ComparisonMemory>() {
+        memory.forget_unsealed().await;
+    }
 }
 
 pub(super) async fn seal_comparison_memory<R: Runtime>(app: &AppHandle<R>, report: ReportKey) {
