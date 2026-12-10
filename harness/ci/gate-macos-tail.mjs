@@ -1,8 +1,11 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { resolve } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = resolve(fileURLToPath(import.meta.url), "..", "..", "..");
+
+export const SIGNAL_GRACE_MS = 500;
 
 export const MACOS_TAIL_LANES = [
   {
@@ -95,14 +98,90 @@ export const macosTailCommands = () =>
     lane.steps.map((step) => step.justCommand),
   );
 
-const decodeChunks = (chunks) =>
+const toBuffer = (chunk) =>
+  typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+
+export const decodeChunks = (chunks) =>
   chunks.length === 0
     ? ""
-    : chunks
-        .map((chunk) =>
-          typeof chunk === "string" ? chunk : chunk.toString("utf8"),
-        )
-        .join("");
+    : Buffer.concat(chunks.map(toBuffer)).toString("utf8");
+
+export const parseProcessTable = (output) =>
+  String(output ?? "")
+    .split("\n")
+    .map((line) => /^\s*(\d+)\s+(\d+)\s*$/u.exec(line))
+    .filter((match) => match !== null)
+    .map((match) => ({ pid: Number(match[1]), ppid: Number(match[2]) }))
+    .filter(
+      ({ pid, ppid }) =>
+        Number.isSafeInteger(pid) &&
+        pid > 0 &&
+        Number.isSafeInteger(ppid) &&
+        ppid >= 0,
+    );
+
+export const descendantPidsPostOrder = (rootPid, table) => {
+  const childrenByParent = new Map();
+  for (const row of table) {
+    const list = childrenByParent.get(row.ppid) ?? [];
+    list.push(row.pid);
+    childrenByParent.set(row.ppid, list);
+  }
+  const ordered = [];
+  const visited = new Set([rootPid]);
+  const visit = (parentPid) => {
+    for (const childPid of childrenByParent.get(parentPid) ?? []) {
+      if (visited.has(childPid)) continue;
+      visited.add(childPid);
+      visit(childPid);
+      ordered.push(childPid);
+    }
+  };
+  visit(rootPid);
+  return ordered;
+};
+
+const readProcessTable = () => {
+  const listed = spawnSync("ps", ["-A", "-o", "pid=,ppid="], {
+    encoding: "utf8",
+  });
+  return listed.status === 0 ? parseProcessTable(listed.stdout) : [];
+};
+
+const defaultKillPid = (pid, signal) => {
+  try {
+    process.kill(pid, signal);
+  } catch (error) {
+    if (error.code !== "ESRCH") throw error;
+  }
+};
+
+export const killProcessTree = (
+  rootPid,
+  signal,
+  { listProcesses = readProcessTable, killPid = defaultKillPid } = {},
+) => {
+  const targets = [
+    ...descendantPidsPostOrder(rootPid, listProcesses()),
+    rootPid,
+  ];
+  for (const pid of targets) {
+    killPid(pid, signal);
+  }
+  return targets;
+};
+
+const drainStreamDelta = (chunks, flushedCount, decoder, finalize) => {
+  const pending = chunks.slice(flushedCount);
+  let text =
+    pending.length === 0
+      ? ""
+      : decoder.write(Buffer.concat(pending.map(toBuffer)));
+  if (finalize) {
+    text += decoder.end();
+  }
+  return { text, nextCount: chunks.length };
+};
 
 const flushStep = (laneName, stepName, outcome, { stdout, stderr }) => {
   const seconds = (outcome.durationMs / 1000).toFixed(1);
@@ -112,17 +191,69 @@ const flushStep = (laneName, stepName, outcome, { stdout, stderr }) => {
 };
 
 const flushInterruptedEntry = (entry, signal, { stdout, stderr }) => {
-  if (entry.flushed) return;
-  entry.flushed = true;
-  const seconds = ((Date.now() - entry.started) / 1000).toFixed(1);
-  const partialStdout = decodeChunks(entry.stdoutChunks);
-  const partialStderr = decodeChunks(entry.stderrChunks);
-  const header = `[gate-macos-tail:${entry.lane}/${entry.step}] interrupted=${signal} (${seconds}s)\n`;
-  stdout.write(`${header}${partialStdout}`);
-  if (partialStderr !== "") stderr.write(partialStderr);
+  const stdoutDelta = drainStreamDelta(
+    entry.stdoutChunks,
+    entry.flushedStdoutCount,
+    entry.stdoutDecoder,
+    false,
+  );
+  const stderrDelta = drainStreamDelta(
+    entry.stderrChunks,
+    entry.flushedStderrCount,
+    entry.stderrDecoder,
+    false,
+  );
+  entry.flushedStdoutCount = stdoutDelta.nextCount;
+  entry.flushedStderrCount = stderrDelta.nextCount;
+  entry.flushedStdoutText += stdoutDelta.text;
+  entry.flushedStderrText += stderrDelta.text;
+  if (!entry.headerPrinted) {
+    entry.headerPrinted = true;
+    const seconds = ((Date.now() - entry.started) / 1000).toFixed(1);
+    const header = `[gate-macos-tail:${entry.lane}/${entry.step}] interrupted=${signal} (${seconds}s)\n`;
+    stdout.write(`${header}${stdoutDelta.text}`);
+  } else if (stdoutDelta.text !== "") {
+    stdout.write(stdoutDelta.text);
+  }
+  if (stderrDelta.text !== "") stderr.write(stderrDelta.text);
 };
 
-const spawnBuffered = (command, args, cwd, tracker) =>
+const flushRemainingTail = (entry, outcome, { stdout, stderr }) => {
+  const stdoutDelta = drainStreamDelta(
+    entry.stdoutChunks,
+    entry.flushedStdoutCount,
+    entry.stdoutDecoder,
+    true,
+  );
+  const stderrDelta = drainStreamDelta(
+    entry.stderrChunks,
+    entry.flushedStderrCount,
+    entry.stderrDecoder,
+    true,
+  );
+  entry.flushedStdoutCount = stdoutDelta.nextCount;
+  entry.flushedStderrCount = stderrDelta.nextCount;
+  entry.flushedStdoutText += stdoutDelta.text;
+  entry.flushedStderrText += stderrDelta.text;
+  let extraStdout = stdoutDelta.text;
+  let extraStderr = stderrDelta.text;
+  if (
+    outcome.stdout.length > entry.flushedStdoutText.length &&
+    outcome.stdout.startsWith(entry.flushedStdoutText)
+  ) {
+    extraStdout += outcome.stdout.slice(entry.flushedStdoutText.length);
+  }
+  if (
+    outcome.stderr.length > entry.flushedStderrText.length &&
+    outcome.stderr.startsWith(entry.flushedStderrText)
+  ) {
+    extraStderr += outcome.stderr.slice(entry.flushedStderrText.length);
+  }
+  if (extraStdout !== "") stdout.write(extraStdout);
+  if (extraStderr !== "") stderr.write(extraStderr);
+};
+
+export const spawnBuffered = (command, args, cwd, tracker) =>
   new Promise((resolveRun) => {
     const started = Date.now();
     const child = spawn(command, args, {
@@ -130,8 +261,12 @@ const spawnBuffered = (command, args, cwd, tracker) =>
       stdio: ["ignore", "pipe", "pipe"],
     });
     tracker?.setCancel((signal) => {
-      if (child.exitCode === null && child.signalCode === null) {
-        child.kill(signal);
+      if (
+        child.pid !== undefined &&
+        child.exitCode === null &&
+        child.signalCode === null
+      ) {
+        killProcessTree(child.pid, signal);
       }
     });
     const stdoutChunks = [];
@@ -147,16 +282,16 @@ const spawnBuffered = (command, args, cwd, tracker) =>
     child.on("error", (error) => {
       resolveRun({
         status: 1,
-        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
-        stderr: `${Buffer.concat(stderrChunks).toString("utf8")}${error.message}\n`,
+        stdout: decodeChunks(stdoutChunks),
+        stderr: `${decodeChunks(stderrChunks)}${error.message}\n`,
         durationMs: Date.now() - started,
       });
     });
     child.on("close", (code, signal) => {
       resolveRun({
         status: signal !== null ? 1 : (code ?? 1),
-        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
-        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+        stdout: decodeChunks(stdoutChunks),
+        stderr: decodeChunks(stderrChunks),
         durationMs: Date.now() - started,
       });
     });
@@ -175,10 +310,12 @@ export const runMacosTail = async (
     stderr = process.stderr,
     handleSignals = false,
     signalSource = process,
+    signalGraceMs = SIGNAL_GRACE_MS,
   } = options;
   const io = { stdout, stderr };
   const active = new Set();
   let interrupted;
+  let graceTimer;
   const signalHandlers = [];
   if (handleSignals) {
     for (const signal of ["SIGTERM", "SIGINT"]) {
@@ -188,6 +325,14 @@ export const runMacosTail = async (
         for (const entry of active) {
           entry.cancel?.(signal);
           flushInterruptedEntry(entry, signal, io);
+        }
+        if (active.size > 0 && signalGraceMs > 0) {
+          graceTimer = setTimeout(() => {
+            for (const entry of active) {
+              entry.cancel?.("SIGKILL");
+            }
+          }, signalGraceMs);
+          graceTimer.unref?.();
         }
       };
       signalHandlers.push([signal, handler]);
@@ -208,7 +353,13 @@ export const runMacosTail = async (
             started: Date.now(),
             stdoutChunks: [],
             stderrChunks: [],
-            flushed: false,
+            stdoutDecoder: new StringDecoder("utf8"),
+            stderrDecoder: new StringDecoder("utf8"),
+            flushedStdoutCount: 0,
+            flushedStderrCount: 0,
+            flushedStdoutText: "",
+            flushedStderrText: "",
+            headerPrinted: false,
             cancel: undefined,
           };
           const tracker = {
@@ -221,9 +372,11 @@ export const runMacosTail = async (
           active.add(entry);
           const outcome = await runner(command, args, root, tracker);
           active.delete(entry);
-          if (!entry.flushed) {
-            entry.flushed = true;
+          if (!entry.headerPrinted) {
+            entry.headerPrinted = true;
             flushStep(lane.name, step.name, outcome, io);
+          } else {
+            flushRemainingTail(entry, outcome, io);
           }
           if (outcome.status !== 0 || interrupted !== undefined) {
             return { lane: lane.name, ok: false };
@@ -236,6 +389,7 @@ export const runMacosTail = async (
       ? 1
       : 0;
   } finally {
+    if (graceTimer !== undefined) clearTimeout(graceTimer);
     for (const [signal, handler] of signalHandlers) {
       signalSource.removeListener(signal, handler);
     }

@@ -47,6 +47,10 @@ export const PRUNED_NAMES = new Set([
 
 export const MACOS_INCREMENTAL_PREFIXES = ["src_tauri-"];
 
+export const MACOS_INCREMENTAL_ACTIVE_WINDOW_MS = 30 * 60 * 1000;
+
+export const MACOS_INCREMENTAL_MAX_DIRS_PER_PREFIX = 8;
+
 const INCREMENTAL_SESSION = /^(s-[a-z0-9]+-[a-z0-9]+)-([a-z0-9]+)$/u;
 
 export const PRUNED_SUFFIXES = [".profraw", ".profdata"];
@@ -610,6 +614,10 @@ export const prunable = (
 export const pruneIncremental = (
   incrementalDir,
   prefixes = MACOS_INCREMENTAL_PREFIXES,
+  {
+    activeWindowMs = MACOS_INCREMENTAL_ACTIVE_WINDOW_MS,
+    maxDirsPerPrefix = MACOS_INCREMENTAL_MAX_DIRS_PER_PREFIX,
+  } = {},
 ) => {
   if (!existsSync(incrementalDir)) return 0;
   let removed = 0;
@@ -659,16 +667,29 @@ export const pruneIncremental = (
         right.newest.mtimeMs - left.newest.mtimeMs ||
         (left.name < right.name ? 1 : left.name > right.name ? -1 : 0),
     );
-    const [winner, ...stale] = candidates;
-    for (const oldDir of stale) {
-      rmSync(oldDir.full, { recursive: true, force: true });
-      removed += 1;
-    }
-    const keepNames = new Set([winner.newest.name, winner.newest.lock]);
-    for (const child of winner.children) {
-      if (!keepNames.has(child.name)) {
-        rmSync(join(winner.full, child.name), { recursive: true, force: true });
+    const cutoff = candidates[0].newest.mtimeMs - activeWindowMs;
+    const kept = [];
+    for (const candidate of candidates) {
+      if (
+        candidate.newest.mtimeMs >= cutoff &&
+        kept.length < maxDirsPerPrefix
+      ) {
+        kept.push(candidate);
+      } else {
+        rmSync(candidate.full, { recursive: true, force: true });
         removed += 1;
+      }
+    }
+    for (const activeDir of kept) {
+      const keepNames = new Set([activeDir.newest.name, activeDir.newest.lock]);
+      for (const child of activeDir.children) {
+        if (!keepNames.has(child.name)) {
+          rmSync(join(activeDir.full, child.name), {
+            recursive: true,
+            force: true,
+          });
+          removed += 1;
+        }
       }
     }
   }

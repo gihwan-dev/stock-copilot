@@ -47,8 +47,13 @@ import {
 } from "../build-cache.mjs";
 import {
   MACOS_TAIL_LANES,
+  decodeChunks,
+  descendantPidsPostOrder,
+  killProcessTree,
   macosTailCommands,
+  parseProcessTable,
   runMacosTail,
+  spawnBuffered,
 } from "../gate-macos-tail.mjs";
 import {
   MACOS_CACHE_ANCHOR_PACKAGES,
@@ -2956,4 +2961,117 @@ test("gate-macos-tail은 후행 검사 7개를 3개 병렬 레인으로 나누�
   );
   assert.equal(signalSource.listenerCount("SIGTERM"), 0);
   assert.equal(signalSource.listenerCount("SIGINT"), 0);
+
+  const korean = Buffer.from("한글경계분할테스트", "utf8");
+  const splitUtf8 = [
+    korean.subarray(0, 4),
+    korean.subarray(4, 11),
+    korean.subarray(11),
+  ];
+  assert.equal(decodeChunks(splitUtf8), "한글경계분할테스트");
+  assert.equal(decodeChunks(splitUtf8).includes("\uFFFD"), false);
+
+  const sampleTable = parseProcessTable(
+    "  100 1\n  200 100\n  300 200\n  201 100\n",
+  );
+  assert.deepEqual(descendantPidsPostOrder(100, sampleTable), [300, 200, 201]);
+  const killedOrder = [];
+  killProcessTree(100, "SIGTERM", {
+    listProcesses: () => sampleTable,
+    killPid: (pid, signal) => killedOrder.push([pid, signal]),
+  });
+  assert.deepEqual(killedOrder, [
+    [300, "SIGTERM"],
+    [200, "SIGTERM"],
+    [201, "SIGTERM"],
+    [100, "SIGTERM"],
+  ]);
+
+  const realSignalSource = new EventEmitter();
+  const realStdout = [];
+  const realStderr = [];
+  const pidScratch = mkdtempSync(join(tmpdir(), "tail-sig-tree-"));
+  const grandchildPidFile = join(pidScratch, "grandchild.pid");
+  const readyFile = join(pidScratch, "ready");
+  const trapScript = join(pidScratch, "trap-child.sh");
+  writeFileSync(
+    trapScript,
+    [
+      "#!/bin/sh",
+      "sleep 30 &",
+      `echo $! > "${grandchildPidFile}"`,
+      "trap 'printf \"FINAL_DIAGNOSTIC_ON_SIGTERM\\n\" >&2; exit 143' TERM",
+      `touch "${readyFile}"`,
+      "while :; do sleep 0.05; done",
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  try {
+    const customLanes = [
+      {
+        name: "real-sig",
+        steps: [
+          {
+            name: "trap-step",
+            justCommand: "sh trap-child.sh",
+            build: () => ["sh", [trapScript]],
+          },
+        ],
+      },
+    ];
+    const realPromise = runMacosTail(
+      pidScratch,
+      justExe,
+      baseSha,
+      spawnBuffered,
+      customLanes,
+      {
+        stdout: { write: (text) => realStdout.push(text) },
+        stderr: { write: (text) => realStderr.push(text) },
+        handleSignals: true,
+        signalSource: realSignalSource,
+        signalGraceMs: 1500,
+      },
+    );
+    const deadline = Date.now() + 5000;
+    while (!existsSync(readyFile) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(existsSync(readyFile), true);
+    const grandchildPid = Number(
+      readFileSync(grandchildPidFile, "utf8").trim(),
+    );
+    assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
+    realSignalSource.emit("SIGTERM");
+    const realCode = await realPromise;
+    assert.equal(realCode, 1);
+    assert.ok(
+      realStdout
+        .join("")
+        .includes("[gate-macos-tail:real-sig/trap-step] interrupted=SIGTERM"),
+      realStdout.join(""),
+    );
+    assert.ok(
+      realStderr.join("").includes("FINAL_DIAGNOSTIC_ON_SIGTERM"),
+      realStderr.join(""),
+    );
+    let grandchildAlive = true;
+    const waitEnd = Date.now() + 2000;
+    while (grandchildAlive && Date.now() < waitEnd) {
+      try {
+        process.kill(grandchildPid, 0);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      } catch (error) {
+        if (error.code === "ESRCH") {
+          grandchildAlive = false;
+        } else {
+          throw error;
+        }
+      }
+    }
+    assert.equal(grandchildAlive, false);
+  } finally {
+    rmSync(pidScratch, { recursive: true, force: true });
+  }
 });

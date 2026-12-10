@@ -17,7 +17,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { pruneIncremental } from "../build-cache.mjs";
+import {
+  MACOS_INCREMENTAL_ACTIVE_WINDOW_MS,
+  MACOS_INCREMENTAL_MAX_DIRS_PER_PREFIX,
+  pruneIncremental,
+} from "../build-cache.mjs";
 import { mkdtempSync } from "../managed-temp.mjs";
 import { ZERO, changedRecently, rangeFor } from "../ci-range.mjs";
 import { existingIssue, issueBody } from "../notify.mjs";
@@ -891,62 +895,99 @@ test("a branch grown from before the lock reads trust data from the verified mas
   }
 });
 
-test("pruneIncremental keeps only the single newest src_tauri hash directory and its newest completed session", () => {
-  const root = mkdtempSync(join(tmpdir(), "prune-incr-multi-"));
+test("pruneIncremental retains all 7 active src_tauri target dirs in a relative window, drops older hashes and caps at 8", () => {
+  assert.equal(MACOS_INCREMENTAL_ACTIVE_WINDOW_MS, 30 * 60 * 1000);
+  assert.equal(MACOS_INCREMENTAL_MAX_DIRS_PER_PREFIX, 8);
+
+  const seedSession = (dir, sessionName, timestampIso) => {
+    const lockName = `${sessionName.replace(/-[^-]+$/u, "")}.lock`;
+    mkdirSync(join(dir, sessionName), { recursive: true });
+    writeFileSync(join(dir, lockName), "");
+    const when = new Date(timestampIso);
+    utimesSync(join(dir, sessionName), when, when);
+  };
+
+  const sameRunRoot = mkdtempSync(join(tmpdir(), "prune-incr-7targets-"));
   try {
-    const incr = join(root, "incremental");
-    const olderHash = join(incr, "src_tauri-oldhash001");
-    const newerHash = join(incr, "src_tauri-newhash002");
-    const workingOnly = join(incr, "src_tauri-workingonly");
-    const otherCrate = join(incr, "store_sqlite-aaa111");
-
-    mkdirSync(join(olderHash, "s-olddir01-aaaaaa-hash1"), { recursive: true });
-    writeFileSync(join(olderHash, "s-olddir01-aaaaaa.lock"), "");
-    utimesSync(
-      join(olderHash, "s-olddir01-aaaaaa-hash1"),
-      new Date("2026-01-01T00:00:00Z"),
-      new Date("2026-01-01T00:00:00Z"),
-    );
-
-    mkdirSync(join(newerHash, "s-newdir01-bbbbbb-hash2"), { recursive: true });
-    writeFileSync(join(newerHash, "s-newdir01-bbbbbb.lock"), "");
-    utimesSync(
-      join(newerHash, "s-newdir01-bbbbbb-hash2"),
-      new Date("2026-01-02T00:00:00Z"),
-      new Date("2026-01-02T00:00:00Z"),
-    );
-
-    mkdirSync(join(newerHash, "s-newdir02-cccccc-hash3"), { recursive: true });
-    writeFileSync(join(newerHash, "s-newdir02-cccccc.lock"), "");
-    utimesSync(
-      join(newerHash, "s-newdir02-cccccc-hash3"),
-      new Date("2026-01-03T00:00:00Z"),
-      new Date("2026-01-03T00:00:00Z"),
-    );
-
-    mkdirSync(join(newerHash, "s-newdir03-dddddd-working"), {
+    const incr = join(sameRunRoot, "incremental");
+    const activeNames = [];
+    for (let index = 0; index < 7; index += 1) {
+      const dirName = `src_tauri-run1target${index}`;
+      activeNames.push(dirName);
+      const dir = join(incr, dirName);
+      seedSession(
+        dir,
+        `s-old0000${index}-aaaaaa-hashold`,
+        `2026-01-01T00:0${index}:00Z`,
+      );
+      seedSession(
+        dir,
+        `s-cur0000${index}-bbbbbb-hashcur`,
+        `2026-01-02T10:0${Math.floor(index / 2)}:${String((index % 2) * 30).padStart(2, "0")}Z`,
+      );
+      mkdirSync(join(dir, `s-wrk0000${index}-cccccc-working`), {
+        recursive: true,
+      });
+      writeFileSync(join(dir, `s-wrk0000${index}-cccccc.lock`), "");
+    }
+    mkdirSync(join(incr, "src_tauri-workingonly", "s-wrk0001-dddddd-working"), {
       recursive: true,
     });
-    writeFileSync(join(newerHash, "s-newdir03-dddddd.lock"), "");
-
-    mkdirSync(join(workingOnly, "s-wrkdir01-eeeeee-working"), {
-      recursive: true,
-    });
-    mkdirSync(join(otherCrate, "s-other001-ffffff-hash4"), {
+    mkdirSync(join(incr, "store_sqlite-aaa111", "s-other01-eeeeee-hasho"), {
       recursive: true,
     });
 
     const removed = pruneIncremental(incr);
-    assert.ok(removed >= 7);
-    assert.deepEqual(readdirSync(incr).sort(), ["src_tauri-newhash002"]);
-    assert.equal(existsSync(olderHash), false);
-    assert.equal(existsSync(workingOnly), false);
-    assert.equal(existsSync(otherCrate), false);
-    assert.deepEqual(readdirSync(newerHash).sort(), [
-      "s-newdir02-cccccc-hash3",
-      "s-newdir02-cccccc.lock",
-    ]);
+    assert.ok(removed > 0);
+    assert.deepEqual(readdirSync(incr).sort(), activeNames.sort());
+    for (let index = 0; index < 7; index += 1) {
+      assert.deepEqual(
+        readdirSync(join(incr, `src_tauri-run1target${index}`)).sort(),
+        [`s-cur0000${index}-bbbbbb-hashcur`, `s-cur0000${index}-bbbbbb.lock`],
+      );
+    }
+
+    const newNames = [];
+    for (let index = 0; index < 7; index += 1) {
+      const dirName = `src_tauri-run2target${index}`;
+      newNames.push(dirName);
+      seedSession(
+        join(incr, dirName),
+        `s-new0000${index}-ffffff-hashnew`,
+        `2026-01-02T11:0${Math.floor(index / 2)}:${String((index % 2) * 30).padStart(2, "0")}Z`,
+      );
+    }
+    const removedOldRun = pruneIncremental(incr);
+    assert.equal(removedOldRun, 7);
+    assert.deepEqual(readdirSync(incr).sort(), newNames.sort());
+    for (const oldName of activeNames) {
+      assert.equal(existsSync(join(incr, oldName)), false);
+    }
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(sameRunRoot, { recursive: true, force: true });
+  }
+
+  const capRoot = mkdtempSync(join(tmpdir(), "prune-incr-cap-"));
+  try {
+    const incr = join(capRoot, "incremental");
+    for (let index = 0; index < 10; index += 1) {
+      const padded = String(index).padStart(2, "0");
+      seedSession(
+        join(incr, `src_tauri-cap${padded}`),
+        `s-cap00${padded}-aaaaaa-hash${padded}`,
+        `2026-01-05T12:${padded}:00Z`,
+      );
+    }
+    const removed = pruneIncremental(incr);
+    assert.equal(removed, 2);
+    assert.deepEqual(
+      readdirSync(incr).sort(),
+      Array.from(
+        { length: 8 },
+        (_, index) => `src_tauri-cap${String(index + 2).padStart(2, "0")}`,
+      ),
+    );
+  } finally {
+    rmSync(capRoot, { recursive: true, force: true });
   }
 });
