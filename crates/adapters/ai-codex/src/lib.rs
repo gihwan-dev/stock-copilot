@@ -1,6 +1,7 @@
 mod app_server;
 mod error;
 mod exec_jsonl;
+mod group_sweep;
 mod isolation;
 mod parse;
 mod provider;

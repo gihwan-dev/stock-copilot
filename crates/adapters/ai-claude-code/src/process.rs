@@ -1,4 +1,8 @@
 use crate::error::StreamDecodeError;
+use crate::group_sweep::{
+    GroupProbe, GroupSignals, LeaderState, SWEEP_ATTEMPTS, SweepOutcome, SweepPause,
+    probe_process_group, sweep_group, sweep_reaped_group,
+};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
@@ -113,14 +117,37 @@ impl SharedChild {
         }
     }
 
-    pub(crate) fn cancel_and_kill_nonblocking(&self) {
+    pub(crate) fn cancel_and_kill_nonblocking(self: &Arc<Self>) {
+        self.cancel_and_kill_with(LiveLeaderSignals::new(Arc::clone(self)));
+    }
+
+    pub(crate) fn cancel_and_kill_with<S>(&self, mut signals: S)
+    where
+        S: GroupSignals + Send + 'static,
+    {
         self.cancel_requested.store(true, Ordering::Release);
-        let mut guard = self.lock_state();
-        if let ChildState::Running { child, pgid } = &mut *guard {
-            send_signal_to_process_group(*pgid, ProcessSignal::Kill);
-            match child.kill() {
-                Ok(()) | Err(_) => {}
+        let swept_pgid = {
+            let mut guard = self.lock_state();
+            kill_running_group(&mut guard)
+        };
+        if let Some(pgid) = swept_pgid {
+            let spawned = std::thread::Builder::new()
+                .name(String::from("claude-cli-group-sweep"))
+                .spawn(
+                    move || match sweep_group(&mut signals, pgid, SWEEP_ATTEMPTS) {
+                        SweepOutcome::Vacant | SweepOutcome::BudgetSpent => {}
+                    },
+                );
+            match spawned {
+                Ok(_) | Err(_) => {}
             }
+        }
+    }
+
+    pub(crate) fn leader_state(&self) -> LeaderState {
+        match self.try_reap_if_exited() {
+            TryReapOutcome::StillRunning => LeaderState::Running,
+            TryReapOutcome::Exited(_) | TryReapOutcome::Failed => LeaderState::Exited,
         }
     }
 
@@ -198,7 +225,7 @@ fn reap_guard_killed(guard: &mut ChildState) -> Option<ExitStatus> {
                 Ok(()) | Err(_) => {}
             }
             let waited = child.wait();
-            send_signal_to_process_group(target_pgid, ProcessSignal::Kill);
+            sweep_after_reap(target_pgid);
             if let Ok(status) = waited {
                 *guard = ChildState::Reaped(status);
                 Some(status)
@@ -218,7 +245,7 @@ fn reap_guard_forced(guard: &mut ChildState) -> Option<ExitStatus> {
             let target_pgid = *pgid;
             terminate_running_child(child, target_pgid);
             let waited = child.wait();
-            send_signal_to_process_group(target_pgid, ProcessSignal::Kill);
+            sweep_after_reap(target_pgid);
             if let Ok(status) = waited {
                 *guard = ChildState::Reaped(status);
                 Some(status)
@@ -229,6 +256,63 @@ fn reap_guard_forced(guard: &mut ChildState) -> Option<ExitStatus> {
         }
         ChildState::Reaped(status) => Some(*status),
         ChildState::ReapFailed => None,
+    }
+}
+
+fn kill_running_group(guard: &mut ChildState) -> Option<u32> {
+    match guard {
+        ChildState::Running { child, pgid } => {
+            send_signal_to_process_group(*pgid, ProcessSignal::Kill);
+            match child.kill() {
+                Ok(()) | Err(_) => {}
+            }
+            Some(*pgid)
+        }
+        ChildState::Reaped(_) | ChildState::ReapFailed => None,
+    }
+}
+
+fn sweep_after_reap(target_pgid: u32) {
+    match sweep_reaped_group(target_pgid) {
+        SweepOutcome::Vacant | SweepOutcome::BudgetSpent => {}
+    }
+}
+
+struct LiveLeaderSignals {
+    child: Arc<SharedChild>,
+    pause: SweepPause,
+}
+
+impl fmt::Debug for LiveLeaderSignals {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LiveLeaderSignals").finish_non_exhaustive()
+    }
+}
+
+impl LiveLeaderSignals {
+    fn new(child: Arc<SharedChild>) -> Self {
+        Self {
+            child,
+            pause: SweepPause::new(),
+        }
+    }
+}
+
+impl GroupSignals for LiveLeaderSignals {
+    fn kill_group(&mut self, pgid: u32) {
+        send_signal_to_process_group(pgid, ProcessSignal::Kill);
+    }
+
+    fn leader_state(&mut self) -> LeaderState {
+        self.child.leader_state()
+    }
+
+    fn probe_group(&mut self, pgid: u32) -> GroupProbe {
+        probe_process_group(pgid)
+    }
+
+    fn pause(&mut self) {
+        self.pause.step();
     }
 }
 

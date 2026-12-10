@@ -1,4 +1,8 @@
 use crate::app_server::CodexAppServerDecoder;
+use crate::group_sweep::{
+    GroupSignals, ProcessGroupSignals, SweepOutcome, signal_process_group, spawn_group_sweep,
+    sweep_reaped_group,
+};
 use crate::isolation::CodexIsolationExpectation;
 use application::{
     AiEvent, AiEventStream, AiProvider, AiRunId, AiUsage, ChatHistory, ChatRole, CliVersion,
@@ -31,6 +35,8 @@ const STREAM_IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30
 pub const CODEX_WARM_MAX_AGE_SECONDS: u64 = 240_u64;
 const MAX_WARM_HANDSHAKE_LINES: usize = 64_usize;
 
+#[cfg(test)]
+mod group_sweep_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
@@ -401,26 +407,50 @@ impl RunProcess {
     }
 
     fn kill(&self) -> SignalOutcome {
-        let lifecycle = self.lifecycle();
-        match *lifecycle {
-            Lifecycle::Running(_) => {
-                send_signal(self.pgid, "KILL");
-                SignalOutcome::Sent
+        self.kill_with(ProcessGroupSignals::probing_leader(self.pgid))
+    }
+
+    fn kill_with<S>(&self, signals: S) -> SignalOutcome
+    where
+        S: GroupSignals + Send + 'static,
+    {
+        let outcome = {
+            let lifecycle = self.lifecycle();
+            match *lifecycle {
+                Lifecycle::Running(_) => {
+                    send_signal(self.pgid, "KILL");
+                    SignalOutcome::Sent
+                }
+                Lifecycle::Closed => SignalOutcome::NotSent,
             }
-            Lifecycle::Closed => SignalOutcome::NotSent,
-        }
+        };
+        self.sweep_if_sent(outcome, signals)
     }
 
     fn interrupt(&self) -> SignalOutcome {
-        let mut lifecycle = self.lifecycle();
-        match *lifecycle {
-            Lifecycle::Running(_) => {
-                *lifecycle = Lifecycle::Running(StopRequest::Interrupted);
-                send_signal(self.pgid, "KILL");
-                SignalOutcome::Sent
+        let outcome = {
+            let mut lifecycle = self.lifecycle();
+            match *lifecycle {
+                Lifecycle::Running(_) => {
+                    *lifecycle = Lifecycle::Running(StopRequest::Interrupted);
+                    send_signal(self.pgid, "KILL");
+                    SignalOutcome::Sent
+                }
+                Lifecycle::Closed => SignalOutcome::NotSent,
             }
-            Lifecycle::Closed => SignalOutcome::NotSent,
+        };
+        self.sweep_if_sent(outcome, ProcessGroupSignals::probing_leader(self.pgid))
+    }
+
+    fn sweep_if_sent<S>(&self, outcome: SignalOutcome, signals: S) -> SignalOutcome
+    where
+        S: GroupSignals + Send + 'static,
+    {
+        match outcome {
+            SignalOutcome::Sent => spawn_group_sweep(self.pgid, signals),
+            SignalOutcome::NotSent => {}
         }
+        outcome
     }
 
     fn close(&self) -> StopRequest {
@@ -442,6 +472,9 @@ impl RunProcess {
         }
         match child.wait() {
             Ok(_) | Err(_) => {}
+        }
+        match sweep_reaped_group(self.pgid) {
+            SweepOutcome::Vacant | SweepOutcome::BudgetSpent => {}
         }
         stop
     }
@@ -1823,20 +1856,7 @@ fn await_exit(mut reader: BufReader<ChildStdout>) {
 }
 
 fn send_signal(pgid: u32, signal: &str) {
-    if pgid == 0_u32 {
-        return;
-    }
-    let target = format!("-{pgid}");
-    let outcome = Command::new("/bin/kill")
-        .env_clear()
-        .args(["-s", signal, "--", &target])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    match outcome {
-        Ok(_) | Err(_) => {}
-    }
+    signal_process_group(pgid, signal);
 }
 
 fn collection_prompt(query: &CollectionQuery) -> String {

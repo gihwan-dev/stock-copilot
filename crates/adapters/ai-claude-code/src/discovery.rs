@@ -1,4 +1,5 @@
 use crate::command::{ApiKeyEnvState, HostEnvironment, McpConfigSource, prepare_run_workspace};
+use crate::group_sweep::{SweepOutcome, sweep_reaped_group};
 use crate::process::{ProcessSignal, send_signal_to_process_group};
 use application::{
     AiCheckObservation, AiEnvironmentProblem, AiRunId, BugDiagnostic, CheckState,
@@ -468,7 +469,9 @@ fn force_kill_probe_group(child: &mut Child, pgid: u32) {
     match child.wait() {
         Ok(_) | Err(_) => {}
     }
-    send_signal_to_process_group(pgid, ProcessSignal::Kill);
+    match sweep_reaped_group(pgid) {
+        SweepOutcome::Vacant | SweepOutcome::BudgetSpent => {}
+    }
 }
 
 fn run_short_probe_command(command: &mut Command, timeout_ms: u64) -> ProbeRunResult {
