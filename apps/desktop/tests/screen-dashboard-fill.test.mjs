@@ -486,7 +486,7 @@ test("최대화·독립 프레임·정적 배치에서도 로딩 슬롯은 같�
 test("넓은·좁은 슬롯 경계를 소수 폭으로 오가도 판정은 한 번씩만 바뀌고 넘침 버튼이 생기지 않는다", async () => {
   await withAuditServer(async (target) => {
     const page = await target.browser.newPage({
-      viewport: { width: 1428, height: 700 },
+      viewport: { width: 1429, height: 700 },
     });
     page.setDefaultTimeout(5000);
     try {
@@ -508,13 +508,20 @@ test("넓은·좁은 슬롯 경계를 소수 폭으로 오가도 판정은 한 �
       const quarters = Array.from({ length: 41 }, (_, step) => 1428 - step / 4);
       const seen = [];
       for (const width of [...quarters, ...quarters.toReversed()]) {
-        const whole = Math.ceil(width);
-        await page.setViewportSize({ width: whole, height: 700 });
         await page.evaluate((pad) => {
           globalThis.document.body.style.paddingRight = `${pad}px`;
-        }, whole - width);
+        }, 1429 - width);
         const before = await flips();
-        await page.waitForTimeout(40);
+        await page.evaluate(
+          () =>
+            new Promise((resolve) => {
+              globalThis.requestAnimationFrame(() =>
+                globalThis.requestAnimationFrame(() =>
+                  globalThis.requestAnimationFrame(resolve),
+                ),
+              );
+            }),
+        );
         assert.ok((await flips()) - before <= 1, String(width));
         assert.equal(
           await page.locator(".flexlayout__tab_button_overflow").count(),
@@ -526,6 +533,57 @@ test("넓은·좁은 슬롯 경계를 소수 폭으로 오가도 판정은 한 �
       }
       assert.deepEqual(seen, ["label", "compact", "label"]);
       assert.equal(await flips(), 2);
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+test("조회 중 창 폭이 바뀌어 넓은·좁은 슬롯이 바뀌어도 표시의 키보드 초점은 본문으로 빠지지 않고 끝나면 툴바 버튼으로 간다", async () => {
+  await withAuditServer(async (target) => {
+    const page = await target.browser.newPage({
+      viewport: { width: 1280, height: 700 },
+    });
+    page.setDefaultTimeout(5000);
+    await page.clock.install();
+    try {
+      await page.goto(target.url + "?s=home-research-stress");
+      await page.waitForFunction(() => globalThis.auditState === "ready");
+      await activate(page, "candidates");
+      const bar = page
+        .locator(".flexlayout__tabset_tabbar_outer")
+        .filter({ has: page.locator('[data-dock-slot="candidates"]') });
+      const slot = bar.locator('[data-dock-slot="candidates"]');
+      const badge = bar.locator('[data-dock-loading="candidates"]');
+      const resize = async (width, room) => {
+        await page.setViewportSize({ width, height: 700 });
+        await expect(slot).toHaveAttribute("data-dock-slot-room", room);
+      };
+      await planResearch(page);
+      await queueResearch(page, progressSteps("2026-12-10T09:35:00+09:00"));
+      await page.clock.fastForward(300100);
+      await expect(badge).toHaveAccessibleName("새 종목 후보 후보 확인 중");
+      await resize(1440, "label");
+      await resize(1280, "compact");
+      await tabTo(page, badge);
+      await resize(1440, "label");
+      await expect(badge).toBeFocused();
+      await resize(1280, "compact");
+      await expect(badge).toBeFocused();
+      await page.evaluate(() => globalThis.releaseResearch());
+      await expect(badge).toHaveAccessibleName("새 종목 후보 재무 보충 3/8");
+      await expect(badge).toBeFocused();
+      await page.clock.fastForward(5100);
+      await page.clock.fastForward(5100);
+      await expect(badge).toHaveCount(0);
+      assert.equal(
+        await bar.evaluate(
+          (node) =>
+            node.contains(globalThis.document.activeElement) &&
+            globalThis.document.activeElement?.tagName === "BUTTON",
+        ),
+        true,
+      );
     } finally {
       await page.close();
     }
@@ -805,7 +863,7 @@ test("브리핑·주간 점검 빈 카드는 도킹·정적 배치에서 작업 
   });
 });
 
-test("총평가 탭바 로딩은 기간 수익률 계산 중에는 계속 켜지고 계산 대기 중에는 조회가 나가는 동안만 켜진다", async () => {
+test("총평가 탭바 로딩은 기간 수익률 계산 중에는 계속 켜지고 계산 대기 중의 폴링에는 켜지지 않는다", async () => {
   await withAuditServer(async (target) => {
     const page = await open(target, "home-ready", "fake");
     try {
@@ -861,7 +919,8 @@ test("총평가 탭바 로딩은 기간 수익률 계산 중에는 계속 켜지
       await page.clock.fastForward(5_000);
       await expect(badge).toHaveCount(0);
       await answer("waiting", "yes", 5_000);
-      await expect(badge).toHaveAccessibleName(/총평가 수익률 확인 중/u);
+      await page.clock.runFor(500);
+      await expect(badge).toHaveCount(0);
       await release();
       await expect(badge).toHaveCount(0);
       await answer("ready", "no", 10_000);

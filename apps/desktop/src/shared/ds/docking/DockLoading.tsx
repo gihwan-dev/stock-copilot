@@ -1,4 +1,4 @@
-import { useId, useRef, type ReactElement } from "react";
+import { useId, useRef, useState, type ReactElement } from "react";
 import {
   parseFreeText,
   type DockPanel,
@@ -59,14 +59,24 @@ const narrowTip = (loading: DockWidgetLoading): FreeText | undefined => {
   return joined.kind === "ok" ? joined.value : undefined;
 };
 
+type FocusState = "in" | "out";
+
+const reach = (room: Room, focus: FocusState): 0 | undefined =>
+  room !== "label" || focus === "in" ? 0 : undefined;
+
 const Tipped = (props: {
   readonly tip: FreeText | undefined;
+  readonly room: Room;
   readonly badge: ReactElement;
 }): ReactElement =>
   props.tip === undefined ? (
     props.badge
   ) : (
-    <CitationTooltip detail={props.tip} trigger={props.badge} />
+    <CitationTooltip
+      detail={props.tip}
+      trigger={props.badge}
+      availability={props.room === "label" ? "disabled" : "enabled"}
+    />
   );
 
 const Active = (props: {
@@ -78,13 +88,20 @@ const Active = (props: {
   const badgeRef = useRef<HTMLSpanElement>(null);
   useFocusHandoff(badgeRef);
   const progress = props.loading.progress;
-  const tip = props.room === "label" ? undefined : narrowTip(props.loading);
+  const [focus, setFocus] = useState<FocusState>("out");
+  const tip = narrowTip(props.loading);
   const badge = (
     <span
       ref={badgeRef}
       data-dock-loading={props.panel}
       role="img"
-      tabIndex={tip === undefined ? undefined : 0}
+      tabIndex={reach(props.room, focus)}
+      onFocus={(): void => {
+        setFocus("in");
+      }}
+      onBlur={(): void => {
+        setFocus("out");
+      }}
       aria-labelledby={(progress === undefined
         ? [`${id}-panel`, `${id}-label`]
         : [`${id}-panel`, `${id}-label`, `${id}-progress`]
@@ -119,7 +136,7 @@ const Active = (props: {
       )}
     </span>
   );
-  return <Tipped tip={tip} badge={badge} />;
+  return <Tipped tip={tip} room={props.room} badge={badge} />;
 };
 
 export type DockLoadingPlace = "tabset" | "border";

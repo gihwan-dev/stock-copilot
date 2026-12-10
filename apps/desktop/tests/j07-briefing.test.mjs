@@ -67,29 +67,31 @@ test("J-07 briefing card and past briefing screen show loading, empty, error and
       w.cleanup();
     }
 
-    const polled = [];
     const making = w.mount(w.scenarios.empty, undefined, undefined, {
-      getJobActivity: () => {
-        polled.push("running");
-        return {
-          jobs: [
-            {
-              job: "morning-briefing",
-              activity: "running",
-              manual_run: "available",
-            },
-          ],
-        };
-      },
+      getJobActivity: () => ({
+        jobs: [
+          {
+            job: "morning-briefing",
+            activity: "running",
+            manual_run: "available",
+          },
+        ],
+      }),
     });
     await w.waitText(making, "아직 브리핑이 없어요");
     await w.waitFor(
       () => {
-        if (polled.length === 0) throw new Error("job activity not read");
+        const busy = [
+          ...making.container.querySelectorAll(
+            '[data-widget-frame="briefing"] button',
+          ),
+        ].some(
+          (button) => button.textContent === "지금 업데이트" && button.disabled,
+        );
+        if (!busy) throw new Error("running job not shown yet");
       },
       { timeout: 15000 },
     );
-    await new Promise((resolve) => setTimeout(resolve, 300));
     const frame = making.container.querySelector(
       '[data-widget-frame="briefing"]',
     );
@@ -98,7 +100,9 @@ test("J-07 briefing card and past briefing screen show loading, empty, error and
         "아침 8시 20분에 오늘 브리핑이 여기에 보여요.",
       ),
     );
-    for (const header of frame?.querySelectorAll("[data-ui-card-header]") ?? [])
+    const headers = [...frame.querySelectorAll("[data-ui-card-header]")];
+    assert.ok(headers.length > 0);
+    for (const header of headers)
       assert.ok(!header.textContent.includes("새 브리핑 만드는 중"));
     w.cleanup();
 

@@ -6,9 +6,10 @@ import { DataText } from "./Numbers";
 export const CitationTooltip = (props: {
   readonly detail: FreeText;
   readonly trigger: ReactElement;
+  readonly availability?: "enabled" | "disabled";
 }): ReactElement => (
   <Tooltip.Provider>
-    <Tooltip.Root>
+    <Tooltip.Root disabled={props.availability === "disabled"}>
       <Tooltip.Trigger render={props.trigger} />
       <Tooltip.Portal>
         <Tooltip.Positioner side="top" className="z-modal">
