@@ -201,6 +201,27 @@ mod tests {
     }
 
     #[test]
+    fn a_coded_loss_name_with_an_unsigned_amount_reads_as_a_negative_profit() {
+        let losing = lines(&[
+            ("BS@ifrs-full_Assets: 자산총계", 900),
+            ("BS@ifrs-full_Equity: 자본총계", 80),
+            (
+                "IS@ifrs-full_FeeAndCommissionIncomeExpense: 순수수료손익",
+                12,
+            ),
+            (
+                "IS@ifrs-full_ProfitLossFromOperatingActivities: 영업손실",
+                15,
+            ),
+            ("IS@ifrs-full_ProfitLoss: 당기순손실", 11),
+        ]);
+        assert_eq!(
+            extract_financial_sector_annuals(&losing),
+            FinancialsExtraction::Complete(financial_year(900, 80, -11, -15))
+        );
+    }
+
+    #[test]
     fn an_uncoded_payment_company_with_one_fee_line_stays_general() {
         let payments = lines(&[
             ("BS: 자산총계", 5_339),
