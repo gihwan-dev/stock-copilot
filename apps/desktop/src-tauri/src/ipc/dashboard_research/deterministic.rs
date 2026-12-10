@@ -1,19 +1,21 @@
 use application::{
     BriefingSource, BrokerRead, CollectedCount, DiagnosticEvent, DiagnosticText,
-    FundamentalsReading, MacroFactorKind, MacroFactorLevel, MacroFactorReading, ParseDropDiagnosis,
-    ParseDropReason, ParseDropSource, ParseDropStage, read_annual_fundamentals_with_diagnostics,
+    ExplainedFundamentals, FundamentalsGap, FundamentalsOutage, FundamentalsReading,
+    MacroFactorKind, MacroFactorLevel, MacroFactorReading, ParseDropDiagnosis, ParseDropReason,
+    ParseDropSource, ParseDropStage, read_annual_fundamentals_explained,
     read_macro_factors_with_diagnostics,
 };
 use domain::{
-    AllowedDisplayToken, Amount, CalendarDate, CandlePeriod, CautionReason, Currency,
+    AllowedDisplayToken, Amount, CalendarDate, CandlePeriod, CautionReason, CommonShare, Currency,
     DisplayPrecision, ExcludedSecurityType, HardFilterCode, HoldingMacroExposure, KnownMarket,
     MacroStance, MarketWarningState, MasterTradingState, MemberCount, Money, NewsNoiseVerdict,
     PriceAdjustment, QuantPositionRole, QuantScore, QuantScoredRow, QuantSectorBucket,
     QuantStockInput, QuantStockSources, RecommendationGrade, ReplacementHint, ReviewTier,
-    SectorTurnoverVerdict, SimHashSignature, StandardIndustryGroup, Symbol, TimeInterval, TimeSpan,
-    Timestamp, assemble_quant_stock_input, classify_news_headline_noise, classify_sector_turnover,
-    compute_simhash64, display_amount, equal_portfolio_weight, evaluate_portfolio_macro_fit,
-    is_near_duplicate_simhash, score_market_universe, summarize_daily_prices,
+    SectorTurnoverVerdict, SecurityEligibility, SimHashSignature, StandardIndustryGroup,
+    StatementLayout, Symbol, TimeInterval, TimeSpan, Timestamp, assemble_quant_stock_input,
+    classify_news_headline_noise, classify_sector_turnover, compute_simhash64, display_amount,
+    equal_portfolio_weight, evaluate_portfolio_macro_fit, is_near_duplicate_simhash,
+    score_market_universe, summarize_daily_prices,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -88,12 +90,38 @@ fn infer_industry_group(name: &str, market: KnownMarket) -> StandardIndustryGrou
     }
 }
 
-fn infer_quant_sector(name: &str) -> QuantSectorBucket {
-    if name.contains("금융")
-        || name.contains("은행")
-        || name.contains("증권")
-        || name.contains("보험")
-    {
+const FINANCIAL_NAME_KEYWORDS: [&str; 15] = [
+    "금융",
+    "은행",
+    "뱅크",
+    "증권",
+    "보험",
+    "화재",
+    "해상",
+    "손해",
+    "카드",
+    "캐피탈",
+    "Bank",
+    "Bancorp",
+    "Bancshares",
+    "Financial",
+    "Insurance",
+];
+
+fn is_financial_name(name: &str) -> bool {
+    let life_insurer = name.contains("생명") && !name.contains("생명과학");
+    life_insurer
+        || FINANCIAL_NAME_KEYWORDS
+            .iter()
+            .any(|keyword| name.contains(keyword))
+}
+
+pub(super) fn infer_quant_sector(name: &str, layout: StatementLayout) -> QuantSectorBucket {
+    let financial_layout = match layout {
+        StatementLayout::Financial => true,
+        StatementLayout::General => false,
+    };
+    if financial_layout || is_financial_name(name) {
         QuantSectorBucket::Financials
     } else if name.contains("리츠") || name.contains("REIT") {
         QuantSectorBucket::EquityReit
@@ -532,33 +560,50 @@ pub(super) const fn fundamentals_gap_for_market(
     }
 }
 
-pub(super) const fn gap_for_sector(
-    gap: UiComparisonData,
-    sector: QuantSectorBucket,
-) -> UiComparisonData {
-    let financial = match sector {
-        QuantSectorBucket::Financials => true,
-        QuantSectorBucket::InformationTech
-        | QuantSectorBucket::Communication
-        | QuantSectorBucket::ConsumerDiscretionary
-        | QuantSectorBucket::ConsumerStaples
-        | QuantSectorBucket::Healthcare
-        | QuantSectorBucket::Industrials
-        | QuantSectorBucket::MaterialsEnergy
-        | QuantSectorBucket::Utilities
-        | QuantSectorBucket::EquityReit => false,
-    };
+pub(super) fn missing_fundamentals_gap(gap: FundamentalsGap, name: &str) -> UiComparisonData {
     match gap {
-        UiComparisonData::NoFinancials if financial => UiComparisonData::FinancialFormat,
-        UiComparisonData::NoFinancials
-        | UiComparisonData::Scored
-        | UiComparisonData::KeyMissing
-        | UiComparisonData::SecContactMissing
-        | UiComparisonData::FinancialFormat
-        | UiComparisonData::NotCollected
-        | UiComparisonData::ShortHistory
-        | UiComparisonData::FetchFailed
-        | UiComparisonData::Deferred => gap,
+        FundamentalsGap::NoStatements | FundamentalsGap::CurrencyMismatch => {
+            UiComparisonData::NoFinancials
+        }
+        FundamentalsGap::NoShareCount => UiComparisonData::NoShareCount,
+        FundamentalsGap::CoreAccountsMissing(layout) => match infer_quant_sector(name, layout) {
+            QuantSectorBucket::Financials => UiComparisonData::FinancialFormat,
+            QuantSectorBucket::InformationTech
+            | QuantSectorBucket::Communication
+            | QuantSectorBucket::ConsumerDiscretionary
+            | QuantSectorBucket::ConsumerStaples
+            | QuantSectorBucket::Healthcare
+            | QuantSectorBucket::Industrials
+            | QuantSectorBucket::MaterialsEnergy
+            | QuantSectorBucket::Utilities
+            | QuantSectorBucket::EquityReit => UiComparisonData::UnreadableStatements,
+        },
+    }
+}
+
+pub(super) fn unwrap_explained_for_market(
+    explained: ExplainedFundamentals,
+    market: KnownMarket,
+    name: &str,
+) -> Result<(Box<application::AnnualFundamentals>, StatementLayout), UiComparisonData> {
+    match explained {
+        ExplainedFundamentals::Ready(annual, layout) => Ok((annual, layout)),
+        ExplainedFundamentals::Missing(gap) => Err(missing_fundamentals_gap(gap, name)),
+        ExplainedFundamentals::Unavailable(FundamentalsOutage::Transient) => {
+            Err(UiComparisonData::Deferred)
+        }
+        other @ (ExplainedFundamentals::NotConfigured
+        | ExplainedFundamentals::Unavailable(FundamentalsOutage::Persistent)) => {
+            Err(fundamentals_gap_for_market(&other.reading(), market)
+                .unwrap_or(UiComparisonData::FetchFailed))
+        }
+    }
+}
+
+pub(super) const fn share_class_eligibility(entry: &DirectoryEntry) -> SecurityEligibility {
+    match entry.master.row().common_share {
+        CommonShare::Common => SecurityEligibility::CommonOrReit,
+        CommonShare::Other => SecurityEligibility::ExcludedType,
     }
 }
 
@@ -610,21 +655,6 @@ pub(super) const fn candle_gap(failure: application::PortError) -> UiComparisonD
     }
 }
 
-fn unwrap_annual_reading_for_market(
-    reading: FundamentalsReading,
-    market: KnownMarket,
-) -> Result<Box<application::AnnualFundamentals>, UiComparisonData> {
-    match reading {
-        FundamentalsReading::Ready(annual) => Ok(annual),
-        other @ (FundamentalsReading::NotConfigured
-        | FundamentalsReading::NoData
-        | FundamentalsReading::Unavailable) => {
-            Err(fundamentals_gap_for_market(&other, market)
-                .unwrap_or(UiComparisonData::FetchFailed))
-        }
-    }
-}
-
 const fn expected_currency_for_market(market: KnownMarket) -> Currency {
     match market {
         KnownMarket::Kr => Currency::Krw,
@@ -665,16 +695,16 @@ pub(crate) async fn gather_target_parts<F: application::Fundamentals, B: BrokerR
     now: Timestamp,
 ) -> Result<ScoredTarget, UiComparisonData> {
     let symbol = &entry.master.row().symbol;
-    let reading = read_annual_fundamentals_with_diagnostics(
+    let explained = read_annual_fundamentals_explained(
         fundamentals,
         symbol,
         now,
         Some(&crate::diagnostics_log::GlobalDiagnostics),
     )
     .await;
-    let sector = infer_quant_sector(entry.name.as_str());
-    let annual = unwrap_annual_reading_for_market(reading, entry.market)
-        .map_err(|gap| gap_for_sector(gap, sector))?;
+    let (annual, layout) =
+        unwrap_explained_for_market(explained, entry.market, entry.name.as_str())?;
+    let sector = infer_quant_sector(entry.name.as_str(), layout);
     if annual.currency != expected_currency_for_market(entry.market) {
         record_quant_drop(
             entry.market,
@@ -711,31 +741,20 @@ pub(crate) async fn gather_target_parts<F: application::Fundamentals, B: BrokerR
         previous_year: annual.previous,
     });
     input.treasury_stock_abs = annual.treasury_stock_abs;
+    input.eligibility = share_class_eligibility(entry);
     Ok(ScoredTarget {
         input,
         fiscal_year: annual.fiscal_year.as_i32().to_string(),
     })
 }
 
-async fn gather_target<P: PortTypes>(
-    ports: &Ports<P>,
-    entry: &DirectoryEntry,
-    role: QuantPositionRole,
-    now: Timestamp,
-) -> Result<ScoredTarget, UiComparisonData> {
-    gather_target_parts(
-        ports.fundamentals.as_ref(),
-        ports.broker_read.as_ref(),
-        entry,
-        role,
-        now,
-    )
-    .await
-}
-
 fn is_candidate_no_financials(row: &UiQuantComparisonRow) -> bool {
     let missing_financials = match row.data {
-        UiComparisonData::NoFinancials | UiComparisonData::FinancialFormat => true,
+        UiComparisonData::NoFinancials
+        | UiComparisonData::FinancialFormat
+        | UiComparisonData::UnreadableStatements
+        | UiComparisonData::NoShareCount
+        | UiComparisonData::NotCommonShare => true,
         UiComparisonData::Scored
         | UiComparisonData::KeyMissing
         | UiComparisonData::SecContactMissing
@@ -952,6 +971,147 @@ where
         .collect()
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct GatheredTarget {
+    symbol: Symbol,
+    role: QuantPositionRole,
+    gathered_at: Timestamp,
+    outcome: Result<(QuantStockInput, String), UiComparisonData>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ComparisonMemory(tokio::sync::Mutex<Vec<GatheredTarget>>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GatherMode {
+    Fresh,
+    RetryDeferred,
+}
+
+const MEMORY_REUSE_SECONDS: i64 = 21_600;
+
+fn still_pending(outcome: &Result<(QuantStockInput, String), UiComparisonData>) -> bool {
+    match outcome {
+        Err(UiComparisonData::Deferred) => true,
+        Ok(_)
+        | Err(
+            UiComparisonData::Scored
+            | UiComparisonData::KeyMissing
+            | UiComparisonData::SecContactMissing
+            | UiComparisonData::NoFinancials
+            | UiComparisonData::FinancialFormat
+            | UiComparisonData::UnreadableStatements
+            | UiComparisonData::NoShareCount
+            | UiComparisonData::NotCommonShare
+            | UiComparisonData::NotCollected
+            | UiComparisonData::ShortHistory
+            | UiComparisonData::FetchFailed,
+        ) => false,
+    }
+}
+
+fn reusable(
+    remembered: &[GatheredTarget],
+    symbol: &Symbol,
+    role: QuantPositionRole,
+    now: Timestamp,
+) -> Option<GatheredTarget> {
+    let now_seconds = *now.utc_seconds().as_i64();
+    remembered
+        .iter()
+        .find(|item| {
+            item.symbol == *symbol
+                && item.role == role
+                && !still_pending(&item.outcome)
+                && now_seconds.saturating_sub(*item.gathered_at.utc_seconds().as_i64())
+                    <= MEMORY_REUSE_SECONDS
+        })
+        .cloned()
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GatherPlan<'a> {
+    pub(crate) mode: GatherMode,
+    pub(crate) remembered: &'a [GatheredTarget],
+    pub(crate) now: Timestamp,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ComparisonScope<'a> {
+    pub(super) book: Option<&'a inputs::Book>,
+    pub(super) candidate_pool: &'a [Symbol],
+    pub(super) now: Timestamp,
+}
+
+pub(crate) async fn gather_comparison<F: application::Fundamentals, B: BrokerRead>(
+    fundamentals: &F,
+    broker_read: &B,
+    targets: &[(DirectoryEntry, QuantPositionRole)],
+    plan: GatherPlan<'_>,
+) -> Vec<GatheredTarget> {
+    let mut settled: Vec<Option<GatheredTarget>> = Vec::with_capacity(targets.len());
+    let mut pending = Vec::new();
+    let mut pending_slots = Vec::new();
+    for (index, (entry, role)) in targets.iter().enumerate() {
+        let symbol = entry.master.row().symbol.clone();
+        if share_class_eligibility(entry) == SecurityEligibility::ExcludedType {
+            settled.push(Some(GatheredTarget {
+                symbol,
+                role: *role,
+                gathered_at: plan.now,
+                outcome: Err(UiComparisonData::NotCommonShare),
+            }));
+            continue;
+        }
+        let reused = match plan.mode {
+            GatherMode::Fresh => None,
+            GatherMode::RetryDeferred => reusable(plan.remembered, &symbol, *role, plan.now),
+        };
+        if let Some(found) = reused {
+            settled.push(Some(found));
+            continue;
+        }
+        settled.push(None);
+        pending_slots.push(index);
+        pending.push(gather_target_parts(
+            fundamentals,
+            broker_read,
+            entry,
+            *role,
+            plan.now,
+        ));
+    }
+    let gathered =
+        gather_concurrent_within(pending, COMPARISON_BUDGET, MAX_CONCURRENT_GATHERS).await;
+    for (index, result) in pending_slots.into_iter().zip(gathered) {
+        if let (Some(slot), Some((entry, role))) = (settled.get_mut(index), targets.get(index)) {
+            *slot = Some(GatheredTarget {
+                symbol: entry.master.row().symbol.clone(),
+                role: *role,
+                gathered_at: plan.now,
+                outcome: result.map(|found| (found.input, found.fiscal_year)),
+            });
+        }
+    }
+    settled.into_iter().flatten().collect()
+}
+
+pub(crate) fn rows_from_gathered(
+    directory: &InstrumentDirectory,
+    targets: &[(DirectoryEntry, QuantPositionRole)],
+    gathered: &[GatheredTarget],
+) -> Vec<UiQuantComparisonRow> {
+    let mut scored_inputs: Vec<(QuantStockInput, String)> = Vec::new();
+    let mut missing: Vec<UiQuantComparisonRow> = Vec::new();
+    for ((entry, role), item) in targets.iter().zip(gathered) {
+        match &item.outcome {
+            Ok((input, year)) => scored_inputs.push((input.clone(), year.clone())),
+            Err(data) => missing.push(base_row(entry, *role, *data)),
+        }
+    }
+    comparison_rows(directory, &scored_inputs, missing)
+}
+
 pub(super) async fn build_candidate_comparison_rows<R: Runtime, P: PortTypes>(
     app: &AppHandle<R>,
     ports: &Ports<P>,
@@ -959,25 +1119,45 @@ pub(super) async fn build_candidate_comparison_rows<R: Runtime, P: PortTypes>(
     candidate_pool: &[Symbol],
     now: Timestamp,
 ) -> Vec<UiQuantComparisonRow> {
+    let scope = ComparisonScope {
+        book,
+        candidate_pool,
+        now,
+    };
+    build_comparison_rows_in(app, ports, scope, GatherMode::Fresh).await
+}
+
+pub(super) async fn build_comparison_rows_in<R: Runtime, P: PortTypes>(
+    app: &AppHandle<R>,
+    ports: &Ports<P>,
+    scope: ComparisonScope<'_>,
+    mode: GatherMode,
+) -> Vec<UiQuantComparisonRow> {
     let Some(directory) = app.try_state::<InstrumentDirectory>() else {
         return Vec::new();
     };
-    let held_vec = book.map_or_else(Vec::new, inputs::Book::held_symbols);
+    let held_vec = scope.book.map_or_else(Vec::new, inputs::Book::held_symbols);
     let targets =
-        select_multi_market_comparison_targets(directory.inner(), &held_vec, candidate_pool);
-    let mut pending = Vec::new();
-    for (entry, role) in &targets {
-        pending.push(gather_target(ports, entry, *role, now));
+        select_multi_market_comparison_targets(directory.inner(), &held_vec, scope.candidate_pool);
+    let memory = app.try_state::<ComparisonMemory>();
+    let remembered = match &memory {
+        Some(kept) => kept.0.lock().await.clone(),
+        None => Vec::new(),
+    };
+    let gathered = gather_comparison(
+        ports.fundamentals.as_ref(),
+        ports.broker_read.as_ref(),
+        &targets,
+        GatherPlan {
+            mode,
+            remembered: &remembered,
+            now: scope.now,
+        },
+    )
+    .await;
+    let rows = rows_from_gathered(directory.inner(), &targets, &gathered);
+    if let Some(kept) = &memory {
+        *kept.0.lock().await = gathered;
     }
-    let gathered =
-        gather_concurrent_within(pending, COMPARISON_BUDGET, MAX_CONCURRENT_GATHERS).await;
-    let mut scored_inputs: Vec<(QuantStockInput, String)> = Vec::new();
-    let mut missing: Vec<UiQuantComparisonRow> = Vec::new();
-    for ((entry, role), result) in targets.iter().zip(gathered) {
-        match result {
-            Ok(found) => scored_inputs.push((found.input, found.fiscal_year)),
-            Err(data) => missing.push(base_row(entry, *role, data)),
-        }
-    }
-    comparison_rows(directory.inner(), &scored_inputs, missing)
+    rows
 }

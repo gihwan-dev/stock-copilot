@@ -1,10 +1,11 @@
 use super::deterministic::candle_gap;
 use super::{
-    ResearchDetail, UiComparisonData, UiQuantComparisonRow, UiQuantRole, keep_scored_over_deferred,
+    BackfillOutcome, BackfillRound, ResearchDetail, UiComparisonData, UiQuantComparisonRow,
+    UiQuantRole, backfilled_rows,
 };
 use application::{
-    AccessDenial, HttpStatus, MissingData, PortError, PortErrorKind, ReadEndpoint, RetryDelay,
-    UnavailableCause,
+    AccessDenial, HttpStatus, MasterNotReady, MissingData, PortError, PortErrorKind, ReadEndpoint,
+    RetryDelay, UnavailableCause,
 };
 
 fn candle_failure(kind: PortErrorKind) -> PortError {
@@ -55,13 +56,38 @@ fn refused_or_missing_candles_stay_a_fetch_failure() {
 }
 
 #[test]
-fn a_backfill_that_defers_again_keeps_rows_already_scored_in_the_same_report() {
+fn an_expired_token_or_an_unready_master_defers_candles_instead_of_failing() {
+    assert_eq!(
+        candle_gap(candle_failure(PortErrorKind::Unavailable {
+            cause: UnavailableCause::ExpiredToken,
+            retry: RetryDelay::Unknown,
+        })),
+        UiComparisonData::Deferred
+    );
+    for not_ready in [
+        MasterNotReady::StatusCoverage,
+        MasterNotReady::IdentityContinuity,
+        MasterNotReady::MissingInstrument,
+    ] {
+        assert_eq!(
+            candle_gap(candle_failure(PortErrorKind::MasterNotReady(not_ready))),
+            UiComparisonData::Deferred
+        );
+    }
+}
+
+fn shape(rows: Vec<UiQuantComparisonRow>) -> Vec<(String, UiComparisonData)> {
+    rows.into_iter().map(|one| (one.symbol, one.data)).collect()
+}
+
+#[test]
+fn a_retry_round_replaces_the_whole_table_with_one_rescored_set() {
     let shown = vec![
         row("000660", UiQuantRole::Candidate, UiComparisonData::Scored),
         row("089890", UiQuantRole::Candidate, UiComparisonData::Deferred),
     ];
     let retried = vec![
-        row("000660", UiQuantRole::Candidate, UiComparisonData::Deferred),
+        row("000660", UiQuantRole::Candidate, UiComparisonData::Scored),
         row("089890", UiQuantRole::Candidate, UiComparisonData::Deferred),
         row(
             "105560",
@@ -69,35 +95,58 @@ fn a_backfill_that_defers_again_keeps_rows_already_scored_in_the_same_report() {
             UiComparisonData::NoFinancials,
         ),
     ];
-    let merged: Vec<(String, UiComparisonData)> = keep_scored_over_deferred(&shown, retried)
-        .into_iter()
-        .map(|kept| (kept.symbol, kept.data))
-        .collect();
     assert_eq!(
-        merged,
-        vec![
+        backfilled_rows(&shown, BackfillOutcome::Rows(retried), BackfillRound::Retry).map(shape),
+        Some(vec![
             (String::from("000660"), UiComparisonData::Scored),
             (String::from("089890"), UiComparisonData::Deferred),
             (String::from("105560"), UiComparisonData::NoFinancials),
-        ]
+        ])
     );
 }
 
 #[test]
-fn a_backfill_result_replaces_a_scored_row_when_the_retry_gives_a_definite_answer() {
+fn a_retry_round_that_times_out_leaves_the_table_alone() {
     let shown = vec![row(
-        "000660",
+        "089890",
         UiQuantRole::Candidate,
-        UiComparisonData::Scored,
+        UiComparisonData::Deferred,
     )];
-    let retried = vec![row(
-        "000660",
-        UiQuantRole::Candidate,
-        UiComparisonData::ShortHistory,
-    )];
-    let merged = keep_scored_over_deferred(&shown, retried);
     assert_eq!(
-        merged.first().map(|kept| kept.data),
-        Some(UiComparisonData::ShortHistory)
+        backfilled_rows(&shown, BackfillOutcome::TimedOut, BackfillRound::Retry).map(shape),
+        None
+    );
+}
+
+#[test]
+fn the_final_round_turns_rows_still_waiting_into_a_fetch_failure() {
+    let shown = vec![
+        row("000660", UiQuantRole::Candidate, UiComparisonData::Scored),
+        row("089890", UiQuantRole::Candidate, UiComparisonData::Deferred),
+    ];
+    let retried = vec![
+        row("000660", UiQuantRole::Candidate, UiComparisonData::Scored),
+        row("089890", UiQuantRole::Candidate, UiComparisonData::Deferred),
+    ];
+    let settled = vec![
+        (String::from("000660"), UiComparisonData::Scored),
+        (String::from("089890"), UiComparisonData::FetchFailed),
+    ];
+    assert_eq!(
+        backfilled_rows(&shown, BackfillOutcome::Rows(retried), BackfillRound::Final).map(shape),
+        Some(settled.clone())
+    );
+    assert_eq!(
+        backfilled_rows(&shown, BackfillOutcome::TimedOut, BackfillRound::Final).map(shape),
+        Some(settled)
+    );
+}
+
+#[test]
+fn a_backfill_without_any_candidate_row_is_not_saved() {
+    let held_only = vec![row("005930", UiQuantRole::Held, UiComparisonData::Scored)];
+    assert_eq!(
+        backfilled_rows(&[], BackfillOutcome::Rows(held_only), BackfillRound::Final).map(shape),
+        None
     );
 }

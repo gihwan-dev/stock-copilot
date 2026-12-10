@@ -148,6 +148,9 @@ export const researchText = {
   dataNoFinancials: "공시된 연간 재무가 없어요" as UiText,
   dataFinancialFormat:
     "금융사 재무제표 양식이라 아직 점수를 내지 못해요" as UiText,
+  dataUnreadableStatements: "재무제표에서 핵심 항목을 읽지 못했어요" as UiText,
+  dataNoShareCount: "공시된 발행 주식 수가 없어요" as UiText,
+  dataNotCommonShare: "보통주가 아니라 점수 비교 대상이 아니에요" as UiText,
   dataNotCollected: "미국 종목 재무는 아직 모으지 않아요" as UiText,
   dataShortHistory: "일봉 이력이 부족해요" as UiText,
   dataFetchFailed: "재무·시세 조회에 실패했어요" as UiText,

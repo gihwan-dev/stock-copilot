@@ -8,6 +8,7 @@ use application::{AuditEntry, AuditEventSink, AuditLog, EventSubscriber, Subscri
 use domain::{DisclosureKey, DomainEvent, DomainEventKind};
 use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use tauri::Runtime;
 
 mod price_pacing;
@@ -128,28 +129,38 @@ impl<R: Runtime> UiEventSlot<R> {
 #[derive(Debug)]
 pub struct BridgedUiEvents<R: Runtime>(pub Arc<UiEventSlot<R>>);
 
-fn paced_delivery<R: Runtime>(
-    slot: &Arc<UiEventSlot<R>>,
-    bridge: &UiEventBridge<R>,
-    pacing: &Arc<PriceTickPacing>,
+fn route_price_tick<
+    E: EventSubscriber,
+    Later: FnOnce(Duration, Arc<PriceTickPacing>, DomainEvent),
+>(
+    bridge: &E,
+    pacing: Option<&Arc<PriceTickPacing>>,
     event: &DomainEvent,
+    later: Later,
 ) -> Result<(), SubscriberFailure> {
-    match pacing.admit() {
-        TickAdmission::Now => bridge.on_event(event),
-        TickAdmission::After(wait) => {
-            let later = Arc::clone(slot);
-            let gate = Arc::clone(pacing);
-            let pending = event.clone();
-            let _task = tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(wait).await;
-                gate.fire();
-                if let Some(emitter) = later.bridge.get() {
-                    let _sent = emitter.on_event(&pending);
-                }
-            });
-            Ok(())
-        }
-        TickAdmission::Skip => Ok(()),
+    match (event, pacing) {
+        (DomainEvent::PriceUpdated(_), Some(gate)) => match gate.admit() {
+            TickAdmission::Now => bridge.on_event(event),
+            TickAdmission::After(wait) => {
+                later(wait, Arc::clone(gate), event.clone());
+                Ok(())
+            }
+            TickAdmission::Skip => Ok(()),
+        },
+        _ => bridge.on_event(event),
+    }
+}
+
+async fn trailing_delivery<E: EventSubscriber>(
+    wait: Duration,
+    gate: &PriceTickPacing,
+    emitter: Option<&E>,
+    pending: &DomainEvent,
+) {
+    tokio::time::sleep(wait).await;
+    gate.fire();
+    if let Some(found) = emitter {
+        let _sent = found.on_event(pending);
     }
 }
 
@@ -158,12 +169,17 @@ impl<R: Runtime> EventSubscriber for BridgedUiEvents<R> {
         let Some(bridge) = self.0.bridge.get() else {
             return Ok(());
         };
-        match (event, self.0.price_pacing.get()) {
-            (DomainEvent::PriceUpdated(_), Some(pacing)) => {
-                paced_delivery(&self.0, bridge, pacing, event)
-            }
-            _ => bridge.on_event(event),
-        }
+        route_price_tick(
+            bridge,
+            self.0.price_pacing.get(),
+            event,
+            |wait, gate, pending| {
+                let later = Arc::clone(&self.0);
+                let _task = tauri::async_runtime::spawn(async move {
+                    trailing_delivery(wait, &gate, later.bridge.get(), &pending).await;
+                });
+            },
+        )
     }
 }
 
@@ -227,3 +243,6 @@ impl<A: AuditLog + 'static> AuditEventSink for FlushingAuditSink<A> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod pacing_wiring_tests;

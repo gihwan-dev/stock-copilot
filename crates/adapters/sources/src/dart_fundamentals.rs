@@ -430,7 +430,12 @@ fn record_dart_statement_drops(
             ParseDropReason::UnmappedAccountLabel,
             1_u32,
             stats.kept_lines,
-            "dart-missing-core-accounts",
+            &format!(
+                "dart-missing-core-accounts symbol={}",
+                statements
+                    .first()
+                    .map_or("", |statement| statement.symbol().as_str())
+            ),
         );
     }
 }
@@ -559,45 +564,23 @@ fn parse_share_amount_or_drop(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ShareCountBasis {
-    CommonShares,
-    EveryShareClass,
-}
-
-fn share_row_labelled<'a>(
-    rows: &'a [WireDartShareRow],
-    labels: &[&str],
-) -> Option<&'a WireDartShareRow> {
-    rows.iter().find(|row| {
-        let label = collapse_whitespace(&row.se);
-        labels.contains(&label.as_str())
-    })
-}
-
-fn find_share_row(rows: &[WireDartShareRow], basis: ShareCountBasis) -> Option<&WireDartShareRow> {
-    let common = ["보통주", "보통주식"];
-    let total = ["합계", "계"];
-    match basis {
-        ShareCountBasis::CommonShares => {
-            share_row_labelled(rows, &common).or_else(|| share_row_labelled(rows, &total))
-        }
-        ShareCountBasis::EveryShareClass => share_row_labelled(rows, &total),
-    }
+fn find_common_share_row(rows: &[WireDartShareRow]) -> Option<&WireDartShareRow> {
+    rows.iter()
+        .find(|row| {
+            let label = collapse_whitespace(&row.se);
+            ["보통주", "보통주식"].contains(&label.as_str())
+        })
+        .or_else(|| {
+            rows.iter().find(|row| {
+                let label = collapse_whitespace(&row.se);
+                ["합계", "계"].contains(&label.as_str())
+            })
+        })
 }
 
 fn parse_dart_share_count_with_diagnostics(
     period_end: CalendarDate,
     body: &[u8],
-    sink: Option<&dyn DiagnosticsSink>,
-) -> Result<DataAvailability<FinancialFact>, InformationError> {
-    parse_dart_share_count_on_basis(period_end, body, ShareCountBasis::CommonShares, sink)
-}
-
-fn parse_dart_share_count_on_basis(
-    period_end: CalendarDate,
-    body: &[u8],
-    basis: ShareCountBasis,
     sink: Option<&dyn DiagnosticsSink>,
 ) -> Result<DataAvailability<FinancialFact>, InformationError> {
     let parsed: WireDartShareResponse =
@@ -610,7 +593,7 @@ fn parse_dart_share_count_on_basis(
     if parsed.list.is_empty() {
         return Ok(DataAvailability::NoData);
     }
-    let Some(common) = find_share_row(&parsed.list, basis) else {
+    let Some(common) = find_common_share_row(&parsed.list) else {
         emit_dart_drop(
             sink,
             ParseDropReason::UnmappedAccountLabel,
@@ -836,48 +819,11 @@ impl DartFundamentalsClient {
         symbol: &Symbol,
         period_end: CalendarDate,
     ) -> Result<DataAvailability<FinancialFact>, InformationError> {
-        let Some(corp_code) = self.corp_map.direct_corp_code_for_symbol(symbol) else {
-            return Ok(self.unconfigured_or(DataAvailability::NoData));
-        };
-        self.fetch_share_count_on_basis(corp_code, period_end, ShareCountBasis::CommonShares)
-            .await
-    }
-
-    pub async fn fetch_issuer_share_count(
-        &self,
-        symbol: &Symbol,
-        period_end: CalendarDate,
-    ) -> Result<DataAvailability<FinancialFact>, InformationError> {
-        if let Some(corp_code) = self.corp_map.direct_corp_code_for_symbol(symbol) {
-            return self
-                .fetch_share_count_on_basis(corp_code, period_end, ShareCountBasis::CommonShares)
-                .await;
-        }
-        let Some(corp_code) = self.corp_map.corp_code_for_symbol(symbol) else {
-            return Ok(self.unconfigured_or(DataAvailability::NoData));
-        };
-        self.fetch_share_count_on_basis(corp_code, period_end, ShareCountBasis::EveryShareClass)
-            .await
-    }
-
-    fn unconfigured_or(
-        &self,
-        otherwise: DataAvailability<FinancialFact>,
-    ) -> DataAvailability<FinancialFact> {
-        match self.api_key {
-            Some(_) => otherwise,
-            None => DataAvailability::NotConfigured,
-        }
-    }
-
-    async fn fetch_share_count_on_basis(
-        &self,
-        corp_code: &DartCorpCode,
-        period_end: CalendarDate,
-        basis: ShareCountBasis,
-    ) -> Result<DataAvailability<FinancialFact>, InformationError> {
         let Some(secret) = self.api_key.as_deref() else {
             return Ok(DataAvailability::NotConfigured);
+        };
+        let Some(corp_code) = self.corp_map.direct_corp_code_for_symbol(symbol) else {
+            return Ok(DataAvailability::NoData);
         };
         let Some(report_code) = DartReportCode::from_period_end(period_end) else {
             return Ok(DataAvailability::NoData);
@@ -891,10 +837,9 @@ impl DartFundamentalsClient {
                 http_error_to_information(HttpDataSource::DartFundamentals, error)
             })?;
         match outcome {
-            SourceFetchOutcome::Modified(data) => parse_dart_share_count_on_basis(
+            SourceFetchOutcome::Modified(data) => parse_dart_share_count_with_diagnostics(
                 period_end,
                 data.body(),
-                basis,
                 self.diagnostics_sink(),
             ),
             SourceFetchOutcome::NotModified => Ok(DataAvailability::NoData),

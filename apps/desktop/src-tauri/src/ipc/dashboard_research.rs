@@ -172,6 +172,12 @@ pub enum UiComparisonData {
     NoFinancials,
     #[serde(rename = "financialFormat")]
     FinancialFormat,
+    #[serde(rename = "unreadableStatements")]
+    UnreadableStatements,
+    #[serde(rename = "noShareCount")]
+    NoShareCount,
+    #[serde(rename = "notCommonShare")]
+    NotCommonShare,
     #[serde(rename = "notCollected")]
     NotCollected,
     #[serde(rename = "shortHistory")]
@@ -407,6 +413,9 @@ fn section_progress(rows: &[UiQuantComparisonRow]) -> Option<UiResearchProgress>
             | UiComparisonData::SecContactMissing
             | UiComparisonData::NoFinancials
             | UiComparisonData::FinancialFormat
+            | UiComparisonData::UnreadableStatements
+            | UiComparisonData::NoShareCount
+            | UiComparisonData::NotCommonShare
             | UiComparisonData::NotCollected
             | UiComparisonData::ShortHistory
             | UiComparisonData::FetchFailed => false,
@@ -610,6 +619,7 @@ impl DashboardReader {
             Arc::new(Mutex::new(None)),
             Arc::new(Mutex::new(None)),
         ];
+        let _memory_registered = app.manage(deterministic::ComparisonMemory::default());
         let backfill = Arc::new(Mutex::new(DeferredBackfillTracker::default()));
         let scheduled_app = app.clone();
         let scheduled_lock = Arc::clone(&locks[1]);
@@ -740,6 +750,14 @@ impl DeferredBackfillTracker {
         BackfillClaim::Claimed
     }
 
+    const fn pending_round(&self) -> BackfillRound {
+        if self.attempts >= MAX_DEFERRED_BACKFILL_ATTEMPTS {
+            BackfillRound::Final
+        } else {
+            BackfillRound::Retry
+        }
+    }
+
     fn finish(&mut self, finished_unix: i64) {
         self.in_flight = BackfillFlight::Idle;
         self.last_attempt_at = Some(
@@ -763,6 +781,9 @@ fn has_deferred_comparison_rows(section: &ResearchSection) -> bool {
         | UiComparisonData::SecContactMissing
         | UiComparisonData::NoFinancials
         | UiComparisonData::FinancialFormat
+        | UiComparisonData::UnreadableStatements
+        | UiComparisonData::NoShareCount
+        | UiComparisonData::NotCommonShare
         | UiComparisonData::NotCollected
         | UiComparisonData::ShortHistory
         | UiComparisonData::FetchFailed => false,
@@ -781,48 +802,78 @@ fn deferred_candidate_pool(section: &ResearchSection) -> Vec<domain::Symbol> {
         .collect()
 }
 
-fn keep_scored_over_deferred(
-    shown: &[UiQuantComparisonRow],
-    retried: Vec<UiQuantComparisonRow>,
-) -> Vec<UiQuantComparisonRow> {
-    retried
-        .into_iter()
-        .map(|row| match row.data {
-            UiComparisonData::Deferred => shown
-                .iter()
-                .find(|kept| {
-                    kept.symbol == row.symbol
-                        && kept.role == row.role
-                        && kept.data == UiComparisonData::Scored
-                })
-                .cloned()
-                .unwrap_or(row),
-            UiComparisonData::Scored
-            | UiComparisonData::KeyMissing
-            | UiComparisonData::SecContactMissing
-            | UiComparisonData::NoFinancials
-            | UiComparisonData::FinancialFormat
-            | UiComparisonData::NotCollected
-            | UiComparisonData::ShortHistory
-            | UiComparisonData::FetchFailed => row,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackfillRound {
+    Retry,
+    Final,
+}
+
+#[derive(Clone, Copy)]
+struct BackfillJob<'a> {
+    target: &'a DeferredBackfillTarget,
+    round: BackfillRound,
+}
+
+enum BackfillOutcome {
+    Rows(Vec<UiQuantComparisonRow>),
+    TimedOut,
+}
+
+fn settle_final_round(rows: Vec<UiQuantComparisonRow>) -> Vec<UiQuantComparisonRow> {
+    rows.into_iter()
+        .map(|mut row| {
+            row.data = match row.data {
+                UiComparisonData::Deferred => UiComparisonData::FetchFailed,
+                kept @ (UiComparisonData::Scored
+                | UiComparisonData::KeyMissing
+                | UiComparisonData::SecContactMissing
+                | UiComparisonData::NoFinancials
+                | UiComparisonData::FinancialFormat
+                | UiComparisonData::UnreadableStatements
+                | UiComparisonData::NoShareCount
+                | UiComparisonData::NotCommonShare
+                | UiComparisonData::NotCollected
+                | UiComparisonData::ShortHistory
+                | UiComparisonData::FetchFailed) => kept,
+            };
+            row
         })
         .collect()
+}
+
+fn backfilled_rows(
+    shown: &[UiQuantComparisonRow],
+    outcome: BackfillOutcome,
+    round: BackfillRound,
+) -> Option<Vec<UiQuantComparisonRow>> {
+    let next = match outcome {
+        BackfillOutcome::Rows(rows) => rows,
+        BackfillOutcome::TimedOut => match round {
+            BackfillRound::Retry => return None,
+            BackfillRound::Final => shown.to_vec(),
+        },
+    };
+    let has_candidate = next.iter().any(|row| match row.role {
+        UiQuantRole::Candidate => true,
+        UiQuantRole::Held => false,
+    });
+    if !has_candidate {
+        return None;
+    }
+    Some(match round {
+        BackfillRound::Retry => next,
+        BackfillRound::Final => settle_final_round(next),
+    })
 }
 
 async fn persist_backfilled_rows<Rows: DashboardCache>(
     rows: &Rows,
     candidate_lock: &Mutex<Option<Cached>>,
-    target: &DeferredBackfillTarget,
-    updated_rows: Vec<UiQuantComparisonRow>,
+    job: BackfillJob<'_>,
+    outcome: BackfillOutcome,
     now: domain::Timestamp,
 ) {
-    let has_candidate = updated_rows.iter().any(|row| match row.role {
-        UiQuantRole::Candidate => true,
-        UiQuantRole::Held => false,
-    });
-    if !has_candidate {
-        return;
-    }
+    let BackfillJob { target, round } = job;
     let _guard = candidate_lock.lock().await;
     let Ok(payload) = rows.dashboard_section(DashboardCacheKey::Candidates).await else {
         return;
@@ -837,9 +888,11 @@ async fn persist_backfilled_rows<Rows: DashboardCache>(
     {
         return;
     }
+    let Some(next_rows) = backfilled_rows(&latest.section.comparison_rows, outcome, round) else {
+        return;
+    };
     let preserved_shown = history::trail(document, now);
-    latest.section.comparison_rows =
-        keep_scored_over_deferred(&latest.section.comparison_rows, updated_rows);
+    latest.section.comparison_rows = next_rows;
     let stored = history::Stored {
         shown: preserved_shown,
         cached: &latest,
@@ -861,32 +914,46 @@ async fn backfill_deferred_with_store<R: Runtime, P: PortTypes, Rows: DashboardC
     candidate_lock: &Mutex<Option<Cached>>,
     target: &DeferredBackfillTarget,
 ) {
+    backfill_deferred_round::<R, P, Rows>(
+        handle,
+        rows,
+        book,
+        candidate_lock,
+        BackfillJob {
+            target,
+            round: BackfillRound::Retry,
+        },
+    )
+    .await;
+}
+
+async fn backfill_deferred_round<R: Runtime, P: PortTypes, Rows: DashboardCache>(
+    handle: &AppHandle<R>,
+    rows: &Rows,
+    book: Option<&inputs::Book>,
+    candidate_lock: &Mutex<Option<Cached>>,
+    job: BackfillJob<'_>,
+) {
     let Some(ports) = handle.try_state::<Ports<P>>() else {
         return;
     };
     let now = ports.clock.now();
-    let Ok(updated_rows) = tokio::time::timeout(
+    let outcome = tokio::time::timeout(
         std::time::Duration::from_secs(150),
-        deterministic::build_candidate_comparison_rows(
+        deterministic::build_comparison_rows_in(
             handle,
             &ports,
-            book,
-            &target.candidate_pool,
-            now,
+            deterministic::ComparisonScope {
+                book,
+                candidate_pool: &job.target.candidate_pool,
+                now,
+            },
+            deterministic::GatherMode::RetryDeferred,
         ),
     )
     .await
-    else {
-        return;
-    };
-    persist_backfilled_rows(
-        rows,
-        candidate_lock,
-        target,
-        updated_rows,
-        ports.clock.now(),
-    )
-    .await;
+    .map_or(BackfillOutcome::TimedOut, BackfillOutcome::Rows);
+    persist_backfilled_rows(rows, candidate_lock, job, outcome, ports.clock.now()).await;
 }
 
 async fn load_deferred_backfill_target<Rows: DashboardCache>(
@@ -917,6 +984,40 @@ async fn load_deferred_backfill_target<Rows: DashboardCache>(
         at: cached.at,
         candidate_pool,
     })
+}
+
+async fn run_backfill_round<R: Runtime, P: PortTypes>(
+    handle: &AppHandle<R>,
+    book: &inputs::Book,
+    candidate_lock: &Mutex<Option<Cached>>,
+    target: &DeferredBackfillTarget,
+    round: BackfillRound,
+) {
+    let Some(store) = handle.try_state::<Arc<SqliteRepositories>>() else {
+        return;
+    };
+    match round {
+        BackfillRound::Retry => {
+            backfill_deferred_with_store::<R, P, SqliteRepositories>(
+                handle,
+                store.inner().as_ref(),
+                Some(book),
+                candidate_lock,
+                target,
+            )
+            .await;
+        }
+        BackfillRound::Final => {
+            backfill_deferred_round::<R, P, SqliteRepositories>(
+                handle,
+                store.inner().as_ref(),
+                Some(book),
+                candidate_lock,
+                BackfillJob { target, round },
+            )
+            .await;
+        }
+    }
 }
 
 async fn schedule_deferred_backfill_if_needed<R: Runtime, P: PortTypes>(
@@ -956,18 +1057,17 @@ async fn schedule_deferred_backfill_if_needed<R: Runtime, P: PortTypes>(
         BackfillClaim::Skipped => return,
         BackfillClaim::Claimed => {}
     }
+    let round = backfill.lock().await.pending_round();
     let handle = app.clone();
     let _task = tauri::async_runtime::spawn(async move {
-        if let Some(store) = handle.try_state::<Arc<SqliteRepositories>>() {
-            backfill_deferred_with_store::<R, P, SqliteRepositories>(
-                &handle,
-                store.inner().as_ref(),
-                Some(current_book.as_ref()),
-                &candidate_lock,
-                &target,
-            )
-            .await;
-        }
+        run_backfill_round::<R, P>(
+            &handle,
+            current_book.as_ref(),
+            &candidate_lock,
+            &target,
+            round,
+        )
+        .await;
         let finished_unix = handle
             .try_state::<Ports<P>>()
             .map_or(now_unix, |state| *state.clock.now().utc_seconds().as_i64());
@@ -1698,3 +1798,9 @@ mod transient_tests;
 
 #[cfg(test)]
 mod financial_gap_tests;
+
+#[cfg(test)]
+mod comparison_memory_tests;
+
+#[cfg(test)]
+mod backfill_round_tests;
