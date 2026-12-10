@@ -23,6 +23,7 @@ const expectedLists = {
     "src/shared/platform/detach.ts",
     "src/shared/platform/quote.ts",
     "src/shared/platform/signal-guide.ts",
+    "src/shared/platform/tab-room.ts",
     "src/shared/platform/useCoreEvent.ts",
     "src/shared/platform/useDocumentTitle.ts",
   ],

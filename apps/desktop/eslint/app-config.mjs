@@ -61,6 +61,7 @@ const UNDISABLEABLE_RULES = [
   "local/no-computed-member",
   "local/test-file-boundary",
   "local/ipc-testing-boundary",
+  "no-restricted-syntax",
   "boundaries/*",
   "guard/no-effect-hooks",
   "guard/no-sync-external-store",
