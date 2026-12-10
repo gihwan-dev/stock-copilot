@@ -30,6 +30,7 @@ const CODEX_HOME_ENV_KEY: &str = "CODEX_HOME";
 const MAX_LINE_BYTES: usize = 1_048_576_usize;
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 const WARM_SHUTDOWN_GRACE_MS: u64 = 150_u64;
+const LEADER_POLL_STEP_MS: u64 = 50_u64;
 const DEFAULT_PREFLIGHT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const STREAM_IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 pub const CODEX_WARM_MAX_AGE_SECONDS: u64 = 240_u64;
@@ -539,46 +540,25 @@ impl RunProcess {
     }
 
     fn check_alive(&self, child: &mut Child) -> CodexWarmLiveness {
-        self.check_alive_with(&mut OwnedLeaderSignals::new(), child)
+        self.try_reap(child)
     }
 
-    fn check_alive_with<S: GroupSignals>(
-        &self,
-        signals: &mut S,
-        child: &mut Child,
-    ) -> CodexWarmLiveness {
-        match self.is_running() {
-            RunState::Running => {}
-            RunState::Released => return CodexWarmLiveness::Exited,
-        }
-        match leader_status(child.id()) {
-            LeaderStatus::Live => CodexWarmLiveness::Alive,
-            LeaderStatus::Exited => {
-                self.reap_exited(signals, child);
-                CodexWarmLiveness::Exited
+    fn await_leader_exit(&self, child: &Child, grace_ms: u64) -> LeaderStatus {
+        let (_keep, wait) = mpsc::channel::<()>();
+        let mut waited_ms = 0_u64;
+        loop {
+            let status = match self.is_running() {
+                RunState::Running => leader_status(child.id()),
+                RunState::Released => LeaderStatus::Exited,
+            };
+            if status == LeaderStatus::Exited || waited_ms >= grace_ms {
+                return status;
             }
-            LeaderStatus::Unknown => self.try_reap(child),
+            match wait.recv_timeout(std::time::Duration::from_millis(LEADER_POLL_STEP_MS)) {
+                Ok(()) | Err(_) => {}
+            }
+            waited_ms = waited_ms.saturating_add(LEADER_POLL_STEP_MS);
         }
-    }
-
-    fn reap_exited<S: GroupSignals>(&self, signals: &mut S, child: &mut Child) {
-        match self.release_for_reap() {
-            RunState::Running => {}
-            RunState::Released => return,
-        }
-        self.sweep_owned_group(signals);
-        match child.wait() {
-            Ok(_) | Err(_) => {}
-        }
-    }
-
-    fn release_for_reap(&self) -> RunState {
-        let mut lifecycle = self.lifecycle();
-        let Lifecycle::Running { stop, .. } = *lifecycle else {
-            return RunState::Released;
-        };
-        *lifecycle = Lifecycle::Reaped(stop);
-        RunState::Running
     }
 
     fn sweep_owned_group<S: GroupSignals>(&self, signals: &mut S) {
@@ -883,18 +863,10 @@ impl CodexWarmInner {
             .guard
             .process
             .signal_while_running(ProcessSignal::Terminate);
-        let mut waited_ms = 0_u64;
-        let step_ms = 10_u64;
-        let (_wait_tx, wait_rx) = mpsc::channel::<()>();
-        while waited_ms < WARM_SHUTDOWN_GRACE_MS {
-            if self.guard.process.check_alive(&mut self.guard.child) == CodexWarmLiveness::Exited {
-                break;
-            }
-            match wait_rx.recv_timeout(std::time::Duration::from_millis(step_ms)) {
-                Ok(()) | Err(_) => {}
-            }
-            waited_ms = waited_ms.saturating_add(step_ms);
-        }
+        let _status = self
+            .guard
+            .process
+            .await_leader_exit(&self.guard.child, WARM_SHUTDOWN_GRACE_MS);
         let _stop = self.guard.finish();
     }
 }

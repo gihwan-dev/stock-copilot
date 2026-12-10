@@ -1,6 +1,7 @@
 use super::{CodexWarmLiveness, RunProcess, SignalOutcome, StopRequest};
 use crate::group_sweep::{
-    GroupProbe, GroupSignals, GroupTarget, OwnedLeaderSignals, ProcessSignal,
+    GroupProbe, GroupSignals, GroupTarget, LeaderStatus, OwnedLeaderSignals, ProcessSignal,
+    probe_group,
 };
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
@@ -265,13 +266,19 @@ fn reap_sweeps_a_member_that_missed_the_closing_group_kill() {
 }
 
 #[test]
-fn a_leader_that_exits_on_its_own_is_swept_before_it_is_reaped() {
-    let (mut child, stdout) = spawn_group("sleep 30 & echo $!; exit 0");
+fn a_liveness_check_reaps_an_exited_leader_and_no_signal_follows() {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0_i32)
+        .spawn()
+        .expect("spawn sh");
     let process = RunProcess::new(child.id());
-    let mut signals = DroppingSignals::new(&[]);
 
     let (_keep, wait) = mpsc::channel::<()>();
-    let mut liveness = process.check_alive_with(&mut signals, &mut child);
+    let mut liveness = process.check_alive(&mut child);
     for _attempt in 0_u32..1_000_u32 {
         if liveness == CodexWarmLiveness::Exited {
             break;
@@ -279,15 +286,37 @@ fn a_leader_that_exits_on_its_own_is_swept_before_it_is_reaped() {
         match wait.recv_timeout(Duration::from_millis(10_u64)) {
             Ok(()) | Err(_) => {}
         }
-        liveness = process.check_alive_with(&mut signals, &mut child);
+        liveness = process.check_alive(&mut child);
     }
 
     assert_eq!(liveness, CodexWarmLiveness::Exited);
-    let probes = signals.probes();
-    assert_eq!(probes.first(), Some(&GroupProbe::Occupied));
-    assert_eq!(probes.last(), Some(&GroupProbe::Vacant));
     assert_eq!(process.kill(), SignalOutcome::NotSent);
+    assert_eq!(
+        process.signal_while_running(ProcessSignal::Terminate),
+        SignalOutcome::NotSent
+    );
     assert_eq!(process.reap(&mut child), StopRequest::NotRequested);
+}
+
+#[test]
+fn the_shutdown_grace_wait_leaves_the_leader_unreaped_so_the_reap_still_clears_its_group() {
+    let (mut child, stdout) = spawn_group("(trap '' TERM; exec sleep 30) & echo $!; wait");
+    let group = GroupTarget::for_spawned_child(child.id()).expect("child group");
+    let process = RunProcess::new(child.id());
+
+    assert_eq!(
+        process.signal_while_running(ProcessSignal::Terminate),
+        SignalOutcome::Sent
+    );
+    assert_eq!(
+        process.await_leader_exit(&child, 10_000_u64),
+        LeaderStatus::Exited
+    );
+    assert_eq!(probe_group(group), GroupProbe::Occupied);
+
+    assert_eq!(process.reap(&mut child), StopRequest::NotRequested);
+
+    assert_eq!(probe_group(group), GroupProbe::Vacant);
     drain(stdout);
 }
 

@@ -24,7 +24,7 @@ const MAX_PROBE_STDOUT_BYTES: usize = 16_384_usize;
 pub const DEFAULT_PROBE_TIMEOUT_MS: u64 = 10_000_u64;
 const POST_EXIT_STDOUT_GRACE_MS: u64 = 150_u64;
 const POST_KILL_STDOUT_GRACE_MS: u64 = 500_u64;
-const PROBE_POLL_STEP_MS: u64 = 10_u64;
+const PROBE_POLL_STEP_MS: u64 = 50_u64;
 const PATH_MARKER_BEGIN: &str = "__SC_LOGIN_PATH_BEGIN__";
 const PATH_MARKER_END: &str = "__SC_LOGIN_PATH_END__";
 
@@ -434,9 +434,87 @@ enum ProbeRunResult {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChildWaitOutcome {
     Exited,
     TimedOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeadlineState {
+    Pending,
+    Reached,
+}
+
+enum ProbeDeadline {
+    Timer {
+        reached: mpsc::Receiver<()>,
+        _release: mpsc::Sender<()>,
+    },
+    Steps {
+        waited_ms: u64,
+        limit_ms: u64,
+        _keep: mpsc::Sender<()>,
+        pause: mpsc::Receiver<()>,
+    },
+}
+
+impl ProbeDeadline {
+    fn start(timeout_ms: u64) -> Self {
+        let (reached_tx, reached) = mpsc::channel::<()>();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let spawned = std::thread::Builder::new()
+            .name(String::from("claude-probe-deadline"))
+            .spawn(move || run_probe_timer(&release_rx, &reached_tx, timeout_ms));
+        if spawned.is_ok() {
+            return Self::Timer {
+                reached,
+                _release: release,
+            };
+        }
+        let (keep, pause) = mpsc::channel::<()>();
+        Self::Steps {
+            waited_ms: 0_u64,
+            limit_ms: timeout_ms,
+            _keep: keep,
+            pause,
+        }
+    }
+
+    fn wait_step(&mut self) -> DeadlineState {
+        let step = Duration::from_millis(PROBE_POLL_STEP_MS);
+        match self {
+            Self::Timer { reached, .. } => match reached.recv_timeout(step) {
+                Err(mpsc::RecvTimeoutError::Timeout) => DeadlineState::Pending,
+                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => DeadlineState::Reached,
+            },
+            Self::Steps {
+                waited_ms,
+                limit_ms,
+                pause,
+                ..
+            } => {
+                if *waited_ms >= *limit_ms {
+                    return DeadlineState::Reached;
+                }
+                match pause.recv_timeout(step) {
+                    Ok(()) | Err(_) => {}
+                }
+                *waited_ms = waited_ms.saturating_add(PROBE_POLL_STEP_MS);
+                DeadlineState::Pending
+            }
+        }
+    }
+}
+
+fn run_probe_timer(release: &mpsc::Receiver<()>, reached: &mpsc::Sender<()>, timeout_ms: u64) {
+    if release.recv_timeout(Duration::from_millis(timeout_ms))
+        == Err(mpsc::RecvTimeoutError::Timeout)
+    {
+        match reached.send(()) {
+            Ok(()) | Err(_) => {}
+        }
+    }
 }
 
 fn wait_child_bounded(
@@ -444,21 +522,19 @@ fn wait_child_bounded(
     group: Option<GroupTarget>,
     timeout_ms: u64,
 ) -> ChildWaitOutcome {
-    let (_wait_tx, wait_rx) = mpsc::channel::<()>();
-    let mut waited_ms = 0_u64;
+    let mut deadline = ProbeDeadline::start(timeout_ms);
     loop {
         match leader_status(child.id()) {
             LeaderStatus::Exited => return ChildWaitOutcome::Exited,
             LeaderStatus::Live | LeaderStatus::Unknown => {}
         }
-        if waited_ms >= timeout_ms {
-            force_kill_probe_group(child, group);
-            return ChildWaitOutcome::TimedOut;
+        match deadline.wait_step() {
+            DeadlineState::Pending => {}
+            DeadlineState::Reached => {
+                force_kill_probe_group(child, group);
+                return ChildWaitOutcome::TimedOut;
+            }
         }
-        match wait_rx.recv_timeout(Duration::from_millis(PROBE_POLL_STEP_MS)) {
-            Ok(()) | Err(_) => {}
-        }
-        waited_ms = waited_ms.saturating_add(PROBE_POLL_STEP_MS);
     }
 }
 
@@ -565,3 +641,6 @@ fn read_bounded_stdout(stdout: std::process::ChildStdout) -> Option<Vec<u8>> {
     }
     Some(buffer)
 }
+
+#[cfg(test)]
+mod tests;

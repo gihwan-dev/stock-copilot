@@ -814,8 +814,8 @@ impl ClaudeCodeProvider {
                 &shared_for_fallback,
                 &self.active_runs,
                 spec.id().as_str(),
-                &workspace_for_fallback,
-                &cleanup_for_fallback,
+                workspace_for_fallback,
+                cleanup_for_fallback,
             )
             .await;
             return Err(InformationError::Unavailable(ResetTime::NotProvided));
@@ -899,9 +899,7 @@ impl ClaudeCodeProvider {
                 preflight_reap_grace_ms: self.config.preflight_reap_grace_ms,
             }),
             PreflightCancelState::Cancelled => {
-                let _reaped = spawned.shared.kill_and_reap_blocking();
-                workspace.cleanup();
-                record_cleanup.run();
+                reap_then_clean_up(&spawned.shared, workspace, record_cleanup);
                 Err(InformationError::Unavailable(ResetTime::NotProvided))
             }
         }
@@ -1017,8 +1015,8 @@ impl ClaudeCodeProvider {
                 &shared,
                 &self.active_runs,
                 spec.id().as_str(),
-                &workspace_for_fallback,
-                &cleanup_for_fallback,
+                workspace_for_fallback,
+                cleanup_for_fallback,
             )
             .await;
             return Err(InformationError::Unavailable(ResetTime::NotProvided));
@@ -1521,13 +1519,22 @@ async fn cleanup_failed_reader_spawn(
     shared: &Arc<SharedChild>,
     active_runs: &ActiveRunRegistry,
     run_id: &str,
-    workspace: &RunWorkspace,
-    record_cleanup: &RecordCleanup,
+    workspace: Arc<RunWorkspace>,
+    record_cleanup: RecordCleanup,
 ) {
-    shared.cancel_and_kill_nonblocking();
     active_runs.unregister(run_id).await;
-    workspace.cleanup();
-    record_cleanup.run();
+    reap_then_clean_up(shared, workspace, record_cleanup);
+}
+
+fn reap_then_clean_up(
+    shared: &Arc<SharedChild>,
+    workspace: Arc<RunWorkspace>,
+    record_cleanup: RecordCleanup,
+) {
+    shared.kill_reap_then(move || {
+        workspace.cleanup();
+        record_cleanup.run();
+    });
 }
 
 fn shutdown_preflight_inner(mut inner: ClaudeWarmInner, cancel: &ClaudePreflightCancel) {

@@ -9,7 +9,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock, RwLockWriteGuard};
+use std::sync::{Arc, RwLock, RwLockWriteGuard, mpsc};
 
 pub const MAX_STREAM_LINE_BYTES: usize = *application::StreamLineBytes::AI_CLI_LIMIT.as_usize();
 
@@ -167,6 +167,32 @@ impl SharedChild {
         }
     }
 
+    pub(crate) fn kill_reap_then<F>(self: &Arc<Self>, after: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.cancel_requested.store(true, Ordering::Release);
+        let (job_tx, job_rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let owner = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name(String::from("claude-cli-cleanup"))
+            .spawn(move || {
+                let _reaped = owner.kill_and_reap_blocking();
+                if let Ok(job) = job_rx.recv() {
+                    job();
+                }
+            });
+        let job: Box<dyn FnOnce() + Send> = Box::new(after);
+        let unsent = match spawned {
+            Ok(_) => job_tx.send(job).err().map(|returned| returned.0),
+            Err(_) => Some(job),
+        };
+        if let Some(inline) = unsent {
+            let _reaped = self.kill_and_reap_blocking();
+            inline();
+        }
+    }
+
     pub(crate) fn kill_and_reap_blocking(&self) -> Option<ExitStatus> {
         self.cancel_requested.store(true, Ordering::Release);
         self.terminate_blocking(&mut OwnedLeaderSignals::new())
@@ -268,7 +294,7 @@ impl SharedChild {
     pub(crate) fn reap_with_grace_blocking(&self, grace_ms: u64) -> Option<ExitStatus> {
         let mut waited_ms = 0_u64;
         let step_ms = 10_u64;
-        let (_wait_tx, wait_rx) = std::sync::mpsc::channel::<()>();
+        let (_wait_tx, wait_rx) = mpsc::channel::<()>();
         loop {
             match self.try_reap_if_exited() {
                 TryReapOutcome::StillRunning => {}

@@ -1,7 +1,7 @@
 use super::{
     GroupProbe, GroupRefusal, GroupSignals, GroupTarget, LeaderStatus, Membership,
-    OwnedLeaderSignals, ProcessSignal, SweepOutcome, leader_status_in, listed_members_in,
-    live_members_in, membership_in, own_group, probe_group, sweep_group,
+    OwnedLeaderSignals, ProcessSignal, SweepOutcome, leader_status, leader_status_in,
+    listed_members_in, live_members_in, membership_in, own_group, probe_group, sweep_group,
 };
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
@@ -268,4 +268,24 @@ fn spawn_sleep() -> Child {
         .process_group(0_i32)
         .spawn()
         .expect("spawn sleep")
+}
+
+#[test]
+fn leader_status_tells_a_live_child_from_an_exited_unreaped_one() {
+    let mut child = spawn_sleep();
+    assert_eq!(leader_status(child.id()), LeaderStatus::Live);
+    child.kill().expect("kill sleep");
+    let (_keep, wait) = std::sync::mpsc::channel::<()>();
+    let mut status = leader_status(child.id());
+    for _attempt in 0_u32..1_000_u32 {
+        if status == LeaderStatus::Exited {
+            break;
+        }
+        match wait.recv_timeout(std::time::Duration::from_millis(10_u64)) {
+            Ok(()) | Err(_) => {}
+        }
+        status = leader_status(child.id());
+    }
+    assert_eq!(status, LeaderStatus::Exited);
+    let _status = child.wait().expect("reap sleep");
 }

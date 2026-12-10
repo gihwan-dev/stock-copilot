@@ -1,7 +1,7 @@
 use super::{
     GroupProbe, GroupRefusal, GroupSignals, GroupTarget, LeaderStatus, Membership,
-    OwnedLeaderSignals, SweepOutcome, leader_status_in, listed_members_in, live_members_in,
-    membership_in, own_group, probe_group, sweep_group,
+    OwnedLeaderSignals, SweepOutcome, leader_status, leader_status_in, listed_members_in,
+    live_members_in, membership_in, own_group, probe_group, sweep_group,
 };
 use crate::discovery::force_kill_probe_group_with;
 use crate::process::{ChildLiveness, ProcessSignal, SharedChild};
@@ -571,4 +571,46 @@ fn wait_until_exited(shared: &SharedChild) -> ChildLiveness {
         last = shared.check_liveness();
     }
     last
+}
+
+#[test]
+fn leader_status_tells_a_live_child_from_an_exited_unreaped_one() {
+    let mut child = spawn_sleep();
+    assert_eq!(leader_status(child.id()), LeaderStatus::Live);
+    child.kill().expect("kill sleep");
+    let (_keep, wait) = mpsc::channel::<()>();
+    let mut status = leader_status(child.id());
+    for _attempt in 0_u32..1_000_u32 {
+        if status == LeaderStatus::Exited {
+            break;
+        }
+        match wait.recv_timeout(Duration::from_millis(10_u64)) {
+            Ok(()) | Err(_) => {}
+        }
+        status = leader_status(child.id());
+    }
+    assert_eq!(status, LeaderStatus::Exited);
+    let _status = child.wait().expect("reap sleep");
+}
+
+#[test]
+fn kill_reap_then_runs_the_cleanup_only_after_the_whole_group_is_gone() {
+    let (child, stdout) = spawn_group_with_background_member();
+    let group = target(child.id());
+    let shared = SharedChild::new(child);
+    let observed = Arc::clone(&shared);
+    let (done_tx, done_rx) = mpsc::channel::<(ChildLiveness, GroupProbe)>();
+
+    shared.kill_reap_then(move || {
+        match done_tx.send((observed.check_liveness(), probe_group(group))) {
+            Ok(()) | Err(_) => {}
+        }
+    });
+
+    assert_eq!(
+        done_rx.recv_timeout(GATE_LIMIT),
+        Ok((ChildLiveness::Exited, GroupProbe::Vacant))
+    );
+    assert!(shared.is_cancelled());
+    drain(stdout);
 }

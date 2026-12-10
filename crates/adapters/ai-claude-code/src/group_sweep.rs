@@ -184,10 +184,18 @@ fn scan_live_members(group: GroupTarget) -> GroupProbe {
     }
 }
 
+fn pgrep_children() -> Option<String> {
+    pgrep_listing("-P", std::process::id())
+}
+
 fn pgrep_group(id: u32) -> Option<String> {
+    pgrep_listing("-g", id)
+}
+
+fn pgrep_listing(filter: &str, id: u32) -> Option<String> {
     let output = Command::new("/usr/bin/pgrep")
         .env_clear()
-        .args(["-g", &id.to_string()])
+        .args([filter, &id.to_string()])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -243,7 +251,7 @@ pub(crate) fn leader_status(pid: u32) -> LeaderStatus {
     });
     match from_ps {
         LeaderStatus::Live | LeaderStatus::Exited => from_ps,
-        LeaderStatus::Unknown => match pgrep_group(pid).map(|listing| membership_in(&listing, pid))
+        LeaderStatus::Unknown => match pgrep_children().map(|listing| membership_in(&listing, pid))
         {
             Some(Membership::Listed) => LeaderStatus::Live,
             Some(Membership::Absent) => LeaderStatus::Exited,
