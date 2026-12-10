@@ -313,7 +313,7 @@ impl PersistentChatSession {
             .name(String::from("claude-chat-session"))
             .spawn(move || run_chat_worker(worker_ctx));
         if spawned_thread.is_err() {
-            let _reaped = shared_for_fallback.force_kill_and_reap_blocking();
+            shared_for_fallback.cancel_and_kill_nonblocking();
             return Err(InformationError::Unavailable(ResetTime::NotProvided));
         }
         let preflight = preflight_rx

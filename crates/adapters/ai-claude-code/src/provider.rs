@@ -1518,13 +1518,13 @@ struct WarmPreflightInput {
 }
 
 async fn cleanup_failed_reader_spawn(
-    shared: &SharedChild,
+    shared: &Arc<SharedChild>,
     active_runs: &ActiveRunRegistry,
     run_id: &str,
     workspace: &RunWorkspace,
     record_cleanup: &RecordCleanup,
 ) {
-    let _reaped = shared.force_kill_and_reap_blocking();
+    shared.cancel_and_kill_nonblocking();
     active_runs.unregister(run_id).await;
     workspace.cleanup();
     record_cleanup.run();

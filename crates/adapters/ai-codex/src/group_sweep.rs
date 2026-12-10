@@ -1,15 +1,92 @@
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 
 pub(crate) const SWEEP_ATTEMPTS: u32 = 100_u32;
 
 const SWEEP_STEP_MS: u64 = 10_u64;
+const INIT_PROCESS_ID: u32 = 1_u32;
+const HIGHEST_PROCESS_ID: u32 = 2_147_483_647_u32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LeaderState {
-    Running,
-    Exited,
+pub(crate) enum ProcessSignal {
+    Terminate,
+    Kill,
+}
+
+impl ProcessSignal {
+    const fn kill_arg(self) -> &'static str {
+        match self {
+            Self::Terminate => "TERM",
+            Self::Kill => "KILL",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GroupTarget(u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GroupRefusal {
+    Unset,
+    Init,
+    OutOfRange,
+    OwnProcess,
+    OwnGroup,
+}
+
+impl GroupTarget {
+    pub(crate) fn for_spawned_child(pid: u32) -> Result<Self, GroupRefusal> {
+        Self::check(pid, std::process::id(), own_group())
+    }
+
+    fn check(pgid: u32, own_pid: u32, own_group: Option<u32>) -> Result<Self, GroupRefusal> {
+        if pgid == 0_u32 {
+            return Err(GroupRefusal::Unset);
+        }
+        if pgid == INIT_PROCESS_ID {
+            return Err(GroupRefusal::Init);
+        }
+        if pgid > HIGHEST_PROCESS_ID {
+            return Err(GroupRefusal::OutOfRange);
+        }
+        if pgid == own_pid {
+            return Err(GroupRefusal::OwnProcess);
+        }
+        if own_group == Some(pgid) {
+            return Err(GroupRefusal::OwnGroup);
+        }
+        Ok(Self(pgid))
+    }
+
+    pub(crate) const fn id(self) -> u32 {
+        self.0
+    }
+}
+
+pub(crate) fn own_group() -> Option<u32> {
+    static OWN_GROUP: OnceLock<u32> = OnceLock::new();
+    if let Some(known) = OWN_GROUP.get() {
+        return Some(*known);
+    }
+    let output = Command::new("/bin/ps")
+        .env_clear()
+        .args(["-o", "pgid=", "-p", &std::process::id().to_string()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let group: u32 = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .ok()?;
+    Some(*OWN_GROUP.get_or_init(|| group))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Membership {
+    Listed,
+    Absent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,15 +97,38 @@ pub(crate) enum GroupProbe {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LeaderStatus {
+    Live,
+    Exited,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SweepOutcome {
     Vacant,
     BudgetSpent,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KillTarget {
-    Group,
-    Leader,
+pub(crate) trait GroupSignals {
+    fn signal(&mut self, group: GroupTarget, signal: ProcessSignal);
+    fn probe(&mut self, group: GroupTarget) -> GroupProbe;
+    fn pause(&mut self);
+}
+
+pub(crate) fn sweep_group<S: GroupSignals>(
+    signals: &mut S,
+    group: GroupTarget,
+    attempts: u32,
+) -> SweepOutcome {
+    for _attempt in 0_u32..attempts {
+        match signals.probe(group) {
+            GroupProbe::Vacant => return SweepOutcome::Vacant,
+            GroupProbe::Occupied | GroupProbe::Unknown => {}
+        }
+        signals.signal(group, ProcessSignal::Kill);
+        signals.pause();
+    }
+    SweepOutcome::BudgetSpent
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,47 +138,10 @@ enum KillStatus {
     NotRun,
 }
 
-pub(crate) trait GroupSignals {
-    fn kill_group(&mut self, pgid: u32);
-    fn leader_state(&mut self) -> LeaderState;
-    fn probe_group(&mut self, pgid: u32) -> GroupProbe;
-    fn pause(&mut self);
-}
-
-pub(crate) fn sweep_group<S: GroupSignals>(
-    signals: &mut S,
-    pgid: u32,
-    attempts: u32,
-) -> SweepOutcome {
-    for _attempt in 0_u32..attempts {
-        signals.kill_group(pgid);
-        match signals.leader_state() {
-            LeaderState::Running => {
-                signals.pause();
-                continue;
-            }
-            LeaderState::Exited => {}
-        }
-        signals.kill_group(pgid);
-        match signals.probe_group(pgid) {
-            GroupProbe::Vacant => return SweepOutcome::Vacant,
-            GroupProbe::Occupied | GroupProbe::Unknown => signals.pause(),
-        }
-    }
-    SweepOutcome::BudgetSpent
-}
-
-fn run_kill(signal: &str, pid: u32, target: KillTarget) -> KillStatus {
-    if pid == 0_u32 {
-        return KillStatus::Refused;
-    }
-    let operand = match target {
-        KillTarget::Group => format!("-{pid}"),
-        KillTarget::Leader => format!("{pid}"),
-    };
+fn run_kill(signal: &str, operand: &str) -> KillStatus {
     let outcome = Command::new("/bin/kill")
         .env_clear()
-        .args(["-s", signal, "--", &operand])
+        .args(["-s", signal, "--", operand])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -90,119 +153,163 @@ fn run_kill(signal: &str, pid: u32, target: KillTarget) -> KillStatus {
     }
 }
 
-pub(crate) fn signal_process_group(pgid: u32, signal: &str) {
-    match run_kill(signal, pgid, KillTarget::Group) {
+pub(crate) fn signal_group(group: GroupTarget, signal: ProcessSignal) {
+    match run_kill(signal.kill_arg(), &format!("-{}", group.id())) {
         KillStatus::Delivered | KillStatus::Refused | KillStatus::NotRun => {}
     }
 }
 
-pub(crate) fn probe_process_group(pgid: u32) -> GroupProbe {
-    match run_kill("0", pgid, KillTarget::Group) {
-        KillStatus::Delivered => GroupProbe::Occupied,
+pub(crate) fn probe_group(group: GroupTarget) -> GroupProbe {
+    match run_kill("0", &format!("-{}", group.id())) {
+        KillStatus::Delivered => scan_live_members(group),
         KillStatus::Refused => GroupProbe::Vacant,
         KillStatus::NotRun => GroupProbe::Unknown,
     }
 }
 
-pub(crate) fn probe_leader(pid: u32) -> LeaderState {
-    match run_kill("0", pid, KillTarget::Leader) {
-        KillStatus::Delivered | KillStatus::NotRun => LeaderState::Running,
-        KillStatus::Refused => LeaderState::Exited,
+fn scan_live_members(group: GroupTarget) -> GroupProbe {
+    let output = Command::new("/bin/ps")
+        .env_clear()
+        .args(["-A", "-o", "pgid=", "-o", "stat="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match output {
+        Ok(listing) if listing.status.success() => {
+            live_members_in(&String::from_utf8_lossy(&listing.stdout), group)
+        }
+        Ok(_) | Err(_) => match pgrep_group(group.id()) {
+            Some(listing) => listed_members_in(&listing),
+            None => GroupProbe::Unknown,
+        },
     }
 }
 
-struct SweepPause {
+fn pgrep_group(id: u32) -> Option<String> {
+    let output = Command::new("/usr/bin/pgrep")
+        .env_clear()
+        .args(["-g", &id.to_string()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    match output.status.code() {
+        Some(0_i32 | 1_i32) => Some(String::from_utf8_lossy(&output.stdout).into_owned()),
+        Some(_) | None => None,
+    }
+}
+
+pub(crate) fn listed_members_in(listing: &str) -> GroupProbe {
+    if listing.lines().any(|line| !line.trim().is_empty()) {
+        GroupProbe::Occupied
+    } else {
+        GroupProbe::Vacant
+    }
+}
+
+pub(crate) fn membership_in(listing: &str, pid: u32) -> Membership {
+    let wanted = pid.to_string();
+    if listing.lines().any(|line| line.trim() == wanted) {
+        Membership::Listed
+    } else {
+        Membership::Absent
+    }
+}
+
+pub(crate) fn live_members_in(listing: &str, group: GroupTarget) -> GroupProbe {
+    let wanted = group.id().to_string();
+    let live = listing.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        match (fields.next(), fields.next()) {
+            (Some(pgid), Some(state)) => pgid == wanted && !state.starts_with('Z'),
+            (Some(_) | None, None) | (None, Some(_)) => false,
+        }
+    });
+    if live {
+        GroupProbe::Occupied
+    } else {
+        GroupProbe::Vacant
+    }
+}
+
+pub(crate) fn leader_status(pid: u32) -> LeaderStatus {
+    let output = Command::new("/bin/ps")
+        .env_clear()
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let from_ps = output.map_or(LeaderStatus::Unknown, |listing| {
+        leader_status_in(&String::from_utf8_lossy(&listing.stdout))
+    });
+    match from_ps {
+        LeaderStatus::Live | LeaderStatus::Exited => from_ps,
+        LeaderStatus::Unknown => match pgrep_group(pid).map(|listing| membership_in(&listing, pid))
+        {
+            Some(Membership::Listed) => LeaderStatus::Live,
+            Some(Membership::Absent) => LeaderStatus::Exited,
+            None => LeaderStatus::Unknown,
+        },
+    }
+}
+
+pub(crate) fn leader_status_in(listing: &str) -> LeaderStatus {
+    match listing.split_whitespace().next() {
+        Some(state) if state.starts_with('Z') => LeaderStatus::Exited,
+        Some(_) => LeaderStatus::Live,
+        None => LeaderStatus::Unknown,
+    }
+}
+
+pub(crate) struct SweepPause {
     _keep: mpsc::Sender<()>,
     wait: mpsc::Receiver<()>,
 }
 
+impl std::fmt::Debug for SweepPause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SweepPause").finish_non_exhaustive()
+    }
+}
+
 impl SweepPause {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let (keep, wait) = mpsc::channel::<()>();
         Self { _keep: keep, wait }
     }
 
-    fn step(&self) {
+    pub(crate) fn step(&self) {
         match self.wait.recv_timeout(Duration::from_millis(SWEEP_STEP_MS)) {
             Ok(()) | Err(_) => {}
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LeaderWatch {
-    Probed(u32),
-    Reaped,
-}
-
-pub(crate) struct ProcessGroupSignals {
-    leader: LeaderWatch,
+#[derive(Debug)]
+pub(crate) struct OwnedLeaderSignals {
     pause: SweepPause,
 }
 
-impl std::fmt::Debug for ProcessGroupSignals {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProcessGroupSignals")
-            .field("leader", &self.leader)
-            .finish_non_exhaustive()
-    }
-}
-
-impl ProcessGroupSignals {
-    pub(crate) fn probing_leader(pid: u32) -> Self {
+impl OwnedLeaderSignals {
+    pub(crate) fn new() -> Self {
         Self {
-            leader: LeaderWatch::Probed(pid),
-            pause: SweepPause::new(),
-        }
-    }
-
-    pub(crate) fn after_reap() -> Self {
-        Self {
-            leader: LeaderWatch::Reaped,
             pause: SweepPause::new(),
         }
     }
 }
 
-impl GroupSignals for ProcessGroupSignals {
-    fn kill_group(&mut self, pgid: u32) {
-        signal_process_group(pgid, "KILL");
+impl GroupSignals for OwnedLeaderSignals {
+    fn signal(&mut self, group: GroupTarget, signal: ProcessSignal) {
+        signal_group(group, signal);
     }
 
-    fn leader_state(&mut self) -> LeaderState {
-        match self.leader {
-            LeaderWatch::Probed(pid) => probe_leader(pid),
-            LeaderWatch::Reaped => LeaderState::Exited,
-        }
-    }
-
-    fn probe_group(&mut self, pgid: u32) -> GroupProbe {
-        probe_process_group(pgid)
+    fn probe(&mut self, group: GroupTarget) -> GroupProbe {
+        probe_group(group)
     }
 
     fn pause(&mut self) {
         self.pause.step();
     }
-}
-
-pub(crate) fn spawn_group_sweep<S>(pgid: u32, mut signals: S)
-where
-    S: GroupSignals + Send + 'static,
-{
-    let spawned = std::thread::Builder::new()
-        .name(String::from("codex-group-sweep"))
-        .spawn(
-            move || match sweep_group(&mut signals, pgid, SWEEP_ATTEMPTS) {
-                SweepOutcome::Vacant | SweepOutcome::BudgetSpent => {}
-            },
-        );
-    match spawned {
-        Ok(_) | Err(_) => {}
-    }
-}
-
-pub(crate) fn sweep_reaped_group(pgid: u32) -> SweepOutcome {
-    sweep_group(&mut ProcessGroupSignals::after_reap(), pgid, SWEEP_ATTEMPTS)
 }
 
 #[cfg(test)]

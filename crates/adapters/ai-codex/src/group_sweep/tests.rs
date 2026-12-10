@@ -1,6 +1,7 @@
 use super::{
-    GroupProbe, GroupSignals, LeaderState, SweepOutcome, probe_leader, probe_process_group,
-    sweep_group, sweep_reaped_group,
+    GroupProbe, GroupRefusal, GroupSignals, GroupTarget, LeaderStatus, Membership,
+    OwnedLeaderSignals, ProcessSignal, SweepOutcome, leader_status_in, listed_members_in,
+    live_members_in, membership_in, own_group, probe_group, sweep_group,
 };
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
@@ -9,47 +10,35 @@ use std::process::{Child, Command, Stdio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Event {
-    Kill(u32),
-    Leader(LeaderState),
+    Signal(u32, ProcessSignal),
     Probe(GroupProbe),
     Pause,
 }
 
+fn target(pgid: u32) -> GroupTarget {
+    GroupTarget::check(pgid, 1_000_000_u32, None).expect("valid test group")
+}
+
 struct ScriptedSignals {
-    leader: VecDeque<LeaderState>,
     probes: VecDeque<GroupProbe>,
     events: Vec<Event>,
 }
 
 impl ScriptedSignals {
-    fn new(leader: &[LeaderState], probes: &[GroupProbe]) -> Self {
+    fn new(probes: &[GroupProbe]) -> Self {
         Self {
-            leader: leader.iter().copied().collect(),
             probes: probes.iter().copied().collect(),
             events: Vec::new(),
         }
     }
-
-    fn count(&self, wanted: Event) -> usize {
-        self.events.iter().filter(|event| **event == wanted).count()
-    }
 }
 
 impl GroupSignals for ScriptedSignals {
-    fn kill_group(&mut self, pgid: u32) {
-        self.events.push(Event::Kill(pgid));
+    fn signal(&mut self, group: GroupTarget, signal: ProcessSignal) {
+        self.events.push(Event::Signal(group.id(), signal));
     }
 
-    fn leader_state(&mut self) -> LeaderState {
-        let state = match self.leader.pop_front() {
-            Some(next) => next,
-            None => LeaderState::Exited,
-        };
-        self.events.push(Event::Leader(state));
-        state
-    }
-
-    fn probe_group(&mut self, _pgid: u32) -> GroupProbe {
+    fn probe(&mut self, _group: GroupTarget) -> GroupProbe {
         let probe = match self.probes.pop_front() {
             Some(next) => next,
             None => GroupProbe::Occupied,
@@ -64,82 +53,176 @@ impl GroupSignals for ScriptedSignals {
 }
 
 #[test]
-fn sweep_kills_again_after_leader_exits_and_stops_once_group_is_vacant() {
-    let mut signals = ScriptedSignals::new(
-        &[
-            LeaderState::Running,
-            LeaderState::Exited,
-            LeaderState::Exited,
-        ],
-        &[GroupProbe::Occupied, GroupProbe::Vacant],
-    );
-    let outcome = sweep_group(&mut signals, 4242_u32, 10_u32);
+fn sweep_probes_first_then_kills_and_stops_once_group_is_vacant() {
+    let mut signals = ScriptedSignals::new(&[
+        GroupProbe::Occupied,
+        GroupProbe::Unknown,
+        GroupProbe::Vacant,
+    ]);
+    let outcome = sweep_group(&mut signals, target(4242_u32), 10_u32);
     assert_eq!(outcome, SweepOutcome::Vacant);
     assert_eq!(
         signals.events,
         vec![
-            Event::Kill(4242_u32),
-            Event::Leader(LeaderState::Running),
-            Event::Pause,
-            Event::Kill(4242_u32),
-            Event::Leader(LeaderState::Exited),
-            Event::Kill(4242_u32),
             Event::Probe(GroupProbe::Occupied),
+            Event::Signal(4242_u32, ProcessSignal::Kill),
             Event::Pause,
-            Event::Kill(4242_u32),
-            Event::Leader(LeaderState::Exited),
-            Event::Kill(4242_u32),
+            Event::Probe(GroupProbe::Unknown),
+            Event::Signal(4242_u32, ProcessSignal::Kill),
+            Event::Pause,
             Event::Probe(GroupProbe::Vacant),
         ]
     );
 }
 
 #[test]
-fn sweep_gives_up_after_budget_when_group_never_empties() {
-    let mut signals = ScriptedSignals::new(&[], &[]);
-    let outcome = sweep_group(&mut signals, 7_u32, 3_u32);
-    assert_eq!(outcome, SweepOutcome::BudgetSpent);
-    assert_eq!(signals.count(Event::Kill(7_u32)), 6_usize);
-    assert_eq!(signals.count(Event::Probe(GroupProbe::Occupied)), 3_usize);
-    assert_eq!(signals.count(Event::Pause), 3_usize);
-}
-
-#[test]
-fn sweep_with_leader_that_never_exits_is_bounded_and_never_probes() {
-    let mut signals = ScriptedSignals::new(&[LeaderState::Running; 8], &[]);
-    let outcome = sweep_group(&mut signals, 9_u32, 4_u32);
-    assert_eq!(outcome, SweepOutcome::BudgetSpent);
-    assert_eq!(signals.count(Event::Kill(9_u32)), 4_usize);
-    assert_eq!(signals.count(Event::Pause), 4_usize);
-    assert_eq!(signals.count(Event::Probe(GroupProbe::Vacant)), 0_usize);
-    assert_eq!(signals.count(Event::Probe(GroupProbe::Occupied)), 0_usize);
-}
-
-#[test]
-fn sweep_keeps_going_when_probe_cannot_run() {
-    let mut signals = ScriptedSignals::new(&[], &[GroupProbe::Unknown, GroupProbe::Vacant]);
-    let outcome = sweep_group(&mut signals, 11_u32, 5_u32);
+fn sweep_of_an_already_vacant_group_sends_nothing() {
+    let mut signals = ScriptedSignals::new(&[GroupProbe::Vacant]);
+    let outcome = sweep_group(&mut signals, target(77_u32), 10_u32);
     assert_eq!(outcome, SweepOutcome::Vacant);
-    assert_eq!(signals.count(Event::Probe(GroupProbe::Unknown)), 1_usize);
-    assert_eq!(signals.count(Event::Probe(GroupProbe::Vacant)), 1_usize);
-    assert_eq!(signals.count(Event::Kill(11_u32)), 4_usize);
+    assert_eq!(signals.events, vec![Event::Probe(GroupProbe::Vacant)]);
+}
+
+#[test]
+fn sweep_gives_up_after_budget_when_group_never_empties() {
+    let mut signals = ScriptedSignals::new(&[]);
+    let outcome = sweep_group(&mut signals, target(7_u32), 3_u32);
+    assert_eq!(outcome, SweepOutcome::BudgetSpent);
+    assert_eq!(
+        signals.events,
+        vec![
+            Event::Probe(GroupProbe::Occupied),
+            Event::Signal(7_u32, ProcessSignal::Kill),
+            Event::Pause,
+            Event::Probe(GroupProbe::Occupied),
+            Event::Signal(7_u32, ProcessSignal::Kill),
+            Event::Pause,
+            Event::Probe(GroupProbe::Occupied),
+            Event::Signal(7_u32, ProcessSignal::Kill),
+            Event::Pause,
+        ]
+    );
 }
 
 #[test]
 fn sweep_with_zero_budget_sends_nothing() {
-    let mut signals = ScriptedSignals::new(&[], &[]);
-    let outcome = sweep_group(&mut signals, 13_u32, 0_u32);
+    let mut signals = ScriptedSignals::new(&[]);
+    let outcome = sweep_group(&mut signals, target(13_u32), 0_u32);
     assert_eq!(outcome, SweepOutcome::BudgetSpent);
     assert_eq!(signals.events, Vec::new());
 }
 
 #[test]
-fn probes_never_target_the_callers_own_group() {
-    assert_eq!(probe_process_group(0_u32), GroupProbe::Vacant);
-    assert_eq!(probe_leader(0_u32), LeaderState::Exited);
+fn group_target_refuses_every_group_that_is_not_a_child_group() {
+    let own_pid = 500_u32;
+    let own = Some(400_u32);
+    assert_eq!(
+        GroupTarget::check(0_u32, own_pid, own),
+        Err(GroupRefusal::Unset)
+    );
+    assert_eq!(
+        GroupTarget::check(1_u32, own_pid, own),
+        Err(GroupRefusal::Init)
+    );
+    assert_eq!(
+        GroupTarget::check(2_147_483_648_u32, own_pid, own),
+        Err(GroupRefusal::OutOfRange)
+    );
+    assert_eq!(
+        GroupTarget::check(u32::MAX, own_pid, own),
+        Err(GroupRefusal::OutOfRange)
+    );
+    assert_eq!(
+        GroupTarget::check(500_u32, own_pid, own),
+        Err(GroupRefusal::OwnProcess)
+    );
+    assert_eq!(
+        GroupTarget::check(400_u32, own_pid, own),
+        Err(GroupRefusal::OwnGroup)
+    );
+    assert_eq!(
+        GroupTarget::check(2_147_483_647_u32, own_pid, own).map(GroupTarget::id),
+        Ok(2_147_483_647_u32)
+    );
+    assert_eq!(
+        GroupTarget::check(4242_u32, own_pid, own).map(GroupTarget::id),
+        Ok(4242_u32)
+    );
+    assert_eq!(
+        GroupTarget::check(400_u32, own_pid, None).map(GroupTarget::id),
+        Ok(400_u32)
+    );
 }
 
-fn spawn_group_with_background_member() -> (Child, u32) {
+#[test]
+fn group_target_refuses_this_process_and_its_own_group() {
+    let own_pid = std::process::id();
+    assert_eq!(
+        GroupTarget::for_spawned_child(0_u32),
+        Err(GroupRefusal::Unset)
+    );
+    assert_eq!(
+        GroupTarget::for_spawned_child(1_u32),
+        Err(GroupRefusal::Init)
+    );
+    assert_eq!(
+        GroupTarget::for_spawned_child(own_pid),
+        Err(GroupRefusal::OwnProcess)
+    );
+    if let Some(group) = own_group() {
+        let expected = if group == own_pid {
+            GroupRefusal::OwnProcess
+        } else {
+            GroupRefusal::OwnGroup
+        };
+        assert_eq!(GroupTarget::for_spawned_child(group), Err(expected));
+    }
+    let mut child = spawn_sleep();
+    let pgid = child.id();
+    assert_eq!(
+        GroupTarget::for_spawned_child(pgid).map(GroupTarget::id),
+        Ok(pgid)
+    );
+    child.kill().expect("kill sleep");
+    let _status = child.wait().expect("reap sleep");
+}
+
+#[test]
+fn live_members_ignore_zombies_other_groups_and_broken_lines() {
+    let group = target(4242_u32);
+    assert_eq!(
+        live_members_in("  4242 Ss\n 4242 Z\n   99 R\n", group),
+        GroupProbe::Occupied
+    );
+    assert_eq!(
+        live_members_in(" 4242 Z+\n   99 S\n 42420 S\n  424 S\n", group),
+        GroupProbe::Vacant
+    );
+    assert_eq!(live_members_in("4242\n\n", group), GroupProbe::Vacant);
+    assert_eq!(live_members_in("", group), GroupProbe::Vacant);
+}
+
+#[test]
+fn pgrep_listing_marks_listed_pids_and_any_member() {
+    assert_eq!(membership_in("41190\n4242\n", 4242_u32), Membership::Listed);
+    assert_eq!(membership_in("42420\n424\n", 4242_u32), Membership::Absent);
+    assert_eq!(membership_in("", 4242_u32), Membership::Absent);
+    assert_eq!(listed_members_in("41190\n"), GroupProbe::Occupied);
+    assert_eq!(listed_members_in("\n  \n"), GroupProbe::Vacant);
+    assert_eq!(listed_members_in(""), GroupProbe::Vacant);
+}
+
+#[test]
+fn leader_status_reads_zombie_rows_as_exited_and_missing_rows_as_unknown() {
+    assert_eq!(leader_status_in("Z\n"), LeaderStatus::Exited);
+    assert_eq!(leader_status_in("Z+\n"), LeaderStatus::Exited);
+    assert_eq!(leader_status_in("S+\n"), LeaderStatus::Live);
+    assert_eq!(leader_status_in("R\n"), LeaderStatus::Live);
+    assert_eq!(leader_status_in(""), LeaderStatus::Unknown);
+    assert_eq!(leader_status_in("  \n"), LeaderStatus::Unknown);
+}
+
+fn spawn_group_with_background_member() -> (Child, BufReader<std::process::ChildStdout>) {
     let mut child = Command::new("/bin/sh")
         .args(["-c", "sleep 30 & echo $!; wait"])
         .stdin(Stdio::null())
@@ -152,41 +235,37 @@ fn spawn_group_with_background_member() -> (Child, u32) {
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
     let _read = reader.read_line(&mut line).expect("member pid line");
-    let member: u32 = line.trim().parse().expect("member pid");
-    child.stdout = Some(reader.into_inner());
-    (child, member)
+    let _member: u32 = line.trim().parse().expect("member pid");
+    (child, reader)
+}
+
+fn drain(mut stdout: BufReader<std::process::ChildStdout>) {
+    let mut rest = Vec::new();
+    let _bytes = stdout.read_to_end(&mut rest).expect("stdout reaches eof");
 }
 
 #[test]
-fn leader_probe_tells_a_live_leader_from_a_reaped_one() {
-    let mut child = Command::new("/bin/sleep")
+fn real_sweep_kills_a_member_that_outlived_its_killed_but_unreaped_leader() {
+    let (mut child, stdout) = spawn_group_with_background_member();
+    let group = target(child.id());
+    child.kill().expect("kill leader only");
+    assert_eq!(probe_group(group), GroupProbe::Occupied);
+
+    let outcome = sweep_group(&mut OwnedLeaderSignals::new(), group, 100_u32);
+
+    assert_eq!(outcome, SweepOutcome::Vacant);
+    assert_eq!(probe_group(group), GroupProbe::Vacant);
+    let _status = child.wait().expect("reap leader after sweep");
+    drain(stdout);
+}
+
+fn spawn_sleep() -> Child {
+    Command::new("/bin/sleep")
         .arg("30")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0_i32)
         .spawn()
-        .expect("spawn sleep");
-    let pid = child.id();
-    assert_eq!(probe_leader(pid), LeaderState::Running);
-    child.kill().expect("kill");
-    let _status = child.wait().expect("reap");
-    assert_eq!(probe_leader(pid), LeaderState::Exited);
-}
-
-#[test]
-fn real_sweep_kills_a_member_that_outlived_its_leader() {
-    let (mut child, member) = spawn_group_with_background_member();
-    let pgid = child.id();
-    let mut stdout = child.stdout.take().expect("stdout");
-    child.kill().expect("kill leader only");
-    let _status = child.wait().expect("reap leader");
-    assert_eq!(probe_leader(member), LeaderState::Running);
-    assert_eq!(probe_process_group(pgid), GroupProbe::Occupied);
-
-    assert_eq!(sweep_reaped_group(pgid), SweepOutcome::Vacant);
-
-    assert_eq!(probe_process_group(pgid), GroupProbe::Vacant);
-    let mut rest = Vec::new();
-    let _bytes = stdout.read_to_end(&mut rest).expect("stdout reaches eof");
+        .expect("spawn sleep")
 }

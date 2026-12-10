@@ -1,7 +1,7 @@
 use crate::app_server::CodexAppServerDecoder;
 use crate::group_sweep::{
-    GroupSignals, ProcessGroupSignals, SweepOutcome, signal_process_group, spawn_group_sweep,
-    sweep_reaped_group,
+    GroupProbe, GroupSignals, GroupTarget, LeaderStatus, OwnedLeaderSignals, ProcessSignal,
+    SWEEP_ATTEMPTS, SweepOutcome, leader_status, sweep_group,
 };
 use crate::isolation::CodexIsolationExpectation;
 use application::{
@@ -375,8 +375,15 @@ enum StopRequest {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sweeper {
+    Idle,
+    Active,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lifecycle {
-    Running(StopRequest),
+    Running { stop: StopRequest, sweeper: Sweeper },
+    Reaped(StopRequest),
     Closed,
 }
 
@@ -386,16 +393,37 @@ enum SignalOutcome {
     NotSent,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopMark {
+    Keep,
+    Interrupt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SweeperLaunch {
+    Start(GroupTarget),
+    Skip,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReapPlan {
+    Sweep(StopRequest),
+    Skip(StopRequest),
+}
+
 struct RunProcess {
-    pgid: u32,
+    group: Option<GroupTarget>,
     lifecycle: RwLock<Lifecycle>,
 }
 
 impl RunProcess {
     fn new(pgid: u32) -> Arc<Self> {
         Arc::new(Self {
-            pgid,
-            lifecycle: RwLock::new(Lifecycle::Running(StopRequest::NotRequested)),
+            group: GroupTarget::for_spawned_child(pgid).ok(),
+            lifecycle: RwLock::new(Lifecycle::Running {
+                stop: StopRequest::NotRequested,
+                sweeper: Sweeper::Idle,
+            }),
         })
     }
 
@@ -406,77 +434,245 @@ impl RunProcess {
         }
     }
 
-    fn kill(&self) -> SignalOutcome {
-        self.kill_with(ProcessGroupSignals::probing_leader(self.pgid))
+    fn kill(self: &Arc<Self>) -> SignalOutcome {
+        self.kill_with(OwnedLeaderSignals::new())
     }
 
-    fn kill_with<S>(&self, signals: S) -> SignalOutcome
+    fn kill_with<S>(self: &Arc<Self>, signals: S) -> SignalOutcome
     where
         S: GroupSignals + Send + 'static,
     {
-        let outcome = {
-            let lifecycle = self.lifecycle();
-            match *lifecycle {
-                Lifecycle::Running(_) => {
-                    send_signal(self.pgid, "KILL");
-                    SignalOutcome::Sent
-                }
-                Lifecycle::Closed => SignalOutcome::NotSent,
-            }
-        };
-        self.sweep_if_sent(outcome, signals)
+        self.stop_with(signals, StopMark::Keep)
     }
 
-    fn interrupt(&self) -> SignalOutcome {
-        let outcome = {
+    fn interrupt(self: &Arc<Self>) -> SignalOutcome {
+        self.stop_with(OwnedLeaderSignals::new(), StopMark::Interrupt)
+    }
+
+    fn stop_with<S>(self: &Arc<Self>, mut signals: S, mark: StopMark) -> SignalOutcome
+    where
+        S: GroupSignals + Send + 'static,
+    {
+        let launch = {
             let mut lifecycle = self.lifecycle();
-            match *lifecycle {
-                Lifecycle::Running(_) => {
-                    *lifecycle = Lifecycle::Running(StopRequest::Interrupted);
-                    send_signal(self.pgid, "KILL");
-                    SignalOutcome::Sent
+            let Lifecycle::Running { stop, sweeper } = *lifecycle else {
+                return SignalOutcome::NotSent;
+            };
+            if let Some(group) = self.group {
+                signals.signal(group, ProcessSignal::Kill);
+            }
+            let marked = match mark {
+                StopMark::Keep => stop,
+                StopMark::Interrupt => StopRequest::Interrupted,
+            };
+            *lifecycle = Lifecycle::Running {
+                stop: marked,
+                sweeper: Sweeper::Active,
+            };
+            match (sweeper, self.group) {
+                (Sweeper::Idle, Some(group)) => SweeperLaunch::Start(group),
+                (Sweeper::Idle | Sweeper::Active, None) | (Sweeper::Active, Some(_)) => {
+                    SweeperLaunch::Skip
                 }
-                Lifecycle::Closed => SignalOutcome::NotSent,
             }
         };
-        self.sweep_if_sent(outcome, ProcessGroupSignals::probing_leader(self.pgid))
-    }
-
-    fn sweep_if_sent<S>(&self, outcome: SignalOutcome, signals: S) -> SignalOutcome
-    where
-        S: GroupSignals + Send + 'static,
-    {
-        match outcome {
-            SignalOutcome::Sent => spawn_group_sweep(self.pgid, signals),
-            SignalOutcome::NotSent => {}
-        }
-        outcome
-    }
-
-    fn close(&self) -> StopRequest {
-        let mut lifecycle = self.lifecycle();
-        match *lifecycle {
-            Lifecycle::Running(stop) => {
-                send_signal(self.pgid, "KILL");
-                *lifecycle = Lifecycle::Closed;
-                stop
+        if let SweeperLaunch::Start(group) = launch {
+            let owner = Arc::clone(self);
+            let spawned = std::thread::Builder::new()
+                .name(String::from("codex-group-sweep"))
+                .spawn(move || owner.sweep_while_running(signals, group));
+            if spawned.is_err() {
+                self.mark_sweeper_idle();
             }
-            Lifecycle::Closed => StopRequest::NotRequested,
+        }
+        SignalOutcome::Sent
+    }
+
+    fn sweep_while_running<S: GroupSignals>(&self, signals: S, group: GroupTarget) {
+        let mut gated = RunningSignals {
+            process: self,
+            inner: signals,
+        };
+        match sweep_group(&mut gated, group, SWEEP_ATTEMPTS) {
+            SweepOutcome::Vacant | SweepOutcome::BudgetSpent => {}
+        }
+        self.mark_sweeper_idle();
+    }
+
+    fn mark_sweeper_idle(&self) {
+        let mut lifecycle = self.lifecycle();
+        if let Lifecycle::Running { stop, .. } = *lifecycle {
+            *lifecycle = Lifecycle::Running {
+                stop,
+                sweeper: Sweeper::Idle,
+            };
         }
     }
 
-    fn reap(&self, child: &mut Child) -> StopRequest {
-        let stop = self.close();
-        match child.kill() {
-            Ok(()) | Err(_) => {}
+    fn signal_while_running(&self, signal: ProcessSignal) -> SignalOutcome {
+        self.signal_while_running_with(&mut OwnedLeaderSignals::new(), signal)
+    }
+
+    fn signal_while_running_with<S: GroupSignals>(
+        &self,
+        signals: &mut S,
+        signal: ProcessSignal,
+    ) -> SignalOutcome {
+        let lifecycle = self.lifecycle();
+        match (*lifecycle, self.group) {
+            (Lifecycle::Running { .. }, Some(group)) => {
+                signals.signal(group, signal);
+                SignalOutcome::Sent
+            }
+            (Lifecycle::Running { .. }, None) | (Lifecycle::Reaped(_) | Lifecycle::Closed, _) => {
+                SignalOutcome::NotSent
+            }
         }
+    }
+
+    fn is_running(&self) -> RunState {
+        let state = *self.lifecycle();
+        match state {
+            Lifecycle::Running { .. } => RunState::Running,
+            Lifecycle::Reaped(_) | Lifecycle::Closed => RunState::Released,
+        }
+    }
+
+    fn check_alive(&self, child: &mut Child) -> CodexWarmLiveness {
+        self.check_alive_with(&mut OwnedLeaderSignals::new(), child)
+    }
+
+    fn check_alive_with<S: GroupSignals>(
+        &self,
+        signals: &mut S,
+        child: &mut Child,
+    ) -> CodexWarmLiveness {
+        match self.is_running() {
+            RunState::Running => {}
+            RunState::Released => return CodexWarmLiveness::Exited,
+        }
+        match leader_status(child.id()) {
+            LeaderStatus::Live => CodexWarmLiveness::Alive,
+            LeaderStatus::Exited => {
+                self.reap_exited(signals, child);
+                CodexWarmLiveness::Exited
+            }
+            LeaderStatus::Unknown => self.try_reap(child),
+        }
+    }
+
+    fn reap_exited<S: GroupSignals>(&self, signals: &mut S, child: &mut Child) {
+        match self.release_for_reap() {
+            RunState::Running => {}
+            RunState::Released => return,
+        }
+        self.sweep_owned_group(signals);
         match child.wait() {
             Ok(_) | Err(_) => {}
         }
-        match sweep_reaped_group(self.pgid) {
-            SweepOutcome::Vacant | SweepOutcome::BudgetSpent => {}
+    }
+
+    fn release_for_reap(&self) -> RunState {
+        let mut lifecycle = self.lifecycle();
+        let Lifecycle::Running { stop, .. } = *lifecycle else {
+            return RunState::Released;
+        };
+        *lifecycle = Lifecycle::Reaped(stop);
+        RunState::Running
+    }
+
+    fn sweep_owned_group<S: GroupSignals>(&self, signals: &mut S) {
+        if let Some(group) = self.group {
+            match sweep_group(signals, group, SWEEP_ATTEMPTS) {
+                SweepOutcome::Vacant | SweepOutcome::BudgetSpent => {}
+            }
+        }
+    }
+
+    fn try_reap(&self, child: &mut Child) -> CodexWarmLiveness {
+        let mut lifecycle = self.lifecycle();
+        let Lifecycle::Running { stop, .. } = *lifecycle else {
+            return CodexWarmLiveness::Exited;
+        };
+        let liveness = child
+            .try_wait()
+            .map_or(CodexWarmLiveness::Exited, |status| {
+                status.map_or(CodexWarmLiveness::Alive, |_exited| {
+                    CodexWarmLiveness::Exited
+                })
+            });
+        if liveness == CodexWarmLiveness::Exited {
+            *lifecycle = Lifecycle::Reaped(stop);
+        }
+        liveness
+    }
+
+    fn close_with<S: GroupSignals>(&self, signals: &mut S) -> ReapPlan {
+        let mut lifecycle = self.lifecycle();
+        let plan = match *lifecycle {
+            Lifecycle::Running { stop, .. } => {
+                if let Some(group) = self.group {
+                    signals.signal(group, ProcessSignal::Kill);
+                }
+                ReapPlan::Sweep(stop)
+            }
+            Lifecycle::Reaped(stop) => ReapPlan::Skip(stop),
+            Lifecycle::Closed => ReapPlan::Skip(StopRequest::NotRequested),
+        };
+        *lifecycle = Lifecycle::Closed;
+        plan
+    }
+
+    fn reap(&self, child: &mut Child) -> StopRequest {
+        self.reap_with(&mut OwnedLeaderSignals::new(), child)
+    }
+
+    fn reap_with<S: GroupSignals>(&self, signals: &mut S, child: &mut Child) -> StopRequest {
+        let plan = self.close_with(signals);
+        match child.kill() {
+            Ok(()) | Err(_) => {}
+        }
+        let stop = match plan {
+            ReapPlan::Sweep(stop) => {
+                self.sweep_owned_group(signals);
+                stop
+            }
+            ReapPlan::Skip(stop) => stop,
+        };
+        match child.wait() {
+            Ok(_) | Err(_) => {}
         }
         stop
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunState {
+    Running,
+    Released,
+}
+
+struct RunningSignals<'process, S> {
+    process: &'process RunProcess,
+    inner: S,
+}
+
+impl<S: GroupSignals> GroupSignals for RunningSignals<'_, S> {
+    fn signal(&mut self, _group: GroupTarget, signal: ProcessSignal) {
+        let _outcome = self
+            .process
+            .signal_while_running_with(&mut self.inner, signal);
+    }
+
+    fn probe(&mut self, group: GroupTarget) -> GroupProbe {
+        match self.process.is_running() {
+            RunState::Running => self.inner.probe(group),
+            RunState::Released => GroupProbe::Vacant,
+        }
+    }
+
+    fn pause(&mut self) {
+        self.inner.pause();
     }
 }
 
@@ -677,25 +873,21 @@ enum InitializeHandshake {
     Send,
 }
 
-fn child_is_alive(child: &mut Child) -> bool {
-    match child.try_wait() {
-        Ok(None) => true,
-        Ok(Some(_)) | Err(_) => false,
-    }
-}
-
 impl CodexWarmInner {
     fn shutdown_gracefully(mut self) {
         {
             let _closed_stdin = self.stdin;
             let _closed_reader = self.reader;
         }
-        send_signal(self.guard.process.pgid, "TERM");
+        let _sent = self
+            .guard
+            .process
+            .signal_while_running(ProcessSignal::Terminate);
         let mut waited_ms = 0_u64;
         let step_ms = 10_u64;
         let (_wait_tx, wait_rx) = mpsc::channel::<()>();
         while waited_ms < WARM_SHUTDOWN_GRACE_MS {
-            if !child_is_alive(&mut self.guard.child) {
+            if self.guard.process.check_alive(&mut self.guard.child) == CodexWarmLiveness::Exited {
                 break;
             }
             match wait_rx.recv_timeout(std::time::Duration::from_millis(step_ms)) {
@@ -760,11 +952,7 @@ impl CodexWarmSession {
         let Some(inner) = guard.as_mut() else {
             return CodexWarmLiveness::Exited;
         };
-        if child_is_alive(&mut inner.guard.child) {
-            CodexWarmLiveness::Alive
-        } else {
-            CodexWarmLiveness::Exited
-        }
+        inner.guard.process.check_alive(&mut inner.guard.child)
     }
 
     pub fn shutdown(self) {
@@ -1004,7 +1192,9 @@ impl CodexProvider {
         }
         match check_result? {
             IsolationCheck::Passed => {
-                if !child_is_alive(&mut input.guard.child) {
+                if input.guard.process.check_alive(&mut input.guard.child)
+                    == CodexWarmLiveness::Exited
+                {
                     return Err(unavailable());
                 }
                 Ok(CodexWarmOutcome::Ready(CodexWarmSession::new(
@@ -1039,7 +1229,7 @@ impl CodexProvider {
         let Some(mut inner) = warm.into_inner() else {
             return Err(unavailable());
         };
-        if !child_is_alive(&mut inner.guard.child) {
+        if inner.guard.process.check_alive(&mut inner.guard.child) == CodexWarmLiveness::Exited {
             {
                 let _closed_stdin = inner.stdin;
                 let _closed_reader = inner.reader;
@@ -1853,10 +2043,6 @@ fn await_exit(mut reader: BufReader<ChildStdout>) {
             Ok(()) | Err(_) => {}
         }
     }
-}
-
-fn send_signal(pgid: u32, signal: &str) {
-    signal_process_group(pgid, signal);
 }
 
 fn collection_prompt(query: &CollectionQuery) -> String {

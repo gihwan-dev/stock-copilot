@@ -1,7 +1,7 @@
 use crate::error::StreamDecodeError;
 use crate::group_sweep::{
-    GroupProbe, GroupSignals, LeaderState, SWEEP_ATTEMPTS, SweepOutcome, SweepPause,
-    probe_process_group, sweep_group, sweep_reaped_group,
+    GroupSignals, GroupTarget, OwnedLeaderSignals, SWEEP_ATTEMPTS, SweepOutcome, SweepPause,
+    signal_group, sweep_group,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -23,7 +23,7 @@ pub enum ProcessSignal {
 }
 
 impl ProcessSignal {
-    const fn kill_arg(self) -> &'static str {
+    pub(crate) const fn kill_arg(self) -> &'static str {
         match self {
             Self::Interrupt => "INT",
             Self::Terminate => "TERM",
@@ -33,19 +33,8 @@ impl ProcessSignal {
 }
 
 pub fn send_signal_to_process_group(pgid: u32, signal: ProcessSignal) {
-    if pgid == 0_u32 {
-        return;
-    }
-    let target = format!("-{pgid}");
-    let outcome = Command::new("/bin/kill")
-        .env_clear()
-        .args(["-s", signal.kill_arg(), "--", &target])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    match outcome {
-        Ok(_) | Err(_) => {}
+    if let Ok(group) = GroupTarget::try_new(pgid) {
+        signal_group(group, signal);
     }
 }
 
@@ -55,9 +44,33 @@ pub(crate) enum ChildLiveness {
     Exited,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Termination {
+    NotStarted,
+    InProgress,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TerminationStart {
+    Started(Option<GroupTarget>),
+    AlreadyInProgress,
+    AlreadyReaped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReapState {
+    Reaped(ExitStatus),
+    Failed,
+    Pending,
+}
+
 #[derive(Debug)]
 enum ChildState {
-    Running { child: Child, pgid: u32 },
+    Running {
+        child: Child,
+        group: Option<GroupTarget>,
+        termination: Termination,
+    },
     Reaped(ExitStatus),
     ReapFailed,
 }
@@ -82,11 +95,15 @@ impl fmt::Debug for SharedChild {
 
 impl SharedChild {
     pub(crate) fn new(child: Child) -> Arc<Self> {
-        let pgid = child.id();
+        let group = GroupTarget::for_spawned_child(child.id()).ok();
         Arc::new(Self {
             cancel_requested: AtomicBool::new(false),
             interrupted: AtomicBool::new(false),
-            state: RwLock::new(ChildState::Running { child, pgid }),
+            state: RwLock::new(ChildState::Running {
+                child,
+                group,
+                termination: Termination::NotStarted,
+            }),
         })
     }
 
@@ -108,53 +125,125 @@ impl SharedChild {
     pub(crate) fn send_interrupt(&self) -> bool {
         let guard = self.lock_state();
         match &*guard {
-            ChildState::Running { pgid, .. } => {
+            ChildState::Running {
+                group,
+                termination: Termination::NotStarted,
+                ..
+            } => {
                 self.interrupted.store(true, Ordering::Release);
-                send_signal_to_process_group(*pgid, ProcessSignal::Interrupt);
+                if let Some(target) = group {
+                    signal_group(*target, ProcessSignal::Interrupt);
+                }
                 true
             }
-            ChildState::Reaped(_) | ChildState::ReapFailed => false,
+            ChildState::Running {
+                termination: Termination::InProgress,
+                ..
+            }
+            | ChildState::Reaped(_)
+            | ChildState::ReapFailed => false,
         }
     }
 
     pub(crate) fn cancel_and_kill_nonblocking(self: &Arc<Self>) {
-        self.cancel_and_kill_with(LiveLeaderSignals::new(Arc::clone(self)));
+        self.cancel_and_kill_with(OwnedLeaderSignals::new());
     }
 
-    pub(crate) fn cancel_and_kill_with<S>(&self, mut signals: S)
+    pub(crate) fn cancel_and_kill_with<S>(self: &Arc<Self>, mut signals: S)
     where
         S: GroupSignals + Send + 'static,
     {
         self.cancel_requested.store(true, Ordering::Release);
-        let swept_pgid = {
-            let mut guard = self.lock_state();
-            kill_running_group(&mut guard)
+        let TerminationStart::Started(group) = self.begin_termination(&mut signals) else {
+            return;
         };
-        if let Some(pgid) = swept_pgid {
-            let spawned = std::thread::Builder::new()
-                .name(String::from("claude-cli-group-sweep"))
-                .spawn(
-                    move || match sweep_group(&mut signals, pgid, SWEEP_ATTEMPTS) {
-                        SweepOutcome::Vacant | SweepOutcome::BudgetSpent => {}
-                    },
-                );
-            match spawned {
-                Ok(_) | Err(_) => {}
-            }
-        }
-    }
-
-    pub(crate) fn leader_state(&self) -> LeaderState {
-        match self.try_reap_if_exited() {
-            TryReapOutcome::StillRunning => LeaderState::Running,
-            TryReapOutcome::Exited(_) | TryReapOutcome::Failed => LeaderState::Exited,
+        let owner = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name(String::from("claude-cli-group-sweep"))
+            .spawn(move || owner.finish_termination(&mut signals, group));
+        if spawned.is_err() {
+            let mut fallback = OwnedLeaderSignals::new();
+            self.finish_termination(&mut fallback, group);
         }
     }
 
     pub(crate) fn kill_and_reap_blocking(&self) -> Option<ExitStatus> {
         self.cancel_requested.store(true, Ordering::Release);
+        self.terminate_blocking(&mut OwnedLeaderSignals::new())
+    }
+
+    pub(crate) fn force_kill_and_reap_blocking(&self) -> Option<ExitStatus> {
+        self.terminate_blocking(&mut OwnedLeaderSignals::new())
+    }
+
+    pub(crate) fn terminate_blocking<S: GroupSignals>(
+        &self,
+        signals: &mut S,
+    ) -> Option<ExitStatus> {
+        match self.begin_termination(signals) {
+            TerminationStart::Started(group) => self.finish_termination(signals, group),
+            TerminationStart::AlreadyInProgress | TerminationStart::AlreadyReaped => {}
+        }
+        self.await_reaped()
+    }
+
+    fn begin_termination<S: GroupSignals>(&self, signals: &mut S) -> TerminationStart {
         let mut guard = self.lock_state();
-        reap_guard_killed(&mut guard)
+        match &mut *guard {
+            ChildState::Running {
+                child,
+                group,
+                termination,
+            } => match termination {
+                Termination::NotStarted => {
+                    if let Some(target) = group {
+                        signals.signal(*target, ProcessSignal::Kill);
+                    }
+                    match child.kill() {
+                        Ok(()) | Err(_) => {}
+                    }
+                    *termination = Termination::InProgress;
+                    TerminationStart::Started(*group)
+                }
+                Termination::InProgress => TerminationStart::AlreadyInProgress,
+            },
+            ChildState::Reaped(_) | ChildState::ReapFailed => TerminationStart::AlreadyReaped,
+        }
+    }
+
+    fn finish_termination<S: GroupSignals>(&self, signals: &mut S, group: Option<GroupTarget>) {
+        if let Some(target) = group {
+            match sweep_group(signals, target, SWEEP_ATTEMPTS) {
+                SweepOutcome::Vacant | SweepOutcome::BudgetSpent => {}
+            }
+        }
+        let mut guard = self.lock_state();
+        if let ChildState::Running { child, .. } = &mut *guard {
+            *guard = match child.wait() {
+                Ok(status) => ChildState::Reaped(status),
+                Err(_) => ChildState::ReapFailed,
+            };
+        }
+    }
+
+    fn await_reaped(&self) -> Option<ExitStatus> {
+        let pause = SweepPause::new();
+        loop {
+            match self.reap_state() {
+                ReapState::Reaped(status) => return Some(status),
+                ReapState::Failed => return None,
+                ReapState::Pending => pause.step(),
+            }
+        }
+    }
+
+    fn reap_state(&self) -> ReapState {
+        let guard = self.lock_state();
+        match &*guard {
+            ChildState::Reaped(status) => ReapState::Reaped(*status),
+            ChildState::ReapFailed => ReapState::Failed,
+            ChildState::Running { .. } => ReapState::Pending,
+        }
     }
 
     pub(crate) fn check_liveness(&self) -> ChildLiveness {
@@ -166,8 +255,13 @@ impl SharedChild {
 
     pub(crate) fn send_terminate_blocking(&self) {
         let guard = self.lock_state();
-        if let ChildState::Running { pgid, .. } = &*guard {
-            send_signal_to_process_group(*pgid, ProcessSignal::Terminate);
+        if let ChildState::Running {
+            group: Some(target),
+            termination: Termination::NotStarted,
+            ..
+        } = &*guard
+        {
+            signal_group(*target, ProcessSignal::Terminate);
         }
     }
 
@@ -194,7 +288,11 @@ impl SharedChild {
     fn try_reap_if_exited(&self) -> TryReapOutcome {
         let mut guard = self.lock_state();
         match &mut *guard {
-            ChildState::Running { child, .. } => match child.try_wait() {
+            ChildState::Running {
+                child,
+                termination: Termination::NotStarted,
+                ..
+            } => match child.try_wait() {
                 Ok(Some(status)) => {
                     *guard = ChildState::Reaped(status);
                     TryReapOutcome::Exited(status)
@@ -205,122 +303,13 @@ impl SharedChild {
                     TryReapOutcome::Failed
                 }
             },
+            ChildState::Running {
+                termination: Termination::InProgress,
+                ..
+            } => TryReapOutcome::StillRunning,
             ChildState::Reaped(status) => TryReapOutcome::Exited(*status),
             ChildState::ReapFailed => TryReapOutcome::Failed,
         }
-    }
-
-    pub(crate) fn force_kill_and_reap_blocking(&self) -> Option<ExitStatus> {
-        let mut guard = self.lock_state();
-        reap_guard_forced(&mut guard)
-    }
-}
-
-fn reap_guard_killed(guard: &mut ChildState) -> Option<ExitStatus> {
-    match guard {
-        ChildState::Running { child, pgid } => {
-            let target_pgid = *pgid;
-            send_signal_to_process_group(target_pgid, ProcessSignal::Kill);
-            match child.kill() {
-                Ok(()) | Err(_) => {}
-            }
-            let waited = child.wait();
-            sweep_after_reap(target_pgid);
-            if let Ok(status) = waited {
-                *guard = ChildState::Reaped(status);
-                Some(status)
-            } else {
-                *guard = ChildState::ReapFailed;
-                None
-            }
-        }
-        ChildState::Reaped(status) => Some(*status),
-        ChildState::ReapFailed => None,
-    }
-}
-
-fn reap_guard_forced(guard: &mut ChildState) -> Option<ExitStatus> {
-    match guard {
-        ChildState::Running { child, pgid } => {
-            let target_pgid = *pgid;
-            terminate_running_child(child, target_pgid);
-            let waited = child.wait();
-            sweep_after_reap(target_pgid);
-            if let Ok(status) = waited {
-                *guard = ChildState::Reaped(status);
-                Some(status)
-            } else {
-                *guard = ChildState::ReapFailed;
-                None
-            }
-        }
-        ChildState::Reaped(status) => Some(*status),
-        ChildState::ReapFailed => None,
-    }
-}
-
-fn kill_running_group(guard: &mut ChildState) -> Option<u32> {
-    match guard {
-        ChildState::Running { child, pgid } => {
-            send_signal_to_process_group(*pgid, ProcessSignal::Kill);
-            match child.kill() {
-                Ok(()) | Err(_) => {}
-            }
-            Some(*pgid)
-        }
-        ChildState::Reaped(_) | ChildState::ReapFailed => None,
-    }
-}
-
-fn sweep_after_reap(target_pgid: u32) {
-    match sweep_reaped_group(target_pgid) {
-        SweepOutcome::Vacant | SweepOutcome::BudgetSpent => {}
-    }
-}
-
-struct LiveLeaderSignals {
-    child: Arc<SharedChild>,
-    pause: SweepPause,
-}
-
-impl fmt::Debug for LiveLeaderSignals {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LiveLeaderSignals").finish_non_exhaustive()
-    }
-}
-
-impl LiveLeaderSignals {
-    fn new(child: Arc<SharedChild>) -> Self {
-        Self {
-            child,
-            pause: SweepPause::new(),
-        }
-    }
-}
-
-impl GroupSignals for LiveLeaderSignals {
-    fn kill_group(&mut self, pgid: u32) {
-        send_signal_to_process_group(pgid, ProcessSignal::Kill);
-    }
-
-    fn leader_state(&mut self) -> LeaderState {
-        self.child.leader_state()
-    }
-
-    fn probe_group(&mut self, pgid: u32) -> GroupProbe {
-        probe_process_group(pgid)
-    }
-
-    fn pause(&mut self) {
-        self.pause.step();
-    }
-}
-
-fn terminate_running_child(child: &mut Child, target_pgid: u32) {
-    send_signal_to_process_group(target_pgid, ProcessSignal::Terminate);
-    send_signal_to_process_group(target_pgid, ProcessSignal::Kill);
-    match child.kill() {
-        Ok(()) | Err(_) => {}
     }
 }
 
