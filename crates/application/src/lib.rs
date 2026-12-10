@@ -560,8 +560,8 @@ pub use structured_briefing::{
 };
 mod run_full_inspection;
 pub use briefing::{
-    BriefingFailure, BriefingOutcome, BriefingRecord, BriefingRepository, BriefingRunError,
-    BriefingSource,
+    BriefingDiagnosis, BriefingFailure, BriefingOutcome, BriefingRecord, BriefingRepository,
+    BriefingRunError, BriefingSource, ProviderFailure,
 };
 pub use run_full_inspection::{
     FullInspectionReport, FullInspectionRun, FullInspectionRunError, RunFullInspection,

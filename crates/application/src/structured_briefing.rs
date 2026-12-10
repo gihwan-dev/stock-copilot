@@ -1,10 +1,11 @@
 use crate::briefing::{CollectionStep, Drained, RunPhase, collection_step, drain, purpose, run_id};
 use crate::{
-    AiProvider, AnalysisPrompt, BriefingFailure, BriefingOutcome, BriefingRecord, BriefingReply,
-    BriefingReplyReader, BriefingRepository, BriefingRunError, BriefingSource, Clock,
-    CollectionQuery, CollectionTopic, DeliveryReport, EventBus, EvidenceCount, MarketNote,
-    ModelSelection, ReasoningEffort, ReplyCause, ReplyConflict, ReplyInstrument, ReplyRejection,
-    ReplyShape, RunInput, RunPurpose, RunSpec, SystemPortError, WriteCompleted, check_reply,
+    AiProvider, AnalysisPrompt, BriefingDiagnosis, BriefingFailure, BriefingOutcome,
+    BriefingRecord, BriefingReply, BriefingReplyReader, BriefingRepository, BriefingRunError,
+    BriefingSource, Clock, CollectionQuery, CollectionTopic, DeliveryReport, EventBus,
+    EvidenceCount, MarketNote, ModelSelection, ProviderFailure, ReasoningEffort, ReplyCause,
+    ReplyConflict, ReplyInstrument, ReplyRejection, ReplyShape, RunInput, RunPurpose, RunSpec,
+    SystemPortError, WriteCompleted, check_reply,
 };
 use domain::{
     BriefingFigures, BriefingId, BriefingImportance, BriefingKind, BriefingRate, BriefingWindow,
@@ -125,6 +126,7 @@ pub enum StructuredBriefingOutcome {
 pub struct StructuredBriefingReport {
     pub outcome: StructuredBriefingOutcome,
     pub delivery: Option<DeliveryReport>,
+    pub diagnosis: Option<BriefingDiagnosis>,
 }
 
 struct Draft(String);
@@ -488,7 +490,7 @@ enum Kept {
 enum Answer {
     Accepted(BriefingReply),
     Rejected(ReplyRejection),
-    Failed(BriefingFailure),
+    Failed(BriefingDiagnosis),
 }
 
 impl<Ai, Repository, Material, Reader, Time>
@@ -552,17 +554,19 @@ where
                 Ok(StructuredBriefingReport {
                     outcome: StructuredBriefingOutcome::Completed(briefing),
                     delivery: Some(self.events.publish(DomainEvent::BriefingFinished(id))),
+                    diagnosis: None,
                 })
             }
-            Err(failure) => self.fail(id, failure).await,
+            Err(diagnosis) => self.fail(id, diagnosis).await,
         }
     }
 
     async fn fail(
         &self,
         id: BriefingId,
-        failure: BriefingFailure,
+        diagnosis: BriefingDiagnosis,
     ) -> Result<StructuredBriefingReport, BriefingRunError> {
+        let failure = diagnosis.failure();
         if self.kept(id).await.map_err(BriefingRunError::Storage)? == Kept::Nothing {
             self.repository
                 .save(&BriefingRecord {
@@ -576,6 +580,7 @@ where
         Ok(StructuredBriefingReport {
             outcome: StructuredBriefingOutcome::Failed(failure),
             delivery: None,
+            diagnosis: Some(diagnosis),
         })
     }
 
@@ -657,36 +662,40 @@ where
         kind: BriefingKind,
         now: Timestamp,
         material: &BriefingMaterial,
-    ) -> Result<BriefingReply, BriefingFailure> {
-        let prompt = build_prompt(kind, material).ok_or(BriefingFailure::PromptRejected)?;
+    ) -> Result<BriefingReply, BriefingDiagnosis> {
+        let prompt = build_prompt(kind, material).ok_or(BriefingDiagnosis::PromptRejected)?;
         let first = analysis_spec(kind, now, RunPhase::Analysis, prompt.clone())
-            .ok_or(BriefingFailure::PromptRejected)?;
+            .ok_or(BriefingDiagnosis::PromptRejected)?;
         let rejection = match self.ask(first, material).await {
             Answer::Accepted(reply) => return Ok(reply),
-            Answer::Failed(failure) => return Err(failure),
+            Answer::Failed(diagnosis) => return Err(diagnosis),
             Answer::Rejected(rejection) => rejection,
         };
         let again = retry_prompt(&prompt, rejection)
             .and_then(|text| analysis_spec(kind, now, RunPhase::Retry, text))
-            .ok_or(BriefingFailure::PromptRejected)?;
+            .ok_or(BriefingDiagnosis::PromptRejected)?;
         match self.ask(again, material).await {
             Answer::Accepted(reply) => Ok(reply),
-            Answer::Failed(failure) => Err(failure),
-            Answer::Rejected(_) => Err(BriefingFailure::FormatRejected),
+            Answer::Failed(diagnosis) => Err(diagnosis),
+            Answer::Rejected(_) => Err(BriefingDiagnosis::FormatRejected),
         }
     }
 
     async fn ask(&self, spec: RunSpec, material: &BriefingMaterial) -> Answer {
         let mut stream = match self.ai.run(spec).await {
             Ok(stream) => stream,
-            Err(_error) => return Answer::Failed(BriefingFailure::ProviderUnavailable),
+            Err(error) => {
+                return Answer::Failed(BriefingDiagnosis::ProviderUnavailable(
+                    ProviderFailure::Start(error),
+                ));
+            }
         };
         let text = match drain(&mut stream).await {
             Drained::Text(text) if text.as_untrusted_str().trim().is_empty() => {
-                return Answer::Failed(BriefingFailure::EmptyResult);
+                return Answer::Failed(BriefingDiagnosis::EmptyResult);
             }
             Drained::Text(text) => text,
-            Drained::Failed(failure) => return Answer::Failed(failure),
+            Drained::Failed(diagnosis) => return Answer::Failed(diagnosis),
         };
         let held: Vec<Symbol> = material
             .holdings

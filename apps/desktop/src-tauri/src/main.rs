@@ -8550,6 +8550,48 @@ mod holdings_job_assembly_tests {
             assert_eq!(history.len(), 1, "보유 저장소의 계좌가 평가됨");
         });
     }
+
+    #[test]
+    fn a_failed_briefing_hands_its_diagnosis_to_the_scheduler() {
+        use tauri::Manager;
+        let now = at(1, 16);
+        let assembly = assemble(now);
+        assembly
+            .provider
+            .script_run()
+            .push(Ok(ScriptedAiEventStream::from_events(vec![
+                AiEvent::IsolationChecked(IsolationCheck::Rejected(
+                    application::IsolationFailure::NotInstalled,
+                )),
+            ])));
+        let ports = assembly.app.state::<Ports<HoldingJobPorts>>();
+        ports
+            .market_info
+            .script_calendar()
+            .push(Ok(calendar(&Market::Kr)));
+        ports
+            .market_info
+            .script_calendar()
+            .push(Ok(calendar(&Market::Us)));
+        let jobs = AppStoredJobs::<tauri::test::MockRuntime, HoldingJobPorts>::new(
+            assembly.app.handle().clone(),
+            assembly.repositories.clone(),
+        );
+        let result = tauri::async_runtime::block_on(BriefingPort::run(
+            &jobs,
+            domain::BriefingKind::ClosingReview,
+            now,
+        ))
+        .expect("브리핑");
+        assert_eq!(
+            result,
+            scheduler::BriefingRunResult::FailedWith(
+                application::BriefingDiagnosis::IsolationRejected(
+                    application::IsolationFailure::NotInstalled
+                )
+            )
+        );
+    }
 }
 
 #[cfg(test)]

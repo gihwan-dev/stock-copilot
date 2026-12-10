@@ -1,5 +1,6 @@
 mod activity;
 mod ai_queue;
+mod briefing_failure_code;
 mod briefing_jobs;
 mod code_jobs;
 mod engine;
@@ -77,6 +78,8 @@ pub use types::{
 
 #[cfg(test)]
 mod activity_tests;
+#[cfg(test)]
+mod briefing_failure_code_tests;
 #[cfg(test)]
 mod briefing_jobs_tests;
 #[cfg(test)]
