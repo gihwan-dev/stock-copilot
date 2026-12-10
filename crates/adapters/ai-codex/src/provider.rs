@@ -1,4 +1,9 @@
 use crate::app_server::CodexAppServerDecoder;
+use crate::group_sweep::{
+    DeadlineState, GroupProbe, GroupSignals, GroupTarget, LeaderStatus, OwnedLeaderSignals,
+    ProcessSignal, SWEEP_ATTEMPTS, SweepOutcome, WallDeadline, leader_status, learn_own_group,
+    sweep_group,
+};
 use crate::isolation::CodexIsolationExpectation;
 use application::{
     AiEvent, AiEventStream, AiProvider, AiRunId, AiUsage, ChatHistory, ChatRole, CliVersion,
@@ -26,11 +31,16 @@ const CODEX_HOME_ENV_KEY: &str = "CODEX_HOME";
 const MAX_LINE_BYTES: usize = 1_048_576_usize;
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 const WARM_SHUTDOWN_GRACE_MS: u64 = 150_u64;
+const LEADER_POLL_STEP_MS: u64 = 50_u64;
+const LEADER_WATCH_FIRST_MS: u64 = 1_000_u64;
+const LEADER_WATCH_MAX_MS: u64 = 30_000_u64;
 const DEFAULT_PREFLIGHT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const STREAM_IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 pub const CODEX_WARM_MAX_AGE_SECONDS: u64 = 240_u64;
 const MAX_WARM_HANDSHAKE_LINES: usize = 64_usize;
 
+#[cfg(test)]
+mod group_sweep_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
@@ -369,8 +379,15 @@ enum StopRequest {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sweeper {
+    Idle,
+    Active,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lifecycle {
-    Running(StopRequest),
+    Running { stop: StopRequest, sweeper: Sweeper },
+    Reaped(StopRequest),
     Closed,
 }
 
@@ -380,16 +397,37 @@ enum SignalOutcome {
     NotSent,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopMark {
+    Keep,
+    Interrupt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SweeperLaunch {
+    Start(GroupTarget),
+    Skip,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReapPlan {
+    Sweep(StopRequest),
+    Skip(StopRequest),
+}
+
 struct RunProcess {
-    pgid: u32,
+    group: Option<GroupTarget>,
     lifecycle: RwLock<Lifecycle>,
 }
 
 impl RunProcess {
     fn new(pgid: u32) -> Arc<Self> {
         Arc::new(Self {
-            pgid,
-            lifecycle: RwLock::new(Lifecycle::Running(StopRequest::NotRequested)),
+            group: GroupTarget::for_spawned_child(pgid).ok(),
+            lifecycle: RwLock::new(Lifecycle::Running {
+                stop: StopRequest::NotRequested,
+                sweeper: Sweeper::Idle,
+            }),
         })
     }
 
@@ -400,50 +438,249 @@ impl RunProcess {
         }
     }
 
-    fn kill(&self) -> SignalOutcome {
+    fn kill(self: &Arc<Self>) -> SignalOutcome {
+        self.kill_with(OwnedLeaderSignals::new())
+    }
+
+    fn kill_with<S>(self: &Arc<Self>, signals: S) -> SignalOutcome
+    where
+        S: GroupSignals + Send + 'static,
+    {
+        self.stop_with(signals, StopMark::Keep)
+    }
+
+    fn interrupt(self: &Arc<Self>) -> SignalOutcome {
+        self.stop_with(OwnedLeaderSignals::new(), StopMark::Interrupt)
+    }
+
+    fn stop_with<S>(self: &Arc<Self>, mut signals: S, mark: StopMark) -> SignalOutcome
+    where
+        S: GroupSignals + Send + 'static,
+    {
+        let launch = {
+            let mut lifecycle = self.lifecycle();
+            let Lifecycle::Running { stop, sweeper } = *lifecycle else {
+                return SignalOutcome::NotSent;
+            };
+            if let Some(group) = self.group {
+                signals.signal(group, ProcessSignal::Kill);
+            }
+            let marked = match mark {
+                StopMark::Keep => stop,
+                StopMark::Interrupt => StopRequest::Interrupted,
+            };
+            *lifecycle = Lifecycle::Running {
+                stop: marked,
+                sweeper: Sweeper::Active,
+            };
+            match (sweeper, self.group) {
+                (Sweeper::Idle, Some(group)) => SweeperLaunch::Start(group),
+                (Sweeper::Idle | Sweeper::Active, None) | (Sweeper::Active, Some(_)) => {
+                    SweeperLaunch::Skip
+                }
+            }
+        };
+        if let SweeperLaunch::Start(group) = launch {
+            let owner = Arc::clone(self);
+            let spawned = std::thread::Builder::new()
+                .name(String::from("codex-group-sweep"))
+                .spawn(move || owner.sweep_while_running(signals, group));
+            if spawned.is_err() {
+                self.mark_sweeper_idle();
+            }
+        }
+        SignalOutcome::Sent
+    }
+
+    fn sweep_while_running<S: GroupSignals>(&self, signals: S, group: GroupTarget) {
+        let mut gated = RunningSignals {
+            process: self,
+            inner: signals,
+        };
+        match sweep_group(&mut gated, group, SWEEP_ATTEMPTS) {
+            SweepOutcome::Vacant | SweepOutcome::BudgetSpent => {}
+        }
+        self.mark_sweeper_idle();
+    }
+
+    fn mark_sweeper_idle(&self) {
+        let mut lifecycle = self.lifecycle();
+        if let Lifecycle::Running { stop, .. } = *lifecycle {
+            *lifecycle = Lifecycle::Running {
+                stop,
+                sweeper: Sweeper::Idle,
+            };
+        }
+    }
+
+    fn signal_while_running(&self, signal: ProcessSignal) -> SignalOutcome {
+        self.signal_while_running_with(&mut OwnedLeaderSignals::new(), signal)
+    }
+
+    fn signal_while_running_with<S: GroupSignals>(
+        &self,
+        signals: &mut S,
+        signal: ProcessSignal,
+    ) -> SignalOutcome {
         let lifecycle = self.lifecycle();
-        match *lifecycle {
-            Lifecycle::Running(_) => {
-                send_signal(self.pgid, "KILL");
+        match (*lifecycle, self.group) {
+            (Lifecycle::Running { .. }, Some(group)) => {
+                signals.signal(group, signal);
                 SignalOutcome::Sent
             }
-            Lifecycle::Closed => SignalOutcome::NotSent,
+            (Lifecycle::Running { .. }, None) | (Lifecycle::Reaped(_) | Lifecycle::Closed, _) => {
+                SignalOutcome::NotSent
+            }
         }
     }
 
-    fn interrupt(&self) -> SignalOutcome {
-        let mut lifecycle = self.lifecycle();
-        match *lifecycle {
-            Lifecycle::Running(_) => {
-                *lifecycle = Lifecycle::Running(StopRequest::Interrupted);
-                send_signal(self.pgid, "KILL");
-                SignalOutcome::Sent
-            }
-            Lifecycle::Closed => SignalOutcome::NotSent,
+    fn is_running(&self) -> RunState {
+        let state = *self.lifecycle();
+        match state {
+            Lifecycle::Running { .. } => RunState::Running,
+            Lifecycle::Reaped(_) | Lifecycle::Closed => RunState::Released,
         }
     }
 
-    fn close(&self) -> StopRequest {
-        let mut lifecycle = self.lifecycle();
-        match *lifecycle {
-            Lifecycle::Running(stop) => {
-                send_signal(self.pgid, "KILL");
-                *lifecycle = Lifecycle::Closed;
-                stop
-            }
-            Lifecycle::Closed => StopRequest::NotRequested,
+    fn check_alive(&self, child: &mut Child) -> CodexWarmLiveness {
+        self.try_reap(child)
+    }
+
+    fn observe_leader(&self, child: &Child) -> CodexWarmLiveness {
+        match self.leader_status_with(child.id(), &mut leader_status) {
+            LeaderStatus::Exited => CodexWarmLiveness::Exited,
+            LeaderStatus::Live | LeaderStatus::Unknown => CodexWarmLiveness::Alive,
         }
+    }
+
+    fn leader_status_with<F>(&self, pid: u32, status_of: &mut F) -> LeaderStatus
+    where
+        F: FnMut(u32) -> LeaderStatus,
+    {
+        match self.is_running() {
+            RunState::Running => status_of(pid),
+            RunState::Released => LeaderStatus::Exited,
+        }
+    }
+
+    fn await_leader_exit(&self, child: &Child, grace_ms: u64) -> LeaderStatus {
+        self.await_leader_exit_with(child, grace_ms, leader_status)
+    }
+
+    fn await_leader_exit_with<F>(
+        &self,
+        child: &Child,
+        grace_ms: u64,
+        mut status_of: F,
+    ) -> LeaderStatus
+    where
+        F: FnMut(u32) -> LeaderStatus,
+    {
+        let mut deadline = WallDeadline::start(grace_ms);
+        loop {
+            let status = self.leader_status_with(child.id(), &mut status_of);
+            if status == LeaderStatus::Exited {
+                return status;
+            }
+            match deadline.wait_step(LEADER_POLL_STEP_MS) {
+                DeadlineState::Pending => {}
+                DeadlineState::Reached => return status,
+            }
+        }
+    }
+
+    fn sweep_owned_group<S: GroupSignals>(&self, signals: &mut S) {
+        if let Some(group) = self.group {
+            match sweep_group(signals, group, SWEEP_ATTEMPTS) {
+                SweepOutcome::Vacant | SweepOutcome::BudgetSpent => {}
+            }
+        }
+    }
+
+    fn try_reap(&self, child: &mut Child) -> CodexWarmLiveness {
+        let mut lifecycle = self.lifecycle();
+        let Lifecycle::Running { stop, .. } = *lifecycle else {
+            return CodexWarmLiveness::Exited;
+        };
+        let liveness = child
+            .try_wait()
+            .map_or(CodexWarmLiveness::Exited, |status| {
+                status.map_or(CodexWarmLiveness::Alive, |_exited| {
+                    CodexWarmLiveness::Exited
+                })
+            });
+        if liveness == CodexWarmLiveness::Exited {
+            *lifecycle = Lifecycle::Reaped(stop);
+        }
+        liveness
+    }
+
+    fn close_with<S: GroupSignals>(&self, signals: &mut S) -> ReapPlan {
+        let mut lifecycle = self.lifecycle();
+        let plan = match *lifecycle {
+            Lifecycle::Running { stop, .. } => {
+                if let Some(group) = self.group {
+                    signals.signal(group, ProcessSignal::Kill);
+                }
+                ReapPlan::Sweep(stop)
+            }
+            Lifecycle::Reaped(stop) => ReapPlan::Skip(stop),
+            Lifecycle::Closed => ReapPlan::Skip(StopRequest::NotRequested),
+        };
+        *lifecycle = Lifecycle::Closed;
+        plan
     }
 
     fn reap(&self, child: &mut Child) -> StopRequest {
-        let stop = self.close();
+        self.reap_with(&mut OwnedLeaderSignals::new(), child)
+    }
+
+    fn reap_with<S: GroupSignals>(&self, signals: &mut S, child: &mut Child) -> StopRequest {
+        let plan = self.close_with(signals);
         match child.kill() {
             Ok(()) | Err(_) => {}
         }
+        let stop = match plan {
+            ReapPlan::Sweep(stop) => {
+                self.sweep_owned_group(signals);
+                stop
+            }
+            ReapPlan::Skip(stop) => stop,
+        };
         match child.wait() {
             Ok(_) | Err(_) => {}
         }
         stop
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunState {
+    Running,
+    Released,
+}
+
+struct RunningSignals<'process, S> {
+    process: &'process RunProcess,
+    inner: S,
+}
+
+impl<S: GroupSignals> GroupSignals for RunningSignals<'_, S> {
+    fn signal(&mut self, _group: GroupTarget, signal: ProcessSignal) {
+        let _outcome = self
+            .process
+            .signal_while_running_with(&mut self.inner, signal);
+    }
+
+    fn probe(&mut self, group: GroupTarget) -> GroupProbe {
+        match self.process.is_running() {
+            RunState::Running => self.inner.probe(group),
+            RunState::Released => GroupProbe::Vacant,
+        }
+    }
+
+    fn pause(&mut self) {
+        self.inner.pause();
     }
 }
 
@@ -636,6 +873,79 @@ struct CodexWarmInner {
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
     decoder: CodexAppServerDecoder,
+    watch: Option<LeaderWatch>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WatchState {
+    Watching,
+    Exited,
+}
+
+struct LeaderWatch {
+    state: Arc<RwLock<WatchState>>,
+    _stop: mpsc::Sender<()>,
+}
+
+impl LeaderWatch {
+    fn start(process: &Arc<RunProcess>, pid: u32) -> Option<Self> {
+        Self::start_with(process, pid, leader_status)
+    }
+
+    fn start_with<F>(process: &Arc<RunProcess>, pid: u32, status_of: F) -> Option<Self>
+    where
+        F: FnMut(u32) -> LeaderStatus + Send + 'static,
+    {
+        let state = Arc::new(RwLock::new(WatchState::Watching));
+        let (stop, stop_rx) = mpsc::channel::<()>();
+        let owner = Arc::clone(process);
+        let shared = Arc::clone(&state);
+        std::thread::Builder::new()
+            .name(String::from("codex-leader-watch"))
+            .spawn(move || watch_leader(&owner, pid, &stop_rx, &shared, status_of))
+            .ok()
+            .map(|_handle| Self { state, _stop: stop })
+    }
+
+    fn liveness(&self) -> CodexWarmLiveness {
+        let state = match self.state.read() {
+            Ok(guard) => *guard,
+            Err(poisoned) => *poisoned.into_inner(),
+        };
+        match state {
+            WatchState::Watching => CodexWarmLiveness::Alive,
+            WatchState::Exited => CodexWarmLiveness::Exited,
+        }
+    }
+}
+
+fn watch_leader<F>(
+    process: &RunProcess,
+    pid: u32,
+    stop: &mpsc::Receiver<()>,
+    state: &RwLock<WatchState>,
+    mut status_of: F,
+) where
+    F: FnMut(u32) -> LeaderStatus,
+{
+    let mut interval_ms = LEADER_WATCH_FIRST_MS;
+    while stop.recv_timeout(std::time::Duration::from_millis(interval_ms))
+        == Err(mpsc::RecvTimeoutError::Timeout)
+    {
+        interval_ms = next_watch_interval(interval_ms);
+        if process.leader_status_with(pid, &mut status_of) == LeaderStatus::Exited {
+            let mut guard = match state.write() {
+                Ok(locked) => locked,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            *guard = WatchState::Exited;
+            return;
+        }
+    }
+}
+
+fn next_watch_interval(current_ms: u64) -> u64 {
+    current_ms.saturating_mul(2_u64).min(LEADER_WATCH_MAX_MS)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -644,32 +954,44 @@ enum InitializeHandshake {
     Send,
 }
 
-fn child_is_alive(child: &mut Child) -> bool {
-    match child.try_wait() {
-        Ok(None) => true,
-        Ok(Some(_)) | Err(_) => false,
-    }
-}
-
 impl CodexWarmInner {
+    fn watched(
+        guard: RunGuard,
+        stdin: ChildStdin,
+        reader: BufReader<ChildStdout>,
+        decoder: CodexAppServerDecoder,
+    ) -> Self {
+        let watch = LeaderWatch::start(&guard.process, guard.child.id());
+        Self {
+            guard,
+            stdin,
+            reader,
+            decoder,
+            watch,
+        }
+    }
+
+    fn liveness(&mut self) -> CodexWarmLiveness {
+        match &self.watch {
+            Some(watch) => watch.liveness(),
+            None => self.guard.process.check_alive(&mut self.guard.child),
+        }
+    }
+
     fn shutdown_gracefully(mut self) {
         {
+            let _stopped_watch = self.watch;
             let _closed_stdin = self.stdin;
             let _closed_reader = self.reader;
         }
-        send_signal(self.guard.process.pgid, "TERM");
-        let mut waited_ms = 0_u64;
-        let step_ms = 10_u64;
-        let (_wait_tx, wait_rx) = mpsc::channel::<()>();
-        while waited_ms < WARM_SHUTDOWN_GRACE_MS {
-            if !child_is_alive(&mut self.guard.child) {
-                break;
-            }
-            match wait_rx.recv_timeout(std::time::Duration::from_millis(step_ms)) {
-                Ok(()) | Err(_) => {}
-            }
-            waited_ms = waited_ms.saturating_add(step_ms);
-        }
+        let _sent = self
+            .guard
+            .process
+            .signal_while_running(ProcessSignal::Terminate);
+        let _status = self
+            .guard
+            .process
+            .await_leader_exit(&self.guard.child, WARM_SHUTDOWN_GRACE_MS);
         let _stop = self.guard.finish();
     }
 }
@@ -727,11 +1049,7 @@ impl CodexWarmSession {
         let Some(inner) = guard.as_mut() else {
             return CodexWarmLiveness::Exited;
         };
-        if child_is_alive(&mut inner.guard.child) {
-            CodexWarmLiveness::Alive
-        } else {
-            CodexWarmLiveness::Exited
-        }
+        inner.liveness()
     }
 
     pub fn shutdown(self) {
@@ -745,6 +1063,7 @@ impl Drop for CodexWarmSession {
     fn drop(&mut self) {
         if let Some(mut inner) = self.take_inner() {
             {
+                let _stopped_watch = inner.watch;
                 let _closed_stdin = inner.stdin;
                 let _closed_reader = inner.reader;
             }
@@ -864,6 +1183,7 @@ impl CodexProvider {
             remove_dir(&work_dir);
             return Err(unavailable());
         };
+        learn_own_group();
         let Ok(child) = command.spawn() else {
             remove_dir(&work_dir);
             return Err(unavailable());
@@ -971,16 +1291,13 @@ impl CodexProvider {
         }
         match check_result? {
             IsolationCheck::Passed => {
-                if !child_is_alive(&mut input.guard.child) {
+                if input.guard.process.observe_leader(&input.guard.child)
+                    == CodexWarmLiveness::Exited
+                {
                     return Err(unavailable());
                 }
                 Ok(CodexWarmOutcome::Ready(CodexWarmSession::new(
-                    CodexWarmInner {
-                        guard: input.guard,
-                        stdin: input.stdin,
-                        reader,
-                        decoder,
-                    },
+                    CodexWarmInner::watched(input.guard, input.stdin, reader, decoder),
                 )))
             }
             IsolationCheck::Rejected(failure) => {
@@ -1006,7 +1323,10 @@ impl CodexProvider {
         let Some(mut inner) = warm.into_inner() else {
             return Err(unavailable());
         };
-        if !child_is_alive(&mut inner.guard.child) {
+        {
+            let _stopped_watch = inner.watch.take();
+        }
+        if inner.guard.process.observe_leader(&inner.guard.child) == CodexWarmLiveness::Exited {
             {
                 let _closed_stdin = inner.stdin;
                 let _closed_reader = inner.reader;
@@ -1153,6 +1473,7 @@ impl CodexProvider {
             remove_dir(&work_dir);
             return Err(unavailable());
         };
+        learn_own_group();
         let Ok(child) = command.spawn() else {
             remove_dir(&work_dir);
             return Err(unavailable());
@@ -1819,23 +2140,6 @@ fn await_exit(mut reader: BufReader<ChildStdout>) {
         match finished.recv_timeout(STOP_GRACE) {
             Ok(()) | Err(_) => {}
         }
-    }
-}
-
-fn send_signal(pgid: u32, signal: &str) {
-    if pgid == 0_u32 {
-        return;
-    }
-    let target = format!("-{pgid}");
-    let outcome = Command::new("/bin/kill")
-        .env_clear()
-        .args(["-s", signal, "--", &target])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    match outcome {
-        Ok(_) | Err(_) => {}
     }
 }
 

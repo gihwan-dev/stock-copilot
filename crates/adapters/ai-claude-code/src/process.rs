@@ -1,11 +1,15 @@
 use crate::error::StreamDecodeError;
+use crate::group_sweep::{
+    GroupSignals, GroupTarget, OwnedLeaderSignals, SWEEP_ATTEMPTS, SweepOutcome, SweepPause,
+    learn_own_group, signal_group, sweep_group,
+};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock, RwLockWriteGuard};
+use std::sync::{Arc, RwLock, RwLockWriteGuard, mpsc};
 
 pub const MAX_STREAM_LINE_BYTES: usize = *application::StreamLineBytes::AI_CLI_LIMIT.as_usize();
 
@@ -19,7 +23,7 @@ pub enum ProcessSignal {
 }
 
 impl ProcessSignal {
-    const fn kill_arg(self) -> &'static str {
+    pub(crate) const fn kill_arg(self) -> &'static str {
         match self {
             Self::Interrupt => "INT",
             Self::Terminate => "TERM",
@@ -29,19 +33,8 @@ impl ProcessSignal {
 }
 
 pub fn send_signal_to_process_group(pgid: u32, signal: ProcessSignal) {
-    if pgid == 0_u32 {
-        return;
-    }
-    let target = format!("-{pgid}");
-    let outcome = Command::new("/bin/kill")
-        .env_clear()
-        .args(["-s", signal.kill_arg(), "--", &target])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    match outcome {
-        Ok(_) | Err(_) => {}
+    if let Ok(group) = GroupTarget::try_new(pgid) {
+        signal_group(group, signal);
     }
 }
 
@@ -51,9 +44,33 @@ pub(crate) enum ChildLiveness {
     Exited,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Termination {
+    NotStarted,
+    InProgress,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TerminationStart {
+    Started(Option<GroupTarget>),
+    AlreadyInProgress,
+    AlreadyReaped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReapState {
+    Reaped(ExitStatus),
+    Failed,
+    Pending,
+}
+
 #[derive(Debug)]
 enum ChildState {
-    Running { child: Child, pgid: u32 },
+    Running {
+        child: Child,
+        group: Option<GroupTarget>,
+        termination: Termination,
+    },
     Reaped(ExitStatus),
     ReapFailed,
 }
@@ -78,11 +95,15 @@ impl fmt::Debug for SharedChild {
 
 impl SharedChild {
     pub(crate) fn new(child: Child) -> Arc<Self> {
-        let pgid = child.id();
+        let group = GroupTarget::for_spawned_child(child.id()).ok();
         Arc::new(Self {
             cancel_requested: AtomicBool::new(false),
             interrupted: AtomicBool::new(false),
-            state: RwLock::new(ChildState::Running { child, pgid }),
+            state: RwLock::new(ChildState::Running {
+                child,
+                group,
+                termination: Termination::NotStarted,
+            }),
         })
     }
 
@@ -104,30 +125,155 @@ impl SharedChild {
     pub(crate) fn send_interrupt(&self) -> bool {
         let guard = self.lock_state();
         match &*guard {
-            ChildState::Running { pgid, .. } => {
+            ChildState::Running {
+                group,
+                termination: Termination::NotStarted,
+                ..
+            } => {
                 self.interrupted.store(true, Ordering::Release);
-                send_signal_to_process_group(*pgid, ProcessSignal::Interrupt);
+                if let Some(target) = group {
+                    signal_group(*target, ProcessSignal::Interrupt);
+                }
                 true
             }
-            ChildState::Reaped(_) | ChildState::ReapFailed => false,
+            ChildState::Running {
+                termination: Termination::InProgress,
+                ..
+            }
+            | ChildState::Reaped(_)
+            | ChildState::ReapFailed => false,
         }
     }
 
-    pub(crate) fn cancel_and_kill_nonblocking(&self) {
+    pub(crate) fn cancel_and_kill_nonblocking(self: &Arc<Self>) {
+        self.cancel_and_kill_with(OwnedLeaderSignals::new());
+    }
+
+    pub(crate) fn cancel_and_kill_with<S>(self: &Arc<Self>, mut signals: S)
+    where
+        S: GroupSignals + Send + 'static,
+    {
         self.cancel_requested.store(true, Ordering::Release);
-        let mut guard = self.lock_state();
-        if let ChildState::Running { child, pgid } = &mut *guard {
-            send_signal_to_process_group(*pgid, ProcessSignal::Kill);
-            match child.kill() {
-                Ok(()) | Err(_) => {}
-            }
+        let TerminationStart::Started(group) = self.begin_termination() else {
+            return;
+        };
+        let owner = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name(String::from("claude-cli-group-sweep"))
+            .spawn(move || owner.kill_group_then_finish(&mut signals, group));
+        if spawned.is_err() {
+            let mut fallback = OwnedLeaderSignals::new();
+            self.kill_group_then_finish(&mut fallback, group);
+        }
+    }
+
+    pub(crate) fn kill_reap_then<F>(self: &Arc<Self>, after: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.cancel_requested.store(true, Ordering::Release);
+        let (job_tx, job_rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let owner = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name(String::from("claude-cli-cleanup"))
+            .spawn(move || {
+                let _reaped = owner.kill_and_reap_blocking();
+                if let Ok(job) = job_rx.recv() {
+                    job();
+                }
+            });
+        let job: Box<dyn FnOnce() + Send> = Box::new(after);
+        let unsent = match spawned {
+            Ok(_) => job_tx.send(job).err().map(|returned| returned.0),
+            Err(_) => Some(job),
+        };
+        if let Some(inline) = unsent {
+            let _reaped = self.kill_and_reap_blocking();
+            inline();
         }
     }
 
     pub(crate) fn kill_and_reap_blocking(&self) -> Option<ExitStatus> {
         self.cancel_requested.store(true, Ordering::Release);
+        self.terminate_blocking(&mut OwnedLeaderSignals::new())
+    }
+
+    pub(crate) fn force_kill_and_reap_blocking(&self) -> Option<ExitStatus> {
+        self.terminate_blocking(&mut OwnedLeaderSignals::new())
+    }
+
+    pub(crate) fn terminate_blocking<S: GroupSignals>(
+        &self,
+        signals: &mut S,
+    ) -> Option<ExitStatus> {
+        match self.begin_termination() {
+            TerminationStart::Started(group) => self.kill_group_then_finish(signals, group),
+            TerminationStart::AlreadyInProgress | TerminationStart::AlreadyReaped => {}
+        }
+        self.await_reaped()
+    }
+
+    fn begin_termination(&self) -> TerminationStart {
         let mut guard = self.lock_state();
-        reap_guard_killed(&mut guard)
+        match &mut *guard {
+            ChildState::Running {
+                child,
+                group,
+                termination,
+            } => match termination {
+                Termination::NotStarted => {
+                    match child.kill() {
+                        Ok(()) | Err(_) => {}
+                    }
+                    *termination = Termination::InProgress;
+                    TerminationStart::Started(*group)
+                }
+                Termination::InProgress => TerminationStart::AlreadyInProgress,
+            },
+            ChildState::Reaped(_) | ChildState::ReapFailed => TerminationStart::AlreadyReaped,
+        }
+    }
+
+    fn kill_group_then_finish<S: GroupSignals>(&self, signals: &mut S, group: Option<GroupTarget>) {
+        if let Some(target) = group {
+            signals.signal(target, ProcessSignal::Kill);
+        }
+        self.finish_termination(signals, group);
+    }
+
+    fn finish_termination<S: GroupSignals>(&self, signals: &mut S, group: Option<GroupTarget>) {
+        if let Some(target) = group {
+            match sweep_group(signals, target, SWEEP_ATTEMPTS) {
+                SweepOutcome::Vacant | SweepOutcome::BudgetSpent => {}
+            }
+        }
+        let mut guard = self.lock_state();
+        if let ChildState::Running { child, .. } = &mut *guard {
+            *guard = match child.wait() {
+                Ok(status) => ChildState::Reaped(status),
+                Err(_) => ChildState::ReapFailed,
+            };
+        }
+    }
+
+    fn await_reaped(&self) -> Option<ExitStatus> {
+        let pause = SweepPause::new();
+        loop {
+            match self.reap_state() {
+                ReapState::Reaped(status) => return Some(status),
+                ReapState::Failed => return None,
+                ReapState::Pending => pause.step(),
+            }
+        }
+    }
+
+    fn reap_state(&self) -> ReapState {
+        let guard = self.lock_state();
+        match &*guard {
+            ChildState::Reaped(status) => ReapState::Reaped(*status),
+            ChildState::ReapFailed => ReapState::Failed,
+            ChildState::Running { .. } => ReapState::Pending,
+        }
     }
 
     pub(crate) fn check_liveness(&self) -> ChildLiveness {
@@ -139,15 +285,20 @@ impl SharedChild {
 
     pub(crate) fn send_terminate_blocking(&self) {
         let guard = self.lock_state();
-        if let ChildState::Running { pgid, .. } = &*guard {
-            send_signal_to_process_group(*pgid, ProcessSignal::Terminate);
+        if let ChildState::Running {
+            group: Some(target),
+            termination: Termination::NotStarted,
+            ..
+        } = &*guard
+        {
+            signal_group(*target, ProcessSignal::Terminate);
         }
     }
 
     pub(crate) fn reap_with_grace_blocking(&self, grace_ms: u64) -> Option<ExitStatus> {
         let mut waited_ms = 0_u64;
         let step_ms = 10_u64;
-        let (_wait_tx, wait_rx) = std::sync::mpsc::channel::<()>();
+        let (_wait_tx, wait_rx) = mpsc::channel::<()>();
         loop {
             match self.try_reap_if_exited() {
                 TryReapOutcome::StillRunning => {}
@@ -167,7 +318,11 @@ impl SharedChild {
     fn try_reap_if_exited(&self) -> TryReapOutcome {
         let mut guard = self.lock_state();
         match &mut *guard {
-            ChildState::Running { child, .. } => match child.try_wait() {
+            ChildState::Running {
+                child,
+                termination: Termination::NotStarted,
+                ..
+            } => match child.try_wait() {
                 Ok(Some(status)) => {
                     *guard = ChildState::Reaped(status);
                     TryReapOutcome::Exited(status)
@@ -178,65 +333,13 @@ impl SharedChild {
                     TryReapOutcome::Failed
                 }
             },
+            ChildState::Running {
+                termination: Termination::InProgress,
+                ..
+            } => TryReapOutcome::StillRunning,
             ChildState::Reaped(status) => TryReapOutcome::Exited(*status),
             ChildState::ReapFailed => TryReapOutcome::Failed,
         }
-    }
-
-    pub(crate) fn force_kill_and_reap_blocking(&self) -> Option<ExitStatus> {
-        let mut guard = self.lock_state();
-        reap_guard_forced(&mut guard)
-    }
-}
-
-fn reap_guard_killed(guard: &mut ChildState) -> Option<ExitStatus> {
-    match guard {
-        ChildState::Running { child, pgid } => {
-            let target_pgid = *pgid;
-            send_signal_to_process_group(target_pgid, ProcessSignal::Kill);
-            match child.kill() {
-                Ok(()) | Err(_) => {}
-            }
-            let waited = child.wait();
-            send_signal_to_process_group(target_pgid, ProcessSignal::Kill);
-            if let Ok(status) = waited {
-                *guard = ChildState::Reaped(status);
-                Some(status)
-            } else {
-                *guard = ChildState::ReapFailed;
-                None
-            }
-        }
-        ChildState::Reaped(status) => Some(*status),
-        ChildState::ReapFailed => None,
-    }
-}
-
-fn reap_guard_forced(guard: &mut ChildState) -> Option<ExitStatus> {
-    match guard {
-        ChildState::Running { child, pgid } => {
-            let target_pgid = *pgid;
-            terminate_running_child(child, target_pgid);
-            let waited = child.wait();
-            send_signal_to_process_group(target_pgid, ProcessSignal::Kill);
-            if let Ok(status) = waited {
-                *guard = ChildState::Reaped(status);
-                Some(status)
-            } else {
-                *guard = ChildState::ReapFailed;
-                None
-            }
-        }
-        ChildState::Reaped(status) => Some(*status),
-        ChildState::ReapFailed => None,
-    }
-}
-
-fn terminate_running_child(child: &mut Child, target_pgid: u32) {
-    send_signal_to_process_group(target_pgid, ProcessSignal::Terminate);
-    send_signal_to_process_group(target_pgid, ProcessSignal::Kill);
-    match child.kill() {
-        Ok(()) | Err(_) => {}
     }
 }
 
@@ -315,6 +418,7 @@ pub(crate) fn spawn_isolated_child(
             .map_err(|_error| io::Error::new(io::ErrorKind::InvalidInput, "non-utf8 mcp token"))?;
         command.env(crate::command::MCP_TOKEN_ENV_KEY, token_str);
     }
+    learn_own_group();
     let mut child = command.spawn()?;
     let stdin = child
         .stdin

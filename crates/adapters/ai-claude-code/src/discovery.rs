@@ -1,5 +1,9 @@
 use crate::command::{ApiKeyEnvState, HostEnvironment, McpConfigSource, prepare_run_workspace};
-use crate::process::{ProcessSignal, send_signal_to_process_group};
+use crate::group_sweep::{
+    DeadlineState, GroupSignals, GroupTarget, LeaderStatus, OwnedLeaderSignals, SWEEP_ATTEMPTS,
+    SweepOutcome, WallDeadline, leader_status, sweep_group,
+};
+use crate::process::ProcessSignal;
 use application::{
     AiCheckObservation, AiEnvironmentProblem, AiRunId, BugDiagnostic, CheckState,
     ClaudeInstallProblem, ClaudeLoginProblem, IsolationFailure, ResponseMismatch, RetryDelay,
@@ -11,7 +15,7 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -20,7 +24,7 @@ const MAX_PROBE_STDOUT_BYTES: usize = 16_384_usize;
 pub const DEFAULT_PROBE_TIMEOUT_MS: u64 = 10_000_u64;
 const POST_EXIT_STDOUT_GRACE_MS: u64 = 150_u64;
 const POST_KILL_STDOUT_GRACE_MS: u64 = 500_u64;
-const PROBE_POLL_STEP_MS: u64 = 10_u64;
+const PROBE_POLL_STEP_MS: u64 = 50_u64;
 const PATH_MARKER_BEGIN: &str = "__SC_LOGIN_PATH_BEGIN__";
 const PATH_MARKER_END: &str = "__SC_LOGIN_PATH_END__";
 
@@ -430,54 +434,86 @@ enum ProbeRunResult {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChildWaitOutcome {
-    Exited(ExitStatus),
+    Exited,
     TimedOut,
-    Failed,
 }
 
-fn wait_child_bounded(child: &mut Child, pgid: u32, timeout_ms: u64) -> ChildWaitOutcome {
-    let (_wait_tx, wait_rx) = mpsc::channel::<()>();
-    let mut waited_ms = 0_u64;
+fn wait_child_bounded(
+    child: &mut Child,
+    group: Option<GroupTarget>,
+    timeout_ms: u64,
+) -> ChildWaitOutcome {
+    wait_child_bounded_with(child, group, timeout_ms, leader_status)
+}
+
+fn wait_child_bounded_with<F>(
+    child: &mut Child,
+    group: Option<GroupTarget>,
+    timeout_ms: u64,
+    mut status_of: F,
+) -> ChildWaitOutcome
+where
+    F: FnMut(u32) -> LeaderStatus,
+{
+    let mut deadline = WallDeadline::start(timeout_ms);
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return ChildWaitOutcome::Exited(status),
-            Ok(None) => {}
-            Err(_) => {
-                force_kill_probe_group(child, pgid);
-                return ChildWaitOutcome::Failed;
+        match status_of(child.id()) {
+            LeaderStatus::Exited => return ChildWaitOutcome::Exited,
+            LeaderStatus::Live | LeaderStatus::Unknown => {}
+        }
+        match deadline.wait_step(PROBE_POLL_STEP_MS) {
+            DeadlineState::Pending => {}
+            DeadlineState::Reached => {
+                force_kill_probe_group(child, group);
+                return ChildWaitOutcome::TimedOut;
             }
         }
-        if waited_ms >= timeout_ms {
-            force_kill_probe_group(child, pgid);
-            return ChildWaitOutcome::TimedOut;
-        }
-        match wait_rx.recv_timeout(Duration::from_millis(PROBE_POLL_STEP_MS)) {
-            Ok(()) | Err(_) => {}
-        }
-        waited_ms = waited_ms.saturating_add(PROBE_POLL_STEP_MS);
     }
 }
 
-fn force_kill_probe_group(child: &mut Child, pgid: u32) {
-    send_signal_to_process_group(pgid, ProcessSignal::Terminate);
-    send_signal_to_process_group(pgid, ProcessSignal::Kill);
+fn force_kill_probe_group(child: &mut Child, group: Option<GroupTarget>) {
+    force_kill_probe_group_with(&mut OwnedLeaderSignals::new(), child, group);
+}
+
+pub(crate) fn force_kill_probe_group_with<S: GroupSignals>(
+    signals: &mut S,
+    child: &mut Child,
+    group: Option<GroupTarget>,
+) {
+    if let Some(target) = group {
+        signals.signal(target, ProcessSignal::Terminate);
+        signals.signal(target, ProcessSignal::Kill);
+    }
     match child.kill() {
         Ok(()) | Err(_) => {}
     }
+    sweep_probe_group_with(signals, group);
     match child.wait() {
         Ok(_) | Err(_) => {}
     }
-    send_signal_to_process_group(pgid, ProcessSignal::Kill);
+}
+
+fn sweep_probe_group(group: Option<GroupTarget>) {
+    sweep_probe_group_with(&mut OwnedLeaderSignals::new(), group);
+}
+
+fn sweep_probe_group_with<S: GroupSignals>(signals: &mut S, group: Option<GroupTarget>) {
+    if let Some(target) = group {
+        match sweep_group(signals, target, SWEEP_ATTEMPTS) {
+            SweepOutcome::Vacant | SweepOutcome::BudgetSpent => {}
+        }
+    }
 }
 
 fn run_short_probe_command(command: &mut Command, timeout_ms: u64) -> ProbeRunResult {
     let Ok(mut child) = command.spawn() else {
         return ProbeRunResult::Failed;
     };
-    let pgid = child.id();
+    let group = GroupTarget::for_spawned_child(child.id()).ok();
     let Some(stdout) = child.stdout.take() else {
-        force_kill_probe_group(&mut child, pgid);
+        force_kill_probe_group(&mut child, group);
         return ProbeRunResult::Failed;
     };
     let (read_tx, read_rx) = mpsc::sync_channel::<Option<Vec<u8>>>(1_usize);
@@ -490,15 +526,17 @@ fn run_short_probe_command(command: &mut Command, timeout_ms: u64) -> ProbeRunRe
             }
         });
     if spawned_reader.is_err() {
-        force_kill_probe_group(&mut child, pgid);
+        force_kill_probe_group(&mut child, group);
         return ProbeRunResult::Failed;
     }
-    let exit_status = match wait_child_bounded(&mut child, pgid, timeout_ms) {
-        ChildWaitOutcome::Exited(status) => status,
+    match wait_child_bounded(&mut child, group, timeout_ms) {
+        ChildWaitOutcome::Exited => {}
         ChildWaitOutcome::TimedOut => return ProbeRunResult::TimedOut,
-        ChildWaitOutcome::Failed => return ProbeRunResult::Failed,
+    }
+    let maybe_bytes = collect_probe_stdout(group, &read_rx);
+    let Ok(exit_status) = child.wait() else {
+        return ProbeRunResult::Failed;
     };
-    let maybe_bytes = collect_probe_stdout(pgid, &read_rx);
     let Some(raw_bytes) = maybe_bytes else {
         return ProbeRunResult::Failed;
     };
@@ -513,9 +551,12 @@ fn run_short_probe_command(command: &mut Command, timeout_ms: u64) -> ProbeRunRe
     ProbeRunResult::Completed(ProbeCommandOutput { stdout: text, exit })
 }
 
-fn collect_probe_stdout(pgid: u32, read_rx: &mpsc::Receiver<Option<Vec<u8>>>) -> Option<Vec<u8>> {
+fn collect_probe_stdout(
+    group: Option<GroupTarget>,
+    read_rx: &mpsc::Receiver<Option<Vec<u8>>>,
+) -> Option<Vec<u8>> {
     let first = read_rx.recv_timeout(Duration::from_millis(POST_EXIT_STDOUT_GRACE_MS));
-    send_signal_to_process_group(pgid, ProcessSignal::Kill);
+    sweep_probe_group(group);
     if let Ok(bytes) = first {
         bytes
     } else {
@@ -535,3 +576,6 @@ fn read_bounded_stdout(stdout: std::process::ChildStdout) -> Option<Vec<u8>> {
     }
     Some(buffer)
 }
+
+#[cfg(test)]
+mod tests;

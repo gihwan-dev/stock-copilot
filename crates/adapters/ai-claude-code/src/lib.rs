@@ -7,6 +7,7 @@ mod config_dir;
 mod decoder;
 mod discovery;
 mod error;
+mod group_sweep;
 mod isolation;
 mod parse;
 mod process;
