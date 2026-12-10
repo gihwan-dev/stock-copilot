@@ -10,8 +10,9 @@ use crate::{Amount, KnownMarket, Symbol};
 
 mod sector_scope;
 use sector_scope::{
-    MetricScope, QuarterCoverage, annual_growth_anchor, growth_weights, operating_growth_floor,
-    quality_weights, standardize_scoped, value_weights,
+    MetricScope, OperatingCashFlow, QuarterCoverage, annual_growth_anchor, growth_weights,
+    operating_cash_flow, operating_growth_floor, quality_weights, standardize_scoped,
+    value_weights,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -432,9 +433,9 @@ pub fn evaluate_hard_filters(input: &QuantStockInput) -> Vec<HardFilterCode> {
     }
     if let Some(growth) = input.share_growth_1y_pct {
         let dilution = growth.as_decimal();
-        if dilution >= Decimal::from(30_u32)
-            || (dilution >= Decimal::from(20_u32) && input.ocf_ttm.as_decimal() <= Decimal::ZERO)
-        {
+        let cash_burn = operating_cash_flow(input.sector) == OperatingCashFlow::Reported
+            && input.ocf_ttm.as_decimal() <= Decimal::ZERO;
+        if dilution >= Decimal::from(30_u32) || (dilution >= Decimal::from(20_u32) && cash_burn) {
             codes.push(HardFilterCode::H5ExcessiveDilution);
         }
     }

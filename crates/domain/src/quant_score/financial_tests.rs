@@ -3,8 +3,9 @@ use rust_decimal::Decimal;
 use super::sector_scope::{QuarterCoverage, growth_weights, quality_weights, value_weights};
 use super::tests::{amt, sample_stock};
 use super::{
-    CrossSectionSampleBasis, NegativeEquityClass, QuantPositionRole, QuantScoredRow,
-    QuantSectorBucket, QuantStockInput, score_market_universe,
+    CrossSectionSampleBasis, HardFilterCode, NegativeEquityClass, QuantPositionRole,
+    QuantScoredRow, QuantSectorBucket, QuantStockInput, evaluate_hard_filters,
+    score_market_universe,
 };
 use crate::Amount;
 
@@ -191,4 +192,35 @@ fn a_small_universe_grows_financials_on_operating_profit_not_revenue() {
         row_of(&slowed, "105560").growth_score.as_decimal()
             < row_of(&before, "105560").growth_score.as_decimal()
     );
+}
+
+fn diluted(mut stock: QuantStockInput, growth_pct: i64) -> Vec<HardFilterCode> {
+    stock.share_growth_1y_pct = Some(amt(growth_pct, 0));
+    evaluate_hard_filters(&stock)
+        .into_iter()
+        .filter(|code| *code == HardFilterCode::H5ExcessiveDilution)
+        .collect()
+}
+
+#[test]
+fn reported_financials_are_judged_on_dilution_alone_without_the_unread_cash_flow() {
+    let bank = financial("105560", 1);
+    assert_eq!(diluted(bank.clone(), 25), Vec::new());
+    assert_eq!(diluted(bank, 30), vec![HardFilterCode::H5ExcessiveDilution]);
+    let mut named = financial("055550", 1);
+    named.sector = QuantSectorBucket::Financials;
+    assert_eq!(
+        diluted(named, 25),
+        vec![HardFilterCode::H5ExcessiveDilution]
+    );
+    let mut burning = technology("005930", 1);
+    burning.ocf_ttm = amt(-1, 0);
+    assert_eq!(
+        diluted(burning.clone(), 20),
+        vec![HardFilterCode::H5ExcessiveDilution]
+    );
+    assert_eq!(diluted(burning, 19), Vec::new());
+    let mut earning = technology("000660", 1);
+    earning.ocf_ttm = amt(1, 0);
+    assert_eq!(diluted(earning, 25), Vec::new());
 }

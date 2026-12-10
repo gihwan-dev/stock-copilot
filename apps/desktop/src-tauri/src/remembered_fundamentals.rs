@@ -443,7 +443,76 @@ fn keep<T: Clone>(
     Some(cached)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatementScope {
+    Consolidated,
+    NotShown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShareRefresh {
+    Settled,
+    Pending,
+}
+
+fn statement_scope(statements: &[FinancialStatement]) -> StatementScope {
+    let consolidated = statements
+        .iter()
+        .flat_map(FinancialStatement::lines)
+        .any(|line| line.label().as_untrusted_str().contains("비지배"));
+    if consolidated {
+        StatementScope::Consolidated
+    } else {
+        StatementScope::NotShown
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScopeChange {
+    Narrowed,
+    Kept,
+}
+
+fn scope_change(old: &Entry<Vec<FinancialStatement>>, fresh: &[FinancialStatement]) -> ScopeChange {
+    let old_scope = match old {
+        Entry::Available(kept) => statement_scope(kept),
+        Entry::NoData { .. } => StatementScope::NotShown,
+    };
+    match (old_scope, statement_scope(fresh)) {
+        (StatementScope::Consolidated, StatementScope::NotShown) => ScopeChange::Narrowed,
+        (StatementScope::Consolidated | StatementScope::NotShown, StatementScope::Consolidated)
+        | (StatementScope::NotShown, StatementScope::NotShown) => ScopeChange::Kept,
+    }
+}
+
 impl<F: Fundamentals> RememberedFundamentals<F> {
+    async fn refresh_share_count(
+        &self,
+        symbol: &Symbol,
+        period_end: CalendarDate,
+        store: &Arc<dyn DynFundamentalsCache>,
+    ) -> ShareRefresh {
+        let Ok(Some(CachedFundamentals::Available(old))) =
+            store.load_share_count(symbol, period_end).await
+        else {
+            return ShareRefresh::Settled;
+        };
+        if old.source() != FinancialSource::Dart {
+            return ShareRefresh::Settled;
+        }
+        let key = (symbol.clone(), period_end);
+        let Ok(read @ DataAvailability::Available(_)) =
+            self.inner.share_count(symbol, period_end).await
+        else {
+            insert_entry(&self.shares, key, Entry::Available(old));
+            return ShareRefresh::Pending;
+        };
+        if let Some(fresh) = keep(&self.shares, key, &read, self.clock.as_ref()) {
+            let _saved = store.save_share_count(symbol, period_end, &fresh).await;
+        }
+        ShareRefresh::Settled
+    }
+
     async fn refresh_codes(
         &self,
         symbol: &Symbol,
@@ -452,14 +521,23 @@ impl<F: Fundamentals> RememberedFundamentals<F> {
         old: Entry<Vec<FinancialStatement>>,
     ) -> Option<DataAvailability<Vec<FinancialStatement>>> {
         let key = (symbol.clone(), period_end);
-        let Ok(read @ DataAvailability::Available(_)) =
-            self.inner.statements(symbol, period_end).await
-        else {
-            insert_entry(&self.statements, key, old);
-            return None;
+        let fresh = match self.inner.statements(symbol, period_end).await {
+            Ok(DataAvailability::Available(fresh))
+                if scope_change(&old, &fresh) == ScopeChange::Kept =>
+            {
+                fresh
+            }
+            Ok(_) | Err(_) => {
+                insert_entry(&self.statements, key, old);
+                return None;
+            }
         };
-        if let Some(fresh) = keep(&self.statements, key, &read, self.clock.as_ref()) {
-            let _saved = store.save_statements(symbol, period_end, &fresh).await;
+        let shares = self.refresh_share_count(symbol, period_end, store).await;
+        let read = DataAvailability::Available(fresh);
+        if let Some(kept) = keep(&self.statements, key, &read, self.clock.as_ref())
+            && shares == ShareRefresh::Settled
+        {
+            let _saved = store.save_statements(symbol, period_end, &kept).await;
         }
         Some(read)
     }

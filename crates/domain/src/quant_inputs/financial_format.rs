@@ -170,10 +170,23 @@ fn coded_or_named(
         .or_else(|| first_match_with_policy(parsed, section, names, policy))
 }
 
-fn credit_loss_names() -> [AccountPattern; 2] {
-    ["신용손실충당금전입액", "금융자산신용손실충당금전입액"]
-        .map(AccountName::new)
-        .map(AccountPattern::normal)
+fn credit_loss_signals() -> [[AccountPattern; 2]; 2] {
+    [
+        ["신용손실충당금전입액", "신용이익(손실)충당금전입액"],
+        [
+            "금융자산신용손실충당금전입액",
+            "금융자산신용이익(손실)충당금전입액",
+        ],
+    ]
+    .map(|names| names.map(AccountName::new).map(AccountPattern::normal))
+}
+
+fn named_signals() -> Vec<Vec<AccountPattern>> {
+    financial_income_names()
+        .into_iter()
+        .map(|pattern| vec![pattern])
+        .chain(credit_loss_signals().into_iter().map(Vec::from))
+        .collect()
 }
 
 fn coded_layout(parsed: &[ParsedLine<'_>]) -> StatementLayout {
@@ -204,12 +217,9 @@ fn named_layout(parsed: &[ParsedLine<'_>]) -> StatementLayout {
     let policy = LossSignPolicy::KeepSigned;
     let general_signature =
         first_match_with_policy(parsed, income, &general_signature_names(), policy);
-    let evidence = financial_income_names()
-        .into_iter()
-        .chain(credit_loss_names())
-        .filter(|pattern| {
-            first_match_with_policy(parsed, income, std::slice::from_ref(pattern), policy).is_some()
-        })
+    let evidence = named_signals()
+        .iter()
+        .filter(|signal| first_match_with_policy(parsed, income, signal, policy).is_some())
         .count();
     match (general_signature, evidence) {
         (None, 2..) => StatementLayout::Financial,

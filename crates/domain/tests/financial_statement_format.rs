@@ -262,4 +262,44 @@ mod tests {
             StatementLayout::General
         );
     }
+
+    #[test]
+    fn credit_loss_names_rewritten_as_profit_or_loss_still_count_once() {
+        let renamed = lines(&[
+            ("BS: 자산총계", 1_500),
+            ("BS: 지배주주지분", 133),
+            ("CIS: 수수료수익", 25),
+            ("CIS: 신용이익(손실)충당금전입액", 2),
+            ("CIS: 영업이익", 19),
+            ("CIS: 당기순이익", 16),
+        ]);
+        assert_eq!(
+            scoring_statement_layout(&renamed),
+            StatementLayout::Financial
+        );
+        let separate_bank = lines(&[
+            ("BS: 자산총계", 764),
+            ("BS: 자본총계", 67),
+            ("CIS: 2. 수수료수익", 3),
+            ("CIS: Ⅲ. 금융자산신용이익(손실)충당금전입액", 1),
+            ("CIS: IV. 영업이익", 6),
+            ("CIS: IX. 당기순이익", 5),
+        ]);
+        assert_eq!(
+            scoring_statement_layout(&separate_bank),
+            StatementLayout::Financial
+        );
+        let both_spellings = lines(&[
+            ("BS: 자산총계", 7_000),
+            ("BS: 자본총계", 500),
+            ("IS: 신용손실충당금전입액", -3),
+            ("IS: 신용이익(손실)충당금전입액", 2),
+            ("IS: 영업이익", 60),
+            ("IS: 당기순이익", 40),
+        ]);
+        assert_eq!(
+            scoring_statement_layout(&both_spellings),
+            StatementLayout::General
+        );
+    }
 }

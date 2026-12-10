@@ -20,6 +20,12 @@ pub(super) enum QuarterCoverage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OperatingCashFlow {
+    Reported,
+    NotRead,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MetricUse {
     Used,
     Unused,
@@ -29,6 +35,13 @@ enum MetricUse {
 enum SectorKind {
     FinancialStatement,
     Standard,
+}
+
+pub(super) fn operating_cash_flow(sector: QuantSectorBucket) -> OperatingCashFlow {
+    match sector_kind(sector) {
+        SectorKind::FinancialStatement => OperatingCashFlow::NotRead,
+        SectorKind::Standard => OperatingCashFlow::Reported,
+    }
 }
 
 fn sector_kind(sector: QuantSectorBucket) -> SectorKind {
