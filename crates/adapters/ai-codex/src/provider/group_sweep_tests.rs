@@ -1,13 +1,20 @@
-use super::{CodexWarmLiveness, RunProcess, SignalOutcome, StopRequest};
+use super::{
+    CodexWarmInner, CodexWarmLiveness, CodexWarmSession, LeaderWatch, RunGuard, RunProcess,
+    RunState, SignalOutcome, StopRequest,
+};
+use crate::app_server::CodexAppServerDecoder;
 use crate::group_sweep::{
     GroupProbe, GroupSignals, GroupTarget, LeaderStatus, OwnedLeaderSignals, ProcessSignal,
-    probe_group,
+    leader_status, probe_group,
 };
-use std::collections::VecDeque;
+use crate::isolation::CodexIsolationExpectation;
+use application::RunKind;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::mpsc;
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 const GATE_LIMIT: Duration = Duration::from_secs(10);
@@ -362,5 +369,148 @@ fn real_kill_clears_the_whole_group() {
     assert_eq!(process.kill(), SignalOutcome::Sent);
 
     drain(stdout);
+    assert_eq!(process.reap(&mut child), StopRequest::NotRequested);
+}
+
+struct WarmChild {
+    guard: RunGuard,
+    process: Arc<RunProcess>,
+    stdin: ChildStdin,
+    reader: BufReader<ChildStdout>,
+}
+
+fn spawn_warm_child(script: &str) -> WarmChild {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0_i32)
+        .spawn()
+        .expect("spawn warm child");
+    let stdin = child.stdin.take().expect("stdin");
+    let reader = BufReader::new(child.stdout.take().expect("stdout"));
+    let process = RunProcess::new(child.id());
+    let guard = RunGuard {
+        child,
+        process: Arc::clone(&process),
+        registration: None,
+        work_dir: PathBuf::from("/nonexistent/codex-warm-watch-test"),
+    };
+    WarmChild {
+        guard,
+        process,
+        stdin,
+        reader,
+    }
+}
+
+fn test_decoder() -> CodexAppServerDecoder {
+    CodexAppServerDecoder::new(CodexIsolationExpectation::new(
+        RunKind::Analysis,
+        BTreeSet::new(),
+        None,
+        None,
+    ))
+}
+
+fn wait_for_warm_exit(session: &CodexWarmSession) -> CodexWarmLiveness {
+    let (_keep, wait) = mpsc::channel::<()>();
+    let mut liveness = session.liveness();
+    for _attempt in 0_u32..400_u32 {
+        if liveness == CodexWarmLiveness::Exited {
+            break;
+        }
+        match wait.recv_timeout(Duration::from_millis(50_u64)) {
+            Ok(()) | Err(_) => {}
+        }
+        liveness = session.liveness();
+    }
+    liveness
+}
+
+#[test]
+fn a_warm_leader_that_exits_alone_leaves_its_group_for_the_shutdown_to_clear() {
+    let mut warm = spawn_warm_child("sleep 30 </dev/null >/dev/null 2>&1 & echo $!");
+    let group = GroupTarget::for_spawned_child(warm.guard.child.id()).expect("child group");
+    let mut line = String::new();
+    let _read = warm.reader.read_line(&mut line).expect("member pid line");
+    let process = Arc::clone(&warm.process);
+    let session = CodexWarmSession::new(CodexWarmInner::watched(
+        warm.guard,
+        warm.stdin,
+        warm.reader,
+        test_decoder(),
+    ));
+
+    assert_eq!(wait_for_warm_exit(&session), CodexWarmLiveness::Exited);
+    assert_eq!(process.is_running(), RunState::Running, "leader not reaped");
+    assert_eq!(probe_group(group), GroupProbe::Occupied, "member remains");
+
+    session.shutdown();
+
+    assert_eq!(probe_group(group), GroupProbe::Vacant);
+}
+
+#[test]
+fn warm_liveness_reads_only_the_watch_and_never_reaps_the_leader() {
+    let warm = spawn_warm_child("exit 0");
+    let pid = warm.guard.child.id();
+    let (seen_tx, seen) = mpsc::channel::<()>();
+    let watch = LeaderWatch::start_with(&warm.process, pid, move |_pid| {
+        match seen_tx.send(()) {
+            Ok(()) | Err(_) => {}
+        }
+        LeaderStatus::Live
+    });
+    assert!(watch.is_some(), "watch thread starts");
+    let process = Arc::clone(&warm.process);
+    let session = CodexWarmSession::new(CodexWarmInner {
+        guard: warm.guard,
+        stdin: warm.stdin,
+        reader: warm.reader,
+        decoder: test_decoder(),
+        watch,
+    });
+    let (_keep, wait) = mpsc::channel::<()>();
+    let mut leader = leader_status(pid);
+    for _attempt in 0_u32..400_u32 {
+        if leader == LeaderStatus::Exited {
+            break;
+        }
+        match wait.recv_timeout(Duration::from_millis(25_u64)) {
+            Ok(()) | Err(_) => {}
+        }
+        leader = leader_status(pid);
+    }
+    assert_eq!(leader, LeaderStatus::Exited, "the real leader is gone");
+    for _poll in 0_u32..2_u32 {
+        assert_eq!(seen.recv_timeout(Duration::from_secs(10)), Ok(()));
+    }
+
+    assert_eq!(session.liveness(), CodexWarmLiveness::Alive);
+    assert_eq!(process.is_running(), RunState::Running);
+
+    session.shutdown();
+    assert_eq!(process.is_running(), RunState::Released);
+}
+
+#[test]
+fn the_shutdown_grace_wait_is_bounded_by_wall_time_not_by_check_count() {
+    let mut child = spawn_sleep();
+    let process = RunProcess::new(child.id());
+    let (_keep, stall) = mpsc::channel::<()>();
+    let mut checks = 0_u32;
+
+    let status = process.await_leader_exit_with(&child, 150_u64, |_pid| {
+        checks = checks.saturating_add(1_u32);
+        match stall.recv_timeout(Duration::from_millis(400_u64)) {
+            Ok(()) | Err(_) => {}
+        }
+        LeaderStatus::Live
+    });
+
+    assert_eq!(status, LeaderStatus::Live);
+    assert!(checks <= 2_u32, "{checks} checks for a 150ms grace");
     assert_eq!(process.reap(&mut child), StopRequest::NotRequested);
 }

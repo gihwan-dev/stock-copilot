@@ -321,3 +321,79 @@ impl GroupSignals for OwnedLeaderSignals {
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeadlineState {
+    Pending,
+    Reached,
+}
+
+pub(crate) enum WallDeadline {
+    Timer {
+        reached: mpsc::Receiver<()>,
+        _release: mpsc::Sender<()>,
+    },
+    Steps {
+        waited_ms: u64,
+        limit_ms: u64,
+        _keep: mpsc::Sender<()>,
+        pause: mpsc::Receiver<()>,
+    },
+}
+
+impl WallDeadline {
+    pub(crate) fn start(limit_ms: u64) -> Self {
+        let (reached_tx, reached) = mpsc::channel::<()>();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let spawned = std::thread::Builder::new()
+            .name(String::from("cli-wall-deadline"))
+            .spawn(move || run_wall_timer(&release_rx, &reached_tx, limit_ms));
+        if spawned.is_ok() {
+            return Self::Timer {
+                reached,
+                _release: release,
+            };
+        }
+        let (keep, pause) = mpsc::channel::<()>();
+        Self::Steps {
+            waited_ms: 0_u64,
+            limit_ms,
+            _keep: keep,
+            pause,
+        }
+    }
+
+    pub(crate) fn wait_step(&mut self, step_ms: u64) -> DeadlineState {
+        let step = Duration::from_millis(step_ms);
+        match self {
+            Self::Timer { reached, .. } => match reached.recv_timeout(step) {
+                Err(mpsc::RecvTimeoutError::Timeout) => DeadlineState::Pending,
+                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => DeadlineState::Reached,
+            },
+            Self::Steps {
+                waited_ms,
+                limit_ms,
+                pause,
+                ..
+            } => {
+                if *waited_ms >= *limit_ms {
+                    return DeadlineState::Reached;
+                }
+                match pause.recv_timeout(step) {
+                    Ok(()) | Err(_) => {}
+                }
+                *waited_ms = waited_ms.saturating_add(step_ms);
+                DeadlineState::Pending
+            }
+        }
+    }
+}
+
+fn run_wall_timer(release: &mpsc::Receiver<()>, reached: &mpsc::Sender<()>, limit_ms: u64) {
+    if release.recv_timeout(Duration::from_millis(limit_ms)) == Err(mpsc::RecvTimeoutError::Timeout)
+    {
+        match reached.send(()) {
+            Ok(()) | Err(_) => {}
+        }
+    }
+}

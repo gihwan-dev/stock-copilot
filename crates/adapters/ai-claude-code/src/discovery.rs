@@ -1,7 +1,7 @@
 use crate::command::{ApiKeyEnvState, HostEnvironment, McpConfigSource, prepare_run_workspace};
 use crate::group_sweep::{
-    GroupSignals, GroupTarget, LeaderStatus, OwnedLeaderSignals, SWEEP_ATTEMPTS, SweepOutcome,
-    leader_status, sweep_group,
+    DeadlineState, GroupSignals, GroupTarget, LeaderStatus, OwnedLeaderSignals, SWEEP_ATTEMPTS,
+    SweepOutcome, WallDeadline, leader_status, sweep_group,
 };
 use crate::process::ProcessSignal;
 use application::{
@@ -440,95 +440,30 @@ enum ChildWaitOutcome {
     TimedOut,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DeadlineState {
-    Pending,
-    Reached,
-}
-
-enum ProbeDeadline {
-    Timer {
-        reached: mpsc::Receiver<()>,
-        _release: mpsc::Sender<()>,
-    },
-    Steps {
-        waited_ms: u64,
-        limit_ms: u64,
-        _keep: mpsc::Sender<()>,
-        pause: mpsc::Receiver<()>,
-    },
-}
-
-impl ProbeDeadline {
-    fn start(timeout_ms: u64) -> Self {
-        let (reached_tx, reached) = mpsc::channel::<()>();
-        let (release, release_rx) = mpsc::channel::<()>();
-        let spawned = std::thread::Builder::new()
-            .name(String::from("claude-probe-deadline"))
-            .spawn(move || run_probe_timer(&release_rx, &reached_tx, timeout_ms));
-        if spawned.is_ok() {
-            return Self::Timer {
-                reached,
-                _release: release,
-            };
-        }
-        let (keep, pause) = mpsc::channel::<()>();
-        Self::Steps {
-            waited_ms: 0_u64,
-            limit_ms: timeout_ms,
-            _keep: keep,
-            pause,
-        }
-    }
-
-    fn wait_step(&mut self) -> DeadlineState {
-        let step = Duration::from_millis(PROBE_POLL_STEP_MS);
-        match self {
-            Self::Timer { reached, .. } => match reached.recv_timeout(step) {
-                Err(mpsc::RecvTimeoutError::Timeout) => DeadlineState::Pending,
-                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => DeadlineState::Reached,
-            },
-            Self::Steps {
-                waited_ms,
-                limit_ms,
-                pause,
-                ..
-            } => {
-                if *waited_ms >= *limit_ms {
-                    return DeadlineState::Reached;
-                }
-                match pause.recv_timeout(step) {
-                    Ok(()) | Err(_) => {}
-                }
-                *waited_ms = waited_ms.saturating_add(PROBE_POLL_STEP_MS);
-                DeadlineState::Pending
-            }
-        }
-    }
-}
-
-fn run_probe_timer(release: &mpsc::Receiver<()>, reached: &mpsc::Sender<()>, timeout_ms: u64) {
-    if release.recv_timeout(Duration::from_millis(timeout_ms))
-        == Err(mpsc::RecvTimeoutError::Timeout)
-    {
-        match reached.send(()) {
-            Ok(()) | Err(_) => {}
-        }
-    }
-}
-
 fn wait_child_bounded(
     child: &mut Child,
     group: Option<GroupTarget>,
     timeout_ms: u64,
 ) -> ChildWaitOutcome {
-    let mut deadline = ProbeDeadline::start(timeout_ms);
+    wait_child_bounded_with(child, group, timeout_ms, leader_status)
+}
+
+fn wait_child_bounded_with<F>(
+    child: &mut Child,
+    group: Option<GroupTarget>,
+    timeout_ms: u64,
+    mut status_of: F,
+) -> ChildWaitOutcome
+where
+    F: FnMut(u32) -> LeaderStatus,
+{
+    let mut deadline = WallDeadline::start(timeout_ms);
     loop {
-        match leader_status(child.id()) {
+        match status_of(child.id()) {
             LeaderStatus::Exited => return ChildWaitOutcome::Exited,
             LeaderStatus::Live | LeaderStatus::Unknown => {}
         }
-        match deadline.wait_step() {
+        match deadline.wait_step(PROBE_POLL_STEP_MS) {
             DeadlineState::Pending => {}
             DeadlineState::Reached => {
                 force_kill_probe_group(child, group);

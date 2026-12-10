@@ -1,7 +1,7 @@
 use crate::app_server::CodexAppServerDecoder;
 use crate::group_sweep::{
-    GroupProbe, GroupSignals, GroupTarget, LeaderStatus, OwnedLeaderSignals, ProcessSignal,
-    SWEEP_ATTEMPTS, SweepOutcome, leader_status, sweep_group,
+    DeadlineState, GroupProbe, GroupSignals, GroupTarget, LeaderStatus, OwnedLeaderSignals,
+    ProcessSignal, SWEEP_ATTEMPTS, SweepOutcome, WallDeadline, leader_status, sweep_group,
 };
 use crate::isolation::CodexIsolationExpectation;
 use application::{
@@ -31,6 +31,7 @@ const MAX_LINE_BYTES: usize = 1_048_576_usize;
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 const WARM_SHUTDOWN_GRACE_MS: u64 = 150_u64;
 const LEADER_POLL_STEP_MS: u64 = 50_u64;
+const LEADER_WATCH_STEP_MS: u64 = 1_000_u64;
 const DEFAULT_PREFLIGHT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const STREAM_IDLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 pub const CODEX_WARM_MAX_AGE_SECONDS: u64 = 240_u64;
@@ -543,21 +544,46 @@ impl RunProcess {
         self.try_reap(child)
     }
 
+    fn observe_leader(&self, child: &Child) -> CodexWarmLiveness {
+        match self.leader_status_with(child.id(), &mut leader_status) {
+            LeaderStatus::Exited => CodexWarmLiveness::Exited,
+            LeaderStatus::Live | LeaderStatus::Unknown => CodexWarmLiveness::Alive,
+        }
+    }
+
+    fn leader_status_with<F>(&self, pid: u32, status_of: &mut F) -> LeaderStatus
+    where
+        F: FnMut(u32) -> LeaderStatus,
+    {
+        match self.is_running() {
+            RunState::Running => status_of(pid),
+            RunState::Released => LeaderStatus::Exited,
+        }
+    }
+
     fn await_leader_exit(&self, child: &Child, grace_ms: u64) -> LeaderStatus {
-        let (_keep, wait) = mpsc::channel::<()>();
-        let mut waited_ms = 0_u64;
+        self.await_leader_exit_with(child, grace_ms, leader_status)
+    }
+
+    fn await_leader_exit_with<F>(
+        &self,
+        child: &Child,
+        grace_ms: u64,
+        mut status_of: F,
+    ) -> LeaderStatus
+    where
+        F: FnMut(u32) -> LeaderStatus,
+    {
+        let mut deadline = WallDeadline::start(grace_ms);
         loop {
-            let status = match self.is_running() {
-                RunState::Running => leader_status(child.id()),
-                RunState::Released => LeaderStatus::Exited,
-            };
-            if status == LeaderStatus::Exited || waited_ms >= grace_ms {
+            let status = self.leader_status_with(child.id(), &mut status_of);
+            if status == LeaderStatus::Exited {
                 return status;
             }
-            match wait.recv_timeout(std::time::Duration::from_millis(LEADER_POLL_STEP_MS)) {
-                Ok(()) | Err(_) => {}
+            match deadline.wait_step(LEADER_POLL_STEP_MS) {
+                DeadlineState::Pending => {}
+                DeadlineState::Reached => return status,
             }
-            waited_ms = waited_ms.saturating_add(LEADER_POLL_STEP_MS);
         }
     }
 
@@ -845,6 +871,72 @@ struct CodexWarmInner {
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
     decoder: CodexAppServerDecoder,
+    watch: Option<LeaderWatch>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WatchState {
+    Watching,
+    Exited,
+}
+
+struct LeaderWatch {
+    state: Arc<RwLock<WatchState>>,
+    _stop: mpsc::Sender<()>,
+}
+
+impl LeaderWatch {
+    fn start(process: &Arc<RunProcess>, pid: u32) -> Option<Self> {
+        Self::start_with(process, pid, leader_status)
+    }
+
+    fn start_with<F>(process: &Arc<RunProcess>, pid: u32, status_of: F) -> Option<Self>
+    where
+        F: FnMut(u32) -> LeaderStatus + Send + 'static,
+    {
+        let state = Arc::new(RwLock::new(WatchState::Watching));
+        let (stop, stop_rx) = mpsc::channel::<()>();
+        let owner = Arc::clone(process);
+        let shared = Arc::clone(&state);
+        std::thread::Builder::new()
+            .name(String::from("codex-leader-watch"))
+            .spawn(move || watch_leader(&owner, pid, &stop_rx, &shared, status_of))
+            .ok()
+            .map(|_handle| Self { state, _stop: stop })
+    }
+
+    fn liveness(&self) -> CodexWarmLiveness {
+        let state = match self.state.read() {
+            Ok(guard) => *guard,
+            Err(poisoned) => *poisoned.into_inner(),
+        };
+        match state {
+            WatchState::Watching => CodexWarmLiveness::Alive,
+            WatchState::Exited => CodexWarmLiveness::Exited,
+        }
+    }
+}
+
+fn watch_leader<F>(
+    process: &RunProcess,
+    pid: u32,
+    stop: &mpsc::Receiver<()>,
+    state: &RwLock<WatchState>,
+    mut status_of: F,
+) where
+    F: FnMut(u32) -> LeaderStatus,
+{
+    let interval = std::time::Duration::from_millis(LEADER_WATCH_STEP_MS);
+    while stop.recv_timeout(interval) == Err(mpsc::RecvTimeoutError::Timeout) {
+        if process.leader_status_with(pid, &mut status_of) == LeaderStatus::Exited {
+            let mut guard = match state.write() {
+                Ok(locked) => locked,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            *guard = WatchState::Exited;
+            return;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -854,8 +946,32 @@ enum InitializeHandshake {
 }
 
 impl CodexWarmInner {
+    fn watched(
+        guard: RunGuard,
+        stdin: ChildStdin,
+        reader: BufReader<ChildStdout>,
+        decoder: CodexAppServerDecoder,
+    ) -> Self {
+        let watch = LeaderWatch::start(&guard.process, guard.child.id());
+        Self {
+            guard,
+            stdin,
+            reader,
+            decoder,
+            watch,
+        }
+    }
+
+    fn liveness(&mut self) -> CodexWarmLiveness {
+        match &self.watch {
+            Some(watch) => watch.liveness(),
+            None => self.guard.process.check_alive(&mut self.guard.child),
+        }
+    }
+
     fn shutdown_gracefully(mut self) {
         {
+            let _stopped_watch = self.watch;
             let _closed_stdin = self.stdin;
             let _closed_reader = self.reader;
         }
@@ -924,7 +1040,7 @@ impl CodexWarmSession {
         let Some(inner) = guard.as_mut() else {
             return CodexWarmLiveness::Exited;
         };
-        inner.guard.process.check_alive(&mut inner.guard.child)
+        inner.liveness()
     }
 
     pub fn shutdown(self) {
@@ -938,6 +1054,7 @@ impl Drop for CodexWarmSession {
     fn drop(&mut self) {
         if let Some(mut inner) = self.take_inner() {
             {
+                let _stopped_watch = inner.watch;
                 let _closed_stdin = inner.stdin;
                 let _closed_reader = inner.reader;
             }
@@ -1164,18 +1281,13 @@ impl CodexProvider {
         }
         match check_result? {
             IsolationCheck::Passed => {
-                if input.guard.process.check_alive(&mut input.guard.child)
+                if input.guard.process.observe_leader(&input.guard.child)
                     == CodexWarmLiveness::Exited
                 {
                     return Err(unavailable());
                 }
                 Ok(CodexWarmOutcome::Ready(CodexWarmSession::new(
-                    CodexWarmInner {
-                        guard: input.guard,
-                        stdin: input.stdin,
-                        reader,
-                        decoder,
-                    },
+                    CodexWarmInner::watched(input.guard, input.stdin, reader, decoder),
                 )))
             }
             IsolationCheck::Rejected(failure) => {
@@ -1201,7 +1313,10 @@ impl CodexProvider {
         let Some(mut inner) = warm.into_inner() else {
             return Err(unavailable());
         };
-        if inner.guard.process.check_alive(&mut inner.guard.child) == CodexWarmLiveness::Exited {
+        {
+            let _stopped_watch = inner.watch.take();
+        }
+        if inner.guard.process.observe_leader(&inner.guard.child) == CodexWarmLiveness::Exited {
             {
                 let _closed_stdin = inner.stdin;
                 let _closed_reader = inner.reader;
