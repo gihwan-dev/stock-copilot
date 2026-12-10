@@ -8,8 +8,8 @@ use domain::{
     Amount, AnnualFinancials, CalendarDate, CalendarYear, Currency, DataSource, DayNumber,
     FinancialsExtraction, MacroFactorZScores, MacroSeriesShape, MonthNumber, Nanosecond,
     SpanSeconds, StatementLayout, Symbol, TimeSpan, Timestamp, UntrustedText,
-    extract_annual_financials_or_zero_cash, extract_treasury_stock_abs, macro_factor_z_score,
-    monthly_macro_factor_z_score, statement_layout,
+    extract_annual_financials_for_layout, extract_treasury_stock_abs, macro_factor_z_score,
+    monthly_macro_factor_z_score, scoring_statement_layout, statement_layout,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -370,31 +370,59 @@ fn layout_of(statements: &[FinancialStatement]) -> StatementLayout {
         })
         .map(|line| (line.label().clone(), *line.fact().value().amount()))
         .collect();
-    statement_layout(&lines)
+    match (statement_layout(&lines), scoring_statement_layout(&lines)) {
+        (StatementLayout::General, StatementLayout::General) => StatementLayout::General,
+        (StatementLayout::Financial, _) | (_, StatementLayout::Financial) => {
+            StatementLayout::Financial
+        }
+    }
+}
+
+fn missing_layout(statements: &[FinancialStatement], tried: StatementLayout) -> StatementLayout {
+    match tried {
+        StatementLayout::Financial => StatementLayout::Financial,
+        StatementLayout::General => layout_of(statements),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct YearRequirement {
+    currency: Currency,
+    layout: StatementLayout,
+}
+
+struct CurrencyExtraction {
+    extraction: FinancialsExtraction,
+    treasury: Option<Amount>,
+    layout: StatementLayout,
 }
 
 fn extract_for_currency(
     statements: &[FinancialStatement],
     currency: Currency,
-) -> (FinancialsExtraction, Option<Amount>) {
+    required_layout: Option<StatementLayout>,
+) -> CurrencyExtraction {
     let lines = currency_lines(statements, currency);
+    let layout = required_layout.unwrap_or_else(|| scoring_statement_layout(&lines));
     if lines.is_empty() {
-        return (FinancialsExtraction::MissingCoreAccount, None);
+        return CurrencyExtraction {
+            extraction: FinancialsExtraction::MissingCoreAccount,
+            treasury: None,
+            layout,
+        };
     }
-    (
-        extract_annual_financials_or_zero_cash(&lines),
-        extract_treasury_stock_abs(&lines),
-    )
+    CurrencyExtraction {
+        extraction: extract_annual_financials_for_layout(&lines, layout),
+        treasury: extract_treasury_stock_abs(&lines),
+        layout,
+    }
 }
 
-fn extract_single_currency(
-    statements: &[FinancialStatement],
-) -> Option<(Currency, AnnualFinancials, Option<Amount>)> {
+fn extract_single_currency(statements: &[FinancialStatement]) -> Option<YearRead> {
     for currency in [Currency::Krw, Currency::Usd] {
-        if let (FinancialsExtraction::Complete(found), treasury) =
-            extract_for_currency(statements, currency)
-        {
-            return Some((currency, found, treasury));
+        let read = extract_for_currency(statements, currency, None);
+        if let FinancialsExtraction::Complete(found) = read.extraction {
+            return Some(YearRead::Found(currency, found, read.treasury, read.layout));
         }
     }
     None
@@ -402,19 +430,17 @@ fn extract_single_currency(
 
 fn extract_year_from_statements(
     statements: &[FinancialStatement],
-    required_currency: Option<Currency>,
+    requirement: Option<YearRequirement>,
     diagnostics: Option<&dyn DiagnosticsSink>,
 ) -> YearRead {
     let has_lines = statements
         .iter()
         .any(|statement| !statement.lines().is_empty());
     let source = statement_data_source(statements);
-    let layout = layout_of(statements);
-    if let Some(currency) = required_currency {
-        if let (FinancialsExtraction::Complete(found), treasury) =
-            extract_for_currency(statements, currency)
-        {
-            return YearRead::Found(currency, found, treasury, layout);
+    if let Some(YearRequirement { currency, layout }) = requirement {
+        let read = extract_for_currency(statements, currency, Some(layout));
+        if let FinancialsExtraction::Complete(found) = read.extraction {
+            return YearRead::Found(currency, found, read.treasury, read.layout);
         }
         if has_lines {
             let mismatch = currency_lines(statements, currency).is_empty();
@@ -426,7 +452,7 @@ fn extract_year_from_statements(
             } else {
                 (
                     ParseDropReason::UnmappedAccountLabel,
-                    FundamentalsGap::CoreAccountsMissing(layout),
+                    FundamentalsGap::CoreAccountsMissing(missing_layout(statements, layout)),
                 )
             };
             emit_research_drop(
@@ -442,8 +468,8 @@ fn extract_year_from_statements(
         }
         return YearRead::Missing(FundamentalsGap::NoStatements);
     }
-    if let Some((currency, found, treasury)) = extract_single_currency(statements) {
-        return YearRead::Found(currency, found, treasury, layout);
+    if let Some(found) = extract_single_currency(statements) {
+        return found;
     }
     if has_lines {
         emit_research_drop(
@@ -455,7 +481,7 @@ fn extract_year_from_statements(
                 DiagnosticText::new("annual-statements-missing-core-accounts"),
             ),
         );
-        return YearRead::Missing(FundamentalsGap::CoreAccountsMissing(layout));
+        return YearRead::Missing(FundamentalsGap::CoreAccountsMissing(layout_of(statements)));
     }
     YearRead::Missing(FundamentalsGap::NoStatements)
 }
@@ -464,12 +490,12 @@ async fn read_year<F: Fundamentals>(
     fundamentals: &F,
     symbol: &Symbol,
     period_end: CalendarDate,
-    required_currency: Option<Currency>,
+    requirement: Option<YearRequirement>,
     diagnostics: Option<&dyn DiagnosticsSink>,
 ) -> YearRead {
     match fundamentals.statements(symbol, period_end).await {
         Ok(DataAvailability::Available(statements)) => {
-            extract_year_from_statements(&statements, required_currency, diagnostics)
+            extract_year_from_statements(&statements, requirement, diagnostics)
         }
         Ok(DataAvailability::NotConfigured) => YearRead::NotConfigured,
         Ok(DataAvailability::NoData) => YearRead::Missing(FundamentalsGap::NoStatements),
@@ -512,7 +538,7 @@ async fn read_pair<F: Fundamentals>(
         fundamentals,
         symbol,
         earlier_end,
-        Some(currency),
+        Some(YearRequirement { currency, layout }),
         diagnostics,
     )
     .await

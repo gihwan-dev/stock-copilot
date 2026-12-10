@@ -144,6 +144,13 @@ pub(super) fn infer_quant_sector(name: &str) -> QuantSectorBucket {
     }
 }
 
+pub(super) fn scoring_sector(name: &str, layout: StatementLayout) -> QuantSectorBucket {
+    match layout {
+        StatementLayout::Financial => QuantSectorBucket::FinancialsByStatement,
+        StatementLayout::General => infer_quant_sector(name),
+    }
+}
+
 fn build_exposures(
     held_symbols: &[Symbol],
     directory: Option<&InstrumentDirectory>,
@@ -723,9 +730,9 @@ pub(crate) async fn gather_target_parts<F: application::Fundamentals, B: BrokerR
         Some(&crate::diagnostics_log::GlobalDiagnostics),
     )
     .await;
-    let (annual, _layout) =
+    let (annual, layout) =
         unwrap_explained_for_market(explained, entry.market, entry.name.as_str())?;
-    let sector = infer_quant_sector(entry.name.as_str());
+    let sector = scoring_sector(entry.name.as_str(), layout);
     if annual.currency != expected_currency_for_market(entry.market) {
         record_quant_drop(
             entry.market,
