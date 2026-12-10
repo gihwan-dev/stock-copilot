@@ -59,7 +59,8 @@ export const genBindingsBuildArgs = (
         "build",
         "--locked",
         "--quiet",
-        "--bins",
+        "--bin",
+        "gen-bindings",
         "--tests",
         ...macosClippyArgs(exclusions),
       ]

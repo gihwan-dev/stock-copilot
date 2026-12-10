@@ -1,11 +1,13 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import {
   existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,6 +22,7 @@ import {
 import {
   CACHE_PATHS,
   CACHE_SCHEMA_VERSION,
+  MACOS_INCREMENTAL_PREFIXES,
   TRUSTED_REF,
   agedPaths,
   allPages,
@@ -38,9 +41,20 @@ import {
   provenanceProblem,
   prunable,
   prune,
+  pruneIncremental,
   readWorkspaceMemberNames,
   restore,
 } from "../build-cache.mjs";
+import {
+  MACOS_TAIL_LANES,
+  decodeChunks,
+  descendantPidsPostOrder,
+  killProcessTree,
+  macosTailCommands,
+  parseProcessTable,
+  runMacosTail,
+  spawnBuffered,
+} from "../gate-macos-tail.mjs";
 import {
   MACOS_CACHE_ANCHOR_PACKAGES,
   cargoArgs,
@@ -156,6 +170,12 @@ const COVERAGE = '"{{just_executable()}}" coverage-check';
 const CLIPPY = '"{{just_executable()}}" clippy Cargo.toml';
 const TEST_DIFF = '"{{just_executable()}}" test-diff {{quote(base)}}';
 const SQLCIPHER_CHECK = "node harness/sqlcipher/check.mjs";
+const MACOS_TAIL =
+  'node harness/ci/gate-macos-tail.mjs "{{just_executable()}}" {{quote(base)}}';
+const expandRecipeLines = (name) =>
+  lines(name).flatMap((line) =>
+    line === MACOS_TAIL ? macosTailCommands() : [line],
+  );
 const PREPARATION = new Set([
   "pnpm install --frozen-lockfile --ignore-scripts",
   "pnpm -C apps/desktop exec vite build",
@@ -182,7 +202,7 @@ const placements = () => {
   const locations = {
     "merge-gate-static": lines("gate-static"),
     "merge-gate-test-diff": lines("gate-test-diff-linux"),
-    "merge-gate-macos": lines("gate-macos"),
+    "merge-gate-macos": expandRecipeLines("gate-macos"),
     "merge-gate-screen": lines("gate-screen"),
     "merge-gate-app-linux": lines("gate-app-linux"),
     "merge-gate-hooks-linux-1": lines("gate-hooks-linux-1"),
@@ -254,12 +274,15 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
   assert.deepEqual(lines("gate-macos"), [
     '"{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)',
     `${NEXTEST} ${MACOS_ONLY}`,
+    MACOS_TAIL,
+  ]);
+  assert.deepEqual(macosTailCommands(), [
     SQLCIPHER_CHECK,
     "node harness/generated-files/check.mjs",
     '"{{just_executable()}}" test-diff-macos {{quote(base)}}',
-    "node harness/tsc-violations/check.mjs",
     `${APP_TESTS} ${MACOS_RUST_APP}`,
     `${APP_TESTS} ${MACOS_ONLY}`,
+    "node harness/tsc-violations/check.mjs",
     `${CLAUDE_HOOKS_TESTS} ${MACOS_HOOKS}`,
   ]);
   assert.equal("gate-macos-check" in recipes, false);
@@ -308,7 +331,8 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
       "build",
       "--locked",
       "--quiet",
-      "--bins",
+      "--bin",
+      "gen-bindings",
       "--tests",
       ...macosClippyArgs(exclusions),
     ]);
@@ -359,7 +383,7 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
           );
         if (gateMatch) {
           const [, part, shard] = gateMatch;
-          for (const item of lines(`gate-${part}`))
+          for (const item of expandRecipeLines(`gate-${part}`))
             recordMasterCommand(item, jobName);
           if (shard) recordMasterShard(`gate-${part}`, shard, jobName);
           continue;
@@ -577,10 +601,16 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
     "check-node",
     "require-base-node",
   ]);
-  assert.deepEqual(
-    recipes["gate-macos"].attributes,
-    recipes["check-rust-body"].attributes,
-  );
+  assert.deepEqual(recipes["gate-macos"].attributes, [
+    { env: ["CARGO_PROFILE_DEV_INCREMENTAL", "true"] },
+    ...recipes["check-rust-body"].attributes,
+  ]);
+  assert.deepEqual(recipes["clippy-packages"].attributes, [
+    { env: ["CARGO_PROFILE_DEV_INCREMENTAL", "true"] },
+  ]);
+  assert.deepEqual(recipes["test-diff-macos"].attributes, [
+    { env: ["CARGO_PROFILE_DEV_INCREMENTAL", "true"] },
+  ]);
   const crates = exclusions.crates.map((entry) => `package(${entry.name})`);
   const linuxFilter = nextestFilter(exclusions);
   assert.ok(linuxFilter.startsWith("not ("));
@@ -2713,5 +2743,335 @@ test("앱·훅 테스트는 macOS·화면 감사·플랫폼 중립으로 겹치�
     if (readFileSync(join(repoRoot, file), "utf8").includes("sandbox-exec")) {
       assert.ok(hookListed.includes(file), file);
     }
+  }
+});
+
+test("build-cache prune은 macOS 성공 시 src_tauri 최신 증분 세션 1개만 남기고 실패·Linux에서는 전부 비운다", () => {
+  assert.deepEqual(MACOS_INCREMENTAL_PREFIXES, ["src_tauri-"]);
+  assert.equal(prunable("cargo-timings", true), true);
+  assert.equal(prunable("incremental", true), true);
+  assert.equal(prunable("incremental", true, { keepIncremental: true }), false);
+
+  const seed = () => {
+    const root = mkdtempSync(join(tmpdir(), "build-cache-incr-"));
+    const deps = join(root, "target", "debug", "deps");
+    const incr = join(root, "target", "debug", "incremental");
+    const srcTauri = join(incr, "src_tauri-abc123");
+    const emptyTauri = join(incr, "src_tauri-empty");
+    const otherCrate = join(incr, "xtask-def456");
+    mkdirSync(deps, { recursive: true });
+    writeFileSync(join(deps, "libserde-1234.rlib"), "rlib");
+    mkdirSync(join(root, "target", "cargo-timings"), { recursive: true });
+    mkdirSync(join(srcTauri, "s-old00001-111111-hashold"), { recursive: true });
+    writeFileSync(join(srcTauri, "s-old00001-111111.lock"), "");
+    mkdirSync(join(srcTauri, "s-new00002-222222-hashnew"), { recursive: true });
+    writeFileSync(join(srcTauri, "s-new00002-222222.lock"), "");
+    mkdirSync(join(srcTauri, "s-wrk00003-333333-working"), { recursive: true });
+    writeFileSync(join(srcTauri, "s-wrk00003-333333.lock"), "");
+    utimesSync(
+      join(srcTauri, "s-old00001-111111-hashold"),
+      new Date("2026-01-01T00:00:00Z"),
+      new Date("2026-01-01T00:00:00Z"),
+    );
+    utimesSync(
+      join(srcTauri, "s-new00002-222222-hashnew"),
+      new Date("2026-01-02T00:00:00Z"),
+      new Date("2026-01-02T00:00:00Z"),
+    );
+    mkdirSync(join(emptyTauri, "s-onlywrk-444444-working"), {
+      recursive: true,
+    });
+    mkdirSync(join(otherCrate, "s-xtask01-555555-hashxt"), { recursive: true });
+    return { root, incr, srcTauri, emptyTauri, otherCrate };
+  };
+
+  const successCase = seed();
+  try {
+    assert.equal(prune(successCase.root, { CHECK_OUTCOME: "success" }), 0);
+    assert.equal(
+      existsSync(join(successCase.root, "target", "cargo-timings")),
+      false,
+    );
+    assert.equal(existsSync(successCase.otherCrate), false);
+    assert.equal(existsSync(successCase.emptyTauri), false);
+    assert.deepEqual(readdirSync(successCase.srcTauri).sort(), [
+      "s-new00002-222222-hashnew",
+      "s-new00002-222222.lock",
+    ]);
+  } finally {
+    rmSync(successCase.root, { recursive: true, force: true });
+  }
+
+  const failureCase = seed();
+  try {
+    assert.equal(
+      prune(failureCase.root, { CHECK_OUTCOME: "failure" }, () => 0),
+      0,
+    );
+    assert.equal(existsSync(failureCase.incr), false);
+  } finally {
+    rmSync(failureCase.root, { recursive: true, force: true });
+  }
+
+  const linuxCase = seed();
+  try {
+    assert.equal(prune(linuxCase.root, {}), 0);
+    assert.equal(existsSync(linuxCase.incr), false);
+  } finally {
+    rmSync(linuxCase.root, { recursive: true, force: true });
+  }
+
+  assert.equal(pruneIncremental(join(tmpdir(), "nonexistent-incr-dir")), 0);
+});
+
+test("gate-macos-tail은 후행 검사 7개를 3개 병렬 레인으로 나누고 한 레인이 실패해도 다른 레인 종료를 기다린 뒤 실패 코드를 반환한다", async () => {
+  assert.equal(MACOS_TAIL_LANES.length, 3);
+  const commands = macosTailCommands();
+  assert.equal(commands.length, 7);
+  assert.equal(new Set(commands).size, 7);
+
+  const started = [];
+  const finished = [];
+  const okCode = await runMacosTail(
+    "/tmp/repo",
+    "/usr/local/bin/just",
+    "HEAD",
+    async (command, args) => {
+      started.push(`${command} ${args.join(" ")}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      finished.push(`${command} ${args.join(" ")}`);
+      return { status: 0, stdout: "", stderr: "", durationMs: 10 };
+    },
+  );
+  assert.equal(okCode, 0);
+  assert.equal(started.length, 7);
+  assert.equal(finished.length, 7);
+
+  let siblingCompleted = false;
+  let flushedBeforeSibling = false;
+  const failStdout = [];
+  const failStderr = [];
+  const failCode = await runMacosTail(
+    "/tmp/repo",
+    "/usr/local/bin/just",
+    "HEAD",
+    async (command, args) => {
+      const key = `${command} ${args.join(" ")}`;
+      if (key.includes("sqlcipher")) {
+        return {
+          status: 1,
+          stdout: "sqlcipher-out\n",
+          stderr: "boom\n",
+          durationMs: 5,
+        };
+      }
+      if (key.includes("--macos-only")) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        flushedBeforeSibling =
+          failStdout.some((text) => text.includes("rust/sqlcipher")) &&
+          failStderr.some((text) => text.includes("boom"));
+        siblingCompleted = true;
+      }
+      return { status: 0, stdout: "", stderr: "", durationMs: 5 };
+    },
+    MACOS_TAIL_LANES,
+    {
+      stdout: { write: (text) => failStdout.push(text) },
+      stderr: { write: (text) => failStderr.push(text) },
+    },
+  );
+  assert.equal(failCode, 1);
+  assert.equal(siblingCompleted, true);
+  assert.equal(flushedBeforeSibling, true);
+
+  const justExe = "/opt/homebrew/bin/just";
+  const baseSha = "55eaf37dc760aa2adbb960f633369be29aa49831";
+  const parseShellWords = (line) =>
+    [...line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/gu)].map(
+      (match) => match[1] ?? match[2] ?? match[3],
+    );
+  for (const lane of MACOS_TAIL_LANES) {
+    for (const step of lane.steps) {
+      const expectedWords = parseShellWords(
+        step.justCommand
+          .replaceAll("{{just_executable()}}", justExe)
+          .replaceAll("{{quote(base)}}", baseSha),
+      );
+      const [actualCommand, actualArgs] = step.build(justExe, baseSha);
+      assert.deepEqual(
+        [actualCommand, ...actualArgs],
+        expectedWords,
+        `${lane.name}/${step.name}`,
+      );
+    }
+  }
+
+  const signalSource = new EventEmitter();
+  const sigStdout = [];
+  const sigStderr = [];
+  const cancelled = [];
+  const startedAfterSignal = [];
+  const sigPromise = runMacosTail(
+    "/tmp/repo",
+    justExe,
+    baseSha,
+    async (command, args, _cwd, tracker) => {
+      const key = `${command} ${args.join(" ")}`;
+      startedAfterSignal.push(key);
+      tracker.pushStdout(`partial-out:${key}\n`);
+      tracker.pushStderr(`partial-err:${key}\n`);
+      return new Promise((resolveRun) => {
+        tracker.setCancel((signal) => {
+          cancelled.push([key, signal]);
+          resolveRun({
+            status: 1,
+            stdout: `partial-out:${key}\n`,
+            stderr: `partial-err:${key}\n`,
+            durationMs: 12,
+          });
+        });
+      });
+    },
+    MACOS_TAIL_LANES,
+    {
+      stdout: { write: (text) => sigStdout.push(text) },
+      stderr: { write: (text) => sigStderr.push(text) },
+      handleSignals: true,
+      signalSource,
+    },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  signalSource.emit("SIGTERM");
+  const sigCode = await sigPromise;
+  assert.equal(sigCode, 1);
+  assert.equal(cancelled.length, 3);
+  assert.ok(cancelled.every(([, signal]) => signal === "SIGTERM"));
+  assert.equal(startedAfterSignal.length, 3);
+  assert.equal(
+    sigStdout.filter((text) => text.includes("interrupted=SIGTERM")).length,
+    3,
+  );
+  assert.equal(
+    sigStdout.filter((text) => text.includes("partial-out:")).length,
+    3,
+  );
+  assert.equal(
+    sigStderr.filter((text) => text.includes("partial-err:")).length,
+    3,
+  );
+  assert.equal(signalSource.listenerCount("SIGTERM"), 0);
+  assert.equal(signalSource.listenerCount("SIGINT"), 0);
+
+  const korean = Buffer.from("한글경계분할테스트", "utf8");
+  const splitUtf8 = [
+    korean.subarray(0, 4),
+    korean.subarray(4, 11),
+    korean.subarray(11),
+  ];
+  assert.equal(decodeChunks(splitUtf8), "한글경계분할테스트");
+  assert.equal(decodeChunks(splitUtf8).includes("\uFFFD"), false);
+
+  const sampleTable = parseProcessTable(
+    "  100 1\n  200 100\n  300 200\n  201 100\n",
+  );
+  assert.deepEqual(descendantPidsPostOrder(100, sampleTable), [300, 200, 201]);
+  const killedOrder = [];
+  killProcessTree(100, "SIGTERM", {
+    listProcesses: () => sampleTable,
+    killPid: (pid, signal) => killedOrder.push([pid, signal]),
+  });
+  assert.deepEqual(killedOrder, [
+    [300, "SIGTERM"],
+    [200, "SIGTERM"],
+    [201, "SIGTERM"],
+    [100, "SIGTERM"],
+  ]);
+
+  const realSignalSource = new EventEmitter();
+  const realStdout = [];
+  const realStderr = [];
+  const pidScratch = mkdtempSync(join(tmpdir(), "tail-sig-tree-"));
+  const grandchildPidFile = join(pidScratch, "grandchild.pid");
+  const readyFile = join(pidScratch, "ready");
+  const trapScript = join(pidScratch, "trap-child.sh");
+  writeFileSync(
+    trapScript,
+    [
+      "#!/bin/sh",
+      "sleep 30 &",
+      `echo $! > "${grandchildPidFile}"`,
+      "trap 'printf \"FINAL_DIAGNOSTIC_ON_SIGTERM\\n\" >&2; exit 143' TERM",
+      `touch "${readyFile}"`,
+      "while :; do sleep 0.05; done",
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  try {
+    const customLanes = [
+      {
+        name: "real-sig",
+        steps: [
+          {
+            name: "trap-step",
+            justCommand: "sh trap-child.sh",
+            build: () => ["sh", [trapScript]],
+          },
+        ],
+      },
+    ];
+    const realPromise = runMacosTail(
+      pidScratch,
+      justExe,
+      baseSha,
+      spawnBuffered,
+      customLanes,
+      {
+        stdout: { write: (text) => realStdout.push(text) },
+        stderr: { write: (text) => realStderr.push(text) },
+        handleSignals: true,
+        signalSource: realSignalSource,
+        signalGraceMs: 1500,
+      },
+    );
+    const deadline = Date.now() + 5000;
+    while (!existsSync(readyFile) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(existsSync(readyFile), true);
+    const grandchildPid = Number(
+      readFileSync(grandchildPidFile, "utf8").trim(),
+    );
+    assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
+    realSignalSource.emit("SIGTERM");
+    const realCode = await realPromise;
+    assert.equal(realCode, 1);
+    assert.ok(
+      realStdout
+        .join("")
+        .includes("[gate-macos-tail:real-sig/trap-step] interrupted=SIGTERM"),
+      realStdout.join(""),
+    );
+    assert.ok(
+      realStderr.join("").includes("FINAL_DIAGNOSTIC_ON_SIGTERM"),
+      realStderr.join(""),
+    );
+    let grandchildAlive = true;
+    const waitEnd = Date.now() + 2000;
+    while (grandchildAlive && Date.now() < waitEnd) {
+      try {
+        process.kill(grandchildPid, 0);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      } catch (error) {
+        if (error.code === "ESRCH") {
+          grandchildAlive = false;
+        } else {
+          throw error;
+        }
+      }
+    }
+    assert.equal(grandchildAlive, false);
+  } finally {
+    rmSync(pidScratch, { recursive: true, force: true });
   }
 });

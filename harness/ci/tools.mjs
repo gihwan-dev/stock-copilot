@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
@@ -77,6 +77,23 @@ const run = (command, args, options = {}) => {
     ? 0
     : (process.stderr.write(`${command} ${args.join(" ")}: 실패\n`), 1);
 };
+
+const runAsync = (command, args, options = {}) =>
+  new Promise((resolveExit) => {
+    const child = spawn(command, args, { stdio: "inherit", ...options });
+    child.on("error", () => {
+      process.stderr.write(`${command} ${args.join(" ")}: 실패\n`);
+      resolveExit(1);
+    });
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolveExit(0);
+      } else {
+        process.stderr.write(`${command} ${args.join(" ")}: 실패\n`);
+        resolveExit(1);
+      }
+    });
+  });
 
 const installLefthook = (root, tools, directory) => {
   const asset = lefthookAsset(
@@ -170,6 +187,25 @@ export const fetchCargo = (root, invoke = run) => {
     : invoke("cargo", ["fetch", "--locked"], { cwd: root });
 };
 
+export const fetchCargoAsync = async (root, invoke = runAsync) => {
+  const offline = await invoke("cargo", ["fetch", "--locked", "--offline"], {
+    cwd: root,
+  });
+  return offline === 0
+    ? 0
+    : invoke("cargo", ["fetch", "--locked"], { cwd: root });
+};
+
+export const fetchMacos = async (root, invoke = runAsync) => {
+  const [cargoStatus, pnpmStatus] = await Promise.all([
+    fetchCargoAsync(root, invoke),
+    invoke("pnpm", ["install", "--frozen-lockfile", "--ignore-scripts"], {
+      cwd: root,
+    }),
+  ]);
+  return cargoStatus === 0 && pnpmStatus === 0 ? 0 : 1;
+};
+
 const fetchRust = (root, tools) =>
   [() => fetchCargo(root), () => prefetch(root, tools)].reduce(
     (status, step) => (status === 0 ? step() : status),
@@ -224,6 +260,7 @@ const COMMANDS = {
   "cargo-install": installCrates,
   prefetch,
   "fetch-cargo": (root) => fetchCargo(root),
+  "fetch-macos": (root) => fetchMacos(root),
   "fetch-rust": fetchRust,
   fetch: fetchAll,
 };
@@ -239,5 +276,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
           `사용법: node harness/ci/tools.mjs ${Object.keys(COMMANDS).join(" | ")}\n`,
         ),
         2)
-      : action(repoRoot, readTools(repoRoot));
+      : await action(repoRoot, readTools(repoRoot));
 }

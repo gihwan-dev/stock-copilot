@@ -79,7 +79,7 @@ test("CI installs the pinned pnpm as corepack's global default before any pnpm s
     ["corepack", ["install", "--global", pinned]],
   ]);
   const needsPnpm = (command) =>
-    /\bpnpm\b|tools\.mjs fetch$|ci\/visual\.mjs|check-gate (?:static|macos|screen|app-linux|hooks-linux)|base=HEAD check|just slow-tests|just mutants/u.test(
+    /\bpnpm\b|tools\.mjs fetch(?:-macos)?$|ci\/visual\.mjs|check-gate (?:static|macos|screen|app-linux|hooks-linux)|base=HEAD check|just slow-tests|just mutants/u.test(
       command ?? "",
     );
   ["ci.yml", "merge-gate.yml", "nightly.yml"].forEach((name) => {
