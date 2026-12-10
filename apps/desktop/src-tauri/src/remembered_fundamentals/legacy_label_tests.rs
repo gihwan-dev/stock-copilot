@@ -34,6 +34,7 @@ const CODED_SEPARATE: [&str; 3] = [
     "CIS@ifrs-full_InterestRevenueExpense: 순이자손익",
     "CIS@ifrs-full_ProfitLossFromOperatingActivities: 영업이익",
 ];
+const CODED_MINORITY: &str = "BS@ifrs-full_NoncontrollingInterests: 비지배지분";
 const SUMMED_SHARES: &str = "581584132";
 const COMMON_SHARES: &str = "436049860";
 
@@ -41,6 +42,8 @@ const COMMON_SHARES: &str = "436049860";
 enum Refetch {
     Coded,
     CodedSeparate,
+    CodedConsolidated,
+    CodedConsolidatedZeroMinority,
     Fails,
     Empty,
 }
@@ -119,6 +122,23 @@ fn statements(labels: &[&str], source: FinancialSource) -> Vec<FinancialStatemen
     vec![FinancialStatement::new(bank(), year_end(), lines)]
 }
 
+fn with_minority(base: &[FinancialStatement], label: &str, value: &str) -> Vec<FinancialStatement> {
+    let mut lines: Vec<FinancialLine> = base
+        .iter()
+        .flat_map(|statement| statement.lines().iter().cloned())
+        .collect();
+    lines.push(FinancialLine::new(
+        UntrustedText::try_new(label).expect("계정"),
+        FinancialFact::new(
+            MetricValue::new(Amount::parse(&AmountInput::new(value)).expect("금액")),
+            FinancialUnit::Currency(Currency::Krw),
+            year_end(),
+            FinancialSource::Dart,
+        ),
+    ));
+    vec![FinancialStatement::new(bank(), year_end(), lines)]
+}
+
 fn share_fact(count: &str) -> FinancialFact {
     FinancialFact::new(
         MetricValue::new(Amount::parse(&AmountInput::new(count)).expect("주식 수")),
@@ -149,6 +169,18 @@ impl Fundamentals for CountingDart {
                 &CODED_SEPARATE,
                 FinancialSource::Dart,
             ))),
+            Refetch::CodedConsolidated => Ok(DataAvailability::Available(with_minority(
+                &statements(&CODED, FinancialSource::Dart),
+                CODED_MINORITY,
+                "100",
+            ))),
+            Refetch::CodedConsolidatedZeroMinority => {
+                Ok(DataAvailability::Available(with_minority(
+                    &statements(&CODED, FinancialSource::Dart),
+                    CODED_MINORITY,
+                    "0",
+                )))
+            }
             Refetch::Fails => Err(unavailable()),
             Refetch::Empty => Ok(DataAvailability::NoData),
         })
@@ -538,30 +570,56 @@ fn a_consolidated_entry_is_not_replaced_by_separate_statements() {
 
 #[test]
 fn a_zero_non_controlling_line_alone_does_not_block_the_refetch() {
-    let old = statements(&UNCODED, FinancialSource::Dart);
-    let zero_minority = FinancialLine::new(
-        UntrustedText::try_new("BS: 비지배지분").expect("계정"),
-        FinancialFact::new(
-            MetricValue::new(Amount::parse(&AmountInput::new("0")).expect("금액")),
-            FinancialUnit::Currency(Currency::Krw),
-            year_end(),
-            FinancialSource::Dart,
-        ),
+    let old = with_minority(
+        &statements(&UNCODED, FinancialSource::Dart),
+        "BS: 비지배지분",
+        "0",
     );
-    let mut lines: Vec<FinancialLine> = old
-        .iter()
-        .flat_map(|statement| statement.lines().iter().cloned())
-        .collect();
-    lines.push(zero_minority);
     let store = Arc::new(MemoryCache::default());
-    let _seeded = store.statements.write().expect("잠금").insert(
-        (bank(), year_end()),
-        CachedFundamentals::Available(vec![FinancialStatement::new(bank(), year_end(), lines)]),
-    );
+    let _seeded = store
+        .statements
+        .write()
+        .expect("잠금")
+        .insert((bank(), year_end()), CachedFundamentals::Available(old));
     let fresh = statements(&CODED_SEPARATE, FinancialSource::Dart);
     let (first, second, calls) = read_twice(CountingDart::new(Refetch::CodedSeparate), &store);
     assert_eq!(first, DataAvailability::Available(fresh.clone()));
     assert_eq!(second, DataAvailability::Available(fresh.clone()));
     assert_eq!(calls, 1_usize);
     assert_eq!(stored(&store), Some(CachedFundamentals::Available(fresh)));
+}
+
+#[test]
+fn a_consolidated_entry_accepts_consolidated_statements_even_with_a_zero_minority_line() {
+    for (reply, minority) in [
+        (Refetch::CodedConsolidated, "100"),
+        (Refetch::CodedConsolidatedZeroMinority, "0"),
+    ] {
+        let store = seeded(&UNCODED_CONSOLIDATED, FinancialSource::Dart);
+        let fresh = with_minority(
+            &statements(&CODED, FinancialSource::Dart),
+            CODED_MINORITY,
+            minority,
+        );
+        let (first, second, calls) = read_twice(CountingDart::new(reply), &store);
+        assert_eq!(
+            first,
+            DataAvailability::Available(fresh.clone()),
+            "{minority}"
+        );
+        assert_eq!(
+            second,
+            DataAvailability::Available(fresh.clone()),
+            "{minority}"
+        );
+        assert_eq!(calls, 1_usize, "{minority}");
+        assert_eq!(
+            stored(&store),
+            Some(CachedFundamentals::Available(fresh.clone())),
+            "{minority}"
+        );
+        let (restarted, _, restarted_calls) = read_twice(CountingDart::new(reply), &store);
+        assert_eq!(restarted, DataAvailability::Available(fresh), "{minority}");
+        assert_eq!(restarted_calls, 0_usize, "{minority}");
+    }
 }
