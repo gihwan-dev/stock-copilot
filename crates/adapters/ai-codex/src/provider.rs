@@ -1,7 +1,8 @@
 use crate::app_server::CodexAppServerDecoder;
 use crate::group_sweep::{
     DeadlineState, GroupProbe, GroupSignals, GroupTarget, LeaderStatus, OwnedLeaderSignals,
-    ProcessSignal, SWEEP_ATTEMPTS, SweepOutcome, WallDeadline, leader_status, sweep_group,
+    ProcessSignal, SWEEP_ATTEMPTS, SweepOutcome, WallDeadline, leader_status, learn_own_group,
+    sweep_group,
 };
 use crate::isolation::CodexIsolationExpectation;
 use application::{
@@ -1182,6 +1183,7 @@ impl CodexProvider {
             remove_dir(&work_dir);
             return Err(unavailable());
         };
+        learn_own_group();
         let Ok(child) = command.spawn() else {
             remove_dir(&work_dir);
             return Err(unavailable());
@@ -1471,6 +1473,7 @@ impl CodexProvider {
             remove_dir(&work_dir);
             return Err(unavailable());
         };
+        learn_own_group();
         let Ok(child) = command.spawn() else {
             remove_dir(&work_dir);
             return Err(unavailable());

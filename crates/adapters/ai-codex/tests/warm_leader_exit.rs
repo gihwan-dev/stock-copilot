@@ -116,12 +116,14 @@ mod tests {
     fn a_prewarm_whose_leader_exits_before_the_last_check_clears_the_member_it_left() {
         let dir = TempDirGuard::new("preflight");
         let member_file = dir.path().join("member.pid");
+        let leader_gone = dir.path().join("leader-gone.fifo");
         let body = format!(
-            "#!/bin/sh\nIFS= read -r l1\nprintf '%s\\n' '{}'\nIFS= read -r l2\nIFS= read -r l3\nprintf '%s\\n' '{}'\nIFS= read -r l4\nsleep 30 </dev/null >/dev/null 2>&1 &\necho $! > '{}'\n( sleep 1; printf '%s\\n' '{}' ) &\nexit 0\n",
+            "#!/bin/sh\nIFS= read -r l1\nprintf '%s\\n' '{}'\nIFS= read -r l2\nIFS= read -r l3\nprintf '%s\\n' '{}'\nIFS= read -r l4\nsleep 30 </dev/null >/dev/null 2>&1 &\necho $! > '{}'\nmkfifo '{fifo}'\n( IFS= read -r _until_leader_exits < '{fifo}'; printf '%s\\n' '{}' ) &\nexec 3> '{fifo}'\nexit 0\n",
             init_result_line(),
             thread_start_result_line(),
             member_file.display(),
             mcp_status_line(),
+            fifo = leader_gone.display(),
         );
         let script = dir.path().join("leaves-member.sh");
         fs::write(&script, body).expect("write script");

@@ -63,6 +63,10 @@ impl GroupTarget {
     }
 }
 
+pub(crate) fn learn_own_group() {
+    let _known = own_group();
+}
+
 pub(crate) fn own_group() -> Option<u32> {
     static OWN_GROUP: OnceLock<u32> = OnceLock::new();
     if let Some(known) = OWN_GROUP.get() {

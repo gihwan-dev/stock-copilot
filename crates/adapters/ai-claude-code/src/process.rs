@@ -1,7 +1,7 @@
 use crate::error::StreamDecodeError;
 use crate::group_sweep::{
     GroupSignals, GroupTarget, OwnedLeaderSignals, SWEEP_ATTEMPTS, SweepOutcome, SweepPause,
-    signal_group, sweep_group,
+    learn_own_group, signal_group, sweep_group,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -418,6 +418,7 @@ pub(crate) fn spawn_isolated_child(
             .map_err(|_error| io::Error::new(io::ErrorKind::InvalidInput, "non-utf8 mcp token"))?;
         command.env(crate::command::MCP_TOKEN_ENV_KEY, token_str);
     }
+    learn_own_group();
     let mut child = command.spawn()?;
     let stdin = child
         .stdin

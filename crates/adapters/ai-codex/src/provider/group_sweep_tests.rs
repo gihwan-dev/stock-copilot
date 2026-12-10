@@ -558,8 +558,9 @@ fn idle_provider() -> CodexProvider {
 }
 
 #[test]
-fn a_send_after_the_leader_left_a_member_clears_the_group_while_the_watch_still_says_alive() {
-    let mut warm = spawn_warm_child("sleep 30 </dev/null >/dev/null 2>&1 & echo $!");
+fn a_send_after_the_leader_left_a_member_holding_its_stdin_clears_the_group_while_the_watch_says_alive()
+ {
+    let mut warm = spawn_warm_child("sleep 30 <&0 >/dev/null 2>&1 & echo $!");
     let pid = warm.guard.child.id();
     let group = GroupTarget::for_spawned_child(pid).expect("child group");
     let mut line = String::new();
