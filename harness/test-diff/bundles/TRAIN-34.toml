@@ -1,0 +1,27 @@
+task = "TRAIN-34"
+base_commit = "9dc132c5827bb5fa083855bb2aa26960aab2696f"
+merge_head = "314fcc6802b0645ee4d7e78af645db53933f4ac1"
+reason = "맥에서 흔들리는 기존 테스트 결정론화(독립 리뷰 2건 통과, 차단·중요 0): 예열 종료 감지 테스트 2건은 120ms 고정 대기를 표시 파일 신호와 폴링으로 바꾸고 Alive 단언 추가, silent_drop_corpus는 진단 기록 쓰기 스레드가 지운 임시 폴더를 다시 만드는 경쟁을 기대 줄 기록 대기와 삭제·잔존 단언으로 막음. 기존 단언 약화 없음"
+findings = [
+  "test-diff:modified:ai-claude-code::warm_chat tests::claude_warm_detects_dead_process_and_cleans_dir",
+  "test-diff:modified:ai-codex::warm_chat tests::codex_warm_detects_dead_process_and_cleans_work_dir",
+  "test-diff:modified:src-tauri tests::silent_drop_corpus::corpus5_multi_account_partial_sync_and_order_reconciliation_reach_viewmodels",
+  "test-diff:modified:src-tauri tests::silent_drop_corpus::p0_parse_drop_evicts_oldest_entries_when_recording_35_distinct_keys",
+  "test-diff:modified:src-tauri tests::silent_drop_corpus::p0_parse_drop_logs_structured_line_aggregates_with_cap_and_reaches_status_view",
+  "test-diff:support-modified:src-tauri tests::silent_drop_corpus::fn assert_unlinked_feed_parse_drop",
+]
+
+[[file]]
+path = "apps/desktop/src-tauri/src/tests/silent_drop_corpus.rs"
+before_sha256 = "6752eefac98b6ca8089b6fd854a61f3a312cc676e21a449ba108a372d9f1a1c3"
+after_sha256 = "7cf8b766be6bfdda265fe14b3f13dc7fd7bcbc09cf40c81a2a9ada522635c0aa"
+
+[[file]]
+path = "crates/adapters/ai-claude-code/tests/warm_chat.rs"
+before_sha256 = "bd400b7935a64c7ea6eef1a5e244a696829ff25c82b080901b5c413bff1a203a"
+after_sha256 = "9353eb16e1873bf50be36e1b60a3d5e7668c856d43a4780a3fad08ea0bff721e"
+
+[[file]]
+path = "crates/adapters/ai-codex/tests/warm_chat.rs"
+before_sha256 = "d7d6f5b1bba17f6f254bf1c8ed306cd62e564a1375fea639c5647ccbc3ffc775"
+after_sha256 = "f37c99e6e832b52acf5241a039765b23b54f87740e94b5664cdcd8242ac00f10"

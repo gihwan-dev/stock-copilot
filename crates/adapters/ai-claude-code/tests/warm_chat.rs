@@ -292,10 +292,12 @@ mod tests {
         block_on_test(async {
             let dir = TempDirGuard::new("dead");
             let projects_dir = dir.path().join("claude-projects");
+            let release_marker = dir.path().join("release-exit");
             let dying_body = format!(
-                "#!/bin/sh\nIFS= read -r first\nprintf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nsleep 0.05\nexit 0\n",
+                "#!/bin/sh\nIFS= read -r first\nprintf '%s\\n' '{}'\nprintf '%s\\n' '{}'\nwhile [ ! -e '{}' ]; do sleep 0.01; done\nexit 0\n",
                 init_line("connected"),
                 preflight_result_line(),
+                release_marker.display(),
             );
             let script = write_script(dir.path(), "dying.sh", &dying_body);
             let provider = make_provider(dir.path(), &script, &projects_dir);
@@ -310,7 +312,13 @@ mod tests {
                 panic!("expected ready");
             };
             let dying_dir = session.work_dir().expect("work dir").to_path_buf();
-            tokio::time::sleep(std::time::Duration::from_millis(120_u64)).await;
+            assert_eq!(session.liveness(), ClaudeWarmLiveness::Alive);
+            fs::write(&release_marker, b"").expect("release marker");
+            let mut remaining_polls = 1_000_u32;
+            while session.liveness() == ClaudeWarmLiveness::Alive && remaining_polls > 0_u32 {
+                remaining_polls = remaining_polls.saturating_sub(1_u32);
+                tokio::time::sleep(std::time::Duration::from_millis(10_u64)).await;
+            }
             assert_eq!(session.liveness(), ClaudeWarmLiveness::Exited);
             let send_err = provider
                 .send_on_warm(

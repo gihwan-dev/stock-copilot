@@ -355,11 +355,13 @@ mod tests {
     #[test]
     fn codex_warm_detects_dead_process_and_cleans_work_dir() {
         let dir = TempDirGuard::new("dead");
+        let release_marker = dir.path().join("release-exit");
         let dying_body = format!(
-            "#!/bin/sh\nIFS= read -r l1\nprintf '%s\\n' '{}'\nIFS= read -r l2\nIFS= read -r l3\nprintf '%s\\n' '{}'\nIFS= read -r l4\nprintf '%s\\n' '{}'\nsleep 0.05\nexit 0\n",
+            "#!/bin/sh\nIFS= read -r l1\nprintf '%s\\n' '{}'\nIFS= read -r l2\nIFS= read -r l3\nprintf '%s\\n' '{}'\nIFS= read -r l4\nprintf '%s\\n' '{}'\nwhile [ ! -e '{}' ]; do sleep 0.01; done\nexit 0\n",
             init_result_line(),
             thread_start_result_line(),
             mcp_status_line("connected"),
+            release_marker.display(),
         );
         let dying_provider =
             make_provider(dir.path(), &write_script(dir.path(), "die.sh", &dying_body));
@@ -373,7 +375,13 @@ mod tests {
             panic!("ready");
         };
         let dying_dir = dying_session.work_dir().expect("dir");
-        pause_ms(120_u64);
+        assert_eq!(dying_session.liveness(), CodexWarmLiveness::Alive);
+        fs::write(&release_marker, b"").expect("release marker");
+        let mut remaining_polls = 1_000_u32;
+        while dying_session.liveness() == CodexWarmLiveness::Alive && remaining_polls > 0_u32 {
+            remaining_polls = remaining_polls.saturating_sub(1_u32);
+            pause_ms(10_u64);
+        }
         assert_eq!(dying_session.liveness(), CodexWarmLiveness::Exited);
         let dead_res = dying_provider.send_on_warm(
             dying_session,
