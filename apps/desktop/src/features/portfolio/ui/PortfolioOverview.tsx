@@ -30,6 +30,7 @@ import {
 import { AllocationSection } from "./AllocationSection";
 import { HoldingsCard } from "./HoldingsCard";
 import { SummaryCard } from "./SummaryCards";
+import { useOverviewLoading } from "./overview-loading";
 
 const reasonBodies = {
   network: "errorNetworkBody",
@@ -153,6 +154,7 @@ const useAccountSections = (
   const view = portfolio.view;
   const stopsPhase = useHoldingStopsPhase();
   const allocation = useAllocationActivity(props.sources.allocation);
+  const overview = useOverviewLoading(portfolio.phase);
   const loading: DockWidgetSlot["loading"] = {
     phase: portfolio.phase,
     label: portfolioText("refreshingAccount", "ko"),
@@ -163,7 +165,7 @@ const useAccountSections = (
   }
   const stopsOnly = stopsPhase === "fetching" && portfolio.phase === "idle";
   return {
-    overview: { content: <SummaryCard view={view.data} />, loading },
+    overview: { content: <SummaryCard view={view.data} />, loading: overview },
     positions: {
       content: (
         <Positions

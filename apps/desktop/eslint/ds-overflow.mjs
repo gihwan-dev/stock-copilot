@@ -89,7 +89,7 @@ export const LENGTH_EXCEPTIONS = [
   ["src/shared/ds/AppFrame.tsx", ["h-screen"]],
   [
     "src/shared/ds/docking/DockLoading.tsx",
-    ["w-popover-min-width", "w-control-height"],
+    ["w-popover-min-width", "w-control-height", "w-icon-sm"],
   ],
 ];
 const lengthException = (file) =>

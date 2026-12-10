@@ -7,7 +7,7 @@ import {
   type DockPanel,
   type DockWidgetSlot,
 } from "../../lib";
-import { DockLoading } from "./DockLoading";
+import { DockLoading, type DockLoadingPlace } from "./DockLoading";
 import { WidgetFrame } from "../WidgetFrame";
 import { ScrollArea } from "../ScrollArea";
 import { useDockSession } from "./controller";
@@ -54,12 +54,18 @@ const factory = (node: Readonly<TabNode>): ReactElement | null => {
 };
 function SelectedLoading({
   panel,
+  place,
 }: {
   readonly panel: DockPanel;
+  readonly place: DockLoadingPlace;
 }): ReactElement | null {
   const sections = use(SectionContext);
   return sections === undefined ? null : (
-    <DockLoading panel={panel} loading={sections[panel].loading} />
+    <DockLoading
+      panel={panel}
+      loading={sections[panel].loading}
+      place={place}
+    />
   );
 }
 const renderTabSet: NonNullable<ILayoutProps["onRenderTabSet"]> = (
@@ -68,7 +74,13 @@ const renderTabSet: NonNullable<ILayoutProps["onRenderTabSet"]> = (
 ) => {
   const panel = parseDockPanel(node.getSelectedNode()?.getId());
   if (panel === undefined) return;
-  const indicator = <SelectedLoading key="loading" panel={panel} />;
+  const indicator = (
+    <SelectedLoading
+      key="loading"
+      panel={panel}
+      place={node.getType() === "border" ? "border" : "tabset"}
+    />
+  );
   renderValues.buttons.push(indicator);
 };
 const labelByKey = new Map(Object.entries({ ...dockLabels, ...dockTitle }));

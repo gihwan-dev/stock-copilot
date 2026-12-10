@@ -12,7 +12,7 @@ import { DataText } from "../Numbers";
 import { CitationTooltip } from "../Tooltip";
 import { dockTitle } from "./messages";
 
-type Room = DockTabRoom;
+type Room = DockTabRoom | "icon";
 
 type Motion = "spin" | "still";
 
@@ -32,26 +32,42 @@ const Placeholder = (props: {
   readonly loading: DockWidgetLoading;
   readonly room: Room;
 }): ReactElement => (
-  <span className="invisible inline-flex flex-1 items-center justify-center gap-space-1 px-space-2 rounded-sm text-size-xs font-medium">
+  <span
+    className={
+      props.room === "label"
+        ? "invisible inline-flex flex-1 items-center justify-start gap-space-1 px-space-2 text-size-xs font-medium"
+        : "invisible inline-flex flex-1 items-center justify-center text-size-xs font-medium"
+    }
+  >
     <Spinner motion="still" />
     <span
       data-truncate=""
       title={props.loading.label}
-      className={props.room === "label" ? "flex-1 truncate" : "hidden"}
+      className={props.room === "label" ? "truncate" : "hidden"}
     >
       {props.loading.label}
     </span>
   </span>
 );
 
-const compactTip = (
-  loading: DockWidgetLoading,
-  room: Room,
-): FreeText | undefined => {
-  if (room === "label" || loading.progress === undefined) return undefined;
-  const joined = parseFreeText(`${loading.label} ${loading.progress}`);
+const narrowTip = (loading: DockWidgetLoading): FreeText | undefined => {
+  const joined = parseFreeText(
+    loading.progress === undefined
+      ? loading.label
+      : `${loading.label} ${loading.progress}`,
+  );
   return joined.kind === "ok" ? joined.value : undefined;
 };
+
+const Tipped = (props: {
+  readonly tip: FreeText | undefined;
+  readonly badge: ReactElement;
+}): ReactElement =>
+  props.tip === undefined ? (
+    props.badge
+  ) : (
+    <CitationTooltip detail={props.tip} trigger={props.badge} />
+  );
 
 const Active = (props: {
   readonly panel: DockPanel;
@@ -60,22 +76,21 @@ const Active = (props: {
 }): ReactElement => {
   const id = useId();
   const progress = props.loading.progress;
-  const names = [`${id}-panel`, `${id}-label`];
-  const tip = compactTip(props.loading, props.room);
+  const tip = props.room === "label" ? undefined : narrowTip(props.loading);
   const badge = (
     <span
       data-dock-loading={props.panel}
       role="img"
-      title={
-        props.room === "compact" && tip === undefined
-          ? props.loading.label
-          : undefined
-      }
+      tabIndex={tip === undefined ? undefined : 0}
       aria-labelledby={(progress === undefined
-        ? names
-        : [...names, `${id}-progress`]
+        ? [`${id}-panel`, `${id}-label`]
+        : [`${id}-panel`, `${id}-label`, `${id}-progress`]
       ).join(" ")}
-      className="inline-flex flex-1 items-center justify-center gap-space-1 px-space-2 rounded-sm bg-primary-soft text-primary text-size-xs font-medium"
+      className={
+        props.room === "label"
+          ? "inline-flex flex-1 items-center justify-start gap-space-1 px-space-2 rounded-sm bg-primary-soft text-primary text-size-xs font-medium focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-focus-ring focus-visible:outline-offset-focus"
+          : "inline-flex flex-1 items-center justify-center rounded-sm bg-primary-soft text-primary text-size-xs font-medium focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-focus-ring focus-visible:outline-offset-focus"
+      }
     >
       <span id={`${id}-panel`} className="hidden">
         {dockTitle[props.panel]}
@@ -85,7 +100,7 @@ const Active = (props: {
         id={`${id}-label`}
         data-truncate=""
         title={props.loading.label}
-        className={props.room === "label" ? "flex-1 truncate" : "hidden"}
+        className={props.room === "label" ? "truncate" : "hidden"}
       >
         {props.loading.label}
       </span>
@@ -101,19 +116,35 @@ const Active = (props: {
       )}
     </span>
   );
-  return tip === undefined ? (
-    badge
-  ) : (
-    <CitationTooltip detail={tip} trigger={badge} />
-  );
+  return <Tipped tip={tip} badge={badge} />;
 };
+
+export type DockLoadingPlace = "tabset" | "border";
 
 export const DockLoading = (props: {
   readonly panel: DockPanel;
   readonly loading: DockWidgetLoading;
+  readonly place?: DockLoadingPlace;
 }): ReactElement => {
   const slotRef = useRef<HTMLSpanElement>(null);
-  const room = useTabRoom(slotRef);
+  const measured = useTabRoom(slotRef);
+  const room = props.place === "border" ? "icon" : measured;
+  const content =
+    props.loading.phase === "fetching" ? (
+      <Active panel={props.panel} loading={props.loading} room={room} />
+    ) : (
+      <Placeholder loading={props.loading} room={room} />
+    );
+  if (room === "icon")
+    return (
+      <span
+        data-dock-slot={props.panel}
+        data-dock-slot-room={room}
+        className="inline-flex flex-none w-icon-sm"
+      >
+        {content}
+      </span>
+    );
   return (
     <span
       ref={slotRef}
@@ -125,11 +156,7 @@ export const DockLoading = (props: {
           : "inline-flex flex-none w-control-height"
       }
     >
-      {props.loading.phase === "fetching" ? (
-        <Active panel={props.panel} loading={props.loading} room={room} />
-      ) : (
-        <Placeholder loading={props.loading} room={room} />
-      )}
+      {content}
     </span>
   );
 };

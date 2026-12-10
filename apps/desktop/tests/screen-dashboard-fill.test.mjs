@@ -257,27 +257,59 @@ const spinMotion = async (page, badge) => {
   await page.emulateMedia({ reducedMotion: initial });
 };
 
+const tabTo = async (page, badge) => {
+  await badge.evaluate((target) => {
+    const focusable = [
+      ...globalThis.document.querySelectorAll(
+        "button, [href], input, select, textarea, [tabindex]",
+      ),
+    ].filter(
+      (el) =>
+        el !== target &&
+        el.tabIndex >= 0 &&
+        el.compareDocumentPosition(target) &
+          globalThis.Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    focusable.at(-1)?.focus({ preventScroll: true });
+  });
+  await page.keyboard.press("Tab");
+  assert.ok(
+    await badge.evaluate((el) => el === globalThis.document.activeElement),
+  );
+};
+
 const showsStatus = async (page, badge, room, label, progress) => {
   const text = badge.locator("[data-truncate]");
   if (room === "label") {
     await expect(text).toHaveText(label);
     await expect(text).toBeVisible();
-    if (progress !== undefined)
-      await expect(badge.getByText(progress, { exact: true })).toBeVisible();
+    if (progress === undefined) return;
+    const count = badge.getByText(progress, { exact: true });
+    await expect(count).toBeVisible();
+    const words = await text.boundingBox();
+    const after = await count.boundingBox();
+    const slot = await badge.boundingBox();
+    assert.ok(after.x - (words.x + words.width) <= 8);
+    assert.ok(after.x + after.width < slot.x + slot.width - 16);
     return;
   }
   await expect(text).toBeHidden();
-  if (progress === undefined) {
-    await expect(badge).toHaveAttribute("title", label);
-    return;
-  }
+  const tip = progress === undefined ? label : `${label} ${progress}`;
   await expect(badge).not.toHaveAttribute("title", /./u);
+  await expect(badge).toHaveAttribute("tabindex", "0");
   await badge.hover();
   await page.clock.runFor(1000);
-  await expect(page.getByRole("tooltip")).toHaveText(`${label} ${progress}`);
+  await expect(page.getByRole("tooltip")).toHaveText(tip);
   await page.mouse.move(0, 0);
   await page.clock.runFor(1000);
   await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await tabTo(page, badge);
+  await page.clock.runFor(1000);
+  await expect(page.getByRole("tooltip")).toHaveText(tip);
+  await page.keyboard.press("Escape");
+  await page.clock.runFor(1000);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await page.evaluate(() => globalThis.document.activeElement?.blur());
 };
 
 const walkProgress = async (
@@ -291,6 +323,9 @@ const walkProgress = async (
   assert.equal(before.slot.length, 1);
   assert.ok(before.slot[0][2] > 0);
   await expect(badge).toHaveCount(0);
+  await expect(
+    scope.locator('[data-dock-slot="candidates"] [tabindex]'),
+  ).toHaveCount(0);
   await queueResearch(page, progressSteps("2026-12-10T09:35:00+09:00"));
   await page.clock.fastForward(300100);
   const room = await scope
@@ -315,10 +350,15 @@ const walkProgress = async (
     scope.locator('[data-dock-slot="candidates"] ~ button[data-layout-path]'),
   );
   const shown = trailing.filter(([, , width]) => width > 0);
-  assert.equal(shown.length > 0, toolbar === "flexlayout");
-  for (const [x] of shown) assert.ok(right <= x);
+  if (toolbar !== "border") {
+    assert.equal(shown.length > 0, toolbar === "flexlayout");
+    for (const [x] of shown) assert.ok(right <= x);
+  }
   await page.clock.fastForward(5100);
   await expect(badge).toHaveCount(0);
+  await expect(
+    scope.locator('[data-dock-slot="candidates"] [tabindex]'),
+  ).toHaveCount(0);
   assert.deepEqual(await geometry(), before);
   return room;
 };
@@ -434,6 +474,92 @@ test("최대화·독립 프레임·정적 배치에서도 로딩 슬롯은 같�
   });
 });
 
+const dragToBorder = async (page, edge) => {
+  const tab = await page
+    .getByRole("tab", { name: tabs.candidates, exact: true })
+    .boundingBox();
+  const ws = await page.locator("[data-dock-workspace]").boundingBox();
+  const from = [tab.x + tab.width / 2, tab.y + tab.height / 2];
+  const to = {
+    left: [ws.x + 3, ws.y + 120],
+    right: [ws.x + ws.width - 3, ws.y + 120],
+    bottom: [ws.x + 120, ws.y + ws.height - 3],
+  }[edge];
+  await page.mouse.move(...from);
+  await page.mouse.down();
+  for (let step = 1; step <= 20; step += 1)
+    await page.mouse.move(
+      from[0] + ((to[0] - from[0]) * step) / 20,
+      from[1] + ((to[1] - from[1]) * step) / 20,
+    );
+  const strip = page.locator(`.flexlayout__border_${edge}`);
+  await expect(strip).toBeVisible();
+  const box = await strip.boundingBox();
+  await page.mouse.move(
+    box.x + box.width / 2,
+    box.y + Math.min(box.height / 2, 40),
+    { steps: 5 },
+  );
+  await page.mouse.up();
+  return strip;
+};
+
+const borderGeometry = (strip, points) => async () => ({
+  slot: await rect(strip.locator('[data-dock-slot="candidates"]')),
+  bar: await rect(strip),
+  buttons: await rect(
+    strip.locator(
+      ".flexlayout__border_button, .flexlayout__border_toolbar_button",
+    ),
+  ),
+  top: await Promise.all(
+    points.map((point) =>
+      point.evaluate((el) => el.getBoundingClientRect().top),
+    ),
+  ),
+});
+
+test("왼쪽·오른쪽·아래 보더로 옮긴 탭은 스피너만 담는 좁은 슬롯을 쓰고 보더 바 두께와 위치가 그대로다", async () => {
+  await withAuditServer(async (target) => {
+    for (const edge of ["left", "right", "bottom"]) {
+      const page = await target.browser.newPage({ viewport: sizes.minimum });
+      page.setDefaultTimeout(5000);
+      await page.clock.install();
+      try {
+        await page.goto(target.url + "?s=home-research-stress");
+        await page.waitForFunction(() => globalThis.auditState === "ready");
+        const strip = await dragToBorder(page, edge);
+        const slot = strip.locator('[data-dock-slot="candidates"]');
+        await expect(slot).toHaveAttribute("data-dock-slot-room", "icon");
+        const body = report(page, "candidates");
+        const points = candidatePoints(page, body);
+        await expect(points[2]).toBeAttached();
+        const badge = strip.locator('[data-dock-loading="candidates"]');
+        const geometry = borderGeometry(strip, points);
+        const open = await geometry();
+        const thickness = ([[, , width, height]]) =>
+          edge === "bottom" ? height : width;
+        const [[, , slotWidth, slotHeight]] = open.slot;
+        assert.ok(slotWidth <= thickness(open.bar));
+        assert.ok(slotHeight <= thickness(open.bar));
+        await planResearch(page);
+        assert.equal(
+          await walkProgress(page, strip, geometry, badge, "border"),
+          "icon",
+        );
+        await strip
+          .locator(".flexlayout__border_button")
+          .filter({ hasText: tabs.candidates })
+          .click();
+        await expect(slot).toHaveCount(0);
+        assert.equal(thickness(await rect(strip)), thickness(open.bar));
+      } finally {
+        await page.close();
+      }
+    }
+  });
+});
+
 const tabVisibility = (page) =>
   page.locator(".flexlayout__tabset_tabbar_outer").evaluateAll((bars) =>
     bars.map((bar) => {
@@ -499,6 +625,149 @@ test("쉬는 탭바의 탭 제목은 로딩 슬롯이 없을 때만큼 보이고
       } finally {
         await page.close();
       }
+    }
+  });
+});
+
+const steerBriefingJobs = (page) =>
+  page.evaluate(() => {
+    const ipc = globalThis.__TAURI_INTERNALS__;
+    const invoke = ipc.invoke.bind(ipc);
+    globalThis.briefingJob = "idle";
+    ipc.invoke = async (command, args, ...rest) => {
+      if (
+        command === "get_briefings" &&
+        args?.request?.scope === "weekly-review"
+      )
+        return { weekly_review: null };
+      const value = await invoke(command, args, ...rest);
+      const running = globalThis.briefingJob === "running";
+      if (command === "get_job_activity")
+        return {
+          ...value,
+          jobs: value.jobs.map((job) => ({
+            ...job,
+            activity:
+              job.job === "estimates" ||
+              (running && job.job === "morning-briefing")
+                ? "running"
+                : "idle",
+          })),
+        };
+      if (command === "get_data_status" && args?.request?.scope === "telemetry")
+        return {
+          ...value,
+          telemetry: {
+            server_now: "2026-12-10T09:00:00+09:00",
+            market_link: "market-closed",
+            kr_market: "closed",
+            us_market: "closed",
+            active_tasks: running
+              ? [{ kind: "briefing", detail: "주간 점검" }]
+              : [],
+            channels: [],
+          },
+        };
+      return value;
+    };
+  });
+
+const briefingCards = (page) =>
+  page
+    .locator('[data-widget-frame="briefing"] [data-widget-card]')
+    .evaluateAll((cards) =>
+      cards.map((card) => {
+        const box = card.getBoundingClientRect();
+        const header = card.querySelector("[data-ui-card-header]");
+        const body = card.querySelector("[data-widget-body]");
+        return [
+          card.querySelector("h3")?.textContent ?? "",
+          Math.round(box.top),
+          header === null
+            ? null
+            : Math.round(header.getBoundingClientRect().height),
+          Math.round(body.getBoundingClientRect().top),
+        ];
+      }),
+    );
+
+test("브리핑·주간 점검 빈 카드는 작업 시작·종료 때 머리줄 높이와 본문 위치가 그대로다", async () => {
+  await withAuditServer(async (target) => {
+    const page = await open(target, "home-empty", "fake");
+    try {
+      await steerBriefingJobs(page);
+      await activate(page, "briefing");
+      const frame = page.locator('[data-widget-frame="briefing"]');
+      const settle = async (job, text) => {
+        await page.evaluate((next) => {
+          globalThis.briefingJob = next;
+        }, job);
+        await page.clock.fastForward(65000);
+        await expect(frame).toContainText(text);
+        await page.waitForTimeout(200);
+        return briefingCards(page);
+      };
+      const idle = await settle("idle", "주간 점검");
+      assert.ok(idle.length >= 2);
+      await settle("running", "주간 점검 만드는 중");
+      await expect(frame).toContainText("새 브리핑 만드는 중");
+      assert.deepEqual(await briefingCards(page), idle);
+      await settle("idle", "주간 점검");
+      await expect(frame).not.toContainText("주간 점검 만드는 중");
+      assert.deepEqual(await briefingCards(page), idle);
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+test("총평가 탭바 로딩은 기간 수익률 계산 대기·계산 중 폴링 동안 켜지고 끝나면 꺼진다", async () => {
+  await withAuditServer(async (target) => {
+    const page = await open(target, "home-ready", "fake");
+    try {
+      await page.evaluate(() => {
+        const ipc = globalThis.__TAURI_INTERNALS__;
+        const invoke = ipc.invoke.bind(ipc);
+        globalThis.performanceStatus = "ready";
+        ipc.invoke = async (command, args, ...rest) => {
+          const value = await invoke(command, args, ...rest);
+          if (command !== "get_performance") return value;
+          globalThis.performanceCalls = (globalThis.performanceCalls ?? 0) + 1;
+          return {
+            ...value,
+            lines: value.lines.map((line, index) =>
+              index === 2
+                ? { ...line, status: globalThis.performanceStatus }
+                : line,
+            ),
+          };
+        };
+      });
+      const slot = page.locator('[data-dock-slot="overview"]');
+      const badge = slot.locator('[data-dock-loading="overview"]');
+      const calls = () => page.evaluate(() => globalThis.performanceCalls ?? 0);
+      await expect(slot).toBeAttached();
+      await expect(badge).toHaveCount(0);
+      const steps = [
+        ["calculating", 600_000, "수익률 계산 중"],
+        ["waiting", 2_000, "수익률 계산 중"],
+        ["ready", 10_000, null],
+      ];
+      for (const [status, wait, label] of steps) {
+        await page.evaluate((next) => {
+          globalThis.performanceStatus = next;
+        }, status);
+        const before = await calls();
+        await page.clock.fastForward(wait);
+        await expect.poll(calls).toBeGreaterThan(before);
+        if (label === null) await expect(badge).toHaveCount(0);
+        else
+          await expect(badge).toHaveAccessibleName(
+            new RegExp("총평가 " + label),
+          );
+      }
+    } finally {
+      await page.close();
     }
   });
 });

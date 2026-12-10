@@ -332,7 +332,7 @@ test("DS19 component dimension exceptions equal the approved exact file token pa
     ["src/shared/ds/AppFrame.tsx", ["h-screen"]],
     [
       "src/shared/ds/docking/DockLoading.tsx",
-      ["w-popover-min-width", "w-control-height"],
+      ["w-popover-min-width", "w-control-height", "w-icon-sm"],
     ],
   ]);
   for (const [file, values] of LENGTH_EXCEPTIONS) {

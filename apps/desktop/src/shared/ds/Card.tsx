@@ -115,7 +115,9 @@ const hasCardHeader = (props: Props): "show" | "hide" =>
   props.activity !== undefined
     ? "show"
     : "hide";
-const WidgetCard = (props: Omit<Props, "activity">): ReactElement => {
+const heightOnly = (a: CardActivity | undefined): CardActivity | undefined =>
+  a === undefined ? undefined : { ...a, phase: "idle" };
+const WidgetCard = (props: Props): ReactElement => {
   const scope = cardScope(props.context, props.title);
   return (
     <SectionTarget position={props.position}>
@@ -131,6 +133,7 @@ const WidgetCard = (props: Omit<Props, "activity">): ReactElement => {
             inset="0"
             title={props.title}
             meta={props.meta}
+            activity={heightOnly(props.activity)}
             actions={props.actions}
           />
         ) : null}
@@ -212,6 +215,7 @@ export const Card = (input: Props): ReactElement => {
         title={props.title === widget.title ? undefined : props.title}
         actions={props.actions}
         meta={props.meta}
+        activity={props.activity}
         position={props.position}
         context={props.context}
       >
