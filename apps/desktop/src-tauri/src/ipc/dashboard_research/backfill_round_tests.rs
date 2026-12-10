@@ -247,6 +247,27 @@ fn a_final_round_that_still_defers_saves_a_fetch_failure() {
 }
 
 #[test]
+fn a_final_round_that_scores_a_waiting_row_saves_the_rescored_table() {
+    let (store, target) = shown_report();
+    persist(
+        &store,
+        &target,
+        BackfillOutcome::Rows(vec![
+            row("000660", UiComparisonData::Scored),
+            row("089890", UiComparisonData::Scored),
+        ]),
+        BackfillRound::Final,
+    );
+    assert_eq!(
+        saved_rows(&store),
+        vec![
+            (String::from("000660"), UiComparisonData::Scored),
+            (String::from("089890"), UiComparisonData::Scored),
+        ]
+    );
+}
+
+#[test]
 fn only_the_third_claimed_attempt_is_the_final_round() {
     let mut tracker = DeferredBackfillTracker::default();
     let mut rounds = Vec::new();

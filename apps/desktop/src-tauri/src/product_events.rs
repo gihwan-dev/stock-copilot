@@ -7,6 +7,7 @@ use crate::toss_stream::TossStreamSlot;
 use application::{AuditEntry, AuditEventSink, AuditLog, EventSubscriber, SubscriberFailure};
 use domain::{DisclosureKey, DomainEvent, DomainEventKind};
 use std::collections::BTreeSet;
+use std::marker::PhantomData;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tauri::Runtime;
@@ -62,16 +63,17 @@ pub fn ui_event_kinds() -> BTreeSet<DomainEventKind> {
 }
 
 #[derive(Debug)]
-pub struct UiEventSlot<R: Runtime> {
-    bridge: OnceLock<UiEventBridge<R>>,
+pub struct UiEventSlot<R: Runtime, B = UiEventBridge<R>> {
+    bridge: OnceLock<B>,
     price_pacing: OnceLock<Arc<PriceTickPacing>>,
     stream: TossStreamSlot,
     tracking: OrderTrackingSlot,
     holdings_sync: HoldingsSyncSlot,
     warm_chat: WarmChatSlot,
+    runtime: PhantomData<fn() -> R>,
 }
 
-impl<R: Runtime> Default for UiEventSlot<R> {
+impl<R: Runtime, B> Default for UiEventSlot<R, B> {
     fn default() -> Self {
         Self {
             bridge: OnceLock::new(),
@@ -80,6 +82,7 @@ impl<R: Runtime> Default for UiEventSlot<R> {
             tracking: OrderTrackingSlot::default(),
             holdings_sync: HoldingsSyncSlot::default(),
             warm_chat: WarmChatSlot::default(),
+            runtime: PhantomData,
         }
     }
 }
@@ -92,6 +95,12 @@ pub enum UiEventBinding {
 
 impl<R: Runtime> UiEventSlot<R> {
     pub fn bind(&self, bridge: UiEventBridge<R>) -> UiEventBinding {
+        self.attach(bridge)
+    }
+}
+
+impl<R: Runtime, B> UiEventSlot<R, B> {
+    pub fn attach(&self, bridge: B) -> UiEventBinding {
         match self.bridge.set(bridge) {
             Ok(()) => UiEventBinding::Bound,
             Err(_existing) => UiEventBinding::AlreadyBound,
@@ -127,7 +136,7 @@ impl<R: Runtime> UiEventSlot<R> {
 }
 
 #[derive(Debug)]
-pub struct BridgedUiEvents<R: Runtime>(pub Arc<UiEventSlot<R>>);
+pub struct BridgedUiEvents<R: Runtime, B = UiEventBridge<R>>(pub Arc<UiEventSlot<R, B>>);
 
 fn route_price_tick<
     E: EventSubscriber,
@@ -164,7 +173,7 @@ async fn trailing_delivery<E: EventSubscriber>(
     }
 }
 
-impl<R: Runtime> EventSubscriber for BridgedUiEvents<R> {
+impl<R: Runtime, B: EventSubscriber + 'static> EventSubscriber for BridgedUiEvents<R, B> {
     fn on_event(&self, event: &DomainEvent) -> Result<(), SubscriberFailure> {
         let Some(bridge) = self.0.bridge.get() else {
             return Ok(());

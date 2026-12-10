@@ -1156,7 +1156,17 @@ async fn generate_candidates_or_forget<R: Runtime, P: PortTypes>(
     book: &inputs::Book,
     now: domain::Timestamp,
 ) -> Result<(ResearchSection, Vec<inputs::Route>), scheduler::JobError> {
-    let generated = generate_candidates_with_timeout(handle, ports, book, now).await;
+    forget_when_failed(
+        handle,
+        generate_candidates_with_timeout(handle, ports, book, now).await,
+    )
+    .await
+}
+
+async fn forget_when_failed<R: Runtime>(
+    handle: &AppHandle<R>,
+    generated: Result<(ResearchSection, Vec<inputs::Route>), scheduler::JobError>,
+) -> Result<(ResearchSection, Vec<inputs::Route>), scheduler::JobError> {
     let failed = generated
         .as_ref()
         .map_or(true, |(section, _routes)| is_failed_status(section.status));
@@ -1688,8 +1698,8 @@ async fn section<R: Runtime, P: PortTypes>(
     }
 }
 
-async fn persist_refreshed_section(
-    rows: &SqliteRepositories,
+async fn persist_refreshed_section<Store: DashboardCache + Sync>(
+    rows: &Store,
     key: DashboardCacheKey,
     kept: Vec<history::Shown>,
     routes: &[inputs::Route],
@@ -1772,9 +1782,35 @@ async fn refresh<R: Runtime, P: PortTypes>(
         );
         return;
     };
-    let (result, routes) = match tokio::time::timeout(
+    let (result, routes) = generate_or_time_out(&handle, &ports, key, book.as_deref()).await;
+    let section = merge_withheld_fallback(result, previous.as_ref());
+    let cached = Cached {
+        scope,
+        at: *ports.clock.now().utc_seconds().as_i64(),
+        section,
+    };
+    *slot = settle_refreshed(
+        &handle,
+        rows.inner().as_ref(),
+        Refreshed {
+            key,
+            kept,
+            routes,
+            cached,
+        },
+    )
+    .await;
+}
+
+async fn generate_or_time_out<R: Runtime, P: PortTypes>(
+    handle: &AppHandle<R>,
+    ports: &Ports<P>,
+    key: DashboardCacheKey,
+    book: Option<&inputs::Book>,
+) -> (ResearchSection, Vec<inputs::Route>) {
+    match tokio::time::timeout(
         std::time::Duration::from_secs(180),
-        generate::generate(&handle, &ports, key, book.as_deref(), ports.clock.now()),
+        generate::generate(handle, ports, key, book, ports.clock.now()),
     )
     .await
     {
@@ -1783,19 +1819,33 @@ async fn refresh<R: Runtime, P: PortTypes>(
             ResearchSection::with_reason(ResearchStatus::Failed, ResearchReason::TimedOut),
             Vec::new(),
         ),
-    };
-    let section = merge_withheld_fallback(result, previous.as_ref());
-    let cached = Cached {
-        scope,
-        at: *ports.clock.now().utc_seconds().as_i64(),
-        section,
-    };
-    seal_candidate_report(&handle, key, &cached).await;
-    if is_failed_status(cached.section.status) {
-        *slot = Some(cached);
-        return;
     }
-    *slot = persist_refreshed_section(rows.inner().as_ref(), key, kept, &routes, cached).await;
+}
+
+struct Refreshed {
+    key: DashboardCacheKey,
+    kept: Vec<history::Shown>,
+    routes: Vec<inputs::Route>,
+    cached: Cached,
+}
+
+async fn settle_refreshed<R: Runtime, Store: DashboardCache + Sync>(
+    handle: &AppHandle<R>,
+    store: &Store,
+    refreshed: Refreshed,
+) -> Option<Cached> {
+    seal_candidate_report(handle, refreshed.key, &refreshed.cached).await;
+    if is_failed_status(refreshed.cached.section.status) {
+        return Some(refreshed.cached);
+    }
+    persist_refreshed_section(
+        store,
+        refreshed.key,
+        refreshed.kept,
+        &refreshed.routes,
+        refreshed.cached,
+    )
+    .await
 }
 
 async fn seal_candidate_report<R: Runtime>(

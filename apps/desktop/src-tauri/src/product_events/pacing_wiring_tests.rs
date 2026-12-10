@@ -3,6 +3,7 @@ use super::{
 };
 use application::{Clock, EventSubscriber, SubscriberFailure};
 use domain::{DomainEvent, InstrumentId, Nanosecond, OffsetSeconds, Timestamp, UnixSeconds};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -160,20 +161,25 @@ fn a_trailing_delivery_without_a_bridge_still_reopens_the_gate() {
     assert_eq!(gate.admit(), TickAdmission::After(PRICE_TICK_INTERVAL));
 }
 
-fn wired_slot() -> (
-    tauri::App<tauri::test::MockRuntime>,
-    Arc<super::UiEventSlot<tauri::test::MockRuntime>>,
-) {
-    let app = tauri::test::mock_builder()
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .expect("시험 앱");
-    crate::ipc::registry::specta_builder::<tauri::test::MockRuntime>().mount_events(&app);
-    let slot = Arc::new(super::UiEventSlot::default());
+struct ForwardingBridge(Sender<DomainEvent>);
+
+impl EventSubscriber for ForwardingBridge {
+    fn on_event(&self, event: &DomainEvent) -> Result<(), SubscriberFailure> {
+        let _sent = self.0.send(event.clone());
+        Ok(())
+    }
+}
+
+const SHORTEST_WAIT: Duration = Duration::from_nanos(1);
+const GIVE_UP: Duration = Duration::from_secs(30);
+
+type Slot = super::UiEventSlot<tauri::test::MockRuntime, ForwardingBridge>;
+
+fn wired_slot() -> (Arc<Slot>, Receiver<DomainEvent>) {
+    let (sender, received) = channel();
+    let slot: Arc<Slot> = Arc::new(super::UiEventSlot::default());
     assert_eq!(
-        slot.pace_price_ticks(PriceTickPacing::new(
-            Arc::new(StillClock),
-            Duration::from_millis(50)
-        )),
+        slot.pace_price_ticks(PriceTickPacing::new(Arc::new(StillClock), SHORTEST_WAIT)),
         super::UiEventBinding::Bound
     );
     assert_eq!(
@@ -184,30 +190,38 @@ fn wired_slot() -> (
         super::UiEventBinding::AlreadyBound
     );
     assert_eq!(
-        slot.bind(crate::ipc::event_bridge::UiEventBridge::new(
-            app.handle().clone()
-        )),
+        slot.attach(ForwardingBridge(sender)),
         super::UiEventBinding::Bound
     );
-    (app, slot)
+    (slot, received)
 }
 
 #[test]
-fn the_bridged_subscriber_sends_only_price_ticks_through_the_gate_and_reopens_it_later() {
-    let (_app, slot) = wired_slot();
-    let gate = Arc::clone(slot.price_pacing.get().expect("페이싱"));
+fn the_bridged_subscriber_sends_the_leading_tick_other_events_and_one_trailing_tick() {
+    let (slot, received) = wired_slot();
     let subscriber = super::BridgedUiEvents(Arc::clone(&slot));
-    for _repeat in 0_u8..2_u8 {
-        assert_eq!(subscriber.on_event(&DomainEvent::SettingsChanged), Ok(()));
+    for event in [
+        price("005930"),
+        DomainEvent::SettingsChanged,
+        price("000660"),
+        price("035420"),
+        price("005380"),
+    ] {
+        assert_eq!(subscriber.on_event(&event), Ok(()));
     }
-    assert_eq!(gate.admit(), TickAdmission::Now);
-    assert_eq!(subscriber.on_event(&price("005930")), Ok(()));
-    assert_eq!(gate.admit(), TickAdmission::Skip);
-    tauri::async_runtime::block_on(async {
-        tokio::time::sleep(Duration::from_millis(400)).await;
-    });
+    let mut delivered = Vec::new();
+    while delivered.len() < 3_usize {
+        delivered.push(received.recv_timeout(GIVE_UP).expect("전달"));
+    }
     assert_eq!(
-        gate.admit(),
-        TickAdmission::After(Duration::from_millis(50))
+        delivered,
+        vec![
+            price("005930"),
+            DomainEvent::SettingsChanged,
+            price("000660"),
+        ]
     );
+    assert_eq!(received.try_recv(), Err(TryRecvError::Empty));
+    let gate = slot.price_pacing.get().expect("페이싱");
+    assert_eq!(gate.admit(), TickAdmission::After(SHORTEST_WAIT));
 }

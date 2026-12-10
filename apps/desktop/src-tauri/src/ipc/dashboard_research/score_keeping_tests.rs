@@ -1,8 +1,9 @@
 use super::deterministic::{ComparisonMemory, ReportKey, RowsRequest, rows_with_memory};
+use super::inputs::Route;
 use super::{
-    BackfillJob, BackfillOutcome, BackfillRound, Cached, DeferredBackfillTarget, ResearchDetail,
-    ResearchSection, ResearchStatus, UiComparisonData, UiQuantComparisonRow, UiQuantRole, history,
-    persist_backfilled_rows, seal_candidate_report,
+    BackfillJob, BackfillOutcome, BackfillRound, Cached, DeferredBackfillTarget, Refreshed,
+    ResearchDetail, ResearchSection, ResearchStatus, UiComparisonData, UiQuantComparisonRow,
+    UiQuantRole, forget_when_failed, history, persist_backfilled_rows, settle_refreshed,
 };
 use crate::holdings_link::InstrumentDirectory;
 use crate::unavailable::Unavailable;
@@ -16,6 +17,7 @@ use domain::{
     MasterSecurityType, Nanosecond, NxtTrading, OffsetSeconds, Symbol, Timestamp,
     TradingSuspension, UnixSeconds,
 };
+use scheduler::JobError;
 use std::sync::RwLock;
 use tauri::Manager;
 use tokio::sync::Mutex;
@@ -279,43 +281,112 @@ fn memory_app() -> tauri::App<tauri::test::MockRuntime> {
         .expect("시험 앱")
 }
 
-#[test]
-fn a_failed_generation_forgets_its_unsealed_gather_so_the_old_report_can_remember_again() {
-    let app = memory_app();
-    let memory = app.state::<ComparisonMemory>();
-    let directory = directory();
-    let statements = LimitedStatements::new(Limit::OnlySkHynix);
-    let _fresh = rebuild(memory.inner(), &statements, &directory, None);
-    tauri::async_runtime::block_on(seal_candidate_report(
-        app.handle(),
-        DashboardCacheKey::Candidates,
-        &cached(ResearchStatus::Failed, Vec::new()),
-    ));
-    let older = ReportKey {
+fn older_report() -> ReportKey {
+    ReportKey {
         scope: String::from("scope-candidates"),
         at: REPORT_AT.saturating_sub(3_600),
-    };
-    let _first = rebuild(memory.inner(), &statements, &directory, Some(&older));
-    let settled_after_first = statements.asked_for("089890");
-    let _second = rebuild(memory.inner(), &statements, &directory, Some(&older));
-    assert_eq!(statements.asked_for("089890"), settled_after_first);
+    }
+}
+
+fn old_backfill_asks(
+    memory: &ComparisonMemory,
+    statements: &LimitedStatements,
+    directory: &InstrumentDirectory,
+) -> (usize, usize) {
+    let older = older_report();
+    let _first = rebuild(memory, statements, directory, Some(&older));
+    let after_first = statements.asked_for("089890");
+    let _second = rebuild(memory, statements, directory, Some(&older));
+    (after_first, statements.asked_for("089890"))
+}
+
+fn refreshed(status: ResearchStatus) -> Refreshed {
+    Refreshed {
+        key: DashboardCacheKey::Candidates,
+        kept: Vec::new(),
+        routes: Vec::new(),
+        cached: cached(status, Vec::new()),
+    }
 }
 
 #[test]
-fn a_saved_generation_seals_its_gather_for_its_own_backfill() {
+fn a_failed_refresh_forgets_its_unsealed_gather_before_returning_the_failure() {
+    let app = memory_app();
+    let memory = app.state::<ComparisonMemory>();
+    let directory = directory();
+    let statements = LimitedStatements::new(Limit::OnlySkHynix);
+    let store = OneDocumentStore::default();
+    let _fresh = rebuild(memory.inner(), &statements, &directory, None);
+    let settled = tauri::async_runtime::block_on(settle_refreshed(
+        app.handle(),
+        &store,
+        refreshed(ResearchStatus::Failed),
+    ));
+    assert_eq!(
+        settled.map(|failed| failed.section.status),
+        Some(ResearchStatus::Failed)
+    );
+    assert!(tauri::async_runtime::block_on(store.payload.lock()).is_none());
+    let (after_first, after_second) = old_backfill_asks(memory.inner(), &statements, &directory);
+    assert_eq!(after_second, after_first);
+}
+
+#[test]
+fn a_saved_refresh_seals_its_gather_for_its_own_backfill() {
+    let app = memory_app();
+    let memory = app.state::<ComparisonMemory>();
+    let directory = directory();
+    let statements = LimitedStatements::new(Limit::OnlySkHynix);
+    let store = OneDocumentStore::default();
+    let _fresh = rebuild(memory.inner(), &statements, &directory, None);
+    let settled_once = statements.asked_for("089890");
+    let settled = tauri::async_runtime::block_on(settle_refreshed(
+        app.handle(),
+        &store,
+        refreshed(ResearchStatus::Ready),
+    ));
+    assert!(settled.is_none());
+    assert!(tauri::async_runtime::block_on(store.payload.lock()).is_some());
+    let _retry = rebuild(memory.inner(), &statements, &directory, Some(&report_key()));
+    assert_eq!(statements.asked_for("089890"), settled_once);
+}
+
+fn scheduled_generation_asks(
+    generated: Result<(ResearchSection, Vec<Route>), JobError>,
+) -> (usize, usize) {
     let app = memory_app();
     let memory = app.state::<ComparisonMemory>();
     let directory = directory();
     let statements = LimitedStatements::new(Limit::OnlySkHynix);
     let _fresh = rebuild(memory.inner(), &statements, &directory, None);
-    let settled_once = statements.asked_for("089890");
-    tauri::async_runtime::block_on(seal_candidate_report(
-        app.handle(),
-        DashboardCacheKey::Candidates,
-        &cached(ResearchStatus::Ready, Vec::new()),
-    ));
-    let _retry = rebuild(memory.inner(), &statements, &directory, Some(&report_key()));
-    assert_eq!(statements.asked_for("089890"), settled_once);
+    let _returned = tauri::async_runtime::block_on(forget_when_failed(app.handle(), generated));
+    old_backfill_asks(memory.inner(), &statements, &directory)
+}
+
+#[test]
+fn a_scheduled_generation_that_times_out_forgets_its_unsealed_gather() {
+    let (after_first, after_second) = scheduled_generation_asks(Err(JobError::ExecutionFailed(
+        String::from("candidate_discovery_timeout"),
+    )));
+    assert_eq!(after_second, after_first);
+}
+
+#[test]
+fn a_scheduled_generation_that_fails_forgets_its_unsealed_gather() {
+    let (after_first, after_second) = scheduled_generation_asks(Ok((
+        ResearchSection::status(ResearchStatus::Failed),
+        Vec::new(),
+    )));
+    assert_eq!(after_second, after_first);
+}
+
+#[test]
+fn a_scheduled_generation_that_succeeds_keeps_its_gather_for_sealing() {
+    let (after_first, after_second) = scheduled_generation_asks(Ok((
+        ResearchSection::status(ResearchStatus::Ready),
+        Vec::new(),
+    )));
+    assert!(after_second > after_first);
 }
 
 #[test]
