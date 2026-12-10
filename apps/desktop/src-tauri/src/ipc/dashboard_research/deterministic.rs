@@ -565,7 +565,19 @@ async fn fetch_daily_candles<B: BrokerRead>(
             PriceAdjustment::Adjusted(domain::AdjustmentBasis::new(now)),
         )
         .await
-        .map_err(|_error| UiComparisonData::FetchFailed)
+        .map_err(candle_gap)
+}
+
+pub(super) const fn candle_gap(failure: application::PortError) -> UiComparisonData {
+    match failure.kind() {
+        application::PortErrorKind::Unavailable { .. }
+        | application::PortErrorKind::MasterNotReady(_) => UiComparisonData::Deferred,
+        application::PortErrorKind::AccessDenied(_)
+        | application::PortErrorKind::NotFound(_)
+        | application::PortErrorKind::InvalidResponse(_)
+        | application::PortErrorKind::Unsupported(_)
+        | application::PortErrorKind::InvalidRequest(_) => UiComparisonData::FetchFailed,
+    }
 }
 
 fn unwrap_annual_reading_for_market(

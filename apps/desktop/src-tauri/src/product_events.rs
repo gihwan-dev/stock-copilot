@@ -10,6 +10,9 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 use tauri::Runtime;
 
+mod price_pacing;
+pub use price_pacing::{PRICE_TICK_INTERVAL, PriceTickPacing, TickAdmission};
+
 #[must_use]
 pub fn ui_event_kinds() -> BTreeSet<DomainEventKind> {
     BTreeSet::from([
@@ -60,6 +63,7 @@ pub fn ui_event_kinds() -> BTreeSet<DomainEventKind> {
 #[derive(Debug)]
 pub struct UiEventSlot<R: Runtime> {
     bridge: OnceLock<UiEventBridge<R>>,
+    price_pacing: OnceLock<Arc<PriceTickPacing>>,
     stream: TossStreamSlot,
     tracking: OrderTrackingSlot,
     holdings_sync: HoldingsSyncSlot,
@@ -70,6 +74,7 @@ impl<R: Runtime> Default for UiEventSlot<R> {
     fn default() -> Self {
         Self {
             bridge: OnceLock::new(),
+            price_pacing: OnceLock::new(),
             stream: TossStreamSlot::default(),
             tracking: OrderTrackingSlot::default(),
             holdings_sync: HoldingsSyncSlot::default(),
@@ -87,6 +92,13 @@ pub enum UiEventBinding {
 impl<R: Runtime> UiEventSlot<R> {
     pub fn bind(&self, bridge: UiEventBridge<R>) -> UiEventBinding {
         match self.bridge.set(bridge) {
+            Ok(()) => UiEventBinding::Bound,
+            Err(_existing) => UiEventBinding::AlreadyBound,
+        }
+    }
+
+    pub fn pace_price_ticks(&self, pacing: PriceTickPacing) -> UiEventBinding {
+        match self.price_pacing.set(Arc::new(pacing)) {
             Ok(()) => UiEventBinding::Bound,
             Err(_existing) => UiEventBinding::AlreadyBound,
         }
@@ -116,11 +128,41 @@ impl<R: Runtime> UiEventSlot<R> {
 #[derive(Debug)]
 pub struct BridgedUiEvents<R: Runtime>(pub Arc<UiEventSlot<R>>);
 
+fn paced_delivery<R: Runtime>(
+    slot: &Arc<UiEventSlot<R>>,
+    bridge: &UiEventBridge<R>,
+    pacing: &Arc<PriceTickPacing>,
+    event: &DomainEvent,
+) -> Result<(), SubscriberFailure> {
+    match pacing.admit() {
+        TickAdmission::Now => bridge.on_event(event),
+        TickAdmission::After(wait) => {
+            let later = Arc::clone(slot);
+            let gate = Arc::clone(pacing);
+            let pending = event.clone();
+            let _task = tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(wait).await;
+                gate.fire();
+                if let Some(emitter) = later.bridge.get() {
+                    let _sent = emitter.on_event(&pending);
+                }
+            });
+            Ok(())
+        }
+        TickAdmission::Skip => Ok(()),
+    }
+}
+
 impl<R: Runtime> EventSubscriber for BridgedUiEvents<R> {
     fn on_event(&self, event: &DomainEvent) -> Result<(), SubscriberFailure> {
-        match self.0.bridge.get() {
-            Some(bridge) => bridge.on_event(event),
-            None => Ok(()),
+        let Some(bridge) = self.0.bridge.get() else {
+            return Ok(());
+        };
+        match (event, self.0.price_pacing.get()) {
+            (DomainEvent::PriceUpdated(_), Some(pacing)) => {
+                paced_delivery(&self.0, bridge, pacing, event)
+            }
+            _ => bridge.on_event(event),
         }
     }
 }

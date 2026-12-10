@@ -77,7 +77,10 @@ use src_tauri::platform::single_instance::{
 use src_tauri::platform::system_notification::{
     NotificationHandleSlot, SystemNotificationDelivery,
 };
-use src_tauri::product_events::{BridgedUiEvents, FlushingAuditSink, UiEventSlot, ui_event_kinds};
+use src_tauri::product_events::{
+    BridgedUiEvents, FlushingAuditSink, PRICE_TICK_INTERVAL, PriceTickPacing, UiEventSlot,
+    ui_event_kinds,
+};
 use src_tauri::remembered_fundamentals::{
     FundamentalsAccess, FundamentalsGate, GateClearScope, RememberedFundamentals,
     classify_symbol_market, infer_symbol_market,
@@ -175,6 +178,10 @@ fn product_event_slots(
     let notification_handle = Arc::new(NotificationHandleSlot::<tauri::Wry>::default());
     let notifier = product_notifier(&notification_handle);
     let ui_events = Arc::new(UiEventSlot::<tauri::Wry>::default());
+    let _paced = ui_events.pace_price_ticks(PriceTickPacing::new(
+        Arc::<platform_macos::SystemClock>::clone(clock),
+        PRICE_TICK_INTERVAL,
+    ));
     let intraday = Arc::new(IntradayWatchSlot::new());
     let signals = Arc::new(SignalPipelineSlot::default());
     let (events, scheduler_events) = product_event_bus(ProductSubscribers {

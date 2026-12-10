@@ -14,6 +14,7 @@ use crate::ipc::state::BoxFuture;
 
 const REFRESH_SECONDS: i64 = 86_400;
 const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
+const PARTIAL_REFRESH_SECONDS: i64 = 900;
 
 pub trait SectorFeed: Send + Sync {
     fn catalog(&self) -> BoxFuture<'_, Result<SectorCatalog, PortError>>;
@@ -149,7 +150,7 @@ impl SectorClasses {
                 Lookup::Pending => true,
                 Lookup::Ready(snapshot) => match snapshot.coverage {
                     CatalogCoverage::Complete => elapsed < REFRESH_SECONDS,
-                    CatalogCoverage::Partial => elapsed < RETRY_DELAY.as_secs().cast_signed(),
+                    CatalogCoverage::Partial => elapsed < PARTIAL_REFRESH_SECONDS,
                 },
                 Lookup::Failed(at) => {
                     now.utc_seconds()

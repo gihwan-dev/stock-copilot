@@ -777,6 +777,33 @@ fn deferred_candidate_pool(section: &ResearchSection) -> Vec<domain::Symbol> {
         .collect()
 }
 
+fn keep_scored_over_deferred(
+    shown: &[UiQuantComparisonRow],
+    retried: Vec<UiQuantComparisonRow>,
+) -> Vec<UiQuantComparisonRow> {
+    retried
+        .into_iter()
+        .map(|row| match row.data {
+            UiComparisonData::Deferred => shown
+                .iter()
+                .find(|kept| {
+                    kept.symbol == row.symbol
+                        && kept.role == row.role
+                        && kept.data == UiComparisonData::Scored
+                })
+                .cloned()
+                .unwrap_or(row),
+            UiComparisonData::Scored
+            | UiComparisonData::KeyMissing
+            | UiComparisonData::SecContactMissing
+            | UiComparisonData::NoFinancials
+            | UiComparisonData::NotCollected
+            | UiComparisonData::ShortHistory
+            | UiComparisonData::FetchFailed => row,
+        })
+        .collect()
+}
+
 async fn persist_backfilled_rows<Rows: DashboardCache>(
     rows: &Rows,
     candidate_lock: &Mutex<Option<Cached>>,
@@ -806,7 +833,8 @@ async fn persist_backfilled_rows<Rows: DashboardCache>(
         return;
     }
     let preserved_shown = history::trail(document, now);
-    latest.section.comparison_rows = updated_rows;
+    latest.section.comparison_rows =
+        keep_scored_over_deferred(&latest.section.comparison_rows, updated_rows);
     let stored = history::Stored {
         shown: preserved_shown,
         cached: &latest,
@@ -1659,3 +1687,6 @@ mod multi_market_tests;
 
 #[cfg(test)]
 mod swr_tests;
+
+#[cfg(test)]
+mod transient_tests;
