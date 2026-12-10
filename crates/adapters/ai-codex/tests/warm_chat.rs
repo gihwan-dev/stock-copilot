@@ -377,10 +377,9 @@ mod tests {
         let dying_dir = dying_session.work_dir().expect("dir");
         assert_eq!(dying_session.liveness(), CodexWarmLiveness::Alive);
         fs::write(&release_marker, b"").expect("release marker");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10_u64);
-        while dying_session.liveness() == CodexWarmLiveness::Alive
-            && std::time::Instant::now() < deadline
-        {
+        let mut remaining_polls = 1_000_u32;
+        while dying_session.liveness() == CodexWarmLiveness::Alive && remaining_polls > 0_u32 {
+            remaining_polls = remaining_polls.saturating_sub(1_u32);
             pause_ms(10_u64);
         }
         assert_eq!(dying_session.liveness(), CodexWarmLiveness::Exited);

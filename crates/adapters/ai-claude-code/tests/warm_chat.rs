@@ -314,10 +314,9 @@ mod tests {
             let dying_dir = session.work_dir().expect("work dir").to_path_buf();
             assert_eq!(session.liveness(), ClaudeWarmLiveness::Alive);
             fs::write(&release_marker, b"").expect("release marker");
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10_u64);
-            while session.liveness() == ClaudeWarmLiveness::Alive
-                && tokio::time::Instant::now() < deadline
-            {
+            let mut remaining_polls = 1_000_u32;
+            while session.liveness() == ClaudeWarmLiveness::Alive && remaining_polls > 0_u32 {
+                remaining_polls = remaining_polls.saturating_sub(1_u32);
                 tokio::time::sleep(std::time::Duration::from_millis(10_u64)).await;
             }
             assert_eq!(session.liveness(), ClaudeWarmLiveness::Exited);

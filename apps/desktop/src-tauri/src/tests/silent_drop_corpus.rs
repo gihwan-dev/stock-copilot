@@ -248,10 +248,7 @@ impl Fundamentals for MapFundamentals {
 fn written_log_lines(directory: &std::path::Path, expected: usize) -> Vec<String> {
     let path = directory.join(crate::diagnostics_log::LOG_FILE);
     tauri::async_runtime::block_on(async move {
-        let deadline = tokio::time::Instant::now()
-            .checked_add(std::time::Duration::from_secs(10_u64))
-            .expect("기한");
-        loop {
+        for _ in 0_u32..2_000_u32 {
             let text = match std::fs::read_to_string(&path) {
                 Ok(text) => text,
                 Err(error) => {
@@ -262,12 +259,9 @@ fn written_log_lines(directory: &std::path::Path, expected: usize) -> Vec<String
             if text.matches('\n').count() >= expected {
                 return text.lines().map(str::to_owned).collect();
             }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "진단 기록 줄이 제때 쓰이지 않았다"
-            );
             tokio::time::sleep(std::time::Duration::from_millis(5_u64)).await;
         }
+        panic!("진단 기록 줄이 제때 쓰이지 않았다")
     })
 }
 
