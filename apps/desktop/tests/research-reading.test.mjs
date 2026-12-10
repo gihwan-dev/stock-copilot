@@ -26,7 +26,7 @@ test("the dashboard preserves an expanded report as one list and opens original 
     window.show = (body, sources) => {
       const report = {status:"ready",asOf:null,entries:[{symbol:null,body}],sources};
       mockCommands({getDashboardResearch:()=>({holdings:report,candidates:report,economy:report}),openExternal:({request})=>{window.opened.push(request.url);return {status:"opened"};}});
-      const Report = () => useDashboardResearch(()=>{})("economy");
+      const Report = () => useDashboardResearch(()=>{})("economy").content;
       return render(h(QueryClientProvider,{client:createAppQueryClient()},h(Report)));
     };
   `);

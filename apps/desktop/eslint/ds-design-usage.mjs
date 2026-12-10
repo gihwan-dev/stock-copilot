@@ -117,6 +117,11 @@ export const designUtilities = (tokens) => [
     "transform var(--transition-duration-fast) var(--ease-out)",
   ],
   ["rotate-disclosure", "transform", "rotate(90deg)"],
+  [
+    "spin-indicator",
+    "animation",
+    "spin calc(var(--transition-duration-flash) * 2) linear infinite",
+  ],
   ["w-switch", "width", "calc(var(--spacing-icon-md) * 2)"],
   ["border-t-hairline", "border-top-width", "var(--border-width-hairline)"],
   ["scroll-viewport-x", "position", "relative"],
@@ -287,7 +292,7 @@ const dockTheme = `[data-dock-workspace] {
 export const themeSource = (tokens) =>
   '@import "tailwindcss" source(none);\n@import "./tokens.css";\n@import "flexlayout-react/style/light.css";\n@source "../../";\n@source not "./testing/overflow-geometry.ts";\n\n@layer base {\n  html {\n    font-family: var(--font-sans);\n  }\n}\n\n' +
   dockTheme +
-  "\n\n" +
+  "\n\n@keyframes spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n" +
   designUtilities(tokens)
     .map(
       ([name, property, value]) =>

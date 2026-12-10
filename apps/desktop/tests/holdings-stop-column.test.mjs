@@ -77,7 +77,7 @@ const source = `
   }));
   window.showInWidget = (stops) => render(createElement(
     WidgetFrame,
-    { panel: "positions", title: fx.free("보유 종목") },
+    { panel: "positions", title: fx.free("보유 종목"), loading: {phase:"idle", label:fx.free("갱신 중")} },
     createElement(HoldingsCard, {
       holdings: [
         holding("005930", "삼성전자"),

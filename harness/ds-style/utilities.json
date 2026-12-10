@@ -21,6 +21,11 @@
       "generated": "yes"
     },
     {
+      "name": "@content-medium:animate-none",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "@content-medium:bg-alert",
       "kind": "allowed",
       "generated": "yes"
@@ -1177,6 +1182,11 @@
     },
     {
       "name": "@content-medium:inline-grid",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "@content-medium:invisible",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -3321,6 +3331,11 @@
       "generated": "yes"
     },
     {
+      "name": "@content-medium:spin-indicator",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "@content-medium:sr-only",
       "kind": "allowed",
       "generated": "yes"
@@ -3901,6 +3916,11 @@
       "generated": "yes"
     },
     {
+      "name": "@content-medium:w-popover-min-width",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "@content-medium:w-sidebar-collapsed",
       "kind": "allowed",
       "generated": "yes"
@@ -3967,6 +3987,11 @@
     },
     {
       "name": "@content-wide:anchor-page-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "@content-wide:animate-none",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -5127,6 +5152,11 @@
     },
     {
       "name": "@content-wide:inline-grid",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "@content-wide:invisible",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -7271,6 +7301,11 @@
       "generated": "yes"
     },
     {
+      "name": "@content-wide:spin-indicator",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "@content-wide:sr-only",
       "kind": "allowed",
       "generated": "yes"
@@ -7851,6 +7886,11 @@
       "generated": "yes"
     },
     {
+      "name": "@content-wide:w-popover-min-width",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "@content-wide:w-sidebar-collapsed",
       "kind": "allowed",
       "generated": "yes"
@@ -7927,6 +7967,11 @@
     },
     {
       "name": "active:anchor-page-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "active:animate-none",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -9087,6 +9132,11 @@
     },
     {
       "name": "active:inline-grid",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "active:invisible",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -11231,6 +11281,11 @@
       "generated": "yes"
     },
     {
+      "name": "active:spin-indicator",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "active:sr-only",
       "kind": "allowed",
       "generated": "yes"
@@ -11811,6 +11866,11 @@
       "generated": "yes"
     },
     {
+      "name": "active:w-popover-min-width",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "active:w-sidebar-collapsed",
       "kind": "allowed",
       "generated": "yes"
@@ -11872,6 +11932,11 @@
     },
     {
       "name": "anchor-page-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "animate-none",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -12507,6 +12572,11 @@
     },
     {
       "name": "disabled:anchor-page-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "disabled:animate-none",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -13667,6 +13737,11 @@
     },
     {
       "name": "disabled:inline-grid",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "disabled:invisible",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -15811,6 +15886,11 @@
       "generated": "yes"
     },
     {
+      "name": "disabled:spin-indicator",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "disabled:sr-only",
       "kind": "allowed",
       "generated": "yes"
@@ -16391,6 +16471,11 @@
       "generated": "yes"
     },
     {
+      "name": "disabled:w-popover-min-width",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "disabled:w-sidebar-collapsed",
       "kind": "allowed",
       "generated": "yes"
@@ -16682,6 +16767,11 @@
     },
     {
       "name": "focus-visible:anchor-page-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "focus-visible:animate-none",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -17842,6 +17932,11 @@
     },
     {
       "name": "focus-visible:inline-grid",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "focus-visible:invisible",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -19986,6 +20081,11 @@
       "generated": "yes"
     },
     {
+      "name": "focus-visible:spin-indicator",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "focus-visible:sr-only",
       "kind": "allowed",
       "generated": "yes"
@@ -20566,6 +20666,11 @@
       "generated": "yes"
     },
     {
+      "name": "focus-visible:w-popover-min-width",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "focus-visible:w-sidebar-collapsed",
       "kind": "allowed",
       "generated": "yes"
@@ -20632,6 +20737,11 @@
     },
     {
       "name": "focus:anchor-page-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "focus:animate-none",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -21792,6 +21902,11 @@
     },
     {
       "name": "focus:inline-grid",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "focus:invisible",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -23936,6 +24051,11 @@
       "generated": "yes"
     },
     {
+      "name": "focus:spin-indicator",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "focus:sr-only",
       "kind": "allowed",
       "generated": "yes"
@@ -24516,6 +24636,11 @@
       "generated": "yes"
     },
     {
+      "name": "focus:w-popover-min-width",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "focus:w-sidebar-collapsed",
       "kind": "allowed",
       "generated": "yes"
@@ -24927,6 +25052,11 @@
     },
     {
       "name": "hover:anchor-page-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "hover:animate-none",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -26087,6 +26217,11 @@
     },
     {
       "name": "hover:inline-grid",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "hover:invisible",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -28231,6 +28366,11 @@
       "generated": "yes"
     },
     {
+      "name": "hover:spin-indicator",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "hover:sr-only",
       "kind": "allowed",
       "generated": "yes"
@@ -28811,6 +28951,11 @@
       "generated": "yes"
     },
     {
+      "name": "hover:w-popover-min-width",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "hover:w-sidebar-collapsed",
       "kind": "allowed",
       "generated": "yes"
@@ -28882,6 +29027,11 @@
     },
     {
       "name": "inline-grid",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "invisible",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -29377,6 +29527,11 @@
     },
     {
       "name": "motion-reduce:anchor-page-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "motion-reduce:animate-none",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -30537,6 +30692,11 @@
     },
     {
       "name": "motion-reduce:inline-grid",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "motion-reduce:invisible",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -32681,6 +32841,11 @@
       "generated": "yes"
     },
     {
+      "name": "motion-reduce:spin-indicator",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "motion-reduce:sr-only",
       "kind": "allowed",
       "generated": "yes"
@@ -33257,6 +33422,11 @@
     },
     {
       "name": "motion-reduce:w-max",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "motion-reduce:w-popover-min-width",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -35026,6 +35196,11 @@
       "generated": "yes"
     },
     {
+      "name": "spin-indicator",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "sr-only",
       "kind": "allowed",
       "generated": "yes"
@@ -35626,6 +35801,11 @@
       "generated": "yes"
     },
     {
+      "name": "w-popover-min-width",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "w-sidebar-collapsed",
       "kind": "allowed",
       "generated": "yes"
@@ -35662,6 +35842,11 @@
     },
     {
       "name": "window-lg:anchor-page-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "window-lg:animate-none",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -36822,6 +37007,11 @@
     },
     {
       "name": "window-lg:inline-grid",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "window-lg:invisible",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -38966,6 +39156,11 @@
       "generated": "yes"
     },
     {
+      "name": "window-lg:spin-indicator",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "window-lg:sr-only",
       "kind": "allowed",
       "generated": "yes"
@@ -39546,6 +39741,11 @@
       "generated": "yes"
     },
     {
+      "name": "window-lg:w-popover-min-width",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "window-lg:w-sidebar-collapsed",
       "kind": "allowed",
       "generated": "yes"
@@ -39612,6 +39812,11 @@
     },
     {
       "name": "window-md:anchor-page-header",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "window-md:animate-none",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -40772,6 +40977,11 @@
     },
     {
       "name": "window-md:inline-grid",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "window-md:invisible",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -42916,6 +43126,11 @@
       "generated": "yes"
     },
     {
+      "name": "window-md:spin-indicator",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "window-md:sr-only",
       "kind": "allowed",
       "generated": "yes"
@@ -43496,6 +43711,11 @@
       "generated": "yes"
     },
     {
+      "name": "window-md:w-popover-min-width",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "window-md:w-sidebar-collapsed",
       "kind": "allowed",
       "generated": "yes"
@@ -43618,6 +43838,10 @@
     },
     {
       "selector": ".\\@content-medium\\:anchor-page-header",
+      "context": ["@container (width >= 56.25rem)"]
+    },
+    {
+      "selector": ".\\@content-medium\\:animate-none",
       "context": ["@container (width >= 56.25rem)"]
     },
     {
@@ -44546,6 +44770,10 @@
     },
     {
       "selector": ".\\@content-medium\\:inline-grid",
+      "context": ["@container (width >= 56.25rem)"]
+    },
+    {
+      "selector": ".\\@content-medium\\:invisible",
       "context": ["@container (width >= 56.25rem)"]
     },
     {
@@ -46165,6 +46393,10 @@
       "context": ["@container (width >= 56.25rem)"]
     },
     {
+      "selector": ".\\@content-medium\\:spin-indicator",
+      "context": ["@container (width >= 56.25rem)"]
+    },
+    {
       "selector": ".\\@content-medium\\:sr-only",
       "context": ["@container (width >= 56.25rem)"]
     },
@@ -46629,6 +46861,10 @@
       "context": ["@container (width >= 56.25rem)"]
     },
     {
+      "selector": ".\\@content-medium\\:w-popover-min-width",
+      "context": ["@container (width >= 56.25rem)"]
+    },
+    {
       "selector": ".\\@content-medium\\:w-sidebar-collapsed",
       "context": ["@container (width >= 56.25rem)"]
     },
@@ -46682,6 +46918,10 @@
     },
     {
       "selector": ".\\@content-wide\\:anchor-page-header",
+      "context": ["@container (width >= 75rem)"]
+    },
+    {
+      "selector": ".\\@content-wide\\:animate-none",
       "context": ["@container (width >= 75rem)"]
     },
     {
@@ -47610,6 +47850,10 @@
     },
     {
       "selector": ".\\@content-wide\\:inline-grid",
+      "context": ["@container (width >= 75rem)"]
+    },
+    {
+      "selector": ".\\@content-wide\\:invisible",
       "context": ["@container (width >= 75rem)"]
     },
     {
@@ -49229,6 +49473,10 @@
       "context": ["@container (width >= 75rem)"]
     },
     {
+      "selector": ".\\@content-wide\\:spin-indicator",
+      "context": ["@container (width >= 75rem)"]
+    },
+    {
       "selector": ".\\@content-wide\\:sr-only",
       "context": ["@container (width >= 75rem)"]
     },
@@ -49693,6 +49941,10 @@
       "context": ["@container (width >= 75rem)"]
     },
     {
+      "selector": ".\\@content-wide\\:w-popover-min-width",
+      "context": ["@container (width >= 75rem)"]
+    },
+    {
       "selector": ".\\@content-wide\\:w-sidebar-collapsed",
       "context": ["@container (width >= 75rem)"]
     },
@@ -49754,6 +50006,10 @@
     },
     {
       "selector": ".active\\:anchor-page-header:active",
+      "context": []
+    },
+    {
+      "selector": ".active\\:animate-none:active",
       "context": []
     },
     {
@@ -50682,6 +50938,10 @@
     },
     {
       "selector": ".active\\:inline-grid:active",
+      "context": []
+    },
+    {
+      "selector": ".active\\:invisible:active",
       "context": []
     },
     {
@@ -52301,6 +52561,10 @@
       "context": []
     },
     {
+      "selector": ".active\\:spin-indicator:active",
+      "context": []
+    },
+    {
       "selector": ".active\\:sr-only:active",
       "context": []
     },
@@ -52765,6 +53029,10 @@
       "context": []
     },
     {
+      "selector": ".active\\:w-popover-min-width:active",
+      "context": []
+    },
+    {
       "selector": ".active\\:w-sidebar-collapsed:active",
       "context": []
     },
@@ -52814,6 +53082,10 @@
     },
     {
       "selector": ".anchor-page-header",
+      "context": []
+    },
+    {
+      "selector": ".animate-none",
       "context": []
     },
     {
@@ -53318,6 +53590,10 @@
     },
     {
       "selector": ".disabled\\:anchor-page-header:disabled",
+      "context": []
+    },
+    {
+      "selector": ".disabled\\:animate-none:disabled",
       "context": []
     },
     {
@@ -54246,6 +54522,10 @@
     },
     {
       "selector": ".disabled\\:inline-grid:disabled",
+      "context": []
+    },
+    {
+      "selector": ".disabled\\:invisible:disabled",
       "context": []
     },
     {
@@ -55865,6 +56145,10 @@
       "context": []
     },
     {
+      "selector": ".disabled\\:spin-indicator:disabled",
+      "context": []
+    },
+    {
       "selector": ".disabled\\:sr-only:disabled",
       "context": []
     },
@@ -56329,6 +56613,10 @@
       "context": []
     },
     {
+      "selector": ".disabled\\:w-popover-min-width:disabled",
+      "context": []
+    },
+    {
       "selector": ".disabled\\:w-sidebar-collapsed:disabled",
       "context": []
     },
@@ -56562,6 +56850,10 @@
     },
     {
       "selector": ".focus-visible\\:anchor-page-header:focus-visible",
+      "context": []
+    },
+    {
+      "selector": ".focus-visible\\:animate-none:focus-visible",
       "context": []
     },
     {
@@ -57490,6 +57782,10 @@
     },
     {
       "selector": ".focus-visible\\:inline-grid:focus-visible",
+      "context": []
+    },
+    {
+      "selector": ".focus-visible\\:invisible:focus-visible",
       "context": []
     },
     {
@@ -59109,6 +59405,10 @@
       "context": []
     },
     {
+      "selector": ".focus-visible\\:spin-indicator:focus-visible",
+      "context": []
+    },
+    {
       "selector": ".focus-visible\\:sr-only:focus-visible",
       "context": []
     },
@@ -59573,6 +59873,10 @@
       "context": []
     },
     {
+      "selector": ".focus-visible\\:w-popover-min-width:focus-visible",
+      "context": []
+    },
+    {
       "selector": ".focus-visible\\:w-sidebar-collapsed:focus-visible",
       "context": []
     },
@@ -59626,6 +59930,10 @@
     },
     {
       "selector": ".focus\\:anchor-page-header:focus",
+      "context": []
+    },
+    {
+      "selector": ".focus\\:animate-none:focus",
       "context": []
     },
     {
@@ -60554,6 +60862,10 @@
     },
     {
       "selector": ".focus\\:inline-grid:focus",
+      "context": []
+    },
+    {
+      "selector": ".focus\\:invisible:focus",
       "context": []
     },
     {
@@ -62173,6 +62485,10 @@
       "context": []
     },
     {
+      "selector": ".focus\\:spin-indicator:focus",
+      "context": []
+    },
+    {
       "selector": ".focus\\:sr-only:focus",
       "context": []
     },
@@ -62637,6 +62953,10 @@
       "context": []
     },
     {
+      "selector": ".focus\\:w-popover-min-width:focus",
+      "context": []
+    },
+    {
       "selector": ".focus\\:w-sidebar-collapsed:focus",
       "context": []
     },
@@ -62966,6 +63286,10 @@
     },
     {
       "selector": ".hover\\:anchor-page-header:hover",
+      "context": ["@media (hover: hover)"]
+    },
+    {
+      "selector": ".hover\\:animate-none:hover",
       "context": ["@media (hover: hover)"]
     },
     {
@@ -63894,6 +64218,10 @@
     },
     {
       "selector": ".hover\\:inline-grid:hover",
+      "context": ["@media (hover: hover)"]
+    },
+    {
+      "selector": ".hover\\:invisible:hover",
       "context": ["@media (hover: hover)"]
     },
     {
@@ -65513,6 +65841,10 @@
       "context": ["@media (hover: hover)"]
     },
     {
+      "selector": ".hover\\:spin-indicator:hover",
+      "context": ["@media (hover: hover)"]
+    },
+    {
       "selector": ".hover\\:sr-only:hover",
       "context": ["@media (hover: hover)"]
     },
@@ -65977,6 +66309,10 @@
       "context": ["@media (hover: hover)"]
     },
     {
+      "selector": ".hover\\:w-popover-min-width:hover",
+      "context": ["@media (hover: hover)"]
+    },
+    {
       "selector": ".hover\\:w-sidebar-collapsed:hover",
       "context": ["@media (hover: hover)"]
     },
@@ -66034,6 +66370,10 @@
     },
     {
       "selector": ".inline-grid",
+      "context": []
+    },
+    {
+      "selector": ".invisible",
       "context": []
     },
     {
@@ -66430,6 +66770,10 @@
     },
     {
       "selector": ".motion-reduce\\:anchor-page-header",
+      "context": ["@media (prefers-reduced-motion: reduce)"]
+    },
+    {
+      "selector": ".motion-reduce\\:animate-none",
       "context": ["@media (prefers-reduced-motion: reduce)"]
     },
     {
@@ -67358,6 +67702,10 @@
     },
     {
       "selector": ".motion-reduce\\:inline-grid",
+      "context": ["@media (prefers-reduced-motion: reduce)"]
+    },
+    {
+      "selector": ".motion-reduce\\:invisible",
       "context": ["@media (prefers-reduced-motion: reduce)"]
     },
     {
@@ -68977,6 +69325,10 @@
       "context": ["@media (prefers-reduced-motion: reduce)"]
     },
     {
+      "selector": ".motion-reduce\\:spin-indicator",
+      "context": ["@media (prefers-reduced-motion: reduce)"]
+    },
+    {
       "selector": ".motion-reduce\\:sr-only",
       "context": ["@media (prefers-reduced-motion: reduce)"]
     },
@@ -69438,6 +69790,10 @@
     },
     {
       "selector": ".motion-reduce\\:w-max",
+      "context": ["@media (prefers-reduced-motion: reduce)"]
+    },
+    {
+      "selector": ".motion-reduce\\:w-popover-min-width",
       "context": ["@media (prefers-reduced-motion: reduce)"]
     },
     {
@@ -70753,6 +71109,10 @@
       "context": []
     },
     {
+      "selector": ".spin-indicator",
+      "context": []
+    },
+    {
       "selector": ".sr-only",
       "context": []
     },
@@ -71229,6 +71589,10 @@
       "context": []
     },
     {
+      "selector": ".w-popover-min-width",
+      "context": []
+    },
+    {
       "selector": ".w-sidebar-collapsed",
       "context": []
     },
@@ -71258,6 +71622,10 @@
     },
     {
       "selector": ".window-lg\\:anchor-page-header",
+      "context": ["@media (width >= 80rem)"]
+    },
+    {
+      "selector": ".window-lg\\:animate-none",
       "context": ["@media (width >= 80rem)"]
     },
     {
@@ -72186,6 +72554,10 @@
     },
     {
       "selector": ".window-lg\\:inline-grid",
+      "context": ["@media (width >= 80rem)"]
+    },
+    {
+      "selector": ".window-lg\\:invisible",
       "context": ["@media (width >= 80rem)"]
     },
     {
@@ -73805,6 +74177,10 @@
       "context": ["@media (width >= 80rem)"]
     },
     {
+      "selector": ".window-lg\\:spin-indicator",
+      "context": ["@media (width >= 80rem)"]
+    },
+    {
       "selector": ".window-lg\\:sr-only",
       "context": ["@media (width >= 80rem)"]
     },
@@ -74269,6 +74645,10 @@
       "context": ["@media (width >= 80rem)"]
     },
     {
+      "selector": ".window-lg\\:w-popover-min-width",
+      "context": ["@media (width >= 80rem)"]
+    },
+    {
       "selector": ".window-lg\\:w-sidebar-collapsed",
       "context": ["@media (width >= 80rem)"]
     },
@@ -74322,6 +74702,10 @@
     },
     {
       "selector": ".window-md\\:anchor-page-header",
+      "context": ["@media (width >= 67.5rem)"]
+    },
+    {
+      "selector": ".window-md\\:animate-none",
       "context": ["@media (width >= 67.5rem)"]
     },
     {
@@ -75250,6 +75634,10 @@
     },
     {
       "selector": ".window-md\\:inline-grid",
+      "context": ["@media (width >= 67.5rem)"]
+    },
+    {
+      "selector": ".window-md\\:invisible",
       "context": ["@media (width >= 67.5rem)"]
     },
     {
@@ -76869,6 +77257,10 @@
       "context": ["@media (width >= 67.5rem)"]
     },
     {
+      "selector": ".window-md\\:spin-indicator",
+      "context": ["@media (width >= 67.5rem)"]
+    },
+    {
       "selector": ".window-md\\:sr-only",
       "context": ["@media (width >= 67.5rem)"]
     },
@@ -77330,6 +77722,10 @@
     },
     {
       "selector": ".window-md\\:w-max",
+      "context": ["@media (width >= 67.5rem)"]
+    },
+    {
+      "selector": ".window-md\\:w-popover-min-width",
       "context": ["@media (width >= 67.5rem)"]
     },
     {
@@ -78507,6 +78903,10 @@
     {
       "selector": "html[data-text-scale=\"90\"]",
       "context": []
+    },
+    {
+      "selector": "to",
+      "context": ["@keyframes spin"]
     }
   ]
 }

@@ -1,6 +1,5 @@
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  retryRefetchPhase,
   retryableRefetchMs,
   toScreenState,
   type AllocationView,
@@ -44,7 +43,7 @@ export const usePortfolio = (
   });
   return {
     view: toScreenState(query.data, () => "filled"),
-    phase: retryRefetchPhase(query.fetchStatus, query.data),
+    phase: query.isFetching ? "fetching" : "idle",
     retry: (): void => {
       detach({
         kind: "invalidate-queries",
@@ -55,26 +54,44 @@ export const usePortfolio = (
   };
 };
 
+const allocationRefetchMs = (
+  reply: Result<AllocationView, IpcFailure> | undefined,
+): RetryableRefetchMs =>
+  reply?.kind === "ok" && reply.value.sectorRefresh === "pending"
+    ? 2000
+    : retryableRefetchMs(reply);
+
 export const useAllocation = (
   load: ScreenSources["allocation"],
-): { readonly view: AllocationScreenState; readonly phase: RefetchPhase } => {
+): AllocationScreenState => {
   const query = useQuery({
     queryKey: screenKeys.allocation,
     queryFn: load,
-    refetchInterval: (state): RetryableRefetchMs => {
-      const reply = state.state.data;
-      if (reply?.kind === "ok" && reply.value.sectorRefresh === "pending") {
-        return 2000;
-      }
-      return retryableRefetchMs(reply);
-    },
+    refetchInterval: (state): RetryableRefetchMs =>
+      allocationRefetchMs(state.state.data),
   });
-  return {
-    view: toScreenState(query.data, (data) =>
-      data.instruments.length === 0 ? "empty" : "filled",
-    ),
-    phase: retryRefetchPhase(query.fetchStatus, query.data),
-  };
+  return toScreenState(query.data, (data) =>
+    data.instruments.length === 0 ? "empty" : "filled",
+  );
+};
+
+export type AllocationActivity = "idle" | "fetching" | "sector-pending";
+
+export const useAllocationActivity = (
+  load: ScreenSources["allocation"],
+): AllocationActivity => {
+  const observed = useQuery({
+    queryKey: screenKeys.allocation,
+    queryFn: load,
+    enabled: false,
+  });
+  const fetching = useIsFetching({ queryKey: screenKeys.allocation }) > 0;
+  if (
+    observed.data?.kind === "ok" &&
+    observed.data.value.sectorRefresh === "pending"
+  )
+    return "sector-pending";
+  return fetching ? "fetching" : "idle";
 };
 
 export type HoldingStopsState = ScreenState<HoldingStopsView>;
@@ -103,16 +120,8 @@ export const useHoldingStops = (
   return toScreenState(query.data, () => "filled");
 };
 
-const stopsNeedRetry = (stops: HoldingStopsState): "yes" | "no" =>
-  stops.status === "error" ||
-  (stops.status === "ready" &&
-    stops.data.rows.some((row) => row.reading.kind === "delayed"))
-    ? "yes"
-    : "no";
-
-export const useHoldingStopsPhase = (stops: HoldingStopsState): RefetchPhase =>
-  useIsFetching({ queryKey: screenKeys.holdingStops }) > 0 &&
-  stopsNeedRetry(stops) === "yes"
+export const useHoldingStopsPhase = (): RefetchPhase =>
+  useIsFetching({ queryKey: screenKeys.holdingStops }) > 0
     ? "fetching"
     : "idle";
 

@@ -740,9 +740,12 @@ export const publicProps = {
             /\/node_modules\/(?:@base-ui\/react|react-resizable-panels)\//u,
           ) ||
           (dockLayout &&
-            ["factory", "onContextMenu", "onTabSetPlaceHolder"].includes(
-              node.name.name,
-            ));
+            [
+              "factory",
+              "onContextMenu",
+              "onRenderTabSet",
+              "onTabSetPlaceHolder",
+            ].includes(node.name.name));
         if (internalLibrary && type.getCallSignatures().length !== 0) {
           for (const callback of callbackValues(expression))
             inspectCallback(callback);

@@ -30,8 +30,9 @@ test("J-07 briefing card and past briefing screen show loading, empty, error and
     window.waitFor = waitFor;
     window.click = (element) => fireEvent.click(element);
     window.opened = [];
-    window.mount = (briefings, wire, initialPath) => {
+    window.mount = (briefings, wire, initialPath, commands) => {
       mockCommands({
+        ...commands,
         appVersion: () => responses.appVersion,
         openExternal: ({request}) => { window.opened.push(request.url); return {status:"opened"}; },
         getBriefings: () => wire ?? responses.getBriefings,
@@ -65,6 +66,45 @@ test("J-07 briefing card and past briefing screen show loading, empty, error and
       await w.waitText(empty, "아직 브리핑이 없어요");
       w.cleanup();
     }
+
+    const making = w.mount(w.scenarios.empty, undefined, undefined, {
+      getJobActivity: () => ({
+        jobs: [
+          {
+            job: "morning-briefing",
+            activity: "running",
+            manual_run: "available",
+          },
+        ],
+      }),
+    });
+    await w.waitText(making, "아직 브리핑이 없어요");
+    await w.waitFor(
+      () => {
+        const busy = [
+          ...making.container.querySelectorAll(
+            '[data-widget-frame="briefing"] button',
+          ),
+        ].some(
+          (button) => button.textContent === "지금 업데이트" && button.disabled,
+        );
+        if (!busy) throw new Error("running job not shown yet");
+      },
+      { timeout: 15000 },
+    );
+    const frame = making.container.querySelector(
+      '[data-widget-frame="briefing"]',
+    );
+    assert.ok(
+      (frame?.textContent ?? "").includes(
+        "아침 8시 20분에 오늘 브리핑이 여기에 보여요.",
+      ),
+    );
+    const headers = [...frame.querySelectorAll("[data-ui-card-header]")];
+    assert.ok(headers.length > 0);
+    for (const header of headers)
+      assert.ok(!header.textContent.includes("새 브리핑 만드는 중"));
+    w.cleanup();
 
     const failed = w.mount(w.scenarios.error);
     await w.waitText(failed, "브리핑을 불러오지 못했어요");

@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import type { DockPanel, UiText } from "../lib";
+import type { DockPanel, DockWidgetSlot, UiText } from "../lib";
 import { DockWidgetControls, DockWorkspace } from "./docking";
 import { Button } from "./Button";
 import type { Action } from "./control-types";
@@ -30,7 +30,7 @@ type Props = {
   readonly headerOverlay?: HeaderOverlay | undefined;
   readonly actions?: Action | undefined;
   readonly navigation?: ReactElement;
-  readonly widgets?: Readonly<Record<DockPanel, ReactElement>>;
+  readonly widgets?: Readonly<Record<DockPanel, DockWidgetSlot>>;
   readonly children?: LayoutChildren["children"] | undefined;
 };
 

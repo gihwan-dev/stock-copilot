@@ -1,7 +1,11 @@
 import { relative, sep } from "node:path";
 const owners = {
   "data-scroll-viewport": ["src/shared/ds/ScrollArea.tsx"],
-  "data-truncate": ["src/shared/ds/Text.tsx", "src/shared/ds/Heading.tsx"],
+  "data-truncate": [
+    "src/shared/ds/Text.tsx",
+    "src/shared/ds/Heading.tsx",
+    "src/shared/ds/docking/DockLoading.tsx",
+  ],
 };
 
 const text = (node, resolve, seen) => {

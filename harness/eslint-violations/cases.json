@@ -4008,6 +4008,26 @@
         "boundaries/dependencies :: app에서 platform의 canvasTheme.ts 가져오기 금지: architecture 5장 폴더 의존 표의 방향으로, 다른 요소는 index.ts로만 가져온다."
       ]
     },
+    "src/shared/platform/tab-room.ts": {
+      "row": "허용 목록",
+      "expect": []
+    },
+    "src/shared/ds/docking/DockLoading.tsx": {
+      "row": "허용 목록",
+      "expect": []
+    },
+    "src/shared/ds/docking/tab-room-boundary.ts": {
+      "row": "경계",
+      "expect": [
+        "boundaries/dependencies :: ds에서 platform의 tab-room.ts 가져오기 금지: architecture 5장 폴더 의존 표의 방향으로, 다른 요소는 index.ts로만 가져온다."
+      ]
+    },
+    "src/app/tab-room-boundary.ts": {
+      "row": "경계",
+      "expect": [
+        "boundaries/dependencies :: app에서 platform의 tab-room.ts 가져오기 금지: architecture 5장 폴더 의존 표의 방향으로, 다른 요소는 index.ts로만 가져온다."
+      ]
+    },
     "src/shared/lib/reader-export.ts": {
       "row": "숫자",
       "expect": [
