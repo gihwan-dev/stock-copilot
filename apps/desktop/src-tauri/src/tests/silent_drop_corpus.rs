@@ -245,6 +245,31 @@ impl Fundamentals for MapFundamentals {
     }
 }
 
+fn written_log_lines(directory: &std::path::Path, expected: usize) -> Vec<String> {
+    let path = directory.join(crate::diagnostics_log::LOG_FILE);
+    tauri::async_runtime::block_on(async move {
+        for _ in 0_u32..2_000_u32 {
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(error) => {
+                    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+                    String::new()
+                }
+            };
+            if text.matches('\n').count() >= expected {
+                return text.lines().map(str::to_owned).collect();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5_u64)).await;
+        }
+        panic!("진단 기록 줄이 제때 쓰이지 않았다")
+    })
+}
+
+fn remove_test_directory(directory: &std::path::Path) {
+    std::fs::remove_dir_all(directory).expect("임시 폴더 지우기");
+    assert!(!directory.exists());
+}
+
 fn record_p0_drops(log: &DiagnosticsLog, clock: &testkit_ports::SteppedClock) {
     let dart_drop = ParseDropDiagnosis {
         source: ParseDropSource::from_data_source(DataSource::DartFundamentals),
@@ -355,7 +380,14 @@ fn p0_parse_drop_logs_structured_line_aggregates_with_cap_and_reaches_status_vie
             .expect("직렬화")
             .contains("parse_drops")
     );
-    let _removed = std::fs::remove_dir_all(&directory);
+    let lines = written_log_lines(&directory, 3_usize);
+    assert_eq!(lines.len(), 3_usize);
+    assert!(lines[0].ends_with(
+        " parse_drop source=dart-fundamentals stage=dart-fundamentals reason=unmapped-account-label dropped=2 kept=10 detail=\"dart-missing-core-accounts\""
+    ));
+    assert!(lines[1].ends_with(" detail=\"dart-second-drop\""));
+    assert!(lines[2].ends_with(" detail=\"ignored-zero-drop\""));
+    remove_test_directory(&directory);
 }
 
 const CAP_TEST_SOURCES: [ParseDropSource; 5] = [
@@ -433,7 +465,7 @@ fn p0_parse_drop_evicts_oldest_entries_when_recording_35_distinct_keys() {
         .join(format!("sc-parse-drop-cap-{}", std::process::id()));
     let _cleared = std::fs::remove_dir_all(&directory);
     run_parse_drop_eviction_check(&directory);
-    let _removed = std::fs::remove_dir_all(&directory);
+    remove_test_directory(&directory);
 }
 
 fn domestic_corpus_fundamentals() -> MapFundamentals {
@@ -919,7 +951,7 @@ fn assert_unlinked_feed_parse_drop() {
         .join(format!("sc-corpus3-{}", std::process::id()));
     let _cleared = std::fs::remove_dir_all(&dir);
     run_unlinked_feed_check(&dir);
-    let _removed = std::fs::remove_dir_all(&dir);
+    remove_test_directory(&dir);
 }
 
 #[test]
@@ -1330,7 +1362,10 @@ fn corpus5_multi_account_partial_sync_and_order_reconciliation_reach_viewmodels(
         .join(format!("sc-corpus5-{}", std::process::id()));
     let _cleared = std::fs::remove_dir_all(&dir);
     run_reconciliation_status_check(&dir, report);
-    let _removed = std::fs::remove_dir_all(&dir);
+    let lines = written_log_lines(&dir, 1_usize);
+    assert_eq!(lines.len(), 1_usize);
+    assert!(lines[0].contains(" parse_drop source=toss-broker stage=order-history reason=partial-batch-dropped dropped=1 kept=1 "));
+    remove_test_directory(&dir);
 }
 
 #[test]
