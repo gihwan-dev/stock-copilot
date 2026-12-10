@@ -3,7 +3,6 @@ import {
   activityRefreshMs,
   openExternal,
   retryRefetchPhase,
-  retryableRefetchMs,
   toScreenState,
   type ActivityRefreshMs,
   type BriefingSummary,
@@ -13,11 +12,7 @@ import {
   type ScreenState,
 } from "../../../shared/ipc";
 import { queryKeys, screenKeys, type ExternalUrl } from "../../../shared/lib";
-import {
-  detach,
-  pacedRefetchMs,
-  type PacedRefetchMs,
-} from "../../../shared/platform";
+import { detach, retryPacedRefetchMs } from "../../../shared/platform";
 import {
   briefingActivity,
   type BriefingActivity,
@@ -79,19 +74,14 @@ export const useBriefings = (
   const query = useQuery({
     queryKey: screenKeys.briefings,
     queryFn: load,
-    refetchInterval: (current): PacedRefetchMs =>
-      pacedRefetchMs(
-        current,
-        retryableRefetchMs(current.state.data),
-        "failure",
-      ),
+    refetchInterval: retryPacedRefetchMs,
   });
   return {
     view: toScreenState(query.data, (data) => fill(data, scope)),
     phase: retryRefetchPhase(query.fetchStatus, query.data),
     retry: (): void => {
       detach({
-        kind: "invalidate-queries",
+        kind: "retry-queries",
         client,
         keys: [queryKeys.briefings],
       });

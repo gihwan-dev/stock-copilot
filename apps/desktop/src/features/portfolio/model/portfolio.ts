@@ -1,26 +1,16 @@
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  retryableRefetchMs,
   toScreenState,
   type AllocationView,
   type HoldingStopReading,
   type HoldingStopsView,
-  type IpcFailure,
   type PortfolioView,
   type ScreenSources,
   type ScreenState,
 } from "../../../shared/ipc";
-import {
-  queryKeys,
-  screenKeys,
-  type EntityId,
-  type Result,
-} from "../../../shared/lib";
-import {
-  detach,
-  pacedRefetchMs,
-  type PacedRefetchMs,
-} from "../../../shared/platform";
+import { queryKeys, screenKeys, type EntityId } from "../../../shared/lib";
+import { detach, retryPacedRefetchMs } from "../../../shared/platform";
+import { allocationRefetchMs, holdingStopsRefetchMs } from "./refetch";
 
 export type RefetchPhase = "idle" | "fetching";
 
@@ -41,19 +31,14 @@ export const usePortfolio = (
     queryKey: screenKeys.portfolio,
     queryFn: load,
     enabled: availability === "enabled",
-    refetchInterval: (current): PacedRefetchMs =>
-      pacedRefetchMs(
-        current,
-        retryableRefetchMs(current.state.data),
-        "failure",
-      ),
+    refetchInterval: retryPacedRefetchMs,
   });
   return {
     view: toScreenState(query.data, () => "filled"),
     phase: query.isFetching ? "fetching" : "idle",
     retry: (): void => {
       detach({
-        kind: "invalidate-queries",
+        kind: "retry-queries",
         client,
         keys: [queryKeys.portfolio, queryKeys.allocation],
       });
@@ -61,27 +46,13 @@ export const usePortfolio = (
   };
 };
 
-const sectorPending = (
-  reply: Result<AllocationView, IpcFailure> | undefined,
-): "yes" | "no" =>
-  reply?.kind === "ok" && reply.value.sectorRefresh === "pending"
-    ? "yes"
-    : "no";
-
 export const useAllocation = (
   load: ScreenSources["allocation"],
 ): AllocationScreenState => {
   const query = useQuery({
     queryKey: screenKeys.allocation,
     queryFn: load,
-    refetchInterval: (current): PacedRefetchMs =>
-      sectorPending(current.state.data) === "yes"
-        ? pacedRefetchMs(current, 2000, "pending")
-        : pacedRefetchMs(
-            current,
-            retryableRefetchMs(current.state.data),
-            "failure",
-          ),
+    refetchInterval: allocationRefetchMs,
   });
   return toScreenState(query.data, (data) =>
     data.instruments.length === 0 ? "empty" : "filled",
@@ -109,34 +80,13 @@ export const useAllocationActivity = (
 
 export type HoldingStopsState = ScreenState<HoldingStopsView>;
 
-type HoldingStopsPolling = "failure" | "pending" | "settled";
-
-const holdingStopsPolling = (
-  reply: Result<HoldingStopsView, IpcFailure> | undefined,
-): HoldingStopsPolling => {
-  if (reply === undefined) return "settled";
-  if (reply.kind === "err") return "failure";
-  return reply.value.rows.some((row) => row.reading.kind === "delayed")
-    ? "pending"
-    : "settled";
-};
-
-const holdingStopsRefetchMs = (
-  current: Parameters<typeof pacedRefetchMs>[0],
-  polling: HoldingStopsPolling,
-): PacedRefetchMs =>
-  polling === "settled"
-    ? pacedRefetchMs(current, 0, "pending")
-    : pacedRefetchMs(current, 15_000, polling);
-
 export const useHoldingStops = (
   load: ScreenSources["holdingStops"],
 ): HoldingStopsState => {
   const query = useQuery({
     queryKey: screenKeys.holdingStops,
     queryFn: load,
-    refetchInterval: (current): PacedRefetchMs =>
-      holdingStopsRefetchMs(current, holdingStopsPolling(current.state.data)),
+    refetchInterval: holdingStopsRefetchMs,
   });
   return toScreenState(query.data, () => "filled");
 };

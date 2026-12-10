@@ -118,6 +118,10 @@
       "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
     },
     {
+      "issue": "exports src/shared/lib/brand.ts parseCount",
+      "reason": "후속 화면과 IPC 스키마에서 소비될 공유 타입·파서"
+    },
+    {
       "issue": "exports src/shared/lib/dock-frames.ts addStaticPanel",
       "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
     },
@@ -152,6 +156,10 @@
     {
       "issue": "exports src/shared/lib/index.ts measureDockArea",
       "reason": "운영 코드는 가져오지 않고 테스트·이야기만 쓰는 내보내기 (2026-12-02 재생성)"
+    },
+    {
+      "issue": "exports src/shared/lib/index.ts parseCount",
+      "reason": "후속 화면과 IPC 스키마에서 소비될 공유 타입·파서"
     },
     {
       "issue": "exports src/shared/lib/index.ts parsePrice",

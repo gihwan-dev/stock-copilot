@@ -4,7 +4,6 @@ import { Card, DataText, Inline, Stack, Text } from "../../../shared/ds";
 import {
   getDashboardResearch,
   openExternal,
-  retryableRefetchMs,
   type ResearchEntryView,
   type ResearchSection,
   type ResearchSource,
@@ -15,11 +14,8 @@ import {
   type EntityId,
   type ExternalUrl,
 } from "../../../shared/lib";
-import {
-  focusResearchSection,
-  pacedRefetchMs,
-  type PacedRefetchMs,
-} from "../../../shared/platform";
+import { focusResearchSection } from "../../../shared/platform";
+import { researchRefetchMs } from "../model/refetch";
 import { ComparisonPanel, type MarketFilter } from "./ComparisonGridPanel";
 import { ResearchInstrumentAction } from "./DeterministicPanels";
 import { LayerCards } from "./LayerCards";
@@ -33,7 +29,6 @@ import {
 import { Sources, type ListState } from "./Sources";
 import { researchText } from "../messages";
 
-const topics = ["holdings", "candidates", "economy"] as const;
 type Topic = ResearchTopic;
 
 const ReportEntryRow = (props: {
@@ -144,36 +139,6 @@ const Report = ({ report, topic, open }: ReportProps): ReactElement => {
   );
 };
 
-const hasDeferredRows = (section: ResearchSection): "yes" | "no" =>
-  (section.comparisonRows ?? []).some((row) => row.data === "deferred")
-    ? "yes"
-    : "no";
-
-type ResearchReply = Awaited<ReturnType<typeof getDashboardResearch>>;
-
-const researchPace = (
-  current: Parameters<typeof pacedRefetchMs>[0],
-  result: ResearchReply | undefined,
-): PacedRefetchMs => {
-  if (result?.kind === "err")
-    return pacedRefetchMs(current, retryableRefetchMs(result), "failure");
-  const refreshing =
-    result?.kind === "ok" &&
-    topics.some((topic) => result.value[topic].status === "refreshing");
-  return pacedRefetchMs(current, refreshing ? 5000 : 0, "pending");
-};
-
-const researchRefetchMs = (
-  paced: PacedRefetchMs,
-  result: ResearchReply | undefined,
-): PacedRefetchMs | 60_000 | 300_000 => {
-  if (paced !== 0) return paced;
-  return result?.kind === "ok" &&
-    hasDeferredRows(result.value.candidates) === "yes"
-    ? 60_000
-    : 300_000;
-};
-
 const ResearchCardView = (props: {
   readonly topic: Topic;
   readonly section: ResearchSection | undefined;
@@ -202,11 +167,7 @@ export const useDashboardResearch = (
   const query = useQuery({
     queryKey: queryKeys.dashboardResearch,
     queryFn: getDashboardResearch,
-    refetchInterval: (current) =>
-      researchRefetchMs(
-        researchPace(current, current.state.data),
-        current.state.data,
-      ),
+    refetchInterval: researchRefetchMs,
   });
   const result = query.data;
   return (topic): DockWidgetSlot => {

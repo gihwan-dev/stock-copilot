@@ -24,10 +24,11 @@ import {
 import { mountApp } from "../../../shared/platform";
 import { useHoldingStops, type HoldingStopsState } from "./portfolio";
 
-type Step = "settle" | "before-retry" | "retry-tick" | "interval" | "idle";
+type Step =
+  "settle" | "before-retry" | "retry-tick" | "interval" | "before-cap" | "idle";
 type OnFinished = (cleanup: () => PromiseLike<void> | void) => void;
 
-const stepMs = (step: Step): 0 | 14_999 | 1 | 15_000 | 60_000 => {
+const stepMs = (step: Step): 0 | 14_999 | 1 | 15_000 | 59_999 | 60_000 => {
   switch (step) {
     case "settle":
       return 0;
@@ -37,6 +38,8 @@ const stepMs = (step: Step): 0 | 14_999 | 1 | 15_000 | 60_000 => {
       return 1;
     case "interval":
       return 15_000;
+    case "before-cap":
+      return 59_999;
     case "idle":
       return 60_000;
   }
@@ -164,7 +167,7 @@ const pollingViews = ():
   };
 };
 
-test("useHoldingStops retries after 15 seconds, doubles the wait on consecutive failures, returns to 15 seconds for delayed rows, and stops once settled even with uncomputable rows", async ({
+test("useHoldingStops retries after 15 seconds, keeps doubling the wait while failures and delayed rows continue, and stops once settled even with uncomputable rows", async ({
   onTestFinished,
 }) => {
   const views = pollingViews();
@@ -209,7 +212,10 @@ test("useHoldingStops retries after 15 seconds, doubles the wait on consecutive 
     data: views.partial,
   });
 
-  await advance("interval");
+  await advance("before-cap");
+  expect(load).toHaveBeenCalledTimes(3);
+
+  await advance("retry-tick");
   expect(load).toHaveBeenCalledTimes(4);
   expect(seen.mock.lastCall?.[0]).toStrictEqual({
     status: "ready",

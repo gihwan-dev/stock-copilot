@@ -1,5 +1,6 @@
-import type { QueryState } from "@tanstack/react-query";
-import { parseCount, type Count } from "../lib";
+import type { QueryClient, QueryState } from "@tanstack/react-query";
+import { retryableRefetchMs, type IpcFailure } from "../ipc";
+import type { AppQueryKey, Result } from "../lib";
 
 type PaceBaseMs = 2000 | 5000 | 10_000 | 15_000;
 
@@ -31,40 +32,54 @@ const doubledMs = {
   60_000: 60_000,
 } as const satisfies Readonly<Record<PaceStepMs, PaceStepMs>>;
 
-type PaceReason = "failure" | "pending";
-
 type PaceMemory = {
-  readonly seen: Count;
-  readonly reason: PaceReason;
-  readonly base: PaceBaseMs;
-  readonly ms: PaceStepMs;
+  readonly seen: QueryState;
+  readonly ms: PacedRefetchMs;
 };
 
 type PacedQuery = { readonly state: QueryState };
 
 const paceMemory = new WeakMap<PacedQuery, PaceMemory>();
 
-const nextStep = (
-  previous: PaceMemory | undefined,
-  next: Omit<PaceMemory, "ms">,
-): PaceStepMs => {
-  if (previous?.base !== next.base || previous.reason !== next.reason)
-    return next.base;
-  return previous.seen === next.seen ? previous.ms : doubledMs[previous.ms];
+const grown = (previous: PaceStepMs, base: PaceBaseMs): PaceStepMs => {
+  const doubled = doubledMs[previous];
+  return base > doubled ? base : doubled;
 };
 
 export const pacedRefetchMs = (
   query: PacedQuery,
   base: PaceBaseMs | 0,
-  reason: PaceReason,
 ): PacedRefetchMs => {
-  const seen = parseCount(query.state.dataUpdateCount);
-  if (base === 0 || seen.kind === "err") {
+  if (base === 0) {
     paceMemory.delete(query);
-    return base;
+    return 0;
   }
-  const next = { seen: seen.value, reason, base };
-  const ms = nextStep(paceMemory.get(query), next);
-  paceMemory.set(query, { ...next, ms });
+  const previous = paceMemory.get(query);
+  if (previous?.seen.dataUpdateCount === query.state.dataUpdateCount)
+    return previous.ms === 0 ? base : previous.ms;
+  const ms =
+    previous === undefined || previous.ms === 0
+      ? base
+      : grown(previous.ms, base);
+  paceMemory.set(query, { seen: query.state, ms });
   return ms;
+};
+
+export const retryPacedRefetchMs = <T>(query: {
+  readonly state: QueryState<Result<T, IpcFailure>>;
+}): PacedRefetchMs =>
+  pacedRefetchMs(query, retryableRefetchMs(query.state.data));
+
+export const forgetPace = (
+  client: Readonly<QueryClient>,
+  keys: readonly AppQueryKey[],
+): void => {
+  keys.forEach((queryKey) => {
+    client
+      .getQueryCache()
+      .findAll({ queryKey })
+      .forEach((query) => {
+        paceMemory.set(query, { seen: query.state, ms: 0 });
+      });
+  });
 };

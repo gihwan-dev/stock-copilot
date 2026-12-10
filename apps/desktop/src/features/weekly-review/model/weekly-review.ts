@@ -2,7 +2,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   getLiveTelemetry,
   retryRefetchPhase,
-  retryableRefetchMs,
   toScreenState,
   weeklyReviewActivity,
   type IpcFailure,
@@ -12,11 +11,7 @@ import {
   type WeeklyReviewView,
 } from "../../../shared/ipc";
 import { queryKeys, screenKeys, type Result } from "../../../shared/lib";
-import {
-  detach,
-  pacedRefetchMs,
-  type PacedRefetchMs,
-} from "../../../shared/platform";
+import { detach, retryPacedRefetchMs } from "../../../shared/platform";
 
 export type WeeklyReviewRefetchPhase = "idle" | "fetching";
 
@@ -42,12 +37,7 @@ export const useWeeklyReview = (
   const query = useQuery({
     queryKey: screenKeys.weeklyReview,
     queryFn: load,
-    refetchInterval: (current): PacedRefetchMs =>
-      pacedRefetchMs(
-        current,
-        retryableRefetchMs(current.state.data),
-        "failure",
-      ),
+    refetchInterval: retryPacedRefetchMs,
   });
   const taskRunning = useWeeklyReviewActivity();
   const retryPhase = retryRefetchPhase(query.fetchStatus, query.data);
@@ -61,7 +51,7 @@ export const useWeeklyReview = (
         : "idle",
     retry: (): void => {
       detach({
-        kind: "invalidate-queries",
+        kind: "retry-queries",
         client,
         keys: [queryKeys.weeklyReview],
       });
