@@ -1,26 +1,55 @@
 use application::{
-    BriefingDiagnosis, InformationError, IsolationFailure, ProviderFailure, ResponseMismatch,
+    BriefingDiagnosis, DiagnosticEvent, DiagnosticText, DiagnosticsSink, InformationError,
+    IsolationFailure, JobDiagnosis, JobRunNote, ProviderFailure, ResponseMismatch,
     StreamFailureKind,
 };
+use domain::BriefingKind;
 
-pub(crate) fn briefing_failure_code(diagnosis: BriefingDiagnosis) -> String {
+pub const BRIEFING_FAILURE_JOB: &str = "briefing-failure";
+
+#[must_use]
+pub fn briefing_failure_event(
+    kind: BriefingKind,
+    diagnosis: Option<BriefingDiagnosis>,
+) -> DiagnosticEvent {
+    DiagnosticEvent::Job(JobDiagnosis {
+        job: DiagnosticText::new(BRIEFING_FAILURE_JOB),
+        note: JobRunNote::Failed(DiagnosticText::new(&format!(
+            "{}:{}",
+            kind_code(kind),
+            diagnosis.map_or_else(|| String::from("unknown"), diagnosis_code)
+        ))),
+    })
+}
+
+pub fn record_briefing_failure(
+    sink: &dyn DiagnosticsSink,
+    kind: BriefingKind,
+    diagnosis: Option<BriefingDiagnosis>,
+) {
+    sink.record(&briefing_failure_event(kind, diagnosis));
+}
+
+const fn kind_code(kind: BriefingKind) -> &'static str {
+    match kind {
+        BriefingKind::Morning => "morning_briefing",
+        BriefingKind::ClosingReview => "closing_review",
+        BriefingKind::PreUsMarket => "pre_us_market_check",
+    }
+}
+
+fn diagnosis_code(diagnosis: BriefingDiagnosis) -> String {
     match diagnosis {
         BriefingDiagnosis::ProviderUnavailable(provider) => {
-            format!(
-                "briefing_failed:provider_unavailable:{}",
-                provider_code(provider)
-            )
+            format!("provider_unavailable:{}", provider_code(provider))
         }
         BriefingDiagnosis::IsolationRejected(cause) => {
-            format!(
-                "briefing_failed:isolation_rejected:{}",
-                isolation_code(cause)
-            )
+            format!("isolation_rejected:{}", isolation_code(cause))
         }
-        BriefingDiagnosis::RateLimited => String::from("briefing_failed:rate_limited"),
-        BriefingDiagnosis::EmptyResult => String::from("briefing_failed:empty_result"),
-        BriefingDiagnosis::PromptRejected => String::from("briefing_failed:prompt_rejected"),
-        BriefingDiagnosis::FormatRejected => String::from("briefing_failed:format_rejected"),
+        BriefingDiagnosis::RateLimited => String::from("rate_limited"),
+        BriefingDiagnosis::EmptyResult => String::from("empty_result"),
+        BriefingDiagnosis::PromptRejected => String::from("prompt_rejected"),
+        BriefingDiagnosis::FormatRejected => String::from("format_rejected"),
     }
 }
 
@@ -72,3 +101,6 @@ const fn isolation_code(cause: IsolationFailure) -> &'static str {
         IsolationFailure::NotInstalled => "not_installed",
     }
 }
+
+#[cfg(test)]
+mod tests;

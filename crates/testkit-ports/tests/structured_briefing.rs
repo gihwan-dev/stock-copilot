@@ -1431,6 +1431,35 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_on_the_retry_ask_keeps_that_ask_diagnosis() {
+        let credential = InformationError::InvalidCredential(application::CredentialSource::Fred);
+        let table = [
+            (
+                Ok(ScriptedAiEventStream::from_events(vec![
+                    AiEvent::IsolationChecked(IsolationCheck::Rejected(
+                        IsolationFailure::LoginRequired,
+                    )),
+                ])),
+                BriefingDiagnosis::IsolationRejected(IsolationFailure::LoginRequired),
+            ),
+            (
+                Err(credential),
+                BriefingDiagnosis::ProviderUnavailable(ProviderFailure::Start(credential)),
+            ),
+        ];
+        for (retry, expected) in table {
+            let harness = Harness::new(vec![Ok(says("모르는 종목")), retry]);
+            let (outcome, diagnosis) = diagnose(&harness, material());
+            assert_eq!(
+                outcome,
+                StructuredBriefingOutcome::Failed(expected.failure())
+            );
+            assert_eq!(diagnosis, Some(expected));
+            assert_eq!(harness.provider.calls().len(), 2);
+        }
+    }
+
+    #[test]
     fn a_prompt_over_the_size_limit_is_diagnosed_as_prompt_rejected_before_any_ask() {
         let harness = Harness::new(Vec::new());
         let long_fact = text(&"가".repeat(12_000));

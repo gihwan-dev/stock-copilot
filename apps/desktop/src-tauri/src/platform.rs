@@ -1,6 +1,7 @@
 pub mod app_menu;
 pub mod autostart;
 pub mod background;
+pub mod briefing_failure;
 pub mod briefing_reply;
 pub mod collector;
 pub mod dart_usage;

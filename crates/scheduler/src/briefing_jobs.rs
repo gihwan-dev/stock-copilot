@@ -1,10 +1,8 @@
-use crate::briefing_failure_code::briefing_failure_code;
 use crate::registry::{JobFuture, ScheduledJob};
 use crate::types::{
     JobConfig, JobEnablement, JobError, JobKind, JobRunDetail, KstTimeOfDay, MissedPolicy,
     ScheduleRule, ScheduledJobId,
 };
-use application::BriefingDiagnosis;
 use domain::{BriefingKind, KnownMarket, Nanosecond, SpanSeconds, TimeSpan, Timestamp};
 use std::future::Future;
 use std::sync::Arc;
@@ -15,7 +13,6 @@ pub const PRE_US_MARKET_LEAD_MINUTES: u64 = 40;
 pub enum BriefingRunResult {
     Completed,
     Failed,
-    FailedWith(BriefingDiagnosis),
 }
 
 pub trait BriefingPort: Send + Sync {
@@ -112,9 +109,6 @@ impl<P: BriefingPort> ScheduledJob for BriefingJob<P> {
                 BriefingRunResult::Completed => Ok(JobRunDetail::new("briefing_finished", 1)),
                 BriefingRunResult::Failed => {
                     Err(JobError::ExecutionFailed(String::from("briefing_failed")))
-                }
-                BriefingRunResult::FailedWith(diagnosis) => {
-                    Err(JobError::ExecutionFailed(briefing_failure_code(diagnosis)))
                 }
             }
         })

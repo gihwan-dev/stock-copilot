@@ -8552,7 +8552,7 @@ mod holdings_job_assembly_tests {
     }
 
     #[test]
-    fn a_failed_briefing_hands_its_diagnosis_to_the_scheduler() {
+    fn a_failed_briefing_fails_the_scheduled_job_with_the_fixed_reason() {
         use tauri::Manager;
         let now = at(1, 16);
         let assembly = assemble(now);
@@ -8583,14 +8583,7 @@ mod holdings_job_assembly_tests {
             now,
         ))
         .expect("브리핑");
-        assert_eq!(
-            result,
-            scheduler::BriefingRunResult::FailedWith(
-                application::BriefingDiagnosis::IsolationRejected(
-                    application::IsolationFailure::NotInstalled
-                )
-            )
-        );
+        assert_eq!(result, scheduler::BriefingRunResult::Failed);
     }
 }
 
