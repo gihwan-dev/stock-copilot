@@ -6,7 +6,7 @@ import {
   type DockWidgetLoading,
   type FreeText,
 } from "../../lib";
-import { useTabRoom } from "../../platform/tab-room";
+import { useFocusHandoff, useTabRoom } from "../../platform/tab-room";
 import { Icon } from "../Icon";
 import { DataText } from "../Numbers";
 import { CitationTooltip } from "../Tooltip";
@@ -75,10 +75,13 @@ const Active = (props: {
   readonly room: Room;
 }): ReactElement => {
   const id = useId();
+  const badgeRef = useRef<HTMLSpanElement>(null);
+  useFocusHandoff(badgeRef);
   const progress = props.loading.progress;
   const tip = props.room === "label" ? undefined : narrowTip(props.loading);
   const badge = (
     <span
+      ref={badgeRef}
       data-dock-loading={props.panel}
       role="img"
       tabIndex={tip === undefined ? undefined : 0}

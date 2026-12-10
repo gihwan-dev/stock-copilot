@@ -67,28 +67,39 @@ test("J-07 briefing card and past briefing screen show loading, empty, error and
       w.cleanup();
     }
 
+    const polled = [];
     const making = w.mount(w.scenarios.empty, undefined, undefined, {
-      getJobActivity: () => ({
-        jobs: [
-          {
-            job: "morning-briefing",
-            activity: "running",
-            manual_run: "available",
-          },
-        ],
-      }),
+      getJobActivity: () => {
+        polled.push("running");
+        return {
+          jobs: [
+            {
+              job: "morning-briefing",
+              activity: "running",
+              manual_run: "available",
+            },
+          ],
+        };
+      },
     });
     await w.waitText(making, "아직 브리핑이 없어요");
     await w.waitFor(
       () => {
-        const body = making.container.querySelector(
-          '[data-widget-frame="briefing"]',
-        );
-        if (!(body?.textContent ?? "").includes("새 브리핑 만드는 중"))
-          throw new Error("missing first briefing notice in the body");
+        if (polled.length === 0) throw new Error("job activity not read");
       },
       { timeout: 15000 },
     );
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const frame = making.container.querySelector(
+      '[data-widget-frame="briefing"]',
+    );
+    assert.ok(
+      (frame?.textContent ?? "").includes(
+        "아침 8시 20분에 오늘 브리핑이 여기에 보여요.",
+      ),
+    );
+    for (const header of frame?.querySelectorAll("[data-ui-card-header]") ?? [])
+      assert.ok(!header.textContent.includes("새 브리핑 만드는 중"));
     w.cleanup();
 
     const failed = w.mount(w.scenarios.error);

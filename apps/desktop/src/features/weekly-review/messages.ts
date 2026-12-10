@@ -11,7 +11,6 @@ const catalog = {
   },
   "weeklyReview.retry": { ko: "다시 시도" as UiText },
   "weeklyReview.refreshing": { ko: "점검 확인 중" as UiText },
-  "weeklyReview.running": { ko: "주간 점검 만드는 중" as UiText },
   "weeklyReview.weekLabel": { ko: "기준일" as UiText },
   "weeklyReview.clearBadge": { ko: "이상 없음" as UiText },
   "weeklyReview.attentionBadge": { ko: "확인 필요" as UiText },

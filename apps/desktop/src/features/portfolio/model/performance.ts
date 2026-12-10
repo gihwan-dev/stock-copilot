@@ -45,6 +45,6 @@ export const usePerformanceActivity = (): PerformanceActivity => {
     enabled: false,
   });
   const fetching = useIsFetching({ queryKey: performanceKey }) > 0;
-  if (progressOf(observed.data) !== "settled") return "calculating";
+  if (progressOf(observed.data) === "calculating") return "calculating";
   return fetching ? "fetching" : "idle";
 };

@@ -195,7 +195,7 @@ export const BriefingCard = (props: {
   const emptyCard = (
     <Empty
       layout={layout}
-      activity={trackedActivity("any")}
+      activity={activity("any")}
       refetchPhase={briefings.phase}
       runs={emptyRuns}
     />

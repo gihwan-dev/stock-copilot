@@ -56,3 +56,40 @@ export const useTabRoom = (
   }, [slotRef]);
   return measure.room;
 };
+
+const reachable = (node: Readonly<Element>): HTMLElement | undefined =>
+  node instanceof HTMLElement &&
+  node.tabIndex >= 0 &&
+  node.getAttribute("disabled") === null
+    ? node
+    : undefined;
+
+const neighbour = (slot: Readonly<HTMLElement>): HTMLElement | undefined => {
+  const siblings = [...(slot.parentElement?.children ?? [])];
+  const at = siblings.indexOf(slot);
+  const after = siblings.slice(at + 1).map(reachable);
+  const before = siblings.slice(0, at).map(reachable);
+  return (
+    after.find((node) => node !== undefined) ??
+    before.findLast((node) => node !== undefined)
+  );
+};
+
+export const useFocusHandoff = (
+  badgeRef: Readonly<RefObject<HTMLElement | null>>,
+): void => {
+  useLayoutEffect(() => {
+    const badge = badgeRef.current;
+    return (): void => {
+      const slot = badge?.parentElement;
+      if (
+        badge === null ||
+        slot === null ||
+        slot === undefined ||
+        badge.ownerDocument.activeElement !== badge
+      )
+        return;
+      neighbour(slot)?.focus();
+    };
+  }, [badgeRef]);
+};

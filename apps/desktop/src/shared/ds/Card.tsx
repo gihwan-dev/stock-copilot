@@ -205,7 +205,7 @@ export const Card = (input: Props): ReactElement => {
   const widget = useWidgetContext();
   const props =
     widget?.presentation === "static"
-      ? { ...input, activity: undefined }
+      ? { ...input, activity: heightOnly(input.activity) }
       : input;
   const appearance = useWidgetAppearance();
   const layout = props.layout ?? "flow";
