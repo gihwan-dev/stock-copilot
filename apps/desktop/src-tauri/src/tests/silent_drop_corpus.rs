@@ -33,7 +33,7 @@ use testkit_ports::memory::MemoryReply;
 use testkit_ports::scripted::ScriptedBrokerRead;
 
 use crate::collected_links::linked_instrument_ids;
-use crate::diagnostics_log::{DiagnosticsLog, LOG_FILE, PARSE_DROP_LIMIT, format_line};
+use crate::diagnostics_log::{DiagnosticsLog, PARSE_DROP_LIMIT, format_line};
 use crate::holdings_link::InstrumentDirectory;
 use crate::ipc::dashboard_research::{
     ResearchNotice, UiCautionCode, UiComparisonData, UiQuantRole, deterministic, generate, inputs,
@@ -246,7 +246,7 @@ impl Fundamentals for MapFundamentals {
 }
 
 fn written_log_lines(directory: &std::path::Path, expected: usize) -> Vec<String> {
-    let path = directory.join(LOG_FILE);
+    let path = directory.join(crate::diagnostics_log::LOG_FILE);
     tauri::async_runtime::block_on(async move {
         let deadline = tokio::time::Instant::now()
             .checked_add(std::time::Duration::from_secs(10_u64))
