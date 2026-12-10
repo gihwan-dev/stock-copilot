@@ -4958,7 +4958,7 @@ impl<S: application::SecretStore + 'static> application::Fundamentals for Produc
             return result;
         }
         let result = match self.dart_client().await {
-            Ok(DartReady::Client(dart)) => dart.fetch_share_count(symbol, period_end).await,
+            Ok(DartReady::Client(dart)) => dart.fetch_issuer_share_count(symbol, period_end).await,
             Ok(DartReady::NotConfigured) => {
                 return Ok(application::DataAvailability::NotConfigured);
             }

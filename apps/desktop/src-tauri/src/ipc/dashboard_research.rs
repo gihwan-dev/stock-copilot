@@ -170,6 +170,8 @@ pub enum UiComparisonData {
     SecContactMissing,
     #[serde(rename = "noFinancials")]
     NoFinancials,
+    #[serde(rename = "financialFormat")]
+    FinancialFormat,
     #[serde(rename = "notCollected")]
     NotCollected,
     #[serde(rename = "shortHistory")]
@@ -404,6 +406,7 @@ fn section_progress(rows: &[UiQuantComparisonRow]) -> Option<UiResearchProgress>
             | UiComparisonData::KeyMissing
             | UiComparisonData::SecContactMissing
             | UiComparisonData::NoFinancials
+            | UiComparisonData::FinancialFormat
             | UiComparisonData::NotCollected
             | UiComparisonData::ShortHistory
             | UiComparisonData::FetchFailed => false,
@@ -759,6 +762,7 @@ fn has_deferred_comparison_rows(section: &ResearchSection) -> bool {
         | UiComparisonData::KeyMissing
         | UiComparisonData::SecContactMissing
         | UiComparisonData::NoFinancials
+        | UiComparisonData::FinancialFormat
         | UiComparisonData::NotCollected
         | UiComparisonData::ShortHistory
         | UiComparisonData::FetchFailed => false,
@@ -797,6 +801,7 @@ fn keep_scored_over_deferred(
             | UiComparisonData::KeyMissing
             | UiComparisonData::SecContactMissing
             | UiComparisonData::NoFinancials
+            | UiComparisonData::FinancialFormat
             | UiComparisonData::NotCollected
             | UiComparisonData::ShortHistory
             | UiComparisonData::FetchFailed => row,
@@ -1690,3 +1695,6 @@ mod swr_tests;
 
 #[cfg(test)]
 mod transient_tests;
+
+#[cfg(test)]
+mod financial_gap_tests;

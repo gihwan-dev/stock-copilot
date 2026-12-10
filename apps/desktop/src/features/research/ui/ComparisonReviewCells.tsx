@@ -35,6 +35,7 @@ export const missingDataLabels = {
   keyMissing: researchText.dataKeyMissing,
   secContactMissing: researchText.dataSecContactMissing,
   noFinancials: researchText.dataNoFinancials,
+  financialFormat: researchText.dataFinancialFormat,
   notCollected: researchText.dataNotCollected,
   shortHistory: researchText.dataShortHistory,
   deferred: researchText.dataDeferred,

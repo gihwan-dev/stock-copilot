@@ -146,6 +146,8 @@ export const researchText = {
   dataSecContactMissing:
     "설정 > 뉴스·데이터에 SEC 연락처를 넣으면 미국 재무를 채점해요" as UiText,
   dataNoFinancials: "공시된 연간 재무가 없어요" as UiText,
+  dataFinancialFormat:
+    "금융사 재무제표 양식이라 아직 점수를 내지 못해요" as UiText,
   dataNotCollected: "미국 종목 재무는 아직 모으지 않아요" as UiText,
   dataShortHistory: "일봉 이력이 부족해요" as UiText,
   dataFetchFailed: "재무·시세 조회에 실패했어요" as UiText,

@@ -1735,6 +1735,7 @@ export type UiComparisonData =
   | "keyMissing"
   | "secContactMissing"
   | "noFinancials"
+  | "financialFormat"
   | "notCollected"
   | "shortHistory"
   | "fetchFailed"

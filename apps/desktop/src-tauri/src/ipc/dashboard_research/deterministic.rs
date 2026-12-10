@@ -532,6 +532,36 @@ pub(super) const fn fundamentals_gap_for_market(
     }
 }
 
+pub(super) const fn gap_for_sector(
+    gap: UiComparisonData,
+    sector: QuantSectorBucket,
+) -> UiComparisonData {
+    let financial = match sector {
+        QuantSectorBucket::Financials => true,
+        QuantSectorBucket::InformationTech
+        | QuantSectorBucket::Communication
+        | QuantSectorBucket::ConsumerDiscretionary
+        | QuantSectorBucket::ConsumerStaples
+        | QuantSectorBucket::Healthcare
+        | QuantSectorBucket::Industrials
+        | QuantSectorBucket::MaterialsEnergy
+        | QuantSectorBucket::Utilities
+        | QuantSectorBucket::EquityReit => false,
+    };
+    match gap {
+        UiComparisonData::NoFinancials if financial => UiComparisonData::FinancialFormat,
+        UiComparisonData::NoFinancials
+        | UiComparisonData::Scored
+        | UiComparisonData::KeyMissing
+        | UiComparisonData::SecContactMissing
+        | UiComparisonData::FinancialFormat
+        | UiComparisonData::NotCollected
+        | UiComparisonData::ShortHistory
+        | UiComparisonData::FetchFailed
+        | UiComparisonData::Deferred => gap,
+    }
+}
+
 fn price_window(now: Timestamp) -> Option<TimeInterval> {
     let span = TimeSpan::try_new(
         domain::SpanSeconds::new(400_u64.saturating_mul(86_400)),
@@ -642,7 +672,9 @@ pub(crate) async fn gather_target_parts<F: application::Fundamentals, B: BrokerR
         Some(&crate::diagnostics_log::GlobalDiagnostics),
     )
     .await;
-    let annual = unwrap_annual_reading_for_market(reading, entry.market)?;
+    let sector = infer_quant_sector(entry.name.as_str());
+    let annual = unwrap_annual_reading_for_market(reading, entry.market)
+        .map_err(|gap| gap_for_sector(gap, sector))?;
     if annual.currency != expected_currency_for_market(entry.market) {
         record_quant_drop(
             entry.market,
@@ -668,7 +700,7 @@ pub(crate) async fn gather_target_parts<F: application::Fundamentals, B: BrokerR
         symbol: symbol.clone(),
         market: entry.market,
         role,
-        sector: infer_quant_sector(entry.name.as_str()),
+        sector,
         warning: match entry.trading {
             MasterTradingState::Trading => MarketWarningState::Clear,
             MasterTradingState::Suspended => MarketWarningState::WarnedOrHalted,
@@ -702,7 +734,17 @@ async fn gather_target<P: PortTypes>(
 }
 
 fn is_candidate_no_financials(row: &UiQuantComparisonRow) -> bool {
-    row.role == UiQuantRole::Candidate && row.data == UiComparisonData::NoFinancials
+    let missing_financials = match row.data {
+        UiComparisonData::NoFinancials | UiComparisonData::FinancialFormat => true,
+        UiComparisonData::Scored
+        | UiComparisonData::KeyMissing
+        | UiComparisonData::SecContactMissing
+        | UiComparisonData::NotCollected
+        | UiComparisonData::ShortHistory
+        | UiComparisonData::FetchFailed
+        | UiComparisonData::Deferred => false,
+    };
+    row.role == UiQuantRole::Candidate && missing_financials
 }
 
 fn filter_missing_rows(

@@ -25,6 +25,7 @@ export type ComparisonDataView =
   | "keyMissing"
   | "secContactMissing"
   | "noFinancials"
+  | "financialFormat"
   | "notCollected"
   | "shortHistory"
   | "fetchFailed"
@@ -185,6 +186,7 @@ export const comparisonRow = z
       "keyMissing",
       "secContactMissing",
       "noFinancials",
+      "financialFormat",
       "notCollected",
       "shortHistory",
       "fetchFailed",
