@@ -1,15 +1,17 @@
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  retryableRefetchMs,
   toScreenState,
   type AllocationView,
   type HoldingStopReading,
   type HoldingStopsView,
   type PortfolioView,
+  type RetryableRefetchMs,
   type ScreenSources,
   type ScreenState,
 } from "../../../shared/ipc";
 import { queryKeys, screenKeys, type EntityId } from "../../../shared/lib";
-import { detach, retryPacedRefetchMs } from "../../../shared/platform";
+import { detach } from "../../../shared/platform";
 import { allocationRefetchMs, holdingStopsRefetchMs } from "./refetch";
 
 export type RefetchPhase = "idle" | "fetching";
@@ -31,7 +33,8 @@ export const usePortfolio = (
     queryKey: screenKeys.portfolio,
     queryFn: load,
     enabled: availability === "enabled",
-    refetchInterval: retryPacedRefetchMs,
+    refetchInterval: (current): RetryableRefetchMs =>
+      retryableRefetchMs(current.state.data),
   });
   return {
     view: toScreenState(query.data, () => "filled"),

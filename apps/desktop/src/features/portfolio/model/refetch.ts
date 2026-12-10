@@ -60,17 +60,9 @@ export const progressOf = (
 const progressPollMs = {
   calculating: 2000,
   waiting: 10_000,
-  settled: 0,
+  settled: 600_000,
 } as const;
 
-const settledPollMs = 600_000;
-
-export const performanceRefetchMs = (
-  query: Paced<PerformanceLines>,
-): PacedRefetchMs | typeof settledPollMs => {
-  const paced = pacedRefetchMs(
-    query,
-    progressPollMs[progressOf(query.state.data)],
-  );
-  return paced === 0 ? settledPollMs : paced;
-};
+export const performanceRefetchMs = (query: {
+  readonly state: QueryState<Result<PerformanceLines, IpcFailure>>;
+}): 2000 | 10_000 | 600_000 => progressPollMs[progressOf(query.state.data)];

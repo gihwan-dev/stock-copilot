@@ -106,7 +106,7 @@ const performance = (
   statuses: readonly PerformanceLine["status"][],
 ): Performance => ok({ lines: statuses.map((status) => ({ status })) });
 
-test("performanceRefetchMs grows from 2 seconds while calculating, jumps to the 10 second waiting base, and returns to 10 minutes once settled", async () => {
+test("performanceRefetchMs keeps the fixed 2 second, 10 second, and 10 minute polls because it only reads stored progress", async () => {
   expect(
     await paces(
       [
@@ -121,5 +121,5 @@ test("performanceRefetchMs grows from 2 seconds while calculating, jumps to the 
       ],
       performanceRefetchMs,
     ),
-  ).toStrictEqual([2000, 4000, 10_000, 20_000, 600_000, 2000, 600_000, 10_000]);
+  ).toStrictEqual([2000, 2000, 10_000, 10_000, 600_000, 2000, 600_000, 10_000]);
 });

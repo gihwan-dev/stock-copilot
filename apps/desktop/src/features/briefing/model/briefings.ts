@@ -3,16 +3,18 @@ import {
   activityRefreshMs,
   openExternal,
   retryRefetchPhase,
+  retryableRefetchMs,
   toScreenState,
   type ActivityRefreshMs,
   type BriefingSummary,
   type BriefingsView,
   type JobRunClient,
+  type RetryableRefetchMs,
   type ScreenSources,
   type ScreenState,
 } from "../../../shared/ipc";
 import { queryKeys, screenKeys, type ExternalUrl } from "../../../shared/lib";
-import { detach, retryPacedRefetchMs } from "../../../shared/platform";
+import { detach } from "../../../shared/platform";
 import {
   briefingActivity,
   type BriefingActivity,
@@ -74,7 +76,8 @@ export const useBriefings = (
   const query = useQuery({
     queryKey: screenKeys.briefings,
     queryFn: load,
-    refetchInterval: retryPacedRefetchMs,
+    refetchInterval: (current): RetryableRefetchMs =>
+      retryableRefetchMs(current.state.data),
   });
   return {
     view: toScreenState(query.data, (data) => fill(data, scope)),

@@ -146,3 +146,35 @@ test("a retry request forgets the backoff so the next failure waits only the bas
   detach({ kind: "invalidate-queries", client, keys: [queryKeys.briefings] });
   expect(await paces(repeat(2000, 1), client)).toStrictEqual([16_000]);
 });
+
+const escalated = (
+  client: Client,
+  queryKey: typeof queryKeys.portfolio,
+): readonly ReturnType<typeof pacedRefetchMs>[] =>
+  Array.from({ length: 3 }, () => {
+    expect(client.setQueryData<Reply>(queryKey, failed)).toStrictEqual(failed);
+    const query = client.getQueryCache().find<Reply>({ queryKey });
+    return query === undefined
+      ? expect.unreachable()
+      : pacedRefetchMs(query, 2000);
+  });
+
+test("a retry request leaves the backoff of queries outside its keys untouched", async () => {
+  const client = createAppQueryClient();
+  expect(await paces(repeat(2000, 3), client)).toStrictEqual([
+    2000, 4000, 8000,
+  ]);
+  expect(escalated(client, queryKeys.portfolio)).toStrictEqual([
+    2000, 4000, 8000,
+  ]);
+  detach({ kind: "retry-queries", client, keys: [queryKeys.briefings] });
+  expect(await paces(repeat(2000, 1), client)).toStrictEqual([2000]);
+  expect(client.setQueryData<Reply>(queryKeys.portfolio, failed)).toStrictEqual(
+    failed,
+  );
+  const other = client
+    .getQueryCache()
+    .find<Reply>({ queryKey: queryKeys.portfolio });
+  if (other === undefined) return expect.unreachable();
+  expect(pacedRefetchMs(other, 2000)).toBe(16_000);
+});
