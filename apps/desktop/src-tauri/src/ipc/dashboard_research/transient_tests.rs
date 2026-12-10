@@ -143,10 +143,51 @@ fn the_final_round_turns_rows_still_waiting_into_a_fetch_failure() {
 }
 
 #[test]
-fn a_backfill_without_any_candidate_row_is_not_saved() {
+fn a_retry_round_without_any_candidate_row_is_not_saved() {
+    let shown = vec![row(
+        "089890",
+        UiQuantRole::Candidate,
+        UiComparisonData::Deferred,
+    )];
     let held_only = vec![row("005930", UiQuantRole::Held, UiComparisonData::Scored)];
     assert_eq!(
-        backfilled_rows(&[], BackfillOutcome::Rows(held_only), BackfillRound::Final).map(shape),
+        backfilled_rows(
+            &shown,
+            BackfillOutcome::Rows(held_only),
+            BackfillRound::Retry
+        )
+        .map(shape),
         None
+    );
+}
+
+#[test]
+fn a_final_round_without_any_candidate_row_still_settles_the_waiting_rows() {
+    let shown = vec![
+        row("005930", UiQuantRole::Held, UiComparisonData::Scored),
+        row("089890", UiQuantRole::Candidate, UiComparisonData::Deferred),
+    ];
+    let settled = Some(vec![
+        (String::from("005930"), UiComparisonData::Scored),
+        (String::from("089890"), UiComparisonData::FetchFailed),
+    ]);
+    let held_only = vec![row("005930", UiQuantRole::Held, UiComparisonData::Scored)];
+    assert_eq!(
+        backfilled_rows(
+            &shown,
+            BackfillOutcome::Rows(held_only),
+            BackfillRound::Final
+        )
+        .map(shape),
+        settled
+    );
+    assert_eq!(
+        backfilled_rows(
+            &shown,
+            BackfillOutcome::Rows(Vec::new()),
+            BackfillRound::Final
+        )
+        .map(shape),
+        settled
     );
 }

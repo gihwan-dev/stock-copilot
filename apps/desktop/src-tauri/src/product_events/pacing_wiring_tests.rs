@@ -159,3 +159,70 @@ fn a_trailing_delivery_without_a_bridge_still_reopens_the_gate() {
     ));
     assert_eq!(gate.admit(), TickAdmission::After(PRICE_TICK_INTERVAL));
 }
+
+fn wired_app() -> (
+    tauri::App<tauri::test::MockRuntime>,
+    super::BridgedUiEvents<tauri::test::MockRuntime>,
+    std::sync::mpsc::Receiver<String>,
+) {
+    use tauri::Listener;
+    use tauri_specta::Event;
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("시험 앱");
+    crate::ipc::registry::specta_builder::<tauri::test::MockRuntime>().mount_events(&app);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let _listener = app
+        .handle()
+        .listen_any(crate::ipc::event::UiEvent::NAME, move |event| {
+            let _sent = sender.send(event.payload().to_owned());
+        });
+    let slot = Arc::new(super::UiEventSlot::default());
+    assert_eq!(
+        slot.pace_price_ticks(PriceTickPacing::new(
+            Arc::new(StillClock),
+            Duration::from_millis(50)
+        )),
+        super::UiEventBinding::Bound
+    );
+    assert_eq!(
+        slot.pace_price_ticks(PriceTickPacing::new(
+            Arc::new(StillClock),
+            PRICE_TICK_INTERVAL
+        )),
+        super::UiEventBinding::AlreadyBound
+    );
+    assert_eq!(
+        slot.bind(crate::ipc::event_bridge::UiEventBridge::new(
+            app.handle().clone()
+        )),
+        super::UiEventBinding::Bound
+    );
+    (app, super::BridgedUiEvents(slot), receiver)
+}
+
+#[test]
+fn the_bridged_subscriber_paces_price_ticks_and_sends_the_trailing_one_later() {
+    let (_app, subscriber, receiver) = wired_app();
+    for symbol in ["005930", "000660", "035420"] {
+        assert_eq!(subscriber.on_event(&price(symbol)), Ok(()));
+    }
+    assert_eq!(subscriber.on_event(&DomainEvent::SettingsChanged), Ok(()));
+    let wait = Duration::from_secs(2);
+    assert_eq!(
+        receiver.recv_timeout(wait).expect("앞 틱"),
+        r#"{"PriceUpdated":"005930"}"#
+    );
+    assert_eq!(
+        receiver.recv_timeout(wait).expect("설정 변경"),
+        r#""SettingsChanged""#
+    );
+    assert_eq!(
+        receiver.recv_timeout(wait).expect("뒤따름 틱"),
+        r#"{"PriceUpdated":"000660"}"#
+    );
+    assert!(
+        receiver.recv_timeout(Duration::from_millis(300)).is_err(),
+        "묶인 나머지 틱은 보내지 않는다"
+    );
+}

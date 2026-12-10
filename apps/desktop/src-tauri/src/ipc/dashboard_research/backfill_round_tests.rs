@@ -1,7 +1,7 @@
 use super::{
-    BackfillJob, BackfillOutcome, BackfillRound, Cached, DeferredBackfillTarget, ResearchDetail,
-    ResearchSection, ResearchStatus, UiComparisonData, UiQuantComparisonRow, UiQuantRole, history,
-    persist_backfilled_rows,
+    BackfillClaim, BackfillJob, BackfillOutcome, BackfillRound, Cached, DeferredBackfillTarget,
+    DeferredBackfillTracker, ResearchDetail, ResearchSection, ResearchStatus, UiComparisonData,
+    UiQuantComparisonRow, UiQuantRole, history, persist_backfilled_rows, run_backfill_round,
 };
 use application::{
     DashboardCache, DashboardCacheDocument, DashboardCacheKey, SystemPortError, WriteCompleted,
@@ -195,6 +195,75 @@ fn a_final_round_that_still_defers_saves_a_fetch_failure() {
         vec![
             (String::from("000660"), UiComparisonData::Scored),
             (String::from("089890"), UiComparisonData::FetchFailed),
+        ]
+    );
+}
+
+#[test]
+fn only_the_third_claimed_attempt_is_the_final_round() {
+    let mut tracker = DeferredBackfillTracker::default();
+    let mut rounds = Vec::new();
+    for attempt in 1_i64..=3_i64 {
+        let claimed_at = 30_i64.saturating_add(attempt.saturating_mul(60));
+        assert_eq!(
+            tracker.try_claim("scope-candidates", 30, claimed_at),
+            BackfillClaim::Claimed
+        );
+        rounds.push(tracker.pending_round());
+        tracker.finish(claimed_at);
+    }
+    assert_eq!(
+        rounds,
+        vec![
+            BackfillRound::Retry,
+            BackfillRound::Retry,
+            BackfillRound::Final
+        ]
+    );
+}
+
+fn dispatch(round: BackfillRound) -> Vec<(String, UiComparisonData)> {
+    let app = tauri::test::mock_builder()
+        .manage(crate::tests::support::ports())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("시험 앱");
+    let (store, target) = shown_report();
+    let lock = Mutex::new(None);
+    tauri::async_runtime::block_on(run_backfill_round::<
+        _,
+        crate::tests::support::TestPorts,
+        OneDocumentStore,
+    >(
+        app.handle(),
+        &store,
+        None,
+        &lock,
+        BackfillJob {
+            target: &target,
+            round,
+        },
+    ));
+    saved_rows(&store)
+}
+
+#[test]
+fn the_final_dispatch_settles_waiting_rows_even_when_no_candidate_could_be_rebuilt() {
+    assert_eq!(
+        dispatch(BackfillRound::Final),
+        vec![
+            (String::from("000660"), UiComparisonData::Scored),
+            (String::from("089890"), UiComparisonData::FetchFailed),
+        ]
+    );
+}
+
+#[test]
+fn a_retry_dispatch_with_nothing_rebuilt_leaves_the_saved_table() {
+    assert_eq!(
+        dispatch(BackfillRound::Retry),
+        vec![
+            (String::from("000660"), UiComparisonData::Scored),
+            (String::from("089890"), UiComparisonData::Deferred),
         ]
     );
 }

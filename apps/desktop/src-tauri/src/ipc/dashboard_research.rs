@@ -857,13 +857,12 @@ fn backfilled_rows(
         UiQuantRole::Candidate => true,
         UiQuantRole::Held => false,
     });
-    if !has_candidate {
-        return None;
+    match (round, has_candidate) {
+        (BackfillRound::Retry, true) => Some(next),
+        (BackfillRound::Retry, false) => None,
+        (BackfillRound::Final, true) => Some(settle_final_round(next)),
+        (BackfillRound::Final, false) => Some(settle_final_round(shown.to_vec())),
     }
-    Some(match round {
-        BackfillRound::Retry => next,
-        BackfillRound::Final => settle_final_round(next),
-    })
 }
 
 async fn persist_backfilled_rows<Rows: DashboardCache>(
@@ -948,7 +947,10 @@ async fn backfill_deferred_round<R: Runtime, P: PortTypes, Rows: DashboardCache>
                 candidate_pool: &job.target.candidate_pool,
                 now,
             },
-            deterministic::GatherMode::RetryDeferred,
+            Some(&deterministic::ReportKey {
+                scope: job.target.scope.clone(),
+                at: job.target.at,
+            }),
         ),
     )
     .await
@@ -986,36 +988,26 @@ async fn load_deferred_backfill_target<Rows: DashboardCache>(
     })
 }
 
-async fn run_backfill_round<R: Runtime, P: PortTypes>(
+async fn run_backfill_round<R: Runtime, P: PortTypes, Rows: DashboardCache>(
     handle: &AppHandle<R>,
-    book: &inputs::Book,
+    store: &Rows,
+    book: Option<&inputs::Book>,
     candidate_lock: &Mutex<Option<Cached>>,
-    target: &DeferredBackfillTarget,
-    round: BackfillRound,
+    job: BackfillJob<'_>,
 ) {
-    let Some(store) = handle.try_state::<Arc<SqliteRepositories>>() else {
-        return;
-    };
-    match round {
+    match job.round {
         BackfillRound::Retry => {
-            backfill_deferred_with_store::<R, P, SqliteRepositories>(
+            backfill_deferred_with_store::<R, P, Rows>(
                 handle,
-                store.inner().as_ref(),
-                Some(book),
+                store,
+                book,
                 candidate_lock,
-                target,
+                job.target,
             )
             .await;
         }
         BackfillRound::Final => {
-            backfill_deferred_round::<R, P, SqliteRepositories>(
-                handle,
-                store.inner().as_ref(),
-                Some(book),
-                candidate_lock,
-                BackfillJob { target, round },
-            )
-            .await;
+            backfill_deferred_round::<R, P, Rows>(handle, store, book, candidate_lock, job).await;
         }
     }
 }
@@ -1060,14 +1052,19 @@ async fn schedule_deferred_backfill_if_needed<R: Runtime, P: PortTypes>(
     let round = backfill.lock().await.pending_round();
     let handle = app.clone();
     let _task = tauri::async_runtime::spawn(async move {
-        run_backfill_round::<R, P>(
-            &handle,
-            current_book.as_ref(),
-            &candidate_lock,
-            &target,
-            round,
-        )
-        .await;
+        if let Some(store) = handle.try_state::<Arc<SqliteRepositories>>() {
+            run_backfill_round::<R, P, SqliteRepositories>(
+                &handle,
+                store.inner().as_ref(),
+                Some(current_book.as_ref()),
+                &candidate_lock,
+                BackfillJob {
+                    target: &target,
+                    round,
+                },
+            )
+            .await;
+        }
         let finished_unix = handle
             .try_state::<Ports<P>>()
             .map_or(now_unix, |state| *state.clock.now().utc_seconds().as_i64());
@@ -1230,6 +1227,7 @@ async fn run_scheduled_discovery<R: Runtime, P: PortTypes>(
         section: result,
     };
     let outcome = discovery_outcome(&cached.section)?;
+    seal_candidate_report(handle, DashboardCacheKey::Candidates, &cached).await;
     persist_scheduled_discovery(&rows, kept, &cached, &routes).await?;
     *slot = None;
     Ok(outcome)
@@ -1758,7 +1756,28 @@ async fn refresh<R: Runtime, P: PortTypes>(
         *slot = Some(cached);
         return;
     }
+    seal_candidate_report(&handle, key, &cached).await;
     *slot = persist_refreshed_section(rows.inner().as_ref(), key, kept, &routes, cached).await;
+}
+
+async fn seal_candidate_report<R: Runtime>(
+    handle: &AppHandle<R>,
+    key: DashboardCacheKey,
+    cached: &Cached,
+) {
+    match key {
+        DashboardCacheKey::Candidates => {
+            deterministic::seal_comparison_memory(
+                handle,
+                deterministic::ReportKey {
+                    scope: cached.scope.clone(),
+                    at: cached.at,
+                },
+            )
+            .await;
+        }
+        DashboardCacheKey::Holdings | DashboardCacheKey::Economy => {}
+    }
 }
 
 #[tauri::command]
@@ -1804,3 +1823,9 @@ mod comparison_memory_tests;
 
 #[cfg(test)]
 mod backfill_round_tests;
+
+#[cfg(test)]
+mod ready_sector_tests;
+
+#[cfg(test)]
+mod report_memory_tests;

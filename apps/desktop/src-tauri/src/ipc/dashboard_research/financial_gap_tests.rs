@@ -161,7 +161,7 @@ fn a_general_company_missing_core_accounts_reports_unreadable_statements_not_no_
 }
 
 #[test]
-fn an_insurer_or_card_issuer_named_without_the_old_keywords_is_treated_as_financial() {
+fn an_insurer_or_card_issuer_named_without_the_old_keywords_reports_the_financial_format() {
     for name in [
         "삼성생명",
         "한화생명",
@@ -170,14 +170,14 @@ fn an_insurer_or_card_issuer_named_without_the_old_keywords_is_treated_as_financ
         "DB손해보험",
         "카카오뱅크",
         "삼성카드",
-        "Bank of America",
-        "Regions Financial",
-        "Zions Bancorporation",
-        "Progressive Insurance",
+        "뱅크오브아메리카",
+        "리전스 파이낸셜",
+        "피프스서드 뱅코프",
+        "프로그레시브 인슈어런스",
+        "캐피털원 파이낸셜",
     ] {
-        assert_eq!(
-            deterministic::infer_quant_sector(name, StatementLayout::General),
-            QuantSectorBucket::Financials,
+        assert!(
+            deterministic::is_financial_issuer(name, StatementLayout::General),
             "{name}"
         );
         assert_eq!(
@@ -192,13 +192,36 @@ fn an_insurer_or_card_issuer_named_without_the_old_keywords_is_treated_as_financ
 }
 
 #[test]
-fn life_science_and_ordinary_names_are_not_mistaken_for_financials() {
-    for name in ["LG생명과학", "삼성전자", "SK하이닉스", "Apple", "NVIDIA"] {
-        assert_ne!(
-            deterministic::infer_quant_sector(name, StatementLayout::General),
-            QuantSectorBucket::Financials,
+fn life_science_and_ordinary_names_are_not_mistaken_for_financial_issuers() {
+    for name in ["LG생명과학", "삼성전자", "SK하이닉스", "애플", "엔비디아"] {
+        assert!(
+            !deterministic::is_financial_issuer(name, StatementLayout::General),
             "{name}"
         );
+        assert_eq!(
+            deterministic::missing_fundamentals_gap(
+                FundamentalsGap::CoreAccountsMissing(StatementLayout::General),
+                name
+            ),
+            UiComparisonData::UnreadableStatements,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_scoring_sector_ignores_the_widened_financial_keywords() {
+    for (name, sector) in [
+        ("삼성카드", QuantSectorBucket::InformationTech),
+        ("현대해상", QuantSectorBucket::InformationTech),
+        ("한화생명", QuantSectorBucket::InformationTech),
+        ("카카오뱅크", QuantSectorBucket::InformationTech),
+        ("KB금융", QuantSectorBucket::Financials),
+        ("삼성화재해상보험", QuantSectorBucket::Financials),
+        ("맥쿼리인프라리츠", QuantSectorBucket::EquityReit),
+        ("한국전력", QuantSectorBucket::Utilities),
+    ] {
+        assert_eq!(deterministic::infer_quant_sector(name), sector, "{name}");
     }
 }
 

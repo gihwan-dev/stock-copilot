@@ -14530,3 +14530,24 @@ mod pr7a_runtime_wiring_tests {
         });
     }
 }
+
+#[cfg(test)]
+mod price_tick_pacing_wiring_tests {
+    use super::product_event_slots;
+    use src_tauri::product_events::{PRICE_TICK_INTERVAL, PriceTickPacing, UiEventBinding};
+    use std::sync::Arc;
+    use store_sqlite::{SharedDatabase, SqliteRepositories};
+
+    #[test]
+    fn product_event_slots_pace_price_ticks_before_anything_else_can() {
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        let repositories = Arc::new(SqliteRepositories::new(SharedDatabase::new()));
+        let slots = product_event_slots(&repositories, &clock);
+        assert_eq!(
+            slots
+                .ui_events
+                .pace_price_ticks(PriceTickPacing::new(clock, PRICE_TICK_INTERVAL)),
+            UiEventBinding::AlreadyBound
+        );
+    }
+}
