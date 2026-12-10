@@ -5,9 +5,20 @@ import {
   LINUX_XTASK_JOBS,
 } from "../split-jobs.mjs";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pruneIncremental } from "../build-cache.mjs";
+import { mkdtempSync } from "../managed-temp.mjs";
 import { ZERO, changedRecently, rangeFor } from "../ci-range.mjs";
 import { existingIssue, issueBody } from "../notify.mjs";
 import {
@@ -877,5 +888,65 @@ test("a branch grown from before the lock reads trust data from the verified mas
     assert.match(finished.stdout, /의 자손이 아니다/u);
   } finally {
     removeRepository(made.directory);
+  }
+});
+
+test("pruneIncremental keeps only the single newest src_tauri hash directory and its newest completed session", () => {
+  const root = mkdtempSync(join(tmpdir(), "prune-incr-multi-"));
+  try {
+    const incr = join(root, "incremental");
+    const olderHash = join(incr, "src_tauri-oldhash001");
+    const newerHash = join(incr, "src_tauri-newhash002");
+    const workingOnly = join(incr, "src_tauri-workingonly");
+    const otherCrate = join(incr, "store_sqlite-aaa111");
+
+    mkdirSync(join(olderHash, "s-olddir01-aaaaaa-hash1"), { recursive: true });
+    writeFileSync(join(olderHash, "s-olddir01-aaaaaa.lock"), "");
+    utimesSync(
+      join(olderHash, "s-olddir01-aaaaaa-hash1"),
+      new Date("2026-01-01T00:00:00Z"),
+      new Date("2026-01-01T00:00:00Z"),
+    );
+
+    mkdirSync(join(newerHash, "s-newdir01-bbbbbb-hash2"), { recursive: true });
+    writeFileSync(join(newerHash, "s-newdir01-bbbbbb.lock"), "");
+    utimesSync(
+      join(newerHash, "s-newdir01-bbbbbb-hash2"),
+      new Date("2026-01-02T00:00:00Z"),
+      new Date("2026-01-02T00:00:00Z"),
+    );
+
+    mkdirSync(join(newerHash, "s-newdir02-cccccc-hash3"), { recursive: true });
+    writeFileSync(join(newerHash, "s-newdir02-cccccc.lock"), "");
+    utimesSync(
+      join(newerHash, "s-newdir02-cccccc-hash3"),
+      new Date("2026-01-03T00:00:00Z"),
+      new Date("2026-01-03T00:00:00Z"),
+    );
+
+    mkdirSync(join(newerHash, "s-newdir03-dddddd-working"), {
+      recursive: true,
+    });
+    writeFileSync(join(newerHash, "s-newdir03-dddddd.lock"), "");
+
+    mkdirSync(join(workingOnly, "s-wrkdir01-eeeeee-working"), {
+      recursive: true,
+    });
+    mkdirSync(join(otherCrate, "s-other001-ffffff-hash4"), {
+      recursive: true,
+    });
+
+    const removed = pruneIncremental(incr);
+    assert.ok(removed >= 7);
+    assert.deepEqual(readdirSync(incr).sort(), ["src_tauri-newhash002"]);
+    assert.equal(existsSync(olderHash), false);
+    assert.equal(existsSync(workingOnly), false);
+    assert.equal(existsSync(otherCrate), false);
+    assert.deepEqual(readdirSync(newerHash).sort(), [
+      "s-newdir02-cccccc-hash3",
+      "s-newdir02-cccccc.lock",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

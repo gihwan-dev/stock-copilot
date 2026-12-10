@@ -613,13 +613,14 @@ export const pruneIncremental = (
 ) => {
   if (!existsSync(incrementalDir)) return 0;
   let removed = 0;
+  const candidatesByPrefix = new Map();
   for (const entry of readdirSync(incrementalDir, { withFileTypes: true })) {
     const full = join(incrementalDir, entry.name);
     if (entry.isSymbolicLink()) continue;
-    const retained =
-      entry.isDirectory() &&
-      prefixes.some((prefix) => entry.name.startsWith(prefix));
-    if (!retained) {
+    const matchedPrefix = entry.isDirectory()
+      ? prefixes.find((prefix) => entry.name.startsWith(prefix))
+      : undefined;
+    if (matchedPrefix === undefined) {
       rmSync(full, { recursive: true, force: true });
       removed += 1;
       continue;
@@ -648,10 +649,25 @@ export const pruneIncremental = (
       removed += 1;
       continue;
     }
-    const keepNames = new Set([sessions[0].name, sessions[0].lock]);
-    for (const child of children) {
+    const list = candidatesByPrefix.get(matchedPrefix) ?? [];
+    list.push({ name: entry.name, full, children, newest: sessions[0] });
+    candidatesByPrefix.set(matchedPrefix, list);
+  }
+  for (const candidates of candidatesByPrefix.values()) {
+    candidates.sort(
+      (left, right) =>
+        right.newest.mtimeMs - left.newest.mtimeMs ||
+        (left.name < right.name ? 1 : left.name > right.name ? -1 : 0),
+    );
+    const [winner, ...stale] = candidates;
+    for (const oldDir of stale) {
+      rmSync(oldDir.full, { recursive: true, force: true });
+      removed += 1;
+    }
+    const keepNames = new Set([winner.newest.name, winner.newest.lock]);
+    for (const child of winner.children) {
       if (!keepNames.has(child.name)) {
-        rmSync(join(full, child.name), { recursive: true, force: true });
+        rmSync(join(winner.full, child.name), { recursive: true, force: true });
         removed += 1;
       }
     }

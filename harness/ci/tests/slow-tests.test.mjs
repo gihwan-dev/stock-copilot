@@ -603,10 +603,13 @@ test("a helper module imported by a slow test selects that test although no list
     "ai_runtime::web_model_tests::a_missing_api_key_is_a_settled_cause_with_its_own_state",
     "ai_runtime::web_model_tests::a_rejected_init_stays_blocked_until_the_collection_model_is_set_again",
   ];
-  const allSrcTauriSlow = [
-    ...srcTauriTossAssemblySlow,
+  const srcTauriResidencyExitSlow = [
     ...srcTauriResidencySlow,
     ...srcTauriExitSlow,
+  ];
+  const allSrcTauriSlow = [
+    ...srcTauriTossAssemblySlow,
+    ...srcTauriResidencyExitSlow,
     ...srcTauriAntigravitySlow,
     ...srcTauriWebModelSlow,
   ];
@@ -614,7 +617,7 @@ test("a helper module imported by a slow test selects that test although no list
     "apps/desktop/src/App.tsx",
     "apps/desktop/src-tauri/src/ipc/scorecard.rs",
     "apps/desktop/src-tauri/src/weekly_review_flow.rs",
-    "crates/scheduler/src/lib.rs",
+    "apps/desktop/src-tauri/src/order_tracking.rs",
   ])
     assert.deepEqual(
       chosenNames(manifest, "nextest", [unrelated]),
@@ -632,6 +635,32 @@ test("a helper module imported by a slow test selects that test although no list
       tossPath,
     );
   }
+  for (const tossStorePath of [
+    "crates/adapters/store-sqlite/src/portfolio_store.rs",
+    "crates/adapters/store-sqlite/src/holdings.rs",
+    "crates/adapters/store-sqlite/src/master_store.rs",
+  ]) {
+    assert.deepEqual(
+      chosenNames(manifest, "nextest", [tossStorePath]),
+      [...storeBoundarySlow, ...srcTauriTossAssemblySlow],
+      tossStorePath,
+    );
+  }
+  for (const tossDomainPath of [
+    "crates/domain/src/portfolio_valuation.rs",
+    "crates/domain/src/storage_records.rs",
+    "crates/domain/src/account_id.rs",
+  ]) {
+    assert.deepEqual(
+      chosenNames(manifest, "nextest", [tossDomainPath]),
+      [
+        ...storeBoundarySlow,
+        ...linuxCompileBoundarySlow,
+        ...srcTauriTossAssemblySlow,
+      ],
+      tossDomainPath,
+    );
+  }
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
       "apps/desktop/src-tauri/src/tests/residency.rs",
@@ -644,21 +673,54 @@ test("a helper module imported by a slow test selects that test although no list
     ]),
     srcTauriExitSlow,
   );
+  for (const residencyExitOnlyPath of [
+    "apps/desktop/src-tauri/src/startup.rs",
+    "apps/desktop/src-tauri/src/unavailable.rs",
+    "crates/scheduler/src/lib.rs",
+  ]) {
+    assert.deepEqual(
+      chosenNames(manifest, "nextest", [residencyExitOnlyPath]),
+      srcTauriResidencyExitSlow,
+      residencyExitOnlyPath,
+    );
+  }
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
-      "crates/adapters/platform-macos/src/lib.rs",
+      "apps/desktop/src-tauri/src/security.rs",
     ]),
-    [...srcTauriResidencySlow, ...srcTauriExitSlow],
+    [...srcTauriResidencyExitSlow, ...srcTauriAntigravitySlow],
   );
+  for (const tossAndResidencyPath of [
+    "apps/desktop/src-tauri/src/database.rs",
+    "apps/desktop/src-tauri/src/ports.rs",
+    "apps/desktop/src-tauri/src/broker_link.rs",
+    "crates/adapters/platform-macos/src/lib.rs",
+  ]) {
+    assert.deepEqual(
+      chosenNames(manifest, "nextest", [tossAndResidencyPath]),
+      [...srcTauriTossAssemblySlow, ...srcTauriResidencyExitSlow],
+      tossAndResidencyPath,
+    );
+  }
   assert.deepEqual(
     chosenNames(manifest, "nextest", ["crates/mcp-server/src/lib.rs"]),
-    srcTauriAntigravitySlow,
+    [...srcTauriAntigravitySlow, ...srcTauriWebModelSlow],
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
       "apps/desktop/src-tauri/src/antigravity/contract_tests.rs",
     ]),
     srcTauriAntigravitySlow,
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", ["crates/testkit/src/fake_ai_cli.rs"]),
+    [
+      ...storeBoundarySlow,
+      "instrument_mapping_correction_tests::domain_memory_and_sqlite_match_across_state_machine_differential_sequences",
+      ...linuxCompileBoundarySlow,
+      ...srcTauriTossAssemblySlow,
+      ...srcTauriAntigravitySlow,
+    ],
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
@@ -668,9 +730,23 @@ test("a helper module imported by a slow test selects that test although no list
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
+      "crates/application/src/ai_preferences.rs",
+    ]),
+    [
+      ...storeBoundarySlow,
+      ...linuxCompileBoundarySlow,
+      ...srcTauriWebModelSlow,
+    ],
+  );
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
       "apps/desktop/src-tauri/src/ai_runtime/web_model.rs",
     ]),
-    [...srcTauriAntigravitySlow, ...srcTauriWebModelSlow],
+    [
+      ...srcTauriResidencyExitSlow,
+      ...srcTauriAntigravitySlow,
+      ...srcTauriWebModelSlow,
+    ],
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", ["apps/desktop/src-tauri/src/lib.rs"]),
@@ -681,7 +757,6 @@ test("a helper module imported by a slow test selects that test although no list
     "crates/adapters/store-sqlite/src/briefing.rs",
     "crates/adapters/store-sqlite/src/chat.rs",
     "crates/adapters/store-sqlite/src/estimates.rs",
-    "crates/testkit-ports/src/chat_fakes.rs",
   ]) {
     assert.deepEqual(
       chosenNames(manifest, "nextest", [siblingStorePath]),
@@ -689,6 +764,16 @@ test("a helper module imported by a slow test selects that test although no list
       siblingStorePath,
     );
   }
+  assert.deepEqual(
+    chosenNames(manifest, "nextest", [
+      "crates/testkit-ports/src/chat_fakes.rs",
+    ]),
+    [
+      ...storeBoundarySlow,
+      ...srcTauriResidencyExitSlow,
+      ...srcTauriWebModelSlow,
+    ],
+  );
   for (const unrelatedSibling of [
     "crates/domain/src/weekly_review.rs",
     "crates/application/src/weekly_review.rs",
@@ -729,7 +814,11 @@ test("a helper module imported by a slow test selects that test although no list
   ]) {
     assert.deepEqual(
       chosenNames(manifest, "nextest", [storeCorePath]),
-      [...allStoreSlow, ...srcTauriTossAssemblySlow],
+      [
+        ...allStoreSlow,
+        ...srcTauriTossAssemblySlow,
+        ...srcTauriResidencyExitSlow,
+      ],
       storeCorePath,
     );
   }
@@ -740,7 +829,11 @@ test("a helper module imported by a slow test selects that test although no list
   ]) {
     assert.deepEqual(
       chosenNames(manifest, "nextest", [storeAllPath]),
-      [...allStoreSlow, ...srcTauriTossAssemblySlow],
+      [
+        ...allStoreSlow,
+        ...srcTauriTossAssemblySlow,
+        ...srcTauriResidencyExitSlow,
+      ],
       storeAllPath,
     );
   }
@@ -791,6 +884,8 @@ test("a helper module imported by a slow test selects that test although no list
       ...storeBoundarySlow,
       "instrument_mapping_correction_tests::domain_memory_and_sqlite_match_across_state_machine_differential_sequences",
       ...linuxCompileBoundarySlow,
+      ...srcTauriTossAssemblySlow,
+      ...srcTauriAntigravitySlow,
     ],
   );
   assert.deepEqual(
@@ -819,7 +914,11 @@ test("a helper module imported by a slow test selects that test although no list
     chosenNames(manifest, "nextest", [
       "crates/testkit-ports/src/contracts/instrument_mapping.rs",
     ]),
-    [...storeBoundarySlow, ...storeMappingWithPorts],
+    [
+      ...storeBoundarySlow,
+      ...storeMappingWithPorts,
+      ...srcTauriResidencyExitSlow,
+    ],
   );
   assert.deepEqual(
     chosenNames(manifest, "nextest", [
@@ -829,6 +928,7 @@ test("a helper module imported by a slow test selects that test although no list
       ...storeBoundarySlow,
       "instrument_mapping_correction_tests::domain_memory_and_sqlite_match_across_state_machine_differential_sequences",
       "instrument_mapping_correction_tests::sqlite_store_passes_all_seven_two_connection_correction_races_and_reopen",
+      ...srcTauriResidencyExitSlow,
     ],
   );
   for (const memoryPath of [
@@ -842,6 +942,8 @@ test("a helper module imported by a slow test selects that test although no list
         ...storeBoundarySlow,
         "instrument_mapping_correction_tests::domain_memory_and_sqlite_match_across_state_machine_differential_sequences",
         "instrument_mapping_correction_tests::sqlite_store_passes_all_seven_two_connection_correction_races_and_reopen",
+        ...srcTauriTossAssemblySlow,
+        ...srcTauriResidencyExitSlow,
       ],
       memoryPath,
     );

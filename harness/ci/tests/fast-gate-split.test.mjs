@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import {
   existsSync,
   mkdirSync,
@@ -2842,6 +2843,9 @@ test("gate-macos-tail은 후행 검사 7개를 3개 병렬 레인으로 나누�
   assert.equal(finished.length, 7);
 
   let siblingCompleted = false;
+  let flushedBeforeSibling = false;
+  const failStdout = [];
+  const failStderr = [];
   const failCode = await runMacosTail(
     "/tmp/repo",
     "/usr/local/bin/just",
@@ -2849,15 +2853,107 @@ test("gate-macos-tail은 후행 검사 7개를 3개 병렬 레인으로 나누�
     async (command, args) => {
       const key = `${command} ${args.join(" ")}`;
       if (key.includes("sqlcipher")) {
-        return { status: 1, stdout: "", stderr: "boom\n", durationMs: 5 };
+        return {
+          status: 1,
+          stdout: "sqlcipher-out\n",
+          stderr: "boom\n",
+          durationMs: 5,
+        };
       }
       if (key.includes("--macos-only")) {
-        await new Promise((resolve) => setTimeout(resolve, 30));
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        flushedBeforeSibling =
+          failStdout.some((text) => text.includes("rust/sqlcipher")) &&
+          failStderr.some((text) => text.includes("boom"));
         siblingCompleted = true;
       }
       return { status: 0, stdout: "", stderr: "", durationMs: 5 };
     },
+    MACOS_TAIL_LANES,
+    {
+      stdout: { write: (text) => failStdout.push(text) },
+      stderr: { write: (text) => failStderr.push(text) },
+    },
   );
   assert.equal(failCode, 1);
   assert.equal(siblingCompleted, true);
+  assert.equal(flushedBeforeSibling, true);
+
+  const justExe = "/opt/homebrew/bin/just";
+  const baseSha = "55eaf37dc760aa2adbb960f633369be29aa49831";
+  const parseShellWords = (line) =>
+    [...line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/gu)].map(
+      (match) => match[1] ?? match[2] ?? match[3],
+    );
+  for (const lane of MACOS_TAIL_LANES) {
+    for (const step of lane.steps) {
+      const expectedWords = parseShellWords(
+        step.justCommand
+          .replaceAll("{{just_executable()}}", justExe)
+          .replaceAll("{{quote(base)}}", baseSha),
+      );
+      const [actualCommand, actualArgs] = step.build(justExe, baseSha);
+      assert.deepEqual(
+        [actualCommand, ...actualArgs],
+        expectedWords,
+        `${lane.name}/${step.name}`,
+      );
+    }
+  }
+
+  const signalSource = new EventEmitter();
+  const sigStdout = [];
+  const sigStderr = [];
+  const cancelled = [];
+  const startedAfterSignal = [];
+  const sigPromise = runMacosTail(
+    "/tmp/repo",
+    justExe,
+    baseSha,
+    async (command, args, _cwd, tracker) => {
+      const key = `${command} ${args.join(" ")}`;
+      startedAfterSignal.push(key);
+      tracker.pushStdout(`partial-out:${key}\n`);
+      tracker.pushStderr(`partial-err:${key}\n`);
+      return new Promise((resolveRun) => {
+        tracker.setCancel((signal) => {
+          cancelled.push([key, signal]);
+          resolveRun({
+            status: 1,
+            stdout: `partial-out:${key}\n`,
+            stderr: `partial-err:${key}\n`,
+            durationMs: 12,
+          });
+        });
+      });
+    },
+    MACOS_TAIL_LANES,
+    {
+      stdout: { write: (text) => sigStdout.push(text) },
+      stderr: { write: (text) => sigStderr.push(text) },
+      handleSignals: true,
+      signalSource,
+    },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  signalSource.emit("SIGTERM");
+  const sigCode = await sigPromise;
+  assert.equal(sigCode, 1);
+  assert.equal(cancelled.length, 3);
+  assert.ok(cancelled.every(([, signal]) => signal === "SIGTERM"));
+  assert.equal(startedAfterSignal.length, 3);
+  assert.equal(
+    sigStdout.filter((text) => text.includes("interrupted=SIGTERM")).length,
+    3,
+  );
+  assert.equal(
+    sigStdout.filter((text) => text.includes("partial-out:")).length,
+    3,
+  );
+  assert.equal(
+    sigStderr.filter((text) => text.includes("partial-err:")).length,
+    3,
+  );
+  assert.equal(signalSource.listenerCount("SIGTERM"), 0);
+  assert.equal(signalSource.listenerCount("SIGINT"), 0);
 });

@@ -165,52 +165,93 @@ fn walk_single_root(texts: &Sources, root: &crates::Root) -> Scan {
     part
 }
 
-fn walk_worker_queue(
-    texts: &Sources,
+fn walk_worker_queue<F>(
     roots: &[crates::Root],
     next_index: &AtomicUsize,
-) -> Vec<(usize, Scan)> {
+    walk: &F,
+) -> Vec<(usize, Scan)>
+where
+    F: Fn(&crates::Root) -> Scan + Sync,
+{
     let mut local = Vec::new();
     loop {
         let index = next_index.fetch_add(1, Ordering::Relaxed);
         let Some(root) = roots.get(index) else {
             break;
         };
-        local.push((index, walk_single_root(texts, root)));
+        local.push((index, walk(root)));
     }
     local
 }
 
-fn parallel_walk_roots(texts: &Sources, roots: &[crates::Root]) -> Vec<Scan> {
+fn join_walk_handles(
+    handles: Vec<thread::ScopedJoinHandle<'_, Vec<(usize, Scan)>>>,
+) -> Result<BTreeMap<usize, Scan>, String> {
+    let mut collected = BTreeMap::new();
+    let mut worker_error: Option<String> = None;
+    for handle in handles {
+        match handle.join() {
+            Ok(parts) => collected.extend(parts),
+            Err(_) => {
+                if worker_error.is_none() {
+                    worker_error =
+                        Some(String::from("test-diff 병렬 스캔 스레드가 비정상 종료했다"));
+                }
+            }
+        }
+    }
+    match worker_error {
+        Some(error) => Err(error),
+        None => Ok(collected),
+    }
+}
+
+fn parallel_walk_roots_with<F>(roots: &[crates::Root], walk: F) -> Result<Vec<Scan>, String>
+where
+    F: Fn(&crates::Root) -> Scan + Sync,
+{
     if roots.len() <= 1 {
-        return roots
-            .iter()
-            .map(|root| walk_single_root(texts, root))
-            .collect();
+        return Ok(roots.iter().map(&walk).collect());
     }
     let workers = thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .min(roots.len());
     if workers <= 1 {
-        return roots
-            .iter()
-            .map(|root| walk_single_root(texts, root))
-            .collect();
+        return Ok(roots.iter().map(&walk).collect());
     }
     let next_index = AtomicUsize::new(0);
-    let ordered: BTreeMap<usize, Scan> = thread::scope(|scope| {
+    let ordered = thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
-            .map(|_| scope.spawn(|| walk_worker_queue(texts, roots, &next_index)))
+            .map(|_| scope.spawn(|| walk_worker_queue(roots, &next_index, &walk)))
             .collect();
-        let mut collected = BTreeMap::new();
-        for handle in handles {
-            if let Ok(parts) = handle.join() {
-                collected.extend(parts);
-            }
+        join_walk_handles(handles)
+    })?;
+    if ordered.len() != roots.len() {
+        return Err(format!(
+            "test-diff 병렬 스캔 결과가 누락됐다: 기대 {}개, 실제 {}개",
+            roots.len(),
+            ordered.len()
+        ));
+    }
+    Ok(ordered.into_values().collect())
+}
+
+fn parallel_walk_roots(texts: &Sources, roots: &[crates::Root]) -> Result<Vec<Scan>, String> {
+    parallel_walk_roots_with(roots, |root| walk_single_root(texts, root))
+}
+
+fn serial_scan_files(files: &Files) -> Scan {
+    let texts = sources(files);
+    let mut combined = Scan::default();
+    for root in crate_roots(files) {
+        Walker {
+            sources: &texts,
+            binary: root.binary,
+            scan: &mut combined,
         }
-        collected
-    });
-    ordered.into_values().collect()
+        .walk_root(&root.file);
+    }
+    combined
 }
 
 fn root_directory_prefix(file: &str) -> Option<String> {
@@ -218,14 +259,21 @@ fn root_directory_prefix(file: &str) -> Option<String> {
         .map(|(directory, _)| format!("{directory}/"))
 }
 
-pub(crate) fn scan(files: &Files) -> Scan {
+pub(crate) fn try_scan(files: &Files) -> Result<Scan, String> {
     let texts = sources(files);
     let roots = crate_roots(files);
     let mut combined = Scan::default();
-    for part in parallel_walk_roots(&texts, &roots) {
+    for part in parallel_walk_roots(&texts, &roots)? {
         merge_scan(&mut combined, part);
     }
-    combined
+    Ok(combined)
+}
+
+pub(crate) fn scan(files: &Files) -> Scan {
+    match try_scan(files) {
+        Ok(combined) => combined,
+        Err(_) => serial_scan_files(files),
+    }
 }
 
 fn unreachable_findings_from_texts(texts: &Sources, scan: &Scan) -> BTreeSet<Finding<Rule>> {
@@ -506,7 +554,7 @@ where
         let scanned = (|| -> Result<ScannedFiles, String> {
             let before = base_files(root, commit)?;
             let current = current_files(root)?;
-            let (findings, before_scan) = compare_files(&before, &current);
+            let (findings, before_scan) = try_compare_files(&before, &current)?;
             Ok(ScannedFiles {
                 before,
                 current,
@@ -560,7 +608,7 @@ fn scan_current_with_reuse(
     current_texts: &BTreeMap<String, String>,
     current_roots: &[crates::Root],
     diff: &SourceDiff<'_>,
-) -> Scan {
+) -> Result<Scan, String> {
     let base_by_root: BTreeMap<&crates::Root, usize> = base_roots
         .iter()
         .enumerate()
@@ -585,7 +633,7 @@ fn scan_current_with_reuse(
             dirty_positions.push(position);
         }
     }
-    let dirty_parts = parallel_walk_roots(current_texts, &dirty_roots);
+    let dirty_parts = parallel_walk_roots(current_texts, &dirty_roots)?;
     let mut dirty_by_position: BTreeMap<usize, Scan> =
         dirty_positions.into_iter().zip(dirty_parts).collect();
     let mut now = Scan::default();
@@ -598,15 +646,18 @@ fn scan_current_with_reuse(
             merge_scan(&mut now, part);
         }
     }
-    now
+    Ok(now)
 }
 
-pub(crate) fn compare_files(base: &Files, current: &Files) -> (BTreeSet<Finding<Rule>>, Scan) {
+pub(crate) fn try_compare_files(
+    base: &Files,
+    current: &Files,
+) -> Result<(BTreeSet<Finding<Rule>>, Scan), String> {
     let base_texts = sources(base);
     let current_texts = sources(current);
     let base_roots = crate_roots(base);
     let current_roots = crate_roots(current);
-    let base_parts = parallel_walk_roots(&base_texts, &base_roots);
+    let base_parts = parallel_walk_roots(&base_texts, &base_roots)?;
     let diff = diff_source_paths(&base_texts, &current_texts);
     let now = scan_current_with_reuse(
         &base_roots,
@@ -614,14 +665,31 @@ pub(crate) fn compare_files(base: &Files, current: &Files) -> (BTreeSet<Finding<
         &current_texts,
         &current_roots,
         &diff,
-    );
+    )?;
     let mut before = Scan::default();
     for part in base_parts {
         merge_scan(&mut before, part);
     }
     let unreachable = unreachable_findings_from_texts(&current_texts, &now);
     let findings = compare_scans(&before, &now, unreachable);
+    Ok((findings, before))
+}
+
+fn serial_compare_files(base: &Files, current: &Files) -> (BTreeSet<Finding<Rule>>, Scan) {
+    let before = serial_scan_files(base);
+    let now = serial_scan_files(current);
+    let current_texts = sources(current);
+    let unreachable = unreachable_findings_from_texts(&current_texts, &now);
+    let findings = compare_scans(&before, &now, unreachable);
     (findings, before)
+}
+
+pub(crate) fn compare_files(base: &Files, current: &Files) -> (BTreeSet<Finding<Rule>>, Scan) {
+    if let Ok(compared) = try_compare_files(base, current) {
+        compared
+    } else {
+        serial_compare_files(base, current)
+    }
 }
 
 const ROOT_MANIFEST: &str = "Cargo.toml";
@@ -652,7 +720,7 @@ fn texts(files: &Files) -> Sources {
 }
 
 pub(crate) fn compare_sources(base: &Sources, current: &Sources) -> BTreeSet<Finding<Rule>> {
-    compare_files(
+    serial_compare_files(
         &with_default_manifests(base),
         &with_default_manifests(current),
     )
@@ -1037,7 +1105,7 @@ pub(crate) fn commit_changes(
         ));
     }
     let at_base = base_files(root, base)?;
-    let existing = scan(&at_base);
+    let existing = try_scan(&at_base)?;
     let before = texts(&base_files(root, parent)?);
     let after = texts(&base_files(root, commit)?);
     Ok(compare_sources(&before, &after)
