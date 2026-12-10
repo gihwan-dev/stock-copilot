@@ -8,6 +8,12 @@ use crate::volatility_arithmetic::{
 };
 use crate::{Amount, KnownMarket, Symbol};
 
+mod sector_scope;
+use sector_scope::{
+    MetricScope, QuarterCoverage, annual_growth_anchor, growth_weights, quality_weights,
+    standardize_scoped, value_weights,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct QuantScore(Decimal);
 
@@ -687,7 +693,7 @@ fn absolute_fallback_tuple(input: &QuantStockInput, raw: &RawPillars) -> PillarT
         )
         .as_decimal(),
     );
-    let g_first = raw.g_metrics.first().copied().unwrap_or(ZERO_AMT);
+    let g_first = annual_growth_anchor(input.sector, raw);
     let g_z = FactorZScore::new(
         saturating_product(
             saturating_difference(g_first, Amount::new(Decimal::new(5, 2))),
@@ -795,44 +801,61 @@ fn standardize_pillar(
     robust_standardize(&vals, dir)
 }
 
+fn blend_columns(columns: &[Vec<FactorZScore>], idx: SurvivorIndex, weights: &[Amount]) -> Amount {
+    let pairs: Vec<(Amount, Amount)> = columns
+        .iter()
+        .zip(weights.iter())
+        .map(|(column, weight)| (z_at(column, idx), *weight))
+        .collect();
+    round_r4(blend_pairs(&pairs))
+}
+
 fn compute_quality_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
     let up = MetricDirection::HigherIsBetter;
     let down = MetricDirection::LowerIsBetter;
-    let q0 = standardize_pillar(
-        survivors,
-        |raw| raw.q_metrics.first().copied().unwrap_or(ZERO_AMT),
-        up,
-    );
-    let q1 = standardize_pillar(
-        survivors,
-        |raw| raw.q_metrics.get(1).copied().unwrap_or(ZERO_AMT),
-        up,
-    );
-    let q2 = standardize_pillar(
-        survivors,
-        |raw| raw.q_metrics.get(2).copied().unwrap_or(ZERO_AMT),
-        up,
-    );
-    let q3 = standardize_pillar(
-        survivors,
-        |raw| raw.q_metrics.get(3).copied().unwrap_or(ZERO_AMT),
-        down,
-    );
-    let q4 = standardize_pillar(
-        survivors,
-        |raw| raw.q_metrics.get(4).copied().unwrap_or(ZERO_AMT),
-        down,
-    );
-    let raw_vec: Vec<Amount> = (0..survivors.len())
-        .map(|pos| {
-            let idx = SurvivorIndex(pos);
-            round_r4(blend_pairs(&[
-                (z_at(&q0, idx), Amount::new(Decimal::new(25, 2))),
-                (z_at(&q1, idx), Amount::new(Decimal::new(25, 2))),
-                (z_at(&q2, idx), Amount::new(Decimal::new(15, 2))),
-                (z_at(&q3, idx), Amount::new(Decimal::new(20, 2))),
-                (z_at(&q4, idx), Amount::new(Decimal::new(15, 2))),
-            ]))
+    let every = MetricScope::AllSectors;
+    let non_financial = MetricScope::NonFinancial;
+    let columns = [
+        standardize_scoped(
+            survivors,
+            |raw| raw.q_metrics.first().copied().unwrap_or(ZERO_AMT),
+            up,
+            every,
+        ),
+        standardize_scoped(
+            survivors,
+            |raw| raw.q_metrics.get(1).copied().unwrap_or(ZERO_AMT),
+            up,
+            every,
+        ),
+        standardize_scoped(
+            survivors,
+            |raw| raw.q_metrics.get(2).copied().unwrap_or(ZERO_AMT),
+            up,
+            every,
+        ),
+        standardize_scoped(
+            survivors,
+            |raw| raw.q_metrics.get(3).copied().unwrap_or(ZERO_AMT),
+            down,
+            non_financial,
+        ),
+        standardize_scoped(
+            survivors,
+            |raw| raw.q_metrics.get(4).copied().unwrap_or(ZERO_AMT),
+            down,
+            non_financial,
+        ),
+    ];
+    let raw_vec: Vec<Amount> = survivors
+        .iter()
+        .enumerate()
+        .map(|(pos, surv)| {
+            blend_columns(
+                &columns,
+                SurvivorIndex(pos),
+                &quality_weights(surv.item.sector),
+            )
         })
         .collect();
     robust_standardize(&raw_vec, up)
@@ -840,39 +863,35 @@ fn compute_quality_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
 
 fn compute_value_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
     let up = MetricDirection::HigherIsBetter;
-    let v0 = standardize_pillar(
-        survivors,
-        |raw| raw.v_metrics.first().copied().unwrap_or(ZERO_AMT),
-        up,
-    );
-    let v1 = standardize_pillar(
-        survivors,
-        |raw| raw.v_metrics.get(1).copied().unwrap_or(ZERO_AMT),
-        up,
-    );
-    let v2 = standardize_pillar(
-        survivors,
-        |raw| raw.v_metrics.get(2).copied().unwrap_or(ZERO_AMT),
-        up,
-    );
+    let columns = [
+        standardize_scoped(
+            survivors,
+            |raw| raw.v_metrics.first().copied().unwrap_or(ZERO_AMT),
+            up,
+            MetricScope::AllSectors,
+        ),
+        standardize_scoped(
+            survivors,
+            |raw| raw.v_metrics.get(1).copied().unwrap_or(ZERO_AMT),
+            up,
+            MetricScope::NonFinancial,
+        ),
+        standardize_scoped(
+            survivors,
+            |raw| raw.v_metrics.get(2).copied().unwrap_or(ZERO_AMT),
+            up,
+            MetricScope::AllSectors,
+        ),
+    ];
     let raw_vec: Vec<Amount> = survivors
         .iter()
         .enumerate()
         .map(|(pos, surv)| {
-            let idx = SurvivorIndex(pos);
-            let combined = if surv.pillars.buyback_neg_eq == NegativeEquityClass::BuybackQuality {
-                blend_pairs(&[
-                    (z_at(&v0, idx), Amount::new(Decimal::new(5_625, 4))),
-                    (z_at(&v1, idx), Amount::new(Decimal::new(4_375, 4))),
-                ])
-            } else {
-                blend_pairs(&[
-                    (z_at(&v0, idx), Amount::new(Decimal::new(45, 2))),
-                    (z_at(&v1, idx), Amount::new(Decimal::new(35, 2))),
-                    (z_at(&v2, idx), Amount::new(Decimal::new(20, 2))),
-                ])
-            };
-            round_r4(combined)
+            blend_columns(
+                &columns,
+                SurvivorIndex(pos),
+                &value_weights(surv.item.sector, surv.pillars.buyback_neg_eq),
+            )
         })
         .collect();
     robust_standardize(&raw_vec, up)
@@ -880,36 +899,43 @@ fn compute_value_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
 
 fn compute_growth_z(survivors: &[SurvivorEntry<'_>]) -> Vec<FactorZScore> {
     let up = MetricDirection::HigherIsBetter;
-    let g0 = standardize_pillar(
-        survivors,
-        |raw| raw.g_metrics.first().copied().unwrap_or(ZERO_AMT),
-        up,
-    );
-    let g1 = standardize_pillar(
-        survivors,
-        |raw| raw.g_metrics.get(1).copied().unwrap_or(ZERO_AMT),
-        up,
-    );
-    let quarter_complete = survivors
+    let quarter = if survivors
         .iter()
-        .all(|entry| entry.pillars.g_quarter.is_some());
-    let g2 = standardize_pillar(survivors, |raw| raw.g_quarter.unwrap_or(ZERO_AMT), up);
-    let raw_vec: Vec<Amount> = (0..survivors.len())
-        .map(|pos| {
-            let idx = SurvivorIndex(pos);
-            let blended = if quarter_complete {
-                blend_pairs(&[
-                    (z_at(&g0, idx), Amount::new(Decimal::new(40, 2))),
-                    (z_at(&g1, idx), Amount::new(Decimal::new(40, 2))),
-                    (z_at(&g2, idx), Amount::new(Decimal::new(20, 2))),
-                ])
-            } else {
-                blend_pairs(&[
-                    (z_at(&g0, idx), Amount::new(Decimal::new(50, 2))),
-                    (z_at(&g1, idx), Amount::new(Decimal::new(50, 2))),
-                ])
-            };
-            round_r4(blended)
+        .all(|entry| entry.pillars.g_quarter.is_some())
+    {
+        QuarterCoverage::Complete
+    } else {
+        QuarterCoverage::Partial
+    };
+    let columns = [
+        standardize_scoped(
+            survivors,
+            |raw| raw.g_metrics.first().copied().unwrap_or(ZERO_AMT),
+            up,
+            MetricScope::NonFinancial,
+        ),
+        standardize_scoped(
+            survivors,
+            |raw| raw.g_metrics.get(1).copied().unwrap_or(ZERO_AMT),
+            up,
+            MetricScope::AllSectors,
+        ),
+        standardize_scoped(
+            survivors,
+            |raw| raw.g_quarter.unwrap_or(ZERO_AMT),
+            up,
+            MetricScope::AllSectors,
+        ),
+    ];
+    let raw_vec: Vec<Amount> = survivors
+        .iter()
+        .enumerate()
+        .map(|(pos, surv)| {
+            blend_columns(
+                &columns,
+                SurvivorIndex(pos),
+                &growth_weights(surv.item.sector, quarter),
+            )
         })
         .collect();
     robust_standardize(&raw_vec, up)
@@ -1225,6 +1251,8 @@ pub fn score_market_universe(inputs: &[QuantStockInput]) -> Vec<QuantScoredRow> 
 
 #[cfg(test)]
 mod branch_tests;
+#[cfg(test)]
+mod financial_tests;
 #[cfg(test)]
 mod tests {
     use rust_decimal::Decimal;
