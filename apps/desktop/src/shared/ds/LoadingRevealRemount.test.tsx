@@ -175,3 +175,18 @@ test("the wide label slot keeps the reduced motion fallback", async ({
   html.has(frag("data-dock-loading"));
   html.has(frag("fade-in-indicator motion-reduce:animate-none"));
 });
+
+test("a record from a clock that moved backwards counts as stale", async ({
+  onTestFinished,
+}) => {
+  const html = await setupDom(onTestFinished);
+  const first: Mounted = render(dockAt("overview", "fetching"));
+  wait(399);
+  wait(1);
+  html.has(frag("data-dock-loading"));
+  first.unmount();
+  expect(vi.setSystemTime(Date.now() - 60_000)).toBeDefined();
+  const second: Mounted = render(dockAt("overview", "fetching"));
+  onTestFinished(second.unmount);
+  html.lacks(frag("data-dock-loading"));
+});
