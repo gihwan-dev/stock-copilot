@@ -1,0 +1,18 @@
+task = "TRAIN-46"
+base_commit = "e701360a978cbb958b6c352e9c242bf96f18b22e"
+merge_head = "d6373f1d955be36746c5073acf20bc7f275d306b"
+reason = "투자 일지 단계 1(항목 237, PR #108, 독립 리뷰 2회 통과)이 0030 마이그레이션으로 journal 표와 색인을 더해 마이그레이션 원장 수 29→30, 스키마 객체 수 241→243 으로 바뀐 기대값만 갱신. 단언 구조·개수 그대로, 약화 없음"
+findings = [
+  "test-diff:modified:store-sqlite migration_tests::fresh_open_records_clock_and_reopen_preserves_ledger",
+  "test-diff:modified:store-sqlite tests::raw_key_is_independently_readable_and_debug_is_closed",
+]
+
+[[file]]
+path = "crates/adapters/store-sqlite/src/migration_tests.rs"
+before_sha256 = "ab9e5044f6ce3953ff3ce994ad6949bae38839209d5670c55764d3c9c34ff192"
+after_sha256 = "9c0fb36636336e904ad88506ef5abc0f676c8db81b96ee77d110e316d755b012"
+
+[[file]]
+path = "crates/adapters/store-sqlite/src/tests.rs"
+before_sha256 = "7c8f6b861a2f70bd9f0ce1aa77fb2852da8e9fcb00191f45d1a11fe9efb6395d"
+after_sha256 = "56990e5f67da9295d1a559627497b34a36e0b8c83ec8b850a049372d0bbbbabb"
