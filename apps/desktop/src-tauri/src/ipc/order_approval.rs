@@ -476,6 +476,8 @@ pub fn parse_order_approval_args(
 #[cfg(test)]
 mod follow_up_tests;
 #[cfg(test)]
+mod gate_error_tests;
+#[cfg(test)]
 mod retry_tests;
 #[cfg(test)]
 mod tests;

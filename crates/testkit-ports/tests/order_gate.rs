@@ -6,6 +6,7 @@ mod tests {
         RetryDelay, SystemFailure, SystemPort, SystemPortError, ValidateOrderProposal,
         ValidationReportRepository,
     };
+    use application::{ResponseMismatch, UnavailableCause};
     use domain::{
         AccountId, AdjustmentBasis, BrokerAccountNumberInput, BrokerAccountRow, BrokerAccountRows,
         BrokerAccountTypeCode, BuyingPower, CalendarDate, CalendarYear, Candle, CandleObservation,
@@ -22,9 +23,11 @@ mod tests {
         UnixSeconds, ValidationCheck, Volatility, WholeOrderQuantity, default_market_order_policy,
         sector_assignment_from_compositions,
     };
+    use domain::{CommissionRateFact, CommissionValidity, CostRate, Market, Ratio};
     use std::future::Future;
     use std::pin::Pin;
     use std::task::{Context, Poll, Waker};
+    use testkit_ports::scripted::BrokerReadCall;
     use testkit_ports::{
         SteppedClock,
         memory::MemoryReply,
@@ -131,6 +134,7 @@ mod tests {
         account: &AccountId,
         now: Timestamp,
         warnings: Vec<StockWarning>,
+        commission: Result<CommissionRateFact, PortError>,
     ) -> ScriptedBrokerRead {
         let quote_instrument = master.quote_instrument().expect("시세 종목");
         let resolved = master.order_instrument().expect("주문 종목");
@@ -178,11 +182,7 @@ mod tests {
                 now,
             )
             .expect("미체결")));
-        broker.script_commission_rate().push(Err(PortError::new(
-            ReadEndpoint::CommissionRate,
-            HttpStatus::NotFound,
-            PortErrorKind::NotFound(MissingData::Order),
-        )));
+        broker.script_commission_rate().push(commission);
         broker
             .script_buying_power()
             .push(Ok(BuyingPower::new(money("10000000", Currency::Krw), now)));
@@ -192,6 +192,17 @@ mod tests {
                 resolved, warnings, now,
             )));
         broker
+    }
+
+    fn kr_commission() -> CommissionRateFact {
+        CommissionRateFact::from_commissions_result(
+            Market::Kr,
+            CostRate::try_new(
+                Ratio::parse(&NumericInput::try_new("0.00015").expect("수치")).expect("비율"),
+            )
+            .expect("요율"),
+            CommissionValidity::try_new(None, None).expect("기간"),
+        )
     }
 
     fn build_volatility(master: &MasterInstrument, now: Timestamp) -> Volatility {
@@ -259,10 +270,17 @@ mod tests {
     }
 
     fn setup(warnings: Vec<StockWarning>) -> TestFixture {
+        setup_with(warnings, Ok(kr_commission()))
+    }
+
+    fn setup_with(
+        warnings: Vec<StockWarning>,
+        commission: Result<CommissionRateFact, PortError>,
+    ) -> TestFixture {
         let now = at_kst(1_775_091_600);
         let master = kr_etf_master(now);
         let account = AccountId::new(1001);
-        let broker = scripted_broker(&master, &account, now, warnings);
+        let broker = scripted_broker(&master, &account, now, warnings, commission);
         let market = ScriptedMarketInfo::default();
         market.script_calendar().push(Ok(kr_calendar()));
         let reports = MemoryValidationReportRepository::default();
@@ -385,5 +403,107 @@ mod tests {
             OrderGateError::Storage(audit_err),
             "감사 기록 실패 시 검증 성공을 돌려주지 않는다"
         );
+    }
+
+    #[test]
+    fn validate_order_proposal_stops_when_the_commission_read_fails() {
+        let failure = PortError::new(
+            ReadEndpoint::CommissionRate,
+            HttpStatus::RateLimited,
+            PortErrorKind::Unavailable {
+                cause: UnavailableCause::RateLimited,
+                retry: RetryDelay::Unknown,
+            },
+        );
+        let fixture = setup_with(Vec::new(), Err(failure));
+        let id = fixture.draft.id().clone();
+        let account = AccountId::new(1001);
+        let quote_instrument = fixture
+            .context
+            .master
+            .quote_instrument()
+            .expect("시세 종목");
+        let use_case = ValidateOrderProposal::new(
+            &fixture.broker,
+            &fixture.market,
+            &fixture.reports,
+            &fixture.audit,
+            &fixture.clock,
+        );
+        match block_on(use_case.execute(fixture.draft, &fixture.context)) {
+            Err(error) => assert_eq!(error, OrderGateError::Broker(failure)),
+            Ok(_) => panic!("수수료율을 모르는데 확인이 끝남"),
+        }
+        assert_eq!(
+            fixture.broker.calls(),
+            vec![
+                BrokerReadCall::Accounts(),
+                BrokerReadCall::Quotes(vec![quote_instrument.clone()]),
+                BrokerReadCall::PriceLimits(quote_instrument),
+                BrokerReadCall::OpenOrders(account.clone()),
+                BrokerReadCall::CommissionRate(account, domain::KnownMarket::Kr),
+            ],
+            "수수료율 조회에서 멈춤"
+        );
+        assert_eq!(
+            fixture.reports.script_append().calls().len(),
+            0,
+            "검증 보고서 저장 시도 없음"
+        );
+        let history = block_on(fixture.reports.history(&id)).expect("보고서 이력");
+        assert_eq!(history.len(), 0, "검증 보고서 0건 저장");
+        assert_eq!(fixture.audit.entries().len(), 0, "감사 기록 없음");
+    }
+
+    #[test]
+    fn validate_order_proposal_checks_without_fees_when_the_commission_row_is_missing() {
+        let failure = PortError::new(
+            ReadEndpoint::CommissionRate,
+            HttpStatus::Success,
+            PortErrorKind::InvalidResponse(ResponseMismatch::Validation),
+        );
+        let fixture = setup_with(Vec::new(), Err(failure));
+        let id = fixture.draft.id().clone();
+        let use_case = ValidateOrderProposal::new(
+            &fixture.broker,
+            &fixture.market,
+            &fixture.reports,
+            &fixture.audit,
+            &fixture.clock,
+        );
+        let outcome = block_on(use_case.execute(fixture.draft, &fixture.context)).expect("실행");
+        let OrderGateOutcome::Passed { collected, .. } = outcome else {
+            panic!("수수료 행이 없는 국내 매수는 예전처럼 통과한다: {outcome:?}");
+        };
+        assert_eq!(collected.commission_rate, None, "수수료 모름");
+        let history = block_on(fixture.reports.history(&id)).expect("보고서 이력");
+        assert_eq!(history.len(), 1, "검증 보고서 1건 저장");
+        assert_eq!(fixture.audit.entries().len(), 1, "감사 로그 1건 기록");
+    }
+
+    #[test]
+    fn validate_order_proposal_checks_without_fees_when_the_commission_read_is_not_found() {
+        let failure = PortError::new(
+            ReadEndpoint::CommissionRate,
+            HttpStatus::NotFound,
+            PortErrorKind::NotFound(MissingData::Order),
+        );
+        let fixture = setup_with(Vec::new(), Err(failure));
+        let id = fixture.draft.id().clone();
+        let use_case = ValidateOrderProposal::new(
+            &fixture.broker,
+            &fixture.market,
+            &fixture.reports,
+            &fixture.audit,
+            &fixture.clock,
+        );
+        let outcome = block_on(use_case.execute(fixture.draft, &fixture.context)).expect("실행");
+        let OrderGateOutcome::Passed { collected, .. } = outcome else {
+            panic!("수수료 조회가 404인 국내 매수는 예전처럼 통과한다: {outcome:?}");
+        };
+        assert_eq!(collected.commission_rate, None, "수수료 모름");
+        let history = block_on(fixture.reports.history(&id)).expect("보고서 이력");
+        assert_eq!(history.len(), 1, "검증 보고서 1건 저장");
+        assert_eq!(fixture.audit.entries().len(), 1, "감사 로그 1건 기록");
     }
 }

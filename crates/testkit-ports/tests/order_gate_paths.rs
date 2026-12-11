@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod tests {
+    use application::{AccessDenial, ResponseMismatch, UnavailableCause};
     use application::{
         HttpStatus, IntentRecheckOutcome, MissingData, OrderGateError, OrderGateOutcome,
         OrderGatePolicyContext, PortError, PortErrorKind, QuoteObservation, ReadEndpoint,
@@ -22,6 +23,7 @@ mod tests {
         UnixSeconds, UsOrderPrice, ValidationCheck, Volatility, WholeOrderQuantity,
         default_market_order_policy, sector_assignment_from_compositions,
     };
+    use domain::{CommissionRateFact, CommissionValidity, CostRate, Market, Ratio};
     use domain::{FxPair, FxRate, FxRateKind, FxSource};
     use std::future::Future;
     use std::pin::Pin;
@@ -52,6 +54,7 @@ mod tests {
         StockWarnings,
         SellableQuantity,
         OrderFxRates,
+        CommissionFailed(PortError),
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -502,13 +505,91 @@ mod tests {
         ));
         broker
             .script_commission_rate()
-            .push(Err(port_error(ReadEndpoint::CommissionRate)));
+            .push(commission_reply(fault, currency));
         broker.script_buying_power().push(reply(
             fault,
             Fault::BuyingPower,
             ReadEndpoint::BuyingPower,
             BuyingPower::new(money("10000000", currency), now()),
         ));
+    }
+
+    fn held(endpoint: ReadEndpoint) -> PortError {
+        PortError::new(
+            endpoint,
+            HttpStatus::NotReceived,
+            PortErrorKind::Unavailable {
+                cause: UnavailableCause::Network,
+                retry: RetryDelay::Unknown,
+            },
+        )
+    }
+
+    fn commission_reply(fault: Fault, currency: Currency) -> Result<CommissionRateFact, PortError> {
+        match fault {
+            Fault::CommissionFailed(error) => Err(error),
+            Fault::Clean
+            | Fault::Warned
+            | Fault::Accounts
+            | Fault::Calendar
+            | Fault::Quotes
+            | Fault::QuoteResult
+            | Fault::NoMatchingQuote
+            | Fault::NoLastPrice
+            | Fault::PriceLimits
+            | Fault::OpenOrders
+            | Fault::BuyingPower
+            | Fault::StockWarnings
+            | Fault::SellableQuantity
+            | Fault::OrderFxRates => Ok(commission_fact(currency)),
+        }
+    }
+
+    fn commission_unavailable(status: HttpStatus, cause: UnavailableCause) -> PortError {
+        PortError::new(
+            ReadEndpoint::CommissionRate,
+            status,
+            PortErrorKind::Unavailable {
+                cause,
+                retry: RetryDelay::Unknown,
+            },
+        )
+    }
+
+    fn passing_commission_failures() -> [PortError; 4] {
+        [
+            PortError::new(
+                ReadEndpoint::CommissionRate,
+                HttpStatus::Success,
+                PortErrorKind::InvalidResponse(ResponseMismatch::Schema),
+            ),
+            PortError::new(
+                ReadEndpoint::CommissionRate,
+                HttpStatus::Success,
+                PortErrorKind::InvalidResponse(ResponseMismatch::Validation),
+            ),
+            port_error(ReadEndpoint::CommissionRate),
+            PortError::new(
+                ReadEndpoint::CommissionRate,
+                HttpStatus::NotFound,
+                PortErrorKind::AccessDenied(AccessDenial::AccountNotFound),
+            ),
+        ]
+    }
+
+    fn commission_fact(currency: Currency) -> CommissionRateFact {
+        let (market, rate) = match currency {
+            Currency::Krw => (Market::Kr, "0.00015"),
+            Currency::Usd => (Market::Us, "0.001"),
+        };
+        CommissionRateFact::from_commissions_result(
+            market,
+            CostRate::try_new(
+                Ratio::parse(&NumericInput::try_new(rate).expect("수치")).expect("비율"),
+            )
+            .expect("요율"),
+            CommissionValidity::try_new(None, None).expect("기간"),
+        )
     }
 
     fn ports(gate_master: &MasterInstrument, fault: Fault, time: QuoteTime) -> Ports {
@@ -1019,5 +1100,140 @@ mod tests {
         );
         assert_eq!(collected.observation.price(), price("35000", Currency::Krw));
         assert_eq!(collected.validated_at, now());
+    }
+
+    #[test]
+    fn a_failing_commission_read_stops_the_gate_instead_of_checking_without_fees() {
+        let gate_master = kr_master();
+        let full = kr_buy_calls(&gate_master);
+        for expected in [
+            held(ReadEndpoint::CommissionRate),
+            commission_unavailable(HttpStatus::RateLimited, UnavailableCause::RateLimited),
+            commission_unavailable(HttpStatus::ServerError, UnavailableCause::ServerError),
+            commission_unavailable(HttpStatus::ServerError, UnavailableCause::Maintenance),
+            commission_unavailable(HttpStatus::Unauthorized, UnavailableCause::ExpiredToken),
+        ] {
+            let ports = ports(
+                &gate_master,
+                Fault::CommissionFailed(expected),
+                QuoteTime::Stamped,
+            );
+            assert_eq!(
+                recheck(&ports, &intent(&gate_master, OrderSide::Buy), &gate_master),
+                Err(OrderGateError::Broker(expected)),
+                "{expected:?}"
+            );
+            assert_eq!(ports.broker.calls(), full[..5].to_vec(), "{expected:?}");
+        }
+    }
+
+    #[test]
+    fn a_failing_commission_read_stops_a_sell_recheck_before_the_sellable_quantity() {
+        let gate_master = kr_master();
+        let ports = ports(
+            &gate_master,
+            Fault::CommissionFailed(held(ReadEndpoint::CommissionRate)),
+            QuoteTime::Stamped,
+        );
+        assert_eq!(
+            recheck(&ports, &intent(&gate_master, OrderSide::Sell), &gate_master),
+            Err(OrderGateError::Broker(held(ReadEndpoint::CommissionRate)))
+        );
+        assert_eq!(
+            ports.broker.calls(),
+            kr_buy_calls(&gate_master)[..5].to_vec()
+        );
+    }
+
+    fn us_large_buy_recheck(fault: Fault) -> IntentRecheckOutcome {
+        let gate_master = us_master();
+        let order = OrderIntent::new(
+            account(),
+            gate_master.order_instrument().expect("주문 종목"),
+            ClientOrderId::try_new("o01-app-1").expect("키"),
+            OrderTerms::UsLimit {
+                side: OrderSide::Buy,
+                quantity: whole("52600"),
+                price: UsOrderPrice::try_new(price("190", Currency::Usd)).expect("가격"),
+            },
+        )
+        .expect("의도");
+        let ports = us_ports(fault);
+        let use_case = ValidateOrderProposal::new(
+            &ports.broker,
+            &ports.market,
+            &ports.reports,
+            &ports.audit,
+            &ports.clock,
+        );
+        block_on(use_case.recheck_intent(&order, &context_with(&gate_master, us_master())))
+            .expect("재검사")
+    }
+
+    #[test]
+    fn a_us_buy_counts_the_us_commission_against_the_dollar_buying_power() {
+        let outcome = us_large_buy_recheck(Fault::Clean);
+        let IntentRecheckOutcome::Rejected { report } = outcome else {
+            panic!(
+                "주문 금액 9,994,000달러에 수수료를 더하면 매수 가능 금액 10,000,000달러를 넘는다: {outcome:?}"
+            );
+        };
+        assert_eq!(
+            report.result(ValidationCheck::AvailableFundsOrQuantity),
+            CheckResult::Failed
+        );
+    }
+
+    #[test]
+    fn a_lasting_commission_failure_checks_the_buy_without_fees_as_before() {
+        let gate_master = kr_master();
+        let clean = execute(
+            &ports(&gate_master, Fault::Clean, QuoteTime::Stamped),
+            &gate_master,
+        )
+        .expect("검증");
+        let OrderGateOutcome::Passed {
+            report: clean_report,
+            ..
+        } = clean
+        else {
+            panic!("깨끗한 국내 매수 검증은 통과해야 한다: {clean:?}");
+        };
+        for failure in passing_commission_failures() {
+            let ports = ports(
+                &gate_master,
+                Fault::CommissionFailed(failure),
+                QuoteTime::Stamped,
+            );
+            let outcome = execute(&ports, &gate_master).expect("검증");
+            let OrderGateOutcome::Passed {
+                report, collected, ..
+            } = outcome
+            else {
+                panic!("{failure:?}: 수수료를 모르는 국내 매수는 예전처럼 통과한다: {outcome:?}");
+            };
+            assert_eq!(report, clean_report, "{failure:?}");
+            assert_eq!(collected.commission_rate, None, "{failure:?}");
+            assert_eq!(
+                ports.broker.calls(),
+                kr_buy_calls(&gate_master),
+                "{failure:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lasting_commission_failure_leaves_the_us_buy_total_without_fees() {
+        for failure in passing_commission_failures() {
+            let outcome = us_large_buy_recheck(Fault::CommissionFailed(failure));
+            let IntentRecheckOutcome::Rejected { report } = outcome else {
+                panic!("{failure:?}: 원칙 비중 초과로 거부되어야 한다: {outcome:?}");
+            };
+            assert_eq!(
+                report.result(ValidationCheck::AvailableFundsOrQuantity),
+                CheckResult::Passed,
+                "{failure:?}: 수수료를 모르면 9,994,000달러만 매수 가능 금액과 비교한다"
+            );
+        }
     }
 }

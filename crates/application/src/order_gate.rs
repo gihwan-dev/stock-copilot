@@ -1,6 +1,6 @@
 use crate::{
-    AuditEntry, AuditKind, AuditLog, BrokerRead, Clock, MarketInfo, PortError, SystemPortError,
-    ValidationReportRepository,
+    AuditEntry, AuditKind, AuditLog, BrokerRead, Clock, ErrorClass, MarketInfo, PortError,
+    SystemPortError, ValidationReportRepository, classify_port_error,
 };
 use domain::{
     AccountDisplayFact, AccountId, BrokerAccountKeySelection, BrokerAccountRows, BrokerOrderSet,
@@ -318,11 +318,11 @@ where
         target: &LiveDataTarget<'_>,
         known_market: KnownMarket,
     ) -> Result<SideFacts, OrderGateError> {
-        let commission_rate = self
-            .broker
-            .commission_rate(target.account_id, known_market)
-            .await
-            .ok();
+        let commission_rate = commission_or_wait(
+            self.broker
+                .commission_rate(target.account_id, known_market)
+                .await,
+        )?;
         let order_fx_rates = match known_market {
             KnownMarket::Us => match self.market.order_fx_rates().await {
                 Ok(rates) => rates,
@@ -369,6 +369,18 @@ where
                 })
             }
         }
+    }
+}
+
+fn commission_or_wait(
+    read: Result<CommissionRateFact, PortError>,
+) -> Result<Option<CommissionRateFact>, OrderGateError> {
+    match read {
+        Ok(rate) => Ok(Some(rate)),
+        Err(error) => match classify_port_error(error) {
+            ErrorClass::Wait(_) => Err(OrderGateError::Broker(error)),
+            ErrorClass::UserAction(_) | ErrorClass::Bug(_) | ErrorClass::NoData(_) => Ok(None),
+        },
     }
 }
 
