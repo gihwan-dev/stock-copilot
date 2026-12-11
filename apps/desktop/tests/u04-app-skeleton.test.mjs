@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { screenDom } from "./screen-dom.mjs";
 
+const JOURNAL =
+  "홈 대시보드에는 항목 237 투자 일지 입력란(오늘 일지)이 늘 있다";
+
 test("U04 App boots with mockCommands, renders ready and error states without rejecting queryFn, and navigates", async () => {
   const bundle = await screenDom(`
     import { createElement as h } from "react";
@@ -54,7 +57,11 @@ test("U04 App boots with mockCommands, renders ready and error states without re
     );
     const destination = (name) =>
       navigation.getByRole("button", { name, exact: true });
-    assert.equal(first.view.container.querySelector("textarea"), null);
+    const labels = (selector) =>
+      Array.from(first.view.container.querySelectorAll(selector)).map((box) =>
+        box.getAttribute("aria-label"),
+      );
+    assert.deepEqual(labels("textarea"), ["오늘 일지"], JOURNAL);
     w.click(destination("브리핑"));
     await w.waitFor(() =>
       assert.ok(first.view.getByRole("heading", { name: "브리핑" })),
@@ -87,12 +94,18 @@ test("U04 App boots with mockCommands, renders ready and error states without re
     await w.waitFor(() =>
       assert.ok(first.view.getByRole("heading", { name: "내 현황" })),
     );
-    assert.equal(first.view.container.querySelectorAll("textarea").length, 1);
+    assert.equal(
+      first.view.container.querySelectorAll("textarea").length,
+      2,
+      JOURNAL,
+    );
     assert.ok(assistant().getByRole("textbox", { name: "메시지" }));
     assert.equal(
       first.view.container.querySelectorAll("main textarea").length,
-      0,
+      1,
+      JOURNAL,
     );
+    assert.deepEqual(labels("main textarea"), ["오늘 일지"], JOURNAL);
     w.click(assistant().getByRole("button", { name: "채팅 작게 접기" }));
     await w.waitFor(() => assert.ok(launcher()));
     const queryState = first.client.getQueryState(["app-version"]);
