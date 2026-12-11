@@ -6,7 +6,11 @@ import {
   type DockWidgetLoading,
   type FreeText,
 } from "../../lib";
-import { useFocusHandoff, useTabRoom } from "../../platform/tab-room";
+import {
+  useFocusHandoff,
+  useLoadingReveal,
+  useTabRoom,
+} from "../../platform/tab-room";
 import { Icon } from "../Icon";
 import { DataText } from "../Numbers";
 import { CitationTooltip } from "../Tooltip";
@@ -108,8 +112,8 @@ const Active = (props: {
       ).join(" ")}
       className={
         props.room === "label"
-          ? "inline-flex flex-1 items-center justify-start gap-space-1 px-space-2 rounded-sm bg-primary-soft text-primary text-size-xs font-medium focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-focus-ring focus-visible:outline-offset-focus"
-          : "inline-flex flex-1 items-center justify-center rounded-sm bg-primary-soft text-primary text-size-xs font-medium focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-focus-ring focus-visible:outline-offset-focus"
+          ? "inline-flex flex-1 items-center justify-start gap-space-1 px-space-2 rounded-sm bg-primary-soft text-primary text-size-xs font-medium fade-in-indicator motion-reduce:animate-none focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-focus-ring focus-visible:outline-offset-focus"
+          : "inline-flex flex-1 items-center justify-center rounded-sm bg-primary-soft text-primary text-size-xs font-medium fade-in-indicator motion-reduce:animate-none focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-focus-ring focus-visible:outline-offset-focus"
       }
     >
       <span id={`${id}-panel`} className="hidden">
@@ -149,8 +153,9 @@ export const DockLoading = (props: {
   const slotRef = useRef<HTMLSpanElement>(null);
   const measured = useTabRoom(slotRef);
   const room = props.place === "border" ? "icon" : measured;
+  const phase = useLoadingReveal(props.loading.phase);
   const content =
-    props.loading.phase === "fetching" ? (
+    phase === "fetching" ? (
       <Active panel={props.panel} loading={props.loading} room={room} />
     ) : (
       <Placeholder loading={props.loading} room={room} />

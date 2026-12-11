@@ -4020,6 +4020,10 @@
       "row": "허용 목록",
       "expect": []
     },
+    "src/shared/ds/ActivityBadge.tsx": {
+      "row": "허용 목록",
+      "expect": []
+    },
     "src/shared/ds/docking/tab-room-boundary.ts": {
       "row": "경계",
       "expect": [

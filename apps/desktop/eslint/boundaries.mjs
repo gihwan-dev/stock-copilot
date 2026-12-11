@@ -142,7 +142,14 @@ export const boundaryPolicies = ({
     allow: { to: { file: { path: "src/shared/platform/canvasTheme.ts" } } },
   },
   {
-    from: { file: { path: "src/shared/ds/docking/DockLoading.tsx" } },
+    from: {
+      file: {
+        path: [
+          "src/shared/ds/docking/DockLoading.tsx",
+          "src/shared/ds/ActivityBadge.tsx",
+        ],
+      },
+    },
     allow: { to: { file: { path: "src/shared/platform/tab-room.ts" } } },
   },
   { allow: { to: { module: { origin: "external" } } } },
