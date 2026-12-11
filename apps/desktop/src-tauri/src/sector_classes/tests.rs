@@ -666,3 +666,44 @@ fn dashboard_polling_for_half_an_hour_with_one_failing_sector_does_not_reread_ev
     assert_eq!(feed.members.load(Ordering::SeqCst), 4);
     assert_eq!(feed.broken_reads.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn a_daily_full_read_halted_by_outages_keeps_the_last_members_and_rereads_only_those_later() {
+    let start = 1_790_000_000;
+    let feed = uneven(application::UnavailableCause::Network, &[]);
+    let clock = moving(start);
+    let classes = SectorClasses::new(
+        Arc::<UnevenFeed>::clone(&feed),
+        Arc::<MovableClock>::clone(&clock),
+    );
+    let masters = [master("005930", "STOCK"), master("373220", "STOCK")];
+    let before = classification(&classes, &masters);
+    assert!(
+        before
+            .iter()
+            .all(|(_symbol, class)| *class != InstrumentClassification::Unclassified),
+        "{before:?}"
+    );
+    assert_eq!(feed.members.load(Ordering::SeqCst), 3);
+
+    *feed.broken.write().expect("고장 목록") = vec![
+        SectorId::try_new("battery").expect("섹터"),
+        SectorId::try_new("bank").expect("섹터"),
+    ];
+    clock.0.store(start + 86_400, Ordering::SeqCst);
+    assert_eq!(classification(&classes, &masters), before);
+    assert_eq!(feed.members.load(Ordering::SeqCst), 6);
+    assert_eq!(feed.broken_reads.load(Ordering::SeqCst), 2);
+    let polled = super::HoldingSectors::read(&masters, Some(&classes), at(start + 86_400))
+        .expect("대시보드");
+    assert_eq!(polled.names.len(), 2);
+
+    feed.broken.write().expect("고장 목록").clear();
+    clock.0.store(start + 86_400 + 899, Ordering::SeqCst);
+    assert_eq!(classification(&classes, &masters), before);
+    assert_eq!(feed.members.load(Ordering::SeqCst), 6);
+    clock.0.store(start + 86_400 + 900, Ordering::SeqCst);
+    assert_eq!(classification(&classes, &masters), before);
+    assert_eq!(feed.members.load(Ordering::SeqCst), 8);
+    assert_eq!(feed.catalogs.load(Ordering::SeqCst), 3);
+}

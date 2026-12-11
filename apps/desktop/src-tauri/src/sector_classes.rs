@@ -51,12 +51,20 @@ pub(crate) struct Snapshot {
     coverage: CatalogCoverage,
     catalog: SectorCatalog,
     compositions: Vec<SectorComposition>,
+    unread: Vec<SectorId>,
     origin: Timestamp,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refresh {
+    Missing,
+    Full,
 }
 
 enum Reuse {
     Keep,
-    Refetch(Option<Arc<Snapshot>>),
+    Fresh,
+    Refetch(Arc<Snapshot>, Refresh),
 }
 
 fn since(earlier: Timestamp, now: Timestamp) -> i64 {
@@ -76,22 +84,35 @@ impl Snapshot {
 
     fn reuse(self: &Arc<Self>, started: Timestamp, now: Timestamp) -> Reuse {
         if since(self.origin, now) >= REFRESH_SECONDS {
-            return Reuse::Refetch(None);
+            return Reuse::Refetch(Arc::clone(self), Refresh::Full);
         }
         match self.coverage {
             CatalogCoverage::Complete => Reuse::Keep,
             CatalogCoverage::Partial if since(started, now) < PARTIAL_REFRESH_SECONDS => {
                 Reuse::Keep
             }
-            CatalogCoverage::Partial => Reuse::Refetch(Some(Arc::clone(self))),
+            CatalogCoverage::Partial => Reuse::Refetch(Arc::clone(self), Refresh::Missing),
         }
     }
 
     fn after_failure(self: &Arc<Self>, now: Timestamp) -> Reuse {
         if since(self.origin, now) >= REFRESH_SECONDS {
-            return Reuse::Refetch(None);
+            return Reuse::Refetch(Arc::clone(self), Refresh::Full);
         }
-        Reuse::Refetch(Some(Arc::clone(self)))
+        Reuse::Refetch(Arc::clone(self), Refresh::Missing)
+    }
+
+    fn held(&self, sector: &SectorId) -> Option<&SectorComposition> {
+        self.compositions
+            .iter()
+            .find(|kept| kept.sector() == sector)
+    }
+
+    fn settled(&self, sector: &SectorId) -> Option<&SectorComposition> {
+        if self.unread.contains(sector) {
+            return None;
+        }
+        self.held(sector)
     }
 }
 
@@ -185,49 +206,78 @@ impl std::fmt::Debug for SectorClasses {
     }
 }
 
+async fn read_member(
+    feed: &dyn SectorFeed,
+    sector: &SectorId,
+    market: KnownMarket,
+    streak: &mut OutageStreak,
+) -> Option<SectorComposition> {
+    if streak.flow() == BatchFlow::Halt {
+        return None;
+    }
+    match feed.composition(sector, market).await {
+        Ok(composition) => {
+            streak.after_success();
+            Some(composition)
+        }
+        Err(error) => {
+            let _flow = streak.after_read(&error);
+            None
+        }
+    }
+}
+
 async fn fetch(
     feed: &dyn SectorFeed,
     market: KnownMarket,
     now: Timestamp,
-    carry: Option<Arc<Snapshot>>,
+    carry: Option<(Arc<Snapshot>, Refresh)>,
 ) -> Result<Snapshot, FailureWait> {
     let catalog = feed
         .catalog()
         .await
         .map_err(|error| FailureWait::of(&error))?;
-    let held = carry.as_ref().map_or(&[][..], |kept| kept.compositions());
+    let previous = carry.as_ref().map(|(kept, _refresh)| kept.as_ref());
+    let refresh = carry
+        .as_ref()
+        .map_or(Refresh::Full, |(_kept, refresh)| *refresh);
     let mut compositions = Vec::new();
-    let mut coverage = CatalogCoverage::Complete;
+    let mut unread = Vec::new();
     let mut streak = OutageStreak::new();
     for sector in catalog
         .sectors()
         .iter()
         .filter(|row| row.depth() == SectorDepth::Major)
     {
-        if let Some(kept) = held.iter().find(|kept| kept.sector() == sector.id()) {
+        let settled = previous.and_then(|kept| kept.settled(sector.id()));
+        if refresh == Refresh::Missing
+            && let Some(kept) = settled
+        {
             compositions.push(kept.clone());
             continue;
         }
-        if streak.flow() == BatchFlow::Halt {
-            coverage = CatalogCoverage::Partial;
+        if let Some(composition) = read_member(feed, sector.id(), market, &mut streak).await {
+            compositions.push(composition);
             continue;
         }
-        match feed.composition(sector.id(), market).await {
-            Ok(composition) => {
-                streak.after_success();
-                compositions.push(composition);
-            }
-            Err(error) => {
-                coverage = CatalogCoverage::Partial;
-                let _flow = streak.after_read(&error);
-            }
+        unread.push(sector.id().clone());
+        if let Some(kept) = previous.and_then(|kept| kept.held(sector.id())) {
+            compositions.push(kept.clone());
         }
     }
     Ok(Snapshot {
-        coverage,
-        origin: carry.as_ref().map_or(now, |kept| kept.origin),
+        coverage: if unread.is_empty() {
+            CatalogCoverage::Complete
+        } else {
+            CatalogCoverage::Partial
+        },
+        origin: match (previous, refresh) {
+            (Some(kept), Refresh::Missing) => kept.origin,
+            (None, _) | (_, Refresh::Full) => now,
+        },
         catalog,
         compositions,
+        unread,
     })
 }
 
@@ -246,7 +296,7 @@ fn reuse(
             Reuse::Keep
         }
         Lookup::Stale(snapshot, ..) => snapshot.after_failure(now),
-        Lookup::Failed(..) => Reuse::Refetch(None),
+        Lookup::Failed(..) => Reuse::Fresh,
     }
 }
 
@@ -270,16 +320,18 @@ impl SectorClasses {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let (carry, previous) = match cache.get(&market) {
+        let carry = match cache.get(&market) {
             Some(cached) => {
                 let state = cached.result.borrow().clone();
                 match reuse(&state, cached.started, now, retry_after_failure) {
                     Reuse::Keep => return cached.result.clone(),
-                    Reuse::Refetch(carry) => (carry, state.served()),
+                    Reuse::Fresh => None,
+                    Reuse::Refetch(kept, refresh) => Some((kept, refresh)),
                 }
             }
-            None => (None, None),
+            None => None,
         };
+        let previous = carry.as_ref().map(|(kept, _refresh)| Arc::clone(kept));
         let (sender, result) = watch::channel(Lookup::Pending);
         let feed = Arc::clone(&self.feed);
         let clock = Arc::clone(&self.clock);
