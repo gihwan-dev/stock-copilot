@@ -1,6 +1,6 @@
 use crate::{
-    AiRunId, BatchFlow, DeliveryReport, EventBus, PortError, ReasoningEffort, SystemFailure,
-    SystemPort, SystemPortError,
+    AiRunId, BatchFlow, DeliveryReport, EventBus, OutageStreak, PortError, ReasoningEffort,
+    SystemFailure, SystemPort, SystemPortError,
 };
 use domain::{
     BrierComparison, Calibration, CalibrationError, CalibrationEstimateId, CalibrationKey,
@@ -144,9 +144,10 @@ impl<'a, Repository: EstimateResolutionRepository, Data: ResolutionMarketData>
     pub async fn execute(&self, now: Timestamp) -> Result<Vec<ResolutionReport>, SystemPortError> {
         let records = self.repository.pending_submissions().await?;
         let mut reports = Vec::with_capacity(records.len());
+        let mut streak = OutageStreak::new();
         for record in records {
             let id = record.task_id().as_estimate_id().clone();
-            let (status, flow) = self.resolve(&record, now).await;
+            let (status, flow) = self.resolve(&record, now, &mut streak).await;
             reports.push(ResolutionReport { id, status });
             if flow == BatchFlow::Halt {
                 break;
@@ -159,15 +160,22 @@ impl<'a, Repository: EstimateResolutionRepository, Data: ResolutionMarketData>
         &self,
         record: &EstimateSubmissionRecord<AiRunId, ReasoningEffort>,
         now: Timestamp,
+        streak: &mut OutageStreak,
     ) -> (ResolutionStatus, BatchFlow) {
         match self.data.inputs(record, now).await {
-            Ok(input) => (self.settle(record, &input, now).await, BatchFlow::Continue),
+            Ok(input) => {
+                streak.after_success();
+                (self.settle(record, &input, now).await, BatchFlow::Continue)
+            }
             Err(reason) => {
                 let flow = match reason {
-                    ResolutionDataIssue::Read(error) => BatchFlow::after_read(&error),
+                    ResolutionDataIssue::Read(error) => streak.after_read(&error),
                     ResolutionDataIssue::Incomplete(_)
                     | ResolutionDataIssue::Storage(_)
-                    | ResolutionDataIssue::Calibration(_) => BatchFlow::Continue,
+                    | ResolutionDataIssue::Calibration(_) => {
+                        streak.after_success();
+                        BatchFlow::Continue
+                    }
                 };
                 (self.unavailable(record, reason).await, flow)
             }

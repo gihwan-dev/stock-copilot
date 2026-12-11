@@ -1,6 +1,6 @@
 use std::future::Future;
 
-use crate::{BatchFlow, PortError, RecordOutcome, SystemPortError};
+use crate::{BatchFlow, OutageStreak, PortError, RecordOutcome, SystemPortError};
 use domain::{
     Candle, KnownMarket, OutcomeHorizon, ResolvedRuleOutcome, RuleOutcomeUnavailable,
     RuleSignalOutcome, RuleSignalOutcomeInput, RuleSignalOutcomeRecord, RuleSignalSnapshot,
@@ -80,11 +80,12 @@ impl<'a, Repository: RuleSignalSnapshotRepository, Data: RuleOutcomeMarketData>
     ) -> Result<Vec<RuleOutcomeReport>, SystemPortError> {
         let pending = self.repository.snapshots_needing_outcome(market).await?;
         let mut reports = Vec::new();
+        let mut streak = OutageStreak::new();
         for item in pending {
             if item.missing_horizons.is_empty() {
                 continue;
             }
-            let (found, flow) = self.resolve_item(&item, now).await;
+            let (found, flow) = self.resolve_item(&item, now, &mut streak).await;
             reports.extend(found);
             if flow == BatchFlow::Halt {
                 break;
@@ -97,6 +98,7 @@ impl<'a, Repository: RuleSignalSnapshotRepository, Data: RuleOutcomeMarketData>
         &self,
         item: &PendingRuleSnapshot,
         now: Timestamp,
+        streak: &mut OutageStreak,
     ) -> (Vec<RuleOutcomeReport>, BatchFlow) {
         let candles = match self.data.candles(&item.snapshot, now).await {
             Ok(found) => found,
@@ -110,9 +112,10 @@ impl<'a, Repository: RuleSignalSnapshotRepository, Data: RuleOutcomeMarketData>
                         status: RuleOutcomeStep::ReadFailed(error),
                     })
                     .collect();
-                return (failed, BatchFlow::after_read(&error));
+                return (failed, streak.after_read(&error));
             }
         };
+        streak.after_success();
         let mut reports = Vec::with_capacity(item.missing_horizons.len());
         for horizon in &item.missing_horizons {
             let status = self
@@ -533,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn a_network_or_rate_limit_read_failure_skips_the_rest_of_the_round() {
+    fn network_or_rate_limit_failures_on_two_snapshots_in_a_row_stop_the_round() {
         for cause in [UnavailableCause::Network, UnavailableCause::RateLimited] {
             let repo = three_pending();
             let data = failing_reads(cause);
@@ -542,16 +545,16 @@ mod tests {
                 ResolveRuleSignalOutcomes::new(&repo, &data).execute(KnownMarket::Kr, at(30)),
             )
             .expect("실행");
-            assert_eq!(data.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert_eq!(data.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
             assert_eq!(
                 reports
                     .iter()
                     .map(|report| report.snapshot_id.clone())
                     .collect::<Vec<_>>(),
-                vec![
-                    RuleSignalSnapshotId::try_new("snap-a").expect("ID"),
-                    RuleSignalSnapshotId::try_new("snap-a").expect("ID"),
-                ]
+                ["snap-a", "snap-a", "snap-b", "snap-b"]
+                    .into_iter()
+                    .map(|id| RuleSignalSnapshotId::try_new(id).expect("ID"))
+                    .collect::<Vec<_>>()
             );
             assert!(
                 reports
@@ -559,6 +562,50 @@ mod tests {
                     .all(|report| report.status == RuleOutcomeStep::ReadFailed(error))
             );
             assert!(repo.recorded.read().expect("잠금").is_empty());
+        }
+    }
+
+    struct OneBrokenSnapshot {
+        broken: RuleSignalSnapshotId,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl RuleOutcomeMarketData for OneBrokenSnapshot {
+        fn candles(
+            &self,
+            snapshot: &RuleSignalSnapshot,
+            _now: Timestamp,
+        ) -> impl Future<Output = Result<RuleOutcomeCandles, PortError>> + Send {
+            let _seen = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::future::ready(if snapshot.snapshot_id() == &self.broken {
+                failing_reads(UnavailableCause::Network).result
+            } else {
+                Ok(RuleOutcomeCandles {
+                    bars: Vec::new(),
+                    benchmark: Vec::new(),
+                })
+            })
+        }
+    }
+
+    #[test]
+    fn one_snapshot_that_keeps_failing_does_not_hold_back_the_ones_after_it() {
+        for broken in ["snap-a", "snap-b"] {
+            let data = OneBrokenSnapshot {
+                broken: RuleSignalSnapshotId::try_new(broken).expect("ID"),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            };
+            let reports = block_on(
+                ResolveRuleSignalOutcomes::new(&three_pending(), &data)
+                    .execute(KnownMarket::Kr, at(30)),
+            )
+            .expect("실행");
+            assert_eq!(
+                data.calls.load(std::sync::atomic::Ordering::SeqCst),
+                3,
+                "{broken}"
+            );
+            assert_eq!(reports.len(), 6, "{broken}");
         }
     }
 

@@ -402,10 +402,10 @@ fn an_unreachable_sector_list_waits_a_minute_before_the_snapshot_path_asks_again
 }
 
 #[test]
-fn a_network_or_rate_limit_failure_stops_reading_the_remaining_sector_members() {
+fn network_or_rate_limit_failures_on_two_sectors_in_a_row_stop_reading_the_remaining_members() {
     for (cause, expected) in [
-        (application::UnavailableCause::Network, 1),
-        (application::UnavailableCause::RateLimited, 1),
+        (application::UnavailableCause::Network, 2),
+        (application::UnavailableCause::RateLimited, 2),
         (application::UnavailableCause::ServerError, 3),
     ] {
         let feed = outage_feed(Ok(()), cause);
@@ -417,7 +417,8 @@ fn a_network_or_rate_limit_failure_stops_reading_the_remaining_sector_members() 
 
 struct UnevenFeed {
     failing: application::UnavailableCause,
-    broken: SectorId,
+    broken: std::sync::RwLock<Vec<SectorId>>,
+    catalog_down: std::sync::RwLock<Option<application::UnavailableCause>>,
     catalogs: AtomicUsize,
     members: AtomicUsize,
     broken_reads: AtomicUsize,
@@ -426,6 +427,10 @@ struct UnevenFeed {
 impl SectorFeed for UnevenFeed {
     fn catalog(&self) -> BoxFuture<'_, Result<SectorCatalog, PortError>> {
         let _seen = self.catalogs.fetch_add(1, Ordering::SeqCst);
+        let down = *self.catalog_down.read().expect("목록 상태");
+        if let Some(cause) = down {
+            return Box::pin(std::future::ready(Err(outage(cause))));
+        }
         Box::pin(std::future::ready(Ok(SectorCatalog::from_response(
             ["semiconductor", "battery", "bank"]
                 .into_iter()
@@ -447,7 +452,7 @@ impl SectorFeed for UnevenFeed {
         market: KnownMarket,
     ) -> BoxFuture<'a, Result<SectorComposition, PortError>> {
         let _seen = self.members.fetch_add(1, Ordering::SeqCst);
-        if sector == &self.broken {
+        if self.broken.read().expect("고장 목록").contains(sector) {
             let _broken = self.broken_reads.fetch_add(1, Ordering::SeqCst);
             return Box::pin(std::future::ready(Err(outage(self.failing))));
         }
@@ -473,10 +478,16 @@ impl SectorFeed for UnevenFeed {
     }
 }
 
-fn uneven(failing: application::UnavailableCause, broken: &str) -> Arc<UnevenFeed> {
+fn uneven(failing: application::UnavailableCause, broken: &[&str]) -> Arc<UnevenFeed> {
     Arc::new(UnevenFeed {
         failing,
-        broken: SectorId::try_new(broken).expect("섹터"),
+        broken: std::sync::RwLock::new(
+            broken
+                .iter()
+                .map(|name| SectorId::try_new(name).expect("섹터"))
+                .collect(),
+        ),
+        catalog_down: std::sync::RwLock::new(None),
         catalogs: AtomicUsize::new(0),
         members: AtomicUsize::new(0),
         broken_reads: AtomicUsize::new(0),
@@ -490,7 +501,7 @@ fn moving(start: i64) -> Arc<MovableClock> {
 #[test]
 fn a_partial_refresh_reads_again_only_the_members_that_were_missing() {
     let start = 1_790_000_000;
-    let feed = uneven(application::UnavailableCause::ServerError, "bank");
+    let feed = uneven(application::UnavailableCause::ServerError, &["bank"]);
     let clock = moving(start);
     let classes = SectorClasses::new(
         Arc::<UnevenFeed>::clone(&feed),
@@ -520,7 +531,7 @@ fn a_partial_refresh_reads_again_only_the_members_that_were_missing() {
 #[test]
 fn members_kept_across_partial_refreshes_are_read_again_a_day_after_the_first_read() {
     let start = 1_790_000_000;
-    let feed = uneven(application::UnavailableCause::ServerError, "bank");
+    let feed = uneven(application::UnavailableCause::ServerError, &["bank"]);
     let clock = moving(start);
     let classes = SectorClasses::new(
         Arc::<UnevenFeed>::clone(&feed),
@@ -537,9 +548,35 @@ fn members_kept_across_partial_refreshes_are_read_again_a_day_after_the_first_re
 }
 
 #[test]
-fn a_read_halted_by_an_outage_keeps_what_it_read_and_resumes_at_the_missing_member() {
+fn one_sector_failing_on_the_network_does_not_hold_back_the_ones_after_it() {
+    for cause in [
+        application::UnavailableCause::Network,
+        application::UnavailableCause::RateLimited,
+    ] {
+        let start = 1_790_000_000;
+        let feed = uneven(cause, &["battery"]);
+        let clock = moving(start);
+        let classes = SectorClasses::new(
+            Arc::<UnevenFeed>::clone(&feed),
+            Arc::<MovableClock>::clone(&clock),
+        );
+        let masters = [master("005930", "STOCK")];
+        let _first = classification(&classes, &masters);
+        assert_eq!(feed.members.load(Ordering::SeqCst), 3, "{cause:?}");
+        clock.0.store(start + 900, Ordering::SeqCst);
+        let _second = classification(&classes, &masters);
+        assert_eq!(feed.members.load(Ordering::SeqCst), 4, "{cause:?}");
+        assert_eq!(feed.broken_reads.load(Ordering::SeqCst), 2, "{cause:?}");
+    }
+}
+
+#[test]
+fn a_read_halted_by_two_outages_in_a_row_keeps_what_it_read_and_resumes_at_the_skipped_member() {
     let start = 1_790_000_000;
-    let feed = uneven(application::UnavailableCause::Network, "battery");
+    let feed = uneven(
+        application::UnavailableCause::Network,
+        &["semiconductor", "battery"],
+    );
     let clock = moving(start);
     let classes = SectorClasses::new(
         Arc::<UnevenFeed>::clone(&feed),
@@ -548,9 +585,62 @@ fn a_read_halted_by_an_outage_keeps_what_it_read_and_resumes_at_the_missing_memb
     let masters = [master("005930", "STOCK")];
     let _first = classification(&classes, &masters);
     assert_eq!(feed.members.load(Ordering::SeqCst), 2);
+    feed.broken.write().expect("고장 목록").clear();
     clock.0.store(start + 900, Ordering::SeqCst);
-    let _second = classification(&classes, &masters);
+    let semiconductor = vec![(
+        Symbol::try_new("005930").expect("심볼"),
+        InstrumentClassification::Sector(sector()),
+    )];
+    assert_eq!(classification(&classes, &masters), semiconductor);
+    assert_eq!(feed.members.load(Ordering::SeqCst), 5);
+    assert_eq!(feed.broken_reads.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_sector_list_failure_while_refreshing_a_partial_result_keeps_serving_it() {
+    let start = 1_790_000_000;
+    let feed = uneven(application::UnavailableCause::ServerError, &["bank"]);
+    let clock = moving(start);
+    let classes = SectorClasses::new(
+        Arc::<UnevenFeed>::clone(&feed),
+        Arc::<MovableClock>::clone(&clock),
+    );
+    let masters = [master("005930", "STOCK")];
+    let semiconductor = vec![(
+        Symbol::try_new("005930").expect("심볼"),
+        InstrumentClassification::Sector(sector()),
+    )];
+    assert_eq!(classification(&classes, &masters), semiconductor);
     assert_eq!(feed.members.load(Ordering::SeqCst), 3);
+    *feed.catalog_down.write().expect("목록 상태") = Some(application::UnavailableCause::Network);
+
+    for (offset, catalogs) in [(900, 2), (930, 2), (959, 2)] {
+        clock.0.store(start + offset, Ordering::SeqCst);
+        let served =
+            tauri::async_runtime::block_on(classes.snapshot(KnownMarket::Kr, at(start + offset)))
+                .expect("이전 결과");
+        assert_eq!(served.compositions().len(), 2, "{offset}");
+        assert_eq!(
+            classification(&classes, &masters),
+            semiconductor,
+            "{offset}"
+        );
+        let polled = super::HoldingSectors::read(&masters, Some(&classes), at(start + offset))
+            .expect("대시보드");
+        assert_eq!(polled.refresh, super::SectorRefresh::Settled, "{offset}");
+        assert_eq!(polled.names.len(), 1, "{offset}");
+        assert_eq!(feed.catalogs.load(Ordering::SeqCst), catalogs, "{offset}");
+        assert_eq!(feed.members.load(Ordering::SeqCst), 3, "{offset}");
+    }
+
+    *feed.catalog_down.write().expect("목록 상태") = None;
+    clock.0.store(start + 960, Ordering::SeqCst);
+    let refreshed =
+        tauri::async_runtime::block_on(classes.snapshot(KnownMarket::Kr, at(start + 960)))
+            .expect("다시 읽은 결과");
+    assert_eq!(refreshed.compositions().len(), 2);
+    assert_eq!(feed.catalogs.load(Ordering::SeqCst), 3);
+    assert_eq!(feed.members.load(Ordering::SeqCst), 4);
     assert_eq!(feed.broken_reads.load(Ordering::SeqCst), 2);
 }
 
@@ -558,7 +648,7 @@ fn a_read_halted_by_an_outage_keeps_what_it_read_and_resumes_at_the_missing_memb
 fn dashboard_polling_for_half_an_hour_with_one_failing_sector_does_not_reread_every_minute() {
     use super::HoldingSectors;
     let start = 1_790_000_000;
-    let feed = uneven(application::UnavailableCause::ServerError, "bank");
+    let feed = uneven(application::UnavailableCause::ServerError, &["bank"]);
     let clock = moving(start);
     let classes = SectorClasses::new(
         Arc::<UnevenFeed>::clone(&feed),

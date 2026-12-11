@@ -651,26 +651,31 @@ pub(crate) struct ScoredTarget {
 }
 
 #[derive(Debug)]
-pub(crate) struct GatherHalt(std::sync::RwLock<BatchFlow>);
+pub(crate) struct GatherHalt(std::sync::RwLock<application::OutageStreak>);
 
 impl GatherHalt {
     pub(crate) const fn new() -> Self {
-        Self(std::sync::RwLock::new(BatchFlow::Continue))
+        Self(std::sync::RwLock::new(application::OutageStreak::new()))
     }
 
     fn flow(&self) -> BatchFlow {
         match self.0.read() {
-            Ok(guard) => *guard,
-            Err(poisoned) => *poisoned.into_inner(),
+            Ok(guard) => guard.flow(),
+            Err(poisoned) => poisoned.into_inner().flow(),
         }
     }
 
     fn note(&self, failure: &application::PortError) {
-        if BatchFlow::after_read(failure) == BatchFlow::Halt {
-            match self.0.write() {
-                Ok(mut guard) => *guard = BatchFlow::Halt,
-                Err(poisoned) => *poisoned.into_inner() = BatchFlow::Halt,
-            }
+        let _flow = match self.0.write() {
+            Ok(mut guard) => guard.after_read(failure),
+            Err(poisoned) => poisoned.into_inner().after_read(failure),
+        };
+    }
+
+    fn note_success(&self) {
+        match self.0.write() {
+            Ok(mut guard) => guard.after_success(),
+            Err(poisoned) => poisoned.into_inner().after_success(),
         }
     }
 }
@@ -711,10 +716,16 @@ async fn fetch_daily_candles<B: BrokerRead>(
             PriceAdjustment::Adjusted(domain::AdjustmentBasis::new(read.now)),
         )
         .await
-        .map_err(|failure| {
-            read.halt.note(&failure);
-            candle_gap(failure)
-        })
+        .map_or_else(
+            |failure| {
+                read.halt.note(&failure);
+                Err(candle_gap(failure))
+            },
+            |bars| {
+                read.halt.note_success();
+                Ok(bars)
+            },
+        )
 }
 
 pub(super) const fn candle_gap(failure: application::PortError) -> UiComparisonData {

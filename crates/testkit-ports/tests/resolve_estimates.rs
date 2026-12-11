@@ -1076,22 +1076,36 @@ mod tests {
             )]
         );
     }
-    fn two_reads_after(cause: application::UnavailableCause) -> (Repo, CapturingData) {
-        let mut row = master().row().clone();
-        row.instrument_id = id("sample-b");
-        row.symbol = Symbol::try_new("000660").expect("코드");
-        let second = MasterInstrument::try_new(row).expect("마스터");
-        let tasks = vec![eligible(), eligible_for_master("102", &second)];
+    fn three_reads_with(
+        cause: application::UnavailableCause,
+        broken: usize,
+    ) -> (Repo, CapturingData) {
+        let others: Vec<MasterInstrument> = [("sample-b", "000660"), ("sample-c", "035420")]
+            .into_iter()
+            .map(|(instrument, symbol)| {
+                let mut row = master().row().clone();
+                row.instrument_id = id(instrument);
+                row.symbol = Symbol::try_new(symbol).expect("코드");
+                MasterInstrument::try_new(row).expect("마스터")
+            })
+            .collect();
+        let tasks = vec![
+            eligible(),
+            eligible_for_master("102", &others[0]),
+            eligible_for_master("102", &others[1]),
+        ];
         let repo = setup(&tasks);
         let mut market = data(&tasks);
-        market.0[0].1 = Err(ResolutionDataIssue::Read(application::PortError::new(
-            application::ReadEndpoint::Candles,
-            application::HttpStatus::NotReceived,
-            application::PortErrorKind::Unavailable {
-                cause,
-                retry: application::RetryDelay::Unknown,
-            },
-        )));
+        for entry in market.0.iter_mut().take(broken) {
+            entry.1 = Err(ResolutionDataIssue::Read(application::PortError::new(
+                application::ReadEndpoint::Candles,
+                application::HttpStatus::NotReceived,
+                application::PortErrorKind::Unavailable {
+                    cause,
+                    retry: application::RetryDelay::Unknown,
+                },
+            )));
+        }
         (
             repo,
             CapturingData {
@@ -1101,12 +1115,12 @@ mod tests {
         )
     }
     #[test]
-    fn a_network_or_rate_limit_read_failure_leaves_the_rest_for_the_next_run() {
+    fn network_or_rate_limit_failures_on_two_estimates_in_a_row_leave_the_rest_for_the_next_run() {
         for cause in [
             application::UnavailableCause::Network,
             application::UnavailableCause::RateLimited,
         ] {
-            let (repo, market) = two_reads_after(cause);
+            let (repo, market) = three_reads_with(cause, 3);
             let (bus, collected) = events();
             let reports =
                 run(ResolveEstimates::new(&repo, &market, &bus).execute(day(70))).expect("실행");
@@ -1115,28 +1129,50 @@ mod tests {
                     .iter()
                     .map(|report| report.id.clone())
                     .collect::<Vec<_>>(),
-                vec![task_id("estimate-0")]
+                vec![task_id("estimate-0"), task_id("estimate-1")]
             );
             assert_eq!(
                 *market.calls.read().expect("조회"),
-                vec![(task_id("estimate-0"), day(70))]
+                vec![
+                    (task_id("estimate-0"), day(70)),
+                    (task_id("estimate-1"), day(70))
+                ]
             );
             assert!(collected.read().expect("이벤트").is_empty());
-            assert_eq!(run(repo.pending_submissions()).expect("미판정").len(), 2);
+            assert_eq!(run(repo.pending_submissions()).expect("미판정").len(), 3);
         }
     }
     #[test]
-    fn a_server_error_read_failure_still_resolves_the_next_estimate() {
-        let (repo, market) = two_reads_after(application::UnavailableCause::ServerError);
-        let (bus, collected) = events();
+    fn one_estimate_that_keeps_failing_on_the_network_does_not_hold_back_the_rest() {
+        for cause in [
+            application::UnavailableCause::Network,
+            application::UnavailableCause::RateLimited,
+            application::UnavailableCause::ServerError,
+        ] {
+            let (repo, market) = three_reads_with(cause, 1);
+            let (bus, collected) = events();
+            let reports =
+                run(ResolveEstimates::new(&repo, &market, &bus).execute(day(70))).expect("실행");
+            assert_eq!(reports.len(), 3, "{cause:?}");
+            assert_eq!(market.calls.read().expect("조회").len(), 3, "{cause:?}");
+            assert_eq!(
+                *collected.read().expect("이벤트"),
+                vec![
+                    DomainEvent::EstimateResolved(id("sample-b")),
+                    DomainEvent::EstimateResolved(id("sample-c"))
+                ],
+                "{cause:?}"
+            );
+        }
+    }
+    #[test]
+    fn server_errors_on_every_estimate_still_read_them_all() {
+        let (repo, market) = three_reads_with(application::UnavailableCause::ServerError, 3);
+        let (bus, _collected) = events();
         let reports =
             run(ResolveEstimates::new(&repo, &market, &bus).execute(day(70))).expect("실행");
-        assert_eq!(reports.len(), 2);
-        assert_eq!(market.calls.read().expect("조회").len(), 2);
-        assert_eq!(
-            *collected.read().expect("이벤트"),
-            vec![DomainEvent::EstimateResolved(id("sample-b"))]
-        );
+        assert_eq!(reports.len(), 3);
+        assert_eq!(market.calls.read().expect("조회").len(), 3);
     }
     #[test]
     fn market_read_failure_keeps_endpoint_and_retry_reason_for_the_next_run() {

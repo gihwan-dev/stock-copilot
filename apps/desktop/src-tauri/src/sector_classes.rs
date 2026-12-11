@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 use tokio::sync::watch;
 
-use application::{BatchFlow, Clock, MarketInfo, PortError, PortErrorKind};
+use application::{BatchFlow, Clock, MarketInfo, OutageStreak, PortError, PortErrorKind};
 use domain::{
     DisplayInstrumentName, InstrumentClassification, KnownMarket, MasterInstrument,
     SectorAssignment, SectorAssignmentReason, SectorAssignments, SectorCatalog, SectorComposition,
@@ -86,6 +86,13 @@ impl Snapshot {
             CatalogCoverage::Partial => Reuse::Refetch(Some(Arc::clone(self))),
         }
     }
+
+    fn after_failure(self: &Arc<Self>, now: Timestamp) -> Reuse {
+        if since(self.origin, now) >= REFRESH_SECONDS {
+            return Reuse::Refetch(None);
+        }
+        Reuse::Refetch(Some(Arc::clone(self)))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,7 +132,24 @@ impl FailureWait {
 enum Lookup {
     Pending,
     Ready(Arc<Snapshot>),
+    Stale(Arc<Snapshot>, Timestamp, FailureWait),
     Failed(Timestamp, FailureWait),
+}
+
+impl Lookup {
+    fn failed(previous: Option<Arc<Snapshot>>, at: Timestamp, wait: FailureWait) -> Self {
+        match previous {
+            Some(snapshot) => Self::Stale(snapshot, at, wait),
+            None => Self::Failed(at, wait),
+        }
+    }
+
+    fn served(&self) -> Option<Arc<Snapshot>> {
+        match self {
+            Self::Ready(snapshot) | Self::Stale(snapshot, ..) => Some(Arc::clone(snapshot)),
+            Self::Pending | Self::Failed(..) => None,
+        }
+    }
 }
 
 struct CachedLookup {
@@ -174,7 +198,7 @@ async fn fetch(
     let held = carry.as_ref().map_or(&[][..], |kept| kept.compositions());
     let mut compositions = Vec::new();
     let mut coverage = CatalogCoverage::Complete;
-    let mut flow = BatchFlow::Continue;
+    let mut streak = OutageStreak::new();
     for sector in catalog
         .sectors()
         .iter()
@@ -184,15 +208,18 @@ async fn fetch(
             compositions.push(kept.clone());
             continue;
         }
-        if flow == BatchFlow::Halt {
+        if streak.flow() == BatchFlow::Halt {
             coverage = CatalogCoverage::Partial;
             continue;
         }
         match feed.composition(sector.id(), market).await {
-            Ok(composition) => compositions.push(composition),
+            Ok(composition) => {
+                streak.after_success();
+                compositions.push(composition);
+            }
             Err(error) => {
                 coverage = CatalogCoverage::Partial;
-                flow = BatchFlow::after_read(&error);
+                let _flow = streak.after_read(&error);
             }
         }
     }
@@ -213,11 +240,12 @@ fn reuse(
     match state {
         Lookup::Pending => Reuse::Keep,
         Lookup::Ready(snapshot) => snapshot.reuse(started, now),
-        Lookup::Failed(at, wait)
+        Lookup::Stale(_, at, wait) | Lookup::Failed(at, wait)
             if since(*at, now) < wait.at_least(retry_after_failure).as_secs().cast_signed() =>
         {
             Reuse::Keep
         }
+        Lookup::Stale(snapshot, ..) => snapshot.after_failure(now),
         Lookup::Failed(..) => Reuse::Refetch(None),
     }
 }
@@ -242,27 +270,22 @@ impl SectorClasses {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let carry = match cache.get(&market) {
+        let (carry, previous) = match cache.get(&market) {
             Some(cached) => {
-                let decision = reuse(
-                    &cached.result.borrow(),
-                    cached.started,
-                    now,
-                    retry_after_failure,
-                );
-                match decision {
+                let state = cached.result.borrow().clone();
+                match reuse(&state, cached.started, now, retry_after_failure) {
                     Reuse::Keep => return cached.result.clone(),
-                    Reuse::Refetch(carry) => carry,
+                    Reuse::Refetch(carry) => (carry, state.served()),
                 }
             }
-            None => None,
+            None => (None, None),
         };
         let (sender, result) = watch::channel(Lookup::Pending);
         let feed = Arc::clone(&self.feed);
         let clock = Arc::clone(&self.clock);
         tauri::async_runtime::spawn(async move {
             let response = fetch(feed.as_ref(), market, now, carry).await.map_or_else(
-                |wait| Lookup::Failed(clock.now(), wait),
+                |wait| Lookup::failed(previous, clock.now(), wait),
                 |value| Lookup::Ready(Arc::new(value)),
             );
             sender.send_replace(response);
@@ -292,14 +315,11 @@ impl SectorClasses {
         response
             .wait_for(|current| match current {
                 Lookup::Pending => false,
-                Lookup::Ready(_) | Lookup::Failed(..) => true,
+                Lookup::Ready(_) | Lookup::Stale(..) | Lookup::Failed(..) => true,
             })
             .await
             .ok()
-            .and_then(|state| match &*state {
-                Lookup::Ready(snapshot) => Some(Arc::clone(snapshot)),
-                Lookup::Pending | Lookup::Failed(..) => None,
-            })
+            .and_then(|state| state.served())
     }
 
     pub(crate) async fn compositions(&self, market: KnownMarket) -> Option<Vec<SectorComposition>> {
@@ -367,7 +387,7 @@ impl HoldingSectors {
                 self.refresh = SectorRefresh::Pending;
                 return fallback;
             }
-            Lookup::Ready(snapshot) => snapshot,
+            Lookup::Ready(snapshot) | Lookup::Stale(snapshot, ..) => snapshot,
         };
         let Ok(classified) =
             sector_assignment_from_compositions(master, &snapshot.catalog, &snapshot.compositions)

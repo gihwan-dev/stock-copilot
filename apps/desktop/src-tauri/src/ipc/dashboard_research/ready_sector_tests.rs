@@ -234,20 +234,77 @@ fn candle_outage(cause: application::UnavailableCause) -> application::PortError
     )
 }
 
+struct WatchedStatements {
+    slow: Option<Symbol>,
+    seen: std::sync::RwLock<Vec<Symbol>>,
+}
+
+impl WatchedStatements {
+    fn new(slow: Option<&str>) -> Self {
+        Self {
+            slow: slow.map(|code| Symbol::try_new(code).expect("종목")),
+            seen: std::sync::RwLock::new(Vec::new()),
+        }
+    }
+
+    fn read_symbols(&self) -> usize {
+        let mut seen = self.seen.read().expect("기록").clone();
+        seen.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+        seen.dedup();
+        seen.len()
+    }
+}
+
+impl Fundamentals for WatchedStatements {
+    fn statements(
+        &self,
+        symbol: &Symbol,
+        period_end: CalendarDate,
+    ) -> impl Future<Output = Result<DataAvailability<Vec<FinancialStatement>>, InformationError>> + Send
+    {
+        self.seen.write().expect("기록").push(symbol.clone());
+        let pause = self.slow.as_ref().filter(|slow| *slow == symbol).cloned();
+        let reply = ConsolidatedStatements.statements(symbol, period_end);
+        async move {
+            if pause.is_some() {
+                tokio::task::yield_now().await;
+            }
+            reply.await
+        }
+    }
+
+    fn share_count(
+        &self,
+        symbol: &Symbol,
+        period_end: CalendarDate,
+    ) -> impl Future<Output = Result<DataAvailability<FinancialFact>, InformationError>> + Send
+    {
+        ConsolidatedStatements.share_count(symbol, period_end)
+    }
+}
+
+struct Gathered {
+    candle_reads: usize,
+    statement_reads: usize,
+    rows: Vec<UiComparisonDataProbe>,
+}
+
 fn gathered_after(
-    failures: &[application::UnavailableCause],
-) -> (usize, Vec<UiComparisonDataProbe>) {
+    replies: Vec<Result<Vec<Candle>, application::PortError>>,
+    slow: Option<&str>,
+) -> Gathered {
     let targets = three_targets();
     let broker = ScriptedBrokerRead::default();
-    for cause in failures {
-        broker.script_candles().push(Err(candle_outage(*cause)));
+    for reply in replies {
+        broker.script_candles().push(reply);
     }
+    let statements = WatchedStatements::new(slow);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
         .expect("런타임");
     let gathered = runtime.block_on(deterministic::gather_comparison(
-        &ConsolidatedStatements,
+        &statements,
         &broker,
         &targets,
         deterministic::GatherPlan {
@@ -258,38 +315,94 @@ fn gathered_after(
     ));
     let rows =
         deterministic::rows_from_gathered(&InstrumentDirectory::default(), &targets, &gathered);
-    (
-        broker.calls().len(),
-        rows.into_iter()
+    Gathered {
+        candle_reads: broker.calls().len(),
+        statement_reads: statements.read_symbols(),
+        rows: rows
+            .into_iter()
             .map(|row| UiComparisonDataProbe(row.data))
             .collect(),
-    )
+    }
+}
+
+fn deferred_rows(gathered: &Gathered) -> usize {
+    gathered
+        .rows
+        .iter()
+        .filter(|row| **row == UiComparisonDataProbe(super::UiComparisonData::Deferred))
+        .count()
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct UiComparisonDataProbe(super::UiComparisonData);
 
 #[test]
-fn a_network_or_rate_limit_candle_failure_defers_the_rest_without_reading_them() {
+fn network_or_rate_limit_candle_failures_on_two_candidates_in_a_row_defer_the_rest_unread() {
     for cause in [
         application::UnavailableCause::Network,
         application::UnavailableCause::RateLimited,
     ] {
-        let (calls, rows) = gathered_after(&[cause]);
-        assert_eq!(calls, 1, "{cause:?}");
-        assert_eq!(
-            rows,
-            (0_u8..3_u8)
-                .map(|_| UiComparisonDataProbe(super::UiComparisonData::Deferred))
-                .collect::<Vec<_>>()
+        let gathered = gathered_after(
+            vec![
+                Err(candle_outage(cause)),
+                Err(candle_outage(cause)),
+                Ok(daily_candles("005930")),
+            ],
+            None,
         );
+        assert_eq!(gathered.candle_reads, 2, "{cause:?}");
+        assert_eq!(gathered.statement_reads, 2, "{cause:?}");
+        assert_eq!(deferred_rows(&gathered), 3, "{cause:?}");
+    }
+}
+
+#[test]
+fn a_candidate_already_reading_statements_when_the_round_stops_skips_its_candles() {
+    let cause = application::UnavailableCause::Network;
+    let gathered = gathered_after(
+        vec![
+            Err(candle_outage(cause)),
+            Err(candle_outage(cause)),
+            Ok(daily_candles("005930")),
+        ],
+        Some("035420"),
+    );
+    assert_eq!(gathered.statement_reads, 3);
+    assert_eq!(gathered.candle_reads, 2);
+    assert_eq!(deferred_rows(&gathered), 3);
+}
+
+#[test]
+fn one_candidate_failing_on_the_network_does_not_hold_back_the_others() {
+    for cause in [
+        application::UnavailableCause::Network,
+        application::UnavailableCause::RateLimited,
+    ] {
+        let gathered = gathered_after(
+            vec![
+                Err(candle_outage(cause)),
+                Ok(daily_candles("005930")),
+                Ok(daily_candles("005930")),
+            ],
+            None,
+        );
+        assert_eq!(gathered.candle_reads, 3, "{cause:?}");
+        assert_eq!(gathered.statement_reads, 3, "{cause:?}");
+        assert_eq!(deferred_rows(&gathered), 1, "{cause:?}");
     }
 }
 
 #[test]
 fn a_server_error_still_reads_every_comparison_candidate() {
     let cause = application::UnavailableCause::ServerError;
-    let (calls, rows) = gathered_after(&[cause, cause, cause]);
-    assert_eq!(calls, 3);
-    assert_eq!(rows.len(), 3);
+    let gathered = gathered_after(
+        vec![
+            Err(candle_outage(cause)),
+            Err(candle_outage(cause)),
+            Err(candle_outage(cause)),
+        ],
+        None,
+    );
+    assert_eq!(gathered.candle_reads, 3);
+    assert_eq!(gathered.rows.len(), 3);
 }

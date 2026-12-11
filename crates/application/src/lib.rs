@@ -272,7 +272,7 @@ pub use compute_performance::{
     SettledRowsSource,
 };
 mod batch_flow;
-pub use batch_flow::BatchFlow;
+pub use batch_flow::{BatchFlow, OutageStreak};
 mod diagnostics;
 pub use diagnostics::{
     BrokerCall, CallMethod, CallResult, ChatFailureDiagnosis, DiagnosticEvent, DiagnosticText,
