@@ -185,7 +185,7 @@ test("Card activity slot keeps stable header height for live cards and preserves
     </Card>,
   );
   dom.has(must(parseFreeText("min-h-toolbar-height")));
-  dom.has(must(parseFreeText('role="status"')));
+  dom.lacks(must(parseFreeText('role="status"')));
   dom.has(must(parseFreeText(body)));
   fetching.unmount();
 

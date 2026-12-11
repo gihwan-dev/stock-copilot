@@ -141,6 +141,12 @@
   }
 }
 
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
 @utility markdown-bullets {
   list-style-type: disc;
 }
@@ -255,6 +261,10 @@
 
 @utility spin-indicator {
   animation: spin calc(var(--transition-duration-flash) * 2) linear infinite;
+}
+
+@utility fade-in-indicator {
+  animation: fade-in var(--transition-duration-fast) var(--ease-out);
 }
 
 @utility w-switch {

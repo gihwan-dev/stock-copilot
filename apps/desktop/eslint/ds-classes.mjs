@@ -92,6 +92,7 @@ export const DS_KEYWORDS = [
   "w-switch",
   "rotate-disclosure",
   "spin-indicator",
+  "fade-in-indicator",
   "animate-none",
   "border-t-hairline",
   "text-left",

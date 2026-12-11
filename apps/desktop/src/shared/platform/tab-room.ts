@@ -1,10 +1,14 @@
-import { useLayoutEffect, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import {
+  dockLoadingPace,
   dockTabMeasure,
+  revealedDockLoading,
   nextDockTabRoom,
   screenPx as px,
+  type DockLoadingReveal,
   type DockTabMeasure,
   type DockTabRoom,
+  type DockWidgetLoading,
 } from "../lib";
 
 type Bar = { readonly strip: HTMLElement; readonly tabs: Element };
@@ -100,4 +104,36 @@ export const useFocusHandoff = (
       neighbour(slot)?.focus();
     };
   }, [badgeRef]);
+};
+
+type Phase = DockWidgetLoading["phase"];
+
+const after = (
+  ms: (typeof dockLoadingPace)[keyof typeof dockLoadingPace],
+  done: () => void,
+): (() => void) => {
+  const t = setTimeout(done, ms);
+  return (): void => {
+    clearTimeout(t);
+  };
+};
+
+export const useLoadingReveal = (phase: Phase): Phase => {
+  const [reveal, setReveal] = useState<DockLoadingReveal>("hidden");
+  if (reveal === "settled" && phase === "idle") setReveal("hidden");
+  const waiting =
+    reveal === "hidden" && phase === "fetching" ? "waiting" : "still";
+  useEffect(() => {
+    if (waiting === "still") return undefined;
+    return after(dockLoadingPace.revealMs, () => {
+      setReveal("fresh");
+    });
+  }, [waiting]);
+  useEffect(() => {
+    if (reveal !== "fresh") return undefined;
+    return after(dockLoadingPace.holdMs, () => {
+      setReveal("settled");
+    });
+  }, [reveal]);
+  return revealedDockLoading(reveal, phase);
 };

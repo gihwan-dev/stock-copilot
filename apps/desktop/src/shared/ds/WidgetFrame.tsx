@@ -10,10 +10,6 @@ const frameClasses = {
 } as const;
 
 export type WidgetMetaPlace = "frame" | "card";
-export type CardActivity = {
-  readonly phase: "idle" | "fetching";
-  readonly label: UiText;
-};
 type Widget = {
   readonly title: UiText;
   readonly presentation: "static" | "tab";
