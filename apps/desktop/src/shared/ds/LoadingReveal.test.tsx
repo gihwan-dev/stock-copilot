@@ -191,8 +191,31 @@ test("a remounted tab bar badge stays visible while the same panel is still load
   first.unmount();
   html.lacks(frag("data-dock-loading"));
   const second: Mounted = render(dockAt("economy", "fetching"));
-  onTestFinished(second.unmount);
   html.has(frag("data-dock-loading"));
+  second.rerender(dockAt("economy", "idle"));
+  html.lacks(frag("data-dock-loading"));
+  second.unmount();
+  wait(399);
+  wait(1);
+  const third: Mounted = render(dockAt("economy", "fetching"));
+  onTestFinished(third.unmount);
+  html.lacks(frag("data-dock-loading"));
+});
+
+test("a badge left long ago is not restored on the next mount", async ({
+  onTestFinished,
+}) => {
+  const html = await setupDom(onTestFinished);
+  const first: Mounted = render(dockAt("positions", "fetching"));
+  wait(399);
+  wait(1);
+  html.has(frag("data-dock-loading"));
+  first.unmount();
+  wait(399);
+  wait(1);
+  const second: Mounted = render(dockAt("positions", "fetching"));
+  onTestFinished(second.unmount);
+  html.lacks(frag("data-dock-loading"));
 });
 
 test("switching the selected panel follows each panel's own reveal state", async ({
@@ -208,12 +231,13 @@ test("switching the selected panel follows each panel's own reveal state", async
   html.lacks(frag("data-dock-loading"));
   wait(399);
   html.lacks(frag("data-dock-loading"));
-  wait(1);
-  html.has(frag("data-dock-loading"));
   mounted.rerender(dockAt("holdings", "fetching"));
   html.has(frag("data-dock-loading"));
   mounted.rerender(dockAt("holdings", "idle"));
-  html.has(frag("data-dock-loading"));
-  wait(2000);
   html.lacks(frag("data-dock-loading"));
+  mounted.rerender(dockAt("allocation", "fetching"));
+  html.lacks(frag("data-dock-loading"));
+  wait(399);
+  wait(1);
+  html.has(frag("data-dock-loading"));
 });

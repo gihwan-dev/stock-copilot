@@ -117,14 +117,23 @@ const revealStore = new QueryClient({
 });
 const revealKey = (panel: DockPanel): readonly ["loading-reveal", DockPanel] =>
   ["loading-reveal", panel] as const;
+type RevealEntry = { readonly reveal: DockLoadingReveal };
+const leftRecently = (panel: DockPanel): "recent" | "stale" => {
+  const left = revealStore.getQueryState<RevealEntry>(revealKey(panel));
+  return left?.data !== undefined &&
+    Date.now() - left.dataUpdatedAt < dockLoadingPace.revealMs
+    ? "recent"
+    : "stale";
+};
 const storedReveal = (
   phase: Phase,
   panel: DockPanel | undefined,
 ): DockLoadingReveal =>
-  phase === "idle" || panel === undefined
-    ? "hidden"
-    : (revealStore.getQueryData<DockLoadingReveal>(revealKey(panel)) ??
-      "hidden");
+  phase === "fetching" &&
+  panel !== undefined &&
+  leftRecently(panel) === "recent"
+    ? "settled"
+    : "hidden";
 
 type RevealState = {
   readonly owner: DockPanel | undefined;
@@ -152,11 +161,16 @@ export const useLoadingReveal = (phase: Phase, panel?: DockPanel): Phase => {
       setState((prev) => ({ ...prev, reveal: next }));
     };
   useEffect(() => {
-    if (panel !== undefined && state.owner === panel)
-      revealStore.setQueryData<DockLoadingReveal>(
-        revealKey(panel),
-        state.reveal,
-      );
+    if (panel === undefined || state.owner !== panel) return undefined;
+    const key = revealKey(panel);
+    if (state.reveal === "hidden") {
+      revealStore.removeQueries({ queryKey: key, exact: true });
+      return undefined;
+    }
+    const entry: RevealEntry = { reveal: state.reveal };
+    return (): void => {
+      revealStore.setQueryData<RevealEntry>(key, entry);
+    };
   }, [panel, state]);
   const waiting =
     reveal === "hidden" && phase === "fetching" ? "waiting" : "still";
