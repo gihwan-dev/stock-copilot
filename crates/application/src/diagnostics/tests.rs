@@ -136,3 +136,19 @@ fn sync_result_follows_the_stored_outcome() {
         SyncResult::AccessBlocked
     );
 }
+
+#[test]
+fn quota_counts_keep_the_header_number_they_were_given() {
+    for value in [0_u64, 5_u64, 1_800_000_000_u64] {
+        assert_eq!(*crate::QuotaCount::new(value).as_u64(), value);
+    }
+    assert_eq!(
+        crate::RateQuota::default(),
+        crate::RateQuota {
+            limit: None,
+            remaining: None,
+            reset: None,
+            retry_after: None,
+        }
+    );
+}

@@ -8,8 +8,9 @@ use application::{
     BrokerCall, CallMethod, CallResult, ChatFailureDiagnosis, Clock, DiagnosticEvent,
     DiagnosticsSink, FeedDiagnosis, FeedFailure, FeedRunResult, JobDiagnosis, JobRunNote,
     MarketToolName, ParseDropDiagnosis, ParseDropReason, ParseDropSource, ParseDropStage,
-    SourceCall, StreamFailureKind, SyncDiagnosis, SyncFailureReason, SyncJob, SyncResult,
-    TokenIssue, ToolReadDiagnosis, ToolReadResult, TransportFailure, sync_failure_reason,
+    RateQuota, SourceCall, StreamFailureKind, SyncDiagnosis, SyncFailureReason, SyncJob,
+    SyncResult, TokenIssue, ToolReadDiagnosis, ToolReadResult, TransportFailure,
+    sync_failure_reason,
 };
 use domain::{TimeSpan, Timestamp};
 
@@ -527,14 +528,42 @@ fn describe_source_call(call: &SourceCall) -> String {
         call.source,
         call.host.as_str()
     );
-    let _status = match call.result {
-        CallResult::Status(status) => write!(line, " status={}", status.as_u16()),
-        CallResult::Transport(failure) => write!(line, " transport={}", transport_name(failure)),
-    };
+    write_result(&mut line, call.result);
     if let Some(duration) = call.duration.and_then(millis) {
         let _duration = write!(line, " ms={duration}");
     }
     line
+}
+
+fn write_result(line: &mut String, result: CallResult) {
+    let _result = match result {
+        CallResult::Status(status) => write!(line, " status={}", status.as_u16()),
+        CallResult::Transport(failure) => write!(line, " transport={}", transport_name(failure)),
+        CallResult::StatusWithQuota(status, quota) => {
+            let _status = write!(line, " status={}", status.as_u16());
+            write_quota(line, &quota)
+        }
+        CallResult::Paused(hold) => {
+            write!(line, " circuit=open hold_s={}", hold.as_parts().0.as_u64())
+        }
+        CallResult::Resumed(skipped) => {
+            write!(line, " circuit=closed skipped={}", skipped.as_u32())
+        }
+    };
+}
+
+fn write_quota(line: &mut String, quota: &RateQuota) -> std::fmt::Result {
+    for (name, value) in [
+        ("limit", quota.limit),
+        ("remaining", quota.remaining),
+        ("reset", quota.reset),
+        ("retry_after", quota.retry_after),
+    ] {
+        if let Some(count) = value {
+            write!(line, " {name}={}", count.as_u64())?;
+        }
+    }
+    Ok(())
 }
 
 fn describe_call(call: &BrokerCall) -> String {
@@ -543,10 +572,7 @@ fn describe_call(call: &BrokerCall) -> String {
         CallMethod::Post => "POST",
     };
     let mut line = format!("toss-call {method} {}", call.path.as_str());
-    let _status = match call.result {
-        CallResult::Status(status) => write!(line, " status={}", status.as_u16()),
-        CallResult::Transport(failure) => write!(line, " transport={}", transport_name(failure)),
-    };
+    write_result(&mut line, call.result);
     if let Some(code) = &call.code {
         let _code = write!(line, " code={}", code.as_str());
     }

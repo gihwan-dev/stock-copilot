@@ -321,3 +321,60 @@ fn a_failed_chat_turn_is_one_line_with_reason_decode_kind_size_and_last_tool_onl
         assert!(!line.contains('\n'));
     }
 }
+
+#[test]
+fn quota_numbers_and_connection_holds_are_written_as_numbers_only() {
+    use super::{CallRouting, CallTally};
+    use application::{CollectedCount, QuotaCount, RateQuota, SourceCall};
+    let quota = RateQuota {
+        limit: Some(QuotaCount::new(5)),
+        remaining: Some(QuotaCount::new(0)),
+        reset: None,
+        retry_after: Some(QuotaCount::new(2)),
+    };
+    let hold = TimeSpan::try_new(SpanSeconds::new(4), Nanosecond::new(0)).expect("hold");
+    let cases = [
+        (
+            call(
+                CallResult::StatusWithQuota(HttpStatusCode::new(429), quota),
+                Some("rate-limit-exceeded"),
+            ),
+            "2027-01-15T17:00:00+09:00 toss-call GET /api/v1/holdings status=429 limit=5 remaining=0 retry_after=2 code=rate-limit-exceeded request=req-731 ms=1234",
+        ),
+        (
+            call(
+                CallResult::StatusWithQuota(
+                    HttpStatusCode::new(503),
+                    RateQuota {
+                        reset: Some(QuotaCount::new(30)),
+                        ..RateQuota::default()
+                    },
+                ),
+                None,
+            ),
+            "2027-01-15T17:00:00+09:00 toss-call GET /api/v1/holdings status=503 reset=30 ms=1234",
+        ),
+        (
+            call(CallResult::Paused(hold), None),
+            "2027-01-15T17:00:00+09:00 toss-call GET /api/v1/holdings circuit=open hold_s=4 ms=1234",
+        ),
+        (
+            call(CallResult::Resumed(CollectedCount::new(812)), None),
+            "2027-01-15T17:00:00+09:00 toss-call GET /api/v1/holdings circuit=closed skipped=812 ms=1234",
+        ),
+        (
+            DiagnosticEvent::SourceCall(SourceCall {
+                source: domain::DataSource::DartFundamentals,
+                host: DiagnosticText::new("opendart.fss.or.kr"),
+                result: CallResult::Paused(hold),
+                duration: None,
+            }),
+            "2027-01-15T17:00:00+09:00 source-call source=DartFundamentals host=opendart.fss.or.kr circuit=open hold_s=4",
+        ),
+    ];
+    let mut tally = CallTally::default();
+    for (event, expected) in cases {
+        assert_eq!(format_line(at(), &event), expected);
+        assert_eq!(tally.observe(at(), &event), (CallRouting::WriteNow, None));
+    }
+}

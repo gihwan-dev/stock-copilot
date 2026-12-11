@@ -410,7 +410,7 @@ where
     async fn sectors(&self) -> Result<Vec<SectorComposition>, PortError> {
         Ok(
             match self.data.sector_snapshot(self.market, self.now).await {
-                Ok(snapshot) => snapshot.compositions.clone(),
+                Ok(snapshot) => snapshot.compositions().to_vec(),
                 Err(_unavailable) => Vec::new(),
             },
         )

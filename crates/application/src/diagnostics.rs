@@ -69,9 +69,35 @@ pub enum TransportFailure {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuotaCount(u64);
+
+impl QuotaCount {
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    #[must_use]
+    pub const fn as_u64(&self) -> &u64 {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RateQuota {
+    pub limit: Option<QuotaCount>,
+    pub remaining: Option<QuotaCount>,
+    pub reset: Option<QuotaCount>,
+    pub retry_after: Option<QuotaCount>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallResult {
     Status(HttpStatusCode),
     Transport(TransportFailure),
+    StatusWithQuota(HttpStatusCode, RateQuota),
+    Paused(TimeSpan),
+    Resumed(CollectedCount),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,11 +1,13 @@
 use application::{
     BrokerCall, CallMethod, CallResult, DiagnosticEvent, DiagnosticText, DiagnosticsSink,
-    HttpStatusCode, ReadEndpoint, ResponseMismatch, TransportFailure,
+    HttpStatusCode, QuotaCount, RateQuota, ReadEndpoint, ResponseMismatch, TransportFailure,
 };
 use domain::Timestamp;
 use std::sync::{Arc, OnceLock};
 
-use crate::{ApiErrorCode, OAuthErrorCode, RawResponse, TossErrorBody, TossHttpError};
+use crate::{
+    ApiErrorCode, OAuthErrorCode, RawResponse, ResponseHeaders, TossErrorBody, TossHttpError,
+};
 use application::Clock;
 
 const VALUE: &str = "<value>";
@@ -55,11 +57,22 @@ pub(crate) async fn observed_send(
     start: CallStart<'_>,
     pending: impl Future<Output = Result<reqwest::Response, reqwest::Error>>,
 ) -> Result<reqwest::Response, TossHttpError> {
+    observed_dispatch(clock, start, pending)
+        .await
+        .map_err(|_failure| TossHttpError::Transport)
+}
+
+pub(crate) async fn observed_dispatch(
+    clock: &dyn Clock,
+    start: CallStart<'_>,
+    pending: impl Future<Output = Result<reqwest::Response, reqwest::Error>>,
+) -> Result<reqwest::Response, TransportFailure> {
     match pending.await {
         Ok(response) => Ok(response),
         Err(error) => {
-            record_transport(&finish(clock, start), transport_failure(&error));
-            Err(TossHttpError::Transport)
+            let failure = transport_failure(&error);
+            record_transport(&finish(clock, start), failure);
+            Err(failure)
         }
     }
 }
@@ -76,7 +89,14 @@ pub(crate) async fn observed_receive(
             record_status(&call, response.status(), None);
         }
         Ok(response) => {
-            record_status(&call, response.status(), Some(&response.error_body()));
+            let status = HttpStatusCode::new(response.status());
+            let quota = rate_quota(response.headers());
+            let result = if quota == RateQuota::default() {
+                CallResult::Status(status)
+            } else {
+                CallResult::StatusWithQuota(status, quota)
+            };
+            record_call(&call, result, Some(&response.error_body()));
         }
         Err(TossHttpError::ResponseTooLarge) => {
             record_transport(&call, TransportFailure::TooLarge);
@@ -90,6 +110,23 @@ pub(crate) async fn observed_receive(
         ) => record_transport(&call, TransportFailure::Body),
     }
     received
+}
+
+fn quota_count(value: Option<&str>) -> Option<QuotaCount> {
+    let digits = value?.trim();
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u64>().ok().map(QuotaCount::new)
+}
+
+pub(crate) fn rate_quota(headers: &ResponseHeaders) -> RateQuota {
+    RateQuota {
+        limit: quota_count(headers.limit()),
+        remaining: quota_count(headers.remaining()),
+        reset: quota_count(headers.reset()),
+        retry_after: quota_count(headers.retry_after()),
+    }
 }
 
 fn transport_failure(error: &reqwest::Error) -> TransportFailure {

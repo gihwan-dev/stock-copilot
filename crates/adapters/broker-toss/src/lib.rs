@@ -9,6 +9,7 @@ pub use error_mapping::{
     map_toss_read_error, map_toss_token_error,
 };
 pub use time::{TossDate, TossTimeError, TossTimestamp};
+mod connection_breaker;
 mod endpoint;
 mod http;
 mod request;

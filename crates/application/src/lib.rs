@@ -271,13 +271,16 @@ pub use compute_performance::{
     ComputePerformance, PerformanceHistorySource, PerformanceRunError, PerformanceSummary,
     SettledRowsSource,
 };
+mod batch_flow;
+pub use batch_flow::{BatchFlow, OutageStreak};
 mod diagnostics;
 pub use diagnostics::{
     BrokerCall, CallMethod, CallResult, ChatFailureDiagnosis, DiagnosticEvent, DiagnosticText,
     DiagnosticsSink, FeedDiagnosis, FeedFailure, FeedRunResult, HttpStatusCode, JobDiagnosis,
     JobRunNote, LinkProbe, ParseDropDiagnosis, ParseDropReason, ParseDropSource, ParseDropStage,
-    SourceCall, SyncDiagnosis, SyncFailureReason, SyncJob, SyncResult, TokenIssue,
-    ToolReadDiagnosis, ToolReadResult, TransportFailure, failure_reason, sync_failure_reason,
+    QuotaCount, RateQuota, SourceCall, SyncDiagnosis, SyncFailureReason, SyncJob, SyncResult,
+    TokenIssue, ToolReadDiagnosis, ToolReadResult, TransportFailure, failure_reason,
+    sync_failure_reason,
 };
 mod notifier;
 pub use notifier::{Notification, Notifier};

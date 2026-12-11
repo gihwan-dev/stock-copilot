@@ -8,7 +8,8 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{AUTHORIZATION, CONNECTION, HeaderMap, HeaderValue, UPGRADE};
 use reqwest::{Client, Url};
 
-use crate::diagnostics::{observed_receive, observed_send};
+use crate::connection_breaker::{ConnectionBreaker, Reach};
+use crate::diagnostics::{observed_dispatch, observed_receive, observed_send};
 use crate::endpoint::EndpointMode;
 use crate::{
     ReadRequest, TossEndpoint, TossErrorBody, TossMappedError, TossWsEndpoint, map_toss_read_error,
@@ -50,6 +51,7 @@ pub struct TossHttpClient {
     origin: Url,
     limiter: crate::rate_limiter::RateLimiter,
     clock: Arc<dyn Clock>,
+    breaker: ConnectionBreaker,
 }
 
 impl fmt::Debug for TossHttpClient {
@@ -359,6 +361,7 @@ impl TossHttpClient {
             client,
             origin,
             limiter: crate::rate_limiter::RateLimiter::new(Arc::clone(&clock), wait),
+            breaker: ConnectionBreaker::new(Arc::clone(&clock)),
             clock,
         })
     }
@@ -397,9 +400,12 @@ impl TossHttpClient {
                 self.limiter.lock_yielding(request.group()).await
             }
         };
+        let path = request.path_template();
         let mut attempt = 0_u32;
         loop {
+            self.breaker.admit(path)?;
             self.limiter.admit(&mut budget).await?;
+            self.breaker.admit(path)?;
             let url = request.url(&self.origin);
             let authorization_bytes =
                 SecretValue::new([b"Bearer ", token.as_exposed_secret()].concat());
@@ -412,14 +418,15 @@ impl TossHttpClient {
                 }
                 None => builder,
             };
-            let path = request.path_template();
             let started = self.clock.now();
-            let transport = observed_send(
+            let sent = observed_dispatch(
                 self.clock.as_ref(),
                 (CallMethod::Get, path, started),
                 authenticated.send(),
             )
-            .await?;
+            .await;
+            self.breaker.observe(path, started, Reach::of(&sent));
+            let transport = sent.map_err(|_failure| TossHttpError::Transport)?;
             budget.observe(header(transport.headers(), "X-RateLimit-Limit").as_deref());
             if transport.status().as_u16() == 429 {
                 self.limiter.defer(
