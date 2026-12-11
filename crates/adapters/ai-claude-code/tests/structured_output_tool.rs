@@ -451,24 +451,17 @@ mod tests {
             .collect()
     }
 
-    async fn briefing_events(
+    async fn briefing_events_with(
         label: &str,
         shape: ReplyShape,
+        answer: Vec<String>,
     ) -> Result<Vec<AiEvent>, InformationError> {
         let dir = TempDirGuard::new(label);
         let init = analysis_init(&[PORTFOLIO_TOOL, "StructuredOutput"]);
-        let output = json!({"instruments": []});
         let prepared = PreparedFakeAiCli::prepare(
             dir.path(),
             label,
-            &scenario(vec![
-                preflight_turn(init),
-                turn(vec![
-                    structured_tool_use("toolu_so"),
-                    structured_tool_result("toolu_so"),
-                    result_line(Some(output)),
-                ]),
-            ]),
+            &scenario(vec![preflight_turn(init), turn(answer)]),
         )
         .expect("prepare");
         let provider = provider(
@@ -480,6 +473,22 @@ mod tests {
         tokio::time::timeout(RUN_TIMEOUT, drain(&mut stream))
             .await
             .expect("끝난다")
+    }
+
+    async fn briefing_events(
+        label: &str,
+        shape: ReplyShape,
+    ) -> Result<Vec<AiEvent>, InformationError> {
+        briefing_events_with(
+            label,
+            shape,
+            vec![
+                structured_tool_use("toolu_so"),
+                structured_tool_result("toolu_so"),
+                result_line(Some(json!({"instruments": []}))),
+            ],
+        )
+        .await
     }
 
     #[test]
@@ -641,5 +650,253 @@ mod tests {
                 StreamOrderError::IsolationRegressed(IsolationFailure::Tools)
             ))
         );
+    }
+
+    fn tool_use_with_input(id: &str, input: &Value) -> String {
+        json!({
+            "type": "assistant",
+            "message": {
+                "model": "claude-opus-5-5",
+                "content": [{"type": "tool_use", "id": id, "name": "StructuredOutput", "input": input}]
+            }
+        })
+        .to_string()
+    }
+
+    fn failed_structured_tool_result(id: &str) -> String {
+        json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": id,
+                    "is_error": true,
+                    "content": "Output does not match required schema"
+                }]
+            }
+        })
+        .to_string()
+    }
+
+    fn decode_all(
+        expectation: IsolationExpectation,
+        lines: &[String],
+    ) -> (Result<Vec<AiEvent>, StreamDecodeError>, ClaudeEventDecoder) {
+        let mut decoder = ClaudeEventDecoder::new(expectation);
+        let mut events = Vec::new();
+        for line in lines {
+            match decoder.decode_line(line) {
+                Ok(batch) => events.extend(batch),
+                Err(error) => return (Err(error), decoder),
+            }
+        }
+        (Ok(events), decoder)
+    }
+
+    fn tool_call_count(
+        outcome: &Result<Vec<AiEvent>, StreamDecodeError>,
+    ) -> Result<usize, StreamDecodeError> {
+        outcome.as_ref().map_err(Clone::clone).map(|events| {
+            events
+                .iter()
+                .filter(|event| match event {
+                    AiEvent::ToolCall { .. } => true,
+                    AiEvent::IsolationChecked(_)
+                    | AiEvent::TextDelta(_)
+                    | AiEvent::WebSearch { .. }
+                    | AiEvent::TokenUsage(_)
+                    | AiEvent::Quota(_)
+                    | AiEvent::RateLimited { .. }
+                    | AiEvent::ModelRerouted(_)
+                    | AiEvent::ActualModel(_)
+                    | AiEvent::McpUnavailable
+                    | AiEvent::Unknown(_) => false,
+                })
+                .count()
+        })
+    }
+
+    fn turn_end() -> String {
+        result_line(None)
+    }
+
+    fn regressed_tools() -> Result<Vec<AiEvent>, StreamDecodeError> {
+        Err(StreamDecodeError::Order(
+            StreamOrderError::IsolationRegressed(IsolationFailure::Tools),
+        ))
+    }
+
+    #[test]
+    fn collection_recheck_accepts_the_structured_output_tool_only_with_the_allowance() {
+        let with_schema = [
+            collection_init_without_schema(),
+            turn_end(),
+            collection_init_with_schema(),
+        ];
+        let (allowed, _) = decode_all(
+            collection_expectation().with_structured_output(),
+            &with_schema,
+        );
+        assert_eq!(
+            allowed,
+            Ok(vec![AiEvent::IsolationChecked(IsolationCheck::Passed)])
+        );
+        let (refused, _) = decode_all(collection_expectation(), &with_schema);
+        assert_eq!(refused, regressed_tools());
+
+        let extra = [
+            collection_init_with_schema(),
+            turn_end(),
+            init_line(&["StructuredOutput", "WebSearch", "Bash"], &json!([])),
+        ];
+        let (extra_tool, _) = decode_all(collection_expectation().with_structured_output(), &extra);
+        assert_eq!(extra_tool, regressed_tools());
+    }
+
+    #[test]
+    fn analysis_recheck_accepts_the_structured_output_tool_only_with_the_allowance() {
+        let with_schema = [
+            analysis_init(&[PORTFOLIO_TOOL]),
+            turn_end(),
+            analysis_init(&[PORTFOLIO_TOOL, "StructuredOutput"]),
+        ];
+        let (allowed, _) = decode_all(
+            analysis_expectation().with_structured_output(),
+            &with_schema,
+        );
+        assert_eq!(
+            allowed,
+            Ok(vec![AiEvent::IsolationChecked(IsolationCheck::Passed)])
+        );
+        let (refused, _) = decode_all(analysis_expectation(), &with_schema);
+        assert_eq!(refused, regressed_tools());
+
+        let missing_mcp = [
+            analysis_init(&[PORTFOLIO_TOOL, "StructuredOutput"]),
+            turn_end(),
+            analysis_init(&["StructuredOutput"]),
+        ];
+        let (missing, _) = decode_all(
+            analysis_expectation().with_structured_output(),
+            &missing_mcp,
+        );
+        assert_eq!(missing, regressed_tools());
+    }
+
+    #[test]
+    fn a_second_tool_result_for_a_closed_structured_output_call_is_unexpected() {
+        let lines = [
+            collection_init_with_schema(),
+            structured_tool_use("toolu_so"),
+            structured_tool_result("toolu_so"),
+            structured_tool_result("toolu_so"),
+        ];
+        let (outcome, _) = decode_all(collection_expectation().with_structured_output(), &lines);
+        assert_eq!(
+            outcome,
+            Err(StreamDecodeError::Order(
+                StreamOrderError::UnexpectedToolResult
+            ))
+        );
+    }
+
+    #[test]
+    fn an_unanswered_structured_output_call_leaves_the_turn_unclosed() {
+        let at_result = [
+            collection_init_with_schema(),
+            structured_tool_use("toolu_so"),
+            result_line(Some(json!({"a": "ok"}))),
+        ];
+        let (outcome, _) = decode_all(
+            collection_expectation().with_structured_output(),
+            &at_result,
+        );
+        assert_eq!(
+            outcome,
+            Err(StreamDecodeError::Order(StreamOrderError::UnclosedToolCall))
+        );
+
+        let at_end = [
+            collection_init_with_schema(),
+            structured_tool_use("toolu_so"),
+        ];
+        let (outcome_end, decoder) =
+            decode_all(collection_expectation().with_structured_output(), &at_end);
+        assert_eq!(tool_call_count(&outcome_end), Ok(0_usize));
+        assert_eq!(
+            decoder.finish(),
+            Err(StreamDecodeError::Order(StreamOrderError::UnclosedToolCall))
+        );
+    }
+
+    #[test]
+    fn a_failed_structured_output_attempt_is_absorbed_and_the_result_decides() {
+        let retried = [
+            collection_init_with_schema(),
+            tool_use_with_input("toolu_first", &json!({"b": 1_i32})),
+            failed_structured_tool_result("toolu_first"),
+            structured_tool_use("toolu_second"),
+            structured_tool_result("toolu_second"),
+            String::from(MEASURED_RESULT),
+        ];
+        let (outcome, decoder) =
+            decode_all(collection_expectation().with_structured_output(), &retried);
+        assert_eq!(tool_call_count(&outcome), Ok(0_usize));
+        assert_eq!(decoder.last_structured_output(), Some(&json!({"a": "ok"})));
+        assert_eq!(decoder.finish(), Ok(()));
+
+        let failed_turn = [
+            collection_init_with_schema(),
+            tool_use_with_input("toolu_first", &json!({"b": 1_i32})),
+            failed_structured_tool_result("toolu_first"),
+            json!({"type": "result", "subtype": "error_max_structured_output_retries", "is_error": true})
+                .to_string(),
+        ];
+        let (failed, failed_decoder) = decode_all(
+            collection_expectation().with_structured_output(),
+            &failed_turn,
+        );
+        let surfaced_tool_calls = tool_call_count(&failed);
+        assert_eq!(surfaced_tool_calls, Ok(0_usize));
+        assert_eq!(failed_decoder.last_structured_output(), None);
+    }
+
+    #[test]
+    fn the_result_structured_output_wins_over_the_tool_input() {
+        let lines = [
+            collection_init_with_schema(),
+            tool_use_with_input("toolu_so", &json!({"a": "from-input"})),
+            structured_tool_result("toolu_so"),
+            result_line(Some(json!({"a": "from-result"}))),
+        ];
+        let (outcome, decoder) =
+            decode_all(collection_expectation().with_structured_output(), &lines);
+        assert_eq!(tool_call_count(&outcome), Ok(0_usize));
+        assert_eq!(
+            decoder.last_structured_output(),
+            Some(&json!({"a": "from-result"}))
+        );
+    }
+
+    #[test]
+    fn briefing_reply_uses_the_result_structured_output_not_the_tool_input() {
+        run_async(async {
+            let events = briefing_events_with(
+                "so-input-differs",
+                ReplyShape::BriefingDigest,
+                vec![
+                    tool_use_with_input("toolu_so", &json!({"instruments": ["input"]})),
+                    structured_tool_result("toolu_so"),
+                    result_line(Some(json!({"instruments": ["result"]}))),
+                ],
+            )
+            .await
+            .expect("briefing stream");
+            assert_eq!(
+                texts(&events),
+                vec![json!({"instruments": ["result"]}).to_string()]
+            );
+        });
     }
 }

@@ -30,8 +30,11 @@
 1. `IsolationExpectation`에 `StructuredOutputTool`(`Refused`·`Allowed`)을 둔다. 기본은 `Refused`이고 `with_structured_output()`으로만 켠다.
 2. 제공자는 실행마다 `expectation_for_spec`으로 기대값을 만든다. 실제로 `--json-schema`를 붙이는 실행에서만 허용을 켠다: 수집 스키마가 설정된 수집 실행, 브리핑 스키마가 설정된 `BriefingDigest` 분석 실행. 채팅·예열·스키마 없는 실행은 `Refused` 그대로다.
 3. 허용될 때 init 검사는 관찰한 `tools`에서 `StructuredOutput` 하나만 빼고 기대 집합과 정확히 비교한다. 이 도구를 싣지 않는 옛 CLI도 그대로 통과한다. 다른 도구가 더 있거나, 도구가 중복되거나, MCP 도구가 빠지면 계속 `Tools`로 거부한다. 실행 중 재검사도 같은 규칙을 쓴다.
-4. 허용될 때 디코더는 `StructuredOutput` tool_use와 같은 id의 tool_result를 흡수한다. 도구 호출 이벤트로 내보내지 않고, 응답은 기존처럼 result의 `structured_output`에서 읽는다. 같은 id가 다시 오면 `DuplicateToolCallId`, 허용되지 않은 실행의 `StructuredOutput`과 다른 내장 도구는 `IsolationRegressed(Tools)`로 거부한다.
-5. 게이트가 실행 시작을 막으면 막은 원인(`CliVersionGate::blocked_cause`)을 프로세스 전체 순번 표식(`start_block_mark`)에 남긴다. 예약 브리핑은 실행 전후 표식을 비교해, 그 사이 거부가 있었고 진단이 시작 단계 실패(`ProviderUnavailable(Start)`)면 `isolation_rejected:<원인>`(예: `morning_briefing:isolation_rejected:tools`)으로 적는다. 다른 진단은 바꾸지 않는다.
+4. 허용될 때 디코더는 `StructuredOutput` tool_use를 도구 호출 이벤트로 내보내지 않고 id만 열린 호출로 기억한다. 같은 id의 tool_result가 오면 그 호출을 닫고 흡수한다. 닫힌 id에 tool_result가 다시 오면 `UnexpectedToolResult`, 열린 id에 tool_use가 다시 오면 `DuplicateToolCallId`다. 닫히지 않은 호출이 남은 채 result가 성공으로 오거나 스트림이 끝나면 다른 도구와 같이 `UnclosedToolCall`이다. result가 실패면 열린 호출을 버린다.
+   - `is_error: true`인 tool_result(스키마 불일치로 CLI가 다시 시도할 때)도 흡수한다. 최종 성패와 응답은 result 줄로만 판단한다: 성공 result의 `structured_output`을 응답으로 읽고, 실패 result면 구조화 응답이 없다.
+   - 응답은 tool_use의 `input`이 아니라 result의 `structured_output`에서 읽는다. 둘이 달라도 result 쪽이 쓰인다.
+   - 허용되지 않은 실행의 `StructuredOutput`과 다른 내장 도구는 `IsolationRegressed(Tools)`로 거부한다.
+5. 게이트가 실행 시작을 막으면 막은 원인(`CliVersionGate::blocked_cause`, `GateBlock`)을 프로세스 전체 순번 표식(`start_block_mark`)에 남긴다. 원인은 격리 거부(`Rejected(<격리 원인>)`), 탐지 실행 실패(`ProbeFailed`), 버전 확인 불가(`VersionUnknown`), 검증 장부 오류(`Storage`)로 구분한다. 예약 브리핑은 실행 전후 표식을 비교해, 그 사이 거부가 있었고 진단이 시작 단계 실패(`ProviderUnavailable(Start)`)면 진단 줄 사유를 `isolation_rejected:<코드>`로 적는다. 코드는 격리 원인 코드(예: `tools`, `cli_version`)이거나 `probe_failed`, `version_unknown`, `version_storage`다(예: `morning_briefing:isolation_rejected:tools`). 다른 진단과 저장되는 브리핑 실패 분류는 바꾸지 않는다.
 
 ## 보안 판단
 
@@ -47,6 +50,7 @@
 
 ## 남은 위험
 
-- 게이트 거부 표식은 프로세스 전체 값이다. 브리핑 실행과 같은 시간에 다른 실행이 게이트에 막히면 그 원인이 브리핑 사유로 적힐 수 있다. 진단 줄에만 영향이 있다. 표식이 예약 브리핑 작업까지 이어지는 연결은 조립 시험 없이 단위 시험으로만 확인했다.
+- 게이트 거부 표식은 실행별이 아니라 프로세스 전체 값이다. 브리핑이 도는 동안 같은 앱의 다른 실행(채팅, 조사, 다른 제공자)이 게이트에 막히면, 브리핑 자신의 시작 실패가 다른 이유(예: 실행 파일 기동 실패, MCP 연결 실패)였어도 그 다른 실행의 거부 원인이 브리핑 사유로 적힐 수 있다. 반대로 같은 구간에 거부가 여러 번 나면 마지막 원인만 남는다. 진단 줄에만 영향이 있고 저장되는 실패 분류와 동작은 바뀌지 않는다.
+- 표식이 예약 브리핑 작업까지 이어지는 연결(`scheduled_ports.rs`)은 조립 시험 없이 단위 시험(게이트 표식, 사유 변환)으로만 확인했다.
 - CLI가 다른 내부 도구를 init에 더 싣기 시작하면 다시 `Tools`로 거부된다. 의도한 실패 방식이며, 이때는 실측 뒤 같은 방식으로 판단한다.
 - 설치된 앱은 이 변경이 담긴 판을 받아야 풀린다.

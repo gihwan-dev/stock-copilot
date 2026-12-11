@@ -392,14 +392,34 @@ const fn rejected_from_outcome(outcome: &CliVersionGateOutcome) -> Option<Isolat
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateBlock {
+    Rejected(IsolationFailure),
+    ProbeFailed,
+    VersionUnknown,
+    Storage,
+}
+
+const fn gate_block_from_outcome(outcome: &CliVersionGateOutcome) -> Option<GateBlock> {
+    match outcome {
+        CliVersionGateOutcome::AlreadyVerified(_) | CliVersionGateOutcome::NewlyVerified(_) => None,
+        CliVersionGateOutcome::Disabled(observation) => {
+            Some(GateBlock::Rejected(failure_from_observation(*observation)))
+        }
+        CliVersionGateOutcome::ProbeFailed => Some(GateBlock::ProbeFailed),
+        CliVersionGateOutcome::VersionUnknown => Some(GateBlock::VersionUnknown),
+        CliVersionGateOutcome::Storage(_) => Some(GateBlock::Storage),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartBlockMark {
     sequence: u64,
-    cause: Option<IsolationFailure>,
+    cause: Option<GateBlock>,
 }
 
 impl StartBlockMark {
     #[must_use]
-    pub const fn cause_since(self, earlier: Self) -> Option<IsolationFailure> {
+    pub const fn cause_since(self, earlier: Self) -> Option<GateBlock> {
         if self.sequence == earlier.sequence {
             None
         } else {
@@ -421,7 +441,7 @@ pub fn start_block_mark() -> StartBlockMark {
     }
 }
 
-fn note_start_block(cause: IsolationFailure) {
+fn note_start_block(cause: GateBlock) {
     let mut guard = match START_BLOCKS.write() {
         Ok(locked) => locked,
         Err(poisoned) => poisoned.into_inner(),
@@ -469,19 +489,14 @@ impl CliVersionGate {
     }
 
     #[must_use]
-    pub fn blocked_cause(&self) -> Option<IsolationFailure> {
+    pub fn blocked_cause(&self) -> Option<GateBlock> {
         let guard = match self.record.read() {
             Ok(locked) => locked,
             Err(poisoned) => poisoned.into_inner(),
         };
-        match (guard.standing, rejected_from_outcome(&guard.previous)) {
-            (ProviderGateStanding::Blocked, Some(IsolationCheck::Rejected(cause))) => Some(cause),
-            (
-                ProviderGateStanding::Blocked
-                | ProviderGateStanding::Allowed
-                | ProviderGateStanding::Unchecked,
-                _,
-            ) => None,
+        match guard.standing {
+            ProviderGateStanding::Blocked => gate_block_from_outcome(&guard.previous),
+            ProviderGateStanding::Allowed | ProviderGateStanding::Unchecked => None,
         }
     }
 

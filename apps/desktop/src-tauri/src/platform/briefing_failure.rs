@@ -1,3 +1,4 @@
+use crate::ai_runtime::cli_versions::GateBlock;
 use application::{
     BriefingDiagnosis, DiagnosticEvent, DiagnosticText, DiagnosticsSink, InformationError,
     IsolationFailure, JobDiagnosis, JobRunNote, ProviderFailure, ResponseMismatch,
@@ -25,15 +26,48 @@ pub fn briefing_failure_event(
 }
 
 #[must_use]
-pub const fn with_start_block(
+pub fn briefing_failure_event_after_gate(
+    kind: BriefingKind,
     diagnosis: Option<BriefingDiagnosis>,
-    start_block: Option<IsolationFailure>,
-) -> Option<BriefingDiagnosis> {
-    match (diagnosis, start_block) {
-        (Some(BriefingDiagnosis::ProviderUnavailable(ProviderFailure::Start(_))), Some(cause)) => {
-            Some(BriefingDiagnosis::IsolationRejected(cause))
+    gate_block: Option<GateBlock>,
+) -> DiagnosticEvent {
+    match (diagnosis, gate_block) {
+        (Some(BriefingDiagnosis::ProviderUnavailable(ProviderFailure::Start(_))), Some(block)) => {
+            DiagnosticEvent::Job(JobDiagnosis {
+                job: DiagnosticText::new(BRIEFING_FAILURE_JOB),
+                note: JobRunNote::Failed(DiagnosticText::new(&format!(
+                    "{}:isolation_rejected:{}",
+                    kind_code(kind),
+                    gate_block_code(block)
+                ))),
+            })
         }
-        (kept, _) => kept,
+        (kept, _) => briefing_failure_event(kind, kept),
+    }
+}
+
+pub fn record_briefing_failure_after_gate_for<R: Runtime>(
+    app: &AppHandle<R>,
+    kind: BriefingKind,
+    diagnosis: Option<BriefingDiagnosis>,
+    gate_block: Option<GateBlock>,
+) {
+    let global = crate::diagnostics_log::GlobalDiagnostics;
+    let managed = app.try_state::<BriefingFailureSink>();
+    let sink: &dyn DiagnosticsSink = managed
+        .as_ref()
+        .map_or(&global, |state| state.inner().0.as_ref());
+    sink.record(&briefing_failure_event_after_gate(
+        kind, diagnosis, gate_block,
+    ));
+}
+
+const fn gate_block_code(block: GateBlock) -> &'static str {
+    match block {
+        GateBlock::Rejected(cause) => isolation_code(cause),
+        GateBlock::ProbeFailed => "probe_failed",
+        GateBlock::VersionUnknown => "version_unknown",
+        GateBlock::Storage => "version_storage",
     }
 }
 
@@ -66,12 +100,7 @@ pub fn record_briefing_failure_for<R: Runtime>(
     kind: BriefingKind,
     diagnosis: Option<BriefingDiagnosis>,
 ) {
-    let global = crate::diagnostics_log::GlobalDiagnostics;
-    let managed = app.try_state::<BriefingFailureSink>();
-    let sink: &dyn DiagnosticsSink = managed
-        .as_ref()
-        .map_or(&global, |state| state.inner().0.as_ref());
-    record_briefing_failure(sink, kind, diagnosis);
+    record_briefing_failure_after_gate_for(app, kind, diagnosis, None);
 }
 
 const fn kind_code(kind: BriefingKind) -> &'static str {

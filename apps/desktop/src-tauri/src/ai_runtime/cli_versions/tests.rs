@@ -718,9 +718,15 @@ fn blocked_gate_marks_its_rejection_cause_when_it_refuses_a_run() {
         InformationError::Unavailable(ResetTime::NotProvided)
     );
     assert_eq!(gate.standing(), ProviderGateStanding::Blocked);
-    assert_eq!(gate.blocked_cause(), Some(IsolationFailure::Tools));
+    assert_eq!(
+        gate.blocked_cause(),
+        Some(super::GateBlock::Rejected(IsolationFailure::Tools))
+    );
     let after = super::start_block_mark();
-    assert_eq!(after.cause_since(before), Some(IsolationFailure::Tools));
+    assert_eq!(
+        after.cause_since(before),
+        Some(super::GateBlock::Rejected(IsolationFailure::Tools))
+    );
     assert_eq!(after.cause_since(after), None);
 
     let again = tauri::async_runtime::block_on(guarded.run_with_mcp(
@@ -730,7 +736,7 @@ fn blocked_gate_marks_its_rejection_cause_when_it_refuses_a_run() {
     let _refused = again.expect_err("still blocked");
     assert_eq!(
         super::start_block_mark().cause_since(after),
-        Some(IsolationFailure::Tools)
+        Some(super::GateBlock::Rejected(IsolationFailure::Tools))
     );
 }
 
@@ -753,4 +759,39 @@ fn an_allowed_gate_leaves_the_start_block_mark_unchanged() {
     assert_eq!(allowed_gate.standing(), ProviderGateStanding::Allowed);
     assert_eq!(allowed_gate.blocked_cause(), None);
     assert_eq!(super::start_block_mark().cause_since(before), None);
+}
+
+#[test]
+fn gate_block_cause_keeps_probe_version_and_storage_failures_apart() {
+    let version = CliVersion::try_new("2.1.337").expect("v");
+    let cases = [
+        (
+            CliVersionGateOutcome::AlreadyVerified(version.clone()),
+            None,
+        ),
+        (CliVersionGateOutcome::NewlyVerified(version), None),
+        (
+            CliVersionGateOutcome::Disabled(isolation_check_observation(IsolationFailure::Tools)),
+            Some(super::GateBlock::Rejected(IsolationFailure::Tools)),
+        ),
+        (
+            CliVersionGateOutcome::ProbeFailed,
+            Some(super::GateBlock::ProbeFailed),
+        ),
+        (
+            CliVersionGateOutcome::VersionUnknown,
+            Some(super::GateBlock::VersionUnknown),
+        ),
+        (
+            CliVersionGateOutcome::Storage(super::storage_invalid()),
+            Some(super::GateBlock::Storage),
+        ),
+    ];
+    for (outcome, expected) in cases {
+        assert_eq!(
+            super::gate_block_from_outcome(&outcome),
+            expected,
+            "{outcome:?}"
+        );
+    }
 }

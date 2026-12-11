@@ -216,7 +216,10 @@ impl ClaudeEventDecoder {
             )),
             Lifecycle::TerminatedAfterRejection => Ok(()),
             Lifecycle::Active => {
-                if self.pending_tools.is_empty() && self.pending_web_searches.is_empty() {
+                if self.pending_tools.is_empty()
+                    && self.pending_web_searches.is_empty()
+                    && self.structured_output_calls.is_empty()
+                {
                     Ok(())
                 } else {
                     Err(StreamDecodeError::Order(StreamOrderError::UnclosedToolCall))
@@ -586,7 +589,7 @@ impl ClaudeEventDecoder {
                 )));
             }
         };
-        if self.structured_output_calls.contains(tool_use_id) {
+        if self.structured_output_calls.remove(tool_use_id) {
             return Ok(());
         }
         let result = render_tool_result_content(item.get("content"))?;
@@ -642,7 +645,9 @@ impl ClaudeEventDecoder {
             ResultOutcome::Ok
         };
         if outcome == ResultOutcome::Ok
-            && (!self.pending_tools.is_empty() || !self.pending_web_searches.is_empty())
+            && (!self.pending_tools.is_empty()
+                || !self.pending_web_searches.is_empty()
+                || !self.structured_output_calls.is_empty())
         {
             return Err(StreamDecodeError::Order(StreamOrderError::UnclosedToolCall));
         }
@@ -679,6 +684,7 @@ impl ClaudeEventDecoder {
                 status: ToolStatus::Failed,
             });
         }
+        self.structured_output_calls.clear();
         while let Some((_id, search)) = self.pending_web_searches.pop_first() {
             events.push(AiEvent::WebSearch {
                 query: search.query,

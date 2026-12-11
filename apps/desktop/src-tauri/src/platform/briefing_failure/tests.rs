@@ -199,36 +199,74 @@ fn recording_a_briefing_failure_writes_one_failure_line_to_the_sink() {
     );
 }
 
-#[test]
-fn a_gate_blocked_start_is_written_as_the_isolation_cause() {
-    let refined = super::with_start_block(
-        Some(BriefingDiagnosis::ProviderUnavailable(
-            ProviderFailure::Start(UNAVAILABLE),
-        )),
-        Some(IsolationFailure::Tools),
+fn gated_reason(
+    kind: BriefingKind,
+    diagnosis: Option<BriefingDiagnosis>,
+    block: Option<crate::ai_runtime::cli_versions::GateBlock>,
+) -> String {
+    let at = Timestamp::from_parts(
+        UnixSeconds::new(1_796_000_000),
+        Nanosecond::new(0),
+        OffsetSeconds::new(32_400),
+    )
+    .expect("시각");
+    let written = format_line(
+        at,
+        &super::briefing_failure_event_after_gate(kind, diagnosis, block),
     );
-    assert_eq!(
-        refined,
-        Some(BriefingDiagnosis::IsolationRejected(
-            IsolationFailure::Tools
-        ))
-    );
-    assert_eq!(
-        reason(BriefingKind::Morning, refined),
-        "morning_briefing:isolation_rejected:tools"
-    );
+    let (_stamp, rest) = written.split_once(' ').expect("시각 뒤 내용");
+    rest.strip_prefix("job id=briefing-failure result=failed reason=")
+        .unwrap_or_else(|| panic!("진단 줄 형식: {rest}"))
+        .to_owned()
 }
 
 #[test]
-fn without_a_gate_block_or_for_other_reasons_the_diagnosis_is_kept() {
+fn a_gate_blocked_start_is_written_with_a_distinct_gate_cause() {
+    use crate::ai_runtime::cli_versions::GateBlock;
     let start = Some(BriefingDiagnosis::ProviderUnavailable(
         ProviderFailure::Start(UNAVAILABLE),
     ));
-    assert_eq!(super::with_start_block(start, None), start);
+    let cases = [
+        (
+            GateBlock::Rejected(IsolationFailure::Tools),
+            "morning_briefing:isolation_rejected:tools",
+        ),
+        (
+            GateBlock::Rejected(IsolationFailure::CliVersion),
+            "morning_briefing:isolation_rejected:cli_version",
+        ),
+        (
+            GateBlock::ProbeFailed,
+            "morning_briefing:isolation_rejected:probe_failed",
+        ),
+        (
+            GateBlock::VersionUnknown,
+            "morning_briefing:isolation_rejected:version_unknown",
+        ),
+        (
+            GateBlock::Storage,
+            "morning_briefing:isolation_rejected:version_storage",
+        ),
+    ];
+    for (block, expected) in cases {
+        assert_eq!(
+            gated_reason(BriefingKind::Morning, start, Some(block)),
+            expected
+        );
+    }
+}
+
+#[test]
+fn without_a_gate_block_or_for_other_reasons_the_line_is_unchanged() {
+    use crate::ai_runtime::cli_versions::GateBlock;
+    let start = Some(BriefingDiagnosis::ProviderUnavailable(
+        ProviderFailure::Start(UNAVAILABLE),
+    ));
     let streaming = Some(BriefingDiagnosis::ProviderUnavailable(
         ProviderFailure::Streaming(UNAVAILABLE, None),
     ));
     let kept = [
+        start,
         streaming,
         Some(BriefingDiagnosis::FormatRejected),
         Some(BriefingDiagnosis::IsolationRejected(
@@ -239,15 +277,22 @@ fn without_a_gate_block_or_for_other_reasons_the_diagnosis_is_kept() {
     ];
     for diagnosis in kept {
         assert_eq!(
-            super::with_start_block(diagnosis, Some(IsolationFailure::Tools)),
-            diagnosis
+            gated_reason(BriefingKind::ClosingReview, diagnosis, None),
+            reason(BriefingKind::ClosingReview, diagnosis)
+        );
+    }
+    for diagnosis in kept.into_iter().skip(1) {
+        assert_eq!(
+            gated_reason(
+                BriefingKind::ClosingReview,
+                diagnosis,
+                Some(GateBlock::ProbeFailed)
+            ),
+            reason(BriefingKind::ClosingReview, diagnosis)
         );
     }
     assert_eq!(
-        reason(
-            BriefingKind::PreUsMarket,
-            super::with_start_block(start, None)
-        ),
+        gated_reason(BriefingKind::PreUsMarket, start, None),
         "pre_us_market_check:provider_unavailable:start_unavailable"
     );
 }
