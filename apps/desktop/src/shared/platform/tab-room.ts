@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import {
   dockLoadingPace,
@@ -6,6 +7,7 @@ import {
   nextDockTabRoom,
   screenPx as px,
   type DockLoadingReveal,
+  type DockPanel,
   type DockTabMeasure,
   type DockTabRoom,
   type DockWidgetLoading,
@@ -110,22 +112,61 @@ const after = (
   };
 };
 
-export const useLoadingReveal = (phase: Phase): Phase => {
-  const [reveal, setReveal] = useState<DockLoadingReveal>("hidden");
-  if (reveal === "settled" && phase === "idle") setReveal("hidden");
+const revealStore = new QueryClient({
+  defaultOptions: { queries: { gcTime: Infinity } },
+});
+const revealKey = (panel: DockPanel): readonly ["loading-reveal", DockPanel] =>
+  ["loading-reveal", panel] as const;
+const storedReveal = (
+  phase: Phase,
+  panel: DockPanel | undefined,
+): DockLoadingReveal =>
+  phase === "idle" || panel === undefined
+    ? "hidden"
+    : (revealStore.getQueryData<DockLoadingReveal>(revealKey(panel)) ??
+      "hidden");
+
+type RevealState = {
+  readonly owner: DockPanel | undefined;
+  readonly reveal: DockLoadingReveal;
+};
+
+export const useLoadingReveal = (phase: Phase, panel?: DockPanel): Phase => {
+  const [state, setState] = useState<RevealState>(() => ({
+    owner: panel,
+    reveal: storedReveal(phase, panel),
+  }));
+  const current =
+    state.owner === panel
+      ? state
+      : { owner: panel, reveal: storedReveal(phase, panel) };
+  const reveal =
+    current.reveal === "settled" && phase === "idle"
+      ? "hidden"
+      : current.reveal;
+  if (current !== state || reveal !== state.reveal)
+    setState({ owner: panel, reveal });
+  const move =
+    (next: DockLoadingReveal): (() => void) =>
+    (): void => {
+      setState((prev) => ({ ...prev, reveal: next }));
+    };
+  useEffect(() => {
+    if (panel !== undefined && state.owner === panel)
+      revealStore.setQueryData<DockLoadingReveal>(
+        revealKey(panel),
+        state.reveal,
+      );
+  }, [panel, state]);
   const waiting =
     reveal === "hidden" && phase === "fetching" ? "waiting" : "still";
   useEffect(() => {
     if (waiting === "still") return undefined;
-    return after(dockLoadingPace.revealMs, () => {
-      setReveal("fresh");
-    });
-  }, [waiting]);
+    return after(dockLoadingPace.revealMs, move("fresh"));
+  }, [waiting, panel]);
   useEffect(() => {
     if (reveal !== "fresh") return undefined;
-    return after(dockLoadingPace.holdMs, () => {
-      setReveal("settled");
-    });
-  }, [reveal]);
+    return after(dockLoadingPace.holdMs, move("settled"));
+  }, [reveal, panel]);
   return revealedDockLoading(reveal, phase);
 };
