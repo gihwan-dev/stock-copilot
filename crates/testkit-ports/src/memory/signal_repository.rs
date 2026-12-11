@@ -778,7 +778,7 @@ fn verify_commit_evidence(
     let rebuilt = rebuild_signal(&evidence.signal, &masters).map_err(|_error| invalid())?;
     rebuilt
         .evidence
-        .capture(signal, current_master)
+        .capture_ruled(&rebuilt.rule, signal, current_master)
         .map_err(|_error| invalid())?;
     let historical = rebuilt
         .restore_history(current_master)

@@ -4910,6 +4910,117 @@ mod tests {
             }
         }
 
+        struct RuledData<'a> {
+            data: &'a Data,
+            rule: domain::SignalRule,
+        }
+
+        impl application::SignalEvaluationData for RuledData<'_> {
+            fn inputs(
+                &self,
+                _record: &domain::EstimateSubmissionRecord<
+                    application::AiRunId,
+                    application::ReasoningEffort,
+                >,
+                _now: Timestamp,
+            ) -> impl Future<
+                Output = Result<application::EvaluateSignalInputs, application::SystemPortError>,
+            > + Send {
+                std::future::ready(Ok(self.data.0.read().expect("입력").evaluation.clone()))
+            }
+
+            fn rule(
+                &self,
+                _record: &domain::EstimateSubmissionRecord<
+                    application::AiRunId,
+                    application::ReasoningEffort,
+                >,
+                _now: Timestamp,
+            ) -> impl Future<Output = Result<domain::SignalRule, application::SystemPortError>> + Send
+            {
+                std::future::ready(Ok(self.rule.clone()))
+            }
+        }
+
+        fn stop_sell_setup(
+            source: &MasterInstrument,
+            now: Timestamp,
+            account: &AccountId,
+            line: domain::TrailingStopLine,
+        ) -> (Data, MemorySignalEvaluationRepository) {
+            let data = Data::new(kr_sell_inputs(
+                source,
+                now,
+                account.clone(),
+                "17",
+                Some("17"),
+            ));
+            let repository = MemorySignalEvaluationRepository::new(fixtures::assignments());
+            repository.select_account(account.clone());
+            repository
+                .advance_calibration_head(fixtures::head(0))
+                .expect("위치");
+            let evaluation_bus = EventBusBuilder::default().build();
+            submit_kr(&repository, &evaluation_bus, "task-old", "99", source);
+            let ruled = RuledData {
+                data: &data,
+                rule: domain::SignalRule::Conditions(domain::RuleJudgement::from_parts(
+                    domain::BuyRuleVerdict::Unmet,
+                    Vec::new(),
+                    domain::StopJudgement::Breached(line),
+                )),
+            };
+            let evaluated = run(EvaluateSignals::new(&repository, &ruled, &evaluation_bus)
+                .execute(
+                    &source.row().instrument_id,
+                    now,
+                    BuySignalOccurrenceId::try_new("unused-stop").expect("ID"),
+                ))
+            .expect("손절 매도 평가");
+            let application::EvaluateSignalOutcome::Applied { reason: None, .. } = evaluated else {
+                panic!("손절 매도 신호 저장: {evaluated:?}")
+            };
+            (data, repository)
+        }
+
+        #[test]
+        fn breached_trailing_stop_sell_signal_is_stored_and_drafted_as_a_sell_order() {
+            let source = fixtures::master();
+            let now = fixtures::day(60);
+            let account = AccountId::new(4321);
+            let line = domain::TrailingStopLine::new(fixtures::money("95", Currency::Krw));
+            let (data, repository) = stop_sell_setup(&source, now, &account, line);
+            let snapshot = run(repository.snapshot(&source.row().instrument_id)).expect("상태");
+            let Some(application::StoredSignal { signal, .. }) = &snapshot.current else {
+                panic!("저장된 신호 필요")
+            };
+            let domain::HistoricalSignal::Sell(_) = signal else {
+                panic!("저장된 매도 신호 필요: {signal:?}")
+            };
+            assert_eq!(signal.basis(), &domain::SignalBasis::TrailingStop(line));
+            let scheduler = Scheduler::default();
+            let (bus, events) = event_bus();
+            let id = proposal_id("stop-sell");
+            let outcome = run(DraftProposal::new(
+                &repository,
+                &data,
+                &scheduler,
+                &testkit_ports::SteppedClock::new(now),
+                &bus,
+            )
+            .execute(&source.row().instrument_id, &account, id.clone()))
+            .expect("손절 매도 초안 실행");
+            let DraftProposalOutcome::Created { proposal, .. } = outcome else {
+                panic!("손절 매도 초안 생성: {outcome:?}")
+            };
+            assert_eq!(proposal.intent().side(), domain::OrderSide::Sell);
+            assert_eq!(proposal.intent().terms(), kr_sell_terms("17", "99"));
+            assert_eq!(
+                events.read().expect("이벤트").as_slice(),
+                &[domain::DomainEvent::ProposalCreated(id)]
+            );
+        }
+
         #[test]
         fn open_market_us_sell_draft_supports_regular_and_day_market() {
             let now = fixtures::day(60);
