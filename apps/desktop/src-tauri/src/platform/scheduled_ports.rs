@@ -404,8 +404,8 @@ impl<R: Runtime, P: PortTypes> BriefingPort for AppStoredJobs<R, P> {
         match report.outcome {
             StructuredBriefingOutcome::Completed(_) => Ok(BriefingRunResult::Completed),
             StructuredBriefingOutcome::Failed(_) => {
-                crate::platform::briefing_failure::record_briefing_failure(
-                    &crate::diagnostics_log::GlobalDiagnostics,
+                crate::platform::briefing_failure::record_briefing_failure_for(
+                    &self.app,
                     kind,
                     report.diagnosis,
                 );

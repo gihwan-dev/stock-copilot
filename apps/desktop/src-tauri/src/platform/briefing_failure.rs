@@ -4,6 +4,8 @@ use application::{
     StreamFailureKind,
 };
 use domain::BriefingKind;
+use std::sync::Arc;
+use tauri::{AppHandle, Manager, Runtime};
 
 pub const BRIEFING_FAILURE_JOB: &str = "briefing-failure";
 
@@ -28,6 +30,35 @@ pub fn record_briefing_failure(
     diagnosis: Option<BriefingDiagnosis>,
 ) {
     sink.record(&briefing_failure_event(kind, diagnosis));
+}
+
+#[derive(Clone)]
+pub struct BriefingFailureSink(Arc<dyn DiagnosticsSink>);
+
+impl BriefingFailureSink {
+    #[must_use]
+    pub fn new(sink: Arc<dyn DiagnosticsSink>) -> Self {
+        Self(sink)
+    }
+}
+
+impl std::fmt::Debug for BriefingFailureSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BriefingFailureSink")
+    }
+}
+
+pub fn record_briefing_failure_for<R: Runtime>(
+    app: &AppHandle<R>,
+    kind: BriefingKind,
+    diagnosis: Option<BriefingDiagnosis>,
+) {
+    let global = crate::diagnostics_log::GlobalDiagnostics;
+    let managed = app.try_state::<BriefingFailureSink>();
+    let sink: &dyn DiagnosticsSink = managed
+        .as_ref()
+        .map_or(&global, |state| state.inner().0.as_ref());
+    record_briefing_failure(sink, kind, diagnosis);
 }
 
 const fn kind_code(kind: BriefingKind) -> &'static str {
@@ -56,8 +87,8 @@ fn diagnosis_code(diagnosis: BriefingDiagnosis) -> String {
 fn provider_code(provider: ProviderFailure) -> String {
     match provider {
         ProviderFailure::Start(error) => format!("start_{}", error_code(error)),
-        ProviderFailure::Stream(error, None) => format!("stream_{}", error_code(error)),
-        ProviderFailure::Stream(error, Some(kind)) => {
+        ProviderFailure::Streaming(error, None) => format!("stream_{}", error_code(error)),
+        ProviderFailure::Streaming(error, Some(kind)) => {
             format!("stream_{}:{}", error_code(error), stream_code(kind))
         }
     }

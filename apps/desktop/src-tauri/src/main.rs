@@ -8552,10 +8552,21 @@ mod holdings_job_assembly_tests {
     }
 
     #[test]
-    fn a_failed_briefing_fails_the_scheduled_job_with_the_fixed_reason() {
+    fn a_failed_briefing_fails_the_job_and_writes_its_diagnosis_line() {
         use tauri::Manager;
+        struct Kept(std::sync::RwLock<Vec<application::DiagnosticEvent>>);
+        impl application::DiagnosticsSink for Kept {
+            fn record(&self, event: &application::DiagnosticEvent) {
+                self.0.write().expect("잠금").push(event.clone());
+            }
+        }
         let now = at(1, 16);
         let assembly = assemble(now);
+        let kept = Arc::new(Kept(std::sync::RwLock::new(Vec::new())));
+        let sink: Arc<dyn application::DiagnosticsSink> = Arc::<Kept>::clone(&kept);
+        assembly
+            .app
+            .manage(src_tauri::platform::briefing_failure::BriefingFailureSink::new(sink));
         assembly
             .provider
             .script_run()
@@ -8584,6 +8595,23 @@ mod holdings_job_assembly_tests {
         ))
         .expect("브리핑");
         assert_eq!(result, scheduler::BriefingRunResult::Failed);
+        let lines: Vec<String> = kept
+            .0
+            .read()
+            .expect("잠금")
+            .iter()
+            .map(|event| {
+                let line = src_tauri::diagnostics_log::format_line(now, event);
+                line.split_once(' ')
+                    .map_or_else(|| line.clone(), |(_stamp, rest)| rest.to_owned())
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            vec![String::from(
+                "job id=briefing-failure result=failed reason=closing_review:isolation_rejected:not_installed"
+            )]
+        );
     }
 }
 

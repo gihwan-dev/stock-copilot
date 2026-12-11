@@ -95,15 +95,15 @@ fn provider_failures_name_the_call_stage_error_kind_and_stream_failure() {
             "start_invalid_credential",
         ),
         (
-            ProviderFailure::Stream(UNAVAILABLE, None),
+            ProviderFailure::Streaming(UNAVAILABLE, None),
             "stream_unavailable",
         ),
         (
-            ProviderFailure::Stream(UNAVAILABLE, Some(StreamFailureKind::MissingReply)),
+            ProviderFailure::Streaming(UNAVAILABLE, Some(StreamFailureKind::MissingReply)),
             "stream_unavailable:missing_reply",
         ),
         (
-            ProviderFailure::Stream(
+            ProviderFailure::Streaming(
                 InformationError::InvalidResponse(ResponseMismatch::Validation),
                 Some(StreamFailureKind::PreflightMismatch),
             ),
@@ -140,7 +140,7 @@ fn stream_failure_kinds_have_distinct_codes() {
             reason(
                 BriefingKind::Morning,
                 Some(BriefingDiagnosis::ProviderUnavailable(
-                    ProviderFailure::Stream(UNAVAILABLE, Some(kind))
+                    ProviderFailure::Streaming(UNAVAILABLE, Some(kind))
                 ))
             ),
             format!("morning_briefing:provider_unavailable:stream_unavailable:{expected}")

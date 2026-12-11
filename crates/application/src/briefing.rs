@@ -28,7 +28,7 @@ pub enum BriefingFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderFailure {
     Start(InformationError),
-    Stream(InformationError, Option<StreamFailureKind>),
+    Streaming(InformationError, Option<StreamFailureKind>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,7 +174,7 @@ pub(crate) async fn drain<S: AiEventStream>(stream: &mut S) -> Drained {
             }
             Err(error) => {
                 return Drained::Failed(BriefingDiagnosis::ProviderUnavailable(
-                    ProviderFailure::Stream(
+                    ProviderFailure::Streaming(
                         error,
                         stream.stream_failure().map(|failure| failure.kind()),
                     ),

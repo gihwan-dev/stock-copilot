@@ -1,15 +1,18 @@
 #[cfg(test)]
 mod tests {
     use application::{
-        AccountNotice, AiEvent, BriefingDiagnosis, BriefingEvidence, BriefingFailure,
-        BriefingFiling, BriefingHolding, BriefingMaterial, BriefingMaterialSource, BriefingOutcome,
-        BriefingRecord, BriefingReply, BriefingReplyReader, BriefingRepository, BriefingSource,
-        EventBus, EventBusBuilder, EventSubscriber, EvidenceNumber, InformationError,
-        IsolationCheck, IsolationFailure, MarketFigures, MarketNote, ProviderFailure, ReplyCause,
-        ReplyConflict, ReplyInstrument, ReplyRejection, ResetTime, ResponseMismatch, RunInput,
-        RunKind, RunPurpose, RunStructuredBriefing, StreamFailure, StreamFailureKind,
-        StructuredBriefing, StructuredBriefingOutcome, StructuredBriefingRepository,
-        SubscriberFailure, SystemPortError, WriteCompleted, briefing_entries, check_reply,
+        AccountNotice, AiEvent, BriefingEvidence, BriefingFailure, BriefingFiling, BriefingHolding,
+        BriefingMaterial, BriefingMaterialSource, BriefingOutcome, BriefingRecord, BriefingReply,
+        BriefingReplyReader, BriefingRepository, BriefingSource, EventBus, EventBusBuilder,
+        EventSubscriber, EvidenceNumber, InformationError, IsolationCheck, MarketFigures,
+        MarketNote, ReplyCause, ReplyConflict, ReplyInstrument, ReplyRejection, ResetTime,
+        RunInput, RunKind, RunPurpose, RunStructuredBriefing, StructuredBriefing,
+        StructuredBriefingOutcome, StructuredBriefingRepository, SubscriberFailure,
+        SystemPortError, WriteCompleted, briefing_entries, check_reply,
+    };
+    use application::{
+        BriefingDiagnosis, IsolationFailure, ProviderFailure, ResponseMismatch, StreamFailure,
+        StreamFailureKind,
     };
     use domain::{
         BriefingCauseKind, BriefingId, BriefingImportance, BriefingKind, BriefingWindow,
@@ -23,9 +26,8 @@ mod tests {
     use std::sync::{Arc, RwLock};
     use std::task::{Context, Poll, Waker};
     use testkit_ports::SteppedClock;
-    use testkit_ports::chat_fakes::{
-        AiProviderCall, ScriptedAiEventStream, ScriptedAiProvider, ScriptedStreamStep,
-    };
+    use testkit_ports::chat_fakes::ScriptedStreamStep;
+    use testkit_ports::chat_fakes::{AiProviderCall, ScriptedAiEventStream, ScriptedAiProvider};
 
     fn run<F: Future>(future: F) -> F::Output {
         let mut pinned = std::pin::pin!(future);
@@ -1359,11 +1361,11 @@ mod tests {
             (Err(unavailable), ProviderFailure::Start(unavailable)),
             (
                 Ok(broken_stream(Some(StreamFailureKind::MissingReply))),
-                ProviderFailure::Stream(invalid, Some(StreamFailureKind::MissingReply)),
+                ProviderFailure::Streaming(invalid, Some(StreamFailureKind::MissingReply)),
             ),
             (
                 Ok(broken_stream(None)),
-                ProviderFailure::Stream(invalid, None),
+                ProviderFailure::Streaming(invalid, None),
             ),
         ];
         for (reply, expected) in table {
