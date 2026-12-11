@@ -20,7 +20,7 @@ use domain::{
 };
 use std::future::Future;
 
-struct RuledInputs {
+pub(super) struct RuledInputs {
     inputs: EvaluateSignalInputs,
     rule: SignalRule,
 }
@@ -43,7 +43,7 @@ impl SignalEvaluationData for RuledInputs {
     }
 }
 
-fn held_portfolio(bundle: &TaskBundle) -> Portfolio {
+pub(super) fn held_portfolio(bundle: &TaskBundle) -> Portfolio {
     let holding = Holding::new(
         bundle.master.order_instrument().expect("주문 종목"),
         qty("5"),
@@ -68,7 +68,7 @@ fn cash_portfolio() -> Portfolio {
     .expect("잔고")
 }
 
-fn ruled(
+pub(super) fn ruled(
     bundle: &TaskBundle,
     portfolio: Portfolio,
     side: OrderSide,

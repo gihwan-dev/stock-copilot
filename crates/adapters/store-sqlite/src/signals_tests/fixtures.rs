@@ -539,3 +539,4 @@ pub(super) async fn seed_submission(
 
 mod estimate_pipeline;
 mod ruled_commit;
+mod ruled_rejection;
