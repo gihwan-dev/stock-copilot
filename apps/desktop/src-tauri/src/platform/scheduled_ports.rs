@@ -439,6 +439,26 @@ where
     Ok(missing.into_iter().collect())
 }
 
+pub(crate) async fn missing_days_for_backfill_run<Store, Portfolios>(
+    book: &crate::performance_book::PerformanceBook,
+    stores: (&Store, &Portfolios),
+    accounts: &[domain::AccountId],
+    now: Timestamp,
+) -> Result<Vec<CalendarDate>, JobError>
+where
+    Store: application::SettledRowsSource + application::ValuationRepository,
+    Portfolios: application::PortfolioRepository,
+{
+    let (store, portfolios) = stores;
+    book.begin_backfill_run().await;
+    let missing = missing_days_across_accounts(store, portfolios, accounts, now).await;
+    match &missing {
+        Ok(days) if !days.is_empty() => {}
+        Ok(_) | Err(_) => book.end_backfill_run().await,
+    }
+    missing
+}
+
 pub(crate) async fn recompute_day_across_accounts<Store, Portfolios>(
     book: &crate::performance_book::PerformanceBook,
     stores: (&Store, &Portfolios),
@@ -517,10 +537,10 @@ impl<R: Runtime, P: PortTypes> DailyValuationPort for AppStoredJobs<R, P> {
         if accounts.is_empty() {
             return Ok(Vec::new());
         }
-        let _book = self.performance_book()?;
-        let missing = missing_days_across_accounts(
-            &self.repositories,
-            ports.portfolios.as_ref(),
+        let book = self.performance_book()?;
+        let missing = missing_days_for_backfill_run(
+            book.as_ref(),
+            (&self.repositories, ports.portfolios.as_ref()),
             &accounts,
             now,
         )

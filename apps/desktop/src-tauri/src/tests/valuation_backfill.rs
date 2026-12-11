@@ -816,3 +816,213 @@ fn transactions_sync_with_exchange_calendar_skips_weekend_ticks_after_startup() 
         JobRunOutcome::Executed(JobRunDetail::new("market_closed", 0))
     );
 }
+
+struct CallCountingFeed {
+    inner: Arc<BackfillFeed>,
+    transactions: AtomicUsize,
+    cash: AtomicUsize,
+}
+
+impl PerformanceFeed for CallCountingFeed {
+    fn transactions<'a>(
+        &'a self,
+        account: &'a AccountId,
+        window: SettlementWindow,
+    ) -> BoxFuture<'a, Result<TransactionRead, PortError>> {
+        let _seen = self.transactions.fetch_add(1, Ordering::SeqCst);
+        self.inner.transactions(account, window)
+    }
+
+    fn calendar_on(
+        &self,
+        market: KnownMarket,
+        date: CalendarDate,
+    ) -> BoxFuture<'_, Result<MarketCalendar, PortError>> {
+        self.inner.calendar_on(market, date)
+    }
+
+    fn fx_at(&self, at: Timestamp) -> BoxFuture<'_, Result<FxRate, PortError>> {
+        self.inner.fx_at(at)
+    }
+
+    fn buying_power<'a>(
+        &'a self,
+        account: &'a AccountId,
+        currency: Currency,
+    ) -> BoxFuture<'a, Result<BuyingPower, PortError>> {
+        let _seen = self.cash.fetch_add(1, Ordering::SeqCst);
+        self.inner.buying_power(account, currency)
+    }
+
+    fn daily_candles<'a>(
+        &'a self,
+        instrument: &'a QuoteInstrument,
+        window: TimeInterval,
+    ) -> BoxFuture<'a, Result<Vec<Candle>, PortError>> {
+        self.inner.daily_candles(instrument, window)
+    }
+}
+
+struct RunScopedPort {
+    store: Arc<InMemoryStore>,
+    book: Arc<PerformanceBook>,
+    accounts: Vec<AccountId>,
+    events: EventBus,
+}
+
+impl DailyValuationPort for RunScopedPort {
+    fn record_today(&self, _now: Timestamp) -> impl Future<Output = Result<(), JobError>> + Send {
+        ready(Ok(()))
+    }
+
+    async fn missing_days(&self, now: Timestamp) -> Result<Vec<CalendarDate>, JobError> {
+        crate::platform::scheduled_ports::missing_days_for_backfill_run(
+            self.book.as_ref(),
+            (self.store.as_ref(), self.store.as_ref()),
+            &self.accounts,
+            now,
+        )
+        .await
+    }
+
+    async fn recompute_day(&self, day: CalendarDate) -> Result<(), JobError> {
+        recompute_day_across_accounts(
+            self.book.as_ref(),
+            (self.store.as_ref(), self.store.as_ref()),
+            &self.accounts,
+            &self.events,
+            day,
+        )
+        .await
+    }
+}
+
+fn failed_reason<T: std::fmt::Debug>(result: Result<T, JobError>) -> String {
+    match result {
+        Err(JobError::ExecutionFailed(reason)) => reason,
+        other => panic!("실행 실패여야 한다: {other:?}"),
+    }
+}
+
+struct RunScopedHarness {
+    store: Arc<InMemoryStore>,
+    inner: Arc<BackfillFeed>,
+    feed: Arc<CallCountingFeed>,
+    port: Arc<RunScopedPort>,
+}
+
+fn run_scoped_us_holding(account: &AccountId, now: Timestamp) -> RunScopedHarness {
+    let start = date(2026, 3, 4);
+    let rows = vec![
+        deposit_row(Currency::Usd, start, "1000"),
+        buy_row(KnownMarket::Us, "AAPL", start, "1", "200"),
+    ];
+    let mut closes = BTreeMap::new();
+    for (day, close) in [
+        (date(2026, 3, 3), "199"),
+        (date(2026, 3, 4), "201"),
+        (date(2026, 3, 5), "202"),
+        (date(2026, 3, 6), "203"),
+        (date(2026, 3, 9), "204"),
+    ] {
+        let _previous = closes.insert((String::from("AAPL"), day), String::from(close));
+    }
+    let store = Arc::new(InMemoryStore::default());
+    store.seed_transactions(account, &rows, now);
+    let inner = Arc::new(BackfillFeed {
+        transactions: BTreeMap::from([(account.clone(), rows)]),
+        closes: RwLock::new(closes),
+        fx_rates: RwLock::new(BTreeMap::new()),
+        collected_at: now,
+        candle_calls: AtomicUsize::new(0),
+    });
+    let feed = Arc::new(CallCountingFeed {
+        inner: Arc::clone(&inner),
+        transactions: AtomicUsize::new(0),
+        cash: AtomicUsize::new(0),
+    });
+    let clock: Arc<dyn application::Clock> = Arc::new(SteppedClock::new(now));
+    let shared_feed: Arc<dyn PerformanceFeed> = Arc::<CallCountingFeed>::clone(&feed);
+    let port = Arc::new(RunScopedPort {
+        store: Arc::clone(&store),
+        book: Arc::new(PerformanceBook::new(
+            Arc::new(FeedHistory::new(shared_feed, Arc::clone(&clock))),
+            clock,
+        )),
+        accounts: vec![account.clone()],
+        events: EventBus::default(),
+    });
+    RunScopedHarness {
+        store,
+        inner,
+        feed,
+        port,
+    }
+}
+
+#[test]
+fn rejected_fx_days_do_not_refetch_candles_and_read_transactions_and_cash_once_per_run() {
+    let account = AccountId::new(91);
+    let now = kst(date(2026, 3, 10), 9);
+    let days = [4, 5, 6, 9].map(|day| date(2026, 3, day)).to_vec();
+    let RunScopedHarness {
+        store,
+        inner,
+        feed,
+        port,
+    } = run_scoped_us_holding(&account, now);
+    let counts = || {
+        (
+            inner.candle_fetch_count(),
+            feed.transactions.load(Ordering::SeqCst),
+            feed.cash.load(Ordering::SeqCst),
+        )
+    };
+    tauri::async_runtime::block_on(async {
+        let job = DailyValuationJob::new(Arc::clone(&port));
+        let reason = failed_reason(job.run(now).await);
+        assert!(reason.contains("MissingFx"), "환율 거부 사유: {reason}");
+        assert!(
+            reason.contains(&format!(
+                "failed_days=4 first_failed_day={:?} last_failed_day={:?}",
+                date(2026, 3, 4),
+                date(2026, 3, 9)
+            )),
+            "실패한 날 수와 첫·마지막 날: {reason}"
+        );
+        assert_eq!(
+            counts(),
+            (1, 1, 2),
+            "환율 거부로 일봉·거래내역·현금을 날마다 다시 받지 않는다"
+        );
+        assert!(
+            store.snapshots_of(&account).is_empty(),
+            "이월 환율로 확정하지 않는다"
+        );
+
+        let _second = failed_reason(job.run(now).await);
+        assert_eq!(
+            counts(),
+            (1, 2, 4),
+            "다음 실행은 거래내역·현금만 한 번씩 다시 읽는다"
+        );
+
+        for day in &days {
+            inner.set_fx(*day, 1350);
+        }
+        let recovered = job.run(now).await.expect("환율 복구 뒤 재시도");
+        assert_eq!(recovered, JobRunDetail::new("valuation_recorded", 4));
+        assert_eq!(counts(), (1, 3, 6));
+        assert_eq!(recorded_dates(&store, &account), days);
+    });
+}
+
+fn recorded_dates(store: &InMemoryStore, account: &AccountId) -> Vec<CalendarDate> {
+    let mut recorded: Vec<CalendarDate> = store
+        .snapshots_of(account)
+        .iter()
+        .map(ValuationSnapshot::settlement_date)
+        .collect();
+    recorded.sort_unstable();
+    recorded
+}

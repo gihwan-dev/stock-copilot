@@ -213,6 +213,57 @@ fn valuation_keeps_going_after_a_failed_day_and_reports_the_failure() {
     });
 }
 
+struct EdgeFailingValuation {
+    missing: Vec<CalendarDate>,
+    failing: Vec<CalendarDate>,
+}
+
+impl DailyValuationPort for EdgeFailingValuation {
+    fn record_today(&self, _now: Timestamp) -> impl Future<Output = Result<(), JobError>> + Send {
+        std::future::ready(Ok(()))
+    }
+
+    fn missing_days(
+        &self,
+        _now: Timestamp,
+    ) -> impl Future<Output = Result<Vec<CalendarDate>, JobError>> + Send {
+        std::future::ready(Ok(self.missing.clone()))
+    }
+
+    fn recompute_day(
+        &self,
+        day: CalendarDate,
+    ) -> impl Future<Output = Result<(), JobError>> + Send {
+        std::future::ready(if self.failing.contains(&day) {
+            Err(JobError::ExecutionFailed(format!("edge:{day:?}")))
+        } else {
+            Ok(())
+        })
+    }
+}
+
+#[test]
+fn valuation_failure_names_the_failed_day_count_and_first_and_last_failed_days() {
+    runtime().block_on(async {
+        let first = date(2026, 11, 20);
+        let middle = date(2026, 11, 23);
+        let last = date(2026, 11, 24);
+        let port = Arc::new(EdgeFailingValuation {
+            missing: vec![first, date(2026, 11, 21), middle, last],
+            failing: vec![first, middle, last],
+        });
+        let result = DailyValuationJob::new(port)
+            .run(kst(2026, 11, 25, 9, 0))
+            .await;
+        assert_eq!(
+            result,
+            Err(JobError::ExecutionFailed(format!(
+                "edge:{first:?} failed_days=3 first_failed_day={first:?} last_failed_day={last:?}"
+            )))
+        );
+    });
+}
+
 struct CountingResolution(RwLock<Vec<Timestamp>>);
 
 impl EstimateResolutionPort for CountingResolution {

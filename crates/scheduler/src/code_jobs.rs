@@ -267,6 +267,38 @@ impl<P: DailyValuationPort> DailyValuationJob<P> {
 
 const VALUATION_HOUR: u8 = 16;
 
+#[derive(Debug, Default)]
+struct FailedDays {
+    count: u32,
+    span: Option<(CalendarDate, CalendarDate)>,
+    first: Option<JobError>,
+}
+
+impl FailedDays {
+    fn note(&mut self, day: CalendarDate, error: JobError) {
+        self.count = self.count.saturating_add(1);
+        self.span = Some(
+            self.span
+                .map_or((day, day), |(first, last)| (first.min(day), last.max(day))),
+        );
+        if self.first.is_none() {
+            self.first = Some(error);
+        }
+    }
+
+    fn describe(self, earlier: Option<JobError>) -> Option<JobError> {
+        match (earlier.or(self.first), self.span) {
+            (Some(JobError::ExecutionFailed(reason)), Some((first, last))) => {
+                Some(JobError::ExecutionFailed(format!(
+                    "{reason} failed_days={} first_failed_day={first:?} last_failed_day={last:?}",
+                    self.count
+                )))
+            }
+            (other, _) => other,
+        }
+    }
+}
+
 impl<P: DailyValuationPort> ScheduledJob for DailyValuationJob<P> {
     fn id(&self) -> ScheduledJobId {
         ScheduledJobId::DailyValuationSnapshot
@@ -294,13 +326,14 @@ impl<P: DailyValuationPort> ScheduledJob for DailyValuationJob<P> {
                     Err(error) => first_failure = Some(error),
                 }
             }
+            let mut failed_days = FailedDays::default();
             for day in self.port.missing_days(now).await? {
                 match self.port.recompute_day(day).await {
                     Ok(()) => processed = processed.saturating_add(1),
-                    Err(error) => first_failure = first_failure.or(Some(error)),
+                    Err(error) => failed_days.note(day, error),
                 }
             }
-            match first_failure {
+            match failed_days.describe(first_failure) {
                 Some(error) => Err(error),
                 None => Ok(JobRunDetail::new("valuation_recorded", processed)),
             }

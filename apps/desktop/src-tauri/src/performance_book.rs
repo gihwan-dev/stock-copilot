@@ -63,10 +63,39 @@ struct Caches {
     candles: BTreeMap<(Stock, CalendarDate), CachedCandles>,
 }
 
+#[derive(Default)]
+struct BackfillRun {
+    transactions: Vec<(AccountId, Result<CompleteTransactionResponse, PortError>)>,
+    cash: Vec<((AccountId, Currency), Option<domain::BuyingPower>)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CandleCache {
+    Drop,
+    Keep,
+}
+
+const fn candle_cache_after(error: &PerformanceRunError) -> CandleCache {
+    match error {
+        PerformanceRunError::EdgeDay(
+            _,
+            domain::SnapshotError::MissingPrice | domain::SnapshotError::InvalidCandle,
+        ) => CandleCache::Drop,
+        PerformanceRunError::EdgeDay(..)
+        | PerformanceRunError::Repository(_)
+        | PerformanceRunError::Source(_)
+        | PerformanceRunError::ValuationPeriod(_)
+        | PerformanceRunError::NoValuedDays
+        | PerformanceRunError::Cash(..)
+        | PerformanceRunError::Performance(_) => CandleCache::Keep,
+    }
+}
+
 pub struct FeedHistory {
     feed: Arc<dyn PerformanceFeed>,
     clock: Arc<dyn Clock>,
     caches: Mutex<Caches>,
+    backfill_run: Mutex<Option<BackfillRun>>,
 }
 
 impl std::fmt::Debug for FeedHistory {
@@ -289,6 +318,7 @@ impl FeedHistory {
             feed,
             clock,
             caches: Mutex::new(Caches::default()),
+            backfill_run: Mutex::new(None),
         }
     }
 
@@ -371,12 +401,66 @@ impl FeedHistory {
         counts
     }
 
-    pub async fn invalidate_day(&self, date: CalendarDate) {
+    pub async fn invalidate_day(&self, date: CalendarDate, error: &PerformanceRunError) {
         let mut caches = self.caches.lock().await;
-        caches
-            .candles
-            .retain(|(_stock, from), _candles| *from > date);
+        match candle_cache_after(error) {
+            CandleCache::Drop => caches
+                .candles
+                .retain(|(_stock, from), _candles| *from > date),
+            CandleCache::Keep => {}
+        }
         let _removed = caches.rates.remove(&date);
+    }
+
+    pub async fn begin_backfill_run(&self) {
+        *self.backfill_run.lock().await = Some(BackfillRun::default());
+    }
+
+    pub async fn end_backfill_run(&self) {
+        *self.backfill_run.lock().await = None;
+    }
+
+    async fn run_transactions(
+        &self,
+        account: &AccountId,
+    ) -> Result<CompleteTransactionResponse, PortError> {
+        let remembered = self.backfill_run.lock().await.as_ref().and_then(|run| {
+            run.transactions
+                .iter()
+                .find(|(known, _found)| known == account)
+                .map(|(_known, found)| found.clone())
+        });
+        if let Some(found) = remembered {
+            return found;
+        }
+        let fetched = self.complete_transactions(account).await;
+        if let Some(run) = self.backfill_run.lock().await.as_mut() {
+            run.transactions.push((account.clone(), fetched.clone()));
+        }
+        fetched
+    }
+
+    async fn run_cash(
+        &self,
+        account: &AccountId,
+        currency: Currency,
+    ) -> Option<domain::BuyingPower> {
+        let remembered = self.backfill_run.lock().await.as_ref().and_then(|run| {
+            run.cash
+                .iter()
+                .find(|((known, known_currency), _found)| {
+                    known == account && *known_currency == currency
+                })
+                .map(|(_key, found)| *found)
+        });
+        if let Some(found) = remembered {
+            return found;
+        }
+        let fetched = self.reported_cash(account, currency).await;
+        if let Some(run) = self.backfill_run.lock().await.as_mut() {
+            run.cash.push(((account.clone(), currency), fetched));
+        }
+        fetched
     }
 
     async fn candles_of(
@@ -517,6 +601,39 @@ impl PerformanceHistorySource for StrictDayHistory<'_> {
         account: &AccountId,
     ) -> Result<CompleteTransactionResponse, PortError> {
         self.0.complete_transactions(account).await
+    }
+
+    async fn window_day(&self, date: CalendarDate) -> Result<Option<WindowDay>, PortError> {
+        self.0
+            .window_day_with_policy(date, FxFallback::ExactDayOnly)
+            .await
+    }
+
+    async fn histories(
+        &self,
+        rows: &SettledRowSet,
+        window: SettlementWindow,
+    ) -> Result<Vec<SnapshotInstrumentHistory>, PortError> {
+        self.0.histories(rows, window).await
+    }
+}
+
+struct BackfillDayHistory<'history>(&'history FeedHistory);
+
+impl PerformanceHistorySource for BackfillDayHistory<'_> {
+    async fn reported_cash(
+        &self,
+        account: &AccountId,
+        currency: Currency,
+    ) -> Option<domain::BuyingPower> {
+        self.0.run_cash(account, currency).await
+    }
+
+    async fn complete_transactions(
+        &self,
+        account: &AccountId,
+    ) -> Result<CompleteTransactionResponse, PortError> {
+        self.0.run_transactions(account).await
     }
 
     async fn window_day(&self, date: CalendarDate) -> Result<Option<WindowDay>, PortError> {
@@ -767,10 +884,10 @@ impl PerformanceBook {
         let date = domain::last_valuation_date(now).map_err(|error| format!("{error:?}"))?;
         let snapshot = match self.recompute_day(store, account, date).await {
             Ok(found) => found,
-            Err(PerformanceRunError::EdgeDay(day, domain::SnapshotError::MissingPrice))
+            Err(error @ PerformanceRunError::EdgeDay(day, domain::SnapshotError::MissingPrice))
                 if day == date =>
             {
-                self.history.invalidate_day(date).await;
+                self.history.invalidate_day(date, &error).await;
                 record_daily_note("deferred-until-session-close-candle");
                 return Ok(DayRecord::Deferred);
             }
@@ -808,14 +925,22 @@ impl PerformanceBook {
             BackfillPlan::Skip(outcome) => return Ok(outcome),
             BackfillPlan::Compute => {}
         }
-        let snapshot = match self.recompute_day(store, account, date).await {
+        let run_source = BackfillDayHistory(self.history.as_ref());
+        let computed = ComputePerformance {
+            rows: store,
+            source: &run_source,
+            clock: &ValuationClock(self.clock.now()),
+        }
+        .recompute_day(account, date)
+        .await;
+        let snapshot = match computed {
             Ok(found) => found,
             Err(PerformanceRunError::NoValuedDays) => {
                 record_daily_note("backfill-closed-day");
                 return Ok(BackfillOutcome::ClosedDay);
             }
             Err(error) => {
-                self.history.invalidate_day(date).await;
+                self.history.invalidate_day(date, &error).await;
                 record_daily_note(&format!("backfill-failed:{error:?}"));
                 return Err(BackfillError::Recompute(error));
             }
@@ -837,6 +962,14 @@ impl PerformanceBook {
             }
             application::RecordOutcome::AlreadyRecorded => Ok(BackfillOutcome::AlreadyRecorded),
         }
+    }
+
+    pub async fn begin_backfill_run(&self) {
+        self.history.begin_backfill_run().await;
+    }
+
+    pub async fn end_backfill_run(&self) {
+        self.history.end_backfill_run().await;
     }
 
     pub async fn refresh<Rows: SettledRowsSource>(&self, rows: &Rows, account: &AccountId) {
