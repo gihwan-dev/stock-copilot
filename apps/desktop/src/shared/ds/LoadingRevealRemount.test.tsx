@@ -157,6 +157,9 @@ test("a badge moved to another parent in the same commit keeps showing", async (
   wait(399);
   wait(1);
   html.has(frag("data-dock-loading"));
+  wait(2000);
+  wait(2000);
+  html.has(frag("data-dock-loading"));
   mounted.rerender(<span key="b">{dockAt("signals", "fetching")}</span>);
   html.has(frag("data-dock-loading"));
 });
