@@ -46,7 +46,7 @@ type Allocation = Result<Pick<AllocationView, "sectorRefresh">, IpcFailure>;
 const sectors = (sectorRefresh: AllocationView["sectorRefresh"]): Allocation =>
   ok({ sectorRefresh });
 
-test("allocationRefetchMs keeps the fixed 2 second poll for sector refresh and retryable failures because the read is local, and stops once settled or on permanent failure", async () => {
+test("allocationRefetchMs keeps the constant 2 second poll for sector refresh and retryable failures because the read is local, and stops once settled or on permanent failure", async () => {
   const pending = sectors("pending");
   const failed: Allocation = err(timeout);
   expect(
@@ -104,7 +104,7 @@ const performance = (
   statuses: readonly PerformanceLine["status"][],
 ): Performance => ok({ lines: statuses.map((status) => ({ status })) });
 
-test("performanceRefetchMs keeps the fixed 2 second, 10 second, and 10 minute polls because it only reads stored progress", async () => {
+test("performanceRefetchMs keeps the constant 2 second, 10 second, and 10 minute polls because it only reads stored progress", async () => {
   expect(
     await paces(
       [
