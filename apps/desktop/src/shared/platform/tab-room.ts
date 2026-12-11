@@ -117,13 +117,15 @@ const revealStore = new QueryClient({
 });
 const revealKey = (panel: DockPanel): readonly ["loading-reveal", DockPanel] =>
   ["loading-reveal", panel] as const;
-type RevealEntry = { readonly reveal: DockLoadingReveal };
+type RevealEntry = { readonly presence: "shown" | "left" };
+const shownEntry: RevealEntry = { presence: "shown" };
+const leftEntry: RevealEntry = { presence: "left" };
 const leftRecently = (panel: DockPanel): "recent" | "stale" => {
-  const left = revealStore.getQueryState<RevealEntry>(revealKey(panel));
-  return left?.data !== undefined &&
-    Date.now() - left.dataUpdatedAt < dockLoadingPace.revealMs
-    ? "recent"
-    : "stale";
+  const mark = revealStore.getQueryState<RevealEntry>(revealKey(panel));
+  if (mark?.data === undefined) return "stale";
+  if (mark.data.presence === "shown") return "recent";
+  const age = Date.now() - mark.dataUpdatedAt;
+  return age >= 0 && age < dockLoadingPace.revealMs ? "recent" : "stale";
 };
 const storedReveal = (
   phase: Phase,
@@ -167,9 +169,9 @@ export const useLoadingReveal = (phase: Phase, panel?: DockPanel): Phase => {
       revealStore.removeQueries({ queryKey: key, exact: true });
       return undefined;
     }
-    const entry: RevealEntry = { reveal: state.reveal };
+    revealStore.setQueryData<RevealEntry>(key, shownEntry);
     return (): void => {
-      revealStore.setQueryData<RevealEntry>(key, entry);
+      revealStore.setQueryData<RevealEntry>(key, leftEntry);
     };
   }, [panel, state]);
   const waiting =

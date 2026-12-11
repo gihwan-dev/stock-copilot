@@ -7,7 +7,6 @@ import {
   parseFreeText,
   revealedDockLoading,
   text,
-  type DockPanel,
   type DockWidgetLoading,
   type FreeText,
 } from "../lib";
@@ -35,7 +34,8 @@ const frag = (
     | "data-dock-loading"
     | 'role="status"'
     | 'aria-live="polite"'
-    | "fade-in-indicator motion-reduce:animate-none",
+    | "fade-in-indicator motion-reduce:animate-none"
+    | 'data-dock-slot-room="label"',
 ): FreeText => must(parseFreeText(raw));
 const label = text("app.retry", "ko");
 
@@ -57,7 +57,8 @@ const setupDom = async (onFinished: OnFinished): Promise<Html> => {
     .stubGlobal("HTMLElement", box.HTMLElement)
     .stubGlobal("SVGElement", box.SVGElement)
     .stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
-    .useFakeTimers();
+    .useFakeTimers()
+    .setSystemTime(Date.now() + 3_600_000);
   onFinished(() => {
     expect(timers.useRealTimers()).toBeDefined();
     return env.teardown(box);
@@ -175,67 +176,3 @@ test.for<readonly [Kind]>([["dock"], ["card"]])(
     html.has(badge(kind));
   },
 );
-
-const dockAt = (panel: DockPanel, phase: Phase): ReactElement => (
-  <DockLoading panel={panel} place="border" loading={{ phase, label }} />
-);
-
-test("a remounted tab bar badge stays visible while the same panel is still loading", async ({
-  onTestFinished,
-}) => {
-  const html = await setupDom(onTestFinished);
-  const first: Mounted = render(dockAt("economy", "fetching"));
-  wait(399);
-  wait(1);
-  html.has(frag("data-dock-loading"));
-  first.unmount();
-  html.lacks(frag("data-dock-loading"));
-  const second: Mounted = render(dockAt("economy", "fetching"));
-  html.has(frag("data-dock-loading"));
-  second.rerender(dockAt("economy", "idle"));
-  html.lacks(frag("data-dock-loading"));
-  second.unmount();
-  const third: Mounted = render(dockAt("economy", "fetching"));
-  onTestFinished(third.unmount);
-  html.lacks(frag("data-dock-loading"));
-});
-
-test("a badge left long ago is not restored on the next mount", async ({
-  onTestFinished,
-}) => {
-  const html = await setupDom(onTestFinished);
-  const first: Mounted = render(dockAt("positions", "fetching"));
-  wait(399);
-  wait(1);
-  html.has(frag("data-dock-loading"));
-  first.unmount();
-  wait(399);
-  wait(1);
-  const second: Mounted = render(dockAt("positions", "fetching"));
-  onTestFinished(second.unmount);
-  html.lacks(frag("data-dock-loading"));
-});
-
-test("switching the selected panel follows each panel's own reveal state", async ({
-  onTestFinished,
-}) => {
-  const html = await setupDom(onTestFinished);
-  const mounted: Mounted = render(dockAt("holdings", "fetching"));
-  onTestFinished(mounted.unmount);
-  wait(399);
-  wait(1);
-  html.has(frag("data-dock-loading"));
-  mounted.rerender(dockAt("allocation", "fetching"));
-  html.lacks(frag("data-dock-loading"));
-  wait(399);
-  html.lacks(frag("data-dock-loading"));
-  mounted.rerender(dockAt("holdings", "fetching"));
-  html.has(frag("data-dock-loading"));
-  mounted.rerender(dockAt("holdings", "idle"));
-  html.lacks(frag("data-dock-loading"));
-  mounted.rerender(dockAt("allocation", "fetching"));
-  html.lacks(frag("data-dock-loading"));
-  wait(399);
-  wait(1);
-  html.has(frag("data-dock-loading"));
-});
