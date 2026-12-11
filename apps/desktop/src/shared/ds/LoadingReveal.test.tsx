@@ -195,8 +195,6 @@ test("a remounted tab bar badge stays visible while the same panel is still load
   second.rerender(dockAt("economy", "idle"));
   html.lacks(frag("data-dock-loading"));
   second.unmount();
-  wait(399);
-  wait(1);
   const third: Mounted = render(dockAt("economy", "fetching"));
   onTestFinished(third.unmount);
   html.lacks(frag("data-dock-loading"));
