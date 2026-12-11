@@ -108,9 +108,9 @@ const CandidateTablesSection = (
       onOpenLink={props.onOpenLink}
     />
   );
-  const table = (
+  const grid = (
     <ComparisonTable
-      key="table"
+      key="grid"
       rows={props.candidateRows}
       caption={researchText.comparisonCaption}
       open={props.open}
@@ -119,9 +119,9 @@ const CandidateTablesSection = (
   return (
     <Stack gap="space-3">
       {focus.kind === "recommended" ? (
-        <Stack gap="space-3">{[lead, <Divider key="divider" />, table]}</Stack>
+        <Stack gap="space-3">{[lead, <Divider key="divider" />, grid]}</Stack>
       ) : (
-        <Stack gap="space-1">{[lead, table]}</Stack>
+        <Stack gap="space-1">{[lead, grid]}</Stack>
       )}
       <FiscalFootnote rows={props.visibleRows} />
       {props.heldRows.length > 0 ? (
