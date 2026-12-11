@@ -1,5 +1,6 @@
 use crate::{
-    AiEvent, AiEventStream, AiRunId, IsolationCheck, RunPurpose, SystemPortError, WriteCompleted,
+    AiEvent, AiEventStream, AiRunId, InformationError, IsolationCheck, IsolationFailure,
+    RunPurpose, StreamFailureKind, SystemPortError, WriteCompleted,
 };
 use domain::{
     BriefingId, BriefingKind, InformationSource, NormalizedUrl, Timestamp, UntrustedText,
@@ -22,6 +23,36 @@ pub enum BriefingFailure {
     EmptyResult,
     PromptRejected,
     FormatRejected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderFailure {
+    Start(InformationError),
+    Streaming(InformationError, Option<StreamFailureKind>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BriefingDiagnosis {
+    ProviderUnavailable(ProviderFailure),
+    IsolationRejected(IsolationFailure),
+    RateLimited,
+    EmptyResult,
+    PromptRejected,
+    FormatRejected,
+}
+
+impl BriefingDiagnosis {
+    #[must_use]
+    pub const fn failure(self) -> BriefingFailure {
+        match self {
+            Self::ProviderUnavailable(_) => BriefingFailure::ProviderUnavailable,
+            Self::IsolationRejected(_) => BriefingFailure::IsolationRejected,
+            Self::RateLimited => BriefingFailure::RateLimited,
+            Self::EmptyResult => BriefingFailure::EmptyResult,
+            Self::PromptRejected => BriefingFailure::PromptRejected,
+            Self::FormatRejected => BriefingFailure::FormatRejected,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,7 +136,7 @@ pub(crate) fn run_id(kind: BriefingKind, now: Timestamp, run_phase: RunPhase) ->
 #[derive(Debug)]
 pub(crate) enum Drained {
     Text(UntrustedText),
-    Failed(BriefingFailure),
+    Failed(BriefingDiagnosis),
 }
 
 pub(crate) async fn drain<S: AiEventStream>(stream: &mut S) -> Drained {
@@ -114,11 +145,11 @@ pub(crate) async fn drain<S: AiEventStream>(stream: &mut S) -> Drained {
         match stream.next().await {
             Ok(Some(event)) => match event {
                 AiEvent::TextDelta(delta) => text.push_str(delta.as_untrusted_str()),
-                AiEvent::IsolationChecked(IsolationCheck::Rejected(_)) => {
-                    return Drained::Failed(BriefingFailure::IsolationRejected);
+                AiEvent::IsolationChecked(IsolationCheck::Rejected(cause)) => {
+                    return Drained::Failed(BriefingDiagnosis::IsolationRejected(cause));
                 }
                 AiEvent::RateLimited { .. } => {
-                    return Drained::Failed(BriefingFailure::RateLimited);
+                    return Drained::Failed(BriefingDiagnosis::RateLimited);
                 }
                 AiEvent::IsolationChecked(IsolationCheck::Passed)
                 | AiEvent::ToolCall { .. }
@@ -141,7 +172,14 @@ pub(crate) async fn drain<S: AiEventStream>(stream: &mut S) -> Drained {
                     .unwrap_or_else(UntrustedText::empty);
                 return Drained::Text(body);
             }
-            Err(_error) => return Drained::Failed(BriefingFailure::ProviderUnavailable),
+            Err(error) => {
+                return Drained::Failed(BriefingDiagnosis::ProviderUnavailable(
+                    ProviderFailure::Streaming(
+                        error,
+                        stream.stream_failure().map(|failure| failure.kind()),
+                    ),
+                ));
+            }
         }
     }
 }

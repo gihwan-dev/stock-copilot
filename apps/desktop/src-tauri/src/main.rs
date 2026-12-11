@@ -8550,6 +8550,69 @@ mod holdings_job_assembly_tests {
             assert_eq!(history.len(), 1, "보유 저장소의 계좌가 평가됨");
         });
     }
+
+    #[test]
+    fn a_failed_briefing_fails_the_job_and_writes_its_diagnosis_line() {
+        use tauri::Manager;
+        struct Kept(std::sync::RwLock<Vec<application::DiagnosticEvent>>);
+        impl application::DiagnosticsSink for Kept {
+            fn record(&self, event: &application::DiagnosticEvent) {
+                self.0.write().expect("잠금").push(event.clone());
+            }
+        }
+        let now = at(1, 16);
+        let assembly = assemble(now);
+        let kept = Arc::new(Kept(std::sync::RwLock::new(Vec::new())));
+        let sink: Arc<dyn application::DiagnosticsSink> = Arc::<Kept>::clone(&kept);
+        assembly
+            .app
+            .manage(src_tauri::platform::briefing_failure::BriefingFailureSink::new(sink));
+        assembly
+            .provider
+            .script_run()
+            .push(Ok(ScriptedAiEventStream::from_events(vec![
+                AiEvent::IsolationChecked(IsolationCheck::Rejected(
+                    application::IsolationFailure::NotInstalled,
+                )),
+            ])));
+        let ports = assembly.app.state::<Ports<HoldingJobPorts>>();
+        ports
+            .market_info
+            .script_calendar()
+            .push(Ok(calendar(&Market::Kr)));
+        ports
+            .market_info
+            .script_calendar()
+            .push(Ok(calendar(&Market::Us)));
+        let jobs = AppStoredJobs::<tauri::test::MockRuntime, HoldingJobPorts>::new(
+            assembly.app.handle().clone(),
+            assembly.repositories.clone(),
+        );
+        let result = tauri::async_runtime::block_on(BriefingPort::run(
+            &jobs,
+            domain::BriefingKind::ClosingReview,
+            now,
+        ))
+        .expect("브리핑");
+        assert_eq!(result, scheduler::BriefingRunResult::Failed);
+        let lines: Vec<String> = kept
+            .0
+            .read()
+            .expect("잠금")
+            .iter()
+            .map(|event| {
+                let line = src_tauri::diagnostics_log::format_line(now, event);
+                line.split_once(' ')
+                    .map_or_else(|| line.clone(), |(_stamp, rest)| rest.to_owned())
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            vec![String::from(
+                "job id=briefing-failure result=failed reason=closing_review:isolation_rejected:not_installed"
+            )]
+        );
+    }
 }
 
 #[cfg(test)]

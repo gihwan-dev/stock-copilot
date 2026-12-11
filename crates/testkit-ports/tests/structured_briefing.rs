@@ -10,6 +10,10 @@ mod tests {
         StructuredBriefingOutcome, StructuredBriefingRepository, SubscriberFailure,
         SystemPortError, WriteCompleted, briefing_entries, check_reply,
     };
+    use application::{
+        BriefingDiagnosis, IsolationFailure, ProviderFailure, ResponseMismatch, StreamFailure,
+        StreamFailureKind,
+    };
     use domain::{
         BriefingCauseKind, BriefingId, BriefingImportance, BriefingKind, BriefingWindow,
         CauseCertainty, Currency, DisclosureSource, DomainEvent, DomainEventKind, FigureGap,
@@ -22,6 +26,7 @@ mod tests {
     use std::sync::{Arc, RwLock};
     use std::task::{Context, Poll, Waker};
     use testkit_ports::SteppedClock;
+    use testkit_ports::chat_fakes::ScriptedStreamStep;
     use testkit_ports::chat_fakes::{AiProviderCall, ScriptedAiEventStream, ScriptedAiProvider};
 
     fn run<F: Future>(future: F) -> F::Output {
@@ -1305,5 +1310,171 @@ mod tests {
             Err(application::EvidenceNumberError::Zero)
         );
         assert_eq!(number(1).as_usize(), 1);
+    }
+
+    fn diagnose(
+        harness: &Harness,
+        given: BriefingMaterial,
+    ) -> (StructuredBriefingOutcome, Option<BriefingDiagnosis>) {
+        let report = run(RunStructuredBriefing {
+            ai: &harness.provider,
+            repository: &harness.repository,
+            material: &FixedMaterial::new(Ok(given)),
+            reader: &reader(),
+            clock: &SteppedClock::new(kst_1600()),
+            events: &harness.events,
+        }
+        .execute(BriefingKind::ClosingReview))
+        .expect("실행");
+        (report.outcome, report.diagnosis)
+    }
+
+    fn broken_stream(failure: Option<StreamFailureKind>) -> ScriptedAiEventStream {
+        let stream = ScriptedAiEventStream::new(vec![
+            ScriptedStreamStep::Event(AiEvent::IsolationChecked(IsolationCheck::Passed)),
+            ScriptedStreamStep::Error(InformationError::InvalidResponse(
+                ResponseMismatch::Validation,
+            )),
+        ]);
+        match failure {
+            Some(kind) => stream.with_stream_failure(StreamFailure::new(kind)),
+            None => stream,
+        }
+    }
+
+    #[test]
+    fn a_completed_briefing_carries_no_failure_diagnosis() {
+        let harness = Harness::new(vec![Ok(says("좋은 응답"))]);
+        let (outcome, diagnosis) = diagnose(&harness, material());
+        match outcome {
+            StructuredBriefingOutcome::Completed(briefing) => assert_eq!(briefing.id, closing_id()),
+            StructuredBriefingOutcome::Failed(failure) => panic!("완료가 아니다: {failure:?}"),
+        }
+        assert_eq!(diagnosis, None);
+    }
+
+    #[test]
+    fn a_failed_briefing_names_where_the_provider_failed_without_changing_the_stored_reason() {
+        let unavailable = InformationError::Unavailable(ResetTime::NotProvided);
+        let invalid = InformationError::InvalidResponse(ResponseMismatch::Validation);
+        let table = [
+            (Err(unavailable), ProviderFailure::Start(unavailable)),
+            (
+                Ok(broken_stream(Some(StreamFailureKind::MissingReply))),
+                ProviderFailure::Streaming(invalid, Some(StreamFailureKind::MissingReply)),
+            ),
+            (
+                Ok(broken_stream(None)),
+                ProviderFailure::Streaming(invalid, None),
+            ),
+        ];
+        for (reply, expected) in table {
+            let harness = Harness::new(vec![reply]);
+            let (outcome, diagnosis) = diagnose(&harness, material());
+            assert_eq!(
+                outcome,
+                StructuredBriefingOutcome::Failed(BriefingFailure::ProviderUnavailable)
+            );
+            assert_eq!(
+                diagnosis,
+                Some(BriefingDiagnosis::ProviderUnavailable(expected))
+            );
+            assert_eq!(
+                harness.repository.failed.read().expect("기록")[0].outcome,
+                BriefingOutcome::Failed(BriefingFailure::ProviderUnavailable)
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_briefing_names_the_isolation_cause_and_other_reasons() {
+        let table = [
+            (
+                ScriptedAiEventStream::from_events(vec![AiEvent::IsolationChecked(
+                    IsolationCheck::Rejected(IsolationFailure::LoginRequired),
+                )]),
+                BriefingDiagnosis::IsolationRejected(IsolationFailure::LoginRequired),
+                BriefingFailure::IsolationRejected,
+            ),
+            (
+                ScriptedAiEventStream::from_events(vec![
+                    AiEvent::IsolationChecked(IsolationCheck::Passed),
+                    AiEvent::RateLimited {
+                        resets_at: ResetTime::NotProvided,
+                    },
+                ]),
+                BriefingDiagnosis::RateLimited,
+                BriefingFailure::RateLimited,
+            ),
+            (
+                says("  "),
+                BriefingDiagnosis::EmptyResult,
+                BriefingFailure::EmptyResult,
+            ),
+        ];
+        for (reply, expected, stored) in table {
+            let harness = Harness::new(vec![Ok(reply)]);
+            let (outcome, diagnosis) = diagnose(&harness, material());
+            assert_eq!(outcome, StructuredBriefingOutcome::Failed(stored));
+            assert_eq!(diagnosis, Some(expected));
+            assert_eq!(expected.failure(), stored);
+        }
+    }
+
+    #[test]
+    fn a_second_format_rejection_is_diagnosed_as_format_rejected() {
+        let harness = Harness::new(vec![Ok(says("모르는 종목")), Ok(says("또 모르는 종목"))]);
+        let (outcome, diagnosis) = diagnose(&harness, material());
+        assert_eq!(
+            outcome,
+            StructuredBriefingOutcome::Failed(BriefingFailure::FormatRejected)
+        );
+        assert_eq!(diagnosis, Some(BriefingDiagnosis::FormatRejected));
+    }
+
+    #[test]
+    fn a_failure_on_the_retry_ask_keeps_that_ask_diagnosis() {
+        let credential = InformationError::InvalidCredential(application::CredentialSource::Fred);
+        let table = [
+            (
+                Ok(ScriptedAiEventStream::from_events(vec![
+                    AiEvent::IsolationChecked(IsolationCheck::Rejected(
+                        IsolationFailure::LoginRequired,
+                    )),
+                ])),
+                BriefingDiagnosis::IsolationRejected(IsolationFailure::LoginRequired),
+            ),
+            (
+                Err(credential),
+                BriefingDiagnosis::ProviderUnavailable(ProviderFailure::Start(credential)),
+            ),
+        ];
+        for (retry, expected) in table {
+            let harness = Harness::new(vec![Ok(says("모르는 종목")), retry]);
+            let (outcome, diagnosis) = diagnose(&harness, material());
+            assert_eq!(
+                outcome,
+                StructuredBriefingOutcome::Failed(expected.failure())
+            );
+            assert_eq!(diagnosis, Some(expected));
+            assert_eq!(harness.provider.calls().len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_prompt_over_the_size_limit_is_diagnosed_as_prompt_rejected_before_any_ask() {
+        let harness = Harness::new(Vec::new());
+        let long_fact = text(&"가".repeat(12_000));
+        let given = BriefingMaterial {
+            market: MarketFigures::Listed(vec![long_fact.clone(), long_fact]),
+            ..material()
+        };
+        let (outcome, diagnosis) = diagnose(&harness, given);
+        assert_eq!(
+            outcome,
+            StructuredBriefingOutcome::Failed(BriefingFailure::PromptRejected)
+        );
+        assert_eq!(diagnosis, Some(BriefingDiagnosis::PromptRejected));
+        assert_eq!(harness.provider.calls(), Vec::new());
     }
 }

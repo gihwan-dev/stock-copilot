@@ -403,7 +403,14 @@ impl<R: Runtime, P: PortTypes> BriefingPort for AppStoredJobs<R, P> {
         .map_err(storage)?;
         match report.outcome {
             StructuredBriefingOutcome::Completed(_) => Ok(BriefingRunResult::Completed),
-            StructuredBriefingOutcome::Failed(_) => Ok(BriefingRunResult::Failed),
+            StructuredBriefingOutcome::Failed(_) => {
+                crate::platform::briefing_failure::record_briefing_failure_for(
+                    &self.app,
+                    kind,
+                    report.diagnosis,
+                );
+                Ok(BriefingRunResult::Failed)
+            }
         }
     }
 }

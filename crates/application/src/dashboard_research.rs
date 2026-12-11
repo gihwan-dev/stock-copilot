@@ -158,7 +158,7 @@ pub async fn research_dashboard_subject<A: AiProvider>(
             }
         }
         Drained::Text(_) => BriefingOutcome::Failed(BriefingFailure::EmptyResult),
-        Drained::Failed(error) => BriefingOutcome::Failed(error),
+        Drained::Failed(diagnosis) => BriefingOutcome::Failed(diagnosis.failure()),
     }
 }
 
