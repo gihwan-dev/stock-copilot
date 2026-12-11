@@ -553,3 +553,26 @@ fn a_read_halted_by_an_outage_keeps_what_it_read_and_resumes_at_the_missing_memb
     assert_eq!(feed.members.load(Ordering::SeqCst), 3);
     assert_eq!(feed.broken_reads.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn dashboard_polling_for_half_an_hour_with_one_failing_sector_does_not_reread_every_minute() {
+    use super::HoldingSectors;
+    let start = 1_790_000_000;
+    let feed = uneven(application::UnavailableCause::ServerError, "bank");
+    let clock = moving(start);
+    let classes = SectorClasses::new(
+        Arc::<UnevenFeed>::clone(&feed),
+        Arc::<MovableClock>::clone(&clock),
+    );
+    let masters = [master("005930", "STOCK")];
+    for poll in 0..900 {
+        let second = poll * 2;
+        clock.0.store(start + second, Ordering::SeqCst);
+        let _polled = HoldingSectors::read(&masters, Some(&classes), at(start + second));
+        let _settled =
+            tauri::async_runtime::block_on(classes.snapshot(KnownMarket::Kr, at(start + second)));
+    }
+    assert_eq!(feed.catalogs.load(Ordering::SeqCst), 2);
+    assert_eq!(feed.members.load(Ordering::SeqCst), 4);
+    assert_eq!(feed.broken_reads.load(Ordering::SeqCst), 2);
+}
