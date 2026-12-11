@@ -1,6 +1,6 @@
 use crate::{
-    AiRunId, DeliveryReport, EventBus, PortError, ReasoningEffort, SystemFailure, SystemPort,
-    SystemPortError,
+    AiRunId, BatchFlow, DeliveryReport, EventBus, PortError, ReasoningEffort, SystemFailure,
+    SystemPort, SystemPortError,
 };
 use domain::{
     BrierComparison, Calibration, CalibrationError, CalibrationEstimateId, CalibrationKey,
@@ -146,8 +146,11 @@ impl<'a, Repository: EstimateResolutionRepository, Data: ResolutionMarketData>
         let mut reports = Vec::with_capacity(records.len());
         for record in records {
             let id = record.task_id().as_estimate_id().clone();
-            let status = self.resolve(&record, now).await;
+            let (status, flow) = self.resolve(&record, now).await;
             reports.push(ResolutionReport { id, status });
+            if flow == BatchFlow::Halt {
+                break;
+            }
         }
         Ok(reports)
     }
@@ -156,11 +159,27 @@ impl<'a, Repository: EstimateResolutionRepository, Data: ResolutionMarketData>
         &self,
         record: &EstimateSubmissionRecord<AiRunId, ReasoningEffort>,
         now: Timestamp,
+    ) -> (ResolutionStatus, BatchFlow) {
+        match self.data.inputs(record, now).await {
+            Ok(input) => (self.settle(record, &input, now).await, BatchFlow::Continue),
+            Err(reason) => {
+                let flow = match reason {
+                    ResolutionDataIssue::Read(error) => BatchFlow::after_read(&error),
+                    ResolutionDataIssue::Incomplete(_)
+                    | ResolutionDataIssue::Storage(_)
+                    | ResolutionDataIssue::Calibration(_) => BatchFlow::Continue,
+                };
+                (self.unavailable(record, reason).await, flow)
+            }
+        }
+    }
+
+    async fn settle(
+        &self,
+        record: &EstimateSubmissionRecord<AiRunId, ReasoningEffort>,
+        input: &ResolutionInputs,
+        now: Timestamp,
     ) -> ResolutionStatus {
-        let input = match self.data.inputs(record, now).await {
-            Ok(value) => value,
-            Err(reason) => return self.unavailable(record, reason).await,
-        };
         let submission = record.submission();
         let base_outcome = EstimateOutcome::evaluate_with_complete_data(
             submission.task_key().task(),
@@ -179,7 +198,7 @@ impl<'a, Repository: EstimateResolutionRepository, Data: ResolutionMarketData>
             OutcomeState::Success | OutcomeState::Failure(_) => {}
         }
         let outcome = self
-            .attach_return_summary(record, &input, base_outcome, now)
+            .attach_return_summary(record, input, base_outcome, now)
             .await;
         let Some(fact) = outcome.calibration_fact(
             record.task_id().as_estimate_id().clone(),

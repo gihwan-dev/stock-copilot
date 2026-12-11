@@ -196,3 +196,100 @@ fn a_name_the_base_rule_called_financial_still_scores_as_financial() {
         QuantSectorBucket::Financials
     );
 }
+
+fn three_targets() -> Vec<(crate::holdings_link::DirectoryEntry, QuantPositionRole)> {
+    let directory = InstrumentDirectory::default();
+    let names = [
+        ("005930", "삼성전자"),
+        ("000660", "SK하이닉스"),
+        ("035420", "NAVER"),
+    ];
+    directory.replace(
+        &names
+            .iter()
+            .map(|(code, name)| kr_master(code, name))
+            .collect::<Vec<_>>(),
+    );
+    names
+        .iter()
+        .map(|(code, _name)| {
+            (
+                directory
+                    .entry(&Symbol::try_new(code).expect("종목"))
+                    .expect("항목"),
+                QuantPositionRole::Candidate,
+            )
+        })
+        .collect()
+}
+
+fn candle_outage(cause: application::UnavailableCause) -> application::PortError {
+    application::PortError::new(
+        application::ReadEndpoint::Candles,
+        application::HttpStatus::NotReceived,
+        application::PortErrorKind::Unavailable {
+            cause,
+            retry: application::RetryDelay::Unknown,
+        },
+    )
+}
+
+fn gathered_after(
+    failures: &[application::UnavailableCause],
+) -> (usize, Vec<UiComparisonDataProbe>) {
+    let targets = three_targets();
+    let broker = ScriptedBrokerRead::default();
+    for cause in failures {
+        broker.script_candles().push(Err(candle_outage(*cause)));
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("런타임");
+    let gathered = runtime.block_on(deterministic::gather_comparison(
+        &ConsolidatedStatements,
+        &broker,
+        &targets,
+        deterministic::GatherPlan {
+            mode: deterministic::GatherMode::Fresh,
+            remembered: &[],
+            now: at(NOW_UNIX),
+        },
+    ));
+    let rows =
+        deterministic::rows_from_gathered(&InstrumentDirectory::default(), &targets, &gathered);
+    (
+        broker.calls().len(),
+        rows.into_iter()
+            .map(|row| UiComparisonDataProbe(row.data))
+            .collect(),
+    )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct UiComparisonDataProbe(super::UiComparisonData);
+
+#[test]
+fn a_network_or_rate_limit_candle_failure_defers_the_rest_without_reading_them() {
+    for cause in [
+        application::UnavailableCause::Network,
+        application::UnavailableCause::RateLimited,
+    ] {
+        let (calls, rows) = gathered_after(&[cause]);
+        assert_eq!(calls, 1, "{cause:?}");
+        assert_eq!(
+            rows,
+            (0_u8..3_u8)
+                .map(|_| UiComparisonDataProbe(super::UiComparisonData::Deferred))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn a_server_error_still_reads_every_comparison_candidate() {
+    let cause = application::UnavailableCause::ServerError;
+    let (calls, rows) = gathered_after(&[cause, cause, cause]);
+    assert_eq!(calls, 3);
+    assert_eq!(rows.len(), 3);
+}

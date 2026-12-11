@@ -1,6 +1,6 @@
 use std::future::Future;
 
-use crate::{PortError, RecordOutcome, SystemPortError};
+use crate::{BatchFlow, PortError, RecordOutcome, SystemPortError};
 use domain::{
     Candle, KnownMarket, OutcomeHorizon, ResolvedRuleOutcome, RuleOutcomeUnavailable,
     RuleSignalOutcome, RuleSignalOutcomeInput, RuleSignalOutcomeRecord, RuleSignalSnapshot,
@@ -84,7 +84,11 @@ impl<'a, Repository: RuleSignalSnapshotRepository, Data: RuleOutcomeMarketData>
             if item.missing_horizons.is_empty() {
                 continue;
             }
-            reports.extend(self.resolve_item(&item, now).await);
+            let (found, flow) = self.resolve_item(&item, now).await;
+            reports.extend(found);
+            if flow == BatchFlow::Halt {
+                break;
+            }
         }
         Ok(reports)
     }
@@ -93,11 +97,11 @@ impl<'a, Repository: RuleSignalSnapshotRepository, Data: RuleOutcomeMarketData>
         &self,
         item: &PendingRuleSnapshot,
         now: Timestamp,
-    ) -> Vec<RuleOutcomeReport> {
+    ) -> (Vec<RuleOutcomeReport>, BatchFlow) {
         let candles = match self.data.candles(&item.snapshot, now).await {
             Ok(found) => found,
             Err(error) => {
-                return item
+                let failed = item
                     .missing_horizons
                     .iter()
                     .map(|horizon| RuleOutcomeReport {
@@ -106,6 +110,7 @@ impl<'a, Repository: RuleSignalSnapshotRepository, Data: RuleOutcomeMarketData>
                         status: RuleOutcomeStep::ReadFailed(error),
                     })
                     .collect();
+                return (failed, BatchFlow::after_read(&error));
             }
         };
         let mut reports = Vec::with_capacity(item.missing_horizons.len());
@@ -119,7 +124,7 @@ impl<'a, Repository: RuleSignalSnapshotRepository, Data: RuleOutcomeMarketData>
                 status,
             });
         }
-        reports
+        (reports, BatchFlow::Continue)
     }
 
     async fn resolve_horizon(
@@ -481,5 +486,105 @@ mod tests {
                 .all(|report| report.status == RuleOutcomeStep::Pending)
         );
         assert!(repo.recorded.read().expect("잠금").is_empty());
+    }
+
+    struct CountingData {
+        result: Result<RuleOutcomeCandles, PortError>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl RuleOutcomeMarketData for CountingData {
+        fn candles(
+            &self,
+            _snapshot: &RuleSignalSnapshot,
+            _now: Timestamp,
+        ) -> impl Future<Output = Result<RuleOutcomeCandles, PortError>> + Send {
+            let _seen = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::future::ready(self.result.clone())
+        }
+    }
+
+    fn three_pending() -> FakeRepo {
+        FakeRepo {
+            pending: ["snap-a", "snap-b", "snap-c"]
+                .into_iter()
+                .map(|id| PendingRuleSnapshot {
+                    snapshot: snapshot(id),
+                    missing_horizons: vec![OutcomeHorizon::Five, OutcomeHorizon::Twenty],
+                })
+                .collect(),
+            outcome_result: Ok(RecordOutcome::Recorded),
+            recorded: RwLock::new(Vec::new()),
+        }
+    }
+
+    fn failing_reads(cause: UnavailableCause) -> CountingData {
+        CountingData {
+            result: Err(PortError::new(
+                ReadEndpoint::Candles,
+                HttpStatus::NotReceived,
+                PortErrorKind::Unavailable {
+                    cause,
+                    retry: RetryDelay::Unknown,
+                },
+            )),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    #[test]
+    fn a_network_or_rate_limit_read_failure_skips_the_rest_of_the_round() {
+        for cause in [UnavailableCause::Network, UnavailableCause::RateLimited] {
+            let repo = three_pending();
+            let data = failing_reads(cause);
+            let error = data.result.clone().expect_err("실패 대본");
+            let reports = block_on(
+                ResolveRuleSignalOutcomes::new(&repo, &data).execute(KnownMarket::Kr, at(30)),
+            )
+            .expect("실행");
+            assert_eq!(data.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert_eq!(
+                reports
+                    .iter()
+                    .map(|report| report.snapshot_id.clone())
+                    .collect::<Vec<_>>(),
+                vec![
+                    RuleSignalSnapshotId::try_new("snap-a").expect("ID"),
+                    RuleSignalSnapshotId::try_new("snap-a").expect("ID"),
+                ]
+            );
+            assert!(
+                reports
+                    .iter()
+                    .all(|report| report.status == RuleOutcomeStep::ReadFailed(error))
+            );
+            assert!(repo.recorded.read().expect("잠금").is_empty());
+        }
+    }
+
+    #[test]
+    fn other_read_failures_and_successes_keep_reading_every_snapshot() {
+        let repo = three_pending();
+        let data = failing_reads(UnavailableCause::ServerError);
+        let reports =
+            block_on(ResolveRuleSignalOutcomes::new(&repo, &data).execute(KnownMarket::Kr, at(30)))
+                .expect("실행");
+        assert_eq!(data.calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(reports.len(), 6);
+
+        let answered = CountingData {
+            result: Ok(RuleOutcomeCandles {
+                bars: Vec::new(),
+                benchmark: Vec::new(),
+            }),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let pending = block_on(
+            ResolveRuleSignalOutcomes::new(&three_pending(), &answered)
+                .execute(KnownMarket::Kr, at(30)),
+        )
+        .expect("실행");
+        assert_eq!(answered.calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(pending.len(), 6);
     }
 }

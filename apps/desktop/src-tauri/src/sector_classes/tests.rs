@@ -313,3 +313,104 @@ fn a_partial_catalog_is_reused_for_fifteen_minutes_before_refetching_every_secto
     assert_eq!(feed.inner.calls.load(Ordering::SeqCst), 2);
     assert_eq!(feed.compositions.load(Ordering::SeqCst), 2);
 }
+
+struct OutageFeed {
+    catalog: Result<(), application::UnavailableCause>,
+    member: application::UnavailableCause,
+    catalogs: AtomicUsize,
+    members: AtomicUsize,
+}
+
+fn outage(cause: application::UnavailableCause) -> PortError {
+    PortError::new(
+        ReadEndpoint::Sectors,
+        HttpStatus::NotReceived,
+        PortErrorKind::Unavailable {
+            cause,
+            retry: application::RetryDelay::Unknown,
+        },
+    )
+}
+
+impl SectorFeed for OutageFeed {
+    fn catalog(&self) -> BoxFuture<'_, Result<SectorCatalog, PortError>> {
+        let _seen = self.catalogs.fetch_add(1, Ordering::SeqCst);
+        let reply = match self.catalog {
+            Ok(()) => Ok(SectorCatalog::from_response(
+                ["semiconductor", "battery", "bank"]
+                    .into_iter()
+                    .map(|name| SectorMetadataRow {
+                        id: SectorId::try_new(name).expect("섹터"),
+                        name: DisplayInstrumentName::try_new(name).expect("이름"),
+                        depth: SectorDepth::Major,
+                        parent: None,
+                    })
+                    .collect(),
+                at(1_790_000_000),
+            )
+            .expect("목록")),
+            Err(cause) => Err(outage(cause)),
+        };
+        Box::pin(std::future::ready(reply))
+    }
+
+    fn composition<'a>(
+        &'a self,
+        _sector: &'a SectorId,
+        _market: KnownMarket,
+    ) -> BoxFuture<'a, Result<SectorComposition, PortError>> {
+        let _seen = self.members.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(Err(outage(self.member))))
+    }
+}
+
+fn outage_feed(
+    catalog: Result<(), application::UnavailableCause>,
+    member: application::UnavailableCause,
+) -> Arc<OutageFeed> {
+    Arc::new(OutageFeed {
+        catalog,
+        member,
+        catalogs: AtomicUsize::new(0),
+        members: AtomicUsize::new(0),
+    })
+}
+
+#[test]
+fn an_unreachable_sector_list_waits_a_minute_before_the_snapshot_path_asks_again() {
+    let start = 1_790_000_000;
+    let feed = outage_feed(
+        Err(application::UnavailableCause::Network),
+        application::UnavailableCause::Network,
+    );
+    let clock = Arc::new(MovableClock(std::sync::atomic::AtomicI64::new(start)));
+    let classes = SectorClasses::new(
+        Arc::<OutageFeed>::clone(&feed),
+        Arc::<MovableClock>::clone(&clock),
+    );
+    let masters = [master("005930", "STOCK"), master("000660", "STOCK")];
+    let _first = classification(&classes, &masters);
+    let _names = tauri::async_runtime::block_on(classes.sector_names());
+    assert_eq!(feed.catalogs.load(Ordering::SeqCst), 2);
+    clock.0.store(start + 59, Ordering::SeqCst);
+    let _again = classification(&classes, &masters);
+    let _names_again = tauri::async_runtime::block_on(classes.sector_names());
+    assert_eq!(feed.catalogs.load(Ordering::SeqCst), 2);
+    clock.0.store(start + 60, Ordering::SeqCst);
+    let _later = classification(&classes, &masters);
+    assert_eq!(feed.catalogs.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_network_or_rate_limit_failure_stops_reading_the_remaining_sector_members() {
+    for (cause, expected) in [
+        (application::UnavailableCause::Network, 1),
+        (application::UnavailableCause::RateLimited, 1),
+        (application::UnavailableCause::ServerError, 3),
+    ] {
+        let feed = outage_feed(Ok(()), cause);
+        let classes = SectorClasses::new(Arc::<OutageFeed>::clone(&feed), Arc::new(Fixed));
+        let _first = classification(&classes, &[master("005930", "STOCK")]);
+        assert_eq!(feed.members.load(Ordering::SeqCst), expected, "{cause:?}");
+    }
+}

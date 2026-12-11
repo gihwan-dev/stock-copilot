@@ -1,5 +1,5 @@
 use application::{
-    BriefingSource, BrokerRead, CollectedCount, DiagnosticEvent, DiagnosticText,
+    BatchFlow, BriefingSource, BrokerRead, CollectedCount, DiagnosticEvent, DiagnosticText,
     ExplainedFundamentals, FundamentalsGap, FundamentalsOutage, FundamentalsReading,
     MacroFactorKind, MacroFactorLevel, MacroFactorReading, ParseDropDiagnosis, ParseDropReason,
     ParseDropSource, ParseDropStage, read_annual_fundamentals_explained,
@@ -650,25 +650,71 @@ pub(crate) struct ScoredTarget {
     pub(crate) fiscal_year: String,
 }
 
+#[derive(Debug)]
+pub(crate) struct GatherHalt(std::sync::RwLock<BatchFlow>);
+
+impl GatherHalt {
+    pub(crate) const fn new() -> Self {
+        Self(std::sync::RwLock::new(BatchFlow::Continue))
+    }
+
+    fn flow(&self) -> BatchFlow {
+        match self.0.read() {
+            Ok(guard) => *guard,
+            Err(poisoned) => *poisoned.into_inner(),
+        }
+    }
+
+    fn note(&self, failure: &application::PortError) {
+        if BatchFlow::after_read(failure) == BatchFlow::Halt {
+            match self.0.write() {
+                Ok(mut guard) => *guard = BatchFlow::Halt,
+                Err(poisoned) => *poisoned.into_inner() = BatchFlow::Halt,
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct TargetRead {
+    now: Timestamp,
+    halt: std::sync::Arc<GatherHalt>,
+}
+
+impl From<Timestamp> for TargetRead {
+    fn from(now: Timestamp) -> Self {
+        Self {
+            now,
+            halt: std::sync::Arc::new(GatherHalt::new()),
+        }
+    }
+}
+
 async fn fetch_daily_candles<B: BrokerRead>(
     broker_read: &B,
     entry: &DirectoryEntry,
-    now: Timestamp,
+    read: &TargetRead,
 ) -> Result<Vec<domain::Candle>, UiComparisonData> {
     let quote = entry
         .master
         .quote_instrument()
         .map_err(|_error| UiComparisonData::FetchFailed)?;
-    let window = price_window(now).ok_or(UiComparisonData::FetchFailed)?;
+    let window = price_window(read.now).ok_or(UiComparisonData::FetchFailed)?;
+    if read.halt.flow() == BatchFlow::Halt {
+        return Err(UiComparisonData::Deferred);
+    }
     broker_read
         .candles(
             &quote,
             window,
             CandlePeriod::Daily,
-            PriceAdjustment::Adjusted(domain::AdjustmentBasis::new(now)),
+            PriceAdjustment::Adjusted(domain::AdjustmentBasis::new(read.now)),
         )
         .await
-        .map_err(candle_gap)
+        .map_err(|failure| {
+            read.halt.note(&failure);
+            candle_gap(failure)
+        })
 }
 
 pub(super) const fn candle_gap(failure: application::PortError) -> UiComparisonData {
@@ -715,13 +761,22 @@ fn record_quant_drop(market: KnownMarket, reason: ParseDropReason, dropped: u32,
     }));
 }
 
-pub(crate) async fn gather_target_parts<F: application::Fundamentals, B: BrokerRead>(
+pub(crate) async fn gather_target_parts<
+    F: application::Fundamentals,
+    B: BrokerRead,
+    R: Into<TargetRead>,
+>(
     fundamentals: &F,
     broker_read: &B,
     entry: &DirectoryEntry,
     role: QuantPositionRole,
-    now: Timestamp,
+    moment: R,
 ) -> Result<ScoredTarget, UiComparisonData> {
+    let read = moment.into();
+    if read.halt.flow() == BatchFlow::Halt {
+        return Err(UiComparisonData::Deferred);
+    }
+    let now = read.now;
     let symbol = &entry.master.row().symbol;
     let explained = read_annual_fundamentals_explained(
         fundamentals,
@@ -742,7 +797,7 @@ pub(crate) async fn gather_target_parts<F: application::Fundamentals, B: BrokerR
         );
         return Err(UiComparisonData::NoFinancials);
     }
-    let bars = fetch_daily_candles(broker_read, entry, now).await?;
+    let bars = fetch_daily_candles(broker_read, entry, &read).await?;
     let Some(prices) = summarize_daily_prices(&bars) else {
         if !bars.is_empty() {
             record_quant_drop(
@@ -1148,6 +1203,7 @@ pub(crate) async fn gather_comparison<F: application::Fundamentals, B: BrokerRea
     targets: &[(DirectoryEntry, QuantPositionRole)],
     plan: GatherPlan<'_>,
 ) -> Vec<GatheredTarget> {
+    let halt = std::sync::Arc::new(GatherHalt::new());
     let mut settled: Vec<Option<GatheredTarget>> = Vec::with_capacity(targets.len());
     let mut pending = Vec::new();
     let mut pending_slots = Vec::new();
@@ -1177,7 +1233,10 @@ pub(crate) async fn gather_comparison<F: application::Fundamentals, B: BrokerRea
             broker_read,
             entry,
             *role,
-            plan.now,
+            TargetRead {
+                now: plan.now,
+                halt: std::sync::Arc::clone(&halt),
+            },
         ));
     }
     let gathered =
