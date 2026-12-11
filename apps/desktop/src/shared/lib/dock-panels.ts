@@ -7,6 +7,15 @@ export type DockWidgetLoading = {
   readonly label: UiText;
   readonly progress?: FreeText;
 };
+export type DockLoadingReveal = "hidden" | "fresh" | "settled";
+export const dockLoadingPace = { revealMs: 400, holdMs: 600 } as const;
+export const revealedDockLoading = (
+  reveal: DockLoadingReveal,
+  phase: DockWidgetLoading["phase"],
+): DockWidgetLoading["phase"] =>
+  reveal === "fresh" || (reveal === "settled" && phase === "fetching")
+    ? "fetching"
+    : "idle";
 export type DockWidgetSlot = {
   readonly content: ReactElement;
   readonly loading: DockWidgetLoading;

@@ -646,6 +646,11 @@
       "generated": "yes"
     },
     {
+      "name": "@content-medium:fade-in-indicator",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "@content-medium:fill-alert",
       "kind": "allowed",
       "generated": "yes"
@@ -4612,6 +4617,11 @@
     },
     {
       "name": "@content-wide:ease-out",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "@content-wide:fade-in-indicator",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -8592,6 +8602,11 @@
     },
     {
       "name": "active:ease-out",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "active:fade-in-indicator",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -13201,6 +13216,11 @@
       "generated": "yes"
     },
     {
+      "name": "disabled:fade-in-indicator",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "disabled:fill-alert",
       "kind": "allowed",
       "generated": "yes"
@@ -16566,6 +16586,11 @@
       "generated": "yes"
     },
     {
+      "name": "fade-in-indicator",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "fill-alert",
       "kind": "allowed",
       "generated": "yes"
@@ -17392,6 +17417,11 @@
     },
     {
       "name": "focus-visible:ease-out",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "focus-visible:fade-in-indicator",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -21362,6 +21392,11 @@
     },
     {
       "name": "focus:ease-out",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "focus:fade-in-indicator",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -25677,6 +25712,11 @@
     },
     {
       "name": "hover:ease-out",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "hover:fade-in-indicator",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -30152,6 +30192,11 @@
     },
     {
       "name": "motion-reduce:ease-out",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
+      "name": "motion-reduce:fade-in-indicator",
       "kind": "allowed",
       "generated": "yes"
     },
@@ -36471,6 +36516,11 @@
       "generated": "yes"
     },
     {
+      "name": "window-lg:fade-in-indicator",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "window-lg:fill-alert",
       "kind": "allowed",
       "generated": "yes"
@@ -40441,6 +40491,11 @@
       "generated": "yes"
     },
     {
+      "name": "window-md:fade-in-indicator",
+      "kind": "allowed",
+      "generated": "yes"
+    },
+    {
       "name": "window-md:fill-alert",
       "kind": "allowed",
       "generated": "yes"
@@ -44341,6 +44396,10 @@
       "context": ["@container (width >= 56.25rem)"]
     },
     {
+      "selector": ".\\@content-medium\\:fade-in-indicator",
+      "context": ["@container (width >= 56.25rem)"]
+    },
+    {
       "selector": ".\\@content-medium\\:fill-alert",
       "context": ["@container (width >= 56.25rem)"]
     },
@@ -47418,6 +47477,10 @@
     },
     {
       "selector": ".\\@content-wide\\:ease-out",
+      "context": ["@container (width >= 75rem)"]
+    },
+    {
+      "selector": ".\\@content-wide\\:fade-in-indicator",
       "context": ["@container (width >= 75rem)"]
     },
     {
@@ -50506,6 +50569,10 @@
     },
     {
       "selector": ".active\\:ease-out:active",
+      "context": []
+    },
+    {
+      "selector": ".active\\:fade-in-indicator:active",
       "context": []
     },
     {
@@ -54093,6 +54160,10 @@
       "context": []
     },
     {
+      "selector": ".disabled\\:fade-in-indicator:disabled",
+      "context": []
+    },
+    {
       "selector": ".disabled\\:fill-alert-soft:disabled",
       "context": []
     },
@@ -56689,6 +56760,10 @@
       "context": []
     },
     {
+      "selector": ".fade-in-indicator",
+      "context": []
+    },
+    {
       "selector": ".fill-alert",
       "context": []
     },
@@ -57350,6 +57425,10 @@
     },
     {
       "selector": ".focus-visible\\:ease-out:focus-visible",
+      "context": []
+    },
+    {
+      "selector": ".focus-visible\\:fade-in-indicator:focus-visible",
       "context": []
     },
     {
@@ -60430,6 +60509,10 @@
     },
     {
       "selector": ".focus\\:ease-out:focus",
+      "context": []
+    },
+    {
+      "selector": ".focus\\:fade-in-indicator:focus",
       "context": []
     },
     {
@@ -63786,6 +63869,10 @@
     },
     {
       "selector": ".hover\\:ease-out:hover",
+      "context": ["@media (hover: hover)"]
+    },
+    {
+      "selector": ".hover\\:fade-in-indicator:hover",
       "context": ["@media (hover: hover)"]
     },
     {
@@ -67270,6 +67357,10 @@
     },
     {
       "selector": ".motion-reduce\\:ease-out",
+      "context": ["@media (prefers-reduced-motion: reduce)"]
+    },
+    {
+      "selector": ".motion-reduce\\:fade-in-indicator",
       "context": ["@media (prefers-reduced-motion: reduce)"]
     },
     {
@@ -72125,6 +72216,10 @@
       "context": ["@media (width >= 80rem)"]
     },
     {
+      "selector": ".window-lg\\:fade-in-indicator",
+      "context": ["@media (width >= 80rem)"]
+    },
+    {
       "selector": ".window-lg\\:fill-alert",
       "context": ["@media (width >= 80rem)"]
     },
@@ -75202,6 +75297,10 @@
     },
     {
       "selector": ".window-md\\:ease-out",
+      "context": ["@media (width >= 67.5rem)"]
+    },
+    {
+      "selector": ".window-md\\:fade-in-indicator",
       "context": ["@media (width >= 67.5rem)"]
     },
     {

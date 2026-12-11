@@ -74,7 +74,12 @@ export {
   externalUrlSchema,
   freeTextSchema,
 } from "./brand";
-export type { DockWidgetSlot, DockWidgetLoading } from "./dock-panels";
+export type {
+  DockLoadingReveal,
+  DockWidgetSlot,
+  DockWidgetLoading,
+} from "./dock-panels";
+export { dockLoadingPace, revealedDockLoading } from "./dock-panels";
 export type { DockTabMeasure, DockTabRoom } from "./dock-tab-room";
 export { dockTabMeasure, nextDockTabRoom } from "./dock-tab-room";
 export {
