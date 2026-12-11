@@ -43,7 +43,7 @@ pub use discovery::{
     run_claude_startup_check, run_claude_startup_check_with_timeout,
 };
 pub use error::{FieldName, SchemaFailure, StreamDecodeError, StreamOrderError, ValidationFailure};
-pub use isolation::IsolationExpectation;
+pub use isolation::{IsolationExpectation, STRUCTURED_OUTPUT_TOOL, StructuredOutputTool};
 pub use process::{
     MAX_STREAM_LINE_BYTES, MAX_TOOL_RESULT_LINE_BYTES, ProcessSignal, send_signal_to_process_group,
 };

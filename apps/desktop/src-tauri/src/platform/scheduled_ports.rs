@@ -390,6 +390,7 @@ impl<R: Runtime, P: PortTypes> BriefingPort for AppStoredJobs<R, P> {
             calendars: ports.market_info.as_ref(),
             accounts: &accounts,
         };
+        let before = crate::ai_runtime::cli_versions::start_block_mark();
         let report = RunStructuredBriefing {
             ai: ports.ai_provider.as_ref(),
             repository: &self.repositories,
@@ -401,13 +402,17 @@ impl<R: Runtime, P: PortTypes> BriefingPort for AppStoredJobs<R, P> {
         .execute(kind)
         .await
         .map_err(storage)?;
+        let start_block = crate::ai_runtime::cli_versions::start_block_mark().cause_since(before);
         match report.outcome {
             StructuredBriefingOutcome::Completed(_) => Ok(BriefingRunResult::Completed),
             StructuredBriefingOutcome::Failed(_) => {
                 crate::platform::briefing_failure::record_briefing_failure_for(
                     &self.app,
                     kind,
-                    report.diagnosis,
+                    crate::platform::briefing_failure::with_start_block(
+                        report.diagnosis,
+                        start_block,
+                    ),
                 );
                 Ok(BriefingRunResult::Failed)
             }

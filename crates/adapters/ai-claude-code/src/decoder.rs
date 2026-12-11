@@ -13,7 +13,7 @@ use application::{
 };
 use domain::UntrustedText;
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lifecycle {
@@ -103,6 +103,7 @@ pub struct ClaudeEventDecoder {
     turn_delta_state: TurnDeltaState,
     pending_tools: BTreeMap<String, PendingTool>,
     pending_web_searches: BTreeMap<String, PendingWebSearch>,
+    structured_output_calls: BTreeSet<String>,
     observations: Vec<application::SearchObservation>,
 }
 
@@ -126,6 +127,7 @@ impl ClaudeEventDecoder {
             turn_delta_state: TurnDeltaState::NoneYet,
             pending_tools: BTreeMap::new(),
             pending_web_searches: BTreeMap::new(),
+            structured_output_calls: BTreeSet::new(),
             observations: Vec::new(),
         }
     }
@@ -457,12 +459,19 @@ impl ClaudeEventDecoder {
                 FieldName::Id,
             )));
         }
-        if self.pending_tools.contains_key(id) || self.pending_web_searches.contains_key(id) {
+        if self.pending_tools.contains_key(id)
+            || self.pending_web_searches.contains_key(id)
+            || self.structured_output_calls.contains(id)
+        {
             return Err(StreamDecodeError::Order(
                 StreamOrderError::DuplicateToolCallId,
             ));
         }
         let name = required_str(item, "name", FieldName::Name)?;
+        if self.expectation.admits_structured_output_call(name) {
+            self.structured_output_calls.insert(String::from(id));
+            return Ok(());
+        }
         let parsed_tool = parse_tool_name(name)?;
         if !self.expectation.expected_tools().contains(name) {
             self.lifecycle = Lifecycle::TerminatedAfterRejection;
@@ -577,6 +586,9 @@ impl ClaudeEventDecoder {
                 )));
             }
         };
+        if self.structured_output_calls.contains(tool_use_id) {
+            return Ok(());
+        }
         let result = render_tool_result_content(item.get("content"))?;
         if let Some(pending) = self.pending_tools.remove(tool_use_id) {
             events.push(AiEvent::ToolCall {

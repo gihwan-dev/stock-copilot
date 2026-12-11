@@ -391,6 +391,47 @@ const fn rejected_from_outcome(outcome: &CliVersionGateOutcome) -> Option<Isolat
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartBlockMark {
+    sequence: u64,
+    cause: Option<IsolationFailure>,
+}
+
+impl StartBlockMark {
+    #[must_use]
+    pub const fn cause_since(self, earlier: Self) -> Option<IsolationFailure> {
+        if self.sequence == earlier.sequence {
+            None
+        } else {
+            self.cause
+        }
+    }
+}
+
+static START_BLOCKS: RwLock<StartBlockMark> = RwLock::new(StartBlockMark {
+    sequence: 0_u64,
+    cause: None,
+});
+
+#[must_use]
+pub fn start_block_mark() -> StartBlockMark {
+    match START_BLOCKS.read() {
+        Ok(locked) => *locked,
+        Err(poisoned) => *poisoned.into_inner(),
+    }
+}
+
+fn note_start_block(cause: IsolationFailure) {
+    let mut guard = match START_BLOCKS.write() {
+        Ok(locked) => locked,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *guard = StartBlockMark {
+        sequence: guard.sequence.wrapping_add(1_u64),
+        cause: Some(cause),
+    };
+}
+
 fn record_gate_diagnostic(provider: AiProviderKind, note: JobRunNote) {
     crate::diagnostics_log::record(&DiagnosticEvent::Job(JobDiagnosis {
         job: DiagnosticText::new(&format!(
@@ -425,6 +466,23 @@ impl CliVersionGate {
             Err(poisoned) => poisoned.into_inner(),
         };
         guard.standing
+    }
+
+    #[must_use]
+    pub fn blocked_cause(&self) -> Option<IsolationFailure> {
+        let guard = match self.record.read() {
+            Ok(locked) => locked,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match (guard.standing, rejected_from_outcome(&guard.previous)) {
+            (ProviderGateStanding::Blocked, Some(IsolationCheck::Rejected(cause))) => Some(cause),
+            (
+                ProviderGateStanding::Blocked
+                | ProviderGateStanding::Allowed
+                | ProviderGateStanding::Unchecked,
+                _,
+            ) => None,
+        }
     }
 
     #[must_use]
@@ -829,8 +887,13 @@ impl<P: AttachableAi + CliVersionSource + 'static, H: RunMcpHost + 'static> Vers
     }
 
     async fn check_before_run(&self) -> Result<(), InformationError> {
-        if let Some(gate) = self.gate.as_ref() {
-            gate.ensure_allowed_for_run(&self.probe()).await?;
+        if let Some(gate) = self.gate.as_ref()
+            && let Err(error) = gate.ensure_allowed_for_run(&self.probe()).await
+        {
+            if let Some(cause) = gate.blocked_cause() {
+                note_start_block(cause);
+            }
+            return Err(error);
         }
         Ok(())
     }

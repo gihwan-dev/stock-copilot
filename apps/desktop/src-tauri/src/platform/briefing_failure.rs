@@ -24,6 +24,19 @@ pub fn briefing_failure_event(
     })
 }
 
+#[must_use]
+pub const fn with_start_block(
+    diagnosis: Option<BriefingDiagnosis>,
+    start_block: Option<IsolationFailure>,
+) -> Option<BriefingDiagnosis> {
+    match (diagnosis, start_block) {
+        (Some(BriefingDiagnosis::ProviderUnavailable(ProviderFailure::Start(_))), Some(cause)) => {
+            Some(BriefingDiagnosis::IsolationRejected(cause))
+        }
+        (kept, _) => kept,
+    }
+}
+
 pub fn record_briefing_failure(
     sink: &dyn DiagnosticsSink,
     kind: BriefingKind,

@@ -198,3 +198,56 @@ fn recording_a_briefing_failure_writes_one_failure_line_to_the_sink() {
         )]
     );
 }
+
+#[test]
+fn a_gate_blocked_start_is_written_as_the_isolation_cause() {
+    let refined = super::with_start_block(
+        Some(BriefingDiagnosis::ProviderUnavailable(
+            ProviderFailure::Start(UNAVAILABLE),
+        )),
+        Some(IsolationFailure::Tools),
+    );
+    assert_eq!(
+        refined,
+        Some(BriefingDiagnosis::IsolationRejected(
+            IsolationFailure::Tools
+        ))
+    );
+    assert_eq!(
+        reason(BriefingKind::Morning, refined),
+        "morning_briefing:isolation_rejected:tools"
+    );
+}
+
+#[test]
+fn without_a_gate_block_or_for_other_reasons_the_diagnosis_is_kept() {
+    let start = Some(BriefingDiagnosis::ProviderUnavailable(
+        ProviderFailure::Start(UNAVAILABLE),
+    ));
+    assert_eq!(super::with_start_block(start, None), start);
+    let streaming = Some(BriefingDiagnosis::ProviderUnavailable(
+        ProviderFailure::Streaming(UNAVAILABLE, None),
+    ));
+    let kept = [
+        streaming,
+        Some(BriefingDiagnosis::FormatRejected),
+        Some(BriefingDiagnosis::IsolationRejected(
+            IsolationFailure::Plugins,
+        )),
+        Some(BriefingDiagnosis::RateLimited),
+        None,
+    ];
+    for diagnosis in kept {
+        assert_eq!(
+            super::with_start_block(diagnosis, Some(IsolationFailure::Tools)),
+            diagnosis
+        );
+    }
+    assert_eq!(
+        reason(
+            BriefingKind::PreUsMarket,
+            super::with_start_block(start, None)
+        ),
+        "pre_us_market_check:provider_unavailable:start_unavailable"
+    );
+}
