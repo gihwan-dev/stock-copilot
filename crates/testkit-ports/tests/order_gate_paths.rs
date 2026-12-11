@@ -506,7 +506,7 @@ mod tests {
         ));
         broker
             .script_commission_rate()
-            .push(commission_reply(fault));
+            .push(commission_reply(fault, currency));
         broker.script_buying_power().push(reply(
             fault,
             Fault::BuyingPower,
@@ -526,7 +526,7 @@ mod tests {
         )
     }
 
-    fn commission_reply(fault: Fault) -> Result<CommissionRateFact, PortError> {
+    fn commission_reply(fault: Fault, currency: Currency) -> Result<CommissionRateFact, PortError> {
         match fault {
             Fault::CommissionRate => Err(port_error(ReadEndpoint::CommissionRate)),
             Fault::CommissionHeld => Err(held(ReadEndpoint::CommissionRate)),
@@ -543,15 +543,19 @@ mod tests {
             | Fault::BuyingPower
             | Fault::StockWarnings
             | Fault::SellableQuantity
-            | Fault::OrderFxRates => Ok(kr_commission()),
+            | Fault::OrderFxRates => Ok(commission_fact(currency)),
         }
     }
 
-    fn kr_commission() -> CommissionRateFact {
+    fn commission_fact(currency: Currency) -> CommissionRateFact {
+        let (market, rate) = match currency {
+            Currency::Krw => (Market::Kr, "0.00015"),
+            Currency::Usd => (Market::Us, "0.001"),
+        };
         CommissionRateFact::from_commissions_result(
-            Market::Kr,
+            market,
             CostRate::try_new(
-                Ratio::parse(&NumericInput::try_new("0.00015").expect("수치")).expect("비율"),
+                Ratio::parse(&NumericInput::try_new(rate).expect("수치")).expect("비율"),
             )
             .expect("요율"),
             CommissionValidity::try_new(None, None).expect("기간"),
@@ -1100,6 +1104,42 @@ mod tests {
         assert_eq!(
             ports.broker.calls(),
             kr_buy_calls(&gate_master)[..5].to_vec()
+        );
+    }
+
+    #[test]
+    fn a_us_buy_counts_the_us_commission_against_the_dollar_buying_power() {
+        let gate_master = us_master();
+        let order = OrderIntent::new(
+            account(),
+            gate_master.order_instrument().expect("주문 종목"),
+            ClientOrderId::try_new("o01-app-1").expect("키"),
+            OrderTerms::UsLimit {
+                side: OrderSide::Buy,
+                quantity: whole("52600"),
+                price: UsOrderPrice::try_new(price("190", Currency::Usd)).expect("가격"),
+            },
+        )
+        .expect("의도");
+        let ports = us_ports(Fault::Clean);
+        let use_case = ValidateOrderProposal::new(
+            &ports.broker,
+            &ports.market,
+            &ports.reports,
+            &ports.audit,
+            &ports.clock,
+        );
+        let outcome =
+            block_on(use_case.recheck_intent(&order, &context_with(&gate_master, us_master())))
+                .expect("재검사");
+        let IntentRecheckOutcome::Rejected { report } = outcome else {
+            panic!(
+                "주문 금액 9,994,000달러에 수수료를 더하면 매수 가능 금액 10,000,000달러를 넘는다: {outcome:?}"
+            );
+        };
+        assert_eq!(
+            report.result(ValidationCheck::AvailableFundsOrQuantity),
+            CheckResult::Failed
         );
     }
 }

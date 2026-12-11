@@ -30,7 +30,7 @@ mod tests {
         SteppedClock,
         memory::MemoryReply,
         proposal_memory::MemoryValidationReportRepository,
-        scripted::{ScriptedBrokerRead, ScriptedMarketInfo},
+        scripted::{BrokerReadCall, ScriptedBrokerRead, ScriptedMarketInfo},
         system_fakes::MemoryAuditLog,
     };
 
@@ -411,6 +411,13 @@ mod tests {
             PortErrorKind::NotFound(MissingData::Order),
         );
         let fixture = setup_with(Vec::new(), Err(failure));
+        let id = fixture.draft.id().clone();
+        let account = AccountId::new(1001);
+        let quote_instrument = fixture
+            .context
+            .master
+            .quote_instrument()
+            .expect("시세 종목");
         let use_case = ValidateOrderProposal::new(
             &fixture.broker,
             &fixture.market,
@@ -422,6 +429,24 @@ mod tests {
             Err(error) => assert_eq!(error, OrderGateError::Broker(failure)),
             Ok(_) => panic!("수수료율을 모르는데 확인이 끝남"),
         }
+        assert_eq!(
+            fixture.broker.calls(),
+            vec![
+                BrokerReadCall::Accounts(),
+                BrokerReadCall::Quotes(vec![quote_instrument.clone()]),
+                BrokerReadCall::PriceLimits(quote_instrument),
+                BrokerReadCall::OpenOrders(account.clone()),
+                BrokerReadCall::CommissionRate(account, domain::KnownMarket::Kr),
+            ],
+            "수수료율 조회에서 멈춤"
+        );
+        assert_eq!(
+            fixture.reports.script_append().calls().len(),
+            0,
+            "검증 보고서 저장 시도 없음"
+        );
+        let history = block_on(fixture.reports.history(&id)).expect("보고서 이력");
+        assert_eq!(history.len(), 0, "검증 보고서 0건 저장");
         assert_eq!(fixture.audit.entries().len(), 0, "감사 기록 없음");
     }
 }
