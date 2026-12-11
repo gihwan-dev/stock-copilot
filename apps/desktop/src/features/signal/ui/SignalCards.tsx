@@ -64,6 +64,18 @@ const SignalCard = (props: {
   );
 };
 
+export const SignalsStamp = (props: {
+  readonly sources: SignalActions;
+}): ReactElement | null => {
+  const evaluatedAt = useSignals(props.sources.signals).evaluatedAt;
+  return evaluatedAt === undefined ? null : (
+    <Inline gap="space-1" align="center">
+      <Text variant="caption">{signalText("evaluatedAtTag", "ko")}</Text>
+      <TimestampText value={evaluatedAt} />
+    </Inline>
+  );
+};
+
 export const SignalCards = (props: {
   readonly sources: SignalActions;
   readonly footer: ReactElement;
@@ -74,6 +86,7 @@ export const SignalCards = (props: {
   return (
     <Card
       title={signalText("title", "ko")}
+      lead="frame"
       layout="flow"
       meta={
         signals.evaluatedAt === undefined ? undefined : (

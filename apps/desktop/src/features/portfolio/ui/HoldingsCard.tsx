@@ -151,7 +151,7 @@ const oldestObservedAt = (
       : oldest;
   }, undefined) ?? recordedAt;
 
-const cardTimestamp = (
+export const cardTimestamp = (
   holdings: readonly HoldingRow[],
   stops: HoldingStopsState,
   recordedAt: Timestamp | undefined,
@@ -176,6 +176,7 @@ export const HoldingsCard = (props: {
 }): ReactElement => (
   <Card
     title={portfolioText("holdingsTitle", "ko")}
+    lead="frame"
     layout="flow"
     meta={cardTimestamp(props.holdings, props.stops, props.recordedAt)}
     activity={{

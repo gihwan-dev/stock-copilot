@@ -218,6 +218,7 @@ export const AllocationSection = (props: {
   return (
     <Card
       title={portfolioText("allocationSection", "ko")}
+      lead="frame"
       layout="flow"
       meta={
         ready?.recordedAt === undefined ? undefined : (

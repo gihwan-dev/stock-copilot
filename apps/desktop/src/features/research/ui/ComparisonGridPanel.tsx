@@ -56,7 +56,7 @@ const marketFilterBar = (
   selectedMarket: MarketFilter,
   onSelectMarket: (market: MarketFilter) => void,
 ): ReactElement => (
-  <Inline gap="space-2" align="center" justify="between" wrap="wrap">
+  <Inline gap="space-3" align="center" wrap="wrap">
     <Text variant="label" tone="ink-muted">
       {researchText.marketFilterLabel}
     </Text>
@@ -97,22 +97,32 @@ const CandidateTablesSection = (
 ): ReactElement => {
   const focus = selectFocusCandidates(props.candidateRows);
   const extraEntries = filterUnmatchedEntries(props.entries, focus.items);
+  const lead = (
+    <CandidateFocusPanel
+      key="lead"
+      focus={focus}
+      entries={props.entries}
+      citations={props.citations}
+      open={props.open}
+      reveal={props.reveal}
+      onOpenLink={props.onOpenLink}
+    />
+  );
+  const grid = (
+    <ComparisonTable
+      key="grid"
+      rows={props.candidateRows}
+      caption={researchText.comparisonCaption}
+      open={props.open}
+    />
+  );
   return (
     <Stack gap="space-3">
-      <CandidateFocusPanel
-        focus={focus}
-        entries={props.entries}
-        citations={props.citations}
-        open={props.open}
-        reveal={props.reveal}
-        onOpenLink={props.onOpenLink}
-      />
-      <Divider />
-      <ComparisonTable
-        rows={props.candidateRows}
-        caption={researchText.comparisonCaption}
-        open={props.open}
-      />
+      {focus.kind === "recommended" ? (
+        <Stack gap="space-3">{[lead, <Divider key="divider" />, grid]}</Stack>
+      ) : (
+        <Stack gap="space-1">{[lead, grid]}</Stack>
+      )}
       <FiscalFootnote rows={props.visibleRows} />
       {props.heldRows.length > 0 ? (
         <Disclosure
@@ -222,7 +232,7 @@ export const ComparisonPanel = (props: {
     props.selectedMarket,
   );
   return (
-    <Stack gap="space-3">
+    <Stack gap="space-2">
       {marketFilterBar(props.selectedMarket, props.onSelectMarket)}
       <ComparisonBody
         visibleRows={visibleRows}

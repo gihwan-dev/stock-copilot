@@ -32,6 +32,15 @@ const Spinner = (props: { readonly motion: Motion }): ReactElement => (
   </span>
 );
 
+const Stamp = (props: { readonly stamp: ReactElement }): ReactElement => (
+  <span
+    data-dock-idle=""
+    className="inline-flex items-center truncate px-space-2 text-size-xs"
+  >
+    {props.stamp}
+  </span>
+);
+
 const Placeholder = (props: {
   readonly loading: DockWidgetLoading;
   readonly room: Room;
@@ -149,11 +158,28 @@ export const DockLoading = (props: {
   readonly panel: DockPanel;
   readonly loading: DockWidgetLoading;
   readonly place?: DockLoadingPlace;
+  readonly stamp?: ReactElement | undefined;
+  readonly report?: ((room: DockTabRoom | undefined) => void) | undefined;
 }): ReactElement => {
   const slotRef = useRef<HTMLSpanElement>(null);
-  const measured = useTabRoom(slotRef);
+  const measured = useTabRoom(slotRef, props.report);
   const room = props.place === "border" ? "icon" : measured;
   const phase = useLoadingReveal(props.loading.phase, props.panel);
+  if (room === "label" && props.stamp !== undefined)
+    return (
+      <span
+        ref={slotRef}
+        data-dock-slot={props.panel}
+        data-dock-slot-room={room}
+        data-dock-slot-stamp=""
+        className="inline-flex flex-none items-center justify-end w-popover-min-width"
+      >
+        {phase === "fetching" ? (
+          <Active panel={props.panel} loading={props.loading} room="compact" />
+        ) : null}
+        <Stamp stamp={props.stamp} />
+      </span>
+    );
   const content =
     phase === "fetching" ? (
       <Active panel={props.panel} loading={props.loading} room={room} />

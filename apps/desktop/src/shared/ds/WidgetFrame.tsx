@@ -9,12 +9,19 @@ const frameClasses = {
   "16": "flex flex-col w-full bg-surface p-space-4",
 } as const;
 
+export type WidgetMetaPlace = "frame" | "card";
 type Widget = {
   readonly title: UiText;
   readonly presentation: "static" | "tab";
+  readonly meta: WidgetMetaPlace;
 };
 const WidgetContext = createContext<Widget | undefined>(undefined);
 export const useWidgetContext = (): Widget | undefined => use(WidgetContext);
+export type CardLead = "frame";
+export const useCardMetaPlace = (
+  lead: CardLead | undefined,
+): WidgetMetaPlace =>
+  use(WidgetContext)?.meta === "frame" && lead === "frame" ? "frame" : "card";
 export const useWidgetTitle = (): UiText | undefined => {
   const widget = useWidgetContext();
   return widget?.presentation === "tab" ? widget.title : undefined;
@@ -25,6 +32,7 @@ type Props = {
   readonly loading: DockWidgetLoading;
   readonly panel: DockPanel;
   readonly title: UiText;
+  readonly meta?: WidgetMetaPlace;
   readonly children: ReactElement;
 };
 const FrameBody = (props: {
@@ -49,8 +57,12 @@ const FrameBody = (props: {
 export const WidgetFrame = (props: Props): ReactElement => {
   const appearance = useWidgetAppearance();
   const widget = useMemo<Widget>(
-    () => ({ title: props.title, presentation: props.presentation ?? "tab" }),
-    [props.title, props.presentation],
+    () => ({
+      title: props.title,
+      presentation: props.presentation ?? "tab",
+      meta: props.meta ?? "card",
+    }),
+    [props.title, props.presentation, props.meta],
   );
   return (
     <WidgetContext value={widget}>

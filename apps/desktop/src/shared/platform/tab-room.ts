@@ -41,6 +41,7 @@ const measureRoom = (
 
 export const useTabRoom = (
   slotRef: Readonly<RefObject<HTMLElement | null>>,
+  report?: (room: DockTabRoom | undefined) => void,
 ): DockTabRoom => {
   const [measure, setMeasure] = useState<DockTabMeasure>(dockTabMeasure);
   useLayoutEffect(() => {
@@ -60,15 +61,31 @@ export const useTabRoom = (
       observer.disconnect();
     };
   }, [slotRef]);
+  useLayoutEffect(() => {
+    if (report === undefined) return undefined;
+    report(measure.room);
+    return (): void => {
+      report(undefined);
+    };
+  }, [report, measure.room]);
   return measure.room;
 };
 
 const reachable = (node: Readonly<Element>): HTMLElement | undefined =>
   node instanceof HTMLElement &&
   node.tabIndex >= 0 &&
-  node.getAttribute("disabled") === null
+  node.getAttribute("disabled") === null &&
+  node.getClientRects().length > 0
     ? node
     : undefined;
+
+const selectedTab = (
+  node: Readonly<Element> | null,
+): HTMLElement | undefined => {
+  if (node === null) return undefined;
+  const tab = node.querySelector('[role="tab"][aria-selected="true"]');
+  return tab instanceof HTMLElement ? tab : selectedTab(node.parentElement);
+};
 
 const neighbour = (slot: Readonly<HTMLElement>): HTMLElement | undefined => {
   const siblings = [...(slot.parentElement?.children ?? [])];
@@ -95,7 +112,7 @@ export const useFocusHandoff = (
         badge.ownerDocument.activeElement !== badge
       )
         return;
-      neighbour(slot)?.focus();
+      (neighbour(slot) ?? selectedTab(slot))?.focus();
     };
   }, [badgeRef]);
 };

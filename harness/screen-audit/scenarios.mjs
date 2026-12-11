@@ -183,6 +183,27 @@ export const scenarios = {
       }),
     act: (helpers) => helpers.waitText("예시바이오"),
   },
+  "home-stamped": {
+    path: "/",
+    setup: () =>
+      base({
+        sources: {
+          ...filled(),
+          signals: () =>
+            fx.ok({
+              ...data.signals(),
+              evaluatedAt: fx.at("2026-11-25T09:40:00+09:00"),
+            }),
+          allocation: () =>
+            fx.ok({
+              ...data.allocation(),
+              recordedAt: fx.at("2026-11-25T09:30:00+09:00"),
+            }),
+        },
+        commands: { getDashboardResearch: research },
+      }),
+    act: (helpers) => helpers.waitText("예시바이오"),
+  },
   "home-research-stress": {
     path: "/",
     setup: () =>
