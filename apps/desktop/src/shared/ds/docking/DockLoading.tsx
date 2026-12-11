@@ -14,7 +14,7 @@ import {
 import { Icon } from "../Icon";
 import { DataText } from "../Numbers";
 import { CitationTooltip } from "../Tooltip";
-import { dockTitle } from "./messages";
+import { dockText, dockTitle } from "./messages";
 
 type Room = DockTabRoom | "icon";
 
@@ -32,36 +32,50 @@ const Spinner = (props: { readonly motion: Motion }): ReactElement => (
   </span>
 );
 
+const Stamp = (props: {
+  readonly panel: DockPanel;
+  readonly stamp: ReactElement;
+}): ReactElement => {
+  const id = useId();
+  return (
+    <span
+      data-dock-idle=""
+      role="group"
+      aria-labelledby={`${id}-panel ${id}-stamp`}
+      className="inline-flex flex-none items-center px-space-2"
+    >
+      <span id={`${id}-panel`} className="hidden">
+        {dockTitle[props.panel]}
+      </span>
+      <span id={`${id}-stamp`} className="hidden">
+        {dockText.stamp}
+      </span>
+      <span className="text-size-xs">{props.stamp}</span>
+    </span>
+  );
+};
+
 const Placeholder = (props: {
   readonly loading: DockWidgetLoading;
   readonly room: Room;
-  readonly idle: ReactElement | undefined;
-}): ReactElement =>
-  props.idle !== undefined && props.room === "label" ? (
+}): ReactElement => (
+  <span
+    className={
+      props.room === "label"
+        ? "invisible inline-flex flex-1 items-center justify-start gap-space-1 px-space-2 text-size-xs font-medium"
+        : "invisible inline-flex flex-1 items-center justify-center text-size-xs font-medium"
+    }
+  >
+    <Spinner motion="still" />
     <span
-      data-dock-idle=""
-      className="inline-flex flex-1 items-center justify-end px-space-2"
+      data-truncate=""
+      title={props.loading.label}
+      className={props.room === "label" ? "truncate" : "hidden"}
     >
-      <span className="text-size-xs">{props.idle}</span>
+      {props.loading.label}
     </span>
-  ) : (
-    <span
-      className={
-        props.room === "label"
-          ? "invisible inline-flex flex-1 items-center justify-start gap-space-1 px-space-2 text-size-xs font-medium"
-          : "invisible inline-flex flex-1 items-center justify-center text-size-xs font-medium"
-      }
-    >
-      <Spinner motion="still" />
-      <span
-        data-truncate=""
-        title={props.loading.label}
-        className={props.room === "label" ? "truncate" : "hidden"}
-      >
-        {props.loading.label}
-      </span>
-    </span>
-  );
+  </span>
+);
 
 const narrowTip = (loading: DockWidgetLoading): FreeText | undefined => {
   const joined = parseFreeText(
@@ -158,18 +172,32 @@ export const DockLoading = (props: {
   readonly panel: DockPanel;
   readonly loading: DockWidgetLoading;
   readonly place?: DockLoadingPlace;
-  readonly idle?: ReactElement | undefined;
+  readonly stamp?: ReactElement | undefined;
   readonly report?: ((room: DockTabRoom | undefined) => void) | undefined;
 }): ReactElement => {
   const slotRef = useRef<HTMLSpanElement>(null);
   const measured = useTabRoom(slotRef, props.report);
   const room = props.place === "border" ? "icon" : measured;
   const phase = useLoadingReveal(props.loading.phase, props.panel);
+  if (room === "label" && props.stamp !== undefined)
+    return (
+      <span
+        ref={slotRef}
+        data-dock-slot={props.panel}
+        data-dock-slot-room={room}
+        className="inline-flex flex-none items-center justify-end w-popover-min-width"
+      >
+        {phase === "fetching" ? (
+          <Active panel={props.panel} loading={props.loading} room="label" />
+        ) : null}
+        <Stamp panel={props.panel} stamp={props.stamp} />
+      </span>
+    );
   const content =
     phase === "fetching" ? (
       <Active panel={props.panel} loading={props.loading} room={room} />
     ) : (
-      <Placeholder loading={props.loading} room={room} idle={props.idle} />
+      <Placeholder loading={props.loading} room={room} />
     );
   if (room === "icon")
     return (

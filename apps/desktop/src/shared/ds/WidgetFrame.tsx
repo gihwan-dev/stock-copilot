@@ -17,10 +17,11 @@ type Widget = {
 };
 const WidgetContext = createContext<Widget | undefined>(undefined);
 export const useWidgetContext = (): Widget | undefined => use(WidgetContext);
-export const useCardMetaPlace = (title: UiText | undefined): WidgetMetaPlace =>
-  use(WidgetContext)?.meta === "frame" && title === undefined
-    ? "frame"
-    : "card";
+export type CardLead = "frame";
+export const useCardMetaPlace = (
+  lead: CardLead | undefined,
+): WidgetMetaPlace =>
+  use(WidgetContext)?.meta === "frame" && lead === "frame" ? "frame" : "card";
 export const useWidgetTitle = (): UiText | undefined => {
   const widget = useWidgetContext();
   return widget?.presentation === "tab" ? widget.title : undefined;

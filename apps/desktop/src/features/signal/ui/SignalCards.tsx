@@ -83,6 +83,7 @@ export const SignalCards = (props: {
   return (
     <Card
       title={signalText("title", "ko")}
+      lead="frame"
       layout="flow"
       meta={
         signals.evaluatedAt === undefined ? undefined : (

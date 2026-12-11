@@ -107,8 +107,8 @@ function SelectedHeader({
       panel={panel}
       loading={loading}
       place={place}
-      idle={meta}
-      report={meta === undefined ? undefined : report}
+      stamp={meta}
+      report={meta === undefined || place === "border" ? undefined : report}
     />
   );
 }

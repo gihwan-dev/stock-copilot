@@ -1,13 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useCallback, useState, type ReactElement } from "react";
-import {
-  Card,
-  DataText,
-  Inline,
-  Stack,
-  Text,
-  TimestampText,
-} from "../../../shared/ds";
+import { Card, DataText, Inline, Stack, Text } from "../../../shared/ds";
 import {
   getDashboardResearch,
   openExternal,
@@ -149,8 +142,7 @@ const Report = ({ report, topic, open }: ReportProps): ReactElement => {
 
 const ResearchStamp = (props: {
   readonly asOf: Timestamp | null;
-}): ReactElement | null =>
-  props.asOf === null ? null : <TimestampText value={props.asOf} />;
+}): ReactElement | null => researchCardMeta(props.asOf) ?? null;
 
 const ResearchCardView = (props: {
   readonly topic: Topic;
@@ -160,6 +152,7 @@ const ResearchCardView = (props: {
 }): ReactElement => (
   <Card
     title={researchText[props.topic]}
+    lead="frame"
     meta={researchCardMeta(props.section?.asOf ?? null)}
   >
     {props.section === undefined ? (

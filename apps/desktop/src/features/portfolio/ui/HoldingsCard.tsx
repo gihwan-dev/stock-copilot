@@ -183,6 +183,7 @@ export const HoldingsCard = (props: {
 }): ReactElement => (
   <Card
     title={portfolioText("holdingsTitle", "ko")}
+    lead="frame"
     layout="flow"
     meta={cardTimestamp(props.holdings, props.stops, props.recordedAt)}
     activity={{
