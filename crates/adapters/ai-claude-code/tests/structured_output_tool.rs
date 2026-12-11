@@ -1,9 +1,9 @@
 #[cfg(test)]
 mod tests {
     use ai_claude_code::{
-        ClaudeCodeConfig, ClaudeCodeProvider, HostEnvironment, IsolationExpectation,
-        McpBridgeConfig, STRUCTURED_OUTPUT_TOOL, StreamDecodeError, StreamOrderError,
-        StructuredOutputTool, decode_stream_text,
+        ClaudeCodeConfig, ClaudeCodeProvider, ClaudeEventDecoder, HostEnvironment,
+        IsolationExpectation, McpBridgeConfig, STRUCTURED_OUTPUT_TOOL, StreamDecodeError,
+        StreamOrderError, StructuredOutputTool, decode_stream_text,
     };
     use application::{
         AiEvent, AiEventStream, AiProvider, AiRunId, AnalysisPrompt, InformationError,
@@ -568,5 +568,78 @@ mod tests {
                 IsolationCheck::Rejected(IsolationFailure::Tools)
             );
         });
+    }
+
+    const MEASURED_TOOL_USE: &str = r#"{"type":"assistant","message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","name":"StructuredOutput","id":"toolu_01measured","input":{"a":"ok"}}]}}"#;
+    const MEASURED_TOOL_RESULT: &str = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01measured","content":"Structured output provided successfully"}]}}"#;
+    const MEASURED_RESULT: &str =
+        r#"{"type":"result","subtype":"success","is_error":false,"structured_output":{"a":"ok"}}"#;
+
+    fn measured_stream() -> Vec<String> {
+        vec![
+            collection_init_with_schema(),
+            String::from(MEASURED_TOOL_USE),
+            String::from(MEASURED_TOOL_RESULT),
+            String::from(MEASURED_RESULT),
+        ]
+    }
+
+    #[test]
+    fn recorded_cli_2_1_337_structured_output_stream_is_absorbed_and_its_output_kept() {
+        let mut decoder =
+            ClaudeEventDecoder::new(collection_expectation().with_structured_output());
+        let mut events = Vec::new();
+        for line in measured_stream() {
+            events.extend(decoder.decode_line(&line).expect("measured line decodes"));
+        }
+        assert_eq!(
+            events.first(),
+            Some(&AiEvent::IsolationChecked(IsolationCheck::Passed))
+        );
+        let surfaced: Vec<&AiEvent> = events
+            .iter()
+            .filter(|event| match event {
+                AiEvent::ToolCall { .. } | AiEvent::WebSearch { .. } | AiEvent::Unknown(_) => true,
+                AiEvent::IsolationChecked(_)
+                | AiEvent::TextDelta(_)
+                | AiEvent::TokenUsage(_)
+                | AiEvent::Quota(_)
+                | AiEvent::RateLimited { .. }
+                | AiEvent::ModelRerouted(_)
+                | AiEvent::ActualModel(_)
+                | AiEvent::McpUnavailable => false,
+            })
+            .collect();
+        assert_eq!(surfaced, Vec::<&AiEvent>::new());
+        assert_eq!(decoder.last_structured_output(), Some(&json!({"a": "ok"})));
+        assert_eq!(decoder.finish(), Ok(()));
+    }
+
+    #[test]
+    fn recorded_cli_2_1_337_structured_output_stream_is_refused_without_a_schema() {
+        let lines = measured_stream();
+        let init_only = collection_init_with_schema();
+        assert_eq!(
+            decode_stream_text(collection_expectation(), &init_only),
+            Ok(vec![AiEvent::IsolationChecked(IsolationCheck::Rejected(
+                IsolationFailure::Tools
+            ))])
+        );
+        assert_eq!(
+            decode_stream_text(collection_expectation(), &lines.join("\n")),
+            Err(StreamDecodeError::Order(
+                StreamOrderError::EventAfterRejection
+            ))
+        );
+        let after_passed_init = [
+            collection_init_without_schema(),
+            String::from(MEASURED_TOOL_USE),
+        ];
+        assert_eq!(
+            decode_stream_text(collection_expectation(), &after_passed_init.join("\n")),
+            Err(StreamDecodeError::Order(
+                StreamOrderError::IsolationRegressed(IsolationFailure::Tools)
+            ))
+        );
     }
 }
