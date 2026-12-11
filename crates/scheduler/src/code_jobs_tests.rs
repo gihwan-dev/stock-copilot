@@ -266,3 +266,36 @@ fn estimate_resolution_runs_after_each_close_and_catches_up_at_startup() {
         assert_eq!(port.0.read().await.len(), 2);
     });
 }
+
+struct FailingBackup;
+
+impl DatabaseBackupPort for FailingBackup {
+    fn back_up(
+        &self,
+        _now: Timestamp,
+        _retention: BackupRetention,
+    ) -> impl Future<Output = Result<BackupResult, JobError>> + Send {
+        std::future::ready(Err(crate::backup_verification_failed("directory:io-2")))
+    }
+}
+
+#[test]
+fn backup_failure_keeps_the_failed_check_in_the_reason() {
+    runtime().block_on(async {
+        let mut registry = JobRegistry::new();
+        registry
+            .register(DailyBackupJob::new(Arc::new(FailingBackup)))
+            .expect("등록");
+        let clock = Arc::new(SteppedClock::new(kst(2026, 12, 12, 3, 59)));
+        let scheduler = Scheduler::new(Arc::clone(&clock), Arc::new(DisabledAiJobQueue), registry)
+            .expect("스케줄러");
+        clock.advance_to(kst(2026, 12, 12, 4, 0)).expect("시계");
+        let report = scheduler.tick_once().await;
+        assert_eq!(
+            report.records[0].outcome,
+            JobRunOutcome::Failed(JobError::ExecutionFailed(String::from(
+                "backup_verification_failed:directory:io-2"
+            )))
+        );
+    });
+}

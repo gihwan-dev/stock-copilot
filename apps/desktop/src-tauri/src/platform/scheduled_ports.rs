@@ -242,7 +242,7 @@ impl<R: Runtime, P: PortTypes> DatabaseBackupPort for AppStoredJobs<R, P> {
             .await
         {
             Ok(_outcome) => Ok(BackupResult::Confirmed { retained_copies: 1 }),
-            Err(_error) => Ok(BackupResult::VerificationFailed),
+            Err(failure) => Err(scheduler::backup_verification_failed(&failure.code())),
         }
     }
 }
