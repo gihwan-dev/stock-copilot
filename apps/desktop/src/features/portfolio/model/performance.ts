@@ -5,37 +5,19 @@ import {
   type PerformanceView,
 } from "../../../shared/ipc";
 import { queryKeys, type Result } from "../../../shared/lib";
+import { performanceRefetchMs, progressOf } from "./refetch";
 
 type PerformanceReply = Result<PerformanceView, IpcFailure>;
-
-type PerformanceProgress = "calculating" | "waiting" | "settled";
 
 export type PerformanceActivity = "idle" | "fetching" | "calculating";
 
 const performanceKey = [...queryKeys.portfolio, "performance"] as const;
 
-const pollMs = {
-  calculating: 2_000,
-  waiting: 10_000,
-  settled: 600_000,
-} as const;
-
-const progressOf = (
-  reply: PerformanceReply | undefined,
-): PerformanceProgress => {
-  if (reply?.kind !== "ok") return "settled";
-  if (reply.value.lines.some((line) => line.status === "calculating"))
-    return "calculating";
-  if (reply.value.lines.some((line) => line.status === "waiting"))
-    return "waiting";
-  return "settled";
-};
-
 export const usePerformance = (): PerformanceReply | undefined =>
   useQuery({
     queryKey: performanceKey,
     queryFn: getPerformance,
-    refetchInterval: (current) => pollMs[progressOf(current.state.data)],
+    refetchInterval: performanceRefetchMs,
   }).data;
 
 export const usePerformanceActivity = (): PerformanceActivity => {

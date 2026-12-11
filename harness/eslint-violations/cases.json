@@ -3837,6 +3837,10 @@
       "row": "허용 목록",
       "expect": []
     },
+    "src/shared/platform/refetch-pace.ts": {
+      "row": "허용 목록",
+      "expect": []
+    },
     "src/shared/platform/signal-guide.ts": {
       "row": "허용 목록",
       "expect": []

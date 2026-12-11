@@ -66,7 +66,7 @@ export const useLiveTelemetry = (
     loading: query.isPending ? "loading" : "settled",
     refreshNow: (): void => {
       detach({
-        kind: "invalidate-queries",
+        kind: "retry-queries",
         client,
         keys: refreshKeys,
       });

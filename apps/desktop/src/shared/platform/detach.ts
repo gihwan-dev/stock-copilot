@@ -15,10 +15,11 @@ import {
   type DockProfile,
   type EntityId,
 } from "../lib";
+import { forgetPace } from "./refetch-pace";
 
 export type DetachedTask =
   | {
-      readonly kind: "invalidate-queries";
+      readonly kind: "invalidate-queries" | "retry-queries";
       readonly client: Readonly<QueryClient>;
       readonly keys: readonly AppQueryKey[];
     }
@@ -41,7 +42,9 @@ export const detach = (task: DetachedTask): void => {
       task.client.invalidateQueries().then(ignoreFailure, ignoreFailure);
       return;
     }
+    case "retry-queries":
     case "invalidate-queries": {
+      if (task.kind === "retry-queries") forgetPace(task.client, task.keys);
       Promise.all(
         task.keys.map((queryKey) =>
           task.client.invalidateQueries({ queryKey }),
