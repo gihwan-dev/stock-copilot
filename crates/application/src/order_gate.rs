@@ -318,11 +318,12 @@ where
         target: &LiveDataTarget<'_>,
         known_market: KnownMarket,
     ) -> Result<SideFacts, OrderGateError> {
-        let commission_rate = self
-            .broker
-            .commission_rate(target.account_id, known_market)
-            .await
-            .ok();
+        let commission_rate = Some(
+            self.broker
+                .commission_rate(target.account_id, known_market)
+                .await
+                .map_err(OrderGateError::Broker)?,
+        );
         let order_fx_rates = match known_market {
             KnownMarket::Us => match self.market.order_fx_rates().await {
                 Ok(rates) => rates,

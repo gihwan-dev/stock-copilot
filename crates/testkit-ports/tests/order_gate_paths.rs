@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod tests {
+    use application::UnavailableCause;
     use application::{
         HttpStatus, IntentRecheckOutcome, MissingData, OrderGateError, OrderGateOutcome,
         OrderGatePolicyContext, PortError, PortErrorKind, QuoteObservation, ReadEndpoint,
@@ -22,6 +23,7 @@ mod tests {
         UnixSeconds, UsOrderPrice, ValidationCheck, Volatility, WholeOrderQuantity,
         default_market_order_policy, sector_assignment_from_compositions,
     };
+    use domain::{CommissionRateFact, CommissionValidity, CostRate, Market, Ratio};
     use domain::{FxPair, FxRate, FxRateKind, FxSource};
     use std::future::Future;
     use std::pin::Pin;
@@ -52,6 +54,8 @@ mod tests {
         StockWarnings,
         SellableQuantity,
         OrderFxRates,
+        CommissionRate,
+        CommissionHeld,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -502,13 +506,56 @@ mod tests {
         ));
         broker
             .script_commission_rate()
-            .push(Err(port_error(ReadEndpoint::CommissionRate)));
+            .push(commission_reply(fault));
         broker.script_buying_power().push(reply(
             fault,
             Fault::BuyingPower,
             ReadEndpoint::BuyingPower,
             BuyingPower::new(money("10000000", currency), now()),
         ));
+    }
+
+    fn held(endpoint: ReadEndpoint) -> PortError {
+        PortError::new(
+            endpoint,
+            HttpStatus::NotReceived,
+            PortErrorKind::Unavailable {
+                cause: UnavailableCause::Network,
+                retry: RetryDelay::Unknown,
+            },
+        )
+    }
+
+    fn commission_reply(fault: Fault) -> Result<CommissionRateFact, PortError> {
+        match fault {
+            Fault::CommissionRate => Err(port_error(ReadEndpoint::CommissionRate)),
+            Fault::CommissionHeld => Err(held(ReadEndpoint::CommissionRate)),
+            Fault::Clean
+            | Fault::Warned
+            | Fault::Accounts
+            | Fault::Calendar
+            | Fault::Quotes
+            | Fault::QuoteResult
+            | Fault::NoMatchingQuote
+            | Fault::NoLastPrice
+            | Fault::PriceLimits
+            | Fault::OpenOrders
+            | Fault::BuyingPower
+            | Fault::StockWarnings
+            | Fault::SellableQuantity
+            | Fault::OrderFxRates => Ok(kr_commission()),
+        }
+    }
+
+    fn kr_commission() -> CommissionRateFact {
+        CommissionRateFact::from_commissions_result(
+            Market::Kr,
+            CostRate::try_new(
+                Ratio::parse(&NumericInput::try_new("0.00015").expect("수치")).expect("비율"),
+            )
+            .expect("요율"),
+            CommissionValidity::try_new(None, None).expect("기간"),
+        )
     }
 
     fn ports(gate_master: &MasterInstrument, fault: Fault, time: QuoteTime) -> Ports {
@@ -1019,5 +1066,40 @@ mod tests {
         );
         assert_eq!(collected.observation.price(), price("35000", Currency::Krw));
         assert_eq!(collected.validated_at, now());
+    }
+
+    #[test]
+    fn a_failing_commission_read_stops_the_gate_instead_of_checking_without_fees() {
+        let gate_master = kr_master();
+        let full = kr_buy_calls(&gate_master);
+        for (fault, expected) in [
+            (
+                Fault::CommissionRate,
+                port_error(ReadEndpoint::CommissionRate),
+            ),
+            (Fault::CommissionHeld, held(ReadEndpoint::CommissionRate)),
+        ] {
+            let ports = ports(&gate_master, fault, QuoteTime::Stamped);
+            assert_eq!(
+                recheck(&ports, &intent(&gate_master, OrderSide::Buy), &gate_master),
+                Err(OrderGateError::Broker(expected)),
+                "{fault:?}"
+            );
+            assert_eq!(ports.broker.calls(), full[..5].to_vec(), "{fault:?}");
+        }
+    }
+
+    #[test]
+    fn a_failing_commission_read_stops_a_sell_recheck_before_the_sellable_quantity() {
+        let gate_master = kr_master();
+        let ports = ports(&gate_master, Fault::CommissionHeld, QuoteTime::Stamped);
+        assert_eq!(
+            recheck(&ports, &intent(&gate_master, OrderSide::Sell), &gate_master),
+            Err(OrderGateError::Broker(held(ReadEndpoint::CommissionRate)))
+        );
+        assert_eq!(
+            ports.broker.calls(),
+            kr_buy_calls(&gate_master)[..5].to_vec()
+        );
     }
 }

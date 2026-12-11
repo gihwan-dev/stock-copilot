@@ -22,6 +22,7 @@ mod tests {
         UnixSeconds, ValidationCheck, Volatility, WholeOrderQuantity, default_market_order_policy,
         sector_assignment_from_compositions,
     };
+    use domain::{CommissionRateFact, CommissionValidity, CostRate, Market, Ratio};
     use std::future::Future;
     use std::pin::Pin;
     use std::task::{Context, Poll, Waker};
@@ -131,6 +132,7 @@ mod tests {
         account: &AccountId,
         now: Timestamp,
         warnings: Vec<StockWarning>,
+        commission: Result<CommissionRateFact, PortError>,
     ) -> ScriptedBrokerRead {
         let quote_instrument = master.quote_instrument().expect("시세 종목");
         let resolved = master.order_instrument().expect("주문 종목");
@@ -178,11 +180,7 @@ mod tests {
                 now,
             )
             .expect("미체결")));
-        broker.script_commission_rate().push(Err(PortError::new(
-            ReadEndpoint::CommissionRate,
-            HttpStatus::NotFound,
-            PortErrorKind::NotFound(MissingData::Order),
-        )));
+        broker.script_commission_rate().push(commission);
         broker
             .script_buying_power()
             .push(Ok(BuyingPower::new(money("10000000", Currency::Krw), now)));
@@ -192,6 +190,17 @@ mod tests {
                 resolved, warnings, now,
             )));
         broker
+    }
+
+    fn kr_commission() -> CommissionRateFact {
+        CommissionRateFact::from_commissions_result(
+            Market::Kr,
+            CostRate::try_new(
+                Ratio::parse(&NumericInput::try_new("0.00015").expect("수치")).expect("비율"),
+            )
+            .expect("요율"),
+            CommissionValidity::try_new(None, None).expect("기간"),
+        )
     }
 
     fn build_volatility(master: &MasterInstrument, now: Timestamp) -> Volatility {
@@ -259,10 +268,17 @@ mod tests {
     }
 
     fn setup(warnings: Vec<StockWarning>) -> TestFixture {
+        setup_with(warnings, Ok(kr_commission()))
+    }
+
+    fn setup_with(
+        warnings: Vec<StockWarning>,
+        commission: Result<CommissionRateFact, PortError>,
+    ) -> TestFixture {
         let now = at_kst(1_775_091_600);
         let master = kr_etf_master(now);
         let account = AccountId::new(1001);
-        let broker = scripted_broker(&master, &account, now, warnings);
+        let broker = scripted_broker(&master, &account, now, warnings, commission);
         let market = ScriptedMarketInfo::default();
         market.script_calendar().push(Ok(kr_calendar()));
         let reports = MemoryValidationReportRepository::default();
@@ -385,5 +401,27 @@ mod tests {
             OrderGateError::Storage(audit_err),
             "감사 기록 실패 시 검증 성공을 돌려주지 않는다"
         );
+    }
+
+    #[test]
+    fn validate_order_proposal_stops_when_the_commission_read_fails() {
+        let failure = PortError::new(
+            ReadEndpoint::CommissionRate,
+            HttpStatus::NotFound,
+            PortErrorKind::NotFound(MissingData::Order),
+        );
+        let fixture = setup_with(Vec::new(), Err(failure));
+        let use_case = ValidateOrderProposal::new(
+            &fixture.broker,
+            &fixture.market,
+            &fixture.reports,
+            &fixture.audit,
+            &fixture.clock,
+        );
+        match block_on(use_case.execute(fixture.draft, &fixture.context)) {
+            Err(error) => assert_eq!(error, OrderGateError::Broker(failure)),
+            Ok(_) => panic!("수수료율을 모르는데 확인이 끝남"),
+        }
+        assert_eq!(fixture.audit.entries().len(), 0, "감사 기록 없음");
     }
 }
