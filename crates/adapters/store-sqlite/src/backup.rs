@@ -2,7 +2,7 @@ use crate::{Database, DatabasePath, connection, failure, sql};
 use application::{AuditIntegrity, RestoreOutcome, SecretValue, SystemFailure, SystemPortError};
 use domain::{CalendarDate, CalendarYear, DayNumber, MonthNumber};
 use rusqlite::Connection;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 const KEEP_DAYS: i64 = 7;
@@ -56,8 +56,34 @@ pub enum BackupStage {
     Prune,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupFailureKind {
+    Verification,
+    Operation,
+}
+
 impl BackupStage {
-    const fn code(self) -> &'static str {
+    pub(crate) const fn kind(self) -> BackupFailureKind {
+        match self {
+            Self::CipherIntegrity | Self::QuickCheck | Self::AuditChain => {
+                BackupFailureKind::Verification
+            }
+            Self::Database
+            | Self::Clock
+            | Self::Writer
+            | Self::Directory
+            | Self::Prepare
+            | Self::Open
+            | Self::Copy
+            | Self::Journal
+            | Self::Close
+            | Self::Cleanup
+            | Self::Rename
+            | Self::Prune => BackupFailureKind::Operation,
+        }
+    }
+
+    pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::Database => "database",
             Self::Clock => "clock",
@@ -87,7 +113,7 @@ pub enum BackupCause {
 }
 
 impl BackupCause {
-    fn code(self) -> String {
+    pub(crate) fn code(self) -> String {
         match self {
             Self::Io(Some(errno)) => ["io-", &errno.to_string()].concat(),
             Self::Io(None) => String::from("io"),
@@ -155,6 +181,18 @@ impl BackupFailure {
     #[must_use]
     pub const fn cause(self) -> BackupCause {
         self.cause
+    }
+
+    #[must_use]
+    pub const fn kind(self) -> BackupFailureKind {
+        self.stage.kind()
+    }
+
+    pub fn by_kind<T>(self, verification: T, operation: T) -> T {
+        match self.kind() {
+            BackupFailureKind::Verification => verification,
+            BackupFailureKind::Operation => operation,
+        }
     }
 
     #[must_use]
@@ -240,10 +278,25 @@ fn verify_file(path: &Path, key: &SecretValue) -> Result<AuditIntegrity, SystemP
 }
 
 fn ensure_directory(directory: &BackupDirectory) -> Result<(), BackupFailure> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(DIRECTORY_MODE)
-        .create(directory.as_path())
+    let path = directory.as_path();
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {
+            return std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(DIRECTORY_MODE)
+                .create(path)
+                .map_err(|error| BackupFailure::io(BackupStage::Directory, &error));
+        }
+        Err(error) => return Err(BackupFailure::io(BackupStage::Directory, &error)),
+    };
+    if !metadata.file_type().is_dir() {
+        return Err(BackupFailure::rejected(BackupStage::Directory));
+    }
+    if metadata.permissions().mode() & 0o777 == DIRECTORY_MODE {
+        return Ok(());
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(DIRECTORY_MODE))
         .map_err(|error| BackupFailure::io(BackupStage::Directory, &error))
 }
 

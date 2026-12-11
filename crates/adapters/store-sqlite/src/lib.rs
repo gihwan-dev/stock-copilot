@@ -218,8 +218,8 @@ mod audit_anchor_tests;
 
 mod backup;
 pub use backup::{
-    BackupCause, BackupDirectory, BackupFailure, BackupOutcome, BackupStage, create_backup,
-    restore_latest_backup,
+    BackupCause, BackupDirectory, BackupFailure, BackupFailureKind, BackupOutcome, BackupStage,
+    create_backup, restore_latest_backup,
 };
 #[cfg(test)]
 mod backup_failure_tests;

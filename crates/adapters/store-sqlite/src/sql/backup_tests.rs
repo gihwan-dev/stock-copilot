@@ -1,0 +1,1 @@
+pub(crate) const BREAK_NOT_NULL: &str = "CREATE TABLE backup_probe(x); INSERT INTO backup_probe VALUES (NULL); PRAGMA writable_schema = ON; UPDATE sqlite_schema SET sql = 'CREATE TABLE backup_probe(x NOT NULL)' WHERE name = 'backup_probe'; PRAGMA writable_schema = OFF;";

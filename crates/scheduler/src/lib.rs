@@ -30,7 +30,7 @@ pub use code_jobs::{
     RuleSignalResolutionJob, RuleSignalResolutionPort, RuleSignalResolutionTally, SpecWatchPort,
     SpecWatchResult, TossSpecWatchJob, WEEKLY_RULE_SIGNAL_EXPORT_HOUR_KST,
     WEEKLY_RULE_SIGNAL_EXPORT_MINUTE_KST, WeeklyRuleSignalExportJob, WeeklyRuleSignalExportPort,
-    backup_verification_failed, resolve_rule_signals,
+    backup_failed, backup_verification_failed, resolve_rule_signals,
 };
 pub use engine::{
     DEFAULT_TICK_INTERVAL_SECONDS, DiscardJobRecords, JobRecordSink, JobTriggers, Scheduler,

@@ -275,7 +275,7 @@ impl DatabaseBackupPort for FailingBackup {
         _now: Timestamp,
         _retention: BackupRetention,
     ) -> impl Future<Output = Result<BackupResult, JobError>> + Send {
-        std::future::ready(Err(crate::backup_verification_failed("directory:io-2")))
+        std::future::ready(Err(crate::backup_failed("directory:io-2")))
     }
 }
 
@@ -294,8 +294,22 @@ fn backup_failure_keeps_the_failed_check_in_the_reason() {
         assert_eq!(
             report.records[0].outcome,
             JobRunOutcome::Failed(JobError::ExecutionFailed(String::from(
-                "backup_verification_failed:directory:io-2"
+                "backup_failed:directory:io-2"
             )))
         );
     });
+}
+
+#[test]
+fn backup_failure_reasons_separate_verification_from_operation() {
+    assert_eq!(
+        crate::backup_verification_failed("audit_chain:rejected"),
+        JobError::ExecutionFailed(String::from(
+            "backup_verification_failed:audit_chain:rejected"
+        ))
+    );
+    assert_eq!(
+        crate::backup_failed("prepare:io-2"),
+        JobError::ExecutionFailed(String::from("backup_failed:prepare:io-2"))
+    );
 }
