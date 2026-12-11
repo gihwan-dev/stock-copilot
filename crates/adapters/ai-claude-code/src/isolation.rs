@@ -3,6 +3,14 @@ use application::{IsolationCheck, IsolationFailure, RunKind};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
+pub const STRUCTURED_OUTPUT_TOOL: &str = "StructuredOutput";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StructuredOutputTool {
+    Refused,
+    Allowed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IsolationExpectation {
     run_kind: RunKind,
@@ -10,6 +18,7 @@ pub struct IsolationExpectation {
     expected_mcp_server: Option<String>,
     allowed_builtin_plugins: BTreeSet<String>,
     allowed_cli_versions: Option<BTreeSet<String>>,
+    structured_output: StructuredOutputTool,
 }
 
 impl IsolationExpectation {
@@ -27,6 +36,34 @@ impl IsolationExpectation {
             expected_mcp_server,
             allowed_builtin_plugins,
             allowed_cli_versions,
+            structured_output: StructuredOutputTool::Refused,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_structured_output(mut self) -> Self {
+        self.structured_output = StructuredOutputTool::Allowed;
+        self
+    }
+
+    #[must_use]
+    pub const fn structured_output(&self) -> StructuredOutputTool {
+        self.structured_output
+    }
+
+    #[must_use]
+    pub(crate) fn admits_structured_output_call(&self, tool: &str) -> bool {
+        self.structured_output == StructuredOutputTool::Allowed && tool == STRUCTURED_OUTPUT_TOOL
+    }
+
+    fn observed_without_structured_output(&self, observed: &BTreeSet<String>) -> BTreeSet<String> {
+        match self.structured_output {
+            StructuredOutputTool::Refused => observed.clone(),
+            StructuredOutputTool::Allowed => observed
+                .iter()
+                .filter(|tool| tool.as_str() != STRUCTURED_OUTPUT_TOOL)
+                .cloned()
+                .collect(),
         }
     }
 
@@ -240,7 +277,9 @@ fn mcp_servers_match(snapshot: &InitSnapshot, expectation: &IsolationExpectation
 
 fn tools_match(snapshot: &InitSnapshot, expectation: &IsolationExpectation) -> MatchOutcome {
     let unique: BTreeSet<String> = snapshot.tools.iter().cloned().collect();
-    if unique.len() == snapshot.tools.len() && unique == expectation.expected_tools {
+    if unique.len() == snapshot.tools.len()
+        && expectation.observed_without_structured_output(&unique) == expectation.expected_tools
+    {
         MatchOutcome::Matched
     } else {
         MatchOutcome::Mismatched
@@ -327,8 +366,9 @@ pub(crate) fn evaluate_active_init_recheck(
     if let Some(failure) = evaluate_non_mcp_non_tool_isolation(snapshot, expectation) {
         return ActiveRecheckOutcome::Regressed(failure);
     }
-    let unique_tools: BTreeSet<String> = snapshot.tools.iter().cloned().collect();
-    if unique_tools.len() != snapshot.tools.len()
+    let all_tools: BTreeSet<String> = snapshot.tools.iter().cloned().collect();
+    let unique_tools = expectation.observed_without_structured_output(&all_tools);
+    if all_tools.len() != snapshot.tools.len()
         || !unique_tools.is_subset(&expectation.expected_tools)
     {
         return ActiveRecheckOutcome::Regressed(IsolationFailure::Tools);
