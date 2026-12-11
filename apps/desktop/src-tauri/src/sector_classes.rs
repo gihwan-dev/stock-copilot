@@ -47,10 +47,45 @@ impl<M: MarketInfo + 'static> SectorFeed for MarketSectorFeed<M> {
     }
 }
 
-struct Snapshot {
+pub(crate) struct Snapshot {
     coverage: CatalogCoverage,
     catalog: SectorCatalog,
     compositions: Vec<SectorComposition>,
+    origin: Timestamp,
+}
+
+enum Reuse {
+    Keep,
+    Refetch(Option<Arc<Snapshot>>),
+}
+
+fn since(earlier: Timestamp, now: Timestamp) -> i64 {
+    now.utc_seconds()
+        .as_i64()
+        .saturating_sub(*earlier.utc_seconds().as_i64())
+}
+
+impl Snapshot {
+    pub(crate) const fn catalog(&self) -> &SectorCatalog {
+        &self.catalog
+    }
+
+    pub(crate) fn compositions(&self) -> &[SectorComposition] {
+        &self.compositions
+    }
+
+    fn reuse(self: &Arc<Self>, started: Timestamp, now: Timestamp) -> Reuse {
+        if since(self.origin, now) >= REFRESH_SECONDS {
+            return Reuse::Refetch(None);
+        }
+        match self.coverage {
+            CatalogCoverage::Complete => Reuse::Keep,
+            CatalogCoverage::Partial if since(started, now) < PARTIAL_REFRESH_SECONDS => {
+                Reuse::Keep
+            }
+            CatalogCoverage::Partial => Reuse::Refetch(Some(Arc::clone(self))),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -126,33 +161,65 @@ impl std::fmt::Debug for SectorClasses {
     }
 }
 
-async fn fetch(feed: &dyn SectorFeed, market: KnownMarket) -> Result<Snapshot, FailureWait> {
+async fn fetch(
+    feed: &dyn SectorFeed,
+    market: KnownMarket,
+    now: Timestamp,
+    carry: Option<Arc<Snapshot>>,
+) -> Result<Snapshot, FailureWait> {
     let catalog = feed
         .catalog()
         .await
         .map_err(|error| FailureWait::of(&error))?;
+    let held = carry.as_ref().map_or(&[][..], |kept| kept.compositions());
     let mut compositions = Vec::new();
     let mut coverage = CatalogCoverage::Complete;
+    let mut flow = BatchFlow::Continue;
     for sector in catalog
         .sectors()
         .iter()
         .filter(|row| row.depth() == SectorDepth::Major)
     {
+        if let Some(kept) = held.iter().find(|kept| kept.sector() == sector.id()) {
+            compositions.push(kept.clone());
+            continue;
+        }
+        if flow == BatchFlow::Halt {
+            coverage = CatalogCoverage::Partial;
+            continue;
+        }
         match feed.composition(sector.id(), market).await {
             Ok(composition) => compositions.push(composition),
             Err(error) => {
                 coverage = CatalogCoverage::Partial;
-                if BatchFlow::after_read(&error) == BatchFlow::Halt {
-                    break;
-                }
+                flow = BatchFlow::after_read(&error);
             }
         }
     }
     Ok(Snapshot {
         coverage,
+        origin: carry.as_ref().map_or(now, |kept| kept.origin),
         catalog,
         compositions,
     })
+}
+
+fn reuse(
+    state: &Lookup,
+    started: Timestamp,
+    now: Timestamp,
+    retry_after_failure: std::time::Duration,
+) -> Reuse {
+    match state {
+        Lookup::Pending => Reuse::Keep,
+        Lookup::Ready(snapshot) => snapshot.reuse(started, now),
+        Lookup::Failed(at, wait)
+            if since(*at, now) < wait.at_least(retry_after_failure).as_secs().cast_signed() =>
+        {
+            Reuse::Keep
+        }
+        Lookup::Failed(..) => Reuse::Refetch(None),
+    }
 }
 
 impl SectorClasses {
@@ -175,33 +242,26 @@ impl SectorClasses {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if let Some(cached) = cache.get(&market) {
-            let elapsed = now
-                .utc_seconds()
-                .as_i64()
-                .saturating_sub(*cached.started.utc_seconds().as_i64());
-            let reuse = match &*cached.result.borrow() {
-                Lookup::Pending => true,
-                Lookup::Ready(snapshot) => match snapshot.coverage {
-                    CatalogCoverage::Complete => elapsed < REFRESH_SECONDS,
-                    CatalogCoverage::Partial => elapsed < PARTIAL_REFRESH_SECONDS,
-                },
-                Lookup::Failed(at, wait) => {
-                    now.utc_seconds()
-                        .as_i64()
-                        .saturating_sub(*at.utc_seconds().as_i64())
-                        < wait.at_least(retry_after_failure).as_secs().cast_signed()
+        let carry = match cache.get(&market) {
+            Some(cached) => {
+                let decision = reuse(
+                    &cached.result.borrow(),
+                    cached.started,
+                    now,
+                    retry_after_failure,
+                );
+                match decision {
+                    Reuse::Keep => return cached.result.clone(),
+                    Reuse::Refetch(carry) => carry,
                 }
-            };
-            if reuse {
-                return cached.result.clone();
             }
-        }
+            None => None,
+        };
         let (sender, result) = watch::channel(Lookup::Pending);
         let feed = Arc::clone(&self.feed);
         let clock = Arc::clone(&self.clock);
         tauri::async_runtime::spawn(async move {
-            let response = fetch(feed.as_ref(), market).await.map_or_else(
+            let response = fetch(feed.as_ref(), market, now, carry).await.map_or_else(
                 |wait| Lookup::Failed(clock.now(), wait),
                 |value| Lookup::Ready(Arc::new(value)),
             );
@@ -223,7 +283,11 @@ impl SectorClasses {
             .clone()
     }
 
-    async fn snapshot(&self, market: KnownMarket, now: Timestamp) -> Option<Arc<Snapshot>> {
+    pub(crate) async fn snapshot(
+        &self,
+        market: KnownMarket,
+        now: Timestamp,
+    ) -> Option<Arc<Snapshot>> {
         let mut response = self.lookup(market, now, std::time::Duration::ZERO);
         response
             .wait_for(|current| match current {

@@ -8,7 +8,7 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{AUTHORIZATION, CONNECTION, HeaderMap, HeaderValue, UPGRADE};
 use reqwest::{Client, Url};
 
-use crate::connection_breaker::{ConnectionBreaker, Passage, Reach};
+use crate::connection_breaker::{ConnectionBreaker, Reach};
 use crate::diagnostics::{observed_dispatch, observed_receive, observed_send};
 use crate::endpoint::EndpointMode;
 use crate::{
@@ -400,12 +400,12 @@ impl TossHttpClient {
                 self.limiter.lock_yielding(request.group()).await
             }
         };
+        let path = request.path_template();
         let mut attempt = 0_u32;
         loop {
-            if self.breaker.admit() == Passage::Refuse {
-                return Err(TossHttpError::Transport);
-            }
+            self.breaker.admit(path)?;
             self.limiter.admit(&mut budget).await?;
+            self.breaker.admit(path)?;
             let url = request.url(&self.origin);
             let authorization_bytes =
                 SecretValue::new([b"Bearer ", token.as_exposed_secret()].concat());
@@ -418,7 +418,6 @@ impl TossHttpClient {
                 }
                 None => builder,
             };
-            let path = request.path_template();
             let started = self.clock.now();
             let sent = observed_dispatch(
                 self.clock.as_ref(),

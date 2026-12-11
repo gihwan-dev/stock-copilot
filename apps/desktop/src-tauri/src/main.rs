@@ -929,6 +929,7 @@ fn build_signal_pipeline(
             accounts: toss.accounts.clone(),
             days,
             rules,
+            sectors: Arc::clone(&toss.sectors),
         }),
         store: Arc::clone(&ports.settings),
         clock: Arc::clone(&ports.clock),

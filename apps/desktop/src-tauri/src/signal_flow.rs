@@ -16,14 +16,15 @@ use domain::{
     EstimateSubmissionRecord, EstimateTask, FxPair, FxRate, FxRateKind, HorizonSelection,
     HoursPermissionState, InstrumentId, InvestorProfile, KnownMarket, MasterInstrument,
     MasterInstrumentFacts, Nanosecond, OrderFxRates, OrderSide, Policy, Portfolio, PriceAdjustment,
-    PriceObservation, QuoteInstrument, SectorAssignment, SectorAssignments, SectorCatalog,
-    SectorComposition, SectorDepth, SpanSeconds, SyncOutcome, TimeInterval, TimeSpan, Timestamp,
-    estimate_maturity, sector_assignment_from_compositions,
+    PriceObservation, QuoteInstrument, SectorAssignment, SectorAssignments, SpanSeconds,
+    SyncOutcome, TimeInterval, TimeSpan, Timestamp, estimate_maturity,
+    sector_assignment_from_compositions,
 };
 
 use crate::broker_link::AccountSlot;
 use crate::estimate_flow::{CalendarDays, task_calendars, trade_tax};
 use crate::holdings_link::InstrumentDirectory;
+use crate::sector_classes::{SectorClasses, Snapshot as SectorSnapshot};
 
 mod rule_data;
 pub(crate) use rule_data::benchmark_symbol;
@@ -38,7 +39,6 @@ mod tests;
 
 const CANDLE_LOOKBACK_DAYS: u64 = 150;
 const DAY_SECONDS: u64 = 86_400;
-const SECTOR_REFRESH_SECONDS: i64 = 86_400;
 
 fn unavailable() -> SystemPortError {
     SystemPortError::new(
@@ -112,12 +112,6 @@ enum PricePurpose {
     Proposal,
 }
 
-struct SectorSnapshot {
-    at: Timestamp,
-    catalog: SectorCatalog,
-    compositions: Vec<SectorComposition>,
-}
-
 pub struct SignalDataParts<B, S, F> {
     pub broker: Arc<B>,
     pub store: Arc<S>,
@@ -126,6 +120,7 @@ pub struct SignalDataParts<B, S, F> {
     pub accounts: AccountSlot,
     pub days: Arc<dyn CalendarDays>,
     pub rules: Arc<dyn RuleSources>,
+    pub sectors: Arc<SectorClasses>,
 }
 
 impl<B, S, F> std::fmt::Debug for SignalDataParts<B, S, F> {
@@ -136,7 +131,6 @@ impl<B, S, F> std::fmt::Debug for SignalDataParts<B, S, F> {
 
 pub struct ProductSignalData<B, S, F> {
     parts: SignalDataParts<B, S, F>,
-    sectors: tokio::sync::Mutex<BTreeMap<KnownMarket, Arc<SectorSnapshot>>>,
     benchmarks: tokio::sync::Mutex<BTreeMap<KnownMarket, rule_data::BenchmarkSeries>>,
 }
 
@@ -170,7 +164,6 @@ where
     pub fn new(parts: SignalDataParts<B, S, F>) -> Self {
         Self {
             parts,
-            sectors: tokio::sync::Mutex::new(BTreeMap::new()),
             benchmarks: tokio::sync::Mutex::new(BTreeMap::new()),
         }
     }
@@ -248,43 +241,11 @@ where
         market: KnownMarket,
         now: Timestamp,
     ) -> Result<Arc<SectorSnapshot>, SystemPortError> {
-        let mut cache = self.sectors.lock().await;
-        if let Some(found) = cache.get(&market).filter(|found| {
-            now.utc_seconds()
-                .as_i64()
-                .saturating_sub(*found.at.utc_seconds().as_i64())
-                < SECTOR_REFRESH_SECONDS
-        }) {
-            return Ok(Arc::clone(found));
-        }
-        let catalog = self
-            .parts
-            .broker
-            .sectors()
+        self.parts
+            .sectors
+            .snapshot(market, now)
             .await
-            .map_err(port_unavailable)?;
-        let mut compositions = Vec::new();
-        for sector in catalog
-            .sectors()
-            .iter()
-            .filter(|sector| sector.depth() == SectorDepth::Major)
-        {
-            if let Ok(found) = self
-                .parts
-                .broker
-                .sector_composition(sector.id(), market)
-                .await
-            {
-                compositions.push(found);
-            }
-        }
-        let snapshot = Arc::new(SectorSnapshot {
-            at: now,
-            catalog,
-            compositions,
-        });
-        let _previous = cache.insert(market, Arc::clone(&snapshot));
-        Ok(snapshot)
+            .ok_or_else(unavailable)
     }
 
     async fn classifications(
@@ -300,8 +261,8 @@ where
             let snapshot = self.sector_snapshot(*quote.market(), now).await?;
             if let Ok(found) = sector_assignment_from_compositions(
                 master,
-                &snapshot.catalog,
-                &snapshot.compositions,
+                snapshot.catalog(),
+                snapshot.compositions(),
             ) {
                 assignments.push(found);
             }

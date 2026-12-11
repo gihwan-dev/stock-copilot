@@ -7,12 +7,14 @@ use application::{
 use domain::{Nanosecond, SpanSeconds, TimeSpan, Timestamp};
 
 use crate::diagnostics::record_diagnostic;
+use crate::http::TossHttpError;
 
 const FIRST_HOLD_SECONDS: u64 = 1;
 const LONGEST_HOLD_SECONDS: u64 = 60;
+const SHORTEST_QUIET_SECONDS: u64 = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Passage {
+enum Passage {
     Send,
     Refuse,
 }
@@ -36,7 +38,20 @@ impl Reach {
 struct Hold {
     seconds: u64,
     until: Timestamp,
+    settles: Timestamp,
     refused: u32,
+}
+
+impl Hold {
+    fn starting(now: Timestamp, seconds: u64, refused: u32) -> Self {
+        let until = ends(now, seconds);
+        Self {
+            seconds,
+            until,
+            settles: ends(until, seconds.saturating_mul(2).max(SHORTEST_QUIET_SECONDS)),
+            refused,
+        }
+    }
 }
 
 pub(crate) struct ConnectionBreaker {
@@ -80,15 +95,34 @@ impl ConnectionBreaker {
         }
     }
 
-    pub(crate) fn admit(&self) -> Passage {
+    pub(crate) fn admit(&self, path: &str) -> Result<(), TossHttpError> {
+        let (passage, settled) = self.pass();
+        if let Some(result) = settled {
+            note(path, result);
+        }
+        match passage {
+            Passage::Send => Ok(()),
+            Passage::Refuse => Err(TossHttpError::Transport),
+        }
+    }
+
+    fn pass(&self) -> (Passage, Option<CallResult>) {
         let now = self.clock.now();
         let mut state = self.state();
         match state.as_mut() {
             Some(hold) if now < hold.until => {
                 hold.refused = hold.refused.saturating_add(1);
-                Passage::Refuse
+                (Passage::Refuse, None)
             }
-            Some(_) | None => Passage::Send,
+            Some(hold) if now >= hold.settles => {
+                let refused = hold.refused;
+                *state = None;
+                (
+                    Passage::Send,
+                    Some(CallResult::Resumed(CollectedCount::new(refused))),
+                )
+            }
+            Some(_) | None => (Passage::Send, None),
         }
     }
 
@@ -110,16 +144,15 @@ impl ConnectionBreaker {
             (Reach::Failed(TransportFailure::Connect | TransportFailure::Timeout), Some(hold))
                 if started >= hold.until =>
             {
-                hold.seconds = hold.seconds.saturating_mul(2).min(LONGEST_HOLD_SECONDS);
-                hold.until = ends(now, hold.seconds);
+                *hold = Hold::starting(
+                    now,
+                    hold.seconds.saturating_mul(2).min(LONGEST_HOLD_SECONDS),
+                    hold.refused,
+                );
                 None
             }
             (Reach::Failed(TransportFailure::Connect | TransportFailure::Timeout), None) => {
-                *state = Some(Hold {
-                    seconds: FIRST_HOLD_SECONDS,
-                    until: ends(now, FIRST_HOLD_SECONDS),
-                    refused: 0,
-                });
+                *state = Some(Hold::starting(now, FIRST_HOLD_SECONDS, 0));
                 span(FIRST_HOLD_SECONDS).map(CallResult::Paused)
             }
             (Reach::Answered, None) | (Reach::Failed(_), _) => None,
@@ -155,6 +188,7 @@ mod tests {
     }
 
     const START: i64 = 1_800_000_000;
+    const CANDLES: &str = "/api/v1/candles";
 
     fn breaker() -> (Arc<Moving>, ConnectionBreaker) {
         let clock = Arc::new(Moving(AtomicI64::new(START)));
@@ -171,7 +205,7 @@ mod tests {
     fn fail(breaker: &ConnectionBreaker, clock: &Moving, sent: i64, failed: i64) {
         set(clock, failed);
         breaker.observe(
-            "/api/v1/candles",
+            CANDLES,
             at(START.saturating_add(sent)),
             Reach::Failed(TransportFailure::Connect),
         );
@@ -181,7 +215,7 @@ mod tests {
         let mut offset = from;
         loop {
             set(clock, offset);
-            if breaker.admit() == Passage::Send {
+            if breaker.pass().0 == Passage::Send {
                 return offset.saturating_sub(from);
             }
             offset = offset.saturating_add(1);
@@ -191,19 +225,19 @@ mod tests {
     #[test]
     fn calls_pass_until_a_connection_fails() {
         let (clock, breaker) = breaker();
-        assert_eq!(breaker.admit(), Passage::Send);
+        assert_eq!(breaker.pass().0, Passage::Send);
         breaker.observe("/api/v1/prices", at(START), Reach::Answered);
-        assert_eq!(breaker.admit(), Passage::Send);
+        assert_eq!(breaker.pass().0, Passage::Send);
         for failure in [
             TransportFailure::Body,
             TransportFailure::TooLarge,
             TransportFailure::Other,
         ] {
             breaker.observe("/api/v1/prices", at(START), Reach::Failed(failure));
-            assert_eq!(breaker.admit(), Passage::Send, "{failure:?}");
+            assert_eq!(breaker.pass().0, Passage::Send, "{failure:?}");
         }
         fail(&breaker, &clock, 0, 0);
-        assert_eq!(breaker.admit(), Passage::Refuse);
+        assert_eq!(breaker.pass().0, Passage::Refuse);
     }
 
     #[test]
@@ -230,7 +264,7 @@ mod tests {
             at(START),
             Reach::Failed(TransportFailure::Timeout),
         );
-        assert_eq!(breaker.admit(), Passage::Refuse);
+        assert_eq!(breaker.pass().0, Passage::Refuse);
         assert_eq!(open_seconds(&breaker, &clock, 0), 1);
     }
 
@@ -240,7 +274,7 @@ mod tests {
         fail(&breaker, &clock, 0, 0);
         fail(&breaker, &clock, 0, 5);
         set(&clock, 5);
-        assert_eq!(breaker.admit(), Passage::Send);
+        assert_eq!(breaker.pass().0, Passage::Send);
         fail(&breaker, &clock, 5, 5);
         assert_eq!(open_seconds(&breaker, &clock, 5), 2);
     }
@@ -251,9 +285,9 @@ mod tests {
         fail(&breaker, &clock, 0, 0);
         assert_eq!(open_seconds(&breaker, &clock, 0), 1);
         fail(&breaker, &clock, 1, 1);
-        assert_eq!(breaker.admit(), Passage::Refuse);
+        assert_eq!(breaker.pass().0, Passage::Refuse);
         breaker.observe("/api/v1/candles", at(START), Reach::Answered);
-        assert_eq!(breaker.admit(), Passage::Send);
+        assert_eq!(breaker.pass().0, Passage::Send);
         fail(&breaker, &clock, 1, 1);
         assert_eq!(open_seconds(&breaker, &clock, 1), 1);
     }
@@ -268,13 +302,13 @@ mod tests {
             Some(CallResult::Paused(one))
         );
         for _ in 0_u8..3_u8 {
-            assert_eq!(breaker.admit(), Passage::Refuse);
+            assert_eq!(breaker.pass().0, Passage::Refuse);
         }
         set(&clock, 1);
-        assert_eq!(breaker.admit(), Passage::Send);
+        assert_eq!(breaker.pass().0, Passage::Send);
         assert_eq!(breaker.change(at(START.saturating_add(1)), refused), None);
         set(&clock, 2);
-        assert_eq!(breaker.admit(), Passage::Refuse);
+        assert_eq!(breaker.pass().0, Passage::Refuse);
         assert_eq!(
             breaker.change(at(START), Reach::Answered),
             Some(CallResult::Resumed(CollectedCount::new(4)))
@@ -284,6 +318,70 @@ mod tests {
             breaker.change(at(START), Reach::Failed(TransportFailure::Body)),
             None
         );
+    }
+
+    #[test]
+    fn a_quiet_spell_after_the_hold_ends_the_outage_and_restarts_from_one_second() {
+        let (clock, breaker) = breaker();
+        fail(&breaker, &clock, 0, 0);
+        assert_eq!(open_seconds(&breaker, &clock, 0), 1);
+        fail(&breaker, &clock, 1, 1);
+        set(&clock, 2);
+        assert_eq!(breaker.pass(), (Passage::Refuse, None));
+        assert_eq!(breaker.pass(), (Passage::Refuse, None));
+        set(&clock, 62);
+        assert_eq!(breaker.pass(), (Passage::Send, None));
+        set(&clock, 63);
+        assert_eq!(
+            breaker.pass(),
+            (
+                Passage::Send,
+                Some(CallResult::Resumed(CollectedCount::new(3)))
+            )
+        );
+        assert_eq!(breaker.pass(), (Passage::Send, None));
+        fail(&breaker, &clock, 63, 63);
+        assert_eq!(breaker.pass(), (Passage::Refuse, None));
+        assert_eq!(open_seconds(&breaker, &clock, 63), 1);
+        assert_eq!(
+            breaker.change(at(START.saturating_add(64)), Reach::Answered),
+            Some(CallResult::Resumed(CollectedCount::new(2)))
+        );
+    }
+
+    #[test]
+    fn a_failure_before_the_quiet_spell_ends_keeps_doubling() {
+        let (clock, breaker) = breaker();
+        fail(&breaker, &clock, 0, 0);
+        assert_eq!(open_seconds(&breaker, &clock, 0), 1);
+        fail(&breaker, &clock, 1, 1);
+        assert_eq!(open_seconds(&breaker, &clock, 1), 2);
+        fail(&breaker, &clock, 62, 62);
+        assert_eq!(open_seconds(&breaker, &clock, 62), 4);
+    }
+
+    #[test]
+    fn the_quiet_spell_grows_with_a_long_hold() {
+        let (clock, breaker) = breaker();
+        fail(&breaker, &clock, 0, 0);
+        let mut now = 0_i64;
+        for _ in 0_u8..6_u8 {
+            now = now.saturating_add(open_seconds(&breaker, &clock, now));
+            fail(&breaker, &clock, now, now);
+        }
+        let until = now.saturating_add(open_seconds(&breaker, &clock, now));
+        assert_eq!(until.saturating_sub(now), 60);
+        set(&clock, until.saturating_add(119));
+        assert_eq!(breaker.pass(), (Passage::Send, None));
+        set(&clock, until.saturating_add(120));
+        assert_eq!(breaker.pass().0, Passage::Send);
+        fail(
+            &breaker,
+            &clock,
+            until.saturating_add(120),
+            until.saturating_add(120),
+        );
+        assert_eq!(open_seconds(&breaker, &clock, until.saturating_add(120)), 1);
     }
 
     #[test]
