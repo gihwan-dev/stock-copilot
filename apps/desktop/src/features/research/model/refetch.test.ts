@@ -80,10 +80,13 @@ const permanent = err<IpcFailure>({
   error: { kind: "bug" },
 });
 
-test("researchRefetchMs backs off failures and refreshing sections together and keeps the normal 60 and 300 second polls once settled", async () => {
+test("researchRefetchMs backs off only failures, polls refreshing sections every 5 seconds and keeps the normal 60 and 300 second polls once settled", async () => {
   expect(
     await paces([
       retryable,
+      retryable,
+      retryable,
+      refreshing,
       refreshing,
       refreshing,
       retryable,
@@ -92,9 +95,11 @@ test("researchRefetchMs backs off failures and refreshing sections together and 
       permanent,
       research({ status: "refreshing" }, ready, ready),
       retryable,
+      retryable,
       research(ready, { status: "refreshing" }, ready),
     ]),
   ).toStrictEqual([
-    2000, 5000, 10_000, 20_000, 60_000, 300_000, 300_000, 5000, 10_000, 20_000,
+    2000, 4000, 8000, 5000, 5000, 5000, 2000, 60_000, 300_000, 300_000, 5000,
+    2000, 4000, 5000,
   ]);
 });

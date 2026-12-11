@@ -22,26 +22,23 @@ type PaceReply = Result<PaceView, IpcFailure>;
 
 const topics = ["holdings", "candidates", "economy"] as const;
 
-const unfinishedBaseMs = (
+const failedBaseMs = (
   reply: PaceReply | undefined,
-): ReturnType<typeof retryableRefetchMs> | 5000 => {
-  if (reply?.kind === "err") return retryableRefetchMs(reply);
-  return reply?.kind === "ok" &&
-    topics.some((topic) => reply.value[topic].status === "refreshing")
-    ? 5000
-    : 0;
-};
+): ReturnType<typeof retryableRefetchMs> =>
+  reply?.kind === "err" ? retryableRefetchMs(reply) : 0;
 
 export const researchRefetchMs = (query: {
   readonly state: QueryState<PaceReply>;
 }): ReturnType<typeof pacedRefetchMs> | 60_000 | 300_000 => {
   const reply = query.state.data;
-  const paced = pacedRefetchMs(query, unfinishedBaseMs(reply));
+  const paced = pacedRefetchMs(query, failedBaseMs(reply));
   if (paced !== 0) return paced;
-  return reply?.kind === "ok" &&
-    (reply.value.candidates.comparisonRows ?? []).some(
-      (row) => row.data === "deferred",
-    )
+  if (reply?.kind !== "ok") return 300_000;
+  if (topics.some((topic) => reply.value[topic].status === "refreshing"))
+    return 5000;
+  return (reply.value.candidates.comparisonRows ?? []).some(
+    (row) => row.data === "deferred",
+  )
     ? 60_000
     : 300_000;
 };

@@ -84,6 +84,7 @@ test("DS09 review main cannot calculate DOM values and platform exports cannot r
       "shared/platform/useCoreEvent.ts",
       "shared/platform/canvasTheme.ts",
       "shared/platform/quote.ts",
+      "shared/platform/refetch-pace.ts",
       "shared/platform/signal-guide.ts",
     ])
       writeFileSync(
@@ -135,6 +136,8 @@ test("DS09 review main cannot calculate DOM values and platform exports cannot r
         "showDockMenu",
         "showFrameMenu",
         "useQuoteRequests",
+        "pacedRefetchMs",
+        "retryPacedRefetchMs",
         "mountApp",
         "readCanvasTheme",
         "useCanvasChartTheme",
@@ -173,6 +176,8 @@ test("DS09 review main cannot calculate DOM values and platform exports cannot r
         ["showDockMenu", ["void"]],
         ["showFrameMenu", ["void"]],
         ["useQuoteRequests", ["void"]],
+        ["pacedRefetchMs", ["PacedRefetchMs"]],
+        ["retryPacedRefetchMs", ["PacedRefetchMs"]],
         ["mountApp", ["void"]],
         ["readCanvasTheme", ["CandleThemePalette | undefined"]],
         ["useCanvasChartTheme", ["CandleThemePalette | undefined"]],
