@@ -65,8 +65,8 @@ struct Caches {
 
 #[derive(Default)]
 struct BackfillRun {
-    transactions: Vec<(AccountId, Result<CompleteTransactionResponse, PortError>)>,
-    cash: Vec<((AccountId, Currency), Option<domain::BuyingPower>)>,
+    transactions: Vec<(AccountId, CompleteTransactionResponse)>,
+    cash: Vec<((AccountId, Currency), domain::BuyingPower)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -431,13 +431,13 @@ impl FeedHistory {
                 .map(|(_known, found)| found.clone())
         });
         if let Some(found) = remembered {
-            return found;
+            return Ok(found);
         }
-        let fetched = self.complete_transactions(account).await;
+        let fetched = self.complete_transactions(account).await?;
         if let Some(run) = self.backfill_run.lock().await.as_mut() {
             run.transactions.push((account.clone(), fetched.clone()));
         }
-        fetched
+        Ok(fetched)
     }
 
     async fn run_cash(
@@ -453,14 +453,14 @@ impl FeedHistory {
                 })
                 .map(|(_key, found)| *found)
         });
-        if let Some(found) = remembered {
-            return found;
+        if remembered.is_some() {
+            return remembered;
         }
-        let fetched = self.reported_cash(account, currency).await;
+        let fetched = self.reported_cash(account, currency).await?;
         if let Some(run) = self.backfill_run.lock().await.as_mut() {
             run.cash.push(((account.clone(), currency), fetched));
         }
-        fetched
+        Some(fetched)
     }
 
     async fn candles_of(

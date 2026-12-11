@@ -251,6 +251,9 @@ pub trait DailyValuationPort: Send + Sync {
     ) -> impl Future<Output = Result<Vec<CalendarDate>, JobError>> + Send;
     fn recompute_day(&self, day: CalendarDate)
     -> impl Future<Output = Result<(), JobError>> + Send;
+    fn finish_backfill(&self) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
 }
 
 #[derive(Debug)]
@@ -286,15 +289,41 @@ impl FailedDays {
         }
     }
 
-    fn describe(self, earlier: Option<JobError>) -> Option<JobError> {
-        match (earlier.or(self.first), self.span) {
-            (Some(JobError::ExecutionFailed(reason)), Some((first, last))) => {
+    fn summary(&self) -> String {
+        match self.span {
+            Some((first, last)) => format!(
+                "failed_days={} first_failed_day={first:?} last_failed_day={last:?}",
+                self.count
+            ),
+            None => String::from("failed_days=0"),
+        }
+    }
+
+    fn describe(self, today: Option<JobError>) -> Option<JobError> {
+        let summary = self.summary();
+        match (today, self.first) {
+            (None, Some(JobError::ExecutionFailed(reason))) => {
+                Some(JobError::ExecutionFailed(format!("{reason} {summary}")))
+            }
+            (Some(JobError::ExecutionFailed(today_reason)), Some(backfill)) => {
                 Some(JobError::ExecutionFailed(format!(
-                    "{reason} failed_days={} first_failed_day={first:?} last_failed_day={last:?}",
-                    self.count
+                    "today:{today_reason} backfill:{} {summary}",
+                    backfill_reason(&backfill)
                 )))
             }
-            (other, _) => other,
+            (Some(today_error), _) => Some(today_error),
+            (None, backfill) => backfill,
+        }
+    }
+}
+
+fn backfill_reason(error: &JobError) -> String {
+    match error {
+        JobError::ExecutionFailed(reason) => reason.clone(),
+        JobError::PortUnavailable(_)
+        | JobError::StorageFailure(_)
+        | JobError::CalendarUnavailable => {
+            format!("{error:?}")
         }
     }
 }
@@ -333,6 +362,7 @@ impl<P: DailyValuationPort> ScheduledJob for DailyValuationJob<P> {
                     Err(error) => failed_days.note(day, error),
                 }
             }
+            self.port.finish_backfill().await;
             match failed_days.describe(first_failure) {
                 Some(error) => Err(error),
                 None => Ok(JobRunDetail::new("valuation_recorded", processed)),

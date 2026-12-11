@@ -214,13 +214,34 @@ fn valuation_keeps_going_after_a_failed_day_and_reports_the_failure() {
 }
 
 struct EdgeFailingValuation {
+    today: Option<JobError>,
     missing: Vec<CalendarDate>,
     failing: Vec<CalendarDate>,
+    finished: std::sync::atomic::AtomicUsize,
+}
+
+impl EdgeFailingValuation {
+    fn new(
+        today: Option<JobError>,
+        missing: Vec<CalendarDate>,
+        failing: Vec<CalendarDate>,
+    ) -> Self {
+        Self {
+            today,
+            missing,
+            failing,
+            finished: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn finished(&self) -> usize {
+        self.finished.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 impl DailyValuationPort for EdgeFailingValuation {
     fn record_today(&self, _now: Timestamp) -> impl Future<Output = Result<(), JobError>> + Send {
-        std::future::ready(Ok(()))
+        std::future::ready(self.today.clone().map_or(Ok(()), Err))
     }
 
     fn missing_days(
@@ -240,6 +261,13 @@ impl DailyValuationPort for EdgeFailingValuation {
             Ok(())
         })
     }
+
+    fn finish_backfill(&self) -> impl Future<Output = ()> + Send {
+        let _seen = self
+            .finished
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::future::ready(())
+    }
 }
 
 #[test]
@@ -248,11 +276,12 @@ fn valuation_failure_names_the_failed_day_count_and_first_and_last_failed_days()
         let first = date(2026, 11, 20);
         let middle = date(2026, 11, 23);
         let last = date(2026, 11, 24);
-        let port = Arc::new(EdgeFailingValuation {
-            missing: vec![first, date(2026, 11, 21), middle, last],
-            failing: vec![first, middle, last],
-        });
-        let result = DailyValuationJob::new(port)
+        let port = Arc::new(EdgeFailingValuation::new(
+            None,
+            vec![first, date(2026, 11, 21), middle, last],
+            vec![first, middle, last],
+        ));
+        let result = DailyValuationJob::new(Arc::clone(&port))
             .run(kst(2026, 11, 25, 9, 0))
             .await;
         assert_eq!(
@@ -261,6 +290,48 @@ fn valuation_failure_names_the_failed_day_count_and_first_and_last_failed_days()
                 "edge:{first:?} failed_days=3 first_failed_day={first:?} last_failed_day={last:?}"
             )))
         );
+        assert_eq!(port.finished(), 1, "실패한 실행도 백필을 끝낸다");
+    });
+}
+
+#[test]
+fn valuation_failure_keeps_today_and_backfill_reasons_apart() {
+    runtime().block_on(async {
+        let day = date(2026, 11, 24);
+        let both = Arc::new(EdgeFailingValuation::new(
+            Some(JobError::ExecutionFailed(String::from("today-broken"))),
+            vec![day],
+            vec![day],
+        ));
+        let result = DailyValuationJob::new(Arc::clone(&both))
+            .run(kst(2026, 11, 25, 16, 0))
+            .await;
+        assert_eq!(
+            result,
+            Err(JobError::ExecutionFailed(format!(
+                "today:today-broken backfill:edge:{day:?} failed_days=1 first_failed_day={day:?} last_failed_day={day:?}"
+            )))
+        );
+        let today_only = Arc::new(EdgeFailingValuation::new(
+            Some(JobError::ExecutionFailed(String::from("today-broken"))),
+            vec![day],
+            Vec::new(),
+        ));
+        let alone = DailyValuationJob::new(Arc::clone(&today_only))
+            .run(kst(2026, 11, 25, 16, 0))
+            .await;
+        assert_eq!(
+            alone,
+            Err(JobError::ExecutionFailed(String::from("today-broken"))),
+            "오늘 기록만 실패하면 백필 날짜를 붙이지 않는다"
+        );
+        let healthy = Arc::new(EdgeFailingValuation::new(None, vec![day], Vec::new()));
+        let detail = DailyValuationJob::new(Arc::clone(&healthy))
+            .run(kst(2026, 11, 25, 9, 0))
+            .await
+            .expect("성공");
+        assert_eq!(detail.processed_items, 1);
+        assert_eq!(healthy.finished(), 1, "성공한 실행도 백필을 끝낸다");
     });
 }
 

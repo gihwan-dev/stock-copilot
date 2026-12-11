@@ -567,6 +567,12 @@ impl<R: Runtime, P: PortTypes> DailyValuationPort for AppStoredJobs<R, P> {
         )
         .await
     }
+
+    async fn finish_backfill(&self) {
+        if let Ok(book) = self.performance_book() {
+            book.end_backfill_run().await;
+        }
+    }
 }
 
 impl<R: Runtime, P: PortTypes> IntradayReviewPort for AppStoredJobs<R, P> {

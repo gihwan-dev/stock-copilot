@@ -895,6 +895,10 @@ impl DailyValuationPort for RunScopedPort {
         )
         .await
     }
+
+    async fn finish_backfill(&self) {
+        self.book.end_backfill_run().await;
+    }
 }
 
 fn failed_reason<T: std::fmt::Debug>(result: Result<T, JobError>) -> String {
@@ -992,8 +996,8 @@ fn rejected_fx_days_do_not_refetch_candles_and_read_transactions_and_cash_once_p
         );
         assert_eq!(
             counts(),
-            (1, 1, 2),
-            "환율 거부로 일봉·거래내역·현금을 날마다 다시 받지 않는다"
+            (1, 1, 8),
+            "환율 거부로 일봉·거래내역을 날마다 다시 받지 않고, 받지 못한 현금은 날마다 다시 묻는다"
         );
         assert!(
             store.snapshots_of(&account).is_empty(),
@@ -1003,8 +1007,8 @@ fn rejected_fx_days_do_not_refetch_candles_and_read_transactions_and_cash_once_p
         let _second = failed_reason(job.run(now).await);
         assert_eq!(
             counts(),
-            (1, 2, 4),
-            "다음 실행은 거래내역·현금만 한 번씩 다시 읽는다"
+            (1, 2, 16),
+            "다음 실행은 거래내역을 한 번 다시 읽는다"
         );
 
         for day in &days {
@@ -1012,7 +1016,7 @@ fn rejected_fx_days_do_not_refetch_candles_and_read_transactions_and_cash_once_p
         }
         let recovered = job.run(now).await.expect("환율 복구 뒤 재시도");
         assert_eq!(recovered, JobRunDetail::new("valuation_recorded", 4));
-        assert_eq!(counts(), (1, 3, 6));
+        assert_eq!(counts(), (1, 3, 24));
         assert_eq!(recorded_dates(&store, &account), days);
     });
 }

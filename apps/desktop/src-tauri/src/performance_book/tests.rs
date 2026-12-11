@@ -554,16 +554,41 @@ struct CountingFeed {
     transactions: AtomicUsize,
     cash: AtomicUsize,
     candles: AtomicUsize,
+    transaction_failures: AtomicUsize,
+    cash_failures: AtomicUsize,
+}
+
+fn take_failure(left: &AtomicUsize) -> Option<usize> {
+    left.try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+        count.checked_sub(1)
+    })
+    .ok()
+}
+
+fn complete_empty(account: &AccountId, window: SettlementWindow) -> TransactionRead {
+    TransactionRead::Complete(
+        application::CompleteTransactionObservation::after_last_page_without_quarantine(
+            account.clone(),
+            window,
+            domain::TransactionFilter::all(),
+            application::ObservedTransactionBatch::try_new(Vec::new()).expect("배치"),
+            domain::CompletionAttestation::AllPagesAndAllMatchingPendingReceived,
+        )
+        .expect("완전 응답"),
+    )
 }
 
 impl PerformanceFeed for CountingFeed {
     fn transactions<'a>(
         &'a self,
-        _account: &'a AccountId,
-        _window: SettlementWindow,
+        account: &'a AccountId,
+        window: SettlementWindow,
     ) -> BoxFuture<'a, Result<TransactionRead, PortError>> {
         let _seen = self.transactions.fetch_add(1, Ordering::SeqCst);
-        Box::pin(ready(Err(denied(ReadEndpoint::Transactions))))
+        Box::pin(ready(match take_failure(&self.transaction_failures) {
+            Some(_left) => Err(denied(ReadEndpoint::Transactions)),
+            None => Ok(complete_empty(account, window)),
+        }))
     }
 
     fn calendar_on(
@@ -581,10 +606,13 @@ impl PerformanceFeed for CountingFeed {
     fn buying_power<'a>(
         &'a self,
         _account: &'a AccountId,
-        _currency: Currency,
+        currency: Currency,
     ) -> BoxFuture<'a, Result<domain::BuyingPower, PortError>> {
         let _seen = self.cash.fetch_add(1, Ordering::SeqCst);
-        Box::pin(ready(Err(denied(ReadEndpoint::BuyingPower))))
+        Box::pin(ready(match take_failure(&self.cash_failures) {
+            Some(_left) => Err(denied(ReadEndpoint::BuyingPower)),
+            None => Ok(domain::BuyingPower::new(money("100", currency), at(86_400))),
+        }))
     }
 
     fn daily_candles<'a>(
@@ -684,4 +712,99 @@ fn a_backfill_run_reads_transactions_and_cash_once_per_account_until_it_ends() {
     read_all(&account);
     assert_eq!(feed.transactions.load(Ordering::SeqCst), 6);
     assert_eq!(feed.cash.load(Ordering::SeqCst), 12);
+}
+
+#[test]
+fn an_invalid_candle_also_drops_the_cached_candles() {
+    use application::PerformanceHistorySource as _;
+    let feed = Arc::new(CountingFeed::default());
+    let shared: Arc<dyn PerformanceFeed> = Arc::<CountingFeed>::clone(&feed);
+    let history = FeedHistory::new(shared, Arc::new(Fixed));
+    let day = feb(6);
+    let window = SettlementWindow::try_new(day, day).expect("하루 구간");
+    let _first = tauri::async_runtime::block_on(history.histories(&rows(), window)).expect("이력");
+    tauri::async_runtime::block_on(history.invalidate_day(
+        day,
+        &application::PerformanceRunError::EdgeDay(day, domain::SnapshotError::InvalidCandle),
+    ));
+    let _again = tauri::async_runtime::block_on(history.histories(&rows(), window)).expect("이력");
+    assert_eq!(
+        feed.candles.load(Ordering::SeqCst),
+        4,
+        "잘못된 일봉은 일봉을 다시 받는다"
+    );
+}
+
+#[test]
+fn a_failed_or_empty_read_in_a_backfill_run_is_read_again_for_the_next_day() {
+    use application::PerformanceHistorySource as _;
+    let feed = Arc::new(CountingFeed {
+        transaction_failures: AtomicUsize::new(1),
+        cash_failures: AtomicUsize::new(2),
+        ..CountingFeed::default()
+    });
+    let shared: Arc<dyn PerformanceFeed> = Arc::<CountingFeed>::clone(&feed);
+    let history = FeedHistory::new(shared, Arc::new(Fixed));
+    let account = AccountId::new(7);
+    let source = super::BackfillDayHistory(&history);
+    let read_day = || {
+        tauri::async_runtime::block_on(async {
+            (
+                source.complete_transactions(&account).await.is_ok(),
+                source
+                    .reported_cash(&account, Currency::Krw)
+                    .await
+                    .is_some(),
+                source
+                    .reported_cash(&account, Currency::Usd)
+                    .await
+                    .is_some(),
+            )
+        })
+    };
+    tauri::async_runtime::block_on(history.begin_backfill_run());
+    assert_eq!(read_day(), (false, false, false), "첫날은 일시 장애");
+    assert_eq!(
+        read_day(),
+        (true, true, true),
+        "실패와 빈 값은 기억하지 않고 다음 날 다시 읽는다"
+    );
+    assert_eq!(read_day(), (true, true, true));
+    assert_eq!(feed.transactions.load(Ordering::SeqCst), 2);
+    assert_eq!(feed.cash.load(Ordering::SeqCst), 4, "받은 값만 기억한다");
+}
+
+#[test]
+fn the_book_begins_and_ends_a_backfill_run() {
+    use application::PerformanceHistorySource as _;
+    let feed = Arc::new(CountingFeed::default());
+    let shared: Arc<dyn PerformanceFeed> = Arc::<CountingFeed>::clone(&feed);
+    let clock: Arc<dyn Clock> = Arc::new(Fixed);
+    let book = PerformanceBook::new(
+        Arc::new(FeedHistory::new(shared, Arc::clone(&clock))),
+        clock,
+    );
+    let account = AccountId::new(7);
+    let source = super::BackfillDayHistory(book.history.as_ref());
+    let read = || {
+        tauri::async_runtime::block_on(async {
+            let _transactions = source.complete_transactions(&account).await;
+            let _cash = source.reported_cash(&account, Currency::Krw).await;
+        });
+    };
+    tauri::async_runtime::block_on(book.begin_backfill_run());
+    read();
+    read();
+    assert_eq!(feed.transactions.load(Ordering::SeqCst), 1);
+    tauri::async_runtime::block_on(book.end_backfill_run());
+    read();
+    read();
+    assert_eq!(
+        (
+            feed.transactions.load(Ordering::SeqCst),
+            feed.cash.load(Ordering::SeqCst)
+        ),
+        (3, 3),
+        "끝난 실행은 기억을 버린다"
+    );
 }
