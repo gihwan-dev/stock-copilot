@@ -1,0 +1,20 @@
+task = "ITEM-223"
+base_commit = "7cd8dabfdc41b5f184eb85a0027e1504e90965b6"
+merge_head = "b72c2431b2bf71c3037f81f4795f4a652164758b"
+reason = "주인 결정(항목 223): 주문 확인에서 수수료율 조회가 일시 오류(연결 실패·차단기 거절·요청 한도·서버 5xx 등 ErrorClass::Wait)로 실패하면 확인을 멈추고, 계속 실패(응답 형식 오류·행 없음·계좌 없음)는 예전처럼 수수료 없이 진행한다. 두 공용 준비 코드가 수수료 조회를 일부러 행 없음 실패로 두고 확인 통과를 기대했으므로, 기본 수수료 응답을 성공으로 바꾼다. order_gate.rs는 scripted_broker가 수수료 응답을 인자로 받고 setup이 setup_with(국내 0.015% 성공)을 부른다. order_gate_paths.rs는 Fault에 CommissionFailed(PortError)를 더하고 script_account_reads가 commission_reply(fault, currency)를 써서 실제 어댑터처럼 요청 시장의 사실(국내 0.015%, 미국 0.1%)을 돌려준다. 기존 단언·테스트 본문은 그대로이고, 일시 오류 중단·계속 실패 진행·미국 수수료 반영은 새 시험이 지킨다"
+findings = [
+  "test-diff:support-modified:testkit-ports::order_gate tests::fn scripted_broker",
+  "test-diff:support-modified:testkit-ports::order_gate tests::fn setup",
+  "test-diff:support-modified:testkit-ports::order_gate_paths tests::enum Fault",
+  "test-diff:support-modified:testkit-ports::order_gate_paths tests::fn script_account_reads",
+]
+
+[[file]]
+path = "crates/testkit-ports/tests/order_gate.rs"
+before_sha256 = "ed260797ba4caa90ead21eee95a14e2bf675db3ecdb73dca45670fa038db9d39"
+after_sha256 = "c5df391b794e56f07c5965e8f56277f6c87bd830f618f33ab8dde635ccd3745e"
+
+[[file]]
+path = "crates/testkit-ports/tests/order_gate_paths.rs"
+before_sha256 = "6cc40e1d07457ae8c0dc60a0575bb4404de29f622d91b9a929af5ad0cb12a78d"
+after_sha256 = "6b6d09b5074cc808daa0ebde3495050a1a7baf87fc283e3db90f2b7b7b84b7b5"
