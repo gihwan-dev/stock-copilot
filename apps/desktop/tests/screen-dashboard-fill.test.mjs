@@ -227,7 +227,7 @@ const tabbarGeometry = (page, scope, points) => async () => ({
 });
 
 const candidatePoints = (page, body) => [
-  ...["분석 기준", "시장별 비교 보기", "주목할 새 후보"].map((name) =>
+  ...["시장별 비교 보기", "주목할 새 후보"].map((name) =>
     body.getByText(name, { exact: true }),
   ),
   body
@@ -237,6 +237,11 @@ const candidatePoints = (page, body) => [
     })
     .locator("thead"),
 ];
+
+const candidateStamp = (page, body) =>
+  page
+    .locator('[data-dock-slot="candidates"] [data-dock-idle]')
+    .or(body.locator("[data-ui-card-header]").filter({ hasText: "분석 기준" }));
 
 const spinMotion = async (page, badge) => {
   const initial = await page.evaluate(() =>
@@ -317,6 +322,7 @@ const walkProgress = async (
   geometry,
   badge,
   toolbar = "flexlayout",
+  stamp = undefined,
 ) => {
   const before = await geometry();
   assert.equal(before.slot.length, 1);
@@ -330,8 +336,19 @@ const walkProgress = async (
   const room = await scope
     .locator('[data-dock-slot="candidates"]')
     .getAttribute("data-dock-slot-room");
+  const stamped = await scope
+    .locator('[data-dock-slot="candidates"]')
+    .getAttribute("data-dock-slot-stamp");
+  const mode = stamped === null ? room : "compact";
+  const stampStays = async () => {
+    if (stamp === undefined) return;
+    await expect(stamp).toBeVisible();
+    await expect(stamp).toContainText(/분석 기준/u);
+    await expect(stamp).toContainText(/\d{2}:\d{2}/u);
+  };
   await expect(badge).toHaveAccessibleName("새 종목 후보 후보 확인 중");
-  await showsStatus(page, badge, room, "후보 확인 중");
+  await showsStatus(page, badge, mode, "후보 확인 중");
+  await stampStays();
   const fetching = await geometry();
   assert.deepEqual(fetching.slot, before.slot);
   assert.deepEqual(fetching, before);
@@ -339,7 +356,8 @@ const walkProgress = async (
   assert.deepEqual(await geometry(), before);
   await page.evaluate(() => globalThis.releaseResearch());
   await expect(badge).toHaveAccessibleName("새 종목 후보 재무 보충 3/8");
-  await showsStatus(page, badge, room, "재무 보충", "3/8");
+  await showsStatus(page, badge, mode, "재무 보충", "3/8");
+  await stampStays();
   assert.deepEqual(await geometry(), before);
   await page.clock.fastForward(5100);
   await expect(badge).toHaveAccessibleName("새 종목 후보 재무 보충 128/1024");
@@ -353,18 +371,19 @@ const walkProgress = async (
     assert.equal(shown.length > 0, toolbar === "flexlayout");
     for (const [x] of shown) assert.ok(right <= x);
   }
-  if (room !== "label") await expect(badge).toBeFocused();
+  if (mode !== "label") await expect(badge).toBeFocused();
   await page.clock.fastForward(5100);
   await expect(badge).toHaveCount(0);
   await expect(
     scope.locator('[data-dock-slot="candidates"] [tabindex]'),
   ).toHaveCount(0);
-  if (room !== "label")
+  if (mode !== "label")
     assert.equal(
       await scope.evaluate(
         (node) =>
           node.contains(globalThis.document.activeElement) &&
-          globalThis.document.activeElement?.tagName === "BUTTON",
+          (globalThis.document.activeElement?.tagName === "BUTTON" ||
+            globalThis.document.activeElement?.getAttribute("role") === "tab"),
       ),
       true,
     );
@@ -387,15 +406,39 @@ test("새 후보 조회·조사 진행 중에도 고정 슬롯 폭과 탭·우�
           .locator(".flexlayout__tabset_tabbar_outer")
           .filter({ has: page.locator('[data-dock-slot="candidates"]') });
         const badge = bar.locator('[data-dock-loading="candidates"]');
-        const points = candidatePoints(page, body);
-        await expect(points[2]).toBeAttached();
+        await expect(candidatePoints(page, body)[2]).toBeAttached();
+        const framed =
+          (await bar
+            .locator('[data-dock-slot="candidates"]')
+            .getAttribute("data-dock-slot-room")) === "label";
+        const points = framed
+          ? candidatePoints(page, body)
+          : [
+              body.locator("[data-ui-card-header]").first(),
+              ...candidatePoints(page, body),
+            ];
         const geometry = tabbarGeometry(page, bar, points);
-        const stamp = body.locator("[data-ui-card-header]").first();
+        const headerStamp = bar.locator(
+          '[data-dock-slot="candidates"] [data-dock-idle]',
+        );
+        const bodyStamp = body.getByText("분석 기준", { exact: true });
+        await expect(headerStamp).toHaveCount(framed ? 1 : 0);
+        await expect(bodyStamp).toHaveCount(framed ? 0 : 1);
+        const stamp = framed
+          ? headerStamp
+          : body.locator("[data-ui-card-header]").first();
         const previousStamp = await stamp.innerText();
         assert.deepEqual((await geometry()).overflow, []);
         await planResearch(page);
         assert.equal(
-          await walkProgress(page, bar, geometry, badge),
+          await walkProgress(
+            page,
+            bar,
+            geometry,
+            badge,
+            "flexlayout",
+            candidateStamp(page, body),
+          ),
           viewport.width === 1280 ? "compact" : "label",
         );
         await expect(body).toHaveAttribute("data-widget-loading", "idle");
@@ -432,6 +475,8 @@ test("최대화·독립 프레임·정적 배치에서도 로딩 슬롯은 같�
         docked,
         tabbarGeometry(page, docked, points),
         docked.locator('[data-dock-loading="candidates"]'),
+        "flexlayout",
+        candidateStamp(page, body),
       );
       await docked.locator('button[data-layout-path$="/button/max"]').click();
       await tab(page, "candidates").click({ button: "right" });
@@ -446,6 +491,7 @@ test("최대화·독립 프레임·정적 배치에서도 로딩 슬롯은 같�
         tabbarGeometry(page, floating, candidatePoints(page, floating)),
         floating.locator('[data-dock-loading="candidates"]'),
         "floating",
+        candidateStamp(page, report(page, "candidates")),
       );
     } finally {
       await page.close();
@@ -476,6 +522,7 @@ test("최대화·독립 프레임·정적 배치에서도 로딩 슬롯은 같�
         geometry,
         section.locator('[data-dock-loading="candidates"]'),
         "static",
+        candidateStamp(fallback, body),
       );
     } finally {
       await fallback.close();
@@ -660,7 +707,14 @@ test("왼쪽·오른쪽·아래 보더로 옮긴 탭은 스피너만 담는 좁�
         assert.ok(slotHeight <= thickness(open.bar));
         await planResearch(page);
         assert.equal(
-          await walkProgress(page, strip, geometry, badge, "border"),
+          await walkProgress(
+            page,
+            strip,
+            geometry,
+            badge,
+            "border",
+            candidateStamp(page, body),
+          ),
           "icon",
         );
         await strip
@@ -1852,4 +1906,131 @@ test("좁은 대시보드 위젯에서 다행 보유 표는 세로 잘림 없이
   } finally {
     await browser.close();
   }
+});
+
+test("넓은 탭 머리에서는 각 데이터 프레임의 기준 시점이 머리 슬롯에 보이고 본문 첫 줄에서 빠진다", async () => {
+  await withAuditServer(async (target) => {
+    const page = await target.browser.newPage({ viewport: sizes.wide });
+    page.setDefaultTimeout(5000);
+    try {
+      await page.goto(target.url + "?s=home-stamped");
+      await page.waitForFunction(() => globalThis.auditState === "ready");
+      for (const [panel, name, tag] of [
+        ["overview", "총평가", "평가 기준"],
+        ["positions", "보유 종목", "시세 기준"],
+        ["signals", "신호", "판정 기준"],
+        ["holdings", "보유 자산 평가", "분석 기준"],
+        ["economy", "경제와 산업 동향", "분석 기준"],
+        ["allocation", "자산배분과 쏠림", "평가 기준"],
+      ]) {
+        const target = page.getByRole("tab", { name, exact: true });
+        await target.press("Enter");
+        await expect(target).toHaveAttribute("aria-selected", "true");
+        const slot = page.locator(`[data-dock-slot="${panel}"]`);
+        await expect(slot).toHaveAttribute("data-dock-slot-room", "label");
+        const stamp = slot.locator("[data-dock-idle]");
+        await expect(stamp).toBeVisible();
+        await expect(stamp).toContainText(tag);
+        await expect(stamp).toContainText(/\d{2}:\d{2}/u);
+        const frame = page.locator(`[data-widget-frame="${panel}"]`);
+        const lead = frame.locator(
+          "[data-widget-card] > [data-ui-card-header]",
+        );
+        await expect(lead.filter({ hasText: /\d{2}:\d{2}/u })).toHaveCount(0);
+      }
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+test("넓은 머리 슬롯에 가장 긴 기준 시점과 조회 표시가 함께 있어도 슬롯 밖으로 넘치거나 겹치지 않고 0px 이동한다", async () => {
+  await withAuditServer(async (target) => {
+    const page = await target.browser.newPage({ viewport: sizes.wide });
+    page.setDefaultTimeout(5000);
+    await page.clock.install();
+    try {
+      await page.goto(target.url + "?s=home-research-stress");
+      await page.waitForFunction(() => globalThis.auditState === "ready");
+      await page.evaluate(() => {
+        const ipc = globalThis.__TAURI_INTERNALS__;
+        const invoke = ipc.invoke.bind(ipc);
+        globalThis.researchBusy = "no";
+        ipc.invoke = async (command, args, ...rest) => {
+          const value = await invoke(command, args, ...rest);
+          if (
+            command === "get_data_status" &&
+            args?.request?.scope === "telemetry"
+          )
+            return {
+              ...value,
+              telemetry: {
+                server_now: "2026-12-10T09:00:00+09:00",
+                market_link: "market-closed",
+                kr_market: "closed",
+                us_market: "closed",
+                active_tasks: [],
+                channels: [],
+              },
+            };
+          if (command !== "get_dashboard_research") return value;
+          return {
+            ...value,
+            candidates: {
+              ...value.candidates,
+              asOf: "2025-11-27T08:30:00+09:00",
+              ...(globalThis.researchBusy === "yes"
+                ? {
+                    status: "refreshing",
+                    progress: { completed: "1024", total: "1024" },
+                  }
+                : {}),
+            },
+          };
+        };
+      });
+      await page.clock.fastForward(300100);
+      await activate(page, "candidates");
+      const bar = page
+        .locator(".flexlayout__tabset_tabbar_outer")
+        .filter({ has: page.locator('[data-dock-slot="candidates"]') });
+      const slot = bar.locator('[data-dock-slot="candidates"]');
+      const stamp = slot.locator("[data-dock-idle]");
+      await expect(slot).toHaveAttribute("data-dock-slot-room", "label");
+      await expect(stamp).toContainText("분석 기준");
+      await expect(stamp).toContainText("2025-11-27 08:30");
+      const body = report(page, "candidates");
+      const geometry = tabbarGeometry(page, bar, candidatePoints(page, body));
+      const before = await geometry();
+      const badge = slot.locator('[data-dock-loading="candidates"]');
+      await page.evaluate(() => {
+        globalThis.researchBusy = "yes";
+      });
+      await page.clock.fastForward(300100);
+      await expect(badge).toBeVisible();
+      await expect(stamp).toBeVisible();
+      assert.deepEqual(await geometry(), before);
+      const [box] = await rect(slot);
+      const [mark] = await rect(badge);
+      const [time] = await rect(stamp);
+      for (const [x, , width] of [mark, time]) {
+        assert.ok(x >= box[0], `${x} < ${box[0]}`);
+        assert.ok(x + width <= box[0] + box[2] + 0.5);
+      }
+      assert.ok(mark[0] + mark[2] <= time[0] + 0.5);
+      assert.ok(mark[2] > 0);
+      await page.addStyleTag({
+        content: "[data-dock-idle] * { letter-spacing: 0.4em; }",
+      });
+      assert.deepEqual(await geometry(), before);
+      const [wide] = await rect(stamp);
+      const [kept] = await rect(badge);
+      assert.ok(wide[0] >= box[0], `${wide[0]} < ${box[0]}`);
+      assert.ok(wide[0] + wide[2] <= box[0] + box[2] + 0.5);
+      assert.ok(kept[0] >= box[0] && kept[2] > 0);
+      assert.ok(kept[0] + kept[2] <= wide[0] + 0.5);
+    } finally {
+      await page.close();
+    }
+  });
 });

@@ -19,6 +19,7 @@ export const revealedDockLoading = (
 export type DockWidgetSlot = {
   readonly content: ReactElement;
   readonly loading: DockWidgetLoading;
+  readonly meta?: ReactElement | undefined;
 };
 
 export const dockPanels = [

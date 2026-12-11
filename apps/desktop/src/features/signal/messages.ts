@@ -2,6 +2,7 @@ import type { Locale, UiText } from "../../shared/lib";
 
 const catalog = {
   title: { ko: "신호" as UiText },
+  evaluatedAtTag: { ko: "판정 기준" as UiText },
   openOrders: { ko: "주문 내역" as UiText },
   loading: { ko: "신호를 불러오는 중이에요" as UiText },
   emptyTitle: { ko: "지금은 신호가 없어요" as UiText },

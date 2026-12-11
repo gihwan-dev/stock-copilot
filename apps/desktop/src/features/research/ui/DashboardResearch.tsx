@@ -13,6 +13,7 @@ import {
   type DockWidgetSlot,
   type EntityId,
   type ExternalUrl,
+  type Timestamp,
 } from "../../../shared/lib";
 import { focusResearchSection } from "../../../shared/platform";
 import { researchRefetchMs } from "../model/refetch";
@@ -139,6 +140,10 @@ const Report = ({ report, topic, open }: ReportProps): ReactElement => {
   );
 };
 
+const ResearchStamp = (props: {
+  readonly asOf: Timestamp | null;
+}): ReactElement | null => researchCardMeta(props.asOf) ?? null;
+
 const ResearchCardView = (props: {
   readonly topic: Topic;
   readonly section: ResearchSection | undefined;
@@ -147,6 +152,7 @@ const ResearchCardView = (props: {
 }): ReactElement => (
   <Card
     title={researchText[props.topic]}
+    lead="frame"
     meta={researchCardMeta(props.section?.asOf ?? null)}
   >
     {props.section === undefined ? (
@@ -178,6 +184,7 @@ export const useDashboardResearch = (
         section,
         query.isFetching ? "yes" : "no",
       ),
+      meta: <ResearchStamp asOf={section?.asOf ?? null} />,
       content: (
         <ResearchCardView
           topic={topic}
