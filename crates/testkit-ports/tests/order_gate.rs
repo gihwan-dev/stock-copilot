@@ -26,11 +26,12 @@ mod tests {
     use std::future::Future;
     use std::pin::Pin;
     use std::task::{Context, Poll, Waker};
+    use testkit_ports::scripted::BrokerReadCall;
     use testkit_ports::{
         SteppedClock,
         memory::MemoryReply,
         proposal_memory::MemoryValidationReportRepository,
-        scripted::{BrokerReadCall, ScriptedBrokerRead, ScriptedMarketInfo},
+        scripted::{ScriptedBrokerRead, ScriptedMarketInfo},
         system_fakes::MemoryAuditLog,
     };
 
