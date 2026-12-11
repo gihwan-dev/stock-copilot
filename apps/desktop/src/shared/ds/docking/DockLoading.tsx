@@ -164,7 +164,7 @@ export const DockLoading = (props: {
   const slotRef = useRef<HTMLSpanElement>(null);
   const measured = useTabRoom(slotRef, props.report);
   const room = props.place === "border" ? "icon" : measured;
-  const phase = useLoadingReveal(props.loading.phase);
+  const phase = useLoadingReveal(props.loading.phase, props.panel);
   const content =
     phase === "fetching" ? (
       <Active panel={props.panel} loading={props.loading} room={room} />
