@@ -9,7 +9,11 @@ import { SettingsScreen } from "../features/settings";
 import { RiskEditors } from "../features/settings-risk";
 import { StatusScreen } from "../features/status";
 import { UpdateCard } from "../features/updates";
-import { useHomeBriefing, useHomeSignals } from "./dashboard-widgets";
+import {
+  useHomeBriefing,
+  useHomeJournal,
+  useHomeSignals,
+} from "./dashboard-widgets";
 import { Card, EmptyState, Page, Skeleton, Stack } from "../shared/ds";
 import { coreJobRuns, coreUpdateClient, getDataStatus } from "../shared/ipc";
 import {
@@ -89,6 +93,7 @@ const DashboardView = ({
   const headerOverlay = useTelemetryOverlay();
   const briefing = useHomeBriefing();
   const signals = useHomeSignals();
+  const journal = useHomeJournal();
   const research = useDashboardResearch(open);
   const view = useAppVersion();
   const dock = useDockPreferences(preferences, {
@@ -128,6 +133,7 @@ const DashboardView = ({
         }}
         signals={signals}
         briefing={briefing}
+        journal={journal}
       />
     </DockPreferences>
   );

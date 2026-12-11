@@ -31,6 +31,7 @@ use src_tauri::ipc::ai_settings::{AiControls, AiSettingsIpcState, BudgetApplied}
 use src_tauri::ipc::briefing::BriefingIpcState;
 use src_tauri::ipc::important_disclosures::ImportantDisclosureIpcState;
 use src_tauri::ipc::instruments::InstrumentsIpcState;
+use src_tauri::ipc::journal::JournalIpcState;
 use src_tauri::ipc::live_telemetry::LiveTelemetryClock;
 use src_tauri::ipc::news_settings::NewsSettingsIpcState;
 use src_tauri::ipc::open_external::ExternalLinkRuntime;
@@ -2634,6 +2635,16 @@ fn start_updates(handle: &tauri::AppHandle<tauri::Wry>) {
     src_tauri::ipc::updates::start(handle, Arc::new(updates::UpdateCenter::new(mode, source)));
 }
 
+fn journal_state(
+    repositories: &Arc<SqliteRepositories>,
+    clock: &Arc<platform_macos::SystemClock>,
+) -> JournalIpcState {
+    JournalIpcState::from_repository(
+        Arc::clone(repositories),
+        Arc::<platform_macos::SystemClock>::clone(clock),
+    )
+}
+
 fn product_builder(
     (scheduler_events, ui_events): (
         Arc<scheduler::SchedulerEventBridge>,
@@ -2671,6 +2682,7 @@ fn product_builder(
         .manage(RuleScorecardIpcState::from_repository(Arc::clone(
             repositories,
         )))
+        .manage(journal_state(repositories, clock))
         .manage(RuleSignalExportIpcState::from_repository(
             Arc::clone(repositories),
             Arc::<platform_macos::SystemClock>::clone(clock),

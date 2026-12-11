@@ -1,4 +1,12 @@
 export const responses = {
+  addJournalEntry: {
+    date: "2026-12-11T00:00:00+09:00",
+    entry: {
+      id: "5",
+      text: "오늘은 관망한다.",
+      written_at: "2026-12-11T21:45:00+09:00",
+    },
+  },
   addWatchlist: { outcome: "applied", reason: null },
   appVersion: { version: "0.1.0" },
   backupNow: { status: "backed-up" },
@@ -394,6 +402,41 @@ export const responses = {
         next_run: null,
         time: null,
         time_adjustment: "not-adjustable",
+      },
+    ],
+  },
+  getJournal: {
+    as_of: "2026-12-11T21:40:00+09:00",
+    days: [
+      {
+        date: "2026-12-11T00:00:00+09:00",
+        entries: [
+          {
+            id: "3",
+            text: "환율이 올라 미국 주식 평가가 좋아졌다. 내일 아침 브리핑에서 다시 본다.",
+            written_at: "2026-12-11T20:15:00+09:00",
+          },
+          {
+            id: "4",
+            text: "반도체 비중이 생각보다 크다.\n실적 발표 전까지는 더 사지 않는다.",
+            written_at: "2026-12-11T21:32:00+09:00",
+          },
+        ],
+      },
+      {
+        date: "2026-12-10T00:00:00+09:00",
+        entries: [
+          {
+            id: "1",
+            text: "장 초반에 급하게 사고 싶었지만 신호를 기다렸다.",
+            written_at: "2026-12-10T09:12:00+09:00",
+          },
+          {
+            id: "2",
+            text: "배당락일이 다가오는 종목을 정리해 둔다.",
+            written_at: "2026-12-10T15:48:00+09:00",
+          },
+        ],
       },
     ],
   },

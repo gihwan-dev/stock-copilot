@@ -1,0 +1,5 @@
+pub(crate) const EMPTY_BODY: &str = "INSERT INTO journal_entries(entry_year, entry_month, entry_day, body, written_seconds, written_nanos, written_offset) VALUES (2026, 12, 11, '', 1, 0, 32400)";
+pub(crate) const BAD_MONTH: &str = "INSERT INTO journal_entries(entry_year, entry_month, entry_day, body, written_seconds, written_nanos, written_offset) VALUES (2026, 13, 11, 'x', 1, 0, 32400)";
+pub(crate) const BAD_OFFSET: &str = "INSERT INTO journal_entries(entry_year, entry_month, entry_day, body, written_seconds, written_nanos, written_offset) VALUES (2026, 12, 11, 'x', 1, 0, 7)";
+pub(crate) const LONG_BODY: &str = "INSERT INTO journal_entries(entry_year, entry_month, entry_day, body, written_seconds, written_nanos, written_offset) VALUES (2026, 12, 11, printf('%.4001c', 'x'), 1, 0, 32400)";
+pub(crate) const KOREAN_LIMIT_BODY: &str = "INSERT INTO journal_entries(entry_year, entry_month, entry_day, body, written_seconds, written_nanos, written_offset) VALUES (2026, 12, 11, replace(printf('%.4000c', 'x'), 'x', '가'), 1, 0, 32400)";

@@ -1,0 +1,89 @@
+use std::collections::BTreeMap;
+
+use crate::{CalendarDate, OffsetSeconds, TimeError, Timestamp};
+
+#[cfg(test)]
+mod tests;
+
+const JOURNAL_TEXT_MAX_CHARS: usize = 4_000;
+const JOURNAL_DAY_OFFSET: OffsetSeconds = OffsetSeconds::new(32_400);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JournalTextError {
+    Empty,
+    TooLong,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalText(String);
+
+impl JournalText {
+    pub fn try_new(value: &str) -> Result<Self, JournalTextError> {
+        let unified = value.replace("\r\n", "\n").replace('\r', "\n");
+        let trimmed = unified.trim();
+        if trimmed.is_empty() {
+            return Err(JournalTextError::Empty);
+        }
+        if trimmed.chars().count() > JOURNAL_TEXT_MAX_CHARS {
+            return Err(JournalTextError::TooLong);
+        }
+        Ok(Self(trimmed.to_owned()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct JournalEntryId(u64);
+
+impl JournalEntryId {
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    #[must_use]
+    pub const fn as_u64(&self) -> &u64 {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalEntry {
+    pub id: JournalEntryId,
+    pub date: CalendarDate,
+    pub text: JournalText,
+    pub written_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalDay {
+    pub date: CalendarDate,
+    pub entries: Vec<JournalEntry>,
+}
+
+pub fn journal_date(written_at: Timestamp) -> Result<CalendarDate, TimeError> {
+    written_at.date_at_offset(JOURNAL_DAY_OFFSET)
+}
+
+#[must_use]
+pub fn journal_days(entries: Vec<JournalEntry>) -> Vec<JournalDay> {
+    let mut grouped: BTreeMap<CalendarDate, Vec<JournalEntry>> = BTreeMap::new();
+    for entry in entries {
+        grouped.entry(entry.date).or_default().push(entry);
+    }
+    grouped
+        .into_iter()
+        .rev()
+        .map(|(date, mut day_entries)| {
+            day_entries.sort_by_key(|entry| (entry.written_at, entry.id));
+            JournalDay {
+                date,
+                entries: day_entries,
+            }
+        })
+        .collect()
+}

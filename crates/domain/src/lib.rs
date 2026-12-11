@@ -956,5 +956,10 @@ pub use preferred_share::{
     IssuerStem, korean_preferred_parent_map, preferred_issuer_stems,
     resolve_korean_parent_common_share,
 };
+mod journal;
 #[cfg(test)]
 mod non_common_tests;
+pub use journal::{
+    JournalDay, JournalEntry, JournalEntryId, JournalText, JournalTextError, journal_date,
+    journal_days,
+};

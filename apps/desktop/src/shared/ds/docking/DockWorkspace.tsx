@@ -21,6 +21,7 @@ type Sections = {
   readonly holdings: DockWidgetSlot;
   readonly candidates: DockWidgetSlot;
   readonly economy: DockWidgetSlot;
+  readonly journal: DockWidgetSlot;
 };
 const SectionContext = createContext<Sections | undefined>(undefined);
 const Empty = (): ReactElement => (

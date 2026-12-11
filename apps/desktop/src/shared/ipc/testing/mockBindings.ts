@@ -212,6 +212,14 @@ export const commands = {
     typedError<UiSignalsView_Serialize, IpcError>(
       __TAURI_INVOKE("get_signals", { request }),
     ),
+  getJournal: (request: GetJournalRequest) =>
+    typedError<UiJournal_Serialize, IpcError>(
+      __TAURI_INVOKE("get_journal", { request }),
+    ),
+  addJournalEntry: (request: AddJournalEntryRequest) =>
+    typedError<UiJournalWritten, IpcError>(
+      __TAURI_INVOKE("add_journal_entry", { request }),
+    ),
   skipSignal: (request: SkipSignalRequest) =>
     typedError<UiSkipResult, IpcError>(
       __TAURI_INVOKE("skip_signal", { request }),
@@ -307,6 +315,10 @@ export type ActiveChatTurnDto = {
 };
 
 export type ActiveTurnStateDto = "Running" | "Finished";
+
+export type AddJournalEntryRequest = {
+  text: string;
+};
 
 export type AiRequest = {
   scope: AiScope;
@@ -825,6 +837,10 @@ export type GetJobSchedulesRequest = {
   scope: JobSchedulesScope;
 };
 
+export type GetJournalRequest = {
+  scope: JournalScope;
+};
+
 export type GetPerformanceRequest = {
   scope: PerformanceScope;
 };
@@ -920,6 +936,8 @@ export type IpcSyncError_Serialize = {
 export type JobActivityScope = "current";
 
 export type JobSchedulesScope = "ai";
+
+export type JournalScope = "recent";
 
 export type NewsRequest = {
   scope: NewsScope;
@@ -3053,6 +3071,34 @@ export type UiJobSchedulesView_Serialize = {
 
 export type UiJobSwitch = "on" | "off";
 
+export type UiJournal = UiJournal_Serialize | UiJournal_Deserialize;
+
+export type UiJournalDay = {
+  date: string;
+  entries: UiJournalEntry[];
+};
+
+export type UiJournalEntry = {
+  id: string;
+  text: string;
+  written_at: string;
+};
+
+export type UiJournalWritten = {
+  date: string;
+  entry: UiJournalEntry;
+};
+
+export type UiJournal_Deserialize = {
+  as_of?: string | null;
+  days: UiJournalDay[];
+};
+
+export type UiJournal_Serialize = {
+  as_of: string | null;
+  days: UiJournalDay[];
+};
+
 export type UiKeyCheck = {
   result: UiKeyCheckResult;
   checked_at: string;
@@ -4882,6 +4928,12 @@ export type MockCommandHandlers = {
   getSignals: (args: {
     request: GetSignalsRequest;
   }) => UiSignalsView_Serialize | Promise<UiSignalsView_Serialize>;
+  getJournal: (args: {
+    request: GetJournalRequest;
+  }) => UiJournal_Serialize | Promise<UiJournal_Serialize>;
+  addJournalEntry: (args: {
+    request: AddJournalEntryRequest;
+  }) => UiJournalWritten | Promise<UiJournalWritten>;
   skipSignal: (args: {
     request: SkipSignalRequest;
   }) => UiSkipResult | Promise<UiSkipResult>;
@@ -5257,6 +5309,18 @@ export function mockCommands(
           return mockCommandHandler(
             mockHandlers.getSignals,
             "get_signals",
+            args,
+          );
+        case "get_journal":
+          return mockCommandHandler(
+            mockHandlers.getJournal,
+            "get_journal",
+            args,
+          );
+        case "add_journal_entry":
+          return mockCommandHandler(
+            mockHandlers.addJournalEntry,
+            "add_journal_entry",
             args,
           );
         case "skip_signal":

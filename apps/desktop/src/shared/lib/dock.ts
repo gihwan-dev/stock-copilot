@@ -50,7 +50,7 @@ const split = (
 const makeRoot = (profile: DockProfile): WorkspaceNode<DockPanel> => {
   const overview = group("overview");
   const positions = group("positions");
-  const briefing = group("briefing");
+  const briefing = group("briefing", ["journal"]);
   const signals = group("signals");
   const allocation = group("allocation");
   const research = group("holdings", ["candidates", "economy"]);
@@ -58,7 +58,10 @@ const makeRoot = (profile: DockProfile): WorkspaceNode<DockPanel> => {
   if (profile === "compact") {
     return split("dashboard", "vertical", [
       sized(group("overview", ["positions", "allocation", "signals"]), 48),
-      sized(group("briefing", ["holdings", "candidates", "economy"]), 52),
+      sized(
+        group("briefing", ["journal", "holdings", "candidates", "economy"]),
+        52,
+      ),
     ]);
   }
   if (profile === "three-columns") {
@@ -99,7 +102,7 @@ const makeRoot = (profile: DockProfile): WorkspaceNode<DockPanel> => {
     ),
     sized(
       split("reading", "vertical", [
-        sized(group("briefing", ["signals"]), 60),
+        sized(group("briefing", ["journal", "signals"]), 60),
         sized(research, 40),
       ]),
       52,

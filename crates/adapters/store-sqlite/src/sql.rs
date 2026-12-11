@@ -92,6 +92,9 @@ pub(crate) mod briefing;
 pub(crate) mod briefing_tests;
 pub(crate) mod dashboard_research;
 pub(crate) mod jobs;
+pub(crate) mod journal;
+#[cfg(test)]
+pub(crate) mod journal_tests;
 pub(crate) mod rule_signal_outcomes;
 #[cfg(test)]
 pub(crate) mod rule_signal_outcomes_tests;

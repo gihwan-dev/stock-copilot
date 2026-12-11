@@ -838,3 +838,8 @@ pub use rule_signal_export::{
     ExportFilePath, ExportRuleSignals, RuleSignalExportReceipt, RuleSignalExportRepository,
     RuleSignalExportWriter,
 };
+mod journal;
+pub use journal::{
+    JournalReadLimit, JournalRepository, JournalWriteError, NewJournalEntry, ReadJournal,
+    WriteJournalEntry,
+};

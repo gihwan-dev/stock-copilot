@@ -30,6 +30,7 @@ export const dockPanels = [
   "holdings",
   "candidates",
   "economy",
+  "journal",
 ] as const;
 
 export type DockPanel = NonNullable<ReturnType<typeof dockPanels.at>>;

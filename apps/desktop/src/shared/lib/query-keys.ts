@@ -30,6 +30,7 @@ export const queryKeys = {
   dashboardResearch: ["dashboard-research"] as const,
   thesis: ["thesis"] as const,
   weeklyReview: ["weekly-review"] as const,
+  journal: ["journal"] as const,
   liveTelemetry: ["live-telemetry"] as const,
 } as const;
 
@@ -48,6 +49,7 @@ export const screenKeys = {
   instruments: [...queryKeys.instruments, "view"] as const,
   briefings: [...queryKeys.briefings, "view"] as const,
   weeklyReview: [...queryKeys.weeklyReview, "view"] as const,
+  journal: [...queryKeys.journal, "view"] as const,
 } as const;
 
 export const settingsKeys = {
