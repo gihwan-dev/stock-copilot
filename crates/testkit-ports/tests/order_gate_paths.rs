@@ -556,12 +556,17 @@ mod tests {
         )
     }
 
-    fn passing_commission_failures() -> [PortError; 3] {
+    fn passing_commission_failures() -> [PortError; 4] {
         [
             PortError::new(
                 ReadEndpoint::CommissionRate,
                 HttpStatus::Success,
                 PortErrorKind::InvalidResponse(ResponseMismatch::Schema),
+            ),
+            PortError::new(
+                ReadEndpoint::CommissionRate,
+                HttpStatus::Success,
+                PortErrorKind::InvalidResponse(ResponseMismatch::Validation),
             ),
             port_error(ReadEndpoint::CommissionRate),
             PortError::new(
@@ -1105,6 +1110,8 @@ mod tests {
             held(ReadEndpoint::CommissionRate),
             commission_unavailable(HttpStatus::RateLimited, UnavailableCause::RateLimited),
             commission_unavailable(HttpStatus::ServerError, UnavailableCause::ServerError),
+            commission_unavailable(HttpStatus::ServerError, UnavailableCause::Maintenance),
+            commission_unavailable(HttpStatus::Unauthorized, UnavailableCause::ExpiredToken),
         ] {
             let ports = ports(
                 &gate_master,

@@ -1,12 +1,12 @@
 #[cfg(test)]
 mod tests {
-    use application::UnavailableCause;
     use application::{
         AuditKind, HttpStatus, MissingData, OrderGateError, OrderGateOutcome,
         OrderGatePolicyContext, PortError, PortErrorKind, QuoteObservation, ReadEndpoint,
         RetryDelay, SystemFailure, SystemPort, SystemPortError, ValidateOrderProposal,
         ValidationReportRepository,
     };
+    use application::{ResponseMismatch, UnavailableCause};
     use domain::{
         AccountId, AdjustmentBasis, BrokerAccountNumberInput, BrokerAccountRow, BrokerAccountRows,
         BrokerAccountTypeCode, BuyingPower, CalendarDate, CalendarYear, Candle, CandleObservation,
@@ -459,6 +459,32 @@ mod tests {
     fn validate_order_proposal_checks_without_fees_when_the_commission_row_is_missing() {
         let failure = PortError::new(
             ReadEndpoint::CommissionRate,
+            HttpStatus::Success,
+            PortErrorKind::InvalidResponse(ResponseMismatch::Validation),
+        );
+        let fixture = setup_with(Vec::new(), Err(failure));
+        let id = fixture.draft.id().clone();
+        let use_case = ValidateOrderProposal::new(
+            &fixture.broker,
+            &fixture.market,
+            &fixture.reports,
+            &fixture.audit,
+            &fixture.clock,
+        );
+        let outcome = block_on(use_case.execute(fixture.draft, &fixture.context)).expect("실행");
+        let OrderGateOutcome::Passed { collected, .. } = outcome else {
+            panic!("수수료 행이 없는 국내 매수는 예전처럼 통과한다: {outcome:?}");
+        };
+        assert_eq!(collected.commission_rate, None, "수수료 모름");
+        let history = block_on(fixture.reports.history(&id)).expect("보고서 이력");
+        assert_eq!(history.len(), 1, "검증 보고서 1건 저장");
+        assert_eq!(fixture.audit.entries().len(), 1, "감사 로그 1건 기록");
+    }
+
+    #[test]
+    fn validate_order_proposal_checks_without_fees_when_the_commission_read_is_not_found() {
+        let failure = PortError::new(
+            ReadEndpoint::CommissionRate,
             HttpStatus::NotFound,
             PortErrorKind::NotFound(MissingData::Order),
         );
@@ -473,7 +499,7 @@ mod tests {
         );
         let outcome = block_on(use_case.execute(fixture.draft, &fixture.context)).expect("실행");
         let OrderGateOutcome::Passed { collected, .. } = outcome else {
-            panic!("수수료 행이 없는 국내 매수는 예전처럼 통과한다: {outcome:?}");
+            panic!("수수료 조회가 404인 국내 매수는 예전처럼 통과한다: {outcome:?}");
         };
         assert_eq!(collected.commission_rate, None, "수수료 모름");
         let history = block_on(fixture.reports.history(&id)).expect("보고서 이력");
