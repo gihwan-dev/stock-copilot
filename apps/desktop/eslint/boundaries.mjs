@@ -147,7 +147,6 @@ export const boundaryPolicies = ({
         path: [
           "src/shared/ds/docking/DockLoading.tsx",
           "src/shared/ds/ActivityBadge.tsx",
-          "src/shared/ds/docking/DockMeta.tsx",
         ],
       },
     },

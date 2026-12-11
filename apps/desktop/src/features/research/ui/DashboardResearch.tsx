@@ -1,6 +1,13 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useCallback, useState, type ReactElement } from "react";
-import { Card, DataText, Inline, Stack, Text } from "../../../shared/ds";
+import {
+  Card,
+  DataText,
+  Inline,
+  Stack,
+  Text,
+  TimestampText,
+} from "../../../shared/ds";
 import {
   getDashboardResearch,
   openExternal,
@@ -13,6 +20,7 @@ import {
   type DockWidgetSlot,
   type EntityId,
   type ExternalUrl,
+  type Timestamp,
 } from "../../../shared/lib";
 import { focusResearchSection } from "../../../shared/platform";
 import { researchRefetchMs } from "../model/refetch";
@@ -139,6 +147,11 @@ const Report = ({ report, topic, open }: ReportProps): ReactElement => {
   );
 };
 
+const ResearchStamp = (props: {
+  readonly asOf: Timestamp | null;
+}): ReactElement | null =>
+  props.asOf === null ? null : <TimestampText value={props.asOf} />;
+
 const ResearchCardView = (props: {
   readonly topic: Topic;
   readonly section: ResearchSection | undefined;
@@ -178,6 +191,7 @@ export const useDashboardResearch = (
         section,
         query.isFetching ? "yes" : "no",
       ),
+      meta: <ResearchStamp asOf={section?.asOf ?? null} />,
       content: (
         <ResearchCardView
           topic={topic}

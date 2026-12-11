@@ -5,6 +5,7 @@ import {
   Skeleton,
   StatusBar,
   Page,
+  TimestampText,
 } from "../../../shared/ds";
 import type {
   CommandFailureReason,
@@ -29,6 +30,7 @@ import {
 } from "../model/portfolio";
 import { AllocationSection } from "./AllocationSection";
 import { HoldingsCard } from "./HoldingsCard";
+import { AllocationStamp, EmptyStamp, PositionsStamp } from "./frame-stamps";
 import { SummaryCard } from "./SummaryCards";
 import { useOverviewLoading } from "./overview-loading";
 
@@ -160,12 +162,20 @@ const useAccountSections = (
     label: portfolioText("refreshingAccount", "ko"),
   };
   if (view.status !== "ready") {
-    const notice = { content: <AccountNotice state={view} />, loading };
+    const notice = {
+      content: <AccountNotice state={view} />,
+      loading,
+      meta: <EmptyStamp />,
+    };
     return { overview: notice, positions: notice, allocation: notice };
   }
   const stopsOnly = stopsPhase === "fetching" && portfolio.phase === "idle";
   return {
-    overview: { content: <SummaryCard view={view.data} />, loading: overview },
+    overview: {
+      content: <SummaryCard view={view.data} />,
+      loading: overview,
+      meta: <TimestampText value={view.data.recordedAt} />,
+    },
     positions: {
       content: (
         <Positions
@@ -174,6 +184,9 @@ const useAccountSections = (
           onOpenInstrument={props.onOpenInstrument}
           onOpenTransactions={props.onOpenTransactions}
         />
+      ),
+      meta: (
+        <PositionsStamp view={view.data} load={props.sources.holdingStops} />
       ),
       loading: stopsOnly
         ? {
@@ -186,6 +199,7 @@ const useAccountSections = (
       content: (
         <Allocation load={props.sources.allocation} retry={portfolio.retry} />
       ),
+      meta: <AllocationStamp load={props.sources.allocation} />,
       loading: {
         phase: allocation === "idle" ? "idle" : "fetching",
         label: portfolioText(allocationLabels[allocation], "ko"),

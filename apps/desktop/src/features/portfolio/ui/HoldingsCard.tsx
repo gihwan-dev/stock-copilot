@@ -166,6 +166,13 @@ const cardTimestamp = (
   );
 };
 
+export const HoldingsStamp = (props: {
+  readonly holdings: readonly HoldingRow[];
+  readonly stops: HoldingStopsState;
+  readonly recordedAt: Timestamp | undefined;
+}): ReactElement | null =>
+  cardTimestamp(props.holdings, props.stops, props.recordedAt) ?? null;
+
 export const HoldingsCard = (props: {
   readonly holdings: readonly HoldingRow[];
   readonly stops: HoldingStopsState;

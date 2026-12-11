@@ -1,1 +1,1 @@
-export { SignalCards } from "./ui/SignalCards";
+export { SignalCards, SignalsStamp } from "./ui/SignalCards";

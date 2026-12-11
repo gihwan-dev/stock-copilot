@@ -35,24 +35,33 @@ const Spinner = (props: { readonly motion: Motion }): ReactElement => (
 const Placeholder = (props: {
   readonly loading: DockWidgetLoading;
   readonly room: Room;
-}): ReactElement => (
-  <span
-    className={
-      props.room === "label"
-        ? "invisible inline-flex flex-1 items-center justify-start gap-space-1 px-space-2 text-size-xs font-medium"
-        : "invisible inline-flex flex-1 items-center justify-center text-size-xs font-medium"
-    }
-  >
-    <Spinner motion="still" />
+  readonly idle: ReactElement | undefined;
+}): ReactElement =>
+  props.idle !== undefined && props.room === "label" ? (
     <span
-      data-truncate=""
-      title={props.loading.label}
-      className={props.room === "label" ? "truncate" : "hidden"}
+      data-dock-idle=""
+      className="inline-flex flex-1 items-center justify-end px-space-2"
     >
-      {props.loading.label}
+      <span className="text-size-xs">{props.idle}</span>
     </span>
-  </span>
-);
+  ) : (
+    <span
+      className={
+        props.room === "label"
+          ? "invisible inline-flex flex-1 items-center justify-start gap-space-1 px-space-2 text-size-xs font-medium"
+          : "invisible inline-flex flex-1 items-center justify-center text-size-xs font-medium"
+      }
+    >
+      <Spinner motion="still" />
+      <span
+        data-truncate=""
+        title={props.loading.label}
+        className={props.room === "label" ? "truncate" : "hidden"}
+      >
+        {props.loading.label}
+      </span>
+    </span>
+  );
 
 const narrowTip = (loading: DockWidgetLoading): FreeText | undefined => {
   const joined = parseFreeText(
@@ -149,16 +158,18 @@ export const DockLoading = (props: {
   readonly panel: DockPanel;
   readonly loading: DockWidgetLoading;
   readonly place?: DockLoadingPlace;
+  readonly idle?: ReactElement | undefined;
+  readonly report?: ((room: DockTabRoom | undefined) => void) | undefined;
 }): ReactElement => {
   const slotRef = useRef<HTMLSpanElement>(null);
-  const measured = useTabRoom(slotRef);
+  const measured = useTabRoom(slotRef, props.report);
   const room = props.place === "border" ? "icon" : measured;
   const phase = useLoadingReveal(props.loading.phase);
   const content =
     phase === "fetching" ? (
       <Active panel={props.panel} loading={props.loading} room={room} />
     ) : (
-      <Placeholder loading={props.loading} room={room} />
+      <Placeholder loading={props.loading} room={room} idle={props.idle} />
     );
   if (room === "icon")
     return (

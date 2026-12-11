@@ -16,7 +16,6 @@ import {
   type DockWidgetSlot,
 } from "../../lib";
 import { DockLoading, type DockLoadingPlace } from "./DockLoading";
-import { DockMeta, type DockMetaMark } from "./DockMeta";
 import { WidgetFrame } from "../WidgetFrame";
 import { ScrollArea } from "../ScrollArea";
 import { useDockSession } from "./controller";
@@ -34,7 +33,7 @@ type Sections = {
 const SectionContext = createContext<Sections | undefined>(undefined);
 type HeaderMeta = {
   readonly framed: readonly DockPanel[];
-  readonly mark: DockMetaMark;
+  readonly mark: (panel: DockPanel, room: DockTabRoom | undefined) => void;
 };
 const HeaderMetaContext = createContext<HeaderMeta | undefined>(undefined);
 const useHeaderMeta = (): HeaderMeta => {
@@ -85,46 +84,32 @@ const factory = (node: Readonly<TabNode>): ReactElement | null => {
   const panel = parseDockPanel(node.getId());
   return panel === undefined ? null : <Widget panel={panel} />;
 };
-function SelectedLoading({
-  panel,
-  place,
-}: {
-  readonly panel: DockPanel;
-  readonly place: DockLoadingPlace;
-}): ReactElement | null {
-  const sections = use(SectionContext);
-  return sections === undefined ? null : (
-    <DockLoading
-      panel={panel}
-      loading={sections[panel].loading}
-      place={place}
-    />
-  );
-}
-function SelectedMeta({
-  panel,
-}: {
-  readonly panel: DockPanel;
-}): ReactElement | null {
-  const sections = use(SectionContext);
-  const header = use(HeaderMetaContext);
-  const meta = sections?.[panel].meta;
-  return meta === undefined || header === undefined ? null : (
-    <DockMeta panel={panel} meta={meta} mark={header.mark} />
-  );
-}
 function SelectedHeader({
   panel,
   place,
 }: {
   readonly panel: DockPanel;
   readonly place: DockLoadingPlace;
-}): ReactElement {
+}): ReactElement | null {
+  const sections = use(SectionContext);
+  const header = use(HeaderMetaContext);
+  const mark = header?.mark;
+  const report = useCallback(
+    (room: DockTabRoom | undefined): void => {
+      if (mark !== undefined) mark(panel, room);
+    },
+    [mark, panel],
+  );
+  if (sections === undefined) return null;
+  const { meta, loading } = sections[panel];
   return (
-    <>
-      {place === "border" ? null : <SelectedMeta panel={panel} />}
-      <SelectedLoading panel={panel} place={place} />
-    </>
+    <DockLoading
+      panel={panel}
+      loading={loading}
+      place={place}
+      idle={meta}
+      report={meta === undefined ? undefined : report}
+    />
   );
 }
 const renderTabSet: NonNullable<ILayoutProps["onRenderTabSet"]> = (

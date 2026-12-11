@@ -64,6 +64,15 @@ const SignalCard = (props: {
   );
 };
 
+export const SignalsStamp = (props: {
+  readonly sources: SignalActions;
+}): ReactElement | null => {
+  const evaluatedAt = useSignals(props.sources.signals).evaluatedAt;
+  return evaluatedAt === undefined ? null : (
+    <TimestampText value={evaluatedAt} />
+  );
+};
+
 export const SignalCards = (props: {
   readonly sources: SignalActions;
   readonly footer: ReactElement;

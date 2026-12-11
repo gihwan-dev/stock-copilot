@@ -227,7 +227,7 @@ const tabbarGeometry = (page, scope, points) => async () => ({
 });
 
 const candidatePoints = (page, body) => [
-  ...["분석 기준", "시장별 비교 보기", "주목할 새 후보"].map((name) =>
+  ...["시장별 비교 보기", "주목할 새 후보"].map((name) =>
     body.getByText(name, { exact: true }),
   ),
   body
@@ -390,7 +390,19 @@ test("새 후보 조회·조사 진행 중에도 고정 슬롯 폭과 탭·우�
         const points = candidatePoints(page, body);
         await expect(points[2]).toBeAttached();
         const geometry = tabbarGeometry(page, bar, points);
-        const stamp = body.locator("[data-ui-card-header]").first();
+        const framed =
+          (await bar
+            .locator('[data-dock-slot="candidates"]')
+            .getAttribute("data-dock-slot-room")) === "label";
+        const headerStamp = bar.locator(
+          '[data-dock-slot="candidates"] [data-dock-idle]',
+        );
+        const bodyStamp = body.getByText("분석 기준", { exact: true });
+        await expect(headerStamp).toHaveCount(framed ? 1 : 0);
+        await expect(bodyStamp).toHaveCount(framed ? 0 : 1);
+        const stamp = framed
+          ? headerStamp
+          : body.locator("[data-ui-card-header]").first();
         const previousStamp = await stamp.innerText();
         assert.deepEqual((await geometry()).overflow, []);
         await planResearch(page);
