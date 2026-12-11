@@ -1,1 +1,1 @@
-export { JournalPanel, useJournalActivity } from "./JournalPanel";
+export { JournalPanel, JournalStamp, useJournalActivity } from "./JournalPanel";

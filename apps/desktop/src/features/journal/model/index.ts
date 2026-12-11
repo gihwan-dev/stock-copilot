@@ -6,5 +6,6 @@ export type {
 export {
   useJournal,
   useJournalActivityPhase,
+  useJournalDraft,
   useJournalWriter,
 } from "./journal";

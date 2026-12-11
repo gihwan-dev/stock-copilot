@@ -42,7 +42,7 @@ pub trait JournalRepository: Send + Sync {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalWriteError {
-    Clock(TimeError),
+    Time(TimeError),
     Storage(SystemPortError),
 }
 
@@ -62,7 +62,7 @@ impl<'a, Repository: JournalRepository, TimeSource: Clock>
 
     pub async fn execute(&self, text: JournalText) -> Result<JournalEntry, JournalWriteError> {
         let written_at = self.clock.now();
-        let date = journal_date(written_at).map_err(JournalWriteError::Clock)?;
+        let date = journal_date(written_at).map_err(JournalWriteError::Time)?;
         let fresh = NewJournalEntry {
             date,
             text,

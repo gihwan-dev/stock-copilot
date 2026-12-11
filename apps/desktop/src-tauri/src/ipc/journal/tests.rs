@@ -103,7 +103,7 @@ impl JournalSource for Fake {
                     })
                 }
                 Mode::Broken => Err(JournalWriteError::Storage(broken())),
-                Mode::BadClock => Err(JournalWriteError::Clock(TimeError::Overflow)),
+                Mode::BadClock => Err(JournalWriteError::Time(TimeError::Overflow)),
             }
         })
     }
@@ -140,6 +140,11 @@ fn get_journal_shows_days_in_korean_time() {
     let app = app_with(Some(Fake::new(Mode::Working)));
     let shown =
         tauri::async_runtime::block_on(get_journal(app.handle().clone(), recent())).expect("일지");
+    assert_eq!(
+        shown.as_of.as_deref(),
+        Some("2026-12-11T00:00:00+09:00"),
+        "기준 시점은 마지막으로 적은 시각"
+    );
     assert_eq!(
         shown.days,
         vec![

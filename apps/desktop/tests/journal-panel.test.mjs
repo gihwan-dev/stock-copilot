@@ -21,11 +21,16 @@ const mountSource = `
   window.responses = responses;
   window.waitFor = waitFor;
   window.fireEvent = fireEvent;
-  window.mountPanel = () =>
+  const mountWith = (client) =>
     render(
-      h(QueryClientProvider, { client: createAppQueryClient() },
+      h(QueryClientProvider, { client },
         h(JournalPanel, { client: journalClient })),
     );
+  window.mountPanel = () => mountWith(createAppQueryClient());
+  window.sharedClient = () => {
+    const client = createAppQueryClient();
+    return () => mountWith(client);
+  };
 `;
 
 const note = "채팅에서 물어보면 AI가 이 일지를 읽고 참고해요.";
@@ -62,7 +67,7 @@ test("saved notes show grouped by day with the as-of time and the guidance line"
     const view = w.mountPanel();
     await until(w, () => has(view, "배당락일이 다가오는"), "entries");
     assert.ok(has(view, "실적 발표 전까지는 더 사지 않는다."));
-    assert.ok(has(view, "기준"));
+    assert.ok(has(view, "마지막 기록"));
     assert.ok(has(view, note));
     assert.ok(!has(view, emptyTitle));
     const text = view.container.textContent;
@@ -103,7 +108,7 @@ test("a failed load offers a retry that reads the journal again", async () => {
     });
     const view = w.mountPanel();
     await until(w, () => has(view, errorTitle), "error state");
-    w.fireEvent.click(buttonNamed(view, "다시 시도"));
+    w.fireEvent.click(buttonNamed(view, "일지 다시 불러오기"));
     await until(w, () => has(view, "배당락일이 다가오는"), "entries");
     assert.equal(reads, 2);
   } finally {
@@ -184,6 +189,94 @@ test("a note the app rejects as too long says how to fix it", async () => {
       view.container.querySelector("textarea").value,
       "길게 적은 글",
     );
+  } finally {
+    bundle.close();
+  }
+});
+
+test("a draft survives leaving the panel and coming back", async () => {
+  const bundle = await screenDom(mountSource);
+  try {
+    const w = bundle.open();
+    w.mockCommands({ getJournal: () => emptyJournal });
+    const mount = w.sharedClient();
+    const first = mount();
+    await until(w, () => has(first, emptyTitle), "empty state");
+    w.fireEvent.change(first.container.querySelector("textarea"), {
+      target: { value: "쓰다 만 생각" },
+    });
+    first.unmount();
+    const second = mount();
+    await until(w, () => has(second, emptyTitle), "empty state again");
+    assert.equal(
+      second.container.querySelector("textarea").value,
+      "쓰다 만 생각",
+    );
+  } finally {
+    bundle.close();
+  }
+});
+
+for (const timing of ["before", "after"]) test(`a save that fails after the panel closes puts the text back (reopened ${timing} the failure)`, async () => {
+  const bundle = await screenDom(mountSource);
+  try {
+    const w = bundle.open();
+    let fail;
+    w.mockCommands({
+      getJournal: () => emptyJournal,
+      addJournalEntry: () =>
+        new Promise((_resolve, reject) => {
+          fail = () => reject({ kind: "retryable" });
+        }),
+    });
+    const mount = w.sharedClient();
+    const first = mount();
+    await until(w, () => has(first, emptyTitle), "empty state");
+    save(w, first, "닫힌 뒤 실패한 글");
+    await until(w, () => typeof fail === "function", "save in flight");
+    first.unmount();
+    if (timing === "after") fail();
+    const second = mount();
+    await until(w, () => has(second, emptyTitle), "reopened");
+    if (timing === "before") fail();
+    await until(
+      w,
+      () =>
+        second.container.querySelector("textarea")?.value ===
+        "닫힌 뒤 실패한 글",
+      "restored draft",
+    );
+  } finally {
+    bundle.close();
+  }
+});
+
+test("a save that lands after the panel closes shows on return", async () => {
+  const bundle = await screenDom(mountSource);
+  try {
+    const w = bundle.open();
+    let finish;
+    let saved = false;
+    w.mockCommands({
+      getJournal: () => (saved ? w.responses.getJournal : emptyJournal),
+      addJournalEntry: () =>
+        new Promise((resolve) => {
+          finish = () => {
+            saved = true;
+            resolve(w.responses.addJournalEntry);
+          };
+        }),
+    });
+    const mount = w.sharedClient();
+    const first = mount();
+    await until(w, () => has(first, emptyTitle), "empty state");
+    save(w, first, "닫힌 뒤 저장된 글");
+    await until(w, () => typeof finish === "function", "save in flight");
+    first.unmount();
+    finish();
+    const second = mount();
+    await until(w, () => has(second, "배당락일이 다가오는"), "reloaded");
+    assert.equal(second.container.querySelector("textarea").value, "");
   } finally {
     bundle.close();
   }

@@ -12,7 +12,6 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use super::briefing::kst_iso;
 use super::error::{IpcError, IpcErrorKind};
-use super::live_telemetry::managed_now_kst;
 use super::state::BoxFuture;
 
 #[cfg(test)]
@@ -105,6 +104,19 @@ pub struct UiJournal {
     pub days: Vec<UiJournalDay>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AiJournalNote {
+    pub date: String,
+    pub written_at: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AiJournal {
+    pub last_written_at: Option<String>,
+    pub notes: Vec<AiJournalNote>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct UiJournalWritten {
     pub date: String,
@@ -147,6 +159,28 @@ pub(crate) fn to_journal(days: &[JournalDay]) -> Result<Vec<UiJournalDay>, IpcEr
         .collect()
 }
 
+fn last_written_at(days: &[JournalDay]) -> Result<Option<String>, IpcError> {
+    days.iter()
+        .flat_map(|day| &day.entries)
+        .map(|entry| entry.written_at)
+        .max()
+        .map(|written_at| kst_iso(written_at).ok_or(error(IpcErrorKind::Bug)))
+        .transpose()
+}
+
+fn to_notes(days: &[JournalDay]) -> Result<Vec<AiJournalNote>, IpcError> {
+    days.iter()
+        .flat_map(|day| day.entries.iter().map(move |entry| (day.date, entry)))
+        .map(|(date, entry)| {
+            Ok(AiJournalNote {
+                date: date_iso(date),
+                written_at: kst_iso(entry.written_at).ok_or(error(IpcErrorKind::Bug))?,
+                text: entry.text.as_str().to_owned(),
+            })
+        })
+        .collect()
+}
+
 fn managed<R: Runtime>(app: &AppHandle<R>) -> Result<JournalIpcState, IpcError> {
     app.try_state::<JournalIpcState>()
         .map(|state| state.inner().clone())
@@ -164,8 +198,24 @@ pub async fn get_journal<R: Runtime>(
             let state = managed(&app)?;
             let days = state.0.days().await.map_err(|failure| storage(&failure))?;
             Ok(UiJournal {
-                as_of: managed_now_kst(&app),
+                as_of: last_written_at(&days)?,
                 days: to_journal(&days)?,
+            })
+        }
+    }
+}
+
+pub async fn get_journal_notes<R: Runtime>(
+    app: AppHandle<R>,
+    request: GetJournalRequest,
+) -> Result<AiJournal, IpcError> {
+    match request.scope {
+        JournalScope::Recent => {
+            let state = managed(&app)?;
+            let days = state.0.days().await.map_err(|failure| storage(&failure))?;
+            Ok(AiJournal {
+                last_written_at: last_written_at(&days)?,
+                notes: to_notes(&days)?,
             })
         }
     }
@@ -181,7 +231,7 @@ pub async fn add_journal_entry<R: Runtime>(
         JournalText::try_new(&request.text).map_err(|_invalid| error(IpcErrorKind::UserFixable))?;
     let state = managed(&app)?;
     let entry = state.0.write(text).await.map_err(|failure| match failure {
-        JournalWriteError::Clock(_time) => error(IpcErrorKind::Bug),
+        JournalWriteError::Time(_time) => error(IpcErrorKind::Bug),
         JournalWriteError::Storage(system) => storage(&system),
     })?;
     Ok(UiJournalWritten {

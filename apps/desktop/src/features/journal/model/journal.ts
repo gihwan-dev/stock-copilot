@@ -1,4 +1,6 @@
+import { useState } from "react";
 import {
+  type QueryClient,
   useIsFetching,
   useIsMutating,
   useMutation,
@@ -14,6 +16,8 @@ import {
   type ScreenState,
 } from "../../../shared/ipc";
 import {
+  emptyFreeText,
+  err,
   parseInputValue,
   queryKeys,
   screenKeys,
@@ -23,6 +27,11 @@ import {
 import { detach } from "../../../shared/platform";
 
 const journalWriteKey = ["journal", "write"] as const;
+
+const invalidInput: Result<JournalWrittenView, IpcFailure> = err({
+  kind: "command",
+  error: { kind: "user-fixable" },
+});
 
 export type JournalPhase = "idle" | "fetching";
 
@@ -67,9 +76,44 @@ const settledState = (
     : "failed";
 };
 
+const storeDraft = (queryClient: QueryClient, next: FreeText): void => {
+  const query = queryClient
+    .getQueryCache()
+    .find<FreeText>({ queryKey: queryKeys.journalDraft });
+  if (query !== undefined) query.setState({ data: next });
+};
+
+export const useJournalDraft = (): readonly [
+  FreeText,
+  (next: FreeText) => void,
+] => {
+  const queryClient = useQueryClient();
+  const cached = useQuery({
+    queryKey: queryKeys.journalDraft,
+    queryFn: (): FreeText => emptyFreeText,
+    initialData: emptyFreeText,
+    staleTime: Infinity,
+    gcTime: Infinity,
+  }).data;
+  const [shown, setShown] = useState(cached);
+  if (shown !== cached) setShown(cached);
+  return [
+    cached,
+    (next): void => {
+      storeDraft(queryClient, next);
+      setShown(next);
+    },
+  ];
+};
+
+const restoreDraft = (queryClient: QueryClient, text: FreeText): void => {
+  const current = queryClient.getQueryData<FreeText>(queryKeys.journalDraft);
+  if (current === undefined || current.trim() === "")
+    storeDraft(queryClient, text);
+};
+
 export const useJournalWriter = (
   client: JournalClient,
-  restore: (text: FreeText) => void,
 ): {
   readonly state: JournalWriteState;
   readonly write: (text: FreeText) => void;
@@ -77,26 +121,28 @@ export const useJournalWriter = (
   const queryClient = useQueryClient();
   const mutation = useMutation({
     mutationKey: journalWriteKey,
-    mutationFn: client.add,
+    mutationFn: (text: FreeText) => {
+      const input = parseInputValue(text);
+      return input.kind === "err"
+        ? Promise.resolve(invalidInput)
+        : client.add(input.value);
+    },
+    onSuccess: (reply, text): void => {
+      if (reply.kind === "err") {
+        restoreDraft(queryClient, text);
+        return;
+      }
+      detach({
+        kind: "invalidate-queries",
+        client: queryClient,
+        keys: [queryKeys.journal],
+      });
+    },
   });
   return {
     state: mutation.isPending ? "pending" : settledState(mutation.data),
     write: (text): void => {
-      const input = parseInputValue(text);
-      if (input.kind === "err") return;
-      mutation.mutate(input.value, {
-        onSuccess: (reply): void => {
-          if (reply.kind === "err") {
-            restore(text);
-            return;
-          }
-          detach({
-            kind: "invalidate-queries",
-            client: queryClient,
-            keys: [queryKeys.journal],
-          });
-        },
-      });
+      mutation.mutate(text);
     },
   };
 };

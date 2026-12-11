@@ -5,7 +5,6 @@ use crate::{CalendarDate, OffsetSeconds, TimeError, Timestamp};
 #[cfg(test)]
 mod tests;
 
-const JOURNAL_TEXT_MAX_CHARS: usize = 4_000;
 const JOURNAL_DAY_OFFSET: OffsetSeconds = OffsetSeconds::new(32_400);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,12 +18,20 @@ pub struct JournalText(String);
 
 impl JournalText {
     pub fn try_new(value: &str) -> Result<Self, JournalTextError> {
-        let unified = value.replace("\r\n", "\n").replace('\r', "\n");
+        if value.len() > 65_536 {
+            return Err(JournalTextError::TooLong);
+        }
+        let unified: String = value
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .chars()
+            .filter(|character| !character.is_control() || ['\n', '\t'].contains(character))
+            .collect();
         let trimmed = unified.trim();
         if trimmed.is_empty() {
             return Err(JournalTextError::Empty);
         }
-        if trimmed.chars().count() > JOURNAL_TEXT_MAX_CHARS {
+        if trimmed.chars().count() > 4_000 {
             return Err(JournalTextError::TooLong);
         }
         Ok(Self(trimmed.to_owned()))

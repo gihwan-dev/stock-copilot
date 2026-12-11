@@ -17,7 +17,7 @@ const catalog = {
   "journal.tooLong": {
     ko: "한 번에 4,000자까지 적을 수 있어요. 나눠서 적어 주세요." as UiText,
   },
-  "journal.asOf": { ko: "기준" as UiText },
+  "journal.asOf": { ko: "마지막 기록" as UiText },
   "journal.checking": { ko: "일지 확인 중" as UiText },
   "journal.writing": { ko: "일지 저장 중" as UiText },
   "journal.emptyTitle": { ko: "아직 적은 일지가 없어요" as UiText },
@@ -25,8 +25,7 @@ const catalog = {
     ko: "그날그날 떠오른 생각을 적어 두면 날짜별로 모아 보여 드려요." as UiText,
   },
   "journal.errorTitle": { ko: "일지를 불러오지 못했어요" as UiText },
-  "journal.retry": { ko: "다시 시도" as UiText },
-  "journal.loading": { ko: "일지를 불러오는 중" as UiText },
+  "journal.retry": { ko: "일지 다시 불러오기" as UiText },
 } as const;
 
 export type JournalMessageKey = keyof typeof catalog;

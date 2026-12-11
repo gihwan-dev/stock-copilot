@@ -29,6 +29,8 @@ mod routes;
 mod shape;
 
 #[cfg(test)]
+mod journal_tests;
+#[cfg(test)]
 mod tests;
 
 pub use policy::{AiPolicy, COMMAND_POLICIES, CommandPolicy, policy_of};
@@ -329,7 +331,15 @@ fn failure_payload(failure: CommandFailure) -> ToolErrorPayload {
 impl<R: Runtime, C: Clock + 'static> AppCommandTool<R, C> {
     fn allow(&self, run: &application::AiRunId) -> Result<(), ToolErrorPayload> {
         match self.policy {
-            AiPolicy::Read => Ok(()),
+            AiPolicy::Read if self.route.audience == routes::Audience::AnyRun => Ok(()),
+            AiPolicy::Read => match self.deps.turns.turn_of(run) {
+                Some(_turn) => Ok(()),
+                None => Err(ToolErrorPayload::non_retryable(
+                    ToolErrorCode::ForbiddenOperation,
+                    None,
+                    "this tool reads the user's private notes and only runs in a chat with the user",
+                )),
+            },
             AiPolicy::WriteDirect | AiPolicy::Confirm => match self.deps.turns.turn_of(run) {
                 Some(_turn) => Ok(()),
                 None => Err(ToolErrorPayload::non_retryable(

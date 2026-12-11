@@ -1,7 +1,11 @@
 import { useIsFetching } from "@tanstack/react-query";
 import { ContextScope } from "../features/chat";
 import { ImportantDisclosureCards } from "../features/disclosures";
-import { JournalPanel, useJournalActivity } from "../features/journal";
+import {
+  JournalPanel,
+  JournalStamp,
+  useJournalActivity,
+} from "../features/journal";
 import { ScorecardPanel } from "../features/scorecard";
 import { SignalCards, SignalsStamp } from "../features/signal";
 import {
@@ -134,5 +138,6 @@ export const useHomeSignals = (): DockWidgetSlot => {
 
 export const useHomeJournal = (): DockWidgetSlot => ({
   loading: useJournalActivity(),
+  meta: <JournalStamp client={journalClient} />,
   content: <JournalPanel client={journalClient} />,
 });

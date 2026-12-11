@@ -35,7 +35,7 @@ type Props = {
 };
 type EditorProps = {
   readonly onSend: (value: FreeText) => void;
-  readonly copy?: ChatInputCopy | undefined;
+  readonly copy: ChatInputCopy;
   readonly status?: "ready" | "sending";
   readonly initialDraft: FreeText;
   readonly draft?: FreeText | undefined;
@@ -148,7 +148,7 @@ const ChatEditor = (props: EditorProps): ReactElement => {
   const [value, setValue] = useDraft(props);
   const status = props.status ?? "ready";
   const compact = props.layout === "compact" ? "compact" : "stacked";
-  const copy = props.copy ?? chatCopy;
+  const copy = props.copy;
   const [composition, setComposition] = useState<Composition>("idle");
   const send = (): void => {
     if (
@@ -207,7 +207,7 @@ const ChatEditor = (props: EditorProps): ReactElement => {
 export const ChatInput = (props: Props): ReactElement => (
   <ChatEditor
     onSend={props.onSend}
-    copy={props.copy}
+    copy={props.copy ?? chatCopy}
     status={props.status ?? "ready"}
     initialDraft={emptyFreeText}
     draft={props.draft}
@@ -234,6 +234,7 @@ export const chatInputStressWithDraft = (
     render: (): ReactElement => (
       <ChatEditor
         initialDraft={draft}
+        copy={chatCopy}
         onSend={(): void => {
           return;
         }}

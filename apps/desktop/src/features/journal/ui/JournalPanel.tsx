@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from "react";
+import type { ReactElement } from "react";
 import {
   Card,
   ChatInput,
@@ -19,7 +19,6 @@ import type {
   ScreenState,
 } from "../../../shared/ipc";
 import {
-  emptyFreeText,
   parseEntityId,
   parseFreeText,
   type EntityId,
@@ -32,6 +31,7 @@ import { journalText, type JournalMessageKey } from "../messages";
 import {
   useJournal,
   useJournalActivityPhase,
+  useJournalDraft,
   useJournalWriter,
   type JournalWriteState,
 } from "../model";
@@ -63,10 +63,8 @@ const lines = (entry: JournalEntryView): readonly Line[] =>
   });
 
 const Composer = (props: { readonly client: JournalClient }): ReactElement => {
-  const [draft, setDraft] = useState<FreeText>(emptyFreeText);
-  const writer = useJournalWriter(props.client, (text) => {
-    setDraft((current) => (current.trim() === "" ? text : current));
-  });
+  const [draft, setDraft] = useJournalDraft();
+  const writer = useJournalWriter(props.client);
   const failed = writer.state === "failed" || writer.state === "too-long";
   return (
     <Stack gap="space-1">
@@ -149,8 +147,8 @@ const Body = (props: {
 
 const AsOf = (props: {
   readonly asOf: Timestamp | undefined;
-}): ReactElement | undefined =>
-  props.asOf === undefined ? undefined : (
+}): ReactElement | null =>
+  props.asOf === undefined ? null : (
     <Inline gap="space-1" align="center">
       <Text variant="caption" tone="ink-subtle">
         {journalText("journal.asOf", "ko")}
@@ -169,7 +167,8 @@ export const JournalPanel = (props: {
         phase: journal.phase,
         label: journalText("journal.checking", "ko"),
       }}
-      meta={AsOf({ asOf: journal.asOf })}
+      lead="frame"
+      meta={<AsOf asOf={journal.asOf} />}
     >
       <Stack gap="space-4">
         <Composer client={props.client} />
@@ -178,6 +177,10 @@ export const JournalPanel = (props: {
     </Card>
   );
 };
+
+export const JournalStamp = (props: {
+  readonly client: JournalClient;
+}): ReactElement | null => <AsOf asOf={useJournal(props.client).asOf} />;
 
 const activityLabels = {
   idle: "journal.checking",

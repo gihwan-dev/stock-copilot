@@ -64,6 +64,30 @@ fn text_rejects_blank_and_overlong_input() {
 }
 
 #[test]
+fn text_drops_control_characters_but_keeps_lines_and_tabs() {
+    let text = JournalText::try_new("가\u{0}나\u{1b}[31m\t다\n라\u{7f}").expect("글");
+    assert_eq!(text.as_str(), "가나[31m\t다\n라");
+    assert_eq!(
+        JournalText::try_new("\u{0}\u{1}\u{2}"),
+        Err(JournalTextError::Empty)
+    );
+}
+
+#[test]
+fn oversized_input_is_refused_before_it_is_normalized() {
+    let spaces = " ".repeat(65_536);
+    assert_eq!(
+        JournalText::try_new(&format!("{spaces}가")),
+        Err(JournalTextError::TooLong)
+    );
+    assert_eq!(
+        JournalText::try_new(&format!("{}가", " ".repeat(65_533)))
+            .map(|text| text.as_str().to_owned()),
+        Ok(String::from("가"))
+    );
+}
+
+#[test]
 fn journal_date_uses_korean_calendar_day() {
     let before_midnight = 1_796_914_799_i64;
     let after_midnight = 1_796_914_800_i64;
