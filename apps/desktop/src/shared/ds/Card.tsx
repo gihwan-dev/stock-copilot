@@ -3,7 +3,11 @@ import type { Action } from "./control-types";
 import { Button } from "./Button";
 import type { ReactElement } from "react";
 import { useWidgetAppearance } from "./AppFrame";
-import { useWidgetContext } from "./WidgetFrame";
+import {
+  useCardMetaPlace,
+  useWidgetContext,
+  type CardActivity,
+} from "./WidgetFrame";
 import type { ContextScopeData, UiText } from "../lib";
 import { CardBody, type CardInset, type CardLayout } from "./CardBody";
 import { Heading } from "./Heading";
@@ -11,10 +15,6 @@ import { Icon } from "./Icon";
 import { ScrollOwnerScope } from "./scroll-owner";
 
 type Corner = "0" | "4" | "8" | "12";
-type CardActivity = {
-  readonly phase: "idle" | "fetching";
-  readonly label: UiText;
-};
 type Props = {
   readonly position?: SectionPosition | undefined;
   readonly title?: UiText | undefined;
@@ -117,7 +117,11 @@ const hasCardHeader = (props: Props): "show" | "hide" =>
     : "hide";
 const heightOnly = (a: CardActivity | undefined): CardActivity | undefined =>
   a === undefined ? undefined : { ...a, phase: "idle" };
-const WidgetCard = (props: Props): ReactElement => {
+const WidgetCard = (input: Props): ReactElement => {
+  const props =
+    useCardMetaPlace(input.title) === "frame"
+      ? { ...input, meta: undefined, activity: undefined }
+      : input;
   const scope = cardScope(props.context, props.title);
   return (
     <SectionTarget position={props.position}>

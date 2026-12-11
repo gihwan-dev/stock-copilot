@@ -35,6 +35,7 @@ const measureRoom = (
 
 export const useTabRoom = (
   slotRef: Readonly<RefObject<HTMLElement | null>>,
+  report?: (room: DockTabRoom | undefined) => void,
 ): DockTabRoom => {
   const [measure, setMeasure] = useState<DockTabMeasure>(dockTabMeasure);
   useLayoutEffect(() => {
@@ -54,6 +55,13 @@ export const useTabRoom = (
       observer.disconnect();
     };
   }, [slotRef]);
+  useLayoutEffect(() => {
+    if (report === undefined) return undefined;
+    report(measure.room);
+    return (): void => {
+      report(undefined);
+    };
+  }, [report, measure.room]);
   return measure.room;
 };
 

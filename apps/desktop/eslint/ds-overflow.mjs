@@ -91,6 +91,7 @@ export const LENGTH_EXCEPTIONS = [
     "src/shared/ds/docking/DockLoading.tsx",
     ["w-popover-min-width", "w-control-height", "w-icon-sm"],
   ],
+  ["src/shared/ds/docking/DockMeta.tsx", ["w-popover-min-width"]],
 ];
 const lengthException = (file) =>
   LENGTH_EXCEPTIONS.find(([path]) => path === file)?.[1] ?? [];

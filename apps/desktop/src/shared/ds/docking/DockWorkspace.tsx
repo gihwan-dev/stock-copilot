@@ -1,13 +1,22 @@
-import { createContext, use, type ReactElement } from "react";
+import {
+  createContext,
+  use,
+  useCallback,
+  useMemo,
+  useState,
+  type ReactElement,
+} from "react";
 import { Layout, type ILayoutProps, type TabNode } from "flexlayout-react";
 import {
   dockPanels,
   parseDockPanel,
   quoteTargetScope,
   type DockPanel,
+  type DockTabRoom,
   type DockWidgetSlot,
 } from "../../lib";
 import { DockLoading, type DockLoadingPlace } from "./DockLoading";
+import { DockMeta, type DockMetaMark } from "./DockMeta";
 import { WidgetFrame } from "../WidgetFrame";
 import { ScrollArea } from "../ScrollArea";
 import { useDockSession } from "./controller";
@@ -23,6 +32,25 @@ type Sections = {
   readonly economy: DockWidgetSlot;
 };
 const SectionContext = createContext<Sections | undefined>(undefined);
+type HeaderMeta = {
+  readonly framed: readonly DockPanel[];
+  readonly mark: DockMetaMark;
+};
+const HeaderMetaContext = createContext<HeaderMeta | undefined>(undefined);
+const useHeaderMeta = (): HeaderMeta => {
+  const [framed, setFramed] = useState<readonly DockPanel[]>([]);
+  const mark = useCallback(
+    (panel: DockPanel, room: DockTabRoom | undefined): void => {
+      setFramed((prev) => {
+        const shown = prev.includes(panel);
+        if (room === "label") return shown ? prev : [...prev, panel];
+        return shown ? prev.filter((item) => item !== panel) : prev;
+      });
+    },
+    [],
+  );
+  return useMemo(() => ({ framed, mark }), [framed, mark]);
+};
 const Empty = (): ReactElement => (
   <div
     data-dock-empty=""
@@ -33,7 +61,11 @@ const Empty = (): ReactElement => (
 );
 function Widget({ panel }: { readonly panel: DockPanel }): ReactElement | null {
   const sections = use(SectionContext);
+  const header = use(HeaderMetaContext);
   if (sections === undefined) return null;
+  const framed =
+    sections[panel].meta !== undefined &&
+    header?.framed.includes(panel) === true;
   return (
     <div className="flex flex-col h-full w-full scroll-flex">
       <ScrollArea direction="both" dockPanel={panel} label={dockTitle[panel]}>
@@ -41,6 +73,7 @@ function Widget({ panel }: { readonly panel: DockPanel }): ReactElement | null {
           panel={panel}
           title={dockTitle[panel]}
           loading={sections[panel].loading}
+          meta={framed ? "frame" : "card"}
         >
           {sections[panel].content}
         </WidgetFrame>
@@ -68,6 +101,32 @@ function SelectedLoading({
     />
   );
 }
+function SelectedMeta({
+  panel,
+}: {
+  readonly panel: DockPanel;
+}): ReactElement | null {
+  const sections = use(SectionContext);
+  const header = use(HeaderMetaContext);
+  const meta = sections?.[panel].meta;
+  return meta === undefined || header === undefined ? null : (
+    <DockMeta panel={panel} meta={meta} mark={header.mark} />
+  );
+}
+function SelectedHeader({
+  panel,
+  place,
+}: {
+  readonly panel: DockPanel;
+  readonly place: DockLoadingPlace;
+}): ReactElement {
+  return (
+    <>
+      {place === "border" ? null : <SelectedMeta panel={panel} />}
+      <SelectedLoading panel={panel} place={place} />
+    </>
+  );
+}
 const renderTabSet: NonNullable<ILayoutProps["onRenderTabSet"]> = (
   node,
   renderValues,
@@ -75,7 +134,7 @@ const renderTabSet: NonNullable<ILayoutProps["onRenderTabSet"]> = (
   const panel = parseDockPanel(node.getSelectedNode()?.getId());
   if (panel === undefined) return;
   const indicator = (
-    <SelectedLoading
+    <SelectedHeader
       key="loading"
       panel={panel}
       place={node.getType() === "border" ? "border" : "tabset"}
@@ -145,6 +204,7 @@ export function DockWorkspace({
 }): ReactElement | null {
   const session = useDockSession();
   const target = quoteTargetScope.useTarget();
+  const header = useHeaderMeta();
   if (session?.model === undefined) return null;
   const { layoutHandle } = session;
   return (
@@ -159,19 +219,21 @@ export function DockWorkspace({
         <StaticWorkspace sections={sections} />
       ) : (
         <SectionContext value={sections}>
-          <Layout
-            ref={layoutHandle}
-            model={session.model}
-            factory={factory}
-            realtimeResize={false}
-            supportsPopout={false}
-            constrainFloatPanels
-            invalidateTabContentOnParentRender={false}
-            i18nTranslator={translateDock}
-            onRenderTabSet={renderTabSet}
-            onContextMenu={session.menu}
-            onTabSetPlaceHolder={Empty}
-          />
+          <HeaderMetaContext value={header}>
+            <Layout
+              ref={layoutHandle}
+              model={session.model}
+              factory={factory}
+              realtimeResize={false}
+              supportsPopout={false}
+              constrainFloatPanels
+              invalidateTabContentOnParentRender={false}
+              i18nTranslator={translateDock}
+              onRenderTabSet={renderTabSet}
+              onContextMenu={session.menu}
+              onTabSetPlaceHolder={Empty}
+            />
+          </HeaderMetaContext>
         </SectionContext>
       )}
     </div>
