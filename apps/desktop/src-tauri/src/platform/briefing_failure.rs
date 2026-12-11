@@ -95,14 +95,6 @@ impl std::fmt::Debug for BriefingFailureSink {
     }
 }
 
-pub fn record_briefing_failure_for<R: Runtime>(
-    app: &AppHandle<R>,
-    kind: BriefingKind,
-    diagnosis: Option<BriefingDiagnosis>,
-) {
-    record_briefing_failure_after_gate_for(app, kind, diagnosis, None);
-}
-
 const fn kind_code(kind: BriefingKind) -> &'static str {
     match kind {
         BriefingKind::Morning => "morning_briefing",

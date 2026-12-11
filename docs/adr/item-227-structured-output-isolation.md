@@ -3,7 +3,7 @@
 - 상태: 제안
 - 날짜: 2026-12-11
 - 결정한 사람: 주인 방침(과도한 보안 차단 없이 AI에 정보가 전달되게, 항목 227), 실측은 코디네이터
-- 관련: `crates/adapters/ai-claude-code/src/isolation.rs`(`IsolationExpectation`, `tools_match`, `evaluate_active_init_recheck`), `provider.rs`(`expectation_for_spec`, `briefing_schema_for`), `decoder.rs`(`handle_tool_use`, `handle_user_block`), 앱 `ai_runtime/cli_versions.rs`(`CliVersionGate::blocked_cause`, `start_block_mark`), `platform/scheduled_ports.rs`(`BriefingPort`), `platform/briefing_failure.rs`(`with_start_block`), 시험 `crates/adapters/ai-claude-code/tests/structured_output_tool.rs`
+- 관련: `crates/adapters/ai-claude-code/src/isolation.rs`(`IsolationExpectation`, `tools_match`, `evaluate_active_init_recheck`), `provider.rs`(`expectation_for_spec`, `briefing_schema_for`), `decoder.rs`(`handle_tool_use`, `handle_user_block`), 앱 `ai_runtime/cli_versions.rs`(`CliVersionGate::blocked_cause`, `start_block_mark`), `platform/scheduled_ports.rs`(`BriefingPort`), `platform/briefing_failure.rs`(`briefing_failure_event_after_gate`, `record_briefing_failure_after_gate_for`), `ai_runtime/cli_versions.rs`(`GateBlock`), 시험 `crates/adapters/ai-claude-code/tests/structured_output_tool.rs`
 - 바꾸지 않는 것: 수집·분석 실행의 명령 인자(`--tools`, `--allowedTools`, `--json-schema`), 다른 격리 항목(MCP 서버, 플러그인, 스킬, 권한 방식, API 키 출처, CLI 버전), 채팅·예열 실행의 기대 도구, 게이트의 검증 순서와 장부
 
 ## 맥락

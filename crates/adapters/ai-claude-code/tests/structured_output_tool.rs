@@ -860,6 +860,31 @@ mod tests {
         let surfaced_tool_calls = tool_call_count(&failed);
         assert_eq!(surfaced_tool_calls, Ok(0_usize));
         assert_eq!(failed_decoder.last_structured_output(), None);
+        assert_eq!(failed_decoder.finish(), Ok(()));
+
+        let interrupted_turn = [
+            collection_init_with_schema(),
+            tool_use_with_input("toolu_first", &json!({"b": 1_i32})),
+            failed_structured_tool_result("toolu_first"),
+            tool_use_with_input("toolu_retry", &json!({"b": 2_i32})),
+            json!({"type": "result", "subtype": "error_max_structured_output_retries", "is_error": true})
+                .to_string(),
+        ];
+        let (interrupted, ended_session) = decode_all(
+            collection_expectation().with_structured_output(),
+            &interrupted_turn,
+        );
+        assert_eq!(tool_call_count(&interrupted), Ok(0_usize));
+        assert_eq!(ended_session.finish(), Ok(()));
+
+        let (_, mut session) = decode_all(
+            collection_expectation().with_structured_output(),
+            &interrupted_turn,
+        );
+        let next_turn = session.decode_line(&result_line(Some(json!({"a": "ok"}))));
+        assert_eq!(tool_call_count(&next_turn), Ok(0_usize));
+        assert_eq!(session.last_structured_output(), Some(&json!({"a": "ok"})));
+        assert_eq!(session.finish(), Ok(()));
     }
 
     #[test]
