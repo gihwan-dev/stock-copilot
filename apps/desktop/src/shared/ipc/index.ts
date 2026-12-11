@@ -223,7 +223,7 @@ export type {
 export { addWatchlist, removeWatchlist } from "./instruments-call";
 export { getInstrumentDetail, getInstruments } from "./instruments-call";
 export { getDashboardResearch } from "./dashboard-research";
-export { addJournalEntry, getJournal, journalClient } from "./journal-calls";
+export { getJournal, journalClient } from "./journal-calls";
 export type {
   JournalClient,
   JournalDayView,

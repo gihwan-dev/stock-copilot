@@ -1,8 +1,4 @@
-export type {
-  JournalActivity,
-  JournalPhase,
-  JournalWriteState,
-} from "./journal";
+export type { JournalWriteState } from "./journal";
 export {
   useJournal,
   useJournalActivityPhase,

@@ -14,7 +14,7 @@ export const getJournal = (): Promise<Result<JournalView, IpcFailure>> =>
     settleJournal(wireOutcome(outcome)),
   );
 
-export const addJournalEntry = (
+const addJournalEntry = (
   text: InputValue,
 ): Promise<Result<JournalWrittenView, IpcFailure>> =>
   settleCall(commands.addJournalEntry({ text }), (outcome) =>

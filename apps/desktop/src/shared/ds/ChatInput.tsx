@@ -9,7 +9,7 @@ import {
 } from "../lib";
 import { Button } from "./Button";
 import { ScrollArea } from "./ScrollArea";
-export type ChatInputCopy = {
+type ChatInputCopy = {
   readonly label: UiText;
   readonly placeholder: UiText;
   readonly hint: UiText;

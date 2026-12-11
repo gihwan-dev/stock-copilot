@@ -33,7 +33,7 @@ const invalidInput: Result<JournalWrittenView, IpcFailure> = err({
   error: { kind: "user-fixable" },
 });
 
-export type JournalPhase = "idle" | "fetching";
+type JournalPhase = "idle" | "fetching";
 
 export const useJournal = (
   client: JournalClient,
@@ -149,7 +149,7 @@ export const useJournalWriter = (
   };
 };
 
-export type JournalActivity = "idle" | "reading" | "writing";
+type JournalActivity = "idle" | "reading" | "writing";
 
 export const useJournalActivityPhase = (): JournalActivity => {
   const writing = useIsMutating({ mutationKey: journalWriteKey });
