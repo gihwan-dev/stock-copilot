@@ -377,12 +377,13 @@ const walkProgress = async (
   await expect(
     scope.locator('[data-dock-slot="candidates"] [tabindex]'),
   ).toHaveCount(0);
-  if (mode !== "label" && toolbar !== "floating")
+  if (mode !== "label")
     assert.equal(
       await scope.evaluate(
         (node) =>
           node.contains(globalThis.document.activeElement) &&
-          globalThis.document.activeElement?.tagName === "BUTTON",
+          (globalThis.document.activeElement?.tagName === "BUTTON" ||
+            globalThis.document.activeElement?.getAttribute("role") === "tab"),
       ),
       true,
     );
@@ -1937,6 +1938,97 @@ test("넓은 탭 머리에서는 각 데이터 프레임의 기준 시점이 머
         );
         await expect(lead.filter({ hasText: /\d{2}:\d{2}/u })).toHaveCount(0);
       }
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+test("넓은 머리 슬롯에 가장 긴 기준 시점과 조회 표시가 함께 있어도 슬롯 밖으로 넘치거나 겹치지 않고 0px 이동한다", async () => {
+  await withAuditServer(async (target) => {
+    const page = await target.browser.newPage({ viewport: sizes.wide });
+    page.setDefaultTimeout(5000);
+    await page.clock.install();
+    try {
+      await page.goto(target.url + "?s=home-research-stress");
+      await page.waitForFunction(() => globalThis.auditState === "ready");
+      await page.evaluate(() => {
+        const ipc = globalThis.__TAURI_INTERNALS__;
+        const invoke = ipc.invoke.bind(ipc);
+        globalThis.researchBusy = "no";
+        ipc.invoke = async (command, args, ...rest) => {
+          const value = await invoke(command, args, ...rest);
+          if (
+            command === "get_data_status" &&
+            args?.request?.scope === "telemetry"
+          )
+            return {
+              ...value,
+              telemetry: {
+                server_now: "2026-12-10T09:00:00+09:00",
+                market_link: "market-closed",
+                kr_market: "closed",
+                us_market: "closed",
+                active_tasks: [],
+                channels: [],
+              },
+            };
+          if (command !== "get_dashboard_research") return value;
+          return {
+            ...value,
+            candidates: {
+              ...value.candidates,
+              asOf: "2025-11-27T08:30:00+09:00",
+              ...(globalThis.researchBusy === "yes"
+                ? {
+                    status: "refreshing",
+                    progress: { completed: "1024", total: "1024" },
+                  }
+                : {}),
+            },
+          };
+        };
+      });
+      await page.clock.fastForward(300100);
+      await activate(page, "candidates");
+      const bar = page
+        .locator(".flexlayout__tabset_tabbar_outer")
+        .filter({ has: page.locator('[data-dock-slot="candidates"]') });
+      const slot = bar.locator('[data-dock-slot="candidates"]');
+      const stamp = slot.locator("[data-dock-idle]");
+      await expect(slot).toHaveAttribute("data-dock-slot-room", "label");
+      await expect(stamp).toContainText("분석 기준");
+      await expect(stamp).toContainText("2025-11-27 08:30");
+      const body = report(page, "candidates");
+      const geometry = tabbarGeometry(page, bar, candidatePoints(page, body));
+      const before = await geometry();
+      const badge = slot.locator('[data-dock-loading="candidates"]');
+      await page.evaluate(() => {
+        globalThis.researchBusy = "yes";
+      });
+      await page.clock.fastForward(300100);
+      await expect(badge).toBeVisible();
+      await expect(stamp).toBeVisible();
+      assert.deepEqual(await geometry(), before);
+      const [box] = await rect(slot);
+      const [mark] = await rect(badge);
+      const [time] = await rect(stamp);
+      for (const [x, , width] of [mark, time]) {
+        assert.ok(x >= box[0], `${x} < ${box[0]}`);
+        assert.ok(x + width <= box[0] + box[2] + 0.5);
+      }
+      assert.ok(mark[0] + mark[2] <= time[0] + 0.5);
+      assert.ok(mark[2] > 0);
+      await page.addStyleTag({
+        content: "[data-dock-idle] * { letter-spacing: 0.4em; }",
+      });
+      assert.deepEqual(await geometry(), before);
+      const [wide] = await rect(stamp);
+      const [kept] = await rect(badge);
+      assert.ok(wide[0] >= box[0], `${wide[0]} < ${box[0]}`);
+      assert.ok(wide[0] + wide[2] <= box[0] + box[2] + 0.5);
+      assert.ok(kept[0] >= box[0] && kept[2] > 0);
+      assert.ok(kept[0] + kept[2] <= wide[0] + 0.5);
     } finally {
       await page.close();
     }

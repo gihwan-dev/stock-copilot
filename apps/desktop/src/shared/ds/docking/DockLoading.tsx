@@ -35,7 +35,7 @@ const Spinner = (props: { readonly motion: Motion }): ReactElement => (
 const Stamp = (props: { readonly stamp: ReactElement }): ReactElement => (
   <span
     data-dock-idle=""
-    className="inline-flex flex-none items-center px-space-2 text-size-xs"
+    className="inline-flex items-center truncate px-space-2 text-size-xs"
   >
     {props.stamp}
   </span>
