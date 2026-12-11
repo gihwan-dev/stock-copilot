@@ -151,7 +151,7 @@ const oldestObservedAt = (
       : oldest;
   }, undefined) ?? recordedAt;
 
-const cardTimestamp = (
+export const cardTimestamp = (
   holdings: readonly HoldingRow[],
   stops: HoldingStopsState,
   recordedAt: Timestamp | undefined,
@@ -165,13 +165,6 @@ const cardTimestamp = (
     <TimestampText value={checkedAt} freshness="record" />
   );
 };
-
-export const HoldingsStamp = (props: {
-  readonly holdings: readonly HoldingRow[];
-  readonly stops: HoldingStopsState;
-  readonly recordedAt: Timestamp | undefined;
-}): ReactElement | null =>
-  cardTimestamp(props.holdings, props.stops, props.recordedAt) ?? null;
 
 export const HoldingsCard = (props: {
   readonly holdings: readonly HoldingRow[];

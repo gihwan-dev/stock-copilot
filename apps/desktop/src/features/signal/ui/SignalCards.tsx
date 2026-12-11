@@ -69,7 +69,10 @@ export const SignalsStamp = (props: {
 }): ReactElement | null => {
   const evaluatedAt = useSignals(props.sources.signals).evaluatedAt;
   return evaluatedAt === undefined ? null : (
-    <TimestampText value={evaluatedAt} />
+    <Inline gap="space-1" align="center">
+      <Text variant="caption">{signalText("evaluatedAtTag", "ko")}</Text>
+      <TimestampText value={evaluatedAt} />
+    </Inline>
   );
 };
 

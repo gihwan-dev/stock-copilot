@@ -17,7 +17,6 @@ export const dockText = {
   reset: "기본 배치 복원" as UiText,
   remove: "위젯 제거" as UiText,
   empty: "표시할 위젯이 없어요" as UiText,
-  stamp: "기준 시점" as UiText,
 } as const;
 
 export const dockLabels = {

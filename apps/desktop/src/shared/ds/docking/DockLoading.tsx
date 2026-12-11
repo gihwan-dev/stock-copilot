@@ -14,7 +14,7 @@ import {
 import { Icon } from "../Icon";
 import { DataText } from "../Numbers";
 import { CitationTooltip } from "../Tooltip";
-import { dockText, dockTitle } from "./messages";
+import { dockTitle } from "./messages";
 
 type Room = DockTabRoom | "icon";
 
@@ -32,28 +32,14 @@ const Spinner = (props: { readonly motion: Motion }): ReactElement => (
   </span>
 );
 
-const Stamp = (props: {
-  readonly panel: DockPanel;
-  readonly stamp: ReactElement;
-}): ReactElement => {
-  const id = useId();
-  return (
-    <span
-      data-dock-idle=""
-      role="group"
-      aria-labelledby={`${id}-panel ${id}-stamp`}
-      className="inline-flex flex-none items-center px-space-2"
-    >
-      <span id={`${id}-panel`} className="hidden">
-        {dockTitle[props.panel]}
-      </span>
-      <span id={`${id}-stamp`} className="hidden">
-        {dockText.stamp}
-      </span>
-      <span className="text-size-xs">{props.stamp}</span>
-    </span>
-  );
-};
+const Stamp = (props: { readonly stamp: ReactElement }): ReactElement => (
+  <span
+    data-dock-idle=""
+    className="inline-flex flex-none items-center px-space-2 text-size-xs"
+  >
+    {props.stamp}
+  </span>
+);
 
 const Placeholder = (props: {
   readonly loading: DockWidgetLoading;
@@ -185,12 +171,13 @@ export const DockLoading = (props: {
         ref={slotRef}
         data-dock-slot={props.panel}
         data-dock-slot-room={room}
+        data-dock-slot-stamp=""
         className="inline-flex flex-none items-center justify-end w-popover-min-width"
       >
         {phase === "fetching" ? (
-          <Active panel={props.panel} loading={props.loading} room="label" />
+          <Active panel={props.panel} loading={props.loading} room="compact" />
         ) : null}
-        <Stamp panel={props.panel} stamp={props.stamp} />
+        <Stamp stamp={props.stamp} />
       </span>
     );
   const content =

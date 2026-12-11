@@ -5,7 +5,6 @@ import {
   Skeleton,
   StatusBar,
   Page,
-  TimestampText,
 } from "../../../shared/ds";
 import type {
   CommandFailureReason,
@@ -30,7 +29,7 @@ import {
 } from "../model/portfolio";
 import { AllocationSection } from "./AllocationSection";
 import { HoldingsCard } from "./HoldingsCard";
-import { AllocationStamp, EmptyStamp, PositionsStamp } from "./frame-stamps";
+import { AllocationStamp, OverviewStamp, PositionsStamp } from "./frame-stamps";
 import { SummaryCard } from "./SummaryCards";
 import { useOverviewLoading } from "./overview-loading";
 
@@ -162,11 +161,7 @@ const useAccountSections = (
     label: portfolioText("refreshingAccount", "ko"),
   };
   if (view.status !== "ready") {
-    const notice = {
-      content: <AccountNotice state={view} />,
-      loading,
-      meta: <EmptyStamp />,
-    };
+    const notice = { content: <AccountNotice state={view} />, loading };
     return { overview: notice, positions: notice, allocation: notice };
   }
   const stopsOnly = stopsPhase === "fetching" && portfolio.phase === "idle";
@@ -174,7 +169,7 @@ const useAccountSections = (
     overview: {
       content: <SummaryCard view={view.data} />,
       loading: overview,
-      meta: <TimestampText value={view.data.recordedAt} />,
+      meta: <OverviewStamp view={view.data} />,
     },
     positions: {
       content: (
