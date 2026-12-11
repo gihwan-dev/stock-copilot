@@ -18,7 +18,9 @@ pub struct JournalText(String);
 
 impl JournalText {
     pub fn try_new(value: &str) -> Result<Self, JournalTextError> {
-        if value.len() > 65_536 {
+        let input_max_bytes = 65_536;
+        let text_max_chars = 4_000;
+        if value.len() > input_max_bytes {
             return Err(JournalTextError::TooLong);
         }
         let unified: String = value
@@ -31,7 +33,7 @@ impl JournalText {
         if trimmed.is_empty() {
             return Err(JournalTextError::Empty);
         }
-        if trimmed.chars().count() > 4_000 {
+        if trimmed.chars().count() > text_max_chars {
             return Err(JournalTextError::TooLong);
         }
         Ok(Self(trimmed.to_owned()))

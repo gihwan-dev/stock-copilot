@@ -90,7 +90,9 @@ export const useJournalDraft = (): readonly [
   const queryClient = useQueryClient();
   const cached = useQuery({
     queryKey: queryKeys.journalDraft,
-    queryFn: (): FreeText => emptyFreeText,
+    queryFn: (): FreeText =>
+      queryClient.getQueryData<FreeText>(queryKeys.journalDraft) ??
+      emptyFreeText,
     initialData: emptyFreeText,
     staleTime: Infinity,
     gcTime: Infinity,
