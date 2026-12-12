@@ -146,6 +146,16 @@ findings = [
 ]
 
 [[case]]
+name = "daemon-protocol-boundaries"
+findings = [
+    { rule = "allowed-edge", subject = "daemon-protocol -> domain" },
+    { rule = "allowed-edge", subject = "mcp-server -> daemon-protocol" },
+    { rule = "direct-dependent", subject = "mcp-server -> daemon-protocol" },
+    { rule = "external-location", subject = "daemon-protocol => tauri" },
+    { rule = "transitive-dependency", subject = "mcp-server => daemon-protocol" },
+]
+
+[[case]]
 name = "external-crates-outside-their-place"
 findings = [
     { rule = "external-location", subject = "scheduler => attohttpc" },

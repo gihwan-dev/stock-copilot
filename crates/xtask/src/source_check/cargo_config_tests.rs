@@ -26,7 +26,7 @@ const DOCUMENTED_FORBIDDEN_MUTANTS_KEYS: [&str; 6] = [
     "additional_cargo_args",
 ];
 
-const MUTATION_TARGET_GLOBS: [&str; 93] = [
+const MUTATION_TARGET_GLOBS: [&str; 98] = [
     "crates/domain/src/allocation.rs",
     "crates/domain/src/base_probability.rs",
     "crates/domain/src/broker_order.rs",
@@ -120,6 +120,11 @@ const MUTATION_TARGET_GLOBS: [&str; 93] = [
     "crates/mcp-server/src/socket.rs",
     "crates/mcp-server/src/token.rs",
     "crates/mcp-server/src/untrusted.rs",
+    "crates/daemon-protocol/src/frame.rs",
+    "crates/daemon-protocol/src/handshake.rs",
+    "crates/daemon-protocol/src/token.rs",
+    "crates/daemon-protocol/src/version.rs",
+    "crates/daemon-protocol/src/wire.rs",
 ];
 
 #[derive(Debug)]

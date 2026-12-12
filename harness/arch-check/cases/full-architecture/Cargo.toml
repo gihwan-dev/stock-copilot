@@ -14,6 +14,7 @@ members = [
     "crates/adapters/store-sqlite",
     "crates/application",
     "crates/approval-command",
+    "crates/daemon-protocol",
     "crates/domain",
     "crates/mcp-bridge",
     "crates/mcp-server",

@@ -94,4 +94,9 @@ examine_globs = [
     "crates/mcp-server/src/socket.rs",
     "crates/mcp-server/src/token.rs",
     "crates/mcp-server/src/untrusted.rs",
+    "crates/daemon-protocol/src/frame.rs",
+    "crates/daemon-protocol/src/handshake.rs",
+    "crates/daemon-protocol/src/token.rs",
+    "crates/daemon-protocol/src/version.rs",
+    "crates/daemon-protocol/src/wire.rs",
 ]

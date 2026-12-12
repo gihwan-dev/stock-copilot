@@ -15,6 +15,7 @@ secrets-keychain = ["application", "domain"]
 platform-macos = ["application", "domain"]
 mcp-server = ["application", "domain"]
 mcp-bridge = []
+daemon-protocol = []
 scheduler = ["application", "domain"]
 testkit = []
 testkit-ports = ["application", "domain"]
@@ -33,6 +34,7 @@ src-tauri = [
     "platform-macos",
     "mcp-server",
     "scheduler",
+    "daemon-protocol",
 ]
 e2e-app = ["src-tauri", "testkit", "testkit-ports", "trade-fakes"]
 toss-smoke = ["broker-toss", "application", "domain"]
@@ -114,6 +116,11 @@ dependents = [
 [[restricted]]
 target = "mcp-bridge"
 dependents = []
+
+[[restricted]]
+target = "daemon-protocol"
+dependents = [{ crate = "src-tauri", kinds = ["normal"] }]
+transitive-forbidden-all-except = ["src-tauri", "e2e-app"]
 
 [[restricted]]
 target = "xtask"
@@ -704,3 +711,27 @@ crates = ["mcp-server"]
 externals = ["syn", "proc-macro2"]
 through = "getrandom"
 reason = "fin-update: tauri-plugin-updater 추가로 전체 대상(wasm 등) metadata에서 getrandom 경로에 기능 통합된 절차 매크로가 보인다. mcp-server는 getrandom을 난수 토큰에만 쓴다"
+
+[[external-location-exception]]
+crates = ["daemon-protocol"]
+externals = ["syn", "proc-macro2"]
+through = "serde"
+reason = "ADR 0268 단계 1: 화면↔데몬 프레임 메시지 직렬화(deny_unknown_fields)의 serde derive 절차 매크로 경로"
+
+[[external-location-exception]]
+crates = ["daemon-protocol"]
+externals = ["syn", "proc-macro2"]
+through = "serde_json"
+reason = "ADR 0268 단계 1: 프레임 본문 JSON 직렬화 serde_json이 작업 공간 serde derive 기능 통합으로 연결하는 절차 매크로 경로"
+
+[[external-location-exception]]
+crates = ["daemon-protocol"]
+externals = ["socket2", "syn", "proc-macro2"]
+through = "tokio"
+reason = "ADR 0268 단계 1: 프레임 읽기·쓰기에 io-util만 켠 tokio에 작업 공간 net·macros 기능 통합으로 보이는 전이 경로. 이 crate는 소켓을 열지 않는다(단계 2가 연다)"
+
+[[external-location-exception]]
+crates = ["daemon-protocol"]
+externals = ["syn", "proc-macro2"]
+through = "proptest"
+reason = "ADR 0268 단계 1: 메시지 왕복 속성 시험의 개발 의존 proptest 절차 매크로 경로"
