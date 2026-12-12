@@ -12,9 +12,11 @@ import {
   MAX_SHARDS,
   MUTANTS_PER_SHARD,
   buildPlan,
+  excludedCrateSet,
   packageOfSource,
   partitionCatalog,
   planShards,
+  platformOfSource,
   runPlan,
 } from "../diff-mutants-plan.mjs";
 import { summarizeShard, verifyDiffShard } from "../diff-mutants-shard.mjs";
@@ -111,6 +113,21 @@ test("H-63 계획은 플랫폼 중립 크레이트를 Linux로, 제외 크레이
   assert.equal(
     packageOfSource("crates/adapters/store-sqlite/src/lib.rs"),
     "store-sqlite",
+  );
+  assert.equal(
+    packageOfSource("crates/mcp-server/src/lib.rs"),
+    "mcp-server",
+  );
+  assert.equal(
+    packageOfSource("crates/daemon-protocol/src/frame.rs"),
+    "daemon-protocol",
+  );
+  assert.equal(
+    platformOfSource(
+      "crates/daemon-protocol/src/frame.rs",
+      excludedCrateSet(EXCLUSIONS),
+    ),
+    "linux",
   );
   assert.throws(() => packageOfSource("crates/unknown/src/lib.rs"));
   assert.throws(() => packageOfSource("crates/domain/tests/lib.rs"));
