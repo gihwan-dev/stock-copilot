@@ -1,0 +1,32 @@
+task = "TRAIN-54"
+base_commit = "d84b0c9d7135dbb1b0ac4f1d9f5a6991e3208c58"
+merge_head = "35fc32048b6b60a59951bd5a2373934badd0261c"
+reason = "투자 일지 단계 2(항목 237, PR #112): 0031 마이그레이션으로 store-sqlite 기대값 30→31·243→245, get_journal 응답에 symbols·reviews 필드 추가로 src-tauri 일지 시험 기대값 갱신, JournalSource 포트에 리뷰·삭제 메서드 추가로 가짜 구현 갱신. 단언 약화 없음, 독립 리뷰 확인"
+findings = [
+  "test-diff:modified:src-tauri ipc::journal::tests::add_journal_entry_validates_and_returns_the_saved_entry",
+  "test-diff:modified:src-tauri ipc::journal::tests::get_journal_shows_days_in_korean_time",
+  "test-diff:modified:store-sqlite migration_tests::fresh_open_records_clock_and_reopen_preserves_ledger",
+  "test-diff:modified:store-sqlite tests::raw_key_is_independently_readable_and_debug_is_closed",
+  "test-diff:support-modified:src-tauri ai_commands::journal_tests::impl impl JournalSource for Notes",
+  "test-diff:support-modified:src-tauri ipc::journal::tests::impl impl JournalSource for Fake",
+]
+
+[[file]]
+path = "apps/desktop/src-tauri/src/ai_commands/journal_tests.rs"
+before_sha256 = "f279de4014c14e49b53f70aaafb008b5b80cac84fb58d2dfb9ba8d02dc8fbb77"
+after_sha256 = "7c6c5f125a5af7e60cff5e842655fb726bc793063bafc026d6531b6d787ab60c"
+
+[[file]]
+path = "apps/desktop/src-tauri/src/ipc/journal/tests.rs"
+before_sha256 = "cb9c9f8f7f3a91d4dd2c8dbdaa4472d0211521328b858bf190310fb928b804fc"
+after_sha256 = "21d28e71cfbec551abd4953b1cd4fa0f6e65bdcb7b6ede7c360d6fc23af8ceb9"
+
+[[file]]
+path = "crates/adapters/store-sqlite/src/migration_tests.rs"
+before_sha256 = "9c0fb36636336e904ad88506ef5abc0f676c8db81b96ee77d110e316d755b012"
+after_sha256 = "6c8b5baffbf151a9275ea76085c0b3b868baecde26e53a3b60e16e4f1679ea3e"
+
+[[file]]
+path = "crates/adapters/store-sqlite/src/tests.rs"
+before_sha256 = "56990e5f67da9295d1a559627497b34a36e0b8c83ec8b850a049372d0bbbbabb"
+after_sha256 = "db4d6b9bd1233c5513dc7b2337874c069e60b66b10743749f10e4fc009b883ba"
