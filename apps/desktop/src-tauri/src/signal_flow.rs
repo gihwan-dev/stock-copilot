@@ -26,10 +26,13 @@ use crate::estimate_flow::{CalendarDays, task_calendars, trade_tax};
 use crate::holdings_link::InstrumentDirectory;
 use crate::sector_classes::{SectorClasses, Snapshot as SectorSnapshot};
 
+mod failure;
 mod rule_data;
 pub(crate) use rule_data::benchmark_symbol;
 pub use rule_data::{RuleSources, StoredRuleSources};
 
+#[cfg(test)]
+mod failure_tests;
 #[cfg(test)]
 mod lifetime_error_tests;
 #[cfg(test)]
@@ -1073,14 +1076,14 @@ where
             Ok(EvaluateSignalOutcome::Applied {
                 reason: Some(reason),
                 ..
-            }) => signal_reason(*reason),
-            Ok(EvaluateSignalOutcome::Applied { reason: None, .. }) => "signal",
-            Ok(EvaluateSignalOutcome::NoSubmission) => "no_submission",
-            Ok(EvaluateSignalOutcome::SubmissionDiscarded) => "discarded",
-            Ok(EvaluateSignalOutcome::Unavailable { .. }) => "inputs_unavailable",
-            Err(_error) => "evaluation_failed",
+            }) => String::from(signal_reason(*reason)),
+            Ok(EvaluateSignalOutcome::Applied { reason: None, .. }) => String::from("signal"),
+            Ok(EvaluateSignalOutcome::NoSubmission) => String::from("no_submission"),
+            Ok(EvaluateSignalOutcome::SubmissionDiscarded) => String::from("discarded"),
+            Ok(EvaluateSignalOutcome::Unavailable { .. }) => String::from("inputs_unavailable"),
+            Err(error) => failure::evaluation_failure(error),
         };
-        crate::estimate_flow::record_estimate_note("signal_evaluation", detail, 1);
+        crate::estimate_flow::record_estimate_note("signal_evaluation", &detail, 1);
         match result {
             Ok(EvaluateSignalOutcome::Applied { reason: None, .. }) => Some(()),
             Ok(

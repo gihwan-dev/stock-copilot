@@ -3,23 +3,24 @@ import type { Action } from "./control-types";
 import { Button } from "./Button";
 import type { ReactElement } from "react";
 import { useWidgetAppearance } from "./AppFrame";
-import { useWidgetContext } from "./WidgetFrame";
+import {
+  useCardMetaPlace,
+  useWidgetContext,
+  type CardLead,
+} from "./WidgetFrame";
 import type { ContextScopeData, UiText } from "../lib";
 import { CardBody, type CardInset, type CardLayout } from "./CardBody";
 import { Heading } from "./Heading";
-import { Icon } from "./Icon";
 import { ScrollOwnerScope } from "./scroll-owner";
+import { ActivityBadge, type CardActivity } from "./ActivityBadge";
 
 type Corner = "0" | "4" | "8" | "12";
-type CardActivity = {
-  readonly phase: "idle" | "fetching";
-  readonly label: UiText;
-};
 type Props = {
   readonly position?: SectionPosition | undefined;
   readonly title?: UiText | undefined;
   readonly actions?: Action | undefined;
   readonly meta?: ReactElement | undefined;
+  readonly lead?: CardLead | undefined;
   readonly activity?: CardActivity | undefined;
   readonly layout?: CardLayout;
   readonly context?: ContextScopeData | undefined;
@@ -47,19 +48,6 @@ const fillClasses = {
   "8": "flex flex-col bg-surface border-solid border-line border-hairline h-full max-w-full scroll-flex rounded-md",
   "12": "flex flex-col bg-surface border-solid border-line border-hairline h-full max-w-full scroll-flex rounded-lg",
 } as const;
-const ActivityBadge = (props: {
-  readonly activity: CardActivity | undefined;
-}): ReactElement | null =>
-  props.activity?.phase === "fetching" ? (
-    <span
-      role="status"
-      aria-live="polite"
-      className="inline-flex flex-none items-center gap-space-1 px-space-2 rounded-sm bg-primary-soft text-primary text-size-xs font-medium"
-    >
-      <Icon name="refresh-cw" size="icon-sm" />
-      <span>{props.activity.label}</span>
-    </span>
-  ) : null;
 const CardHeader = (props: {
   readonly inset: CardInset;
   readonly meta?: ReactElement | undefined;
@@ -117,7 +105,11 @@ const hasCardHeader = (props: Props): "show" | "hide" =>
     : "hide";
 const heightOnly = (a: CardActivity | undefined): CardActivity | undefined =>
   a === undefined ? undefined : { ...a, phase: "idle" };
-const WidgetCard = (props: Props): ReactElement => {
+const WidgetCard = (input: Props): ReactElement => {
+  const props =
+    useCardMetaPlace(input.lead) === "frame"
+      ? { ...input, meta: undefined, activity: undefined }
+      : input;
   const scope = cardScope(props.context, props.title);
   return (
     <SectionTarget position={props.position}>
@@ -215,6 +207,7 @@ export const Card = (input: Props): ReactElement => {
         title={props.title === widget.title ? undefined : props.title}
         actions={props.actions}
         meta={props.meta}
+        lead={props.lead}
         activity={props.activity}
         position={props.position}
         context={props.context}

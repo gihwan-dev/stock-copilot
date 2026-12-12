@@ -683,3 +683,115 @@ fn terminal_metadata_after_version_block_preserves_search_and_reports_isolation_
         assert_eq!(stream.next().await, Ok(None));
     });
 }
+
+fn blocked_by_collection(
+    label: &str,
+    failure: IsolationFailure,
+) -> (
+    TempDir,
+    CliVersionGate,
+    VersionGuardedAi<ScriptedProvider, DummyMcpHost>,
+) {
+    let dir = TempDir::new(label);
+    let file = dir.path().join("verified-cli-versions.json");
+    let events = Arc::new(EventBus::default());
+    let clock: Arc<dyn Clock> = Arc::new(FixedClock);
+    let board = SelfCheckBoard::new(clock, Arc::clone(&events));
+    let host = Arc::new(DummyMcpHost);
+    let provider = Arc::new(ScriptedProvider::new("2.1.337"));
+    provider.set_collection_check(IsolationCheck::Rejected(failure));
+    let (gate, guarded) = make_guarded(&file, &provider, &events, &board, &host);
+    (dir, gate, guarded)
+}
+
+#[test]
+fn blocked_gate_marks_its_rejection_cause_when_it_refuses_a_run() {
+    let (_dir, gate, guarded) = blocked_by_collection("gate-note-tools", IsolationFailure::Tools);
+    assert_eq!(gate.blocked_cause(), None);
+    let before = super::start_block_mark();
+    let started = tauri::async_runtime::block_on(guarded.run_with_mcp(
+        analysis_spec("run-note-1"),
+        DummySession.link().expect("link"),
+    ));
+    assert_eq!(
+        started.expect_err("blocked gate refuses the run"),
+        InformationError::Unavailable(ResetTime::NotProvided)
+    );
+    assert_eq!(gate.standing(), ProviderGateStanding::Blocked);
+    assert_eq!(
+        gate.blocked_cause(),
+        Some(super::GateBlock::Rejected(IsolationFailure::Tools))
+    );
+    let after = super::start_block_mark();
+    assert_eq!(
+        after.cause_since(before),
+        Some(super::GateBlock::Rejected(IsolationFailure::Tools))
+    );
+    assert_eq!(after.cause_since(after), None);
+
+    let again = tauri::async_runtime::block_on(guarded.run_with_mcp(
+        analysis_spec("run-note-2"),
+        DummySession.link().expect("link"),
+    ));
+    let _refused = again.expect_err("still blocked");
+    assert_eq!(
+        super::start_block_mark().cause_since(after),
+        Some(super::GateBlock::Rejected(IsolationFailure::Tools))
+    );
+}
+
+#[test]
+fn an_allowed_gate_leaves_the_start_block_mark_unchanged() {
+    let dir = TempDir::new("gate-note-allowed");
+    let file = dir.path().join("verified-cli-versions.json");
+    let events = Arc::new(EventBus::default());
+    let clock: Arc<dyn Clock> = Arc::new(FixedClock);
+    let board = SelfCheckBoard::new(clock, Arc::clone(&events));
+    let host = Arc::new(DummyMcpHost);
+    let provider = Arc::new(ScriptedProvider::new("2.1.337"));
+    let (allowed_gate, allowed) = make_guarded(&file, &provider, &events, &board, &host);
+    let before = super::start_block_mark();
+    let started = tauri::async_runtime::block_on(allowed.run_with_mcp(
+        analysis_spec("run-note-3"),
+        DummySession.link().expect("link"),
+    ));
+    let _stream = started.expect("allowed gate starts the run");
+    assert_eq!(allowed_gate.standing(), ProviderGateStanding::Allowed);
+    assert_eq!(allowed_gate.blocked_cause(), None);
+    assert_eq!(super::start_block_mark().cause_since(before), None);
+}
+
+#[test]
+fn gate_block_cause_keeps_probe_version_and_storage_failures_apart() {
+    let version = CliVersion::try_new("2.1.337").expect("v");
+    let cases = [
+        (
+            CliVersionGateOutcome::AlreadyVerified(version.clone()),
+            None,
+        ),
+        (CliVersionGateOutcome::NewlyVerified(version), None),
+        (
+            CliVersionGateOutcome::Disabled(isolation_check_observation(IsolationFailure::Tools)),
+            Some(super::GateBlock::Rejected(IsolationFailure::Tools)),
+        ),
+        (
+            CliVersionGateOutcome::ProbeFailed,
+            Some(super::GateBlock::ProbeFailed),
+        ),
+        (
+            CliVersionGateOutcome::VersionUnknown,
+            Some(super::GateBlock::VersionUnknown),
+        ),
+        (
+            CliVersionGateOutcome::Storage(super::storage_invalid()),
+            Some(super::GateBlock::Storage),
+        ),
+    ];
+    for (outcome, expected) in cases {
+        assert_eq!(
+            super::gate_block_from_outcome(&outcome),
+            expected,
+            "{outcome:?}"
+        );
+    }
+}

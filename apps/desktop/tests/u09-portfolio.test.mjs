@@ -66,6 +66,11 @@ const bundleSource = `
   };
 
   window.awaitSector = (view) => waitFor(() => view.getByText("반도체"), { timeout: 5000 });
+  window.awaitNode = (root, selector, presence) =>
+    waitFor(() => {
+      if ((root.querySelector(selector) === null) === (presence === "present"))
+        throw new Error(selector);
+    }, { timeout: 5000 });
   window.scenarios = {
     sectorRefresh: () => {
       let reads = 0;
@@ -138,6 +143,7 @@ test("U-09 home overview shows loading, empty, error and ready states with appro
       const bar = loading.container.querySelector(
         `[data-tab-id="${panel}"] button`,
       ).parentElement;
+      await w.awaitNode(bar, `[data-dock-loading="${panel}"]`, "present");
       const status = bar.querySelector(`[data-dock-loading="${panel}"]`);
       assert.equal(status.getAttribute("role"), "img");
       assert.equal(status.getAttribute("aria-live"), null);
@@ -246,7 +252,7 @@ test("U-10 allocation and concentration show loading, empty, error and ready sta
     const frame = updating.container.querySelector(
       '[data-tab-id="allocation"]',
     );
-    assert.ok(frame.querySelector('[data-dock-loading="allocation"]'));
+    await w.awaitNode(frame, '[data-dock-loading="allocation"]', "present");
     assert.equal(
       frame.querySelector('[data-ui-card-header] [role="status"]'),
       null,
@@ -266,7 +272,7 @@ test("U-10 allocation and concentration show loading, empty, error and ready sta
       false,
     );
     await w.awaitSector(updating);
-    assert.equal(frame.querySelector("[data-dock-loading]"), null);
+    await w.awaitNode(frame, "[data-dock-loading]", "absent");
     assert.ok(
       updating.container.textContent.includes("원화로 합산한 총액 기준"),
     );

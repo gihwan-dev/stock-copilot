@@ -2,7 +2,7 @@ import { useIsFetching } from "@tanstack/react-query";
 import { ContextScope } from "../features/chat";
 import { ImportantDisclosureCards } from "../features/disclosures";
 import { ScorecardPanel } from "../features/scorecard";
-import { SignalCards } from "../features/signal";
+import { SignalCards, SignalsStamp } from "../features/signal";
 import {
   BriefingCard,
   briefingText,
@@ -112,6 +112,7 @@ export const useHomeSignals = (): DockWidgetSlot => {
   const sources = useSources();
   return {
     loading: useSignalsLoading(),
+    meta: <SignalsStamp sources={sources} />,
     content: (
       <SignalCards
         sources={sources}

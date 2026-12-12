@@ -29,6 +29,7 @@ import {
 } from "../model/portfolio";
 import { AllocationSection } from "./AllocationSection";
 import { HoldingsCard } from "./HoldingsCard";
+import { AllocationStamp, OverviewStamp, PositionsStamp } from "./frame-stamps";
 import { SummaryCard } from "./SummaryCards";
 import { useOverviewLoading } from "./overview-loading";
 
@@ -165,7 +166,11 @@ const useAccountSections = (
   }
   const stopsOnly = stopsPhase === "fetching" && portfolio.phase === "idle";
   return {
-    overview: { content: <SummaryCard view={view.data} />, loading: overview },
+    overview: {
+      content: <SummaryCard view={view.data} />,
+      loading: overview,
+      meta: <OverviewStamp view={view.data} />,
+    },
     positions: {
       content: (
         <Positions
@@ -174,6 +179,9 @@ const useAccountSections = (
           onOpenInstrument={props.onOpenInstrument}
           onOpenTransactions={props.onOpenTransactions}
         />
+      ),
+      meta: (
+        <PositionsStamp view={view.data} load={props.sources.holdingStops} />
       ),
       loading: stopsOnly
         ? {
@@ -186,6 +194,7 @@ const useAccountSections = (
       content: (
         <Allocation load={props.sources.allocation} retry={portfolio.retry} />
       ),
+      meta: <AllocationStamp load={props.sources.allocation} />,
       loading: {
         phase: allocation === "idle" ? "idle" : "fetching",
         label: portfolioText(allocationLabels[allocation], "ko"),

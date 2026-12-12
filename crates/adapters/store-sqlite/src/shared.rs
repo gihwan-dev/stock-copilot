@@ -1,7 +1,7 @@
 use crate::{
-    AuditStore, BackupDirectory, BackupOutcome, BriefingStore, ChatStore, Database, EstimateStore,
-    HoldingsStore, InformationStore, MarketStore, SettingsStore, SignalStore, SourceStatusStore,
-    SpecStatusStore, ThesisStore, TransactionStore, ValuationStore,
+    AuditStore, BackupDirectory, BackupFailure, BackupOutcome, BriefingStore, ChatStore, Database,
+    EstimateStore, HoldingsStore, InformationStore, MarketStore, SettingsStore, SignalStore,
+    SourceStatusStore, SpecStatusStore, ThesisStore, TransactionStore, ValuationStore,
 };
 use application::{
     AiRunId, AuditEntry, AuditIntegrity, AuditLog, BriefingRecord, BriefingRepository,
@@ -159,9 +159,9 @@ impl SqliteRepositories {
         directory: std::path::PathBuf,
         key: &SecretValue,
         clock: &dyn Clock,
-    ) -> Result<BackupOutcome, SystemPortError> {
+    ) -> Result<BackupOutcome, BackupFailure> {
         let guard = self.shared.read().await;
-        let database = opened(guard.as_ref(), REPOSITORY)?;
+        let database = opened(guard.as_ref(), REPOSITORY).map_err(BackupFailure::unopened)?;
         crate::create_backup(database, &BackupDirectory::new(directory), key, clock).await
     }
 }

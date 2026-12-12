@@ -2,6 +2,12 @@ use crate::{DeliveryReport, EventBus};
 use domain::{CalendarDate, DomainEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupFailureKind {
+    Verification,
+    Operation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestoreOutcome {
     Restored(CalendarDate),
     NoVerifiedBackup,

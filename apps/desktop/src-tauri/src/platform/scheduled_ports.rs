@@ -242,7 +242,14 @@ impl<R: Runtime, P: PortTypes> DatabaseBackupPort for AppStoredJobs<R, P> {
             .await
         {
             Ok(_outcome) => Ok(BackupResult::Confirmed { retained_copies: 1 }),
-            Err(_error) => Ok(BackupResult::VerificationFailed),
+            Err(failure) => Err(match failure.kind() {
+                application::BackupFailureKind::Verification => {
+                    scheduler::backup_verification_failed(&failure.code())
+                }
+                application::BackupFailureKind::Operation => {
+                    scheduler::backup_failed(&failure.code())
+                }
+            }),
         }
     }
 }
@@ -390,6 +397,7 @@ impl<R: Runtime, P: PortTypes> BriefingPort for AppStoredJobs<R, P> {
             calendars: ports.market_info.as_ref(),
             accounts: &accounts,
         };
+        let before = crate::ai_runtime::cli_versions::start_block_mark();
         let report = RunStructuredBriefing {
             ai: ports.ai_provider.as_ref(),
             repository: &self.repositories,
@@ -401,13 +409,15 @@ impl<R: Runtime, P: PortTypes> BriefingPort for AppStoredJobs<R, P> {
         .execute(kind)
         .await
         .map_err(storage)?;
+        let start_block = crate::ai_runtime::cli_versions::start_block_mark().cause_since(before);
         match report.outcome {
             StructuredBriefingOutcome::Completed(_) => Ok(BriefingRunResult::Completed),
             StructuredBriefingOutcome::Failed(_) => {
-                crate::platform::briefing_failure::record_briefing_failure_for(
+                crate::platform::briefing_failure::record_briefing_failure_after_gate_for(
                     &self.app,
                     kind,
                     report.diagnosis,
+                    start_block,
                 );
                 Ok(BriefingRunResult::Failed)
             }
@@ -434,6 +444,26 @@ where
         missing.extend(dates);
     }
     Ok(missing.into_iter().collect())
+}
+
+pub(crate) async fn missing_days_for_backfill_run<Store, Portfolios>(
+    book: &crate::performance_book::PerformanceBook,
+    stores: (&Store, &Portfolios),
+    accounts: &[domain::AccountId],
+    now: Timestamp,
+) -> Result<Vec<CalendarDate>, JobError>
+where
+    Store: application::SettledRowsSource + application::ValuationRepository,
+    Portfolios: application::PortfolioRepository,
+{
+    let (store, portfolios) = stores;
+    book.begin_backfill_run().await;
+    let missing = missing_days_across_accounts(store, portfolios, accounts, now).await;
+    match &missing {
+        Ok(days) if !days.is_empty() => {}
+        Ok(_) | Err(_) => book.end_backfill_run().await,
+    }
+    missing
 }
 
 pub(crate) async fn recompute_day_across_accounts<Store, Portfolios>(
@@ -514,10 +544,10 @@ impl<R: Runtime, P: PortTypes> DailyValuationPort for AppStoredJobs<R, P> {
         if accounts.is_empty() {
             return Ok(Vec::new());
         }
-        let _book = self.performance_book()?;
-        let missing = missing_days_across_accounts(
-            &self.repositories,
-            ports.portfolios.as_ref(),
+        let book = self.performance_book()?;
+        let missing = missing_days_for_backfill_run(
+            book.as_ref(),
+            (&self.repositories, ports.portfolios.as_ref()),
             &accounts,
             now,
         )
@@ -543,6 +573,12 @@ impl<R: Runtime, P: PortTypes> DailyValuationPort for AppStoredJobs<R, P> {
             day,
         )
         .await
+    }
+
+    async fn finish_backfill(&self) {
+        if let Ok(book) = self.performance_book() {
+            book.end_backfill_run().await;
+        }
     }
 }
 

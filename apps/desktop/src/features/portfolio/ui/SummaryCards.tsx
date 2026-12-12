@@ -114,6 +114,7 @@ export const SummaryCard = (props: {
 }): ReactElement => (
   <Card
     title={portfolioText("totalTitle", "ko")}
+    lead="frame"
     meta={<TimestampText value={props.view.recordedAt} />}
     activity={{
       phase: props.refetchPhase ?? "idle",

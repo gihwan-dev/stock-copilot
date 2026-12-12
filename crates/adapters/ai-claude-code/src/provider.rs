@@ -262,6 +262,19 @@ impl ClaudeCodeConfig {
         }
     }
 
+    #[must_use]
+    pub fn expectation_for_spec(&self, spec: &RunSpec) -> IsolationExpectation {
+        let base = self.expectation_for(spec.kind());
+        let schema_attached = match spec.kind() {
+            RunKind::Collection => self.collection_json_schema.as_deref(),
+            RunKind::Analysis => self.briefing_schema_for(spec),
+        };
+        match schema_attached {
+            Some(_) => base.with_structured_output(),
+            None => base,
+        }
+    }
+
     pub fn preview_command_plan(
         &self,
         spec: &RunSpec,
@@ -795,7 +808,7 @@ impl ClaudeCodeProvider {
             stdin: spawned.stdin,
             stdout: spawned.stdout,
             prompt_text,
-            expectation: self.config.expectation_for(spec.kind()),
+            expectation: self.config.expectation_for_spec(spec),
             active_runs: Arc::clone(&self.active_runs),
             last_usage: Arc::clone(&self.last_usage),
             quota_tracker: self.quota_tracker.as_ref().map(Arc::clone),
