@@ -114,10 +114,7 @@ test("H-63 계획은 플랫폼 중립 크레이트를 Linux로, 제외 크레이
     packageOfSource("crates/adapters/store-sqlite/src/lib.rs"),
     "store-sqlite",
   );
-  assert.equal(
-    packageOfSource("crates/mcp-server/src/lib.rs"),
-    "mcp-server",
-  );
+  assert.equal(packageOfSource("crates/mcp-server/src/lib.rs"), "mcp-server");
   assert.equal(
     packageOfSource("crates/daemon-protocol/src/frame.rs"),
     "daemon-protocol",
