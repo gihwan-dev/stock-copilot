@@ -1,0 +1,18 @@
+task = "TRAIN-51"
+base_commit = "2cad661273d94f331e5b71ab1feb901e2de83ec5"
+merge_head = "a3ed77f3b472f6d993bce9286936d9b45a44e983"
+reason = "TRAIN-50 과 같은 차이(새 daemon-protocol 크레이트에 맞춘 xtask 거울 목록 ARCHITECTURE_CRATES 24→25, MUTATION_TARGET_GLOBS 93→98)를 변이 소유 선언 추가 뒤 새 대상 SHA 로 다시 승인. 단언 약화 없음(항목 228, PR #111)"
+findings = [
+  "test-diff:support-modified:xtask::bin/xtask source_check::cargo_config_tests::const MUTATION_TARGET_GLOBS",
+  "test-diff:support-modified:xtask::bin/xtask workspace_layout_tests::const ARCHITECTURE_CRATES",
+]
+
+[[file]]
+path = "crates/xtask/src/source_check/cargo_config_tests.rs"
+before_sha256 = "490c5e34d31cea9811fabb7afcc8956e8ac3415465760b2b68086254d6bab76d"
+after_sha256 = "105aef12f30fe0cfda78d44e954874b796939999b15e22106807ce65a3a4637c"
+
+[[file]]
+path = "crates/xtask/src/workspace_layout_tests.rs"
+before_sha256 = "77a554ec3f0975637fa97aea51199289bff6b3de635f3e48302ad9653dff7850"
+after_sha256 = "5a71083185389d7b5909e61cea323854fb9ca0536a1f473941ca33b662a78975"
