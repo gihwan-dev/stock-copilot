@@ -139,10 +139,10 @@ mod tests {
 
         #[test]
         fn every_message_survives_encode_then_decode(original in message()) {
-            let body = encode(&original).expect("encode");
-            let decoded = decode(&body).expect("decode");
+            let body = encode(&original, ProtocolVersion::V1).expect("encode");
+            let decoded = decode(&body, ProtocolVersion::V1).expect("decode");
             prop_assert_eq!(&decoded, &original, "round trip");
-            let again = encode(&decoded).expect("encode again");
+            let again = encode(&decoded, ProtocolVersion::V1).expect("encode again");
             prop_assert_eq!(again, body, "stable bytes");
         }
     }

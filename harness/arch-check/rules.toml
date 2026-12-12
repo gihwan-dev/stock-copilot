@@ -119,7 +119,7 @@ dependents = []
 
 [[restricted]]
 target = "daemon-protocol"
-dependents = [{ crate = "src-tauri", kinds = ["normal", "build"] }]
+dependents = [{ crate = "src-tauri", kinds = ["normal"] }]
 transitive-forbidden-all-except = ["src-tauri", "e2e-app"]
 
 [[restricted]]

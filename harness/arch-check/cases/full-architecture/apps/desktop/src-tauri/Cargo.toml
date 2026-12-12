@@ -23,7 +23,6 @@ tauri = { version = "0.1.0" }
 tokio = { version = "0.1.0", features = ["process"] }
 
 [build-dependencies]
-daemon-protocol = { path = "../../../crates/daemon-protocol" }
 approval-command = { path = "../../../crates/approval-command" }
 broker-toss-trade = { path = "../../../crates/adapters/broker-toss-trade" }
 

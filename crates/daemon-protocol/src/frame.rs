@@ -3,6 +3,7 @@ use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::message::Message;
+use crate::version::ProtocolVersion;
 use crate::wire::{DecodeError, EncodeError, decode, encode};
 
 pub const LENGTH_PREFIX_BYTES: usize = 4_usize;
@@ -147,19 +148,21 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
 pub async fn read_message<R: AsyncRead + Unpin>(
     reader: &mut R,
     limit: FrameLimit,
+    expected: ProtocolVersion,
 ) -> Result<Message, MessageError> {
     let body = read_frame(reader, limit)
         .await
         .map_err(MessageError::Frame)?;
-    decode(&body).map_err(MessageError::Decode)
+    decode(&body, expected).map_err(MessageError::Decode)
 }
 
 pub async fn write_message<W: AsyncWrite + Unpin>(
     writer: &mut W,
     message: &Message,
+    version: ProtocolVersion,
     limit: FrameLimit,
 ) -> Result<(), MessageError> {
-    let body = encode(message).map_err(MessageError::Encode)?;
+    let body = encode(message, version).map_err(MessageError::Encode)?;
     write_frame(writer, &body, limit)
         .await
         .map_err(MessageError::Frame)

@@ -20,4 +20,4 @@ pub use message::{
 };
 pub use token::{ConnectionToken, TOKEN_BYTES, TokenCheck, TokenFormatError};
 pub use version::{Negotiation, ProtocolVersion, VersionError, VersionRange, negotiate};
-pub use wire::{DecodeError, EncodeError, decode, encode};
+pub use wire::{DecodeError, EncodeError, decode, decode_opening, decode_reply, encode};

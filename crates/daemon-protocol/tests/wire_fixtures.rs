@@ -143,7 +143,10 @@ mod tests {
             "fixture files and message examples match one to one"
         );
         for (name, message) in examples() {
-            let mut encoded = encode(&message).expect("encode").as_bytes().to_vec();
+            let mut encoded = encode(&message, ProtocolVersion::V1)
+                .expect("encode")
+                .as_bytes()
+                .to_vec();
             encoded.push(b'\n');
             assert_eq!(
                 String::from_utf8(encoded).expect("utf-8"),
@@ -159,7 +162,7 @@ mod tests {
             let raw = read_fixture(name);
             let trimmed = raw.strip_suffix(b"\n").expect("fixture ends with newline");
             assert_eq!(
-                decode(&FrameBody::new(trimmed.to_vec())),
+                decode(&FrameBody::new(trimmed.to_vec()), ProtocolVersion::V1),
                 Ok(message),
                 "decode {name}"
             );
@@ -169,22 +172,25 @@ mod tests {
     #[test]
     fn decode_rejects_bad_utf8_bad_json_and_non_objects() {
         assert_eq!(
-            decode(&FrameBody::new(vec![b'{', 0xff_u8, b'}'])),
+            decode(
+                &FrameBody::new(vec![b'{', 0xff_u8, b'}']),
+                ProtocolVersion::V1
+            ),
             Err(DecodeError::InvalidUtf8),
             "invalid utf-8"
         );
         assert_eq!(
-            decode(&body("{\"v\":1,\"kind\":")),
+            decode(&body("{\"v\":1,\"kind\":"), ProtocolVersion::V1),
             Err(DecodeError::InvalidJson),
             "cut json"
         );
         assert_eq!(
-            decode(&body("{\"v\":1,\"kind\":\"Ping\"} {}")),
+            decode(&body("{\"v\":1,\"kind\":\"Ping\"} {}"), ProtocolVersion::V1),
             Err(DecodeError::InvalidJson),
             "trailing json"
         );
         assert_eq!(
-            decode(&body("[1,\"Ping\"]")),
+            decode(&body("[1,\"Ping\"]"), ProtocolVersion::V1),
             Err(DecodeError::NotObject),
             "array body"
         );
@@ -193,7 +199,7 @@ mod tests {
     #[test]
     fn decode_rejects_missing_invalid_and_other_versions() {
         assert_eq!(
-            decode(&body("{\"kind\":\"Ping\"}")),
+            decode(&body("{\"kind\":\"Ping\"}"), ProtocolVersion::V1),
             Err(DecodeError::MissingVersion),
             "no v"
         );
@@ -204,14 +210,14 @@ mod tests {
             "{\"v\":1.5,\"kind\":\"Ping\"}",
         ] {
             assert_eq!(
-                decode(&body(text)),
+                decode(&body(text), ProtocolVersion::V1),
                 Err(DecodeError::InvalidVersion),
                 "invalid v: {text}"
             );
         }
         let two = ProtocolVersion::try_new(2_u32).expect("v2");
         assert_eq!(
-            decode(&body("{\"v\":2,\"kind\":\"Ping\"}")),
+            decode(&body("{\"v\":2,\"kind\":\"Ping\"}"), ProtocolVersion::V1),
             Err(DecodeError::UnsupportedVersion(two)),
             "v2 body is not read leniently"
         );
@@ -256,7 +262,7 @@ mod tests {
         ];
         for text in cases {
             assert_eq!(
-                decode(&body(&text)),
+                decode(&body(&text), ProtocolVersion::V1),
                 Err(DecodeError::UnknownShape),
                 "rejected: {text}"
             );

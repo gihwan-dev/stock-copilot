@@ -8,7 +8,8 @@ mod tests {
 
     use daemon_protocol::{
         DEFAULT_MAX_FRAME_BYTES, DecodeError, FrameBody, FrameError, FrameLimit, FrameLimitError,
-        Message, MessageError, read_frame, read_message, write_frame, write_message,
+        Message, MessageError, ProtocolVersion, read_frame, read_message, write_frame,
+        write_message,
     };
     use tokio::io::{AsyncRead, ReadBuf};
 
@@ -91,7 +92,11 @@ mod tests {
             whole[2..7].to_vec(),
             whole[7..].to_vec(),
         ]);
-        let message = block_on(read_message(&mut split, FrameLimit::default_limit()));
+        let message = block_on(read_message(
+            &mut split,
+            FrameLimit::default_limit(),
+            ProtocolVersion::V1,
+        ));
         assert_eq!(message, Ok(Message::Ping), "split inside prefix and body");
     }
 
@@ -102,17 +107,17 @@ mod tests {
         let mut reader = bytes.as_slice();
         let limit = FrameLimit::default_limit();
         assert_eq!(
-            block_on(read_message(&mut reader, limit)),
+            block_on(read_message(&mut reader, limit, ProtocolVersion::V1)),
             Ok(Message::Ping),
             "first"
         );
         assert_eq!(
-            block_on(read_message(&mut reader, limit)),
+            block_on(read_message(&mut reader, limit, ProtocolVersion::V1)),
             Ok(Message::Pong),
             "second"
         );
         assert_eq!(
-            block_on(read_message(&mut reader, limit)),
+            block_on(read_message(&mut reader, limit, ProtocolVersion::V1)),
             Err(MessageError::Frame(FrameError::Closed)),
             "clean close between frames"
         );
@@ -213,7 +218,7 @@ mod tests {
             let bytes = framed(body);
             let mut slice = bytes.as_slice();
             assert_eq!(
-                block_on(read_message(&mut slice, limit)),
+                block_on(read_message(&mut slice, limit, ProtocolVersion::V1)),
                 Err(MessageError::Decode(expected)),
                 "decode error {expected:?}"
             );
@@ -226,6 +231,7 @@ mod tests {
         block_on(write_message(
             &mut out,
             &Message::Ping,
+            ProtocolVersion::V1,
             FrameLimit::default_limit(),
         ))
         .expect("write");
@@ -252,7 +258,12 @@ mod tests {
             "oversized body"
         );
         assert_eq!(
-            block_on(write_message(&mut sink, &Message::Ping, small)),
+            block_on(write_message(
+                &mut sink,
+                &Message::Ping,
+                ProtocolVersion::V1,
+                small
+            )),
             Err(MessageError::Frame(FrameError::TooLarge)),
             "oversized message"
         );

@@ -16,6 +16,14 @@ pub enum HandshakeVerdict {
 
 impl HandshakeVerdict {
     #[must_use]
+    pub const fn reply_version(self, daemon_current: ProtocolVersion) -> ProtocolVersion {
+        match self {
+            Self::Accepted(version) => version,
+            Self::Refused(_) => daemon_current,
+        }
+    }
+
+    #[must_use]
     pub fn reply(self, daemon_app_version: AppVersion, connection: ConnectionId) -> Message {
         match self {
             Self::Accepted(version) => Message::Welcome {
