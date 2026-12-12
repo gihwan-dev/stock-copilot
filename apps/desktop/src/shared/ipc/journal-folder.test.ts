@@ -42,7 +42,7 @@ test("the copy folder path is read as recorded and an empty path is refused", ()
   ).toStrictEqual({ kind: "err", error: { kind: "invalid-response" } });
 });
 
-test("the client asks for the copy folder and opens it with the fixed scope", async () => {
+test("the client asks for the copy folder and opens it with the preset scope", async () => {
   const folder = vi.fn(() => responses.getJournalFolder);
   const open = vi.fn(() => responses.openJournalFolder);
   mockCommands({ getJournalFolder: folder, openJournalFolder: open });
