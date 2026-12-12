@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum CommandId {
     AddJournalEntry,
+    AddJournalReview,
     AddWatchlist,
     AppVersion,
     BackupNow,
@@ -15,6 +16,7 @@ pub enum CommandId {
     CopyText,
     CreateChatSession,
     DeleteAllData,
+    DeleteJournalEntry,
     ExportData,
     GetAccountSelection,
     GetAiSettings,
@@ -84,8 +86,9 @@ pub enum CommandScope {
 }
 
 impl CommandId {
-    pub const ALL: [Self; 72] = [
+    pub const ALL: [Self; 74] = [
         Self::AddJournalEntry,
+        Self::AddJournalReview,
         Self::AddWatchlist,
         Self::AppVersion,
         Self::BackupNow,
@@ -97,6 +100,7 @@ impl CommandId {
         Self::CopyText,
         Self::CreateChatSession,
         Self::DeleteAllData,
+        Self::DeleteJournalEntry,
         Self::ExportData,
         Self::GetAccountSelection,
         Self::GetAiSettings,
