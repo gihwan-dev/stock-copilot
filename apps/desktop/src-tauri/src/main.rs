@@ -8647,12 +8647,35 @@ mod holdings_job_assembly_tests {
 
     #[test]
     fn daily_valuation_with_only_the_korean_market_closed_is_not_market_closed() {
-        let (_assembly, result) = today_valuation_with(
+        let (assembly, result) = today_valuation_with(
             at(3, 16),
             saturday_calendar(&Market::Kr, closed_session(3, &Market::Kr)),
             saturday_calendar(&Market::Us, session(3, &Market::Us)),
         );
-        assert_ne!(result, Ok(scheduler::TodayValuation::MarketClosed));
+        assert_eq!(
+            result,
+            Err(scheduler::JobError::PortUnavailable(String::from(
+                "valuation-closes"
+            ))),
+            "한쪽 시장만 쉬면 계좌 평가로 들어가 종가 경로까지 간다"
+        );
+        assert_eq!(recorded_valuations(&assembly), 0);
+    }
+
+    #[test]
+    fn daily_valuation_with_a_mismatched_calendar_still_fails_without_recording() {
+        let (assembly, result) = today_valuation_with(
+            at(3, 16),
+            saturday_calendar(&Market::Us, closed_session(3, &Market::Us)),
+            saturday_calendar(&Market::Us, closed_session(3, &Market::Us)),
+        );
+        assert_eq!(
+            result,
+            Err(scheduler::JobError::ExecutionFailed(String::from(
+                "CalendarMismatch"
+            )))
+        );
+        assert_eq!(recorded_valuations(&assembly), 0);
     }
 
     #[test]
