@@ -1,12 +1,11 @@
 use std::sync::{Arc, RwLock};
 
-use application::{
-    JournalRemoval, JournalReviewError, JournalWriteError, RetryDelay, SystemFailure, SystemPort,
-    SystemPortError,
-};
+use application::{JournalRemoval, JournalReviewError};
+use application::{JournalWriteError, RetryDelay, SystemFailure, SystemPort, SystemPortError};
+use domain::JournalReview;
 use domain::{
-    CalendarDate, CalendarYear, DayNumber, JournalDay, JournalEntry, JournalEntryId, JournalReview,
-    JournalText, MonthNumber, Nanosecond, OffsetSeconds, TimeError, Timestamp, UnixSeconds,
+    CalendarDate, CalendarYear, DayNumber, JournalDay, JournalEntry, JournalEntryId, JournalText,
+    MonthNumber, Nanosecond, OffsetSeconds, TimeError, Timestamp, UnixSeconds,
 };
 use tauri::test::{mock_builder, mock_context, noop_assets};
 
