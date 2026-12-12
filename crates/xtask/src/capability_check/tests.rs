@@ -29,7 +29,7 @@ const UNIT_RULES: [Rule; 18] = [
     Rule::CommandListFormat,
     Rule::ExtraPermissionFile,
     Rule::BuildHandWrittenCommands,
-    Rule::BuildNotReadingList,
+    Rule::BuildCommandManifest,
     Rule::ExtraConfig,
     Rule::Unparsable,
 ];
