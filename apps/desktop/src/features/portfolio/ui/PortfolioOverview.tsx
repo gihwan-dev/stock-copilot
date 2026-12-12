@@ -87,6 +87,7 @@ type Props = {
   >;
   readonly briefing: DockWidgetSlot;
   readonly signals: DockWidgetSlot;
+  readonly journal: DockWidgetSlot;
   readonly startup: ReactElement | undefined;
 };
 
@@ -234,6 +235,7 @@ export const PortfolioOverview = (props: Props): ReactElement => {
         ...props.reports,
         briefing: props.briefing,
         signals: props.signals,
+        journal: props.journal,
       }}
     >
       {view.status === "ready" && view.data.connection === "stored" ? (

@@ -15,6 +15,7 @@ CREATE INDEX instrument_mappings_isin_key ON instrument_mappings(upper(isin));
 CREATE UNIQUE INDEX instrument_mappings_superseded_event_key ON instrument_mappings(superseded_event_seq) WHERE superseded_event_seq IS NOT NULL;
 CREATE INDEX instrument_mappings_symbol_key ON instrument_mappings(market, upper(symbol));
 CREATE INDEX job_execution_records_by_job ON job_execution_records(job, seq);
+CREATE INDEX journal_entries_written ON journal_entries(written_seconds, written_nanos, id);
 CREATE INDEX order_submissions_by_time ON order_submissions(utc_seconds, nanos);
 CREATE INDEX proposal_drafts_instrument_current ON proposal_drafts(instrument, state, id DESC);
 CREATE INDEX proposal_drafts_proposal ON proposal_drafts(proposal_id, id DESC);
@@ -234,6 +235,16 @@ CREATE TABLE job_schedule_settings (
     hour INTEGER CHECK (hour IS NULL OR (hour >= 0 AND hour <= 23)),
     minute INTEGER CHECK (minute IS NULL OR (minute >= 0 AND minute <= 59)),
     CHECK ((hour IS NULL) = (minute IS NULL))
+) STRICT;
+CREATE TABLE journal_entries (
+    id INTEGER PRIMARY KEY,
+    entry_year INTEGER NOT NULL CHECK (entry_year BETWEEN 1 AND 9999),
+    entry_month INTEGER NOT NULL CHECK (entry_month BETWEEN 1 AND 12),
+    entry_day INTEGER NOT NULL CHECK (entry_day BETWEEN 1 AND 31),
+    body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 4000),
+    written_seconds INTEGER NOT NULL,
+    written_nanos INTEGER NOT NULL CHECK (written_nanos BETWEEN 0 AND 999999999),
+    written_offset INTEGER NOT NULL CHECK (written_offset BETWEEN -86340 AND 86340 AND written_offset % 60 = 0)
 ) STRICT;
 CREATE TABLE market_candles (
     instrument TEXT NOT NULL,

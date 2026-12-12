@@ -1,3 +1,4 @@
+add_journal_entry
 add_watchlist
 app_version
 backup_now
@@ -24,6 +25,7 @@ get_instrument_detail
 get_instruments
 get_job_activity
 get_job_schedules
+get_journal
 get_news_settings
 get_performance
 get_portfolio

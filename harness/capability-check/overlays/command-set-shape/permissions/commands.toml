@@ -1,6 +1,6 @@
-[[set]]
+[[permission]]
 identifier = "commands"
-permissions = []
+commands.allow = []
 
 [[permission]]
 identifier = "allow-everything"

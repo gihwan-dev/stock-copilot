@@ -309,5 +309,9 @@ mod rule_signal_export;
 #[cfg(test)]
 mod signal_responses_tests;
 pub use rule_signal_export::RuleSignalExportStore;
+mod journal;
 #[cfg(test)]
 mod rule_signal_export_tests;
+pub use journal::JournalStore;
+#[cfg(test)]
+mod journal_tests;

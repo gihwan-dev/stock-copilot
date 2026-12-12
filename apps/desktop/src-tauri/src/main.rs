@@ -31,6 +31,7 @@ use src_tauri::ipc::ai_settings::{AiControls, AiSettingsIpcState, BudgetApplied}
 use src_tauri::ipc::briefing::BriefingIpcState;
 use src_tauri::ipc::important_disclosures::ImportantDisclosureIpcState;
 use src_tauri::ipc::instruments::InstrumentsIpcState;
+use src_tauri::ipc::journal::JournalIpcState;
 use src_tauri::ipc::live_telemetry::LiveTelemetryClock;
 use src_tauri::ipc::news_settings::NewsSettingsIpcState;
 use src_tauri::ipc::open_external::ExternalLinkRuntime;
@@ -2635,6 +2636,16 @@ fn start_updates(handle: &tauri::AppHandle<tauri::Wry>) {
     src_tauri::ipc::updates::start(handle, Arc::new(updates::UpdateCenter::new(mode, source)));
 }
 
+fn journal_state(
+    repositories: &Arc<SqliteRepositories>,
+    clock: &Arc<platform_macos::SystemClock>,
+) -> JournalIpcState {
+    JournalIpcState::from_repository(
+        Arc::clone(repositories),
+        Arc::<platform_macos::SystemClock>::clone(clock),
+    )
+}
+
 fn product_builder(
     (scheduler_events, ui_events): (
         Arc<scheduler::SchedulerEventBridge>,
@@ -2672,6 +2683,7 @@ fn product_builder(
         .manage(RuleScorecardIpcState::from_repository(Arc::clone(
             repositories,
         )))
+        .manage(journal_state(repositories, clock))
         .manage(RuleSignalExportIpcState::from_repository(
             Arc::clone(repositories),
             Arc::<platform_macos::SystemClock>::clone(clock),
@@ -14614,5 +14626,57 @@ mod price_tick_pacing_wiring_tests {
                 .pace_price_ticks(PriceTickPacing::new(clock, PRICE_TICK_INTERVAL)),
             UiEventBinding::AlreadyBound
         );
+    }
+}
+
+#[cfg(test)]
+mod product_command_acl_tests {
+    fn listed_commands() -> Vec<String> {
+        std::fs::read_to_string("ipc/commands.txt")
+            .expect("명령 목록")
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn product_acl_allows_exactly_the_listed_commands_in_the_main_window() {
+        let mut context = super::product_context();
+        let authority = context.runtime_authority_mut();
+        let local = tauri::ipc::Origin::Local;
+        let remote = tauri::ipc::Origin::Remote {
+            url: "https://example.com".parse().expect("원격 출처"),
+        };
+        let listed = listed_commands();
+        assert!(listed.iter().any(|command| command == "get_journal"));
+        for command in &listed {
+            assert!(
+                authority
+                    .resolve_access(command, "main", "main", &local)
+                    .is_some(),
+                "{command}"
+            );
+            assert!(
+                authority
+                    .resolve_access(command, "other", "other", &local)
+                    .is_none(),
+                "{command}"
+            );
+            assert!(
+                authority
+                    .resolve_access(command, "main", "main", &remote)
+                    .is_none(),
+                "{command}"
+            );
+        }
+        for unlisted in ["approve_order", "send_order", "get_holdings_raw"] {
+            assert!(!listed.iter().any(|command| command == unlisted));
+            assert!(
+                authority
+                    .resolve_access(unlisted, "main", "main", &local)
+                    .is_none(),
+                "{unlisted}"
+            );
+        }
     }
 }

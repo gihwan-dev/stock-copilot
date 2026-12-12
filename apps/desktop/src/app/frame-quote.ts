@@ -1,8 +1,10 @@
 import {
   getDashboardResearch,
+  getJournal,
   type AllocationRow,
   type AllocationView,
   type BriefingsView,
+  type JournalView,
   type PortfolioView,
   type ResearchSection,
   type ScreenSources,
@@ -25,6 +27,7 @@ import { appText } from "./messages";
 type Part = FreeText | UiText | Ticker | EntityId | Timestamp;
 type Lines = readonly FreeText[];
 type ResearchPanel = "holdings" | "candidates" | "economy";
+type OwnPanel = ResearchPanel | "journal";
 
 const line = (parts: readonly (Part | undefined)[]): Lines => {
   const parsed = parseFreeText(
@@ -128,6 +131,11 @@ const researchLines = (section: ResearchSection): Lines => [
   ),
 ];
 
+const journalLines = (view: JournalView): Lines =>
+  view.days.flatMap((day) =>
+    day.entries.flatMap((entry) => line([entry.writtenAt, entry.text])),
+  );
+
 const loaded = async <T>(
   load: () => Promise<
     { readonly kind: "ok"; readonly value: T } | { readonly kind: "err" }
@@ -140,7 +148,7 @@ const loaded = async <T>(
 
 const screenLines = (
   sources: ScreenSources,
-  panel: Exclude<DockPanel, ResearchPanel>,
+  panel: Exclude<DockPanel, OwnPanel>,
 ): Promise<Lines> => {
   switch (panel) {
     case "overview":
@@ -158,10 +166,13 @@ const screenLines = (
 const frameLines = (
   sources: ScreenSources,
   panel: DockPanel,
-): Promise<Lines> =>
-  panel === "holdings" || panel === "candidates" || panel === "economy"
-    ? loaded(getDashboardResearch, (view) => researchLines(view[panel]))
+): Promise<Lines> => {
+  if (panel === "holdings" || panel === "candidates" || panel === "economy")
+    return loaded(getDashboardResearch, (view) => researchLines(view[panel]));
+  return panel === "journal"
+    ? loaded(getJournal, journalLines)
     : screenLines(sources, panel);
+};
 
 export const frameQuote = async (
   sources: ScreenSources,

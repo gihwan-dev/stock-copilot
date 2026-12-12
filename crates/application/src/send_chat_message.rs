@@ -76,6 +76,7 @@ fn check_app_command_tool(tool: &UntrustedText) -> AnalysisToolAllowance {
         | "app_get_signals"
         | "app_get_account_selection"
         | "app_get_principles"
+        | "app_get_journal"
         | "app_get_news_settings"
         | "app_get_ai_settings"
         | "app_set_job_schedule"

@@ -1,10 +1,31 @@
 import { useState, type ReactElement } from "react";
 import { chatCommit, chatEventValue } from "../platform/input";
-import { emptyFreeText, parseFreeText, text, type FreeText } from "../lib";
+import {
+  emptyFreeText,
+  parseFreeText,
+  text,
+  type FreeText,
+  type UiText,
+} from "../lib";
 import { Button } from "./Button";
 import { ScrollArea } from "./ScrollArea";
+type ChatInputCopy = {
+  readonly label: UiText;
+  readonly placeholder: UiText;
+  readonly hint: UiText;
+  readonly send: UiText;
+  readonly sending: UiText;
+};
+const chatCopy: ChatInputCopy = {
+  label: text("chat.label", "ko"),
+  placeholder: text("chat.placeholder", "ko"),
+  hint: text("chat.hint", "ko"),
+  send: text("chat.send", "ko"),
+  sending: text("chat.sending", "ko"),
+};
 type Props = {
   readonly onSend: (value: FreeText) => void;
+  readonly copy?: ChatInputCopy;
   readonly status?: "ready" | "sending";
   readonly draft?: FreeText;
   readonly onDraftChange?: (value: FreeText) => void;
@@ -14,6 +35,7 @@ type Props = {
 };
 type EditorProps = {
   readonly onSend: (value: FreeText) => void;
+  readonly copy: ChatInputCopy;
   readonly status?: "ready" | "sending";
   readonly initialDraft: FreeText;
   readonly draft?: FreeText | undefined;
@@ -35,6 +57,7 @@ const useDraft = (
 type Composition = "idle" | "composing" | "ending";
 const ChatField = (props: {
   readonly value: FreeText;
+  readonly copy: ChatInputCopy;
   readonly status: "ready" | "sending";
   readonly compact: "compact" | "stacked";
   readonly composition: Composition;
@@ -50,11 +73,9 @@ const ChatField = (props: {
   return (
     <textarea
       value={props.value}
-      aria-label={
-        props.compact === "compact" ? text("chat.label", "ko") : undefined
-      }
+      aria-label={props.compact === "compact" ? props.copy.label : undefined}
       placeholder={
-        props.compact === "compact" ? text("chat.placeholder", "ko") : undefined
+        props.compact === "compact" ? props.copy.placeholder : undefined
       }
       readOnly={props.status === "sending"}
       onChange={(event): void => {
@@ -79,13 +100,14 @@ const ChatField = (props: {
   );
 };
 const CompactActions = (props: {
+  readonly hint: UiText;
   readonly status: "ready" | "sending";
   readonly secondaryAction: ReactElement | undefined;
   readonly send: ReactElement;
 }): ReactElement => (
   <div className="flex items-center gap-space-3">
     <p className="flex-1 status-sentence text-caption text-ink-subtle">
-      {text("chat.hint", "ko")}
+      {props.hint}
     </p>
     <div className="flex flex-none">
       {props.status === "sending" && props.secondaryAction !== undefined
@@ -110,12 +132,13 @@ export const ChatScrollSlot = (props: {
   </div>
 );
 const StackedBody = (props: {
+  readonly label: UiText;
   readonly field: ReactElement;
   readonly button: ReactElement;
 }): ReactElement => (
   <>
     <label className="flex flex-none status-sentence flex-col gap-space-1 text-label">
-      {text("chat.label", "ko")}
+      {props.label}
       {props.field}
     </label>
     <div className="flex flex-none flex-col">{props.button}</div>
@@ -125,6 +148,7 @@ const ChatEditor = (props: EditorProps): ReactElement => {
   const [value, setValue] = useDraft(props);
   const status = props.status ?? "ready";
   const compact = props.layout === "compact" ? "compact" : "stacked";
+  const copy = props.copy;
   const [composition, setComposition] = useState<Composition>("idle");
   const send = (): void => {
     if (
@@ -140,6 +164,7 @@ const ChatEditor = (props: EditorProps): ReactElement => {
   const field = (
     <ChatField
       value={value}
+      copy={copy}
       status={status}
       compact={compact}
       composition={composition}
@@ -156,7 +181,7 @@ const ChatEditor = (props: EditorProps): ReactElement => {
       }
       onClick={send}
     >
-      {text(status === "sending" ? "chat.sending" : "chat.send", "ko")}
+      {status === "sending" ? copy.sending : copy.send}
     </Button>
   );
   return (
@@ -166,13 +191,14 @@ const ChatEditor = (props: EditorProps): ReactElement => {
         <div className="flex flex-none flex-col gap-space-2">
           {field}
           <CompactActions
+            hint={copy.hint}
             status={status}
             secondaryAction={props.secondaryAction}
             send={button}
           />
         </div>
       ) : (
-        <StackedBody field={field} button={button} />
+        <StackedBody label={copy.label} field={field} button={button} />
       )}
     </div>
   );
@@ -181,6 +207,7 @@ const ChatEditor = (props: EditorProps): ReactElement => {
 export const ChatInput = (props: Props): ReactElement => (
   <ChatEditor
     onSend={props.onSend}
+    copy={props.copy ?? chatCopy}
     status={props.status ?? "ready"}
     initialDraft={emptyFreeText}
     draft={props.draft}
@@ -207,6 +234,7 @@ export const chatInputStressWithDraft = (
     render: (): ReactElement => (
       <ChatEditor
         initialDraft={draft}
+        copy={chatCopy}
         onSend={(): void => {
           return;
         }}

@@ -9,6 +9,7 @@ export const dockTitle = {
   holdings: "보유 자산 평가" as UiText,
   candidates: "새 종목 후보" as UiText,
   economy: "경제와 산업 동향" as UiText,
+  journal: "투자 일지" as UiText,
 } as const;
 export const dockText = {
   workspace: "대시보드 위젯" as UiText,

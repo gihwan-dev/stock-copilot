@@ -11,6 +11,7 @@ const catalog = {
   "frame.holdings": { ko: "보유 자산 평가" as UiText },
   "frame.candidates": { ko: "새 종목 후보" as UiText },
   "frame.economy": { ko: "경제와 산업 동향" as UiText },
+  "frame.journal": { ko: "투자 일지" as UiText },
   "frame.asOf": { ko: "기준 시각" as UiText },
   "frame.connection.live": { ko: "실시간 조회" as UiText },
   "frame.connection.stored": { ko: "저장된 자료" as UiText },

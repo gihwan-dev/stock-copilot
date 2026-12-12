@@ -99,6 +99,7 @@ pub(crate) const MIGRATIONS: &[(&str, &str)] = &[
         "0029_signal_responses.sql",
         crate::sql::signal_responses::CREATE,
     ),
+    ("0030_journal_entries.sql", crate::sql::journal::CREATE),
 ];
 
 pub(crate) fn run(connection: &mut Connection, at: Timestamp) -> Result<(), SystemPortError> {

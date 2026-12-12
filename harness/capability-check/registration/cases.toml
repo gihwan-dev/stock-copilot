@@ -25,7 +25,7 @@ expect = ["capability:build-body"]
 [[case]]
 name = "build-missing"
 remove = ["build.rs"]
-expect = ["capability:build-body", "capability:build-not-reading-list"]
+expect = ["capability:build-body"]
 
 [[case]]
 name = "generate-handler"

@@ -1,0 +1,6 @@
+[[permission]]
+identifier = "commands"
+commands.allow = []
+
+[permission.scope]
+allow = [{ path = "*" }]

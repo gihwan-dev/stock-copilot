@@ -1,4 +1,4 @@
-[[set]]
+[[permission]]
 identifier = "commands"
 description = "harness"
-permissions = ["allow-get-holdings", "allow-list-signals"]
+commands.allow = ["get_holdings", "list_signals"]

@@ -21,6 +21,7 @@ const panels = [
   "holdings",
   "candidates",
   "economy",
+  "journal",
 ] as const;
 const group = (ids: readonly DockPanel[] = []): DockGroup => ({
   type: "tabset" as const,
