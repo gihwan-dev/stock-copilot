@@ -104,3 +104,30 @@ fn two_hangul_names_link_only_before_a_particle_or_a_non_hangul_letter() {
     assert_eq!(linked("애플은 내렸다"), ["AAPL"]);
     assert_eq!(linked("애플"), ["AAPL"]);
 }
+
+#[test]
+fn a_name_shared_by_two_listings_links_the_smaller_code_whatever_the_order() {
+    let later_first = JournalSymbolBook::new(vec![
+        listed(KnownMarket::Kr, "200000", "같은이름"),
+        listed(KnownMarket::Kr, "100000", "같은이름"),
+    ]);
+    let earlier_first = JournalSymbolBook::new(vec![
+        listed(KnownMarket::Kr, "100000", "같은이름"),
+        listed(KnownMarket::Kr, "200000", "같은이름"),
+    ]);
+    let text = JournalText::try_new("같은이름을 본다").expect("글");
+    for book in [later_first, earlier_first] {
+        let found: Vec<String> = book
+            .links(&text)
+            .into_iter()
+            .map(|symbol| symbol.symbol.as_str().to_owned())
+            .collect();
+        assert_eq!(found, ["100000"]);
+    }
+}
+
+#[test]
+fn text_that_ends_before_a_longer_name_does_not_link() {
+    assert_eq!(linked("오늘은 삼성"), Vec::<String>::new());
+    assert_eq!(linked("kodex 20"), Vec::<String>::new());
+}

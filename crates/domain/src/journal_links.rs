@@ -73,7 +73,7 @@ struct KeyBytes(usize);
 
 #[derive(Debug, Clone, Default)]
 pub struct JournalSymbolBook {
-    codes: BTreeMap<Symbol, JournalSymbol>,
+    codes: BTreeMap<Folded, JournalSymbol>,
     names: BTreeMap<Folded, JournalSymbol>,
     lengths: BTreeMap<Letter, BTreeSet<KeyBytes>>,
 }
@@ -117,7 +117,7 @@ impl JournalSymbolBook {
             if symbol.market == KnownMarket::Kr && code_shaped(&symbol.symbol) {
                 let _kept = book
                     .codes
-                    .entry(symbol.symbol.normalized_ascii())
+                    .entry(Folded::new(symbol.symbol.as_str()))
                     .or_insert_with(|| symbol.clone());
             }
             let key = Folded::new(symbol.name.as_str());
@@ -145,33 +145,35 @@ impl JournalSymbolBook {
     fn code_at(&self, text: &Folded, start: At) -> Option<(&JournalSymbol, At)> {
         let token: String = text
             .0
-            .get(start.0..)?
+            .get(start.0..)
+            .unwrap_or("")
             .chars()
             .take_while(char::is_ascii_alphanumeric)
             .collect();
         if token.len() != CODE_CHARS.0 {
             return None;
         }
-        let code = Symbol::try_new(&token).ok()?.normalized_ascii();
-        let end = start.0.checked_add(CODE_CHARS.0)?;
-        self.codes.get(&code).map(|symbol| (symbol, At(end)))
+        let end = start.0.saturating_add(CODE_CHARS.0);
+        self.codes
+            .get(&Folded(token))
+            .map(|symbol| (symbol, At(end)))
     }
 
     fn name_at(&self, text: &Folded, start: At, lead: Letter) -> Option<(&JournalSymbol, At)> {
-        let rest = text.0.get(start.0..)?;
+        let rest = text.0.get(start.0..).unwrap_or("");
         let hangul = |character| ('가'..='힣').contains(&character);
         self.lengths
             .get(&lead)?
             .iter()
             .rev()
             .find_map(|&KeyBytes(length)| {
-                let key = rest.get(..length)?;
+                let (key, after) = rest.split_at_checked(length)?;
                 let symbol = self.names.get(&Folded(key.to_owned()))?;
                 let ends_ascii = key
                     .chars()
                     .last()
                     .is_some_and(|last| last.is_ascii_alphanumeric());
-                let next = rest.get(length..)?.chars().next();
+                let next = after.chars().next();
                 let next_ascii = next.is_some_and(|character| character.is_ascii_alphanumeric());
                 let short = key.chars().count() == NAME_MIN_CHARS.0 && key.chars().all(hangul);
                 let open = next.is_none_or(|character| {
@@ -180,7 +182,7 @@ impl JournalSymbolBook {
                 if (ends_ascii && next_ascii) || (short && !open) {
                     None
                 } else {
-                    Some((symbol, At(start.0.checked_add(length)?)))
+                    Some((symbol, At(start.0.saturating_add(length))))
                 }
             })
     }
