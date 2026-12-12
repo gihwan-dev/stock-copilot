@@ -136,8 +136,11 @@ export const useHomeSignals = (): DockWidgetSlot => {
   };
 };
 
-export const useHomeJournal = (): DockWidgetSlot => ({
-  loading: useJournalActivity(),
-  meta: <JournalStamp client={journalClient} />,
-  content: <JournalPanel client={journalClient} />,
-});
+export const useHomeJournal = (): DockWidgetSlot => {
+  const open = useInstrumentSelection();
+  return {
+    loading: useJournalActivity(),
+    meta: <JournalStamp client={journalClient} />,
+    content: <JournalPanel client={journalClient} onOpenInstrument={open} />,
+  };
+};

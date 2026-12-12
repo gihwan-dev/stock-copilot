@@ -22,6 +22,7 @@ export type DetachedTask =
       readonly kind: "invalidate-queries" | "retry-queries";
       readonly client: Readonly<QueryClient>;
       readonly keys: readonly AppQueryKey[];
+      readonly afterwards?: () => void;
     }
   | {
       readonly kind: "invalidate-all" | "reset-chat";
@@ -49,7 +50,7 @@ export const detach = (task: DetachedTask): void => {
         task.keys.map((queryKey) =>
           task.client.invalidateQueries({ queryKey }),
         ),
-      ).then(ignoreFailure, ignoreFailure);
+      ).then(task.afterwards ?? ignoreFailure, ignoreFailure);
       return;
     }
   }

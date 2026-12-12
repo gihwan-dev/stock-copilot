@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use application::{
     AiRunId, ChatSessionId, ChatTurnId, JournalWriteError, SystemPortError, ToolName,
 };
+use application::{JournalRemoval, JournalReviewError};
+use domain::JournalReview;
 use domain::{
     CalendarDate, CalendarYear, DayNumber, JournalDay, JournalEntry, JournalEntryId, JournalText,
     MonthNumber, Nanosecond, OffsetSeconds, Timestamp, UnixSeconds,
@@ -42,6 +44,25 @@ impl JournalSource for Notes {
     }
 
     fn write(&self, _text: JournalText) -> BoxFuture<'_, Result<JournalEntry, JournalWriteError>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn reviews(&self) -> BoxFuture<'_, Result<Vec<JournalReview>, SystemPortError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    fn review(
+        &self,
+        _entry: JournalEntryId,
+        _text: JournalText,
+    ) -> BoxFuture<'_, Result<JournalReview, JournalReviewError>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn remove(
+        &self,
+        _entry: JournalEntryId,
+    ) -> BoxFuture<'_, Result<JournalRemoval, SystemPortError>> {
         Box::pin(std::future::pending())
     }
 }

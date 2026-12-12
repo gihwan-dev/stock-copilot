@@ -843,3 +843,9 @@ pub use journal::{
     JournalReadLimit, JournalRepository, JournalWriteError, NewJournalEntry, ReadJournal,
     WriteJournalEntry,
 };
+mod journal_review;
+pub use journal_review::{
+    JournalRemoval, JournalRemovalRepository, JournalReviewAppend, JournalReviewError,
+    JournalReviewRepository, NewJournalReview, ReadJournalReviews, RemoveJournalEntry,
+    WriteJournalReview,
+};

@@ -7,6 +7,7 @@ import {
   type CandleCanvasScene,
   type CandleThemePalette,
   type CanvasSegment,
+  type EntityId,
   type FreeText,
   type InspectorScene,
 } from "../lib";
@@ -210,4 +211,12 @@ export const paintInspectorCanvas = (scene: InspectorScene): void => {
   const halo = readTokenColor("--color-surface-raised");
   drawInspectorFill(fill, plan, pri);
   drawInspector(canvas, plan, { d, pri, halo });
+};
+export const focusFirstTarget = (ids: readonly EntityId[]): void => {
+  requestAnimationFrame((): void => {
+    const found = ids
+      .map((id) => document.getElementById(id))
+      .find((node) => node !== null);
+    (found?.querySelector<HTMLElement>("textarea") ?? found)?.focus();
+  });
 };

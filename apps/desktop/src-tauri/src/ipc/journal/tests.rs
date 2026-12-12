@@ -1,6 +1,8 @@
 use std::sync::{Arc, RwLock};
 
+use application::{JournalRemoval, JournalReviewError};
 use application::{JournalWriteError, RetryDelay, SystemFailure, SystemPort, SystemPortError};
+use domain::JournalReview;
 use domain::{
     CalendarDate, CalendarYear, DayNumber, JournalDay, JournalEntry, JournalEntryId, JournalText,
     MonthNumber, Nanosecond, OffsetSeconds, TimeError, Timestamp, UnixSeconds,
@@ -107,6 +109,28 @@ impl JournalSource for Fake {
             }
         })
     }
+
+    fn reviews(&self) -> BoxFuture<'_, Result<Vec<JournalReview>, SystemPortError>> {
+        Box::pin(std::future::ready(match self.mode {
+            Mode::Working | Mode::BadClock => Ok(Vec::new()),
+            Mode::Broken => Err(broken()),
+        }))
+    }
+
+    fn review(
+        &self,
+        _entry: JournalEntryId,
+        _text: JournalText,
+    ) -> BoxFuture<'_, Result<JournalReview, JournalReviewError>> {
+        Box::pin(std::future::ready(Err(JournalReviewError::NoEntry)))
+    }
+
+    fn remove(
+        &self,
+        _entry: JournalEntryId,
+    ) -> BoxFuture<'_, Result<JournalRemoval, SystemPortError>> {
+        Box::pin(std::future::ready(Ok(JournalRemoval::AlreadyGone)))
+    }
 }
 
 fn recent() -> GetJournalRequest {
@@ -154,6 +178,8 @@ fn get_journal_shows_days_in_korean_time() {
                     id: String::from("3"),
                     text: String::from("환율이 올랐다"),
                     written_at: String::from("2026-12-11T00:00:00+09:00"),
+                    symbols: Vec::new(),
+                    reviews: Vec::new(),
                 }],
             },
             UiJournalDay {
@@ -163,11 +189,15 @@ fn get_journal_shows_days_in_korean_time() {
                         id: String::from("1"),
                         text: String::from("반도체 비중 점검"),
                         written_at: String::from("2026-12-10T09:00:00+09:00"),
+                        symbols: Vec::new(),
+                        reviews: Vec::new(),
                     },
                     UiJournalEntry {
                         id: String::from("2"),
                         text: String::from("내일 다시 본다"),
                         written_at: String::from("2026-12-10T10:00:00+09:00"),
+                        symbols: Vec::new(),
+                        reviews: Vec::new(),
                     },
                 ],
             },
@@ -212,6 +242,8 @@ fn add_journal_entry_validates_and_returns_the_saved_entry() {
             id: String::from("7"),
             text: String::from("오늘은 관망한다"),
             written_at: String::from("2026-12-11T01:00:00+09:00"),
+            symbols: Vec::new(),
+            reviews: Vec::new(),
         }
     );
     assert_eq!(

@@ -35,7 +35,7 @@ const mountSource = `
   };
 `;
 
-const note = "채팅에서 물어보면 AI가 이 일지를 읽고 참고해요.";
+const note = "채팅에서 부탁하면 AI가 이 일지를 읽고 글 아래에 리뷰를 달아요.";
 const saveFailed = "저장하지 못했어요. 적은 글은 그대로 두었어요.";
 const tooLong = "한 번에 4,000자까지 적을 수 있어요. 나눠서 적어 주세요.";
 const emptyTitle = "아직 적은 일지가 없어요";

@@ -95,6 +95,7 @@ fn check_app_command_tool(tool: &UntrustedText) -> AnalysisToolAllowance {
         | "app_set_aliases"
         | "app_set_task_model"
         | "app_set_budget_percent"
+        | "app_add_journal_review"
         | "app_request_order_approval" => AnalysisToolAllowance::Allowed,
         _ => AnalysisToolAllowance::Forbidden,
     }

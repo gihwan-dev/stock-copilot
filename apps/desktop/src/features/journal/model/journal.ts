@@ -11,6 +11,7 @@ import {
   toScreenState,
   type IpcFailure,
   type JournalClient,
+  type JournalRemovedView,
   type JournalView,
   type JournalWrittenView,
   type ScreenState,
@@ -21,12 +22,14 @@ import {
   parseInputValue,
   queryKeys,
   screenKeys,
+  type EntityId,
   type FreeText,
   type Result,
 } from "../../../shared/lib";
-import { detach } from "../../../shared/platform";
+import { detach, focusFirstTarget } from "../../../shared/platform";
 
 const journalWriteKey = ["journal", "write"] as const;
+const journalRemoveKey = ["journal", "remove"] as const;
 
 const invalidInput: Result<JournalWrittenView, IpcFailure> = err({
   kind: "command",
@@ -149,11 +152,62 @@ export const useJournalWriter = (
   };
 };
 
-type JournalActivity = "idle" | "reading" | "writing";
+export type JournalRemoveState = "idle" | "pending" | "failed";
+
+const removeState = (
+  reply: Result<JournalRemovedView, IpcFailure> | undefined,
+): JournalRemoveState =>
+  reply === undefined || reply.kind === "ok" ? "idle" : "failed";
+
+type Removal = {
+  readonly entryId: EntityId;
+  readonly focusAfter: readonly EntityId[];
+};
+
+export const useJournalRemover = (
+  client: JournalClient,
+): {
+  readonly state: JournalRemoveState;
+  readonly failedEntry: EntityId | undefined;
+  readonly remove: (removal: Removal) => void;
+  readonly clear: () => void;
+} => {
+  const queryClient = useQueryClient();
+  const mutation = useMutation({
+    mutationKey: journalRemoveKey,
+    mutationFn: (removal: Removal) => client.remove(removal.entryId),
+    onSuccess: (reply, removal): void => {
+      if (reply.kind === "err") return;
+      detach({
+        kind: "invalidate-queries",
+        client: queryClient,
+        keys: [queryKeys.journal],
+        afterwards: (): void => {
+          focusFirstTarget(removal.focusAfter);
+        },
+      });
+    },
+  });
+  const state = mutation.isPending ? "pending" : removeState(mutation.data);
+  return {
+    state,
+    failedEntry: state === "failed" ? mutation.variables?.entryId : undefined,
+    remove: (removal): void => {
+      mutation.mutate(removal);
+    },
+    clear: (): void => {
+      mutation.reset();
+    },
+  };
+};
+
+type JournalActivity = "idle" | "reading" | "writing" | "removing";
 
 export const useJournalActivityPhase = (): JournalActivity => {
   const writing = useIsMutating({ mutationKey: journalWriteKey });
+  const removing = useIsMutating({ mutationKey: journalRemoveKey });
   const reading = useIsFetching({ queryKey: screenKeys.journal });
   if (writing > 0) return "writing";
+  if (removing > 0) return "removing";
   return reading > 0 ? "reading" : "idle";
 };

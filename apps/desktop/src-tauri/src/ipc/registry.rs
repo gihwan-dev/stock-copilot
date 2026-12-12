@@ -53,7 +53,7 @@ fn product_commands<R: Runtime>() -> Commands<R> {
         instruments::add_watchlist::<tauri::Wry>, estimate_activity::run_instrument_estimate::<tauri::Wry>,
         instruments::remove_watchlist::<tauri::Wry>, estimate_activity::cancel_instrument_estimate::<tauri::Wry>,
         thesis::wire::get_thesis::<tauri::Wry>, signals::get_signals::<tauri::Wry>,
-        super::journal::get_journal::<tauri::Wry>, super::journal::add_journal_entry::<tauri::Wry>,
+        super::journal::get_journal::<tauri::Wry>, super::journal::add_journal_entry::<tauri::Wry>, super::journal::add_journal_review::<tauri::Wry>, super::journal::delete_journal_entry::<tauri::Wry>,
         signals::skip_signal::<tauri::Wry>, signals::skip_signal_occurrence::<tauri::Wry>,
         system_data::get_account_selection::<tauri::Wry>,
         system_data::select_account::<tauri::Wry>,

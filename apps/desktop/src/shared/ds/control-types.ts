@@ -1,4 +1,4 @@
-import type { UiText, InputValue } from "../lib";
+import type { EntityId, UiText, InputValue } from "../lib";
 import type { SizeToken } from "./tokens";
 export type ControlSize = Extract<
   SizeToken,
@@ -19,6 +19,7 @@ export type ButtonProps = {
   readonly type?: "button" | "submit";
   readonly onClick?: () => void;
   readonly "aria-label"?: UiText;
+  readonly "aria-describedby"?: EntityId | undefined;
 };
 
 export type Action = {

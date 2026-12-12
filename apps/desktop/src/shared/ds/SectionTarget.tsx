@@ -9,7 +9,9 @@ export type SectionPosition = {
     | "positions"
     | "daily-briefing"
     | "signals"
-    | "allocation";
+    | "allocation"
+    | "journal"
+    | "journal-composer";
   readonly source?: EntityId;
 };
 export const SectionTarget = (props: {

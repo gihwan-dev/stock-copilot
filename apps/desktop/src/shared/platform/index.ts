@@ -48,7 +48,7 @@ export const mountApp = (app: Readonly<ReactElement>): void => {
   const container = document.getElementById("root");
   if (container !== null) createRoot(container).render(app);
 };
-export { readCanvasTheme } from "./canvasTheme";
+export { focusFirstTarget, readCanvasTheme } from "./canvasTheme";
 
 export const useCanvasChartTheme = (
   theme: "light" | "dark",

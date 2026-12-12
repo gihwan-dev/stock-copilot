@@ -63,6 +63,8 @@ test("a written entry reports its day and the saved entry", () => {
         id: responses.addJournalEntry.entry.id,
         text: responses.addJournalEntry.entry.text,
         writtenAt: responses.addJournalEntry.entry.written_at,
+        symbols: [],
+        reviews: [],
       },
     },
   });

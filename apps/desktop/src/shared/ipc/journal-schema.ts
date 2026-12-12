@@ -9,6 +9,9 @@ import {
 import type {
   JournalDayView,
   JournalEntryView,
+  JournalRemovedView,
+  JournalReviewView,
+  JournalSymbolView,
   JournalView,
   JournalWrittenView,
 } from "./journal-views";
@@ -32,16 +35,44 @@ const noteText = z
     return z.NEVER;
   });
 
-const entrySchema = z
+const symbolSchema = z
+  .strictObject({
+    symbol: entityId,
+    market: z.enum(["KR", "US"]),
+    name: noteText,
+  })
+  .transform((raw): JournalSymbolView => ({
+    symbol: raw.symbol,
+    market: raw.market,
+    name: raw.name,
+  }));
+
+const reviewSchema = z
   .strictObject({
     id: entityId,
     text: noteText,
     written_at: wireTimestamp,
   })
+  .transform((raw): JournalReviewView => ({
+    id: raw.id,
+    text: raw.text,
+    writtenAt: raw.written_at,
+  }));
+
+const entrySchema = z
+  .strictObject({
+    id: entityId,
+    text: noteText,
+    written_at: wireTimestamp,
+    symbols: z.array(symbolSchema),
+    reviews: z.array(reviewSchema),
+  })
   .transform((raw): JournalEntryView => ({
     id: raw.id,
     text: raw.text,
     writtenAt: raw.written_at,
+    symbols: raw.symbols,
+    reviews: raw.reviews,
   }));
 
 const daySchema = z
@@ -77,6 +108,21 @@ const writtenSchema = z
     date: raw.date,
     entry: raw.entry,
   }));
+
+const removedSchema = z
+  .strictObject({
+    entry_id: entityId,
+    outcome: z.enum(["removed", "already-gone"]),
+  })
+  .transform((raw): JournalRemovedView => ({
+    entryId: raw.entry_id,
+    outcome: raw.outcome,
+  }));
+
+export const settleJournalRemoved = (
+  outcome: WireOutcome,
+): Result<JournalRemovedView, IpcFailure> =>
+  settleWithSchema(outcome, removedSchema);
 
 export const settleJournal = (
   outcome: WireOutcome,

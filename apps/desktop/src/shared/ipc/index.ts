@@ -228,6 +228,7 @@ export type {
   JournalClient,
   JournalDayView,
   JournalEntryView,
+  JournalRemovedView,
   JournalView,
   JournalWrittenView,
 } from "./journal-views";

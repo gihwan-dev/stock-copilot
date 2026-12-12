@@ -27,6 +27,7 @@ export const ButtonVariant = (props: ButtonProps): ReactElement => {
         type={props.type ?? "button"}
         disabled={props.disabled === "disabled"}
         aria-label={props["aria-label"]}
+        aria-describedby={props["aria-describedby"]}
         onClick={(): void => {
           if (props.onClick !== undefined) props.onClick();
         }}
@@ -40,6 +41,7 @@ export const ButtonVariant = (props: ButtonProps): ReactElement => {
       type={props.type ?? "button"}
       disabled={props.disabled === "disabled"}
       aria-label={props["aria-label"]}
+      aria-describedby={props["aria-describedby"]}
       onClick={(): void => {
         if (props.onClick !== undefined) props.onClick();
       }}
