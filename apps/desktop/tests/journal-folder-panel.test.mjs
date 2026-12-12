@@ -47,6 +47,11 @@ const openButton = (view) =>
     (b) => b.textContent === "폴더 열기",
   );
 
+const lineWith = (view, text) =>
+  Array.from(view.container.querySelectorAll("p, span")).find(
+    (node) => node.textContent === text,
+  );
+
 const folderStatus = (view) =>
   Array.from(view.container.querySelectorAll("[aria-live='polite']")).find(
     (node) =>
@@ -125,9 +130,16 @@ test("while the path loads or when it is missing the open button stays disabled 
     await until(w, () => has(view, loadingText), "loading line");
     assert.equal(openButton(view)?.disabled, true);
     assert.ok(has(view, label));
+    const loadingClass = lineWith(view, loadingText)?.className;
+    assert.ok(loadingClass?.split(" ").includes("text-caption"));
     release();
     await until(w, () => has(view, w.responses.getJournalFolder.path), "path");
     assert.equal(openButton(view)?.disabled, false);
+    assert.equal(
+      lineWith(view, w.responses.getJournalFolder.path)?.className,
+      loadingClass,
+      "the path line keeps the loading line's type style and height",
+    );
   } finally {
     bundle.close();
   }
@@ -143,6 +155,9 @@ test("while the path loads or when it is missing the open button stays disabled 
     const view = w.mountPanel();
     await until(w, () => has(view, missing), "missing line");
     assert.equal(openButton(view)?.disabled, true);
+    assert.ok(
+      lineWith(view, missing)?.className.split(" ").includes("text-caption"),
+    );
   } finally {
     other.close();
   }

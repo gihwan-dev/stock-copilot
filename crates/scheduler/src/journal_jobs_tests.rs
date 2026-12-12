@@ -61,8 +61,8 @@ fn journal_review_job_maps_each_outcome_and_passes_failures_through() {
         .expect("런타임");
     let cases = [
         (
-            Ok(JournalReviewJobOutcome::Reviewed),
-            Ok(JobRunDetail::new("journal_review_saved", 1)),
+            Ok(JournalReviewJobOutcome::Reviewed(2)),
+            Ok(JobRunDetail::new("journal_review_saved", 2)),
         ),
         (
             Ok(JournalReviewJobOutcome::NoEntries),

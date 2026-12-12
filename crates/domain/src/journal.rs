@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::{CalendarDate, OffsetSeconds, TimeError, Timestamp};
+use crate::{CalendarDate, OffsetSeconds, SpanSeconds, TimeError, Timestamp};
 
 #[cfg(test)]
 mod review_day_tests;
@@ -8,7 +8,7 @@ mod review_day_tests;
 mod tests;
 
 const JOURNAL_DAY_OFFSET: OffsetSeconds = OffsetSeconds::new(32_400);
-const JOURNAL_REVIEW_DAY_OFFSET: OffsetSeconds = OffsetSeconds::new(-10_800);
+const JOURNAL_YESTERDAY_OFFSET: OffsetSeconds = OffsetSeconds::new(-54_000);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalTextError {
@@ -81,8 +81,34 @@ pub fn journal_date(written_at: Timestamp) -> Result<CalendarDate, TimeError> {
     written_at.date_at_offset(JOURNAL_DAY_OFFSET)
 }
 
-pub fn journal_review_day(now: Timestamp) -> Result<CalendarDate, TimeError> {
-    now.date_at_offset(JOURNAL_REVIEW_DAY_OFFSET)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JournalReviewCutoff(OffsetSeconds);
+
+impl JournalReviewCutoff {
+    pub fn after_kst_midnight(since: SpanSeconds) -> Result<Self, TimeError> {
+        match i32::try_from(*since.as_u64()) {
+            Ok(seconds) if seconds < 86_400 && seconds.checked_rem(60) == Some(0) => {
+                let threshold = seconds.max(43_200);
+                Ok(Self(OffsetSeconds::new(
+                    JOURNAL_DAY_OFFSET.as_i32().saturating_sub(threshold),
+                )))
+            }
+            Ok(_) | Err(_) => Err(TimeError::InvalidComponent),
+        }
+    }
+}
+
+pub fn journal_review_days(
+    now: Timestamp,
+    cutoff: JournalReviewCutoff,
+) -> Result<Vec<CalendarDate>, TimeError> {
+    let today = journal_date(now)?;
+    let yesterday = now.date_at_offset(JOURNAL_YESTERDAY_OFFSET)?;
+    if now.date_at_offset(cutoff.0) == Ok(today) {
+        Ok(vec![yesterday, today])
+    } else {
+        Ok(vec![yesterday])
+    }
 }
 
 #[must_use]

@@ -12,7 +12,7 @@ pub const JOURNAL_REVIEW_MINUTE_KST: u8 = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalReviewJobOutcome {
-    Reviewed,
+    Reviewed(u32),
     NoEntries,
     AlreadyReviewed,
 }
@@ -58,7 +58,9 @@ impl<P: JournalReviewPort> ScheduledJob for JournalReviewJob<P> {
     fn run(&self, now: Timestamp) -> JobFuture<'_> {
         Box::pin(async move {
             let detail = match self.port.review_journal_day(now).await? {
-                JournalReviewJobOutcome::Reviewed => JobRunDetail::new("journal_review_saved", 1),
+                JournalReviewJobOutcome::Reviewed(count) => {
+                    JobRunDetail::new("journal_review_saved", count)
+                }
                 JournalReviewJobOutcome::NoEntries => {
                     JobRunDetail::new("journal_review_no_entries", 0)
                 }

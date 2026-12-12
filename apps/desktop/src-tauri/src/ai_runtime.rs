@@ -137,10 +137,49 @@ pub trait McpRunSession: Send + Sync + 'static {
     fn revoke(&self) {}
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpToolScope {
+    AllTools,
+    ReadOnly,
+}
+
+#[must_use]
+pub const fn mcp_tool_scope(purpose: RunPurpose) -> McpToolScope {
+    match purpose {
+        RunPurpose::JournalReview => McpToolScope::ReadOnly,
+        RunPurpose::Chat
+        | RunPurpose::WebCollection
+        | RunPurpose::MorningBriefing
+        | RunPurpose::IntradayMonitoring
+        | RunPurpose::ClosingReview
+        | RunPurpose::UsMarketCheck
+        | RunPurpose::Estimate
+        | RunPurpose::DeepResearch
+        | RunPurpose::CandidateDiscovery
+        | RunPurpose::WeeklyReview
+        | RunPurpose::NewsClassification
+        | RunPurpose::NewsSummary
+        | RunPurpose::ThesisReview
+        | RunPurpose::ClaimVerification
+        | RunPurpose::PairedComparison => McpToolScope::AllTools,
+    }
+}
+
 pub trait RunMcpHost: Send + Sync {
     type Session: McpRunSession;
 
     fn open(&self, run: &AiRunId) -> Result<Self::Session, InformationError>;
+
+    fn open_scoped(
+        &self,
+        run: &AiRunId,
+        scope: McpToolScope,
+    ) -> Result<Self::Session, InformationError> {
+        match scope {
+            McpToolScope::AllTools => self.open(run),
+            McpToolScope::ReadOnly => Err(InformationError::Unavailable(ResetTime::NotProvided)),
+        }
+    }
 }
 
 pub type ObserverFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
@@ -707,7 +746,9 @@ impl<A: AttachableAi, H: RunMcpHost> AiProvider for McpAttachedAi<A, H> {
                 })
             }
             RunKind::Analysis => {
-                let session = self.host.open(spec.id())?;
+                let session = self
+                    .host
+                    .open_scoped(spec.id(), mcp_tool_scope(spec.purpose()))?;
                 let entry = self.runs.record(&spec);
                 let inner = match self.inner.run_with_mcp(spec, session.link()?).await {
                     Ok(stream) => stream,
@@ -750,7 +791,9 @@ impl<A: AttachableAi, H: RunMcpHost> AiProvider for McpAttachedAi<A, H> {
                 })
             }
             RunKind::Analysis => {
-                let session = self.host.open(spec.id())?;
+                let session = self
+                    .host
+                    .open_scoped(spec.id(), mcp_tool_scope(spec.purpose()))?;
                 let entry = self.runs.record(&spec);
                 let inner = match self
                     .inner
@@ -892,6 +935,7 @@ pub struct McpServerHost<C, P, L> {
     inspector: PeerInspectorMode<P>,
     config: McpServerConfig,
     registry: Arc<ToolRegistry>,
+    read_only_registry: Arc<ToolRegistry>,
     ledger: ToolLedgerMode<L>,
     base_dir: PathBuf,
     bridge: BridgeLocation,
@@ -927,11 +971,13 @@ impl<C, P, L> fmt::Debug for McpServerHostParts<C, P, L> {
 impl<C, P, L> McpServerHost<C, P, L> {
     #[must_use]
     pub fn new(parts: McpServerHostParts<C, P, L>) -> Self {
+        let read_only_registry = Arc::new(parts.registry.read_only());
         Self {
             clock: parts.clock,
             inspector: parts.inspector,
             config: parts.config,
             registry: parts.registry,
+            read_only_registry,
             ledger: parts.ledger,
             base_dir: parts.base_dir,
             bridge: parts.bridge,
@@ -941,6 +987,14 @@ impl<C, P, L> McpServerHost<C, P, L> {
     #[must_use]
     pub fn registry(&self) -> &ToolRegistry {
         &self.registry
+    }
+
+    #[must_use]
+    pub fn scoped_registry(&self, scope: McpToolScope) -> &Arc<ToolRegistry> {
+        match scope {
+            McpToolScope::AllTools => &self.registry,
+            McpToolScope::ReadOnly => &self.read_only_registry,
+        }
     }
 }
 
@@ -953,13 +1007,21 @@ where
     type Session = McpServerSession<C>;
 
     fn open(&self, run: &AiRunId) -> Result<Self::Session, InformationError> {
+        self.open_scoped(run, McpToolScope::AllTools)
+    }
+
+    fn open_scoped(
+        &self,
+        run: &AiRunId,
+        scope: McpToolScope,
+    ) -> Result<Self::Session, InformationError> {
         let unavailable = |_error| InformationError::Unavailable(ResetTime::NotProvided);
         let bridge = self.bridge.executable().ok_or_else(missing)?;
         ensure_private_dir(&self.base_dir).map_err(unavailable)?;
         let socket = RunSocketSpec::generate_under(&self.base_dir)
             .map_err(|_error| InformationError::Unavailable(ResetTime::NotProvided))?;
         let deps = RunServerDeps::new(Arc::clone(&self.clock), self.inspector.clone(), self.config)
-            .with_tools(Arc::clone(&self.registry), self.ledger.clone());
+            .with_tools(Arc::clone(self.scoped_registry(scope)), self.ledger.clone());
         let request = RunServerRequest::new(
             RunIdentity::new(run.clone(), RunKind::Analysis),
             socket,

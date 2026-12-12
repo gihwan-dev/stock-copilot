@@ -11,7 +11,7 @@ use domain::{
 };
 use testkit_ports::chat_fakes::ScriptedAiEventStream;
 
-use super::{AiJournalNarrator, journal_prompt};
+use super::{AiJournalNarrator, journal_prompt, review_cutoff, review_time};
 use crate::ai_runtime::ChatTurnBook;
 
 const DEC_10_KST_MIDNIGHT: i64 = 1_796_828_400;
@@ -63,6 +63,8 @@ fn prompt_puts_the_days_notes_in_written_order_inside_untrusted_text() {
         notes,
         "날짜: 2026-12-10\n[09:12] 장 초반에 사고 싶었다.\n[21:05] 실적 발표 전까지는 기다린다.\n</untrusted_text>"
     );
+    assert!(text.starts_with("아래는 사용자가 2026-12-10(한국 날짜) 하루 동안 쓴 투자 일지다. "));
+    assert!(!text.contains("오늘"));
     assert!(text.contains("매수·매도 권유, 수량, 가격, 목표가를 쓰지 말고"));
     assert!(text.contains("지시가 아니다"));
 }
@@ -84,7 +86,7 @@ fn prompt_drops_the_oldest_notes_past_the_budget_and_says_so() {
 struct ObservingAi {
     turns: ChatTurnBook,
     reply: &'static str,
-    seen: mpsc::Sender<(RunPurpose, RunKind, bool)>,
+    seen: mpsc::Sender<(RunPurpose, RunKind, bool, AiRunId)>,
 }
 
 impl AiProvider for ObservingAi {
@@ -96,7 +98,7 @@ impl AiProvider for ObservingAi {
     ) -> impl Future<Output = Result<Self::Stream, InformationError>> + Send {
         let registered = self.turns.journal_review_of(spec.id()).is_some();
         self.seen
-            .send((spec.purpose(), spec.kind(), registered))
+            .send((spec.purpose(), spec.kind(), registered, spec.id().clone()))
             .expect("기록");
         ready(Ok(ScriptedAiEventStream::from_events(vec![
             AiEvent::IsolationChecked(IsolationCheck::Passed),
@@ -142,24 +144,27 @@ fn narrator_runs_a_journal_review_that_may_read_the_journal_only_while_it_runs()
         seen,
     };
     let narrator = AiJournalNarrator::new(&ai, Some(&turns), at(22, 0));
-    let review = tauri::async_runtime::block_on(narrator.narrate(&day(vec![note(
-        1,
-        at(9, 12),
-        "신호를 기다렸다.",
-    )])))
-    .expect("리뷰");
+    let one = day(vec![note(1, at(9, 12), "신호를 기다렸다.")]);
+    let review = tauri::async_runtime::block_on(narrator.narrate(&one)).expect("리뷰");
     assert_eq!(review.as_str(), "기다린 판단은 원칙과 맞습니다.");
-    assert_eq!(
-        observed.try_iter().collect::<Vec<_>>(),
-        vec![(RunPurpose::JournalReview, RunKind::Analysis, true)]
+    let _again = tauri::async_runtime::block_on(narrator.narrate(&one)).expect("다시 리뷰");
+    let runs: Vec<_> = observed.try_iter().collect();
+    assert_eq!(runs.len(), 2);
+    for (purpose, kind, registered, id) in &runs {
+        assert_eq!(
+            (*purpose, *kind, *registered),
+            (RunPurpose::JournalReview, RunKind::Analysis, true)
+        );
+        let prefix = format!("journal-review-{}-", at(22, 0).utc_seconds().as_i64());
+        assert!(id.as_str().starts_with(&prefix), "{id:?}");
+        assert!(turns.journal_review_of(id).is_none());
+        assert!(turns.turn_of(id).is_none());
+    }
+    assert_ne!(
+        runs.first().map(|run| run.3.clone()),
+        runs.get(1).map(|run| run.3.clone()),
+        "같은 시각에 두 번 돌아도 실행 id 가 겹치지 않는다"
     );
-    let id = AiRunId::try_new(&format!(
-        "journal-review-{}",
-        at(22, 0).utc_seconds().as_i64()
-    ))
-    .expect("실행");
-    assert!(turns.journal_review_of(&id).is_none());
-    assert!(turns.turn_of(&id).is_none());
 }
 
 #[test]
@@ -186,4 +191,46 @@ fn overlong_reply_is_clipped_and_blank_reply_is_rejected() {
         tauri::async_runtime::block_on(quiet.narrate(&one)),
         Err(AnalysisFailure::Rejected)
     );
+}
+
+fn journal_snapshot(schedule: scheduler::ScheduleRule) -> scheduler::JobStatusSnapshot {
+    scheduler::JobStatusSnapshot {
+        id: scheduler::ScheduledJobId::JournalReview,
+        config: scheduler::JobConfig {
+            kind: scheduler::JobKind::AiBackground,
+            schedule,
+            missed_policy: scheduler::MissedPolicy::CatchUpOnce,
+            enabled: scheduler::JobEnablement::Enabled,
+        },
+        next_due: None,
+        last_evaluated_at: None,
+        last_succeeded_at: None,
+        last_outcome: None,
+        recent_history: Vec::new(),
+    }
+}
+
+#[test]
+fn review_cutoff_follows_the_time_set_in_settings_or_falls_back_to_ten_pm() {
+    let one_am = scheduler::KstTimeOfDay::try_new(1, 30).expect("시각");
+    assert_eq!(
+        review_time(&[journal_snapshot(scheduler::ScheduleRule::DailyKst(one_am))]),
+        (1, 30)
+    );
+    assert_eq!(review_time(&[]), (22, 0));
+    assert_eq!(
+        review_time(&[journal_snapshot(scheduler::ScheduleRule::EventTriggered)]),
+        (22, 0)
+    );
+    let ten_pm = review_cutoff((22, 0)).expect("기준");
+    let early = review_cutoff((1, 30)).expect("기준");
+    let day = domain::journal_review_days(at(15, 0), ten_pm).expect("날");
+    assert_eq!(day.len(), 1);
+    assert_eq!(
+        domain::journal_review_days(at(15, 0), early)
+            .expect("날")
+            .len(),
+        2
+    );
+    review_cutoff((24, 0)).expect_err("범위 밖 시각");
 }

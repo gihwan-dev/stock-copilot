@@ -681,13 +681,17 @@ fn remove_stored_files(data_directory: &Path) -> Result<(), application::SystemP
     if cli_versions.exists() {
         std::fs::remove_file(&cli_versions).map_err(|_locked| storage_failure())?;
     }
-    let exports = data_directory.join(RULE_SIGNAL_EXPORTS_PARENT);
-    match std::fs::symlink_metadata(&exports) {
+    remove_stored_tree(&data_directory.join(RULE_SIGNAL_EXPORTS_PARENT))?;
+    remove_stored_tree(&src_tauri::journal_mirror::journal_folder(data_directory))
+}
+
+fn remove_stored_tree(path: &Path) -> Result<(), application::SystemPortError> {
+    match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() || meta.is_file() => {
-            std::fs::remove_file(&exports).map_err(|_locked| storage_failure())
+            std::fs::remove_file(path).map_err(|_locked| storage_failure())
         }
         Ok(meta) if meta.is_dir() => {
-            std::fs::remove_dir_all(&exports).map_err(|_locked| storage_failure())
+            std::fs::remove_dir_all(path).map_err(|_locked| storage_failure())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Ok(_) | Err(_) => Err(storage_failure()),

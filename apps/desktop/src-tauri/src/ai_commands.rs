@@ -31,6 +31,8 @@ mod shape;
 #[cfg(test)]
 mod journal_review_tests;
 #[cfg(test)]
+mod journal_run_tests;
+#[cfg(test)]
 mod journal_tests;
 #[cfg(test)]
 mod tests;

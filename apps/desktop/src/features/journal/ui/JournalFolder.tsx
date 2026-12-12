@@ -32,7 +32,7 @@ const FolderPath = (props: {
         </Text>
       );
     case "ready":
-      return <DataText value={props.folder.folder.path} variant="code" />;
+      return <DataText value={props.folder.folder.path} variant="caption" />;
   }
 };
 

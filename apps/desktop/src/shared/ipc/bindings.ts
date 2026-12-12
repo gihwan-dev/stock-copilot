@@ -4330,6 +4330,7 @@ export type UiTelemetryTaskKind =
   | "holdings-sync"
   | "transactions-sync"
   | "briefing"
+  | "journal-review"
   | "research"
   | "estimate"
   | "backfill"

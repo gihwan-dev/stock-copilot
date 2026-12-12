@@ -4,8 +4,9 @@ use std::sync::RwLock;
 use std::task::{Context, Poll, Waker};
 
 use domain::{
-    JournalDay, JournalEntry, JournalEntryId, JournalReview, JournalReviewId, JournalText,
-    Nanosecond, OffsetSeconds, Timestamp, UnixSeconds, journal_date,
+    JournalDay, JournalEntry, JournalEntryId, JournalReview, JournalReviewCutoff, JournalReviewId,
+    JournalText, Nanosecond, OffsetSeconds, SpanSeconds, TimeError, Timestamp, UnixSeconds,
+    journal_date,
 };
 
 use super::{DailyJournalReview, DailyJournalReviewError, JournalDayNarrator, ReviewJournalDay};
@@ -149,12 +150,36 @@ impl JournalDayNarrator for Narrator {
     }
 }
 
+fn ten_pm() -> JournalReviewCutoff {
+    JournalReviewCutoff::after_kst_midnight(SpanSeconds::new(79_200)).expect("기준 시각")
+}
+
 fn run(
     store: &Store,
     narrator: &Narrator,
     now: Timestamp,
 ) -> Result<DailyJournalReview, DailyJournalReviewError> {
-    block_on(ReviewJournalDay::new(store, narrator, &FixedClock(now)).execute())
+    block_on(ReviewJournalDay::new(store, narrator, &FixedClock(now), ten_pm()).execute())
+}
+
+fn reviewed_entries(outcome: DailyJournalReview) -> Vec<u64> {
+    let DailyJournalReview::Reviewed(reviews) = outcome else {
+        panic!("리뷰가 저장되어야 한다: {outcome:?}");
+    };
+    reviews
+        .iter()
+        .map(|review| *review.entry.as_u64())
+        .collect()
+}
+
+fn seen_dates(narrator: &Narrator) -> Vec<Vec<u64>> {
+    narrator
+        .seen
+        .read()
+        .expect("잠금")
+        .iter()
+        .map(|day| day.entries.iter().map(|entry| *entry.id.as_u64()).collect())
+        .collect()
 }
 
 #[test]
@@ -162,27 +187,59 @@ fn evening_run_reviews_that_day_under_its_last_note() {
     let store = Store::with(
         vec![
             note(3, kst(0, 21), "저녁 생각"),
-            note(1, kst(-1, 20), "어제 생각"),
             note(2, kst(0, 9), "아침 생각"),
         ],
         Vec::new(),
     );
     let narrator = Narrator::replying(Ok("오늘 두 글은 같은 걱정을 다룬다."));
     let outcome = run(&store, &narrator, kst(0, 22)).expect("리뷰");
-    let DailyJournalReview::Reviewed(review) = outcome else {
+    let DailyJournalReview::Reviewed(reviews) = outcome else {
         panic!("리뷰가 저장되어야 한다: {outcome:?}");
     };
-    assert_eq!(review.entry, JournalEntryId::new(3));
-    assert_eq!(review.id, JournalReviewId::new(42));
-    assert_eq!(review.written_at, kst(0, 22));
-    let seen = narrator.seen.read().expect("잠금");
-    let ids: Vec<u64> = seen[0]
-        .entries
-        .iter()
-        .map(|entry| *entry.id.as_u64())
-        .collect();
-    assert_eq!(ids, vec![2, 3]);
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0].entry, JournalEntryId::new(3));
+    assert_eq!(reviews[0].id, JournalReviewId::new(42));
+    assert_eq!(reviews[0].written_at, kst(0, 22));
+    assert_eq!(seen_dates(&narrator), vec![vec![2, 3]]);
     assert_eq!(store.appended.read().expect("잠금").len(), 1);
+}
+
+#[test]
+fn run_after_a_failed_day_reviews_that_day_first_and_then_today() {
+    let store = Store::with(
+        vec![
+            note(3, kst(0, 21), "오늘 저녁"),
+            note(1, kst(-1, 20), "어제 생각"),
+            note(2, kst(-1, 21), "어제 늦게"),
+        ],
+        Vec::new(),
+    );
+    let narrator = Narrator::replying(Ok("리뷰"));
+    let outcome = run(&store, &narrator, kst(0, 22)).expect("리뷰");
+    assert_eq!(reviewed_entries(outcome), vec![2, 3]);
+    assert_eq!(seen_dates(&narrator), vec![vec![1, 2], vec![3]]);
+}
+
+#[test]
+fn afternoon_catch_up_reviews_only_yesterday_and_leaves_today_for_the_regular_run() {
+    let notes = vec![
+        note(1, kst(-1, 20), "어제 생각"),
+        note(2, kst(0, 9), "오늘 아침"),
+    ];
+    let store = Store::with(notes.clone(), Vec::new());
+    let narrator = Narrator::replying(Ok("어제 글 리뷰"));
+    assert_eq!(
+        reviewed_entries(run(&store, &narrator, kst(0, 15)).expect("리뷰")),
+        vec![1]
+    );
+    assert_eq!(seen_dates(&narrator), vec![vec![1]]);
+    let evening = Store::with(notes, vec![review_of(1)]);
+    let later = Narrator::replying(Ok("오늘 글 리뷰"));
+    assert_eq!(
+        reviewed_entries(run(&evening, &later, kst(0, 22)).expect("리뷰")),
+        vec![2]
+    );
+    assert_eq!(seen_dates(&later), vec![vec![2]]);
 }
 
 #[test]
@@ -195,15 +252,14 @@ fn morning_catch_up_reviews_the_previous_day() {
         Vec::new(),
     );
     let narrator = Narrator::replying(Ok("어제 글 리뷰"));
-    let outcome = run(&store, &narrator, kst(0, 9)).expect("리뷰");
-    let DailyJournalReview::Reviewed(review) = outcome else {
-        panic!("리뷰가 저장돼야 한다: {outcome:?}");
-    };
-    assert_eq!(review.entry, JournalEntryId::new(1));
+    assert_eq!(
+        reviewed_entries(run(&store, &narrator, kst(0, 9)).expect("리뷰")),
+        vec![1]
+    );
 }
 
 #[test]
-fn day_without_notes_never_calls_the_ai() {
+fn days_older_than_yesterday_or_without_notes_never_call_the_ai() {
     let store = Store::with(vec![note(1, kst(-2, 20), "그제 생각")], Vec::new());
     let narrator = Narrator::replying(Ok("부르면 안 된다"));
     assert_eq!(
@@ -215,10 +271,14 @@ fn day_without_notes_never_calls_the_ai() {
 }
 
 #[test]
-fn day_with_any_review_is_not_reviewed_again() {
+fn days_with_any_review_are_not_reviewed_again() {
     let store = Store::with(
-        vec![note(1, kst(0, 9), "아침"), note(2, kst(0, 21), "저녁")],
-        vec![review_of(1)],
+        vec![
+            note(1, kst(0, 9), "아침"),
+            note(2, kst(0, 21), "저녁"),
+            note(3, kst(-1, 20), "어제"),
+        ],
+        vec![review_of(1), review_of(3)],
     );
     let narrator = Narrator::replying(Ok("부르면 안 된다"));
     assert_eq!(
@@ -247,6 +307,22 @@ fn ai_failure_and_storage_failure_are_reported_without_writing() {
     assert_eq!(
         run(&failing, &narrator, kst(0, 22)),
         Err(DailyJournalReviewError::Storage(broken()))
+    );
+}
+
+#[test]
+fn clock_outside_the_calendar_is_a_time_error() {
+    let first = Timestamp::from_parts(
+        UnixSeconds::new(-62_135_596_800),
+        Nanosecond::new(0),
+        OffsetSeconds::new(0),
+    )
+    .expect("1년 1월 1일");
+    let store = Store::with(Vec::new(), Vec::new());
+    let narrator = Narrator::replying(Ok("부르면 안 된다"));
+    assert_eq!(
+        run(&store, &narrator, first),
+        Err(DailyJournalReviewError::Time(TimeError::OutOfRange))
     );
 }
 

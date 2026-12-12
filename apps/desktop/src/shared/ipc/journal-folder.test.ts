@@ -101,10 +101,7 @@ const idleTelemetry = {
 } as const;
 
 test("the journal review counts as running only while its own task is active", async () => {
-  const journalTask = {
-    kind: "briefing",
-    detail: statusIpcText("task.journal-review", "ko"),
-  } as const;
+  const journalTask = { kind: "journal-review" } as const;
   const weeklyTask = {
     kind: "briefing",
     detail: statusIpcText("task.weekly-review", "ko"),
