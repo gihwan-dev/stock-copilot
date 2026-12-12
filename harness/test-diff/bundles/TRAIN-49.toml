@@ -1,0 +1,24 @@
+task = "TRAIN-49"
+base_commit = "45eddd910815d5c4e3b2abedb83ba090c341bb07"
+merge_head = "8d8606028bc869c17be2c0ea39fb0d24caea0dfa"
+reason = "투자 일지 0030 마이그레이션으로 store-sqlite 기대값 29→30·241→243(TRAIN-46 과 같은 차이), ADR 0269 로 capability-check 규칙 BuildNotReadingList 를 BuildCommandManifest 로 바꿔 UNIT_RULES 이름 한 줄 갱신. 단언 약화 없음, 독립 리뷰 확인(항목 237, PR #108)"
+findings = [
+  "test-diff:modified:store-sqlite migration_tests::fresh_open_records_clock_and_reopen_preserves_ledger",
+  "test-diff:modified:store-sqlite tests::raw_key_is_independently_readable_and_debug_is_closed",
+  "test-diff:support-modified:xtask::bin/xtask capability_check::tests::const UNIT_RULES",
+]
+
+[[file]]
+path = "crates/adapters/store-sqlite/src/migration_tests.rs"
+before_sha256 = "ab9e5044f6ce3953ff3ce994ad6949bae38839209d5670c55764d3c9c34ff192"
+after_sha256 = "9c0fb36636336e904ad88506ef5abc0f676c8db81b96ee77d110e316d755b012"
+
+[[file]]
+path = "crates/adapters/store-sqlite/src/tests.rs"
+before_sha256 = "7c8f6b861a2f70bd9f0ce1aa77fb2852da8e9fcb00191f45d1a11fe9efb6395d"
+after_sha256 = "56990e5f67da9295d1a559627497b34a36e0b8c83ec8b850a049372d0bbbbabb"
+
+[[file]]
+path = "crates/xtask/src/capability_check/tests.rs"
+before_sha256 = "6fe57bd6c0e978557f533d9aabe244ea64126cf34966c132da92fd0075bc2c12"
+after_sha256 = "2bf23e87452ddee893f19a3d35e8d2dfa3cf510d10e1e48481b37098cd16fa45"
