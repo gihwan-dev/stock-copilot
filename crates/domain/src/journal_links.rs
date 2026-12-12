@@ -1,4 +1,3 @@
-use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{DisplayInstrumentName, JournalEntryId, JournalText, KnownMarket, Symbol, Timestamp};
@@ -6,9 +5,9 @@ use crate::{DisplayInstrumentName, JournalEntryId, JournalText, KnownMarket, Sym
 #[cfg(test)]
 mod tests;
 
-const LINKS_PER_ENTRY: usize = 10;
-const CODE_CHARS: usize = 6;
-const NAME_MIN_CHARS: usize = 2;
+const LINKS_PER_ENTRY: Limit = Limit(10);
+const CODE_CHARS: Limit = Limit(6);
+const NAME_MIN_CHARS: Limit = Limit(2);
 pub const REVIEWS_PER_ENTRY: JournalReviewCount = JournalReviewCount(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -51,15 +50,21 @@ pub struct JournalSymbol {
     pub name: DisplayInstrumentName,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Limit(usize);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct NameLead(char);
+struct Letter(char);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct At(usize);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct FoldedName(String);
+struct Folded(String);
 
-impl Borrow<str> for FoldedName {
-    fn borrow(&self) -> &str {
-        &self.0
+impl Folded {
+    fn new(text: &str) -> Self {
+        Self(text.to_ascii_lowercase())
     }
 }
 
@@ -69,154 +74,154 @@ struct KeyBytes(usize);
 #[derive(Debug, Clone, Default)]
 pub struct JournalSymbolBook {
     codes: BTreeMap<Symbol, JournalSymbol>,
-    names: BTreeMap<FoldedName, JournalSymbol>,
-    lengths: BTreeMap<NameLead, BTreeSet<KeyBytes>>,
+    names: BTreeMap<Folded, JournalSymbol>,
+    lengths: BTreeMap<Letter, BTreeSet<KeyBytes>>,
 }
 
-const SHORT_NAME_PARTICLES: [char; 22] = [
-    '은', '는', '이', '가', '을', '를', '의', '에', '도', '와', '과', '로', '으', '만', '랑', '께',
-    '부', '까', '처', '보', '하', '엔',
+const SHORT_NAME_PARTICLES: [Letter; 22] = [
+    Letter('은'),
+    Letter('는'),
+    Letter('이'),
+    Letter('가'),
+    Letter('을'),
+    Letter('를'),
+    Letter('의'),
+    Letter('에'),
+    Letter('도'),
+    Letter('와'),
+    Letter('과'),
+    Letter('로'),
+    Letter('으'),
+    Letter('만'),
+    Letter('랑'),
+    Letter('께'),
+    Letter('부'),
+    Letter('까'),
+    Letter('처'),
+    Letter('보'),
+    Letter('하'),
+    Letter('엔'),
 ];
-
-fn is_hangul(character: char) -> bool {
-    ('가'..='힣').contains(&character)
-}
-
-fn is_short_hangul(key: &str) -> bool {
-    key.chars().count() == NAME_MIN_CHARS && key.chars().all(is_hangul)
-}
-
-fn short_name_boundary(next: Option<char>) -> bool {
-    next.is_none_or(|character| !is_hangul(character) || SHORT_NAME_PARTICLES.contains(&character))
-}
-
-fn folded(text: &str) -> String {
-    text.to_ascii_lowercase()
-}
-
-fn is_code(symbol: &Symbol) -> bool {
-    symbol.as_str().len() == CODE_CHARS
-        && symbol
-            .as_str()
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric())
-        && symbol.as_str().bytes().any(|byte| byte.is_ascii_digit())
-}
 
 impl JournalSymbolBook {
     #[must_use]
     pub fn new(symbols: Vec<JournalSymbol>) -> Self {
         let mut book = Self::default();
+        let code_shaped = |symbol: &Symbol| {
+            let text = symbol.as_str();
+            text.len() == CODE_CHARS.0
+                && text.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                && text.bytes().any(|byte| byte.is_ascii_digit())
+        };
         for symbol in symbols {
-            if symbol.market == KnownMarket::Kr && is_code(&symbol.symbol) {
+            if symbol.market == KnownMarket::Kr && code_shaped(&symbol.symbol) {
                 let _kept = book
                     .codes
                     .entry(symbol.symbol.normalized_ascii())
                     .or_insert_with(|| symbol.clone());
             }
-            let key = folded(symbol.name.as_str());
-            if key.chars().count() >= NAME_MIN_CHARS
-                && let Some(lead) = key.chars().next()
+            let key = Folded::new(symbol.name.as_str());
+            if key.0.chars().count() >= NAME_MIN_CHARS.0
+                && let Some(lead) = key.0.chars().next()
             {
-                book.add_name(lead, key, symbol);
+                book.add_name(Letter(lead), key, symbol);
             }
         }
         book
     }
 
-    fn add_name(&mut self, lead: char, key: String, symbol: JournalSymbol) {
+    fn add_name(&mut self, lead: Letter, key: Folded, symbol: JournalSymbol) {
         let _new = self
             .lengths
-            .entry(NameLead(lead))
+            .entry(lead)
             .or_default()
-            .insert(KeyBytes(key.len()));
-        let kept = self
-            .names
-            .entry(FoldedName(key))
-            .or_insert_with(|| symbol.clone());
+            .insert(KeyBytes(key.0.len()));
+        let kept = self.names.entry(key).or_insert_with(|| symbol.clone());
         if symbol.symbol < kept.symbol {
             *kept = symbol;
         }
     }
 
-    fn code_at(&self, folded_text: &str, start: usize) -> Option<(&JournalSymbol, usize)> {
-        let token: String = folded_text
-            .get(start..)?
+    fn code_at(&self, text: &Folded, start: At) -> Option<(&JournalSymbol, At)> {
+        let token: String = text
+            .0
+            .get(start.0..)?
             .chars()
             .take_while(char::is_ascii_alphanumeric)
             .collect();
-        if token.len() != CODE_CHARS {
+        if token.len() != CODE_CHARS.0 {
             return None;
         }
         let code = Symbol::try_new(&token).ok()?.normalized_ascii();
-        let end = start.checked_add(CODE_CHARS)?;
-        self.codes.get(&code).map(|symbol| (symbol, end))
+        let end = start.0.checked_add(CODE_CHARS.0)?;
+        self.codes.get(&code).map(|symbol| (symbol, At(end)))
     }
 
-    fn name_at(
-        &self,
-        folded_text: &str,
-        start: usize,
-        lead: char,
-    ) -> Option<(&JournalSymbol, usize)> {
-        let rest = folded_text.get(start..)?;
+    fn name_at(&self, text: &Folded, start: At, lead: Letter) -> Option<(&JournalSymbol, At)> {
+        let rest = text.0.get(start.0..)?;
+        let hangul = |character| ('가'..='힣').contains(&character);
         self.lengths
-            .get(&NameLead(lead))?
+            .get(&lead)?
             .iter()
             .rev()
             .find_map(|&KeyBytes(length)| {
                 let key = rest.get(..length)?;
-                let symbol = self.names.get(key)?;
+                let symbol = self.names.get(&Folded(key.to_owned()))?;
                 let ends_ascii = key
                     .chars()
                     .last()
                     .is_some_and(|last| last.is_ascii_alphanumeric());
                 let next = rest.get(length..)?.chars().next();
                 let next_ascii = next.is_some_and(|character| character.is_ascii_alphanumeric());
-                let short_glued = is_short_hangul(key) && !short_name_boundary(next);
-                if (ends_ascii && next_ascii) || short_glued {
+                let short = key.chars().count() == NAME_MIN_CHARS.0 && key.chars().all(hangul);
+                let open = next.is_none_or(|character| {
+                    !hangul(character) || SHORT_NAME_PARTICLES.contains(&Letter(character))
+                });
+                if (ends_ascii && next_ascii) || (short && !open) {
                     None
                 } else {
-                    Some((symbol, start.checked_add(length)?))
+                    Some((symbol, At(start.0.checked_add(length)?)))
                 }
             })
     }
 
     fn hit_at(
         &self,
-        folded_text: &str,
-        index: usize,
-        before: Option<char>,
-        character: char,
-    ) -> Option<(&JournalSymbol, usize)> {
-        let ascii_start = before.is_none_or(|prior| !prior.is_ascii_alphanumeric());
-        let word_start = before.is_none_or(|prior| !prior.is_alphanumeric());
-        let code = (ascii_start && character.is_ascii_alphanumeric())
-            .then(|| self.code_at(folded_text, index))
+        text: &Folded,
+        index: At,
+        before: Option<Letter>,
+        character: Letter,
+    ) -> Option<(&JournalSymbol, At)> {
+        let ascii_start = before.is_none_or(|Letter(prior)| !prior.is_ascii_alphanumeric());
+        let word_start = before.is_none_or(|Letter(prior)| !prior.is_alphanumeric());
+        let code = (ascii_start && character.0.is_ascii_alphanumeric())
+            .then(|| self.code_at(text, index))
             .flatten();
         code.or_else(|| {
             word_start
-                .then(|| self.name_at(folded_text, index, character))
+                .then(|| self.name_at(text, index, character))
                 .flatten()
         })
     }
 
     #[must_use]
     pub fn links(&self, text: &JournalText) -> Vec<JournalSymbol> {
-        let folded_text = folded(text.as_str());
+        let folded_text = Folded::new(text.as_str());
         let mut found: Vec<JournalSymbol> = Vec::new();
-        let mut previous: Option<char> = None;
-        let mut resume = 0;
-        for (index, character) in folded_text.char_indices() {
-            if found.len() >= LINKS_PER_ENTRY {
+        let mut previous = None;
+        let mut resume = At(0);
+        for (index, character) in folded_text.0.char_indices() {
+            if found.len() >= LINKS_PER_ENTRY.0 {
                 break;
             }
             let before = previous;
-            previous = Some(character);
-            if index < resume {
+            previous = Some(Letter(character));
+            if At(index) < resume {
                 continue;
             }
-            let Some((symbol, end)) = self.hit_at(&folded_text, index, before, character) else {
+            let Some((symbol, end)) =
+                self.hit_at(&folded_text, At(index), before, Letter(character))
+            else {
                 continue;
             };
             resume = end;
