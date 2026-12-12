@@ -25,6 +25,7 @@ const wireJobs = {
   "estimate-cycle": "estimate-rotation",
   "candidate-discovery": "discovery",
   "weekly-review": "weekly-review",
+  "journal-review": "journal-review",
   "news-collection": undefined,
 } as const;
 
@@ -36,6 +37,7 @@ const screenJobs = {
   "estimate-rotation": "estimate-cycle",
   discovery: "candidate-discovery",
   "weekly-review": "weekly-review",
+  "journal-review": "journal-review",
 } as const satisfies Record<ScheduledJob, keyof typeof wireJobs>;
 
 const wireSchema = z
@@ -51,6 +53,7 @@ const wireSchema = z
             "estimate-cycle",
             "candidate-discovery",
             "weekly-review",
+            "journal-review",
             "news-collection",
           ]),
           enabled: z.enum(["on", "off"]),

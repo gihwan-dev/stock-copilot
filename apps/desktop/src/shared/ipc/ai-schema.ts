@@ -66,6 +66,7 @@ const scheduledJobs = [
   "estimate-rotation",
   "discovery",
   "weekly-review",
+  "journal-review",
 ] as const;
 export type ScheduledJob =
   | "morning-briefing"
@@ -74,7 +75,8 @@ export type ScheduledJob =
   | "us-premarket"
   | "estimate-rotation"
   | "discovery"
-  | "weekly-review";
+  | "weekly-review"
+  | "journal-review";
 export const toggleSchema = z.enum(["on", "off"]);
 const jobSchema = z
   .object({

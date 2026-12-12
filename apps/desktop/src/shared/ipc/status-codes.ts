@@ -156,42 +156,6 @@ export const reconciliationIssueCodes = [
   "unknown-without-broker-order",
 ] as const;
 
-export const aiTaskKeys = {
-  chat: "task.chat",
-  "morning-briefing": "task.morning-briefing",
-  "intraday-monitoring": "task.intraday-monitoring",
-  "closing-review": "task.closing-review",
-  "us-market-check": "task.us-market-check",
-  estimate: "task.estimate",
-  "deep-research": "task.deep-research",
-  "candidate-discovery": "task.candidate-discovery",
-  "weekly-review": "task.weekly-review",
-  "news-classification": "task.news-classification",
-  "news-summary": "task.news-summary",
-  "web-collection": "task.web-collection",
-  "thesis-review": "task.thesis-review",
-  "claim-verification": "task.claim-verification",
-  "paired-comparison": "task.paired-comparison",
-} as const;
-
-export const aiTaskCodes = [
-  "chat",
-  "morning-briefing",
-  "intraday-monitoring",
-  "closing-review",
-  "us-market-check",
-  "estimate",
-  "deep-research",
-  "candidate-discovery",
-  "weekly-review",
-  "news-classification",
-  "news-summary",
-  "web-collection",
-  "thesis-review",
-  "claim-verification",
-  "paired-comparison",
-] as const;
-
 export const parseDropExtraSourceKeys = {
   "toss-broker": "parseDropSource.toss-broker",
   "ai-analysis": "parseDropSource.ai-analysis",

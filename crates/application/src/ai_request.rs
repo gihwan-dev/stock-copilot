@@ -159,6 +159,7 @@ pub enum RunPurpose {
     ThesisReview,
     ClaimVerification,
     PairedComparison,
+    JournalReview,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplyShape {

@@ -252,6 +252,51 @@ const fn check_first_event(first: Option<&AiEvent>) -> Result<(), AnalysisFailur
     }
 }
 
+pub(crate) async fn analysis_reply<A: AiProvider>(
+    ai: &A,
+    spec: RunSpec,
+) -> Result<String, AnalysisFailure> {
+    let mut stream = ai
+        .run(spec)
+        .await
+        .map_err(|_error| AnalysisFailure::Unavailable)?;
+    let first = stream
+        .next()
+        .await
+        .map_err(|_error| AnalysisFailure::Unavailable)?;
+    check_first_event(first.as_ref())?;
+    let mut body = String::new();
+    while let Some(event) = stream
+        .next()
+        .await
+        .map_err(|_error| AnalysisFailure::Unavailable)?
+    {
+        match event {
+            AiEvent::TextDelta(delta) => body.push_str(delta.as_untrusted_str()),
+            AiEvent::RateLimited { .. } | AiEvent::Quota(AiUsage::Waiting(_)) => {
+                return Err(AnalysisFailure::Interrupted);
+            }
+            AiEvent::IsolationChecked(IsolationCheck::Rejected(_)) => {
+                return Err(AnalysisFailure::Rejected);
+            }
+            AiEvent::McpUnavailable => return Err(AnalysisFailure::Unavailable),
+            AiEvent::IsolationChecked(IsolationCheck::Passed)
+            | AiEvent::ToolCall { .. }
+            | AiEvent::WebSearch { .. }
+            | AiEvent::TokenUsage(_)
+            | AiEvent::ActualModel(_)
+            | AiEvent::ModelRerouted(_)
+            | AiEvent::Quota(AiUsage::Available(_) | AiUsage::Unknown)
+            | AiEvent::Unknown(_) => {}
+        }
+    }
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return Err(AnalysisFailure::Rejected);
+    }
+    Ok(trimmed.to_owned())
+}
+
 impl<A: AiProvider> WeeklyReviewNarrator for AiWeeklyReviewNarrator<'_, A> {
     async fn narrate(&self, findings: &WeeklyFindings) -> Result<UntrustedText, AnalysisFailure> {
         let prompt = weekly_prompt(findings).map_err(|_error| AnalysisFailure::Rejected)?;
@@ -264,46 +309,8 @@ impl<A: AiProvider> WeeklyReviewNarrator for AiWeeklyReviewNarrator<'_, A> {
             ReasoningEffort::Default,
             RunPurpose::WeeklyReview,
         );
-        let mut stream = self
-            .ai
-            .run(spec)
-            .await
-            .map_err(|_error| AnalysisFailure::Unavailable)?;
-        let first = stream
-            .next()
-            .await
-            .map_err(|_error| AnalysisFailure::Unavailable)?;
-        check_first_event(first.as_ref())?;
-        let mut body = String::new();
-        while let Some(event) = stream
-            .next()
-            .await
-            .map_err(|_error| AnalysisFailure::Unavailable)?
-        {
-            match event {
-                AiEvent::TextDelta(delta) => body.push_str(delta.as_untrusted_str()),
-                AiEvent::RateLimited { .. } | AiEvent::Quota(AiUsage::Waiting(_)) => {
-                    return Err(AnalysisFailure::Interrupted);
-                }
-                AiEvent::IsolationChecked(IsolationCheck::Rejected(_)) => {
-                    return Err(AnalysisFailure::Rejected);
-                }
-                AiEvent::McpUnavailable => return Err(AnalysisFailure::Unavailable),
-                AiEvent::IsolationChecked(IsolationCheck::Passed)
-                | AiEvent::ToolCall { .. }
-                | AiEvent::WebSearch { .. }
-                | AiEvent::TokenUsage(_)
-                | AiEvent::ActualModel(_)
-                | AiEvent::ModelRerouted(_)
-                | AiEvent::Quota(AiUsage::Available(_) | AiUsage::Unknown)
-                | AiEvent::Unknown(_) => {}
-            }
-        }
-        let trimmed = body.trim();
-        if trimmed.is_empty() {
-            return Err(AnalysisFailure::Rejected);
-        }
-        UntrustedText::try_new(trimmed).map_err(|_error| AnalysisFailure::Rejected)
+        let reply = analysis_reply(self.ai, spec).await?;
+        UntrustedText::try_new(&reply).map_err(|_error| AnalysisFailure::Rejected)
     }
 }
 

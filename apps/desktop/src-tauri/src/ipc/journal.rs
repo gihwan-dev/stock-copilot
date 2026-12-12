@@ -2,8 +2,8 @@ use std::fmt;
 use std::sync::{Arc, RwLock};
 
 use application::{
-    ClassifiedError, Clock, JournalRemoval, JournalRemovalRepository, JournalRepository,
-    JournalReviewError, JournalReviewRepository, JournalWriteError, ReadJournal,
+    ClassifiedError, Clock, JournalReadLimit, JournalRemoval, JournalRemovalRepository,
+    JournalRepository, JournalReviewError, JournalReviewRepository, JournalWriteError, ReadJournal,
     ReadJournalReviews, RemoveJournalEntry, SystemPortError, WriteJournalEntry, WriteJournalReview,
 };
 use domain::{
@@ -18,6 +18,7 @@ use super::briefing::kst_iso;
 use super::error::{IpcError, IpcErrorKind};
 use super::state::BoxFuture;
 use crate::holdings_link::InstrumentDirectory;
+use crate::journal_mirror::{self, JournalMirror, JournalWindow};
 
 #[cfg(test)]
 mod review_tests;
@@ -194,6 +195,35 @@ pub struct AddJournalReviewRequest {
 #[specta(skip_attr = "serde")]
 pub struct DeleteJournalEntryRequest {
     pub entry_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
+pub enum JournalFolderScope {
+    #[serde(rename = "copies")]
+    Copies,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(deny_unknown_fields)]
+#[specta(skip_attr = "serde")]
+pub struct JournalFolderRequest {
+    pub scope: JournalFolderScope,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct UiJournalFolder {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum UiJournalFolderStatus {
+    #[serde(rename = "opened")]
+    Opened,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub struct UiJournalFolderOpened {
+    pub status: UiJournalFolderStatus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -435,6 +465,29 @@ async fn read_all(
     Ok((days, reviews))
 }
 
+pub(crate) async fn mirror_days<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<(Vec<UiJournalDay>, JournalWindow), IpcError> {
+    let state = managed(app)?;
+    let (days, reviews) = read_all(&state).await?;
+    let read = days.iter().map(|day| day.entries.len()).sum::<usize>();
+    let window = if read >= usize::from(*JournalReadLimit::RECENT.as_u16()) {
+        JournalWindow::Full
+    } else {
+        JournalWindow::Complete
+    };
+    Ok((
+        to_journal(&days, &symbol_book(app, &state), &reviews)?,
+        window,
+    ))
+}
+
+fn mirror<R: Runtime>(app: &AppHandle<R>) -> Result<JournalMirror, IpcError> {
+    app.try_state::<JournalMirror>()
+        .map(|state| state.inner().clone())
+        .ok_or(error(IpcErrorKind::NoData))
+}
+
 fn managed<R: Runtime>(app: &AppHandle<R>) -> Result<JournalIpcState, IpcError> {
     app.try_state::<JournalIpcState>()
         .map(|state| state.inner().clone())
@@ -488,6 +541,7 @@ pub async fn add_journal_entry<R: Runtime>(
         JournalWriteError::Time(_time) => error(IpcErrorKind::Bug),
         JournalWriteError::Storage(system) => storage(&system),
     })?;
+    journal_mirror::refresh(&app);
     Ok(UiJournalWritten {
         date: date_iso(entry.date),
         entry: to_entry(&entry, &symbol_book(&app, &state), &[])?,
@@ -514,6 +568,7 @@ pub async fn add_journal_review<R: Runtime>(
             }
             JournalReviewError::Storage(system) => storage(&system),
         })?;
+    journal_mirror::refresh(&app);
     Ok(UiJournalReviewWritten {
         entry_id: review.entry.as_u64().to_string(),
         review: to_review(&review)?,
@@ -533,6 +588,7 @@ pub async fn delete_journal_entry<R: Runtime>(
         .remove(entry)
         .await
         .map_err(|failure| storage(&failure))?;
+    journal_mirror::refresh(&app);
     Ok(UiJournalRemoved {
         entry_id: entry.as_u64().to_string(),
         outcome: match outcome {
@@ -540,4 +596,37 @@ pub async fn delete_journal_entry<R: Runtime>(
             JournalRemoval::AlreadyGone => UiJournalRemoval::AlreadyGone,
         },
     })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_journal_folder<R: Runtime>(
+    app: AppHandle<R>,
+    request: JournalFolderRequest,
+) -> Result<UiJournalFolder, IpcError> {
+    match request.scope {
+        JournalFolderScope::Copies => Ok(UiJournalFolder {
+            path: mirror(&app)?.folder().to_string_lossy().into_owned(),
+        }),
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn open_journal_folder<R: Runtime>(
+    app: AppHandle<R>,
+    request: JournalFolderRequest,
+) -> Result<UiJournalFolderOpened, IpcError> {
+    match request.scope {
+        JournalFolderScope::Copies => {
+            mirror(&app)?
+                .open()
+                .await
+                .map_err(|failure| storage(&failure))?;
+            journal_mirror::refresh(&app);
+            Ok(UiJournalFolderOpened {
+                status: UiJournalFolderStatus::Opened,
+            })
+        }
+    }
 }

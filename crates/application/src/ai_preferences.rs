@@ -30,7 +30,8 @@ impl AiTask {
             | RunPurpose::IntradayMonitoring
             | RunPurpose::ClosingReview
             | RunPurpose::UsMarketCheck
-            | RunPurpose::WeeklyReview => Self::Briefing,
+            | RunPurpose::WeeklyReview
+            | RunPurpose::JournalReview => Self::Briefing,
             RunPurpose::NewsClassification | RunPurpose::NewsSummary => Self::NewsSummary,
             RunPurpose::WebCollection => Self::Collection,
         }

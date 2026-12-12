@@ -33,6 +33,7 @@ pub enum CommandId {
     GetJobActivity,
     GetJobSchedules,
     GetJournal,
+    GetJournalFolder,
     GetNewsSettings,
     GetPerformance,
     GetPortfolio,
@@ -50,6 +51,7 @@ pub enum CommandId {
     GetUpdateStatus,
     ListChatSessions,
     OpenExternal,
+    OpenJournalFolder,
     RemoveWatchlist,
     RequestOrderApproval,
     RestartToUpdate,
@@ -86,7 +88,7 @@ pub enum CommandScope {
 }
 
 impl CommandId {
-    pub const ALL: [Self; 74] = [
+    pub const ALL: [Self; 76] = [
         Self::AddJournalEntry,
         Self::AddJournalReview,
         Self::AddWatchlist,
@@ -117,6 +119,7 @@ impl CommandId {
         Self::GetJobActivity,
         Self::GetJobSchedules,
         Self::GetJournal,
+        Self::GetJournalFolder,
         Self::GetNewsSettings,
         Self::GetPerformance,
         Self::GetPortfolio,
@@ -134,6 +137,7 @@ impl CommandId {
         Self::GetUpdateStatus,
         Self::ListChatSessions,
         Self::OpenExternal,
+        Self::OpenJournalFolder,
         Self::RemoveWatchlist,
         Self::RequestOrderApproval,
         Self::RestartToUpdate,

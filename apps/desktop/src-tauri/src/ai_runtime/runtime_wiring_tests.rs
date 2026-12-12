@@ -248,7 +248,8 @@ fn spec(id: &str, purpose: RunPurpose) -> RunSpec {
         | RunPurpose::NewsSummary
         | RunPurpose::ThesisReview
         | RunPurpose::ClaimVerification
-        | RunPurpose::PairedComparison => {
+        | RunPurpose::PairedComparison
+        | RunPurpose::JournalReview => {
             RunInput::Analysis(AnalysisPrompt::try_new("분석").expect("prompt"))
         }
     };

@@ -42,6 +42,14 @@ export type JournalRemovedView = {
   readonly outcome: "removed" | "already-gone";
 };
 
+export type JournalFolderView = {
+  readonly path: FreeText;
+};
+
+export type JournalFolderOpenedView = {
+  readonly status: "opened";
+};
+
 export type JournalClient = {
   readonly load: () => Promise<Result<JournalView, IpcFailure>>;
   readonly add: (
@@ -50,4 +58,8 @@ export type JournalClient = {
   readonly remove: (
     entryId: EntityId,
   ) => Promise<Result<JournalRemovedView, IpcFailure>>;
+  readonly folder: () => Promise<Result<JournalFolderView, IpcFailure>>;
+  readonly openFolder: () => Promise<
+    Result<JournalFolderOpenedView, IpcFailure>
+  >;
 };

@@ -474,6 +474,9 @@ export const responses = {
       },
     ],
   },
+  getJournalFolder: {
+    path: "/Users/me/Library/Application Support/dev.stockcopilot.desktop/journal",
+  },
   getNewsSettings: {
     aliases: [],
     keys: { dart: "unset", ecos: "unset", fred: "unset" },
@@ -1152,6 +1155,7 @@ export const responses = {
     { session_id: "session-new", title: null },
   ],
   openExternal: { status: "opened" },
+  openJournalFolder: { status: "opened" },
   removeWatchlist: { outcome: "applied", reason: null },
   requestOrderApproval: { reason: "presence-denied", status: "rejected" },
   restartToUpdate: { current_version: "0.1.0", state: "off" },

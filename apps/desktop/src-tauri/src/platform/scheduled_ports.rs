@@ -774,6 +774,16 @@ impl<R: Runtime, P: PortTypes> scheduler::WeeklyReviewPort for AppStoredJobs<R, 
     }
 }
 
+impl<R: Runtime, P: PortTypes> scheduler::JournalReviewPort for AppStoredJobs<R, P> {
+    async fn review_journal_day(
+        &self,
+        now: Timestamp,
+    ) -> Result<scheduler::JournalReviewJobOutcome, JobError> {
+        crate::journal_review_flow::run_journal_review::<R, P>(&self.app, &self.repositories, now)
+            .await
+    }
+}
+
 impl<R: Runtime, P: PortTypes> scheduler::SignalJudgmentPort for AppStoredJobs<R, P> {
     async fn judge(
         &self,

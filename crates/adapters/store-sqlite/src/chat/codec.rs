@@ -71,7 +71,7 @@ const RUN_KIND: [(RunKind, &str); 2] = [
     (RunKind::Analysis, "analysis"),
 ];
 
-const PURPOSE: [(RunPurpose, &str); 15] = [
+const PURPOSE: [(RunPurpose, &str); 16] = [
     (RunPurpose::Chat, "chat"),
     (RunPurpose::MorningBriefing, "morning_briefing"),
     (RunPurpose::IntradayMonitoring, "intraday_monitoring"),
@@ -87,6 +87,7 @@ const PURPOSE: [(RunPurpose, &str); 15] = [
     (RunPurpose::ThesisReview, "thesis_review"),
     (RunPurpose::ClaimVerification, "claim_verification"),
     (RunPurpose::PairedComparison, "paired_comparison"),
+    (RunPurpose::JournalReview, "journal_review"),
 ];
 
 const EFFORT: [(ReasoningEffort, &str); 6] = [

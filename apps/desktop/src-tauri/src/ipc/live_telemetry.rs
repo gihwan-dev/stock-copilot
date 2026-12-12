@@ -32,6 +32,8 @@ use crate::toss_stream::{StreamRuntimeState, TossStreamRuntime};
 #[cfg(test)]
 mod collector_tests;
 #[cfg(test)]
+mod journal_task_tests;
+#[cfg(test)]
 mod tests;
 
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -101,6 +103,8 @@ pub enum UiTelemetryTaskKind {
     TransactionsSync,
     #[serde(rename = "briefing")]
     Briefing,
+    #[serde(rename = "journal-review")]
+    JournalReview,
     #[serde(rename = "research")]
     Research,
     #[serde(rename = "estimate")]
@@ -358,6 +362,7 @@ const fn task_kind_for_job(id: ScheduledJobId) -> UiTelemetryTaskKind {
         | ScheduledJobId::ClosingReview
         | ScheduledJobId::PreUsMarketCheck
         | ScheduledJobId::WeeklyReview => UiTelemetryTaskKind::Briefing,
+        ScheduledJobId::JournalReview => UiTelemetryTaskKind::JournalReview,
         ScheduledJobId::CandidateDiscovery => UiTelemetryTaskKind::Research,
         ScheduledJobId::EstimateCycle | ScheduledJobId::InstrumentEstimate => {
             UiTelemetryTaskKind::Estimate
@@ -510,7 +515,7 @@ const ACCOUNT_JOBS: [ScheduledJobId; 2] = [
     ScheduledJobId::TransactionsSync,
 ];
 
-const AI_JOBS: [ScheduledJobId; 9] = [
+const AI_JOBS: [ScheduledJobId; 10] = [
     ScheduledJobId::EstimateCycle,
     ScheduledJobId::InstrumentEstimate,
     ScheduledJobId::MorningBriefing,
@@ -520,6 +525,7 @@ const AI_JOBS: [ScheduledJobId; 9] = [
     ScheduledJobId::CandidateDiscovery,
     ScheduledJobId::SignalJudgment,
     ScheduledJobId::UsSignalJudgment,
+    ScheduledJobId::JournalReview,
 ];
 
 const fn task_detail_for_job(id: ScheduledJobId) -> Option<&'static str> {
@@ -531,7 +537,8 @@ const fn task_detail_for_job(id: ScheduledJobId) -> Option<&'static str> {
         | ScheduledJobId::IntradayCompaction
         | ScheduledJobId::NewsRetention
         | ScheduledJobId::TossSpecWatch
-        | ScheduledJobId::WeeklyRuleSignalExport => None,
+        | ScheduledJobId::WeeklyRuleSignalExport
+        | ScheduledJobId::JournalReview => None,
         ScheduledJobId::DailyValuationSnapshot => Some("일일 평가 기록"),
         ScheduledJobId::MorningBriefing => Some("아침 브리핑"),
         ScheduledJobId::ClosingReview => Some("장 마감 브리핑"),

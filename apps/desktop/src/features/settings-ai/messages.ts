@@ -85,6 +85,7 @@ const catalog = {
   "ai.job.estimate-rotation": { ko: "종목 추정 순환" as UiText },
   "ai.job.discovery": { ko: "유망 종목 발굴" as UiText },
   "ai.job.weekly-review": { ko: "주간 점검" as UiText },
+  "ai.job.journal-review": { ko: "일지 리뷰" as UiText },
   "ai.jobTime": { ko: "시각" as UiText },
   "ai.jobTimeInvalid": {
     ko: "08:20처럼 24시간 형식으로 적어 주세요." as UiText,

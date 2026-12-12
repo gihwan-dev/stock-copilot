@@ -3,11 +3,15 @@ import { commands } from "./bindings";
 import { settleCall } from "./call";
 import {
   settleJournal,
+  settleJournalFolder,
+  settleJournalFolderOpened,
   settleJournalRemoved,
   settleJournalWritten,
 } from "./journal-schema";
 import type {
   JournalClient,
+  JournalFolderOpenedView,
+  JournalFolderView,
   JournalRemovedView,
   JournalView,
   JournalWrittenView,
@@ -33,8 +37,22 @@ const deleteJournalEntry = (
     settleJournalRemoved(wireOutcome(outcome)),
   );
 
+const getJournalFolder = (): Promise<Result<JournalFolderView, IpcFailure>> =>
+  settleCall(commands.getJournalFolder({ scope: "copies" }), (outcome) =>
+    settleJournalFolder(wireOutcome(outcome)),
+  );
+
+const openJournalFolder = (): Promise<
+  Result<JournalFolderOpenedView, IpcFailure>
+> =>
+  settleCall(commands.openJournalFolder({ scope: "copies" }), (outcome) =>
+    settleJournalFolderOpened(wireOutcome(outcome)),
+  );
+
 export const journalClient: JournalClient = {
   load: getJournal,
   add: addJournalEntry,
   remove: deleteJournalEntry,
+  folder: getJournalFolder,
+  openFolder: openJournalFolder,
 };

@@ -25,9 +25,8 @@ import type {
   SourceStatus,
   StatusView,
 } from "./screen-sources";
+import { aiTaskCodes, aiTaskKeys } from "./ai-task-codes";
 import {
-  aiTaskCodes,
-  aiTaskKeys,
   checkDetailCodes,
   checkDetailKeys,
   checkKindCodes,

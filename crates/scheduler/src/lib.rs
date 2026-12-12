@@ -7,6 +7,7 @@ mod event_bridge;
 mod exchange_calendar;
 mod instrument_estimate;
 mod intraday_watch;
+mod journal_jobs;
 mod market_hours;
 mod registry;
 mod research_jobs;
@@ -47,6 +48,10 @@ pub use instrument_estimate::{
 };
 pub use intraday_watch::{
     IntradayReviewPort, IntradayWatchInbox, IntradayWatchJob, IntradayWatchSubscriber, WatchCause,
+};
+pub use journal_jobs::{
+    JOURNAL_REVIEW_HOUR_KST, JOURNAL_REVIEW_MINUTE_KST, JournalReviewJob, JournalReviewJobOutcome,
+    JournalReviewPort,
 };
 pub use market_hours::{MarketCalendarSource, NoMarketCalendar, trading_status_now};
 pub use registry::{JobFuture, JobRegistry, RegisteredJobMeta, RegistryError, ScheduledJob};
@@ -93,6 +98,8 @@ mod fixture_tests;
 mod instrument_estimate_tests;
 #[cfg(test)]
 mod intraday_watch_tests;
+#[cfg(test)]
+mod journal_jobs_tests;
 #[cfg(test)]
 mod manual_run_tests;
 #[cfg(test)]

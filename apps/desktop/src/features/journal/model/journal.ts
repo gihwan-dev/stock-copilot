@@ -27,6 +27,7 @@ import {
   type Result,
 } from "../../../shared/lib";
 import { detach, focusFirstTarget } from "../../../shared/platform";
+import { useJournalReviewActivity } from "./folder";
 
 const journalWriteKey = ["journal", "write"] as const;
 const journalRemoveKey = ["journal", "remove"] as const;
@@ -201,13 +202,16 @@ export const useJournalRemover = (
   };
 };
 
-type JournalActivity = "idle" | "reading" | "writing" | "removing";
+type JournalActivity =
+  "idle" | "reading" | "writing" | "removing" | "reviewing";
 
 export const useJournalActivityPhase = (): JournalActivity => {
   const writing = useIsMutating({ mutationKey: journalWriteKey });
   const removing = useIsMutating({ mutationKey: journalRemoveKey });
   const reading = useIsFetching({ queryKey: screenKeys.journal });
+  const reviewing = useJournalReviewActivity();
   if (writing > 0) return "writing";
   if (removing > 0) return "removing";
+  if (reviewing === "running") return "reviewing";
   return reading > 0 ? "reading" : "idle";
 };

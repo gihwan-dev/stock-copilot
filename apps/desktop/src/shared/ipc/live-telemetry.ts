@@ -30,6 +30,7 @@ type TelemetryTaskKind =
   | "holdings-sync"
   | "transactions-sync"
   | "briefing"
+  | "journal-review"
   | "research"
   | "estimate"
   | "backfill"
@@ -78,6 +79,7 @@ const taskSchema = z
       "holdings-sync",
       "transactions-sync",
       "briefing",
+      "journal-review",
       "research",
       "estimate",
       "backfill",
@@ -186,3 +188,11 @@ export const weeklyReviewActivity = (
     ? "running"
     : "idle";
 };
+
+export const journalReviewActivity = (
+  telemetry: Result<LiveTelemetryView, IpcFailure> | undefined,
+): "running" | "idle" =>
+  telemetry?.kind === "ok" &&
+  telemetry.value.activeTasks.some((task) => task.kind === "journal-review")
+    ? "running"
+    : "idle";

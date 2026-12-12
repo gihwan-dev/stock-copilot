@@ -128,6 +128,7 @@ const catalog = {
   "task.thesis-review": { ko: "논거 노트 점검" as UiText },
   "task.claim-verification": { ko: "근거 검증" as UiText },
   "task.paired-comparison": { ko: "종목 비교" as UiText },
+  "task.journal-review": { ko: "일지 리뷰" as UiText },
   "parseDropSource.toss-broker": { ko: "토스증권" as UiText },
   "parseDropSource.ai-analysis": { ko: "AI 분석" as UiText },
   "parseDropStage.dart-fundamentals": { ko: "DART 재무 파싱" as UiText },

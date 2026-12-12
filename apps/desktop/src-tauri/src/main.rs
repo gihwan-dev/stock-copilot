@@ -352,13 +352,20 @@ fn attach_startup_states(
     app_data: Option<PathBuf>,
     early_guard: Option<SingleInstanceGuard>,
 ) -> tauri::Builder<tauri::Wry> {
+    let with_mirror = match app_data.as_deref() {
+        Some(directory) => builder.manage(src_tauri::journal_mirror::JournalMirror::new(
+            src_tauri::journal_mirror::journal_folder(directory),
+            Arc::new(src_tauri::journal_mirror::MacFolderOpener),
+        )),
+        None => builder,
+    };
     let login_start = login_start_inputs(
         tauri::Env::default().args_os,
         std::env::var_os("HOME").map(PathBuf::from),
         installed_bundle(),
         app_data,
     );
-    let with_login = manage_login_start(builder, login_start);
+    let with_login = manage_login_start(with_mirror, login_start);
     match early_guard {
         Some(guard) => with_login.manage(InstanceSlot::holding(guard)),
         None => with_login,
@@ -674,13 +681,17 @@ fn remove_stored_files(data_directory: &Path) -> Result<(), application::SystemP
     if cli_versions.exists() {
         std::fs::remove_file(&cli_versions).map_err(|_locked| storage_failure())?;
     }
-    let exports = data_directory.join(RULE_SIGNAL_EXPORTS_PARENT);
-    match std::fs::symlink_metadata(&exports) {
+    remove_stored_tree(&data_directory.join(RULE_SIGNAL_EXPORTS_PARENT))?;
+    remove_stored_tree(&src_tauri::journal_mirror::journal_folder(data_directory))
+}
+
+fn remove_stored_tree(path: &Path) -> Result<(), application::SystemPortError> {
+    match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() || meta.is_file() => {
-            std::fs::remove_file(&exports).map_err(|_locked| storage_failure())
+            std::fs::remove_file(path).map_err(|_locked| storage_failure())
         }
         Ok(meta) if meta.is_dir() => {
-            std::fs::remove_dir_all(&exports).map_err(|_locked| storage_failure())
+            std::fs::remove_dir_all(path).map_err(|_locked| storage_failure())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Ok(_) | Err(_) => Err(storage_failure()),
@@ -11263,6 +11274,40 @@ mod pr5_live_sources_tests {
         std::fs::remove_dir(data).expect("빈 데이터 폴더 정리");
     }
 
+    #[test]
+    fn wipe_removes_the_journal_copy_folder() {
+        use super::DataCare as _;
+
+        let data = std::path::PathBuf::from("../../../target/wipe-journal")
+            .join(std::process::id().to_string());
+        let journal = src_tauri::journal_mirror::journal_folder(&data);
+        std::fs::create_dir_all(&journal).expect("일지 사본 폴더");
+        for name in ["2026-12-10.md", ".metadata_never_index"] {
+            std::fs::write(journal.join(name), b"# 2026-12-10").expect("일지 사본 파일");
+        }
+
+        let secrets = Arc::new(MemorySecrets::default());
+        let clock = Arc::new(platform_macos::SystemClock::new().expect("시계"));
+        let fundamentals = super::ProductFundamentals::new(&clock, Arc::clone(&secrets));
+        let care = super::ProductDataCare {
+            repositories: Arc::new(store_sqlite::SqliteRepositories::new(
+                store_sqlite::SharedDatabase::new(),
+            )),
+            secrets,
+            fundamentals: Arc::new(RememberedFundamentals::new(fundamentals)),
+            clock,
+            events: Arc::new(EventBus::default()),
+        };
+        tauri::async_runtime::block_on(care.wipe(data.clone())).expect("전체 삭제");
+        assert_eq!(
+            std::fs::symlink_metadata(&journal)
+                .expect_err("일지 사본 폴더 삭제")
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+        std::fs::remove_dir(data).expect("빈 데이터 폴더 정리");
+    }
+
     fn now() -> Timestamp {
         broker_toss::TossTimestamp::try_from("2026-12-06T00:00:00Z")
             .expect("clock")
@@ -13604,6 +13649,28 @@ mod pr7a_runtime_wiring_tests {
             std::io::ErrorKind::NotFound
         );
         super::remove_stored_files(data.path()).expect("빈 폴더 재삭제");
+    }
+
+    #[test]
+    fn wipe_unlinks_a_journal_link_without_removing_external_files() {
+        let data = TempDir::new("wipe-journal-link");
+        let external = TempDir::new("wipe-journal-external");
+        let record = external.path().join("2026-12-10.md");
+        std::fs::write(&record, b"# 2026-12-10").expect("외부 파일");
+        let journal = src_tauri::journal_mirror::journal_folder(data.path());
+        std::os::unix::fs::symlink(external.path(), &journal).expect("외부 폴더 링크");
+
+        super::remove_stored_files(data.path()).expect("파일 삭제");
+        assert_eq!(
+            std::fs::symlink_metadata(journal)
+                .expect_err("링크 삭제")
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            std::fs::read(record).expect("외부 파일 보존"),
+            b"# 2026-12-10"
+        );
     }
 
     #[test]
