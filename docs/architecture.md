@@ -456,11 +456,11 @@ UI 이벤트 DTO에는 종류와 **계좌 키가 아닌 ID의 문자열 표현**
 |---|---|---|
 | 생성 도구 | `tauri-specta` `=2.0.0-rc.28`, `specta-typescript` `=0.0.15`. `ErrorHandlingMode::Result`를 명시한다 | R-05 Q3 |
 | 생성 진입점 | `src-tauri`의 `gen-bindings` 바이너리. 앱 시작 시 생성하지 않는다 | R-05 |
-| 생성물 | `shared/ipc/bindings.ts`, 테스트용 `MockCommandHandlers`, 명령 목록 파일, capability의 명령 허용 항목. 생성 경로 목록에는 있지만 보호 목록에는 넣지 않는다. 에이전트가 `gen-bindings`로 다시 만들고, `just check`와 CI가 다시 생성해서 `git diff --exit-code`가 0이 아니면 실패한다 | R-05, R-15 |
+| 생성물 | `shared/ipc/bindings.ts`, 테스트용 `MockCommandHandlers`, 명령 목록 파일, 앱 명령 허용 목록 권한(`permissions/commands.toml`). 생성 경로 목록에는 있지만 보호 목록에는 넣지 않는다. 에이전트가 `gen-bindings`로 다시 만들고, `just check`와 CI가 다시 생성해서 `git diff --exit-code`가 0이 아니면 실패한다 | R-05, R-15 |
 | DTO 위치 | `src-tauri/ipc`. domain → DTO 변환. 금액은 십진수 문자열. 큰 정수(`u64` 등)는 생성이 거부한다 | R-05 |
 | 입력 DTO | `deny_unknown_fields`. 승인 명령은 `proposal_id`만 받는다 | R-15, R-16 |
 | 명령 권한 | 앱 ACL은 생성 파일 `permissions/commands.toml`의 `commands` 허용 목록 권한 하나(`commands.allow`)로 켠다. `gen-bindings`가 `ipc/commands.txt`와 같은 목록에서 만들고, `capability-check`가 목록·등록 명령과 대조한다. 보호 파일 `build.rs`는 `tauri_build::try_build`만 부르고 명령 목록을 읽거나 적지 않으며 `AppManifest::commands`를 쓰지 않는다(명령마다 생기는 자동 권한이 `generate_context!` 스택을 키운다, ADR 0269). 그래서 명령을 하나 추가해도 보호 파일을 바꿀 필요가 없다. capability는 `main` 하나를 `tauri.conf.json`에 명시한다. capability는 `commands`를 참조하고, 그 밖의 권한은 손으로 쓴 보호 파일에만 둔다. `core:default`, `core:event:allow-emit`, `shell:*`, `dialog:*`, `opener:*`, `fs:*`, `http:*`, `biometric:*`, `notification:*`, `autostart:*`, `remote`는 WebView에 주지 않는다 | R-05 Q1, R-16 Q6 |
-| 일치 검사 | `xtask capability-check`: 생성된 명령 목록과 capability의 명령 허용 항목이 같아야 하고, 위험한 권한(위 금지 목록)이 있으면 실패한다 | R-05 |
+| 일치 검사 | `xtask capability-check`: 생성된 명령 목록과 `permissions/commands.toml`의 `commands.allow`가 같아야 하고, 위험한 권한(위 금지 목록)이 있으면 실패한다 | R-05 |
 | TS 경계 | `shared/ipc`가 Tauri 호출의 거절을 한 곳에서 `Result`로 바꾸고, 응답과 오류를 Zod `safeParse`로 다시 검증한다. ACL 거부도 명령 오류처럼 보일 수 있기 때문이다 | R-05, R-08 |
 
 ### 3.7 스케줄러와 시계

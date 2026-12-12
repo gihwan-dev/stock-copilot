@@ -14648,7 +14648,7 @@ mod product_command_acl_tests {
             url: "https://example.com".parse().expect("원격 출처"),
         };
         let listed = listed_commands();
-        assert!(!listed.is_empty());
+        assert!(listed.iter().any(|command| command == "get_journal"));
         for command in &listed {
             assert!(
                 authority
