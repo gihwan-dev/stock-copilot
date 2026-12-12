@@ -32,6 +32,7 @@ export const queryKeys = {
   weeklyReview: ["weekly-review"] as const,
   journal: ["journal"] as const,
   journalDraft: ["journal-draft"] as const,
+  journalFolder: ["journal-folder"] as const,
   liveTelemetry: ["live-telemetry"] as const,
 } as const;
 

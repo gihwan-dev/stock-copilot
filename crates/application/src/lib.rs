@@ -849,3 +849,8 @@ pub use journal_review::{
     JournalReviewRepository, NewJournalReview, ReadJournalReviews, RemoveJournalEntry,
     WriteJournalReview,
 };
+mod journal_daily_review;
+pub use journal_daily_review::{
+    DailyJournalReview, DailyJournalReviewError, DailyJournalReviewFailure, JournalDayNarrator,
+    ReviewJournalDay,
+};

@@ -24,6 +24,7 @@ import type {
 } from "../../../shared/lib";
 import { journalText, type JournalMessageKey } from "../messages";
 import { JournalEntry } from "./JournalEntry";
+import { JournalFolder } from "./JournalFolder";
 import {
   useJournal,
   useJournalActivityPhase,
@@ -201,6 +202,7 @@ export const JournalPanel = (props: {
           remover={remover}
           open={props.onOpenInstrument}
         />
+        <JournalFolder client={props.client} />
       </Stack>
     </Card>
   );
@@ -215,6 +217,7 @@ const activityLabels = {
   reading: "journal.checking",
   writing: "journal.writing",
   removing: "journal.removing",
+  reviewing: "journal.reviewing",
 } as const satisfies Readonly<
   Record<ReturnType<typeof useJournalActivityPhase>, JournalMessageKey>
 >;

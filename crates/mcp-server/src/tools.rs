@@ -651,6 +651,19 @@ impl ToolRegistry {
     pub fn get(&self, name: &ToolName) -> Option<(&ToolSpec, &Arc<dyn McpTool>)> {
         self.tools.get(name).map(|(spec, tool)| (spec, tool))
     }
+
+    #[must_use]
+    pub fn read_only(&self) -> Self {
+        Self {
+            tools: self
+                .tools
+                .iter()
+                .filter(|(_name, (spec, _tool))| spec.access() == ToolAccessKind::ReadOnly)
+                .map(|(name, (spec, tool))| (name.clone(), (spec.clone(), Arc::clone(tool))))
+                .collect(),
+            budget: self.budget,
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]

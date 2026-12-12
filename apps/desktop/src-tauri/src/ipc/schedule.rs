@@ -42,6 +42,8 @@ pub enum UiScheduledJob {
     IntradayWatch,
     #[serde(rename = "news-collection")]
     NewsCollection,
+    #[serde(rename = "journal-review")]
+    JournalReview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -120,6 +122,7 @@ const fn job_id(job: UiScheduledJob) -> ScheduledJobId {
         UiScheduledJob::WeeklyReview => ScheduledJobId::WeeklyReview,
         UiScheduledJob::IntradayWatch => ScheduledJobId::IntradayWatch,
         UiScheduledJob::NewsCollection => ScheduledJobId::NewsCollection,
+        UiScheduledJob::JournalReview => ScheduledJobId::JournalReview,
     }
 }
 
@@ -133,6 +136,7 @@ const fn ui_job(id: ScheduledJobId) -> Option<UiScheduledJob> {
         ScheduledJobId::WeeklyReview => Some(UiScheduledJob::WeeklyReview),
         ScheduledJobId::IntradayWatch => Some(UiScheduledJob::IntradayWatch),
         ScheduledJobId::NewsCollection => Some(UiScheduledJob::NewsCollection),
+        ScheduledJobId::JournalReview => Some(UiScheduledJob::JournalReview),
         ScheduledJobId::PortfolioSync
         | ScheduledJobId::TransactionsSync
         | ScheduledJobId::DailyValuationSnapshot

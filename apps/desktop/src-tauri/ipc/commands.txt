@@ -28,6 +28,7 @@ get_instruments
 get_job_activity
 get_job_schedules
 get_journal
+get_journal_folder
 get_news_settings
 get_performance
 get_portfolio
@@ -45,6 +46,7 @@ get_transactions
 get_update_status
 list_chat_sessions
 open_external
+open_journal_folder
 remove_watchlist
 request_order_approval
 restart_to_update

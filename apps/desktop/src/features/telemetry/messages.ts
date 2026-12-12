@@ -6,6 +6,7 @@ const catalog = {
   "task.holdings-sync": { ko: "시세·계좌 수신 중" as UiText },
   "task.transactions-sync": { ko: "거래내역 수신 중" as UiText },
   "task.briefing": { ko: "브리핑 만드는 중" as UiText },
+  "task.journal-review": { ko: "일지 리뷰 쓰는 중" as UiText },
   "task.research": { ko: "재무·리서치 갱신 중" as UiText },
   "task.estimate": { ko: "종목 분석 갱신 중" as UiText },
   "task.backfill": { ko: "후보 재무 보충 중" as UiText },

@@ -9,6 +9,8 @@ import {
 import type {
   JournalDayView,
   JournalEntryView,
+  JournalFolderOpenedView,
+  JournalFolderView,
   JournalRemovedView,
   JournalReviewView,
   JournalSymbolView,
@@ -132,3 +134,21 @@ export const settleJournalWritten = (
   outcome: WireOutcome,
 ): Result<JournalWrittenView, IpcFailure> =>
   settleWithSchema(outcome, writtenSchema);
+
+const folderSchema = z
+  .strictObject({ path: noteText })
+  .transform((raw): JournalFolderView => ({ path: raw.path }));
+
+const folderOpenedSchema = z
+  .strictObject({ status: z.literal("opened") })
+  .transform((raw): JournalFolderOpenedView => ({ status: raw.status }));
+
+export const settleJournalFolder = (
+  outcome: WireOutcome,
+): Result<JournalFolderView, IpcFailure> =>
+  settleWithSchema(outcome, folderSchema);
+
+export const settleJournalFolderOpened = (
+  outcome: WireOutcome,
+): Result<JournalFolderOpenedView, IpcFailure> =>
+  settleWithSchema(outcome, folderOpenedSchema);

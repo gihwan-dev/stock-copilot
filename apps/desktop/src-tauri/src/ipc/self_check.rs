@@ -372,6 +372,8 @@ pub enum UiAiTaskKind {
     ClaimVerification,
     #[serde(rename = "paired-comparison")]
     PairedComparison,
+    #[serde(rename = "journal-review")]
+    JournalReview,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -642,6 +644,7 @@ const fn ai_task_kind(purpose: RunPurpose) -> UiAiTaskKind {
         RunPurpose::ThesisReview => UiAiTaskKind::ThesisReview,
         RunPurpose::ClaimVerification => UiAiTaskKind::ClaimVerification,
         RunPurpose::PairedComparison => UiAiTaskKind::PairedComparison,
+        RunPurpose::JournalReview => UiAiTaskKind::JournalReview,
     }
 }
 

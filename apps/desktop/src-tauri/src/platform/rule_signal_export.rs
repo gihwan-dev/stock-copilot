@@ -33,7 +33,7 @@ const fn permission_denied() -> SystemPortError {
     SystemPortError::new(SystemPort::Repository, SystemFailure::PermissionDenied)
 }
 
-fn map_io_error(error: &std::io::Error) -> SystemPortError {
+pub(crate) fn map_io_error(error: &std::io::Error) -> SystemPortError {
     let failure = if error.kind() == ErrorKind::PermissionDenied {
         SystemFailure::PermissionDenied
     } else {
@@ -51,7 +51,7 @@ fn verify_and_lock_directory(path: &Path) -> Result<(), SystemPortError> {
         .map_err(|error| map_io_error(&error))
 }
 
-fn ensure_single_private_dir(path: &Path) -> Result<(), SystemPortError> {
+pub(crate) fn ensure_single_private_dir(path: &Path) -> Result<(), SystemPortError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
@@ -74,7 +74,7 @@ fn ensure_single_private_dir(path: &Path) -> Result<(), SystemPortError> {
     }
 }
 
-fn ensure_ancestor_exists(path: &Path) -> Result<(), SystemPortError> {
+pub(crate) fn ensure_ancestor_exists(path: &Path) -> Result<(), SystemPortError> {
     if path.as_os_str().is_empty() {
         return Ok(());
     }
@@ -121,7 +121,7 @@ fn reject_symlink_target(target_path: &Path) -> Result<(), SystemPortError> {
     }
 }
 
-fn write_atomic_private(
+pub(crate) fn write_atomic_private(
     dir: &Path,
     filename: &str,
     contents: &[u8],
