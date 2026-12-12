@@ -5,7 +5,7 @@ use cargo_metadata::{Metadata, MetadataCommand};
 
 use crate::harness_workspace_tests::repository_root;
 
-const ARCHITECTURE_CRATES: [(&str, &str); 24] = [
+const ARCHITECTURE_CRATES: [(&str, &str); 25] = [
     ("domain", "crates/domain"),
     ("application", "crates/application"),
     ("order-execution", "crates/order-execution"),
@@ -22,6 +22,7 @@ const ARCHITECTURE_CRATES: [(&str, &str); 24] = [
     ("platform-macos", "crates/adapters/platform-macos"),
     ("mcp-server", "crates/mcp-server"),
     ("mcp-bridge", "crates/mcp-bridge"),
+    ("daemon-protocol", "crates/daemon-protocol"),
     ("scheduler", "crates/scheduler"),
     ("testkit", "crates/testkit"),
     ("testkit-ports", "crates/testkit-ports"),
