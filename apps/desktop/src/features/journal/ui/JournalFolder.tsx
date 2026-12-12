@@ -21,13 +21,13 @@ const FolderPath = (props: {
   switch (props.folder.status) {
     case "loading":
       return (
-        <Text variant="caption" tone="ink-subtle">
+        <Text variant="caption" tone="ink-subtle" as="span">
           {journalText("journal.folderLoading", "ko")}
         </Text>
       );
     case "missing":
       return (
-        <Text variant="caption" tone="ink-subtle">
+        <Text variant="caption" tone="ink-subtle" as="span">
           {journalText("journal.folderMissing", "ko")}
         </Text>
       );
@@ -61,7 +61,9 @@ export const JournalFolder = (props: {
           {journalText("journal.folderOpen", "ko")}
         </Button>
       </Inline>
-      <FolderPath folder={folder} />
+      <Inline wrap="metadata">
+        <FolderPath folder={folder} />
+      </Inline>
       <Text
         variant="caption"
         tone={opener.state === "failed" ? "alert" : "ink-subtle"}

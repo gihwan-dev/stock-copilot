@@ -34,6 +34,26 @@ pub enum DailyJournalReviewError {
     Narration(AnalysisFailure),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DailyJournalReviewFailure {
+    pub saved: Vec<JournalReview>,
+    pub error: DailyJournalReviewError,
+}
+
+impl From<DailyJournalReviewError> for DailyJournalReviewFailure {
+    fn from(error: DailyJournalReviewError) -> Self {
+        Self {
+            saved: Vec::new(),
+            error,
+        }
+    }
+}
+
+enum ReviewCandidates {
+    Settled(DailyJournalReview),
+    Pending(Vec<(JournalDay, JournalEntryId)>),
+}
+
 #[derive(Debug)]
 pub struct ReviewJournalDay<'a, Repository, Narrator, TimeSource> {
     repository: &'a Repository,
@@ -63,7 +83,30 @@ where
         }
     }
 
-    pub async fn execute(&self) -> Result<DailyJournalReview, DailyJournalReviewError> {
+    pub async fn execute(&self) -> Result<DailyJournalReview, DailyJournalReviewFailure> {
+        let pending = match self.candidates().await? {
+            ReviewCandidates::Settled(outcome) => return Ok(outcome),
+            ReviewCandidates::Pending(pending) => pending,
+        };
+        let mut saved = Vec::new();
+        let mut outcome = DailyJournalReview::AlreadyReviewed;
+        for (day, last) in &pending {
+            match self.review_one(day, *last).await {
+                Ok(DailyJournalReview::Reviewed(mut written)) => saved.append(&mut written),
+                Ok(
+                    skipped @ (DailyJournalReview::NoEntries | DailyJournalReview::AlreadyReviewed),
+                ) => outcome = skipped,
+                Err(error) => return Err(DailyJournalReviewFailure { saved, error }),
+            }
+        }
+        if saved.is_empty() {
+            Ok(outcome)
+        } else {
+            Ok(DailyJournalReview::Reviewed(saved))
+        }
+    }
+
+    async fn candidates(&self) -> Result<ReviewCandidates, DailyJournalReviewError> {
         let targets = journal_review_days(self.clock.now(), self.cutoff)
             .map_err(DailyJournalReviewError::Time)?;
         let entries = self
@@ -76,7 +119,7 @@ where
             .filter(|day| targets.contains(&day.date))
             .collect();
         if days.is_empty() {
-            return Ok(DailyJournalReview::NoEntries);
+            return Ok(ReviewCandidates::Settled(DailyJournalReview::NoEntries));
         }
         days.sort_by_key(|day| day.date);
         let reviews = self
@@ -84,28 +127,26 @@ where
             .recent_journal_reviews(JournalReadLimit::RECENT)
             .await
             .map_err(DailyJournalReviewError::Storage)?;
-        let mut saved = Vec::new();
-        let mut outcome = DailyJournalReview::AlreadyReviewed;
-        let pending = days
-            .iter()
+        let pending: Vec<(JournalDay, JournalEntryId)> = days
+            .into_iter()
             .filter(|day| {
                 !reviews
                     .iter()
                     .any(|review| day.entries.iter().any(|entry| entry.id == review.entry))
             })
-            .filter_map(|day| day.entries.last().map(|entry| (day, entry.id)));
-        for (day, last) in pending {
-            match self.review_one(day, last).await? {
-                DailyJournalReview::Reviewed(mut written) => saved.append(&mut written),
-                skipped @ (DailyJournalReview::NoEntries | DailyJournalReview::AlreadyReviewed) => {
-                    outcome = skipped;
-                }
-            }
-        }
-        if saved.is_empty() {
-            Ok(outcome)
+            .filter_map(|day| {
+                day.entries
+                    .last()
+                    .map(|entry| entry.id)
+                    .map(|last| (day, last))
+            })
+            .collect();
+        if pending.is_empty() {
+            Ok(ReviewCandidates::Settled(
+                DailyJournalReview::AlreadyReviewed,
+            ))
         } else {
-            Ok(DailyJournalReview::Reviewed(saved))
+            Ok(ReviewCandidates::Pending(pending))
         }
     }
 

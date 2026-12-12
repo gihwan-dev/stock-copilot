@@ -851,5 +851,6 @@ pub use journal_review::{
 };
 mod journal_daily_review;
 pub use journal_daily_review::{
-    DailyJournalReview, DailyJournalReviewError, JournalDayNarrator, ReviewJournalDay,
+    DailyJournalReview, DailyJournalReviewError, DailyJournalReviewFailure, JournalDayNarrator,
+    ReviewJournalDay,
 };

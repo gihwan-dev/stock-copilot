@@ -77,8 +77,38 @@ fn a_set_time_before_noon_never_reviews_the_day_that_just_began() {
         journal_review_days(kst(11, 59), one_am),
         Ok(vec![december(11)])
     );
+    for (hour, minute) in [(12, 0), (15, 0), (23, 59)] {
+        assert_eq!(
+            journal_review_days(kst(hour, minute), one_am),
+            Ok(vec![december(11)]),
+            "{hour}:{minute}"
+        );
+    }
+    let last_morning_minute = cutoff(11, 59);
     assert_eq!(
-        journal_review_days(kst(12, 0), one_am),
+        journal_review_days(kst(23, 59), last_morning_minute),
+        Ok(vec![december(11)])
+    );
+}
+
+#[test]
+fn a_set_time_at_noon_or_later_adds_today_from_that_time() {
+    let noon = cutoff(12, 0);
+    assert_eq!(
+        journal_review_days(kst(11, 59), noon),
+        Ok(vec![december(11)])
+    );
+    assert_eq!(
+        journal_review_days(kst(12, 0), noon),
+        Ok(vec![december(11), december(12)])
+    );
+    let last_minute = cutoff(23, 59);
+    assert_eq!(
+        journal_review_days(kst(23, 58), last_minute),
+        Ok(vec![december(11)])
+    );
+    assert_eq!(
+        journal_review_days(kst(23, 59), last_minute),
         Ok(vec![december(11), december(12)])
     );
 }

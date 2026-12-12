@@ -11,7 +11,10 @@ use domain::{
 };
 use testkit_ports::chat_fakes::ScriptedAiEventStream;
 
-use super::{AiJournalNarrator, journal_prompt, review_cutoff, review_time};
+use super::{
+    AiJournalNarrator, ReviewAnnouncement, journal_prompt, review_cutoff, review_time,
+    settle_review,
+};
 use crate::ai_runtime::ChatTurnBook;
 
 const DEC_10_KST_MIDNIGHT: i64 = 1_796_828_400;
@@ -223,14 +226,63 @@ fn review_cutoff_follows_the_time_set_in_settings_or_falls_back_to_ten_pm() {
         (22, 0)
     );
     let ten_pm = review_cutoff((22, 0)).expect("기준");
-    let early = review_cutoff((1, 30)).expect("기준");
+    let afternoon = review_cutoff((13, 30)).expect("기준");
     let day = domain::journal_review_days(at(15, 0), ten_pm).expect("날");
     assert_eq!(day.len(), 1);
     assert_eq!(
-        domain::journal_review_days(at(15, 0), early)
+        domain::journal_review_days(at(15, 0), afternoon)
             .expect("날")
             .len(),
         2
     );
     review_cutoff((24, 0)).expect_err("범위 밖 시각");
+}
+
+#[test]
+fn any_saved_review_refreshes_the_panel_and_copy_even_when_a_later_day_fails() {
+    let saved = domain::JournalReview {
+        id: domain::JournalReviewId::new(7),
+        entry: JournalEntryId::new(1),
+        text: JournalText::try_new("어제 글 리뷰").expect("글"),
+        written_at: at(22, 0),
+    };
+    let interrupted = application::DailyJournalReviewError::Narration(AnalysisFailure::Interrupted);
+    let failed_job = Err(scheduler::JobError::ExecutionFailed(String::from(
+        "journal_ai:Interrupted",
+    )));
+    assert_eq!(
+        settle_review(Err(application::DailyJournalReviewFailure {
+            saved: vec![saved.clone()],
+            error: interrupted,
+        })),
+        (ReviewAnnouncement::Announce, failed_job.clone())
+    );
+    assert_eq!(
+        settle_review(Err(interrupted.into())),
+        (ReviewAnnouncement::Quiet, failed_job)
+    );
+    assert_eq!(
+        settle_review(Ok(application::DailyJournalReview::Reviewed(vec![
+            saved.clone(),
+            saved
+        ]))),
+        (
+            ReviewAnnouncement::Announce,
+            Ok(scheduler::JournalReviewJobOutcome::Reviewed(2))
+        )
+    );
+    assert_eq!(
+        settle_review(Ok(application::DailyJournalReview::NoEntries)),
+        (
+            ReviewAnnouncement::Quiet,
+            Ok(scheduler::JournalReviewJobOutcome::NoEntries)
+        )
+    );
+    assert_eq!(
+        settle_review(Ok(application::DailyJournalReview::AlreadyReviewed)),
+        (
+            ReviewAnnouncement::Quiet,
+            Ok(scheduler::JournalReviewJobOutcome::AlreadyReviewed)
+        )
+    );
 }

@@ -47,6 +47,14 @@ const openButton = (view) =>
     (b) => b.textContent === "폴더 열기",
   );
 
+const boxOf = (node) => {
+  const chain = [];
+  for (let at = node; at && chain.length < 4; at = at.parentElement) {
+    chain.push(`${at.tagName}.${at.className}`);
+  }
+  return chain;
+};
+
 const lineWith = (view, text) =>
   Array.from(view.container.querySelectorAll("p, span")).find(
     (node) => node.textContent === text,
@@ -130,15 +138,23 @@ test("while the path loads or when it is missing the open button stays disabled 
     await until(w, () => has(view, loadingText), "loading line");
     assert.equal(openButton(view)?.disabled, true);
     assert.ok(has(view, label));
-    const loadingClass = lineWith(view, loadingText)?.className;
-    assert.ok(loadingClass?.split(" ").includes("text-caption"));
+    const loadingLine = lineWith(view, loadingText);
+    assert.equal(loadingLine?.tagName, "SPAN");
+    assert.ok(loadingLine.className.split(" ").includes("text-caption"));
+    const loadingBox = boxOf(loadingLine);
     release();
     await until(w, () => has(view, w.responses.getJournalFolder.path), "path");
     assert.equal(openButton(view)?.disabled, false);
-    assert.equal(
-      lineWith(view, w.responses.getJournalFolder.path)?.className,
-      loadingClass,
-      "the path line keeps the loading line's type style and height",
+    const pathLine = lineWith(view, w.responses.getJournalFolder.path);
+    assert.equal(pathLine?.tagName, loadingLine.tagName);
+    assert.ok(
+      boxOf(pathLine)[2].split(" ").includes("text-caption"),
+      "the row box carries the caption line height for both lines",
+    );
+    assert.deepEqual(
+      boxOf(pathLine),
+      loadingBox,
+      "the path line sits in the same boxes with the same type style as the loading line",
     );
   } finally {
     bundle.close();
@@ -155,9 +171,9 @@ test("while the path loads or when it is missing the open button stays disabled 
     const view = w.mountPanel();
     await until(w, () => has(view, missing), "missing line");
     assert.equal(openButton(view)?.disabled, true);
-    assert.ok(
-      lineWith(view, missing)?.className.split(" ").includes("text-caption"),
-    );
+    const missingLine = lineWith(view, missing);
+    assert.equal(missingLine?.tagName, "SPAN");
+    assert.ok(missingLine.className.split(" ").includes("text-caption"));
   } finally {
     other.close();
   }

@@ -82,16 +82,15 @@ pub fn journal_date(written_at: Timestamp) -> Result<CalendarDate, TimeError> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct JournalReviewCutoff(OffsetSeconds);
+pub struct JournalReviewCutoff(Option<OffsetSeconds>);
 
 impl JournalReviewCutoff {
     pub fn after_kst_midnight(since: SpanSeconds) -> Result<Self, TimeError> {
         match i32::try_from(*since.as_u64()) {
             Ok(seconds) if seconds < 86_400 && seconds.checked_rem(60) == Some(0) => {
-                let threshold = seconds.max(43_200);
-                Ok(Self(OffsetSeconds::new(
-                    JOURNAL_DAY_OFFSET.as_i32().saturating_sub(threshold),
-                )))
+                Ok(Self((seconds >= 43_200).then(|| {
+                    OffsetSeconds::new(JOURNAL_DAY_OFFSET.as_i32().saturating_sub(seconds))
+                })))
             }
             Ok(_) | Err(_) => Err(TimeError::InvalidComponent),
         }
@@ -104,7 +103,10 @@ pub fn journal_review_days(
 ) -> Result<Vec<CalendarDate>, TimeError> {
     let today = journal_date(now)?;
     let yesterday = now.date_at_offset(JOURNAL_YESTERDAY_OFFSET)?;
-    if now.date_at_offset(cutoff.0) == Ok(today) {
+    if cutoff
+        .0
+        .is_some_and(|offset| now.date_at_offset(offset) == Ok(today))
+    {
         Ok(vec![yesterday, today])
     } else {
         Ok(vec![yesterday])

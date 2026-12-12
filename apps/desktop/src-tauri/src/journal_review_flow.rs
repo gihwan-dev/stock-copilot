@@ -2,8 +2,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use application::{
     AiProvider, AiRunId, AnalysisFailure, AnalysisPrompt, DailyJournalReview,
-    DailyJournalReviewError, JournalDayNarrator, ModelSelection, ReasoningEffort, ReviewJournalDay,
-    RunInput, RunPurpose, RunSpec,
+    DailyJournalReviewError, DailyJournalReviewFailure, JournalDayNarrator, ModelSelection,
+    ReasoningEffort, ReviewJournalDay, RunInput, RunPurpose, RunSpec,
 };
 use domain::{JournalDay, JournalReviewCutoff, JournalText, SpanSeconds, Timestamp};
 use scheduler::{
@@ -179,23 +179,57 @@ pub async fn run_journal_review<R: Runtime, P: PortTypes>(
     let turns = app.try_state::<ChatTurnBook>();
     let narrator = AiJournalNarrator::new(ports.ai_provider.as_ref(), turns.as_deref(), now);
     let cutoff = configured_cutoff(app).await?;
-    let outcome = ReviewJournalDay::new(repositories, &narrator, ports.clock.as_ref(), cutoff)
+    let result = ReviewJournalDay::new(repositories, &narrator, ports.clock.as_ref(), cutoff)
         .execute()
-        .await
-        .map_err(job_error)?;
-    match outcome {
-        DailyJournalReview::Reviewed(reviews) => {
+        .await;
+    let (announcement, outcome) = settle_review(result);
+    match announcement {
+        ReviewAnnouncement::Announce => {
             let event = UiEvent::AiCommandApplied(String::from("add_journal_review"));
             match UiEventBridge::new(app.clone()).emit_ui_event(&event) {
                 Ok(()) | Err(_) => {}
             }
             crate::journal_mirror::refresh(app);
-            let count = reviews
-                .iter()
-                .fold(0_u32, |sum, _review| sum.saturating_add(1));
-            Ok(JournalReviewJobOutcome::Reviewed(count))
         }
-        DailyJournalReview::NoEntries => Ok(JournalReviewJobOutcome::NoEntries),
-        DailyJournalReview::AlreadyReviewed => Ok(JournalReviewJobOutcome::AlreadyReviewed),
+        ReviewAnnouncement::Quiet => {}
+    }
+    outcome
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewAnnouncement {
+    Announce,
+    Quiet,
+}
+
+fn review_count(reviews: &[domain::JournalReview]) -> u32 {
+    reviews
+        .iter()
+        .fold(0_u32, |sum, _review| sum.saturating_add(1))
+}
+
+pub fn settle_review(
+    result: Result<DailyJournalReview, DailyJournalReviewFailure>,
+) -> (
+    ReviewAnnouncement,
+    Result<JournalReviewJobOutcome, JobError>,
+) {
+    match result {
+        Ok(DailyJournalReview::Reviewed(reviews)) => (
+            ReviewAnnouncement::Announce,
+            Ok(JournalReviewJobOutcome::Reviewed(review_count(&reviews))),
+        ),
+        Ok(DailyJournalReview::NoEntries) => (
+            ReviewAnnouncement::Quiet,
+            Ok(JournalReviewJobOutcome::NoEntries),
+        ),
+        Ok(DailyJournalReview::AlreadyReviewed) => (
+            ReviewAnnouncement::Quiet,
+            Ok(JournalReviewJobOutcome::AlreadyReviewed),
+        ),
+        Err(failure) if failure.saved.is_empty() => {
+            (ReviewAnnouncement::Quiet, Err(job_error(failure.error)))
+        }
+        Err(failure) => (ReviewAnnouncement::Announce, Err(job_error(failure.error))),
     }
 }

@@ -9,7 +9,10 @@ use domain::{
     journal_date,
 };
 
-use super::{DailyJournalReview, DailyJournalReviewError, JournalDayNarrator, ReviewJournalDay};
+use super::{
+    DailyJournalReview, DailyJournalReviewError, DailyJournalReviewFailure, JournalDayNarrator,
+    ReviewJournalDay,
+};
 use crate::{
     AnalysisFailure, Clock, JournalReadLimit, JournalRepository, JournalReviewAppend,
     JournalReviewRepository, NewJournalEntry, NewJournalReview, RetryDelay, SystemFailure,
@@ -128,6 +131,7 @@ impl JournalReviewRepository for Store {
 
 struct Narrator {
     reply: Result<JournalText, AnalysisFailure>,
+    later: Option<Result<JournalText, AnalysisFailure>>,
     seen: RwLock<Vec<JournalDay>>,
 }
 
@@ -135,6 +139,7 @@ impl Narrator {
     fn replying(reply: Result<&str, AnalysisFailure>) -> Self {
         Self {
             reply: reply.map(|text| JournalText::try_new(text).expect("글")),
+            later: None,
             seen: RwLock::new(Vec::new()),
         }
     }
@@ -145,8 +150,13 @@ impl JournalDayNarrator for Narrator {
         &self,
         day: &JournalDay,
     ) -> impl Future<Output = Result<JournalText, AnalysisFailure>> + Send {
-        self.seen.write().expect("잠금").push(day.clone());
-        std::future::ready(self.reply.clone())
+        let mut seen = self.seen.write().expect("잠금");
+        let reply = match (&self.later, seen.is_empty()) {
+            (Some(later), false) => later.clone(),
+            (Some(_) | None, _) => self.reply.clone(),
+        };
+        seen.push(day.clone());
+        std::future::ready(reply)
     }
 }
 
@@ -158,7 +168,7 @@ fn run(
     store: &Store,
     narrator: &Narrator,
     now: Timestamp,
-) -> Result<DailyJournalReview, DailyJournalReviewError> {
+) -> Result<DailyJournalReview, DailyJournalReviewFailure> {
     block_on(ReviewJournalDay::new(store, narrator, &FixedClock(now), ten_pm()).execute())
 }
 
@@ -295,9 +305,7 @@ fn ai_failure_and_storage_failure_are_reported_without_writing() {
     let narrator = Narrator::replying(Err(AnalysisFailure::Interrupted));
     assert_eq!(
         run(&store, &narrator, kst(0, 22)),
-        Err(DailyJournalReviewError::Narration(
-            AnalysisFailure::Interrupted
-        ))
+        Err(DailyJournalReviewError::Narration(AnalysisFailure::Interrupted).into())
     );
     assert!(store.appended.read().expect("잠금").is_empty());
     let failing = Store {
@@ -306,7 +314,7 @@ fn ai_failure_and_storage_failure_are_reported_without_writing() {
     };
     assert_eq!(
         run(&failing, &narrator, kst(0, 22)),
-        Err(DailyJournalReviewError::Storage(broken()))
+        Err(DailyJournalReviewError::Storage(broken()).into())
     );
 }
 
@@ -322,7 +330,7 @@ fn clock_outside_the_calendar_is_a_time_error() {
     let narrator = Narrator::replying(Ok("부르면 안 된다"));
     assert_eq!(
         run(&store, &narrator, first),
-        Err(DailyJournalReviewError::Time(TimeError::OutOfRange))
+        Err(DailyJournalReviewError::Time(TimeError::OutOfRange).into())
     );
 }
 
@@ -341,4 +349,32 @@ fn note_removed_while_reviewing_or_full_is_not_an_error() {
         run(&full, &narrator, kst(0, 22)),
         Ok(DailyJournalReview::AlreadyReviewed)
     );
+}
+
+#[test]
+fn failure_on_the_later_day_still_hands_back_the_review_already_saved() {
+    let store = Store::with(
+        vec![
+            note(1, kst(-1, 20), "어제 생각"),
+            note(2, kst(0, 21), "오늘 저녁"),
+        ],
+        Vec::new(),
+    );
+    let narrator = Narrator {
+        later: Some(Err(AnalysisFailure::Interrupted)),
+        ..Narrator::replying(Ok("어제 글 리뷰"))
+    };
+    let failure = run(&store, &narrator, kst(0, 22)).expect_err("뒷날 실패");
+    assert_eq!(
+        failure.error,
+        DailyJournalReviewError::Narration(AnalysisFailure::Interrupted)
+    );
+    let saved: Vec<u64> = failure
+        .saved
+        .iter()
+        .map(|review| *review.entry.as_u64())
+        .collect();
+    assert_eq!(saved, vec![1]);
+    assert_eq!(store.appended.read().expect("잠금").len(), 1);
+    assert_eq!(seen_dates(&narrator), vec![vec![1], vec![2]]);
 }
