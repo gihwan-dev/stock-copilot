@@ -19,11 +19,7 @@ mod tests {
     }
 
     fn fixture_token() -> ConnectionToken {
-        let mut bytes = [0_u8; 32];
-        for (index, slot) in bytes.iter_mut().enumerate() {
-            *slot = u8::try_from(index).expect("index fits u8");
-        }
-        ConnectionToken::from_bytes(bytes)
+        ConnectionToken::from_bytes([0x5a; 32])
     }
 
     fn app(text: &str) -> AppVersion {
@@ -64,7 +60,7 @@ mod tests {
                 Message::Request {
                     id: RequestId::new(42_u64),
                     command: CommandId::GetPortfolio,
-                    args: Payload::new(json!({"account": "main", "limit": 20})),
+                    args: Payload::new(json!({"symbol": "005930", "limit": 20})),
                 },
             ),
             (
