@@ -7,7 +7,8 @@ use application::{
     TossSpecBaseline, TossSpecSource, TransactionSchedule,
 };
 use domain::{
-    BriefingKind, CalendarDate, InspectionRangeDays, KnownMarket, SnapshotCalendar, Timestamp,
+    BriefingKind, CalendarDate, InspectionRangeDays, KnownMarket, SnapshotCalendar, SnapshotError,
+    Timestamp,
 };
 use scheduler::{
     BackupResult, BackupRetention, BriefingPort, BriefingRunResult, CompactionResult,
@@ -15,7 +16,8 @@ use scheduler::{
     TransactionSyncPort, TransactionSyncTally,
 };
 use scheduler::{
-    DailyValuationPort, EstimateResolutionPort, IntradayReviewPort, ResolutionTally, WatchCause,
+    DailyValuationPort, EstimateResolutionPort, IntradayReviewPort, ResolutionTally,
+    TodayValuation, WatchCause,
 };
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -164,7 +166,7 @@ const fn price_basis_gap(error: &application::ValuationSnapshotError) -> PriceBa
     match error {
         application::ValuationSnapshotError::PriceBasisDefinitionPending
         | application::ValuationSnapshotError::Snapshot(
-            domain::SnapshotError::MissingPrice | domain::SnapshotError::InvalidCandle,
+            SnapshotError::MissingPrice | SnapshotError::InvalidCandle,
         ) => PriceBasisGap::UseSessionCloses,
         application::ValuationSnapshotError::Repository(_)
         | application::ValuationSnapshotError::MissingPortfolio
@@ -499,7 +501,7 @@ where
 }
 
 impl<R: Runtime, P: PortTypes> DailyValuationPort for AppStoredJobs<R, P> {
-    async fn record_today(&self, now: Timestamp) -> Result<(), JobError> {
+    async fn record_today(&self, now: Timestamp) -> Result<TodayValuation, JobError> {
         let ports = self.ports()?;
         let unavailable = |_error| JobError::PortUnavailable(String::from("market-calendar"));
         let kr = ports
@@ -512,8 +514,11 @@ impl<R: Runtime, P: PortTypes> DailyValuationPort for AppStoredJobs<R, P> {
             .calendar(KnownMarket::Us)
             .await
             .map_err(unavailable)?;
-        let calendar = SnapshotCalendar::new(&kr, &us)
-            .map_err(|error| JobError::ExecutionFailed(format!("{error:?}")))?;
+        let calendar = match SnapshotCalendar::new(&kr, &us) {
+            Ok(calendar) => calendar,
+            Err(SnapshotError::ClosedDay) => return Ok(TodayValuation::MarketClosed),
+            Err(error) => return Err(JobError::ExecutionFailed(format!("{error:?}"))),
+        };
         let use_case = TakeValuationSnapshot::new(
             ports.portfolios.as_ref(),
             &self.repositories,
@@ -535,7 +540,7 @@ impl<R: Runtime, P: PortTypes> DailyValuationPort for AppStoredJobs<R, P> {
                 first_failure = first_failure.or(Some(error));
             }
         }
-        first_failure.map_or(Ok(()), Err)
+        first_failure.map_or(Ok(TodayValuation::Recorded), Err)
     }
 
     async fn missing_days(&self, now: Timestamp) -> Result<Vec<CalendarDate>, JobError> {

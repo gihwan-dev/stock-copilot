@@ -29,7 +29,7 @@ pub use code_jobs::{
     EstimateResolutionPort, INTRADAY_RETENTION_DAYS, IntradayCompactionJob, IntradayCompactionPort,
     NewsRetentionJob, NewsRetentionPort, ResolutionTally, ResolveEstimatesRunner,
     RuleSignalResolutionJob, RuleSignalResolutionPort, RuleSignalResolutionTally, SpecWatchPort,
-    SpecWatchResult, TossSpecWatchJob, WEEKLY_RULE_SIGNAL_EXPORT_HOUR_KST,
+    SpecWatchResult, TodayValuation, TossSpecWatchJob, WEEKLY_RULE_SIGNAL_EXPORT_HOUR_KST,
     WEEKLY_RULE_SIGNAL_EXPORT_MINUTE_KST, WeeklyRuleSignalExportJob, WeeklyRuleSignalExportPort,
     backup_failed, backup_verification_failed, resolve_rule_signals,
 };

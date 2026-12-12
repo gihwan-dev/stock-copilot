@@ -5,7 +5,7 @@ use crate::{
     EstimateResolutionJob, EstimateResolutionPort, IntradayCompactionJob, IntradayCompactionPort,
     JobError, JobRegistry, JobRunOutcome, KstTimeOfDay, ResolutionTally, ScheduleRule,
     ScheduledJob, ScheduledJobId, Scheduler, SpecWatchPort, SpecWatchResult, StartupPolicy,
-    TossSpecWatchJob,
+    TodayValuation, TossSpecWatchJob,
 };
 use domain::{CalendarDate, KnownMarket, Timestamp};
 use std::sync::Arc;
@@ -153,9 +153,9 @@ impl ScriptedValuation {
 }
 
 impl DailyValuationPort for ScriptedValuation {
-    async fn record_today(&self, now: Timestamp) -> Result<(), JobError> {
+    async fn record_today(&self, now: Timestamp) -> Result<TodayValuation, JobError> {
         self.recorded.write().await.push(now);
-        Ok(())
+        Ok(TodayValuation::Recorded)
     }
 
     fn missing_days(
@@ -240,8 +240,11 @@ impl EdgeFailingValuation {
 }
 
 impl DailyValuationPort for EdgeFailingValuation {
-    fn record_today(&self, _now: Timestamp) -> impl Future<Output = Result<(), JobError>> + Send {
-        std::future::ready(self.today.clone().map_or(Ok(()), Err))
+    fn record_today(
+        &self,
+        _now: Timestamp,
+    ) -> impl Future<Output = Result<TodayValuation, JobError>> + Send {
+        std::future::ready(self.today.clone().map_or(Ok(TodayValuation::Recorded), Err))
     }
 
     fn missing_days(
@@ -332,6 +335,114 @@ fn valuation_failure_keeps_today_and_backfill_reasons_apart() {
             .expect("성공");
         assert_eq!(detail.processed_items, 1);
         assert_eq!(healthy.finished(), 1, "성공한 실행도 백필을 끝낸다");
+    });
+}
+
+struct ClosedTodayValuation {
+    missing: Vec<CalendarDate>,
+    failing: Vec<CalendarDate>,
+    asked: std::sync::atomic::AtomicUsize,
+    recomputed: RwLock<Vec<CalendarDate>>,
+}
+
+impl ClosedTodayValuation {
+    fn new(missing: Vec<CalendarDate>, failing: Vec<CalendarDate>) -> Self {
+        Self {
+            missing,
+            failing,
+            asked: std::sync::atomic::AtomicUsize::new(0),
+            recomputed: RwLock::new(Vec::new()),
+        }
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl DailyValuationPort for ClosedTodayValuation {
+    fn record_today(
+        &self,
+        _now: Timestamp,
+    ) -> impl Future<Output = Result<TodayValuation, JobError>> + Send {
+        let _seen = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::future::ready(Ok(TodayValuation::MarketClosed))
+    }
+
+    fn missing_days(
+        &self,
+        _now: Timestamp,
+    ) -> impl Future<Output = Result<Vec<CalendarDate>, JobError>> + Send {
+        std::future::ready(Ok(self.missing.clone()))
+    }
+
+    async fn recompute_day(&self, day: CalendarDate) -> Result<(), JobError> {
+        self.recomputed.write().await.push(day);
+        if self.failing.contains(&day) {
+            return Err(JobError::ExecutionFailed(format!("edge:{day:?}")));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn valuation_on_a_closed_day_without_backfill_skips_as_market_closed() {
+    runtime().block_on(async {
+        let port = Arc::new(ClosedTodayValuation::new(Vec::new(), Vec::new()));
+        let detail = DailyValuationJob::new(Arc::clone(&port))
+            .run(kst(2026, 12, 12, 16, 0))
+            .await
+            .expect("휴장일은 실패가 아니다");
+        assert_eq!(detail.summary_code, "market_closed");
+        assert_eq!(detail.processed_items, 0);
+        assert_eq!(port.asked(), 1);
+        assert!(port.recomputed.read().await.is_empty());
+    });
+}
+
+#[test]
+fn valuation_on_a_closed_day_still_backfills_missing_days() {
+    runtime().block_on(async {
+        let missing = vec![date(2026, 12, 10), date(2026, 12, 11)];
+        let port = Arc::new(ClosedTodayValuation::new(missing.clone(), Vec::new()));
+        let detail = DailyValuationJob::new(Arc::clone(&port))
+            .run(kst(2026, 12, 12, 16, 0))
+            .await
+            .expect("휴장일 백필");
+        assert_eq!(detail.summary_code, "market_closed");
+        assert_eq!(detail.processed_items, 2);
+        assert_eq!(*port.recomputed.read().await, missing);
+    });
+}
+
+#[test]
+fn valuation_on_a_closed_day_reports_backfill_failure_without_a_today_prefix() {
+    runtime().block_on(async {
+        let day = date(2026, 12, 11);
+        let port = Arc::new(ClosedTodayValuation::new(vec![day], vec![day]));
+        let result = DailyValuationJob::new(Arc::clone(&port))
+            .run(kst(2026, 12, 12, 16, 0))
+            .await;
+        assert_eq!(
+            result,
+            Err(JobError::ExecutionFailed(format!(
+                "edge:{day:?} failed_days=1 first_failed_day={day:?} last_failed_day={day:?}"
+            )))
+        );
+    });
+}
+
+#[test]
+fn valuation_recorded_today_keeps_the_recorded_summary() {
+    runtime().block_on(async {
+        let port = Arc::new(ScriptedValuation::new(vec![date(2026, 11, 24)], None));
+        let detail = DailyValuationJob::new(Arc::clone(&port))
+            .run(kst(2026, 11, 25, 16, 0))
+            .await
+            .expect("평가");
+        assert_eq!(detail.summary_code, "valuation_recorded");
+        assert_eq!(detail.processed_items, 2);
+        assert_eq!(port.recorded.read().await.len(), 1);
     });
 }
 

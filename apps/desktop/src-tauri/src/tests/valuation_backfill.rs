@@ -23,7 +23,8 @@ use domain::{
 use scheduler::{
     DailyValuationJob, DailyValuationPort, DisabledAiJobQueue, ExchangeMarketCalendar, JobError,
     JobRegistry, JobRunDetail, JobRunOutcome, ScheduledJob, ScheduledJobId, Scheduler,
-    SchedulerOptions, TransactionSyncPort, TransactionSyncTally, TransactionsSyncJob,
+    SchedulerOptions, TodayValuation, TransactionSyncPort, TransactionSyncTally,
+    TransactionsSyncJob,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::ready;
@@ -444,8 +445,11 @@ struct BackfillPort {
 }
 
 impl DailyValuationPort for BackfillPort {
-    fn record_today(&self, _now: Timestamp) -> impl Future<Output = Result<(), JobError>> + Send {
-        ready(Ok(()))
+    fn record_today(
+        &self,
+        _now: Timestamp,
+    ) -> impl Future<Output = Result<TodayValuation, JobError>> + Send {
+        ready(Ok(TodayValuation::Recorded))
     }
 
     async fn missing_days(&self, now: Timestamp) -> Result<Vec<CalendarDate>, JobError> {
@@ -871,8 +875,11 @@ struct RunScopedPort {
 }
 
 impl DailyValuationPort for RunScopedPort {
-    fn record_today(&self, _now: Timestamp) -> impl Future<Output = Result<(), JobError>> + Send {
-        ready(Ok(()))
+    fn record_today(
+        &self,
+        _now: Timestamp,
+    ) -> impl Future<Output = Result<TodayValuation, JobError>> + Send {
+        ready(Ok(TodayValuation::Recorded))
     }
 
     async fn missing_days(&self, now: Timestamp) -> Result<Vec<CalendarDate>, JobError> {
