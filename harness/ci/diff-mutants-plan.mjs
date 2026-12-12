@@ -22,6 +22,7 @@ const SOURCE_PACKAGES = [
   ["crates/order-execution/src/", "order-execution"],
   ["crates/adapters/store-sqlite/src/", "store-sqlite"],
   ["crates/mcp-server/src/", "mcp-server"],
+  ["crates/daemon-protocol/src/", "daemon-protocol"],
 ];
 
 export const validCatalog = (catalog) =>
