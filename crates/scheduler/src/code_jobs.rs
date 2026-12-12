@@ -114,6 +114,19 @@ pub enum BackupResult {
     VerificationFailed,
 }
 
+const BACKUP_VERIFICATION_FAILED: &str = "backup_verification_failed";
+const BACKUP_FAILED: &str = "backup_failed";
+
+#[must_use]
+pub fn backup_verification_failed(detail: &str) -> JobError {
+    JobError::ExecutionFailed([BACKUP_VERIFICATION_FAILED, ":", detail].concat())
+}
+
+#[must_use]
+pub fn backup_failed(detail: &str) -> JobError {
+    JobError::ExecutionFailed([BACKUP_FAILED, ":", detail].concat())
+}
+
 pub trait DatabaseBackupPort: Send + Sync {
     fn back_up(
         &self,
@@ -153,7 +166,7 @@ impl<P: DatabaseBackupPort> ScheduledJob for DailyBackupJob<P> {
                     Ok(JobRunDetail::new("backup_confirmed", retained_copies))
                 }
                 BackupResult::VerificationFailed => Err(JobError::ExecutionFailed(String::from(
-                    "backup_verification_failed",
+                    BACKUP_VERIFICATION_FAILED,
                 ))),
             }
         })

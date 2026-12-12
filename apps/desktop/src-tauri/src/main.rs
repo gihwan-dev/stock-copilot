@@ -745,6 +745,7 @@ impl<S: application::SecretStore + application::OptionalSecretStore + 'static> D
                 .back_up(directory, &key, self.clock.as_ref())
                 .await
                 .map(|_outcome| ())
+                .map_err(store_sqlite::BackupFailure::error)
         })
     }
 
