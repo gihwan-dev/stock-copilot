@@ -62,6 +62,8 @@ pub(crate) mod signals_tests;
 pub(crate) mod audit;
 #[cfg(test)]
 pub(crate) mod audit_tests;
+#[cfg(test)]
+pub(crate) mod backup_tests;
 
 pub(crate) mod chat;
 #[cfg(test)]
