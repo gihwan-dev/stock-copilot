@@ -6,3 +6,4 @@ export {
   useJournalRemover,
   useJournalWriter,
 } from "./journal";
+export { entryOrder, neighbours } from "./focus";

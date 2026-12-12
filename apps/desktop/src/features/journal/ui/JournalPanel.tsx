@@ -27,10 +27,11 @@ import { JournalEntry } from "./JournalEntry";
 import {
   useJournal,
   useJournalActivityPhase,
+  entryOrder,
+  neighbours,
   useJournalDraft,
   useJournalRemover,
   useJournalWriter,
-  type JournalRemoveState,
   type JournalWriteState,
 } from "../model";
 
@@ -49,28 +50,24 @@ const statusKeys = {
   failed: "journal.saveFailed",
 } as const satisfies Readonly<Record<JournalWriteState, JournalMessageKey>>;
 
-type Remover = ReturnType<typeof useJournalRemover>;
+type Remover = {
+  readonly state: ReturnType<typeof useJournalRemover>["state"];
+  readonly failedEntry: EntityId | undefined;
+  readonly remove: (entryId: EntityId) => void;
+};
 
 type OpenInstrument = ((symbol: EntityId) => void) | undefined;
 
-const statusKey = (
-  write: JournalWriteState,
-  remove: JournalRemoveState,
-): JournalMessageKey =>
-  write === "idle" && remove === "failed"
-    ? "journal.removeFailed"
-    : statusKeys[write];
-
 const Composer = (props: {
   readonly client: JournalClient;
-  readonly remover: Remover;
+  readonly clear: () => void;
 }): ReactElement => {
   const [draft, setDraft] = useJournalDraft();
   const writer = useJournalWriter(props.client);
-  const key = statusKey(writer.state, props.remover.state);
+  const key = statusKeys[writer.state];
   const failed = key !== "journal.note";
   return (
-    <Stack gap="space-1">
+    <Stack gap="space-1" position={{ topic: "journal-composer" }}>
       <ChatInput
         layout="compact"
         copy={composerCopy}
@@ -78,7 +75,7 @@ const Composer = (props: {
         onDraftChange={setDraft}
         status={writer.state === "pending" ? "sending" : "ready"}
         onSend={(text): void => {
-          props.remover.clear();
+          props.clear();
           writer.write(text);
         }}
       />
@@ -178,7 +175,15 @@ export const JournalPanel = (props: {
   readonly onOpenInstrument?: (symbol: EntityId) => void;
 }): ReactElement => {
   const journal = useJournal(props.client);
-  const remover = useJournalRemover(props.client);
+  const removal = useJournalRemover(props.client);
+  const order = entryOrder(journal.view);
+  const remover: Remover = {
+    state: removal.state,
+    failedEntry: removal.failedEntry,
+    remove: (entryId): void => {
+      removal.remove({ entryId, focusAfter: neighbours(order, entryId) });
+    },
+  };
   return (
     <Card
       activity={{
@@ -189,7 +194,7 @@ export const JournalPanel = (props: {
       meta={<AsOf asOf={journal.asOf} />}
     >
       <Stack gap="space-4">
-        <Composer client={props.client} remover={remover} />
+        <Composer client={props.client} clear={removal.clear} />
         <Body
           view={journal.view}
           retry={journal.retry}

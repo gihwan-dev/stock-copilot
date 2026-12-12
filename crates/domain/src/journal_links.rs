@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::borrow::Borrow;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{DisplayInstrumentName, JournalEntryId, JournalText, KnownMarket, Symbol, Timestamp};
 
@@ -53,19 +54,40 @@ pub struct JournalSymbol {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct NameLead(char);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct FoldedName(String);
 
-#[derive(Debug, Clone)]
-struct BookName {
-    key: FoldedName,
-    symbol: JournalSymbol,
+impl Borrow<str> for FoldedName {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct KeyBytes(usize);
 
 #[derive(Debug, Clone, Default)]
 pub struct JournalSymbolBook {
     codes: BTreeMap<Symbol, JournalSymbol>,
-    names: BTreeMap<NameLead, Vec<BookName>>,
+    names: BTreeMap<FoldedName, JournalSymbol>,
+    lengths: BTreeMap<NameLead, BTreeSet<KeyBytes>>,
+}
+
+const SHORT_NAME_PARTICLES: [char; 22] = [
+    '은', '는', '이', '가', '을', '를', '의', '에', '도', '와', '과', '로', '으', '만', '랑', '께',
+    '부', '까', '처', '보', '하', '엔',
+];
+
+fn is_hangul(character: char) -> bool {
+    ('가'..='힣').contains(&character)
+}
+
+fn is_short_hangul(key: &str) -> bool {
+    key.chars().count() == NAME_MIN_CHARS && key.chars().all(is_hangul)
+}
+
+fn short_name_boundary(next: Option<char>) -> bool {
+    next.is_none_or(|character| !is_hangul(character) || SHORT_NAME_PARTICLES.contains(&character))
 }
 
 fn folded(text: &str) -> String {
@@ -96,26 +118,25 @@ impl JournalSymbolBook {
             if key.chars().count() >= NAME_MIN_CHARS
                 && let Some(lead) = key.chars().next()
             {
-                book.names
-                    .entry(NameLead(lead))
-                    .or_default()
-                    .push(BookName {
-                        key: FoldedName(key),
-                        symbol,
-                    });
+                book.add_name(lead, key, symbol);
             }
         }
-        for bucket in book.names.values_mut() {
-            bucket.sort_by(|left, right| {
-                right
-                    .key
-                    .0
-                    .len()
-                    .cmp(&left.key.0.len())
-                    .then_with(|| left.symbol.symbol.cmp(&right.symbol.symbol))
-            });
-        }
         book
+    }
+
+    fn add_name(&mut self, lead: char, key: String, symbol: JournalSymbol) {
+        let _new = self
+            .lengths
+            .entry(NameLead(lead))
+            .or_default()
+            .insert(KeyBytes(key.len()));
+        let kept = self
+            .names
+            .entry(FoldedName(key))
+            .or_insert_with(|| symbol.clone());
+        if symbol.symbol < kept.symbol {
+            *kept = symbol;
+        }
     }
 
     fn code_at(&self, folded_text: &str, start: usize) -> Option<(&JournalSymbol, usize)> {
@@ -139,26 +160,26 @@ impl JournalSymbolBook {
         lead: char,
     ) -> Option<(&JournalSymbol, usize)> {
         let rest = folded_text.get(start..)?;
-        self.names.get(&NameLead(lead))?.iter().find_map(|named| {
-            let key = &named.key.0;
-            if !rest.starts_with(key.as_str()) {
-                return None;
-            }
-            let ends_ascii = key
-                .chars()
-                .last()
-                .is_some_and(|last| last.is_ascii_alphanumeric());
-            let next_ascii = rest
-                .get(key.len()..)?
-                .chars()
-                .next()
-                .is_some_and(|next| next.is_ascii_alphanumeric());
-            if ends_ascii && next_ascii {
-                None
-            } else {
-                Some((&named.symbol, start.checked_add(key.len())?))
-            }
-        })
+        self.lengths
+            .get(&NameLead(lead))?
+            .iter()
+            .rev()
+            .find_map(|&KeyBytes(length)| {
+                let key = rest.get(..length)?;
+                let symbol = self.names.get(key)?;
+                let ends_ascii = key
+                    .chars()
+                    .last()
+                    .is_some_and(|last| last.is_ascii_alphanumeric());
+                let next = rest.get(length..)?.chars().next();
+                let next_ascii = next.is_some_and(|character| character.is_ascii_alphanumeric());
+                let short_glued = is_short_hangul(key) && !short_name_boundary(next);
+                if (ends_ascii && next_ascii) || short_glued {
+                    None
+                } else {
+                    Some((symbol, start.checked_add(length)?))
+                }
+            })
     }
 
     fn hit_at(

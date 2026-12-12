@@ -90,3 +90,17 @@ fn links_follow_first_appearance_and_stop_at_ten() {
 fn common_two_character_names_are_a_known_false_link() {
     assert_eq!(linked("투자 대상이 많다"), ["001680"]);
 }
+
+#[test]
+fn two_hangul_names_link_only_before_a_particle_or_a_non_hangul_letter() {
+    assert_eq!(linked("대상을 샀다"), ["001680"]);
+    assert_eq!(linked("대상, 그리고 대상."), ["001680"]);
+    assert_eq!(linked("대상 지분"), ["001680"]);
+    assert_eq!(
+        linked("검토 대상자 명단과 대상지 목록"),
+        Vec::<String>::new()
+    );
+    assert_eq!(linked("애플리케이션을 고쳤다"), Vec::<String>::new());
+    assert_eq!(linked("애플은 내렸다"), ["AAPL"]);
+    assert_eq!(linked("애플"), ["AAPL"]);
+}

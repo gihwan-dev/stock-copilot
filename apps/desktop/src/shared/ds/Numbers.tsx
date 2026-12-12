@@ -168,23 +168,28 @@ export const TimestampText = (props: {
   readonly variant?: "body-sm" | "caption" | "code";
   readonly display?: "relative" | "absolute";
   readonly freshness?: "market" | "record";
+  readonly id?: EntityId | undefined;
 }): ReactElement => {
   const reference = useReferenceTimestamp();
   const variant = props.variant ?? "caption";
-  if ((props.display ?? "relative") === "absolute" || reference === undefined)
+  const formatted =
+    props.display !== "absolute" && reference !== undefined
+      ? formatRelativeTimestamp(props.value, reference)
+      : { text: formatTimestampValue(props.value), stale: "no" };
+  if (props.freshness !== "record" && formatted.stale === "yes")
     return (
-      <span className={timestampClasses[variant]}>
-        {formatTimestampValue(props.value)}
-      </span>
-    );
-  const formatted = formatRelativeTimestamp(props.value, reference);
-  if ((props.freshness ?? "market") === "market" && formatted.stale === "yes")
-    return (
-      <span className="inline-flex items-center px-space-1 rounded-sm bg-alert-soft text-alert text-caption font-medium tabular-nums whitespace-nowrap">
+      <span
+        id={props.id}
+        className="inline-flex items-center px-space-1 rounded-sm bg-alert-soft text-alert text-caption font-medium tabular-nums whitespace-nowrap"
+      >
         {formatted.text}
       </span>
     );
-  return <span className={timestampClasses[variant]}>{formatted.text}</span>;
+  return (
+    <span id={props.id} className={timestampClasses[variant]}>
+      {formatted.text}
+    </span>
+  );
 };
 export const Probability = (props: {
   readonly value: PercentDisplay;

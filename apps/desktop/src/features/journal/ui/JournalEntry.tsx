@@ -23,6 +23,7 @@ type Line = { readonly id: EntityId; readonly text: FreeText };
 
 type Remover = {
   readonly state: JournalRemoveState;
+  readonly failedEntry: EntityId | undefined;
   readonly remove: (entryId: EntityId) => void;
 };
 
@@ -40,10 +41,16 @@ const lines = (
       : [];
   });
 
+const timeId = (entryId: EntityId): EntityId | undefined => {
+  const id = parseEntityId(`journal-time-${entryId}`);
+  return id.kind === "ok" ? id.value : undefined;
+};
+
 const RemoveControl = (props: {
   readonly entryId: EntityId;
   readonly remover: Remover;
 }): ReactElement => {
+  const described = timeId(props.entryId);
   const [open, setOpen] = useState<"open" | "closed">("closed");
   const close = (): void => {
     setOpen("closed");
@@ -55,6 +62,7 @@ const RemoveControl = (props: {
         size="control-height-sm"
         disabled={props.remover.state === "pending" ? "disabled" : "enabled"}
         aria-label={journalText("journal.removeLabel", "ko")}
+        aria-describedby={described}
         onClick={(): void => {
           setOpen("open");
         }}
@@ -130,17 +138,43 @@ const Reviews = (props: {
     </Stack>
   ));
 
+const RemoveFailure = (props: {
+  readonly shown: "shown" | "hidden";
+}): ReactElement | readonly [] =>
+  props.shown === "hidden" ? (
+    []
+  ) : (
+    <Text variant="caption" tone="alert" live="polite">
+      {journalText("journal.removeFailed", "ko")}
+    </Text>
+  );
+
+const Header = (props: {
+  readonly entry: JournalEntryView;
+  readonly remover: Remover;
+}): ReactElement => {
+  const id = timeId(props.entry.id);
+  return (
+    <Inline justify="between" align="center" wrap="nowrap">
+      <TimestampText value={props.entry.writtenAt} freshness="record" id={id} />
+      <RemoveControl entryId={props.entry.id} remover={props.remover} />
+    </Inline>
+  );
+};
+
 export const JournalEntry = (props: {
   readonly entry: JournalEntryView;
   readonly remover: Remover;
   readonly open: OpenInstrument;
 }): ReactElement => (
-  <Stack gap="space-2">
+  <Stack gap="space-2" position={{ topic: "journal", source: props.entry.id }}>
     <Stack gap="space-1">
-      <Inline justify="between" align="center" wrap="nowrap">
-        <TimestampText value={props.entry.writtenAt} freshness="record" />
-        <RemoveControl entryId={props.entry.id} remover={props.remover} />
-      </Inline>
+      <Header entry={props.entry} remover={props.remover} />
+      <RemoveFailure
+        shown={
+          props.remover.failedEntry === props.entry.id ? "shown" : "hidden"
+        }
+      />
       {lines(props.entry, "entry").map((line): ReactElement => (
         <DataText key={line.id} value={line.text} />
       ))}

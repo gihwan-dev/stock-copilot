@@ -61,6 +61,21 @@ const statusLine = (view) =>
     (node) => node.textContent === note || node.textContent === removeFailed,
   );
 
+const noteOrder = (journal) =>
+  journal.days.flatMap((day) => day.entries.map((entry) => entry.id));
+
+const focused = (w) => w.document.activeElement;
+
+const onlyNote = (journal, id) => ({
+  ...journal,
+  days: journal.days
+    .map((day) => ({
+      ...day,
+      entries: day.entries.filter((entry) => entry.id === id),
+    }))
+    .filter((day) => day.entries.length > 0),
+});
+
 const withoutNote = (journal, id) => ({
   ...journal,
   days: journal.days
@@ -148,12 +163,114 @@ test("removing a note asks first, can be cancelled, then deletes and reloads", a
     assert.deepEqual(removed, ["4"]);
     assert.ok(has(view, "환율이 올라"));
     assert.equal(statusLine(view)?.textContent, note);
+    const order = noteOrder(w.responses.getJournal);
+    assert.equal(order[1], "4");
+    await until(
+      w,
+      () => focused(w)?.id === `journal-${order[2]}`,
+      "focus on the next note",
+    );
   } finally {
     bundle.close();
   }
 });
 
-test("a failed removal keeps the note and says so on the guidance line", async () => {
+test("each remove control is described by its note's time", async () => {
+  const bundle = await screenDom(mountSource);
+  try {
+    const w = bundle.open();
+    w.mockCommands({ getJournal: () => w.responses.getJournal });
+    const view = w.mountPanel();
+    await until(w, () => has(view, reviewText), "entries");
+    const described = buttons(view, "이 글 지우기").map((b) => {
+      const id = b.getAttribute("aria-describedby");
+      return id === null
+        ? ""
+        : (w.document.getElementById(id)?.textContent ?? "");
+    });
+    assert.equal(described.length, 4);
+    assert.ok(
+      described.every((time) => time.length > 0),
+      "every control has a time",
+    );
+    assert.equal(new Set(described).size, 4, "times tell the notes apart");
+  } finally {
+    bundle.close();
+  }
+});
+
+const removeThrough = async (w, view, index) => {
+  w.fireEvent.click(buttons(view, "이 글 지우기")[index]);
+  await until(w, () => dialogOpen(view), "confirmation");
+  w.fireEvent.click(dialogButton(view, "지우기"));
+};
+
+test("removing the last note moves focus to the one before it", async () => {
+  const bundle = await screenDom(mountSource);
+  try {
+    const w = bundle.open();
+    const order = noteOrder(w.responses.getJournal);
+    const last = order[order.length - 1];
+    const removed = [];
+    w.mockCommands({
+      getJournal: () =>
+        removed.length === 0
+          ? w.responses.getJournal
+          : withoutNote(w.responses.getJournal, last),
+      deleteJournalEntry: ({ request }) => {
+        removed.push(request.entry_id);
+        return w.responses.deleteJournalEntry;
+      },
+    });
+    const view = w.mountPanel();
+    await until(w, () => has(view, reviewText), "entries");
+    await removeThrough(w, view, order.length - 1);
+    await until(
+      w,
+      () => focused(w)?.id === `journal-${order[order.length - 2]}`,
+      "focus on the note before",
+    );
+    assert.deepEqual(removed, [last]);
+  } finally {
+    bundle.close();
+  }
+});
+
+test("removing the only note moves focus to the composer", async () => {
+  const bundle = await screenDom(mountSource);
+  try {
+    const w = bundle.open();
+    const only = noteOrder(w.responses.getJournal)[0];
+    const removed = [];
+    w.mockCommands({
+      getJournal: () =>
+        removed.length === 0
+          ? onlyNote(w.responses.getJournal, only)
+          : withoutNote(onlyNote(w.responses.getJournal, only), only),
+      deleteJournalEntry: ({ request }) => {
+        removed.push(request.entry_id);
+        return w.responses.deleteJournalEntry;
+      },
+    });
+    const view = w.mountPanel();
+    await until(
+      w,
+      () => buttons(view, "이 글 지우기").length === 1,
+      "one note",
+    );
+    await removeThrough(w, view, 0);
+    await until(
+      w,
+      () => focused(w)?.tagName === "TEXTAREA",
+      "focus on the composer",
+    );
+    assert.deepEqual(removed, [only]);
+  } finally {
+    bundle.close();
+  }
+});
+
+test("a failed removal keeps the note and says so beside it", async () => {
   const bundle = await screenDom(mountSource);
   try {
     const w = bundle.open();
@@ -174,7 +291,14 @@ test("a failed removal keeps the note and says so on the guidance line", async (
     await until(w, () => dialogOpen(view), "confirmation");
     w.fireEvent.click(dialogButton(view, "지우기"));
     await until(w, () => has(view, removeFailed), "failure line");
-    assert.equal(statusLine(view), line, "same line, no new row");
+    const first = noteOrder(w.responses.getJournal)[0];
+    assert.ok(
+      w.document
+        .getElementById(`journal-${first}`)
+        ?.textContent.includes(removeFailed),
+      "the failure sits beside the note it is about",
+    );
+    assert.equal(line?.textContent, note, "the composer line keeps its note");
     assert.ok(has(view, "환율이 올라"));
     assert.equal(reads, 1, "nothing to reload");
   } finally {

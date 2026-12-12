@@ -1,5 +1,5 @@
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use application::{
     ClassifiedError, Clock, JournalRemoval, JournalRemovalRepository, JournalRepository,
@@ -94,7 +94,45 @@ impl<
 }
 
 #[derive(Clone)]
-pub struct JournalIpcState(Arc<dyn JournalSource>);
+pub struct JournalIpcState(Arc<dyn JournalSource>, Arc<BookCache>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DirectoryGeneration(u64);
+
+#[derive(Debug, Default)]
+struct BookCache(RwLock<Option<CachedBook>>);
+
+type CachedBook = (DirectoryGeneration, Arc<JournalSymbolBook>);
+
+impl BookCache {
+    fn cached(&self, generation: DirectoryGeneration) -> Option<Arc<JournalSymbolBook>> {
+        let guard = match self.0.read() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard
+            .as_ref()
+            .filter(|(cached, _book)| *cached == generation)
+            .map(|(_cached, book)| Arc::clone(book))
+    }
+
+    fn book(&self, found: Option<&InstrumentDirectory>) -> Arc<JournalSymbolBook> {
+        let Some(directory) = found else {
+            return Arc::new(JournalSymbolBook::default());
+        };
+        let generation = DirectoryGeneration(directory.generation());
+        if let Some(book) = self.cached(generation) {
+            return book;
+        }
+        let book = Arc::new(build_book(directory));
+        let stored = Some((generation, Arc::clone(&book)));
+        match self.0.write() {
+            Ok(mut guard) => *guard = stored,
+            Err(poisoned) => *poisoned.into_inner() = stored,
+        }
+        book
+    }
+}
 
 impl fmt::Debug for JournalIpcState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -111,12 +149,15 @@ impl JournalIpcState {
         repository: Arc<R>,
         clock: Arc<C>,
     ) -> Self {
-        Self(Arc::new(RepositoryJournal { repository, clock }))
+        Self(
+            Arc::new(RepositoryJournal { repository, clock }),
+            Arc::default(),
+        )
     }
 
     #[must_use]
     pub fn from_source(source: Arc<dyn JournalSource>) -> Self {
-        Self(source)
+        Self(source, Arc::default())
     }
 }
 
@@ -257,10 +298,9 @@ fn date_iso(date: CalendarDate) -> String {
     )
 }
 
-fn symbol_book<R: Runtime>(app: &AppHandle<R>) -> JournalSymbolBook {
-    let listed = app
-        .try_state::<InstrumentDirectory>()
-        .map_or_else(Vec::new, |directory| directory.entries())
+fn build_book(directory: &InstrumentDirectory) -> JournalSymbolBook {
+    let listed = directory
+        .entries()
         .into_iter()
         .filter(|entry| entry.master.row().listing_status == ListingStatus::Active)
         .map(|entry| JournalSymbol {
@@ -270,6 +310,11 @@ fn symbol_book<R: Runtime>(app: &AppHandle<R>) -> JournalSymbolBook {
         })
         .collect();
     JournalSymbolBook::new(listed)
+}
+
+fn symbol_book<R: Runtime>(app: &AppHandle<R>, state: &JournalIpcState) -> Arc<JournalSymbolBook> {
+    let directory = app.try_state::<InstrumentDirectory>();
+    state.1.book(directory.as_deref())
 }
 
 const fn to_market(market: KnownMarket) -> UiJournalMarket {
@@ -408,7 +453,7 @@ pub async fn get_journal<R: Runtime>(
             let (days, reviews) = read_all(&state).await?;
             Ok(UiJournal {
                 as_of: last_written_at(&days)?,
-                days: to_journal(&days, &symbol_book(&app), &reviews)?,
+                days: to_journal(&days, &symbol_book(&app, &state), &reviews)?,
             })
         }
     }
@@ -424,7 +469,7 @@ pub async fn get_journal_notes<R: Runtime>(
             let (days, reviews) = read_all(&state).await?;
             Ok(AiJournal {
                 last_written_at: last_written_at(&days)?,
-                notes: to_notes(&days, &symbol_book(&app), &reviews)?,
+                notes: to_notes(&days, &symbol_book(&app, &state), &reviews)?,
             })
         }
     }
@@ -445,7 +490,7 @@ pub async fn add_journal_entry<R: Runtime>(
     })?;
     Ok(UiJournalWritten {
         date: date_iso(entry.date),
-        entry: to_entry(&entry, &symbol_book(&app), &[])?,
+        entry: to_entry(&entry, &symbol_book(&app, &state), &[])?,
     })
 }
 

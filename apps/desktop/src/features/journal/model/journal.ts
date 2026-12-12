@@ -26,7 +26,7 @@ import {
   type FreeText,
   type Result,
 } from "../../../shared/lib";
-import { detach } from "../../../shared/platform";
+import { detach, focusFirstTarget } from "../../../shared/platform";
 
 const journalWriteKey = ["journal", "write"] as const;
 const journalRemoveKey = ["journal", "remove"] as const;
@@ -159,30 +159,41 @@ const removeState = (
 ): JournalRemoveState =>
   reply === undefined || reply.kind === "ok" ? "idle" : "failed";
 
+type Removal = {
+  readonly entryId: EntityId;
+  readonly focusAfter: readonly EntityId[];
+};
+
 export const useJournalRemover = (
   client: JournalClient,
 ): {
   readonly state: JournalRemoveState;
-  readonly remove: (entryId: EntityId) => void;
+  readonly failedEntry: EntityId | undefined;
+  readonly remove: (removal: Removal) => void;
   readonly clear: () => void;
 } => {
   const queryClient = useQueryClient();
   const mutation = useMutation({
     mutationKey: journalRemoveKey,
-    mutationFn: client.remove,
-    onSuccess: (reply): void => {
+    mutationFn: (removal: Removal) => client.remove(removal.entryId),
+    onSuccess: (reply, removal): void => {
       if (reply.kind === "err") return;
       detach({
         kind: "invalidate-queries",
         client: queryClient,
         keys: [queryKeys.journal],
+        afterwards: (): void => {
+          focusFirstTarget(removal.focusAfter);
+        },
       });
     },
   });
+  const state = mutation.isPending ? "pending" : removeState(mutation.data);
   return {
-    state: mutation.isPending ? "pending" : removeState(mutation.data),
-    remove: (entryId): void => {
-      mutation.mutate(entryId);
+    state,
+    failedEntry: state === "failed" ? mutation.variables?.entryId : undefined,
+    remove: (removal): void => {
+      mutation.mutate(removal);
     },
     clear: (): void => {
       mutation.reset();

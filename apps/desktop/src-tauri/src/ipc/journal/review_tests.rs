@@ -15,7 +15,7 @@ use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 
 use super::{
     AddJournalEntryRequest, AddJournalReviewRequest, DeleteJournalEntryRequest, GetJournalRequest,
-    JournalIpcState, JournalScope, JournalSource, UiJournalMarket, UiJournalRemoval,
+    JournalIpcState, JournalScope, JournalSource, UiJournal, UiJournalMarket, UiJournalRemoval,
     UiJournalReview, UiJournalSymbol, add_journal_entry, add_journal_review, delete_journal_entry,
     get_journal, get_journal_notes,
 };
@@ -491,4 +491,41 @@ fn a_new_entry_comes_back_with_its_links_and_no_reviews() {
         vec!["005930"]
     );
     assert_eq!(saved.entry.reviews, Vec::new());
+}
+
+#[test]
+fn links_follow_the_directory_after_it_is_replaced() {
+    let fake = Fake::new(Mode::Working);
+    let shared = InstrumentDirectory::default();
+    shared.replace(&[master("069500", "KODEX 200", ListingStatus::Active)]);
+    let app = app_with(&fake, Some(shared.clone()));
+    let linked = |journal: &UiJournal| -> Vec<String> {
+        journal
+            .days
+            .get(1)
+            .and_then(|day| day.entries.get(1))
+            .map_or_else(Vec::new, |entry| {
+                entry
+                    .symbols
+                    .iter()
+                    .map(|item| item.symbol.clone())
+                    .collect()
+            })
+    };
+    let before =
+        tauri::async_runtime::block_on(get_journal(app.handle().clone(), recent())).expect("일지");
+    let again =
+        tauri::async_runtime::block_on(get_journal(app.handle().clone(), recent())).expect("일지");
+    assert_eq!(linked(&before), vec![String::from("069500")]);
+    assert_eq!(linked(&again), linked(&before));
+    shared.replace(&[
+        master("005930", "삼성전자", ListingStatus::Active),
+        master("069500", "KODEX 200", ListingStatus::Active),
+    ]);
+    let after =
+        tauri::async_runtime::block_on(get_journal(app.handle().clone(), recent())).expect("일지");
+    assert_eq!(
+        linked(&after),
+        vec![String::from("005930"), String::from("069500")]
+    );
 }
