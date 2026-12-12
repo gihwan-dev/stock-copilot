@@ -864,23 +864,45 @@ fn classify_error_text(text: &str) -> Option<TurnFailure> {
         "authentication",
         "oauth token",
         "not logged in",
-        "401",
     ]) {
         Some(TurnFailure::Authentication)
-    } else if has(&["usage limit", "rate limit", "rate_limit", "429"]) {
+    } else if has(&["usage limit", "rate limit", "rate_limit"]) {
         Some(TurnFailure::UsageLimit)
     } else if has(&["credit balance", "billing"]) {
         Some(TurnFailure::Billing)
-    } else if has(&["overloaded", "529"]) {
+    } else if has(&["overloaded"]) {
         Some(TurnFailure::Overloaded)
-    } else if has(&["500", "502", "503", "504", "internal server error"]) {
+    } else if has(&["internal server error"]) {
         Some(TurnFailure::ServerError)
-    } else if has(&["400", "invalid_request", "prompt is too long"]) {
+    } else if has(&["invalid_request", "prompt is too long"]) {
         Some(TurnFailure::InvalidRequest)
+    } else {
+        stated_status(&lowered).and_then(classify_error_status)
+    }
+}
+
+const STATUS_LEADS: [&str; 5] = ["api error", "status code", "status", "http", "error"];
+
+fn stated_status(lowered: &str) -> Option<u64> {
+    STATUS_LEADS.iter().find_map(|lead| {
+        lowered
+            .match_indices(lead)
+            .find_map(|(at, found)| status_after(lowered.get(at.saturating_add(found.len())..)?))
+    })
+}
+
+fn status_after(rest: &str) -> Option<u64> {
+    let trimmed = rest.trim_start_matches([' ', ':', '=']);
+    let digits: String = trimmed.chars().take_while(char::is_ascii_digit).collect();
+    if digits.len() == 3 {
+        digits.parse().ok()
     } else {
         None
     }
 }
+
+#[cfg(test)]
+mod error_text_tests;
 
 fn synthetic_text_failure(message: &Map<String, Value>) -> Option<TurnFailure> {
     message
