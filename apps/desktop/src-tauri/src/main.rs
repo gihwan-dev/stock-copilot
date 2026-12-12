@@ -352,13 +352,20 @@ fn attach_startup_states(
     app_data: Option<PathBuf>,
     early_guard: Option<SingleInstanceGuard>,
 ) -> tauri::Builder<tauri::Wry> {
+    let with_mirror = match app_data.as_deref() {
+        Some(directory) => builder.manage(src_tauri::journal_mirror::JournalMirror::new(
+            src_tauri::journal_mirror::journal_folder(directory),
+            Arc::new(src_tauri::journal_mirror::MacFolderOpener),
+        )),
+        None => builder,
+    };
     let login_start = login_start_inputs(
         tauri::Env::default().args_os,
         std::env::var_os("HOME").map(PathBuf::from),
         installed_bundle(),
         app_data,
     );
-    let with_login = manage_login_start(builder, login_start);
+    let with_login = manage_login_start(with_mirror, login_start);
     match early_guard {
         Some(guard) => with_login.manage(InstanceSlot::holding(guard)),
         None => with_login,

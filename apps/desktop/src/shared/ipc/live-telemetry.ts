@@ -169,20 +169,28 @@ export const getLiveTelemetry = (): Promise<
     settleLiveTelemetry(wireOutcome(outcome)),
   );
 
-const weeklyReviewDetail = parseFreeText(
-  statusIpcText("task.weekly-review", "ko"),
-);
+type TaskActivity = "running" | "idle";
 
-export const weeklyReviewActivity = (
-  telemetry: Result<LiveTelemetryView, IpcFailure> | undefined,
-): "running" | "idle" => {
-  if (telemetry?.kind !== "ok" || weeklyReviewDetail.kind !== "ok") {
-    return "idle";
-  }
-  return telemetry.value.activeTasks.some(
-    (task) =>
-      task.kind === "briefing" && task.detail === weeklyReviewDetail.value,
-  )
-    ? "running"
-    : "idle";
-};
+type TelemetryReply = Result<LiveTelemetryView, IpcFailure> | undefined;
+
+const briefingTaskActivity =
+  (
+    detailKey: "task.weekly-review" | "task.journal-review",
+  ): ((telemetry: TelemetryReply) => TaskActivity) =>
+  (telemetry: TelemetryReply): TaskActivity => {
+    const detail = parseFreeText(statusIpcText(detailKey, "ko"));
+    if (telemetry?.kind !== "ok" || detail.kind !== "ok") {
+      return "idle";
+    }
+    return telemetry.value.activeTasks.some(
+      (task) => task.kind === "briefing" && task.detail === detail.value,
+    )
+      ? "running"
+      : "idle";
+  };
+
+export const weeklyReviewActivity = briefingTaskActivity("task.weekly-review");
+
+export const journalReviewActivity = briefingTaskActivity(
+  "task.journal-review",
+);

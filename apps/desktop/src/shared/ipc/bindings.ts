@@ -227,6 +227,14 @@ export const commands = {
     typedError<UiJournalRemoved, IpcError>(
       __TAURI_INVOKE("delete_journal_entry", { request }),
     ),
+  getJournalFolder: (request: JournalFolderRequest) =>
+    typedError<UiJournalFolder, IpcError>(
+      __TAURI_INVOKE("get_journal_folder", { request }),
+    ),
+  openJournalFolder: (request: JournalFolderRequest) =>
+    typedError<UiJournalFolderOpened, IpcError>(
+      __TAURI_INVOKE("open_journal_folder", { request }),
+    ),
   skipSignal: (request: SkipSignalRequest) =>
     typedError<UiSkipResult, IpcError>(
       __TAURI_INVOKE("skip_signal", { request }),
@@ -953,6 +961,12 @@ export type JobActivityScope = "current";
 
 export type JobSchedulesScope = "ai";
 
+export type JournalFolderRequest = {
+  scope: JournalFolderScope;
+};
+
+export type JournalFolderScope = "copies";
+
 export type JournalScope = "recent";
 
 export type NewsRequest = {
@@ -1433,7 +1447,8 @@ export type UiAiTaskKind =
   | "web-collection"
   | "thesis-review"
   | "claim-verification"
-  | "paired-comparison";
+  | "paired-comparison"
+  | "journal-review";
 
 export type UiAiUsageRow = {
   task: UiAiTaskKind;
@@ -3102,6 +3117,16 @@ export type UiJournalEntry = {
   reviews: UiJournalReview[];
 };
 
+export type UiJournalFolder = {
+  path: string;
+};
+
+export type UiJournalFolderOpened = {
+  status: UiJournalFolderStatus;
+};
+
+export type UiJournalFolderStatus = "opened";
+
 export type UiJournalMarket = "KR" | "US";
 
 export type UiJournalRemoval = "removed" | "already-gone";
@@ -3816,7 +3841,8 @@ export type UiScheduledJob =
   | "candidate-discovery"
   | "weekly-review"
   | "intraday-watch"
-  | "news-collection";
+  | "news-collection"
+  | "journal-review";
 
 export type UiScorecardBin = "below-50" | "50-60" | "60-70" | "70-plus";
 

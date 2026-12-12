@@ -36,6 +36,19 @@ const catalog = {
   },
   "journal.removeCancel": { ko: "취소" as UiText },
   "journal.removing": { ko: "일지 지우는 중" as UiText },
+  "journal.reviewing": { ko: "AI가 일지 리뷰 쓰는 중" as UiText },
+  "journal.folderLabel": { ko: "다른 AI 도구가 읽는 사본" as UiText },
+  "journal.folderNote": {
+    ko: "날짜별 Markdown 파일로 저장할 때마다 새로 써요. 읽기 전용이에요." as UiText,
+  },
+  "journal.folderLoading": { ko: "사본 위치 확인 중" as UiText },
+  "journal.folderMissing": {
+    ko: "사본 위치를 찾지 못했어요." as UiText,
+  },
+  "journal.folderOpen": { ko: "폴더 열기" as UiText },
+  "journal.folderOpenFailed": {
+    ko: "폴더를 열지 못했어요. 잠시 뒤 다시 열어 주세요." as UiText,
+  },
   "journal.removeFailed": {
     ko: "글을 지우지 못했어요. 잠시 뒤 다시 지워 주세요." as UiText,
   },

@@ -961,7 +961,7 @@ mod journal;
 mod non_common_tests;
 pub use journal::{
     JournalDay, JournalEntry, JournalEntryId, JournalText, JournalTextError, journal_date,
-    journal_days,
+    journal_days, journal_review_day,
 };
 mod journal_links;
 pub use journal_links::{

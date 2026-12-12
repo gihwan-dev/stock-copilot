@@ -357,7 +357,8 @@ const fn task_kind_for_job(id: ScheduledJobId) -> UiTelemetryTaskKind {
         ScheduledJobId::MorningBriefing
         | ScheduledJobId::ClosingReview
         | ScheduledJobId::PreUsMarketCheck
-        | ScheduledJobId::WeeklyReview => UiTelemetryTaskKind::Briefing,
+        | ScheduledJobId::WeeklyReview
+        | ScheduledJobId::JournalReview => UiTelemetryTaskKind::Briefing,
         ScheduledJobId::CandidateDiscovery => UiTelemetryTaskKind::Research,
         ScheduledJobId::EstimateCycle | ScheduledJobId::InstrumentEstimate => {
             UiTelemetryTaskKind::Estimate
@@ -510,7 +511,7 @@ const ACCOUNT_JOBS: [ScheduledJobId; 2] = [
     ScheduledJobId::TransactionsSync,
 ];
 
-const AI_JOBS: [ScheduledJobId; 9] = [
+const AI_JOBS: [ScheduledJobId; 10] = [
     ScheduledJobId::EstimateCycle,
     ScheduledJobId::InstrumentEstimate,
     ScheduledJobId::MorningBriefing,
@@ -520,6 +521,7 @@ const AI_JOBS: [ScheduledJobId; 9] = [
     ScheduledJobId::CandidateDiscovery,
     ScheduledJobId::SignalJudgment,
     ScheduledJobId::UsSignalJudgment,
+    ScheduledJobId::JournalReview,
 ];
 
 const fn task_detail_for_job(id: ScheduledJobId) -> Option<&'static str> {
@@ -537,6 +539,7 @@ const fn task_detail_for_job(id: ScheduledJobId) -> Option<&'static str> {
         ScheduledJobId::ClosingReview => Some("장 마감 브리핑"),
         ScheduledJobId::PreUsMarketCheck => Some("미국장 전 브리핑"),
         ScheduledJobId::WeeklyReview => Some("주간 점검"),
+        ScheduledJobId::JournalReview => Some("일지 리뷰"),
         ScheduledJobId::CandidateDiscovery => Some("새 종목 후보"),
         ScheduledJobId::EstimateCycle => Some("전체 종목"),
         ScheduledJobId::EstimateResolution | ScheduledJobId::RuleSignalResolution => Some("한국장"),

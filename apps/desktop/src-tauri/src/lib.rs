@@ -12,6 +12,8 @@ pub mod estimate_flow;
 pub mod exit;
 pub mod holdings_link;
 pub mod ipc;
+pub mod journal_mirror;
+pub mod journal_review_flow;
 pub mod lifecycle;
 pub mod mcp_catalog;
 pub mod mcp_market;
@@ -88,6 +90,7 @@ pub fn build_app<R: Runtime, P: PortTypes>(
             if status == database::DatabaseStatus::Ready {
                 let _emitted = ipc::event_bridge::UiEventBridge::new(app.handle().clone())
                     .emit_ui_event(&ipc::event::UiEvent::StoredDataChanged);
+                journal_mirror::refresh(app.handle());
             }
             let _scheduling = platform::scheduling::start_background::<R, P>(app);
             let shutdown_hook = database_shutdown_hook(app, shared_database);

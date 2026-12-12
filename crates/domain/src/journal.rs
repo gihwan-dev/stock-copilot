@@ -3,9 +3,12 @@ use std::collections::BTreeMap;
 use crate::{CalendarDate, OffsetSeconds, TimeError, Timestamp};
 
 #[cfg(test)]
+mod review_day_tests;
+#[cfg(test)]
 mod tests;
 
 const JOURNAL_DAY_OFFSET: OffsetSeconds = OffsetSeconds::new(32_400);
+const JOURNAL_REVIEW_DAY_OFFSET: OffsetSeconds = OffsetSeconds::new(-10_800);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalTextError {
@@ -76,6 +79,10 @@ pub struct JournalDay {
 
 pub fn journal_date(written_at: Timestamp) -> Result<CalendarDate, TimeError> {
     written_at.date_at_offset(JOURNAL_DAY_OFFSET)
+}
+
+pub fn journal_review_day(now: Timestamp) -> Result<CalendarDate, TimeError> {
+    now.date_at_offset(JOURNAL_REVIEW_DAY_OFFSET)
 }
 
 #[must_use]

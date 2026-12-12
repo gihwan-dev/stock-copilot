@@ -176,6 +176,7 @@ export { getDataStatus, type DataJob } from "./data-status-call";
 export type { DataJobStatus, DataRunOutcome } from "./data-status-call";
 export type { DataStatusView } from "./data-status-call";
 export { getLiveTelemetry, weeklyReviewActivity } from "./live-telemetry";
+export { journalReviewActivity } from "./live-telemetry";
 export type { LiveTelemetryView, MarketLinkState } from "./live-telemetry";
 export type { TelemetryChannel, TelemetryChannelId } from "./live-telemetry";
 export type { TelemetryHealth, TelemetryTask } from "./live-telemetry";
@@ -224,14 +225,10 @@ export { addWatchlist, removeWatchlist } from "./instruments-call";
 export { getInstrumentDetail, getInstruments } from "./instruments-call";
 export { getDashboardResearch } from "./dashboard-research";
 export { getJournal, journalClient } from "./journal-calls";
-export type {
-  JournalClient,
-  JournalDayView,
-  JournalEntryView,
-  JournalRemovedView,
-  JournalView,
-  JournalWrittenView,
-} from "./journal-views";
+export type { JournalClient, JournalDayView } from "./journal-views";
+export type { JournalEntryView, JournalFolderView } from "./journal-views";
+export type { JournalRemovedView, JournalView } from "./journal-views";
+export type { JournalWrittenView } from "./journal-views";
 export type { ResearchEntryView, ResearchSource } from "./dashboard-research";
 export type { ResearchNoticeView, ResearchSection } from "./dashboard-research";
 export type { ResearchProgressView } from "./dashboard-research";

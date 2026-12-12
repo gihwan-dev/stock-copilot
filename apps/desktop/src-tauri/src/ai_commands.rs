@@ -334,12 +334,15 @@ impl<R: Runtime, C: Clock + 'static> AppCommandTool<R, C> {
     fn allow(&self, run: &application::AiRunId) -> Result<(), ToolErrorPayload> {
         match self.policy {
             AiPolicy::Read if self.route.audience == routes::Audience::AnyRun => Ok(()),
-            AiPolicy::Read => match self.deps.turns.turn_of(run) {
-                Some(_turn) => Ok(()),
-                None => Err(ToolErrorPayload::non_retryable(
+            AiPolicy::Read => match (
+                self.deps.turns.turn_of(run),
+                self.deps.turns.journal_review_of(run),
+            ) {
+                (Some(_), _) | (None, Some(_)) => Ok(()),
+                (None, None) => Err(ToolErrorPayload::non_retryable(
                     ToolErrorCode::ForbiddenOperation,
                     None,
-                    "this tool reads the user's private notes and only runs in a chat with the user",
+                    "this tool reads the user's private notes and only runs in a chat with the user or in the app's daily journal review",
                 )),
             },
             AiPolicy::WriteDirect | AiPolicy::Confirm => match self.deps.turns.turn_of(run) {

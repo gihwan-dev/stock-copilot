@@ -303,7 +303,8 @@ impl ScheduledRunTracker {
             | RunPurpose::NewsSummary
             | RunPurpose::ThesisReview
             | RunPurpose::ClaimVerification
-            | RunPurpose::PairedComparison => {}
+            | RunPurpose::PairedComparison
+            | RunPurpose::JournalReview => {}
         }
         let mut guard = match self.0.write() {
             Ok(locked) => locked,
@@ -1783,7 +1784,13 @@ pub struct ChatTurnRef {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct ChatTurnBook(Arc<RwLock<BTreeMap<String, ChatTurnRef>>>);
+pub struct ChatTurnBook(
+    Arc<RwLock<BTreeMap<String, ChatTurnRef>>>,
+    Arc<RwLock<BTreeSet<String>>>,
+);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JournalReviewRun;
 
 impl ChatTurnBook {
     #[must_use]
@@ -1805,6 +1812,51 @@ impl ChatTurnBook {
     #[must_use]
     pub fn turn_of(&self, run: &AiRunId) -> Option<ChatTurnRef> {
         self.0.read().ok()?.get(run.as_str()).cloned()
+    }
+
+    #[must_use]
+    pub fn open_journal_review(&self, run: &AiRunId) -> JournalReviewEntry {
+        let key = run.as_str().to_owned();
+        match self.1.write() {
+            Ok(mut map) => {
+                let _fresh = map.insert(key.clone());
+            }
+            Err(poisoned) => {
+                let _fresh = poisoned.into_inner().insert(key.clone());
+            }
+        }
+        JournalReviewEntry {
+            book: self.clone(),
+            run: key,
+        }
+    }
+
+    #[must_use]
+    pub fn journal_review_of(&self, run: &AiRunId) -> Option<JournalReviewRun> {
+        self.1
+            .read()
+            .ok()?
+            .contains(run.as_str())
+            .then_some(JournalReviewRun)
+    }
+}
+
+#[derive(Debug)]
+pub struct JournalReviewEntry {
+    book: ChatTurnBook,
+    run: String,
+}
+
+impl Drop for JournalReviewEntry {
+    fn drop(&mut self) {
+        match self.book.1.write() {
+            Ok(mut map) => {
+                let _removed = map.remove(&self.run);
+            }
+            Err(poisoned) => {
+                let _removed = poisoned.into_inner().remove(&self.run);
+            }
+        }
     }
 }
 
