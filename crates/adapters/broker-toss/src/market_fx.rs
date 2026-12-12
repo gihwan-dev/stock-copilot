@@ -43,10 +43,41 @@ pub(crate) async fn fetch<S: SecretStore, T: Clock, R: TokenRenewal>(
     NumericInput::try_new(&decoded.basis_point)
         .and_then(|value| Ratio::parse(&value))
         .map_err(|_error| crate::market_read::invalid(endpoint))?;
-    if buy.validity_at(at.unwrap_or_else(|| reader.market_now())) != FxValidity::Valid {
+    let checked_at = at.unwrap_or_else(|| reader.market_now());
+    if buy.validity_at(checked_at) != FxValidity::Valid {
+        record_rejected_validity(endpoint, (checked_at, at), validity);
         return Err(crate::market_read::invalid(endpoint));
     }
     Ok((buy, mid))
+}
+
+fn record_rejected_validity(
+    endpoint: ReadEndpoint,
+    (checked_at, requested): (Timestamp, Option<Timestamp>),
+    validity: TimeInterval,
+) {
+    let reason = if checked_at < validity.start() {
+        "checked-before-valid-from"
+    } else {
+        "checked-at-or-after-valid-until"
+    };
+    let basis = match requested {
+        Some(_) => "date-time-query",
+        None => "market-now",
+    };
+    let shown = |value: Timestamp| match crate::market_read::candles::format_time(value) {
+        Ok(text) => text,
+        Err(_error) => String::from("unformattable"),
+    };
+    crate::diagnostics::validation_failed(
+        endpoint,
+        &format!(
+            "fx-validity-rejected reason={reason} basis={basis} checked_at={} valid_from={} valid_until={}",
+            shown(checked_at),
+            shown(validity.start()),
+            shown(validity.end()),
+        ),
+    );
 }
 fn currency(value: Currency) -> &'static str {
     match value {

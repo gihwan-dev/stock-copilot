@@ -548,3 +548,263 @@ fn missing_days_skips_empty_accounts_today_weekends_and_caps_lookback() {
     );
     assert_eq!(capped_days.last().copied(), Some(calendar_date(2026, 3, 9)));
 }
+
+#[derive(Default)]
+struct CountingFeed {
+    transactions: AtomicUsize,
+    cash: AtomicUsize,
+    candles: AtomicUsize,
+    transaction_failures: AtomicUsize,
+    cash_failures: AtomicUsize,
+}
+
+fn take_failure(left: &AtomicUsize) -> Option<usize> {
+    left.try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+        count.checked_sub(1)
+    })
+    .ok()
+}
+
+fn complete_empty(account: &AccountId, window: SettlementWindow) -> TransactionRead {
+    TransactionRead::Complete(
+        application::CompleteTransactionObservation::after_last_page_without_quarantine(
+            account.clone(),
+            window,
+            domain::TransactionFilter::all(),
+            application::ObservedTransactionBatch::try_new(Vec::new()).expect("배치"),
+            domain::CompletionAttestation::AllPagesAndAllMatchingPendingReceived,
+        )
+        .expect("완전 응답"),
+    )
+}
+
+impl PerformanceFeed for CountingFeed {
+    fn transactions<'a>(
+        &'a self,
+        account: &'a AccountId,
+        window: SettlementWindow,
+    ) -> BoxFuture<'a, Result<TransactionRead, PortError>> {
+        let _seen = self.transactions.fetch_add(1, Ordering::SeqCst);
+        Box::pin(ready(match take_failure(&self.transaction_failures) {
+            Some(_left) => Err(denied(ReadEndpoint::Transactions)),
+            None => Ok(complete_empty(account, window)),
+        }))
+    }
+
+    fn calendar_on(
+        &self,
+        _market: KnownMarket,
+        _date: CalendarDate,
+    ) -> BoxFuture<'_, Result<MarketCalendar, PortError>> {
+        Box::pin(ready(Err(denied(ReadEndpoint::Calendar))))
+    }
+
+    fn fx_at(&self, _at: Timestamp) -> BoxFuture<'_, Result<FxRate, PortError>> {
+        Box::pin(ready(Err(denied(ReadEndpoint::FxRate))))
+    }
+
+    fn buying_power<'a>(
+        &'a self,
+        _account: &'a AccountId,
+        currency: Currency,
+    ) -> BoxFuture<'a, Result<domain::BuyingPower, PortError>> {
+        let _seen = self.cash.fetch_add(1, Ordering::SeqCst);
+        Box::pin(ready(match take_failure(&self.cash_failures) {
+            Some(_left) => Err(denied(ReadEndpoint::BuyingPower)),
+            None => Ok(domain::BuyingPower::new(money("100", currency), at(86_400))),
+        }))
+    }
+
+    fn daily_candles<'a>(
+        &'a self,
+        _instrument: &'a QuoteInstrument,
+        _window: TimeInterval,
+    ) -> BoxFuture<'a, Result<Vec<Candle>, PortError>> {
+        let _seen = self.candles.fetch_add(1, Ordering::SeqCst);
+        Box::pin(ready(Ok(Vec::new())))
+    }
+}
+
+#[test]
+fn a_rejected_rate_keeps_cached_candles_and_only_a_missing_price_drops_them() {
+    use application::PerformanceHistorySource as _;
+    let feed = Arc::new(CountingFeed::default());
+    let shared: Arc<dyn PerformanceFeed> = Arc::<CountingFeed>::clone(&feed);
+    let history = FeedHistory::new(shared, Arc::new(Fixed));
+    let day = feb(6);
+    let window = SettlementWindow::try_new(day, day).expect("하루 구간");
+    let fetch =
+        || tauri::async_runtime::block_on(history.histories(&rows(), window)).expect("일봉 이력");
+    let _first = fetch();
+    assert_eq!(feed.candles.load(Ordering::SeqCst), 2, "종목마다 한 번");
+    for reason in [
+        domain::SnapshotError::MissingFx,
+        domain::SnapshotError::InvalidFx,
+        domain::SnapshotError::MissingCash,
+    ] {
+        tauri::async_runtime::block_on(
+            history.invalidate_day(day, &application::PerformanceRunError::EdgeDay(day, reason)),
+        );
+        let _again = fetch();
+        assert_eq!(
+            feed.candles.load(Ordering::SeqCst),
+            2,
+            "{reason:?} 실패는 일봉을 다시 받지 않는다"
+        );
+    }
+    tauri::async_runtime::block_on(history.invalidate_day(
+        day,
+        &application::PerformanceRunError::EdgeDay(day, domain::SnapshotError::MissingPrice),
+    ));
+    let _refetched = fetch();
+    assert_eq!(
+        feed.candles.load(Ordering::SeqCst),
+        4,
+        "시세 누락은 일봉을 다시 받는다"
+    );
+}
+
+#[test]
+fn a_backfill_run_reads_transactions_and_cash_once_per_account_until_it_ends() {
+    use application::PerformanceHistorySource as _;
+    let feed = Arc::new(CountingFeed::default());
+    let shared: Arc<dyn PerformanceFeed> = Arc::<CountingFeed>::clone(&feed);
+    let history = FeedHistory::new(shared, Arc::new(Fixed));
+    let account = AccountId::new(7);
+    let other = AccountId::new(8);
+    let source = super::BackfillDayHistory(&history);
+    let read_all = |who: &AccountId| {
+        tauri::async_runtime::block_on(async {
+            let _transactions = source.complete_transactions(who).await;
+            let _krw = source.reported_cash(who, Currency::Krw).await;
+            let _usd = source.reported_cash(who, Currency::Usd).await;
+        });
+    };
+    read_all(&account);
+    read_all(&account);
+    assert_eq!(
+        feed.transactions.load(Ordering::SeqCst),
+        2,
+        "실행 밖은 매번 읽는다"
+    );
+    assert_eq!(feed.cash.load(Ordering::SeqCst), 4);
+
+    tauri::async_runtime::block_on(history.begin_backfill_run());
+    for _day in 0_u8..5_u8 {
+        read_all(&account);
+    }
+    read_all(&other);
+    assert_eq!(
+        feed.transactions.load(Ordering::SeqCst),
+        4,
+        "실행 안에서는 계좌마다 한 번만 읽는다"
+    );
+    assert_eq!(feed.cash.load(Ordering::SeqCst), 8, "통화마다 한 번");
+
+    tauri::async_runtime::block_on(history.begin_backfill_run());
+    read_all(&account);
+    assert_eq!(
+        feed.transactions.load(Ordering::SeqCst),
+        5,
+        "다음 실행은 새로 읽는다"
+    );
+    tauri::async_runtime::block_on(history.end_backfill_run());
+    read_all(&account);
+    assert_eq!(feed.transactions.load(Ordering::SeqCst), 6);
+    assert_eq!(feed.cash.load(Ordering::SeqCst), 12);
+}
+
+#[test]
+fn an_invalid_candle_also_drops_the_cached_candles() {
+    use application::PerformanceHistorySource as _;
+    let feed = Arc::new(CountingFeed::default());
+    let shared: Arc<dyn PerformanceFeed> = Arc::<CountingFeed>::clone(&feed);
+    let history = FeedHistory::new(shared, Arc::new(Fixed));
+    let day = feb(6);
+    let window = SettlementWindow::try_new(day, day).expect("하루 구간");
+    let _first = tauri::async_runtime::block_on(history.histories(&rows(), window)).expect("이력");
+    tauri::async_runtime::block_on(history.invalidate_day(
+        day,
+        &application::PerformanceRunError::EdgeDay(day, domain::SnapshotError::InvalidCandle),
+    ));
+    let _again = tauri::async_runtime::block_on(history.histories(&rows(), window)).expect("이력");
+    assert_eq!(
+        feed.candles.load(Ordering::SeqCst),
+        4,
+        "잘못된 일봉은 일봉을 다시 받는다"
+    );
+}
+
+#[test]
+fn a_failed_or_empty_read_in_a_backfill_run_is_read_again_for_the_next_day() {
+    use application::PerformanceHistorySource as _;
+    let feed = Arc::new(CountingFeed {
+        transaction_failures: AtomicUsize::new(1),
+        cash_failures: AtomicUsize::new(2),
+        ..CountingFeed::default()
+    });
+    let shared: Arc<dyn PerformanceFeed> = Arc::<CountingFeed>::clone(&feed);
+    let history = FeedHistory::new(shared, Arc::new(Fixed));
+    let account = AccountId::new(7);
+    let source = super::BackfillDayHistory(&history);
+    let read_day = || {
+        tauri::async_runtime::block_on(async {
+            (
+                source.complete_transactions(&account).await.is_ok(),
+                source
+                    .reported_cash(&account, Currency::Krw)
+                    .await
+                    .is_some(),
+                source
+                    .reported_cash(&account, Currency::Usd)
+                    .await
+                    .is_some(),
+            )
+        })
+    };
+    tauri::async_runtime::block_on(history.begin_backfill_run());
+    assert_eq!(read_day(), (false, false, false), "첫날은 일시 장애");
+    assert_eq!(
+        read_day(),
+        (true, true, true),
+        "실패와 빈 값은 기억하지 않고 다음 날 다시 읽는다"
+    );
+    assert_eq!(read_day(), (true, true, true));
+    assert_eq!(feed.transactions.load(Ordering::SeqCst), 2);
+    assert_eq!(feed.cash.load(Ordering::SeqCst), 4, "받은 값만 기억한다");
+}
+
+#[test]
+fn the_book_begins_and_ends_a_backfill_run() {
+    use application::PerformanceHistorySource as _;
+    let feed = Arc::new(CountingFeed::default());
+    let shared: Arc<dyn PerformanceFeed> = Arc::<CountingFeed>::clone(&feed);
+    let clock: Arc<dyn Clock> = Arc::new(Fixed);
+    let book = PerformanceBook::new(
+        Arc::new(FeedHistory::new(shared, Arc::clone(&clock))),
+        clock,
+    );
+    let account = AccountId::new(7);
+    let source = super::BackfillDayHistory(book.history.as_ref());
+    let read = || {
+        tauri::async_runtime::block_on(async {
+            let _transactions = source.complete_transactions(&account).await;
+            let _cash = source.reported_cash(&account, Currency::Krw).await;
+        });
+    };
+    tauri::async_runtime::block_on(book.begin_backfill_run());
+    read();
+    read();
+    assert_eq!(feed.transactions.load(Ordering::SeqCst), 1);
+    tauri::async_runtime::block_on(book.end_backfill_run());
+    read();
+    read();
+    assert_eq!(
+        (
+            feed.transactions.load(Ordering::SeqCst),
+            feed.cash.load(Ordering::SeqCst)
+        ),
+        (3, 3),
+        "끝난 실행은 기억을 버린다"
+    );
+}
