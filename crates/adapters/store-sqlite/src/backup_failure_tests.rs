@@ -2,10 +2,12 @@ use crate::sql::audit_tests as sql;
 use crate::sql::backup_tests as backup_sql;
 use crate::tests::{Fixture, clock, key, runtime, timestamp};
 use crate::{
-    AuditStore, BackupCause, BackupDirectory, BackupFailureKind, BackupOutcome, BackupStage,
-    Database, DatabasePath, create_backup, restore_latest_backup,
+    AuditStore, BackupCause, BackupDirectory, BackupOutcome, BackupStage, Database, DatabasePath,
+    create_backup, restore_latest_backup,
 };
-use application::{AuditEntry, AuditKind, AuditLog, RestoreOutcome, RetryDelay, SystemFailure};
+use application::{
+    AuditEntry, AuditKind, AuditLog, BackupFailureKind, RestoreOutcome, RetryDelay, SystemFailure,
+};
 use domain::InstrumentId;
 
 fn entry(id: &str) -> AuditEntry {
@@ -96,17 +98,6 @@ fn restore_without_a_backup_directory_keeps_the_current_database() {
     rt.block_on(current.close()).expect("close");
 }
 
-fn finished_backups(names: &[String]) -> Vec<&String> {
-    names
-        .iter()
-        .filter(|name| {
-            std::path::Path::new(name)
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("db"))
-        })
-        .collect()
-}
-
 #[test]
 fn forged_audit_chain_fails_backup_at_the_audit_chain_check() {
     let fixture = Fixture::new();
@@ -122,7 +113,6 @@ fn forged_audit_chain_fails_backup_at_the_audit_chain_check() {
     assert_eq!(failure.cause(), BackupCause::Rejected);
     assert_eq!(failure.kind(), BackupFailureKind::Verification);
     assert_eq!(failure.code(), "audit_chain:rejected");
-    assert_eq!(failure.by_kind("verification", "operation"), "verification");
     assert_eq!(names(&backups), Vec::<String>::new());
     rt.block_on(db.close()).expect("close");
 }
@@ -146,7 +136,7 @@ fn broken_constraint_fails_backup_at_the_quick_check() {
     assert_eq!(failure.cause(), BackupCause::Rejected);
     assert_eq!(failure.kind(), BackupFailureKind::Verification);
     assert_eq!(failure.code(), "quick_check:rejected");
-    assert_eq!(finished_backups(&names(&backups)), Vec::<&String>::new());
+    assert_eq!(names(&backups), Vec::<String>::new());
     rt.block_on(db.close()).expect("close");
 }
 
@@ -171,7 +161,6 @@ fn existing_backup_directory_is_made_private_and_symlinks_are_refused() {
         .expect_err("symlink");
     assert_eq!(refused.code(), "directory:rejected");
     assert_eq!(refused.kind(), BackupFailureKind::Operation);
-    assert_eq!(refused.by_kind("verification", "operation"), "operation");
     assert_eq!(
         names(&BackupDirectory::new(open_dir.clone())),
         Vec::<String>::new()

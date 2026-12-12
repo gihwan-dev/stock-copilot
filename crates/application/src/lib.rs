@@ -774,7 +774,7 @@ pub use warm_chat::{
     WarmChatSession, WarmFreshness, WarmMatch,
 };
 mod database_restore;
-pub use database_restore::{RestoreOutcome, announce_restore};
+pub use database_restore::{BackupFailureKind, RestoreOutcome, announce_restore};
 
 mod collect_feed;
 pub use collect_feed::{

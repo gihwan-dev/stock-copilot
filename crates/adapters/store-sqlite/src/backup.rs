@@ -1,5 +1,7 @@
 use crate::{Database, DatabasePath, connection, failure, sql};
-use application::{AuditIntegrity, RestoreOutcome, SecretValue, SystemFailure, SystemPortError};
+use application::{
+    AuditIntegrity, BackupFailureKind, RestoreOutcome, SecretValue, SystemFailure, SystemPortError,
+};
 use domain::{CalendarDate, CalendarYear, DayNumber, MonthNumber};
 use rusqlite::Connection;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -54,12 +56,6 @@ pub enum BackupStage {
     Cleanup,
     Rename,
     Prune,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BackupFailureKind {
-    Verification,
-    Operation,
 }
 
 impl BackupStage {
@@ -186,13 +182,6 @@ impl BackupFailure {
     #[must_use]
     pub const fn kind(self) -> BackupFailureKind {
         self.stage.kind()
-    }
-
-    pub fn by_kind<T>(self, verification: T, operation: T) -> T {
-        match self.kind() {
-            BackupFailureKind::Verification => verification,
-            BackupFailureKind::Operation => operation,
-        }
     }
 
     #[must_use]
