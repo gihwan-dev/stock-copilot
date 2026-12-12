@@ -1,0 +1,12 @@
+task = "TRAIN-56"
+base_commit = "7ca6453006dd7c59aef71514d711c3480c6b45bc"
+merge_head = "114c5bed11b37f76893c072769d9d416b914e4e1"
+reason = "투자 일지 단계 3·4(항목 237, PR #113): 새 RunPurpose::JournalReview 를 runtime_wiring_tests 의 전수 매치에 더함. 단언 변경 없음, 독립 리뷰 2회 확인"
+findings = [
+  "test-diff:support-modified:src-tauri ai_runtime::runtime_wiring_tests::fn spec",
+]
+
+[[file]]
+path = "apps/desktop/src-tauri/src/ai_runtime/runtime_wiring_tests.rs"
+before_sha256 = "7a4843c2427cb745588598e4b8d0c57ced83807029d05cbf199bd616ecb70deb"
+after_sha256 = "f733f3cfefdf7d510424c2330e9a1bfbbb48454ab8d44f93dd844a321b51bc4a"
