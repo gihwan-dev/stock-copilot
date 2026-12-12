@@ -10,6 +10,7 @@ use crate::parse::{
 };
 use application::{
     AiEvent, AiUsage, IsolationCheck, IsolationFailure, ModelName, ResetTime, ToolStatus,
+    TurnFailure,
 };
 use domain::UntrustedText;
 use serde_json::{Map, Value};
@@ -89,6 +90,13 @@ pub(crate) enum DecodedLineKind {
     Other,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LastResult {
+    NotSeen,
+    Succeeded,
+    Failed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaudeEventDecoder {
     expectation: IsolationExpectation,
@@ -98,6 +106,8 @@ pub struct ClaudeEventDecoder {
     last_cli_version: Option<String>,
     last_structured_output: Option<Value>,
     last_result_num_turns: Option<u64>,
+    last_result: LastResult,
+    turn_failure: Option<TurnFailure>,
     last_line_kind: DecodedLineKind,
     turn_model_seen: TurnModelSeen,
     turn_delta_state: TurnDeltaState,
@@ -122,6 +132,8 @@ impl ClaudeEventDecoder {
             last_cli_version: None,
             last_structured_output: None,
             last_result_num_turns: None,
+            last_result: LastResult::NotSeen,
+            turn_failure: None,
             last_line_kind: DecodedLineKind::Other,
             turn_model_seen: TurnModelSeen::No,
             turn_delta_state: TurnDeltaState::NoneYet,
@@ -154,6 +166,14 @@ impl ClaudeEventDecoder {
 
     pub(crate) const fn last_line_kind(&self) -> DecodedLineKind {
         self.last_line_kind
+    }
+
+    pub(crate) const fn last_result(&self) -> LastResult {
+        self.last_result
+    }
+
+    pub(crate) const fn turn_failure(&self) -> Option<TurnFailure> {
+        self.turn_failure
     }
 
     pub fn decode_line(&mut self, line: &str) -> Result<Vec<AiEvent>, StreamDecodeError> {
@@ -397,6 +417,12 @@ impl ClaudeEventDecoder {
                     )));
                 }
             };
+            self.turn_failure = Some(
+                error_kind
+                    .and_then(classify_error_code)
+                    .or_else(|| synthetic_text_failure(message))
+                    .unwrap_or(TurnFailure::Other),
+            );
             if error_kind == Some("rate_limit") {
                 events.push(AiEvent::RateLimited {
                     resets_at: ResetTime::NotProvided,
@@ -661,6 +687,21 @@ impl ClaudeEventDecoder {
         if outcome == ResultOutcome::Error && rate_limited == RateLimitReported::No {
             events.push(AiEvent::Unknown(untrusted(raw_line)?));
         }
+        match outcome {
+            ResultOutcome::Ok => {
+                self.last_result = LastResult::Succeeded;
+                self.turn_failure = None;
+            }
+            ResultOutcome::Error => {
+                self.last_result = LastResult::Failed;
+                self.turn_failure = Some(result_failure(
+                    object,
+                    subtype,
+                    rate_limited,
+                    self.turn_failure,
+                ));
+            }
+        }
         self.last_result_num_turns = object.get("num_turns").and_then(Value::as_u64);
         self.last_structured_output = match outcome {
             ResultOutcome::Ok => object.get("structured_output").cloned(),
@@ -786,6 +827,130 @@ fn collect_result_rate_limit(
         return Ok(RateLimitReported::Yes);
     }
     Ok(RateLimitReported::No)
+}
+
+fn classify_error_code(code: &str) -> Option<TurnFailure> {
+    match code {
+        "authentication_failed" | "authentication_error" | "oauth_token_expired" => {
+            Some(TurnFailure::Authentication)
+        }
+        "billing_error" => Some(TurnFailure::Billing),
+        "rate_limit" | "rate_limit_error" | "usage_limit_reached" => Some(TurnFailure::UsageLimit),
+        "overloaded" | "overloaded_error" => Some(TurnFailure::Overloaded),
+        "invalid_request" | "invalid_request_error" => Some(TurnFailure::InvalidRequest),
+        "server_error" | "api_error" => Some(TurnFailure::ServerError),
+        _ => None,
+    }
+}
+
+const fn classify_error_status(status: u64) -> Option<TurnFailure> {
+    match status {
+        401 | 403 => Some(TurnFailure::Authentication),
+        402 => Some(TurnFailure::Billing),
+        429 => Some(TurnFailure::UsageLimit),
+        529 => Some(TurnFailure::Overloaded),
+        400 | 404 | 413 | 422 => Some(TurnFailure::InvalidRequest),
+        500..=599 => Some(TurnFailure::ServerError),
+        _ => None,
+    }
+}
+
+fn classify_error_text(text: &str) -> Option<TurnFailure> {
+    let lowered = text.chars().take(512).collect::<String>().to_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|needle| lowered.contains(needle));
+    if has(&[
+        "/login",
+        "invalid api key",
+        "authentication",
+        "oauth token",
+        "not logged in",
+    ]) {
+        Some(TurnFailure::Authentication)
+    } else if has(&["usage limit", "rate limit", "rate_limit"]) {
+        Some(TurnFailure::UsageLimit)
+    } else if has(&["credit balance", "billing"]) {
+        Some(TurnFailure::Billing)
+    } else if has(&["overloaded"]) {
+        Some(TurnFailure::Overloaded)
+    } else if has(&["internal server error"]) {
+        Some(TurnFailure::ServerError)
+    } else if has(&["invalid_request", "prompt is too long"]) {
+        Some(TurnFailure::InvalidRequest)
+    } else {
+        stated_status(&lowered).and_then(classify_error_status)
+    }
+}
+
+const STATUS_LEADS: [&str; 5] = ["api error", "status code", "status", "http", "error"];
+
+fn stated_status(lowered: &str) -> Option<u64> {
+    STATUS_LEADS.iter().find_map(|lead| {
+        lowered
+            .match_indices(lead)
+            .find_map(|(at, found)| status_after(lowered.get(at.saturating_add(found.len())..)?))
+    })
+}
+
+fn status_after(rest: &str) -> Option<u64> {
+    let trimmed = rest.trim_start_matches([' ', ':', '=']);
+    let digits: String = trimmed.chars().take_while(char::is_ascii_digit).collect();
+    if digits.len() == 3 {
+        digits.parse().ok()
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod error_text_tests;
+
+fn synthetic_text_failure(message: &Map<String, Value>) -> Option<TurnFailure> {
+    message
+        .get("content")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .find_map(classify_error_text)
+}
+
+fn result_failure(
+    object: &Map<String, Value>,
+    subtype: &str,
+    rate_limited: RateLimitReported,
+    earlier: Option<TurnFailure>,
+) -> TurnFailure {
+    if rate_limited == RateLimitReported::Yes {
+        return TurnFailure::UsageLimit;
+    }
+    if let Some(found) = earlier {
+        return found;
+    }
+    if let Some(found) = object
+        .get("api_error")
+        .and_then(Value::as_str)
+        .and_then(classify_error_code)
+    {
+        return found;
+    }
+    if let Some(found) = object
+        .get("api_error_status")
+        .and_then(Value::as_u64)
+        .and_then(classify_error_status)
+    {
+        return found;
+    }
+    if let Some(found) = object
+        .get("result")
+        .and_then(Value::as_str)
+        .and_then(classify_error_text)
+    {
+        return found;
+    }
+    match subtype {
+        "error_max_turns" => TurnFailure::MaxTurns,
+        "error_during_execution" => TurnFailure::ExecutionError,
+        _ => TurnFailure::Other,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

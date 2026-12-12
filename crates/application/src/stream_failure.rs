@@ -27,6 +27,61 @@ pub enum StreamFailureKind {
     IsolationRegressed,
     PreflightMismatch,
     MissingReply,
+    TurnFailed(TurnFailure),
+    ProcessEnded(ProcessEnd),
+    IdleTimeout,
+    Disconnected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnFailure {
+    Authentication,
+    Billing,
+    UsageLimit,
+    Overloaded,
+    InvalidRequest,
+    ServerError,
+    MaxTurns,
+    ExecutionError,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessExitCode(i32);
+
+impl ProcessExitCode {
+    #[must_use]
+    pub const fn new(value: i32) -> Self {
+        Self(value)
+    }
+
+    #[must_use]
+    pub const fn as_i32(&self) -> &i32 {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessSignalNumber(i32);
+
+impl ProcessSignalNumber {
+    #[must_use]
+    pub const fn new(value: i32) -> Self {
+        Self(value)
+    }
+
+    #[must_use]
+    pub const fn as_i32(&self) -> &i32 {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessEnd {
+    Code(ProcessExitCode),
+    Signal(ProcessSignalNumber),
+    KilledAfterGrace,
+    StatusUnknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

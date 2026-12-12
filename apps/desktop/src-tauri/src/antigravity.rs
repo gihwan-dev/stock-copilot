@@ -3,7 +3,8 @@ use application::{
     AiEvent, AiEventStream, AiProvider, AiRunId, AiUsage, AnalysisToolAllowance, ChatHistory,
     ChatRole, CollectionQuery, InformationError, IsolationCheck, IsolationFailure, ModelName,
     ModelSelection, ProcessId, ReasoningEffort, ResetTime, ResponseMismatch, RunInput, RunKind,
-    RunPurpose, RunSpec, SecretValue, ToolStatus, check_analysis_tool,
+    RunPurpose, RunSpec, SecretValue, StreamFailure, StreamFailureKind, ToolStatus,
+    check_analysis_tool,
 };
 use domain::UntrustedText;
 use serde_json::{Value, json};
@@ -508,6 +509,7 @@ impl AntigravityProvider {
             rx,
             pgid,
             closed: StreamClosed::No,
+            failure: None,
         })
     }
 
@@ -551,6 +553,7 @@ impl AntigravityProvider {
             rx,
             pgid,
             closed: StreamClosed::No,
+            failure: None,
         })
     }
 
@@ -774,6 +777,7 @@ pub struct AntigravityEventStream {
     rx: mpsc::Receiver<ReaderMessage>,
     pgid: u32,
     closed: StreamClosed,
+    failure: Option<StreamFailure>,
 }
 
 impl fmt::Debug for AntigravityEventStream {
@@ -793,6 +797,9 @@ impl Drop for AntigravityEventStream {
 }
 
 impl AiEventStream for AntigravityEventStream {
+    fn stream_failure(&self) -> Option<StreamFailure> {
+        self.failure
+    }
     fn next(&mut self) -> impl Future<Output = Result<Option<AiEvent>, InformationError>> + Send {
         std::future::ready(self.next_now())
     }
@@ -816,10 +823,12 @@ impl AntigravityEventStream {
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 self.closed = StreamClosed::Yes;
                 send_signal(self.pgid, "KILL");
+                self.failure = Some(StreamFailure::new(StreamFailureKind::IdleTimeout));
                 Err(unavailable())
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 self.closed = StreamClosed::Yes;
+                self.failure = Some(StreamFailure::new(StreamFailureKind::Disconnected));
                 Err(unavailable())
             }
         }

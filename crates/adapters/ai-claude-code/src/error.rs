@@ -1,6 +1,6 @@
 use application::{
-    InformationError, IsolationFailure, ResponseMismatch, StreamFailure, StreamFailureKind,
-    StreamLineBytes,
+    InformationError, IsolationFailure, ResetTime, ResponseMismatch, StreamFailure,
+    StreamFailureKind, StreamLineBytes,
 };
 use domain::UntrustedText;
 use std::fmt;
@@ -136,6 +136,10 @@ pub(crate) const fn unreadable_stream_error(failure: StreamFailure) -> Informati
         | StreamFailureKind::MissingReply => {
             InformationError::InvalidResponse(ResponseMismatch::Validation)
         }
+        StreamFailureKind::TurnFailed(_)
+        | StreamFailureKind::ProcessEnded(_)
+        | StreamFailureKind::IdleTimeout
+        | StreamFailureKind::Disconnected => InformationError::Unavailable(ResetTime::NotProvided),
     }
 }
 

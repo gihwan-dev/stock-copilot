@@ -1,8 +1,8 @@
 use crate::ai_runtime::cli_versions::GateBlock;
 use application::{
     BriefingDiagnosis, DiagnosticEvent, DiagnosticText, DiagnosticsSink, InformationError,
-    IsolationFailure, JobDiagnosis, JobRunNote, ProviderFailure, ResponseMismatch,
-    StreamFailureKind,
+    IsolationFailure, JobDiagnosis, JobRunNote, ProcessEnd, ProviderFailure, ResponseMismatch,
+    StreamFailureKind, TurnFailure,
 };
 use domain::BriefingKind;
 use std::sync::Arc;
@@ -118,7 +118,8 @@ fn diagnosis_code(diagnosis: BriefingDiagnosis) -> String {
     }
 }
 
-fn provider_code(provider: ProviderFailure) -> String {
+#[must_use]
+pub fn provider_code(provider: ProviderFailure) -> String {
     match provider {
         ProviderFailure::Start(error) => format!("start_{}", error_code(error)),
         ProviderFailure::Streaming(error, None) => format!("stream_{}", error_code(error)),
@@ -137,8 +138,9 @@ const fn error_code(error: InformationError) -> &'static str {
     }
 }
 
-const fn stream_code(kind: StreamFailureKind) -> &'static str {
-    match kind {
+#[must_use]
+pub fn stream_code(kind: StreamFailureKind) -> String {
+    let fixed = match kind {
         StreamFailureKind::LineTooLong => "line_too_long",
         StreamFailureKind::MalformedJson => "malformed_json",
         StreamFailureKind::EmptyLine => "empty_line",
@@ -149,6 +151,34 @@ const fn stream_code(kind: StreamFailureKind) -> &'static str {
         StreamFailureKind::IsolationRegressed => "isolation_regressed",
         StreamFailureKind::PreflightMismatch => "preflight_mismatch",
         StreamFailureKind::MissingReply => "missing_reply",
+        StreamFailureKind::IdleTimeout => "idle_timeout",
+        StreamFailureKind::Disconnected => "disconnected",
+        StreamFailureKind::TurnFailed(turn) => return format!("turn_{}", turn_code(turn)),
+        StreamFailureKind::ProcessEnded(end) => return process_end_code(end),
+    };
+    String::from(fixed)
+}
+
+const fn turn_code(turn: TurnFailure) -> &'static str {
+    match turn {
+        TurnFailure::Authentication => "authentication",
+        TurnFailure::Billing => "billing",
+        TurnFailure::UsageLimit => "usage_limit",
+        TurnFailure::Overloaded => "overloaded",
+        TurnFailure::InvalidRequest => "invalid_request",
+        TurnFailure::ServerError => "server_error",
+        TurnFailure::MaxTurns => "max_turns",
+        TurnFailure::ExecutionError => "execution_error",
+        TurnFailure::Other => "other",
+    }
+}
+
+fn process_end_code(end: ProcessEnd) -> String {
+    match end {
+        ProcessEnd::Code(code) => format!("exit_code_{}", code.as_i32()),
+        ProcessEnd::Signal(signal) => format!("exit_signal_{}", signal.as_i32()),
+        ProcessEnd::KilledAfterGrace => String::from("exit_killed_after_grace"),
+        ProcessEnd::StatusUnknown => String::from("exit_status_unknown"),
     }
 }
 
@@ -167,5 +197,7 @@ const fn isolation_code(cause: IsolationFailure) -> &'static str {
     }
 }
 
+#[cfg(test)]
+mod run_end_tests;
 #[cfg(test)]
 mod tests;
