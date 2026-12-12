@@ -1,0 +1,1 @@
+{"v":1,"kind":"Request","id":42,"command":"get_portfolio","args":{"limit":20,"symbol":"005930"}}

@@ -18,6 +18,7 @@ secrets-keychain = { path = "../../../crates/adapters/secrets-keychain" }
 platform-macos = { path = "../../../crates/adapters/platform-macos" }
 mcp-server = { path = "../../../crates/mcp-server" }
 scheduler = { path = "../../../crates/scheduler" }
+daemon-protocol = { path = "../../../crates/daemon-protocol" }
 tauri = { version = "0.1.0" }
 tokio = { version = "0.1.0", features = ["process"] }
 

@@ -187,6 +187,7 @@ stock-copilot/
 │  │  └ platform-macos/     UserPresence 구현 (네이티브 요약 창 + LocalAuthentication). `unsafe`의 보호된 예외를 둘 수 있는 유일한 crate (4.5)
 │  ├ mcp-server/            인바운드 어댑터. 분석 실행이 호출
 │  ├ mcp-bridge/            CLI가 띄우는 stdio↔Unix 소켓 브리지 실행 파일
+│  ├ daemon-protocol/       화면↔데몬 프레임·메시지·버전 협상·연결 토큰 (ADR 0268). 내부 crate·tauri 비의존, src-tauri만 쓴다
 │  ├ scheduler/             예약 작업 레지스트리와 벽시계 트리거
 │  ├ testkit/               작업 공간 crate에 의존하지 않는 속성 테스트 도우미
 │  ├ testkit-ports/         application 포트 가짜, ScriptedPresence, SteppedClock, 포트 계약 테스트
@@ -230,11 +231,12 @@ stock-copilot/
 | `sources`, `ai-claude-code`, `ai-codex`, `store-sqlite`, `secrets-keychain`, `platform-macos` | `application`, `domain` |
 | `mcp-server` | `application`, `domain` |
 | `mcp-bridge` | 없음 |
+| `daemon-protocol` | 없음 (의존받는 쪽은 `src-tauri`만, ADR 0268) |
 | `scheduler` | `application`, `domain` |
 | `testkit` | 없음(속성 테스트 도우미 잎) |
 | `testkit-ports` | `application`, `domain` |
 | `trade-fakes` | `order-execution`, `application`, `domain` |
-| `src-tauri` | `domain`, `application`, `approval-command`, `broker-toss`, `broker-toss-trade`, `sources`, `ai-*`, `store-sqlite`, `secrets-keychain`, `platform-macos`, `mcp-server`, `scheduler` |
+| `src-tauri` | `domain`, `application`, `approval-command`, `broker-toss`, `broker-toss-trade`, `sources`, `ai-*`, `store-sqlite`, `secrets-keychain`, `platform-macos`, `mcp-server`, `scheduler`, `daemon-protocol` |
 | `e2e-app` | `src-tauri`(lib), `testkit`, `testkit-ports`, `trade-fakes` |
 | `toss-smoke` | `broker-toss`, `application`, `domain` |
 | `xtask` | 없음 |
