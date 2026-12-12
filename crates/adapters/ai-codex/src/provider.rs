@@ -9,7 +9,7 @@ use application::{
     AiEvent, AiEventStream, AiProvider, AiRunId, AiUsage, ChatHistory, ChatRole, CliVersion,
     CliVersionSource, CollectionQuery, InformationError, IsolationCheck, ModelName, ModelSelection,
     ProcessId, ReasoningEffort, ResetTime, ResponseMismatch, RunInput, RunKind, RunSpec,
-    SecretValue,
+    SecretValue, StreamFailure, StreamFailureKind,
 };
 use domain::UntrustedText;
 use serde_json::{Value, json};
@@ -43,6 +43,8 @@ const MAX_WARM_HANDSHAKE_LINES: usize = 64_usize;
 mod group_sweep_tests;
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod stream_end_tests;
 #[cfg(test)]
 mod warm_chat_unit_tests;
 
@@ -1597,6 +1599,7 @@ fn record_cli_version(slot: &RwLock<Option<String>>, version: &str) {
 enum StreamClosed {
     No,
     Yes,
+    Failed(StreamFailure),
 }
 
 #[derive(Debug)]
@@ -1627,6 +1630,12 @@ impl Drop for CodexEventStream {
 }
 
 impl AiEventStream for CodexEventStream {
+    fn stream_failure(&self) -> Option<StreamFailure> {
+        match self.closed {
+            StreamClosed::Failed(failure) => Some(failure),
+            StreamClosed::No | StreamClosed::Yes => None,
+        }
+    }
     fn next(&mut self) -> impl Future<Output = Result<Option<AiEvent>, InformationError>> + Send {
         std::future::ready(self.next_now())
     }
@@ -1639,12 +1648,12 @@ impl CodexEventStream {
                 self.closed = StreamClosed::Yes;
                 self.process.kill()
             }
-            StreamClosed::Yes => SignalOutcome::NotSent,
+            StreamClosed::Yes | StreamClosed::Failed(_) => SignalOutcome::NotSent,
         }
     }
 
     fn next_now(&mut self) -> Result<Option<AiEvent>, InformationError> {
-        if self.closed == StreamClosed::Yes {
+        if self.closed != StreamClosed::No {
             return Ok(None);
         }
         match self.rx.recv_timeout(STREAM_IDLE_LIMIT) {
@@ -1659,10 +1668,13 @@ impl CodexEventStream {
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let _outcome = self.stop_if_open();
+                self.closed =
+                    StreamClosed::Failed(StreamFailure::new(StreamFailureKind::IdleTimeout));
                 Err(InformationError::Unavailable(ResetTime::NotProvided))
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                self.closed = StreamClosed::Yes;
+                self.closed =
+                    StreamClosed::Failed(StreamFailure::new(StreamFailureKind::Disconnected));
                 Err(InformationError::Unavailable(ResetTime::NotProvided))
             }
         }

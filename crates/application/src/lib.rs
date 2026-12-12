@@ -386,7 +386,10 @@ pub use ai_preferences::{
 };
 mod chat_diagnostics;
 mod stream_failure;
-pub use stream_failure::{StreamFailure, StreamFailureKind, StreamLineBytes};
+pub use stream_failure::{
+    ProcessEnd, ProcessExitCode, ProcessSignalNumber, StreamFailure, StreamFailureKind,
+    StreamLineBytes, TurnFailure,
+};
 mod ai_provider;
 pub use ai_provider::{
     AiEvent, AiEventStream, AiProvider, AiUsage, IsolationCheck, IsolationFailure, ResetTime,
@@ -802,7 +805,9 @@ pub use news_retention::{
 };
 
 mod intraday_review;
-pub use intraday_review::{IntradayReviewOutcome, IntradayReviewSubject, RunIntradayReview};
+pub use intraday_review::{
+    IntradayReviewOutcome, IntradayReviewReport, IntradayReviewSubject, RunIntradayReview,
+};
 
 mod single_estimate;
 pub use single_estimate::{

@@ -423,8 +423,8 @@ fn describe_parse_drop(diagnosis: &ParseDropDiagnosis) -> String {
     )
 }
 
-const fn stream_kind_name(kind: StreamFailureKind) -> &'static str {
-    match kind {
+fn stream_kind_name(kind: StreamFailureKind) -> String {
+    let fixed = match kind {
         StreamFailureKind::LineTooLong => "line-too-long",
         StreamFailureKind::MalformedJson => "malformed-json",
         StreamFailureKind::EmptyLine => "empty-line",
@@ -435,7 +435,13 @@ const fn stream_kind_name(kind: StreamFailureKind) -> &'static str {
         StreamFailureKind::IsolationRegressed => "isolation-regressed",
         StreamFailureKind::PreflightMismatch => "preflight-mismatch",
         StreamFailureKind::MissingReply => "missing-reply",
-    }
+        StreamFailureKind::IdleTimeout => "idle-timeout",
+        StreamFailureKind::Disconnected => "disconnected",
+        StreamFailureKind::TurnFailed(_) | StreamFailureKind::ProcessEnded(_) => {
+            return crate::platform::briefing_failure::stream_code(kind).replace('_', "-");
+        }
+    };
+    String::from(fixed)
 }
 
 fn describe_chat_turn(diagnosis: &ChatFailureDiagnosis) -> String {
@@ -651,5 +657,7 @@ fn describe_sync(diagnosis: &SyncDiagnosis) -> String {
     }
 }
 
+#[cfg(test)]
+mod run_end_tests;
 #[cfg(test)]
 mod tests;

@@ -598,22 +598,13 @@ impl<R: Runtime, P: PortTypes> IntradayReviewPort for AppStoredJobs<R, P> {
                 | application::SingleEstimateOutcome::Failed => {}
             }
         }
-        let outcome = RunIntradayReview {
+        let report = RunIntradayReview {
             ai: ports.ai_provider.as_ref(),
             clock: ports.clock.as_ref(),
         }
-        .execute(&subject)
+        .execute_reported(&subject)
         .await;
-        match outcome {
-            IntradayReviewOutcome::Completed => Ok(()),
-            IntradayReviewOutcome::IsolationRejected
-            | IntradayReviewOutcome::ToolsUnavailable
-            | IntradayReviewOutcome::RateLimited
-            | IntradayReviewOutcome::ProviderUnavailable
-            | IntradayReviewOutcome::PromptRejected => {
-                Err(JobError::ExecutionFailed(format!("{outcome:?}")))
-            }
-        }
+        intraday_review_result(report)
     }
 }
 
@@ -810,3 +801,28 @@ impl<R: Runtime, P: PortTypes> scheduler::SignalJudgmentPort for AppStoredJobs<R
         run.failure.map_or(Ok(run.tally), Err)
     }
 }
+
+fn intraday_review_result(report: application::IntradayReviewReport) -> Result<(), JobError> {
+    let outcome = report.outcome;
+    match outcome {
+        IntradayReviewOutcome::Completed => Ok(()),
+        IntradayReviewOutcome::IsolationRejected
+        | IntradayReviewOutcome::ToolsUnavailable
+        | IntradayReviewOutcome::RateLimited
+        | IntradayReviewOutcome::ProviderUnavailable
+        | IntradayReviewOutcome::PromptRejected => {
+            Err(JobError::ExecutionFailed(report.provider.map_or_else(
+                || format!("{outcome:?}"),
+                |provider| {
+                    format!(
+                        "{outcome:?}:{}",
+                        crate::platform::briefing_failure::provider_code(provider)
+                    )
+                },
+            )))
+        }
+    }
+}
+
+#[cfg(test)]
+mod intraday_result_tests;

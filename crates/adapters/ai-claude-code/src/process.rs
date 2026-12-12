@@ -296,17 +296,24 @@ impl SharedChild {
     }
 
     pub(crate) fn reap_with_grace_blocking(&self, grace_ms: u64) -> Option<ExitStatus> {
+        match self.reap_with_grace_reported_blocking(grace_ms) {
+            GraceReap::Exited(status) | GraceReap::Killed(Some(status)) => Some(status),
+            GraceReap::Killed(None) | GraceReap::Failed => None,
+        }
+    }
+
+    pub(crate) fn reap_with_grace_reported_blocking(&self, grace_ms: u64) -> GraceReap {
         let mut waited_ms = 0_u64;
         let step_ms = 10_u64;
         let (_wait_tx, wait_rx) = mpsc::channel::<()>();
         loop {
             match self.try_reap_if_exited() {
                 TryReapOutcome::StillRunning => {}
-                TryReapOutcome::Exited(status) => return Some(status),
-                TryReapOutcome::Failed => return None,
+                TryReapOutcome::Exited(status) => return GraceReap::Exited(status),
+                TryReapOutcome::Failed => return GraceReap::Failed,
             }
             if waited_ms >= grace_ms || self.is_cancelled() {
-                return self.force_kill_and_reap_blocking();
+                return GraceReap::Killed(self.force_kill_and_reap_blocking());
             }
             match wait_rx.recv_timeout(std::time::Duration::from_millis(step_ms)) {
                 Ok(()) | Err(_) => {}
@@ -341,6 +348,13 @@ impl SharedChild {
             ChildState::ReapFailed => TryReapOutcome::Failed,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GraceReap {
+    Exited(ExitStatus),
+    Killed(Option<ExitStatus>),
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

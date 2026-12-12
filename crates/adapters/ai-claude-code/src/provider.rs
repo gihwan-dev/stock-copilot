@@ -3,19 +3,19 @@ use crate::command::{
     CommandBuildError, CommandPlan, CommandPlanInput, HostEnvironment, McpBridgeConfig,
     McpConfigSource, RunWorkspace, TokenEnvInclusion, build_command_plan, prepare_run_workspace,
 };
-use crate::decoder::{ClaudeEventDecoder, DecodedLineKind};
+use crate::decoder::{ClaudeEventDecoder, DecodedLineKind, LastResult};
 use crate::error::unreadable_stream_error;
 use crate::isolation::IsolationExpectation;
 use crate::process::{
-    ActiveRunRegistry, ChildCancelGuard, ChildLiveness, SharedChild, SpawnSpec,
+    ActiveRunRegistry, ChildCancelGuard, ChildLiveness, GraceReap, SharedChild, SpawnSpec,
     map_line_read_failure, read_bounded_line, spawn_isolated_child, write_user_message_line,
 };
 use crate::quota::{QuotaPolicy, QuotaTracker};
 use application::{
     AiEvent, AiEventStream, AiProvider, AiRunId, AiUsage, ChatHistory, ChatRole, Clock,
     CollectionQuery, CollectionTopic, InformationError, IsolationCheck, ModelName, ModelSelection,
-    ReasoningEffort, ResetTime, ResponseMismatch, RunInput, RunKind, RunSpec, SecretValue,
-    StreamFailure, StreamFailureKind,
+    ProcessEnd, ProcessExitCode, ProcessSignalNumber, ReasoningEffort, ResetTime, ResponseMismatch,
+    RunInput, RunKind, RunSpec, SecretValue, StreamFailure, StreamFailureKind,
 };
 use domain::UntrustedText;
 use std::collections::BTreeSet;
@@ -1118,6 +1118,7 @@ impl AiProvider for ClaudeCodeProvider {
 enum StreamItem {
     End,
     Error(InformationError),
+    Failed(InformationError, StreamFailure),
     Unreadable(StreamFailure),
 }
 
@@ -1224,6 +1225,11 @@ impl AiEventStream for ClaudeEventStream {
                 }
                 Some(ChannelMessage::Control(StreamItem::Error(error))) => {
                     self.finished = StreamState::Closed;
+                    return Err(error);
+                }
+                Some(ChannelMessage::Control(StreamItem::Failed(error, failure))) => {
+                    self.finished = StreamState::Closed;
+                    self.failure = Some(failure);
                     return Err(error);
                 }
                 Some(ChannelMessage::Control(StreamItem::Unreadable(failure))) => {
@@ -1401,7 +1407,7 @@ fn run_reader_loop(mut ctx: ReaderContext) {
     {
         let _closed_reader = reader;
     }
-    let exit_status = reap_for_stop(&ctx.shared, stop, ctx.preflight_reap_grace_ms);
+    let reap = reap_for_stop(&ctx.shared, stop, ctx.preflight_reap_grace_ms);
     let interrupted = if ctx.shared.was_interrupted() {
         InterruptState::Interrupted
     } else {
@@ -1414,7 +1420,7 @@ fn run_reader_loop(mut ctx: ReaderContext) {
         stop,
         decoder,
         FinalizeStatus {
-            exit_status,
+            reap,
             rate_limit_seen,
             interrupted,
         },
@@ -1422,18 +1428,16 @@ fn run_reader_loop(mut ctx: ReaderContext) {
     );
 }
 
-fn reap_for_stop(
-    shared: &SharedChild,
-    stop: StopReason,
-    preflight_grace_ms: u64,
-) -> Option<std::process::ExitStatus> {
+fn reap_for_stop(shared: &SharedChild, stop: StopReason, preflight_grace_ms: u64) -> GraceReap {
     match stop {
-        StopReason::NaturalEof => shared.reap_with_grace_blocking(NATURAL_EOF_REAP_GRACE_MS),
+        StopReason::NaturalEof => {
+            shared.reap_with_grace_reported_blocking(NATURAL_EOF_REAP_GRACE_MS)
+        }
         StopReason::PreflightCompleted | StopReason::Rejected => {
-            shared.reap_with_grace_blocking(preflight_grace_ms)
+            shared.reap_with_grace_reported_blocking(preflight_grace_ms)
         }
         StopReason::DecodeError(_) | StopReason::Unreadable(_) | StopReason::ReceiverClosed => {
-            shared.force_kill_and_reap_blocking()
+            GraceReap::Killed(shared.force_kill_and_reap_blocking())
         }
     }
 }
@@ -1741,7 +1745,7 @@ fn run_warm_reader_loop(ctx: WarmReaderContext) {
     {
         let _closed_reader = reader;
     }
-    let exit_status = reap_for_stop(&shared, stop, preflight_reap_grace_ms);
+    let reap = reap_for_stop(&shared, stop, preflight_reap_grace_ms);
     let interrupted = if shared.was_interrupted() {
         InterruptState::Interrupted
     } else {
@@ -1754,7 +1758,7 @@ fn run_warm_reader_loop(ctx: WarmReaderContext) {
         stop,
         decoder,
         FinalizeStatus {
-            exit_status,
+            reap,
             rate_limit_seen,
             interrupted,
         },
@@ -2047,7 +2051,7 @@ enum InterruptState {
 
 #[derive(Clone, Copy)]
 struct FinalizeStatus {
-    exit_status: Option<std::process::ExitStatus>,
+    reap: GraceReap,
     rate_limit_seen: RateLimitSeen,
     interrupted: InterruptState,
 }
@@ -2073,20 +2077,53 @@ fn finalize_stream(
 }
 
 fn finalize_natural_eof(decoder: ClaudeEventDecoder, status: FinalizeStatus) -> ChannelMessage {
+    let completed_turn = decoder.last_result() == LastResult::Succeeded
+        && decoder.last_result_num_turns() != Some(0_u64);
+    let turn_failure = decoder.turn_failure();
     if let Err(error) = decoder.finish() {
         return ChannelMessage::Control(StreamItem::Unreadable(error.failure()));
     }
-    let exit_ok = status.exit_status.is_some_and(|code| code.success());
+    let exit_ok = match status.reap {
+        GraceReap::Exited(code) => code.success(),
+        GraceReap::Killed(_) | GraceReap::Failed => false,
+    };
+    let lingered_after_answer = match status.reap {
+        GraceReap::Killed(_) => completed_turn,
+        GraceReap::Exited(_) | GraceReap::Failed => false,
+    };
     if exit_ok
+        || lingered_after_answer
         || status.rate_limit_seen == RateLimitSeen::Yes
         || status.interrupted == InterruptState::Interrupted
     {
-        ChannelMessage::Control(StreamItem::End)
-    } else {
-        ChannelMessage::Control(StreamItem::Error(InformationError::Unavailable(
-            ResetTime::NotProvided,
-        )))
+        return ChannelMessage::Control(StreamItem::End);
     }
+    let kind = turn_failure.map_or_else(
+        || StreamFailureKind::ProcessEnded(process_end(status.reap)),
+        StreamFailureKind::TurnFailed,
+    );
+    ChannelMessage::Control(StreamItem::Failed(
+        InformationError::Unavailable(ResetTime::NotProvided),
+        StreamFailure::new(kind),
+    ))
+}
+
+fn process_end(reap: GraceReap) -> ProcessEnd {
+    match reap {
+        GraceReap::Exited(status) => exit_status_end(status),
+        GraceReap::Killed(_) => ProcessEnd::KilledAfterGrace,
+        GraceReap::Failed => ProcessEnd::StatusUnknown,
+    }
+}
+
+fn exit_status_end(status: std::process::ExitStatus) -> ProcessEnd {
+    use std::os::unix::process::ExitStatusExt;
+    if let Some(code) = status.code() {
+        return ProcessEnd::Code(ProcessExitCode::new(code));
+    }
+    status.signal().map_or(ProcessEnd::StatusUnknown, |signal| {
+        ProcessEnd::Signal(ProcessSignalNumber::new(signal))
+    })
 }
 
 fn format_run_input(input: &RunInput) -> String {

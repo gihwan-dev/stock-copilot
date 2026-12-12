@@ -1,6 +1,6 @@
 use crate::{
     AiEvent, AiEventStream, AiProvider, AiRunId, AnalysisPrompt, Clock, IsolationCheck,
-    ModelSelection, ReasoningEffort, RunInput, RunPurpose, RunSpec,
+    ModelSelection, ProviderFailure, ReasoningEffort, RunInput, RunPurpose, RunSpec,
 };
 use domain::{DisclosureKey, InstrumentId, ReceiptNo, Timestamp};
 
@@ -19,6 +19,28 @@ pub enum IntradayReviewOutcome {
     RateLimited,
     ProviderUnavailable,
     PromptRejected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IntradayReviewReport {
+    pub outcome: IntradayReviewOutcome,
+    pub provider: Option<ProviderFailure>,
+}
+
+impl IntradayReviewReport {
+    const fn plain(outcome: IntradayReviewOutcome) -> Self {
+        Self {
+            outcome,
+            provider: None,
+        }
+    }
+
+    const fn provider(failure: ProviderFailure) -> Self {
+        Self {
+            outcome: IntradayReviewOutcome::ProviderUnavailable,
+            provider: Some(failure),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -67,7 +89,7 @@ fn run_id(subject: &IntradayReviewSubject, now: Timestamp) -> Option<AiRunId> {
     AiRunId::try_new(&format!("intraday-{kind}-{safe}-{seconds}")).ok()
 }
 
-async fn drain<S: AiEventStream>(stream: &mut S) -> IntradayReviewOutcome {
+async fn drain<S: AiEventStream>(stream: &mut S) -> IntradayReviewReport {
     let mut verified = IntradayReviewOutcome::ProviderUnavailable;
     loop {
         match stream.next().await {
@@ -76,10 +98,14 @@ async fn drain<S: AiEventStream>(stream: &mut S) -> IntradayReviewOutcome {
                     verified = IntradayReviewOutcome::Completed;
                 }
                 AiEvent::IsolationChecked(IsolationCheck::Rejected(_)) => {
-                    return IntradayReviewOutcome::IsolationRejected;
+                    return IntradayReviewReport::plain(IntradayReviewOutcome::IsolationRejected);
                 }
-                AiEvent::McpUnavailable => return IntradayReviewOutcome::ToolsUnavailable,
-                AiEvent::RateLimited { .. } => return IntradayReviewOutcome::RateLimited,
+                AiEvent::McpUnavailable => {
+                    return IntradayReviewReport::plain(IntradayReviewOutcome::ToolsUnavailable);
+                }
+                AiEvent::RateLimited { .. } => {
+                    return IntradayReviewReport::plain(IntradayReviewOutcome::RateLimited);
+                }
                 AiEvent::TextDelta(_)
                 | AiEvent::ToolCall { .. }
                 | AiEvent::WebSearch { .. }
@@ -89,16 +115,25 @@ async fn drain<S: AiEventStream>(stream: &mut S) -> IntradayReviewOutcome {
                 | AiEvent::ActualModel(_)
                 | AiEvent::Unknown(_) => {}
             },
-            Ok(None) => return verified,
-            Err(_error) => return IntradayReviewOutcome::ProviderUnavailable,
+            Ok(None) => return IntradayReviewReport::plain(verified),
+            Err(error) => {
+                return IntradayReviewReport::provider(ProviderFailure::Streaming(
+                    error,
+                    stream.stream_failure().map(|failure| failure.kind()),
+                ));
+            }
         }
     }
 }
 
 impl<Ai: AiProvider, Time: Clock> RunIntradayReview<'_, Ai, Time> {
     pub async fn execute(&self, subject: &IntradayReviewSubject) -> IntradayReviewOutcome {
+        self.execute_reported(subject).await.outcome
+    }
+
+    pub async fn execute_reported(&self, subject: &IntradayReviewSubject) -> IntradayReviewReport {
         let (Some(input), Some(id)) = (prompt(subject), run_id(subject, self.clock.now())) else {
-            return IntradayReviewOutcome::PromptRejected;
+            return IntradayReviewReport::plain(IntradayReviewOutcome::PromptRejected);
         };
         let spec = RunSpec::new(
             id,
@@ -109,7 +144,7 @@ impl<Ai: AiProvider, Time: Clock> RunIntradayReview<'_, Ai, Time> {
         );
         let mut stream = match self.ai.run(spec).await {
             Ok(stream) => stream,
-            Err(_error) => return IntradayReviewOutcome::ProviderUnavailable,
+            Err(error) => return IntradayReviewReport::provider(ProviderFailure::Start(error)),
         };
         drain(&mut stream).await
     }
