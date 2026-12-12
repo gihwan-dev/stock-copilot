@@ -219,6 +219,14 @@ export const commands = {
     typedError<UiJournalWritten, IpcError>(
       __TAURI_INVOKE("add_journal_entry", { request }),
     ),
+  addJournalReview: (request: AddJournalReviewRequest) =>
+    typedError<UiJournalReviewWritten, IpcError>(
+      __TAURI_INVOKE("add_journal_review", { request }),
+    ),
+  deleteJournalEntry: (request: DeleteJournalEntryRequest) =>
+    typedError<UiJournalRemoved, IpcError>(
+      __TAURI_INVOKE("delete_journal_entry", { request }),
+    ),
   skipSignal: (request: SkipSignalRequest) =>
     typedError<UiSkipResult, IpcError>(
       __TAURI_INVOKE("skip_signal", { request }),
@@ -316,6 +324,11 @@ export type ActiveChatTurnDto = {
 export type ActiveTurnStateDto = "Running" | "Finished";
 
 export type AddJournalEntryRequest = {
+  text: string;
+};
+
+export type AddJournalReviewRequest = {
+  entry_id: string;
   text: string;
 };
 
@@ -786,6 +799,10 @@ export type DashboardResearch_Serialize = {
 };
 
 export type DataStatusScope = "current" | "telemetry";
+
+export type DeleteJournalEntryRequest = {
+  entry_id: string;
+};
 
 export type EstimateActivityScope = "current";
 
@@ -3081,6 +3098,34 @@ export type UiJournalEntry = {
   id: string;
   text: string;
   written_at: string;
+  symbols: UiJournalSymbol[];
+  reviews: UiJournalReview[];
+};
+
+export type UiJournalMarket = "KR" | "US";
+
+export type UiJournalRemoval = "removed" | "already-gone";
+
+export type UiJournalRemoved = {
+  entry_id: string;
+  outcome: UiJournalRemoval;
+};
+
+export type UiJournalReview = {
+  id: string;
+  text: string;
+  written_at: string;
+};
+
+export type UiJournalReviewWritten = {
+  entry_id: string;
+  review: UiJournalReview;
+};
+
+export type UiJournalSymbol = {
+  symbol: string;
+  market: UiJournalMarket;
+  name: string;
 };
 
 export type UiJournalWritten = {

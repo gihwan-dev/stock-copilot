@@ -963,3 +963,8 @@ pub use journal::{
     JournalDay, JournalEntry, JournalEntryId, JournalText, JournalTextError, journal_date,
     journal_days,
 };
+mod journal_links;
+pub use journal_links::{
+    JournalReview, JournalReviewCount, JournalReviewId, JournalSymbol, JournalSymbolBook,
+    REVIEWS_PER_ENTRY,
+};

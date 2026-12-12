@@ -47,6 +47,10 @@ impl<'database> JournalStore<'database> {
     pub const fn new(database: &'database Database) -> Self {
         Self { database }
     }
+
+    pub(crate) const fn database(&self) -> &'database Database {
+        self.database
+    }
 }
 
 impl JournalRepository for JournalStore<'_> {

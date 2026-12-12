@@ -147,8 +147,30 @@
   - 쓰기 오류의 시계 변형 이름은 `Time`이다. `Clock`은 조립 지점의 어댑터 별칭과 이름이 겹쳐 arch-check가 어댑터 생성으로 오인했다.
 - 남은 단계: 2(채팅 리뷰 쓰기·`journal_reviews`·종목 자동 연결), 3(Markdown 사본), 4(하루 끝 자동 리뷰), 5(228 뒤 외부 MCP)는 별도 PR로 이어 간다.
 
+## 단계 2 설계 (2026-12-12, 구현 전)
+
+- 표: 마이그레이션 `0031_journal_reviews.sql` 한 개. `journal_reviews(id INTEGER PRIMARY KEY, entry_id INTEGER NOT NULL REFERENCES journal_entries(id) ON DELETE CASCADE, body TEXT NOT NULL CHECK(length 1~4000), written_seconds, written_nanos, written_offset) STRICT`, 색인 `(entry_id, written_seconds, written_nanos, id)`. 리뷰는 글 하나에 달고(패널이 글 아래에 보인다), 덮어쓰지 않고 쌓는다. 글 하나에 리뷰는 5개까지이고, 넘으면 쓰지 않고 거절한다(AI가 같은 글에 리뷰를 반복해 쌓는 것을 막는다). 글을 지우면 리뷰도 함께 지워진다.
+- 초안과 달라진 점: 초안의 `entry_date`·`entry_ids`(하루 묶음 리뷰)는 글 단위 `entry_id`로 바꿨다. 하루 끝 묶음 리뷰(단계 4)도 그날 글마다 달거나 그날 마지막 글에 단다. `provider`·`model`·`ai_job_id`는 넣지 않는다. 앱 명령 처리기는 실행 식별자를 받지 않고, 화면에도 내부 장치 이름을 보이지 않는다(P-규칙). 실행 추적은 기존 AI 명령 감사 기록(`AiCommandApplied`)이 맡는다.
+- 종목 자동 연결(결정 3): 표 `journal_entry_symbols`를 만들지 않고 읽을 때 코드가 찾는다. 종목 마스터가 늦게 올라오거나 바뀌어도 다음 읽기에서 맞게 연결되고, 단계 1 글도 연결된다. 규칙은 `domain::journal_links`의 순수 함수가 정한다. (1) 숫자 6자리가 앞뒤 숫자 없이 나오고 상장 중인 국내 종목 코드면 연결. (2) 상장 중인 종목 표시 이름(2자 이상)이 단어 첫머리(앞 글자가 한글·영문·숫자가 아님)에서 시작하면 연결하되, 같은 자리에서는 가장 긴 이름을 고른다. 이름이 영문·숫자로 끝나면 뒤 글자도 영문·숫자가 아니어야 한다(한글 이름 뒤 조사는 허용). (3) 미국 종목 코드(영문 약어)는 연결하지 않는다(`AI`·`IT`·`CEO` 같은 흔한 약어와 겹친다). 미국 종목은 표시 이름으로만 연결한다. (4) 글마다 처음 나온 순서로 10개까지. 알려진 한계: 2자 이름이 흔한 낱말과 같으면(예: "대상") 잘못 연결될 수 있다. 연결은 표시·AI 참고용일 뿐 신호·주문에 쓰지 않는다.
+- 명령:
+  - `add_journal_review`(정책 `WriteDirect`, 채팅 도구 `app_add_journal_review`): 요청 `{entry_id, text}`. `WriteDirect`라 채팅 턴에 묶인 실행만 쓸 수 있다(기존 `allow` 규칙, 결정 5와 같다). 글이 없거나 리뷰가 5개 차면 `UserFixable`로 거절한다. 쓴 뒤 기존 `AiCommandApplied` 화면 이벤트가 패널을 다시 읽게 한다.
+  - `delete_journal_entry`(정책 `Never`, 화면 전용): 단계 1이 미룬 것을 이번에 넣는다. ADR 단계안 1행과 3절 "삭제는 화면에서만, AI 정책 Never"를 따른다. 요청 `{entry_id}`. 없는 글이면 이미 지워진 것으로 보고 성공으로 돌려준다(두 번 눌러도 같다).
+  - `get_journal`: 화면 응답의 글마다 `symbols`(코드·시장·이름)와 `reviews`(번호·글·쓴 시각)를 더한다. 채팅 응답(`app_get_journal`)은 글마다 `id`·`symbols`·`reviews`를 더해 AI가 리뷰할 글을 번호로 고르게 한다.
+  - 새 명령 두 개는 `ipc/commands.txt`·`permissions/commands.toml`(ADR 0269 허용 목록)을 `gen-bindings`로 다시 만든다. 채팅 허용 목록(`check_app_command_tool`)과 MCP 도구 목록 골든에 `app_add_journal_review`를 더한다. 신호 판정·조사 실행 카탈로그에는 넣지 않는다(결정 5).
+- 채팅 지침: "설정 바꾸기" 절에 한 줄. 사용자가 일지에 리뷰를 부탁할 때만 일지를 조회해 글 번호를 고르고 리뷰를 남긴다. 리뷰에는 매수·매도 권유·수량·가격을 쓰지 않는다.
+- 화면: 글마다 본문 아래에 연결된 종목 이름을 작은 꼬리표로, 그 아래에 리뷰를 들여 쓴 칸("AI 리뷰"·쓴 시각·본문)으로 보인다. 글 머리줄(쓴 시각) 오른쪽에 "지우기"가 있고, 누르면 같은 자리에서 "지울까요? 지우기·취소"로 바뀐다(레이아웃 밀림 없음). 지우는 중과 읽는 중은 탭바 로딩 슬롯(ADR 0264)으로 보인다. 기준 시점은 단계 1처럼 "마지막 기록"(프레임 머리)이다.
+
+## 단계 2 구현 (2026-12-12)
+
+- 설계대로 넣었다: 표 `journal_reviews`(마이그레이션 0031), `add_journal_review`(WriteDirect, 채팅 도구 `app_add_journal_review`), `delete_journal_entry`(Never, 화면 전용, 없는 글은 `already-gone`으로 성공), `get_journal` 화면 응답의 `symbols`·`reviews`, 읽을 때 종목 연결(`domain::journal_links::JournalSymbolBook`, 상장 중인 종목 마스터만), 채팅 지침 한 줄, 허용 목록 생성물.
+- 설계와 달라진 점 1: 채팅 응답(`app_get_journal`)은 리뷰 본문 대신 `review_count`만 싣는다. 리뷰 본문(최대 4,000자 × 5개)을 글마다 실으면 MCP 응답 한 쪽(30,000자)·중계 한 줄(64KiB) 예산에서 글 한 건도 못 싣는 경우가 생긴다. AI는 개수로 이미 리뷰가 달린 글을 알고, 5개가 차면 쓰기가 거절된다. 글마다 `id`·`symbols`는 설계대로 싣는다.
+- 설계와 달라진 점 2: 지우기 확인은 같은 자리 바꾸기 대신 디자인 시스템 대화상자(`Dialog`, 아래 시트)로 묻는다. 같은 자리 바꾸기는 누른 버튼이 사라지면서 키보드 초점이 문서 처음으로 튀었다. 대화상자는 초점을 가두고 닫히면 돌려준다. 패널 레이아웃은 그대로라 밀림이 없다.
+- 연결된 종목 이름을 누르면 기존 종목 선택(`useInstrumentSelection`)으로 종목 화면을 연다. 신호·주문 경로와는 닿지 않는다.
+
 ## 실측
 
 - 단계 1 시험: domain 4건, application 4건, store-sqlite 414건(일지 4건 포함), src-tauri 일지 명령 3건, 프런트 스키마 4건, 화면 DOM 시험 `apps/desktop/tests/journal-panel.test.mjs` 6건(빈 일지, 불러오기 실패와 다시 시도, 저장 뒤 다시 읽기, 저장 실패 때 글 보존과 같은 줄 안내, 너무 긴 글 안내).
 - 리뷰 1회차 반영 시험: src-tauri `ai_commands::journal_tests` 3건(채팅이 아닌 실행 거절과 읽기 0회, 두 응답 예산 모두 11건을 커서로 끝까지 읽기, 항목마다 한국 날짜·시각), domain 2건(제어 문자 제거, 64KiB 초과 사전 거부), 화면 DOM 시험 4건 추가(초안 보존, 저장 중 패널을 닫은 뒤 실패 때 초안 복원 2가지 순서, 닫은 뒤 성공 때 다시 읽기).
 - 화면 점검: screen-audit 시나리오 `home-ready`·`home-loading`·`home-error`에서 일지 탭을 연 상태로 wide·medium·minimum × light·dark 18장, 창 채움 위반 0건.
+- 단계 2 시험: domain 종목 연결 6건, application 리뷰·삭제 4건, store-sqlite 6건(상한 5개, 없는 글, 삭제 때 리뷰 함께 삭제, 두 번 삭제, 최근 창 안 리뷰만 읽기 등, 전체 428건 통과), src-tauri 일지 리뷰 명령 6건(응답 스냅숏 4종 포함)과 AI 경로 2건(채팅이 아닌 실행 거절, 채팅 턴 쓰기와 `review_count`), 프런트 스키마 4건, 화면 DOM 시험 `apps/desktop/tests/journal-review-panel.test.mjs` 4건(리뷰·종목 표시, 종목 눌러 열기, 지우기 확인·취소, 지우기 실패 안내).
+- 단계 2 화면 점검: 같은 18장(일지에 리뷰·연결 종목이 있는 고정값)과 지우기 대화상자를 연 wide light·dark 2장, 창 채움 위반 0건.

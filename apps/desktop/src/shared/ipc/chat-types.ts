@@ -31,6 +31,7 @@ export type ChatChangeTopic =
   | "change-aliases"
   | "change-model"
   | "change-budget"
+  | "journal-review"
   | "approval-request";
 
 export type ChatToolTopic =
@@ -74,6 +75,7 @@ export const chatChangeTopics: readonly ChatChangeTopic[] = [
   "change-aliases",
   "change-model",
   "change-budget",
+  "journal-review",
   "approval-request",
 ];
 

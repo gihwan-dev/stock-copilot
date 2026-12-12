@@ -40,7 +40,7 @@ const fn never(ipc: &'static str) -> CommandPolicy {
     }
 }
 
-pub const COMMAND_POLICIES: [CommandPolicy; 72] = [
+pub const COMMAND_POLICIES: [CommandPolicy; 74] = [
     read("app_version"),
     read("simulate_trades"),
     read("search_instruments"),
@@ -86,11 +86,13 @@ pub const COMMAND_POLICIES: [CommandPolicy; 72] = [
     write("set_aliases"),
     write("set_task_model"),
     write("set_budget_percent"),
+    write("add_journal_review"),
     confirm("request_order_approval"),
     never("get_dashboard_research"),
     never("get_important_disclosures"),
     never("get_rule_signal_scorecard"),
     never("add_journal_entry"),
+    never("delete_journal_entry"),
     never("skip_signal_occurrence"),
     never("set_order_permission"),
     never("set_auto_start"),

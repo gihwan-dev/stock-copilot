@@ -1,9 +1,14 @@
-import type { InputValue, Result } from "../lib";
+import type { EntityId, InputValue, Result } from "../lib";
 import { commands } from "./bindings";
 import { settleCall } from "./call";
-import { settleJournal, settleJournalWritten } from "./journal-schema";
+import {
+  settleJournal,
+  settleJournalRemoved,
+  settleJournalWritten,
+} from "./journal-schema";
 import type {
   JournalClient,
+  JournalRemovedView,
   JournalView,
   JournalWrittenView,
 } from "./journal-views";
@@ -21,7 +26,15 @@ const addJournalEntry = (
     settleJournalWritten(wireOutcome(outcome)),
   );
 
+const deleteJournalEntry = (
+  entryId: EntityId,
+): Promise<Result<JournalRemovedView, IpcFailure>> =>
+  settleCall(commands.deleteJournalEntry({ entry_id: entryId }), (outcome) =>
+    settleJournalRemoved(wireOutcome(outcome)),
+  );
+
 export const journalClient: JournalClient = {
   load: getJournal,
   add: addJournalEntry,
+  remove: deleteJournalEntry,
 };

@@ -313,5 +313,8 @@ mod journal;
 #[cfg(test)]
 mod rule_signal_export_tests;
 pub use journal::JournalStore;
+mod journal_review;
+#[cfg(test)]
+mod journal_review_tests;
 #[cfg(test)]
 mod journal_tests;

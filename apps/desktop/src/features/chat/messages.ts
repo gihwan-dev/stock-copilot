@@ -84,6 +84,7 @@ const catalog = {
   "chat.tool.other": { ko: "자료를 확인하는 중이에요" as UiText },
   "chat.tool.appData": { ko: "앱 화면 자료를 확인하는 중이에요" as UiText },
   "chat.tool.appChange": { ko: "앱 설정을 바꾸는 중이에요" as UiText },
+  "chat.tool.journalReview": { ko: "일지에 리뷰를 다는 중이에요" as UiText },
   "chat.tool.approval": { ko: "주문 승인을 요청하는 중이에요" as UiText },
   "chat.changed.updateThesis": { ko: "AI가 논거 노트를 바꿨어요." as UiText },
   "chat.changed.submitEstimate": {
@@ -111,6 +112,9 @@ const catalog = {
   "chat.changed.changeContact": { ko: "AI가 SEC 연락처를 바꿨어요." as UiText },
   "chat.changed.changeWake": { ko: "AI가 알림 기준을 바꿨어요." as UiText },
   "chat.changed.changeAliases": { ko: "AI가 종목 별칭을 바꿨어요." as UiText },
+  "chat.changed.journalReview": {
+    ko: "AI가 일지에 리뷰를 달았어요." as UiText,
+  },
   "chat.changed.changeModel": { ko: "AI가 AI 모델 설정을 바꿨어요." as UiText },
   "chat.changed.changeBudget": {
     ko: "AI가 AI 사용 한도를 바꿨어요." as UiText,

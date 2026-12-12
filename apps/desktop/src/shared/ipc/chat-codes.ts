@@ -61,6 +61,7 @@ export const toolNames = [
   "app_set_aliases",
   "app_set_task_model",
   "app_set_budget_percent",
+  "app_add_journal_review",
   "app_request_order_approval",
 ] as const;
 
@@ -127,6 +128,7 @@ export const toolTopics = {
   app_set_aliases: "change-aliases",
   app_set_task_model: "change-model",
   app_set_budget_percent: "change-budget",
+  app_add_journal_review: "journal-review",
   app_request_order_approval: "approval-request",
 } as const;
 

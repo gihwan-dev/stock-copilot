@@ -45,6 +45,7 @@ const toolKeys = {
   "change-aliases": "chat.tool.appChange",
   "change-model": "chat.tool.appChange",
   "change-budget": "chat.tool.appChange",
+  "journal-review": "chat.tool.journalReview",
   "approval-request": "chat.tool.approval",
   other: "chat.tool.other",
 } as const satisfies Record<ChatToolTopic, ChatMessageKey>;
@@ -68,6 +69,7 @@ const changeKeys = {
   "change-aliases": "chat.changed.changeAliases",
   "change-model": "chat.changed.changeModel",
   "change-budget": "chat.changed.changeBudget",
+  "journal-review": "chat.changed.journalReview",
   "approval-request": "chat.changed.approvalRequest",
 } as const satisfies Record<ChatChangeTopic, ChatMessageKey>;
 

@@ -3,8 +3,18 @@ export const responses = {
     date: "2026-12-11T00:00:00+09:00",
     entry: {
       id: "5",
+      reviews: [],
+      symbols: [],
       text: "오늘은 관망한다.",
       written_at: "2026-12-11T21:45:00+09:00",
+    },
+  },
+  addJournalReview: {
+    entry_id: "4",
+    review: {
+      id: "3",
+      text: "실적 발표 날짜를 함께 적어 두면 좋겠습니다.",
+      written_at: "2026-12-11T22:30:00+09:00",
     },
   },
   addWatchlist: { outcome: "applied", reason: null },
@@ -116,6 +126,7 @@ export const responses = {
   copyText: { status: "copied" },
   createChatSession: { session_id: "session-new", title: null },
   deleteAllData: { status: "deleted" },
+  deleteJournalEntry: { entry_id: "4", outcome: "removed" },
   exportData: { status: "exported" },
   getAccountSelection: {
     accounts: [
@@ -413,11 +424,21 @@ export const responses = {
         entries: [
           {
             id: "3",
+            reviews: [],
+            symbols: [],
             text: "환율이 올라 미국 주식 평가가 좋아졌다. 내일 아침 브리핑에서 다시 본다.",
             written_at: "2026-12-11T20:15:00+09:00",
           },
           {
             id: "4",
+            reviews: [
+              {
+                id: "2",
+                text: "비중이 크다는 걱정과 계속 모으겠다는 계획이 함께 있습니다. 실적 발표 날짜와 지금 비중을 같이 적어 두면 판단을 다시 볼 때 기준이 됩니다.",
+                written_at: "2026-12-11T22:10:00+09:00",
+              },
+            ],
+            symbols: [],
             text: "반도체 비중이 생각보다 크다.\n실적 발표 전까지는 더 사지 않는다.",
             written_at: "2026-12-11T21:32:00+09:00",
           },
@@ -428,12 +449,25 @@ export const responses = {
         entries: [
           {
             id: "1",
+            reviews: [
+              {
+                id: "1",
+                text: "신호를 기다린 판단은 정해 둔 원칙과 맞습니다. 다음에는 급하게 사고 싶었던 이유를 한 줄 남겨 두면 돌아볼 때 도움이 됩니다.",
+                written_at: "2026-12-10T21:05:00+09:00",
+              },
+            ],
+            symbols: [],
             text: "장 초반에 급하게 사고 싶었지만 신호를 기다렸다.",
             written_at: "2026-12-10T09:12:00+09:00",
           },
           {
             id: "2",
-            text: "배당락일이 다가오는 종목을 정리해 둔다.",
+            reviews: [],
+            symbols: [
+              { market: "KR", name: "삼성전자", symbol: "005930" },
+              { market: "KR", name: "KODEX 200", symbol: "069500" },
+            ],
+            text: "배당락일이 다가오는 종목을 정리해 둔다. 삼성전자와 069500 부터 본다.",
             written_at: "2026-12-10T15:48:00+09:00",
           },
         ],
