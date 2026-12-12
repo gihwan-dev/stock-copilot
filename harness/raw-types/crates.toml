@@ -55,6 +55,10 @@ crate = "mcp-server"
 reason = "인바운드 경계 어댑터: MCP 요청·응답 DTO (architecture.md 3.1, harness.md 3.4)"
 
 [[exception]]
+crate = "daemon-protocol"
+reason = "경계 어댑터: 화면↔데몬 프레임 JSON 직렬화 DTO (ADR 0268 단계 1, harness.md 3.4). raw-types 분류가 crate 단위라 직렬화 모듈만 따로 올릴 수 없어 crate를 올린다"
+
+[[exception]]
 crate = "src-tauri"
 reason = "조립 루트와 IPC DTO (architecture.md 3.1, harness.md 3.4)"
 

@@ -17,6 +17,7 @@ members = [
     "crates/adapters/platform-macos",
     "crates/mcp-server",
     "crates/mcp-bridge",
+    "crates/daemon-protocol",
     "crates/scheduler",
     "crates/testkit",
     "crates/testkit-ports",

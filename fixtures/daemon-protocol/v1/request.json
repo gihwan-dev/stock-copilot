@@ -1,0 +1,1 @@
+{"v":1,"kind":"Request","id":42,"command":"get_portfolio","args":{"account":"main","limit":20}}
