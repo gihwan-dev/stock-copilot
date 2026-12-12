@@ -95,6 +95,21 @@ overlay = "command-set-wrong-identifier"
 expect = ["capability:command-set-shape"]
 
 [[case]]
+name = "command-set-deny"
+overlay = "command-set-deny"
+expect = ["capability:command-set-shape"]
+
+[[case]]
+name = "command-set-scope"
+overlay = "command-set-scope"
+expect = ["capability:command-set-shape"]
+
+[[case]]
+name = "command-set-old-set"
+overlay = "command-set-old-set"
+expect = ["capability:command-set-shape"]
+
+[[case]]
 name = "command-set-missing"
 remove = ["permissions/commands.toml"]
 expect = ["capability:command-set-shape"]
@@ -132,17 +147,17 @@ expect = ["capability:extra-permission-file"]
 [[case]]
 name = "build-literal-commands"
 overlay = "build-literal-commands"
-expect = ["capability:build-hand-written-commands"]
+expect = ["capability:build-hand-written-commands", "capability:build-command-manifest"]
 
 [[case]]
 name = "build-constant-commands"
 overlay = "build-constant-commands"
-expect = ["capability:build-hand-written-commands", "capability:build-not-reading-list"]
+expect = ["capability:build-hand-written-commands", "capability:build-command-manifest"]
 
 [[case]]
-name = "build-not-reading-list"
-overlay = "build-not-reading-list"
-expect = ["capability:build-not-reading-list"]
+name = "build-command-manifest"
+overlay = "build-command-manifest"
+expect = ["capability:build-command-manifest"]
 
 [[case]]
 name = "extra-config"

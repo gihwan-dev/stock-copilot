@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "commands"
+commands.allow = []
+commands.deny = ["approve_order"]

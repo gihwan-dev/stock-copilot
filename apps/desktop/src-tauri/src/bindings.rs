@@ -18,7 +18,7 @@ const COMMAND_LIST_FILE: &str = "ipc/commands.txt";
 const COMMAND_SET_FILE: &str = "permissions/commands.toml";
 const SNAPSHOT_SUFFIX: &str = ".json";
 const ERROR_RECORD: &str = "ipc_errors";
-const COMMAND_SET_HEADER: &str = "[[set]]\nidentifier = \"commands\"\ndescription = \"IPC 명령 허용 항목. gen-bindings가 ipc/commands.txt와 같은 목록에서 만든다\"\n";
+const COMMAND_SET_HEADER: &str = "[[permission]]\nidentifier = \"commands\"\ndescription = \"IPC 명령 허용 목록. gen-bindings가 ipc/commands.txt와 같은 목록에서 만든다\"\n";
 
 #[derive(Debug)]
 pub enum GenerateError {
@@ -52,13 +52,10 @@ fn command_list(names: &[&str]) -> String {
 }
 
 fn command_set(names: &[&str]) -> String {
-    let permissions: Vec<String> = names
-        .iter()
-        .map(|name| format!("\"allow-{}\"", name.replace('_', "-")))
-        .collect();
+    let allowed: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
     format!(
-        "{COMMAND_SET_HEADER}permissions = [{}]\n",
-        permissions.join(", ")
+        "{COMMAND_SET_HEADER}commands.allow = [{}]\n",
+        allowed.join(", ")
     )
 }
 

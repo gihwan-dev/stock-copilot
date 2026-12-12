@@ -4,7 +4,7 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-use super::{COMMAND_LIST_FILE, Findings, Rule, valid_command};
+use super::{Findings, Rule, valid_command};
 use crate::check_support::string_value;
 
 const BUILD_SCRIPT: &str = "build.rs";
@@ -55,15 +55,8 @@ impl Contents {
     }
 }
 
-pub(super) fn build_script_findings(
-    directory: &Path,
-    commands: &[String],
-    findings: &mut Findings,
-) {
+pub(super) fn build_script_findings(directory: &Path, findings: &mut Findings) {
     let Ok(text) = fs::read_to_string(directory.join(BUILD_SCRIPT)) else {
-        if !commands.is_empty() {
-            findings.add(BUILD_SCRIPT, Rule::BuildNotReadingList);
-        }
         return;
     };
     let Ok(stream) = text.parse::<TokenStream>() else {
@@ -76,13 +69,7 @@ pub(super) fn build_script_findings(
     if hand_written || contents.array_arguments > 0 {
         findings.add(BUILD_SCRIPT, Rule::BuildHandWrittenCommands);
     }
-    let reads_list = contents
-        .strings
-        .iter()
-        .any(|value| value == COMMAND_LIST_FILE)
-        && contents.idents.contains(MANIFEST_TYPE)
-        && contents.idents.contains(COMMANDS_METHOD);
-    if !commands.is_empty() && !reads_list {
-        findings.add(BUILD_SCRIPT, Rule::BuildNotReadingList);
+    if contents.idents.contains(MANIFEST_TYPE) || contents.idents.contains(COMMANDS_METHOD) {
+        findings.add(BUILD_SCRIPT, Rule::BuildCommandManifest);
     }
 }

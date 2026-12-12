@@ -1,3 +1,3 @@
-[[set]]
+[[permission]]
 identifier = "commands"
-permissions = ["allow-get-holdings"]
+commands.allow = ["get_holdings"]

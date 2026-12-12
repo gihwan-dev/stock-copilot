@@ -14628,3 +14628,55 @@ mod price_tick_pacing_wiring_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod product_command_acl_tests {
+    fn listed_commands() -> Vec<String> {
+        std::fs::read_to_string("ipc/commands.txt")
+            .expect("명령 목록")
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn product_acl_allows_exactly_the_listed_commands_in_the_main_window() {
+        let mut context = super::product_context();
+        let authority = context.runtime_authority_mut();
+        let local = tauri::ipc::Origin::Local;
+        let remote = tauri::ipc::Origin::Remote {
+            url: "https://example.com".parse().expect("원격 출처"),
+        };
+        let listed = listed_commands();
+        assert!(!listed.is_empty());
+        for command in &listed {
+            assert!(
+                authority
+                    .resolve_access(command, "main", "main", &local)
+                    .is_some(),
+                "{command}"
+            );
+            assert!(
+                authority
+                    .resolve_access(command, "other", "other", &local)
+                    .is_none(),
+                "{command}"
+            );
+            assert!(
+                authority
+                    .resolve_access(command, "main", "main", &remote)
+                    .is_none(),
+                "{command}"
+            );
+        }
+        for unlisted in ["approve_order", "send_order", "get_holdings_raw"] {
+            assert!(!listed.iter().any(|command| command == unlisted));
+            assert!(
+                authority
+                    .resolve_access(unlisted, "main", "main", &local)
+                    .is_none(),
+                "{unlisted}"
+            );
+        }
+    }
+}
