@@ -20,11 +20,11 @@ use domain::{
     TransactionFilter, TransactionKind, TransactionPrice, UnixSeconds, ValuationSnapshot,
     valuation_time,
 };
+use scheduler::TodayValuation;
 use scheduler::{
     DailyValuationJob, DailyValuationPort, DisabledAiJobQueue, ExchangeMarketCalendar, JobError,
     JobRegistry, JobRunDetail, JobRunOutcome, ScheduledJob, ScheduledJobId, Scheduler,
-    SchedulerOptions, TodayValuation, TransactionSyncPort, TransactionSyncTally,
-    TransactionsSyncJob,
+    SchedulerOptions, TransactionSyncPort, TransactionSyncTally, TransactionsSyncJob,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::ready;

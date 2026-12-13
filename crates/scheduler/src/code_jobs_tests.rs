@@ -1,3 +1,4 @@
+use crate::TodayValuation;
 use crate::fixture_tests::{date, kst, runtime, span_secs};
 use crate::{
     BACKUP_RETENTION_DAYS, BackupResult, BackupRetention, CompactionResult, DailyBackupJob,
@@ -5,7 +6,7 @@ use crate::{
     EstimateResolutionJob, EstimateResolutionPort, IntradayCompactionJob, IntradayCompactionPort,
     JobError, JobRegistry, JobRunOutcome, KstTimeOfDay, ResolutionTally, ScheduleRule,
     ScheduledJob, ScheduledJobId, Scheduler, SpecWatchPort, SpecWatchResult, StartupPolicy,
-    TodayValuation, TossSpecWatchJob,
+    TossSpecWatchJob,
 };
 use domain::{CalendarDate, KnownMarket, Timestamp};
 use std::sync::Arc;
