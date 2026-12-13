@@ -1,6 +1,6 @@
 use crate::{
     AiEvent, AiEventStream, AiRunId, InformationError, IsolationCheck, IsolationFailure,
-    RunPurpose, StreamFailureKind, SystemPortError, TurnFailure, WriteCompleted,
+    ProcessEnd, RunPurpose, StreamFailureKind, SystemPortError, TurnFailure, WriteCompleted,
 };
 use domain::{
     BriefingId, BriefingKind, InformationSource, NormalizedUrl, Timestamp, UntrustedText,
@@ -81,7 +81,9 @@ pub enum BriefingRetry {
 const fn stream_retry(kind: StreamFailureKind) -> BriefingRetry {
     match kind {
         StreamFailureKind::TurnFailed(TurnFailure::Overloaded | TurnFailure::ServerError)
-        | StreamFailureKind::ProcessEnded(_)
+        | StreamFailureKind::ProcessEnded(
+            ProcessEnd::Signal(_) | ProcessEnd::KilledAfterGrace | ProcessEnd::StatusUnknown,
+        )
         | StreamFailureKind::IdleTimeout
         | StreamFailureKind::Disconnected => BriefingRetry::Transient,
         StreamFailureKind::TurnFailed(
@@ -93,6 +95,7 @@ const fn stream_retry(kind: StreamFailureKind) -> BriefingRetry {
             | TurnFailure::ExecutionError
             | TurnFailure::Other,
         )
+        | StreamFailureKind::ProcessEnded(ProcessEnd::Code(_))
         | StreamFailureKind::LineTooLong
         | StreamFailureKind::MalformedJson
         | StreamFailureKind::EmptyLine

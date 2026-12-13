@@ -10,6 +10,7 @@ use domain::{
     BriefingKind, CalendarDate, InspectionRangeDays, KnownMarket, SnapshotCalendar, SnapshotError,
     Timestamp,
 };
+use scheduler::JobAttempt;
 use scheduler::{
     BackupResult, BackupRetention, BriefingPort, BriefingRunResult, CompactionResult,
     DatabaseBackupPort, IntradayCompactionPort, JobError, SpecWatchPort, SpecWatchResult,
@@ -376,10 +377,15 @@ impl<R: Runtime, P: PortTypes, S: TossSpecSource> SpecWatchPort for AppSpecWatch
 }
 
 impl<R: Runtime, P: PortTypes> BriefingPort for AppStoredJobs<R, P> {
-    async fn run(
+    async fn run(&self, kind: BriefingKind, now: Timestamp) -> Result<BriefingRunResult, JobError> {
+        self.run_attempt(kind, now, JobAttempt::First).await
+    }
+
+    async fn run_attempt(
         &self,
         kind: BriefingKind,
         _now: Timestamp,
+        attempt: JobAttempt,
     ) -> Result<BriefingRunResult, JobError> {
         let ports = self.ports()?;
         let accounts = ports.saved_accounts.current();
@@ -415,14 +421,31 @@ impl<R: Runtime, P: PortTypes> BriefingPort for AppStoredJobs<R, P> {
         match report.outcome {
             StructuredBriefingOutcome::Completed(_) => Ok(BriefingRunResult::Completed),
             StructuredBriefingOutcome::Failed(_) => {
+                let result = briefing_failure_result(report.diagnosis);
                 crate::platform::briefing_failure::record_briefing_failure_after_gate_for(
                     &self.app,
                     kind,
                     report.diagnosis,
                     start_block,
+                    failed_attempt(attempt, result),
                 );
-                Ok(briefing_failure_result(report.diagnosis))
+                Ok(result)
             }
+        }
+    }
+}
+
+#[must_use]
+pub const fn failed_attempt(
+    attempt: JobAttempt,
+    result: BriefingRunResult,
+) -> crate::platform::briefing_failure::FailedAttempt {
+    use crate::platform::briefing_failure::FailedAttempt;
+    match (attempt, result) {
+        (JobAttempt::Retry, _) => FailedAttempt::Retry,
+        (JobAttempt::First, BriefingRunResult::FailedTransient) => FailedAttempt::BeforeRetry,
+        (JobAttempt::First, BriefingRunResult::Failed | BriefingRunResult::Completed) => {
+            FailedAttempt::Only
         }
     }
 }

@@ -490,6 +490,11 @@ fn describe_job(diagnosis: &JobDiagnosis) -> String {
             summary.as_str(),
             processed.as_u32()
         ),
+        JobRunNote::ExecutedOnRetry { summary, processed } => format!(
+            "job id={job} result=executed summary={} processed={} attempt=2",
+            summary.as_str(),
+            processed.as_u32()
+        ),
         JobRunNote::SkippedMissedWindow => format!("job id={job} result=skipped-missed-window"),
         JobRunNote::Deferred => format!("job id={job} result=deferred"),
         JobRunNote::Failed(reason) => {

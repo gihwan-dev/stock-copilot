@@ -207,6 +207,10 @@ pub enum JobRunNote {
         summary: DiagnosticText,
         processed: crate::JobItemCount,
     },
+    ExecutedOnRetry {
+        summary: DiagnosticText,
+        processed: crate::JobItemCount,
+    },
     SkippedMissedWindow,
     Deferred,
     Failed(DiagnosticText),

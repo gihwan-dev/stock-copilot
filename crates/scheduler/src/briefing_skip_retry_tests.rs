@@ -181,7 +181,8 @@ fn a_transient_failure_then_success_is_retried_once_and_reports_attempt_two() {
         .await;
         assert_eq!(
             outcome,
-            Ok(crate::JobRunDetail::new("briefing_finished attempt=2", 1))
+            Ok(crate::JobRunDetail::new("briefing_finished", 1)
+                .on_attempt(crate::JobAttempt::Retry))
         );
         assert_eq!(calls, 2);
     });

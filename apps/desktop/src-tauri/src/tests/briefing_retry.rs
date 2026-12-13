@@ -1,13 +1,15 @@
 use crate::diagnostics_log::format_line;
+use crate::platform::briefing_failure::{FailedAttempt, briefing_failure_event_on_attempt};
 use crate::platform::job_settings::job_diagnosis;
-use crate::platform::scheduled_ports::briefing_failure_result;
+use crate::platform::scheduled_ports::{briefing_failure_result, failed_attempt};
 use application::{
     BriefingDiagnosis, DiagnosticEvent, InformationError, IsolationFailure, ProviderFailure,
     ResetTime, StreamFailureKind, TurnFailure,
 };
-use domain::{Nanosecond, OffsetSeconds, Timestamp, UnixSeconds};
+use domain::{BriefingKind, Nanosecond, OffsetSeconds, Timestamp, UnixSeconds};
 use scheduler::{
-    BriefingRunResult, JobError, JobExecutionRecord, JobRunDetail, JobRunOutcome, ScheduledJobId,
+    BriefingRunResult, JobAttempt, JobError, JobExecutionRecord, JobRunDetail, JobRunOutcome,
+    ScheduledJobId,
 };
 
 fn morning_at() -> Timestamp {
@@ -86,15 +88,65 @@ fn briefing_diagnosis_lines_show_the_skip_and_the_retry_attempt() {
     );
     assert_eq!(
         line(JobRunOutcome::Executed(JobRunDetail::new(
-            "briefing_finished attempt=2",
+            "briefing_finished",
             1
         ))),
-        "2026-11-25T08:20:00+09:00 job id=morning_briefing result=executed summary=briefing_finished attempt=2 processed=1"
+        "2026-11-25T08:20:00+09:00 job id=morning_briefing result=executed summary=briefing_finished processed=1"
+    );
+    assert_eq!(
+        line(JobRunOutcome::Executed(
+            JobRunDetail::new("briefing_finished", 1).on_attempt(JobAttempt::Retry)
+        )),
+        "2026-11-25T08:20:00+09:00 job id=morning_briefing result=executed summary=briefing_finished processed=1 attempt=2"
     );
     assert_eq!(
         line(JobRunOutcome::Failed(JobError::ExecutionFailed(
             String::from("briefing_failed attempt=2")
         ))),
         "2026-11-25T08:20:00+09:00 job id=morning_briefing result=failed reason=execution-failed:briefing_failed attempt=2"
+    );
+}
+
+#[test]
+fn each_failed_briefing_attempt_is_told_apart_on_its_failure_line() {
+    let overloaded = Some(streaming(StreamFailureKind::TurnFailed(
+        TurnFailure::Overloaded,
+    )));
+    let failure_line = |diagnosis, attempt| {
+        let event =
+            briefing_failure_event_on_attempt(BriefingKind::Morning, diagnosis, None, attempt);
+        format_line(morning_at(), &event)
+    };
+    assert_eq!(
+        failure_line(overloaded, FailedAttempt::BeforeRetry),
+        "2026-11-25T08:20:00+09:00 job id=briefing-failure result=failed reason=morning_briefing:provider_unavailable:stream_unavailable:turn_overloaded attempt=1"
+    );
+    assert_eq!(
+        failure_line(overloaded, FailedAttempt::Retry),
+        "2026-11-25T08:20:00+09:00 job id=briefing-failure result=failed reason=morning_briefing:provider_unavailable:stream_unavailable:turn_overloaded attempt=2"
+    );
+    assert_eq!(
+        failure_line(Some(BriefingDiagnosis::RateLimited), FailedAttempt::Only),
+        "2026-11-25T08:20:00+09:00 job id=briefing-failure result=failed reason=morning_briefing:rate_limited"
+    );
+}
+
+#[test]
+fn the_attempt_on_a_failure_line_follows_the_try_and_whether_a_retry_comes() {
+    assert_eq!(
+        failed_attempt(JobAttempt::First, BriefingRunResult::FailedTransient),
+        FailedAttempt::BeforeRetry
+    );
+    assert_eq!(
+        failed_attempt(JobAttempt::First, BriefingRunResult::Failed),
+        FailedAttempt::Only
+    );
+    assert_eq!(
+        failed_attempt(JobAttempt::Retry, BriefingRunResult::FailedTransient),
+        FailedAttempt::Retry
+    );
+    assert_eq!(
+        failed_attempt(JobAttempt::Retry, BriefingRunResult::Failed),
+        FailedAttempt::Retry
     );
 }

@@ -13,13 +13,12 @@ mod tests {
     }
 
     #[test]
-    fn overload_server_error_disconnect_idle_timeout_and_process_end_are_transient() {
+    fn overload_server_error_disconnect_idle_timeout_and_abnormal_process_end_are_transient() {
         for kind in [
             StreamFailureKind::TurnFailed(TurnFailure::Overloaded),
             StreamFailureKind::TurnFailed(TurnFailure::ServerError),
             StreamFailureKind::Disconnected,
             StreamFailureKind::IdleTimeout,
-            StreamFailureKind::ProcessEnded(ProcessEnd::Code(ProcessExitCode::new(1))),
             StreamFailureKind::ProcessEnded(ProcessEnd::Signal(ProcessSignalNumber::new(9))),
             StreamFailureKind::ProcessEnded(ProcessEnd::KilledAfterGrace),
             StreamFailureKind::ProcessEnded(ProcessEnd::StatusUnknown),
@@ -33,7 +32,7 @@ mod tests {
     }
 
     #[test]
-    fn authentication_limits_bad_requests_and_reply_faults_are_permanent() {
+    fn authentication_limits_bad_requests_exit_codes_and_reply_faults_are_permanent() {
         for kind in [
             StreamFailureKind::TurnFailed(TurnFailure::Authentication),
             StreamFailureKind::TurnFailed(TurnFailure::Billing),
@@ -42,6 +41,8 @@ mod tests {
             StreamFailureKind::TurnFailed(TurnFailure::MaxTurns),
             StreamFailureKind::TurnFailed(TurnFailure::ExecutionError),
             StreamFailureKind::TurnFailed(TurnFailure::Other),
+            StreamFailureKind::ProcessEnded(ProcessEnd::Code(ProcessExitCode::new(1))),
+            StreamFailureKind::ProcessEnded(ProcessEnd::Code(ProcessExitCode::new(0))),
             StreamFailureKind::LineTooLong,
             StreamFailureKind::MalformedJson,
             StreamFailureKind::EmptyLine,

@@ -7,8 +7,8 @@ use crate::registry::{JobRegistry, ScheduledJob};
 use crate::schedule_time::{ScheduleTimeError, initial_due, is_within_skip_grace, next_due_after};
 use crate::sync_jobs::SyncDemand;
 use crate::types::{
-    JobConfig, JobEnablement, JobError, JobExecutionRecord, JobKind, JobRunOutcome,
-    JobScheduleOverride, JobStatusSnapshot, LoopControl, MissedPolicy, ScheduleRule,
+    JobConfig, JobEnablement, JobError, JobExecutionRecord, JobKind, JobRunCause, JobRunContext,
+    JobRunOutcome, JobScheduleOverride, JobStatusSnapshot, LoopControl, MissedPolicy, ScheduleRule,
     ScheduledJobId, StartupPolicy, TickReport,
 };
 use application::{Clock, EventSubscriber, SubscriberFailure};
@@ -175,6 +175,7 @@ impl EventSubscriber for SchedulerEventSubscriber {
 struct JobRuntimeState {
     config: JobConfig,
     next_due: Option<Timestamp>,
+    deferred_from: Option<Timestamp>,
     last_evaluated_at: Option<Timestamp>,
     last_succeeded_at: Option<Timestamp>,
     last_outcome: Option<JobRunOutcome>,
@@ -280,6 +281,7 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
                 JobRuntimeState {
                     config,
                     next_due,
+                    deferred_from: None,
                     last_evaluated_at: None,
                     last_succeeded_at: None,
                     last_outcome: None,
@@ -330,6 +332,7 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
             };
             if *last_scheduled_for < missed {
                 state.next_due = Some(missed);
+                state.deferred_from = None;
             }
         }
         self.wake.wake();
@@ -377,6 +380,7 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
         state.config.enabled = override_entry.enabled;
         state.config.schedule = override_entry.schedule;
         state.next_due = first_due(self.calendars.as_ref(), now, state.config.schedule)?;
+        state.deferred_from = None;
         let snapshot = build_snapshot(override_entry.id, state);
         self.wake.wake();
         Ok(Some(snapshot))
@@ -456,8 +460,13 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
             }
             let scheduled = state.next_due.filter(|scheduled_for| *scheduled_for <= now);
             match (scheduled, triggered.contains(id)) {
-                (Some(scheduled_for), _) => due.push(DueJob::scheduled(*id, config, scheduled_for)),
-                (None, true) => due.push(DueJob::scheduled(*id, config, now)),
+                (Some(scheduled_for), _) => due.push(DueJob::scheduled(
+                    *id,
+                    config,
+                    scheduled_for,
+                    state.deferred_from.unwrap_or(scheduled_for),
+                )),
+                (None, true) => due.push(DueJob::scheduled(*id, config, now, now)),
                 (None, false) => {}
             }
         }
@@ -469,6 +478,7 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
             id,
             config,
             scheduled_for,
+            slot_for,
             cause,
         } = due;
         let record = |outcome| JobExecutionRecord {
@@ -477,7 +487,7 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
             evaluated_at: now,
             outcome,
         };
-        if cause == RunCause::Scheduled
+        if cause == JobRunCause::Scheduled
             && config.missed_policy == MissedPolicy::Skip
             && !is_within_skip_grace(scheduled_for, now)
         {
@@ -493,7 +503,11 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
             return None;
         }
         self.records.started(id);
-        let outcome = self.execute_registered_job(id, now).await;
+        let context = match cause {
+            JobRunCause::Scheduled => JobRunContext::scheduled(slot_for, now),
+            JobRunCause::Manual => JobRunContext::manual(now),
+        };
+        let outcome = self.execute_registered_job(id, context).await;
         if config.kind == JobKind::AiBackground {
             let released = self.ai_queue.release_background_slot(id, now).await;
             if let Err(_error) = released {}
@@ -522,11 +536,11 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
             outcome: JobRunOutcome::DeferredByAiQueue { resumes_at },
         };
         match due.cause {
-            RunCause::Manual => {
+            JobRunCause::Manual => {
                 self.hold_manual_run(due.id, wait);
                 Err(None)
             }
-            RunCause::Scheduled => {
+            JobRunCause::Scheduled => {
                 self.record_deferred(due.id, resumes_at, record.clone())
                     .await;
                 self.activity.set(due.id, JobActivity::Idle);
@@ -548,11 +562,11 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
 
     async fn begin_run(&self, due: DueJob, now: Timestamp) -> ManualStep {
         let step = match due.cause {
-            RunCause::Scheduled => {
+            JobRunCause::Scheduled => {
                 self.activity.set(due.id, JobActivity::Running);
                 ManualStep::Taken
             }
-            RunCause::Manual => self
+            JobRunCause::Manual => self
                 .activity
                 .advance_requested(due.id, JobActivity::Running),
         };
@@ -566,26 +580,30 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
     async fn complete_cycle(
         &self,
         config: JobConfig,
-        cause: RunCause,
+        cause: JobRunCause,
         record: JobExecutionRecord,
     ) -> JobExecutionRecord {
         match cause {
-            RunCause::Scheduled => {
+            JobRunCause::Scheduled => {
                 self.finish_job_cycle(record.id, config, record.evaluated_at, record.clone())
                     .await;
             }
-            RunCause::Manual => self.finish_manual_cycle(config, record.clone()).await,
+            JobRunCause::Manual => self.finish_manual_cycle(config, record.clone()).await,
         }
         self.activity.set(record.id, JobActivity::Idle);
         self.records.record(&record);
         record
     }
 
-    async fn execute_registered_job(&self, id: ScheduledJobId, now: Timestamp) -> JobRunOutcome {
+    async fn execute_registered_job(
+        &self,
+        id: ScheduledJobId,
+        context: JobRunContext,
+    ) -> JobRunOutcome {
         let Some(job) = self.jobs.get(&id) else {
             return JobRunOutcome::Failed(JobError::ExecutionFailed(String::from("job-not-found")));
         };
-        match job.run(now).await {
+        match job.run_in(context).await {
             Ok(detail) => JobRunOutcome::Executed(detail),
             Err(error) => JobRunOutcome::Failed(error),
         }
@@ -600,6 +618,7 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
         let mut states = self.states.lock().await;
         if let Some(state) = states.get_mut(&id) {
             if let Some(resume) = resumes_at {
+                state.deferred_from = state.deferred_from.or(Some(record.scheduled_for));
                 state.next_due = Some(resume);
             }
             state.record_execution(record);
@@ -614,6 +633,7 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
         };
         if state.next_due.is_some_and(|due| due <= finished_at) {
             state.next_due = self.due_after_manual_run(config, &record.outcome, finished_at);
+            state.deferred_from = None;
         }
         state.record_execution(record);
     }
@@ -650,15 +670,10 @@ impl<C: Clock, Q: AiJobQueue> Scheduler<C, Q> {
             } else {
                 state.next_due = None;
             }
+            state.deferred_from = None;
             state.record_execution(record);
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RunCause {
-    Scheduled,
-    Manual,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -666,7 +681,8 @@ struct DueJob {
     id: ScheduledJobId,
     config: JobConfig,
     scheduled_for: Timestamp,
-    cause: RunCause,
+    slot_for: Timestamp,
+    cause: JobRunCause,
 }
 
 impl DueJob {
@@ -675,16 +691,23 @@ impl DueJob {
             id,
             config,
             scheduled_for: now,
-            cause: RunCause::Manual,
+            slot_for: now,
+            cause: JobRunCause::Manual,
         }
     }
 
-    const fn scheduled(id: ScheduledJobId, config: JobConfig, scheduled_for: Timestamp) -> Self {
+    const fn scheduled(
+        id: ScheduledJobId,
+        config: JobConfig,
+        scheduled_for: Timestamp,
+        slot_for: Timestamp,
+    ) -> Self {
         Self {
             id,
             config,
             scheduled_for,
-            cause: RunCause::Scheduled,
+            slot_for,
+            cause: JobRunCause::Scheduled,
         }
     }
 }

@@ -74,6 +74,7 @@ pub use sync_jobs::{
     TRANSACTIONS_SYNC_INTERVAL_MINUTES, TransactionSyncPort, TransactionSyncTally,
     TransactionsSyncJob,
 };
+pub use types::{JobAttempt, JobRunCause, JobRunContext};
 pub use types::{
     JobConfig, JobEnablement, JobError, JobExecutionRecord, JobKind, JobRunDetail, JobRunOutcome,
     JobScheduleOverride, JobStatusSnapshot, KstTimeError, KstTimeOfDay, KstWeekday, LoopControl,
@@ -82,6 +83,8 @@ pub use types::{
 
 #[cfg(test)]
 mod activity_tests;
+#[cfg(test)]
+mod briefing_context_tests;
 #[cfg(test)]
 mod briefing_jobs_tests;
 #[cfg(test)]

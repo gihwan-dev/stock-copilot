@@ -1,8 +1,8 @@
 use crate::exchange_calendar::{MarketDayStatus, market_day_status};
 use crate::registry::{JobFuture, ScheduledJob};
 use crate::types::{
-    JobConfig, JobEnablement, JobError, JobKind, JobRunDetail, KstTimeOfDay, MissedPolicy,
-    ScheduleRule, ScheduledJobId,
+    JobAttempt, JobConfig, JobEnablement, JobError, JobKind, JobRunCause, JobRunContext,
+    JobRunDetail, KstTimeOfDay, MissedPolicy, ScheduleRule, ScheduledJobId,
 };
 use domain::{BriefingKind, KnownMarket, Nanosecond, SpanSeconds, TimeSpan, Timestamp};
 use std::future::Future;
@@ -19,12 +19,6 @@ pub enum BriefingRunResult {
     FailedTransient,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BriefingAttempt {
-    First,
-    Retry,
-}
-
 const fn briefing_market(kind: BriefingKind) -> KnownMarket {
     match kind {
         BriefingKind::Morning | BriefingKind::ClosingReview => KnownMarket::Kr,
@@ -32,27 +26,23 @@ const fn briefing_market(kind: BriefingKind) -> KnownMarket {
     }
 }
 
-fn briefing_day_status(kind: BriefingKind, now: Timestamp) -> MarketDayStatus {
+fn briefing_day_status(kind: BriefingKind, scheduled_for: Timestamp) -> MarketDayStatus {
     let market = briefing_market(kind);
-    now.in_exchange_zone(market)
+    scheduled_for
+        .in_exchange_zone(market)
         .map_or(MarketDayStatus::Open, |local| {
             market_day_status(market, local.offset_calendar_date())
         })
 }
 
-fn finished(attempt: BriefingAttempt) -> JobRunDetail {
-    match attempt {
-        BriefingAttempt::First => JobRunDetail::new("briefing_finished", 1),
-        BriefingAttempt::Retry => JobRunDetail::new("briefing_finished attempt=2", 1),
-    }
+fn finished(attempt: JobAttempt) -> JobRunDetail {
+    JobRunDetail::new("briefing_finished", 1).on_attempt(attempt)
 }
 
-fn failed(attempt: BriefingAttempt) -> JobError {
+fn failed(attempt: JobAttempt) -> JobError {
     match attempt {
-        BriefingAttempt::First => JobError::ExecutionFailed(String::from("briefing_failed")),
-        BriefingAttempt::Retry => {
-            JobError::ExecutionFailed(String::from("briefing_failed attempt=2"))
-        }
+        JobAttempt::First => JobError::ExecutionFailed(String::from("briefing_failed")),
+        JobAttempt::Retry => JobError::ExecutionFailed(String::from("briefing_failed attempt=2")),
     }
 }
 
@@ -62,6 +52,14 @@ pub trait BriefingPort: Send + Sync {
         kind: BriefingKind,
         now: Timestamp,
     ) -> impl Future<Output = Result<BriefingRunResult, JobError>> + Send;
+    fn run_attempt(
+        &self,
+        kind: BriefingKind,
+        now: Timestamp,
+        _attempt: JobAttempt,
+    ) -> impl Future<Output = Result<BriefingRunResult, JobError>> + Send {
+        self.run(kind, now)
+    }
 }
 
 fn ai_job(schedule: ScheduleRule) -> JobConfig {
@@ -138,10 +136,14 @@ impl<P: BriefingPort> BriefingJob<P> {
 
     async fn retry(&self, now: Timestamp) -> Result<JobRunDetail, JobError> {
         tokio::time::sleep(self.retry_pause).await;
-        match self.port.run(self.kind, now).await? {
-            BriefingRunResult::Completed => Ok(finished(BriefingAttempt::Retry)),
+        match self
+            .port
+            .run_attempt(self.kind, now, JobAttempt::Retry)
+            .await?
+        {
+            BriefingRunResult::Completed => Ok(finished(JobAttempt::Retry)),
             BriefingRunResult::Failed | BriefingRunResult::FailedTransient => {
-                Err(failed(BriefingAttempt::Retry))
+                Err(failed(JobAttempt::Retry))
             }
         }
     }
@@ -165,13 +167,26 @@ impl<P: BriefingPort> ScheduledJob for BriefingJob<P> {
     }
 
     fn run(&self, now: Timestamp) -> JobFuture<'_> {
+        self.run_in(JobRunContext::scheduled(now, now))
+    }
+
+    fn run_in(&self, context: JobRunContext) -> JobFuture<'_> {
         Box::pin(async move {
-            if briefing_day_status(self.kind, now) == MarketDayStatus::Closed {
+            let day_status = match context.cause {
+                JobRunCause::Scheduled => briefing_day_status(self.kind, context.scheduled_for),
+                JobRunCause::Manual => MarketDayStatus::Open,
+            };
+            if day_status == MarketDayStatus::Closed {
                 return Ok(JobRunDetail::new("market_closed", 0));
             }
-            match self.port.run(self.kind, now).await? {
-                BriefingRunResult::Completed => Ok(finished(BriefingAttempt::First)),
-                BriefingRunResult::Failed => Err(failed(BriefingAttempt::First)),
+            let now = context.now;
+            match self
+                .port
+                .run_attempt(self.kind, now, JobAttempt::First)
+                .await?
+            {
+                BriefingRunResult::Completed => Ok(finished(JobAttempt::First)),
+                BriefingRunResult::Failed => Err(failed(JobAttempt::First)),
                 BriefingRunResult::FailedTransient => self.retry(now).await,
             }
         })

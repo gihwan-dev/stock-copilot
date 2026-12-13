@@ -1,4 +1,6 @@
-use crate::types::{JobConfig, JobError, JobRunDetail, ScheduledJobId, StartupPolicy};
+use crate::types::{
+    JobConfig, JobError, JobRunContext, JobRunDetail, ScheduledJobId, StartupPolicy,
+};
 use domain::Timestamp;
 use std::collections::BTreeMap;
 use std::fmt::{Debug, Formatter};
@@ -11,6 +13,9 @@ pub trait ScheduledJob: Send + Sync {
     fn id(&self) -> ScheduledJobId;
     fn default_config(&self) -> JobConfig;
     fn run(&self, now: Timestamp) -> JobFuture<'_>;
+    fn run_in(&self, context: JobRunContext) -> JobFuture<'_> {
+        self.run(context.now)
+    }
     fn startup_policy(&self) -> StartupPolicy {
         StartupPolicy::WaitForSchedule
     }
