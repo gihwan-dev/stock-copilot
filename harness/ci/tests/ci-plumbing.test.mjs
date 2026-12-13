@@ -7,9 +7,11 @@ import {
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -20,6 +22,7 @@ import {
   MAX_ACTIVE_HASHES_PER_CRATE,
   STALE_ARTIFACT_WINDOW_MS,
   pruneStaleWorkspaceDeps,
+  readWorkspaceTargetPrefixes,
 } from "../build-cache.mjs";
 import {
   DIST_DIR,
@@ -969,6 +972,110 @@ test("pruneStaleWorkspaceDeps keeps active workspace hashes and external crates 
   }
 });
 
+test("readWorkspaceTargetPrefixes collects explicit bin/test/lib and convention bin/tests targets and prunes gen_bindings without touching external lib rlibs", () => {
+  const realPrefixes = readWorkspaceTargetPrefixes(repoRoot);
+  assert.equal(realPrefixes.libraryPrefixes.has("src_tauri"), true);
+  assert.equal(realPrefixes.binaryPrefixes.has("gen_bindings"), true);
+  assert.equal(realPrefixes.binaryPrefixes.has("fake_ai_cli"), true);
+  assert.equal(realPrefixes.binaryPrefixes.has("compile_boundary"), true);
+
+  const root = mkdtempSync(join(tmpdir(), "workspace-target-prefixes-"));
+  try {
+    mkdirSync(join(root, "crates", "app", "src", "bin", "nested-cli"), {
+      recursive: true,
+    });
+    mkdirSync(join(root, "crates", "app", "tests", "suite-nested"), {
+      recursive: true,
+    });
+    writeFileSync(
+      join(root, "Cargo.toml"),
+      '[workspace]\nmembers = ["crates/app"]\n',
+    );
+    writeFileSync(
+      join(root, "crates", "app", "Cargo.toml"),
+      [
+        "[package]",
+        'name = "demo-app"',
+        "",
+        "[lib]",
+        'name = "demo_custom_lib"',
+        "",
+        "[[bin]]",
+        'name = "explicit-bin"',
+        "",
+        "[[test]]",
+        'name = "explicit-it"',
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(root, "crates", "app", "src", "bin", "gen-bindings.rs"),
+      "fn main() {}\n",
+    );
+    writeFileSync(
+      join(root, "crates", "app", "src", "bin", "nested-cli", "main.rs"),
+      "fn main() {}\n",
+    );
+    writeFileSync(join(root, "crates", "app", "tests", "ecos-secret.rs"), "");
+    writeFileSync(join(root, "crates", "app", "tests", "core.rs"), "");
+    writeFileSync(
+      join(root, "crates", "app", "tests", "suite-nested", "main.rs"),
+      "",
+    );
+
+    const prefixes = readWorkspaceTargetPrefixes(root);
+    assert.deepEqual([...prefixes.libraryPrefixes].sort(), [
+      "demo_app",
+      "demo_custom_lib",
+    ]);
+    assert.deepEqual([...prefixes.binaryPrefixes].sort(), [
+      "core",
+      "demo_app",
+      "ecos_secret",
+      "explicit_bin",
+      "explicit_it",
+      "gen_bindings",
+      "nested_cli",
+      "suite_nested",
+    ]);
+
+    const deps = join(root, "target", "debug", "deps");
+    mkdirSync(deps, { recursive: true });
+    const seed = (name, timestampIso) => {
+      const full = join(deps, name);
+      writeFileSync(full, name);
+      const when = new Date(timestampIso);
+      utimesSync(full, when, when);
+    };
+    for (let index = 0; index < 8; index += 1) {
+      const hash = `111111111111110${index}`;
+      seed(`gen_bindings-${hash}`, `2026-01-02T12:0${index}:00Z`);
+      seed(`gen_bindings-${hash}.d`, `2026-01-02T12:0${index}:00Z`);
+      seed(`ecos_secret-${hash}`, `2026-01-02T12:0${index}:00Z`);
+      seed(`libcore-${hash}.rlib`, `2026-01-02T12:0${index}:00Z`);
+    }
+    seed("gen_bindings-0000000000000001", "2026-01-02T11:00:00Z");
+    seed("gen_bindings-0000000000000001.d", "2026-01-02T11:00:00Z");
+    seed("ecos_secret-0000000000000001", "2026-01-02T11:00:00Z");
+    seed("libcore-0000000000000001.rlib", "2026-01-02T11:00:00Z");
+
+    const removed = pruneStaleWorkspaceDeps(deps, prefixes);
+    assert.equal(removed, 3);
+    assert.equal(
+      existsSync(join(deps, "gen_bindings-0000000000000001")),
+      false,
+    );
+    assert.equal(
+      existsSync(join(deps, "gen_bindings-0000000000000001.d")),
+      false,
+    );
+    assert.equal(existsSync(join(deps, "ecos_secret-0000000000000001")), false);
+    assert.equal(existsSync(join(deps, "libcore-0000000000000001.rlib")), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("build-dist skips unchanged builds via stamp outside dist and preserves mtimes for unchanged files", () => {
   const root = mkdtempSync(join(tmpdir(), "build-dist-test-"));
   try {
@@ -1040,5 +1147,129 @@ test("build-dist skips unchanged builds via stamp outside dist and preserves mti
     assert.equal(buildDist(root, () => 1).status, 1);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("build-dist fails closed on input or staging symlinks and never follows or skips target dist symlinks", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "build-dist-symlink-"));
+  const root = join(scratch, "repo");
+  const outside = join(scratch, "outside");
+  try {
+    mkdirSync(join(root, "apps", "desktop", "src"), { recursive: true });
+    mkdirSync(join(outside, "dir"), { recursive: true });
+    const outsideFile = join(outside, "secret.txt");
+    const outsideDirFile = join(outside, "dir", "keep.txt");
+    writeFileSync(outsideFile, "outside-original");
+    writeFileSync(outsideDirFile, "outside-dir-original");
+    writeFileSync(
+      join(root, "apps", "desktop", "index.html"),
+      "<html>v1</html>\n",
+    );
+    writeFileSync(
+      join(root, "apps", "desktop", "src", "main.ts"),
+      "export const v = 1;\n",
+    );
+
+    const makeVite = (files) => (_repoRoot, outDir) => {
+      for (const [rel, content] of Object.entries(files)) {
+        const full = join(outDir, rel);
+        mkdirSync(join(full, ".."), { recursive: true });
+        writeFileSync(full, content);
+      }
+      return 0;
+    };
+
+    const standardVite = makeVite({
+      "index.html": "<html>built</html>\n",
+      "assets/app.js": "console.log(1);\n",
+    });
+
+    const initial = buildDist(root, standardVite);
+    assert.equal(initial.status, 0);
+    assert.equal(initial.skipped, false);
+    assert.equal(buildDist(root, standardVite).skipped, true);
+
+    const distPath = join(root, DIST_DIR);
+
+    symlinkSync(outsideFile, join(distPath, "extra-link"));
+    const withExtraLink = buildDist(root, standardVite);
+    assert.equal(withExtraLink.status, 0);
+    assert.equal(withExtraLink.skipped, false);
+    assert.equal(existsSync(join(distPath, "extra-link")), false);
+    assert.equal(readFileSync(outsideFile, "utf8"), "outside-original");
+    assert.equal(buildDist(root, standardVite).skipped, true);
+
+    rmSync(join(distPath, "index.html"));
+    symlinkSync(outsideFile, join(distPath, "index.html"));
+    const withFileLink = buildDist(root, standardVite);
+    assert.equal(withFileLink.status, 0);
+    assert.equal(withFileLink.skipped, false);
+    assert.equal(
+      lstatSync(join(distPath, "index.html")).isSymbolicLink(),
+      false,
+    );
+    assert.equal(
+      readFileSync(join(distPath, "index.html"), "utf8"),
+      "<html>built</html>\n",
+    );
+    assert.equal(readFileSync(outsideFile, "utf8"), "outside-original");
+
+    symlinkSync(join(outside, "does-not-exist"), join(distPath, "broken-link"));
+    const withBrokenLink = buildDist(root, standardVite);
+    assert.equal(withBrokenLink.status, 0);
+    assert.equal(withBrokenLink.skipped, false);
+    assert.throws(() => lstatSync(join(distPath, "broken-link")), {
+      code: "ENOENT",
+    });
+
+    rmSync(join(distPath, "assets"), { recursive: true, force: true });
+    symlinkSync(join(outside, "dir"), join(distPath, "assets"));
+    const withDirLink = buildDist(root, standardVite);
+    assert.equal(withDirLink.status, 0);
+    assert.equal(withDirLink.skipped, false);
+    assert.equal(lstatSync(join(distPath, "assets")).isSymbolicLink(), false);
+    assert.equal(lstatSync(join(distPath, "assets")).isDirectory(), true);
+    assert.equal(readFileSync(outsideDirFile, "utf8"), "outside-dir-original");
+    assert.equal(existsSync(join(outside, "dir", "app.js")), false);
+
+    mkdirSync(join(distPath, "swap-entry"), { recursive: true });
+    symlinkSync(outsideFile, join(distPath, "swap-entry", "inner-link"));
+    const dirReplacedByFileVite = makeVite({
+      "index.html": "<html>built</html>\n",
+      "swap-entry": "plain-file-content\n",
+    });
+    const withDirToFile = buildDist(root, dirReplacedByFileVite);
+    assert.equal(withDirToFile.status, 0);
+    assert.equal(withDirToFile.skipped, false);
+    assert.equal(lstatSync(join(distPath, "swap-entry")).isFile(), true);
+    assert.equal(
+      readFileSync(join(distPath, "swap-entry"), "utf8"),
+      "plain-file-content\n",
+    );
+    assert.equal(readFileSync(outsideFile, "utf8"), "outside-original");
+
+    writeFileSync(
+      join(root, "apps", "desktop", "src", "main.ts"),
+      "export const v = 2;\n",
+    );
+    const stagingSymlinkVite = (_repoRoot, outDir) => {
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(join(outDir, "index.html"), "<html>built</html>\n");
+      symlinkSync(outsideFile, join(outDir, "evil.js"));
+      return 0;
+    };
+    assert.throws(() => buildDist(root, stagingSymlinkVite), /심볼릭 링크/u);
+
+    symlinkSync(
+      join(outside, "dangling-input"),
+      join(root, "apps", "desktop", "src", "dangling.ts"),
+    );
+    assert.throws(() => buildDist(root, standardVite), /심볼릭 링크/u);
+    rmSync(join(root, "apps", "desktop", "src", "dangling.ts"));
+
+    symlinkSync(outsideFile, join(root, "apps", "desktop", "src", "linked.ts"));
+    assert.throws(() => buildDist(root, standardVite), /심볼릭 링크/u);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 });

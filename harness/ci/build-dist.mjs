@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -32,24 +31,57 @@ export const DIST_INPUT_PATHS = [
   "pnpm-workspace.yaml",
 ];
 
-const listFilesRecursive = (root, relativePath) => {
+const lstatOrNull = (fullPath) => {
+  try {
+    return lstatSync(fullPath);
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+};
+
+const listFilesStrict = (
+  root,
+  relativePath,
+  { ignoreNodeModules = true } = {},
+) => {
   const full = join(root, relativePath);
-  if (!existsSync(full)) return [];
-  const stat = lstatSync(full);
-  if (stat.isSymbolicLink()) return [];
+  const stat = lstatOrNull(full);
+  if (stat === null) return [];
+  if (stat.isSymbolicLink()) {
+    throw new Error(`심볼릭 링크는 허용되지 않는다: ${relativePath}`);
+  }
   if (!stat.isDirectory()) return [relativePath];
   return readdirSync(full, { withFileTypes: true })
-    .filter((entry) => entry.name !== "node_modules")
+    .filter((entry) => !ignoreNodeModules || entry.name !== "node_modules")
     .sort((left, right) => left.name.localeCompare(right.name))
-    .flatMap((entry) =>
-      listFilesRecursive(root, `${relativePath}/${entry.name}`),
-    );
+    .flatMap((entry) => {
+      const childRel = `${relativePath}/${entry.name}`;
+      if (entry.isSymbolicLink()) {
+        throw new Error(`심볼릭 링크는 허용되지 않는다: ${childRel}`);
+      }
+      return listFilesStrict(root, childRel, { ignoreNodeModules });
+    });
+};
+
+export const hasSymlinkInTree = (fullPath) => {
+  const stat = lstatOrNull(fullPath);
+  if (stat === null) return false;
+  if (stat.isSymbolicLink()) return true;
+  if (!stat.isDirectory()) return false;
+  for (const entry of readdirSync(fullPath, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) return true;
+    if (entry.isDirectory() && hasSymlinkInTree(join(fullPath, entry.name))) {
+      return true;
+    }
+  }
+  return false;
 };
 
 export const hashTree = (root, paths) => {
   const hash = createHash("sha256");
   const files = [
-    ...new Set(paths.flatMap((path) => listFilesRecursive(root, path))),
+    ...new Set(paths.flatMap((path) => listFilesStrict(root, path))),
   ].sort();
   for (const file of files) {
     hash.update(file);
@@ -62,7 +94,10 @@ export const hashTree = (root, paths) => {
 
 export const readStamp = (root) => {
   const path = join(root, STAMP_FILE);
-  if (!existsSync(path)) return undefined;
+  const stat = lstatOrNull(path);
+  if (stat === null || stat.isSymbolicLink() || !stat.isFile()) {
+    return undefined;
+  }
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8"));
     return typeof parsed?.inputs === "string" &&
@@ -77,23 +112,63 @@ export const readStamp = (root) => {
 export const writeStamp = (root, stamp) => {
   const path = join(root, STAMP_FILE);
   mkdirSync(dirname(path), { recursive: true });
+  const stat = lstatOrNull(path);
+  if (stat !== null && (stat.isSymbolicLink() || !stat.isFile())) {
+    rmSync(path, { recursive: true, force: true });
+  }
   writeFileSync(path, `${JSON.stringify(stamp)}\n`);
 };
 
-const listRelativeFiles = (directory, prefix = "") => {
-  if (!existsSync(directory)) return [];
+const listRelativeFilesStrict = (directory, prefix = "") => {
+  const stat = lstatOrNull(directory);
+  if (stat === null) return [];
+  if (stat.isSymbolicLink()) {
+    throw new Error(`심볼릭 링크는 허용되지 않는다: ${prefix || directory}`);
+  }
+  if (!stat.isDirectory()) return [];
   return readdirSync(directory, { withFileTypes: true })
     .sort((left, right) => left.name.localeCompare(right.name))
     .flatMap((entry) => {
-      if (entry.isSymbolicLink()) return [];
       const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+      if (entry.isSymbolicLink()) {
+        throw new Error(`심볼릭 링크는 허용되지 않는다: ${rel}`);
+      }
       const full = join(directory, entry.name);
-      return entry.isDirectory() ? listRelativeFiles(full, rel) : [rel];
+      return entry.isDirectory() ? listRelativeFilesStrict(full, rel) : [rel];
     });
 };
 
+const cleanTargetTree = (directory, sourceSet, prefix = "") => {
+  const stat = lstatOrNull(directory);
+  if (stat === null || stat.isSymbolicLink() || !stat.isDirectory()) return 0;
+  let removed = 0;
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+    const full = join(directory, entry.name);
+    if (entry.isSymbolicLink()) {
+      rmSync(full, { force: true });
+      removed += 1;
+      continue;
+    }
+    if (entry.isDirectory()) {
+      removed += cleanTargetTree(full, sourceSet, rel);
+      if (sourceSet.has(rel)) {
+        rmSync(full, { recursive: true, force: true });
+        removed += 1;
+      }
+      continue;
+    }
+    if (!sourceSet.has(rel)) {
+      rmSync(full, { force: true });
+      removed += 1;
+    }
+  }
+  return removed;
+};
+
 const pruneEmptyDirs = (directory, isRoot = true) => {
-  if (!existsSync(directory)) return;
+  const stat = lstatOrNull(directory);
+  if (stat === null || stat.isSymbolicLink() || !stat.isDirectory()) return;
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     if (entry.isDirectory() && !entry.isSymbolicLink()) {
       pruneEmptyDirs(join(directory, entry.name), false);
@@ -104,36 +179,57 @@ const pruneEmptyDirs = (directory, isRoot = true) => {
   }
 };
 
-export const syncDirectoryPreserveMtime = (sourceDir, targetDir) => {
-  mkdirSync(targetDir, { recursive: true });
-  const sourceFiles = listRelativeFiles(sourceDir);
-  const sourceSet = new Set(sourceFiles);
-  const targetFiles = listRelativeFiles(targetDir);
-  let written = 0;
-  let unchanged = 0;
-  let removed = 0;
-  for (const rel of targetFiles) {
-    if (!sourceSet.has(rel)) {
-      rmSync(join(targetDir, rel), { force: true });
-      removed += 1;
+const ensureCleanParentDirs = (targetDir, rel) => {
+  const segments = rel.split("/").slice(0, -1);
+  let current = targetDir;
+  for (const segment of segments) {
+    current = join(current, segment);
+    const stat = lstatOrNull(current);
+    if (stat === null) {
+      mkdirSync(current);
+    } else if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      rmSync(current, { recursive: true, force: true });
+      mkdirSync(current);
     }
   }
+};
+
+export const syncDirectoryPreserveMtime = (sourceDir, targetDir) => {
+  const sourceFiles = listRelativeFilesStrict(sourceDir);
+  const sourceSet = new Set(sourceFiles);
+  const targetStat = lstatOrNull(targetDir);
+  let removed = 0;
+  if (
+    targetStat !== null &&
+    (targetStat.isSymbolicLink() || !targetStat.isDirectory())
+  ) {
+    rmSync(targetDir, { recursive: true, force: true });
+    removed += 1;
+  }
+  mkdirSync(targetDir, { recursive: true });
+  removed += cleanTargetTree(targetDir, sourceSet);
   pruneEmptyDirs(targetDir, true);
+  let written = 0;
+  let unchanged = 0;
   for (const rel of sourceFiles) {
     const src = join(sourceDir, rel);
     const dst = join(targetDir, rel);
     const nextBytes = readFileSync(src);
-    if (existsSync(dst) && !lstatSync(dst).isDirectory()) {
+    ensureCleanParentDirs(targetDir, rel);
+    const dstStat = lstatOrNull(dst);
+    if (dstStat !== null && dstStat.isFile() && !dstStat.isSymbolicLink()) {
       const currentBytes = readFileSync(dst);
       if (currentBytes.equals(nextBytes)) {
         unchanged += 1;
         continue;
       }
+    } else if (dstStat !== null) {
+      rmSync(dst, { recursive: true, force: true });
     }
-    mkdirSync(dirname(dst), { recursive: true });
     writeFileSync(dst, nextBytes);
     written += 1;
   }
+  pruneEmptyDirs(targetDir, true);
   return { written, unchanged, removed };
 };
 
@@ -148,8 +244,20 @@ export const buildDist = (root, invokeVite = runVite) => {
   const distPath = join(root, DIST_DIR);
   const inputHash = hashTree(root, DIST_INPUT_PATHS);
   const stamp = readStamp(root);
+  const distStat = lstatOrNull(distPath);
+  const distIsCleanDir =
+    distStat !== null &&
+    distStat.isDirectory() &&
+    !distStat.isSymbolicLink() &&
+    !hasSymlinkInTree(distPath);
+  const indexStat = distIsCleanDir
+    ? lstatOrNull(join(distPath, "index.html"))
+    : null;
   if (
-    existsSync(join(distPath, "index.html")) &&
+    distIsCleanDir &&
+    indexStat !== null &&
+    indexStat.isFile() &&
+    !indexStat.isSymbolicLink() &&
     stamp !== undefined &&
     stamp.inputs === inputHash &&
     stamp.outputs === hashTree(root, [DIST_DIR])

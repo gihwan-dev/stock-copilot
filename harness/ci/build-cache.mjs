@@ -53,7 +53,7 @@ export const PRUNED_SUFFIXES = [".profraw", ".profdata"];
 
 const COMPILED_ARTIFACT_SUFFIXES = [".rlib", ".rmeta"];
 
-const HASHED_DEP_ARTIFACT = /^(?:lib)?([a-z0-9_]+)-([0-9a-f]{16})(?:\..+)?$/u;
+const HASHED_DEP_ARTIFACT = /^([a-z0-9_]+)-([0-9a-f]{16})(?:\..+)?$/u;
 
 export const TRUSTED_REF = "refs/heads/master";
 
@@ -92,7 +92,7 @@ const stripTomlComments = (text) =>
     match.startsWith("#") ? "" : match,
   );
 
-export const readWorkspaceMemberNames = (root) => {
+const readWorkspaceMemberDirs = (root) => {
   const rootManifest = readFileSync(join(root, "Cargo.toml"), "utf8");
   const workspaceSection = splitTomlSections(rootManifest).find((section) =>
     /^\[workspace\]\s*(?:\n|$)/u.test(section),
@@ -112,6 +112,33 @@ export const readWorkspaceMemberNames = (root) => {
   if (memberDirs.length === 0) {
     throw new Error("Cargo.toml의 [workspace].members가 비어 있다");
   }
+  return memberDirs;
+};
+
+const toSnake = (name) => name.replace(/-/gu, "_");
+
+const sectionName = (section) =>
+  /^\s*name\s*=\s*"([^"]+)"\s*$/mu.exec(stripTomlComments(section))?.[1];
+
+const collectConventionBinaries = (directory) => {
+  if (!existsSync(directory)) return [];
+  const names = [];
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
+    if (entry.isFile() && entry.name.endsWith(".rs")) {
+      names.push(toSnake(entry.name.slice(0, -".rs".length)));
+    } else if (
+      entry.isDirectory() &&
+      existsSync(join(directory, entry.name, "main.rs"))
+    ) {
+      names.push(toSnake(entry.name));
+    }
+  }
+  return names;
+};
+
+export const readWorkspaceMemberNames = (root) => {
+  const memberDirs = readWorkspaceMemberDirs(root);
   const names = new Set();
   for (const directory of memberDirs) {
     const manifestPath = join(root, directory, "Cargo.toml");
@@ -119,18 +146,52 @@ export const readWorkspaceMemberNames = (root) => {
     const packageSection = splitTomlSections(manifestText).find((section) =>
       /^\[package\]\s*(?:\n|$)/u.test(section),
     );
-    const nameMatch =
-      packageSection === undefined
-        ? null
-        : /^\s*name\s*=\s*"([^"]+)"\s*$/mu.exec(
-            stripTomlComments(packageSection),
-          );
-    if (nameMatch === null) {
+    const name =
+      packageSection === undefined ? undefined : sectionName(packageSection);
+    if (name === undefined) {
       throw new Error(`${directory}/Cargo.toml에 [package].name이 없다`);
     }
-    names.add(nameMatch[1]);
+    names.add(name);
   }
   return names;
+};
+
+export const readWorkspaceTargetPrefixes = (root) => {
+  const memberDirs = readWorkspaceMemberDirs(root);
+  const libraryPrefixes = new Set();
+  const binaryPrefixes = new Set();
+  for (const directory of memberDirs) {
+    const memberRoot = join(root, directory);
+    const manifestText = readFileSync(join(memberRoot, "Cargo.toml"), "utf8");
+    const sections = splitTomlSections(manifestText);
+    let packageName;
+    for (const section of sections) {
+      if (/^\[package\]\s*(?:\n|$)/u.test(section)) {
+        packageName = sectionName(section);
+      } else if (/^\[lib\]\s*(?:\n|$)/u.test(section)) {
+        const libName = sectionName(section);
+        if (libName !== undefined) libraryPrefixes.add(toSnake(libName));
+      } else if (/^\[\[(?:bin|test)\]\]\s*(?:\n|$)/u.test(section)) {
+        const targetName = sectionName(section);
+        if (targetName !== undefined) binaryPrefixes.add(toSnake(targetName));
+      }
+    }
+    if (packageName === undefined) {
+      throw new Error(`${directory}/Cargo.toml에 [package].name이 없다`);
+    }
+    const snakePackage = toSnake(packageName);
+    libraryPrefixes.add(snakePackage);
+    binaryPrefixes.add(snakePackage);
+    for (const target of collectConventionBinaries(
+      join(memberRoot, "src", "bin"),
+    )) {
+      binaryPrefixes.add(target);
+    }
+    for (const target of collectConventionBinaries(join(memberRoot, "tests"))) {
+      binaryPrefixes.add(target);
+    }
+  }
+  return { libraryPrefixes, binaryPrefixes };
 };
 
 export const normalizeCargoLock = (lockText, workspaceMembers = new Set()) => {
@@ -649,29 +710,51 @@ export const STALE_ARTIFACT_WINDOW_MS = 30 * 60 * 1000;
 
 export const MAX_ACTIVE_HASHES_PER_CRATE = 8;
 
+const normalizeTargetPrefixes = (workspaceTargets) => {
+  if (
+    workspaceTargets !== null &&
+    typeof workspaceTargets === "object" &&
+    !(workspaceTargets instanceof Set) &&
+    !Array.isArray(workspaceTargets)
+  ) {
+    return {
+      libraryPrefixes: new Set(
+        [...(workspaceTargets.libraryPrefixes ?? [])].map(toSnake),
+      ),
+      binaryPrefixes: new Set(
+        [...(workspaceTargets.binaryPrefixes ?? [])].map(toSnake),
+      ),
+    };
+  }
+  const unified = new Set([...(workspaceTargets ?? [])].map(toSnake));
+  return { libraryPrefixes: unified, binaryPrefixes: unified };
+};
+
 export const pruneStaleWorkspaceDeps = (
   depsDir,
-  workspaceMembers,
+  workspaceTargets,
   {
     activeWindowMs = STALE_ARTIFACT_WINDOW_MS,
     maxHashesPerCrate = MAX_ACTIVE_HASHES_PER_CRATE,
   } = {},
 ) => {
   if (!existsSync(depsDir)) return 0;
-  const memberSnakes = new Set(
-    [...workspaceMembers].map((name) => name.replace(/-/gu, "_")),
-  );
-  if (memberSnakes.size === 0) return 0;
+  const { libraryPrefixes, binaryPrefixes } =
+    normalizeTargetPrefixes(workspaceTargets);
+  if (libraryPrefixes.size === 0 && binaryPrefixes.size === 0) return 0;
   const groups = new Map();
   for (const entry of readdirSync(depsDir, { withFileTypes: true })) {
     if (entry.isDirectory() || entry.isSymbolicLink()) continue;
     const match = HASHED_DEP_ARTIFACT.exec(entry.name);
     if (match === null) continue;
-    const [, crateSnake, hash] = match;
-    if (!memberSnakes.has(crateSnake)) continue;
+    const [, stem, hash] = match;
+    const matchesLib =
+      stem.startsWith("lib") && libraryPrefixes.has(stem.slice(3));
+    const matchesBin = binaryPrefixes.has(stem);
+    if (!matchesLib && !matchesBin) continue;
     const full = join(depsDir, entry.name);
     const mtimeMs = lstatSync(full).mtimeMs;
-    const byHash = groups.get(crateSnake) ?? new Map();
+    const byHash = groups.get(stem) ?? new Map();
     const bucket = byHash.get(hash) ?? {
       hash,
       maxMtimeMs: -Infinity,
@@ -680,7 +763,7 @@ export const pruneStaleWorkspaceDeps = (
     bucket.files.push(full);
     if (mtimeMs > bucket.maxMtimeMs) bucket.maxMtimeMs = mtimeMs;
     byHash.set(hash, bucket);
-    groups.set(crateSnake, byHash);
+    groups.set(stem, byHash);
   }
   let removed = 0;
   for (const byHash of groups.values()) {
@@ -794,7 +877,7 @@ export const prune = (
   if (outcome === "success" && hashRoot !== undefined) {
     removed += pruneStaleWorkspaceDeps(
       join(target, "debug", "deps"),
-      readWorkspaceMemberNames(hashRoot),
+      readWorkspaceTargetPrefixes(hashRoot),
     );
   }
   if (!hasCompiledDependencies(root)) {

@@ -96,33 +96,6 @@
       "crates/domain/src/transaction.rs",
       "crates/domain/src/transaction_kind.rs"
     ],
-    "proposal-boundary-core": [
-      "crates/adapters/store-sqlite/Cargo.toml",
-      "crates/adapters/store-sqlite/src/lib.rs",
-      "crates/adapters/store-sqlite/src/tests.rs",
-      "crates/adapters/store-sqlite/tests/proposal-boundaries/",
-      "crates/application/Cargo.toml",
-      "crates/application/src/draft_proposal.rs",
-      "crates/application/src/lib.rs",
-      "crates/application/src/proposal_storage.rs",
-      "crates/application/src/signal_ports.rs",
-      "crates/application/src/storage_ports.rs",
-      "crates/application/src/system_port_error.rs",
-      "crates/domain/Cargo.toml",
-      "crates/domain/src/client_order_id.rs",
-      "crates/domain/src/domain_time.rs",
-      "crates/domain/src/draft_restore.rs",
-      "crates/domain/src/lib.rs",
-      "crates/domain/src/master_instrument.rs",
-      "crates/domain/src/order_intent.rs",
-      "crates/domain/src/price.rs",
-      "crates/domain/src/proposal.rs",
-      "crates/domain/src/proposal_facts.rs",
-      "crates/domain/src/proposal_id.rs",
-      "crates/domain/src/proposal_range.rs",
-      "crates/domain/src/signal_restore.rs",
-      "crates/testkit/"
-    ],
     "src-tauri-core": [
       "apps/desktop/src-tauri/Cargo.toml",
       "apps/desktop/src-tauri/build.rs",
@@ -162,6 +135,7 @@
       "crates/adapters/broker-toss-schema/",
       "crates/adapters/broker-toss-trade/",
       "crates/adapters/broker-toss/",
+      "crates/adapters/opendart-tls/",
       "crates/adapters/platform-macos/",
       "crates/adapters/secrets-keychain/",
       "crates/adapters/sources/",
@@ -172,8 +146,10 @@
       "apps/desktop/src-tauri/",
       "crates/adapters/ai-claude-code/",
       "crates/adapters/ai-codex/",
+      "crates/adapters/opendart-tls/",
       "crates/adapters/platform-macos/",
       "crates/adapters/secrets-keychain/",
+      "crates/adapters/sources/",
       "crates/adapters/store-sqlite/",
       "crates/mcp-server/",
       "crates/scheduler/"
@@ -592,8 +568,11 @@
       "name": "proposal_boundary_tests::proposal_repository_never_accepts_or_returns_validated_proposals",
       "triggers": [
         "@cargo",
-        "@proposal-boundary-core",
-        "crates/adapters/store-sqlite/src/proposal_boundary_tests.rs"
+        "crates/domain/",
+        "crates/application/",
+        "crates/adapters/store-sqlite/",
+        "crates/testkit/",
+        "crates/testkit-ports/"
       ],
       "reason": "임시 대상 폴더에서 domain·application을 처음부터 6회 cargo check 해 제안 경계 컴파일 거부를 검증한다"
     },
@@ -602,13 +581,11 @@
       "name": "signal_store_boundary_tests::signal_store_never_accepts_or_returns_validated_proposals",
       "triggers": [
         "@cargo",
-        "@store-sqlite-core",
-        "@proposal-boundary-core",
-        "crates/adapters/store-sqlite/src/proposal_consumption.rs",
-        "crates/adapters/store-sqlite/src/signal_store_boundary_tests.rs",
-        "crates/adapters/store-sqlite/src/signals.rs",
-        "crates/adapters/store-sqlite/src/signals/",
-        "crates/adapters/store-sqlite/src/validation_report.rs"
+        "crates/domain/",
+        "crates/application/",
+        "crates/adapters/store-sqlite/",
+        "crates/testkit/",
+        "crates/testkit-ports/"
       ],
       "reason": "임시 대상 폴더에서 store-sqlite·SQLCipher를 처음부터 2회 cargo check 해 신호 저장소 경계 컴파일 거부를 검증한다"
     },
@@ -754,6 +731,9 @@
       "triggers": [
         "@cargo",
         "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/domain/",
+        "crates/application/",
         "crates/adapters/store-sqlite/src/migration_tests.rs"
       ],
       "reason": "손상된 마이그레이션 원장과 미래 스키마 버전마다 독립 SQLCipher DB를 열고 닫힌 실패를 반복 검증한다"
@@ -795,12 +775,12 @@
         "@cargo",
         "@store-sqlite-core",
         "@instrument-mapping-core",
+        "crates/domain/",
+        "crates/application/",
+        "crates/testkit-ports/",
         "crates/adapters/store-sqlite/src/transactions.rs",
         "crates/adapters/store-sqlite/src/transactions/",
-        "crates/adapters/store-sqlite/src/transactions_tests.rs",
-        "crates/application/src/storage_ports.rs",
-        "crates/domain/src/account_id.rs",
-        "crates/domain/src/currency.rs"
+        "crates/adapters/store-sqlite/src/transactions_tests.rs"
       ],
       "reason": "다수 거래 원장 손상 사례마다 독립 SQLCipher DB를 생성·변조·재오픈하며 닫힌 실패를 반복 검증한다"
     },
