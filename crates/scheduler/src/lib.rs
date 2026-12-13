@@ -20,8 +20,8 @@ mod types;
 pub use activity::{JobActivity, JobActivityBoard, ManualRunCancel, ManualRunRequest, ManualWait};
 pub use ai_queue::{AiJobQueue, AiQueueAdmission, AiQueueError, DisabledAiJobQueue};
 pub use briefing_jobs::{
-    BriefingJob, BriefingPort, BriefingRunResult, EstimateCycleJob, EstimateCyclePort,
-    EstimateCycleTally, PRE_US_MARKET_LEAD_MINUTES,
+    BRIEFING_RETRY_PAUSE, BriefingJob, BriefingPort, BriefingRunResult, EstimateCycleJob,
+    EstimateCyclePort, EstimateCycleTally, PRE_US_MARKET_LEAD_MINUTES,
 };
 pub use code_jobs::{
     BACKUP_RETENTION_DAYS, BackupResult, BackupRetention, CompactionResult, DailyBackupJob,
@@ -84,6 +84,8 @@ pub use types::{
 mod activity_tests;
 #[cfg(test)]
 mod briefing_jobs_tests;
+#[cfg(test)]
+mod briefing_skip_retry_tests;
 #[cfg(test)]
 mod code_jobs_tests;
 #[cfg(test)]

@@ -421,9 +421,19 @@ impl<R: Runtime, P: PortTypes> BriefingPort for AppStoredJobs<R, P> {
                     report.diagnosis,
                     start_block,
                 );
-                Ok(BriefingRunResult::Failed)
+                Ok(briefing_failure_result(report.diagnosis))
             }
         }
+    }
+}
+
+#[must_use]
+pub fn briefing_failure_result(
+    diagnosis: Option<application::BriefingDiagnosis>,
+) -> BriefingRunResult {
+    match diagnosis.map(application::BriefingDiagnosis::retry) {
+        Some(application::BriefingRetry::Transient) => BriefingRunResult::FailedTransient,
+        Some(application::BriefingRetry::Permanent) | None => BriefingRunResult::Failed,
     }
 }
 
