@@ -527,7 +527,7 @@
       "attributes": [],
       "body": [
         ["pnpm install --frozen-lockfile --ignore-scripts"],
-        ["pnpm -C apps/desktop exec vite build"]
+        ["node harness/ci/build-dist.mjs"]
       ],
       "dependencies": [
         {
@@ -687,11 +687,7 @@
       "shebang": false
     },
     "clippy-packages": {
-      "attributes": [
-        {
-          "env": ["CARGO_PROFILE_DEV_INCREMENTAL", "true"]
-        }
-      ],
+      "attributes": [],
       "body": [
         [
           "cargo clippy --manifest-path \"$1\" --all-targets --locked \"${@:2}\" -- -D warnings"
@@ -1222,9 +1218,6 @@
     "gate-macos": {
       "attributes": [
         {
-          "env": ["CARGO_PROFILE_DEV_INCREMENTAL", "true"]
-        },
-        {
           "env": ["STOCK_COPILOT_PROPTEST_CASES", "4096"]
         }
       ],
@@ -1232,7 +1225,7 @@
         [
           "\"",
           [["call", "just_executable"]],
-          "\" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)"
+          "\" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy) $(node harness/ci/linux/exclusions.mjs macos-cargo-config)"
         ],
         [
           "node harness/ci/slow-tests.mjs ",
@@ -2606,14 +2599,10 @@
       "shebang": false
     },
     "test-diff-macos": {
-      "attributes": [
-        {
-          "env": ["CARGO_PROFILE_DEV_INCREMENTAL", "true"]
-        }
-      ],
+      "attributes": [],
       "body": [
         [
-          "cargo run --locked --quiet --package xtask -- test-diff-selected \"$1\" $(node harness/ci/linux/exclusions.mjs macos-packages)"
+          "cargo run --locked --quiet $(node harness/ci/linux/exclusions.mjs macos-cargo-config) --package xtask -- test-diff-selected \"$1\" $(node harness/ci/linux/exclusions.mjs macos-packages) $(node harness/ci/linux/exclusions.mjs macos-cargo-config)"
         ]
       ],
       "dependencies": [],

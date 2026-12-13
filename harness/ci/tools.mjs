@@ -197,13 +197,21 @@ export const fetchCargoAsync = async (root, invoke = runAsync) => {
 };
 
 export const fetchMacos = async (root, invoke = runAsync) => {
-  const [cargoStatus, pnpmStatus] = await Promise.all([
+  const frontend = async () => {
+    const installed = await invoke(
+      "pnpm",
+      ["install", "--frozen-lockfile", "--ignore-scripts"],
+      { cwd: root },
+    );
+    return installed !== 0
+      ? installed
+      : invoke(process.execPath, ["harness/ci/build-dist.mjs"], { cwd: root });
+  };
+  const [cargoStatus, frontendStatus] = await Promise.all([
     fetchCargoAsync(root, invoke),
-    invoke("pnpm", ["install", "--frozen-lockfile", "--ignore-scripts"], {
-      cwd: root,
-    }),
+    frontend(),
   ]);
-  return cargoStatus === 0 && pnpmStatus === 0 ? 0 : 1;
+  return cargoStatus === 0 && frontendStatus === 0 ? 0 : 1;
 };
 
 const fetchRust = (root, tools) =>

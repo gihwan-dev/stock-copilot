@@ -556,8 +556,15 @@ fn check_finding_coverage(
     before: &Files,
     current: &Files,
     actual_names: &BTreeSet<String>,
+    precomputed: Option<&RootScans>,
 ) -> Vec<String> {
-    let scans = RootScans::new(before);
+    let owned_scans;
+    let scans = if let Some(existing) = precomputed {
+        existing
+    } else {
+        owned_scans = RootScans::new(before);
+        &owned_scans
+    };
     let mut only_listed = Files::new();
     let mut deleted = BTreeSet::new();
     for (path, entry) in &bundle.files {
@@ -571,8 +578,9 @@ fn check_finding_coverage(
             (AfterState::Present(_) | AfterState::Deleted, _) => {}
         }
     }
+    let mut walk_cache = super::RootWalkCache::new();
     let listed_names: BTreeSet<String> = scans
-        .compare_changes(&only_listed, &deleted)
+        .compare_changes_cached(&only_listed, &deleted, &mut walk_cache)
         .into_iter()
         .map(|finding| finding.rule.to_string())
         .collect();
@@ -588,7 +596,7 @@ fn check_finding_coverage(
         let mut reduced_deleted = deleted.clone();
         reduced_deleted.remove(path);
         let reduced_names: BTreeSet<String> = scans
-            .compare_changes(&reduced, &reduced_deleted)
+            .compare_changes_cached(&reduced, &reduced_deleted, &mut walk_cache)
             .into_iter()
             .map(|finding| finding.rule.to_string())
             .collect();
@@ -638,13 +646,14 @@ fn compare_findings_and_files(
     files: (&Files, &Files),
     actual_findings: &Findings,
 ) -> Vec<String> {
-    compare_with_notes(bundle, files, actual_findings).problems
+    compare_with_notes(bundle, files, actual_findings, None).problems
 }
 
 fn compare_with_notes(
     bundle: &Bundle,
     files: (&Files, &Files),
     actual_findings: &Findings,
+    precomputed: Option<&RootScans>,
 ) -> retire::Review {
     let (before, current) = files;
     let mut problems = Vec::new();
@@ -688,6 +697,7 @@ fn compare_with_notes(
             before,
             current,
             &source_finding_names(actual_findings),
+            precomputed,
         ));
     }
     let review = retire::review(bundle, before, current);
@@ -814,6 +824,48 @@ struct BundleInputs<'a> {
     files: (&'a Files, &'a Files),
     raw_findings: &'a Findings,
     actual_names: &'a BTreeSet<String>,
+    root_scans: Option<&'a RootScans>,
+}
+
+fn evaluate_matched_bundle(
+    root: &Path,
+    context: &IntervalContext<'_>,
+    loaded: &LoadedBundle,
+    inputs: &BundleInputs<'_>,
+    summary: &mut EvaluationSummary,
+) {
+    summary.matched_paths.push(loaded.path.clone());
+    let review = compare_with_notes(
+        &loaded.bundle,
+        inputs.files,
+        inputs.raw_findings,
+        inputs.root_scans,
+    );
+    let mut problems = review.problems;
+    summary.notes.extend(
+        review
+            .notes
+            .into_iter()
+            .map(|note| format!("승인 묶음 ({}): {note}", loaded.path)),
+    );
+    if context.pending == MergePending::Committed {
+        let policy = match loaded.bundle.target {
+            Target::MergeHead(_) => TrailerPolicy::Required,
+            Target::Commit(_) | Target::Tree(_) => TrailerPolicy::OptionalConsistent,
+        };
+        problems.extend(trailer_problems(
+            root,
+            context.head,
+            &loaded.path,
+            loaded.bundle.approved_count(),
+            policy,
+        ));
+    }
+    if problems.is_empty() {
+        summary.approved_paths.push(loaded.path.clone());
+    } else {
+        summary.diagnostics.push((loaded.path.clone(), problems));
+    }
 }
 
 fn evaluate_loaded_bundle(
@@ -839,35 +891,7 @@ fn evaluate_loaded_bundle(
     summary.trusted_paths.insert(loaded.path.clone());
     let (interval_match, interval_reason) = evaluate_interval(root, context, loaded, &intro);
     match interval_match {
-        IntervalMatch::Matched => {
-            summary.matched_paths.push(loaded.path.clone());
-            let review = compare_with_notes(&loaded.bundle, inputs.files, inputs.raw_findings);
-            let mut problems = review.problems;
-            summary.notes.extend(
-                review
-                    .notes
-                    .into_iter()
-                    .map(|note| format!("승인 묶음 ({}): {note}", loaded.path)),
-            );
-            if context.pending == MergePending::Committed {
-                let policy = match loaded.bundle.target {
-                    Target::MergeHead(_) => TrailerPolicy::Required,
-                    Target::Commit(_) | Target::Tree(_) => TrailerPolicy::OptionalConsistent,
-                };
-                problems.extend(trailer_problems(
-                    root,
-                    context.head,
-                    &loaded.path,
-                    loaded.bundle.approved_count(),
-                    policy,
-                ));
-            }
-            if problems.is_empty() {
-                summary.approved_paths.push(loaded.path.clone());
-            } else {
-                summary.diagnostics.push((loaded.path.clone(), problems));
-            }
-        }
+        IntervalMatch::Matched => evaluate_matched_bundle(root, context, loaded, inputs, summary),
         IntervalMatch::Mismatch => {
             summary
                 .diagnostics
@@ -946,10 +970,10 @@ fn report_unrelated_authority_bundles(
     Ok(())
 }
 
-pub(super) fn apply_with_authority(
+pub(super) fn apply_with_authority_and_scans(
     root: &Path,
     check: CheckContext<'_>,
-    files: (&Files, &Files),
+    files: (&Files, &Files, Option<&RootScans>),
     raw_findings: &Findings,
     output: &mut impl Write,
 ) -> Result<Outcome, String> {
@@ -984,9 +1008,10 @@ pub(super) fn apply_with_authority(
         current: files.1,
     };
     let inputs = BundleInputs {
-        files,
+        files: (files.0, files.1),
         raw_findings,
         actual_names: &actual_names,
+        root_scans: files.2,
     };
     let mut summary = EvaluationSummary::default();
     for loaded in &bundles {
@@ -1033,13 +1058,13 @@ pub(super) fn has_candidate_bundle(root: &Path, current: &Files) -> bool {
     })
 }
 
-pub(super) fn apply_to(
-    root: &Path,
-    base: &str,
-    files: (&Files, &Files),
+pub(super) fn apply_to_with_scans(
+    context: (&Path, &str),
+    files: (&Files, &Files, Option<&RootScans>),
     raw_findings: &Findings,
     output: &mut impl Write,
 ) -> Result<Outcome, String> {
+    let (root, base) = context;
     if raw_findings.is_empty() {
         return Ok(Outcome::Rejected);
     }
@@ -1065,7 +1090,7 @@ pub(super) fn apply_to(
         base,
         head: &head,
     };
-    let outcome = apply_with_authority(root, check, files, raw_findings, output)?;
+    let outcome = apply_with_authority_and_scans(root, check, files, raw_findings, output)?;
     if outcome == Outcome::Rejected
         && !is_ancestor(root, &authority, &head)
         && !first_parent_ancestor(root, &head, &authority)

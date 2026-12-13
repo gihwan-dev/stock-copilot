@@ -197,3 +197,19 @@ test("fin-update release: a bad version or unknown command fails before any step
     assert.ok(!result.stdout.includes("[1/"));
   }
 });
+
+test("fin-update release: releaseMergeGuide formats ADR 0214 cache-eligible release branch and remote check commands", () => {
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const guide = release.releaseMergeGuide("0.5.36", sha);
+  assert.ok(
+    guide.includes(
+      `git push origin ${sha}:refs/heads/merge/release-0.5.36-0123456789ab`,
+    ),
+  );
+  assert.ok(guide.includes(`just remote-check ${sha}`));
+  assert.ok(guide.includes(`git push origin ${sha}:refs/heads/master v0.5.36`));
+  assert.throws(
+    () => release.releaseMergeGuide("v0.5.36", sha),
+    /유효하지 않은 릴리스 버전/u,
+  );
+});

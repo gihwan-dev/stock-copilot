@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { computeReleaseBranch } from "../harness/workflow/merge-train.mjs";
 
 export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const SIGNING_IDENTITY =
@@ -458,6 +459,20 @@ const usage = `사용법:
   node scripts/release-mac.mjs init-key [--dry-run]   (또는 --init-key)
 `;
 
+export const releaseMergeGuide = (version, shaOrRef, options = {}) => {
+  const info = computeReleaseBranch(version, shaOrRef, {
+    root: repoRoot,
+    ...options,
+  });
+  return [
+    `끝났어요. 캐시 복원 규칙(ADR 0214)에 맞는 병합 브랜치로 먼저 검증하세요:`,
+    `  ${info.pushCommand}`,
+    `  just remote-check ${info.sha}`,
+    `필수 체크 4종(${info.requiredChecks.join(", ")}) 통과 후 master와 태그를 올리세요:`,
+    `  git push origin ${info.sha}:refs/heads/master v${version}`,
+  ].join("\n");
+};
+
 export const main = (argv) => {
   const options = parseArgs(argv);
   switch (options.command) {
@@ -469,9 +484,7 @@ export const main = (argv) => {
       process.stdout.write(`Stock Copilot ${from} → ${version}\n`);
       execute(releasePlan({ version, notesFile: options.notesFile }), options);
       if (options.dryRun === "run") {
-        process.stdout.write(
-          `끝났어요. 커밋과 태그를 올리세요: git push origin HEAD v${version}\n`,
-        );
+        process.stdout.write(`${releaseMergeGuide(version, "HEAD")}\n`);
       }
       return;
     }

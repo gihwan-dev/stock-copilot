@@ -10,6 +10,7 @@ import {
   buildPreflight,
   computeApproveBranch,
   computeMergeBranch,
+  computeReleaseBranch,
   runCli,
   syncMainCheckout,
 } from "../../workflow/merge-train.mjs";
@@ -237,4 +238,25 @@ test("syncMainCheckout detects behind primary checkout, fast-forwards on --apply
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+});
+
+test("computeReleaseBranch builds ADR 0214 cache-eligible merge/release-<version>-<12sha> branch and rejects bad versions", () => {
+  const sha = "a1b2c3d4e5f60123456789abcdef0123456789ab";
+  const result = computeReleaseBranch("0.5.36", sha);
+  assert.equal(result.id, "release-0.5.36");
+  assert.equal(result.sha, sha);
+  assert.equal(result.shortSha, "a1b2c3d4e5f6");
+  assert.equal(result.branch, "merge/release-0.5.36-a1b2c3d4e5f6");
+  assert.equal(result.cacheRestoreEligible, true);
+
+  for (const bad of ["v0.5.36", "0.5", "0.5.36-beta", ""]) {
+    assert.throws(
+      () => computeReleaseBranch(bad, sha),
+      /유효하지 않은 릴리스 버전/u,
+    );
+  }
+
+  const cliOut = runCli(["release-branch", "0.5.36", sha, "--format", "json"]);
+  assert.equal(cliOut.status, 0, cliOut.stderr);
+  assert.deepEqual(JSON.parse(cliOut.stdout), result);
 });

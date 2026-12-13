@@ -12,7 +12,7 @@ use crate::check_support::Finding;
 use crate::git_base::{self, BaseUse};
 use crate::git_hooks::commit_base::{MergeBase, merge_base_kind};
 
-use super::{Files, Rule, Scan, compare_files, scan};
+use super::{Files, RootScans, Rule, Scan, compare_files, scan};
 
 const APPROVAL_FILE: &str = "harness/test-diff/approvals.toml";
 const MASTER: &str = "refs/remotes/origin/master";
@@ -1777,25 +1777,37 @@ pub(super) fn apply(
     )
 }
 
-pub(super) fn apply_for_base_to(
+pub(super) fn apply_for_base_to_with_scans(
     context: (&Path, &str),
-    files: (&Files, &Files),
+    files: (&Files, &Files, Option<&RootScans>),
     findings: Findings,
     base_use: BaseUse,
     output: &mut impl Write,
 ) -> Result<Findings, String> {
     let (root, base) = context;
+    let (before, current, root_scans) = files;
     if findings.is_empty() {
         return Ok(findings);
     }
     let raw_findings = findings.clone();
     let mut approval_notes = Vec::new();
-    let remaining = apply_to(root, files, findings, base_use, &mut approval_notes)?;
+    let remaining = apply_to(
+        root,
+        (before, current),
+        findings,
+        base_use,
+        &mut approval_notes,
+    )?;
     if remaining.is_empty() {
         return Ok(remaining);
     }
     let mut bundle_notes = Vec::new();
-    match super::bundle::apply_to(root, base, files, &raw_findings, &mut bundle_notes)? {
+    match super::bundle::apply_to_with_scans(
+        (root, base),
+        (before, current, root_scans),
+        &raw_findings,
+        &mut bundle_notes,
+    )? {
         super::bundle::Outcome::Approved => {
             let _ignored = output.write_all(&bundle_notes);
             Ok(BTreeSet::new())
@@ -1810,21 +1822,45 @@ pub(super) fn apply_for_base_to(
     }
 }
 
-pub(super) fn apply_for_base(
-    root: &Path,
-    base: &str,
+pub(super) fn apply_for_base_to(
+    context: (&Path, &str),
     files: (&Files, &Files),
     findings: Findings,
     base_use: BaseUse,
+    output: &mut impl Write,
 ) -> Result<Findings, String> {
-    if !super::bundle::has_candidate_bundle(root, files.1) {
-        return apply(root, files.0, files.1, findings, base_use);
-    }
-    apply_for_base_to(
-        (root, base),
-        files,
+    apply_for_base_to_with_scans(
+        context,
+        (files.0, files.1, None),
         findings,
         base_use,
-        &mut std::io::stderr().lock(),
+        output,
     )
+}
+
+pub(super) fn apply_for_base_with_scans(
+    context: (&Path, &str),
+    files: (&Files, &Files, Option<&RootScans>),
+    findings: Findings,
+    base_use: BaseUse,
+) -> Result<Findings, String> {
+    if !super::bundle::has_candidate_bundle(context.0, files.1) {
+        return apply(context.0, files.0, files.1, findings, base_use);
+    }
+    match files.2 {
+        Some(root_scans) => apply_for_base_to_with_scans(
+            context,
+            (files.0, files.1, Some(root_scans)),
+            findings,
+            base_use,
+            &mut std::io::stderr().lock(),
+        ),
+        None => apply_for_base_to(
+            context,
+            (files.0, files.1),
+            findings,
+            base_use,
+            &mut std::io::stderr().lock(),
+        ),
+    }
 }

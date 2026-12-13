@@ -135,6 +135,7 @@
       "crates/adapters/broker-toss-schema/",
       "crates/adapters/broker-toss-trade/",
       "crates/adapters/broker-toss/",
+      "crates/adapters/opendart-tls/",
       "crates/adapters/platform-macos/",
       "crates/adapters/secrets-keychain/",
       "crates/adapters/sources/",
@@ -145,8 +146,10 @@
       "apps/desktop/src-tauri/",
       "crates/adapters/ai-claude-code/",
       "crates/adapters/ai-codex/",
+      "crates/adapters/opendart-tls/",
       "crates/adapters/platform-macos/",
       "crates/adapters/secrets-keychain/",
+      "crates/adapters/sources/",
       "crates/adapters/store-sqlite/",
       "crates/mcp-server/",
       "crates/scheduler/"
@@ -723,6 +726,124 @@
       "reason": "8종 0009 마이그레이션 인덱스·트리거 변조 사례마다 SQLCipher DB를 열고 재오픈하며 거부를 검증한다"
     },
     {
+      "binary": "store-sqlite",
+      "name": "migration_tests::corrupt_ledger_and_future_database_fail_open",
+      "triggers": [
+        "@cargo",
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/domain/",
+        "crates/application/",
+        "crates/adapters/store-sqlite/src/migration_tests.rs"
+      ],
+      "reason": "손상된 마이그레이션 원장과 미래 스키마 버전마다 독립 SQLCipher DB를 열고 닫힌 실패를 반복 검증한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "instrument_mapping_history_tests::open_and_history_reads_reject_tampered_event_seq_kind_and_action_columns",
+      "triggers": [
+        "@cargo",
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/adapters/store-sqlite/src/instrument_mapping_history_tests.rs",
+        "crates/testkit-ports/Cargo.toml",
+        "crates/testkit-ports/src/contracts.rs",
+        "crates/testkit-ports/src/contracts/instrument_mapping.rs",
+        "crates/testkit-ports/src/lib.rs"
+      ],
+      "reason": "다수 이벤트 시퀀스·종류·액션 컬럼 변조 사례마다 SQLCipher DB를 시드·재오픈하며 거부를 검증한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "instrument_mapping_history_tests::open_and_history_reads_reject_missing_action_and_next_fields_and_non_positive_seq",
+      "triggers": [
+        "@cargo",
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/adapters/store-sqlite/src/instrument_mapping_history_tests.rs",
+        "crates/testkit-ports/Cargo.toml",
+        "crates/testkit-ports/src/contracts.rs",
+        "crates/testkit-ports/src/contracts/instrument_mapping.rs",
+        "crates/testkit-ports/src/lib.rs"
+      ],
+      "reason": "다수 이벤트 누락 필드·비양수 시퀀스 변조 사례마다 SQLCipher DB를 시드·재오픈하며 거부를 검증한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "transactions_tests::transaction_corruption_fails_closed",
+      "triggers": [
+        "@cargo",
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/domain/",
+        "crates/application/",
+        "crates/testkit-ports/",
+        "crates/adapters/store-sqlite/src/transactions.rs",
+        "crates/adapters/store-sqlite/src/transactions/",
+        "crates/adapters/store-sqlite/src/transactions_tests.rs"
+      ],
+      "reason": "다수 거래 원장 손상 사례마다 독립 SQLCipher DB를 생성·변조·재오픈하며 닫힌 실패를 반복 검증한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "instrument_mapping_tests::open_and_operations_reject_corrupted_column_values",
+      "triggers": [
+        "@cargo",
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/adapters/store-sqlite/src/instrument_mapping_tests.rs"
+      ],
+      "reason": "다수 종목 매핑 컬럼 값 손상 사례마다 SQLCipher DB를 시드·재오픈하며 거부를 검증한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "instrument_mapping_tests::open_rejects_corrupted_issuer_cursor_with_intact_schema",
+      "triggers": [
+        "@cargo",
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/adapters/store-sqlite/src/instrument_mapping_tests.rs"
+      ],
+      "reason": "발급 커서 변조 사례마다 SQLCipher DB를 열고 닫힌 실패를 반복 검증한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "instrument_mapping_contract_tests::sqlite_store_passes_shared_concurrency_contracts_on_single_connection",
+      "triggers": [
+        "@cargo",
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/adapters/store-sqlite/src/instrument_mapping_contract_tests.rs",
+        "crates/testkit-ports/Cargo.toml",
+        "crates/testkit-ports/src/contracts.rs",
+        "crates/testkit-ports/src/contracts/instrument_mapping.rs",
+        "crates/testkit-ports/src/lib.rs"
+      ],
+      "reason": "단일 연결 종목 매핑 동시성 계약을 다수 독립 SQLCipher DB로 반복 검증한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "instrument_mapping_tests::large_ledger_reopens_and_resolves_indexed_entries_accurately",
+      "triggers": [
+        "@cargo",
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/adapters/store-sqlite/src/instrument_mapping_tests.rs"
+      ],
+      "reason": "대규모 종목 매핑 원장을 SQLCipher DB에 적재·재오픈하며 색인 조회 정확도를 검증한다"
+    },
+    {
+      "binary": "store-sqlite",
+      "name": "instrument_mapping_tests::injected_write_failures_and_zero_row_effects_roll_back_cleanly",
+      "triggers": [
+        "@cargo",
+        "@store-sqlite-core",
+        "@instrument-mapping-core",
+        "crates/adapters/store-sqlite/src/instrument_mapping_tests.rs"
+      ],
+      "reason": "쓰기 실패 주입과 무영향 갱신 사례마다 SQLCipher DB 롤백 무결성을 반복 검증한다"
+    },
+    {
       "binary": "broker-toss::http_surface",
       "name": "tests::external_consumers_cannot_construct_arbitrary_requests_or_origins",
       "triggers": [
@@ -806,6 +927,24 @@
       "reason": "모의 Tauri 앱 종료 이벤트와 비동기 정리 완료 대기를 실제 이벤트 루프에서 검증한다"
     },
     {
+      "binary": "src-tauri::bin/src-tauri",
+      "name": "product_bus_tests::product_event_bus_turns_each_new_signal_into_one_macos_notification",
+      "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-residency-exit"],
+      "reason": "모의 Tauri 앱과 이벤트 버스에서 신규 신호의 macOS 알림 변환을 실측 대기로 검증한다"
+    },
+    {
+      "binary": "src-tauri::bin/src-tauri",
+      "name": "pr7a_runtime_wiring_tests::rel8_warm_chat_prewarm_rejects_upgraded_cli_and_keeps_self_check_blocked",
+      "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-residency-exit"],
+      "reason": "전체 앱 런타임 조립과 SQLCipher DB·가짜 CLI로 업그레이드 CLI 차단 계약을 검증한다"
+    },
+    {
+      "binary": "src-tauri::bin/src-tauri",
+      "name": "pr7a_runtime_wiring_tests::rel8_warm_chat_rejects_corrupted_ledger_on_send_and_prewarm",
+      "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-residency-exit"],
+      "reason": "전체 앱 런타임 조립과 SQLCipher DB로 손상 원장 전송·예열 거부 계약을 검증한다"
+    },
+    {
       "binary": "src-tauri",
       "name": "antigravity::contract_tests::analysis_allows_denied_foreign_mcp_attempt",
       "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-antigravity"],
@@ -843,6 +982,18 @@
     },
     {
       "binary": "src-tauri",
+      "name": "antigravity::contract_tests::effort_flag_matches_model_capabilities_and_clamps_carbon_xhigh_to_high",
+      "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-antigravity"],
+      "reason": "가짜 Antigravity CLI 자식 프로세스를 모델별로 반복 기동해 effort 플래그 클램프 계약을 검증한다"
+    },
+    {
+      "binary": "src-tauri",
+      "name": "antigravity::contract_tests::shutdown_kills_every_running_group_and_refuses_to_start_another",
+      "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-antigravity"],
+      "reason": "가짜 Antigravity CLI 프로세스 그룹을 띄워 종료 시 일괄 정지·신규 기동 거부를 실측 대기로 검증한다"
+    },
+    {
+      "binary": "src-tauri",
       "name": "ai_runtime::web_model_tests::a_transient_failure_is_checked_again_on_a_request_after_the_retry_delay",
       "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-web-model"],
       "reason": "웹 모델 준비 검사에서 재시도 지연 경과 후 재검사 전이를 실측 타이머로 검증한다"
@@ -858,6 +1009,12 @@
       "name": "ai_runtime::web_model_tests::a_rejected_init_stays_blocked_until_the_collection_model_is_set_again",
       "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-web-model"],
       "reason": "웹 모델 준비 검사에서 초기화 거부 후 모델 재설정까지의 차단 유지를 실측 대기로 검증한다"
+    },
+    {
+      "binary": "src-tauri",
+      "name": "ai_runtime::web_model_tests::a_new_round_waits_for_the_running_check_so_only_one_check_runs_at_a_time",
+      "triggers": ["@cargo", "@src-tauri-core", "@src-tauri-web-model"],
+      "reason": "웹 모델 준비 검사에서 동시 라운드 직렬 대기를 실측 타이머로 검증한다"
     }
   ]
 }

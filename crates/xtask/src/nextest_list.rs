@@ -36,10 +36,11 @@ fn base_command(workspace: &Path, target_directory: Option<&Path>) -> Command {
     command
 }
 
-pub(crate) fn list_tests(
+pub(crate) fn list_tests_with_config(
     workspace: &Path,
     packages: &[String],
     target_directory: Option<&Path>,
+    cargo_config: &[String],
 ) -> Result<BTreeSet<String>, String> {
     let mut command = base_command(workspace, target_directory);
     if packages.is_empty() {
@@ -48,7 +49,18 @@ pub(crate) fn list_tests(
     for package in packages {
         command.arg("--package").arg(package);
     }
+    for entry in cargo_config {
+        command.arg("--config").arg(entry);
+    }
     run_list(workspace, command)
+}
+
+pub(crate) fn list_tests(
+    workspace: &Path,
+    packages: &[String],
+    target_directory: Option<&Path>,
+) -> Result<BTreeSet<String>, String> {
+    list_tests_with_config(workspace, packages, target_directory, &[])
 }
 
 pub(crate) fn list_tests_partitioned(

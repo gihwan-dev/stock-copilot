@@ -3,11 +3,16 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  macosCargoConfigArgs,
   macosOnlyFilter,
   macosUnifiedPackages,
   nextestFilter,
   readExclusions,
 } from "./linux/exclusions.mjs";
+import {
+  normalizeCargoLock,
+  readWorkspaceMemberNames,
+} from "./build-cache.mjs";
 import { concurrencyFlags } from "./node-test.mjs";
 
 export const MANIFEST_FILE = "harness/ci/slow-tests.json";
@@ -737,12 +742,88 @@ export const parseInvocation = (argv) => {
   return undefined;
 };
 
+const gitShowFile = (root, base, path) => {
+  const run = spawnSync(
+    "git",
+    ["--no-replace-objects", "show", `${base}:${path}`],
+    {
+      cwd: root,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
+  return run.status === 0 ? run.stdout : undefined;
+};
+
+export const normalizeCargoTomlWorkspaceVersion = (cargoTomlText) => {
+  if (typeof cargoTomlText !== "string") return undefined;
+  const normalized = cargoTomlText.replace(/\r\n/gu, "\n");
+  const sections = normalized.split(/(?=^\[[^\n]*\]\s*$)/mu);
+  let replaced = false;
+  const rewritten = sections.map((section) => {
+    if (!/^\[workspace\.package\]\s*(?:\n|$)/u.test(section)) return section;
+    const next = section.replace(
+      /^(\s*version\s*=\s*)"\d+\.\d+\.\d+"(\s*)$/mu,
+      (_, prefix, suffix) => {
+        replaced = true;
+        return `${prefix}"<workspace>"${suffix}`;
+      },
+    );
+    return next;
+  });
+  return replaced ? rewritten.join("") : undefined;
+};
+
+export const isWorkspaceVersionOnlyChange = (
+  root,
+  base,
+  path,
+  readBase = gitShowFile,
+) => {
+  if (path !== "Cargo.toml" && path !== "Cargo.lock") return false;
+  const currentPath = join(root, path);
+  if (!existsSync(currentPath)) return false;
+  const before = readBase(root, base, path);
+  if (typeof before !== "string") return false;
+  const after = readFileSync(currentPath, "utf8");
+  if (path === "Cargo.toml") {
+    const beforeNormalized = normalizeCargoTomlWorkspaceVersion(before);
+    const afterNormalized = normalizeCargoTomlWorkspaceVersion(after);
+    return (
+      beforeNormalized !== undefined &&
+      afterNormalized !== undefined &&
+      beforeNormalized === afterNormalized
+    );
+  }
+  try {
+    const members = readWorkspaceMemberNames(root);
+    return (
+      normalizeCargoLock(before, members) === normalizeCargoLock(after, members)
+    );
+  } catch {
+    return false;
+  }
+};
+
+export const filterVersionOnlyCargoChanges = (
+  root,
+  base,
+  lines,
+  readBase = gitShowFile,
+) =>
+  lines.filter(
+    (path) => !isWorkspaceVersionOnlyChange(root, base, path, readBase),
+  );
+
 export const modeFor = (root, selector) => {
   if (selector === ONLY_SLOW) return { kind: "only-slow" };
   if (selector === "") return { kind: "everything", reason: "base가 없다" };
   const changed = changedFiles(root, selector);
   return changed.problem === undefined
-    ? { kind: "gate", changed: changed.lines }
+    ? {
+        kind: "gate",
+        changed: filterVersionOnlyCargoChanges(root, selector, changed.lines),
+      }
     : { kind: "everything", reason: `git diff 실패: ${changed.problem}` };
 };
 
@@ -856,7 +937,11 @@ const main = (root, argv) => {
           linuxTest === "yes"
             ? [...exclusions.crates.map((entry) => entry.name), "xtask"]
             : undefined,
-          linuxTest === "yes" ? linuxTestCargoConfigArgs() : [],
+          linuxTest === "yes"
+            ? linuxTestCargoConfigArgs()
+            : macosOnly === "yes"
+              ? macosCargoConfigArgs()
+              : [],
         );
   report(mode, planned);
   if (planned.args === undefined) return 0;

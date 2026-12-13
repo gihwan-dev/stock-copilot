@@ -15,6 +15,8 @@ const COMMIT_SHA = /^[0-9a-f]{40}$/u;
 
 const TRAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 
+const RELEASE_VERSION = /^\d+\.\d+\.\d+$/u;
+
 const repoRoot = resolve(fileURLToPath(import.meta.url), "..", "..", "..");
 
 const cleanGitEnv = (env = process.env) => {
@@ -84,6 +86,13 @@ export const computeMergeBranch = (
     pushCommand: `git push origin ${sha}:${fullRef}`,
     requiredChecks: [...REQUIRED_CHECKS],
   };
+};
+
+export const computeReleaseBranch = (version, shaOrRef, options = {}) => {
+  if (typeof version !== "string" || !RELEASE_VERSION.test(version)) {
+    throw new Error(`유효하지 않은 릴리스 버전: ${version} (x.y.z 형식 필요)`);
+  }
+  return computeMergeBranch(`release-${version}`, shaOrRef, options);
 };
 
 export const computeApproveBranch = (id) => {
@@ -440,6 +449,7 @@ const parseFlags = (argv) => {
 const USAGE =
   "사용법:\n" +
   "  node harness/workflow/merge-train.mjs branch-name <ID> [SHA|REF] [--repo <경로>] [--format text|json]\n" +
+  "  node harness/workflow/merge-train.mjs release-branch <버전> [SHA|REF] [--repo <경로>] [--format text|json]\n" +
   "  node harness/workflow/merge-train.mjs preflight --id <ID> [--base <REF>] [--target <REF>] [--merge-commit <SHA>] [--test-diff] [--retire] [--repo <경로>] [--format text|json]\n" +
   "  node harness/workflow/merge-train.mjs sync-main-checkout [--check|--apply] [--remote-ref <REF>] [--repo <경로>] [--format text|json]\n";
 
@@ -470,6 +480,19 @@ export const runCli = (
       const id = positional[1] ?? flags.id;
       const shaOrRef = positional[2] ?? flags.sha ?? "HEAD";
       const info = computeMergeBranch(id, shaOrRef, { root, runGit });
+      return {
+        status: 0,
+        stdout:
+          format === "json"
+            ? `${JSON.stringify(info, undefined, 2)}\n`
+            : `${formatBranchText(info)}\n`,
+        stderr: "",
+      };
+    }
+    if (subcommand === "release-branch") {
+      const version = positional[1] ?? flags.version;
+      const shaOrRef = positional[2] ?? flags.sha ?? "HEAD";
+      const info = computeReleaseBranch(version, shaOrRef, { root, runGit });
       return {
         status: 0,
         stdout:
