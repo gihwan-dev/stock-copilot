@@ -217,6 +217,49 @@ fn scheduled_job_runs_and_full_inspection_get_their_own_lines() {
     );
 }
 
+#[test]
+fn a_closed_day_valuation_run_writes_a_market_closed_line_instead_of_a_failure() {
+    use crate::platform::job_settings::job_diagnosis;
+    use scheduler::{
+        DailyValuationJob, DailyValuationPort, JobError, JobExecutionRecord, JobRunOutcome,
+        ScheduledJob, ScheduledJobId, TodayValuation,
+    };
+    struct ClosedToday;
+    impl DailyValuationPort for ClosedToday {
+        fn record_today(
+            &self,
+            _now: Timestamp,
+        ) -> impl Future<Output = Result<TodayValuation, JobError>> + Send {
+            std::future::ready(Ok(TodayValuation::MarketClosed))
+        }
+        fn missing_days(
+            &self,
+            _now: Timestamp,
+        ) -> impl Future<Output = Result<Vec<domain::CalendarDate>, JobError>> + Send {
+            std::future::ready(Ok(Vec::new()))
+        }
+        fn recompute_day(
+            &self,
+            _day: domain::CalendarDate,
+        ) -> impl Future<Output = Result<(), JobError>> + Send {
+            std::future::ready(Ok(()))
+        }
+    }
+    let outcome =
+        tauri::async_runtime::block_on(DailyValuationJob::new(Arc::new(ClosedToday)).run(at()))
+            .map_or_else(JobRunOutcome::Failed, JobRunOutcome::Executed);
+    let record = JobExecutionRecord {
+        id: ScheduledJobId::DailyValuationSnapshot,
+        scheduled_for: at(),
+        evaluated_at: at(),
+        outcome,
+    };
+    assert_eq!(
+        format_line(at(), &DiagnosticEvent::Job(job_diagnosis(&record))),
+        "2027-01-15T17:00:00+09:00 job id=daily_valuation_snapshot result=executed summary=market_closed processed=0"
+    );
+}
+
 fn later(seconds: i64) -> Timestamp {
     Timestamp::from_parts(
         UnixSeconds::new(1_800_000_000_i64.checked_add(seconds).expect("시각")),

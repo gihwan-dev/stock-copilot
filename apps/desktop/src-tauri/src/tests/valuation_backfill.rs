@@ -20,6 +20,7 @@ use domain::{
     TransactionFilter, TransactionKind, TransactionPrice, UnixSeconds, ValuationSnapshot,
     valuation_time,
 };
+use scheduler::TodayValuation;
 use scheduler::{
     DailyValuationJob, DailyValuationPort, DisabledAiJobQueue, ExchangeMarketCalendar, JobError,
     JobRegistry, JobRunDetail, JobRunOutcome, ScheduledJob, ScheduledJobId, Scheduler,
@@ -444,8 +445,11 @@ struct BackfillPort {
 }
 
 impl DailyValuationPort for BackfillPort {
-    fn record_today(&self, _now: Timestamp) -> impl Future<Output = Result<(), JobError>> + Send {
-        ready(Ok(()))
+    fn record_today(
+        &self,
+        _now: Timestamp,
+    ) -> impl Future<Output = Result<TodayValuation, JobError>> + Send {
+        ready(Ok(TodayValuation::Recorded))
     }
 
     async fn missing_days(&self, now: Timestamp) -> Result<Vec<CalendarDate>, JobError> {
@@ -871,8 +875,11 @@ struct RunScopedPort {
 }
 
 impl DailyValuationPort for RunScopedPort {
-    fn record_today(&self, _now: Timestamp) -> impl Future<Output = Result<(), JobError>> + Send {
-        ready(Ok(()))
+    fn record_today(
+        &self,
+        _now: Timestamp,
+    ) -> impl Future<Output = Result<TodayValuation, JobError>> + Send {
+        ready(Ok(TodayValuation::Recorded))
     }
 
     async fn missing_days(&self, now: Timestamp) -> Result<Vec<CalendarDate>, JobError> {

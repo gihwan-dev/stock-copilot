@@ -256,8 +256,17 @@ impl<P: NewsRetentionPort> ScheduledJob for NewsRetentionJob<P> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TodayValuation {
+    Recorded,
+    MarketClosed,
+}
+
 pub trait DailyValuationPort: Send + Sync {
-    fn record_today(&self, now: Timestamp) -> impl Future<Output = Result<(), JobError>> + Send;
+    fn record_today(
+        &self,
+        now: Timestamp,
+    ) -> impl Future<Output = Result<TodayValuation, JobError>> + Send;
     fn missing_days(
         &self,
         now: Timestamp,
@@ -362,9 +371,11 @@ impl<P: DailyValuationPort> ScheduledJob for DailyValuationJob<P> {
             })?;
             let mut processed = 0_u32;
             let mut first_failure = None;
+            let mut summary = "valuation_recorded";
             if time_of_day >= record_time {
                 match self.port.record_today(now).await {
-                    Ok(()) => processed = processed.saturating_add(1),
+                    Ok(TodayValuation::Recorded) => processed = processed.saturating_add(1),
+                    Ok(TodayValuation::MarketClosed) => summary = "market_closed",
                     Err(error) => first_failure = Some(error),
                 }
             }
@@ -378,7 +389,7 @@ impl<P: DailyValuationPort> ScheduledJob for DailyValuationJob<P> {
             self.port.finish_backfill().await;
             match failed_days.describe(first_failure) {
                 Some(error) => Err(error),
-                None => Ok(JobRunDetail::new("valuation_recorded", processed)),
+                None => Ok(JobRunDetail::new(summary, processed)),
             }
         })
     }

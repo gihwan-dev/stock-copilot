@@ -8576,6 +8576,108 @@ mod holdings_job_assembly_tests {
         });
     }
 
+    fn closed_session(day: i64, market: &Market) -> MarketSession {
+        let information = match market {
+            Market::Kr => SessionInformation::Kr {
+                pre_market: None,
+                regular_market: None,
+                after_market: None,
+            },
+            Market::Us | Market::Unknown(_) => SessionInformation::Us {
+                day_market: None,
+                pre_market: None,
+                regular_market: None,
+                after_market: None,
+            },
+        };
+        MarketSession::try_new(at(day, 0).offset_calendar_date(), information).expect("휴장")
+    }
+
+    fn saturday_calendar(market: &Market, today: MarketSession) -> MarketCalendar {
+        MarketCalendar::try_new(session(2, market), today, session(5, market)).expect("달력")
+    }
+
+    fn today_valuation_with(
+        now: Timestamp,
+        kr: MarketCalendar,
+        us: MarketCalendar,
+    ) -> (
+        Assembly,
+        Result<scheduler::TodayValuation, scheduler::JobError>,
+    ) {
+        use tauri::Manager;
+        let assembly = assemble(now);
+        let ports = assembly.app.state::<Ports<HoldingJobPorts>>();
+        let script = ports.market_info.script_calendar();
+        tauri::async_runtime::block_on(async {
+            let _opened_kr = script.run((domain::KnownMarket::Kr,)).await;
+            let _opened_us = script.run((domain::KnownMarket::Us,)).await;
+        });
+        script.push(Ok(kr));
+        script.push(Ok(us));
+        let jobs = AppStoredJobs::<tauri::test::MockRuntime, HoldingJobPorts>::new(
+            assembly.app.handle().clone(),
+            assembly.repositories.clone(),
+        );
+        let result = tauri::async_runtime::block_on(jobs.record_today(now));
+        (assembly, result)
+    }
+
+    fn recorded_valuations(assembly: &Assembly) -> usize {
+        let window = TimeInterval::try_new(at(0, 0), at(6, 0)).expect("구간");
+        tauri::async_runtime::block_on(assembly.repositories.history(&AccountId::new(413), window))
+            .expect("평가 이력")
+            .len()
+    }
+
+    #[test]
+    fn daily_valuation_on_a_saturday_with_both_markets_closed_skips_without_recording() {
+        let (assembly, result) = today_valuation_with(
+            at(3, 16),
+            saturday_calendar(&Market::Kr, closed_session(3, &Market::Kr)),
+            saturday_calendar(&Market::Us, closed_session(3, &Market::Us)),
+        );
+        assert_eq!(result, Ok(scheduler::TodayValuation::MarketClosed));
+        assert_eq!(
+            recorded_valuations(&assembly),
+            0,
+            "휴장일에는 평가를 남기지 않는다"
+        );
+    }
+
+    #[test]
+    fn daily_valuation_with_only_the_korean_market_closed_is_not_market_closed() {
+        let (assembly, result) = today_valuation_with(
+            at(3, 16),
+            saturday_calendar(&Market::Kr, closed_session(3, &Market::Kr)),
+            saturday_calendar(&Market::Us, session(3, &Market::Us)),
+        );
+        assert_eq!(
+            result,
+            Err(scheduler::JobError::PortUnavailable(String::from(
+                "valuation-closes"
+            ))),
+            "한쪽 시장만 쉬면 계좌 평가로 들어가 종가 경로까지 간다"
+        );
+        assert_eq!(recorded_valuations(&assembly), 0);
+    }
+
+    #[test]
+    fn daily_valuation_with_a_mismatched_calendar_still_fails_without_recording() {
+        let (assembly, result) = today_valuation_with(
+            at(3, 16),
+            saturday_calendar(&Market::Us, closed_session(3, &Market::Us)),
+            saturday_calendar(&Market::Us, closed_session(3, &Market::Us)),
+        );
+        assert_eq!(
+            result,
+            Err(scheduler::JobError::ExecutionFailed(String::from(
+                "CalendarMismatch"
+            )))
+        );
+        assert_eq!(recorded_valuations(&assembly), 0);
+    }
+
     #[test]
     fn a_failed_briefing_fails_the_job_and_writes_its_diagnosis_line() {
         use tauri::Manager;
