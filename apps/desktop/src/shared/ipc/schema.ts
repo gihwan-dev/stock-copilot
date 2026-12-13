@@ -132,6 +132,7 @@ export type AccountRef = string & Brand<"AccountRef">;
 export type ClockTime = string & Brand<"ClockTime">;
 export type ConfigPathText = string & Brand<"ConfigPathText">;
 export type ContactText = string & Brand<"ContactText">;
+export type StoredContactText = string & Brand<"StoredContactText">;
 export type AliasText = string & Brand<"AliasText">;
 export type PrincipleText = string & Brand<"PrincipleText">;
 
@@ -162,7 +163,43 @@ export const configPathSchema = z
   .max(1024)
   .regex(/^[/~]/u)
   .brand<"ConfigPathText">();
-export const contactSchema = z.email().max(254).brand<"ContactText">();
+const contactPrefixBytes = "StockCopilot ".length;
+const contactMaxBytes = 256;
+const contactEmailCore =
+  /^[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}$/u;
+const contactEmailToken = (token: string): boolean => {
+  const wrapped =
+    (token.startsWith("<") && token.endsWith(">")) ||
+    (token.startsWith("(") && token.endsWith(")"));
+  return contactEmailCore.test(wrapped ? token.slice(1, -1) : token);
+};
+const contactAllowed = (text: string): boolean => {
+  if (!/^[\x20-\x7E]+$/u.test(text)) return false;
+  const tokens = text.split(" ").filter((token) => token !== "");
+  const emails = tokens.filter(contactEmailToken);
+  if (emails.length !== 1) return false;
+  if (tokens.length === 1)
+    return text.length <= contactMaxBytes - contactPrefixBytes;
+  const others = tokens.filter((token) => !contactEmailToken(token));
+  return (
+    text.length <= contactMaxBytes &&
+    others.every((token) => !token.includes("@")) &&
+    others.some((token) => /[A-Za-z]/u.test(token))
+  );
+};
+const contactSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .refine(contactAllowed)
+  .brand<"ContactText">();
+export const storedContactSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(contactMaxBytes)
+  .regex(/^[\x20-\x7E]+$/u)
+  .brand<"StoredContactText">();
 export const aliasSchema = z
   .string()
   .trim()

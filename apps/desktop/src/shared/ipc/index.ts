@@ -13,6 +13,7 @@ export { parseTickerField, type AccountRef, type AppVersion } from "./schema";
 export type { ClockTime, CommandError, CommandFailureReason } from "./schema";
 export type { ConfigPathText, ContactText, CoreUiEvent } from "./schema";
 export type { OpenExternalResult, PrincipleText, SecretText } from "./schema";
+export type { StoredContactText } from "./schema";
 export { readWidgetLayout, type HorizonOption } from "./settings-schema";
 export type {
   OrderPermissionState,

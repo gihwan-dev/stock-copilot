@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useId } from "react";
 import type {
   AliasRow,
   ContactText,
@@ -66,10 +67,16 @@ export type NewsSaver = {
 
 export const useNewsSaver = (client: SettingsClient): NewsSaver => {
   const queryClient = useQueryClient();
+  const mutationKey = [...newsKey, "save", useId()] as const;
   const mutation = useMutation({
+    mutationKey,
     mutationFn: (change: NewsChange) => applyNews(client, change),
-    onSuccess: (reply): NewsReply | undefined =>
-      reply.kind === "ok"
+    onSuccess: (reply, change): NewsReply | undefined =>
+      reply.kind === "ok" &&
+      queryClient
+        .getMutationCache()
+        .findAll({ mutationKey, exact: true })
+        .at(-1)?.state.variables === change
         ? queryClient.setQueryData<NewsReply>(newsKey, reply)
         : undefined,
   });
