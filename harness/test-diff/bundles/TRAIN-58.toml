@@ -1,0 +1,20 @@
+task = "TRAIN-58"
+base_commit = "93bf6b531eca3de708c73968d0fc69e117e0aae8"
+merge_head = "a8396562c5257e029ec5d6bbd6aecc54b5cb0072"
+reason = "휴장일 일일 평가 market_closed(항목 244, PR #115, AI-20): DailyValuationPort::record_today 반환형이 TodayValuation 이 되어 기존 시험 가짜 포트 4곳이 Ok(()) 대신 Ok(TodayValuation::Recorded) 를 돌려줌. 단언 변경 없음, 독립 리뷰 1회 확인"
+findings = [
+  "test-diff:support-modified:scheduler code_jobs_tests::impl impl DailyValuationPort for EdgeFailingValuation",
+  "test-diff:support-modified:scheduler code_jobs_tests::impl impl DailyValuationPort for ScriptedValuation",
+  "test-diff:support-modified:src-tauri tests::valuation_backfill::impl impl DailyValuationPort for BackfillPort",
+  "test-diff:support-modified:src-tauri tests::valuation_backfill::impl impl DailyValuationPort for RunScopedPort",
+]
+
+[[file]]
+path = "apps/desktop/src-tauri/src/tests/valuation_backfill.rs"
+before_sha256 = "9a9fa0cbd6f5e5d7b393f35b3f3903fa16b55d3468a71ae9dffcb003d982ec1f"
+after_sha256 = "c9bd27386b3e4db8411914f5d2fa417cb2c9c395a6b3f154d2251cdf3e64d665"
+
+[[file]]
+path = "crates/scheduler/src/code_jobs_tests.rs"
+before_sha256 = "68b21edb18fa89aac6d0ac5c2667891cef5180fb7f4d595a66869ffe30f333c0"
+after_sha256 = "231c6f6da46837ab67a77c8f0ac48c2e2af35e3d2c89866e22ad1e952d0ee5df"
