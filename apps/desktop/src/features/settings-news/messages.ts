@@ -116,17 +116,19 @@ const catalog = {
     ko: "SEC에 연결돼 미국 보유 종목 공시를 받고 있어요." as UiText,
   },
   "news.route.sec.failing": {
-    ko: "SEC에 연결하지 못했어요. 연락처 이메일을 확인해 주세요." as UiText,
+    ko: "SEC에 연결하지 못했어요. 영문 이름과 이메일을 확인해 주세요." as UiText,
   },
   "news.keyInvalid": {
     ko: "키 형식이 맞지 않아요. 다시 복사해 붙여 넣으세요." as UiText,
   },
   "news.secTitle": { ko: "SEC 연락처" as UiText },
-  "news.secLabel": { ko: "연락처 이메일" as UiText },
+  "news.secLabel": { ko: "영문 이름과 이메일" as UiText },
   "news.secHint": {
-    ko: "연락처를 넣으면 미국 공시 수집이 켜져요. 비우면 꺼져요." as UiText,
+    ko: "넣으면 미국 공시 수집과 미국 종목 재무 채점이 켜지고, 비우면 꺼져요. 예: Hong Gildong name@example.com, 이메일만 적어도 돼요." as UiText,
   },
-  "news.secInvalid": { ko: "이메일 주소 형식으로 적어 주세요." as UiText },
+  "news.secInvalid": {
+    ko: "형식이 맞지 않아요. 영문 이름과 이메일을 띄어 적거나 이메일만 적어 주세요. 예: Hong Gildong name@example.com" as UiText,
+  },
   "news.wakeTitle": { ko: "AI를 깨우는 기준" as UiText },
   "news.wakeDisclosure": {
     ko: "보유 종목의 긴급·높음 등급 공시는 바로 알려요." as UiText,

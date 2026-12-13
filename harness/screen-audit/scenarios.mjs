@@ -231,7 +231,8 @@ export const scenarios = {
       }),
     act: async (helpers) => {
       await helpers.waitText("예시바이오");
-      await helpers.click("새 종목 후보");
+      if (typeof globalThis.ResizeObserver === "function")
+        await helpers.click("새 종목 후보");
       await helpers.waitText("삼성바이오로직스우선주");
     },
   },

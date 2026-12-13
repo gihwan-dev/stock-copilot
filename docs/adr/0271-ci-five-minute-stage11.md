@@ -1,4 +1,4 @@
-# ADR 0270: CI 5분 단축 11차 — `merge-gate-macos` 증분 역효과 해소·외부 9크레이트 `-O2` 통일·`build-dist` mtime 보존·`test-diff` 번들 `RootScans` 재사용·느린 테스트 정밀화 및 릴리스 캐시 복원 정상화
+# ADR 0271: CI 5분 단축 11차 — `merge-gate-macos` 증분 역효과 해소·외부 9크레이트 `-O2` 통일·`build-dist` mtime 보존·`test-diff` 번들 `RootScans` 재사용·느린 테스트 정밀화 및 릴리스 캐시 복원 정상화
 
 - 상태: 제안
 - 날짜: 2026-12-13
