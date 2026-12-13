@@ -505,6 +505,10 @@ test("최대화·독립 프레임·정적 배치에서도 로딩 슬롯은 같�
     try {
       await fallback.goto(target.url + "?s=home-research-stress");
       await fallback.waitForFunction(() => globalThis.auditState !== undefined);
+      assert.equal(
+        await fallback.evaluate(() => globalThis.auditState),
+        "ready",
+      );
       const section = fallback.locator('section[data-tab-id="candidates"]');
       await expect(section).toHaveCount(1);
       await expect(fallback.locator(".flexlayout__tab_button")).toHaveCount(0);
