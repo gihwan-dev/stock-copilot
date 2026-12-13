@@ -58,11 +58,22 @@ const ContactField = (props: {
     />
   );
 
-export const ContactCard = (props: {
+type ContactProps = {
   readonly contact: ContactText | null;
   readonly route: RouteState | undefined;
   readonly save: Save;
-}): ReactElement => {
+};
+
+export const ContactCard = (props: ContactProps): ReactElement => (
+  <ContactEditor
+    key={props.contact ?? ""}
+    contact={props.contact}
+    route={props.route}
+    save={props.save}
+  />
+);
+
+const ContactEditor = (props: ContactProps): ReactElement => {
   const [value, setValue] = useState(() => initialContact(props.contact));
   const [invalid, setInvalid] = useState<"valid" | "invalid">("valid");
   const submit = (): void => {

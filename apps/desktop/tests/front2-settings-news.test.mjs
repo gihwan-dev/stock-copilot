@@ -161,10 +161,10 @@ test("N-14: the SEC contact is validated, saved and cleared with null", async ()
   const w = bundle.open();
   w.mount(w.makeFake());
   await until(w, "SEC 연락처");
-  const field = () => inputs(w, "연락처 이메일")[0];
+  const field = () => inputs(w, "영문 이름과 이메일")[0];
   w.fireEvent.change(field(), { target: { value: "not-an-email" } });
   w.fireEvent.click(buttonAfter(w, field(), "저장"));
-  await until(w, "이메일 주소 형식으로");
+  await until(w, "영문 이름과 이메일을 띄어 적거나");
   assert.equal(calls(w, "setSecContact").length, 0);
   w.fireEvent.change(field(), { target: { value: "me@example.com" } });
   w.fireEvent.click(buttonAfter(w, field(), "저장"));
@@ -174,6 +174,66 @@ test("N-14: the SEC contact is validated, saved and cleared with null", async ()
   w.fireEvent.click(buttonAfter(w, field(), "저장"));
   await waitCalls(w, "setSecContact", 2);
   assert.equal(firstArg(w, "setSecContact", 1), null);
+  w.cleanup();
+});
+
+test("N-14: a name and email SEC contact is saved, read back and bounded", async () => {
+  const w = bundle.open();
+  w.mount(w.makeFake());
+  await until(w, "SEC 연락처");
+  assert.ok(w.document.body.textContent.includes("미국 종목 재무 채점"));
+  const field = () => inputs(w, "영문 이름과 이메일")[0];
+  const save = (value) => {
+    w.fireEvent.change(field(), { target: { value } });
+    w.fireEvent.click(buttonAfter(w, field(), "저장"));
+  };
+  for (const refused of [
+    "홍길동 name@example.com",
+    "123 name@example.com",
+    "Hong a@example.com b@example.com",
+    `${"H".repeat(242)} name@example.com`,
+  ]) {
+    save(refused);
+    await until(w, "영문 이름과 이메일을 띄어 적거나");
+  }
+  assert.equal(calls(w, "setSecContact").length, 0);
+  save("  Hong Gildong name@example.com  ");
+  await waitCalls(w, "setSecContact", 1);
+  assert.equal(firstArg(w, "setSecContact"), "Hong Gildong name@example.com");
+  await w.waitFor(() => {
+    if (field().value !== "Hong Gildong name@example.com")
+      throw new Error("waiting for the stored contact");
+  });
+  assert.ok(!w.document.body.textContent.includes("영문 이름과 이메일을 띄어"));
+  save("HONG GILDONG <name@example.com>");
+  await waitCalls(w, "setSecContact", 2);
+  assert.equal(
+    firstArg(w, "setSecContact", 1),
+    "HONG GILDONG <name@example.com>",
+  );
+  w.cleanup();
+});
+
+test("N-14: the SEC contact field follows a reloaded reply", async () => {
+  const w = bundle.open();
+  let contact = "Hong Gildong name@example.com";
+  const base = w.makeFake();
+  const { client } = w.mount(
+    w.makeFake({
+      newsSettings: () => base.setSecContact(contact),
+    }),
+  );
+  const field = () => inputs(w, "영문 이름과 이메일")[0];
+  await w.waitFor(() => {
+    if (field()?.value !== "Hong Gildong name@example.com")
+      throw new Error("waiting for the loaded contact");
+  });
+  contact = "me@example.com";
+  await client.invalidateQueries();
+  await w.waitFor(() => {
+    if (field().value !== "me@example.com")
+      throw new Error("waiting for the reloaded contact");
+  });
   w.cleanup();
 });
 
