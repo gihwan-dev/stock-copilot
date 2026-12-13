@@ -308,6 +308,97 @@ test("N-14: an earlier SEC contact reply keeps the newer draft and its focus", a
   w.cleanup();
 });
 
+const reversedSaves = async (w, newer) => {
+  const base = w.makeFake();
+  const pending = [];
+  w.mount(
+    w.makeFake({
+      setSecContact: (c) =>
+        new Promise((resolve) => {
+          pending.push(() =>
+            resolve(
+              c === "c@example.com" ? newer(base, c) : base.setSecContact(c),
+            ),
+          );
+        }),
+    }),
+  );
+  await until(w, "SEC 연락처");
+  const field = () => inputs(w, "영문 이름과 이메일")[0];
+  const save = (value) => {
+    w.fireEvent.change(field(), { target: { value } });
+    w.fireEvent.click(buttonAfter(w, field(), "저장"));
+  };
+  save("b@example.com");
+  await w.waitFor(() => {
+    if (pending.length !== 1) throw new Error("waiting for the first save");
+  });
+  save("c@example.com");
+  await w.waitFor(() => {
+    if (pending.length !== 2) throw new Error("waiting for the second save");
+  });
+  pending[1]();
+  return { field, late: pending[0] };
+};
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+test("N-14: a late earlier SEC contact success does not undo the newer saved contact", async () => {
+  const w = bundle.open();
+  const { field, late } = await reversedSaves(w, (base, c) =>
+    base.setSecContact(c),
+  );
+  await until(w, "저장했어요");
+  assert.equal(field().value, "c@example.com");
+  late();
+  await settle();
+  assert.equal(field().value, "c@example.com");
+  assert.ok(w.document.body.textContent.includes("저장했어요"));
+  assert.ok(!w.document.body.textContent.includes("저장하지 못했어요"));
+  w.cleanup();
+});
+
+test("N-14: a late earlier SEC contact success keeps the newer failed contact to retry", async () => {
+  const w = bundle.open();
+  const { field, late } = await reversedSaves(w, () =>
+    w.failedReply("retryable"),
+  );
+  await until(w, "저장하지 못했어요");
+  assert.equal(field().value, "c@example.com");
+  late();
+  await settle();
+  assert.equal(field().value, "c@example.com");
+  assert.ok(w.document.body.textContent.includes("저장하지 못했어요"));
+  assert.ok(!w.document.body.textContent.includes("저장했어요"));
+  w.cleanup();
+});
+
+test("N-14: a SEC contact edited back to the stored value follows later outside changes", async () => {
+  const w = bundle.open();
+  let contact = "a@example.com";
+  const base = w.makeFake();
+  const { client } = w.mount(
+    w.makeFake({
+      newsSettings: () => base.setSecContact(contact),
+    }),
+  );
+  const field = () => inputs(w, "영문 이름과 이메일")[0];
+  await fieldValue(w, field, "a@example.com", "waiting for the loaded contact");
+  w.fireEvent.change(field(), { target: { value: "a1@example.com" } });
+  assert.equal(field().value, "a1@example.com");
+  w.fireEvent.change(field(), { target: { value: "a@example.com" } });
+  w.fireEvent.blur(field());
+  contact = "d@example.com";
+  await client.invalidateQueries();
+  await fieldValue(
+    w,
+    field,
+    "d@example.com",
+    "waiting for the outside contact",
+  );
+  w.cleanup();
+});
+
 test("N-14: saving a padded copy of the stored contact tidies the field", async () => {
   const w = bundle.open();
   const base = w.makeFake();

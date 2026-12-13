@@ -187,7 +187,7 @@ const contactAllowed = (text: string): boolean => {
     others.some((token) => /[A-Za-z]/u.test(token))
   );
 };
-export const contactSchema = z
+const contactSchema = z
   .string()
   .trim()
   .min(1)

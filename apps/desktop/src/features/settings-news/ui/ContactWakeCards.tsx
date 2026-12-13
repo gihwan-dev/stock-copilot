@@ -83,14 +83,18 @@ const followContact = (
   draft: state.draft.kind === "editing" ? state.draft : { kind: "synced" },
 });
 
-const editDraft = (state: ContactState, value: InputValue): ContactState => ({
-  seen: state.seen,
-  draft: {
-    kind: "editing",
-    value,
-    invalid: state.draft.kind === "editing" ? state.draft.invalid : "valid",
-  },
-});
+const editDraft = (state: ContactState, value: InputValue): ContactState =>
+  value === asInput(state.seen)
+    ? { seen: state.seen, draft: { kind: "synced" } }
+    : {
+        seen: state.seen,
+        draft: {
+          kind: "editing",
+          value,
+          invalid:
+            state.draft.kind === "editing" ? state.draft.invalid : "valid",
+        },
+      };
 
 type Submission = {
   readonly draft: ContactDraft;
