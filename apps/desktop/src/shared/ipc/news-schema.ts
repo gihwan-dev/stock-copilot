@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { parseTimestamp } from "../lib";
 import { toggleSchema } from "./ai-schema";
-import { aliasSchema, contactSchema, tickerSchema } from "./schema";
+import { aliasSchema, storedContactSchema, tickerSchema } from "./schema";
 
 const newsSources = [
   "KindDisclosure",
@@ -108,7 +108,7 @@ export const newsSettingsSchema = z
       })
       .strict()
       .readonly(),
-    sec_contact: contactSchema.nullable(),
+    sec_contact: storedContactSchema.nullable(),
     wake: wakeSchema,
     aliases: z.array(aliasRowSchema).readonly(),
     routes: routesSchema.optional(),

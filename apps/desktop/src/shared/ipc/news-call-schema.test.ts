@@ -45,15 +45,31 @@ test.each([
 test.each([
   [""],
   ["   "],
-  ["not-an-email"],
   ["Jürgen name@example.com"],
   ["Hong name@exämple.com"],
   ["Hong\tname@example.com"],
   ["Hong\nname@example.com"],
+  [`${"H".repeat(245)} me@example.com`],
+])("the SEC contact %j is refused as input and as a stored value", (input) => {
+  expect(parseContact(input).kind).toBe("err");
+  expect(
+    newsSettingsSchema.safeParse({
+      ...responses.getNewsSettings,
+      sec_contact: input,
+    }).success,
+  ).toBe(false);
+});
+
+test.each([
+  ["not-an-email"],
   ["Hong Gildong"],
   ["a@example.com b@example.com"],
   ["Hong a@example.com b@example.com"],
   ["123 name@example.com"],
+  ["123 user@example.com"],
+  ["a'b@example.com"],
+  [`${"a".repeat(232)}@example.com`],
+  [`${"a".repeat(242)}@example.com`],
   ["Hong name@example"],
   ["Hong name@example.c"],
   ["Hong name@example.123"],
@@ -64,15 +80,32 @@ test.each([
   ["Hong @example.com"],
   ["Hong at@home name@example.com"],
   ["Hong <name@example.com"],
-])("the SEC contact %j is refused", (input) => {
-  expect(parseContact(input).kind).toBe("err");
-  expect(
-    newsSettingsSchema.safeParse({
+])(
+  "the SEC contact %j is refused as input but read back as stored",
+  (input) => {
+    expect(parseContact(input).kind).toBe("err");
+    const reply = newsSettingsSchema.safeParse({
       ...responses.getNewsSettings,
       sec_contact: input,
-    }).success,
-  ).toBe(false);
-});
+    });
+    expect(reply.success && reply.data.sec_contact).toBe(input);
+  },
+);
+
+test.each([
+  ["  a'b@example.com  ", "a'b@example.com"],
+  [`${"H".repeat(241)} me@example.com`, `${"H".repeat(241)} me@example.com`],
+])(
+  "a stored SEC contact %j keeps the backend trim and byte limits",
+  (input, stored) => {
+    const reply = newsSettingsSchema.safeParse({
+      ...responses.getNewsSettings,
+      sec_contact: input,
+    });
+    expect(reply.success && reply.data.sec_contact).toBe(stored);
+    expect(stored.length).toBeLessThanOrEqual(256);
+  },
+);
 
 test("the SEC contact length limits leave room for the app name prefix", () => {
   const domain = "@example.com";

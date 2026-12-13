@@ -132,6 +132,7 @@ export type AccountRef = string & Brand<"AccountRef">;
 export type ClockTime = string & Brand<"ClockTime">;
 export type ConfigPathText = string & Brand<"ConfigPathText">;
 export type ContactText = string & Brand<"ContactText">;
+export type StoredContactText = string & Brand<"StoredContactText">;
 export type AliasText = string & Brand<"AliasText">;
 export type PrincipleText = string & Brand<"PrincipleText">;
 
@@ -192,6 +193,13 @@ export const contactSchema = z
   .min(1)
   .refine(contactAllowed)
   .brand<"ContactText">();
+export const storedContactSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(contactMaxBytes)
+  .regex(/^[\x20-\x7E]+$/u)
+  .brand<"StoredContactText">();
 export const aliasSchema = z
   .string()
   .trim()

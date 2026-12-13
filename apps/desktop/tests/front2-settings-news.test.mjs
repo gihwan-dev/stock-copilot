@@ -237,6 +237,148 @@ test("N-14: the SEC contact field follows a reloaded reply", async () => {
   w.cleanup();
 });
 
+const fieldValue = (w, field, expected, reason) =>
+  w.waitFor(() => {
+    if (field()?.value !== expected) throw new Error(reason);
+  });
+
+test("N-14: a stored contact the input rule refuses is still shown and editable", async () => {
+  const w = bundle.open();
+  const base = w.makeFake();
+  const sent = [];
+  w.mount(
+    w.makeFake({
+      newsSettings: () => base.setSecContact("a'b@example.com"),
+      setSecContact: (c) => {
+        sent.push(c);
+        return base.setSecContact(c);
+      },
+    }),
+  );
+  const field = () => inputs(w, "영문 이름과 이메일")[0];
+  await fieldValue(
+    w,
+    field,
+    "a'b@example.com",
+    "waiting for the stored contact",
+  );
+  assert.ok(
+    !w.document.body.textContent.includes(
+      "뉴스·데이터 설정을 불러오지 못했어요",
+    ),
+  );
+  w.fireEvent.change(field(), { target: { value: "" } });
+  w.fireEvent.click(buttonAfter(w, field(), "저장"));
+  await w.waitFor(() => {
+    if (sent.length !== 1) throw new Error("waiting for the cleared contact");
+  });
+  assert.equal(sent[0], null);
+  w.cleanup();
+});
+
+test("N-14: an earlier SEC contact reply keeps the newer draft and its focus", async () => {
+  const w = bundle.open();
+  const base = w.makeFake();
+  const pending = [];
+  w.mount(
+    w.makeFake({
+      setSecContact: (c) =>
+        new Promise((resolve) => {
+          pending.push(() => resolve(base.setSecContact(c)));
+        }),
+    }),
+  );
+  await until(w, "SEC 연락처");
+  const field = () => inputs(w, "영문 이름과 이메일")[0];
+  const input = field();
+  const button = buttonAfter(w, input, "저장");
+  w.fireEvent.change(input, { target: { value: "other@example.com" } });
+  w.fireEvent.click(button);
+  await w.waitFor(() => {
+    if (pending.length !== 1) throw new Error("waiting for the pending save");
+  });
+  input.focus();
+  w.fireEvent.change(input, { target: { value: "next@example.com" } });
+  pending[0]();
+  await until(w, "저장했어요");
+  assert.equal(field(), input);
+  assert.equal(buttonAfter(w, field(), "저장"), button);
+  assert.equal(input.value, "next@example.com");
+  assert.equal(w.document.activeElement, input);
+  w.cleanup();
+});
+
+test("N-14: saving a padded copy of the stored contact tidies the field", async () => {
+  const w = bundle.open();
+  const base = w.makeFake();
+  const sent = [];
+  w.mount(
+    w.makeFake({
+      newsSettings: () => base.setSecContact("me@example.com"),
+      setSecContact: (c) => {
+        sent.push(c);
+        return base.setSecContact(c);
+      },
+    }),
+  );
+  const field = () => inputs(w, "영문 이름과 이메일")[0];
+  await fieldValue(
+    w,
+    field,
+    "me@example.com",
+    "waiting for the stored contact",
+  );
+  w.fireEvent.change(field(), { target: { value: " me@example.com " } });
+  w.fireEvent.click(buttonAfter(w, field(), "저장"));
+  assert.equal(field().value, "me@example.com");
+  await until(w, "저장했어요");
+  assert.deepEqual(sent, ["me@example.com"]);
+  assert.equal(field().value, "me@example.com");
+  w.cleanup();
+});
+
+test("N-14: an idle SEC contact field follows outside changes back to earlier values and null", async () => {
+  const w = bundle.open();
+  let contact = "me@example.com";
+  const base = w.makeFake();
+  const { client } = w.mount(
+    w.makeFake({
+      newsSettings: () => base.setSecContact(contact),
+      setSecContact: (c) => base.setSecContact(c),
+    }),
+  );
+  const field = () => inputs(w, "영문 이름과 이메일")[0];
+  await fieldValue(
+    w,
+    field,
+    "me@example.com",
+    "waiting for the loaded contact",
+  );
+  w.fireEvent.change(field(), { target: { value: "other@example.com" } });
+  w.fireEvent.click(buttonAfter(w, field(), "저장"));
+  await until(w, "저장했어요");
+  assert.equal(field().value, "other@example.com");
+  await client.invalidateQueries();
+  await fieldValue(
+    w,
+    field,
+    "me@example.com",
+    "waiting for the earlier contact",
+  );
+  contact = null;
+  await client.invalidateQueries();
+  await fieldValue(w, field, "", "waiting for the cleared contact");
+  contact = "Hong Gildong name@example.com";
+  await client.invalidateQueries();
+  await fieldValue(
+    w,
+    field,
+    "Hong Gildong name@example.com",
+    "waiting for the outside contact",
+  );
+  w.cleanup();
+});
+
 test("N-14: wake criteria are sent whole, disclosures always wake", async () => {
   const w = bundle.open();
   w.mount(w.makeFake());
