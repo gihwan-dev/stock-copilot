@@ -1,6 +1,6 @@
 use crate::{
     AiEvent, AiEventStream, AiRunId, InformationError, IsolationCheck, IsolationFailure,
-    RunPurpose, StreamFailureKind, SystemPortError, WriteCompleted,
+    ProcessEnd, RunPurpose, StreamFailureKind, SystemPortError, TurnFailure, WriteCompleted,
 };
 use domain::{
     BriefingId, BriefingKind, InformationSource, NormalizedUrl, Timestamp, UntrustedText,
@@ -52,6 +52,60 @@ impl BriefingDiagnosis {
             Self::PromptRejected => BriefingFailure::PromptRejected,
             Self::FormatRejected => BriefingFailure::FormatRejected,
         }
+    }
+
+    #[must_use]
+    pub const fn retry(self) -> BriefingRetry {
+        match self {
+            Self::ProviderUnavailable(ProviderFailure::Streaming(_, Some(kind))) => {
+                stream_retry(kind)
+            }
+            Self::ProviderUnavailable(
+                ProviderFailure::Start(_) | ProviderFailure::Streaming(_, None),
+            )
+            | Self::IsolationRejected(_)
+            | Self::RateLimited
+            | Self::EmptyResult
+            | Self::PromptRejected
+            | Self::FormatRejected => BriefingRetry::Permanent,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BriefingRetry {
+    Transient,
+    Permanent,
+}
+
+const fn stream_retry(kind: StreamFailureKind) -> BriefingRetry {
+    match kind {
+        StreamFailureKind::TurnFailed(TurnFailure::Overloaded | TurnFailure::ServerError)
+        | StreamFailureKind::ProcessEnded(
+            ProcessEnd::Signal(_) | ProcessEnd::KilledAfterGrace | ProcessEnd::StatusUnknown,
+        )
+        | StreamFailureKind::IdleTimeout
+        | StreamFailureKind::Disconnected => BriefingRetry::Transient,
+        StreamFailureKind::TurnFailed(
+            TurnFailure::Authentication
+            | TurnFailure::Billing
+            | TurnFailure::UsageLimit
+            | TurnFailure::InvalidRequest
+            | TurnFailure::MaxTurns
+            | TurnFailure::ExecutionError
+            | TurnFailure::Other,
+        )
+        | StreamFailureKind::ProcessEnded(ProcessEnd::Code(_))
+        | StreamFailureKind::LineTooLong
+        | StreamFailureKind::MalformedJson
+        | StreamFailureKind::EmptyLine
+        | StreamFailureKind::UnexpectedShape
+        | StreamFailureKind::FieldTooLong
+        | StreamFailureKind::InvalidValue
+        | StreamFailureKind::OutOfOrder
+        | StreamFailureKind::IsolationRegressed
+        | StreamFailureKind::PreflightMismatch
+        | StreamFailureKind::MissingReply => BriefingRetry::Permanent,
     }
 }
 

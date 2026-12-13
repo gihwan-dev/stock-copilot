@@ -159,9 +159,15 @@ impl JobRecordSink for QueuedJobRecords {
 #[must_use]
 pub fn job_diagnosis(record: &JobExecutionRecord) -> application::JobDiagnosis {
     let note = match &record.outcome {
-        JobRunOutcome::Executed(detail) => application::JobRunNote::Executed {
-            summary: application::DiagnosticText::new(&detail.summary_code),
-            processed: JobItemCount::new(detail.processed_items),
+        JobRunOutcome::Executed(detail) => match detail.attempt {
+            scheduler::JobAttempt::First => application::JobRunNote::Executed {
+                summary: application::DiagnosticText::new(&detail.summary_code),
+                processed: JobItemCount::new(detail.processed_items),
+            },
+            scheduler::JobAttempt::Retry => application::JobRunNote::ExecutedOnRetry {
+                summary: application::DiagnosticText::new(&detail.summary_code),
+                processed: JobItemCount::new(detail.processed_items),
+            },
         },
         JobRunOutcome::SkippedMissedWindow => application::JobRunNote::SkippedMissedWindow,
         JobRunOutcome::DeferredByAiQueue { .. } => application::JobRunNote::Deferred,

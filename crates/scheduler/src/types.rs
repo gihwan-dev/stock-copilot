@@ -211,10 +211,50 @@ pub struct JobScheduleOverride {
     pub schedule: ScheduleRule,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobAttempt {
+    First,
+    Retry,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobRunCause {
+    Scheduled,
+    Manual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobRunContext {
+    pub cause: JobRunCause,
+    pub scheduled_for: Timestamp,
+    pub now: Timestamp,
+}
+
+impl JobRunContext {
+    #[must_use]
+    pub const fn scheduled(scheduled_for: Timestamp, now: Timestamp) -> Self {
+        Self {
+            cause: JobRunCause::Scheduled,
+            scheduled_for,
+            now,
+        }
+    }
+
+    #[must_use]
+    pub const fn manual(now: Timestamp) -> Self {
+        Self {
+            cause: JobRunCause::Manual,
+            scheduled_for: now,
+            now,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobRunDetail {
     pub summary_code: String,
     pub processed_items: u32,
+    pub attempt: JobAttempt,
 }
 
 impl JobRunDetail {
@@ -223,7 +263,14 @@ impl JobRunDetail {
         Self {
             summary_code: summary_code.into(),
             processed_items,
+            attempt: JobAttempt::First,
         }
+    }
+
+    #[must_use]
+    pub fn on_attempt(mut self, attempt: JobAttempt) -> Self {
+        self.attempt = attempt;
+        self
     }
 }
 

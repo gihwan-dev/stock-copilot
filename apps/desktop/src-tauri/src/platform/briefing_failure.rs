@@ -15,14 +15,39 @@ pub fn briefing_failure_event(
     kind: BriefingKind,
     diagnosis: Option<BriefingDiagnosis>,
 ) -> DiagnosticEvent {
+    failed_job_event(&failure_reason(kind, diagnosis))
+}
+
+fn failure_reason(kind: BriefingKind, diagnosis: Option<BriefingDiagnosis>) -> String {
+    format!(
+        "{}:{}",
+        kind_code(kind),
+        diagnosis.map_or_else(|| String::from("unknown"), diagnosis_code)
+    )
+}
+
+fn failed_job_event(reason: &str) -> DiagnosticEvent {
     DiagnosticEvent::Job(JobDiagnosis {
         job: DiagnosticText::new(BRIEFING_FAILURE_JOB),
-        note: JobRunNote::Failed(DiagnosticText::new(&format!(
-            "{}:{}",
-            kind_code(kind),
-            diagnosis.map_or_else(|| String::from("unknown"), diagnosis_code)
-        ))),
+        note: JobRunNote::Failed(DiagnosticText::new(reason)),
     })
+}
+
+fn failure_reason_after_gate(
+    kind: BriefingKind,
+    diagnosis: Option<BriefingDiagnosis>,
+    gate_block: Option<GateBlock>,
+) -> String {
+    match (diagnosis, gate_block) {
+        (Some(BriefingDiagnosis::ProviderUnavailable(ProviderFailure::Start(_))), Some(block)) => {
+            format!(
+                "{}:isolation_rejected:{}",
+                kind_code(kind),
+                gate_block_code(block)
+            )
+        }
+        (kept, _) => failure_reason(kind, kept),
+    }
 }
 
 #[must_use]
@@ -31,18 +56,28 @@ pub fn briefing_failure_event_after_gate(
     diagnosis: Option<BriefingDiagnosis>,
     gate_block: Option<GateBlock>,
 ) -> DiagnosticEvent {
-    match (diagnosis, gate_block) {
-        (Some(BriefingDiagnosis::ProviderUnavailable(ProviderFailure::Start(_))), Some(block)) => {
-            DiagnosticEvent::Job(JobDiagnosis {
-                job: DiagnosticText::new(BRIEFING_FAILURE_JOB),
-                note: JobRunNote::Failed(DiagnosticText::new(&format!(
-                    "{}:isolation_rejected:{}",
-                    kind_code(kind),
-                    gate_block_code(block)
-                ))),
-            })
-        }
-        (kept, _) => briefing_failure_event(kind, kept),
+    failed_job_event(&failure_reason_after_gate(kind, diagnosis, gate_block))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailedAttempt {
+    Only,
+    BeforeRetry,
+    Retry,
+}
+
+#[must_use]
+pub fn briefing_failure_event_on_attempt(
+    kind: BriefingKind,
+    diagnosis: Option<BriefingDiagnosis>,
+    gate_block: Option<GateBlock>,
+    attempt: FailedAttempt,
+) -> DiagnosticEvent {
+    let reason = failure_reason_after_gate(kind, diagnosis, gate_block);
+    match attempt {
+        FailedAttempt::Only => failed_job_event(&reason),
+        FailedAttempt::BeforeRetry => failed_job_event(&format!("{reason} attempt=1")),
+        FailedAttempt::Retry => failed_job_event(&format!("{reason} attempt=2")),
     }
 }
 
@@ -51,14 +86,15 @@ pub fn record_briefing_failure_after_gate_for<R: Runtime>(
     kind: BriefingKind,
     diagnosis: Option<BriefingDiagnosis>,
     gate_block: Option<GateBlock>,
+    attempt: FailedAttempt,
 ) {
     let global = crate::diagnostics_log::GlobalDiagnostics;
     let managed = app.try_state::<BriefingFailureSink>();
     let sink: &dyn DiagnosticsSink = managed
         .as_ref()
         .map_or(&global, |state| state.inner().0.as_ref());
-    sink.record(&briefing_failure_event_after_gate(
-        kind, diagnosis, gate_block,
+    sink.record(&briefing_failure_event_on_attempt(
+        kind, diagnosis, gate_block, attempt,
     ));
 }
 
