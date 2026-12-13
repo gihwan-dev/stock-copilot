@@ -22,7 +22,7 @@ import {
 import {
   CACHE_PATHS,
   CACHE_SCHEMA_VERSION,
-  MACOS_INCREMENTAL_PREFIXES,
+  MACOS_CACHE_PATHS,
   TRUSTED_REF,
   agedPaths,
   allPages,
@@ -32,6 +32,7 @@ import {
   extractCoverageProfileFlags,
   extractJustfileCompileFlags,
   extractLinuxTestProfileFlags,
+  extractMacosProfileFlags,
   extractProfileEnvFlags,
   guard,
   guardProblem,
@@ -41,7 +42,7 @@ import {
   provenanceProblem,
   prunable,
   prune,
-  pruneIncremental,
+  pruneStaleWorkspaceDeps,
   readWorkspaceMemberNames,
   restore,
 } from "../build-cache.mjs";
@@ -57,7 +58,9 @@ import {
 } from "../gate-macos-tail.mjs";
 import {
   MACOS_CACHE_ANCHOR_PACKAGES,
+  MACOS_OPTIMIZED_EXTERNAL_PACKAGES,
   cargoArgs,
+  macosCargoConfigArgs,
   macosClippyArgs,
   macosOnlyFilter,
   macosPackages,
@@ -179,6 +182,7 @@ const expandRecipeLines = (name) =>
 const PREPARATION = new Set([
   "pnpm install --frozen-lockfile --ignore-scripts",
   "pnpm -C apps/desktop exec vite build",
+  "node harness/ci/build-dist.mjs",
 ]);
 const SAME_FORM = {
   [`${NEXTEST} ${MACOS_ONLY}`]: NEXTEST,
@@ -192,7 +196,7 @@ const SAME_FORM = {
   [`${CLAUDE_HOOKS_TESTS} ${LINUX_HOOKS}`]: CLAUDE_HOOKS_TESTS,
   '"{{just_executable()}}" clippy Cargo.toml $(node harness/ci/linux/exclusions.mjs cargo)':
     CLIPPY,
-  '"{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)':
+  '"{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy) $(node harness/ci/linux/exclusions.mjs macos-cargo-config)':
     CLIPPY,
   '"{{just_executable()}}" test-diff-linux {{quote(base)}}': TEST_DIFF,
   '"{{just_executable()}}" test-diff-macos {{quote(base)}}': TEST_DIFF,
@@ -249,7 +253,9 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
   for (const command of checkLines) {
     if (PREPARATION.has(command)) {
       assert.ok(
-        found.has(command) || lines("check-rust-setup").includes(command),
+        found.has(command) ||
+          lines("gate-static").includes(command) ||
+          lines("check-rust-setup").includes(command),
         command,
       );
       continue;
@@ -272,7 +278,7 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
     "merge-gate-macos",
   ]);
   assert.deepEqual(lines("gate-macos"), [
-    '"{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)',
+    '"{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy) $(node harness/ci/linux/exclusions.mjs macos-cargo-config)',
     `${NEXTEST} ${MACOS_ONLY}`,
     MACOS_TAIL,
   ]);
@@ -288,7 +294,7 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
   assert.equal("gate-macos-check" in recipes, false);
   assert.equal("gate-hooks-linux-2" in recipes, false);
   assert.deepEqual(lines("test-diff-macos"), [
-    'cargo run --locked --quiet --package xtask -- test-diff-selected "$1" $(node harness/ci/linux/exclusions.mjs macos-packages)',
+    'cargo run --locked --quiet $(node harness/ci/linux/exclusions.mjs macos-cargo-config) --package xtask -- test-diff-selected "$1" $(node harness/ci/linux/exclusions.mjs macos-packages) $(node harness/ci/linux/exclusions.mjs macos-cargo-config)',
   ]);
   const offendingRecipeLines = Object.entries(recipes).flatMap(
     ([name, recipe]) =>
@@ -325,6 +331,7 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
       "--lib",
       "--tests",
       ...macosClippyArgs(exclusions),
+      ...macosCargoConfigArgs(),
       "--message-format=json",
     ]);
     assert.deepEqual(genBindingsBuildArgs(distSandbox, exclusions), [
@@ -335,6 +342,7 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
       "gen-bindings",
       "--tests",
       ...macosClippyArgs(exclusions),
+      ...macosCargoConfigArgs(),
     ]);
   } finally {
     rmSync(distSandbox, { recursive: true, force: true });
@@ -433,7 +441,7 @@ test("나눈 작업이 just check의 모든 단계를 빠짐없이 한 번씩 �
   );
   assert.deepEqual(
     masterDirectCommands.get(
-      '"{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)',
+      '"{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy) $(node harness/ci/linux/exclusions.mjs macos-cargo-config)',
     ),
     ["macos"],
   );
@@ -601,16 +609,12 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
     "check-node",
     "require-base-node",
   ]);
-  assert.deepEqual(recipes["gate-macos"].attributes, [
-    { env: ["CARGO_PROFILE_DEV_INCREMENTAL", "true"] },
-    ...recipes["check-rust-body"].attributes,
-  ]);
-  assert.deepEqual(recipes["clippy-packages"].attributes, [
-    { env: ["CARGO_PROFILE_DEV_INCREMENTAL", "true"] },
-  ]);
-  assert.deepEqual(recipes["test-diff-macos"].attributes, [
-    { env: ["CARGO_PROFILE_DEV_INCREMENTAL", "true"] },
-  ]);
+  assert.deepEqual(
+    recipes["gate-macos"].attributes,
+    recipes["check-rust-body"].attributes,
+  );
+  assert.deepEqual(recipes["clippy-packages"].attributes, []);
+  assert.deepEqual(recipes["test-diff-macos"].attributes, []);
   const crates = exclusions.crates.map((entry) => `package(${entry.name})`);
   const linuxFilter = nextestFilter(exclusions);
   assert.ok(linuxFilter.startsWith("not ("));
@@ -707,7 +711,7 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
     assert.ok(
       lines("test-diff-macos").some((line) =>
         line.includes(
-          'test-diff-selected "$1" $(node harness/ci/linux/exclusions.mjs macos-packages)',
+          'test-diff-selected "$1" $(node harness/ci/linux/exclusions.mjs macos-packages) $(node harness/ci/linux/exclusions.mjs macos-cargo-config)',
         ),
       ),
     );
@@ -846,6 +850,7 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
     "list",
     "--locked",
     ...macosClippyArgs(exclusions),
+    ...macosCargoConfigArgs(),
     "--message-format",
     "json",
   ]);
@@ -862,7 +867,7 @@ test("nextest는 Linux 조각과 xtask 및 macOS 전용 범위로 겹치지 않�
   const storeSlow = realManifest.nextest.filter(
     (entry) => entry.binary === "store-sqlite",
   );
-  assert.equal(storeSlow.length, 11);
+  assert.equal(storeSlow.length, 20);
   const macosUnrelated = nextestArguments(
     realManifest,
     { kind: "gate", changed: ["docs/design.md"] },
@@ -1525,7 +1530,11 @@ test("빌드 캐시는 master 푸시에서만 저장하고 복원은 출처 확�
   );
   for (const workflow of [ci, gate]) {
     for (const { name, job, step, index } of cacheSteps(workflow)) {
-      assert.equal(step.with.path, CACHE_PATHS.join("\n"), name);
+      const expectedPaths =
+        name === "macos" || name === "merge-gate-macos"
+          ? MACOS_CACHE_PATHS
+          : CACHE_PATHS;
+      assert.equal(step.with.path, expectedPaths.join("\n"), name);
       assert.ok(step.with.key.endsWith("-${{ github.sha }}"), name);
       assert.deepEqual(job.permissions, { contents: "read", actions: "read" });
       if (step.uses.startsWith("actions/cache/save@")) {
@@ -2208,6 +2217,20 @@ test("build-cache lock 해시는 워크스페이스 버전 범프에서 유지�
     ),
   );
   assert.throws(() => extractLinuxTestProfileFlags(""));
+  assert.throws(() => extractMacosProfileFlags(""));
+  assert.ok(
+    MACOS_OPTIMIZED_EXTERNAL_PACKAGES.includes("libsqlite3-sys") &&
+      MACOS_OPTIMIZED_EXTERNAL_PACKAGES.includes("rusqlite"),
+  );
+  assert.ok(
+    macosCargoConfigArgs().includes(
+      "profile.dev.package.libsqlite3-sys.opt-level=2",
+    ),
+  );
+  assert.equal(
+    macosCargoConfigArgs().some((arg) => arg.includes("profile.test.")),
+    false,
+  );
   assert.throws(() =>
     extractJustfileCompileFlags(realJustfile, "missing-recipe"),
   );
@@ -2291,6 +2314,7 @@ test("build-cache lock 해시는 워크스페이스 버전 범프에서 유지�
       "harness/ci/tools.json",
       "harness/ci/slow-tests.mjs",
       "harness/ci/linux/exclusions.json",
+      "harness/ci/linux/exclusions.mjs",
       "crates/xtask/src/coverage_check.rs",
     ]) {
       copyRepoFile(relPath);
@@ -2746,58 +2770,49 @@ test("앱·훅 테스트는 macOS·화면 감사·플랫폼 중립으로 겹치�
   }
 });
 
-test("build-cache prune은 macOS 성공 시 src_tauri 최신 증분 세션 1개만 남기고 실패·Linux에서는 전부 비운다", () => {
-  assert.deepEqual(MACOS_INCREMENTAL_PREFIXES, ["src_tauri-"]);
+test("build-cache prune은 모든 환경에서 incremental을 지우고 macOS 성공 시에만 오래된 작업 공간 산출물을 정리한다", () => {
   assert.equal(prunable("cargo-timings", true), true);
   assert.equal(prunable("incremental", true), true);
-  assert.equal(prunable("incremental", true, { keepIncremental: true }), false);
 
   const seed = () => {
-    const root = mkdtempSync(join(tmpdir(), "build-cache-incr-"));
+    const root = mkdtempSync(join(tmpdir(), "build-cache-prune-"));
     const deps = join(root, "target", "debug", "deps");
     const incr = join(root, "target", "debug", "incremental");
-    const srcTauri = join(incr, "src_tauri-abc123");
-    const emptyTauri = join(incr, "src_tauri-empty");
-    const otherCrate = join(incr, "xtask-def456");
     mkdirSync(deps, { recursive: true });
-    writeFileSync(join(deps, "libserde-1234.rlib"), "rlib");
+    writeFileSync(join(deps, "libserde-1234567890abcdef.rlib"), "rlib");
     mkdirSync(join(root, "target", "cargo-timings"), { recursive: true });
-    mkdirSync(join(srcTauri, "s-old00001-111111-hashold"), { recursive: true });
-    writeFileSync(join(srcTauri, "s-old00001-111111.lock"), "");
-    mkdirSync(join(srcTauri, "s-new00002-222222-hashnew"), { recursive: true });
-    writeFileSync(join(srcTauri, "s-new00002-222222.lock"), "");
-    mkdirSync(join(srcTauri, "s-wrk00003-333333-working"), { recursive: true });
-    writeFileSync(join(srcTauri, "s-wrk00003-333333.lock"), "");
-    utimesSync(
-      join(srcTauri, "s-old00001-111111-hashold"),
-      new Date("2026-01-01T00:00:00Z"),
-      new Date("2026-01-01T00:00:00Z"),
-    );
-    utimesSync(
-      join(srcTauri, "s-new00002-222222-hashnew"),
-      new Date("2026-01-02T00:00:00Z"),
-      new Date("2026-01-02T00:00:00Z"),
-    );
-    mkdirSync(join(emptyTauri, "s-onlywrk-444444-working"), {
+    mkdirSync(join(incr, "src_tauri-abc123", "s-new00002-222222-hashnew"), {
       recursive: true,
     });
-    mkdirSync(join(otherCrate, "s-xtask01-555555-hashxt"), { recursive: true });
-    return { root, incr, srcTauri, emptyTauri, otherCrate };
+    for (let index = 0; index < 8; index += 1) {
+      const file = join(deps, `libsrc_tauri-111111111111110${index}.rlib`);
+      writeFileSync(file, "cur");
+      const when = new Date(`2026-01-02T12:0${index}:00Z`);
+      utimesSync(file, when, when);
+    }
+    const stale = join(deps, "libsrc_tauri-0000000000000001.rlib");
+    writeFileSync(stale, "old");
+    const oldWhen = new Date("2026-01-02T11:00:00Z");
+    utimesSync(stale, oldWhen, oldWhen);
+    return { root, deps, incr, stale };
   };
 
   const successCase = seed();
   try {
-    assert.equal(prune(successCase.root, { CHECK_OUTCOME: "success" }), 0);
+    assert.equal(
+      prune(successCase.root, { CHECK_OUTCOME: "success" }, () => 0, repoRoot),
+      0,
+    );
     assert.equal(
       existsSync(join(successCase.root, "target", "cargo-timings")),
       false,
     );
-    assert.equal(existsSync(successCase.otherCrate), false);
-    assert.equal(existsSync(successCase.emptyTauri), false);
-    assert.deepEqual(readdirSync(successCase.srcTauri).sort(), [
-      "s-new00002-222222-hashnew",
-      "s-new00002-222222.lock",
-    ]);
+    assert.equal(existsSync(successCase.incr), false);
+    assert.equal(existsSync(successCase.stale), false);
+    assert.equal(
+      existsSync(join(successCase.deps, "libserde-1234567890abcdef.rlib")),
+      true,
+    );
   } finally {
     rmSync(successCase.root, { recursive: true, force: true });
   }
@@ -2817,11 +2832,18 @@ test("build-cache prune은 macOS 성공 시 src_tauri 최신 증분 세션 1개�
   try {
     assert.equal(prune(linuxCase.root, {}), 0);
     assert.equal(existsSync(linuxCase.incr), false);
+    assert.equal(existsSync(linuxCase.stale), true);
   } finally {
     rmSync(linuxCase.root, { recursive: true, force: true });
   }
 
-  assert.equal(pruneIncremental(join(tmpdir(), "nonexistent-incr-dir")), 0);
+  assert.equal(
+    pruneStaleWorkspaceDeps(
+      join(tmpdir(), "nonexistent-deps-dir"),
+      new Set(["src-tauri"]),
+    ),
+    0,
+  );
 });
 
 test("gate-macos-tail은 후행 검사 7개를 3개 병렬 레인으로 나누고 한 레인이 실패해도 다른 레인 종료를 기다린 뒤 실패 코드를 반환한다", async () => {

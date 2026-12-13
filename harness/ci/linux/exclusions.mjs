@@ -25,6 +25,30 @@ export const readMetadata = (root) => {
 
 export const MACOS_CACHE_ANCHOR_PACKAGES = [];
 
+export const MACOS_OPTIMIZED_EXTERNAL_PACKAGES = [
+  "libsqlite3-sys",
+  "proc-macro2",
+  "quote",
+  "regex",
+  "regex-automata",
+  "rusqlite",
+  "rust_decimal",
+  "serde_json",
+  "time",
+];
+
+export const macosCargoConfigArgs = (
+  packages = MACOS_OPTIMIZED_EXTERNAL_PACKAGES,
+) =>
+  packages.flatMap((name) => [
+    "--config",
+    `profile.dev.package.${name}.opt-level=2`,
+    "--config",
+    `profile.dev.package.${name}.debug-assertions=true`,
+    "--config",
+    `profile.dev.package.${name}.overflow-checks=true`,
+  ]);
+
 export const cargoArgs = (exclusions) =>
   exclusions.crates.flatMap((entry) => ["--exclude", entry.name]);
 
@@ -177,6 +201,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.stdout.write(`${macosClippyArgs(exclusions).join(" ")}\n`);
   } else if (command === "macos-packages") {
     process.stdout.write(`${macosUnifiedPackages(exclusions).join(" ")}\n`);
+  } else if (command === "macos-cargo-config") {
+    process.stdout.write(`${macosCargoConfigArgs().join(" ")}\n`);
   } else if (command === "filter") {
     process.stdout.write(`${nextestFilter(exclusions)}\n`);
   } else if (command === "macos-only") {
@@ -192,7 +218,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exitCode = problems.length === 0 ? 0 : 1;
   } else {
     process.stderr.write(
-      "사용법: node harness/ci/linux/exclusions.mjs cargo | macos-clippy | macos-packages | filter | macos-only | verify\n",
+      "사용법: node harness/ci/linux/exclusions.mjs cargo | macos-clippy | macos-packages | macos-cargo-config | filter | macos-only | verify\n",
     );
     process.exitCode = 2;
   }

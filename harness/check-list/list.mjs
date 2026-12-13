@@ -4,6 +4,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   EXCLUSIONS_FILE,
+  macosCargoConfigArgs,
   macosUnifiedPackages,
   readExclusions,
 } from "../ci/linux/exclusions.mjs";
@@ -158,15 +159,17 @@ export const rustTestId = (file, name) =>
     .join("::")}::${name}`;
 
 export const runnableRustTestArgs = (root, platform = process.platform) => {
-  const packages =
-    platform === "darwin" && existsSync(join(root, EXCLUSIONS_FILE))
-      ? macosUnifiedPackages(readExclusions(root))
-      : ["xtask"];
+  const isDarwinMacos =
+    platform === "darwin" && existsSync(join(root, EXCLUSIONS_FILE));
+  const packages = isDarwinMacos
+    ? macosUnifiedPackages(readExclusions(root))
+    : ["xtask"];
   return [
     "nextest",
     "list",
     "--locked",
     ...packages.flatMap((name) => ["--package", name]),
+    ...(isDarwinMacos ? macosCargoConfigArgs() : []),
     "--message-format",
     "json",
   ];
@@ -227,16 +230,19 @@ const itemsOf = (source, pattern) => {
   });
 };
 
-const jsImports = (root, file, seen = new Set()) => {
+const jsImports = (root, file, seen = new Set(), readCached = readFileSync) => {
   if (seen.has(file) || !existsSync(join(root, file))) {
     return [];
   }
   seen.add(file);
-  const source = readFileSync(join(root, file), "utf8");
+  const source = readCached(join(root, file), "utf8");
   const imported = [...source.matchAll(/from "(\.[^"]+)"/gu)].map((match) =>
     relative(root, resolve(join(root, dirname(file)), match[1])),
   );
-  return [file, ...imported.flatMap((path) => jsImports(root, path, seen))];
+  return [
+    file,
+    ...imported.flatMap((path) => jsImports(root, path, seen, readCached)),
+  ];
 };
 
 const rustNeighbours = (file) => {
@@ -278,21 +284,38 @@ const mentionsPath = (item, cases) => {
   );
 };
 
-export const readsCases = (root, step) => {
+export const readsCases = (root, step, cache = undefined) => {
   const reference = step.test;
   if (step.cases === reference.file) {
     return true;
   }
+  const readCached = (fullPath) => {
+    if (cache === undefined) return readFileSync(fullPath, "utf8");
+    const hit = cache.texts.get(fullPath);
+    if (hit !== undefined) return hit;
+    const text = readFileSync(fullPath, "utf8");
+    cache.texts.set(fullPath, text);
+    return text;
+  };
+  const itemsForFile = (file, rust) => {
+    const key = `${rust ? "rs" : "js"}:${file}`;
+    if (cache !== undefined && cache.items.has(key)) {
+      return cache.items.get(key);
+    }
+    const parsed = itemsOf(
+      readCached(join(root, file)),
+      rust ? RUST_ITEM : JS_ITEM,
+    ).map((item) => ({ ...item, file }));
+    cache?.items.set(key, parsed);
+    return parsed;
+  };
   const rust = reference.file.endsWith(".rs");
   const files = (
-    rust ? rustNeighbours(reference.file) : jsImports(root, reference.file)
+    rust
+      ? rustNeighbours(reference.file)
+      : jsImports(root, reference.file, new Set(), readCached)
   ).filter((file) => existsSync(join(root, file)));
-  const items = files.flatMap((file) =>
-    itemsOf(
-      readFileSync(join(root, file), "utf8"),
-      rust ? RUST_ITEM : JS_ITEM,
-    ).map((item) => ({ ...item, file })),
-  );
+  const items = files.flatMap((file) => itemsForFile(file, rust));
   const own = testItem(
     items.filter((item) => item.file === reference.file),
     reference,
@@ -326,7 +349,7 @@ export const readsCases = (root, step) => {
   );
 };
 
-const testRuns = (root, reference, runnable, globs) => {
+const testRuns = (root, reference, runnable, globs, cache = undefined) => {
   if (reference.file.endsWith(".rs")) {
     return (
       reference.file.startsWith(RUST_SOURCE) &&
@@ -334,14 +357,25 @@ const testRuns = (root, reference, runnable, globs) => {
       runnable.tests.has(rustTestId(reference.file, reference.name))
     );
   }
-  return (
-    globs.some((glob) => globMatches(glob, reference.file)) &&
-    existsSync(join(root, reference.file)) &&
-    new RegExp(
-      `^test\\(\\s*${escaped(JSON.stringify(reference.name))}`,
-      "mu",
-    ).test(readFileSync(join(root, reference.file), "utf8"))
-  );
+  if (
+    !globs.some((glob) => globMatches(glob, reference.file)) ||
+    !existsSync(join(root, reference.file))
+  ) {
+    return false;
+  }
+  const fullPath = join(root, reference.file);
+  const text =
+    cache !== undefined && cache.texts.has(fullPath)
+      ? cache.texts.get(fullPath)
+      : (() => {
+          const loaded = readFileSync(fullPath, "utf8");
+          cache?.texts.set(fullPath, loaded);
+          return loaded;
+        })();
+  return new RegExp(
+    `^test\\(\\s*${escaped(JSON.stringify(reference.name))}`,
+    "mu",
+  ).test(text);
 };
 
 const shapeProblems = (step, index) => {
@@ -395,14 +429,15 @@ export const listProblems = (root, list, dump, runnable) => {
   const cases = list.steps
     .filter((step) => !existsSync(join(root, step.cases)))
     .map((step) => `${stepKey(step)}: 예제 위치 ${step.cases}가 없다`);
+  const cache = { texts: new Map(), items: new Map() };
   const running = list.steps
-    .filter((step) => !testRuns(root, step.test, runnable, globs))
+    .filter((step) => !testRuns(root, step.test, runnable, globs, cache))
     .map(
       (step) =>
         `${stepKey(step)}: 자체 테스트 ${step.test.file} "${step.test.name}"가 실행 목록에 없다`,
     );
   const reading = list.steps
-    .filter((step) => !readsCases(root, step))
+    .filter((step) => !readsCases(root, step, cache))
     .map(
       (step) =>
         `${stepKey(step)}: 자체 테스트 "${step.test.name}"가 예제 위치 ${step.cases}를 읽지 않는다`,

@@ -11,7 +11,11 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { macosClippyArgs, readExclusions } from "../ci/linux/exclusions.mjs";
+import {
+  macosCargoConfigArgs,
+  macosClippyArgs,
+  readExclusions,
+} from "../ci/linux/exclusions.mjs";
 
 export const repoRoot = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -63,6 +67,7 @@ export const genBindingsBuildArgs = (
         "gen-bindings",
         "--tests",
         ...macosClippyArgs(exclusions),
+        ...macosCargoConfigArgs(),
       ]
     : [
         "build",

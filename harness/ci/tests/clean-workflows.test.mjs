@@ -16,7 +16,7 @@ import {
 } from "../../../.claude/hooks/lib/check-sandbox.mjs";
 import { dumpJustfile, renderLine } from "../../check-list/list.mjs";
 import { knownGaps } from "../../known-gaps/list.mjs";
-import { CACHE_PATHS } from "../build-cache.mjs";
+import { CACHE_PATHS, MACOS_CACHE_PATHS } from "../build-cache.mjs";
 import {
   APP_LINUX_JOBS,
   HOOKS_LINUX_JOBS,
@@ -179,9 +179,13 @@ test("remote checks run on hosted runners and restore only master-built caches t
     const caches = job.steps.filter((step) =>
       step.uses?.startsWith("actions/cache"),
     );
+    const expectedCachePaths =
+      name === "macos" || name === "merge-gate-macos"
+        ? MACOS_CACHE_PATHS
+        : CACHE_PATHS;
     for (const step of caches) {
       assert.match(step.uses, CACHE_ACTIONS);
-      assert.equal(step.with.path, CACHE_PATHS.join("\n"));
+      assert.equal(step.with.path, expectedCachePaths.join("\n"));
     }
     const withoutCache = {
       ...job,

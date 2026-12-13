@@ -7,6 +7,9 @@ mod modules;
 mod approval_tests;
 
 #[cfg(test)]
+mod bundle_perf_tests;
+
+#[cfg(test)]
 mod h56_tests;
 
 #[cfg(test)]
@@ -32,7 +35,7 @@ use std::thread;
 
 use crate::check_support::{Finding, read_text, report, workspace_root};
 use crate::git_base::{git, output};
-use crate::nextest_list::{list_tests, list_tests_excluding};
+use crate::nextest_list::{list_tests, list_tests_excluding, list_tests_with_config};
 use crates::crate_roots;
 pub(crate) use modules::STANDARD_MACROS;
 use modules::{ModuleRecord, Scan, Walker, has_tests};
@@ -392,6 +395,76 @@ pub(crate) struct RootScans {
     base_scan: Scan,
 }
 
+type RootWalkKey = (usize, Vec<(String, Option<String>)>);
+
+pub(crate) type RootWalkCache = BTreeMap<RootWalkKey, Scan>;
+
+fn walk_roots_or_serial(texts: &Sources, roots: &[crates::Root]) -> Vec<Scan> {
+    if let Ok(parts) = parallel_walk_roots(texts, roots) {
+        parts
+    } else {
+        roots
+            .iter()
+            .map(|root| walk_single_root(texts, root))
+            .collect()
+    }
+}
+
+fn path_belongs_to_root(path: &str, root: &crates::Root, base_part: &Scan) -> bool {
+    if path == root.file || base_part.reached.contains(path) {
+        return true;
+    }
+    match root_directory_prefix(&root.file) {
+        Some(dir_prefix) => path.starts_with(&dir_prefix),
+        None => !path.contains('/'),
+    }
+}
+
+fn root_walk_key(
+    index: usize,
+    root: &crates::Root,
+    base_part: &Scan,
+    substituted: &Files,
+    deleted: &BTreeSet<String>,
+) -> RootWalkKey {
+    let mut entries: Vec<(String, Option<String>)> = substituted
+        .iter()
+        .filter(|(path, _)| path_belongs_to_root(path, root, base_part))
+        .map(|(path, bytes)| (path.clone(), Some(approval::digest(bytes))))
+        .chain(
+            deleted
+                .iter()
+                .filter(|path| path_belongs_to_root(path, root, base_part))
+                .map(|path| (path.clone(), None)),
+        )
+        .collect();
+    entries.sort();
+    entries.dedup();
+    (index, entries)
+}
+
+fn overlay_texts(
+    base_texts: &Sources,
+    substituted: &Files,
+    deleted: &BTreeSet<String>,
+) -> (Sources, Vec<String>) {
+    let mut texts = base_texts.clone();
+    let mut added = Vec::new();
+    for (path, bytes) in substituted {
+        if !in_scope(path) {
+            continue;
+        }
+        if !base_texts.contains_key(path) {
+            added.push(path.clone());
+        }
+        texts.insert(path.clone(), String::from_utf8_lossy(bytes).into_owned());
+    }
+    for path in deleted {
+        texts.remove(path);
+    }
+    (texts, added)
+}
+
 fn extend_scan(target: &mut Scan, part: &Scan) {
     target.tests.extend(
         part.tests
@@ -438,26 +511,18 @@ fn compare_scans(
 }
 
 impl RootScans {
-    pub(crate) fn new(before: &Files) -> Self {
-        let base_texts = sources(before);
-        let mut base_scan = Scan::default();
-        let mut roots = Vec::new();
-        for root in crate_roots(before) {
-            let mut part = Scan::default();
-            Walker {
-                sources: &base_texts,
-                binary: root.binary.clone(),
-                scan: &mut part,
-            }
-            .walk_root(&root.file);
-            extend_scan(&mut base_scan, &part);
-            roots.push((root, part));
-        }
+    pub(crate) fn from_parts(
+        base_texts: Sources,
+        base_roots: Vec<crates::Root>,
+        base_parts: Vec<Scan>,
+        base_scan: Scan,
+    ) -> Self {
         let base_unreached_tests = base_texts
             .iter()
             .filter(|(path, source)| !base_scan.reached.contains(*path) && has_tests(source))
             .map(|(path, _)| path.clone())
             .collect();
+        let roots = base_roots.into_iter().zip(base_parts).collect();
         Self {
             roots,
             base_texts,
@@ -466,41 +531,83 @@ impl RootScans {
         }
     }
 
-    pub(crate) fn compare_changes(
+    pub(crate) fn new(before: &Files) -> Self {
+        let base_texts = sources(before);
+        let base_roots = crate_roots(before);
+        let base_parts = walk_roots_or_serial(&base_texts, &base_roots);
+        let mut base_scan = Scan::default();
+        for part in &base_parts {
+            extend_scan(&mut base_scan, part);
+        }
+        Self::from_parts(base_texts, base_roots, base_parts, base_scan)
+    }
+
+    pub(crate) fn base_scan(&self) -> &Scan {
+        &self.base_scan
+    }
+
+    pub(crate) fn compare_changes_cached(
         &self,
         substituted: &Files,
         deleted: &BTreeSet<String>,
+        cache: &mut RootWalkCache,
     ) -> BTreeSet<Finding<Rule>> {
         if substituted.is_empty() && deleted.is_empty() {
             return BTreeSet::new();
         }
-        let mut texts = self.base_texts.clone();
-        for (path, bytes) in substituted {
-            if in_scope(path) {
-                texts.insert(path.clone(), String::from_utf8_lossy(bytes).into_owned());
-            }
-        }
-        for path in deleted {
-            texts.remove(path);
-        }
+        let (texts, added) = overlay_texts(&self.base_texts, substituted, deleted);
+        let added_refs: Vec<&str> = added.iter().map(String::as_str).collect();
         let changed = |path: &String| substituted.contains_key(path) || deleted.contains(path);
-        let mut now = Scan::default();
-        for (root, base_part) in &self.roots {
-            let touched = changed(&root.file) || base_part.reached.iter().any(changed);
-            if touched {
-                let mut part = Scan::default();
-                Walker {
-                    sources: &texts,
-                    binary: root.binary.clone(),
-                    scan: &mut part,
-                }
-                .walk_root(&root.file);
-                extend_scan(&mut now, &part);
-            } else {
-                extend_scan(&mut now, base_part);
+        let mut missing_keys: Vec<RootWalkKey> = Vec::new();
+        let mut missing_roots: Vec<crates::Root> = Vec::new();
+        let mut plan: Vec<Option<RootWalkKey>> = Vec::with_capacity(self.roots.len());
+        for (index, (root, base_part)) in self.roots.iter().enumerate() {
+            let touched = changed(&root.file)
+                || base_part.reached.iter().any(changed)
+                || has_added_under_root(&added_refs, &root.file);
+            if !touched {
+                plan.push(None);
+                continue;
+            }
+            let cache_key = root_walk_key(index, root, base_part, substituted, deleted);
+            if !cache.contains_key(&cache_key) {
+                missing_keys.push(cache_key.clone());
+                missing_roots.push(root.clone());
+            }
+            plan.push(Some(cache_key));
+        }
+        if !missing_roots.is_empty() {
+            let walked = walk_roots_or_serial(&texts, &missing_roots);
+            for (cache_key, part) in missing_keys.into_iter().zip(walked) {
+                cache.insert(cache_key, part);
             }
         }
-        let unreachable = texts
+        let now = self.assemble_scan(&plan, cache);
+        let unreachable = self.unreachable_for(&texts, &now, substituted);
+        compare_scans(&self.base_scan, &now, unreachable)
+    }
+
+    fn assemble_scan(&self, plan: &[Option<RootWalkKey>], cache: &RootWalkCache) -> Scan {
+        let mut now = Scan::default();
+        for (index, entry) in plan.iter().enumerate() {
+            let chosen = match entry {
+                Some(cache_key) => cache.get(cache_key),
+                None => self.roots.get(index).map(|(_, base_part)| base_part),
+            };
+            if let Some(part) = chosen {
+                extend_scan(&mut now, part);
+            }
+        }
+        now
+    }
+
+    fn unreachable_for(
+        &self,
+        texts: &Sources,
+        now: &Scan,
+        substituted: &Files,
+    ) -> BTreeSet<Finding<Rule>> {
+        texts
             .iter()
             .filter(|(path, source)| {
                 if now.reached.contains(*path) {
@@ -513,8 +620,16 @@ impl RootScans {
                 }
             })
             .map(|(path, _)| Finding::whole_file(path, Rule::Unreachable(path.clone())))
-            .collect();
-        compare_scans(&self.base_scan, &now, unreachable)
+            .collect()
+    }
+
+    pub(crate) fn compare_changes(
+        &self,
+        substituted: &Files,
+        deleted: &BTreeSet<String>,
+    ) -> BTreeSet<Finding<Rule>> {
+        let mut cache = RootWalkCache::new();
+        self.compare_changes_cached(substituted, deleted, &mut cache)
     }
 }
 
@@ -537,7 +652,7 @@ struct ScannedFiles {
     before: Files,
     current: Files,
     findings: BTreeSet<Finding<Rule>>,
-    before_scan: Scan,
+    root_scans: RootScans,
 }
 
 fn scan_with_listed<T, F>(
@@ -554,12 +669,12 @@ where
         let scanned = (|| -> Result<ScannedFiles, String> {
             let before = base_files(root, commit)?;
             let current = current_files(root)?;
-            let (findings, before_scan) = try_compare_files(&before, &current)?;
+            let (findings, root_scans) = try_compare_files_with_roots(&before, &current)?;
             Ok(ScannedFiles {
                 before,
                 current,
                 findings,
-                before_scan,
+                root_scans,
             })
         })();
         let listed_joined = match listed.join() {
@@ -649,10 +764,10 @@ fn scan_current_with_reuse(
     Ok(now)
 }
 
-pub(crate) fn try_compare_files(
+fn try_compare_files_with_roots(
     base: &Files,
     current: &Files,
-) -> Result<(BTreeSet<Finding<Rule>>, Scan), String> {
+) -> Result<(BTreeSet<Finding<Rule>>, RootScans), String> {
     let base_texts = sources(base);
     let current_texts = sources(current);
     let base_roots = crate_roots(base);
@@ -667,12 +782,21 @@ pub(crate) fn try_compare_files(
         &diff,
     )?;
     let mut before = Scan::default();
-    for part in base_parts {
-        merge_scan(&mut before, part);
+    for part in &base_parts {
+        merge_scan(&mut before, part.clone());
     }
     let unreachable = unreachable_findings_from_texts(&current_texts, &now);
     let findings = compare_scans(&before, &now, unreachable);
-    Ok((findings, before))
+    let root_scans = RootScans::from_parts(base_texts, base_roots, base_parts, before);
+    Ok((findings, root_scans))
+}
+
+pub(crate) fn try_compare_files(
+    base: &Files,
+    current: &Files,
+) -> Result<(BTreeSet<Finding<Rule>>, Scan), String> {
+    let (findings, root_scans) = try_compare_files_with_roots(base, current)?;
+    Ok((findings, root_scans.base_scan))
 }
 
 fn serial_compare_files(base: &Files, current: &Files) -> (BTreeSet<Finding<Rule>>, Scan) {
@@ -974,12 +1098,17 @@ pub(crate) fn check_for(
 ) -> Result<BTreeSet<Finding<Rule>>, String> {
     let commit = crate::git_base::resolve_base_for(root, base, base_use)?;
     let (listed, mut scanned) = scan_with_listed(root, &commit, || list_tests(root, &[], None))?;
-    let expected: BTreeSet<String> = scanned.before_scan.tests.into_keys().collect();
+    let expected: BTreeSet<String> = scanned
+        .root_scans
+        .base_scan()
+        .tests
+        .keys()
+        .cloned()
+        .collect();
     scanned.findings.extend(compare_lists(&expected, &listed));
-    approval::apply_for_base(
-        root,
-        &commit,
-        (&scanned.before, &scanned.current),
+    approval::apply_for_base_with_scans(
+        (root, &commit),
+        (&scanned.before, &scanned.current, Some(&scanned.root_scans)),
         scanned.findings,
         base_use,
     )
@@ -1009,16 +1138,77 @@ pub(crate) fn check_for_linux(
         Ok(items)
     })?;
     let expected: BTreeSet<String> = scanned
-        .before_scan
+        .root_scans
+        .base_scan()
         .tests
-        .into_keys()
+        .keys()
         .filter(|id| !excluded.iter().any(|pkg| belongs_to_package(id, pkg)))
+        .cloned()
         .collect();
     scanned.findings.extend(compare_lists(&expected, &listed));
-    approval::apply_for_base(
-        root,
-        &commit,
-        (&scanned.before, &scanned.current),
+    approval::apply_for_base_with_scans(
+        (root, &commit),
+        (&scanned.before, &scanned.current, Some(&scanned.root_scans)),
+        scanned.findings,
+        base_use,
+    )
+}
+
+pub(crate) fn parse_selected_arguments(
+    arguments: &[String],
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut packages = Vec::new();
+    let mut cargo_config = Vec::new();
+    let mut index = 0_usize;
+    while let Some(arg) = arguments.get(index) {
+        if arg == "--config" {
+            let Some(value) = arguments.get(index.saturating_add(1)) else {
+                return Err(String::from("test-diff-selected: --config 값이 없다"));
+            };
+            cargo_config.push(value.clone());
+            index = index.saturating_add(2);
+        } else {
+            packages.push(arg.clone());
+            index = index.saturating_add(1);
+        }
+    }
+    Ok((packages, cargo_config))
+}
+
+pub(crate) fn check_fast_with_config(
+    root: &Path,
+    base: &str,
+    base_use: crate::git_base::BaseUse,
+    packages: &[String],
+    cargo_config: &[String],
+) -> Result<BTreeSet<Finding<Rule>>, String> {
+    let commit = crate::git_base::resolve_base_for(root, base, base_use)?;
+    let (listed_opt, mut scanned) = scan_with_listed(root, &commit, || {
+        if packages.is_empty() {
+            Ok(None)
+        } else {
+            list_tests_with_config(root, packages, None, cargo_config).map(Some)
+        }
+    })?;
+    if let Some(listed) = listed_opt {
+        let expected = scanned
+            .root_scans
+            .base_scan()
+            .tests
+            .keys()
+            .filter(|id| {
+                packages.iter().any(|package| {
+                    id.starts_with(&format!("{package} "))
+                        || id.starts_with(&format!("{package}::"))
+                })
+            })
+            .cloned()
+            .collect();
+        scanned.findings.extend(compare_lists(&expected, &listed));
+    }
+    approval::apply_for_base_with_scans(
+        (root, &commit),
+        (&scanned.before, &scanned.current, Some(&scanned.root_scans)),
         scanned.findings,
         base_use,
     )
@@ -1030,35 +1220,7 @@ pub(crate) fn check_fast(
     base_use: crate::git_base::BaseUse,
     packages: &[String],
 ) -> Result<BTreeSet<Finding<Rule>>, String> {
-    let commit = crate::git_base::resolve_base_for(root, base, base_use)?;
-    let (listed_opt, mut scanned) = scan_with_listed(root, &commit, || {
-        if packages.is_empty() {
-            Ok(None)
-        } else {
-            list_tests(root, packages, None).map(Some)
-        }
-    })?;
-    if let Some(listed) = listed_opt {
-        let expected = scanned
-            .before_scan
-            .tests
-            .into_keys()
-            .filter(|id| {
-                packages.iter().any(|package| {
-                    id.starts_with(&format!("{package} "))
-                        || id.starts_with(&format!("{package}::"))
-                })
-            })
-            .collect();
-        scanned.findings.extend(compare_lists(&expected, &listed));
-    }
-    approval::apply_for_base(
-        root,
-        &commit,
-        (&scanned.before, &scanned.current),
-        scanned.findings,
-        base_use,
-    )
+    check_fast_with_config(root, base, base_use, packages, &[])
 }
 
 pub(crate) fn bundle_command(arguments: &[String]) -> ExitCode {
@@ -1067,13 +1229,20 @@ pub(crate) fn bundle_command(arguments: &[String]) -> ExitCode {
 
 pub(crate) fn selected_command(
     base: &str,
-    packages: &[String],
+    arguments: &[String],
     base_use: crate::git_base::BaseUse,
 ) -> ExitCode {
-    report(
-        "test-diff",
-        workspace_root().and_then(|root| check_fast(&root, base, base_use, packages)),
-    )
+    report("test-diff", {
+        let parsed = parse_selected_arguments(arguments);
+        match parsed {
+            Ok((packages, cargo_config)) => match workspace_root() {
+                Ok(root) if cargo_config.is_empty() => check_fast(&root, base, base_use, &packages),
+                Ok(root) => check_fast_with_config(&root, base, base_use, &packages, &cargo_config),
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        }
+    })
 }
 
 fn existed_at_base(base_files: &Files, base: &Scan, finding: &Finding<Rule>) -> bool {
@@ -1144,10 +1313,12 @@ pub(crate) fn check_for_macos(
         }
     })?;
     let expected: BTreeSet<String> = scanned
-        .before_scan
+        .root_scans
+        .base_scan()
         .tests
-        .into_keys()
+        .keys()
         .filter(|id| macos_crates.iter().any(|pkg| belongs_to_package(id, pkg)))
+        .cloned()
         .collect();
     let listed: BTreeSet<String> = match listed_opt {
         Some(items) => items
@@ -1157,10 +1328,9 @@ pub(crate) fn check_for_macos(
         None => BTreeSet::new(),
     };
     scanned.findings.extend(compare_lists(&expected, &listed));
-    approval::apply_for_base(
-        root,
-        &commit,
-        (&scanned.before, &scanned.current),
+    approval::apply_for_base_with_scans(
+        (root, &commit),
+        (&scanned.before, &scanned.current, Some(&scanned.root_scans)),
         scanned.findings,
         base_use,
     )

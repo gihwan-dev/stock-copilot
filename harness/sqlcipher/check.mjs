@@ -3,7 +3,11 @@ import { existsSync, mkdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { macosClippyArgs, readExclusions } from "../ci/linux/exclusions.mjs";
+import {
+  macosCargoConfigArgs,
+  macosClippyArgs,
+  readExclusions,
+} from "../ci/linux/exclusions.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -18,6 +22,7 @@ export const darwinBuildArgs = (
         "--lib",
         "--tests",
         ...macosClippyArgs(exclusions),
+        ...macosCargoConfigArgs(),
         "--message-format=json",
       ]
     : ["build", "--locked", "-p", "store-sqlite", "--message-format=json"];

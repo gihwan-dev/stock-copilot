@@ -60,7 +60,7 @@ check-gate part *shard: check-node
 
 check-rust-setup: check-node check-pnpm
     pnpm install --frozen-lockfile --ignore-scripts
-    pnpm -C apps/desktop exec vite build
+    node harness/ci/build-dist.mjs
 
 [env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
 check-rust-body: check-node require-base
@@ -188,9 +188,8 @@ gate-test-diff-linux: check-node require-base-node
     "{{just_executable()}}" test-diff-linux {{quote(base)}}
 
 [env("STOCK_COPILOT_PROPTEST_CASES", "4096")]
-[env("CARGO_PROFILE_DEV_INCREMENTAL", "true")]
 gate-macos: check-node require-base-node check-rust-setup
-    "{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy)
+    "{{just_executable()}}" clippy-packages Cargo.toml $(node harness/ci/linux/exclusions.mjs macos-clippy) $(node harness/ci/linux/exclusions.mjs macos-cargo-config)
     node harness/ci/slow-tests.mjs {{quote(base)}} nextest --macos-only
     node harness/ci/gate-macos-tail.mjs "{{just_executable()}}" {{quote(base)}}
 
@@ -210,7 +209,6 @@ gate-hooks-linux-1: check-node require-base-node check-pnpm
 clippy manifest *flags:
     cargo clippy --manifest-path "$1" --workspace --all-targets --locked "${@:2}" -- -D warnings
 
-[env("CARGO_PROFILE_DEV_INCREMENTAL", "true")]
 clippy-packages manifest *flags:
     cargo clippy --manifest-path "$1" --all-targets --locked "${@:2}" -- -D warnings
 
@@ -290,9 +288,8 @@ test-diff commit:
 test-diff-linux commit:
     cargo run --locked --quiet --package xtask -- test-diff "$1" --linux-only
 
-[env("CARGO_PROFILE_DEV_INCREMENTAL", "true")]
 test-diff-macos commit:
-    cargo run --locked --quiet --package xtask -- test-diff-selected "$1" $(node harness/ci/linux/exclusions.mjs macos-packages)
+    cargo run --locked --quiet $(node harness/ci/linux/exclusions.mjs macos-cargo-config) --package xtask -- test-diff-selected "$1" $(node harness/ci/linux/exclusions.mjs macos-packages) $(node harness/ci/linux/exclusions.mjs macos-cargo-config)
 
 test-diff-bundle-draft task base target mode="":
     if [ -n "$4" ]; then cargo run --locked --quiet --package xtask -- test-diff-bundle draft "$1" "$2" "$3" --mode "$4"; else cargo run --locked --quiet --package xtask -- test-diff-bundle draft "$1" "$2" "$3"; fi

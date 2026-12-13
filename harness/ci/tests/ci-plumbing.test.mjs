@@ -9,7 +9,6 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  readdirSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -18,10 +17,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  MACOS_INCREMENTAL_ACTIVE_WINDOW_MS,
-  MACOS_INCREMENTAL_MAX_DIRS_PER_PREFIX,
-  pruneIncremental,
+  MAX_ACTIVE_HASHES_PER_CRATE,
+  STALE_ARTIFACT_WINDOW_MS,
+  pruneStaleWorkspaceDeps,
 } from "../build-cache.mjs";
+import {
+  DIST_DIR,
+  STAMP_FILE,
+  buildDist,
+  syncDirectoryPreserveMtime,
+} from "../build-dist.mjs";
 import { mkdtempSync } from "../managed-temp.mjs";
 import { ZERO, changedRecently, rangeFor } from "../ci-range.mjs";
 import { existingIssue, issueBody } from "../notify.mjs";
@@ -294,7 +299,7 @@ test("fetch-cargo tries offline verification first for the full lockfile and fal
   );
 });
 
-test("fetch-macos runs offline-first cargo fetch and frozen pnpm install concurrently and fails closed", async () => {
+test("fetch-macos runs offline-first cargo fetch in parallel with pnpm install then build-dist and fails closed", async () => {
   const calls = [];
   const status = await fetchMacos("/tmp/macos-warm", async (command, args) => {
     calls.push([command, args]);
@@ -304,6 +309,7 @@ test("fetch-macos runs offline-first cargo fetch and frozen pnpm install concurr
   assert.deepEqual(calls, [
     ["cargo", ["fetch", "--locked", "--offline"]],
     ["pnpm", ["install", "--frozen-lockfile", "--ignore-scripts"]],
+    [process.execPath, ["harness/ci/build-dist.mjs"]],
   ]);
 
   const fallbackCalls = [];
@@ -320,6 +326,7 @@ test("fetch-macos runs offline-first cargo fetch and frozen pnpm install concurr
     ["cargo", ["fetch", "--locked", "--offline"]],
     ["pnpm", ["install", "--frozen-lockfile", "--ignore-scripts"]],
     ["cargo", ["fetch", "--locked"]],
+    [process.execPath, ["harness/ci/build-dist.mjs"]],
   ]);
 
   assert.equal(
@@ -331,6 +338,12 @@ test("fetch-macos runs offline-first cargo fetch and frozen pnpm install concurr
   assert.equal(
     await fetchMacos("/tmp/macos-cargo-fail", async (command) =>
       command === "cargo" ? 1 : 0,
+    ),
+    1,
+  );
+  assert.equal(
+    await fetchMacos("/tmp/macos-dist-fail", async (command) =>
+      command === process.execPath ? 1 : 0,
     ),
     1,
   );
@@ -895,99 +908,137 @@ test("a branch grown from before the lock reads trust data from the verified mas
   }
 });
 
-test("pruneIncremental retains all 7 active src_tauri target dirs in a relative window, drops older hashes and caps at 8", () => {
-  assert.equal(MACOS_INCREMENTAL_ACTIVE_WINDOW_MS, 30 * 60 * 1000);
-  assert.equal(MACOS_INCREMENTAL_MAX_DIRS_PER_PREFIX, 8);
+test("pruneStaleWorkspaceDeps keeps active workspace hashes and external crates while pruning old version hashes", () => {
+  assert.equal(STALE_ARTIFACT_WINDOW_MS, 30 * 60 * 1000);
+  assert.equal(MAX_ACTIVE_HASHES_PER_CRATE, 8);
 
-  const seedSession = (dir, sessionName, timestampIso) => {
-    const lockName = `${sessionName.replace(/-[^-]+$/u, "")}.lock`;
-    mkdirSync(join(dir, sessionName), { recursive: true });
-    writeFileSync(join(dir, lockName), "");
-    const when = new Date(timestampIso);
-    utimesSync(join(dir, sessionName), when, when);
-  };
-
-  const sameRunRoot = mkdtempSync(join(tmpdir(), "prune-incr-7targets-"));
+  const root = mkdtempSync(join(tmpdir(), "prune-stale-deps-"));
   try {
-    const incr = join(sameRunRoot, "incremental");
-    const activeNames = [];
-    for (let index = 0; index < 7; index += 1) {
-      const dirName = `src_tauri-run1target${index}`;
-      activeNames.push(dirName);
-      const dir = join(incr, dirName);
-      seedSession(
-        dir,
-        `s-old0000${index}-aaaaaa-hashold`,
-        `2026-01-01T00:0${index}:00Z`,
-      );
-      seedSession(
-        dir,
-        `s-cur0000${index}-bbbbbb-hashcur`,
-        `2026-01-02T10:0${Math.floor(index / 2)}:${String((index % 2) * 30).padStart(2, "0")}Z`,
-      );
-      mkdirSync(join(dir, `s-wrk0000${index}-cccccc-working`), {
-        recursive: true,
-      });
-      writeFileSync(join(dir, `s-wrk0000${index}-cccccc.lock`), "");
+    const deps = join(root, "deps");
+    mkdirSync(deps, { recursive: true });
+    const seedArtifact = (name, timestampIso) => {
+      const full = join(deps, name);
+      writeFileSync(full, name);
+      const when = new Date(timestampIso);
+      utimesSync(full, when, when);
+    };
+    for (let index = 0; index < 8; index += 1) {
+      const hash = `111111111111110${index}`;
+      seedArtifact(`libsrc_tauri-${hash}.rlib`, `2026-01-02T12:0${index}:00Z`);
+      seedArtifact(`libsrc_tauri-${hash}.d`, `2026-01-02T12:0${index}:00Z`);
     }
-    mkdirSync(join(incr, "src_tauri-workingonly", "s-wrk0001-dddddd-working"), {
-      recursive: true,
-    });
-    mkdirSync(join(incr, "store_sqlite-aaa111", "s-other01-eeeeee-hasho"), {
-      recursive: true,
-    });
-
-    const removed = pruneIncremental(incr);
-    assert.ok(removed > 0);
-    assert.deepEqual(readdirSync(incr).sort(), activeNames.sort());
-    for (let index = 0; index < 7; index += 1) {
-      assert.deepEqual(
-        readdirSync(join(incr, `src_tauri-run1target${index}`)).sort(),
-        [`s-cur0000${index}-bbbbbb-hashcur`, `s-cur0000${index}-bbbbbb.lock`],
-      );
-    }
-
-    const newNames = [];
-    for (let index = 0; index < 7; index += 1) {
-      const dirName = `src_tauri-run2target${index}`;
-      newNames.push(dirName);
-      seedSession(
-        join(incr, dirName),
-        `s-new0000${index}-ffffff-hashnew`,
-        `2026-01-02T11:0${Math.floor(index / 2)}:${String((index % 2) * 30).padStart(2, "0")}Z`,
-      );
-    }
-    const removedOldRun = pruneIncremental(incr);
-    assert.equal(removedOldRun, 7);
-    assert.deepEqual(readdirSync(incr).sort(), newNames.sort());
-    for (const oldName of activeNames) {
-      assert.equal(existsSync(join(incr, oldName)), false);
-    }
-  } finally {
-    rmSync(sameRunRoot, { recursive: true, force: true });
-  }
-
-  const capRoot = mkdtempSync(join(tmpdir(), "prune-incr-cap-"));
-  try {
-    const incr = join(capRoot, "incremental");
+    seedArtifact("libsrc_tauri-0000000000000001.rlib", "2026-01-02T11:00:00Z");
+    seedArtifact("libsrc_tauri-0000000000000001.d", "2026-01-02T11:00:00Z");
+    seedArtifact("libsrc_tauri-0000000000000002.rlib", "2026-01-02T11:55:00Z");
     for (let index = 0; index < 10; index += 1) {
-      const padded = String(index).padStart(2, "0");
-      seedSession(
-        join(incr, `src_tauri-cap${padded}`),
-        `s-cap00${padded}-aaaaaa-hash${padded}`,
-        `2026-01-05T12:${padded}:00Z`,
+      const hash = `222222222222220${index}`;
+      seedArtifact(
+        `libserde-${hash}.rlib`,
+        index < 2 ? "2026-01-01T00:00:00Z" : "2026-01-02T12:00:00Z",
       );
     }
-    const removed = pruneIncremental(incr);
+
+    const removed = pruneStaleWorkspaceDeps(deps, new Set(["src-tauri"]));
     assert.equal(removed, 2);
-    assert.deepEqual(
-      readdirSync(incr).sort(),
-      Array.from(
-        { length: 8 },
-        (_, index) => `src_tauri-cap${String(index + 2).padStart(2, "0")}`,
-      ),
+    assert.equal(
+      existsSync(join(deps, "libsrc_tauri-0000000000000001.rlib")),
+      false,
+    );
+    assert.equal(
+      existsSync(join(deps, "libsrc_tauri-0000000000000001.d")),
+      false,
+    );
+    assert.equal(
+      existsSync(join(deps, "libsrc_tauri-0000000000000002.rlib")),
+      true,
+    );
+    for (let index = 0; index < 8; index += 1) {
+      const hash = `111111111111110${index}`;
+      assert.equal(existsSync(join(deps, `libsrc_tauri-${hash}.rlib`)), true);
+    }
+    for (let index = 0; index < 10; index += 1) {
+      const hash = `222222222222220${index}`;
+      assert.equal(existsSync(join(deps, `libserde-${hash}.rlib`)), true);
+    }
+    assert.equal(
+      pruneStaleWorkspaceDeps(join(root, "missing"), new Set(["src-tauri"])),
+      0,
     );
   } finally {
-    rmSync(capRoot, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("build-dist skips unchanged builds via stamp outside dist and preserves mtimes for unchanged files", () => {
+  const root = mkdtempSync(join(tmpdir(), "build-dist-test-"));
+  try {
+    mkdirSync(join(root, "apps", "desktop", "src"), { recursive: true });
+    writeFileSync(
+      join(root, "apps", "desktop", "index.html"),
+      "<html>v1</html>\n",
+    );
+    writeFileSync(
+      join(root, "apps", "desktop", "src", "main.ts"),
+      "export const v = 1;\n",
+    );
+
+    let viteCalls = 0;
+    const fakeVite = (_repoRoot, outDir) => {
+      viteCalls += 1;
+      mkdirSync(join(outDir, "assets"), { recursive: true });
+      writeFileSync(join(outDir, "index.html"), "<html>built</html>\n");
+      writeFileSync(
+        join(outDir, "assets", "app.js"),
+        readFileSync(join(root, "apps", "desktop", "src", "main.ts"), "utf8"),
+      );
+      return 0;
+    };
+
+    const first = buildDist(root, fakeVite);
+    assert.equal(first.status, 0);
+    assert.equal(first.skipped, false);
+    assert.equal(first.written, 2);
+    assert.equal(viteCalls, 1);
+    assert.equal(existsSync(join(root, STAMP_FILE)), true);
+    assert.equal(existsSync(join(root, DIST_DIR, ".dist-stamp")), false);
+
+    const oldTime = new Date("2020-01-01T00:00:00Z");
+    const htmlPath = join(root, DIST_DIR, "index.html");
+    utimesSync(htmlPath, oldTime, oldTime);
+
+    const second = buildDist(root, fakeVite);
+    assert.equal(second.status, 0);
+    assert.equal(second.skipped, true);
+    assert.equal(viteCalls, 1);
+
+    writeFileSync(
+      join(root, "apps", "desktop", "src", "main.ts"),
+      "export const v = 2;\n",
+    );
+    const third = buildDist(root, fakeVite);
+    assert.equal(third.status, 0);
+    assert.equal(third.skipped, false);
+    assert.equal(third.written, 1);
+    assert.equal(third.unchanged, 1);
+    assert.equal(viteCalls, 2);
+
+    const srcDir = join(root, "sync-src");
+    const dstDir = join(root, "sync-dst");
+    mkdirSync(join(srcDir, "sub"), { recursive: true });
+    mkdirSync(join(dstDir, "stale"), { recursive: true });
+    writeFileSync(join(srcDir, "sub", "same.txt"), "same");
+    writeFileSync(join(dstDir, "stale", "old.txt"), "old");
+    const synced = syncDirectoryPreserveMtime(srcDir, dstDir);
+    assert.deepEqual(synced, { written: 1, unchanged: 0, removed: 1 });
+    assert.equal(existsSync(join(dstDir, "stale")), false);
+
+    assert.equal(buildDist(root, () => 1).skipped, true);
+    writeFileSync(
+      join(root, "apps", "desktop", "src", "main.ts"),
+      "export const v = 3;\n",
+    );
+    assert.equal(buildDist(root, () => 1).status, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
