@@ -40,40 +40,74 @@ const lstatOrNull = (fullPath) => {
   }
 };
 
-const listFilesStrict = (
-  root,
-  relativePath,
-  { ignoreNodeModules = true } = {},
-) => {
+const assertRealRoot = (root) => {
+  const stat = lstatOrNull(root);
+  if (stat === null || stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`유효한 루트 디렉터리가 아니다: ${root}`);
+  }
+};
+
+export const assertNoAncestorSymlinks = (root, relativePath) => {
+  assertRealRoot(root);
+  const segments = relativePath.split("/").filter((segment) => segment !== "");
+  let current = root;
+  for (const segment of segments.slice(0, -1)) {
+    current = join(current, segment);
+    const stat = lstatOrNull(current);
+    if (stat === null) return;
+    if (stat.isSymbolicLink()) {
+      throw new Error(`중간 경로의 심볼릭 링크는 허용되지 않는다: ${current}`);
+    }
+    if (!stat.isDirectory()) {
+      throw new Error(`중간 경로가 디렉터리가 아니다: ${current}`);
+    }
+  }
+};
+
+const listFilesStrict = (root, relativePath) => {
+  assertNoAncestorSymlinks(root, relativePath);
   const full = join(root, relativePath);
   const stat = lstatOrNull(full);
   if (stat === null) return [];
   if (stat.isSymbolicLink()) {
     throw new Error(`심볼릭 링크는 허용되지 않는다: ${relativePath}`);
   }
-  if (!stat.isDirectory()) return [relativePath];
+  if (stat.isFile()) return [relativePath];
+  if (!stat.isDirectory()) {
+    throw new Error(
+      `일반 파일이 아닌 특수 엔트리는 허용되지 않는다: ${relativePath}`,
+    );
+  }
   return readdirSync(full, { withFileTypes: true })
-    .filter((entry) => !ignoreNodeModules || entry.name !== "node_modules")
     .sort((left, right) => left.name.localeCompare(right.name))
     .flatMap((entry) => {
       const childRel = `${relativePath}/${entry.name}`;
       if (entry.isSymbolicLink()) {
         throw new Error(`심볼릭 링크는 허용되지 않는다: ${childRel}`);
       }
-      return listFilesStrict(root, childRel, { ignoreNodeModules });
+      if (!entry.isDirectory() && !entry.isFile()) {
+        throw new Error(
+          `일반 파일이 아닌 특수 엔트리는 허용되지 않는다: ${childRel}`,
+        );
+      }
+      return listFilesStrict(root, childRel);
     });
 };
 
-export const hasSymlinkInTree = (fullPath) => {
+export const hasUnsafeEntryInTree = (fullPath) => {
   const stat = lstatOrNull(fullPath);
   if (stat === null) return false;
   if (stat.isSymbolicLink()) return true;
-  if (!stat.isDirectory()) return false;
+  if (stat.isFile()) return false;
+  if (!stat.isDirectory()) return true;
   for (const entry of readdirSync(fullPath, { withFileTypes: true })) {
     if (entry.isSymbolicLink()) return true;
-    if (entry.isDirectory() && hasSymlinkInTree(join(fullPath, entry.name))) {
-      return true;
+    if (entry.isFile()) continue;
+    if (entry.isDirectory()) {
+      if (hasUnsafeEntryInTree(join(fullPath, entry.name))) return true;
+      continue;
     }
+    return true;
   }
   return false;
 };
@@ -93,6 +127,7 @@ export const hashTree = (root, paths) => {
 };
 
 export const readStamp = (root) => {
+  assertNoAncestorSymlinks(root, STAMP_FILE);
   const path = join(root, STAMP_FILE);
   const stat = lstatOrNull(path);
   if (stat === null || stat.isSymbolicLink() || !stat.isFile()) {
@@ -110,6 +145,7 @@ export const readStamp = (root) => {
 };
 
 export const writeStamp = (root, stamp) => {
+  assertNoAncestorSymlinks(root, STAMP_FILE);
   const path = join(root, STAMP_FILE);
   mkdirSync(dirname(path), { recursive: true });
   const stat = lstatOrNull(path);
@@ -125,7 +161,11 @@ const listRelativeFilesStrict = (directory, prefix = "") => {
   if (stat.isSymbolicLink()) {
     throw new Error(`심볼릭 링크는 허용되지 않는다: ${prefix || directory}`);
   }
-  if (!stat.isDirectory()) return [];
+  if (!stat.isDirectory()) {
+    throw new Error(
+      `일반 파일이 아닌 특수 엔트리는 허용되지 않는다: ${prefix || directory}`,
+    );
+  }
   return readdirSync(directory, { withFileTypes: true })
     .sort((left, right) => left.name.localeCompare(right.name))
     .flatMap((entry) => {
@@ -134,7 +174,9 @@ const listRelativeFilesStrict = (directory, prefix = "") => {
         throw new Error(`심볼릭 링크는 허용되지 않는다: ${rel}`);
       }
       const full = join(directory, entry.name);
-      return entry.isDirectory() ? listRelativeFilesStrict(full, rel) : [rel];
+      if (entry.isDirectory()) return listRelativeFilesStrict(full, rel);
+      if (entry.isFile()) return [rel];
+      throw new Error(`일반 파일이 아닌 특수 엔트리는 허용되지 않는다: ${rel}`);
     });
 };
 
@@ -158,7 +200,7 @@ const cleanTargetTree = (directory, sourceSet, prefix = "") => {
       }
       continue;
     }
-    if (!sourceSet.has(rel)) {
+    if (!entry.isFile() || !sourceSet.has(rel)) {
       rmSync(full, { force: true });
       removed += 1;
     }
@@ -241,6 +283,8 @@ const runVite = (root, outDir) =>
   ).status ?? 1;
 
 export const buildDist = (root, invokeVite = runVite) => {
+  assertNoAncestorSymlinks(root, DIST_DIR);
+  assertNoAncestorSymlinks(root, STAMP_FILE);
   const distPath = join(root, DIST_DIR);
   const inputHash = hashTree(root, DIST_INPUT_PATHS);
   const stamp = readStamp(root);
@@ -249,7 +293,7 @@ export const buildDist = (root, invokeVite = runVite) => {
     distStat !== null &&
     distStat.isDirectory() &&
     !distStat.isSymbolicLink() &&
-    !hasSymlinkInTree(distPath);
+    !hasUnsafeEntryInTree(distPath);
   const indexStat = distIsCleanDir
     ? lstatOrNull(join(distPath, "index.html"))
     : null;
@@ -271,6 +315,8 @@ export const buildDist = (root, invokeVite = runVite) => {
     if (status !== 0) {
       return { status, skipped: false, written: 0, unchanged: 0, removed: 0 };
     }
+    assertNoAncestorSymlinks(root, DIST_DIR);
+    assertNoAncestorSymlinks(root, STAMP_FILE);
     const synced = syncDirectoryPreserveMtime(stageOut, distPath);
     const outputHash = hashTree(root, [DIST_DIR]);
     writeStamp(root, { inputs: inputHash, outputs: outputHash });

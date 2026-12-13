@@ -15,6 +15,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -1269,6 +1270,179 @@ test("build-dist fails closed on input or staging symlinks and never follows or 
 
     symlinkSync(outsideFile, join(root, "apps", "desktop", "src", "linked.ts"));
     assert.throws(() => buildDist(root, standardVite), /심볼릭 링크/u);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("build-dist hashes and cleans node_modules entries under dist and rejects symlinks inside src or public node_modules", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "build-dist-nm-"));
+  const root = join(scratch, "repo");
+  const outside = join(scratch, "outside");
+  try {
+    mkdirSync(join(root, "apps", "desktop", "src"), { recursive: true });
+    mkdirSync(join(root, "apps", "desktop", "public"), { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    const outsideFile = join(outside, "leak.js");
+    writeFileSync(outsideFile, "export const leak = 1;\n");
+    writeFileSync(
+      join(root, "apps", "desktop", "index.html"),
+      "<html>v1</html>\n",
+    );
+    writeFileSync(
+      join(root, "apps", "desktop", "src", "main.ts"),
+      "export const v = 1;\n",
+    );
+    const vite = (_repoRoot, outDir) => {
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(join(outDir, "index.html"), "<html>built</html>\n");
+      return 0;
+    };
+
+    assert.equal(buildDist(root, vite).skipped, false);
+    assert.equal(buildDist(root, vite).skipped, true);
+
+    const injectedDir = join(root, DIST_DIR, "node_modules");
+    mkdirSync(injectedDir, { recursive: true });
+    writeFileSync(join(injectedDir, "injected.js"), "alert(1);\n");
+    const cleaned = buildDist(root, vite);
+    assert.equal(cleaned.status, 0);
+    assert.equal(cleaned.skipped, false);
+    assert.equal(existsSync(join(injectedDir, "injected.js")), false);
+    assert.equal(existsSync(injectedDir), false);
+    assert.equal(buildDist(root, vite).skipped, true);
+
+    symlinkSync(outside, join(root, "apps", "desktop", "src", "node_modules"));
+    assert.throws(() => buildDist(root, vite), /심볼릭 링크/u);
+    rmSync(join(root, "apps", "desktop", "src", "node_modules"));
+
+    symlinkSync(
+      outside,
+      join(root, "apps", "desktop", "public", "node_modules"),
+    );
+    assert.throws(() => buildDist(root, vite), /심볼릭 링크/u);
+    rmSync(join(root, "apps", "desktop", "public", "node_modules"));
+    assert.equal(readFileSync(outsideFile, "utf8"), "export const leak = 1;\n");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("build-dist cleans Unix sockets inside target dist without blocking and fails closed on special files in inputs", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "bds-"));
+  const root = join(scratch, "r");
+  const servers = [];
+  const bindSocket = (socketPath) =>
+    new Promise((resolveServer, rejectServer) => {
+      const server = createServer();
+      server.once("error", rejectServer);
+      server.listen(socketPath, () => {
+        servers.push(server);
+        resolveServer(server);
+      });
+    });
+  try {
+    mkdirSync(join(root, "apps", "desktop", "src"), { recursive: true });
+    writeFileSync(
+      join(root, "apps", "desktop", "index.html"),
+      "<html>v1</html>\n",
+    );
+    writeFileSync(
+      join(root, "apps", "desktop", "src", "main.ts"),
+      "export const v = 1;\n",
+    );
+    const vite = (_repoRoot, outDir) => {
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(join(outDir, "index.html"), "<html>built</html>\n");
+      return 0;
+    };
+
+    assert.equal(buildDist(root, vite).skipped, false);
+    assert.equal(buildDist(root, vite).skipped, true);
+
+    const distSock = join(root, DIST_DIR, "s.sock");
+    await bindSocket(distSock);
+    const recovered = buildDist(root, vite);
+    assert.equal(recovered.status, 0);
+    assert.equal(recovered.skipped, false);
+    assert.throws(() => lstatSync(distSock), { code: "ENOENT" });
+    assert.equal(
+      readFileSync(join(root, DIST_DIR, "index.html"), "utf8"),
+      "<html>built</html>\n",
+    );
+
+    const srcSock = join(root, "apps", "desktop", "src", "s.sock");
+    await bindSocket(srcSock);
+    assert.throws(() => buildDist(root, vite), /특수 엔트리/u);
+  } finally {
+    await Promise.all(
+      servers.map(
+        (server) =>
+          new Promise((resolveClose) => {
+            server.close(() => resolveClose());
+          }),
+      ),
+    );
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("build-dist fails closed when root or any intermediate ancestor of target or dist is a symlink", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "build-dist-ancestor-"));
+  const outside = join(scratch, "outside");
+  try {
+    mkdirSync(outside, { recursive: true });
+    const outsideKeep = join(outside, "keep.txt");
+    writeFileSync(outsideKeep, "untouched");
+
+    const vite = (_repoRoot, outDir) => {
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(join(outDir, "index.html"), "<html>built</html>\n");
+      return 0;
+    };
+
+    const targetLinkRepo = join(scratch, "repo-target-link");
+    mkdirSync(join(targetLinkRepo, "apps", "desktop", "src"), {
+      recursive: true,
+    });
+    writeFileSync(
+      join(targetLinkRepo, "apps", "desktop", "index.html"),
+      "<html>v1</html>\n",
+    );
+    symlinkSync(outside, join(targetLinkRepo, "target"));
+    assert.throws(
+      () => buildDist(targetLinkRepo, vite),
+      /중간 경로의 심볼릭 링크/u,
+    );
+    assert.equal(existsSync(join(outside, ".dist-stamp")), false);
+    assert.equal(readFileSync(outsideKeep, "utf8"), "untouched");
+
+    const desktopLinkRepo = join(scratch, "repo-desktop-link");
+    mkdirSync(join(desktopLinkRepo, "apps"), { recursive: true });
+    symlinkSync(outside, join(desktopLinkRepo, "apps", "desktop"));
+    assert.throws(
+      () => buildDist(desktopLinkRepo, vite),
+      /중간 경로의 심볼릭 링크/u,
+    );
+    assert.equal(existsSync(join(outside, "dist")), false);
+    assert.equal(readFileSync(outsideKeep, "utf8"), "untouched");
+
+    const appsLinkRepo = join(scratch, "repo-apps-link");
+    mkdirSync(appsLinkRepo, { recursive: true });
+    symlinkSync(outside, join(appsLinkRepo, "apps"));
+    assert.throws(
+      () => buildDist(appsLinkRepo, vite),
+      /중간 경로의 심볼릭 링크/u,
+    );
+    assert.equal(readFileSync(outsideKeep, "utf8"), "untouched");
+
+    const rootLink = join(scratch, "repo-root-link");
+    symlinkSync(outside, rootLink);
+    assert.throws(
+      () => buildDist(rootLink, vite),
+      /유효한 루트 디렉터리가 아니다/u,
+    );
+    assert.equal(readFileSync(outsideKeep, "utf8"), "untouched");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
