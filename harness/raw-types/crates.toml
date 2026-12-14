@@ -87,6 +87,10 @@ crate = "toss-smoke"
 reason = "사용자가 돌리는 확인 명령. 대상 밖 (harness.md 3.4)"
 
 [[outside]]
+crate = "stock-collect"
+reason = "사용자가 돌리는 수집 명령(ADR 0272). 환경 변수·명령줄 인자·표준 출력의 조립 지점이라 대상 밖 (harness.md 3.4)"
+
+[[outside]]
 crate = "xtask"
 reason = "하네스 명령. 대상 밖 (브리프 H-39)"
 

@@ -510,3 +510,15 @@ O 묶음은 E와 함께 개발할 수 있다. 주문 기능 스위치는 처음�
 | G-12 | 짝지은 비교 | 같은 입력으로 단일 호출과 파이프라인(또는 다른 모델)을 함께 돌려 기록만 함. 예산 안 표본. 성적표의 비교 수에 반영 (AI-5) | E-05, G-11 |
 | G-13 | 프롬프트 재생 세트 | 지난 실행의 증거 묶음을 얼려 프롬프트 변경 때 스키마 통과율, 출처 포함률, 숫자 불일치율을 비교 (MNT-4) | E-04 |
 | G-09 | 성능 점검 | 측정 기록 파일에 PERF-1(시작부터 주 화면 표시까지 초), PERF-2(채팅 첫 글자까지 초), PERF-3(본인 확인 통과부터 전송까지 초), PERF-5(대기 10분 평균 CPU %와 최대 메모리 MB)를 각 10회 이상 재서 남기고, 모두 design 7.4의 수치 이하. PERF-4는 U-31의 테스트 통과로 판정 | O-15, U-31 |
+
+## SC. 데이터 수집 도구 (`crates/stock-collect`, ADR 0272)
+
+| ID | 작업 | 완료 기준 | 선행 |
+|---|---|---|---|
+| SC-1a | 수집 도구 뼈대와 비밀값 경계 | `check-env`는 있음·없음만 출력, 비밀값 옵션 거부, `EnvSecretStore`는 메모리에만 저장, 의존 폐포에 주문·키체인·AI 크레이트 없음(arch-check), Antigravity 훅이 `stock-collect` 실행(`secret run` 경유 포함)을 막음 | - |
+| SC-1b | 토스 조회 수집 | 보유, 계좌, 거래 내역, 시세·일봉, 종목 마스터, 시장 달력을 JSONL로. 토스는 GET만, 계좌번호는 출력·저장하지 않음 | SC-1a |
+| SC-1c | 공시·뉴스·거시 수집 | `CollectFeed` 재사용, 로컬 상태로 재실행 시 새 항목 0건 | SC-1a |
+| SC-1d | 환율 응답 검증 실패 원인 수정 | `get_market_overview` FxRate `InvalidResponse(Validation)`·`MissingFx` 재현 시험과 수정. 고치기 전에는 미국 종목 원화 금액을 비움 | SC-1b |
+| SC-1e | 비중·손익·쏠림 계산 결과 | `domain`(`Allocation`, `ConcentrationStatus`)으로 계산, 대시보드용 출력 | SC-1b, SC-1d |
+| SC-H1 | `secret` 실행기와 실제 토스 도구의 하네스 빈틈(중요) | (1) 에이전트의 `secret get`·`secret run … -- printenv`류 비밀값 노출 차단 여부 결정과 강제. 샌드박스 안에서 `secret`이 키체인을 읽을 수 있는지 먼저 실측 (2) `secret run … -- rm <보호 파일>`·`-- python3 -c`처럼 `secret`으로 감싸 공용 bash 가드의 보호 경로·인라인 코드 검사를 피하는 경로 차단(공용 `.claude/hooks/lib`) (3) Claude·Codex 훅에도 `stock-collect`·`toss-smoke`·`broker-toss-trade` 실행 차단 추가 (4) `just known-gaps` 등록. SC-1a 리뷰 1~3회차 비판에서 확정 | SC-1a |
+| SC-H2 | `stock-collect` 실행 파일 환경변수 이름 연결 시험 | arch-check `process-spawn` 규칙과 충돌 없이 `main.rs`의 `ProcessEnv` 이름 연결을 검증하는 방법 결정(규칙 예외 또는 다른 구조). SC-1a 리뷰 1회차 지적 2 보류분 | SC-1a |

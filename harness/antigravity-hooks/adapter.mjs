@@ -45,6 +45,7 @@ import {
   LOOPBACK_HOSTS,
   NETWORK_CLIENTS,
   TOSS_LIVE_BINARIES,
+  TOSS_LIVE_CRATES,
   antigravityPathFindings,
   expandHome,
   homeWriteFindings,
@@ -440,6 +441,120 @@ const plainObject = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
 const finding = (rule, message, gated = false) => ({ rule, gated, message });
+
+const SECRET_NAME_PATTERN = /^[^=\s-][^=\s]*(=[A-Za-z_][A-Za-z0-9_]*)?$/u;
+
+const SECRET_VALUE_OPTIONS = new Set([
+  "prompt",
+  "prefix",
+  "suffix",
+  "account",
+  "as",
+]);
+
+const SECRET_FLAG_OPTIONS = new Set([
+  "quiet",
+  "help",
+  "tty",
+  "stdin",
+  "no-mask",
+  "delete-old",
+]);
+
+const SECRET_SHORT_OPTIONS = new Map([
+  ["q", "quiet"],
+  ["h", "help"],
+  ["p", "prompt"],
+]);
+
+const SECRET_SUBCOMMANDS = new Set([
+  "set",
+  "run",
+  "header",
+  "has",
+  "list",
+  "ls",
+  "rm",
+  "delete",
+  "import",
+  "get",
+  "help",
+]);
+
+const secretWordUndecidable = (word) =>
+  Boolean(word.dynamic || word.glob) || /[*?[\]]/u.test(word.text);
+
+const isSecretOption = (text) =>
+  text.startsWith("--") || (text.startsWith("-") && text.length === 2);
+
+const secretOptionKey = (text) => {
+  const body = text.startsWith("--") ? text.slice(2) : text.slice(1);
+  const equals = body.indexOf("=");
+  const name = equals === -1 ? body : body.slice(0, equals);
+  const key = text.startsWith("--")
+    ? name
+    : (SECRET_SHORT_OPTIONS.get(name) ?? name);
+  return { key, inlineValue: equals !== -1 };
+};
+
+const unwrapSecret = (args) => {
+  let sub;
+  const positional = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index];
+    if (secretWordUndecidable(word)) {
+      if (sub !== undefined && sub !== "run") return { self: true };
+      return { problem: `secret 인자 ${word.raw}를 정할 수 없다` };
+    }
+    const text = word.text;
+    if (text === "--") {
+      if (sub === undefined || sub !== "run") return { self: true };
+      if (positional.length === 0) {
+        return { problem: "secret run에 넘길 이름이 없다" };
+      }
+      return { args: args.slice(index + 1) };
+    }
+    if (isSecretOption(text)) {
+      const { key, inlineValue } = secretOptionKey(text);
+      if (SECRET_VALUE_OPTIONS.has(key)) {
+        if (!inlineValue) {
+          const value = args[index + 1];
+          if (value === undefined) {
+            return { problem: `secret 옵션 ${text}에 값이 없다` };
+          }
+          if (secretWordUndecidable(value)) {
+            if (sub !== undefined && sub !== "run") return { self: true };
+            return { problem: `secret 옵션 ${text}의 값을 정할 수 없다` };
+          }
+          index += 1;
+        }
+        continue;
+      }
+      if (SECRET_FLAG_OPTIONS.has(key)) continue;
+      return { problem: `secret 옵션 ${text}를 모른다` };
+    }
+    if (sub === undefined) {
+      if (!SECRET_SUBCOMMANDS.has(text)) {
+        return { problem: `secret 하위 명령 ${text}를 모른다` };
+      }
+      sub = text;
+      continue;
+    }
+    if (sub === "run" && !SECRET_NAME_PATTERN.test(text)) {
+      return { problem: `secret run의 인자 ${text}를 모른다` };
+    }
+    positional.push(text);
+  }
+  if (sub === "run") {
+    return { problem: "secret run에 실행할 명령을 가르는 --가 없다" };
+  }
+  return { self: true };
+};
+
+const ANTIGRAVITY_DEFINITIONS = Object.freeze({
+  ...DEFINITIONS,
+  wrappers: Object.freeze({ ...DEFINITIONS.wrappers, secret: unwrapSecret }),
+});
 
 export const denyOutput = (findings) => ({
   decision: "deny",
@@ -1027,6 +1142,11 @@ const isAllowedNetworkHost = (host, policy) => {
   );
 };
 
+const cargoTargetUndecidable = (word) =>
+  Boolean(word.dynamic || word.glob) ||
+  /[*?[\]]/u.test(word.text) ||
+  /[\u0080-\u{10ffff}]/u.test(word.text);
+
 const cargoPackageOrBinTargets = (args) => {
   const targets = [];
   for (let index = 0; index < args.length; index += 1) {
@@ -1039,7 +1159,7 @@ const cargoPackageOrBinTargets = (args) => {
         targets.push({
           flag: text,
           value: next.text,
-          dynamic: Boolean(next.dynamic),
+          dynamic: cargoTargetUndecidable(next),
         });
       }
       index += 1;
@@ -1054,33 +1174,54 @@ const cargoPackageOrBinTargets = (args) => {
       targets.push({
         flag: text.slice(0, sep),
         value: text.slice(sep + 1),
-        dynamic: Boolean(word.dynamic),
+        dynamic: cargoTargetUndecidable(word),
       });
     } else if (text.startsWith("-p") && text.length > 2) {
       targets.push({
         flag: "-p",
         value: text.slice(2),
-        dynamic: Boolean(word.dynamic),
+        dynamic: cargoTargetUndecidable(word),
       });
     } else if (text.startsWith("-C") && text.length > 2) {
       targets.push({
         flag: "-C",
         value: text.slice(2),
-        dynamic: Boolean(word.dynamic),
+        dynamic: cargoTargetUndecidable(word),
       });
     }
   }
   return targets;
 };
 
+const foldName = (text) =>
+  text.normalize("NFKC").toUpperCase().toLowerCase().normalize("NFKC");
+
+const liveNameVariants = (text) => {
+  const folded = foldName(text);
+  return [folded, folded.replace(/[\u0080-\u{10ffff}]/gu, "")];
+};
+
+const isLiveName = (text, names) =>
+  liveNameVariants(text).some((variant) => names.includes(variant));
+
+const isLiveComponent = (component, names) =>
+  liveNameVariants(component).some((variant) =>
+    names.some((name) => variant === name || variant.startsWith(`${name}.`)),
+  );
+
+const hasPathComponent = (raw, names) =>
+  foldName(raw)
+    .split(/[\\/#@:?]/u)
+    .some((component) => isLiveComponent(component, names));
+
 const cargoPackageMatches = (raw, names) => {
-  const lower = raw.toLowerCase();
+  const lower = foldName(raw);
   const afterHash = lower.includes("#")
     ? lower.slice(lower.indexOf("#") + 1)
     : lower;
   const pkgName = afterHash.split(/[@:]/u)[0];
-  if (names.includes(pkgName)) return true;
-  return names.some((name) => lower.includes(`/${name}`));
+  if (isLiveName(pkgName, names)) return true;
+  return hasPathComponent(lower, names);
 };
 
 const curlShortOptionFindings = (args) => {
@@ -1252,7 +1393,18 @@ const analyzeScriptTossAndReads = (source, context, depth = 0) => {
     );
   };
   for (const command of parsed.commands) {
-    const invocation = unwrap(command, DEFINITIONS, context.rules);
+    const invocation = unwrap(command, ANTIGRAVITY_DEFINITIONS, context.rules);
+    if (
+      invocation.wrappers.includes("secret") &&
+      invocation.problems.length > 0
+    ) {
+      findings.push(
+        finding(
+          "toss-live-api",
+          `secret 호출을 판단할 수 없어 무엇을 실행하는지 확인할 수 없다: ${invocation.problems.join(", ")}`,
+        ),
+      );
+    }
     if (invocation.wrappers.includes("env")) {
       for (const chdir of envChdirTargets(command.words)) {
         checkReadCandidate(chdir, cwd);
@@ -1264,6 +1416,14 @@ const analyzeScriptTossAndReads = (source, context, depth = 0) => {
           finding(
             "toss-live-api",
             `실제 토스 자격 증명·설정 환경 변수(${assignment.name})는 에이전트 셸에서 설정하지 않는다`,
+          ),
+        );
+      }
+      if (/^CARGO_ALIAS_/iu.test(assignment.name)) {
+        findings.push(
+          finding(
+            "toss-live-api",
+            `cargo 별칭 환경 변수(${assignment.name})는 실행 대상을 숨길 수 있어 에이전트 셸에서 설정하지 않는다`,
           ),
         );
       }
@@ -1313,6 +1473,14 @@ const analyzeScriptTossAndReads = (source, context, depth = 0) => {
             finding(
               "toss-live-api",
               `실제 토스 환경 변수(${name})를 내보내지 않는다`,
+            ),
+          );
+        }
+        if (/^CARGO_ALIAS_/iu.test(name)) {
+          findings.push(
+            finding(
+              "toss-live-api",
+              `cargo 별칭 환경 변수(${name})는 실행 대상을 숨길 수 있어 내보내지 않는다`,
             ),
           );
         }
@@ -1371,7 +1539,7 @@ const analyzeScriptTossAndReads = (source, context, depth = 0) => {
         ),
       );
     }
-    if (name !== undefined && TOSS_LIVE_BINARIES.includes(name)) {
+    if (name !== undefined && isLiveName(name, TOSS_LIVE_BINARIES)) {
       findings.push(
         finding(
           "toss-live-api",
@@ -1417,42 +1585,55 @@ const analyzeScriptTossAndReads = (source, context, depth = 0) => {
             ? resolve(effectiveCwd, ...cargoDirs)
             : effectiveCwd;
         const cwdLower = (resolvedCargoCwd ?? "").toLowerCase();
+        const resolvedManifests = manifests.map((manifest) =>
+          isAbsolute(manifest) || resolvedCargoCwd === undefined
+            ? manifest
+            : resolve(resolvedCargoCwd, manifest),
+        );
+        const manifestNeedsCwd = manifests.some(
+          (manifest) => !isAbsolute(manifest),
+        );
+        if (
+          packages.length === 0 &&
+          (manifests.length === 0 || manifestNeedsCwd) &&
+          resolvedCargoCwd === undefined
+        ) {
+          findings.push(
+            finding(
+              "toss-live-api",
+              "작업 폴더를 정할 수 없는 cargo run은 어떤 crate를 실행하는지 확인할 수 없어 허용하지 않는다",
+            ),
+          );
+        }
         const cwdIsToss =
           packages.length === 0 &&
           manifests.length === 0 &&
-          (cwdLower.includes("/toss-smoke") ||
-            cwdLower.includes("/broker-toss-trade"));
+          hasPathComponent(cwdLower, TOSS_LIVE_CRATES);
         if (
           cwdIsToss ||
-          packages.some((pkg) =>
-            cargoPackageMatches(pkg, ["toss-smoke", "broker-toss-trade"]),
-          ) ||
-          bins.some((bin) =>
-            cargoPackageMatches(bin, ["toss-smoke", "broker-toss-trade"]),
-          ) ||
-          manifests.some(
-            (manifest) =>
-              manifest.toLowerCase().includes("toss-smoke") ||
-              manifest.toLowerCase().includes("broker-toss-trade"),
+          packages.some((pkg) => cargoPackageMatches(pkg, TOSS_LIVE_CRATES)) ||
+          bins.some((bin) => cargoPackageMatches(bin, TOSS_LIVE_CRATES)) ||
+          resolvedManifests.some((manifest) =>
+            hasPathComponent(manifest, TOSS_LIVE_CRATES),
           )
         ) {
           findings.push(
             finding(
               "toss-live-api",
-              "실제 토스 API·주문 crate(toss-smoke, broker-toss-trade)는 에이전트가 실행하지 않는다",
+              `실제 토스 API·주문 crate(${TOSS_LIVE_CRATES.join(", ")})는 에이전트가 실행하지 않는다`,
             ),
           );
         }
         const cwdIsTauri =
           packages.length === 0 &&
           manifests.length === 0 &&
-          cwdLower.includes("/src-tauri");
+          hasPathComponent(cwdLower, ["src-tauri"]);
         const runsTauri =
           cwdIsTauri ||
           packages.some((pkg) => cargoPackageMatches(pkg, ["src-tauri"])) ||
           bins.some((bin) => cargoPackageMatches(bin, ["src-tauri"])) ||
-          manifests.some((manifest) =>
-            manifest.toLowerCase().includes("src-tauri"),
+          resolvedManifests.some((manifest) =>
+            hasPathComponent(manifest, ["src-tauri"]),
           );
         const onlyGenBindings = bins.length === 1 && bins[0] === "gen-bindings";
         if (runsTauri && !onlyGenBindings) {
@@ -1816,7 +1997,7 @@ const shellWriteTargetList = (source, cwd, rules, home, depth = 0) => {
   const found = [];
   let currentCwd = cwd;
   for (const command of parsed.commands) {
-    const invocation = unwrap(command, DEFINITIONS, rules);
+    const invocation = unwrap(command, ANTIGRAVITY_DEFINITIONS, rules);
     const effectiveCwd = invocation.cwdUnknown ? undefined : currentCwd;
     const targets = [
       ...command.redirects
@@ -2016,7 +2197,7 @@ const gitProtectedMutationFindings = (
   const findings = [];
   let currentCwd = cwd;
   for (const command of parsed.commands) {
-    const invocation = unwrap(command, DEFINITIONS, project.rules);
+    const invocation = unwrap(command, ANTIGRAVITY_DEFINITIONS, project.rules);
     const effectiveCwd = invocation.cwdUnknown ? undefined : currentCwd;
     if (invocation.name === "git") {
       const { sub, rest, chdirs } = parseGitSubcommand(invocation.args);
@@ -2215,7 +2396,7 @@ const reviewerGitFindings = (source, role, rules, depth = 0) => {
   const parsed = parseScript(source);
   const findings = [];
   for (const command of parsed.commands) {
-    const invocation = unwrap(command, DEFINITIONS, rules);
+    const invocation = unwrap(command, ANTIGRAVITY_DEFINITIONS, rules);
     if (invocation.name === "git") {
       const { sub, rest } = parseGitSubcommand(invocation.args);
       if (sub !== undefined && REVIEWER_DENIED_GIT_SUBCOMMANDS.has(sub)) {
@@ -2337,7 +2518,7 @@ const lockedConfigGeneratorFindings = (
   const findings = [];
   let currentCwd = cwd;
   for (const command of parsed.commands) {
-    const invocation = unwrap(command, DEFINITIONS, rules);
+    const invocation = unwrap(command, ANTIGRAVITY_DEFINITIONS, rules);
     const effectiveCwd = invocation.cwdUnknown ? undefined : currentCwd;
     if (invocation.name === "node") {
       const found = nodeScriptArg(
@@ -2862,7 +3043,7 @@ const outsideScriptFacts = (source, cwd, rules, home, depth = 0) => {
     facts.commands.push(...inner.commands);
   };
   for (const command of parsed.commands) {
-    const invocation = unwrap(command, DEFINITIONS, rules);
+    const invocation = unwrap(command, ANTIGRAVITY_DEFINITIONS, rules);
     if (
       (command.words.length > 0 && invocation.name === undefined) ||
       OPAQUE_COMMANDS.includes(invocation.name)

@@ -1,0 +1,92 @@
+use std::fmt;
+use std::future::Future;
+use std::sync::{PoisonError, RwLock, RwLockWriteGuard};
+
+use application::{SecretKey, SecretStore, SecretValue, SystemPortError, WriteCompleted};
+
+use crate::env::{CollectEnvVar, EnvSource};
+
+struct Slot {
+    key: SecretKey,
+    value: SecretValue,
+}
+
+pub struct EnvSecretStore {
+    memory: RwLock<Vec<Slot>>,
+}
+
+impl fmt::Debug for EnvSecretStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EnvSecretStore(<redacted>)")
+    }
+}
+
+const ENVIRONMENT_KEYS: [(SecretKey, CollectEnvVar); 2] = [
+    (SecretKey::TossClientId, CollectEnvVar::TossClientId),
+    (SecretKey::TossClientSecret, CollectEnvVar::TossClientSecret),
+];
+
+impl EnvSecretStore {
+    #[must_use]
+    pub fn from_env<E: EnvSource>(env: &E) -> Self {
+        let slots = ENVIRONMENT_KEYS
+            .into_iter()
+            .filter_map(|(key, variable)| {
+                env.read(variable).usable().map(|value| Slot { key, value })
+            })
+            .collect();
+        Self {
+            memory: RwLock::new(slots),
+        }
+    }
+
+    fn slots(&self) -> RwLockWriteGuard<'_, Vec<Slot>> {
+        match self.memory.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => PoisonError::into_inner(poisoned),
+        }
+    }
+
+    fn load_now(&self, key: SecretKey) -> Option<SecretValue> {
+        self.slots()
+            .iter()
+            .find(|slot| slot.key == key)
+            .map(|slot| SecretValue::new(slot.value.as_exposed_secret().to_vec()))
+    }
+
+    fn store_now(&self, key: SecretKey, value: SecretValue) -> WriteCompleted {
+        let mut slots = self.slots();
+        slots.retain(|slot| slot.key != key);
+        slots.push(Slot { key, value });
+        WriteCompleted
+    }
+
+    fn remove_now(&self, key: SecretKey) -> WriteCompleted {
+        self.slots().retain(|slot| slot.key != key);
+        WriteCompleted
+    }
+}
+
+impl SecretStore for EnvSecretStore {
+    fn load(
+        &self,
+        key: SecretKey,
+    ) -> impl Future<Output = Result<Option<SecretValue>, SystemPortError>> + Send {
+        std::future::ready(Ok(self.load_now(key)))
+    }
+
+    fn store(
+        &self,
+        key: SecretKey,
+        value: SecretValue,
+    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+        std::future::ready(Ok(self.store_now(key, value)))
+    }
+
+    fn remove(
+        &self,
+        key: SecretKey,
+    ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
+        std::future::ready(Ok(self.remove_now(key)))
+    }
+}

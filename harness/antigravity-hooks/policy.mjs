@@ -78,10 +78,17 @@ export const NETWORK_CLIENTS = Object.freeze([
   "traceroute",
 ]);
 
+export const TOSS_LIVE_CRATES = Object.freeze([
+  "toss-smoke",
+  "broker-toss-trade",
+  "stock-collect",
+]);
+
 export const TOSS_LIVE_BINARIES = Object.freeze([
   "toss-smoke",
   "src-tauri",
   "broker-toss-trade",
+  "stock-collect",
 ]);
 
 export const LOOPBACK_HOSTS = Object.freeze([

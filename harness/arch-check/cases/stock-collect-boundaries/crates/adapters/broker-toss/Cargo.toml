@@ -1,0 +1,13 @@
+[package]
+name = "broker-toss"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ai-claude-code = { path = "../ai-claude-code" }
+ai-codex = { path = "../ai-codex" }
+approval-command = { path = "../../approval-command" }
+broker-toss-trade = { path = "../broker-toss-trade" }
+order-execution = { path = "../../order-execution" }
+secrets-keychain = { path = "../secrets-keychain" }
