@@ -985,6 +985,46 @@ path = "crates/toss-smoke/src/main.rs"
 expect = ["clock-env:option_env"]
 
 [[source]]
+example = "clean-stock-collect-main.rs"
+path = "crates/stock-collect/src/main.rs"
+expect = []
+
+[[source]]
+example = "clean-stock-collect-main.rs"
+path = "crates/stock-collect/src/lib.rs"
+expect = ["clock-env:var", "test-awareness:env::args_os"]
+
+[[source]]
+example = "env-var-unlisted-stock-collect.rs"
+path = "crates/stock-collect/src/main.rs"
+expect = ["clock-env:var"]
+
+[[source]]
+example = "env-var.rs"
+path = "crates/stock-collect/src/main.rs"
+expect = ["clock-env:var"]
+
+[[source]]
+example = "env-var-os.rs"
+path = "crates/stock-collect/src/main.rs"
+expect = ["clock-env:var_os"]
+
+[[source]]
+example = "env-vars.rs"
+path = "crates/stock-collect/src/main.rs"
+expect = ["clock-env:vars"]
+
+[[source]]
+example = "env-vars-os.rs"
+path = "crates/stock-collect/src/main.rs"
+expect = ["clock-env:vars_os"]
+
+[[source]]
+example = "clean-toss-smoke-main.rs"
+path = "crates/stock-collect/src/main.rs"
+expect = ["clock-env:now"]
+
+[[source]]
 example = "macro-collect-functions.rs"
 path = "apps/desktop/src-tauri/src/lib.rs"
 expect = ["macro:_collect_functions"]

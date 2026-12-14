@@ -23,6 +23,7 @@ members = [
     "crates/testkit-ports",
     "crates/trade-fakes",
     "crates/toss-smoke",
+    "crates/stock-collect",
     "crates/xtask",
     "apps/desktop/src-tauri",
     "apps/desktop/e2e-app",

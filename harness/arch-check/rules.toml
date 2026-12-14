@@ -38,6 +38,7 @@ src-tauri = [
 ]
 e2e-app = ["src-tauri", "testkit", "testkit-ports", "trade-fakes"]
 toss-smoke = ["broker-toss", "application", "domain"]
+stock-collect = ["broker-toss", "application", "domain"]
 xtask = []
 
 [dev-edges]
@@ -75,6 +76,7 @@ transitive-forbidden = [
     "testkit",
     "testkit-ports",
     "toss-smoke",
+    "stock-collect",
     "xtask",
 ]
 
@@ -125,6 +127,21 @@ transitive-forbidden-all-except = ["src-tauri", "e2e-app"]
 [[restricted]]
 target = "xtask"
 dependents = []
+
+[[restricted]]
+target = "secrets-keychain"
+dependents = [{ crate = "src-tauri", kinds = ["normal"] }]
+transitive-forbidden = ["stock-collect"]
+
+[[restricted]]
+target = "ai-claude-code"
+dependents = [{ crate = "src-tauri", kinds = ["normal"] }]
+transitive-forbidden = ["stock-collect"]
+
+[[restricted]]
+target = "ai-codex"
+dependents = [{ crate = "src-tauri", kinds = ["normal"] }]
+transitive-forbidden = ["stock-collect"]
 
 [product-bin]
 package = "src-tauri"

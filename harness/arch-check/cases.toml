@@ -156,6 +156,32 @@ findings = [
 ]
 
 [[case]]
+name = "stock-collect-boundaries"
+findings = [
+    { rule = "allowed-edge", subject = "broker-toss -> ai-claude-code" },
+    { rule = "allowed-edge", subject = "broker-toss -> ai-codex" },
+    { rule = "allowed-edge", subject = "broker-toss -> approval-command" },
+    { rule = "allowed-edge", subject = "broker-toss -> broker-toss-trade" },
+    { rule = "allowed-edge", subject = "broker-toss -> order-execution" },
+    { rule = "allowed-edge", subject = "broker-toss -> secrets-keychain" },
+    { rule = "direct-dependent", subject = "broker-toss -> ai-claude-code" },
+    { rule = "direct-dependent", subject = "broker-toss -> ai-codex" },
+    { rule = "direct-dependent", subject = "broker-toss -> approval-command" },
+    { rule = "direct-dependent", subject = "broker-toss -> broker-toss-trade" },
+    { rule = "direct-dependent", subject = "broker-toss -> order-execution" },
+    { rule = "direct-dependent", subject = "broker-toss -> secrets-keychain" },
+    { rule = "transitive-dependency", subject = "broker-toss => approval-command" },
+    { rule = "transitive-dependency", subject = "broker-toss => broker-toss-trade" },
+    { rule = "transitive-dependency", subject = "broker-toss => order-execution" },
+    { rule = "transitive-dependency", subject = "stock-collect => ai-claude-code" },
+    { rule = "transitive-dependency", subject = "stock-collect => ai-codex" },
+    { rule = "transitive-dependency", subject = "stock-collect => approval-command" },
+    { rule = "transitive-dependency", subject = "stock-collect => broker-toss-trade" },
+    { rule = "transitive-dependency", subject = "stock-collect => order-execution" },
+    { rule = "transitive-dependency", subject = "stock-collect => secrets-keychain" },
+]
+
+[[case]]
 name = "external-crates-outside-their-place"
 findings = [
     { rule = "external-location", subject = "scheduler => attohttpc" },
