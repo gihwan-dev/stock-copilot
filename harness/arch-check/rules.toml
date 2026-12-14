@@ -38,7 +38,7 @@ src-tauri = [
 ]
 e2e-app = ["src-tauri", "testkit", "testkit-ports", "trade-fakes"]
 toss-smoke = ["broker-toss", "application", "domain"]
-stock-collect = ["broker-toss", "application", "domain"]
+stock-collect = ["application"]
 xtask = []
 
 [dev-edges]
@@ -50,6 +50,7 @@ domain = ["testkit"]
 application = ["testkit"]
 src-tauri = ["testkit", "testkit-ports", "trade-fakes"]
 order-execution = ["testkit", "testkit-ports"]
+stock-collect = ["broker-toss", "domain"]
 xtask = []
 
 [[restricted]]

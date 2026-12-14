@@ -6,6 +6,8 @@ publish.workspace = true
 
 [dependencies]
 application = { path = "../application" }
+
+[dev-dependencies]
 broker-toss = { path = "../adapters/broker-toss" }
 domain = { path = "../domain" }
 
