@@ -1838,3 +1838,54 @@ test("Antigravity reviewer inherits H-58 isolated temp directory cleanup parity"
     rmSync(rvLink, { recursive: true, force: true });
   }
 });
+
+test("stock-collect live collector is blocked like toss-smoke while its tests and builds stay allowed", () => {
+  mkdirSync(join(f.worktree, "crates/stock-collect/src"), { recursive: true });
+  const denied = [
+    "cargo run -p stock-collect",
+    "cargo run --locked -p stock-collect -- check-env",
+    "cargo r -p stock-collect",
+    "cargo run -pstock-collect",
+    "cargo run -p=stock-collect",
+    "cargo run -p stock-collect@0.5.36",
+    "cargo run --package stock-collect",
+    "cargo run --package=stock-collect@0.5.36",
+    "cargo run -p STOCK-COLLECT",
+    "cargo run --bin stock-collect",
+    "cargo run --bin=stock-collect",
+    "cargo --manifest-path crates/stock-collect/Cargo.toml run",
+    "cargo run --manifest-path crates/stock-collect/Cargo.toml",
+    "cd crates/stock-collect && cargo run",
+    "cd crates/stock-collect/src && cargo run -- check-env",
+    "cargo -C crates/stock-collect run",
+    "stock-collect",
+    "stock-collect check-env",
+    "stock-collect --help",
+    "env STOCK_COLLECT_TOSS_CLIENT_ID=x stock-collect check-env",
+    "trap 'cargo run -p stock-collect' EXIT",
+    "bash -c 'cargo run -p stock-collect -- check-env'",
+  ];
+  for (const command of denied) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "deny",
+      `expected deny for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+  const allowed = [
+    "cargo nextest run --locked -p stock-collect",
+    "cargo test -p stock-collect",
+    "cargo build -p stock-collect",
+    "cargo clippy -p stock-collect --all-targets",
+    "cargo run -p xtask -- arch-check",
+  ];
+  for (const command of allowed) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "allow",
+      `expected allow for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+});

@@ -45,6 +45,7 @@ import {
   LOOPBACK_HOSTS,
   NETWORK_CLIENTS,
   TOSS_LIVE_BINARIES,
+  TOSS_LIVE_CRATES,
   antigravityPathFindings,
   expandHome,
   homeWriteFindings,
@@ -1420,26 +1421,21 @@ const analyzeScriptTossAndReads = (source, context, depth = 0) => {
         const cwdIsToss =
           packages.length === 0 &&
           manifests.length === 0 &&
-          (cwdLower.includes("/toss-smoke") ||
-            cwdLower.includes("/broker-toss-trade"));
+          TOSS_LIVE_CRATES.some((name) => cwdLower.includes(`/${name}`));
         if (
           cwdIsToss ||
-          packages.some((pkg) =>
-            cargoPackageMatches(pkg, ["toss-smoke", "broker-toss-trade"]),
-          ) ||
-          bins.some((bin) =>
-            cargoPackageMatches(bin, ["toss-smoke", "broker-toss-trade"]),
-          ) ||
-          manifests.some(
-            (manifest) =>
-              manifest.toLowerCase().includes("toss-smoke") ||
-              manifest.toLowerCase().includes("broker-toss-trade"),
+          packages.some((pkg) => cargoPackageMatches(pkg, TOSS_LIVE_CRATES)) ||
+          bins.some((bin) => cargoPackageMatches(bin, TOSS_LIVE_CRATES)) ||
+          manifests.some((manifest) =>
+            TOSS_LIVE_CRATES.some((name) =>
+              manifest.toLowerCase().includes(name),
+            ),
           )
         ) {
           findings.push(
             finding(
               "toss-live-api",
-              "실제 토스 API·주문 crate(toss-smoke, broker-toss-trade)는 에이전트가 실행하지 않는다",
+              `실제 토스 API·주문 crate(${TOSS_LIVE_CRATES.join(", ")})는 에이전트가 실행하지 않는다`,
             ),
           );
         }
