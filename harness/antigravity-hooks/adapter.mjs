@@ -1145,7 +1145,7 @@ const isAllowedNetworkHost = (host, policy) => {
 const cargoTargetUndecidable = (word) =>
   Boolean(word.dynamic || word.glob) ||
   /[*?[\]]/u.test(word.text) ||
-  /[^\u0000-\u007f]/u.test(word.text);
+  /[\u0080-\u{10ffff}]/u.test(word.text);
 
 const cargoPackageOrBinTargets = (args) => {
   const targets = [];
@@ -1198,7 +1198,7 @@ const foldName = (text) =>
 
 const liveNameVariants = (text) => {
   const folded = foldName(text);
-  return [folded, folded.replace(/[^\u0000-\u007f]/gu, "")];
+  return [folded, folded.replace(/[\u0080-\u{10ffff}]/gu, "")];
 };
 
 const isLiveName = (text, names) =>
