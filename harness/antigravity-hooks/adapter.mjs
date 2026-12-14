@@ -444,20 +444,111 @@ const finding = (rule, message, gated = false) => ({ rule, gated, message });
 
 const SECRET_NAME_PATTERN = /^[^=\s-][^=\s]*(=[A-Za-z_][A-Za-z0-9_]*)?$/u;
 
+const SECRET_VALUE_OPTIONS = new Set([
+  "prompt",
+  "prefix",
+  "suffix",
+  "account",
+  "as",
+]);
+
+const SECRET_FLAG_OPTIONS = new Set([
+  "quiet",
+  "help",
+  "tty",
+  "stdin",
+  "no-mask",
+  "delete-old",
+]);
+
+const SECRET_SHORT_OPTIONS = new Map([
+  ["q", "quiet"],
+  ["h", "help"],
+  ["p", "prompt"],
+]);
+
+const SECRET_SUBCOMMANDS = new Set([
+  "set",
+  "run",
+  "header",
+  "has",
+  "list",
+  "ls",
+  "rm",
+  "delete",
+  "import",
+  "get",
+  "help",
+]);
+
+const secretWordUndecidable = (word) =>
+  Boolean(word.dynamic || word.glob) || /[*?[\]]/u.test(word.text);
+
+const isSecretOption = (text) =>
+  text.startsWith("--") || (text.startsWith("-") && text.length === 2);
+
+const secretOptionKey = (text) => {
+  const body = text.startsWith("--") ? text.slice(2) : text.slice(1);
+  const equals = body.indexOf("=");
+  const name = equals === -1 ? body : body.slice(0, equals);
+  const key = text.startsWith("--")
+    ? name
+    : (SECRET_SHORT_OPTIONS.get(name) ?? name);
+  return { key, inlineValue: equals !== -1 };
+};
+
 const unwrapSecret = (args) => {
-  const sub = args[0];
-  if (sub === undefined) return { self: true };
-  if (sub.dynamic) return { problem: "secret 하위 명령이 동적이다" };
-  if (sub.text !== "run") return { self: true };
-  for (let index = 1; index < args.length; index += 1) {
+  let sub;
+  const positional = [];
+  for (let index = 0; index < args.length; index += 1) {
     const word = args[index];
-    if (word.dynamic) return { problem: "secret run의 이름이 동적이다" };
-    if (word.text === "--") return { args: args.slice(index + 1) };
-    if (!SECRET_NAME_PATTERN.test(word.text)) {
-      return { problem: `secret run의 인자 ${word.text}를 모른다` };
+    if (secretWordUndecidable(word)) {
+      if (sub !== undefined && sub !== "run") return { self: true };
+      return { problem: `secret 인자 ${word.raw}를 정할 수 없다` };
     }
+    const text = word.text;
+    if (text === "--") {
+      if (sub === undefined || sub !== "run") return { self: true };
+      if (positional.length === 0) {
+        return { problem: "secret run에 넘길 이름이 없다" };
+      }
+      return { args: args.slice(index + 1) };
+    }
+    if (isSecretOption(text)) {
+      const { key, inlineValue } = secretOptionKey(text);
+      if (SECRET_VALUE_OPTIONS.has(key)) {
+        if (!inlineValue) {
+          const value = args[index + 1];
+          if (value === undefined) {
+            return { problem: `secret 옵션 ${text}에 값이 없다` };
+          }
+          if (secretWordUndecidable(value)) {
+            if (sub !== undefined && sub !== "run") return { self: true };
+            return { problem: `secret 옵션 ${text}의 값을 정할 수 없다` };
+          }
+          index += 1;
+        }
+        continue;
+      }
+      if (SECRET_FLAG_OPTIONS.has(key)) continue;
+      return { problem: `secret 옵션 ${text}를 모른다` };
+    }
+    if (sub === undefined) {
+      if (!SECRET_SUBCOMMANDS.has(text)) {
+        return { problem: `secret 하위 명령 ${text}를 모른다` };
+      }
+      sub = text;
+      continue;
+    }
+    if (sub === "run" && !SECRET_NAME_PATTERN.test(text)) {
+      return { problem: `secret run의 인자 ${text}를 모른다` };
+    }
+    positional.push(text);
   }
-  return { problem: "secret run에 실행할 명령을 가르는 --가 없다" };
+  if (sub === "run") {
+    return { problem: "secret run에 실행할 명령을 가르는 --가 없다" };
+  }
+  return { self: true };
 };
 
 const ANTIGRAVITY_DEFINITIONS = Object.freeze({
@@ -1051,6 +1142,9 @@ const isAllowedNetworkHost = (host, policy) => {
   );
 };
 
+const cargoTargetUndecidable = (word) =>
+  Boolean(word.dynamic || word.glob) || /[*?[\]]/u.test(word.text);
+
 const cargoPackageOrBinTargets = (args) => {
   const targets = [];
   for (let index = 0; index < args.length; index += 1) {
@@ -1063,7 +1157,7 @@ const cargoPackageOrBinTargets = (args) => {
         targets.push({
           flag: text,
           value: next.text,
-          dynamic: Boolean(next.dynamic),
+          dynamic: cargoTargetUndecidable(next),
         });
       }
       index += 1;
@@ -1078,19 +1172,19 @@ const cargoPackageOrBinTargets = (args) => {
       targets.push({
         flag: text.slice(0, sep),
         value: text.slice(sep + 1),
-        dynamic: Boolean(word.dynamic),
+        dynamic: cargoTargetUndecidable(word),
       });
     } else if (text.startsWith("-p") && text.length > 2) {
       targets.push({
         flag: "-p",
         value: text.slice(2),
-        dynamic: Boolean(word.dynamic),
+        dynamic: cargoTargetUndecidable(word),
       });
     } else if (text.startsWith("-C") && text.length > 2) {
       targets.push({
         flag: "-C",
         value: text.slice(2),
-        dynamic: Boolean(word.dynamic),
+        dynamic: cargoTargetUndecidable(word),
       });
     }
   }
@@ -1290,7 +1384,7 @@ const analyzeScriptTossAndReads = (source, context, depth = 0) => {
       findings.push(
         finding(
           "toss-live-api",
-          `secret run 뒤에 실행할 명령을 확인할 수 없다: ${invocation.problems.join(", ")}`,
+          `secret 호출을 판단할 수 없어 무엇을 실행하는지 확인할 수 없다: ${invocation.problems.join(", ")}`,
         ),
       );
     }
@@ -1458,6 +1552,18 @@ const analyzeScriptTossAndReads = (source, context, depth = 0) => {
             ? resolve(effectiveCwd, ...cargoDirs)
             : effectiveCwd;
         const cwdLower = (resolvedCargoCwd ?? "").toLowerCase();
+        if (
+          packages.length === 0 &&
+          manifests.length === 0 &&
+          resolvedCargoCwd === undefined
+        ) {
+          findings.push(
+            finding(
+              "toss-live-api",
+              "작업 폴더를 정할 수 없는 cargo run은 어떤 crate를 실행하는지 확인할 수 없어 허용하지 않는다",
+            ),
+          );
+        }
         const cwdIsToss =
           packages.length === 0 &&
           manifests.length === 0 &&

@@ -1890,7 +1890,7 @@ test("stock-collect live collector is blocked like toss-smoke while its tests an
   }
 });
 
-test("secret run is unwrapped so live collectors behind it are denied while tests and builds stay allowed", () => {
+test("secret run is unwrapped so live collectors behind it are denied by toss-live-api while cargo test and build behind it are denied only by the shared watched-argument rule", () => {
   const binary = join(f.worktree, "target/debug/stock-collect");
   const denied = [
     "secret run toss-client-id=STOCK_COLLECT_TOSS_CLIENT_ID -- stock-collect check-env",
@@ -1931,7 +1931,17 @@ test("secret run is unwrapped so live collectors behind it are denied while test
   for (const command of notTossLive) {
     const actual = call("run_command", { CommandLine: command });
     assert.equal(
-      (actual.reason ?? "").includes("[toss-live-api]"),
+      actual.decision,
+      "deny",
+      `expected deny for ${command} -> ${JSON.stringify(actual)}`,
+    );
+    assert.equal(
+      actual.reason.includes("[watched-argument]"),
+      true,
+      `expected watched-argument for ${command} -> ${JSON.stringify(actual)}`,
+    );
+    assert.equal(
+      actual.reason.includes("[toss-live-api]"),
       false,
       `expected no toss-live-api for ${command} -> ${JSON.stringify(actual)}`,
     );
@@ -2021,4 +2031,121 @@ test("live crate cwd and manifest checks match whole path components, not name p
     ).decision,
     "deny",
   );
+});
+
+test("secret options before or after the subcommand are parsed like secret-cli and anything undecidable is denied", () => {
+  const binary = join(f.worktree, "target/debug/stock-collect");
+  const denied = [
+    "secret --no-mask run a=B -- stock-collect check-env",
+    "secret -q run a=B -- stock-collect check-env",
+    "secret -h run a=B -- stock-collect check-env",
+    "secret --as x run a=B -- stock-collect check-env",
+    "secret --prompt x run a=B -- stock-collect check-env",
+    "secret -p x run a=B -- stock-collect check-env",
+    "secret --prefix x --suffix y run a=B -- stock-collect check-env",
+    "secret --account x run a=B -- stock-collect check-env",
+    "secret --no-mask=1 run a=B -- stock-collect check-env",
+    "secret --as=x run a=B -- stock-collect check-env",
+    "secret --tty --stdin --delete-old --quiet run a=B -- stock-collect",
+    "secret run --no-mask a=B -- stock-collect check-env",
+    "secret run a=B --no-mask -- stock-collect check-env",
+    "secret run --as -- a=B -- stock-collect check-env",
+    "secret --prompt -- run a=B -- stock-collect check-env",
+    "secret --no-mask run a=B -- toss-smoke check",
+    "secret --no-mask run a=B -- src-tauri",
+    "secret --no-mask run a=B -- ./target/debug/stock-collect check-env",
+    "secret -q run a=B -- ./target/debug/toss-smoke",
+    `secret --no-mask run a=B -- ${binary} check-env`,
+    "sh -c 'secret --no-mask run a=B -- stock-collect check-env'",
+    "bash -c 'secret -q run a=B -- toss-smoke'",
+    "echo $(secret --no-mask run a=B -- stock-collect check-env)",
+    "f() { secret --no-mask run a=B -- stock-collect check-env; }; f",
+    "secret run a=B -- secret --no-mask run c=D -- stock-collect check-env",
+    "secret --no-mask run a=B -- cargo run -p stock-collect",
+    "secret --frobnicate run a=B -- cargo test -p stock-collect",
+    "secret --frobnicate has x",
+    "secret -z list",
+    "secret --as",
+    "secret run a=B --prompt",
+    'secret "$OPT" run a=B -- stock-collect',
+    'secret --as "$X" run a=B -- stock-collect',
+    'secret run "$NAME" -- stock-collect',
+    'secret run a=B "$SEP" stock-collect',
+    "secret run a* -- stock-collect",
+    "secret r?n a=B -- stock-collect",
+    "secret -qq run a=B -- stock-collect",
+    "secret frobnicate a=B -- stock-collect",
+  ];
+  for (const command of denied) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "deny",
+      `expected deny for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+  const allowed = [
+    "secret -q has x",
+    "secret has x -q",
+    "secret --quiet has toss-client-id",
+    "secret list",
+    "secret ls",
+    "secret -h list",
+    "secret --help",
+    "secret",
+    'secret has "$NAME"',
+  ];
+  for (const command of allowed) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "allow",
+      `expected allow for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+});
+
+test("cargo run targets written with glob characters are undecidable and denied", () => {
+  const denied = [
+    "cargo run --manifest-path crates/toss-smoke*/Cargo.toml",
+    "cargo run --manifest-path=crates/toss-smoke*/Cargo.toml",
+    "cargo run --manifest-path crates/toss-smoke**/Cargo.toml",
+    "cargo -C crates/toss-smoke* run",
+    "cargo run --manifest-path crates/adapters/broker-toss-trade*/Cargo.toml",
+    "cargo run --manifest-path apps/desktop/src-tauri*/Cargo.toml",
+    "cargo -C apps/desktop/src-tauri* run",
+    "cargo run --manifest-path crates/stock-collect*/Cargo.toml",
+    "cargo run -p toss-smok?",
+    "cargo run -p *smoke",
+    "cargo run -p t*",
+    "cargo -C crates/t* run",
+    "cargo run -p toss-smok*",
+    "cargo run --bin stock-collec[t]",
+    "cargo run -p 'toss-smok*'",
+    'cargo run --bin "stock-coll?ct"',
+    "cd crates/toss-smoke* && cargo run",
+    "cd crates/s*-collect && cargo run --bin stock-collect",
+    "cd crates/s*-collect && cargo run",
+  ];
+  for (const command of denied) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "deny",
+      `expected deny for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+  const allowed = [
+    "cargo run -p xtask -- arch-check",
+    "cargo run --manifest-path crates/xtask/Cargo.toml -- arch-check",
+    "cd crates/s*-collect && cargo test -p stock-collect",
+  ];
+  for (const command of allowed) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "allow",
+      `expected allow for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
 });
