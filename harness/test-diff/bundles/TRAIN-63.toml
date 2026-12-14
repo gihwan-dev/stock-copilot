@@ -1,0 +1,18 @@
+task = "TRAIN-63"
+base_commit = "9645264cda9dad245d82db6889c346904a6770af"
+merge_head = "c6c486cc819e1aef910d4c963567af86b01189c8"
+reason = "새 stock-collect 크레이트(ADR 0272 SC-1a)에 맞춰 크레이트 배치 거울 목록(ARCHITECTURE_CRATES 25→26)과 시계 환경 허용 목록 기대값에 crates/stock-collect/src/main.rs 한 줄을 추가. 단언 약화 없음, 독립 리뷰 3회차 확인(PR #120)"
+findings = [
+  "test-diff:modified:xtask::bin/xtask source_check::tests::allowlists_hold_only_the_documented_paths",
+  "test-diff:support-modified:xtask::bin/xtask workspace_layout_tests::const ARCHITECTURE_CRATES",
+]
+
+[[file]]
+path = "crates/xtask/src/source_check/tests.rs"
+before_sha256 = "f7eb54eeccb2ccad36133cf2cfbbe352856f0e7ec528e6aa330e4c4dc3335bf0"
+after_sha256 = "5729dfd2efc6401bb4cadf17d3cc383d860dc3a8ae22fb05672b71871b968ea4"
+
+[[file]]
+path = "crates/xtask/src/workspace_layout_tests.rs"
+before_sha256 = "5a71083185389d7b5909e61cea323854fb9ca0536a1f473941ca33b662a78975"
+after_sha256 = "b3ffc406bc661cb4eeb1c61a969f0210b5addd71d3a4d12ad3f46cfdbdceefc3"
