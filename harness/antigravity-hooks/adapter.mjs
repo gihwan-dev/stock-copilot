@@ -1143,7 +1143,9 @@ const isAllowedNetworkHost = (host, policy) => {
 };
 
 const cargoTargetUndecidable = (word) =>
-  Boolean(word.dynamic || word.glob) || /[*?[\]]/u.test(word.text);
+  Boolean(word.dynamic || word.glob) ||
+  /[*?[\]]/u.test(word.text) ||
+  /[^\u0000-\u007f]/u.test(word.text);
 
 const cargoPackageOrBinTargets = (args) => {
   const targets = [];
@@ -1191,19 +1193,34 @@ const cargoPackageOrBinTargets = (args) => {
   return targets;
 };
 
+const foldName = (text) =>
+  text.normalize("NFKC").toUpperCase().toLowerCase().normalize("NFKC");
+
+const liveNameVariants = (text) => {
+  const folded = foldName(text);
+  return [folded, folded.replace(/[^\u0000-\u007f]/gu, "")];
+};
+
+const isLiveName = (text, names) =>
+  liveNameVariants(text).some((variant) => names.includes(variant));
+
+const isLiveComponent = (component, names) =>
+  liveNameVariants(component).some((variant) =>
+    names.some((name) => variant === name || variant.startsWith(`${name}.`)),
+  );
+
 const hasPathComponent = (raw, names) =>
-  raw
-    .toLowerCase()
+  foldName(raw)
     .split(/[\\/#@:?]/u)
-    .some((component) => names.includes(component));
+    .some((component) => isLiveComponent(component, names));
 
 const cargoPackageMatches = (raw, names) => {
-  const lower = raw.toLowerCase();
+  const lower = foldName(raw);
   const afterHash = lower.includes("#")
     ? lower.slice(lower.indexOf("#") + 1)
     : lower;
   const pkgName = afterHash.split(/[@:]/u)[0];
-  if (names.includes(pkgName)) return true;
+  if (isLiveName(pkgName, names)) return true;
   return hasPathComponent(lower, names);
 };
 
@@ -1402,6 +1419,14 @@ const analyzeScriptTossAndReads = (source, context, depth = 0) => {
           ),
         );
       }
+      if (/^CARGO_ALIAS_/iu.test(assignment.name)) {
+        findings.push(
+          finding(
+            "toss-live-api",
+            `cargo 별칭 환경 변수(${assignment.name})는 실행 대상을 숨길 수 있어 에이전트 셸에서 설정하지 않는다`,
+          ),
+        );
+      }
       const valueText = assignment.value?.text ?? "";
       if (assignment.name === "PATH") {
         for (const piece of valueText.split(":")) {
@@ -1448,6 +1473,14 @@ const analyzeScriptTossAndReads = (source, context, depth = 0) => {
             finding(
               "toss-live-api",
               `실제 토스 환경 변수(${name})를 내보내지 않는다`,
+            ),
+          );
+        }
+        if (/^CARGO_ALIAS_/iu.test(name)) {
+          findings.push(
+            finding(
+              "toss-live-api",
+              `cargo 별칭 환경 변수(${name})는 실행 대상을 숨길 수 있어 내보내지 않는다`,
             ),
           );
         }
@@ -1506,7 +1539,7 @@ const analyzeScriptTossAndReads = (source, context, depth = 0) => {
         ),
       );
     }
-    if (name !== undefined && TOSS_LIVE_BINARIES.includes(name)) {
+    if (name !== undefined && isLiveName(name, TOSS_LIVE_BINARIES)) {
       findings.push(
         finding(
           "toss-live-api",
@@ -1552,9 +1585,17 @@ const analyzeScriptTossAndReads = (source, context, depth = 0) => {
             ? resolve(effectiveCwd, ...cargoDirs)
             : effectiveCwd;
         const cwdLower = (resolvedCargoCwd ?? "").toLowerCase();
+        const resolvedManifests = manifests.map((manifest) =>
+          isAbsolute(manifest) || resolvedCargoCwd === undefined
+            ? manifest
+            : resolve(resolvedCargoCwd, manifest),
+        );
+        const manifestNeedsCwd = manifests.some(
+          (manifest) => !isAbsolute(manifest),
+        );
         if (
           packages.length === 0 &&
-          manifests.length === 0 &&
+          (manifests.length === 0 || manifestNeedsCwd) &&
           resolvedCargoCwd === undefined
         ) {
           findings.push(
@@ -1572,7 +1613,7 @@ const analyzeScriptTossAndReads = (source, context, depth = 0) => {
           cwdIsToss ||
           packages.some((pkg) => cargoPackageMatches(pkg, TOSS_LIVE_CRATES)) ||
           bins.some((bin) => cargoPackageMatches(bin, TOSS_LIVE_CRATES)) ||
-          manifests.some((manifest) =>
+          resolvedManifests.some((manifest) =>
             hasPathComponent(manifest, TOSS_LIVE_CRATES),
           )
         ) {
@@ -1591,7 +1632,7 @@ const analyzeScriptTossAndReads = (source, context, depth = 0) => {
           cwdIsTauri ||
           packages.some((pkg) => cargoPackageMatches(pkg, ["src-tauri"])) ||
           bins.some((bin) => cargoPackageMatches(bin, ["src-tauri"])) ||
-          manifests.some((manifest) =>
+          resolvedManifests.some((manifest) =>
             hasPathComponent(manifest, ["src-tauri"]),
           );
         const onlyGenBindings = bins.length === 1 && bins[0] === "gen-bindings";

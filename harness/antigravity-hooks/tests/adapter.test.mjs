@@ -2149,3 +2149,169 @@ test("cargo run targets written with glob characters are undecidable and denied"
     );
   }
 });
+
+test("relative cargo run manifest paths are resolved against the effective working folder", () => {
+  mkdirSync(join(f.worktree, "crates/stock-collect/src"), { recursive: true });
+  mkdirSync(join(f.worktree, "crates/toss-smoke/src"), { recursive: true });
+  mkdirSync(join(f.worktree, "crates/xtask/src"), { recursive: true });
+  const denied = [
+    "cd crates/stock-collect && cargo run --manifest-path Cargo.toml -- check-env",
+    "env -C crates/stock-collect cargo run --manifest-path Cargo.toml",
+    "cd crates/stock-collect/src && cargo run --manifest-path ../Cargo.toml",
+    'cd "$D" && cargo run --manifest-path Cargo.toml',
+    "cd crates/toss-smoke && cargo run --manifest-path Cargo.toml",
+    "env -C crates/toss-smoke cargo run --manifest-path Cargo.toml",
+    "cd crates/toss-smoke/src && cargo run --manifest-path ../Cargo.toml",
+    "cargo -C crates/stock-collect run --manifest-path Cargo.toml",
+  ];
+  for (const command of denied) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "deny",
+      `expected deny for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+  for (const crate of ["stock-collect", "toss-smoke"]) {
+    const sessionCwd = join(f.worktree, "crates", crate);
+    const actual = call(
+      "run_command",
+      { CommandLine: "cargo run --manifest-path Cargo.toml" },
+      { cwd: sessionCwd },
+    );
+    assert.equal(
+      actual.decision,
+      "deny",
+      `expected deny in ${crate} -> ${JSON.stringify(actual)}`,
+    );
+  }
+  const allowed = [
+    "cargo run --manifest-path crates/xtask/Cargo.toml -- arch-check",
+    "cargo run --manifest-path Cargo.toml -p xtask",
+    "cd crates/xtask && cargo run --manifest-path Cargo.toml",
+    'cd "$D" && cargo run -p xtask --manifest-path Cargo.toml',
+    `cd "$D" && cargo run --manifest-path ${join(f.worktree, "crates/xtask/Cargo.toml")}`,
+  ];
+  for (const command of allowed) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "allow",
+      `expected allow for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+});
+
+test("unicode case folding aliases of live crates and binaries are denied while non-ASCII text elsewhere stays allowed", () => {
+  mkdirSync(join(f.worktree, "crates/stock-collect/src"), { recursive: true });
+  mkdirSync(join(f.worktree, "crates/toss-smoke/src"), { recursive: true });
+  mkdirSync(join(f.worktree, "apps/desktop/src-tauri/src"), {
+    recursive: true,
+  });
+  const denied = [
+    "cd crates/ſtock-collect && cargo run -- check-env",
+    "cd crates/ﬆock-collect && cargo run",
+    "./target/debug/ſtock-collect check-env",
+    "./target/debug/ﬆock-collect",
+    "secret run a=B -- ./target/debug/ſtock-collect check-env",
+    "cd crates/toſſ-smoke && cargo run",
+    "./target/debug/toſſ-smoke check",
+    "cd apps/desktop/ſrc-tauri && cargo run",
+    "./target/debug/ſrc-tauri",
+    "cd crates/toß-smoke && cargo run",
+    "./target/debug/toß-smoke",
+    "./target/debug/stock​-collect",
+    "cd crates/stock​-collect && cargo run",
+    "cargo run -p ſtock-collect",
+    "cargo run --bin ﬆock-collect",
+    "cargo run --manifest-path crates/ſtock-collect/Cargo.toml",
+    "cargo -C crates/ſtock-collect run",
+    "cargo run -p xtask --manifest-path crates/다른/Cargo.toml",
+  ];
+  for (const command of denied) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "deny",
+      `expected deny for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+  const allowed = [
+    "echo 안녕하세요 수집기",
+    "git status --short -- docs/안내.md",
+    "printf '%s\\n' 'ſtock-collect 설명'",
+    "cargo test -p stock-collect -- 한국어_시험",
+  ];
+  for (const command of allowed) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "allow",
+      `expected allow for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+});
+
+test("CARGO_ALIAS environment variables are not set or exported by the agent shell", () => {
+  const denied = [
+    'CARGO_ALIAS_GO="run -p stock-collect" cargo go',
+    "CARGO_ALIAS_GO=build cargo go",
+    'export CARGO_ALIAS_GO="run -p stock-collect"; cargo go',
+    "export CARGO_ALIAS_GO",
+    'env CARGO_ALIAS_X="run -p toss-smoke" cargo x',
+    "cargo_alias_go=run cargo go",
+    "sh -c 'CARGO_ALIAS_GO=run cargo go'",
+  ];
+  for (const command of denied) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "deny",
+      `expected deny for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+  for (const command of [
+    "CARGO_TERM_COLOR=never cargo test -p stock-collect",
+    "export CARGO_TERM_COLOR=never",
+  ]) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "allow",
+      `expected allow for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+});
+
+test("live crate names followed by a dot are matched while names followed by a dash stay prefixes", () => {
+  const denied = [
+    "cargo run --manifest-path crates/toss-smoke.",
+    "cargo run --manifest-path apps/desktop/src-tauri.",
+    "cargo run --manifest-path crates/adapters/broker-toss-trade.",
+    "cargo run --manifest-path crates/stock-collect.",
+    "cargo run -p https://github.com/x/toss-smoke.git#0.5",
+    "cargo run -p https://github.com/x/src-tauri.git#0.5",
+    "cargo run -p https://github.com/x/stock-collect.git#0.5",
+  ];
+  for (const command of denied) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "deny",
+      `expected deny for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+  mkdirSync(join(f.worktree, "docs", "stock-collect-1a"), { recursive: true });
+  for (const command of [
+    "cd docs/stock-collect-1a && cargo run --bin xtask -- arch-check",
+    "cargo run --manifest-path docs/stock-collect-1a/Cargo.toml",
+    "cargo run -p https://github.com/x/toss-smoke-notes.git#0.5",
+  ]) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "allow",
+      `expected allow for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+});
