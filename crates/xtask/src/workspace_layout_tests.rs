@@ -5,7 +5,7 @@ use cargo_metadata::{Metadata, MetadataCommand};
 
 use crate::harness_workspace_tests::repository_root;
 
-const ARCHITECTURE_CRATES: [(&str, &str); 25] = [
+const ARCHITECTURE_CRATES: [(&str, &str); 26] = [
     ("domain", "crates/domain"),
     ("application", "crates/application"),
     ("order-execution", "crates/order-execution"),
@@ -28,6 +28,7 @@ const ARCHITECTURE_CRATES: [(&str, &str); 25] = [
     ("testkit-ports", "crates/testkit-ports"),
     ("trade-fakes", "crates/trade-fakes"),
     ("toss-smoke", "crates/toss-smoke"),
+    ("stock-collect", "crates/stock-collect"),
     ("xtask", "crates/xtask"),
     ("src-tauri", "apps/desktop/src-tauri"),
     ("e2e-app", "apps/desktop/e2e-app"),
