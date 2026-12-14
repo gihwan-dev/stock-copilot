@@ -1889,3 +1889,136 @@ test("stock-collect live collector is blocked like toss-smoke while its tests an
     );
   }
 });
+
+test("secret run is unwrapped so live collectors behind it are denied while tests and builds stay allowed", () => {
+  const binary = join(f.worktree, "target/debug/stock-collect");
+  const denied = [
+    "secret run toss-client-id=STOCK_COLLECT_TOSS_CLIENT_ID -- stock-collect check-env",
+    "secret run toss-client-id=STOCK_COLLECT_TOSS_CLIENT_ID toss-client-secret=STOCK_COLLECT_TOSS_CLIENT_SECRET -- stock-collect check-env",
+    "secret run a=B -- ./target/debug/stock-collect check-env",
+    `secret run a=B -- ${binary} check-env`,
+    "secret run a=B -- cargo run -p stock-collect -- check-env",
+    "secret run a=B -- env X=1 stock-collect check-env",
+    "secret run a=B stock-collect check-env",
+    "sh -c 'secret run a=B -- stock-collect check-env'",
+    "bash -c 'secret run a=B -- ./target/debug/stock-collect'",
+    "nice secret run a=B -- stock-collect check-env",
+    "secret run a=B -- toss-smoke check",
+    "secret run a=B -- ./target/debug/toss-smoke check",
+    `secret run a=B -- ${join(f.worktree, "target/debug/toss-smoke")} check`,
+    "sh -c 'secret run a=B -- toss-smoke check'",
+    "secret run a=B -- cargo run -p toss-smoke",
+    "secret run a=B -- src-tauri",
+    "secret run a=B -- ./target/debug/src-tauri",
+    "sh -c 'secret run a=B -- src-tauri'",
+    "secret run a=B -- cargo run -p src-tauri",
+    'secret run a=B -- "$CMD"',
+    'secret "$SUB" a=B -- stock-collect',
+  ];
+  for (const command of denied) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "deny",
+      `expected deny for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+  const notTossLive = [
+    "secret run a=B -- cargo test -p stock-collect",
+    "secret run a=B -- cargo nextest run --locked -p stock-collect",
+    "secret run a=B -- cargo build -p stock-collect",
+  ];
+  for (const command of notTossLive) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      (actual.reason ?? "").includes("[toss-live-api]"),
+      false,
+      `expected no toss-live-api for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+  for (const command of ["secret list", "secret has toss-client-id"]) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "allow",
+      `expected allow for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+});
+
+test("live crate cwd and manifest checks match whole path components, not name prefixes", () => {
+  const lookalikes = [
+    "stock-collect-1a",
+    "toss-smoke-notes",
+    "broker-toss-trade-old",
+  ];
+  for (const name of lookalikes) {
+    mkdirSync(join(f.worktree, "docs", name), { recursive: true });
+  }
+  const allowed = [
+    "cd docs/stock-collect-1a && cargo run --bin xtask -- arch-check",
+    "cd docs/stock-collect-1a && cargo run",
+    "cd docs/toss-smoke-notes && cargo run",
+    "cd docs/broker-toss-trade-old && cargo run",
+    "cargo -C docs/stock-collect-1a run",
+    "cargo run --manifest-path docs/stock-collect-1a/Cargo.toml",
+    "cargo run --manifest-path docs/toss-smoke-notes/Cargo.toml",
+    "cargo run -p xtask --manifest-path docs/stock-collect-1a/Cargo.toml",
+  ];
+  for (const command of allowed) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "allow",
+      `expected allow for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+  const lookalikeCwd = join(f.worktree, "docs", "stock-collect-1a");
+  assert.equal(
+    call(
+      "run_command",
+      { CommandLine: "cargo run --bin xtask -- arch-check" },
+      { cwd: lookalikeCwd },
+    ).decision,
+    "allow",
+  );
+  mkdirSync(join(f.worktree, "crates/toss-smoke/src"), { recursive: true });
+  mkdirSync(join(f.worktree, "crates/stock-collect/src"), { recursive: true });
+  mkdirSync(join(f.worktree, "crates/adapters/broker-toss-trade/src"), {
+    recursive: true,
+  });
+  const denied = [
+    "cd crates/toss-smoke && cargo run",
+    "cd crates/toss-smoke/src && cargo run",
+    "cd crates/stock-collect && cargo run",
+    "cd crates/adapters/broker-toss-trade && cargo run",
+    "cd crates/TOSS-SMOKE && cargo run",
+    "cargo -C crates/toss-smoke run",
+    "cargo -C crates/stock-collect/src run",
+    "cargo --manifest-path crates/toss-smoke/Cargo.toml run",
+    "cargo run --manifest-path crates/stock-collect/Cargo.toml",
+    "cargo run --manifest-path crates/adapters/broker-toss-trade/Cargo.toml",
+    "cargo run --manifest-path=crates/toss-smoke/Cargo.toml",
+    "cargo run --manifest-path ./crates/../crates/toss-smoke/Cargo.toml",
+    "cargo run -p xtask --manifest-path crates/toss-smoke/Cargo.toml",
+    "cargo run -p toss-smoke --manifest-path docs/stock-collect-1a/Cargo.toml",
+    "cargo run -p path+file:///repo/crates/toss-smoke#0.5.36",
+    "cargo run -p path+file:///repo/crates/stock-collect",
+  ];
+  for (const command of denied) {
+    const actual = call("run_command", { CommandLine: command });
+    assert.equal(
+      actual.decision,
+      "deny",
+      `expected deny for ${command} -> ${JSON.stringify(actual)}`,
+    );
+  }
+  assert.equal(
+    call(
+      "run_command",
+      { CommandLine: "cargo run" },
+      { cwd: join(f.worktree, "crates/stock-collect") },
+    ).decision,
+    "deny",
+  );
+});

@@ -442,6 +442,29 @@ const plainObject = (value) =>
 
 const finding = (rule, message, gated = false) => ({ rule, gated, message });
 
+const SECRET_NAME_PATTERN = /^[^=\s-][^=\s]*(=[A-Za-z_][A-Za-z0-9_]*)?$/u;
+
+const unwrapSecret = (args) => {
+  const sub = args[0];
+  if (sub === undefined) return { self: true };
+  if (sub.dynamic) return { problem: "secret 하위 명령이 동적이다" };
+  if (sub.text !== "run") return { self: true };
+  for (let index = 1; index < args.length; index += 1) {
+    const word = args[index];
+    if (word.dynamic) return { problem: "secret run의 이름이 동적이다" };
+    if (word.text === "--") return { args: args.slice(index + 1) };
+    if (!SECRET_NAME_PATTERN.test(word.text)) {
+      return { problem: `secret run의 인자 ${word.text}를 모른다` };
+    }
+  }
+  return { problem: "secret run에 실행할 명령을 가르는 --가 없다" };
+};
+
+const ANTIGRAVITY_DEFINITIONS = Object.freeze({
+  ...DEFINITIONS,
+  wrappers: Object.freeze({ ...DEFINITIONS.wrappers, secret: unwrapSecret }),
+});
+
 export const denyOutput = (findings) => ({
   decision: "deny",
   reason: `${findings.map((item) => `[${item.rule}] ${item.message}`).join("\n")}\n${STOP_GUIDANCE}`,
@@ -1074,6 +1097,12 @@ const cargoPackageOrBinTargets = (args) => {
   return targets;
 };
 
+const hasPathComponent = (raw, names) =>
+  raw
+    .toLowerCase()
+    .split(/[\\/#@:?]/u)
+    .some((component) => names.includes(component));
+
 const cargoPackageMatches = (raw, names) => {
   const lower = raw.toLowerCase();
   const afterHash = lower.includes("#")
@@ -1081,7 +1110,7 @@ const cargoPackageMatches = (raw, names) => {
     : lower;
   const pkgName = afterHash.split(/[@:]/u)[0];
   if (names.includes(pkgName)) return true;
-  return names.some((name) => lower.includes(`/${name}`));
+  return hasPathComponent(lower, names);
 };
 
 const curlShortOptionFindings = (args) => {
@@ -1253,7 +1282,18 @@ const analyzeScriptTossAndReads = (source, context, depth = 0) => {
     );
   };
   for (const command of parsed.commands) {
-    const invocation = unwrap(command, DEFINITIONS, context.rules);
+    const invocation = unwrap(command, ANTIGRAVITY_DEFINITIONS, context.rules);
+    if (
+      invocation.wrappers.includes("secret") &&
+      invocation.problems.length > 0
+    ) {
+      findings.push(
+        finding(
+          "toss-live-api",
+          `secret run 뒤에 실행할 명령을 확인할 수 없다: ${invocation.problems.join(", ")}`,
+        ),
+      );
+    }
     if (invocation.wrappers.includes("env")) {
       for (const chdir of envChdirTargets(command.words)) {
         checkReadCandidate(chdir, cwd);
@@ -1421,15 +1461,13 @@ const analyzeScriptTossAndReads = (source, context, depth = 0) => {
         const cwdIsToss =
           packages.length === 0 &&
           manifests.length === 0 &&
-          TOSS_LIVE_CRATES.some((name) => cwdLower.includes(`/${name}`));
+          hasPathComponent(cwdLower, TOSS_LIVE_CRATES);
         if (
           cwdIsToss ||
           packages.some((pkg) => cargoPackageMatches(pkg, TOSS_LIVE_CRATES)) ||
           bins.some((bin) => cargoPackageMatches(bin, TOSS_LIVE_CRATES)) ||
           manifests.some((manifest) =>
-            TOSS_LIVE_CRATES.some((name) =>
-              manifest.toLowerCase().includes(name),
-            ),
+            hasPathComponent(manifest, TOSS_LIVE_CRATES),
           )
         ) {
           findings.push(
@@ -1442,13 +1480,13 @@ const analyzeScriptTossAndReads = (source, context, depth = 0) => {
         const cwdIsTauri =
           packages.length === 0 &&
           manifests.length === 0 &&
-          cwdLower.includes("/src-tauri");
+          hasPathComponent(cwdLower, ["src-tauri"]);
         const runsTauri =
           cwdIsTauri ||
           packages.some((pkg) => cargoPackageMatches(pkg, ["src-tauri"])) ||
           bins.some((bin) => cargoPackageMatches(bin, ["src-tauri"])) ||
           manifests.some((manifest) =>
-            manifest.toLowerCase().includes("src-tauri"),
+            hasPathComponent(manifest, ["src-tauri"]),
           );
         const onlyGenBindings = bins.length === 1 && bins[0] === "gen-bindings";
         if (runsTauri && !onlyGenBindings) {
@@ -1812,7 +1850,7 @@ const shellWriteTargetList = (source, cwd, rules, home, depth = 0) => {
   const found = [];
   let currentCwd = cwd;
   for (const command of parsed.commands) {
-    const invocation = unwrap(command, DEFINITIONS, rules);
+    const invocation = unwrap(command, ANTIGRAVITY_DEFINITIONS, rules);
     const effectiveCwd = invocation.cwdUnknown ? undefined : currentCwd;
     const targets = [
       ...command.redirects
@@ -2012,7 +2050,7 @@ const gitProtectedMutationFindings = (
   const findings = [];
   let currentCwd = cwd;
   for (const command of parsed.commands) {
-    const invocation = unwrap(command, DEFINITIONS, project.rules);
+    const invocation = unwrap(command, ANTIGRAVITY_DEFINITIONS, project.rules);
     const effectiveCwd = invocation.cwdUnknown ? undefined : currentCwd;
     if (invocation.name === "git") {
       const { sub, rest, chdirs } = parseGitSubcommand(invocation.args);
@@ -2211,7 +2249,7 @@ const reviewerGitFindings = (source, role, rules, depth = 0) => {
   const parsed = parseScript(source);
   const findings = [];
   for (const command of parsed.commands) {
-    const invocation = unwrap(command, DEFINITIONS, rules);
+    const invocation = unwrap(command, ANTIGRAVITY_DEFINITIONS, rules);
     if (invocation.name === "git") {
       const { sub, rest } = parseGitSubcommand(invocation.args);
       if (sub !== undefined && REVIEWER_DENIED_GIT_SUBCOMMANDS.has(sub)) {
@@ -2333,7 +2371,7 @@ const lockedConfigGeneratorFindings = (
   const findings = [];
   let currentCwd = cwd;
   for (const command of parsed.commands) {
-    const invocation = unwrap(command, DEFINITIONS, rules);
+    const invocation = unwrap(command, ANTIGRAVITY_DEFINITIONS, rules);
     const effectiveCwd = invocation.cwdUnknown ? undefined : currentCwd;
     if (invocation.name === "node") {
       const found = nodeScriptArg(
@@ -2858,7 +2896,7 @@ const outsideScriptFacts = (source, cwd, rules, home, depth = 0) => {
     facts.commands.push(...inner.commands);
   };
   for (const command of parsed.commands) {
-    const invocation = unwrap(command, DEFINITIONS, rules);
+    const invocation = unwrap(command, ANTIGRAVITY_DEFINITIONS, rules);
     if (
       (command.words.length > 0 && invocation.name === undefined) ||
       OPAQUE_COMMANDS.includes(invocation.name)
