@@ -13,6 +13,7 @@ struct Slot {
 
 pub struct EnvSecretStore {
     memory: RwLock<Vec<Slot>>,
+    notion: Option<SecretValue>,
 }
 
 impl fmt::Debug for EnvSecretStore {
@@ -37,7 +38,23 @@ impl EnvSecretStore {
             .collect();
         Self {
             memory: RwLock::new(slots),
+            notion: None,
         }
+    }
+
+    #[must_use]
+    pub fn notion_from_env<E: EnvSource>(env: &E) -> Self {
+        Self {
+            memory: RwLock::new(Vec::new()),
+            notion: env.read(CollectEnvVar::NotionToken).usable(),
+        }
+    }
+
+    #[must_use]
+    pub fn notion_token(&self) -> Option<SecretValue> {
+        self.notion
+            .as_ref()
+            .map(|value| SecretValue::new(value.as_exposed_secret().to_vec()))
     }
 
     fn slots(&self) -> RwLockWriteGuard<'_, Vec<Slot>> {
