@@ -241,6 +241,12 @@ mod tests {
             "계좌\u{200B}1",
             "\u{1100}\u{1161}\u{11A8} 1",
             "cafe\u{0301} 1",
+            "계좌\u{AD}1",
+            "계좌·1",
+            "계좌\u{30FB}1",
+            "계좌 Ａ",
+            "계좌\u{202E}1",
+            "계좌\u{2066}1",
         ] {
             assert_eq!(
                 AccountLabel::try_new(String::from(refused)),
@@ -248,7 +254,7 @@ mod tests {
                 "{refused:?}"
             );
         }
-        for accepted in ["각 1", "café 1", "계좌 1"] {
+        for accepted in ["각 1", "café 1", "계좌 1", "연금 계좌"] {
             assert_eq!(
                 AccountLabel::try_new(String::from(accepted))
                     .expect(accepted)
@@ -265,6 +271,18 @@ mod tests {
             "9876 5432 1010",
             "1234.5678/90",
             "１２３４５６７８９０",
+            "123_456_7890",
+            "123\u{2010}45\u{2010}678901",
+            "123\u{2013}45\u{2013}678901",
+            "123\u{2212}45\u{2212}678901",
+            "123\u{FF0D}45\u{FF0D}678901",
+            "９８７６－５４３－２１０１",
+            "(123)45-678901",
+            "123:45:678901",
+            "123,45,678901",
+            "123·45·678901",
+            "1234\u{200B}567890",
+            "1234\u{AD}567890",
         ] {
             assert_eq!(
                 BrokerText::try_new(String::from(refused)),
@@ -275,6 +293,11 @@ mod tests {
         for accepted in [
             "KODEX 200",
             "TIGER 25-08 회사채",
+            "2026-12-15",
+            "TIGER 미국S&P500",
+            "ACE 26-12 회사채(AA-이상)",
+            "KODEX 200선물인버스2X",
+            "삼성전자 1우B",
             "123456789",
             "12345a67890",
             "반도체",

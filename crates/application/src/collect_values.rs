@@ -25,7 +25,7 @@ impl fmt::Display for RecordValueError {
             Self::InvalidInstant => "시각(RFC 3339) 형식이 아님",
             Self::InvalidUrl => "주소(http·https 절대 주소) 형식이 아님",
             Self::AccountNumberLike => {
-                "계좌번호로 보이는 숫자(하이픈·공백·점·빗금을 빼고 연속 숫자 10개 이상)"
+                "계좌번호로 보이는 숫자(글자 없이 숫자 10개 이상이 이어짐, 공백·기호·구분 문자는 무시)"
             }
         })
     }
@@ -59,14 +59,11 @@ impl BrokerText {
         let text = RecordText::try_new(value)?;
         let mut run = 0_u32;
         for letter in text.as_str().chars() {
-            if letter.is_whitespace() || ['-', '.', '/'].contains(&letter) {
-                continue;
+            if letter.is_numeric() {
+                run = run.saturating_add(1);
+            } else if letter.is_alphabetic() {
+                run = 0;
             }
-            run = if letter.is_numeric() {
-                run.saturating_add(1)
-            } else {
-                0
-            };
             if run >= 10 {
                 return Err(RecordValueError::AccountNumberLike);
             }

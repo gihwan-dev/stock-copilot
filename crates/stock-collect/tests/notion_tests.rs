@@ -669,6 +669,36 @@ mod tests {
     }
 
     #[test]
+    fn account_numbers_split_by_unusual_marks_never_reach_notion() {
+        let setup = setup("broker-marks");
+        assert_eq!(init(&setup).exit, CollectExit::Success);
+        let cases = [
+            (
+                SAMPLE.replacen(
+                    "\"name\":\"삼성전자\"",
+                    "\"name\":\"계좌 9876\u{2010}543\u{2010}2101\"",
+                    1,
+                ),
+                "name",
+            ),
+            (
+                SAMPLE.replace("\"sector\":\"반도체\"", "\"sector\":\"9876_5432_101\""),
+                "sector",
+            ),
+        ];
+        for (contents, field) in cases {
+            let input = setup.scratch.write("marks.jsonl", &contents);
+            let outcome = load(&setup, &input);
+            assert_eq!(outcome.exit, CollectExit::InputInvalid, "{field}");
+            assert!(outcome.stderr.contains(field), "{}", outcome.stderr);
+        }
+        for sent in setup.fake.requests() {
+            let digits: String = sent.body.chars().filter(char::is_ascii_digit).collect();
+            assert!(!digits.contains("98765432101"), "{}", sent.body);
+        }
+    }
+
+    #[test]
     fn key_separators_select_commas_and_lossy_numbers_are_rejected() {
         let setup = setup("reserved");
         assert_eq!(init(&setup).exit, CollectExit::Success);

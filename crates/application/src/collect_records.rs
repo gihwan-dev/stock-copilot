@@ -24,7 +24,7 @@ impl fmt::Display for AccountLabelError {
             Self::ReservedSeparator => "계좌 이름에 쉼표(,)나 세로 막대(|)를 쓸 수 없음",
             Self::AccountNumberLike => "계좌번호로 보이는 숫자(구분자를 빼고 숫자 6개 이상)",
             Self::Unnormalized => {
-                "계좌 이름에 앞뒤 공백, 연속 공백, 일반 띄어쓰기가 아닌 공백, 조합형 글자를 쓸 수 없음"
+                "계좌 이름에 앞뒤 공백, 연속 공백, 일반 띄어쓰기가 아닌 공백, 조합형 글자, 서식 문자, 전각 문자, 가운뎃점을 쓸 수 없음"
             }
         })
     }
@@ -55,26 +55,46 @@ impl AccountLabel {
         if self.0.trim() != self.0 || self.0.contains("  ") {
             return unnormalized;
         }
-        let combining = [
+        let refused = [
+            ('\u{00AD}', '\u{00AD}'),
+            ('\u{00B7}', '\u{00B7}'),
             ('\u{0300}', '\u{036F}'),
+            ('\u{0600}', '\u{0605}'),
+            ('\u{061C}', '\u{061C}'),
+            ('\u{06DD}', '\u{06DD}'),
+            ('\u{070F}', '\u{070F}'),
+            ('\u{0890}', '\u{0891}'),
+            ('\u{08E2}', '\u{08E2}'),
+            ('\u{180E}', '\u{180E}'),
             ('\u{1100}', '\u{11FF}'),
             ('\u{1AB0}', '\u{1AFF}'),
             ('\u{1DC0}', '\u{1DFF}'),
             ('\u{200B}', '\u{200F}'),
+            ('\u{202A}', '\u{202E}'),
             ('\u{2060}', '\u{206F}'),
             ('\u{20D0}', '\u{20FF}'),
             ('\u{302A}', '\u{302F}'),
             ('\u{3099}', '\u{309A}'),
+            ('\u{30FB}', '\u{30FB}'),
             ('\u{A960}', '\u{A97F}'),
             ('\u{D7B0}', '\u{D7FF}'),
             ('\u{FE00}', '\u{FE0F}'),
             ('\u{FE20}', '\u{FE2F}'),
             ('\u{FEFF}', '\u{FEFF}'),
+            ('\u{FF01}', '\u{FF5E}'),
+            ('\u{FFF9}', '\u{FFFB}'),
+            ('\u{110BD}', '\u{110BD}'),
+            ('\u{110CD}', '\u{110CD}'),
+            ('\u{13430}', '\u{1343F}'),
+            ('\u{1BCA0}', '\u{1BCA3}'),
+            ('\u{1D173}', '\u{1D17A}'),
+            ('\u{E0001}', '\u{E0001}'),
+            ('\u{E0020}', '\u{E007F}'),
         ];
         if self.0.chars().any(|letter| {
             (letter.is_whitespace() && letter != ' ')
                 || letter.is_control()
-                || combining
+                || refused
                     .iter()
                     .any(|(low, high)| (*low..=*high).contains(&letter))
         }) {
