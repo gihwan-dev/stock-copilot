@@ -296,6 +296,10 @@ impl FileStatuses {
         written(&self.statuses).get(&source).copied()
     }
 
+    pub(crate) fn recorded(&self) -> usize {
+        written(&self.statuses).len()
+    }
+
     pub(crate) fn last_success(&self, source: DataSource) -> Option<Timestamp> {
         self.current(source)?.last_success_at()
     }

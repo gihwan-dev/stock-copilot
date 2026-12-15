@@ -17,6 +17,7 @@ use sources::{
 };
 
 use crate::feeds_budget::Allowance;
+use crate::feeds_progress::{PageMark, Progress};
 use crate::feeds_records::{Facts, FeedFailure, FeedNote, receipt_text};
 
 const DART_TODAY_RSS_URL: &str = "https://dart.fss.or.kr/api/todayRSS.xml";
@@ -29,6 +30,7 @@ pub(crate) struct Ledger {
     pub(crate) failures: BTreeSet<FeedFailure>,
     pub(crate) notes: BTreeMap<FeedNote, usize>,
     pub(crate) error: Option<InformationError>,
+    pub(crate) pages: BTreeMap<CalendarDate, PageMark>,
 }
 
 #[derive(Debug, Default)]
@@ -50,6 +52,10 @@ impl Sidecar {
         let mut ledger = self.ledger();
         let _fresh = ledger.failures.insert(FeedFailure::from(error));
         ledger.error = Some(ledger.error.unwrap_or(error));
+    }
+
+    fn mark(&self, day: CalendarDate, mark: PageMark) {
+        let _previous = self.ledger().pages.insert(day, mark);
     }
 
     pub(crate) fn note(&self, note: FeedNote, count: usize) {
@@ -222,6 +228,7 @@ pub(crate) struct DartApiFeed<'a> {
     pub(crate) dart: DartDisclosureClient,
     pub(crate) client: &'a SourceHttpClient,
     pub(crate) days: Vec<CalendarDate>,
+    pub(crate) progress: &'a Progress,
     pub(crate) sidecar: &'a Sidecar,
     pub(crate) allowance: &'a Allowance,
 }
@@ -248,7 +255,24 @@ impl DartApiFeed<'_> {
     }
 
     async fn day(&self, day: CalendarDate, observations: &mut Vec<CollectedObservation>) -> DayEnd {
-        let mut page_no = 1_u32;
+        let mut last = None;
+        let end = self.walk(day, observations, &mut last).await;
+        match (end, last) {
+            (DayEnd::Answered, _) => self.sidecar.mark(day, PageMark::Done),
+            (_, Some(page)) => self.sidecar.mark(day, PageMark::Upto(page)),
+            (_, None) => {}
+        }
+        end
+    }
+
+    async fn walk(
+        &self,
+        day: CalendarDate,
+        observations: &mut Vec<CollectedObservation>,
+        last: &mut Option<u32>,
+    ) -> DayEnd {
+        let start = self.progress.first_page(day);
+        let mut page_no = start;
         loop {
             let Some(answer) = self
                 .allowance
@@ -257,7 +281,7 @@ impl DartApiFeed<'_> {
             else {
                 return DayEnd::Cut;
             };
-            let page = match (answer, page_no <= 1) {
+            let page = match (answer, page_no <= start) {
                 (Ok(DataAvailability::Available(page)), _) => page,
                 (Ok(DataAvailability::NoData), true) => return DayEnd::Answered,
                 (Ok(DataAvailability::NoData), false) => return DayEnd::Short,
@@ -269,6 +293,7 @@ impl DartApiFeed<'_> {
                 }
             };
             self.take(&page, observations);
+            *last = Some(page_no);
             if page_no >= page.total_page() {
                 return DayEnd::Answered;
             }

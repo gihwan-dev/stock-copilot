@@ -6,6 +6,7 @@ pub mod exit;
 pub mod feeds;
 mod feeds_anchor;
 mod feeds_budget;
+mod feeds_progress;
 mod feeds_records;
 mod feeds_sources;
 mod feeds_store;

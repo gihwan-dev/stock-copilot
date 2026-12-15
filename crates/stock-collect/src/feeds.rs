@@ -26,6 +26,7 @@ use crate::env::{CollectEnvVar, EnvSource};
 use crate::exit::CollectExit;
 use crate::feeds_anchor::{Span, span};
 use crate::feeds_budget::Allowance;
+use crate::feeds_progress::Progress;
 pub use crate::feeds_records::source_name;
 use crate::feeds_records::{FeedFailure, FeedNote, Health, Idle, Line, Remark, Row, macro_record};
 use crate::feeds_sources::{
@@ -89,6 +90,7 @@ impl Clock for Started {
 
 struct Kit<'a> {
     started: Started,
+    progress: Progress,
     client: Arc<SourceHttpClient>,
     allowance: Arc<Allowance>,
     clock: &'a LiveClock,
@@ -157,6 +159,7 @@ fn finish(
     for (note, count) in ledger.notes {
         row.note(note, count);
     }
+    row.pages = ledger.pages;
     match round.map(|found| found.outcome) {
         Ok(
             FeedRoundOutcome::Collected | FeedRoundOutcome::NoData | FeedRoundOutcome::SourceFailed,
@@ -192,6 +195,7 @@ async fn dart_api_row(kit: &Kit<'_>, key: Arc<SecretValue>) -> Row {
         dart: DartDisclosureClient::new(Arc::clone(&kit.client), Some(key)),
         client: &kit.client,
         days: kit.span.dart_days.clone(),
+        progress: &kit.progress,
         sidecar: &sidecar,
         allowance: &kit.allowance,
     };
@@ -387,7 +391,8 @@ async fn treasury_row(kit: &Kit<'_>) -> Row {
             .await
         else {
             match tally.stop(FeedFailure::RateLimited) {
-                Flow::Continue | Flow::Stop => break,
+                Flow::Continue => continue,
+                Flow::Stop => break,
             }
         };
         for answer in treasury_answers(kit, fetch) {
@@ -439,6 +444,24 @@ fn store_rows(dir: &Path, rows: &mut [Row]) -> Vec<Option<Counts>> {
     }
     if store.commit().is_err() {
         storage_failed(rows);
+    }
+    counts
+}
+
+fn store_and_keep(dir: &Path, kit: &Kit<'_>, rows: &mut [Row]) -> Vec<Option<Counts>> {
+    let counts = store_rows(dir, rows);
+    for row in rows.iter_mut() {
+        if row.pages.is_empty() || row.failures.contains(&FeedFailure::Storage) {
+            continue;
+        }
+        if kit
+            .progress
+            .merged(&row.pages, kit.span.oldest)
+            .save(dir)
+            .is_err()
+        {
+            row.fail(FeedFailure::Storage);
+        }
     }
     counts
 }
@@ -692,6 +715,7 @@ pub(crate) fn feeds_collect<E: EnvSource, P: CollectPlatform, Out: Write, Err: W
     };
     let kit = Kit {
         started: Started(prepared.started),
+        progress: Progress::load(&prepared.out_dir),
         client: opened.client,
         allowance: opened.allowance,
         clock: &clock,
@@ -703,7 +727,7 @@ pub(crate) fn feeds_collect<E: EnvSource, P: CollectPlatform, Out: Write, Err: W
         span,
     };
     let mut rows = runtime.block_on(gather(&kit));
-    let counts = store_rows(&prepared.out_dir, &mut rows);
+    let counts = store_and_keep(&prepared.out_dir, &kit, &mut rows);
     runtime.block_on(settle_all(&kit, &mut rows));
     conclude(
         (out, err),

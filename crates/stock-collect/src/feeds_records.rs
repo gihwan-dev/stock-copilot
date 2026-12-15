@@ -11,6 +11,7 @@ use domain::{
 use serde_json::{Value, json};
 
 use crate::env::CollectEnvVar;
+use crate::feeds_progress::PageMark;
 use crate::feeds_store::Arrival;
 use crate::toss_records::{Acceptance, OutFile, accepted, date_text, kst_instant};
 use crate::toss_store::Counts;
@@ -166,6 +167,7 @@ pub(crate) struct Row {
     pub(crate) idle: Option<Idle>,
     pub(crate) error: Option<InformationError>,
     pub(crate) remarks: BTreeSet<Remark>,
+    pub(crate) pages: BTreeMap<CalendarDate, PageMark>,
 }
 
 impl Row {
@@ -180,6 +182,7 @@ impl Row {
             idle: None,
             error: None,
             remarks: BTreeSet::new(),
+            pages: BTreeMap::new(),
         }
     }
 
@@ -210,11 +213,10 @@ impl Row {
     }
 
     pub(crate) fn health(&self) -> Health {
-        if self
-            .failures
-            .iter()
-            .any(|failure| failure.health() == Health::Broken)
-        {
+        if self.failures.iter().any(|failure| match failure.health() {
+            Health::Broken => true,
+            Health::Kept => false,
+        }) {
             Health::Broken
         } else {
             Health::Kept

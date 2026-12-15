@@ -1326,4 +1326,154 @@ mod tests {
         assert!(asked_day(&next, "20261209") >= 1, "{next:?}");
         assert!(asked_day(&next, "20261210") >= 1, "{next:?}");
     }
+
+    fn dart_rss_on(day: &str, receipt: &str) -> String {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><channel><title>DART</title><item><title>(유가)가나 - 보고서</title><link>https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}</link><dc:date>{day}T01:00:00Z</dc:date></item></channel></rss>"
+        )
+    }
+
+    fn assert_whole_window(asked: &[String]) {
+        for day in [
+            "20261206", "20261207", "20261208", "20261209", "20261210", "20261211", "20261212",
+        ] {
+            assert_eq!(asked_day(asked, day), 1, "{day} {asked:?}");
+        }
+    }
+
+    #[test]
+    fn api_without_its_own_success_catches_up_the_whole_window_after_rss_only_runs() {
+        let setup = Setup::new("r3-keyfix");
+        setup.route(DART_API_PATH, None, failing(401));
+        assert_eq!(setup.run(KEYED).exit, CollectExit::LoadPartiallyFailed);
+        setup.time.advance(2 * 86_400);
+        setup.route(
+            DART_RSS_PATH,
+            None,
+            reply(&dart_rss_on("2026-12-11", "20261211800001")),
+        );
+        assert_eq!(setup.run(KEYED).exit, CollectExit::LoadPartiallyFailed);
+        let rows = [dart_row("20261212000001", "가나", "005930")];
+        setup.route(DART_API_PATH, None, reply(&dart_page(1, 1, &rows)));
+        let before = dart_targets(&setup).len();
+        setup.time.advance(86_400);
+        let third = setup.run(KEYED);
+        assert_whole_window(&third_run_targets(&setup, before));
+        assert!(
+            line(&third, "DartDisclosureApi").ends_with(", 이전 날 공백 가능"),
+            "{}",
+            third.stdout
+        );
+    }
+
+    #[test]
+    fn api_catch_up_ignores_rss_records_when_the_status_file_is_lost() {
+        let setup = Setup::new("r3-loststatus");
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        setup.time.advance(2 * 86_400);
+        setup.route(DART_API_PATH, None, failing(503));
+        setup.route(
+            DART_RSS_PATH,
+            None,
+            reply(&dart_rss_on("2026-12-11", "20261211800001")),
+        );
+        assert_eq!(setup.run(KEYED).exit, CollectExit::LoadPartiallyFailed);
+        std::fs::remove_file(setup.out_dir().join("source_status.json")).expect("remove");
+        let rows = [dart_row("20261212000001", "가나", "005930")];
+        setup.route(DART_API_PATH, None, reply(&dart_page(1, 1, &rows)));
+        let before = dart_targets(&setup).len();
+        setup.time.advance(86_400);
+        let third = setup.run(KEYED);
+        assert_whole_window(&third_run_targets(&setup, before));
+        assert!(line(&third, "DartDisclosureApi").ends_with(", 이전 날 공백 가능"));
+    }
+
+    fn page_of(target: &str) -> Option<u32> {
+        target
+            .split("page_no=")
+            .nth(1)?
+            .split('&')
+            .next()?
+            .parse()
+            .ok()
+    }
+
+    #[test]
+    fn a_day_larger_than_the_budget_resumes_from_the_next_page() {
+        let setup = Setup::new("r3-bigday");
+        for page in 1..=60_u32 {
+            let rows = [dart_row(&format!("202612090{page:05}"), "가나", "")];
+            setup.route(
+                DART_API_PATH,
+                Some(&format!("bgn_de=20261209&end_de=20261209&page_no={page}&")),
+                reply(&dart_page(page, 60, &rows)),
+            );
+        }
+        let first = setup.run(KEYED);
+        assert_eq!(first.exit, CollectExit::LoadPartiallyFailed);
+        let reached = dart_targets(&setup)
+            .iter()
+            .filter_map(|target| page_of(target))
+            .max()
+            .expect("pages");
+        assert!(reached < 60, "{reached}");
+        let before = dart_targets(&setup).len();
+        setup.time.advance(3600);
+        let second = setup.run(KEYED);
+        let asked: Vec<String> = third_run_targets(&setup, before)
+            .into_iter()
+            .filter(|target| target.contains("bgn_de=20261209&"))
+            .collect();
+        assert_eq!(
+            asked.iter().filter_map(|target| page_of(target)).min(),
+            Some(reached + 1),
+            "{asked:?}"
+        );
+        assert!(
+            line(&second, "DartDisclosureApi").contains("실패 없음"),
+            "{}",
+            second.stdout
+        );
+        let stored = setup.read("disclosure.jsonl");
+        for page in 1..=60_u32 {
+            assert!(
+                stored.contains(&format!("\"id\":\"202612090{page:05}\"")),
+                "{page}"
+            );
+        }
+        let third_before = dart_targets(&setup).len();
+        setup.time.advance(3600);
+        assert_eq!(setup.run(KEYED).exit, CollectExit::LoadPartiallyFailed);
+        let restarted: Vec<String> = third_run_targets(&setup, third_before);
+        assert_eq!(
+            restarted.iter().filter_map(|target| page_of(target)).min(),
+            Some(1),
+            "{restarted:?}"
+        );
+    }
+
+    #[test]
+    fn a_future_saved_disclosure_day_is_not_a_catch_up_start() {
+        let setup = Setup::new("c3-future");
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        let path = setup.out_dir().join("disclosure.jsonl");
+        let mut text = std::fs::read_to_string(&path).expect("disclosures");
+        text.push_str(
+            &json!({"kind": "disclosure", "source": "Kind", "id": "20270109000001",
+                    "published_at": "2027-01-09T09:40:00+09:00", "company": "가나", "symbol": null,
+                    "title": "[유]가나 기타경영사항",
+                    "url": "https://kind.krx.co.kr/common/disclsviewer.do?method=search&acptno=20270109000001"})
+            .to_string(),
+        );
+        text.push('\n');
+        std::fs::write(&path, text).expect("future line");
+        std::fs::remove_file(setup.out_dir().join("source_status.json")).expect("remove");
+        setup.time.advance(3 * 86_400);
+        let outcome = setup.run(KEYED);
+        assert!(
+            line(&outcome, "KindDisclosure").ends_with(", 이전 날 공백 가능"),
+            "{}",
+            outcome.stdout
+        );
+    }
 }
