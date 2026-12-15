@@ -573,6 +573,67 @@ mod tests {
     }
 
     #[test]
+    fn account_numbers_in_broker_free_text_are_rejected_and_never_sent() {
+        let setup = setup("broker-text");
+        assert_eq!(init(&setup).exit, CollectExit::Success);
+        let before = setup.fake.requests().len();
+        let cases = [
+            (
+                SAMPLE.replacen(
+                    "\"name\":\"삼성전자\"",
+                    "\"name\":\"계좌 9876-5432-1010\"",
+                    1,
+                ),
+                "name",
+                "9876-5432-1010",
+            ),
+            (
+                SAMPLE.replace("\"sector\":\"반도체\"", "\"sector\":\"9876 5432 1010\""),
+                "sector",
+                "9876 5432 1010",
+            ),
+            (
+                SAMPLE.replace(
+                    "\"concentration\":\"쏠림\"",
+                    "\"concentration\":\"9876.5432.10\"",
+                ),
+                "concentration",
+                "9876.5432.10",
+            ),
+            (
+                SAMPLE.replace("\"currency\":\"KRW\"", "\"currency\":\"KRW 9876/5432/10\""),
+                "currency",
+                "9876/5432/10",
+            ),
+        ];
+        for (contents, field, secret) in cases {
+            let input = setup.scratch.write("broker.jsonl", &contents);
+            let outcome = load(&setup, &input);
+            assert_eq!(outcome.exit, CollectExit::InputInvalid, "{field}");
+            assert!(outcome.stderr.contains(field), "{}", outcome.stderr);
+            assert!(!outcome.stderr.contains(secret), "{}", outcome.stderr);
+        }
+        assert_eq!(setup.fake.requests().len(), before);
+        let ordinary = SAMPLE
+            .replacen("\"name\":\"삼성전자\"", "\"name\":\"KODEX 200\"", 1)
+            .replace(
+                "\"name\":\"삼성전자\",\"symbol\":\"005930\",\"market\":\"KR\",\"side\"",
+                "\"name\":\"TIGER 25-08 회사채\",\"symbol\":\"005930\",\"market\":\"KR\",\"side\"",
+            );
+        assert!(ordinary.contains("TIGER 25-08 회사채"));
+        let input = setup.scratch.write("ordinary.jsonl", &ordinary);
+        assert_eq!(load(&setup, &input).exit, CollectExit::Success);
+        let names: Vec<String> = setup
+            .fake
+            .requests()
+            .iter()
+            .map(|sent| sent.body.clone())
+            .collect();
+        assert!(names.iter().any(|body| body.contains("KODEX 200")));
+        assert!(names.iter().any(|body| body.contains("TIGER 25-08 회사채")));
+    }
+
+    #[test]
     fn key_separators_select_commas_and_lossy_numbers_are_rejected() {
         let setup = setup("reserved");
         assert_eq!(init(&setup).exit, CollectExit::Success);

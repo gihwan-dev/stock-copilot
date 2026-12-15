@@ -5,10 +5,11 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use application::{
-        AccountLabel, AccountLabelError, BatchError, Clock, CollectBatch, CollectRecord,
-        CollectSink, CurrentHoldings, LoadReport, PreparedTables, RecordInstant, RowCount,
-        RunLogged, RunOutcome, RunRecord, SinkFailure, SinkTable, SinkTarget, TableCounts,
-        TableLoad, TableWriteMode, load_collected,
+        AccountLabel, AccountLabelError, BatchError, BrokerText, Clock, CollectBatch,
+        CollectRecord, CollectSink, CurrentHoldings, DecimalText, LoadReport, PreparedTables,
+        RecordDate, RecordInstant, RecordText, RecordUrl, RecordValueError, RowCount, RunLogged,
+        RunOutcome, RunRecord, SinkFailure, SinkTable, SinkTarget, TableCounts, TableLoad,
+        TableWriteMode, load_collected,
     };
     use domain::{Nanosecond, OffsetSeconds, Timestamp, UnixSeconds};
 
@@ -178,7 +179,8 @@ mod tests {
 
     fn holdings(account: &str) -> CollectRecord {
         CollectRecord::CurrentHoldings(CurrentHoldings {
-            as_of: RecordInstant::new(String::from("2026-12-15T15:40:00+09:00")),
+            as_of: RecordInstant::try_new(String::from("2026-12-15T15:40:00+09:00"))
+                .expect("instant"),
             account: AccountLabel::try_new(String::from(account)).expect("label"),
             holdings: Vec::new(),
         })
@@ -223,6 +225,178 @@ mod tests {
                     .expect(accepted)
                     .as_str(),
                 accepted
+            );
+        }
+    }
+
+    #[test]
+    fn account_labels_reject_spacing_and_combining_letters() {
+        for refused in [
+            " 계좌 1",
+            "계좌 1 ",
+            "계좌  1",
+            "계좌\t1",
+            "계좌\u{00A0}1",
+            "계좌\u{3000}1",
+            "계좌\u{200B}1",
+            "\u{1100}\u{1161}\u{11A8} 1",
+            "cafe\u{0301} 1",
+        ] {
+            assert_eq!(
+                AccountLabel::try_new(String::from(refused)),
+                Err(AccountLabelError::Unnormalized),
+                "{refused:?}"
+            );
+        }
+        for accepted in ["각 1", "café 1", "계좌 1"] {
+            assert_eq!(
+                AccountLabel::try_new(String::from(accepted))
+                    .expect(accepted)
+                    .as_str(),
+                accepted
+            );
+        }
+    }
+
+    #[test]
+    fn broker_text_rejects_ten_digit_runs_after_separators() {
+        for refused in [
+            "계좌 9876-5432-1010",
+            "9876 5432 1010",
+            "1234.5678/90",
+            "１２３４５６７８９０",
+        ] {
+            assert_eq!(
+                BrokerText::try_new(String::from(refused)),
+                Err(RecordValueError::AccountNumberLike),
+                "{refused}"
+            );
+        }
+        for accepted in [
+            "KODEX 200",
+            "TIGER 25-08 회사채",
+            "123456789",
+            "12345a67890",
+            "반도체",
+        ] {
+            assert_eq!(
+                BrokerText::try_new(String::from(accepted))
+                    .expect(accepted)
+                    .as_str(),
+                accepted
+            );
+        }
+        assert_eq!(
+            BrokerText::try_new(String::from(" ")),
+            Err(RecordValueError::Empty)
+        );
+    }
+
+    #[test]
+    fn record_values_validate_in_their_constructors() {
+        assert_eq!(
+            RecordText::try_new(String::from(" \n")),
+            Err(RecordValueError::Empty)
+        );
+        assert_eq!(
+            RecordText::try_new("가".repeat(2001)),
+            Err(RecordValueError::TooLong)
+        );
+        assert_eq!(
+            RecordText::try_new("가".repeat(2000))
+                .expect("2000 chars")
+                .as_str()
+                .chars()
+                .count(),
+            2000
+        );
+        for (value, expected) in [
+            ("1", None),
+            ("-0.25", None),
+            ("123456789012345", None),
+            ("0.000123456789012345", None),
+            ("1234567890123456", Some(RecordValueError::TooPrecise)),
+            ("1.", Some(RecordValueError::InvalidDecimal)),
+            (".5", Some(RecordValueError::InvalidDecimal)),
+            ("1e5", Some(RecordValueError::InvalidDecimal)),
+            ("+1", Some(RecordValueError::InvalidDecimal)),
+            ("1,000", Some(RecordValueError::InvalidDecimal)),
+            ("", Some(RecordValueError::InvalidDecimal)),
+        ] {
+            assert_eq!(
+                DecimalText::try_new(String::from(value)).err(),
+                expected,
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn dates_and_instants_must_exist_on_the_calendar() {
+        for value in ["2026-02-28", "2024-02-29", "2000-02-29", "0001-01-01"] {
+            RecordDate::try_new(String::from(value)).expect(value);
+        }
+        for value in [
+            "2026-02-31",
+            "2026-02-29",
+            "1900-02-29",
+            "2026-04-31",
+            "2026-13-01",
+            "2026-00-10",
+            "0000-01-01",
+            "2026-1-01",
+            "2026/01/01",
+            "2026-01-01-01",
+        ] {
+            assert_eq!(
+                RecordDate::try_new(String::from(value)),
+                Err(RecordValueError::InvalidDate),
+                "{value}"
+            );
+        }
+        for value in [
+            "2026-12-15T09:00:00+09:00",
+            "2026-12-15T00:00:00Z",
+            "2024-02-29T23:59:59.123-05:00",
+        ] {
+            RecordInstant::try_new(String::from(value)).expect(value);
+        }
+        for value in [
+            "2026-02-31T09:00:00+09:00",
+            "2026-12-15T24:00:00Z",
+            "2026-12-15T09:60:00Z",
+            "2026-12-15T09:00:00",
+            "2026-12-15 09:00:00Z",
+            "2026-12-15T09:00:00.Z",
+            "2026-12-15T09:00:00+9:00",
+            "2026-12-15T09:00Z",
+        ] {
+            assert_eq!(
+                RecordInstant::try_new(String::from(value)),
+                Err(RecordValueError::InvalidInstant),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn urls_must_be_absolute_http_addresses() {
+        for value in ["https://news.example/a?b=1", "http://dart.example"] {
+            RecordUrl::try_new(String::from(value)).expect(value);
+        }
+        for value in [
+            "ftp://news.example/a",
+            "https://",
+            "https:///path",
+            "//news.example/a",
+            "news.example/a",
+            "https://news.example/a b",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(
+                RecordUrl::try_new(String::from(value)),
+                Err(RecordValueError::InvalidUrl),
+                "{value}"
             );
         }
     }

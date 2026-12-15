@@ -1,19 +1,8 @@
 use std::fmt;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct RecordText(String);
-
-impl RecordText {
-    #[must_use]
-    pub const fn new(value: String) -> Self {
-        Self(value)
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
+use crate::collect_values::{
+    BrokerText, DecimalText, RecordDate, RecordInstant, RecordText, RecordUrl,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AccountLabel(String);
@@ -24,6 +13,7 @@ pub enum AccountLabelError {
     TooLong,
     ReservedSeparator,
     AccountNumberLike,
+    Unnormalized,
 }
 
 impl fmt::Display for AccountLabelError {
@@ -33,6 +23,9 @@ impl fmt::Display for AccountLabelError {
             Self::TooLong => "계좌 이름이 100자를 넘음",
             Self::ReservedSeparator => "계좌 이름에 쉼표(,)나 세로 막대(|)를 쓸 수 없음",
             Self::AccountNumberLike => "계좌번호로 보이는 숫자(구분자를 빼고 숫자 6개 이상)",
+            Self::Unnormalized => {
+                "계좌 이름에 앞뒤 공백, 연속 공백, 일반 띄어쓰기가 아닌 공백, 조합형 글자를 쓸 수 없음"
+            }
         })
     }
 }
@@ -52,67 +45,42 @@ impl AccountLabel {
         if digits >= 6 {
             return Err(AccountLabelError::AccountNumberLike);
         }
-        Ok(Self(value))
+        let candidate = Self(value);
+        candidate.normalized()?;
+        Ok(candidate)
     }
 
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct DecimalText(String);
-
-impl DecimalText {
-    #[must_use]
-    pub const fn new(value: String) -> Self {
-        Self(value)
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct RecordDate(String);
-
-impl RecordDate {
-    #[must_use]
-    pub const fn new(value: String) -> Self {
-        Self(value)
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct RecordInstant(String);
-
-impl RecordInstant {
-    #[must_use]
-    pub const fn new(value: String) -> Self {
-        Self(value)
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct RecordUrl(String);
-
-impl RecordUrl {
-    #[must_use]
-    pub const fn new(value: String) -> Self {
-        Self(value)
+    fn normalized(&self) -> Result<(), AccountLabelError> {
+        let unnormalized = Err(AccountLabelError::Unnormalized);
+        if self.0.trim() != self.0 || self.0.contains("  ") {
+            return unnormalized;
+        }
+        let combining = [
+            ('\u{0300}', '\u{036F}'),
+            ('\u{1100}', '\u{11FF}'),
+            ('\u{1AB0}', '\u{1AFF}'),
+            ('\u{1DC0}', '\u{1DFF}'),
+            ('\u{200B}', '\u{200F}'),
+            ('\u{2060}', '\u{206F}'),
+            ('\u{20D0}', '\u{20FF}'),
+            ('\u{302A}', '\u{302F}'),
+            ('\u{3099}', '\u{309A}'),
+            ('\u{A960}', '\u{A97F}'),
+            ('\u{D7B0}', '\u{D7FF}'),
+            ('\u{FE00}', '\u{FE0F}'),
+            ('\u{FE20}', '\u{FE2F}'),
+            ('\u{FEFF}', '\u{FEFF}'),
+        ];
+        if self.0.chars().any(|letter| {
+            (letter.is_whitespace() && letter != ' ')
+                || letter.is_control()
+                || combining
+                    .iter()
+                    .any(|(low, high)| (*low..=*high).contains(&letter))
+        }) {
+            return unnormalized;
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -153,10 +121,10 @@ impl fmt::Display for TradeSide {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HoldingLine {
-    pub name: RecordText,
+    pub name: BrokerText,
     pub symbol: RecordText,
     pub market: MarketCode,
-    pub sector: Option<RecordText>,
+    pub sector: Option<BrokerText>,
     pub quantity: DecimalText,
     pub average_price: DecimalText,
     pub current_price: DecimalText,
@@ -196,7 +164,7 @@ pub struct AccountSummary {
     pub max_sector_weight: Option<DecimalText>,
     pub hhi: Option<DecimalText>,
     pub effective_holdings: Option<DecimalText>,
-    pub concentration: Option<RecordText>,
+    pub concentration: Option<BrokerText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,7 +172,7 @@ pub struct TradeExecution {
     pub execution_id: RecordText,
     pub executed_at: RecordInstant,
     pub account: AccountLabel,
-    pub name: RecordText,
+    pub name: BrokerText,
     pub symbol: RecordText,
     pub market: MarketCode,
     pub side: TradeSide,
@@ -212,7 +180,7 @@ pub struct TradeExecution {
     pub price: DecimalText,
     pub amount: DecimalText,
     pub fee_tax: Option<DecimalText>,
-    pub currency: Option<RecordText>,
+    pub currency: Option<BrokerText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,7 +215,7 @@ pub struct DailyPrice {
     pub low: DecimalText,
     pub close: DecimalText,
     pub volume: Option<DecimalText>,
-    pub currency: Option<RecordText>,
+    pub currency: Option<BrokerText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

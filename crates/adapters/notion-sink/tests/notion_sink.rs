@@ -7,8 +7,9 @@ mod tests {
     use std::time::Duration;
 
     use application::{
-        AccountLabel, AccountLabelError, CollectBatch, CollectRecord, CurrentHoldings, DecimalText,
-        HoldingLine, MarketCode, NewsItem, RecordInstant, RecordText, RecordUrl, SecretValue,
+        AccountLabel, AccountLabelError, BrokerText, CollectBatch, CollectRecord, CurrentHoldings,
+        DecimalText, HoldingLine, MarketCode, NewsItem, RecordInstant, RecordText, RecordUrl,
+        RecordValueError, SecretValue,
     };
     use application::{
         AccountSummary, CollectSink, LoadReport, RecordDate, RowCount, RunOutcome, RunRecord,
@@ -94,27 +95,35 @@ mod tests {
     }
 
     fn text(value: &str) -> RecordText {
-        RecordText::new(String::from(value))
+        RecordText::try_new(String::from(value)).expect("text")
+    }
+
+    fn broker(value: &str) -> BrokerText {
+        BrokerText::try_new(String::from(value)).expect("broker text")
     }
 
     fn decimal(value: &str) -> DecimalText {
-        DecimalText::new(String::from(value))
+        DecimalText::try_new(String::from(value)).expect("decimal")
+    }
+
+    fn instant(value: &str) -> RecordInstant {
+        RecordInstant::try_new(String::from(value)).expect("instant")
     }
 
     fn news(id: &str) -> CollectRecord {
         CollectRecord::News(NewsItem {
             source: text("연합뉴스"),
             id: text(id),
-            published_at: RecordInstant::new(String::from("2026-12-15T09:00:00+09:00")),
+            published_at: instant("2026-12-15T09:00:00+09:00"),
             title: text(&format!("기사 {id}")),
-            url: RecordUrl::new(format!("https://news.example/{id}")),
+            url: RecordUrl::try_new(format!("https://news.example/{id}")).expect("url"),
             symbols: vec![text("005930")],
         })
     }
 
     fn holding(symbol: &str, value: &str) -> HoldingLine {
         HoldingLine {
-            name: text(&format!("종목 {symbol}")),
+            name: broker(&format!("종목 {symbol}")),
             symbol: text(symbol),
             market: MarketCode::Kr,
             sector: None,
@@ -131,7 +140,7 @@ mod tests {
 
     fn current(account: &str, lines: Vec<HoldingLine>) -> CollectRecord {
         CollectRecord::CurrentHoldings(CurrentHoldings {
-            as_of: RecordInstant::new(String::from("2026-12-15T15:40:00+09:00")),
+            as_of: instant("2026-12-15T15:40:00+09:00"),
             account: AccountLabel::try_new(String::from(account)).expect("label"),
             holdings: lines,
         })
@@ -309,7 +318,7 @@ mod tests {
         let clock = Arc::new(VirtualClock::default());
         prepared(&fake, &clock);
         let summary = CollectRecord::AccountSummary(AccountSummary {
-            date: RecordDate::new(String::from("2026-12-15")),
+            date: RecordDate::try_new(String::from("2026-12-15")).expect("date"),
             account: AccountLabel::try_new(String::from("계좌 1")).expect("label"),
             total_market_value_krw: Some(decimal("123456789.12")),
             cash_krw: Some(decimal("0")),
@@ -322,7 +331,7 @@ mod tests {
             max_sector_weight: None,
             hhi: Some(decimal("0.21")),
             effective_holdings: Some(decimal("4.7")),
-            concentration: Some(text("주의")),
+            concentration: Some(broker("주의")),
         });
         let report =
             block_on(sink(&fake, &clock).load_records(SinkTarget::Test, &batch(vec![summary])))
@@ -353,25 +362,14 @@ mod tests {
     }
 
     #[test]
-    fn invalid_number_text_fails_that_row_without_a_request() {
-        let fake = fake();
-        let clock = Arc::new(VirtualClock::default());
-        prepared(&fake, &clock);
-        let before = fake.requests().len();
-        let broken = current("계좌 1", vec![holding("005930", "12x")]);
-        let report =
-            block_on(sink(&fake, &clock).load_records(SinkTarget::Test, &batch(vec![broken])))
-                .expect("load");
-        assert_eq!(
-            counts(&report, SinkTable::CurrentHoldings).failed,
-            RowCount::new(1)
-        );
-        assert!(
-            fake.requests()
-                .iter()
-                .skip(before)
-                .all(|sent| sent.path != "/v1/pages")
-        );
+    fn invalid_number_text_cannot_reach_the_adapter() {
+        for broken in ["12x", "1e3", "1,000", ""] {
+            assert_eq!(
+                DecimalText::try_new(String::from(broken)),
+                Err(RecordValueError::InvalidDecimal),
+                "{broken}"
+            );
+        }
     }
 
     #[test]
@@ -974,21 +972,19 @@ mod tests {
             item.source = text("연합,뉴스");
         }
         row_fails(&fake, &clock, comma);
-        let mut long = news("l1");
-        if let CollectRecord::News(item) = &mut long {
-            item.title = text(&"가".repeat(2001));
-        }
-        row_fails(&fake, &clock, long);
+        assert_eq!(
+            RecordText::try_new("가".repeat(2001)),
+            Err(RecordValueError::TooLong)
+        );
         let mut sector = holding("005930", "1");
-        sector.sector = Some(text("반도체,IT"));
+        sector.sector = Some(broker("반도체,IT"));
         row_fails(&fake, &clock, current("계좌 1", vec![sector]));
         let mut wide = holding("005930", "1");
-        wide.sector = Some(text(&"가".repeat(101)));
+        wide.sector = Some(broker(&"가".repeat(101)));
         row_fails(&fake, &clock, current("계좌 1", vec![wide]));
-        row_fails(
-            &fake,
-            &clock,
-            current("계좌 1", vec![holding("005930", "1234567890.123456")]),
+        assert_eq!(
+            DecimalText::try_new(String::from("1234567890.123456")),
+            Err(RecordValueError::TooPrecise)
         );
         assert_eq!(fake.active_rows(TEST_PAGE, "뉴스").len(), 0);
         assert_eq!(fake.active_rows(TEST_PAGE, "현재 보유").len(), 0);
@@ -1016,28 +1012,10 @@ mod tests {
             AccountLabel::try_new(String::from("계좌|1")),
             Err(AccountLabelError::ReservedSeparator)
         );
-        let fake = fake();
-        let clock = Arc::new(VirtualClock::default());
-        prepared(&fake, &clock);
-        load(
-            &fake,
-            &clock,
-            vec![
-                current("계좌 1", vec![holding("005930", "1")]),
-                current("계좌  1", vec![holding("005930", "2")]),
-            ],
+        assert_eq!(
+            AccountLabel::try_new(String::from("계좌  1")),
+            Err(AccountLabelError::Unnormalized)
         );
-        let accounts: std::collections::BTreeSet<String> = fake
-            .active_rows(TEST_PAGE, "현재 보유")
-            .into_iter()
-            .filter_map(|row| {
-                row.properties
-                    .pointer("/계좌/select/name")
-                    .and_then(Value::as_str)
-                    .map(String::from)
-            })
-            .collect();
-        assert_eq!(accounts.len(), 2);
     }
 
     #[test]

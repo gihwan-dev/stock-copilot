@@ -1,6 +1,6 @@
 use application::{
-    AccountLabel, AccountSummary, DailyPrice, DisclosureItem, HoldingLine, NewsItem, RecordText,
-    TradeExecution,
+    AccountLabel, AccountSummary, BrokerText, DailyPrice, DisclosureItem, HoldingLine, NewsItem,
+    RecordText, TradeExecution,
 };
 use serde_json::Value;
 
@@ -17,6 +17,10 @@ pub(crate) struct Row {
 
 fn optional(text: Option<&RecordText>) -> Option<&str> {
     text.map(RecordText::as_str)
+}
+
+fn broker(text: Option<&BrokerText>) -> Option<&str> {
+    text.map(BrokerText::as_str)
 }
 
 fn finish(key: String, mut properties: Properties) -> Result<Row, PropertyError> {
@@ -58,7 +62,7 @@ fn holding_properties(
         .set("시장", select(Some(&line.market.to_string()))?)
         .set(
             "섹터",
-            select(Some(optional(line.sector.as_ref()).unwrap_or("미분류")))?,
+            select(Some(broker(line.sector.as_ref()).unwrap_or("미분류")))?,
         )
         .set("수량", number(Some(&line.quantity))?)
         .set("평균 매입가", number(Some(&line.average_price))?)
@@ -120,10 +124,7 @@ pub(crate) fn summary_row(summary: &AccountSummary) -> Result<Row, PropertyError
     properties
         .set("날짜", date(summary.date.as_str()))
         .set(ACCOUNT_PROPERTY, select(Some(summary.account.as_str()))?)
-        .set(
-            "쏠림 상태",
-            select(optional(summary.concentration.as_ref()))?,
-        );
+        .set("쏠림 상태", select(broker(summary.concentration.as_ref()))?);
     summary_numbers(summary, &mut properties)?;
     let key = joined_key(&[summary.date.as_str(), summary.account.as_str()])?;
     finish(key, properties)
@@ -143,7 +144,7 @@ pub(crate) fn transaction_row(trade: &TradeExecution) -> Result<Row, PropertyErr
         .set("단가", number(Some(&trade.price))?)
         .set("거래 금액", number(Some(&trade.amount))?)
         .set("수수료·세금", number(trade.fee_tax.as_ref())?)
-        .set("통화", select(optional(trade.currency.as_ref()))?);
+        .set("통화", select(broker(trade.currency.as_ref()))?);
     let key = joined_key(&[trade.account.as_str(), trade.execution_id.as_str()])?;
     finish(key, properties)
 }
@@ -196,7 +197,7 @@ pub(crate) fn price_row(price: &DailyPrice) -> Result<Row, PropertyError> {
         .set("저가", number(Some(&price.low))?)
         .set("종가", number(Some(&price.close))?)
         .set("거래량", number(price.volume.as_ref())?)
-        .set("통화", select(optional(price.currency.as_ref()))?);
+        .set("통화", select(broker(price.currency.as_ref()))?);
     let key = joined_key(&[
         price.date.as_str(),
         &price.market.to_string(),

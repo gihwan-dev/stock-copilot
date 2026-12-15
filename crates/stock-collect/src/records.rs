@@ -211,10 +211,10 @@ const fn market(line: MarketLine) -> MarketCode {
 
 fn holding(fields: HoldingFields) -> Field<HoldingLine> {
     Ok(HoldingLine {
-        name: text("name", fields.name)?,
+        name: named("name", validate::broker_text(fields.name))?,
         symbol: named("symbol", validate::key_text(fields.symbol))?,
         market: market(fields.market),
-        sector: optional("sector", fields.sector, validate::select_text)?,
+        sector: optional("sector", fields.sector, validate::broker_select)?,
         quantity: decimal("quantity", fields.quantity)?,
         average_price: decimal("average_price", fields.average_price)?,
         current_price: decimal("current_price", fields.current_price)?,
@@ -250,7 +250,11 @@ fn summary(fields: SummaryFields) -> Field<CollectRecord> {
         max_sector_weight: optional("max_sector_weight", fields.max_sector_weight, number)?,
         hhi: optional("hhi", fields.hhi, number)?,
         effective_holdings: optional("effective_holdings", fields.effective_holdings, number)?,
-        concentration: optional("concentration", fields.concentration, validate::select_text)?,
+        concentration: optional(
+            "concentration",
+            fields.concentration,
+            validate::broker_select,
+        )?,
     }))
 }
 
@@ -259,7 +263,7 @@ fn trade(fields: TradeFields) -> Field<CollectRecord> {
         execution_id: named("execution_id", validate::key_text(fields.execution_id))?,
         executed_at: named("executed_at", validate::instant(fields.executed_at))?,
         account: named("account", validate::account(fields.account))?,
-        name: text("name", fields.name)?,
+        name: named("name", validate::broker_text(fields.name))?,
         symbol: named("symbol", validate::key_text(fields.symbol))?,
         market: market(fields.market),
         side: match fields.side {
@@ -270,7 +274,7 @@ fn trade(fields: TradeFields) -> Field<CollectRecord> {
         price: decimal("price", fields.price)?,
         amount: decimal("amount", fields.amount)?,
         fee_tax: optional("fee_tax", fields.fee_tax, validate::decimal)?,
-        currency: optional("currency", fields.currency, validate::select_text)?,
+        currency: optional("currency", fields.currency, validate::broker_select)?,
     }))
 }
 
@@ -285,7 +289,7 @@ fn price(fields: PriceFields) -> Field<CollectRecord> {
         low: decimal("low", fields.low)?,
         close: decimal("close", fields.close)?,
         volume: optional("volume", fields.volume, validate::decimal)?,
-        currency: optional("currency", fields.currency, validate::select_text)?,
+        currency: optional("currency", fields.currency, validate::broker_select)?,
     }))
 }
 
