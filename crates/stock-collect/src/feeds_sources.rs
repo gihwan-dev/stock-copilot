@@ -3,7 +3,8 @@ use std::sync::{PoisonError, RwLock, RwLockWriteGuard};
 
 use application::{
     AiReadPolicy, CollectedEntry, CollectedObservation, DataAvailability, FeedCursor, FeedSource,
-    InformationError, NewsFeed, NewsMetadata, PublicationTime, ResponseMismatch, Retention,
+    InformationError, NewsFeed, NewsMetadata, PublicationTime, ResetTime, ResponseMismatch,
+    Retention,
 };
 use domain::{
     CalendarDate, DartReceiptNo, Disclosure, DisclosureSource, NormalizedUrl, ReceiptNo,
@@ -16,6 +17,7 @@ use sources::{
     http_status_to_error, parse_feed,
 };
 
+use crate::feeds_budget::Allowance;
 use crate::feeds_records::{Facts, FeedFailure, FeedNote, receipt_text};
 
 const DART_TODAY_RSS_URL: &str = "https://dart.fss.or.kr/api/todayRSS.xml";
@@ -27,6 +29,7 @@ pub(crate) struct Ledger {
     pub(crate) facts: BTreeMap<String, Facts>,
     pub(crate) failures: BTreeSet<FeedFailure>,
     pub(crate) notes: BTreeMap<FeedNote, usize>,
+    pub(crate) error: Option<InformationError>,
 }
 
 #[derive(Debug, Default)]
@@ -42,6 +45,12 @@ impl Sidecar {
 
     pub(crate) fn fail(&self, failure: FeedFailure) {
         let _fresh = self.ledger().failures.insert(failure);
+    }
+
+    pub(crate) fn fault(&self, error: InformationError) {
+        let mut ledger = self.ledger();
+        let _fresh = ledger.failures.insert(FeedFailure::from(error));
+        ledger.error = Some(ledger.error.unwrap_or(error));
     }
 
     pub(crate) fn note(&self, note: FeedNote, count: usize) {
@@ -67,15 +76,23 @@ impl Sidecar {
     }
 }
 
-#[derive(Debug)]
+pub(crate) const fn cut_off() -> InformationError {
+    InformationError::Unavailable(ResetTime::NotProvided)
+}
+
 pub(crate) struct Watched<'a, F> {
     inner: &'a F,
     sidecar: &'a Sidecar,
+    allowance: &'a Allowance,
 }
 
 impl<'a, F> Watched<'a, F> {
-    pub(crate) const fn new(inner: &'a F, sidecar: &'a Sidecar) -> Self {
-        Self { inner, sidecar }
+    pub(crate) const fn new(inner: &'a F, sidecar: &'a Sidecar, allowance: &'a Allowance) -> Self {
+        Self {
+            inner,
+            sidecar,
+            allowance,
+        }
     }
 }
 
@@ -89,12 +106,17 @@ impl<F: NewsFeed> NewsFeed for Watched<'_, F> {
     }
 
     async fn new_items(&self, since: FeedCursor) -> Result<Batch, InformationError> {
-        let result = self.inner.new_items(since).await;
-        match &result {
-            Ok(_) => {}
-            Err(error) => self.sidecar.fail(FeedFailure::from(*error)),
+        match self.allowance.within(self.inner.new_items(since)).await {
+            Some(Ok(batch)) => Ok(batch),
+            Some(Err(error)) => {
+                self.sidecar.fault(error);
+                Err(error)
+            }
+            None => {
+                self.sidecar.fail(FeedFailure::RateLimited);
+                Err(cut_off())
+            }
         }
-        result
     }
 }
 
@@ -184,12 +206,21 @@ impl NewsFeed for KindFeed<'_> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DayEnd {
+    Answered,
+    Short,
+    Failed(InformationError),
+    Cut,
+    Unconfigured,
+}
+
 pub(crate) struct DartApiFeed<'a> {
     pub(crate) dart: DartDisclosureClient,
     pub(crate) client: &'a SourceHttpClient,
-    pub(crate) today: CalendarDate,
+    pub(crate) days: Vec<CalendarDate>,
     pub(crate) sidecar: &'a Sidecar,
+    pub(crate) allowance: &'a Allowance,
 }
 
 impl DartApiFeed<'_> {
@@ -213,10 +244,85 @@ impl DartApiFeed<'_> {
         }
     }
 
-    fn cut_short(&self, error: Option<InformationError>) {
-        self.sidecar.fail(FeedFailure::Partial);
-        if let Some(found) = error {
-            self.sidecar.fail(FeedFailure::from(found));
+    fn pages_left(&self, page: &DartDisclosurePage, page_no: u32) {
+        let left = page.total_page().saturating_sub(page_no);
+        let count = match usize::try_from(left) {
+            Ok(found) => found,
+            Err(_error) => usize::MAX,
+        };
+        self.sidecar.note(FeedNote::PagesLeft, count);
+    }
+
+    async fn day(&self, day: CalendarDate, observations: &mut Vec<CollectedObservation>) -> DayEnd {
+        let mut page_no = 1_u32;
+        loop {
+            let Some(answer) = self
+                .allowance
+                .within(self.dart.fetch_page(day, day, page_no))
+                .await
+            else {
+                return DayEnd::Cut;
+            };
+            let page = match (answer, page_no <= 1) {
+                (Ok(DataAvailability::Available(page)), _) => page,
+                (Ok(DataAvailability::NoData), true) => return DayEnd::Answered,
+                (Ok(DataAvailability::NoData), false) => return DayEnd::Short,
+                (Ok(DataAvailability::NotConfigured), _) => return DayEnd::Unconfigured,
+                (Err(error), true) => return DayEnd::Failed(error),
+                (Err(error), false) => {
+                    self.sidecar.fault(error);
+                    return DayEnd::Short;
+                }
+            };
+            self.take(&page, observations);
+            if page_no >= page.total_page() {
+                return DayEnd::Answered;
+            }
+            if page_no >= MAX_DART_PAGES {
+                self.pages_left(&page, page_no);
+                return DayEnd::Answered;
+            }
+            page_no = page_no.saturating_add(1);
+        }
+    }
+
+    async fn every_day(&self, observations: &mut Vec<CollectedObservation>) {
+        let mut trouble = DayEnd::Answered;
+        let mut answered = 0_usize;
+        for day in &self.days {
+            match self.day(*day, observations).await {
+                DayEnd::Answered => answered = answered.saturating_add(1),
+                DayEnd::Short => self.sidecar.fail(FeedFailure::Partial),
+                DayEnd::Failed(error @ InformationError::InvalidCredential(_)) => {
+                    self.sidecar.fault(error);
+                    trouble = DayEnd::Failed(error);
+                    break;
+                }
+                DayEnd::Failed(error) => {
+                    self.sidecar.fault(error);
+                    trouble = DayEnd::Failed(error);
+                }
+                DayEnd::Cut => {
+                    self.sidecar.fail(FeedFailure::RateLimited);
+                    trouble = DayEnd::Cut;
+                    break;
+                }
+                DayEnd::Unconfigured => {
+                    self.sidecar.fail(FeedFailure::Internal);
+                    trouble = DayEnd::Unconfigured;
+                    break;
+                }
+            }
+        }
+        match trouble {
+            DayEnd::Failed(_) | DayEnd::Cut | DayEnd::Unconfigured if answered > 0 => {
+                self.sidecar.fail(FeedFailure::Partial);
+            }
+            DayEnd::Answered
+            | DayEnd::Short
+            | DayEnd::Failed(_)
+            | DayEnd::Cut
+            | DayEnd::Unconfigured => {}
         }
     }
 }
@@ -232,43 +338,7 @@ impl NewsFeed for DartApiFeed<'_> {
 
     async fn new_items(&self, since: FeedCursor) -> Result<Batch, InformationError> {
         let mut observations = Vec::new();
-        let mut page_no = 1_u32;
-        loop {
-            let first = page_no <= 1;
-            let page = match (
-                self.dart.fetch_page(self.today, self.today, page_no).await,
-                first,
-            ) {
-                (Ok(DataAvailability::Available(page)), _) => page,
-                (Ok(DataAvailability::NoData), _) => break,
-                (Ok(DataAvailability::NotConfigured), true) => {
-                    return Ok(DataAvailability::NotConfigured);
-                }
-                (Err(error), true) => return Err(error),
-                (Ok(DataAvailability::NotConfigured), false) => {
-                    self.cut_short(None);
-                    break;
-                }
-                (Err(error), false) => {
-                    self.cut_short(Some(error));
-                    break;
-                }
-            };
-            self.take(&page, &mut observations);
-            if page_no >= page.total_page() {
-                break;
-            }
-            if page_no >= MAX_DART_PAGES {
-                let left = page.total_page().saturating_sub(page_no);
-                let count = match usize::try_from(left) {
-                    Ok(found) => found,
-                    Err(_error) => usize::MAX,
-                };
-                self.sidecar.note(FeedNote::PagesLeft, count);
-                break;
-            }
-            page_no = page_no.saturating_add(1);
-        }
+        self.every_day(&mut observations).await;
         Ok(available(observations, since))
     }
 }
@@ -294,6 +364,9 @@ fn company_of(title: &str) -> Option<String> {
 }
 
 fn rss_disclosure(item: &ParsedFeedItem) -> Option<Disclosure> {
+    if item.title.is_empty() || item.link.is_empty() {
+        return None;
+    }
     let receipt = DartReceiptNo::try_new(receipt_param(&item.link)?).ok()?;
     let url = NormalizedUrl::try_new(&item.link).ok()?;
     let title = UntrustedText::try_new(&item.title).ok()?;

@@ -62,6 +62,13 @@ mod tests {
                 .checked_div(1_000_000_000)
                 .expect("div")
         }
+
+        fn advance(&self, seconds: i64) {
+            self.0.fetch_add(
+                seconds.checked_mul(1_000_000_000).expect("nanos"),
+                Ordering::SeqCst,
+            );
+        }
     }
 
     impl WallClock for VirtualTime {
@@ -677,6 +684,11 @@ mod tests {
         );
         assert!(setup.read("disclosure.jsonl").contains("20261209000001"));
         assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+        assert!(
+            setup
+                .read("source_status.json")
+                .contains("{\"source\":\"DartDisclosureApi\",\"state\":\"unavailable\"")
+        );
     }
 
     #[test]
@@ -803,5 +815,323 @@ mod tests {
         for source in DataSource::all() {
             assert_eq!(source_name(source), format!("{source:?}"));
         }
+    }
+
+    fn deferred(status: u16, seconds: u32) -> Vec<FakeTossReply> {
+        vec![FakeTossReply {
+            status,
+            body: json!({"error": "busy"}).to_string(),
+            retry_after: Some(seconds),
+        }]
+    }
+
+    fn dart_status(code: &str) -> Vec<FakeTossReply> {
+        reply(&json!({"status": code, "message": "안내"}).to_string())
+    }
+
+    fn dart_targets(setup: &Setup) -> Vec<String> {
+        setup
+            .fake
+            .requests()
+            .iter()
+            .filter(|request| request.path() == DART_API_PATH)
+            .map(|request| request.target.clone())
+            .collect()
+    }
+
+    fn asked_day(targets: &[String], day: &str) -> usize {
+        targets
+            .iter()
+            .filter(|target| target.contains(&format!("bgn_de={day}&end_de={day}&")))
+            .count()
+    }
+
+    const FALLBACK_LINE: &str = "DartDisclosureRss: 새 항목 1, 건너뜀 1, 회사명 없음 1, 읽지 못한 항목 1, 실패 없음, DART API 실패로 대신 수집";
+
+    #[test]
+    fn a_long_retry_after_ends_only_that_source_within_its_budget() {
+        let setup = Setup::new("budget");
+        setup.route(FRED_PATH, Some("series_id=SP500&"), deferred(503, 7200));
+        let outcome = setup.run(KEYED);
+        assert_eq!(
+            line(&outcome, "Fred"),
+            "Fred: 새 항목 0, 건너뜀 0, 실패 연결 실패·요청 한도"
+        );
+        assert_eq!(
+            line(&outcome, "UsTreasury"),
+            "UsTreasury: 새 항목 4, 건너뜀 0, 실패 없음"
+        );
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+        let first = setup.time.waited_seconds();
+        assert!(first <= 645, "{first}");
+        let fred_calls = setup
+            .paths()
+            .iter()
+            .filter(|path| *path == FRED_PATH)
+            .count();
+        assert_eq!(fred_calls, 1);
+        assert!(
+            setup
+                .read("source_status.json")
+                .contains("{\"source\":\"Fred\",\"state\":\"unavailable\"")
+        );
+        let again = setup.run(KEYED);
+        assert_eq!(again.exit, CollectExit::LoadPartiallyFailed);
+        let second = setup.time.waited_seconds().saturating_sub(first);
+        assert!(second <= 645, "{second}");
+    }
+
+    #[test]
+    fn a_long_retry_after_on_one_yonhap_address_does_not_hold_the_run() {
+        let setup = Setup::new("yonhap-budget");
+        setup.route("/rss/market.xml", None, vec![FakeTossReply::limited(7200)]);
+        let outcome = setup.run(KEYED);
+        let yonhap = line(&outcome, "Yonhap");
+        assert!(!yonhap.contains("실패 없음"), "{yonhap}");
+        assert_eq!(
+            line(&outcome, "BankOfKorea"),
+            "BankOfKorea: 새 항목 2, 건너뜀 0, 실패 없음"
+        );
+        let waited = setup.time.waited_seconds();
+        assert!(waited <= 645, "{waited}");
+    }
+
+    #[test]
+    fn a_long_retry_after_between_dart_days_is_cut_and_rss_takes_over() {
+        let setup = Setup::new("dart-budget");
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        setup.time.advance(2 * 86_400);
+        setup.route(DART_API_PATH, Some("bgn_de=20261211&"), deferred(503, 7200));
+        let before = setup.time.waited_seconds();
+        let outcome = setup.run(KEYED);
+        assert_eq!(
+            line(&outcome, "DartDisclosureApi"),
+            "DartDisclosureApi: 새 항목 0, 건너뜀 0, 실패 연결 실패·요청 한도"
+        );
+        assert_eq!(
+            line(&outcome, "DartDisclosureRss"),
+            format!(
+                "{}, 이전 날 공백 가능",
+                FALLBACK_LINE.replace("새 항목 1, 건너뜀 1", "새 항목 0, 건너뜀 2")
+            )
+        );
+        let waited = setup.time.waited_seconds().saturating_sub(before);
+        assert!(waited <= 720, "{waited}");
+        assert_eq!(
+            line(&outcome, "Fred"),
+            "Fred: 새 항목 0, 건너뜀 16, 실패 없음"
+        );
+    }
+
+    #[test]
+    fn any_dart_api_failure_collects_the_rss_in_the_same_run() {
+        for (name, replies) in [
+            ("401", failing(401)),
+            ("503", failing(503)),
+            ("020", dart_status("020")),
+            ("010", dart_status("010")),
+        ] {
+            let setup = Setup::new(&format!("fallback-{name}"));
+            setup.route(DART_API_PATH, None, replies);
+            let outcome = setup.run(KEYED);
+            assert!(
+                !line(&outcome, "DartDisclosureApi").contains("실패 없음"),
+                "{name}"
+            );
+            assert_eq!(line(&outcome, "DartDisclosureRss"), FALLBACK_LINE, "{name}");
+            assert!(
+                setup.paths().iter().any(|path| path == DART_RSS_PATH),
+                "{name}"
+            );
+            assert!(
+                setup
+                    .read("disclosure.jsonl")
+                    .contains("\"id\":\"20261209800749\""),
+                "{name}"
+            );
+            assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed, "{name}");
+        }
+    }
+
+    #[test]
+    fn dart_api_catches_up_from_the_last_success_and_today_only_feeds_say_so() {
+        let setup = Setup::new("gap");
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        let first = dart_targets(&setup);
+        assert_eq!(first.len(), 1);
+        assert_eq!(asked_day(&first, "20261209"), 1);
+        setup.time.advance(2 * 86_400);
+        let later = setup.run(KEYED);
+        let targets = dart_targets(&setup);
+        for day in ["20261209", "20261210", "20261211"] {
+            assert_eq!(asked_day(&targets[1..], day), 1, "{day}");
+        }
+        assert_eq!(targets.len(), 4);
+        assert!(
+            line(&later, "KindDisclosure").ends_with(", 이전 날 공백 가능"),
+            "{}",
+            later.stdout
+        );
+        assert!(!line(&later, "DartDisclosureApi").contains("공백"));
+        assert_eq!(later.exit, CollectExit::Success);
+        let same_day = setup.run(KEYED);
+        assert!(!same_day.stdout.contains("공백"), "{}", same_day.stdout);
+        let after = dart_targets(&setup);
+        assert_eq!(after.len(), 5);
+        assert_eq!(asked_day(&after[4..], "20261211"), 1);
+    }
+
+    #[test]
+    fn dart_catch_up_is_capped_at_seven_days_and_says_so() {
+        let setup = Setup::new("long-gap");
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        setup.time.advance(10 * 86_400);
+        let outcome = setup.run(KEYED);
+        let targets = dart_targets(&setup);
+        assert_eq!(targets.len(), 8);
+        for day in 13_u32..=19 {
+            assert_eq!(
+                asked_day(&targets[1..], &format!("202612{day}")),
+                1,
+                "{day}"
+            );
+        }
+        assert_eq!(asked_day(&targets[1..], "20261212"), 0);
+        assert!(
+            line(&outcome, "DartDisclosureApi").ends_with(", 이전 날 공백 가능"),
+            "{}",
+            outcome.stdout
+        );
+        assert!(line(&outcome, "KindDisclosure").ends_with(", 이전 날 공백 가능"));
+    }
+
+    #[test]
+    fn dart_rss_after_a_past_day_says_earlier_gap() {
+        let setup = Setup::new("rss-gap");
+        assert_eq!(setup.run(KEYLESS).exit, CollectExit::Success);
+        setup.time.advance(86_400);
+        let outcome = setup.run(KEYLESS);
+        assert!(
+            line(&outcome, "DartDisclosureRss").ends_with(", 이전 날 공백 가능"),
+            "{}",
+            outcome.stdout
+        );
+    }
+
+    #[test]
+    fn dart_no_data_on_a_later_page_with_pages_left_is_partial() {
+        let setup = Setup::new("dart-013");
+        let first = [dart_row("20261209000001", "가나", "005930")];
+        setup.route(
+            DART_API_PATH,
+            Some("page_no=1&"),
+            reply(&dart_page(1, 3, &first)),
+        );
+        setup.route(DART_API_PATH, Some("page_no=2&"), dart_status("013"));
+        let outcome = setup.run(KEYED);
+        assert_eq!(
+            line(&outcome, "DartDisclosureApi"),
+            "DartDisclosureApi: 새 항목 1, 건너뜀 0, 실패 일부만 받음"
+        );
+        assert!(
+            !setup
+                .read("source_status.json")
+                .contains("{\"source\":\"DartDisclosureApi\",\"state\":\"healthy\"")
+        );
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+    }
+
+    fn hankyung_rss(items: &[(&str, &str)]) -> String {
+        let body = items
+            .iter()
+            .map(|(title, link)| {
+                [
+                    "<item><title>",
+                    title,
+                    "</title><link>",
+                    link,
+                    "</link><pubDate>Wed, 09 Dec 2026 08:10:00 +0900</pubDate></item>",
+                ]
+                .concat()
+            })
+            .collect::<Vec<String>>()
+            .concat();
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\"><channel><title>H</title>{body}</channel></rss>"
+        )
+    }
+
+    #[test]
+    fn overlong_titles_are_cut_at_the_notion_limit_and_long_addresses_skipped() {
+        let setup = Setup::new("long-title");
+        let title = "가".repeat(2100);
+        let address = format!("https://www.hankyung.com/article/{}", "a".repeat(2100));
+        let body = hankyung_rss(&[
+            (&title, "https://www.hankyung.com/article/1"),
+            ("보통 기사", "https://www.hankyung.com/article/2"),
+            ("긴 주소 기사", &address),
+        ]);
+        setup.route("/feed/finance", None, reply(&body));
+        let outcome = setup.run(KEYED);
+        assert_eq!(
+            line(&outcome, "Hankyung"),
+            "Hankyung: 새 항목 2, 건너뜀 1, 잘림 1, 주소 김 1, 실패 없음"
+        );
+        assert_eq!(outcome.exit, CollectExit::Success);
+        let news = setup.read("news.jsonl");
+        let stored = parse_jsonl(&news).expect("news accepted");
+        assert_eq!(stored.as_records().len(), 12);
+        let cut = news
+            .lines()
+            .map(|text| serde_json::from_str::<Value>(text).expect("json"))
+            .find(|value| value["url"] == "https://www.hankyung.com/article/1")
+            .expect("cut title");
+        assert_eq!(cut["title"].as_str().expect("title").chars().count(), 2000);
+        let again = setup.run(KEYED);
+        assert_eq!(
+            line(&again, "Hankyung"),
+            "Hankyung: 새 항목 0, 건너뜀 3, 잘림 1, 주소 김 1, 실패 없음"
+        );
+        assert_eq!(again.exit, CollectExit::Success);
+    }
+
+    #[test]
+    fn an_unwritable_output_file_is_a_storage_failure() {
+        let setup = Setup::new("storage");
+        std::fs::create_dir_all(setup.out_dir().join("news.jsonl")).expect("blocker");
+        let outcome = setup.run(KEYED);
+        for name in [
+            "Hankyung",
+            "Maekyung",
+            "Yonhap",
+            "BankOfKorea",
+            "FederalReserve",
+        ] {
+            assert!(
+                line(&outcome, name).ends_with("실패 저장 실패"),
+                "{}",
+                outcome.stdout
+            );
+        }
+        assert_eq!(
+            line(&outcome, "Fred"),
+            "Fred: 새 항목 16, 건너뜀 0, 실패 없음"
+        );
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+    }
+
+    #[test]
+    fn dart_rss_items_without_title_or_link_are_unreadable_like_the_app() {
+        let setup = Setup::new("rss-empty");
+        let rss = dart_rss().replace(
+            "</channel>",
+            "<item><title></title><link>https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20261209800751</link></item><item><title>(유가)가나 - 보고서</title><link></link></item></channel>",
+        );
+        setup.route(DART_RSS_PATH, None, reply(&rss));
+        let outcome = setup.run(KEYLESS);
+        assert_eq!(
+            line(&outcome, "DartDisclosureRss"),
+            "DartDisclosureRss: 새 항목 1, 건너뜀 1, 회사명 없음 1, 읽지 못한 항목 3, 실패 없음"
+        );
     }
 }

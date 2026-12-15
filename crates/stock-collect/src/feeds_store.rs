@@ -8,7 +8,7 @@ use std::sync::{PoisonError, RwLock, RwLockWriteGuard};
 use application::{
     CollectedEntry, CollectedTimes, CredentialSource, DisclosureRepository, InformationError,
     NewsRepository, PublicationTime, ResetTime, ResponseMismatch, SourceState, SourceStatus,
-    SourceStatusRepository, SystemFailure, SystemPort, SystemPortError, WriteCompleted,
+    SourceStatusRepository, SystemPortError, WriteCompleted,
 };
 use domain::{
     DataSource, Disclosure, DisclosureKey, InstrumentId, Nanosecond, NewsItem, OffsetSeconds,
@@ -296,6 +296,10 @@ impl FileStatuses {
         written(&self.statuses).get(&source).copied()
     }
 
+    pub(crate) fn last_success(&self, source: DataSource) -> Option<Timestamp> {
+        self.current(source)?.last_success_at()
+    }
+
     fn put(&self, status: SourceStatus) -> WriteCompleted {
         let _previous = written(&self.statuses).insert(status.source(), status);
         WriteCompleted
@@ -322,46 +326,25 @@ impl SourceStatusRepository for FileStatuses {
     }
 }
 
-fn moved(status: SourceStatus, source: DataSource) -> Result<SourceStatus, SystemPortError> {
-    SourceStatus::try_new(
-        source,
-        status.state(),
-        status.last_success_at(),
-        status.last_attempt_at(),
-    )
-    .map_err(|_error| SystemPortError::new(SystemPort::Repository, SystemFailure::InvalidData))
-}
+#[derive(Debug, Default)]
+pub(crate) struct Discard;
 
-#[derive(Debug)]
-pub(crate) struct Relabelled<'a> {
-    pub(crate) inner: &'a FileStatuses,
-    pub(crate) shown: DataSource,
-}
-
-impl SourceStatusRepository for Relabelled<'_> {
+impl SourceStatusRepository for Discard {
     fn find(
         &self,
-        source: DataSource,
+        _source: DataSource,
     ) -> impl Future<Output = Result<Option<SourceStatus>, SystemPortError>> + Send {
-        ready(
-            self.inner
-                .current(self.shown)
-                .map(|status| moved(status, source))
-                .transpose(),
-        )
+        ready(Ok(None))
     }
 
     fn list_all(&self) -> impl Future<Output = Result<Vec<SourceStatus>, SystemPortError>> + Send {
-        ready(Ok(written(&self.inner.statuses)
-            .values()
-            .copied()
-            .collect()))
+        ready(Ok(Vec::new()))
     }
 
     fn save(
         &self,
-        status: &SourceStatus,
+        _status: &SourceStatus,
     ) -> impl Future<Output = Result<WriteCompleted, SystemPortError>> + Send {
-        ready(moved(*status, self.shown).map(|shown| self.inner.put(shown)))
+        ready(Ok(WriteCompleted))
     }
 }

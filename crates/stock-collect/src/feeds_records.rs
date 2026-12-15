@@ -19,10 +19,31 @@ pub(crate) enum FeedFailure {
     Unavailable,
     Shape,
     Denied,
-    NotConfigured,
+    RateLimited,
     Partial,
+    Internal,
     Rejected,
     Storage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Health {
+    Broken,
+    Kept,
+}
+
+impl FeedFailure {
+    pub(crate) const fn health(self) -> Health {
+        match self {
+            Self::Unavailable
+            | Self::Shape
+            | Self::Denied
+            | Self::RateLimited
+            | Self::Partial
+            | Self::Internal => Health::Broken,
+            Self::Rejected | Self::Storage => Health::Kept,
+        }
+    }
 }
 
 impl fmt::Display for FeedFailure {
@@ -31,8 +52,9 @@ impl fmt::Display for FeedFailure {
             Self::Unavailable => "연결 실패",
             Self::Shape => "응답 형식",
             Self::Denied => "인증 거부",
-            Self::NotConfigured => "설정 없음",
+            Self::RateLimited => "요청 한도",
             Self::Partial => "일부만 받음",
+            Self::Internal => "내부 오류",
             Self::Rejected => "레코드 거부",
             Self::Storage => "저장 실패",
         })
@@ -56,6 +78,8 @@ pub(crate) enum FeedNote {
     Unreadable,
     PagesLeft,
     Repaired,
+    Truncated,
+    LongAddress,
 }
 
 impl FeedNote {
@@ -66,6 +90,8 @@ impl FeedNote {
             Self::Unreadable => "읽지 못한 항목",
             Self::PagesLeft => "남은 쪽",
             Self::Repaired => "손상 복구",
+            Self::Truncated => "잘림",
+            Self::LongAddress => "주소 김",
         }
     }
 }
@@ -85,6 +111,41 @@ impl fmt::Display for Idle {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Remark {
+    FallbackForApi,
+    EarlierGap,
+}
+
+impl fmt::Display for Remark {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::FallbackForApi => "DART API 실패로 대신 수집",
+            Self::EarlierGap => "이전 날 공백 가능",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gap {
+    Covered,
+    Possible,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cut {
+    Whole,
+    Clipped,
+}
+
+#[derive(Debug)]
+struct Shaped {
+    value: Value,
+    cut: Cut,
+}
+
+const TEXT_LIMIT: usize = 2000;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Facts {
     pub(crate) company: Option<String>,
@@ -101,6 +162,8 @@ pub(crate) struct Row {
     pub(crate) failures: BTreeSet<FeedFailure>,
     pub(crate) notes: BTreeMap<FeedNote, usize>,
     pub(crate) idle: Option<Idle>,
+    pub(crate) error: Option<InformationError>,
+    pub(crate) remarks: BTreeSet<Remark>,
 }
 
 impl Row {
@@ -113,6 +176,8 @@ impl Row {
             failures: BTreeSet::new(),
             notes: BTreeMap::new(),
             idle: None,
+            error: None,
+            remarks: BTreeSet::new(),
         }
     }
 
@@ -124,6 +189,34 @@ impl Row {
 
     pub(crate) fn fail(&mut self, failure: FeedFailure) {
         let _fresh = self.failures.insert(failure);
+    }
+
+    pub(crate) fn fault(&mut self, error: InformationError) {
+        self.fail(FeedFailure::from(error));
+        self.error = Some(self.error.unwrap_or(error));
+    }
+
+    pub(crate) fn remark(&mut self, remark: Remark) {
+        let _fresh = self.remarks.insert(remark);
+    }
+
+    pub(crate) fn gap(&mut self, gap: Gap) {
+        match gap {
+            Gap::Covered => {}
+            Gap::Possible => self.remark(Remark::EarlierGap),
+        }
+    }
+
+    pub(crate) fn health(&self) -> Health {
+        if self
+            .failures
+            .iter()
+            .any(|failure| failure.health() == Health::Broken)
+        {
+            Health::Broken
+        } else {
+            Health::Kept
+        }
     }
 
     pub(crate) fn note(&mut self, note: FeedNote, count: usize) {
@@ -151,6 +244,14 @@ impl Row {
         }
     }
 
+    fn unwrap_shaped(&mut self, shaped: Shaped) -> Value {
+        match shaped.cut {
+            Cut::Whole => {}
+            Cut::Clipped => self.note(FeedNote::Truncated, 1),
+        }
+        shaped.value
+    }
+
     pub(crate) fn take_arrivals(
         &mut self,
         arrivals: Vec<Arrival>,
@@ -162,9 +263,14 @@ impl Row {
                     disclosure_record(item, arrival.published, facts.get(receipt_text(item)))
                 }
                 (CollectedEntry::News(item), OutFile::News) => news_record(item, arrival.published),
-                (CollectedEntry::Disclosure(_) | CollectedEntry::News(_), _) => Ok(Value::Null),
+                (CollectedEntry::Disclosure(_) | CollectedEntry::News(_), _) => {
+                    self.skip();
+                    self.fail(FeedFailure::Internal);
+                    continue;
+                }
             };
-            self.offer(record);
+            let value = record.map(|shaped| self.unwrap_shaped(shaped));
+            self.offer(value);
         }
     }
 }
@@ -200,10 +306,13 @@ impl fmt::Display for Line<'_> {
                 .join("·");
             write!(f, ", 실패 {names}")?;
         }
-        match self.row.idle {
-            Some(idle) => write!(f, ", {idle}"),
-            None => Ok(()),
+        if let Some(idle) = self.row.idle {
+            write!(f, ", {idle}")?;
         }
+        for remark in &self.row.remarks {
+            write!(f, ", {remark}")?;
+        }
+        Ok(())
     }
 }
 
@@ -266,38 +375,64 @@ fn published_text(published: PublicationTime, day: Option<CalendarDate>) -> Opti
     }
 }
 
+fn clip(text: &str, cut: &mut Cut) -> String {
+    match text.char_indices().nth(TEXT_LIMIT) {
+        Some((end, _letter)) => {
+            *cut = Cut::Clipped;
+            text.get(..end).map_or_else(String::new, str::to_owned)
+        }
+        None => text.to_owned(),
+    }
+}
+
+fn address(url: &str) -> Result<&str, FeedNote> {
+    if url.chars().count() > TEXT_LIMIT {
+        Err(FeedNote::LongAddress)
+    } else {
+        Ok(url)
+    }
+}
+
 fn disclosure_record(
     item: &Disclosure,
     published: PublicationTime,
     facts: Option<&Facts>,
-) -> Result<Value, FeedNote> {
+) -> Result<Shaped, FeedNote> {
     let empty = Facts::default();
     let known = facts.unwrap_or(&empty);
     let at = published_text(published, known.day).ok_or(FeedNote::MissingTime)?;
-    let company = known.company.clone().ok_or(FeedNote::MissingCompany)?;
-    Ok(json!({
+    let named = known.company.as_deref().ok_or(FeedNote::MissingCompany)?;
+    let url = address(item.collected().url().as_str())?;
+    let mut cut = Cut::Whole;
+    let company = clip(named, &mut cut);
+    let title = clip(item.collected().title().as_untrusted_str(), &mut cut);
+    let value = json!({
         "kind": OutFile::Disclosure.kind(),
         "source": disclosure_name(&item.key().source()),
         "id": receipt_text(item),
         "published_at": at,
         "company": company,
         "symbol": known.symbol,
-        "title": item.collected().title().as_untrusted_str(),
-        "url": item.collected().url().as_str(),
-    }))
+        "title": title,
+        "url": url,
+    });
+    Ok(Shaped { value, cut })
 }
 
-fn news_record(item: &NewsItem, published: PublicationTime) -> Result<Value, FeedNote> {
+fn news_record(item: &NewsItem, published: PublicationTime) -> Result<Shaped, FeedNote> {
     let at = published_text(published, None).ok_or(FeedNote::MissingTime)?;
-    let url = item.collected().url().as_str();
-    Ok(json!({
+    let url = address(item.collected().url().as_str())?;
+    let mut cut = Cut::Whole;
+    let title = clip(item.collected().title().as_untrusted_str(), &mut cut);
+    let value = json!({
         "kind": OutFile::News.kind(),
         "source": source_word(item.collected().source()),
         "id": url,
         "published_at": at,
-        "title": item.collected().title().as_untrusted_str(),
+        "title": title,
         "url": url,
-    }))
+    });
+    Ok(Shaped { value, cut })
 }
 
 const fn unit_word(unit: MacroUnit) -> &'static str {
@@ -319,4 +454,42 @@ pub(crate) fn macro_record(source: DataSource, observation: &MacroObservation) -
         "value": fact.value().amount().as_decimal().to_string(),
         "unit": unit_word(fact.unit()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use application::{CollectedEntry, PublicationTime};
+    use domain::{DartReceiptNo, DataSource, Disclosure, NormalizedUrl, ReceiptNo, UntrustedText};
+
+    use super::{Line, Row};
+    use crate::feeds_store::Arrival;
+    use crate::toss_records::OutFile;
+
+    #[test]
+    fn an_entry_of_the_wrong_kind_is_an_internal_error_not_a_refused_record() {
+        let disclosure = Disclosure::new(
+            ReceiptNo::Dart(DartReceiptNo::try_new("20261209000001").expect("receipt")),
+            NormalizedUrl::try_new("https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20261209000001")
+                .expect("url"),
+            UntrustedText::try_new("보고서").expect("title"),
+            None,
+        );
+        let mut row = Row::new(DataSource::Hankyung, OutFile::News);
+        row.take_arrivals(
+            vec![Arrival {
+                entry: CollectedEntry::Disclosure(disclosure),
+                published: PublicationTime::NotProvided,
+            }],
+            &BTreeMap::new(),
+        );
+        let shown = Line {
+            row: &row,
+            added: 0,
+            present: 0,
+        }
+        .to_string();
+        assert_eq!(shown, "Hankyung: 새 항목 0, 건너뜀 1, 실패 내부 오류");
+    }
 }
