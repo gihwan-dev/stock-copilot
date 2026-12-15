@@ -6,8 +6,10 @@ use std::sync::Arc;
 use application::SecretValue;
 use broker_toss::{TokioRequestWait, TossEndpoint};
 use notion_sink::NotionEndpoint;
+use sources::{SourceEndpoint, TokioSourceWait};
 use stock_collect::cli::CliArgument;
 use stock_collect::env::{CollectEnvVar, EnvReading, EnvSource};
+use stock_collect::feeds::FeedsRuntime;
 use stock_collect::notion::{CollectPlatform, NotionRuntime};
 use stock_collect::system_clock::{SystemClock, TokioPace};
 use stock_collect::toss::TossRuntime;
@@ -50,6 +52,15 @@ impl CollectPlatform for ProcessPlatform {
             clock: Arc::new(SystemClock),
             wait: Arc::new(TokioRequestWait),
             endpoint: TossEndpoint::production(),
+        })
+    }
+
+    fn feeds_runtime(&self) -> Option<FeedsRuntime> {
+        Some(FeedsRuntime {
+            home: std::env::home_dir(),
+            clock: Arc::new(SystemClock),
+            wait: Arc::new(TokioSourceWait),
+            endpoint: SourceEndpoint::live(),
         })
     }
 }

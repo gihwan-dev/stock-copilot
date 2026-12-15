@@ -93,7 +93,19 @@ fn read_state(dir: &Path) -> BTreeMap<String, FileState> {
         .map_or_else(BTreeMap::new, |document| document.files)
 }
 
-fn write_atomic(path: &Path, content: &[u8]) -> Result<(), StoreFailure> {
+pub(crate) fn damaged_state(dir: &Path) -> Result<usize, StoreFailure> {
+    let text = match fs::read(dir.join(STATE_FILE)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error.into()),
+    };
+    match serde_json::from_slice::<StateDocument>(&text) {
+        Ok(document) if document.version == STATE_VERSION => Ok(0),
+        Ok(_) | Err(_) => Ok(1),
+    }
+}
+
+pub(crate) fn write_atomic(path: &Path, content: &[u8]) -> Result<(), StoreFailure> {
     let name = path
         .file_name()
         .and_then(|value| value.to_str())

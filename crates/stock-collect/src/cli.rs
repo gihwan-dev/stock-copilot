@@ -41,12 +41,18 @@ pub struct TossOptions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedsOptions {
+    pub out_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Usage,
     CheckEnv,
     NotionInit(NotionInitOptions),
     NotionLoad(NotionLoadOptions),
     Toss(TossOptions),
+    Feeds(FeedsOptions),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -266,6 +272,37 @@ fn toss(rest: &[&str]) -> Result<Command, CliError> {
     }))
 }
 
+fn feeds(rest: &[&str]) -> Result<Command, CliError> {
+    if let [single] = rest
+        && ["-h", "--help"].contains(single)
+    {
+        return Ok(Command::Usage);
+    }
+    let mut out_dir = None;
+    let mut index = 0_usize;
+    while let Some(word) = rest.get(index).copied() {
+        let (name, inline) = word
+            .split_once('=')
+            .map_or((word, None), |(name, value)| (name, Some(value)));
+        match name {
+            "--out-dir" => {}
+            other if other.starts_with('-') => return Err(CliError::UnknownOption),
+            _ => return Err(CliError::UnexpectedArgument),
+        }
+        let value = if let Some(given) = inline {
+            given
+        } else {
+            index = index.saturating_add(1);
+            rest.get(index).copied().ok_or(CliError::MissingValue)?
+        };
+        put(&mut out_dir, value)?;
+        index = index.saturating_add(1);
+    }
+    Ok(Command::Feeds(FeedsOptions {
+        out_dir: path(out_dir),
+    }))
+}
+
 pub fn parse_args(arguments: &[CliArgument]) -> Result<Command, CliError> {
     let words = arguments
         .iter()
@@ -283,6 +320,7 @@ pub fn parse_args(arguments: &[CliArgument]) -> Result<Command, CliError> {
             (None, _) if *head == "notion-init" => notion_init(rest),
             (None, _) if *head == "notion-load" => notion_load(rest),
             (None, _) if *head == "toss" => toss(rest),
+            (None, _) if *head == "feeds" => feeds(rest),
             (None, _) if head.starts_with('-') => Err(CliError::UnknownOption),
             (None, _) => Err(CliError::UnknownCommand),
         },
@@ -303,6 +341,7 @@ impl fmt::Display for Usage {
   stock-collect notion-init --target data|test [--config <경로>]
   stock-collect notion-load --target data|test --input <파일.jsonl> [--config <경로>]
   stock-collect toss [--out-dir <폴더>] [--app-stopped]
+  stock-collect feeds [--out-dir <폴더>]
 
 설명:
   인자 없이 실행하거나 --help로 실행하면 환경 변수와 네트워크에 닿지 않고 이 안내만 출력합니다.
@@ -312,6 +351,8 @@ impl fmt::Display for Usage {
   toss는 토스 조회 API로 보유 종목, 계좌, 거래 내역, 보유 종목 일봉, 종목 마스터, 시장 달력을 모아 소스마다 JSONL 파일로 씁니다.
   toss의 기본 출력 폴더는 ~/.local/state/stock-collect/toss이고, 앱·toss-smoke와 같은 토큰 잠금 파일을 잡은 동안에만 토스에 요청합니다.
   잠금 파일로 앱이 꺼진 것을 확인할 수 없으면, 앱을 완전히 끈 뒤 실행마다 --app-stopped를 붙여야 토스에 요청합니다.
+  feeds는 앱과 같은 공시(KIND·DART)·언론사 뉴스 RSS·거시 지표(FRED·미 재무부 금리)를 모아 공시·뉴스·거시 JSONL 파일로 씁니다. 공시·뉴스 파일은 notion-load에 그대로 넣을 수 있습니다.
+  feeds의 기본 출력 폴더는 ~/.local/state/stock-collect/feeds이고, 이미 쓴 항목은 다시 쓰지 않습니다. DART·FRED 키가 없으면 그 소스만 건너뜁니다(DART는 키 없이 받는 DART RSS로 대신 모읍니다).
   설정 파일 기본 위치는 ~/.config/stock-collect/config.toml이고 [notion] 아래 data_page, test_page를 적습니다.
   비밀값은 명령줄 인자로 받지 않습니다. 맥 키체인에 넣은 값을 secret run으로 이 명령에만 넘깁니다.
 

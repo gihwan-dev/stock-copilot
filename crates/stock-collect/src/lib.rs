@@ -3,6 +3,13 @@ pub mod cli;
 pub mod config;
 pub mod env;
 pub mod exit;
+pub mod feeds;
+mod feeds_anchor;
+mod feeds_budget;
+mod feeds_progress;
+mod feeds_records;
+mod feeds_sources;
+mod feeds_store;
 pub mod notion;
 pub mod records;
 pub mod secret_store;
@@ -59,6 +66,7 @@ pub fn run_with<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
             notion::notion_load(&options, (env, platform), out, err)
         }
         Ok(Command::Toss(options)) => toss::toss_collect(&options, (env, platform), out, err),
+        Ok(Command::Feeds(options)) => feeds::feeds_collect(&options, (env, platform), out, err),
         Err(error) => {
             write_line(err, &error.to_string());
             CollectExit::UsageError

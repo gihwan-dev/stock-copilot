@@ -481,3 +481,5 @@ H-20 잠금 전에 도메인과 디자인 시스템 작업을 시작했다. 잠�
 | E-91 | 완료 (경량 절차) | 5fca148 | - | - |
 | SC-1a | 완료 (3회차까지) | c6c486c | [SC-1a](reviews/SC-1a.md) | SC-H1: `secret` 실행기·Claude/Codex 훅 차단 빈틈. SC-H2: 실행 파일 환경변수 이름 연결 시험. H-71: 병합 검사의 가짜 AI CLI 준비 간헐 실패 |
 | SC-2a | 완료 (3회차까지) | 3a9b958 | [SC-2a](reviews/SC-2a.md) | SC-2b: 긴 숫자 필드의 실제 계좌번호 거부와 ADR E2E. 실제 노션 API 실행은 사용자가 테스트 페이지에서 확인. H-72: `ai-codex` CLI 버전 기록 테스트 간헐 실패 |
+| SC-1b | 완료 (3회차까지) | 53dd24e | [SC-1b](reviews/SC-1b.md) | SC-2b: `executed_at`·"체결 시각" 이름을 결제 처리 시각으로 바꾸고 노션 칸 옮기기, 국내 취소의 노션 반영, 짧은 계좌 끝자리는 정확한 값 거부. 실제 토스 실행은 사용자가 앱을 끄고 `--app-stopped`로 확인 |
+| SC-1c | 완료 (3회차까지) | 40af8e1 | [SC-1c](reviews/SC-1c.md) | SC-2b: 시각 없는 DART API 공시의 노션 표시. 실제 공시·뉴스·거시 실행은 사용자가 확인. 앱 `RssNewsFeed`가 버리는 항목은 `sources` 변경 때 |

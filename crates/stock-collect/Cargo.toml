@@ -10,6 +10,7 @@ broker-toss = { path = "../adapters/broker-toss" }
 domain = { path = "../domain" }
 notion-sink = { path = "../adapters/notion-sink" }
 serde.workspace = true
+sources = { path = "../adapters/sources" }
 serde_json.workspace = true
 tokio = { version = "=1.54.1", default-features = false, features = ["rt", "time"] }
 

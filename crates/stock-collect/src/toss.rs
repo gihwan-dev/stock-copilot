@@ -854,13 +854,13 @@ fn missing_keys_message() -> String {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Placement {
+pub(crate) enum Placement {
     Outside,
     InsideRepository,
     ParentSteps,
 }
 
-fn placement(dir: &Path) -> Placement {
+pub(crate) fn placement(dir: &Path) -> Placement {
     if dir.components().any(|part| match part {
         Component::ParentDir => true,
         Component::Prefix(_) | Component::RootDir | Component::CurDir | Component::Normal(_) => {

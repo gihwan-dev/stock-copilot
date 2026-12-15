@@ -29,6 +29,7 @@ pub enum CollectExit {
     TossKeysMissing,
     TossLockUnavailable,
     TossFailed,
+    FeedsFailed,
 }
 
 impl CollectExit {
@@ -48,6 +49,7 @@ impl CollectExit {
             Self::ClockUnavailable => 11,
             Self::TossLockUnavailable => 12,
             Self::TossFailed => 13,
+            Self::FeedsFailed => 14,
         })
     }
 }

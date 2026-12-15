@@ -39,7 +39,7 @@ src-tauri = [
 ]
 e2e-app = ["src-tauri", "testkit", "testkit-ports", "trade-fakes"]
 toss-smoke = ["broker-toss", "application", "domain"]
-stock-collect = ["application", "broker-toss", "domain", "notion-sink"]
+stock-collect = ["application", "broker-toss", "domain", "notion-sink", "sources"]
 xtask = []
 
 [dev-edges]
