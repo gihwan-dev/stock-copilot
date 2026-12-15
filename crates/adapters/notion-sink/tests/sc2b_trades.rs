@@ -13,7 +13,7 @@ mod tests {
     use notion_sink::{
         KEY_PROPERTY, LEGACY_TRADE_TIME_PROPERTY, NotionEndpoint, NotionPageId, NotionPages,
         NotionSink, NotionToken, OutgoingText, PaceClock, TRADE_TIME_PROPERTY, TextShape,
-        column_names, outgoing_texts,
+        code_shape, column_names, label_shape, outgoing_texts,
     };
     use serde_json::{Map, Value, json};
     use testkit::{FakeNotion, FakeNotionFault, FakeNotionRequest, FakeTrash};
@@ -322,7 +322,8 @@ mod tests {
         );
         assert_eq!(shape_of(&texts, "exec-9"), vec![TextShape::Structured]);
         assert_eq!(shape_of(&texts, "005930"), vec![TextShape::Structured]);
-        assert_eq!(shape_of(&texts, "삼성전자"), vec![TextShape::Structured]);
+        assert_eq!(shape_of(&texts, "삼성전자"), vec![TextShape::Free]);
+        assert_eq!(shape_of(&texts, "계좌 1"), vec![TextShape::Structured]);
 
         let filed = outgoing_texts(&disclosure("d-9", "2026-12-15T16:00:00+09:00"));
         assert_eq!(shape_of(&filed, "삼성전자"), vec![TextShape::Free]);
@@ -340,6 +341,60 @@ mod tests {
             vec![TextShape::Structured]
         );
         assert_eq!(shape_of(&cancelled, "exec-9"), vec![TextShape::Structured]);
+    }
+
+    fn trade_as(name: &str, label: &str) -> CollectRecord {
+        CollectRecord::Transaction(TradeExecution {
+            execution_id: text("exec-7"),
+            processed_at: instant("2026-12-15T06:10:00+09:00"),
+            account: AccountLabel::try_new(String::from(label)).expect("label"),
+            name: BrokerText::try_new(String::from(name)).expect("name"),
+            symbol: text("005930"),
+            market: MarketCode::Kr,
+            side: TradeSide::Buy,
+            quantity: decimal("1"),
+            price: decimal("70000"),
+            amount: decimal("70000"),
+            fee_tax: None,
+            currency: None,
+        })
+    }
+
+    #[test]
+    fn trade_names_and_account_labels_are_structured_only_in_their_own_form() {
+        assert_eq!(code_shape("005930", "005930"), TextShape::Structured);
+        assert_eq!(code_shape("AAPL", "AAPL"), TextShape::Structured);
+        assert_eq!(code_shape("017731", "005930"), TextShape::Free);
+        assert_eq!(code_shape("메모 끝 37731", "005930"), TextShape::Free);
+        assert_eq!(
+            code_shape("98/7654/37/731", "98/7654/37/731"),
+            TextShape::Free
+        );
+        assert_eq!(label_shape("계좌 1"), TextShape::Structured);
+        assert_eq!(label_shape("계좌 120"), TextShape::Structured);
+        for written in [
+            "끝 37731",
+            "계좌 7731",
+            "계좌 01",
+            "계좌 1 끝 7731",
+            "계좌1",
+        ] {
+            assert_eq!(label_shape(written), TextShape::Free, "{written}");
+        }
+
+        let coded = outgoing_texts(&trade_as("005930", "계좌 1"));
+        assert_eq!(
+            shape_of(&coded, "005930"),
+            vec![TextShape::Structured, TextShape::Structured]
+        );
+        let written = outgoing_texts(&trade_as("메모 끝 37731", "끝 37731"));
+        assert_eq!(shape_of(&written, "메모 끝 37731"), vec![TextShape::Free]);
+        assert_eq!(shape_of(&written, "끝 37731"), vec![TextShape::Free]);
+        let cancelled = outgoing_texts(&CollectRecord::TransactionCancel(TradeCancel {
+            account: AccountLabel::try_new(String::from("끝 37731")).expect("label"),
+            execution_id: text("exec-7"),
+        }));
+        assert_eq!(shape_of(&cancelled, "끝 37731"), vec![TextShape::Free]);
     }
 
     fn encoded_legacy_schema() -> Value {
@@ -466,8 +521,12 @@ mod tests {
         for attempt in 0..3 {
             fake.inject(number + attempt, FakeNotionFault::Status(503));
         }
-        let failed = block_on(sink(&fake).prepare_tables(SinkTarget::Test));
-        assert!(failed.is_err(), "{failed:?}");
+        let failed = block_on(sink(&fake).prepare_tables(SinkTarget::Test)).expect("prepare");
+        assert_eq!(
+            failed.unrenamed.keys().copied().collect::<Vec<SinkTable>>(),
+            vec![SinkTable::Transactions]
+        );
+        assert_eq!(failed.renamed, RowCount::new(0));
         let untouched = fake.database_schema(TEST_PAGE, TRADES).expect("schema");
         assert!(
             untouched.get(LEGACY_TRADE_TIME_PROPERTY).is_some(),
@@ -563,5 +622,57 @@ mod tests {
             counts(&fresh, SinkTable::Transactions).added,
             RowCount::new(1)
         );
+    }
+
+    fn create_number(probe: &FakeNotion, title: &str) -> usize {
+        probe
+            .requests()
+            .iter()
+            .position(|seen| seen.path == "/v1/databases" && seen.body.contains(title))
+            .expect("create")
+            .saturating_add(1)
+    }
+
+    #[test]
+    fn a_table_that_cannot_be_made_fails_only_its_own_load() {
+        let probe = fake();
+        block_on(sink(&probe).prepare_tables(SinkTarget::Test)).expect("probe");
+        let number = create_number(&probe, "뉴스");
+
+        let fake = fake();
+        fake.inject(number, FakeNotionFault::Status(400));
+        let shared = sink(&fake);
+        let prepared = block_on(shared.prepare_tables(SinkTarget::Test)).expect("prepare");
+        assert_eq!(prepared.created, RowCount::new(7));
+        assert_eq!(
+            prepared
+                .uncreated
+                .keys()
+                .copied()
+                .collect::<Vec<SinkTable>>(),
+            vec![SinkTable::News]
+        );
+        assert_eq!(fake.database_titles(TEST_PAGE).len(), 7);
+
+        let news = CollectRecord::News(application::NewsItem {
+            source: text("연합뉴스"),
+            id: text("n1"),
+            published_at: instant("2026-12-15T09:00:00+09:00"),
+            title: text("제목"),
+            url: RecordUrl::try_new(String::from("https://news.example/n1")).expect("url"),
+            symbols: Vec::new(),
+        });
+        let batch =
+            CollectBatch::try_new(vec![news, disclosure("d-1", "2026-12-15T16:00:00+09:00")])
+                .expect("batch");
+        let report = block_on(shared.load_records(SinkTarget::Test, &batch)).expect("load");
+        assert_eq!(counts(&report, SinkTable::News).failed, RowCount::new(1));
+        assert_eq!(
+            counts(&report, SinkTable::Disclosures).added,
+            RowCount::new(1)
+        );
+
+        let unprepared = block_on(sink(&fake).load_records(SinkTarget::Test, &batch));
+        assert_eq!(unprepared, Err(application::SinkFailure::TablesMissing));
     }
 }

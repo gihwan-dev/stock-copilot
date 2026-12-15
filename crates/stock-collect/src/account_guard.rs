@@ -1,6 +1,7 @@
 use std::fmt;
 
-use serde_json::Value;
+use notion_sink::TextShape;
+use serde_json::{Map, Value};
 
 const SHOWN_DIGITS: usize = 6;
 const ANY_TAIL_DIGITS: usize = 5;
@@ -272,7 +273,7 @@ impl AccountNumbers {
     }
 
     #[must_use]
-    pub fn mentions_value<F: Fn(&str) -> Shape>(
+    pub fn mentions_value<F: Fn(&Map<String, Value>, &str) -> Shape>(
         &self,
         value: &Value,
         origin: Origin,
@@ -287,7 +288,15 @@ impl AccountNumbers {
     }
 }
 
-fn value_texts<F: Fn(&str) -> Shape>(
+#[must_use]
+pub const fn guard_shape(shape: TextShape) -> Shape {
+    match shape {
+        TextShape::Free => Shape::Free,
+        TextShape::Structured => Shape::Structured,
+    }
+}
+
+fn value_texts<F: Fn(&Map<String, Value>, &str) -> Shape>(
     value: &Value,
     shape: Shape,
     shape_of: &F,
@@ -304,7 +313,7 @@ fn value_texts<F: Fn(&str) -> Shape>(
         Value::Object(fields) => {
             for (name, item) in fields {
                 found.push((Shape::Structured, name.clone()));
-                value_texts(item, shape_of(name), shape_of, found);
+                value_texts(item, shape_of(fields, name), shape_of, found);
             }
         }
         Value::Null | Value::Bool(_) => {}

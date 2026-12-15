@@ -241,7 +241,9 @@ impl Row {
         let before = self.records.len();
         let kind = self.file;
         self.records.retain(|record| {
-            match guard.mentions_value(record, Origin::Feeds, |field| field_shape(kind, field)) {
+            match guard.mentions_value(record, Origin::Feeds, |fields, field| {
+                field_shape(kind, fields, field)
+            }) {
                 Mention::Clear => true,
                 Mention::Found => false,
             }

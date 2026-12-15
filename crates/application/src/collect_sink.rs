@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 
@@ -228,11 +228,13 @@ impl LoadReport {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedTables {
     pub created: RowCount,
     pub existing: RowCount,
     pub renamed: RowCount,
+    pub unrenamed: BTreeMap<SinkTable, SinkFailure>,
+    pub uncreated: BTreeMap<SinkTable, SinkFailure>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

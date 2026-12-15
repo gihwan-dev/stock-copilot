@@ -1,4 +1,5 @@
-use application::{CollectRecord, SinkTable};
+use application::{AccountLabel, CollectRecord, SinkTable};
+use domain::Symbol;
 use serde_json::Value;
 
 use crate::load::record_rows;
@@ -18,11 +19,66 @@ pub struct OutgoingText {
     pub text: String,
 }
 
+const LABEL_PREFIX: &str = "계좌 ";
+const MAX_LABEL_DIGITS: usize = 3;
+const NAME_PROPERTY: &str = "종목명";
+
+#[must_use]
+pub fn label_shape(text: &str) -> TextShape {
+    let numbered = text.strip_prefix(LABEL_PREFIX).filter(|number| {
+        (1..=MAX_LABEL_DIGITS).contains(&number.len())
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+            && !number.starts_with('0')
+    });
+    match numbered {
+        Some(_) => TextShape::Structured,
+        None => TextShape::Free,
+    }
+}
+
+#[must_use]
+pub fn code_shape(name: &str, symbol: &str) -> TextShape {
+    match Symbol::try_new(name) {
+        Ok(code) if code.as_str() == symbol => TextShape::Structured,
+        Ok(_) | Err(_) => TextShape::Free,
+    }
+}
+
+const fn record_account(record: &CollectRecord) -> Option<&AccountLabel> {
+    match record {
+        CollectRecord::CurrentHoldings(holdings) => Some(&holdings.account),
+        CollectRecord::HoldingSnapshot(snapshot) => Some(&snapshot.account),
+        CollectRecord::AccountSummary(summary) => Some(&summary.account),
+        CollectRecord::Transaction(trade) => Some(&trade.account),
+        CollectRecord::TransactionCancel(cancel) => Some(&cancel.account),
+        CollectRecord::Disclosure(_) | CollectRecord::News(_) | CollectRecord::DailyPrice(_) => {
+            None
+        }
+    }
+}
+
+fn name_shape(record: &CollectRecord) -> TextShape {
+    match record {
+        CollectRecord::Transaction(trade) => code_shape(trade.name.as_str(), trade.symbol.as_str()),
+        CollectRecord::CurrentHoldings(_)
+        | CollectRecord::HoldingSnapshot(_)
+        | CollectRecord::AccountSummary(_)
+        | CollectRecord::TransactionCancel(_)
+        | CollectRecord::Disclosure(_)
+        | CollectRecord::News(_)
+        | CollectRecord::DailyPrice(_) => TextShape::Free,
+    }
+}
+
+fn account_shape(record: &CollectRecord) -> TextShape {
+    record_account(record).map_or(TextShape::Free, |account| label_shape(account.as_str()))
+}
+
 const fn structured_text_columns(table: SinkTable) -> &'static [&'static str] {
     match table {
         SinkTable::CurrentHoldings | SinkTable::HoldingSnapshots => &[ACCOUNT_PROPERTY, "종목코드"],
         SinkTable::AccountSummaries => &[ACCOUNT_PROPERTY],
-        SinkTable::Transactions => &[ACCOUNT_PROPERTY, "체결 ID", "종목코드", "종목명"],
+        SinkTable::Transactions => &[ACCOUNT_PROPERTY, "체결 ID", "종목코드", NAME_PROPERTY],
         SinkTable::Disclosures => &["공시 ID", "종목코드"],
         SinkTable::News => &["기사 ID"],
         SinkTable::DailyPrices => &["종목코드"],
@@ -30,7 +86,18 @@ const fn structured_text_columns(table: SinkTable) -> &'static [&'static str] {
     }
 }
 
-fn column_shape(table: SinkTable, column: &str) -> TextShape {
+fn column_shape(record: &CollectRecord, column: &str) -> TextShape {
+    match listed_shape(record.table(), column) {
+        TextShape::Free => TextShape::Free,
+        TextShape::Structured => match column {
+            ACCOUNT_PROPERTY => account_shape(record),
+            NAME_PROPERTY => name_shape(record),
+            _ => TextShape::Structured,
+        },
+    }
+}
+
+fn listed_shape(table: SinkTable, column: &str) -> TextShape {
     let kind = columns(table)
         .into_iter()
         .find(|(name, _kind)| *name == column)
@@ -82,13 +149,18 @@ pub fn outgoing_texts(record: &CollectRecord) -> Vec<OutgoingText> {
     let mut found = Vec::new();
     match record {
         CollectRecord::TransactionCancel(cancel) => {
-            let mut texts = vec![
+            push(
+                &mut found,
+                label_shape(cancel.account.as_str()),
                 String::from(cancel.account.as_str()),
+            );
+            push(
+                &mut found,
+                TextShape::Structured,
                 String::from(cancel.execution_id.as_str()),
-            ];
-            texts.extend(trade_key(&cancel.account, &cancel.execution_id).ok());
-            for text in texts {
-                push(&mut found, TextShape::Structured, text);
+            );
+            if let Ok(key) = trade_key(&cancel.account, &cancel.execution_id) {
+                push(&mut found, TextShape::Structured, key);
             }
         }
         CollectRecord::CurrentHoldings(_)
@@ -99,13 +171,12 @@ pub fn outgoing_texts(record: &CollectRecord) -> Vec<OutgoingText> {
         | CollectRecord::News(_)
         | CollectRecord::AccountSummary(_) => {}
     }
-    let table = record.table();
     for row in record_rows(record).into_iter().flatten() {
         push(&mut found, TextShape::Structured, row.key);
         match row.properties {
             Value::Object(fields) => {
                 for (column, value) in fields {
-                    let shape = column_shape(table, &column);
+                    let shape = column_shape(record, &column);
                     push(&mut found, TextShape::Structured, column);
                     leaves(&value, shape, &mut found);
                 }

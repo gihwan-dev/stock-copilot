@@ -270,22 +270,43 @@ async fn fill(
 pub(crate) enum Columns {
     Unchecked,
     Checked,
+    Unrenamed,
+    Uncreated,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Rename {
+    Ask,
+    Skip,
 }
 
 async fn opened(
     http: &NotionHttp,
     (table, database_id): (SinkTable, &str),
-    columns: Columns,
+    rename: Rename,
 ) -> Result<(String, Existing), application::SinkFailure> {
     let source = data_source(http, database_id).await?;
-    match columns {
-        Columns::Unchecked => {
+    match rename {
+        Rename::Ask => {
             let _renamed = rename_in_source(http, table, &source).await?;
         }
-        Columns::Checked => {}
+        Rename::Skip => {}
     }
     let rows = existing(http, &source).await?;
     Ok((source, rows))
+}
+
+pub(crate) fn all_failed(table: SinkTable, batch: &CollectBatch) -> TableCounts {
+    TableCounts {
+        failed: batch
+            .as_records()
+            .iter()
+            .filter(|record| record.table() == table)
+            .fold(RowCount::default(), |sum, record| {
+                sum.plus(planned_rows(record))
+            }),
+        ..TableCounts::default()
+    }
 }
 
 pub(crate) async fn load_table(
@@ -299,9 +320,16 @@ pub(crate) async fn load_table(
         .iter()
         .filter(|record| record.table() == table)
         .collect();
-    match opened(http, (table, database_id), columns).await {
-        Ok((source, existing)) => fill(http, table, &source, existing, &records).await,
-        Err(_failure) => TableCounts {
+    let prepared = match columns {
+        Columns::Unrenamed => None,
+        Columns::Unchecked | Columns::Uncreated => {
+            opened(http, (table, database_id), Rename::Ask).await.ok()
+        }
+        Columns::Checked => opened(http, (table, database_id), Rename::Skip).await.ok(),
+    };
+    match prepared {
+        Some((source, existing)) => fill(http, table, &source, existing, &records).await,
+        None => TableCounts {
             failed: records.iter().fold(RowCount::default(), |sum, record| {
                 sum.plus(planned_rows(record))
             }),

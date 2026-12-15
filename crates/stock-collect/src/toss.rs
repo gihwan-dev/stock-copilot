@@ -1058,7 +1058,9 @@ fn screen(outcome: &mut Outcome, guard: &AccountNumbers) {
         let before = records.len();
         let kind = *file;
         records.retain(|record| {
-            match guard.mentions_value(record, Origin::Toss, |field| field_shape(kind, field)) {
+            match guard.mentions_value(record, Origin::Toss, |fields, field| {
+                field_shape(kind, fields, field)
+            }) {
                 Mention::Clear => true,
                 Mention::Found => false,
             }

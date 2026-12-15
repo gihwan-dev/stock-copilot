@@ -5,7 +5,9 @@ use crate::cli::{FeedsOptions, SyncOptions, TossOptions};
 use crate::env::EnvSource;
 use crate::exit::CollectExit;
 use crate::feeds::feeds_stage;
-use crate::notion::{CollectPlatform, Context, Standing, context, load_folders, prepare, standing};
+use crate::notion::{
+    CollectPlatform, Context, Readiness, Standing, context, load_folders, prepare, standing,
+};
 use crate::secret_store::{EnvSecretStore, SecretPresence};
 use crate::toss::{Checked, Screen, keys_ready, missing_keys_message, toss_stage};
 use crate::write_line;
@@ -41,7 +43,7 @@ fn verdict(exits: &[CollectExit], written: &[Written]) -> CollectExit {
     result
 }
 
-fn skip_unchecked<Out: Write, Err: Write>(out: &mut Out, err: &mut Err) -> [CollectExit; 2] {
+fn skip_unchecked<Out: Write, Err: Write>(out: &mut Out, err: &mut Err) -> [CollectExit; 3] {
     let shown = match writeln!(out, "공시·뉴스·거시: 계좌번호 검사 불가로 건너뜀")
     {
         Ok(()) => CollectExit::LoadPartiallyFailed,
@@ -51,7 +53,11 @@ fn skip_unchecked<Out: Write, Err: Write>(out: &mut Out, err: &mut Err) -> [Coll
         err,
         "토스 계좌번호를 확인하지 못해 공시·뉴스·거시를 받지 않았고 노션에 아무것도 보내지 않았습니다. 이미 노션에 있는 행은 그대로 둡니다.",
     );
-    [shown, CollectExit::LoadPartiallyFailed]
+    [
+        shown,
+        CollectExit::LoadPartiallyFailed,
+        CollectExit::LoadPartiallyFailed,
+    ]
 }
 
 fn checked_stages<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
@@ -59,7 +65,7 @@ fn checked_stages<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
     (env, platform): (&E, &P),
     (notion, checked): (&Context, &Checked),
     (out, err): (&mut Out, &mut Err),
-) -> [CollectExit; 2] {
+) -> [CollectExit; 3] {
     let feeds = feeds_stage(
         &FeedsOptions {
             out_dir: options.feeds_dir.clone(),
@@ -72,18 +78,18 @@ fn checked_stages<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
         .into_iter()
         .flatten()
         .collect();
-    let prepared = prepare(notion, options.target, out, err);
-    let load = match standing(prepared) {
-        Standing::Clean => load_folders(
+    let (prepared, readiness) = prepare(notion, options.target, out, err);
+    let load = match readiness {
+        Readiness::Loadable => load_folders(
             notion,
             options.target,
             (&folders, Some(&checked.guard)),
             out,
             err,
         ),
-        Standing::OutputLost | Standing::Troubled => prepared,
+        Readiness::Unloadable => prepared,
     };
-    [feeds.exit, load]
+    [feeds.exit, prepared, load]
 }
 
 pub(crate) fn sync<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
@@ -114,9 +120,9 @@ pub(crate) fn sync<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
         Screen::Fetch,
     );
     written.push(heading(out, "공시·뉴스·거시 수집 결과"));
-    let [feeds, load] = match &toss.checked {
+    let [feeds, prepared, load] = match &toss.checked {
         Some(checked) => checked_stages(options, (env, platform), (&notion, checked), (out, err)),
         None => skip_unchecked(out, err),
     };
-    verdict(&[toss.exit, feeds, load], &written)
+    verdict(&[toss.exit, feeds, prepared, load], &written)
 }

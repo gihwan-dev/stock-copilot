@@ -10,7 +10,9 @@ use domain::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::account_guard::Shape;
+use notion_sink::{code_shape, label_shape};
+
+use crate::account_guard::{Shape, guard_shape};
 use crate::records::parse_line;
 
 const KST_SECONDS: i32 = 32_400;
@@ -170,7 +172,26 @@ const DISCLOSURE_FIELDS: [&str; 6] = ["kind", "source", "id", "published_at", "s
 const NEWS_FIELDS: [&str; 5] = ["kind", "source", "id", "published_at", "url"];
 const MACRO_FIELDS: [&str; 6] = ["kind", "source", "series", "date", "value", "unit"];
 
-pub(crate) fn field_shape(file: OutFile, field: &str) -> Shape {
+pub(crate) fn field_shape(file: OutFile, fields: &Map<String, Value>, field: &str) -> Shape {
+    match listed_shape(file, field) {
+        Shape::Free => Shape::Free,
+        Shape::Structured => value_shape(fields, field),
+    }
+}
+
+fn value_shape(fields: &Map<String, Value>, field: &str) -> Shape {
+    let text_of = |name: &str| fields.get(name).and_then(Value::as_str);
+    let shaped = match field {
+        "account" => text_of(field).map(label_shape),
+        "name" => text_of(field)
+            .zip(text_of("symbol"))
+            .map(|(name, symbol)| code_shape(name, symbol)),
+        _ => return Shape::Structured,
+    };
+    shaped.map_or(Shape::Free, guard_shape)
+}
+
+fn listed_shape(file: OutFile, field: &str) -> Shape {
     let structured: &[&str] = match file {
         OutFile::CurrentHoldings | OutFile::HoldingSnapshot => &HOLDING_FIELDS,
         OutFile::Account => {
@@ -817,4 +838,60 @@ pub(crate) fn calendar_records(market: &str, calendar: &MarketCalendar) -> Vec<O
     days.iter()
         .map(|session| session_record(market, session))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Map, Value, json};
+
+    use super::{OutFile, field_shape};
+    use crate::account_guard::Shape;
+
+    fn fields(value: &Value) -> Map<String, Value> {
+        value.as_object().cloned().expect("object")
+    }
+
+    #[test]
+    fn trade_names_and_account_labels_are_structured_only_in_their_own_form() {
+        let coded = fields(&json!({"account": "계좌 1", "name": "005930", "symbol": "005930"}));
+        assert_eq!(
+            field_shape(OutFile::Transaction, &coded, "name"),
+            Shape::Structured
+        );
+        assert_eq!(
+            field_shape(OutFile::Transaction, &coded, "account"),
+            Shape::Structured
+        );
+        assert_eq!(
+            field_shape(OutFile::Transaction, &coded, "symbol"),
+            Shape::Structured
+        );
+        let written =
+            fields(&json!({"account": "끝 37731", "name": "메모 끝 37731", "symbol": "005930"}));
+        assert_eq!(
+            field_shape(OutFile::Transaction, &written, "name"),
+            Shape::Free
+        );
+        assert_eq!(
+            field_shape(OutFile::Transaction, &written, "account"),
+            Shape::Free
+        );
+        assert_eq!(
+            field_shape(OutFile::CurrentHoldings, &written, "account"),
+            Shape::Free
+        );
+        assert_eq!(
+            field_shape(OutFile::TransactionCancel, &written, "account"),
+            Shape::Free
+        );
+        let other = fields(&json!({"name": "017731", "symbol": "005930"}));
+        assert_eq!(
+            field_shape(OutFile::Transaction, &other, "name"),
+            Shape::Free
+        );
+        assert_eq!(
+            field_shape(OutFile::Transaction, &other, "memo"),
+            Shape::Free
+        );
+    }
 }

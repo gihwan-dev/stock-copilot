@@ -10,9 +10,9 @@ use application::{
     RowCount, RunOutcome, RunRecord, SinkTable, SinkTarget, TableCounts, TableLoad, load_collected,
 };
 use domain::Timestamp;
-use notion_sink::{NotionEndpoint, NotionSink, NotionToken, PaceClock, TextShape, outgoing_texts};
+use notion_sink::{NotionEndpoint, NotionSink, NotionToken, PaceClock, outgoing_texts};
 
-use crate::account_guard::{AccountNumbers, Mention, Origin, Shape};
+use crate::account_guard::{AccountNumbers, Mention, Origin, guard_shape};
 use crate::cli::{NotionInitOptions, NotionLoadFromOptions, NotionLoadOptions};
 use crate::config::{ConfigError, default_path, read_config};
 use crate::env::{CollectEnvVar, EnvSource};
@@ -149,7 +149,8 @@ pub(crate) fn notion_init<E: EnvSource, P: CollectPlatform, Out: Write, Err: Wri
         Ok(context) => context,
         Err(exit) => return exit,
     };
-    prepare(&context, options.target, out, err)
+    let (exit, _readiness) = prepare(&context, options.target, out, err);
+    exit
 }
 
 fn write_tables<Out: Write>(tables: &PreparedTables, out: &mut Out) -> std::io::Result<()> {
@@ -164,28 +165,64 @@ fn write_tables<Out: Write>(tables: &PreparedTables, out: &mut Out) -> std::io::
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Readiness {
+    Loadable,
+    Unloadable,
+}
+
+fn prepared_exit<Err: Write>(tables: &PreparedTables, err: &mut Err) -> CollectExit {
+    for (table, failure) in &tables.uncreated {
+        write_line(
+            err,
+            &format!(
+                "노션 DB '{table}'를 만들지 못했습니다. {failure} 다시 실행하면 마저 만듭니다."
+            ),
+        );
+    }
+    for (table, failure) in &tables.unrenamed {
+        write_line(
+            err,
+            &format!(
+                "노션 DB '{table}'의 열 이름을 바꾸지 못했습니다. {failure} 다시 실행하면 마저 바꿉니다."
+            ),
+        );
+    }
+    if tables.unrenamed.is_empty() && tables.uncreated.is_empty() {
+        CollectExit::Success
+    } else {
+        CollectExit::NotionFailed
+    }
+}
+
 pub(crate) fn prepare<Out: Write, Err: Write>(
     context: &Context,
     target: SinkTarget,
     out: &mut Out,
     err: &mut Err,
-) -> CollectExit {
+) -> (CollectExit, Readiness) {
     match context
         .runtime
         .block_on(context.sink.prepare_tables(target))
     {
         Ok(tables) => {
             if write_tables(&tables, out).is_ok() {
-                CollectExit::Success
+                (prepared_exit(&tables, err), Readiness::Loadable)
             } else {
-                fail(
-                    err,
-                    "표준 출력에 결과를 기록하지 못했습니다.",
-                    CollectExit::OutputFailed,
+                (
+                    fail(
+                        err,
+                        "표준 출력에 결과를 기록하지 못했습니다.",
+                        CollectExit::OutputFailed,
+                    ),
+                    Readiness::Unloadable,
                 )
             }
         }
-        Err(failure) => fail(err, &failure.to_string(), CollectExit::NotionFailed),
+        Err(failure) => (
+            fail(err, &failure.to_string(), CollectExit::NotionFailed),
+            Readiness::Unloadable,
+        ),
     }
 }
 
@@ -410,13 +447,6 @@ const fn loaded_table(file: OutFile) -> Option<SinkTable> {
     }
 }
 
-const fn guard_shape(shape: TextShape) -> Shape {
-    match shape {
-        TextShape::Free => Shape::Free,
-        TextShape::Structured => Shape::Structured,
-    }
-}
-
 #[derive(Debug, Default)]
 struct Held {
     tables: BTreeMap<SinkTable, usize>,
@@ -430,7 +460,11 @@ impl Held {
     }
 
     fn total(&self) -> RowCount {
-        RowCount::new(self.tables.values().copied().sum())
+        RowCount::new(
+            self.tables
+                .values()
+                .fold(0_usize, |sum, count| sum.saturating_add(*count)),
+        )
     }
 
     fn merged_into(&self, report: LoadReport) -> LoadReport {

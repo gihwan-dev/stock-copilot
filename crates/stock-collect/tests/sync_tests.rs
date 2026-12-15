@@ -1863,4 +1863,190 @@ mod tests {
         );
         setup.assert_nothing_leaked(&outcome);
     }
+
+    fn rename_sent(seen: &testkit::FakeNotionRequest) -> bool {
+        seen.verb != "GET"
+            && seen.path.starts_with("/v1/data_sources/")
+            && !seen.path.ends_with("/query")
+    }
+
+    fn legacy_trade_schema() -> Value {
+        let mut schema = Map::new();
+        for name in column_names(application::SinkTable::Transactions) {
+            let (shown, kind) = match name {
+                TRADE_TIME_PROPERTY => (LEGACY_TRADE_TIME_PROPERTY, json!({"rich_text": {}})),
+                KEY_PROPERTY => (name, json!({"title": {}})),
+                _ => (name, json!({"rich_text": {}})),
+            };
+            schema.insert(String::from(shown), kind);
+        }
+        Value::Object(schema)
+    }
+
+    #[test]
+    fn a_rename_failing_in_sync_preparation_fails_only_the_trade_table() {
+        let probe = Setup::new("rename-probe", News::Clean);
+        probe
+            .notion
+            .add_database_with_schema(TEST_PAGE, "거래 내역", &legacy_trade_schema());
+        assert_eq!(probe.sync().exit, CollectExit::Success);
+        let number = probe
+            .notion
+            .requests()
+            .iter()
+            .position(rename_sent)
+            .expect("rename")
+            .saturating_add(1);
+
+        let setup = Setup::new("rename-fails", News::Clean);
+        setup
+            .notion
+            .add_database_with_schema(TEST_PAGE, "거래 내역", &legacy_trade_schema());
+        for attempt in 0..3 {
+            setup
+                .notion
+                .inject(number + attempt, testkit::FakeNotionFault::Status(503));
+        }
+        let outcome = setup.sync();
+        assert_eq!(
+            outcome.exit,
+            CollectExit::LoadPartiallyFailed,
+            "{}",
+            outcome.stdout
+        );
+        let rows = setup.row_counts();
+        assert_eq!(rows["거래 내역"], 0, "{rows:?}");
+        for title in ["현재 보유", "보유 스냅샷", "일별 시세", "공시", "뉴스"] {
+            assert_ne!(rows[title], 0, "{title} {rows:?}");
+        }
+        let logs = setup.notion.active_rows(TEST_PAGE, "실행 기록");
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].properties["결과"]["select"]["name"], "일부 실패");
+        assert!(
+            outcome
+                .stderr
+                .contains("노션 DB '거래 내역'의 열 이름을 바꾸지 못했습니다."),
+            "{}",
+            outcome.stderr
+        );
+        let schema = setup
+            .notion
+            .database_schema(TEST_PAGE, "거래 내역")
+            .expect("schema");
+        assert!(schema.get(LEGACY_TRADE_TIME_PROPERTY).is_some(), "{schema}");
+
+        let again = setup.sync();
+        assert_eq!(again.exit, CollectExit::Success, "{}", again.stderr);
+        assert_ne!(setup.row_counts()["거래 내역"], 0);
+    }
+
+    fn hand_line(name: &str, execution: &str) -> String {
+        format!(
+            "{{\"kind\":\"transaction\",\"execution_id\":\"{execution}\",\"processed_at\":\"2025-01-15T06:10:00+09:00\",\"account\":\"계좌 1\",\"name\":\"{name}\",\"symbol\":\"005930\",\"market\":\"KR\",\"side\":\"buy\",\"quantity\":\"1\",\"price\":\"70000\",\"amount\":\"70000\",\"fee_tax\":null,\"currency\":null}}\n"
+        )
+    }
+
+    #[test]
+    fn trade_lines_with_hand_written_names_are_held_back_at_load() {
+        let setup = Setup::new("hand-names", News::Clean);
+        assert_eq!(setup.sync().exit, CollectExit::Success);
+        let path = setup.toss_dir().join("transaction.jsonl");
+        let mut text = std::fs::read_to_string(&path).expect("trades");
+        let names = [
+            "메모 98ㅡ7654ㅡ37ㅡ731",
+            "메모 98 ㅡ 7654 ㅡ 37 ㅡ 731",
+            "메모 끝 37731",
+            "메모 끝 7731",
+        ];
+        for (index, name) in names.iter().enumerate() {
+            text.push_str(&hand_line(name, &format!("hand-{index}")));
+        }
+        std::fs::write(&path, text).expect("write");
+        let outcome = setup.sync();
+        assert_eq!(
+            outcome.exit,
+            CollectExit::LoadPartiallyFailed,
+            "{}",
+            outcome.stderr
+        );
+        assert!(
+            outcome.stdout.contains("  보내지 않음: 계좌번호 일치 4\n"),
+            "{}",
+            outcome.stdout
+        );
+        assert_notion_lacks(&setup, &names);
+        assert_notion_lacks(&setup, &["hand-0", "hand-1", "hand-2", "hand-3"]);
+    }
+
+    fn create_number(setup: &Setup, title: &str) -> usize {
+        setup
+            .notion
+            .requests()
+            .iter()
+            .position(|seen| seen.path == "/v1/databases" && seen.body.contains(title))
+            .expect("create")
+            .saturating_add(1)
+    }
+
+    fn sync_failing_create(name: &str, title: &str) -> (Setup, Outcome) {
+        let probe = Setup::new(&format!("{name}-probe"), News::Clean);
+        assert_eq!(probe.sync().exit, CollectExit::Success);
+        let number = create_number(&probe, title);
+        let setup = Setup::new(name, News::Clean);
+        setup
+            .notion
+            .inject(number, testkit::FakeNotionFault::Status(400));
+        let outcome = setup.sync();
+        assert_eq!(
+            outcome.exit,
+            CollectExit::LoadPartiallyFailed,
+            "{}",
+            outcome.stdout
+        );
+        (setup, outcome)
+    }
+
+    fn assert_not_made(outcome: &Outcome, title: &str) {
+        assert!(
+            outcome
+                .stderr
+                .contains(&format!("노션 DB '{title}'를 만들지 못했습니다.")),
+            "{}",
+            outcome.stderr
+        );
+    }
+
+    #[test]
+    fn a_table_that_cannot_be_made_in_sync_preparation_fails_only_its_load() {
+        let (setup, outcome) = sync_failing_create("make-news-fails", "뉴스");
+        let rows = setup.row_counts();
+        assert_eq!(rows["뉴스"], 0, "{rows:?}");
+        for title in ["현재 보유", "보유 스냅샷", "거래 내역", "일별 시세", "공시"]
+        {
+            assert_ne!(rows[title], 0, "{title} {rows:?}");
+        }
+        let logs = setup.notion.active_rows(TEST_PAGE, "실행 기록");
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].properties["결과"]["select"]["name"], "일부 실패");
+        assert_not_made(&outcome, "뉴스");
+
+        let again = setup.sync();
+        assert_eq!(again.exit, CollectExit::Success, "{}", again.stderr);
+        assert_ne!(setup.row_counts()["뉴스"], 0);
+    }
+
+    #[test]
+    fn a_run_log_table_that_cannot_be_made_still_loads_and_reports_the_missing_record() {
+        let (setup, outcome) = sync_failing_create("make-log-fails", "실행 기록");
+        let rows = setup.row_counts();
+        for title in LOADED_TABLES {
+            assert_ne!(rows[title], 0, "{title} {rows:?}");
+        }
+        assert!(
+            outcome.stderr.contains("실행 기록을 남기지 못했습니다."),
+            "{}",
+            outcome.stderr
+        );
+        assert_not_made(&outcome, "실행 기록");
+    }
 }

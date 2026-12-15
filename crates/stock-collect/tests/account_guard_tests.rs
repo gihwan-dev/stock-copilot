@@ -1,7 +1,11 @@
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-    use stock_collect::account_guard::{AccountNumbers, GuardError, Mention, Origin, Shape};
+    use notion_sink::outgoing_texts;
+    use serde_json::{Map, Value, json};
+    use stock_collect::account_guard::{
+        AccountNumbers, GuardError, Mention, Origin, Shape, guard_shape,
+    };
+    use stock_collect::records::parse_line;
 
     const ACCOUNT: &str = "98765437731";
     const ORIGINS: [Origin; 2] = [Origin::Toss, Origin::Feeds];
@@ -167,7 +171,7 @@ mod tests {
     #[test]
     fn json_fields_take_the_shape_their_name_is_given() {
         let numbers = guard();
-        let shape = |field: &str| {
+        let shape = |_fields: &Map<String, Value>, field: &str| {
             if ["symbol", "execution_id"].contains(&field) {
                 Shape::Structured
             } else {
@@ -289,7 +293,7 @@ mod tests {
 
     #[test]
     fn json_values_are_checked_in_keys_strings_and_numbers() {
-        let free = |_field: &str| Shape::Free;
+        let free = |_fields: &Map<String, Value>, _field: &str| Shape::Free;
         let numbers = guard();
         for origin in ORIGINS {
             assert_eq!(
@@ -411,5 +415,60 @@ mod tests {
         let shown = format!("{:?}", guard());
         assert!(!shown.contains("437731"), "{shown}");
         assert!(!shown.contains('4'), "{shown}");
+    }
+
+    fn verdict(line: &str) -> Mention {
+        let guard = guard();
+        let record = parse_line(line, 1).expect("line");
+        let texts = outgoing_texts(&record);
+        guard.mentions_any(
+            texts
+                .iter()
+                .map(|found| (guard_shape(found.shape), found.text.as_str())),
+            Origin::Toss,
+        )
+    }
+
+    fn trade_line(label: &str, name: &str) -> String {
+        format!(
+            "{{\"kind\":\"transaction\",\"execution_id\":\"e-1\",\"processed_at\":\"2026-12-15T06:10:00+09:00\",\"account\":\"{label}\",\"name\":\"{name}\",\"symbol\":\"005930\",\"market\":\"KR\",\"side\":\"buy\",\"quantity\":\"1\",\"price\":\"70000\",\"amount\":\"70000\",\"fee_tax\":null,\"currency\":null}}"
+        )
+    }
+
+    fn price_line(name: &str) -> String {
+        format!(
+            "{{\"kind\":\"daily_price\",\"date\":\"2026-12-15\",\"market\":\"KR\",\"symbol\":\"005930\",\"name\":\"{name}\",\"open\":\"1\",\"high\":\"1\",\"low\":\"1\",\"close\":\"1\",\"volume\":\"1\",\"currency\":\"KRW\"}}"
+        )
+    }
+
+    #[test]
+    fn hand_written_trade_names_are_checked_like_price_names() {
+        for name in [
+            "메모 98ㅡ7654ㅡ37ㅡ731",
+            "메모 98 ㅡ 7654 ㅡ 37 ㅡ 731",
+            "메모 끝 37731",
+            "메모 끝 7731",
+        ] {
+            assert_eq!(
+                verdict(&trade_line("계좌 1", name)),
+                Mention::Found,
+                "{name}"
+            );
+            assert_eq!(verdict(&price_line(name)), Mention::Found, "{name}");
+        }
+        let refused = parse_line(&trade_line("계좌 1", "98/7654/37/731"), 1)
+            .expect_err("account-like names are refused when read");
+        assert!(
+            format!("{refused:?}").contains("AccountNumberLike"),
+            "{refused:?}"
+        );
+        assert_eq!(verdict(&trade_line("계좌 1", "005930")), Mention::Clear);
+    }
+
+    #[test]
+    fn written_account_labels_are_checked_as_free_text() {
+        assert_eq!(verdict(&trade_line("끝 37731", "005930")), Mention::Found);
+        assert_eq!(verdict(&trade_line("계좌 7731", "005930")), Mention::Found);
+        assert_eq!(verdict(&trade_line("계좌 1", "005930")), Mention::Clear);
     }
 }
