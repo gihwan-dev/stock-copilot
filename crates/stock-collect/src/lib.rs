@@ -6,6 +6,7 @@ pub mod exit;
 pub mod notion;
 pub mod records;
 pub mod secret_store;
+pub mod system_clock;
 pub mod validate;
 
 use std::io::Write;

@@ -7,6 +7,7 @@ use application::{
     Clock, CollectBatch, CollectSink, LoadOutcome, LoadReport, RunOutcome, TableCounts,
     load_collected,
 };
+use domain::Timestamp;
 use notion_sink::{NotionEndpoint, NotionSink, NotionToken, PaceClock};
 
 use crate::cli::{NotionInitOptions, NotionLoadOptions};
@@ -17,9 +18,24 @@ use crate::records::parse_jsonl;
 use crate::secret_store::EnvSecretStore;
 use crate::write_line;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockUnavailable;
+
+pub trait WallClock: Send + Sync {
+    fn read(&self) -> Result<Timestamp, ClockUnavailable>;
+}
+
+struct RunClock(Timestamp);
+
+impl Clock for RunClock {
+    fn now(&self) -> Timestamp {
+        self.0
+    }
+}
+
 pub struct NotionRuntime {
     pub home: Option<PathBuf>,
-    pub clock: Arc<dyn Clock>,
+    pub clock: Arc<dyn WallClock>,
     pub pace: Arc<dyn PaceClock>,
     pub endpoint: NotionEndpoint,
 }
@@ -45,7 +61,7 @@ impl CollectPlatform for OfflinePlatform {
 
 struct Context {
     sink: NotionSink,
-    clock: Arc<dyn Clock>,
+    clock: Arc<dyn WallClock>,
     runtime: tokio::runtime::Runtime,
 }
 
@@ -149,8 +165,13 @@ fn read_input<Err: Write>(path: &Path, err: &mut Err) -> Result<CollectBatch, Co
 
 fn counts_line(counts: &TableCounts) -> String {
     format!(
-        "추가 {}, 갱신 {}, 건너뜀 {}, 실패 {}, 보관 {}",
-        counts.added, counts.updated, counts.skipped, counts.failed, counts.archived
+        "추가 {}, 갱신 {}, 건너뜀 {}, 실패 {}, 보관 {}, 중복 정리 {}",
+        counts.added,
+        counts.updated,
+        counts.skipped,
+        counts.failed,
+        counts.archived,
+        counts.deduplicated
     )
 }
 
@@ -211,9 +232,16 @@ pub(crate) fn notion_load<E: EnvSource, P: CollectPlatform, Out: Write, Err: Wri
         Ok(batch) => batch,
         Err(exit) => return exit,
     };
+    let Ok(started) = context.clock.read() else {
+        return fail(
+            err,
+            "시스템 시계를 읽지 못해 실행 기록 시각을 정할 수 없습니다. 적재하지 않았습니다.",
+            CollectExit::ClockUnavailable,
+        );
+    };
     let outcome = context.runtime.block_on(load_collected(
         &context.sink,
-        context.clock.as_ref(),
+        &RunClock(started),
         options.target,
         &batch,
     ));

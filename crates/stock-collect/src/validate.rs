@@ -1,24 +1,34 @@
 use std::fmt;
 
-use application::{AccountLabel, DecimalText, RecordDate, RecordInstant, RecordText, RecordUrl};
+use application::{
+    AccountLabel, AccountLabelError, DecimalText, RecordDate, RecordInstant, RecordText, RecordUrl,
+};
 
 const MAX_TEXT_CHARS: usize = 2000;
+const MAX_SELECT_CHARS: usize = 100;
 const MAX_DECIMAL_CHARS: usize = 40;
-const ACCOUNT_DIGIT_RUN_LIMIT: usize = 6;
+const MAX_SIGNIFICANT_DIGITS: usize = 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldError {
     Empty,
     TooLong,
     InvalidDecimal,
+    TooPrecise,
     InvalidDate,
     InvalidInstant,
     InvalidUrl,
-    AccountNumberLike,
+    Account(AccountLabelError),
+    KeySeparator,
+    SelectComma,
+    SelectTooLong,
 }
 
 impl fmt::Display for FieldError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Self::Account(error) = self {
+            return write!(f, "{error}");
+        }
         f.write_str(match self {
             Self::Empty => "빈 값",
             Self::TooLong => "너무 긴 값",
@@ -26,7 +36,11 @@ impl fmt::Display for FieldError {
             Self::InvalidDate => "날짜(YYYY-MM-DD) 형식이 아님",
             Self::InvalidInstant => "시각(RFC 3339) 형식이 아님",
             Self::InvalidUrl => "주소(http·https) 형식이 아님",
-            Self::AccountNumberLike => "계좌번호로 보이는 숫자열(숫자 6자리 이상 연속)",
+            Self::TooPrecise => "유효숫자 15자리를 넘는 숫자",
+            Self::KeySeparator => "고유 키에 쓰는 세로 막대(|)가 들어 있음",
+            Self::SelectComma => "선택 항목 값에 쉼표(,)가 들어 있음",
+            Self::SelectTooLong => "선택 항목 값이 100자를 넘음",
+            Self::Account(_) => "계좌 이름 오류",
         })
     }
 }
@@ -72,12 +86,19 @@ fn checked_decimal(value: &str) -> Result<(), FieldError> {
         return Err(FieldError::InvalidDecimal);
     }
     let body = value.strip_prefix('-').unwrap_or(value);
-    match body.split_once('.') {
-        Some((whole, fraction)) => {
-            ascii_digits(whole, FieldError::InvalidDecimal)?;
-            ascii_digits(fraction, FieldError::InvalidDecimal)
-        }
-        None => ascii_digits(body, FieldError::InvalidDecimal),
+    let (whole, fraction) = body.split_once('.').unwrap_or((body, "0"));
+    ascii_digits(whole, FieldError::InvalidDecimal)?;
+    ascii_digits(fraction, FieldError::InvalidDecimal)?;
+    let digits = [whole, fraction].concat();
+    let significant = digits
+        .trim_start_matches('0')
+        .trim_end_matches('0')
+        .chars()
+        .count();
+    if significant > MAX_SIGNIFICANT_DIGITS {
+        Err(FieldError::TooPrecise)
+    } else {
+        Ok(())
     }
 }
 
@@ -153,20 +174,24 @@ fn checked_url(value: &str) -> Result<(), FieldError> {
     }
 }
 
-fn checked_account_label(value: &str) -> Result<(), FieldError> {
+fn checked_key_part(value: &str) -> Result<(), FieldError> {
     checked_text(value)?;
-    let mut run: usize = 0;
-    for letter in value.chars() {
-        run = if letter.is_numeric() {
-            run.saturating_add(1)
-        } else {
-            0
-        };
-        if run >= ACCOUNT_DIGIT_RUN_LIMIT {
-            return Err(FieldError::AccountNumberLike);
-        }
+    if value.contains('|') {
+        Err(FieldError::KeySeparator)
+    } else {
+        Ok(())
     }
-    Ok(())
+}
+
+fn checked_select(value: &str) -> Result<(), FieldError> {
+    checked_text(value)?;
+    if value.contains(',') {
+        Err(FieldError::SelectComma)
+    } else if value.chars().count() > MAX_SELECT_CHARS {
+        Err(FieldError::SelectTooLong)
+    } else {
+        Ok(())
+    }
 }
 
 pub fn text(value: String) -> Result<RecordText, FieldError> {
@@ -174,9 +199,24 @@ pub fn text(value: String) -> Result<RecordText, FieldError> {
     Ok(RecordText::new(value))
 }
 
+pub fn key_text(value: String) -> Result<RecordText, FieldError> {
+    checked_key_part(&value)?;
+    Ok(RecordText::new(value))
+}
+
+pub fn select_text(value: String) -> Result<RecordText, FieldError> {
+    checked_select(&value)?;
+    Ok(RecordText::new(value))
+}
+
+pub fn key_select_text(value: String) -> Result<RecordText, FieldError> {
+    checked_key_part(&value)?;
+    checked_select(&value)?;
+    Ok(RecordText::new(value))
+}
+
 pub fn account(value: String) -> Result<AccountLabel, FieldError> {
-    checked_account_label(&value)?;
-    Ok(AccountLabel::new(value))
+    AccountLabel::try_new(value).map_err(FieldError::Account)
 }
 
 pub fn decimal(value: String) -> Result<DecimalText, FieldError> {

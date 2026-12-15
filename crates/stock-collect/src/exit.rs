@@ -25,6 +25,7 @@ pub enum CollectExit {
     NotionFailed,
     LoadPartiallyFailed,
     RuntimeUnavailable,
+    ClockUnavailable,
 }
 
 impl CollectExit {
@@ -41,6 +42,7 @@ impl CollectExit {
             Self::NotionFailed => 8,
             Self::LoadPartiallyFailed => 9,
             Self::RuntimeUnavailable => 10,
+            Self::ClockUnavailable => 11,
         })
     }
 }

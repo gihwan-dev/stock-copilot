@@ -8,14 +8,15 @@ mod tests {
     use std::sync::{Arc, RwLock};
     use std::time::Duration;
 
-    use application::{Clock, SecretValue};
+    use application::SecretValue;
     use domain::{Nanosecond, OffsetSeconds, Timestamp, UnixSeconds};
     use notion_sink::{NotionEndpoint, PaceClock};
     use stock_collect::cli::{CliArgument, CliError, Command, parse_args};
     use stock_collect::env::{CollectEnvVar, EnvReading, EnvSource};
     use stock_collect::exit::CollectExit;
-    use stock_collect::notion::{CollectPlatform, NotionRuntime};
+    use stock_collect::notion::{ClockUnavailable, CollectPlatform, NotionRuntime, WallClock};
     use stock_collect::secret_store::EnvSecretStore;
+    use stock_collect::system_clock::TokioPace;
     use stock_collect::{run, run_with};
     use testkit::{FakeNotion, FakeNotionFault, FakeNotionRequest};
 
@@ -81,14 +82,22 @@ mod tests {
 
     struct FixedClock;
 
-    impl Clock for FixedClock {
-        fn now(&self) -> Timestamp {
+    impl WallClock for FixedClock {
+        fn read(&self) -> Result<Timestamp, ClockUnavailable> {
             Timestamp::from_parts(
                 UnixSeconds::new(1_797_292_800),
                 Nanosecond::new(0),
                 OffsetSeconds::new(32_400),
             )
-            .expect("time")
+            .map_err(|_error| ClockUnavailable)
+        }
+    }
+
+    struct BrokenClock;
+
+    impl WallClock for BrokenClock {
+        fn read(&self) -> Result<Timestamp, ClockUnavailable> {
+            Err(ClockUnavailable)
         }
     }
 
@@ -96,6 +105,7 @@ mod tests {
         port: u16,
         home: PathBuf,
         built: AtomicUsize,
+        clock: Arc<dyn WallClock>,
     }
 
     impl CollectPlatform for Platform {
@@ -103,7 +113,7 @@ mod tests {
             self.built.fetch_add(1, Ordering::SeqCst);
             Some(NotionRuntime {
                 home: Some(self.home.clone()),
-                clock: Arc::new(FixedClock),
+                clock: Arc::clone(&self.clock),
                 pace: Arc::new(VirtualPace::default()),
                 endpoint: NotionEndpoint::local(self.port).expect("endpoint"),
             })
@@ -160,6 +170,7 @@ mod tests {
             port: fake.port(),
             home: scratch.0.clone(),
             built: AtomicUsize::new(0),
+            clock: Arc::new(FixedClock),
         };
         Setup {
             fake,
@@ -317,11 +328,12 @@ mod tests {
             CollectExit::NotionFailed,
             CollectExit::LoadPartiallyFailed,
             CollectExit::RuntimeUnavailable,
+            CollectExit::ClockUnavailable,
         ]
         .into_iter()
         .map(|exit| exit.status().as_u8())
         .collect();
-        assert_eq!(codes.len(), 10);
+        assert_eq!(codes.len(), 11);
     }
 
     #[test]
@@ -540,6 +552,129 @@ mod tests {
     }
 
     #[test]
+    fn separated_account_numbers_are_rejected_and_never_sent() {
+        let setup = setup("separated");
+        assert_eq!(init(&setup).exit, CollectExit::Success);
+        let before = setup.fake.requests().len();
+        for label in ["9876-5432-1010", "9876 5432 1010", "98765-43210"] {
+            let contents = SAMPLE.replace("계좌 1", label);
+            let input = setup.scratch.write("separated.jsonl", &contents);
+            let outcome = load(&setup, &input);
+            assert_eq!(outcome.exit, CollectExit::InputInvalid, "{label}");
+            assert!(outcome.stderr.contains("account"), "{}", outcome.stderr);
+            assert!(!outcome.stderr.contains(label), "{}", outcome.stderr);
+            let digits: String = label.chars().filter(char::is_ascii_digit).collect();
+            for sent in setup.fake.requests() {
+                assert!(!sent.body.contains(label), "{}", sent.body);
+                assert!(!sent.body.contains(&digits), "{}", sent.body);
+            }
+        }
+        assert_eq!(setup.fake.requests().len(), before);
+    }
+
+    #[test]
+    fn key_separators_select_commas_and_lossy_numbers_are_rejected() {
+        let setup = setup("reserved");
+        assert_eq!(init(&setup).exit, CollectExit::Success);
+        let before = setup.fake.requests().len();
+        let long_select = format!("\"sector\":\"{}\"", "가".repeat(101));
+        let cases = [
+            (SAMPLE.replace("계좌 1", "계좌,1"), "account"),
+            (SAMPLE.replace("계좌 1", "계좌|1"), "account"),
+            (
+                SAMPLE.replace("\"sector\":\"반도체\"", "\"sector\":\"반도체,IT\""),
+                "sector",
+            ),
+            (
+                SAMPLE.replace("\"sector\":\"반도체\"", &long_select),
+                "sector",
+            ),
+            (
+                SAMPLE.replace("\"currency\":\"USD\"", "\"currency\":\"US,D\""),
+                "currency",
+            ),
+            (
+                SAMPLE.replace("\"source\":\"DART\"", "\"source\":\"DA|RT\""),
+                "source",
+            ),
+            (
+                SAMPLE.replace("\"source\":\"연합뉴스\"", "\"source\":\"연합,뉴스\""),
+                "source",
+            ),
+            (SAMPLE.replace("\"id\":\"yna-1\"", "\"id\":\"yna|1\""), "id"),
+            (
+                SAMPLE.replace("\"execution_id\":\"exec-0001\"", "\"execution_id\":\"a|b\""),
+                "execution_id",
+            ),
+            (
+                SAMPLE.replace("\"symbol\":\"AAPL\"", "\"symbol\":\"AA|PL\""),
+                "symbol",
+            ),
+            (
+                SAMPLE.replace("\"close\":\"254.25\"", "\"close\":\"1234567890.123456\""),
+                "close",
+            ),
+        ];
+        for (contents, field) in cases {
+            let input = setup.scratch.write("reserved.jsonl", &contents);
+            let outcome = load(&setup, &input);
+            assert_eq!(outcome.exit, CollectExit::InputInvalid, "{field}");
+            assert!(
+                outcome.stderr.contains(field),
+                "{field}: {}",
+                outcome.stderr
+            );
+        }
+        assert_eq!(setup.fake.requests().len(), before);
+    }
+
+    #[test]
+    fn fifteen_significant_digits_are_copied_exactly() {
+        let setup = setup("exact");
+        assert_eq!(init(&setup).exit, CollectExit::Success);
+        let exact = SAMPLE.replace("\"close\":\"254.25\"", "\"close\":\"123456789012.345\"");
+        let input = setup.scratch.write("exact.jsonl", &exact);
+        assert_eq!(load(&setup, &input).exit, CollectExit::Success);
+        let prices = setup.fake.active_rows(TEST_PAGE, "일별 시세");
+        assert_eq!(
+            prices
+                .first()
+                .and_then(|row| row.properties.pointer("/종가/number")),
+            Some(&serde_json::json!(123_456_789_012.345_f64))
+        );
+    }
+
+    #[test]
+    fn an_unreadable_clock_stops_before_any_write() {
+        let mut setup = setup("clock");
+        assert_eq!(init(&setup).exit, CollectExit::Success);
+        setup.platform.clock = Arc::new(BrokenClock);
+        let before = setup.fake.requests().len();
+        let input = setup.scratch.write("in.jsonl", SAMPLE);
+        let outcome = load(&setup, &input);
+        assert_eq!(outcome.exit, CollectExit::ClockUnavailable);
+        assert_eq!(outcome.exit.status().as_u8(), 11);
+        assert!(outcome.stderr.contains("시계"), "{}", outcome.stderr);
+        assert_eq!(setup.fake.requests().len(), before);
+    }
+
+    #[test]
+    fn the_process_pacer_measures_real_waits() {
+        let pace = TokioPace::started();
+        let first = pace.since_start();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+            .block_on(async { pace.sleep(Duration::from_millis(30)).await });
+        let second = pace.since_start();
+        assert!(
+            second.saturating_sub(first) >= Duration::from_millis(30),
+            "{first:?} {second:?}"
+        );
+    }
+
+    #[test]
     fn malformed_records_are_rejected_with_line_numbers() {
         let setup = setup("malformed");
         assert_eq!(init(&setup).exit, CollectExit::Success);
@@ -607,7 +742,7 @@ mod tests {
         let input = setup.scratch.write("news.jsonl", &lines);
         let start = setup.fake.requests().len();
         let fifth_page = start + 4 + 1 + 1 + 5;
-        for retry in 0..3 {
+        for retry in 0..4 {
             setup
                 .fake
                 .inject(fifth_page + retry, FakeNotionFault::Status(500));

@@ -212,9 +212,9 @@ const fn market(line: MarketLine) -> MarketCode {
 fn holding(fields: HoldingFields) -> Field<HoldingLine> {
     Ok(HoldingLine {
         name: text("name", fields.name)?,
-        symbol: text("symbol", fields.symbol)?,
+        symbol: named("symbol", validate::key_text(fields.symbol))?,
         market: market(fields.market),
-        sector: optional("sector", fields.sector, validate::text)?,
+        sector: optional("sector", fields.sector, validate::select_text)?,
         quantity: decimal("quantity", fields.quantity)?,
         average_price: decimal("average_price", fields.average_price)?,
         current_price: decimal("current_price", fields.current_price)?,
@@ -250,17 +250,17 @@ fn summary(fields: SummaryFields) -> Field<CollectRecord> {
         max_sector_weight: optional("max_sector_weight", fields.max_sector_weight, number)?,
         hhi: optional("hhi", fields.hhi, number)?,
         effective_holdings: optional("effective_holdings", fields.effective_holdings, number)?,
-        concentration: optional("concentration", fields.concentration, validate::text)?,
+        concentration: optional("concentration", fields.concentration, validate::select_text)?,
     }))
 }
 
 fn trade(fields: TradeFields) -> Field<CollectRecord> {
     Ok(CollectRecord::Transaction(TradeExecution {
-        execution_id: text("execution_id", fields.execution_id)?,
+        execution_id: named("execution_id", validate::key_text(fields.execution_id))?,
         executed_at: named("executed_at", validate::instant(fields.executed_at))?,
         account: named("account", validate::account(fields.account))?,
         name: text("name", fields.name)?,
-        symbol: text("symbol", fields.symbol)?,
+        symbol: named("symbol", validate::key_text(fields.symbol))?,
         market: market(fields.market),
         side: match fields.side {
             SideLine::Buy => TradeSide::Buy,
@@ -270,7 +270,7 @@ fn trade(fields: TradeFields) -> Field<CollectRecord> {
         price: decimal("price", fields.price)?,
         amount: decimal("amount", fields.amount)?,
         fee_tax: optional("fee_tax", fields.fee_tax, validate::decimal)?,
-        currency: optional("currency", fields.currency, validate::text)?,
+        currency: optional("currency", fields.currency, validate::select_text)?,
     }))
 }
 
@@ -278,14 +278,14 @@ fn price(fields: PriceFields) -> Field<CollectRecord> {
     Ok(CollectRecord::DailyPrice(DailyPrice {
         date: named("date", validate::date(fields.date))?,
         market: market(fields.market),
-        symbol: text("symbol", fields.symbol)?,
+        symbol: named("symbol", validate::key_text(fields.symbol))?,
         name: optional("name", fields.name, validate::text)?,
         open: decimal("open", fields.open)?,
         high: decimal("high", fields.high)?,
         low: decimal("low", fields.low)?,
         close: decimal("close", fields.close)?,
         volume: optional("volume", fields.volume, validate::decimal)?,
-        currency: optional("currency", fields.currency, validate::text)?,
+        currency: optional("currency", fields.currency, validate::select_text)?,
     }))
 }
 
@@ -311,8 +311,8 @@ fn snapshot(fields: SnapshotFields) -> Field<CollectRecord> {
 
 fn disclosure(fields: DisclosureFields) -> Field<CollectRecord> {
     Ok(CollectRecord::Disclosure(DisclosureItem {
-        source: text("source", fields.source)?,
-        id: text("id", fields.id)?,
+        source: named("source", validate::key_select_text(fields.source))?,
+        id: named("id", validate::key_text(fields.id))?,
         published_at: named("published_at", validate::instant(fields.published_at))?,
         company: text("company", fields.company)?,
         symbol: optional("symbol", fields.symbol, validate::text)?,
@@ -323,8 +323,8 @@ fn disclosure(fields: DisclosureFields) -> Field<CollectRecord> {
 
 fn news(fields: NewsFields) -> Field<CollectRecord> {
     Ok(CollectRecord::News(NewsItem {
-        source: text("source", fields.source)?,
-        id: text("id", fields.id)?,
+        source: named("source", validate::key_select_text(fields.source))?,
+        id: named("id", validate::key_text(fields.id))?,
         published_at: named("published_at", validate::instant(fields.published_at))?,
         title: text("title", fields.title)?,
         url: named("url", validate::url(fields.url))?,
