@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write;
@@ -11,7 +12,7 @@ use application::{
 use domain::Timestamp;
 use notion_sink::{NotionEndpoint, NotionSink, NotionToken, PaceClock, outgoing_texts};
 
-use crate::account_guard::{AccountNumbers, Mention};
+use crate::account_guard::{AccountNumbers, Mention, Origin};
 use crate::cli::{NotionInitOptions, NotionLoadFromOptions, NotionLoadOptions};
 use crate::config::{ConfigError, default_path, read_config};
 use crate::env::{CollectEnvVar, EnvSource};
@@ -312,8 +313,11 @@ impl Gathered {
                 continue;
             }
             match parse_line(line, index.saturating_add(1)) {
-                Ok(record) if record_kind(&record) == Some(file) => self.records.push(record),
-                Ok(_) | Err(_) => self.unreadable(file, 1),
+                Ok(record) => match record_kind(&record).cmp(&Some(file)) {
+                    Ordering::Equal => self.records.push(record),
+                    Ordering::Less | Ordering::Greater => self.unreadable(file, 1),
+                },
+                Err(_) => self.unreadable(file, 1),
             }
         }
     }
@@ -332,6 +336,45 @@ const fn record_kind(record: &CollectRecord) -> Option<OutFile> {
     }
 }
 
+const fn origin(record: &CollectRecord) -> Origin {
+    match record {
+        CollectRecord::CurrentHoldings(_)
+        | CollectRecord::HoldingSnapshot(_)
+        | CollectRecord::Transaction(_)
+        | CollectRecord::TransactionCancel(_)
+        | CollectRecord::DailyPrice(_)
+        | CollectRecord::AccountSummary(_) => Origin::Toss,
+        CollectRecord::Disclosure(_) | CollectRecord::News(_) => Origin::Feeds,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    Clean,
+    OutputLost,
+    Troubled,
+}
+
+pub(crate) const fn standing(exit: CollectExit) -> Standing {
+    match exit {
+        CollectExit::Success => Standing::Clean,
+        CollectExit::OutputFailed => Standing::OutputLost,
+        CollectExit::UsageError
+        | CollectExit::RequiredEnvMissing
+        | CollectExit::NotionTokenMissing
+        | CollectExit::ConfigInvalid
+        | CollectExit::InputInvalid
+        | CollectExit::NotionFailed
+        | CollectExit::LoadPartiallyFailed
+        | CollectExit::RuntimeUnavailable
+        | CollectExit::ClockUnavailable
+        | CollectExit::TossKeysMissing
+        | CollectExit::TossLockUnavailable
+        | CollectExit::TossFailed
+        | CollectExit::FeedsFailed => Standing::Troubled,
+    }
+}
+
 fn gather(folders: &[PathBuf]) -> Gathered {
     let mut gathered = Gathered::default();
     let mut seen: Vec<&PathBuf> = Vec::new();
@@ -347,12 +390,18 @@ fn gather(folders: &[PathBuf]) -> Gathered {
     gathered
 }
 
-fn screened(records: Vec<CollectRecord>, guard: &AccountNumbers) -> (Vec<CollectRecord>, usize) {
+fn screened(
+    records: Vec<CollectRecord>,
+    guard: Option<&AccountNumbers>,
+) -> (Vec<CollectRecord>, usize) {
+    let Some(numbers) = guard else {
+        return (records, 0);
+    };
     let mut kept = Vec::new();
     let mut dropped = 0_usize;
     for record in records {
         let texts = outgoing_texts(&record);
-        match guard.mentions_any(texts.iter().map(String::as_str)) {
+        match numbers.mentions_any(texts.iter().map(String::as_str), origin(&record)) {
             Mention::Clear => kept.push(record),
             Mention::Found => dropped = dropped.saturating_add(1),
         }
@@ -377,7 +426,7 @@ fn write_held_back<Out: Write>(
 pub(crate) fn load_folders<Out: Write, Err: Write>(
     context: &Context,
     target: SinkTarget,
-    (folders, guard): (&[PathBuf], &AccountNumbers),
+    (folders, guard): (&[PathBuf], Option<&AccountNumbers>),
     out: &mut Out,
     err: &mut Err,
 ) -> CollectExit {
@@ -425,14 +474,14 @@ pub(crate) fn load_folders<Out: Write, Err: Write>(
             CollectExit::OutputFailed,
         );
     }
-    if exit == CollectExit::Success && (dropped > 0 || !unreadable.is_empty()) {
-        return fail(
+    match standing(exit) {
+        Standing::Clean if dropped > 0 || !unreadable.is_empty() => fail(
             err,
             "일부 레코드를 노션에 보내지 않았습니다.",
             CollectExit::LoadPartiallyFailed,
-        );
+        ),
+        Standing::Clean | Standing::OutputLost | Standing::Troubled => exit,
     }
-    exit
 }
 
 pub(crate) fn notion_load_from<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
@@ -448,10 +497,7 @@ pub(crate) fn notion_load_from<E: EnvSource, P: CollectPlatform, Out: Write, Err
     load_folders(
         &context,
         options.target,
-        (
-            std::slice::from_ref(&options.folder),
-            &AccountNumbers::none(),
-        ),
+        (std::slice::from_ref(&options.folder), None),
         out,
         err,
     )

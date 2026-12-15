@@ -668,8 +668,16 @@ mod tests {
         }
 
         fn assert_nothing_leaked(&self, outcome: &Outcome) {
+            assert!(
+                self.every_artifact(outcome).len() >= 8,
+                "{}",
+                self.every_artifact(outcome).len()
+            );
+            self.assert_no_needles(outcome);
+        }
+
+        fn assert_no_needles(&self, outcome: &Outcome) {
             let artifacts = self.every_artifact(outcome);
-            assert!(artifacts.len() >= 8, "{}", artifacts.len());
             let needles: Vec<&str> = LEAKS
                 .iter()
                 .chain(ACCOUNT_SPELLINGS.iter())
@@ -1052,9 +1060,35 @@ mod tests {
         assert_eq!(setup.notion.rows(TEST_PAGE, "거래 내역").len(), 3);
     }
 
+    fn assert_unchecked_run(setup: &Setup, outcome: &Outcome) {
+        assert_eq!(
+            outcome.exit,
+            CollectExit::LoadPartiallyFailed,
+            "{}",
+            outcome.stderr
+        );
+        assert!(
+            outcome
+                .stdout
+                .contains("공시·뉴스·거시: 계좌번호 검사 불가로 건너뜀"),
+            "{}",
+            outcome.stdout
+        );
+        assert!(
+            outcome.stderr.contains("노션에 아무것도 보내지 않았습니다"),
+            "{}",
+            outcome.stderr
+        );
+        assert_eq!(setup.sources.requests().len(), 0);
+        assert_eq!(setup.notion.requests().len(), 0);
+        assert!(!setup.feeds_dir().join("news.jsonl").exists());
+        assert!(!setup.toss_dir().join("current_holdings.jsonl").exists());
+        setup.assert_no_needles(outcome);
+    }
+
     #[test]
-    fn unknown_account_numbers_send_nothing_to_notion_but_feeds_still_run() {
-        let setup = Setup::new("unguarded", News::Clean);
+    fn unknown_account_numbers_skip_feeds_and_send_nothing_to_notion() {
+        let setup = Setup::new("unguarded", News::MentionsAccount);
         setup.toss.route(
             "GET",
             "/api/v1/accounts",
@@ -1065,25 +1099,48 @@ mod tests {
             )],
         );
         let outcome = setup.sync();
-        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
-        assert!(
-            outcome.stderr.contains("노션에 아무것도 보내지 않았습니다"),
-            "{}",
-            outcome.stderr
-        );
         assert!(
             line_of(&outcome.stdout, "보유 종목").contains("실패 서버 오류"),
             "{}",
             outcome.stdout
         );
-        assert!(
-            line_of(&outcome.stdout, "Hankyung").contains("실패 없음"),
-            "{}",
-            outcome.stdout
-        );
-        assert_eq!(setup.notion.requests().len(), 0);
-        assert!(!setup.toss_dir().join("current_holdings.jsonl").exists());
-        setup.assert_nothing_leaked(&outcome);
+        assert_unchecked_run(&setup, &outcome);
+    }
+
+    #[test]
+    fn masked_or_empty_account_lists_skip_feeds_and_send_nothing_to_notion() {
+        for (name, accounts) in [
+            (
+                "masked",
+                json!([{"accountNo": "987-65-43**31", "accountSeq": 413_i64, "accountType": "BROKERAGE"}]),
+            ),
+            (
+                "lettered",
+                json!([{"accountNo": "acct 98765437731 ref 12", "accountSeq": 413_i64, "accountType": "BROKERAGE"}]),
+            ),
+            ("empty", json!([])),
+        ] {
+            let setup = Setup::new(name, News::MentionsAccount);
+            setup.toss.route(
+                "GET",
+                "/api/v1/accounts",
+                None,
+                ok(&json!({ "result": accounts })),
+            );
+            setup.toss.route(
+                "GET",
+                "/api/v1/holdings",
+                None,
+                ok(&holdings(&[holding_item("000660", "메모 끝 437731", "10")])),
+            );
+            let outcome = setup.sync();
+            assert!(
+                line_of(&outcome.stdout, "보유 종목").contains("실패 응답 형식"),
+                "{name}: {}",
+                outcome.stdout
+            );
+            assert_unchecked_run(&setup, &outcome);
+        }
     }
 
     #[test]
@@ -1163,18 +1220,11 @@ mod tests {
     }
 
     #[test]
-    fn busy_token_lock_skips_toss_and_notion_but_not_feeds() {
-        let setup = Setup::new("busy", News::Clean);
+    fn busy_token_lock_skips_every_later_stage() {
+        let setup = Setup::new("busy", News::MentionsAccount);
         let outcome = setup.sync_with(FULL_ENV, &[]);
-        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
         assert_eq!(setup.toss.requests().len(), 0);
-        assert_ne!(setup.sources.requests().len(), 0);
-        assert_eq!(setup.notion.requests().len(), 0);
-        assert!(
-            line_of(&outcome.stdout, "Hankyung").contains("실패 없음"),
-            "{}",
-            outcome.stdout
-        );
+        assert_unchecked_run(&setup, &outcome);
     }
 
     #[test]
@@ -1346,5 +1396,259 @@ mod tests {
         );
         let second = setup.run_words(FULL_ENV, &["notion-init", "--target", "test"]);
         assert_eq!(second.stdout, "노션 DB: 새로 만든 것 0개, 있던 것 8개\n");
+    }
+
+    fn notion_text(setup: &Setup) -> String {
+        let mut sent = String::new();
+        for request in setup.notion.requests() {
+            sent.push_str(&request.path);
+            sent.push(' ');
+            sent.push_str(&request.body);
+            sent.push('\n');
+        }
+        sent
+    }
+
+    fn assert_notion_lacks(setup: &Setup, needles: &[&str]) {
+        let sent = notion_text(setup);
+        for needle in needles {
+            assert!(!sent.contains(needle), "{needle} reached notion");
+        }
+    }
+
+    fn leave_plain_lines(setup: &Setup) {
+        let feeds = setup.feeds_dir();
+        let toss = setup.toss_dir();
+        let plain_feeds = setup.run_words(
+            FULL_ENV,
+            &["feeds", "--out-dir", feeds.to_str().expect("utf8")],
+        );
+        assert_eq!(
+            plain_feeds.exit,
+            CollectExit::Success,
+            "{}",
+            plain_feeds.stderr
+        );
+        let plain_toss = setup.run_words(
+            FULL_ENV,
+            &[
+                "toss",
+                "--out-dir",
+                toss.to_str().expect("utf8"),
+                "--app-stopped",
+            ],
+        );
+        assert_eq!(
+            plain_toss.exit,
+            CollectExit::Success,
+            "{}",
+            plain_toss.stderr
+        );
+        let left = |path: PathBuf| std::fs::read_to_string(path).expect("left lines");
+        assert!(left(feeds.join("news.jsonl")).contains("437731"));
+        assert!(left(toss.join("current_holdings.jsonl")).contains("끝 37731"));
+        assert_eq!(setup.notion.requests().len(), 0);
+    }
+
+    #[test]
+    fn lines_left_by_plain_feeds_and_toss_runs_are_held_back_at_load() {
+        let setup = Setup::new("plain-left", News::MentionsAccount);
+        setup.toss.route(
+            "GET",
+            "/api/v1/holdings",
+            None,
+            ok(&holdings(&[
+                holding_item("005930", "삼성전자", "10"),
+                holding_item("000660", "메모 끝 37731", "10"),
+            ])),
+        );
+        leave_plain_lines(&setup);
+
+        let outcome = setup.sync();
+        assert_eq!(
+            outcome.exit,
+            CollectExit::LoadPartiallyFailed,
+            "{}",
+            outcome.stderr
+        );
+        let held = outcome
+            .stdout
+            .lines()
+            .find(|line| line.starts_with("  보내지 않음: 계좌번호 일치 "))
+            .unwrap_or_else(|| panic!("no held-back line in {}", outcome.stdout));
+        let count: usize = held
+            .trim_start_matches("  보내지 않음: 계좌번호 일치 ")
+            .parse()
+            .expect("count");
+        assert!(count >= ACCOUNT_SPELLINGS.len().saturating_add(2), "{held}");
+        assert_ne!(setup.notion.requests().len(), 0);
+        assert_ne!(setup.active("뉴스").len(), 0);
+        let needles: Vec<&str> = LEAKS
+            .iter()
+            .chain(ACCOUNT_SPELLINGS.iter())
+            .chain(std::iter::once(&"37731"))
+            .copied()
+            .collect();
+        assert_notion_lacks(&setup, &needles);
+    }
+
+    #[test]
+    fn letter_separated_account_numbers_never_reach_notion() {
+        for (index, separator) in ['\u{3161}', '\u{30FC}', '\u{4E00}', '\u{318D}', 'x']
+            .into_iter()
+            .enumerate()
+        {
+            let setup = Setup::new(&format!("lettered-{index}"), News::Clean);
+            let spelled = format!("98{separator}7654{separator}37{separator}731");
+            setup.toss.route(
+                "GET",
+                "/api/v1/holdings",
+                None,
+                ok(&holdings(&[
+                    holding_item("005930", "삼성전자", "10"),
+                    holding_item("000660", &format!("메모 {spelled}"), "10"),
+                ])),
+            );
+            let outcome = setup.sync();
+            assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed, "{spelled}");
+            assert!(
+                line_of(&outcome.stdout, "보유 종목").contains("계좌번호 일치"),
+                "{}",
+                outcome.stdout
+            );
+            assert_notion_lacks(&setup, &[spelled.as_str()]);
+        }
+    }
+
+    fn short_tail_news(setup: &Setup) {
+        let path = setup.feeds_dir().join("news.jsonl");
+        let text = std::fs::read_to_string(&path).expect("news");
+        let first: Value = serde_json::from_str(text.lines().next().expect("line")).expect("json");
+        let mut added = text;
+        for (tag, title) in [
+            ("tail5", "계좌 끝자리 37731 기사"),
+            ("tail4", "계좌 끝자리 7731 기사"),
+        ] {
+            let mut line = first.clone();
+            line["id"] = json!(format!("short-{tag}"));
+            line["title"] = json!(title);
+            line["url"] = json!(format!("https://www.hankyung.com/article/short-{tag}"));
+            added.push_str(&line.to_string());
+            added.push('\n');
+        }
+        std::fs::write(&path, added).expect("news");
+    }
+
+    #[test]
+    fn short_account_tails_never_reach_notion_except_four_digits_in_news() {
+        let setup = Setup::new("short-tail", News::Clean);
+        assert_eq!(setup.sync().exit, CollectExit::Success);
+        short_tail_news(&setup);
+        setup.toss.route(
+            "GET",
+            "/api/v1/holdings",
+            None,
+            ok(&holdings(&[
+                holding_item("005930", "삼성전자", "10"),
+                holding_item("000660", "메모 끝 37731", "10"),
+                holding_item("035720", "메모 끝 7731", "10"),
+            ])),
+        );
+        let outcome = setup.sync();
+        assert_eq!(
+            outcome.exit,
+            CollectExit::LoadPartiallyFailed,
+            "{}",
+            outcome.stderr
+        );
+        assert!(
+            line_of(&outcome.stdout, "보유 종목").contains("계좌번호 일치"),
+            "{}",
+            outcome.stdout
+        );
+        assert!(
+            outcome.stdout.contains("  보내지 않음: 계좌번호 일치 1\n"),
+            "{}",
+            outcome.stdout
+        );
+        assert_notion_lacks(&setup, &["37731", "끝 7731"]);
+        assert!(notion_text(&setup).contains("계좌 끝자리 7731 기사"));
+    }
+
+    fn legacy_notion() -> FakeNotion {
+        let fresh = FakeNotion::start(NOTION_TOKEN, &[DATA_PAGE, TEST_PAGE]).expect("notion");
+        let mut schema = Map::new();
+        for name in column_names(application::SinkTable::Transactions) {
+            let (shown, kind) = match name {
+                TRADE_TIME_PROPERTY => (
+                    LEGACY_TRADE_TIME_PROPERTY,
+                    json!({"id": "fk%5EY", "rich_text": {}}),
+                ),
+                KEY_PROPERTY => (name, json!({"title": {}})),
+                _ => (name, json!({"rich_text": {}})),
+            };
+            schema.insert(String::from(shown), kind);
+        }
+        fresh.add_database_with_schema(TEST_PAGE, "거래 내역", &Value::Object(schema));
+        for title in [
+            "현재 보유",
+            "보유 스냅샷",
+            "계좌 요약",
+            "일별 시세",
+            "공시",
+            "뉴스",
+            "실행 기록",
+        ] {
+            fresh.add_database(TEST_PAGE, title);
+        }
+        fresh
+    }
+
+    fn assert_renamed_and_loaded(fresh: &FakeNotion, exit: CollectExit, out: &str, rows: usize) {
+        assert_eq!(exit, CollectExit::Success, "{out}");
+        let schema = fresh
+            .database_schema(TEST_PAGE, "거래 내역")
+            .expect("schema");
+        assert!(schema.get(TRADE_TIME_PROPERTY).is_some(), "{schema}");
+        assert!(schema.get(LEGACY_TRADE_TIME_PROPERTY).is_none(), "{schema}");
+        assert_eq!(fresh.active_rows(TEST_PAGE, "거래 내역").len(), rows);
+        assert_eq!(fresh.rows(TEST_PAGE, "현재 보유").len(), 0);
+    }
+
+    #[test]
+    fn notion_load_renames_a_legacy_trade_column_before_loading() {
+        let setup = Setup::new("legacy-load", News::Clean);
+        assert_eq!(setup.sync().exit, CollectExit::Success);
+
+        let from_notion = legacy_notion();
+        let from_platform = Platform {
+            notion_port: from_notion.port(),
+            ..setup.platform()
+        };
+        let trades = setup.toss_dir().join("transaction.jsonl");
+        let input = setup.scratch.0.join("trades-only");
+        std::fs::create_dir_all(&input).expect("folder");
+        std::fs::copy(&trades, input.join("transaction.jsonl")).expect("copy");
+        let (exit, out) = load_from(&from_platform, &input);
+        assert_renamed_and_loaded(&from_notion, exit, &out, 3);
+        let (again, again_out) = load_from(&from_platform, &input);
+        assert_renamed_and_loaded(&from_notion, again, &again_out, 3);
+
+        let input_notion = legacy_notion();
+        let input_platform = Platform {
+            notion_port: input_notion.port(),
+            ..setup.platform()
+        };
+        let (input_exit, input_out) = run_on(
+            &input_platform,
+            &[
+                "notion-load",
+                "--target",
+                "test",
+                "--input",
+                trades.to_str().expect("utf8"),
+            ],
+        );
+        assert_renamed_and_loaded(&input_notion, input_exit, &input_out, 3);
     }
 }

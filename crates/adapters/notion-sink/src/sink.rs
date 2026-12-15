@@ -142,6 +142,9 @@ impl CollectSink for NotionSink {
             })
             .collect::<Result<Vec<(SinkTable, &String)>, SinkFailure>>()?;
         let mut report = LoadReport::default();
+        for (table, database_id) in &tables {
+            let _renamed = rename_columns(&self.http, *table, database_id).await?;
+        }
         for (table, database_id) in tables {
             let counts = load_table(&self.http, table, database_id, batch).await;
             report.tables.push(TableLoad { table, counts });

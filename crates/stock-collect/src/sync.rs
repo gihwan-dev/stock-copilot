@@ -1,14 +1,13 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use crate::account_guard::AccountNumbers;
 use crate::cli::{FeedsOptions, SyncOptions, TossOptions};
 use crate::env::EnvSource;
 use crate::exit::CollectExit;
 use crate::feeds::feeds_stage;
-use crate::notion::{CollectPlatform, context, load_folders, prepare};
+use crate::notion::{CollectPlatform, Context, Standing, context, load_folders, prepare, standing};
 use crate::secret_store::{EnvSecretStore, SecretPresence};
-use crate::toss::{Screen, keys_ready, missing_keys_message, toss_stage};
+use crate::toss::{Checked, Screen, keys_ready, missing_keys_message, toss_stage};
 use crate::write_line;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,15 +24,66 @@ fn heading<Out: Write>(out: &mut Out, title: &str) -> Written {
 }
 
 fn verdict(exits: &[CollectExit], written: &[Written]) -> CollectExit {
-    let output_failed =
-        exits.contains(&CollectExit::OutputFailed) || written.contains(&Written::Failed);
-    if output_failed {
-        CollectExit::OutputFailed
-    } else if exits.iter().all(|exit| *exit == CollectExit::Success) {
-        CollectExit::Success
-    } else {
-        CollectExit::LoadPartiallyFailed
+    let mut result = CollectExit::Success;
+    for exit in exits {
+        match standing(*exit) {
+            Standing::OutputLost => return CollectExit::OutputFailed,
+            Standing::Troubled => result = CollectExit::LoadPartiallyFailed,
+            Standing::Clean => {}
+        }
     }
+    for line in written {
+        match line {
+            Written::Failed => return CollectExit::OutputFailed,
+            Written::Done => {}
+        }
+    }
+    result
+}
+
+fn skip_unchecked<Out: Write, Err: Write>(out: &mut Out, err: &mut Err) -> [CollectExit; 2] {
+    let shown = match writeln!(out, "공시·뉴스·거시: 계좌번호 검사 불가로 건너뜀")
+    {
+        Ok(()) => CollectExit::LoadPartiallyFailed,
+        Err(_) => CollectExit::OutputFailed,
+    };
+    write_line(
+        err,
+        "토스 계좌번호를 확인하지 못해 공시·뉴스·거시를 받지 않았고 노션에 아무것도 보내지 않았습니다. 이미 노션에 있는 행은 그대로 둡니다.",
+    );
+    [shown, CollectExit::LoadPartiallyFailed]
+}
+
+fn checked_stages<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
+    options: &SyncOptions,
+    (env, platform): (&E, &P),
+    (notion, checked): (&Context, &Checked),
+    (out, err): (&mut Out, &mut Err),
+) -> [CollectExit; 2] {
+    let feeds = feeds_stage(
+        &FeedsOptions {
+            out_dir: options.feeds_dir.clone(),
+        },
+        (env, platform),
+        (out, err),
+        Some(&checked.guard),
+    );
+    let folders: Vec<PathBuf> = [Some(checked.folder.clone()), feeds.folder]
+        .into_iter()
+        .flatten()
+        .collect();
+    let prepared = prepare(notion, options.target, out, err);
+    let load = match standing(prepared) {
+        Standing::Clean => load_folders(
+            notion,
+            options.target,
+            (&folders, Some(&checked.guard)),
+            out,
+            err,
+        ),
+        Standing::OutputLost | Standing::Troubled => prepared,
+    };
+    [feeds.exit, load]
 }
 
 pub(crate) fn sync<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
@@ -64,32 +114,9 @@ pub(crate) fn sync<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
         Screen::Fetch,
     );
     written.push(heading(out, "공시·뉴스·거시 수집 결과"));
-    let none = AccountNumbers::none();
-    let feeds = feeds_stage(
-        &FeedsOptions {
-            out_dir: options.feeds_dir.clone(),
-        },
-        (env, platform),
-        (out, err),
-        toss.guard.as_ref().unwrap_or(&none),
-    );
-    let load = if let (Some(guard), Some(folder)) = (&toss.guard, &toss.folder) {
-        let folders: Vec<PathBuf> = [Some(folder.clone()), feeds.folder.clone()]
-            .into_iter()
-            .flatten()
-            .collect();
-        let prepared = prepare(&notion, options.target, out, err);
-        if prepared == CollectExit::Success {
-            load_folders(&notion, options.target, (&folders, guard), out, err)
-        } else {
-            prepared
-        }
-    } else {
-        write_line(
-            err,
-            "토스 계좌번호를 확인하지 못해 노션에 아무것도 보내지 않았습니다. 이미 노션에 있는 행은 그대로 둡니다.",
-        );
-        CollectExit::LoadPartiallyFailed
+    let [feeds, load] = match &toss.checked {
+        Some(checked) => checked_stages(options, (env, platform), (&notion, checked), (out, err)),
+        None => skip_unchecked(out, err),
     };
-    verdict(&[toss.exit, feeds.exit, load], &written)
+    verdict(&[toss.exit, feeds, load], &written)
 }

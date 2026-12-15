@@ -20,7 +20,7 @@ use domain::{
 };
 use serde_json::Value;
 
-use crate::account_guard::{AccountNumbers, Mention};
+use crate::account_guard::{AccountNumbers, Mention, Origin};
 use crate::cli::TossOptions;
 use crate::env::{CollectEnvVar, EnvSource};
 use crate::exit::CollectExit;
@@ -1045,7 +1045,7 @@ fn screen(outcome: &mut Outcome, guard: &AccountNumbers) {
     let mut dropped = 0_usize;
     for records in outcome.files.values_mut() {
         let before = records.len();
-        records.retain(|record| match guard.mentions_value(record) {
+        records.retain(|record| match guard.mentions_value(record, Origin::Toss) {
             Mention::Clear => true,
             Mention::Found => false,
         });
@@ -1074,11 +1074,13 @@ fn withdraw_cancelled(store: &mut Store, prunes: &[Prune]) -> Result<usize, Stor
     store.prune(OutFile::Transaction, prunes)
 }
 
-fn store_outcomes(dir: &Path, outcomes: Vec<Outcome>, guard: &AccountNumbers) -> Vec<Line> {
+fn store_outcomes(dir: &Path, outcomes: Vec<Outcome>, guard: Option<&AccountNumbers>) -> Vec<Line> {
     let mut store = Store::open(dir);
     let mut lines = Vec::new();
     for mut outcome in outcomes {
-        screen(&mut outcome, guard);
+        if let Some(numbers) = guard {
+            screen(&mut outcome, numbers);
+        }
         let completeness = if outcome.failures.is_empty() {
             Completeness::Whole
         } else {
@@ -1151,18 +1153,22 @@ pub(crate) enum Screen {
 }
 
 #[derive(Debug)]
+pub(crate) struct Checked {
+    pub(crate) guard: AccountNumbers,
+    pub(crate) folder: PathBuf,
+}
+
+#[derive(Debug)]
 pub(crate) struct TossRun {
     pub(crate) exit: CollectExit,
-    pub(crate) guard: Option<AccountNumbers>,
-    pub(crate) folder: Option<PathBuf>,
+    pub(crate) checked: Option<Checked>,
 }
 
 impl From<CollectExit> for TossRun {
     fn from(exit: CollectExit) -> Self {
         Self {
             exit,
-            guard: None,
-            folder: None,
+            checked: None,
         }
     }
 }
@@ -1211,13 +1217,13 @@ async fn screened_gather(
     screen: Screen,
 ) -> (Vec<Outcome>, Option<AccountNumbers>) {
     let found = match screen {
-        Screen::Off => Ok(AccountNumbers::none()),
-        Screen::Fetch => account_numbers(reader).await,
+        Screen::Off => Ok(None),
+        Screen::Fetch => account_numbers(reader).await.map(Some),
     };
     match found {
         Ok(numbers) => {
             let book = LabelBook::open(dir).map_err(Failure::from);
-            (gather(reader, moment, book).await, Some(numbers))
+            (gather(reader, moment, book).await, numbers)
         }
         Err(failure) => (
             Source::ALL
@@ -1283,8 +1289,7 @@ pub(crate) fn toss_stage<E: EnvSource, P: CollectPlatform, Out: Write, Err: Writ
     };
     let (outcomes, guard) =
         runtime.block_on(screened_gather(&reader, &moment, &prepared.out_dir, screen));
-    let none = AccountNumbers::none();
-    let lines = store_outcomes(&prepared.out_dir, outcomes, guard.as_ref().unwrap_or(&none));
+    let lines = store_outcomes(&prepared.out_dir, outcomes, guard.as_ref());
     for line in &lines {
         if writeln!(out, "{line}").is_err() {
             return fail(
@@ -1297,7 +1302,9 @@ pub(crate) fn toss_stage<E: EnvSource, P: CollectPlatform, Out: Write, Err: Writ
     }
     TossRun {
         exit: verdict(&lines),
-        guard,
-        folder: Some(prepared.out_dir),
+        checked: guard.map(|found| Checked {
+            guard: found,
+            folder: prepared.out_dir,
+        }),
     }
 }

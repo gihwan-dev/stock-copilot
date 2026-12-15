@@ -455,10 +455,12 @@ fn store_and_keep(
     dir: &Path,
     kit: &Kit<'_>,
     rows: &mut [Row],
-    guard: &AccountNumbers,
+    guard: Option<&AccountNumbers>,
 ) -> Vec<Option<Counts>> {
-    for row in rows.iter_mut() {
-        row.screen(guard);
+    if let Some(numbers) = guard {
+        for row in rows.iter_mut() {
+            row.screen(numbers);
+        }
     }
     let counts = store_rows(dir, rows);
     for row in rows.iter_mut() {
@@ -687,13 +689,7 @@ pub(crate) fn feeds_collect<E: EnvSource, P: CollectPlatform, Out: Write, Err: W
     out: &mut Out,
     err: &mut Err,
 ) -> CollectExit {
-    feeds_stage(
-        options,
-        (env, platform),
-        (out, err),
-        &AccountNumbers::none(),
-    )
-    .exit
+    feeds_stage(options, (env, platform), (out, err), None).exit
 }
 
 #[derive(Debug)]
@@ -712,7 +708,7 @@ pub(crate) fn feeds_stage<E: EnvSource, P: CollectPlatform, Out: Write, Err: Wri
     options: &FeedsOptions,
     (env, platform): (&E, &P),
     (out, err): (&mut Out, &mut Err),
-    guard: &AccountNumbers,
+    guard: Option<&AccountNumbers>,
 ) -> FeedsRun {
     let prepared = match prepare(options, platform, err) {
         Ok(prepared) => prepared,

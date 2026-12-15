@@ -301,4 +301,70 @@ mod tests {
         );
         assert!(cancelled.contains(&String::from("exec-9")), "{cancelled:?}");
     }
+
+    fn encoded_legacy_schema() -> Value {
+        let mut schema = legacy_trade_schema();
+        schema[LEGACY_TRADE_TIME_PROPERTY] = json!({"id": "fk%5EY", "rich_text": {}});
+        schema
+    }
+
+    fn rename_bodies(fake: &FakeNotion) -> Vec<Value> {
+        fake.requests()
+            .iter()
+            .filter(|seen| {
+                seen.verb != "GET"
+                    && seen.path.starts_with("/v1/data_sources/")
+                    && !seen.path.ends_with("/query")
+            })
+            .map(|seen| serde_json::from_str(&seen.body).expect("json body"))
+            .collect()
+    }
+
+    #[test]
+    fn renaming_names_the_existing_column_by_its_name_not_its_encoded_id() {
+        let fake = fake();
+        fake.add_database_with_schema(TEST_PAGE, TRADES, &encoded_legacy_schema());
+        block_on(sink(&fake).prepare_tables(SinkTarget::Test)).expect("prepare");
+        let bodies = rename_bodies(&fake);
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
+        let properties = bodies[0]["properties"].as_object().expect("properties");
+        let keys: Vec<&String> = properties.keys().collect();
+        assert_eq!(keys, vec![LEGACY_TRADE_TIME_PROPERTY], "{bodies:?}");
+        assert_eq!(
+            properties[LEGACY_TRADE_TIME_PROPERTY],
+            json!({"name": TRADE_TIME_PROPERTY})
+        );
+        assert!(!bodies[0].to_string().contains("fk%5EY"), "{bodies:?}");
+    }
+
+    #[test]
+    fn loading_into_a_legacy_trade_table_renames_its_column_first_and_only_once() {
+        let fake = fake();
+        fake.add_database_with_schema(TEST_PAGE, TRADES, &encoded_legacy_schema());
+        fake.insert_row(TEST_PAGE, TRADES, &legacy_row("old-1"));
+        let first = load(&fake, vec![trade("new-1")]);
+        assert_eq!(
+            counts(&first, SinkTable::Transactions).added,
+            RowCount::new(1)
+        );
+        assert_eq!(
+            counts(&first, SinkTable::Transactions).failed,
+            RowCount::new(0)
+        );
+        assert_eq!(rename_bodies(&fake).len(), 1);
+        let schema = fake.database_schema(TEST_PAGE, TRADES).expect("schema");
+        assert!(schema.get(TRADE_TIME_PROPERTY).is_some(), "{schema}");
+        assert!(schema.get(LEGACY_TRADE_TIME_PROPERTY).is_none(), "{schema}");
+        let rows = fake.active_rows(TEST_PAGE, TRADES);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert!(row.properties.get(TRADE_TIME_PROPERTY).is_some(), "{row:?}");
+        }
+        let again = load(&fake, vec![trade("new-1")]);
+        assert_eq!(
+            counts(&again, SinkTable::Transactions).failed,
+            RowCount::new(0)
+        );
+        assert_eq!(rename_bodies(&fake).len(), 1);
+    }
 }

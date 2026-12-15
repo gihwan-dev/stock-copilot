@@ -10,7 +10,7 @@ use domain::{
 };
 use serde_json::{Value, json};
 
-use crate::account_guard::{AccountNumbers, Mention};
+use crate::account_guard::{AccountNumbers, Mention, Origin};
 use crate::env::CollectEnvVar;
 use crate::feeds_progress::PageMark;
 use crate::feeds_store::Arrival;
@@ -240,7 +240,7 @@ impl Row {
     pub(crate) fn screen(&mut self, guard: &AccountNumbers) {
         let before = self.records.len();
         self.records
-            .retain(|record| match guard.mentions_value(record) {
+            .retain(|record| match guard.mentions_value(record, Origin::Feeds) {
                 Mention::Clear => true,
                 Mention::Found => false,
             });
