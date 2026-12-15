@@ -987,6 +987,13 @@ findings = [
 ]
 
 [[case]]
+name = "toss-production-in-stock-collect-other-file-fail"
+findings = [
+    { rule = "toss-production", subject = "crates/stock-collect/src/other.rs" },
+    { rule = "toss-production", subject = "crates/stock-collect/tests/collect.rs" },
+]
+
+[[case]]
 name = "toss-host-in-toss-smoke-main-fail"
 findings = [
     { rule = "toss-host", subject = "crates/toss-smoke/src/main.rs" },
