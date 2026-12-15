@@ -1,0 +1,27 @@
+task = "TRAIN-69"
+base_commit = "d70a8b14a00f5f107e780596c4c201246deedb45"
+merge_head = "0f6a68eacaa9903593462034cd83689e6cdda20f"
+reason = "SC-1b 이월(ADR 0272 SC-2b): 토스 거래 레코드의 시각 키를 조회 API 의미대로 executed_at에서 processed_at으로 바꿔 기존 toss_tests 4개 테스트의 키 문자열 6곳만 맞춤(단언 구조·기대값 그대로). testkit 가짜 노션은 데이터 소스 GET·PATCH(열 이름 바꾸기)·스키마 지정 DB와 모르는 속성 400을 기존 impl 안에 추가해 검사를 강화함(기존 동작 유지). 독립 리뷰·비판 3회차 확인(PR #124, docs/reviews/SC-2b.md)"
+findings = [
+  "test-diff:modified:stock-collect::toss_tests tests::cancelled_trades_inside_the_window_are_removed_and_counted",
+  "test-diff:modified:stock-collect::toss_tests tests::null_required_values_fail_but_only_hold_back_overlapping_rows",
+  "test-diff:modified:stock-collect::toss_tests tests::trade_times_are_settlement_processing_times_not_execution_times",
+  "test-diff:modified:stock-collect::toss_tests tests::trades_prices_master_and_calendar_hold_expected_rows",
+  "test-diff:support-modified:testkit fake_notion::impl impl FakeNotion",
+  "test-diff:support-modified:testkit fake_notion_state::impl impl FakeState",
+]
+
+[[file]]
+path = "crates/stock-collect/tests/toss_tests.rs"
+before_sha256 = "d301955f2ed1cd4fa3992d2a12604eac6e859911abce844da9be0fb1afea62d4"
+after_sha256 = "c622271ad9d0faa504ed63ba9e3a6a9ba5415d55f6e6ecf342509ad547ec131c"
+
+[[file]]
+path = "crates/testkit/src/fake_notion.rs"
+before_sha256 = "0e888a784affdbb4838aae9d0136f3e1a04ed6b80f5f600c57bbd58f20d9ef16"
+after_sha256 = "936b09bba0894205fd2930b47efb60657d09520da3373e14cff7d5e43e7b83f9"
+
+[[file]]
+path = "crates/testkit/src/fake_notion_state.rs"
+before_sha256 = "44829f173787cf73211ae8a0d7a867d1b9a98e637c95a6a7cb2324864ae5f5c4"
+after_sha256 = "8c322f67567c9cbf5926644c76977a7ad3b1dd5088a921907123de203bde9c18"
