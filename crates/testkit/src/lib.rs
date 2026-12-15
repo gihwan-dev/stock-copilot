@@ -88,3 +88,5 @@ pub use fake_notion::{
     FakeCreateReply, FakeNotion, FakeNotionFault, FakeNotionRequest, FakeNotionRow,
     FakeSelectSpacing, FakeTrash,
 };
+mod fake_toss;
+pub use fake_toss::{FakeToss, FakeTossReply, FakeTossRequest};

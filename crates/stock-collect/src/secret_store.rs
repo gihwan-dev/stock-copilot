@@ -27,6 +27,12 @@ const ENVIRONMENT_KEYS: [(SecretKey, CollectEnvVar); 2] = [
     (SecretKey::TossClientSecret, CollectEnvVar::TossClientSecret),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretPresence {
+    Present,
+    Absent,
+}
+
 impl EnvSecretStore {
     #[must_use]
     pub fn from_env<E: EnvSource>(env: &E) -> Self {
@@ -55,6 +61,15 @@ impl EnvSecretStore {
         self.notion
             .as_ref()
             .map(|value| SecretValue::new(value.as_exposed_secret().to_vec()))
+    }
+
+    #[must_use]
+    pub fn presence(&self, key: SecretKey) -> SecretPresence {
+        if self.slots().iter().any(|slot| slot.key == key) {
+            SecretPresence::Present
+        } else {
+            SecretPresence::Absent
+        }
     }
 
     fn slots(&self) -> RwLockWriteGuard<'_, Vec<Slot>> {

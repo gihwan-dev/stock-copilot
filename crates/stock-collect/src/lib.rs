@@ -7,6 +7,11 @@ pub mod notion;
 pub mod records;
 pub mod secret_store;
 pub mod system_clock;
+pub mod toss;
+pub mod toss_lock;
+mod toss_records;
+mod toss_store;
+mod toss_support;
 pub mod validate;
 
 use std::io::Write;
@@ -53,6 +58,7 @@ pub fn run_with<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
         Ok(Command::NotionLoad(options)) => {
             notion::notion_load(&options, (env, platform), out, err)
         }
+        Ok(Command::Toss(options)) => toss::toss_collect(&options, (env, platform), out, err),
         Err(error) => {
             write_line(err, &error.to_string());
             CollectExit::UsageError

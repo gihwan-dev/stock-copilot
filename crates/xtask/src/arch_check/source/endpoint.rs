@@ -7,11 +7,12 @@ use syn::{LitByteStr, LitCStr, LitStr, Path};
 
 const ROOT: &str = "apps/desktop/src-tauri/src/main.rs";
 const SMOKE_ROOT: &str = "crates/toss-smoke/src/main.rs";
+const COLLECT_ROOT: &str = "crates/stock-collect/src/main.rs";
 const ENDPOINT: &str = "crates/adapters/broker-toss/src/endpoint.rs";
 const HTTP: &str = "crates/adapters/broker-toss/src/http.rs";
 
 fn is_root(relative: &str) -> bool {
-    relative == ROOT || relative == SMOKE_ROOT
+    relative == ROOT || relative == SMOKE_ROOT || relative == COLLECT_ROOT
 }
 
 fn production_reference(tokens: TokenStream) -> bool {
@@ -750,6 +751,33 @@ mod tests {
         assert_eq!(
             findings(
                 "crates/toss-smoke/src/main.rs",
+                "const PRODUCTION_ORIGIN: &str = \"https://openapi.HOST\";"
+            ),
+            BTreeSet::from([Rule::TossHost])
+        );
+    }
+    #[test]
+    fn stock_collect_main_allows_production_while_other_stock_collect_files_fail() {
+        for source in [
+            "fn f() { let endpoint = broker_toss::TossEndpoint::production(); }",
+            "use broker_toss::TossEndpoint as E; fn f() { let endpoint = E::production(); }",
+            "type E = broker_toss::TossEndpoint; fn f() { let factory = E::production; }",
+        ] {
+            assert!(findings("crates/stock-collect/src/main.rs", source).is_empty());
+            for forbidden in [
+                "crates/stock-collect/src/lib.rs",
+                "crates/stock-collect/src/toss.rs",
+                "crates/stock-collect/tests/toss_tests.rs",
+            ] {
+                assert_eq!(
+                    findings(forbidden, source),
+                    BTreeSet::from([Rule::TossProduction])
+                );
+            }
+        }
+        assert_eq!(
+            findings(
+                "crates/stock-collect/src/main.rs",
                 "const PRODUCTION_ORIGIN: &str = \"https://openapi.HOST\";"
             ),
             BTreeSet::from([Rule::TossHost])

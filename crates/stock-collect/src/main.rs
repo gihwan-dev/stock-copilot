@@ -4,11 +4,14 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use application::SecretValue;
+use broker_toss::{TokioRequestWait, TossEndpoint};
 use notion_sink::NotionEndpoint;
 use stock_collect::cli::CliArgument;
 use stock_collect::env::{CollectEnvVar, EnvReading, EnvSource};
 use stock_collect::notion::{CollectPlatform, NotionRuntime};
 use stock_collect::system_clock::{SystemClock, TokioPace};
+use stock_collect::toss::TossRuntime;
+use stock_collect::toss_lock::default_lock_path;
 
 struct ProcessEnv;
 
@@ -36,6 +39,17 @@ impl CollectPlatform for ProcessPlatform {
             clock: Arc::new(SystemClock),
             pace: Arc::new(TokioPace::started()),
             endpoint: NotionEndpoint::public_api().ok()?,
+        })
+    }
+
+    fn toss_runtime(&self) -> Option<TossRuntime> {
+        let home = std::env::home_dir();
+        Some(TossRuntime {
+            lock_path: home.as_deref().map(default_lock_path),
+            home,
+            clock: Arc::new(SystemClock),
+            wait: Arc::new(TokioRequestWait),
+            endpoint: TossEndpoint::production(),
         })
     }
 }

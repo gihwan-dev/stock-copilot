@@ -39,7 +39,7 @@ src-tauri = [
 ]
 e2e-app = ["src-tauri", "testkit", "testkit-ports", "trade-fakes"]
 toss-smoke = ["broker-toss", "application", "domain"]
-stock-collect = ["application", "domain", "notion-sink"]
+stock-collect = ["application", "broker-toss", "domain", "notion-sink"]
 xtask = []
 
 [dev-edges]
@@ -51,7 +51,7 @@ domain = ["testkit"]
 application = ["testkit"]
 src-tauri = ["testkit", "testkit-ports", "trade-fakes"]
 order-execution = ["testkit", "testkit-ports"]
-stock-collect = ["broker-toss", "domain", "testkit"]
+stock-collect = ["broker-toss", "domain", "testkit", "toss-smoke"]
 xtask = []
 
 [[restricted]]
@@ -142,6 +142,11 @@ transitive-forbidden = ["stock-collect"]
 
 [[restricted]]
 target = "ai-codex"
+dependents = [{ crate = "src-tauri", kinds = ["normal"] }]
+transitive-forbidden = ["stock-collect"]
+
+[[restricted]]
+target = "store-sqlite"
 dependents = [{ crate = "src-tauri", kinds = ["normal"] }]
 transitive-forbidden = ["stock-collect"]
 
