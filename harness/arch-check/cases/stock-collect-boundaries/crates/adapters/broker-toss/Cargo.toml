@@ -11,3 +11,4 @@ approval-command = { path = "../../approval-command" }
 broker-toss-trade = { path = "../broker-toss-trade" }
 order-execution = { path = "../../order-execution" }
 secrets-keychain = { path = "../secrets-keychain" }
+store-sqlite = { path = "../store-sqlite" }

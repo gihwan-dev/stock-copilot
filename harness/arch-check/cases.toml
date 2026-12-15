@@ -164,12 +164,14 @@ findings = [
     { rule = "allowed-edge", subject = "broker-toss -> broker-toss-trade" },
     { rule = "allowed-edge", subject = "broker-toss -> order-execution" },
     { rule = "allowed-edge", subject = "broker-toss -> secrets-keychain" },
+    { rule = "allowed-edge", subject = "broker-toss -> store-sqlite" },
     { rule = "direct-dependent", subject = "broker-toss -> ai-claude-code" },
     { rule = "direct-dependent", subject = "broker-toss -> ai-codex" },
     { rule = "direct-dependent", subject = "broker-toss -> approval-command" },
     { rule = "direct-dependent", subject = "broker-toss -> broker-toss-trade" },
     { rule = "direct-dependent", subject = "broker-toss -> order-execution" },
     { rule = "direct-dependent", subject = "broker-toss -> secrets-keychain" },
+    { rule = "direct-dependent", subject = "broker-toss -> store-sqlite" },
     { rule = "transitive-dependency", subject = "broker-toss => approval-command" },
     { rule = "transitive-dependency", subject = "broker-toss => broker-toss-trade" },
     { rule = "transitive-dependency", subject = "broker-toss => order-execution" },
@@ -179,6 +181,7 @@ findings = [
     { rule = "transitive-dependency", subject = "stock-collect => broker-toss-trade" },
     { rule = "transitive-dependency", subject = "stock-collect => order-execution" },
     { rule = "transitive-dependency", subject = "stock-collect => secrets-keychain" },
+    { rule = "transitive-dependency", subject = "stock-collect => store-sqlite" },
 ]
 
 [[case]]

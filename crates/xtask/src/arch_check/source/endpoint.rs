@@ -7,11 +7,12 @@ use syn::{LitByteStr, LitCStr, LitStr, Path};
 
 const ROOT: &str = "apps/desktop/src-tauri/src/main.rs";
 const SMOKE_ROOT: &str = "crates/toss-smoke/src/main.rs";
+const COLLECT_ROOT: &str = "crates/stock-collect/src/main.rs";
 const ENDPOINT: &str = "crates/adapters/broker-toss/src/endpoint.rs";
 const HTTP: &str = "crates/adapters/broker-toss/src/http.rs";
 
 fn is_root(relative: &str) -> bool {
-    relative == ROOT || relative == SMOKE_ROOT
+    relative == ROOT || relative == SMOKE_ROOT || relative == COLLECT_ROOT
 }
 
 fn production_reference(tokens: TokenStream) -> bool {

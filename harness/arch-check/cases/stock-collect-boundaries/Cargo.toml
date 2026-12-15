@@ -6,6 +6,7 @@ members = [
     "crates/adapters/broker-toss",
     "crates/adapters/broker-toss-trade",
     "crates/adapters/secrets-keychain",
+    "crates/adapters/store-sqlite",
     "crates/application",
     "crates/approval-command",
     "crates/domain",
