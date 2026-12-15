@@ -75,6 +75,12 @@ pub enum FakeCreateReply {
     Partial,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FakeSelectSpacing {
+    Exact,
+    Squashed,
+}
+
 #[derive(Debug)]
 pub(crate) struct FakeState {
     pub(crate) token: String,
@@ -87,6 +93,9 @@ pub(crate) struct FakeState {
     pub(crate) create_reply: FakeCreateReply,
     pub(crate) counter: u64,
     pub(crate) cursor_suffix: String,
+    pub(crate) query_lag: u32,
+    pub(crate) hidden: BTreeMap<String, u32>,
+    pub(crate) select_spacing: FakeSelectSpacing,
 }
 
 fn hex_value(byte: u8) -> Option<u8> {
@@ -173,6 +182,22 @@ fn with_plain_text(properties: &Value) -> Value {
         normalized.insert(name.clone(), copy);
     }
     Value::Object(normalized)
+}
+
+fn squashed_selects(properties: &mut Value) {
+    let Some(object) = properties.as_object_mut() else {
+        return;
+    };
+    for value in object.values_mut() {
+        if let Some(name) = value.pointer_mut("/select/name") {
+            let squashed = name
+                .as_str()
+                .map(|text| text.split_whitespace().collect::<Vec<&str>>().join(" "));
+            if let Some(text) = squashed {
+                *name = Value::String(text);
+            }
+        }
+    }
 }
 
 fn row_key(properties: &Value) -> String {
@@ -310,7 +335,15 @@ impl FakeState {
         })
     }
 
-    fn query(&self, source: &str, body: &Value) -> Reply {
+    fn stored(&self, properties: &Value) -> Value {
+        let mut stored = with_plain_text(properties);
+        if self.select_spacing == FakeSelectSpacing::Squashed {
+            squashed_selects(&mut stored);
+        }
+        stored
+    }
+
+    fn query(&mut self, source: &str, body: &Value) -> Reply {
         if !self
             .databases
             .iter()
@@ -324,8 +357,14 @@ impl FakeState {
             .iter()
             .filter(|(owner, row)| owner == source && row.trashed == FakeTrash::Active)
             .filter(|(_owner, row)| wanted.is_none_or(|key| row.key == key))
+            .filter(|(_owner, row)| self.hidden.get(&row.id).is_none_or(|left| *left == 0))
             .map(|(_owner, row)| Self::page_json(row))
             .collect();
+        for (_owner, row) in self.rows.iter().filter(|(owner, _row)| owner == source) {
+            if let Some(left) = self.hidden.get_mut(&row.id) {
+                *left = left.saturating_sub(1);
+            }
+        }
         let start = self.cursor_index(body.get("start_cursor").and_then(Value::as_str));
         Reply::ok(self.page_of(pages, start))
     }
@@ -345,8 +384,11 @@ impl FakeState {
         {
             return Reply::error(404, "object_not_found");
         }
-        let properties = with_plain_text(body.get("properties").unwrap_or(&Value::Null));
+        let properties = self.stored(body.get("properties").unwrap_or(&Value::Null));
         let id = self.next_id();
+        if self.query_lag > 0 {
+            self.hidden.insert(id.clone(), self.query_lag);
+        }
         let row = FakeNotionRow {
             id,
             key: row_key(&properties),
@@ -360,6 +402,9 @@ impl FakeState {
     }
 
     fn patch_page(&mut self, id: &str, body: &Value) -> Reply {
+        let stored_changes = body
+            .get("properties")
+            .map(|properties| self.stored(properties));
         let Some((_owner, row)) = self.rows.iter_mut().find(|(_owner, row)| row.id == id) else {
             return Reply::error(404, "object_not_found");
         };
@@ -368,10 +413,7 @@ impl FakeState {
         }
         if let (Some(target), Some(changes)) = (
             row.properties.as_object_mut(),
-            body.get("properties")
-                .map(with_plain_text)
-                .as_ref()
-                .and_then(Value::as_object),
+            stored_changes.as_ref().and_then(Value::as_object),
         ) {
             for (name, value) in changes {
                 target.insert(name.clone(), value.clone());
@@ -396,6 +438,19 @@ impl FakeState {
             ..original
         };
         self.rows.push((String::from(source), copy));
+    }
+
+    pub(crate) fn insert_row(&mut self, source: &str, raw: &Value) {
+        let properties = with_plain_text(raw);
+        let id = self.next_id();
+        let row = FakeNotionRow {
+            id,
+            key: row_key(&properties),
+            created_time: created_time(self.counter),
+            properties,
+            trashed: FakeTrash::Active,
+        };
+        self.rows.push((String::from(source), row));
     }
 
     fn limited(retry_after: Option<String>) -> Reply {

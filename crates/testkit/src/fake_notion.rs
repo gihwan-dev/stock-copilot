@@ -9,7 +9,8 @@ use std::time::Duration;
 use serde_json::Value;
 
 pub use crate::fake_notion_state::{
-    FakeCreateReply, FakeNotionFault, FakeNotionRequest, FakeNotionRow, FakeTrash,
+    FakeCreateReply, FakeNotionFault, FakeNotionRequest, FakeNotionRow, FakeSelectSpacing,
+    FakeTrash,
 };
 use crate::fake_notion_state::{FakeState, Reply};
 
@@ -141,6 +142,9 @@ impl FakeNotion {
             create_reply: FakeCreateReply::Full,
             counter: 0,
             cursor_suffix: String::new(),
+            query_lag: 0,
+            hidden: BTreeMap::new(),
+            select_spacing: FakeSelectSpacing::Exact,
         }));
         let stop = Arc::new(AtomicU8::new(RUNNING));
         let shared = Arc::clone(&state);
@@ -181,6 +185,30 @@ impl FakeNotion {
         if let Some(found) = source {
             state.duplicate_row(&found, key);
         }
+    }
+
+    pub fn insert_row(&self, parent: &str, title: &str, properties: &Value) {
+        let mut state = locked(&self.state);
+        let source = state
+            .databases
+            .iter()
+            .find(|database| database.parent == parent && database.title == title)
+            .map(|database| database.source.clone());
+        if let Some(found) = source {
+            state.insert_row(&found, properties);
+        }
+    }
+
+    pub fn set_query_lag(&self, queries: u32) {
+        let mut state = locked(&self.state);
+        state.query_lag = queries;
+        for left in state.hidden.values_mut() {
+            *left = (*left).min(queries);
+        }
+    }
+
+    pub fn set_select_spacing(&self, spacing: FakeSelectSpacing) {
+        locked(&self.state).select_spacing = spacing;
     }
 
     pub fn set_page_size(&self, size: usize) {
