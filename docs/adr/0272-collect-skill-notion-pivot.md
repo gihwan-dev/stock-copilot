@@ -70,6 +70,8 @@
 
 - 평가 전용 Claude 설정 폴더는 `~/.claude-stock-collect`로 한다. 개발 하네스용 `~/.claude-second`와 섞지 않는다.
 - 노션 상위 페이지 두 개("Stock Copilot 데이터", "Stock Copilot 테스트")는 사용자가 만들고 통합에 연결한다. 도구는 그 아래에 DB를 만든다. 페이지 주소는 비밀값이 아니므로 설정 파일에 둔다.
+- (2026-12-15 추가) 사용자가 두 페이지를 만들어 통합에 연결했다(통합 토큰으로 두 페이지 모두 조회 확인). 저장소가 공개이므로 페이지 ID는 저장소에 넣지 않고 로컬 설정 파일 `~/.config/stock-collect/config.toml`에 둔다.
+- (2026-12-15 추가) 노션 호출은 새 어댑터 크레이트 `crates/adapters/notion-sink`만 한다. `reqwest`와 쓰기 요청 허용을 이 크레이트로 한정하고, `stock-collect`는 포트를 거쳐 쓴다. 기존 `sources`에 넣지 않는 이유는 `sources`가 읽기 전용(`http-write` 허용 파일 0개)이기 때문이다.
 
 ## 계좌 대시보드
 

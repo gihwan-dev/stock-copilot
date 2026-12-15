@@ -2531,6 +2531,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "notion-sink"
+version = "0.5.36"
+dependencies = [
+ "application",
+ "domain",
+ "reqwest",
+ "serde_json",
+ "testkit",
+ "time",
+ "tokio",
+]
+
+[[package]]
 name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4403,6 +4416,11 @@ dependencies = [
  "application",
  "broker-toss",
  "domain",
+ "notion-sink",
+ "serde",
+ "serde_json",
+ "testkit",
+ "tokio",
 ]
 
 [[package]]

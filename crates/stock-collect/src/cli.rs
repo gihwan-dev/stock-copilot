@@ -1,5 +1,8 @@
 use std::ffi::OsString;
 use std::fmt;
+use std::path::PathBuf;
+
+use application::SinkTarget;
 
 use crate::env::CollectEnvVar;
 
@@ -17,10 +20,25 @@ impl CliArgument {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotionInitOptions {
+    pub target: SinkTarget,
+    pub config: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotionLoadOptions {
+    pub target: SinkTarget,
+    pub config: Option<PathBuf>,
+    pub input: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Usage,
     CheckEnv,
+    NotionInit(NotionInitOptions),
+    NotionLoad(NotionLoadOptions),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +48,11 @@ pub enum CliError {
     UnexpectedArgument,
     ForbiddenSecretOption,
     NonUtf8Argument,
+    MissingValue,
+    DuplicateOption,
+    InvalidTarget,
+    MissingTarget,
+    MissingInput,
 }
 
 impl fmt::Display for CliError {
@@ -46,6 +69,11 @@ impl fmt::Display for CliError {
                 "비밀값은 명령줄 인자로 받지 않습니다. 키체인에 넣은 값을 `secret run <이름>=<환경변수> -- stock-collect …`로 환경 변수에만 넘기세요."
             }
             Self::NonUtf8Argument => "UTF-8로 해석할 수 없는 명령줄 인자가 있습니다.",
+            Self::MissingValue => "선택지 뒤에 값이 없습니다. `stock-collect --help`를 확인하세요.",
+            Self::DuplicateOption => "같은 선택지를 두 번 줄 수 없습니다.",
+            Self::InvalidTarget => "--target에는 data 또는 test만 줄 수 있습니다.",
+            Self::MissingTarget => "--target data 또는 --target test가 필요합니다.",
+            Self::MissingInput => "notion-load에는 --input <파일.jsonl>이 필요합니다.",
         })
     }
 }
@@ -101,6 +129,95 @@ fn check_env_options(rest: &[&str]) -> Result<Command, CliError> {
     }
 }
 
+#[derive(Debug, Default)]
+struct NotionWords<'words> {
+    target: Option<&'words str>,
+    config: Option<&'words str>,
+    input: Option<&'words str>,
+}
+
+fn put<'words>(slot: &mut Option<&'words str>, value: &'words str) -> Result<(), CliError> {
+    if slot.is_some() {
+        return Err(CliError::DuplicateOption);
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
+fn notion_words<'words>(
+    rest: &[&'words str],
+    accepts_input: InputOption,
+) -> Result<NotionWords<'words>, CliError> {
+    let mut words = NotionWords::default();
+    let mut index = 0_usize;
+    while let Some(word) = rest.get(index).copied() {
+        let (name, inline) = word
+            .split_once('=')
+            .map_or((word, None), |(name, value)| (name, Some(value)));
+        let value = if let Some(given) = inline {
+            given
+        } else {
+            index = index.saturating_add(1);
+            rest.get(index).copied().ok_or(CliError::MissingValue)?
+        };
+        match (name, accepts_input) {
+            ("--target", _) => put(&mut words.target, value)?,
+            ("--config", _) => put(&mut words.config, value)?,
+            ("--input", InputOption::Accepted) => put(&mut words.input, value)?,
+            (other, _) if other.starts_with('-') => return Err(CliError::UnknownOption),
+            (_, _) => return Err(CliError::UnexpectedArgument),
+        }
+        index = index.saturating_add(1);
+    }
+    Ok(words)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputOption {
+    Accepted,
+    Refused,
+}
+
+fn target(word: Option<&str>) -> Result<SinkTarget, CliError> {
+    match word {
+        Some("data") => Ok(SinkTarget::Data),
+        Some("test") => Ok(SinkTarget::Test),
+        Some(_) => Err(CliError::InvalidTarget),
+        None => Err(CliError::MissingTarget),
+    }
+}
+
+fn path(word: Option<&str>) -> Option<PathBuf> {
+    word.map(PathBuf::from)
+}
+
+fn notion_init(rest: &[&str]) -> Result<Command, CliError> {
+    if let [single] = rest
+        && ["-h", "--help"].contains(single)
+    {
+        return Ok(Command::Usage);
+    }
+    let words = notion_words(rest, InputOption::Refused)?;
+    Ok(Command::NotionInit(NotionInitOptions {
+        target: target(words.target)?,
+        config: path(words.config),
+    }))
+}
+
+fn notion_load(rest: &[&str]) -> Result<Command, CliError> {
+    if let [single] = rest
+        && ["-h", "--help"].contains(single)
+    {
+        return Ok(Command::Usage);
+    }
+    let words = notion_words(rest, InputOption::Accepted)?;
+    Ok(Command::NotionLoad(NotionLoadOptions {
+        target: target(words.target)?,
+        config: path(words.config),
+        input: path(words.input).ok_or(CliError::MissingInput)?,
+    }))
+}
+
 pub fn parse_args(arguments: &[CliArgument]) -> Result<Command, CliError> {
     let words = arguments
         .iter()
@@ -115,6 +232,8 @@ pub fn parse_args(arguments: &[CliArgument]) -> Result<Command, CliError> {
             (Some(command), []) => Ok(command),
             (Some(_command), [_first, ..]) => Err(CliError::UnexpectedArgument),
             (None, _) if *head == "check-env" => check_env_options(rest),
+            (None, _) if *head == "notion-init" => notion_init(rest),
+            (None, _) if *head == "notion-load" => notion_load(rest),
             (None, _) if head.starts_with('-') => Err(CliError::UnknownOption),
             (None, _) => Err(CliError::UnknownCommand),
         },
@@ -132,10 +251,15 @@ impl fmt::Display for Usage {
   stock-collect
   stock-collect --help
   stock-collect check-env
+  stock-collect notion-init --target data|test [--config <경로>]
+  stock-collect notion-load --target data|test --input <파일.jsonl> [--config <경로>]
 
 설명:
   인자 없이 실행하거나 --help로 실행하면 환경 변수와 네트워크에 닿지 않고 이 안내만 출력합니다.
   check-env는 필요한 환경 변수가 있는지 없는지만 알려 줍니다. 값은 출력하지 않습니다.
+  notion-init은 설정 파일의 상위 페이지 아래에 노션 DB 8개 중 없는 것만 만듭니다.
+  notion-load는 JSONL 레코드를 고유 키로 노션 DB에 적재하고 실행 기록을 한 행 남깁니다.
+  설정 파일 기본 위치는 ~/.config/stock-collect/config.toml이고 [notion] 아래 data_page, test_page를 적습니다.
   비밀값은 명령줄 인자로 받지 않습니다. 맥 키체인에 넣은 값을 secret run으로 이 명령에만 넘깁니다.
 
 환경 변수:

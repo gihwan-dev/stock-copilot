@@ -19,6 +19,13 @@ pub enum CollectExit {
     UsageError,
     RequiredEnvMissing,
     OutputFailed,
+    NotionTokenMissing,
+    ConfigInvalid,
+    InputInvalid,
+    NotionFailed,
+    LoadPartiallyFailed,
+    RuntimeUnavailable,
+    ClockUnavailable,
 }
 
 impl CollectExit {
@@ -29,6 +36,13 @@ impl CollectExit {
             Self::UsageError => 2,
             Self::RequiredEnvMissing => 3,
             Self::OutputFailed => 4,
+            Self::NotionTokenMissing => 5,
+            Self::ConfigInvalid => 6,
+            Self::InputInvalid => 7,
+            Self::NotionFailed => 8,
+            Self::LoadPartiallyFailed => 9,
+            Self::RuntimeUnavailable => 10,
+            Self::ClockUnavailable => 11,
         })
     }
 }

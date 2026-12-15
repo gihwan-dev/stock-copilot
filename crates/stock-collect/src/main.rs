@@ -1,10 +1,14 @@
 use std::ffi::OsString;
 use std::io;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use application::SecretValue;
+use notion_sink::NotionEndpoint;
 use stock_collect::cli::CliArgument;
 use stock_collect::env::{CollectEnvVar, EnvReading, EnvSource};
+use stock_collect::notion::{CollectPlatform, NotionRuntime};
+use stock_collect::system_clock::{SystemClock, TokioPace};
 
 struct ProcessEnv;
 
@@ -23,14 +27,27 @@ impl EnvSource for ProcessEnv {
     }
 }
 
+struct ProcessPlatform;
+
+impl CollectPlatform for ProcessPlatform {
+    fn notion_runtime(&self) -> Option<NotionRuntime> {
+        Some(NotionRuntime {
+            home: std::env::home_dir(),
+            clock: Arc::new(SystemClock),
+            pace: Arc::new(TokioPace::started()),
+            endpoint: NotionEndpoint::public_api().ok()?,
+        })
+    }
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<CliArgument> = std::env::args_os()
         .skip(1)
         .map(|value: OsString| CliArgument::new(value))
         .collect();
-    let exit = stock_collect::run(
+    let exit = stock_collect::run_with(
         &arguments,
-        &ProcessEnv,
+        (&ProcessEnv, &ProcessPlatform),
         &mut io::stdout().lock(),
         &mut io::stderr().lock(),
     );

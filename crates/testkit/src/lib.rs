@@ -82,3 +82,9 @@ mod ws_server;
 pub use ws_server::{
     FakeWsServer, FakeWsSessionPlan, FakeWsStep, WsRecordedConnection, WsUpgradeReply,
 };
+mod fake_notion;
+mod fake_notion_state;
+pub use fake_notion::{
+    FakeCreateReply, FakeNotion, FakeNotionFault, FakeNotionRequest, FakeNotionRow,
+    FakeSelectSpacing, FakeTrash,
+};
