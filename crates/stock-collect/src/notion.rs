@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use application::{
     Clock, CollectBatch, CollectRecord, CollectSink, LoadOutcome, LoadReport, PreparedTables,
-    RowCount, RunOutcome, SinkTarget, TableCounts, load_collected,
+    RowCount, RunOutcome, RunRecord, SinkTable, SinkTarget, TableCounts, TableLoad, load_collected,
 };
 use domain::Timestamp;
-use notion_sink::{NotionEndpoint, NotionSink, NotionToken, PaceClock, outgoing_texts};
+use notion_sink::{NotionEndpoint, NotionSink, NotionToken, PaceClock, TextShape, outgoing_texts};
 
-use crate::account_guard::{AccountNumbers, Mention, Origin};
+use crate::account_guard::{AccountNumbers, Mention, Origin, Shape};
 use crate::cli::{NotionInitOptions, NotionLoadFromOptions, NotionLoadOptions};
 use crate::config::{ConfigError, default_path, read_config};
 use crate::env::{CollectEnvVar, EnvSource};
@@ -221,7 +221,7 @@ fn write_report<Out: Write>(report: &LoadReport, out: &mut Out) -> std::io::Resu
 }
 
 fn finish<Out: Write, Err: Write>(
-    outcome: &LoadOutcome,
+    (outcome, held): (&LoadOutcome, RowCount),
     out: &mut Out,
     err: &mut Err,
 ) -> CollectExit {
@@ -247,9 +247,14 @@ fn finish<Out: Write, Err: Write>(
     }
     match report.outcome() {
         RunOutcome::Succeeded => CollectExit::Success,
-        RunOutcome::PartiallyFailed | RunOutcome::Failed => fail(
+        RunOutcome::PartiallyFailed | RunOutcome::Failed if report.totals().failed > held => fail(
             err,
             "일부 행을 적재하지 못했습니다. 같은 입력으로 다시 실행하면 빠진 행만 채웁니다.",
+            CollectExit::LoadPartiallyFailed,
+        ),
+        RunOutcome::PartiallyFailed | RunOutcome::Failed => fail(
+            err,
+            "일부 레코드를 노션에 보내지 않았습니다.",
             CollectExit::LoadPartiallyFailed,
         ),
     }
@@ -282,19 +287,19 @@ pub(crate) fn notion_load<E: EnvSource, P: CollectPlatform, Out: Write, Err: Wri
         options.target,
         &batch,
     ));
-    finish(&outcome, out, err)
+    finish((&outcome, RowCount::default()), out, err)
 }
 
 #[derive(Debug, Default)]
 struct Gathered {
     records: Vec<CollectRecord>,
     files: usize,
-    unreadable: BTreeMap<&'static str, usize>,
+    unreadable: BTreeMap<OutFile, usize>,
 }
 
 impl Gathered {
     fn unreadable(&mut self, file: OutFile, count: usize) {
-        let total = self.unreadable.entry(file.file_name()).or_insert(0);
+        let total = self.unreadable.entry(file).or_insert(0);
         *total = total.saturating_add(count);
     }
 
@@ -390,37 +395,132 @@ fn gather(folders: &[PathBuf]) -> Gathered {
     gathered
 }
 
+const fn loaded_table(file: OutFile) -> Option<SinkTable> {
+    match file {
+        OutFile::CurrentHoldings => Some(SinkTable::CurrentHoldings),
+        OutFile::HoldingSnapshot => Some(SinkTable::HoldingSnapshots),
+        OutFile::Transaction | OutFile::TransactionCancel => Some(SinkTable::Transactions),
+        OutFile::DailyPrice => Some(SinkTable::DailyPrices),
+        OutFile::Disclosure => Some(SinkTable::Disclosures),
+        OutFile::News => Some(SinkTable::News),
+        OutFile::Account
+        | OutFile::Instrument
+        | OutFile::MarketCalendar
+        | OutFile::MacroObservation => None,
+    }
+}
+
+const fn guard_shape(shape: TextShape) -> Shape {
+    match shape {
+        TextShape::Free => Shape::Free,
+        TextShape::Structured => Shape::Structured,
+    }
+}
+
+#[derive(Debug, Default)]
+struct Held {
+    tables: BTreeMap<SinkTable, usize>,
+    dropped: usize,
+}
+
+impl Held {
+    fn add(&mut self, table: SinkTable, count: usize) {
+        let total = self.tables.entry(table).or_insert(0);
+        *total = total.saturating_add(count);
+    }
+
+    fn total(&self) -> RowCount {
+        RowCount::new(self.tables.values().copied().sum())
+    }
+
+    fn merged_into(&self, report: LoadReport) -> LoadReport {
+        let mut counts: BTreeMap<SinkTable, TableCounts> = report
+            .tables
+            .into_iter()
+            .map(|row| (row.table, row.counts))
+            .collect();
+        for (table, count) in &self.tables {
+            let entry = counts.entry(*table).or_default();
+            entry.failed = entry.failed.plus(RowCount::new(*count));
+        }
+        LoadReport {
+            tables: SinkTable::LOADED
+                .into_iter()
+                .filter_map(|table| {
+                    counts.remove(&table).map(|found| TableLoad {
+                        table,
+                        counts: found,
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
 fn screened(
     records: Vec<CollectRecord>,
     guard: Option<&AccountNumbers>,
-) -> (Vec<CollectRecord>, usize) {
+    held: &mut Held,
+) -> Vec<CollectRecord> {
     let Some(numbers) = guard else {
-        return (records, 0);
+        return records;
     };
     let mut kept = Vec::new();
-    let mut dropped = 0_usize;
     for record in records {
         let texts = outgoing_texts(&record);
-        match numbers.mentions_any(texts.iter().map(String::as_str), origin(&record)) {
+        let shaped = texts
+            .iter()
+            .map(|found| (guard_shape(found.shape), found.text.as_str()));
+        match numbers.mentions_any(shaped, origin(&record)) {
             Mention::Clear => kept.push(record),
-            Mention::Found => dropped = dropped.saturating_add(1),
+            Mention::Found => {
+                held.dropped = held.dropped.saturating_add(1);
+                held.add(record.table(), 1);
+            }
         }
     }
-    (kept, dropped)
+    kept
 }
 
 fn write_held_back<Out: Write>(
-    unreadable: &BTreeMap<&'static str, usize>,
+    unreadable: &BTreeMap<OutFile, usize>,
     dropped: usize,
     out: &mut Out,
 ) -> std::io::Result<()> {
-    for (name, count) in unreadable {
-        writeln!(out, "  읽지 못한 줄: {name} {count}")?;
+    for (file, count) in unreadable {
+        writeln!(out, "  읽지 못한 줄: {} {count}", file.file_name())?;
     }
     if dropped > 0 {
         writeln!(out, "  보내지 않음: 계좌번호 일치 {dropped}")?;
     }
     Ok(())
+}
+
+fn load_with_held(
+    context: &Context,
+    (target, started): (SinkTarget, Timestamp),
+    batch: &CollectBatch,
+    held: &Held,
+) -> LoadOutcome {
+    context.runtime.block_on(async {
+        let load = context
+            .sink
+            .load_records(target, batch)
+            .await
+            .map(|report| held.merged_into(report));
+        let (outcome, report) = match &load {
+            Ok(report) => (report.outcome(), report.clone()),
+            Err(_failure) => (RunOutcome::Failed, LoadReport::default()),
+        };
+        let run = RunRecord {
+            at: started,
+            target,
+            outcome,
+            report,
+        };
+        let run_log = context.sink.record_run(target, &run).await;
+        LoadOutcome { load, run_log }
+    })
 }
 
 pub(crate) fn load_folders<Out: Write, Err: Write>(
@@ -442,7 +542,13 @@ pub(crate) fn load_folders<Out: Write, Err: Write>(
             CollectExit::InputInvalid,
         );
     }
-    let (records, dropped) = screened(found, guard);
+    let mut held = Held::default();
+    for (file, count) in &unreadable {
+        if let Some(table) = loaded_table(*file) {
+            held.add(table, *count);
+        }
+    }
+    let records = screened(found, guard, &mut held);
     let batch = match CollectBatch::try_new(records) {
         Ok(batch) => batch,
         Err(error) => {
@@ -460,14 +566,9 @@ pub(crate) fn load_folders<Out: Write, Err: Write>(
             CollectExit::ClockUnavailable,
         );
     };
-    let outcome = context.runtime.block_on(load_collected(
-        &context.sink,
-        &RunClock(started),
-        target,
-        &batch,
-    ));
-    let exit = finish(&outcome, out, err);
-    if write_held_back(&unreadable, dropped, out).is_err() {
+    let outcome = load_with_held(context, (target, started), &batch, &held);
+    let exit = finish((&outcome, held.total()), out, err);
+    if write_held_back(&unreadable, held.dropped, out).is_err() {
         return fail(
             err,
             "표준 출력에 결과를 기록하지 못했습니다.",
@@ -475,7 +576,7 @@ pub(crate) fn load_folders<Out: Write, Err: Write>(
         );
     }
     match standing(exit) {
-        Standing::Clean if dropped > 0 || !unreadable.is_empty() => fail(
+        Standing::Clean if held.dropped > 0 || !unreadable.is_empty() => fail(
             err,
             "일부 레코드를 노션에 보내지 않았습니다.",
             CollectExit::LoadPartiallyFailed,

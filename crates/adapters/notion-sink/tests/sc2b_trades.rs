@@ -12,10 +12,11 @@ mod tests {
     };
     use notion_sink::{
         KEY_PROPERTY, LEGACY_TRADE_TIME_PROPERTY, NotionEndpoint, NotionPageId, NotionPages,
-        NotionSink, NotionToken, PaceClock, TRADE_TIME_PROPERTY, column_names, outgoing_texts,
+        NotionSink, NotionToken, OutgoingText, PaceClock, TRADE_TIME_PROPERTY, TextShape,
+        column_names, outgoing_texts,
     };
     use serde_json::{Map, Value, json};
-    use testkit::{FakeNotion, FakeTrash};
+    use testkit::{FakeNotion, FakeNotionFault, FakeNotionRequest, FakeTrash};
 
     const TOKEN: &str = "ntn_FAKEtoken0000MARKER1234567890abcdefXYZ";
     const DATA_PAGE: &str = "1111111111111111111111111111aaaa";
@@ -159,15 +160,26 @@ mod tests {
         })
     }
 
+    fn is_rename(seen: &FakeNotionRequest) -> bool {
+        seen.verb != "GET"
+            && seen.path.starts_with("/v1/data_sources/")
+            && !seen.path.ends_with("/query")
+    }
+
     fn renames_sent(fake: &FakeNotion) -> usize {
         fake.requests()
             .iter()
-            .filter(|seen| {
-                seen.verb != "GET"
-                    && seen.path.starts_with("/v1/data_sources/")
-                    && !seen.path.ends_with("/query")
-            })
+            .filter(|seen| is_rename(seen))
             .count()
+    }
+
+    fn first_rename_number(probe: &FakeNotion) -> usize {
+        probe
+            .requests()
+            .iter()
+            .position(is_rename)
+            .expect("rename")
+            .saturating_add(1)
     }
 
     #[test]
@@ -284,22 +296,50 @@ mod tests {
         assert_eq!(start("DART|d-fraction"), "2026-12-14");
     }
 
+    fn shape_of(texts: &[OutgoingText], wanted: &str) -> Vec<TextShape> {
+        texts
+            .iter()
+            .filter(|found| found.text == wanted)
+            .map(|found| found.shape)
+            .collect()
+    }
+
     #[test]
-    fn outgoing_texts_cover_keys_and_every_property_value() {
+    fn outgoing_texts_cover_keys_and_every_property_value_with_their_shape() {
         let texts = outgoing_texts(&trade("exec-9"));
-        assert!(texts.contains(&String::from("계좌 1|exec-9")), "{texts:?}");
-        assert!(
-            texts.contains(&String::from(TRADE_TIME_PROPERTY)),
+        assert_eq!(
+            shape_of(&texts, "계좌 1|exec-9"),
+            vec![TextShape::Structured, TextShape::Structured],
             "{texts:?}"
         );
-        assert!(texts.iter().any(|text| text == "삼성전자"), "{texts:?}");
-        assert!(texts.iter().any(|text| text == "70000.0"), "{texts:?}");
-        let cancelled = outgoing_texts(&cancel("exec-9"));
-        assert!(
-            cancelled.contains(&String::from("계좌 1|exec-9")),
-            "{cancelled:?}"
+        assert_eq!(
+            shape_of(&texts, TRADE_TIME_PROPERTY),
+            vec![TextShape::Structured]
         );
-        assert!(cancelled.contains(&String::from("exec-9")), "{cancelled:?}");
+        assert_eq!(
+            shape_of(&texts, "70000.0"),
+            vec![TextShape::Structured, TextShape::Structured]
+        );
+        assert_eq!(shape_of(&texts, "exec-9"), vec![TextShape::Structured]);
+        assert_eq!(shape_of(&texts, "005930"), vec![TextShape::Structured]);
+        assert_eq!(shape_of(&texts, "삼성전자"), vec![TextShape::Structured]);
+
+        let filed = outgoing_texts(&disclosure("d-9", "2026-12-15T16:00:00+09:00"));
+        assert_eq!(shape_of(&filed, "삼성전자"), vec![TextShape::Free]);
+        assert_eq!(shape_of(&filed, "주요사항보고서"), vec![TextShape::Free]);
+        assert_eq!(shape_of(&filed, "d-9"), vec![TextShape::Structured]);
+        assert_eq!(shape_of(&filed, "005930"), vec![TextShape::Structured]);
+        assert_eq!(
+            shape_of(&filed, "https://dart.fss.or.kr/d-9"),
+            vec![TextShape::Structured]
+        );
+
+        let cancelled = outgoing_texts(&cancel("exec-9"));
+        assert_eq!(
+            shape_of(&cancelled, "계좌 1|exec-9"),
+            vec![TextShape::Structured]
+        );
+        assert_eq!(shape_of(&cancelled, "exec-9"), vec![TextShape::Structured]);
     }
 
     fn encoded_legacy_schema() -> Value {
@@ -366,5 +406,162 @@ mod tests {
             RowCount::new(0)
         );
         assert_eq!(rename_bodies(&fake).len(), 1);
+    }
+
+    fn both_columns_schema() -> Value {
+        let mut schema = legacy_trade_schema();
+        schema[TRADE_TIME_PROPERTY] = json!({"rich_text": {}});
+        schema
+    }
+
+    #[test]
+    fn an_existing_new_column_is_never_patched_and_loads_use_it() {
+        let fake = fake();
+        fake.add_database_with_schema(TEST_PAGE, TRADES, &both_columns_schema());
+        fake.insert_row(TEST_PAGE, TRADES, &legacy_row("old-1"));
+        let prepared = block_on(sink(&fake).prepare_tables(SinkTarget::Test)).expect("prepare");
+        assert_eq!(prepared.renamed, RowCount::new(0));
+        let report = load(&fake, vec![trade("new-1")]);
+        assert_eq!(
+            counts(&report, SinkTable::Transactions).failed,
+            RowCount::new(0)
+        );
+        assert_eq!(rename_bodies(&fake).len(), 0);
+        let schema = fake.database_schema(TEST_PAGE, TRADES).expect("schema");
+        assert!(schema.get(TRADE_TIME_PROPERTY).is_some(), "{schema}");
+        assert!(schema.get(LEGACY_TRADE_TIME_PROPERTY).is_some(), "{schema}");
+        let rows = fake.active_rows(TEST_PAGE, TRADES);
+        let added = rows
+            .iter()
+            .find(|row| row.key == "계좌 1|new-1")
+            .expect("new row");
+        assert_eq!(
+            added.properties[TRADE_TIME_PROPERTY]["date"]["start"],
+            "2026-12-15T06:10:00+09:00"
+        );
+        assert!(added.properties.get(LEGACY_TRADE_TIME_PROPERTY).is_none());
+        let kept = rows
+            .iter()
+            .find(|row| row.key == "계좌 1|old-1")
+            .expect("old row");
+        assert_eq!(
+            kept.properties[LEGACY_TRADE_TIME_PROPERTY]["date"]["start"],
+            "2026-12-01T06:10:00+09:00"
+        );
+    }
+
+    fn rename_request_number() -> usize {
+        let probe = fake();
+        probe.add_database_with_schema(TEST_PAGE, TRADES, &legacy_trade_schema());
+        block_on(sink(&probe).prepare_tables(SinkTarget::Test)).expect("probe");
+        first_rename_number(&probe)
+    }
+
+    #[test]
+    fn a_rename_that_keeps_failing_is_finished_by_the_next_run() {
+        let number = rename_request_number();
+        let fake = fake();
+        fake.add_database_with_schema(TEST_PAGE, TRADES, &legacy_trade_schema());
+        fake.insert_row(TEST_PAGE, TRADES, &legacy_row("old-1"));
+        for attempt in 0..3 {
+            fake.inject(number + attempt, FakeNotionFault::Status(503));
+        }
+        let failed = block_on(sink(&fake).prepare_tables(SinkTarget::Test));
+        assert!(failed.is_err(), "{failed:?}");
+        let untouched = fake.database_schema(TEST_PAGE, TRADES).expect("schema");
+        assert!(
+            untouched.get(LEGACY_TRADE_TIME_PROPERTY).is_some(),
+            "{untouched}"
+        );
+        assert!(untouched.get(TRADE_TIME_PROPERTY).is_none(), "{untouched}");
+
+        let again = block_on(sink(&fake).prepare_tables(SinkTarget::Test)).expect("again");
+        assert_eq!(again.renamed, RowCount::new(1));
+        let schema = fake.database_schema(TEST_PAGE, TRADES).expect("schema");
+        assert!(schema.get(TRADE_TIME_PROPERTY).is_some(), "{schema}");
+        assert!(schema.get(LEGACY_TRADE_TIME_PROPERTY).is_none(), "{schema}");
+        let kept = fake.active_rows(TEST_PAGE, TRADES);
+        assert_eq!(
+            kept[0].properties[TRADE_TIME_PROPERTY]["date"]["start"],
+            "2026-12-01T06:10:00+09:00"
+        );
+        let report = load(&fake, vec![trade("new-1")]);
+        assert_eq!(
+            counts(&report, SinkTable::Transactions).failed,
+            RowCount::new(0)
+        );
+    }
+
+    fn column_lookups(sent: &[FakeNotionRequest]) -> usize {
+        sent.iter()
+            .filter(|seen| {
+                seen.verb == "GET"
+                    && seen.path.starts_with("/v1/data_sources/")
+                    && !seen.path.ends_with("/query")
+            })
+            .count()
+    }
+
+    fn legacy_trades_and_disclosures(fake: &FakeNotion) {
+        fake.add_database_with_schema(TEST_PAGE, TRADES, &legacy_trade_schema());
+        fake.add_database(TEST_PAGE, &SinkTable::Disclosures.to_string());
+    }
+
+    fn mixed_batch() -> CollectBatch {
+        CollectBatch::try_new(vec![
+            trade("t-1"),
+            disclosure("d-1", "2026-12-15T16:00:00+09:00"),
+        ])
+        .expect("batch")
+    }
+
+    #[test]
+    fn a_failed_rename_fails_only_the_trade_table_load() {
+        let probe = fake();
+        legacy_trades_and_disclosures(&probe);
+        block_on(sink(&probe).load_records(SinkTarget::Test, &mixed_batch())).expect("probe");
+        let number = first_rename_number(&probe);
+
+        let fake = fake();
+        legacy_trades_and_disclosures(&fake);
+        for attempt in 0..3 {
+            fake.inject(number + attempt, FakeNotionFault::Status(503));
+        }
+        let report = block_on(sink(&fake).load_records(SinkTarget::Test, &mixed_batch()))
+            .expect("other tables still load");
+        let trades = counts(&report, SinkTable::Transactions);
+        assert_eq!(trades.failed, RowCount::new(1));
+        assert_eq!(trades.added, RowCount::new(0));
+        let filed = counts(&report, SinkTable::Disclosures);
+        assert_eq!(filed.added, RowCount::new(1));
+        assert_eq!(filed.failed, RowCount::new(0));
+        assert_eq!(fake.active_rows(TEST_PAGE, TRADES).len(), 0);
+        let schema = fake.database_schema(TEST_PAGE, TRADES).expect("schema");
+        assert!(schema.get(LEGACY_TRADE_TIME_PROPERTY).is_some(), "{schema}");
+    }
+
+    #[test]
+    fn loading_after_prepare_does_not_look_up_columns_again() {
+        let fake = fake();
+        fake.add_database_with_schema(TEST_PAGE, TRADES, &legacy_trade_schema());
+        let shared = sink(&fake);
+        let prepared = block_on(shared.prepare_tables(SinkTarget::Test)).expect("prepare");
+        assert_eq!(prepared.renamed, RowCount::new(1));
+        let before = fake.requests().len();
+        let batch = CollectBatch::try_new(vec![trade("t-1")]).expect("batch");
+        let report = block_on(shared.load_records(SinkTarget::Test, &batch)).expect("load");
+        assert_eq!(
+            counts(&report, SinkTable::Transactions).added,
+            RowCount::new(1)
+        );
+        let during_load: Vec<FakeNotionRequest> =
+            fake.requests().into_iter().skip(before).collect();
+        assert_eq!(column_lookups(&during_load), 0, "{during_load:?}");
+
+        let fresh = load(&fake, vec![trade("t-2")]);
+        assert_eq!(
+            counts(&fresh, SinkTable::Transactions).added,
+            RowCount::new(1)
+        );
     }
 }

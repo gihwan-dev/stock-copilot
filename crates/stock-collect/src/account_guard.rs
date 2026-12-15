@@ -40,24 +40,51 @@ enum Cell {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    Free,
+    Structured,
+}
+
+const STANDARD_SEPARATORS: [char; 13] = [
+    '-', '.', '_', '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}',
+    '\u{2212}', '\u{FE58}', '\u{FE63}', '\u{FF0D}',
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Gap {
     Clean,
-    OneMark,
+    Plain,
     OneLetter,
-    Marks,
-    Lettered,
+    Broken,
 }
 
 impl Gap {
-    fn after(self, letter: char) -> Self {
+    fn after(self, letter: char, shape: Shape) -> Self {
+        let standard = letter.is_whitespace() || STANDARD_SEPARATORS.contains(&letter);
         let lettered = letter.is_alphabetic();
-        match (self, lettered) {
-            (Self::Clean, false) => Self::OneMark,
-            (Self::Clean, true) => Self::OneLetter,
-            (Self::OneMark | Self::Marks, false) => Self::Marks,
-            (Self::OneMark | Self::Marks, true) | (Self::OneLetter | Self::Lettered, _) => {
-                Self::Lettered
+        match (shape, self) {
+            (Shape::Free | Shape::Structured, Self::Broken) => Self::Broken,
+            (Shape::Structured, Self::Clean | Self::Plain | Self::OneLetter) => {
+                if standard {
+                    Self::Plain
+                } else {
+                    Self::Broken
+                }
+            }
+            (Shape::Free, Self::Clean | Self::Plain) => {
+                if lettered {
+                    Self::OneLetter
+                } else {
+                    Self::Plain
+                }
+            }
+            (Shape::Free, Self::OneLetter) => {
+                if lettered {
+                    Self::Broken
+                } else {
+                    Self::OneLetter
+                }
             }
         }
     }
@@ -95,17 +122,17 @@ fn cell(letter: char) -> Option<Cell> {
     Some(decimal_value(letter).map_or(Cell::Unknown, Cell::Known))
 }
 
-fn digit_runs(text: &str) -> Vec<Vec<Cell>> {
+fn digit_runs(text: &str, shape: Shape) -> Vec<Vec<Cell>> {
     let mut runs: Vec<Vec<Cell>> = vec![Vec::new()];
     let mut gap = Gap::Clean;
     for letter in text.chars() {
         let Some(found) = cell(letter) else {
-            gap = gap.after(letter);
+            gap = gap.after(letter, shape);
             continue;
         };
         match gap {
-            Gap::Lettered => runs.push(Vec::new()),
-            Gap::Clean | Gap::OneMark | Gap::OneLetter | Gap::Marks => {}
+            Gap::Broken => runs.push(Vec::new()),
+            Gap::Clean | Gap::Plain | Gap::OneLetter => {}
         }
         if let Some(last) = runs.last_mut() {
             last.push(found);
@@ -172,14 +199,17 @@ impl Account {
         Ok(Self { head, tail })
     }
 
-    fn shown_in(&self, run: &[Cell], origin: Origin) -> Option<()> {
+    fn shown_in(&self, run: &[Cell], origin: Origin, shape: Shape) -> Option<()> {
         let short = self
             .tail
             .get(SHOWN_DIGITS.saturating_sub(short_tail(origin))..)
             .unwrap_or(&self.tail);
         anywhere(run, &self.head)
             .or_else(|| anywhere(run, &self.tail))
-            .or_else(|| at_end(run, short))
+            .or_else(|| match shape {
+                Shape::Free => at_end(run, short),
+                Shape::Structured => None,
+            })
     }
 }
 
@@ -215,25 +245,25 @@ impl AccountNumbers {
     }
 
     #[must_use]
-    pub fn mentions(&self, text: &str, origin: Origin) -> Mention {
-        digit_runs(text)
+    pub fn mentions(&self, text: &str, origin: Origin, shape: Shape) -> Mention {
+        digit_runs(text, shape)
             .iter()
             .find_map(|run| {
                 self.accounts
                     .iter()
-                    .find_map(|account| account.shown_in(run, origin))
+                    .find_map(|account| account.shown_in(run, origin, shape))
             })
             .map_or(Mention::Clear, |()| Mention::Found)
     }
 
     #[must_use]
-    pub fn mentions_any<'a, I: IntoIterator<Item = &'a str>>(
+    pub fn mentions_any<'a, I: IntoIterator<Item = (Shape, &'a str)>>(
         &self,
         texts: I,
         origin: Origin,
     ) -> Mention {
-        for text in texts {
-            match self.mentions(text, origin) {
+        for (shape, text) in texts {
+            match self.mentions(text, origin, shape) {
                 Mention::Found => return Mention::Found,
                 Mention::Clear => {}
             }
@@ -242,22 +272,41 @@ impl AccountNumbers {
     }
 
     #[must_use]
-    pub fn mentions_value(&self, value: &Value, origin: Origin) -> Mention {
+    pub fn mentions_value<F: Fn(&str) -> Shape>(
+        &self,
+        value: &Value,
+        origin: Origin,
+        shape_of: F,
+    ) -> Mention {
         let mut texts = Vec::new();
-        value_texts(value, &mut texts);
-        self.mentions_any(texts.iter().map(String::as_str), origin)
+        value_texts(value, Shape::Free, &shape_of, &mut texts);
+        self.mentions_any(
+            texts.iter().map(|(shape, text)| (*shape, text.as_str())),
+            origin,
+        )
     }
 }
 
-fn value_texts(value: &Value, found: &mut Vec<String>) {
+fn value_texts<F: Fn(&str) -> Shape>(
+    value: &Value,
+    shape: Shape,
+    shape_of: &F,
+    found: &mut Vec<(Shape, String)>,
+) {
     match value {
-        Value::String(text) => found.push(text.clone()),
-        Value::Number(number) => found.push(number.to_string()),
-        Value::Array(items) => items.iter().for_each(|item| value_texts(item, found)),
-        Value::Object(fields) => fields.iter().for_each(|(name, item)| {
-            found.push(name.clone());
-            value_texts(item, found);
-        }),
+        Value::String(text) => found.push((shape, text.clone())),
+        Value::Number(number) => found.push((shape, number.to_string())),
+        Value::Array(items) => {
+            for item in items {
+                value_texts(item, shape, shape_of, found);
+            }
+        }
+        Value::Object(fields) => {
+            for (name, item) in fields {
+                found.push((Shape::Structured, name.clone()));
+                value_texts(item, shape_of(name), shape_of, found);
+            }
+        }
         Value::Null | Value::Bool(_) => {}
     }
 }

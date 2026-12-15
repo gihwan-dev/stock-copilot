@@ -10,6 +10,7 @@ use domain::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::account_guard::Shape;
 use crate::records::parse_line;
 
 const KST_SECONDS: i32 = 32_400;
@@ -109,6 +110,91 @@ impl OutFile {
             Self::News => "news",
             Self::MacroObservation => "macro_observation",
         }
+    }
+}
+
+const HOLDING_FIELDS: [&str; 11] = [
+    "kind",
+    "account",
+    "symbol",
+    "market",
+    "quantity",
+    "average_price",
+    "current_price",
+    "market_value_krw",
+    "pnl_krw",
+    "as_of",
+    "date",
+];
+const ACCOUNT_FIELDS: [&str; 3] = ["kind", "as_of", "account"];
+const ACCOUNT_AMOUNT_PREFIXES: [&str; 5] = [
+    "valuation_",
+    "purchase_",
+    "profit_",
+    "daily_profit_",
+    "cash_buying_power_",
+];
+const TRADE_FIELDS: [&str; 14] = [
+    "kind",
+    "execution_id",
+    TRADE_TIME_KEY,
+    LEGACY_TRADE_TIME_KEY,
+    "account",
+    "name",
+    "symbol",
+    "market",
+    "side",
+    "quantity",
+    "price",
+    "amount",
+    "fee_tax",
+    "currency",
+];
+const CANCEL_FIELDS: [&str; 3] = ["kind", "account", "execution_id"];
+const PRICE_FIELDS: [&str; 10] = [
+    "kind", "date", "market", "symbol", "open", "high", "low", "close", "volume", "currency",
+];
+const INSTRUMENT_FIELDS: [&str; 7] = [
+    "kind",
+    "market",
+    "symbol",
+    "listing_market",
+    "security_type",
+    "currency",
+    "share_class",
+];
+const CALENDAR_FIELDS: [&str; 7] = [
+    "kind", "market", "date", "sessions", "state", "start", "end",
+];
+const DISCLOSURE_FIELDS: [&str; 6] = ["kind", "source", "id", "published_at", "symbol", "url"];
+const NEWS_FIELDS: [&str; 5] = ["kind", "source", "id", "published_at", "url"];
+const MACRO_FIELDS: [&str; 6] = ["kind", "source", "series", "date", "value", "unit"];
+
+pub(crate) fn field_shape(file: OutFile, field: &str) -> Shape {
+    let structured: &[&str] = match file {
+        OutFile::CurrentHoldings | OutFile::HoldingSnapshot => &HOLDING_FIELDS,
+        OutFile::Account => {
+            if ACCOUNT_AMOUNT_PREFIXES
+                .iter()
+                .any(|prefix| field.starts_with(prefix))
+            {
+                return Shape::Structured;
+            }
+            &ACCOUNT_FIELDS
+        }
+        OutFile::Transaction => &TRADE_FIELDS,
+        OutFile::TransactionCancel => &CANCEL_FIELDS,
+        OutFile::DailyPrice => &PRICE_FIELDS,
+        OutFile::Instrument => &INSTRUMENT_FIELDS,
+        OutFile::MarketCalendar => &CALENDAR_FIELDS,
+        OutFile::Disclosure => &DISCLOSURE_FIELDS,
+        OutFile::News => &NEWS_FIELDS,
+        OutFile::MacroObservation => &MACRO_FIELDS,
+    };
+    if structured.contains(&field) {
+        Shape::Structured
+    } else {
+        Shape::Free
     }
 }
 

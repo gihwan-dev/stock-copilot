@@ -14,7 +14,7 @@ use crate::account_guard::{AccountNumbers, Mention, Origin};
 use crate::env::CollectEnvVar;
 use crate::feeds_progress::PageMark;
 use crate::feeds_store::Arrival;
-use crate::toss_records::{Acceptance, OutFile, accepted, date_text, kst_instant};
+use crate::toss_records::{Acceptance, OutFile, accepted, date_text, field_shape, kst_instant};
 use crate::toss_store::Counts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -239,11 +239,13 @@ impl Row {
 
     pub(crate) fn screen(&mut self, guard: &AccountNumbers) {
         let before = self.records.len();
-        self.records
-            .retain(|record| match guard.mentions_value(record, Origin::Feeds) {
+        let kind = self.file;
+        self.records.retain(|record| {
+            match guard.mentions_value(record, Origin::Feeds, |field| field_shape(kind, field)) {
                 Mention::Clear => true,
                 Mention::Found => false,
-            });
+            }
+        });
         let dropped = before.saturating_sub(self.records.len());
         if dropped > 0 {
             self.skipped = self.skipped.saturating_add(dropped);

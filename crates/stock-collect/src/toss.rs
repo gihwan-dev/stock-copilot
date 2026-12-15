@@ -13,10 +13,11 @@ use broker_toss::{
     TossHttpClient, TossHttpError,
 };
 use domain::{
-    AccountId, BrokerAccountKind, Currency, Holding, InstrumentMasterEntry, KnownMarket,
-    MarketCalendar, MarketSession, MarketState, MasterInstrumentFacts, QuoteInstrument,
-    SavedQuoteInstrument, SettlementWindow, SpanSeconds, Symbol, TimeInterval, TimeSpan, Timestamp,
-    TransactionFilter, TransactionKind,
+    AccountId, BrokerAccountKind, BrokerAccountNumberInput, BrokerAccountRow, BrokerAccountRows,
+    BrokerAccountTypeCode, Currency, Holding, InstrumentMasterEntry, KnownMarket, MarketCalendar,
+    MarketSession, MarketState, MasterInstrumentFacts, QuoteInstrument, SavedQuoteInstrument,
+    SettlementWindow, SpanSeconds, Symbol, TimeInterval, TimeSpan, Timestamp, TransactionFilter,
+    TransactionKind,
 };
 use serde_json::Value;
 
@@ -29,9 +30,9 @@ use crate::secret_store::{EnvSecretStore, SecretPresence};
 use crate::toss_lock::acquire;
 use crate::toss_records::{
     Acceptance, AccountFacts, Guard, HeldInstrument, Occurrences, OutFile, TradeRow, accepted,
-    account_record, calendar_records, cancel_record, current_record, date_text, held, holding_line,
-    instrument_key, instrument_record, key_of, kst, kst_date, kst_instant, price_record,
-    snapshot_record, trade_record,
+    account_record, calendar_records, cancel_record, current_record, date_text, field_shape, held,
+    holding_line, instrument_key, instrument_record, key_of, kst, kst_date, kst_instant,
+    price_record, snapshot_record, trade_record,
 };
 use crate::toss_store::{
     Completeness, Counts, LabelBook, LabelFailure, Prune, Store, StoreFailure, prepare_dir,
@@ -301,8 +302,7 @@ fn days(count: u64) -> Option<TimeSpan> {
     .ok()
 }
 
-async fn accounts(reader: &Reader, book: &mut LabelBook) -> Result<Vec<Labelled>, Failure> {
-    let rows = reader.accounts().await.map_err(Failure::from)?;
+fn accounts(rows: &BrokerAccountRows, book: &mut LabelBook) -> Result<Vec<Labelled>, Failure> {
     let mut ids: Vec<AccountId> = rows
         .rows()
         .iter()
@@ -760,21 +760,31 @@ async fn calendars(reader: &Reader, now: Timestamp) -> CalendarPass {
     pass
 }
 
+enum Listing {
+    Ask,
+    Known(BrokerAccountRows),
+}
+
 async fn listed(
     reader: &Reader,
     opened: Result<LabelBook, Failure>,
+    listing: Listing,
 ) -> Result<Vec<Labelled>, Failure> {
     let mut book = opened?;
-    accounts(reader, &mut book).await
+    let rows = match listing {
+        Listing::Ask => reader.accounts().await.map_err(Failure::from)?,
+        Listing::Known(rows) => rows,
+    };
+    accounts(&rows, &mut book)
 }
 
 async fn account_sources(
     reader: &Reader,
     moment: &Moment,
-    book: Result<LabelBook, Failure>,
+    (book, listing): (Result<LabelBook, Failure>, Listing),
     closes: BTreeMap<&'static str, Close>,
 ) -> Vec<Outcome> {
-    match listed(reader, book).await {
+    match listed(reader, book, listing).await {
         Ok(list) => {
             let pass = holdings(reader, &list, moment, closes).await;
             let mut prices = daily_prices(reader, &pass.instruments, moment).await;
@@ -815,6 +825,7 @@ async fn gather(
     reader: &Reader,
     moment: &Moment,
     book: Result<LabelBook, Failure>,
+    listing: Listing,
 ) -> Vec<Outcome> {
     let calendar = calendars(reader, moment.now).await;
     let mut outcomes = if calendar.outcome.failures.contains(&Failure::Denied) {
@@ -828,7 +839,7 @@ async fn gather(
         .into_iter()
         .collect()
     } else {
-        account_sources(reader, moment, book, calendar.closes).await
+        account_sources(reader, moment, (book, listing), calendar.closes).await
     };
     let master = if outcomes
         .iter()
@@ -1043,11 +1054,14 @@ impl fmt::Display for Line {
 
 fn screen(outcome: &mut Outcome, guard: &AccountNumbers) {
     let mut dropped = 0_usize;
-    for records in outcome.files.values_mut() {
+    for (file, records) in &mut outcome.files {
         let before = records.len();
-        records.retain(|record| match guard.mentions_value(record, Origin::Toss) {
-            Mention::Clear => true,
-            Mention::Found => false,
+        let kind = *file;
+        records.retain(|record| {
+            match guard.mentions_value(record, Origin::Toss, |field| field_shape(kind, field)) {
+                Mention::Clear => true,
+                Mention::Found => false,
+            }
         });
         dropped = dropped.saturating_add(before.saturating_sub(records.len()));
     }
@@ -1193,7 +1207,37 @@ const fn token_failure(error: TokenError) -> Failure {
     }
 }
 
-async fn account_numbers(reader: &Reader) -> Result<AccountNumbers, Failure> {
+fn account_rows(body: &[u8], observed: Timestamp) -> Result<BrokerAccountRows, Failure> {
+    let parsed: Value = serde_json::from_slice(body).map_err(|_error| Failure::Shape)?;
+    if parsed.get("error").is_some_and(|error| !error.is_null()) {
+        return Err(Failure::Shape);
+    }
+    let rows = parsed
+        .get("result")
+        .and_then(Value::as_array)
+        .ok_or(Failure::Shape)?
+        .iter()
+        .map(|row| {
+            let seq = row.get("accountSeq").and_then(Value::as_i64)?;
+            let kind = row.get("accountType").and_then(Value::as_str)?;
+            let number = row.get("accountNo").and_then(Value::as_str)?;
+            BrokerAccountRow::from_broker_account_result(
+                AccountId::new(seq),
+                BrokerAccountTypeCode::new(kind),
+                BrokerAccountNumberInput::new(number.to_owned()),
+                observed,
+            )
+            .ok()
+        })
+        .collect::<Option<Vec<BrokerAccountRow>>>()
+        .ok_or(Failure::Shape)?;
+    BrokerAccountRows::try_new(rows).map_err(|_error| Failure::Shape)
+}
+
+async fn account_numbers(
+    reader: &Reader,
+    observed: Timestamp,
+) -> Result<(AccountNumbers, BrokerAccountRows), Failure> {
     let response = reader
         .tokens()
         .get(&ReadRequest::new(ReadRoute::Accounts))
@@ -1206,8 +1250,9 @@ async fn account_numbers(reader: &Reader) -> Result<AccountNumbers, Failure> {
                 .port_error(),
         ));
     }
-    AccountNumbers::from_accounts_body(response.body().as_exposed_secret())
-        .map_err(|_error| Failure::Shape)
+    let body = response.body().as_exposed_secret();
+    let numbers = AccountNumbers::from_accounts_body(body).map_err(|_error| Failure::Shape)?;
+    Ok((numbers, account_rows(body, observed)?))
 }
 
 async fn screened_gather(
@@ -1217,13 +1262,15 @@ async fn screened_gather(
     screen: Screen,
 ) -> (Vec<Outcome>, Option<AccountNumbers>) {
     let found = match screen {
-        Screen::Off => Ok(None),
-        Screen::Fetch => account_numbers(reader).await.map(Some),
+        Screen::Off => Ok((Listing::Ask, None)),
+        Screen::Fetch => account_numbers(reader, moment.now)
+            .await
+            .map(|(numbers, rows)| (Listing::Known(rows), Some(numbers))),
     };
     match found {
-        Ok(numbers) => {
+        Ok((listing, numbers)) => {
             let book = LabelBook::open(dir).map_err(Failure::from);
-            (gather(reader, moment, book).await, numbers)
+            (gather(reader, moment, book, listing).await, numbers)
         }
         Err(failure) => (
             Source::ALL

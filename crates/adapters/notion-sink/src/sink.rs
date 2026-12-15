@@ -2,6 +2,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
+use tokio::sync::Mutex;
+
 use application::{
     CollectBatch, CollectRecord, CollectSink, LoadReport, PreparedTables, RowCount, RunLogged,
     RunRecord, SinkFailure, SinkTable, SinkTarget, TableCounts, TableLoad,
@@ -9,7 +11,7 @@ use application::{
 
 use crate::endpoint::NotionEndpoint;
 use crate::http::{BuildError, NotionHttp, NotionToken};
-use crate::load::load_table;
+use crate::load::{Columns, load_table};
 use crate::pace::{PaceClock, RequestPacer};
 use crate::pages::{create_row, deduplicate, existing};
 use crate::run_log::run_row;
@@ -70,9 +72,25 @@ impl NotionPages {
     }
 }
 
+#[derive(Debug, Default)]
+struct CheckedTables {
+    data: BTreeSet<SinkTable>,
+    test: BTreeSet<SinkTable>,
+}
+
+impl CheckedTables {
+    const fn of(&mut self, target: SinkTarget) -> &mut BTreeSet<SinkTable> {
+        match target {
+            SinkTarget::Data => &mut self.data,
+            SinkTarget::Test => &mut self.test,
+        }
+    }
+}
+
 pub struct NotionSink {
     http: NotionHttp,
     pages: NotionPages,
+    checked: Mutex<CheckedTables>,
 }
 
 impl fmt::Debug for NotionSink {
@@ -91,11 +109,24 @@ impl NotionSink {
         Ok(Self {
             http: NotionHttp::new(endpoint, token, RequestPacer::new(clock))?,
             pages,
+            checked: Mutex::new(CheckedTables::default()),
         })
     }
 
     const fn page(&self, target: SinkTarget) -> &NotionPageId {
         self.pages.page(target)
+    }
+
+    async fn mark_checked(&self, target: SinkTarget, table: SinkTable) {
+        self.checked.lock().await.of(target).insert(table);
+    }
+
+    async fn columns(&self, target: SinkTarget, table: SinkTable) -> Columns {
+        if self.checked.lock().await.of(target).contains(&table) {
+            Columns::Checked
+        } else {
+            Columns::Unchecked
+        }
     }
 }
 
@@ -112,6 +143,7 @@ impl CollectSink for NotionSink {
                 create_table(&self.http, page, table).await?;
                 created = created.plus_one();
             }
+            self.mark_checked(target, table).await;
         }
         Ok(PreparedTables {
             created,
@@ -142,11 +174,9 @@ impl CollectSink for NotionSink {
             })
             .collect::<Result<Vec<(SinkTable, &String)>, SinkFailure>>()?;
         let mut report = LoadReport::default();
-        for (table, database_id) in &tables {
-            let _renamed = rename_columns(&self.http, *table, database_id).await?;
-        }
         for (table, database_id) in tables {
-            let counts = load_table(&self.http, table, database_id, batch).await;
+            let columns = self.columns(target, table).await;
+            let counts = load_table(&self.http, (table, database_id), batch, columns).await;
             report.tables.push(TableLoad { table, counts });
         }
         Ok(report)

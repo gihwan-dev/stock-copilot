@@ -158,11 +158,22 @@ pub(crate) async fn rename_columns(
     table: SinkTable,
     database_id: &str,
 ) -> Result<RowCount, SinkFailure> {
+    if renamed_columns(table).is_empty() {
+        return Ok(RowCount::default());
+    }
+    let source = data_source(http, database_id).await?;
+    rename_in_source(http, table, &source).await
+}
+
+pub(crate) async fn rename_in_source(
+    http: &NotionHttp,
+    table: SinkTable,
+    source: &str,
+) -> Result<RowCount, SinkFailure> {
     let columns = renamed_columns(table);
     if columns.is_empty() {
         return Ok(RowCount::default());
     }
-    let source = data_source(http, database_id).await?;
     let url = http.url(&format!("/v1/data_sources/{source}"))?;
     let found = http.call(Verb::Get, &url, None).await?;
     let properties = found

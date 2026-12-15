@@ -1651,4 +1651,216 @@ mod tests {
         );
         assert_renamed_and_loaded(&input_notion, input_exit, &input_out, 3);
     }
+
+    fn route_holdings(setup: &Setup, items: &[Value]) {
+        setup
+            .toss
+            .route("GET", "/api/v1/holdings", None, ok(&holdings(items)));
+    }
+
+    fn trade_of(symbol: &str, kind: &str, day: &str) -> Value {
+        let mut row = trade(
+            kind,
+            ["1", "71500", "71500"],
+            [day, &format!("{day}T06:10:00+09:00")],
+        );
+        row["symbol"] = json!(symbol);
+        row["isinCode"] = json!(format!("KR7{symbol}003"));
+        row
+    }
+
+    fn archived(setup: &Setup, title: &str) -> Vec<String> {
+        setup
+            .notion
+            .rows(TEST_PAGE, title)
+            .into_iter()
+            .filter(|row| row.trashed == FakeTrash::Trashed)
+            .map(|row| row.key)
+            .collect()
+    }
+
+    fn local(setup: &Setup, file: &str) -> String {
+        std::fs::read_to_string(setup.toss_dir().join(file)).expect("local file")
+    }
+
+    fn assert_clean_run(outcome: &Outcome) {
+        assert_eq!(
+            outcome.exit,
+            CollectExit::Success,
+            "{}\n{}",
+            outcome.stdout,
+            outcome.stderr
+        );
+        assert!(
+            !outcome.stdout.contains("계좌번호 일치"),
+            "{}",
+            outcome.stdout
+        );
+    }
+
+    #[test]
+    fn a_held_symbol_ending_like_the_account_tail_is_loaded_and_sync_succeeds() {
+        let setup = Setup::new("symbol-tail", News::Clean);
+        route_holdings(
+            &setup,
+            &[
+                holding_item("005930", "삼성전자", "10"),
+                holding_item("017731", "가상종목", "10"),
+            ],
+        );
+        let first = setup.sync();
+        assert_clean_run(&first);
+        let second = setup.sync();
+        assert_clean_run(&second);
+        assert_eq!(
+            setup.active("현재 보유"),
+            vec!["계좌 1|KR|005930", "계좌 1|KR|017731"]
+        );
+        assert!(local(&setup, "current_holdings.jsonl").contains("\"017731\""));
+        setup.assert_nothing_leaked(&second);
+    }
+
+    #[test]
+    fn selling_one_symbol_and_buying_one_ending_like_the_account_tail_archives_and_loads() {
+        let setup = Setup::new("swap-tail", News::Clean);
+        route_holdings(&setup, &[holding_item("005930", "삼성전자", "10")]);
+        assert_clean_run(&setup.sync());
+        route_holdings(&setup, &[holding_item("017731", "가상종목", "3")]);
+        setup.toss.route(
+            "GET",
+            "/api/v1/transactions",
+            None,
+            ok(&transactions(&[
+                trade_of("017731", "BUY", "2026-03-25"),
+                trade_of("005930", "SELL", "2026-03-24"),
+            ])),
+        );
+        let swapped = setup.sync();
+        assert_clean_run(&swapped);
+        assert_eq!(setup.active("현재 보유"), vec!["계좌 1|KR|017731"]);
+        assert_eq!(archived(&setup, "현재 보유"), vec!["계좌 1|KR|005930"]);
+        let holdings_file = local(&setup, "current_holdings.jsonl");
+        assert!(holdings_file.contains("\"017731\""), "{holdings_file}");
+        assert!(!holdings_file.contains("\"005930\""), "{holdings_file}");
+        let bought = setup
+            .notion
+            .active_rows(TEST_PAGE, "거래 내역")
+            .iter()
+            .filter(|row| row.properties.to_string().contains("017731"))
+            .count();
+        assert_eq!(bought, 1);
+        setup.assert_nothing_leaked(&swapped);
+    }
+
+    #[test]
+    fn an_account_ending_like_a_listed_symbol_keeps_the_instrument_master() {
+        let setup = Setup::new("instrument-tail", News::Clean);
+        setup.toss.route(
+            "GET",
+            "/api/v1/accounts",
+            None,
+            ok(&json!({"result": [
+                {"accountNo": "12345605930", "accountSeq": 413_i64, "accountType": "BROKERAGE"}
+            ]})),
+        );
+        let outcome = setup.sync();
+        assert_clean_run(&outcome);
+        assert!(local(&setup, "instrument.jsonl").contains("\"005930\""));
+        assert!(
+            setup
+                .active("현재 보유")
+                .contains(&String::from("계좌 1|KR|005930"))
+        );
+        assert_notion_lacks(&setup, &["12345605930", "605930"]);
+    }
+
+    #[test]
+    fn names_spelling_the_account_with_spaced_letter_separators_are_held_back() {
+        let setup = Setup::new("spaced-letters", News::Clean);
+        let spelled = "98 \u{3161} 7654 \u{3161} 37 \u{3161} 731";
+        route_holdings(
+            &setup,
+            &[
+                holding_item("005930", "삼성전자", "10"),
+                holding_item("000660", &format!("메모 {spelled}"), "10"),
+            ],
+        );
+        let outcome = setup.sync();
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed, "{spelled}");
+        assert!(
+            line_of(&outcome.stdout, "보유 종목").contains("계좌번호 일치"),
+            "{}",
+            outcome.stdout
+        );
+        assert_notion_lacks(&setup, &[spelled]);
+    }
+
+    #[test]
+    fn held_back_records_leave_a_partial_run_log_row_counting_them_as_failed() {
+        let setup = Setup::new("runlog-held", News::MentionsAccount);
+        route_holdings(
+            &setup,
+            &[
+                holding_item("005930", "삼성전자", "10"),
+                holding_item("000660", "메모 끝 37731", "10"),
+            ],
+        );
+        leave_plain_lines(&setup);
+        let outcome = setup.sync();
+        assert_eq!(
+            outcome.exit,
+            CollectExit::LoadPartiallyFailed,
+            "{}",
+            outcome.stderr
+        );
+        let held: u64 = outcome
+            .stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("  보내지 않음: 계좌번호 일치 "))
+            .unwrap_or_else(|| panic!("no held-back line in {}", outcome.stdout))
+            .parse()
+            .expect("held count");
+        assert!(held > 0);
+        let logs = setup.notion.active_rows(TEST_PAGE, "실행 기록");
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].properties["결과"]["select"]["name"], "일부 실패");
+        assert_eq!(logs[0].properties["실패"]["number"], json!(held));
+    }
+
+    #[test]
+    fn accounts_are_listed_once_for_the_guard_and_the_collection() {
+        let setup = Setup::new("accounts-once", News::Clean);
+        setup.toss.route(
+            "GET",
+            "/api/v1/accounts",
+            None,
+            vec![
+                FakeTossReply::ok(&json!({"result": [
+                    {"accountNo": ACCOUNT_PLAIN, "accountSeq": 413_i64, "accountType": "BROKERAGE"}
+                ]})),
+                FakeTossReply::ok(&accounts()),
+            ],
+        );
+        route_holdings(
+            &setup,
+            &[
+                holding_item("005930", "삼성전자", "10"),
+                holding_item("000660", "SK하이닉스", "10"),
+            ],
+        );
+        let outcome = setup.sync();
+        assert_clean_run(&outcome);
+        let listed = setup
+            .toss
+            .requests()
+            .iter()
+            .filter(|request| request.path() == "/api/v1/accounts")
+            .count();
+        assert_eq!(listed, 1);
+        assert_eq!(
+            setup.active("현재 보유"),
+            vec!["계좌 1|KR|000660", "계좌 1|KR|005930"]
+        );
+        setup.assert_nothing_leaked(&outcome);
+    }
 }

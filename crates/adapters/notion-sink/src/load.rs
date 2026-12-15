@@ -13,7 +13,7 @@ use crate::rows::{
     Row, current_holding_row, disclosure_row, holding_key, news_row, price_row, snapshot_row,
     summary_row, trade_key, transaction_row,
 };
-use crate::tables::data_source;
+use crate::tables::{data_source, rename_in_source};
 use crate::wire::ExistingRow;
 
 pub(crate) fn record_rows(record: &CollectRecord) -> Vec<Result<Row, PropertyError>> {
@@ -266,22 +266,40 @@ async fn fill(
     counts.plus(written)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Columns {
+    Unchecked,
+    Checked,
+}
+
+async fn opened(
+    http: &NotionHttp,
+    (table, database_id): (SinkTable, &str),
+    columns: Columns,
+) -> Result<(String, Existing), application::SinkFailure> {
+    let source = data_source(http, database_id).await?;
+    match columns {
+        Columns::Unchecked => {
+            let _renamed = rename_in_source(http, table, &source).await?;
+        }
+        Columns::Checked => {}
+    }
+    let rows = existing(http, &source).await?;
+    Ok((source, rows))
+}
+
 pub(crate) async fn load_table(
     http: &NotionHttp,
-    table: SinkTable,
-    database_id: &str,
+    (table, database_id): (SinkTable, &str),
     batch: &CollectBatch,
+    columns: Columns,
 ) -> TableCounts {
     let records: Vec<&CollectRecord> = batch
         .as_records()
         .iter()
         .filter(|record| record.table() == table)
         .collect();
-    let prepared = match data_source(http, database_id).await {
-        Ok(source) => existing(http, &source).await.map(|rows| (source, rows)),
-        Err(failure) => Err(failure),
-    };
-    match prepared {
+    match opened(http, (table, database_id), columns).await {
         Ok((source, existing)) => fill(http, table, &source, existing, &records).await,
         Err(_failure) => TableCounts {
             failed: records.iter().fold(RowCount::default(), |sum, record| {

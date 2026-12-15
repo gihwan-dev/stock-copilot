@@ -17,7 +17,7 @@ pub use http::{
     BuildError, MAX_RETRY_AFTER, NOTION_VERSION, NotionToken, RATE_LIMIT_RETRIES, SERVER_RETRIES,
     TokenError,
 };
-pub use outgoing::outgoing_texts;
+pub use outgoing::{OutgoingText, TextShape, outgoing_texts};
 pub use pace::{PaceClock, REQUEST_INTERVAL, RequestPacer};
 pub use properties::{MAX_SELECT_CHARS, MAX_SIGNIFICANT_DIGITS, MAX_TEXT_CHARS};
 pub use schema::{KEY_PROPERTY, LEGACY_TRADE_TIME_PROPERTY, TRADE_TIME_PROPERTY, column_names};

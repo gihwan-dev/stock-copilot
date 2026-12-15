@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use stock_collect::account_guard::{AccountNumbers, GuardError, Mention, Origin};
+    use stock_collect::account_guard::{AccountNumbers, GuardError, Mention, Origin, Shape};
 
     const ACCOUNT: &str = "98765437731";
     const ORIGINS: [Origin; 2] = [Origin::Toss, Origin::Feeds];
@@ -13,7 +13,7 @@ mod tests {
     fn found_everywhere(numbers: &AccountNumbers, spelling: &str) {
         for origin in ORIGINS {
             assert_eq!(
-                numbers.mentions(spelling, origin),
+                numbers.mentions(spelling, origin, Shape::Free),
                 Mention::Found,
                 "{spelling} {origin:?}"
             );
@@ -23,7 +23,7 @@ mod tests {
     fn clear_everywhere(numbers: &AccountNumbers, spelling: &str) {
         for origin in ORIGINS {
             assert_eq!(
-                numbers.mentions(spelling, origin),
+                numbers.mentions(spelling, origin, Shape::Free),
                 Mention::Clear,
                 "{spelling} {origin:?}"
             );
@@ -74,18 +74,136 @@ mod tests {
     }
 
     #[test]
-    fn two_or_more_gap_letters_with_a_letter_among_them_break_the_number() {
+    fn one_letter_mixed_with_spaces_joins_but_two_letters_break_free_text() {
         let numbers = guard();
-        for spelling in ["4377ab31", "4377 a 31", "4377번 31", "987654는 아니고"] {
-            let expected = if spelling.starts_with("987654") {
-                Mention::Found
-            } else {
-                Mention::Clear
-            };
-            for origin in ORIGINS {
-                assert_eq!(numbers.mentions(spelling, origin), expected, "{spelling}");
-            }
+        for spelling in [
+            "98 \u{3161} 7654 \u{3161} 37 \u{3161} 731",
+            "98 - \u{30FC} 7654 \u{30FC} 37 \u{30FC}  731",
+            "4377 a 31",
+            "4377번 31",
+            "4377 * 번 * 31",
+            "987654는 아니고",
+        ] {
+            found_everywhere(&numbers, spelling);
         }
+        for spelling in ["4377ab31", "4377 번호 31", "4377 a b 31", "4377a-b31"] {
+            clear_everywhere(&numbers, spelling);
+        }
+    }
+
+    fn structured_for_both(numbers: &AccountNumbers, spelling: &str, expected: Mention) {
+        for origin in ORIGINS {
+            assert_eq!(
+                numbers.mentions(spelling, origin, Shape::Structured),
+                expected,
+                "{spelling} {origin:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn structured_values_join_only_standard_separators_and_skip_short_tails() {
+        let numbers = guard();
+        for spelling in [
+            "98765437731",
+            "987-65-437731",
+            "987 65 437731",
+            "987.65.437731",
+            "987_65_437731",
+            "987\u{2013}65\u{2014}437731",
+            "계좌 1|KR|437731",
+            "4377 31",
+        ] {
+            structured_for_both(&numbers, spelling, Mention::Found);
+        }
+        for spelling in [
+            "017731",
+            "37731",
+            "계좌 1|KR|017731",
+            "4377a31",
+            "98\u{3161}7654\u{3161}37\u{3161}731",
+            "4377/31",
+            "4377**31",
+            "toss-d3349284b0d49909d209fa1cc67d3acfc94a6d7e57b8030b16c98b7f731af518",
+            "2026-12-15T09:01:02+09:00",
+        ] {
+            structured_for_both(&numbers, spelling, Mention::Clear);
+        }
+        assert_eq!(
+            numbers.mentions("017731", Origin::Toss, Shape::Free),
+            Mention::Found
+        );
+    }
+
+    #[test]
+    fn structured_dates_times_and_prices_never_match_short_tails() {
+        for (account, value) in [
+            ("98765431215", "2026-12-15"),
+            ("98765430900", "2026-12-15T09:01:02+09:00"),
+            ("98765471500", "71500"),
+            ("98765475930", "005930"),
+        ] {
+            let numbers = AccountNumbers::from_numbers([account]).expect("guard");
+            assert_eq!(
+                numbers.mentions(value, Origin::Toss, Shape::Free),
+                Mention::Found,
+                "{value} as free text"
+            );
+            structured_for_both(&numbers, value, Mention::Clear);
+        }
+    }
+
+    #[test]
+    fn a_hex_trade_id_is_not_read_as_an_account_tail() {
+        let numbers = guard();
+        let id = "toss-d3349284b0d49909d209fa1cc67d3acfc94a6d7e57b8030b16c98b7f731af518";
+        assert_eq!(
+            numbers.mentions(id, Origin::Toss, Shape::Free),
+            Mention::Found
+        );
+        structured_for_both(&numbers, id, Mention::Clear);
+    }
+
+    #[test]
+    fn json_fields_take_the_shape_their_name_is_given() {
+        let numbers = guard();
+        let shape = |field: &str| {
+            if ["symbol", "execution_id"].contains(&field) {
+                Shape::Structured
+            } else {
+                Shape::Free
+            }
+        };
+        for origin in ORIGINS {
+            assert_eq!(
+                numbers.mentions_value(
+                    &json!({"symbol": "017731", "execution_id": "toss-7f731af", "name": "가상종목"}),
+                    origin,
+                    shape
+                ),
+                Mention::Clear
+            );
+            assert_eq!(
+                numbers.mentions_value(
+                    &json!({"symbol": "005930", "name": "메모 끝 37731"}),
+                    origin,
+                    shape
+                ),
+                Mention::Found
+            );
+            assert_eq!(
+                numbers.mentions_value(&json!({"holdings": [{"symbol": "437731"}]}), origin, shape),
+                Mention::Found
+            );
+        }
+        assert_eq!(
+            numbers.mentions_value(&json!({"name": "끝 7731"}), Origin::Toss, shape),
+            Mention::Found
+        );
+        assert_eq!(
+            numbers.mentions_value(&json!({"symbol": "7731"}), Origin::Toss, shape),
+            Mention::Clear
+        );
     }
 
     #[test]
@@ -120,12 +238,12 @@ mod tests {
         }
         for spelling in ["끝 7731", "*******7731", "계좌 끝 7731번"] {
             assert_eq!(
-                numbers.mentions(spelling, Origin::Toss),
+                numbers.mentions(spelling, Origin::Toss, Shape::Free),
                 Mention::Found,
                 "{spelling}"
             );
             assert_eq!(
-                numbers.mentions(spelling, Origin::Feeds),
+                numbers.mentions(spelling, Origin::Feeds, Shape::Free),
                 Mention::Clear,
                 "{spelling}"
             );
@@ -171,29 +289,48 @@ mod tests {
 
     #[test]
     fn json_values_are_checked_in_keys_strings_and_numbers() {
+        let free = |_field: &str| Shape::Free;
         let numbers = guard();
         for origin in ORIGINS {
             assert_eq!(
-                numbers.mentions_value(&json!({"account": "계좌 1", "name": "삼성전자"}), origin),
+                numbers.mentions_value(
+                    &json!({"account": "계좌 1", "name": "삼성전자"}),
+                    origin,
+                    free
+                ),
                 Mention::Clear
             );
             assert_eq!(
-                numbers.mentions_value(&json!({"987-65-437731": "x"}), origin),
+                numbers.mentions_value(&json!({"987-65-437731": "x"}), origin, free),
                 Mention::Found
             );
             assert_eq!(
-                numbers.mentions_value(&json!({"items": [{"memo": "메모 987 65 437731"}]}), origin),
+                numbers.mentions_value(
+                    &json!({"items": [{"memo": "메모 987 65 437731"}]}),
+                    origin,
+                    free
+                ),
                 Mention::Found
             );
             assert_eq!(
-                numbers.mentions_value(&json!({"value": 98_765_437_731_u64}), origin),
+                numbers.mentions_value(&json!({"value": 98_765_437_731_u64}), origin, free),
                 Mention::Found
             );
             assert_eq!(
-                numbers.mentions_any(["a", "b", "x-437731"], origin),
+                numbers.mentions_any(
+                    [
+                        (Shape::Free, "a"),
+                        (Shape::Structured, "b"),
+                        (Shape::Structured, "x-437731")
+                    ],
+                    origin
+                ),
                 Mention::Found
             );
-            assert_eq!(numbers.mentions_any(["a", "b"], origin), Mention::Clear);
+            assert_eq!(
+                numbers.mentions_any([(Shape::Free, "a"), (Shape::Free, "b")], origin),
+                Mention::Clear
+            );
         }
     }
 
