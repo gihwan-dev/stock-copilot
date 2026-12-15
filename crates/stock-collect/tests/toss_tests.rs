@@ -760,7 +760,7 @@ mod tests {
             .iter()
             .find(|line| line["side"] == "sell")
             .expect("sell");
-        assert_eq!(sell["executed_at"], "2026-03-19T06:10:00+09:00");
+        assert_eq!(sell["processed_at"], "2026-03-19T06:10:00+09:00");
         assert_eq!(sell["fee_tax"], "2840");
         assert_eq!(sell["amount"], "710000");
         assert_eq!(sell["currency"], "KRW");
@@ -817,11 +817,11 @@ mod tests {
             .iter()
             .find(|line| line["side"] == "sell")
             .expect("sell");
-        let processed_at = sell["executed_at"].as_str().expect("processed");
+        let processed_at = sell["processed_at"].as_str().expect("processed");
         assert!(processed_at.starts_with(settled_on), "{processed_at}");
         assert!(!processed_at.starts_with(traded_on), "{processed_at}");
         assert_eq!(
-            keyed(&trades, &["symbol", "side", "executed_at"]),
+            keyed(&trades, &["symbol", "side", "processed_at"]),
             [
                 "AAPL|buy|2026-03-20T05:40:00+09:00",
                 "005930|sell|2026-03-19T06:10:00+09:00",
@@ -1626,7 +1626,7 @@ mod tests {
         let setup = setup("cancel");
         assert_eq!(setup.run().exit, CollectExit::Success);
         let mut old = setup.lines("transaction.jsonl")[0].clone();
-        old["executed_at"] = json!("2025-06-02T10:00:00+09:00");
+        old["processed_at"] = json!("2025-06-02T10:00:00+09:00");
         old["execution_id"] = json!("toss-outside-window");
         let mut file = setup.read("transaction.jsonl");
         file.push_str(&old.to_string());
@@ -1656,7 +1656,7 @@ mod tests {
         );
         let kept = setup.lines("transaction.jsonl");
         assert_eq!(
-            keyed(&kept, &["symbol", "side", "executed_at"]),
+            keyed(&kept, &["symbol", "side", "processed_at"]),
             [
                 "AAPL|buy|2025-06-02T10:00:00+09:00",
                 "AAPL|buy|2026-03-20T05:40:00+09:00",
@@ -1991,7 +1991,7 @@ mod tests {
         let kept = setup.lines("transaction.jsonl");
         assert_eq!(kept.len(), 3);
         assert_eq!(
-            keyed(&kept, &["symbol", "side", "executed_at"]),
+            keyed(&kept, &["symbol", "side", "processed_at"]),
             [
                 "AAPL|buy|2026-03-20T05:40:00+09:00",
                 "005930|buy|2026-03-18T06:10:00+09:00",
