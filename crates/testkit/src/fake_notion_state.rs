@@ -375,6 +375,134 @@ impl FakeState {
         Reply::ok(self.page_of(pages, start))
     }
 
+    fn property_id(name: &str, config: &Value) -> String {
+        config
+            .get("id")
+            .and_then(Value::as_str)
+            .map_or_else(|| format!("id-{name}"), String::from)
+    }
+
+    fn property_kind(config: &Value) -> String {
+        config
+            .as_object()
+            .and_then(|fields| fields.keys().find(|key| key.as_str() != "id"))
+            .map_or_else(String::new, Clone::clone)
+    }
+
+    fn data_source_json(database: &FakeDatabase) -> Value {
+        let properties: Map<String, Value> = database
+            .schema
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, config)| {
+                (
+                    name.clone(),
+                    json!({
+                        "id": Self::property_id(name, config),
+                        "name": name,
+                        "type": Self::property_kind(config),
+                    }),
+                )
+            })
+            .collect();
+        json!({
+            "object": "data_source",
+            "id": database.source,
+            "properties": properties,
+        })
+    }
+
+    fn data_source(&self, source: &str) -> Reply {
+        self.databases
+            .iter()
+            .find(|database| database.source == source)
+            .map_or_else(
+                || Reply::error(404, "object_not_found"),
+                |database| Reply::ok(Self::data_source_json(database)),
+            )
+    }
+
+    fn renamed_schema(
+        schema: &Value,
+        changes: &Map<String, Value>,
+    ) -> Option<(Value, Vec<(String, String)>)> {
+        let mut next = schema.as_object().cloned()?;
+        let mut moves = Vec::new();
+        for (target, change) in changes {
+            let new_name = change.get("name").and_then(Value::as_str)?;
+            let old_name = next
+                .iter()
+                .find(|(name, config)| {
+                    Self::property_id(name, config) == *target || *name == target
+                })
+                .map(|(name, _config)| name.clone())?;
+            let mut config = next.remove(&old_name)?;
+            let id = Self::property_id(&old_name, &config);
+            if let Some(fields) = config.as_object_mut() {
+                fields.insert(String::from("id"), Value::String(id));
+            }
+            next.insert(String::from(new_name), config);
+            moves.push((old_name, String::from(new_name)));
+        }
+        Some((Value::Object(next), moves))
+    }
+
+    fn patch_data_source(&mut self, source: &str, body: &Value) -> Reply {
+        let Some(index) = self
+            .databases
+            .iter()
+            .position(|database| database.source == source)
+        else {
+            return Reply::error(404, "object_not_found");
+        };
+        let Some(changes) = body.get("properties").and_then(Value::as_object) else {
+            return Reply::error(400, "validation_error");
+        };
+        let Some(current) = self.databases.get(index) else {
+            return Reply::error(404, "object_not_found");
+        };
+        let Some((schema, moves)) = Self::renamed_schema(&current.schema, changes) else {
+            return Reply::error(400, "validation_error");
+        };
+        for (owner, row) in &mut self.rows {
+            if owner == source {
+                Self::move_fields(&mut row.properties, &moves);
+            }
+        }
+        let Some(updated) = self.databases.get_mut(index) else {
+            return Reply::error(404, "object_not_found");
+        };
+        updated.schema = schema;
+        Reply::ok(Self::data_source_json(updated))
+    }
+
+    fn move_fields(properties: &mut Value, moves: &[(String, String)]) {
+        let Some(fields) = properties.as_object_mut() else {
+            return;
+        };
+        for (old_name, new_name) in moves {
+            if let Some(value) = fields.remove(old_name) {
+                fields.insert(new_name.clone(), value);
+            }
+        }
+    }
+
+    fn unknown_property(&self, source: &str, properties: Option<&Value>) -> bool {
+        let Some(schema) = self
+            .databases
+            .iter()
+            .find(|database| database.source == source)
+            .and_then(|database| database.schema.as_object())
+            .filter(|schema| !schema.is_empty())
+        else {
+            return false;
+        };
+        properties
+            .and_then(Value::as_object)
+            .is_some_and(|given| given.keys().any(|name| !schema.contains_key(name)))
+    }
+
     fn create_page(&mut self, body: &Value) -> Reply {
         let Some(source) = body
             .pointer("/parent/data_source_id")
@@ -389,6 +517,9 @@ impl FakeState {
             .any(|database| database.source == source)
         {
             return Reply::error(404, "object_not_found");
+        }
+        if self.unknown_property(&source, body.get("properties")) {
+            return Reply::error(400, "validation_error");
         }
         let properties = self.stored(body.get("properties").unwrap_or(&Value::Null));
         let id = self.next_id();
@@ -411,6 +542,14 @@ impl FakeState {
         let stored_changes = body
             .get("properties")
             .map(|properties| self.stored(properties));
+        let owner = self
+            .rows
+            .iter()
+            .find(|(_owner, row)| row.id == id)
+            .map(|(owner, _row)| owner.clone());
+        if owner.is_some_and(|source| self.unknown_property(&source, body.get("properties"))) {
+            return Reply::error(400, "validation_error");
+        }
         let Some((_owner, row)) = self.rows.iter_mut().find(|(_owner, row)| row.id == id) else {
             return Reply::error(404, "object_not_found");
         };
@@ -538,6 +677,8 @@ impl FakeState {
             ("POST", ["v1", "pages"]) => self.create_page(body),
             ("PATCH", ["v1", "pages", id]) => self.patch_page(id, body),
             ("PATCH", ["v1", "databases", id]) => self.patch_database(id, body),
+            ("GET", ["v1", "data_sources", source]) => self.data_source(source),
+            ("PATCH", ["v1", "data_sources", source]) => self.patch_data_source(source, body),
             _ => Reply::error(400, "invalid_request_url"),
         }
     }

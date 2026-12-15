@@ -10,6 +10,7 @@ use domain::{
 };
 use serde_json::{Value, json};
 
+use crate::account_guard::{AccountNumbers, Mention};
 use crate::env::CollectEnvVar;
 use crate::feeds_progress::PageMark;
 use crate::feeds_store::Arrival;
@@ -27,6 +28,7 @@ pub(crate) enum FeedFailure {
     Internal,
     Rejected,
     Storage,
+    AccountMatch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +47,7 @@ impl FeedFailure {
             | Self::Partial
             | Self::CapReached
             | Self::Internal => Health::Broken,
-            Self::Rejected | Self::Storage => Health::Kept,
+            Self::Rejected | Self::Storage | Self::AccountMatch => Health::Kept,
         }
     }
 }
@@ -62,6 +64,7 @@ impl fmt::Display for FeedFailure {
             Self::Internal => "내부 오류",
             Self::Rejected => "레코드 거부",
             Self::Storage => "저장 실패",
+            Self::AccountMatch => "계좌번호 일치",
         })
     }
 }
@@ -232,6 +235,20 @@ impl Row {
 
     fn skip(&mut self) {
         self.skipped = self.skipped.saturating_add(1);
+    }
+
+    pub(crate) fn screen(&mut self, guard: &AccountNumbers) {
+        let before = self.records.len();
+        self.records
+            .retain(|record| match guard.mentions_value(record) {
+                Mention::Clear => true,
+                Mention::Found => false,
+            });
+        let dropped = before.saturating_sub(self.records.len());
+        if dropped > 0 {
+            self.skipped = self.skipped.saturating_add(dropped);
+            self.fail(FeedFailure::AccountMatch);
+        }
     }
 
     pub(crate) fn offer(&mut self, record: Result<Value, FeedNote>) {

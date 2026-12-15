@@ -1,6 +1,7 @@
 mod endpoint;
 mod http;
 mod load;
+mod outgoing;
 mod pace;
 mod pages;
 mod properties;
@@ -16,8 +17,9 @@ pub use http::{
     BuildError, MAX_RETRY_AFTER, NOTION_VERSION, NotionToken, RATE_LIMIT_RETRIES, SERVER_RETRIES,
     TokenError,
 };
+pub use outgoing::outgoing_texts;
 pub use pace::{PaceClock, REQUEST_INTERVAL, RequestPacer};
 pub use properties::{MAX_SELECT_CHARS, MAX_SIGNIFICANT_DIGITS, MAX_TEXT_CHARS};
-pub use schema::{KEY_PROPERTY, column_names};
+pub use schema::{KEY_PROPERTY, LEGACY_TRADE_TIME_PROPERTY, TRADE_TIME_PROPERTY, column_names};
 pub use sink::{NotionPageId, NotionPages, NotionSink, PageIdError, PagesError};
 pub use wire::MAX_LIST_PAGES;

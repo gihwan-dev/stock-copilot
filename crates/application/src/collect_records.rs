@@ -190,7 +190,7 @@ pub struct AccountSummary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TradeExecution {
     pub execution_id: RecordText,
-    pub executed_at: RecordInstant,
+    pub processed_at: RecordInstant,
     pub account: AccountLabel,
     pub name: BrokerText,
     pub symbol: RecordText,
@@ -201,6 +201,12 @@ pub struct TradeExecution {
     pub amount: DecimalText,
     pub fee_tax: Option<DecimalText>,
     pub currency: Option<BrokerText>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TradeCancel {
+    pub account: AccountLabel,
+    pub execution_id: RecordText,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,6 +250,7 @@ pub enum CollectRecord {
     HoldingSnapshot(HoldingSnapshot),
     AccountSummary(AccountSummary),
     Transaction(TradeExecution),
+    TransactionCancel(TradeCancel),
     Disclosure(DisclosureItem),
     News(NewsItem),
     DailyPrice(DailyPrice),

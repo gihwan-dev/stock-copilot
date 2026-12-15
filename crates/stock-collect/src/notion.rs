@@ -1,21 +1,24 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use application::{
-    Clock, CollectBatch, CollectSink, LoadOutcome, LoadReport, RunOutcome, TableCounts,
-    load_collected,
+    Clock, CollectBatch, CollectRecord, CollectSink, LoadOutcome, LoadReport, PreparedTables,
+    RowCount, RunOutcome, SinkTarget, TableCounts, load_collected,
 };
 use domain::Timestamp;
-use notion_sink::{NotionEndpoint, NotionSink, NotionToken, PaceClock};
+use notion_sink::{NotionEndpoint, NotionSink, NotionToken, PaceClock, outgoing_texts};
 
-use crate::cli::{NotionInitOptions, NotionLoadOptions};
+use crate::account_guard::{AccountNumbers, Mention};
+use crate::cli::{NotionInitOptions, NotionLoadFromOptions, NotionLoadOptions};
 use crate::config::{ConfigError, default_path, read_config};
 use crate::env::{CollectEnvVar, EnvSource};
 use crate::exit::CollectExit;
-use crate::records::parse_jsonl;
+use crate::records::{parse_jsonl, parse_line};
 use crate::secret_store::EnvSecretStore;
+use crate::toss_records::OutFile;
 use crate::write_line;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,11 +70,21 @@ impl CollectPlatform for OfflinePlatform {
     }
 }
 
-struct Context {
+pub(crate) struct Context {
     sink: NotionSink,
     clock: Arc<dyn WallClock>,
     runtime: tokio::runtime::Runtime,
 }
+
+const FOLDER_FILES: [OutFile; 7] = [
+    OutFile::CurrentHoldings,
+    OutFile::HoldingSnapshot,
+    OutFile::Transaction,
+    OutFile::TransactionCancel,
+    OutFile::DailyPrice,
+    OutFile::Disclosure,
+    OutFile::News,
+];
 
 fn fail<Err: Write>(err: &mut Err, message: &str, exit: CollectExit) -> CollectExit {
     write_line(err, message);
@@ -98,7 +111,7 @@ fn config_path(explicit: Option<&Path>, home: Option<&Path>) -> Result<PathBuf, 
     }
 }
 
-fn context<E: EnvSource, P: CollectPlatform, Err: Write>(
+pub(crate) fn context<E: EnvSource, P: CollectPlatform, Err: Write>(
     env: &E,
     platform: &P,
     config: Option<&Path>,
@@ -135,18 +148,33 @@ pub(crate) fn notion_init<E: EnvSource, P: CollectPlatform, Out: Write, Err: Wri
         Ok(context) => context,
         Err(exit) => return exit,
     };
+    prepare(&context, options.target, out, err)
+}
+
+fn write_tables<Out: Write>(tables: &PreparedTables, out: &mut Out) -> std::io::Result<()> {
+    writeln!(
+        out,
+        "노션 DB: 새로 만든 것 {}개, 있던 것 {}개",
+        tables.created, tables.existing
+    )?;
+    if tables.renamed > RowCount::default() {
+        writeln!(out, "노션 DB 열 이름 바꿈: {}개", tables.renamed)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare<Out: Write, Err: Write>(
+    context: &Context,
+    target: SinkTarget,
+    out: &mut Out,
+    err: &mut Err,
+) -> CollectExit {
     match context
         .runtime
-        .block_on(context.sink.prepare_tables(options.target))
+        .block_on(context.sink.prepare_tables(target))
     {
         Ok(tables) => {
-            if writeln!(
-                out,
-                "노션 DB: 새로 만든 것 {}개, 있던 것 {}개",
-                tables.created, tables.existing
-            )
-            .is_ok()
-            {
+            if write_tables(&tables, out).is_ok() {
                 CollectExit::Success
             } else {
                 fail(
@@ -254,4 +282,177 @@ pub(crate) fn notion_load<E: EnvSource, P: CollectPlatform, Out: Write, Err: Wri
         &batch,
     ));
     finish(&outcome, out, err)
+}
+
+#[derive(Debug, Default)]
+struct Gathered {
+    records: Vec<CollectRecord>,
+    files: usize,
+    unreadable: BTreeMap<&'static str, usize>,
+}
+
+impl Gathered {
+    fn unreadable(&mut self, file: OutFile, count: usize) {
+        let total = self.unreadable.entry(file.file_name()).or_insert(0);
+        *total = total.saturating_add(count);
+    }
+
+    fn read(&mut self, folder: &Path, file: OutFile) {
+        let text = match std::fs::read_to_string(folder.join(file.file_name())) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_error) => {
+                self.unreadable(file, 1);
+                return;
+            }
+        };
+        self.files = self.files.saturating_add(1);
+        for (index, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            match parse_line(line, index.saturating_add(1)) {
+                Ok(record) if record_kind(&record) == Some(file) => self.records.push(record),
+                Ok(_) | Err(_) => self.unreadable(file, 1),
+            }
+        }
+    }
+}
+
+const fn record_kind(record: &CollectRecord) -> Option<OutFile> {
+    match record {
+        CollectRecord::CurrentHoldings(_) => Some(OutFile::CurrentHoldings),
+        CollectRecord::HoldingSnapshot(_) => Some(OutFile::HoldingSnapshot),
+        CollectRecord::Transaction(_) => Some(OutFile::Transaction),
+        CollectRecord::TransactionCancel(_) => Some(OutFile::TransactionCancel),
+        CollectRecord::DailyPrice(_) => Some(OutFile::DailyPrice),
+        CollectRecord::Disclosure(_) => Some(OutFile::Disclosure),
+        CollectRecord::News(_) => Some(OutFile::News),
+        CollectRecord::AccountSummary(_) => None,
+    }
+}
+
+fn gather(folders: &[PathBuf]) -> Gathered {
+    let mut gathered = Gathered::default();
+    let mut seen: Vec<&PathBuf> = Vec::new();
+    for folder in folders {
+        if seen.contains(&folder) {
+            continue;
+        }
+        seen.push(folder);
+        for file in FOLDER_FILES {
+            gathered.read(folder, file);
+        }
+    }
+    gathered
+}
+
+fn screened(records: Vec<CollectRecord>, guard: &AccountNumbers) -> (Vec<CollectRecord>, usize) {
+    let mut kept = Vec::new();
+    let mut dropped = 0_usize;
+    for record in records {
+        let texts = outgoing_texts(&record);
+        match guard.mentions_any(texts.iter().map(String::as_str)) {
+            Mention::Clear => kept.push(record),
+            Mention::Found => dropped = dropped.saturating_add(1),
+        }
+    }
+    (kept, dropped)
+}
+
+fn write_held_back<Out: Write>(
+    unreadable: &BTreeMap<&'static str, usize>,
+    dropped: usize,
+    out: &mut Out,
+) -> std::io::Result<()> {
+    for (name, count) in unreadable {
+        writeln!(out, "  읽지 못한 줄: {name} {count}")?;
+    }
+    if dropped > 0 {
+        writeln!(out, "  보내지 않음: 계좌번호 일치 {dropped}")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn load_folders<Out: Write, Err: Write>(
+    context: &Context,
+    target: SinkTarget,
+    (folders, guard): (&[PathBuf], &AccountNumbers),
+    out: &mut Out,
+    err: &mut Err,
+) -> CollectExit {
+    let Gathered {
+        records: found,
+        files,
+        unreadable,
+    } = gather(folders);
+    if files == 0 && unreadable.is_empty() {
+        return fail(
+            err,
+            "폴더에 노션에 넣을 파일이 없습니다. toss 또는 feeds 출력 폴더를 주세요.",
+            CollectExit::InputInvalid,
+        );
+    }
+    let (records, dropped) = screened(found, guard);
+    let batch = match CollectBatch::try_new(records) {
+        Ok(batch) => batch,
+        Err(error) => {
+            return fail(
+                err,
+                &format!("{error} 폴더 전체를 적재하지 않았습니다."),
+                CollectExit::InputInvalid,
+            );
+        }
+    };
+    let Ok(started) = context.clock.read() else {
+        return fail(
+            err,
+            "시스템 시계를 읽지 못해 실행 기록 시각을 정할 수 없습니다. 적재하지 않았습니다.",
+            CollectExit::ClockUnavailable,
+        );
+    };
+    let outcome = context.runtime.block_on(load_collected(
+        &context.sink,
+        &RunClock(started),
+        target,
+        &batch,
+    ));
+    let exit = finish(&outcome, out, err);
+    if write_held_back(&unreadable, dropped, out).is_err() {
+        return fail(
+            err,
+            "표준 출력에 결과를 기록하지 못했습니다.",
+            CollectExit::OutputFailed,
+        );
+    }
+    if exit == CollectExit::Success && (dropped > 0 || !unreadable.is_empty()) {
+        return fail(
+            err,
+            "일부 레코드를 노션에 보내지 않았습니다.",
+            CollectExit::LoadPartiallyFailed,
+        );
+    }
+    exit
+}
+
+pub(crate) fn notion_load_from<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
+    options: &NotionLoadFromOptions,
+    (env, platform): (&E, &P),
+    out: &mut Out,
+    err: &mut Err,
+) -> CollectExit {
+    let context = match context(env, platform, options.config.as_deref(), err) {
+        Ok(context) => context,
+        Err(exit) => return exit,
+    };
+    load_folders(
+        &context,
+        options.target,
+        (
+            std::slice::from_ref(&options.folder),
+            &AccountNumbers::none(),
+        ),
+        out,
+        err,
+    )
 }

@@ -13,7 +13,7 @@ use crate::load::load_table;
 use crate::pace::{PaceClock, RequestPacer};
 use crate::pages::{create_row, deduplicate, existing};
 use crate::run_log::run_row;
-use crate::tables::{create_table, data_source, directory};
+use crate::tables::{create_table, data_source, directory, rename_columns};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotionPageId(String);
@@ -104,8 +104,11 @@ impl CollectSink for NotionSink {
         let page = self.page(target);
         let directory = directory(&self.http, page).await?;
         let mut created = RowCount::default();
+        let mut renamed = RowCount::default();
         for table in SinkTable::ALL {
-            if !directory.contains_key(&table) {
+            if let Some(database_id) = directory.get(&table) {
+                renamed = renamed.plus(rename_columns(&self.http, table, database_id).await?);
+            } else {
                 create_table(&self.http, page, table).await?;
                 created = created.plus_one();
             }
@@ -113,6 +116,7 @@ impl CollectSink for NotionSink {
         Ok(PreparedTables {
             created,
             existing: RowCount::new(directory.len()),
+            renamed,
         })
     }
 

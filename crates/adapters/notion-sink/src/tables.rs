@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use application::{SinkFailure, SinkTable};
+use application::{RowCount, SinkFailure, SinkTable};
 use serde_json::{Value, json};
 
 use crate::http::{CallError, NotionHttp, SERVER_RETRIES, Verb};
-use crate::schema::schema;
+use crate::schema::{renamed_columns, schema};
 use crate::sink::NotionPageId;
 use crate::wire::{Pager, child_database_title, notion_id, results};
 
@@ -151,4 +151,52 @@ pub(crate) async fn create_table(
             return Err(failure);
         }
     }
+}
+
+const MAX_PROPERTY_ID_CHARS: usize = 200;
+
+fn property_id(
+    properties: &serde_json::Map<String, Value>,
+    name: &str,
+) -> Result<Option<String>, SinkFailure> {
+    let Some(found) = properties.get(name) else {
+        return Ok(None);
+    };
+    found
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty() && id.chars().count() <= MAX_PROPERTY_ID_CHARS)
+        .map(|id| Some(String::from(id)))
+        .ok_or(SinkFailure::InvalidResponse)
+}
+
+pub(crate) async fn rename_columns(
+    http: &NotionHttp,
+    table: SinkTable,
+    database_id: &str,
+) -> Result<RowCount, SinkFailure> {
+    let columns = renamed_columns(table);
+    if columns.is_empty() {
+        return Ok(RowCount::default());
+    }
+    let source = data_source(http, database_id).await?;
+    let url = http.url(&format!("/v1/data_sources/{source}"))?;
+    let found = http.call(Verb::Get, &url, None).await?;
+    let properties = found
+        .get("properties")
+        .and_then(Value::as_object)
+        .ok_or(SinkFailure::InvalidResponse)?;
+    let mut renamed = RowCount::default();
+    for (old, new) in columns {
+        if properties.contains_key(*new) {
+            continue;
+        }
+        let Some(id) = property_id(properties, old)? else {
+            continue;
+        };
+        let body = json!({ "properties": { id: { "name": new } } });
+        http.call(Verb::Patch, &url, Some(&body)).await?;
+        renamed = renamed.plus_one();
+    }
+    Ok(renamed)
 }

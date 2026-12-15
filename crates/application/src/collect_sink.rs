@@ -99,7 +99,7 @@ impl CollectRecord {
             Self::CurrentHoldings(_) => SinkTable::CurrentHoldings,
             Self::HoldingSnapshot(_) => SinkTable::HoldingSnapshots,
             Self::AccountSummary(_) => SinkTable::AccountSummaries,
-            Self::Transaction(_) => SinkTable::Transactions,
+            Self::Transaction(_) | Self::TransactionCancel(_) => SinkTable::Transactions,
             Self::Disclosure(_) => SinkTable::Disclosures,
             Self::News(_) => SinkTable::News,
             Self::DailyPrice(_) => SinkTable::DailyPrices,
@@ -232,6 +232,7 @@ impl LoadReport {
 pub struct PreparedTables {
     pub created: RowCount,
     pub existing: RowCount,
+    pub renamed: RowCount,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

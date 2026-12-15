@@ -237,6 +237,10 @@ impl FakeNotion {
         locked(&self.state).page_size = size.max(1);
     }
 
+    pub fn add_database_with_schema(&self, parent: &str, title: &str, schema: &Value) {
+        locked(&self.state).add_database(parent, title, schema.clone());
+    }
+
     pub fn add_database(&self, parent: &str, title: &str) {
         locked(&self.state).add_database(parent, title, Value::Null);
     }

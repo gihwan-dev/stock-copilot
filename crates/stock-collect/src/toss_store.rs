@@ -7,16 +7,17 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::toss_records::{Guard, OutFile, Overlap, WriteMode, key_of};
+use crate::toss_records::{Guard, OutFile, Overlap, TRADE_TIME_KEY, WriteMode, key_of};
 
 const STATE_FILE: &str = "state.json";
 const LABEL_FILE: &str = "accounts.json";
 const LABEL_VERSION: u32 = 1;
-const LABELLED_FILES: [OutFile; 4] = [
+const LABELLED_FILES: [OutFile; 5] = [
     OutFile::CurrentHoldings,
     OutFile::HoldingSnapshot,
     OutFile::Account,
     OutFile::Transaction,
+    OutFile::TransactionCancel,
 ];
 const STATE_VERSION: u32 = 1;
 const DIR_MODE: u32 = 0o700;
@@ -171,7 +172,7 @@ fn existing_lines(file: OutFile, path: &Path) -> Result<Existing, StoreFailure> 
 fn stale(line: &str, prune: &Prune) -> Option<()> {
     let value = serde_json::from_str::<Value>(line).ok()?;
     let account = value.get("account").and_then(Value::as_str)?;
-    let processed = value.get("executed_at").and_then(Value::as_str)?;
+    let processed = value.get(TRADE_TIME_KEY).and_then(Value::as_str)?;
     let held = prune
         .guards
         .iter()
@@ -211,6 +212,24 @@ impl Store {
             *total = total.saturating_add(found.dropped);
         }
         Ok(found.kept)
+    }
+
+    pub(crate) fn withdrawn(
+        &self,
+        file: OutFile,
+        prunes: &[Prune],
+    ) -> Result<Vec<Value>, StoreFailure> {
+        let found = existing_lines(file, &self.dir.join(file.file_name()))?;
+        Ok(found
+            .kept
+            .into_iter()
+            .filter(|(key, line)| {
+                prunes
+                    .iter()
+                    .any(|prune| !prune.keep.contains(key) && stale(line, prune).is_some())
+            })
+            .filter_map(|(_key, line)| serde_json::from_str::<Value>(&line).ok())
+            .collect())
     }
 
     pub(crate) fn prune(&mut self, file: OutFile, prunes: &[Prune]) -> Result<usize, StoreFailure> {

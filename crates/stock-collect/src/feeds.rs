@@ -21,6 +21,7 @@ use sources::{
     build_treasury_yield_url, kst_date, parse_treasury_yield_xml,
 };
 
+use crate::account_guard::AccountNumbers;
 use crate::cli::FeedsOptions;
 use crate::env::{CollectEnvVar, EnvSource};
 use crate::exit::CollectExit;
@@ -52,6 +53,8 @@ const PRESS: [PressMacroSource; 5] = [
     PressMacroSource::BankOfKorea,
     PressMacroSource::FederalReserve,
 ];
+const CLOCK_UNREAD: &str = "시스템 시계를 읽지 못했습니다.";
+const UNPREPARED: &str = "공시·뉴스·거시 수집을 실행할 환경을 준비하지 못했습니다.";
 const NOT_REQUESTED: &str = "공시·뉴스·거시 소스에 요청하지 않았습니다.";
 
 pub struct FeedsRuntime {
@@ -448,7 +451,15 @@ fn store_rows(dir: &Path, rows: &mut [Row]) -> Vec<Option<Counts>> {
     counts
 }
 
-fn store_and_keep(dir: &Path, kit: &Kit<'_>, rows: &mut [Row]) -> Vec<Option<Counts>> {
+fn store_and_keep(
+    dir: &Path,
+    kit: &Kit<'_>,
+    rows: &mut [Row],
+    guard: &AccountNumbers,
+) -> Vec<Option<Counts>> {
+    for row in rows.iter_mut() {
+        row.screen(guard);
+    }
     let counts = store_rows(dir, rows);
     for row in rows.iter_mut() {
         if row.pages.is_empty() || row.failures.contains(&FeedFailure::Storage) {
@@ -676,42 +687,57 @@ pub(crate) fn feeds_collect<E: EnvSource, P: CollectPlatform, Out: Write, Err: W
     out: &mut Out,
     err: &mut Err,
 ) -> CollectExit {
+    feeds_stage(
+        options,
+        (env, platform),
+        (out, err),
+        &AccountNumbers::none(),
+    )
+    .exit
+}
+
+#[derive(Debug)]
+pub(crate) struct FeedsRun {
+    pub(crate) exit: CollectExit,
+    pub(crate) folder: Option<PathBuf>,
+}
+
+impl From<CollectExit> for FeedsRun {
+    fn from(exit: CollectExit) -> Self {
+        Self { exit, folder: None }
+    }
+}
+
+pub(crate) fn feeds_stage<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
+    options: &FeedsOptions,
+    (env, platform): (&E, &P),
+    (out, err): (&mut Out, &mut Err),
+    guard: &AccountNumbers,
+) -> FeedsRun {
     let prepared = match prepare(options, platform, err) {
         Ok(prepared) => prepared,
-        Err(exit) => return exit,
+        Err(exit) => return exit.into(),
     };
     let _lock = match hold(&prepared.out_dir, err) {
         Ok(file) => file,
-        Err(exit) => return exit,
+        Err(exit) => return exit.into(),
     };
     let Some((since, today)) = window(prepared.started) else {
-        return fail(
-            err,
-            "시스템 시계를 읽지 못했습니다.",
-            CollectExit::ClockUnavailable,
-        );
+        return fail(err, CLOCK_UNREAD, CollectExit::ClockUnavailable).into();
     };
     let clock = LiveClock::new(Arc::clone(&prepared.runtime.clock), prepared.started);
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     else {
-        return fail(
-            err,
-            "공시·뉴스·거시 수집을 실행할 환경을 준비하지 못했습니다.",
-            CollectExit::RuntimeUnavailable,
-        );
+        return fail(err, UNPREPARED, CollectExit::RuntimeUnavailable).into();
     };
     let opened = match open(env, &prepared, &clock, &runtime) {
         Ok(opened) => opened,
-        Err((message, exit)) => return fail(err, message, exit),
+        Err((message, exit)) => return fail(err, message, exit).into(),
     };
     let Some(span) = span(&prepared.out_dir, &opened.statuses, prepared.started, today) else {
-        return fail(
-            err,
-            "시스템 시계를 읽지 못했습니다.",
-            CollectExit::ClockUnavailable,
-        );
+        return fail(err, CLOCK_UNREAD, CollectExit::ClockUnavailable).into();
     };
     let kit = Kit {
         started: Started(prepared.started),
@@ -727,14 +753,18 @@ pub(crate) fn feeds_collect<E: EnvSource, P: CollectPlatform, Out: Write, Err: W
         span,
     };
     let mut rows = runtime.block_on(gather(&kit));
-    let counts = store_and_keep(&prepared.out_dir, &kit, &mut rows);
+    let counts = store_and_keep(&prepared.out_dir, &kit, &mut rows, guard);
     runtime.block_on(settle_all(&kit, &mut rows));
-    conclude(
+    let exit = conclude(
         (out, err),
         (&opened.statuses, opened.damaged),
         rows,
         &counts,
-    )
+    );
+    FeedsRun {
+        exit,
+        folder: Some(prepared.out_dir),
+    }
 }
 
 async fn settle_all(kit: &Kit<'_>, rows: &mut [Row]) {

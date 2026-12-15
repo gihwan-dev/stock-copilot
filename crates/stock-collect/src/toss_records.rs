@@ -17,6 +17,7 @@ const DAY_SECONDS: i64 = 86_400;
 const SETTLEMENT_SLACK_SECONDS: u64 = 86_400;
 const DATE_LENGTH: usize = 10;
 const ACCOUNT_DIGITS: u32 = 8;
+pub(crate) const TRADE_TIME_KEY: &str = "executed_at";
 const MASK_MARKS: [char; 5] = ['*', '＊', '●', '•', '○'];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -25,6 +26,7 @@ pub(crate) enum OutFile {
     HoldingSnapshot,
     Account,
     Transaction,
+    TransactionCancel,
     DailyPrice,
     Instrument,
     MarketCalendar,
@@ -53,6 +55,7 @@ impl OutFile {
             Self::HoldingSnapshot => "holding_snapshot.jsonl",
             Self::Account => "account.jsonl",
             Self::Transaction => "transaction.jsonl",
+            Self::TransactionCancel => "transaction_cancelled.jsonl",
             Self::DailyPrice => "daily_price.jsonl",
             Self::Instrument => "instrument.jsonl",
             Self::MarketCalendar => "market_calendar.jsonl",
@@ -67,6 +70,7 @@ impl OutFile {
             Self::CurrentHoldings | Self::Account | Self::Instrument => WriteMode::Replace,
             Self::HoldingSnapshot
             | Self::Transaction
+            | Self::TransactionCancel
             | Self::DailyPrice
             | Self::Disclosure
             | Self::News
@@ -80,6 +84,7 @@ impl OutFile {
             Self::CurrentHoldings
             | Self::HoldingSnapshot
             | Self::Transaction
+            | Self::TransactionCancel
             | Self::DailyPrice
             | Self::Disclosure
             | Self::News => Checked::NotionInput,
@@ -95,6 +100,7 @@ impl OutFile {
             Self::HoldingSnapshot => "holding_snapshot",
             Self::Account => "toss_account",
             Self::Transaction => "transaction",
+            Self::TransactionCancel => "transaction_cancel",
             Self::DailyPrice => "daily_price",
             Self::Instrument => "toss_instrument",
             Self::MarketCalendar => "toss_market_calendar",
@@ -132,7 +138,9 @@ pub(crate) fn key_of(file: OutFile, value: &Value) -> Option<String> {
                 text(holding, "symbol"),
             ])
         }
-        OutFile::Transaction => joined(&[text(value, "account"), text(value, "execution_id")]),
+        OutFile::Transaction | OutFile::TransactionCancel => {
+            joined(&[text(value, "account"), text(value, "execution_id")])
+        }
         OutFile::DailyPrice => joined(&[
             text(value, "date"),
             text(value, "market"),
@@ -147,6 +155,14 @@ pub(crate) fn key_of(file: OutFile, value: &Value) -> Option<String> {
             text(value, "date"),
         ]),
     }
+}
+
+pub(crate) fn cancel_record(trade: &Value) -> Option<Value> {
+    Some(json!({
+        "kind": OutFile::TransactionCancel.kind(),
+        "account": text(trade, "account")?,
+        "execution_id": text(trade, "execution_id")?,
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -496,7 +512,7 @@ impl Guard {
         let same = |expected: Option<&str>, field: &str| {
             expected.is_none_or(|wanted| text(line, field) == Some(wanted))
         };
-        let within = text(line, "executed_at")
+        let within = text(line, TRADE_TIME_KEY)
             .and_then(|value| value.get(..DATE_LENGTH))
             .is_some_and(|day| day >= self.first_day.as_str() && day <= self.last_day.as_str());
         if within
@@ -593,7 +609,7 @@ fn trade_line(
         "execution_id".to_owned(),
         Value::from(format!("toss-{identity}")),
     );
-    line.insert("executed_at".to_owned(), Value::from(processed_at));
+    line.insert(TRADE_TIME_KEY.to_owned(), Value::from(processed_at));
     line.insert("account".to_owned(), Value::from(account));
     line.insert("name".to_owned(), Value::from(found.symbol));
     line.insert("symbol".to_owned(), Value::from(found.symbol));

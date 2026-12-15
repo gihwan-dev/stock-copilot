@@ -5,10 +5,13 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use application::{
-    BrokerRead, EventBus, MarketInfo, PortError, PortErrorKind, SecretKey, TransactionRead,
-    UnavailableCause,
+    BrokerRead, EventBus, MarketInfo, PortError, PortErrorKind, ReadEndpoint, RetryDelay,
+    SecretKey, TransactionRead, UnavailableCause,
 };
-use broker_toss::{RequestWait, TokenManager, TossAccountRead, TossEndpoint, TossHttpClient};
+use broker_toss::{
+    ReadRequest, ReadRoute, RequestWait, TokenError, TokenManager, TossAccountRead, TossEndpoint,
+    TossHttpClient, TossHttpError,
+};
 use domain::{
     AccountId, BrokerAccountKind, Currency, Holding, InstrumentMasterEntry, KnownMarket,
     MarketCalendar, MarketSession, MarketState, MasterInstrumentFacts, QuoteInstrument,
@@ -17,6 +20,7 @@ use domain::{
 };
 use serde_json::Value;
 
+use crate::account_guard::{AccountNumbers, Mention};
 use crate::cli::TossOptions;
 use crate::env::{CollectEnvVar, EnvSource};
 use crate::exit::CollectExit;
@@ -25,11 +29,13 @@ use crate::secret_store::{EnvSecretStore, SecretPresence};
 use crate::toss_lock::acquire;
 use crate::toss_records::{
     Acceptance, AccountFacts, Guard, HeldInstrument, Occurrences, OutFile, TradeRow, accepted,
-    account_record, calendar_records, current_record, date_text, held, holding_line,
+    account_record, calendar_records, cancel_record, current_record, date_text, held, holding_line,
     instrument_key, instrument_record, key_of, kst, kst_date, kst_instant, price_record,
     snapshot_record, trade_record,
 };
-use crate::toss_store::{Completeness, Counts, LabelBook, LabelFailure, Prune, Store, prepare_dir};
+use crate::toss_store::{
+    Completeness, Counts, LabelBook, LabelFailure, Prune, Store, StoreFailure, prepare_dir,
+};
 use crate::toss_support::{
     CollectAuthority, CollectIssuer, LiveClock, QuietRenewal, collect_instrument_id, market_word,
 };
@@ -76,6 +82,7 @@ pub enum Failure {
     Unavailable,
     NoAccount,
     LabelsLost,
+    AccountMatch,
 }
 
 impl fmt::Display for Failure {
@@ -93,6 +100,7 @@ impl fmt::Display for Failure {
             Self::Unavailable => "조회 불가",
             Self::NoAccount => "계좌 없음",
             Self::LabelsLost => "계좌 이름표 분실",
+            Self::AccountMatch => "계좌번호 일치",
         })
     }
 }
@@ -146,6 +154,15 @@ enum Source {
 }
 
 impl Source {
+    const ALL: [Self; 6] = [
+        Self::Holdings,
+        Self::Account,
+        Self::Transactions,
+        Self::DailyPrices,
+        Self::Instruments,
+        Self::Calendar,
+    ];
+
     const fn label(self) -> &'static str {
         match self {
             Self::Holdings => "보유 종목",
@@ -781,7 +798,8 @@ async fn account_sources(
                 | Failure::Upstream
                 | Failure::Unavailable
                 | Failure::NoAccount
-                | Failure::LabelsLost => Failure::Upstream,
+                | Failure::LabelsLost
+                | Failure::AccountMatch => Failure::Upstream,
             };
             vec![
                 Outcome::failed(Source::Holdings, failure),
@@ -830,7 +848,7 @@ fn fail<Err: Write>(err: &mut Err, message: &str, exit: CollectExit) -> CollectE
     exit
 }
 
-fn keys_ready(store: &EnvSecretStore) -> SecretPresence {
+pub(crate) fn keys_ready(store: &EnvSecretStore) -> SecretPresence {
     if [SecretKey::TossClientId, SecretKey::TossClientSecret]
         .into_iter()
         .all(|key| match store.presence(key) {
@@ -844,7 +862,7 @@ fn keys_ready(store: &EnvSecretStore) -> SecretPresence {
     }
 }
 
-fn missing_keys_message() -> String {
+pub(crate) fn missing_keys_message() -> String {
     let names = [CollectEnvVar::TossClientId, CollectEnvVar::TossClientSecret]
         .map(|variable| format!("{variable}({})", variable.keychain_name()))
         .join(", ");
@@ -1023,17 +1041,51 @@ impl fmt::Display for Line {
     }
 }
 
-fn store_outcomes(dir: &Path, outcomes: Vec<Outcome>) -> Vec<Line> {
+fn screen(outcome: &mut Outcome, guard: &AccountNumbers) {
+    let mut dropped = 0_usize;
+    for records in outcome.files.values_mut() {
+        let before = records.len();
+        records.retain(|record| match guard.mentions_value(record) {
+            Mention::Clear => true,
+            Mention::Found => false,
+        });
+        dropped = dropped.saturating_add(before.saturating_sub(records.len()));
+    }
+    if dropped > 0 {
+        outcome.skipped = outcome.skipped.saturating_add(dropped);
+        outcome.fail(Failure::AccountMatch);
+    }
+}
+
+fn withdraw_cancelled(store: &mut Store, prunes: &[Prune]) -> Result<usize, StoreFailure> {
+    let evidence: Vec<Value> = store
+        .withdrawn(OutFile::Transaction, prunes)?
+        .iter()
+        .filter_map(cancel_record)
+        .collect();
+    if !evidence.is_empty() {
+        let _counts = store.save(
+            OutFile::TransactionCancel,
+            &evidence,
+            Completeness::Partial,
+            &BTreeSet::new(),
+        )?;
+    }
+    store.prune(OutFile::Transaction, prunes)
+}
+
+fn store_outcomes(dir: &Path, outcomes: Vec<Outcome>, guard: &AccountNumbers) -> Vec<Line> {
     let mut store = Store::open(dir);
     let mut lines = Vec::new();
     for mut outcome in outcomes {
+        screen(&mut outcome, guard);
         let completeness = if outcome.failures.is_empty() {
             Completeness::Whole
         } else {
             Completeness::Partial
         };
         if !outcome.prunes.is_empty() {
-            match store.prune(OutFile::Transaction, &outcome.prunes) {
+            match withdraw_cancelled(&mut store, &outcome.prunes) {
                 Ok(removed) => outcome.note(Note::Cancelled, removed),
                 Err(_) => outcome.fail(Failure::Storage),
             }
@@ -1092,60 +1144,160 @@ fn verdict(lines: &[Line]) -> CollectExit {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Screen {
+    Off,
+    Fetch,
+}
+
+#[derive(Debug)]
+pub(crate) struct TossRun {
+    pub(crate) exit: CollectExit,
+    pub(crate) guard: Option<AccountNumbers>,
+    pub(crate) folder: Option<PathBuf>,
+}
+
+impl From<CollectExit> for TossRun {
+    fn from(exit: CollectExit) -> Self {
+        Self {
+            exit,
+            guard: None,
+            folder: None,
+        }
+    }
+}
+
+const fn token_failure(error: TokenError) -> Failure {
+    match error {
+        TokenError::Rejected(_)
+        | TokenError::RevokedRepeated
+        | TokenError::MissingCredentials
+        | TokenError::Http(TossHttpError::InvalidCredential) => Failure::Denied,
+        TokenError::InvalidResponse | TokenError::Http(TossHttpError::ResponseTooLarge) => {
+            Failure::Shape
+        }
+        TokenError::Http(TossHttpError::RateLimited) => Failure::Limited,
+        TokenError::Store(_)
+        | TokenError::Http(TossHttpError::InvalidEndpoint | TossHttpError::Configuration) => {
+            Failure::Unavailable
+        }
+        TokenError::Http(TossHttpError::Transport)
+        | TokenError::Renewal
+        | TokenError::Superseded => Failure::Network,
+    }
+}
+
+async fn account_numbers(reader: &Reader) -> Result<AccountNumbers, Failure> {
+    let response = reader
+        .tokens()
+        .get(&ReadRequest::new(ReadRoute::Accounts))
+        .await
+        .map_err(token_failure)?;
+    if !(200..300).contains(&response.status()) {
+        return Err(Failure::from(
+            response
+                .read_error(ReadEndpoint::Accounts, RetryDelay::Unknown)
+                .port_error(),
+        ));
+    }
+    AccountNumbers::from_accounts_body(response.body().as_exposed_secret())
+        .map_err(|_error| Failure::Shape)
+}
+
+async fn screened_gather(
+    reader: &Reader,
+    moment: &Moment,
+    dir: &Path,
+    screen: Screen,
+) -> (Vec<Outcome>, Option<AccountNumbers>) {
+    let found = match screen {
+        Screen::Off => Ok(AccountNumbers::none()),
+        Screen::Fetch => account_numbers(reader).await,
+    };
+    match found {
+        Ok(numbers) => {
+            let book = LabelBook::open(dir).map_err(Failure::from);
+            (gather(reader, moment, book).await, Some(numbers))
+        }
+        Err(failure) => (
+            Source::ALL
+                .map(|source| Outcome::failed(source, failure))
+                .into_iter()
+                .collect(),
+            None,
+        ),
+    }
+}
+
 pub(crate) fn toss_collect<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
     options: &TossOptions,
     (env, platform): (&E, &P),
     out: &mut Out,
     err: &mut Err,
 ) -> CollectExit {
+    toss_stage(options, (env, platform), (out, err), Screen::Off).exit
+}
+
+pub(crate) fn toss_stage<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
+    options: &TossOptions,
+    (env, platform): (&E, &P),
+    (out, err): (&mut Out, &mut Err),
+    screen: Screen,
+) -> TossRun {
     let store = EnvSecretStore::from_env(env);
     match keys_ready(&store) {
         SecretPresence::Present => {}
         SecretPresence::Absent => {
-            return fail(err, &missing_keys_message(), CollectExit::TossKeysMissing);
+            return fail(err, &missing_keys_message(), CollectExit::TossKeysMissing).into();
         }
     }
     let prepared = match prepare(options, platform, err) {
         Ok(prepared) => prepared,
-        Err(exit) => return exit,
+        Err(exit) => return exit.into(),
     };
     let _lock = match acquire(&prepared.lock_path, options.app_stopped) {
         Ok(lock) => lock,
         Err(refusal) => {
-            return fail(err, &refusal.to_string(), CollectExit::TossLockUnavailable);
+            return fail(err, &refusal.to_string(), CollectExit::TossLockUnavailable).into();
         }
     };
     let unavailable = "토스 수집을 실행할 환경을 준비하지 못했습니다. 토스에 요청하지 않았습니다.";
     let clock = LiveClock::new(Arc::clone(&prepared.runtime.clock), prepared.started);
     let Some(reader) = reader(&prepared, store, &clock) else {
-        return fail(err, unavailable, CollectExit::RuntimeUnavailable);
+        return fail(err, unavailable, CollectExit::RuntimeUnavailable).into();
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     else {
-        return fail(err, unavailable, CollectExit::RuntimeUnavailable);
+        return fail(err, unavailable, CollectExit::RuntimeUnavailable).into();
     };
     let (Some(as_of), Some(date)) = (kst_instant(prepared.started), kst_date(prepared.started))
     else {
-        return fail(err, unavailable, CollectExit::ClockUnavailable);
+        return fail(err, unavailable, CollectExit::ClockUnavailable).into();
     };
     let moment = Moment {
         now: prepared.started,
         as_of,
         date,
     };
-    let book = LabelBook::open(&prepared.out_dir).map_err(Failure::from);
-    let outcomes = runtime.block_on(gather(&reader, &moment, book));
-    let lines = store_outcomes(&prepared.out_dir, outcomes);
+    let (outcomes, guard) =
+        runtime.block_on(screened_gather(&reader, &moment, &prepared.out_dir, screen));
+    let none = AccountNumbers::none();
+    let lines = store_outcomes(&prepared.out_dir, outcomes, guard.as_ref().unwrap_or(&none));
     for line in &lines {
         if writeln!(out, "{line}").is_err() {
             return fail(
                 err,
                 "표준 출력에 결과를 기록하지 못했습니다.",
                 CollectExit::OutputFailed,
-            );
+            )
+            .into();
         }
     }
-    verdict(&lines)
+    TossRun {
+        exit: verdict(&lines),
+        guard,
+        folder: Some(prepared.out_dir),
+    }
 }
