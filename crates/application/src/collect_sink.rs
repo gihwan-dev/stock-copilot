@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 
@@ -99,7 +99,7 @@ impl CollectRecord {
             Self::CurrentHoldings(_) => SinkTable::CurrentHoldings,
             Self::HoldingSnapshot(_) => SinkTable::HoldingSnapshots,
             Self::AccountSummary(_) => SinkTable::AccountSummaries,
-            Self::Transaction(_) => SinkTable::Transactions,
+            Self::Transaction(_) | Self::TransactionCancel(_) => SinkTable::Transactions,
             Self::Disclosure(_) => SinkTable::Disclosures,
             Self::News(_) => SinkTable::News,
             Self::DailyPrice(_) => SinkTable::DailyPrices,
@@ -228,10 +228,13 @@ impl LoadReport {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedTables {
     pub created: RowCount,
     pub existing: RowCount,
+    pub renamed: RowCount,
+    pub unrenamed: BTreeMap<SinkTable, SinkFailure>,
+    pub uncreated: BTreeMap<SinkTable, SinkFailure>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

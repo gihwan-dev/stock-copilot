@@ -3,7 +3,7 @@ use std::fmt;
 use application::{
     AccountSummary, BatchError, CollectBatch, CollectRecord, CurrentHoldings, DailyPrice,
     DecimalText, DisclosureItem, HoldingLine, HoldingSnapshot, MarketCode, NewsItem, RecordText,
-    TradeExecution, TradeSide,
+    TradeCancel, TradeExecution, TradeSide,
 };
 use serde::Deserialize;
 
@@ -81,7 +81,8 @@ pub struct SummaryFields {
 #[serde(deny_unknown_fields)]
 pub struct TradeFields {
     pub execution_id: String,
-    pub executed_at: String,
+    #[serde(alias = "executed_at")]
+    pub processed_at: String,
     pub account: String,
     pub name: String,
     pub symbol: String,
@@ -92,6 +93,13 @@ pub struct TradeFields {
     pub amount: String,
     pub fee_tax: Option<String>,
     pub currency: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CancelFields {
+    pub account: String,
+    pub execution_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -140,6 +148,7 @@ pub enum RecordLine {
     HoldingSnapshot(SnapshotFields),
     AccountSummary(SummaryFields),
     Transaction(TradeFields),
+    TransactionCancel(CancelFields),
     Disclosure(DisclosureFields),
     News(NewsFields),
     DailyPrice(PriceFields),
@@ -261,7 +270,7 @@ fn summary(fields: SummaryFields) -> Field<CollectRecord> {
 fn trade(fields: TradeFields) -> Field<CollectRecord> {
     Ok(CollectRecord::Transaction(TradeExecution {
         execution_id: named("execution_id", validate::key_text(fields.execution_id))?,
-        executed_at: named("executed_at", validate::instant(fields.executed_at))?,
+        processed_at: named("processed_at", validate::instant(fields.processed_at))?,
         account: named("account", validate::account(fields.account))?,
         name: named("name", validate::broker_text(fields.name))?,
         symbol: named("symbol", validate::key_text(fields.symbol))?,
@@ -275,6 +284,13 @@ fn trade(fields: TradeFields) -> Field<CollectRecord> {
         amount: decimal("amount", fields.amount)?,
         fee_tax: optional("fee_tax", fields.fee_tax, validate::decimal)?,
         currency: optional("currency", fields.currency, validate::broker_select)?,
+    }))
+}
+
+fn cancel(fields: CancelFields) -> Field<CollectRecord> {
+    Ok(CollectRecord::TransactionCancel(TradeCancel {
+        account: named("account", validate::account(fields.account))?,
+        execution_id: named("execution_id", validate::key_text(fields.execution_id))?,
     }))
 }
 
@@ -346,6 +362,7 @@ fn convert(line: RecordLine) -> Field<CollectRecord> {
         RecordLine::HoldingSnapshot(fields) => snapshot(fields),
         RecordLine::AccountSummary(fields) => summary(fields),
         RecordLine::Transaction(fields) => trade(fields),
+        RecordLine::TransactionCancel(fields) => cancel(fields),
         RecordLine::Disclosure(fields) => disclosure(fields),
         RecordLine::News(fields) => news(fields),
         RecordLine::DailyPrice(fields) => price(fields),

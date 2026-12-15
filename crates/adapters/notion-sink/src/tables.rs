@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use application::{SinkFailure, SinkTable};
+use application::{RowCount, SinkFailure, SinkTable};
 use serde_json::{Value, json};
 
 use crate::http::{CallError, NotionHttp, SERVER_RETRIES, Verb};
-use crate::schema::schema;
+use crate::schema::{renamed_columns, schema};
 use crate::sink::NotionPageId;
 use crate::wire::{Pager, child_database_title, notion_id, results};
 
@@ -151,4 +151,43 @@ pub(crate) async fn create_table(
             return Err(failure);
         }
     }
+}
+
+pub(crate) async fn rename_columns(
+    http: &NotionHttp,
+    table: SinkTable,
+    database_id: &str,
+) -> Result<RowCount, SinkFailure> {
+    if renamed_columns(table).is_empty() {
+        return Ok(RowCount::default());
+    }
+    let source = data_source(http, database_id).await?;
+    rename_in_source(http, table, &source).await
+}
+
+pub(crate) async fn rename_in_source(
+    http: &NotionHttp,
+    table: SinkTable,
+    source: &str,
+) -> Result<RowCount, SinkFailure> {
+    let columns = renamed_columns(table);
+    if columns.is_empty() {
+        return Ok(RowCount::default());
+    }
+    let url = http.url(&format!("/v1/data_sources/{source}"))?;
+    let found = http.call(Verb::Get, &url, None).await?;
+    let properties = found
+        .get("properties")
+        .and_then(Value::as_object)
+        .ok_or(SinkFailure::InvalidResponse)?;
+    let mut renamed = RowCount::default();
+    for (old, new) in columns {
+        if properties.contains_key(*new) || !properties.contains_key(*old) {
+            continue;
+        }
+        let body = json!({ "properties": { *old: { "name": new } } });
+        http.call(Verb::Patch, &url, Some(&body)).await?;
+        renamed = renamed.plus_one();
+    }
+    Ok(renamed)
 }

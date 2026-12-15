@@ -10,6 +10,9 @@ use domain::{
 };
 use serde_json::{Map, Value, json};
 
+use notion_sink::{code_shape, label_shape};
+
+use crate::account_guard::{Shape, guard_shape};
 use crate::records::parse_line;
 
 const KST_SECONDS: i32 = 32_400;
@@ -17,6 +20,8 @@ const DAY_SECONDS: i64 = 86_400;
 const SETTLEMENT_SLACK_SECONDS: u64 = 86_400;
 const DATE_LENGTH: usize = 10;
 const ACCOUNT_DIGITS: u32 = 8;
+pub(crate) const TRADE_TIME_KEY: &str = "processed_at";
+const LEGACY_TRADE_TIME_KEY: &str = "executed_at";
 const MASK_MARKS: [char; 5] = ['*', '＊', '●', '•', '○'];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -25,6 +30,7 @@ pub(crate) enum OutFile {
     HoldingSnapshot,
     Account,
     Transaction,
+    TransactionCancel,
     DailyPrice,
     Instrument,
     MarketCalendar,
@@ -53,6 +59,7 @@ impl OutFile {
             Self::HoldingSnapshot => "holding_snapshot.jsonl",
             Self::Account => "account.jsonl",
             Self::Transaction => "transaction.jsonl",
+            Self::TransactionCancel => "transaction_cancelled.jsonl",
             Self::DailyPrice => "daily_price.jsonl",
             Self::Instrument => "instrument.jsonl",
             Self::MarketCalendar => "market_calendar.jsonl",
@@ -67,6 +74,7 @@ impl OutFile {
             Self::CurrentHoldings | Self::Account | Self::Instrument => WriteMode::Replace,
             Self::HoldingSnapshot
             | Self::Transaction
+            | Self::TransactionCancel
             | Self::DailyPrice
             | Self::Disclosure
             | Self::News
@@ -80,6 +88,7 @@ impl OutFile {
             Self::CurrentHoldings
             | Self::HoldingSnapshot
             | Self::Transaction
+            | Self::TransactionCancel
             | Self::DailyPrice
             | Self::Disclosure
             | Self::News => Checked::NotionInput,
@@ -95,6 +104,7 @@ impl OutFile {
             Self::HoldingSnapshot => "holding_snapshot",
             Self::Account => "toss_account",
             Self::Transaction => "transaction",
+            Self::TransactionCancel => "transaction_cancel",
             Self::DailyPrice => "daily_price",
             Self::Instrument => "toss_instrument",
             Self::MarketCalendar => "toss_market_calendar",
@@ -105,8 +115,122 @@ impl OutFile {
     }
 }
 
+const HOLDING_FIELDS: [&str; 11] = [
+    "kind",
+    "account",
+    "symbol",
+    "market",
+    "quantity",
+    "average_price",
+    "current_price",
+    "market_value_krw",
+    "pnl_krw",
+    "as_of",
+    "date",
+];
+const ACCOUNT_FIELDS: [&str; 3] = ["kind", "as_of", "account"];
+const ACCOUNT_AMOUNT_PREFIXES: [&str; 5] = [
+    "valuation_",
+    "purchase_",
+    "profit_",
+    "daily_profit_",
+    "cash_buying_power_",
+];
+const TRADE_FIELDS: [&str; 14] = [
+    "kind",
+    "execution_id",
+    TRADE_TIME_KEY,
+    LEGACY_TRADE_TIME_KEY,
+    "account",
+    "name",
+    "symbol",
+    "market",
+    "side",
+    "quantity",
+    "price",
+    "amount",
+    "fee_tax",
+    "currency",
+];
+const CANCEL_FIELDS: [&str; 3] = ["kind", "account", "execution_id"];
+const PRICE_FIELDS: [&str; 10] = [
+    "kind", "date", "market", "symbol", "open", "high", "low", "close", "volume", "currency",
+];
+const INSTRUMENT_FIELDS: [&str; 7] = [
+    "kind",
+    "market",
+    "symbol",
+    "listing_market",
+    "security_type",
+    "currency",
+    "share_class",
+];
+const CALENDAR_FIELDS: [&str; 7] = [
+    "kind", "market", "date", "sessions", "state", "start", "end",
+];
+const DISCLOSURE_FIELDS: [&str; 6] = ["kind", "source", "id", "published_at", "symbol", "url"];
+const NEWS_FIELDS: [&str; 5] = ["kind", "source", "id", "published_at", "url"];
+const MACRO_FIELDS: [&str; 6] = ["kind", "source", "series", "date", "value", "unit"];
+
+pub(crate) fn field_shape(file: OutFile, fields: &Map<String, Value>, field: &str) -> Shape {
+    match listed_shape(file, field) {
+        Shape::Free => Shape::Free,
+        Shape::Structured => value_shape(fields, field),
+    }
+}
+
+fn value_shape(fields: &Map<String, Value>, field: &str) -> Shape {
+    let text_of = |name: &str| fields.get(name).and_then(Value::as_str);
+    let shaped = match field {
+        "account" => text_of(field).map(label_shape),
+        "name" => text_of(field)
+            .zip(text_of("symbol"))
+            .map(|(name, symbol)| code_shape(name, symbol)),
+        _ => return Shape::Structured,
+    };
+    shaped.map_or(Shape::Free, guard_shape)
+}
+
+fn listed_shape(file: OutFile, field: &str) -> Shape {
+    let structured: &[&str] = match file {
+        OutFile::CurrentHoldings | OutFile::HoldingSnapshot => &HOLDING_FIELDS,
+        OutFile::Account => {
+            if ACCOUNT_AMOUNT_PREFIXES
+                .iter()
+                .any(|prefix| field.starts_with(prefix))
+            {
+                return Shape::Structured;
+            }
+            &ACCOUNT_FIELDS
+        }
+        OutFile::Transaction => &TRADE_FIELDS,
+        OutFile::TransactionCancel => &CANCEL_FIELDS,
+        OutFile::DailyPrice => &PRICE_FIELDS,
+        OutFile::Instrument => &INSTRUMENT_FIELDS,
+        OutFile::MarketCalendar => &CALENDAR_FIELDS,
+        OutFile::Disclosure => &DISCLOSURE_FIELDS,
+        OutFile::News => &NEWS_FIELDS,
+        OutFile::MacroObservation => &MACRO_FIELDS,
+    };
+    if structured.contains(&field) {
+        Shape::Structured
+    } else {
+        Shape::Free
+    }
+}
+
 fn text<'value>(value: &'value Value, field: &str) -> Option<&'value str> {
     value.get(field).and_then(Value::as_str)
+}
+
+pub(crate) fn trade_time(line: &Value) -> Option<&str> {
+    match (
+        text(line, TRADE_TIME_KEY),
+        text(line, LEGACY_TRADE_TIME_KEY),
+    ) {
+        (Some(found), None) | (None, Some(found)) => Some(found),
+        (Some(_), Some(_)) | (None, None) => None,
+    }
 }
 
 fn joined(parts: &[Option<&str>]) -> Option<String> {
@@ -132,7 +256,9 @@ pub(crate) fn key_of(file: OutFile, value: &Value) -> Option<String> {
                 text(holding, "symbol"),
             ])
         }
-        OutFile::Transaction => joined(&[text(value, "account"), text(value, "execution_id")]),
+        OutFile::Transaction | OutFile::TransactionCancel => {
+            joined(&[text(value, "account"), text(value, "execution_id")])
+        }
         OutFile::DailyPrice => joined(&[
             text(value, "date"),
             text(value, "market"),
@@ -147,6 +273,14 @@ pub(crate) fn key_of(file: OutFile, value: &Value) -> Option<String> {
             text(value, "date"),
         ]),
     }
+}
+
+pub(crate) fn cancel_record(trade: &Value) -> Option<Value> {
+    Some(json!({
+        "kind": OutFile::TransactionCancel.kind(),
+        "account": text(trade, "account")?,
+        "execution_id": text(trade, "execution_id")?,
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -496,7 +630,7 @@ impl Guard {
         let same = |expected: Option<&str>, field: &str| {
             expected.is_none_or(|wanted| text(line, field) == Some(wanted))
         };
-        let within = text(line, "executed_at")
+        let within = trade_time(line)
             .and_then(|value| value.get(..DATE_LENGTH))
             .is_some_and(|day| day >= self.first_day.as_str() && day <= self.last_day.as_str());
         if within
@@ -593,7 +727,7 @@ fn trade_line(
         "execution_id".to_owned(),
         Value::from(format!("toss-{identity}")),
     );
-    line.insert("executed_at".to_owned(), Value::from(processed_at));
+    line.insert(TRADE_TIME_KEY.to_owned(), Value::from(processed_at));
     line.insert("account".to_owned(), Value::from(account));
     line.insert("name".to_owned(), Value::from(found.symbol));
     line.insert("symbol".to_owned(), Value::from(found.symbol));
@@ -704,4 +838,60 @@ pub(crate) fn calendar_records(market: &str, calendar: &MarketCalendar) -> Vec<O
     days.iter()
         .map(|session| session_record(market, session))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Map, Value, json};
+
+    use super::{OutFile, field_shape};
+    use crate::account_guard::Shape;
+
+    fn fields(value: &Value) -> Map<String, Value> {
+        value.as_object().cloned().expect("object")
+    }
+
+    #[test]
+    fn trade_names_and_account_labels_are_structured_only_in_their_own_form() {
+        let coded = fields(&json!({"account": "계좌 1", "name": "005930", "symbol": "005930"}));
+        assert_eq!(
+            field_shape(OutFile::Transaction, &coded, "name"),
+            Shape::Structured
+        );
+        assert_eq!(
+            field_shape(OutFile::Transaction, &coded, "account"),
+            Shape::Structured
+        );
+        assert_eq!(
+            field_shape(OutFile::Transaction, &coded, "symbol"),
+            Shape::Structured
+        );
+        let written =
+            fields(&json!({"account": "끝 37731", "name": "메모 끝 37731", "symbol": "005930"}));
+        assert_eq!(
+            field_shape(OutFile::Transaction, &written, "name"),
+            Shape::Free
+        );
+        assert_eq!(
+            field_shape(OutFile::Transaction, &written, "account"),
+            Shape::Free
+        );
+        assert_eq!(
+            field_shape(OutFile::CurrentHoldings, &written, "account"),
+            Shape::Free
+        );
+        assert_eq!(
+            field_shape(OutFile::TransactionCancel, &written, "account"),
+            Shape::Free
+        );
+        let other = fields(&json!({"name": "017731", "symbol": "005930"}));
+        assert_eq!(
+            field_shape(OutFile::Transaction, &other, "name"),
+            Shape::Free
+        );
+        assert_eq!(
+            field_shape(OutFile::Transaction, &other, "memo"),
+            Shape::Free
+        );
+    }
 }

@@ -1,6 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
+
+use tokio::sync::Mutex;
 
 use application::{
     CollectBatch, CollectRecord, CollectSink, LoadReport, PreparedTables, RowCount, RunLogged,
@@ -9,11 +11,11 @@ use application::{
 
 use crate::endpoint::NotionEndpoint;
 use crate::http::{BuildError, NotionHttp, NotionToken};
-use crate::load::load_table;
+use crate::load::{Columns, all_failed, load_table};
 use crate::pace::{PaceClock, RequestPacer};
 use crate::pages::{create_row, deduplicate, existing};
 use crate::run_log::run_row;
-use crate::tables::{create_table, data_source, directory};
+use crate::tables::{create_table, data_source, directory, rename_columns};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotionPageId(String);
@@ -70,9 +72,25 @@ impl NotionPages {
     }
 }
 
+#[derive(Debug, Default)]
+struct CheckedTables {
+    data: BTreeMap<SinkTable, Columns>,
+    test: BTreeMap<SinkTable, Columns>,
+}
+
+impl CheckedTables {
+    const fn of(&mut self, target: SinkTarget) -> &mut BTreeMap<SinkTable, Columns> {
+        match target {
+            SinkTarget::Data => &mut self.data,
+            SinkTarget::Test => &mut self.test,
+        }
+    }
+}
+
 pub struct NotionSink {
     http: NotionHttp,
     pages: NotionPages,
+    checked: Mutex<CheckedTables>,
 }
 
 impl fmt::Debug for NotionSink {
@@ -91,12 +109,32 @@ impl NotionSink {
         Ok(Self {
             http: NotionHttp::new(endpoint, token, RequestPacer::new(clock))?,
             pages,
+            checked: Mutex::new(CheckedTables::default()),
         })
     }
 
     const fn page(&self, target: SinkTarget) -> &NotionPageId {
         self.pages.page(target)
     }
+
+    async fn mark(&self, target: SinkTarget, table: SinkTable, columns: Columns) {
+        self.checked.lock().await.of(target).insert(table, columns);
+    }
+
+    async fn columns(&self, target: SinkTarget, table: SinkTable) -> Columns {
+        self.checked
+            .lock()
+            .await
+            .of(target)
+            .get(&table)
+            .copied()
+            .unwrap_or(Columns::Unchecked)
+    }
+}
+
+enum Step {
+    Created(Result<(), SinkFailure>),
+    Renamed(Result<RowCount, SinkFailure>),
 }
 
 impl CollectSink for NotionSink {
@@ -104,15 +142,42 @@ impl CollectSink for NotionSink {
         let page = self.page(target);
         let directory = directory(&self.http, page).await?;
         let mut created = RowCount::default();
+        let mut renamed = RowCount::default();
+        let mut unrenamed = BTreeMap::new();
+        let mut uncreated = BTreeMap::new();
         for table in SinkTable::ALL {
-            if !directory.contains_key(&table) {
-                create_table(&self.http, page, table).await?;
-                created = created.plus_one();
-            }
+            let step = match directory.get(&table) {
+                Some(database_id) => {
+                    Step::Renamed(rename_columns(&self.http, table, database_id).await)
+                }
+                None => Step::Created(create_table(&self.http, page, table).await),
+            };
+            let columns = match step {
+                Step::Created(Ok(())) => {
+                    created = created.plus_one();
+                    Columns::Checked
+                }
+                Step::Renamed(Ok(count)) => {
+                    renamed = renamed.plus(count);
+                    Columns::Checked
+                }
+                Step::Created(Err(failure)) => {
+                    uncreated.insert(table, failure);
+                    Columns::Uncreated
+                }
+                Step::Renamed(Err(failure)) => {
+                    unrenamed.insert(table, failure);
+                    Columns::Unrenamed
+                }
+            };
+            self.mark(target, table, columns).await;
         }
         Ok(PreparedTables {
             created,
             existing: RowCount::new(directory.len()),
+            renamed,
+            unrenamed,
+            uncreated,
         })
     }
 
@@ -127,19 +192,32 @@ impl CollectSink for NotionSink {
             .iter()
             .map(CollectRecord::table)
             .collect();
-        let tables = SinkTable::LOADED
-            .into_iter()
-            .filter(|table| needed.contains(table))
-            .map(|table| {
-                directory
-                    .get(&table)
-                    .map(|database_id| (table, database_id))
-                    .ok_or(SinkFailure::TablesMissing)
-            })
-            .collect::<Result<Vec<(SinkTable, &String)>, SinkFailure>>()?;
+        let mut tables = Vec::new();
+        for table in SinkTable::LOADED {
+            if !needed.contains(&table) {
+                continue;
+            }
+            let columns = self.columns(target, table).await;
+            let found = directory.get(&table);
+            match (found, columns) {
+                (
+                    Some(_),
+                    Columns::Unchecked | Columns::Checked | Columns::Unrenamed | Columns::Uncreated,
+                )
+                | (None, Columns::Uncreated) => tables.push((table, found, columns)),
+                (None, Columns::Unchecked | Columns::Checked | Columns::Unrenamed) => {
+                    return Err(SinkFailure::TablesMissing);
+                }
+            }
+        }
         let mut report = LoadReport::default();
-        for (table, database_id) in tables {
-            let counts = load_table(&self.http, table, database_id, batch).await;
+        for (table, found, columns) in tables {
+            let counts = match found {
+                Some(database_id) => {
+                    load_table(&self.http, (table, database_id), batch, columns).await
+                }
+                None => all_failed(table, batch),
+            };
             report.tables.push(TableLoad { table, counts });
         }
         Ok(report)

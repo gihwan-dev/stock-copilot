@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use application::{
     AccountLabel, CollectBatch, CollectRecord, CurrentHoldings, RowCount, SinkTable, TableCounts,
-    TableWriteMode,
+    TableWriteMode, TradeCancel,
 };
 use serde_json::json;
 
@@ -11,12 +11,12 @@ use crate::pages::{Existing, create_row, deduplicate, existing, patch_page, tras
 use crate::properties::PropertyError;
 use crate::rows::{
     Row, current_holding_row, disclosure_row, holding_key, news_row, price_row, snapshot_row,
-    summary_row, transaction_row,
+    summary_row, trade_key, transaction_row,
 };
-use crate::tables::data_source;
+use crate::tables::{data_source, rename_in_source};
 use crate::wire::ExistingRow;
 
-fn record_rows(record: &CollectRecord) -> Vec<Result<Row, PropertyError>> {
+pub(crate) fn record_rows(record: &CollectRecord) -> Vec<Result<Row, PropertyError>> {
     match record {
         CollectRecord::CurrentHoldings(holdings) => holdings
             .holdings
@@ -30,9 +30,23 @@ fn record_rows(record: &CollectRecord) -> Vec<Result<Row, PropertyError>> {
         )],
         CollectRecord::AccountSummary(summary) => vec![summary_row(summary)],
         CollectRecord::Transaction(trade) => vec![transaction_row(trade)],
+        CollectRecord::TransactionCancel(_) => Vec::new(),
         CollectRecord::Disclosure(item) => vec![disclosure_row(item)],
         CollectRecord::News(item) => vec![news_row(item)],
         CollectRecord::DailyPrice(price) => vec![price_row(price)],
+    }
+}
+
+fn planned_rows(record: &CollectRecord) -> RowCount {
+    match record {
+        CollectRecord::TransactionCancel(_) => RowCount::new(1),
+        CollectRecord::CurrentHoldings(_)
+        | CollectRecord::HoldingSnapshot(_)
+        | CollectRecord::AccountSummary(_)
+        | CollectRecord::Transaction(_)
+        | CollectRecord::Disclosure(_)
+        | CollectRecord::News(_)
+        | CollectRecord::DailyPrice(_) => RowCount::new(record_rows(record).len()),
     }
 }
 
@@ -135,7 +149,7 @@ fn split_holdings<'batch>(
         if let CollectRecord::CurrentHoldings(current) = record {
             holdings.push(current);
         } else {
-            counts.failed = counts.failed.plus(RowCount::new(record_rows(record).len()));
+            counts.failed = counts.failed.plus(planned_rows(record));
         }
     }
     holdings
@@ -168,6 +182,68 @@ async fn overwrite(
     counts
 }
 
+fn cancels_of<'batch>(records: &[&'batch CollectRecord]) -> Vec<&'batch TradeCancel> {
+    records
+        .iter()
+        .filter_map(|record| match record {
+            CollectRecord::TransactionCancel(cancel) => Some(cancel),
+            CollectRecord::CurrentHoldings(_)
+            | CollectRecord::HoldingSnapshot(_)
+            | CollectRecord::AccountSummary(_)
+            | CollectRecord::Transaction(_)
+            | CollectRecord::Disclosure(_)
+            | CollectRecord::News(_)
+            | CollectRecord::DailyPrice(_) => None,
+        })
+        .collect()
+}
+
+fn traded_keys(records: &[&CollectRecord]) -> BTreeSet<String> {
+    records
+        .iter()
+        .filter_map(|record| match record {
+            CollectRecord::Transaction(trade) => {
+                trade_key(&trade.account, &trade.execution_id).ok()
+            }
+            CollectRecord::CurrentHoldings(_)
+            | CollectRecord::HoldingSnapshot(_)
+            | CollectRecord::AccountSummary(_)
+            | CollectRecord::TransactionCancel(_)
+            | CollectRecord::Disclosure(_)
+            | CollectRecord::News(_)
+            | CollectRecord::DailyPrice(_) => None,
+        })
+        .collect()
+}
+
+async fn withdraw(
+    http: &NotionHttp,
+    existing: &Existing,
+    records: &[&CollectRecord],
+) -> TableCounts {
+    let mut counts = TableCounts::default();
+    let traded = traded_keys(records);
+    for cancel in cancels_of(records) {
+        let Ok(key) = trade_key(&cancel.account, &cancel.execution_id) else {
+            add_failed(&mut counts);
+            continue;
+        };
+        let pages: Vec<String> = existing
+            .get(&key)
+            .filter(|_pages| !traded.contains(&key))
+            .into_iter()
+            .flatten()
+            .map(|page| page.page_id.clone())
+            .collect();
+        if pages.is_empty() {
+            counts.skipped = counts.skipped.plus_one();
+        } else {
+            archive(http, pages, &mut counts).await;
+        }
+    }
+    counts
+}
+
 async fn fill(
     http: &NotionHttp,
     table: SinkTable,
@@ -178,7 +254,10 @@ async fn fill(
     let mut counts = TableCounts::default();
     let unique = deduplicate(http, existing, &mut counts).await;
     let written = match table.write_mode() {
-        TableWriteMode::AppendOnly => append(http, source, &unique, records).await,
+        TableWriteMode::AppendOnly => {
+            let added = append(http, source, &unique, records).await;
+            added.plus(withdraw(http, &unique, records).await)
+        }
         TableWriteMode::Overwrite => {
             let holdings = split_holdings(records, &mut counts);
             overwrite(http, source, unique, &holdings).await
@@ -187,26 +266,72 @@ async fn fill(
     counts.plus(written)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Columns {
+    Unchecked,
+    Checked,
+    Unrenamed,
+    Uncreated,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Rename {
+    Ask,
+    Skip,
+}
+
+async fn opened(
+    http: &NotionHttp,
+    (table, database_id): (SinkTable, &str),
+    rename: Rename,
+) -> Result<(String, Existing), application::SinkFailure> {
+    let source = data_source(http, database_id).await?;
+    match rename {
+        Rename::Ask => {
+            let _renamed = rename_in_source(http, table, &source).await?;
+        }
+        Rename::Skip => {}
+    }
+    let rows = existing(http, &source).await?;
+    Ok((source, rows))
+}
+
+pub(crate) fn all_failed(table: SinkTable, batch: &CollectBatch) -> TableCounts {
+    TableCounts {
+        failed: batch
+            .as_records()
+            .iter()
+            .filter(|record| record.table() == table)
+            .fold(RowCount::default(), |sum, record| {
+                sum.plus(planned_rows(record))
+            }),
+        ..TableCounts::default()
+    }
+}
+
 pub(crate) async fn load_table(
     http: &NotionHttp,
-    table: SinkTable,
-    database_id: &str,
+    (table, database_id): (SinkTable, &str),
     batch: &CollectBatch,
+    columns: Columns,
 ) -> TableCounts {
     let records: Vec<&CollectRecord> = batch
         .as_records()
         .iter()
         .filter(|record| record.table() == table)
         .collect();
-    let prepared = match data_source(http, database_id).await {
-        Ok(source) => existing(http, &source).await.map(|rows| (source, rows)),
-        Err(failure) => Err(failure),
+    let prepared = match columns {
+        Columns::Unrenamed => None,
+        Columns::Unchecked | Columns::Uncreated => {
+            opened(http, (table, database_id), Rename::Ask).await.ok()
+        }
+        Columns::Checked => opened(http, (table, database_id), Rename::Skip).await.ok(),
     };
     match prepared {
-        Ok((source, existing)) => fill(http, table, &source, existing, &records).await,
-        Err(_failure) => TableCounts {
+        Some((source, existing)) => fill(http, table, &source, existing, &records).await,
+        None => TableCounts {
             failed: records.iter().fold(RowCount::default(), |sum, record| {
-                sum.plus(RowCount::new(record_rows(record).len()))
+                sum.plus(planned_rows(record))
             }),
             ..TableCounts::default()
         },

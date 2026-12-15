@@ -1,21 +1,25 @@
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use application::{
-    Clock, CollectBatch, CollectSink, LoadOutcome, LoadReport, RunOutcome, TableCounts,
-    load_collected,
+    Clock, CollectBatch, CollectRecord, CollectSink, LoadOutcome, LoadReport, PreparedTables,
+    RowCount, RunOutcome, RunRecord, SinkTable, SinkTarget, TableCounts, TableLoad, load_collected,
 };
 use domain::Timestamp;
-use notion_sink::{NotionEndpoint, NotionSink, NotionToken, PaceClock};
+use notion_sink::{NotionEndpoint, NotionSink, NotionToken, PaceClock, outgoing_texts};
 
-use crate::cli::{NotionInitOptions, NotionLoadOptions};
+use crate::account_guard::{AccountNumbers, Mention, Origin, guard_shape};
+use crate::cli::{NotionInitOptions, NotionLoadFromOptions, NotionLoadOptions};
 use crate::config::{ConfigError, default_path, read_config};
 use crate::env::{CollectEnvVar, EnvSource};
 use crate::exit::CollectExit;
-use crate::records::parse_jsonl;
+use crate::records::{parse_jsonl, parse_line};
 use crate::secret_store::EnvSecretStore;
+use crate::toss_records::OutFile;
 use crate::write_line;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,11 +71,21 @@ impl CollectPlatform for OfflinePlatform {
     }
 }
 
-struct Context {
+pub(crate) struct Context {
     sink: NotionSink,
     clock: Arc<dyn WallClock>,
     runtime: tokio::runtime::Runtime,
 }
+
+const FOLDER_FILES: [OutFile; 7] = [
+    OutFile::CurrentHoldings,
+    OutFile::HoldingSnapshot,
+    OutFile::Transaction,
+    OutFile::TransactionCancel,
+    OutFile::DailyPrice,
+    OutFile::Disclosure,
+    OutFile::News,
+];
 
 fn fail<Err: Write>(err: &mut Err, message: &str, exit: CollectExit) -> CollectExit {
     write_line(err, message);
@@ -98,7 +112,7 @@ fn config_path(explicit: Option<&Path>, home: Option<&Path>) -> Result<PathBuf, 
     }
 }
 
-fn context<E: EnvSource, P: CollectPlatform, Err: Write>(
+pub(crate) fn context<E: EnvSource, P: CollectPlatform, Err: Write>(
     env: &E,
     platform: &P,
     config: Option<&Path>,
@@ -135,28 +149,80 @@ pub(crate) fn notion_init<E: EnvSource, P: CollectPlatform, Out: Write, Err: Wri
         Ok(context) => context,
         Err(exit) => return exit,
     };
+    let (exit, _readiness) = prepare(&context, options.target, out, err);
+    exit
+}
+
+fn write_tables<Out: Write>(tables: &PreparedTables, out: &mut Out) -> std::io::Result<()> {
+    writeln!(
+        out,
+        "노션 DB: 새로 만든 것 {}개, 있던 것 {}개",
+        tables.created, tables.existing
+    )?;
+    if tables.renamed > RowCount::default() {
+        writeln!(out, "노션 DB 열 이름 바꿈: {}개", tables.renamed)?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Readiness {
+    Loadable,
+    Unloadable,
+}
+
+fn prepared_exit<Err: Write>(tables: &PreparedTables, err: &mut Err) -> CollectExit {
+    for (table, failure) in &tables.uncreated {
+        write_line(
+            err,
+            &format!(
+                "노션 DB '{table}'를 만들지 못했습니다. {failure} 다시 실행하면 마저 만듭니다."
+            ),
+        );
+    }
+    for (table, failure) in &tables.unrenamed {
+        write_line(
+            err,
+            &format!(
+                "노션 DB '{table}'의 열 이름을 바꾸지 못했습니다. {failure} 다시 실행하면 마저 바꿉니다."
+            ),
+        );
+    }
+    if tables.unrenamed.is_empty() && tables.uncreated.is_empty() {
+        CollectExit::Success
+    } else {
+        CollectExit::NotionFailed
+    }
+}
+
+pub(crate) fn prepare<Out: Write, Err: Write>(
+    context: &Context,
+    target: SinkTarget,
+    out: &mut Out,
+    err: &mut Err,
+) -> (CollectExit, Readiness) {
     match context
         .runtime
-        .block_on(context.sink.prepare_tables(options.target))
+        .block_on(context.sink.prepare_tables(target))
     {
         Ok(tables) => {
-            if writeln!(
-                out,
-                "노션 DB: 새로 만든 것 {}개, 있던 것 {}개",
-                tables.created, tables.existing
-            )
-            .is_ok()
-            {
-                CollectExit::Success
+            if write_tables(&tables, out).is_ok() {
+                (prepared_exit(&tables, err), Readiness::Loadable)
             } else {
-                fail(
-                    err,
-                    "표준 출력에 결과를 기록하지 못했습니다.",
-                    CollectExit::OutputFailed,
+                (
+                    fail(
+                        err,
+                        "표준 출력에 결과를 기록하지 못했습니다.",
+                        CollectExit::OutputFailed,
+                    ),
+                    Readiness::Unloadable,
                 )
             }
         }
-        Err(failure) => fail(err, &failure.to_string(), CollectExit::NotionFailed),
+        Err(failure) => (
+            fail(err, &failure.to_string(), CollectExit::NotionFailed),
+            Readiness::Unloadable,
+        ),
     }
 }
 
@@ -192,7 +258,7 @@ fn write_report<Out: Write>(report: &LoadReport, out: &mut Out) -> std::io::Resu
 }
 
 fn finish<Out: Write, Err: Write>(
-    outcome: &LoadOutcome,
+    (outcome, held): (&LoadOutcome, RowCount),
     out: &mut Out,
     err: &mut Err,
 ) -> CollectExit {
@@ -218,9 +284,14 @@ fn finish<Out: Write, Err: Write>(
     }
     match report.outcome() {
         RunOutcome::Succeeded => CollectExit::Success,
-        RunOutcome::PartiallyFailed | RunOutcome::Failed => fail(
+        RunOutcome::PartiallyFailed | RunOutcome::Failed if report.totals().failed > held => fail(
             err,
             "일부 행을 적재하지 못했습니다. 같은 입력으로 다시 실행하면 빠진 행만 채웁니다.",
+            CollectExit::LoadPartiallyFailed,
+        ),
+        RunOutcome::PartiallyFailed | RunOutcome::Failed => fail(
+            err,
+            "일부 레코드를 노션에 보내지 않았습니다.",
             CollectExit::LoadPartiallyFailed,
         ),
     }
@@ -253,5 +324,316 @@ pub(crate) fn notion_load<E: EnvSource, P: CollectPlatform, Out: Write, Err: Wri
         options.target,
         &batch,
     ));
-    finish(&outcome, out, err)
+    finish((&outcome, RowCount::default()), out, err)
+}
+
+#[derive(Debug, Default)]
+struct Gathered {
+    records: Vec<CollectRecord>,
+    files: usize,
+    unreadable: BTreeMap<OutFile, usize>,
+}
+
+impl Gathered {
+    fn unreadable(&mut self, file: OutFile, count: usize) {
+        let total = self.unreadable.entry(file).or_insert(0);
+        *total = total.saturating_add(count);
+    }
+
+    fn read(&mut self, folder: &Path, file: OutFile) {
+        let text = match std::fs::read_to_string(folder.join(file.file_name())) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_error) => {
+                self.unreadable(file, 1);
+                return;
+            }
+        };
+        self.files = self.files.saturating_add(1);
+        for (index, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            match parse_line(line, index.saturating_add(1)) {
+                Ok(record) => match record_kind(&record).cmp(&Some(file)) {
+                    Ordering::Equal => self.records.push(record),
+                    Ordering::Less | Ordering::Greater => self.unreadable(file, 1),
+                },
+                Err(_) => self.unreadable(file, 1),
+            }
+        }
+    }
+}
+
+const fn record_kind(record: &CollectRecord) -> Option<OutFile> {
+    match record {
+        CollectRecord::CurrentHoldings(_) => Some(OutFile::CurrentHoldings),
+        CollectRecord::HoldingSnapshot(_) => Some(OutFile::HoldingSnapshot),
+        CollectRecord::Transaction(_) => Some(OutFile::Transaction),
+        CollectRecord::TransactionCancel(_) => Some(OutFile::TransactionCancel),
+        CollectRecord::DailyPrice(_) => Some(OutFile::DailyPrice),
+        CollectRecord::Disclosure(_) => Some(OutFile::Disclosure),
+        CollectRecord::News(_) => Some(OutFile::News),
+        CollectRecord::AccountSummary(_) => None,
+    }
+}
+
+const fn origin(record: &CollectRecord) -> Origin {
+    match record {
+        CollectRecord::CurrentHoldings(_)
+        | CollectRecord::HoldingSnapshot(_)
+        | CollectRecord::Transaction(_)
+        | CollectRecord::TransactionCancel(_)
+        | CollectRecord::DailyPrice(_)
+        | CollectRecord::AccountSummary(_) => Origin::Toss,
+        CollectRecord::Disclosure(_) | CollectRecord::News(_) => Origin::Feeds,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    Clean,
+    OutputLost,
+    Troubled,
+}
+
+pub(crate) const fn standing(exit: CollectExit) -> Standing {
+    match exit {
+        CollectExit::Success => Standing::Clean,
+        CollectExit::OutputFailed => Standing::OutputLost,
+        CollectExit::UsageError
+        | CollectExit::RequiredEnvMissing
+        | CollectExit::NotionTokenMissing
+        | CollectExit::ConfigInvalid
+        | CollectExit::InputInvalid
+        | CollectExit::NotionFailed
+        | CollectExit::LoadPartiallyFailed
+        | CollectExit::RuntimeUnavailable
+        | CollectExit::ClockUnavailable
+        | CollectExit::TossKeysMissing
+        | CollectExit::TossLockUnavailable
+        | CollectExit::TossFailed
+        | CollectExit::FeedsFailed => Standing::Troubled,
+    }
+}
+
+fn gather(folders: &[PathBuf]) -> Gathered {
+    let mut gathered = Gathered::default();
+    let mut seen: Vec<&PathBuf> = Vec::new();
+    for folder in folders {
+        if seen.contains(&folder) {
+            continue;
+        }
+        seen.push(folder);
+        for file in FOLDER_FILES {
+            gathered.read(folder, file);
+        }
+    }
+    gathered
+}
+
+const fn loaded_table(file: OutFile) -> Option<SinkTable> {
+    match file {
+        OutFile::CurrentHoldings => Some(SinkTable::CurrentHoldings),
+        OutFile::HoldingSnapshot => Some(SinkTable::HoldingSnapshots),
+        OutFile::Transaction | OutFile::TransactionCancel => Some(SinkTable::Transactions),
+        OutFile::DailyPrice => Some(SinkTable::DailyPrices),
+        OutFile::Disclosure => Some(SinkTable::Disclosures),
+        OutFile::News => Some(SinkTable::News),
+        OutFile::Account
+        | OutFile::Instrument
+        | OutFile::MarketCalendar
+        | OutFile::MacroObservation => None,
+    }
+}
+
+#[derive(Debug, Default)]
+struct Held {
+    tables: BTreeMap<SinkTable, usize>,
+    dropped: usize,
+}
+
+impl Held {
+    fn add(&mut self, table: SinkTable, count: usize) {
+        let total = self.tables.entry(table).or_insert(0);
+        *total = total.saturating_add(count);
+    }
+
+    fn total(&self) -> RowCount {
+        RowCount::new(
+            self.tables
+                .values()
+                .fold(0_usize, |sum, count| sum.saturating_add(*count)),
+        )
+    }
+
+    fn merged_into(&self, report: LoadReport) -> LoadReport {
+        let mut counts: BTreeMap<SinkTable, TableCounts> = report
+            .tables
+            .into_iter()
+            .map(|row| (row.table, row.counts))
+            .collect();
+        for (table, count) in &self.tables {
+            let entry = counts.entry(*table).or_default();
+            entry.failed = entry.failed.plus(RowCount::new(*count));
+        }
+        LoadReport {
+            tables: SinkTable::LOADED
+                .into_iter()
+                .filter_map(|table| {
+                    counts.remove(&table).map(|found| TableLoad {
+                        table,
+                        counts: found,
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
+fn screened(
+    records: Vec<CollectRecord>,
+    guard: Option<&AccountNumbers>,
+    held: &mut Held,
+) -> Vec<CollectRecord> {
+    let Some(numbers) = guard else {
+        return records;
+    };
+    let mut kept = Vec::new();
+    for record in records {
+        let texts = outgoing_texts(&record);
+        let shaped = texts
+            .iter()
+            .map(|found| (guard_shape(found.shape), found.text.as_str()));
+        match numbers.mentions_any(shaped, origin(&record)) {
+            Mention::Clear => kept.push(record),
+            Mention::Found => {
+                held.dropped = held.dropped.saturating_add(1);
+                held.add(record.table(), 1);
+            }
+        }
+    }
+    kept
+}
+
+fn write_held_back<Out: Write>(
+    unreadable: &BTreeMap<OutFile, usize>,
+    dropped: usize,
+    out: &mut Out,
+) -> std::io::Result<()> {
+    for (file, count) in unreadable {
+        writeln!(out, "  읽지 못한 줄: {} {count}", file.file_name())?;
+    }
+    if dropped > 0 {
+        writeln!(out, "  보내지 않음: 계좌번호 일치 {dropped}")?;
+    }
+    Ok(())
+}
+
+fn load_with_held(
+    context: &Context,
+    (target, started): (SinkTarget, Timestamp),
+    batch: &CollectBatch,
+    held: &Held,
+) -> LoadOutcome {
+    context.runtime.block_on(async {
+        let load = context
+            .sink
+            .load_records(target, batch)
+            .await
+            .map(|report| held.merged_into(report));
+        let (outcome, report) = match &load {
+            Ok(report) => (report.outcome(), report.clone()),
+            Err(_failure) => (RunOutcome::Failed, LoadReport::default()),
+        };
+        let run = RunRecord {
+            at: started,
+            target,
+            outcome,
+            report,
+        };
+        let run_log = context.sink.record_run(target, &run).await;
+        LoadOutcome { load, run_log }
+    })
+}
+
+pub(crate) fn load_folders<Out: Write, Err: Write>(
+    context: &Context,
+    target: SinkTarget,
+    (folders, guard): (&[PathBuf], Option<&AccountNumbers>),
+    out: &mut Out,
+    err: &mut Err,
+) -> CollectExit {
+    let Gathered {
+        records: found,
+        files,
+        unreadable,
+    } = gather(folders);
+    if files == 0 && unreadable.is_empty() {
+        return fail(
+            err,
+            "폴더에 노션에 넣을 파일이 없습니다. toss 또는 feeds 출력 폴더를 주세요.",
+            CollectExit::InputInvalid,
+        );
+    }
+    let mut held = Held::default();
+    for (file, count) in &unreadable {
+        if let Some(table) = loaded_table(*file) {
+            held.add(table, *count);
+        }
+    }
+    let records = screened(found, guard, &mut held);
+    let batch = match CollectBatch::try_new(records) {
+        Ok(batch) => batch,
+        Err(error) => {
+            return fail(
+                err,
+                &format!("{error} 폴더 전체를 적재하지 않았습니다."),
+                CollectExit::InputInvalid,
+            );
+        }
+    };
+    let Ok(started) = context.clock.read() else {
+        return fail(
+            err,
+            "시스템 시계를 읽지 못해 실행 기록 시각을 정할 수 없습니다. 적재하지 않았습니다.",
+            CollectExit::ClockUnavailable,
+        );
+    };
+    let outcome = load_with_held(context, (target, started), &batch, &held);
+    let exit = finish((&outcome, held.total()), out, err);
+    if write_held_back(&unreadable, held.dropped, out).is_err() {
+        return fail(
+            err,
+            "표준 출력에 결과를 기록하지 못했습니다.",
+            CollectExit::OutputFailed,
+        );
+    }
+    match standing(exit) {
+        Standing::Clean if held.dropped > 0 || !unreadable.is_empty() => fail(
+            err,
+            "일부 레코드를 노션에 보내지 않았습니다.",
+            CollectExit::LoadPartiallyFailed,
+        ),
+        Standing::Clean | Standing::OutputLost | Standing::Troubled => exit,
+    }
+}
+
+pub(crate) fn notion_load_from<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
+    options: &NotionLoadFromOptions,
+    (env, platform): (&E, &P),
+    out: &mut Out,
+    err: &mut Err,
+) -> CollectExit {
+    let context = match context(env, platform, options.config.as_deref(), err) {
+        Ok(context) => context,
+        Err(exit) => return exit,
+    };
+    load_folders(
+        &context,
+        options.target,
+        (std::slice::from_ref(&options.folder), None),
+        out,
+        err,
+    )
 }

@@ -1,3 +1,4 @@
+pub mod account_guard;
 mod check_env;
 pub mod cli;
 pub mod config;
@@ -13,6 +14,7 @@ mod feeds_store;
 pub mod notion;
 pub mod records;
 pub mod secret_store;
+mod sync;
 pub mod system_clock;
 pub mod toss;
 pub mod toss_lock;
@@ -65,6 +67,10 @@ pub fn run_with<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
         Ok(Command::NotionLoad(options)) => {
             notion::notion_load(&options, (env, platform), out, err)
         }
+        Ok(Command::NotionLoadFrom(options)) => {
+            notion::notion_load_from(&options, (env, platform), out, err)
+        }
+        Ok(Command::Sync(options)) => sync::sync(&options, (env, platform), out, err),
         Ok(Command::Toss(options)) => toss::toss_collect(&options, (env, platform), out, err),
         Ok(Command::Feeds(options)) => feeds::feeds_collect(&options, (env, platform), out, err),
         Err(error) => {

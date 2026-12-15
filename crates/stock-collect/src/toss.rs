@@ -5,18 +5,23 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use application::{
-    BrokerRead, EventBus, MarketInfo, PortError, PortErrorKind, SecretKey, TransactionRead,
-    UnavailableCause,
+    BrokerRead, EventBus, MarketInfo, PortError, PortErrorKind, ReadEndpoint, RetryDelay,
+    SecretKey, TransactionRead, UnavailableCause,
 };
-use broker_toss::{RequestWait, TokenManager, TossAccountRead, TossEndpoint, TossHttpClient};
+use broker_toss::{
+    ReadRequest, ReadRoute, RequestWait, TokenError, TokenManager, TossAccountRead, TossEndpoint,
+    TossHttpClient, TossHttpError,
+};
 use domain::{
-    AccountId, BrokerAccountKind, Currency, Holding, InstrumentMasterEntry, KnownMarket,
-    MarketCalendar, MarketSession, MarketState, MasterInstrumentFacts, QuoteInstrument,
-    SavedQuoteInstrument, SettlementWindow, SpanSeconds, Symbol, TimeInterval, TimeSpan, Timestamp,
-    TransactionFilter, TransactionKind,
+    AccountId, BrokerAccountKind, BrokerAccountNumberInput, BrokerAccountRow, BrokerAccountRows,
+    BrokerAccountTypeCode, Currency, Holding, InstrumentMasterEntry, KnownMarket, MarketCalendar,
+    MarketSession, MarketState, MasterInstrumentFacts, QuoteInstrument, SavedQuoteInstrument,
+    SettlementWindow, SpanSeconds, Symbol, TimeInterval, TimeSpan, Timestamp, TransactionFilter,
+    TransactionKind,
 };
 use serde_json::Value;
 
+use crate::account_guard::{AccountNumbers, Mention, Origin};
 use crate::cli::TossOptions;
 use crate::env::{CollectEnvVar, EnvSource};
 use crate::exit::CollectExit;
@@ -25,11 +30,13 @@ use crate::secret_store::{EnvSecretStore, SecretPresence};
 use crate::toss_lock::acquire;
 use crate::toss_records::{
     Acceptance, AccountFacts, Guard, HeldInstrument, Occurrences, OutFile, TradeRow, accepted,
-    account_record, calendar_records, current_record, date_text, held, holding_line,
-    instrument_key, instrument_record, key_of, kst, kst_date, kst_instant, price_record,
-    snapshot_record, trade_record,
+    account_record, calendar_records, cancel_record, current_record, date_text, field_shape, held,
+    holding_line, instrument_key, instrument_record, key_of, kst, kst_date, kst_instant,
+    price_record, snapshot_record, trade_record,
 };
-use crate::toss_store::{Completeness, Counts, LabelBook, LabelFailure, Prune, Store, prepare_dir};
+use crate::toss_store::{
+    Completeness, Counts, LabelBook, LabelFailure, Prune, Store, StoreFailure, prepare_dir,
+};
 use crate::toss_support::{
     CollectAuthority, CollectIssuer, LiveClock, QuietRenewal, collect_instrument_id, market_word,
 };
@@ -76,6 +83,7 @@ pub enum Failure {
     Unavailable,
     NoAccount,
     LabelsLost,
+    AccountMatch,
 }
 
 impl fmt::Display for Failure {
@@ -93,6 +101,7 @@ impl fmt::Display for Failure {
             Self::Unavailable => "조회 불가",
             Self::NoAccount => "계좌 없음",
             Self::LabelsLost => "계좌 이름표 분실",
+            Self::AccountMatch => "계좌번호 일치",
         })
     }
 }
@@ -146,6 +155,15 @@ enum Source {
 }
 
 impl Source {
+    const ALL: [Self; 6] = [
+        Self::Holdings,
+        Self::Account,
+        Self::Transactions,
+        Self::DailyPrices,
+        Self::Instruments,
+        Self::Calendar,
+    ];
+
     const fn label(self) -> &'static str {
         match self {
             Self::Holdings => "보유 종목",
@@ -284,8 +302,7 @@ fn days(count: u64) -> Option<TimeSpan> {
     .ok()
 }
 
-async fn accounts(reader: &Reader, book: &mut LabelBook) -> Result<Vec<Labelled>, Failure> {
-    let rows = reader.accounts().await.map_err(Failure::from)?;
+fn accounts(rows: &BrokerAccountRows, book: &mut LabelBook) -> Result<Vec<Labelled>, Failure> {
     let mut ids: Vec<AccountId> = rows
         .rows()
         .iter()
@@ -743,21 +760,31 @@ async fn calendars(reader: &Reader, now: Timestamp) -> CalendarPass {
     pass
 }
 
+enum Listing {
+    Ask,
+    Known(BrokerAccountRows),
+}
+
 async fn listed(
     reader: &Reader,
     opened: Result<LabelBook, Failure>,
+    listing: Listing,
 ) -> Result<Vec<Labelled>, Failure> {
     let mut book = opened?;
-    accounts(reader, &mut book).await
+    let rows = match listing {
+        Listing::Ask => reader.accounts().await.map_err(Failure::from)?,
+        Listing::Known(rows) => rows,
+    };
+    accounts(&rows, &mut book)
 }
 
 async fn account_sources(
     reader: &Reader,
     moment: &Moment,
-    book: Result<LabelBook, Failure>,
+    (book, listing): (Result<LabelBook, Failure>, Listing),
     closes: BTreeMap<&'static str, Close>,
 ) -> Vec<Outcome> {
-    match listed(reader, book).await {
+    match listed(reader, book, listing).await {
         Ok(list) => {
             let pass = holdings(reader, &list, moment, closes).await;
             let mut prices = daily_prices(reader, &pass.instruments, moment).await;
@@ -781,7 +808,8 @@ async fn account_sources(
                 | Failure::Upstream
                 | Failure::Unavailable
                 | Failure::NoAccount
-                | Failure::LabelsLost => Failure::Upstream,
+                | Failure::LabelsLost
+                | Failure::AccountMatch => Failure::Upstream,
             };
             vec![
                 Outcome::failed(Source::Holdings, failure),
@@ -797,6 +825,7 @@ async fn gather(
     reader: &Reader,
     moment: &Moment,
     book: Result<LabelBook, Failure>,
+    listing: Listing,
 ) -> Vec<Outcome> {
     let calendar = calendars(reader, moment.now).await;
     let mut outcomes = if calendar.outcome.failures.contains(&Failure::Denied) {
@@ -810,7 +839,7 @@ async fn gather(
         .into_iter()
         .collect()
     } else {
-        account_sources(reader, moment, book, calendar.closes).await
+        account_sources(reader, moment, (book, listing), calendar.closes).await
     };
     let master = if outcomes
         .iter()
@@ -830,7 +859,7 @@ fn fail<Err: Write>(err: &mut Err, message: &str, exit: CollectExit) -> CollectE
     exit
 }
 
-fn keys_ready(store: &EnvSecretStore) -> SecretPresence {
+pub(crate) fn keys_ready(store: &EnvSecretStore) -> SecretPresence {
     if [SecretKey::TossClientId, SecretKey::TossClientSecret]
         .into_iter()
         .all(|key| match store.presence(key) {
@@ -844,7 +873,7 @@ fn keys_ready(store: &EnvSecretStore) -> SecretPresence {
     }
 }
 
-fn missing_keys_message() -> String {
+pub(crate) fn missing_keys_message() -> String {
     let names = [CollectEnvVar::TossClientId, CollectEnvVar::TossClientSecret]
         .map(|variable| format!("{variable}({})", variable.keychain_name()))
         .join(", ");
@@ -1023,17 +1052,58 @@ impl fmt::Display for Line {
     }
 }
 
-fn store_outcomes(dir: &Path, outcomes: Vec<Outcome>) -> Vec<Line> {
+fn screen(outcome: &mut Outcome, guard: &AccountNumbers) {
+    let mut dropped = 0_usize;
+    for (file, records) in &mut outcome.files {
+        let before = records.len();
+        let kind = *file;
+        records.retain(|record| {
+            match guard.mentions_value(record, Origin::Toss, |fields, field| {
+                field_shape(kind, fields, field)
+            }) {
+                Mention::Clear => true,
+                Mention::Found => false,
+            }
+        });
+        dropped = dropped.saturating_add(before.saturating_sub(records.len()));
+    }
+    if dropped > 0 {
+        outcome.skipped = outcome.skipped.saturating_add(dropped);
+        outcome.fail(Failure::AccountMatch);
+    }
+}
+
+fn withdraw_cancelled(store: &mut Store, prunes: &[Prune]) -> Result<usize, StoreFailure> {
+    let evidence: Vec<Value> = store
+        .withdrawn(OutFile::Transaction, prunes)?
+        .iter()
+        .filter_map(cancel_record)
+        .collect();
+    if !evidence.is_empty() {
+        let _counts = store.save(
+            OutFile::TransactionCancel,
+            &evidence,
+            Completeness::Partial,
+            &BTreeSet::new(),
+        )?;
+    }
+    store.prune(OutFile::Transaction, prunes)
+}
+
+fn store_outcomes(dir: &Path, outcomes: Vec<Outcome>, guard: Option<&AccountNumbers>) -> Vec<Line> {
     let mut store = Store::open(dir);
     let mut lines = Vec::new();
     for mut outcome in outcomes {
+        if let Some(numbers) = guard {
+            screen(&mut outcome, numbers);
+        }
         let completeness = if outcome.failures.is_empty() {
             Completeness::Whole
         } else {
             Completeness::Partial
         };
         if !outcome.prunes.is_empty() {
-            match store.prune(OutFile::Transaction, &outcome.prunes) {
+            match withdraw_cancelled(&mut store, &outcome.prunes) {
                 Ok(removed) => outcome.note(Note::Cancelled, removed),
                 Err(_) => outcome.fail(Failure::Storage),
             }
@@ -1092,60 +1162,198 @@ fn verdict(lines: &[Line]) -> CollectExit {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Screen {
+    Off,
+    Fetch,
+}
+
+#[derive(Debug)]
+pub(crate) struct Checked {
+    pub(crate) guard: AccountNumbers,
+    pub(crate) folder: PathBuf,
+}
+
+#[derive(Debug)]
+pub(crate) struct TossRun {
+    pub(crate) exit: CollectExit,
+    pub(crate) checked: Option<Checked>,
+}
+
+impl From<CollectExit> for TossRun {
+    fn from(exit: CollectExit) -> Self {
+        Self {
+            exit,
+            checked: None,
+        }
+    }
+}
+
+const fn token_failure(error: TokenError) -> Failure {
+    match error {
+        TokenError::Rejected(_)
+        | TokenError::RevokedRepeated
+        | TokenError::MissingCredentials
+        | TokenError::Http(TossHttpError::InvalidCredential) => Failure::Denied,
+        TokenError::InvalidResponse | TokenError::Http(TossHttpError::ResponseTooLarge) => {
+            Failure::Shape
+        }
+        TokenError::Http(TossHttpError::RateLimited) => Failure::Limited,
+        TokenError::Store(_)
+        | TokenError::Http(TossHttpError::InvalidEndpoint | TossHttpError::Configuration) => {
+            Failure::Unavailable
+        }
+        TokenError::Http(TossHttpError::Transport)
+        | TokenError::Renewal
+        | TokenError::Superseded => Failure::Network,
+    }
+}
+
+fn account_rows(body: &[u8], observed: Timestamp) -> Result<BrokerAccountRows, Failure> {
+    let parsed: Value = serde_json::from_slice(body).map_err(|_error| Failure::Shape)?;
+    if parsed.get("error").is_some_and(|error| !error.is_null()) {
+        return Err(Failure::Shape);
+    }
+    let rows = parsed
+        .get("result")
+        .and_then(Value::as_array)
+        .ok_or(Failure::Shape)?
+        .iter()
+        .map(|row| {
+            let seq = row.get("accountSeq").and_then(Value::as_i64)?;
+            let kind = row.get("accountType").and_then(Value::as_str)?;
+            let number = row.get("accountNo").and_then(Value::as_str)?;
+            BrokerAccountRow::from_broker_account_result(
+                AccountId::new(seq),
+                BrokerAccountTypeCode::new(kind),
+                BrokerAccountNumberInput::new(number.to_owned()),
+                observed,
+            )
+            .ok()
+        })
+        .collect::<Option<Vec<BrokerAccountRow>>>()
+        .ok_or(Failure::Shape)?;
+    BrokerAccountRows::try_new(rows).map_err(|_error| Failure::Shape)
+}
+
+async fn account_numbers(
+    reader: &Reader,
+    observed: Timestamp,
+) -> Result<(AccountNumbers, BrokerAccountRows), Failure> {
+    let response = reader
+        .tokens()
+        .get(&ReadRequest::new(ReadRoute::Accounts))
+        .await
+        .map_err(token_failure)?;
+    if !(200..300).contains(&response.status()) {
+        return Err(Failure::from(
+            response
+                .read_error(ReadEndpoint::Accounts, RetryDelay::Unknown)
+                .port_error(),
+        ));
+    }
+    let body = response.body().as_exposed_secret();
+    let numbers = AccountNumbers::from_accounts_body(body).map_err(|_error| Failure::Shape)?;
+    Ok((numbers, account_rows(body, observed)?))
+}
+
+async fn screened_gather(
+    reader: &Reader,
+    moment: &Moment,
+    dir: &Path,
+    screen: Screen,
+) -> (Vec<Outcome>, Option<AccountNumbers>) {
+    let found = match screen {
+        Screen::Off => Ok((Listing::Ask, None)),
+        Screen::Fetch => account_numbers(reader, moment.now)
+            .await
+            .map(|(numbers, rows)| (Listing::Known(rows), Some(numbers))),
+    };
+    match found {
+        Ok((listing, numbers)) => {
+            let book = LabelBook::open(dir).map_err(Failure::from);
+            (gather(reader, moment, book, listing).await, numbers)
+        }
+        Err(failure) => (
+            Source::ALL
+                .map(|source| Outcome::failed(source, failure))
+                .into_iter()
+                .collect(),
+            None,
+        ),
+    }
+}
+
 pub(crate) fn toss_collect<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
     options: &TossOptions,
     (env, platform): (&E, &P),
     out: &mut Out,
     err: &mut Err,
 ) -> CollectExit {
+    toss_stage(options, (env, platform), (out, err), Screen::Off).exit
+}
+
+pub(crate) fn toss_stage<E: EnvSource, P: CollectPlatform, Out: Write, Err: Write>(
+    options: &TossOptions,
+    (env, platform): (&E, &P),
+    (out, err): (&mut Out, &mut Err),
+    screen: Screen,
+) -> TossRun {
     let store = EnvSecretStore::from_env(env);
     match keys_ready(&store) {
         SecretPresence::Present => {}
         SecretPresence::Absent => {
-            return fail(err, &missing_keys_message(), CollectExit::TossKeysMissing);
+            return fail(err, &missing_keys_message(), CollectExit::TossKeysMissing).into();
         }
     }
     let prepared = match prepare(options, platform, err) {
         Ok(prepared) => prepared,
-        Err(exit) => return exit,
+        Err(exit) => return exit.into(),
     };
     let _lock = match acquire(&prepared.lock_path, options.app_stopped) {
         Ok(lock) => lock,
         Err(refusal) => {
-            return fail(err, &refusal.to_string(), CollectExit::TossLockUnavailable);
+            return fail(err, &refusal.to_string(), CollectExit::TossLockUnavailable).into();
         }
     };
     let unavailable = "토스 수집을 실행할 환경을 준비하지 못했습니다. 토스에 요청하지 않았습니다.";
     let clock = LiveClock::new(Arc::clone(&prepared.runtime.clock), prepared.started);
     let Some(reader) = reader(&prepared, store, &clock) else {
-        return fail(err, unavailable, CollectExit::RuntimeUnavailable);
+        return fail(err, unavailable, CollectExit::RuntimeUnavailable).into();
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     else {
-        return fail(err, unavailable, CollectExit::RuntimeUnavailable);
+        return fail(err, unavailable, CollectExit::RuntimeUnavailable).into();
     };
     let (Some(as_of), Some(date)) = (kst_instant(prepared.started), kst_date(prepared.started))
     else {
-        return fail(err, unavailable, CollectExit::ClockUnavailable);
+        return fail(err, unavailable, CollectExit::ClockUnavailable).into();
     };
     let moment = Moment {
         now: prepared.started,
         as_of,
         date,
     };
-    let book = LabelBook::open(&prepared.out_dir).map_err(Failure::from);
-    let outcomes = runtime.block_on(gather(&reader, &moment, book));
-    let lines = store_outcomes(&prepared.out_dir, outcomes);
+    let (outcomes, guard) =
+        runtime.block_on(screened_gather(&reader, &moment, &prepared.out_dir, screen));
+    let lines = store_outcomes(&prepared.out_dir, outcomes, guard.as_ref());
     for line in &lines {
         if writeln!(out, "{line}").is_err() {
             return fail(
                 err,
                 "표준 출력에 결과를 기록하지 못했습니다.",
                 CollectExit::OutputFailed,
-            );
+            )
+            .into();
         }
     }
-    verdict(&lines)
+    TossRun {
+        exit: verdict(&lines),
+        checked: guard.map(|found| Checked {
+            guard: found,
+            folder: prepared.out_dir,
+        }),
+    }
 }

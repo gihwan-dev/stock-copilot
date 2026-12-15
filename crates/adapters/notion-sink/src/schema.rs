@@ -4,6 +4,8 @@ use serde_json::{Map, Value};
 use crate::properties::PropertyKind::{self, Date, Number, RichText, Select, Title, Url, Won};
 
 pub const KEY_PROPERTY: &str = "키";
+pub const TRADE_TIME_PROPERTY: &str = "결제 처리 시각";
+pub const LEGACY_TRADE_TIME_PROPERTY: &str = "체결 시각";
 pub(crate) const ACCOUNT_PROPERTY: &str = "계좌";
 
 const HOLDING_COLUMNS: [(&str, PropertyKind); 14] = [
@@ -43,7 +45,7 @@ const SUMMARY_COLUMNS: [(&str, PropertyKind); 15] = [
 
 const TRANSACTION_COLUMNS: [(&str, PropertyKind); 13] = [
     (KEY_PROPERTY, Title),
-    ("체결 시각", Date),
+    (TRADE_TIME_PROPERTY, Date),
     (ACCOUNT_PROPERTY, Select),
     ("체결 ID", RichText),
     ("종목명", RichText),
@@ -124,6 +126,19 @@ pub(crate) fn columns(table: SinkTable) -> Vec<(&'static str, PropertyKind)> {
         SinkTable::News => NEWS_COLUMNS.to_vec(),
         SinkTable::DailyPrices => PRICE_COLUMNS.to_vec(),
         SinkTable::RunLog => RUN_COLUMNS.to_vec(),
+    }
+}
+
+pub(crate) const fn renamed_columns(table: SinkTable) -> &'static [(&'static str, &'static str)] {
+    match table {
+        SinkTable::Transactions => &[(LEGACY_TRADE_TIME_PROPERTY, TRADE_TIME_PROPERTY)],
+        SinkTable::CurrentHoldings
+        | SinkTable::HoldingSnapshots
+        | SinkTable::AccountSummaries
+        | SinkTable::Disclosures
+        | SinkTable::News
+        | SinkTable::DailyPrices
+        | SinkTable::RunLog => &[],
     }
 }
 

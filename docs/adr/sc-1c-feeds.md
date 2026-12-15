@@ -42,3 +42,4 @@
 - 거시 값이 나중에 고쳐져도 같은 키라 덧붙이지 않는다(처음 받은 값 유지).
 - KIND와 DART에 같은 공시가 둘 다 있으면 출처가 달라 두 줄이 된다. 대응(`kind_dart_receipt_correspondence`)은 노션 적재 단계(SC-2)에서 정한다.
 - `source_status.json`의 `Unavailable` 재시도 시각은 저장하지 않는다.
+- DART API 공시의 `T00:00:00+09:00`은 레코드에 그대로 두고, SC-2b부터 노션 `공시 시각`에는 날짜만 보낸다(`sc-2b-collect-to-notion.md`).

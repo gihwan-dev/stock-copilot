@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::properties::{
     Properties, PropertyError, date, key_part, number, rich_text, select, title, url,
 };
-use crate::schema::{ACCOUNT_PROPERTY, KEY_PROPERTY};
+use crate::schema::{ACCOUNT_PROPERTY, KEY_PROPERTY, TRADE_TIME_PROPERTY};
 
 #[derive(Debug)]
 pub(crate) struct Row {
@@ -133,7 +133,7 @@ pub(crate) fn summary_row(summary: &AccountSummary) -> Result<Row, PropertyError
 pub(crate) fn transaction_row(trade: &TradeExecution) -> Result<Row, PropertyError> {
     let mut properties = Properties::default();
     properties
-        .set("체결 시각", date(trade.executed_at.as_str()))
+        .set(TRADE_TIME_PROPERTY, date(trade.processed_at.as_str()))
         .set(ACCOUNT_PROPERTY, select(Some(trade.account.as_str()))?)
         .set("체결 ID", rich_text(Some(trade.execution_id.as_str()))?)
         .set("종목명", rich_text(Some(trade.name.as_str()))?)
@@ -145,14 +145,42 @@ pub(crate) fn transaction_row(trade: &TradeExecution) -> Result<Row, PropertyErr
         .set("거래 금액", number(Some(&trade.amount))?)
         .set("수수료·세금", number(trade.fee_tax.as_ref())?)
         .set("통화", select(broker(trade.currency.as_ref()))?);
-    let key = joined_key(&[trade.account.as_str(), trade.execution_id.as_str()])?;
-    finish(key, properties)
+    finish(trade_key(&trade.account, &trade.execution_id)?, properties)
+}
+
+pub(crate) fn day_when_midnight(instant: &str) -> &str {
+    let Some((day, time)) = instant.split_once('T') else {
+        return instant;
+    };
+    let clock = time
+        .strip_suffix('Z')
+        .or_else(|| time.rsplit_once(['+', '-']).map(|(clock, _offset)| clock))
+        .unwrap_or(time);
+    if !clock.is_empty()
+        && clock
+            .chars()
+            .all(|letter| ['0', ':', '.'].contains(&letter))
+    {
+        day
+    } else {
+        instant
+    }
+}
+
+pub(crate) fn trade_key(
+    account: &AccountLabel,
+    execution_id: &RecordText,
+) -> Result<String, PropertyError> {
+    joined_key(&[account.as_str(), execution_id.as_str()])
 }
 
 pub(crate) fn disclosure_row(item: &DisclosureItem) -> Result<Row, PropertyError> {
     let mut properties = Properties::default();
     properties
-        .set("공시 시각", date(item.published_at.as_str()))
+        .set(
+            "공시 시각",
+            date(day_when_midnight(item.published_at.as_str())),
+        )
         .set("출처", select(Some(item.source.as_str()))?)
         .set("공시 ID", rich_text(Some(item.id.as_str()))?)
         .set("회사", rich_text(Some(item.company.as_str()))?)

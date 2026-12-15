@@ -860,6 +860,7 @@ pub use journal_daily_review::{
     ReviewJournalDay,
 };
 mod collect_records;
+pub use collect_records::TradeCancel;
 pub use collect_records::{
     AccountLabel, AccountLabelError, AccountSummary, CollectRecord, CurrentHoldings, DailyPrice,
     DisclosureItem, HoldingLine, HoldingSnapshot, MarketCode, NewsItem, TradeExecution, TradeSide,
