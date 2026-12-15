@@ -756,4 +756,31 @@ mod tests {
             BTreeSet::from([Rule::TossHost])
         );
     }
+    #[test]
+    fn stock_collect_main_allows_production_while_other_stock_collect_files_fail() {
+        for source in [
+            "fn f() { let endpoint = broker_toss::TossEndpoint::production(); }",
+            "use broker_toss::TossEndpoint as E; fn f() { let endpoint = E::production(); }",
+            "type E = broker_toss::TossEndpoint; fn f() { let factory = E::production; }",
+        ] {
+            assert!(findings("crates/stock-collect/src/main.rs", source).is_empty());
+            for forbidden in [
+                "crates/stock-collect/src/lib.rs",
+                "crates/stock-collect/src/toss.rs",
+                "crates/stock-collect/tests/toss_tests.rs",
+            ] {
+                assert_eq!(
+                    findings(forbidden, source),
+                    BTreeSet::from([Rule::TossProduction])
+                );
+            }
+        }
+        assert_eq!(
+            findings(
+                "crates/stock-collect/src/main.rs",
+                "const PRODUCTION_ORIGIN: &str = \"https://openapi.HOST\";"
+            ),
+            BTreeSet::from([Rule::TossHost])
+        );
+    }
 }
