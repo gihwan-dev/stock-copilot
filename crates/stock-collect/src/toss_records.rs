@@ -3,9 +3,9 @@ use std::fmt::Display;
 
 use application::ObservedTransaction;
 use domain::{
-    CalendarDate, Cancellation, Candle, CandleStatus, CommonShare, Currency, Holding,
-    InstrumentMasterEntry, ListingStatus, Market, MarketCalendar, MarketSession, MarketState,
-    Money, OffsetSeconds, ReportedPortfolio, Settlement, Timestamp, TransactionKind,
+    CalendarDate, Cancellation, Candle, CandleStatus, CommonShare, Currency, Holding, Market,
+    MarketCalendar, MarketSession, MarketState, MasterInstrument, Money, OffsetSeconds,
+    ReportedPortfolio, Settlement, Timestamp, TransactionKind,
 };
 use serde_json::{Map, Value, json};
 
@@ -31,6 +31,7 @@ pub(crate) enum OutFile {
 pub(crate) enum WriteMode {
     Append,
     Replace,
+    Upsert,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,9 +66,8 @@ impl OutFile {
     pub(crate) const fn mode(self) -> WriteMode {
         match self {
             Self::CurrentHoldings | Self::Account | Self::Instrument => WriteMode::Replace,
-            Self::HoldingSnapshot | Self::Transaction | Self::DailyPrice | Self::MarketCalendar => {
-                WriteMode::Append
-            }
+            Self::HoldingSnapshot | Self::Transaction | Self::DailyPrice => WriteMode::Append,
+            Self::MarketCalendar => WriteMode::Upsert,
         }
     }
 
@@ -527,14 +527,6 @@ pub(crate) fn price_record(instrument: &HeldInstrument, candle: &Candle) -> Opti
     }))
 }
 
-const fn listing_text(status: ListingStatus) -> &'static str {
-    match status {
-        ListingStatus::Scheduled => "SCHEDULED",
-        ListingStatus::Active => "ACTIVE",
-        ListingStatus::Delisted => "DELISTED",
-    }
-}
-
 const fn share_text(share: CommonShare) -> &'static str {
     match share {
         CommonShare::Common => "common",
@@ -542,13 +534,14 @@ const fn share_text(share: CommonShare) -> &'static str {
     }
 }
 
-pub(crate) fn instrument_record(market: &str, entry: &InstrumentMasterEntry) -> Option<Value> {
-    let InstrumentMasterEntry::Available(instrument) = entry else {
-        return None;
-    };
+pub(crate) fn instrument_key(market: &str, symbol: &str) -> String {
+    format!("{market}|{symbol}")
+}
+
+pub(crate) fn instrument_record(market: &str, instrument: &MasterInstrument) -> Value {
     let row = instrument.row();
     let symbol = row.symbol.as_str();
-    Some(json!({
+    json!({
         "kind": OutFile::Instrument.kind(),
         "market": market,
         "symbol": symbol,
@@ -556,9 +549,8 @@ pub(crate) fn instrument_record(market: &str, entry: &InstrumentMasterEntry) -> 
         "name": safe_name(Some(row.name.as_str()), symbol),
         "security_type": row.security_type.code().as_str(),
         "currency": currency_text(row.currency),
-        "listing_status": listing_text(row.listing_status),
         "share_class": share_text(row.common_share),
-    }))
+    })
 }
 
 const fn state_text(state: MarketState) -> &'static str {

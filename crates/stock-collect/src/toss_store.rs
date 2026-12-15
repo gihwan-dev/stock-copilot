@@ -61,6 +61,14 @@ pub(crate) enum Completeness {
 pub(crate) struct Store {
     dir: PathBuf,
     files: BTreeMap<String, FileState>,
+    repaired: BTreeMap<OutFile, usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Prune {
+    pub(crate) account: String,
+    pub(crate) from: String,
+    pub(crate) keep: BTreeSet<String>,
 }
 
 pub(crate) fn prepare_dir(dir: &Path) -> Result<(), StoreFailure> {
@@ -110,7 +118,13 @@ fn length(path: &Path) -> Result<u64, StoreFailure> {
     }
 }
 
-fn existing_lines(file: OutFile, path: &Path) -> Result<Vec<(String, String)>, StoreFailure> {
+#[derive(Debug, Default)]
+struct Existing {
+    kept: Vec<(String, String)>,
+    dropped: usize,
+}
+
+fn existing_lines(file: OutFile, path: &Path) -> Result<Existing, StoreFailure> {
     let raw = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -118,19 +132,24 @@ fn existing_lines(file: OutFile, path: &Path) -> Result<Vec<(String, String)>, S
     };
     let text = String::from_utf8_lossy(&raw);
     let mut seen = BTreeSet::new();
-    let mut kept = Vec::new();
+    let mut found = Existing::default();
     for line in text.lines() {
-        let Some(key) = serde_json::from_str::<Value>(line)
+        match serde_json::from_str::<Value>(line)
             .ok()
             .and_then(|value| key_of(file, &value))
-        else {
-            continue;
-        };
-        if seen.insert(key.clone()) {
-            kept.push((key, line.to_owned()));
+        {
+            Some(key) if seen.insert(key.clone()) => found.kept.push((key, line.to_owned())),
+            Some(_) | None => found.dropped = found.dropped.saturating_add(1),
         }
     }
-    Ok(kept)
+    Ok(found)
+}
+
+fn stale(line: &str, prune: &Prune) -> Option<()> {
+    let value = serde_json::from_str::<Value>(line).ok()?;
+    let account = value.get("account").and_then(Value::as_str)?;
+    let executed = value.get("executed_at").and_then(Value::as_str)?;
+    (account == prune.account && executed >= prune.from.as_str()).then_some(())
 }
 
 fn joined(lines: &[String]) -> String {
@@ -147,10 +166,48 @@ impl Store {
         Self {
             dir: dir.to_path_buf(),
             files: read_state(dir),
+            repaired: BTreeMap::new(),
         }
     }
 
-    fn trusted_keys(&self, file: OutFile) -> Result<BTreeSet<String>, StoreFailure> {
+    pub(crate) fn repaired(&self, file: OutFile) -> usize {
+        self.repaired.get(&file).copied().unwrap_or(0)
+    }
+
+    fn read_existing(&mut self, file: OutFile) -> Result<Vec<(String, String)>, StoreFailure> {
+        let found = existing_lines(file, &self.dir.join(file.file_name()))?;
+        if found.dropped > 0 {
+            let total = self.repaired.entry(file).or_insert(0);
+            *total = total.saturating_add(found.dropped);
+        }
+        Ok(found.kept)
+    }
+
+    pub(crate) fn prune(&mut self, file: OutFile, prunes: &[Prune]) -> Result<usize, StoreFailure> {
+        let before = self.repaired(file);
+        let previous = self.read_existing(file)?;
+        let mut removed = 0_usize;
+        let mut keys = BTreeSet::new();
+        let mut lines = Vec::new();
+        for (key, line) in previous {
+            let gone = prunes
+                .iter()
+                .any(|prune| !prune.keep.contains(&key) && stale(&line, prune).is_some());
+            if gone {
+                removed = removed.saturating_add(1);
+            } else {
+                keys.insert(key);
+                lines.push(line);
+            }
+        }
+        if removed > 0 || self.repaired(file) > before {
+            write_atomic(&self.dir.join(file.file_name()), joined(&lines).as_bytes())?;
+            self.remember(file, keys)?;
+        }
+        Ok(removed)
+    }
+
+    fn trusted_keys(&mut self, file: OutFile) -> Result<BTreeSet<String>, StoreFailure> {
         let path = self.dir.join(file.file_name());
         let actual = length(&path)?;
         if let Some(state) = self
@@ -160,7 +217,7 @@ impl Store {
         {
             return Ok(state.keys.iter().cloned().collect());
         }
-        let kept = existing_lines(file, &path)?;
+        let kept = self.read_existing(file)?;
         let lines: Vec<String> = kept.iter().map(|(_key, line)| line.clone()).collect();
         write_atomic(&path, joined(&lines).as_bytes())?;
         Ok(kept.into_iter().map(|(key, _line)| key).collect())
@@ -209,34 +266,44 @@ impl Store {
         file: OutFile,
         records: &[Value],
         completeness: Completeness,
+        carry: &BTreeSet<String>,
     ) -> Result<Counts, StoreFailure> {
         let path = self.dir.join(file.file_name());
-        let previous = existing_lines(file, &path)?;
-        let before: BTreeSet<&String> = previous.iter().map(|(key, _line)| key).collect();
-        let mut keys = BTreeSet::new();
-        let mut lines = Vec::new();
-        let mut counts = Counts::default();
+        let previous = self.read_existing(file)?;
+        let mut fresh: BTreeMap<String, String> = BTreeMap::new();
+        let mut order = Vec::new();
         for record in records {
             let Some(key) = key_of(file, record) else {
                 continue;
             };
-            if !keys.insert(key.clone()) {
-                continue;
+            if let std::collections::btree_map::Entry::Vacant(slot) = fresh.entry(key.clone()) {
+                let _line = slot.insert(record.to_string());
+                order.push(key);
             }
-            if before.contains(&key) {
-                counts.present = counts.present.saturating_add(1);
-            } else {
-                counts.added = counts.added.saturating_add(1);
-            }
-            lines.push(record.to_string());
         }
-        if completeness == Completeness::Partial {
-            lines.extend(
-                previous
-                    .iter()
-                    .filter(|(key, _line)| keys.insert(key.clone()))
-                    .map(|(_key, line)| line.clone()),
-            );
+        let mut counts = Counts::default();
+        let mut keys = BTreeSet::new();
+        let mut lines = Vec::new();
+        for (key, line) in previous {
+            let kept = match fresh.remove(&key) {
+                Some(updated) => {
+                    counts.present = counts.present.saturating_add(1);
+                    Some(updated)
+                }
+                None if completeness == Completeness::Partial || carry.contains(&key) => Some(line),
+                None => None,
+            };
+            if let Some(text) = kept {
+                let _fresh = keys.insert(key);
+                lines.push(text);
+            }
+        }
+        for key in order {
+            if let Some(text) = fresh.remove(&key) {
+                counts.added = counts.added.saturating_add(1);
+                let _fresh = keys.insert(key);
+                lines.push(text);
+            }
         }
         write_atomic(&path, joined(&lines).as_bytes())?;
         self.remember(file, keys)?;
@@ -248,10 +315,12 @@ impl Store {
         file: OutFile,
         records: &[Value],
         completeness: Completeness,
+        carry: &BTreeSet<String>,
     ) -> Result<Counts, StoreFailure> {
         match file.mode() {
             WriteMode::Append => self.append(file, records),
-            WriteMode::Replace => self.replace(file, records, completeness),
+            WriteMode::Replace => self.replace(file, records, completeness, carry),
+            WriteMode::Upsert => self.replace(file, records, Completeness::Partial, carry),
         }
     }
 

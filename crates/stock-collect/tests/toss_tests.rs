@@ -34,7 +34,7 @@ mod tests {
     const ACCOUNT_SEPARATED: &str = "987-65-437731";
     const OTHER_PLAIN: &str = "55501234568";
     const OTHER_SEPARATED: &str = "555-01-234568";
-    const BASE_SECONDS: i64 = 1_774_486_800;
+    const BASE_SECONDS: i64 = 1_774_508_400;
 
     const SOURCE_FILES: [&str; 7] = [
         "current_holdings.jsonl",
@@ -157,6 +157,7 @@ mod tests {
     struct Setup {
         fake: FakeToss,
         scratch: Scratch,
+        offset: AtomicI64,
     }
 
     struct Outcome {
@@ -394,7 +395,11 @@ mod tests {
         let scratch = Scratch::new(name);
         std::fs::create_dir_all(scratch.0.join("home/Library/Application Support"))
             .expect("application support");
-        Setup { fake, scratch }
+        Setup {
+            fake,
+            scratch,
+            offset: AtomicI64::new(0),
+        }
     }
 
     impl Setup {
@@ -410,11 +415,21 @@ mod tests {
             default_lock_path(&self.home())
         }
 
+        fn shift_hours(&self, hours: i64) {
+            self.offset
+                .store(hours.checked_mul(3_600).expect("hours"), Ordering::SeqCst);
+        }
+
         fn run_with(&self, env: &Env, words: &[&str]) -> Outcome {
             let platform = Platform {
                 port: self.fake.port(),
                 home: self.home(),
-                time: Arc::new(VirtualTime::default()),
+                time: Arc::new(VirtualTime(AtomicI64::new(
+                    self.offset
+                        .load(Ordering::SeqCst)
+                        .checked_mul(1_000_000_000)
+                        .expect("offset"),
+                ))),
             };
             let arguments: Vec<CliArgument> = words
                 .iter()
@@ -671,7 +686,7 @@ mod tests {
         let current = setup.lines("current_holdings.jsonl");
         assert_eq!(current.len(), 1);
         assert_eq!(current[0]["account"], "계좌 1");
-        assert_eq!(current[0]["as_of"], "2026-03-26T10:00:00+09:00");
+        assert_eq!(current[0]["as_of"], "2026-03-26T16:00:00+09:00");
         let held = current[0]["holdings"].as_array().expect("holdings");
         assert_eq!(held.len(), 3);
         assert_eq!(held[0]["symbol"], "005930");
@@ -694,7 +709,20 @@ mod tests {
 
         let snapshots = setup.lines("holding_snapshot.jsonl");
         assert_eq!(snapshots.len(), 3);
-        assert!(snapshots.iter().all(|line| line["date"] == "2026-03-26"));
+        assert_eq!(
+            snapshots
+                .iter()
+                .map(|line| format!(
+                    "{}|{}",
+                    line["date"].as_str().expect("date"),
+                    line["holding"]["symbol"].as_str().expect("symbol")
+                ))
+                .collect::<BTreeSet<String>>(),
+            ["2026-03-26|005930", "2026-03-26|000660", "2026-03-25|AAPL"]
+                .into_iter()
+                .map(String::from)
+                .collect()
+        );
 
         let account = setup.lines("account.jsonl");
         assert_eq!(account.len(), 1);
@@ -977,21 +1005,71 @@ mod tests {
             assert_busy(&setup);
             assert_eq!(setup.lock_text(), marker);
         }
-        for marker in [
-            DESKTOP_RUNNING_CONTENT,
-            SMOKE_RUNNING_CONTENT,
-            "",
-            "garbage",
+        for (marker, hint) in [
+            (DESKTOP_RUNNING_CONTENT, "잠금 파일을 지우고"),
+            ("", "빈 잠금 파일이면 지우고"),
+            ("garbage", "빈 잠금 파일이면 지우고"),
         ] {
             write_marker(&setup, marker);
-            assert_refused(&setup, &setup.run(), "토스에 요청하지 않았습니다");
-            assert_refused(
-                &setup,
-                &setup.run_unconfirmed(),
-                "토스에 요청하지 않았습니다",
-            );
+            for refused in [setup.run(), setup.run_unconfirmed()] {
+                assert_refused(&setup, &refused, hint);
+                assert!(refused.stderr.contains("토스에 요청하지 않았습니다"));
+                assert!(
+                    !refused.stderr.contains("toss-smoke로"),
+                    "{}",
+                    refused.stderr
+                );
+            }
             assert_eq!(setup.lock_text(), marker);
         }
+    }
+
+    #[test]
+    fn stale_smoke_running_marker_is_recovered_with_the_app_stopped_confirmation() {
+        let setup = setup("stale-running");
+        write_marker(&setup, SMOKE_RUNNING_CONTENT);
+        assert_refused(&setup, &setup.run_unconfirmed(), "--app-stopped");
+        assert_eq!(setup.lock_text(), SMOKE_RUNNING_CONTENT);
+        let recovered = setup.run();
+        assert_eq!(recovered.exit, CollectExit::Success, "{}", recovered.stderr);
+        assert_eq!(setup.lock_text(), SMOKE_STOPPED_CONTENT);
+    }
+
+    #[test]
+    fn existing_lock_file_and_folder_permissions_are_tightened() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let setup = setup("lock-mode");
+        write_marker(&setup, SMOKE_STOPPED_CONTENT);
+        let folder = setup.lock_path().parent().expect("parent").to_path_buf();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).expect("folder");
+        std::fs::set_permissions(setup.lock_path(), std::fs::Permissions::from_mode(0o644))
+            .expect("file");
+        assert_eq!(setup.run().exit, CollectExit::Success);
+        let mode =
+            |path: &Path| std::fs::metadata(path).expect("mode").permissions().mode() & 0o777;
+        assert_eq!(mode(&folder), 0o700);
+        assert_eq!(mode(&setup.lock_path()), 0o600);
+    }
+
+    #[test]
+    fn creating_the_lock_leaves_no_empty_or_temporary_files() {
+        let setup = setup("lock-create");
+        let folder = setup.lock_path().parent().expect("parent").to_path_buf();
+        let held = acquire(&setup.lock_path(), AppStopConfirmation::Confirmed).expect("lock");
+        let names: Vec<String> = std::fs::read_dir(&folder)
+            .expect("folder")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, vec![LOCK_FILE_NAME.to_owned()]);
+        assert_eq!(setup.lock_text(), SMOKE_RUNNING_CONTENT);
+        release(held);
+        assert_eq!(setup.lock_text(), SMOKE_STOPPED_CONTENT);
     }
 
     #[test]
@@ -1131,7 +1209,7 @@ mod tests {
         assert_eq!(
             outcome.stdout,
             summary([
-                (3, 0, "없음"),
+                (2, 0, "선행 소스 실패"),
                 (1, 0, "없음"),
                 (4, 1, "없음"),
                 (6, 0, "없음"),
@@ -1173,6 +1251,15 @@ mod tests {
         );
         assert!(!outcome.stdout.contains(CLIENT_SECRET));
         assert!(setup.fake.requests().iter().all(|seen| seen.verb == "POST"));
+        assert_eq!(setup.fake.requests().len(), 1);
+        assert!(
+            outcome
+                .stdout
+                .lines()
+                .all(|line| line.ends_with("실패 인증 거부")),
+            "{}",
+            outcome.stdout
+        );
     }
 
     #[test]
@@ -1480,5 +1567,235 @@ mod tests {
             "거래 내역: 새 항목 0, 건너뜀 5, 실패 없음"
         );
         assert_eq!(setup.read("transaction.jsonl"), trades);
+    }
+
+    fn cancelled(mut row: Value) -> Value {
+        row["isCancellation"] = json!(true);
+        row
+    }
+
+    #[test]
+    fn cancelled_trades_inside_the_window_are_removed_and_counted() {
+        let setup = setup("cancel");
+        assert_eq!(setup.run().exit, CollectExit::Success);
+        let mut old = setup.lines("transaction.jsonl")[0].clone();
+        old["executed_at"] = json!("2025-06-02T10:00:00+09:00");
+        old["execution_id"] = json!("toss-outside-window");
+        let mut file = setup.read("transaction.jsonl");
+        file.push_str(&old.to_string());
+        file.push('\n');
+        std::fs::write(setup.out_dir().join("transaction.jsonl"), file).expect("old row");
+
+        let original = transactions();
+        let rows = original["result"]["transactions"]
+            .as_array()
+            .expect("rows")
+            .clone();
+        let revised = json!({"result": {"transactions": [
+            rows[0].clone(),
+            rows[1].clone(),
+            cancelled(rows[2].clone()),
+            rows[3].clone(),
+            cancelled(rows[4].clone())
+        ], "nextCursor": null, "hasNext": false}});
+        setup
+            .fake
+            .route("GET", "/api/v1/transactions", None, ok(&revised));
+        let outcome = setup.run();
+        assert_eq!(outcome.exit, CollectExit::Success, "{}", outcome.stdout);
+        assert_eq!(
+            line_of(&outcome.stdout, "거래 내역"),
+            "거래 내역: 새 항목 0, 건너뜀 5, 취소 반영 2, 실패 없음"
+        );
+        let kept = setup.lines("transaction.jsonl");
+        assert_eq!(
+            keyed(&kept, &["symbol", "side", "executed_at"]),
+            [
+                "AAPL|buy|2025-06-02T10:00:00+09:00",
+                "AAPL|buy|2026-03-20T06:30:00+09:00",
+                "005930|buy|2026-03-18T09:01:02+09:00",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect()
+        );
+        assert_eq!(kept.len(), 3);
+
+        let settled = setup.read("transaction.jsonl");
+        setup
+            .fake
+            .route("GET", "/api/v1/transactions", None, vec![server_error()]);
+        let failed = setup.run();
+        assert_eq!(failed.exit, CollectExit::LoadPartiallyFailed);
+        assert_eq!(setup.read("transaction.jsonl"), settled);
+    }
+
+    #[test]
+    fn output_folder_inside_a_git_work_tree_is_refused_before_writing() {
+        let setup = setup("in-repo");
+        let repo = setup.scratch.0.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).expect("git");
+        let out = repo.join("data").join("toss");
+        let outcome = setup.run_with(
+            &FULL_ENV,
+            &[
+                "toss",
+                "--out-dir",
+                out.to_str().expect("utf8"),
+                "--app-stopped",
+            ],
+        );
+        assert_eq!(outcome.exit, CollectExit::ConfigInvalid);
+        assert!(
+            outcome.stderr.contains("git 작업 사본"),
+            "{}",
+            outcome.stderr
+        );
+        assert_eq!(outcome.stdout, "");
+        assert!(!repo.join("data").exists());
+
+        std::fs::create_dir_all(setup.home().join(".git")).expect("home git");
+        let defaulted = setup.run_with(&FULL_ENV, &["toss", "--app-stopped"]);
+        assert_eq!(defaulted.exit, CollectExit::ConfigInvalid);
+        assert!(!default_out_dir(&setup.home()).exists());
+        assert!(!setup.lock_path().exists());
+        assert_eq!(setup.fake.requests(), Vec::new());
+    }
+
+    #[test]
+    fn unavailable_master_entries_keep_their_previous_line() {
+        let setup = setup("delisted");
+        assert_eq!(setup.run().exit, CollectExit::Success);
+        let before = setup.read("instrument.jsonl");
+        let mut delisted = detail_kr();
+        delisted["result"][0]["status"] = json!("DELISTED");
+        setup
+            .fake
+            .route("GET", "/api/v1/stocks", None, ok(&delisted));
+        let outcome = setup.run();
+        assert_eq!(outcome.exit, CollectExit::Success, "{}", outcome.stdout);
+        assert_eq!(
+            line_of(&outcome.stdout, "종목 마스터"),
+            "종목 마스터: 새 항목 0, 건너뜀 2, 확인 못 함 1, 실패 없음"
+        );
+        assert_eq!(setup.read("instrument.jsonl"), before);
+    }
+
+    fn snapshot_keys(setup: &Setup) -> BTreeSet<String> {
+        setup
+            .lines("holding_snapshot.jsonl")
+            .iter()
+            .map(|line| {
+                format!(
+                    "{}|{}",
+                    line["date"].as_str().expect("date"),
+                    line["holding"]["symbol"].as_str().expect("symbol")
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn holding_snapshots_wait_for_each_market_close() {
+        let day = setup("snapshot-close");
+        day.shift_hours(-6);
+        let morning = day.run();
+        assert_eq!(morning.exit, CollectExit::Success, "{}", morning.stdout);
+        assert_eq!(
+            line_of(&morning.stdout, "보유 종목"),
+            "보유 종목: 새 항목 1, 건너뜀 0, 장 마감 전 2, 실패 없음"
+        );
+        assert_eq!(
+            snapshot_keys(&day),
+            BTreeSet::from(["2026-03-25|AAPL".to_owned()])
+        );
+        assert_eq!(
+            day.lines("current_holdings.jsonl")[0]["holdings"]
+                .as_array()
+                .expect("holdings")
+                .len(),
+            3
+        );
+
+        day.shift_hours(0);
+        let evening = day.run();
+        assert_eq!(
+            line_of(&evening.stdout, "보유 종목"),
+            "보유 종목: 새 항목 2, 건너뜀 1, 실패 없음"
+        );
+        assert_eq!(snapshot_keys(&day).len(), 3);
+
+        let blind = setup("snapshot-calendar");
+        blind.fake.route(
+            "GET",
+            "/api/v1/market-calendar/KR",
+            None,
+            vec![server_error()],
+        );
+        let unknown = blind.run();
+        assert_eq!(unknown.exit, CollectExit::LoadPartiallyFailed);
+        assert!(
+            line_of(&unknown.stdout, "보유 종목").ends_with("실패 선행 소스 실패"),
+            "{}",
+            unknown.stdout
+        );
+        assert_eq!(
+            snapshot_keys(&blind),
+            BTreeSet::from(["2026-03-25|AAPL".to_owned()])
+        );
+    }
+
+    #[test]
+    fn calendar_rows_take_the_latest_answer_for_the_same_day() {
+        let setup = setup("calendar-update");
+        assert_eq!(setup.run().exit, CollectExit::Success);
+        let mut revised = calendar_kr();
+        revised["result"]["today"]["integrated"]["afterMarket"]["endTime"] =
+            json!("2026-03-26T19:00:00+09:00");
+        setup
+            .fake
+            .route("GET", "/api/v1/market-calendar/KR", None, ok(&revised));
+        let outcome = setup.run();
+        assert_eq!(
+            line_of(&outcome.stdout, "시장 달력"),
+            "시장 달력: 새 항목 0, 건너뜀 6, 실패 없음"
+        );
+        let today = setup
+            .lines("market_calendar.jsonl")
+            .into_iter()
+            .find(|line| line["market"] == "KR" && line["date"] == "2026-03-26")
+            .expect("today");
+        assert!(
+            today.to_string().contains("2026-03-26T19:00:00+09:00"),
+            "{today}"
+        );
+        assert!(
+            !today.to_string().contains("2026-03-26T20:00:00+09:00"),
+            "{today}"
+        );
+        assert_eq!(setup.lines("market_calendar.jsonl").len(), 6);
+    }
+
+    #[test]
+    fn repaired_damage_in_output_files_is_reported() {
+        let setup = setup("damage");
+        assert_eq!(setup.run().exit, CollectExit::Success);
+        let prices = setup.read("daily_price.jsonl");
+        let mut damaged = String::new();
+        for (index, line) in prices.lines().enumerate() {
+            damaged.push_str(line);
+            damaged.push('\n');
+            if index == 1 {
+                damaged.push_str("{\"kind\":\"daily_price\",\"date\"\n");
+            }
+        }
+        std::fs::write(setup.out_dir().join("daily_price.jsonl"), damaged).expect("damage");
+        let outcome = setup.run();
+        assert_eq!(outcome.exit, CollectExit::Success, "{}", outcome.stdout);
+        assert_eq!(
+            line_of(&outcome.stdout, "일봉"),
+            "일봉: 새 항목 0, 건너뜀 6, 손상 복구 1, 실패 없음"
+        );
+        assert_eq!(setup.read("daily_price.jsonl"), prices);
     }
 }
