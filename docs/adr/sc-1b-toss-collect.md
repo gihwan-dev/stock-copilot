@@ -25,7 +25,7 @@
 
 - 데스크톱 앱은 아직 이 잠금 파일을 잡지 않는다. 앱과 동시 실행을 실제로 막으려면 앱 쪽 잠금이 필요하다.
 - `accounts.json`을 지우면 계좌 관련 수집이 멈춘다. 출력 파일을 함께 옮기거나 지워야 다시 시작한다.
-- 거래 레코드의 `executed_at` 칸은 체결 시각이 아니라 결제 처리 시각이다. SC-2b에서 레코드 칸(`processed_at`, 입력은 두 이름 모두 받음)과 노션 열(`결제 처리 시각`, `notion-init`이 기존 열 이름을 바꿈)을 바꿨다. `toss` 출력 JSONL의 키 이름 변경만 기존 테스트 변경 승인 뒤로 남았다(`sc-2b-collect-to-notion.md`).
+- 거래 레코드의 `executed_at` 칸은 체결 시각이 아니라 결제 처리 시각이다. SC-2b에서 레코드 칸(`processed_at`, 입력은 두 이름 모두 받음)과 노션 열(`결제 처리 시각`, `notion-init`이 기존 열 이름을 바꿈)을 바꿨다. `toss` 출력 JSONL의 키도 `processed_at`으로 바꿨고, 예전 `executed_at` 줄은 그대로 두고 같은 거래로 읽는다(`sc-2b-collect-to-notion.md`).
 - 국내 취소로 `transaction.jsonl`에서 뺀 행은 SC-2b부터 `transaction_cancelled.jsonl`에 증거로 남고, 적재가 노션 거래 내역의 같은 행을 휴지통으로 보낸다.
 - 마스킹 없이 짧은 계좌 끝자리(숫자 7개 이하)가 종목 이름에 든 경우 `toss` 단독 실행은 거르지 못한다. `sync`는 실제 계좌번호의 앞·끝 6자리 일치로 막는다(5자리 이하는 통과, `sc-2b-collect-to-notion.md`).
 - `main.rs`의 `std::env::home_dir()` 사용(설정 경로·출력 폴더·잠금 경로)에 맞춘 허용 목록 문구 정리(A3)는 남긴다.

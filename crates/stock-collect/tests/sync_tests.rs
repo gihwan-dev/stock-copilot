@@ -1003,6 +1003,56 @@ mod tests {
     }
 
     #[test]
+    fn trade_lines_written_under_the_old_time_key_stay_the_same_trades() {
+        let setup = Setup::new("legacy", News::Clean);
+        assert_eq!(setup.sync().exit, CollectExit::Success);
+        let trades = setup.toss_dir().join("transaction.jsonl");
+        let fresh = std::fs::read_to_string(&trades).expect("trades");
+        assert_eq!(fresh.matches("\"processed_at\"").count(), 3, "{fresh}");
+        assert_eq!(fresh.matches("\"executed_at\"").count(), 0, "{fresh}");
+        let legacy = fresh.replace("\"processed_at\"", "\"executed_at\"");
+        std::fs::write(&trades, &legacy).expect("legacy");
+
+        let rerun = setup.sync();
+        assert_eq!(rerun.exit, CollectExit::Success, "{}", rerun.stderr);
+        let rerun_line = line_of(&rerun.stdout, "거래 내역");
+        assert!(rerun_line.contains("새 항목 0"), "{}", rerun.stdout);
+        assert!(!rerun_line.contains("손상 복구"), "{}", rerun.stdout);
+        assert_eq!(std::fs::read_to_string(&trades).expect("trades"), legacy);
+        assert_eq!(setup.active("거래 내역").len(), 3);
+        assert_eq!(setup.notion.rows(TEST_PAGE, "거래 내역").len(), 3);
+
+        let mut rows = trade_rows();
+        rows[0]["isCancellation"] = json!(true);
+        setup.toss.route(
+            "GET",
+            "/api/v1/transactions",
+            None,
+            ok(&transactions(&rows)),
+        );
+        let cancelled = setup.sync();
+        assert_eq!(cancelled.exit, CollectExit::Success, "{}", cancelled.stderr);
+        let cancelled_line = line_of(&cancelled.stdout, "거래 내역");
+        assert!(cancelled_line.contains("새 항목 0"), "{}", cancelled.stdout);
+        assert!(
+            cancelled_line.contains("취소 반영 1"),
+            "{}",
+            cancelled.stdout
+        );
+        assert!(
+            !cancelled_line.contains("손상 복구"),
+            "{}",
+            cancelled.stdout
+        );
+        let kept = std::fs::read_to_string(&trades).expect("trades");
+        assert_eq!(kept.lines().count(), 2, "{kept}");
+        assert_eq!(kept.matches("\"executed_at\"").count(), 2, "{kept}");
+        assert_eq!(kept.matches("\"processed_at\"").count(), 0, "{kept}");
+        assert_eq!(setup.active("거래 내역").len(), 2);
+        assert_eq!(setup.notion.rows(TEST_PAGE, "거래 내역").len(), 3);
+    }
+
+    #[test]
     fn unknown_account_numbers_send_nothing_to_notion_but_feeds_still_run() {
         let setup = Setup::new("unguarded", News::Clean);
         setup.toss.route(

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::toss_records::{Guard, OutFile, Overlap, TRADE_TIME_KEY, WriteMode, key_of};
+use crate::toss_records::{Guard, OutFile, Overlap, WriteMode, key_of, trade_time};
 
 const STATE_FILE: &str = "state.json";
 const LABEL_FILE: &str = "accounts.json";
@@ -172,7 +172,7 @@ fn existing_lines(file: OutFile, path: &Path) -> Result<Existing, StoreFailure> 
 fn stale(line: &str, prune: &Prune) -> Option<()> {
     let value = serde_json::from_str::<Value>(line).ok()?;
     let account = value.get("account").and_then(Value::as_str)?;
-    let processed = value.get(TRADE_TIME_KEY).and_then(Value::as_str)?;
+    let processed = trade_time(&value)?;
     let held = prune
         .guards
         .iter()

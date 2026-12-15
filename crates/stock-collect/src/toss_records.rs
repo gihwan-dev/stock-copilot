@@ -17,7 +17,8 @@ const DAY_SECONDS: i64 = 86_400;
 const SETTLEMENT_SLACK_SECONDS: u64 = 86_400;
 const DATE_LENGTH: usize = 10;
 const ACCOUNT_DIGITS: u32 = 8;
-pub(crate) const TRADE_TIME_KEY: &str = "executed_at";
+pub(crate) const TRADE_TIME_KEY: &str = "processed_at";
+const LEGACY_TRADE_TIME_KEY: &str = "executed_at";
 const MASK_MARKS: [char; 5] = ['*', '＊', '●', '•', '○'];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -113,6 +114,16 @@ impl OutFile {
 
 fn text<'value>(value: &'value Value, field: &str) -> Option<&'value str> {
     value.get(field).and_then(Value::as_str)
+}
+
+pub(crate) fn trade_time(line: &Value) -> Option<&str> {
+    match (
+        text(line, TRADE_TIME_KEY),
+        text(line, LEGACY_TRADE_TIME_KEY),
+    ) {
+        (Some(found), None) | (None, Some(found)) => Some(found),
+        (Some(_), Some(_)) | (None, None) => None,
+    }
 }
 
 fn joined(parts: &[Option<&str>]) -> Option<String> {
@@ -512,7 +523,7 @@ impl Guard {
         let same = |expected: Option<&str>, field: &str| {
             expected.is_none_or(|wanted| text(line, field) == Some(wanted))
         };
-        let within = text(line, TRADE_TIME_KEY)
+        let within = trade_time(line)
             .and_then(|value| value.get(..DATE_LENGTH))
             .is_some_and(|day| day >= self.first_day.as_str() && day <= self.last_day.as_str());
         if within
