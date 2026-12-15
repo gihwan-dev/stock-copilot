@@ -52,6 +52,10 @@ pub trait CollectPlatform {
     fn toss_runtime(&self) -> Option<crate::toss::TossRuntime> {
         None
     }
+
+    fn feeds_runtime(&self) -> Option<crate::feeds::FeedsRuntime> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

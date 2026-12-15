@@ -27,6 +27,11 @@ const ENVIRONMENT_KEYS: [(SecretKey, CollectEnvVar); 2] = [
     (SecretKey::TossClientSecret, CollectEnvVar::TossClientSecret),
 ];
 
+const FEED_KEYS: [(SecretKey, CollectEnvVar); 2] = [
+    (SecretKey::DartApiKey, CollectEnvVar::DartApiKey),
+    (SecretKey::FredApiKey, CollectEnvVar::FredApiKey),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretPresence {
     Present,
@@ -36,7 +41,16 @@ pub enum SecretPresence {
 impl EnvSecretStore {
     #[must_use]
     pub fn from_env<E: EnvSource>(env: &E) -> Self {
-        let slots = ENVIRONMENT_KEYS
+        Self::loaded(env, ENVIRONMENT_KEYS)
+    }
+
+    #[must_use]
+    pub fn feeds_from_env<E: EnvSource>(env: &E) -> Self {
+        Self::loaded(env, FEED_KEYS)
+    }
+
+    fn loaded<E: EnvSource>(env: &E, keys: [(SecretKey, CollectEnvVar); 2]) -> Self {
+        let slots = keys
             .into_iter()
             .filter_map(|(key, variable)| {
                 env.read(variable).usable().map(|value| Slot { key, value })

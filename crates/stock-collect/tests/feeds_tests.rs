@@ -1,0 +1,807 @@
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::ffi::OsString;
+    use std::fs::{File, OpenOptions};
+    use std::future::Future;
+    use std::path::{Path, PathBuf};
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use application::SecretValue;
+    use domain::{DataSource, Nanosecond, OffsetSeconds, Timestamp, UnixSeconds};
+    use serde_json::{Value, json};
+    use sources::{SourceEndpoint, SourceWait};
+    use stock_collect::cli::{CliArgument, CliError, Command, FeedsOptions, parse_args};
+    use stock_collect::env::{CollectEnvVar, EnvReading, EnvSource};
+    use stock_collect::exit::CollectExit;
+    use stock_collect::feeds::{FeedsRuntime, default_out_dir, source_name};
+    use stock_collect::notion::{ClockUnavailable, CollectPlatform, NotionRuntime, WallClock};
+    use stock_collect::records::parse_jsonl;
+    use testkit::{FakeToss, FakeTossReply};
+
+    const DART_KEY: &str = "dartQZXmarker4417key";
+    const FRED_KEY: &str = "fredHGFmarker9921key";
+    const BASE_SECONDS: i64 = 1_796_778_000;
+
+    const KIND_PATH: &str = "/disclosure/rsstodaydistribute.do";
+    const DART_RSS_PATH: &str = "/api/todayRSS.xml";
+    const DART_API_PATH: &str = "/api/list.json";
+    const FRED_PATH: &str = "/fred/series/observations";
+    const TREASURY_PATH: &str = "/resource-center/data-chart-center/interest-rates/pages/xml";
+    const PRESS_PATHS: [(&str, &str); 6] = [
+        ("/feed/finance", "www.hankyung.com"),
+        ("/rss/50200011/", "www.mk.co.kr"),
+        ("/rss/market.xml", "www.yna.co.kr/market"),
+        ("/rss/economy.xml", "www.yna.co.kr/economy"),
+        ("/portal/bbs/B0000552/news.rss", "www.bok.or.kr"),
+        ("/feeds/press_all.xml", "www.federalreserve.gov"),
+    ];
+
+    #[derive(Default)]
+    struct VirtualTime(AtomicI64);
+
+    impl VirtualTime {
+        fn at(&self) -> Timestamp {
+            let nanos = self.0.load(Ordering::SeqCst);
+            Timestamp::from_parts(
+                UnixSeconds::new(
+                    BASE_SECONDS.saturating_add(nanos.checked_div(1_000_000_000).expect("div")),
+                ),
+                Nanosecond::new(u32::try_from(nanos.rem_euclid(1_000_000_000)).expect("nanos")),
+                OffsetSeconds::new(0),
+            )
+            .expect("time")
+        }
+
+        fn waited_seconds(&self) -> i64 {
+            self.0
+                .load(Ordering::SeqCst)
+                .checked_div(1_000_000_000)
+                .expect("div")
+        }
+    }
+
+    impl WallClock for VirtualTime {
+        fn read(&self) -> Result<Timestamp, ClockUnavailable> {
+            Ok(self.at())
+        }
+    }
+
+    impl SourceWait for VirtualTime {
+        fn wait(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(async move {
+                self.0.fetch_add(
+                    i64::try_from(duration.as_nanos()).expect("duration"),
+                    Ordering::SeqCst,
+                );
+            })
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Env {
+        dart: Option<&'static str>,
+        fred: Option<&'static str>,
+    }
+
+    impl EnvSource for Env {
+        fn read(&self, variable: CollectEnvVar) -> EnvReading {
+            let value = match variable {
+                CollectEnvVar::DartApiKey => self.dart,
+                CollectEnvVar::FredApiKey => self.fred,
+                CollectEnvVar::TossClientId
+                | CollectEnvVar::TossClientSecret
+                | CollectEnvVar::NotionToken => None,
+            };
+            value.map_or(EnvReading::Unset, |text| {
+                EnvReading::Set(SecretValue::new(text.as_bytes().to_vec()))
+            })
+        }
+    }
+
+    const KEYED: Env = Env {
+        dart: Some(DART_KEY),
+        fred: Some(FRED_KEY),
+    };
+    const KEYLESS: Env = Env {
+        dart: None,
+        fred: None,
+    };
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = testkit::canonical_temp_dir().expect("temp").join(format!(
+                "stock-collect-feeds-{name}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::SeqCst)
+            ));
+            std::fs::create_dir_all(&path).expect("scratch");
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            match std::fs::remove_dir_all(&self.0) {
+                Ok(()) | Err(_) => {}
+            }
+        }
+    }
+
+    struct Platform {
+        port: u16,
+        home: PathBuf,
+        time: Arc<VirtualTime>,
+    }
+
+    impl CollectPlatform for Platform {
+        fn notion_runtime(&self) -> Option<NotionRuntime> {
+            None
+        }
+
+        fn feeds_runtime(&self) -> Option<FeedsRuntime> {
+            let shared_clock = Arc::clone(&self.time);
+            let shared_wait = Arc::clone(&self.time);
+            let clock: Arc<dyn WallClock> = shared_clock;
+            let wait: Arc<dyn SourceWait> = shared_wait;
+            Some(FeedsRuntime {
+                home: Some(self.home.clone()),
+                clock,
+                wait,
+                endpoint: SourceEndpoint::local(self.port).expect("loopback"),
+            })
+        }
+    }
+
+    struct Setup {
+        fake: FakeToss,
+        scratch: Scratch,
+        time: Arc<VirtualTime>,
+    }
+
+    struct Outcome {
+        exit: CollectExit,
+        stdout: String,
+        stderr: String,
+    }
+
+    fn reply(body: &str) -> Vec<FakeTossReply> {
+        vec![FakeTossReply {
+            status: 200,
+            body: body.to_owned(),
+            retry_after: None,
+        }]
+    }
+
+    fn failing(status: u16) -> Vec<FakeTossReply> {
+        vec![FakeTossReply::status(status, &json!({"error": "down"}))]
+    }
+
+    fn kind_rss() -> String {
+        let item = |title: &str, link: &str, date: &str, author: &str| {
+            format!(
+                "<item><title><![CDATA[{title}]]></title><link>{link}</link>{date}<author>{author}</author><category>공정공시</category></item>"
+            )
+        };
+        let base = "https://kind.krx.co.kr/common/disclsviewer.do?method=search";
+        [
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\"><channel><title>KIND</title>".to_owned(),
+            item("[유]삼성전자 영업(잠정)실적(공정공시)", &format!("{base}&amp;acptno=20261209000749"), "<pubDate>Wed, 09 Dec 2026 09:40:00 +0900</pubDate>", "삼성전자"),
+            item("[코]알파코드 단일판매·공급계약체결", &format!("{base}&amp;acptno=20261209000812"), "<pubDate>Wed, 09 Dec 2026 09:45:00 +0900</pubDate>", "(주)알파코드"),
+            item("[유]시각없음 기타경영사항", &format!("{base}&amp;acptno=20261209000900"), "", "시각없음"),
+            item("[유]번호없음 기타경영사항", base, "<pubDate>Wed, 09 Dec 2026 09:50:00 +0900</pubDate>", "번호없음"),
+            "</channel></rss>".to_owned(),
+        ]
+        .concat()
+    }
+
+    fn dart_rss() -> String {
+        let item = |title: &str, receipt: &str| {
+            format!(
+                "<item><title>{title}</title><link>https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}</link><dc:date>2026-12-09T00:40:00Z</dc:date></item>"
+            )
+        };
+        [
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><channel><title>DART</title>".to_owned(),
+            item("(유가)삼성전자 - 영업(잠정)실적(공정공시)", "20261209800749"),
+            item("구분 없는 제목", "20261209800750"),
+            item("(코스닥)알파코드 - 보고서", "bad"),
+            "</channel></rss>".to_owned(),
+        ]
+        .concat()
+    }
+
+    fn dart_row(receipt: &str, name: &str, stock: &str) -> Value {
+        json!({"corp_cls": "Y", "corp_name": name, "corp_code": "00126380", "stock_code": stock,
+               "report_nm": "영업(잠정)실적(공정공시)", "rcept_no": receipt, "flr_nm": name,
+               "rcept_dt": "20261209", "rm": ""})
+    }
+
+    fn dart_page(page: u32, total: u32, rows: &[Value]) -> String {
+        json!({"status": "000", "message": "정상", "page_no": page, "total_page": total,
+               "total_count": rows.len(), "list": rows})
+        .to_string()
+    }
+
+    fn press_rss(host: &str) -> String {
+        let item = |number: u32, minute: u32| {
+            format!(
+                "<item><title>{host} 기사 {number}</title><link>https://{host}/article/{number}</link><pubDate>Wed, 09 Dec 2026 08:{minute:02}:00 +0900</pubDate></item>"
+            )
+        };
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\"><channel><title>{host}</title>{}{}</channel></rss>",
+            item(1, 10),
+            item(2, 20)
+        )
+    }
+
+    fn fred_json() -> String {
+        json!({"observations": [
+            {"date": "2026-12-01", "value": "6012.34"},
+            {"date": "2026-12-02", "value": "."},
+            {"date": "2026-12-03", "value": "6050.10"}
+        ]})
+        .to_string()
+    }
+
+    fn treasury_xml() -> String {
+        let entry = |date: &str, short: &str, long: &str| {
+            format!(
+                "<entry><content type=\"application/xml\"><m:properties><d:NEW_DATE m:type=\"Edm.DateTime\">{date}T00:00:00</d:NEW_DATE><d:BC_1MONTH m:type=\"Edm.Double\">{short}</d:BC_1MONTH><d:BC_10YEAR m:type=\"Edm.Double\">{long}</d:BC_10YEAR></m:properties></content></entry>"
+            )
+        };
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:d=\"http://schemas.microsoft.com/ado/2007/08/dataservices\" xmlns:m=\"http://schemas.microsoft.com/ado/2007/08/dataservices/metadata\"><title>T</title>{}{}</feed>",
+            entry("2026-12-01", "4.05", "4.21"),
+            entry("2026-12-02", "4.04", "4.18")
+        )
+    }
+
+    impl Setup {
+        fn new(name: &str) -> Self {
+            let setup = Self {
+                fake: FakeToss::start().expect("fake"),
+                scratch: Scratch::new(name),
+                time: Arc::new(VirtualTime::default()),
+            };
+            setup.route(KIND_PATH, None, reply(&kind_rss()));
+            setup.route(DART_RSS_PATH, None, reply(&dart_rss()));
+            let rows = [
+                dart_row("20261209800749", "삼성전자", "005930"),
+                dart_row("20261209000555", "알파코드", ""),
+            ];
+            setup.route(DART_API_PATH, None, reply(&dart_page(1, 1, &rows)));
+            for (path, host) in PRESS_PATHS {
+                setup.route(path, None, reply(&press_rss(host)));
+            }
+            setup.route(FRED_PATH, None, reply(&fred_json()));
+            setup.route(TREASURY_PATH, None, reply(&treasury_xml()));
+            setup
+        }
+
+        fn route(&self, path: &str, query: Option<&str>, replies: Vec<FakeTossReply>) {
+            self.fake.route("GET", path, query, replies);
+        }
+
+        fn home(&self) -> PathBuf {
+            self.scratch.0.join("home")
+        }
+
+        fn out_dir(&self) -> PathBuf {
+            default_out_dir(&self.home())
+        }
+
+        fn platform(&self) -> Platform {
+            Platform {
+                port: self.fake.port(),
+                home: self.home(),
+                time: Arc::clone(&self.time),
+            }
+        }
+
+        fn run_args(&self, words: &[&str], env: Env) -> Outcome {
+            let arguments: Vec<CliArgument> = words
+                .iter()
+                .map(|word| CliArgument::new(OsString::from(word)))
+                .collect();
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let exit = stock_collect::run_with(
+                &arguments,
+                (&env, &self.platform()),
+                &mut stdout,
+                &mut stderr,
+            );
+            Outcome {
+                exit,
+                stdout: String::from_utf8(stdout).expect("stdout"),
+                stderr: String::from_utf8(stderr).expect("stderr"),
+            }
+        }
+
+        fn run(&self, env: Env) -> Outcome {
+            self.run_args(&["feeds"], env)
+        }
+
+        fn read(&self, file: &str) -> String {
+            match std::fs::read_to_string(self.out_dir().join(file)) {
+                Ok(text) => text,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(error) => panic!("{error}"),
+            }
+        }
+
+        fn paths(&self) -> Vec<String> {
+            self.fake
+                .requests()
+                .iter()
+                .map(|request| request.path().to_owned())
+                .collect()
+        }
+    }
+
+    fn line<'text>(outcome: &'text Outcome, source: &str) -> &'text str {
+        outcome
+            .stdout
+            .lines()
+            .find(|text| text.starts_with(&format!("{source}: ")))
+            .expect("source line")
+    }
+
+    const KEYED_LINES: [&str; 10] = [
+        "KindDisclosure: 새 항목 2, 건너뜀 1, 시각 없음 1, 읽지 못한 항목 1, 실패 없음",
+        "DartDisclosureApi: 새 항목 2, 건너뜀 0, 실패 없음",
+        "DartDisclosureRss: 새 항목 0, 건너뜀 0, 실패 없음, 수집 안 함 DART API로 대신함",
+        "Hankyung: 새 항목 2, 건너뜀 0, 실패 없음",
+        "Maekyung: 새 항목 2, 건너뜀 0, 실패 없음",
+        "Yonhap: 새 항목 4, 건너뜀 0, 실패 없음",
+        "BankOfKorea: 새 항목 2, 건너뜀 0, 실패 없음",
+        "FederalReserve: 새 항목 2, 건너뜀 0, 실패 없음",
+        "Fred: 새 항목 16, 건너뜀 0, 실패 없음",
+        "UsTreasury: 새 항목 4, 건너뜀 0, 실패 없음",
+    ];
+
+    #[test]
+    fn feeds_writes_jsonl_that_notion_load_accepts() {
+        let setup = Setup::new("first");
+        let outcome = setup.run(KEYED);
+        assert_eq!(outcome.stderr, "");
+        assert_eq!(outcome.stdout, format!("{}\n", KEYED_LINES.join("\n")));
+        assert_eq!(outcome.exit, CollectExit::Success);
+        let disclosures = setup.read("disclosure.jsonl");
+        let news = setup.read("news.jsonl");
+        assert_eq!(
+            parse_jsonl(&disclosures)
+                .expect("disclosures")
+                .as_records()
+                .len(),
+            4
+        );
+        assert_eq!(parse_jsonl(&news).expect("news").as_records().len(), 12);
+        let first: Value =
+            serde_json::from_str(disclosures.lines().next().expect("line")).expect("json");
+        assert_eq!(
+            first,
+            json!({"kind": "disclosure", "source": "Kind", "id": "20261209000749",
+                   "published_at": "2026-12-09T09:40:00+09:00", "company": "삼성전자", "symbol": null,
+                   "title": "[유]삼성전자 영업(잠정)실적(공정공시)",
+                   "url": first["url"].clone()})
+        );
+        assert!(disclosures.contains(
+            "\"company\":\"삼성전자\",\"id\":\"20261209800749\",\"kind\":\"disclosure\",\"published_at\":\"2026-12-09T00:00:00+09:00\",\"source\":\"Dart\",\"symbol\":\"005930\""
+        ));
+        let macros = setup.read("macro.jsonl");
+        assert_eq!(macros.lines().count(), 20);
+        assert!(macros.contains(
+            "{\"date\":\"2026-12-01\",\"kind\":\"macro_observation\",\"series\":\"SP500\",\"source\":\"Fred\",\"unit\":\"index_points\",\"value\":\"6012.34\"}"
+        ));
+        assert!(macros.contains("\"series\":\"UST_10Y\",\"source\":\"UsTreasury\",\"unit\":\"percent\",\"value\":\"4.18\""));
+    }
+
+    #[test]
+    fn second_run_with_same_responses_adds_nothing() {
+        let setup = Setup::new("again");
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        let before = setup.read("news.jsonl");
+        let outcome = setup.run(KEYED);
+        assert_eq!(outcome.exit, CollectExit::Success);
+        for text in outcome.stdout.lines() {
+            assert!(text.contains(": 새 항목 0,"), "{text}");
+        }
+        assert!(line(&outcome, "Fred").contains("건너뜀 16"));
+        assert_eq!(setup.read("news.jsonl"), before);
+    }
+
+    #[test]
+    fn lost_or_broken_state_recovers_without_duplicates() {
+        let setup = Setup::new("state");
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        let disclosures = setup.read("disclosure.jsonl");
+        std::fs::remove_file(setup.out_dir().join("state.json")).expect("remove");
+        let lost = setup.run(KEYED);
+        assert!(
+            lost.stdout
+                .lines()
+                .all(|text| text.contains(": 새 항목 0,"))
+        );
+        assert!(!lost.stdout.contains("손상 복구"));
+        std::fs::write(setup.out_dir().join("state.json"), "{").expect("break state");
+        std::fs::write(setup.out_dir().join("source_status.json"), "[").expect("break status");
+        let broken = setup.run(KEYED);
+        assert!(
+            broken
+                .stdout
+                .lines()
+                .take(10)
+                .all(|text| text.contains(": 새 항목 0,"))
+        );
+        assert!(
+            broken.stdout.ends_with("수집 상태: 손상 복구 2\n"),
+            "{}",
+            broken.stdout
+        );
+        assert_eq!(setup.read("disclosure.jsonl"), disclosures);
+        assert_eq!(broken.exit, CollectExit::Success);
+    }
+
+    #[test]
+    fn damaged_output_lines_are_dropped_counted_and_not_duplicated() {
+        let setup = Setup::new("lines");
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        let path = setup.out_dir().join("news.jsonl");
+        let mut bytes = std::fs::read(&path).expect("news");
+        bytes.extend_from_slice(b"{\"kind\":\"news\",\"source\n");
+        bytes.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        std::fs::write(&path, &bytes).expect("damage");
+        let outcome = setup.run(KEYED);
+        assert_eq!(
+            line(&outcome, "Hankyung"),
+            "Hankyung: 새 항목 0, 건너뜀 2, 손상 복구 2, 실패 없음"
+        );
+        assert_eq!(
+            line(&outcome, "Maekyung"),
+            "Maekyung: 새 항목 0, 건너뜀 2, 실패 없음"
+        );
+        assert_eq!(
+            parse_jsonl(&setup.read("news.jsonl"))
+                .expect("news")
+                .as_records()
+                .len(),
+            12
+        );
+        assert_eq!(outcome.exit, CollectExit::Success);
+    }
+
+    #[test]
+    fn missing_keys_skip_only_those_sources_and_dart_uses_rss() {
+        let setup = Setup::new("keyless");
+        let outcome = setup.run(KEYLESS);
+        assert_eq!(
+            line(&outcome, "DartDisclosureApi"),
+            "DartDisclosureApi: 새 항목 0, 건너뜀 0, 실패 없음, 수집 안 함 키 없음(STOCK_COLLECT_DART_API_KEY)"
+        );
+        assert_eq!(
+            line(&outcome, "DartDisclosureRss"),
+            "DartDisclosureRss: 새 항목 1, 건너뜀 1, 회사명 없음 1, 읽지 못한 항목 1, 실패 없음"
+        );
+        assert_eq!(
+            line(&outcome, "Fred"),
+            "Fred: 새 항목 0, 건너뜀 0, 실패 없음, 수집 안 함 키 없음(STOCK_COLLECT_FRED_API_KEY)"
+        );
+        assert_eq!(outcome.exit, CollectExit::Success);
+        let paths = setup.paths();
+        assert!(
+            !paths
+                .iter()
+                .any(|path| path == DART_API_PATH || path == FRED_PATH)
+        );
+        assert!(paths.iter().any(|path| path == DART_RSS_PATH));
+        let disclosures = setup.read("disclosure.jsonl");
+        assert_eq!(
+            parse_jsonl(&disclosures).expect("valid").as_records().len(),
+            3
+        );
+        assert!(disclosures.contains("\"company\":\"삼성전자\",\"id\":\"20261209800749\""));
+        assert!(
+            disclosures
+                .contains("\"published_at\":\"2026-12-09T09:40:00+09:00\",\"source\":\"Dart\"")
+        );
+        let status = setup.read("source_status.json");
+        assert!(status.contains("{\"source\":\"DartDisclosureRss\",\"state\":\"healthy\""));
+        assert!(status.contains("{\"source\":\"DartDisclosureApi\",\"state\":\"not_configured\""));
+    }
+
+    fn every_written_file(dir: &Path) -> String {
+        let mut text = String::new();
+        for entry in std::fs::read_dir(dir).expect("dir") {
+            let bytes = std::fs::read(entry.expect("entry").path()).expect("file");
+            text.push_str(&String::from_utf8_lossy(&bytes));
+        }
+        text
+    }
+
+    fn assert_no_keys(outcome: &Outcome, setup: &Setup) {
+        let written = every_written_file(&setup.out_dir());
+        for key in [DART_KEY, FRED_KEY] {
+            assert!(!outcome.stdout.contains(key));
+            assert!(!outcome.stderr.contains(key));
+            assert!(!written.contains(key));
+        }
+        for marker in ["crtfc_key", "api_key", "opendart", "stlouisfed", "http"] {
+            assert!(!outcome.stdout.contains(marker), "{marker}");
+            assert!(!outcome.stderr.contains(marker), "{marker}");
+        }
+    }
+
+    #[test]
+    fn keys_reach_only_the_wire_and_never_outputs_or_files() {
+        let setup = Setup::new("keys");
+        let outcome = setup.run(KEYED);
+        assert_no_keys(&outcome, &setup);
+        let targets: Vec<String> = setup
+            .fake
+            .requests()
+            .iter()
+            .map(|request| request.target.clone())
+            .collect();
+        assert!(
+            targets
+                .iter()
+                .any(|target| target.contains(&format!("crtfc_key={DART_KEY}")))
+        );
+        assert!(
+            targets
+                .iter()
+                .any(|target| target.contains(&format!("api_key={FRED_KEY}")))
+        );
+        let failing_setup = Setup::new("keys-failing");
+        failing_setup.route(DART_API_PATH, None, failing(500));
+        failing_setup.route(FRED_PATH, None, failing(401));
+        let failed = failing_setup.run(KEYED);
+        assert_eq!(
+            line(&failed, "DartDisclosureApi"),
+            "DartDisclosureApi: 새 항목 0, 건너뜀 0, 실패 연결 실패"
+        );
+        assert_eq!(
+            line(&failed, "Fred"),
+            "Fred: 새 항목 0, 건너뜀 0, 실패 인증 거부"
+        );
+        assert_eq!(failed.exit, CollectExit::LoadPartiallyFailed);
+        assert_no_keys(&failed, &failing_setup);
+        let fred_calls = failing_setup
+            .paths()
+            .iter()
+            .filter(|path| *path == FRED_PATH)
+            .count();
+        assert_eq!(fred_calls, 1);
+    }
+
+    #[test]
+    fn malformed_keys_are_refused_before_sending() {
+        let setup = Setup::new("bad-keys");
+        let outcome = setup.run(Env {
+            dart: Some("bad key+dartQZX"),
+            fred: Some("bad/fredHGF"),
+        });
+        assert_eq!(
+            line(&outcome, "DartDisclosureApi"),
+            "DartDisclosureApi: 새 항목 0, 건너뜀 0, 실패 인증 거부"
+        );
+        assert_eq!(
+            line(&outcome, "Fred"),
+            "Fred: 새 항목 0, 건너뜀 0, 실패 인증 거부"
+        );
+        assert!(!outcome.stdout.contains("dartQZX") && !outcome.stdout.contains("fredHGF"));
+        let paths = setup.paths();
+        assert!(
+            !paths
+                .iter()
+                .any(|path| path == DART_API_PATH || path == FRED_PATH)
+        );
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+    }
+
+    #[test]
+    fn one_failing_source_keeps_others_and_earlier_lines() {
+        let setup = Setup::new("partial");
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        let disclosures = setup.read("disclosure.jsonl");
+        setup.route(KIND_PATH, None, failing(503));
+        setup.route("/feed/finance", None, reply("not a feed"));
+        let outcome = setup.run(KEYED);
+        assert_eq!(
+            line(&outcome, "KindDisclosure"),
+            "KindDisclosure: 새 항목 0, 건너뜀 0, 실패 연결 실패"
+        );
+        assert_eq!(
+            line(&outcome, "Hankyung"),
+            "Hankyung: 새 항목 0, 건너뜀 0, 실패 응답 형식"
+        );
+        assert_eq!(
+            line(&outcome, "Maekyung"),
+            "Maekyung: 새 항목 0, 건너뜀 2, 실패 없음"
+        );
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+        assert_eq!(outcome.exit.status().as_u8(), 9);
+        assert_eq!(setup.read("disclosure.jsonl"), disclosures);
+        assert!(
+            setup
+                .read("source_status.json")
+                .contains("{\"source\":\"KindDisclosure\",\"state\":\"unavailable\"")
+        );
+    }
+
+    #[test]
+    fn every_source_failing_is_a_dedicated_exit() {
+        let setup = Setup::new("all-failed");
+        for path in [KIND_PATH, DART_RSS_PATH, TREASURY_PATH] {
+            setup.route(path, None, failing(500));
+        }
+        for (path, _host) in PRESS_PATHS {
+            setup.route(path, None, failing(502));
+        }
+        let outcome = setup.run(KEYLESS);
+        assert_eq!(
+            outcome
+                .stdout
+                .lines()
+                .filter(|text| text.contains("실패 연결 실패"))
+                .count(),
+            8
+        );
+        assert_eq!(outcome.exit, CollectExit::FeedsFailed);
+        assert_eq!(outcome.exit.status().as_u8(), 14);
+    }
+
+    #[test]
+    fn dart_later_page_failure_keeps_first_page_and_says_partial() {
+        let setup = Setup::new("dart-pages");
+        let first = [dart_row("20261209000001", "가나", "005930")];
+        setup.route(
+            DART_API_PATH,
+            Some("page_no=1&"),
+            reply(&dart_page(1, 3, &first)),
+        );
+        setup.route(DART_API_PATH, Some("page_no=2&"), failing(500));
+        let outcome = setup.run(KEYED);
+        assert_eq!(
+            line(&outcome, "DartDisclosureApi"),
+            "DartDisclosureApi: 새 항목 1, 건너뜀 0, 실패 연결 실패·일부만 받음"
+        );
+        assert!(setup.read("disclosure.jsonl").contains("20261209000001"));
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+    }
+
+    #[test]
+    fn dart_pages_beyond_the_limit_are_counted() {
+        let setup = Setup::new("dart-limit");
+        for page in 1..=5_u32 {
+            let rows = [dart_row(&format!("2026120900000{page}"), "가나", "")];
+            let query = format!("page_no={page}&");
+            setup.route(
+                DART_API_PATH,
+                Some(&query),
+                reply(&dart_page(page, 7, &rows)),
+            );
+        }
+        let outcome = setup.run(KEYED);
+        assert_eq!(
+            line(&outcome, "DartDisclosureApi"),
+            "DartDisclosureApi: 새 항목 5, 건너뜀 0, 남은 쪽 2, 실패 없음"
+        );
+        let pages = setup
+            .paths()
+            .iter()
+            .filter(|path| *path == DART_API_PATH)
+            .count();
+        assert_eq!(pages, 5);
+    }
+
+    #[test]
+    fn requests_follow_the_shared_pacing_and_known_paths() {
+        let setup = Setup::new("pacing");
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        let paths: BTreeSet<String> = setup.paths().into_iter().collect();
+        let mut expected: BTreeSet<String> = [KIND_PATH, DART_API_PATH, FRED_PATH, TREASURY_PATH]
+            .iter()
+            .map(|path| (*path).to_owned())
+            .collect();
+        expected.extend(PRESS_PATHS.iter().map(|(path, _host)| (*path).to_owned()));
+        assert_eq!(paths, expected);
+        assert_eq!(setup.paths().len(), 17);
+        assert!(
+            setup.time.waited_seconds() >= 35,
+            "{}",
+            setup.time.waited_seconds()
+        );
+    }
+
+    #[test]
+    fn output_folder_inside_a_repository_or_with_parent_steps_is_refused() {
+        let setup = Setup::new("placement");
+        let repo = setup.scratch.0.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).expect("git");
+        let inside = repo.join("data").join("feeds");
+        let refused = setup.run_args(
+            &["feeds", "--out-dir", inside.to_str().expect("path")],
+            KEYED,
+        );
+        assert_eq!(refused.exit, CollectExit::ConfigInvalid);
+        assert!(refused.stderr.contains("git 작업 사본"));
+        assert!(!inside.exists());
+        let stepped = setup.scratch.0.join("a").join("..").join("b");
+        let parent = setup.run_args(
+            &["feeds", "--out-dir", stepped.to_str().expect("path")],
+            KEYED,
+        );
+        assert_eq!(parent.exit, CollectExit::ConfigInvalid);
+        assert!(parent.stderr.contains("`..`"));
+        assert_eq!(setup.fake.requests().len(), 0);
+    }
+
+    #[test]
+    fn a_running_collection_blocks_another_in_the_same_folder() {
+        let setup = Setup::new("locked");
+        std::fs::create_dir_all(setup.out_dir()).expect("out");
+        let holder: File = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(setup.out_dir().join(".feeds.lock"))
+            .expect("lock file");
+        holder.try_lock().expect("hold");
+        let outcome = setup.run(KEYED);
+        assert_eq!(outcome.exit, CollectExit::OutputFailed);
+        assert!(outcome.stderr.contains("다른 feeds 수집"));
+        assert_eq!(setup.fake.requests().len(), 0);
+    }
+
+    #[test]
+    fn feeds_arguments_parse_like_toss() {
+        let parse = |words: &[&str]| {
+            parse_args(
+                &words
+                    .iter()
+                    .map(|word| CliArgument::new(OsString::from(word)))
+                    .collect::<Vec<CliArgument>>(),
+            )
+        };
+        assert_eq!(
+            parse(&["feeds"]),
+            Ok(Command::Feeds(FeedsOptions { out_dir: None }))
+        );
+        let chosen = Ok(Command::Feeds(FeedsOptions {
+            out_dir: Some(PathBuf::from("/tmp/x")),
+        }));
+        assert_eq!(parse(&["feeds", "--out-dir", "/tmp/x"]), chosen);
+        assert_eq!(parse(&["feeds", "--out-dir=/tmp/x"]), chosen);
+        assert_eq!(parse(&["feeds", "--help"]), Ok(Command::Usage));
+        assert_eq!(parse(&["feeds", "--out-dir"]), Err(CliError::MissingValue));
+        assert_eq!(
+            parse(&["feeds", "--app-stopped"]),
+            Err(CliError::UnknownOption)
+        );
+        assert_eq!(
+            parse(&["feeds", "extra"]),
+            Err(CliError::UnexpectedArgument)
+        );
+        assert_eq!(
+            parse(&["feeds", "--out-dir", "/a", "--out-dir", "/b"]),
+            Err(CliError::DuplicateOption)
+        );
+    }
+
+    #[test]
+    fn printed_source_names_match_the_app_diagnostics_identifiers() {
+        for source in DataSource::all() {
+            assert_eq!(source_name(source), format!("{source:?}"));
+        }
+    }
+}

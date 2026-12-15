@@ -28,6 +28,9 @@ pub(crate) enum OutFile {
     DailyPrice,
     Instrument,
     MarketCalendar,
+    Disclosure,
+    News,
+    MacroObservation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,13 +56,21 @@ impl OutFile {
             Self::DailyPrice => "daily_price.jsonl",
             Self::Instrument => "instrument.jsonl",
             Self::MarketCalendar => "market_calendar.jsonl",
+            Self::Disclosure => "disclosure.jsonl",
+            Self::News => "news.jsonl",
+            Self::MacroObservation => "macro.jsonl",
         }
     }
 
     pub(crate) const fn mode(self) -> WriteMode {
         match self {
             Self::CurrentHoldings | Self::Account | Self::Instrument => WriteMode::Replace,
-            Self::HoldingSnapshot | Self::Transaction | Self::DailyPrice => WriteMode::Append,
+            Self::HoldingSnapshot
+            | Self::Transaction
+            | Self::DailyPrice
+            | Self::Disclosure
+            | Self::News
+            | Self::MacroObservation => WriteMode::Append,
             Self::MarketCalendar => WriteMode::Upsert,
         }
     }
@@ -69,12 +80,16 @@ impl OutFile {
             Self::CurrentHoldings
             | Self::HoldingSnapshot
             | Self::Transaction
-            | Self::DailyPrice => Checked::NotionInput,
-            Self::Account | Self::Instrument | Self::MarketCalendar => Checked::LocalOnly,
+            | Self::DailyPrice
+            | Self::Disclosure
+            | Self::News => Checked::NotionInput,
+            Self::Account | Self::Instrument | Self::MarketCalendar | Self::MacroObservation => {
+                Checked::LocalOnly
+            }
         }
     }
 
-    const fn kind(self) -> &'static str {
+    pub(crate) const fn kind(self) -> &'static str {
         match self {
             Self::CurrentHoldings => "current_holdings",
             Self::HoldingSnapshot => "holding_snapshot",
@@ -83,6 +98,9 @@ impl OutFile {
             Self::DailyPrice => "daily_price",
             Self::Instrument => "toss_instrument",
             Self::MarketCalendar => "toss_market_calendar",
+            Self::Disclosure => "disclosure",
+            Self::News => "news",
+            Self::MacroObservation => "macro_observation",
         }
     }
 }
@@ -122,6 +140,12 @@ pub(crate) fn key_of(file: OutFile, value: &Value) -> Option<String> {
         ]),
         OutFile::Instrument => joined(&[text(value, "market"), text(value, "symbol")]),
         OutFile::MarketCalendar => joined(&[text(value, "market"), text(value, "date")]),
+        OutFile::Disclosure | OutFile::News => joined(&[text(value, "source"), text(value, "id")]),
+        OutFile::MacroObservation => joined(&[
+            text(value, "source"),
+            text(value, "series"),
+            text(value, "date"),
+        ]),
     }
 }
 
