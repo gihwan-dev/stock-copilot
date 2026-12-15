@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::toss_records::{OutFile, WriteMode, key_of};
+use crate::toss_records::{Guard, OutFile, Overlap, WriteMode, key_of};
 
 const STATE_FILE: &str = "state.json";
 const LABEL_FILE: &str = "accounts.json";
@@ -69,6 +69,7 @@ pub(crate) struct Prune {
     pub(crate) account: String,
     pub(crate) from: String,
     pub(crate) keep: BTreeSet<String>,
+    pub(crate) guards: Vec<Guard>,
 }
 
 pub(crate) fn prepare_dir(dir: &Path) -> Result<(), StoreFailure> {
@@ -130,10 +131,20 @@ fn existing_lines(file: OutFile, path: &Path) -> Result<Existing, StoreFailure> 
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error.into()),
     };
-    let text = String::from_utf8_lossy(&raw);
     let mut seen = BTreeSet::new();
     let mut found = Existing::default();
-    for line in text.lines() {
+    let body = raw.strip_suffix(b"\n").unwrap_or(&raw);
+    let pieces: Vec<&[u8]> = if raw.is_empty() {
+        Vec::new()
+    } else {
+        body.split(|byte| *byte == b'\n').collect()
+    };
+    for bytes in pieces {
+        let Ok(decoded) = std::str::from_utf8(bytes) else {
+            found.dropped = found.dropped.saturating_add(1);
+            continue;
+        };
+        let line = decoded.strip_suffix('\r').unwrap_or(decoded);
         match serde_json::from_str::<Value>(line)
             .ok()
             .and_then(|value| key_of(file, &value))
@@ -148,8 +159,15 @@ fn existing_lines(file: OutFile, path: &Path) -> Result<Existing, StoreFailure> 
 fn stale(line: &str, prune: &Prune) -> Option<()> {
     let value = serde_json::from_str::<Value>(line).ok()?;
     let account = value.get("account").and_then(Value::as_str)?;
-    let executed = value.get("executed_at").and_then(Value::as_str)?;
-    (account == prune.account && executed >= prune.from.as_str()).then_some(())
+    let processed = value.get("executed_at").and_then(Value::as_str)?;
+    let held = prune
+        .guards
+        .iter()
+        .any(|guard| match guard.overlap(&value) {
+            Overlap::Overlaps => true,
+            Overlap::Apart => false,
+        });
+    (account == prune.account && processed >= prune.from.as_str() && !held).then_some(())
 }
 
 fn joined(lines: &[String]) -> String {
@@ -276,22 +294,25 @@ impl Store {
             let Some(key) = key_of(file, record) else {
                 continue;
             };
-            if let std::collections::btree_map::Entry::Vacant(slot) = fresh.entry(key.clone()) {
-                let _line = slot.insert(record.to_string());
-                order.push(key);
+            match fresh.entry(key.clone()) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    let _line = slot.insert(record.to_string());
+                    order.push(key);
+                }
+                std::collections::btree_map::Entry::Occupied(_) => {}
             }
         }
         let mut counts = Counts::default();
         let mut keys = BTreeSet::new();
         let mut lines = Vec::new();
         for (key, line) in previous {
-            let kept = match fresh.remove(&key) {
-                Some(updated) => {
+            let kept = match (fresh.remove(&key), completeness) {
+                (Some(updated), _) => {
                     counts.present = counts.present.saturating_add(1);
                     Some(updated)
                 }
-                None if completeness == Completeness::Partial || carry.contains(&key) => Some(line),
-                None => None,
+                (None, Completeness::Partial) => Some(line),
+                (None, Completeness::Whole) => carry.contains(&key).then_some(line),
             };
             if let Some(text) = kept {
                 let _fresh = keys.insert(key);

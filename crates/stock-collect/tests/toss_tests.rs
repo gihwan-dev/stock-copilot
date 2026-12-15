@@ -206,9 +206,9 @@ mod tests {
         market: &str,
         symbol: &str,
         figures: [&str; 5],
-        moment: [&str; 2],
+        settlement: [&str; 2],
     ) -> Value {
-        let [settled, when] = moment;
+        let [settled, processed] = settlement;
         let [quantity, price, amount, commission, tax] = figures;
         let currency = if market == "KR" { "KRW" } else { "USD" };
         let isin = if market == "KR" {
@@ -219,7 +219,7 @@ mod tests {
         json!({"transactionType": kind, "marketCountry": market, "currency": currency, "symbol": symbol,
                "assetClass": "STOCK", "isinCode": isin, "quantity": quantity, "filledPrice": price, "amount": amount,
                "commission": commission, "tax": tax, "netAmount": amount, "exchangeRate": null,
-               "settlementDate": settled, "settled": true, "transactionTime": when, "isCancellation": false,
+               "settlementDate": settled, "settled": true, "transactionTime": processed, "isCancellation": false,
                "accountNo": ACCOUNT_PLAIN})
     }
 
@@ -230,10 +230,10 @@ mod tests {
             "settlementDate": "2026-03-27", "settled": false, "transactionTime": null, "isCancellation": false});
         json!({"result": {"transactions": [
             pending,
-            trade("BUY", "US", "AAPL", ["3", "189.12", "567.36", "0.57", "0"], ["2026-03-20", "2026-03-20T06:30:00+09:00"]),
-            trade("SELL", "KR", "005930", ["10", "71000", "710000", "1420", "1420"], ["2026-03-19", "2026-03-19T10:15:00+09:00"]),
-            trade("BUY", "KR", "005930", ["1", "70000", "70000", "140", "0"], ["2026-03-18", "2026-03-18T09:01:02+09:00"]),
-            trade("BUY", "KR", "005930", ["1", "70000", "70000", "140", "0"], ["2026-03-18", "2026-03-18T09:01:02+09:00"])
+            trade("BUY", "US", "AAPL", ["3", "189.12", "567.36", "0.57", "0"], ["2026-03-20", "2026-03-20T05:40:00+09:00"]),
+            trade("SELL", "KR", "005930", ["10", "71000", "710000", "1420", "1420"], ["2026-03-19", "2026-03-19T06:10:00+09:00"]),
+            trade("BUY", "KR", "005930", ["1", "70000", "70000", "140", "0"], ["2026-03-18", "2026-03-18T06:10:00+09:00"]),
+            trade("BUY", "KR", "005930", ["1", "70000", "70000", "140", "0"], ["2026-03-18", "2026-03-18T06:10:00+09:00"])
         ], "nextCursor": null, "hasNext": false}})
     }
 
@@ -498,6 +498,19 @@ mod tests {
         text
     }
 
+    fn noted(text: &str, label: &str, note: &str) -> String {
+        let mut joined = String::new();
+        for line in text.lines() {
+            if line.starts_with(&format!("{label}: ")) {
+                joined.push_str(&line.replacen(", 실패 ", &format!(", {note}, 실패 "), 1));
+            } else {
+                joined.push_str(line);
+            }
+            joined.push('\n');
+        }
+        joined
+    }
+
     fn files_under(root: PathBuf) -> Vec<PathBuf> {
         let mut pending = vec![root];
         let mut files = Vec::new();
@@ -653,14 +666,18 @@ mod tests {
         assert_eq!(outcome.exit, CollectExit::Success, "{}", outcome.stderr);
         assert_eq!(
             outcome.stdout,
-            summary([
-                (3, 0, "없음"),
-                (1, 0, "없음"),
-                (4, 1, "없음"),
-                (6, 0, "없음"),
-                (3, 0, "없음"),
-                (6, 0, "없음"),
-            ])
+            noted(
+                &summary([
+                    (2, 0, "없음"),
+                    (1, 0, "없음"),
+                    (4, 1, "없음"),
+                    (6, 0, "없음"),
+                    (3, 0, "없음"),
+                    (6, 0, "없음"),
+                ]),
+                "보유 종목",
+                "장 마감 전 1"
+            )
         );
         assert_eq!(outcome.stderr, "");
         for name in SOURCE_FILES {
@@ -676,7 +693,7 @@ mod tests {
         .map(|name| setup.read(name))
         .collect();
         let batch = parse_jsonl(&notion_input).expect("notion-load accepts every record");
-        assert_eq!(batch.as_records().len(), 1 + 3 + 4 + 6);
+        assert_eq!(batch.as_records().len(), 1 + 2 + 4 + 6);
     }
 
     #[test]
@@ -708,7 +725,7 @@ mod tests {
         }
 
         let snapshots = setup.lines("holding_snapshot.jsonl");
-        assert_eq!(snapshots.len(), 3);
+        assert_eq!(snapshots.len(), 2);
         assert_eq!(
             snapshots
                 .iter()
@@ -718,7 +735,7 @@ mod tests {
                     line["holding"]["symbol"].as_str().expect("symbol")
                 ))
                 .collect::<BTreeSet<String>>(),
-            ["2026-03-26|005930", "2026-03-26|000660", "2026-03-25|AAPL"]
+            ["2026-03-26|005930", "2026-03-26|000660"]
                 .into_iter()
                 .map(String::from)
                 .collect()
@@ -743,7 +760,7 @@ mod tests {
             .iter()
             .find(|line| line["side"] == "sell")
             .expect("sell");
-        assert_eq!(sell["executed_at"], "2026-03-19T10:15:00+09:00");
+        assert_eq!(sell["executed_at"], "2026-03-19T06:10:00+09:00");
         assert_eq!(sell["fee_tax"], "2840");
         assert_eq!(sell["amount"], "710000");
         assert_eq!(sell["currency"], "KRW");
@@ -791,6 +808,32 @@ mod tests {
     }
 
     #[test]
+    fn trade_times_are_settlement_processing_times_not_execution_times() {
+        let setup = setup("processed-at");
+        assert_eq!(setup.run().exit, CollectExit::Success);
+        let trades = setup.lines("transaction.jsonl");
+        let (traded_on, settled_on) = ("2026-03-17", "2026-03-19");
+        let sell = trades
+            .iter()
+            .find(|line| line["side"] == "sell")
+            .expect("sell");
+        let processed_at = sell["executed_at"].as_str().expect("processed");
+        assert!(processed_at.starts_with(settled_on), "{processed_at}");
+        assert!(!processed_at.starts_with(traded_on), "{processed_at}");
+        assert_eq!(
+            keyed(&trades, &["symbol", "side", "executed_at"]),
+            [
+                "AAPL|buy|2026-03-20T05:40:00+09:00",
+                "005930|sell|2026-03-19T06:10:00+09:00",
+                "005930|buy|2026-03-18T06:10:00+09:00",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect()
+        );
+    }
+
+    #[test]
     fn rerun_adds_no_transactions_or_daily_prices() {
         let setup = setup("rerun");
         assert_eq!(setup.run().exit, CollectExit::Success);
@@ -799,14 +842,18 @@ mod tests {
         assert_eq!(again.exit, CollectExit::Success, "{}", again.stderr);
         assert_eq!(
             again.stdout,
-            summary([
-                (0, 3, "없음"),
-                (0, 1, "없음"),
-                (0, 5, "없음"),
-                (0, 6, "없음"),
-                (0, 3, "없음"),
-                (0, 6, "없음"),
-            ])
+            noted(
+                &summary([
+                    (0, 2, "없음"),
+                    (0, 1, "없음"),
+                    (0, 5, "없음"),
+                    (0, 6, "없음"),
+                    (0, 3, "없음"),
+                    (0, 6, "없음"),
+                ]),
+                "보유 종목",
+                "장 마감 전 1"
+            )
         );
         for (name, previous) in SOURCE_FILES.iter().zip(&before) {
             if ["current_holdings.jsonl", "account.jsonl"].contains(name) {
@@ -1556,7 +1603,7 @@ mod tests {
         row["settlementDate"] = json!("2026-03-23");
         row["quantity"] = json!("3.000");
         row["filledPrice"] = json!("189.1200");
-        row["transactionTime"] = json!("2026-03-20T06:30:00.250+09:00");
+        row["transactionTime"] = json!("2026-03-20T05:40:00.250+09:00");
         setup
             .fake
             .route("GET", "/api/v1/transactions", None, ok(&revised));
@@ -1612,8 +1659,8 @@ mod tests {
             keyed(&kept, &["symbol", "side", "executed_at"]),
             [
                 "AAPL|buy|2025-06-02T10:00:00+09:00",
-                "AAPL|buy|2026-03-20T06:30:00+09:00",
-                "005930|buy|2026-03-18T09:01:02+09:00",
+                "AAPL|buy|2026-03-20T05:40:00+09:00",
+                "005930|buy|2026-03-18T06:10:00+09:00",
             ]
             .into_iter()
             .map(String::from)
@@ -1698,11 +1745,11 @@ mod tests {
     #[test]
     fn holding_snapshots_wait_for_each_market_close() {
         let day = setup("snapshot-close");
-        day.shift_hours(-6);
-        let morning = day.run();
-        assert_eq!(morning.exit, CollectExit::Success, "{}", morning.stdout);
+        day.shift_hours(-8);
+        let premarket = day.run();
+        assert_eq!(premarket.exit, CollectExit::Success, "{}", premarket.stdout);
         assert_eq!(
-            line_of(&morning.stdout, "보유 종목"),
+            line_of(&premarket.stdout, "보유 종목"),
             "보유 종목: 새 항목 1, 건너뜀 0, 장 마감 전 2, 실패 없음"
         );
         assert_eq!(
@@ -1717,14 +1764,43 @@ mod tests {
             3
         );
 
+        day.shift_hours(-6);
+        let morning = day.run();
+        assert_eq!(
+            line_of(&morning.stdout, "보유 종목"),
+            "보유 종목: 새 항목 0, 건너뜀 0, 장 마감 전 3, 실패 없음"
+        );
+        assert_eq!(snapshot_keys(&day).len(), 1);
+
         day.shift_hours(0);
         let evening = day.run();
         assert_eq!(
             line_of(&evening.stdout, "보유 종목"),
-            "보유 종목: 새 항목 2, 건너뜀 1, 실패 없음"
+            "보유 종목: 새 항목 2, 건너뜀 0, 장 마감 전 1, 실패 없음"
         );
-        assert_eq!(snapshot_keys(&day).len(), 3);
 
+        day.shift_hours(15);
+        let next_dawn = day.run();
+        assert_eq!(
+            line_of(&next_dawn.stdout, "보유 종목"),
+            "보유 종목: 새 항목 1, 건너뜀 2, 실패 없음"
+        );
+        assert_eq!(
+            snapshot_keys(&day),
+            [
+                "2026-03-25|AAPL",
+                "2026-03-26|005930",
+                "2026-03-26|000660",
+                "2026-03-26|AAPL"
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect()
+        );
+    }
+
+    #[test]
+    fn holding_snapshots_without_a_finished_close_are_not_written() {
         let blind = setup("snapshot-calendar");
         blind.fake.route(
             "GET",
@@ -1734,14 +1810,27 @@ mod tests {
         );
         let unknown = blind.run();
         assert_eq!(unknown.exit, CollectExit::LoadPartiallyFailed);
-        assert!(
-            line_of(&unknown.stdout, "보유 종목").ends_with("실패 선행 소스 실패"),
-            "{}",
-            unknown.stdout
-        );
         assert_eq!(
-            snapshot_keys(&blind),
-            BTreeSet::from(["2026-03-25|AAPL".to_owned()])
+            line_of(&unknown.stdout, "보유 종목"),
+            "보유 종목: 새 항목 0, 건너뜀 0, 장 마감 전 1, 실패 선행 소스 실패"
+        );
+        assert_eq!(snapshot_keys(&blind), BTreeSet::new());
+
+        let gap = setup("snapshot-gap");
+        let mut early_close = calendar_us();
+        early_close["result"]["today"]["dayMarket"]["endTime"] = json!("2026-03-26T15:00:00+09:00");
+        gap.fake
+            .route("GET", "/api/v1/market-calendar/US", None, ok(&early_close));
+        let between = gap.run();
+        assert_eq!(between.exit, CollectExit::Success, "{}", between.stdout);
+        assert_eq!(
+            line_of(&between.stdout, "보유 종목"),
+            "보유 종목: 새 항목 2, 건너뜀 0, 장 마감 전 1, 실패 없음"
+        );
+        assert!(
+            !snapshot_keys(&gap).iter().any(|key| key.ends_with("AAPL")),
+            "{:?}",
+            snapshot_keys(&gap)
         );
     }
 
@@ -1797,5 +1886,185 @@ mod tests {
             "일봉: 새 항목 0, 건너뜀 6, 손상 복구 1, 실패 없음"
         );
         assert_eq!(setup.read("daily_price.jsonl"), prices);
+    }
+
+    fn listed_rows() -> Vec<Value> {
+        transactions()["result"]["transactions"]
+            .as_array()
+            .expect("rows")
+            .clone()
+    }
+
+    fn without_sell() -> Vec<Value> {
+        listed_rows()
+            .into_iter()
+            .filter(|row| row["transactionType"] != "SELL")
+            .collect()
+    }
+
+    fn listing(rows: &[Value]) -> Value {
+        json!({"result": {"transactions": rows, "nextCursor": null, "hasNext": false}})
+    }
+
+    fn bond_and_option() -> [Value; 2] {
+        let mut bond = trade(
+            "BUY",
+            "US",
+            "AAPL",
+            ["1", "985", "985", "0", "0"],
+            ["2026-03-20", "2026-03-20T05:40:00+09:00"],
+        );
+        bond["symbol"] = Value::Null;
+        bond["assetClass"] = json!("BOND");
+        bond["isinCode"] = json!("US912810TV08");
+        let mut option = trade(
+            "BUY",
+            "US",
+            "AAPL261218C00150000",
+            ["2", "1.35", "270", "0.27", "0"],
+            ["2026-03-20", "2026-03-20T05:40:00+09:00"],
+        );
+        option["assetClass"] = json!("OPTION");
+        option["isinCode"] = Value::Null;
+        [bond, option]
+    }
+
+    #[test]
+    fn bonds_and_options_are_skipped_as_non_stock_without_blocking_cancellation() {
+        let later = setup("non-stock");
+        assert_eq!(later.run().exit, CollectExit::Success);
+        let mut rows = without_sell();
+        rows.extend(bond_and_option());
+        later
+            .fake
+            .route("GET", "/api/v1/transactions", None, ok(&listing(&rows)));
+        let outcome = later.run();
+        assert_eq!(outcome.exit, CollectExit::Success, "{}", outcome.stdout);
+        assert_eq!(
+            line_of(&outcome.stdout, "거래 내역"),
+            "거래 내역: 새 항목 0, 건너뜀 6, 취소 반영 1, 주식 외 2, 실패 없음"
+        );
+        let kept = later.lines("transaction.jsonl");
+        assert_eq!(kept.len(), 3);
+        assert_eq!(
+            keyed(&kept, &["symbol", "side"]),
+            ["AAPL|buy", "005930|buy"]
+                .into_iter()
+                .map(String::from)
+                .collect()
+        );
+
+        let fresh = setup("non-stock-first");
+        let mut first = listed_rows();
+        first.extend(bond_and_option());
+        fresh
+            .fake
+            .route("GET", "/api/v1/transactions", None, ok(&listing(&first)));
+        let initial = fresh.run();
+        assert_eq!(initial.exit, CollectExit::Success, "{}", initial.stdout);
+        assert_eq!(
+            line_of(&initial.stdout, "거래 내역"),
+            "거래 내역: 새 항목 4, 건너뜀 3, 주식 외 2, 실패 없음"
+        );
+        assert!(
+            !fresh
+                .read("transaction.jsonl")
+                .contains("AAPL261218C00150000")
+        );
+    }
+
+    #[test]
+    fn null_required_values_fail_but_only_hold_back_overlapping_rows() {
+        let setup = setup("null-price");
+        assert_eq!(setup.run().exit, CollectExit::Success);
+        let mut rows = without_sell();
+        rows[3]["filledPrice"] = Value::Null;
+        setup
+            .fake
+            .route("GET", "/api/v1/transactions", None, ok(&listing(&rows)));
+        let outcome = setup.run();
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+        assert_eq!(
+            line_of(&outcome.stdout, "거래 내역"),
+            "거래 내역: 새 항목 0, 건너뜀 4, 취소 반영 1, 실패 응답 형식"
+        );
+        let kept = setup.lines("transaction.jsonl");
+        assert_eq!(kept.len(), 3);
+        assert_eq!(
+            keyed(&kept, &["symbol", "side", "executed_at"]),
+            [
+                "AAPL|buy|2026-03-20T05:40:00+09:00",
+                "005930|buy|2026-03-18T06:10:00+09:00",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect()
+        );
+    }
+
+    #[test]
+    fn parent_steps_in_the_output_folder_are_refused() {
+        let setup = setup("parent-steps");
+        let repo = setup.scratch.0.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).expect("git");
+        let sneaky = setup
+            .scratch
+            .0
+            .join("not-yet")
+            .join("..")
+            .join("repo")
+            .join("data");
+        let plain = setup.scratch.0.join("elsewhere").join("..").join("out");
+        for out in [sneaky, plain] {
+            let outcome = setup.run_with(
+                &FULL_ENV,
+                &[
+                    "toss",
+                    "--out-dir",
+                    out.to_str().expect("utf8"),
+                    "--app-stopped",
+                ],
+            );
+            assert_eq!(
+                outcome.exit,
+                CollectExit::ConfigInvalid,
+                "{}",
+                outcome.stdout
+            );
+            assert!(outcome.stderr.contains(".."), "{}", outcome.stderr);
+            assert_eq!(outcome.stdout, "");
+        }
+        assert!(!repo.join("data").exists());
+        assert!(!setup.scratch.0.join("not-yet").exists());
+        assert!(!setup.scratch.0.join("out").exists());
+        assert!(!setup.lock_path().exists());
+        assert_eq!(setup.fake.requests(), Vec::new());
+    }
+
+    #[test]
+    fn non_utf8_lines_are_dropped_as_damage_instead_of_rewritten() {
+        let setup = setup("non-utf8");
+        assert_eq!(setup.run().exit, CollectExit::Success);
+        let before = setup.read("transaction.jsonl");
+        let path = setup.out_dir().join("transaction.jsonl");
+        let marker = "\"name\":\"";
+        let at = before.find(marker).expect("name") + marker.len();
+        let mut bytes = before.as_bytes()[..at].to_vec();
+        bytes.push(0xFF);
+        bytes.extend_from_slice(&before.as_bytes()[at..]);
+        std::fs::write(&path, bytes).expect("damage");
+        let outcome = setup.run();
+        assert_eq!(outcome.exit, CollectExit::Success, "{}", outcome.stdout);
+        assert_eq!(
+            line_of(&outcome.stdout, "거래 내역"),
+            "거래 내역: 새 항목 1, 건너뜀 4, 손상 복구 1, 실패 없음"
+        );
+        let after = std::fs::read_to_string(&path).expect("utf8 trades");
+        assert!(!after.contains('\u{FFFD}'), "{after}");
+        assert_eq!(after.lines().count(), 4);
+        assert_eq!(
+            after.lines().collect::<BTreeSet<&str>>(),
+            before.lines().collect::<BTreeSet<&str>>()
+        );
     }
 }

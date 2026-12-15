@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use application::{
@@ -11,9 +11,9 @@ use application::{
 use broker_toss::{RequestWait, TokenManager, TossAccountRead, TossEndpoint, TossHttpClient};
 use domain::{
     AccountId, BrokerAccountKind, Currency, Holding, InstrumentMasterEntry, KnownMarket,
-    MarketCalendar, MarketState, MasterInstrumentFacts, QuoteInstrument, SavedQuoteInstrument,
-    SettlementWindow, SpanSeconds, Symbol, TimeInterval, TimeSpan, Timestamp, TransactionFilter,
-    TransactionKind,
+    MarketCalendar, MarketSession, MarketState, MasterInstrumentFacts, QuoteInstrument,
+    SavedQuoteInstrument, SettlementWindow, SpanSeconds, Symbol, TimeInterval, TimeSpan, Timestamp,
+    TransactionFilter, TransactionKind,
 };
 use serde_json::Value;
 
@@ -24,7 +24,7 @@ use crate::notion::{CollectPlatform, WallClock};
 use crate::secret_store::{EnvSecretStore, SecretPresence};
 use crate::toss_lock::acquire;
 use crate::toss_records::{
-    Acceptance, AccountFacts, HeldInstrument, Occurrences, OutFile, TradeRow, accepted,
+    Acceptance, AccountFacts, Guard, HeldInstrument, Occurrences, OutFile, TradeRow, accepted,
     account_record, calendar_records, current_record, date_text, held, holding_line,
     instrument_key, instrument_record, key_of, kst, kst_date, kst_instant, price_record,
     snapshot_record, trade_record,
@@ -172,6 +172,7 @@ impl Source {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Note {
     Cancelled,
+    NonStock,
     BeforeClose,
     Unconfirmed,
     Repaired,
@@ -181,6 +182,7 @@ impl Note {
     const fn label(self) -> &'static str {
         match self {
             Self::Cancelled => "취소 반영",
+            Self::NonStock => "주식 외",
             Self::BeforeClose => "장 마감 전",
             Self::Unconfirmed => "확인 못 함",
             Self::Repaired => "손상 복구",
@@ -287,7 +289,13 @@ async fn accounts(reader: &Reader, book: &mut LabelBook) -> Result<Vec<Labelled>
     let mut ids: Vec<AccountId> = rows
         .rows()
         .iter()
-        .filter(|row| *row.kind() == BrokerAccountKind::Brokerage)
+        .filter(|row| match row.kind() {
+            BrokerAccountKind::Brokerage => true,
+            BrokerAccountKind::OverseasDerivatives
+            | BrokerAccountKind::PensionSavings
+            | BrokerAccountKind::ReshoringInvestment
+            | BrokerAccountKind::Unknown(_) => false,
+        })
         .map(|row| row.account().clone())
         .collect();
     if ids.is_empty() {
@@ -316,25 +324,58 @@ enum Close {
     Unknown,
 }
 
-fn close_of(calendar: &MarketCalendar, now: Timestamp) -> Close {
-    match calendar.state_at(now) {
-        MarketState::RegularMarket | MarketState::Unknown => return Close::Open,
-        MarketState::Closed
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Segment {
+    Regular,
+    Other,
+}
+
+const fn segment_of(state: MarketState) -> Segment {
+    match state {
+        MarketState::RegularMarket => Segment::Regular,
+        MarketState::Unknown
+        | MarketState::Closed
         | MarketState::DayMarket
         | MarketState::PreMarket
-        | MarketState::AfterMarket => {}
+        | MarketState::AfterMarket => Segment::Other,
     }
-    [calendar.today(), calendar.previous_business_day()]
-        .into_iter()
-        .find_map(|session| {
-            session
-                .sessions()
-                .iter()
-                .find(|segment| segment.state() == MarketState::RegularMarket)
-                .filter(|segment| segment.session().interval().end() <= now)
-                .map(|_segment| date_text(session.date()))
-        })
-        .map_or(Close::Open, Close::Closed)
+}
+
+fn close_of(calendar: &MarketCalendar, now: Timestamp) -> Close {
+    match calendar.state_at(now) {
+        MarketState::AfterMarket | MarketState::Closed => {}
+        MarketState::Unknown
+        | MarketState::DayMarket
+        | MarketState::PreMarket
+        | MarketState::RegularMarket => return Close::Open,
+    }
+    let rows = [
+        calendar.previous_business_day(),
+        calendar.today(),
+        calendar.next_business_day(),
+    ];
+    let regular_ended = |session: &&MarketSession| {
+        session
+            .sessions()
+            .iter()
+            .any(|segment| match segment_of(segment.state()) {
+                Segment::Regular => segment.session().interval().end() <= now,
+                Segment::Other => false,
+            })
+    };
+    let Some(finished) = rows.iter().rev().find(|session| regular_ended(session)) else {
+        return Close::Open;
+    };
+    let next_started = rows
+        .iter()
+        .filter(|session| session.date() > finished.date())
+        .flat_map(|session| session.sessions())
+        .any(|segment| segment.session().interval().start() <= now);
+    if next_started {
+        Close::Open
+    } else {
+        Close::Closed(date_text(finished.date()))
+    }
 }
 
 struct HoldingsPass {
@@ -484,25 +525,16 @@ async fn holdings(
     pass
 }
 
+fn settlement_window(now: Timestamp) -> Option<SettlementWindow> {
+    let (back, ahead) = days(TRANSACTION_DAYS).zip(days(SETTLEMENT_LEAD_DAYS))?;
+    let from = now.checked_sub(back).ok()?.date_at_offset(kst()).ok()?;
+    let to = now.checked_add(ahead).ok()?.date_at_offset(kst()).ok()?;
+    SettlementWindow::try_new(from, to).ok()
+}
+
 async fn transactions(reader: &Reader, list: &[Labelled], moment: &Moment) -> Outcome {
     let mut outcome = Outcome::new(Source::Transactions);
-    let period = days(TRANSACTION_DAYS)
-        .zip(days(SETTLEMENT_LEAD_DAYS))
-        .and_then(|(back, ahead)| {
-            let from = moment
-                .now
-                .checked_sub(back)
-                .ok()?
-                .date_at_offset(kst())
-                .ok()?;
-            let to = moment
-                .now
-                .checked_add(ahead)
-                .ok()?
-                .date_at_offset(kst())
-                .ok()?;
-            SettlementWindow::try_new(from, to).ok()
-        });
+    let period = settlement_window(moment.now);
     let kinds = TransactionFilter::only(vec![TransactionKind::Buy, TransactionKind::Sell]).ok();
     let (Some(window), Some(filter)) = (period, kinds) else {
         outcome.fail(Failure::Unavailable);
@@ -532,12 +564,13 @@ async fn transactions(reader: &Reader, list: &[Labelled], moment: &Moment) -> Ou
                 (Vec::new(), Coverage::Missing)
             }
         };
-        let (keep, taken) = take_trades(&mut outcome, &entry.label, &rows);
-        match (read, taken, cutoff.clone()) {
+        let taken = take_trades(&mut outcome, &entry.label, &rows);
+        match (read, taken.coverage, cutoff.clone()) {
             (Coverage::Full, Coverage::Full, Some(from)) => outcome.prunes.push(Prune {
                 account: entry.label.clone(),
                 from,
-                keep,
+                keep: taken.keep,
+                guards: taken.guards,
             }),
             (Coverage::Full | Coverage::Missing, Coverage::Full | Coverage::Missing, _) => {}
         }
@@ -545,36 +578,56 @@ async fn transactions(reader: &Reader, list: &[Labelled], moment: &Moment) -> Ou
     outcome
 }
 
+struct Taken {
+    keep: BTreeSet<String>,
+    guards: Vec<Guard>,
+    coverage: Coverage,
+}
+
+impl Taken {
+    fn hold(&mut self, guard: Option<Guard>) {
+        match guard {
+            Some(found) => self.guards.push(found),
+            None => self.coverage = Coverage::Missing,
+        }
+    }
+}
+
 fn take_trades(
     outcome: &mut Outcome,
     label: &str,
     rows: &[application::ObservedTransaction],
-) -> (BTreeSet<String>, Coverage) {
+) -> Taken {
     let mut seen = Occurrences::default();
-    let mut keep = BTreeSet::new();
-    let mut taken = Coverage::Full;
+    let mut taken = Taken {
+        keep: BTreeSet::new(),
+        guards: Vec::new(),
+        coverage: Coverage::Full,
+    };
     for row in rows {
         match trade_record(label, row, &mut seen) {
-            TradeRow::Row(value) => {
+            TradeRow::Row(value, guard) => {
                 let key = key_of(OutFile::Transaction, &value);
                 match (outcome.keep(OutFile::Transaction, Some(value)), key) {
                     (Acceptance::Accepted, Some(found)) => {
-                        let _fresh = keep.insert(found);
+                        let _fresh = taken.keep.insert(found);
                     }
-                    (Acceptance::Accepted, None) | (Acceptance::Refused, _) => {
-                        taken = Coverage::Missing;
-                    }
+                    (Acceptance::Accepted, None) | (Acceptance::Refused, _) => taken.hold(guard),
                 }
             }
             TradeRow::Other => outcome.skip(),
-            TradeRow::Broken => {
+            TradeRow::NonStock => {
+                outcome.skip();
+                outcome.note(Note::NonStock, 1);
+            }
+            TradeRow::Broken(guard) => {
                 outcome.skip();
                 outcome.fail(Failure::Shape);
-                taken = Coverage::Missing;
+                taken.hold(guard);
             }
         }
     }
-    (keep, taken)
+    taken
 }
 
 fn quote_instrument(instrument: &HeldInstrument) -> Option<QuoteInstrument> {
@@ -716,10 +769,19 @@ async fn account_sources(
             vec![pass.holdings, pass.account, trades, prices]
         }
         Err(failure) => {
-            let upstream = if failure == Failure::Denied {
-                Failure::Denied
-            } else {
-                Failure::Upstream
+            let upstream = match failure {
+                Failure::Denied => Failure::Denied,
+                Failure::Limited
+                | Failure::Network
+                | Failure::Server
+                | Failure::Shape
+                | Failure::Partial
+                | Failure::Storage
+                | Failure::Rejected
+                | Failure::Upstream
+                | Failure::Unavailable
+                | Failure::NoAccount
+                | Failure::LabelsLost => Failure::Upstream,
             };
             vec![
                 Outcome::failed(Source::Holdings, failure),
@@ -771,7 +833,10 @@ fn fail<Err: Write>(err: &mut Err, message: &str, exit: CollectExit) -> CollectE
 fn keys_ready(store: &EnvSecretStore) -> SecretPresence {
     if [SecretKey::TossClientId, SecretKey::TossClientSecret]
         .into_iter()
-        .all(|key| store.presence(key) == SecretPresence::Present)
+        .all(|key| match store.presence(key) {
+            SecretPresence::Present => true,
+            SecretPresence::Absent => false,
+        })
     {
         SecretPresence::Present
     } else {
@@ -792,9 +857,18 @@ fn missing_keys_message() -> String {
 enum Placement {
     Outside,
     InsideRepository,
+    ParentSteps,
 }
 
 fn placement(dir: &Path) -> Placement {
+    if dir.components().any(|part| match part {
+        Component::ParentDir => true,
+        Component::Prefix(_) | Component::RootDir | Component::CurDir | Component::Normal(_) => {
+            false
+        }
+    }) {
+        return Placement::ParentSteps;
+    }
     let Ok(absolute) = std::path::absolute(dir) else {
         return Placement::InsideRepository;
     };
@@ -863,6 +937,13 @@ fn prepare<P: CollectPlatform, Err: Write>(
             return Err(fail(
                 err,
                 "출력 폴더가 git 작업 사본(또는 Cargo 작업 공간) 안에 있어 실제 계좌 데이터를 쓰지 않습니다. 저장소 밖 폴더를 --out-dir로 주세요. 토스에 요청하지 않았습니다.",
+                CollectExit::ConfigInvalid,
+            ));
+        }
+        Placement::ParentSteps => {
+            return Err(fail(
+                err,
+                "출력 폴더 경로에 `..`가 있어 실제 위치를 확정할 수 없습니다. `..` 없는 절대 경로를 --out-dir로 주세요. 토스에 요청하지 않았습니다.",
                 CollectExit::ConfigInvalid,
             ));
         }
@@ -951,29 +1032,32 @@ fn store_outcomes(dir: &Path, outcomes: Vec<Outcome>) -> Vec<Line> {
         } else {
             Completeness::Partial
         };
-        let mut counted = Counts::default();
         if !outcome.prunes.is_empty() {
             match store.prune(OutFile::Transaction, &outcome.prunes) {
                 Ok(removed) => outcome.note(Note::Cancelled, removed),
                 Err(_) => outcome.fail(Failure::Storage),
             }
         }
-        let files: Vec<OutFile> = OutFile::ALL
-            .into_iter()
-            .filter(|file| outcome.files.contains_key(file) || *file == outcome.source.counted())
-            .collect();
+        let mut files: BTreeSet<OutFile> = outcome.files.keys().copied().collect();
+        let _counted_file = files.insert(outcome.source.counted());
+        let mut saved = BTreeMap::new();
         for file in files.iter().copied() {
-            let records = match outcome.files.remove(&file) {
-                Some(found) => found,
-                None if completeness == Completeness::Partial => continue,
-                None => Vec::new(),
+            let records = match (outcome.files.remove(&file), completeness) {
+                (Some(found), _) => found,
+                (None, Completeness::Partial) => continue,
+                (None, Completeness::Whole) => Vec::new(),
             };
             match store.save(file, &records, completeness, &outcome.carry) {
-                Ok(counts) if file == outcome.source.counted() => counted = counts,
-                Ok(_) => {}
+                Ok(counts) => {
+                    let _previous = saved.insert(file, counts);
+                }
                 Err(_) => outcome.fail(Failure::Storage),
             }
         }
+        let counted = match saved.get(&outcome.source.counted()) {
+            Some(found) => *found,
+            None => Counts::default(),
+        };
         let repaired = files.iter().fold(0_usize, |total, file| {
             total.saturating_add(store.repaired(*file))
         });
@@ -1015,8 +1099,11 @@ pub(crate) fn toss_collect<E: EnvSource, P: CollectPlatform, Out: Write, Err: Wr
     err: &mut Err,
 ) -> CollectExit {
     let store = EnvSecretStore::from_env(env);
-    if keys_ready(&store) == SecretPresence::Absent {
-        return fail(err, &missing_keys_message(), CollectExit::TossKeysMissing);
+    match keys_ready(&store) {
+        SecretPresence::Present => {}
+        SecretPresence::Absent => {
+            return fail(err, &missing_keys_message(), CollectExit::TossKeysMissing);
+        }
     }
     let prepared = match prepare(options, platform, err) {
         Ok(prepared) => prepared,

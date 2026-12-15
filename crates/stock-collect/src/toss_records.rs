@@ -3,9 +3,10 @@ use std::fmt::Display;
 
 use application::ObservedTransaction;
 use domain::{
-    CalendarDate, Cancellation, Candle, CandleStatus, CommonShare, Currency, Holding, Market,
-    MarketCalendar, MarketSession, MarketState, MasterInstrument, Money, OffsetSeconds,
-    ReportedPortfolio, Settlement, Timestamp, TransactionKind,
+    AssetClass, CalendarDate, Cancellation, Candle, CandleStatus, CommonShare, Currency, Holding,
+    Market, MarketCalendar, MarketSession, MarketState, MasterInstrument, Money, Nanosecond,
+    OffsetSeconds, ReportedPortfolio, Settlement, SpanSeconds, TimeSpan, Timestamp,
+    TransactionKind,
 };
 use serde_json::{Map, Value, json};
 
@@ -13,6 +14,8 @@ use crate::records::parse_line;
 
 const KST_SECONDS: i32 = 32_400;
 const DAY_SECONDS: i64 = 86_400;
+const SETTLEMENT_SLACK_SECONDS: u64 = 86_400;
+const DATE_LENGTH: usize = 10;
 const ACCOUNT_DIGITS: u32 = 8;
 const MASK_MARKS: [char; 5] = ['*', '＊', '●', '•', '○'];
 
@@ -41,16 +44,6 @@ enum Checked {
 }
 
 impl OutFile {
-    pub(crate) const ALL: [Self; 7] = [
-        Self::CurrentHoldings,
-        Self::HoldingSnapshot,
-        Self::Account,
-        Self::Transaction,
-        Self::DailyPrice,
-        Self::Instrument,
-        Self::MarketCalendar,
-    ];
-
     pub(crate) const fn file_name(self) -> &'static str {
         match self {
             Self::CurrentHoldings => "current_holdings.jsonl",
@@ -176,7 +169,11 @@ pub(crate) fn account_like(value: &str) -> NameRisk {
         if MASK_MARKS.contains(&letter) {
             mask = Mask::Present;
         }
-        if run >= ACCOUNT_DIGITS || (run > 0 && mask == Mask::Present) {
+        let masked_digits = match mask {
+            Mask::Present => run > 0,
+            Mask::Absent => false,
+        };
+        if run >= ACCOUNT_DIGITS || masked_digits {
             return NameRisk::AccountLike;
         }
     }
@@ -184,9 +181,15 @@ pub(crate) fn account_like(value: &str) -> NameRisk {
 }
 
 fn safe_name(name: Option<&str>, symbol: &str) -> String {
-    name.filter(|value| !value.trim().is_empty() && account_like(value) == NameRisk::Plain)
-        .unwrap_or(symbol)
-        .to_owned()
+    name.filter(|value| {
+        !value.trim().is_empty()
+            && match account_like(value) {
+                NameRisk::Plain => true,
+                NameRisk::AccountLike => false,
+            }
+    })
+    .unwrap_or(symbol)
+    .to_owned()
 }
 
 fn plain(text: String) -> String {
@@ -290,12 +293,15 @@ pub(crate) fn holding_line(holding: &Holding) -> Option<Value> {
         Value::from(money(holding.acquisition_price().money())),
     );
     line.insert("current_price".to_owned(), Value::from(money(current)));
-    if let (Currency::Krw, Some(reported)) = (holding.currency(), holding.reported()) {
-        line.insert(
-            "market_value_krw".to_owned(),
-            Value::from(money(reported.valuation())),
-        );
-        line.insert("pnl_krw".to_owned(), Value::from(money(reported.profit())));
+    match (holding.currency(), holding.reported()) {
+        (Currency::Krw, Some(reported)) => {
+            line.insert(
+                "market_value_krw".to_owned(),
+                Value::from(money(reported.valuation())),
+            );
+            line.insert("pnl_krw".to_owned(), Value::from(money(reported.profit())));
+        }
+        (Currency::Krw, None) | (Currency::Usd, _) => {}
     }
     Some(Value::Object(line))
 }
@@ -397,7 +403,7 @@ struct Trade<'data> {
     quantity: String,
     price: String,
     amount: String,
-    time: Timestamp,
+    processed_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -432,6 +438,71 @@ fn trade_kind(data: &domain::TransactionData) -> TradeKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Security {
+    Stock,
+    Other,
+}
+
+const fn security(data: &domain::TransactionData) -> Security {
+    match (&data.asset_class, &data.symbol) {
+        (Some(AssetClass::Stock), _) | (None, Some(_)) => Security::Stock,
+        (Some(AssetClass::Bond | AssetClass::Option | AssetClass::Unknown(_)), _)
+        | (None, None) => Security::Other,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Overlap {
+    Overlaps,
+    Apart,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Guard {
+    market: Option<&'static str>,
+    symbol: Option<String>,
+    side: &'static str,
+    first_day: String,
+    last_day: String,
+}
+
+impl Guard {
+    pub(crate) fn overlap(&self, line: &Value) -> Overlap {
+        let same = |expected: Option<&str>, field: &str| {
+            expected.is_none_or(|wanted| text(line, field) == Some(wanted))
+        };
+        let within = text(line, "executed_at")
+            .and_then(|value| value.get(..DATE_LENGTH))
+            .is_some_and(|day| day >= self.first_day.as_str() && day <= self.last_day.as_str());
+        if within
+            && same(self.market, "market")
+            && same(self.symbol.as_deref(), "symbol")
+            && same(Some(self.side), "side")
+        {
+            Overlap::Overlaps
+        } else {
+            Overlap::Apart
+        }
+    }
+}
+
+fn guard_of(data: &domain::TransactionData) -> Option<Guard> {
+    let slack = TimeSpan::try_new(
+        SpanSeconds::new(SETTLEMENT_SLACK_SECONDS),
+        Nanosecond::new(0),
+    )
+    .ok()?;
+    let settled = data.settlement_date.start_at_offset(kst()).ok()?;
+    Some(Guard {
+        market: market_text(&data.market),
+        symbol: data.symbol.as_ref().map(|found| found.as_str().to_owned()),
+        side: side_of(&data.kind)?,
+        first_day: kst_date(settled.checked_sub(slack).ok()?)?,
+        last_day: kst_date(settled.checked_add(slack).ok()?)?,
+    })
+}
+
 fn trade(data: &domain::TransactionData) -> Option<Trade<'_>> {
     Some(Trade {
         side: side_of(&data.kind)?,
@@ -440,15 +511,16 @@ fn trade(data: &domain::TransactionData) -> Option<Trade<'_>> {
         quantity: number(data.quantity?.as_decimal()),
         price: money(data.filled_price?.as_money()),
         amount: money(data.amount?),
-        time: data.transaction_time?,
+        processed_at: data.transaction_time?,
     })
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum TradeRow {
-    Row(Value),
+    Row(Value, Option<Guard>),
     Other,
-    Broken,
+    NonStock,
+    Broken(Option<Guard>),
 }
 
 pub(crate) fn trade_record(
@@ -461,7 +533,15 @@ pub(crate) fn trade_record(
         TradeKind::Trade => {}
         TradeKind::Other => return TradeRow::Other,
     }
-    trade_line(account, data, seen).map_or(TradeRow::Broken, TradeRow::Row)
+    match security(data) {
+        Security::Stock => {}
+        Security::Other => return TradeRow::NonStock,
+    }
+    let guard = guard_of(data);
+    match trade_line(account, data, seen) {
+        Some(value) => TradeRow::Row(value, guard),
+        None => TradeRow::Broken(guard),
+    }
 }
 
 fn trade_line(
@@ -470,7 +550,7 @@ fn trade_line(
     seen: &mut Occurrences,
 ) -> Option<Value> {
     let found = trade(data)?;
-    let executed_at = kst_instant(found.time)?;
+    let processed_at = kst_instant(found.processed_at)?;
     let fee_tax = data.commission.checked_add(&data.tax).ok()?;
     let base = [
         found.market.to_owned(),
@@ -478,7 +558,7 @@ fn trade_line(
         found.side.to_owned(),
         plain(found.quantity.clone()),
         plain(found.price.clone()),
-        number(found.time.utc_seconds().as_i64()),
+        number(found.processed_at.utc_seconds().as_i64()),
     ]
     .join("|");
     let occurrence = seen.next(&base);
@@ -489,7 +569,7 @@ fn trade_line(
         "execution_id".to_owned(),
         Value::from(format!("toss-{identity}")),
     );
-    line.insert("executed_at".to_owned(), Value::from(executed_at));
+    line.insert("executed_at".to_owned(), Value::from(processed_at));
     line.insert("account".to_owned(), Value::from(account));
     line.insert("name".to_owned(), Value::from(found.symbol));
     line.insert("symbol".to_owned(), Value::from(found.symbol));
