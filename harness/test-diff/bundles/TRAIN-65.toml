@@ -1,0 +1,18 @@
+task = "TRAIN-65"
+base_commit = "acc8175a04ba6b91a4bfbeeaa8f565362ee7e239"
+merge_head = "3a9b958946c68e5b72d6df58ab8990273b03e36c"
+reason = "새 notion-sink 크레이트와 stock-collect 벽시계 파일(ADR 0272 SC-2a)에 맞춰 크레이트 배치 거울 목록(ARCHITECTURE_CRATES 26→27)과 시계 환경 허용 목록 기대값에 crates/stock-collect/src/system_clock.rs 한 줄을 추가. 단언 약화 없음, 독립 리뷰 3회차 확인(PR #121)"
+findings = [
+  "test-diff:modified:xtask::bin/xtask source_check::tests::allowlists_hold_only_the_documented_paths",
+  "test-diff:support-modified:xtask::bin/xtask workspace_layout_tests::const ARCHITECTURE_CRATES",
+]
+
+[[file]]
+path = "crates/xtask/src/source_check/tests.rs"
+before_sha256 = "5729dfd2efc6401bb4cadf17d3cc383d860dc3a8ae22fb05672b71871b968ea4"
+after_sha256 = "8aeafbb3cf97063334ec056fb3aac008cf664255115b4876caf537a504596999"
+
+[[file]]
+path = "crates/xtask/src/workspace_layout_tests.rs"
+before_sha256 = "b3ffc406bc661cb4eeb1c61a969f0210b5addd71d3a4d12ad3f46cfdbdceefc3"
+after_sha256 = "532cb1c5886319ef62632d0877ac3bb2259f2fdd25738c2232cef8edb93e1a0c"
