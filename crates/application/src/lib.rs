@@ -859,3 +859,15 @@ pub use journal_daily_review::{
     DailyJournalReview, DailyJournalReviewError, DailyJournalReviewFailure, JournalDayNarrator,
     ReviewJournalDay,
 };
+mod collect_records;
+pub use collect_records::{
+    AccountLabel, AccountSummary, CollectRecord, CurrentHoldings, DailyPrice, DecimalText,
+    DisclosureItem, HoldingLine, HoldingSnapshot, MarketCode, NewsItem, RecordDate, RecordInstant,
+    RecordText, RecordUrl, TradeExecution, TradeSide,
+};
+mod collect_sink;
+pub use collect_sink::{
+    BatchError, CollectBatch, CollectSink, LoadOutcome, LoadReport, PreparedTables, RowCount,
+    RunLogged, RunOutcome, RunRecord, SinkFailure, SinkTable, SinkTarget, TableCounts, TableLoad,
+    TableWriteMode, load_collected,
+};
