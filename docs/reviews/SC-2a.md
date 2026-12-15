@@ -166,6 +166,8 @@ ADR 0272 2단계(노션 적재)의 첫 조각이다. 수집기(SC-1b·1c)가 아
 - R3-5: `the_same_page_cannot_serve_both_targets`
 - 코디네이터가 직접 다시 실행해 4개 크레이트 394/394 통과, arch-check 위반 0건을 확인했다.
 
+PR CI 수정(코디네이터): `pr-app-linux-2`의 UX-6 화면 문구 검사가 `crates/application/src/collect_sink.rs`의 인증 거부 문구 속 내부 용어 "토큰"을 잡았다. 문구를 "노션 통합 키와 페이지 연결을 확인하세요"로 바꿨다. 동작 변화는 없고 `u25-ux6-terms.test.mjs` 3/3, application nextest가 통과했다.
+
 남은 위험:
 
 - 실제 노션 API(버전 2026-03-11) 형태는 공식 문서로만 맞췄다. 사용자가 테스트 페이지에서 실행해 확인해야 한다.

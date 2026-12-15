@@ -252,7 +252,7 @@ impl fmt::Display for SinkFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Unauthorized => {
-                "노션이 인증을 거부했습니다. 통합 토큰과 페이지 연결을 확인하세요."
+                "노션이 인증을 거부했습니다. 노션 통합 키와 페이지 연결을 확인하세요."
             }
             Self::ParentNotFound => {
                 "설정한 상위 페이지를 찾지 못했습니다. 페이지 ID와 통합 연결을 확인하세요."
