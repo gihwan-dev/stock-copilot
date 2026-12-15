@@ -4,6 +4,7 @@ pub mod config;
 pub mod env;
 pub mod exit;
 pub mod feeds;
+mod feeds_anchor;
 mod feeds_budget;
 mod feeds_records;
 mod feeds_sources;

@@ -12,9 +12,8 @@ use domain::{
 };
 use sources::{
     DartDisclosureClient, DartDisclosurePage, HttpDataSource, KindFetchWindow, KindRejection,
-    MAX_DART_PAGES, ParsedFeedItem, SourceFetch, SourceFetchOutcome, SourceHttpClient,
-    SourcePayload, SourceRegistry, explain_kind_rss, http_error_to_information,
-    http_status_to_error, parse_feed,
+    ParsedFeedItem, SourceFetch, SourceFetchOutcome, SourceHttpClient, SourcePayload,
+    SourceRegistry, explain_kind_rss, http_error_to_information, http_status_to_error, parse_feed,
 };
 
 use crate::feeds_budget::Allowance;
@@ -174,7 +173,8 @@ impl NewsFeed for KindFeed<'_> {
     }
 
     async fn new_items(&self, since: FeedCursor) -> Result<Batch, InformationError> {
-        let url = KindFetchWindow::StartupCatchUp.feed_url();
+        let window = KindFetchWindow::StartupCatchUp;
+        let url = window.feed_url();
         let Some(payload) = fetched(self.client, HttpDataSource::KindDisclosure, url).await? else {
             return Ok(DataAvailability::NoData);
         };
@@ -184,6 +184,9 @@ impl NewsFeed for KindFeed<'_> {
             KindRejection::Rejected => return Err(schema()),
         }
         self.sidecar.note(FeedNote::Unreadable, report.skipped);
+        if report.entries.len().saturating_add(report.skipped) >= usize::from(window.page_size()) {
+            self.sidecar.fail(FeedFailure::CapReached);
+        }
         let now = self.client.now();
         let mut observations = Vec::new();
         for entry in &report.entries {
@@ -244,15 +247,6 @@ impl DartApiFeed<'_> {
         }
     }
 
-    fn pages_left(&self, page: &DartDisclosurePage, page_no: u32) {
-        let left = page.total_page().saturating_sub(page_no);
-        let count = match usize::try_from(left) {
-            Ok(found) => found,
-            Err(_error) => usize::MAX,
-        };
-        self.sidecar.note(FeedNote::PagesLeft, count);
-    }
-
     async fn day(&self, day: CalendarDate, observations: &mut Vec<CollectedObservation>) -> DayEnd {
         let mut page_no = 1_u32;
         loop {
@@ -276,10 +270,6 @@ impl DartApiFeed<'_> {
             };
             self.take(&page, observations);
             if page_no >= page.total_page() {
-                return DayEnd::Answered;
-            }
-            if page_no >= MAX_DART_PAGES {
-                self.pages_left(&page, page_no);
                 return DayEnd::Answered;
             }
             page_no = page_no.saturating_add(1);
@@ -315,7 +305,9 @@ impl DartApiFeed<'_> {
             }
         }
         match trouble {
-            DayEnd::Failed(_) | DayEnd::Cut | DayEnd::Unconfigured if answered > 0 => {
+            DayEnd::Failed(_) | DayEnd::Cut | DayEnd::Unconfigured
+                if answered > 0 || !observations.is_empty() =>
+            {
                 self.sidecar.fail(FeedFailure::Partial);
             }
             DayEnd::Answered

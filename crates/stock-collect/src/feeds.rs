@@ -7,27 +7,27 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use application::{
-    CollectFeed, DataAvailability, EventBus, FeedCursor, FeedRound, FeedRoundOutcome, FeedSource,
-    InformationError, MacroObservation, MacroSeries, MacroSeriesId, NewsFeed, RecordSourceStatus,
-    SecretKey, SecretStore, SecretValue, SourceAttemptOutcome, SystemPortError, feed_data_source,
+    Clock, CollectFeed, DataAvailability, EventBus, FeedCursor, FeedRound, FeedRoundOutcome,
+    FeedSource, InformationError, MacroObservation, MacroSeries, MacroSeriesId, NewsFeed,
+    RecordSourceStatus, SecretKey, SecretStore, SecretValue, SourceAttemptOutcome, SystemPortError,
+    feed_data_source,
 };
 use domain::{
     CalendarDate, CalendarYear, DataSource, Nanosecond, SpanSeconds, TimeSpan, Timestamp,
 };
 use sources::{
-    DartDisclosureClient, FredSeries, HttpDataSource, MAX_DART_PAGES, PressMacroSource,
-    RssNewsFeed, SourceEndpoint, SourceHttpClient, SourcePayload, SourceWait, TreasuryTenor,
-    UsMacroClient, build_treasury_yield_url, kst_date, parse_treasury_yield_xml,
+    DartDisclosureClient, FredSeries, HttpDataSource, PressMacroSource, RssNewsFeed,
+    SourceEndpoint, SourceHttpClient, SourcePayload, SourceWait, TreasuryTenor, UsMacroClient,
+    build_treasury_yield_url, kst_date, parse_treasury_yield_xml,
 };
 
 use crate::cli::FeedsOptions;
 use crate::env::{CollectEnvVar, EnvSource};
 use crate::exit::CollectExit;
+use crate::feeds_anchor::{Span, span};
 use crate::feeds_budget::Allowance;
 pub use crate::feeds_records::source_name;
-use crate::feeds_records::{
-    FeedFailure, FeedNote, Gap, Health, Idle, Line, Remark, Row, macro_record,
-};
+use crate::feeds_records::{FeedFailure, FeedNote, Health, Idle, Line, Remark, Row, macro_record};
 use crate::feeds_sources::{
     DartApiFeed, DartRssFeed, KindFeed, Ledger, Sidecar, Watched, cut_off, fetched,
 };
@@ -41,8 +41,7 @@ use crate::toss_support::LiveClock;
 use crate::write_line;
 
 const MACRO_DAYS: u64 = 30;
-const CATCH_UP_DAYS: i64 = 7;
-const SECONDS_PER_DAY: u64 = 86_400;
+const PLANNED_DART_PAGES_PER_DAY: usize = 30;
 const LOCK_FILE: &str = ".feeds.lock";
 const LOCK_MODE: u32 = 0o600;
 const PRESS: [PressMacroSource; 5] = [
@@ -80,14 +79,16 @@ struct Keys {
     fred: Option<Arc<SecretValue>>,
 }
 
-struct Span {
-    dart_days: Vec<CalendarDate>,
-    kind: Gap,
-    dart_api: Gap,
-    dart_rss: Gap,
+struct Started(Timestamp);
+
+impl Clock for Started {
+    fn now(&self) -> Timestamp {
+        self.0
+    }
 }
 
 struct Kit<'a> {
+    started: Started,
     client: Arc<SourceHttpClient>,
     allowance: Arc<Allowance>,
     clock: &'a LiveClock,
@@ -101,7 +102,7 @@ struct Kit<'a> {
 
 impl Kit<'_> {
     async fn record(&self, source: DataSource, attempt: SourceAttemptOutcome, row: &mut Row) {
-        match RecordSourceStatus::new(self.statuses, self.clock, &self.events)
+        match RecordSourceStatus::new(self.statuses, &self.started, &self.events)
             .record(source, attempt)
             .await
         {
@@ -110,16 +111,18 @@ impl Kit<'_> {
         }
     }
 
-    async fn settle(&self, mut row: Row) -> Row {
+    async fn settle(&self, row: &mut Row) {
+        if row.failures.contains(&FeedFailure::Storage) {
+            return;
+        }
         let attempt = match (row.idle, row.health()) {
-            (Some(Idle::ReplacedByApi), _) => return row,
+            (Some(Idle::ReplacedByApi), _) => return,
             (Some(Idle::MissingKey(_)), _) => SourceAttemptOutcome::NotConfigured,
             (None, Health::Broken) => SourceAttemptOutcome::Failed(row.error.unwrap_or(cut_off())),
             (None, Health::Kept) if row.records.is_empty() => SourceAttemptOutcome::NoData,
             (None, Health::Kept) => SourceAttemptOutcome::Succeeded,
         };
-        self.record(row.source, attempt, &mut row).await;
-        row
+        self.record(row.source, attempt, row).await;
     }
 }
 
@@ -175,14 +178,11 @@ async fn kind_row(kit: &Kit<'_>) -> Row {
     let fresh = Row::new(DataSource::KindDisclosure, OutFile::Disclosure);
     let mut row = finish(fresh, round, arrivals, sidecar.into_ledger());
     row.gap(kit.span.kind);
-    kit.settle(row).await
+    row
 }
 
-fn dart_requests(days: usize) -> usize {
-    match usize::try_from(MAX_DART_PAGES) {
-        Ok(pages) => days.saturating_mul(pages),
-        Err(_error) => usize::MAX,
-    }
+const fn dart_requests(days: usize) -> usize {
+    days.saturating_mul(PLANNED_DART_PAGES_PER_DAY)
 }
 
 async fn dart_api_row(kit: &Kit<'_>, key: Arc<SecretValue>) -> Row {
@@ -199,7 +199,7 @@ async fn dart_api_row(kit: &Kit<'_>, key: Arc<SecretValue>) -> Row {
     let fresh = Row::new(DataSource::DartDisclosureApi, OutFile::Disclosure);
     let mut row = finish(fresh, round, arrivals, sidecar.into_ledger());
     row.gap(kit.span.dart_api);
-    kit.settle(row).await
+    row
 }
 
 async fn dart_rss_row(kit: &Kit<'_>, reason: Option<Remark>) -> Row {
@@ -216,7 +216,7 @@ async fn dart_rss_row(kit: &Kit<'_>, reason: Option<Remark>) -> Row {
         row.remark(remark);
     }
     row.gap(kit.span.dart_rss);
-    kit.settle(row).await
+    row
 }
 
 async fn dart_rows(kit: &Kit<'_>) -> [Row; 2] {
@@ -226,7 +226,7 @@ async fn dart_rows(kit: &Kit<'_>) -> [Row; 2] {
             OutFile::Disclosure,
             Idle::MissingKey(CollectEnvVar::DartApiKey),
         );
-        return [kit.settle(api).await, dart_rss_row(kit, None).await];
+        return [api, dart_rss_row(kit, None).await];
     };
     let api = dart_api_row(kit, key).await;
     let rss = match api.health() {
@@ -246,13 +246,12 @@ async fn press_row(kit: &Kit<'_>, press: PressMacroSource) -> Row {
     let feed = RssNewsFeed::new(Arc::clone(&kit.client), press);
     let source = feed_data_source(&FeedSource::News(press.news_source()));
     let (round, arrivals) = run(kit, &feed, &sidecar).await;
-    let row = finish(
+    finish(
         Row::new(source, OutFile::News),
         round,
         arrivals,
         sidecar.into_ledger(),
-    );
-    kit.settle(row).await
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,7 +333,7 @@ async fn fred_row(kit: &Kit<'_>) -> Row {
             OutFile::MacroObservation,
             Idle::MissingKey(CollectEnvVar::FredApiKey),
         );
-        return kit.settle(row).await;
+        return row;
     };
     kit.allowance.start(FredSeries::ALL.len());
     let series_client = UsMacroClient::new(Arc::clone(&kit.client), Some(key));
@@ -356,7 +355,7 @@ async fn fred_row(kit: &Kit<'_>) -> Row {
             Flow::Stop => break,
         }
     }
-    kit.settle(tally.close()).await
+    tally.close()
 }
 
 fn treasury_answers(
@@ -380,7 +379,7 @@ async fn treasury_row(kit: &Kit<'_>) -> Row {
     let years: Vec<i32> = (*kit.since.year().as_i32()..=*kit.today.year().as_i32()).collect();
     kit.allowance.start(years.len());
     let mut tally = Tally::new(DataSource::UsTreasury);
-    for year in years {
+    'years: for year in years {
         let url = build_treasury_yield_url(CalendarYear::new(year));
         let Some(fetch) = kit
             .allowance
@@ -393,11 +392,12 @@ async fn treasury_row(kit: &Kit<'_>) -> Row {
         };
         for answer in treasury_answers(kit, fetch) {
             match tally.absorb(answer) {
-                Flow::Continue | Flow::Stop => {}
+                Flow::Continue => {}
+                Flow::Stop => break 'years,
             }
         }
     }
-    kit.settle(tally.close()).await
+    tally.close()
 }
 
 async fn gather(kit: &Kit<'_>) -> Vec<Row> {
@@ -411,12 +411,12 @@ async fn gather(kit: &Kit<'_>) -> Vec<Row> {
     rows
 }
 
-fn store_rows(dir: &Path, rows: &mut [Row]) -> Vec<Counts> {
+fn store_rows(dir: &Path, rows: &mut [Row]) -> Vec<Option<Counts>> {
     let mut store = Store::open(dir);
     let mut counts = Vec::new();
     for row in rows.iter_mut() {
         if row.idle.is_some() {
-            counts.push(Counts::default());
+            counts.push(Some(Counts::default()));
             continue;
         }
         let before = store.repaired(row.file);
@@ -426,10 +426,10 @@ fn store_rows(dir: &Path, rows: &mut [Row]) -> Vec<Counts> {
             Completeness::Partial,
             &BTreeSet::new(),
         ) {
-            Ok(found) => counts.push(found),
+            Ok(found) => counts.push(Some(found)),
             Err(_error) => {
                 row.fail(FeedFailure::Storage);
-                counts.push(Counts::default());
+                counts.push(None);
             }
         }
         row.note(
@@ -571,55 +571,22 @@ fn window(started: Timestamp) -> Option<(CalendarDate, CalendarDate)> {
     Some((since, today))
 }
 
-fn days_ago(started: Timestamp, back: i64) -> Option<CalendarDate> {
-    let seconds = u64::try_from(back).ok()?.checked_mul(SECONDS_PER_DAY)?;
-    let span = TimeSpan::try_new(SpanSeconds::new(seconds), Nanosecond::new(0)).ok()?;
-    kst_date(started.checked_sub(span).ok()?)
-}
-
-fn gap_since(last: Option<CalendarDate>, today: CalendarDate) -> Gap {
-    match last {
-        Some(day) if day < today => Gap::Possible,
-        Some(_) | None => Gap::Covered,
-    }
-}
-
-fn span(statuses: &FileStatuses, started: Timestamp, today: CalendarDate) -> Option<Span> {
-    let last = |source| statuses.last_success(source).and_then(kst_date);
-    let dart_last = last(DataSource::DartDisclosureApi).max(last(DataSource::DartDisclosureRss));
-    let behind = match dart_last {
-        Some(day) => *day.days_until(today).ok()?.as_i64(),
-        None => 0,
-    };
-    let newest_first = 0..=behind.clamp(0, CATCH_UP_DAYS.saturating_sub(1));
-    let dart_days = newest_first
-        .map(|back| days_ago(started, back))
-        .collect::<Option<Vec<CalendarDate>>>()?;
-    let dart_api = if behind >= CATCH_UP_DAYS {
-        Gap::Possible
-    } else {
-        Gap::Covered
-    };
-    Some(Span {
-        dart_days,
-        kind: gap_since(last(DataSource::KindDisclosure), today),
-        dart_api,
-        dart_rss: gap_since(dart_last, today),
-    })
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Delivery {
     Written,
     Failed,
 }
 
-fn report<Out: Write>(out: &mut Out, rows: &[Row], counts: &[Counts], repairs: usize) -> Delivery {
+fn report<Out: Write>(
+    out: &mut Out,
+    rows: &[Row],
+    counts: &[Option<Counts>],
+    repairs: usize,
+) -> Delivery {
     let lines = rows.iter().zip(counts).map(|(row, found)| {
         Line {
             row,
-            added: found.added,
-            present: found.present,
+            counts: *found,
         }
         .to_string()
     });
@@ -702,24 +669,21 @@ pub(crate) fn feeds_collect<E: EnvSource, P: CollectPlatform, Out: Write, Err: W
         );
     };
     let clock = LiveClock::new(Arc::clone(&prepared.runtime.clock), prepared.started);
-    let runtime = match tokio::runtime::Builder::new_current_thread()
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-    {
-        Ok(runtime) => runtime,
-        Err(_error) => {
-            return fail(
-                err,
-                "공시·뉴스·거시 수집을 실행할 환경을 준비하지 못했습니다.",
-                CollectExit::RuntimeUnavailable,
-            );
-        }
+    else {
+        return fail(
+            err,
+            "공시·뉴스·거시 수집을 실행할 환경을 준비하지 못했습니다.",
+            CollectExit::RuntimeUnavailable,
+        );
     };
     let opened = match open(env, &prepared, &clock, &runtime) {
         Ok(opened) => opened,
         Err((message, exit)) => return fail(err, message, exit),
     };
-    let Some(span) = span(&opened.statuses, prepared.started, today) else {
+    let Some(span) = span(&prepared.out_dir, &opened.statuses, prepared.started, today) else {
         return fail(
             err,
             "시스템 시계를 읽지 못했습니다.",
@@ -727,6 +691,7 @@ pub(crate) fn feeds_collect<E: EnvSource, P: CollectPlatform, Out: Write, Err: W
         );
     };
     let kit = Kit {
+        started: Started(prepared.started),
         client: opened.client,
         allowance: opened.allowance,
         clock: &clock,
@@ -737,27 +702,34 @@ pub(crate) fn feeds_collect<E: EnvSource, P: CollectPlatform, Out: Write, Err: W
         since,
         span,
     };
-    let rows = runtime.block_on(gather(&kit));
+    let mut rows = runtime.block_on(gather(&kit));
+    let counts = store_rows(&prepared.out_dir, &mut rows);
+    runtime.block_on(settle_all(&kit, &mut rows));
     conclude(
         (out, err),
-        &prepared.out_dir,
         (&opened.statuses, opened.damaged),
         rows,
+        &counts,
     )
+}
+
+async fn settle_all(kit: &Kit<'_>, rows: &mut [Row]) {
+    for row in rows.iter_mut() {
+        kit.settle(row).await;
+    }
 }
 
 fn conclude<Out: Write, Err: Write>(
     (out, err): (&mut Out, &mut Err),
-    dir: &Path,
     (statuses, damaged): (&FileStatuses, usize),
     mut rows: Vec<Row>,
+    counts: &[Option<Counts>],
 ) -> CollectExit {
-    let counts = store_rows(dir, &mut rows);
     if statuses.commit().is_err() {
         storage_failed(&mut rows);
     }
     let repairs = statuses.repairs().0.saturating_add(damaged);
-    match report(out, &rows, &counts, repairs) {
+    match report(out, &rows, counts, repairs) {
         Delivery::Written => verdict(&rows),
         Delivery::Failed => {
             write_line(err, "표준 출력에 결과를 기록하지 못했습니다.");

@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::env::CollectEnvVar;
 use crate::feeds_store::Arrival;
 use crate::toss_records::{Acceptance, OutFile, accepted, date_text, kst_instant};
+use crate::toss_store::Counts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum FeedFailure {
@@ -21,6 +22,7 @@ pub(crate) enum FeedFailure {
     Denied,
     RateLimited,
     Partial,
+    CapReached,
     Internal,
     Rejected,
     Storage,
@@ -40,6 +42,7 @@ impl FeedFailure {
             | Self::Denied
             | Self::RateLimited
             | Self::Partial
+            | Self::CapReached
             | Self::Internal => Health::Broken,
             Self::Rejected | Self::Storage => Health::Kept,
         }
@@ -54,6 +57,7 @@ impl fmt::Display for FeedFailure {
             Self::Denied => "인증 거부",
             Self::RateLimited => "요청 한도",
             Self::Partial => "일부만 받음",
+            Self::CapReached => "상한 도달 가능 누락",
             Self::Internal => "내부 오류",
             Self::Rejected => "레코드 거부",
             Self::Storage => "저장 실패",
@@ -76,7 +80,6 @@ pub(crate) enum FeedNote {
     MissingTime,
     MissingCompany,
     Unreadable,
-    PagesLeft,
     Repaired,
     Truncated,
     LongAddress,
@@ -88,7 +91,6 @@ impl FeedNote {
             Self::MissingTime => "시각 없음",
             Self::MissingCompany => "회사명 없음",
             Self::Unreadable => "읽지 못한 항목",
-            Self::PagesLeft => "남은 쪽",
             Self::Repaired => "손상 복구",
             Self::Truncated => "잘림",
             Self::LongAddress => "주소 김",
@@ -278,19 +280,26 @@ impl Row {
 #[derive(Debug)]
 pub(crate) struct Line<'row> {
     pub(crate) row: &'row Row,
-    pub(crate) added: usize,
-    pub(crate) present: usize,
+    pub(crate) counts: Option<Counts>,
 }
 
 impl fmt::Display for Line<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}: 새 항목 {}, 건너뜀 {}",
-            source_name(self.row.source),
-            self.added,
-            self.present.saturating_add(self.row.skipped)
-        )?;
+        let name = source_name(self.row.source);
+        match self.counts {
+            Some(found) => write!(
+                f,
+                "{name}: 새 항목 {}, 건너뜀 {}",
+                found.added,
+                found.present.saturating_add(self.row.skipped)
+            )?,
+            None => write!(
+                f,
+                "{name}: 받음 {}, 건너뜀 {}",
+                self.row.records.len(),
+                self.row.skipped
+            )?,
+        }
         for (note, count) in &self.row.notes {
             write!(f, ", {} {count}", note.label())?;
         }
@@ -466,6 +475,7 @@ mod tests {
     use super::{Line, Row};
     use crate::feeds_store::Arrival;
     use crate::toss_records::OutFile;
+    use crate::toss_store::Counts;
 
     #[test]
     fn an_entry_of_the_wrong_kind_is_an_internal_error_not_a_refused_record() {
@@ -486,8 +496,7 @@ mod tests {
         );
         let shown = Line {
             row: &row,
-            added: 0,
-            present: 0,
+            counts: Some(Counts::default()),
         }
         .to_string();
         assert_eq!(shown, "Hankyung: 새 항목 0, 건너뜀 1, 실패 내부 오류");

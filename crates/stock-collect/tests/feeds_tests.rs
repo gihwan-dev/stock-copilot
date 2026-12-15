@@ -692,9 +692,9 @@ mod tests {
     }
 
     #[test]
-    fn dart_pages_beyond_the_limit_are_counted() {
-        let setup = Setup::new("dart-limit");
-        for page in 1..=5_u32 {
+    fn dart_fetches_every_page_of_a_day() {
+        let setup = Setup::new("dart-all-pages");
+        for page in 1..=7_u32 {
             let rows = [dart_row(&format!("2026120900000{page}"), "가나", "")];
             let query = format!("page_no={page}&");
             setup.route(
@@ -706,14 +706,10 @@ mod tests {
         let outcome = setup.run(KEYED);
         assert_eq!(
             line(&outcome, "DartDisclosureApi"),
-            "DartDisclosureApi: 새 항목 5, 건너뜀 0, 남은 쪽 2, 실패 없음"
+            "DartDisclosureApi: 새 항목 7, 건너뜀 0, 실패 없음"
         );
-        let pages = setup
-            .paths()
-            .iter()
-            .filter(|path| *path == DART_API_PATH)
-            .count();
-        assert_eq!(pages, 5);
+        assert_eq!(dart_targets(&setup).len(), 7);
+        assert_eq!(outcome.exit, CollectExit::Success);
     }
 
     #[test]
@@ -1133,5 +1129,201 @@ mod tests {
             line(&outcome, "DartDisclosureRss"),
             "DartDisclosureRss: 새 항목 1, 건너뜀 1, 회사명 없음 1, 읽지 못한 항목 3, 실패 없음"
         );
+    }
+
+    fn kind_items(count: usize) -> String {
+        let base = "https://kind.krx.co.kr/common/disclsviewer.do?method=search";
+        let items = (0..count)
+            .map(|index| {
+                [
+                    "<item><title><![CDATA[[유]가나 기타경영사항]]></title><link>",
+                    base,
+                    "&amp;acptno=2026120901",
+                    &format!("{index:04}"),
+                    "</link><pubDate>Wed, 09 Dec 2026 09:40:00 +0900</pubDate><author>가나</author><category>공정공시</category></item>",
+                ]
+                .concat()
+            })
+            .collect::<Vec<String>>()
+            .concat();
+        [
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\"><channel><title>KIND</title>",
+            &items,
+            "</channel></rss>",
+        ]
+        .concat()
+    }
+
+    fn third_run_targets(setup: &Setup, before: usize) -> Vec<String> {
+        dart_targets(setup).into_iter().skip(before).collect()
+    }
+
+    #[test]
+    fn rss_fallback_success_does_not_move_the_api_catch_up_start() {
+        let setup = Setup::new("anchor-rss");
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        setup.time.advance(2 * 86_400);
+        setup.route(DART_API_PATH, Some("bgn_de=20261211&"), deferred(503, 7200));
+        let cut = setup.run(KEYED);
+        assert!(line(&cut, "DartDisclosureRss").contains("DART API 실패로 대신 수집"));
+        setup.route(
+            DART_API_PATH,
+            Some("bgn_de=20261211&"),
+            reply(&dart_page(1, 1, &[])),
+        );
+        let before = dart_targets(&setup).len();
+        setup.time.advance(86_400);
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        let third = third_run_targets(&setup, before);
+        for day in ["20261209", "20261210", "20261211", "20261212"] {
+            assert_eq!(asked_day(&third, day), 1, "{day} {third:?}");
+        }
+    }
+
+    #[test]
+    fn rss_no_data_after_api_failure_does_not_move_the_api_catch_up_start() {
+        let setup = Setup::new("anchor-rss-empty");
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        setup.time.advance(2 * 86_400);
+        setup.route(DART_API_PATH, None, failing(500));
+        setup.route(
+            DART_RSS_PATH,
+            None,
+            reply("<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\"><channel><title>DART</title></channel></rss>"),
+        );
+        assert_eq!(setup.run(KEYED).exit, CollectExit::LoadPartiallyFailed);
+        let rows = [dart_row("20261209800749", "삼성전자", "005930")];
+        setup.route(DART_API_PATH, None, reply(&dart_page(1, 1, &rows)));
+        let before = dart_targets(&setup).len();
+        setup.time.advance(86_400);
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        let third = third_run_targets(&setup, before);
+        assert_eq!(asked_day(&third, "20261209"), 1, "{third:?}");
+        assert_eq!(third.len(), 4);
+    }
+
+    #[test]
+    fn storage_failure_keeps_the_catch_up_start_and_shows_what_was_received() {
+        let setup = Setup::new("anchor-storage");
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        setup.time.advance(3 * 86_400);
+        let file = setup.out_dir().join("disclosure.jsonl");
+        std::fs::remove_file(&file).expect("remove");
+        std::fs::create_dir_all(&file).expect("blocker");
+        let blocked = setup.run(KEYED);
+        assert_eq!(blocked.exit, CollectExit::LoadPartiallyFailed);
+        assert_eq!(
+            line(&blocked, "DartDisclosureApi"),
+            "DartDisclosureApi: 받음 8, 건너뜀 0, 실패 저장 실패"
+        );
+        assert!(
+            line(&blocked, "KindDisclosure").starts_with("KindDisclosure: 받음 2, 건너뜀 1,"),
+            "{}",
+            blocked.stdout
+        );
+        assert!(!setup.read("source_status.json").contains(
+            "{\"source\":\"DartDisclosureApi\",\"state\":\"healthy\",\"last_success_at\":1797"
+        ));
+        std::fs::remove_dir(&file).expect("unblock");
+        let before = dart_targets(&setup).len();
+        setup.time.advance(86_400);
+        let next = setup.run(KEYED);
+        let third = third_run_targets(&setup, before);
+        for day in ["20261209", "20261210", "20261211", "20261212", "20261213"] {
+            assert_eq!(asked_day(&third, day), 1, "{day} {third:?}");
+        }
+        assert!(line(&next, "KindDisclosure").ends_with(", 이전 날 공백 가능"));
+    }
+
+    #[test]
+    fn dart_pages_cut_by_the_budget_are_partial_fall_back_and_are_retried() {
+        let setup = Setup::new("dart-many-pages");
+        let rows = [dart_row("20261209000001", "가나", "005930")];
+        setup.route(DART_API_PATH, None, reply(&dart_page(1, 100, &rows)));
+        let outcome = setup.run(KEYED);
+        let api = line(&outcome, "DartDisclosureApi");
+        assert!(
+            api.contains("요청 한도") && api.contains("일부만 받음"),
+            "{api}"
+        );
+        assert!(line(&outcome, "DartDisclosureRss").contains("DART API 실패로 대신 수집"));
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+        assert!(dart_targets(&setup).len() > 5);
+        setup.route(DART_API_PATH, None, reply(&dart_page(1, 1, &rows)));
+        let before = dart_targets(&setup).len();
+        setup.time.advance(86_400);
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        let next = third_run_targets(&setup, before);
+        assert_eq!(asked_day(&next, "20261209"), 1, "{next:?}");
+    }
+
+    #[test]
+    fn kind_reaching_its_page_size_is_a_visible_partial_failure() {
+        let setup = Setup::new("kind-cap");
+        setup.route(KIND_PATH, None, reply(&kind_items(500)));
+        let outcome = setup.run(KEYED);
+        assert_eq!(
+            line(&outcome, "KindDisclosure"),
+            "KindDisclosure: 새 항목 500, 건너뜀 0, 실패 상한 도달 가능 누락"
+        );
+        assert_eq!(outcome.exit, CollectExit::LoadPartiallyFailed);
+        let below = Setup::new("kind-below-cap");
+        below.route(KIND_PATH, None, reply(&kind_items(499)));
+        assert_eq!(below.run(KEYED).exit, CollectExit::Success);
+    }
+
+    #[test]
+    fn lost_status_catches_up_from_saved_disclosures() {
+        let setup = Setup::new("lost-status");
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        setup.time.advance(3 * 86_400);
+        std::fs::remove_file(setup.out_dir().join("source_status.json")).expect("remove");
+        let before = dart_targets(&setup).len();
+        let outcome = setup.run(KEYED);
+        let second = third_run_targets(&setup, before);
+        for day in ["20261209", "20261210", "20261211", "20261212"] {
+            assert_eq!(asked_day(&second, day), 1, "{day} {second:?}");
+        }
+        assert!(line(&outcome, "KindDisclosure").ends_with(", 이전 날 공백 가능"));
+    }
+
+    #[test]
+    fn lost_status_and_disclosures_say_earlier_gap_on_both_disclosure_lines() {
+        let setup = Setup::new("lost-everything");
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        setup.time.advance(3 * 86_400);
+        std::fs::remove_file(setup.out_dir().join("source_status.json")).expect("remove");
+        std::fs::remove_file(setup.out_dir().join("disclosure.jsonl")).expect("remove");
+        let outcome = setup.run(KEYED);
+        for name in ["KindDisclosure", "DartDisclosureApi"] {
+            assert!(
+                line(&outcome, name).ends_with(", 이전 날 공백 가능"),
+                "{}",
+                outcome.stdout
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_crossing_midnight_keeps_its_start_day_as_the_catch_up_start() {
+        let setup = Setup::new("midnight");
+        setup.time.advance(14 * 3600 - 5);
+        for page in 1..=3_u32 {
+            let rows = [dart_row(&format!("2026120900000{page}"), "가나", "")];
+            setup.route(
+                DART_API_PATH,
+                Some(&format!("page_no={page}&")),
+                reply(&dart_page(page, 3, &rows)),
+            );
+        }
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        let elapsed = setup.time.waited_seconds();
+        assert!(elapsed > 14 * 3600, "{elapsed}");
+        let before = dart_targets(&setup).len();
+        setup.time.advance(86_400 - elapsed);
+        assert_eq!(setup.run(KEYED).exit, CollectExit::Success);
+        let next = third_run_targets(&setup, before);
+        assert!(asked_day(&next, "20261209") >= 1, "{next:?}");
+        assert!(asked_day(&next, "20261210") >= 1, "{next:?}");
     }
 }
