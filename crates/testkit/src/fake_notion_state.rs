@@ -11,16 +11,20 @@ pub struct FakeNotionRequest {
     pub body: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FakeNotionFault {
     Status(u16),
     RateLimited(Option<u64>),
+    RetryAfterText(&'static str),
+    AfterApply(u16),
+    Body(Value),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FakeNotionRow {
     pub id: String,
     pub key: String,
+    pub created_time: String,
     pub properties: Value,
     pub trashed: FakeTrash,
 }
@@ -44,7 +48,7 @@ pub(crate) struct FakeDatabase {
 pub(crate) struct Reply {
     pub(crate) status: u16,
     pub(crate) body: Value,
-    pub(crate) retry_after: Option<u64>,
+    pub(crate) retry_after: Option<String>,
 }
 
 impl Reply {
@@ -82,6 +86,42 @@ pub(crate) struct FakeState {
     pub(crate) page_size: usize,
     pub(crate) create_reply: FakeCreateReply,
     pub(crate) counter: u64,
+    pub(crate) cursor_suffix: String,
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    let digit = char::from(byte).to_digit(16)?;
+    u8::try_from(digit).ok()
+}
+
+fn form_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::new();
+    let mut index = 0;
+    while let Some(byte) = bytes.get(index).copied() {
+        let escaped = (byte == b'%')
+            .then(|| {
+                let high = hex_value(*bytes.get(index.saturating_add(1))?)?;
+                let low = hex_value(*bytes.get(index.saturating_add(2))?)?;
+                Some(high.saturating_mul(16).saturating_add(low))
+            })
+            .flatten();
+        match (byte, escaped) {
+            (_, Some(value)) => {
+                decoded.push(value);
+                index = index.saturating_add(3);
+            }
+            (b'+', None) => {
+                decoded.push(b' ');
+                index = index.saturating_add(1);
+            }
+            (other, None) => {
+                decoded.push(other);
+                index = index.saturating_add(1);
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 fn query_value(path: &str, name: &str) -> Option<String> {
@@ -90,26 +130,22 @@ fn query_value(path: &str, name: &str) -> Option<String> {
         .split('&')
         .filter_map(|pair| pair.split_once('='))
         .find(|(key, _value)| *key == name)
-        .map(|(_key, value)| String::from(value))
+        .map(|(_key, value)| form_decoded(value))
 }
 
-fn cursor_index(cursor: Option<&str>) -> usize {
-    cursor
-        .and_then(|text| text.strip_prefix('c'))
-        .and_then(|digits| digits.parse().ok())
+fn created_time(counter: u64) -> String {
+    let hours = counter
+        .checked_div(3600)
         .unwrap_or(0)
-}
-
-fn page_of(items: Vec<Value>, start: usize, size: usize) -> Value {
-    let end = start.saturating_add(size);
-    let more = items.len() > end;
-    let results: Vec<Value> = items.into_iter().skip(start).take(size).collect();
-    json!({
-        "object": "list",
-        "results": results,
-        "has_more": more,
-        "next_cursor": if more { Value::String(format!("c{end}")) } else { Value::Null },
-    })
+        .checked_rem(24)
+        .unwrap_or(0);
+    let minutes = counter
+        .checked_div(60)
+        .unwrap_or(0)
+        .checked_rem(60)
+        .unwrap_or(0);
+    let seconds = counter.checked_rem(60).unwrap_or(0);
+    format!("2026-12-15T{hours:02}:{minutes:02}:{seconds:02}.000Z")
 }
 
 fn add_plain_text(item: &mut Value) {
@@ -154,6 +190,31 @@ impl FakeState {
     fn next_id(&mut self) -> String {
         self.counter = self.counter.saturating_add(1);
         format!("{:08x}-0000-4000-8000-{:012x}", self.counter, self.counter)
+    }
+
+    fn cursor_index(&self, cursor: Option<&str>) -> usize {
+        cursor
+            .and_then(|text| text.strip_prefix('c'))
+            .and_then(|rest| rest.strip_suffix(self.cursor_suffix.as_str()))
+            .and_then(|digits| digits.parse().ok())
+            .unwrap_or(0)
+    }
+
+    fn page_of(&self, items: Vec<Value>, start: usize) -> Value {
+        let end = start.saturating_add(self.page_size);
+        let more = items.len() > end;
+        let results: Vec<Value> = items.into_iter().skip(start).take(self.page_size).collect();
+        let cursor = if more {
+            Value::String(format!("c{end}{}", self.cursor_suffix))
+        } else {
+            Value::Null
+        };
+        json!({
+            "object": "list",
+            "results": results,
+            "has_more": more,
+            "next_cursor": cursor,
+        })
     }
 
     pub(crate) fn database_json(database: &FakeDatabase) -> Value {
@@ -201,8 +262,8 @@ impl FakeState {
                 })
             })
             .collect();
-        let start = cursor_index(query_value(path, "start_cursor").as_deref());
-        Reply::ok(page_of(blocks, start, self.page_size))
+        let start = self.cursor_index(query_value(path, "start_cursor").as_deref());
+        Reply::ok(self.page_of(blocks, start))
     }
 
     fn database(&self, id: &str) -> Reply {
@@ -243,6 +304,7 @@ impl FakeState {
         json!({
             "object": "page",
             "id": row.id,
+            "created_time": row.created_time,
             "in_trash": row.trashed == FakeTrash::Trashed,
             "properties": row.properties,
         })
@@ -256,14 +318,16 @@ impl FakeState {
         {
             return Reply::error(404, "object_not_found");
         }
+        let wanted = body.pointer("/filter/title/equals").and_then(Value::as_str);
         let pages: Vec<Value> = self
             .rows
             .iter()
             .filter(|(owner, row)| owner == source && row.trashed == FakeTrash::Active)
+            .filter(|(_owner, row)| wanted.is_none_or(|key| row.key == key))
             .map(|(_owner, row)| Self::page_json(row))
             .collect();
-        let start = cursor_index(body.get("start_cursor").and_then(Value::as_str));
-        Reply::ok(page_of(pages, start, self.page_size))
+        let start = self.cursor_index(body.get("start_cursor").and_then(Value::as_str));
+        Reply::ok(self.page_of(pages, start))
     }
 
     fn create_page(&mut self, body: &Value) -> Reply {
@@ -282,9 +346,11 @@ impl FakeState {
             return Reply::error(404, "object_not_found");
         }
         let properties = with_plain_text(body.get("properties").unwrap_or(&Value::Null));
+        let id = self.next_id();
         let row = FakeNotionRow {
-            id: self.next_id(),
+            id,
             key: row_key(&properties),
+            created_time: created_time(self.counter),
             properties,
             trashed: FakeTrash::Active,
         };
@@ -314,14 +380,51 @@ impl FakeState {
         Reply::ok(Self::page_json(row))
     }
 
+    pub(crate) fn duplicate_row(&mut self, source: &str, key: &str) {
+        let Some(original) = self
+            .rows
+            .iter()
+            .find(|(owner, row)| owner == source && row.key == key)
+            .map(|(_owner, row)| row.clone())
+        else {
+            return;
+        };
+        let id = self.next_id();
+        let copy = FakeNotionRow {
+            id,
+            created_time: created_time(self.counter),
+            ..original
+        };
+        self.rows.push((String::from(source), copy));
+    }
+
+    fn limited(retry_after: Option<String>) -> Reply {
+        Reply {
+            status: 429,
+            body: json!({ "object": "error", "status": 429, "code": "rate_limited" }),
+            retry_after,
+        }
+    }
+
     fn fault_reply(&self) -> Option<Reply> {
         match self.faults.get(&self.requests.len())? {
             FakeNotionFault::Status(status) => Some(Reply::error(*status, "injected")),
-            FakeNotionFault::RateLimited(seconds) => Some(Reply {
-                status: 429,
-                body: json!({ "object": "error", "status": 429, "code": "rate_limited" }),
-                retry_after: *seconds,
-            }),
+            FakeNotionFault::RateLimited(seconds) => {
+                Some(Self::limited(seconds.map(|value| value.to_string())))
+            }
+            FakeNotionFault::RetryAfterText(text) => Some(Self::limited(Some(String::from(*text)))),
+            FakeNotionFault::Body(body) => Some(Reply::ok(body.clone())),
+            FakeNotionFault::AfterApply(_status) => None,
+        }
+    }
+
+    fn applied_fault(&self) -> Option<u16> {
+        match self.faults.get(&self.requests.len())? {
+            FakeNotionFault::AfterApply(status) => Some(*status),
+            FakeNotionFault::Status(_)
+            | FakeNotionFault::RateLimited(_)
+            | FakeNotionFault::RetryAfterText(_)
+            | FakeNotionFault::Body(_) => None,
         }
     }
 
@@ -345,17 +448,23 @@ impl FakeState {
         if !versioned {
             return Reply::error(400, "missing_version");
         }
-        let route = path
-            .split_once('?')
-            .map_or(path.as_str(), |(route, _query)| route);
+        let reply = self.route(&method, &path, &body);
+        match self.applied_fault() {
+            Some(status) => Reply::error(status, "injected_after_apply"),
+            None => reply,
+        }
+    }
+
+    fn route(&mut self, method: &str, path: &str, body: &Value) -> Reply {
+        let route = path.split_once('?').map_or(path, |(route, _query)| route);
         let parts: Vec<&str> = route.trim_start_matches('/').split('/').collect();
-        match (method.as_str(), parts.as_slice()) {
-            ("GET", ["v1", "blocks", page, "children"]) => self.children(page, &path),
+        match (method, parts.as_slice()) {
+            ("GET", ["v1", "blocks", page, "children"]) => self.children(page, path),
             ("GET", ["v1", "databases", id]) => self.database(id),
-            ("POST", ["v1", "databases"]) => self.create_database(&body),
-            ("POST", ["v1", "data_sources", source, "query"]) => self.query(source, &body),
-            ("POST", ["v1", "pages"]) => self.create_page(&body),
-            ("PATCH", ["v1", "pages", id]) => self.patch_page(id, &body),
+            ("POST", ["v1", "databases"]) => self.create_database(body),
+            ("POST", ["v1", "data_sources", source, "query"]) => self.query(source, body),
+            ("POST", ["v1", "pages"]) => self.create_page(body),
+            ("PATCH", ["v1", "pages", id]) => self.patch_page(id, body),
             _ => Reply::error(400, "invalid_request_url"),
         }
     }

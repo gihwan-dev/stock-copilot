@@ -92,7 +92,7 @@ const PRICE_COLUMNS: [(&str, PropertyKind); 11] = [
     ("통화", Select),
 ];
 
-const RUN_COLUMNS: [(&str, PropertyKind); 10] = [
+const RUN_COLUMNS: [(&str, PropertyKind); 11] = [
     (KEY_PROPERTY, Title),
     ("실행 시각", Date),
     ("대상", Select),
@@ -102,6 +102,7 @@ const RUN_COLUMNS: [(&str, PropertyKind); 10] = [
     ("건너뜀", Number),
     ("실패", Number),
     ("보관", Number),
+    ("중복 정리", Number),
     ("종류별 결과", RichText),
 ];
 

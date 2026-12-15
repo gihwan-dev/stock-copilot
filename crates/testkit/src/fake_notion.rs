@@ -96,6 +96,7 @@ fn write_reply(stream: &mut TcpStream, reply: &Reply) -> io::Result<()> {
     let body = reply.body.to_string();
     let retry = reply
         .retry_after
+        .as_ref()
         .map_or_else(String::new, |seconds| format!("Retry-After: {seconds}\r\n"));
     let text = format!(
         "HTTP/1.1 {} Fake\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{retry}Connection: close\r\n\r\n{body}",
@@ -139,6 +140,7 @@ impl FakeNotion {
             page_size: 2,
             create_reply: FakeCreateReply::Full,
             counter: 0,
+            cursor_suffix: String::new(),
         }));
         let stop = Arc::new(AtomicU8::new(RUNNING));
         let shared = Arc::clone(&state);
@@ -163,6 +165,22 @@ impl FakeNotion {
 
     pub fn set_create_reply(&self, reply: FakeCreateReply) {
         locked(&self.state).create_reply = reply;
+    }
+
+    pub fn set_cursor_suffix(&self, suffix: &str) {
+        locked(&self.state).cursor_suffix = String::from(suffix);
+    }
+
+    pub fn duplicate_row(&self, parent: &str, title: &str, key: &str) {
+        let mut state = locked(&self.state);
+        let source = state
+            .databases
+            .iter()
+            .find(|database| database.parent == parent && database.title == title)
+            .map(|database| database.source.clone());
+        if let Some(found) = source {
+            state.duplicate_row(&found, key);
+        }
     }
 
     pub fn set_page_size(&self, size: usize) {

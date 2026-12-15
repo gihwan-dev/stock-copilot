@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use application::SinkFailure;
 use serde_json::Value;
 
@@ -27,20 +29,35 @@ pub(crate) fn results(value: &Value) -> Result<&Vec<Value>, SinkFailure> {
         .ok_or(SinkFailure::InvalidResponse)
 }
 
-pub(crate) fn next_cursor(value: &Value) -> Option<String> {
-    value
-        .get("has_more")
-        .and_then(Value::as_bool)
-        .filter(|more| *more)
-        .and_then(|_more| value.get("next_cursor"))
-        .and_then(Value::as_str)
-        .filter(|cursor| {
-            !cursor.is_empty()
-                && cursor
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        })
-        .map(String::from)
+pub const MAX_LIST_PAGES: usize = 1000;
+
+#[derive(Debug, Default)]
+pub(crate) struct Pager {
+    seen: BTreeSet<String>,
+    pages: usize,
+}
+
+impl Pager {
+    pub(crate) fn advance(&mut self, listing: &Value) -> Result<Option<String>, SinkFailure> {
+        self.pages = self.pages.saturating_add(1);
+        let more = match listing.get("has_more") {
+            None | Some(Value::Null | Value::Bool(false)) => false,
+            Some(Value::Bool(true)) => true,
+            Some(_other) => return Err(SinkFailure::InvalidResponse),
+        };
+        if !more {
+            return Ok(None);
+        }
+        let cursor = listing
+            .get("next_cursor")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .ok_or(SinkFailure::InvalidResponse)?;
+        if self.pages >= MAX_LIST_PAGES || !self.seen.insert(String::from(cursor)) {
+            return Err(SinkFailure::InvalidResponse);
+        }
+        Ok(Some(String::from(cursor)))
+    }
 }
 
 pub(crate) fn child_database_title(block: &Value) -> Option<&str> {
@@ -65,20 +82,40 @@ fn plain_text(items: &Value) -> Option<String> {
     Some(joined).filter(|text| !text.is_empty())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExistingRow {
     pub(crate) page_id: String,
     pub(crate) account: Option<String>,
+    pub(crate) created_time: Option<String>,
 }
 
-pub(crate) fn existing_row(page: &Value) -> Option<(String, ExistingRow)> {
-    let properties = page.get("properties")?;
-    let key = plain_text(properties.get(KEY_PROPERTY)?.get("title")?)?;
+pub(crate) fn existing_row(page: &Value) -> Result<Option<(String, ExistingRow)>, SinkFailure> {
+    let page_id = notion_id(page, "/id")?;
+    let Some(properties) = page.get("properties") else {
+        return Ok(None);
+    };
+    let Some(key) = properties
+        .get(KEY_PROPERTY)
+        .and_then(|property| property.get("title"))
+        .and_then(plain_text)
+    else {
+        return Ok(None);
+    };
     let account = properties
         .get(ACCOUNT_PROPERTY)
         .and_then(|property| property.pointer("/select/name"))
         .and_then(Value::as_str)
         .map(String::from);
-    let page_id = notion_id(page, "/id").ok()?;
-    Some((key, ExistingRow { page_id, account }))
+    let created_time = page
+        .get("created_time")
+        .and_then(Value::as_str)
+        .map(String::from);
+    Ok(Some((
+        key,
+        ExistingRow {
+            page_id,
+            account,
+            created_time,
+        },
+    )))
 }

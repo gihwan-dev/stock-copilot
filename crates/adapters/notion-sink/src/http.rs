@@ -13,7 +13,7 @@ pub const NOTION_VERSION: &str = "2026-03-11";
 pub const RATE_LIMIT_RETRIES: u32 = 3;
 pub const SERVER_RETRIES: u32 = 2;
 const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(1);
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 const SERVER_BACKOFF: Duration = Duration::from_secs(1);
 
 pub struct NotionToken(SecretValue);
@@ -96,14 +96,36 @@ enum Attempt {
     Failed(SinkFailure),
 }
 
-fn retry_after(headers: &reqwest::header::HeaderMap) -> Duration {
-    headers
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallError {
+    Definite(SinkFailure),
+    Uncertain(SinkFailure),
+}
+
+impl CallError {
+    pub(crate) const fn failure(self) -> SinkFailure {
+        match self {
+            Self::Definite(failure) | Self::Uncertain(failure) => failure,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetryMode {
+    Repeat,
+    Once,
+}
+
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Attempt {
+    let seconds = headers
         .get(RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
-        .and_then(|text| text.trim().parse::<f64>().ok())
-        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0_f64)
-        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
-        .map_or(DEFAULT_RETRY_AFTER, |span| span.min(MAX_RETRY_AFTER))
+        .and_then(|text| text.trim().parse::<u64>().ok());
+    match seconds.map(Duration::from_secs) {
+        None => Attempt::RetryAfter(DEFAULT_RETRY_AFTER),
+        Some(span) if span > MAX_RETRY_AFTER => Attempt::Failed(SinkFailure::RateLimited),
+        Some(span) => Attempt::RetryAfter(span),
+    }
 }
 
 fn failure_for(status: StatusCode) -> SinkFailure {
@@ -157,7 +179,7 @@ impl NotionHttp {
         };
         let status = response.status();
         if status == StatusCode::TOO_MANY_REQUESTS {
-            return Attempt::RetryAfter(retry_after(response.headers()));
+            return retry_after(response.headers());
         }
         if status.is_server_error() || status == StatusCode::CONFLICT {
             return Attempt::ServerTrouble;
@@ -172,59 +194,94 @@ impl NotionHttp {
         }
     }
 
-    pub(crate) async fn call(
+    pub(crate) fn url(&self, path: &str) -> Result<Url, SinkFailure> {
+        self.origin
+            .join(path)
+            .map_err(|_error| SinkFailure::Rejected)
+    }
+
+    async fn run(
         &self,
         verb: Verb,
-        path: &str,
+        url: &Url,
         body: Option<&Value>,
-    ) -> Result<Value, SinkFailure> {
-        let url = self
-            .origin
-            .join(path)
-            .map_err(|_error| SinkFailure::Rejected)?;
-        let mut retries = Retries::default();
+        mode: RetryMode,
+    ) -> Result<Value, CallError> {
+        let mut retries = Retries {
+            limited: 0,
+            troubled: 0,
+            mode,
+        };
         loop {
-            match retries.step(self.attempt(verb, &url, body).await) {
+            match retries.step(self.attempt(verb, url, body).await) {
                 Step::Finish(result) => return result,
                 Step::Wait(span) => self.pacer.pause(span).await,
             }
         }
     }
+
+    pub(crate) async fn call(
+        &self,
+        verb: Verb,
+        url: &Url,
+        body: Option<&Value>,
+    ) -> Result<Value, SinkFailure> {
+        self.run(verb, url, body, RetryMode::Repeat)
+            .await
+            .map_err(CallError::failure)
+    }
+
+    pub(crate) async fn create(&self, path: &str, body: &Value) -> Result<Value, CallError> {
+        let url = self.url(path).map_err(CallError::Definite)?;
+        self.run(Verb::Post, &url, Some(body), RetryMode::Once)
+            .await
+    }
+
+    pub(crate) async fn back_off(&self, attempt: u32) {
+        self.pacer
+            .pause(SERVER_BACKOFF.saturating_mul(attempt))
+            .await;
+    }
 }
 
 enum Step {
-    Finish(Result<Value, SinkFailure>),
+    Finish(Result<Value, CallError>),
     Wait(Duration),
 }
 
-#[derive(Default)]
 struct Retries {
     limited: u32,
     troubled: u32,
+    mode: RetryMode,
 }
 
 impl Retries {
+    fn trouble(&mut self, failure: SinkFailure) -> Step {
+        match self.mode {
+            RetryMode::Once => Step::Finish(Err(CallError::Uncertain(failure))),
+            RetryMode::Repeat if self.troubled >= SERVER_RETRIES => {
+                Step::Finish(Err(CallError::Definite(failure)))
+            }
+            RetryMode::Repeat => {
+                self.troubled = self.troubled.saturating_add(1);
+                Step::Wait(SERVER_BACKOFF.saturating_mul(self.troubled))
+            }
+        }
+    }
+
     fn step(&mut self, attempt: Attempt) -> Step {
         match attempt {
             Attempt::Done(value) => Step::Finish(Ok(value)),
-            Attempt::Failed(failure) => Step::Finish(Err(failure)),
+            Attempt::Failed(failure) => Step::Finish(Err(CallError::Definite(failure))),
             Attempt::RetryAfter(_) if self.limited >= RATE_LIMIT_RETRIES => {
-                Step::Finish(Err(SinkFailure::RateLimited))
+                Step::Finish(Err(CallError::Definite(SinkFailure::RateLimited)))
             }
             Attempt::RetryAfter(span) => {
                 self.limited = self.limited.saturating_add(1);
                 Step::Wait(span)
             }
-            Attempt::ServerTrouble if self.troubled >= SERVER_RETRIES => {
-                Step::Finish(Err(SinkFailure::ServiceTrouble))
-            }
-            Attempt::Unreachable if self.troubled >= SERVER_RETRIES => {
-                Step::Finish(Err(SinkFailure::Unreachable))
-            }
-            Attempt::ServerTrouble | Attempt::Unreachable => {
-                self.troubled = self.troubled.saturating_add(1);
-                Step::Wait(SERVER_BACKOFF.saturating_mul(self.troubled))
-            }
+            Attempt::ServerTrouble => self.trouble(SinkFailure::ServiceTrouble),
+            Attempt::Unreachable => self.trouble(SinkFailure::Unreachable),
         }
     }
 }

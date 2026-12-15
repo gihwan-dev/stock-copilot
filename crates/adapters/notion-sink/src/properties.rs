@@ -1,12 +1,20 @@
 use application::DecimalText;
 use serde_json::{Map, Number, Value, json};
 
-const MAX_RICH_TEXT_CHARS: usize = 2000;
+pub const MAX_TEXT_CHARS: usize = 2000;
+pub const MAX_SELECT_CHARS: usize = 100;
+pub const MAX_SIGNIFICANT_DIGITS: usize = 15;
+const KEY_SEPARATOR: char = '|';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PropertyError {
     InvalidNumber,
-    KeyTooLong,
+    TooPrecise,
+    TextTooLong,
+    SelectComma,
+    SelectTooLong,
+    KeySeparator,
+    InvalidTime,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,29 +42,44 @@ impl PropertyKind {
     }
 }
 
-fn clipped(text: &str) -> String {
-    text.chars().take(MAX_RICH_TEXT_CHARS).collect()
+fn bounded(text: &str) -> Result<&str, PropertyError> {
+    if text.chars().count() > MAX_TEXT_CHARS {
+        Err(PropertyError::TextTooLong)
+    } else {
+        Ok(text)
+    }
+}
+
+pub(crate) fn key_part(text: &str) -> Result<&str, PropertyError> {
+    if text.contains(KEY_SEPARATOR) {
+        Err(PropertyError::KeySeparator)
+    } else {
+        Ok(text)
+    }
 }
 
 pub(crate) fn title(text: &str) -> Result<Value, PropertyError> {
-    if text.chars().count() > MAX_RICH_TEXT_CHARS {
-        return Err(PropertyError::KeyTooLong);
+    let content = bounded(text)?;
+    Ok(json!({ "title": [{ "type": "text", "text": { "content": content } }] }))
+}
+
+pub(crate) fn rich_text(text: Option<&str>) -> Result<Value, PropertyError> {
+    match text {
+        None => Ok(json!({ "rich_text": [] })),
+        Some(content) => {
+            let checked = bounded(content)?;
+            Ok(json!({ "rich_text": [{ "type": "text", "text": { "content": checked } }] }))
+        }
     }
-    Ok(json!({ "title": [{ "type": "text", "text": { "content": text } }] }))
 }
 
-pub(crate) fn rich_text(text: Option<&str>) -> Value {
-    text.map_or_else(
-        || json!({ "rich_text": [] }),
-        |content| json!({ "rich_text": [{ "type": "text", "text": { "content": clipped(content) } }] }),
-    )
-}
-
-pub(crate) fn select(text: Option<&str>) -> Value {
-    text.map_or_else(
-        || json!({ "select": null }),
-        |name| json!({ "select": { "name": clipped(&name.replace(',', " ")) } }),
-    )
+pub(crate) fn select(text: Option<&str>) -> Result<Value, PropertyError> {
+    match text {
+        None => Ok(json!({ "select": null })),
+        Some(name) if name.contains(',') => Err(PropertyError::SelectComma),
+        Some(name) if name.chars().count() > MAX_SELECT_CHARS => Err(PropertyError::SelectTooLong),
+        Some(name) => Ok(json!({ "select": { "name": name } })),
+    }
 }
 
 pub(crate) fn date(text: &str) -> Value {
@@ -67,7 +90,32 @@ pub(crate) fn url(text: &str) -> Value {
     json!({ "url": text })
 }
 
+fn plain_digits(text: &str) -> Option<String> {
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, "0"));
+    let shaped = !whole.is_empty()
+        && !fraction.is_empty()
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && fraction.bytes().all(|byte| byte.is_ascii_digit());
+    shaped.then(|| [whole, fraction].concat())
+}
+
+pub(crate) fn significant_digits(text: &str) -> Option<usize> {
+    let digits = plain_digits(text)?;
+    Some(
+        digits
+            .trim_start_matches('0')
+            .trim_end_matches('0')
+            .chars()
+            .count(),
+    )
+}
+
 pub(crate) fn number_from_decimal(value: &DecimalText) -> Result<Number, PropertyError> {
+    let significant = significant_digits(value.as_str()).ok_or(PropertyError::InvalidNumber)?;
+    if significant > MAX_SIGNIFICANT_DIGITS {
+        return Err(PropertyError::TooPrecise);
+    }
     value
         .as_str()
         .parse::<f64>()

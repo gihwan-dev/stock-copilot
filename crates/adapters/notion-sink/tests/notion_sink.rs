@@ -7,8 +7,8 @@ mod tests {
     use std::time::Duration;
 
     use application::{
-        AccountLabel, CollectBatch, CollectRecord, CurrentHoldings, DecimalText, HoldingLine,
-        MarketCode, NewsItem, RecordInstant, RecordText, RecordUrl, SecretValue,
+        AccountLabel, AccountLabelError, CollectBatch, CollectRecord, CurrentHoldings, DecimalText,
+        HoldingLine, MarketCode, NewsItem, RecordInstant, RecordText, RecordUrl, SecretValue,
     };
     use application::{
         AccountSummary, CollectSink, LoadReport, RecordDate, RowCount, RunOutcome, RunRecord,
@@ -16,9 +16,9 @@ mod tests {
     };
     use domain::{Nanosecond, OffsetSeconds, Timestamp, UnixSeconds};
     use notion_sink::{
-        KEY_PROPERTY, NOTION_VERSION, NotionEndpoint, NotionPageId, NotionPages, NotionSink,
-        NotionToken, PaceClock, PageIdError, REQUEST_INTERVAL, RequestPacer, TokenError,
-        column_names,
+        KEY_PROPERTY, MAX_LIST_PAGES, MAX_RETRY_AFTER, NOTION_VERSION, NotionEndpoint,
+        NotionPageId, NotionPages, NotionSink, NotionToken, PaceClock, PageIdError,
+        REQUEST_INTERVAL, RequestPacer, TokenError, column_names,
     };
     use serde_json::Value;
     use testkit::{FakeCreateReply, FakeNotion, FakeNotionFault, FakeNotionRequest};
@@ -132,7 +132,7 @@ mod tests {
     fn current(account: &str, lines: Vec<HoldingLine>) -> CollectRecord {
         CollectRecord::CurrentHoldings(CurrentHoldings {
             as_of: RecordInstant::new(String::from("2026-12-15T15:40:00+09:00")),
-            account: AccountLabel::new(String::from(account)),
+            account: AccountLabel::try_new(String::from(account)).expect("label"),
             holdings: lines,
         })
     }
@@ -310,7 +310,7 @@ mod tests {
         prepared(&fake, &clock);
         let summary = CollectRecord::AccountSummary(AccountSummary {
             date: RecordDate::new(String::from("2026-12-15")),
-            account: AccountLabel::new(String::from("계좌 1")),
+            account: AccountLabel::try_new(String::from("계좌 1")).expect("label"),
             total_market_value_krw: Some(decimal("123456789.12")),
             cash_krw: Some(decimal("0")),
             total_assets_krw: None,
@@ -322,7 +322,7 @@ mod tests {
             max_sector_weight: None,
             hhi: Some(decimal("0.21")),
             effective_holdings: Some(decimal("4.7")),
-            concentration: Some(text("주의, 쏠림")),
+            concentration: Some(text("주의")),
         });
         let report =
             block_on(sink(&fake, &clock).load_records(SinkTarget::Test, &batch(vec![summary])))
@@ -348,7 +348,7 @@ mod tests {
         assert_eq!(number("HHI"), Some(serde_json::json!(0.21_f64)));
         assert_eq!(
             row.properties.pointer("/쏠림 상태/select/name"),
-            Some(&Value::String(String::from("주의  쏠림")))
+            Some(&Value::String(String::from("주의")))
         );
     }
 
@@ -447,7 +447,7 @@ mod tests {
         let start = fake.requests().len();
         let directory_and_query = 4 + 1 + 1;
         let fifth_create = start + directory_and_query + 5;
-        for retry in 0..3 {
+        for retry in 0..4 {
             fake.inject(fifth_create + retry, FakeNotionFault::Status(500));
         }
         let first =
@@ -577,6 +577,7 @@ mod tests {
                         skipped: RowCount::new(3),
                         failed: RowCount::new(1),
                         archived: RowCount::new(0),
+                        deduplicated: RowCount::new(0),
                     },
                 }],
             },
@@ -617,8 +618,448 @@ mod tests {
             row.properties
                 .pointer("/종류별 결과/rich_text/0/text/content"),
             Some(&Value::String(String::from(
-                "뉴스: 추가 2, 갱신 0, 건너뜀 3, 실패 1, 보관 0"
+                "뉴스: 추가 2, 갱신 0, 건너뜀 3, 실패 1, 보관 0, 중복 정리 0"
             )))
         );
+    }
+
+    const FIRST_NEWS_CREATE: usize = 4 + 1 + 1 + 1;
+
+    fn load(
+        fake: &FakeNotion,
+        clock: &Arc<VirtualClock>,
+        records: Vec<CollectRecord>,
+    ) -> LoadReport {
+        block_on(sink(fake, clock).load_records(SinkTarget::Test, &batch(records))).expect("load")
+    }
+
+    fn unique_keys(fake: &FakeNotion, title: &str) -> usize {
+        let keys: std::collections::BTreeSet<String> = fake
+            .active_rows(TEST_PAGE, title)
+            .into_iter()
+            .map(|row| row.key)
+            .collect();
+        keys.len()
+    }
+
+    fn page_posts(fake: &FakeNotion, from: usize) -> usize {
+        fake.requests()
+            .iter()
+            .skip(from)
+            .filter(|sent| sent.verb == "POST" && sent.path == "/v1/pages")
+            .count()
+    }
+
+    #[test]
+    fn uncertain_page_creates_are_checked_before_sending_again() {
+        let faults = [
+            FakeNotionFault::AfterApply(502),
+            FakeNotionFault::AfterApply(500),
+            FakeNotionFault::AfterApply(504),
+            FakeNotionFault::AfterApply(409),
+            FakeNotionFault::Status(409),
+            FakeNotionFault::Status(503),
+        ];
+        for fault in faults {
+            let fake = fake();
+            let clock = Arc::new(VirtualClock::default());
+            prepared(&fake, &clock);
+            let start = fake.requests().len();
+            fake.inject(start + FIRST_NEWS_CREATE, fault.clone());
+            let records: Vec<CollectRecord> = ["a", "b", "c"].into_iter().map(news).collect();
+            let first = load(&fake, &clock, records.clone());
+            assert_eq!(
+                counts(&first, SinkTable::News).added,
+                RowCount::new(3),
+                "{fault:?}"
+            );
+            assert_eq!(
+                counts(&first, SinkTable::News).failed,
+                RowCount::new(0),
+                "{fault:?}"
+            );
+            assert_eq!(fake.active_rows(TEST_PAGE, "뉴스").len(), 3, "{fault:?}");
+            assert_eq!(unique_keys(&fake, "뉴스"), 3, "{fault:?}");
+            assert!(
+                clock.sleeps().contains(&Duration::from_secs(1)),
+                "{fault:?}"
+            );
+            let again = load(&fake, &clock, records);
+            assert_eq!(counts(&again, SinkTable::News).skipped, RowCount::new(3));
+            assert_eq!(fake.active_rows(TEST_PAGE, "뉴스").len(), 3, "{fault:?}");
+        }
+    }
+
+    #[test]
+    fn uncertain_current_holdings_creates_do_not_duplicate_rows() {
+        let fake = fake();
+        let clock = Arc::new(VirtualClock::default());
+        prepared(&fake, &clock);
+        let start = fake.requests().len();
+        fake.inject(start + FIRST_NEWS_CREATE, FakeNotionFault::AfterApply(500));
+        let holdings = vec![current(
+            "계좌 1",
+            vec![holding("005930", "710000"), holding("000660", "500000")],
+        )];
+        let report = load(&fake, &clock, holdings);
+        assert_eq!(
+            counts(&report, SinkTable::CurrentHoldings).added,
+            RowCount::new(2)
+        );
+        assert_eq!(fake.active_rows(TEST_PAGE, "현재 보유").len(), 2);
+        assert_eq!(unique_keys(&fake, "현재 보유"), 2);
+    }
+
+    #[test]
+    fn uncertain_database_creates_are_checked_before_sending_again() {
+        for fault in [
+            FakeNotionFault::AfterApply(504),
+            FakeNotionFault::Status(502),
+        ] {
+            let fake = fake();
+            let clock = Arc::new(VirtualClock::default());
+            fake.inject(2, fault.clone());
+            let created =
+                block_on(sink(&fake, &clock).prepare_tables(SinkTarget::Test)).expect("prepare");
+            assert_eq!(created.created, RowCount::new(8), "{fault:?}");
+            assert_eq!(fake.database_titles(TEST_PAGE).len(), 8, "{fault:?}");
+            let again =
+                block_on(sink(&fake, &clock).prepare_tables(SinkTarget::Test)).expect("again");
+            assert_eq!(again.existing, RowCount::new(8), "{fault:?}");
+        }
+    }
+
+    fn sample_run() -> RunRecord {
+        RunRecord {
+            at: Timestamp::from_parts(
+                UnixSeconds::new(1_797_292_800),
+                Nanosecond::new(0),
+                OffsetSeconds::new(0),
+            )
+            .expect("time"),
+            target: SinkTarget::Test,
+            outcome: RunOutcome::Succeeded,
+            report: LoadReport::default(),
+        }
+    }
+
+    #[test]
+    fn an_uncertain_run_record_create_leaves_one_row() {
+        let fake = fake();
+        let clock = Arc::new(VirtualClock::default());
+        prepared(&fake, &clock);
+        let start = fake.requests().len();
+        fake.inject(start + 6, FakeNotionFault::AfterApply(502));
+        block_on(sink(&fake, &clock).record_run(SinkTarget::Test, &sample_run())).expect("run");
+        assert_eq!(fake.active_rows(TEST_PAGE, "실행 기록").len(), 1);
+        assert_eq!(page_posts(&fake, start), 1);
+    }
+
+    #[test]
+    fn run_records_that_cannot_be_written_keep_their_own_error() {
+        let fake = fake();
+        let clock = Arc::new(VirtualClock::default());
+        prepared(&fake, &clock);
+        let start = fake.requests().len();
+        let mut run = sample_run();
+        run.report.tables = (0_u8..80)
+            .map(|_index| TableLoad {
+                table: SinkTable::DailyPrices,
+                counts: TableCounts::default(),
+            })
+            .collect();
+        let failure =
+            block_on(sink(&fake, &clock).record_run(SinkTarget::Test, &run)).expect_err("too long");
+        assert_eq!(failure, SinkFailure::InvalidRecord);
+        assert_eq!(fake.requests().len(), start);
+    }
+
+    #[test]
+    fn existing_duplicates_are_reduced_to_the_oldest_page() {
+        let fake = fake();
+        let clock = Arc::new(VirtualClock::default());
+        prepared(&fake, &clock);
+        let records = vec![news("d1"), news("d2")];
+        load(&fake, &clock, records.clone());
+        let original = fake
+            .active_rows(TEST_PAGE, "뉴스")
+            .into_iter()
+            .find(|row| row.key == "연합뉴스|d1")
+            .expect("original");
+        fake.duplicate_row(TEST_PAGE, "뉴스", "연합뉴스|d1");
+        fake.duplicate_row(TEST_PAGE, "뉴스", "연합뉴스|d1");
+        assert_eq!(fake.active_rows(TEST_PAGE, "뉴스").len(), 4);
+        let report = load(&fake, &clock, records);
+        let news_counts = counts(&report, SinkTable::News);
+        assert_eq!(news_counts.deduplicated, RowCount::new(2));
+        assert_eq!(news_counts.skipped, RowCount::new(2));
+        let remaining = fake.active_rows(TEST_PAGE, "뉴스");
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().any(|row| row.id == original.id));
+    }
+
+    #[test]
+    fn archiving_sold_holdings_covers_duplicate_pages_left_behind() {
+        let fake = fake();
+        let clock = Arc::new(VirtualClock::default());
+        prepared(&fake, &clock);
+        load(
+            &fake,
+            &clock,
+            vec![current(
+                "계좌 1",
+                vec![holding("005930", "1"), holding("000660", "2")],
+            )],
+        );
+        fake.duplicate_row(TEST_PAGE, "현재 보유", "계좌 1|KR|000660");
+        let start = fake.requests().len();
+        let dedupe_patch = start + 4 + 1 + 2 + 1;
+        for retry in 0..3 {
+            fake.inject(dedupe_patch + retry, FakeNotionFault::Status(500));
+        }
+        let report = load(
+            &fake,
+            &clock,
+            vec![current("계좌 1", vec![holding("005930", "3")])],
+        );
+        let holding_counts = counts(&report, SinkTable::CurrentHoldings);
+        assert_eq!(holding_counts.failed, RowCount::new(1));
+        assert_eq!(holding_counts.archived, RowCount::new(2));
+        assert_eq!(holding_counts.updated, RowCount::new(1));
+        let keys: Vec<String> = fake
+            .active_rows(TEST_PAGE, "현재 보유")
+            .into_iter()
+            .map(|row| row.key)
+            .collect();
+        assert_eq!(keys, ["계좌 1|KR|005930"]);
+    }
+
+    #[test]
+    fn databases_with_the_same_title_stop_the_run() {
+        let fake = fake();
+        let clock = Arc::new(VirtualClock::default());
+        prepared(&fake, &clock);
+        fake.add_database(TEST_PAGE, "뉴스");
+        let start = fake.requests().len();
+        let prepare =
+            block_on(sink(&fake, &clock).prepare_tables(SinkTarget::Test)).expect_err("dup");
+        assert_eq!(prepare, SinkFailure::DuplicateTables);
+        let loading =
+            block_on(sink(&fake, &clock).load_records(SinkTarget::Test, &batch(vec![news("x")])))
+                .expect_err("dup");
+        assert_eq!(loading, SinkFailure::DuplicateTables);
+        assert!(
+            fake.requests()
+                .iter()
+                .skip(start)
+                .all(|sent| sent.verb == "GET")
+        );
+    }
+
+    #[test]
+    fn cursors_are_passed_through_unchanged() {
+        let fake = fake();
+        let suffix = "+/=&? é%25";
+        fake.set_cursor_suffix(suffix);
+        let clock = Arc::new(VirtualClock::default());
+        prepared(&fake, &clock);
+        let records: Vec<CollectRecord> = ["p1", "p2", "p3", "p4", "p5"]
+            .into_iter()
+            .map(news)
+            .collect();
+        load(&fake, &clock, records.clone());
+        let again = load(&fake, &clock, records);
+        assert_eq!(counts(&again, SinkTable::News).skipped, RowCount::new(5));
+        assert_eq!(fake.active_rows(TEST_PAGE, "뉴스").len(), 5);
+        let requests = fake.requests();
+        assert!(requests.iter().any(|sent| {
+            sent.path
+                .ends_with("start_cursor=c2%2B%2F%3D%26%3F+%C3%A9%2525")
+        }));
+        let body_cursor = format!("\"start_cursor\":\"c2{suffix}\"");
+        assert!(requests.iter().any(|sent| sent.body.contains(&body_cursor)));
+    }
+
+    #[test]
+    fn broken_pagination_is_an_invalid_response() {
+        let bodies = [
+            serde_json::json!({ "results": [], "has_more": true, "next_cursor": null }),
+            serde_json::json!({ "results": [], "has_more": true }),
+            serde_json::json!({ "results": [], "has_more": true, "next_cursor": 5_u8 }),
+            serde_json::json!({ "results": [], "has_more": true, "next_cursor": "" }),
+            serde_json::json!({ "results": [], "has_more": "yes", "next_cursor": "c1" }),
+        ];
+        for body in bodies {
+            let fake = fake();
+            let clock = Arc::new(VirtualClock::default());
+            fake.inject(1, FakeNotionFault::Body(body.clone()));
+            let failure =
+                block_on(sink(&fake, &clock).prepare_tables(SinkTarget::Test)).expect_err("page");
+            assert_eq!(failure, SinkFailure::InvalidResponse, "{body}");
+            assert_eq!(fake.requests().len(), 1);
+        }
+        let repeated = fake();
+        let clock = Arc::new(VirtualClock::default());
+        let same = serde_json::json!({ "results": [], "has_more": true, "next_cursor": "same" });
+        repeated.inject(1, FakeNotionFault::Body(same.clone()));
+        repeated.inject(2, FakeNotionFault::Body(same));
+        let failure =
+            block_on(sink(&repeated, &clock).prepare_tables(SinkTarget::Test)).expect_err("loop");
+        assert_eq!(failure, SinkFailure::InvalidResponse);
+        assert_eq!(repeated.requests().len(), 2);
+    }
+
+    #[test]
+    fn pagination_stops_at_the_page_limit() {
+        let fake = fake();
+        let clock = Arc::new(VirtualClock::default());
+        for number in 1..=MAX_LIST_PAGES + 1 {
+            let page = serde_json::json!({
+                "results": [],
+                "has_more": true,
+                "next_cursor": format!("p{number}"),
+            });
+            fake.inject(number, FakeNotionFault::Body(page));
+        }
+        let failure =
+            block_on(sink(&fake, &clock).prepare_tables(SinkTarget::Test)).expect_err("limit");
+        assert_eq!(failure, SinkFailure::InvalidResponse);
+        assert_eq!(fake.requests().len(), MAX_LIST_PAGES);
+    }
+
+    #[test]
+    fn retry_after_beyond_the_limit_fails_at_once() {
+        let limited = fake();
+        let clock = Arc::new(VirtualClock::default());
+        let beyond = MAX_RETRY_AFTER.as_secs() + 1;
+        limited.inject(1, FakeNotionFault::RateLimited(Some(beyond)));
+        let failure =
+            block_on(sink(&limited, &clock).prepare_tables(SinkTarget::Test)).expect_err("429");
+        assert_eq!(failure, SinkFailure::RateLimited);
+        assert_eq!(limited.requests().len(), 1);
+        assert!(clock.sleeps().iter().all(|span| *span < MAX_RETRY_AFTER));
+        let edge = fake();
+        let waited = Arc::new(VirtualClock::default());
+        edge.inject(
+            1,
+            FakeNotionFault::RateLimited(Some(MAX_RETRY_AFTER.as_secs())),
+        );
+        edge.inject(2, FakeNotionFault::RetryAfterText("1.5"));
+        prepared(&edge, &waited);
+        assert!(waited.sleeps().contains(&MAX_RETRY_AFTER));
+        assert!(waited.sleeps().contains(&Duration::from_secs(1)));
+        assert!(!waited.sleeps().contains(&Duration::from_millis(1500)));
+    }
+
+    fn row_fails(fake: &FakeNotion, clock: &Arc<VirtualClock>, record: CollectRecord) {
+        let table = record.table();
+        let start = fake.requests().len();
+        let report = load(fake, clock, vec![record]);
+        assert_eq!(counts(&report, table).failed, RowCount::new(1), "{table}");
+        assert_eq!(page_posts(fake, start), 0, "{table}");
+    }
+
+    #[test]
+    fn reserved_characters_long_text_and_lossy_numbers_fail_the_row() {
+        let fake = fake();
+        let clock = Arc::new(VirtualClock::default());
+        prepared(&fake, &clock);
+        let mut piped = news("a|b");
+        if let CollectRecord::News(item) = &mut piped {
+            item.id = text("a|b");
+        }
+        row_fails(&fake, &clock, piped);
+        let mut comma = news("c1");
+        if let CollectRecord::News(item) = &mut comma {
+            item.source = text("연합,뉴스");
+        }
+        row_fails(&fake, &clock, comma);
+        let mut long = news("l1");
+        if let CollectRecord::News(item) = &mut long {
+            item.title = text(&"가".repeat(2001));
+        }
+        row_fails(&fake, &clock, long);
+        let mut sector = holding("005930", "1");
+        sector.sector = Some(text("반도체,IT"));
+        row_fails(&fake, &clock, current("계좌 1", vec![sector]));
+        let mut wide = holding("005930", "1");
+        wide.sector = Some(text(&"가".repeat(101)));
+        row_fails(&fake, &clock, current("계좌 1", vec![wide]));
+        row_fails(
+            &fake,
+            &clock,
+            current("계좌 1", vec![holding("005930", "1234567890.123456")]),
+        );
+        assert_eq!(fake.active_rows(TEST_PAGE, "뉴스").len(), 0);
+        assert_eq!(fake.active_rows(TEST_PAGE, "현재 보유").len(), 0);
+        let exact = load(
+            &fake,
+            &clock,
+            vec![current(
+                "계좌 1",
+                vec![holding("005930", "123456789012345")],
+            )],
+        );
+        assert_eq!(
+            counts(&exact, SinkTable::CurrentHoldings).added,
+            RowCount::new(1)
+        );
+    }
+
+    #[test]
+    fn different_account_names_cannot_share_a_select_value() {
+        assert_eq!(
+            AccountLabel::try_new(String::from("계좌,1")),
+            Err(AccountLabelError::ReservedSeparator)
+        );
+        assert_eq!(
+            AccountLabel::try_new(String::from("계좌|1")),
+            Err(AccountLabelError::ReservedSeparator)
+        );
+        let fake = fake();
+        let clock = Arc::new(VirtualClock::default());
+        prepared(&fake, &clock);
+        load(
+            &fake,
+            &clock,
+            vec![
+                current("계좌 1", vec![holding("005930", "1")]),
+                current("계좌  1", vec![holding("005930", "2")]),
+            ],
+        );
+        let accounts: std::collections::BTreeSet<String> = fake
+            .active_rows(TEST_PAGE, "현재 보유")
+            .into_iter()
+            .filter_map(|row| {
+                row.properties
+                    .pointer("/계좌/select/name")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+            })
+            .collect();
+        assert_eq!(accounts.len(), 2);
+    }
+
+    #[test]
+    fn malformed_existing_page_ids_are_invalid_responses() {
+        let fake = fake();
+        let clock = Arc::new(VirtualClock::default());
+        prepared(&fake, &clock);
+        let start = fake.requests().len();
+        fake.inject(
+            start + 6,
+            FakeNotionFault::Body(serde_json::json!({
+                "results": [{
+                    "object": "page",
+                    "id": "not-a-notion-id!",
+                    "properties": { "키": { "title": [{ "plain_text": "연합뉴스|x" }] } },
+                }],
+                "has_more": false,
+                "next_cursor": null,
+            })),
+        );
+        let report = load(&fake, &clock, vec![news("x"), news("y")]);
+        assert_eq!(counts(&report, SinkTable::News).failed, RowCount::new(2));
+        assert_eq!(page_posts(&fake, start), 0);
     }
 }
